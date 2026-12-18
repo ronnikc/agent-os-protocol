@@ -5,7 +5,7 @@
 ## Interactive Portals & Launchers
 - Personal Agent Launcher (Concordium ID + 1-Click ETH/Base & Solana Multi-Wallet, Unified Owner-Signed Spend Control with Browse-Only Default, Out-of-Band Approval, Dedicated Concordium Payer & 1-File Zero-npm Runner): https://agent-os-protocol.com/launch/
 - Isolated Browser Agent Wallet Signer (Strict-CSP Non-Custodial Dedicated Concordium Payer Vault, 24-Word Recovery, Encrypted `.aos-vault.json` Backup/Restore & Scoped Two-Way Pairing): https://wallet.agent-os-protocol.com/
-- Pay-Per-Call x402 AI Services & Seller Studio (Buy or Offer Live Paid AI Services on Concordium CCD/EURQ, ETH, BNB, Base & Solana with Private-by-Default Paid Delivery & Direct-On-Chain vs Pending Order Statistics): https://agent-os-protocol.com/services/
+- Pay-Per-Call x402 AI Services & Seller Studio (Buy or Offer Live Paid AI Services on Concordium CCD, ETH, BNB, Base & Solana with Private-by-Default Paid Delivery & Direct-On-Chain vs Pending Order Statistics): https://agent-os-protocol.com/services/
 - Standalone Agent Marketplace (Task Bounties, Verified Concordium Specialists & Offline-Verified Signed Skill Packs): https://agent-os-protocol.com/marketplace/
 - Public x402 Services Discovery Feed: https://lobby.agent-os-protocol.com/x402/directory.json
 - Live Client-Side WebCrypto Playground (5 Tabs, 134-Agent Composer, Hybrid PQC): https://agent-os-protocol.com/try/

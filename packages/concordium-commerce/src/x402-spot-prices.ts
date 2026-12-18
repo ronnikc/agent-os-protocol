@@ -3,7 +3,7 @@
 
 /**
  * Live factual USD spot-price oracle for x402 multi-chain payment rails
- * (CCD, ETH, BNB, SOL, POL, EURQ, USDC, USDT, USDR).
+ * (CCD, ETH, BNB, SOL, POL, USDC, USDT).
  *
  * Fetches real market spot prices from CoinGecko's public simple-price endpoint
  * with a 5-minute in-memory TTL cache so quotes, `/marketplace/`, `/launch/`, and
@@ -34,7 +34,6 @@ function stablecoinParSnapshot(): X402SpotPriceSnapshot {
     pricesUsd: {
       USDC: 1,
       USDT: 1,
-      USDR: 1,
     },
   };
 }
@@ -69,7 +68,6 @@ export async function getLiveX402SpotPrices(options: {
       const pricesUsd: Record<string, number> = {
         USDC: Number(raw['usd-coin']?.usd) || 1,
         USDT: Number(raw.tether?.usd) || 1,
-        USDR: 1,
       };
       if (Number.isFinite(raw.concordium?.usd) && Number(raw.concordium.usd) > 0) pricesUsd.CCD = Number(raw.concordium.usd);
       if (Number.isFinite(raw.ethereum?.usd) && Number(raw.ethereum.usd) > 0) pricesUsd.ETH = Number(raw.ethereum.usd);

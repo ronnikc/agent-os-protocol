@@ -1289,7 +1289,7 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           const unit = spot?.pricesUsd?.[asset];
           if (Number.isFinite(unit) && Number(unit) > 0) {
             svcRevenueUsd += amt * Number(unit);
-          } else if (asset === 'USDC' || asset === 'USDT' || asset === 'USDR') {
+          } else if (asset === 'USDC' || asset === 'USDT') {
             svcRevenueUsd += amt;
           }
         }

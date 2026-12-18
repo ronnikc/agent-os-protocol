@@ -4196,7 +4196,7 @@ function initLauncher() {
     if (payerWrap) payerWrap.hidden = isHosted;
     if (custodyBanner) {
       custodyBanner.textContent = isHosted
-        ? 'Operator Custody (Hosted Mainnet Balance): Funds are held in the verified Concordium Mainnet treasury. Deposits only add funds; your signed Spend Control policy governs spending. Withdrawals return strictly to your pinned originating Concordium account and work even while frozen.'
+        ? 'Operator Custody (Self-Hosted Only — Disabled on Public Host): Hosted Mainnet Balance is OFF on agent-os-protocol.com (use Dedicated Mainnet Payer for public non-custodial spending). On a self-hosted enterprise instance, funds are held in that operator\'s verified Concordium treasury, your signed Spend Control policy governs spending, and withdrawals return strictly to your pinned originating Concordium account even while frozen.'
         : 'Non-Custodial Dedicated Payer: Your dedicated payer key stays strictly on your device inside the isolated signing origin (wallet.agent-os-protocol.com) or local vault. Manual 1-order browser wallet checkout also works anytime in Browse Only mode.';
     }
     if (isHosted) void refreshHostedBalanceUi(false);
@@ -4909,7 +4909,7 @@ function initLauncher() {
     }
     pill.textContent = 'Wallet offline';
     pill.classList.remove('ok');
-    detail.textContent = 'Dedicated Payer selected: open & unlock your isolated web signer ("Connect / Reconnect My Agent Wallet") or keep your paired local signer online (or switch to Hosted Mainnet Balance for browser-closed execution).';
+    detail.textContent = 'Dedicated Payer selected: open & unlock your isolated web signer ("Connect / Reconnect My Agent Wallet") or keep your paired local signer online.';
   }
 
   async function refreshHostedOrdersUi(interactive = false) {

@@ -2395,7 +2395,26 @@ async function main(): Promise<void> {
   ]) {
     assert.ok(svcHtml.includes(`id="${id}"`), `/services/index.html missing #${id}`);
   }
-  assert.ok(svcHtml.includes('value="EURQ"') && !svcHtml.includes('value="EURR"'), '/services/index.html should use Concordium EURQ PLT ticker');
+  assert.ok(
+    svcHtml.includes('value="CCD"') &&
+      !svcHtml.includes('value="USDR"') &&
+      !svcHtml.includes('value="EURQ"') &&
+      !svcHtml.includes('value="EURR"') &&
+      !svcHtml.includes('CCD / EURQ / USDR'),
+    '/services/index.html must expose live Concordium CCD only (no depegged USDR or unlaunched EURQ)',
+  );
+  assert.ok(
+    !launchHtml.includes('PLT:EURQ') && launchHtml.includes('Operator Custody'),
+    '/launch/index.html must hide unlaunched EURQ and disclose Operator Custody clearly',
+  );
+  const v5NewsHtml = readFileSync(resolve('apps/website/news/v5.0.0.html'), 'utf8');
+  assert.ok(
+    v5NewsHtml.includes('Operator-Custody') &&
+      !v5NewsHtml.includes('zero customer key custody') &&
+      !v5NewsHtml.includes('CCD/EURQ'),
+    'v5.0.0 news post must use Operator Custody wording and hide unlaunched EURQ',
+  );
+  assert.ok(!svcJs.includes('USDR'), '/services/app.js must not hardcode a $1 par peg for depegged USDR');
   assert.ok(svcJs.includes('/api/v1/marketplace/services/stats') && svcJs.includes('/api/v1/marketplace/seller-lobbies'));
 
   // Standalone /marketplace/ IDs (Task Bounties + Specialists + Signed Skills — independent of Lobby/Panel)
