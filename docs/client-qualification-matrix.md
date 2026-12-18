@@ -1,4 +1,4 @@
-# Agent OS Protocol v5.0.0 — Client Qualification Matrix
+# Agent OS Protocol v5.0.1 — Client Qualification Matrix
 
 Every client surface in Agent OS Protocol is qualified individually with separate **Hosted Mainnet Balance** and **Dedicated Self-Custody** results so users and integrators know **exactly** what is proven in automated/live verification versus what remains **provisional** pending live mainnet acceptance evidence.
 
@@ -23,4 +23,4 @@ Every client surface in Agent OS Protocol is qualified individually with separat
 2. **Zero Hidden Defaults:** Fresh profiles start in **Browse Only** (`0` caps, unchecked Unlimited boxes, blank deposit/funding inputs, allowlist-only seller & service scopes). Spend Control remains exclusively user-defined.
 3. **True Device Proof-of-Possession & Central Policy Enforcement:** Paired devices retain a `0o600` Ed25519 private key and sign every request (`x-agentos-device-timestamp/nonce/signature`). Signed funding-source transitions on the same `budgetId` preserve counters/holds/freeze while immediately revoking stale paired devices.
 4. **Header-Only Private Paid Delivery:** Private deliverables reject `?token=` query strings (`403 ARTIFACT_QUERY_TOKEN_FORBIDDEN`), require `Authorization: Bearer` rendered via revocable `URL.createObjectURL(blob)`, validate real PNG pixel streams, and support delivery retry without a second charge.
-5. **Release Tag (`v5.0.0`):** `v5.0.0` ships with all automated E2E, cross-process, security moderation, publication alert, and x402 conformance gates passing across Ubuntu and Windows; per-client live mainnet acceptance rows above remain explicitly marked until supervised mainnet evidence is attached.
+5. **Release Tag (`v5.0.1`):** `v5.0.1` ships with all automated E2E, cross-process, security moderation, publication alert, and x402 conformance gates passing across Ubuntu and Windows; per-client live mainnet acceptance rows above remain explicitly marked until supervised mainnet evidence is attached.

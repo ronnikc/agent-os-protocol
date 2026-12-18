@@ -9,6 +9,16 @@ All notable changes to **Agent OS Protocol** are documented here. The format fol
 
 ## [Unreleased]
 
+## [5.0.1] — 2026-12-19
+
+Patch Release: **RFC 7493 I-JSON Noncharacter Rejection & Graceful HTTP `413` Wire Flush (#662), Depegged `USDR` Removal, Unlaunched `EURQ` Hiding & Option A Operator Custody Alignment (#663)**.
+
+### Fixed
+- **Strict RFC 7493 I-JSON Noncharacter Validation (`packages/concordium-commerce/src/x402-service-merchant.ts`, #662):** Rejected all 66 RFC 7493 Unicode noncharacters (`U+FDD0..U+FDEF`, `U+FFFE`, `U+FFFF`, and astral planes `(cp & 0xfffe) === 0xfffe`) in `assertValidIJsonString()` before settlement, storage mutation, or provider dispatch.
+- **Complete HTTP `413 BODY_TOO_LARGE` Wire Flush on Windows & Linux (`packages/lobby-server/src/routes/x402-services-routes.ts`, #662):** Switched oversized `/x402/services/:slug/invoke` reads to `req.iterator({ destroyOnReturn: false })`, cleared buffered chunks immediately on overflow, wrote the full `413 BODY_TOO_LARGE` JSON response with `Connection: close`, and drained a bounded unread tail (up to 4 MiB / 150 ms in O(1) memory) so sockets close with a graceful TCP `FIN` rather than `ECONNRESET`. Added `AO-35L` regression suite covering exact 1 MiB acceptance, fixed & chunked `keep-alive` 413 closures, provider spy, and byte-for-byte disk invariance.
+- **Remove Depegged `USDR` & Hide Unlaunched `EURQ` (#663):** Removed `USDR` from `/services/` (`#rail-ccd-asset` and hero copy), removed hardcoded `$1.00` `USDR` par-peg fallbacks in `packages/concordium-commerce/src/x402-spot-prices.ts`, `packages/lobby-server/src/routes/x402-services-routes.ts`, and `apps/website/services/app.js`, and hid unlaunched Concordium `EURQ` from `/services/`, `/launch/`, `v5.0.0` news, `llms.txt`, and active docs.
+- **Option A Non-Custodial vs Self-Hosted Operator Custody Clarity (#663):** Aligned `/launch/`, `v5.0.0` release notes, `CHANGELOG.md`, and `docs/release-history.md` to explicitly label Hosted Mainnet Balance as **"Operator Custody (Self-Hosted Only — Disabled on Public Host)"** while public autonomous spending on `agent-os-protocol.com` remains strictly non-custodial.
+
 ## [5.0.0] — 2026-12-19
 
 Major Release: **Autonomous Agent Payments & Owner-Signed Spend Control (`agent-os pay`), Isolated Browser Wallet Signer (`wallet.agent-os-protocol.com`), Isolated Treasury Signer & Hosted Mainnet Balance, Pay-Per-Call x402 AI Services Marketplace (`/services/` & `/marketplace/`), Durable Publisher Suspension & Admin Security Inbox, x402 Foundation Standards Alignment (`#4767` & `#4774`), Cross-Process `PayOnceIdempotencyLedger` Hardening, and the `134 × 134 × 28` Roster & Skills Pack**.

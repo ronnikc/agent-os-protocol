@@ -9,6 +9,35 @@
 
 export const NEWS_POSTS = [
   {
+    version: '5.0.1',
+    slug: 'v5.0.1',
+    date: '2026-12-19',
+    phase: 'Patch Release — Strict RFC 7493 I-JSON Noncharacter Rejection, Graceful HTTP 413 Wire Flushing, Depegged USDR Removal, Unlaunched EURQ Hiding & Operator Custody Alignment',
+    category: 'patch',
+    badge: 'Patch Release',
+    headline: 'Agent OS Protocol v5.0.1: Strict RFC 7493 Noncharacter Rejection, Complete HTTP 413 Wire Flushing, USDR Removal & Clear Non-Custodial / Operator Custody Disclosure',
+    summary:
+      'v5.0.1 is a targeted security and accuracy patch on top of v5.0.0: rejects all 66 RFC 7493 Unicode noncharacters in x402 invocation payloads before settlement or provider dispatch, flushes complete HTTP 413 BODY_TOO_LARGE JSON responses cleanly with graceful TCP closure across Windows and Linux, removes depegged USDR (including hardcoded $1 par-peg fallbacks) and hides unlaunched EURQ from Concordium mainnet selectors, and aligns public copy around strictly non-custodial public spending vs self-hosted Operator Custody.',
+    whyItMatters:
+      'Strict pre-settlement request validation and deterministic HTTP 413 wire responses prevent cross-platform client ambiguity on oversized or malformed paid invocations, while removing dead tokens and labeling custody boundaries clearly protects both sellers and buyers.',
+    highlights: [
+      {
+        title: 'Strict RFC 7493 I-JSON Noncharacters & Graceful HTTP 413 Wire Flush (#662)',
+        body: 'assertValidIJsonString() now rejects all 66 RFC 7493 Unicode noncharacters (literal and escaped BMP/astral) with HTTP 400 INVALID_REQUEST_BODY before settlement, storage mutation, or provider dispatch. Oversized /x402/services/:slug/invoke uploads (> 1 MiB, both Content-Length and chunked keep-alive) flush the complete 413 BODY_TOO_LARGE JSON response and drain a bounded unread tail in O(1) memory for clean TCP FIN closure on Windows and Linux.',
+      },
+      {
+        title: 'Removed Depegged USDR & Hid Unlaunched EURQ (#663)',
+        body: 'Removed USDR from /services/ and stripped hardcoded $1.00 USDR par-peg fallbacks from the spot-price oracle, seller stats route, and Services UI. Hid unlaunched Concordium EURQ from /services/ and /launch/ selectors until publicly live on Concordium mainnet.',
+      },
+      {
+        title: 'Consistent Option A Non-Custodial & Operator Custody Wording (#663)',
+        body: 'Aligned /launch/, release notes, and documentation to clearly distinguish strictly non-custodial public spending on agent-os-protocol.com (Dedicated Mainnet Payer on wallet.agent-os-protocol.com and Manual Browser Checkout) from optional self-hosted Operator-Custody Hosted Mainnet Balance (disabled by default on the public host).',
+      },
+    ],
+    verifyCmd: 'npm run verify-phase35-x402-marketplace && npm run verify-phase36-autonomous-agent-payments && npm run verify-ui && npm run verify-launch',
+    tags: ['v5.0.1', 'Patch Release', 'x402', 'RFC 7493', 'HTTP 413', 'Security', 'Concordium'],
+  },
+  {
     version: '5.0.0',
     slug: 'v5.0.0',
     date: '2026-12-19',
