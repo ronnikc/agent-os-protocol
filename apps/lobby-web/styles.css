@@ -758,8 +758,10 @@ details.card-collapsible[open] > summary.card-header {
 
 @media (max-width: 900px) {
   .header { flex-wrap: wrap; gap: 10px; }
-  .header-nav { order: 3; width: 100%; justify-content: center; }
-  .wallet-status { max-width: 140px; }
+  .header-nav { order: 3; width: 100%; justify-content: center; flex-wrap: wrap; }
+  .header-right { width: 100%; flex-wrap: wrap; justify-content: space-between; min-width: 0; }
+  .wallet-widget { flex-wrap: wrap; max-width: 100%; min-width: 0; }
+  .wallet-status { max-width: 180px; }
 }
 
 @media (max-width: 1200px) {
@@ -788,9 +790,51 @@ details.card-collapsible[open] > summary.card-header {
   }
   .header {
     flex-direction: column;
-    gap: 12px;
-    align-items: flex-start;
-    padding: 16px;
+    gap: 10px;
+    align-items: stretch;
+    padding: 12px;
+    width: 100%;
+    box-sizing: border-box;
+  }
+  .header-left { min-width: 0; }
+  .header-left h1 { font-size: 17px; }
+  .nav-tab { padding: 6px 12px; font-size: 12px; }
+  .header-right {
+    width: 100%;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    min-width: 0;
+  }
+  .wallet-widget {
+    flex-wrap: wrap;
+    width: 100%;
+    max-width: 100%;
+    padding: 10px;
+    gap: 8px;
+    box-sizing: border-box;
+  }
+  .wallet-meta {
+    flex: 1 1 calc(100% - 30px);
+    min-width: 0;
+  }
+  .wallet-label { white-space: nowrap; }
+  .wallet-status { max-width: 100%; }
+  #remote-signer-provider {
+    flex: 1 1 100%;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+  }
+  #btn-connect-wallet,
+  #btn-lobby-passkey {
+    flex: 1 1 calc(50% - 4px);
+    min-width: 118px;
+    justify-content: center;
+    text-align: center;
+  }
+  #lobby-status-pill {
+    align-self: flex-start;
   }
   .telemetry-grid {
     grid-template-columns: repeat(2, 1fr);

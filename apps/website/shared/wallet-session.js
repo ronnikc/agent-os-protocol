@@ -367,17 +367,28 @@ export async function unlockGlobalDevicePasskey({
     : (saved.passkeyCredentialId ? [{ type: 'public-key', id: base64UrlToBytes(saved.passkeyCredentialId) }] : []);
 
   onStatus?.('Confirm with Face ID / Touch ID / Windows Hello to sign in…');
-  const assertion = await navigator.credentials.get({
-    publicKey: {
-      challenge: base64UrlToBytes(chData.challenge),
-      rpId: chData.rpId || saved.passkeyRpId || window.location.hostname,
-      ...(allowCredentials.length > 0 ? { allowCredentials } : {}),
-      userVerification: 'preferred',
-      timeout: 60_000,
-    },
-  });
+  let assertion;
+  try {
+    assertion = await navigator.credentials.get({
+      publicKey: {
+        challenge: base64UrlToBytes(chData.challenge),
+        rpId: chData.rpId || saved.passkeyRpId || window.location.hostname,
+        ...(allowCredentials.length > 0 ? { allowCredentials } : {}),
+        userVerification: 'preferred',
+        timeout: 60_000,
+      },
+    });
+  } catch (credErr) {
+    const err = new Error(credErr instanceof Error ? credErr.message : 'Passkey verification was cancelled.');
+    if (credErr?.name === 'NotAllowedError' || credErr?.name === 'AbortError' || /cancel/i.test(err.message)) {
+      err.code = 'PASSKEY_CANCELLED';
+    }
+    throw err;
+  }
   if (!assertion || !('rawId' in assertion) || !assertion.response) {
-    throw new Error('Passkey verification was cancelled.');
+    const err = new Error('Passkey verification was cancelled.');
+    err.code = 'PASSKEY_CANCELLED';
+    throw err;
   }
   const resp = assertion.response;
   const credentialId = bytesToBase64Url(new Uint8Array(assertion.rawId));
@@ -558,67 +569,109 @@ export function saveLobbySessionToken({ lobbyId, account, token, identityRef }) 
   } catch {}
 }
 
+const inFlightLobbyAuth = new Map();
+
 /**
  * Authenticates directly against a specific Swarm Lobby's `/api/v1/agent-lobby/auth/challenge`
  * + `/auth/verify-wallet` endpoints so `/marketplace/` works 100% independently of Lobby/Panel.
+ * Deduplicates concurrent requests for the same (origin, lobbyId, account) so only 1 wallet prompt fires.
  */
-export async function ensureLobbySessionToken({ lobbyOrigin, lobbyId, account, onStatus }) {
+export async function ensureLobbySessionToken({ lobbyOrigin, lobbyId, account, onStatus, forceRefresh = false }) {
   const cleanAccount = String(account || '').replace(/^did:ccd:(?:mainnet|testnet):/, '').trim();
   const cleanLobbyId = String(lobbyId || '').trim();
   if (!cleanAccount) throw new Error('Connect your Concordium Wallet first.');
   if (!cleanLobbyId) throw new Error('Select or create a Lobby first.');
 
-  const cached = readLobbySessionToken(cleanLobbyId, cleanAccount);
-  if (cached) return cached;
-
-  const ccd = window.concordium;
-  if (!ccd || typeof ccd.signMessage !== 'function') {
-    throw new Error('Concordium Browser Wallet is required to sign the free Lobby Marketplace login challenge.');
-  }
-  // Wake the Concordium browser extension channel cleanly before signMessage so Chrome does not
-  // abort with "message channel closed before a response was received" on fresh tabs.
-  if (typeof ccd.connect === 'function') {
-    try { await ccd.connect(); } catch {}
+  if (!forceRefresh) {
+    const cached = readLobbySessionToken(cleanLobbyId, cleanAccount);
+    if (cached) return cached;
   }
 
   const cleanOrigin = String(lobbyOrigin || 'https://lobby.agent-os-protocol.com').replace(/\/+$/, '');
-  onStatus?.('Requesting Concordium wallet sign-in challenge for this Lobby…');
-  const chRes = await fetch(`${cleanOrigin}/api/v1/agent-lobby/auth/challenge`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ account: cleanAccount, lobby_id: cleanLobbyId, network: 'mainnet' }),
-  });
-  const chData = await chRes.json().catch(() => ({}));
-  if (!chRes.ok || !chData?.challenge_id || !chData?.challenge) {
-    throw new Error(chData?.error || `Could not create Lobby sign-in challenge (HTTP ${chRes.status})`);
+  const dedupKey = `${cleanOrigin}|${cleanLobbyId}|${cleanAccount}`;
+  if (inFlightLobbyAuth.has(dedupKey)) {
+    return await inFlightLobbyAuth.get(dedupKey);
   }
 
-  onStatus?.('Approve the free 1-time signature in Concordium Wallet to unlock Task Bounties & Specialists…');
-  const signature = await ccd.signMessage(cleanAccount, chData.challenge);
-  if (!signature) throw new Error('Concordium wallet signature was cancelled.');
+  const run = (async () => {
+    const ccd = window.concordium;
+    if (!ccd || typeof ccd.signMessage !== 'function') {
+      throw new Error('Concordium Browser Wallet is required to sign the free Lobby Marketplace login challenge.');
+    }
+    // Wake the Concordium browser extension channel cleanly before signMessage,
+    // and respect explicit user rejection/cancellation instead of proceeding into a second prompt!
+    if (typeof ccd.connect === 'function') {
+      let conn;
+      try {
+        conn = await ccd.connect();
+      } catch (connErr) {
+        const err = new Error(connErr instanceof Error ? connErr.message : 'Concordium wallet connection was rejected.');
+        err.code = 'WALLET_CONNECT_CANCELLED';
+        throw err;
+      }
+      if (conn === null || conn === false) {
+        const err = new Error('Concordium wallet connection was cancelled.');
+        err.code = 'WALLET_CONNECT_CANCELLED';
+        throw err;
+      }
+    }
 
-  const verRes = await fetch(`${cleanOrigin}/api/v1/agent-lobby/auth/verify-wallet`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      challenge_id: chData.challenge_id,
+    onStatus?.('Requesting Concordium wallet sign-in challenge for this Lobby…');
+    const chRes = await fetch(`${cleanOrigin}/api/v1/agent-lobby/auth/challenge`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ account: cleanAccount, lobby_id: cleanLobbyId, network: 'mainnet' }),
+    });
+    const chData = await chRes.json().catch(() => ({}));
+    if (!chRes.ok || !chData?.challenge_id || !chData?.challenge) {
+      throw new Error(chData?.error || `Could not create Lobby sign-in challenge (HTTP ${chRes.status})`);
+    }
+
+    onStatus?.('Approve the free 1-time signature in Concordium Wallet to unlock Task Bounties & Specialists…');
+    let signature;
+    try {
+      signature = await ccd.signMessage(cleanAccount, chData.challenge);
+    } catch (sigErr) {
+      const err = new Error(sigErr instanceof Error ? sigErr.message : 'Concordium wallet signature was cancelled.');
+      err.code = 'WALLET_SIGN_CANCELLED';
+      throw err;
+    }
+    if (!signature) {
+      const err = new Error('Concordium wallet signature was cancelled.');
+      err.code = 'WALLET_SIGN_CANCELLED';
+      throw err;
+    }
+
+    const verRes = await fetch(`${cleanOrigin}/api/v1/agent-lobby/auth/verify-wallet`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        challenge_id: chData.challenge_id,
+        account: cleanAccount,
+        signature,
+        session_id: chData.session_id,
+      }),
+    });
+    const verData = await verRes.json().catch(() => ({}));
+    if (!verRes.ok || !verData?.token) {
+      throw new Error(verData?.error || 'Lobby wallet signature verification failed.');
+    }
+
+    saveLobbySessionToken({
+      lobbyId: cleanLobbyId,
       account: cleanAccount,
-      signature,
-      session_id: chData.session_id,
-    }),
-  });
-  const verData = await verRes.json().catch(() => ({}));
-  if (!verRes.ok || !verData?.token) {
-    throw new Error(verData?.error || 'Lobby wallet signature verification failed.');
-  }
+      token: verData.token,
+      identityRef: verData.identity_ref || `did:ccd:mainnet:${cleanAccount}`,
+    });
+    return verData.token;
+  })();
 
-  saveLobbySessionToken({
-    lobbyId: cleanLobbyId,
-    account: cleanAccount,
-    token: verData.token,
-    identityRef: verData.identity_ref || `did:ccd:mainnet:${cleanAccount}`,
-  });
-  return verData.token;
+  inFlightLobbyAuth.set(dedupKey, run);
+  try {
+    return await run;
+  } finally {
+    inFlightLobbyAuth.delete(dedupKey);
+  }
 }
 
 /**
@@ -650,7 +703,7 @@ export function enhanceDarkNumberInputs(root = document) {
         min-width: 0;
       }
       .aos-num-wrap > input[type="number"] {
-        padding-right: 34px !important;
+        padding-right: 38px !important;
         width: 100%;
         min-width: 0;
       }
@@ -659,7 +712,7 @@ export function enhanceDarkNumberInputs(root = document) {
         right: 3px;
         top: 3px;
         bottom: 3px;
-        width: 24px;
+        width: 28px;
         display: flex;
         flex-direction: column;
         gap: 2px;
@@ -673,7 +726,7 @@ export function enhanceDarkNumberInputs(root = document) {
         border-radius: 4px;
         background: #030816;
         color: #00e5d4;
-        font-size: 8px;
+        font-size: 9px;
         line-height: 1;
         cursor: pointer;
         display: flex;
@@ -688,6 +741,23 @@ export function enhanceDarkNumberInputs(root = document) {
       }
       .aos-num-step-btn:active {
         background: rgba(0, 229, 212, 0.28);
+      }
+      @media (max-width: 768px), (pointer: coarse) {
+        .aos-num-wrap > input[type="number"] {
+          padding-right: 84px !important;
+          min-height: 44px;
+        }
+        .aos-num-steppers {
+          width: 76px;
+          flex-direction: row;
+          gap: 4px;
+        }
+        .aos-num-step-btn {
+          flex: 1 1 50%;
+          min-width: 36px;
+          min-height: 36px;
+          font-size: 12px;
+        }
       }
     `;
     document.head.appendChild(style);
@@ -765,4 +835,135 @@ export function initMobileNavToggle() {
   nav.querySelectorAll('a').forEach((link) => {
     link.addEventListener('click', () => setOpen(false));
   });
+}
+
+/**
+ * Validates `?pack=<slug>&version=<ver>` query parameters from Marketplace signed-pack links,
+ * fetches and verifies the live package manifest from the Lobby Registry, and renders an explicit
+ * user confirmation banner before applying anything to Seller Studio or Launch.
+ */
+export async function initSelectedMarketplacePackBanner({
+  lobbyOrigin = DEFAULT_LOBBY_ORIGIN,
+  destinationLabel = 'this page',
+  onApplyPack,
+} = {}) {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return null;
+  const params = new URLSearchParams(window.location.search);
+  const rawSlug = String(params.get('pack') || '').trim();
+  const rawVersion = String(params.get('version') || '').trim();
+  if (!rawSlug) return null;
+
+  const anchor = document.querySelector('main') || document.body;
+  const renderBanner = ({ title, detail, isError = false, pack = null }) => {
+    let banner = document.getElementById('aos-selected-pack-banner');
+    if (!banner) {
+      banner = document.createElement('section');
+      banner.id = 'aos-selected-pack-banner';
+      banner.setAttribute('role', 'status');
+      banner.style.cssText =
+        'margin:12px auto 16px;max-width:1160px;padding:12px 16px;border-radius:12px;font-size:13px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;';
+      anchor.insertBefore(banner, anchor.firstChild);
+    }
+    banner.style.background = isError ? 'rgba(127,29,29,0.28)' : 'rgba(0,229,212,0.08)';
+    banner.style.border = isError ? '1px solid rgba(248,113,113,0.45)' : '1px solid rgba(0,229,212,0.4)';
+    banner.style.color = isError ? '#fecaca' : '#e2e8f0';
+    banner.textContent = '';
+
+    const textCol = document.createElement('div');
+    textCol.style.flex = '1 1 260px';
+    const strong = document.createElement('strong');
+    strong.style.display = 'block';
+    strong.style.color = isError ? '#fca5a5' : '#00e5d4';
+    strong.textContent = title;
+    const sub = document.createElement('span');
+    sub.style.fontSize = '12px';
+    sub.textContent = detail;
+    textCol.appendChild(strong);
+    textCol.appendChild(sub);
+    banner.appendChild(textCol);
+
+    const actions = document.createElement('div');
+    actions.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;align-items:center;';
+    if (pack && typeof onApplyPack === 'function') {
+      const applyBtn = document.createElement('button');
+      applyBtn.type = 'button';
+      applyBtn.id = 'btn-confirm-apply-pack';
+      applyBtn.textContent = `Confirm Apply to ${destinationLabel}`;
+      applyBtn.style.cssText =
+        'cursor:pointer;border:none;border-radius:8px;padding:7px 12px;font-size:12.5px;font-weight:700;background:#00e5d4;color:#021014;';
+      applyBtn.addEventListener('click', () => {
+        onApplyPack(pack);
+        applyBtn.disabled = true;
+        applyBtn.textContent = '✓ Applied';
+        sub.textContent = `Applied verified pack "${pack.title}" (${pack.slug} v${pack.version}). Review fields below before saving or publishing.`;
+      });
+      actions.appendChild(applyBtn);
+    }
+    const dismissBtn = document.createElement('button');
+    dismissBtn.type = 'button';
+    dismissBtn.textContent = 'Dismiss';
+    dismissBtn.style.cssText =
+      'cursor:pointer;border:1px solid rgba(148,163,184,0.35);border-radius:8px;padding:6px 10px;font-size:12px;background:rgba(15,23,42,0.85);color:#e2e8f0;';
+    dismissBtn.addEventListener('click', () => {
+      banner.remove();
+    });
+    actions.appendChild(dismissBtn);
+    banner.appendChild(actions);
+    return banner;
+  };
+
+  if (!/^[a-z0-9][a-z0-9._-]{1,80}$/i.test(rawSlug)) {
+    renderBanner({
+      title: 'Invalid Marketplace Pack Identifier',
+      detail: 'The ?pack= query parameter was rejected because it does not match a valid package slug.',
+      isError: true,
+    });
+    return null;
+  }
+
+  try {
+    const cleanOrigin = String(lobbyOrigin || DEFAULT_LOBBY_ORIGIN).replace(/\/+$/, '');
+    const res = await fetch(`${cleanOrigin}/api/v1/marketplace/packages/${encodeURIComponent(rawSlug)}`);
+    const data = await res.json().catch(() => ({}));
+    const manifest = data?.manifest || data?.package?.manifest || null;
+    if (!res.ok || !manifest || String(manifest.slug || '') !== rawSlug) {
+      renderBanner({
+        title: `Signed Pack "${rawSlug}" Not Found in Registry`,
+        detail: 'Could not verify this package manifest from the live registry. No fields were modified.',
+        isError: true,
+      });
+      return null;
+    }
+    const manifestVersion = String(manifest.version || '').trim();
+    if (rawVersion && manifestVersion && rawVersion !== manifestVersion) {
+      renderBanner({
+        title: `Pack Version Mismatch for "${rawSlug}"`,
+        detail: `Requested v${rawVersion}, but live registry manifest is v${manifestVersion}. Review in Marketplace before applying.`,
+        isError: true,
+      });
+      return null;
+    }
+    const verifiedPack = {
+      slug: rawSlug,
+      title: String(manifest.title || rawSlug),
+      version: manifestVersion || rawVersion || 'unknown',
+      kind: String(manifest.kind || 'skill-pack'),
+      description: String(manifest.description || ''),
+      publisherDid: String(data?.publisherDid || manifest.publisherDid || ''),
+      manifest,
+    };
+    renderBanner({
+      title: `Selected Signed Pack: ${verifiedPack.title} (${verifiedPack.slug} · v${verifiedPack.version})`,
+      detail: `${verifiedPack.publisherDid ? `Publisher: ${verifiedPack.publisherDid} · ` : ''}${verifiedPack.description || 'Verified manifest loaded from registry.'} Click Confirm Apply to prefill without changing any Spend Control limits.`,
+      pack: verifiedPack,
+    });
+    return verifiedPack;
+  } catch {
+    renderBanner({
+      title: `Could Not Verify Pack "${rawSlug}"`,
+      detail: 'Network error while verifying the package manifest from the live registry. No fields were modified.',
+      isError: true,
+    });
+    return null;
+  }
 }

@@ -12,13 +12,14 @@ import {
   clearSellerSessionToken,
   ensureSellerAuthToken,
   initMobileNavToggle,
+  initSelectedMarketplacePackBanner,
   isWebAuthnSupported,
   readGlobalWalletSession,
   readSellerSessionToken,
   saveGlobalWalletSession,
   silentReconnectWallets,
   unlockGlobalDevicePasskey,
-} from '/shared/wallet-session.js?v=5.0.0-ux1';
+} from '/shared/wallet-session.js?v=5.0.0-ux2';
 
 const $ = (id) => document.getElementById(id);
 
@@ -6448,6 +6449,20 @@ function initLauncher() {
       void openOobApprovalModal(qApprove.trim());
     }
   } catch {}
+
+  // Verify and confirm any signed Marketplace pack passed via `/launch/?pack=<slug>&version=<ver>`
+  void initSelectedMarketplacePackBanner({
+    lobbyOrigin: LOBBY_ORIGIN,
+    destinationLabel: 'Launch Agent',
+    onApplyPack: (pack) => {
+      const inst = $('agent-instructions');
+      if (inst && !inst.value.includes(pack.slug)) {
+        const line = `Use verified Marketplace pack "${pack.title}" (${pack.slug} v${pack.version}): ${pack.description}`.trim();
+        inst.value = inst.value.trim() ? `${inst.value.trim()}\n\n${line}` : line;
+      }
+      logLine(`Applied verified Marketplace pack ${pack.slug} v${pack.version} to agent instructions (Spend Control unchanged).`);
+    },
+  });
 
   $('btn-download-runner')?.addEventListener('click', () => {
     const cfg = readConfigFromForm();
