@@ -4,22 +4,37 @@
 /**
  * Admin HTTP Contract for Reversible Publisher Suspension (`/api/v1/marketplace/admin/*`).
  *
- * All endpoints enforce verified fixed mainnet platform admin authority server-side,
- * emit `Cache-Control: no-store`, keep sensitive fields out of URLs, and fail closed
- * (`503 MODERATION_STORE_UNAVAILABLE`) if the moderation database is unavailable.
+ * Security invariants:
+ *  - Every route enforces verified fixed mainnet platform admin authority server-side,
+ *    emits `Cache-Control: no-store`, keeps restricted case references out of URLs,
+ *    and fails closed (`503 MODERATION_STORE_UNAVAILABLE`, sanitized) if the moderation DB is unavailable.
+ *  - State-changing decisions (`suspend`, `reinstate`, `approve-offer`) require fresh wallet
+ *    action authorization (`actionAuth`) cryptographically signed by the fixed mainnet admin account
+ *    and bound to action, canonical target, network, expected revision, case, reason, review date,
+ *    nonce, and expiry — while still permitting exact idempotent retries.
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import type { X402ServiceMarketplaceStore } from '@agent-os-protocol/concordium-commerce';
+import type {
+  AuthoritativeOrderEngine,
+  AuthoritativeOrderStatus,
+  X402ServiceMarketplaceStore,
+} from '@agent-os-protocol/concordium-commerce';
 import {
   FIXED_PLATFORM_ADMIN_MAINNET_DID,
+  FIXED_PLATFORM_ADMIN_WALLET_ADDRESS,
   requireVerifiedSellerPrincipal,
 } from '../auth/platform-admin.js';
+import { verifyAccountSignatureFresh, type AccountInfoSource } from '../auth/concordium-verifier.js';
 import type { LobbyStore } from '../store.js';
 import type { LiveMarketplaceRegistry } from '../routes/marketplace-registry-routes.js';
 import {
+  PUBLIC_MODERATION_UNAVAILABLE_MSG,
   PublisherModerationStore,
+  buildModerationActionAuthMessage,
   resolveCanonicalPublisherKey,
+  type ApprovedOfferRevisionSpec,
+  type ModerationActionAuthPayload,
 } from './publisher-moderation-store.js';
 
 export interface PublisherModerationRouteDeps {
@@ -33,7 +48,19 @@ export interface PublisherModerationRouteDeps {
   x402Store: X402ServiceMarketplaceStore;
   marketplaceRegistry: LiveMarketplaceRegistry;
   lobbyStore: LobbyStore;
+  orderEngine?: AuthoritativeOrderEngine;
+  accountInfoSource?: AccountInfoSource;
 }
+
+const MAX_ACTION_AUTH_TTL_MS = 15 * 60_000;
+const OUTSTANDING_ORDER_STATUSES: readonly AuthoritativeOrderStatus[] = [
+  'reserved',
+  'approval_pending',
+  'authorized',
+  'submitted',
+  'settled',
+  'paid_delivery_pending',
+];
 
 function getCallerCorrelationId(req: IncomingMessage): string | undefined {
   const raw = req.headers['x-request-id'];
@@ -41,9 +68,88 @@ function getCallerCorrelationId(req: IncomingMessage): string | undefined {
   return undefined;
 }
 
+async function verifyFreshAdminActionAuth(
+  rawActionAuth: unknown,
+  expected: Omit<ModerationActionAuthPayload, 'nonce' | 'expiresAt'>,
+  accountInfoSource: AccountInfoSource | undefined,
+): Promise<{ ok: true; nonce: string } | { ok: false; status: number; code: string; error: string }> {
+  if (!rawActionAuth || typeof rawActionAuth !== 'object' || Array.isArray(rawActionAuth)) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'ADMIN_ACTION_AUTH_REQUIRED',
+      error: 'Fresh wallet signature (`actionAuth: { nonce, expiresAt, signature }`) bound to this moderation action is required.',
+    };
+  }
+  const authObj = rawActionAuth as Record<string, unknown>;
+  const nonce = typeof authObj.nonce === 'string' ? authObj.nonce.trim() : '';
+  const expiresAt = typeof authObj.expiresAt === 'string' ? authObj.expiresAt.trim() : '';
+  const signature = authObj.signature;
+  if (!nonce || nonce.length > 128 || !expiresAt || !signature) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'ADMIN_ACTION_AUTH_REQUIRED',
+      error: 'actionAuth requires non-empty nonce, expiresAt, and Concordium wallet signature.',
+    };
+  }
+  const expMs = Date.parse(expiresAt);
+  const nowMs = Date.now();
+  if (!Number.isFinite(expMs) || expMs <= nowMs) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'ADMIN_ACTION_AUTH_EXPIRED',
+      error: 'actionAuth signature has expired; sign a fresh action authorization.',
+    };
+  }
+  if (expMs - nowMs > MAX_ACTION_AUTH_TTL_MS) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'ADMIN_ACTION_AUTH_INVALID',
+      error: 'actionAuth expiresAt exceeds the maximum allowed 15-minute freshness window.',
+    };
+  }
+  if (!accountInfoSource) {
+    return {
+      ok: false,
+      status: 503,
+      code: 'ADMIN_ACTION_VERIFIER_UNAVAILABLE',
+      error: 'Concordium on-chain account verifier is unavailable; cannot verify fresh admin action signature.',
+    };
+  }
+  const canonicalMessage = buildModerationActionAuthMessage({
+    ...expected,
+    nonce,
+    expiresAt,
+  });
+  let verified = false;
+  try {
+    verified = await verifyAccountSignatureFresh(
+      canonicalMessage,
+      FIXED_PLATFORM_ADMIN_WALLET_ADDRESS,
+      signature as any,
+      'mainnet',
+      accountInfoSource,
+    );
+  } catch {
+    verified = false;
+  }
+  if (!verified) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'ADMIN_ACTION_AUTH_INVALID',
+      error: 'Fresh fixed-admin wallet signature verification failed for this moderation action and terms.',
+    };
+  }
+  return { ok: true, nonce };
+}
+
 async function computePublisherImpact(
   targetDid: string,
-  deps: Pick<PublisherModerationRouteDeps, 'x402Store' | 'marketplaceRegistry' | 'lobbyStore'>,
+  deps: Pick<PublisherModerationRouteDeps, 'x402Store' | 'marketplaceRegistry' | 'lobbyStore' | 'orderEngine'>,
 ) {
   const targetKey = resolveCanonicalPublisherKey(targetDid);
   const matchesTarget = (candidateDid: string | undefined | null): boolean => {
@@ -51,32 +157,44 @@ async function computePublisherImpact(
     const ck = resolveCanonicalPublisherKey(candidateDid);
     return Boolean(ck && ck.network === targetKey.network && ck.accountKey === targetKey.accountKey);
   };
+  const incompleteReads: string[] = [];
 
   try {
-    deps.x402Store.syncFromDisk();
+    deps.x402Store.syncFromDisk({ strict: true });
   } catch {
-    // non-fatal for read-only impact preview
+    incompleteReads.push('x402_services_sync');
   }
-  const allServices = deps.x402Store.listServices({ activeOnly: false, limit: 1000 });
-  const services = allServices
-    .filter((s) => matchesTarget(s.publisherDid))
-    .map((s) => ({
+
+  // Filter across ALL services with zero 100-service pagination cap!
+  let services: Array<{ slug: string; title: string; status: string; revision: number; lobbyId: string | null }> = [];
+  try {
+    const matchedServices = deps.x402Store.listAllServicesForPublisher(matchesTarget);
+    services = matchedServices.map((s) => ({
       slug: s.slug,
       title: s.title,
       status: s.status,
       revision: s.revision ?? 1,
       lobbyId: s.lobbyId ?? null,
     }));
+  } catch {
+    incompleteReads.push('x402_services');
+  }
 
-  const allPackages = deps.marketplaceRegistry.search({ includeRevoked: true, includeSuspended: true });
-  const packages = allPackages
-    .filter((p) => matchesTarget(p.publisherDid))
-    .map((p) => ({
-      slug: p.slug,
-      title: p.manifest.title,
-      version: p.manifest.version,
-      kind: p.manifest.kind,
-    }));
+  let packages: Array<{ slug: string; title: string; version: string; revision: number; kind: string }> = [];
+  try {
+    const allPackages = deps.marketplaceRegistry.search({ includeRevoked: true, includeSuspended: true });
+    packages = allPackages
+      .filter((p) => matchesTarget(p.publisherDid))
+      .map((p) => ({
+        slug: p.slug,
+        title: p.manifest.title,
+        version: p.manifest.version,
+        revision: p.revision,
+        kind: p.manifest.kind,
+      }));
+  } catch {
+    incompleteReads.push('marketplace_packages');
+  }
 
   const sharedLobbies: Array<{ lobbyId: string; name: string; visibility: string; role: string }> = [];
   try {
@@ -94,18 +212,57 @@ async function computePublisherImpact(
       }
     }
   } catch {
-    // ignore lobby listing errors in impact preview
+    incompleteReads.push('shared_lobbies');
   }
 
-  // Count outstanding orders for affected services without exposing buyer PII
+  // Count ALL distinct outstanding orders (reservations, uncertain commitments, and undelivered payments)
+  // including orders for already-removed/deleted offers, without exposing buyer PII.
   const serviceSlugs = new Set(services.map((s) => s.slug));
-  let outstandingOrders = 0;
+  const distinctKeys = new Set<string>();
+  let reservations = 0;
+  let submittedOrUncertain = 0;
+  let paidUndelivered = 0;
+
+  if (deps.orderEngine) {
+    try {
+      for (const st of OUTSTANDING_ORDER_STATUSES) {
+        const orders = deps.orderEngine.listOrdersByStatus(st);
+        for (const ord of orders) {
+          if (!matchesTarget(ord.quote.sellerDid) && !serviceSlugs.has(ord.quote.serviceSlug)) continue;
+          const dedupKey = `ord:${ord.orderId}`;
+          if (distinctKeys.has(dedupKey)) continue;
+          distinctKeys.add(dedupKey);
+          if (st === 'reserved' || st === 'approval_pending' || st === 'authorized') {
+            reservations += 1;
+          } else if (st === 'submitted') {
+            submittedOrUncertain += 1;
+          } else {
+            paidUndelivered += 1;
+          }
+        }
+      }
+    } catch {
+      incompleteReads.push('order_engine');
+    }
+  }
+
   try {
-    for (const slug of serviceSlugs) {
-      outstandingOrders += deps.x402Store.countPendingDeliveriesForSlug(slug);
+    const allPending = deps.x402Store.listAllPendingDeliveries();
+    for (const p of allPending) {
+      const matchesBySlug = serviceSlugs.has(p.slug);
+      const matchesByPayTo = Boolean(
+        targetKey &&
+          p.paidRail?.payTo &&
+          resolveCanonicalPublisherKey(`did:ccd:${targetKey.network}:${p.paidRail.payTo.trim()}`)?.accountKey === targetKey.accountKey,
+      );
+      if (!matchesBySlug && !matchesByPayTo) continue;
+      const dedupKey = p.orderId ? `ord:${p.orderId}` : `pend:${p.slug}:${p.paymentIdentifier || p.txHash}`;
+      if (distinctKeys.has(dedupKey)) continue;
+      distinctKeys.add(dedupKey);
+      paidUndelivered += 1;
     }
   } catch {
-    // optional method
+    incompleteReads.push('x402_pending_deliveries');
   }
 
   const adminKey = resolveCanonicalPublisherKey(FIXED_PLATFORM_ADMIN_MAINNET_DID);
@@ -116,9 +273,15 @@ async function computePublisherImpact(
   return {
     services,
     packages,
-    outstandingOrders,
+    outstandingOrders: distinctKeys.size,
+    outstandingBreakdown: {
+      reservations,
+      submittedOrUncertain,
+      paidUndelivered,
+    },
     sharedLobbies,
     isSolePlatformAdmin,
+    incompleteReads,
   };
 }
 
@@ -130,7 +293,9 @@ export async function handlePublisherModerationAdminRoutes(
     path === '/api/v1/marketplace/admin/publishers/impact' ||
     path === '/api/v1/marketplace/admin/publishers/suspend' ||
     path === '/api/v1/marketplace/admin/publishers/reinstate' ||
-    path === '/api/v1/marketplace/admin/publisher-events';
+    path === '/api/v1/marketplace/admin/publishers/approve-offer' ||
+    path === '/api/v1/marketplace/admin/publisher-events' ||
+    path === '/api/v1/marketplace/admin/publisher-events/query';
 
   if (!isModerationAdminRoute) return false;
 
@@ -166,7 +331,7 @@ export async function handlePublisherModerationAdminRoutes(
       {
         ok: false,
         code: 'MODERATION_STORE_UNAVAILABLE',
-        error: moderationStore.getUnavailableError() || 'MODERATION_STORE_UNAVAILABLE: Moderation store is unavailable.',
+        error: PUBLIC_MODERATION_UNAVAILABLE_MSG,
       },
       503,
     );
@@ -191,7 +356,7 @@ export async function handlePublisherModerationAdminRoutes(
     }
     const current = moderationStore.checkPublisher(resolved.canonicalDid);
     if (current.unavailable) {
-      json({ ok: false, code: 'MODERATION_STORE_UNAVAILABLE', error: current.error }, 503);
+      json({ ok: false, code: 'MODERATION_STORE_UNAVAILABLE', error: PUBLIC_MODERATION_UNAVAILABLE_MSG }, 503);
       return true;
     }
     const impact = await computePublisherImpact(resolved.canonicalDid, deps);
@@ -203,6 +368,7 @@ export async function handlePublisherModerationAdminRoutes(
         accountKey: resolved.accountKey,
         status: current.status ?? 'active',
         revision: current.revision ?? 0,
+        requiresOfferReview: current.requiresOfferReview ?? false,
         reasonCode: current.reasonCode ?? null,
         caseRef: current.caseRef ?? null,
         appealRef: current.appealRef ?? null,
@@ -221,31 +387,95 @@ export async function handlePublisherModerationAdminRoutes(
       path === '/api/v1/marketplace/admin/publishers/reinstate') &&
     req.method === 'POST'
   ) {
-    const isSuspend = path.endsWith('/suspend');
+    const action = path.endsWith('/suspend') ? 'suspend' : 'reinstate';
     const body = await readBody(req);
-    const decision = isSuspend
-      ? moderationStore.suspendPublisher({
-          actorDid: auth.principal.canonicalDid,
-          targetDid: String(body.targetDid || ''),
-          expectedRevision: Number(body.expectedRevision),
-          idempotencyKey: String(body.idempotencyKey || ''),
-          reasonCode: String(body.reasonCode || ''),
-          caseRef: String(body.caseRef || ''),
-          confirmTargetDid: String(body.confirmTargetDid || ''),
-          nextReviewAt: typeof body.nextReviewAt === 'string' ? body.nextReviewAt : undefined,
-          correlationId,
-        })
-      : moderationStore.reinstatePublisher({
-          actorDid: auth.principal.canonicalDid,
-          targetDid: String(body.targetDid || ''),
-          expectedRevision: Number(body.expectedRevision),
-          idempotencyKey: String(body.idempotencyKey || ''),
-          reasonCode: String(body.reasonCode || ''),
-          caseRef: String(body.caseRef || ''),
-          confirmTargetDid: String(body.confirmTargetDid || ''),
-          nextReviewAt: typeof body.nextReviewAt === 'string' ? body.nextReviewAt : undefined,
-          correlationId,
-        });
+    const rawTarget = String(body.targetDid || '').trim();
+    const resolved = resolveCanonicalPublisherKey(rawTarget);
+    if (!resolved) {
+      json(
+        {
+          ok: false,
+          code: 'INVALID_TARGET_DID',
+          error: 'targetDid must be a valid network-bound did:ccd:(mainnet|testnet):<address>.',
+        },
+        400,
+      );
+      return true;
+    }
+    const expectedRevision = Number(body.expectedRevision);
+    const idempotencyKey = String(body.idempotencyKey || '').trim();
+    const reasonCode = String(body.reasonCode || '').trim();
+    const caseRef = String(body.caseRef || '').trim();
+    const nextReviewAt = typeof body.nextReviewAt === 'string' && body.nextReviewAt.trim() ? body.nextReviewAt.trim() : undefined;
+
+    // 1. Permit exact idempotent retry cleanly (and reject conflicting key reuse with 409)
+    const idemCheck = moderationStore.lookupIdempotentDecision({
+      actorDid: auth.principal.canonicalDid,
+      targetDid: resolved.canonicalDid,
+      action,
+      expectedRevision,
+      idempotencyKey,
+      reasonCode,
+      caseRef,
+      nextReviewAt,
+    });
+    if (idemCheck.status === 'hit') {
+      const impact = await computePublisherImpact(resolved.canonicalDid, deps);
+      json({ ...idemCheck.response, impact }, 200);
+      return true;
+    }
+    if (idemCheck.status === 'conflict') {
+      json(
+        {
+          ok: false,
+          code: 'IDEMPOTENCY_CONFLICT',
+          error: 'IDEMPOTENCY_CONFLICT: idempotencyKey was already used for a different actor, target, action, or terms.',
+        },
+        409,
+      );
+      return true;
+    }
+
+    // 2. Require fresh wallet authorization bound to the exact action, canonical target, network,
+    //    revision, case, reason, review date, nonce, and expiry!
+    const freshAuth = await verifyFreshAdminActionAuth(
+      body.actionAuth,
+      {
+        action,
+        targetDid: resolved.canonicalDid,
+        network: resolved.network,
+        expectedRevision,
+        caseRef,
+        reasonCode,
+        nextReviewAt: nextReviewAt ?? null,
+      },
+      deps.accountInfoSource,
+    );
+    if (!freshAuth.ok) {
+      json({ ok: false, code: freshAuth.code, error: freshAuth.error }, freshAuth.status);
+      return true;
+    }
+
+    const approvedOffers = Array.isArray(body.approvedOffers)
+      ? (body.approvedOffers as ApprovedOfferRevisionSpec[])
+      : undefined;
+    const decisionInput = {
+      actorDid: auth.principal.canonicalDid,
+      targetDid: resolved.canonicalDid,
+      expectedRevision,
+      idempotencyKey,
+      reasonCode,
+      caseRef,
+      confirmTargetDid: String(body.confirmTargetDid || ''),
+      nextReviewAt,
+      approvedOffers,
+      actionNonce: freshAuth.nonce,
+      correlationId,
+    };
+    const decision =
+      action === 'suspend'
+        ? moderationStore.suspendPublisher(decisionInput)
+        : moderationStore.reinstatePublisher(decisionInput);
     if (!decision.ok) {
       json(decision, decision.status);
       return true;
@@ -255,11 +485,139 @@ export async function handlePublisherModerationAdminRoutes(
     return true;
   }
 
-  // GET /api/v1/marketplace/admin/publisher-events
-  if (path === '/api/v1/marketplace/admin/publisher-events' && req.method === 'GET') {
+  // POST /api/v1/marketplace/admin/publishers/approve-offer
+  if (path === '/api/v1/marketplace/admin/publishers/approve-offer' && req.method === 'POST') {
+    const body = await readBody(req);
+    const resolved = resolveCanonicalPublisherKey(String(body.targetDid || '').trim());
+    if (!resolved) {
+      json(
+        {
+          ok: false,
+          code: 'INVALID_TARGET_DID',
+          error: 'targetDid must be a valid network-bound did:ccd:(mainnet|testnet):<address>.',
+        },
+        400,
+      );
+      return true;
+    }
+    const kind = body.kind === 'service' || body.kind === 'package' ? body.kind : undefined;
+    const slug = String(body.slug || '').trim();
+    const offerRevision = Number(body.offerRevision);
+    const expectedPublisherRevision = Number(body.expectedPublisherRevision);
+    const idempotencyKey = String(body.idempotencyKey || '').trim();
+    const reasonCode = String(body.reasonCode || '').trim();
+    const caseRef = String(body.caseRef || '').trim();
+    if (!kind || !slug || !Number.isInteger(offerRevision) || offerRevision < 1) {
+      json({ ok: false, code: 'INVALID_INPUT', error: 'kind ("service"|"package"), slug, and offerRevision (>=1) are required.' }, 400);
+      return true;
+    }
+
+    const idemCheck = moderationStore.lookupIdempotentDecision({
+      actorDid: auth.principal.canonicalDid,
+      targetDid: resolved.canonicalDid,
+      action: 'approve_offer',
+      expectedRevision: expectedPublisherRevision,
+      idempotencyKey,
+      reasonCode,
+      caseRef,
+      offerKind: kind,
+      offerSlug: slug,
+      offerRevision,
+    });
+    if (idemCheck.status === 'hit') {
+      json(idemCheck.response, 200);
+      return true;
+    }
+    if (idemCheck.status === 'conflict') {
+      json(
+        {
+          ok: false,
+          code: 'IDEMPOTENCY_CONFLICT',
+          error: 'IDEMPOTENCY_CONFLICT: idempotencyKey was already used for a different approval or terms.',
+        },
+        409,
+      );
+      return true;
+    }
+
+    const freshAuth = await verifyFreshAdminActionAuth(
+      body.actionAuth,
+      {
+        action: 'approve_offer',
+        targetDid: resolved.canonicalDid,
+        network: resolved.network,
+        expectedRevision: expectedPublisherRevision,
+        caseRef,
+        reasonCode,
+        nextReviewAt: null,
+        offerKind: kind,
+        offerSlug: slug,
+        offerRevision,
+      },
+      deps.accountInfoSource,
+    );
+    if (!freshAuth.ok) {
+      json({ ok: false, code: freshAuth.code, error: freshAuth.error }, freshAuth.status);
+      return true;
+    }
+
+    const approved = moderationStore.approveOfferForRelist({
+      actorDid: auth.principal.canonicalDid,
+      targetDid: resolved.canonicalDid,
+      kind,
+      slug,
+      offerRevision,
+      expectedPublisherRevision,
+      idempotencyKey,
+      reasonCode,
+      caseRef,
+      confirmTargetDid: String(body.confirmTargetDid || ''),
+      actionNonce: freshAuth.nonce,
+      correlationId,
+    });
+    if (!approved.ok) {
+      json(approved, approved.status);
+      return true;
+    }
+    json(approved, 200);
+    return true;
+  }
+
+  // POST /api/v1/marketplace/admin/publisher-events/query (body-based private search — keeps caseRef out of URLs/logs)
+  if (path === '/api/v1/marketplace/admin/publisher-events/query' && req.method === 'POST') {
+    const body = await readBody(req);
     try {
       const result = moderationStore.listPublisherEvents({
-        caseRef: url.searchParams.get('caseRef') ?? undefined,
+        caseRef: typeof body.caseRef === 'string' ? body.caseRef : undefined,
+        publisherDid: typeof body.publisher === 'string' ? body.publisher : undefined,
+        eventType: typeof body.eventType === 'string' ? body.eventType : undefined,
+        since: typeof body.since === 'string' ? body.since : undefined,
+        until: typeof body.until === 'string' ? body.until : undefined,
+        cursor: typeof body.cursor === 'string' ? body.cursor : undefined,
+        limit: body.limit !== undefined ? Number(body.limit) : undefined,
+      });
+      json({ ok: true, ...result }, 200);
+    } catch {
+      json({ ok: false, code: 'MODERATION_STORE_UNAVAILABLE', error: PUBLIC_MODERATION_UNAVAILABLE_MSG }, 503);
+    }
+    return true;
+  }
+
+  // GET /api/v1/marketplace/admin/publisher-events (rejects sensitive caseRef/reason in URL query string!)
+  if (path === '/api/v1/marketplace/admin/publisher-events' && req.method === 'GET') {
+    if (url.searchParams.has('caseRef') || url.searchParams.has('reason')) {
+      json(
+        {
+          ok: false,
+          code: 'SENSITIVE_QUERY_PARAM_FORBIDDEN',
+          error: 'Restricted case references and reasons are forbidden in URL query strings. Use POST /api/v1/marketplace/admin/publisher-events/query instead.',
+        },
+        400,
+      );
+      return true;
+    }
+    try {
+      const result = moderationStore.listPublisherEvents({
         publisherDid: url.searchParams.get('publisher') ?? undefined,
         eventType: url.searchParams.get('eventType') ?? undefined,
         since: url.searchParams.get('since') ?? undefined,
@@ -268,15 +626,8 @@ export async function handlePublisherModerationAdminRoutes(
         limit: url.searchParams.get('limit') ? Number(url.searchParams.get('limit')) : undefined,
       });
       json({ ok: true, ...result }, 200);
-    } catch (err) {
-      json(
-        {
-          ok: false,
-          code: 'MODERATION_STORE_UNAVAILABLE',
-          error: err instanceof Error ? err.message : String(err),
-        },
-        503,
-      );
+    } catch {
+      json({ ok: false, code: 'MODERATION_STORE_UNAVAILABLE', error: PUBLIC_MODERATION_UNAVAILABLE_MSG }, 503);
     }
     return true;
   }

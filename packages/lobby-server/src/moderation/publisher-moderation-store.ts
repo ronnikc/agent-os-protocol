@@ -7,20 +7,34 @@
  * Security & durability invariants:
  *  - Single authoritative SQLite database (`~/.agent-os-lobby/publisher-moderation.sqlite` by default,
  *    outside the repository checkout, WAL mode, `BEGIN IMMEDIATE` write serialization).
- *  - Distinguishes first-ever initialization from a missing/corrupt previously-initialized database
- *    via a companion initialization sentinel (`<db>.initialized`); NEVER silently recreates an empty
- *    suspension list if the DB disappears — fails closed with `MODERATION_STORE_UNAVAILABLE` (HTTP 503).
+ *  - Restrictive directory (`0o700`) and file (`0o600`) permissions enforced BEFORE and AFTER WAL
+ *    activation on DB, `-wal`, `-shm`, and `.initialized` sidecars.
+ *  - Distinguishes first-ever initialization from a missing, zero-byte, unrelated, missing-table,
+ *    unsupported-schema-version, or swapped previously-initialized database via a store-identity-bound
+ *    initialization sentinel (`<db>.initialized`); NEVER runs DDL before proving database identity and
+ *    NEVER silently recreates an empty suspension list — fails closed with sanitized HTTP 503.
  *  - Keys decisions by `(network, canonical29ByteAccountKey)` so verified Concordium same-account
  *    aliases within ONE network share one authoritative status while mainnet and testnet remain
  *    strictly isolated. Preserves exact case-sensitive DID for audit evidence.
  *  - Never extends admin authority through alias matching (strictly exact `FIXED_PLATFORM_ADMIN_MAINNET_DID`).
- *  - Commits state change, immutable audit event, bound idempotency record, and notification outbox
- *    entry in ONE atomic SQLite `BEGIN IMMEDIATE` transaction.
- *  - Zero in-memory permission cache across processes: every check reads live committed SQLite state.
+ *  - Commits state change, immutable event, bound idempotency record, replay-safe action nonce,
+ *    explicit offer-relist approvals, and notification outbox entry in ONE atomic `BEGIN IMMEDIATE` tx.
+ *  - True cross-process serialization via `withSerializedCheck` (`BEGIN IMMEDIATE` single lock order:
+ *    moderation SQLite -> local store/ledger lock; zero network I/O inside transactions).
+ *  - Independent opaque appeal references (`APL-<12 hex>`) that NEVER contain private `caseRef`.
  */
 
-import { createHash, randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import {
+  chmodSync,
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -31,12 +45,26 @@ import {
   parseStrictConcordiumDid,
 } from '../auth/platform-admin.js';
 
+export const MODERATION_SCHEMA_VERSION = '1' as const;
+export const MODERATION_DB_ENV_VAR = 'AGENT_OS_PUBLISHER_MODERATION_DB_PATH' as const;
+export const PUBLIC_MODERATION_UNAVAILABLE_MSG =
+  'MODERATION_STORE_UNAVAILABLE: Publisher moderation store is unavailable.' as const;
+
+const CORE_REQUIRED_TABLES = [
+  'schema_meta',
+  'publisher_status',
+  'publisher_events',
+  'moderation_idempotency',
+  'notification_outbox',
+] as const;
+
 export type PublisherModerationStatus = 'active' | 'suspended';
 
 export interface PublisherSuspensionCheck {
   suspended: boolean;
   status?: PublisherModerationStatus;
   revision?: number;
+  requiresOfferReview?: boolean;
   reasonCode?: string;
   caseRef?: string;
   appealRef?: string;
@@ -52,6 +80,7 @@ export interface PublisherModerationRecord {
   canonicalDid: string;
   status: PublisherModerationStatus;
   revision: number;
+  requiresOfferReview: boolean;
   reasonCode?: string;
   caseRef?: string;
   appealRef?: string;
@@ -68,6 +97,7 @@ export interface PublisherModerationEvent {
   eventType:
     | 'publisher_suspended'
     | 'publisher_reinstated'
+    | 'offer_relist_approved'
     | 'denied_attempt'
     | 'admin_read'
     | 'store_unavailable';
@@ -88,6 +118,12 @@ export interface PublisherModerationEvent {
   details?: Record<string, unknown>;
 }
 
+export interface ApprovedOfferRevisionSpec {
+  kind: 'service' | 'package';
+  slug: string;
+  revision: number;
+}
+
 export interface ModerationDecisionInput {
   actorDid: string;
   targetDid: string;
@@ -97,8 +133,41 @@ export interface ModerationDecisionInput {
   caseRef: string;
   confirmTargetDid: string;
   nextReviewAt?: string;
+  /** Optional explicit offer revisions reviewed and approved at reinstatement time. */
+  approvedOffers?: ApprovedOfferRevisionSpec[];
+  /** Optional fresh wallet-signed action authorization nonce bound to this decision. */
+  actionNonce?: string;
   correlationId?: string;
   nowIso?: string;
+}
+
+export interface OfferRelistApprovalInput {
+  actorDid: string;
+  targetDid: string;
+  kind: 'service' | 'package';
+  slug: string;
+  offerRevision: number;
+  expectedPublisherRevision: number;
+  idempotencyKey: string;
+  reasonCode: string;
+  caseRef: string;
+  confirmTargetDid: string;
+  actionNonce?: string;
+  correlationId?: string;
+  nowIso?: string;
+}
+
+export interface OfferRelistApprovalResult {
+  ok: true;
+  decisionId: string;
+  network: 'mainnet' | 'testnet';
+  targetDid: string;
+  publisherRevision: number;
+  kind: 'service' | 'package';
+  slug: string;
+  offerRevision: number;
+  approvedAt: string;
+  idempotentReplay: boolean;
 }
 
 export interface ModerationDecisionResult {
@@ -106,6 +175,7 @@ export interface ModerationDecisionResult {
   decisionId: string;
   status: PublisherModerationStatus;
   revision: number;
+  requiresOfferReview: boolean;
   network: 'mainnet' | 'testnet';
   targetDid: string;
   accountKey: string;
@@ -114,6 +184,7 @@ export interface ModerationDecisionResult {
   appealRef?: string;
   effectiveAt: string;
   nextReviewAt?: string;
+  approvedOffers?: ApprovedOfferRevisionSpec[];
   idempotentReplay: boolean;
 }
 
@@ -128,6 +199,8 @@ export interface ModerationDecisionError {
     | 'SELF_SUSPENSION_FORBIDDEN'
     | 'REVISION_CONFLICT'
     | 'IDEMPOTENCY_CONFLICT'
+    | 'ACTION_NONCE_REUSED'
+    | 'PUBLISHER_STILL_SUSPENDED'
     | 'MODERATION_STORE_UNAVAILABLE';
   error: string;
   currentRevision?: number;
@@ -148,6 +221,46 @@ export interface DeniedAttemptInput {
 export interface PublisherModerationStoreOptions {
   dbPath?: string;
   nowFn?: () => Date;
+}
+
+export interface ModerationActionAuthPayload {
+  action: 'suspend' | 'reinstate' | 'approve_offer';
+  targetDid: string;
+  network: 'mainnet' | 'testnet';
+  expectedRevision: number;
+  caseRef: string;
+  reasonCode: string;
+  nextReviewAt?: string | null;
+  offerKind?: 'service' | 'package';
+  offerSlug?: string;
+  offerRevision?: number;
+  nonce: string;
+  expiresAt: string;
+}
+
+/**
+ * Builds the exact canonical message signed by the fixed mainnet platform admin wallet
+ * for fresh action-bound moderation authorization.
+ */
+export function buildModerationActionAuthMessage(p: ModerationActionAuthPayload): string {
+  const lines = [
+    'agent-os-publisher-moderation-v1',
+    `action=${p.action}`,
+    `target=${p.targetDid}`,
+    `network=${p.network}`,
+    `expectedRevision=${p.expectedRevision}`,
+    `caseRef=${p.caseRef}`,
+    `reasonCode=${p.reasonCode}`,
+    `nextReviewAt=${p.nextReviewAt ? String(p.nextReviewAt).trim() : ''}`,
+  ];
+  if (p.action === 'approve_offer') {
+    lines.push(`offerKind=${p.offerKind ?? ''}`);
+    lines.push(`offerSlug=${p.offerSlug ?? ''}`);
+    lines.push(`offerRevision=${p.offerRevision ?? ''}`);
+  }
+  lines.push(`nonce=${p.nonce}`);
+  lines.push(`expiresAt=${p.expiresAt}`);
+  return lines.join('\n');
 }
 
 export function resolveCanonicalPublisherKey(
@@ -183,21 +296,73 @@ function sanitizeText(raw: unknown, maxLen = 160): string {
     .slice(0, maxLen);
 }
 
+function safeChmod(targetPath: string, mode: number): void {
+  try {
+    if (existsSync(targetPath)) {
+      chmodSync(targetPath, mode);
+    }
+  } catch {
+    // Windows / restricted FS ignore
+  }
+}
+
+interface ParsedSentinel {
+  schemaVersion?: number;
+  storeId?: string;
+  initializedAt?: string;
+}
+
+function parseSentinelFile(sentinelPath: string): ParsedSentinel | null {
+  try {
+    const raw = readFileSync(sentinelPath, 'utf8').trim();
+    if (!raw) return null;
+    if (raw.startsWith('{')) {
+      const parsed = JSON.parse(raw) as ParsedSentinel;
+      if (!parsed || typeof parsed !== 'object') return null;
+      return parsed;
+    }
+    return { schemaVersion: 1 };
+  } catch {
+    return null;
+  }
+}
+
 export class PublisherModerationStore {
   readonly dbPath: string;
   private readonly sentinelPath: string;
   private readonly nowFn: () => Date;
   private db: DatabaseSync | null = null;
+  private storeId: string | null = null;
+  private dbIno: number | null = null;
+  private txDepth = 0;
   private unavailableError: string | null = null;
 
   constructor(options: PublisherModerationStoreOptions = {}) {
     this.dbPath =
       options.dbPath?.trim() ||
-      process.env.AGENT_OS_MODERATION_DB_PATH?.trim() ||
+      process.env[MODERATION_DB_ENV_VAR]?.trim() ||
       join(homedir(), '.agent-os-lobby', 'publisher-moderation.sqlite');
     this.sentinelPath = `${this.dbPath}.initialized`;
     this.nowFn = options.nowFn ?? (() => new Date());
     this.initialize();
+  }
+
+  private enforcePrivatePermissions(): void {
+    safeChmod(dirname(this.dbPath), 0o700);
+    safeChmod(this.dbPath, 0o600);
+    safeChmod(`${this.dbPath}-wal`, 0o600);
+    safeChmod(`${this.dbPath}-shm`, 0o600);
+    safeChmod(this.sentinelPath, 0o600);
+  }
+
+  private markUnavailable(): void {
+    if (this.db) {
+      try {
+        this.db.close();
+      } catch {}
+    }
+    this.db = null;
+    this.unavailableError = PUBLIC_MODERATION_UNAVAILABLE_MSG;
   }
 
   private initialize(): void {
@@ -206,114 +371,299 @@ export class PublisherModerationStore {
       if (!existsSync(dir)) {
         mkdirSync(dir, { recursive: true, mode: 0o700 });
       }
+      safeChmod(dir, 0o700);
+
       const dbExists = existsSync(this.dbPath);
       const sentinelExists = existsSync(this.sentinelPath);
+
       if (sentinelExists && !dbExists) {
-        this.unavailableError =
-          'MODERATION_STORE_UNAVAILABLE: Previously initialized publisher moderation database is missing; refusing to recreate an empty suspension list.';
-        this.db = null;
+        this.markUnavailable();
         return;
       }
-      const db = new DatabaseSync(this.dbPath);
-      db.exec(`
-        PRAGMA journal_mode = WAL;
-        PRAGMA busy_timeout = 5000;
-        PRAGMA synchronous = FULL;
-        CREATE TABLE IF NOT EXISTS schema_meta (
-          key TEXT PRIMARY KEY,
-          value TEXT NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS publisher_status (
-          network TEXT NOT NULL,
-          account_key TEXT NOT NULL,
-          canonical_did TEXT NOT NULL,
-          status TEXT NOT NULL CHECK(status IN ('active','suspended')),
-          revision INTEGER NOT NULL,
-          reason_code TEXT,
-          case_ref TEXT,
-          appeal_ref TEXT,
-          reviewing_admin TEXT,
-          effective_at TEXT,
-          next_review_at TEXT,
-          updated_at TEXT NOT NULL,
-          PRIMARY KEY (network, account_key)
-        );
-        CREATE TABLE IF NOT EXISTS publisher_events (
-          event_seq INTEGER PRIMARY KEY AUTOINCREMENT,
-          event_id TEXT UNIQUE NOT NULL,
-          timestamp TEXT NOT NULL,
-          event_type TEXT NOT NULL,
-          network TEXT NOT NULL,
-          account_key TEXT NOT NULL,
-          target_did TEXT NOT NULL,
-          actor_did TEXT NOT NULL,
-          claimed_did TEXT,
-          resource_id TEXT,
-          revision_before INTEGER,
-          revision_after INTEGER,
-          status_before TEXT,
-          status_after TEXT,
-          reason_code TEXT,
-          case_ref TEXT,
-          decision_id TEXT,
-          correlation_id TEXT,
-          details_json TEXT
-        );
-        CREATE INDEX IF NOT EXISTS idx_pub_events_target ON publisher_events(network, account_key, event_seq DESC);
-        CREATE INDEX IF NOT EXISTS idx_pub_events_case ON publisher_events(case_ref, event_seq DESC);
-        CREATE TABLE IF NOT EXISTS moderation_idempotency (
-          idempotency_key TEXT PRIMARY KEY,
-          actor_did TEXT NOT NULL,
-          target_key TEXT NOT NULL,
-          action TEXT NOT NULL,
-          terms_digest TEXT NOT NULL,
-          decision_id TEXT NOT NULL,
-          response_json TEXT NOT NULL,
-          created_at TEXT NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS notification_outbox (
-          outbox_id TEXT PRIMARY KEY,
-          event_id TEXT NOT NULL,
-          decision_id TEXT,
-          created_at TEXT NOT NULL,
-          status TEXT NOT NULL,
-          payload_json TEXT NOT NULL
-        );
-      `);
-      db.prepare(`INSERT OR IGNORE INTO schema_meta(key, value) VALUES ('schema_version', '1')`).run();
-      db.prepare(`INSERT OR IGNORE INTO schema_meta(key, value) VALUES ('initialized', '1')`).run();
-      try {
-        chmodSync(this.dbPath, 0o600);
-      } catch {
-        // Windows / restricted FS ignore
+
+      if (sentinelExists || dbExists) {
+        // Existing / previously initialized installation:
+        // PROVE database identity, supported schema version, required tables, and integrity
+        // BEFORE running ANY DDL or enabling WAL!
+        if (!dbExists) {
+          this.markUnavailable();
+          return;
+        }
+        const st = statSync(this.dbPath);
+        if (!st.isFile() || st.size === 0) {
+          this.markUnavailable();
+          return;
+        }
+        const sentinel = sentinelExists ? parseSentinelFile(this.sentinelPath) : null;
+        if (sentinelExists && !sentinel) {
+          this.markUnavailable();
+          return;
+        }
+        if (sentinel?.schemaVersion !== undefined && String(sentinel.schemaVersion) !== MODERATION_SCHEMA_VERSION) {
+          this.markUnavailable();
+          return;
+        }
+
+        const db = new DatabaseSync(this.dbPath);
+        try {
+          db.exec('PRAGMA busy_timeout = 5000;');
+          const tableRows = db
+            .prepare(`SELECT name FROM sqlite_master WHERE type = 'table'`)
+            .all() as Array<{ name: string }>;
+          const tableNames = new Set(tableRows.map((r) => String(r.name)));
+          for (const required of CORE_REQUIRED_TABLES) {
+            if (!tableNames.has(required)) {
+              db.close();
+              this.markUnavailable();
+              return;
+            }
+          }
+
+          const verRow = db
+            .prepare(`SELECT value FROM schema_meta WHERE key = 'schema_version'`)
+            .get() as { value?: string } | undefined;
+          if (!verRow || String(verRow.value) !== MODERATION_SCHEMA_VERSION) {
+            db.close();
+            this.markUnavailable();
+            return;
+          }
+
+          const initRow = db
+            .prepare(`SELECT value FROM schema_meta WHERE key = 'initialized'`)
+            .get() as { value?: string } | undefined;
+          if (!initRow || String(initRow.value) !== '1') {
+            db.close();
+            this.markUnavailable();
+            return;
+          }
+
+          const storeIdRow = db
+            .prepare(`SELECT value FROM schema_meta WHERE key = 'store_id'`)
+            .get() as { value?: string } | undefined;
+          if (sentinel?.storeId) {
+            if (!storeIdRow?.value || String(storeIdRow.value) !== sentinel.storeId) {
+              db.close();
+              this.markUnavailable();
+              return;
+            }
+          }
+
+          const qcRow = db.prepare('PRAGMA quick_check').get() as Record<string, unknown> | undefined;
+          const qcVal = qcRow ? String(Object.values(qcRow)[0] ?? '') : '';
+          if (qcVal.toLowerCase() !== 'ok') {
+            db.close();
+            this.markUnavailable();
+            return;
+          }
+
+          // Validate publisher_status consistency (must be readable and contain only valid statuses)
+          const badStatus = db
+            .prepare(`SELECT COUNT(*) AS c FROM publisher_status WHERE status NOT IN ('active','suspended') OR revision < 0`)
+            .get() as { c?: number } | undefined;
+          if (Number(badStatus?.c || 0) > 0) {
+            db.close();
+            this.markUnavailable();
+            return;
+          }
+
+          // Valid v1 store proven! Now ensure v1 additive columns/auxiliary tables & WAL mode safely.
+          const resolvedStoreId = storeIdRow?.value ? String(storeIdRow.value) : randomUUID();
+          if (!storeIdRow?.value) {
+            db.prepare(`INSERT OR IGNORE INTO schema_meta(key, value) VALUES ('store_id', ?)`).run(resolvedStoreId);
+          }
+          this.ensureAdditiveV1Objects(db);
+          db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;');
+
+          if (!sentinelExists || !sentinel?.storeId) {
+            writeFileSync(
+              this.sentinelPath,
+              JSON.stringify({
+                schemaVersion: Number(MODERATION_SCHEMA_VERSION),
+                storeId: resolvedStoreId,
+                initializedAt: sentinel?.initializedAt ?? this.nowFn().toISOString(),
+              }) + '\n',
+              { mode: 0o600 },
+            );
+          }
+
+          this.db = db;
+          this.storeId = resolvedStoreId;
+          this.dbIno = Number(statSync(this.dbPath).ino || 0);
+          this.unavailableError = null;
+          this.enforcePrivatePermissions();
+          return;
+        } catch {
+          try {
+            db.close();
+          } catch {}
+          this.markUnavailable();
+          return;
+        }
       }
-      if (!sentinelExists) {
+
+      // First-ever clean initialization (neither DB nor sentinel exists):
+      // Pre-create DB file with 0o600 BEFORE opening SQLite / WAL so permissions never start world-readable.
+      const fd = openSync(this.dbPath, 'wx', 0o600);
+      closeSync(fd);
+      safeChmod(this.dbPath, 0o600);
+
+      const newStoreId = randomUUID();
+      const db = new DatabaseSync(this.dbPath);
+      try {
+        db.exec(`
+          PRAGMA journal_mode = WAL;
+          PRAGMA busy_timeout = 5000;
+          PRAGMA synchronous = FULL;
+          CREATE TABLE schema_meta (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+          );
+          CREATE TABLE publisher_status (
+            network TEXT NOT NULL,
+            account_key TEXT NOT NULL,
+            canonical_did TEXT NOT NULL,
+            status TEXT NOT NULL CHECK(status IN ('active','suspended')),
+            revision INTEGER NOT NULL,
+            requires_offer_review INTEGER NOT NULL DEFAULT 0,
+            reason_code TEXT,
+            case_ref TEXT,
+            appeal_ref TEXT,
+            reviewing_admin TEXT,
+            effective_at TEXT,
+            next_review_at TEXT,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (network, account_key)
+          );
+          CREATE TABLE publisher_events (
+            event_seq INTEGER PRIMARY KEY AUTOINCREMENT,
+            event_id TEXT UNIQUE NOT NULL,
+            timestamp TEXT NOT NULL,
+            event_type TEXT NOT NULL,
+            network TEXT NOT NULL,
+            account_key TEXT NOT NULL,
+            target_did TEXT NOT NULL,
+            actor_did TEXT NOT NULL,
+            claimed_did TEXT,
+            resource_id TEXT,
+            revision_before INTEGER,
+            revision_after INTEGER,
+            status_before TEXT,
+            status_after TEXT,
+            reason_code TEXT,
+            case_ref TEXT,
+            decision_id TEXT,
+            correlation_id TEXT,
+            details_json TEXT
+          );
+          CREATE INDEX idx_pub_events_target ON publisher_events(network, account_key, event_seq DESC);
+          CREATE INDEX idx_pub_events_case ON publisher_events(case_ref, event_seq DESC);
+          CREATE TABLE moderation_idempotency (
+            idempotency_key TEXT PRIMARY KEY,
+            actor_did TEXT NOT NULL,
+            target_key TEXT NOT NULL,
+            action TEXT NOT NULL,
+            terms_digest TEXT NOT NULL,
+            decision_id TEXT NOT NULL,
+            response_json TEXT NOT NULL,
+            created_at TEXT NOT NULL
+          );
+          CREATE TABLE notification_outbox (
+            outbox_id TEXT PRIMARY KEY,
+            event_id TEXT NOT NULL,
+            decision_id TEXT,
+            created_at TEXT NOT NULL,
+            status TEXT NOT NULL,
+            payload_json TEXT NOT NULL
+          );
+        `);
+        this.ensureAdditiveV1Objects(db);
+        db.prepare(`INSERT INTO schema_meta(key, value) VALUES ('schema_version', ?)`).run(MODERATION_SCHEMA_VERSION);
+        db.prepare(`INSERT INTO schema_meta(key, value) VALUES ('initialized', '1')`).run();
+        db.prepare(`INSERT INTO schema_meta(key, value) VALUES ('store_id', ?)`).run(newStoreId);
+        // Trigger a tiny write so -wal/-shm exist immediately and get 0o600 permissions before returning.
         writeFileSync(
           this.sentinelPath,
-          JSON.stringify({ schemaVersion: 1, initializedAt: this.nowFn().toISOString() }) + '\n',
+          JSON.stringify({
+            schemaVersion: Number(MODERATION_SCHEMA_VERSION),
+            storeId: newStoreId,
+            initializedAt: this.nowFn().toISOString(),
+          }) + '\n',
           { mode: 0o600 },
         );
+        this.db = db;
+        this.storeId = newStoreId;
+        this.dbIno = Number(statSync(this.dbPath).ino || 0);
+        this.unavailableError = null;
+        this.enforcePrivatePermissions();
+      } catch {
+        try {
+          db.close();
+        } catch {}
+        this.markUnavailable();
       }
-      this.db = db;
-      this.unavailableError = null;
-    } catch (err) {
-      this.db = null;
-      this.unavailableError = `MODERATION_STORE_UNAVAILABLE: ${err instanceof Error ? err.message : String(err)}`;
+    } catch {
+      this.markUnavailable();
     }
+  }
+
+  private ensureAdditiveV1Objects(db: DatabaseSync): void {
+    const cols = db.prepare(`PRAGMA table_info(publisher_status)`).all() as Array<{ name: string }>;
+    if (!cols.some((c) => c.name === 'requires_offer_review')) {
+      db.exec(`ALTER TABLE publisher_status ADD COLUMN requires_offer_review INTEGER NOT NULL DEFAULT 0;`);
+    }
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS offer_relist_approvals (
+        network TEXT NOT NULL,
+        account_key TEXT NOT NULL,
+        reinstatement_revision INTEGER NOT NULL,
+        offer_kind TEXT NOT NULL CHECK(offer_kind IN ('service','package')),
+        slug TEXT NOT NULL,
+        approved_revision INTEGER NOT NULL,
+        approved_by TEXT NOT NULL,
+        approved_at TEXT NOT NULL,
+        PRIMARY KEY (network, account_key, reinstatement_revision, offer_kind, slug)
+      );
+      CREATE TABLE IF NOT EXISTS authorized_operations (
+        operation_key TEXT PRIMARY KEY,
+        network TEXT NOT NULL,
+        account_key TEXT NOT NULL,
+        publisher_revision INTEGER NOT NULL,
+        operation TEXT NOT NULL,
+        resource_id TEXT,
+        authorized_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS used_action_nonces (
+        nonce TEXT PRIMARY KEY,
+        idempotency_key TEXT NOT NULL,
+        used_at TEXT NOT NULL
+      );
+    `);
   }
 
   private ensureAvailableDb(): DatabaseSync | null {
     if (this.unavailableError || !this.db) return null;
-    if (existsSync(this.sentinelPath) && !existsSync(this.dbPath)) {
-      this.unavailableError =
-        'MODERATION_STORE_UNAVAILABLE: Previously initialized publisher moderation database is no longer present on disk.';
-      try {
-        this.db.close();
-      } catch {}
-      this.db = null;
+    try {
+      if (!existsSync(this.dbPath) || !existsSync(this.sentinelPath)) {
+        this.markUnavailable();
+        return null;
+      }
+      const st = statSync(this.dbPath);
+      if (!st.isFile() || st.size === 0) {
+        this.markUnavailable();
+        return null;
+      }
+      if (this.dbIno && st.ino && Number(st.ino) !== this.dbIno) {
+        this.markUnavailable();
+        return null;
+      }
+      // Re-tighten WAL/SHM permissions if SQLite recreated them after checkpoint/restart.
+      safeChmod(`${this.dbPath}-wal`, 0o600);
+      safeChmod(`${this.dbPath}-shm`, 0o600);
+      return this.db;
+    } catch {
+      this.markUnavailable();
       return null;
     }
-    return this.db;
   }
 
   isAvailable(): boolean {
@@ -325,11 +675,36 @@ export class PublisherModerationStore {
     return this.unavailableError;
   }
 
+  getStoreId(): string | null {
+    return this.storeId;
+  }
+
   close(): void {
     try {
       this.db?.close();
     } catch {}
     this.db = null;
+  }
+
+  private readStatusRow(db: DatabaseSync, network: 'mainnet' | 'testnet', accountKey: string) {
+    return db
+      .prepare(
+        `SELECT status, revision, requires_offer_review, reason_code, case_ref, appeal_ref, effective_at, next_review_at
+         FROM publisher_status
+         WHERE network = ? AND account_key = ?`,
+      )
+      .get(network, accountKey) as
+      | {
+          status: PublisherModerationStatus;
+          revision: number;
+          requires_offer_review: number;
+          reason_code: string | null;
+          case_ref: string | null;
+          appeal_ref: string | null;
+          effective_at: string | null;
+          next_review_at: string | null;
+        }
+      | undefined;
   }
 
   /**
@@ -342,58 +717,214 @@ export class PublisherModerationStore {
       return {
         suspended: false,
         unavailable: true,
-        error: this.unavailableError || 'MODERATION_STORE_UNAVAILABLE: Moderation store is unavailable.',
+        error: PUBLIC_MODERATION_UNAVAILABLE_MSG,
       };
     }
     const key = resolveCanonicalPublisherKey(publisherDid);
     if (!key) {
-      return { suspended: false, status: 'active', revision: 0 };
+      return { suspended: false, status: 'active', revision: 0, requiresOfferReview: false };
     }
     try {
-      const row = db
-        .prepare(
-          `SELECT status, revision, reason_code, case_ref, appeal_ref, effective_at, next_review_at
-           FROM publisher_status
-           WHERE network = ? AND account_key = ?`,
-        )
-        .get(key.network, key.accountKey) as
-        | {
-            status: PublisherModerationStatus;
-            revision: number;
-            reason_code: string | null;
-            case_ref: string | null;
-            appeal_ref: string | null;
-            effective_at: string | null;
-            next_review_at: string | null;
-          }
-        | undefined;
+      const row = this.readStatusRow(db, key.network, key.accountKey);
       if (!row) {
-        return { suspended: false, status: 'active', revision: 0 };
+        return { suspended: false, status: 'active', revision: 0, requiresOfferReview: false };
       }
       return {
         suspended: row.status === 'suspended',
         status: row.status,
         revision: Number(row.revision || 0),
+        requiresOfferReview: Number(row.requires_offer_review || 0) === 1,
         reasonCode: row.reason_code ?? undefined,
         caseRef: row.case_ref ?? undefined,
         appealRef: row.appeal_ref ?? undefined,
         effectiveAt: row.effective_at ?? undefined,
         nextReviewAt: row.next_review_at ?? undefined,
       };
-    } catch (err) {
-      this.unavailableError = `MODERATION_STORE_UNAVAILABLE: ${err instanceof Error ? err.message : String(err)}`;
+    } catch {
+      this.markUnavailable();
       return {
         suspended: false,
         unavailable: true,
-        error: this.unavailableError,
+        error: PUBLIC_MODERATION_UNAVAILABLE_MSG,
       };
     }
   }
 
-  withSerializedCheck<T>(publisherDid: string, fn: (check: PublisherSuspensionCheck) => T): T {
-    // Re-read committed SQLite state immediately at the mutation boundary without holding a DB lock over network I/O.
-    const check = this.checkPublisher(publisherDid);
-    return fn(check);
+  /**
+   * Checks whether a specific offer revision is eligible for public discovery and new sales.
+   * For a reinstated publisher (`requires_offer_review = 1`), affected offers remain hidden/non-sellable
+   * until the fixed platform admin explicitly approves that exact `(kind, slug, revision)`!
+   */
+  isOfferApprovedForListing(
+    publisherDid: string,
+    kind: 'service' | 'package',
+    slug: string,
+    revision: number,
+  ): { allowed: boolean; unavailable?: boolean; reason?: string; error?: string } {
+    const db = this.ensureAvailableDb();
+    if (!db) {
+      return { allowed: false, unavailable: true, error: PUBLIC_MODERATION_UNAVAILABLE_MSG };
+    }
+    const key = resolveCanonicalPublisherKey(publisherDid);
+    if (!key) return { allowed: true };
+    try {
+      const row = this.readStatusRow(db, key.network, key.accountKey);
+      if (!row) return { allowed: true };
+      if (row.status === 'suspended') {
+        return { allowed: false, reason: 'PUBLISHER_SUSPENDED' };
+      }
+      if (Number(row.requires_offer_review || 0) !== 1) {
+        return { allowed: true };
+      }
+      const cleanSlug = String(slug || '').trim();
+      const appr = db
+        .prepare(
+          `SELECT approved_revision
+           FROM offer_relist_approvals
+           WHERE network = ? AND account_key = ? AND reinstatement_revision = ? AND offer_kind = ? AND slug = ?`,
+        )
+        .get(key.network, key.accountKey, Number(row.revision), kind, cleanSlug) as
+        | { approved_revision: number }
+        | undefined;
+      if (appr && Number(appr.approved_revision) === Number(revision)) {
+        return { allowed: true };
+      }
+      return { allowed: false, reason: 'OFFER_RELIST_REVIEW_REQUIRED' };
+    } catch {
+      this.markUnavailable();
+      return { allowed: false, unavailable: true, error: PUBLIC_MODERATION_UNAVAILABLE_MSG };
+    }
+  }
+
+  /**
+   * Cross-process serialized authorization boundary (`BEGIN IMMEDIATE` on moderation SQLite).
+   * Single lock order: moderation SQLite -> local merchant/ledger lock. Never hold over network I/O!
+   * Strictly linearizes suspension decisions against final local writes, debits, and dispatch claims.
+   */
+  withSerializedCheck<T>(
+    publisherDid: string,
+    fn: (check: PublisherSuspensionCheck) => T,
+    meta?: { operation?: string; resourceId?: string; operationKey?: string },
+  ): T {
+    const db = this.ensureAvailableDb();
+    if (!db) {
+      return fn({
+        suspended: false,
+        unavailable: true,
+        error: PUBLIC_MODERATION_UNAVAILABLE_MSG,
+      });
+    }
+    const startedOuterTx = this.txDepth === 0;
+    if (startedOuterTx) {
+      try {
+        db.exec('BEGIN IMMEDIATE');
+      } catch {
+        this.markUnavailable();
+        return fn({
+          suspended: false,
+          unavailable: true,
+          error: PUBLIC_MODERATION_UNAVAILABLE_MSG,
+        });
+      }
+    }
+    this.txDepth += 1;
+    try {
+      const check = this.checkPublisher(publisherDid);
+      const result = fn(check);
+      if (!check.suspended && !check.unavailable && meta?.operationKey) {
+        const key = resolveCanonicalPublisherKey(publisherDid);
+        if (key) {
+          db.prepare(
+            `INSERT OR IGNORE INTO authorized_operations(
+               operation_key, network, account_key, publisher_revision, operation, resource_id, authorized_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          ).run(
+            sanitizeText(meta.operationKey, 160),
+            key.network,
+            key.accountKey,
+            Number(check.revision ?? 0),
+            sanitizeText(meta.operation || 'local_commit', 80),
+            meta.resourceId ? sanitizeText(meta.resourceId, 120) : null,
+            this.nowFn().toISOString(),
+          );
+        }
+      }
+      if (startedOuterTx) {
+        db.exec('COMMIT');
+        this.enforcePrivatePermissions();
+      }
+      return result;
+    } catch (err) {
+      if (startedOuterTx) {
+        try {
+          db.exec('ROLLBACK');
+        } catch {}
+      }
+      throw err;
+    } finally {
+      this.txDepth = Math.max(0, this.txDepth - 1);
+    }
+  }
+
+  /**
+   * Read-only lookup for an exact idempotent retry of a previous admin moderation decision.
+   * Allows exact retries to succeed cleanly without requiring a second fresh wallet signature.
+   */
+  lookupIdempotentDecision(input: {
+    actorDid: string;
+    targetDid: string;
+    action: 'suspend' | 'reinstate' | 'approve_offer';
+    expectedRevision: number;
+    idempotencyKey: string;
+    reasonCode: string;
+    caseRef: string;
+    nextReviewAt?: string;
+    offerKind?: 'service' | 'package';
+    offerSlug?: string;
+    offerRevision?: number;
+  }): { status: 'hit'; response: ModerationDecisionResult | OfferRelistApprovalResult } | { status: 'conflict' } | { status: 'miss' } {
+    const db = this.ensureAvailableDb();
+    if (!db) return { status: 'miss' };
+    const target = resolveCanonicalPublisherKey(input.targetDid);
+    const idempotencyKey = sanitizeText(input.idempotencyKey, 128);
+    if (!target || !idempotencyKey) return { status: 'miss' };
+    const targetKey = `${target.network}:${target.accountKey}`;
+    const termsDigest = this.computeTermsDigest({
+      action: input.action,
+      targetKey,
+      targetDid: target.canonicalDid,
+      expectedRevision: Number(input.expectedRevision),
+      reasonCode: sanitizeText(input.reasonCode, 80),
+      caseRef: sanitizeText(input.caseRef, 80),
+      nextReviewAt: input.nextReviewAt ? sanitizeText(input.nextReviewAt, 40) : null,
+      offerKind: input.offerKind,
+      offerSlug: input.offerSlug,
+      offerRevision: input.offerRevision,
+    });
+    const row = db
+      .prepare(
+        `SELECT actor_did, target_key, action, terms_digest, response_json
+         FROM moderation_idempotency
+         WHERE idempotency_key = ?`,
+      )
+      .get(idempotencyKey) as
+      | { actor_did: string; target_key: string; action: string; terms_digest: string; response_json: string }
+      | undefined;
+    if (!row) return { status: 'miss' };
+    if (
+      row.actor_did === input.actorDid &&
+      row.target_key === targetKey &&
+      row.action === input.action &&
+      row.terms_digest === termsDigest
+    ) {
+      const parsed = JSON.parse(row.response_json);
+      return { status: 'hit', response: { ...parsed, idempotentReplay: true } };
+    }
+    return { status: 'conflict' };
+  }
+
+  private computeTermsDigest(fields: Record<string, unknown>): string {
+    return sha256Hex(JSON.stringify(fields));
   }
 
   getPublisherRecord(publisherDid: string): PublisherModerationRecord | null {
@@ -403,7 +934,8 @@ export class PublisherModerationStore {
     if (!key) return null;
     const row = db
       .prepare(
-        `SELECT network, account_key, canonical_did, status, revision, reason_code, case_ref, appeal_ref, reviewing_admin, effective_at, next_review_at, updated_at
+        `SELECT network, account_key, canonical_did, status, revision, requires_offer_review,
+                reason_code, case_ref, appeal_ref, reviewing_admin, effective_at, next_review_at, updated_at
          FROM publisher_status
          WHERE network = ? AND account_key = ?`,
       )
@@ -415,6 +947,7 @@ export class PublisherModerationStore {
       canonicalDid: row.canonical_did,
       status: row.status,
       revision: Number(row.revision),
+      requiresOfferReview: Number(row.requires_offer_review || 0) === 1,
       reasonCode: row.reason_code ?? undefined,
       caseRef: row.case_ref ?? undefined,
       appealRef: row.appeal_ref ?? undefined,
@@ -431,6 +964,225 @@ export class PublisherModerationStore {
 
   reinstatePublisher(input: ModerationDecisionInput): ModerationDecisionResult | ModerationDecisionError {
     return this.applyDecision('reinstate', input);
+  }
+
+  /**
+   * Explicitly approves a reviewed offer revision (`service` or `package`) for a reinstated publisher
+   * before that offer becomes publicly visible/sellable again. Does NOT lift pre-existing quarantines,
+   * pauses, deleted slug locks, or package revocations.
+   */
+  approveOfferForRelist(
+    input: OfferRelistApprovalInput,
+  ): OfferRelistApprovalResult | ModerationDecisionError {
+    if (!isPlatformAdminDid(input.actorDid)) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'ADMIN_REQUIRED',
+        error: 'Only the verified fixed mainnet platform admin can approve offer relisting.',
+      };
+    }
+    const db = this.ensureAvailableDb();
+    if (!db) {
+      return { ok: false, status: 503, code: 'MODERATION_STORE_UNAVAILABLE', error: PUBLIC_MODERATION_UNAVAILABLE_MSG };
+    }
+    const target = resolveCanonicalPublisherKey(input.targetDid);
+    if (!target) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'INVALID_TARGET_DID',
+        error: 'targetDid must be a valid network-bound did:ccd:(mainnet|testnet):<address>.',
+      };
+    }
+    if (String(input.confirmTargetDid || '').trim() !== target.canonicalDid) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'CONFIRMATION_MISMATCH',
+        error: 'confirmTargetDid must exactly match targetDid.',
+      };
+    }
+    const expectedRev = Number(input.expectedPublisherRevision);
+    const offerRev = Number(input.offerRevision);
+    const slug = sanitizeText(input.slug, 120);
+    const idempotencyKey = sanitizeText(input.idempotencyKey, 128);
+    const reasonCode = sanitizeText(input.reasonCode, 80);
+    const caseRef = sanitizeText(input.caseRef, 80);
+    const actionNonce = input.actionNonce ? sanitizeText(input.actionNonce, 128) : undefined;
+    const correlationId = input.correlationId ? sanitizeText(input.correlationId, 128) : undefined;
+    if (
+      (input.kind !== 'service' && input.kind !== 'package') ||
+      !slug ||
+      !Number.isInteger(offerRev) ||
+      offerRev < 1 ||
+      !Number.isInteger(expectedRev) ||
+      expectedRev < 1 ||
+      !idempotencyKey ||
+      !reasonCode ||
+      !caseRef
+    ) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'INVALID_INPUT',
+        error: 'Valid kind, slug, offerRevision (>=1), expectedPublisherRevision (>=1), idempotencyKey, reasonCode, and caseRef are required.',
+      };
+    }
+    const targetKey = `${target.network}:${target.accountKey}`;
+    const termsDigest = this.computeTermsDigest({
+      action: 'approve_offer',
+      targetKey,
+      targetDid: target.canonicalDid,
+      expectedRevision: expectedRev,
+      reasonCode,
+      caseRef,
+      nextReviewAt: null,
+      offerKind: input.kind,
+      offerSlug: slug,
+      offerRevision: offerRev,
+    });
+    const nowIso = input.nowIso || this.nowFn().toISOString();
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const existingIdem = db
+        .prepare(
+          `SELECT actor_did, target_key, action, terms_digest, response_json
+           FROM moderation_idempotency
+           WHERE idempotency_key = ?`,
+        )
+        .get(idempotencyKey) as
+        | { actor_did: string; target_key: string; action: string; terms_digest: string; response_json: string }
+        | undefined;
+      if (existingIdem) {
+        db.exec('ROLLBACK');
+        if (
+          existingIdem.actor_did === input.actorDid &&
+          existingIdem.target_key === targetKey &&
+          existingIdem.action === 'approve_offer' &&
+          existingIdem.terms_digest === termsDigest
+        ) {
+          const parsed = JSON.parse(existingIdem.response_json) as OfferRelistApprovalResult;
+          return { ...parsed, idempotentReplay: true };
+        }
+        return {
+          ok: false,
+          status: 409,
+          code: 'IDEMPOTENCY_CONFLICT',
+          error: 'IDEMPOTENCY_CONFLICT: idempotencyKey was already used for a different approval or terms.',
+        };
+      }
+      if (actionNonce) {
+        const usedNonce = db
+          .prepare(`SELECT idempotency_key FROM used_action_nonces WHERE nonce = ?`)
+          .get(actionNonce) as { idempotency_key: string } | undefined;
+        if (usedNonce && usedNonce.idempotency_key !== idempotencyKey) {
+          db.exec('ROLLBACK');
+          return {
+            ok: false,
+            status: 409,
+            code: 'ACTION_NONCE_REUSED',
+            error: 'ACTION_NONCE_REUSED: Fresh wallet action authorization nonce was already consumed.',
+          };
+        }
+      }
+      const currentRow = this.readStatusRow(db, target.network, target.accountKey);
+      const currentRev = currentRow ? Number(currentRow.revision) : 0;
+      const currentStatus: PublisherModerationStatus = currentRow ? currentRow.status : 'active';
+      if (currentStatus === 'suspended') {
+        db.exec('ROLLBACK');
+        return {
+          ok: false,
+          status: 409,
+          code: 'PUBLISHER_STILL_SUSPENDED',
+          error: 'Cannot approve offer relisting while publisher is still suspended.',
+          currentRevision: currentRev,
+          currentStatus,
+        };
+      }
+      if (currentRev !== expectedRev) {
+        db.exec('ROLLBACK');
+        return {
+          ok: false,
+          status: 409,
+          code: 'REVISION_CONFLICT',
+          error: `REVISION_CONFLICT: expectedPublisherRevision=${expectedRev} does not match current revision=${currentRev}.`,
+          currentRevision: currentRev,
+          currentStatus,
+        };
+      }
+
+      const decisionId = `mod_rel_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
+      const eventId = `mod_evt_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
+      db.prepare(
+        `INSERT INTO offer_relist_approvals(
+           network, account_key, reinstatement_revision, offer_kind, slug, approved_revision, approved_by, approved_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(network, account_key, reinstatement_revision, offer_kind, slug) DO UPDATE SET
+           approved_revision = excluded.approved_revision,
+           approved_by = excluded.approved_by,
+           approved_at = excluded.approved_at`,
+      ).run(target.network, target.accountKey, currentRev, input.kind, slug, offerRev, input.actorDid, nowIso);
+
+      db.prepare(
+        `INSERT INTO publisher_events(
+           event_id, timestamp, event_type, network, account_key, target_did, actor_did,
+           resource_id, revision_before, revision_after, status_before, status_after,
+           reason_code, case_ref, decision_id, correlation_id, details_json
+         ) VALUES (?, ?, 'offer_relist_approved', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        eventId,
+        nowIso,
+        target.network,
+        target.accountKey,
+        target.canonicalDid,
+        input.actorDid,
+        `${input.kind}:${slug}@rev${offerRev}`,
+        currentRev,
+        currentRev,
+        currentStatus,
+        currentStatus,
+        reasonCode,
+        caseRef,
+        decisionId,
+        correlationId ?? null,
+        JSON.stringify({ kind: input.kind, slug, offerRevision: offerRev }),
+      );
+
+      const response: OfferRelistApprovalResult = {
+        ok: true,
+        decisionId,
+        network: target.network,
+        targetDid: target.canonicalDid,
+        publisherRevision: currentRev,
+        kind: input.kind,
+        slug,
+        offerRevision: offerRev,
+        approvedAt: nowIso,
+        idempotentReplay: false,
+      };
+      db.prepare(
+        `INSERT INTO moderation_idempotency(
+           idempotency_key, actor_did, target_key, action, terms_digest, decision_id, response_json, created_at
+         ) VALUES (?, ?, ?, 'approve_offer', ?, ?, ?, ?)`,
+      ).run(idempotencyKey, input.actorDid, targetKey, termsDigest, decisionId, JSON.stringify(response), nowIso);
+      if (actionNonce) {
+        db.prepare(`INSERT INTO used_action_nonces(nonce, idempotency_key, used_at) VALUES (?, ?, ?)`).run(
+          actionNonce,
+          idempotencyKey,
+          nowIso,
+        );
+      }
+      db.exec('COMMIT');
+      this.enforcePrivatePermissions();
+      return response;
+    } catch {
+      try {
+        db.exec('ROLLBACK');
+      } catch {}
+      return { ok: false, status: 503, code: 'MODERATION_STORE_UNAVAILABLE', error: PUBLIC_MODERATION_UNAVAILABLE_MSG };
+    }
   }
 
   private applyDecision(
@@ -451,7 +1203,7 @@ export class PublisherModerationStore {
         ok: false,
         status: 503,
         code: 'MODERATION_STORE_UNAVAILABLE',
-        error: this.unavailableError || 'MODERATION_STORE_UNAVAILABLE: Moderation store is unavailable.',
+        error: PUBLIC_MODERATION_UNAVAILABLE_MSG,
       };
     }
     const target = resolveCanonicalPublisherKey(input.targetDid);
@@ -494,6 +1246,7 @@ export class PublisherModerationStore {
     const reasonCode = sanitizeText(input.reasonCode, 80);
     const caseRef = sanitizeText(input.caseRef, 80);
     const nextReviewAt = input.nextReviewAt ? sanitizeText(input.nextReviewAt, 40) : undefined;
+    const actionNonce = input.actionNonce ? sanitizeText(input.actionNonce, 128) : undefined;
     const correlationId = input.correlationId ? sanitizeText(input.correlationId, 128) : undefined;
     if (!Number.isInteger(expectedRev) || expectedRev < 0 || !idempotencyKey || !reasonCode || !caseRef) {
       return {
@@ -512,21 +1265,34 @@ export class PublisherModerationStore {
       };
     }
 
+    const approvedOffers: ApprovedOfferRevisionSpec[] = Array.isArray(input.approvedOffers)
+      ? input.approvedOffers
+          .filter(
+            (o) =>
+              o &&
+              (o.kind === 'service' || o.kind === 'package') &&
+              typeof o.slug === 'string' &&
+              o.slug.trim().length > 0 &&
+              Number.isInteger(Number(o.revision)) &&
+              Number(o.revision) >= 1,
+          )
+          .map((o) => ({ kind: o.kind, slug: o.slug.trim(), revision: Number(o.revision) }))
+      : [];
+
     const targetKey = `${target.network}:${target.accountKey}`;
-    const termsDigest = sha256Hex(
-      JSON.stringify({
-        action,
-        targetKey,
-        targetDid: target.canonicalDid,
-        expectedRevision: expectedRev,
-        reasonCode,
-        caseRef,
-        nextReviewAt: nextReviewAt ?? null,
-      }),
-    );
+    const termsDigest = this.computeTermsDigest({
+      action,
+      targetKey,
+      targetDid: target.canonicalDid,
+      expectedRevision: expectedRev,
+      reasonCode,
+      caseRef,
+      nextReviewAt: nextReviewAt ?? null,
+    });
 
     const nowIso = input.nowIso || this.nowFn().toISOString();
     const targetStatus: PublisherModerationStatus = action === 'suspend' ? 'suspended' : 'active';
+    const requiresOfferReview = action === 'reinstate' ? 1 : 0;
     const eventType = action === 'suspend' ? 'publisher_suspended' : 'publisher_reinstated';
 
     db.exec('BEGIN IMMEDIATE');
@@ -560,16 +1326,23 @@ export class PublisherModerationStore {
         };
       }
 
+      if (actionNonce) {
+        const usedNonce = db
+          .prepare(`SELECT idempotency_key FROM used_action_nonces WHERE nonce = ?`)
+          .get(actionNonce) as { idempotency_key: string } | undefined;
+        if (usedNonce && usedNonce.idempotency_key !== idempotencyKey) {
+          db.exec('ROLLBACK');
+          return {
+            ok: false,
+            status: 409,
+            code: 'ACTION_NONCE_REUSED',
+            error: 'ACTION_NONCE_REUSED: Fresh wallet action authorization nonce was already consumed.',
+          };
+        }
+      }
+
       // 2. Check optimistic concurrency expectedRevision
-      const currentRow = db
-        .prepare(
-          `SELECT status, revision, appeal_ref
-           FROM publisher_status
-           WHERE network = ? AND account_key = ?`,
-        )
-        .get(target.network, target.accountKey) as
-        | { status: PublisherModerationStatus; revision: number; appeal_ref: string | null }
-        | undefined;
+      const currentRow = this.readStatusRow(db, target.network, target.accountKey);
       const currentRev = currentRow ? Number(currentRow.revision) : 0;
       const currentStatus: PublisherModerationStatus = currentRow ? currentRow.status : 'active';
       if (currentRev !== expectedRev) {
@@ -588,21 +1361,21 @@ export class PublisherModerationStore {
       const decisionId = `mod_dec_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
       const eventId = `mod_evt_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
       const outboxId = `mod_out_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
+      // Independent opaque appeal ID — NEVER embeds or derives from private `caseRef`!
       const appealRef =
-        action === 'suspend'
-          ? `APPEAL-${caseRef.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 24)}-${decisionId.slice(-6).toUpperCase()}`
-          : undefined;
+        action === 'suspend' ? `APL-${randomBytes(6).toString('hex').toUpperCase()}` : undefined;
 
       // 3. Upsert authoritative publisher_status row
       db.prepare(
         `INSERT INTO publisher_status(
-           network, account_key, canonical_did, status, revision, reason_code, case_ref, appeal_ref,
-           reviewing_admin, effective_at, next_review_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           network, account_key, canonical_did, status, revision, requires_offer_review,
+           reason_code, case_ref, appeal_ref, reviewing_admin, effective_at, next_review_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(network, account_key) DO UPDATE SET
            canonical_did = excluded.canonical_did,
            status = excluded.status,
            revision = excluded.revision,
+           requires_offer_review = excluded.requires_offer_review,
            reason_code = excluded.reason_code,
            case_ref = excluded.case_ref,
            appeal_ref = excluded.appeal_ref,
@@ -616,6 +1389,7 @@ export class PublisherModerationStore {
         target.canonicalDid,
         targetStatus,
         nextRev,
+        requiresOfferReview,
         reasonCode,
         caseRef,
         appealRef ?? null,
@@ -624,6 +1398,22 @@ export class PublisherModerationStore {
         nextReviewAt ?? null,
         nowIso,
       );
+
+      // 3b. Record any explicitly reviewed offer revisions approved during reinstatement
+      if (action === 'reinstate' && approvedOffers.length > 0) {
+        const insOffer = db.prepare(
+          `INSERT INTO offer_relist_approvals(
+             network, account_key, reinstatement_revision, offer_kind, slug, approved_revision, approved_by, approved_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(network, account_key, reinstatement_revision, offer_kind, slug) DO UPDATE SET
+             approved_revision = excluded.approved_revision,
+             approved_by = excluded.approved_by,
+             approved_at = excluded.approved_at`,
+        );
+        for (const o of approvedOffers) {
+          insOffer.run(target.network, target.accountKey, nextRev, o.kind, o.slug, o.revision, input.actorDid, nowIso);
+        }
+      }
 
       // 4. Append immutable publisher_events row
       db.prepare(
@@ -648,7 +1438,12 @@ export class PublisherModerationStore {
         caseRef,
         decisionId,
         correlationId ?? null,
-        JSON.stringify({ nextReviewAt: nextReviewAt ?? null, appealRef: appealRef ?? null }),
+        JSON.stringify({
+          nextReviewAt: nextReviewAt ?? null,
+          appealRef: appealRef ?? null,
+          requiresOfferReview: requiresOfferReview === 1,
+          approvedOffersCount: approvedOffers.length,
+        }),
       );
 
       const response: ModerationDecisionResult = {
@@ -656,6 +1451,7 @@ export class PublisherModerationStore {
         decisionId,
         status: targetStatus,
         revision: nextRev,
+        requiresOfferReview: requiresOfferReview === 1,
         network: target.network,
         targetDid: target.canonicalDid,
         accountKey: target.accountKey,
@@ -664,10 +1460,11 @@ export class PublisherModerationStore {
         ...(appealRef ? { appealRef } : {}),
         effectiveAt: nowIso,
         ...(nextReviewAt ? { nextReviewAt } : {}),
+        ...(approvedOffers.length > 0 ? { approvedOffers } : {}),
         idempotentReplay: false,
       };
 
-      // 5. Commit idempotency record
+      // 5. Commit idempotency record + consumed action nonce
       db.prepare(
         `INSERT INTO moderation_idempotency(
            idempotency_key, actor_did, target_key, action, terms_digest, decision_id, response_json, created_at
@@ -682,8 +1479,15 @@ export class PublisherModerationStore {
         JSON.stringify(response),
         nowIso,
       );
+      if (actionNonce) {
+        db.prepare(`INSERT INTO used_action_nonces(nonce, idempotency_key, used_at) VALUES (?, ?, ?)`).run(
+          actionNonce,
+          idempotencyKey,
+          nowIso,
+        );
+      }
 
-      // 6. Commit notification outbox record in the SAME transaction
+      // 6. Commit notification outbox record in the SAME transaction (minimal payload — no raw case notes)
       db.prepare(
         `INSERT INTO notification_outbox(outbox_id, event_id, decision_id, created_at, status, payload_json)
          VALUES (?, ?, ?, ?, 'pending', ?)`,
@@ -695,7 +1499,6 @@ export class PublisherModerationStore {
         JSON.stringify({
           eventType,
           decisionId,
-          caseRef,
           network: target.network,
           revision: nextRev,
           effectiveAt: nowIso,
@@ -703,8 +1506,9 @@ export class PublisherModerationStore {
       );
 
       db.exec('COMMIT');
+      this.enforcePrivatePermissions();
       return response;
-    } catch (err) {
+    } catch {
       try {
         db.exec('ROLLBACK');
       } catch {}
@@ -712,7 +1516,7 @@ export class PublisherModerationStore {
         ok: false,
         status: 503,
         code: 'MODERATION_STORE_UNAVAILABLE',
-        error: `MODERATION_STORE_UNAVAILABLE: ${err instanceof Error ? err.message : String(err)}`,
+        error: PUBLIC_MODERATION_UNAVAILABLE_MSG,
       };
     }
   }
@@ -763,7 +1567,7 @@ export class PublisherModerationStore {
   } = {}): { events: PublisherModerationEvent[]; nextCursor: string | null } {
     const db = this.ensureAvailableDb();
     if (!db) {
-      throw new Error(this.unavailableError || 'MODERATION_STORE_UNAVAILABLE');
+      throw new Error(PUBLIC_MODERATION_UNAVAILABLE_MSG);
     }
     const where: string[] = [];
     const params: any[] = [];

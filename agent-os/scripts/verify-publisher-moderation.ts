@@ -27,8 +27,15 @@
  */
 
 import assert from 'node:assert/strict';
-import { createHash, generateKeyPairSync } from 'node:crypto';
-import { mkdtempSync, rmSync, unlinkSync } from 'node:fs';
+import { createHash, generateKeyPairSync, randomBytes } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import {
+  PublisherModerationStore,
+  buildModerationActionAuthMessage,
+} from '../../packages/lobby-server/src/moderation/publisher-moderation-store.js';
+import { publishMarketplacePackage } from './marketplace-cli.js';
+import { copyFileSync, existsSync, mkdtempSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as ccdSdk from '@concordium/web-sdk';
@@ -64,10 +71,97 @@ function makeSellerToken(canonicalDid: string): string {
   return issueSessionToken(canonicalDid, 'seller-studio');
 }
 
+// Local stores only. No seller backend, chain reader or live payment is used.
+function reviewModerationBoundaries(dir: string): string[] {
+  const failures: string[] = [];
+  const seller = makeAddress(31).address;
+  const publisherDid = 'did:ccd:mainnet:' + seller;
+  const payer = makeAddress(111).address;
+  const ownerDid = 'did:ccd:mainnet:' + payer;
+  const decision = {
+    actorDid: FIXED_PLATFORM_ADMIN_MAINNET_DID, targetDid: publisherDid, confirmTargetDid: publisherDid,
+    expectedRevision: 0, idempotencyKey: 'fixture-review-01', caseRef: 'private-case-internal', reasonCode: 'REVIEW',
+  };
+  for (const damage of ['valid', 'missing', 'zero', 'unrelated', 'missing-table', 'future-version']) {
+    const dbPath = join(dir, 'mod-' + damage + '.sqlite');
+    const original = new PublisherModerationStore({ dbPath });
+    try {
+      assert.equal(original.suspendPublisher(decision).ok, true);
+      assert.equal(original.checkPublisher(publisherDid).suspended, true);
+    } finally {
+      original.close();
+    }
+    if (damage === 'missing' || damage === 'unrelated') unlinkSync(dbPath);
+    if (damage === 'zero') writeFileSync(dbPath, '');
+    if (damage === 'unrelated' || damage === 'missing-table' || damage === 'future-version') {
+      const db = new DatabaseSync(dbPath);
+      try {
+        if (damage === 'unrelated') db.exec('CREATE TABLE other(id INTEGER)');
+        if (damage === 'missing-table') db.exec('DROP TABLE publisher_status');
+        if (damage === 'future-version') db.exec("UPDATE schema_meta SET value='2' WHERE key='schema_version'");
+      } finally {
+        db.close();
+      }
+    }
+    const recovered = new PublisherModerationStore({ dbPath });
+    try {
+      const result = recovered.checkPublisher(publisherDid);
+      if (damage === 'valid') {
+        assert.equal(result.suspended, true, 'Clean restart lost suspension');
+      } else if (recovered.isAvailable() || !result.unavailable) {
+        failures.push('Previously initialized store accepted ' + damage);
+      }
+    } finally {
+      recovered.close();
+    }
+  }
+
+  // Model the exact ordering: worker A reads active, B commits, A attempts a first claim.
+  const dbPath = join(dir, 'mod-two-writers.sqlite');
+  const reader = new PublisherModerationStore({ dbPath });
+  const writer = new PublisherModerationStore({ dbPath });
+  try {
+    const opts = { persistPath: join(dir, 'claim.json'), seedDefaults: false, publisherModerationPolicy: reader };
+    const merchant = new X402ServiceMarketplaceStore(opts);
+    const slug = 'review-claim';
+    merchant.publishService({
+      publisherDid, mode: 'create', slug, title: 'Local review', description: 'Synthetic fixture',
+      outputType: 'text/markdown', executionMode: 'lobby-api', provider: 'openai', backendReady: true, status: 'active',
+      paymentRails: [{ chain: 'ccd:mainnet', asset: 'CCD', amountDisplay: '1', payTo: seller }],
+    });
+    const paymentIdentifier = 'pi_synthetic_0001';
+    const txHash = 'a'.repeat(64);
+    const network = 'ccd:mainnet';
+    const lookup = { paymentIdentifier, txHash, network, ownerScope: ownerDid };
+    merchant.verifyAndConsumePayment(slug, {
+      paymentId: 'pay_synthetic_1', paymentIdentifier, network, asset: 'CCD', payTo: seller,
+      amountDisplay: '1', payer, txHash,
+    }, { ownerDid, paymentIdentifier, originalInput: { prompt: 'local only' } });
+    assert.equal(reader.checkPublisher(publisherDid).suspended, false);
+    assert.equal(writer.suspendPublisher(decision).ok, true);
+    const current = reader.checkPublisher(publisherDid);
+    assert.equal(current.suspended, true);
+    if (current.appealRef?.includes(decision.caseRef)) failures.push('Appeal reference contains restricted case reference');
+    assert.equal(merchant.listServices({ activeOnly: true }).length, 0);
+    const claim = merchant.claimPendingProviderDispatch(slug, lookup, {
+      attemptClaimId: 'review-suspended', fallbackOperationKey: 'review-local-only',
+    });
+    const saved = new X402ServiceMarketplaceStore(opts).getPendingDeliveryByLookup(slug, lookup);
+    if (claim.outcome !== 'reconciliation_required' || !saved || saved.providerStatus === 'in_flight') {
+      failures.push('Paid request must survive suspension without a new dispatch claim');
+    }
+  } finally {
+    writer.close();
+    reader.close();
+  }
+  return failures;
+}
+
 async function main(): Promise<void> {
   console.log('\n=== PR A Verification: Durable Publisher Suspension, Moderation API & Multi-Process Enforcement ===');
   const tmpDir = mkdtempSync(join(tmpdir(), 'aos-pub-mod-'));
   try {
+    const reviewFailures = reviewModerationBoundaries(tmpDir);
     const sellerA = makeAddress(31);
     const sellerAAlias = ccdSdk.AccountAddress.getAlias(sellerA.obj, 9).address;
     const sellerB = makeAddress(73);
@@ -83,6 +177,72 @@ async function main(): Promise<void> {
     const buyerForeignMainnetDid = `did:ccd:mainnet:${buyerForeign.address}`;
     const adminMainnetDid = FIXED_PLATFORM_ADMIN_MAINNET_DID;
     const adminTestnetDid = `did:ccd:testnet:${FIXED_PLATFORM_ADMIN_WALLET_ADDRESS}`;
+
+    // Real Ed25519 keypair + mock AccountInfoSource for fresh fixed-admin wallet actionAuth proofs
+    const adminPrivKeyHex = randomBytes(32).toString('hex');
+    const adminPubKeyHex = Buffer.from(
+      await (await import('@noble/ed25519')).getPublicKeyAsync(Buffer.from(adminPrivKeyHex, 'hex')),
+    ).toString('hex');
+    const adminSigner = ccdSdk.buildAccountSigner(adminPrivKeyHex);
+    const adminAccountInfoSource = {
+      getAccountInfo: async (address: string, network: 'mainnet' | 'testnet') => {
+        if (network !== 'mainnet' || address !== FIXED_PLATFORM_ADMIN_WALLET_ADDRESS) return null;
+        return {
+          accountAddress: ccdSdk.AccountAddress.fromBase58(FIXED_PLATFORM_ADMIN_WALLET_ADDRESS),
+          accountThreshold: 1,
+          accountCredentials: {
+            0: {
+              value: {
+                contents: {
+                  credentialPublicKeys: {
+                    threshold: 1,
+                    keys: { 0: { verifyKey: adminPubKeyHex } },
+                  },
+                },
+              },
+            },
+          },
+        } as any;
+      },
+    };
+    let actionNonceCounter = 0;
+    const signAdminActionAuth = async (params: {
+      action: 'suspend' | 'reinstate' | 'approve_offer';
+      targetDid: string;
+      network?: 'mainnet' | 'testnet';
+      expectedRevision: number;
+      caseRef: string;
+      reasonCode: string;
+      nextReviewAt?: string | null;
+      offerKind?: 'service' | 'package';
+      offerSlug?: string;
+      offerRevision?: number;
+      nonce?: string;
+      expiresAt?: string;
+    }) => {
+      const nonce = params.nonce ?? `mod_nonce_${++actionNonceCounter}_${randomBytes(6).toString('hex')}`;
+      const expiresAt = params.expiresAt ?? new Date(Date.now() + 300_000).toISOString();
+      const msg = buildModerationActionAuthMessage({
+        action: params.action,
+        targetDid: params.targetDid,
+        network: params.network ?? 'mainnet',
+        expectedRevision: params.expectedRevision,
+        caseRef: params.caseRef,
+        reasonCode: params.reasonCode,
+        nextReviewAt: params.nextReviewAt ?? null,
+        offerKind: params.offerKind,
+        offerSlug: params.offerSlug,
+        offerRevision: params.offerRevision,
+        nonce,
+        expiresAt,
+      });
+      const signature = await ccdSdk.signMessage(
+        ccdSdk.AccountAddress.fromBase58(FIXED_PLATFORM_ADMIN_WALLET_ADDRESS),
+        msg,
+        adminSigner,
+      );
+      return { nonce, expiresAt, signature };
+    };
 
     const adminTok = makeSellerToken(adminMainnetDid);
     const adminTestnetTok = makeSellerToken(adminTestnetDid);
@@ -129,6 +289,7 @@ async function main(): Promise<void> {
       marketplaceRegistry: registry1,
       moderationDbPath,
       hostedTreasuryWorker,
+      accountInfoSource: adminAccountInfoSource,
     });
 
     // Seed shared lobby owned by Seller B with Seller A as admin member
@@ -406,6 +567,23 @@ async function main(): Promise<void> {
       });
       assert.equal(recTx2.status, 200);
 
+      // Simulate interruption after the hosted submit marker but before the first ledger debit.
+      // Preserve the independent submitted + txHash test above.
+      const interruptedRes = await reserveOrder('idem_interrupted_debit', 'svc-seller-a-live', sellerAMainnetDid, sellerA.address);
+      assert.equal(interruptedRes.status, 200);
+      const interruptedId = ((await interruptedRes.json()) as { order: { orderId: string } }).order.orderId;
+      hostedLedger.reserveHostedOrderHold({
+        orderId: interruptedId, ownerDid: buyer1MainnetDid,
+        purchaseAtomic: '1000000', feeReserveAtomic: '0', feePayer: 'operator',
+      });
+      const submitted = await fetch(base1 + '/api/v1/spend-control/orders/' + encodeURIComponent(interruptedId) + '/submit', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: 'Bearer ' + buyer1Tok },
+        body: JSON.stringify({ attempt: { attemptId: 'hosted_' + interruptedId } }),
+      });
+      assert.equal(submitted.status, 200);
+      assert.equal(((await submitted.json()) as { order: { status: string } }).order.status, 'submitted');
+
       // Seed TWO genuine prior paid orders for Seller A BEFORE suspension:
       //  (a) One already fulfilled with a verified private artifact (recoverable 200 while suspended)
       //  (b) One paid pending delivery (returns 202 reconciliationRequired while suspended AND shows up in impact.outstandingOrders!)
@@ -538,7 +716,14 @@ async function main(): Promise<void> {
         assert.equal(deny.status, 403, `${label} MUST be refused 403 on suspend`);
       }
 
-      // Sole fixed admin CANNOT self-suspend!
+      // Sole fixed admin CANNOT self-suspend (even with valid fresh wallet signature)!
+      const selfSuspendAuth = await signAdminActionAuth({
+        action: 'suspend',
+        targetDid: adminMainnetDid,
+        expectedRevision: 0,
+        caseRef: 'CASE-SELF',
+        reasonCode: 'operator_error',
+      });
       const selfSuspend = await fetch(`${base1}/api/v1/marketplace/admin/publishers/suspend`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${adminTok}` },
@@ -549,6 +734,7 @@ async function main(): Promise<void> {
           reasonCode: 'operator_error',
           caseRef: 'CASE-SELF',
           confirmTargetDid: adminMainnetDid,
+          actionAuth: selfSuspendAuth,
         }),
       });
       assert.equal(selfSuspend.status, 403);
@@ -569,6 +755,7 @@ async function main(): Promise<void> {
         x402ServiceMarketplace: x402Store2,
         marketplaceRegistry: registry2,
         moderationDbPath,
+        accountInfoSource: adminAccountInfoSource,
       });
       const base2 = `http://127.0.0.1:${srv2.port}`;
 
@@ -594,9 +781,84 @@ async function main(): Promise<void> {
         assert.ok(impactJson.impact.services.some((s: any) => s.slug === 'svc-seller-a-live'));
         assert.ok(impactJson.impact.packages.some((p: any) => p.slug === 'seller-a-pack'));
         assert.ok(impactJson.impact.sharedLobbies.length >= 1);
-        assert.equal(impactJson.impact.outstandingOrders, 1, 'Impact preview must count outstanding pending paid deliveries');
+        assert.equal(
+          impactJson.impact.outstandingOrders,
+          4,
+          'Impact preview must count ALL distinct active Spend Control orders (3) + pending paid deliveries (1)',
+        );
+        assert.deepEqual(impactJson.impact.incompleteReads, [], 'Impact preview must have zero incomplete reads on healthy stores');
 
-        // Stale expectedRevision -> 409
+        // Fresh actionAuth enforcement: missing, expired, and tampered signatures MUST be refused 403!
+        const missingAuthRes = await fetch(`${base1}/api/v1/marketplace/admin/publishers/suspend`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', authorization: `Bearer ${adminTok}` },
+          body: JSON.stringify({
+            targetDid: sellerAMainnetDid,
+            expectedRevision: 0,
+            idempotencyKey: 'idem_missing_auth_1',
+            reasonCode: 'abuse_investigation',
+            caseRef: 'CASE-2026-001',
+            confirmTargetDid: sellerAMainnetDid,
+          }),
+        });
+        assert.equal(missingAuthRes.status, 403, 'Suspend without fresh wallet actionAuth MUST fail 403');
+        assert.equal(((await missingAuthRes.json()) as any).code, 'ADMIN_ACTION_AUTH_REQUIRED');
+
+        const expiredAuth = await signAdminActionAuth({
+          action: 'suspend',
+          targetDid: sellerAMainnetDid,
+          expectedRevision: 0,
+          caseRef: 'CASE-2026-001',
+          reasonCode: 'abuse_investigation',
+          expiresAt: new Date(Date.now() - 5_000).toISOString(),
+        });
+        const expiredAuthRes = await fetch(`${base1}/api/v1/marketplace/admin/publishers/suspend`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', authorization: `Bearer ${adminTok}` },
+          body: JSON.stringify({
+            targetDid: sellerAMainnetDid,
+            expectedRevision: 0,
+            idempotencyKey: 'idem_expired_auth_1',
+            reasonCode: 'abuse_investigation',
+            caseRef: 'CASE-2026-001',
+            confirmTargetDid: sellerAMainnetDid,
+            actionAuth: expiredAuth,
+          }),
+        });
+        assert.equal(expiredAuthRes.status, 403, 'Expired actionAuth MUST fail 403');
+        assert.equal(((await expiredAuthRes.json()) as any).code, 'ADMIN_ACTION_AUTH_EXPIRED');
+
+        const wrongTermsAuth = await signAdminActionAuth({
+          action: 'suspend',
+          targetDid: sellerAMainnetDid,
+          expectedRevision: 0,
+          caseRef: 'CASE-WRONG',
+          reasonCode: 'abuse_investigation',
+        });
+        const tamperedAuthRes = await fetch(`${base1}/api/v1/marketplace/admin/publishers/suspend`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', authorization: `Bearer ${adminTok}` },
+          body: JSON.stringify({
+            targetDid: sellerAMainnetDid,
+            expectedRevision: 0,
+            idempotencyKey: 'idem_tampered_auth_1',
+            reasonCode: 'abuse_investigation',
+            caseRef: 'CASE-2026-001',
+            confirmTargetDid: sellerAMainnetDid,
+            actionAuth: wrongTermsAuth,
+          }),
+        });
+        assert.equal(tamperedAuthRes.status, 403, 'Signature bound to different caseRef MUST fail 403');
+        assert.equal(((await tamperedAuthRes.json()) as any).code, 'ADMIN_ACTION_AUTH_INVALID');
+
+        // Stale expectedRevision -> 409 (with valid fresh actionAuth for expectedRevision=99)
+        const staleRevAuth = await signAdminActionAuth({
+          action: 'suspend',
+          targetDid: sellerAMainnetDid,
+          expectedRevision: 99,
+          caseRef: 'CASE-2026-001',
+          reasonCode: 'abuse_investigation',
+        });
         const staleRev = await fetch(`${base1}/api/v1/marketplace/admin/publishers/suspend`, {
           method: 'POST',
           headers: { 'content-type': 'application/json', authorization: `Bearer ${adminTok}` },
@@ -607,11 +869,20 @@ async function main(): Promise<void> {
             reasonCode: 'abuse_investigation',
             caseRef: 'CASE-2026-001',
             confirmTargetDid: sellerAMainnetDid,
+            actionAuth: staleRevAuth,
           }),
         });
         assert.equal(staleRev.status, 409);
 
         // Commit suspension on Process 1 with nextReviewAt in the past (must NEVER auto-reinstate!)
+        const suspendAuth = await signAdminActionAuth({
+          action: 'suspend',
+          targetDid: sellerAMainnetDid,
+          expectedRevision: 0,
+          caseRef: 'CASE-2026-001',
+          reasonCode: 'abuse_investigation',
+          nextReviewAt: '2026-01-01T00:00:00.000Z',
+        });
         const suspendBody = {
           targetDid: sellerAMainnetDid,
           expectedRevision: 0,
@@ -620,6 +891,7 @@ async function main(): Promise<void> {
           caseRef: 'CASE-2026-001',
           confirmTargetDid: sellerAMainnetDid,
           nextReviewAt: '2026-01-01T00:00:00.000Z',
+          actionAuth: suspendAuth,
         };
         const suspRes = await fetch(`${base1}/api/v1/marketplace/admin/publishers/suspend`, {
           method: 'POST',
@@ -633,6 +905,11 @@ async function main(): Promise<void> {
         assert.equal(suspJson.revision, 1);
         assert.ok(suspJson.decisionId);
         assert.ok(suspJson.appealRef);
+        assert.equal(
+          String(suspJson.appealRef).includes('CASE-2026-001'),
+          false,
+          'Public appealRef MUST NOT embed restricted caseRef',
+        );
 
         // Identical retry with same idempotencyKey returns EXACT same decision!
         const retrySusp = await fetch(`${base1}/api/v1/marketplace/admin/publishers/suspend`, {
@@ -652,6 +929,31 @@ async function main(): Promise<void> {
           body: JSON.stringify({ ...suspendBody, reasonCode: 'different_reason' }),
         });
         assert.equal(conflictIdem.status, 409);
+
+        // Reusing the exact same actionAuth nonce under a DIFFERENT idempotencyKey -> 409 ACTION_NONCE_REUSED!
+        const replayedNonceAuth = await signAdminActionAuth({
+          action: 'reinstate',
+          targetDid: sellerAMainnetDid,
+          expectedRevision: 1,
+          caseRef: 'CASE-2026-001',
+          reasonCode: 'replay_attempt',
+          nonce: suspendAuth.nonce,
+        });
+        const replayedNonceRes = await fetch(`${base1}/api/v1/marketplace/admin/publishers/reinstate`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', authorization: `Bearer ${adminTok}` },
+          body: JSON.stringify({
+            targetDid: sellerAMainnetDid,
+            expectedRevision: 1,
+            idempotencyKey: 'idem_replay_nonce_1',
+            reasonCode: 'replay_attempt',
+            caseRef: 'CASE-2026-001',
+            confirmTargetDid: sellerAMainnetDid,
+            actionAuth: replayedNonceAuth,
+          }),
+        });
+        assert.equal(replayedNonceRes.status, 409, 'Reusing an already-consumed actionAuth nonce MUST fail 409');
+        assert.equal(((await replayedNonceRes.json()) as any).code, 'ACTION_NONCE_REUSED');
 
         // IMMEDIATELY release Process 2 (warm cache): Seller A AND same-network 29-byte alias MUST be blocked!
         for (const [label, tok] of [
@@ -812,9 +1114,20 @@ async function main(): Promise<void> {
       const forgedResv = await reserveOrder('idem_forged_seller_did', 'svc-seller-a-live', sellerBMainnetDid, sellerA.address);
       assert.equal(forgedResv.status, 410, 'Reservation MUST use authoritative listing sellerDid, never caller-supplied replacement DID');
 
+      // Generic /submit on a proven-unsubmitted reserved order for a suspended publisher MUST fail closed 410!
+      const blockedSubmit1 = await fetch(
+        `${base1}/api/v1/spend-control/orders/${encodeURIComponent(preSuspOrd1.orderId)}/submit`,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', authorization: `Bearer ${buyer1Tok}` },
+          body: JSON.stringify({ attemptId: 'att_blocked_suspended_1' }),
+        },
+      );
+      assert.equal(blockedSubmit1.status, 410, 'Generic /submit MUST block new submission for suspended publisher');
+
       // Proven-unsubmitted preSuspOrd1: settle-internal MUST fail closed 410, release hosted hold & Spend Control hold ONCE, zero debit!
       const balBeforeSettle = hostedLedger.getOwnerBalances(buyer1MainnetDid);
-      assert.equal(balBeforeSettle.heldAtomic, '2000000', 'Both preSuspOrd1 and preSuspOrd2 holds active before settle');
+      assert.equal(balBeforeSettle.heldAtomic, '3000000', 'All three synthetic holds active before settle');
 
       const blockedSettle1 = await fetch(
         `${base1}/api/v1/hosted-balance/orders/${encodeURIComponent(preSuspOrd1.orderId)}/settle-internal`,
@@ -826,8 +1139,8 @@ async function main(): Promise<void> {
       );
       assert.equal(blockedSettle1.status, 410, 'settle-internal MUST block suspended publisher before debit');
       const balAfterSettle = hostedLedger.getOwnerBalances(buyer1MainnetDid);
-      assert.equal(balAfterSettle.heldAtomic, '1000000', 'Proven-unsubmitted hold MUST be released once while submitted order #2 hold stays preserved!');
-      assert.equal(balAfterSettle.availableAtomic, '19000000', 'Buyer balance MUST NOT be debited for proven-unsubmitted suspended order');
+      assert.equal(balAfterSettle.heldAtomic, '2000000', 'Release only the proven-unsubmitted hold and preserve both uncertain holds');
+      assert.equal(balAfterSettle.availableAtomic, '18000000', 'Buyer balance MUST NOT be debited for proven-unsubmitted suspended order');
 
       // Verify submitted/uncertain order #2 still preserves its txHash and status!
       const ord2StatusRes = await fetch(
@@ -838,6 +1151,19 @@ async function main(): Promise<void> {
       const ord2Json = (await ord2StatusRes.json()) as { order: { status: string; submissionAttempt?: { txHash?: string } } };
       assert.equal(ord2Json.order.status, 'submitted');
       assert.equal(ord2Json.order.submissionAttempt?.txHash, txHash2);
+
+      const dueBefore = hostedLedger.getSellerPayableAtomic(sellerAMainnetDid);
+      const resumed = await fetch(base1 + '/api/v1/hosted-balance/orders/' + encodeURIComponent(interruptedId) + '/settle-internal', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: 'Bearer ' + buyer1Tok },
+        body: '{}',
+      });
+      const afterRetry = hostedLedger.getOwnerBalances(buyer1MainnetDid);
+      if (![202, 409, 410].includes(resumed.status) ||
+          hostedLedger.getSellerPayableAtomic(sellerAMainnetDid) !== dueBefore ||
+          afterRetry.heldAtomic !== balAfterSettle.heldAtomic || afterRetry.availableAtomic !== balAfterSettle.availableAtomic) {
+        reviewFailures.push('Interrupted submission created a first payable or changed an uncertain hold during suspension');
+      }
 
       // Legitimate owner withdrawal continues unaffected!
       const wRes = hostedLedger.requestWithdrawal({
@@ -996,8 +1322,15 @@ async function main(): Promise<void> {
       assert.equal(wsBuyerListing.status, 200, 'Unrelated buyer bounty creation in shared lobby MUST remain operational');
 
       // -----------------------------------------------------------------------
-      // 7. Reinstatement Preserves Pre-Existing Containment + Audit Trail
+      // 7. Reinstatement Requires Explicit Offer Review + Preserves Containment + Private Audit Query
       // -----------------------------------------------------------------------
+      const reinAuth = await signAdminActionAuth({
+        action: 'reinstate',
+        targetDid: sellerAMainnetDid,
+        expectedRevision: 1,
+        caseRef: 'CASE-2026-001',
+        reasonCode: 'review_cleared',
+      });
       const reinRes = await fetch(`${base1}/api/v1/marketplace/admin/publishers/reinstate`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${adminTok}` },
@@ -1008,12 +1341,14 @@ async function main(): Promise<void> {
           reasonCode: 'review_cleared',
           caseRef: 'CASE-2026-001',
           confirmTargetDid: sellerAMainnetDid,
+          actionAuth: reinAuth,
         }),
       });
       assert.equal(reinRes.status, 200);
       const reinJson = (await reinRes.json()) as any;
       assert.equal(reinJson.status, 'active');
       assert.equal(reinJson.revision, 2);
+      assert.equal(reinJson.requiresOfferReview, true, 'Reinstatement MUST require explicit post-reinstatement offer approval before relisting');
 
       // Pre-existing paused, quarantined, and deleted-quarantined services MUST stay locked/deleted!
       assert.equal(x402Store1.getService('svc-seller-a-paused')?.status, 'paused');
@@ -1022,9 +1357,102 @@ async function main(): Promise<void> {
       const recreateDeleted = await createSvc(base1, sellerATok, 'svc-seller-a-deleted', 'Recreate Deleted', sellerA.address);
       assert.equal(recreateDeleted.status, 403, 'Deleted quarantined slug lock MUST survive publisher reinstatement');
 
-      // Package A becomes visible again (temporary suspension did NOT permanently revoke keys!)
+      // Prior offers MUST NOT auto-relist on reinstatement alone!
+      const dirBeforeReview = (await (await fetch(`${base1}/x402/directory.json`)).json()) as { services: Array<{ slug: string }> };
+      assert.equal(
+        dirBeforeReview.services.some((s) => s.slug === 'svc-seller-a-live'),
+        false,
+        'Previously live service MUST remain hidden after reinstatement until exact revision is explicitly approved',
+      );
+      const pkgDetailBeforeReview = await fetch(`${base1}/api/v1/marketplace/packages/seller-a-pack`);
+      assert.equal(
+        pkgDetailBeforeReview.status,
+        404,
+        'Previously live package MUST remain hidden after reinstatement until exact revision is explicitly approved',
+      );
+      const resvBeforeReview = await reserveOrder('idem_before_offer_review', 'svc-seller-a-live', sellerAMainnetDid, sellerA.address);
+      assert.equal(resvBeforeReview.status, 410, 'Order reservation MUST fail closed 410 while offer awaits post-reinstatement review');
+
+      // Explicitly approve svc-seller-a-live (exact revision) -> ONLY that service becomes visible!
+      const svcRev = x402Store1.getService('svc-seller-a-live')?.revision ?? 1;
+      const approveSvcAuth = await signAdminActionAuth({
+        action: 'approve_offer',
+        targetDid: sellerAMainnetDid,
+        expectedRevision: 2,
+        caseRef: 'CASE-2026-001',
+        reasonCode: 'offer_reviewed',
+        offerKind: 'service',
+        offerSlug: 'svc-seller-a-live',
+        offerRevision: svcRev,
+      });
+      const approveSvcRes = await fetch(`${base1}/api/v1/marketplace/admin/publishers/approve-offer`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${adminTok}` },
+        body: JSON.stringify({
+          targetDid: sellerAMainnetDid,
+          kind: 'service',
+          slug: 'svc-seller-a-live',
+          offerRevision: svcRev,
+          expectedPublisherRevision: 2,
+          idempotencyKey: 'idem_approve_svc_a_1',
+          reasonCode: 'offer_reviewed',
+          caseRef: 'CASE-2026-001',
+          confirmTargetDid: sellerAMainnetDid,
+          actionAuth: approveSvcAuth,
+        }),
+      });
+      assert.equal(approveSvcRes.status, 200);
+      const dirAfterSvcApprove = (await (await fetch(`${base1}/x402/directory.json`)).json()) as { services: Array<{ slug: string }> };
+      assert.equal(dirAfterSvcApprove.services.some((s) => s.slug === 'svc-seller-a-live'), true, 'Approved service revision becomes visible');
+      assert.equal((await fetch(`${base1}/api/v1/marketplace/packages/seller-a-pack`)).status, 404, 'Unapproved package remains hidden');
+
+      // Explicitly approve seller-a-pack (revision 1) -> package becomes visible again (temporary suspension did NOT revoke keys!)
+      const approvePkgAuth = await signAdminActionAuth({
+        action: 'approve_offer',
+        targetDid: sellerAMainnetDid,
+        expectedRevision: 2,
+        caseRef: 'CASE-2026-001',
+        reasonCode: 'offer_reviewed',
+        offerKind: 'package',
+        offerSlug: 'seller-a-pack',
+        offerRevision: 1,
+      });
+      const approvePkgRes = await fetch(`${base1}/api/v1/marketplace/admin/publishers/approve-offer`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${adminTok}` },
+        body: JSON.stringify({
+          targetDid: sellerAMainnetDid,
+          kind: 'package',
+          slug: 'seller-a-pack',
+          offerRevision: 1,
+          expectedPublisherRevision: 2,
+          idempotencyKey: 'idem_approve_pkg_a_1',
+          reasonCode: 'offer_reviewed',
+          caseRef: 'CASE-2026-001',
+          confirmTargetDid: sellerAMainnetDid,
+          actionAuth: approvePkgAuth,
+        }),
+      });
+      assert.equal(approvePkgRes.status, 200);
       const pkgDetailAfter = await fetch(`${base1}/api/v1/marketplace/packages/seller-a-pack`);
-      assert.equal(pkgDetailAfter.status, 200, 'Reinstated publisher package must be visible again without permanent key revocation');
+      assert.equal(pkgDetailAfter.status, 200, 'Approved reinstated publisher package must be visible again without permanent key revocation');
+
+      // Restricted caseRef MUST be rejected in URL query strings, and searchable via POST body!
+      const badQueryRes = await fetch(`${base1}/api/v1/marketplace/admin/publisher-events?caseRef=CASE-2026-001`, {
+        headers: { authorization: `Bearer ${adminTok}` },
+      });
+      assert.equal(badQueryRes.status, 400, 'caseRef in GET query string MUST be refused 400');
+      assert.equal(((await badQueryRes.json()) as any).code, 'SENSITIVE_QUERY_PARAM_FORBIDDEN');
+
+      const postQueryRes = await fetch(`${base1}/api/v1/marketplace/admin/publisher-events/query`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${adminTok}` },
+        body: JSON.stringify({ caseRef: 'CASE-2026-001', limit: 20 }),
+      });
+      assert.equal(postQueryRes.status, 200, 'POST /publisher-events/query must support private caseRef filtering');
+      const postQueryJson = (await postQueryRes.json()) as any;
+      assert.ok(postQueryJson.events.some((e: any) => e.eventType === 'publisher_suspended'));
+      assert.ok(postQueryJson.events.some((e: any) => e.eventType === 'offer_relist_approved'));
 
       // Cursor-paginated publisher-events audit endpoint returns immutable history including denied attempt!
       const evRes1 = await fetch(`${base1}/api/v1/marketplace/admin/publisher-events?limit=2`, {
@@ -1049,6 +1477,96 @@ async function main(): Promise<void> {
       assert.notEqual(spoofEvent.eventId, 'caller-corr-spoof-1', 'Server must generate its own eventId');
       assert.equal(spoofEvent.actorDid, sellerAMainnetDid, 'Spoof attempt must attribute actor=Seller A');
       assert.equal(spoofEvent.claimedDid, sellerBMainnetDid, 'Spoof attempt must record claimedDid=Seller B separately');
+
+      // 7b. Impact Preview Pagination Completeness (>100 newer services MUST NOT hide Seller A's older service!)
+      const bigStore = new X402ServiceMarketplaceStore({ seedDefaults: false });
+      bigStore.publishService({
+        publisherDid: sellerAMainnetDid,
+        mode: 'create',
+        slug: 'svc-seller-a-oldest',
+        title: 'Oldest Seller A Service',
+        description: 'Must never be dropped by any 100-item cap',
+        outputType: 'text/markdown',
+        executionMode: 'mcp-tool',
+        mcpConnectors: [{ url: 'https://example.invalid/mcp', toolName: 'run' }],
+        paymentRails: [{ chain: 'ccd:mainnet', asset: 'CCD', amountDisplay: '1', payTo: sellerA.address }],
+      });
+      for (let i = 0; i < 110; i++) {
+        bigStore.publishService({
+          publisherDid: sellerBMainnetDid,
+          mode: 'create',
+          slug: `svc-seller-b-fill-${i}`,
+          title: `Filler ${i}`,
+          description: 'Filler',
+          outputType: 'text/markdown',
+          executionMode: 'mcp-tool',
+          mcpConnectors: [{ url: 'https://example.invalid/mcp', toolName: 'run' }],
+          paymentRails: [{ chain: 'ccd:mainnet', asset: 'CCD', amountDisplay: '1', payTo: sellerB.address }],
+        });
+      }
+      const srvBig = await startLobbyServer({
+        port: 0,
+        store: new InMemoryLobbyStore(undefined, true),
+        x402ServiceMarketplace: bigStore,
+        moderationDbPath: join(tmpDir, 'mod-big.sqlite'),
+        accountInfoSource: adminAccountInfoSource,
+      });
+      try {
+        const bigImpactRes = await fetch(`http://127.0.0.1:${srvBig.port}/api/v1/marketplace/admin/publishers/impact`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', authorization: `Bearer ${adminTok}` },
+          body: JSON.stringify({ targetDid: sellerAMainnetDid }),
+        });
+        assert.equal(bigImpactRes.status, 200);
+        const bigImpactJson = (await bigImpactRes.json()) as any;
+        assert.ok(
+          bigImpactJson.impact.services.some((s: any) => s.slug === 'svc-seller-a-oldest'),
+          'Impact preview MUST find publisher services even when >100 newer services exist',
+        );
+      } finally {
+        await srvBig.close();
+      }
+
+      // 7c. CLI Origin-Scoped Credential Isolation (ambient AGENT_OS_SELLER_TOKEN MUST NOT leak to custom registry!)
+      const cliManifestPath = join(tmpDir, 'cli-manifest.json');
+      const cliArtifactPath = join(tmpDir, 'cli-artifact.md');
+      writeFileSync(cliManifestPath, JSON.stringify(pkgManifestA), 'utf8');
+      writeFileSync(cliArtifactPath, pkgArtifactA, 'utf8');
+      const prevEnvTok = process.env.AGENT_OS_SELLER_TOKEN;
+      const prevEnvOrigin = process.env.AGENT_OS_SELLER_TOKEN_ORIGIN;
+      try {
+        process.env.AGENT_OS_SELLER_TOKEN = 'secret-ambient-seller-token-should-not-leak';
+        delete process.env.AGENT_OS_SELLER_TOKEN_ORIGIN;
+        let capturedAuthHeader: string | null = null;
+        const mockFetch = (async (_url: any, init: any) => {
+          const h = (init?.headers ?? {}) as Record<string, string>;
+          capturedAuthHeader = h.Authorization ?? h.authorization ?? null;
+          return new Response(JSON.stringify({ ok: false, error: 'auth required' }), { status: 401 });
+        }) as unknown as typeof fetch;
+        await publishMarketplacePackage({
+          manifestPath: cliManifestPath,
+          artifactPath: cliArtifactPath,
+          registryUrl: 'https://untrusted-custom-registry.example.invalid',
+          fetchImpl: mockFetch,
+        });
+        assert.equal(
+          capturedAuthHeader,
+          null,
+          'CLI MUST NOT send ambient AGENT_OS_SELLER_TOKEN to a non-matching custom registry origin',
+        );
+        const insecureRes = await publishMarketplacePackage({
+          manifestPath: cliManifestPath,
+          artifactPath: cliArtifactPath,
+          registryUrl: 'http://remote-plaintext.example.invalid',
+          fetchImpl: mockFetch,
+        });
+        assert.equal(insecureRes.body.code, 'INSECURE_REGISTRY_ORIGIN', 'CLI MUST reject plaintext HTTP non-loopback registries');
+      } finally {
+        if (prevEnvTok === undefined) delete process.env.AGENT_OS_SELLER_TOKEN;
+        else process.env.AGENT_OS_SELLER_TOKEN = prevEnvTok;
+        if (prevEnvOrigin === undefined) delete process.env.AGENT_OS_SELLER_TOKEN_ORIGIN;
+        else process.env.AGENT_OS_SELLER_TOKEN_ORIGIN = prevEnvOrigin;
+      }
     } finally {
       await srv1.close();
       hostedLedger.close();
@@ -1063,6 +1581,7 @@ async function main(): Promise<void> {
       store: new InMemoryLobbyStore(join(tmpDir, 'lobby-store-missing.json'), true),
       x402ServiceMarketplace: new X402ServiceMarketplaceStore({ persistPath: servicesPersistPath, seedDefaults: false }),
       moderationDbPath,
+      accountInfoSource: adminAccountInfoSource,
     });
     try {
       const mBase = `http://127.0.0.1:${srvMissing.port}`;
@@ -1089,6 +1608,174 @@ async function main(): Promise<void> {
       await srvMissing.close();
     }
 
+    // -----------------------------------------------------------------------
+    // 9. Cross-Process SQLite Lock Barrier (Both Commit Orders) + Backup/Restore & Live-Replace Hardening
+    // -----------------------------------------------------------------------
+    {
+      const barrierDir = join(tmpDir, 'cross-proc-barrier');
+      const barrierDb = join(barrierDir, 'mod-barrier.sqlite');
+      const readyFlag = join(barrierDir, 'child-locked.flag');
+      const parentStore = new PublisherModerationStore({ dbPath: barrierDb });
+      const sellerX = makeAddress(211).address;
+      const sellerXDid = `did:ccd:mainnet:${sellerX}`;
+      const payerX = makeAddress(212).address;
+      const ownerXDid = `did:ccd:mainnet:${payerX}`;
+      try {
+        // Verify private POSIX permissions on DB + WAL + SHM + sentinel (0o600, no group/world bits)
+        if (process.platform !== 'win32') {
+          for (const p of [barrierDb, `${barrierDb}-wal`, `${barrierDb}-shm`, `${barrierDb}.initialized`]) {
+            if (existsSync(p)) {
+              const mode = statSync(p).mode & 0o777;
+              assert.equal(mode & 0o077, 0, `Moderation storage file ${p} MUST NOT have group/world permissions (got 0o${mode.toString(8)})`);
+            }
+          }
+        }
+
+        // Seed a service + paid pending delivery before racing two OS processes!
+        const barrierMerchant = new X402ServiceMarketplaceStore({
+          persistPath: join(barrierDir, 'barrier-services.json'),
+          seedDefaults: false,
+          publisherModerationPolicy: parentStore,
+        });
+        barrierMerchant.publishService({
+          publisherDid: sellerXDid,
+          mode: 'create',
+          slug: 'barrier-svc-1',
+          title: 'Barrier Test Service',
+          description: 'Cross-process serialization fixture',
+          outputType: 'text/markdown',
+          executionMode: 'mcp-tool',
+          mcpConnectors: [{ url: 'https://example.invalid/mcp', toolName: 'run' }],
+          paymentRails: [{ chain: 'ccd:mainnet', asset: 'CCD', amountDisplay: '1', payTo: sellerX }],
+        });
+        const bPayId = 'pi_barrier_0001';
+        const bTx = 'b'.repeat(64);
+        const bLookup = { paymentIdentifier: bPayId, txHash: bTx, network: 'ccd:mainnet', ownerScope: ownerXDid };
+        barrierMerchant.verifyAndConsumePayment(
+          'barrier-svc-1',
+          {
+            paymentId: 'pay_barrier_1',
+            paymentIdentifier: bPayId,
+            network: 'ccd:mainnet',
+            asset: 'CCD',
+            payTo: sellerX,
+            amountDisplay: '1',
+            payer: payerX,
+            txHash: bTx,
+          },
+          { ownerDid: ownerXDid, paymentIdentifier: bPayId, originalInput: { prompt: 'barrier' } },
+        );
+
+        // Order B: Child OS process holds SQLite BEGIN IMMEDIATE lock while parent calls withSerializedCheck ->
+        // proves true cross-process SQLite mutual exclusion across OS processes!
+        const childA = spawn(process.execPath, ['-e', `
+          const { DatabaseSync } = require('node:sqlite');
+          const { writeFileSync, existsSync } = require('node:fs');
+          const db = new DatabaseSync(${JSON.stringify(barrierDb)});
+          db.exec('PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE;');
+          writeFileSync(${JSON.stringify(readyFlag)}, 'locked');
+          const start = Date.now();
+          while (Date.now() - start < 220) {
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+          }
+          db.exec('COMMIT;');
+          db.close();
+        `], { stdio: 'pipe' });
+        const waitStart = Date.now();
+        while (!existsSync(readyFlag) && Date.now() - waitStart < 3000) {
+          await new Promise((r) => setTimeout(r, 15));
+        }
+        assert.equal(existsSync(readyFlag), true, 'Child OS process must acquire SQLite BEGIN IMMEDIATE lock first');
+        // Now call withSerializedCheck in parent while child holds BEGIN IMMEDIATE — parent MUST wait until child commits!
+        const tBeforeParentLock = Date.now();
+        const serialRes = parentStore.withSerializedCheck(
+          sellerXDid,
+          (chk) => {
+            assert.equal(chk.suspended, false);
+            return 'parent_after_child_commit';
+          },
+          { operation: 'barrier.order_b', resourceId: 'barrier-svc-1' },
+        );
+        const waitedMs = Date.now() - tBeforeParentLock;
+        const childExitCode = await new Promise<number | null>((resolve) => childA.on('close', resolve));
+        assert.equal(childExitCode, 0, 'Child SQLite lock holder must exit cleanly');
+        assert.equal(serialRes, 'parent_after_child_commit');
+        assert.ok(waitedMs >= 100, `Parent withSerializedCheck MUST block on cross-process SQLite BEGIN IMMEDIATE lock (waited ${waitedMs}ms)`);
+
+        // Now suspend Seller X in a second store handle (Order A: suspension commits before parent claim & publish),
+        // then verify parent's serialized claim returns reconciliation_required with ZERO in_flight write and publish fails 403!
+        const writer2 = new PublisherModerationStore({ dbPath: barrierDb });
+        try {
+          const sRes = writer2.suspendPublisher({
+            actorDid: adminMainnetDid,
+            targetDid: sellerXDid,
+            confirmTargetDid: sellerXDid,
+            expectedRevision: 0,
+            idempotencyKey: 'idem_barrier_susp_1',
+            reasonCode: 'barrier_test',
+            caseRef: 'CASE-BARRIER-1',
+          });
+          assert.equal(sRes.ok, true);
+        } finally {
+          writer2.close();
+        }
+        const blockedClaim = barrierMerchant.claimPendingProviderDispatch('barrier-svc-1', bLookup, {
+          attemptClaimId: 'att_barrier_1',
+          fallbackOperationKey: 'op_barrier_1',
+        });
+        assert.equal(blockedClaim.outcome, 'reconciliation_required', 'Suspension-first order MUST yield reconciliation_required');
+        const reloadedPending = new X402ServiceMarketplaceStore({
+          persistPath: join(barrierDir, 'barrier-services.json'),
+          seedDefaults: false,
+        }).getPendingDeliveryByLookup('barrier-svc-1', bLookup);
+        assert.ok(reloadedPending && reloadedPending.providerStatus !== 'in_flight', 'Suspension-first MUST NOT write in_flight claim');
+
+        // Matched backup/restore test: copy DB + sentinel -> clean restore preserves suspension!
+        const backupDb = join(barrierDir, 'restored-mod.sqlite');
+        parentStore.close();
+        copyFileSync(barrierDb, backupDb);
+        copyFileSync(`${barrierDb}.initialized`, `${backupDb}.initialized`);
+        const restoredStore = new PublisherModerationStore({ dbPath: backupDb });
+        try {
+          assert.equal(restoredStore.isAvailable(), true, 'Matched online backup restore with matching storeId MUST open cleanly');
+          assert.equal(restoredStore.checkPublisher(sellerXDid).suspended, true, 'Matched restore MUST preserve suspension');
+        } finally {
+          restoredStore.close();
+        }
+
+        // Mismatched sentinel storeId MUST fail closed with sanitized error (no file paths leaked!)
+        writeFileSync(`${backupDb}.initialized`, JSON.stringify({ storeId: 'wrong-store-id-0000' }), 'utf8');
+        const mismatchedStore = new PublisherModerationStore({ dbPath: backupDb });
+        try {
+          assert.equal(mismatchedStore.isAvailable(), false, 'Sentinel storeId mismatch MUST fail closed');
+          const errText = mismatchedStore.getUnavailableError() || '';
+          assert.equal(errText.includes(tmpDir), false, 'Sanitized unavailability message MUST NOT leak filesystem paths');
+        } finally {
+          mismatchedStore.close();
+        }
+
+        // Live file replacement underneath an open worker on POSIX MUST fail closed immediately!
+        if (process.platform !== 'win32') {
+          const liveReplaceDb = join(barrierDir, 'live-replace.sqlite');
+          const liveWorker = new PublisherModerationStore({ dbPath: liveReplaceDb });
+          try {
+            assert.equal(liveWorker.isAvailable(), true);
+            const replacementDb = join(barrierDir, 'replacement.sqlite');
+            const repl = new PublisherModerationStore({ dbPath: replacementDb });
+            repl.close();
+            unlinkSync(liveReplaceDb);
+            copyFileSync(replacementDb, liveReplaceDb);
+            assert.equal(liveWorker.isAvailable(), false, 'Live file replacement underneath open worker MUST fail closed');
+          } finally {
+            liveWorker.close();
+          }
+        }
+      } finally {
+        parentStore.close();
+      }
+    }
+
+    assert.deepEqual(reviewFailures, [], 'Publisher moderation boundary checks');
     console.log('  [PASS] All PR A durable publisher suspension, role/network/alias, multi-process CAS, hosted hold-release, paid recovery, workspace marketplace & fail-closed checks passed.');
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });

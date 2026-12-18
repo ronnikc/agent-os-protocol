@@ -958,6 +958,33 @@ export class HostedAllowancePilotLedger {
   }
 
   /**
+   * Read-only lookup for an already-committed internal hosted order debit.
+   * Lets callers distinguish reconciling an existing debit from creating a first payable.
+   */
+  getCommittedOrderDebit(orderId: string): { entry: HostedJournalEntry; internalPaymentId: string } | null {
+    const cleanId = String(orderId || '').trim();
+    if (!cleanId) return null;
+    const state = this.backend.readSnapshot();
+    const already = state.committedInternalOrders[cleanId];
+    if (already) {
+      const prevEntry = state.journal.find((e) => e.entryId === already.entryId);
+      if (prevEntry) {
+        return { entry: structuredClone(prevEntry), internalPaymentId: already.internalPaymentId };
+      }
+    }
+    const existingByRef = state.journal.find(
+      (e) => e.kind === 'order_payable_commit' && e.referenceId.startsWith(`${cleanId}:`),
+    );
+    if (existingByRef) {
+      return {
+        entry: structuredClone(existingByRef),
+        internalPaymentId: existingByRef.referenceId.slice(cleanId.length + 1),
+      };
+    }
+    return null;
+  }
+
+  /**
    * Commits an internal hosted allowance payable (`verifiedOnChain: false`) to an Agent OS merchant.
    * Strictly idempotent by `orderId`: replays return the original `{ entry, internalPaymentId }` with ZERO double-debit!
    * Uses an active `order_hold:<orderId>` if present (refunding any unused fee reserve cleanly!),

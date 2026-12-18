@@ -1296,8 +1296,11 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           if (s.status === 'quarantined') return false;
           if (moderationStore) {
             const mod = moderationStore.checkPublisher(s.publisherDid);
-            if (mod.unavailable) throw new Error(mod.error || X402_MERCHANT_ERROR_CODES.MODERATION_STORE_UNAVAILABLE);
+            if (mod.unavailable) throw new Error(X402_MERCHANT_ERROR_CODES.MODERATION_STORE_UNAVAILABLE);
             if (mod.suspended) return false;
+            const offerMod = moderationStore.isOfferApprovedForListing(s.publisherDid, 'service', s.slug, s.revision ?? 1);
+            if (offerMod.unavailable) throw new Error(X402_MERCHANT_ERROR_CODES.MODERATION_STORE_UNAVAILABLE);
+            if (!offerMod.allowed) return false;
           }
           return true;
         });
@@ -1805,6 +1808,32 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         return true;
       }
       if (pubMod.suspended) {
+        const maybeAdmin = requireVerifiedSellerPrincipal(req);
+        if (!maybeAdmin.ok || !maybeAdmin.principal.isPlatformAdmin) {
+          json(
+            {
+              ok: false,
+              code: X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND,
+              error: `${X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND}: Service "${slug}" is currently unavailable.`,
+            },
+            404,
+          );
+          return true;
+        }
+      }
+      const offerMod = moderationStore.isOfferApprovedForListing(svc.publisherDid, 'service', svc.slug, svc.revision ?? 1);
+      if (offerMod.unavailable) {
+        json(
+          {
+            ok: false,
+            code: X402_MERCHANT_ERROR_CODES.MODERATION_STORE_UNAVAILABLE,
+            error: 'MODERATION_STORE_UNAVAILABLE: Publisher moderation store is unavailable.',
+          },
+          503,
+        );
+        return true;
+      }
+      if (!offerMod.allowed) {
         const maybeAdmin = requireVerifiedSellerPrincipal(req);
         if (!maybeAdmin.ok || !maybeAdmin.principal.isPlatformAdmin) {
           json(
@@ -2727,7 +2756,12 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
       //    reconciliation (202). NEVER fall through to payment admission, key resolution, or provider dispatch!
       // 2. For all non-recovery invocations on moderated/unavailable services, fail closed with 404/410/503.
       const payPubMod = svc && moderationStore ? moderationStore.checkPublisher(svc.publisherDid) : { suspended: false, unavailable: false };
-      if (!svc || svc.status === 'quarantined' || payPubMod.suspended || payPubMod.unavailable) {
+      const payOfferMod =
+        svc && moderationStore && !payPubMod.suspended && !payPubMod.unavailable
+          ? moderationStore.isOfferApprovedForListing(svc.publisherDid, 'service', svc.slug, svc.revision ?? 1)
+          : { allowed: true, unavailable: false };
+      const payModBlocked = payPubMod.suspended || payPubMod.unavailable || payOfferMod.unavailable || !payOfferMod.allowed;
+      if (!svc || svc.status === 'quarantined' || payModBlocked) {
         if (isExplicitRecoveryReq) {
           const effPayId = parsedPayment.paymentIdentifier || headerPaymentIdentifier || undefined;
           const isHostedMod = parsedPayment.settlementKind === 'hosted_allowance_payable';
@@ -2923,18 +2957,18 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           json({ ok: false, error: `${X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND}: Unknown x402 service "${slug}".` }, 404);
           return true;
         }
-        if (payPubMod.unavailable) {
+        if (payPubMod.unavailable || payOfferMod.unavailable) {
           json(
             {
               ok: false,
               code: X402_MERCHANT_ERROR_CODES.MODERATION_STORE_UNAVAILABLE,
-              error: payPubMod.error || `${X402_MERCHANT_ERROR_CODES.MODERATION_STORE_UNAVAILABLE}: Publisher moderation store is unavailable.`,
+              error: 'MODERATION_STORE_UNAVAILABLE: Publisher moderation store is unavailable.',
             },
             503,
           );
           return true;
         }
-        if (payPubMod.suspended && svc.status !== 'quarantined') {
+        if ((payPubMod.suspended || !payOfferMod.allowed) && svc.status !== 'quarantined') {
           json(
             {
               ok: false,

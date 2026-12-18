@@ -2106,7 +2106,22 @@ export class HostedTaskRunner {
         }
       }
       if (quote.route === 'internal_payable') {
-        // 1) Internal Agent OS merchant: ONE buyer debit + ONE seller payable (ZERO external payout!)
+        // 1) Internal Agent OS merchant: look up an already-committed debit FIRST so recovery
+        //    reconciles completed debits without creating a first payable for a suspended publisher!
+        const existingDebit = this.hostedTreasuryWorker.ledger.getCommittedOrderDebit(order.orderId);
+        if (!existingDebit && order.status === 'submitted' && this.checkBeforeHostedCommit) {
+          // Interrupted after submission marker, before first ledger debit:
+          // Require live eligibility before creating a first payable; if blocked, preserve the
+          // uncertain hold (NEVER release uncertain hold and NEVER debit!).
+          const preDebit = await this.checkBeforeHostedCommit({ task, order, quote });
+          if (!preDebit.ok) {
+            saveStatus(
+              'paused',
+              'Order was interrupted after submission before debit and the service is currently unavailable; uncertain hold preserved for reconciliation.',
+            );
+            return this.toPublicTaskVerified(task);
+          }
+        }
         if (order.status === 'reserved' || order.status === 'authorized') {
           try {
             order = await this.orderEngine.markSubmitted(order.orderId, { attemptId: `hosted_${order.orderId}` });
@@ -2128,12 +2143,14 @@ export class HostedTaskRunner {
           }
         }
         saveStatus('verifying_payment', 'Settling hosted balance with verified Agent OS merchant…');
-        const { internalPaymentId } = this.hostedTreasuryWorker.ledger.debitForHostedOrder({
-          ownerDid: task.ownerDid,
-          sellerDid: order.quote.sellerDid,
-          orderId: order.orderId,
-          amountAtomic: order.quote.purchaseAtomic,
-        });
+        const { internalPaymentId } = existingDebit
+          ? existingDebit
+          : this.hostedTreasuryWorker.ledger.debitForHostedOrder({
+              ownerDid: task.ownerDid,
+              sellerDid: order.quote.sellerDid,
+              orderId: order.orderId,
+              amountAtomic: order.quote.purchaseAtomic,
+            });
         task.internalPaymentId = internalPaymentId;
         task.actualChargeAtomic = order.quote.purchaseAtomic;
         task.actualFeeAtomic = '0';

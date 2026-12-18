@@ -141,10 +141,48 @@ export async function publishMarketplacePackage(options: PublishMarketplaceOptio
   }
 
   const registry = (options.registryUrl || DEFAULT_MARKETPLACE_REGISTRY).replace(/\/+$/, '');
+  let targetUrl: URL;
+  try {
+    targetUrl = new URL(registry);
+  } catch {
+    return {
+      status: 400,
+      ok: false,
+      body: { ok: false, code: 'INVALID_REGISTRY_URL', error: 'Registry URL must be a valid HTTP(S) URL.' },
+    };
+  }
+  const isLoopback = targetUrl.hostname === '127.0.0.1' || targetUrl.hostname === 'localhost' || targetUrl.hostname === '::1';
+  if (targetUrl.protocol !== 'https:' && !isLoopback) {
+    return {
+      status: 400,
+      ok: false,
+      body: {
+        ok: false,
+        code: 'INSECURE_REGISTRY_ORIGIN',
+        error: 'Non-loopback marketplace registries must use HTTPS before transmitting seller credentials.',
+      },
+    };
+  }
+
   const publisherDid = (options.publisherDid || manifest.publisherDid || '').trim();
   const fetchFn = options.fetchImpl ?? fetch;
 
-  const authToken = (options.authToken || process.env.AGENT_OS_SELLER_TOKEN || '').trim();
+  // Scope ambient AGENT_OS_SELLER_TOKEN strictly to the configured HTTPS origin so an overridden
+  // `--registry` URL can NEVER exfiltrate ambient seller credentials!
+  const defaultOrigin = new URL(DEFAULT_MARKETPLACE_REGISTRY).origin;
+  const configuredTokenOriginRaw = (process.env.AGENT_OS_SELLER_TOKEN_ORIGIN || '').trim();
+  let allowedAmbientOrigin = defaultOrigin;
+  if (configuredTokenOriginRaw) {
+    try {
+      allowedAmbientOrigin = new URL(configuredTokenOriginRaw).origin;
+    } catch {
+      allowedAmbientOrigin = '';
+    }
+  }
+  const explicitToken = (options.authToken || '').trim();
+  const ambientToken = (process.env.AGENT_OS_SELLER_TOKEN || '').trim();
+  const authToken = explicitToken || (ambientToken && targetUrl.origin === allowedAmbientOrigin ? ambientToken : '');
+
   const resp = await fetchFn(`${registry}/api/v1/marketplace/publish`, {
     method: 'POST',
     headers: {
@@ -169,11 +207,18 @@ async function runPublish(args: string[]): Promise<void> {
   const artifactPath = argValue(args, '--artifact');
   const registryUrl = argValue(args, '--registry') || DEFAULT_MARKETPLACE_REGISTRY;
   const publisherDid = argValue(args, '--publisher');
-  const authToken = argValue(args, '--token') || process.env.AGENT_OS_SELLER_TOKEN;
+  if (argValue(args, '--token')) {
+    console.error(
+      'CLI_SECRET_FORBIDDEN: Passing --token on the command line is disallowed. Use --token-file <path> or origin-scoped AGENT_OS_SELLER_TOKEN (+ AGENT_OS_SELLER_TOKEN_ORIGIN for custom HTTPS registries).',
+    );
+    process.exit(1);
+  }
+  const tokenFile = argValue(args, '--token-file');
+  const authToken = tokenFile ? readFileSync(resolve(tokenFile), 'utf8').trim() : undefined;
 
   if (!manifestPath || !artifactPath) {
     console.error(
-      'Usage: agent-os marketplace publish <manifest.json> --artifact <file> [--registry <url>] [--publisher <did:ccd:...>] [--token <bearer>] [--json]',
+      'Usage: agent-os marketplace publish <manifest.json> --artifact <file> [--registry <https-url>] [--publisher <did:ccd:...>] [--token-file <path>] [--json]',
     );
     process.exit(1);
   }

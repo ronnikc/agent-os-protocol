@@ -12,7 +12,8 @@
  */
 
 import assert from 'node:assert/strict';
-import { createHash, generateKeyPairSync, sign as cryptoSign } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomBytes, sign as cryptoSign } from 'node:crypto';
+import * as ccdSdk from '@concordium/web-sdk';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -33,6 +34,7 @@ import { InMemoryLobbyStore } from '../../packages/lobby-server/src/store.js';
 import { SqliteLobbyStore } from '../../packages/lobby-server/src/sqlite-store.js';
 import { resolveProviderKey } from '../../packages/lobby-server/src/providers/key-custody.js';
 import { issueSessionToken } from '../../packages/lobby-server/src/auth/identityProof.js';
+import { buildModerationActionAuthMessage } from '../../packages/lobby-server/src/moderation/publisher-moderation-store.js';
 
 const ROOT = resolve(process.cwd());
 const SAMPLE_CCD_ADDR = '4DCywKkv7jegSt2oJoYuhwm7nJHJYN4zh4vzRdfcFKHSpFxq3H';
@@ -144,8 +146,57 @@ async function main(): Promise<void> {
   console.log('  [PASS] AO-35A X402ServiceMarketplaceStore validation, MCP-tool execution, SSRF guard & 5-chain rails (CCD/ETH/BNB/Base/Solana)');
 
   // 2. Live Lobby Server HTTP 402 quote, dry-run SVG artifact delivery, live payment + replay refusal (409), /.well-known/x402.json, and /mcp/commerce
+  const p35AdminPrivKeyHex = randomBytes(32).toString('hex');
+  const p35AdminPubKeyHex = Buffer.from(
+    await (await import('@noble/ed25519')).getPublicKeyAsync(Buffer.from(p35AdminPrivKeyHex, 'hex')),
+  ).toString('hex');
+  const p35AdminSigner = ccdSdk.buildAccountSigner(p35AdminPrivKeyHex);
+  const p35AdminAccountInfoSource = {
+    getAccountInfo: async (address: string, network: 'mainnet' | 'testnet') => {
+      if (network !== 'mainnet' || address !== SAMPLE_CCD_ADDR) return null;
+      return {
+        accountAddress: ccdSdk.AccountAddress.fromBase58(SAMPLE_CCD_ADDR),
+        accountThreshold: 1,
+        accountCredentials: {
+          0: {
+            value: {
+              contents: {
+                credentialPublicKeys: {
+                  threshold: 1,
+                  keys: { 0: { verifyKey: p35AdminPubKeyHex } },
+                },
+              },
+            },
+          },
+        },
+      } as any;
+    },
+  };
+  const signP35AdminActionAuth = async (params: {
+    action: 'suspend' | 'reinstate';
+    targetDid: string;
+    expectedRevision: number;
+    caseRef: string;
+    reasonCode: string;
+  }) => {
+    const nonce = `p35_mod_${randomBytes(8).toString('hex')}`;
+    const expiresAt = new Date(Date.now() + 300_000).toISOString();
+    const msg = buildModerationActionAuthMessage({
+      action: params.action,
+      targetDid: params.targetDid,
+      network: 'mainnet',
+      expectedRevision: params.expectedRevision,
+      caseRef: params.caseRef,
+      reasonCode: params.reasonCode,
+      nextReviewAt: null,
+      nonce,
+      expiresAt,
+    });
+    const signature = await ccdSdk.signMessage(ccdSdk.AccountAddress.fromBase58(SAMPLE_CCD_ADDR), msg, p35AdminSigner);
+    return { nonce, expiresAt, signature };
+  };
   const store = new InMemoryLobbyStore();
-  const lobby = await startLobbyServer({ port: 0, store });
+  const lobby = await startLobbyServer({ port: 0, store, accountInfoSource: p35AdminAccountInfoSource });
   try {
     const baseUrl = `http://127.0.0.1:${lobby.port}`;
 
@@ -1141,6 +1192,13 @@ async function main(): Promise<void> {
     assert.equal(p35ImpactBody.revision, 0);
     assert.equal(p35ImpactBody.status, 'active');
 
+    const p35SuspAuth = await signP35AdminActionAuth({
+      action: 'suspend',
+      targetDid: strangerDid,
+      expectedRevision: 0,
+      caseRef: 'P35-CASE-01',
+      reasonCode: 'abuse_review',
+    });
     const p35SuspRes = await fetch(`${baseUrl}/api/v1/marketplace/admin/publishers/suspend`, {
       method: 'POST',
       headers: ownerAuthHeaders,
@@ -1151,6 +1209,7 @@ async function main(): Promise<void> {
         reasonCode: 'abuse_review',
         caseRef: 'P35-CASE-01',
         confirmTargetDid: strangerDid,
+        actionAuth: p35SuspAuth,
       }),
     });
     assert.equal(p35SuspRes.status, 200);
@@ -1176,6 +1235,13 @@ async function main(): Promise<void> {
     assert.equal(p35DeniedBody.code, 'PUBLISHER_SUSPENDED');
     assert.equal(p35DeniedBody.appealRef, p35SuspBody.appealRef);
 
+    const p35ReinAuth = await signP35AdminActionAuth({
+      action: 'reinstate',
+      targetDid: strangerDid,
+      expectedRevision: 1,
+      caseRef: 'P35-CASE-01',
+      reasonCode: 'review_cleared',
+    });
     const p35ReinRes = await fetch(`${baseUrl}/api/v1/marketplace/admin/publishers/reinstate`, {
       method: 'POST',
       headers: ownerAuthHeaders,
@@ -1186,6 +1252,7 @@ async function main(): Promise<void> {
         reasonCode: 'review_cleared',
         caseRef: 'P35-CASE-01',
         confirmTargetDid: strangerDid,
+        actionAuth: p35ReinAuth,
       }),
     });
     assert.equal(p35ReinRes.status, 200);

@@ -63,6 +63,7 @@ export type VerifyPublisherIdentityFn = (
 
 export interface HostedMarketplaceListing {
   slug: string;
+  revision: number;
   manifest: SignedMarketplaceManifest;
   artifactContent: string;
   publishedAt: string;
@@ -176,6 +177,10 @@ export class LiveMarketplaceRegistry {
 
   setModerationPolicy(policy: PublisherModerationPolicy | null): void {
     this.moderationPolicy = policy;
+  }
+
+  getModerationPolicy(): PublisherModerationPolicy | null {
+    return this.moderationPolicy;
   }
 
   private checkPublisherModeration(publisherDid: string): {
@@ -314,45 +319,55 @@ export class LiveMarketplaceRegistry {
     this.proofsBySlug.set(slug, mergedProofs);
 
     const reputation = await computeProofBackedReputation(slug, mergedProofs);
-    // Revalidate live moderation decision at the mutation boundary after async work
-    const postMod = this.checkPublisherModeration(effectiveDid);
-    if (postMod.unavailable) {
-      return {
-        status: 503,
-        ok: false,
-        code: 'MODERATION_STORE_UNAVAILABLE',
-        error: postMod.error || 'MODERATION_STORE_UNAVAILABLE: Publisher moderation store is unavailable.',
+    // Serialize live moderation revalidation & local commit atomically under moderation SQLite lock!
+    const commitListing = (postMod: { suspended: boolean; unavailable?: boolean; appealRef?: string; error?: string }) => {
+      if (postMod.unavailable) {
+        return {
+          status: 503,
+          ok: false,
+          code: 'MODERATION_STORE_UNAVAILABLE',
+          error: 'MODERATION_STORE_UNAVAILABLE: Publisher moderation store is unavailable.',
+        };
+      }
+      if (postMod.suspended) {
+        return {
+          status: 403,
+          ok: false,
+          code: 'PUBLISHER_SUSPENDED',
+          appealRef: postMod.appealRef,
+          error: 'PUBLISHER_SUSPENDED: Publisher account is currently suspended from publishing or updating packages.',
+        };
+      }
+      const now = new Date().toISOString();
+      const existing = this.listings.get(slug);
+      const nextRevision = existing ? existing.revision + 1 : 1;
+      const listing: HostedMarketplaceListing = {
+        slug,
+        revision: nextRevision,
+        manifest: input.manifest,
+        artifactContent: input.artifactContent,
+        publishedAt: existing?.publishedAt ?? now,
+        updatedAt: now,
+        publisherDid: effectiveDid,
+        safetyScore: verifyRes.safetyReport.safetyScore,
+        reputation,
       };
-    }
-    if (postMod.suspended) {
+      this.listings.set(slug, listing);
       return {
-        status: 403,
-        ok: false,
-        code: 'PUBLISHER_SUSPENDED',
-        appealRef: postMod.appealRef,
-        error: 'PUBLISHER_SUSPENDED: Publisher account is currently suspended from publishing or updating packages.',
+        status: 201,
+        ok: true,
+        code: 'PACKAGE_PUBLISHED',
+        listing,
       };
+    };
+    if (this.moderationPolicy && typeof this.moderationPolicy.withSerializedCheck === 'function') {
+      return this.moderationPolicy.withSerializedCheck(
+        effectiveDid,
+        (postMod) => commitListing(postMod),
+        { operation: 'marketplace.package.publish', resourceId: slug },
+      );
     }
-    const now = new Date().toISOString();
-    const existing = this.listings.get(slug);
-    const listing: HostedMarketplaceListing = {
-      slug,
-      manifest: input.manifest,
-      artifactContent: input.artifactContent,
-      publishedAt: existing?.publishedAt ?? now,
-      updatedAt: now,
-      publisherDid: effectiveDid,
-      safetyScore: verifyRes.safetyReport.safetyScore,
-      reputation,
-    };
-    this.listings.set(slug, listing);
-
-    return {
-      status: 201,
-      ok: true,
-      code: 'PACKAGE_PUBLISHED',
-      listing,
-    };
+    return commitListing(this.checkPublisherModeration(effectiveDid));
   }
 
   async addReputationProof(
@@ -386,9 +401,24 @@ export class LiveMarketplaceRegistry {
     if (!opts?.includeSuspended) {
       const mod = this.checkPublisherModeration(listing.publisherDid);
       if (mod.unavailable) {
-        throw new Error(mod.error || 'MODERATION_STORE_UNAVAILABLE: Publisher moderation store is unavailable.');
+        throw new Error('MODERATION_STORE_UNAVAILABLE: Publisher moderation store is unavailable.');
       }
       if (mod.suspended) return undefined;
+      if (
+        this.moderationPolicy &&
+        typeof this.moderationPolicy.isOfferApprovedForListing === 'function'
+      ) {
+        const offerCheck = this.moderationPolicy.isOfferApprovedForListing(
+          listing.publisherDid,
+          'package',
+          listing.slug,
+          listing.revision,
+        );
+        if (offerCheck.unavailable) {
+          throw new Error('MODERATION_STORE_UNAVAILABLE: Publisher moderation store is unavailable.');
+        }
+        if (!offerCheck.allowed) return undefined;
+      }
     }
     const revoked =
       this.revokedPublisherDids.has(listing.publisherDid) ||
@@ -454,9 +484,24 @@ export class LiveMarketplaceRegistry {
       if (!includeSuspended) {
         const mod = this.checkPublisherModeration(listing.publisherDid);
         if (mod.unavailable) {
-          throw new Error(mod.error || 'MODERATION_STORE_UNAVAILABLE: Publisher moderation store is unavailable.');
+          throw new Error('MODERATION_STORE_UNAVAILABLE: Publisher moderation store is unavailable.');
         }
         if (mod.suspended) continue;
+        if (
+          this.moderationPolicy &&
+          typeof this.moderationPolicy.isOfferApprovedForListing === 'function'
+        ) {
+          const offerCheck = this.moderationPolicy.isOfferApprovedForListing(
+            listing.publisherDid,
+            'package',
+            listing.slug,
+            listing.revision,
+          );
+          if (offerCheck.unavailable) {
+            throw new Error('MODERATION_STORE_UNAVAILABLE: Publisher moderation store is unavailable.');
+          }
+          if (!offerCheck.allowed) continue;
+        }
       }
       const revoked =
         this.revokedPublisherDids.has(listing.publisherDid) ||
