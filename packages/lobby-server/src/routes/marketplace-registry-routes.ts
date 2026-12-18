@@ -185,6 +185,27 @@ interface RegistryInitSentinel {
   exportedSeq?: number;
 }
 
+export interface CompletedBackupCandidateMetadata {
+  persistPath: string;
+  storeId: string;
+  commitSeq: number;
+  pendingExportSeq: number;
+  snapshotSha256: string;
+  completedAt: string;
+}
+
+export interface SkippedBackupCandidate {
+  persistPath: string;
+  reason: string;
+  manifestStoreId?: string;
+  manifestCommitSeq?: number;
+}
+
+export interface SelectedCompletedBackup extends CompletedBackupCandidateMetadata {
+  skippedCandidates: SkippedBackupCandidate[];
+  skippedHigherGenerations: SkippedBackupCandidate[];
+}
+
 interface SqliteLockDbLike {
   exec(sql: string): void;
   prepare(sql: string): {
@@ -199,11 +220,21 @@ const requireNodeModule = createRequire(import.meta.url);
 function openKernelLockSqlite(
   dbPath: string,
   busyTimeoutMs: number,
-  options?: { skipSchemaInit?: boolean },
+  options?: { skipSchemaInit?: boolean; readOnly?: boolean },
 ): SqliteLockDbLike | null {
   let db: SqliteLockDbLike | null = null;
   try {
-    const mod = requireNodeModule('node:sqlite') as { DatabaseSync: new (p: string) => SqliteLockDbLike };
+    const mod = requireNodeModule('node:sqlite') as {
+      DatabaseSync: new (p: string, opts?: { readOnly?: boolean }) => SqliteLockDbLike;
+    };
+    if (options?.readOnly) {
+      if (!existsSync(dbPath)) {
+        throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: SQLite database does not exist.');
+      }
+      db = new mod.DatabaseSync(dbPath, { readOnly: true });
+      db.exec(`PRAGMA busy_timeout = ${Math.max(100, Math.min(30_000, Math.floor(busyTimeoutMs)))};`);
+      return db;
+    }
     mkdirSync(dirname(dbPath), { recursive: true });
     db = new mod.DatabaseSync(dbPath);
     if (options?.skipSchemaInit) {
@@ -797,88 +828,294 @@ export class LiveMarketplaceRegistry {
   }
 
   /**
-   * Returns true only when `destPersistPath` carries a valid `.backup-complete` manifest,
-   * has no lingering `.backup-reservation` marker, and has its published SQLite + sentinel
-   * (plus JSON export when `pendingExportSeq === 0`) present on disk.
+   * Read-only integrity validator shared by `isCompletedBackup()` and `selectLatestCompletedBackup()`.
+   * Cross-checks reservation absence, completion manifest, sentinel, SQLite metadata/snapshot/export-state,
+   * recomputed snapshot SHA-256, listing artifact digests, reputation backing proofs, and exported JSON
+   * (when `pendingExportSeq === 0`), while preserving valid pending SQLite exports without requiring JSON.
    */
-  static isCompletedBackup(destPersistPath: string): boolean {
-    if (!destPersistPath || !destPersistPath.trim()) return false;
+  private static validateCompletedBackupCandidate(
+    destPersistPath: string,
+    expectedStoreId?: string,
+  ):
+    | { ok: true; entry: CompletedBackupCandidateMetadata }
+    | { ok: false; reason: string; manifestStoreId?: string; manifestCommitSeq?: number } {
+    if (!destPersistPath || !destPersistPath.trim()) {
+      return { ok: false, reason: 'invalid_path' };
+    }
     const reservePath = `${destPersistPath}.backup-reservation`;
     const completePath = `${destPersistPath}.backup-complete`;
-    if (existsSync(reservePath) || !existsSync(completePath)) return false;
+    if (existsSync(reservePath)) {
+      return { ok: false, reason: 'reservation_present' };
+    }
+    if (!existsSync(completePath)) {
+      return { ok: false, reason: 'completion_marker_missing' };
+    }
+
+    let manifestStoreId: string | undefined;
+    let manifestCommitSeq: number | undefined;
     try {
-      const raw = readFileSync(completePath, 'utf8').trim();
-      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      const rawMarker = readFileSync(completePath, 'utf8').trim();
+      const parsedMarker = JSON.parse(rawMarker) as Record<string, unknown>;
       if (
-        !isPlainRecord(parsed) ||
-        parsed.schemaVersion !== 1 ||
-        typeof parsed.storeId !== 'string' ||
-        !parsed.storeId.trim() ||
-        typeof parsed.commitSeq !== 'number' ||
-        !Number.isInteger(parsed.commitSeq) ||
-        parsed.commitSeq <= 0 ||
-        typeof parsed.pendingExportSeq !== 'number' ||
-        !Number.isInteger(parsed.pendingExportSeq) ||
-        parsed.pendingExportSeq < 0 ||
-        typeof parsed.snapshotSha256 !== 'string' ||
-        !/^[a-f0-9]{64}$/i.test(parsed.snapshotSha256) ||
-        typeof parsed.completedAt !== 'string' ||
-        !parsed.completedAt.trim()
+        !isPlainRecord(parsedMarker) ||
+        parsedMarker.schemaVersion !== 1 ||
+        typeof parsedMarker.storeId !== 'string' ||
+        !parsedMarker.storeId.trim() ||
+        typeof parsedMarker.commitSeq !== 'number' ||
+        !Number.isInteger(parsedMarker.commitSeq) ||
+        parsedMarker.commitSeq <= 0 ||
+        typeof parsedMarker.pendingExportSeq !== 'number' ||
+        !Number.isInteger(parsedMarker.pendingExportSeq) ||
+        parsedMarker.pendingExportSeq < 0 ||
+        typeof parsedMarker.snapshotSha256 !== 'string' ||
+        !/^[a-f0-9]{64}$/i.test(parsedMarker.snapshotSha256) ||
+        typeof parsedMarker.completedAt !== 'string' ||
+        !parsedMarker.completedAt.trim()
       ) {
-        return false;
+        return { ok: false, reason: 'completion_marker_malformed' };
       }
-      if (!existsSync(`${destPersistPath}.lock.sqlite`) || !existsSync(`${destPersistPath}.initialized`)) {
-        return false;
+
+      const storeId = parsedMarker.storeId.trim();
+      const commitSeq = parsedMarker.commitSeq;
+      const pendingExportSeq = parsedMarker.pendingExportSeq;
+      const snapshotSha256 = parsedMarker.snapshotSha256.trim().toLowerCase();
+      const completedAt = parsedMarker.completedAt.trim();
+      manifestStoreId = storeId;
+      manifestCommitSeq = commitSeq;
+
+      if (expectedStoreId && storeId !== expectedStoreId.trim()) {
+        return { ok: false, reason: 'store_id_mismatch', manifestStoreId, manifestCommitSeq };
       }
-      if (parsed.pendingExportSeq === 0 && !existsSync(destPersistPath)) {
-        return false;
+      if (pendingExportSeq !== 0 && pendingExportSeq !== commitSeq) {
+        return { ok: false, reason: 'pending_export_seq_invalid', manifestStoreId, manifestCommitSeq };
       }
-      return true;
+
+      const lockDbPath = `${destPersistPath}.lock.sqlite`;
+      const sentinelPath = `${destPersistPath}.initialized`;
+      if (!existsSync(lockDbPath)) {
+        return { ok: false, reason: 'sqlite_missing', manifestStoreId, manifestCommitSeq };
+      }
+      if (!existsSync(sentinelPath)) {
+        return { ok: false, reason: 'sentinel_missing', manifestStoreId, manifestCommitSeq };
+      }
+      if (pendingExportSeq === 0 && !existsSync(destPersistPath)) {
+        return { ok: false, reason: 'json_missing', manifestStoreId, manifestCommitSeq };
+      }
+
+      // 1. Validate initialization sentinel strictly read-only
+      let sentinelParsed: unknown;
+      try {
+        sentinelParsed = JSON.parse(readFileSync(sentinelPath, 'utf8').trim());
+      } catch {
+        return { ok: false, reason: 'sentinel_corrupted', manifestStoreId, manifestCommitSeq };
+      }
+      if (
+        !isPlainRecord(sentinelParsed) ||
+        sentinelParsed.schemaVersion !== 1 ||
+        typeof sentinelParsed.storeId !== 'string' ||
+        sentinelParsed.storeId.trim() !== storeId ||
+        typeof sentinelParsed.initializedAt !== 'string' ||
+        !sentinelParsed.initializedAt.trim()
+      ) {
+        return { ok: false, reason: 'sentinel_mismatch', manifestStoreId, manifestCommitSeq };
+      }
+      if (pendingExportSeq === 0) {
+        if (sentinelParsed.exportedSeq !== commitSeq) {
+          return { ok: false, reason: 'sentinel_generation_mismatch', manifestStoreId, manifestCommitSeq };
+        }
+      } else if (
+        sentinelParsed.exportedSeq !== undefined &&
+        (typeof sentinelParsed.exportedSeq !== 'number' ||
+          !Number.isInteger(sentinelParsed.exportedSeq) ||
+          sentinelParsed.exportedSeq < 0 ||
+          sentinelParsed.exportedSeq >= commitSeq)
+      ) {
+        return { ok: false, reason: 'sentinel_pending_generation_invalid', manifestStoreId, manifestCommitSeq };
+      }
+
+      // 2. Validate SQLite snapshot strictly read-only (zero writes / WAL sidecars)
+      let db: SqliteLockDbLike | null = null;
+      let snapshotJson: string;
+      try {
+        db = openKernelLockSqlite(lockDbPath, 500, { skipSchemaInit: true, readOnly: true });
+        if (!db) {
+          return { ok: false, reason: 'sqlite_unavailable', manifestStoreId, manifestCommitSeq };
+        }
+        const metaRow = db.prepare('SELECT store_id, commit_seq FROM registry_lock_meta WHERE id = 1').get();
+        const snapRow = db
+          .prepare('SELECT store_id, commit_seq, snapshot_sha256, snapshot_json FROM registry_snapshot WHERE id = 1')
+          .get();
+        const expRow = db
+          .prepare('SELECT store_id, pending_export_seq FROM registry_export_state WHERE id = 1')
+          .get();
+        const dbPendingSeq =
+          expRow && typeof expRow.pending_export_seq === 'number' ? expRow.pending_export_seq : 0;
+        if (
+          !metaRow ||
+          typeof metaRow.store_id !== 'string' ||
+          metaRow.store_id.trim() !== storeId ||
+          metaRow.commit_seq !== commitSeq ||
+          !snapRow ||
+          typeof snapRow.store_id !== 'string' ||
+          snapRow.store_id.trim() !== storeId ||
+          snapRow.commit_seq !== commitSeq ||
+          typeof snapRow.snapshot_sha256 !== 'string' ||
+          snapRow.snapshot_sha256.trim().toLowerCase() !== snapshotSha256 ||
+          typeof snapRow.snapshot_json !== 'string' ||
+          (expRow && typeof expRow.store_id === 'string' && expRow.store_id.trim() !== storeId) ||
+          dbPendingSeq !== pendingExportSeq
+        ) {
+          return { ok: false, reason: 'sqlite_metadata_mismatch', manifestStoreId, manifestCommitSeq };
+        }
+        snapshotJson = snapRow.snapshot_json;
+      } catch {
+        return { ok: false, reason: 'sqlite_corrupted', manifestStoreId, manifestCommitSeq };
+      } finally {
+        if (db) {
+          try {
+            db.close();
+          } catch {
+            // ignore
+          }
+        }
+      }
+
+      // 3. Recompute snapshot digest and validate snapshot payload structure, artifacts, and reputation
+      const actualSnapSha = createHash('sha256').update(snapshotJson, 'utf8').digest('hex');
+      if (actualSnapSha !== snapshotSha256) {
+        return { ok: false, reason: 'snapshot_digest_mismatch', manifestStoreId, manifestCommitSeq };
+      }
+      let parsedSnap: PersistedMarketplaceRegistrySnapshot;
+      try {
+        parsedSnap = JSON.parse(snapshotJson) as PersistedMarketplaceRegistrySnapshot;
+      } catch {
+        return { ok: false, reason: 'snapshot_json_corrupted', manifestStoreId, manifestCommitSeq };
+      }
+      if (
+        !isPlainRecord(parsedSnap) ||
+        parsedSnap.schema !== 'agent-os-marketplace-registry/v1' ||
+        parsedSnap.storeId !== storeId ||
+        parsedSnap.commitSeq !== commitSeq ||
+        !Array.isArray(parsedSnap.listings) ||
+        !isPlainRecord(parsedSnap.slugGenerations) ||
+        !Array.isArray(parsedSnap.revokedPublisherDids) ||
+        !Array.isArray(parsedSnap.revokedArtifactSha256s) ||
+        !isPlainRecord(parsedSnap.activePublisherKeys) ||
+        typeof parsedSnap.revocationsUpdatedAt !== 'string' ||
+        !parsedSnap.revocationsUpdatedAt.trim()
+      ) {
+        return { ok: false, reason: 'snapshot_payload_invalid', manifestStoreId, manifestCommitSeq };
+      }
+      for (const listing of parsedSnap.listings) {
+        if (
+          !isPlainRecord(listing) ||
+          typeof listing.artifactContent !== 'string' ||
+          !isPlainRecord(listing.manifest) ||
+          typeof listing.manifest.artifactSha256 !== 'string'
+        ) {
+          return { ok: false, reason: 'snapshot_listing_invalid', manifestStoreId, manifestCommitSeq };
+        }
+        const artSha = createHash('sha256').update(listing.artifactContent, 'utf8').digest('hex');
+        if (artSha !== listing.manifest.artifactSha256.trim().toLowerCase()) {
+          return { ok: false, reason: 'snapshot_artifact_digest_mismatch', manifestStoreId, manifestCommitSeq };
+        }
+        const proofs = parsedSnap.proofsByListingId?.[listing.listingId] ?? [];
+        validatePersistedListingReputation(listing, proofs);
+      }
+
+      // 4. When clean (`pendingExportSeq === 0`), verify exported JSON matches SQLite snapshot & digest
+      if (pendingExportSeq === 0) {
+        let rawJson: string;
+        try {
+          rawJson = readFileSync(destPersistPath, 'utf8');
+        } catch {
+          return { ok: false, reason: 'json_unreadable', manifestStoreId, manifestCommitSeq };
+        }
+        const jsonSha = createHash('sha256').update(rawJson, 'utf8').digest('hex');
+        if (jsonSha !== snapshotSha256 || rawJson !== snapshotJson) {
+          return { ok: false, reason: 'json_digest_mismatch', manifestStoreId, manifestCommitSeq };
+        }
+      }
+
+      return {
+        ok: true,
+        entry: {
+          persistPath: destPersistPath,
+          storeId,
+          commitSeq,
+          pendingExportSeq,
+          snapshotSha256,
+          completedAt,
+        },
+      };
     } catch {
-      return false;
+      return { ok: false, reason: 'validation_error', manifestStoreId, manifestCommitSeq };
     }
   }
 
   /**
-   * Selects the highest-generation completed backup from `candidates`, ignoring any
-   * incomplete, reserved, or corrupted backup destinations.
+   * Returns true only when `destPersistPath` passes full read-only integrity validation
+   * across its completion manifest, sentinel, SQLite metadata/snapshot/export-state,
+   * recomputed snapshot digest, and exported JSON (when `pendingExportSeq === 0`),
+   * with no lingering `.backup-reservation` marker.
    */
-  static selectLatestCompletedBackup(candidates: string[]): {
-    persistPath: string;
-    storeId: string;
-    commitSeq: number;
-    pendingExportSeq: number;
-    snapshotSha256: string;
-    completedAt: string;
-  } | null {
-    let best: {
-      persistPath: string;
-      storeId: string;
-      commitSeq: number;
-      pendingExportSeq: number;
-      snapshotSha256: string;
-      completedAt: string;
-    } | null = null;
+  static isCompletedBackup(destPersistPath: string, options?: { expectedStoreId?: string }): boolean {
+    return LiveMarketplaceRegistry.validateCompletedBackupCandidate(destPersistPath, options?.expectedStoreId).ok;
+  }
+
+  /**
+   * Selects the highest-generation verified completed backup from `candidates`, ignoring any
+   * incomplete, reserved, damaged, or wrong-store destinations. Surfaces all skipped candidates
+   * and any skipped equal/higher generations on the returned object so operators can inspect
+   * degraded newer generations before restoring an older copy. Returns `null` if none qualify
+   * (or if verified candidates span multiple distinct stores without `expectedStoreId`).
+   */
+  static selectLatestCompletedBackup(
+    candidates: string[],
+    options?: { expectedStoreId?: string },
+  ): SelectedCompletedBackup | null {
+    const valid: CompletedBackupCandidateMetadata[] = [];
+    const skippedCandidates: SkippedBackupCandidate[] = [];
+
     for (const candidate of candidates) {
-      if (!LiveMarketplaceRegistry.isCompletedBackup(candidate)) continue;
-      try {
-        const parsed = JSON.parse(readFileSync(`${candidate}.backup-complete`, 'utf8')) as Record<string, unknown>;
-        const entry = {
+      const check = LiveMarketplaceRegistry.validateCompletedBackupCandidate(candidate, options?.expectedStoreId);
+      if (check.ok) {
+        valid.push(check.entry);
+      } else {
+        skippedCandidates.push({
           persistPath: candidate,
-          storeId: String(parsed.storeId).trim(),
-          commitSeq: Number(parsed.commitSeq),
-          pendingExportSeq: Number(parsed.pendingExportSeq),
-          snapshotSha256: String(parsed.snapshotSha256).trim().toLowerCase(),
-          completedAt: String(parsed.completedAt).trim(),
-        };
-        if (!best || entry.commitSeq > best.commitSeq) {
-          best = entry;
-        }
-      } catch {
-        // Ignore unreadable completion manifests
+          reason: check.reason,
+          ...(check.manifestStoreId ? { manifestStoreId: check.manifestStoreId } : {}),
+          ...(check.manifestCommitSeq !== undefined ? { manifestCommitSeq: check.manifestCommitSeq } : {}),
+        });
       }
     }
-    return best;
+
+    if (valid.length === 0) return null;
+
+    const distinctStores = new Set(valid.map((v) => v.storeId));
+    if (!options?.expectedStoreId && distinctStores.size > 1) {
+      return null;
+    }
+
+    let best = valid[0]!;
+    for (const entry of valid.slice(1)) {
+      if (entry.commitSeq > best.commitSeq) {
+        best = entry;
+      }
+    }
+
+    const skippedHigherGenerations = skippedCandidates.filter(
+      (s) =>
+        (!s.manifestStoreId || s.manifestStoreId === best.storeId) &&
+        (s.manifestCommitSeq === undefined || s.manifestCommitSeq >= best.commitSeq),
+    );
+
+    return {
+      ...best,
+      skippedCandidates,
+      skippedHigherGenerations,
+    };
   }
 
   /**
@@ -998,7 +1235,6 @@ export class LiveMarketplaceRegistry {
       const stageBase = join(stageDir, 'staged.json');
       const stageDb = `${stageBase}.lock.sqlite`;
       const stageSentinel = `${stageBase}.initialized`;
-      const stageComplete = `${stageBase}.backup-complete`;
 
       // 1. Atomic WAL-consistent SQLite online backup into isolated staging directory
       let srcDb: SqliteLockDbLike | null = null;
@@ -1088,7 +1324,7 @@ export class LiveMarketplaceRegistry {
         throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Staged backup payload does not match committed metadata.');
       }
 
-      // 3. Write matched sentinel, derived JSON (when clean), and completion manifest strictly from `stageDb`
+      // 3. Write matched sentinel and derived JSON (when clean) strictly from `stageDb`
       const stagedSentinelObj: RegistryInitSentinel = {
         schemaVersion: 1,
         storeId: copiedStoreId,
@@ -1107,7 +1343,6 @@ export class LiveMarketplaceRegistry {
         snapshotSha256: copiedSnapshotSha,
         completedAt: new Date().toISOString(),
       };
-      writeFileSync(stageComplete, JSON.stringify(completeManifest, null, 2), 'utf8');
 
       // 4. Verify the staged backup opens & passes full integrity validation before touching destination!
       if (copiedPendingSeq === 0) {
@@ -1139,10 +1374,11 @@ export class LiveMarketplaceRegistry {
         renameSync(stageBase, destPersistPath);
       }
 
-      // 6. Verify published destination files on disk match the verified staged snapshot BEFORE marking complete.
+      // 6. Keep the destination private (reservation still held) while verifying published files
+      //    and performing full internal cold-restore validation BEFORE the single atomic commit point.
       let publishedDb: SqliteLockDbLike | null = null;
       try {
-        publishedDb = openKernelLockSqlite(destLockDb, 500, { skipSchemaInit: true });
+        publishedDb = openKernelLockSqlite(destLockDb, 500, { skipSchemaInit: true, readOnly: true });
         if (!publishedDb) {
           throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Published backup SQLite snapshot cannot be reopened.');
         }
@@ -1188,20 +1424,14 @@ export class LiveMarketplaceRegistry {
         if (pubJsonSha !== copiedSnapshotSha || pubJsonRaw !== copiedSnapshotJson) {
           throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Published backup JSON does not match staged snapshot.');
         }
-      }
-
-      // 7. Publish completion marker LAST, then reopen via LiveMarketplaceRegistry to confirm full cold restore.
-      renameSync(stageComplete, destCompletePath);
-      if (copiedPendingSeq === 0) {
         const verifyFinal = new LiveMarketplaceRegistry({ persistPath: destPersistPath });
         try {
-          verifyFinal.syncFromDisk({ strict: true });
+          verifyFinal.syncFromDiskInternal(true);
           const finalHealth = verifyFinal.getExportHealth();
-          const finalRevocations = verifyFinal.getRevocationList();
           const expectedArtRev = [...(parsedCopied.revokedArtifactSha256s || [])].sort();
-          const actualArtRev = [...finalRevocations.revokedArtifactSha256s].sort();
+          const actualArtRev = Array.from(verifyFinal.revokedArtifactSha256s).sort();
           const expectedPubRev = [...(parsedCopied.revokedPublisherDids || [])].sort();
-          const actualPubRev = [...finalRevocations.revokedPublisherDids].sort();
+          const actualPubRev = Array.from(verifyFinal.revokedPublisherDids).sort();
           const expectedSlugs = (parsedCopied.listings || []).map((l) => `${l.slug}:${l.listingId}:${l.revision}`).sort();
           const actualSlugs = Array.from(verifyFinal.listings.values())
             .map((l) => `${l.slug}:${l.listingId}:${l.revision}`)
@@ -1215,18 +1445,18 @@ export class LiveMarketplaceRegistry {
           ) {
             throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Final backup cold-restore verification failed.');
           }
-        } catch (err) {
-          try {
-            if (existsSync(destCompletePath)) unlinkSync(destCompletePath);
-          } catch {
-            // ignore
-          }
-          throw err;
         } finally {
           verifyFinal.close();
         }
       }
 
+      // 7. Single atomic commit point: write validated completion manifest into our owned reservation
+      //    file and atomically rename `.backup-reservation` -> `.backup-complete` on the same filesystem.
+      //    Before this rename all normal readers and selectors refuse the destination; immediately after
+      //    this rename the reservation is gone and every reader and selector accepts the backup with
+      //    zero post-commit cleanup step that could invalidate reported success.
+      writeFileSync(destReservePath, JSON.stringify(completeManifest, null, 2), 'utf8');
+      renameSync(destReservePath, destCompletePath);
       publicationCompleted = true;
 
       return {
@@ -1242,10 +1472,11 @@ export class LiveMarketplaceRegistry {
           // ignore staging cleanup error
         }
       }
-      // Remove our reservation only when publication never mutated the destination OR completed cleanly.
-      // Interrupted mid-publication reservations are left intact so incomplete destinations stay
-      // distinguishable from completed backups and refuse silent reuse.
-      if (reservedByUs && (!publicationStarted || publicationCompleted)) {
+      // Remove our reservation ONLY when publication never mutated the destination.
+      // When publication succeeded, `renameSync(destReservePath, destCompletePath)` already
+      // consumed the reservation atomically. When publication failed mid-flight, the reservation
+      // intentionally remains on disk so readers, selectors, and future writers reject reuse.
+      if (reservedByUs && !publicationStarted && !publicationCompleted) {
         try {
           if (existsSync(destReservePath)) unlinkSync(destReservePath);
         } catch {
@@ -1611,8 +1842,12 @@ export class LiveMarketplaceRegistry {
    * `MARKETPLACE_REGISTRY_UNAVAILABLE` without leaking filesystem paths and NEVER overwrites disk evidence.
    */
   syncFromDisk(_opts?: { strict?: boolean }): void {
+    this.syncFromDiskInternal(false);
+  }
+
+  private syncFromDiskInternal(allowReservedBackup: boolean): void {
     if (!this.persistPath) return;
-    if (existsSync(`${this.persistPath}.backup-reservation`) && !existsSync(`${this.persistPath}.backup-complete`)) {
+    if (!allowReservedBackup && existsSync(`${this.persistPath}.backup-reservation`)) {
       throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Incomplete backup destination cannot be opened.');
     }
     const sentinel = this.readValidatedSentinel();

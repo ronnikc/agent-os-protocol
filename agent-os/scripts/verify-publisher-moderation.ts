@@ -1188,7 +1188,148 @@ async function main(): Promise<void> {
               assert.equal(LiveMarketplaceRegistry.isCompletedBackup(destGen2), true);
               const latest = LiveMarketplaceRegistry.selectLatestCompletedBackup([destGen1, destInterrupted, destGen2]);
               assert.equal(latest?.persistPath, destGen2);
+              // A durable success must be selectable. Use disposable storage and
+              // simulate the reservation cleanup failing after final validation.
+              const cleanupId = 'publication-final-cleanup';
+              const cleanupPath = file(cleanupId);
+              const io = createRequire(join(tmpDir, 'backup-cleanup.cjs'))('node:fs') as {
+                unlinkSync: (path: string) => void;
+              };
+              const unlink = io.unlinkSync;
+              let cleanupFailed = false;
+              let returnedSuccess = false;
+              io.unlinkSync = path => {
+                if (path === cleanupPath + '.backup-reservation') {
+                  cleanupFailed = true;
+                  throw Object.assign(new Error('Controlled cleanup failure'), { code: 'EIO' });
+                }
+                unlink(path);
+              };
+              try {
+                syncBuiltinESMExports();
+                childSrc.createConsistentBackup(cleanupPath);
+                returnedSuccess = true;
+              } catch (err) {
+                if (!cleanupFailed) throw err;
+              } finally {
+                io.unlinkSync = unlink;
+                syncBuiltinESMExports();
+              }
+              const selectable = LiveMarketplaceRegistry.selectLatestCompletedBackup([destGen1, cleanupPath]);
+              if (returnedSuccess && selectable?.persistPath !== cleanupPath) {
+                reviewFailures.push('A backup reported success but could not be selected after cleanup');
+              }
+
+              // The real child above exits after SQLite publication. Repeat at the final
+              // marker boundary to check that readers and selection agree about readiness.
+              const lateId = 'publication-child-exit-after-marker';
+              const latePath = file(lateId);
+              const lateScript = readFileSync(childScriptPath, 'utf8')
+                .replace(JSON.stringify(destInterrupted), JSON.stringify(latePath))
+                .replace("dstPath + '.lock.sqlite'", "dstPath + '.backup-complete'");
+              const lateScriptPath = join(tmpDir, 'backup-child-exit-late.mjs');
+              writeFileSync(lateScriptPath, lateScript, 'utf8');
+              const late = spawnSync(process.execPath, [lateScriptPath], { encoding: 'utf8', timeout: 15_000 });
+              assert.equal(late.status, 99, 'Update the publication hook if the marker changes: ' + late.stderr);
+              const completed = LiveMarketplaceRegistry.isCompletedBackup(latePath);
+              const selected = LiveMarketplaceRegistry.selectLatestCompletedBackup([destGen1, latePath]);
+              assert.equal(selected?.persistPath, completed ? latePath : destGen1);
+              let opened = false;
+              try {
+                const lateCopy = registry(lateId);
+                lateCopy.syncFromDisk({ strict: true });
+                opened = lateCopy.getRevocationList().revokedArtifactSha256s.length === 2;
+              } catch (err) {
+                assert.match(String(err), /MARKETPLACE_REGISTRY_UNAVAILABLE/);
+              }
+              if (opened !== completed) {
+                reviewFailures.push('Late child exit: strict read disagreed with completion and selection');
+              }
+
+              // Each candidate was sound when published. Damage just one component
+              // afterwards. Selection must skip it and leave the prior copy intact.
+              for (const failure of ['json', 'sentinel', 'database', 'digest', 'generation'] as const) {
+                const bad = file('backup-discovery-' + failure);
+                childSrc.createConsistentBackup(bad);
+                assert.equal(LiveMarketplaceRegistry.isCompletedBackup(bad), true);
+                const marker = bad + '.backup-complete';
+                if (failure === 'json') writeFileSync(bad, '{', 'utf8');
+                if (failure === 'sentinel') writeFileSync(bad + '.initialized', '{}', 'utf8');
+                if (failure === 'database') writeFileSync(bad + '.lock.sqlite', 'incomplete SQLite copy', 'utf8');
+                if (failure === 'digest' || failure === 'generation') {
+                  const meta = JSON.parse(readFileSync(marker, 'utf8'));
+                  if (failure === 'digest') meta.snapshotSha256 = 'f'.repeat(64);
+                  else meta.commitSeq += 1;
+                  writeFileSync(marker, JSON.stringify(meta), 'utf8');
+                }
+                const pick = LiveMarketplaceRegistry.selectLatestCompletedBackup([destGen1, bad]);
+                if (LiveMarketplaceRegistry.isCompletedBackup(bad) ||
+                    pick?.persistPath !== destGen1 ||
+                    LiveMarketplaceRegistry.selectLatestCompletedBackup([bad]) !== null) {
+                  reviewFailures.push('Backup selection trusted a damaged ' + failure + ' component');
+                }
+              }
+              assert.equal(registry(childSrcId).getRevocationList().revokedArtifactSha256s.length, 2);
+              assert.equal(registry('publication-child-exit-gen1').getRevocationList().revokedArtifactSha256s.length, 1);
+              assert.equal(LiveMarketplaceRegistry.isCompletedBackup(destGen2), true);
+
               assert.equal(latest?.commitSeq, 2);
+
+              // Verify skipped higher generations are surfaced to operators and expectedStoreId filters foreign stores.
+              const damagedJsonPath = file('backup-discovery-json');
+              const fallbackPick = LiveMarketplaceRegistry.selectLatestCompletedBackup([destGen1, damagedJsonPath]);
+              assert.equal(fallbackPick?.persistPath, destGen1);
+              assert.equal(
+                fallbackPick?.skippedHigherGenerations.some((s) => s.persistPath === damagedJsonPath && s.manifestCommitSeq === 2),
+                true,
+                'Operator must see skipped higher-generation damaged backup before restoring older state',
+              );
+              const foreignStore = registry('backup-foreign-store');
+              foreignStore.revokeArtifactSha256('a'.repeat(64));
+              foreignStore.revokeArtifactSha256('b'.repeat(64));
+              foreignStore.revokeArtifactSha256('c'.repeat(64));
+              const foreignDest = file('backup-foreign-store-gen3');
+              const foreignMeta = foreignStore.createConsistentBackup(foreignDest);
+              assert.equal(foreignMeta.commitSeq, 3);
+              assert.equal(
+                LiveMarketplaceRegistry.selectLatestCompletedBackup([destGen1, foreignDest]),
+                null,
+                'Ambiguous multi-store candidate list without expectedStoreId must fail closed',
+              );
+              const scopedPick = LiveMarketplaceRegistry.selectLatestCompletedBackup([destGen1, foreignDest], {
+                expectedStoreId: fallbackPick!.storeId,
+              });
+              assert.equal(scopedPick?.persistPath, destGen1);
+              assert.equal(
+                scopedPick?.skippedCandidates.some((s) => s.persistPath === foreignDest && s.reason === 'store_id_mismatch'),
+                true,
+              );
+
+              // Preserve valid pending SQLite exports without requiring companion JSON.
+              const pendingSrc = registry('backup-pending-selector-src');
+              pendingSrc.revokeArtifactSha256('4'.repeat(64));
+              const pendingGen1 = file('backup-pending-selector-gen1');
+              assert.equal(pendingSrc.createConsistentBackup(pendingGen1).commitSeq, 1);
+              const pendingHook = pendingSrc as unknown as { writeJsonExportAtomic: (text: string) => void };
+              const realPendingExport = pendingHook.writeJsonExportAtomic;
+              pendingHook.writeJsonExportAtomic = () => {
+                throw new Error('Synthetic pending export interruption');
+              };
+              try {
+                pendingSrc.revokeArtifactSha256('5'.repeat(64));
+              } finally {
+                pendingHook.writeJsonExportAtomic = realPendingExport;
+              }
+              const pendingGen2 = file('backup-pending-selector-gen2');
+              const pendingBackupMeta = pendingSrc.createConsistentBackup(pendingGen2);
+              assert.equal(pendingBackupMeta.commitSeq, 2);
+              assert.equal(pendingBackupMeta.pendingExportSeq, 2);
+              assert.equal(existsSync(pendingGen2), false, 'Pending-export backup does not require companion JSON');
+              assert.equal(LiveMarketplaceRegistry.isCompletedBackup(pendingGen2), true);
+              const pendingPick = LiveMarketplaceRegistry.selectLatestCompletedBackup([pendingGen1, pendingGen2]);
+              assert.equal(pendingPick?.persistPath, pendingGen2);
+              assert.equal(pendingPick?.commitSeq, 2);
+              assert.equal(pendingPick?.pendingExportSeq, 2);
             }
           }
 
