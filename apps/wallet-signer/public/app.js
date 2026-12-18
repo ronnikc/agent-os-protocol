@@ -55,6 +55,9 @@ const state = {
   stagedCandidate: null,
   pendingRestoreCandidate: null,
   sessionEpoch: 0,
+  nextCandidateId: 0,
+  activeWriteTx: null,
+  pickerReadSeq: new Map(),
   quizIndices: [],
   postImportBackupDownloaded: false,
   signedOrderJournal: new Map(),
@@ -100,7 +103,56 @@ function revokeSessionGrants() {
   state.grantExpiresAtSec = 0;
 }
 
+function vaultRevisionKey(env) {
+  if (!env || typeof env !== 'object') return 'EMPTY';
+  const m = env.publicMetadata || {};
+  return [
+    String(env.schema || ''),
+    String(env.ciphertext || env.ciphertextB64 || ''),
+    String(env.iv || env.ivB64 || ''),
+    String(env.salt || env.saltB64 || ''),
+    String(m.network || ''),
+    String(m.dedicatedAccountAddress || ''),
+    String(m.dedicatedPublicKeyHex || ''),
+    m.backupVerified ? '1' : '0',
+    String(m.accountStatus || ''),
+    String(m.recoveryMode || ''),
+  ].join('|');
+}
+
+function abortActiveWriteTx() {
+  const tx = state.activeWriteTx;
+  if (tx && typeof tx.abort === 'function') {
+    try { tx.abort(); } catch {}
+  }
+}
+
+function invalidateAllPickerReads() {
+  for (const id of ['quick-import-export-file', 'import-concordium-export-file']) {
+    state.pickerReadSeq.set(id, (state.pickerReadSeq.get(id) || 0) + 1);
+  }
+}
+
+function invalidatePendingCandidates() {
+  if (state.stagedCandidate) state.stagedCandidate.cancelled = true;
+  if (state.pendingRestoreCandidate) state.pendingRestoreCandidate.cancelled = true;
+  state.stagedCandidate = null;
+  state.pendingRestoreCandidate = null;
+  abortActiveWriteTx();
+}
+
+function notifySiblingTabsVaultCommitted() {
+  try {
+    if (typeof BroadcastChannel === 'function') {
+      const ch = new BroadcastChannel('agent-os-wallet-vault-v1');
+      ch.postMessage({ type: 'PRIMARY_VAULT_UPDATED', at: Date.now() });
+      ch.close();
+    }
+  } catch {}
+}
+
 function clearSensitiveUiState() {
+  invalidateAllPickerReads();
   const valueIds = [
     'wallet-passphrase',
     'wallet-passphrase-confirm',
@@ -134,11 +186,10 @@ function clearSensitiveUiState() {
 
 function lockWalletSession(reason = 'Locked by owner') {
   state.sessionEpoch += 1;
+  invalidatePendingCandidates();
   state.unlockedPayload = null;
   state.passphraseInRam = '';
   state.sessionExpiresAtSec = 0;
-  state.stagedCandidate = null;
-  state.pendingRestoreCandidate = null;
   revokeSessionGrants();
   clearSensitiveUiState();
   renderStateUi();
@@ -185,6 +236,70 @@ async function idbPut(key, value) {
     tx.objectStore(STORE_NAME).put(value, key);
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
+  });
+}
+
+/**
+ * Atomic single-transaction compare-and-swap for the primary local vault (`VAULT_KEY`).
+ * Compares the live IndexedDB revision against `expectedPriorRevision` (including `'EMPTY'`)
+ * and validates `checkStillValid()` INSIDE the single readwrite transaction before writing.
+ */
+async function idbCompareAndPutVault({ expectedPriorRevision, newEnvelope, checkStillValid }) {
+  const db = await openIdb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, 'readwrite');
+    state.activeWriteTx = tx;
+    let outcome = null;
+    let settled = false;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      if (state.activeWriteTx === tx) state.activeWriteTx = null;
+      resolve(val);
+    };
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      if (state.activeWriteTx === tx) state.activeWriteTx = null;
+      reject(err);
+    };
+
+    const store = tx.objectStore(STORE_NAME);
+    const getReq = store.get(VAULT_KEY);
+    getReq.onsuccess = () => {
+      const currentStored = getReq.result ?? null;
+      if (typeof checkStillValid === 'function' && !checkStillValid()) {
+        outcome = { committed: false, reason: 'CANCELLED', currentStored };
+        if (typeof tx.abort === 'function') {
+          try { tx.abort(); } catch {}
+        } else {
+          finish(outcome);
+        }
+        return;
+      }
+      const actualRevision = vaultRevisionKey(currentStored);
+      if (actualRevision !== expectedPriorRevision) {
+        outcome = { committed: false, reason: 'CONFLICT', currentStored };
+        if (typeof tx.abort === 'function') {
+          try { tx.abort(); } catch {}
+        } else {
+          finish(outcome);
+        }
+        return;
+      }
+      store.put(newEnvelope, VAULT_KEY);
+      outcome = { committed: true, reason: 'OK', currentStored: newEnvelope };
+    };
+    getReq.onerror = () => fail(getReq.error);
+    tx.oncomplete = () => {
+      if (outcome && outcome.committed) notifySiblingTabsVaultCommitted();
+      finish(outcome || { committed: true, reason: 'OK', currentStored: newEnvelope });
+    };
+    tx.onabort = () => finish(outcome || { committed: false, reason: 'ABORTED', currentStored: null });
+    tx.onerror = () => {
+      if (outcome && !outcome.committed) finish(outcome);
+      else fail(tx.error || new Error('IndexedDB write transaction failed'));
+    };
   });
 }
 
@@ -480,13 +595,26 @@ async function pollIdentityCodeUriAndSeal(codeUri, ipId) {
         identityObject,
       },
     };
+    const priorRev = vaultRevisionKey(state.envelope);
     const updated = await sealIsolatedVaultEnvelope({
       plaintextPayload: state.unlockedPayload,
       passphrase: state.passphraseInRam,
       publicMetadata: state.envelope.publicMetadata,
     });
     if (opEpoch !== state.sessionEpoch) return false;
-    await idbPut(VAULT_KEY, updated);
+    const cas = await idbCompareAndPutVault({
+      expectedPriorRevision: priorRev,
+      newEnvelope: updated,
+      checkStillValid: () => opEpoch === state.sessionEpoch && Boolean(state.unlockedPayload),
+    });
+    if (!cas.committed) {
+      if (cas.reason === 'CONFLICT') {
+        state.envelope = cas.currentStored;
+        lockWalletSession('Vault updated in another tab');
+        setStatus('setup-status', 'Another tab updated the saved local vault. Re-authenticate against the latest saved vault.', true);
+      }
+      return false;
+    }
     await idbPut(PENDING_IP_KEY, null);
     if (opEpoch !== state.sessionEpoch) return false;
     state.envelope = updated;
@@ -645,19 +773,27 @@ $('btn-create-vault')?.addEventListener('click', async () => {
       },
     });
     if (opEpoch !== state.sessionEpoch) return;
+    const latestStored = await idbGet(VAULT_KEY);
+    if (opEpoch !== state.sessionEpoch) return;
+    state.envelope = latestStored;
+    invalidatePendingCandidates();
+    const candidateId = ++state.nextCandidateId;
     // Stage candidate non-destructively: NEVER overwrite an existing saved local vault before backup confirmation!
     state.stagedCandidate = {
+      candidateId,
+      cancelled: false,
       envelope: env,
       unlockedPayload: plaintextPayload,
       passphraseInRam: pass1,
       mode: 'create',
-      replacingExisting: Boolean(state.envelope),
+      replacingExisting: Boolean(latestStored),
+      expectedPriorRevision: vaultRevisionKey(latestStored),
     };
     state.sessionExpiresAtSec = Math.floor(Date.now() / 1000) + 3600;
     clearSensitiveUiState();
     setStatus(
       'backup-status',
-      state.envelope
+      latestStored
         ? '✓ New 24-word vault staged locally (existing vault untouched). Complete Step 2 backup confirmation and explicit replacement check to promote it.'
         : '✓ Encrypted 24-word vault staged locally. Complete Step 2 backup confirmation next.',
     );
@@ -670,13 +806,17 @@ $('btn-create-vault')?.addEventListener('click', async () => {
 $('btn-unlock-vault')?.addEventListener('click', async () => {
   const opEpoch = state.sessionEpoch;
   const pass = $('wallet-passphrase')?.value || '';
+  const latestStored = await idbGet(VAULT_KEY);
+  if (opEpoch !== state.sessionEpoch) return;
+  state.envelope = latestStored;
   if (!state.envelope) return setStatus('setup-status', 'No local vault found. Create a new wallet or restore a backup.', true);
   if (!pass) return setStatus('setup-status', 'Enter your vault passphrase to unlock.', true);
   try {
     const payload = await unsealIsolatedVaultEnvelope(state.envelope, pass);
     if (opEpoch !== state.sessionEpoch) return;
-    state.stagedCandidate = null;
-    state.pendingRestoreCandidate = null;
+    invalidatePendingCandidates();
+    // Always revoke any intervening/prior signing grants before activating a newly unlocked session!
+    revokeSessionGrants();
     state.unlockedPayload = payload;
     state.passphraseInRam = pass;
     state.sessionExpiresAtSec = Math.floor(Date.now() / 1000) + 3600;
@@ -727,34 +867,69 @@ $('btn-restore-backup')?.addEventListener('click', () => {
 });
 
 async function commitRestoredVault(cand, opEpoch) {
-  if (opEpoch !== state.sessionEpoch) return;
-  const replacingExisting = Boolean(state.envelope);
+  if (opEpoch !== state.sessionEpoch || cand.cancelled) return;
+  const replacingExisting = Boolean(cand.replacingExisting);
   if (!cand.envelope?.publicMetadata?.backupVerified) {
     // Unverified backup file must complete backup confirmation before promoting over an existing primary vault
+    invalidatePendingCandidates();
     state.stagedCandidate = {
+      candidateId: ++state.nextCandidateId,
+      cancelled: false,
       envelope: cand.envelope,
       unlockedPayload: cand.unlockedPayload,
       passphraseInRam: cand.passphraseInRam,
       mode: 'restore_unverified',
       replacingExisting,
+      expectedPriorRevision: cand.expectedPriorRevision,
     };
-    state.pendingRestoreCandidate = null;
     state.sessionExpiresAtSec = Math.floor(Date.now() / 1000) + 3600;
     clearSensitiveUiState();
     setStatus('backup-status', 'Restored backup has not been verified yet. Complete Step 2 backup confirmation before activating.');
     renderStateUi();
     return;
   }
-  await idbPut(VAULT_KEY, cand.envelope);
-  if (opEpoch !== state.sessionEpoch) return;
+  const cas = await idbCompareAndPutVault({
+    expectedPriorRevision: cand.expectedPriorRevision,
+    newEnvelope: cand.envelope,
+    checkStillValid: () =>
+      opEpoch === state.sessionEpoch &&
+      !cand.cancelled &&
+      (!cand.requiresExplicitConfirm || state.pendingRestoreCandidate?.candidateId === cand.candidateId),
+  });
+  if (!cas.committed) {
+    if (cas.reason === 'CONFLICT') {
+      state.envelope = cas.currentStored;
+      cand.replacingExisting = Boolean(cas.currentStored);
+      cand.expectedPriorRevision = vaultRevisionKey(cas.currentStored);
+      cand.requiresExplicitConfirm = true;
+      state.pendingRestoreCandidate = cand;
+      const box = $('restore-replace-confirm-box');
+      if (box) box.hidden = false;
+      if ($('restore-current-vault')) $('restore-current-vault').textContent = describeVaultEnvelope(cas.currentStored);
+      if ($('restore-proposed-vault')) $('restore-proposed-vault').textContent = describeVaultEnvelope(cand.envelope);
+      setStatus(
+        'setup-status',
+        `VAULT_CONFLICT: Another tab updated the saved vault (${describeVaultEnvelope(cas.currentStored)}). Review and explicitly confirm replacement below.`,
+        true,
+      );
+      renderStateUi();
+      return;
+    }
+    if (opEpoch === state.sessionEpoch) {
+      setStatus('setup-status', 'Restore was cancelled before saving — existing saved local vault remains intact.');
+      renderStateUi();
+    }
+    return;
+  }
+  // Commit succeeded in IndexedDB — reflect committed state accurately even if cancel arrived after commit!
   state.envelope = cand.envelope;
   state.unlockedPayload = cand.unlockedPayload;
   state.passphraseInRam = cand.passphraseInRam;
   state.stagedCandidate = null;
   state.pendingRestoreCandidate = null;
   state.sessionExpiresAtSec = Math.floor(Date.now() / 1000) + 3600;
+  revokeSessionGrants();
   if (replacingExisting) {
-    revokeSessionGrants();
     notifyLauncher('WALLET_OFFLINE', { reason: 'Vault replaced — re-pair grant required' });
   }
   clearSensitiveUiState();
@@ -775,6 +950,7 @@ $('btn-confirm-restore')?.addEventListener('click', async () => {
   let raw = ($('restore-input')?.value || '').trim();
   if (fileObj) {
     raw = (await fileObj.text()).trim();
+    if (opEpoch !== state.sessionEpoch) return;
   }
   const pass = $('wallet-passphrase')?.value || '';
   const network = $('wallet-network')?.value || 'ccd:mainnet';
@@ -815,20 +991,35 @@ $('btn-confirm-restore')?.addEventListener('click', async () => {
       kind = 'mnemonic';
     }
     if (opEpoch !== state.sessionEpoch) return;
-    const candidate = { envelope: env, unlockedPayload: payload, passphraseInRam: pass, kind };
+    const latestStored = await idbGet(VAULT_KEY);
+    if (opEpoch !== state.sessionEpoch) return;
+    state.envelope = latestStored;
+    invalidatePendingCandidates();
+    const candidate = {
+      candidateId: ++state.nextCandidateId,
+      cancelled: false,
+      envelope: env,
+      unlockedPayload: payload,
+      passphraseInRam: pass,
+      kind,
+      replacingExisting: Boolean(latestStored),
+      requiresExplicitConfirm: Boolean(latestStored),
+      expectedPriorRevision: vaultRevisionKey(latestStored),
+    };
     // If a primary vault already exists in IndexedDB, require explicit confirmation naming current vs proposed account!
-    if (state.envelope) {
+    if (latestStored) {
       state.pendingRestoreCandidate = candidate;
       clearSensitiveUiState();
       const box = $('restore-replace-confirm-box');
       if (box) box.hidden = false;
-      if ($('restore-current-vault')) $('restore-current-vault').textContent = describeVaultEnvelope(state.envelope);
+      if ($('restore-current-vault')) $('restore-current-vault').textContent = describeVaultEnvelope(latestStored);
       if ($('restore-proposed-vault')) $('restore-proposed-vault').textContent = describeVaultEnvelope(env);
       setStatus('setup-status', 'Existing local vault preserved. Confirm replacement below to switch to the restored backup, or cancel to keep your existing vault.');
       return;
     }
     await commitRestoredVault(candidate, opEpoch);
   } catch (err) {
+    if (opEpoch !== state.sessionEpoch) return;
     setStatus('setup-status', err instanceof Error ? err.message : String(err), true);
   }
 });
@@ -836,22 +1027,26 @@ $('btn-confirm-restore')?.addEventListener('click', async () => {
 $('btn-confirm-restore-replace')?.addEventListener('click', async () => {
   const opEpoch = state.sessionEpoch;
   const cand = state.pendingRestoreCandidate;
-  if (!cand) return;
+  if (!cand || cand.cancelled) return;
   try {
     await commitRestoredVault(cand, opEpoch);
   } catch (err) {
+    if (opEpoch !== state.sessionEpoch) return;
     setStatus('setup-status', err instanceof Error ? err.message : String(err), true);
   }
 });
 
 $('btn-cancel-restore-replace')?.addEventListener('click', () => {
-  state.pendingRestoreCandidate = null;
+  state.sessionEpoch += 1;
+  invalidatePendingCandidates();
   clearSensitiveUiState();
   setStatus('setup-status', 'Restore cancelled — your existing saved local vault was kept untouched.');
 });
 
 $('btn-cancel-staged-switch')?.addEventListener('click', () => {
-  state.stagedCandidate = null;
+  // Synchronously invalidate candidate identity, bump epoch, and abort any pending IndexedDB write tx!
+  state.sessionEpoch += 1;
+  invalidatePendingCandidates();
   clearSensitiveUiState();
   setStatus('setup-status', 'Vault switch cancelled — your existing saved local vault remains intact.');
   renderStateUi();
@@ -879,11 +1074,22 @@ $('btn-download-post-import-backup')?.addEventListener('click', () => {
 
 $('btn-confirm-post-import-backup')?.addEventListener('click', async () => {
   const opEpoch = state.sessionEpoch;
+  const staged = state.stagedCandidate;
+  const stagedId = staged?.candidateId ?? null;
   const activePayload = getActivePayload();
   const activeEnv = getActiveEnvelope();
   const activePass = getActivePassphrase();
   if (!activePayload || !activeEnv || !state.postImportBackupDownloaded) return;
-  const isStagedReplacement = Boolean(state.stagedCandidate?.replacingExisting && state.envelope);
+  const isStagedReplacement = Boolean(staged?.replacingExisting);
+  const expectedPriorRevision = staged ? staged.expectedPriorRevision : vaultRevisionKey(state.envelope);
+  const isStillAuthorized = () => {
+    if (opEpoch !== state.sessionEpoch) return false;
+    if (staged) {
+      if (staged.cancelled || state.stagedCandidate?.candidateId !== stagedId) return false;
+      if (staged.replacingExisting && !$('chk-confirm-vault-replace')?.checked) return false;
+    }
+    return true;
+  };
   if (isStagedReplacement && !$('chk-confirm-vault-replace')?.checked) {
     return setStatus(
       'backup-status',
@@ -898,9 +1104,10 @@ $('btn-confirm-post-import-backup')?.addEventListener('click', async () => {
       return setStatus('backup-status', 'Select your downloaded .aos-vault.json file first so we can verify the exported file itself decrypts cleanly.', true);
     }
     const exportedText = await selectedFile.text();
+    if (!isStillAuthorized()) return;
     const exportedEnv = JSON.parse(exportedText);
     const decryptedExport = await unsealIsolatedVaultEnvelope(exportedEnv, activePass);
-    if (opEpoch !== state.sessionEpoch) return;
+    if (!isStillAuthorized()) return;
     if (
       exportedEnv?.publicMetadata?.dedicatedAccountAddress !== activeEnv.publicMetadata.dedicatedAccountAddress ||
       exportedEnv?.publicMetadata?.dedicatedPublicKeyHex !== activeEnv.publicMetadata.dedicatedPublicKeyHex ||
@@ -917,10 +1124,32 @@ $('btn-confirm-post-import-backup')?.addEventListener('click', async () => {
       passphrase: activePass,
       publicMetadata: { ...activeEnv.publicMetadata, backupVerified: true },
     });
-    if (opEpoch !== state.sessionEpoch) return;
-    // Promote to primary IndexedDB slot ONLY after backup verification AND explicit replacement confirmation succeed!
-    await idbPut(VAULT_KEY, updated);
-    if (opEpoch !== state.sessionEpoch) return;
+    if (!isStillAuthorized()) return;
+    // Atomic single-transaction compare-and-swap checking prior revision + live candidate consent!
+    const cas = await idbCompareAndPutVault({
+      expectedPriorRevision,
+      newEnvelope: updated,
+      checkStillValid: isStillAuthorized,
+    });
+    if (!cas.committed) {
+      if (cas.reason === 'CONFLICT') {
+        state.envelope = cas.currentStored;
+        if (staged && !staged.cancelled && state.stagedCandidate?.candidateId === stagedId) {
+          staged.replacingExisting = Boolean(cas.currentStored);
+          staged.expectedPriorRevision = vaultRevisionKey(cas.currentStored);
+          if ($('chk-confirm-vault-replace')) $('chk-confirm-vault-replace').checked = false;
+          setStatus(
+            'backup-status',
+            `VAULT_CONFLICT: Another tab saved a vault (${describeVaultEnvelope(cas.currentStored)}). Review the current saved vault above, explicitly check confirmation, and verify again to replace it.`,
+            true,
+          );
+          renderStateUi();
+        }
+        return;
+      }
+      return;
+    }
+    // Commit succeeded in IndexedDB — accurately update state to reflect the committed vault!
     const switchedAccount = Boolean(
       state.envelope?.publicMetadata?.dedicatedAccountAddress &&
       state.envelope.publicMetadata.dedicatedAccountAddress !== updated.publicMetadata.dedicatedAccountAddress,
@@ -930,8 +1159,8 @@ $('btn-confirm-post-import-backup')?.addEventListener('click', async () => {
     state.passphraseInRam = activePass;
     state.stagedCandidate = null;
     state.sessionExpiresAtSec = Math.floor(Date.now() / 1000) + 3600;
+    revokeSessionGrants();
     if (switchedAccount) {
-      revokeSessionGrants();
       notifyLauncher('WALLET_OFFLINE', { reason: 'Vault switched to new account — re-pair grant required' });
     }
     clearSensitiveUiState();
@@ -939,17 +1168,29 @@ $('btn-confirm-post-import-backup')?.addEventListener('click', async () => {
     renderStateUi();
     notifyLauncher('WALLET_UNLOCKED', { publicMetadata: state.envelope.publicMetadata });
   } catch (err) {
+    if (!isStillAuthorized()) return;
     setStatus('backup-status', `Exported backup verification failed: ${err instanceof Error ? err.message : String(err)}`, true);
   }
 });
 
 $('btn-verify-backup')?.addEventListener('click', async () => {
   const opEpoch = state.sessionEpoch;
+  const staged = state.stagedCandidate;
+  const stagedId = staged?.candidateId ?? null;
   const activePayload = getActivePayload();
   const activeEnv = getActiveEnvelope();
   const activePass = getActivePassphrase();
   if (!activePayload || !activeEnv) return;
-  const isStagedReplacement = Boolean(state.stagedCandidate?.replacingExisting && state.envelope);
+  const isStagedReplacement = Boolean(staged?.replacingExisting);
+  const expectedPriorRevision = staged ? staged.expectedPriorRevision : vaultRevisionKey(state.envelope);
+  const isStillAuthorized = () => {
+    if (opEpoch !== state.sessionEpoch) return false;
+    if (staged) {
+      if (staged.cancelled || state.stagedCandidate?.candidateId !== stagedId) return false;
+      if (staged.replacingExisting && !$('chk-confirm-vault-replace')?.checked) return false;
+    }
+    return true;
+  };
   if (isStagedReplacement && !$('chk-confirm-vault-replace')?.checked) {
     return setStatus(
       'backup-status',
@@ -964,26 +1205,52 @@ $('btn-verify-backup')?.addEventListener('click', async () => {
   if (!verifyRecoveryChallenge(activePayload.mnemonic, answers)) {
     return setStatus('backup-status', 'One or more confirmation words did not match. Double-check your saved 24 words.', true);
   }
-  const updated = await sealIsolatedVaultEnvelope({
-    plaintextPayload: activePayload,
-    passphrase: activePass,
-    publicMetadata: { ...activeEnv.publicMetadata, backupVerified: true },
-  });
-  if (opEpoch !== state.sessionEpoch) return;
-  await idbPut(VAULT_KEY, updated);
-  if (opEpoch !== state.sessionEpoch) return;
-  state.envelope = updated;
-  state.unlockedPayload = activePayload;
-  state.passphraseInRam = activePass;
-  state.stagedCandidate = null;
-  state.sessionExpiresAtSec = Math.floor(Date.now() / 1000) + 3600;
-  if (isStagedReplacement) {
+  try {
+    const updated = await sealIsolatedVaultEnvelope({
+      plaintextPayload: activePayload,
+      passphrase: activePass,
+      publicMetadata: { ...activeEnv.publicMetadata, backupVerified: true },
+    });
+    if (!isStillAuthorized()) return;
+    const cas = await idbCompareAndPutVault({
+      expectedPriorRevision,
+      newEnvelope: updated,
+      checkStillValid: isStillAuthorized,
+    });
+    if (!cas.committed) {
+      if (cas.reason === 'CONFLICT') {
+        state.envelope = cas.currentStored;
+        if (staged && !staged.cancelled && state.stagedCandidate?.candidateId === stagedId) {
+          staged.replacingExisting = Boolean(cas.currentStored);
+          staged.expectedPriorRevision = vaultRevisionKey(cas.currentStored);
+          if ($('chk-confirm-vault-replace')) $('chk-confirm-vault-replace').checked = false;
+          setStatus(
+            'backup-status',
+            `VAULT_CONFLICT: Another tab saved a vault (${describeVaultEnvelope(cas.currentStored)}). Review the current saved vault above, explicitly check confirmation, and confirm again to replace it.`,
+            true,
+          );
+          renderStateUi();
+        }
+        return;
+      }
+      return;
+    }
+    state.envelope = updated;
+    state.unlockedPayload = activePayload;
+    state.passphraseInRam = activePass;
+    state.stagedCandidate = null;
+    state.sessionExpiresAtSec = Math.floor(Date.now() / 1000) + 3600;
     revokeSessionGrants();
-    notifyLauncher('WALLET_OFFLINE', { reason: 'Vault replaced — re-pair grant required' });
+    if (isStagedReplacement) {
+      notifyLauncher('WALLET_OFFLINE', { reason: 'Vault replaced — re-pair grant required' });
+    }
+    clearSensitiveUiState();
+    setStatus('backup-status', '✓ Recovery backup confirmed! Proceed to Step 3 to create or verify your finalized dedicated Concordium account.');
+    renderStateUi();
+  } catch (err) {
+    if (!isStillAuthorized()) return;
+    setStatus('backup-status', err instanceof Error ? err.message : String(err), true);
   }
-  clearSensitiveUiState();
-  setStatus('backup-status', '✓ Recovery backup confirmed! Proceed to Step 3 to create or verify your finalized dedicated Concordium account.');
-  renderStateUi();
 });
 
 $('btn-load-ips')?.addEventListener('click', async () => {
@@ -1132,6 +1399,7 @@ $('btn-deploy-account')?.addEventListener('click', async () => {
 
     if (opEpoch !== state.sessionEpoch || !state.unlockedPayload || !state.envelope) return;
     state.unlockedPayload.signingKeyHex = derived.signingKeyHex;
+    const priorRev = vaultRevisionKey(state.envelope);
     const updated = await sealIsolatedVaultEnvelope({
       plaintextPayload: state.unlockedPayload,
       passphrase: state.passphraseInRam,
@@ -1145,8 +1413,19 @@ $('btn-deploy-account')?.addEventListener('click', async () => {
       },
     });
     if (opEpoch !== state.sessionEpoch) return;
-    await idbPut(VAULT_KEY, updated);
-    if (opEpoch !== state.sessionEpoch) return;
+    const cas = await idbCompareAndPutVault({
+      expectedPriorRevision: priorRev,
+      newEnvelope: updated,
+      checkStillValid: () => opEpoch === state.sessionEpoch && Boolean(state.unlockedPayload),
+    });
+    if (!cas.committed) {
+      if (cas.reason === 'CONFLICT') {
+        state.envelope = cas.currentStored;
+        lockWalletSession('Vault updated in another tab');
+        setStatus('setup-status', 'Another tab updated the saved local vault while deploying. Unlock the latest saved vault or restore your backup.', true);
+      }
+      return;
+    }
     state.envelope = updated;
     setStatus('account-status', `✓ Finalized on-chain dedicated account ${derivedAddress} confirmed! You can now prove control to /launch/.`);
     renderStateUi();
@@ -1206,19 +1485,29 @@ function extractConcordiumExportJson(rawText) {
 
 function wireConcordiumExportPicker(fileInputId, addrInputId, keyInputId, statusTargetId) {
   $(fileInputId)?.addEventListener('change', async (e) => {
+    const opEpoch = state.sessionEpoch;
+    const readSeq = (state.pickerReadSeq.get(fileInputId) || 0) + 1;
+    state.pickerReadSeq.set(fileInputId, readSeq);
     // Always clear stale values immediately on file change before reading/validating the new file!
     if ($(addrInputId)) $(addrInputId).value = '';
     if ($(keyInputId)) $(keyInputId).value = '';
-    const file = e.target?.files?.[0];
+    const file = e.target?.files?.[0] || null;
     if (!file) return;
+    const isCurrentRead = () =>
+      opEpoch === state.sessionEpoch &&
+      state.pickerReadSeq.get(fileInputId) === readSeq &&
+      $(fileInputId)?.files?.[0] === file;
     try {
       const text = await file.text();
+      if (!isCurrentRead()) return;
       const { address, signKey } = extractConcordiumExportJson(text);
+      if (!isCurrentRead()) return;
       // Populate BOTH fields together ONLY after the complete pair validates cleanly.
       if ($(addrInputId)) $(addrInputId).value = address;
       if ($(keyInputId)) $(keyInputId).value = signKey;
       setStatus(statusTargetId, `✓ Parsed Concordium export for ${address.slice(0, 10)}…${address.slice(-6)} locally. Click Verify & Seal below.`);
     } catch (err) {
+      if (!isCurrentRead()) return;
       if ($(addrInputId)) $(addrInputId).value = '';
       if ($(keyInputId)) $(keyInputId).value = '';
       if (e.target && 'value' in e.target) e.target.value = '';
@@ -1304,19 +1593,26 @@ $('btn-quick-import-seal')?.addEventListener('click', async () => {
       publicMetadata: patched.publicMetadata,
     });
     if (opEpoch !== state.sessionEpoch) return;
+    const latestStored = await idbGet(VAULT_KEY);
+    if (opEpoch !== state.sessionEpoch) return;
+    state.envelope = latestStored;
+    invalidatePendingCandidates();
     // Stage candidate non-destructively! NEVER overwrite primary IndexedDB vault before backup verification & explicit confirmation!
     state.stagedCandidate = {
+      candidateId: ++state.nextCandidateId,
+      cancelled: false,
       envelope: env,
       unlockedPayload: patched.plaintextPayload,
       passphraseInRam: pass1,
       mode: 'quick_import',
-      replacingExisting: Boolean(state.envelope),
+      replacingExisting: Boolean(latestStored),
+      expectedPriorRevision: vaultRevisionKey(latestStored),
     };
     state.sessionExpiresAtSec = Math.floor(Date.now() / 1000) + 3600;
     clearSensitiveUiState();
     setStatus(
       'backup-status',
-      state.envelope
+      latestStored
         ? `✓ Verified finalized ${net} 1/1 key for ${addr.slice(0, 12)}… (existing saved vault untouched). Download & verify the new backup and confirm replacement below.`
         : `✓ Verified finalized ${net} 1/1 key for ${addr.slice(0, 12)}…! Complete the 3-step encrypted backup verification below.`,
     );
@@ -1414,12 +1710,21 @@ $('btn-bind-imported-account')?.addEventListener('click', async () => {
       publicMetadata: patched.publicMetadata,
     });
     if (opEpoch !== state.sessionEpoch) return;
+    const latestStored = await idbGet(VAULT_KEY);
+    if (opEpoch !== state.sessionEpoch) return;
+    const priorRev = vaultRevisionKey(latestStored);
+    const currentConfirmed = Boolean(latestStored?.publicMetadata?.dedicatedAccountAddress);
+    state.envelope = latestStored;
+    invalidatePendingCandidates();
     state.stagedCandidate = {
+      candidateId: ++state.nextCandidateId,
+      cancelled: false,
       envelope: updated,
       unlockedPayload: patched.plaintextPayload,
       passphraseInRam: state.passphraseInRam,
       mode: 'bind_imported',
-      replacingExisting: Boolean(state.envelope?.publicMetadata?.dedicatedAccountAddress),
+      replacingExisting: currentConfirmed,
+      expectedPriorRevision: priorRev,
     };
     clearSensitiveUiState();
     setStatus(
@@ -1669,6 +1974,18 @@ window.addEventListener('message', async (event) => {
       });
     }
     if (msg.type === 'BIND_SESSION_GRANT') {
+      if (
+        !state.unlockedPayload ||
+        state.stagedCandidate ||
+        !state.envelope?.publicMetadata?.backupVerified ||
+        state.envelope?.publicMetadata?.accountStatus !== 'confirmed' ||
+        !state.envelope?.publicMetadata?.dedicatedAccountAddress
+      ) {
+        return reply(false, {
+          code: 'WALLET_OFFLINE',
+          error: 'Wallet must be unlocked, backup-verified, and active before binding a session grant.',
+        });
+      }
       if (state.pairingChallenge && String(msg.payload?.pairingChallenge || '') !== state.pairingChallenge) {
         return reply(false, { code: 'PAIRING_CHALLENGE_MISMATCH', error: 'Session grant pairing challenge does not match this wallet window.' });
       }
@@ -1746,13 +2063,31 @@ window.addEventListener('message', async (event) => {
   }
 });
 
+let syncChannel = null;
+try {
+  if (typeof BroadcastChannel === 'function') {
+    syncChannel = new BroadcastChannel('agent-os-wallet-vault-v1');
+    syncChannel.onmessage = () => {
+      if (!state.unlockedPayload && !state.stagedCandidate && !state.pendingRestoreCandidate) {
+        void idbGet(VAULT_KEY).then((latest) => {
+          if (!state.unlockedPayload && !state.stagedCandidate && !state.pendingRestoreCandidate) {
+            state.envelope = latest;
+            renderStateUi();
+          }
+        }).catch(() => {});
+      }
+    };
+  }
+} catch {}
+
 window.addEventListener('pagehide', () => {
-  clearSensitiveUiState();
+  lockWalletSession('Wallet page exited');
+  try { syncChannel?.close(); } catch {}
 });
 
 window.addEventListener('beforeunload', () => {
-  clearSensitiveUiState();
-  notifyLauncher('WALLET_OFFLINE', { reason: 'Wallet window closed' });
+  lockWalletSession('Wallet window closed');
+  try { syncChannel?.close(); } catch {}
 });
 
 setInterval(() => {

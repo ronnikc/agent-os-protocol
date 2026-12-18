@@ -888,14 +888,14 @@ export async function initSelectedMarketplacePackBanner({
       const applyBtn = document.createElement('button');
       applyBtn.type = 'button';
       applyBtn.id = 'btn-confirm-apply-pack';
-      applyBtn.textContent = `Confirm Apply to ${destinationLabel}`;
+      applyBtn.textContent = `Confirm Prefill Instructions (${destinationLabel})`;
       applyBtn.style.cssText =
         'cursor:pointer;border:none;border-radius:8px;padding:7px 12px;font-size:12.5px;font-weight:700;background:#00e5d4;color:#021014;';
       applyBtn.addEventListener('click', () => {
         onApplyPack(pack);
         applyBtn.disabled = true;
-        applyBtn.textContent = '✓ Applied';
-        sub.textContent = `Applied verified pack "${pack.title}" (${pack.slug} v${pack.version}). Review fields below before saving or publishing.`;
+        applyBtn.textContent = '✓ Instructions Prefilled';
+        sub.textContent = `Prefilled instructions from verified pack "${pack.title}" (${pack.slug} v${pack.version}). No binary artifact was attached and no Spend Control fields were changed.`;
       });
       actions.appendChild(applyBtn);
     }
@@ -925,8 +925,8 @@ export async function initSelectedMarketplacePackBanner({
     const cleanOrigin = String(lobbyOrigin || DEFAULT_LOBBY_ORIGIN).replace(/\/+$/, '');
     const res = await fetch(`${cleanOrigin}/api/v1/marketplace/packages/${encodeURIComponent(rawSlug)}`);
     const data = await res.json().catch(() => ({}));
-    const manifest = data?.manifest || data?.package?.manifest || null;
-    if (!res.ok || !manifest || String(manifest.slug || '') !== rawSlug) {
+    // Fail closed on HTTP error, missing ok flag, or revoked/unverified revocation status!
+    if (!res.ok || data?.ok !== true) {
       renderBanner({
         title: `Signed Pack "${rawSlug}" Not Found in Registry`,
         detail: 'Could not verify this package manifest from the live registry. No fields were modified.',
@@ -934,27 +934,77 @@ export async function initSelectedMarketplacePackBanner({
       });
       return null;
     }
+    if (data.revoked !== false) {
+      renderBanner({
+        title: `Signed Pack "${rawSlug}" Rejected (Revoked or Unverified Status)`,
+        detail: 'This package is revoked or missing an explicit non-revoked registry status. No fields were modified.',
+        isError: true,
+      });
+      return null;
+    }
+    const pkg = data.package && typeof data.package === 'object' ? data.package : null;
+    const manifest = pkg?.manifest && typeof pkg.manifest === 'object' ? pkg.manifest : null;
+    if (!pkg || !manifest) {
+      renderBanner({
+        title: `Invalid Registry Response for "${rawSlug}"`,
+        detail: 'Registry detail response is missing package manifest metadata. No fields were modified.',
+        isError: true,
+      });
+      return null;
+    }
+    // Enforce exact consistency across URL slug, listing slug, manifest.packageId, and optional manifest.slug!
+    const listingSlug = String(pkg.slug || '').trim();
+    const manifestPackageId = String(manifest.packageId || '').trim();
+    const manifestLegacySlug = manifest.slug !== undefined && manifest.slug !== null ? String(manifest.slug).trim() : '';
+    if (
+      listingSlug !== rawSlug ||
+      manifestPackageId !== rawSlug ||
+      (manifestLegacySlug && manifestLegacySlug !== rawSlug)
+    ) {
+      renderBanner({
+        title: `Pack Identifier Mismatch for "${rawSlug}"`,
+        detail: 'Listing slug and manifest packageId do not match the requested pack. No fields were modified.',
+        isError: true,
+      });
+      return null;
+    }
+    // Enforce non-empty version and exact match whenever a pinned ?version= was requested!
     const manifestVersion = String(manifest.version || '').trim();
-    if (rawVersion && manifestVersion && rawVersion !== manifestVersion) {
+    if (!manifestVersion || (rawVersion && manifestVersion !== rawVersion)) {
       renderBanner({
         title: `Pack Version Mismatch for "${rawSlug}"`,
-        detail: `Requested v${rawVersion}, but live registry manifest is v${manifestVersion}. Review in Marketplace before applying.`,
+        detail: rawVersion
+          ? `Requested v${rawVersion}, but live registry manifest reports ${manifestVersion ? `v${manifestVersion}` : 'no version'}. No fields were modified.`
+          : 'Registry manifest is missing a package version. No fields were modified.',
+        isError: true,
+      });
+      return null;
+    }
+    // Enforce consistent publisher DID between listing and manifest!
+    const pkgPublisher = String(pkg.publisherDid || '').trim();
+    const manifestPublisher = String(manifest.publisherDid || '').trim();
+    if ((!pkgPublisher && !manifestPublisher) || (pkgPublisher && manifestPublisher && pkgPublisher !== manifestPublisher)) {
+      renderBanner({
+        title: `Publisher Consistency Check Failed for "${rawSlug}"`,
+        detail: 'Listing publisherDid and manifest publisherDid are missing or inconsistent. No fields were modified.',
         isError: true,
       });
       return null;
     }
     const verifiedPack = {
       slug: rawSlug,
+      packageId: manifestPackageId,
       title: String(manifest.title || rawSlug),
-      version: manifestVersion || rawVersion || 'unknown',
+      version: manifestVersion,
       kind: String(manifest.kind || 'skill-pack'),
       description: String(manifest.description || ''),
-      publisherDid: String(data?.publisherDid || manifest.publisherDid || ''),
+      publisherDid: pkgPublisher || manifestPublisher,
+      revoked: false,
       manifest,
     };
     renderBanner({
       title: `Selected Signed Pack: ${verifiedPack.title} (${verifiedPack.slug} · v${verifiedPack.version})`,
-      detail: `${verifiedPack.publisherDid ? `Publisher: ${verifiedPack.publisherDid} · ` : ''}${verifiedPack.description || 'Verified manifest loaded from registry.'} Click Confirm Apply to prefill without changing any Spend Control limits.`,
+      detail: `Publisher: ${verifiedPack.publisherDid} · ${verifiedPack.description || 'Verified registry metadata loaded.'} Clicking confirm prefills descriptive instructions only (does not attach an executable artifact or change any Spend Control limits).`,
       pack: verifiedPack,
     });
     return verifiedPack;

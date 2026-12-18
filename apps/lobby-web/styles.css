@@ -652,6 +652,7 @@ select option {
 .wallet-meta { text-align: left; line-height: 1.25; white-space: nowrap; flex-shrink: 0; }
 .wallet-label { font-size: 10px; font-weight: 600; color: var(--color-text); white-space: nowrap; }
 .wallet-status { font-size: 10px; color: var(--color-text-muted); max-width: 240px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#remote-signer-provider { min-width: 155px; flex-shrink: 0; }
 
 /* Collapsible secondary cards so Connected Agent Roster stays prominent */
 details.card-collapsible { padding: 0; }
@@ -756,12 +757,12 @@ details.card-collapsible[open] > summary.card-header {
   background: rgba(255,255,255,0.05); border-radius: 4px; padding: 2px 8px;
 }
 
-@media (max-width: 900px) {
+@media (max-width: 1180px) {
   .header { flex-wrap: wrap; gap: 10px; }
   .header-nav { order: 3; width: 100%; justify-content: center; flex-wrap: wrap; }
   .header-right { width: 100%; flex-wrap: wrap; justify-content: space-between; min-width: 0; }
   .wallet-widget { flex-wrap: wrap; max-width: 100%; min-width: 0; }
-  .wallet-status { max-width: 180px; }
+  .wallet-status { max-width: 200px; }
 }
 
 @media (max-width: 1200px) {

@@ -659,8 +659,8 @@ async function loadSignedPackages(query = '') {
       if (Array.isArray(remote) && remote.length > 0) {
         showingFallbackExamples = false;
         items = remote.map((r) => ({
-          slug: r.slug || r.manifest?.slug || 'package',
-          title: r.manifest?.title || r.slug,
+          slug: r.slug || r.manifest?.packageId || r.manifest?.slug || 'package',
+          title: r.manifest?.title || r.slug || r.manifest?.packageId || 'package',
           kind: r.manifest?.kind || 'package',
           version: r.manifest?.version || '',
           safetyScore: typeof (r.safetyScore ?? r.manifest?.safetyScore) === 'number'

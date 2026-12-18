@@ -17,6 +17,7 @@ import { pathToFileURL } from 'node:url';
 import * as ccdSdk from '@concordium/web-sdk';
 
 const ROOT = resolve(process.cwd());
+const reviewFailures: string[] = [];
 
 // ---------------------------------------------------------------------------
 // Minimal deterministic DOM + Storage + IndexedDB Harness (zero external deps)
@@ -157,14 +158,24 @@ class FakeIndexedDB {
         transaction: (storeName: string, _mode: string) => {
           if (!stores.has(storeName)) stores.set(storeName, new Map());
           const map = stores.get(storeName)!;
+          let aborted = false;
           const tx: any = {
             oncomplete: null,
+            onabort: null,
             onerror: null,
             error: null,
+            abort: () => {
+              if (aborted) return;
+              aborted = true;
+              queueMicrotask(() => {
+                tx.onabort?.();
+              });
+            },
             objectStore: () => ({
               get: (key: string) => {
                 const r: any = {};
                 queueMicrotask(() => {
+                  if (aborted) return;
                   r.result = map.has(key) ? structuredClone(map.get(key)) : undefined;
                   r.onsuccess?.();
                 });
@@ -172,6 +183,7 @@ class FakeIndexedDB {
               },
               put: (val: any, key: string) => {
                 queueMicrotask(() => {
+                  if (aborted) return;
                   if (self.failNextPut) {
                     self.failNextPut = false;
                     tx.error = new Error('SIMULATED_IDB_WRITE_INTERRUPTED');
@@ -437,6 +449,16 @@ async function testWalletSignerP0AndP1(tempDir: string): Promise<void> {
     };
     (URL as any).revokeObjectURL = () => {};
     const origSetInterval = globalThis.setInterval;
+    const origBC = (globalThis as any).BroadcastChannel;
+    const openChannels: Array<{ close: () => void }> = [];
+    (globalThis as any).BroadcastChannel = class FakeBroadcastChannel {
+      onmessage: ((e: any) => void) | null = null;
+      constructor(_name: string) {
+        openChannels.push(this);
+      }
+      postMessage(_msg: any) {}
+      close() {}
+    };
     (globalThis as any).setInterval = (fn: any, ms: number) => {
       const h = origSetInterval(fn, ms);
       h.unref?.();
@@ -456,9 +478,11 @@ async function testWalletSignerP0AndP1(tempDir: string): Promise<void> {
       fakeWin,
       cleanup: () => {
         for (const t of timers) clearInterval(t);
+        for (const c of openChannels) c.close();
         (URL as any).createObjectURL = origCreateObjectURL;
         (URL as any).revokeObjectURL = origRevokeObjectURL;
         (globalThis as any).setInterval = origSetInterval;
+        (globalThis as any).BroadcastChannel = origBC;
       },
     };
   }
@@ -750,7 +774,135 @@ async function testWalletSignerP0AndP1(tempDir: string): Promise<void> {
     w3.cleanup();
   }
 
-  console.log('  [PASS] V5-P0-01/02 & P1-05: Wallet lock clears all sensitive UI, cancels stale async, revokes grants, stages replacements safely & rejects stale/ambiguous .export files');
+  // Review #654. Hold the file read at a deterministic point without a timing assumption.
+  const delayRead = (name: string, contents: string) => {
+    let resume!: () => void;
+    const gate = new Promise<void>(resolve => { resume = resolve; });
+    let started = false;
+    return {
+      file: { name, text: async () => { started = true; await gate; return contents; } },
+      release: () => { assert.ok(started, 'Test must reach the pending read'); resume(); },
+    };
+  };
+  const dbVault = sharedIdb.stores.get('vault')!;
+  const savedA = structuredClone(dbVault.get('primary_v1'));
+  assert.equal(savedA.publicMetadata.dedicatedAccountAddress, acctA);
+  const stageB = async (w: Awaited<ReturnType<typeof mountWalletInstance>>) => {
+    const get = (id: string) => w.elements.get(id)!;
+    get('quick-import-addr').value = acctB;
+    get('quick-import-key').value = keyB;
+    get('wallet-passphrase').value = passB;
+    get('wallet-passphrase-confirm').value = passB;
+    await get('btn-quick-import-seal').click();
+    assert.equal(get('vault-state-pill').textContent, 'Post-Import Backup Required');
+    await get('btn-download-post-import-backup').click();
+    await flushMicrotasks(6);
+    const backup = w.downloadedTexts[w.downloadedTexts.length - 1];
+    assert.ok(backup);
+    assert.equal(JSON.parse(backup).publicMetadata.dedicatedAccountAddress, acctB);
+    return backup;
+  };
+
+  // A different tab saves A after this one has staged B over an initially empty store.
+  dbVault.delete('primary_v1');
+  const stale = await mountWalletInstance();
+  try {
+    const backupB = await stageB(stale);
+    dbVault.set('primary_v1', structuredClone(savedA));
+    stale.elements.get('post-import-verify-file')!.files = [{ name: 'B.json', text: async () => backupB }];
+    await stale.elements.get('btn-confirm-post-import-backup')!.click();
+    if (dbVault.get('primary_v1')?.publicMetadata?.dedicatedAccountAddress !== acctA) {
+      reviewFailures.push('Stale tab replaced another tab’s saved A without replacement consent');
+    }
+  } finally {
+    stale.cleanup();
+    dbVault.set('primary_v1', structuredClone(savedA));
+  }
+
+  const pending = await mountWalletInstance();
+  try {
+    const get = (id: string) => pending.elements.get(id)!;
+    const backupB = await stageB(pending);
+    get('chk-confirm-vault-replace').checked = true;
+    const held = delayRead('B.json', backupB);
+    get('post-import-verify-file').files = [held.file];
+    const verifying = get('btn-confirm-post-import-backup').click();
+    const cancel = get('btn-cancel-staged-switch');
+    assert.ok(!cancel.disabled && !cancel.hidden, 'Keep cancellation available while reading the file');
+    await cancel.click();
+    held.release();
+    await verifying;
+    if (dbVault.get('primary_v1')?.publicMetadata?.dedicatedAccountAddress !== acctA ||
+        get('vault-state-pill').textContent !== 'Locked (Offline)') {
+      reviewFailures.push('Cancelled backup verification still promoted or unlocked B');
+    }
+    // Verify Account A still unlocks cleanly after cancelled verification drains!
+    get('wallet-passphrase').value = passA;
+    await get('btn-unlock-vault').click();
+    await flushMicrotasks(8);
+    assert.equal(get('vault-state-pill').textContent, 'Unlocked & Online', 'Account A must still unlock after cancelled replacement');
+    assert.equal(get('active-dedicated-addr').textContent, acctA);
+  } finally {
+    pending.cleanup();
+    dbVault.set('primary_v1', structuredClone(savedA));
+  }
+
+  // Reverse completion order on BOTH export pickers (slow A followed by fast B -> late A MUST NOT overwrite B!)
+  const pickerOrder = await mountWalletInstance();
+  try {
+    const get = (id: string) => pickerOrder.elements.get(id)!;
+    for (const [pickerId, addrId, keyId] of [
+      ['quick-import-export-file', 'quick-import-addr', 'quick-import-key'],
+      ['import-concordium-export-file', 'import-dedicated-addr', 'import-dedicated-key'],
+    ] as const) {
+      const picker = get(pickerId);
+      const slowA = delayRead('A.export', JSON.stringify({ address: acctA, signingKey: keyA }));
+      const fastB = { name: 'B.export', text: async () => JSON.stringify({ address: acctB, signingKey: keyB }) };
+      picker.files = [slowA.file];
+      const readSlow = picker.dispatch('change');
+      picker.files = [fastB];
+      await picker.dispatch('change');
+      assert.equal(get(addrId).value, acctB, `Fast second export must populate ${addrId}`);
+      assert.equal(get(keyId).value, keyB, `Fast second export must populate ${keyId}`);
+      slowA.release();
+      await readSlow;
+      assert.equal(get(addrId).value, acctB, `Stale slow first export MUST NOT overwrite ${addrId}`);
+      assert.equal(get(keyId).value, keyB, `Stale slow first export MUST NOT overwrite ${keyId}`);
+    }
+  } finally {
+    pickerOrder.cleanup();
+  }
+
+  const late = await mountWalletInstance();
+  try {
+    const get = (id: string) => late.elements.get(id)!;
+    get('wallet-passphrase').value = passA;
+    await get('btn-unlock-vault').click();
+    assert.equal(get('vault-state-pill').textContent, 'Unlocked & Online');
+    const held = delayRead('B.export', JSON.stringify({ address: acctB, signingKey: keyB }));
+    const picker = get('quick-import-export-file');
+    picker.files = [held.file];
+    const parsing = picker.dispatch('change');
+    await get('btn-lock-vault').click();
+    assert.equal(get('quick-import-key').value, '');
+    held.release();
+    await parsing;
+    if (get('quick-import-key').value || get('quick-import-addr').value) {
+      reviewFailures.push('An unfinished export read restored cleared wallet inputs after Lock');
+    }
+    const grant = await late.fakeWin.dispatchMessage({
+      channel: 'agent-os-wallet-signer/v1', requestId: 'locked-bind', type: 'BIND_SESSION_GRANT',
+      payload: {
+        pairingChallenge: 'ch_test_1', policyDigest: 'fixture_policy',
+        maxPerOrderMicroCcd: '1', grantExpiresAtSec: Math.floor(Date.now() / 1000) + 600,
+      },
+    });
+    if (grant?.ok === true) reviewFailures.push('Locked signer accepted a new session grant from its paired opener');
+  } finally {
+    late.cleanup();
+  }
+
+  if (!reviewFailures.length) console.log('  [PASS] V5-P0-01/02 & P1-05: Wallet lock clears all sensitive UI, cancels stale async, revokes grants, stages replacements safely & rejects stale/ambiguous .export files');
 }
 
 // ---------------------------------------------------------------------------
@@ -1125,7 +1277,7 @@ async function testMarketplaceP1Regressions(tempDir: string): Promise<void> {
         publisherDid: 'did:ccd:mainnet:4DCywKkv7jegSt2oJoYuhwm7nJHJYN4zh4vzRdfcFKHSpFxq3H',
         safetyScore: 98,
         manifest: {
-          slug: 'verified-audit-pack',
+          packageId: 'verified-audit-pack',
           title: 'Verified Audit Pack',
           kind: 'skill-pack',
           version: '1.2.0',
@@ -1144,25 +1296,21 @@ async function testMarketplaceP1Regressions(tempDir: string): Promise<void> {
     const origSearch = fakeWin.location.search;
     fakeWin.location.search = '?pack=verified-audit-pack&version=1.2.0';
     let appliedPack: any = null;
-    (globalThis as any).fetch = async (url: string) => {
-      if (url.includes('/api/v1/marketplace/packages/verified-audit-pack')) {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({
-            publisherDid: `did:ccd:mainnet:${ownerAccount}`,
-            manifest: {
-              slug: 'verified-audit-pack',
-              title: 'Verified Audit Pack',
-              kind: 'skill-pack',
-              version: '1.2.0',
-              description: 'Signed audit manifest.',
-            },
-          }),
-        };
-      }
-      return fakeFetch(url);
+    // Registry detail uses { ok, package: { slug, manifest: { packageId, ... } }, revoked }.
+    const slug = 'verified-audit-pack';
+    const publisherDid = 'did:ccd:mainnet:' + ownerAccount;
+    const manifest = {
+      packageId: slug, publisherDid, title: 'Verified Audit Pack', kind: 'skill-pack',
+      version: '1.2.0', description: 'Signed audit manifest.',
     };
+    const registryReply = (body: object, revoked: boolean) => ({
+      ok: true, package: { slug, publisherDid, manifest: body }, revoked,
+    });
+    let reply = registryReply(manifest, false);
+    (globalThis as any).fetch = async (url: string) =>
+      url.includes('/api/v1/marketplace/packages/verified-audit-pack')
+        ? { ok: true, status: 200, json: async () => reply }
+        : fakeFetch(url);
     const mainAnchor = new FakeElement('main');
     fakeDoc.querySelector = (sel: string) => (sel === 'main' ? mainAnchor : null);
     const verifiedBannerPack = await wsMod.initSelectedMarketplacePackBanner({
@@ -1170,7 +1318,7 @@ async function testMarketplaceP1Regressions(tempDir: string): Promise<void> {
       destinationLabel: 'Seller Studio',
       onApplyPack: (p: any) => { appliedPack = p; },
     });
-    assert.equal(verifiedBannerPack?.slug, 'verified-audit-pack');
+    if (verifiedBannerPack?.slug !== slug) reviewFailures.push('Registry packageId manifest was refused');
     assert.equal(appliedPack, null, 'P1-6: Pack MUST NOT auto-apply before explicit user confirmation');
     // Find confirm button inside inserted banner and click it
     const bannerEl = mainAnchor.children.find((c) => c.id === 'aos-selected-pack-banner');
@@ -1183,16 +1331,39 @@ async function testMarketplaceP1Regressions(tempDir: string): Promise<void> {
       }
       return null;
     };
-    const confirmApplyBtn = findBtn(bannerEl!);
-    assert.ok(confirmApplyBtn, 'P1-6: Explicit Confirm Apply button must be present');
-    await confirmApplyBtn!.click();
-    assert.equal(appliedPack?.slug, 'verified-audit-pack', 'P1-6: Clicking Confirm Apply invokes onApplyPack with verified manifest');
+    if (verifiedBannerPack) {
+      const confirmApplyBtn = findBtn(bannerEl!);
+      assert.ok(confirmApplyBtn, 'P1-6: Explicit Confirm Apply button must be present');
+      await confirmApplyBtn.click();
+      assert.equal(appliedPack?.slug, slug, 'P1-6: Click applies the selected registry package');
+    }
+    for (const [label, data] of [
+      ['revoked', registryReply({ ...manifest, slug }, true)],
+      ['missing pinned version', registryReply({ ...manifest, slug, version: undefined }, false)],
+      ['wrong packageId', registryReply({ ...manifest, slug, packageId: 'another-pack' }, false)],
+      ['mismatched publisherDid', {
+        ok: true,
+        package: { slug, publisherDid: 'did:ccd:mainnet:3HFbRLEGSVUsebprTBmTvpdbTkHg4ncutEYWf4EEaQfgQae9v3', manifest },
+        revoked: false,
+      }],
+    ] as const) {
+      reply = data;
+      // FakeElement has no DOM textContent clearing semantics. Use a fresh banner each time.
+      mainAnchor.children.length = 0;
+      appliedPack = null;
+      const result = await wsMod.initSelectedMarketplacePackBanner({
+        lobbyOrigin: 'https://lobby.agent-os-protocol.com',
+        destinationLabel: 'Seller Studio',
+        onApplyPack: (p: any) => { appliedPack = p; },
+      });
+      if (result || findBtn(mainAnchor) || appliedPack) reviewFailures.push('Offered invalid pack: ' + label);
+    }
     fakeWin.location.search = origSearch;
   } finally {
     if (origNavDesc) Object.defineProperty(globalThis, 'navigator', origNavDesc);
   }
 
-  console.log('  [PASS] V5-P1-01/02/03/06: Marketplace single-auth + cancellation respect, workspace switching + 401 eviction + late-response guard, exact mintProof.agentDid & honest/verified pack links');
+  if (!reviewFailures.length) console.log('  [PASS] V5-P1-01/02/03/06: Marketplace single-auth + cancellation respect, workspace switching + 401 eviction + late-response guard, exact mintProof.agentDid & honest/verified pack links');
 }
 
 // ---------------------------------------------------------------------------
@@ -1201,16 +1372,26 @@ async function testMarketplaceP1Regressions(tempDir: string): Promise<void> {
 function testMobileCssRegressions(): void {
   const lobbyCss = readFileSync(join(ROOT, 'apps/lobby-web/styles.css'), 'utf8');
   assert.ok(lobbyCss.includes('.wallet-widget {') && lobbyCss.includes('flex-wrap: wrap;'), 'P1-4: Lobby wallet-widget must wrap cleanly on narrow mobile viewports');
+  assert.ok(lobbyCss.includes('#remote-signer-provider { min-width: 155px; flex-shrink: 0; }'), 'P2: Lobby signer selector must reserve readable desktop width');
+  assert.ok(lobbyCss.includes('@media (max-width: 1180px)'), 'P2: Lobby header must wrap cleanly between mobile and desktop widths (901-1100px)');
   assert.ok(lobbyCss.includes('#remote-signer-provider {') && lobbyCss.includes('width: 100%;'), 'P1-4: Signer selector must take usable full width on mobile');
   assert.ok(lobbyCss.includes('#btn-connect-wallet,') && lobbyCss.includes('#btn-lobby-passkey'), 'P1-4: Connect Wallet and Passkey Sign-In must wrap/fit inside mobile viewport');
   assert.ok(lobbyCss.includes('.wallet-label { white-space: nowrap; }'), 'P1-4: Concordium Wallet label stays on one line');
+
+  // P1 Launch safety check: zero undefined LOBBY_ORIGIN references & download handlers installed before optional pack init
+  const launchJs = readFileSync(join(ROOT, 'apps/website/launch/app.js'), 'utf8');
+  assert.equal(/\bLOBBY_ORIGIN\b/.test(launchJs), false, 'P1 Launch: launch/app.js MUST NOT reference undefined LOBBY_ORIGIN');
+  const dlIdx = launchJs.indexOf("$('btn-download-runner')?.addEventListener");
+  const packIdx = launchJs.indexOf('initSelectedMarketplacePackBanner(');
+  assert.ok(dlIdx > 0 && packIdx > dlIdx, 'P1 Launch: Download handlers must be installed before optional pack banner init');
+  assert.ok(launchJs.includes('lobbyOrigin: LOBBY_API_BASE'), 'P1 Launch: Pack banner must pass defined LOBBY_API_BASE');
 
   const walletSessionJs = readFileSync(join(ROOT, 'apps/website/shared/wallet-session.js'), 'utf8');
   const walletHtml = readFileSync(join(ROOT, 'apps/wallet-signer/public/index.html'), 'utf8');
   assert.ok(walletSessionJs.includes('min-width: 36px;') && walletSessionJs.includes('min-height: 36px;'), 'Mobile numeric steppers on website must have >= 36x36px touch area');
   assert.ok(walletHtml.includes('min-width: 36px; min-height: 36px;'), 'Mobile numeric steppers on wallet-signer must have >= 36x36px touch area');
 
-  console.log('  [PASS] V5-P1-04: Lobby mobile header responsive wrap/stack rules & enlarged mobile numeric stepper touch targets verified');
+  console.log('  [PASS] V5-P1-04 & P2: Lobby mobile + intermediate-width CSS, Launch download/pack init safety & enlarged mobile stepper touch targets verified');
 }
 
 async function main(): Promise<void> {
@@ -1220,6 +1401,7 @@ async function main(): Promise<void> {
     await testWalletSignerP0AndP1(tempDir);
     await testMarketplaceP1Regressions(tempDir);
     testMobileCssRegressions();
+    assert.deepEqual(reviewFailures, [], 'PR #654 behavioral regressions');
     console.log('\nAll PR #653 P0 & P1 release-review regression checks passed cleanly.\n');
   } finally {
     rmSync(tempDir, { recursive: true, force: true });
