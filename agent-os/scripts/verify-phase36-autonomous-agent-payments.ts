@@ -12894,6 +12894,104 @@ async function main(): Promise<void> {
       console.log('  [PASS] AO-36AK: Shared-treasury Buyer A/B isolation + paymentIdentifier recovery, multi-payment-per-tx batch isolation, renewable delivery lease + fencing epoch + providerJobId reconciliation, and two-phase refund_pending -> refunded verified');
     }
 
+    // =========================================================================
+    // AO-36AL. HostedTaskRunner Pre-Commit Publisher Suspension Guard (PR A):
+    //   Proven-unsubmitted queued order suspended BEFORE markSubmitted/debit
+    //   MUST cancel cleanly, release hosted hold & Spend Control reservation ONCE,
+    //   incur ZERO buyer debit, ZERO seller payable, and ZERO provider dispatch!
+    // =========================================================================
+    {
+      const alDir = mkdtempSync(join(tmpdir(), 'agent-os-p36-al-'));
+      const alEngine = new AuthoritativeOrderEngine({
+        persistPath: join(alDir, 'orders.sqlite'),
+        requireCryptographicVerification: false,
+      });
+      const alWorker = new HostedTreasuryWorker({
+        enabled: true,
+        network: 'ccd:testnet',
+        treasuryAddress: PAYER_CCD,
+        persistPath: join(alDir, 'hosted.sqlite'),
+        storageBackend: 'sqlite',
+      });
+      try {
+        alWorker.ledger.creditFinalizedDeposit({
+          ownerDid: OWNER_DID,
+          senderAddress: OWNER_CCD,
+          recipientAddress: PAYER_CCD,
+          amountAtomic: '10000000',
+          txHash: 'a'.repeat(64),
+          finalizedBlockHeight: 55_700_000n,
+          finalized: true,
+        });
+        await alEngine.registerOrUpdatePolicy(
+          makeSignedPolicy({
+            policyId: 'pol_al_hosted',
+            budgetId: 'bdg_al_hosted',
+            fundingSource: 'hosted_balance',
+            payerAddress: PAYER_CCD,
+            sellerScope: { mode: 'explicit_any_verified' },
+            serviceScope: { mode: 'explicit_any_for_seller' },
+          }),
+        );
+        let providerDispatches = 0;
+        const alRunner = new HostedTaskRunner({
+          orderEngine: alEngine,
+          hostedTreasuryWorker: alWorker,
+          persistPath: join(alDir, 'tasks.json'),
+          resolveServiceQuote: async ({ serviceSlug }) => ({
+            route: 'internal_payable',
+            serviceSlug,
+            serviceName: 'Suspended Mid-Flight Service',
+            sellerDid: SELLER_DID,
+            sellerOrigin: 'https://lobby.agent-os-protocol.com',
+            network: 'ccd:testnet',
+            assetId: 'CCD',
+            feeAssetId: 'CCD',
+            purchaseAtomic: '2000000',
+            buyerFeeAtomic: '0',
+            feePayer: 'operator',
+            payeeAddress: SELLER_CCD,
+            quoteExpiresAt: new Date(Date.now() + 300_000).toISOString(),
+            expectedContentType: 'text/markdown',
+          }),
+          checkBeforeHostedCommit: async () => ({
+            ok: false,
+            code: 'X402_SERVICE_UNAVAILABLE',
+            error: 'X402_SERVICE_UNAVAILABLE: Publisher suspended before payment commitment; pre-submit hold released.',
+          }),
+          fulfillInternalService: async () => {
+            providerDispatches += 1;
+            return {
+              contentType: 'text/markdown',
+              artifactBytes: Buffer.from('must-not-execute', 'utf8'),
+              sellerDid: SELLER_DID,
+              text: 'must-not-execute',
+            };
+          },
+        });
+        const task = alRunner.createTask({
+          ownerDid: OWNER_DID,
+          agentDid: AGENT_DID,
+          budgetId: 'bdg_al_hosted',
+          serviceSlug: 'suspended-mid-flight',
+          prompt: 'test pre-commit suspension',
+        });
+        const finished = await alRunner.executeTask(task.taskId);
+        assert.equal(finished.status, 'failed');
+        assert.equal(providerDispatches, 0, 'Suspended publisher MUST receive zero provider dispatches');
+        const alBal = alWorker.ledger.getOwnerBalances(OWNER_DID);
+        assert.equal(alBal.heldAtomic, '0', 'Hosted allowance hold MUST be released once on pre-commit suspension');
+        assert.equal(alBal.availableAtomic, '10000000', 'Buyer hosted balance MUST remain 100% intact (zero debit)');
+        const alBudget = alEngine.getBudgetSummary('bdg_al_hosted');
+        assert.equal(alBudget?.openHolds.purchaseAtomic, '0', 'Spend Control reservation hold MUST be released once');
+      } finally {
+        alWorker.close();
+        alEngine.close();
+        rmSync(alDir, { recursive: true, force: true });
+      }
+      console.log('  [PASS] AO-36AL: HostedTaskRunner pre-commit publisher suspension cancels proven-unsubmitted order, releases hosted & Spend Control holds once with zero debit and zero provider call');
+    }
+
     console.log('\nPhase 36 + PR A + PR B + PR C + PR D1 + PR D3 + PR D4 + PR D5 + PR D6 + PR D7 autonomous agent payments verification passed cleanly.\n');
   } finally {
     try {

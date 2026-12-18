@@ -1128,6 +1128,69 @@ async function main(): Promise<void> {
       rmSync(sqliteTmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
 
+    // H12. Durable Reversible Publisher Suspension Integration (PR A: Impact -> Suspend -> Deny -> Reinstate -> Audit)
+    const p35ImpactRes = await fetch(`${baseUrl}/api/v1/marketplace/admin/publishers/impact`, {
+      method: 'POST',
+      headers: ownerAuthHeaders,
+      body: JSON.stringify({ targetDid: strangerDid }),
+    });
+    assert.equal(p35ImpactRes.status, 200);
+    assert.equal(p35ImpactRes.headers.get('cache-control'), 'no-store');
+    const p35ImpactBody = (await p35ImpactRes.json()) as { ok: boolean; revision: number; status: string };
+    assert.equal(p35ImpactBody.ok, true);
+    assert.equal(p35ImpactBody.revision, 0);
+    assert.equal(p35ImpactBody.status, 'active');
+
+    const p35SuspRes = await fetch(`${baseUrl}/api/v1/marketplace/admin/publishers/suspend`, {
+      method: 'POST',
+      headers: ownerAuthHeaders,
+      body: JSON.stringify({
+        targetDid: strangerDid,
+        expectedRevision: 0,
+        idempotencyKey: 'p35_susp_stranger_1',
+        reasonCode: 'abuse_review',
+        caseRef: 'P35-CASE-01',
+        confirmTargetDid: strangerDid,
+      }),
+    });
+    assert.equal(p35SuspRes.status, 200);
+    const p35SuspBody = (await p35SuspRes.json()) as { ok: boolean; status: string; revision: number; appealRef: string };
+    assert.equal(p35SuspBody.status, 'suspended');
+    assert.equal(p35SuspBody.revision, 1);
+    assert.ok(p35SuspBody.appealRef);
+
+    const p35DeniedCreate = await fetch(`${baseUrl}/api/v1/marketplace/services`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${strangerToken}` },
+      body: JSON.stringify({
+        slug: 'stranger-suspended-svc',
+        title: 'Blocked While Suspended',
+        description: 'Must fail 403 PUBLISHER_SUSPENDED',
+        executionMode: 'mcp-tool',
+        mcpConnectors: [{ url: 'https://mcp.example.com/blocked' }],
+        paymentRails: [{ chain: 'ccd:mainnet', asset: 'CCD', amountDisplay: '1', payTo: '3Y2k7A9mN4pQ8rS6tV1wX5zB2cD4eF6gH8jK2mN2pQ4rS6tV1w' }],
+      }),
+    });
+    assert.equal(p35DeniedCreate.status, 403);
+    const p35DeniedBody = (await p35DeniedCreate.json()) as { code: string; appealRef?: string };
+    assert.equal(p35DeniedBody.code, 'PUBLISHER_SUSPENDED');
+    assert.equal(p35DeniedBody.appealRef, p35SuspBody.appealRef);
+
+    const p35ReinRes = await fetch(`${baseUrl}/api/v1/marketplace/admin/publishers/reinstate`, {
+      method: 'POST',
+      headers: ownerAuthHeaders,
+      body: JSON.stringify({
+        targetDid: strangerDid,
+        expectedRevision: 1,
+        idempotencyKey: 'p35_rein_stranger_1',
+        reasonCode: 'review_cleared',
+        caseRef: 'P35-CASE-01',
+        confirmTargetDid: strangerDid,
+      }),
+    });
+    assert.equal(p35ReinRes.status, 200);
+    assert.equal(((await p35ReinRes.json()) as { revision: number }).revision, 2);
+
     // AO-35K: Server-Verified WebAuthn Passkey Auth (ES256) + Cross-Subdomain RP ID + Platform Admin Cross-Lobby Moderation
     const unauthPkCh = await fetch(`${baseUrl}/api/v1/marketplace/passkey/register/challenge`, {
       method: 'POST',

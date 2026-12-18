@@ -588,6 +588,8 @@ export {
   type BuildX402PaymentHeaderInput,
   type ParsedQuotedX402Rail,
   type PublishX402ServiceInput,
+  type PublisherModerationPolicy,
+  type PublisherSuspensionPolicyResult,
   type ServiceProviderKey,
   type X402ApiTransportOperation,
   type X402BuyerZkpRequirements,

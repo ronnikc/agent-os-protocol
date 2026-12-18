@@ -185,6 +185,16 @@ export interface HostedTaskRunnerOptions {
     externalEndpointUrl?: string;
     network: ConcordiumChainNetwork;
   }) => Promise<HostedServiceQuoteResolution | null>;
+  /**
+   * Optional live pre-commit guard invoked immediately before `markSubmitted` / hosted debit
+   * on proven-unsubmitted orders (`reserved` / `authorized`). Never called for already-submitted
+   * or uncertain orders, preserving in-flight holds and reconciliation.
+   */
+  checkBeforeHostedCommit?: (input: {
+    task: HostedTaskRecord;
+    order: AuthoritativeOrderRecord;
+    quote: HostedServiceQuoteResolution;
+  }) => Promise<{ ok: true } | { ok: false; code: string; error: string }>;
   fulfillInternalService: (input: {
     task: HostedTaskRecord;
     order: AuthoritativeOrderRecord;
@@ -251,6 +261,7 @@ export class HostedTaskRunner {
   private readonly hostedTreasuryWorker: HostedTreasuryWorker;
   private readonly persistPath?: string;
   private readonly resolveServiceQuote: HostedTaskRunnerOptions['resolveServiceQuote'];
+  private readonly checkBeforeHostedCommit?: HostedTaskRunnerOptions['checkBeforeHostedCommit'];
   private readonly fulfillInternalService: HostedTaskRunnerOptions['fulfillInternalService'];
   private readonly fulfillExternalService?: HostedTaskRunnerOptions['fulfillExternalService'];
   private readonly nowFn: () => number;
@@ -273,6 +284,7 @@ export class HostedTaskRunner {
     this.hostedTreasuryWorker = options.hostedTreasuryWorker;
     this.persistPath = options.persistPath;
     this.resolveServiceQuote = options.resolveServiceQuote;
+    this.checkBeforeHostedCommit = options.checkBeforeHostedCommit;
     this.fulfillInternalService = options.fulfillInternalService;
     this.fulfillExternalService = options.fulfillExternalService;
     this.deliveryLeaseMs = Math.max(50, options.deliveryLeaseMs ?? 120_000);
@@ -2077,6 +2089,22 @@ export class HostedTaskRunner {
       }
 
       // Mutually exclusive settlement route per order!
+      // Revalidate live publisher/service moderation BEFORE the irreversible markSubmitted/debit
+      // boundary ONLY for proven-unsubmitted orders (`reserved` / `authorized`). Never release holds
+      // for already-submitted or uncertain orders!
+      if (this.checkBeforeHostedCommit && (order.status === 'reserved' || order.status === 'authorized')) {
+        const preCommit = await this.checkBeforeHostedCommit({ task, order, quote });
+        if (!preCommit.ok) {
+          await this.orderEngine.markFailedBeforeSubmit(order.orderId, preCommit.error).catch(() => {});
+          try {
+            this.hostedTreasuryWorker.ledger.releaseHostedOrderHold(order.orderId);
+          } catch {
+            // ignore if hold was not active or already released
+          }
+          saveStatus('failed', preCommit.error);
+          return this.toPublicTaskVerified(task);
+        }
+      }
       if (quote.route === 'internal_payable') {
         // 1) Internal Agent OS merchant: ONE buyer debit + ONE seller payable (ZERO external payout!)
         if (order.status === 'reserved' || order.status === 'authorized') {

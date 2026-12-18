@@ -104,6 +104,8 @@ export interface PublishMarketplaceOptions {
   artifactPath: string;
   registryUrl?: string;
   publisherDid?: string;
+  /** Signed seller wallet session Bearer token (required by `/api/v1/marketplace/publish`). */
+  authToken?: string;
   fetchImpl?: typeof fetch;
 }
 
@@ -142,11 +144,13 @@ export async function publishMarketplacePackage(options: PublishMarketplaceOptio
   const publisherDid = (options.publisherDid || manifest.publisherDid || '').trim();
   const fetchFn = options.fetchImpl ?? fetch;
 
+  const authToken = (options.authToken || process.env.AGENT_OS_SELLER_TOKEN || '').trim();
   const resp = await fetchFn(`${registry}/api/v1/marketplace/publish`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       ...(publisherDid ? { 'X-Agent-OS-Publisher-Did': publisherDid } : {}),
+      ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
     },
     body: JSON.stringify({
       publisherDid,
@@ -165,10 +169,11 @@ async function runPublish(args: string[]): Promise<void> {
   const artifactPath = argValue(args, '--artifact');
   const registryUrl = argValue(args, '--registry') || DEFAULT_MARKETPLACE_REGISTRY;
   const publisherDid = argValue(args, '--publisher');
+  const authToken = argValue(args, '--token') || process.env.AGENT_OS_SELLER_TOKEN;
 
   if (!manifestPath || !artifactPath) {
     console.error(
-      'Usage: agent-os marketplace publish <manifest.json> --artifact <file> [--registry <url>] [--publisher <did:ccd:...>] [--json]',
+      'Usage: agent-os marketplace publish <manifest.json> --artifact <file> [--registry <url>] [--publisher <did:ccd:...>] [--token <bearer>] [--json]',
     );
     process.exit(1);
   }
@@ -178,6 +183,7 @@ async function runPublish(args: string[]): Promise<void> {
     artifactPath,
     registryUrl,
     publisherDid,
+    authToken,
   });
 
   if (asJson) {

@@ -30,6 +30,8 @@ import {
   doesClaimedDidMatchPrincipal,
   requireVerifiedSellerPrincipal,
 } from '../auth/platform-admin.js';
+import type { PublisherModerationPolicy } from '@agent-os-protocol/concordium-commerce';
+import type { PublisherModerationStore } from '../moderation/publisher-moderation-store.js';
 import {
   canonicalDecisionJson,
   computeProofBackedReputation,
@@ -85,6 +87,8 @@ export interface LiveMarketplaceRegistryOptions {
   revocationSignerPublicKeyPem?: string;
   /** Minimum static safety score required for publishing (default 70). */
   minSafetyScore?: number;
+  /** Optional durable publisher moderation policy (reversibly hides suspended publishers without revoking keys). */
+  moderationPolicy?: PublisherModerationPolicy;
 }
 
 export function verifySignedRevocationList(envelope: SignedRevocationListEnvelope): boolean {
@@ -112,10 +116,12 @@ export class LiveMarketplaceRegistry {
   private readonly revocationPrivateKey: KeyObject;
   private readonly revocationPublicKeyPem: string;
   private revocationsUpdatedAt: string = new Date().toISOString();
+  private moderationPolicy: PublisherModerationPolicy | null = null;
 
   constructor(options: LiveMarketplaceRegistryOptions = {}) {
     this.verifyPublisherIdentity = options.verifyPublisherIdentity;
     this.minSafetyScore = options.minSafetyScore ?? 70;
+    this.moderationPolicy = options.moderationPolicy ?? null;
     if (options.revocationSignerPrivateKeyPem) {
       this.revocationPrivateKey = createPrivateKey(options.revocationSignerPrivateKeyPem);
       const pub = options.revocationSignerPublicKeyPem
@@ -168,6 +174,28 @@ export class LiveMarketplaceRegistry {
     this.revocationsUpdatedAt = new Date().toISOString();
   }
 
+  setModerationPolicy(policy: PublisherModerationPolicy | null): void {
+    this.moderationPolicy = policy;
+  }
+
+  private checkPublisherModeration(publisherDid: string): {
+    suspended: boolean;
+    unavailable?: boolean;
+    appealRef?: string;
+    error?: string;
+  } {
+    if (!this.moderationPolicy) return { suspended: false };
+    try {
+      return this.moderationPolicy.checkPublisher(publisherDid);
+    } catch (err) {
+      return {
+        suspended: false,
+        unavailable: true,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
   async publish(input: {
     publisherDid?: string;
     identityAttestation?: Record<string, unknown>;
@@ -179,6 +207,7 @@ export class LiveMarketplaceRegistry {
     ok: boolean;
     code: string;
     listing?: HostedMarketplaceListing;
+    appealRef?: string;
     errors?: string[];
     error?: string;
   }> {
@@ -230,6 +259,26 @@ export class LiveMarketplaceRegistry {
       };
     }
 
+    // 1b. Live publisher moderation check before expensive verification work
+    const preMod = this.checkPublisherModeration(effectiveDid);
+    if (preMod.unavailable) {
+      return {
+        status: 503,
+        ok: false,
+        code: 'MODERATION_STORE_UNAVAILABLE',
+        error: preMod.error || 'MODERATION_STORE_UNAVAILABLE: Publisher moderation store is unavailable.',
+      };
+    }
+    if (preMod.suspended) {
+      return {
+        status: 403,
+        ok: false,
+        code: 'PUBLISHER_SUSPENDED',
+        appealRef: preMod.appealRef,
+        error: 'PUBLISHER_SUSPENDED: Publisher account is currently suspended from publishing or updating packages.',
+      };
+    }
+
     // 2. Cryptographic signature, SHA-256 digest, revocation list & static safety verification
     const verifyRes = verifyMarketplacePackageWithRevocation(
       input.manifest,
@@ -265,6 +314,25 @@ export class LiveMarketplaceRegistry {
     this.proofsBySlug.set(slug, mergedProofs);
 
     const reputation = await computeProofBackedReputation(slug, mergedProofs);
+    // Revalidate live moderation decision at the mutation boundary after async work
+    const postMod = this.checkPublisherModeration(effectiveDid);
+    if (postMod.unavailable) {
+      return {
+        status: 503,
+        ok: false,
+        code: 'MODERATION_STORE_UNAVAILABLE',
+        error: postMod.error || 'MODERATION_STORE_UNAVAILABLE: Publisher moderation store is unavailable.',
+      };
+    }
+    if (postMod.suspended) {
+      return {
+        status: 403,
+        ok: false,
+        code: 'PUBLISHER_SUSPENDED',
+        appealRef: postMod.appealRef,
+        error: 'PUBLISHER_SUSPENDED: Publisher account is currently suspended from publishing or updating packages.',
+      };
+    }
     const now = new Date().toISOString();
     const existing = this.listings.get(slug);
     const listing: HostedMarketplaceListing = {
@@ -309,9 +377,19 @@ export class LiveMarketplaceRegistry {
     return { status: 200, ok: true, reputation };
   }
 
-  getPackage(slug: string): { listing: HostedMarketplaceListing; revoked: boolean } | undefined {
+  getPackage(
+    slug: string,
+    opts?: { includeSuspended?: boolean },
+  ): { listing: HostedMarketplaceListing; revoked: boolean } | undefined {
     const listing = this.listings.get(slug);
     if (!listing) return undefined;
+    if (!opts?.includeSuspended) {
+      const mod = this.checkPublisherModeration(listing.publisherDid);
+      if (mod.unavailable) {
+        throw new Error(mod.error || 'MODERATION_STORE_UNAVAILABLE: Publisher moderation store is unavailable.');
+      }
+      if (mod.suspended) return undefined;
+    }
     const revoked =
       this.revokedPublisherDids.has(listing.publisherDid) ||
       this.revokedArtifactSha256s.has(listing.manifest.artifactSha256.toLowerCase());
@@ -363,14 +441,23 @@ export class LiveMarketplaceRegistry {
     kind?: MarketplacePackageKind | string;
     publisher?: string;
     includeRevoked?: boolean;
+    includeSuspended?: boolean;
   } = {}): Array<Omit<HostedMarketplaceListing, 'artifactContent'> & { revoked: boolean }> {
     const q = (params.q || '').trim().toLowerCase();
     const kind = (params.kind || '').trim().toLowerCase();
     const publisher = (params.publisher || '').trim().toLowerCase();
     const includeRevoked = Boolean(params.includeRevoked);
+    const includeSuspended = Boolean(params.includeSuspended);
 
     const results: Array<Omit<HostedMarketplaceListing, 'artifactContent'> & { revoked: boolean }> = [];
     for (const listing of this.listings.values()) {
+      if (!includeSuspended) {
+        const mod = this.checkPublisherModeration(listing.publisherDid);
+        if (mod.unavailable) {
+          throw new Error(mod.error || 'MODERATION_STORE_UNAVAILABLE: Publisher moderation store is unavailable.');
+        }
+        if (mod.suspended) continue;
+      }
       const revoked =
         this.revokedPublisherDids.has(listing.publisherDid) ||
         this.revokedArtifactSha256s.has(listing.manifest.artifactSha256.toLowerCase());
@@ -403,6 +490,7 @@ export interface MarketplaceRegistryRouteContext {
   url: URL;
   req: IncomingMessage;
   registry: LiveMarketplaceRegistry;
+  moderationStore?: PublisherModerationStore;
   readBody: (req: IncomingMessage) => Promise<Record<string, any>>;
   json: (data: unknown, status?: number) => void;
 }
@@ -414,17 +502,40 @@ export interface MarketplaceRegistryRouteContext {
 export async function handleMarketplaceRegistryRoutes(
   ctx: MarketplaceRegistryRouteContext,
 ): Promise<boolean> {
-  const { path, url, req, registry, readBody, json } = ctx;
+  const { path, url, req, registry, moderationStore, readBody, json } = ctx;
   if (!path.startsWith('/api/v1/marketplace')) return false;
+  const correlationId =
+    typeof req.headers['x-request-id'] === 'string' && req.headers['x-request-id'].trim()
+      ? req.headers['x-request-id'].trim().slice(0, 128)
+      : undefined;
 
   if (path === '/api/v1/marketplace/search' && req.method === 'GET') {
-    const items = registry.search({
-      q: url.searchParams.get('q') ?? undefined,
-      kind: url.searchParams.get('kind') ?? undefined,
-      publisher: url.searchParams.get('publisher') ?? undefined,
-      includeRevoked: url.searchParams.get('includeRevoked') === '1',
-    });
-    json({ ok: true, count: items.length, packages: items });
+    if (moderationStore && !moderationStore.isAvailable()) {
+      json(
+        {
+          ok: false,
+          code: 'MODERATION_STORE_UNAVAILABLE',
+          error: moderationStore.getUnavailableError() || 'MODERATION_STORE_UNAVAILABLE: Publisher moderation store is unavailable.',
+        },
+        503,
+      );
+      return true;
+    }
+    try {
+      const items = registry.search({
+        q: url.searchParams.get('q') ?? undefined,
+        kind: url.searchParams.get('kind') ?? undefined,
+        publisher: url.searchParams.get('publisher') ?? undefined,
+        includeRevoked: url.searchParams.get('includeRevoked') === '1',
+      });
+      json({ ok: true, count: items.length, packages: items });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      json(
+        { ok: false, code: 'MODERATION_STORE_UNAVAILABLE', error: msg },
+        msg.includes('MODERATION_STORE_UNAVAILABLE') ? 503 : 500,
+      );
+    }
     return true;
   }
 
@@ -435,13 +546,32 @@ export async function handleMarketplaceRegistryRoutes(
 
   const pkgMatch = path.match(/^\/api\/v1\/marketplace\/packages\/([^/]+)(?:\/(unpublish))?$/);
   if (pkgMatch && req.method === 'GET' && !pkgMatch[2]) {
-    const slug = decodeURIComponent(pkgMatch[1]);
-    const found = registry.getPackage(slug);
-    if (!found) {
-      json({ ok: false, code: 'PACKAGE_NOT_FOUND', error: `Package '${slug}' not found.` }, 404);
+    if (moderationStore && !moderationStore.isAvailable()) {
+      json(
+        {
+          ok: false,
+          code: 'MODERATION_STORE_UNAVAILABLE',
+          error: moderationStore.getUnavailableError() || 'MODERATION_STORE_UNAVAILABLE: Publisher moderation store is unavailable.',
+        },
+        503,
+      );
       return true;
     }
-    json({ ok: true, package: found.listing, revoked: found.revoked });
+    const slug = decodeURIComponent(pkgMatch[1]);
+    try {
+      const found = registry.getPackage(slug);
+      if (!found) {
+        json({ ok: false, code: 'PACKAGE_NOT_FOUND', error: `Package '${slug}' not found.` }, 404);
+        return true;
+      }
+      json({ ok: true, package: found.listing, revoked: found.revoked });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      json(
+        { ok: false, code: 'MODERATION_STORE_UNAVAILABLE', error: msg },
+        msg.includes('MODERATION_STORE_UNAVAILABLE') ? 503 : 500,
+      );
+    }
     return true;
   }
 
@@ -470,6 +600,12 @@ export async function handleMarketplaceRegistryRoutes(
   }
 
   if (path === '/api/v1/marketplace/publish' && req.method === 'POST') {
+    // Public package publication ALWAYS requires verified seller authentication regardless of NODE_ENV / AGENT_OS_ENV.
+    const auth = requireVerifiedSellerPrincipal(req);
+    if (!auth.ok) {
+      json({ ok: false, code: auth.code, error: auth.error }, auth.status);
+      return true;
+    }
     const body = await readBody(req);
     if (body.__body_too_large) {
       json({ ok: false, code: 'PAYLOAD_TOO_LARGE', error: 'Package payload exceeds size limit.' }, 413);
@@ -478,28 +614,75 @@ export async function handleMarketplaceRegistryRoutes(
     const headerDid = typeof req.headers['x-agent-os-publisher-did'] === 'string'
       ? req.headers['x-agent-os-publisher-did'].trim()
       : '';
-    const claimedDid = headerDid || (typeof body.publisherDid === 'string' ? body.publisherDid.trim() : '');
-    const hasBearer = typeof req.headers.authorization === 'string' && /^Bearer\s+/i.test(req.headers.authorization.trim());
-    let publisherDid = claimedDid;
-    if (hasBearer || process.env.AGENT_OS_ENV === 'production') {
-      const auth = requireVerifiedSellerPrincipal(req);
-      if (!auth.ok) {
-        json({ ok: false, code: auth.code, error: auth.error }, auth.status);
-        return true;
-      }
-      if (claimedDid && !doesClaimedDidMatchPrincipal(claimedDid, auth.principal)) {
+    const bodyDid = typeof body.publisherDid === 'string' ? body.publisherDid.trim() : '';
+    const manifestDid =
+      body.manifest && typeof body.manifest === 'object' && typeof body.manifest.publisherDid === 'string'
+        ? body.manifest.publisherDid.trim()
+        : '';
+    const pkgSlug =
+      body.manifest && typeof body.manifest === 'object' && typeof body.manifest.packageId === 'string'
+        ? body.manifest.packageId.trim()
+        : undefined;
+    const claimedDid = headerDid || bodyDid || manifestDid;
+    if (
+      (headerDid && !doesClaimedDidMatchPrincipal(headerDid, auth.principal)) ||
+      (bodyDid && !doesClaimedDidMatchPrincipal(bodyDid, auth.principal)) ||
+      (manifestDid && !doesClaimedDidMatchPrincipal(manifestDid, auth.principal))
+    ) {
+      moderationStore?.recordDeniedAttempt({
+        operation: 'marketplace.package.publish',
+        reasonCode: 'SELLER_AUTH_MISMATCH',
+        actorDid: auth.principal.canonicalDid,
+        targetDid: claimedDid || undefined,
+        claimedDid: claimedDid || undefined,
+        resourceId: pkgSlug,
+        correlationId,
+      });
+      json(
+        {
+          ok: false,
+          code: 'SELLER_AUTH_MISMATCH',
+          error: 'Signed wallet session does not match the requested package publisherDid or network.',
+        },
+        403,
+      );
+      return true;
+    }
+    if (moderationStore) {
+      const mod = moderationStore.checkPublisher(auth.principal.canonicalDid);
+      if (mod.unavailable) {
         json(
           {
             ok: false,
-            code: 'SELLER_AUTH_MISMATCH',
-            error: 'Signed wallet session does not match the requested package publisherDid or network.',
+            code: 'MODERATION_STORE_UNAVAILABLE',
+            error: mod.error || 'MODERATION_STORE_UNAVAILABLE: Publisher moderation store is unavailable.',
+          },
+          503,
+        );
+        return true;
+      }
+      if (mod.suspended) {
+        moderationStore.recordDeniedAttempt({
+          operation: 'marketplace.package.publish',
+          reasonCode: 'PUBLISHER_SUSPENDED',
+          actorDid: auth.principal.canonicalDid,
+          targetDid: auth.principal.canonicalDid,
+          resourceId: pkgSlug,
+          correlationId,
+        });
+        json(
+          {
+            ok: false,
+            code: 'PUBLISHER_SUSPENDED',
+            appealRef: mod.appealRef,
+            error: 'PUBLISHER_SUSPENDED: Your publisher account is currently suspended from publishing or updating marketplace packages.',
           },
           403,
         );
         return true;
       }
-      publisherDid = auth.principal.canonicalDid;
     }
+    const publisherDid = auth.principal.canonicalDid;
     const result = await registry.publish({
       publisherDid,
       identityAttestation:
@@ -512,6 +695,16 @@ export async function handleMarketplaceRegistryRoutes(
         ? (body.reputationProofs as VerifiedReputationProof[])
         : undefined,
     });
+    if (!result.ok && result.code === 'PUBLISHER_SUSPENDED') {
+      moderationStore?.recordDeniedAttempt({
+        operation: 'marketplace.package.publish',
+        reasonCode: 'PUBLISHER_SUSPENDED',
+        actorDid: auth.principal.canonicalDid,
+        targetDid: auth.principal.canonicalDid,
+        resourceId: pkgSlug,
+        correlationId,
+      });
+    }
     json(result, result.status);
     return true;
   }

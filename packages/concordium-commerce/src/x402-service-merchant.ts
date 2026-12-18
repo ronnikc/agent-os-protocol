@@ -72,7 +72,25 @@ export const X402_MERCHANT_ERROR_CODES = {
   PAYMENT_REPLAY_DETECTED: 'X402_PAYMENT_REPLAY_DETECTED',
   PROVIDER_KEY_MISSING: 'X402_SERVICE_PROVIDER_KEY_MISSING',
   EXECUTION_FAILED: 'X402_SERVICE_EXECUTION_FAILED',
+  PUBLISHER_SUSPENDED: 'PUBLISHER_SUSPENDED',
+  MODERATION_STORE_UNAVAILABLE: 'MODERATION_STORE_UNAVAILABLE',
 } as const;
+
+export interface PublisherSuspensionPolicyResult {
+  suspended: boolean;
+  revision?: number;
+  reasonCode?: string;
+  caseRef?: string;
+  appealRef?: string;
+  effectiveAt?: string;
+  unavailable?: boolean;
+  error?: string;
+}
+
+export interface PublisherModerationPolicy {
+  checkPublisher(publisherDid: string): PublisherSuspensionPolicyResult;
+  withSerializedCheck?<T>(publisherDid: string, fn: (check: PublisherSuspensionPolicyResult) => T): T;
+}
 
 export type X402ServiceCategory =
   | 'image-avatars'
@@ -2239,14 +2257,20 @@ export class X402ServiceMarketplaceStore {
   private readonly quarantinedSlugs = new Map<string, { quarantinedAt: string; quarantinedBy: string; reason: string }>();
   private readonly persistPath?: string;
   private readonly seedDefaults: boolean;
+  private publisherModerationPolicy?: PublisherModerationPolicy;
   private lockDepth = 0;
   private storeNeedsRecovery = false;
   private hasObservedPersistedSnapshot = false;
   private snapshotCommittedInCurrentTx = false;
 
-  constructor(options?: { persistPath?: string; seedDefaults?: boolean }) {
+  constructor(options?: {
+    persistPath?: string;
+    seedDefaults?: boolean;
+    publisherModerationPolicy?: PublisherModerationPolicy;
+  }) {
     this.persistPath = options?.persistPath;
     this.seedDefaults = options?.seedDefaults === true;
+    this.publisherModerationPolicy = options?.publisherModerationPolicy;
     if (this.seedDefaults) {
       for (const svc of buildDefaultShowcaseListings()) {
         this.services.set(svc.slug, svc);
@@ -2254,6 +2278,55 @@ export class X402ServiceMarketplaceStore {
     }
     this.loadFromDisk();
     this.certifyExistingSnapshotOnStartup();
+  }
+
+  setPublisherModerationPolicy(policy?: PublisherModerationPolicy): void {
+    this.publisherModerationPolicy = policy;
+  }
+
+  checkPublisherModeration(publisherDid: string): PublisherSuspensionPolicyResult {
+    if (!this.publisherModerationPolicy) {
+      return { suspended: false };
+    }
+    return this.publisherModerationPolicy.checkPublisher(publisherDid);
+  }
+
+  private assertPublisherPermittedForWrite(publisherDid: string): void {
+    const check = this.checkPublisherModeration(publisherDid);
+    if (check.unavailable) {
+      throw new Error(
+        `${X402_MERCHANT_ERROR_CODES.MODERATION_STORE_UNAVAILABLE}: ${check.error || 'Publisher moderation store is unavailable.'}`,
+      );
+    }
+    if (check.suspended) {
+      const appealHint = check.appealRef ? ` (appealRef: ${check.appealRef})` : '';
+      throw new Error(
+        `${X402_MERCHANT_ERROR_CODES.PUBLISHER_SUSPENDED}: Publisher account is currently suspended from publishing or editing services${appealHint}.`,
+      );
+    }
+  }
+
+  private assertPublisherPermittedForNewOrder(publisherDid: string, slug: string): void {
+    const check = this.checkPublisherModeration(publisherDid);
+    if (check.unavailable) {
+      throw new Error(
+        `${X402_MERCHANT_ERROR_CODES.MODERATION_STORE_UNAVAILABLE}: Service "${slug}" availability cannot be verified right now.`,
+      );
+    }
+    if (check.suspended) {
+      throw new Error(
+        `${X402_MERCHANT_ERROR_CODES.PUBLISHER_SUSPENDED}: Service "${slug}" is currently unavailable for new orders.`,
+      );
+    }
+  }
+
+  countPendingDeliveriesForSlug(slug: string): number {
+    const clean = slugifyServiceName(slug);
+    let count = 0;
+    for (const p of this.pendingDeliveries.values()) {
+      if (p.slug === clean && p.providerStatus !== 'fulfilled') count += 1;
+    }
+    return count;
   }
 
   /**
@@ -2964,6 +3037,9 @@ export class X402ServiceMarketplaceStore {
 
     return this.withStoreLock(() => {
       this.loadFromDisk({ throwOnError: true, authoritative: true });
+      if (input.actorRole !== 'platform_admin') {
+        this.assertPublisherPermittedForWrite(publisherDid);
+      }
       const template = X402_SERVICE_TEMPLATES.find((t) => t.id === input.templateId) ?? X402_SERVICE_TEMPLATES[3];
       const existing = this.services.get(slug);
       const quarantineLock = this.quarantinedSlugs.get(slug);
@@ -3135,6 +3211,11 @@ export class X402ServiceMarketplaceStore {
       if ((status === 'quarantined' || svc.status === 'quarantined') && !isAdmin) {
         throw new Error(`${X402_MERCHANT_ERROR_CODES.PUBLISHER_DID_REQUIRED}: Only a verified platform admin can quarantine or unquarantine "${slug}".`);
       }
+      // Suspended publishers may still apply protective pause, and admins retain containment,
+      // but suspended publishers MUST NOT reactivate services!
+      if (status === 'active' && !isAdmin) {
+        this.assertPublisherPermittedForWrite(svc.publisherDid);
+      }
       const prevStatus = svc.status;
       const prevRev = typeof svc.revision === 'number' && svc.revision >= 1 ? svc.revision : 1;
       const now = new Date().toISOString();
@@ -3227,6 +3308,10 @@ export class X402ServiceMarketplaceStore {
     if (!targetLobby || !targetPub || !targetProv) return 0;
     return this.withStoreLock(() => {
       this.loadFromDisk({ throwOnError: true, authoritative: true });
+      const modCheck = this.checkPublisherModeration(targetPub);
+      if (modCheck.unavailable || modCheck.suspended) {
+        return 0;
+      }
       let promoted = 0;
       const now = new Date().toISOString();
       for (const svc of this.services.values()) {
@@ -3284,6 +3369,10 @@ export class X402ServiceMarketplaceStore {
 
     const list = [...this.services.values()].filter((s) => {
       if (activeOnly && s.status !== 'active') return false;
+      if (activeOnly && this.publisherModerationPolicy) {
+        const modCheck = this.publisherModerationPolicy.checkPublisher(s.publisherDid);
+        if (modCheck.unavailable || modCheck.suspended) return false;
+      }
       if (filter.publisherDid && s.publisherDid !== filter.publisherDid) return false;
       if (cat && cat !== 'all' && s.category.toLowerCase() !== cat) return false;
       if (maxPrice !== null) {
@@ -3328,6 +3417,7 @@ export class X402ServiceMarketplaceStore {
     if (svc.status !== 'active') {
       throw new Error(`${X402_MERCHANT_ERROR_CODES.SERVICE_PAUSED}: Service "${slug}" is currently paused.`);
     }
+    this.assertPublisherPermittedForNewOrder(svc.publisherDid, slug);
     const cleanOrigin = origin.replace(/\/$/, '');
     const paymentId = `pay_${Date.now().toString(36)}_${randomBytes(6).toString('hex')}`;
     const expiresAt = new Date(Date.now() + 5 * 60 * 1000).toISOString();
@@ -3416,6 +3506,7 @@ export class X402ServiceMarketplaceStore {
     if (!svc) throw new Error(`${X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND}: Unknown x402 service "${slug}".`);
     if (svc.status === 'quarantined') throw new Error(`${X402_MERCHANT_ERROR_CODES.SERVICE_QUARANTINED}: Service "${slug}" is quarantined.`);
     if (svc.status !== 'active') throw new Error(`${X402_MERCHANT_ERROR_CODES.SERVICE_PAUSED}: Service "${slug}" is paused.`);
+    this.assertPublisherPermittedForNewOrder(svc.publisherDid, slug);
 
     if (payment.paymentIdentifierConflict) {
       throw new Error(
