@@ -142,6 +142,7 @@ class FakeStorage {
 class FakeIndexedDB {
   stores = new Map<string, Map<string, any>>();
   failNextPut = false;
+  abortNextVaultPut = false;
 
   open(_name: string, _ver?: number): any {
     const req: any = {};
@@ -184,6 +185,11 @@ class FakeIndexedDB {
               put: (val: any, key: string) => {
                 queueMicrotask(() => {
                   if (aborted) return;
+                  if (key === 'primary_v1' && self.abortNextVaultPut) {
+                    self.abortNextVaultPut = false;
+                    tx.abort();
+                    return;
+                  }
                   if (self.failNextPut) {
                     self.failNextPut = false;
                     tx.error = new Error('SIMULATED_IDB_WRITE_INTERRUPTED');
@@ -803,6 +809,43 @@ async function testWalletSignerP0AndP1(tempDir: string): Promise<void> {
     return backup;
   };
 
+  // A queued put may succeed as a request while its enclosing transaction aborts.
+  // Check the cancel path separately from the existing failNextPut / onerror case.
+  for (const scenario of ['abort', 'same-account-reseal'] as const) {
+    dbVault.set('primary_v1', structuredClone(savedA));
+    const tab = await mountWalletInstance();
+    try {
+      const backupB = await stageB(tab);
+      const get = (id: string) => tab.elements.get(id)!;
+      get('chk-confirm-vault-replace').checked = true;
+      let expected = structuredClone(savedA);
+      if (scenario === 'abort') {
+        sharedIdb.abortNextVaultPut = true;
+      } else {
+        const core = await import(coreUrl);
+        expected = await core.sealIsolatedVaultEnvelope({
+          plaintextPayload: await core.unsealIsolatedVaultEnvelope(savedA, passA),
+          passphrase: passA,
+          publicMetadata: savedA.publicMetadata,
+        });
+        assert.notEqual(expected.cipher.ciphertextHex, savedA.cipher.ciphertextHex);
+        dbVault.set('primary_v1', structuredClone(expected));
+      }
+      get('post-import-verify-file').files = [{ name: 'B.json', text: async () => backupB }];
+      await get('btn-confirm-post-import-backup').click();
+      await flushMicrotasks(6);
+      assert.equal(sharedIdb.abortNextVaultPut, false, 'Injected abort must fire inside the vault write');
+      if (get('vault-state-pill').textContent === 'Unlocked & Online' ||
+          dbVault.get('primary_v1')?.cipher?.ciphertextHex !== expected.cipher.ciphertextHex) {
+        reviewFailures.push(scenario + ': switched to B without a committed write against the reviewed A revision');
+      }
+    } finally {
+      tab.cleanup();
+      sharedIdb.abortNextVaultPut = false;
+      dbVault.set('primary_v1', structuredClone(savedA));
+    }
+  }
+
   // A different tab saves A after this one has staged B over an initially empty store.
   dbVault.delete('primary_v1');
   const stale = await mountWalletInstance();
@@ -1335,7 +1378,28 @@ async function testMarketplaceP1Regressions(tempDir: string): Promise<void> {
       const confirmApplyBtn = findBtn(bannerEl!);
       assert.ok(confirmApplyBtn, 'P1-6: Explicit Confirm Apply button must be present');
       await confirmApplyBtn.click();
-      assert.equal(appliedPack?.slug, slug, 'P1-6: Click applies the selected registry package');
+      await flushMicrotasks(4);
+      assert.equal(appliedPack?.slug, slug, 'P1-6: Click applies the selected registry package after live recheck');
+    }
+    // Live confirmation recheck: if the registry turns 404 (suspended/deleted) AFTER banner load and
+    // BEFORE clicking Confirm Prefill Instructions, clicking MUST re-fetch and refuse to apply!
+    {
+      reply = registryReply({ ...manifest, slug }, false);
+      mainAnchor.children.length = 0;
+      appliedPack = null;
+      const loadedPack = await wsMod.initSelectedMarketplacePackBanner({
+        lobbyOrigin: 'https://lobby.agent-os-protocol.com',
+        destinationLabel: 'Seller Studio',
+        onApplyPack: (p: any) => { appliedPack = p; },
+      });
+      assert.ok(loadedPack, 'Initial valid pack loads banner');
+      // Now simulate pack removed/suspended before user clicks confirm:
+      reply = { ok: false, code: 'PACKAGE_NOT_FOUND', error: 'Removed' };
+      const confirmBtn = findBtn(mainAnchor);
+      assert.ok(confirmBtn, 'Confirm button present before removal');
+      await confirmBtn.click();
+      await flushMicrotasks(4);
+      assert.equal(appliedPack, null, 'Confirmation MUST recheck live registry and refuse to apply a removed/suspended pack');
     }
     for (const [label, data] of [
       ['revoked', registryReply({ ...manifest, slug }, true)],
@@ -1372,7 +1436,7 @@ async function testMarketplaceP1Regressions(tempDir: string): Promise<void> {
 function testMobileCssRegressions(): void {
   const lobbyCss = readFileSync(join(ROOT, 'apps/lobby-web/styles.css'), 'utf8');
   assert.ok(lobbyCss.includes('.wallet-widget {') && lobbyCss.includes('flex-wrap: wrap;'), 'P1-4: Lobby wallet-widget must wrap cleanly on narrow mobile viewports');
-  assert.ok(lobbyCss.includes('#remote-signer-provider { min-width: 155px; flex-shrink: 0; }'), 'P2: Lobby signer selector must reserve readable desktop width');
+  assert.ok(lobbyCss.includes('#remote-signer-provider { width: auto; flex: 0 0 auto; min-width: 155px;'), 'P1: Lobby signer selector must not inherit width:100% and push desktop wallet buttons past the viewport');
   assert.ok(lobbyCss.includes('@media (max-width: 1180px)'), 'P2: Lobby header must wrap cleanly between mobile and desktop widths (901-1100px)');
   assert.ok(lobbyCss.includes('#remote-signer-provider {') && lobbyCss.includes('width: 100%;'), 'P1-4: Signer selector must take usable full width on mobile');
   assert.ok(lobbyCss.includes('#btn-connect-wallet,') && lobbyCss.includes('#btn-lobby-passkey'), 'P1-4: Connect Wallet and Passkey Sign-In must wrap/fit inside mobile viewport');

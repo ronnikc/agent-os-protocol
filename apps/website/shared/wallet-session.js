@@ -854,6 +854,102 @@ export async function initSelectedMarketplacePackBanner({
   if (!rawSlug) return null;
 
   const anchor = document.querySelector('main') || document.body;
+  const cleanOrigin = String(lobbyOrigin || DEFAULT_LOBBY_ORIGIN).replace(/\/+$/, '');
+  const fetchAndVerifyPack = async (pinned = null) => {
+    const res = await fetch(`${cleanOrigin}/api/v1/marketplace/packages/${encodeURIComponent(rawSlug)}`);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data?.ok !== true) {
+      return {
+        ok: false,
+        title: `Signed Pack "${rawSlug}" Unavailable in Registry`,
+        detail: 'Could not verify this package manifest from the live registry (removed, suspended, or unavailable). No fields were modified.',
+      };
+    }
+    if (data.revoked !== false) {
+      return {
+        ok: false,
+        title: `Signed Pack "${rawSlug}" Rejected (Revoked or Unverified Status)`,
+        detail: 'This package is revoked or missing an explicit non-revoked registry status. No fields were modified.',
+      };
+    }
+    const pkg = data.package && typeof data.package === 'object' ? data.package : null;
+    const manifest = pkg?.manifest && typeof pkg.manifest === 'object' ? pkg.manifest : null;
+    if (!pkg || !manifest) {
+      return {
+        ok: false,
+        title: `Invalid Registry Response for "${rawSlug}"`,
+        detail: 'Registry detail response is missing package manifest metadata. No fields were modified.',
+      };
+    }
+    const listingSlug = String(pkg.slug || '').trim();
+    const manifestPackageId = String(manifest.packageId || '').trim();
+    const manifestLegacySlug = manifest.slug !== undefined && manifest.slug !== null ? String(manifest.slug).trim() : '';
+    if (
+      listingSlug !== rawSlug ||
+      manifestPackageId !== rawSlug ||
+      (manifestLegacySlug && manifestLegacySlug !== rawSlug)
+    ) {
+      return {
+        ok: false,
+        title: `Pack Identifier Mismatch for "${rawSlug}"`,
+        detail: 'Listing slug and manifest packageId do not match the requested pack. No fields were modified.',
+      };
+    }
+    const manifestVersion = String(manifest.version || '').trim();
+    const expectedVersion = pinned?.version || rawVersion;
+    if (!manifestVersion || (expectedVersion && manifestVersion !== expectedVersion)) {
+      return {
+        ok: false,
+        title: `Pack Version Mismatch for "${rawSlug}"`,
+        detail: expectedVersion
+          ? `Expected v${expectedVersion}, but live registry manifest reports ${manifestVersion ? `v${manifestVersion}` : 'no version'}. No fields were modified.`
+          : 'Registry manifest is missing a package version. No fields were modified.',
+      };
+    }
+    const pkgPublisher = String(pkg.publisherDid || '').trim();
+    const manifestPublisher = String(manifest.publisherDid || '').trim();
+    if ((!pkgPublisher && !manifestPublisher) || (pkgPublisher && manifestPublisher && pkgPublisher !== manifestPublisher)) {
+      return {
+        ok: false,
+        title: `Publisher Consistency Check Failed for "${rawSlug}"`,
+        detail: 'Listing publisherDid and manifest publisherDid are missing or inconsistent. No fields were modified.',
+      };
+    }
+    const resolvedPublisher = pkgPublisher || manifestPublisher;
+    const resolvedSha256 = String(manifest.artifactSha256 || '').trim().toLowerCase();
+    if (pinned) {
+      if (pinned.publisherDid && resolvedPublisher !== pinned.publisherDid) {
+        return {
+          ok: false,
+          title: `Pack Publisher Changed for "${rawSlug}"`,
+          detail: 'Live registry publisher no longer matches the reviewed pack. No fields were modified.',
+        };
+      }
+      if (pinned.artifactSha256 && resolvedSha256 !== pinned.artifactSha256) {
+        return {
+          ok: false,
+          title: `Pack Digest Changed for "${rawSlug}"`,
+          detail: 'Live registry artifact digest changed after initial review. Reload and re-verify before applying.',
+        };
+      }
+    }
+    return {
+      ok: true,
+      pack: {
+        slug: rawSlug,
+        packageId: manifestPackageId,
+        title: String(manifest.title || rawSlug),
+        version: manifestVersion,
+        kind: String(manifest.kind || 'skill-pack'),
+        description: String(manifest.description || ''),
+        publisherDid: resolvedPublisher,
+        artifactSha256: resolvedSha256,
+        revoked: false,
+        manifest,
+      },
+    };
+  };
+
   const renderBanner = ({ title, detail, isError = false, pack = null }) => {
     let banner = document.getElementById('aos-selected-pack-banner');
     if (!banner) {
@@ -891,11 +987,33 @@ export async function initSelectedMarketplacePackBanner({
       applyBtn.textContent = `Confirm Prefill Instructions (${destinationLabel})`;
       applyBtn.style.cssText =
         'cursor:pointer;border:none;border-radius:8px;padding:7px 12px;font-size:12.5px;font-weight:700;background:#00e5d4;color:#021014;';
-      applyBtn.addEventListener('click', () => {
-        onApplyPack(pack);
+      applyBtn.addEventListener('click', async () => {
         applyBtn.disabled = true;
-        applyBtn.textContent = '✓ Instructions Prefilled';
-        sub.textContent = `Prefilled instructions from verified pack "${pack.title}" (${pack.slug} v${pack.version}). No binary artifact was attached and no Spend Control fields were changed.`;
+        applyBtn.textContent = 'Re-verifying live registry…';
+        try {
+          const liveCheck = await fetchAndVerifyPack({
+            publisherDid: pack.publisherDid,
+            version: pack.version,
+            artifactSha256: pack.artifactSha256,
+          });
+          if (!liveCheck.ok) {
+            renderBanner({
+              title: liveCheck.title,
+              detail: liveCheck.detail,
+              isError: true,
+            });
+            return;
+          }
+          onApplyPack(liveCheck.pack);
+          applyBtn.textContent = '✓ Instructions Prefilled';
+          sub.textContent = `Prefilled instructions from verified pack "${liveCheck.pack.title}" (${liveCheck.pack.slug} v${liveCheck.pack.version}). No binary artifact was attached and no Spend Control fields were changed.`;
+        } catch {
+          renderBanner({
+            title: `Could Not Re-Verify Pack "${rawSlug}"`,
+            detail: 'Live registry recheck failed at confirmation time. No fields were modified.',
+            isError: true,
+          });
+        }
       });
       actions.appendChild(applyBtn);
     }
@@ -922,89 +1040,19 @@ export async function initSelectedMarketplacePackBanner({
   }
 
   try {
-    const cleanOrigin = String(lobbyOrigin || DEFAULT_LOBBY_ORIGIN).replace(/\/+$/, '');
-    const res = await fetch(`${cleanOrigin}/api/v1/marketplace/packages/${encodeURIComponent(rawSlug)}`);
-    const data = await res.json().catch(() => ({}));
-    // Fail closed on HTTP error, missing ok flag, or revoked/unverified revocation status!
-    if (!res.ok || data?.ok !== true) {
+    const initial = await fetchAndVerifyPack(null);
+    if (!initial.ok) {
       renderBanner({
-        title: `Signed Pack "${rawSlug}" Not Found in Registry`,
-        detail: 'Could not verify this package manifest from the live registry. No fields were modified.',
+        title: initial.title,
+        detail: initial.detail,
         isError: true,
       });
       return null;
     }
-    if (data.revoked !== false) {
-      renderBanner({
-        title: `Signed Pack "${rawSlug}" Rejected (Revoked or Unverified Status)`,
-        detail: 'This package is revoked or missing an explicit non-revoked registry status. No fields were modified.',
-        isError: true,
-      });
-      return null;
-    }
-    const pkg = data.package && typeof data.package === 'object' ? data.package : null;
-    const manifest = pkg?.manifest && typeof pkg.manifest === 'object' ? pkg.manifest : null;
-    if (!pkg || !manifest) {
-      renderBanner({
-        title: `Invalid Registry Response for "${rawSlug}"`,
-        detail: 'Registry detail response is missing package manifest metadata. No fields were modified.',
-        isError: true,
-      });
-      return null;
-    }
-    // Enforce exact consistency across URL slug, listing slug, manifest.packageId, and optional manifest.slug!
-    const listingSlug = String(pkg.slug || '').trim();
-    const manifestPackageId = String(manifest.packageId || '').trim();
-    const manifestLegacySlug = manifest.slug !== undefined && manifest.slug !== null ? String(manifest.slug).trim() : '';
-    if (
-      listingSlug !== rawSlug ||
-      manifestPackageId !== rawSlug ||
-      (manifestLegacySlug && manifestLegacySlug !== rawSlug)
-    ) {
-      renderBanner({
-        title: `Pack Identifier Mismatch for "${rawSlug}"`,
-        detail: 'Listing slug and manifest packageId do not match the requested pack. No fields were modified.',
-        isError: true,
-      });
-      return null;
-    }
-    // Enforce non-empty version and exact match whenever a pinned ?version= was requested!
-    const manifestVersion = String(manifest.version || '').trim();
-    if (!manifestVersion || (rawVersion && manifestVersion !== rawVersion)) {
-      renderBanner({
-        title: `Pack Version Mismatch for "${rawSlug}"`,
-        detail: rawVersion
-          ? `Requested v${rawVersion}, but live registry manifest reports ${manifestVersion ? `v${manifestVersion}` : 'no version'}. No fields were modified.`
-          : 'Registry manifest is missing a package version. No fields were modified.',
-        isError: true,
-      });
-      return null;
-    }
-    // Enforce consistent publisher DID between listing and manifest!
-    const pkgPublisher = String(pkg.publisherDid || '').trim();
-    const manifestPublisher = String(manifest.publisherDid || '').trim();
-    if ((!pkgPublisher && !manifestPublisher) || (pkgPublisher && manifestPublisher && pkgPublisher !== manifestPublisher)) {
-      renderBanner({
-        title: `Publisher Consistency Check Failed for "${rawSlug}"`,
-        detail: 'Listing publisherDid and manifest publisherDid are missing or inconsistent. No fields were modified.',
-        isError: true,
-      });
-      return null;
-    }
-    const verifiedPack = {
-      slug: rawSlug,
-      packageId: manifestPackageId,
-      title: String(manifest.title || rawSlug),
-      version: manifestVersion,
-      kind: String(manifest.kind || 'skill-pack'),
-      description: String(manifest.description || ''),
-      publisherDid: pkgPublisher || manifestPublisher,
-      revoked: false,
-      manifest,
-    };
+    const verifiedPack = initial.pack;
     renderBanner({
       title: `Selected Signed Pack: ${verifiedPack.title} (${verifiedPack.slug} · v${verifiedPack.version})`,
-      detail: `Publisher: ${verifiedPack.publisherDid} · ${verifiedPack.description || 'Verified registry metadata loaded.'} Clicking confirm prefills descriptive instructions only (does not attach an executable artifact or change any Spend Control limits).`,
+      detail: `Publisher: ${verifiedPack.publisherDid} · ${verifiedPack.description || 'Verified registry metadata loaded.'} Clicking confirm re-verifies live registry status and prefills descriptive instructions only (does not attach an executable artifact or change any Spend Control limits).`,
       pack: verifiedPack,
     });
     return verifiedPack;
