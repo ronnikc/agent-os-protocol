@@ -284,6 +284,111 @@ async function run(): Promise<void> {
     }
   }
 
+  // #4767. A buyer who could not present a proof must be able to retry the same
+  // invoice after switching wallets. Once settlement has started, keep the guard.
+  {
+    const { mkdtempSync, rmSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const root = mkdtempSync(join(tmpdir(), 'aos-4767-retry-'));
+    const failures: string[] = [];
+    try {
+      type Input = Parameters<typeof payGovernedX402>[0];
+      const modes = [
+        'no-approval', 'no-provider', 'version', 'assurance', 'predicate', 'cancel', 'unavailable', 'settlement-unknown',
+      ] as const;
+      const runCase = async (mode: (typeof modes)[number]) => {
+        const filePath = join(root, mode + '.json');
+        const reopen = () => new PayOnceIdempotencyLedger({ filePath });
+        let prompts = 0;
+        let settlements = 0;
+        const offer = { info: { facts: ['adult', 'eu-residence'], accepted: [{
+          proof: X402_CONCORDIUM_BUYER_PROOF_EXTENSION_KEY, version: 2, binding: 'origin+payer',
+          verifier: 'seller', networks: ['eip155:8453'], issuers: { network: 'mainnet', identityProviders: [0] },
+          minimumLevel: { framework: 'eidas', level: 'substantial' },
+        }] } };
+        const input: Input = {
+          resourceUrl, payableId, payerAddress, chosenNetwork: 'eip155:8453', amountUsd: 10,
+          paymentRequired: { ...paymentRequired, extensions: { [X402_BUYER_REQUIREMENTS_EXTENSION_KEY]: offer } },
+          decisionReceipt: hybridReceipt,
+          trustedPublicKeys: [publicKey.export({ type: 'spki', format: 'pem' }).toString()],
+          requireTrustedSigner: true, requirePostQuantum: true,
+          pqProviders: { 'ML-DSA-65': mlProvider }, trustedPqKeyHashes: [mlKp.publicKeySha256],
+          trustedLinkableOrigins: [new URL(resourceUrl).origin],
+          proofNetwork: 'mainnet', issuerIdentityProviderIndex: 0,
+          supportedProofVersions: [2], issuerAssurance: { framework: 'eidas', level: 'substantial' },
+          canSatisfyBuyerProof: () => true,
+          buyerProofProvider: (req) => {
+            prompts++;
+            if (mode === 'cancel' && prompts === 1) return null;
+            if (mode === 'unavailable' && prompts === 1) throw new Error('offline test wallet');
+            return {
+              type: CONCORDIUM_BUYER_PROOF_INFO_TYPE, version: 2,
+              network: req.concordiumNetwork, origin: req.resourceOrigin,
+              payer: { network: req.paymentNetwork, address: req.payerAddress.toLowerCase() },
+              presentation: {
+                presentationContext: req.challenge,
+                verifiableCredential: [{ id: 'did:ccd:mainnet:cred:retry' }],
+              },
+            };
+          },
+          settlePayment: async ({ paymentPayload }) => {
+            settlements++;
+            assert.deepEqual(paymentPayload.extensions?.[X402_BUYER_REQUIREMENTS_EXTENSION_KEY], offer);
+            const wire = JSON.stringify(paymentPayload);
+            for (const k of ['issuerAssurance', 'supportedProofVersions', 'canSatisfyBuyerProof']) {
+              assert.ok(!wire.includes('"' + k + '"'));
+            }
+            if (mode === 'settlement-unknown') throw new Error('simulated lost settlement response');
+            return { ok: true, txHash };
+          },
+        };
+        const first: Input = { ...input, payOnceLedger: reopen() };
+        if (mode === 'no-approval') delete first.decisionReceipt;
+        if (mode === 'no-provider') delete first.buyerProofProvider;
+        if (mode === 'version') first.supportedProofVersions = [1];
+        if (mode === 'assurance') first.issuerAssurance = { framework: 'eidas', level: 'low' };
+        if (mode === 'predicate') first.canSatisfyBuyerProof = () => false;
+        const uncertain = mode === 'settlement-unknown';
+        const result = await payGovernedX402(first).catch((e: unknown) => {
+          if (e instanceof Error && ((mode === 'unavailable' && e.message === 'offline test wallet') ||
+              (uncertain && e.message === 'simulated lost settlement response'))) return null;
+          throw e;
+        });
+        if (result !== null) {
+          const expectedStage = uncertain ? 'settlement' : mode === 'no-approval' ? 'approval_receipt' : 'buyer_proof';
+          assert.ok(!result.ok && result.stage === expectedStage);
+        }
+        const expectedFirstPrompts = ['version', 'assurance', 'predicate', 'no-provider', 'no-approval'].includes(mode) ? 0 : 1;
+        assert.equal(prompts, expectedFirstPrompts);
+        assert.equal(settlements, Number(uncertain));
+        const before = reopen().listRecords().map(r => r.status);
+        const retry = await payGovernedX402({ ...input, payOnceLedger: reopen() });
+        const after = reopen().listRecords().map(r => r.status);
+        if (uncertain) {
+          assert.deepEqual(before, ['reserved']);
+          assert.ok(!retry.ok && retry.code === 'PAYABLE_ALREADY_PAID');
+          assert.equal(settlements, 1);
+          return;
+        }
+        if (before.length || !retry.ok || settlements !== 1 || after.length !== 1 || after[0] !== 'settled') {
+          failures.push(mode + ' before=' + before.join() + ' retry=' +
+            (retry.ok ? 'ok' : retry.code) + ' settlements=' + settlements);
+          return;
+        }
+        const repeat = await payGovernedX402({ ...input, payOnceLedger: reopen() });
+        assert.ok(!repeat.ok && repeat.code === 'PAYABLE_ALREADY_PAID');
+        assert.equal(settlements, 1);
+      };
+      for (const test of modes) {
+        await runCase(test);
+      }
+      assert.deepEqual(failures, [], 'governed same-invoice retry before settlement');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+
   // 2. Full 6-stage pass (Hybrid PQ receipt + Seller Badge + VoP MATCH + Buyer Proof v2 + Fizzl Delivery + Jev)
   const okRes = await payGovernedX402({
     resourceUrl,

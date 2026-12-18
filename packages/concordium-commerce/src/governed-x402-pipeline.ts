@@ -235,7 +235,11 @@ export async function payGovernedX402(
     reservedIdempotencyKey = resv.idempotencyKey;
   }
 
-  // Stage 4: Human DecisionReceipt (classical or Hybrid PQ v1.2)
+  // Guard stages 4 & 4b so any pre-settlement refusal or exception releases ONLY the reservation
+  // acquired by this call. Once settlement is invoked, keep the reservation intact for duplicate protection.
+  let settlementStarted = false;
+  try {
+    // Stage 4: Human DecisionReceipt (classical or Hybrid PQ v1.2)
   const termsDigest = computeRequestTermsDigest({
     title: `Governed x402 payment (${input.payableId})`,
     category: 'payment',
@@ -346,6 +350,7 @@ export async function payGovernedX402(
   }
 
   // Stage 5: Settlement execution
+  settlementStarted = true;
   const settlement = await input.settlePayment({
     paymentPayload,
     termsDigest,
@@ -428,4 +433,9 @@ export async function payGovernedX402(
     proofChain: { ...chainBody, proofChainSha256 },
     paymentPayload,
   };
+  } finally {
+    if (!settlementStarted && ledger && reservedIdempotencyKey) {
+      ledger.releaseUnsentReservation(reservedIdempotencyKey);
+    }
+  }
 }
