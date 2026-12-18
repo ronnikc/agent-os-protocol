@@ -92,11 +92,17 @@ async function main() {
 
   try {
     let cryptoOk = true;
+    let returnVerifiedStatements = true;
+    let currentVerifiedFacts: Array<'adult' | 'eu-residence'> = ['adult'];
     const chainVerifier = createConcordiumNodeBuyerProofChainVerifier({
       nodeBaseUrl: `http://127.0.0.1:${port}`,
       allowLoopbackHttp: true,
-      verifyPresentation: ({ expectedChallenge, proofInfo }) =>
-        cryptoOk && proofInfo.presentation.presentationContext === expectedChallenge,
+      verifyPresentation: ({ expectedChallenge, proofInfo }) => {
+        const valid = cryptoOk && proofInfo.presentation.presentationContext === expectedChallenge;
+        return returnVerifiedStatements
+          ? { valid, verifiedStatements: buildConcordiumBuyerProofStatements(currentVerifiedFacts) }
+          : { valid };
+      },
     });
 
     const v1Challenge = computeConcordiumBuyerProofChallengeV1('mainnet', mainnetAcct);
@@ -116,13 +122,13 @@ async function main() {
       ],
     };
 
-    // 3. Live HTTP v1 verification succeeds
+    // 3. Live HTTP v1 verification succeeds using verifiedStatements returned by chainVerifier (no caller extractedStatements needed!)
+    currentVerifiedFacts = ['adult'];
     const v1Ok = await verifyConcordiumBuyerProofEnvelope({
       requirements: v1Req,
       paymentNetwork: 'ccd:9dd9ca4d19e9393877d2c44b70f89acb',
       payerAddress: mainnetAcct,
       resourceOrigin: 'https://api.example.com',
-      extractedStatements: buildConcordiumBuyerProofStatements(['adult']),
       proofInfo: {
         type: 'concordium-x402-buyer-proof',
         version: 1,
@@ -138,8 +144,32 @@ async function main() {
     assert.equal(v1Ok.valid, true);
     assert.equal(v1Ok.chainVerified, true);
     assert.equal(v1Ok.credentialIdentityProviderIndex, 1);
+    assert.equal(v1Ok.payerControlProven, true);
+
+    // 3b. Missing verified statement evidence MUST fail closed!
+    returnVerifiedStatements = false;
+    const missingEvidence = await verifyConcordiumBuyerProofEnvelope({
+      requirements: v1Req,
+      paymentNetwork: 'ccd:9dd9ca4d19e9393877d2c44b70f89acb',
+      payerAddress: mainnetAcct,
+      resourceOrigin: 'https://api.example.com',
+      proofInfo: {
+        type: 'concordium-x402-buyer-proof',
+        version: 1,
+        network: 'mainnet',
+        account: mainnetAcct,
+        presentation: {
+          presentationContext: v1Challenge,
+          verifiableCredential: [{ credId: 'cred-live-01' }],
+        },
+      },
+      chainVerifier,
+    });
+    returnVerifiedStatements = true;
+    assert.equal(missingEvidence.valid, false, 'Missing verified statement evidence from presentation MUST fail closed');
 
     // 4. Live HTTP v2 cross-chain Base (eip155:8453) CIS-8 verification succeeds with exact secp256k1-uncompressed derivation
+    currentVerifiedFacts = ['adult', 'eu-residence'];
     const v2Challenge = computeConcordiumBuyerProofChallengeV2({
       network: 'mainnet',
       origin: 'https://api.example.com',
@@ -271,6 +301,7 @@ async function main() {
     credentialActive = true;
 
     // 6. Fail-closed on unaccepted IdP
+    currentVerifiedFacts = ['adult'];
     credentialIp = 99;
     const badIp = await verifyConcordiumBuyerProofEnvelope({
       requirements: v1Req,

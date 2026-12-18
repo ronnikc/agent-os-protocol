@@ -15,6 +15,7 @@
  */
 
 import { isIP } from 'node:net';
+import type { ConcordiumZkpAtomicStatement } from './identity-evidence-bridge.js';
 import {
   derivePayerAddressFromBuyerProofKey,
   type ConcordiumBuyerProofChainVerificationResult,
@@ -83,12 +84,24 @@ export interface ConcordiumBuyerProofChainDataProvider {
  * and the verified on-chain credential record. Must return `true` strictly when the
  * Bulletproof/Groth16 presentation verifies under `expectedChallenge`.
  */
+export type ConcordiumZkpPresentationCryptoResult =
+  | boolean
+  | {
+      valid: boolean;
+      /**
+       * Verified Concordium ZKP atomic statements cryptographically extracted from the verified
+       * presentation. Returning these binds statement coverage directly to the verified proof.
+       */
+      verifiedStatements?: readonly ConcordiumZkpAtomicStatement[];
+      reason?: string;
+    };
+
 export type ConcordiumZkpPresentationCryptoVerifier = (params: {
   proofInfo: ConcordiumBuyerProofInfo;
   expectedChallenge: string;
   globalParameters: ConcordiumChainGlobalParameters;
   credential: ConcordiumOnChainCredentialRecord;
-}) => Promise<boolean> | boolean;
+}) => Promise<ConcordiumZkpPresentationCryptoResult> | ConcordiumZkpPresentationCryptoResult;
 
 export interface ConcordiumNodeBuyerProofChainVerifierOptions {
   /** Concordium node HTTP gateway base URL (e.g. `https://wallet-proxy.mainnet.concordium.software`). */
@@ -409,14 +422,20 @@ export function createConcordiumNodeBuyerProofChainVerifier(
       };
     }
 
-    const presentationValid = Boolean(
-      await options.verifyPresentation({
-        proofInfo,
-        expectedChallenge,
-        globalParameters,
-        credential: matchedCred,
-      }),
-    );
+    const rawCryptoResult = await options.verifyPresentation({
+      proofInfo,
+      expectedChallenge,
+      globalParameters,
+      credential: matchedCred,
+    });
+    const presentationValid =
+      typeof rawCryptoResult === 'boolean' ? rawCryptoResult : Boolean(rawCryptoResult?.valid);
+    const verifiedStatements =
+      typeof rawCryptoResult === 'object' && rawCryptoResult !== null && Array.isArray(rawCryptoResult.verifiedStatements)
+        ? rawCryptoResult.verifiedStatements
+        : undefined;
+    const cryptoReason =
+      typeof rawCryptoResult === 'object' && rawCryptoResult !== null ? rawCryptoResult.reason : undefined;
 
     if (!presentationValid) {
       return {
@@ -424,7 +443,9 @@ export function createConcordiumNodeBuyerProofChainVerifier(
         credentialActive: true,
         accountOrCis8Bound: true,
         credentialIdentityProviderIndex: matchedCred.ipIdentity,
-        reason: `${BUYER_PROOF_PRESENTATION_INVALID_CODE}: Cryptographic ZKP presentation verification failed against chain global parameters.`,
+        reason:
+          cryptoReason ??
+          `${BUYER_PROOF_PRESENTATION_INVALID_CODE}: Cryptographic ZKP presentation verification failed against chain global parameters.`,
       };
     }
 
@@ -434,6 +455,7 @@ export function createConcordiumNodeBuyerProofChainVerifier(
       credentialActive: true,
       accountOrCis8Bound: true,
       credentialIdentityProviderIndex: matchedCred.ipIdentity,
+      ...(verifiedStatements ? { verifiedStatements } : {}),
       ...(mappedAssurance ? { issuerAssurance: mappedAssurance } : {}),
     };
   };

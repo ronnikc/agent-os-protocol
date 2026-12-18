@@ -31,7 +31,9 @@ import {
   type SellerIdentityReport,
 } from './proof-policy.js';
 import {
+  classifyX402BuyerProofHttpResponse,
   parseBuyerRequirementsFrom402,
+  type X402BuyerProofHttpClassification,
   type X402BuyerRequirementsInfo,
   type X402PaymentRequiredLike,
 } from './x402-buyer-requirements.js';
@@ -63,6 +65,16 @@ export interface X402PreflightReport {
   quotes: X402QuotePreflight[];
   /** Parsed top-level x402 `extensions["buyer-requirements"]` when advertised by the seller. */
   buyerRequirements?: X402BuyerRequirementsInfo;
+  /** Structured #4767 buyer-proof refusal/outage classification (never inferred from status alone). */
+  buyerProofError?: 'buyer_proof_required' | 'buyer_proof_invalid' | 'buyer_proof_verifier_unavailable';
+  /** Actionable client hint derived from #4767 response classification. */
+  buyerProofAction?: X402BuyerProofHttpClassification['action'];
+  /** Raw `error` reason string returned on 402 `PaymentRequired.error` or 503 JSON body (unchanged). */
+  errorReason?: string;
+  /** Parsed `Retry-After` delay in seconds on HTTP 503 responses. */
+  retryAfterSeconds?: number;
+  /** Raw `Retry-After` header value when supplied on HTTP 503 responses. */
+  retryAfterRaw?: string;
   issues: string[];
   warnings: string[];
 }
@@ -321,7 +333,46 @@ export async function inspectX402Endpoint(
 
   const x401Required = Boolean(response.headers.get(HEADER.PROOF_REQUEST));
   const paymentHeader = response.headers.get('PAYMENT-REQUIRED');
-  await response.body?.cancel();
+  const retryAfterHeader = response.headers.get('retry-after');
+
+  // Read bounded error body (<= 16 KiB) ONLY for HTTP 503 so we distinguish
+  // `buyer_proof_verifier_unavailable` from generic 503 outages without unbounded reads.
+  let bounded503BodyText: string | null = null;
+  if (response.status === 503) {
+    try {
+      const reader = response.body?.getReader();
+      if (reader) {
+        const chunks: Uint8Array[] = [];
+        let total = 0;
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value) continue;
+          const remaining = 16_384 - total;
+          if (remaining <= 0) {
+            await reader.cancel();
+            break;
+          }
+          if (value.byteLength > remaining) {
+            chunks.push(value.subarray(0, remaining));
+            total += remaining;
+            await reader.cancel();
+            break;
+          }
+          chunks.push(value);
+          total += value.byteLength;
+        }
+        bounded503BodyText = Buffer.concat(chunks.map((c) => Buffer.from(c))).toString('utf8');
+      } else if (typeof response.text === 'function') {
+        const raw = await response.text();
+        bounded503BodyText = raw.slice(0, 16_384);
+      }
+    } catch {
+      bounded503BodyText = null;
+    }
+  } else {
+    await response.body?.cancel();
+  }
 
   if (x401Required && response.status === 401) {
     warnings.push('Endpoint requires an x401 credential presentation before quoting payment');
@@ -333,6 +384,57 @@ export async function inspectX402Endpoint(
       x402Required: false,
       safeToPay: false,
       quotes: [],
+      issues,
+      warnings,
+    };
+  }
+
+  if (response.status === 503) {
+    const classified503 = classifyX402BuyerProofHttpResponse({
+      httpStatus: 503,
+      responseBodyText: bounded503BodyText,
+      retryAfterHeader,
+    });
+    if (classified503?.kind === 'buyer_proof_verifier_unavailable') {
+      issues.push(
+        `Buyer-proof verifier temporarily unavailable (buyer_proof_verifier_unavailable)${classified503.retryAfterSeconds !== undefined ? `; retry after ${classified503.retryAfterSeconds}s` : ''}; preserve still-valid proof and recheck expiry, binding, and Spend Control before retrying.`,
+      );
+      return {
+        url: parsed.href,
+        checkedAt,
+        httpStatus: 503,
+        x401Required,
+        x402Required: false,
+        safeToPay: false,
+        quotes: [],
+        buyerProofError: 'buyer_proof_verifier_unavailable',
+        buyerProofAction: classified503.action,
+        errorReason: classified503.errorReason,
+        ...(classified503.retryAfterSeconds !== undefined ? { retryAfterSeconds: classified503.retryAfterSeconds } : {}),
+        ...(classified503.retryAfterRaw ? { retryAfterRaw: classified503.retryAfterRaw } : {}),
+        issues,
+        warnings,
+      };
+    }
+    warnings.push(
+      `Endpoint returned generic HTTP 503 Service Unavailable (distinct from buyer_proof_verifier_unavailable)${classified503 && 'retryAfterSeconds' in classified503 && classified503.retryAfterSeconds !== undefined ? `; retry after ${classified503.retryAfterSeconds}s` : ''}`,
+    );
+    return {
+      url: parsed.href,
+      checkedAt,
+      httpStatus: 503,
+      x401Required,
+      x402Required: false,
+      safeToPay: false,
+      quotes: [],
+      buyerProofAction: 'retry_service_unavailable',
+      ...(classified503 && 'errorReason' in classified503 && classified503.errorReason ? { errorReason: classified503.errorReason } : {}),
+      ...(classified503 && 'retryAfterSeconds' in classified503 && classified503.retryAfterSeconds !== undefined
+        ? { retryAfterSeconds: classified503.retryAfterSeconds }
+        : {}),
+      ...(classified503 && 'retryAfterRaw' in classified503 && classified503.retryAfterRaw
+        ? { retryAfterRaw: classified503.retryAfterRaw }
+        : {}),
       issues,
       warnings,
     };
@@ -430,9 +532,30 @@ export async function inspectX402Endpoint(
     }
   }
 
+  const rawChallengeError =
+    typeof (challenge as unknown as Record<string, unknown>)?.error === 'string'
+      ? String((challenge as unknown as Record<string, unknown>).error).trim()
+      : undefined;
+  const classified402 = classifyX402BuyerProofHttpResponse({
+    httpStatus: 402,
+    paymentRequiredError: rawChallengeError,
+  });
+
   const quotes: X402QuotePreflight[] = [];
   for (const quote of accepts) {
     quotes.push(await inspectSingleQuote(quote, parsed.href, supported, options));
+  }
+
+  let buyerProofError: X402PreflightReport['buyerProofError'];
+  let buyerProofAction: X402PreflightReport['buyerProofAction'];
+  if (classified402?.kind === 'buyer_proof_required') {
+    buyerProofError = 'buyer_proof_required';
+    buyerProofAction = 'attach_proof';
+    warnings.push('Seller refused payment due to missing buyer proof (buyer_proof_required); attach an accepted proof before paying.');
+  } else if (classified402?.kind === 'buyer_proof_invalid') {
+    buyerProofError = 'buyer_proof_invalid';
+    buyerProofAction = 'do_not_resubmit_invalid_proof';
+    issues.push('Seller rejected the submitted buyer proof (buyer_proof_invalid); do NOT blindly resubmit the same proof.');
   }
 
   const safeToPay = issues.length === 0 && quotes.length > 0 && quotes.some((q) => q.valid);
@@ -446,6 +569,9 @@ export async function inspectX402Endpoint(
     safeToPay,
     quotes,
     ...(buyerRequirements ? { buyerRequirements } : {}),
+    ...(buyerProofError ? { buyerProofError } : {}),
+    ...(buyerProofAction ? { buyerProofAction } : {}),
+    ...(rawChallengeError ? { errorReason: rawChallengeError } : {}),
     issues,
     warnings,
   };
