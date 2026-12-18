@@ -1232,6 +1232,111 @@ async function run(): Promise<void> {
       ctl.setAdmin(false);
     }
 
+    // 5f. A caught error after the exclusive open must release this worker's first-boot lock.
+    // Isolate filesystem fault injection to a child and use a clean process for the retry.
+    {
+      const { spawnSync } = await import('node:child_process');
+      const worker = `
+        import fs from 'node:fs';
+        import { syncBuiltinESMExports } from 'node:module';
+        import assert from 'node:assert/strict';
+        import { PublicationAlertsStore } from './packages/lobby-server/dist/moderation/publication-alerts-store.js';
+
+        const dbPath = process.env.ALERT_TEST_DB;
+        const lock = dbPath + '.init-lock';
+        const fault = process.env.ALERT_TEST_FAULT;
+        const open = fs.openSync, write = fs.writeSync, close = fs.closeSync;
+        let owned = -1, fired = false;
+        const failOnce = () => {
+          fired = true;
+          throw Object.assign(new Error('simulated lock metadata I/O failure'), { code: 'EIO' });
+        };
+        fs.openSync = (path, flags, ...rest) => {
+          const fd = open(path, flags, ...rest);
+          if (path === lock && flags === 'wx') owned = fd;
+          return fd;
+        };
+        fs.writeSync = (fd, ...args) => {
+          if (fd === owned && fault === 'write' && !fired) failOnce();
+          return write(fd, ...args);
+        };
+        fs.closeSync = (fd) => {
+          close(fd);
+          if (fd === owned && fault === 'close' && !fired) failOnce();
+        };
+        syncBuiltinESMExports();
+        const s = new PublicationAlertsStore({ dbPath, destinationUrl: '' });
+        try {
+          assert.ok(fired, 'expected a one-time fault after exclusive open');
+          assert.equal(s.isAvailable(), false, 'report the storage error');
+          assert.equal(fs.existsSync(dbPath), false);
+          assert.equal(fs.existsSync(dbPath + '.initialized'), false);
+        } finally { s.close(); }
+      `;
+      const failures: string[] = [];
+      for (const fault of ['write', 'close']) {
+        const dbPath = join(tmpDir, 'first-boot-' + fault + '.sqlite');
+        const result = spawnSync(process.execPath, ['--input-type=module', '-e', worker], {
+          env: { ...process.env, ALERT_TEST_DB: dbPath, ALERT_TEST_FAULT: fault },
+          encoding: 'utf8',
+          timeout: 30000,
+        });
+        if (result.error) throw result.error;
+        assert.equal(result.status, 0, result.stderr);
+        if (existsSync(dbPath + '.init-lock')) failures.push(fault + ' left an owned lock behind');
+        const retry = new PublicationAlertsStore({ dbPath, destinationUrl: '' });
+        try {
+          if (!retry.isAvailable() || !existsSync(dbPath + '.initialized')) {
+            failures.push(fault + ' prevented a clean retry');
+          }
+        } finally { retry.close(); }
+      }
+      // A filter without a successful first page has no known empty result.
+      {
+        const js = readFileSync('apps/website/shared/admin-security-inbox.js', 'utf8');
+        const { createAdminSecurityInboxController } = await import(
+          'data:text/javascript;base64,' + Buffer.from(js).toString('base64')
+        );
+        const clicks = new Map<string, () => void>();
+        const button = (id: string) => ({
+          getAttribute: () => id,
+          addEventListener: (_: string, cb: () => void) => clicks.set(id, cb),
+        });
+        const mount = {
+          innerHTML: '', hidden: true,
+          querySelector: (id: string) => button(id),
+          querySelectorAll: (sel: string) => sel === '[data-inbox-filter]' ? [button('resolved')] : [],
+        };
+        const tick = () => new Promise<void>((done) => setImmediate(done));
+        let recovered = false;
+        const ctl = createAdminSecurityInboxController({
+          mountEl: mount, lobbyOrigin: 'https://inbox.invalid',
+          authorizedFetch: async (url: string) => {
+            const resolved = new URL(url).searchParams.get('status') === 'resolved';
+            if (resolved && !recovered) return Response.json({ ok: false, error: 'OUTAGE' }, { status: 503 });
+            const alerts = resolved ? [] : [{ caseId: 'shown_open', status: 'open', severity: 'high', ruleId: 'R1' }];
+            return Response.json({ ok: true, alerts, nextCursor: null, unresolvedCount: 1 });
+          },
+        });
+        ctl.setAdmin(true);
+        await tick();
+        clicks.get('#btn-admin-inbox-toggle')!();
+        await tick();
+        assert.ok(mount.innerHTML.includes('shown_open'));
+        clicks.get('resolved')!();
+        await tick();
+        assert.ok(!mount.innerHTML.includes('shown_open'));
+        if (/No security alert cases match filter/i.test(mount.innerHTML)) {
+          failures.push('first Resolved page returned 503 but the UI reported an empty result');
+        }
+        recovered = true;
+        await ctl.refresh();
+        assert.match(mount.innerHTML, /No security alert cases match filter/i);
+        ctl.setAdmin(false);
+      }
+      assert.deepEqual(failures, [], '5f first-boot cleanup and failed filter load');
+    }
+
     // ── 6. Live HTTP End-to-End Admin Inbox RBAC & Route-Level Denial Ingestion ──
     const liveAlertsPath = join(tmpDir, 'live-http-alerts.sqlite');
     const liveModPath = join(tmpDir, 'live-http-mod.sqlite');

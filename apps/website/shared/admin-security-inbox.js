@@ -242,6 +242,8 @@ export function createAdminSecurityInboxController(options) {
         const nextFilter = btn.getAttribute('data-inbox-filter') || 'open';
         if (nextFilter !== statusFilter) {
           statusFilter = nextFilter;
+          hasLoadedOnce = false;
+          lastLoadedAt = null;
           lastData = { ...lastData, alerts: [], nextCursor: null };
           displayedFilter = null;
           displayedCursor = null;

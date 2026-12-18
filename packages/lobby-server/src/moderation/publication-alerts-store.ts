@@ -542,12 +542,12 @@ export class PublicationAlertsStore {
         while (Date.now() < lockDeadline) {
           try {
             const fd = openSync(initLockPath, 'wx');
+            acquiredInitLock = true;
             try {
               writeSync(fd, JSON.stringify({ pid: process.pid, ts: this.nowIso() }), null, 'utf8');
             } finally {
               closeSync(fd);
             }
-            acquiredInitLock = true;
             break;
           } catch (err: any) {
             if (err?.code !== 'EEXIST') {
