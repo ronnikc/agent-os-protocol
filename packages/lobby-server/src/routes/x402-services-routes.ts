@@ -2224,11 +2224,69 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         const chunks: Buffer[] = [];
         let totalBytes = 0;
         const maxInvokeBytes = 1_048_576;
-        for await (const chunk of req) {
+        // Exiting a default IncomingMessage iterator destroys the readable.
+        // Keep the socket alive long enough to flush a complete 413 response.
+        const inputChunks = typeof req.iterator === 'function' ? req.iterator({ destroyOnReturn: false }) : req;
+        let bodyTooLarge = false;
+        for await (const chunk of inputChunks) {
           const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
           totalBytes += buf.length;
           if (totalBytes > maxInvokeBytes) {
-            req.destroy();
+            bodyTooLarge = true;
+            chunks.length = 0;
+            break;
+          }
+          chunks.push(buf);
+        }
+        if (bodyTooLarge) {
+          const errPayload = Buffer.from(
+            JSON.stringify({
+              ok: false,
+              code: 'BODY_TOO_LARGE',
+              error: 'Invocation request body exceeds maximum size limit (1 MiB).',
+            }),
+            'utf8',
+          );
+          if (typeof res.writeHead === 'function' && typeof res.write === 'function' && typeof res.end === 'function') {
+            res.writeHead(413, {
+              'content-type': 'application/json; charset=utf-8',
+              'content-length': String(errPayload.byteLength),
+              'access-control-allow-origin': '*',
+              connection: 'close',
+            });
+            // Flush the complete 413 JSON response immediately so clients read it with zero delay,
+            // then drain a bounded tail of unread bytes so Node sends a graceful FIN instead of RST.
+            res.write(errPayload);
+            await new Promise<void>((resolveDrain) => {
+              if (req.complete || req.readableEnded || req.destroyed) {
+                resolveDrain();
+                return;
+              }
+              let drained = 0;
+              const maxDrainBytes = 4 * 1024 * 1024;
+              const done = () => {
+                clearTimeout(timer);
+                req.off('data', onData);
+                req.off('end', done);
+                req.off('close', done);
+                req.off('error', done);
+                resolveDrain();
+              };
+              const onData = (c: Buffer | string) => {
+                drained += Buffer.isBuffer(c) ? c.length : Buffer.byteLength(c);
+                if (drained >= maxDrainBytes) done();
+              };
+              const timer = setTimeout(done, 150);
+              req.on('data', onData);
+              req.once('end', done);
+              req.once('close', done);
+              req.once('error', done);
+              req.resume();
+            });
+            res.end();
+          } else {
+            res.setHeader('Connection', 'close');
+            req.resume();
             json(
               {
                 ok: false,
@@ -2237,9 +2295,8 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
               },
               413,
             );
-            return true;
           }
-          chunks.push(buf);
+          return true;
         }
         let rawText = '';
         if (chunks.length > 0) {
