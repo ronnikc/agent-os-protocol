@@ -1,9 +1,10 @@
 # Agent OS Protocol — Machine-Readable Index (llms.txt)
-> Open, runtime-agnostic, cryptographically accountable operating system for local and hosted AI software teams (v4.6.0 · Open Protocol v2.0 · 134 Specialist Agents × 134 Bundled Skills × 28 Team Presets).
+> Open, runtime-agnostic, cryptographically accountable operating system for local and hosted AI software teams (v5.0.0 · Open Protocol v2.0 · 134 Specialist Agents × 134 Bundled Skills × 28 Team Presets).
 > License: Apache-2.0 | Website: https://agent-os-protocol.com | Repository: https://github.com/ronnikc/agent-os-protocol
 
 ## Interactive Portals & Launchers
 - Personal Agent Launcher (Concordium ID + 1-Click ETH/Base & Solana Multi-Wallet, Unified Owner-Signed Spend Control with Browse-Only Default, Out-of-Band Approval, Dedicated Concordium Payer & 1-File Zero-npm Runner): https://agent-os-protocol.com/launch/
+- Isolated Browser Agent Wallet Signer (Strict-CSP Non-Custodial Dedicated Concordium Payer Vault, 24-Word Recovery, Encrypted `.aos-vault.json` Backup/Restore & Scoped Two-Way Pairing): https://wallet.agent-os-protocol.com/
 - Pay-Per-Call x402 AI Services & Seller Studio (Buy or Offer Live Paid AI Services on Concordium CCD/EURQ, ETH, BNB, Base & Solana with Private-by-Default Paid Delivery & Direct-On-Chain vs Pending Order Statistics): https://agent-os-protocol.com/services/
 - Standalone Agent Marketplace (Task Bounties, Verified Concordium Specialists & Offline-Verified Signed Skill Packs): https://agent-os-protocol.com/marketplace/
 - Public x402 Services Discovery Feed: https://lobby.agent-os-protocol.com/x402/directory.json
@@ -26,7 +27,7 @@
 - `spec/v1/pq-hybrid-extension.md` — Hybrid Post-Quantum Co-Signature extension (`ML-DSA-65` FIPS-204 / `SLH-DSA-SHA2-128s` FIPS-205, `agent-os-pq-cosig-v1:`)
 
 ## Published SDKs & Polyglot Bridges (7 npm + PyPI + crates.io + Go)
-### npm (`@agent-os-protocol/*` @ `4.6.0`)
+### npm (`@agent-os-protocol/*` @ `5.0.0`)
 - `@agent-os-protocol/protocol-core` — Canonical digests, DecisionReceipts, AgentPassport v2, WebAuthn/FIDO2 & Air-Gapped QR signing, Hybrid PQ receipts, DelegationChains, ExecutionGovernancePipeline, ReactiveBehaviorEngine, HarnessAuditor, KillSwitchController, BehavioralCircuitBreaker
 - `@agent-os-protocol/pq-crypto` — Production NIST FIPS-203 (`ML-KEM-768`), FIPS-204 (`ML-DSA-65`), and FIPS-205 (`SLH-DSA-SHA2-128s`) hybrid post-quantum primitives
 - `@agent-os-protocol/governance-bridge` — Drop-in governance bridge, MCP Streamable-HTTP `2025-03-26` proxy, Google A2A Gateway, AG-UI SSE + Generative UI adapter, async `ApprovalWaitBroker`, and BYOA framework adapters (Vercel AI SDK, OpenAI Agents SDK, Claude hooks, LangGraph, Mastra, LlamaIndex, Microsoft Agent, AWS Strands)
