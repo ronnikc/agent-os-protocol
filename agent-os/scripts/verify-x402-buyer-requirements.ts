@@ -496,6 +496,63 @@ async function run(): Promise<void> {
         failures.push('wallet selection ' + label);
       }
     }
+    // CCD testnet payment, wallet credential on mainnet. A v1 offer with no
+    // issuers.network still requires the credential on the payment rail.
+    {
+      const rail = 'ccd:4221332d34e1694168c2a0c0b3fd0f27';
+      const railOnly = { ...entry1, networks: [rail] };
+      delete railOnly.issuers;
+      const explicit = { ...railOnly, issuers: { network: 'testnet' } };
+      const portable = { ...entry2, networks: [rail], issuers: { network: 'mainnet' } };
+      const cases: Array<[string, typeof parsed.info.accepted, 'mainnet' | 'testnet', number]> = [
+        ['implicit v1 first', [railOnly, portable], 'mainnet', 2],
+        ['v2 first', [portable, railOnly], 'mainnet', 2],
+        ['v1 only, wrong rail', [railOnly], 'mainnet', 0],
+        ['explicit v1 first', [explicit, portable], 'mainnet', 2],
+        ['v1 right rail', [railOnly, portable], 'testnet', 1],
+      ];
+      for (const [label, accepted, proofNetwork, wanted] of cases) {
+        const prompts: string[] = [];
+        const offer: { info: { facts: typeof parsed.info.facts; accepted: typeof parsed.info.accepted } } = {
+          info: { facts: parsed.info.facts, accepted },
+        };
+        const result = await attachBuyerProofToPaymentPayload({
+          paymentRequired: {
+            x402Version: 2, resource: multiNetwork402.resource,
+            accepts: [{ ...multiNetwork402.accepts![1]!, network: rail }],
+            extensions: { [X402_BUYER_REQUIREMENTS_EXTENSION_KEY]: offer },
+          },
+          paymentPayload: { x402Version: 2, accepted: { network: rail } },
+          resourceUrl: 'https://api.example.com/v1/age-gated-data',
+          payerAddress: acct, proofNetwork, trustedLinkableOrigins: ['https://api.example.com'],
+          referenceDate: fixedUtc,
+          proofProvider: req => {
+            prompts.push(req.concordiumNetwork);
+            if (req.concordiumNetwork !== proofNetwork) return null;
+            const presentation = {
+              presentationContext: req.challenge,
+              verifiableCredential: [{ id: 'did:ccd:' + proofNetwork + ':cred:fixture' }],
+            };
+            if (req.acceptedEntry.binding === 'payer-account') {
+              return { type: CONCORDIUM_BUYER_PROOF_INFO_TYPE, version: 1,
+                network: proofNetwork, account: acct, presentation };
+            }
+            return { type: CONCORDIUM_BUYER_PROOF_INFO_TYPE, version: 2,
+              network: proofNetwork, origin: req.resourceOrigin,
+              payer: { network: rail, address: acct }, presentation };
+          },
+        });
+        if (wanted === 0 ? result.ok || prompts.length !== 0 :
+            !result.ok || !result.attached || result.matchedEntry?.version !== wanted ||
+            prompts.length !== 1 || prompts[0] !== proofNetwork) {
+          failures.push('CCD wallet ' + label + ' prompts=' + JSON.stringify(prompts));
+        }
+        if (result.ok && result.attached) {
+          assert.deepEqual(result.paymentPayload.extensions?.[X402_BUYER_REQUIREMENTS_EXTENSION_KEY], offer);
+        }
+      }
+    }
+
     assert.deepEqual(failures, [], '#4767 proof-version negotiation');
 
     // Full verifier MUST reject structurally unsupported versions BEFORE invoking chainVerifier (0 chain calls)

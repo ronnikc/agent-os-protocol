@@ -1339,6 +1339,9 @@ export function resolveConcordiumAcceptedProfile(
   if (entry.binding === 'payer-account') {
     const paymentCcdNet = normalizeConcordiumBuyerProofNetwork(paymentNetwork);
     if (!paymentCcdNet) return null;
+    if (options.proofNetwork !== undefined && options.proofNetwork !== paymentCcdNet) {
+      return null;
+    }
     if (typeof entry.issuers?.network === 'string') {
       const reqIssuerNet = normalizeConcordiumBuyerProofNetwork(entry.issuers.network);
       if (reqIssuerNet && reqIssuerNet !== paymentCcdNet) return null;
