@@ -909,6 +909,116 @@ async function main(): Promise<void> {
             );
           }
 
+          // Only disposable registries in this suite's temporary directory are used here.
+          // Force a complete newer commit before an older writer starts its derived export.
+          {
+            const label = 'finalizer-order';
+            const a = registry(label);
+            const b = registry(label);
+            const hook = a as unknown as { finalizePendingExportAfterCommit: (pending: unknown) => void };
+            const finish = hook.finalizePendingExportAfterCommit;
+            assert.equal(typeof finish, 'function', 'Update this seam if the export API changes');
+            a.revokeArtifactSha256('1'.repeat(64));
+            let entered = false;
+            hook.finalizePendingExportAfterCommit = pending => {
+              entered = true;
+              b.revokeArtifactSha256('3'.repeat(64));
+              finish.call(a, pending);
+            };
+            try {
+              a.revokeArtifactSha256('2'.repeat(64));
+            } finally {
+              hook.finalizePendingExportAfterCommit = finish;
+            }
+            assert(entered);
+            const expected = ['1', '2', '3'].map(v => v.repeat(64));
+            const health = a.getExportHealth();
+            assert.equal(health.commitSeq, 3);
+            try {
+              const cold = registry(label);
+              assert.deepEqual(cold.getRevocationList().revokedArtifactSha256s, expected);
+              const state = cold.getExportHealth();
+              assert.equal(state.pendingExportSeq, 0);
+              assert.equal(state.exportedSeq, 3);
+              assert.equal(sample(label).commitSeq, 3);
+              assert.equal(JSON.parse(readFileSync(file(label) + '.initialized', 'utf8')).exportedSeq, 3);
+            } catch (err) {
+              reviewFailures.push('Delayed export replaced a newer generation: ' + String(err));
+            }
+          }
+
+          // Insert one concurrent write after SQLite has finished copying but before
+          // the source sidecars can be read. The destination must be self-consistent.
+          {
+            const src = 'backup-overlap-source';
+            const dst = 'backup-overlap-destination';
+            const a = registry(src);
+            const b = registry(src);
+            a.revokeArtifactSha256('1'.repeat(64));
+            a.revokeArtifactSha256('2'.repeat(64));
+            const prototype = DatabaseSync.prototype;
+            const exec = prototype.exec;
+            let overlapped = false;
+            const snapshot = (() => {
+              prototype.exec = function (this: DatabaseSync, sql: string) {
+                const value = exec.call(this, sql);
+                if (!overlapped && /VACUUM\s+INTO/i.test(sql)) {
+                  overlapped = true;
+                  b.revokeArtifactSha256('3'.repeat(64));
+                }
+                return value;
+              };
+              try {
+                return a.createConsistentBackup(file(dst));
+              } finally {
+                prototype.exec = exec;
+              }
+            })();
+            assert(overlapped, 'Update the overlap hook if SQLite backup changes');
+            assert.equal(registry(src).getRevocationList().revokedArtifactSha256s.length, 3);
+            try {
+              const restored = registry(dst);
+              const revocations = restored.getRevocationList().revokedArtifactSha256s;
+              assert.equal(restored.getExportHealth().commitSeq, snapshot.commitSeq);
+              assert([2, 3].includes(snapshot.commitSeq));
+              assert.deepEqual(revocations, ['1', '2', '3'].slice(0, snapshot.commitSeq).map(x => x.repeat(64)));
+            } catch (err) {
+              reviewFailures.push('Backup mixed committed generations: ' + String(err));
+            }
+          }
+
+          // A backup destination aliasing the disposable source must be refused
+          // before modifying any files, even if SQLite would throw later anyway.
+          {
+            const id = 'backup-source-alias';
+            const a = registry(id);
+            a.revokeArtifactSha256('1'.repeat(64));
+            const source = file(id);
+            const snapshotPath = source + '.lock.sqlite';
+            const prior = readFileSync(snapshotPath);
+            let rejected = false;
+            try { a.createConsistentBackup(source); } catch { rejected = true; }
+            if (!rejected || !existsSync(snapshotPath) || !readFileSync(snapshotPath).equals(prior)) {
+              reviewFailures.push('Backup to source must leave the original SQLite file intact');
+            }
+          }
+
+          // A matched JSON restore of the same store must continue its generation.
+          {
+            const src = 'sequence-before-restore';
+            const dst = 'sequence-after-restore';
+            const r = registry(src);
+            r.revokeArtifactSha256('1'.repeat(64));
+            r.revokeArtifactSha256('2'.repeat(64));
+            for (const ext of ['', '.initialized']) copyFileSync(file(src) + ext, file(dst) + ext);
+            const restored = registry(dst);
+            assert.equal(restored.getRevocationList().revokedArtifactSha256s.length, 2);
+            restored.revokeArtifactSha256('3'.repeat(64));
+            if (restored.getExportHealth().commitSeq !== 3 || sample(dst).commitSeq !== 3) {
+              reviewFailures.push('Matched JSON restore did not advance generation 2 to 3');
+            }
+          }
+
           // Simulate age at the old JSON commit boundary. Only an acknowledged write must survive.
           // Adapt this test seam if saveToDisk is removed when changing storage engines.
           const owner = registry('lock');

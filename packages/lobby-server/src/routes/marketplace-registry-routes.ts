@@ -30,13 +30,17 @@ import {
 import {
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
+  realpathSync,
   renameSync,
+  rmSync,
+  statSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import type { IncomingMessage } from 'node:http';
 import {
   doesClaimedDidMatchPrincipal,
@@ -396,6 +400,7 @@ export class LiveMarketplaceRegistry {
   private lockDb: SqliteLockDbLike | null = null;
   private lockDepth = 0;
   private storeId: string | null = null;
+  private loadedCommitSeq = 0;
   private lastExportError: string | null = null;
   private pendingJsonExport: {
     serialized: string;
@@ -530,6 +535,7 @@ export class LiveMarketplaceRegistry {
         this.pendingJsonExport = null;
         if (pendingAfterCommit) {
           this.storeId = pendingAfterCommit.effectiveStoreId;
+          this.loadedCommitSeq = Math.max(this.loadedCommitSeq, pendingAfterCommit.commitSeq);
         }
       }
       if (isOuter && pendingAfterCommit) {
@@ -570,108 +576,52 @@ export class LiveMarketplaceRegistry {
   }
 
   /**
-   * Executes the derived JSON export AFTER SQLite `COMMIT` has already succeeded, then
-   * conditionally clears `pending_export_seq` ONLY if no newer generation was committed concurrently.
-   * Never throws back into a committed mutation: export errors are recorded separately and retried.
+   * Single serialized routine shared by normal post-commit export AND pending-export repair.
+   * Acquires `BEGIN IMMEDIATE` FIRST before touching JSON or sentinel files, reads the LATEST
+   * committed SQLite snapshot and `pending_export_seq`, skips if already exported or superseded,
+   * validates digest and storeId, atomically publishes both files, and conditionally clears only
+   * that generation's pending marker. Never throws back into an already-committed mutation.
    */
-  private finalizePendingExportAfterCommit(pending: {
-    serialized: string;
-    effectiveStoreId: string;
-    commitSeq: number;
-    initializedAt: string;
-  }): void {
+  private executeSerializedPendingExport(options?: {
+    minCommitSeq?: number;
+    useOpenLockDb?: boolean;
+  }): boolean {
+    if (!this.persistPath || !this.lockDbPath) return false;
+    const reuseOpenDb = Boolean(options?.useOpenLockDb && this.lockDb);
+    let db: SqliteLockDbLike | null = reuseOpenDb ? this.lockDb : null;
     try {
-      this.writeJsonExportAtomic(pending.serialized);
-      this.writeSentinelAtomic({
-        schemaVersion: 1,
-        storeId: pending.effectiveStoreId,
-        initializedAt: pending.initializedAt,
-        exportedSeq: pending.commitSeq,
-      });
-      if (this.lockDb) {
-        const nowIso = new Date().toISOString();
-        this.lockDb.exec('BEGIN IMMEDIATE');
-        try {
-          this.lockDb
-            .prepare(
-              `UPDATE registry_export_state
-               SET pending_export_seq = CASE WHEN pending_export_seq = ? THEN 0 ELSE pending_export_seq END,
-                   exported_seq = CASE WHEN ? > exported_seq THEN ? ELSE exported_seq END,
-                   last_export_error = CASE WHEN pending_export_seq = ? THEN NULL ELSE last_export_error END,
-                   updated_at = ?
-               WHERE id = 1`,
-            )
-            .run(pending.commitSeq, pending.commitSeq, pending.commitSeq, pending.commitSeq, nowIso);
-          this.lockDb.exec('COMMIT');
-        } catch {
-          try {
-            this.lockDb.exec('ROLLBACK');
-          } catch {
-            // ignore
-          }
-        }
+      if (!db) {
+        db = openKernelLockSqlite(this.lockDbPath, 1_500);
+        if (!db) return false;
       }
-      this.lastExportError = null;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      this.lastExportError = msg;
-      if (this.lockDb) {
-        try {
-          this.lockDb.exec('BEGIN IMMEDIATE');
-          try {
-            this.lockDb
-              .prepare(
-                `UPDATE registry_export_state
-                 SET last_export_error = ?, updated_at = ?
-                 WHERE id = 1 AND pending_export_seq = ?`,
-              )
-              .run(msg.slice(0, 400), new Date().toISOString(), pending.commitSeq);
-            this.lockDb.exec('COMMIT');
-          } catch {
-            try {
-              this.lockDb.exec('ROLLBACK');
-            } catch {
-              // ignore
-            }
-          }
-        } catch {
-          // Best-effort diagnostics only; authoritative SQLite snapshot remains committed.
-        }
-      }
-    }
-  }
-
-  /**
-   * Serializes repair of a pending SQLite export with concurrent writers, exporting ONLY the
-   * latest committed SQLite generation and clearing `pending_export_seq` conditionally.
-   */
-  private repairPendingExportSerialized(): boolean {
-    if (!this.persistPath || !this.lockDbPath || this.lockDepth > 0) return false;
-    let db: SqliteLockDbLike | null = null;
-    try {
-      db = openKernelLockSqlite(this.lockDbPath, 500);
-      if (!db) return false;
       db.exec('BEGIN IMMEDIATE');
+      let targetCommitSeq = 0;
       try {
         const snapRow = db
           .prepare('SELECT store_id, commit_seq, snapshot_sha256, snapshot_json FROM registry_snapshot WHERE id = 1')
           .get();
         const expRow = db
-          .prepare('SELECT pending_export_seq FROM registry_export_state WHERE id = 1')
+          .prepare('SELECT pending_export_seq, exported_seq FROM registry_export_state WHERE id = 1')
           .get();
         const pendingSeq = typeof expRow?.pending_export_seq === 'number' ? expRow.pending_export_seq : 0;
+        const exportedSeq = typeof expRow?.exported_seq === 'number' ? expRow.exported_seq : 0;
         if (
           !snapRow ||
           typeof snapRow.store_id !== 'string' ||
           typeof snapRow.commit_seq !== 'number' ||
           typeof snapRow.snapshot_sha256 !== 'string' ||
           typeof snapRow.snapshot_json !== 'string' ||
+          pendingSeq <= 0 ||
           pendingSeq !== snapRow.commit_seq ||
-          pendingSeq <= 0
+          exportedSeq >= snapRow.commit_seq
         ) {
           db.exec('COMMIT');
           return false;
         }
+        targetCommitSeq = snapRow.commit_seq;
+        // If a caller was delayed behind a newer generation that already committed and exported,
+        // `pendingSeq === 0` above already exited; if a newer generation is still pending, we
+        // export ONLY the latest committed generation (`snapRow.snapshot_json`), NEVER stale data.
         const computedSha = createHash('sha256').update(snapRow.snapshot_json, 'utf8').digest('hex');
         if (computedSha !== snapRow.snapshot_sha256.trim().toLowerCase()) {
           db.exec('ROLLBACK');
@@ -680,40 +630,63 @@ export class LiveMarketplaceRegistry {
         const sentinel = this.readValidatedSentinel();
         if (!sentinel || sentinel.storeId !== snapRow.store_id.trim()) {
           db.exec('ROLLBACK');
-          throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Registry initialization sentinel does not match committed SQLite storeId.');
+          throw new Error(
+            'MARKETPLACE_REGISTRY_UNAVAILABLE: Registry initialization sentinel does not match committed SQLite storeId.',
+          );
         }
         this.writeJsonExportAtomic(snapRow.snapshot_json);
         this.writeSentinelAtomic({
           schemaVersion: 1,
           storeId: sentinel.storeId,
           initializedAt: sentinel.initializedAt,
-          exportedSeq: snapRow.commit_seq,
+          exportedSeq: targetCommitSeq,
         });
         db.prepare(
           `UPDATE registry_export_state
-           SET pending_export_seq = 0,
+           SET pending_export_seq = CASE WHEN pending_export_seq = ? THEN 0 ELSE pending_export_seq END,
                exported_seq = CASE WHEN ? > exported_seq THEN ? ELSE exported_seq END,
-               last_export_error = NULL,
+               last_export_error = CASE WHEN pending_export_seq = ? THEN NULL ELSE last_export_error END,
                updated_at = ?
-           WHERE id = 1 AND pending_export_seq = ?`,
-        ).run(snapRow.commit_seq, snapRow.commit_seq, new Date().toISOString(), snapRow.commit_seq);
+           WHERE id = 1`,
+        ).run(targetCommitSeq, targetCommitSeq, targetCommitSeq, targetCommitSeq, new Date().toISOString());
         db.exec('COMMIT');
         this.lastExportError = null;
         return true;
       } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.lastExportError = msg;
         try {
           db.exec('ROLLBACK');
         } catch {
           // ignore
         }
-        throw err;
+        if (targetCommitSeq > 0) {
+          try {
+            db.exec('BEGIN IMMEDIATE');
+            try {
+              db.prepare(
+                `UPDATE registry_export_state
+                 SET last_export_error = ?, updated_at = ?
+                 WHERE id = 1 AND pending_export_seq = ?`,
+              ).run(msg.slice(0, 400), new Date().toISOString(), targetCommitSeq);
+              db.exec('COMMIT');
+            } catch {
+              try {
+                db.exec('ROLLBACK');
+              } catch {
+                // ignore
+              }
+            }
+          } catch {
+            // Best-effort diagnostics only; authoritative SQLite snapshot remains committed.
+          }
+        }
+        return false;
       }
     } catch {
-      // Lock contention or transient export failure: caller already validated and loaded the
-      // authoritative SQLite snapshot, so the pending export will retry on the next operation.
       return false;
     } finally {
-      if (db) {
+      if (!reuseOpenDb && db) {
         try {
           db.close();
         } catch {
@@ -721,6 +694,29 @@ export class LiveMarketplaceRegistry {
         }
       }
     }
+  }
+
+  /**
+   * Executes the derived JSON export AFTER SQLite `COMMIT` has already succeeded via the unified
+   * serialized export routine. Never overwrites a newer generation and never throws back into
+   * an already-committed mutation.
+   */
+  private finalizePendingExportAfterCommit(pending: {
+    serialized: string;
+    effectiveStoreId: string;
+    commitSeq: number;
+    initializedAt: string;
+  }): void {
+    this.executeSerializedPendingExport({ minCommitSeq: pending.commitSeq, useOpenLockDb: true });
+  }
+
+  /**
+   * Serializes repair of a pending SQLite export with concurrent writers, exporting ONLY the
+   * latest committed SQLite generation and clearing `pending_export_seq` conditionally.
+   */
+  private repairPendingExportSerialized(): boolean {
+    if (this.lockDepth > 0) return false;
+    return this.executeSerializedPendingExport({ useOpenLockDb: false });
   }
 
   /** Reports derived JSON export health without mutating registry state. */
@@ -739,10 +735,61 @@ export class LiveMarketplaceRegistry {
     };
   }
 
+  private assertBackupPathsDisjoint(srcBase: string, destBase: string): void {
+    const variants = ['', '.initialized', '.lock.sqlite', '.lock.sqlite-wal', '.lock.sqlite-shm'];
+    const canonicalizePath = (p: string): string => {
+      const abs = resolve(p);
+      let resolved = abs;
+      try {
+        if (existsSync(abs)) {
+          resolved = realpathSync(abs);
+        } else {
+          const parent = dirname(abs);
+          if (existsSync(parent)) {
+            resolved = join(realpathSync(parent), basename(abs));
+          }
+        }
+      } catch {
+        // fall back to resolve(p)
+      }
+      return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+    };
+    const fileIdentity = (p: string): string | null => {
+      try {
+        if (!existsSync(p)) return null;
+        const st = statSync(p);
+        return st.ino ? `${st.dev}:${st.ino}` : null;
+      } catch {
+        return null;
+      }
+    };
+
+    const srcPaths = variants.map((ext) => `${srcBase}${ext}`);
+    const dstPaths = variants.map((ext) => `${destBase}${ext}`);
+    const srcCanon = new Set(srcPaths.map(canonicalizePath));
+    const srcInodes = new Set(srcPaths.map(fileIdentity).filter((v): v is string => Boolean(v)));
+
+    for (const dp of dstPaths) {
+      if (srcCanon.has(canonicalizePath(dp))) {
+        throw new Error(
+          'BACKUP_DESTINATION_CONFLICT: Backup destination aliases or overlaps the source registry path.',
+        );
+      }
+      const ino = fileIdentity(dp);
+      if (ino && srcInodes.has(ino)) {
+        throw new Error(
+          'BACKUP_DESTINATION_CONFLICT: Backup destination resolves to the same file as the source registry.',
+        );
+      }
+    }
+  }
+
   /**
-   * Creates a WAL-consistent online SQLite backup (`VACUUM INTO`) alongside the matched
-   * initialization sentinel (and derived JSON export when clean). Restoring from this backup
-   * preserves the exact committed SQLite generation even if the source was mid-export.
+   * Creates a self-consistent, WAL-consistent online SQLite backup (`VACUUM INTO`) in a fresh
+   * staging directory. Derives sentinel, derived JSON export, and returned metadata strictly from
+   * the completed destination SQLite snapshot (never mixing live source sidecars across concurrent
+   * writes), validates the staged backup before publishing, and refuses any destination aliasing
+   * the source before modifying any files.
    */
   createConsistentBackup(destPersistPath: string): {
     storeId: string;
@@ -752,43 +799,176 @@ export class LiveMarketplaceRegistry {
     if (!this.persistPath || !this.lockDbPath || !this.sentinelPath) {
       throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Registry persistence path not configured.');
     }
-    const sentinel = this.readValidatedSentinel();
-    const meta = this.readLockDbMeta();
-    if (!sentinel || !meta || meta.commitSeq <= 0 || meta.storeId !== sentinel.storeId) {
+    if (!destPersistPath || !destPersistPath.trim()) {
+      throw new Error('BACKUP_DESTINATION_CONFLICT: Backup destination path is required.');
+    }
+    // Reject source/destination alias or overlap BEFORE touching any filesystem path!
+    this.assertBackupPathsDisjoint(this.persistPath, destPersistPath);
+
+    const sourceSentinel = this.readValidatedSentinel();
+    const sourceMeta = this.readLockDbMeta();
+    if (!sourceSentinel || !sourceMeta || sourceMeta.commitSeq <= 0 || sourceMeta.storeId !== sourceSentinel.storeId) {
       throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Cannot back up an uninitialized or inconsistent registry.');
     }
-    const destLockDb = `${destPersistPath}.lock.sqlite`;
-    const destSentinel = `${destPersistPath}.initialized`;
-    mkdirSync(dirname(destPersistPath), { recursive: true });
-    for (const p of [destLockDb, `${destLockDb}-wal`, `${destLockDb}-shm`]) {
-      if (existsSync(p)) unlinkSync(p);
-    }
-    let db: SqliteLockDbLike | null = null;
+
+    const destDir = dirname(resolve(destPersistPath));
+    mkdirSync(destDir, { recursive: true });
+    const stageDir = mkdtempSync(join(destDir, '.aos-mkt-backup-stage-'));
+    const stageBase = join(stageDir, 'staged.json');
+    const stageDb = `${stageBase}.lock.sqlite`;
+    const stageSentinel = `${stageBase}.initialized`;
+
     try {
-      db = openKernelLockSqlite(this.lockDbPath, 1_500, { skipSchemaInit: true });
-      if (!db) {
-        throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: SQLite online backup is unavailable.');
-      }
-      const escapedDest = destLockDb.replace(/'/g, "''");
-      db.exec(`VACUUM INTO '${escapedDest}'`);
-    } finally {
-      if (db) {
-        try {
-          db.close();
-        } catch {
-          // ignore
+      // 1. Atomic WAL-consistent SQLite online backup into isolated staging directory
+      let srcDb: SqliteLockDbLike | null = null;
+      try {
+        srcDb = openKernelLockSqlite(this.lockDbPath, 1_500, { skipSchemaInit: true });
+        if (!srcDb) {
+          throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: SQLite online backup is unavailable.');
+        }
+        const escapedStageDb = stageDb.replace(/'/g, "''");
+        srcDb.exec(`VACUUM INTO '${escapedStageDb}'`);
+      } finally {
+        if (srcDb) {
+          try {
+            srcDb.close();
+          } catch {
+            // ignore
+          }
         }
       }
+
+      // 2. Derive ALL metadata, sentinel, and derived JSON strictly from the completed `stageDb`!
+      let copiedDb: SqliteLockDbLike | null = null;
+      let copiedStoreId: string;
+      let copiedCommitSeq: number;
+      let copiedSnapshotSha: string;
+      let copiedSnapshotJson: string;
+      let copiedPendingSeq: number;
+      try {
+        copiedDb = openKernelLockSqlite(stageDb, 500, { skipSchemaInit: true });
+        if (!copiedDb) {
+          throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Staged backup SQLite snapshot cannot be opened.');
+        }
+        const metaRow = copiedDb.prepare('SELECT store_id, commit_seq FROM registry_lock_meta WHERE id = 1').get();
+        const snapRow = copiedDb
+          .prepare('SELECT store_id, commit_seq, snapshot_sha256, snapshot_json FROM registry_snapshot WHERE id = 1')
+          .get();
+        const expRow = copiedDb
+          .prepare('SELECT store_id, pending_export_seq FROM registry_export_state WHERE id = 1')
+          .get();
+        if (
+          !metaRow ||
+          typeof metaRow.store_id !== 'string' ||
+          typeof metaRow.commit_seq !== 'number' ||
+          metaRow.commit_seq <= 0 ||
+          !snapRow ||
+          typeof snapRow.store_id !== 'string' ||
+          snapRow.store_id.trim() !== metaRow.store_id.trim() ||
+          typeof snapRow.commit_seq !== 'number' ||
+          snapRow.commit_seq !== metaRow.commit_seq ||
+          typeof snapRow.snapshot_sha256 !== 'string' ||
+          typeof snapRow.snapshot_json !== 'string'
+        ) {
+          throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Staged backup SQLite snapshot is incomplete or inconsistent.');
+        }
+        copiedStoreId = metaRow.store_id.trim();
+        copiedCommitSeq = metaRow.commit_seq;
+        copiedSnapshotSha = snapRow.snapshot_sha256.trim().toLowerCase();
+        copiedSnapshotJson = snapRow.snapshot_json;
+        copiedPendingSeq =
+          expRow && typeof expRow.pending_export_seq === 'number' ? expRow.pending_export_seq : 0;
+        if (expRow && typeof expRow.store_id === 'string' && expRow.store_id.trim() !== copiedStoreId) {
+          throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Staged backup export state storeId mismatch.');
+        }
+      } finally {
+        if (copiedDb) {
+          try {
+            copiedDb.close();
+          } catch {
+            // ignore
+          }
+        }
+      }
+
+      if (copiedStoreId !== sourceSentinel.storeId) {
+        throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Staged backup storeId does not match source sentinel.');
+      }
+      const actualSha = createHash('sha256').update(copiedSnapshotJson, 'utf8').digest('hex');
+      if (actualSha !== copiedSnapshotSha) {
+        throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Staged backup snapshot digest verification failed.');
+      }
+      const parsedCopied = JSON.parse(copiedSnapshotJson) as Record<string, unknown>;
+      if (
+        !isPlainRecord(parsedCopied) ||
+        parsedCopied.storeId !== copiedStoreId ||
+        parsedCopied.commitSeq !== copiedCommitSeq
+      ) {
+        throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Staged backup payload does not match committed metadata.');
+      }
+
+      // 3. Write matched sentinel & derived JSON (when clean) strictly from `stageDb`'s generation
+      const stagedSentinelObj: RegistryInitSentinel = {
+        schemaVersion: 1,
+        storeId: copiedStoreId,
+        initializedAt: sourceSentinel.initializedAt,
+        ...(copiedPendingSeq === 0 ? { exportedSeq: copiedCommitSeq } : {}),
+      };
+      writeFileSync(stageSentinel, JSON.stringify(stagedSentinelObj, null, 2), 'utf8');
+      if (copiedPendingSeq === 0) {
+        writeFileSync(stageBase, copiedSnapshotJson, 'utf8');
+      }
+
+      // 4. Verify the staged backup opens & passes full integrity validation before touching destination!
+      //    When `copiedPendingSeq > 0`, validate read-only without mutating `stageDb`'s pending marker.
+      if (copiedPendingSeq === 0) {
+        const verifyStage = new LiveMarketplaceRegistry({ persistPath: stageBase });
+        try {
+          verifyStage.syncFromDisk({ strict: true });
+        } finally {
+          verifyStage.close();
+        }
+      } else {
+        const checkParsed = JSON.parse(copiedSnapshotJson) as PersistedMarketplaceRegistrySnapshot;
+        if (checkParsed.schema !== 'agent-os-marketplace-registry/v1' || !Array.isArray(checkParsed.listings)) {
+          throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Staged backup snapshot schema is invalid.');
+        }
+        for (const listing of checkParsed.listings) {
+          const artSha = createHash('sha256').update(listing.artifactContent, 'utf8').digest('hex');
+          if (artSha !== listing.manifest.artifactSha256.trim().toLowerCase()) {
+            throw new Error('MARKETPLACE_REGISTRY_UNAVAILABLE: Staged backup artifact digest mismatch.');
+          }
+          const proofs = checkParsed.proofsByListingId?.[listing.listingId] ?? [];
+          validatePersistedListingReputation(listing, proofs);
+        }
+      }
+
+      // 5. Publish validated staged backup into destination cleanly
+      const destLockDb = `${destPersistPath}.lock.sqlite`;
+      const destSentinel = `${destPersistPath}.initialized`;
+      for (const staleSidecar of [`${destLockDb}-wal`, `${destLockDb}-shm`]) {
+        if (existsSync(staleSidecar)) unlinkSync(staleSidecar);
+      }
+      renameSync(stageDb, destLockDb);
+      renameSync(stageSentinel, destSentinel);
+      if (copiedPendingSeq === 0) {
+        renameSync(stageBase, destPersistPath);
+      } else if (existsSync(destPersistPath)) {
+        unlinkSync(destPersistPath);
+      }
+
+      return {
+        storeId: copiedStoreId,
+        commitSeq: copiedCommitSeq,
+        pendingExportSeq: copiedPendingSeq,
+      };
+    } finally {
+      try {
+        rmSync(stageDir, { recursive: true, force: true });
+      } catch {
+        // ignore staging cleanup error
+      }
     }
-    writeFileSync(destSentinel, readFileSync(this.sentinelPath, 'utf8'), 'utf8');
-    if (meta.pendingExportSeq === 0 && existsSync(this.persistPath)) {
-      writeFileSync(destPersistPath, readFileSync(this.persistPath, 'utf8'), 'utf8');
-    }
-    return {
-      storeId: meta.storeId,
-      commitSeq: meta.commitSeq,
-      pendingExportSeq: meta.pendingExportSeq,
-    };
   }
 
   private readValidatedSentinel(): RegistryInitSentinel | null {
@@ -973,6 +1153,7 @@ export class LiveMarketplaceRegistry {
     this.revokedPublisherDids.clear();
     this.revokedArtifactSha256s.clear();
     this.activePublisherKeys.clear();
+    this.loadedCommitSeq = 0;
   }
 
   private hasRetiredPriorIncarnation(slug: string, currentListingId?: string): boolean {
@@ -1456,6 +1637,12 @@ export class LiveMarketplaceRegistry {
     for (const [k, v] of nextRetiredBySlug.entries()) this.retiredListingsBySlug.set(k, v);
     this.revocationsUpdatedAt = parsed.revocationsUpdatedAt;
     this.storeId = sentinel.storeId;
+    this.loadedCommitSeq = Math.max(
+      this.loadedCommitSeq,
+      dbMeta?.commitSeq ?? 0,
+      snapCommitSeq ?? 0,
+      sentinel.exportedSeq ?? 0,
+    );
     if (loadedFromPendingSqlite && this.lockDepth === 0) {
       // Repair the pending JSON export from the latest committed SQLite generation under serialized lock.
       this.repairPendingExportSerialized();
@@ -1480,19 +1667,23 @@ export class LiveMarketplaceRegistry {
       });
     }
 
-    let nextCommitSeq = 1;
+    const baseSeq = Math.max(this.loadedCommitSeq, existingSentinel?.exportedSeq ?? 0);
+    let nextCommitSeq = baseSeq + 1;
     if (this.lockDb) {
       this.lockDb
         .prepare(
           `INSERT INTO registry_lock_meta(id, store_id, commit_seq, updated_at)
-           VALUES (1, ?, 1, ?)
-           ON CONFLICT(id) DO UPDATE SET store_id = excluded.store_id, commit_seq = commit_seq + 1, updated_at = excluded.updated_at`,
+           VALUES (1, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             store_id = excluded.store_id,
+             commit_seq = CASE WHEN commit_seq >= ? THEN commit_seq + 1 ELSE ? + 1 END,
+             updated_at = excluded.updated_at`,
         )
-        .run(effectiveStoreId, nowIso);
+        .run(effectiveStoreId, baseSeq + 1, nowIso, baseSeq, baseSeq);
       const seqRow = this.lockDb
         .prepare('SELECT commit_seq FROM registry_lock_meta WHERE id = 1')
         .get();
-      nextCommitSeq = typeof seqRow?.commit_seq === 'number' ? seqRow.commit_seq : 1;
+      nextCommitSeq = typeof seqRow?.commit_seq === 'number' ? seqRow.commit_seq : baseSeq + 1;
     }
 
     const snapshot: PersistedMarketplaceRegistrySnapshot = {
