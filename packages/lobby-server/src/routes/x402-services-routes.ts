@@ -29,6 +29,7 @@ import {
   applySpotPricesToRails,
   buildX402PaymentRecoveryKey,
   computeCanonicalX402RequestDigest,
+  computeX402ServiceTermsDigest,
   executeX402Service,
   getLiveX402SpotPrices,
   normalizeMerchantChain,
@@ -1298,7 +1299,14 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
             const mod = moderationStore.checkPublisher(s.publisherDid);
             if (mod.unavailable) throw new Error(X402_MERCHANT_ERROR_CODES.MODERATION_STORE_UNAVAILABLE);
             if (mod.suspended) return false;
-            const offerMod = moderationStore.isOfferApprovedForListing(s.publisherDid, 'service', s.slug, s.revision ?? 1);
+            const offerMod = moderationStore.isOfferApprovedForListing(
+          s.publisherDid,
+          'service',
+          s.slug,
+          s.revision ?? 1,
+          s.listingId,
+          computeX402ServiceTermsDigest(s),
+        );
             if (offerMod.unavailable) throw new Error(X402_MERCHANT_ERROR_CODES.MODERATION_STORE_UNAVAILABLE);
             if (!offerMod.allowed) return false;
           }
@@ -1821,7 +1829,14 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           return true;
         }
       }
-      const offerMod = moderationStore.isOfferApprovedForListing(svc.publisherDid, 'service', svc.slug, svc.revision ?? 1);
+      const offerMod = moderationStore.isOfferApprovedForListing(
+        svc.publisherDid,
+        'service',
+        svc.slug,
+        svc.revision ?? 1,
+        svc.listingId,
+        computeX402ServiceTermsDigest(svc),
+      );
       if (offerMod.unavailable) {
         json(
           {
@@ -2758,7 +2773,14 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
       const payPubMod = svc && moderationStore ? moderationStore.checkPublisher(svc.publisherDid) : { suspended: false, unavailable: false };
       const payOfferMod =
         svc && moderationStore && !payPubMod.suspended && !payPubMod.unavailable
-          ? moderationStore.isOfferApprovedForListing(svc.publisherDid, 'service', svc.slug, svc.revision ?? 1)
+          ? moderationStore.isOfferApprovedForListing(
+            svc.publisherDid,
+            'service',
+            svc.slug,
+            svc.revision ?? 1,
+            svc.listingId,
+            computeX402ServiceTermsDigest(svc),
+          )
           : { allowed: true, unavailable: false };
       const payModBlocked = payPubMod.suspended || payPubMod.unavailable || payOfferMod.unavailable || !payOfferMod.allowed;
       if (!svc || svc.status === 'quarantined' || payModBlocked) {

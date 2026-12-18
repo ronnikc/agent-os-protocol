@@ -18,7 +18,7 @@
  * Ledger & SHA-256 Delivery Receipts), while keeping `'pll-escrow'` ready as an opt-in rail.
  */
 
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
@@ -98,6 +98,8 @@ export interface PublisherModerationPolicy {
     kind: 'service' | 'package',
     slug: string,
     revision: number,
+    offerInstanceId?: string,
+    offerTermsDigest?: string,
   ): { allowed: boolean; unavailable?: boolean; reason?: string; error?: string };
   /**
    * Cross-process serialized authorization boundary: acquires the moderation store's write lock
@@ -161,6 +163,8 @@ export interface X402BuyerZkpRequirements {
 }
 
 export interface X402ServiceListing {
+  /** Durable per-incarnation UUID allocated on create (prevents delete+recreate inheriting prior approvals). */
+  listingId?: string;
   slug: string;
   title: string;
   description: string;
@@ -2243,6 +2247,35 @@ interface PersistedMarketplaceData {
   pendingDeliveries?: Record<string, X402PendingDeliveryRecord>;
   serviceAuditLog?: X402ServiceAuditEvent[];
   quarantinedSlugs?: Record<string, { quarantinedAt: string; quarantinedBy: string; reason: string }>;
+  /** Monotonic high-water revision per slug so delete + recreate NEVER reuses a previously approved revision. */
+  slugGenerations?: Record<string, number>;
+}
+
+/** Deterministic SHA-256 digest of a service listing's material commercial & execution terms. */
+export function computeX402ServiceTermsDigest(svc: X402ServiceListing): string {
+  const payload = {
+    listingId: svc.listingId || '',
+    slug: svc.slug,
+    publisherDid: svc.publisherDid,
+    revision: svc.revision ?? 1,
+    title: svc.title,
+    description: svc.description,
+    outputType: svc.outputType,
+    executionMode: svc.executionMode,
+    provider: svc.provider,
+    modelId: svc.modelId,
+    lobbyId: svc.lobbyId ?? '',
+    mcpConnectors: (svc.mcpConnectors || []).map((c) => ({ url: c.url, toolName: c.toolName ?? '' })),
+    paymentRails: (svc.paymentRails || [])
+      .map((r) => ({
+        chain: r.chain,
+        asset: r.asset,
+        amountDisplay: r.amountDisplay,
+        payTo: r.payTo,
+      }))
+      .sort((a, b) => `${a.chain}:${a.asset}:${a.payTo}`.localeCompare(`${b.chain}:${b.asset}:${b.payTo}`)),
+  };
+  return createHash('sha256').update(JSON.stringify(payload), 'utf8').digest('hex');
 }
 
 function normalizeBuyerRequirementsForQuote(raw?: X402BuyerZkpRequirements): X402BuyerZkpRequirements {
@@ -2274,6 +2307,7 @@ export class X402ServiceMarketplaceStore {
   private readonly pendingDeliveries = new Map<string, X402PendingDeliveryRecord>();
   private readonly serviceAuditLog: X402ServiceAuditEvent[] = [];
   private readonly quarantinedSlugs = new Map<string, { quarantinedAt: string; quarantinedBy: string; reason: string }>();
+  private readonly slugGenerations = new Map<string, number>();
   private readonly persistPath?: string;
   private readonly seedDefaults: boolean;
   private publisherModerationPolicy?: PublisherModerationPolicy;
@@ -2348,6 +2382,7 @@ export class X402ServiceMarketplaceStore {
     slug: string,
     revision?: number,
     prechecked?: PublisherSuspensionPolicyResult,
+    svc?: X402ServiceListing,
   ): void {
     const check = prechecked ?? this.checkPublisherModeration(publisherDid);
     if (check.unavailable) {
@@ -2364,11 +2399,14 @@ export class X402ServiceMarketplaceStore {
       this.publisherModerationPolicy &&
       typeof this.publisherModerationPolicy.isOfferApprovedForListing === 'function'
     ) {
+      const targetSvc = svc ?? this.getService(slug);
       const offerCheck = this.publisherModerationPolicy.isOfferApprovedForListing(
         publisherDid,
         'service',
         slug,
-        revision ?? 1,
+        revision ?? targetSvc?.revision ?? 1,
+        targetSvc?.listingId,
+        targetSvc ? computeX402ServiceTermsDigest(targetSvc) : undefined,
       );
       if (offerCheck.unavailable) {
         throw new Error(
@@ -2816,6 +2854,15 @@ export class X402ServiceMarketplaceStore {
           }
         }
       }
+      if (raw.slugGenerations && typeof raw.slugGenerations === 'object') {
+        for (const [gSlug, gRev] of Object.entries(raw.slugGenerations)) {
+          const cleanGSlug = slugifyServiceName(gSlug);
+          const n = Number(gRev);
+          if (Number.isInteger(n) && n >= 1) {
+            this.slugGenerations.set(cleanGSlug, Math.max(this.slugGenerations.get(cleanGSlug) ?? 0, n));
+          }
+        }
+      }
       if (Array.isArray(raw.services)) {
         for (const s of raw.services) {
           if (s && typeof s.slug === 'string' && (opts?.authoritative || !this.services.has(s.slug))) {
@@ -2842,6 +2889,7 @@ export class X402ServiceMarketplaceStore {
               });
             }
             this.services.set(copy.slug, copy);
+            this.slugGenerations.set(copy.slug, Math.max(this.slugGenerations.get(copy.slug) ?? 0, copy.revision));
           }
         }
       }
@@ -2980,6 +3028,7 @@ export class X402ServiceMarketplaceStore {
         pendingDeliveries: Object.fromEntries(this.pendingDeliveries.entries()),
         serviceAuditLog: [...this.serviceAuditLog],
         quarantinedSlugs: Object.fromEntries(this.quarantinedSlugs.entries()),
+        slugGenerations: Object.fromEntries(this.slugGenerations.entries()),
       };
       const tmp = `${this.persistPath!}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
       try {
@@ -3181,7 +3230,10 @@ export class X402ServiceMarketplaceStore {
 
       const now = new Date().toISOString();
       const suffix = publisherDid.split(':').pop()?.slice(0, 10).toLowerCase() || 'agent';
-      const nextRevision = existing ? existingRev + 1 : 1;
+      const highWaterGen = Math.max(existingRev, this.slugGenerations.get(slug) ?? 0);
+      const nextRevision = highWaterGen + 1;
+      const listingId = existing?.listingId || `svc_${randomUUID()}`;
+      this.slugGenerations.set(slug, nextRevision);
       // Preserve admin quarantine status across seller edits — only a verified platform admin can set or lift quarantine via updateServiceStatus.
       const requestedStatus = input.status === 'paused' ? 'paused' : input.status === 'active' ? 'active' : undefined;
       const nextStatus: X402ServiceListing['status'] =
@@ -3200,6 +3252,7 @@ export class X402ServiceMarketplaceStore {
           : Boolean(existing?.publisherVerified ?? false);
 
       const listing: X402ServiceListing = {
+        listingId,
         slug,
         title: title || template.title,
         description: String(input.description || template.description).trim(),
@@ -3369,6 +3422,8 @@ export class X402ServiceMarketplaceStore {
         throw new Error(`${X402_MERCHANT_ERROR_CODES.PUBLISHER_DID_REQUIRED}: Only the service publisher (${svc.publisherDid}) or a verified platform admin can delete "${slug}".`);
       }
       const prevRev = typeof svc.revision === 'number' && svc.revision >= 1 ? svc.revision : 1;
+      // Preserve monotonic high-water revision so a recreated slug NEVER inherits a prior listing's approval!
+      this.slugGenerations.set(svc.slug, Math.max(this.slugGenerations.get(svc.slug) ?? 0, prevRev));
       // Remove listing from catalog/discovery/quotes while retaining durable receipts, fulfilledOrders,
       // pendingDeliveries, and usedPaymentKeys so buyer recovery and audit trails remain intact!
       const removed = this.services.delete(svc.slug);
@@ -3481,6 +3536,8 @@ export class X402ServiceMarketplaceStore {
             'service',
             s.slug,
             s.revision ?? 1,
+            s.listingId,
+            computeX402ServiceTermsDigest(s),
           );
           if (offerCheck.unavailable) {
             throw new Error(`${X402_MERCHANT_ERROR_CODES.MODERATION_STORE_UNAVAILABLE}: Publisher moderation store is unavailable.`);
@@ -4337,6 +4394,22 @@ export class X402ServiceMarketplaceStore {
         const liveMod = modCheck ?? this.checkPublisherModeration(liveSvc.publisherDid);
         if (liveMod.unavailable || liveMod.suspended) {
           return { outcome: 'reconciliation_required', pending: structuredClone(existing) };
+        }
+        if (
+          this.publisherModerationPolicy &&
+          typeof this.publisherModerationPolicy.isOfferApprovedForListing === 'function'
+        ) {
+          const offerCheck = this.publisherModerationPolicy.isOfferApprovedForListing(
+            liveSvc.publisherDid,
+            'service',
+            liveSvc.slug,
+            liveSvc.revision ?? 1,
+            liveSvc.listingId,
+            computeX402ServiceTermsDigest(liveSvc),
+          );
+          if (offerCheck.unavailable || !offerCheck.allowed) {
+            return { outcome: 'reconciliation_required', pending: structuredClone(existing) };
+          }
         }
         const key = buildX402PaymentRecoveryKey(existing.slug, {
         paymentIdentifier: existing.paymentIdentifier,

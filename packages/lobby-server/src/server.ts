@@ -47,6 +47,7 @@ import {
   DevicePairingStore,
   buildOwnerApprovalSigningMessage,
   buildSpendControlPolicySigningMessage,
+  computeX402ServiceTermsDigest,
   decimalToBaseUnits,
   encodeX402PaymentHeader,
   fetchConcordiumMemoTransferCost,
@@ -1003,7 +1004,14 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         error: `X402_SERVICE_UNAVAILABLE: Service "${svc.slug}" is currently unavailable for hosted settlement; no hosted funds or Spend Control allowance were consumed.`,
       };
     }
-    const offerMod = moderationStore.isOfferApprovedForListing(svc.publisherDid, 'service', svc.slug, svc.revision ?? 1);
+    const offerMod = moderationStore.isOfferApprovedForListing(
+      svc.publisherDid,
+      'service',
+      svc.slug,
+      svc.revision ?? 1,
+      svc.listingId,
+      computeX402ServiceTermsDigest(svc),
+    );
     if (offerMod.unavailable) {
       return {
         ok: false,
@@ -1044,6 +1052,232 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       };
     }
     return { ok: true, svc };
+  };
+
+  /**
+   * Single shared live-terms comparator used by BOTH pre-submit validation and the final
+   * serialized first-debit commit boundary across `/settle-internal` and `HostedTaskRunner`.
+   */
+  const verifyLiveServiceTermsMatchOrderQuote = (
+    svc: NonNullable<ReturnType<typeof x402ServiceMarketplace.getService>>,
+    quote: { serviceSlug: string; sellerDid: string; network: string; assetId: string; purchaseAtomic: string; payeeAddress: string },
+  ): { ok: true } | { ok: false; status: number; code: string; error: string } => {
+    const liveRail = svc.paymentRails.find(
+      (r) =>
+        r.chain.toLowerCase() === quote.network.toLowerCase() &&
+        r.asset.toUpperCase() === quote.assetId.toUpperCase(),
+    );
+    let liveAmountAtomic: string | null = null;
+    if (liveRail) {
+      try {
+        const fracLen = String(liveRail.amountDisplay || '').trim().split('.')[1]?.length ?? 0;
+        const parsedAtomic = decimalToBaseUnits(liveRail.amountDisplay, 6);
+        if (fracLen > 6 || parsedAtomic <= 0n) {
+          return {
+            ok: false,
+            status: 503,
+            code: 'X402_MARKETPLACE_UNAVAILABLE',
+            error: `X402_MARKETPLACE_UNAVAILABLE: Live price format for "${svc.slug}" could not be verified; no hosted funds or Spend Control allowance were consumed.`,
+          };
+        }
+        liveAmountAtomic = parsedAtomic.toString();
+      } catch {
+        return {
+          ok: false,
+          status: 503,
+          code: 'X402_MARKETPLACE_UNAVAILABLE',
+          error: `X402_MARKETPLACE_UNAVAILABLE: Live price format for "${svc.slug}" could not be verified; no hosted funds or Spend Control allowance were consumed.`,
+        };
+      }
+    }
+    const isCcdNet = quote.network.toLowerCase().startsWith('ccd:');
+    const payeeMatches =
+      Boolean(liveRail) &&
+      (isCcdNet
+        ? liveRail!.payTo.trim() === quote.payeeAddress.trim()
+        : liveRail!.payTo.trim().toLowerCase() === quote.payeeAddress.trim().toLowerCase());
+    const termsMatch =
+      Boolean(liveRail) &&
+      svc.slug === quote.serviceSlug &&
+      liveAmountAtomic === quote.purchaseAtomic &&
+      payeeMatches &&
+      svc.publisherDid === quote.sellerDid;
+    if (!termsMatch) {
+      return {
+        ok: false,
+        status: 409,
+        code: 'QUOTE_TERMS_CHANGED',
+        error: `QUOTE_TERMS_CHANGED: Live payment terms for "${svc.slug}" changed after order reservation (price, payee, or seller no longer matches approved quote); no hosted funds or Spend Control allowance were consumed.`,
+      };
+    }
+    return { ok: true };
+  };
+
+  /**
+   * Single shared guarded first-debit commit boundary shared by BOTH
+   * `POST /api/v1/hosted-balance/orders/:orderId/settle-internal` AND `HostedTaskRunner`.
+   *
+   * 1. Reconciles an already-committed ledger debit cleanly without another charge.
+   * 2. Rejects any terminal, unapproved, or unsupported order state before touching the ledger.
+   * 3. Checks async seller readiness (e.g., lobby provider key) outside the SQLite write lock.
+   * 4. Inside `moderationStore.withSerializedCheck` (`BEGIN IMMEDIATE`), re-verifies:
+   *    - live moderation status (neither unavailable nor suspended),
+   *    - live service existence, active status, publisher ownership,
+   *    - exact offer revision + listing incarnation + terms digest approval,
+   *    - exact price/payee/asset/network match against the approved order quote,
+   *    ONLY THEN committing the first `debitForHostedOrder` payable.
+   */
+  const commitGuardedInternalFirstDebit = async (
+    orderId: string,
+  ): Promise<
+    | { ok: true; internalPaymentId: string; reconciledExistingDebit: boolean; entryCreatedAt?: string }
+    | { ok: false; status: number; reconciliationRequired: boolean; code: string; error: string }
+  > => {
+    const existingDebit = hostedTreasuryWorker.ledger.getCommittedOrderDebit(orderId);
+    if (existingDebit) {
+      return {
+        ok: true,
+        internalPaymentId: existingDebit.internalPaymentId,
+        reconciledExistingDebit: true,
+        entryCreatedAt: existingDebit.entry.createdAt,
+      };
+    }
+    const liveOrd = orderEngine.getOrderStatus(orderId);
+    if (!liveOrd) {
+      return { ok: false, status: 404, reconciliationRequired: false, code: 'ORDER_NOT_FOUND', error: 'Order not found.' };
+    }
+    if (liveOrd.status !== 'submitted' && liveOrd.status !== 'recovery_pending') {
+      return {
+        ok: false,
+        status: 409,
+        reconciliationRequired: false,
+        code: 'ORDER_NOT_ELIGIBLE_FOR_DEBIT',
+        error: `Order "${liveOrd.orderId}" is in status "${liveOrd.status}" and cannot create a first hosted debit.`,
+      };
+    }
+    // Async seller readiness check (includes lobby key custody lookup) outside the SQLite write lock:
+    const asyncReady = await checkInternalServiceReadyForHostedDebit(liveOrd.quote.serviceSlug);
+    if (!asyncReady.ok) {
+      return {
+        ok: false,
+        status: 202,
+        reconciliationRequired: true,
+        code: asyncReady.code,
+        error:
+          'Order has a prior submission marker with no committed debit and the service is currently unavailable; uncertain hold preserved for operator reconciliation without creating a seller payable.',
+      };
+    }
+    const asyncTerms = verifyLiveServiceTermsMatchOrderQuote(asyncReady.svc, liveOrd.quote);
+    if (!asyncTerms.ok) {
+      return {
+        ok: false,
+        status: 202,
+        reconciliationRequired: true,
+        code: asyncTerms.code,
+        error:
+          'Order has a prior submission marker with no committed debit and live payment terms changed; uncertain hold preserved for operator reconciliation without creating a seller payable.',
+      };
+    }
+    // Final synchronous local commit boundary serialized against concurrent publisher suspension (`BEGIN IMMEDIATE`):
+    return moderationStore.withSerializedCheck(
+      liveOrd.quote.sellerDid,
+      (modCheck) => {
+        const insideExisting = hostedTreasuryWorker.ledger.getCommittedOrderDebit(liveOrd.orderId);
+        if (insideExisting) {
+          return {
+            ok: true as const,
+            internalPaymentId: insideExisting.internalPaymentId,
+            reconciledExistingDebit: true,
+            entryCreatedAt: insideExisting.entry.createdAt,
+          };
+        }
+        if (modCheck.unavailable) {
+          return {
+            ok: false as const,
+            status: 503,
+            reconciliationRequired: true,
+            code: 'MODERATION_STORE_UNAVAILABLE',
+            error: PUBLIC_MODERATION_UNAVAILABLE_MSG,
+          };
+        }
+        if (modCheck.suspended) {
+          return {
+            ok: false as const,
+            status: 202,
+            reconciliationRequired: true,
+            code: 'X402_SERVICE_UNAVAILABLE',
+            error:
+              'Publisher suspended before first debit; uncertain hold preserved for reconciliation without creating a seller payable.',
+          };
+        }
+        try {
+          x402ServiceMarketplace.syncFromDisk({ strict: true });
+        } catch {
+          return {
+            ok: false as const,
+            status: 202,
+            reconciliationRequired: true,
+            code: 'X402_MARKETPLACE_UNAVAILABLE',
+            error:
+              'Marketplace store could not be verified at commit boundary; uncertain hold preserved without creating a seller payable.',
+          };
+        }
+        const liveSvc = x402ServiceMarketplace.getService(liveOrd.quote.serviceSlug);
+        if (!liveSvc || liveSvc.status !== 'active' || liveSvc.publisherDid !== liveOrd.quote.sellerDid) {
+          return {
+            ok: false as const,
+            status: 202,
+            reconciliationRequired: true,
+            code: 'X402_SERVICE_UNAVAILABLE',
+            error:
+              'Service is no longer active or owned by the quoted publisher; uncertain hold preserved without creating a seller payable.',
+          };
+        }
+        const offerCheck = moderationStore.isOfferApprovedForListing(
+          liveSvc.publisherDid,
+          'service',
+          liveSvc.slug,
+          liveSvc.revision ?? 1,
+          liveSvc.listingId,
+          computeX402ServiceTermsDigest(liveSvc),
+        );
+        if (offerCheck.unavailable || !offerCheck.allowed) {
+          return {
+            ok: false as const,
+            status: 202,
+            reconciliationRequired: true,
+            code: offerCheck.unavailable ? 'MODERATION_STORE_UNAVAILABLE' : 'X402_SERVICE_UNAVAILABLE',
+            error: offerCheck.unavailable
+              ? PUBLIC_MODERATION_UNAVAILABLE_MSG
+              : 'Service offer revision is not approved for sale; uncertain hold preserved without creating a seller payable.',
+          };
+        }
+        const liveTerms = verifyLiveServiceTermsMatchOrderQuote(liveSvc, liveOrd.quote);
+        if (!liveTerms.ok) {
+          return {
+            ok: false as const,
+            status: 202,
+            reconciliationRequired: true,
+            code: liveTerms.code,
+            error:
+              'Live payment terms changed at commit boundary; uncertain hold preserved without creating a seller payable.',
+          };
+        }
+        const debited = hostedTreasuryWorker.ledger.debitForHostedOrder({
+          ownerDid: liveOrd.ownerDid,
+          sellerDid: liveOrd.quote.sellerDid,
+          orderId: liveOrd.orderId,
+          amountAtomic: liveOrd.quote.purchaseAtomic,
+        });
+        return {
+          ok: true as const,
+          internalPaymentId: debited.internalPaymentId,
+          reconciledExistingDebit: false,
+          entryCreatedAt: debited.entry.createdAt,
+        };
+      },
+      { operation: 'hosted.first_debit', resourceId: liveOrd.quote.serviceSlug, operationKey: `hosted_debit:${liveOrd.orderId}` },
+    );
   };
   const hostedTaskRunner =
     options.hostedTaskRunner ??
@@ -1197,6 +1431,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         }
         return { ok: true };
       },
+      commitInternalFirstDebit: async ({ order }) => commitGuardedInternalFirstDebit(order.orderId),
       fulfillInternalService: async ({
         task,
         order,
@@ -3518,6 +3753,8 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
               'service',
               authoritativeSvc.slug,
               authoritativeSvc.revision ?? 1,
+              authoritativeSvc.listingId,
+              computeX402ServiceTermsDigest(authoritativeSvc),
             );
             if (offerApproval.unavailable) {
               return json({ ok: false, code: 'MODERATION_STORE_UNAVAILABLE', error: offerApproval.error }, 503);
@@ -3658,6 +3895,8 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
                     'service',
                     authSvc.slug,
                     authSvc.revision ?? 1,
+                    authSvc.listingId,
+                    computeX402ServiceTermsDigest(authSvc),
                   );
                   if (oMod.unavailable) {
                     return json({ ok: false, code: 'MODERATION_STORE_UNAVAILABLE', error: PUBLIC_MODERATION_UNAVAILABLE_MSG }, 503);
@@ -4814,120 +5053,70 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           }
         }
 
-        // 2. No committed debit exists yet: ALWAYS require live seller/service eligibility and matching
-        //    payment terms BEFORE creating a first payable — including interrupted `submitted` orders!
-        //    - Proven unsubmitted (`reserved`/`authorized`/`approval_pending`): cancel & release holds ONCE.
-        //    - Interrupted after submission marker (`submitted`): NEVER create a first debit AND NEVER
-        //      release the uncertain hold — preserve hold & return HTTP 202 reconciliationRequired!
-        const isProvenUnsubmitted =
-          ord.status === 'reserved' || ord.status === 'authorized' || ord.status === 'approval_pending';
-        const isInterruptedSubmitted = ord.status === 'submitted';
-        if (isProvenUnsubmitted || isInterruptedSubmitted) {
-          const handleBlockedPreDebit = async (block: { status: number; code: string; error: string }) => {
-            if (isProvenUnsubmitted) {
-              await orderEngine.markFailedBeforeSubmit(ord.orderId, block.error).catch(() => {});
-              try {
-                hostedTreasuryWorker.ledger.releaseHostedOrderHold(ord.orderId);
-              } catch {
-                // ignore if no hosted hold existed
-              }
-              return json({ ok: false, code: block.code, error: block.error }, block.status);
+        // 2. Exhaustive order-status gate BEFORE any ledger mutation:
+        //    - Proven unsubmitted (`reserved` | `authorized`): ONLY eligible states for a brand-new debit.
+        //    - Uncertain (`submitted` | `recovery_pending`): route strictly through guarded first-debit/reconciliation
+        //      (preserves uncertain hold & returns HTTP 202 if blocked; never creates unapproved debit).
+        //    - `approval_pending` or ANY terminal/unsupported state (`failed_before_submit`, `expired`, `denied`,
+        //      `failed_onchain`, `settled`, `paid_delivery_pending`, `delivered`, `refund_pending`, `refunded`):
+        //      fail closed immediately BEFORE any ledger mutation or hold release!
+        const isProvenUnsubmitted = ord.status === 'reserved' || ord.status === 'authorized';
+        const isUncertainSubmitted = ord.status === 'submitted' || ord.status === 'recovery_pending';
+        if (!isProvenUnsubmitted && !isUncertainSubmitted) {
+          return json(
+            {
+              ok: false,
+              code: ord.status === 'approval_pending' ? 'ORDER_APPROVAL_PENDING' : 'ORDER_NOT_ELIGIBLE_FOR_DEBIT',
+              error: `Order "${ord.orderId}" is in status "${ord.status}" and is not eligible for a new hosted debit.`,
+            },
+            409,
+          );
+        }
+
+        if (isProvenUnsubmitted) {
+          const cancelProvenUnsubmitted = async (block: { status: number; code: string; error: string }) => {
+            await orderEngine.markFailedBeforeSubmit(ord.orderId, block.error).catch(() => {});
+            try {
+              hostedTreasuryWorker.ledger.releaseHostedOrderHold(ord.orderId);
+            } catch {
+              // ignore if no hosted hold existed
             }
-            return json(
-              {
-                ok: false,
-                reconciliationRequired: true,
-                code: block.code,
-                error:
-                  'Order has a prior submission marker with no committed debit and the service is currently unavailable; uncertain hold preserved for operator reconciliation without creating a seller payable.',
-              },
-              202,
-            );
+            return json({ ok: false, code: block.code, error: block.error }, block.status);
           };
 
           const ready = await checkInternalServiceReadyForHostedDebit(ord.quote.serviceSlug);
           if (!ready.ok) {
-            return await handleBlockedPreDebit(ready);
+            return await cancelProvenUnsubmitted(ready);
           }
-          const liveRail = ready.svc.paymentRails.find(
-            (r) =>
-              r.chain.toLowerCase() === ord.quote.network.toLowerCase() &&
-              r.asset.toUpperCase() === ord.quote.assetId.toUpperCase(),
-          );
-          let liveAmountAtomic: string | null = null;
-          let livePriceUnreadable = false;
-          if (liveRail) {
+          const termsCheck = verifyLiveServiceTermsMatchOrderQuote(ready.svc, ord.quote);
+          if (!termsCheck.ok) {
+            return await cancelProvenUnsubmitted(termsCheck);
+          }
+          try {
+            await orderEngine.markSubmitted(orderId, { attemptId: `hosted_${orderId}` });
+          } catch (err: any) {
             try {
-              const fracLen = String(liveRail.amountDisplay || '').trim().split('.')[1]?.length ?? 0;
-              const parsedAtomic = decimalToBaseUnits(liveRail.amountDisplay, 6);
-              if (fracLen > 6 || parsedAtomic <= 0n) {
-                livePriceUnreadable = true;
-              } else {
-                liveAmountAtomic = parsedAtomic.toString();
-              }
+              hostedTreasuryWorker.ledger.releaseHostedOrderHold(ord.orderId);
             } catch {
-              livePriceUnreadable = true;
+              // ignore if no hosted hold existed
             }
-          }
-          if (livePriceUnreadable) {
-            return await handleBlockedPreDebit({
-              status: 503,
-              code: 'X402_MARKETPLACE_UNAVAILABLE',
-              error: `X402_MARKETPLACE_UNAVAILABLE: Live price format for "${ready.svc.slug}" could not be verified; no hosted funds or Spend Control allowance were consumed.`,
-            });
-          }
-          const isCcdNet = ord.quote.network.toLowerCase().startsWith('ccd:');
-          const payeeMatches =
-            Boolean(liveRail) &&
-            (isCcdNet
-              ? liveRail!.payTo.trim() === ord.quote.payeeAddress.trim()
-              : liveRail!.payTo.trim().toLowerCase() === ord.quote.payeeAddress.trim().toLowerCase());
-          const termsMatch =
-            Boolean(liveRail) &&
-            ready.svc.slug === ord.quote.serviceSlug &&
-            liveAmountAtomic === ord.quote.purchaseAtomic &&
-            payeeMatches &&
-            ready.svc.publisherDid === ord.quote.sellerDid;
-          if (!termsMatch) {
-            return await handleBlockedPreDebit({
-              status: 409,
-              code: 'QUOTE_TERMS_CHANGED',
-              error: `QUOTE_TERMS_CHANGED: Live payment terms for "${ready.svc.slug}" changed after order reservation (price, payee, or seller no longer matches approved quote); no hosted funds or Spend Control allowance were consumed.`,
-            });
+            return json({ ok: false, error: err?.message ?? 'Hosted order submission blocked.' }, 409);
           }
         }
+
         try {
-          if (isProvenUnsubmitted) {
-            await orderEngine.markSubmitted(orderId, { attemptId: `hosted_${orderId}` });
-          }
-          // Serialize first debit strictly against live publisher suspension via SQLite BEGIN IMMEDIATE!
-          const debitOutcome = moderationStore.withSerializedCheck(
-            ord.quote.sellerDid,
-            (modCheck) => {
-              if (modCheck.unavailable) {
-                return { ok: false as const, status: 503, code: 'MODERATION_STORE_UNAVAILABLE', error: PUBLIC_MODERATION_UNAVAILABLE_MSG };
-              }
-              if (modCheck.suspended) {
-                return {
-                  ok: false as const,
-                  status: 202,
-                  code: 'X402_SERVICE_UNAVAILABLE',
-                  error: 'Publisher suspended before first debit; uncertain hold preserved for reconciliation without creating a seller payable.',
-                };
-              }
-              const debited = hostedTreasuryWorker.ledger.debitForHostedOrder({
-                ownerDid: ord.ownerDid,
-                sellerDid: ord.quote.sellerDid,
-                orderId: ord.orderId,
-                amountAtomic: ord.quote.purchaseAtomic,
-              });
-              return { ok: true as const, internalPaymentId: debited.internalPaymentId };
-            },
-            { operation: 'hosted.settle_internal', resourceId: ord.quote.serviceSlug, operationKey: `hosted_debit:${ord.orderId}` },
-          );
+          // Single shared guarded first-debit commit boundary (identical to HostedTaskRunner):
+          // serializes against live publisher suspension, verifies offer approval & terms inside
+          // SQLite BEGIN IMMEDIATE, and preserves uncertain holds (202 reconciliationRequired) if blocked!
+          const debitOutcome = await commitGuardedInternalFirstDebit(orderId);
           if (!debitOutcome.ok) {
             return json(
-              { ok: false, reconciliationRequired: debitOutcome.status === 202, code: debitOutcome.code, error: debitOutcome.error },
+              {
+                ok: false,
+                reconciliationRequired: debitOutcome.reconciliationRequired,
+                code: debitOutcome.code,
+                error: debitOutcome.error,
+              },
               debitOutcome.status,
             );
           }
@@ -4937,9 +5126,17 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             verifiedOnChain: false,
             actualPurchaseAtomic: ord.quote.purchaseAtomic,
             actualBuyerFeeAtomic: '0',
-            settledAt: new Date().toISOString(),
+            settledAt: debitOutcome.entryCreatedAt || new Date().toISOString(),
           });
-          return json({ ok: true, order: settled, internalPaymentId: debitOutcome.internalPaymentId }, 200);
+          return json(
+            {
+              ok: true,
+              order: settled,
+              internalPaymentId: debitOutcome.internalPaymentId,
+              ...(debitOutcome.reconciledExistingDebit ? { reconciledExistingDebit: true } : {}),
+            },
+            200,
+          );
         } catch (err: any) {
           return json({ ok: false, error: err?.message ?? 'Hosted internal settlement failed.' }, 400);
         }

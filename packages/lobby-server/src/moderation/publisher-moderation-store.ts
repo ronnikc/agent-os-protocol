@@ -147,6 +147,8 @@ export interface OfferRelistApprovalInput {
   kind: 'service' | 'package';
   slug: string;
   offerRevision: number;
+  offerInstanceId?: string;
+  offerTermsDigest?: string;
   expectedPublisherRevision: number;
   idempotencyKey: string;
   reasonCode: string;
@@ -166,6 +168,8 @@ export interface OfferRelistApprovalResult {
   kind: 'service' | 'package';
   slug: string;
   offerRevision: number;
+  offerInstanceId?: string;
+  offerTermsDigest?: string;
   approvedAt: string;
   idempotentReplay: boolean;
 }
@@ -234,6 +238,8 @@ export interface ModerationActionAuthPayload {
   offerKind?: 'service' | 'package';
   offerSlug?: string;
   offerRevision?: number;
+  offerInstanceId?: string;
+  offerTermsDigest?: string;
   nonce: string;
   expiresAt: string;
 }
@@ -257,6 +263,8 @@ export function buildModerationActionAuthMessage(p: ModerationActionAuthPayload)
     lines.push(`offerKind=${p.offerKind ?? ''}`);
     lines.push(`offerSlug=${p.offerSlug ?? ''}`);
     lines.push(`offerRevision=${p.offerRevision ?? ''}`);
+    if (p.offerInstanceId) lines.push(`offerInstanceId=${p.offerInstanceId}`);
+    if (p.offerTermsDigest) lines.push(`offerTermsDigest=${p.offerTermsDigest}`);
   }
   lines.push(`nonce=${p.nonce}`);
   lines.push(`expiresAt=${p.expiresAt}`);
@@ -466,6 +474,32 @@ export class PublisherModerationStore {
             return;
           }
 
+          // Reconcile latest status-changing audit events against publisher_status:
+          // if a suspension/reinstatement event exists whose current status row is missing,
+          // behind revision_after, or disagrees with status_after, fail closed immediately!
+          const missingOrStaleStatus = db
+            .prepare(
+              `SELECT COUNT(*) AS c
+               FROM (
+                 SELECT network, account_key, MAX(event_seq) AS max_seq
+                 FROM publisher_events
+                 WHERE event_type IN ('publisher_suspended', 'publisher_reinstated')
+                 GROUP BY network, account_key
+               ) latest
+               JOIN publisher_events ev ON ev.event_seq = latest.max_seq
+               LEFT JOIN publisher_status st
+                 ON st.network = latest.network AND st.account_key = latest.account_key
+               WHERE st.network IS NULL
+                  OR st.revision < COALESCE(ev.revision_after, 0)
+                  OR (ev.status_after IS NOT NULL AND st.revision = ev.revision_after AND st.status != ev.status_after)`,
+            )
+            .get() as { c?: number } | undefined;
+          if (Number(missingOrStaleStatus?.c || 0) > 0) {
+            db.close();
+            this.markUnavailable();
+            return;
+          }
+
           // Valid v1 store proven! Now ensure v1 additive columns/auxiliary tables & WAL mode safely.
           const resolvedStoreId = storeIdRow?.value ? String(storeIdRow.value) : randomUUID();
           if (!storeIdRow?.value) {
@@ -619,6 +653,8 @@ export class PublisherModerationStore {
         offer_kind TEXT NOT NULL CHECK(offer_kind IN ('service','package')),
         slug TEXT NOT NULL,
         approved_revision INTEGER NOT NULL,
+        approved_instance_id TEXT,
+        approved_terms_digest TEXT,
         approved_by TEXT NOT NULL,
         approved_at TEXT NOT NULL,
         PRIMARY KEY (network, account_key, reinstatement_revision, offer_kind, slug)
@@ -638,6 +674,13 @@ export class PublisherModerationStore {
         used_at TEXT NOT NULL
       );
     `);
+    const relistCols = db.prepare(`PRAGMA table_info(offer_relist_approvals)`).all() as Array<{ name: string }>;
+    if (!relistCols.some((c) => c.name === 'approved_instance_id')) {
+      db.exec(`ALTER TABLE offer_relist_approvals ADD COLUMN approved_instance_id TEXT;`);
+    }
+    if (!relistCols.some((c) => c.name === 'approved_terms_digest')) {
+      db.exec(`ALTER TABLE offer_relist_approvals ADD COLUMN approved_terms_digest TEXT;`);
+    }
   }
 
   private ensureAvailableDb(): DatabaseSync | null {
@@ -760,6 +803,8 @@ export class PublisherModerationStore {
     kind: 'service' | 'package',
     slug: string,
     revision: number,
+    offerInstanceId?: string,
+    offerTermsDigest?: string,
   ): { allowed: boolean; unavailable?: boolean; reason?: string; error?: string } {
     const db = this.ensureAvailableDb();
     if (!db) {
@@ -779,17 +824,27 @@ export class PublisherModerationStore {
       const cleanSlug = String(slug || '').trim();
       const appr = db
         .prepare(
-          `SELECT approved_revision
+          `SELECT approved_revision, approved_instance_id, approved_terms_digest
            FROM offer_relist_approvals
            WHERE network = ? AND account_key = ? AND reinstatement_revision = ? AND offer_kind = ? AND slug = ?`,
         )
         .get(key.network, key.accountKey, Number(row.revision), kind, cleanSlug) as
-        | { approved_revision: number }
+        | {
+            approved_revision: number;
+            approved_instance_id: string | null;
+            approved_terms_digest: string | null;
+          }
         | undefined;
-      if (appr && Number(appr.approved_revision) === Number(revision)) {
-        return { allowed: true };
+      if (!appr || Number(appr.approved_revision) !== Number(revision)) {
+        return { allowed: false, reason: 'OFFER_RELIST_REVIEW_REQUIRED' };
       }
-      return { allowed: false, reason: 'OFFER_RELIST_REVIEW_REQUIRED' };
+      if (appr.approved_instance_id && (!offerInstanceId || appr.approved_instance_id !== offerInstanceId)) {
+        return { allowed: false, reason: 'OFFER_RELIST_REVIEW_REQUIRED' };
+      }
+      if (appr.approved_terms_digest && (!offerTermsDigest || appr.approved_terms_digest !== offerTermsDigest)) {
+        return { allowed: false, reason: 'OFFER_RELIST_REVIEW_REQUIRED' };
+      }
+      return { allowed: true };
     } catch {
       this.markUnavailable();
       return { allowed: false, unavailable: true, error: PUBLIC_MODERATION_UNAVAILABLE_MSG };
@@ -882,6 +937,8 @@ export class PublisherModerationStore {
     offerKind?: 'service' | 'package';
     offerSlug?: string;
     offerRevision?: number;
+    offerInstanceId?: string;
+    offerTermsDigest?: string;
   }): { status: 'hit'; response: ModerationDecisionResult | OfferRelistApprovalResult } | { status: 'conflict' } | { status: 'miss' } {
     const db = this.ensureAvailableDb();
     if (!db) return { status: 'miss' };
@@ -900,6 +957,8 @@ export class PublisherModerationStore {
       offerKind: input.offerKind,
       offerSlug: input.offerSlug,
       offerRevision: input.offerRevision,
+      ...(input.offerInstanceId ? { offerInstanceId: input.offerInstanceId } : {}),
+      ...(input.offerTermsDigest ? { offerTermsDigest: input.offerTermsDigest } : {}),
     });
     const row = db
       .prepare(
@@ -1030,6 +1089,8 @@ export class PublisherModerationStore {
       };
     }
     const targetKey = `${target.network}:${target.accountKey}`;
+    const offerInstanceId = input.offerInstanceId ? String(input.offerInstanceId).trim() : undefined;
+    const offerTermsDigest = input.offerTermsDigest ? String(input.offerTermsDigest).trim() : undefined;
     const termsDigest = this.computeTermsDigest({
       action: 'approve_offer',
       targetKey,
@@ -1041,6 +1102,8 @@ export class PublisherModerationStore {
       offerKind: input.kind,
       offerSlug: slug,
       offerRevision: offerRev,
+      ...(offerInstanceId ? { offerInstanceId } : {}),
+      ...(offerTermsDigest ? { offerTermsDigest } : {}),
     });
     const nowIso = input.nowIso || this.nowFn().toISOString();
 
@@ -1117,13 +1180,27 @@ export class PublisherModerationStore {
       const eventId = `mod_evt_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
       db.prepare(
         `INSERT INTO offer_relist_approvals(
-           network, account_key, reinstatement_revision, offer_kind, slug, approved_revision, approved_by, approved_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+           network, account_key, reinstatement_revision, offer_kind, slug, approved_revision,
+           approved_instance_id, approved_terms_digest, approved_by, approved_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(network, account_key, reinstatement_revision, offer_kind, slug) DO UPDATE SET
            approved_revision = excluded.approved_revision,
+           approved_instance_id = excluded.approved_instance_id,
+           approved_terms_digest = excluded.approved_terms_digest,
            approved_by = excluded.approved_by,
            approved_at = excluded.approved_at`,
-      ).run(target.network, target.accountKey, currentRev, input.kind, slug, offerRev, input.actorDid, nowIso);
+      ).run(
+        target.network,
+        target.accountKey,
+        currentRev,
+        input.kind,
+        slug,
+        offerRev,
+        offerInstanceId ?? null,
+        offerTermsDigest ?? null,
+        input.actorDid,
+        nowIso,
+      );
 
       db.prepare(
         `INSERT INTO publisher_events(
@@ -1159,6 +1236,8 @@ export class PublisherModerationStore {
         kind: input.kind,
         slug,
         offerRevision: offerRev,
+        ...(offerInstanceId ? { offerInstanceId } : {}),
+        ...(offerTermsDigest ? { offerTermsDigest } : {}),
         approvedAt: nowIso,
         idempotentReplay: false,
       };
@@ -1265,19 +1344,18 @@ export class PublisherModerationStore {
       };
     }
 
-    const approvedOffers: ApprovedOfferRevisionSpec[] = Array.isArray(input.approvedOffers)
-      ? input.approvedOffers
-          .filter(
-            (o) =>
-              o &&
-              (o.kind === 'service' || o.kind === 'package') &&
-              typeof o.slug === 'string' &&
-              o.slug.trim().length > 0 &&
-              Number.isInteger(Number(o.revision)) &&
-              Number(o.revision) >= 1,
-          )
-          .map((o) => ({ kind: o.kind, slug: o.slug.trim(), revision: Number(o.revision) }))
-      : [];
+    // Reject bulk `approvedOffers` on reinstatement BEFORE idempotency or any state change:
+    // every relisted offer revision MUST be approved via its own separately signed `approve_offer` decision!
+    if (Array.isArray(input.approvedOffers) && input.approvedOffers.length > 0) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'INVALID_INPUT',
+        error:
+          'Bulk approvedOffers on reinstatement is forbidden; approve each reviewed offer separately via /api/v1/marketplace/admin/publishers/approve-offer with its own signed actionAuth.',
+      };
+    }
+    const approvedOffers: ApprovedOfferRevisionSpec[] = [];
 
     const targetKey = `${target.network}:${target.accountKey}`;
     const termsDigest = this.computeTermsDigest({

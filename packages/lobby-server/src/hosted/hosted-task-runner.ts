@@ -195,6 +195,19 @@ export interface HostedTaskRunnerOptions {
     order: AuthoritativeOrderRecord;
     quote: HostedServiceQuoteResolution;
   }) => Promise<{ ok: true } | { ok: false; code: string; error: string }>;
+  /**
+   * Optional single shared guarded first-debit commit boundary (shared with `/settle-internal`)
+   * that checks live service readiness, offer approval, terms match, and serialized moderation
+   * inside the local commit lock BEFORE debiting the hosted ledger!
+   */
+  commitInternalFirstDebit?: (input: {
+    task: HostedTaskRecord;
+    order: AuthoritativeOrderRecord;
+    quote: HostedServiceQuoteResolution;
+  }) => Promise<
+    | { ok: true; internalPaymentId: string; reconciledExistingDebit?: boolean }
+    | { ok: false; status: number; reconciliationRequired?: boolean; code: string; error: string }
+  >;
   fulfillInternalService: (input: {
     task: HostedTaskRecord;
     order: AuthoritativeOrderRecord;
@@ -262,6 +275,7 @@ export class HostedTaskRunner {
   private readonly persistPath?: string;
   private readonly resolveServiceQuote: HostedTaskRunnerOptions['resolveServiceQuote'];
   private readonly checkBeforeHostedCommit?: HostedTaskRunnerOptions['checkBeforeHostedCommit'];
+  private readonly commitInternalFirstDebit?: HostedTaskRunnerOptions['commitInternalFirstDebit'];
   private readonly fulfillInternalService: HostedTaskRunnerOptions['fulfillInternalService'];
   private readonly fulfillExternalService?: HostedTaskRunnerOptions['fulfillExternalService'];
   private readonly nowFn: () => number;
@@ -285,6 +299,7 @@ export class HostedTaskRunner {
     this.persistPath = options.persistPath;
     this.resolveServiceQuote = options.resolveServiceQuote;
     this.checkBeforeHostedCommit = options.checkBeforeHostedCommit;
+    this.commitInternalFirstDebit = options.commitInternalFirstDebit;
     this.fulfillInternalService = options.fulfillInternalService;
     this.fulfillExternalService = options.fulfillExternalService;
     this.deliveryLeaseMs = Math.max(50, options.deliveryLeaseMs ?? 120_000);
@@ -2109,48 +2124,75 @@ export class HostedTaskRunner {
         // 1) Internal Agent OS merchant: look up an already-committed debit FIRST so recovery
         //    reconciles completed debits without creating a first payable for a suspended publisher!
         const existingDebit = this.hostedTreasuryWorker.ledger.getCommittedOrderDebit(order.orderId);
-        if (!existingDebit && order.status === 'submitted' && this.checkBeforeHostedCommit) {
-          // Interrupted after submission marker, before first ledger debit:
-          // Require live eligibility before creating a first payable; if blocked, preserve the
-          // uncertain hold (NEVER release uncertain hold and NEVER debit!).
-          const preDebit = await this.checkBeforeHostedCommit({ task, order, quote });
-          if (!preDebit.ok) {
-            saveStatus(
-              'paused',
-              'Order was interrupted after submission before debit and the service is currently unavailable; uncertain hold preserved for reconciliation.',
-            );
+        let internalPaymentId: string;
+        if (existingDebit) {
+          internalPaymentId = existingDebit.internalPaymentId;
+        } else {
+          // Only proven-unsubmitted (`reserved`/`authorized`) or uncertain (`submitted`/`recovery_pending`)
+          // orders may proceed toward a first debit — terminal/unapproved states MUST return with ZERO mutation!
+          const curStatus = String(order.status);
+          const eligiblePreSubmit = curStatus === 'reserved' || curStatus === 'authorized';
+          const eligibleUncertain = curStatus === 'submitted' || curStatus === 'recovery_pending';
+          if (!eligiblePreSubmit && !eligibleUncertain) {
+            saveStatus('failed', `Order "${order.orderId}" is in non-debitable status "${curStatus}".`);
             return this.toPublicTaskVerified(task);
           }
-        }
-        if (order.status === 'reserved' || order.status === 'authorized') {
-          try {
-            order = await this.orderEngine.markSubmitted(order.orderId, { attemptId: `hosted_${order.orderId}` });
-          } catch (err: any) {
-            this.hostedTreasuryWorker.ledger.releaseHostedOrderHold(order.orderId);
-            const afterSubmitErr = this.orderEngine.getOrderStatus(order.orderId);
-            if (
-              afterSubmitErr &&
-              (afterSubmitErr.status === 'expired' ||
-                afterSubmitErr.status === 'denied' ||
-                afterSubmitErr.status === 'failed_before_submit' ||
-                afterSubmitErr.status === 'failed_onchain')
-            ) {
-              saveStatus('failed', err?.message || afterSubmitErr.decisionReason || 'Order expired or superseded before submission.');
-            } else {
-              saveStatus('paused', err?.message || 'Blocked at signing boundary (budget frozen or policy changed).');
+          if (eligiblePreSubmit) {
+            try {
+              order = await this.orderEngine.markSubmitted(order.orderId, { attemptId: `hosted_${order.orderId}` });
+            } catch (err: any) {
+              this.hostedTreasuryWorker.ledger.releaseHostedOrderHold(order.orderId);
+              const afterSubmitErr = this.orderEngine.getOrderStatus(order.orderId);
+              if (
+                afterSubmitErr &&
+                (afterSubmitErr.status === 'expired' ||
+                  afterSubmitErr.status === 'denied' ||
+                  afterSubmitErr.status === 'failed_before_submit' ||
+                  afterSubmitErr.status === 'failed_onchain')
+              ) {
+                saveStatus('failed', err?.message || afterSubmitErr.decisionReason || 'Order expired or superseded before submission.');
+              } else {
+                saveStatus('paused', err?.message || 'Blocked at signing boundary (budget frozen or policy changed).');
+              }
+              return this.toPublicTaskVerified(task);
             }
-            return this.toPublicTaskVerified(task);
           }
-        }
-        saveStatus('verifying_payment', 'Settling hosted balance with verified Agent OS merchant…');
-        const { internalPaymentId } = existingDebit
-          ? existingDebit
-          : this.hostedTreasuryWorker.ledger.debitForHostedOrder({
+          // Final guarded first-debit commit boundary AFTER markSubmitted:
+          // Always re-verify live eligibility right at the local debit commit boundary so a
+          // suspension committing between pre-check/markSubmitted and debit can NEVER create
+          // a first payable or invoke fulfillment — preserving the uncertain hold for reconciliation!
+          if (this.commitInternalFirstDebit) {
+            const guarded = await this.commitInternalFirstDebit({ task, order, quote });
+            if (!guarded.ok) {
+              saveStatus(
+                'paused',
+                guarded.error ||
+                  'Order was blocked before first debit; uncertain hold preserved for reconciliation without creating a seller payable.',
+              );
+              return this.toPublicTaskVerified(task);
+            }
+            internalPaymentId = guarded.internalPaymentId;
+          } else {
+            if (this.checkBeforeHostedCommit) {
+              const postSubmitCheck = await this.checkBeforeHostedCommit({ task, order, quote });
+              if (!postSubmitCheck.ok) {
+                saveStatus(
+                  'paused',
+                  'Order was blocked after submission marker before first debit; uncertain hold preserved for reconciliation without creating a seller payable.',
+                );
+                return this.toPublicTaskVerified(task);
+              }
+            }
+            const debited = this.hostedTreasuryWorker.ledger.debitForHostedOrder({
               ownerDid: task.ownerDid,
               sellerDid: order.quote.sellerDid,
               orderId: order.orderId,
               amountAtomic: order.quote.purchaseAtomic,
             });
+            internalPaymentId = debited.internalPaymentId;
+          }
+        }
+        saveStatus('verifying_payment', 'Settling hosted balance with verified Agent OS merchant…');
         task.internalPaymentId = internalPaymentId;
         task.actualChargeAtomic = order.quote.purchaseAtomic;
         task.actualFeeAtomic = '0';

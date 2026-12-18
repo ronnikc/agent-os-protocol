@@ -82,7 +82,7 @@ function reviewModerationBoundaries(dir: string): string[] {
     actorDid: FIXED_PLATFORM_ADMIN_MAINNET_DID, targetDid: publisherDid, confirmTargetDid: publisherDid,
     expectedRevision: 0, idempotencyKey: 'fixture-review-01', caseRef: 'private-case-internal', reasonCode: 'REVIEW',
   };
-  for (const damage of ['valid', 'missing', 'zero', 'unrelated', 'missing-table', 'future-version']) {
+  for (const damage of ['valid', 'missing', 'zero', 'unrelated', 'missing-table', 'future-version', 'missing-row']) {
     const dbPath = join(dir, 'mod-' + damage + '.sqlite');
     const original = new PublisherModerationStore({ dbPath });
     try {
@@ -93,10 +93,11 @@ function reviewModerationBoundaries(dir: string): string[] {
     }
     if (damage === 'missing' || damage === 'unrelated') unlinkSync(dbPath);
     if (damage === 'zero') writeFileSync(dbPath, '');
-    if (damage === 'unrelated' || damage === 'missing-table' || damage === 'future-version') {
+    if (damage === 'missing-row' || damage === 'unrelated' || damage === 'missing-table' || damage === 'future-version') {
       const db = new DatabaseSync(dbPath);
       try {
         if (damage === 'unrelated') db.exec('CREATE TABLE other(id INTEGER)');
+        if (damage === 'missing-row') db.exec('DELETE FROM publisher_status');
         if (damage === 'missing-table') db.exec('DROP TABLE publisher_status');
         if (damage === 'future-version') db.exec("UPDATE schema_meta SET value='2' WHERE key='schema_version'");
       } finally {
@@ -108,7 +109,7 @@ function reviewModerationBoundaries(dir: string): string[] {
       const result = recovered.checkPublisher(publisherDid);
       if (damage === 'valid') {
         assert.equal(result.suspended, true, 'Clean restart lost suspension');
-      } else if (recovered.isAvailable() || !result.unavailable) {
+      } else if (!(damage === 'missing-row' && result.suspended) && (recovered.isAvailable() || !result.unavailable)) {
         failures.push('Previously initialized store accepted ' + damage);
       }
     } finally {
@@ -149,6 +150,59 @@ function reviewModerationBoundaries(dir: string): string[] {
     const saved = new X402ServiceMarketplaceStore(opts).getPendingDeliveryByLookup(slug, lookup);
     if (claim.outcome !== 'reconciliation_required' || !saved || saved.providerStatus === 'in_flight') {
       failures.push('Paid request must survive suspension without a new dispatch claim');
+    }
+    // Suspension ends without relisting. Paid records survive for reconciliation only.
+    const relist = {
+      ...decision, expectedRevision: 1, idempotencyKey: 'fixture-review-reset',
+    };
+    assert.equal(writer.reinstatePublisher(relist).ok, true);
+    assert.equal(merchant.listServices({ activeOnly: true }).length, 0);
+    const held = merchant.claimPendingProviderDispatch(slug, lookup, {
+      attemptClaimId: 'review-pending', fallbackOperationKey: 'review-local-only',
+    });
+    if (held.outcome !== 'reconciliation_required') {
+      failures.push('Paid recovery was allowed a new dispatch while the listing still required review');
+    }
+
+    // Compare the canonical terms and idempotency of two different relisting decisions.
+    const rev = merchant.getService(slug)?.revision ?? 1;
+    const authTerms = {
+      ...relist, action: 'reinstate' as const, network: 'mainnet' as const,
+      nonce: 'fixture-authorization', expiresAt: '2030-01-01T00:00:00.000Z',
+    };
+    const reviewed = { ...authTerms, approvedOffers: [{ kind: 'service' as const, slug, revision: rev }] };
+    const changed = writer.reinstatePublisher(reviewed);
+    if (changed.ok) {
+      failures.push('A changed offer set was accepted as an identical reinstatement retry');
+    }
+    // If bulk approval is removed, rejecting the field before any state change is also valid.
+    const otherPath = join(dir, 'bulk-decision.sqlite');
+    const other = new PublisherModerationStore({ dbPath: otherPath });
+    try {
+      assert.equal(other.suspendPublisher(decision).ok, true);
+      const bulk = other.reinstatePublisher(reviewed);
+      if (bulk.ok && other.isOfferApprovedForListing(publisherDid, 'service', slug, rev).allowed &&
+          buildModerationActionAuthMessage(authTerms) === buildModerationActionAuthMessage(reviewed)) {
+        failures.push('Two distinct approval outcomes share the same admin signing message');
+      }
+    } finally {
+      other.close();
+    }
+
+    // Only the approved incarnation of the listing may be visible.
+    assert.equal(writer.approveOfferForRelist({
+      ...decision, expectedPublisherRevision: 2, kind: 'service', slug,
+      offerRevision: rev, idempotencyKey: 'fixture-review-listing',
+    }).ok, true);
+    assert.equal(merchant.listServices({ activeOnly: true }).length, 1);
+    merchant.deleteService(slug, publisherDid);
+    merchant.publishService({
+      publisherDid, mode: 'create', slug, title: 'New local service', description: 'Changed fixture',
+      outputType: 'text/markdown', executionMode: 'lobby-api', provider: 'openai', backendReady: true, status: 'active',
+      paymentRails: [{ chain: 'ccd:mainnet', asset: 'CCD', amountDisplay: '2', payTo: seller }],
+    });
+    if (merchant.listServices({ activeOnly: true }).length) {
+      failures.push('A new listing inherited the prior listing approval after deletion');
     }
   } finally {
     writer.close();
@@ -1406,6 +1460,28 @@ async function main(): Promise<void> {
       assert.equal(dirAfterSvcApprove.services.some((s) => s.slug === 'svc-seller-a-live'), true, 'Approved service revision becomes visible');
       assert.equal((await fetch(`${base1}/api/v1/marketplace/packages/seller-a-pack`)).status, 404, 'Unapproved package remains hidden');
 
+      // Retry a previously refused order once the listing is active again.
+      // A rejected HTTP response alone cannot establish that the journal stayed unchanged.
+      const buyerBeforeRetry = hostedLedger.getOwnerBalances(buyer1MainnetDid);
+      const sellerBeforeRetry = hostedLedger.getSellerPayableAtomic(sellerAMainnetDid);
+      assert.equal(hostedLedger.getCommittedOrderDebit(preSuspOrd1.orderId), null);
+      const terminalRetry = await fetch(
+        base1 + '/api/v1/hosted-balance/orders/' + encodeURIComponent(preSuspOrd1.orderId) + '/settle-internal',
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', authorization: 'Bearer ' + buyer1Tok },
+          body: '{}',
+        },
+      );
+      await terminalRetry.text();
+      const buyerAfterRetry = hostedLedger.getOwnerBalances(buyer1MainnetDid);
+      if (terminalRetry.ok || hostedLedger.getCommittedOrderDebit(preSuspOrd1.orderId) ||
+          buyerBeforeRetry.availableAtomic !== buyerAfterRetry.availableAtomic ||
+          buyerBeforeRetry.heldAtomic !== buyerAfterRetry.heldAtomic ||
+          sellerBeforeRetry !== hostedLedger.getSellerPayableAtomic(sellerAMainnetDid)) {
+        reviewFailures.push('A failed-before-submit retry must never create an internal payment or change balances');
+      }
+
       // Explicitly approve seller-a-pack (revision 1) -> package becomes visible again (temporary suspension did NOT revoke keys!)
       const approvePkgAuth = await signAdminActionAuth({
         action: 'approve_offer',
@@ -1436,6 +1512,79 @@ async function main(): Promise<void> {
       assert.equal(approvePkgRes.status, 200);
       const pkgDetailAfter = await fetch(`${base1}/api/v1/marketplace/packages/seller-a-pack`);
       assert.equal(pkgDetailAfter.status, 200, 'Approved reinstated publisher package must be visible again without permanent key revocation');
+
+      // Package delete + recreate under the same slug MUST allocate a higher monotonic revision + new listingId
+      // and MUST NOT inherit the deleted package's prior approval!
+      const unpubPkg = registry1.unpublishPackage('seller-a-pack', sellerAMainnetDid);
+      assert.equal(unpubPkg.ok, true);
+      const repubPkgRes = await fetch(`${base1}/api/v1/marketplace/publish`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${sellerATok}` },
+        body: JSON.stringify({ manifest: pkgManifestA, artifactContent: pkgArtifactA }),
+      });
+      assert.equal(repubPkgRes.status, 201);
+      assert.equal(
+        (await fetch(`${base1}/api/v1/marketplace/packages/seller-a-pack`)).status,
+        404,
+        'Recreated package after unpublish MUST NOT inherit prior incarnation approval',
+      );
+
+      // approve-offer MUST reject non-existent offers (404) and offers owned by a different publisher (403)!
+      const missingOfferAuth = await signAdminActionAuth({
+        action: 'approve_offer',
+        targetDid: sellerAMainnetDid,
+        expectedRevision: 2,
+        caseRef: 'CASE-2026-001',
+        reasonCode: 'offer_reviewed',
+        offerKind: 'service',
+        offerSlug: 'svc-does-not-exist',
+        offerRevision: 1,
+      });
+      const missingOfferRes = await fetch(`${base1}/api/v1/marketplace/admin/publishers/approve-offer`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${adminTok}` },
+        body: JSON.stringify({
+          targetDid: sellerAMainnetDid,
+          kind: 'service',
+          slug: 'svc-does-not-exist',
+          offerRevision: 1,
+          expectedPublisherRevision: 2,
+          idempotencyKey: 'idem_approve_missing_1',
+          reasonCode: 'offer_reviewed',
+          caseRef: 'CASE-2026-001',
+          confirmTargetDid: sellerAMainnetDid,
+          actionAuth: missingOfferAuth,
+        }),
+      });
+      assert.equal(missingOfferRes.status, 404, 'approve-offer MUST reject non-existent offers with 404');
+
+      const foreignOfferAuth = await signAdminActionAuth({
+        action: 'approve_offer',
+        targetDid: sellerAMainnetDid,
+        expectedRevision: 2,
+        caseRef: 'CASE-2026-001',
+        reasonCode: 'offer_reviewed',
+        offerKind: 'service',
+        offerSlug: 'svc-seller-b-live',
+        offerRevision: 1,
+      });
+      const foreignOfferRes = await fetch(`${base1}/api/v1/marketplace/admin/publishers/approve-offer`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${adminTok}` },
+        body: JSON.stringify({
+          targetDid: sellerAMainnetDid,
+          kind: 'service',
+          slug: 'svc-seller-b-live',
+          offerRevision: 1,
+          expectedPublisherRevision: 2,
+          idempotencyKey: 'idem_approve_foreign_1',
+          reasonCode: 'offer_reviewed',
+          caseRef: 'CASE-2026-001',
+          confirmTargetDid: sellerAMainnetDid,
+          actionAuth: foreignOfferAuth,
+        }),
+      });
+      assert.equal(foreignOfferRes.status, 403, 'approve-offer MUST reject offers owned by a different publisher with 403');
 
       // Restricted caseRef MUST be rejected in URL query strings, and searchable via POST body!
       const badQueryRes = await fetch(`${base1}/api/v1/marketplace/admin/publisher-events?caseRef=CASE-2026-001`, {

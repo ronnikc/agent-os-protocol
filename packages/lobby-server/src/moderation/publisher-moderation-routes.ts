@@ -15,10 +15,11 @@
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import type {
-  AuthoritativeOrderEngine,
-  AuthoritativeOrderStatus,
-  X402ServiceMarketplaceStore,
+import {
+  computeX402ServiceTermsDigest,
+  type AuthoritativeOrderEngine,
+  type AuthoritativeOrderStatus,
+  type X402ServiceMarketplaceStore,
 } from '@agent-os-protocol/concordium-commerce';
 import {
   FIXED_PLATFORM_ADMIN_MAINNET_DID,
@@ -27,7 +28,10 @@ import {
 } from '../auth/platform-admin.js';
 import { verifyAccountSignatureFresh, type AccountInfoSource } from '../auth/concordium-verifier.js';
 import type { LobbyStore } from '../store.js';
-import type { LiveMarketplaceRegistry } from '../routes/marketplace-registry-routes.js';
+import {
+  computeMarketplacePackageTermsDigest,
+  type LiveMarketplaceRegistry,
+} from '../routes/marketplace-registry-routes.js';
 import {
   PUBLIC_MODERATION_UNAVAILABLE_MSG,
   PublisherModerationStore,
@@ -58,6 +62,7 @@ const OUTSTANDING_ORDER_STATUSES: readonly AuthoritativeOrderStatus[] = [
   'approval_pending',
   'authorized',
   'submitted',
+  'recovery_pending',
   'settled',
   'paid_delivery_pending',
 ];
@@ -166,30 +171,50 @@ async function computePublisherImpact(
   }
 
   // Filter across ALL services with zero 100-service pagination cap!
-  let services: Array<{ slug: string; title: string; status: string; revision: number; lobbyId: string | null }> = [];
+  let services: Array<{
+    slug: string;
+    listingId?: string;
+    title: string;
+    status: string;
+    revision: number;
+    termsDigest: string;
+    lobbyId: string | null;
+  }> = [];
   try {
     const matchedServices = deps.x402Store.listAllServicesForPublisher(matchesTarget);
     services = matchedServices.map((s) => ({
       slug: s.slug,
+      listingId: s.listingId,
       title: s.title,
       status: s.status,
       revision: s.revision ?? 1,
+      termsDigest: computeX402ServiceTermsDigest(s),
       lobbyId: s.lobbyId ?? null,
     }));
   } catch {
     incompleteReads.push('x402_services');
   }
 
-  let packages: Array<{ slug: string; title: string; version: string; revision: number; kind: string }> = [];
+  let packages: Array<{
+    slug: string;
+    listingId: string;
+    title: string;
+    version: string;
+    revision: number;
+    termsDigest: string;
+    kind: string;
+  }> = [];
   try {
     const allPackages = deps.marketplaceRegistry.search({ includeRevoked: true, includeSuspended: true });
     packages = allPackages
       .filter((p) => matchesTarget(p.publisherDid))
       .map((p) => ({
         slug: p.slug,
+        listingId: p.listingId,
         title: p.manifest.title,
         version: p.manifest.version,
         revision: p.revision,
+        termsDigest: computeMarketplacePackageTermsDigest(p),
         kind: p.manifest.kind,
       }));
   } catch {
@@ -234,7 +259,7 @@ async function computePublisherImpact(
           distinctKeys.add(dedupKey);
           if (st === 'reserved' || st === 'approval_pending' || st === 'authorized') {
             reservations += 1;
-          } else if (st === 'submitted') {
+          } else if (st === 'submitted' || st === 'recovery_pending') {
             submittedOrUncertain += 1;
           } else {
             paidUndelivered += 1;
@@ -408,6 +433,19 @@ export async function handlePublisherModerationAdminRoutes(
     const caseRef = String(body.caseRef || '').trim();
     const nextReviewAt = typeof body.nextReviewAt === 'string' && body.nextReviewAt.trim() ? body.nextReviewAt.trim() : undefined;
 
+    if (Array.isArray(body.approvedOffers) && body.approvedOffers.length > 0) {
+      json(
+        {
+          ok: false,
+          code: 'INVALID_INPUT',
+          error:
+            'Bulk approvedOffers on reinstatement is forbidden; approve each reviewed offer separately via POST /api/v1/marketplace/admin/publishers/approve-offer with its own signed actionAuth.',
+        },
+        400,
+      );
+      return true;
+    }
+
     // 1. Permit exact idempotent retry cleanly (and reject conflicting key reuse with 409)
     const idemCheck = moderationStore.lookupIdempotentDecision({
       actorDid: auth.principal.canonicalDid,
@@ -456,9 +494,6 @@ export async function handlePublisherModerationAdminRoutes(
       return true;
     }
 
-    const approvedOffers = Array.isArray(body.approvedOffers)
-      ? (body.approvedOffers as ApprovedOfferRevisionSpec[])
-      : undefined;
     const decisionInput = {
       actorDid: auth.principal.canonicalDid,
       targetDid: resolved.canonicalDid,
@@ -468,7 +503,6 @@ export async function handlePublisherModerationAdminRoutes(
       caseRef,
       confirmTargetDid: String(body.confirmTargetDid || ''),
       nextReviewAt,
-      approvedOffers,
       actionNonce: freshAuth.nonce,
       correlationId,
     };
@@ -512,6 +546,76 @@ export async function handlePublisherModerationAdminRoutes(
       return true;
     }
 
+    // Verify the target offer CURRENTLY EXISTS, belongs to the canonical target publisher,
+    // and matches `offerRevision` (binding its durable incarnation ID & reviewed terms digest)!
+    let liveOfferInstanceId: string | undefined;
+    let liveOfferTermsDigest: string | undefined;
+    if (kind === 'service') {
+      try {
+        deps.x402Store.syncFromDisk({ strict: true });
+      } catch {
+        json({ ok: false, code: 'X402_MARKETPLACE_UNAVAILABLE', error: 'Marketplace store is currently unavailable.' }, 503);
+        return true;
+      }
+      const liveSvc = deps.x402Store.getService(slug);
+      if (!liveSvc) {
+        json({ ok: false, code: 'OFFER_NOT_FOUND', error: `Service "${slug}" does not currently exist.` }, 404);
+        return true;
+      }
+      const svcPubKey = resolveCanonicalPublisherKey(liveSvc.publisherDid);
+      if (!svcPubKey || svcPubKey.network !== resolved.network || svcPubKey.accountKey !== resolved.accountKey) {
+        json({ ok: false, code: 'OFFER_OWNERSHIP_MISMATCH', error: `Service "${slug}" does not belong to target publisher ${resolved.canonicalDid}.` }, 403);
+        return true;
+      }
+      if ((liveSvc.revision ?? 1) !== offerRevision) {
+        json(
+          {
+            ok: false,
+            code: 'OFFER_REVISION_MISMATCH',
+            error: `Service "${slug}" is currently at revision ${liveSvc.revision ?? 1}, not ${offerRevision}. Refresh impact preview before approving.`,
+          },
+          409,
+        );
+        return true;
+      }
+      liveOfferInstanceId = liveSvc.listingId;
+      liveOfferTermsDigest = computeX402ServiceTermsDigest(liveSvc);
+    } else {
+      const livePkg = deps.marketplaceRegistry.getPackage(slug, { includeSuspended: true });
+      if (!livePkg) {
+        json({ ok: false, code: 'OFFER_NOT_FOUND', error: `Package "${slug}" does not currently exist.` }, 404);
+        return true;
+      }
+      const pkgPubKey = resolveCanonicalPublisherKey(livePkg.listing.publisherDid);
+      if (!pkgPubKey || pkgPubKey.network !== resolved.network || pkgPubKey.accountKey !== resolved.accountKey) {
+        json({ ok: false, code: 'OFFER_OWNERSHIP_MISMATCH', error: `Package "${slug}" does not belong to target publisher ${resolved.canonicalDid}.` }, 403);
+        return true;
+      }
+      if (livePkg.listing.revision !== offerRevision) {
+        json(
+          {
+            ok: false,
+            code: 'OFFER_REVISION_MISMATCH',
+            error: `Package "${slug}" is currently at revision ${livePkg.listing.revision}, not ${offerRevision}. Refresh impact preview before approving.`,
+          },
+          409,
+        );
+        return true;
+      }
+      liveOfferInstanceId = livePkg.listing.listingId;
+      liveOfferTermsDigest = computeMarketplacePackageTermsDigest(livePkg.listing);
+    }
+    const requestedInstanceId = typeof body.offerInstanceId === 'string' && body.offerInstanceId.trim() ? body.offerInstanceId.trim() : undefined;
+    const requestedTermsDigest = typeof body.offerTermsDigest === 'string' && body.offerTermsDigest.trim() ? body.offerTermsDigest.trim() : undefined;
+    if (requestedInstanceId && liveOfferInstanceId && requestedInstanceId !== liveOfferInstanceId) {
+      json({ ok: false, code: 'OFFER_REVISION_MISMATCH', error: 'offerInstanceId does not match the current live listing incarnation.' }, 409);
+      return true;
+    }
+    if (requestedTermsDigest && liveOfferTermsDigest && requestedTermsDigest !== liveOfferTermsDigest) {
+      json({ ok: false, code: 'OFFER_REVISION_MISMATCH', error: 'offerTermsDigest does not match the current live listing terms.' }, 409);
+      return true;
+    }
+
     const idemCheck = moderationStore.lookupIdempotentDecision({
       actorDid: auth.principal.canonicalDid,
       targetDid: resolved.canonicalDid,
@@ -523,6 +627,8 @@ export async function handlePublisherModerationAdminRoutes(
       offerKind: kind,
       offerSlug: slug,
       offerRevision,
+      offerInstanceId: liveOfferInstanceId,
+      offerTermsDigest: liveOfferTermsDigest,
     });
     if (idemCheck.status === 'hit') {
       json(idemCheck.response, 200);
@@ -553,6 +659,8 @@ export async function handlePublisherModerationAdminRoutes(
         offerKind: kind,
         offerSlug: slug,
         offerRevision,
+        ...(requestedInstanceId ? { offerInstanceId: requestedInstanceId } : {}),
+        ...(requestedTermsDigest ? { offerTermsDigest: requestedTermsDigest } : {}),
       },
       deps.accountInfoSource,
     );
@@ -567,6 +675,8 @@ export async function handlePublisherModerationAdminRoutes(
       kind,
       slug,
       offerRevision,
+      offerInstanceId: liveOfferInstanceId,
+      offerTermsDigest: liveOfferTermsDigest,
       expectedPublisherRevision,
       idempotencyKey,
       reasonCode,

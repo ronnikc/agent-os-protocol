@@ -18,9 +18,11 @@
  */
 
 import {
+  createHash,
   createPrivateKey,
   createPublicKey,
   generateKeyPairSync,
+  randomUUID,
   sign as cryptoSign,
   verify as cryptoVerify,
   type KeyObject,
@@ -62,6 +64,8 @@ export type VerifyPublisherIdentityFn = (
 ) => Promise<boolean> | boolean;
 
 export interface HostedMarketplaceListing {
+  /** Durable per-incarnation UUID allocated on create (prevents unpublish+recreate inheriting prior approval). */
+  listingId: string;
   slug: string;
   revision: number;
   manifest: SignedMarketplaceManifest;
@@ -71,6 +75,27 @@ export interface HostedMarketplaceListing {
   publisherDid: string;
   safetyScore: number;
   reputation: ProofBackedReputationSummary;
+}
+
+/** Deterministic SHA-256 digest of a hosted marketplace package listing's reviewed identity & manifest terms. */
+export function computeMarketplacePackageTermsDigest(listing: Pick<HostedMarketplaceListing, 'listingId' | 'slug' | 'revision' | 'publisherDid' | 'manifest'>): string {
+  return createHash('sha256')
+    .update(
+      JSON.stringify({
+        listingId: listing.listingId,
+        slug: listing.slug,
+        revision: listing.revision,
+        publisherDid: listing.publisherDid,
+        packageId: listing.manifest.packageId,
+        kind: listing.manifest.kind,
+        version: listing.manifest.version,
+        title: listing.manifest.title,
+        description: listing.manifest.description,
+        artifactSha256: listing.manifest.artifactSha256,
+      }),
+      'utf8',
+    )
+    .digest('hex');
 }
 
 export interface SignedRevocationListEnvelope {
@@ -108,6 +133,8 @@ export function verifySignedRevocationList(envelope: SignedRevocationListEnvelop
 
 export class LiveMarketplaceRegistry {
   private readonly listings = new Map<string, HostedMarketplaceListing>();
+  /** Monotonic high-water revision per slug so unpublish + recreate NEVER reuses a previously approved revision. */
+  private readonly slugGenerations = new Map<string, number>();
   private readonly proofsBySlug = new Map<string, VerifiedReputationProof[]>();
   private readonly revokedPublisherDids = new Set<string>();
   private readonly revokedArtifactSha256s = new Set<string>();
@@ -340,8 +367,12 @@ export class LiveMarketplaceRegistry {
       }
       const now = new Date().toISOString();
       const existing = this.listings.get(slug);
-      const nextRevision = existing ? existing.revision + 1 : 1;
+      const prevHigh = Math.max(existing?.revision ?? 0, this.slugGenerations.get(slug) ?? 0);
+      const nextRevision = prevHigh + 1;
+      const listingId = existing?.listingId || `pkg_${randomUUID()}`;
+      this.slugGenerations.set(slug, nextRevision);
       const listing: HostedMarketplaceListing = {
+        listingId,
         slug,
         revision: nextRevision,
         manifest: input.manifest,
@@ -413,6 +444,8 @@ export class LiveMarketplaceRegistry {
           'package',
           listing.slug,
           listing.revision,
+          listing.listingId,
+          computeMarketplacePackageTermsDigest(listing),
         );
         if (offerCheck.unavailable) {
           throw new Error('MODERATION_STORE_UNAVAILABLE: Publisher moderation store is unavailable.');
@@ -451,6 +484,7 @@ export class LiveMarketplaceRegistry {
         error: `Only publisher '${listing.publisherDid}' or a verified platform admin can unpublish/delete '${slug}'.`,
       };
     }
+    this.slugGenerations.set(slug, Math.max(this.slugGenerations.get(slug) ?? 0, listing.revision));
     this.listings.delete(slug);
     let revokedSha: string | undefined;
     if (opts?.revokeArtifact && listing.manifest.artifactSha256) {
@@ -496,6 +530,8 @@ export class LiveMarketplaceRegistry {
             'package',
             listing.slug,
             listing.revision,
+            listing.listingId,
+            computeMarketplacePackageTermsDigest(listing),
           );
           if (offerCheck.unavailable) {
             throw new Error('MODERATION_STORE_UNAVAILABLE: Publisher moderation store is unavailable.');

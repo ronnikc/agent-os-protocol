@@ -12984,6 +12984,47 @@ async function main(): Promise<void> {
         assert.equal(alBal.availableAtomic, '10000000', 'Buyer hosted balance MUST remain 100% intact (zero debit)');
         const alBudget = alEngine.getBudgetSummary('bdg_al_hosted');
         assert.equal(alBudget?.openHolds.purchaseAtomic, '0', 'Spend Control reservation hold MUST be released once');
+
+        // Deterministic boundary after submission, before first payment. Keep the original
+        // pre-submit cancellation control above. This second case must preserve uncertainty.
+        let suspendedAfterSubmit = false;
+        const originalSubmit = alEngine.markSubmitted.bind(alEngine);
+        alEngine.markSubmitted = async (...args: Parameters<typeof originalSubmit>) => {
+          const recorded = await originalSubmit(...args);
+          suspendedAfterSubmit = true;
+          return recorded;
+        };
+        const gapRunner = new HostedTaskRunner({
+          orderEngine: alEngine,
+          hostedTreasuryWorker: alWorker,
+          persistPath: join(alDir, 'gap', 'tasks.json'),
+          resolveServiceQuote: async ({ serviceSlug }) => ({
+            route: 'internal_payable', serviceSlug, serviceName: 'Gap fixture',
+            sellerDid: SELLER_DID, sellerOrigin: 'https://example.invalid',
+            network: 'ccd:testnet', assetId: 'CCD', feeAssetId: 'CCD',
+            purchaseAtomic: '2000000', buyerFeeAtomic: '0', feePayer: 'operator',
+            payeeAddress: SELLER_CCD, quoteExpiresAt: new Date(Date.now() + 300_000).toISOString(),
+          }),
+          checkBeforeHostedCommit: async () => suspendedAfterSubmit
+            ? { ok: false, code: 'X402_SERVICE_UNAVAILABLE', error: 'Suspended after marker' }
+            : { ok: true },
+          fulfillInternalService: async () => {
+            providerDispatches += 1;
+            return { status: 'pending', reconciliationRequired: true };
+          },
+        });
+        const queued = gapRunner.createTask({
+          ownerDid: OWNER_DID, agentDid: AGENT_DID, budgetId: 'bdg_al_hosted',
+          serviceSlug: 'suspended-before-first-debit', prompt: 'synthetic local test',
+          intentId: 'fixture-after-submit',
+        });
+        const paused = await gapRunner.executeTask(queued.taskId);
+        assert.ok(suspendedAfterSubmit && paused.orderId, 'Control must reach the submit boundary');
+        assert.equal(alWorker.ledger.getCommittedOrderDebit(paused.orderId), null, 'No payment after suspension');
+        assert.equal(alWorker.ledger.getSellerPayableAtomic(SELLER_DID), '0');
+        assert.equal(alWorker.ledger.getOwnerBalances(OWNER_DID).heldAtomic, '2000000');
+        assert.equal(alEngine.getBudgetSummary('bdg_al_hosted')?.openHolds.purchaseAtomic, '2000000');
+        assert.equal(providerDispatches, 0, 'No fulfillment callback during suspension');
       } finally {
         alWorker.close();
         alEngine.close();
