@@ -539,7 +539,7 @@ async function main(): Promise<void> {
       const first = ledger1.reservePayable(inv);
       assert.equal(first.ok, true);
       if (!first.ok) throw new Error('expected first reservation');
-      ledger1.markSettled(first.idempotencyKey, 'ccd_tx_paid_once_abc');
+      ledger1.markSettled(first.idempotencyKey, 'ccd_tx_paid_once_abc', first.reservationToken);
 
       // Immediate retry blocked fail-closed
       const dup1 = ledger1.reservePayable(inv);
@@ -881,10 +881,24 @@ async function main(): Promise<void> {
       assert.equal(builtPayDup.allowed, false);
       assert.equal(builtPayDup.code, PAYABLE_ALREADY_PAID_CODE);
 
+      // The unsigned builder must return the local ownership handle without
+      // putting the token inside the serializable contract update or relay payload.
+      const local = builtPay.localReservation;
+      assert.ok(local?.reservationToken);
+      assert.ok(!JSON.stringify(builtPay).includes(local.reservationToken));
+      assert.ok(!JSON.stringify(builtPay.update).includes(local.reservationToken));
+      assert.equal(payLedger.releaseUnsentReservation(local.idempotencyKey), false);
+      assert.equal(payLedger.releaseUnsentReservation(local.idempotencyKey, local.reservationToken), true);
+      const rebuilt = buildPayOncePayCcdUpdate({
+        vop: vopMatch, payableId: 2, amountMicroCcd: '10000', idempotencyLedger: payLedger,
+      });
+      assert.equal(rebuilt.allowed, true);
+      assert.equal(payLedger.releaseUnsentReservation(local.idempotencyKey, local.reservationToken), false);
+
       // Sponsored relay prepare + reject code -5 mapping
       const preparedOk = await preparePayOnceSponsoredUpdate({
         sender: VALID_CCD_SPONSOR,
-        update: builtPay.update!,
+        update: rebuilt.update!,
         baseUrl,
         allowLoopback: true,
       });

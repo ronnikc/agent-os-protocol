@@ -16,8 +16,19 @@
  *     fail-closed (`PAYABLE_ALREADY_PAID`).
  */
 
-import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import {
+  closeSync,
+  existsSync,
+  fsyncSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+  writeSync,
+} from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import {
   canonicalDecisionJson,
@@ -721,11 +732,107 @@ export interface PayOnceLedgerRecord extends PayOnceReservationInput {
   reservedAt: string;
   settledAt?: string;
   txHash?: string;
+  reservationToken?: string;
+  /** Persisted before dispatch. A reserved row with this flag may already have been paid. */
+  settlementStarted?: true;
 }
 
 export type PayOnceReserveResult =
-  | { ok: true; idempotencyKey: string; record: PayOnceLedgerRecord }
+  | { ok: true; idempotencyKey: string; record: PayOnceLedgerRecord; reservationToken: string }
   | { ok: false; code: typeof PAYABLE_ALREADY_PAID_CODE; idempotencyKey: string; existing: PayOnceLedgerRecord; error: string };
+
+const PAY_ONCE_LOCK_SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
+const PAY_ONCE_LOCK_TIMEOUT_MS = 10_000;
+const PAY_ONCE_LOCK_POLL_MS = 10;
+const PAY_ONCE_RENAME_RETRY_MS = 250;
+
+function sleepPayOnceSyncMs(ms: number): void {
+  Atomics.wait(PAY_ONCE_LOCK_SLEEP_BUF, 0, 0, ms);
+}
+
+// Only the successful reserve result conveys authority to mutate this attempt.
+function publicLedgerRecord(rec: PayOnceLedgerRecord): PayOnceLedgerRecord {
+  const { reservationToken: _token, ...view } = rec;
+  return view;
+}
+
+export function validPayOnceTerms(input: PayOnceReservationInput): boolean {
+  return [input.invoiceId, input.network, input.payTo, input.asset, input.amount]
+    .every(value => typeof value === 'string' && value.trim().length > 0);
+}
+
+function parseAuthoritativePayOnceRecords(raw: string, filePath: string): Map<string, PayOnceLedgerRecord> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    throw new Error(
+      `PAY_ONCE_LEDGER_CORRUPT: Failed to parse ledger JSON at "${filePath}": ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`PAY_ONCE_LEDGER_CORRUPT: Root ledger document at "${filePath}" must be a JSON object.`);
+  }
+  const recordsObj = (parsed as { records?: unknown }).records;
+  if (!recordsObj || typeof recordsObj !== 'object' || Array.isArray(recordsObj)) {
+    throw new Error(`PAY_ONCE_LEDGER_CORRUPT: Missing or invalid "records" map in ledger "${filePath}".`);
+  }
+  const out = new Map<string, PayOnceLedgerRecord>();
+  for (const [key, value] of Object.entries(recordsObj as Record<string, unknown>)) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      throw new Error(`PAY_ONCE_LEDGER_CORRUPT: Invalid record for key "${key}" in ledger "${filePath}".`);
+    }
+    const rec = value as Record<string, unknown>;
+    if (
+      rec.idempotencyKey !== key ||
+      typeof rec.invoiceId !== 'string' ||
+      !rec.invoiceId ||
+      typeof rec.network !== 'string' ||
+      !rec.network ||
+      typeof rec.payTo !== 'string' ||
+      !rec.payTo ||
+      typeof rec.asset !== 'string' ||
+      !rec.asset ||
+      typeof rec.amount !== 'string' ||
+      !rec.amount ||
+      (rec.status !== 'reserved' && rec.status !== 'settled') ||
+      typeof rec.reservedAt !== 'string' ||
+      !rec.reservedAt
+    ) {
+      throw new Error(`PAY_ONCE_LEDGER_CORRUPT: Malformed record fields for key "${key}" in ledger "${filePath}".`);
+    }
+    if (rec.status === 'settled' && (typeof rec.txHash !== 'string' || !rec.txHash)) {
+      throw new Error(`PAY_ONCE_LEDGER_CORRUPT: Settled record "${key}" is missing txHash in ledger "${filePath}".`);
+    }
+    if (rec.txHash !== undefined && typeof rec.txHash !== 'string') {
+      throw new Error(`PAY_ONCE_LEDGER_CORRUPT: Invalid txHash for key "${key}" in ledger "${filePath}".`);
+    }
+    if (rec.settledAt !== undefined && typeof rec.settledAt !== 'string') {
+      throw new Error(`PAY_ONCE_LEDGER_CORRUPT: Invalid settledAt for key "${key}" in ledger "${filePath}".`);
+    }
+    if (rec.reservationToken !== undefined && typeof rec.reservationToken !== 'string') {
+      throw new Error(`PAY_ONCE_LEDGER_CORRUPT: Invalid reservationToken for key "${key}" in ledger "${filePath}".`);
+    }
+    if (rec.settlementStarted !== undefined && rec.settlementStarted !== true) {
+      throw new Error(`PAY_ONCE_LEDGER_CORRUPT: Invalid settlementStarted flag for key "${key}" in ledger "${filePath}".`);
+    }
+    out.set(key, {
+      idempotencyKey: key,
+      invoiceId: rec.invoiceId,
+      network: rec.network,
+      payTo: rec.payTo,
+      asset: rec.asset,
+      amount: rec.amount,
+      status: rec.status,
+      reservedAt: rec.reservedAt,
+      ...(rec.settlementStarted === true ? { settlementStarted: true as const } : {}),
+      ...(typeof rec.settledAt === 'string' ? { settledAt: rec.settledAt } : {}),
+      ...(typeof rec.txHash === 'string' ? { txHash: rec.txHash } : {}),
+      ...(typeof rec.reservationToken === 'string' ? { reservationToken: rec.reservationToken } : {}),
+    });
+  }
+  return out;
+}
 
 export function computePayOnceIdempotencyKey(input: PayOnceReservationInput): string {
   return createHash('sha256')
@@ -753,87 +860,255 @@ export class PayOnceIdempotencyLedger {
   constructor(options: { filePath?: string } = {}) {
     if (options.filePath) {
       this.filePath = resolve(options.filePath);
-      this.load();
+      if (existsSync(this.filePath) || existsSync(`${this.filePath}.lock`)) {
+        this.withFileLock(() => {
+          const diskRecords = this.readAuthoritativeRecordsLocked();
+          this.syncLocalCache(diskRecords);
+        });
+      }
     }
   }
 
-  private load(): void {
-    if (!this.filePath || !existsSync(this.filePath)) return;
+  private syncLocalCache(source: Map<string, PayOnceLedgerRecord>): void {
+    this.records.clear();
+    for (const [k, v] of source.entries()) {
+      this.records.set(k, { ...v });
+    }
+  }
+
+  private withFileLock<T>(fn: () => T): T {
+    if (!this.filePath) {
+      return fn();
+    }
+    const lockPath = `${this.filePath}.lock`;
+    mkdirSync(dirname(this.filePath), { recursive: true });
+
+    let acquiredLock = false;
+    const deadline = Date.now() + PAY_ONCE_LOCK_TIMEOUT_MS;
     try {
-      const parsed = JSON.parse(readFileSync(this.filePath, 'utf8')) as {
-        records?: Record<string, PayOnceLedgerRecord>;
-      };
-      if (parsed?.records) {
-        for (const [k, v] of Object.entries(parsed.records)) {
-          this.records.set(k, v);
+      while (true) {
+        try {
+          const fd = openSync(lockPath, 'wx');
+          // Mark ownership immediately after exclusive open so any write/close error still cleans up.
+          acquiredLock = true;
+          try {
+            writeSync(fd, JSON.stringify({ pid: process.pid, ts: new Date().toISOString() }), null, 'utf8');
+          } finally {
+            closeSync(fd);
+          }
+          break;
+        } catch (err: any) {
+          if (err?.code !== 'EEXIST') {
+            throw err;
+          }
+          if (Date.now() >= deadline) {
+            throw new Error(`PAY_ONCE_LEDGER_LOCK_TIMEOUT: Timed out waiting for ledger lock "${lockPath}".`);
+          }
+          sleepPayOnceSyncMs(PAY_ONCE_LOCK_POLL_MS);
         }
       }
-    } catch {
-      this.records.clear();
+      return fn();
+    } finally {
+      if (acquiredLock) {
+        try {
+          unlinkSync(lockPath);
+        } catch (err: any) {
+          if (err?.code !== 'ENOENT') {
+            // Best-effort cleanup of owned lock; never mask primary result or error.
+          }
+        }
+      }
     }
   }
 
-  private persist(): void {
+  private readAuthoritativeRecordsLocked(): Map<string, PayOnceLedgerRecord> {
+    if (!this.filePath || !existsSync(this.filePath)) {
+      return new Map<string, PayOnceLedgerRecord>();
+    }
+    const raw = readFileSync(this.filePath, 'utf8');
+    return parseAuthoritativePayOnceRecords(raw, this.filePath);
+  }
+
+  private writeAuthoritativeRecordsLocked(records: Map<string, PayOnceLedgerRecord>): void {
     if (!this.filePath) return;
     mkdirSync(dirname(this.filePath), { recursive: true });
-    writeFileSync(
-      this.filePath,
-      JSON.stringify(
-        {
-          schemaVersion: '1.0',
-          updatedAt: new Date().toISOString(),
-          records: Object.fromEntries(this.records.entries()),
-        },
-        null,
-        2,
-      ),
-      'utf8',
+    const serialized = JSON.stringify(
+      {
+        schemaVersion: '1.0',
+        updatedAt: new Date().toISOString(),
+        records: Object.fromEntries(records.entries()),
+      },
+      null,
+      2,
     );
+    const tmpPath = `${this.filePath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
+    let createdTmp = false;
+    try {
+      const fd = openSync(tmpPath, 'wx');
+      createdTmp = true;
+      try {
+        writeFileSync(fd, serialized, 'utf8');
+        fsyncSync(fd);
+      } finally {
+        closeSync(fd);
+      }
+      const renameDeadline = Date.now() + PAY_ONCE_RENAME_RETRY_MS;
+      while (true) {
+        try {
+          renameSync(tmpPath, this.filePath);
+          createdTmp = false;
+          break;
+        } catch (err: any) {
+          const retryable = err?.code === 'EPERM' || err?.code === 'EBUSY' || err?.code === 'EACCES';
+          if (!retryable || Date.now() >= renameDeadline) {
+            throw err;
+          }
+          sleepPayOnceSyncMs(5);
+        }
+      }
+    } finally {
+      if (createdTmp) {
+        try {
+          unlinkSync(tmpPath);
+        } catch {
+          // ignore cleanup errors
+        }
+      }
+    }
+  }
+
+  private mutateAuthoritative<T>(
+    fn: (records: Map<string, PayOnceLedgerRecord>) => { result: T; dirty: boolean },
+  ): T {
+    if (!this.filePath) {
+      const { result } = fn(this.records);
+      return result;
+    }
+    return this.withFileLock(() => {
+      const diskRecords = this.readAuthoritativeRecordsLocked();
+      const { result, dirty } = fn(diskRecords);
+      if (dirty) {
+        this.writeAuthoritativeRecordsLocked(diskRecords);
+      }
+      this.syncLocalCache(diskRecords);
+      return result;
+    });
   }
 
   public reservePayable(input: PayOnceReservationInput): PayOnceReserveResult {
-    const idempotencyKey = computePayOnceIdempotencyKey(input);
-    const existing = this.records.get(idempotencyKey);
-    if (existing) {
-      return {
-        ok: false,
-        code: PAYABLE_ALREADY_PAID_CODE,
-        idempotencyKey,
-        existing,
-        error: `Invoice '${input.invoiceId}' for ${input.payTo} (${input.amount} ${input.asset}) is already ${existing.status}${existing.txHash ? ` (tx ${existing.txHash})` : ''}.`,
-      };
+    if (!validPayOnceTerms(input)) {
+      throw new Error('PAY_ONCE_INVALID_TERMS: Expected nonempty invoice, network, payee, asset and amount.');
     }
+    const idempotencyKey = computePayOnceIdempotencyKey(input);
+    return this.mutateAuthoritative<PayOnceReserveResult>((records) => {
+      const existing = records.get(idempotencyKey);
+      if (existing) {
+        return {
+          dirty: false,
+          result: {
+            ok: false,
+            code: PAYABLE_ALREADY_PAID_CODE,
+            idempotencyKey,
+            existing: publicLedgerRecord(existing),
+            error: `Invoice '${input.invoiceId}' for ${input.payTo} (${input.amount} ${input.asset}) is already ${existing.status}${existing.txHash ? ` (tx ${existing.txHash})` : ''}.`,
+          },
+        };
+      }
 
-    const record: PayOnceLedgerRecord = {
-      ...input,
-      idempotencyKey,
-      status: 'reserved',
-      reservedAt: new Date().toISOString(),
-    };
-    this.records.set(idempotencyKey, record);
-    this.persist();
-    return { ok: true, idempotencyKey, record };
+      const reservationToken = randomUUID();
+      const record: PayOnceLedgerRecord = {
+        invoiceId: input.invoiceId,
+        network: input.network,
+        payTo: input.payTo,
+        asset: input.asset,
+        amount: input.amount,
+        idempotencyKey,
+        status: 'reserved',
+        reservedAt: new Date().toISOString(),
+        reservationToken,
+      };
+      records.set(idempotencyKey, record);
+      return {
+        dirty: true,
+        result: { ok: true, idempotencyKey, record: publicLedgerRecord(record), reservationToken },
+      };
+    });
   }
 
-  public markSettled(idempotencyKey: string, txHash: string): PayOnceLedgerRecord | null {
-    const rec = this.records.get(idempotencyKey);
-    if (!rec) return null;
-    rec.status = 'settled';
-    rec.txHash = txHash;
-    rec.settledAt = new Date().toISOString();
-    this.persist();
-    return rec;
+  // The original key-only API is retained for in-memory ledgers. A durable
+  // pre-upgrade row with no token has unknown ownership and must be reconciled.
+  private ownsReservation(rec: PayOnceLedgerRecord, token?: string): boolean {
+    if (!this.filePath && token === undefined) return true;
+    return !!rec.reservationToken && rec.reservationToken === token;
   }
 
-  public releaseUnsentReservation(idempotencyKey: string): boolean {
-    const rec = this.records.get(idempotencyKey);
-    if (!rec || rec.status === 'settled') return false;
-    this.records.delete(idempotencyKey);
-    this.persist();
-    return true;
+  /** Persist the start of settlement and release the lock before invoking the settlement callback. */
+  public beginSettlement(idempotencyKey: string, reservationToken: string): boolean {
+    return this.mutateAuthoritative<boolean>((records) => {
+      const rec = records.get(idempotencyKey);
+      if (!rec || rec.status !== 'reserved' || rec.settlementStarted ||
+          !reservationToken || !this.ownsReservation(rec, reservationToken)) {
+        return { dirty: false, result: false };
+      }
+      records.set(idempotencyKey, { ...rec, settlementStarted: true });
+      return { dirty: true, result: true };
+    });
+  }
+
+  /** File-backed callers must pass the token returned by their successful reserve. */
+  public markSettled(
+    idempotencyKey: string,
+    txHash: string,
+    reservationToken?: string,
+  ): PayOnceLedgerRecord | null {
+    return this.mutateAuthoritative<PayOnceLedgerRecord | null>((records) => {
+      const rec = records.get(idempotencyKey);
+      if (!rec) {
+        return { dirty: false, result: null };
+      }
+      if (rec.status === 'settled') {
+        // Preserve already-committed settlement txHash and timestamp immutably.
+        return { dirty: false, result: publicLedgerRecord(rec) };
+      }
+      if (!this.ownsReservation(rec, reservationToken) || typeof txHash !== 'string' || !txHash.trim()) {
+        return { dirty: false, result: null };
+      }
+      const updated: PayOnceLedgerRecord = {
+        ...publicLedgerRecord(rec),
+        status: 'settled',
+        txHash,
+        settledAt: new Date().toISOString(),
+      };
+      records.set(idempotencyKey, updated);
+      return { dirty: true, result: publicLedgerRecord(updated) };
+    });
+  }
+
+  /** Only a pre-dispatch reservation can be released. Durable callers must supply their token. */
+  public releaseUnsentReservation(idempotencyKey: string, reservationToken?: string): boolean {
+    return this.mutateAuthoritative<boolean>((records) => {
+      const rec = records.get(idempotencyKey);
+      if (!rec || rec.status !== 'reserved' || rec.settlementStarted ||
+          !this.ownsReservation(rec, reservationToken)) {
+        return { dirty: false, result: false };
+      }
+      records.delete(idempotencyKey);
+      return { dirty: true, result: true };
+    });
   }
 
   public listRecords(): PayOnceLedgerRecord[] {
-    return Array.from(this.records.values());
+    if (!this.filePath) {
+      return Array.from(this.records.values(), publicLedgerRecord);
+    }
+    if (!existsSync(this.filePath) && !existsSync(`${this.filePath}.lock`)) {
+      this.records.clear();
+      return [];
+    }
+    return this.withFileLock(() => {
+      const diskRecords = this.readAuthoritativeRecordsLocked();
+      this.syncLocalCache(diskRecords);
+      return Array.from(diskRecords.values(), publicLedgerRecord);
+    });
   }
 }

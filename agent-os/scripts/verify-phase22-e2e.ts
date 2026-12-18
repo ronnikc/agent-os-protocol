@@ -185,7 +185,7 @@ async function run(): Promise<void> {
     const claim1 = ledger.reservePayable(inv);
     assert.equal(claim1.ok, true);
     if (!claim1.ok) throw new Error('expected initial reservation');
-    ledger.markSettled(claim1.idempotencyKey, 'tx-e2e-001');
+    ledger.markSettled(claim1.idempotencyKey, 'tx-e2e-001', claim1.reservationToken);
     const claim2 = ledger.reservePayable(inv);
     assert.equal(claim2.ok, false);
     if (!claim2.ok) assert.equal(claim2.code, PAYABLE_ALREADY_PAID_CODE);
