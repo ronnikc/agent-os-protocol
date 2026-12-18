@@ -2519,12 +2519,13 @@ async function main(): Promise<void> {
     ): Promise<{ status: number; headers: Record<string, string>; bodyText: string; resetError: string | null }> =>
       new Promise((resolveTrip) => {
         const chunks: Buffer[] = [];
-        let settled = false;
+        let sawEnd = false;
         let resetError: string | null = null;
-        const finish = () => {
-          if (settled) return;
-          settled = true;
-          const raw = Buffer.concat(chunks).toString('utf8');
+        const finish = (hadError: boolean) => {
+          // A complete JSON response can arrive before a reset or a timeout.
+          if (hadError || !sawEnd) resetError ??= hadError ? 'SOCKET_ERROR' : 'CLOSE_WITHOUT_END';
+          const bytes = Buffer.concat(chunks);
+          const raw = bytes.toString('utf8');
           const sepIdx = raw.indexOf('\r\n\r\n');
           if (sepIdx < 0) {
             resolveTrip({ status: 0, headers: {}, bodyText: raw, resetError });
@@ -2540,6 +2541,12 @@ async function main(): Promise<void> {
             const colon = line.indexOf(':');
             if (colon > 0) {
               headers[line.slice(0, colon).trim().toLowerCase()] = line.slice(colon + 1).trim();
+            }
+          }
+          if (status === 413) {
+            const bodyBytes = bytes.length - bytes.indexOf('\r\n\r\n') - 4;
+            if (headers['content-length'] !== String(bodyBytes)) {
+              boundaryFailures.push('413 Content-Length must equal the received body byte count');
             }
           }
           let bodyText = bodyRaw;
@@ -2564,15 +2571,13 @@ async function main(): Promise<void> {
         socket.setTimeout(10_000, () => {
           resetError = 'TIMEOUT';
           socket.destroy();
-          finish();
         });
         socket.on('data', (d) => chunks.push(Buffer.isBuffer(d) ? d : Buffer.from(d)));
         socket.on('error', (err: NodeJS.ErrnoException) => {
-          resetError = err.code || err.message;
-          finish();
+          resetError ??= err.code || err.message;
         });
-        socket.on('end', () => finish());
-        socket.on('close', () => finish());
+        socket.once('end', () => { sawEnd = true; });
+        socket.once('close', finish);
         socket.on('connect', () => {
           socket.write(wirePayload);
         });
@@ -2586,13 +2591,14 @@ async function main(): Promise<void> {
       seedDefaults: false,
     });
     const boundarySlug = 'boundary-guard-svc';
+    const boundaryProvider = 'https://mcp.example.com/boundary';
     x402BoundaryStore.publishService({
       slug: boundarySlug,
       title: 'Boundary Guard Service',
       description: 'Validates I-JSON noncharacters and HTTP 413 body limits before settlement.',
       publisherDid: `did:ccd:mainnet:${SAMPLE_CCD_ADDR}`,
       executionMode: 'mcp-tool',
-      mcpConnectors: [{ url: 'https://mcp.example.com/boundary', toolName: 'run' }],
+      mcpConnectors: [{ url: boundaryProvider, toolName: 'run' }],
       paymentRails: [{ chain: 'ccd:mainnet', asset: 'CCD', amountDisplay: '2', payTo: SAMPLE_CCD_ADDR }],
       mode: 'create',
       publisherVerified: true,
@@ -2619,7 +2625,15 @@ async function main(): Promise<void> {
         };
       },
     });
+    const savedFetch = globalThis.fetch;
     try {
+      // Observe the transport used by executeX402Service and keep the fixture offline.
+      globalThis.fetch = async (input, init) => {
+        const target = input instanceof Request ? input.url : String(input);
+        if (target !== boundaryProvider) return savedFetch(input, init);
+        providerCalls += 1;
+        return Response.json({ result: { content: [{ type: 'text', text: 'control' }] } });
+      };
       const port = boundaryLobby.port;
       const fakePaidHeader = encodeX402PaymentHeader({
         paymentId: 'pay_boundary_guard',
@@ -2635,20 +2649,12 @@ async function main(): Promise<void> {
         settlementKind: 'direct_onchain',
       });
       const boundaryPersistPath = join(boundaryTmpDir, 'x402-boundary.json');
-      const countStoredOrders = () => {
-        const snapshot = JSON.parse(readFileSync(boundaryPersistPath, 'utf8')) as {
-          usedPaymentKeys?: unknown[];
-          receipts?: unknown[];
-          fulfilledOrders?: unknown[];
-          pendingDeliveries?: unknown[];
-        };
-        return (
-          x402BoundaryStore.listReceipts(boundarySlug).length +
-          (snapshot.usedPaymentKeys?.length ?? 0) +
-          (snapshot.receipts?.length ?? 0) +
-          (snapshot.fulfilledOrders?.length ?? 0) +
-          (snapshot.pendingDeliveries?.length ?? 0)
-        );
+      // The persisted fulfilledOrders and pendingDeliveries fields are keyed objects.
+      const beforeRequests = readFileSync(boundaryPersistPath);
+      const checkedTrip = async (wire: Buffer) => {
+        const result = await rawHttpRoundTrip(port, wire);
+        assert.ok(readFileSync(boundaryPersistPath).equals(beforeRequests), 'boundary request changed persisted marketplace data');
+        return result;
       };
 
       // 2a. Noncharacter bodies (literal BMP, escaped BMP, escaped astral) with PAYMENT-SIGNATURE -> 400 + 0 side effects
@@ -2670,7 +2676,7 @@ async function main(): Promise<void> {
           ),
           bodyBuf,
         ]);
-        const res = await rawHttpRoundTrip(port, wire);
+        const res = await checkedTrip(wire);
         let parsed: Record<string, unknown> | null = null;
         try {
           parsed = JSON.parse(res.bodyText) as Record<string, unknown>;
@@ -2699,7 +2705,7 @@ async function main(): Promise<void> {
           ),
           neighbourBody,
         ]);
-        const res = await rawHttpRoundTrip(port, wire);
+        const res = await checkedTrip(wire);
         if (res.status !== 402) {
           boundaryFailures.push(`valid neighbour HTTP body expected 402 (past JSON boundary), got ${res.status}`);
         }
@@ -2738,7 +2744,7 @@ async function main(): Promise<void> {
           ),
           exact1MiB,
         ]);
-        const fixedRes = await rawHttpRoundTrip(port, fixedWire);
+        const fixedRes = await checkedTrip(fixedWire);
         if (fixedRes.status !== 402) {
           boundaryFailures.push(`exact 1 MiB fixed Content-Length expected 402, got ${fixedRes.status}`);
         }
@@ -2754,7 +2760,7 @@ async function main(): Promise<void> {
           ),
           encodeChunkedBody(exact1MiB, 65_536),
         ]);
-        const chunkedRes = await rawHttpRoundTrip(port, chunkedWire);
+        const chunkedRes = await checkedTrip(chunkedWire);
         if (chunkedRes.status !== 402) {
           boundaryFailures.push(`exact 1 MiB chunked expected 402, got ${chunkedRes.status}`);
         }
@@ -2775,7 +2781,7 @@ async function main(): Promise<void> {
           ),
           overBuf,
         ]);
-        const res = await rawHttpRoundTrip(port, wire);
+        const res = await checkedTrip(wire);
         let parsed: Record<string, unknown> | null = null;
         try {
           parsed = JSON.parse(res.bodyText) as Record<string, unknown>;
@@ -2784,6 +2790,7 @@ async function main(): Promise<void> {
         }
         if (
           res.status !== 413 ||
+          res.resetError !== null ||
           !parsed ||
           parsed.ok !== false ||
           parsed.code !== 'BODY_TOO_LARGE' ||
@@ -2805,12 +2812,12 @@ async function main(): Promise<void> {
               `Content-Type: application/json\r\n` +
               `Transfer-Encoding: chunked\r\n` +
               `PAYMENT-SIGNATURE: ${fakePaidHeader}\r\n` +
-              `Connection: close\r\n\r\n`,
+              `Connection: keep-alive\r\n\r\n`,
             'utf8',
           ),
           encodeChunkedBody(overBuf, 65_536),
         ]);
-        const res = await rawHttpRoundTrip(port, wire);
+        const res = await checkedTrip(wire);
         let parsed: Record<string, unknown> | null = null;
         try {
           parsed = JSON.parse(res.bodyText) as Record<string, unknown>;
@@ -2819,6 +2826,7 @@ async function main(): Promise<void> {
         }
         if (
           res.status !== 413 ||
+          res.resetError !== null ||
           !parsed ||
           parsed.ok !== false ||
           parsed.code !== 'BODY_TOO_LARGE' ||
@@ -2833,9 +2841,23 @@ async function main(): Promise<void> {
       // Verify zero settlement, zero storage mutation, and zero provider dispatch across ALL rejected requests!
       assert.equal(verifierCalls, 0, 'rejected I-JSON / 413 requests must invoke zero on-chain settlement checks');
       assert.equal(providerCalls, 0, 'rejected I-JSON / 413 requests must invoke zero provider calls');
-      assert.equal(countStoredOrders(), 0, 'rejected I-JSON / 413 requests must create zero fulfilled/pending order rows');
+      assert.equal(x402BoundaryStore.listReceipts(boundarySlug).length, 0, 'boundary requests must create zero receipts');
       assert.equal(x402BoundaryStore.getService(boundarySlug)?.invocationsCount, 0, 'invocationsCount must stay 0');
+
+      // Positive control after all zero-effect checks. Reuse the same synthetic payment.
+      const control = await savedFetch('http://127.0.0.1:' + port + '/x402/services/' + boundarySlug + '/invoke', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'PAYMENT-SIGNATURE': fakePaidHeader },
+        body: JSON.stringify({ prompt: 'control' }),
+      });
+      await control.text();
+      assert.equal(control.status, 200, 'the valid control must complete with the mocked verifier and MCP provider');
+      assert.equal(verifierCalls, 1, 'control must reach the verifier exactly once');
+      assert.equal(providerCalls, 1, 'control must reach the MCP transport exactly once');
+      assert.equal(x402BoundaryStore.listReceipts(boundarySlug).length, 1, 'control must create one receipt');
+      assert.ok(!readFileSync(boundaryPersistPath).equals(beforeRequests), 'control must change persisted marketplace data');
     } finally {
+      globalThis.fetch = savedFetch;
       await boundaryLobby.close();
       rmSync(boundaryTmpDir, { recursive: true, force: true });
     }
