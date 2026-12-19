@@ -95,19 +95,37 @@ jobs:
           if [ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
             unset TAURI_SIGNING_PRIVATE_KEY
           fi
-          npx tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
-
-      - name: Ad-hoc sign macOS .app when no Apple Developer ID secret is configured
-        if: matrix.os == 'macos-latest'
-        env:
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-        run: |
-          if [ -z "$APPLE_CERTIFICATE" ]; then
-            APP_BUNDLE=$(find apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle/macos -maxdepth 1 -name '*.app' | head -n 1)
-            if [ -n "$APP_BUNDLE" ]; then
-              codesign --force --deep --sign - "$APP_BUNDLE"
-              echo "Ad-hoc signed $APP_BUNDLE for Apple Silicon compatibility"
+          if [ "${{ matrix.os }}" = "macos-latest" ] && [ -z "${APPLE_CERTIFICATE:-}" ]; then
+            # Build .app first so ad-hoc signing applies BEFORE packaging into the .dmg
+            npx tauri build --target ${{ matrix.target }} --bundles app
+            APP_BUNDLE=$(find src-tauri/target/${{ matrix.target }}/release/bundle/macos -maxdepth 1 -name '*.app' | head -n 1)
+            if [ -z "$APP_BUNDLE" ]; then
+              echo "ERROR: built macOS .app bundle not found" >&2
+              exit 1
             fi
+            # Ad-hoc sign bundled executables/sidecar resources, then sign and strictly verify the .app bundle
+            find "$APP_BUNDLE/Contents" -type f \( -name 'node' -o -name '*.dylib' -o -name '*.so' \) -exec codesign --force --sign - {} \; 2>/dev/null || true
+            codesign --force --deep --sign - "$APP_BUNDLE"
+            codesign --verify --deep --strict "$APP_BUNDLE"
+            echo "Ad-hoc signed & verified $APP_BUNDLE prior to DMG packaging"
+
+            APP_VER=$(node -p "require('./package.json').version")
+            DMG_ARCH="x64"
+            if [ "${{ matrix.target }}" = "aarch64-apple-darwin" ]; then
+              DMG_ARCH="aarch64"
+            fi
+            DMG_DIR="src-tauri/target/${{ matrix.target }}/release/bundle/dmg"
+            DMG_STAGE=$(mktemp -d)
+            mkdir -p "$DMG_DIR"
+            cp -R "$APP_BUNDLE" "$DMG_STAGE/"
+            ln -s /Applications "$DMG_STAGE/Applications"
+            DMG_OUT="$DMG_DIR/Agent OS Protocol_${APP_VER}_${DMG_ARCH}.dmg"
+            rm -f "$DMG_OUT"
+            hdiutil create -volname "Agent OS Protocol" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_OUT"
+            rm -rf "$DMG_STAGE"
+            echo "Created signed DMG: $DMG_OUT"
+          else
+            npx tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
           fi
 
       - name: Collect installer artifacts
