@@ -31,6 +31,7 @@ import {
   type RedBlueTargetOptionView,
 } from '../api';
 import { WatercoolerPanel } from './WatercoolerPanel';
+import { toast } from '../components/Toast';
 
 
 const LOCAL_ROLE_OPTIONS = ['backend', 'frontend', 'test', 'implementation', 'documentation'] as const;
@@ -278,7 +279,6 @@ export function SwarmFeast({ workspaceDir }: { workspaceDir?: string }) {
   const loading = Object.values(sectionLoading).some(Boolean);
   const setLoadingFor = useCallback((s: Section, v: boolean) => setSectionLoading((prev) => (prev[s] === v ? prev : { ...prev, [s]: v })), []);
   const [saving, setSaving] = useState(false);
-  const [errorToast, setErrorToast] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [sectionErrors, setSectionErrors] = useState<SectionErrors>({});
   const setSectionError = useCallback(
@@ -496,7 +496,6 @@ export function SwarmFeast({ workspaceDir }: { workspaceDir?: string }) {
     setPolicyTouched(true);
     if (!policy || policyErrors.length > 0) return;
     setSaving(true);
-    setErrorToast(null);
     setStatusMsg(null);
     try {
       const frontierModels = { ...(policy.frontierModels ?? {}) };
@@ -513,7 +512,7 @@ export function SwarmFeast({ workspaceDir }: { workspaceDir?: string }) {
       void loadTopology(true);
       void loadPairs();
     } catch (err) {
-      setErrorToast(parseErr(err));
+      toast.error(parseErr(err));
     } finally {
       setSaving(false);
     }
@@ -534,7 +533,6 @@ export function SwarmFeast({ workspaceDir }: { workspaceDir?: string }) {
   const handleConfirmEscalate = async () => {
     if (!policy || escalationErrors.length > 0) return;
     setSaving(true);
-    setErrorToast(null);
     setStatusMsg(null);
     setCaptureResult(null);
     try {
@@ -564,7 +562,7 @@ export function SwarmFeast({ workspaceDir }: { workspaceDir?: string }) {
         void loadTopology();
       }
     } catch (err) {
-      setErrorToast(parseErr(err));
+      toast.error(parseErr(err));
       setConfirmEscalateOpen(false);
     } finally {
       setSaving(false);
@@ -655,11 +653,10 @@ export function SwarmFeast({ workspaceDir }: { workspaceDir?: string }) {
     setBudgetTouched(true);
     if (budgetError || selectedTargets.length === 0 || !policy) {
       setConfirmSweepOpen(false);
-      if (selectedTargets.length === 0) setErrorToast('Add at least one authorized Red/Blue target.');
+      if (selectedTargets.length === 0) toast.error('Add at least one authorized Red/Blue target.');
       return;
     }
     setSaving(true);
-    setErrorToast(null);
     setStatusMsg(null);
     try {
       const res = await startRedBlueSweep({ workspaceDir: policy.workspaceId, targets: selectedTargets, budgetCapUsd: budgetNum });
@@ -673,7 +670,7 @@ export function SwarmFeast({ workspaceDir }: { workspaceDir?: string }) {
       );
       setConfirmSweepOpen(false);
     } catch (err) {
-      setErrorToast(parseErr(err));
+      toast.error(parseErr(err));
       setConfirmSweepOpen(false);
     } finally {
       setSaving(false);
@@ -682,11 +679,10 @@ export function SwarmFeast({ workspaceDir }: { workspaceDir?: string }) {
 
   const handleReview = async (finding: RedBlueFindingView, decision: 'approve' | 'reject') => {
     if (!reviewer.trim()) {
-      setErrorToast('Enter a reviewer name before approving or rejecting findings.');
+      toast.error('Enter a reviewer name before approving or rejecting findings.');
       return;
     }
     setSaving(true);
-    setErrorToast(null);
     try {
       const res = await reviewRedBlueFinding(finding.findingId, { decision, reviewer: reviewer.trim() });
       setFindings((prev) => prev.map((f) => (f.findingId === res.finding.findingId ? res.finding : f)));
@@ -694,7 +690,7 @@ export function SwarmFeast({ workspaceDir }: { workspaceDir?: string }) {
         `Finding ${decision === 'approve' ? 'approved' : 'rejected'} (nothing is applied automatically). Training reuse: ${res.finding.eligibleForTrainingReuse ? 'eligible' : `not eligible (${(res.finding.trainingEligibilityReasons ?? []).join(', ')})`}.`,
       );
     } catch (err) {
-      setErrorToast(parseErr(err));
+      toast.error(parseErr(err));
     } finally {
       setSaving(false);
     }
@@ -733,18 +729,6 @@ export function SwarmFeast({ workspaceDir }: { workspaceDir?: string }) {
           </div>
         </div>
 
-        {errorToast && (
-          <div
-            role="alert"
-            className="mt-3 flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs"
-            style={{ background: '#4c0519', color: '#ffe4e6', borderColor: '#f43f5e' }}
-          >
-            <span>{errorToast}</span>
-            <button type="button" className="wb-btn px-2 py-0.5 text-[11px]" onClick={() => setErrorToast(null)}>
-              Dismiss
-            </button>
-          </div>
-        )}
         {statusMsg && (
           <div role="status" className="mt-3 rounded-lg border px-3 py-2 text-xs" style={OK_BADGE}>
             {statusMsg}

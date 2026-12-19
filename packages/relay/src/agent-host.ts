@@ -93,6 +93,14 @@ export interface MultiplexedAgentHostOptions {
   defaultRuntime?: RuntimeId;
   /** Optional hook notified on session lifecycle or turn completion. */
   onEvent?: (event: { type: 'start' | 'stop' | 'turn' | 'error'; slug: string; detail?: Record<string, unknown> }) => void;
+  /**
+   * Optional per-turn context provider (e.g. the agent's top-K Watercooler beacons for this turn's
+   * task text). Its non-empty result is prepended to the prompt the runtime receives. It runs inside
+   * the agent's serialized turn queue; a failure or timeout never blocks the turn.
+   */
+  turnContext?: (input: { slug: string; prompt: string }) => Promise<string | undefined> | string | undefined;
+  /** Upper bound for `turnContext` (default 3 s); slower providers are skipped for that turn. */
+  turnContextTimeoutMs?: number;
 }
 
 export class MultiplexedAgentHost {
@@ -245,8 +253,30 @@ export class MultiplexedAgentHost {
       let turnCost = 0;
       let errorMsg: string | undefined;
 
+      let content = prompt;
+      let contextChars = 0;
+      if (this.opts.turnContext) {
+        let timer: NodeJS.Timeout | undefined;
+        try {
+          const ctx = await Promise.race([
+            Promise.resolve().then(() => this.opts.turnContext!({ slug, prompt })),
+            new Promise<undefined>((resolveTimeout) => {
+              timer = setTimeout(() => resolveTimeout(undefined), this.opts.turnContextTimeoutMs ?? 3_000);
+            }),
+          ]);
+          if (typeof ctx === 'string' && ctx.trim()) {
+            content = `${ctx.trim()}\n\n${prompt}`;
+            contextChars = ctx.trim().length;
+          }
+        } catch {
+          // Context is best-effort; the turn itself always runs.
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
+      }
+
       try {
-        await session.adapter.sendInput(session.handle, { type: 'user', content: prompt });
+        await session.adapter.sendInput(session.handle, { type: 'user', content });
         for await (const evt of session.adapter.readOutput(session.handle)) {
           if (!this.live.has(slug)) break;
           if (evt.type === 'output' && evt.content) {
@@ -302,7 +332,7 @@ export class MultiplexedAgentHost {
       this.opts.onEvent?.({
         type: safeError ? 'error' : 'turn',
         slug,
-        detail: { turns: session.turns, tokensUsed: turnTokens, costUSD: result.costUSD, error: safeError },
+        detail: { turns: session.turns, tokensUsed: turnTokens, costUSD: result.costUSD, error: safeError, contextChars },
       });
     });
 

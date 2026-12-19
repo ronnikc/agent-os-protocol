@@ -115,7 +115,7 @@ import {
   parseWatercoolerInt,
   parseWatercoolerTrustedKeyIds,
 } from './watercooler-bus.js';
-import { createLobbyWatercoolerAclResolver, listReadableWatercoolerRooms } from './watercooler-lobby-acl.js';
+import { createLobbyWatercoolerAclResolver, listReadableWatercoolerRooms, resolveLobbyWatercoolerAccess } from './watercooler-lobby-acl.js';
 import { WorkstationBridgeManager } from './workstation-bridge.js';
 import type { FeastDagDispatcher } from './feast-dag-dispatcher.js';
 import { InMemoryLobbyStore, type LobbyStore, type HostedAgentSpec, type LobbyWorkSession } from './store.js';
@@ -655,6 +655,16 @@ export interface LobbyServerOptions {
   /** Optional multi-user Org RBAC, invite, quorum policy, and budget manager (Phase 14). */
   orgRbac?: OrgRbacManager;
   watercoolerBus?: WatercoolerBus;
+  /**
+   * Watercooler SSE: how often a live stream re-validates its session token (expiry / server-secret
+   * rotation) and the member's live access. Default `AGENT_OS_WATERCOOLER_STREAM_RECHECK_MS` or 15 s.
+   */
+  watercoolerStreamRecheckMs?: number;
+  /**
+   * Watercooler SSE: bytes a slow consumer may leave buffered before its stream is closed (bounded
+   * memory). Default `AGENT_OS_WATERCOOLER_STREAM_MAX_BUFFER_BYTES` or 256 KiB.
+   */
+  watercoolerStreamMaxBufferedBytes?: number;
   /** Optional cross-machine workstation bridge, distributed lease & blackboard manager (Phase 14). */
   workstationBridge?: WorkstationBridgeManager;
   /**
@@ -2036,6 +2046,16 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
   const watercoolerBus = options.watercoolerBus ?? createWatercoolerBusFromEnv();
   // Watercooler membership is ALWAYS the lobby member table (active, unexpired, role, room ACL).
   watercoolerBus.setAclResolver(createLobbyWatercoolerAclResolver(store));
+  const wcStreamRecheckMs = positiveIntOption(
+    options.watercoolerStreamRecheckMs ?? process.env.AGENT_OS_WATERCOOLER_STREAM_RECHECK_MS,
+    15_000,
+    { min: 50, max: 3_600_000 },
+  );
+  const wcStreamMaxBuffered = positiveIntOption(
+    options.watercoolerStreamMaxBufferedBytes ?? process.env.AGENT_OS_WATERCOOLER_STREAM_MAX_BUFFER_BYTES,
+    256 * 1024,
+    { min: 4 * 1024, max: 64 * 1024 * 1024 },
+  );
   const workstationBridge = options.workstationBridge ?? new WorkstationBridgeManager();
   const requestDecisionHook: RequestDecisionHook | undefined =
     options.onRequestDecision ??
@@ -8194,7 +8214,30 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         return json({ agents: roster.filter(agent => agentConn.has(agent.agent_id)) });
       }
       if (sub === 'events') return json({ events: await store.listEvents(lobbyId) });
-      if (sub === 'rooms') return json({ rooms: await store.listRooms(lobbyId) });
+      if (sub === 'rooms') {
+        // Room ACL lists are membership data: like the member table (`/members`), only lobby
+        // managers see `allowed_agents` / `allowed_roles` / `external_bindings`. Everyone else who
+        // may see the lobby (public, or a private-lobby member via the gate above) gets the room
+        // names with `acl_redacted: true`, whether the room is `restricted`, and — when
+        // authenticated — their own live `can_access` verdict (same resolver as the Watercooler).
+        const rooms = await store.listRooms(lobbyId);
+        const identity = sessionIdentity(lobbyId);
+        if (identity && await isLobbyManager(store, lobbyId, identity)) return json({ rooms });
+        const redacted: Array<Record<string, unknown>> = [];
+        for (const room of rooms) {
+          const { allowed_agents, allowed_roles, external_bindings: _bindings, created_by: _by, ...rest } = room;
+          const restricted = (allowed_agents?.length ?? 0) > 0 || (allowed_roles?.length ?? 0) > 0;
+          redacted.push({
+            ...rest,
+            acl_redacted: true,
+            restricted,
+            ...(identity
+              ? { can_access: await resolveLobbyWatercoolerAccess(store, { lobbyId, roomId: room.room_id, memberId: identity, action: 'read' }) }
+              : {}),
+          });
+        }
+        return json({ rooms: redacted });
+      }
       if (sub === 'messages') {
         const roomFilter = url.searchParams.get('room_id')?.trim() || undefined;
         return json({ messages: await store.listMessages(lobbyId, roomFilter) });
@@ -8253,6 +8296,12 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       if (updated?.status !== 'active' || patch.visibility !== undefined && patch.visibility !== lobby.visibility ||
           patch.join_policy !== undefined && patch.join_policy !== lobby.join_policy || patch.allowlist !== undefined) {
         await disconnectLobbyAgents(lobbyId);
+      }
+      if (updated?.status === 'quarantined') {
+        // Quarantine ends every Watercooler stream and cached recall for the lobby immediately.
+        watercoolerBus.revokeLobby(lobbyId, 'lobby quarantined');
+      } else if (patch.status !== undefined && updated?.status !== lobby.status) {
+        await watercoolerBus.reevaluate(lobbyId);
       }
       await recordEvent(lobbyId, 'lobby_settings_updated', managementActor!, { changed: Object.keys(patch) });
       return json({ lobby: updated, actedAsAdmin: isManagementPlatformAdmin });
@@ -8460,6 +8509,14 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       const actor = sessionIdentity(lobbyId);
       if (!actor) return wcError(401, 'WATERCOOLER_AUTH_REQUIRED', 'authentication required');
       res.setHeader('Cache-Control', 'no-store');
+      const lobbyStatus = scopedLobby.status ?? 'active';
+      if (lobbyStatus === 'quarantined') {
+        return wcError(403, 'WATERCOOLER_LOBBY_QUARANTINED', 'This lobby is quarantined; the Watercooler is unavailable.');
+      }
+      if (req.method === 'POST' && lobbyStatus !== 'active') {
+        // Decision: a paused / closed lobby is read-only. Members may still read its history.
+        return wcError(409, 'WATERCOOLER_LOBBY_NOT_ACTIVE', `This lobby is ${lobbyStatus}; new beacons are not accepted.`);
+      }
       const allowedQuery: Record<string, readonly string[]> = {
         rooms: ['page', 'page_size'],
         stream: ['roomId'],
@@ -8486,21 +8543,74 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         if (sub === 'stream') {
           const roomId = roomParam ?? DEFAULT_ROOM_ID;
           let closed = false;
+          let headersSent = false;
           let unsubscribe: (() => void) | undefined;
-          unsubscribe = await watercoolerBus.subscribe({
+          let ping: NodeJS.Timeout | undefined;
+          let recheck: NodeJS.Timeout | undefined;
+          let recheckRunning = false;
+          const cleanup = (): void => {
+            closed = true;
+            if (ping) clearInterval(ping);
+            if (recheck) clearInterval(recheck);
+            unsubscribe?.();
+            unsubscribe = undefined;
+          };
+          // Attached BEFORE `await subscribe`: a client that disconnects while the subscription is
+          // being authorized is noticed, and the subscription is released as soon as it exists.
+          req.on('close', cleanup);
+          res.on('close', cleanup);
+          // The session token is re-validated (HMAC, expiry, lobby binding) on every event and on a
+          // timer; when it no longer resolves to the same identity the stream ends.
+          const streamBearer = bearer;
+          const tokenStillValid = (): boolean => {
+            const payload = validateSessionToken(streamBearer, lobbyId);
+            if (payload) return payload.identityRef === actor;
+            const admin = walletDiscoveryIdentity(streamBearer);
+            return Boolean(admin && isPlatformAdminDid(admin) && admin === actor);
+          };
+          const endStream = (event: string, data: Record<string, unknown>): void => {
+            if (closed) return;
+            cleanup();
+            if (!headersSent) return;
+            // A final small event, then end; a consumer that never drains is destroyed shortly after.
+            res.end(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+            const kill = setTimeout(() => res.destroy(), 5_000);
+            kill.unref?.();
+            res.once('finish', () => clearTimeout(kill));
+          };
+          // Bounded buffer: a consumer that stops reading is closed once its unsent backlog exceeds
+          // `wcStreamMaxBuffered` bytes, so server memory never grows without bound.
+          const send = (chunk: string): boolean => {
+            if (closed) return false;
+            if (res.writableLength + Buffer.byteLength(chunk) > wcStreamMaxBuffered) {
+              endStream('overflow', { code: 'WATERCOOLER_STREAM_OVERFLOW', reason: 'consumer too slow; reconnect to resume', roomId });
+              return false;
+            }
+            res.write(chunk);
+            return true;
+          };
+          const release = await watercoolerBus.subscribe({
             lobbyId,
             roomId,
             memberId: actor,
             onBeacon: (beacon) => {
-              if (!closed) res.write(`event: beacon\ndata: ${JSON.stringify(beacon)}\n\n`);
+              if (closed) return;
+              if (!tokenStillValid()) {
+                endStream('revoked', { code: 'WATERCOOLER_AUTH_EXPIRED', reason: 'session token is no longer valid', roomId });
+                return;
+              }
+              send(`event: beacon\ndata: ${JSON.stringify(beacon)}\n\n`);
             },
             onRevoked: (info) => {
-              if (closed) return;
-              closed = true;
-              res.write(`event: revoked\ndata: ${JSON.stringify({ code: WATERCOOLER_ACL_ISOLATED_CODE, reason: info.reason, roomId: info.roomId })}\n\n`);
-              res.end();
+              endStream('revoked', { code: WATERCOOLER_ACL_ISOLATED_CODE, reason: info.reason, roomId: info.roomId });
             },
           });
+          if (closed) {
+            // The client left (or was revoked) while the subscription was being authorized.
+            release();
+            return;
+          }
+          unsubscribe = release;
           res.writeHead(200, {
             'content-type': 'text/event-stream; charset=utf-8',
             'cache-control': 'no-store',
@@ -8508,17 +8618,29 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             'x-accel-buffering': 'no',
             'access-control-allow-origin': '*',
           });
-          res.write(`event: ready\ndata: ${JSON.stringify({ lobbyId, roomId, memberId: actor, signerKeyId: watercoolerBus.signer.keyId })}\n\n`);
-          const ping = setInterval(() => {
-            if (!closed) res.write(': keep-alive\n\n');
+          headersSent = true;
+          send(`event: ready\ndata: ${JSON.stringify({ lobbyId, roomId, memberId: actor, signerKeyId: watercoolerBus.signer.keyId })}\n\n`);
+          ping = setInterval(() => {
+            send(': keep-alive\n\n');
           }, 25_000);
           ping.unref?.();
-          req.on('close', () => {
-            closed = true;
-            clearInterval(ping);
-            unsubscribe?.();
-            unsubscribe = undefined;
-          });
+          recheck = setInterval(() => {
+            if (closed || recheckRunning) return;
+            if (!tokenStillValid()) {
+              endStream('revoked', { code: 'WATERCOOLER_AUTH_EXPIRED', reason: 'session token is no longer valid', roomId });
+              return;
+            }
+            recheckRunning = true;
+            void watercoolerBus
+              .authorize({ lobbyId, roomId, memberId: actor, action: 'subscribe' })
+              .then((ok) => {
+                if (!ok) endStream('revoked', { code: WATERCOOLER_ACL_ISOLATED_CODE, reason: 'membership no longer active', roomId });
+              })
+              .finally(() => {
+                recheckRunning = false;
+              });
+          }, wcStreamRecheckMs);
+          recheck.unref?.();
           return;
         }
         if (req.method === 'GET') {
@@ -10119,17 +10241,32 @@ async function readRawBody(req: IncomingMessage, maxBytes = MAX_BODY_BYTES): Pro
   return Buffer.concat(chunks).toString('utf8');
 }
 
+/** The signing key persisted beside a Watercooler state file (`<state>.signing-key.pem`). */
+export function watercoolerSigningKeyPathFor(stateFile: string): string {
+  return `${stateFile}.signing-key.pem`;
+}
+
+function positiveIntOption(raw: unknown, fallback: number, bounds: { min: number; max: number }): number {
+  const n = typeof raw === 'number' ? raw : typeof raw === 'string' && /^\d{1,10}$/.test(raw.trim()) ? Number(raw.trim()) : NaN;
+  if (!Number.isFinite(n) || !Number.isInteger(n)) return fallback;
+  return Math.min(bounds.max, Math.max(bounds.min, n));
+}
+
 /**
  * Lobby Watercooler bus from env: `AGENT_OS_WATERCOOLER_SIGNING_KEY` / `_SIGNING_KEY_FILE` (Ed25519
- * PKCS#8; ephemeral per process when unset), `AGENT_OS_WATERCOOLER_TRUSTED_KEYS` (remote signer key
+ * PKCS#8; persisted next to the state file when one is set, ephemeral per process otherwise),
+ * `AGENT_OS_WATERCOOLER_TRUSTED_KEYS` (remote signer key
  * ids) and `AGENT_OS_WATERCOOLER_STATE_FILE` (JSON persistence; in-memory when unset).
  */
-function createWatercoolerBusFromEnv(env: NodeJS.ProcessEnv = process.env): WatercoolerBus {
-  const { signer, source } = WatercoolerSigner.fromEnv(env);
+export function createWatercoolerBusFromEnv(env: NodeJS.ProcessEnv = process.env): WatercoolerBus {
+  const stateFile = env.AGENT_OS_WATERCOOLER_STATE_FILE?.trim();
+  // With a state file but no explicit key, persist a generated key NEXT TO the state file (mode
+  // 0600) and reuse it: an ephemeral key would make every persisted beacon fail verification on
+  // the next restart.
+  const { signer, source } = WatercoolerSigner.fromEnv(env, stateFile ? watercoolerSigningKeyPathFor(stateFile) : undefined);
   if (source === 'ephemeral' && isProduction()) {
     console.warn('[watercooler] No AGENT_OS_WATERCOOLER_SIGNING_KEY(_FILE) set — beacons are signed with an ephemeral per-process key.');
   }
-  const stateFile = env.AGENT_OS_WATERCOOLER_STATE_FILE?.trim();
   return new WatercoolerBus({
     signer,
     trustedKeyIds: parseWatercoolerTrustedKeyIds(env.AGENT_OS_WATERCOOLER_TRUSTED_KEYS),

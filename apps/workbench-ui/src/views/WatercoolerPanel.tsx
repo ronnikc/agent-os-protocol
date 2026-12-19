@@ -4,12 +4,18 @@
 /**
  * Agentic Watercooler stream (Sprint 37.4.0 / AO-37D).
  *
- * - Independent load / error state: a 403 (`WATERCOOLER_ACL_ISOLATED`) or any other failure is
- *   shown inline in this panel only and never blanks the surrounding view.
+ * - Errors are reported with the Workbench `toast.error` (AC7) and summarised inline in this panel
+ *   only; they never blank the surrounding view.
+ * - A failed BACKGROUND poll keeps the beacons already shown and marks the feed as stale; a failed
+ *   explicit load (room switch, page change, recall) clears the feed for that scope instead.
+ * - R-23 pager: Prev / Next over `{ data, total, page, page_size }` for the room listing (recall
+ *   mode shows the budget-capped top-K, which is not paged).
  * - Switching room reloads only the beacons; stale responses are discarded (AbortController +
  *   request id) so a slow answer for the previous room can never overwrite the current one.
  * - The live region is `aria-live="polite"`; the Pause Stream control stops polling AND silences
  *   the live region. Polling is cleaned up on unmount, room change and pause.
+ * - In Swarm Mode the Panel authenticates to the lobby with its own session; the browser never
+ *   holds a lobby token.
  * - Beacons are informational only; they never trigger actions.
  */
 
@@ -25,8 +31,10 @@ import {
   type WatercoolerContextView,
   type WatercoolerRoomView,
 } from '../api';
+import { toast } from '../components/Toast';
 
 const POLL_MS = 8_000;
+const PAGE_SIZE = 20;
 
 function parseErr(err: unknown): string {
   const maybe = err as { response?: { data?: { error?: string } }; message?: string };
@@ -51,9 +59,11 @@ export function WatercoolerPanel() {
   const [total, setTotal] = useState(0);
   const [query, setQuery] = useState('');
   const [appliedQuery, setAppliedQuery] = useState('');
+  const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [stale, setStale] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
   const [streamPaused, setStreamPaused] = useState(false);
   const [summary, setSummary] = useState('');
@@ -77,6 +87,9 @@ export function WatercoolerPanel() {
           setLoading(false);
           return;
         }
+        if (ctx.mode === 'swarm' && ctx.panelSession === false) {
+          toast.info('This Panel has no lobby session yet: link a Panel Agent ID or set AGENT_OS_LOBBY_SESSION_TOKEN to use the Swarm Watercooler.');
+        }
         const list = unwrapWatercoolerPage<WatercoolerRoomView>(await listWatercoolerRooms(ctx.lobbyId, ctrl.signal));
         if (ctrl.signal.aborted) return;
         setRooms(list);
@@ -84,7 +97,9 @@ export function WatercoolerPanel() {
         if (list.length === 0) setLoading(false);
       } catch (err) {
         if (isAbort(err) || ctrl.signal.aborted) return;
-        setError(parseErr(err));
+        const msg = parseErr(err);
+        setError(msg);
+        toast.error(msg);
         setLoading(false);
       }
     })();
@@ -102,22 +117,38 @@ export function WatercoolerPanel() {
       const seq = ++requestSeq.current;
       if (!opts.quiet) setLoading(true);
       try {
-        const res = await listWatercoolerBeacons(lobbyId, selectedRoom, appliedQuery, 1, 20, ctrl.signal);
+        const res = await listWatercoolerBeacons(lobbyId, selectedRoom, appliedQuery, appliedQuery ? 1 : page, PAGE_SIZE, ctrl.signal);
         if (seq !== requestSeq.current) return;
-        setBeacons(unwrapWatercoolerPage<InsightBeaconView>(res));
-        setTotal(typeof res.total === 'number' ? res.total : 0);
+        const rows = unwrapWatercoolerPage<InsightBeaconView>(res);
+        const nextTotal = typeof res.total === 'number' ? res.total : 0;
+        // The page we were on emptied (beacons evicted): step back instead of showing a blank page.
+        if (!appliedQuery && rows.length === 0 && page > 1 && nextTotal > 0) {
+          setPage(Math.max(1, Math.ceil(nextTotal / PAGE_SIZE)));
+          return;
+        }
+        setBeacons(rows);
+        setTotal(nextTotal);
         setError(null);
+        setStale(false);
       } catch (err) {
         if (isAbort(err) || seq !== requestSeq.current) return;
-        // Keep the panel usable; show the error inline only (e.g. 403 WATERCOOLER_ACL_ISOLATED).
-        setBeacons([]);
-        setTotal(0);
-        setError(parseErr(err));
+        const msg = parseErr(err);
+        if (opts.quiet) {
+          // Background poll failed: keep the feed already on screen and flag it as stale.
+          setStale(true);
+        } else {
+          // Explicit load for a new scope failed (e.g. 403 WATERCOOLER_ACL_ISOLATED): never show
+          // the previous scope's beacons under the new room.
+          setBeacons([]);
+          setTotal(0);
+        }
+        setError(msg);
+        toast.error(msg);
       } finally {
         if (seq === requestSeq.current) setLoading(false);
       }
     },
-    [context?.lobbyId, selectedRoom, appliedQuery],
+    [context?.lobbyId, selectedRoom, appliedQuery, page],
   );
 
   useEffect(() => {
@@ -134,6 +165,7 @@ export function WatercoolerPanel() {
     return () => window.clearInterval(id);
   }, [streamPaused, context?.lobbyId, selectedRoom, loadBeacons]);
 
+  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const currentRoom = rooms.find((r) => r.roomId === selectedRoom);
   const canPublish = Boolean(currentRoom?.canPublish);
 
@@ -153,9 +185,12 @@ export function WatercoolerPanel() {
       });
       setSummary('');
       setStatus(`Pinned signed beacon ${res.beacon.beaconId} to #${selectedRoom}.`);
-      await loadBeacons({ quiet: true });
+      if (page !== 1 && !appliedQuery) setPage(1);
+      else await loadBeacons({ quiet: true });
     } catch (err) {
-      setError(parseErr(err));
+      const msg = parseErr(err);
+      setError(msg);
+      toast.error(msg);
     } finally {
       setSaving(false);
     }
@@ -181,6 +216,7 @@ export function WatercoolerPanel() {
               disabled={rooms.length === 0}
               onChange={(e) => {
                 setSelectedRoom(e.target.value);
+                setPage(1);
                 setStatus(null);
               }}
               className="wb-panel-alt rounded border px-2 py-1 text-xs"
@@ -205,9 +241,13 @@ export function WatercoolerPanel() {
         </div>
       </div>
 
+      {/* The toast announces errors; this inline summary (not a live region) keeps the panel's state visible. */}
       {error && (
-        <div role="alert" className="mt-3 flex items-start justify-between gap-2 rounded border px-3 py-2 text-xs" style={errorStyle}>
-          <span>{error}</span>
+        <div className="mt-3 flex items-start justify-between gap-2 rounded border px-3 py-2 text-xs" style={errorStyle}>
+          <span>
+            {stale ? 'Refresh failed — showing the last loaded beacons. ' : ''}
+            {error}
+          </span>
           <button type="button" className="wb-btn px-2 py-0.5 text-[11px]" onClick={() => setError(null)}>
             Dismiss
           </button>
@@ -224,6 +264,7 @@ export function WatercoolerPanel() {
         onSubmit={(e) => {
           e.preventDefault();
           setAppliedQuery(query.trim());
+          setPage(1);
         }}
       >
         <label className="flex min-w-[200px] flex-1 flex-col gap-1">
@@ -247,6 +288,7 @@ export function WatercoolerPanel() {
             onClick={() => {
               setQuery('');
               setAppliedQuery('');
+              setPage(1);
             }}
           >
             Clear
@@ -287,10 +329,36 @@ export function WatercoolerPanel() {
         </button>
       </form>
 
-      <p className="wb-muted mt-3 text-[11px]">
-        {appliedQuery ? `Top ${beacons.length} recalled for “${appliedQuery}”` : `${total} beacon${total === 1 ? '' : 's'} in #${selectedRoom || '—'}`}
-        {streamPaused ? ' · stream paused' : ''}
-      </p>
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+        <p className="wb-muted text-[11px]">
+          {appliedQuery ? `Top ${beacons.length} recalled for “${appliedQuery}”` : `${total} beacon${total === 1 ? '' : 's'} in #${selectedRoom || '—'}`}
+          {streamPaused ? ' · stream paused' : ''}
+          {stale ? ' · stale' : ''}
+        </p>
+        {!appliedQuery && totalPages > 1 && (
+          <nav aria-label="Watercooler beacon pages" className="flex items-center gap-2 text-[11px]">
+            <button
+              type="button"
+              className="wb-btn px-2 py-0.5 text-[11px]"
+              disabled={loading || page <= 1}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+            >
+              Prev
+            </button>
+            <span className="wb-muted font-mono" aria-live="off">
+              Page {page} of {totalPages}
+            </span>
+            <button
+              type="button"
+              className="wb-btn px-2 py-0.5 text-[11px]"
+              disabled={loading || page >= totalPages}
+              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+            >
+              Next
+            </button>
+          </nav>
+        )}
+      </div>
       <ul aria-live={streamPaused ? 'off' : 'polite'} aria-atomic="false" aria-busy={loading} className="mt-2 space-y-2">
         {beacons.length === 0 ? (
           <li className="wb-muted py-3 text-xs">

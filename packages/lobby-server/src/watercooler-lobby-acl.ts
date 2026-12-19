@@ -13,6 +13,15 @@
  * Rooms: `general` always exists; any other room must exist in the lobby store. A room with an
  * `allowed_agents` / `allowed_roles` ACL admits managers, listed identities and members whose role
  * is listed. Publishing additionally requires a contributing role (not `viewer` / `observer`).
+ *
+ * Lobby status (decision, Sprint 37.4.0 fix wave):
+ * - Publishing (and ingesting remote beacons) requires an `active` lobby. The HTTP route answers
+ *   `409 WATERCOOLER_LOBBY_NOT_ACTIVE` before the bus is reached; this resolver denies it as well
+ *   so no other caller of the bus can write into a paused / closed / quarantined lobby.
+ * - Reads (list, recall, live stream) stay allowed for CURRENT members of a `paused` or `closed`
+ *   lobby: the history is part of the lobby's record, and membership is still checked live.
+ * - A `quarantined` lobby denies every Watercooler action for everyone (incl. managers): the
+ *   platform admin quarantined it as a safety measure, so nothing is read or delivered from it.
  */
 
 import { DEFAULT_ROOM_ID, type LobbyRoom } from '@agent-os-protocol/protocol-core';
@@ -33,6 +42,9 @@ function roomAdmits(room: LobbyRoom | undefined, identityRef: string, role: stri
 export async function resolveLobbyWatercoolerAccess(store: LobbyStore, q: WatercoolerAclQuery, nowMs = Date.now()): Promise<boolean> {
   const lobby = await store.getLobby(q.lobbyId);
   if (!lobby) return false;
+  const status = lobby.status ?? 'active';
+  if (status === 'quarantined') return false;
+  if (q.action === 'publish' && status !== 'active') return false;
   const member = await store.getMember(q.lobbyId, q.memberId);
   if (member && (member.status !== 'active' || (member.expires_at && Date.parse(member.expires_at) <= nowMs))) {
     // A revoked / invited / expired row always wins over any other path (incl. owner fallbacks).
