@@ -267,6 +267,27 @@ export interface ForgeMergeJob extends ForgeJobCommon {
   quantizedArtifactDigest?: string;
 }
 
+/**
+ * Recipe label a `local-training` grant may pin (`recipe`), derived from the training method.
+ * Matches the notebook recipe names where they overlap (`sft-lora`, `sft-qlora`, `dpo-lora`, `grpo-lora`).
+ */
+export function trainingRecipeFor(method: unknown): string {
+  switch (method) {
+    case 'LoRA':
+      return 'sft-lora';
+    case 'QLoRA':
+      return 'sft-qlora';
+    case 'DPO':
+      return 'dpo-lora';
+    case 'ORPO':
+      return 'orpo-lora';
+    case 'GRPO':
+      return 'grpo-lora';
+    default:
+      return '';
+  }
+}
+
 export interface ForgeResolvedDataset {
   trainPath: string;
   rowCount: number;
@@ -936,12 +957,15 @@ export class ForgeTrainingSupervisor {
     const workspaceDir = resolve(params.workspaceDir);
 
     // 1. Verify active local-training grant tied to workspace, dataset & manifest digest
+    // `baseModel` and `recipe` are always sent so a grant that pins either is enforced exactly.
     const grantCheck = params.permissionStore.checkGrant({
       grantId: params.grantId,
       workspaceDir: params.workspaceDir,
       purpose: 'local-training',
       datasetId,
       manifestDigest,
+      baseModel: typeof params.baseModel === 'string' ? params.baseModel.trim() : '',
+      recipe: trainingRecipeFor(params.hyperparams?.method),
     });
     if (!grantCheck.allowed) {
       throw new ForgeError(

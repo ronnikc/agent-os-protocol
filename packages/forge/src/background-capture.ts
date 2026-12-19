@@ -624,7 +624,11 @@ export class ForgeBackgroundCaptureQueue {
       const isDoc = ev.kind === 'memory_update' || ev.kind === 'skill_approved';
       const leakRaw = ev.kind === 'verifier_task' ? ev.prompt : isDoc ? ev.chosen : `${ev.prompt}\n${ev.chosen}`;
       const leakRed = ev.kind === 'verifier_task' ? red(ev.prompt) : isDoc ? red(ev.chosen) : `${red(ev.prompt)}\n${red(ev.chosen)}`;
-      if (heldOut.has(forgeContentHash(leakRaw)) || heldOut.has(forgeContentHash(leakRed))) {
+      // Held-out content is excluded whether it appears whole or as any single field (prompt,
+      // chosen or rejected), raw or redacted.
+      const fields = [ev.prompt, ev.chosen, ...(typeof ev.rejected === 'string' ? [ev.rejected] : [])].filter((f) => f.trim().length > 0);
+      const candidates = [leakRaw, leakRed, ...fields, ...fields.map(red)];
+      if (candidates.some((text) => heldOut.has(forgeContentHash(text)))) {
         heldOutDropped++;
         continue;
       }

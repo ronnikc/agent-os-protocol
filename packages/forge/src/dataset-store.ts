@@ -367,19 +367,25 @@ export function withdrawForgeDatasetRows(params: {
   workspaceDir: string;
   grantId?: string;
   sourceId?: string;
+  /** Rows whose source matches any of these patterns (a data-bound grant's `eligibleSources`). */
+  sourcePatterns?: readonly string[];
+  /** Restrict the withdrawal to one dataset (a data-bound grant's `datasetId`). */
+  datasetId?: string;
   reason: string;
   nowMs?: number;
 }): ForgeDatasetWithdrawalResult {
   const nowMs = params.nowMs ?? Date.now();
   const at = new Date(nowMs).toISOString();
   const result: ForgeDatasetWithdrawalResult = { affectedDatasetIds: [], withdrawnRows: 0 };
-  if (!params.grantId && !params.sourceId) return result;
+  const patterns = (params.sourcePatterns ?? []).filter((p) => typeof p === 'string' && p.trim().length > 0);
+  if (!params.grantId && !params.sourceId && patterns.length === 0) return result;
   let ids: string[];
   try {
     ids = listForgeDatasetIds(params.workspaceDir);
   } catch {
     return result;
   }
+  if (params.datasetId !== undefined) ids = ids.filter((id) => id === params.datasetId);
   for (const id of ids) {
     let manifest: ForgeDatasetManifest;
     try {
@@ -392,7 +398,8 @@ export function withdrawForgeDatasetRows(params: {
       if (!isActiveLineage(rec)) continue;
       const byGrant = Boolean(params.grantId && (rec.grantId === params.grantId || manifest.grantId === params.grantId));
       const bySource = Boolean(params.sourceId && sourceMatchesPattern(rec.sourceId, params.sourceId));
-      if (byGrant || bySource) matchIds.add(rec.rowId);
+      const byPattern = patterns.some((p) => sourceMatchesPattern(rec.sourceId, p));
+      if (byGrant || bySource || byPattern) matchIds.add(rec.rowId);
     }
     if (matchIds.size === 0) continue;
     const removed = rewriteDatasetWithout(
@@ -499,4 +506,86 @@ export function collectWorkspaceHeldOutHashes(workspaceDir: string): Set<string>
     }
   }
   return out;
+}
+
+export const FORGE_PERMITTABLE_DATASET_USES = ['local-training', 'notebook-export'] as const;
+export type ForgePermittableDatasetUse = (typeof FORGE_PERMITTABLE_DATASET_USES)[number];
+
+export interface ForgeDatasetUseApprovalResult {
+  datasetId: string;
+  previousDigest: string;
+  manifestDigest: string;
+  uses: ForgePermittableDatasetUse[];
+  rowCount: number;
+}
+
+/**
+ * Explicit owner approval that widens the `permittedUses` of every active row in a dataset
+ * (for example, letting background-capture rows be used for local training or notebook export).
+ *
+ * Capture alone never grants training rights; this is the separate, deliberate step. The dataset
+ * is verified first (recomputed digest == `manifestDigest`, file + row hashes), the approval is
+ * recorded in `useApprovals`, and the manifest is re-digested, so any grant bound to the previous
+ * digest stops matching and a new data-bound grant must be issued for the new digest.
+ * `provider-reuse` and `background-capture` can never be added here.
+ */
+export function permitForgeDatasetUses(params: {
+  workspaceDir: string;
+  datasetId: string;
+  manifestDigest: string;
+  uses: readonly string[];
+  approvedBy: string;
+  nowMs?: number;
+}): ForgeDatasetUseApprovalResult {
+  const uses = [...new Set(params.uses)];
+  if (uses.length === 0 || !uses.every((u) => (FORGE_PERMITTABLE_DATASET_USES as readonly string[]).includes(u))) {
+    throw new ForgeError(
+      'FORGE_INVALID_DATASET_USE',
+      `uses must be a non-empty subset of ${FORGE_PERMITTABLE_DATASET_USES.join(', ')}.`,
+      400,
+    );
+  }
+  const approvedBy = typeof params.approvedBy === 'string' ? params.approvedBy.trim().slice(0, 200) : '';
+  if (!approvedBy) {
+    throw new ForgeError('FORGE_INVALID_DATASET_USE', 'approvedBy is required.', 400);
+  }
+  const nowMs = params.nowMs ?? Date.now();
+  // Full verification of every split (throws on digest / file / row hash mismatch or legacy schema).
+  for (const split of FORGE_DATASET_SPLITS) {
+    loadVerifiedForgeDataset({
+      workspaceDir: params.workspaceDir,
+      datasetId: params.datasetId,
+      manifestDigest: params.manifestDigest,
+      split,
+      nowMs,
+    });
+  }
+  const manifest = readForgeDatasetManifest(params.workspaceDir, params.datasetId);
+  let rowCount = 0;
+  for (const rec of manifest.lineage) {
+    if (!isActiveLineage(rec)) continue;
+    const next = new Set<ForgePermissionPurpose>(rec.permittedUses);
+    for (const u of uses) next.add(u as ForgePermissionPurpose);
+    rec.permittedUses = [...next].sort();
+    rowCount++;
+  }
+  if (rowCount === 0) {
+    throw new ForgeError('FORGE_DATASET_EMPTY', `Dataset '${params.datasetId}' has no active rows to permit.`, 409);
+  }
+  const at = new Date(nowMs).toISOString();
+  manifest.useApprovals = [
+    ...(manifest.useApprovals ?? []),
+    { at, approvedBy, uses: [...uses].sort() as ForgePermissionPurpose[], previousDigest: params.manifestDigest, rowCount },
+  ];
+  manifest.updatedAt = at;
+  manifest.manifestDigest = computeDatasetManifestDigest(manifest);
+  const dir = resolveForgeDatasetDir(params.workspaceDir, params.datasetId);
+  atomicWriteFile(join(dir, FORGE_MANIFEST_FILENAME), JSON.stringify(manifest, null, 2));
+  return {
+    datasetId: params.datasetId,
+    previousDigest: params.manifestDigest,
+    manifestDigest: manifest.manifestDigest,
+    uses: [...uses].sort() as ForgePermittableDatasetUse[],
+    rowCount,
+  };
 }

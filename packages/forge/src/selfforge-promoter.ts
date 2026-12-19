@@ -33,6 +33,7 @@ import {
   type DecisionReceipt,
 } from '@agent-os-protocol/protocol-core';
 import { ForgeError } from './permissions-and-lineage.js';
+import { sha256Hex } from './forge-paths.js';
 import {
   EVAL_REPORT_INCOMPLETE_CODE,
   EVAL_REPORT_TAMPERED_CODE,
@@ -43,7 +44,6 @@ import {
   isEvalReportId,
   isSha256Hex,
   runSelfForgeEvaluation,
-  sha256Hex,
   verifyFrozenSelfForgeSuite,
   writeFileAtomicSync,
   type SelfForgeAbEvalRunner,

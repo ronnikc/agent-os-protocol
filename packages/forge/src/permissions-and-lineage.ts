@@ -20,7 +20,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { computeDatasetManifestDigest, withdrawForgeDatasetRows } from './dataset-store.js';
 import { ForgeError } from './forge-errors.js';
@@ -174,6 +174,12 @@ export interface ForgeDatasetManifest {
   policyRevision?: string;
   withdrawals?: Array<{ at: string; reason: string; grantId?: string; sourceId?: string; rowIds: string[] }>;
   reviewRequired?: boolean;
+  /**
+   * Explicit owner approvals that widened the rows' `permittedUses` (e.g. letting background-capture
+   * rows be used for local training). Each approval re-digests the manifest, so grants bound to the
+   * earlier digest no longer match.
+   */
+  useApprovals?: Array<{ at: string; approvedBy: string; uses: ForgePermissionPurpose[]; previousDigest: string; rowCount: number }>;
   lineage: ForgeLineageRecord[];
   manifestDigest: string;
 }
@@ -284,13 +290,60 @@ export class ForgePermissionStore {
   private readonly grants = new Map<string, ForgePermissionGrant>();
   private readonly revocationListeners = new Set<ForgeGrantRevocationListener>();
 
+  private diskMtimeMs = -1;
+  private diskSize = -1;
+
   constructor(private readonly stateFilePath?: string) {
-    if (stateFilePath && existsSync(stateFilePath)) {
-      const parsed = JSON.parse(readFileSync(stateFilePath, 'utf8')) as {
-        grants?: unknown[];
-      };
-      for (const g of parsed.grants ?? []) {
-        if (isValidStoredGrant(g)) this.grants.set(g.grantId, g);
+    this.syncFromDisk();
+  }
+
+  /**
+   * Re-reads the state file when another process (the Panel, the CLI) changed it, so grants issued
+   * or revoked elsewhere take effect here without a restart. Grants revoked on disk fire the
+   * revocation listeners (e.g. the capture queue purges). An unreadable file keeps the last state.
+   */
+  private syncFromDisk(): void {
+    if (!this.stateFilePath) return;
+    let st: { mtimeMs: number; size: number } | undefined;
+    try {
+      st = statSync(this.stateFilePath, { throwIfNoEntry: false }) ?? undefined;
+    } catch {
+      return;
+    }
+    if (!st) return;
+    if (st.mtimeMs === this.diskMtimeMs && st.size === this.diskSize) return;
+    let parsed: { grants?: unknown[] };
+    try {
+      parsed = JSON.parse(readFileSync(this.stateFilePath, 'utf8')) as { grants?: unknown[] };
+    } catch {
+      return;
+    }
+    this.diskMtimeMs = st.mtimeMs;
+    this.diskSize = st.size;
+    const newlyRevoked: ForgePermissionGrant[] = [];
+    const next = new Map<string, ForgePermissionGrant>();
+    for (const g of parsed.grants ?? []) {
+      if (!isValidStoredGrant(g)) continue;
+      const prev = this.grants.get(g.grantId);
+      if (prev && !prev.revokedAt && g.revokedAt) newlyRevoked.push(g);
+      next.set(g.grantId, g);
+    }
+    // A grant this process revoked must stay revoked even if the file predates it.
+    for (const [id, prev] of this.grants) {
+      const cur = next.get(id);
+      if (prev.revokedAt && cur && !cur.revokedAt) next.set(id, prev);
+    }
+    this.grants.clear();
+    for (const [id, g] of next) this.grants.set(id, g);
+    for (const g of newlyRevoked) this.notifyRevoked(g);
+  }
+
+  private notifyRevoked(grant: ForgePermissionGrant): void {
+    for (const listener of this.revocationListeners) {
+      try {
+        listener(copyGrant(grant));
+      } catch {
+        // listeners must never break revocation
       }
     }
   }
@@ -301,6 +354,14 @@ export class ForgePermissionStore {
       schemaVersion: '1.0',
       grants: [...this.grants.values()],
     });
+    try {
+      const st = statSync(this.stateFilePath);
+      this.diskMtimeMs = st.mtimeMs;
+      this.diskSize = st.size;
+    } catch {
+      this.diskMtimeMs = -1;
+      this.diskSize = -1;
+    }
   }
 
   /** Registers a listener invoked whenever a grant is revoked / withdrawn. Returns an unsubscribe fn. */
@@ -325,6 +386,7 @@ export class ForgePermissionStore {
     expiresAt?: string;
     nowMs?: number;
   }): ForgePermissionGrant {
+    this.syncFromDisk();
     if (!FORGE_PERMISSION_PURPOSES.includes(params.purpose)) {
       throw invalid(`Invalid Forge permission purpose '${String(params.purpose)}'.`);
     }
@@ -387,11 +449,13 @@ export class ForgePermissionStore {
   }
 
   getGrant(grantId: string): ForgePermissionGrant | null {
+    this.syncFromDisk();
     const g = this.grants.get(grantId);
     return g ? copyGrant(g) : null;
   }
 
   checkGrant(req: ForgePermissionCheckRequest): ForgePermissionCheckResult {
+    this.syncFromDisk();
     const deny = (reason: string): ForgePermissionCheckResult => ({ allowed: false, code: FORGE_PERMISSION_DENIED_CODE, reason });
     if (!req.grantId) {
       return deny(`Missing required grantId for Forge purpose '${req.purpose}'.`);
@@ -456,24 +520,20 @@ export class ForgePermissionStore {
   }
 
   revokeGrant(grantId: string, reason = 'owner_revoked', nowMs = Date.now()): ForgePermissionGrant | null {
+    this.syncFromDisk();
     const grant = this.grants.get(grantId);
     if (!grant) return null;
     if (!grant.revokedAt) {
       grant.revokedAt = new Date(nowMs).toISOString();
       grant.revocationReason = reason;
       this.persist();
-      for (const listener of this.revocationListeners) {
-        try {
-          listener(copyGrant(grant));
-        } catch {
-          // listeners must never break revocation
-        }
-      }
+      this.notifyRevoked(grant);
     }
     return copyGrant(grant);
   }
 
   listGrants(workspaceDir?: string): ForgePermissionGrant[] {
+    this.syncFromDisk();
     const list = [...this.grants.values()];
     const filtered = workspaceDir
       ? list.filter((g) => workspacesEqual(g.workspaceDir, workspaceDir))
@@ -483,6 +543,7 @@ export class ForgePermissionStore {
 
   /** Returns the first active (non-revoked, unexpired) grant for `purpose` in `workspaceDir`. */
   findActiveGrant(workspaceDir: string, purpose: ForgePermissionPurpose, nowMs = Date.now()): ForgePermissionGrant | null {
+    this.syncFromDisk();
     for (const g of this.grants.values()) {
       if (g.purpose !== purpose || g.revokedAt) continue;
       const exp = Date.parse(g.expiresAt);
@@ -526,6 +587,19 @@ export class ForgePermissionStore {
       });
       affectedDatasetIds = res.affectedDatasetIds;
       persistedWithdrawnRows = res.withdrawnRows;
+      // A data-bound grant covers the rows of its dataset whose source it lists, even though those
+      // rows were compiled before the grant existed (their lineage carries no grant id).
+      if (grant?.datasetId && grant.eligibleSources.length > 0) {
+        const bound = withdrawForgeDatasetRows({
+          workspaceDir: ws,
+          datasetId: grant.datasetId,
+          sourcePatterns: grant.eligibleSources,
+          reason,
+          nowMs,
+        });
+        affectedDatasetIds = [...new Set([...affectedDatasetIds, ...bound.affectedDatasetIds])];
+        persistedWithdrawnRows += bound.withdrawnRows;
+      }
     }
     const affected = new Set(affectedDatasetIds);
     const sourceHit = (ids?: readonly string[]): boolean =>

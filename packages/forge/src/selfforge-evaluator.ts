@@ -24,7 +24,7 @@
  *   recomputes its digest; it never accepts a report body from a client.
  */
 
-import { createHash, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import {
   closeSync,
   existsSync,
@@ -39,6 +39,7 @@ import {
 import { dirname, join } from 'node:path';
 import { canonicalDecisionJson } from '@agent-os-protocol/protocol-core';
 import { ForgeError } from './permissions-and-lineage.js';
+import { sha256Hex } from './forge-paths.js';
 
 export const EVAL_REGRESSION_BLOCKED_CODE = 'EVAL_REGRESSION_BLOCKED' as const;
 export const EVAL_REPORT_INCOMPLETE_CODE = 'EVAL_REPORT_INCOMPLETE' as const;
@@ -68,10 +69,6 @@ const MAX_SCORER_CHILDREN = 16;
 const MAX_TRIALS = 50;
 const DEFAULT_CASE_TIMEOUT_MS = 120_000;
 const PASS_RATE_EPSILON = 1e-9;
-
-export function sha256Hex(input: string): string {
-  return createHash('sha256').update(input, 'utf8').digest('hex');
-}
 
 export function isSha256Hex(value: unknown): value is string {
   return typeof value === 'string' && SHA256_HEX_RE.test(value);
