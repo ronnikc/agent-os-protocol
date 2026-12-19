@@ -530,11 +530,12 @@ async function renderWizardModal() {
     cachedWallet = res.wallet;
     if (saveKeychain && window.__TAURI__?.core?.invoke && cachedWallet?.walletId) {
       try {
-        const exp = await fetch('/api/wallet/keychain/export-key', {
+        // fetchJson carries the paired operator session (the unlock key leaves only to the operator).
+        const exp = await fetchJson('/api/wallet/keychain/export-key', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'X-Agent-OS-Desktop': '1' },
           body: '{}',
-        }).then(r => r.json());
+        });
         if (exp?.ok && exp.unlockKeyHex) {
           await window.__TAURI__.core.invoke('wallet_seal_unlock_key', {
             walletId: cachedWallet.walletId,

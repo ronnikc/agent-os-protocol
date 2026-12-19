@@ -796,6 +796,7 @@ export interface PanelResponse {
   status: number;
   text: string;
   json: Record<string, unknown>;
+  headers?: Record<string, string | string[] | undefined>;
 }
 
 export interface ControllerPanel {
@@ -808,6 +809,17 @@ export interface ControllerPanel {
   raw(method: string, path: string, body?: unknown): Promise<PanelResponse>;
   /** Whether an operator factor was needed and obtained (`session` header / `none`). */
   operatorFactor(): 'session' | 'none';
+  /** Pair now (idempotent). Resolves true once the operator factor is held. */
+  pair(): Promise<boolean>;
+  /**
+   * Request WITHOUT the operator factor, as a same-user agent process would send it (it may forge a
+   * loopback Host and a same-origin Origin, but never holds the per-boot operator secret).
+   */
+  unpaired(method: string, path: string, body?: unknown, extraHeaders?: Record<string, string>): Promise<PanelResponse>;
+  /** The paired operator session secret (tests only; never print it). Undefined before pairing. */
+  operatorSession(): string | undefined;
+  /** Unused one-time pairing codes printed by the Panel (newest last). */
+  pairCodes(): string[];
   stop(): Promise<void>;
 }
 
@@ -838,7 +850,7 @@ function panelHttp(port: number, method: string, path: string, body: unknown, he
             // not JSON
           }
           const sc = res.headers['set-cookie'];
-          resolveReq({ status: res.statusCode ?? 0, text, json, setCookie: Array.isArray(sc) ? sc : sc ? [sc] : [] });
+          resolveReq({ status: res.statusCode ?? 0, text, json, headers: res.headers, setCookie: Array.isArray(sc) ? sc : sc ? [sc] : [] });
         });
       },
     );
@@ -890,11 +902,11 @@ export async function bootControllerPanel(options: { port?: number; env: Record<
     ...(operatorSession ? { 'X-Agent-OS-Operator-Session': operatorSession } : {}),
   });
 
+  const pairCodes = (): string[] => [...out.matchAll(/\/workbench\/pair#code=([A-Za-z0-9_~.-]+)/g)].map((m) => m[1]!);
   async function obtainFactor(): Promise<boolean> {
     // One-time pairing code printed by the Panel (`.../workbench/pair#code=<code>`); the pairing POST
     // returns the per-boot operator session secret once, in its JSON body (no cookie is ever set).
-    const codes = [...out.matchAll(/\/workbench\/pair#code=([A-Za-z0-9_~.-]+)/g)].map((m) => m[1]!);
-    for (const code of codes.reverse()) {
+    for (const code of pairCodes().reverse()) {
       const r = await panelHttp(port, 'POST', '/api/workbench/operator/pair', { code }, { Origin: origin });
       if (r.status === 200 && typeof r.json.operatorSession === 'string') {
         operatorSession = r.json.operatorSession;
@@ -919,6 +931,23 @@ export async function bootControllerPanel(options: { port?: number; env: Record<
       return r;
     },
     operatorFactor: () => factor,
+    async pair() {
+      if (factor === 'session') return true;
+      const deadlinePair = Date.now() + 20_000;
+      while (Date.now() < deadlinePair) {
+        if (await obtainFactor()) return true;
+        await new Promise((r) => setTimeout(r, 200));
+      }
+      return false;
+    },
+    unpaired: (method, path, body, extraHeaders = {}) => {
+      // An empty-string value removes the header (e.g. `{ Origin: '' }` sends no Origin at all).
+      const h: Record<string, string> = { Origin: origin, ...extraHeaders };
+      for (const k of Object.keys(h)) if (h[k] === '') delete h[k];
+      return panelHttp(port, method, path, body, h);
+    },
+    operatorSession: () => operatorSession || undefined,
+    pairCodes,
     async stop() {
       if (child.exitCode !== null || child.signalCode !== null) return;
       child.kill('SIGTERM');

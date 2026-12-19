@@ -15,6 +15,13 @@ import {
 } from '@agent-os-protocol/local-wallet';
 import { handleWalletVaultRoutes } from './panel-routes/wallet-vault-routes.js';
 
+/**
+ * These route-level checks exercise wallet behaviour as the PAIRED human operator. The operator factor
+ * itself (403 CONTROLLER_OPERATOR_TOKEN_REQUIRED for unpaired loopback clients) is enforced on the real
+ * Panel by verify-phase37-owner-consent.
+ */
+const PAIRED_OPERATOR = { isOperatorBrowserRequest: (): boolean => true };
+
 const REPO_ROOT = resolve(import.meta.dirname ?? __dirname, '../..');
 let passed = 0;
 let failed = 0;
@@ -54,7 +61,7 @@ async function main(): Promise<void> {
           matchRoute: () => null,
           broadcastWs: () => {},
         },
-        { getVault: () => vault },
+        { getVault: () => vault, operator: PAIRED_OPERATOR },
       );
       return { code, data };
     };
@@ -110,7 +117,7 @@ async function main(): Promise<void> {
           matchRoute: () => null,
           broadcastWs: () => {},
         },
-        { getVault: () => vault, walletConnectBridge: active },
+        { getVault: () => vault, walletConnectBridge: active, operator: PAIRED_OPERATOR },
       );
       return { code, data };
     };

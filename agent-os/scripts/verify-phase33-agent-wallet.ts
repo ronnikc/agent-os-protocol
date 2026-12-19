@@ -46,6 +46,13 @@ import {
   resolvePanelSpendApproval,
 } from '../../apps/panel/js/agent-wallet-wizard.js';
 
+/**
+ * These route-level checks exercise wallet behaviour as the PAIRED human operator. The operator factor
+ * itself (403 CONTROLLER_OPERATOR_TOKEN_REQUIRED for unpaired loopback clients) is enforced on the real
+ * Panel by verify-phase37-owner-consent.
+ */
+const PAIRED_OPERATOR = { isOperatorBrowserRequest: (): boolean => true };
+
 async function main(): Promise<void> {
   console.log('\n=== Phase 33: Seamless Concordium Agent Wallets & WalletConnect CAIP-397 (CWP) Gate ===');
   const tmpDir = mkdtempSync(join(tmpdir(), 'agent-os-phase33-'));
@@ -205,6 +212,7 @@ process.exit(2);
         {
           getVault: () => vault,
           getVaultPath: () => vaultPath,
+          operator: PAIRED_OPERATOR,
           walletConnectBridge: wcBridge,
           agentWalletLockManager: lockManager,
           linkedWalletRegistry: linkedWallets,

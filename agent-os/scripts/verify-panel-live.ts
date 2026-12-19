@@ -58,6 +58,8 @@ async function main(): Promise<void> {
 
   let stderrBuf = '';
   child.stderr?.on('data', (d) => { stderrBuf += d.toString(); });
+  let stdoutBuf = '';
+  child.stdout?.on('data', (d) => { stdoutBuf += d.toString(); });
 
   try {
     const boundPort = await new Promise<number>((resolveReady, rejectReady) => {
@@ -83,8 +85,31 @@ async function main(): Promise<void> {
     await check('Panel SPA root serves HTML cleanly', async () => {
       const res = await fetch(`${base}/`);
       assert.equal(res.status, 200);
+      const csp = res.headers.get('content-security-policy') ?? '';
+      assert.match(csp, /script-src 'self'(;|$)/, 'legacy Panel is served under a strict script-src');
       const html = await res.text();
       assert.ok(html.includes('tab-requests'));
+    });
+
+    // The human operator pairs with the one-time code printed in the terminal; approval decisions
+    // need that factor (loopback alone is not owner consent).
+    let operatorSession = '';
+    await check('Operator pairs with the printed one-time code', async () => {
+      const deadline = Date.now() + 20_000;
+      while (!operatorSession && Date.now() < deadline) {
+        const code = /\/workbench\/pair#code=([A-Za-z0-9_~.-]+)/.exec(stdoutBuf)?.[1];
+        if (code) {
+          const pr = await fetch(`${base}/api/workbench/operator/pair`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Origin: base },
+            body: JSON.stringify({ code }),
+          });
+          const pj = (await pr.json().catch(() => ({}))) as { operatorSession?: string };
+          if (pr.status === 200 && typeof pj.operatorSession === 'string') operatorSession = pj.operatorSession;
+        }
+        if (!operatorSession) await new Promise((r) => setTimeout(r, 200));
+      }
+      assert.ok(operatorSession, 'pairing succeeds');
     });
 
     const getRoutes: Array<[string, string]> = [
@@ -127,9 +152,16 @@ async function main(): Promise<void> {
       const subJson = (await subRes.json()) as { ok: boolean; handoff: { id: string } };
       assert.equal(subJson.ok, true);
 
+      const agentDecide = await fetch(`${base}/api/approvals/unified/decide`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: base },
+        body: JSON.stringify({ source: 'handoff', sourceId: subJson.handoff.id, decision: 'approved' }),
+      });
+      assert.equal(agentDecide.status, 403, 'an unpaired loopback client cannot approve');
+
       const decideRes = await fetch(`${base}/api/approvals/unified/decide`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', Origin: base, 'X-Agent-OS-Operator-Session': operatorSession },
         body: JSON.stringify({
           source: 'handoff',
           sourceId: subJson.handoff.id,

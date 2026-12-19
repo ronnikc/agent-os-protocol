@@ -31,6 +31,9 @@ import {
 } from '@agent-os-protocol/local-wallet';
 import { handleWalletVaultRoutes } from './panel-routes/wallet-vault-routes.js';
 
+/** Route checks run as the PAIRED human operator; the operator gate itself is covered on the real Panel by verify-phase37-owner-consent. */
+const PAIRED_OPERATOR = { isOperatorBrowserRequest: (): boolean => true };
+
 const REPO_ROOT = resolve(import.meta.dirname ?? __dirname, '../..');
 let passed = 0;
 let failed = 0;
@@ -216,7 +219,7 @@ async function main(): Promise<void> {
           matchRoute: () => null,
           broadcastWs: () => {},
         },
-        {
+        { operator: PAIRED_OPERATOR,
           getVault: () => vault,
           fetchFn: mockFetch,
           buildIdentityRequest: () => ({ v: 1, value: { routeMock: true } }),

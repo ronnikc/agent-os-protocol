@@ -45,7 +45,7 @@ import { handleWalletVaultRoutes } from './panel-routes/wallet-vault-routes.js';
 import { handleWorkbenchRoutes } from './panel-routes/workbench-routes.js';
 import { handleForgeRoutes } from './panel-routes/forge-routes.js';
 import { handleIsolationRoutes } from './panel-routes/isolation-routes.js';
-import { OPERATOR_PAIR_PATH, OperatorAuthority, handleOperatorRoutes } from './panel-routes/operator-auth.js';
+import { OPERATOR_PAIR_PATH, OperatorAuthority, handleOperatorRoutes, refuseWithoutOperator } from './panel-routes/operator-auth.js';
 import {
   createDefaultFeastRuntime,
   createFeastFrontierTaskExecutor,
@@ -149,16 +149,20 @@ import {
   isValidJogRunnerTier,
   redactSensitiveText,
   resolvePanelAssetTarget,
+  buildPanelContentSecurityPolicy,
   resolveRuntimePaths,
   resolveWorkspaceSafePath,
   scanAndSanitizeUntrustedInput,
   searchWorkspaceFiles,
   validateLobbyMessageContent,
+  isLobbyMessageType,
+  LOBBY_MESSAGE_TYPES,
   verifyDesktopSessionRequest,
   computeRequestTermsDigest,
   extractRequestMandateRef,
   extractRequestTerms,
   type AgentToLobbyMessage,
+  type LobbyMessage,
   type DecisionOutcome,
   type DecisionReceipt,
   type JogRunnerTier,
@@ -918,7 +922,11 @@ async function connectLobbyWs(): Promise<void> {
         }
         if (msg.type === 'lobby-message-received') {
           const lobbyMsg = msg.message || msg;
-          broadcastWs('lobby-message', { ...lobbyMsg, lobby_id: lobbyClient?.lobbyId ?? lobbyId });
+          broadcastWs('lobby-message', {
+            ...lobbyMsg,
+            message_type: isLobbyMessageType(lobbyMsg.message_type) ? lobbyMsg.message_type : 'chat',
+            lobby_id: lobbyClient?.lobbyId ?? lobbyId,
+          });
           if (lobbyMsg.content) {
             const fromName = lobbyMsg.from_display_name || stagingAgentNames.get(lobbyMsg.from_agent_id) || lobbyMsg.from_agent_id || '?';
             const toName = lobbyMsg.to_agent_id === 'all' ? '*' : (lobbyMsg.to_display_name || stagingAgentNames.get(lobbyMsg.to_agent_id) || lobbyMsg.to_agent_id || '*');
@@ -931,8 +939,8 @@ async function connectLobbyWs(): Promise<void> {
               to: toName,
               to_agent_id: lobbyMsg.to_agent_id,
               to_display_name: toName,
-              type: lobbyMsg.message_type || 'chat',
-              message_type: lobbyMsg.message_type || 'chat',
+              type: isLobbyMessageType(lobbyMsg.message_type) ? lobbyMsg.message_type : 'chat',
+              message_type: isLobbyMessageType(lobbyMsg.message_type) ? lobbyMsg.message_type : 'chat',
               content: lobbyMsg.content,
               source: 'lobby',
             };
@@ -1255,7 +1263,9 @@ function resolveStagingTargetAgentId(targetRef: string): string {
   return targetRef;
 }
 
-function sendLobbyMessage(content: string, toAgentId = 'all', messageType = 'chat'): boolean {
+function sendLobbyMessage(content: string, toAgentId = 'all', requestedType = 'chat'): boolean {
+  // Only protocol message types ever leave the Panel (they are rendered by every lobby UI).
+  const messageType: LobbyMessage['message_type'] = isLobbyMessageType(requestedType) ? requestedType : 'chat';
   const validated = validateLobbyMessageContent(content);
   if (!validated.ok) {
     console.warn(`Lobby message rejected by guardrails: ${validated.error}`);
@@ -1306,7 +1316,7 @@ function sendLobbyMessage(content: string, toAgentId = 'all', messageType = 'cha
           type: 'lobby-message',
           content: `HAND ${panelAgentId ?? 'panel'} — needs_assignment: ${safeContent}`,
           to_agent_id: 'all',
-          message_type: messageType as any,
+          message_type: messageType,
         });
         return true;
       }
@@ -1317,7 +1327,7 @@ function sendLobbyMessage(content: string, toAgentId = 'all', messageType = 'cha
       type: 'lobby-message',
       content: safeContent,
       to_agent_id: target,
-      message_type: messageType as any,
+      message_type: messageType,
     });
     return true;
   } catch (err) {
@@ -2508,7 +2518,7 @@ function matchRoute(pattern: string, path: string): Record<string, string> | nul
   return params;
 }
 
-const server = createServer(async (req, res) => {
+async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
   const url = new URL(req.url ?? '/', `http://127.0.0.1:${boundPort}`);
   const path = url.pathname;
   const method = req.method ?? 'GET';
@@ -3265,6 +3275,8 @@ const server = createServer(async (req, res) => {
         sendJson(res, { ok: true, decision, summary: workspaceFinOpsGuard.getSummary() }, 200, req);
         return;
       }
+      // Changing budgets / caps / denied tools is the owner's call (evaluate above stays open).
+      if (refuseWithoutOperator({ req, res, sendJson }, operatorAuthority, 'Changing the FinOps policy')) return;
       const updated = workspaceFinOpsGuard.updatePolicy({
         ...(typeof body.dailyBudgetUsd === 'number' ? { dailyBudgetUsd: body.dailyBudgetUsd } : {}),
         ...(typeof body.monthlyBudgetUsd === 'number' ? { monthlyBudgetUsd: body.monthlyBudgetUsd } : {}),
@@ -3359,6 +3371,7 @@ const server = createServer(async (req, res) => {
         unifiedReceiptStore,
         localRequestDecisionHook,
         recordLocalRequestDecision,
+        operator: operatorAuthority,
       },
     )
   ) {
@@ -3474,6 +3487,7 @@ const server = createServer(async (req, res) => {
       getVault: () => localConcordiumVault,
       setVault: (next) => { localConcordiumVault = next; },
       getVaultPath: () => localWalletVaultPath,
+      operator: operatorAuthority,
     })
   ) {
     return;
@@ -3491,6 +3505,7 @@ const server = createServer(async (req, res) => {
       getActiveWorkspaceDir: () => activeWorkspaceDir,
       getMcpGatewayServer: resolveMcpGatewayServer,
       mcpGatewayStateDir: join(USER_DATA_DIR, 'workbench'),
+      operator: operatorAuthority,
       onEvent: (type, payload) => {
         panelEventBus.publish(type, payload);
         if (type === 'workbench_pr_published') captureWorkbenchPublish(payload);
@@ -3507,6 +3522,7 @@ const server = createServer(async (req, res) => {
       getActiveWorkspaceDir: () => activeWorkspaceDir,
       getTrustedSignerKeys: loadWorkbenchTrustedSignerKeys,
       service: forgeService,
+      operator: operatorAuthority,
     })
   ) {
     return;
@@ -3567,6 +3583,7 @@ const server = createServer(async (req, res) => {
       getSurface: () => LOCAL_EXECUTION_SURFACE,
       getActiveWorkspaceDir: () => activeWorkspaceDir,
       runtime: feastRuntime,
+      operator: operatorAuthority,
       // Real rooms of the local lobby (Local Mode); a Swarm lobby's rooms are not listed here.
       listRooms: async () =>
         activeLobbyUrl ? [] : (await localLobbyStore.listRooms(LOCAL_LOBBY_ID)).map((r) => r.room_id),
@@ -3773,6 +3790,9 @@ const server = createServer(async (req, res) => {
 
   if (path === '/api/loops/decide' && method === 'POST') {
     const body = await parseBody(req);
+    if (body.__invalid_json) return sendJson(res, { error: 'Request body is not valid JSON.', code: 'LOOP_INVALID_JSON' }, 400, req);
+    // A loop checkpoint decision is the human's: loopback alone is not owner consent.
+    if (refuseWithoutOperator({ req, res, sendJson }, operatorAuthority, 'A loop checkpoint decision')) return;
     if (typeof body.id !== 'string' || typeof body.checkpointId !== 'string' || typeof body.approve !== 'boolean') {
       return sendJson(res, { error: 'Select a current checkpoint and a decision.' }, 400);
     }
@@ -4852,8 +4872,21 @@ const server = createServer(async (req, res) => {
   if (path === '/api/messages' && method === 'POST') {
     const body = await parseBody(req);
     if (body.__body_too_large) { sendJson(res, { error: 'Message payload too large.' }, 413); return; }
+    if (body.__invalid_json) { sendJson(res, { error: 'Request body is not valid JSON.', code: 'MESSAGE_INVALID_JSON' }, 400); return; }
     const validated = validateLobbyMessageContent(String(body.content ?? ''));
     if (!validated.ok) { sendJson(res, { error: validated.error }, 400); return; }
+    // message_type (protocol enum) and the local bus `type` tag are rendered by every Panel surface:
+    // refuse anything that is not a known protocol type / a short plain tag instead of storing it.
+    if (body.message_type !== undefined && body.message_type !== null && !isLobbyMessageType(body.message_type)) {
+      sendJson(res, { error: `Invalid message_type: expected one of ${LOBBY_MESSAGE_TYPES.join(', ')}.`, code: 'MESSAGE_INVALID_TYPE' }, 400);
+      return;
+    }
+    if (body.type !== undefined && body.type !== null && (typeof body.type !== 'string' || !/^[a-z][a-z0-9_-]{0,31}$/.test(body.type))) {
+      sendJson(res, { error: 'Invalid type: expected a short lower-case tag ([a-z][a-z0-9_-]{0,31}).', code: 'MESSAGE_INVALID_TYPE' }, 400);
+      return;
+    }
+    const messageType: LobbyMessage['message_type'] = isLobbyMessageType(body.message_type) ? body.message_type : 'chat';
+    const busType = typeof body.type === 'string' ? body.type : 'finding';
     const safeContent = validated.content;
     const toAgent = body.to === '*' ? 'all' : String(body.to ?? 'all');
     const roomId = typeof body.room_id === 'string' && body.room_id.trim() ? body.room_id.trim() : DEFAULT_ROOM_ID;
@@ -4861,7 +4894,7 @@ const server = createServer(async (req, res) => {
       const lobbyId = await resolveLobbyId(req);
       if (!lobbyId) { sendJson(res, { error: 'No active lobby' }, 404); return; }
       const data = await proxyToStaging(DEFAULT_LOBBY_URL, `/api/v1/agent-lobby/lobbies/${encodeURIComponent(lobbyId)}/messages`, 'POST',
-        JSON.stringify({ to_agent_id: toAgent, message_type: body.message_type ?? 'chat', room_id: roomId, content: safeContent }), reqHeaders(req));
+        JSON.stringify({ to_agent_id: toAgent, message_type: messageType, room_id: roomId, content: safeContent }), reqHeaders(req));
       sendJson(res, data);
       return;
     }
@@ -4870,24 +4903,26 @@ const server = createServer(async (req, res) => {
       timestamp: new Date().toISOString(),
       from: body.from ?? 'panel',
       to: body.to ?? '*',
-      type: body.type ?? 'finding',
+      type: busType,
       room_id: roomId,
       content: safeContent,
     };
 
     // Send to staging lobby via WebSocket bridge (REST POST requires auth)
-    const sentToStaging = sendLobbyMessage(safeContent, toAgent, String(body.message_type ?? 'chat'));
+    const sentToStaging = sendLobbyMessage(safeContent, toAgent, messageType);
 
-    // Store in local coordinator store for room-scoped retrieval
-    await localLobbyStore.appendMessage({
+    // Store in local coordinator store for room-scoped retrieval (store API is (lobbyId, message);
+    // the old single-object call threw inside the store and the unhandled rejection killed the Panel).
+    await localLobbyStore.appendMessage(LOCAL_LOBBY_ID, {
       message_id: msg.id,
-      lobby_id: LOCAL_LOBBY_ID,
+      seq: await localLobbyStore.nextSeq(LOCAL_LOBBY_ID),
       from_agent_id: String(msg.from),
       to_agent_id: toAgent,
-      message_type: (body.message_type ?? 'chat') as any,
+      message_type: messageType,
       room_id: roomId,
       content: safeContent,
       created_at: msg.timestamp,
+      delivered: false,
     });
 
     // Always write to local bus.jsonl as mirror
@@ -5396,6 +5431,7 @@ const server = createServer(async (req, res) => {
         localLobbyStore,
         localLobbyRequestsMirror: localLobbyRequests,
         recordLocalRequestDecision,
+        operator: operatorAuthority,
       },
     )
   ) {
@@ -5791,6 +5827,14 @@ const server = createServer(async (req, res) => {
     return;
   }
 
+  // Terminal pairing link without a built Workbench UI: hand the legacy Panel page the code instead
+  // (a 302 keeps the URL fragment, so the code still never reaches this server or any log).
+  if (path === OPERATOR_PAIR_PATH && (method === 'GET' || method === 'HEAD') && !existsSync(join(WORKBENCH_UI_DIR, 'index.html'))) {
+    res.writeHead(302, { Location: '/?operatorPairing=1', 'Cache-Control': 'no-store', ...sameOriginHeader(req) });
+    res.end();
+    return;
+  }
+
   // ── Static File Serving ──
   // Select between legacy panel (default) and compiled React 19 Workbench UI (`/workbench/` or `/?workbench=1`).
   const assetTarget = resolvePanelAssetTarget({
@@ -5819,18 +5863,10 @@ const server = createServer(async (req, res) => {
         : 'no-cache, no-store, must-revalidate',
     };
     if (strictCsp) {
-      headers['Content-Security-Policy'] = [
-        "default-src 'self'",
-        "script-src 'self'",
-        "style-src 'self' 'unsafe-inline'",
-        "font-src 'self'",
-        "img-src 'self' data: blob:",
-        "connect-src 'self' http://127.0.0.1:* ws://127.0.0.1:*",
-        "object-src 'none'",
-        "base-uri 'self'",
-        "frame-ancestors 'none'",
-      ].join('; ');
+      headers['Content-Security-Policy'] = buildPanelContentSecurityPolicy({ surface, panelPort: boundPort, relayPort: RELAY_PORT });
     }
+    headers['X-Content-Type-Options'] = 'nosniff';
+    headers['Referrer-Policy'] = 'no-referrer';
     if (DESKTOP_MODE && (filePath === '/index.html') && url.searchParams.get('token')) {
       const check = verifyDesktopSessionRequest({
         expectedToken: DESKTOP_SESSION_TOKEN,
@@ -5870,17 +5906,9 @@ const server = createServer(async (req, res) => {
         'Content-Type': 'text/html',
         ...sameOriginHeader(req),
         'Cache-Control': 'no-cache, no-store, must-revalidate',
-        'Content-Security-Policy': [
-          "default-src 'self'",
-          "script-src 'self'",
-          "style-src 'self' 'unsafe-inline'",
-          "font-src 'self'",
-          "img-src 'self' data: blob:",
-          "connect-src 'self' http://127.0.0.1:* ws://127.0.0.1:*",
-          "object-src 'none'",
-          "base-uri 'self'",
-          "frame-ancestors 'none'",
-        ].join('; '),
+        'Content-Security-Policy': buildPanelContentSecurityPolicy({ surface: 'workbench', panelPort: boundPort }),
+        'X-Content-Type-Options': 'nosniff',
+        'Referrer-Policy': 'no-referrer',
       });
       res.end(readFileSync(wbIndex));
       return;
@@ -5889,6 +5917,27 @@ const server = createServer(async (req, res) => {
 
   // 404
   sendJson(res, { error: 'Not found' }, 404);
+}
+
+/**
+ * Request dispatch boundary: a rejected handler promise must never become an unhandled rejection
+ * (which exits the process: one malformed request from any local process could kill the Panel).
+ * It is logged without the request body and answered with a JSON 500 when nothing was sent yet.
+ */
+const server = createServer((req, res) => {
+  handlePanelRequest(req, res).catch((err: unknown) => {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error(`[panel] ${req.method ?? 'GET'} ${(req.url ?? '/').split('?')[0]} failed: ${message.slice(0, 300)}`);
+    if (!res.headersSent) {
+      try {
+        sendJson(res, { error: 'Internal Panel error.', code: 'PANEL_INTERNAL_ERROR' }, 500, req);
+      } catch {
+        res.destroy();
+      }
+    } else if (!res.writableEnded) {
+      res.destroy();
+    }
+  });
 });
 
 // WebSocket upgrade handler — two paths: /ws (panel clients) and /api/v1/agent-lobby/ws/agent (local lobby)

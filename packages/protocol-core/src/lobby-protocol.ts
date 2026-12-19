@@ -192,6 +192,24 @@ export type LobbyMessageType =
   | 'coordination' // Sprint/task coordination directive
   | 'system'; // System-generated (join, leave, role change)
 
+/**
+ * Every valid {@link LobbyMessageType}. `message_type` is rendered by every lobby UI (legacy Panel,
+ * hosted /panel/, chat relays), so servers MUST refuse any value outside this list rather than store
+ * client-supplied text verbatim (Sprint 37.4.0 fix wave: stored XSS through `message_type`).
+ */
+export const LOBBY_MESSAGE_TYPES: readonly LobbyMessageType[] = Object.freeze([
+  'chat',
+  'status_update',
+  'handoff',
+  'coordination',
+  'system',
+] as const);
+
+/** True when `value` is exactly one of {@link LOBBY_MESSAGE_TYPES}. */
+export function isLobbyMessageType(value: unknown): value is LobbyMessageType {
+  return typeof value === 'string' && (LOBBY_MESSAGE_TYPES as readonly string[]).includes(value);
+}
+
 /** A message in the lobby message stream. */
 export interface LobbyMessage {
   /** Unique message ID. */
