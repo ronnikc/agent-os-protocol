@@ -28,8 +28,9 @@
  *     reported usage, or the reservation is kept when no usage is reported;
  *   - `frontierModels` validated for every provider against the keyed provider's live model list;
  *   - strict query parameters on Feast GET routes, and rooms that are real (never seeded);
- *   - a restart preserves the routing policy, remaining budget and provider-terms attestations;
- *     persisted entries with unknown ids are dropped with a warning;
+ *   - the escalate frontier prompt carries the redacted last local attempt;
+ *   - a restart preserves the routing policy, remaining budget, provider-terms attestations and
+ *     escalate stall counts; persisted entries with unknown ids / invalid or expired stalls are dropped;
  *   - materialize: a captured, eligible pair → a Forge dataset (201); after revocation → 409;
  *     export is re-checked per pair (403 when export is not permitted).
  */
@@ -785,6 +786,10 @@ async function partB(): Promise<void> {
       assert.equal(esc3.json.retriesSoFar, 2);
       assert.equal((esc3.json.decision as Record<string, unknown>).action, 'frontier');
       assert.equal(fake.chatCalls, frontierBefore + 1, 'exactly one frontier call after N server-counted stalls');
+      // The frontier prompt carries the redacted last local attempt (same framing as the DAG path).
+      const frontierBody = fake.chatBodies[fake.chatBodies.length - 1];
+      assert.match(frontierBody, /Find the race\./, 'task in the frontier prompt');
+      assert.match(frontierBody, /Local student answer: add a null check\./, 'last local attempt appended to the frontier prompt');
       // The last unsolved local attempt becomes the lineage's rejected attempt (DPO-ready).
       const id = (esc3.json.dispatch as Record<string, unknown>).dispatchId;
       const disp = await api(port, 'GET', '/api/feast/dispatches');
@@ -906,13 +911,25 @@ async function partB(): Promise<void> {
       assert.equal(again.status, 200);
     });
 
-    await check('Restart preserves policy, remaining budget and attestations; unknown persisted ids are dropped with a warning', async () => {
+    await check('Restart preserves policy, remaining budget, attestations and escalate stall counts; invalid persisted entries are dropped', async () => {
+      // One real unsolved local attempt on an escalate taskRef before the restart.
+      const pre = await esc({ role: 'documentation', inputClass: 'summary', estimatedCostUsd: 0.05, execute: true, taskRef: 'persist-demo', task: 'Trace the leak.' });
+      assert.equal(pre.json.executed, true, pre.text);
+      assert.equal(pre.json.retriesSoFar, 0);
+      const preOutcome = await api(port, 'POST', '/api/feast/local-outcome', { dispatchId: (pre.json.dispatch as Record<string, unknown>).dispatchId, solved: false });
+      assert.equal(preOutcome.json.stalls, 1, preOutcome.text);
       const before = await api(port, 'GET', '/api/feast/routing-policy');
       const policyBefore = before.json.policy as Record<string, unknown>;
       await stopPanel(panel);
       const stateFile = join(userDataDir, 'forge', 'feast-state.json');
       const state = JSON.parse(readFileSync(stateFile, 'utf8')) as Record<string, unknown[]>;
       assert.equal(state.schema, 'agent-os-feast-state/v1');
+      const stalls = state.escalationStalls as Array<Record<string, unknown>>;
+      const persisted = stalls.find((e) => e.taskRef === 'persist-demo');
+      assert.equal(persisted?.count, 1, 'escalate stall count persisted to feast-state.json');
+      assert.match(String(persisted?.lastLocalAttempt), /Local student answer/);
+      stalls.push({ ...persisted, taskRef: 'expired-demo', updatedAt: new Date(Date.now() - 8 * 86_400_000).toISOString() });
+      stalls.push({ ...persisted, taskRef: 'bad-demo', count: -3 });
       const other = join(tmpDir, 'other-ws');
       state.policies.push({ ...(state.policies[0] as Record<string, unknown>), workspaceId: other, dataPolicyId: 'dp-unknown' });
       state.providerTerms.push({ providerId: 'evil-cloud', modelId: 'x', training: true, export: true, attestedBy: 'x', attestedAt: new Date().toISOString() });
@@ -932,6 +949,16 @@ async function partB(): Promise<void> {
       const log = panel.output.join('');
       assert.match(log, /Dropped persisted routing policy/);
       assert.match(log, /Dropped persisted provider-terms attestation for unknown provider 'evil-cloud'/);
+      assert.match(log, /Dropped an invalid persisted escalation-stall entry/);
+      // The stall count survived the restart: the next attempt is counted as the second one.
+      const post = await esc({ role: 'documentation', inputClass: 'summary', estimatedCostUsd: 0.05, execute: true, taskRef: 'persist-demo', task: 'Trace the leak.' });
+      assert.equal(post.status, 200, post.text);
+      assert.equal(post.json.retriesSoFar, 1, 'server-counted stalls persisted across the Panel restart');
+      assert.equal(post.json.retriesSource, 'server');
+      // An expired (TTL) entry is not restored and is not re-saved.
+      const expired = await esc({ role: 'documentation', inputClass: 'summary', estimatedCostUsd: 0.05, taskRef: 'expired-demo' });
+      assert.equal(expired.status, 200, expired.text);
+      assert.equal(expired.json.retriesSoFar, 0, 'TTL-expired stall entry dropped');
       const pairs = await api(port, 'GET', '/api/feast/distillation/pairs?includeQuarantined=1');
       assert.equal(pairs.status, 200);
     });

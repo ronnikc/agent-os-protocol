@@ -118,6 +118,15 @@ import {
 import { createLobbyWatercoolerAclResolver, listReadableWatercoolerRooms, resolveLobbyWatercoolerAccess } from './watercooler-lobby-acl.js';
 import { WorkstationBridgeManager } from './workstation-bridge.js';
 import type { FeastDagDispatcher } from './feast-dag-dispatcher.js';
+import {
+  LOBBY_FEAST_DISABLED_CODE,
+  LOBBY_FEAST_FORBIDDEN_CODE,
+  LOBBY_FEAST_NOT_FOUND_CODE,
+  createLobbyFeastRoutingFromEnv,
+  lobbyFeastWorkspaceId,
+  type LobbyFeastRouting,
+} from './lobby-feast-routing.js';
+import { FeastPolicyError } from './hybrid-feast-router.js';
 import { InMemoryLobbyStore, type LobbyStore, type HostedAgentSpec, type LobbyWorkSession } from './store.js';
 import { SqliteLobbyStore } from './sqlite-store.js';
 import {
@@ -672,6 +681,11 @@ export interface LobbyServerOptions {
    * a Feast routing policy route ready DAG nodes local / gated frontier / paused. Off by default.
    */
   feastDispatcher?: FeastDagDispatcher;
+  /**
+   * Swarm-lobby Feast routing (policies set by the lobby owner / Boss over HTTP). Defaults to
+   * `createLobbyFeastRoutingFromEnv()` (`AGENT_OS_LOBBY_FEAST=1`) when no `feastDispatcher` is given.
+   */
+  lobbyFeastRouting?: LobbyFeastRouting;
   /** Optional Federated Cross-Org A2A registry & handoff handler (Phase 15). */
   federationRegistry?: FederationRegistry;
   /** Optional custom on-chain payment verifier for x402 paid services (tests inject a mock; prod uses live fail-closed on-chain verification). */
@@ -2107,7 +2121,12 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
   const coordinator = options.coordinator ?? new LobbyCoordinator(store, {
     verifyIdentity, verifyHostedRosterIdentity, autoFailover,
   });
+  // Hybrid Feast Task DAG routing: an injected dispatcher (Panel), else the env-enabled Swarm-lobby
+  // routing (`AGENT_OS_LOBBY_FEAST=1`; lobbies opt in through the owner/Boss policy route).
+  const lobbyFeast: LobbyFeastRouting | undefined =
+    options.lobbyFeastRouting ?? (options.feastDispatcher ? undefined : createLobbyFeastRoutingFromEnv(process.env, { bridge: workstationBridge }));
   if (options.feastDispatcher) coordinator.setFeastDispatcher(options.feastDispatcher);
+  else if (lobbyFeast) coordinator.setFeastDispatcher(lobbyFeast.dispatcher);
   const walletVerifier = registryMcp && cardOrigin
     ? createRegistryRosterVerifier(registryMcp, cardOrigin, did => agentCards.get(did), legacyCardOrigins, 0)
     : coordinator.verifyIdentity;
@@ -8982,6 +9001,107 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       return json({ ok: true, proposals: workstationBridge.listProposals(lobbyId, nodeId) });
     }
 
+    // ── Sprint 37.4.0: Swarm-lobby Hybrid Feast routing policy (owner / lobby manager / Boss) ──
+    // GET | POST | DELETE /api/v1/agent-lobby/lobbies/:id/feast/routing-policy
+    const feastPolicyMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/feast\/routing-policy$/);
+    if (feastPolicyMatch && ['GET', 'POST', 'PUT', 'DELETE'].includes(req.method ?? '')) {
+      const lobbyId = decodeURIComponent(feastPolicyMatch[1]);
+      if (!lobbyFeast) {
+        return json({ error: 'Hybrid Feast routing is not enabled on this lobby server (set AGENT_OS_LOBBY_FEAST=1).', code: LOBBY_FEAST_DISABLED_CODE }, 501);
+      }
+      if (!scopedLobby) return json({ error: 'lobby not found', code: 'LOBBY_NOT_FOUND' }, 404);
+      if (url.search) return json({ error: 'query parameters are not accepted', code: 'FEAST_INVALID_REQUEST' }, 400);
+      const actor = sessionIdentity(lobbyId);
+      if (!actor) return json({ error: 'authentication required', code: 'AUTH_REQUIRED' }, 401);
+      const bossAgent = scopedLobby.boss_agent_id ? await store.getAgent(lobbyId, scopedLobby.boss_agent_id) : undefined;
+      const isBossIdentity = Boolean(bossAgent?.identity_ref && bossAgent.identity_ref === actor);
+      if (!(await isLobbyManager(store, lobbyId, actor)) && !isBossIdentity) {
+        return json({ error: 'Only the lobby owner, a lobby manager or the current Boss may manage Feast routing.', code: LOBBY_FEAST_FORBIDDEN_CODE }, 403);
+      }
+      if (req.method === 'GET') {
+        const policy = lobbyFeast.getPolicy(lobbyId);
+        if (!policy) return json({ error: 'No Feast routing policy is set for this lobby.', code: LOBBY_FEAST_NOT_FOUND_CODE }, 404);
+        return json({
+          ok: true,
+          policy,
+          daySpendUsd: lobbyFeast.daySpendUsd(lobbyId),
+          dispatches: lobbyFeast.router.listDispatchRecords(lobbyFeastWorkspaceId(lobbyId)).slice(-100).reverse(),
+        });
+      }
+      if (req.method === 'DELETE') {
+        const removed = lobbyFeast.removePolicy(lobbyId);
+        if (!removed) return json({ error: 'No Feast routing policy is set for this lobby.', code: LOBBY_FEAST_NOT_FOUND_CODE }, 404);
+        await recordEvent(lobbyId, 'feast_policy_updated', actor, { action: 'removed' });
+        return json({ ok: true, removed: true });
+      }
+      // Strict JSON body: invalid JSON → 400, oversize → 413, unknown fields → 400.
+      const chunks: Buffer[] = [];
+      let total = 0;
+      let tooLarge = false;
+      for await (const c of req) {
+        total += (c as Buffer).length;
+        if (total > 64 * 1024) {
+          tooLarge = true;
+          // Drain a modest overflow so the client still receives the 413; cut off anything huge.
+          if (total > 1024 * 1024) {
+            req.destroy();
+            break;
+          }
+          continue;
+        }
+        chunks.push(c as Buffer);
+      }
+      if (tooLarge) return json({ error: 'request body too large', code: 'FEAST_BODY_TOO_LARGE' }, 413);
+      let body: unknown;
+      try {
+        body = JSON.parse(Buffer.concat(chunks).toString('utf8') || 'null');
+      } catch {
+        return json({ error: 'invalid JSON body', code: 'FEAST_INVALID_JSON' }, 400);
+      }
+      if (!body || typeof body !== 'object' || Array.isArray(body)) return json({ error: 'policy body must be a JSON object', code: 'FEAST_INVALID_REQUEST' }, 400);
+      try {
+        const policy = lobbyFeast.setPolicy(lobbyId, body as Record<string, unknown>);
+        await recordEvent(lobbyId, 'feast_policy_updated', actor, {
+          action: 'set',
+          local_primary_roles: policy.localPrimaryRoles,
+          frontier_teacher_roles: policy.frontierTeacherRoles,
+          escalate_after_retries: policy.escalateAfterRetries,
+          cost_policy_id: policy.costPolicyId,
+          remaining_budget_usd: policy.remainingBudgetUsd,
+        });
+        return json({ ok: true, policy });
+      } catch (err) {
+        if (err instanceof FeastPolicyError) return json({ error: err.message, code: err.code }, 400);
+        throw err;
+      }
+    }
+
+    // POST /api/v1/agent-lobby/lobbies/:id/bridges/:nodeId/proposals/:proposalId/complete
+    // The target workstation owner reports the outcome of an approved proposal (feeds the Task DAG).
+    const bridgeCompleteMatch = path.match(
+      /^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/bridges\/([^/]+)\/proposals\/([^/]+)\/complete$/,
+    );
+    if (bridgeCompleteMatch && req.method === 'POST') {
+      const [, lobbyId, nodeId, proposalId] = bridgeCompleteMatch;
+      if (!scopedLobby) return json({ error: 'lobby not found' }, 404);
+      const actor = sessionIdentity(lobbyId);
+      if (!actor) return json({ error: 'authentication required' }, 401);
+      const body = await readBody(req);
+      if (body.__body_too_large) return json({ error: 'request body too large', code: 'RESULT_TOO_LARGE' }, 413);
+      const unknownFields = Object.keys(body).filter((k) => !['outcome', 'result', 'notes'].includes(k));
+      if (unknownFields.length) return json({ error: `Unknown field(s): ${unknownFields.slice(0, 5).join(', ')}`, code: 'INVALID_REQUEST' }, 400);
+      if (body.result !== undefined && typeof body.result !== 'string') return json({ error: 'result must be a string', code: 'INVALID_REQUEST' }, 400);
+      if (body.notes !== undefined && typeof body.notes !== 'string') return json({ error: 'notes must be a string', code: 'INVALID_REQUEST' }, 400);
+      const completed = workstationBridge.completeProposalLocally(lobbyId, nodeId, proposalId, actor, {
+        outcome: body.outcome,
+        ...(typeof body.result === 'string' ? { result: body.result } : {}),
+        ...(typeof body.notes === 'string' ? { notes: body.notes } : {}),
+      });
+      if (!completed.ok) return json({ error: completed.error, code: completed.code }, completed.status);
+      await recordEvent(lobbyId, 'bridge_proposal_completed', actor, { proposal_id: proposalId, target_node_id: nodeId, outcome: completed.proposal.status });
+      return json({ ok: true, proposal: completed.proposal });
+    }
+
     // POST /api/v1/agent-lobby/lobbies/:id/bridges/:nodeId/proposals/:proposalId/local-approve
     const bridgeApproveMatch = path.match(
       /^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/bridges\/([^/]+)\/proposals\/([^/]+)\/local-approve$/,
@@ -9001,6 +9121,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       if (!decided.ok) {
         return json({ error: decided.error, code: decided.code }, decided.status);
       }
+      await recordEvent(lobbyId, 'bridge_proposal_decided', actor, { proposal_id: proposalId, target_node_id: nodeId, status: decided.proposal.status });
       return json({ ok: true, proposal: decided.proposal });
     }
 

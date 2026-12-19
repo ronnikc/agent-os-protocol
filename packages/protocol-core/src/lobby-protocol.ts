@@ -112,6 +112,40 @@ export interface LobbyAgent {
   rooms?: string[];
   /** Optional fine-grained capability grants for tools, rooms, connectors, and paths. */
   capabilities?: AgentCapabilityGrant;
+  /**
+   * Hybrid Feast capability CLAIMS (Sprint 37.4.0). Self-asserted by the agent at registration and
+   * NOT verified by the lobby (`self_asserted: true`): the Feast router uses them to route Task DAG
+   * nodes (frontier-tier vs local-tier, role capability) and they are shown as claims.
+   */
+  capability_claims?: LobbyAgentCapabilityClaims;
+}
+
+/** Tier an agent claims for Hybrid Feast routing. */
+export type LobbyAgentTier = 'frontier' | 'local';
+
+/** Capability claims an agent may present at registration (all optional, all self-asserted). */
+export interface LobbyAgentCapabilityClaimsInput {
+  /** `frontier`: the agent runs a frontier model on ITS OWN provider key; `local`: a local model. */
+  tier?: LobbyAgentTier;
+  /** Roles the agent claims it can serve (lowercase slugs, max 32). */
+  roles?: string[];
+  /** Provider label (e.g. `anthropic`, `ollama`) — a label only, never a key. */
+  provider?: string;
+  /** Model label (e.g. `claude-sonnet`, `qwen2.5-coder:14b`). */
+  model?: string;
+}
+
+/** Stored claims: the validated input plus an explicit `self_asserted` marker. */
+export interface LobbyAgentCapabilityClaims extends LobbyAgentCapabilityClaimsInput {
+  self_asserted: true;
+}
+
+/** Usage an agent reports with a task update (self-reported; used to reconcile Feast spend). */
+export interface LobbyTaskUsageReport {
+  input_tokens?: number;
+  output_tokens?: number;
+  /** Cost the agent reports for its own provider call (USD). */
+  cost_usd?: number;
 }
 
 // ── Lobby Messages (inter-agent communication) ──
@@ -305,6 +339,8 @@ export type AgentToLobbyMessage =
       room_id?: string;
       /** Optional declared capability grant for this agent session. */
       capabilities?: AgentCapabilityGrant;
+      /** Optional self-asserted Hybrid Feast capability claims (tier / roles / provider & model labels). */
+      capability_claims?: LobbyAgentCapabilityClaimsInput;
     }
   | { type: 'lobby-heartbeat'; current_work: string; status: LobbyAgentStatus }
   | { type: 'lobby-message'; to_agent_id: string; message_type: LobbyMessageType; content: string; room_id?: string }
@@ -329,6 +365,8 @@ export type AgentToLobbyMessage =
       progress_pct?: number;
       result?: string;
       result_files?: string[];
+      /** Self-reported usage of the agent's own provider call (Feast frontier-tier agents). */
+      usage?: LobbyTaskUsageReport;
     }
   | { type: 'lobby-hand-raise'; category: HandRaiseCategory; reason: string }
   | {
@@ -516,6 +554,18 @@ export interface LobbyTaskFeastState {
   dispatch_id?: string;
   frontier_called?: boolean;
   bridge_proposal_id?: string;
+  /**
+   * True when a `frontier` decision was ASSIGNED to a connected frontier-tier lobby agent (Swarm
+   * Mode): the agent spends its own provider key; the lobby never calls a provider.
+   */
+  remote?: boolean;
+  /** Whether the selected agent registered role claims (`false` → treated as role-capable). */
+  role_claimed?: boolean;
+  /** Reported (or reserved) frontier cost of a settled remote dispatch. */
+  actual_cost_usd?: number;
+  cost_basis?: 'reported-usage' | 'reserved-estimate';
+  /** The reported cost exceeded the per-task cap of the cost policy. */
+  cost_cap_exceeded?: boolean;
   /** Redacted output of the last failed local attempt (lineage for distillation). */
   last_local_attempt?: string;
   decided_at?: string;
@@ -651,7 +701,12 @@ export type LobbyEventType =
   | 'feast_route_decided' // Hybrid Feast router decision for a Task DAG node (local / frontier / paused)
   | 'feast_task_stalled' // a local attempt stalled (failed report or assignee lost) — counts toward escalation
   | 'feast_frontier_completed' // a gated frontier dispatch finished (or failed) for a Task DAG node
-  | 'feast_task_resumed'; // a human / the Boss resumed a Feast-paused node after review
+  | 'feast_task_resumed' // a human / the Boss resumed a Feast-paused node after review
+  | 'feast_cost_cap_exceeded' // a remote frontier agent reported usage above the per-task cap
+  | 'feast_policy_updated' // the lobby owner / Boss set or removed the lobby's Feast routing policy
+  | 'bridge_proposal_decided' // the workstation owner approved / rejected a bridge proposal
+  | 'bridge_proposal_completed' // the workstation owner reported a bridge proposal's outcome
+  | 'feast_bridge_outcome'; // a Feast DAG node's bridge proposal changed state (fed back into the DAG)
 
 /** One append-only entry in a lobby's event log. */
 export interface LobbyEvent {

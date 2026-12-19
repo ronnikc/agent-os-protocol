@@ -65,6 +65,17 @@ export function isFeastFrontierProviderId(id: unknown): id is FeastFrontierProvi
   return typeof id === 'string' && (FEAST_FRONTIER_PROVIDER_IDS as readonly string[]).includes(id);
 }
 
+/**
+ * Swarm Mode frontier destination: a connected lobby agent that CLAIMS the frontier tier and
+ * spends its own provider key. The lobby never calls a provider for it — the node is assigned.
+ */
+export const FEAST_LOBBY_FRONTIER_AGENT_DESTINATION = 'lobby-frontier-agent' as const;
+
+/** A destination a routing policy may permit: a host-keyed frontier provider or frontier-tier lobby agents. */
+export function isFeastDestinationId(id: unknown): boolean {
+  return isFeastFrontierProviderId(id) || id === FEAST_LOBBY_FRONTIER_AGENT_DESTINATION;
+}
+
 const MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$/;
 const ROLE_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const INPUT_CLASS_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
@@ -424,6 +435,12 @@ export interface FeastDispatchRecord {
   responseSha256?: string;
   localAttemptSha256?: string;
   error?: string;
+  /** Assigned to a frontier-tier lobby agent that spends its own key (Swarm Mode). */
+  remote?: boolean;
+  /** Cost the remote agent itself reported (self-asserted). */
+  reportedCostUsd?: number;
+  /** Settled cost above the cost policy's per-task cap. */
+  capExceeded?: boolean;
 }
 
 export interface FeastDispatchLineage {
@@ -478,7 +495,7 @@ export class HybridFeastRouter {
   registerMachine(node: FeastMachineNode): void {
     if (!node || typeof node.machineId !== 'string' || !node.machineId.trim()) throw new FeastPolicyError(FEAST_POLICY_INVALID_CODE, 'machineId is required.');
     if (node.kind !== 'local' && node.kind !== 'frontier') throw new FeastPolicyError(FEAST_POLICY_INVALID_CODE, 'kind must be local or frontier.');
-    if (node.kind === 'frontier' && !isFeastFrontierProviderId(node.providerId)) {
+    if (node.kind === 'frontier' && !isFeastDestinationId(node.providerId)) {
       throw new FeastPolicyError(FEAST_POLICY_INVALID_CODE, `Unknown frontier provider '${String(node.providerId)}'.`);
     }
     if (typeof node.providerId !== 'string' || !node.providerId.trim()) throw new FeastPolicyError(FEAST_POLICY_INVALID_CODE, 'providerId is required.');
@@ -573,7 +590,7 @@ export class HybridFeastRouter {
       'permittedDestinations',
       /^[a-z0-9-]+$/,
     );
-    const unknownDest = permittedDestinations.filter((d) => !isFeastFrontierProviderId(d));
+    const unknownDest = permittedDestinations.filter((d) => !isFeastDestinationId(d));
     if (unknownDest.length) {
       throw new FeastPolicyError(FEAST_POLICY_INVALID_CODE, `Unknown frontier destination(s): ${unknownDest.join(', ')}.`);
     }
@@ -625,6 +642,15 @@ export class HybridFeastRouter {
 
   hasRoutingPolicy(workspaceId: string): boolean {
     return this.policies.has(normalizeFeastWorkspaceId(workspaceId));
+  }
+
+  /** Removes a workspace's routing policy (opt-out). Returns true when one existed. */
+  removeRoutingPolicy(workspaceId: string): boolean {
+    const key = normalizeFeastWorkspaceId(workspaceId);
+    const had = this.policies.delete(key);
+    this.daySpend.delete(key);
+    if (had) this.notifyState();
+    return had;
   }
 
   /** Frontier spend recorded today (UTC) for the workspace. */
@@ -967,5 +993,76 @@ export class HybridFeastRouter {
       return run('local', handlers.invokeLocal);
     }
     return { decision };
+  }
+
+  /**
+   * Swarm Mode: reserves a `frontier` decision that will be ASSIGNED to a connected frontier-tier
+   * lobby agent (it spends its own provider key; the lobby makes no provider call). The same
+   * fail-closed gates run synchronously; the reservation (max(estimate, floor)) is debited before
+   * the assignment and the ledger record stays `running` until `settleRemoteDispatch`.
+   */
+  reserveRemoteFrontier(input: FeastRouteTaskInput, opts: FeastRouteOptions = {}): FeastRouteDecision {
+    const decision = this.routeTask(input, opts);
+    if (decision.action !== 'frontier') return decision;
+    const reserved = decision.reservedCostUsd ?? input.estimatedCostUsd;
+    const dispatchId = `fd_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
+    this.pushLedger({
+      dispatchId,
+      workspaceId: resolve(input.workspaceId),
+      role: input.role,
+      action: 'frontier',
+      providerId: decision.providerId!,
+      model: decision.model!,
+      machineId: decision.selectedMachineId!,
+      status: 'running',
+      estimatedCostUsd: input.estimatedCostUsd,
+      reservedCostUsd: reserved,
+      actualCostUsd: reserved,
+      costBasis: 'reserved-estimate',
+      remote: true,
+      startedAt: new Date(this.now()).toISOString(),
+    });
+    this.adjustSpend(input.workspaceId, reserved);
+    return { ...decision, dispatchId };
+  }
+
+  /**
+   * Settles a remote frontier dispatch once its agent reports the outcome. Reported usage is
+   * priced (configured or conservative table) and the larger of that price and the agent's own
+   * reported cost replaces the reservation; without usage the reservation stays debited. A cost
+   * above the per-task cap is flagged (`capExceeded`) and still debited, so the remaining budget /
+   * day cap refuse further frontier work. Idempotent: a settled record is never settled twice.
+   */
+  settleRemoteDispatch(
+    dispatchId: string,
+    outcome: { status: 'completed' | 'failed'; usage?: FeastUsage; reportedCostUsd?: number; error?: string },
+  ): FeastDispatchRecord | undefined {
+    const rec = this.ledger.get(dispatchId);
+    if (!rec || !rec.remote || rec.status !== 'running') return undefined;
+    const reserved = rec.reservedCostUsd ?? rec.estimatedCostUsd;
+    const okNum = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 0;
+    rec.status = outcome.status;
+    rec.finishedAt = new Date(this.now()).toISOString();
+    if (outcome.error) rec.error = outcome.error.slice(0, 300);
+    const inTok = outcome.usage?.inputTokens;
+    const outTok = outcome.usage?.outputTokens;
+    const hasTokens = okNum(inTok) || okNum(outTok);
+    const reportedCost = okNum(outcome.reportedCostUsd) ? Number(outcome.reportedCostUsd.toFixed(6)) : undefined;
+    if (reportedCost !== undefined) rec.reportedCostUsd = reportedCost;
+    if (hasTokens || reportedCost !== undefined) {
+      const priced = hasTokens ? this.pricing.cost(rec.providerId, rec.model, okNum(inTok) ? inTok : 0, okNum(outTok) ? outTok : 0) : 0;
+      const actual = Math.max(priced, reportedCost ?? 0);
+      rec.actualCostUsd = actual;
+      rec.costBasis = 'reported-usage';
+      if (hasTokens) rec.usage = { ...(okNum(inTok) ? { inputTokens: inTok } : {}), ...(okNum(outTok) ? { outputTokens: outTok } : {}) };
+      this.adjustSpend(rec.workspaceId, Number((actual - reserved).toFixed(6)));
+    } else {
+      rec.actualCostUsd = reserved;
+      rec.costBasis = 'reserved-estimate';
+    }
+    const policy = this.policies.get(normalizeFeastWorkspaceId(rec.workspaceId));
+    const cap = policy ? this.policyRegistry.getCostPolicy(policy.costPolicyId)?.perTaskCapUsd : undefined;
+    if (cap !== undefined && (rec.actualCostUsd ?? 0) > cap) rec.capExceeded = true;
+    return { ...rec };
   }
 }
