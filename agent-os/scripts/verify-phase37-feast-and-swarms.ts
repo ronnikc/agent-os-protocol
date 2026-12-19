@@ -30,7 +30,7 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer as createHttpServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { createServer as createNetServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -516,7 +516,7 @@ async function main(): Promise<void> {
       const r = await api(port, 'POST', '/api/feast/distillation/capture', {
         dispatchId: firstDispatchId,
         format: 'dpo',
-        verification: { verified: true, method: 'tests-passed', verifiedBy: 'operator' },
+        verification: { verified: true, method: 'human-review', verifiedBy: 'operator' },
       });
       assert.equal(r.status, 403, r.text);
       assert.equal(r.json.code, 'DISTILLATION_PERMISSION_DENIED');
@@ -528,7 +528,7 @@ async function main(): Promise<void> {
       const missing = await api(port, 'POST', '/api/feast/distillation/capture', {
         dispatchId: 'fd_doesnotexist0000',
         format: 'sft',
-        verification: { verified: true, method: 'tests-passed', verifiedBy: 'operator' },
+        verification: { verified: true, method: 'human-review', verifiedBy: 'operator' },
       });
       assert.equal(missing.status, 404);
       const pairs = await api(port, 'GET', '/api/feast/distillation/pairs');
@@ -564,20 +564,55 @@ async function main(): Promise<void> {
         verification: { verified: false, method: 'tests-passed', verifiedBy: 'operator' },
       });
       assert.equal(unverified.status, 403);
-      const cap = await api(port, 'POST', '/api/feast/distillation/capture', {
+      // Machine verification is evidence, not a flag: no evidence → refused; evidence the Panel
+      // cannot resolve to a recorded passing result → refused.
+      const noEvidence = await api(port, 'POST', '/api/feast/distillation/capture', {
         dispatchId: firstDispatchId,
         format: 'dpo',
         verification: { verified: true, method: 'tests-passed', verifiedBy: 'operator' },
+      });
+      assert.equal(noEvidence.status, 403, noEvidence.text);
+      assert.deepEqual(noEvidence.json.reasons, ['verification_evidence_required']);
+      const forgedEvidence = await api(port, 'POST', '/api/feast/distillation/capture', {
+        dispatchId: firstDispatchId,
+        format: 'dpo',
+        verification: { verified: true, method: 'verifier', verifiedBy: 'operator', evidence: { verifierId: 'unit-tests', resultDigest: 'a'.repeat(64) } },
+      });
+      assert.equal(forgedEvidence.status, 403, forgedEvidence.text);
+      assert.deepEqual(forgedEvidence.json.reasons, ['verification_evidence_unverifiable']);
+      const badEvidence = await api(port, 'POST', '/api/feast/distillation/capture', {
+        dispatchId: firstDispatchId,
+        format: 'dpo',
+        verification: { verified: true, method: 'verifier', verifiedBy: 'operator', evidence: { verifierId: 'unit-tests', resultDigest: 'nope' } },
+      });
+      assert.equal(badEvidence.status, 400, badEvidence.text);
+      const cap = await api(port, 'POST', '/api/feast/distillation/capture', {
+        dispatchId: firstDispatchId,
+        format: 'dpo',
+        verification: { verified: true, method: 'human-review', verifiedBy: 'operator' },
       });
       assert.equal(cap.status, 201, cap.text);
       const pair = cap.json.pair as Record<string, unknown>;
       assert.equal(pair.providerId, 'openai-compatible');
       assert.equal(pair.sourceLineageId, firstDispatchId);
       assert.equal(String(pair.prompt).includes('AKIAIOSFODNN7EXAMPLE'), false);
+      const ev = (pair.verification as { evidence: { verifierId: string; resultDigest: string } }).evidence;
+      assert.equal(ev.verifierId, 'human-review');
+      assert.match(ev.resultDigest, /^[0-9a-f]{64}$/, 'owner review recorded as a digest over the lineage');
+      // Persisted only in the Panel's user-data dir under a 0600 HMAC key; never in the workspace.
+      const distillDir = join(userDataDir, 'forge', 'distillation');
+      assert.ok(existsSync(join(distillDir, 'distillation.key')), 'Panel-held key in user-data');
+      if (process.platform !== 'win32') assert.equal(statSync(join(distillDir, 'distillation.key')).mode & 0o777, 0o600);
+      const stores = readdirSync(join(distillDir, 'pairs'));
+      assert.equal(stores.length, 1);
+      const envelope = JSON.parse(readFileSync(join(distillDir, 'pairs', stores[0]!), 'utf8')) as { schema: string; mac: string; body: string };
+      assert.equal(envelope.schema, 'agent-os-distillation-store/2');
+      assert.match(envelope.mac, /^[0-9a-f]{64}$/);
+      assert.equal(existsSync(join(workspaceDir, '.agent-os', 'forge', 'distillation-pairs.json')), false, 'nothing written to the workspace');
       const dup = await api(port, 'POST', '/api/feast/distillation/capture', {
         dispatchId: firstDispatchId,
         format: 'dpo',
-        verification: { verified: true, method: 'tests-passed', verifiedBy: 'operator' },
+        verification: { verified: true, method: 'human-review', verifiedBy: 'operator' },
       });
       assert.equal(dup.status, 403);
       const pairs = await api(port, 'GET', '/api/feast/distillation/pairs?page=1&page_size=5');

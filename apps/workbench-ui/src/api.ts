@@ -853,7 +853,7 @@ export interface FeastDistillationPairView {
   format: 'dpo' | 'sft';
   status: 'active' | 'quarantined';
   quarantineReason?: string;
-  verification: { method: 'human-review' | 'tests-passed' | 'verifier'; verifiedBy: string };
+  verification: { method: 'human-review' | 'tests-passed' | 'verifier'; verifiedBy: string; evidence?: { verifierId: string; resultDigest: string } };
   createdAt: string;
   promptPreview: string;
   training: FeastEligibilityView;
@@ -990,7 +990,8 @@ export async function listFeastDistillationPairs(
 export async function captureFeastDistillationPair(input: {
   dispatchId: string;
   format: 'dpo' | 'sft';
-  verification: { verified: boolean; method: 'human-review' | 'tests-passed' | 'verifier'; verifiedBy: string };
+  /** `tests-passed` / `verifier` need `evidence` the Panel can resolve to a recorded passing result. */
+  verification: { verified: boolean; method: 'human-review' | 'tests-passed' | 'verifier'; verifiedBy: string; evidence?: { verifierId: string; resultDigest: string } };
 }): Promise<{ ok: true; captured: true; pairsCaptured: number }> {
   return fetchJson('/api/feast/distillation/capture', {
     method: 'POST',

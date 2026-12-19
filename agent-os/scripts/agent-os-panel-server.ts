@@ -543,6 +543,8 @@ const feastRuntime = createDefaultFeastRuntime(activeWorkspaceDir, {
   permissionStore: forgeService.permissionStore,
   captureQueue: forgeService.captureQueue,
   stateFile: feastStateFilePath(join(USER_DATA_DIR, 'forge')),
+  // Pairs + lineage ledger live in user-data under a Panel-held HMAC key, never in the workspace.
+  distillationStateDir: join(forgeService.stateDir, 'distillation'),
 });
 forgeService.startBackgroundFlush(() => [activeWorkspaceDir]);
 const forgeCaptureHooks = new ForgeCaptureHooks((event) => forgeService.capture(event));

@@ -869,7 +869,7 @@ async function partB(): Promise<void> {
       const cap = await api(port, 'POST', '/api/feast/distillation/capture', {
         dispatchId: (r.json.dispatch as Record<string, unknown>).dispatchId,
         format: 'dpo',
-        verification: { verified: true, method: 'tests-passed', verifiedBy: 'operator' },
+        verification: { verified: true, method: 'human-review', verifiedBy: 'operator' },
       });
       assert.equal(cap.status, 201, cap.text);
       pairId = String((cap.json.pair as Record<string, unknown>).pairId);

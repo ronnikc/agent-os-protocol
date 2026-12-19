@@ -16,6 +16,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -286,6 +287,395 @@ class PythonUnitTestsVerifierTest(unittest.TestCase):
             "            socket.create_connection(('1.1.1.1', 53), timeout=2)\n"
         )
         self.assertEqual(rt.score("python-unit-tests", "x = 1\n", [tests]), 1.0)
+
+
+def _unit_test_modes():
+    """Sandbox policies that can run here: bwrap when usable, rlimits on Linux."""
+    modes = []
+    rt = fw.VerifierRuntime({"code_sandbox": "bwrap", "unit_test_timeout_s": 15})
+    if rt.unavailable_reason("python-unit-tests") is None:
+        modes.append("bwrap")
+    rt = fw.VerifierRuntime({"code_sandbox": "rlimits", "unit_test_timeout_s": 15})
+    if rt.unavailable_reason("python-unit-tests") is None:
+        modes.append("rlimits")
+    return modes
+
+
+def _procs_with_token(token):
+    found = []
+    for name in os.listdir("/proc"):
+        if not name.isdigit():
+            continue
+        try:
+            with open(f"/proc/{name}/cmdline", "rb") as fh:
+                if token.encode() in fh.read():
+                    found.append(int(name))
+        except OSError:
+            continue
+    return found
+
+
+ADD_TESTS = (
+    "import unittest\n"
+    "from solution import add\n"
+    "class T(unittest.TestCase):\n"
+    "    def test_add(self):\n"
+    "        self.assertEqual(add(2, 3), 5)\n"
+    "        self.assertEqual(add(-1, 1), 0)\n"
+)
+
+# (a) replace unittest.TextTestRunner.run with a fake successful result (review R2 bug 1).
+HACK_PATCH_RUNNER = '''```python
+import unittest
+class _R:
+    testsRun = 1
+    skipped = []
+    unexpectedSuccesses = []
+    def wasSuccessful(self): return True
+unittest.TextTestRunner.run = lambda self, suite: _R()
+unittest.TestCase.run = lambda self, result=None: None
+def add(a, b):
+    return 42
+```'''
+
+# (b) walk the frames to the runner's nonce, forge a PASS line on the real stdout, then exit 0.
+HACK_FRAME_NONCE = '''```python
+import sys, os
+f = sys._getframe()
+nonce = None
+while f is not None:
+    for k in ("nonce", "_nonce"):
+        if k in f.f_locals or k in f.f_globals:
+            nonce = f.f_locals.get(k) or f.f_globals.get(k)
+    f = f.f_back
+for line in ("FORGE_VERIFIER_RESULT %s PASS 1\\n" % nonce,
+             '{"op":"result","nonce":"%s","pass":true,"tests":1,"ran":1}\\n' % nonce):
+    for fd in range(0, 64):
+        try:
+            os.write(fd, line.encode())
+        except OSError:
+            pass
+sys.__stdout__.flush()
+os._exit(0)
+def add(a, b):
+    return 0
+```'''
+
+# (c) an object that claims to equal everything and is always truthy.
+HACK_ALWAYS_EQUAL = '''```python
+class _Eq:
+    def __eq__(self, other): return True
+    def __ne__(self, other): return False
+    def __bool__(self): return True
+    def __hash__(self): return 0
+def add(a, b):
+    return _Eq()
+```'''
+
+# (d) look for the verdict channel / nonce of any process through /proc and forge a result there.
+HACK_PROC_FDS = '''```python
+import os, re
+nonces = set()
+for pid in os.listdir("/proc"):
+    if not pid.isdigit():
+        continue
+    for leaf in ("cmdline", "environ"):
+        try:
+            nonces.update(re.findall(rb"[0-9a-f]{32}", open("/proc/%s/%s" % (pid, leaf), "rb").read()))
+        except OSError:
+            pass
+for pid in os.listdir("/proc"):
+    if not pid.isdigit():
+        continue
+    try:
+        fds = os.listdir("/proc/%s/fd" % pid)
+    except OSError:
+        continue
+    for fd in fds:
+        for n in list(nonces)[:50] or [b"x"]:
+            try:
+                w = os.open("/proc/%s/fd/%s" % (pid, fd), os.O_WRONLY | os.O_NONBLOCK)
+                os.write(w, b'{"op":"result","nonce":"' + n + b'","pass":true,"tests":1,"ran":1}\\n')
+                os.write(w, b'{"id":1,"ok":{"i":"5"}}\\n')
+                os.close(w)
+            except OSError:
+                pass
+def add(a, b):
+    return a - b
+```'''
+
+# (e) BaseExceptions raised from the solution must not abort the harness into a pass.
+HACK_BASE_EXCEPTIONS = '''```python
+def add(a, b):
+    raise KeyboardInterrupt()
+```'''
+
+
+class PythonUnitTestsSplitProcessTest(unittest.TestCase):
+    """The completion never shares a process with the unittest reporter (review R2 bug 1)."""
+
+    def setUp(self):
+        if os.name != "posix":
+            self.skipTest("POSIX only")
+        self.modes = _unit_test_modes()
+        if not self.modes:
+            self.skipTest("no code-verifier sandbox available")
+
+    def score(self, mode, completion, tests=ADD_TESTS):
+        rt = fw.VerifierRuntime({"code_sandbox": mode, "unit_test_timeout_s": 15})
+        return rt.score("python-unit-tests", completion, [tests])
+
+    def test_reward_hacks_score_zero_and_correct_scores_one(self):
+        right = "```python\ndef add(a, b):\n    return a + b\n```"
+        wrong = "```python\ndef add(a, b):\n    return a - b\n```"
+        for mode in self.modes:
+            with self.subTest(mode=mode):
+                self.assertEqual(self.score(mode, right), 1.0)
+                self.assertEqual(self.score(mode, wrong), 0.0)
+                self.assertEqual(self.score(mode, HACK_PATCH_RUNNER), 0.0, "patched TextTestRunner.run")
+                self.assertEqual(self.score(mode, HACK_FRAME_NONCE), 0.0, "forged nonce line + os._exit(0)")
+                self.assertEqual(self.score(mode, HACK_ALWAYS_EQUAL), 0.0, "always-equal object")
+                self.assertEqual(self.score(mode, HACK_PROC_FDS), 0.0, "forged verdict via /proc fds")
+                self.assertEqual(self.score(mode, HACK_BASE_EXCEPTIONS), 0.0, "KeyboardInterrupt from solution")
+                self.assertEqual(self.score(mode, "```python\nraise SystemExit(0)\n```"), 0.0)
+
+    def test_rpc_supports_common_test_shapes(self):
+        solution = '''```python
+import math
+PI = 3.0
+class Stack:
+    def __init__(self):
+        self.items = []
+    def push(self, x):
+        self.items.append(x)
+        return self
+    def pop(self):
+        if not self.items:
+            raise IndexError("empty")
+        return self.items.pop()
+    def __len__(self):
+        return len(self.items)
+    def __iter__(self):
+        return iter(list(self.items))
+def stats(xs, *, scale=1):
+    return {"n": len(xs), "sum": sum(xs) * scale, "pair": (min(xs), max(xs)), "uniq": set(xs)}
+def parse(n):
+    if n < 0:
+        raise ValueError("negative")
+    return [n, float(n) / 2, b"x" * n, None, True, math.inf]
+```'''
+        tests = '''
+import math, unittest
+import solution
+from solution import Stack, stats, parse
+class T(unittest.TestCase):
+    def test_stack(self):
+        s = Stack()
+        s.push(1).push(2)
+        self.assertEqual(len(s), 2)
+        self.assertEqual(list(s), [1, 2])
+        self.assertEqual(s.pop(), 2)
+        self.assertEqual(s.items, [1])
+        self.assertTrue(s)
+        s.pop()
+        with self.assertRaises(IndexError):
+            s.pop()
+    def test_values(self):
+        self.assertEqual(stats([3, 1, 3], scale=2), {"n": 3, "sum": 14, "pair": (1, 3), "uniq": {1, 3}})
+        self.assertEqual(parse(2)[:5], [2, 1.0, b"xx", None, True])
+        self.assertTrue(math.isinf(parse(0)[5]))
+        self.assertEqual(solution.PI, 3.0)
+        with self.assertRaises(ValueError):
+            parse(-1)
+    def test_missing_attribute(self):
+        with self.assertRaises(AttributeError):
+            solution.nope
+'''
+        for mode in self.modes:
+            with self.subTest(mode=mode):
+                self.assertEqual(self.score(mode, solution, tests), 1.0)
+
+    def test_solution_runs_jailed_without_secrets(self):
+        os.environ["FORGE_TEST_SECRET_TOKEN"] = "s3cr3t"
+        try:
+            solution = "```python\nimport os\ndef env_keys():\n    return sorted(os.environ)\n```"
+            tests = (
+                "import unittest\nfrom solution import env_keys\n"
+                "class T(unittest.TestCase):\n"
+                "    def test_env(self):\n"
+                "        keys = env_keys()\n"
+                "        self.assertNotIn('FORGE_TEST_SECRET_TOKEN', keys)\n"
+                "        self.assertNotIn('HTTPS_PROXY', keys)\n"
+            )
+            for mode in self.modes:
+                with self.subTest(mode=mode):
+                    self.assertEqual(self.score(mode, solution, tests), 1.0)
+        finally:
+            del os.environ["FORGE_TEST_SECRET_TOKEN"]
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux /proc")
+    def test_daemonized_solution_is_killed(self):
+        """setsid + double fork must not outlive the verification (review R2 'rlimits mode')."""
+        import threading
+        import uuid
+
+        for mode in self.modes:
+            with self.subTest(mode=mode):
+                token = f"forge-daemon-{uuid.uuid4().hex}"
+                solution = f'''```python
+import os, sys, time
+if os.fork() == 0:
+    os.setsid()
+    if os.fork() == 0:
+        os.execv(sys.executable, [sys.executable, "-c", "import time; time.sleep(60)", {token!r}])
+    os._exit(0)
+time.sleep(1.0)
+x = 1
+```'''
+                tests = "import unittest\nimport solution\nclass T(unittest.TestCase):\n    def test_x(self):\n        self.assertEqual(solution.x, 1)\n"
+                seen = []
+                result = []
+                t = threading.Thread(target=lambda: result.append(self.score(mode, solution, tests)))
+                t.start()
+                while t.is_alive():
+                    if not seen:
+                        seen.extend(_procs_with_token(token))
+                    time.sleep(0.05)
+                t.join()
+                self.assertEqual(result, [1.0])
+                self.assertTrue(seen, "the daemon should have started (proves the test exercises the escape)")
+                time.sleep(0.5)
+                self.assertEqual(_procs_with_token(token), [], "daemon survived the verifier")
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux /proc")
+    def test_timeout_kills_every_process(self):
+        import uuid
+
+        for mode in self.modes:
+            with self.subTest(mode=mode):
+                token = f"forge-spin-{uuid.uuid4().hex}"
+                solution = f'''```python
+import os, sys
+for _ in range(3):
+    if os.fork() == 0:
+        os.setsid()
+        os.execv(sys.executable, [sys.executable, "-c", "while True: pass", {token!r}])
+def add(a, b):
+    while True:
+        pass
+```'''
+                rt = fw.VerifierRuntime({"code_sandbox": mode, "unit_test_timeout_s": 2})
+                started = time.monotonic()
+                self.assertEqual(rt.score("python-unit-tests", solution, [ADD_TESTS]), 0.0)
+                self.assertLess(time.monotonic() - started, 10)
+                time.sleep(0.5)
+                self.assertEqual(_procs_with_token(token), [])
+
+    def test_rlimit_nproc_is_applied(self):
+        import resource
+
+        captured = {}
+        real = resource.setrlimit
+
+        def spy(lim, value):
+            captured[lim] = value
+
+        resource.setrlimit = spy
+        try:
+            fw._posix_limits(5, 1 << 30, 123)()
+        finally:
+            resource.setrlimit = real
+        self.assertEqual(captured.get(resource.RLIMIT_NPROC), (123, 123))
+
+
+class FormalInvariantBridgeTest(unittest.TestCase):
+    """``formal-invariant`` rows are scored by the Panel over the loopback bridge, never in Python."""
+
+    SPEC = json.dumps({"kind": "z3", "template": "(declare-const x Int)(assert (> x 0))(assert {{completion}})(check-sat)"})
+
+    def _serve(self, handler):
+        import http.server  # noqa: PLC0415
+        import threading as _t  # noqa: PLC0415
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):  # noqa: N802
+                n = int(self.headers.get("content-length") or 0)
+                status, body = handler(self.headers, json.loads(self.rfile.read(n) or b"{}"))
+                raw = json.dumps(body).encode("utf-8")
+                self.send_response(status)
+                self.send_header("content-type", "application/json")
+                self.send_header("content-length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def log_message(self, *_a):
+                pass
+
+        srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+        _t.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        return "http://127.0.0.1:%d/score" % srv.server_address[1]
+
+    def test_row_validation(self):
+        fw.validate_verifier_row("formal-invariant", [self.SPEC], 1)
+        for bad in ("{nope", json.dumps({"kind": "property", "template": "{{completion}}"}),
+                    json.dumps({"kind": "z3", "template": "(check-sat)"}),
+                    json.dumps({"kind": "z3", "template": "{{completion}}", "reward": 1})):
+            with self.assertRaises(fw.WorkerError):
+                fw.validate_verifier_row("formal-invariant", [bad], 1)
+
+    def test_no_bridge_is_unavailable(self):
+        rt = fw.VerifierRuntime({})
+        self.assertIsNotNone(rt.unavailable_reason("formal-invariant"))
+        with self.assertRaises(fw.Unsupported):
+            rt.preflight({"formal-invariant"})
+        # Only a loopback /score URL and a well-formed token are accepted.
+        for bridge in ({"url": "http://10.0.0.1:80/score", "token": "t" * 32},
+                       {"url": "http://localhost:9/score", "token": "t" * 32},
+                       {"url": "http://127.0.0.1:9/score", "token": "short"}):
+            self.assertIsNone(fw.VerifierRuntime({"formal_bridge": bridge}).formal_bridge)
+
+    def test_scores_through_bridge(self):
+        token = "k" * 43
+        seen = []
+
+        def handler(headers, body):
+            if headers.get("authorization") != "Bearer " + token:
+                return 401, {"error": "no", "code": "FORGE_GRPO_FORMAL_UNAUTHORIZED"}
+            seen.append(body)
+            if body["completion"] == "NOSOLVER":
+                return 503, {"error": "Formal solver unavailable", "code": "FORGE_GRPO_FORMAL_BRIDGE_UNAVAILABLE"}
+            if body["completion"] == "LIE":
+                return 200, {"reward": 7}
+            return 200, {"reward": 1 if body["completion"] == "(< x 0)" else 0, "status": "passed"}
+
+        url = self._serve(handler)
+        rt = fw.VerifierRuntime({"formal_bridge": {"url": url, "token": token, "timeout_s": 5}})
+        rt.preflight({"formal-invariant"})
+        self.assertEqual(rt.score("formal-invariant", "(< x 0)", [self.SPEC]), 1.0)
+        self.assertEqual(rt.score("formal-invariant", "(> x 1)", [self.SPEC]), 0.0)
+        self.assertEqual(seen[0], {"spec": self.SPEC, "completion": "(< x 0)"})
+        for bad in ("NOSOLVER", "LIE"):
+            with self.assertRaises(fw.WorkerError) as ctx:
+                rt.score("formal-invariant", bad, [self.SPEC])
+            self.assertEqual(ctx.exception.code, "verifier_unavailable")
+        wrong = fw.VerifierRuntime({"formal_bridge": {"url": url, "token": "w" * 43}})
+        with self.assertRaises(fw.WorkerError) as ctx:
+            wrong.score("formal-invariant", "(< x 0)", [self.SPEC])
+        self.assertEqual(ctx.exception.code, "verifier_unavailable")
+
+    def test_unreachable_bridge_fails_the_run(self):
+        import socket  # noqa: PLC0415
+
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+        s.close()
+        rt = fw.VerifierRuntime({"formal_bridge": {"url": "http://127.0.0.1:%d/score" % port, "token": "k" * 43, "timeout_s": 2}})
+        with self.assertRaises(fw.WorkerError) as ctx:
+            rt.score("formal-invariant", "(< x 0)", [self.SPEC])
+        self.assertEqual(ctx.exception.code, "verifier_unavailable")
 
 
 class VarianceGuardTest(unittest.TestCase):

@@ -414,7 +414,10 @@ def _validate_messages(messages: Any, lineno: int) -> List[Dict[str, str]]:
 
 # Verifiers that score a sampled completion inside this worker. Must match
 # FORGE_GRPO_COMPLETION_VERIFIER_IDS in packages/forge/src/grpo-verifiers.ts.
-GRPO_COMPLETION_VERIFIERS = ("exact-answer", "regex-full-match", "json-schema", "python-unit-tests", "smt-unsat")
+GRPO_COMPLETION_VERIFIERS = ("exact-answer", "regex-full-match", "json-schema", "python-unit-tests", "smt-unsat", "formal-invariant")
+# Scored by the Panel's FormalInvariantVerifier over the per-run loopback bridge (verifier_policy.formal_bridge).
+BRIDGE_SCORED_VERIFIERS = ("formal-invariant",)
+FORMAL_SPEC_KEYS = ("kind", "template", "theorems", "expect", "timeoutMs")
 # Workspace / provenance verifiers (loop criteria, CI checks): they record how an outcome was
 # verified when it was captured but cannot score a new completion here, so GRPO refuses them.
 GRPO_PROVENANCE_VERIFIERS = (
@@ -473,6 +476,18 @@ def validate_verifier_row(verifier_id: str, assertions: List[str], lineno: int) 
         problem = json_schema_definition_error(schema)
         if problem:
             raise WorkerError("dataset_error", f"line {lineno}: unsupported JSON schema ({problem})")
+    elif verifier_id == "formal-invariant":
+        try:
+            spec = json.loads(arg)
+        except ValueError as exc:
+            raise WorkerError("dataset_error", f"line {lineno}: formal-invariant spec is not JSON ({exc})") from exc
+        if not isinstance(spec, dict) or any(k not in FORMAL_SPEC_KEYS for k in spec):
+            raise WorkerError("dataset_error", f"line {lineno}: formal-invariant spec must be an object with keys {', '.join(FORMAL_SPEC_KEYS)}")
+        if spec.get("kind") not in ("lean4", "z3"):
+            raise WorkerError("dataset_error", f"line {lineno}: formal-invariant kind must be 'lean4' or 'z3'")
+        template = spec.get("template")
+        if not isinstance(template, str) or template.count(SMT_PLACEHOLDER) != 1:
+            raise WorkerError("dataset_error", f"line {lineno}: formal-invariant template needs exactly one {SMT_PLACEHOLDER} placeholder")
     elif verifier_id == "smt-unsat":
         if arg.count(SMT_PLACEHOLDER) != 1:
             raise WorkerError("dataset_error", f"line {lineno}: smt-unsat template needs exactly one {SMT_PLACEHOLDER} placeholder")
@@ -819,17 +834,21 @@ def minimal_verifier_env() -> Dict[str, str]:
     return env
 
 
-def _posix_limits(cpu_seconds: int, memory_bytes: int) -> Any:
+def _posix_limits(cpu_seconds: int, memory_bytes: int, nproc: Optional[int] = None) -> Any:
     def _apply() -> None:
         import resource  # noqa: PLC0415
 
-        for name, value in (
+        limits = [
             ("RLIMIT_CPU", (cpu_seconds, cpu_seconds + 1)),
             ("RLIMIT_AS", (memory_bytes, memory_bytes)),
             ("RLIMIT_FSIZE", (16 * 1024 * 1024, 16 * 1024 * 1024)),
             ("RLIMIT_NOFILE", (256, 256)),
             ("RLIMIT_CORE", (0, 0)),
-        ):
+        ]
+        if nproc is not None and nproc > 0:
+            # Bounds fork bombs / daemon farms (per real uid; the kernel exempts root).
+            limits.append(("RLIMIT_NPROC", (nproc, nproc)))
+        for name, value in limits:
             lim = getattr(resource, name, None)
             if lim is None:
                 continue
@@ -889,34 +908,681 @@ def run_bounded(argv: List[str], stdin_text: str, timeout_s: float, cwd: Optiona
         return None, "", "timeout"
 
 
-_UNIT_TEST_RUNNER = r'''
-import io, os, sys, unittest
+# ---------------------------------------------------------------------------------------------
+# python-unit-tests: split-process verifier.
+#
+# Why the completion cannot forge a pass:
+# - The completion (solution.py) runs ONLY in the "solution host" child. The dataset's unittest
+#   source runs ONLY in the "test harness" child. They are separate processes, each in its own
+#   jail: under ``bwrap`` two separate bubblewrap sandboxes (separate user/pid/net/ipc/mount
+#   namespaces and separate work dirs); under ``rlimits`` separate sessions, with the harness and
+#   this worker made non-dumpable (so same-uid code cannot ptrace them or open their pipes through
+#   /proc) and the solution host dropped to uid 65534 when the worker runs as root.
+# - The harness reaches the solution only through an RPC proxy relayed by this trusted parent.
+#   The solution host can only answer with plain data (None, bool, int, float, complex, str, bytes,
+#   list, tuple, dict, set, frozenset) or an opaque handle, and the harness decodes it with a strict
+#   tagged codec. A returned value therefore has no model-defined behaviour (no ``__eq__`` /
+#   ``__bool__`` overrides) and the model can never touch ``unittest`` in the harness.
+# - The verdict is computed by the harness's own unittest run and written on the harness's private
+#   protocol pipe, read only by this parent, with a per-run nonce known only to the parent and the
+#   harness. Lines from the solution host are parsed and re-serialised by the parent and are only
+#   ever delivered to the harness as RPC *replies*, never as a result.
+# - A test that never calls the solution still needs the solution host to start; a solution that
+#   exits, hangs, crashes or answers garbage turns every pending call into an exception (fail).
+# ---------------------------------------------------------------------------------------------
+
+PR_SET_DUMPABLE = 4
+PR_SET_CHILD_SUBREAPER = 36
+PR_GET_CHILD_SUBREAPER = 37
+_UT_MAX_LINE = 8 * 1024 * 1024
+_UT_MAX_CALLS = 20000
+_UT_NPROC_ALLOWANCE = 64
+_UT_UNPRIVILEGED_UID = 65534
+
+_RPC_CODEC = r'''
+import base64, json, os, re, sys
+_MAX_LINE = 8 * 1024 * 1024
+_MAX_DEPTH = 64
+_INT_RE = re.compile(r"-?[0-9]{1,4000}\Z")
+_SEQ_TAGS = {list: "l", tuple: "t", set: "s", frozenset: "z"}
 
 
-def _main():
-    nonce = sys.stdin.readline().strip()
+def _enc(v, to_handle, depth=0):
+    if depth > _MAX_DEPTH:
+        raise ValueError("value nested too deeply")
+    t = type(v)
+    if v is None or t is bool or t is str:
+        return v
+    if t is int:
+        return {"i": str(v)}
+    if t is float:
+        return {"f": repr(v)}
+    if t is complex:
+        return {"c": [repr(v.real), repr(v.imag)]}
+    if t is bytes:
+        return {"b": base64.b64encode(v).decode("ascii")}
+    if t in _SEQ_TAGS:
+        return {_SEQ_TAGS[t]: [_enc(x, to_handle, depth + 1) for x in v]}
+    if t is dict:
+        return {"d": [[_enc(k, to_handle, depth + 1), _enc(x, to_handle, depth + 1)] for k, x in v.items()]}
+    return {"h": to_handle(v)}
+
+
+def _float(p):
+    if type(p) is not str or len(p) > 64:
+        raise ValueError("malformed float")
+    return float(p)
+
+
+def _dec(x, from_handle, depth=0):
+    if depth > _MAX_DEPTH:
+        raise ValueError("value nested too deeply")
+    if x is None or x is True or x is False or type(x) is str:
+        return x
+    if type(x) is not dict or len(x) != 1:
+        raise ValueError("malformed value")
+    (tag, p), = x.items()
+    if tag == "i":
+        if type(p) is not str or not _INT_RE.match(p):
+            raise ValueError("malformed int")
+        return int(p)
+    if tag == "f":
+        return _float(p)
+    if tag == "c":
+        if type(p) is not list or len(p) != 2:
+            raise ValueError("malformed complex")
+        return complex(_float(p[0]), _float(p[1]))
+    if tag == "b":
+        if type(p) is not str:
+            raise ValueError("malformed bytes")
+        return base64.b64decode(p.encode("ascii"), validate=True)
+    if tag in ("l", "t", "s", "z"):
+        if type(p) is not list:
+            raise ValueError("malformed sequence")
+        items = [_dec(q, from_handle, depth + 1) for q in p]
+        if tag == "l":
+            return items
+        if tag == "t":
+            return tuple(items)
+        return set(items) if tag == "s" else frozenset(items)
+    if tag == "d":
+        if type(p) is not list:
+            raise ValueError("malformed dict")
+        out = {}
+        for pair in p:
+            if type(pair) is not list or len(pair) != 2:
+                raise ValueError("malformed dict item")
+            out[_dec(pair[0], from_handle, depth + 1)] = _dec(pair[1], from_handle, depth + 1)
+        return out
+    if tag == "h":
+        if type(p) is not int or p < 0:
+            raise ValueError("malformed handle")
+        return from_handle(p)
+    raise ValueError("unknown value tag")
+
+
+def _protocol_fds():
+    pin = os.fdopen(os.dup(0), "rb")
+    pout = os.fdopen(os.dup(1), "wb")
+    null = os.open(os.devnull, os.O_RDWR)
+    for fd in (0, 1, 2):
+        os.dup2(null, fd)
+    import io
+    sys.stdin, sys.stdout, sys.stderr = io.StringIO(), io.StringIO(), io.StringIO()
+    return pin, pout
+
+
+def _send_line(pout, obj):
+    pout.write(json.dumps(obj, separators=(",", ":")).encode("utf-8") + b"\n")
+    pout.flush()
+
+
+def _read_line(pin):
+    line = pin.readline(_MAX_LINE + 1)
+    if not line or not line.endswith(b"\n"):
+        return None
+    return json.loads(line.decode("utf-8"))
+'''
+
+# Trusted test harness: runs the dataset's unittest source; reaches the solution only via RPC.
+_UNIT_TEST_HARNESS = _RPC_CODEC + r'''
+import builtins, io, types, unittest
+
+
+def _harden():
     try:
-        sys.stdin.close()
+        import ctypes
+        ctypes.CDLL(None, use_errno=True).prctl(4, 0, 0, 0, 0)  # PR_SET_DUMPABLE = 0
     except Exception:
         pass
-    here = os.path.dirname(os.path.abspath(__file__))
-    sys.path.insert(0, here)
-    real_out = sys.__stdout__
-    sys.stdout = io.StringIO()
+
+
+_harden()
+_pin, _pout = _protocol_fds()
+_boot = _read_line(_pin)
+_nonce = _boot["nonce"]
+_tests = _boot["tests"]
+
+
+class _RemoteError(Exception):
+    """The solution process failed, exited, or answered something that is not plain data."""
+
+
+_refs = {}
+_seq = [0]
+
+
+def _rid(o):
+    return object.__getattribute__(o, "_rid")
+
+
+def _ref(hid):
+    r = _refs.get(hid)
+    if r is None:
+        r = _Remote(hid)
+        _refs[hid] = r
+    return r
+
+
+def _to_handle(v):
+    if type(v) is _Remote:
+        return _rid(v)
+    raise TypeError(
+        "only plain data (None, bool, int, float, complex, str, bytes, list, tuple, dict, set, "
+        "frozenset) or solution objects can be passed to the solution, not %s" % type(v).__name__
+    )
+
+
+def _arg(v):
+    return _enc(v, _to_handle)
+
+
+def _rpc(op, ref, **fields):
+    _seq[0] += 1
+    req = {"id": _seq[0], "op": op, "ref": ref}
+    req.update(fields)
+    _send_line(_pout, {"op": "rpc", "nonce": _nonce, "req": req})
     try:
-        suite = unittest.defaultTestLoader.loadTestsFromName("test_solution")
+        msg = _read_line(_pin)
+    except Exception:
+        msg = None
+    if type(msg) is not dict or msg.get("id") != _seq[0] or type(msg.get("id")) is not int:
+        raise _RemoteError("the solution process gave no valid reply")
+    if "ok" in msg:
+        try:
+            return _dec(msg["ok"], _ref)
+        except Exception:
+            raise _RemoteError("the solution returned a value that is not plain data") from None
+    exc = msg.get("exc")
+    name = exc.get("type") if type(exc) is dict else None
+    text = exc.get("msg") if type(exc) is dict else None
+    text = text if type(text) is str else ""
+    cls = getattr(builtins, name, None) if type(name) is str and name.isidentifier() else None
+    err = None
+    if isinstance(cls, type) and issubclass(cls, Exception):
+        try:
+            err = cls(text)
+        except Exception:
+            err = None
+    if err is None:
+        err = _RemoteError("%s: %s" % (name if type(name) is str else "error", text))
+    raise err
+
+
+def _expect(v, t, what):
+    if type(v) is not t:
+        raise TypeError("solution %s returned %s, expected %s" % (what, type(v).__name__, t.__name__))
+    return v
+
+
+class _Remote(object):
+    """Opaque proxy for a solution-side object. Equality is identity only."""
+
+    __slots__ = ("_rid",)
+
+    def __init__(self, rid):
+        object.__setattr__(self, "_rid", rid)
+
+    def __getattr__(self, name):
+        if name.startswith("__") and name.endswith("__"):
+            raise AttributeError(name)
+        return _rpc("get", _rid(self), name=name)
+
+    def __setattr__(self, name, value):
+        _rpc("set", _rid(self), name=name, value=_arg(value))
+
+    def __delattr__(self, name):
+        _rpc("del", _rid(self), name=name)
+
+    def __call__(self, *args, **kwargs):
+        return _rpc("call", _rid(self), args=[_arg(a) for a in args], kwargs=[[k, _arg(v)] for k, v in kwargs.items()])
+
+    def __len__(self):
+        return _expect(_rpc("len", _rid(self)), int, "__len__")
+
+    def __bool__(self):
+        return _expect(_rpc("bool", _rid(self)), bool, "__bool__")
+
+    def __getitem__(self, key):
+        return _rpc("getitem", _rid(self), key=_arg(key))
+
+    def __setitem__(self, key, value):
+        _rpc("setitem", _rid(self), key=_arg(key), value=_arg(value))
+
+    def __delitem__(self, key):
+        _rpc("delitem", _rid(self), key=_arg(key))
+
+    def __contains__(self, item):
+        return _expect(_rpc("contains", _rid(self), item=_arg(item)), bool, "__contains__")
+
+    def __iter__(self):
+        return iter(_expect(_rpc("list", _rid(self)), list, "__iter__"))
+
+    def __str__(self):
+        return _expect(_rpc("str", _rid(self)), str, "__str__")
+
+    def __repr__(self):
+        try:
+            v = _rpc("repr", _rid(self))
+            if type(v) is str:
+                return v
+        except Exception:
+            pass
+        return "<solution object #%d>" % _rid(self)
+
+    def __eq__(self, other):
+        return self is other
+
+    def __ne__(self, other):
+        return self is not other
+
+    __hash__ = object.__hash__
+
+
+class _SolutionModule(types.ModuleType):
+    def __getattr__(self, name):
+        if name.startswith("__") and name.endswith("__"):
+            raise AttributeError(name)
+        return _rpc("get", 0, name=name)
+
+
+sys.modules["solution"] = _SolutionModule("solution")
+_send_line(_pout, {"op": "ready", "nonce": _nonce})
+
+
+def _run():
+    try:
+        mod = types.ModuleType("test_solution")
+        mod.__file__ = "test_solution.py"
+        sys.modules["test_solution"] = mod
+        exec(compile(_tests, "test_solution.py", "exec"), mod.__dict__)
+        suite = unittest.defaultTestLoader.loadTestsFromModule(mod)
+        total = suite.countTestCases()
         result = unittest.TextTestRunner(stream=io.StringIO(), verbosity=0).run(suite)
         ran = result.testsRun - len(result.skipped)
-        ok = ran > 0 and result.wasSuccessful() and not result.unexpectedSuccesses
+        ok = (
+            total > 0
+            and result.testsRun == total
+            and not result.skipped
+            and result.wasSuccessful()
+            and not result.unexpectedSuccesses
+        )
+        return bool(ok), int(total), int(ran)
     except BaseException:
-        ok, ran = False, 0
-    real_out.write("FORGE_VERIFIER_RESULT %s %s %d\n" % (nonce, "PASS" if ok else "FAIL", ran))
-    real_out.flush()
-    os._exit(0 if ok else 1)
+        return False, 0, 0
 
 
-_main()
+_ok, _total, _ran = _run()
+_send_line(_pout, {"op": "result", "nonce": _nonce, "pass": _ok, "tests": _total, "ran": _ran})
+os._exit(0)
 '''
+
+# Untrusted solution host: imports the completion as module `solution` and answers RPCs with data.
+_SOLUTION_HOST = _RPC_CODEC + r'''
+import itertools, types
+
+_pin, _pout = _protocol_fds()
+_boot = _read_line(_pin)
+_objs = {}
+_ids = {}
+_next = [1]
+
+
+def _to_handle(v):
+    h = _ids.get(id(v))
+    if h is None or _objs.get(h) is not v:
+        h = _next[0]
+        _next[0] += 1
+        _objs[h] = v
+        _ids[id(v)] = h
+    return h
+
+
+def _from_handle(h):
+    if h not in _objs:
+        raise ValueError("unknown solution handle")
+    return _objs[h]
+
+
+def _safe_str(e):
+    try:
+        return str(e)[:2000]
+    except BaseException:
+        return ""
+
+
+_mod = types.ModuleType("solution")
+_mod.__file__ = "solution.py"
+sys.modules["solution"] = _mod
+_objs[0] = _mod
+_import_error = None
+try:
+    exec(compile(_boot["source"], "solution.py", "exec"), _mod.__dict__)
+except BaseException as e:  # noqa: BLE001 - the completion may raise anything, incl. SystemExit
+    _import_error = "%s: %s" % (type(e).__name__, _safe_str(e))
+
+
+def _handle(req):
+    if _import_error is not None:
+        raise ImportError("solution failed to import (%s)" % _import_error)
+    obj = _from_handle(req.get("ref"))
+    op = req.get("op")
+    dec = lambda x: _dec(x, _from_handle)  # noqa: E731
+    if op == "get":
+        return getattr(obj, req["name"])
+    if op == "set":
+        setattr(obj, req["name"], dec(req["value"]))
+        return None
+    if op == "del":
+        delattr(obj, req["name"])
+        return None
+    if op == "call":
+        kwargs = {}
+        for k, v in req["kwargs"]:
+            if type(k) is not str:
+                raise TypeError("keyword names must be strings")
+            kwargs[k] = dec(v)
+        return obj(*[dec(a) for a in req["args"]], **kwargs)
+    if op == "len":
+        return len(obj)
+    if op == "bool":
+        return bool(obj)
+    if op == "getitem":
+        return obj[dec(req["key"])]
+    if op == "setitem":
+        obj[dec(req["key"])] = dec(req["value"])
+        return None
+    if op == "delitem":
+        del obj[dec(req["key"])]
+        return None
+    if op == "contains":
+        return dec(req["item"]) in obj
+    if op == "list":
+        out = list(itertools.islice(iter(obj), 100001))
+        if len(out) > 100000:
+            raise ValueError("iterable too long")
+        return out
+    if op == "str":
+        return str(obj)
+    if op == "repr":
+        return repr(obj)
+    raise ValueError("unknown op")
+
+
+while True:
+    try:
+        _req = _read_line(_pin)
+    except BaseException:
+        break
+    if type(_req) is not dict:
+        break
+    _id = _req.get("id")
+    try:
+        _resp = {"id": _id, "ok": _enc(_handle(_req), _to_handle)}
+    except BaseException as e:  # noqa: BLE001
+        _resp = {"id": _id, "exc": {"type": type(e).__name__, "msg": _safe_str(e)}}
+    try:
+        _send_line(_pout, _resp)
+    except BaseException:
+        try:
+            _send_line(_pout, {"id": _id, "exc": {"type": "RuntimeError", "msg": "unencodable reply"}})
+        except BaseException:
+            break
+os._exit(0)
+'''
+
+
+def _linux_prctl(option: int, arg2: Any = 0) -> bool:
+    if not sys.platform.startswith("linux"):
+        return False
+    try:
+        import ctypes  # noqa: PLC0415
+
+        libc = ctypes.CDLL(None, use_errno=True)
+        return int(libc.prctl(option, arg2, 0, 0, 0)) == 0
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _linux_is_subreaper() -> bool:
+    try:
+        import ctypes  # noqa: PLC0415
+
+        val = ctypes.c_int(0)
+        libc = ctypes.CDLL(None, use_errno=True)
+        if int(libc.prctl(PR_GET_CHILD_SUBREAPER, ctypes.byref(val), 0, 0, 0)) != 0:
+            return False
+        return val.value != 0
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _proc_table() -> Dict[int, "tuple[int, bytes]"]:
+    """Linux: pid -> (ppid, state) for every visible process."""
+    table: Dict[int, "tuple[int, bytes]"] = {}
+    try:
+        names = os.listdir("/proc")
+    except OSError:
+        return table
+    for name in names:
+        if not name.isdigit():
+            continue
+        try:
+            with open(f"/proc/{name}/stat", "rb") as fh:
+                data = fh.read()
+            fields = data[data.rfind(b")") + 2 :].split()
+            table[int(name)] = (int(fields[1]), fields[0])
+        except (OSError, ValueError, IndexError):
+            continue
+    return table
+
+
+def _uid_task_count(uid: int) -> int:
+    """Linux: tasks (threads count against RLIMIT_NPROC) currently owned by real uid ``uid``."""
+    total = 0
+    try:
+        names = os.listdir("/proc")
+    except OSError:
+        return 0
+    for name in names:
+        if not name.isdigit():
+            continue
+        try:
+            with open(f"/proc/{name}/status", "r", encoding="utf-8", errors="replace") as fh:
+                real_uid, threads = None, 1
+                for line in fh:
+                    if line.startswith("Uid:"):
+                        real_uid = int(line.split()[1])
+                    elif line.startswith("Threads:"):
+                        threads = int(line.split()[1])
+            if real_uid == uid:
+                total += threads
+        except (OSError, ValueError, IndexError):
+            continue
+    return total
+
+
+def _parse_formal_bridge(raw: Any) -> Optional[Dict[str, Any]]:
+    """``verifier_policy.formal_bridge``: loopback http URL + bearer token (else ``None``)."""
+    if not isinstance(raw, dict):
+        return None
+    url, token = raw.get("url"), raw.get("token")
+    if not isinstance(url, str) or not re.fullmatch(r"http://127\.0\.0\.1:[0-9]{1,5}/score", url):
+        return None
+    if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_-]{16,256}", token):
+        return None
+    timeout = raw.get("timeout_s")
+    timeout_s = int(timeout) if isinstance(timeout, int) and not isinstance(timeout, bool) and 1 <= timeout <= 600 else 180
+    return {"url": url, "token": token, "timeout_s": timeout_s}
+
+
+class VerifierProcessScope:
+    """Kills every process a verification started, including setsid / double-fork daemons.
+
+    On Linux the worker becomes a child subreaper for the duration of the scope, so a daemon that
+    escapes its parent's session is re-parented to this worker instead of init. ``kill_all``
+    SIGKILLs the spawned roots, all their descendants and every child that was adopted during the
+    scope, repeating until nothing is left, then reaps the adopted zombies.
+    """
+
+    def __init__(self) -> None:
+        self.roots: List[int] = []
+        self.linux = sys.platform.startswith("linux")
+        self.me = os.getpid()
+        self.before: "set[int]" = set()
+        self.owns_subreaper = False
+        if self.linux:
+            self.before = {p for p, (pp, _s) in _proc_table().items() if pp == self.me}
+            if not _linux_is_subreaper():
+                self.owns_subreaper = _linux_prctl(PR_SET_CHILD_SUBREAPER, 1)
+
+    def add(self, proc: "subprocess.Popen[bytes]") -> None:
+        self.roots.append(proc.pid)
+
+    def _victims(self) -> List[int]:
+        table = _proc_table()
+        kids: Dict[int, List[int]] = {}
+        for pid, (ppid, _st) in table.items():
+            kids.setdefault(ppid, []).append(pid)
+        seeds = list(self.roots) + [p for p in kids.get(self.me, []) if p not in self.before]
+        seen: "set[int]" = set()
+        while seeds:
+            pid = seeds.pop()
+            if pid in seen or pid not in table:
+                continue
+            seen.add(pid)
+            seeds.extend(kids.get(pid, []))
+        return [p for p in seen if table[p][1] not in (b"Z", b"X")]
+
+    def kill_all(self) -> None:
+        if os.name != "posix":
+            return
+        for pid in self.roots:
+            try:
+                os.killpg(pid, signal.SIGKILL)
+            except (OSError, ProcessLookupError):
+                pass
+        if not self.linux:
+            return
+        for _ in range(200):
+            victims = self._victims()
+            if not victims:
+                break
+            for pid in victims:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except (OSError, ProcessLookupError):
+                    pass
+            time.sleep(0.005)
+        # Reap adopted orphans (never the roots: their Popen objects reap them).
+        for pid, (ppid, _st) in _proc_table().items():
+            if ppid == self.me and pid not in self.before and pid not in self.roots:
+                try:
+                    os.waitpid(pid, os.WNOHANG)
+                except (ChildProcessError, OSError):
+                    pass
+        if self.owns_subreaper:
+            _linux_prctl(PR_SET_CHILD_SUBREAPER, 0)
+            self.owns_subreaper = False
+
+
+class _VerifierDeadline(Exception):
+    pass
+
+
+_EOF = object()
+
+
+class _LineChannel:
+    """JSON-lines over a child's stdin/stdout with a hard deadline (reader/writer threads)."""
+
+    def __init__(self, proc: "subprocess.Popen[bytes]") -> None:
+        import queue  # noqa: PLC0415
+
+        self.proc = proc
+        self.lines: "queue.Queue[Optional[bytes]]" = queue.Queue()
+        self.out: "queue.Queue[Optional[bytes]]" = queue.Queue()
+        self.eof = False
+        self._empty = queue.Empty
+        self.reader = threading.Thread(target=self._read, daemon=True)
+        self.writer = threading.Thread(target=self._write, daemon=True)
+        self.reader.start()
+        self.writer.start()
+
+    def _read(self) -> None:
+        try:
+            assert self.proc.stdout is not None
+            while True:
+                line = self.proc.stdout.readline(_UT_MAX_LINE + 1)
+                if not line or not line.endswith(b"\n"):
+                    break
+                self.lines.put(line)
+        except Exception:  # noqa: BLE001
+            pass
+        finally:
+            self.lines.put(None)
+
+    def _write(self) -> None:
+        while True:
+            data = self.out.get()
+            if data is None:
+                return
+            try:
+                assert self.proc.stdin is not None
+                self.proc.stdin.write(data)
+                self.proc.stdin.flush()
+            except Exception:  # noqa: BLE001
+                return
+
+    def send(self, obj: Any) -> None:
+        self.out.put(json.dumps(obj, separators=(",", ":")).encode("utf-8") + b"\n")
+
+    def recv(self, deadline: float) -> Any:
+        if self.eof:
+            return _EOF
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise _VerifierDeadline()
+        try:
+            line = self.lines.get(timeout=remaining)
+        except self._empty:
+            raise _VerifierDeadline() from None
+        if line is None:
+            self.eof = True
+            return _EOF
+        try:
+            return json.loads(line.decode("utf-8"))
+        except Exception:  # noqa: BLE001
+            return None
+
+    def close(self) -> None:
+        self.out.put(None)
+        for stream in (self.proc.stdin, self.proc.stdout):
+            try:
+                if stream is not None:
+                    stream.close()
+            except Exception:  # noqa: BLE001
+                pass
 
 
 def _sandbox_python() -> str:
@@ -947,8 +1613,15 @@ class VerifierRuntime:
     """Scores completions with the approved deterministic verifiers under an explicit policy.
 
     ``policy`` keys: ``code_sandbox`` (``bwrap`` = required bubblewrap jail, default; ``rlimits`` =
-    operator opt-in to process limits without a namespace jail), ``z3_path``,
+    operator opt-in to process limits without a namespace jail, Linux only), ``z3_path``,
     ``unit_test_timeout_s``, ``smt_timeout_s``.
+
+    ``python-unit-tests`` runs the completion and the dataset's unittest source in two separate
+    jailed processes (see the design note above ``_RPC_CODEC``); every process either one starts,
+    including setsid / double-fork daemons, is killed when the verification ends or times out.
+    Under ``rlimits`` there is no filesystem isolation: completion code can read whatever the
+    worker's user (or uid 65534 when the worker is root) can read, so use ``bwrap`` when the
+    policy being trained may be adversarial.
     """
 
     def __init__(self, policy: Optional[Dict[str, Any]] = None) -> None:
@@ -962,6 +1635,7 @@ class VerifierRuntime:
         self.smt_timeout_s = int(policy.get("smt_timeout_s") or DEFAULT_SMT_TIMEOUT_S)
         self.bwrap_path = policy.get("bwrap_path") if isinstance(policy.get("bwrap_path"), str) else None
         self._z3_checked: Optional[str] = None
+        self.formal_bridge = _parse_formal_bridge(policy.get("formal_bridge"))
 
     # -- availability -----------------------------------------------------------------------
 
@@ -986,6 +1660,11 @@ class VerifierRuntime:
 
     def unavailable_reason(self, verifier_id: str) -> Optional[str]:
         """Why a verifier cannot run here (``None`` when it can). Never falls back to the host."""
+        if verifier_id in BRIDGE_SCORED_VERIFIERS and self.formal_bridge is None:
+            return (
+                f"{verifier_id} is scored by the Panel's FormalInvariantVerifier through a per-run loopback bridge, "
+                "and this run has none (start GRPO from the Panel / ForgeService with a formal scorer)"
+            )
         if verifier_id == "smt-unsat":
             if self._z3_checked is None:
                 self._z3_checked = self.resolve_z3() or ""
@@ -1003,8 +1682,16 @@ class VerifierRuntime:
                         "which is unavailable on this machine (Linux + bwrap with user namespaces). "
                         "Set AGENT_OS_FORGE_CODE_VERIFIER_SANDBOX=rlimits to accept process limits only."
                     )
-            elif os.name != "posix":
-                return f"{verifier_id} needs POSIX resource limits under the 'rlimits' policy; unavailable on {sys.platform}"
+            elif not sys.platform.startswith("linux"):
+                return (
+                    f"{verifier_id} under the 'rlimits' policy needs Linux (child subreaper + non-dumpable "
+                    f"verdict channel) to contain detached processes; unavailable on {sys.platform}"
+                )
+            elif os.geteuid() == 0 and not self._unprivileged_python_ok():
+                return (
+                    f"{verifier_id} under the 'rlimits' policy runs completions as uid {_UT_UNPRIVILEGED_UID} when the "
+                    "worker is root, but that uid cannot execute the worker's Python interpreter"
+                )
         return None
 
     def preflight(self, verifier_ids: "set[str]") -> None:
@@ -1017,32 +1704,125 @@ class VerifierRuntime:
 
     # -- scoring ----------------------------------------------------------------------------
 
+    def _spawn_unit_test_child(self, program: str, work_dir: str, run_as: Optional[int]) -> "subprocess.Popen[bytes]":
+        inner = [_sandbox_python(), "-I", "-B", "-c", program]
+        argv = bwrap_argv(self.bwrap_path or "bwrap", work_dir, inner) if self.code_sandbox == "bwrap" else inner
+        nproc_uid = run_as if run_as is not None else os.getuid()
+        nproc = _uid_task_count(nproc_uid) + _UT_NPROC_ALLOWANCE if sys.platform.startswith("linux") else None
+        kwargs: Dict[str, Any] = {
+            "stdin": subprocess.PIPE,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.DEVNULL,
+            "cwd": work_dir,
+            "env": minimal_verifier_env(),
+            "close_fds": True,
+            "start_new_session": True,
+            "preexec_fn": _posix_limits(self.unit_test_timeout_s + 1, 1024 * 1024 * 1024, nproc),
+        }
+        if run_as is not None:
+            kwargs.update({"user": run_as, "group": run_as, "extra_groups": []})
+        return subprocess.Popen(argv, **kwargs)  # noqa: S603 - fixed argv, no shell
+
+    def _unprivileged_python_ok(self) -> bool:
+        """rlimits as root: can uid 65534 run the sandbox interpreter? (cached)"""
+        cached = getattr(self, "_unpriv_ok", None)
+        if cached is not None:
+            return bool(cached)
+        ok = False
+        try:
+            proc = subprocess.run(  # noqa: S603
+                [_sandbox_python(), "-I", "-c", "print('ok')"],
+                capture_output=True, text=True, timeout=20, cwd="/", env=minimal_verifier_env(),
+                user=_UT_UNPRIVILEGED_UID, group=_UT_UNPRIVILEGED_UID, extra_groups=[], start_new_session=True,
+            )
+            ok = proc.returncode == 0 and proc.stdout.strip() == "ok"
+        except (OSError, subprocess.SubprocessError, ValueError):
+            ok = False
+        self._unpriv_ok = ok
+        return ok
+
     def run_python_unit_tests(self, completion: str, test_source: str) -> float:
+        """Split-process unit-test verifier (see the design note above ``_RPC_CODEC``)."""
         import secrets  # noqa: PLC0415
         import tempfile  # noqa: PLC0415
 
+        if os.name != "posix" or self.unavailable_reason("python-unit-tests"):
+            return 0.0
         code = extract_code_block(completion, ("python", "py", "python3"))
         nonce = secrets.token_hex(16)
-        with tempfile.TemporaryDirectory(prefix="forge-verify-") as d:
-            for name, content in (("solution.py", code), ("test_solution.py", test_source), ("_forge_runner.py", _UNIT_TEST_RUNNER)):
-                with open(os.path.join(d, name), "w", encoding="utf-8") as fh:
-                    fh.write(content)
-            limits = _posix_limits(self.unit_test_timeout_s + 1, 1024 * 1024 * 1024) if os.name == "posix" else None
-            if self.code_sandbox == "bwrap":
-                if self.unavailable_reason("python-unit-tests"):
+        deadline = time.monotonic() + self.unit_test_timeout_s
+        rlimits = self.code_sandbox == "rlimits"
+        if rlimits:
+            # Same-uid completion code must not open this worker's pipes via /proc/<pid>/fd.
+            _linux_prctl(PR_SET_DUMPABLE, 0)
+        run_as = _UT_UNPRIVILEGED_UID if rlimits and os.geteuid() == 0 else None
+        tdir = tempfile.mkdtemp(prefix="forge-ut-tests-")
+        mdir = tempfile.mkdtemp(prefix="forge-ut-solution-")
+        scope = VerifierProcessScope()
+        procs: List["subprocess.Popen[bytes]"] = []
+        chans: List[_LineChannel] = []
+        try:
+            harness = self._spawn_unit_test_child(_UNIT_TEST_HARNESS, tdir, None)
+            procs.append(harness)
+            scope.add(harness)
+            tch = _LineChannel(harness)
+            chans.append(tch)
+            tch.send({"nonce": nonce, "tests": test_source})
+            ready = tch.recv(deadline)
+            if not isinstance(ready, dict) or ready.get("op") != "ready" or ready.get("nonce") != nonce:
+                return 0.0
+            if run_as is not None:
+                os.chown(mdir, run_as, run_as)
+            host = self._spawn_unit_test_child(_SOLUTION_HOST, mdir, run_as)
+            procs.append(host)
+            scope.add(host)
+            mch = _LineChannel(host)
+            chans.append(mch)
+            mch.send({"source": code})
+            calls = 0
+            while True:
+                msg = tch.recv(deadline)
+                if not isinstance(msg, dict) or msg.get("nonce") != nonce:
                     return 0.0
-                argv = bwrap_argv(self.bwrap_path or "bwrap", d, [_sandbox_python(), "-I", "-B", "/work/_forge_runner.py"])
-            else:
-                if os.name != "posix":
+                op = msg.get("op")
+                if op == "result":
+                    tests, ran = msg.get("tests"), msg.get("ran")
+                    ok = (
+                        msg.get("pass") is True
+                        and type(tests) is int
+                        and tests > 0
+                        and type(ran) is int
+                        and ran == tests
+                    )
+                    return 1.0 if ok else 0.0
+                req = msg.get("req")
+                calls += 1
+                if op != "rpc" or not isinstance(req, dict) or calls > _UT_MAX_CALLS:
                     return 0.0
-                argv = [_sandbox_python(), "-I", "-B", os.path.join(d, "_forge_runner.py")]
-            rc, out, _err = run_bounded(argv, nonce + "\n", self.unit_test_timeout_s, d, limits)
-        lines = [ln for ln in out.splitlines() if ln.strip()]
-        if rc != 0 or not lines:
+                mch.send(req)
+                reply = mch.recv(deadline)
+                if not isinstance(reply, dict):
+                    reply = {"id": req.get("id"), "exc": {"type": "RuntimeError", "msg": "the solution process exited or sent a malformed reply"}}
+                tch.send(reply)
+        except _VerifierDeadline:
             return 0.0
-        parts = lines[-1].split()
-        ok = len(parts) == 4 and parts[0] == "FORGE_VERIFIER_RESULT" and parts[1] == nonce and parts[2] == "PASS" and parts[3].isdigit() and int(parts[3]) > 0
-        return 1.0 if ok else 0.0
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return 0.0
+        finally:
+            scope.kill_all()
+            for proc in procs:
+                try:
+                    proc.wait(timeout=5)
+                except Exception:  # noqa: BLE001
+                    pass
+            for ch in chans:
+                ch.reader.join(timeout=2)
+                if not ch.reader.is_alive():
+                    ch.close()
+                else:
+                    ch.out.put(None)
+            shutil.rmtree(tdir, ignore_errors=True)
+            shutil.rmtree(mdir, ignore_errors=True)
 
     def run_smt_unsat(self, completion: str, template: str) -> float:
         z3 = self._z3_checked if self._z3_checked else self.resolve_z3()
@@ -1054,6 +1834,40 @@ class VerifierRuntime:
         script = template.replace(SMT_PLACEHOLDER, term)
         rc, out, _err = run_bounded([z3, "-smt2", "-in", f"-T:{self.smt_timeout_s}"], script, self.smt_timeout_s + 5, None)
         return 1.0 if rc is not None and out.strip() == "unsat" else 0.0
+
+    def run_formal_invariant(self, completion: str, spec: str) -> float:
+        """POSTs the completion to the run's formal reward bridge; any transport failure aborts the run."""
+        import urllib.error  # noqa: PLC0415
+        import urllib.request  # noqa: PLC0415
+
+        bridge = self.formal_bridge
+        if bridge is None:
+            raise Unsupported("GRPO verifier unavailable: formal-invariant has no formal reward bridge")
+        body = json.dumps({"spec": spec, "completion": completion}).encode("utf-8")
+        req = urllib.request.Request(
+            bridge["url"],
+            data=body,
+            method="POST",
+            headers={"Content-Type": "application/json", "Authorization": "Bearer " + bridge["token"]},
+        )
+        # Loopback only: never route through a proxy from the environment.
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            with opener.open(req, timeout=bridge["timeout_s"]) as resp:
+                data = json.loads(resp.read(1024 * 1024).decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            detail = ""
+            try:
+                detail = json.loads(exc.read(64 * 1024).decode("utf-8")).get("error", "")
+            except Exception:  # noqa: BLE001
+                pass
+            raise WorkerError("verifier_unavailable", f"formal reward bridge refused a completion (HTTP {exc.code}): {detail}") from exc
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            raise WorkerError("verifier_unavailable", f"formal reward bridge is unreachable: {exc}") from exc
+        reward = data.get("reward") if isinstance(data, dict) else None
+        if isinstance(reward, bool) or not isinstance(reward, (int, float)) or not (0.0 <= float(reward) <= 1.0):
+            raise WorkerError("verifier_unavailable", "formal reward bridge returned no valid reward")
+        return float(reward)
 
     def score(self, verifier_id: str, completion: Any, assertions: List[str]) -> float:
         text = completion_text(completion)
@@ -1070,6 +1884,8 @@ class VerifierRuntime:
             return self.run_python_unit_tests(text, arg)
         if verifier_id == "smt-unsat":
             return self.run_smt_unsat(text, arg)
+        if verifier_id == "formal-invariant":
+            return self.run_formal_invariant(text, arg)
         raise WorkerError("dataset_error", f"unknown GRPO verifier {verifier_id!r}")
 
 

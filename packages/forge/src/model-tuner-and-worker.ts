@@ -42,6 +42,12 @@ import {
 } from '@agent-os/providers';
 import { ForgeError, type ForgePermissionStore } from './permissions-and-lineage.js';
 import {
+  collectFormalInvariantSpecs,
+  startGrpoFormalRewardBridge,
+  type ForgeGrpoFormalBridge,
+  type ForgeGrpoFormalScorer,
+} from './grpo-formal-bridge.js';
+import {
   computeDirectoryDigest,
   computeFileDigest,
   containedPath,
@@ -281,6 +287,8 @@ export interface ForgeTrainRun extends ForgeJobCommon {
   ignoredAfterCancel: number;
   artifactDigest?: string;
   adapterDir?: string;
+  /** GRPO `formal-invariant` bridge evidence: distinct specs, completions scored, passes. */
+  formalBridge?: { specs: number; calls: number; passed: number };
   /** Worker error code of a failed run (e.g. `no_learning_signal` when GRPO rewards never varied). */
   failureCode?: string;
 }
@@ -887,6 +895,12 @@ export interface ForgeTrainingSupervisorOptions {
   maxDatasetBytes?: number;
   /** GRPO verifier policy (defaults from `AGENT_OS_FORGE_CODE_VERIFIER_SANDBOX` / `AGENT_OS_FORGE_Z3_BIN`, else `AGENT_OS_Z3_BIN`). */
   grpoVerifierPolicy?: ForgeGrpoVerifierPolicy;
+  /**
+   * Scores `formal-invariant` GRPO completions (the Panel wires `scoreFormalInvariantCompletion`
+   * from `@agent-os/loop`). Without it, a GRPO run whose dataset uses `formal-invariant` is
+   * refused as `unsupported` (never scored some other way).
+   */
+  grpoFormalScorer?: ForgeGrpoFormalScorer;
   warn?: (message: string) => void;
 }
 
@@ -1088,6 +1102,7 @@ export class ForgeTrainingSupervisor {
   private persistTimer: NodeJS.Timeout | null = null;
 
   private readonly grpoVerifierPolicy?: ForgeGrpoVerifierPolicy;
+  private readonly grpoFormalScorer?: ForgeGrpoFormalScorer;
 
   constructor(options: ForgeTrainingSupervisorOptions = {}) {
     this.runner = options.runner ?? createUvWorkerRunner(options.runnerOptions);
@@ -1099,6 +1114,7 @@ export class ForgeTrainingSupervisor {
     this.maxDatasetBytes = options.maxDatasetBytes ?? 4 * 1024 * 1024 * 1024;
     this.warn = options.warn ?? ((m) => console.warn(m));
     this.grpoVerifierPolicy = options.grpoVerifierPolicy;
+    this.grpoFormalScorer = options.grpoFormalScorer;
     this.emitter.setMaxListeners(100);
     if (options.stateDir) {
       this.stateFile = join(resolve(options.stateDir), 'forge-runs.json');
@@ -1701,6 +1717,31 @@ export class ForgeTrainingSupervisor {
       if (active.cancelRequested) return this.finish(run, 'cancelled');
 
       const hp = run.hyperparams;
+      // GRPO `formal-invariant` rows are scored by the Panel's FormalInvariantVerifier over a
+      // per-run loopback bridge that only accepts this run's specs and closes with the run.
+      let formalBridge: ForgeGrpoFormalBridge | undefined;
+      if (hp.method === 'GRPO') {
+        let formalSpecs: string[] = [];
+        try {
+          formalSpecs = collectFormalInvariantSpecs(readFileSync(join(run.runDir, 'train.jsonl'), 'utf8'));
+        } catch (err) {
+          return this.finish(run, 'failed', { error: `Staged GRPO dataset could not be read: ${err instanceof Error ? err.message : String(err)}` });
+        }
+        if (formalSpecs.length > 0) {
+          if (!this.grpoFormalScorer) {
+            return this.finish(run, 'unsupported', {
+              unsupportedReason:
+                'GRPO rows use the formal-invariant verifier, but no formal reward scorer is configured for this supervisor (the Panel wires the FormalInvariantVerifier).',
+            });
+          }
+          try {
+            formalBridge = await startGrpoFormalRewardBridge(this.grpoFormalScorer, { allowedSpecs: formalSpecs });
+          } catch (err) {
+            return this.finish(run, 'unsupported', { unsupportedReason: `The formal reward bridge could not start: ${err instanceof Error ? err.message : String(err)}` });
+          }
+          run.formalBridge = { specs: formalSpecs.length, calls: 0, passed: 0 };
+        }
+      }
       const configPath = join(run.runDir, 'config.json');
       const config = {
         schema: 'agent-os-forge-train/1',
@@ -1730,16 +1771,27 @@ export class ForgeTrainingSupervisor {
           ? {
               num_generations: hp.numGenerations ?? FORGE_GRPO_DEFAULT_NUM_GENERATIONS,
               grpo_zero_signal_patience: FORGE_GRPO_ZERO_SIGNAL_PATIENCE,
-              verifier_policy: resolveGrpoVerifierPolicy(this.grpoVerifierPolicy),
+              verifier_policy: {
+                ...resolveGrpoVerifierPolicy(this.grpoVerifierPolicy),
+                ...(formalBridge ? { formal_bridge: { url: formalBridge.url, token: formalBridge.token, timeout_s: 180 } } : {}),
+              },
             }
           : {}),
         parent_pid: process.pid,
       };
-      writeFileSync(configPath, JSON.stringify(config, null, 2), { encoding: 'utf8', mode: 0o600 });
-      this.setStatus(run, 'running');
-      const res = await this.launchAndCollect(run, active, pre.uvPath, 'train', ['--config', configPath], run.runDir, onEvent);
-      exit = res.exit;
-      stderrText = res.stderr.text();
+      try {
+        writeFileSync(configPath, JSON.stringify(config, null, 2), { encoding: 'utf8', mode: 0o600 });
+        this.setStatus(run, 'running');
+        const res = await this.launchAndCollect(run, active, pre.uvPath, 'train', ['--config', configPath], run.runDir, onEvent);
+        exit = res.exit;
+        stderrText = res.stderr.text();
+      } finally {
+        if (formalBridge) {
+          const st = formalBridge.stats();
+          run.formalBridge = { specs: run.formalBridge?.specs ?? 0, calls: st.calls, passed: st.passed };
+          await formalBridge.close();
+        }
+      }
     }
 
     // ----- classify the outcome -----

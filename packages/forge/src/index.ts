@@ -12,6 +12,7 @@ export * from './git-history.js';
 export * from './dataset-store.js';
 export * from './permissions-and-lineage.js';
 export * from './grpo-verifiers.js';
+export * from './grpo-formal-bridge.js';
 export * from './dataset-compiler.js';
 export * from './background-capture.js';
 export * from './notebook-exporter.js';

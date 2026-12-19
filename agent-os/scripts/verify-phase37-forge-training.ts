@@ -16,6 +16,7 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { request as httpRequest } from 'node:http';
 import { createHash } from 'node:crypto';
 import {
   chmodSync,
@@ -32,6 +33,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { detectHardwareProfile } from '@agent-os/providers';
+import { parseFormalCompletionRewardSpec, scoreFormalInvariantCompletion } from '@agent-os/loop';
 import {
   FORGE_DEPENDENCY_RESOLUTION_CUTOFF,
   FORGE_INVALID_TRAINING_INPUT_CODE,
@@ -50,6 +52,9 @@ import {
   ForgeError,
   ForgePermissionStore,
   ForgeTrainingSupervisor,
+  FORGE_GRPO_FORMAL_BRIDGE_UNAVAILABLE_CODE,
+  FORGE_GRPO_FORMAL_SPEC_INVALID_CODE,
+  startGrpoFormalRewardBridge,
   buildForgeWorkerEnv,
   buildUvRunArgv,
   assertGrpoRowsExecutable,
@@ -674,7 +679,13 @@ process.exit(5);
 
     // ------------------------------------------------------------------------------------------
     await check('GRPO verifier registry: completion verifiers only, args validated, provenance rows refused with 409', () => {
-      assert.deepEqual([...FORGE_GRPO_COMPLETION_VERIFIER_IDS].sort(), ['exact-answer', 'json-schema', 'python-unit-tests', 'regex-full-match', 'smt-unsat']);
+      assert.deepEqual([...FORGE_GRPO_COMPLETION_VERIFIER_IDS].sort(), ['exact-answer', 'formal-invariant', 'json-schema', 'python-unit-tests', 'regex-full-match', 'smt-unsat']);
+      assert.equal(getGrpoVerifierSpec('formal-invariant')?.scoredByPanelBridge, true);
+      assert.equal(grpoVerifierArgsError('formal-invariant', [JSON.stringify({ kind: 'z3', template: '(declare-const x Int)(assert {{completion}})(check-sat)' })]), null);
+      assert.match(grpoVerifierArgsError('formal-invariant', ['{nope']) ?? '', /not valid JSON/);
+      assert.match(grpoVerifierArgsError('formal-invariant', [JSON.stringify({ kind: 'property', template: '{{completion}}' })]) ?? '', /lean4' or 'z3/);
+      assert.match(grpoVerifierArgsError('formal-invariant', [JSON.stringify({ kind: 'z3', template: '(check-sat)' })]) ?? '', /exactly one \{\{completion\}\}/);
+      assert.match(grpoVerifierArgsError('formal-invariant', [JSON.stringify({ kind: 'z3', template: '{{completion}}', reward: 1 })]) ?? '', /unknown field 'reward'/);
       assert.equal(getGrpoVerifierSpec('python-unit-tests')?.executesCode, true);
       assert.equal(getGrpoVerifierSpec('smt-unsat')?.requiresTool, 'z3');
       assert.equal(isGrpoCompletionVerifier('command-exit-zero'), false);
@@ -739,6 +750,179 @@ process.exit(5);
       const loraSeen = JSON.parse(readFileSync(join(loraRun.outputDir, 'seen-config.json'), 'utf8')) as Record<string, unknown>;
       assert.equal(loraSeen.num_generations, undefined);
       assert.equal(loraSeen.verifier_policy, undefined);
+    });
+
+    // ------------------------------------------------------------------------------------------
+    await check('GRPO formal-invariant (AC5): job accepted; worker VerifierRuntime scores completions through the bridge with the real FormalInvariantVerifier', async () => {
+      const py = findExecutable(isWin ? ['python', 'python3'] : ['python3', 'python']);
+      if (!py) return skip('GRPO formal-invariant bridge', 'no python3/python on PATH');
+      const fdir = join(scratch, 'formal-grpo');
+      mkdirSync(fdir, { recursive: true });
+      // Real z3 when configured / on PATH; else a fake z3 at the solver seam (the verifier path is real).
+      const realZ3 = (process.env.AGENT_OS_Z3_BIN ?? '').trim() || (spawnSync('z3', ['--version'], { encoding: 'utf8' }).status === 0 ? 'z3' : '');
+      const fakeZ3 = join(fdir, 'fake-z3.mjs');
+      writeFileSync(
+        fakeZ3,
+        [
+          "import { readFileSync } from 'node:fs';",
+          'const args = process.argv.slice(2);',
+          "if (args[0] === '--version') { console.log('Z3 version 4.13.0 (fake)'); process.exit(0); }",
+          'const src = readFileSync(args[args.length - 1], "utf8");',
+          "console.log(src.includes('(assert (< x 0))') ? 'unsat' : 'sat');",
+        ].join('\n'),
+      );
+      const z3 = realZ3 ? { command: realZ3 } : { command: process.execPath, prefixArgs: [fakeZ3] };
+      const scorerCalls: Array<{ completion: string; reward: number }> = [];
+      const scorer = async (spec: string, completion: string): Promise<{ reward: number }> => {
+        const res = await scoreFormalInvariantCompletion(spec, completion, { solvers: { z3 } });
+        scorerCalls.push({ completion, reward: res.reward });
+        return res;
+      };
+      const spec = JSON.stringify({ kind: 'z3', template: '(declare-const x Int)(assert (> x 0))(assert {{completion}})(check-sat)' });
+      const foreignSpec = JSON.stringify({ kind: 'z3', template: '(declare-const x Int)(assert {{completion}})(check-sat)' });
+      const grpoRows = [{ prompt: 'Give an SMT term over x that contradicts x > 0.', verifierId: 'formal-invariant', expectedAssertions: [spec] }];
+      // The service-level gate accepts the rows (structural + deep spec validation both pass).
+      assertGrpoRowsExecutable(grpoRows);
+      assert.equal(parseFormalCompletionRewardSpec(spec).ok, true);
+      const grpoPath = join(fdir, 'grpo-train.jsonl');
+      writeFileSync(grpoPath, grpoRows.map((r) => JSON.stringify(r)).join('\n') + '\n');
+      const harness = [
+        'import json, sys',
+        'from pathlib import Path',
+        'sys.path.insert(0, sys.argv[1])',
+        'import forge_worker as fw',
+        'cfg = json.load(open(sys.argv[2], encoding="utf-8"))',
+        'rows = fw.load_rows(Path(cfg["dataset_train_path"]))',
+        'fw.check_rows_for_method("GRPO", rows)',
+        'rt = fw.VerifierRuntime(cfg["verifier_policy"])',
+        'rt.preflight({r["verifier_id"] for r in rows})',
+        'guard = fw.RewardVarianceGuard(cfg["num_generations"], cfg["grpo_zero_signal_patience"])',
+        'reward = fw.make_grpo_reward(rt, guard)',
+        'comps = ["(< x 0)", "(> x 5)", "```smt2\\n(< x 0)\\n```", "(< x 0))(check-sat"]',
+        'r = rows[0]',
+        'n = len(comps)',
+        'scores = reward(prompts=[r["prompt"]] * n, completions=comps, verifier_id=[r["verifier_id"]] * n, expected_assertions=[r["expected_assertions"]] * n)',
+        'foreign = None',
+        'try:',
+        '    rt.score("formal-invariant", "(< x 0)", [sys.argv[3]])',
+        'except fw.WorkerError as exc:',
+        '    foreign = exc.code',
+        'print(json.dumps({"scores": scores, "foreign": foreign}))',
+      ].join('\n');
+      const workerFile = join(fdir, 'grpo-formal-worker.mjs');
+      writeFileSync(
+        workerFile,
+        `${workerHeader()}
+import { spawnSync as runSync } from 'node:child_process';
+const r = runSync(${JSON.stringify(py)}, ['-I', '-B', '-c', ${JSON.stringify(harness)}, ${JSON.stringify(dirname(workerPy))}, arg('--config'), ${JSON.stringify(foreignSpec)}], { encoding: 'utf8', timeout: 120000 });
+writeFileSync(join(out, 'formal-scores.json'), JSON.stringify({ status: r.status, stdout: r.stdout, stderr: r.stderr }));
+if (r.status !== 0) { emit({ event: 'error', code: 'training_error', message: 'formal reward harness failed' }); process.exit(1); }
+emit({ event: 'step', step: 1, loss: 0.5, learning_rate: 0.000005, tokens_per_sec: 300, memory_mb: 31000 });
+checkpoint(1);
+writeAdapter();
+emit({ event: 'reload_ok', sample: 'ok' });
+emit({ event: 'done', adapter_dir: join(out, 'adapter') });
+`,
+      );
+      const grpoPreset = createMoESafeTrainingPreset({ method: 'GRPO', maxSteps: 1, saveSteps: 1 });
+      const sup = new ForgeTrainingSupervisor({
+        resolveDataset: () => ({ trainPath: grpoPath, rowCount: grpoRows.length }),
+        runnerOptions: { uvBin, uvPrefixArgs, workerScriptPath: workerFile, baseEnv: parentEnv, pinnedSets: { 'rocm-peft': testRocmSet }, killGraceMs: 1500 },
+        warn: () => {},
+        grpoFormalScorer: scorer,
+      });
+      const run = await finished(sup, start(sup, { hyperparams: grpoPreset }).runId);
+      const harnessOut = JSON.parse(readFileSync(join(run.outputDir, 'formal-scores.json'), 'utf8')) as { status: number; stdout: string; stderr: string };
+      assert.equal(harnessOut.status, 0, harnessOut.stderr);
+      assert.equal(run.status, 'completed', run.error ?? run.unsupportedReason);
+      const result = JSON.parse(harnessOut.stdout.trim()) as { scores: number[]; foreign: string | null };
+      assert.deepEqual(result.scores, [1, 0, 1, 0], 'contradiction proven → 1; satisfiable → 0; fenced block → 1; injected command → 0');
+      assert.equal(result.foreign, 'verifier_unavailable', "the bridge refuses a spec that is not in this run's dataset (403)");
+      assert.deepEqual(scorerCalls.map((c) => c.reward), [1, 0, 1, 0], 'every reward came from the FormalInvariantVerifier');
+      assert.deepEqual(run.formalBridge, { specs: 1, calls: 4, passed: 2 });
+      const seen = JSON.parse(readFileSync(join(run.outputDir, 'seen-config.json'), 'utf8')) as { verifier_policy: { formal_bridge?: { url: string; token: string } } };
+      const bridge = seen.verifier_policy.formal_bridge;
+      assert.ok(bridge, 'the worker config carries the formal bridge');
+      assert.match(bridge.url, /^http:\/\/127\.0\.0\.1:\d+\/score$/);
+      assert.match(bridge.token, /^[A-Za-z0-9_-]{32,}$/);
+      // The bridge closed with the run: the URL no longer answers.
+      await assert.rejects(
+        fetch(bridge.url, { method: 'POST', headers: { authorization: `Bearer ${bridge.token}` }, body: JSON.stringify({ spec, completion: '(< x 0)' }) }),
+        'bridge is closed after the run',
+      );
+
+      // Without a scorer the job is refused honestly (never scored another way).
+      const bare = new ForgeTrainingSupervisor({
+        resolveDataset: () => ({ trainPath: grpoPath, rowCount: grpoRows.length }),
+        runnerOptions: { uvBin, uvPrefixArgs, workerScriptPath: workerFile, baseEnv: parentEnv, pinnedSets: { 'rocm-peft': testRocmSet }, killGraceMs: 1500 },
+        warn: () => {},
+      });
+      const refused = await finished(bare, start(bare, { hyperparams: grpoPreset }).runId);
+      assert.equal(refused.status, 'unsupported');
+      assert.match(refused.unsupportedReason ?? '', /formal-invariant/);
+    });
+
+    // ------------------------------------------------------------------------------------------
+    await check('GRPO formal bridge guards: token, Host, path, method, body, run-only specs; invalid spec 400; missing solver 503', async () => {
+      const spec = JSON.stringify({ kind: 'z3', template: '(declare-const x Int)(assert {{completion}})(check-sat)' });
+      const bridge = await startGrpoFormalRewardBridge(
+        async (s, completion) => {
+          if (completion === 'BADSPEC') throw new TypeError('formal-invariant spec kind must be lean4 or z3');
+          if (completion === 'NOSOLVER') return { reward: 0, code: 'unavailable', status: 'skipped', detail: 'z3 not found' };
+          if (completion === 'BOOM') throw new Error('solver crashed');
+          return { reward: completion === '(< x 0)' ? 1 : 0, status: 'passed' };
+        },
+        { allowedSpecs: [spec], maxBodyBytes: 4096 },
+      );
+      const call = (opts: { token?: string; host?: string; path?: string; method?: string; body?: string }): Promise<{ status: number; json: Record<string, unknown> }> =>
+        new Promise((resolveCall, reject) => {
+          const u = new URL(bridge.url);
+          const req = httpRequest(
+            {
+              host: '127.0.0.1',
+              port: Number(u.port),
+              path: opts.path ?? '/score',
+              method: opts.method ?? 'POST',
+              headers: {
+                host: opts.host ?? u.host,
+                'content-type': 'application/json',
+                ...(opts.token !== '' ? { authorization: `Bearer ${opts.token ?? bridge.token}` } : {}),
+              },
+            },
+            (res) => {
+              const chunks: Buffer[] = [];
+              res.on('data', (c: Buffer) => chunks.push(c));
+              res.on('end', () => resolveCall({ status: res.statusCode ?? 0, json: JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as Record<string, unknown> }));
+            },
+          );
+          req.on('error', reject);
+          req.end(opts.body ?? '');
+        });
+      const body = (completion: string, s = spec): string => JSON.stringify({ spec: s, completion });
+      try {
+        assert.equal((await call({ body: body('(< x 0)') })).json.reward, 1);
+        assert.equal((await call({ body: body('(> x 0)') })).json.reward, 0);
+        assert.equal((await call({ token: '', body: body('(< x 0)') })).status, 401);
+        assert.equal((await call({ token: 'x'.repeat(43), body: body('(< x 0)') })).status, 401);
+        assert.equal((await call({ host: 'evil.example:80', body: body('(< x 0)') })).status, 421, 'DNS-rebinding Host refused');
+        assert.equal((await call({ path: '/other', body: body('(< x 0)') })).status, 404);
+        assert.equal((await call({ method: 'PUT', body: body('(< x 0)') })).status, 405);
+        assert.equal((await call({ body: 'x'.repeat(5000) })).status, 413);
+        assert.equal((await call({ body: '{nope' })).status, 400);
+        assert.equal((await call({ body: JSON.stringify({ spec, completion: 'x', reward: 1 }) })).status, 400, 'no extra fields (no caller-set reward)');
+        const foreign = await call({ body: body('(< x 0)', JSON.stringify({ kind: 'z3', template: '(assert {{completion}})(check-sat)' })) });
+        assert.equal(foreign.status, 403, 'the bridge is not a general solver oracle');
+        const bad = await call({ body: body('BADSPEC') });
+        assert.equal(bad.status, 400);
+        assert.equal(bad.json.code, FORGE_GRPO_FORMAL_SPEC_INVALID_CODE);
+        const missing = await call({ body: body('NOSOLVER') });
+        assert.equal(missing.status, 503, 'a missing solver is never a 0 reward');
+        assert.equal(missing.json.code, FORGE_GRPO_FORMAL_BRIDGE_UNAVAILABLE_CODE);
+        assert.equal((await call({ body: body('BOOM') })).status, 500);
+        assert.deepEqual(bridge.stats(), { calls: 2, passed: 1, refused: 2 });
+      } finally {
+        await bridge.close();
+      }
     });
 
     // ------------------------------------------------------------------------------------------

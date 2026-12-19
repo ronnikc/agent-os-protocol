@@ -30,6 +30,7 @@ import {
   ForgePermissionStore,
   LOCAL_DETERMINISTIC_PROVIDER_ID,
   TeacherStudentDistiller,
+  type DistillationVerificationEvidenceSource,
   createDefaultProviderTermsRegistry,
   forgeRedactText,
   type ProviderTermsRegistry,
@@ -186,6 +187,13 @@ export interface FeastRuntimeOptions {
   stateFile?: string;
   /** Env for `AGENT_OS_FEAST_MODEL_PRICING` (default `process.env`). */
   env?: NodeJS.ProcessEnv;
+  /**
+   * Panel user-data dir for the distiller's MAC'd pair stores and its `distillation.key`
+   * (the Panel passes `<userData>/forge/distillation`). Omitted → pairs are kept in memory only.
+   */
+  distillationStateDir?: string;
+  /** Resolves `tests-passed` / `verifier` evidence; without one those methods are refused. */
+  verificationEvidence?: DistillationVerificationEvidenceSource;
 }
 
 /** Default durable state path under a Forge state dir. */
@@ -232,6 +240,11 @@ export function createDefaultFeastRuntime(defaultWorkspaceDir: string, opts: Fea
     captureQueue,
     permissionStore,
     providerTerms,
+    ...(opts.distillationStateDir ? { stateDir: opts.distillationStateDir } : { persist: false }),
+    ...(opts.verificationEvidence ? { verificationEvidence: opts.verificationEvidence } : {}),
+    // The capture route is owner-only (loopback Panel, hosted refused): the owner's review is
+    // recorded as a digest binding the reviewer to the dispatch's exact lineage hashes.
+    acceptOwnerHumanReview: true,
     workspacePermissions: (ws) => feastWorkspacePermissions(router, ws),
     lineage: {
       // Only real, frontier dispatch ledger records are valid lineage.
@@ -1222,13 +1235,24 @@ export async function handleFeastRoutes(ctx: PanelRouteContext, deps: FeastRoute
       const dispatchId = reqString(b.dispatchId, 'dispatchId', 64);
       if (b.format !== 'dpo' && b.format !== 'sft') bad("format must be 'dpo' or 'sft'.");
       const v = b.verification;
-      if (!v || typeof v !== 'object' || Array.isArray(v)) bad('verification must be an object { verified, method, verifiedBy }.');
+      if (!v || typeof v !== 'object' || Array.isArray(v)) bad('verification must be an object { verified, method, verifiedBy, evidence? }.');
       const vr = v as Record<string, unknown>;
-      const extra = Object.keys(vr).filter((k) => !['verified', 'method', 'verifiedBy'].includes(k));
+      const extra = Object.keys(vr).filter((k) => !['verified', 'method', 'verifiedBy', 'evidence'].includes(k));
       if (extra.length) bad(`Unknown verification field(s): ${extra.join(', ')}.`);
       if (typeof vr.verified !== 'boolean') bad('verification.verified must be a boolean.');
       if (vr.method !== 'human-review' && vr.method !== 'tests-passed' && vr.method !== 'verifier') bad("verification.method must be 'human-review', 'tests-passed' or 'verifier'.");
       const verifiedBy = reqString(vr.verifiedBy, 'verification.verifiedBy', 200);
+      let evidence: { verifierId: string; resultDigest: string } | undefined;
+      if (vr.evidence !== undefined) {
+        const ev = vr.evidence;
+        if (!ev || typeof ev !== 'object' || Array.isArray(ev)) bad('verification.evidence must be an object { verifierId, resultDigest }.');
+        const er = ev as Record<string, unknown>;
+        const evExtra = Object.keys(er).filter((k) => k !== 'verifierId' && k !== 'resultDigest');
+        if (evExtra.length) bad(`Unknown verification.evidence field(s): ${evExtra.join(', ')}.`);
+        const verifierId = reqString(er.verifierId, 'verification.evidence.verifierId', 200);
+        if (typeof er.resultDigest !== 'string' || !/^[0-9a-f]{64}$/.test(er.resultDigest)) bad('verification.evidence.resultDigest must be a sha256 hex digest.');
+        evidence = { verifierId, resultDigest: er.resultDigest as string };
+      }
       const art = deps.runtime.artifacts.get(dispatchId);
       if (!art || normalizeWorkspaceKey(art.workspaceId) !== normalizeWorkspaceKey(activeWs)) {
         throw new FeastHttpError(404, FEAST_DISPATCH_NOT_FOUND_CODE, `No completed frontier dispatch '${dispatchId.slice(0, 64)}' in this workspace.`);
@@ -1239,7 +1263,7 @@ export async function handleFeastRoutes(ctx: PanelRouteContext, deps: FeastRoute
         prompt: art.prompt,
         ...(art.localAttempt !== undefined ? { localAttempt: art.localAttempt } : {}),
         frontierRescue: art.response,
-        verification: { verified: vr.verified, method: vr.method, verifiedBy },
+        verification: { verified: vr.verified, method: vr.method, verifiedBy, ...(evidence ? { evidence } : {}) },
       });
       if (!result.captured) {
         const status = result.code === 'DISTILLATION_INVALID_INPUT' ? 400 : 403;
