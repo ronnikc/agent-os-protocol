@@ -74,6 +74,7 @@ function runDoctor(asJson) {
       ANTHROPIC_API_KEY: Boolean(process.env.ANTHROPIC_API_KEY?.trim()),
       OPENAI_API_KEY: Boolean(process.env.OPENAI_API_KEY?.trim()),
       GEMINI_API_KEY: Boolean(process.env.GEMINI_API_KEY?.trim()),
+      XAI_API_KEY: Boolean(process.env.XAI_API_KEY?.trim()),
     },
   };
 

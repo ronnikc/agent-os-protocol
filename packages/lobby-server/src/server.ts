@@ -162,7 +162,7 @@ import { configuredDaytonaWorkspaces } from './hosted/daytona-workspace.js';
 import { configuredModalWorkspaces } from './hosted/modal-workspace.js';
 import { configuredUpstashWorkspaces } from './hosted/upstash-workspace.js';
 import { configuredAgent37Workspaces } from './hosted/agent37-workspace.js';
-import { workspaceProviders, type WorkspaceAdapter, type WorkspaceAttempt, type WorkspaceFileTools, type WorkspaceProvider } from '@agent-os-protocol/protocol-core';
+import { isXaiProviderId, workspaceProviders, type WorkspaceAdapter, type WorkspaceAttempt, type WorkspaceFileTools, type WorkspaceProvider } from '@agent-os-protocol/protocol-core';
 import { BOSS_DELEGATION_GUIDE, BOSS_TRIAGE_GUIDE, BOSS_RECOMMEND_GUIDE, BOSS_DECIDABLE_CATEGORIES, parseBossDelegations, parseBossTriage, parseBossRecommendation, resolveRosterAgent } from './hosted/boss-delegation.js';
 import { computeDagSummary } from './hosted/task-dag.js';
 import { handleObservabilityRoutes } from './routes/observability-routes.js';
@@ -2283,7 +2283,9 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
   }
 
   const providerIdFor = (name: string): ProviderId => {
-    const n = (name || '').toLowerCase();
+    const n = (name || '').trim().toLowerCase();
+    // xAI / Grok: exact alias or `xai-` / `grok-` prefix only (no `maxai-…` substring match).
+    if (isXaiProviderId(n)) return 'xai-compatible';
     if (n.includes('gemini') || n.includes('google')) return 'gemini-compatible';
     if (n.includes('openai') || n === 'gpt') return 'openai-compatible';
     return 'anthropic-compatible';
@@ -2293,6 +2295,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     const pid = providerIdFor(name);
     if (pid === 'gemini-compatible') return 'gemini-2.5-flash';
     if (pid === 'openai-compatible') return 'gpt-4o';
+    if (pid === 'xai-compatible') return 'grok-4';
     return 'claude-opus-4-8';
   };
 
@@ -6383,7 +6386,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           if (!key || !provider) return json({ error: 'Configure a lobby model provider to request agent review.' }, 409);
           const budget = hostedModelBudget(hosted, lobbyId);
           const reviewer = new HostedAgentRunner(createApiRuntimeAdapter({
-            provider: { id: providerIdFor(key.provider), model: provider.model || 'claude-opus-4-8', baseUrl: provider.baseUrl },
+            provider: { id: providerIdFor(key.provider), model: provider.model || defaultModelForProvider(key.provider), baseUrl: provider.baseUrl },
             apiKey: provider.apiKey, fetchFn: options.apiRuntimeFetch,
             guardedCompletion: budget.guardedCompletion, workSignal: budget.workSignal,
           }), {
@@ -6603,7 +6606,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
               const budget = hostedModelBudget(hosted, lobbyId);
               const { systemPrompt, userPrompt } = buildSkillRefinementPrompt({ slug, currentMarkdown, preset, instruction, references: refs });
               const refiner = new HostedAgentRunner(createApiRuntimeAdapter({
-                provider: { id: providerIdFor(key.provider), model: provider.model || 'claude-opus-4-8', baseUrl: provider.baseUrl },
+                provider: { id: providerIdFor(key.provider), model: provider.model || defaultModelForProvider(key.provider), baseUrl: provider.baseUrl },
                 apiKey: provider.apiKey, fetchFn: options.apiRuntimeFetch,
                 guardedCompletion: budget.guardedCompletion, workSignal: budget.workSignal,
               }), { run: budget.run, workSignal: budget.workSignal, systemPrompt });

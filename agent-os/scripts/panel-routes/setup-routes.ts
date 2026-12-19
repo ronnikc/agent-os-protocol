@@ -11,6 +11,7 @@ import {
   checkForVerifiedDesktopUpdate,
   exportSetupBlueprint,
   inspectMachinePrerequisites,
+  isXaiProviderId,
   probeRemoteLobbyBridge,
   testProviderConnection,
   validateAndParseSetupBlueprint,
@@ -186,7 +187,9 @@ export async function handleSetupRoutes(
             ? process.env.OPENAI_API_KEY
             : providerId === 'gemini-compatible'
               ? process.env.GEMINI_API_KEY
-              : undefined;
+              : isXaiProviderId(providerId)
+                ? process.env.XAI_API_KEY
+                : undefined;
     const apiKey =
       typeof body.apiKey === 'string' && body.apiKey.trim()
         ? body.apiKey.trim()

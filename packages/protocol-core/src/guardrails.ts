@@ -79,7 +79,9 @@ const REDACTION_RULES: SecretRule[] = [
   },
   {
     category: 'xai_api_key',
-    pattern: /\bxai-[A-Za-z0-9_-]{16,}\b/g,
+    // Same detector as SANDBOX_SECRET_ENV_VALUE_PATTERNS / byok.ts / os_sandbox.rs (xai- + >= 20 alnum,
+    // alphanumeric-only boundary so `FOO_xai-…` is caught); redaction then consumes the whole token.
+    pattern: /(?<![A-Za-z0-9])xai-[A-Za-z0-9]{20}[A-Za-z0-9_-]*/g,
     replace: '[REDACTED:xai_api_key]',
   },
   {

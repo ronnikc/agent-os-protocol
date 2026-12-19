@@ -132,6 +132,8 @@ struct ValueTokenPattern {
     prefix: &'static str,
     min_body: usize,
     body: fn(char) -> bool,
+    /// Characters that, when immediately preceding `prefix`, mean it does NOT start a token.
+    blocks_prefix: fn(char) -> bool,
 }
 
 fn is_token_body(c: char) -> bool {
@@ -159,6 +161,22 @@ const fn token(prefix: &'static str, min_body: usize, body: fn(char) -> bool) ->
         prefix,
         min_body,
         body,
+        blocks_prefix: is_word_char,
+    }
+}
+
+/// Like [`token`], but only an alphanumeric character blocks the prefix, so `FOO_xai-…` is still
+/// a token start (TS: `(?<![A-Za-z0-9])`). Used for the xAI key shape.
+const fn alnum_bounded_token(
+    prefix: &'static str,
+    min_body: usize,
+    body: fn(char) -> bool,
+) -> ValueTokenPattern {
+    ValueTokenPattern {
+        prefix,
+        min_body,
+        body,
+        blocks_prefix: is_alnum_body,
     }
 }
 
@@ -173,7 +191,8 @@ const SENSITIVE_VALUE_TOKENS: &[ValueTokenPattern] = &[
     token("glpat-", 20, is_token_body),
     token("hf_", 20, is_alnum_body),
     token("npm_", 30, is_alnum_body),
-    token("xai-", 20, is_token_body),
+    // xAI: `xai-` + >= 20 alphanumerics (identical to guardrails.ts, sandbox-env-secrets.ts, byok.ts).
+    alnum_bounded_token("xai-", 20, is_alnum_body),
     token("xoxa-", 10, is_token_body),
     token("xoxb-", 10, is_token_body),
     token("xoxp-", 10, is_token_body),
@@ -208,12 +227,13 @@ fn is_word_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
 }
 
-/// True when `value[idx..]` starts at a token boundary (start of value or after a non-word char).
-fn at_token_boundary(value: &str, idx: usize) -> bool {
+/// True when `value[idx..]` starts at a token boundary: start of value, or the preceding char is
+/// not one that `blocks_prefix` (word chars for most shapes, alphanumerics for `xai-`).
+fn at_token_boundary(value: &str, idx: usize, blocks_prefix: fn(char) -> bool) -> bool {
     value[..idx]
         .chars()
         .next_back()
-        .is_none_or(|prev| !is_word_char(prev))
+        .is_none_or(|prev| !blocks_prefix(prev))
 }
 
 /// Case-insensitive (ASCII) name classifier.
@@ -237,7 +257,7 @@ pub fn is_sensitive_env_name(key: &str) -> bool {
 fn has_token_pattern(value: &str) -> bool {
     SENSITIVE_VALUE_TOKENS.iter().any(|pattern| {
         value.match_indices(pattern.prefix).any(|(idx, prefix)| {
-            at_token_boundary(value, idx)
+            at_token_boundary(value, idx, pattern.blocks_prefix)
                 && value[idx + prefix.len()..]
                     .chars()
                     .take_while(|c| (pattern.body)(*c))
@@ -260,7 +280,7 @@ fn has_private_key_block(value: &str) -> bool {
 fn has_bearer_token(value: &str) -> bool {
     let lower = value.to_ascii_lowercase();
     lower.match_indices("bearer").any(|(idx, word)| {
-        if !at_token_boundary(value, idx) {
+        if !at_token_boundary(value, idx, is_word_char) {
             return false;
         }
         let after = &value[idx + word.len()..];
@@ -1216,6 +1236,9 @@ mod tests {
             "-----BEGIN CERTIFICATE-----\nabc\n-----END CERTIFICATE-----",
             "-----BEGIN PUBLIC KEY-----\nabc\n-----END PUBLIC KEY-----",
             "bearer short",
+            "/xai-compatible-gateway-v1",
+            "maxai-abcdefghijklmnopqrstuvwxyz",
+            "xai-abcdefghijklmnopqrs",
         ] {
             assert!(!is_sensitive_env_value(value), "{value}");
         }
@@ -1230,6 +1253,8 @@ mod tests {
             "xoxb-123456789012-abcdefghijkl",
             "npm_abcdefghijklmnopqrstuvwxyz0123456789",
             "xai-abcdefghijklmnopqrstuvwxyz",
+            "xai-abcdefghijklmnopqrst",
+            "FOO_xai-abcdefghijklmnopqrstuvwxyz",
             "aosop_0123456789abcdef0123456789abcdef0123456789abcdef",
             "AKIAABCDEFGHIJKLMNOP",
             "authorization: Bearer abcdefghijklmnopqrstuvwxyz0123",
