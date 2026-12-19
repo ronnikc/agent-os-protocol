@@ -603,6 +603,7 @@ func TestSharedX402PR4774DeliveryRecoveryVectors(t *testing.T) {
 				PrePaymentCriteriaInputs   []string        `json:"prePaymentCriteriaRawInputs"`
 				CommittedCriteriaHash      string          `json:"committedCriteriaHash"`
 				MutatedCriteriaRaw         string          `json:"mutatedCriteriaRaw"`
+				SettledPaidIDs             []string        `json:"settledPaidIds"`
 				EvidenceBundle             json.RawMessage `json:"evidenceBundle"`
 				Expected                   json.RawMessage `json:"expected"`
 			} `json:"vectors"`
@@ -704,11 +705,18 @@ func TestSharedX402PR4774DeliveryRecoveryVectors(t *testing.T) {
 		t.Fatalf("expected protocolSpecification evaluationOrder and errorCodeTable (including legacy_recovery_reference_mismatch)")
 	}
 	foundLegacyCompat := false
+	foundInFlightDelay := false
 	foundUnresolvedOmit := false
 	foundArtifactReqOmit := false
 	for _, row := range pack.ProtocolSpecification.ErrorCodeTable {
 		if row.CanonicalError == "legacy_recovery_reference_mismatch" && row.CompatibilityOnly && row.LegacyRuntimeCode == "RECOVERY_REFERENCE_MISMATCH" && row.ProposedBindingField == "settlementReference" && row.ProposedHTTPStatus == 409 {
 			foundLegacyCompat = true
+		}
+		if row.CanonicalError == "operation_in_flight" {
+			if row.ProposedHTTPStatus != 409 || row.RetryAfterPolicy != "must-include" {
+				t.Fatal("409 operation_in_flight requires Retry-After")
+			}
+			foundInFlightDelay = true
 		}
 		if row.CanonicalError == "payment_unresolved" && row.ProposedHTTPStatus == 503 && row.RetryAfterPolicy == "must-omit" {
 			foundUnresolvedOmit = true
@@ -716,6 +724,9 @@ func TestSharedX402PR4774DeliveryRecoveryVectors(t *testing.T) {
 		if row.CanonicalError == "artifact_recovery_required" && row.ProposedHTTPStatus == 202 && row.RetryAfterPolicy == "must-omit" {
 			foundArtifactReqOmit = true
 		}
+	}
+	if !foundInFlightDelay {
+		t.Fatal("missing operation_in_flight rule")
 	}
 	if !foundLegacyCompat || !foundUnresolvedOmit || !foundArtifactReqOmit {
 		t.Fatalf("missing required errorCodeTable entries (legacy=%v unresolved=%v artifactReq=%v)", foundLegacyCompat, foundUnresolvedOmit, foundArtifactReqOmit)
@@ -954,6 +965,24 @@ func TestSharedX402PR4774DeliveryRecoveryVectors(t *testing.T) {
 	if len(pack.PortableDeliveryEvidence.Vectors) < 3 {
 		t.Fatalf("expected >=3 portableDeliveryEvidence vectors")
 	}
+	// Anchor the negative vector and the evaluation bundle to the same committed
+	// criteria. Find the positive vector by ID so file order is immaterial.
+	var prePaymentHash string
+	for _, pv := range pack.PortableDeliveryEvidence.Vectors {
+		if pv.ID == "rfc9530-content-digest-and-deliverable-hash-parity" {
+			if len(pv.PrePaymentCriteriaInputs) < 2 {
+				t.Fatal("missing criteria ordering controls")
+			}
+			_, digest, _, err := computeJcsDigestGo(pv.PrePaymentCriteriaInputs[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			prePaymentHash = digest
+		}
+	}
+	if prePaymentHash == "" {
+		t.Fatal("missing original pre-payment criteria")
+	}
 	for _, pv := range pack.PortableDeliveryEvidence.Vectors {
 		recordID(pv.ID)
 		switch pv.ID {
@@ -1004,6 +1033,9 @@ func TestSharedX402PR4774DeliveryRecoveryVectors(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s: mutated criteria parse failed: %v", pv.ID, err)
 			}
+			if pv.CommittedCriteriaHash != prePaymentHash {
+				t.Fatalf("%s: changed pre-payment commitment", pv.ID)
+			}
 			if digest != exp.MutatedCriteriaHash || (digest == pv.CommittedCriteriaHash) != exp.MatchesCommitted || exp.MatchesCommitted {
 				t.Fatalf("%s: mutated criteria unexpectedly matched committed hash", pv.ID)
 			}
@@ -1014,6 +1046,9 @@ func TestSharedX402PR4774DeliveryRecoveryVectors(t *testing.T) {
 				t.Fatalf("%s: expected proposed-adapter", pv.ID)
 			}
 			var bundle struct {
+				PaidID               string `json:"paidId"`
+				PrePaymentHash       string `json:"prePaymentCriteriaHash"`
+				Verdict              string `json:"independentEvaluatorVerdict"`
 				DeliverableUTF8       string `json:"deliverableUtf8"`
 				ReceiptDeliverable    string `json:"receiptDeliverableHash"`
 				HTTPContentDigest     string `json:"httpContentDigest"`
@@ -1021,6 +1056,10 @@ func TestSharedX402PR4774DeliveryRecoveryVectors(t *testing.T) {
 			}
 			if err := json.Unmarshal(pv.EvidenceBundle, &bundle); err != nil {
 				t.Fatalf("%s: unmarshal evidenceBundle: %v", pv.ID, err)
+			}
+			if len(pv.SettledPaidIDs) != 1 || strings.TrimSpace(bundle.PaidID) == "" || bundle.PaidID != pv.SettledPaidIDs[0] ||
+				bundle.PrePaymentHash != prePaymentHash || bundle.Verdict != "rejected" {
+				t.Fatalf("%s: unexpected purchase, commitment or evaluation verdict", pv.ID)
 			}
 			sum := sha256.Sum256([]byte(bundle.DeliverableUTF8))
 			if "sha256:"+hex.EncodeToString(sum[:]) != bundle.ReceiptDeliverable || "sha-256=:"+base64.StdEncoding.EncodeToString(sum[:])+":" != bundle.HTTPContentDigest || !bundle.CriteriaCommittedPrev {

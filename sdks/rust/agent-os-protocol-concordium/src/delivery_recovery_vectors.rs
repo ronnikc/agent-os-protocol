@@ -502,6 +502,11 @@ fn verifies_shared_x402_pr4774_delivery_recovery_vectors() {
         }),
         "missing dedicated legacy_recovery_reference_mismatch compatibility entry in errorCodeTable"
     );
+    let in_flight = error_table.iter()
+        .find(|r| r["canonicalError"].as_str() == Some("operation_in_flight"))
+        .expect("missing operation_in_flight rule");
+    assert_eq!(in_flight["proposedHttpStatus"].as_u64(), Some(409));
+    assert_eq!(in_flight["retryAfterPolicy"].as_str(), Some("must-include"));
     assert!(
         error_table.iter().any(|row| {
             row["canonicalError"].as_str() == Some("payment_unresolved")
@@ -722,6 +727,13 @@ fn verifies_shared_x402_pr4774_delivery_recovery_vectors() {
     // Execute portable RFC 9530 Content-Digest + pre-payment criteriaHash vectors in Rust
     let pde_vecs = pack["portableDeliveryEvidence"]["vectors"].as_array().unwrap();
     assert!(pde_vecs.len() >= 3);
+    // Bind both dependent cases to the recomputed commitment, independent of row order.
+    let parity = pde_vecs.iter()
+        .find(|v| v["id"].as_str() == Some("rfc9530-content-digest-and-deliverable-hash-parity"))
+        .expect("missing original pre-payment criteria");
+    let criteria = parity["prePaymentCriteriaRawInputs"].as_array().unwrap();
+    assert!(criteria.len() >= 2);
+    let (_, pre_payment_hash, _) = compute_jcs_digest(criteria[0].as_str().unwrap()).unwrap();
     let mut portable_evidence_executed = 0usize;
     for pv in pde_vecs {
         let id = pv["id"].as_str().unwrap();
@@ -755,6 +767,7 @@ fn verifies_shared_x402_pr4774_delivery_recovery_vectors() {
                 let committed = pv["committedCriteriaHash"].as_str().unwrap();
                 let (_, mut_digest, _) = compute_jcs_digest(pv["mutatedCriteriaRaw"].as_str().unwrap()).unwrap();
                 assert_eq!(mut_digest, pv["expected"]["mutatedCriteriaHash"].as_str().unwrap());
+                assert_eq!(committed, pre_payment_hash.as_str());
                 assert_ne!(mut_digest, committed);
                 assert_eq!(pv["expected"]["matchesCommittedCriteriaHash"].as_bool(), Some(false));
                 digest_recomputed += 1;
@@ -763,6 +776,12 @@ fn verifies_shared_x402_pr4774_delivery_recovery_vectors() {
             "delivered-matching-digest-fails-independent-evaluation" => {
                 assert_eq!(pv["executionStatus"].as_str(), Some("proposed-adapter"));
                 let bundle = &pv["evidenceBundle"];
+                let paid = pv["settledPaidIds"].as_array().unwrap();
+                assert_eq!(paid.len(), 1);
+                assert!(!paid[0].as_str().unwrap().trim().is_empty());
+                assert_eq!(bundle["paidId"], paid[0]);
+                assert_eq!(bundle["prePaymentCriteriaHash"].as_str(), Some(pre_payment_hash.as_str()));
+                assert_eq!(bundle["independentEvaluatorVerdict"].as_str(), Some("rejected"));
                 let mut h = Sha256::new();
                 h.update(bundle["deliverableUtf8"].as_str().unwrap().as_bytes());
                 let digest_bytes = h.finalize();

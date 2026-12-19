@@ -114,11 +114,11 @@
         "canonicalError": "operation_in_flight",
         "layer": "x402-3848-settlement-recovery",
         "proposedHttpStatus": 409,
-        "retryAfterPolicy": "may-include",
+        "retryAfterPolicy": "must-include",
         "expectedClientBehavior": "retry_same_payment_per_retry_after",
         "legacyRuntimeCode": "operation_in_flight",
         "legacyRuntimeHttpStatus": 409,
-        "notes": "Cross-referenced #3848 response while the payment settlement attempt is still in flight and resolvable. Client retries the same payment according to Retry-After with zero new charge or fulfillment authorization."
+        "notes": "Cross-referenced #3848 response while the payment settlement attempt is still in flight and resolvable. The 409 MUST include Retry-After in seconds. The client retries the same payment with zero new charge or fulfillment authorization."
       },
       {
         "canonicalError": "payment_unresolved",
@@ -135,10 +135,11 @@
         "layer": "x402-4774-delivery-recovery",
         "proposedHttpStatus": 202,
         "retryAfterPolicy": "may-include",
+        "retryAfterWhenReconciliationRequired": "must-omit",
         "expectedClientBehavior": "poll_same_purchase_per_retry_after",
         "legacyRuntimeCode": "DELIVERY_PENDING",
         "legacyRuntimeHttpStatus": 202,
-        "notes": "Ordinary asynchronous fulfillment in progress after confirmed settlement; MAY include Retry-After."
+        "notes": "Ordinary asynchronous fulfillment after confirmed settlement MAY include Retry-After. When reconciliationRequired is true, omit Retry-After and pause automatic fulfillment retries, even for delivery_pending."
       },
       {
         "canonicalError": "artifact_recovery_required",
@@ -1169,8 +1170,9 @@
     ]
   },
   "settlementRecoveryBoundary3848": {
-    "scope": "Shared boundary between #3848 (settlement recovery) and #4774 (asynchronous delivery recovery). Transition timing criteria between 409 operation_in_flight and 503 payment_unresolved are implementation-dependent, while the client-visible HTTP status, typed error code, Retry-After header presence/absence, and resulting client behavior are normative. Critically, 409 -> 503 -> 202 is NEVER an unconditional progression: entering #4774 (202 reconciliationRequired) strictly requires independently established successful payment; an unresolved settlement MUST remain blocked until reconciled.",
+    "scope": "settlementCalls counts the original synthetic rail call and any further charges. It provides no confirmation to the client. Shared boundary between #3848 (settlement recovery) and #4774 (asynchronous delivery recovery). Transition timing criteria between 409 operation_in_flight and 503 payment_unresolved are implementation-dependent, while the client-visible HTTP status, typed error code, Retry-After header presence/absence, and resulting client behavior are normative. Critically, 409 -> 503 -> 202 is NEVER an unconditional progression: entering #4774 (202 reconciliationRequired) strictly requires independently established successful payment; an unresolved settlement MUST remain blocked until reconciled.",
     "referenceEvidence": {
+      "recoverySpecRef": "https://github.com/a32116150-ctrl/x402/blob/396d6edb5048f2f833c2ac489926319140112a99/specs/extensions/extension-recovery.md#L265-L280",
       "verify402Commit": "4c527c6",
       "verify402TestRef": "https://github.com/a32116150-ctrl/verify402/blob/4c527c6/test/settlement-rail.test.mjs#L215-L227",
       "observedBaseSepoliaSettlementWindowSeconds": 606,
@@ -1197,6 +1199,7 @@
             "error": "operation_in_flight",
             "retryAfterPresent": true,
             "clientBehavior": "retry_same_payment_per_retry_after",
+            "settlementCalls": 1,
             "secondChargeDelta": 0,
             "refundDelta": 0,
             "providerCallsDelta": 0,
@@ -1205,9 +1208,11 @@
           "stuckRetry": {
             "httpStatus": 503,
             "error": "payment_unresolved",
+            "reason": "payment_unresolved",
             "retryAfterPresent": false,
             "clientBehavior": "preserve_operation_identity_await_reconciliation_no_timed_retry",
             "operationIdentityPreserved": true,
+            "settlementCalls": 1,
             "secondChargeDelta": 0,
             "refundDelta": 0,
             "providerCallsDelta": 0,
@@ -1217,6 +1222,7 @@
             "allowed": false,
             "remainsBlockedStatus": 503,
             "remainsBlockedError": "payment_unresolved",
+            "reason": "payment_unresolved",
             "retryAfterPresent": false,
             "secondChargeAuthorized": false,
             "refundAuthorized": false,
@@ -1231,7 +1237,8 @@
         "initialState": {
           "operationId": "op_3848_crash_02",
           "paymentIdentifier": "pi_3848_crash_02",
-          "settlementOutcome": "unknown"
+          "settlementOutcome": "unknown",
+          "confirmedSettlementEvidence": false
         },
         "reconciledConfirmedSettlement": {
           "verifiedSettlement": true,
@@ -1250,6 +1257,7 @@
             "clientBehavior": "preserve_purchase_identity_pause_automatic_fulfillment_retries",
             "originalPurchaseIdentityPreserved": true,
             "paidIdsCount": 1,
+            "settlementCalls": 1,
             "secondChargeDelta": 0,
             "providerCallsDelta": 0
           },
@@ -1298,6 +1306,7 @@
         "id": "delivered-matching-digest-fails-independent-evaluation",
         "executionStatus": "proposed-adapter",
         "description": "A successfully paid and delivered artifact whose SHA-256 and RFC 9530 Content-Digest match the merchant receipt fails independent evaluation against the pre-payment criteriaHash. Delivery evidence remains valid (`delivered`, 1 paid ID), buyer acceptance remains separate (`rejected`), evaluator independence stays an external escrow/dispute-layer claim, and #4774 neither authorizes a second charge nor mutates delivery outcome to refunded.",
+        "settledPaidIds": ["tx:ccd:testnet:e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7#0"],
         "evidenceBundle": {
           "paidId": "tx:ccd:testnet:e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7#0",
           "deliverableUtf8": "Agent OS Deliverable v1: deterministic crest report",
