@@ -22,6 +22,7 @@
  *   4. the paired operator (one-time code → session header) performs the same chain successfully.
  */
 
+import { OPERATOR_GATED_WALLET_ROUTES } from './panel-routes/wallet-vault-routes.js';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -226,6 +227,37 @@ async function main(): Promise<void> {
       }
       const hw = await p.unpaired('GET', '/api/forge/hardware');
       assert.equal((hw.json.capture as { enabled?: boolean }).enabled, false, 'an agent may turn capture OFF');
+    });
+    await check('Wallet vault: an agent cannot replace, recover, unlock, export or re-point the vault; narrowing stays open', async () => {
+      const created = await pairedRequest(p, { label: 'create', method: 'POST', path: '/api/wallet/create', body: { passphrase: 'operator passphrase 1!', network: 'testnet' } });
+      assert.equal(created.status, 200, created.text.slice(0, 300));
+      const before = await p.unpaired('GET', '/api/wallet/status');
+      const beforeWallet = JSON.stringify((before.json as Record<string, unknown>).wallet ?? before.json);
+      for (const [route, what] of OPERATOR_GATED_WALLET_ROUTES) {
+        const body = route === '/api/wallet/create'
+          ? { passphrase: 'agent passphrase 1!', network: 'testnet' }
+          : route === '/api/wallet/unlock' ? { passphrase: 'operator passphrase 1!' } : {};
+        expectOperatorRefusal(await p.unpaired('POST', route, body), `${what} (${route})`);
+        expectOperatorRefusal(await p.unpaired('POST', route, body, { Origin: '' }), `${what} (${route}) without Origin`);
+      }
+      const after = await p.unpaired('GET', '/api/wallet/status');
+      assert.equal(JSON.stringify((after.json as Record<string, unknown>).wallet ?? after.json), beforeWallet, 'the operator\'s vault is untouched');
+      expectOperatorRefusal(
+        await p.unpaired('POST', '/api/wallet/agents/drain', { sessionId: 'aws_missing', destinationAddress: 'agent-controlled-address' }),
+        'drain to a non-owner destination',
+      );
+      for (const [path, body] of [
+        ['/api/wallet/lock', {}],
+        ['/api/wallet/agents/freeze', { sessionId: 'aws_missing' }],
+        ['/api/wallet/agents/revoke', { sessionId: 'aws_missing' }],
+        ['/api/wallet/agents/drain', { sessionId: 'aws_missing' }],
+        ['/api/wallet/walletconnect/disconnect', {}],
+      ] as const) {
+        const r = await p.unpaired('POST', path, body);
+        assert.notEqual(r.json.code, OPERATOR_CODE, `${path} is a narrowing action and must stay open: ${r.text.slice(0, 200)}`);
+      }
+      const unlocked = await pairedRequest(p, { label: 'unlock', method: 'POST', path: '/api/wallet/unlock', body: { passphrase: 'operator passphrase 1!' } });
+      assert.equal(unlocked.status, 200, `the paired operator unlocks: ${unlocked.text.slice(0, 200)}`);
     });
   } finally {
     await panel?.stop();
