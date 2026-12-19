@@ -10,6 +10,10 @@
  *     (Fetch pre-load block and post-load check), `errorText`, load timeout, abort mid-navigation
  *     (Page.stopLoading), click/type/select via DOM + Input, in-page masking count before capture,
  *     transport reuse, target closed on session end, manager Take Over / Kill integration.
+ *     The document guard stays on between actions (page-script navigations off the allowlist fail),
+ *     off-allowlist subframes fail on the page session AND on auto-attached OOPIF child sessions
+ *     (guarded before `Runtime.runIfWaitingForDebugger`), and popups of the session target are
+ *     closed via target discovery without ever being attached, while the user's tabs are ignored.
  *  2. Native OS computer driver through an injected command runner (records argv, canned
  *     platform output) for Linux X11, macOS JXA and Windows UIAutomation: allowlist enforced against
  *     the REAL focused window, never titles; fixed argv with typed text only on stdin; probe → 501.
@@ -72,7 +76,16 @@ async function check(name: string, fn: () => void | Promise<void>): Promise<void
 }
 
 const ORIGIN = 'https://app.example';
+const WIDGETS = 'https://widgets.example';
 const ALLOWED = [ORIGIN];
+
+async function waitFor(pred: () => boolean, label: string, timeoutMs = 2_000): Promise<void> {
+  const until = performance.now() + timeoutMs;
+  while (!pred()) {
+    if (performance.now() > until) throw new Error(`timed out waiting for ${label}`);
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
 
 function req(sessionId: string, action: BrowserDriverRequest['action'], url: string, extra: Partial<BrowserDriverRequest> = {}): BrowserDriverRequest {
   return { sessionId, action, url, allowedOrigins: ALLOWED, signal: new AbortController().signal, ...extra };
@@ -102,6 +115,18 @@ function standardPages(): FakeCdpBrowser['pages'] {
     [`${ORIGIN}/broken`]: { errorText: 'net::ERR_NAME_NOT_RESOLVED' },
     [`${ORIGIN}/slow`]: { hang: true },
     [`${ORIGIN}/noload`]: { neverLoad: true },
+    [`${ORIGIN}/frames`]: {
+      loadDelayMs: 40,
+      subframes: [`${ORIGIN}/frame-ok`, 'https://evil.example/frame'],
+      oopifs: [
+        { url: `${WIDGETS}/widget`, navigatesTo: 'https://evil.example/oopif-nav' },
+        { url: `${WIDGETS}/widget2`, navigatesTo: `${WIDGETS}/widget2b` },
+        { url: 'https://evil.example/oopif' },
+      ],
+      worker: true,
+    },
+    [`${ORIGIN}/popup`]: { loadDelayMs: 40, popup: { url: 'https://evil.example/popup' } },
+    [`${ORIGIN}/popup-noopener`]: { loadDelayMs: 40, popup: { url: 'https://evil.example/popup-noopener', noopener: true } },
   };
 }
 
@@ -407,6 +432,167 @@ async function main(): Promise<void> {
       } finally {
         cdp.failMasking = false;
       }
+      await d.dispose();
+    });
+
+    await check('CDP: off-allowlist subframes fail on the page session; OOPIFs are auto-attached, guarded on their OWN session before resuming; the action is not failed', async () => {
+      const d = createCdpSessionBrowserDriver({ endpoint: cdp.browserWsUrl, settleMs: 40 });
+      const loadsFrom = cdp.frameLoads.length;
+      const childrenFrom = cdp.children.length;
+      const r = await d.run(req('frames', 'navigate', `${ORIGIN}/frames`, { allowedOrigins: [ORIGIN, WIDGETS] }));
+      assert.equal(r.ok, true, r.summary);
+      assert.ok(r.summary.includes('off-allowlist subframe document'), `summary reports subframe blocks: ${r.summary}`);
+      const own = d.ownedTargets()[0]!;
+      assert.equal(own.autoAttach, true, 'Target.setAutoAttach accepted on the page session');
+      const aa = cdp.log.find((e) => e.method === 'Target.setAutoAttach' && e.sessionId);
+      assert.deepEqual(aa?.params, { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
+      await waitFor(() => cdp.frameLoads.length - loadsFrom >= 7, 'subframe + OOPIF loads');
+      const loads = cdp.frameLoads.slice(loadsFrom);
+      const by = (kind: string, url: string) => loads.find((l) => l.kind === kind && l.url === url);
+      const pageSession = by('subframe', `${ORIGIN}/frame-ok`)!.sessionId;
+      assert.ok(pageSession);
+      assert.equal(by('subframe', `${ORIGIN}/frame-ok`)!.decision, 'continue', 'allowlisted subframe continued');
+      assert.deepEqual(by('subframe', 'https://evil.example/frame'), { kind: 'subframe', url: 'https://evil.example/frame', sessionId: pageSession, decision: 'fail' }, 'off-allowlist subframe failed');
+      assert.equal(by('oopif-initial', `${WIDGETS}/widget`)!.decision, 'continue');
+      assert.deepEqual(by('oopif-initial', 'https://evil.example/oopif'), { kind: 'oopif-initial', url: 'https://evil.example/oopif', sessionId: pageSession, decision: 'fail' }, 'OOPIF initial document failed on the parent session');
+      const kids = cdp.children.slice(childrenFrom);
+      const iframes = kids.filter((k) => k.type === 'iframe');
+      assert.equal(iframes.length, 2, 'only the two allowlisted OOPIFs were created and attached');
+      for (const k of iframes) {
+        assert.equal(k.parentSessionId, pageSession);
+        assert.ok(k.fetchEnabled && k.autoAttach && k.resumed, `child ${k.targetId} guarded (Fetch + recursive auto-attach) and resumed`);
+        const fetchAt = cdp.log.findIndex((e) => e.method === 'Fetch.enable' && e.sessionId === k.sessionId);
+        const runAt = cdp.log.findIndex((e) => e.method === 'Runtime.runIfWaitingForDebugger' && e.sessionId === k.sessionId);
+        assert.ok(fetchAt >= 0 && runAt > fetchAt, 'child Fetch.enable BEFORE Runtime.runIfWaitingForDebugger');
+      }
+      const evilNav = by('oopif-navigation', 'https://evil.example/oopif-nav')!;
+      assert.equal(evilNav.decision, 'fail', 'OOPIF navigation off the allowlist failed');
+      assert.notEqual(evilNav.sessionId, pageSession, 'blocked on the CHILD session, not the page session');
+      assert.ok(iframes.some((k) => k.sessionId === evilNav.sessionId));
+      assert.ok(cdp.log.some((e) => e.method === 'Fetch.failRequest' && e.sessionId === evilNav.sessionId && e.params.errorReason === 'BlockedByClient'), 'Fetch.failRequest(BlockedByClient) sent on the child session');
+      assert.equal(by('oopif-navigation', `${WIDGETS}/widget2b`)!.decision, 'continue', 'allowlisted OOPIF navigation continued');
+      const worker = kids.find((k) => k.type === 'worker')!;
+      assert.ok(worker && worker.resumed && worker.detached && !worker.fetchEnabled, 'worker resumed and detached, never guarded as a document');
+      assert.equal(cdp.target(own.targetId)!.url, `${ORIGIN}/frames`, 'main frame unaffected');
+      await waitFor(() => d.guardStats('frames')!.subframesBlocked === 3, 'three subframe blocks');
+      assert.equal(d.guardStats('frames')!.backgroundNavigationsBlocked, 0);
+      await d.dispose();
+
+      // Browser without Target.setAutoAttach: carry on; the parent Fetch still blocks an OOPIF's initial load.
+      cdp.autoAttachSupported = false;
+      try {
+        const d2 = createCdpSessionBrowserDriver({ endpoint: cdp.browserWsUrl, settleMs: 40 });
+        const from2 = cdp.frameLoads.length;
+        const kids2 = cdp.children.length;
+        const r2 = await d2.run(req('frames2', 'navigate', `${ORIGIN}/frames`, { allowedOrigins: [ORIGIN, WIDGETS] }));
+        assert.equal(r2.ok, true, r2.summary);
+        assert.equal(d2.ownedTargets()[0]!.autoAttach, false);
+        await waitFor(() => cdp.frameLoads.slice(from2).filter((l) => l.kind === 'oopif-initial').length === 3, 'OOPIF initial loads');
+        assert.equal(cdp.frameLoads.slice(from2).find((l) => l.url === 'https://evil.example/oopif')!.decision, 'fail');
+        assert.equal(cdp.children.length, kids2, 'nothing attached without auto-attach');
+        await d2.dispose();
+      } finally {
+        cdp.autoAttachSupported = true;
+      }
+    });
+
+    await check('CDP: popups of the session target are closed via discovery (Target.closeTarget) and never attached; the user\'s tabs and their popups are ignored', async () => {
+      const userTab = cdp.openUserTab('https://bank.example/account');
+      const d = createCdpSessionBrowserDriver({ endpoint: cdp.browserWsUrl, settleMs: 40 });
+      const popsFrom = cdp.popups.length;
+      const r = await d.run(req('pop', 'navigate', `${ORIGIN}/popup`));
+      assert.equal(r.ok, true, r.summary);
+      const own = d.ownedTargets()[0]!;
+      assert.equal(own.popupDiscovery, true);
+      const disc = cdp.log.find((e) => e.method === 'Target.setDiscoverTargets');
+      assert.ok(disc && !disc.sessionId, 'discovery enabled on the browser connection');
+      assert.deepEqual(disc.params, { discover: true, filter: [{ type: 'page' }] });
+      const pop = cdp.popups[popsFrom]!;
+      assert.equal(pop.openerId, own.targetId);
+      await waitFor(() => cdp.closedTargets.includes(pop.targetId), 'popup closed');
+      assert.ok(r.summary.includes('closed 1 popup window'), `summary reports the closed popup: ${r.summary}`);
+      // noopener popup: no openerId, but it is in the session's own isolated context.
+      const r2 = await d.run(req('pop', 'navigate', `${ORIGIN}/popup-noopener`));
+      assert.equal(r2.ok, true, r2.summary);
+      const pop2 = cdp.popups[popsFrom + 1]!;
+      assert.equal(pop2.openerId, null);
+      await waitFor(() => cdp.closedTargets.includes(pop2.targetId), 'noopener popup closed');
+      await waitFor(() => cdp.frameLoads.filter((l) => l.kind === 'popup' && l.url.startsWith('https://evil.example/popup')).length === 2, 'popup load attempts');
+      assert.ok(cdp.frameLoads.filter((l) => l.kind === 'popup' && l.url.startsWith('https://evil.example/popup')).every((l) => l.decision === 'closed-before-load'), 'popups closed before they loaded');
+      // The user's own tabs (another browser context) and a popup the user's tab opens: ignored.
+      const userTab2 = cdp.openUserTab('https://mail.example/inbox');
+      const userPopup = cdp.openUserTab('https://bank.example/statement', { openerId: userTab });
+      await new Promise((res) => setTimeout(res, 120));
+      for (const id of [userTab, userTab2, userPopup, pop.targetId, pop2.targetId]) {
+        assert.equal(cdp.log.some((e) => e.method === 'Target.attachToTarget' && e.params.targetId === id), false, `${id} never attached`);
+      }
+      for (const id of [userTab, userTab2, userPopup]) {
+        assert.equal(cdp.closedTargets.includes(id), false, `user target ${id} not closed`);
+        assert.equal(cdp.log.some((e) => Object.values(e.params).includes(id)), false, `no command ever named user target ${id}`);
+      }
+      assert.equal(d.guardStats('pop')!.popupsClosed, 2);
+      await d.dispose();
+
+      // Default context (no isolation): only targets opened BY the session target are closed.
+      const d2 = createCdpSessionBrowserDriver({ endpoint: cdp.browserWsUrl, settleMs: 40, isolatedContext: false });
+      const sharedTab = cdp.openUserTab('https://bank.example/shared', { browserContextId: null });
+      const from = cdp.popups.length;
+      assert.equal((await d2.run(req('pop2', 'navigate', `${ORIGIN}/popup`))).ok, true);
+      await waitFor(() => cdp.closedTargets.includes(cdp.popups[from]!.targetId), 'default-context popup closed');
+      const later = cdp.openUserTab('https://bank.example/later', { browserContextId: null });
+      await new Promise((res) => setTimeout(res, 80));
+      assert.equal(cdp.closedTargets.includes(sharedTab) || cdp.closedTargets.includes(later), false, 'tabs in the shared default context are never closed');
+      await d2.dispose();
+
+      // A close the browser acknowledges but loses is verified (no Target.targetDestroyed) and retried.
+      cdp.ignoreNextPopupCloses = 1;
+      try {
+        const d4 = createCdpSessionBrowserDriver({ endpoint: cdp.browserWsUrl, settleMs: 40 });
+        const from4 = cdp.popups.length;
+        assert.equal((await d4.run(req('pop4', 'navigate', `${ORIGIN}/popup`))).ok, true);
+        const lost = cdp.popups[from4]!.targetId;
+        await waitFor(() => cdp.closedTargets.includes(lost), 'lost popup close retried');
+        assert.equal(cdp.log.filter((e) => e.method === 'Target.closeTarget' && e.params.targetId === lost).length, 2, 'closed again after the first close was lost');
+        assert.equal(d4.guardStats('pop4')!.popupsClosed, 1, 'counted once');
+        await d4.dispose();
+      } finally {
+        cdp.ignoreNextPopupCloses = 0;
+      }
+
+      // No discovery support: Page.windowOpen triggers the same check.
+      cdp.discoverySupported = false;
+      try {
+        const d3 = createCdpSessionBrowserDriver({ endpoint: cdp.browserWsUrl, settleMs: 40 });
+        const from3 = cdp.popups.length;
+        assert.equal((await d3.run(req('pop3', 'navigate', `${ORIGIN}/popup`))).ok, true);
+        assert.equal(d3.ownedTargets()[0]!.popupDiscovery, false);
+        await waitFor(() => cdp.closedTargets.includes(cdp.popups[from3]!.targetId), 'popup closed via Page.windowOpen fallback');
+        assert.equal(cdp.closedTargets.includes(userTab), false);
+        await d3.dispose();
+      } finally {
+        cdp.discoverySupported = true;
+      }
+    });
+
+    await check('CDP: the guard stays on BETWEEN actions (page-script navigation off the allowlist fails) without failing the next action', async () => {
+      const d = createCdpSessionBrowserDriver({ endpoint: cdp.browserWsUrl, settleMs: 40 });
+      assert.equal((await d.run(req('bg', 'navigate', `${ORIGIN}/`))).ok, true);
+      const tid = d.ownedTargets()[0]!.targetId;
+      const evil = await cdp.pageScriptNavigate(tid, 'https://evil.example/landing');
+      assert.equal(evil.errorText, 'net::ERR_BLOCKED_BY_CLIENT', 'off-allowlist navigation between actions failed before loading');
+      assert.equal(cdp.target(tid)!.url.startsWith('https://evil.example'), false);
+      const plain = await cdp.pageScriptNavigate(tid, 'http://app.example/');
+      assert.equal(plain.errorText, 'net::ERR_BLOCKED_BY_CLIENT', 'http downgrade between actions failed');
+      const fine = await cdp.pageScriptNavigate(tid, `${ORIGIN}/next`);
+      assert.equal(fine.errorText, undefined, 'allowlisted navigation between actions continues');
+      assert.equal(cdp.target(tid)!.url, `${ORIGIN}/next`);
+      assert.equal(d.guardStats('bg')!.backgroundNavigationsBlocked, 2);
+      const next = await d.run(req('bg', 'click', `${ORIGIN}/`, { selector: '#next' }));
+      assert.equal(next.ok, true, `a block between actions does not fail the next action: ${next.summary}`);
+      assert.ok(next.summary.includes('2 off-allowlist main-frame navigation(s) between actions'), next.summary);
+      const again = await d.run(req('bg', 'assert', `${ORIGIN}/next`));
+      assert.equal(again.ok, true);
+      assert.equal(again.summary.includes('Origin guard'), false, 'each guard event is reported once');
       await d.dispose();
     });
 
