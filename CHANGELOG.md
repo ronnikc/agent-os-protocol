@@ -7,9 +7,9 @@ All notable changes to **Agent OS Protocol** are documented here. The format fol
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project aims to follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [5.2.0] — 2026-12-19
 
-Phase 37 / Sprint `37.2.0` (`AO-37B`): **Agent OS Forge — local tool-call harness, hardware profiler, dataset forge, `uv` training worker, SelfForge promotion gate, Forge Studio and the `138 × 138 × 29` catalog** (`#672`, `#673`, `#674`, plus a hardening pass on top of them).
+Minor Release (Phase 37 / Sprint `37.2.0` / `AO-37B`): **Agent OS Forge — local tool-call harness, hardware profiler, dataset forge, `uv` training worker, SelfForge promotion gate, Forge Studio and the `138 × 138 × 29` catalog** (`#672`, `#673`, `#674`, `#675`).
 
 ### Upgrade Steps & Breaking Changes
 - **SelfForge promotion, rollback and baseline re-freeze need a trusted approver key:** they reuse `AGENT_OS_WORKBENCH_TRUSTED_SIGNERS` (or `_FILE`) and are refused without one. The first baseline freeze needs no receipt; replacing an active baseline does.

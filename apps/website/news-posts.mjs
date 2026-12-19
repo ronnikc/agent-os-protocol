@@ -9,6 +9,39 @@
 
 export const NEWS_POSTS = [
   {
+    version: '5.2.0',
+    slug: 'v5.2.0',
+    date: '2026-12-19',
+    phase: 'Sprint 37.2.0 — Agent OS Forge: Local Tool-Call Harness, Live Hardware Profiler, Dataset Forge, uv Training Worker, SelfForge Gate, Forge Studio & 138×138×29 Catalog',
+    category: 'minor',
+    badge: 'Minor Release',
+    headline: 'Agent OS Protocol v5.2.0: Agent OS Forge, Hardened Local Tool-Call Harness, Dataset Compiler, uv Training Worker, SelfForge Gate & 138×138×29 Roster',
+    summary:
+      'v5.2.0 delivers Sprint 37.2.0 of Phase 37 (Agent OS Forge, #672–#675): adds live GPU/driver/runtime hardware probing with measured vs estimated memory budgets, a hardened loopback-only local tool-call harness and live 20-task qualification benchmark, the Apache-2.0 @agent-os/forge multi-source and repo-to-Unsloth dataset compiler with explicit permit and data-bound grants, opt-in background capture, Colab/Kaggle notebook export, a pinned uv LoRA/QLoRA SFT training worker with dependency license checks, a server-side replay-safe SelfForge promotion gate, wired /api/forge/* routes, CLI and Forge Studio UI, and the symmetrical 138 × 138 × 29 catalog.',
+    whyItMatters:
+      'Local developers can inspect real hardware limits, qualify loopback models with fail-closed tool calling before granting worktree access, compile redacted and lineage-tracked datasets without leaving Node, train LoRA/QLoRA SFT adapters or export notebooks under explicit data rights, and gate model promotions on verified held-out regressions and signed receipts.',
+    highlights: [
+      {
+        title: 'Upgrade Steps & Breaking Changes (#675)',
+        body: 'SelfForge promotion, rollback, and baseline re-freeze require a trusted approver public key in AGENT_OS_WORKBENCH_TRUSTED_SIGNERS (or _FILE). Forge API requests are pinned to the Panel’s active workspace (400 FORGE_WORKSPACE_PINNED). Compiled and captured rows require explicit dataset permit plus data-bound grants naming the dataset digest and eligible sources. Enabling background capture requires a background-capture grant (403 FORGE_CAPTURE_GRANT_REQUIRED). Remote/training agent-os forge commands route through the running Panel (--panel / AGENT_OS_PANEL_URL), and qualify-model requires --base-url and --model.',
+      },
+      {
+        title: 'Live Hardware Probe, Hardened Tool-Call Harness & Qualification (#672, #675)',
+        body: 'detectHardwareProfileLive() probes Linux amdgpu/ROCm/Vulkan/NVIDIA, Windows CIM/WDDM/HIP, and macOS system_profiler without throwing, labelling budgets measured or estimated and enforcing the IQ4_XS/Q4_K_M/Q8_0/BF16 quant allowlist. Local tool calls enforce loopback-only HTTP (redirects refused), backend-native constrained decoding, a linear fail-closed multi-dialect parser, strict JSON-Schema validation, live isToolAllowed checks, bounded repair, and a live 20-task qualification benchmark stored as digest-verified qr_… records.',
+      },
+      {
+        title: 'Dataset Forge, Opt-In Background Capture, uv Training Worker & SelfForge Gate (#673, #675)',
+        body: '@agent-os/forge compiles repositories, git history, and documents into SFT/DPO/GRPO datasets with .agent-os-forgeignore, secret redaction, dedup, held-out exclusion, and private lineage manifests under gitignored <workspace>/.agent-os/forge/. Capture is off by default and accepts sandbox undo/re-apply DPO pairs, verified diffs (including post-merge hook), memory entries, and approved skills. Training runs LoRA/QLoRA SFT through packages/forge/worker/forge_worker.py in a pinned uv environment with license checks (blocking AGPL-3.0 and unsloth-zoo). Server-side SelfForge evaluation stores ev_… reports and binds promotion, rollback, and re-freeze to trusted-signer DecisionReceipts (agent-os-forge-selfforge-terms/v2) with replay and stateSeq conflict checks.',
+      },
+      {
+        title: 'Security, Forge Studio UI, 138×138×29 Catalog & Honest Limitations (#674, #675)',
+        body: 'All /api/forge/* routes (including downloads and SSE) enforce the loopback Host/Origin guard, refuse hosted surfaces, and reject client-supplied evaluation reports/digests. Expands the catalog to 138 agents × 138 skills × 29 presets (local-llm-self-forge-lab). Known limitations: real-GPU evidence runs (Radeon 8060S Win/Linux, CUDA, MLX) are still outstanding; the local worker trains LoRA/QLoRA SFT only (DPO/GRPO available as notebook recipes; ROCm training on Windows unsupported); evaluation endpoints are operator-attested; retried-task/verifier capture producers and additional tuning/server start-stop controls remain tracked follow-ups.',
+      },
+    ],
+    verifyCmd: 'npm run verify-phase37-forge-hardware && npm run verify-phase37-forge-harness && npm run verify-phase37-forge-core && npm run verify-phase37-forge-training && npm run verify-phase37-forge-promotion && npm run verify-phase37-forge-service && npm run verify-phase37-forge',
+    tags: ['v5.2.0', 'Forge', 'Local LLM', 'Unsloth', 'SelfForge', 'Tool Harness', 'Hardware Probe', 'Security'],
+  },
+  {
     version: '5.1.0',
     slug: 'v5.1.0',
     date: '2026-12-19',
