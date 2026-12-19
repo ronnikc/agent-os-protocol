@@ -475,6 +475,9 @@ function stringArray(v: unknown, name: string, re: RegExp): string[] {
 }
 
 const MAX_LEDGER = 1000;
+/** Persisted dispatch-ledger bounds (Panel `feast-state.json` / lobby Feast state file). */
+export const FEAST_LEDGER_PERSIST_MAX = 500;
+export const FEAST_LEDGER_PERSIST_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 export class HybridFeastRouter {
   private readonly machines = new Map<string, FeastMachineNode>();
@@ -930,6 +933,92 @@ export class HybridFeastRouter {
       if (oldest === undefined) break;
       this.ledger.delete(oldest);
     }
+    this.notifyState();
+  }
+
+  /**
+   * Ledger records for persistence: the newest `max`, none older than `ttlMs` (by finish, else
+   * start). Running records inside the TTL are kept so a late outcome / usage report after a
+   * restart can still settle them.
+   */
+  exportDispatchRecords(opts: { max?: number; ttlMs?: number; workspaceId?: string } = {}): FeastDispatchRecord[] {
+    const max = Math.max(0, opts.max ?? FEAST_LEDGER_PERSIST_MAX);
+    const cutoff = this.now() - (opts.ttlMs ?? FEAST_LEDGER_PERSIST_TTL_MS);
+    const key = opts.workspaceId !== undefined ? normalizeFeastWorkspaceId(opts.workspaceId) : undefined;
+    const out = [...this.ledger.values()].filter((r) => {
+      if (key !== undefined && normalizeFeastWorkspaceId(r.workspaceId) !== key) return false;
+      const at = Date.parse(r.finishedAt ?? r.startedAt);
+      return Number.isFinite(at) && at >= cutoff;
+    });
+    return out.slice(-max).map((r) => ({ ...r, ...(r.usage ? { usage: { ...r.usage } } : {}) }));
+  }
+
+  /**
+   * Restores one persisted ledger record after strict validation (unknown shapes, expired or
+   * duplicate ids are refused). `workspaceId` re-keys the record to the current host's workspace.
+   * Spend is NOT re-debited: day spend / remaining budget are restored separately.
+   */
+  restoreDispatchRecord(raw: unknown, opts: { workspaceId?: string; ttlMs?: number } = {}): boolean {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+    const r = raw as Record<string, unknown>;
+    const str = (v: unknown, max = 256): v is string => typeof v === 'string' && v.length > 0 && v.length <= max;
+    const num = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1e9;
+    const iso = (v: unknown): v is string => typeof v === 'string' && Number.isFinite(Date.parse(v));
+    if (!str(r.dispatchId, 80) || !/^fd_[A-Za-z0-9]{1,64}$/.test(r.dispatchId)) return false;
+    if (this.ledger.has(r.dispatchId)) return false;
+    const workspaceId = opts.workspaceId ?? r.workspaceId;
+    if (!str(workspaceId, 4096) || !str(r.role, 64) || !str(r.providerId, 128) || !str(r.model, 128) || !str(r.machineId, 256)) return false;
+    if (r.action !== 'local' && r.action !== 'frontier') return false;
+    if (r.status !== 'running' && r.status !== 'completed' && r.status !== 'failed') return false;
+    if (!num(r.estimatedCostUsd) || !iso(r.startedAt)) return false;
+    for (const k of ['reservedCostUsd', 'actualCostUsd', 'reportedCostUsd'] as const) if (r[k] !== undefined && !num(r[k])) return false;
+    if (r.finishedAt !== undefined && !iso(r.finishedAt)) return false;
+    if (r.costBasis !== undefined && r.costBasis !== 'reported-usage' && r.costBasis !== 'reserved-estimate') return false;
+    for (const k of ['promptSha256', 'responseSha256', 'localAttemptSha256'] as const) {
+      if (r[k] !== undefined && !(typeof r[k] === 'string' && /^[a-f0-9]{64}$/.test(r[k] as string))) return false;
+    }
+    for (const k of ['remote', 'capExceeded'] as const) if (r[k] !== undefined && typeof r[k] !== 'boolean') return false;
+    if (r.error !== undefined && !(typeof r.error === 'string' && r.error.length <= 300)) return false;
+    let usage: FeastUsage | undefined;
+    if (r.usage !== undefined) {
+      const u = r.usage as Record<string, unknown>;
+      if (!u || typeof u !== 'object' || Array.isArray(u)) return false;
+      if ((u.inputTokens !== undefined && !num(u.inputTokens)) || (u.outputTokens !== undefined && !num(u.outputTokens))) return false;
+      usage = { ...(num(u.inputTokens) ? { inputTokens: u.inputTokens } : {}), ...(num(u.outputTokens) ? { outputTokens: u.outputTokens } : {}) };
+    }
+    const at = Date.parse((r.finishedAt as string | undefined) ?? (r.startedAt as string));
+    if (at < this.now() - (opts.ttlMs ?? FEAST_LEDGER_PERSIST_TTL_MS) || at > this.now() + 60_000) return false;
+    const rec: FeastDispatchRecord = {
+      dispatchId: r.dispatchId,
+      workspaceId: resolve(workspaceId),
+      role: r.role,
+      action: r.action,
+      providerId: r.providerId,
+      model: r.model,
+      machineId: r.machineId,
+      status: r.status,
+      estimatedCostUsd: r.estimatedCostUsd,
+      startedAt: r.startedAt,
+      ...(num(r.reservedCostUsd) ? { reservedCostUsd: r.reservedCostUsd } : {}),
+      ...(num(r.actualCostUsd) ? { actualCostUsd: r.actualCostUsd } : {}),
+      ...(num(r.reportedCostUsd) ? { reportedCostUsd: r.reportedCostUsd } : {}),
+      ...(r.costBasis ? { costBasis: r.costBasis as FeastDispatchRecord['costBasis'] } : {}),
+      ...(usage ? { usage } : {}),
+      ...(iso(r.finishedAt) ? { finishedAt: r.finishedAt } : {}),
+      ...(typeof r.promptSha256 === 'string' ? { promptSha256: r.promptSha256 } : {}),
+      ...(typeof r.responseSha256 === 'string' ? { responseSha256: r.responseSha256 } : {}),
+      ...(typeof r.localAttemptSha256 === 'string' ? { localAttemptSha256: r.localAttemptSha256 } : {}),
+      ...(typeof r.error === 'string' ? { error: r.error } : {}),
+      ...(r.remote === true ? { remote: true } : {}),
+      ...(r.capExceeded === true ? { capExceeded: true } : {}),
+    };
+    this.ledger.set(rec.dispatchId, rec);
+    while (this.ledger.size > MAX_LEDGER) {
+      const oldest = this.ledger.keys().next().value;
+      if (oldest === undefined) break;
+      this.ledger.delete(oldest);
+    }
+    return true;
   }
 
   /**
@@ -973,6 +1062,7 @@ export class HybridFeastRouter {
         const lin = handlers.lineage?.(result);
         Object.assign(rec, { status: 'completed', finishedAt: new Date(this.now()).toISOString(), ...(lin ?? {}) });
         if (action === 'frontier') this.reconcile(rec, input.workspaceId, reserved, handlers.usage?.(result));
+        this.notifyState();
         return { decision: live, result };
       } catch (err) {
         Object.assign(rec, {
@@ -982,6 +1072,7 @@ export class HybridFeastRouter {
           // A failed call may still have been billed: the reservation stays debited.
           ...(action === 'frontier' ? { actualCostUsd: reserved, costBasis: 'reserved-estimate' as const } : {}),
         });
+        this.notifyState();
         throw err;
       }
     };
@@ -1063,6 +1154,7 @@ export class HybridFeastRouter {
     const policy = this.policies.get(normalizeFeastWorkspaceId(rec.workspaceId));
     const cap = policy ? this.policyRegistry.getCostPolicy(policy.costPolicyId)?.perTaskCapUsd : undefined;
     if (cap !== undefined && (rec.actualCostUsd ?? 0) > cap) rec.capExceeded = true;
+    this.notifyState();
     return { ...rec };
   }
 }
