@@ -150,6 +150,10 @@ fn is_upper_alnum_body(c: char) -> bool {
     c.is_ascii_uppercase() || c.is_ascii_digit()
 }
 
+fn is_hex_body(c: char) -> bool {
+    c.is_ascii_hexdigit()
+}
+
 const fn token(prefix: &'static str, min_body: usize, body: fn(char) -> bool) -> ValueTokenPattern {
     ValueTokenPattern {
         prefix,
@@ -178,6 +182,7 @@ const SENSITIVE_VALUE_TOKENS: &[ValueTokenPattern] = &[
     token("AKIA", 16, is_upper_alnum_body),
     token("ASIA", 16, is_upper_alnum_body),
     token("AIza", 20, is_token_body),
+    token("aosop_", 24, is_hex_body),
 ];
 
 /// Minimum length of a bare hex run treated as raw key material (32-byte keys). Shorter runs
@@ -1225,6 +1230,7 @@ mod tests {
             "xoxb-123456789012-abcdefghijkl",
             "npm_abcdefghijklmnopqrstuvwxyz0123456789",
             "xai-abcdefghijklmnopqrstuvwxyz",
+            "aosop_0123456789abcdef0123456789abcdef0123456789abcdef",
             "AKIAABCDEFGHIJKLMNOP",
             "authorization: Bearer abcdefghijklmnopqrstuvwxyz0123",
             "mysql://root:hunter2@127.0.0.1/db",

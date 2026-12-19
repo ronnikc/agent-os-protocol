@@ -26,6 +26,8 @@ import {
   SANDBOX_PROXY_SOCKET_IN_SANDBOX,
   SANDBOX_SECRET_ENV_NAME_RE,
   SANDBOX_SENSITIVE_ENV_PREFIX_RE,
+  SANDBOX_WINDOWS_SECRET_PATH_BLOCKED_CODE,
+  assertNoWindowsSecretFileAccess,
   buildZeroCredentialChildEnv,
   describeSandboxNetworkMode,
   listWorkspaceSecretPaths,
@@ -290,8 +292,8 @@ export interface SandboxedCommandResult {
   stdout: string;
   stderr: string;
   driver: string;
-  /** Present when the env check blocked the spawn. */
-  errorCode?: typeof SANDBOX_CREDENTIAL_LEAK_BLOCKED;
+  /** Present when the env check or Windows secret-path guard blocked the spawn. */
+  errorCode?: typeof SANDBOX_CREDENTIAL_LEAK_BLOCKED | typeof SANDBOX_WINDOWS_SECRET_PATH_BLOCKED_CODE;
   /** Per-turn proxy session id (never the token) when a credential proxy was used. */
   proxySessionId?: string;
 }
@@ -352,6 +354,23 @@ export async function runSandboxedCommand(opts: SandboxedCommandOptions): Promis
   let execCmd = opts.command;
   let execArgs = opts.args;
   let profilePath: string | null = null;
+
+  if (os === 'win32') {
+    try {
+      assertNoWindowsSecretFileAccess([opts.command, ...opts.args], workDir);
+    } catch (err) {
+      endTurn();
+      return {
+        exitCode: null,
+        timedOut: false,
+        stdout: '',
+        stderr: redact(err instanceof Error ? err.message : String(err)),
+        driver,
+        errorCode: SANDBOX_WINDOWS_SECRET_PATH_BLOCKED_CODE,
+        ...(issued ? { proxySessionId: issued.sessionId } : {}),
+      };
+    }
+  }
 
   if (opts.useNativeConfinement !== false) {
     if (os === 'darwin' && existsSync('/usr/bin/sandbox-exec')) {

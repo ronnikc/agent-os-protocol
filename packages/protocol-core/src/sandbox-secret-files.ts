@@ -106,3 +106,83 @@ export function describeSandboxNetworkMode(mode: SandboxNetworkMode): SandboxNet
     unrestrictedEgress: mode === 'unrestricted',
   };
 }
+
+export const SANDBOX_WINDOWS_SECRET_PATH_BLOCKED_CODE = 'SANDBOX_WINDOWS_SECRET_PATH_BLOCKED' as const;
+
+const WINDOWS_EXTENDED_PREFIX_RE = /^\\\\\?\\/;
+const WINDOWS_UNC_PREFIX_RE = /^\\\\\?\\UNC\\/i;
+const DENIED_LOWER = new Set(SANDBOX_DENIED_SENSITIVE_NAMES.map((n) => n.toLowerCase()));
+
+/**
+ * Splits a Windows or POSIX path (including `\\?\` extended-length prefixes, mixed separators,
+ * and case variations) into lowercase path segments to detect secret files/directories.
+ */
+function pathSegmentsLower(raw: string): string[] {
+  let s = raw.trim();
+  if (!s) return [];
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+    s = s.slice(1, -1);
+  }
+  if (WINDOWS_UNC_PREFIX_RE.test(s)) s = s.slice(8);
+  else if (WINDOWS_EXTENDED_PREFIX_RE.test(s)) s = s.slice(4);
+  return s
+    .replace(/\\/g, '/')
+    .split('/')
+    .map((seg) => seg.trim().toLowerCase())
+    .filter((seg) => seg.length > 0 && seg !== '.');
+}
+
+function isSecretSegmentLower(seg: string): boolean {
+  if (DENIED_LOWER.has(seg)) return true;
+  return SANDBOX_SECRET_FILE_RE.test(seg) && !SANDBOX_SECRET_FILE_TEMPLATE_RE.test(seg);
+}
+
+/**
+ * Returns the first sensitive segment matched by `candidate`, or `null` if clean.
+ * Handles inline flag values such as `--env-file=.env` or `/path/to/.ssh/id_rsa`.
+ */
+export function findWindowsSecretPathSegment(candidate: string): string | null {
+  const raw = String(candidate ?? '').trim();
+  if (!raw) return null;
+  const eqIdx = raw.indexOf('=');
+  const candidates = eqIdx > 0 && raw.startsWith('-') ? [raw.slice(eqIdx + 1)] : [raw];
+  for (const part of candidates) {
+    for (const seg of pathSegmentsLower(part)) {
+      if (isSecretSegmentLower(seg)) return seg;
+    }
+  }
+  return null;
+}
+
+/**
+ * Windows secret-file path/argument guard (defense-in-depth where bwrap/Seatbelt file masks are
+ * unavailable). Blocks spawning a child whose `cwd` or any argv element targets `.env`, `.env.*`
+ * (except `.example`/`.sample`/`.template`), `.ssh`, `.aws`, `.gnupg`, `.kube`, `.docker`,
+ * `.ccd-wallet`, `local-wallet.vault.json`, `.vault-device-key`, `.npmrc`, `.netrc`,
+ * `.git-credentials`, or `.pypirc` across case-insensitive `\`, `/`, and `\\?\` paths.
+ */
+export function assertNoWindowsSecretFileAccess(
+  argv: readonly string[],
+  cwd?: string,
+): void {
+  if (cwd) {
+    const hit = findWindowsSecretPathSegment(cwd);
+    if (hit) {
+      const err = new Error(
+        `${SANDBOX_WINDOWS_SECRET_PATH_BLOCKED_CODE}: working directory references protected secret path '${hit}'.`,
+      ) as Error & { code: string };
+      err.code = SANDBOX_WINDOWS_SECRET_PATH_BLOCKED_CODE;
+      throw err;
+    }
+  }
+  for (const arg of argv) {
+    const hit = findWindowsSecretPathSegment(arg);
+    if (hit) {
+      const err = new Error(
+        `${SANDBOX_WINDOWS_SECRET_PATH_BLOCKED_CODE}: command argument references protected secret path '${hit}'.`,
+      ) as Error & { code: string };
+      err.code = SANDBOX_WINDOWS_SECRET_PATH_BLOCKED_CODE;
+      throw err;
+    }
+  }
+}

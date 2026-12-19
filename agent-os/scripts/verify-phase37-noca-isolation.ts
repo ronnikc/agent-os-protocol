@@ -252,6 +252,34 @@ async function main(): Promise<void> {
     await check('Real Panel: /api/isolation/* & /api/controllers/* contract over HTTP (AC1 zero-credential spawn, guards, validation, 501s, receipts, Lite, takeover/handback/kill/audit, restart durability)', async () => {
       panel = bootPanel(port, panelEnv);
       await waitForPanel(port, panel);
+      const fetchOpToken = async (): Promise<string> => {
+        const res = await fetch(`http://127.0.0.1:${port}/workbench/`);
+        assert.equal(res.status, 200, 'workbench HTML served');
+        const html = await res.text();
+        const m = /name="agent-os-operator-token"\s+content="(aosop_[0-9a-f]{48})"/.exec(html);
+        assert.ok(m, 'HTML document carries in-memory operator token meta tag');
+        assert.ok(res.headers.get('set-cookie')?.includes('HttpOnly'), 'operator cookie is HttpOnly');
+        assert.ok(res.headers.get('set-cookie')?.includes('SameSite=Strict'), 'operator cookie is SameSite=Strict');
+        return m[1];
+      };
+      let opToken = await fetchOpToken();
+      let opHeaders = (): Record<string, string> => ({ 'X-Agent-OS-Operator-Token': opToken });
+      const statusLeakCheck = await api(port, 'GET', '/api/isolation/proxy/status');
+      assert.equal(statusLeakCheck.text.includes(opToken), false, 'operator token must NEVER appear in /api/isolation/proxy/status');
+      const sessLeakCheck = await api(port, 'GET', '/api/controllers/sessions');
+      assert.equal(sessLeakCheck.text.includes(opToken), false, 'operator token must NEVER appear in /api/controllers/sessions');
+      // Verify operator token is NEVER written to any file under userDataDir.
+      const { readdirSync: rdir, statSync: stSync } = await import('node:fs');
+      const scanDirForToken = (dir: string): void => {
+        for (const entry of rdir(dir, { withFileTypes: true })) {
+          const full = join(dir, entry.name);
+          if (entry.isDirectory()) scanDirForToken(full);
+          else if (entry.isFile() && stSync(full).size <= 2 * 1024 * 1024) {
+            assert.equal(readFileSync(full, 'utf8').includes(opToken), false, `operator token leaked to disk: ${full}`);
+          }
+        }
+      };
+      scanDirForToken(userDataDir);
       const post = (path: string, body?: unknown, headers?: Record<string, string>) => api(port, 'POST', path, body ?? {}, headers);
       const get = (path: string, headers?: Record<string, string>) => api(port, 'GET', path, undefined, headers);
 
@@ -455,7 +483,8 @@ async function main(): Promise<void> {
       expectErr(await action(id, { controller: 'browser', action: 'navigate', url: 'https://evil.example/', grantId: grant }), 403, 'BROWSER_TAKEOVER_ORIGIN_BLOCKED', 'origin');
 
       // --- Take Over with an in-flight command, handback, grant reuse ---
-      expectErr(await post(`/api/controllers/session/${id}/handback`, {}), 409, 'CONTROLLER_HANDBACK_INVALID_STATE', 'handback while active');
+      expectErr(await post(`/api/controllers/session/${id}/handback`, {}), 403, 'CONTROLLER_OPERATOR_TOKEN_REQUIRED', 'handback without operator token refused');
+      expectErr(await post(`/api/controllers/session/${id}/handback`, {}, opHeaders()), 409, 'CONTROLLER_HANDBACK_INVALID_STATE', 'handback while active');
       const pidFile = join(wsDir, 'sub', 'tree.pid');
       const inFlight = action(id, { controller: 'terminal', action: 'exec', command: NODE, args: ['tree.cjs', pidFile], grantId: grant, timeoutMs: 60_000 });
       const early = await Promise.race([inFlight, new Promise<null>((r) => setTimeout(() => r(null), 300))]);
@@ -480,8 +509,8 @@ async function main(): Promise<void> {
       assert.equal(to2.status, 200);
       assert.equal(to2.json.localSuspendedAt, to.json.localSuspendedAt, 'takeover is idempotent');
       expectErr(await action(id, { controller: 'browser', action: 'navigate', url: 'https://app.example/', grantId: grant }), 409, 'HUMAN_TAKEOVER_ACTIVE', 'dispatch during takeover');
-      expectErr(await post(`/api/controllers/session/${id}/handback`, { freshGrantId: 'agent-picked-grant' }), 400, 'ISOLATION_INVALID_REQUEST', 'client-chosen grant refused');
-      const hb = await post(`/api/controllers/session/${id}/handback`, {});
+      expectErr(await post(`/api/controllers/session/${id}/handback`, { freshGrantId: 'agent-picked-grant' }, opHeaders()), 400, 'ISOLATION_INVALID_REQUEST', 'client-chosen grant refused');
+      const hb = await post(`/api/controllers/session/${id}/handback`, {}, opHeaders());
       assert.equal(hb.status, 200, hb.text);
       assert.deepEqual(Object.keys(hb.json).sort(), ['grantId', 'session']);
       const fresh = hb.json.grantId as string;
@@ -511,9 +540,10 @@ async function main(): Promise<void> {
       expectErr(ch, 409, 'CONTROLLER_LITE_APPROVAL_REQUIRED', 'lite challenge');
       const conf = ch.json.confirmation as { confirmationId: string; actionSummary: string; expiresAt: string };
       assert.deepEqual(Object.keys(conf).sort(), ['actionSummary', 'confirmationId', 'expiresAt']);
-      expectErr(await post(`/api/controllers/session/${liteId}/confirm`, { confirmationId: 'tcc_nope' }), 404, 'CONTROLLER_CONFIRMATION_NOT_FOUND', 'unknown confirmation');
-      expectErr(await post(`/api/controllers/session/${liteId}/confirm`, {}), 400, 'ISOLATION_INVALID_REQUEST', 'missing confirmationId');
-      const cf = await post(`/api/controllers/session/${liteId}/confirm`, { confirmationId: conf.confirmationId });
+      expectErr(await post(`/api/controllers/session/${liteId}/confirm`, { confirmationId: 'tcc_nope' }), 403, 'CONTROLLER_OPERATOR_TOKEN_REQUIRED', 'confirm without operator token refused');
+      expectErr(await post(`/api/controllers/session/${liteId}/confirm`, { confirmationId: 'tcc_nope' }, opHeaders()), 404, 'CONTROLLER_CONFIRMATION_NOT_FOUND', 'unknown confirmation');
+      expectErr(await post(`/api/controllers/session/${liteId}/confirm`, {}, opHeaders()), 400, 'ISOLATION_INVALID_REQUEST', 'missing confirmationId');
+      const cf = await post(`/api/controllers/session/${liteId}/confirm`, { confirmationId: conf.confirmationId }, opHeaders());
       assert.equal(cf.status, 200, cf.text);
       assert.deepEqual(cf.json, { confirmationId: conf.confirmationId, confirmed: true, expiresAt: conf.expiresAt });
       expectErr(await action(liteId, { ...step, args: ['exit3.cjs'], confirmationId: conf.confirmationId }), 409, 'CONTROLLER_LITE_APPROVAL_REQUIRED', 'confirmation bound to the exact action');
@@ -526,7 +556,7 @@ async function main(): Promise<void> {
       const ch2 = await action(liteId, litePush);
       expectErr(ch2, 409, 'CONTROLLER_LITE_APPROVAL_REQUIRED', 'lite push challenge');
       const c2 = (ch2.json.confirmation as { confirmationId: string }).confirmationId;
-      assert.equal((await post(`/api/controllers/session/${liteId}/confirm`, { confirmationId: c2 })).status, 200);
+      assert.equal((await post(`/api/controllers/session/${liteId}/confirm`, { confirmationId: c2 }, opHeaders())).status, 200);
       expectErr(await action(liteId, { ...litePush, confirmationId: c2 }), 403, 'TERMINAL_RECEIPT_REQUIRED', 'lite push needs a receipt after confirm');
 
       // --- Kill with an in-flight action, idempotency, refusals ---
@@ -550,7 +580,7 @@ async function main(): Promise<void> {
       assert.equal(k2.status, 200);
       assert.equal(k2.json.localSuspendedAt, k1.json.localSuspendedAt, 'kill is idempotent');
       expectErr(await action(id, { controller: 'browser', action: 'navigate', url: 'https://app.example/', grantId: grant }), 409, 'CONTROLLER_SESSION_KILLED', 'dispatch after kill');
-      expectErr(await post(`/api/controllers/session/${id}/handback`, {}), 409, 'CONTROLLER_HANDBACK_INVALID_STATE', 'handback after kill');
+      expectErr(await post(`/api/controllers/session/${id}/handback`, {}, opHeaders()), 409, 'CONTROLLER_HANDBACK_INVALID_STATE', 'handback after kill');
       expectErr(await post(`/api/controllers/session/${id}/allowlist`, { allowedOrigins: ['https://app.example'] }), 409, 'CONTROLLER_SESSION_KILLED', 'allowlist after kill');
       const toK = await post(`/api/controllers/session/${id}/takeover`, { inputSource: 'keyboard' });
       assert.equal(toK.status, 200);
@@ -588,14 +618,19 @@ async function main(): Promise<void> {
       if (!IS_WIN) assert.equal(existsSync(join(userDataDir, 'isolation', 'proxy.sock')), false, 'proxy socket removed on graceful shutdown');
       panel = bootPanel(port, panelEnv);
       await waitForPanel(port, panel);
+      const oldOpHeaders = opHeaders();
+      opToken = await fetchOpToken();
+      opHeaders = () => ({ 'X-Agent-OS-Operator-Token': opToken });
+      assert.notEqual(opHeaders()['X-Agent-OS-Operator-Token'], oldOpHeaders['X-Agent-OS-Operator-Token'], 'operator token rotates on Panel restart');
+      expectErr(await post(`/api/controllers/session/${id2}/handback`, {}, oldOpHeaders), 403, 'CONTROLLER_OPERATOR_TOKEN_REQUIRED', 'pre-restart operator token rejected');
       const after = await get('/api/controllers/sessions?page=1&page_size=50');
       const byId = new Map((after.json.data as Array<{ sessionId: string; status: string; grantActive: boolean }>).map((s) => [s.sessionId, s]));
       assert.equal(byId.get(id)?.status, 'killed', 'kill survives a Panel restart');
       assert.equal(byId.get(id2)?.status, 'paused_disconnected', 'live session restarts paused');
       assert.equal(byId.get(id2)?.grantActive, false);
       expectErr(await action(id2, { controller: 'terminal', action: 'exec', command: NODE, args: ['ok.cjs'], grantId: grant2 }), 409, 'CONTROLLER_PAUSED_DISCONNECTED', 'no resume after restart');
-      expectErr(await post(`/api/controllers/session/${id}/handback`, {}), 409, 'CONTROLLER_HANDBACK_INVALID_STATE', 'killed after restart');
-      const hb2 = await post(`/api/controllers/session/${id2}/handback`, {});
+      expectErr(await post(`/api/controllers/session/${id}/handback`, {}, opHeaders()), 409, 'CONTROLLER_HANDBACK_INVALID_STATE', 'killed after restart');
+      const hb2 = await post(`/api/controllers/session/${id2}/handback`, {}, opHeaders());
       assert.equal(hb2.status, 200, hb2.text);
       assert.notEqual(hb2.json.grantId, grant2);
       const stR = await get('/api/isolation/proxy/status');

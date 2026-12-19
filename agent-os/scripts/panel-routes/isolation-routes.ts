@@ -12,9 +12,15 @@
  *   confirmation ids (except in a Lite challenge), tokens or raw typed text.
  */
 
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { realpathSync, statSync } from 'node:fs';
 import { isAbsolute, resolve as resolvePath } from 'node:path';
-import type { DecisionReceipt, ExecutionSurface } from '@agent-os-protocol/protocol-core';
+import {
+  canonicalDecisionJson,
+  verifyDecisionReceipt,
+  type DecisionReceipt,
+  type ExecutionSurface,
+} from '@agent-os-protocol/protocol-core';
 import { inspectEnvForCredentialLeaks, type CredentialIsolatingProxy } from '@agent-os/local-sandbox';
 import {
   CONTROLLER_INVALID_REQUEST_CODE,
@@ -35,12 +41,63 @@ export const ISOLATION_INVALID_JSON_CODE = 'ISOLATION_INVALID_JSON' as const;
 export const ISOLATION_BODY_TOO_LARGE_CODE = 'ISOLATION_BODY_TOO_LARGE' as const;
 export const ISOLATION_INVALID_REQUEST_CODE = 'ISOLATION_INVALID_REQUEST' as const;
 export const ISOLATION_ROUTE_NOT_FOUND_CODE = 'ISOLATION_ROUTE_NOT_FOUND' as const;
+export const CONTROLLER_OPERATOR_TOKEN_REQUIRED_CODE = 'CONTROLLER_OPERATOR_TOKEN_REQUIRED' as const;
+export const ISOLATION_OPERATOR_HEADER = 'x-agent-os-operator-token' as const;
 
 export interface IsolationRouteDeps {
   getSurface?: () => ExecutionSurface;
   getActiveWorkspaceDir: () => string;
+  /** Strictly in-memory per-Panel-boot operator mutation token (never disk, env, child env, or JSON status). */
+  getOperatorToken?: () => string;
+  /** Trusted signer public keys allowed to authorize /confirm or /handback via signed DecisionReceipt instead of operator token. */
+  getTrustedSignerKeys?: () => string[];
   proxy: CredentialIsolatingProxy;
   controllers: UnifiedTargetControllerManager;
+}
+
+function timingSafeTokenMatch(expected: string, provided: string): boolean {
+  const a = Buffer.from(expected, 'utf8');
+  const b = Buffer.from(provided, 'utf8');
+  if (a.length === 0 || a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
+
+function verifyOperatorAuth(
+  ctx: PanelRouteContext,
+  deps: IsolationRouteDeps,
+  action: 'confirm' | 'handback',
+  sessionId: string,
+  decisionReceipt?: unknown,
+): void {
+  const expected = deps.getOperatorToken?.();
+  if (!expected) return;
+  const headerRaw = ctx.req.headers[ISOLATION_OPERATOR_HEADER];
+  const provided = Array.isArray(headerRaw) ? headerRaw[0] : headerRaw;
+  if (typeof provided === 'string' && timingSafeTokenMatch(expected, provided.trim())) {
+    return;
+  }
+  if (decisionReceipt && typeof decisionReceipt === 'object' && !Array.isArray(decisionReceipt)) {
+    const trusted = deps.getTrustedSignerKeys?.() ?? [];
+    if (trusted.length > 0) {
+      const dr = decisionReceipt as DecisionReceipt;
+      const expectedTermsDigest = createHash('sha256')
+        .update(`agent-os-controller-operator-auth-v1:${canonicalDecisionJson({ action, sessionId })}`)
+        .digest('hex');
+      const check = verifyDecisionReceipt(dr, {
+        trustedPublicKeys: trusted,
+        requireTrustedSigner: true,
+        expectedTermsDigest,
+      });
+      if (check.valid && dr.payload?.decision === 'approved') {
+        return;
+      }
+    }
+  }
+  throw new IsolationHttpError(
+    403,
+    CONTROLLER_OPERATOR_TOKEN_REQUIRED_CODE,
+    `Operator mutation token (${ISOLATION_OPERATOR_HEADER}) or trusted DecisionReceipt is required for controller ${action}.`,
+  );
 }
 
 class IsolationHttpError extends Error {
@@ -351,7 +408,8 @@ export async function handleIsolationRoutes(ctx: PanelRouteContext, deps: Isolat
 
     const confirmId = sessionRoute('confirm');
     if (confirmId && method === 'POST') {
-      const body = await readBody(ctx, ['confirmationId']);
+      const body = await readBody(ctx, ['confirmationId', 'decisionReceipt']);
+      verifyOperatorAuth(ctx, deps, 'confirm', confirmId, body.decisionReceipt);
       const out = deps.controllers.confirmAction(confirmId, body.confirmationId);
       sendJson(res, { confirmationId: out.confirmationId, confirmed: true, expiresAt: out.expiresAt }, 200, req);
       return true;
@@ -374,7 +432,8 @@ export async function handleIsolationRoutes(ctx: PanelRouteContext, deps: Isolat
 
     const handbackId = sessionRoute('handback');
     if (handbackId && method === 'POST') {
-      const body = await readBody(ctx, ['operatorId']);
+      const body = await readBody(ctx, ['operatorId', 'decisionReceipt']);
+      verifyOperatorAuth(ctx, deps, 'handback', handbackId, body.decisionReceipt);
       const operatorId = optionalShortString(body.operatorId, 'operatorId');
       const out = deps.controllers.handBack(handbackId, operatorId ? { operatorId } : {});
       sendJson(res, { session: exactView(out.session), grantId: out.grantId }, 200, req);
