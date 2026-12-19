@@ -3,6 +3,13 @@
 
 /** Agent OS Protocol — Apache-2.0 local LLM Forge package (`@agent-os/forge`). */
 
+export * from './forge-errors.js';
+export * from './forge-paths.js';
+export * from './forgeignore.js';
+export * from './forge-redaction.js';
+export * from './source-extractors.js';
+export * from './git-history.js';
+export * from './dataset-store.js';
 export * from './permissions-and-lineage.js';
 export * from './dataset-compiler.js';
 export * from './background-capture.js';
