@@ -1,19 +1,41 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 R Digital
+#
+# Desktop installers (Win / Mac / Linux) + package-manager manifests.
+#
+# This workflow never creates or edits the GitHub Release. The release workflow
+# (publish-sdk.yml) calls it via workflow_call for a validated tag/commit; it stages the
+# installers and manifests as the `release-asset-desktop` artifact, and the release owner job
+# there attaches them. A manual dispatch builds everything without publishing.
+
 name: Release Desktop App (Win / Mac / Linux)
 
 on:
-  push:
-    tags:
-      - 'v*.*.*'
+  workflow_call:
+    inputs:
+      ref:
+        description: 'Commit SHA to build (validated by the caller)'
+        required: true
+        type: string
+      version:
+        description: 'Release version X.Y.Z (no leading v)'
+        required: true
+        type: string
+      dry_run:
+        description: 'Skip the SLSA provenance attestation (build-only run)'
+        required: false
+        default: true
+        type: boolean
   workflow_dispatch:
     inputs:
       dry_run:
-        description: 'Build installers & manifests without publishing a GitHub Release'
+        description: 'Build installers & manifests only (true skips the SLSA attestation; nothing is ever published from here)'
         required: false
         default: true
         type: boolean
 
 permissions:
-  contents: write
+  contents: read
   id-token: write
   attestations: write
 
@@ -26,22 +48,24 @@ jobs:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             bundles: msi,nsis
-            artifact_name: desktop-win-x64
+            artifact_name: desktop-installer-win-x64
           - os: macos-latest
             target: aarch64-apple-darwin
             bundles: app,dmg
-            artifact_name: desktop-mac-arm64
+            artifact_name: desktop-installer-mac-arm64
           - os: macos-latest
             target: x86_64-apple-darwin
             bundles: app,dmg
-            artifact_name: desktop-mac-x64
+            artifact_name: desktop-installer-mac-x64
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             bundles: appimage,deb
-            artifact_name: desktop-linux-x64
+            artifact_name: desktop-installer-linux-x64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
 
       - uses: actions/setup-node@v7
         with:
@@ -169,26 +193,34 @@ jobs:
         with:
           name: ${{ matrix.artifact_name }}
           path: release-artifacts/*
+          if-no-files-found: error
+          overwrite: true
 
   publish-manifests:
     needs: build-installers
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
       - uses: actions/setup-node@v7
         with:
           node-version: '22'
+      # Only this workflow's installers: when called from the release workflow, the run also
+      # holds SDK, crate and Python artifacts, which must not leak into SHA256SUMS or the SBOM.
       - uses: actions/download-artifact@v8
         with:
+          pattern: desktop-installer-*
           path: collected-artifacts
           merge-multiple: true
 
       - name: Generate SHA256SUMS, Homebrew Cask, Winget, Scoop & signed latest.json
         env:
           AGENT_OS_UPDATER_ED25519_PRIVATE_KEY_PEM: ${{ secrets.AGENT_OS_UPDATER_ED25519_PRIVATE_KEY_PEM }}
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          if [ "$GITHUB_REF_TYPE" != "tag" ]; then
+          VERSION="${INPUT_VERSION:-}"
+          if [ -z "$VERSION" ]; then
             VERSION=$(node -p "require('./package.json').version")
           fi
           node scripts/generate-desktop-release-manifests.mjs \
@@ -201,7 +233,7 @@ jobs:
         run: node scripts/generate-sbom.mjs --out release-manifests/agent-os-sbom.cdx.json
 
       - name: Generate SLSA build provenance attestation (free on public repos)
-        if: ${{ github.event_name == 'push' || inputs.dry_run == false }}
+        if: ${{ inputs.dry_run == false }}
         uses: actions/attest-build-provenance@v4
         with:
           subject-path: 'collected-artifacts/*'
@@ -214,10 +246,7 @@ jobs:
             collected-artifacts/*
             release-manifests/**/*
 
-      - name: Publish GitHub Release with installers & manifests
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Stage installers & manifests for the release owner
         run: |
           mkdir -p release-upload
           cp collected-artifacts/* release-upload/
@@ -228,10 +257,11 @@ jobs:
           cp release-manifests/winget/RonniKC.AgentOSProtocol.yaml release-upload/
           cp release-manifests/scoop/agent-os.json release-upload/
           ls -la release-upload/
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" release-upload/* --clobber
-          else
-            gh release create "$GITHUB_REF_NAME" release-upload/* \
-              --title "Agent OS Protocol $GITHUB_REF_NAME" \
-              --generate-notes
-          fi
+
+      - name: Upload staged desktop release assets
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-asset-desktop
+          path: release-upload/*
+          if-no-files-found: error
+          overwrite: true

@@ -97,7 +97,7 @@ Unparseable or symlinked config files are refused rather than overwritten, and r
 TypeScript, Python (`agent-os-bridge`), Go (`sdks/go/agentosbridge`), and Rust (`agent-os-protocol-bridge` in `sdks/rust/agent-os-bridge`) all enforce byte-identical Open Protocol `v1.0` (18 vectors), Open Protocol `v1.1` (6 vectors: `vop-close-match`, `workload-identity`, `pq-cosignature` with fail-closed `PQ_VERIFIER_UNAVAILABLE`), and hierarchical `DelegationChain` verification (`DELEGATION_ATTENUATION_VIOLATION`, `DELEGATION_DEPTH_EXCEEDED`, `DELEGATION_CHAIN_REVOKED`).
 
 ### Publishing Setup for Maintainers
-- **Rust (`crates.io` crate `agent-os-protocol-bridge`):** `.github/workflows/publish-sdk.yml` includes `publish-rust` (runs `cargo test`, `cargo package`, attaches `.crate` to GitHub Release, and publishes `agent-os-protocol-bridge` idempotently when `secrets.CARGO_REGISTRY_TOKEN` is configured; skips cleanly if unset).
+- **Rust (`crates.io` crate `agent-os-protocol-bridge`):** `.github/workflows/publish-sdk.yml` includes `publish-rust` (runs `cargo test`, `cargo package`, stages the `.crate` for the `github-release` owner job that attaches it to the GitHub Release, and publishes `agent-os-protocol-bridge` idempotently when `secrets.CARGO_REGISTRY_TOKEN` is configured; skips cleanly if unset).
 - **Go (`proxy.golang.org`):** Push a Go sub-module tag matching the release version: `git tag sdks/go/agentosbridge/v3.5.0 && git push origin sdks/go/agentosbridge/v3.5.0`.
 
 ---
