@@ -11,6 +11,7 @@
  *   POST /v1/chat/completions  -> a deterministic assistant message
  *   POST /__crash              -> exits with code 42 (lets a suite exercise the crash path)
  *   POST /__unlisten           -> stops listening but keeps the process alive (port hand-off test)
+ *   GET  /__stats              -> { pid, chatCompletions } (lets a suite see which process answered)
  * Point AGENT_OS_FORGE_MODEL_SERVER_BIN at this file (it is run with the current Node binary).
  */
 
@@ -41,7 +42,13 @@ const json = (res, status, body) => {
   res.end(JSON.stringify(body));
 };
 
+let chatCompletions = 0;
+
 const server = createServer((req, res) => {
+  if (req.method === 'GET' && req.url === '/__stats') {
+    json(res, 200, { pid: process.pid, chatCompletions });
+    return;
+  }
   if (req.method === 'GET' && req.url === '/v1/models') {
     json(res, 200, { object: 'list', data: [{ id: alias, object: 'model', owned_by: 'fake' }] });
     return;
@@ -61,6 +68,7 @@ const server = createServer((req, res) => {
     return;
   }
   if (req.method === 'POST' && req.url === '/v1/chat/completions') {
+    chatCompletions += 1;
     let body = '';
     req.on('data', (c) => {
       body += c;

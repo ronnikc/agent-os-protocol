@@ -360,6 +360,8 @@ interface Tracked {
 
 export class ManagedModelServerSupervisor {
   private readonly servers = new Map<string, Tracked>();
+  /** Slots reserved by `start()` calls that have not registered their child yet. */
+  private pendingStarts = 0;
   private readonly fetchImpl: typeof fetch;
   private readonly startupTimeoutMs: number;
   private readonly maxServers: number;
@@ -543,7 +545,6 @@ export class ManagedModelServerSupervisor {
     if (!bin.configured || !bin.binary || !bin.kind) {
       throw new ManagedModelServerError(MODEL_SERVER_UNAVAILABLE_CODE, bin.reason ?? 'Model server unavailable.', 501);
     }
-    await this.orphanReap;
     if (bin.kind === 'llama-server' && input.artifactKind !== 'file') {
       throw new ManagedModelServerError(
         MODEL_SERVER_INVALID_CODE,
@@ -551,10 +552,34 @@ export class ManagedModelServerSupervisor {
         400,
       );
     }
-    const live = [...this.servers.values()].filter((t) => t.record.state === 'starting' || t.record.state === 'running');
-    if (live.length >= this.maxServers) {
+    // Reserve the slot synchronously, before the first await: concurrent starts each see the
+    // reservations of the others, so `maxServers` cannot be exceeded by racing requests.
+    const live = [...this.servers.values()].filter((t) => t.record.state === 'starting' || t.record.state === 'running' || t.record.state === 'stopping');
+    if (live.length + this.pendingStarts >= this.maxServers) {
       throw new ManagedModelServerError(MODEL_SERVER_LIMIT_CODE, `At most ${this.maxServers} managed model servers can run at once.`, 409);
     }
+    this.pendingStarts += 1;
+    let reserved = true;
+    const releaseSlot = (): void => {
+      if (reserved) {
+        reserved = false;
+        this.pendingStarts -= 1;
+      }
+    };
+    try {
+      return await this.startReserved(input, bin as { binary: string; kind: ManagedModelServerKind }, releaseSlot);
+    } finally {
+      // Released on failure; on success `startReserved` already handed the slot to the registered child.
+      releaseSlot();
+    }
+  }
+
+  private async startReserved(
+    input: ManagedModelServerStartInput,
+    bin: { binary: string; kind: ManagedModelServerKind },
+    handOffSlot: () => void,
+  ): Promise<{ record: ManagedModelServerRecord; ready: Promise<ManagedModelServerRecord> }> {
+    await this.orphanReap;
     const port = await (this.options.allocatePort ?? allocateLoopbackPort)();
     if (!Number.isInteger(port) || port < 1024 || port > 65535) {
       throw new ManagedModelServerError(MODEL_SERVER_INVALID_CODE, `Invalid port ${String(port)}.`, 500);
@@ -629,6 +654,7 @@ export class ManagedModelServerSupervisor {
       }),
     };
     this.servers.set(serverId, tracked);
+    handOffSlot(); // the registered child now counts as live
     if (this.options.ledgerPath) {
       const [identity, ownerStartIdentity] = await Promise.all([
         readProcessIdentity(child.pid, this.options.processTools),

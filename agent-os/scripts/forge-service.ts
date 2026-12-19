@@ -112,6 +112,8 @@ export const FORGE_QUANT_UNSUPPORTED_CODE = 'FORGE_QUANT_UNSUPPORTED' as const;
 export const FORGE_KV_CACHE_REQUIRES_FLASH_ATTENTION_CODE = 'FORGE_KV_CACHE_REQUIRES_FLASH_ATTENTION' as const;
 /** 409: the artifact on disk no longer matches the digest the run recorded. */
 export const FORGE_MODEL_SERVER_ARTIFACT_MISMATCH_CODE = 'FORGE_MODEL_SERVER_ARTIFACT_MISMATCH' as const;
+/** 409: a verified managed endpoint changed (died, replaced, lost its port) during evaluation. */
+export const FORGE_ENDPOINT_IDENTITY_CHANGED_CODE = 'FORGE_ENDPOINT_IDENTITY_CHANGED' as const;
 /** 400: `modelPath` resolves outside the run directory / approved model stores. */
 export const FORGE_MODEL_PATH_OUTSIDE_STORE_CODE = 'FORGE_MODEL_PATH_OUTSIDE_STORE' as const;
 
@@ -1412,6 +1414,19 @@ export class ForgeService {
   }
 
   /**
+   * The caller's URL with its host replaced by the verified managed server's canonical
+   * `http://127.0.0.1:<port>` origin (path kept). Only called for a `verified_managed_server` identity.
+   */
+  private canonicalManagedBaseUrl(raw: unknown, identity: SelfForgeEndpointIdentity): string {
+    const rec = identity.serverId ? this.modelServerInstance?.get(identity.serverId) : undefined;
+    if (!rec) {
+      throw new ForgeError(FORGE_ENDPOINT_IDENTITY_CHANGED_CODE, 'The verified managed server is no longer tracked.', 409);
+    }
+    const u = new URL(String(raw));
+    return `${rec.baseUrl}${u.pathname.replace(/\/+$/, '')}`;
+  }
+
+  /**
    * Hardware evidence with explicit provenance. Never creates the training supervisor: the caller
    * passes the run record it fetched read-only (Panel API or `readForgeRunRecordReadOnly`).
    */
@@ -1639,8 +1654,9 @@ export class ForgeService {
       throw new ForgeError(FORGE_RUN_NOT_COMPLETED_CODE, `Run '${runId}' is ${run.status}; only completed runs with an artifact can be evaluated.`, 409);
     }
     const backend = chatBackend(body.backend);
-    const candidateClient = this.chatClient(body.candidateBaseUrl, backend, body.candidateModel);
-    const baselineClient = this.chatClient(body.baselineBaseUrl, backend, body.baselineModel);
+    // Validated as given; replaced below by the managed server's canonical 127.0.0.1 URL when verified.
+    let candidateClient = this.chatClient(body.candidateBaseUrl, backend, body.candidateModel);
+    let baselineClient = this.chatClient(body.baselineBaseUrl, backend, body.baselineModel);
     const candidateQual = this.qualificationStore.get(body.candidateQualificationReportId);
     const baselineQual = this.qualificationStore.get(body.baselineQualificationReportId);
     if (candidateQual.report.modelId !== candidateClient.model || candidateQual.report.backend !== backend) {
@@ -1660,6 +1676,36 @@ export class ForgeService {
     const baselineIdentity: SelfForgeEndpointIdentity = activeGen
       ? await this.resolveEndpointIdentity(baselineClient.endpoint, baselineClient.model, activeGen.artifactDigest)
       : { kind: 'operator_attested', reason: 'No active baseline generation.' };
+    // Identity is proven on 127.0.0.1:<port>. Never evaluate through the caller's host string
+    // (`localhost` may resolve to ::1, where a foreign listener can bind the same port without
+    // conflicting with the managed child): a verified endpoint is called on the record's baseUrl.
+    if (candidateIdentity.kind === 'verified_managed_server') {
+      candidateClient = this.chatClient(this.canonicalManagedBaseUrl(body.candidateBaseUrl, candidateIdentity), backend, body.candidateModel);
+    }
+    if (baselineIdentity.kind === 'verified_managed_server') {
+      baselineClient = this.chatClient(this.canonicalManagedBaseUrl(body.baselineBaseUrl, baselineIdentity), backend, body.baselineModel);
+    }
+    const verifiedEndpoints = [
+      ...(candidateIdentity.kind === 'verified_managed_server'
+        ? [{ label: 'candidate', client: candidateClient, digest: artifact.artifactDigest, serverId: candidateIdentity.serverId }]
+        : []),
+      ...(baselineIdentity.kind === 'verified_managed_server' && activeGen
+        ? [{ label: 'baseline', client: baselineClient, digest: activeGen.artifactDigest, serverId: baselineIdentity.serverId }]
+        : []),
+    ];
+    const reverifyEndpointIdentity = async (): Promise<void> => {
+      for (const ep of verifiedEndpoints) {
+        const again = await this.resolveEndpointIdentity(ep.client.endpoint, ep.client.model, ep.digest);
+        if (again.kind !== 'verified_managed_server' || again.serverId !== ep.serverId) {
+          throw new ForgeError(
+            FORGE_ENDPOINT_IDENTITY_CHANGED_CODE,
+            `The ${ep.label} endpoint is no longer the verified managed server ${ep.serverId} after the evaluation suite` +
+              `${again.kind === 'verified_managed_server' ? ` (now ${again.serverId})` : again.reason ? `: ${again.reason}` : ''}; no report was stored.`,
+            409,
+          );
+        }
+      }
+    };
     const endpointIdentity: SelfForgeEndpointIdentity = {
       ...candidateIdentity,
       baselineKind: baselineIdentity.kind,
@@ -1681,6 +1727,7 @@ export class ForgeService {
       trainingRowHashes: this.trainingRowHashes(run.workspaceDir, run.datasetId, run.manifestDigest),
       runAbEvalSuite: this.options.abEvalRunner ?? (runAbEvalSuite as unknown as SelfForgeAbEvalRunner),
       endpointIdentity,
+      reverifyEndpointIdentity,
       ...(typeof body.caseTimeoutMs === 'number' ? { caseTimeoutMs: finiteNumber(body.caseTimeoutMs, 'caseTimeoutMs', 1000, 600_000, true) } : {}),
     });
     this.emit('forge:evaluation_completed', { runId, evalReportId: report.evalReportId });

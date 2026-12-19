@@ -2,6 +2,7 @@
 // Copyright (c) 2026 R Digital
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { hasStartingServer, pruneServerIdentities, startServerPolling } from './forge-servers-state';
 import {
   Cpu,
   Database,
@@ -464,6 +465,24 @@ export function ForgeStudio({
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  // A cached endpoint identity is only meaningful while its server is running: drop it as soon as
+  // the server exits, fails, stops or disappears from the list.
+  useEffect(() => {
+    setServerIdentity((prev) => pruneServerIdentities(prev, serversInfo?.servers));
+  }, [serversInfo]);
+
+  // While a server is starting, poll the server list (backoff) so it flips to running/failed
+  // without a reload; polling ends by itself once nothing is starting.
+  const anyServerStarting = hasStartingServer(serversInfo?.servers);
+  useEffect(() => {
+    if (!anyServerStarting) return undefined;
+    const poller = startServerPolling({
+      fetchServers: () => fetchJson<ManagedServersInfo>('/api/forge/servers'),
+      onUpdate: setServersInfo,
+    });
+    return () => poller.stop();
+  }, [anyServerStarting]);
 
   // Close every live stream on unmount.
   useEffect(() => {
