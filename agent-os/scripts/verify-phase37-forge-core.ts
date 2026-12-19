@@ -34,7 +34,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve as resolvePath } from 'node:path';
 import { deflateSync } from 'node:zlib';
 import { detectHardwareProfile } from '@agent-os/providers';
 import {
@@ -304,8 +304,15 @@ async function main(): Promise<void> {
       );
       assert.equal(new ForgePermissionStore(stateFile).checkGrant({ grantId: 'fg_nan', workspaceDir: ws, purpose: 'background-capture' }).allowed, false);
 
-      assert.equal(normalizeWorkspaceKey('/Repo/Ws/', 'darwin'), '/repo/ws');
-      assert.equal(normalizeWorkspaceKey('/Repo/Ws/', 'linux'), '/Repo/Ws');
+      // normalizeWorkspaceKey resolves against the host (a drive letter is prepended on a Windows host);
+      // only the case folding follows the simulated platform.
+      const hostResolved = resolvePath('/Repo/Ws/').replace(/\\/g, '/');
+      assert.equal(normalizeWorkspaceKey('/Repo/Ws/', 'darwin'), hostResolved.toLowerCase());
+      assert.equal(normalizeWorkspaceKey('/Repo/Ws/', 'linux'), hostResolved);
+      if (process.platform !== 'win32') {
+        assert.equal(normalizeWorkspaceKey('/Repo/Ws/', 'darwin'), '/repo/ws');
+        assert.equal(normalizeWorkspaceKey('/Repo/Ws/', 'linux'), '/Repo/Ws');
+      }
       assert.equal(workspacesEqual('/Repo/Ws', '/repo/ws', 'linux'), false);
       assert.equal(workspacesEqual('/Repo/Ws', '/repo/ws/', 'win32'), true);
       assert.equal(store.checkGrant({ grantId: seg.grantId, workspaceDir: `${ws}/`, purpose: 'background-capture', sourceId: 'src/a' }).allowed, true);
