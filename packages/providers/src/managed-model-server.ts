@@ -15,11 +15,18 @@
  *   process listening there could otherwise impersonate the server);
  * - tracks the child (pid, process group on POSIX, `taskkill /T /F` tree kill on Windows), kills it
  *   on stop, on supervisor shutdown and on Node process exit, and records a crash as `exited`;
+ * - records every live child in a durable ledger (`ledgerPath`, atomic writes): pid, process group,
+ *   port, binary and executable real paths, the OS start-time identity of the child, and the owner
+ *   (Panel) pid, start-time identity and boot id. A new supervisor (Panel boot) reaps ledger
+ *   entries whose owner is gone (e.g. the Panel was SIGKILLed) but only when the recorded process
+ *   is still alive AND its start-time identity and executable still match, so a reused pid is
+ *   never killed;
  * - reports a server `running` only after `GET /v1/models` on the assigned port lists the alias;
  * - `verifyIdentity` proves, at the moment it is called, that the endpoint is this exact live child
- *   on its assigned port (Linux: the listening socket's inode is held by the child pid, via procfs;
- *   elsewhere: the port is held, the child is alive and nothing else could bind first) and that
- *   `/v1/models` lists the expected model id.
+ *   on its assigned port (every LISTEN socket on the port is held by the child or its process
+ *   group/tree: Linux procfs socket inodes, macOS `lsof`, Windows `Get-NetTCPConnection` with a
+ *   `netstat` fallback; see `managed-process-identity.ts`) and that `/v1/models` lists the expected
+ *   model id. When the OS tool is missing or fails, the identity is not verified (fail closed).
  *
  * It never adopts a server it did not spawn. Artifact digests are computed by the caller from the
  * model file on disk, never taken from a request.
@@ -27,9 +34,29 @@
 
 import { execFile, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { accessSync, constants as fsConstants, readFileSync, readdirSync, readlinkSync, realpathSync, statSync } from 'node:fs';
+import {
+  accessSync,
+  closeSync,
+  constants as fsConstants,
+  fsyncSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeSync,
+} from 'node:fs';
 import { createServer } from 'node:net';
-import { basename, extname, isAbsolute } from 'node:path';
+import { basename, dirname, extname, isAbsolute } from 'node:path';
+import {
+  proveLoopbackPortOwnership,
+  readProcessIdentity,
+  sameExecutable,
+  type PortOwnershipMethod,
+  type ProcessToolDeps,
+} from './managed-process-identity.js';
 
 export const MODEL_SERVER_UNAVAILABLE_CODE = 'FORGE_MODEL_SERVER_UNAVAILABLE' as const;
 export const MODEL_SERVER_PORT_IN_USE_CODE = 'FORGE_MODEL_SERVER_PORT_IN_USE' as const;
@@ -86,8 +113,8 @@ export interface ManagedModelServerIdentity {
   ok: boolean;
   reason?: string;
   record?: ManagedModelServerRecord;
-  /** How the listening socket was tied to the child. */
-  portOwnership?: 'procfs-inode' | 'bind-probe';
+  /** How the listening socket was tied to the child (OS-specific proof). */
+  portOwnership?: PortOwnershipMethod;
   models?: string[];
 }
 
@@ -105,6 +132,162 @@ export interface ManagedModelServerSupervisorOptions {
   fetchImpl?: typeof fetch;
   /** Extra environment variable names passed to the child (e.g. GPU selection). */
   passEnv?: readonly string[];
+  /**
+   * Durable ledger of live children (`<forge stateDir>/model-servers.ledger.json`). Without it no
+   * ledger is written and nothing is reaped.
+   */
+  ledgerPath?: string;
+  /** Reap orphaned ledger entries when the supervisor is constructed. Default true with `ledgerPath`. */
+  reapOrphansOnStart?: boolean;
+  /** Identifies this supervisor's owner boot in the ledger. Default: a random UUID per instance. */
+  bootId?: string;
+  /** Test seam for the OS tools used for port ownership and process identity. */
+  processTools?: ProcessToolDeps;
+}
+
+/** One live Panel-managed child, as persisted in the ledger. */
+export interface ManagedModelServerLedgerEntry {
+  serverId: string;
+  pid: number;
+  /** Process group id (POSIX: the child leads its own group); `null` on Windows. */
+  pgid: number | null;
+  port: number;
+  /** Real path of the configured server binary. */
+  binary: string;
+  /** Real path of the executable actually spawned (the Node binary for a script server). */
+  executable: string;
+  /** OS start-time identity of the child (`null` when it could not be read: never reaped then). */
+  startIdentity: string | null;
+  modelId: string;
+  startedAt: string;
+  ownerPid: number;
+  ownerStartIdentity: string | null;
+  bootId: string;
+}
+
+export interface ManagedModelServerLedger {
+  schemaVersion: 1;
+  entries: ManagedModelServerLedgerEntry[];
+}
+
+export interface ManagedModelServerOrphanReport {
+  at: string;
+  /** Orphans whose identity matched and that were killed (process tree). */
+  reaped: Array<{ serverId: string; pid: number; port: number }>;
+  /** Entries dropped without killing anything (dead, reused pid, unverifiable identity). */
+  skipped: Array<{ serverId: string; pid: number; reason: string }>;
+  /** Entries left in place (their owner is still running, or the orphan could not be killed). */
+  kept: Array<{ serverId: string; pid: number; reason: string }>;
+}
+
+export const MANAGED_MODEL_SERVER_LEDGER_FILE = 'model-servers.ledger.json';
+
+function pidAlive(pid: number): boolean {
+  let alive: boolean;
+  try {
+    process.kill(pid, 0);
+    alive = true;
+  } catch (err) {
+    alive = (err as NodeJS.ErrnoException).code === 'EPERM';
+  }
+  if (alive && process.platform === 'linux') {
+    // A zombie (exited, not yet reaped by its new parent) holds no port and cannot be killed.
+    try {
+      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+      if (stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3) === 'Z') return false;
+    } catch {
+      // procfs unreadable: keep the kill(0) answer
+    }
+  }
+  return alive;
+}
+
+function realOrSelf(p: string): string {
+  try {
+    return realpathSync(p);
+  } catch {
+    return p;
+  }
+}
+
+/** Reads the ledger; a missing or unreadable file is an empty ledger. */
+export function readManagedModelServerLedger(path: string): ManagedModelServerLedger {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(path, 'utf8'));
+  } catch {
+    return { schemaVersion: 1, entries: [] };
+  }
+  const entries = (parsed as { entries?: unknown })?.entries;
+  if (!Array.isArray(entries)) return { schemaVersion: 1, entries: [] };
+  const valid = entries.filter((e): e is ManagedModelServerLedgerEntry => {
+    const x = e as Partial<ManagedModelServerLedgerEntry> | null;
+    return (
+      !!x &&
+      typeof x.serverId === 'string' &&
+      Number.isInteger(x.pid) && (x.pid as number) > 0 &&
+      Number.isInteger(x.port) &&
+      typeof x.executable === 'string' &&
+      typeof x.bootId === 'string' &&
+      Number.isInteger(x.ownerPid) &&
+      (x.startIdentity === null || typeof x.startIdentity === 'string') &&
+      (x.pgid === null || Number.isInteger(x.pgid))
+    );
+  });
+  return { schemaVersion: 1, entries: valid };
+}
+
+/** Atomic write (temp file in the same directory, fsync, rename), mode 0600. */
+function writeLedgerAtomic(path: string, ledger: ManagedModelServerLedger): void {
+  mkdirSync(dirname(path), { recursive: true });
+  const tmp = `${path}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
+  const fd = openSync(tmp, 'w', 0o600);
+  try {
+    writeSync(fd, JSON.stringify(ledger, null, 2));
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+  try {
+    renameSync(tmp, path);
+  } catch (err) {
+    rmSync(tmp, { force: true });
+    throw err;
+  }
+}
+
+/** Kills a process tree: POSIX process group SIGTERM, then SIGKILL after `graceMs`; Windows `taskkill /T /F`. */
+async function killProcessTree(pid: number, pgid: number | null, graceMs = 5000): Promise<boolean> {
+  if (process.platform === 'win32') {
+    await new Promise<void>((res) => execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, timeout: 15_000 }, () => res()));
+  } else {
+    const target = pgid === pid ? -pid : pid;
+    try {
+      process.kill(target, 'SIGTERM');
+    } catch {
+      try {
+        process.kill(pid, 'SIGTERM');
+      } catch {
+        // already gone
+      }
+    }
+  }
+  const deadline = Date.now() + graceMs;
+  while (Date.now() < deadline && pidAlive(pid)) await new Promise((r) => setTimeout(r, 100));
+  if (pidAlive(pid) && process.platform !== 'win32') {
+    try {
+      process.kill(pgid === pid ? -pid : pid, 'SIGKILL');
+    } catch {
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch {
+        // gone
+      }
+    }
+    const killDeadline = Date.now() + 3000;
+    while (Date.now() < killDeadline && pidAlive(pid)) await new Promise((r) => setTimeout(r, 100));
+  }
+  return !pidAlive(pid);
 }
 
 const DEFAULT_PASS_ENV = [
@@ -166,75 +349,13 @@ export function normalizeLoopbackEndpoint(rawUrl: string): { host: '127.0.0.1'; 
   return { host: '127.0.0.1', port };
 }
 
-/** Linux: inodes of LISTEN sockets on 127.0.0.1:port (`null` when procfs is unavailable). */
-function listeningInodes(port: number): Set<string> | null {
-  if (process.platform !== 'linux') return null;
-  let text: string;
-  try {
-    text = readFileSync('/proc/net/tcp', 'utf8');
-  } catch {
-    return null;
-  }
-  const hexPort = port.toString(16).toUpperCase().padStart(4, '0');
-  // 127.0.0.1:port and the 0.0.0.0:port wildcard both answer loopback connections.
-  const wanted = new Set([`0100007F:${hexPort}`, `00000000:${hexPort}`]);
-  const inodes = new Set<string>();
-  for (const line of text.split('\n').slice(1)) {
-    const cols = line.trim().split(/\s+/);
-    if (cols.length < 10) continue;
-    if (wanted.has(cols[1]!) && cols[3] === '0A') inodes.add(cols[9]!);
-  }
-  return inodes;
-}
-
-/**
- * Linux: socket inodes held open by `pid` and every process in its process group (the child is
- * spawned detached, so it leads its own group: a wrapper script's server grandchild is included).
- * `null` when procfs is unreadable.
- */
-function socketInodesOf(pid: number): Set<string> | null {
-  const pids = new Set<number>([pid]);
-  try {
-    for (const entry of readdirSync('/proc')) {
-      if (!/^\d+$/.test(entry)) continue;
-      try {
-        const stat = readFileSync(`/proc/${entry}/stat`, 'utf8');
-        const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
-        if (Number(fields[2]) === pid) pids.add(Number(entry));
-      } catch {
-        // process exited meanwhile
-      }
-    }
-  } catch {
-    return null;
-  }
-  const out = new Set<string>();
-  let readable = false;
-  for (const p of pids) {
-    let fds: string[];
-    try {
-      fds = readdirSync(`/proc/${p}/fd`);
-      readable = true;
-    } catch {
-      continue;
-    }
-    for (const fd of fds) {
-      try {
-        const m = /^socket:\[(\d+)\]$/.exec(readlinkSync(`/proc/${p}/fd/${fd}`));
-        if (m) out.add(m[1]!);
-      } catch {
-        // fd closed meanwhile
-      }
-    }
-  }
-  return readable ? out : null;
-}
-
 interface Tracked {
   record: ManagedModelServerRecord;
   child: ChildProcess;
   exited: Promise<void>;
   stopRequested: boolean;
+  /** Ledger entry while the child is alive (removed on exit). */
+  ledger?: ManagedModelServerLedgerEntry;
 }
 
 export class ManagedModelServerSupervisor {
@@ -245,12 +366,114 @@ export class ManagedModelServerSupervisor {
   private readonly passEnv: readonly string[];
   private exitHandlerInstalled = false;
   private readonly onProcessExit = (): void => this.killAllSync();
+  readonly bootId: string;
+  private readonly ownerIdentity: Promise<string | null>;
+  /** Resolves once orphaned ledger entries from earlier owners were reaped (immediately without a ledger). */
+  readonly orphanReap: Promise<ManagedModelServerOrphanReport | null>;
+  private lastOrphanReport: ManagedModelServerOrphanReport | null = null;
 
   constructor(private readonly options: ManagedModelServerSupervisorOptions = {}) {
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.startupTimeoutMs = options.startupTimeoutMs ?? 180_000;
     this.maxServers = Math.max(1, options.maxServers ?? 4);
     this.passEnv = [...DEFAULT_PASS_ENV, ...(options.passEnv ?? [])];
+    this.bootId = options.bootId ?? randomUUID();
+    this.ownerIdentity = options.ledgerPath
+      ? readProcessIdentity(process.pid, options.processTools).then((id) => id.startIdentity, () => null)
+      : Promise.resolve(null);
+    this.ownerIdentity.catch(() => undefined);
+    this.orphanReap =
+      options.ledgerPath && options.reapOrphansOnStart !== false
+        ? this.reapOrphans().catch(() => null)
+        : Promise.resolve(null);
+  }
+
+  /** The last orphan reap report (null before it completed or without a ledger). */
+  orphanReport(): ManagedModelServerOrphanReport | null {
+    return this.lastOrphanReport ? structuredClone(this.lastOrphanReport) : null;
+  }
+
+  /**
+   * Reaps ledger entries left by an owner that is no longer running (Panel SIGKILLed, crashed or
+   * powered off). An entry is killed only when its process is alive and BOTH its OS start-time
+   * identity and its executable real path match what was recorded at spawn; a pid the OS reused
+   * for another process is dropped from the ledger without being signalled.
+   */
+  async reapOrphans(): Promise<ManagedModelServerOrphanReport> {
+    const path = this.options.ledgerPath;
+    const report: ManagedModelServerOrphanReport = { at: new Date().toISOString(), reaped: [], skipped: [], kept: [] };
+    if (!path) return report;
+    const tools = this.options.processTools;
+    const platform = tools?.platform ?? process.platform;
+    const resolved = new Set<string>();
+    for (const e of readManagedModelServerLedger(path).entries) {
+      if (e.bootId === this.bootId) continue;
+      // Owner still running (another Panel / service on this state dir): never touch its children.
+      if (pidAlive(e.ownerPid) && e.ownerStartIdentity) {
+        const owner = await readProcessIdentity(e.ownerPid, tools);
+        if (owner.startIdentity === e.ownerStartIdentity) {
+          report.kept.push({ serverId: e.serverId, pid: e.pid, reason: `owner pid ${e.ownerPid} is still running` });
+          continue;
+        }
+      }
+      if (!pidAlive(e.pid)) {
+        report.skipped.push({ serverId: e.serverId, pid: e.pid, reason: 'process is no longer running' });
+        resolved.add(e.serverId);
+        continue;
+      }
+      const live = await readProcessIdentity(e.pid, tools);
+      if (!e.startIdentity || !live.startIdentity) {
+        report.skipped.push({ serverId: e.serverId, pid: e.pid, reason: 'start-time identity unavailable; not killed' });
+        resolved.add(e.serverId);
+        continue;
+      }
+      if (live.startIdentity !== e.startIdentity) {
+        report.skipped.push({ serverId: e.serverId, pid: e.pid, reason: 'pid reused by another process (start time differs); not killed' });
+        resolved.add(e.serverId);
+        continue;
+      }
+      if (!sameExecutable(live.executable, e.executable, platform)) {
+        report.skipped.push({ serverId: e.serverId, pid: e.pid, reason: 'executable differs from the recorded server; not killed' });
+        resolved.add(e.serverId);
+        continue;
+      }
+      const gone = await killProcessTree(e.pid, platform === 'win32' ? null : e.pgid);
+      if (gone) {
+        report.reaped.push({ serverId: e.serverId, pid: e.pid, port: e.port });
+        resolved.add(e.serverId);
+      } else {
+        report.kept.push({ serverId: e.serverId, pid: e.pid, reason: 'orphan survived SIGKILL / taskkill; retried at next boot' });
+      }
+    }
+    // Re-read: another writer may have changed the file while we were killing.
+    const fresh = readManagedModelServerLedger(path);
+    const remaining = fresh.entries.filter((e) => !resolved.has(e.serverId));
+    if (remaining.length !== fresh.entries.length) {
+      try {
+        writeLedgerAtomic(path, { schemaVersion: 1, entries: remaining });
+      } catch {
+        // best effort: the next boot retries
+      }
+    }
+    this.lastOrphanReport = report;
+    return report;
+  }
+
+  /** Rewrites this owner's ledger entries (other owners' entries are preserved). */
+  private persistLedger(): void {
+    const path = this.options.ledgerPath;
+    if (!path) return;
+    const mine = [...this.servers.values()]
+      .filter((t) => t.ledger && t.child.exitCode === null && t.child.signalCode === null)
+      .map((t) => t.ledger!);
+    const current = readManagedModelServerLedger(path).entries;
+    const others = current.filter((e) => e.bootId !== this.bootId);
+    if (mine.length === 0 && others.length === current.length) return;
+    try {
+      writeLedgerAtomic(path, { schemaVersion: 1, entries: [...others, ...mine] });
+    } catch {
+      // A ledger write failure must not take the server down; the exit handlers still kill it.
+    }
   }
 
   /** The configured binary after validation, or the reason it is unusable. */
@@ -320,6 +543,7 @@ export class ManagedModelServerSupervisor {
     if (!bin.configured || !bin.binary || !bin.kind) {
       throw new ManagedModelServerError(MODEL_SERVER_UNAVAILABLE_CODE, bin.reason ?? 'Model server unavailable.', 501);
     }
+    await this.orphanReap;
     if (bin.kind === 'llama-server' && input.artifactKind !== 'file') {
       throw new ManagedModelServerError(
         MODEL_SERVER_INVALID_CODE,
@@ -396,11 +620,38 @@ export class ManagedModelServerSupervisor {
             record.state = record.state === 'starting' ? 'failed' : 'exited';
             record.error = `Server exited unexpectedly (${code ?? signal})${stderrTail ? `: ${stderrTail.trim().slice(-400)}` : ''}`;
           }
+          if (tracked.ledger) {
+            tracked.ledger = undefined;
+            this.persistLedger();
+          }
           res();
         });
       }),
     };
     this.servers.set(serverId, tracked);
+    if (this.options.ledgerPath) {
+      const [identity, ownerStartIdentity] = await Promise.all([
+        readProcessIdentity(child.pid, this.options.processTools),
+        this.ownerIdentity,
+      ]);
+      if (child.exitCode === null && child.signalCode === null) {
+        tracked.ledger = {
+          serverId,
+          pid: child.pid,
+          pgid: process.platform === 'win32' ? null : child.pid,
+          port,
+          binary: bin.binary,
+          executable: realOrSelf(argv0),
+          startIdentity: identity.startIdentity,
+          modelId: input.modelId,
+          startedAt: record.startedAt,
+          ownerPid: process.pid,
+          ownerStartIdentity,
+          bootId: this.bootId,
+        };
+        this.persistLedger();
+      }
+    }
     const ready = this.waitReady(tracked);
     ready.catch(() => undefined);
     return { record: { ...record }, ready };
@@ -436,9 +687,8 @@ export class ManagedModelServerSupervisor {
       if (!this.childAlive(t)) break;
       const models = await this.listModels(t.record.port);
       if (models && models.includes(t.record.modelId) && this.childAlive(t) && t.record.state === 'starting') {
-        const listening = listeningInodes(t.record.port);
-        const held = listening ? socketInodesOf(t.record.pid) : null;
-        if (listening && held && (listening.size === 0 || ![...listening].every((ino) => held.has(ino)))) {
+        const proof = await proveLoopbackPortOwnership(t.record.port, t.record.pid, this.options.processTools);
+        if (proof.status === 'foreign' || (proof.status === 'none' && proof.method === 'procfs-inode')) {
           // Something else answers on the assigned port: never report it as this child's readiness.
           t.record.error = `127.0.0.1:${t.record.port} answered but is not listened on by the managed child (pid ${t.record.pid}).`;
           await this.kill(t);
@@ -516,20 +766,17 @@ export class ManagedModelServerSupervisor {
     if (!t) return { ok: false, reason: `No Panel-managed server is running on 127.0.0.1:${ep.port}.` };
     if (t.record.state !== 'running') return { ok: false, record: { ...t.record }, reason: `Managed server is ${t.record.state}.` };
     if (!this.childAlive(t)) return { ok: false, record: { ...t.record }, reason: 'Managed server process is not alive.' };
-    let portOwnership: ManagedModelServerIdentity['portOwnership'];
-    const listening = listeningInodes(ep.port);
-    const held = listening ? socketInodesOf(t.record.pid) : null;
-    if (listening && held) {
-      if (listening.size === 0 || ![...listening].every((ino) => held.has(ino))) {
-        return { ok: false, record: { ...t.record }, reason: `127.0.0.1:${ep.port} is not listened on by the managed child (pid ${t.record.pid}).` };
-      }
-      portOwnership = 'procfs-inode';
-    } else {
-      if (await isLoopbackPortFree(ep.port)) {
-        return { ok: false, record: { ...t.record }, reason: `Nothing listens on 127.0.0.1:${ep.port}.` };
-      }
-      portOwnership = 'bind-probe';
+    const proof = await proveLoopbackPortOwnership(ep.port, t.record.pid, this.options.processTools);
+    if (proof.status !== 'owned' || !proof.method) {
+      const reason =
+        proof.status === 'foreign'
+          ? `127.0.0.1:${ep.port} is not listened on by the managed child (pid ${t.record.pid}).${proof.listenerPids?.length ? ` Listener pid(s): ${proof.listenerPids.join(', ')}.` : ''}`
+          : proof.status === 'none'
+            ? `Nothing listens on 127.0.0.1:${ep.port}.`
+            : `Port ownership could not be proven on this host (${proof.reason ?? 'tool unavailable'}).`;
+      return { ok: false, record: { ...t.record }, reason };
     }
+    const portOwnership: PortOwnershipMethod = proof.method;
     const models = await this.listModels(ep.port);
     if (!models) return { ok: false, record: { ...t.record }, portOwnership, reason: '/v1/models did not answer.' };
     if (!models.includes(expectedModelId) || t.record.modelId !== expectedModelId) {
@@ -541,7 +788,12 @@ export class ManagedModelServerSupervisor {
 
   /** Synchronous tree kill of every live child (process `exit` handler). */
   killAllSync(): void {
+    let hadLedger = false;
     for (const t of this.servers.values()) {
+      if (t.ledger) {
+        t.ledger = undefined;
+        hadLedger = true;
+      }
       if (t.child.exitCode !== null || t.child.signalCode !== null) continue;
       t.stopRequested = true;
       try {
@@ -555,10 +807,13 @@ export class ManagedModelServerSupervisor {
         }
       }
     }
+    if (hadLedger) this.persistLedger();
   }
 
   async shutdown(): Promise<void> {
     await Promise.all([...this.servers.values()].map((t) => this.kill(t).catch(() => undefined)));
+    for (const t of this.servers.values()) t.ledger = undefined;
+    this.persistLedger();
     if (this.exitHandlerInstalled) {
       process.removeListener('exit', this.onProcessExit);
       this.exitHandlerInstalled = false;
