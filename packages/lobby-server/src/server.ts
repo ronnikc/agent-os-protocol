@@ -10112,6 +10112,8 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
 
   // ── WebSocket agent protocol ──
   const wss = new WebSocketServer({ server: httpServer, path: WS_PATH, maxPayload: MAX_WS_PAYLOAD_BYTES });
+  /** Set by `close()`: sockets dropped by the shutdown are not agents leaving (Feast keeps live dispatches). */
+  let shuttingDown = false;
   wss.on('connection', (socket: WebSocket, req: IncomingMessage) => {
     const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
     const lobbyId = url.searchParams.get('lobby_id') ?? defaultLobbyId ?? '';
@@ -10140,7 +10142,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     });
 
     socket.on('close', async () => {
-      const result = await coordinator.onDisconnect(conn);
+      const result = await coordinator.onDisconnect(conn, { serverShutdown: shuttingDown });
       dispatch(conn, result.out);
       sockets.delete(conn.connId);
       connObjects.delete(conn.connId);
@@ -10306,6 +10308,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         clearInterval(hostedRecovery);
         hosted.close();
         hostedTaskRunner.stopBackgroundLoop();
+        shuttingDown = true;
         for (const s of sockets.values()) s.terminate();
         wss.close(() => httpServer.close(async () => {
           try {

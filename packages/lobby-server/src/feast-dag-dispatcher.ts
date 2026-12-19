@@ -24,9 +24,8 @@
 
 import {
   redactSensitiveText,
+  validateLobbyAgentCapabilityClaims,
   type LobbyAgent,
-  type LobbyAgentCapabilityClaims,
-  type LobbyAgentTier,
   type LobbyTask,
   type LobbyTaskCategory,
 } from '@agent-os-protocol/protocol-core';
@@ -175,38 +174,11 @@ export function feastTaskPrompt(task: LobbyTask, redact: (text: string) => strin
   return capText(redact(parts.join('\n')), FEAST_TASK_TEXT_CAP);
 }
 
-const TIERS = new Set(['frontier', 'local']);
-const LABEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$/;
-
 /**
- * Strict validation of self-asserted capability claims presented at registration. Returns the
- * stored claims (marked `self_asserted: true`) or an error string. Claims are NOT verified by the
- * lobby — they are routing hints the owner chose to trust by enabling Feast routing.
+ * Strict validation of self-asserted capability claims presented at registration (shared with the
+ * relay, which validates its own derived claims before sending them). See protocol-core.
  */
-export function validateCapabilityClaims(raw: unknown): { ok: true; claims?: LobbyAgentCapabilityClaims } | { ok: false; error: string } {
-  if (raw === undefined || raw === null) return { ok: true };
-  if (typeof raw !== 'object' || Array.isArray(raw)) return { ok: false, error: 'capability_claims must be an object.' };
-  const r = raw as Record<string, unknown>;
-  const unknown = Object.keys(r).filter((k) => !['tier', 'roles', 'provider', 'model'].includes(k));
-  if (unknown.length) return { ok: false, error: `Unknown capability_claims field(s): ${unknown.slice(0, 5).join(', ')}.` };
-  const claims: LobbyAgentCapabilityClaims = { self_asserted: true };
-  if (r.tier !== undefined) {
-    if (typeof r.tier !== 'string' || !TIERS.has(r.tier)) return { ok: false, error: "capability_claims.tier must be 'frontier' or 'local'." };
-    claims.tier = r.tier as LobbyAgentTier;
-  }
-  if (r.roles !== undefined) {
-    if (!Array.isArray(r.roles) || r.roles.length > 32 || r.roles.some((x) => typeof x !== 'string' || !SLUG_RE.test(x))) {
-      return { ok: false, error: 'capability_claims.roles must be an array of at most 32 lowercase role slugs.' };
-    }
-    claims.roles = [...new Set(r.roles as string[])];
-  }
-  for (const k of ['provider', 'model'] as const) {
-    if (r[k] === undefined) continue;
-    if (typeof r[k] !== 'string' || !LABEL_RE.test(r[k] as string)) return { ok: false, error: `capability_claims.${k} must be a short label (no secrets).` };
-    claims[k] = r[k] as string;
-  }
-  return { ok: true, claims };
-}
+export const validateCapabilityClaims = validateLobbyAgentCapabilityClaims;
 
 export function isHumanParticipant(agent: Pick<LobbyAgent, 'participant_type' | 'role'> | undefined): boolean {
   return Boolean(agent && (agent.participant_type === 'human' || agent.role === 'human'));

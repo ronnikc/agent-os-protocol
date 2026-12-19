@@ -140,6 +140,40 @@ export interface LobbyAgentCapabilityClaims extends LobbyAgentCapabilityClaimsIn
   self_asserted: true;
 }
 
+const CAPABILITY_TIERS = new Set(['frontier', 'local']);
+const CAPABILITY_ROLE_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const CAPABILITY_LABEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$/;
+
+/**
+ * Strict validation of self-asserted capability claims presented at registration. Returns the
+ * stored claims (marked `self_asserted: true`) or an error string. Claims are NOT verified by the
+ * lobby — they are routing hints the owner chose to trust by enabling Feast routing.
+ */
+export function validateLobbyAgentCapabilityClaims(raw: unknown): { ok: true; claims?: LobbyAgentCapabilityClaims } | { ok: false; error: string } {
+  if (raw === undefined || raw === null) return { ok: true };
+  if (typeof raw !== 'object' || Array.isArray(raw)) return { ok: false, error: 'capability_claims must be an object.' };
+  const r = raw as Record<string, unknown>;
+  const unknown = Object.keys(r).filter((k) => !['tier', 'roles', 'provider', 'model'].includes(k));
+  if (unknown.length) return { ok: false, error: `Unknown capability_claims field(s): ${unknown.slice(0, 5).join(', ')}.` };
+  const claims: LobbyAgentCapabilityClaims = { self_asserted: true };
+  if (r.tier !== undefined) {
+    if (typeof r.tier !== 'string' || !CAPABILITY_TIERS.has(r.tier)) return { ok: false, error: "capability_claims.tier must be 'frontier' or 'local'." };
+    claims.tier = r.tier as LobbyAgentTier;
+  }
+  if (r.roles !== undefined) {
+    if (!Array.isArray(r.roles) || r.roles.length > 32 || r.roles.some((x) => typeof x !== 'string' || !CAPABILITY_ROLE_RE.test(x))) {
+      return { ok: false, error: 'capability_claims.roles must be an array of at most 32 lowercase role slugs.' };
+    }
+    claims.roles = [...new Set(r.roles as string[])];
+  }
+  for (const k of ['provider', 'model'] as const) {
+    if (r[k] === undefined) continue;
+    if (typeof r[k] !== 'string' || !CAPABILITY_LABEL_RE.test(r[k] as string)) return { ok: false, error: `capability_claims.${k} must be a short label (no secrets).` };
+    claims[k] = r[k] as string;
+  }
+  return { ok: true, claims };
+}
+
 /** Usage an agent reports with a task update (self-reported; used to reconcile Feast spend). */
 export interface LobbyTaskUsageReport {
   input_tokens?: number;

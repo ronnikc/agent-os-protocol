@@ -12,8 +12,9 @@
  *
  * Off by default. `AGENT_OS_LOBBY_FEAST=1` attaches the dispatcher; each lobby then opts in when
  * its owner / a lobby manager / the current Boss sets a routing policy through the authenticated
- * `/api/v1/agent-lobby/lobbies/:id/feast/routing-policy` route. Policies and today's spend are
- * persisted atomically to `AGENT_OS_LOBBY_FEAST_STATE_FILE` when set (re-validated on boot).
+ * `/api/v1/agent-lobby/lobbies/:id/feast/routing-policy` route. Policies, today's spend and the
+ * dispatch ledger (newest 500 records, 7-day TTL) are persisted atomically to
+ * `AGENT_OS_LOBBY_FEAST_STATE_FILE` when set (re-validated on boot).
  *
  * Budget: frontier-tier agents spend their own keys. The cost policy is still ENFORCED by the
  * lobby on what it can see: every assignment reserves max(estimate, price × tokens) against the
@@ -28,6 +29,8 @@ import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { FeastDagDispatcher } from './feast-dag-dispatcher.js';
 import {
+  FEAST_LEDGER_PERSIST_MAX,
+  FEAST_LEDGER_PERSIST_TTL_MS,
   FEAST_LOBBY_FRONTIER_AGENT_DESTINATION,
   FEAST_POLICY_INVALID_CODE,
   FeastModelPricing,
@@ -165,9 +168,9 @@ export class LobbyFeastRouting {
   }
 
   /** Loads and RE-VALIDATES the persisted policies; anything invalid is dropped with a warning. */
-  load(): { policies: number; warnings: number } {
+  load(): { policies: number; dispatches: number; warnings: number } {
     const file = this.opts.stateFile;
-    const report = { policies: 0, warnings: 0 };
+    const report = { policies: 0, dispatches: 0, warnings: 0 };
     if (!file || !existsSync(file)) return report;
     const warn = (m: string): void => {
       report.warnings += 1;
@@ -188,7 +191,7 @@ export class LobbyFeastRouting {
       warn(`${file} has an unknown schema; ignored.`);
       return report;
     }
-    const state = raw as { policies?: unknown; daySpend?: unknown };
+    const state = raw as { policies?: unknown; daySpend?: unknown; dispatches?: unknown };
     this.loading = true;
     try {
       for (const entry of Array.isArray(state.policies) ? state.policies : []) {
@@ -210,6 +213,21 @@ export class LobbyFeastRouting {
       for (const [lobbyId, rec] of Object.entries(spend)) {
         if (this.lobbies.has(lobbyId)) this.router.restoreDaySpend(lobbyFeastWorkspaceId(lobbyId), rec as FeastDaySpendRecord);
       }
+      // Dispatch ledger (bounded, TTL): a remote frontier dispatch still `running` at shutdown stays
+      // settleable by the agent's late completion / usage report. Spend is not re-debited.
+      const ledger = state.dispatches && typeof state.dispatches === 'object' && !Array.isArray(state.dispatches) ? (state.dispatches as Record<string, unknown>) : {};
+      let dropped = 0;
+      for (const [lobbyId, recs] of Object.entries(ledger)) {
+        if (!this.lobbies.has(lobbyId) || !Array.isArray(recs)) {
+          dropped += Array.isArray(recs) ? recs.length : 1;
+          continue;
+        }
+        for (const rec of recs.slice(-FEAST_LEDGER_PERSIST_MAX)) {
+          if (this.router.restoreDispatchRecord(rec, { workspaceId: lobbyFeastWorkspaceId(lobbyId), ttlMs: FEAST_LEDGER_PERSIST_TTL_MS })) report.dispatches += 1;
+          else dropped += 1;
+        }
+      }
+      if (dropped) warn(`Dropped ${dropped} persisted Feast dispatch record(s) (invalid, expired, duplicate or for a lobby without a policy).`);
     } finally {
       this.loading = false;
     }
@@ -223,13 +241,17 @@ export class LobbyFeastRouting {
     const allSpend = this.router.exportDaySpend();
     const policies: Array<Record<string, unknown>> = [];
     const daySpend: Record<string, FeastDaySpendRecord> = {};
+    const dispatches: Record<string, unknown[]> = {};
+    const perLobby = Math.max(20, Math.floor(FEAST_LEDGER_PERSIST_MAX / Math.max(1, this.lobbies.size)));
     for (const lobbyId of this.lobbies) {
       const view = this.getPolicy(lobbyId);
       if (view) policies.push({ ...view });
       const key = normalizeFeastWorkspaceId(lobbyFeastWorkspaceId(lobbyId));
       if (allSpend[key]) daySpend[lobbyId] = allSpend[key];
+      const recs = this.router.exportDispatchRecords({ workspaceId: lobbyFeastWorkspaceId(lobbyId), max: perLobby });
+      if (recs.length) dispatches[lobbyId] = recs.map(({ workspaceId: _w, ...rest }) => rest);
     }
-    const body = JSON.stringify({ schema: LOBBY_FEAST_STATE_SCHEMA, savedAt: new Date().toISOString(), policies, daySpend }, null, 2);
+    const body = JSON.stringify({ schema: LOBBY_FEAST_STATE_SCHEMA, savedAt: new Date().toISOString(), policies, daySpend, dispatches }, null, 2);
     try {
       mkdirSync(dirname(file), { recursive: true });
       const tmp = `${file}.${randomUUID().slice(0, 8)}.tmp`;

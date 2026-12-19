@@ -29,8 +29,10 @@
  *   - `frontierModels` validated for every provider against the keyed provider's live model list;
  *   - strict query parameters on Feast GET routes, and rooms that are real (never seeded);
  *   - the escalate frontier prompt carries the redacted last local attempt;
- *   - a restart preserves the routing policy, remaining budget, provider-terms attestations and
- *     escalate stall counts; persisted entries with unknown ids / invalid or expired stalls are dropped;
+ *   - a restart preserves the routing policy, remaining budget, provider-terms attestations,
+ *     escalate stall counts, the dispatch ledger and the completed local dispatches (a local-outcome
+ *     for a pre-restart dispatch → 200). Persisted entries with unknown ids, or invalid or expired
+ *     stalls / records, are dropped;
  *   - materialize: a captured, eligible pair → a Forge dataset (201); after revocation → 409;
  *     export is re-checked per pair (403 when export is not permitted).
  */
@@ -911,15 +913,20 @@ async function partB(): Promise<void> {
       assert.equal(again.status, 200);
     });
 
-    await check('Restart preserves policy, remaining budget, attestations and escalate stall counts; invalid persisted entries are dropped', async () => {
+    await check('Restart preserves policy, budget, attestations, stall counts and the dispatch ledger (late local-outcome → 200); invalid persisted entries are dropped', async () => {
       // One real unsolved local attempt on an escalate taskRef before the restart.
       const pre = await esc({ role: 'documentation', inputClass: 'summary', estimatedCostUsd: 0.05, execute: true, taskRef: 'persist-demo', task: 'Trace the leak.' });
       assert.equal(pre.json.executed, true, pre.text);
       assert.equal(pre.json.retriesSoFar, 0);
       const preOutcome = await api(port, 'POST', '/api/feast/local-outcome', { dispatchId: (pre.json.dispatch as Record<string, unknown>).dispatchId, solved: false });
       assert.equal(preOutcome.json.stalls, 1, preOutcome.text);
+      // A completed local execution whose solved/unsolved outcome is reported only AFTER the restart.
+      const later = await esc({ role: 'documentation', inputClass: 'summary', estimatedCostUsd: 0.05, execute: true, taskRef: 'later-demo', task: 'Check the cache.' });
+      assert.equal(later.json.executed, true, later.text);
+      const laterId = String((later.json.dispatch as Record<string, unknown>).dispatchId);
       const before = await api(port, 'GET', '/api/feast/routing-policy');
       const policyBefore = before.json.policy as Record<string, unknown>;
+      const ledgerBefore = ((await api(port, 'GET', '/api/feast/dispatches')).json.data as Array<Record<string, unknown>>).map((d) => d.dispatchId);
       await stopPanel(panel);
       const stateFile = join(userDataDir, 'forge', 'feast-state.json');
       const state = JSON.parse(readFileSync(stateFile, 'utf8')) as Record<string, unknown[]>;
@@ -930,6 +937,12 @@ async function partB(): Promise<void> {
       assert.match(String(persisted?.lastLocalAttempt), /Local student answer/);
       stalls.push({ ...persisted, taskRef: 'expired-demo', updatedAt: new Date(Date.now() - 8 * 86_400_000).toISOString() });
       stalls.push({ ...persisted, taskRef: 'bad-demo', count: -3 });
+      const records = state.dispatchRecords as Array<Record<string, unknown>>;
+      assert.ok(records.some((r) => r.dispatchId === laterId && r.status === 'completed'), 'dispatch ledger persisted');
+      const locals = state.localDispatches as Array<Record<string, unknown>>;
+      assert.ok(locals.some((l) => l.dispatchId === laterId && l.taskRef === 'later-demo'), 'local dispatch persisted');
+      records.push({ ...records[0], dispatchId: 'fd_tampered0001', machineId: 42 });
+      locals.push({ ...locals[0], dispatchId: 'fd_nosuchrecord01' });
       const other = join(tmpDir, 'other-ws');
       state.policies.push({ ...(state.policies[0] as Record<string, unknown>), workspaceId: other, dataPolicyId: 'dp-unknown' });
       state.providerTerms.push({ providerId: 'evil-cloud', modelId: 'x', training: true, export: true, attestedBy: 'x', attestedAt: new Date().toISOString() });
@@ -950,6 +963,15 @@ async function partB(): Promise<void> {
       assert.match(log, /Dropped persisted routing policy/);
       assert.match(log, /Dropped persisted provider-terms attestation for unknown provider 'evil-cloud'/);
       assert.match(log, /Dropped an invalid persisted escalation-stall entry/);
+      assert.match(log, /Dropped 1 persisted Feast dispatch record/);
+      assert.match(log, /Dropped 1 invalid persisted local-dispatch entry/);
+      const ledgerAfter = ((await api(port, 'GET', '/api/feast/dispatches')).json.data as Array<Record<string, unknown>>).map((d) => d.dispatchId);
+      for (const id of ledgerBefore) assert.ok(ledgerAfter.includes(id), `ledger entry ${String(id)} restored`);
+      // The owner's outcome for a dispatch made before the restart is accepted (no 404).
+      const lateOutcome = await api(port, 'POST', '/api/feast/local-outcome', { dispatchId: laterId, solved: false });
+      assert.equal(lateOutcome.status, 200, lateOutcome.text);
+      assert.equal(lateOutcome.json.stalls, 1);
+      assert.equal(lateOutcome.json.taskRef, 'later-demo');
       // The stall count survived the restart: the next attempt is counted as the second one.
       const post = await esc({ role: 'documentation', inputClass: 'summary', estimatedCostUsd: 0.05, execute: true, taskRef: 'persist-demo', task: 'Trace the leak.' });
       assert.equal(post.status, 200, post.text);

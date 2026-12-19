@@ -29,8 +29,10 @@
  *   - the Workstation Bridge feedback loop: owner approval → node running; `/complete` → node
  *     completed and downstream promoted; rejection / failure → server-counted stall → re-proposed
  *     → paused for review;
- *   - a restart restores the lobby policies and today's spend from `AGENT_OS_LOBBY_FEAST_STATE_FILE`,
- *     dropping invalid persisted policies with a warning.
+ *   - a restart restores the lobby policies, today's spend and the dispatch ledger from
+ *     `AGENT_OS_LOBBY_FEAST_STATE_FILE`. Invalid or expired entries are dropped with a warning. A
+ *     shutdown is not an agent loss: a dispatch in flight at shutdown is settled by a late usage
+ *     report (relayed by the owner) after the restart.
  */
 
 import assert from 'node:assert/strict';
@@ -130,6 +132,7 @@ class Agent {
     lobbyId: string,
     name: string,
     claims?: unknown,
+    extra: Record<string, unknown> = {},
   ): Promise<{ agent: Agent; first: LobbyToAgentMessage }> {
     const socket = new WebSocket(`ws://127.0.0.1:${port}/api/v1/agent-lobby/ws/agent?lobby_id=${encodeURIComponent(lobbyId)}`);
     await new Promise<void>((res, rej) => {
@@ -137,7 +140,7 @@ class Agent {
       socket.once('error', rej);
     });
     const agent = new Agent(socket);
-    agent.send({ type: 'lobby-register', display_name: name, ...(claims !== undefined ? { capability_claims: claims } : {}) } as AgentToLobbyMessage);
+    agent.send({ type: 'lobby-register', display_name: name, ...extra, ...(claims !== undefined ? { capability_claims: claims } : {}) } as AgentToLobbyMessage);
     const first = await agent.waitFor((m) => m.type === 'lobby-registered' || m.type === 'lobby-error');
     if (first.type === 'lobby-registered') agent.agentId = (first as { agent_id: string }).agent_id;
     return { agent, first };
@@ -613,17 +616,35 @@ async function enabled(): Promise<void> {
       assert.deepEqual(reasons, ['bridge_rejected', 'bridge_failed']);
     });
 
-    await check('Restart: lobby policies and today\'s spend restored from AGENT_OS_LOBBY_FEAST_STATE_FILE; invalid entries dropped', async () => {
+    await check("Restart: policies, today's spend and the dispatch ledger restored; an in-flight remote dispatch is settled by a late usage report", async () => {
+      // An in-flight remote frontier dispatch in lobby B at shutdown time.
+      const fb = await connect(lobbyB, 'frontier-b', { tier: 'frontier', roles: ['planning'], model: 'claude-test' });
+      createB({ assigned_to: bossB.agentId, title: 'Plan the rollout', feast_role: 'planning', feast_input_class: 'summary' });
+      const inflight = taskOf(await fb.waitFor(taskMsg('lobby-task-assigned', (x) => x.title === 'Plan the rollout')));
+      const dispatchId = String(inflight.feast?.dispatch_id);
+      const beforeB = await http(port(), 'GET', policyPath(lobbyB), ownerB);
+      const reserved = Number((beforeB.json.dispatches as Array<Record<string, any>>).find((d) => d.dispatchId === dispatchId)?.reservedCostUsd);
+      assert.ok(reserved > 0);
+      assert.equal(beforeB.json.daySpendUsd, reserved, 'the reservation is debited');
       const before = await http(port(), 'GET', policyPath(lobbyA), ownerA);
-      for (const a of agents) await a.close().catch(() => undefined);
-      agents.length = 0;
+      // Server shutdown with agents still connected: dropping their sockets is NOT an agent loss.
       await server!.close();
       server = null;
+      for (const a of agents) await a.close().catch(() => undefined);
+      agents.length = 0;
       if (process.platform !== 'win32') assert.equal(statSync(stateFile).mode & 0o777, 0o600, 'state file is owner-only');
-      const state = JSON.parse(readFileSync(stateFile, 'utf8')) as { schema: string; policies: Array<Record<string, unknown>> };
+      const state = JSON.parse(readFileSync(stateFile, 'utf8')) as {
+        schema: string;
+        policies: Array<Record<string, unknown>>;
+        dispatches: Record<string, Array<Record<string, unknown>>>;
+      };
       assert.equal(state.schema, 'agent-os-lobby-feast/v1');
       assert.equal(state.policies.length, 2);
+      assert.equal(state.dispatches[lobbyB]?.find((d) => d.dispatchId === dispatchId)?.status, 'running', 'in-flight dispatch persisted');
+      assert.ok(state.dispatches[lobbyA]?.length > 0, 'lobby A ledger persisted');
       state.policies.push({ ...state.policies[0], lobbyId: 'evil-lobby', permittedDestinations: ['openai-compatible'] });
+      state.dispatches[lobbyA].push({ ...state.dispatches[lobbyA][0], dispatchId: 'fd_expired0001', startedAt: '2020-01-01T00:00:00.000Z', finishedAt: '2020-01-01T00:00:01.000Z' });
+      state.dispatches[lobbyA].push({ dispatchId: 'not-an-id', status: 'running' });
       writeFileSync(stateFile, JSON.stringify(state));
       const warnings: string[] = [];
       const origWarn = console.warn;
@@ -640,13 +661,40 @@ async function enabled(): Promise<void> {
       assert.deepEqual(after.json.policy.frontierTeacherRoles, before.json.policy.frontierTeacherRoles);
       assert.equal(after.json.policy.remainingBudgetUsd, before.json.policy.remainingBudgetUsd, 'remaining budget preserved');
       assert.equal(after.json.daySpendUsd, before.json.daySpendUsd, "today's spend preserved");
-      assert.equal((await http(port(), 'GET', policyPath(lobbyB), ownerB)).status, 200);
+      assert.deepEqual(
+        (after.json.dispatches as Array<Record<string, any>>).map((d) => d.dispatchId).sort(),
+        (before.json.dispatches as Array<Record<string, any>>).map((d) => d.dispatchId).sort(),
+        'lobby A ledger restored (expired / invalid entries dropped)',
+      );
       assert.ok(warnings.some((w) => /Dropped persisted Feast policy for lobby 'evil-lobby'/.test(w)), warnings.join('\n'));
+      assert.ok(warnings.some((w) => /Dropped 2 persisted Feast dispatch record/.test(w)), warnings.join('\n'));
+
+      const afterB = await http(port(), 'GET', policyPath(lobbyB), ownerB);
+      assert.equal((afterB.json.dispatches as Array<Record<string, any>>).find((d) => d.dispatchId === dispatchId)?.status, 'running', 'still reconcilable');
+      assert.equal((await store.getTask(lobbyB, inflight.task_id))?.status, 'assigned', 'shutdown did not count as a lost agent');
+      // The frontier agent reconnected under a new id; the owner (a human participant) relays its
+      // late completion + usage report.
+      const { agent: owner, first } = await Agent.open(port(), lobbyB, 'owner', undefined, { participant_type: 'human' });
+      agents.push(owner);
+      assert.equal(first.type, 'lobby-registered');
+      owner.send({ type: 'lobby-task-update', task_id: inflight.task_id, status: 'completed', result: 'Rollout plan.', usage: { input_tokens: 1000, output_tokens: 500 } } as AgentToLobbyMessage);
+      const settled = await waitUntil(async () => {
+        const t = await store.getTask(lobbyB, inflight.task_id);
+        return t?.status === 'completed' ? t : undefined;
+      }, 'late report settled');
+      assert.equal(settled.feast?.cost_basis, 'reported-usage');
+      assert.equal(settled.feast?.actual_cost_usd, 0.002);
+      const finalB = await http(port(), 'GET', policyPath(lobbyB), ownerB);
+      assert.equal((finalB.json.dispatches as Array<Record<string, any>>).find((d) => d.dispatchId === dispatchId)?.status, 'completed');
+      assert.equal(finalB.json.daySpendUsd, 0.002, 'reservation replaced by the late usage report');
+      assert.equal(finalB.json.policy.remainingBudgetUsd, Number((beforeB.json.policy.remainingBudgetUsd + reserved - 0.002).toFixed(6)));
+
       const del = await http(port(), 'DELETE', policyPath(lobbyB), ownerB);
       assert.equal(del.status, 200);
       assert.equal((await http(port(), 'GET', policyPath(lobbyB), ownerB)).status, 404);
-      const saved = JSON.parse(readFileSync(stateFile, 'utf8')) as { policies: Array<Record<string, unknown>> };
+      const saved = JSON.parse(readFileSync(stateFile, 'utf8')) as { policies: Array<Record<string, unknown>>; dispatches: Record<string, unknown> };
       assert.deepEqual(saved.policies.map((p) => p.lobbyId), [lobbyA], 'removal persisted');
+      assert.equal(saved.dispatches[lobbyB], undefined, 'a removed lobby policy drops its ledger from the file');
     });
   } finally {
     for (const a of agents) await a.close().catch(() => undefined);

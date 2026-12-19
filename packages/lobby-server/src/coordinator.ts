@@ -298,7 +298,12 @@ export class LobbyCoordinator {
   }
 
   /** Called by the server when a socket closes. */
-  async onDisconnect(conn: Connection): Promise<HandleResult> {
+  /**
+   * `serverShutdown`: the LOBBY is going away (the agent did not leave). Live Feast dispatches are
+   * then kept as they are (`running` in the persisted ledger), so the outcome and usage reported
+   * after the restart still settle them; they are not counted as a lost agent / stall.
+   */
+  async onDisconnect(conn: Connection, opts: { serverShutdown?: boolean } = {}): Promise<HandleResult> {
     if (!conn.agentId) return { out: [] };
     const lobby = await this.store.getLobby(conn.lobbyId);
     const wasBoss = lobby?.boss_agent_id === conn.agentId;
@@ -313,7 +318,7 @@ export class LobbyCoordinator {
     if (wasBoss) {
       out.push(...(await this.onBossVacated(conn.lobbyId, conn.agentId)));
     }
-    out.push(...(await this.feastAgentLost(conn.lobbyId, conn.agentId)));
+    if (!opts.serverShutdown) out.push(...(await this.feastAgentLost(conn.lobbyId, conn.agentId)));
     return { out };
   }
 
@@ -953,7 +958,9 @@ export class LobbyCoordinator {
     if (
       this.feast &&
       !engagement &&
-      isAssignee &&
+      // The assignee reports its own outcome; the Boss or a human may relay it (e.g. after a lobby
+      // restart, when the agent reconnected under a new agent id).
+      (isAssignee || isBoss || conn.isHuman) &&
       existing.feast?.action === 'frontier' &&
       existing.feast.remote &&
       existing.feast.dispatch_id &&
