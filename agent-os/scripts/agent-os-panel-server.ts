@@ -105,6 +105,7 @@ import {
   isBlockedWorkspacePath,
   isValidJogRunnerTier,
   redactSensitiveText,
+  resolvePanelAssetTarget,
   resolveRuntimePaths,
   resolveWorkspaceSafePath,
   scanAndSanitizeUntrustedInput,
@@ -307,6 +308,7 @@ const PANEL_ID = `${hostname()}-${PORT}`; // Unique identifier for this panel in
 const AGENTS_DIR = RUNTIME_PATHS.bundledAgentsDir;
 const CUSTOM_AGENTS_DIR = RUNTIME_PATHS.customAgentsDir;
 const PANEL_DIR = RUNTIME_PATHS.panelDir;
+const WORKBENCH_UI_DIR = RUNTIME_PATHS.workbenchUiDir;
 const SHARED_MEM_DIR = RUNTIME_PATHS.sharedMemDir;
 const OBS_FILE = RUNTIME_PATHS.observationsFile;
 const TASKS_FILE = RUNTIME_PATHS.tasksFile;
@@ -331,6 +333,10 @@ const MIME_TYPES: Record<string, string> = {
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+  '.woff': 'font/woff',
+  '.ttf': 'font/ttf',
+  '.wasm': 'application/wasm',
 };
 
 // Ensure directories
@@ -5265,20 +5271,43 @@ const server = createServer(async (req, res) => {
     return;
   }
 
-  // ── Static File Serving ──
-  // Serve any file from the panel directory
-  let filePath = path === '/' ? '/index.html' : path;
-
-  // SPA: serve index.html for tab routes
-  if (filePath.startsWith('/tab/')) filePath = '/index.html';
-
-  const fullPath = join(PANEL_DIR, filePath);
-
-  // Security: prevent directory traversal
-  if (!fullPath.startsWith(PANEL_DIR)) {
-    sendJson(res, { error: 'Forbidden' }, 403);
+  // ── Workbench Capabilities (Sprint 37.1.0 / PR 1 of 3) ──
+  if (path === '/api/workbench/capabilities' && method === 'GET') {
+    const workbenchUiAvailable = existsSync(join(WORKBENCH_UI_DIR, 'index.html'));
+    sendJson(res, {
+      ok: true,
+      surface: DESKTOP_MODE ? 'desktop' : 'local',
+      desktopMode: DESKTOP_MODE,
+      defaultSurface: 'legacy',
+      workbenchUiAvailable,
+      legacyFallbackPath: '/?legacy=1',
+      workbenchPath: '/workbench/',
+      localExecutionAllowed: true,
+      ptyAllowed: false,
+      cliConfigWriteAllowed: false,
+      localTrainingAllowed: false,
+      localSigningAllowed: true,
+      strictScriptCsp: true,
+    });
     return;
   }
+
+  // ── Static File Serving ──
+  // Select between legacy panel (default) and compiled React 19 Workbench UI (`/workbench/` or `/?workbench=1`).
+  const assetTarget = resolvePanelAssetTarget({
+    pathname: path,
+    searchParams: url.searchParams,
+    panelDir: PANEL_DIR,
+    workbenchUiDir: WORKBENCH_UI_DIR,
+    env: process.env,
+  });
+
+  if ('error' in assetTarget) {
+    sendJson(res, { error: 'Forbidden' }, assetTarget.status);
+    return;
+  }
+
+  const { surface, relativePath: filePath, fullPath, strictCsp } = assetTarget;
 
   if (existsSync(fullPath) && statSync(fullPath).isFile()) {
     const ext = extname(fullPath);
@@ -5286,8 +5315,23 @@ const server = createServer(async (req, res) => {
     const headers: Record<string, string> = {
       'Content-Type': contentType,
       ...sameOriginHeader(req),
-      'Cache-Control': 'no-cache, no-store, must-revalidate',
+      'Cache-Control': surface === 'workbench' && filePath.startsWith('/assets/')
+        ? 'public, max-age=31536000, immutable'
+        : 'no-cache, no-store, must-revalidate',
     };
+    if (strictCsp) {
+      headers['Content-Security-Policy'] = [
+        "default-src 'self'",
+        "script-src 'self'",
+        "style-src 'self' 'unsafe-inline'",
+        "font-src 'self'",
+        "img-src 'self' data: blob:",
+        "connect-src 'self' http://127.0.0.1:* ws://127.0.0.1:*",
+        "object-src 'none'",
+        "base-uri 'self'",
+        "frame-ancestors 'none'",
+      ].join('; ');
+    }
     if (DESKTOP_MODE && (filePath === '/index.html') && url.searchParams.get('token')) {
       const check = verifyDesktopSessionRequest({
         expectedToken: DESKTOP_SESSION_TOKEN,
@@ -5301,8 +5345,8 @@ const server = createServer(async (req, res) => {
     }
     res.writeHead(200, headers);
     let fileContent: Buffer | string = readFileSync(fullPath);
-    // Cache-bust JS imports in index.html so tab files always load fresh
-    if (filePath === '/index.html') {
+    // Cache-bust JS imports in legacy index.html so tab files always load fresh
+    if (surface === 'legacy' && filePath === '/index.html') {
       fileContent = fileContent.toString('utf-8').replace(
         /import\s+'\.\/(.+?)\.js'/g,
         (_, p) => `import './${p}.js?t=${Date.now()}'`,
@@ -5310,6 +5354,31 @@ const server = createServer(async (req, res) => {
     }
     res.end(fileContent);
     return;
+  }
+
+  // SPA fallback for client-side routes under /workbench/
+  if (surface === 'workbench' && !extname(filePath)) {
+    const wbIndex = join(WORKBENCH_UI_DIR, 'index.html');
+    if (existsSync(wbIndex)) {
+      res.writeHead(200, {
+        'Content-Type': 'text/html',
+        ...sameOriginHeader(req),
+        'Cache-Control': 'no-cache, no-store, must-revalidate',
+        'Content-Security-Policy': [
+          "default-src 'self'",
+          "script-src 'self'",
+          "style-src 'self' 'unsafe-inline'",
+          "font-src 'self'",
+          "img-src 'self' data: blob:",
+          "connect-src 'self' http://127.0.0.1:* ws://127.0.0.1:*",
+          "object-src 'none'",
+          "base-uri 'self'",
+          "frame-ancestors 'none'",
+        ].join('; '),
+      });
+      res.end(readFileSync(wbIndex));
+      return;
+    }
   }
 
   // 404

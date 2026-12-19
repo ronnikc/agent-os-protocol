@@ -113,6 +113,7 @@
     "agent-os/scripts/verify-v5-wallet-and-ux-regressions.ts",
     "agent-os/scripts/verify-x402-buyer-requirements.ts",
     "agent-os/scripts/verify-governed-x402-pipeline.ts",
+    "agent-os/scripts/verify-phase37-workbench-packaging.ts",
     "examples/verifiable-approvals/**/*.ts"
   ]
 }
