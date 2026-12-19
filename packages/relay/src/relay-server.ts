@@ -32,7 +32,7 @@ import { loadEnv, type LobbyToAgentMessage, type HandRaiseCategory, type Runtime
 import { runtimeRegistry } from '@agent-os/adapters';
 import { localTrainingContext } from './local-training.js';
 import { renderDiaryContext } from './spawn-prompt-context.js';
-import { buildWatercoolerTurnContext, createHttpWatercoolerTurnSource, watercoolerTurnBudgetFromEnv } from './watercooler-turn-context.js';
+import { createRelayWatercoolerBlockProvider } from './watercooler-turn-context.js';
 import { LocalTaskRunConflict, LocalTaskRuns } from './local-task-runs.js';
 import {
   type UiAssistContext as AgentContext,
@@ -777,6 +777,12 @@ async function discoverActiveLobby(
 const { port, cwd, lobbyBaseUrl, lobbyId, agentName, agentRole, runtimeId: cliRuntimeId, model: agentModel, joinToken } = parseArgs();
 const lobbySessionToken = process.env.AGENT_OS_LOBBY_SESSION_TOKEN?.trim();
 delete process.env.AGENT_OS_LOBBY_SESSION_TOKEN;
+// Legacy Local Mode (AGENT_OS_MULTIPLEX_AGENTS=0): the Panel hands this relay a per-agent Watercooler
+// token for its agent-scoped recall route. Read once and removed so runtime children never inherit it.
+const watercoolerAgentToken = process.env.AGENT_OS_WATERCOOLER_AGENT_TOKEN?.trim() || undefined;
+const watercoolerAgentId = process.env.AGENT_OS_WATERCOOLER_AGENT_ID?.trim() || undefined;
+delete process.env.AGENT_OS_WATERCOOLER_AGENT_TOKEN;
+delete process.env.AGENT_OS_WATERCOOLER_AGENT_ID;
 relayCwd = cwd;
 // The runtime this relay actually drives — precedence: --runtime flag → AGENT_OS_RUNTIME → claude-cli.
 activeRuntimeId = (cliRuntimeId as RuntimeId) || activeRuntimeId;
@@ -873,23 +879,18 @@ if (lobbyBaseUrl) {
           let lastHandRaiseEvalAt = 0;
           const HAND_EVAL_COOLDOWN_MS = 15_000;
 
-          // AC3 (Swarm Mode): top-K Watercooler beacons for the task, recalled as THIS agent's lobby
-          // session identity — the lobby enforces its member table + room ACLs. Best-effort.
-          const watercoolerLobbyId = lobbyId ?? lobby?.lobbyId;
-          const watercoolerBlockFor = async (taskText: string): Promise<string> => {
-            if (!lobbySessionToken || !watercoolerLobbyId) return '';
-            try {
-              const ctx = await buildWatercoolerTurnContext({
-                source: createHttpWatercoolerTurnSource({ lobbyUrl: lobbyBaseUrl, lobbyId: watercoolerLobbyId, token: lobbySessionToken }),
-                taskText,
-                budget: watercoolerTurnBudgetFromEnv(),
-              });
-              return ctx.block;
-            } catch (err) {
-              log('warn', `[watercooler] recall skipped: ${err instanceof Error ? err.message : String(err)}`);
-              return '';
-            }
-          };
+          // AC3: top-K Watercooler beacons for each turn. Swarm Mode recalls as THIS agent's lobby
+          // session identity (the lobby enforces its member table + room ACLs); legacy Local Mode
+          // recalls through the Panel's agent-scoped route as this relay's local lobby member.
+          // Best-effort: a failure never blocks the turn.
+          const watercoolerBlockFor = createRelayWatercoolerBlockProvider({
+            lobbyUrl: lobbyBaseUrl,
+            lobbyId: lobbyId ?? lobby?.lobbyId,
+            sessionToken: lobbySessionToken,
+            ...(localLobby && !lobbySessionToken ? { agentToken: watercoolerAgentToken, agentId: watercoolerAgentId } : {}),
+            currentLobbyAgentId: () => bridge.currentAgentId || undefined,
+            onError: (message) => log('warn', `[watercooler] recall skipped: ${message}`),
+          });
 
           const buildRoleAndMemoryHeader = async (): Promise<string> => {
             const parts: string[] = [];
@@ -1021,6 +1022,8 @@ if (lobbyBaseUrl) {
                   if (rosterContext) prompt += rosterContext + '\n\n';
                   if (bufferContext) prompt += bufferContext + '\n\n';
                   if (agentRoleTag) prompt += `${agentRoleTag}\n\n`;
+                  const approvedWatercooler = await watercoolerBlockFor(`${req.title} ${req.description ?? ''}`);
+                  if (approvedWatercooler) prompt += approvedWatercooler + '\n\n';
 
                   prompt += `## REQUEST APPROVED\n`;
                   prompt += `Your hand-raise request **"${req.title}"** was **approved** by a reviewer.\n`;
@@ -1220,6 +1223,8 @@ if (lobbyBaseUrl) {
                 if (roleHeader) {
                   prompt += `${roleHeader}\n\n`;
                 }
+                const chatWatercooler = await watercoolerBlockFor(lobbyMsg.content);
+                if (chatWatercooler) prompt += `${chatWatercooler}\n\n`;
                 prompt += `Lobby message from ${lobbyMsg.from_agent_id}:\n${lobbyMsg.content}`;
                 prompt += `\n\n### Response Rules\n`;
                 prompt += `- Only respond if you have SUBSTANTIVE information to contribute.\n`;

@@ -1614,10 +1614,20 @@ function startAgent(
   const logFile = join(LOGS_DIR, `${slug}.log`);
 
   try {
+    // AC3 (legacy Local Mode): the relay recalls this agent's top-K Watercooler beacons per turn via the
+    // Panel's agent-scoped route. The per-agent token travels in the child's environment (never argv),
+    // and only to relays joining THIS Panel's local lobby; the relay removes it from its own env.
+    const watercoolerEnv: NodeJS.ProcessEnv = isLocalLobby
+      ? {
+          AGENT_OS_WATERCOOLER_AGENT_ID: slug,
+          AGENT_OS_WATERCOOLER_AGENT_TOKEN: deriveWatercoolerAgentToken(WATERCOOLER_AGENT_TOKEN_SECRET, slug),
+        }
+      : {};
     const proc = spawnTsx(agentArgs, {
       cwd: REPO_ROOT,
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: false,
+      env: { ...process.env, ...watercoolerEnv },
     });
 
     const logLines: string[] = [];
@@ -1652,6 +1662,20 @@ function startAgent(
   } catch (err) {
     return { ok: false, error: String(err) };
   }
+}
+
+/**
+ * Legacy per-agent relays (AGENT_OS_MULTIPLEX_AGENTS=0) join the local lobby with a lobby-assigned
+ * member id. For Watercooler recall the Panel binds that member to the agent slug its token was
+ * derived for only when: the Panel-spawned relay for the slug is still running, and the member is
+ * connected to the local lobby with display name AND role equal to the slug (how the Panel spawns it).
+ */
+function isLegacyAgentLobbyMember(slug: string, lobbyAgentId: string): boolean {
+  const proc = runningProcesses.get(slug);
+  if (!proc || proc.exitCode !== null || proc.killed) return false;
+  if (!localLobbyAgentConns.has(lobbyAgentId)) return false;
+  const member = localLobbyAgents.get(lobbyAgentId);
+  return !!member && member.display_name === slug && member.agent_role === slug;
 }
 
 function stopAgent(slug: string): { ok: boolean; error?: string } {
@@ -3501,6 +3525,7 @@ const server = createServer(async (req, res) => {
       agentRecall: {
         verifyAgentToken: (agentId, token) => verifyWatercoolerAgentToken(WATERCOOLER_AGENT_TOKEN_SECRET, agentId, token),
         budget: () => watercoolerTurnBudgetFromEnv(),
+        isBoundLobbyMember: isLegacyAgentLobbyMember,
       },
     })
   ) {

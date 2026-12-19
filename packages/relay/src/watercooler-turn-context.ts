@@ -282,3 +282,141 @@ export function verifyWatercoolerAgentToken(secret: string, agentId: string, tok
   const given = Buffer.from(token);
   return expected.length === given.length && timingSafeEqual(expected, given);
 }
+
+/** Header naming the agent principal the per-agent token was derived for. */
+export const WATERCOOLER_AGENT_ID_HEADER = 'X-Agent-OS-Agent-Id';
+/**
+ * Optional header naming the LOCAL lobby member id to recall as when it differs from the principal
+ * (legacy per-agent relay processes register with a lobby-assigned id). The Panel only honours it
+ * after confirming that member is bound to the principal's running agent process.
+ */
+export const WATERCOOLER_LOBBY_AGENT_ID_HEADER = 'X-Agent-OS-Lobby-Agent-Id';
+export const WATERCOOLER_AGENT_RECALL_ROUTE = '/api/watercooler/agent-recall';
+/** The Panel route caps the recall query at this many characters. */
+export const WATERCOOLER_AGENT_RECALL_MAX_QUERY = 280;
+
+export interface PanelAgentRecallResult {
+  block: string;
+  beacons: WatercoolerTurnBeacon[];
+  usedTokens: number;
+  rooms: string[];
+  maxTokens: number;
+  topK: number;
+}
+
+/** Collapse whitespace and cut task text to the route's query limit. */
+export function watercoolerRecallQuery(taskText: string): string {
+  return oneLine(taskText).slice(0, WATERCOOLER_AGENT_RECALL_MAX_QUERY).trim();
+}
+
+/**
+ * Local Mode client for the Panel's agent-scoped recall route. The per-agent token is only sent to a
+ * loopback Panel (the route itself is loopback-guarded), never follows redirects, and a non-2xx
+ * answer throws (callers treat recall as best-effort).
+ */
+export async function recallViaPanelAgentRoute(input: {
+  panelUrl: string;
+  agentId: string;
+  token: string;
+  query: string;
+  budget: WatercoolerTurnBudget;
+  /** Recall as this local lobby member (legacy per-agent relays); the Panel verifies the binding. */
+  lobbyAgentId?: string;
+  fetchFn?: FetchFn;
+  timeoutMs?: number;
+}): Promise<PanelAgentRecallResult> {
+  const base = input.panelUrl.replace(/^ws(s)?:\/\//i, (_m, ssl) => (ssl ? 'https://' : 'http://')).replace(/\/+$/, '');
+  let host = '';
+  try {
+    host = new URL(base).hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  } catch {
+    throw new Error('invalid Panel URL');
+  }
+  if (host !== '127.0.0.1' && host !== 'localhost' && host !== '::1') {
+    throw new Error('the per-agent Watercooler token is only sent to a loopback Panel');
+  }
+  const query = watercoolerRecallQuery(input.query);
+  const empty: PanelAgentRecallResult = { block: '', beacons: [], usedTokens: 0, rooms: [], maxTokens: input.budget.maxTokens, topK: input.budget.topK };
+  if (!query || input.budget.maxTokens <= 0) return empty;
+  const qs = new URLSearchParams({ query, maxTokens: String(input.budget.maxTokens), topK: String(input.budget.topK) });
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    Authorization: `Bearer ${input.token}`,
+    [WATERCOOLER_AGENT_ID_HEADER]: input.agentId,
+  };
+  if (input.lobbyAgentId && input.lobbyAgentId !== input.agentId) headers[WATERCOOLER_LOBBY_AGENT_ID_HEADER] = input.lobbyAgentId;
+  const fetchFn: FetchFn = input.fetchFn ?? ((u, i) => fetch(u, i));
+  const res = await fetchFn(`${base}${WATERCOOLER_AGENT_RECALL_ROUTE}?${qs.toString()}`, {
+    headers,
+    signal: AbortSignal.timeout(input.timeoutMs ?? 10_000),
+    redirect: 'error',
+  });
+  const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok) throw new Error(typeof body.error === 'string' ? body.error : `watercooler recall failed (HTTP ${res.status})`);
+  return {
+    block: typeof body.block === 'string' ? body.block : '',
+    beacons: Array.isArray(body.beacons) ? (body.beacons as WatercoolerTurnBeacon[]) : [],
+    usedTokens: typeof body.usedTokens === 'number' ? body.usedTokens : 0,
+    rooms: Array.isArray(body.rooms) ? (body.rooms as string[]) : [],
+    maxTokens: typeof body.maxTokens === 'number' ? body.maxTokens : input.budget.maxTokens,
+    topK: typeof body.topK === 'number' ? body.topK : input.budget.topK,
+  };
+}
+
+/**
+ * Per-turn Watercooler block for a relay-hosted agent (best-effort: any failure yields '' and is
+ * reported through `onError`). Credential choice, in order:
+ *   1. `sessionToken` — the agent's own lobby session (Swarm Mode); the lobby enforces membership.
+ *   2. `agentToken` + `agentId` on a loopback local lobby — the Panel's agent-scoped route (legacy
+ *      per-agent relays, AGENT_OS_MULTIPLEX_AGENTS=0), recalling as the agent's current lobby member.
+ *   3. otherwise nothing is injected.
+ */
+export function createRelayWatercoolerBlockProvider(input: {
+  lobbyUrl: string;
+  lobbyId?: string;
+  sessionToken?: string;
+  agentToken?: string;
+  agentId?: string;
+  /** The relay's current lobby-assigned member id (changes on reconnect). */
+  currentLobbyAgentId?: () => string | undefined;
+  budget?: () => WatercoolerTurnBudget;
+  fetchFn?: FetchFn;
+  onError?: (message: string) => void;
+}): (taskText: string) => Promise<string> {
+  const budgetOf = input.budget ?? (() => watercoolerTurnBudgetFromEnv());
+  return async (taskText: string): Promise<string> => {
+    try {
+      const budget = budgetOf();
+      if (budget.maxTokens <= 0 || !taskText.trim()) return '';
+      if (input.sessionToken && input.lobbyId) {
+        const ctx = await buildWatercoolerTurnContext({
+          source: createHttpWatercoolerTurnSource({
+            lobbyUrl: input.lobbyUrl,
+            lobbyId: input.lobbyId,
+            token: input.sessionToken,
+            ...(input.fetchFn ? { fetchFn: input.fetchFn } : {}),
+          }),
+          taskText,
+          budget,
+        });
+        return ctx.block;
+      }
+      if (input.agentToken && input.agentId) {
+        const res = await recallViaPanelAgentRoute({
+          panelUrl: input.lobbyUrl,
+          agentId: input.agentId,
+          token: input.agentToken,
+          query: taskText,
+          budget,
+          lobbyAgentId: input.currentLobbyAgentId?.() || undefined,
+          ...(input.fetchFn ? { fetchFn: input.fetchFn } : {}),
+        });
+        return res.block;
+      }
+      return '';
+    } catch (err) {
+      input.onError?.(err instanceof Error ? err.message : String(err));
+      return '';
+    }
+  };
+}

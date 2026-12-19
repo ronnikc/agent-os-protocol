@@ -86,10 +86,22 @@ that produced no events).
 | session resume | ✅ | `codex exec … resume <thread_id>` |
 | MCP | ✅ | `mcp_servers` in `config.toml`; `codex mcp` |
 
+### MCP server environment
+
+Codex starts stdio MCP servers with a scrubbed environment: a fixed core set (`HOME`, `PATH`, `USER`, …),
+the names listed in `mcp_servers.<name>.env_vars` (read from Codex's own environment), and literal
+`mcp_servers.<name>.env` values. The adapter passes `StartAgentConfig.mcpServers[*].env` without putting
+secrets on argv: each value goes into the spawned `codex` process's environment and only the variable
+NAMES go on the command line (`-c mcp_servers.<name>.env_vars=["…"]`). A variable that would overwrite a
+different value Codex already sees (for example `PATH`, or two servers wanting different values for one
+name) is not forwarded and is reported as a `status` event. Codex builds without `env_vars` support
+ignore the key, so the MCP server starts without the variable and tools that need it fail closed.
+
 ## Verify
 
 ```bash
 npm run verify-adapters     # injected fake spawn replays a canned JSONL transcript — no codex needed
+                            # (plus a fake `codex` on PATH that checks MCP env forwarding)
 ```
 
 Once Codex is installed locally, a real smoke is:

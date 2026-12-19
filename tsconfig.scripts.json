@@ -140,6 +140,7 @@
     "agent-os/scripts/verify-phase37-feast-and-swarms.ts",
     "agent-os/scripts/verify-phase37-feast-dag.ts",
     "agent-os/scripts/verify-phase37-feast-swarm-lobby.ts",
+    "agent-os/scripts/verify-phase37-watercooler.ts",
     "agent-os/scripts/benchmark-takeover.ts",
     "agent-os/scripts/controller-test-harness.ts",
     "agent-os/scripts/verify-phase37-controller-drivers.ts",

@@ -143,6 +143,70 @@ function mapCodexItem(item: CodexThreadItem | undefined): RuntimeEvent | null {
   }
 }
 
+// ── MCP server environment ──
+// Codex launches stdio MCP servers with a scrubbed environment: only a fixed core set (HOME, PATH,
+// USER, …) plus the names listed in `mcp_servers.<name>.env_vars`, read from Codex's OWN process
+// environment, plus literal `mcp_servers.<name>.env` values. Literal values would have to travel on
+// argv (`-c mcp_servers.x.env.KEY="…"`, visible in `ps`), so this adapter instead puts each value in
+// the spawned Codex process's environment and passes only the variable NAMES via `env_vars`.
+// A name that would overwrite a different value Codex itself already sees (e.g. PATH, or two servers
+// wanting different values for the same name) is not forwarded and is reported as skipped — it never
+// silently changes Codex's own environment.
+
+const MCP_ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+const MCP_SERVER_NAME_RE = /^[a-zA-Z0-9_-]+$/;
+
+export interface CodexMcpEnvPlan {
+  /** Values to add to the spawned `codex` process's environment. */
+  childEnv: Record<string, string>;
+  /** Per MCP server, the env var names Codex must forward (`mcp_servers.<name>.env_vars`). */
+  envVarNames: Record<string, string[]>;
+  /** Entries that could not be forwarded without changing an existing value. */
+  skipped: Array<{ server: string; name: string; reason: 'invalid-name' | 'invalid-value' | 'conflict' }>;
+}
+
+/** Plan how each MCP server's `env` reaches it through Codex (see the note above). */
+export function planCodexMcpEnv(
+  mcpServers: Record<string, McpServerConfig> | undefined,
+  baseEnv: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform = process.platform,
+): CodexMcpEnvPlan {
+  const plan: CodexMcpEnvPlan = { childEnv: {}, envVarNames: {}, skipped: [] };
+  if (!mcpServers) return plan;
+  // Windows environment names are case-insensitive.
+  const norm = (k: string) => (platform === 'win32' ? k.toUpperCase() : k);
+  const existing = new Map<string, string | undefined>();
+  for (const [k, v] of Object.entries(baseEnv)) existing.set(norm(k), v);
+  const assigned = new Map<string, string>();
+  for (const [server, cfg] of Object.entries(mcpServers)) {
+    if (!MCP_SERVER_NAME_RE.test(server) || !cfg.command || !cfg.env) continue;
+    const names: string[] = [];
+    for (const [name, value] of Object.entries(cfg.env)) {
+      if (!MCP_ENV_NAME_RE.test(name)) {
+        plan.skipped.push({ server, name, reason: 'invalid-name' });
+        continue;
+      }
+      if (typeof value !== 'string' || value.includes('\u0000')) {
+        plan.skipped.push({ server, name, reason: 'invalid-value' });
+        continue;
+      }
+      const key = norm(name);
+      const prior = assigned.has(key) ? assigned.get(key) : existing.get(key);
+      if (prior !== undefined && prior !== value) {
+        plan.skipped.push({ server, name, reason: 'conflict' });
+        continue;
+      }
+      if (!existing.has(key) || existing.get(key) === undefined) {
+        assigned.set(key, value);
+        plan.childEnv[name] = value;
+      }
+      names.push(name);
+    }
+    if (names.length > 0) plan.envVarNames[server] = names;
+  }
+  return plan;
+}
+
 // ── Spawn seam (injectable for verification without a real `codex` binary) ──
 
 /** The minimal child-process surface this adapter needs; satisfied by Node's ChildProcess. */
@@ -250,16 +314,22 @@ export class CodexCliAdapter implements AgentRuntimeAdapter {
   }
 
   /** Build the `codex exec` argv for one turn (visible for verification). */
-  buildExecArgs(session: { cwd: string; threadId?: string; model?: string; mcpServers?: Record<string, McpServerConfig> }): string[] {
+  buildExecArgs(session: { cwd: string; threadId?: string; model?: string; env?: Record<string, string>; mcpServers?: Record<string, McpServerConfig> }): string[] {
     const args = ['exec', this.options.jsonFlag ?? '--experimental-json'];
     const model = session.model ?? this.options.model;
     if (model) args.push('--model', model);
     if (session.mcpServers) {
+      const envPlan = planCodexMcpEnv(session.mcpServers, { ...process.env, ...session.env });
       for (const [name, cfg] of Object.entries(session.mcpServers)) {
-        if (!/^[a-zA-Z0-9_-]+$/.test(name) || !cfg.command) continue;
+        if (!MCP_SERVER_NAME_RE.test(name) || !cfg.command) continue;
         args.push('-c', `mcp_servers.${name}.command=${JSON.stringify(cfg.command)}`);
         if (cfg.args?.length) {
           args.push('-c', `mcp_servers.${name}.args=${JSON.stringify(cfg.args)}`);
+        }
+        // Names only — the values ride in the codex process environment (never argv).
+        const envVarNames = envPlan.envVarNames[name];
+        if (envVarNames?.length) {
+          args.push('-c', `mcp_servers.${name}.env_vars=${JSON.stringify(envVarNames)}`);
         }
       }
     }
@@ -288,10 +358,19 @@ export class CodexCliAdapter implements AgentRuntimeAdapter {
     const prompt = s.systemPrompt ? `${s.systemPrompt}\n\n${next}` : next;
     const bin = this.options.binPath ?? resolveCodexPath();
     const args = this.buildExecArgs(s);
+    const baseEnv: NodeJS.ProcessEnv = { ...process.env, ...s.env };
+    const envPlan = planCodexMcpEnv(s.mcpServers, baseEnv);
+    for (const skip of envPlan.skipped) {
+      yield {
+        type: 'status',
+        content: `MCP server "${skip.server}": env ${skip.name} not forwarded (${skip.reason})`,
+        data: { mcpEnvSkipped: skip },
+      };
+    }
     const spawnFn: SpawnFn = this.options.spawnFn ?? (spawn as unknown as SpawnFn);
     const child = spawnFn(bin, args, {
       cwd: s.cwd,
-      env: { ...process.env, ...s.env },
+      env: { ...baseEnv, ...envPlan.childEnv },
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     s.child = child;
