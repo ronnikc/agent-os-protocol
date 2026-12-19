@@ -43,6 +43,13 @@ import {
 } from './panel-routes/events-routes.js';
 import { handleWalletVaultRoutes } from './panel-routes/wallet-vault-routes.js';
 import { handleWorkbenchRoutes } from './panel-routes/workbench-routes.js';
+import { handleForgeRoutes } from './panel-routes/forge-routes.js';
+import {
+  ForgeBackgroundCaptureQueue,
+  ForgePermissionStore,
+  ForgeTrainingSupervisor,
+  SelfForgePromoter,
+} from '@agent-os/forge';
 import { BackgroundAgentRunner, CompanionPairingManager } from '@agent-os/lobby-server';
 import { LocalConcordiumVault } from '@agent-os-protocol/local-wallet';
 import { renderDiaryContext } from '../../packages/relay/src/spawn-prompt-context.js';
@@ -340,6 +347,10 @@ const workbenchPublisher = new WorkbenchPublicationCoordinator(join(USER_DATA_DI
   getTrustedSignerKeys: loadWorkbenchTrustedSignerKeys,
   prProvider: createGitHubPrProvider(),
 });
+const forgePermissionStore = new ForgePermissionStore(join(USER_DATA_DIR, 'forge', 'permissions.json'));
+const forgeCaptureQueue = new ForgeBackgroundCaptureQueue({ permissionStore: forgePermissionStore });
+const forgeTrainingSupervisor = new ForgeTrainingSupervisor();
+const forgePromoter = new SelfForgePromoter(join(USER_DATA_DIR, 'forge', 'selfforge-state.json'));
 const executionPolicyStore = new ExecutionPolicyStore();
 const LOCAL_EXECUTION_SURFACE = DESKTOP_MODE ? 'desktop' : 'local';
 // Companion grants stay valid only while the desktop-side execution grant behind them does.
@@ -3155,6 +3166,24 @@ const server = createServer(async (req, res) => {
       getActiveWorkspaceDir: () => activeWorkspaceDir,
       getMcpGatewayServer: resolveMcpGatewayServer,
       mcpGatewayStateDir: join(USER_DATA_DIR, 'workbench'),
+      onEvent: (type, payload) => {
+        panelEventBus.publish(type, payload);
+      },
+    })
+  ) {
+    return;
+  }
+
+  // Sprint 37.2.0 — Local LLM Forge, Datasets, Training Supervisor & SelfForge Promotion Gate
+  if (
+    await handleForgeRoutes(wave2RouteCtx, {
+      getSurface: () => LOCAL_EXECUTION_SURFACE,
+      getActiveWorkspaceDir: () => activeWorkspaceDir,
+      getTrustedSignerKeys: loadWorkbenchTrustedSignerKeys,
+      permissionStore: forgePermissionStore,
+      captureQueue: forgeCaptureQueue,
+      trainingSupervisor: forgeTrainingSupervisor,
+      promoter: forgePromoter,
       onEvent: (type, payload) => {
         panelEventBus.publish(type, payload);
       },

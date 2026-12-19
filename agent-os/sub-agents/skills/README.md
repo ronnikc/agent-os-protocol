@@ -10,7 +10,7 @@ Scan this index to find the right skill for a task. Each skill has a summary lin
 
 ## Skill Format (v1.1.0)
 
-All 135 bundled skills follow the unified v1.1.0 layered format with these mandatory sections:
+All 138 bundled skills follow the unified v1.1.0 layered format with these mandatory sections:
 
 | Section | Purpose |
 |---------|---------|
@@ -24,13 +24,14 @@ All 135 bundled skills follow the unified v1.1.0 layered format with these manda
 
 ---
 
-## Skill Registry (135 Skills)
+## Skill Registry (138 Skills)
 
-### Engineering & Integrations (36)
+### Engineering & Integrations (38)
 
 | Skill | File | Summary | Used by agents |
 |---|---|---|---|
 | `agent-registry-minting` | `agent-registry-minting/SKILL.md` | Anchor and update Agent Cards on the Concordium CIS-8004 Agent Registry, host verifiable card metadata, and diagnose on-chain rejections. | `age-of-jarls-player`, `game-economy-and-mcp-architect`, `identity`, `backend`, `api`, `infrastructure` |
+| `amd-rocm-vulkan-cuda-mlx-quantization-and-tool-harness` | `amd-rocm-vulkan-cuda-mlx-quantization-and-tool-harness/SKILL.md` | Profile AMD Strix Halo, CUDA, or MLX hosts, plan safe quantizations, constrain local tool calling with GBNF, repair 5 model dialects, or run 20-task qualification. | `local-gpu-inference-and-model-tuning-engineer` |
 | `api-contract-validation` | `api-contract-validation/SKILL.md` | Validate that frontend API clients, backend route handlers, and service layers agree strictly on request payloads, status codes, and response shapes. | `acp-ide-integration-engineer`, `api`, `crm-integration-engineer`, `graphql-realtime-architect`, `mcp-architect`, `runtime-adapter` |
 | `asset-prototyping` | `asset-prototyping/SKILL.md` | Create sandboxed UI wireframes, layout mockups, and local placeholder assets to accelerate visual alignment before frontend implementation. | `demo-architect`, `design`, `frontend` |
 | `build-validation` | `build-validation/SKILL.md` | Validate clean TypeScript compilation, workspace dependency graphs, and module import resolution across every package before committing. | `build-integrity`, `pipeline-specialist`, `polyglot-sdk-maintainer`, `rust-systems-engineer` |
@@ -56,6 +57,7 @@ All 135 bundled skills follow the unified v1.1.0 layered format with these manda
 | `personal-agent-launcher-and-5-tool-commerce` | `personal-agent-launcher-and-5-tool-commerce/SKILL.md` | Build and verify /launch/, dual Hosted + Dedicated funding UX, zero-preset Spend Control signing, gasless <10082,0> minting, and zero-npm 5-tool runners. | `isolated-browser-wallet-signer-engineer`, `personal-agent-commerce-engineer`, `thread-workbench-and-commerce-mcp-engineer`, `x402-merchant-and-marketplace-architect`, `walletconnect-multichain-agent-architect`, `commerce-payments` |
 | `polyglot-concordium-and-pq-sdks` | `polyglot-concordium-and-pq-sdks/SKILL.md` | Integrate fail-closed pinned or 1-line Concordium on-chain account verifiers and optional post-quantum companion SDKs across TypeScript, Go, Rust, and Python. | `concordium-go-sdk-specialist`, `concordium-rust-sdk-specialist`, `polyglot-sdk-maintainer`, `python-ai-framework-specialist`, `rust-systems-engineer`, `go-distributed-systems-engineer` |
 | `procedural-dungeon-and-tactical-combat` | `procedural-dungeon-and-tactical-combat/SKILL.md` | Design seeded RPG dungeon crawlers with torchlight risk-reward fog, turn-based squad combat intent telegraphs, stagger interrupts, crafting forges, and AI combat advisors. | `game-rpg-dungeon-and-combat-designer`, `game-canvas-and-rendering-engineer`, `game-simulation-and-balance-engineer` |
+| `repo-and-multi-source-dataset-forging-for-unsloth` | `repo-and-multi-source-dataset-forging-for-unsloth/SKILL.md` | Compile repositories, git diffs, docs, diaries, and skill patches into redacted SFT/DPO/GRPO datasets, manage opt-in background capture, or export safe Colab/Kaggle notebooks. | `dataset-curation-and-forge-engineer` |
 | `service-pattern` | `service-pattern/SKILL.md` | Implement new backend services or review existing business-logic layers for clean separation of concerns, error typing, and testability. | `backend`, `crm-integration-engineer`, `drupal-specialist`, `joomla-specialist` |
 | `skill-maintenance` | `skill-maintenance/SKILL.md` | Author, update, and lint bundled skill definitions to maintain schema compliance, accurate triggers, clear workflows, and clean catalog copy. | `code-review`, `documentation` |
 | `source-driven-development` | `source-driven-development/SKILL.md` | Verify current framework APIs and library semantics directly against installed types and docs before implementing React, Node, or test code. | `accessibility`, `api`, `backend`, `documentation`, `frontend`, `research` |
@@ -110,7 +112,7 @@ All 135 bundled skills follow the unified v1.1.0 layered format with these manda
 | `x402-cross-chain-buyer-proofs-and-vop` | `x402-cross-chain-buyer-proofs-and-vop/SKILL.md` | Verify multi-network x402 buyer-requirements, attach Concordium ZKP buyer proofs on Concordium, Base, or Solana, and enforce EU VoP and Pay-Once guards. | `commerce-payments`, `concordium-pll-and-x402-engineer`, `solana-onchain-policy-and-multisig-auditor`, `spend-control-and-order-engine-architect`, `payment-compliance-vop-specialist` |
 | `x402-service-merchant-and-marketplace` | `x402-service-merchant-and-marketplace/SKILL.md` | Build, publish, or verify Concordium and multi-chain x402 paid AI services, Seller Studio (/services/), on-chain settlement verification, pending recovery, and Avatar Studio. | `thread-workbench-and-commerce-mcp-engineer`, `x402-delivery-recovery-and-lifecycle-auditor`, `x402-merchant-and-marketplace-architect`, `personal-agent-commerce-engineer`, `commerce-payments` |
 
-### Quality & Security (33)
+### Quality & Security (34)
 
 | Skill | File | Summary | Used by agents |
 |---|---|---|---|
@@ -142,6 +144,7 @@ All 135 bundled skills follow the unified v1.1.0 layered format with these manda
 | `soc-alert-triage-ioc-and-case-response` | `soc-alert-triage-ioc-and-case-response/SKILL.md` | Triage SIEM alerts across SOC1 and SOC2 tiers, extract and defang IOCs offline, issue user verification challenges, and gate EDR containment actions behind signed DecisionReceipts. | `detection-engineering-architect`, `soc-triage-and-cti-analyst`, `incident-responder`, `security` |
 | `solana-fizzl-limits-merkle-and-squads-v4` | `solana-fizzl-limits-merkle-and-squads-v4/SKILL.md` | Read Solana fizzl-limits v1/v2 spending policies on-chain, verify PDA binding, Merkle seller proofs, mint owners, and Squads v4 upgrade posture directly from RPC. | `solana-onchain-policy-and-multisig-auditor`, `concordium-pll-and-x402-engineer`, `security`, `commerce-payments` |
 | `tdd-discipline` | `tdd-discipline/SKILL.md` | Drive every feature and bug fix through strict Red-Green-Refactor cycles so tests define expected behavior before implementation begins. | `api`, `backend`, `code-audit-falsifier`, `concordium-smart-contract-engineer`, `e2e-architect`, `frontend` |
+| `unsloth-rocm-qlora-grpo-and-selfforge-promotion` | `unsloth-rocm-qlora-grpo-and-selfforge-promotion/SKILL.md` | Configure MoE-safe LoRA/QLoRA/DPO/GRPO jobs, audit training dependency licenses, supervise local GPU training runs, or execute receipt-bound SelfForge model promotions and rollbacks. | `local-llm-finetuning-and-eval-specialist` |
 | `verifiable-decision-receipts` | `verifiable-decision-receipts/SKILL.md` | Implement and verify non-custodial Ed25519, ES256, and Concordium DecisionReceipts, canonical terms digests, mandate gates, and signed execution. | `backend`, `commerce-payments`, `concordium-go-sdk-specialist`, `enterprise-sso-rbac-architect`, `frontend`, `gamemaster-treasury-and-league-operator` |
 | `verification-gate` | `verification-gate/SKILL.md` | Run concrete verification commands and inspect real outputs before claiming any feature, bug fix, build, or pull request is complete. | `harness-optimization-engineer`, `runtime-adapter`, `sprint-gate-enforcer`, `backend`, `frontend`, `api` |
 | `vulnerability-auditing` | `vulnerability-auditing/SKILL.md` | Scan third-party dependencies for known security advisories, triage real exploitability, and apply safe, minimal version upgrades. | `concordium-contract-auditor`, `crypto-asset-discovery-auditor`, `detection-engineering-architect`, `infrastructure`, `pipeline-specialist`, `security` |

@@ -141,7 +141,7 @@ async function main() {
       assert.equal(scriptDirective!.includes("'unsafe-inline'"), false, 'script-src must not allow unsafe-inline');
       assert.equal(conf.bundle.resources['../../../dist/workbench-ui/'], 'dist/workbench-ui/');
       assert.equal(conf.bundle.longDescription.includes('69 specialist AI agents'), false, 'stale catalog count in tauri.conf.json');
-      assert.ok(conf.bundle.longDescription.includes('135 specialist AI agents'));
+      assert.ok(conf.bundle.longDescription.includes('138 specialist AI agents'));
     });
 
     await check('resolveRuntimePaths and resolvePanelAssetTarget enforce legacy default, ?legacy=1 override, fallback, and traversal block', () => {

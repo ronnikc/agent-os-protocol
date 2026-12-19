@@ -30,6 +30,7 @@
  *   agent-os cbom [dir] [--json]    Offline CycloneDX 1.6 CBOM & quantum-risk scanner (or --mcp stdio server)
  *   agent-os soc <iocs|triage|validate-rule|msv|--mcp>  MSV-gated SOC triage & Detection-as-Code engine
  *   agent-os pay <slug-or-url|status|recover|budget>    Governed autonomous x402 payment & recovery CLI
+ *   agent-os forge <hardware|export-repo|ingest|capture|dataset|notebook|tune|quantize|train|qualify-model|promote>  Local LLM Forge CLI
  */
 
 import { execFileSync, spawn } from 'node:child_process';
@@ -280,7 +281,10 @@ switch (cmd) {
   case 'pay':
     delegateTsx('agent-os/scripts/pay-cli.ts', rest);
     break;
+  case 'forge':
+    delegateTsx('agent-os/scripts/forge-cli.ts', rest);
+    break;
   default:
-    console.log('Usage: agent-os <init|setup|doctor|panel|lobby|relay|eval|facilitator|wallet|commerce|pay|cmp-mcp|mcp-proxy|airgap|acp|run|replay|install|list|remove|models|harness|concordium|roster|policy|compose|connect|memory|cbom|soc|demo-phase4|verify-receipt|audit|marketplace|compliance> [options]');
+    console.log('Usage: agent-os <init|setup|doctor|panel|lobby|relay|eval|facilitator|wallet|commerce|pay|forge|cmp-mcp|mcp-proxy|airgap|acp|run|replay|install|list|remove|models|harness|concordium|roster|policy|compose|connect|memory|cbom|soc|demo-phase4|verify-receipt|audit|marketplace|compliance> [options]');
     process.exit(cmd === '--help' || cmd === '-h' || !cmd ? 0 : 1);
 }
