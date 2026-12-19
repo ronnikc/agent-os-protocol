@@ -3,13 +3,15 @@
 
 /**
  * Modular provider model discovery route — `GET /api/v1/agent-lobby/lobbies/:id/providers/:provider/models`.
- * Supports OpenAI, Anthropic, Google Gemini (`x-goog-api-key`), and OpenAI-compatible gateways.
+ * Supports OpenAI, Anthropic, Google Gemini (`x-goog-api-key`), xAI / Grok (api.x.ai guard), and OpenAI-compatible gateways.
  */
 
 import type { IncomingMessage } from 'node:http';
 import type { LobbyStore } from '../store.js';
 import { resolveProviderKey } from '../providers/key-custody.js';
 import { authorizeLobbyManager } from '../auth/lobbyAuthz.js';
+import { isXaiProviderId } from '@agent-os-protocol/protocol-core';
+import { listXaiModels } from '@agent-os/providers';
 
 export interface ProviderModelsRouteContext {
   path: string;
@@ -43,6 +45,24 @@ export async function handleProviderModelsRoute(ctx: ProviderModelsRouteContext)
   }
 
   try {
+    if (isXaiProviderId(provider)) {
+      // xAI key only ever goes to https://api.x.ai (or an opted-in public https gateway): the
+      // guard, timeout, size/entry caps and fallback live in listXaiModels. Never falls through
+      // to the generic OpenAI branch below (which would send the xAI key to api.openai.com).
+      const result = await listXaiModels({
+        apiKey: resolved.apiKey,
+        ...(resolved.baseUrl ? { baseUrl: resolved.baseUrl } : {}),
+        fetchFn,
+        bypassCache: true,
+      });
+      json({
+        models: [...result.models].sort(),
+        source: result.source,
+        ...(result.code ? { code: result.code } : {}),
+        ...(result.warning ? { warning: result.warning } : {}),
+      });
+      return true;
+    }
     if (provider === 'openai') {
       const resModels = await fetchFn('https://api.openai.com/v1/models', {
         headers: { Authorization: `Bearer ${resolved.apiKey}` },

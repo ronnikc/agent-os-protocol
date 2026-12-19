@@ -37,7 +37,9 @@ export const SANDBOX_SENSITIVE_ENV_PREFIX_RE =
  */
 export const SANDBOX_SECRET_ENV_VALUE_PATTERNS: readonly RegExp[] = [
   /(?<![A-Za-z0-9_])sk-[A-Za-z0-9_-]{12,}/, // OpenAI / Anthropic (sk-ant-…) / DeepSeek / OpenRouter
-  /(?<![A-Za-z0-9_])xai-[A-Za-z0-9_-]{16,}/, // xAI
+  // xAI: `xai-` + >= 20 alphanumerics. Boundary excludes only alphanumerics so `FOO_xai-…` is caught,
+  // while `maxai-…` and path segments like `/xai-compatible-gateway-v1` are not (Rust parity).
+  /(?<![A-Za-z0-9])xai-[A-Za-z0-9]{20}/,
   /(?<![A-Za-z0-9_])gh[pousr]_[A-Za-z0-9]{16,}/, // GitHub classic tokens
   /(?<![A-Za-z0-9_])github_pat_[A-Za-z0-9_]{16,}/, // GitHub fine-grained PAT
   /(?<![A-Za-z0-9_])glpat-[A-Za-z0-9_-]{16,}/, // GitLab PAT

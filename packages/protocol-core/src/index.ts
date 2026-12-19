@@ -26,6 +26,7 @@ export * from './approvals-inbox.js';
 export * from './decision-receipts.js';
 export * from './audit-bundle.js';
 export * from './machine-setup.js';
+export * from './provider-endpoint-guard.js';
 export * from './signing-providers.js';
 export * from './task-verifiers.js';
 export * from './setup-blueprints.js';

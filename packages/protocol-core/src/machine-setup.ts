@@ -10,6 +10,13 @@
  */
 
 import { execFileSync } from 'node:child_process';
+import {
+  isMetadataEndpointHost,
+  isXaiProviderId,
+  resolveXaiBaseUrlSafely,
+  scrubSecretFromText,
+  type EndpointLookup,
+} from './provider-endpoint-guard.js';
 
 export type SupportedPlatform = 'win32' | 'darwin' | 'linux';
 
@@ -308,6 +315,7 @@ export function inspectMachinePrerequisites(opts: InspectMachineOptions = {}): M
     ANTHROPIC_API_KEY: Boolean(env.ANTHROPIC_API_KEY?.trim()),
     OPENAI_API_KEY: Boolean(env.OPENAI_API_KEY?.trim()),
     GEMINI_API_KEY: Boolean(env.GEMINI_API_KEY?.trim()),
+    XAI_API_KEY: Boolean(env.XAI_API_KEY?.trim()),
     OLLAMA_BASE_URL: Boolean(env.OLLAMA_BASE_URL?.trim()),
     LMSTUDIO_BASE_URL: Boolean(env.LMSTUDIO_BASE_URL?.trim()),
   };
@@ -357,6 +365,10 @@ export interface TestProviderConnectionParams {
   testToolCalling?: boolean;
   timeoutMs?: number;
   fetchFn?: typeof fetch;
+  /** Env consulted by destination guards (e.g. `XAI_ALLOW_CUSTOM_BASE_URL`); defaults to `process.env`. */
+  env?: NodeJS.ProcessEnv;
+  /** DNS seam for the xAI custom-base-URL resolution check. */
+  lookup?: EndpointLookup;
 }
 
 export interface TestProviderConnectionResult {
@@ -379,6 +391,7 @@ const DEFAULT_BASE_URLS: Record<string, string> = {
   'anthropic-compatible': 'https://api.anthropic.com',
   'openai-compatible': 'https://api.openai.com/v1',
   'gemini-compatible': 'https://generativelanguage.googleapis.com/v1beta',
+  'xai-compatible': 'https://api.x.ai/v1',
 };
 
 const LOCAL_ONLY_PROVIDERS = new Set(['unsloth-local', 'ollama-local', 'lmstudio-local']);
@@ -391,11 +404,39 @@ export async function testProviderConnection(
   params: TestProviderConnectionParams,
 ): Promise<TestProviderConnectionResult> {
   const startedAt = Date.now();
-  const providerId = (params.providerId || 'unsloth-local').trim();
-  const baseUrl = (params.baseUrl || DEFAULT_BASE_URLS[providerId] || 'http://127.0.0.1:8888').replace(/\/+$/, '');
+  const rawProviderId = (params.providerId || 'unsloth-local').trim();
+  const isXai = isXaiProviderId(rawProviderId);
+  const providerId = isXai ? 'xai-compatible' : rawProviderId;
   const fetchFn = params.fetchFn ?? fetch;
   const timeoutMs = Math.max(1_000, Math.min(30_000, params.timeoutMs ?? 8_000));
   const isLocalPreset = LOCAL_ONLY_PROVIDERS.has(providerId);
+  const refused = (baseUrl: string, detail: string, error: string): TestProviderConnectionResult => ({
+    ok: false,
+    providerId,
+    baseUrl,
+    model: params.model || '',
+    reachable: false,
+    models: [],
+    toolCallingSupported: false,
+    toolCallDetail: detail,
+    latencyMs: Date.now() - startedAt,
+    error,
+  });
+
+  // Never invent a destination for a key: a provider with no explicit base URL and no known
+  // default is refused (previously this fell back to http://127.0.0.1:8888 and sent the key there).
+  const defaultBase = DEFAULT_BASE_URLS[providerId];
+  if (!params.baseUrl && !defaultBase) {
+    return refused('', 'No base URL', `Provider "${providerId}" has no default endpoint; supply a baseUrl.`);
+  }
+  let baseUrl = (params.baseUrl || defaultBase).replace(/\/+$/, '');
+
+  // xAI: the key may only go to https://api.x.ai (or an opted-in public https gateway).
+  if (isXai) {
+    const guard = await resolveXaiBaseUrlSafely(baseUrl, { env: params.env ?? process.env, lookup: params.lookup });
+    if (!guard.ok) return refused(baseUrl.replace(/\/\/[^/@]*@/, '//'), 'Blocked xAI endpoint', `${guard.code}: ${guard.reason}`);
+    baseUrl = guard.baseUrl.replace(/\/+$/, '');
+  }
 
   // SSRF / protocol safety check
   if (isLocalPreset && !isLoopbackEndpoint(baseUrl)) {
@@ -412,6 +453,15 @@ export async function testProviderConnection(
       error: `Local provider "${providerId}" must use a loopback URL (127.0.0.1 / localhost / ::1).`,
     };
   }
+  // Cloud metadata endpoints never receive a provider key, whatever the provider.
+  try {
+    if (isMetadataEndpointHost(new URL(baseUrl).hostname)) {
+      return refused(baseUrl, 'Blocked metadata endpoint', 'Provider endpoints must not target cloud metadata services.');
+    }
+  } catch {
+    return refused('', 'Invalid base URL', 'Provider base URL is not a valid absolute URL.');
+  }
+
   if (!isLocalPreset && !isLoopbackEndpoint(baseUrl) && !baseUrl.startsWith('https://')) {
     return {
       ok: false,
@@ -526,7 +576,7 @@ export async function testProviderConnection(
           toolCallingSupported: false,
           toolCallDetail: `HTTP ${res.status}`,
           latencyMs: Date.now() - startedAt,
-          error: `Provider returned HTTP ${res.status}: ${text.slice(0, 200)}`,
+          error: `Provider returned HTTP ${res.status}: ${scrubSecretFromText(text, params.apiKey).slice(0, 200)}`,
         };
       }
       reachable = true;
@@ -585,7 +635,7 @@ export async function testProviderConnection(
         toolCallingSupported: false,
         toolCallDetail: `HTTP ${res.status}`,
         latencyMs: Date.now() - startedAt,
-        error: `Provider returned HTTP ${res.status}: ${text.slice(0, 200)}`,
+        error: `Provider returned HTTP ${res.status}: ${scrubSecretFromText(text, params.apiKey).slice(0, 200)}`,
       };
     }
     reachable = true;
@@ -617,7 +667,7 @@ export async function testProviderConnection(
       toolCallingSupported: false,
       toolCallDetail: 'Connection probe failed',
       latencyMs: Date.now() - startedAt,
-      error: err instanceof Error ? err.message : String(err),
+      error: scrubSecretFromText(err instanceof Error ? err.message : String(err), params.apiKey),
     };
   }
 }

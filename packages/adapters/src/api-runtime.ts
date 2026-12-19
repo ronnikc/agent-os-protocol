@@ -28,6 +28,7 @@ import {
   GeminiCompatibleProvider,
   LocalOfflineProvider,
   OpenAICompatibleProvider,
+  XaiCompatibleProvider,
 } from '@agent-os/providers';
 import { randomUUID } from 'node:crypto';
 import type { LocalToolDefinition, LocalWorkspaceToolExecutor } from './local-tools.js';
@@ -69,6 +70,11 @@ export interface ApiRuntimeConfig {
   apiKey: string;
   /** Injected fetch for tests; defaults to the provider's global fetch. */
   fetchFn?: typeof fetch;
+  /**
+   * Env consulted by provider destination guards (e.g. `XAI_ALLOW_CUSTOM_BASE_URL`); defaults to
+   * `process.env`. Never used to read keys here — the key is `apiKey`.
+   */
+  providerEnv?: NodeJS.ProcessEnv;
   /** Max output tokens (Anthropic requires it; forwarded to the provider). */
   maxTokens?: number;
   guardedCompletion?: (request: AgentCompletionRequest, complete: (request: AgentCompletionRequest) => Promise<AgentCompletionResult>) => Promise<AgentCompletionResult>;
@@ -124,9 +130,13 @@ interface Session {
 }
 
 /** Build the concrete provider for a config, with the key injected (never read from env). */
-function providerFor(provider: ProviderConfig, apiKey: string, cfg: Pick<ApiRuntimeConfig, 'fetchFn' | 'maxTokens'>): ModelProviderAdapter {
+function providerFor(provider: ProviderConfig, apiKey: string, cfg: Pick<ApiRuntimeConfig, 'fetchFn' | 'maxTokens' | 'providerEnv'>): ModelProviderAdapter {
   const opts = { fetchFn: cfg.fetchFn, ...(apiKey ? { apiKey } : {}) };
   if (provider.id === 'openai-compatible') return new OpenAICompatibleProvider(opts);
+  // xAI / Grok: OpenAI wire (Bearer, /chat/completions, function tools) behind the api.x.ai guard.
+  if (provider.id === 'xai-compatible') {
+    return new XaiCompatibleProvider({ ...opts, ...(cfg.providerEnv ? { env: cfg.providerEnv } : {}) });
+  }
   if (provider.id === 'gemini-compatible') return new GeminiCompatibleProvider({ ...opts, maxTokens: cfg.maxTokens });
   if (provider.id === 'ollama-local') {
     return new LocalOfflineProvider({
@@ -321,7 +331,12 @@ async function buildToolsForProvider(
     }
     return true;
   });
-  if (providerId === 'openai-compatible' || providerId === 'ollama-local' || providerId === 'lmstudio-local') {
+  if (
+    providerId === 'openai-compatible' ||
+    providerId === 'xai-compatible' ||
+    providerId === 'ollama-local' ||
+    providerId === 'lmstudio-local'
+  ) {
     return available.map(d => ({
       type: 'function',
       function: {
@@ -603,7 +618,7 @@ export class ApiRuntimeAdapter implements AgentRuntimeAdapter {
       let assistant = '';
       let streamFailed = false;
       try {
-        for await (const ev of this.provider.stream({ messages, stream: true })) {
+        for await (const ev of this.provider.stream({ messages, stream: true, signal: activeTurn.signal })) {
           if (s.aborted || activeTurn.signal.aborted) {
             s.messages.length = priorMessageCount;
             yield { type: 'error', content: 'aborted' };

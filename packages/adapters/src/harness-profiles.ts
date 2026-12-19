@@ -53,7 +53,8 @@ export function classifyModelCapabilityTier(
   if (
     normProvider === 'anthropic-compatible' ||
     normProvider === 'openai-compatible' ||
-    normProvider === 'gemini-compatible'
+    normProvider === 'gemini-compatible' ||
+    normProvider === 'xai-compatible'
   ) {
     return normModel ? 'mid-tier' : 'frontier';
   }

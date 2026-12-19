@@ -23,6 +23,7 @@ import {
 import {
   XAI_CURATED_FALLBACK_MODELS,
   assertNoInlineSecret,
+  clearXaiModelDiscoveryCache,
   listXaiModels,
   loadProviderConfigsFromEnv,
   providerRegistry,
@@ -46,6 +47,7 @@ import {
   runDefensiveRedBlueSweep,
   runFormalInvariantVerifier,
 } from '@agent-os/loop';
+import { runXaiProviderChecks } from './verify-phase37-xai-provider-checks.js';
 
 let passed = 0;
 let failed = 0;
@@ -109,6 +111,7 @@ async function main(): Promise<void> {
   });
 
   await check('xAI live model discovery supports live response, timeout abort, and curated fallback', async () => {
+    clearXaiModelDiscoveryCache();
     const live = await listXaiModels({
       apiKey: 'xai-test-key-0123456789abcdef',
       fetchFn: async () =>
@@ -123,6 +126,7 @@ async function main(): Promise<void> {
     const timedOut = await listXaiModels({
       apiKey: 'xai-test-key-0123456789abcdef',
       timeoutMs: 60,
+      bypassCache: true,
       fetchFn: async (_url, init) =>
         new Promise((_res, rej) => {
           init?.signal?.addEventListener('abort', () => {
@@ -139,7 +143,12 @@ async function main(): Promise<void> {
     const noKey = await listXaiModels({ env: {} });
     assert.equal(noKey.source, 'fallback');
     assert.deepEqual(noKey.models, [...XAI_CURATED_FALLBACK_MODELS]);
+    clearXaiModelDiscoveryCache();
   });
+
+  // Sprint 37.4.0 fix wave (C1): xAI end to end — runtimes, base-URL guard, streaming tool calls,
+  // abort, discovery caps/cache, testProviderConnection, setup route, proxy origin pinning, detectors.
+  await runXaiProviderChecks(check);
 
   await check('HybridFeastRouter makes ZERO provider calls on denied escalation, budget exhaustion, or disabled frontier', async () => {
     const router = new HybridFeastRouter();
