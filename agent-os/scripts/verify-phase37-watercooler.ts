@@ -26,13 +26,14 @@
 
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http';
 import { createServer as createNetServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
-import type { AgentRuntimeAdapter, LobbyMember, LobbySession, RuntimeEvent, StartAgentConfig } from '@agent-os-protocol/protocol-core';
+import { delimiter, join, resolve } from 'node:path';
+import type { AgentRuntimeAdapter, LobbySession, RuntimeEvent, StartAgentConfig } from '@agent-os-protocol/protocol-core';
 import { LobbyClient } from '@agent-os-protocol/lobby-client';
+import { CodexCliAdapter } from '@agent-os/adapters';
 import {
   InMemoryLobbyStore,
   WATERCOOLER_ACL_ISOLATED_CODE,
@@ -49,6 +50,8 @@ import {
   type InsightBeacon,
 } from '@agent-os/lobby-server';
 import { issueSessionToken } from '../../packages/lobby-server/src/auth/identityProof.js';
+// The lobby member row is a lobby-server model (not a shared protocol-core type).
+import type { LobbyMember } from '../../packages/lobby-server/src/models.js';
 import { WATERCOOLER_HOSTED_DENIED_CODE, createLocalWatercoolerRuntime, handleWatercoolerRoutes } from './panel-routes/watercooler-routes.js';
 import { MultiplexedAgentHost } from '../../packages/relay/src/agent-host.js';
 import { LobbyMcpServer, createHttpLobbyMcpBackend } from '../../packages/relay/src/lobby-mcp-server.js';
@@ -62,6 +65,35 @@ import {
 } from '../../packages/relay/src/watercooler-turn-context.js';
 
 const REPO_ROOT = resolve(import.meta.dirname, '..', '..');
+const TSX_CLI = join(REPO_ROOT, 'node_modules', 'tsx', 'dist', 'cli.mjs');
+const LOBBY_MCP_SERVER = join(REPO_ROOT, 'packages', 'relay', 'src', 'lobby-mcp-server.ts');
+const FAKE_CODEX = join(REPO_ROOT, 'agent-os', 'scripts', 'fixtures', 'fake-codex.mjs');
+
+/** Put a `codex` shim (POSIX sh → the fake-codex fixture on this Node) in a fresh bin dir. */
+function installFakeCodex(dir: string): string {
+  const binDir = join(dir, 'fake-codex-bin');
+  mkdirSync(binDir, { recursive: true });
+  const shim = join(binDir, 'codex');
+  writeFileSync(shim, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(FAKE_CODEX)} "$@"\n`);
+  chmodSync(shim, 0o755);
+  return binDir;
+}
+
+interface FakeCodexLogEntry {
+  argv: string[];
+  prompt: string;
+  mcp: Array<{ server: string; response?: { result?: { content?: Array<{ text: string }>; isError?: boolean } }; error?: string }>;
+  envHasWatercoolerToken: boolean;
+}
+
+function readFakeCodexLog(file: string): FakeCodexLogEntry[] {
+  if (!existsSync(file)) return [];
+  return readFileSync(file, 'utf8')
+    .split('\n')
+    .filter((l) => l.trim())
+    .map((l) => JSON.parse(l) as FakeCodexLogEntry);
+}
+
 let passed = 0;
 let failed = 0;
 
@@ -985,8 +1017,7 @@ async function turnContextSuite(): Promise<void> {
 // ── C. real Panel ───────────────────────────────────────────────────────────
 
 function bootPanel(port: number, env: Record<string, string>): ChildProcess {
-  const tsxCli = join(REPO_ROOT, 'node_modules', 'tsx', 'dist', 'cli.mjs');
-  return spawn(process.execPath, [tsxCli, join(REPO_ROOT, 'agent-os', 'scripts', 'agent-os-panel-server.ts'), '--no-relay', '--port', String(port)], {
+  return spawn(process.execPath, [TSX_CLI, join(REPO_ROOT, 'agent-os', 'scripts', 'agent-os-panel-server.ts'), '--no-relay', '--port', String(port)], {
     cwd: REPO_ROOT,
     env: { ...process.env, AGENT_OS_PANEL_NO_OPEN: '1', AGENT_OS_LOBBY_URL: '', XAI_API_KEY: '', ...env },
     stdio: 'ignore',
@@ -1145,6 +1176,52 @@ async function panelSuite(tmp: string): Promise<void> {
         const payload = JSON.parse((call?.result as { content: Array<{ text: string }> }).content[0].text);
         assert.equal(payload.informational_only, true, JSON.stringify(payload));
         assert.deepEqual(new Set(payload.beacons.map((b: { roomId: string }) => b.roomId)), new Set(['general', 'secops']));
+        // Same tool under the Codex runtime: the real Codex CLI adapter launches the REAL Lobby MCP
+        // server through a fake `codex` on PATH that scrubs MCP env exactly like Codex does.
+        if (process.platform === 'win32') {
+          console.log('    (codex leg skipped on Windows: the fake codex is a POSIX shell shim)');
+        } else {
+          const codexDir = join(tmp, 'codex-mcp');
+          const binDir = installFakeCodex(codexDir);
+          const codexLog = join(codexDir, 'codex.log');
+          const savedPath = process.env.PATH;
+          process.env.PATH = `${binDir}${delimiter}${savedPath ?? ''}`;
+          try {
+            const adapter = new CodexCliAdapter();
+            const handle = await adapter.startAgent({
+              cwd: REPO_ROOT,
+              env: {
+                FAKE_CODEX_LOG: codexLog,
+                FAKE_CODEX_MCP_CALL: JSON.stringify({ name: 'watercooler_recall', arguments: { query: 'payments retry bug', top_k: 5 } }),
+              },
+              // Exactly the shape the Panel gives multiplexed agents (agent-os-panel-server startAgent).
+              mcpServers: {
+                'agent-os-lobby': {
+                  command: process.execPath,
+                  args: [TSX_CLI, LOBBY_MCP_SERVER, '--stdio', '--lobby-url', `http://localhost:${port}`, '--lobby-id', lobbyId, '--agent-id', agentId, '--agent-role', 'backend', '--workspace', REPO_ROOT],
+                  env: { AGENT_OS_WATERCOOLER_AGENT_TOKEN: token },
+                },
+              },
+            });
+            await adapter.sendInput(handle, { type: 'user', content: 'use the watercooler' });
+            const events: RuntimeEvent[] = [];
+            for await (const e of adapter.readOutput(handle)) events.push(e);
+            await adapter.stopAgent(handle);
+            assert.ok(!events.some((e) => e.type === 'error'), JSON.stringify(events));
+            const [entry] = readFakeCodexLog(codexLog);
+            assert.ok(entry, 'fake codex ran');
+            assert.ok(!entry.argv.some((a) => a.includes(token)), 'the agent token never rides on the codex argv');
+            assert.ok(entry.argv.includes('mcp_servers.agent-os-lobby.env_vars=["AGENT_OS_WATERCOOLER_AGENT_TOKEN"]'), entry.argv.join(' '));
+            const mcpResult = entry.mcp[0]?.response?.result;
+            assert.ok(mcpResult && !mcpResult.isError, JSON.stringify(entry.mcp));
+            const viaCodex = JSON.parse(mcpResult!.content![0].text);
+            assert.equal(viaCodex.informational_only, true);
+            assert.equal(viaCodex.agent_id, agentId);
+            assert.deepEqual(new Set(viaCodex.beacons.map((b: { roomId: string }) => b.roomId)), new Set(['general', 'secops']));
+          } finally {
+            process.env.PATH = savedPath;
+          }
+        }
         // Revoke secops → gone on the very next call (no cached access).
         assert.equal((await api(port, 'POST', wc('/members'), { roomId: 'secops', memberId: agentId, action: 'revoke' })).status, 200);
         const r2 = await recall('payments retry bug', agentHeaders);
@@ -1266,6 +1343,137 @@ async function panelSuite(tmp: string): Promise<void> {
   }
 }
 
+// ── E. AC3 legacy Local Mode: per-agent relay processes ─────────────────────
+
+async function legacyRelaySuite(tmp: string): Promise<void> {
+  console.log('\n  E. AC3 legacy Local Mode (AGENT_OS_MULTIPLEX_AGENTS=0 per-agent relay processes)');
+  if (process.platform === 'win32') {
+    console.log('  - skipped on Windows: the fake codex runtime is a POSIX shell shim');
+    return;
+  }
+  const dir = join(tmp, 'legacy');
+  const binDir = installFakeCodex(dir);
+  const codexLog = join(dir, 'codex.log');
+  const agentTokenSecret = 'wc-legacy-agent-secret-0123456789abcdef';
+  const port = await getFreePort();
+  const relayPortBase = await getFreePort();
+  const env = {
+    AGENT_OS_USER_DATA_DIR: join(dir, 'user-data'),
+    AGENT_OS_ACTIVE_WORKSPACE_DIR: join(dir, 'ws'),
+    AGENT_OS_WATERCOOLER_AGENT_TOKEN_SECRET: agentTokenSecret,
+    AGENT_OS_MULTIPLEX_AGENTS: '0',
+    AGENT_OS_RUNTIME: 'codex-cli',
+    AGENT_OS_AGENT_RELAY_PORT_BASE: String(relayPortBase),
+    PATH: `${binDir}${delimiter}${process.env.PATH ?? ''}`,
+    FAKE_CODEX_LOG: codexLog,
+  };
+  const panel = bootPanel(port, env);
+  let slug = '';
+  let operator: LobbyClient | null = null;
+  try {
+    await waitForPanel(port, panel);
+    const ctx = await api(port, 'GET', '/api/watercooler/context');
+    const lobbyId = String(ctx.json.lobbyId);
+    const wc = (qs = '') => `/api/v1/agent-lobby/lobbies/${encodeURIComponent(lobbyId)}/watercooler${qs}`;
+    const agents = await api(port, 'GET', '/api/agents');
+    // The first discovered agent gets relay port = AGENT_OS_AGENT_RELAY_PORT_BASE + 0 (a free port).
+    slug = String(agents.json.agents?.[0]?.slug ?? '');
+    assert.ok(slug, agents.text);
+
+    // An operator-side participant to talk to the agent over the local lobby socket.
+    operator = new LobbyClient({
+      lobbyUrl: `http://127.0.0.1:${port}`,
+      lobbyId,
+      register: { type: 'lobby-register', display_name: 'wc-legacy-operator', participant_type: 'human' },
+      heartbeatMs: 0,
+      reconnect: false,
+    });
+    let operatorId = '';
+    operator.onMessage((m) => {
+      if (m.type === 'lobby-registered') operatorId = m.agent_id;
+    });
+    await operator.connect();
+    await waitFor(() => Boolean(operatorId), 10_000, 'operator registration');
+
+    let memberId = '';
+    await check('legacy spawn: the per-agent relay joins the local lobby with the runtime from a fake `codex` on PATH', async () => {
+      const started = await api(port, 'POST', '/api/agents/start', { slug, runtime: 'codex-cli' });
+      assert.equal(started.status, 200, started.text);
+      assert.notEqual(started.json.mode, 'multiplexed');
+      const deadline = Date.now() + 90_000;
+      while (!memberId && Date.now() < deadline) {
+        const roster = await api(port, 'GET', `/api/v1/agent-lobby/lobbies/${encodeURIComponent(lobbyId)}/agents`);
+        const row = (roster.json.agents ?? []).find((a: { display_name: string; agent_role?: string }) => a.display_name === slug && a.agent_role === slug);
+        if (row) memberId = String(row.agent_id);
+        else await sleep(250);
+      }
+      assert.ok(memberId, 'legacy relay registered on the local lobby');
+      assert.notEqual(memberId, slug, 'legacy relays get a lobby-assigned member id');
+    });
+    if (!memberId) return;
+
+    const room = await api(port, 'POST', '/api/rooms', { room_id: 'legacy-ops', name: 'Legacy Ops' });
+    assert.ok(room.status === 201 || room.status === 200, room.text);
+    assert.equal((await api(port, 'POST', wc(), { roomId: 'general', summary: 'checkout latency fixed by caching tax tables', tags: ['checkout'] })).status, 201);
+    assert.equal((await api(port, 'POST', wc(), { roomId: 'legacy-ops', summary: 'checkout latency private ops escalation note', tags: ['checkout'] })).status, 201);
+    assert.equal((await api(port, 'POST', wc('/members'), { roomId: 'general', memberId, action: 'grant' })).status, 200);
+
+    await check('agent-recall binds a legacy principal only to ITS relay\'s lobby member (403 otherwise)', async () => {
+      const token = deriveWatercoolerAgentToken(agentTokenSecret, slug);
+      const recall = (lobbyAgentId: string) =>
+        api(port, 'GET', '/api/watercooler/agent-recall?query=checkout%20latency', undefined, {
+          Authorization: `Bearer ${token}`,
+          'X-Agent-OS-Agent-Id': slug,
+          'X-Agent-OS-Lobby-Agent-Id': lobbyAgentId,
+        });
+      const own = await recall(memberId);
+      assert.equal(own.status, 200, own.text);
+      assert.equal(own.json.agentId, memberId);
+      assert.ok(own.json.block.includes('caching tax tables'));
+      assert.equal(own.json.block.includes('private ops'), false);
+      const foreign = await recall(operatorId);
+      assert.equal(foreign.status, 403, foreign.text);
+      assert.equal(foreign.json.code, 'WATERCOOLER_AGENT_BINDING_DENIED');
+      const forged = await api(port, 'GET', '/api/watercooler/agent-recall?query=checkout', undefined, {
+        Authorization: `Bearer ${deriveWatercoolerAgentToken('not-the-panel-secret-0123456789abcdef', slug)}`,
+        'X-Agent-OS-Agent-Id': slug,
+        'X-Agent-OS-Lobby-Agent-Id': memberId,
+      });
+      assert.equal(forged.status, 401);
+    });
+
+    // The relay may run other turns too (e.g. as auto-appointed Boss on broadcast system messages),
+    // so match the runtime invocation by the exact directed message rather than by position.
+    const promptFor = async (content: string): Promise<FakeCodexLogEntry> => {
+      operator!.send({ type: 'lobby-message', to_agent_id: memberId, message_type: 'chat', content });
+      const marker = `Lobby message from ${operatorId}:\n${content}`;
+      const find = () => readFakeCodexLog(codexLog).find((e) => e.prompt.includes(marker));
+      await waitFor(() => Boolean(find()), 90_000, `legacy relay turn for "${content}"`);
+      return find()!;
+    };
+
+    await check('legacy relay turn carries top-K beacons from the agent\'s granted rooms only; the token never reaches the runtime', async () => {
+      const entry = await promptFor('checkout latency regression again?');
+      assert.ok(entry.prompt.includes(WATERCOOLER_TURN_HEADER), entry.prompt.slice(0, 400));
+      assert.ok(entry.prompt.includes('caching tax tables'));
+      assert.equal(entry.prompt.includes('private ops escalation'), false, 'ungranted room leaked into a legacy agent turn');
+      assert.equal(entry.envHasWatercoolerToken, false, 'the relay strips its Watercooler token before spawning the runtime');
+      assert.ok(!entry.argv.some((a) => a.includes(deriveWatercoolerAgentToken(agentTokenSecret, slug))));
+    });
+
+    await check('legacy relay: a grant made between turns is visible on the very next turn', async () => {
+      assert.equal((await api(port, 'POST', wc('/members'), { roomId: 'legacy-ops', memberId, action: 'grant' })).status, 200);
+      const entry = await promptFor('checkout latency escalation status?');
+      assert.ok(entry.prompt.includes('private ops escalation'), entry.prompt.slice(0, 600));
+      assert.ok(entry.prompt.includes('caching tax tables'));
+    });
+  } finally {
+    if (slug) await api(port, 'POST', '/api/agents/stop', { slug }).catch(() => undefined);
+    operator?.close();
+    await stopPanel(panel);
+  }
+}
+
 async function main(): Promise<void> {
   console.log('\nverify-phase37-watercooler — Sprint 37.4.0 Agentic Watercooler isolation, signatures & live revocation');
   const tmp = mkdtempSync(join(tmpdir(), 'aos-watercooler-'));
@@ -1275,6 +1483,7 @@ async function main(): Promise<void> {
     await streamHardeningSuite(tmp);
     await turnContextSuite();
     await panelSuite(tmp);
+    await legacyRelaySuite(tmp);
   } finally {
     rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }

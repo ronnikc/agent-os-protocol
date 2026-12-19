@@ -31,7 +31,9 @@
  * - `GET /api/watercooler/agent-recall` (Local Mode): agent-scoped top-K recall for an agent's
  *   current turn (Lobby MCP `watercooler_recall`). The agent authenticates with the per-agent
  *   token the Panel derived for it (`Authorization: Bearer` + `X-Agent-OS-Agent-Id`); results come
- *   only from rooms that agent is granted AND admitted to by the room ACL.
+ *   only from rooms that agent is granted AND admitted to by the room ACL. Legacy per-agent relays
+ *   (`AGENT_OS_MULTIPLEX_AGENTS=0`) add `X-Agent-OS-Lobby-Agent-Id` (their lobby-assigned member id);
+ *   the Panel honours it only for a member bound to that agent's running relay process.
  */
 
 import { request as httpRequest } from 'node:http';
@@ -69,6 +71,8 @@ export const WATERCOOLER_ROUTE_NOT_FOUND_CODE = 'WATERCOOLER_ROUTE_NOT_FOUND' as
 export const WATERCOOLER_LOBBY_INSECURE_URL_CODE = 'WATERCOOLER_LOBBY_INSECURE_URL' as const;
 export const WATERCOOLER_AGENT_AUTH_REQUIRED_CODE = 'WATERCOOLER_AGENT_AUTH_REQUIRED' as const;
 export const WATERCOOLER_AGENT_RECALL_PATH = '/api/watercooler/agent-recall' as const;
+/** A legacy agent asked to recall as a lobby member the Panel cannot bind to its running process. */
+export const WATERCOOLER_AGENT_BINDING_DENIED_CODE = 'WATERCOOLER_AGENT_BINDING_DENIED' as const;
 
 export const WATERCOOLER_LOCAL_OPERATOR_ID = 'local-operator' as const;
 
@@ -125,6 +129,13 @@ export interface WatercoolerRouteDeps {
   agentRecall?: {
     verifyAgentToken: (agentId: string, token: string) => boolean;
     budget?: () => WatercoolerTurnBudget;
+    /**
+     * Legacy per-agent relays (AGENT_OS_MULTIPLEX_AGENTS=0) register with a lobby-assigned member id
+     * that differs from the agent principal their token was derived for. Return true only when that
+     * member is bound to the principal's running agent process; without this hook such requests are
+     * refused (403 WATERCOOLER_AGENT_BINDING_DENIED).
+     */
+    isBoundLobbyMember?: (principal: string, lobbyAgentId: string) => boolean;
   };
 }
 
@@ -287,13 +298,17 @@ function forwardHeaders(ctx: PanelRouteContext, deps: WatercoolerRouteDeps, lobb
   return { Authorization: `Bearer ${token}` };
 }
 
-function readAgentCredential(ctx: PanelRouteContext): { agentId: string; token: string } | null {
+function readAgentCredential(ctx: PanelRouteContext): { agentId: string; token: string; lobbyAgentId?: string } | null {
   const auth = ctx.req.headers.authorization;
   const token = typeof auth === 'string' ? /^Bearer (\S{1,512})$/.exec(auth)?.[1] : undefined;
   const rawId = ctx.req.headers['x-agent-os-agent-id'];
   const agentId = typeof rawId === 'string' ? rawId.trim() : '';
   if (!token || !agentId || agentId.length > 256) return null;
-  return { agentId, token };
+  const rawMember = ctx.req.headers['x-agent-os-lobby-agent-id'];
+  if (rawMember === undefined) return { agentId, token };
+  const lobbyAgentId = typeof rawMember === 'string' ? rawMember.trim() : '';
+  if (!lobbyAgentId || lobbyAgentId.length > 256) return null;
+  return { agentId, token, lobbyAgentId };
 }
 
 async function handleAgentRecall(ctx: PanelRouteContext, deps: WatercoolerRouteDeps, remote: string): Promise<void> {
@@ -312,6 +327,15 @@ async function handleAgentRecall(ctx: PanelRouteContext, deps: WatercoolerRouteD
   if (!cred || !deps.agentRecall.verifyAgentToken(cred.agentId, cred.token)) {
     throw new WcHttpError(401, WATERCOOLER_AGENT_AUTH_REQUIRED_CODE, 'A valid per-agent Watercooler token is required.');
   }
+  // Recall as the principal itself (multiplexed agents) or, for a legacy per-agent relay, as the
+  // lobby member the Panel confirms is bound to that principal's running process.
+  let memberId = cred.agentId;
+  if (cred.lobbyAgentId !== undefined && cred.lobbyAgentId !== cred.agentId) {
+    if (!deps.agentRecall.isBoundLobbyMember?.(cred.agentId, cred.lobbyAgentId)) {
+      throw new WcHttpError(403, WATERCOOLER_AGENT_BINDING_DENIED_CODE, 'That lobby member is not bound to this agent.');
+    }
+    memberId = cred.lobbyAgentId;
+  }
   const query = (url.searchParams.get('query') ?? '').trim();
   if (!query || query.length > 280) bad('query (the turn task text, 1..280 chars) is required.');
   const maxTokens = parseWatercoolerInt(url.searchParams.get('maxTokens') ?? undefined, 'maxTokens', { min: 0, max: 400, fallback: 400, clampMax: true });
@@ -322,7 +346,7 @@ async function handleAgentRecall(ctx: PanelRouteContext, deps: WatercoolerRouteD
     source: createBusWatercoolerTurnSource({
       bus: local.bus,
       lobbyId: local.lobbyId,
-      memberId: cred.agentId,
+      memberId,
       listRoomIds: async () => (await local.listRooms()).map((r) => r.roomId),
     }),
     taskText: query,
@@ -334,7 +358,7 @@ async function handleAgentRecall(ctx: PanelRouteContext, deps: WatercoolerRouteD
     {
       ok: true,
       lobbyId: local.lobbyId,
-      agentId: cred.agentId,
+      agentId: memberId,
       block: result.block,
       beacons: result.beacons.map((b) => ({ beaconId: b.beaconId, roomId: b.roomId, authorId: b.authorId, summary: b.summary, tags: [...b.tags], createdAt: b.createdAt })),
       usedTokens: result.usedTokens,

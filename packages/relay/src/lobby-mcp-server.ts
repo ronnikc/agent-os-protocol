@@ -49,6 +49,7 @@ import {
   buildWatercoolerTurnContext,
   clampWatercoolerTurnBudget,
   createHttpWatercoolerTurnSource,
+  recallViaPanelAgentRoute,
   watercoolerTurnBudgetFromEnv,
   type WatercoolerTurnBeacon,
 } from './watercooler-turn-context.js';
@@ -850,24 +851,15 @@ export function createHttpLobbyMcpBackend(
   };
   const agentToken = options.watercoolerAgentToken?.trim();
   const recallWatercooler: LobbyMcpBackend['recallWatercooler'] = agentToken
-    ? async (_lobbyId, input) => {
-        const qs = new URLSearchParams({ query: input.query, maxTokens: String(input.maxTokens), topK: String(input.topK) });
-        const res = await doFetch(`${cleanBase}/api/watercooler/agent-recall?${qs.toString()}`, {
-          headers: { Accept: 'application/json', Authorization: `Bearer ${agentToken}`, 'X-Agent-OS-Agent-Id': input.agentId },
-          signal: AbortSignal.timeout(10_000),
-          redirect: 'error',
-        });
-        const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-        if (!res.ok) throw new Error(typeof body.error === 'string' ? body.error : `watercooler recall failed (HTTP ${res.status})`);
-        return {
-          block: typeof body.block === 'string' ? body.block : '',
-          beacons: Array.isArray(body.beacons) ? (body.beacons as WatercoolerTurnBeacon[]) : [],
-          usedTokens: typeof body.usedTokens === 'number' ? body.usedTokens : 0,
-          rooms: Array.isArray(body.rooms) ? (body.rooms as string[]) : [],
-          maxTokens: input.maxTokens,
-          topK: input.topK,
-        };
-      }
+    ? async (_lobbyId, input) =>
+        recallViaPanelAgentRoute({
+          panelUrl: cleanBase,
+          agentId: input.agentId,
+          token: agentToken,
+          query: input.query,
+          budget: { maxTokens: input.maxTokens, topK: input.topK },
+          fetchFn: doFetch,
+        })
     : token
       ? async (lobbyId, input) => {
           const ctx = await buildWatercoolerTurnContext({
