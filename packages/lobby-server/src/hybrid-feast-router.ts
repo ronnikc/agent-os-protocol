@@ -206,6 +206,100 @@ export class FeastPolicyRegistry {
   }
 }
 
+// ── Model pricing (server-side cost floor) ─────────────────────────────────
+
+/** USD per 1M tokens. */
+export interface FeastModelPrice {
+  inputPerMTokUsd: number;
+  outputPerMTokUsd: number;
+}
+
+/**
+ * Price used for any frontier model without an owner-configured price: deliberately conservative
+ * (top-tier frontier list prices), so an unknown model can never be under-reserved. Owners set
+ * real prices with `AGENT_OS_FEAST_MODEL_PRICING` (JSON `{ "<provider>/<model>" | "<provider>/*":
+ * { inputPerMTokUsd, outputPerMTokUsd } }`).
+ */
+export const FEAST_CONSERVATIVE_MODEL_PRICE: Readonly<FeastModelPrice> = Object.freeze({ inputPerMTokUsd: 15, outputPerMTokUsd: 75 });
+/** Prompt-token assumption when a caller gives none. */
+export const FEAST_DEFAULT_PROMPT_TOKENS = 2000;
+/** Output-token reservation when a caller gives none (matches the Panel's frontier `maxOutputTokens`). */
+export const FEAST_DEFAULT_MAX_OUTPUT_TOKENS = 2048;
+export const FEAST_PRICING_ENV = 'AGENT_OS_FEAST_MODEL_PRICING';
+
+function validPrice(p: unknown): p is FeastModelPrice {
+  if (!p || typeof p !== 'object') return false;
+  const r = p as Record<string, unknown>;
+  return ['inputPerMTokUsd', 'outputPerMTokUsd'].every((k) => typeof r[k] === 'number' && Number.isFinite(r[k] as number) && (r[k] as number) >= 0 && (r[k] as number) <= 10_000);
+}
+
+/** Conservative token estimate for text (UTF-8 bytes / 3, rounded up). */
+export function feastEstimateTokens(text: string): number {
+  return Math.ceil(Buffer.byteLength(String(text ?? ''), 'utf8') / 3);
+}
+
+export class FeastModelPricing {
+  private readonly prices = new Map<string, FeastModelPrice>();
+
+  constructor(entries: Record<string, FeastModelPrice> = {}, readonly fallback: FeastModelPrice = FEAST_CONSERVATIVE_MODEL_PRICE) {
+    if (!validPrice(fallback)) throw new FeastPolicyError(FEAST_POLICY_INVALID_CODE, 'Invalid fallback model price.');
+    for (const [k, v] of Object.entries(entries)) this.set(k, v);
+  }
+
+  /** `key` is `<provider>/<model>` or `<provider>/*`. */
+  set(key: string, price: FeastModelPrice): void {
+    const k = String(key).trim();
+    const slash = k.indexOf('/');
+    if (slash <= 0 || slash === k.length - 1) throw new FeastPolicyError(FEAST_POLICY_INVALID_CODE, `Pricing key '${k.slice(0, 80)}' must be <provider>/<model> or <provider>/*.`);
+    if (!validPrice(price)) throw new FeastPolicyError(FEAST_POLICY_INVALID_CODE, `Invalid price for '${k.slice(0, 80)}'.`);
+    this.prices.set(k.slice(0, slash).toLowerCase() + k.slice(slash), { inputPerMTokUsd: price.inputPerMTokUsd, outputPerMTokUsd: price.outputPerMTokUsd });
+  }
+
+  resolve(providerId: string, model: string): { price: FeastModelPrice; source: 'configured' | 'conservative-default' } {
+    const p = providerId.toLowerCase();
+    const hit = this.prices.get(`${p}/${model}`) ?? this.prices.get(`${p}/*`);
+    return hit ? { price: { ...hit }, source: 'configured' } : { price: { ...this.fallback }, source: 'conservative-default' };
+  }
+
+  cost(providerId: string, model: string, inputTokens: number, outputTokens: number): number {
+    const { price } = this.resolve(providerId, model);
+    const usd = (Math.max(0, inputTokens) * price.inputPerMTokUsd + Math.max(0, outputTokens) * price.outputPerMTokUsd) / 1_000_000;
+    return Number(usd.toFixed(6));
+  }
+
+  /** Reads `AGENT_OS_FEAST_MODEL_PRICING`; malformed JSON / entries are ignored with a warning. */
+  static fromEnv(env: NodeJS.ProcessEnv = process.env, warn: (m: string) => void = (m) => console.warn(`[feast-pricing] ${m}`)): FeastModelPricing {
+    const pricing = new FeastModelPricing();
+    const raw = env[FEAST_PRICING_ENV]?.trim();
+    if (!raw) return pricing;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      warn(`${FEAST_PRICING_ENV} is not valid JSON; using the conservative default price for every model.`);
+      return pricing;
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      warn(`${FEAST_PRICING_ENV} must be a JSON object; using the conservative default price.`);
+      return pricing;
+    }
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      try {
+        pricing.set(k, v as FeastModelPrice);
+      } catch (err) {
+        warn(err instanceof Error ? err.message : String(err));
+      }
+    }
+    return pricing;
+  }
+}
+
+/** Token usage a provider reported for one call. */
+export interface FeastUsage {
+  inputTokens?: number;
+  outputTokens?: number;
+}
+
 // ── Types ───────────────────────────────────────────────────────────────────
 
 export interface FeastMachineNode {
@@ -256,9 +350,29 @@ export interface FeastRouteTaskInput {
    * Requires `preferredFrontierProvider`; overrides the policy's `frontierModels` entry.
    */
   frontierModel?: string;
+  /** Prompt tokens of the frontier request (default `FEAST_DEFAULT_PROMPT_TOKENS`). */
+  promptTokens?: number;
+  /** Output tokens the frontier request may produce (default `FEAST_DEFAULT_MAX_OUTPUT_TOKENS`). */
+  maxOutputTokens?: number;
 }
 
 export type FeastRouteAction = 'local' | 'frontier' | 'paused';
+
+/**
+ * Per-call routing options. `machines` routes among an explicit agent set (e.g. a lobby's live
+ * roster + bridge nodes + frontier teachers) instead of the router's registered agents, so a
+ * caller never has to swap the shared agent registry. Policies, budgets, day spend and the
+ * dispatch ledger stay shared.
+ */
+export interface FeastRouteOptions {
+  machines?: readonly FeastMachineNode[];
+}
+
+/** Snapshot of the per-workspace UTC-day frontier spend (persisted by the Panel). */
+export interface FeastDaySpendRecord {
+  day: string;
+  spentUsd: number;
+}
 
 export interface FeastRouteDecision {
   action: FeastRouteAction;
@@ -279,6 +393,13 @@ export interface FeastRouteDecision {
   exportPermitted: boolean;
   /** Set by `dispatchWithGate` when a provider handler ran. */
   dispatchId?: string;
+  /**
+   * Frontier reservation: max(caller estimate, server floor = model price × (prompt tokens +
+   * max output tokens)). This is what the gate checks against the caps / budget and debits.
+   */
+  reservedCostUsd?: number;
+  /** Where the floor price came from (`conservative-default` when the model has no configured price). */
+  pricingSource?: 'configured' | 'conservative-default';
 }
 
 export interface FeastDispatchRecord {
@@ -291,6 +412,12 @@ export interface FeastDispatchRecord {
   machineId: string;
   status: 'running' | 'completed' | 'failed';
   estimatedCostUsd: number;
+  /** Amount debited before the call (frontier only). */
+  reservedCostUsd?: number;
+  /** Final cost: priced from the provider's reported usage, else the reservation. */
+  actualCostUsd?: number;
+  costBasis?: 'reported-usage' | 'reserved-estimate';
+  usage?: FeastUsage;
   startedAt: string;
   finishedAt?: string;
   promptSha256?: string;
@@ -338,10 +465,13 @@ export class HybridFeastRouter {
   private readonly daySpend = new Map<string, { day: string; spentUsd: number }>();
   private readonly ledger = new Map<string, FeastDispatchRecord>();
   readonly policyRegistry: FeastPolicyRegistry;
+  readonly pricing: FeastModelPricing;
   private readonly now: () => number;
+  private readonly stateListeners = new Set<() => void>();
 
-  constructor(opts: { policyRegistry?: FeastPolicyRegistry; now?: () => number } = {}) {
+  constructor(opts: { policyRegistry?: FeastPolicyRegistry; pricing?: FeastModelPricing; now?: () => number } = {}) {
     this.policyRegistry = opts.policyRegistry ?? new FeastPolicyRegistry();
+    this.pricing = opts.pricing ?? new FeastModelPricing();
     this.now = opts.now ?? Date.now;
   }
 
@@ -365,7 +495,7 @@ export class HybridFeastRouter {
 
   /** Atomically replaces the registered agents (used by the live topology refresh). */
   replaceMachines(nodes: readonly FeastMachineNode[]): void {
-    const staged = new HybridFeastRouter({ policyRegistry: this.policyRegistry });
+    const staged = new HybridFeastRouter({ policyRegistry: this.policyRegistry, pricing: this.pricing });
     for (const n of nodes) staged.registerMachine(n);
     this.machines.clear();
     for (const n of staged.machines.values()) this.machines.set(n.machineId, n);
@@ -373,6 +503,49 @@ export class HybridFeastRouter {
 
   removeMachine(machineId: string): boolean {
     return this.machines.delete(machineId);
+  }
+
+  /**
+   * Subscribes to persistent-state changes (a routing policy was saved, or a frontier dispatch
+   * debited the budget / day spend). Listeners never break routing.
+   */
+  onStateChange(listener: () => void): () => void {
+    this.stateListeners.add(listener);
+    return () => this.stateListeners.delete(listener);
+  }
+
+  private notifyState(): void {
+    for (const l of this.stateListeners) {
+      try {
+        l();
+      } catch {
+        /* persistence errors never break routing */
+      }
+    }
+  }
+
+  /** Per-workspace frontier spend of the current records (for persistence). */
+  exportDaySpend(): Record<string, FeastDaySpendRecord> {
+    const out: Record<string, FeastDaySpendRecord> = {};
+    for (const [k, v] of this.daySpend) out[k] = { ...v };
+    return out;
+  }
+
+  /** Restores a persisted day-spend record (ignored when malformed or from another UTC day). */
+  restoreDaySpend(workspaceId: string, rec: FeastDaySpendRecord): boolean {
+    if (!rec || typeof rec.day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(rec.day)) return false;
+    if (typeof rec.spentUsd !== 'number' || !Number.isFinite(rec.spentUsd) || rec.spentUsd < 0) return false;
+    if (rec.day !== utcDay(this.now())) return false;
+    this.daySpend.set(normalizeFeastWorkspaceId(workspaceId), { day: rec.day, spentUsd: rec.spentUsd });
+    return true;
+  }
+
+  /** Validated, normalised agent pool for one routing call (registered agents by default). */
+  private pool(opts?: FeastRouteOptions): FeastMachineNode[] {
+    if (!opts?.machines) return [...this.machines.values()];
+    const staged = new HybridFeastRouter({ policyRegistry: this.policyRegistry });
+    for (const n of opts.machines) staged.registerMachine(n);
+    return [...staged.machines.values()];
   }
 
   setRoutingPolicy(policy: FeastRoutingPolicy): FeastRoutingPolicy {
@@ -440,6 +613,7 @@ export class HybridFeastRouter {
       ...(frontierModels ? { frontierModels } : {}),
     };
     this.policies.set(normalizeFeastWorkspaceId(stored.workspaceId), stored);
+    this.notifyState();
     return clonePolicy(stored);
   }
 
@@ -479,14 +653,14 @@ export class HybridFeastRouter {
     return [...this.ledger.values()].filter((r) => normalizeFeastWorkspaceId(r.workspaceId) === key).map((r) => ({ ...r }));
   }
 
-  private pickLocal(wsKey: string, role: string): FeastMachineNode | undefined {
-    return [...this.machines.values()].find(
+  private pickLocal(wsKey: string, role: string, pool: readonly FeastMachineNode[]): FeastMachineNode | undefined {
+    return pool.find(
       (m) => m.kind === 'local' && m.online && m.workspaceIds.includes(wsKey) && m.roles.includes(role),
     );
   }
 
-  private frontierCandidates(wsKey: string, role: string, policy: FeastRoutingPolicy): FeastMachineNode[] {
-    const permitted = [...this.machines.values()].filter(
+  private frontierCandidates(wsKey: string, role: string, policy: FeastRoutingPolicy, pool: readonly FeastMachineNode[]): FeastMachineNode[] {
+    const permitted = pool.filter(
       (m) =>
         m.kind === 'frontier' &&
         m.online &&
@@ -501,7 +675,7 @@ export class HybridFeastRouter {
    * Decides where to route a task without calling any provider. Every frontier check fails closed
    * before dispatch (returning `local` or `paused` with `frontierCalled: false`).
    */
-  routeTask(input: FeastRouteTaskInput): FeastRouteDecision {
+  routeTask(input: FeastRouteTaskInput, opts: FeastRouteOptions = {}): FeastRouteDecision {
     const base = { frontierCalled: false, trainingReusePermitted: false, exportPermitted: false } as const;
     const paused = (code: string, reason: string, extra: Partial<FeastRouteDecision> = {}): FeastRouteDecision => ({
       ...base,
@@ -523,6 +697,10 @@ export class HybridFeastRouter {
     if (input.preferredFrontierProvider !== undefined && typeof input.preferredFrontierProvider !== 'string') {
       return paused(FEAST_INVALID_TASK_CODE, 'preferredFrontierProvider must be a string.');
     }
+    for (const k of ['promptTokens', 'maxOutputTokens'] as const) {
+      const v = input[k];
+      if (v !== undefined && (!Number.isInteger(v) || v < 0 || v > 2_000_000)) return paused(FEAST_INVALID_TASK_CODE, `${k} must be an integer between 0 and 2000000.`);
+    }
     if (input.frontierModel !== undefined) {
       if (typeof input.frontierModel !== 'string' || !MODEL_ID_RE.test(input.frontierModel)) {
         return paused(FEAST_INVALID_TASK_CODE, 'frontierModel must be a valid model id.');
@@ -533,7 +711,8 @@ export class HybridFeastRouter {
     }
 
     const wsKey = normalizeFeastWorkspaceId(input.workspaceId);
-    const local = this.pickLocal(wsKey, input.role);
+    const pool = this.pool(opts);
+    const local = this.pickLocal(wsKey, input.role, pool);
     const toLocal = (reason: string, code?: string): FeastRouteDecision => {
       const tier = HybridModelTierRouter.selectTier({
         complexity: 'low',
@@ -617,7 +796,7 @@ export class HybridFeastRouter {
       return refuse(FEAST_BUDGET_EXHAUSTED_CODE, 'Remaining frontier cost budget is insufficient.');
     }
 
-    let candidates = this.frontierCandidates(wsKey, input.role, policy);
+    let candidates = this.frontierCandidates(wsKey, input.role, policy, pool);
     const preferred = input.preferredFrontierProvider?.trim().toLowerCase();
     if (preferred) {
       if (!policy.permittedDestinations.includes(preferred)) {
@@ -649,6 +828,26 @@ export class HybridFeastRouter {
       (input.frontierModel && preferred === frontier.providerId.toLowerCase() ? input.frontierModel : undefined) ??
       policy.frontierModels?.[frontier.providerId] ??
       (frontier.model || tier.model);
+    // 5. Server-side cost floor: the caller's estimate can only RAISE the reservation, never lower
+    //    it below the selected model's price × (prompt tokens + max output tokens).
+    const { source: pricingSource } = this.pricing.resolve(frontier.providerId, model);
+    const floor = this.pricing.cost(
+      frontier.providerId,
+      model,
+      input.promptTokens ?? FEAST_DEFAULT_PROMPT_TOKENS,
+      input.maxOutputTokens ?? FEAST_DEFAULT_MAX_OUTPUT_TOKENS,
+    );
+    const reserved = Number(Math.max(input.estimatedCostUsd, floor).toFixed(6));
+    const priced = `reservation $${reserved} (floor $${floor} at ${pricingSource === 'configured' ? 'configured' : 'conservative default'} ${frontier.providerId}/${model} pricing)`;
+    if (reserved > costPolicy.perTaskCapUsd) {
+      return refuse(FEAST_COST_POLICY_DENIED_CODE, `Frontier ${priced} exceeds the per-task cap $${costPolicy.perTaskCapUsd} (${costPolicy.id}).`);
+    }
+    if (reserved > dayRemaining) {
+      return refuse(FEAST_COST_POLICY_DENIED_CODE, `Frontier ${priced} would exceed the daily cap $${costPolicy.perDayCapUsd} (${costPolicy.id}).`);
+    }
+    if (reserved > policy.remainingBudgetUsd) {
+      return refuse(FEAST_BUDGET_EXHAUSTED_CODE, `Remaining frontier cost budget $${policy.remainingBudgetUsd} is insufficient for the ${priced}.`);
+    }
     return {
       action: 'frontier',
       frontierCalled: false, // dispatchWithGate flips this only after actually invoking the provider
@@ -662,7 +861,40 @@ export class HybridFeastRouter {
         : `Escalated to frontier teacher after ${input.retriesSoFar} local stalls (${tier.reason}).`,
       trainingReusePermitted: policy.allowFrontierTrainingReuse === true && dataPolicy.allowTrainingReuse,
       exportPermitted: policy.allowFrontierExport === true && dataPolicy.allowExport,
+      reservedCostUsd: reserved,
+      pricingSource,
     };
+  }
+
+  /** Debits (positive) or credits (negative) the workspace budget and today's spend. */
+  private adjustSpend(workspaceId: string, deltaUsd: number): void {
+    if (!Number.isFinite(deltaUsd) || deltaUsd === 0) return;
+    const wsKey = normalizeFeastWorkspaceId(workspaceId);
+    const policy = this.policies.get(wsKey);
+    if (policy) policy.remainingBudgetUsd = Math.max(0, Number((policy.remainingBudgetUsd - deltaUsd).toFixed(6)));
+    const day = utcDay(this.now());
+    const prev = this.daySpend.get(wsKey);
+    const base = prev?.day === day ? prev.spentUsd : 0;
+    this.daySpend.set(wsKey, { day, spentUsd: Math.max(0, Number((base + deltaUsd).toFixed(6))) });
+    this.notifyState();
+  }
+
+  /** Reconciles a completed frontier call: actual usage replaces the reservation when reported. */
+  private reconcile(rec: FeastDispatchRecord, workspaceId: string, reserved: number, usage: FeastUsage | undefined): void {
+    const inTok = usage?.inputTokens;
+    const outTok = usage?.outputTokens;
+    const okTok = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 0;
+    if (!usage || (!okTok(inTok) && !okTok(outTok))) {
+      Object.assign(rec, { actualCostUsd: reserved, costBasis: 'reserved-estimate' });
+      return;
+    }
+    const actual = this.pricing.cost(rec.providerId, rec.model, okTok(inTok) ? inTok : 0, okTok(outTok) ? outTok : 0);
+    Object.assign(rec, {
+      actualCostUsd: actual,
+      costBasis: 'reported-usage',
+      usage: { ...(okTok(inTok) ? { inputTokens: inTok } : {}), ...(okTok(outTok) ? { outputTokens: outTok } : {}) },
+    });
+    this.adjustSpend(workspaceId, Number((actual - reserved).toFixed(6)));
   }
 
   private pushLedger(rec: FeastDispatchRecord): void {
@@ -686,9 +918,13 @@ export class HybridFeastRouter {
       invokeLocal?: (decision: FeastRouteDecision) => Promise<T>;
       /** Content hashes recorded on the ledger (distillation lineage). */
       lineage?: (result: T) => FeastDispatchLineage | undefined;
+      /** Provider-reported token usage; frontier spend is reconciled to it after the call. */
+      usage?: (result: T) => FeastUsage | undefined;
     },
+    opts: FeastRouteOptions = {},
   ): Promise<{ decision: FeastRouteDecision; result?: T }> {
-    const decision = this.routeTask(input);
+    const decision = this.routeTask(input, opts);
+    const reserved = decision.reservedCostUsd ?? input.estimatedCostUsd;
     const run = async (action: 'local' | 'frontier', invoke: (d: FeastRouteDecision) => Promise<T>) => {
       const dispatchId = `fd_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
       const rec: FeastDispatchRecord = {
@@ -701,6 +937,7 @@ export class HybridFeastRouter {
         machineId: decision.selectedMachineId!,
         status: 'running',
         estimatedCostUsd: action === 'frontier' ? input.estimatedCostUsd : 0,
+        ...(action === 'frontier' ? { reservedCostUsd: reserved } : {}),
         startedAt: new Date(this.now()).toISOString(),
       };
       this.pushLedger(rec);
@@ -709,23 +946,21 @@ export class HybridFeastRouter {
         const result = await invoke(live);
         const lin = handlers.lineage?.(result);
         Object.assign(rec, { status: 'completed', finishedAt: new Date(this.now()).toISOString(), ...(lin ?? {}) });
+        if (action === 'frontier') this.reconcile(rec, input.workspaceId, reserved, handlers.usage?.(result));
         return { decision: live, result };
       } catch (err) {
         Object.assign(rec, {
           status: 'failed',
           finishedAt: new Date(this.now()).toISOString(),
           error: (err instanceof Error ? err.message : String(err)).slice(0, 300),
+          // A failed call may still have been billed: the reservation stays debited.
+          ...(action === 'frontier' ? { actualCostUsd: reserved, costBasis: 'reserved-estimate' as const } : {}),
         });
         throw err;
       }
     };
     if (decision.action === 'frontier') {
-      const wsKey = normalizeFeastWorkspaceId(input.workspaceId);
-      const policy = this.policies.get(wsKey)!;
-      policy.remainingBudgetUsd = Math.max(0, Number((policy.remainingBudgetUsd - input.estimatedCostUsd).toFixed(6)));
-      const day = utcDay(this.now());
-      const prev = this.daySpend.get(wsKey);
-      this.daySpend.set(wsKey, { day, spentUsd: Number((((prev?.day === day ? prev.spentUsd : 0)) + input.estimatedCostUsd).toFixed(6)) });
+      this.adjustSpend(input.workspaceId, reserved);
       return run('frontier', handlers.invokeFrontier);
     }
     if (decision.action === 'local' && handlers.invokeLocal) {

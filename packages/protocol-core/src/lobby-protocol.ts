@@ -343,6 +343,15 @@ export type AgentToLobbyMessage =
       room_id?: string;
       /** Upstream task IDs that must complete before this task is dispatched. */
       depends_on?: string[];
+      /**
+       * Hybrid Feast routing hints (Sprint 37.4.0). Only used when the lobby is bound to a workspace
+       * with a Feast routing policy: the role the router routes on (default: derived from
+       * `category`), the input class checked against the data policy, and the estimated frontier
+       * cost checked against the cost policy / remaining budget.
+       */
+      feast_role?: string;
+      feast_input_class?: string;
+      feast_estimated_cost_usd?: number;
     }
   | { type: 'lobby-boss-appoint'; agent_id: string }
   | { type: 'lobby-role-change'; agent_id: string; agent_role: string };
@@ -443,8 +452,10 @@ export interface LobbyTask {
   related_tasks?: string[];
   /** Server-enforced DAG prerequisites (all must complete before dispatch). */
   depends_on?: string[];
-  /** Computed DAG execution state. */
-  dag_state?: 'waiting' | 'ready' | 'running' | 'completed' | 'failed';
+  /** Computed DAG execution state (`paused`: held by the Feast router for human review). */
+  dag_state?: 'waiting' | 'ready' | 'running' | 'completed' | 'failed' | 'paused';
+  /** Hybrid Feast routing state (set only in a lobby bound to a Feast routing policy). */
+  feast?: LobbyTaskFeastState;
   /** Additional structured metadata. */
   context?: Record<string, unknown>;
   /** Current lifecycle status. */
@@ -481,6 +492,33 @@ export interface LobbyTask {
   seq: number;
   /** Optional room scope within the lobby (defaults to 'general'). */
   room_id?: string;
+}
+
+/**
+ * Hybrid Feast routing state of a Task DAG node (Sprint 37.4.0 / AO-37D). Every decision is made
+ * by `HybridFeastRouter` before any provider is called; `stalls` counts real local stalls (an
+ * assignee reporting `failed`, or the assignee lost mid-task) and feeds `retriesSoFar`.
+ */
+export interface LobbyTaskFeastState {
+  role: string;
+  input_class: string;
+  estimated_cost_usd: number;
+  workspace_id?: string;
+  stalls: number;
+  action?: 'local' | 'frontier' | 'paused';
+  /** Router code (e.g. `FEAST_PAUSED_NEEDS_REVIEW`, `FEAST_FRONTIER_DISABLED`). */
+  code?: string;
+  reason?: string;
+  status?: 'paused_needs_review';
+  machine_id?: string;
+  provider_id?: string;
+  model?: string;
+  dispatch_id?: string;
+  frontier_called?: boolean;
+  bridge_proposal_id?: string;
+  /** Redacted output of the last failed local attempt (lineage for distillation). */
+  last_local_attempt?: string;
+  decided_at?: string;
 }
 
 /** Payload for creating a task. */
@@ -609,7 +647,11 @@ export type LobbyEventType =
   | 'bridge_node_registered'
   | 'bridge_proposal_queued'
   | 'bridge_proposal_blocked'
-  | 'eudi_presentation_verified';
+  | 'eudi_presentation_verified'
+  | 'feast_route_decided' // Hybrid Feast router decision for a Task DAG node (local / frontier / paused)
+  | 'feast_task_stalled' // a local attempt stalled (failed report or assignee lost) — counts toward escalation
+  | 'feast_frontier_completed' // a gated frontier dispatch finished (or failed) for a Task DAG node
+  | 'feast_task_resumed'; // a human / the Boss resumed a Feast-paused node after review
 
 /** One append-only entry in a lobby's event log. */
 export interface LobbyEvent {

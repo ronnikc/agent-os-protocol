@@ -117,6 +117,7 @@ import {
 } from './watercooler-bus.js';
 import { createLobbyWatercoolerAclResolver, listReadableWatercoolerRooms } from './watercooler-lobby-acl.js';
 import { WorkstationBridgeManager } from './workstation-bridge.js';
+import type { FeastDagDispatcher } from './feast-dag-dispatcher.js';
 import { InMemoryLobbyStore, type LobbyStore, type HostedAgentSpec, type LobbyWorkSession } from './store.js';
 import { SqliteLobbyStore } from './sqlite-store.js';
 import {
@@ -656,6 +657,11 @@ export interface LobbyServerOptions {
   watercoolerBus?: WatercoolerBus;
   /** Optional cross-machine workstation bridge, distributed lease & blackboard manager (Phase 14). */
   workstationBridge?: WorkstationBridgeManager;
+  /**
+   * Optional Hybrid Feast Task DAG dispatcher (Sprint 37.4.0). Lobbies it binds to a workspace with
+   * a Feast routing policy route ready DAG nodes local / gated frontier / paused. Off by default.
+   */
+  feastDispatcher?: FeastDagDispatcher;
   /** Optional Federated Cross-Org A2A registry & handoff handler (Phase 15). */
   federationRegistry?: FederationRegistry;
   /** Optional custom on-chain payment verifier for x402 paid services (tests inject a mock; prod uses live fail-closed on-chain verification). */
@@ -2081,6 +2087,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
   const coordinator = options.coordinator ?? new LobbyCoordinator(store, {
     verifyIdentity, verifyHostedRosterIdentity, autoFailover,
   });
+  if (options.feastDispatcher) coordinator.setFeastDispatcher(options.feastDispatcher);
   const walletVerifier = registryMcp && cardOrigin
     ? createRegistryRosterVerifier(registryMcp, cardOrigin, did => agentCards.get(did), legacyCardOrigins, 0)
     : coordinator.verifyIdentity;
@@ -2150,6 +2157,23 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     const sock = sockets.get(connId);
     if (sock && sock.readyState === WebSocket.OPEN) sock.send(JSON.stringify(message));
   }
+
+  // Outbound produced after a handle() call returned (gated Feast frontier completions).
+  coordinator.setAsyncOutboundSink((lobbyId, out) => {
+    for (const o of out) {
+      if (o.target.kind === 'agent') {
+        const targetConn = agentConn.get(o.target.agentId);
+        if (targetConn && lobbyConns.get(lobbyId)?.has(targetConn)) send(targetConn, o.message);
+      } else if (o.target.kind === 'room') {
+        for (const cid of lobbyConns.get(lobbyId) ?? []) {
+          const rooms = connObjects.get(cid)?.rooms;
+          if (rooms ? rooms.has(o.target.roomId) : o.target.roomId === DEFAULT_ROOM_ID) send(cid, o.message);
+        }
+      } else if (o.target.kind === 'lobby') {
+        for (const cid of lobbyConns.get(lobbyId) ?? []) send(cid, o.message);
+      }
+    }
+  });
 
   function dispatch(conn: Connection, out: Outbound[]): void {
     for (const o of out) {
