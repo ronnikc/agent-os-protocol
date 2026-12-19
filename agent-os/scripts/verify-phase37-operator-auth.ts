@@ -271,7 +271,7 @@ async function main(): Promise<void> {
       const st = await api(port, 'GET', '/api/workbench/operator/status', undefined, { Cookie: `agent_os_op=${cookieSecret}` });
       assert.equal(st.json.paired, true);
       assert.equal(st.text.includes(cookieSecret), false);
-      const st2 = await api(port, 'GET', '/api/workbench/operator/status', undefined, { Cookie: `agent_os_op=${cookieSecret.slice(0, -1)}0` });
+      const st2 = await api(port, 'GET', '/api/workbench/operator/status', undefined, { Cookie: `agent_os_op=${cookieSecret.slice(0, -1)}${cookieSecret.endsWith('0') ? '1' : '0'}` });
       assert.equal(st2.json.paired, false, 'wrong cookie value is not paired');
     });
 
