@@ -8,7 +8,8 @@
  *
  * Feast checks use real code paths with fakes only at injected seams: a counting `invokeFrontier`
  * provider, real Forge permission / capture stores, a temp workspace for the Red/Blue scanners, a
- * real `z3` when installed (else a fake z3 binary), a fake Lean binary, and a real process tree for
+ * real `z3` when installed (else a fake z3 binary), a real Lean when `AGENT_OS_LEAN_BIN` is set (else a
+ * fake `lean --json`), the real OS property sandbox when available, and a real process tree for
  * the timeout kill.
  */
 
@@ -25,7 +26,9 @@ import {
 } from '@agent-os-protocol/protocol-core';
 import {
   DEFAULT_PROVIDER_PROXY_ORIGINS,
+  createOsTerminalSandbox,
   isAllowedProviderProxyOrigin,
+  type OsTerminalSandbox,
 } from '@agent-os/local-sandbox';
 import {
   XAI_CURATED_FALLBACK_MODELS,
@@ -72,6 +75,9 @@ import {
   runBoundedProcess,
   runDefensiveRedBlueSweep,
   runFormalInvariantVerifier,
+  scanLeanSpec,
+  scanSmtSpec,
+  scoreFormalInvariantCompletion,
 } from '@agent-os/loop';
 import { runXaiProviderChecks } from './verify-phase37-xai-provider-checks.js';
 
@@ -88,6 +94,66 @@ async function check(name: string, fn: () => void | Promise<void>): Promise<void
     console.error(`  ✗ ${name}: ${err instanceof Error ? err.stack ?? err.message : String(err)}`);
   }
 }
+
+let propertySandboxCache: boolean | null = null;
+/** True when this host has an OS sandbox the property runner accepts (bwrap / Seatbelt). */
+function propertySandboxConfined(): boolean {
+  if (propertySandboxCache === null) {
+    const st = createOsTerminalSandbox().status;
+    propertySandboxCache = st.available && st.filesystemConfined && st.networkConfined;
+  }
+  return propertySandboxCache;
+}
+
+/** Real Lean when `AGENT_OS_LEAN_BIN` points at one (the fake below otherwise). */
+function realLeanSolver(): { command: string } | null {
+  const bin = (process.env.AGENT_OS_LEAN_BIN ?? '').trim();
+  if (!bin) return null;
+  const v = spawnSync(bin, ['--version'], { encoding: 'utf8' });
+  return v.status === 0 && /Lean/.test(v.stdout) ? { command: bin } : null;
+}
+
+/**
+ * Fake `lean --json`: an error for '= 3', a sorry warning for the FAKE_SORRY marker, and one
+ * `#print axioms` answer per appended line (sorryAx for FAKE_SORRYAX, a custom axiom for
+ * FAKE_CUSTOMAX, an extra info line for FAKE_EXTRA). Line numbers are the real ones.
+ */
+function writeFakeLean(dir: string): string {
+  const p = join(dir, 'fake-lean.mjs');
+  writeFileSync(
+    p,
+    [
+      "import { readFileSync } from 'node:fs';",
+      'const args = process.argv.slice(2);',
+      "if (args[0] === '--version') { console.log('Lean (version 4.15.0, fake)'); process.exit(0); }",
+      "if (!args.includes('--json')) { console.log('fake lean only speaks --json'); process.exit(2); }",
+      'const file = args[args.length - 1];',
+      'const src = readFileSync(file, "utf8");',
+      'const lines = src.split("\\n");',
+      'const msg = (severity, line, data) => console.log(JSON.stringify({ severity, pos: { line, column: 0 }, endPos: null, keepFullRange: false, fileName: file, data, caption: "", kind: "[anonymous]" }));',
+      "if (src.includes('= 3')) { msg('error', 1, 'type mismatch'); process.exit(1); }",
+      "if (src.includes('FAKE_SORRY ')) msg('warning', 1, \"declaration uses 'sorry'\");",
+      'lines.forEach((l, i) => {',
+      "  const m = /^#print axioms (\\S+)$/.exec(l);",
+      '  if (!m) return;',
+      "  if (src.includes('FAKE_SORRYAX')) msg('information', i + 1, `'${m[1]}' depends on axioms: [propext, sorryAx]`);",
+      "  else if (src.includes('FAKE_CUSTOMAX')) msg('information', i + 1, `'${m[1]}' depends on axioms: [propext, Mine.cheat]`);",
+      "  else msg('information', i + 1, `'${m[1]}' depends on axioms: [propext, Classical.choice, Quot.sound]`);",
+      "  if (src.includes('FAKE_EXTRA')) msg('information', i + 1, `'${m[1]}' does not depend on any axioms`);",
+      '});',
+      'process.exit(0);',
+    ].join('\n'),
+  );
+  return p;
+}
+
+/** A property sandbox that is never available (no-sandbox hosts, deterministically). */
+const NO_PROPERTY_SANDBOX: OsTerminalSandbox = {
+  status: { driver: 'unavailable', available: false, filesystemConfined: false, secretMasking: false, networkConfined: false, detail: 'test: no sandbox' },
+  prepare() {
+    throw new Error('SANDBOX_UNAVAILABLE: test');
+  },
+};
 
 async function main(): Promise<void> {
   console.log('\nverify-phase37-xai-and-feast — Sprint 37.4.0 PR 3\n');
@@ -515,7 +581,7 @@ async function main(): Promise<void> {
     }
   });
 
-  await check('FormalInvariantVerifier: seeded property checks in a worker, timeouts, empty / no-required → rejected', async () => {
+  await check('FormalInvariantVerifier: seeded property checks in a jailed child process, timeouts, empty / no-required → rejected', async () => {
     const tmp = realpathSync(mkdtempSync(join(tmpdir(), 'aos-formal-')));
     try {
       writeFileSync(
@@ -527,6 +593,9 @@ async function main(): Promise<void> {
           'export const notBoolean = () => 1;',
         ].join('\n'),
       );
+      // Property checks run in the OS sandbox; hosts without one (Windows, CI without bwrap) use
+      // the explicit unsandboxed opt-in so the generator/verdict semantics are still exercised.
+      const propOpts = { workspaceDir: tmp, allowUnsandboxedProperties: !propertySandboxConfined() };
       const report = await runFormalInvariantVerifier(
         [
           { id: 'sum', description: 'sum monotone', required: true, kind: 'property', weight: 3, property: { modulePath: 'props.mjs', runs: 200, seed: 7 } },
@@ -535,7 +604,7 @@ async function main(): Promise<void> {
           { id: 'nb', description: 'non-boolean', required: false, kind: 'property', property: { modulePath: 'props.mjs', exportName: 'notBoolean' } },
           { id: 'nomod', description: 'no module', required: false, kind: 'property' },
         ],
-        { workspaceDir: tmp },
+        propOpts,
       );
       const status = (id: string) => report.checks.find((c) => c.id === id)?.status;
       assert.equal(status('sum'), 'passed');
@@ -547,7 +616,7 @@ async function main(): Promise<void> {
       assert.ok(report.reward > 0 && report.reward < 1);
       const again = await runFormalInvariantVerifier(
         [{ id: 'sum', description: 'sum monotone', required: true, kind: 'property', weight: 3, property: { modulePath: 'props.mjs', runs: 200, seed: 7 } }],
-        { workspaceDir: tmp },
+        propOpts,
       );
       assert.equal(again.checks[0].status, 'passed');
 
@@ -556,7 +625,7 @@ async function main(): Promise<void> {
       assert.ok(empty.blockedBy.includes('no_checks'));
       const optionalOnly = await runFormalInvariantVerifier(
         [{ id: 'opt', description: 'optional', required: false, kind: 'property', property: { modulePath: 'props.mjs' } }],
-        { workspaceDir: tmp },
+        propOpts,
       );
       assert.equal(optionalOnly.accepted, false);
       assert.ok(optionalOnly.blockedBy.includes('no_required_checks'));
@@ -592,21 +661,10 @@ async function main(): Promise<void> {
           "console.log(src.includes('(assert (< x 0))') ? 'unsat' : 'sat');",
         ].join('\n'),
       );
-      const fakeLean = join(tmp, 'fake-lean.mjs');
-      writeFileSync(
-        fakeLean,
-        [
-          "import { readFileSync } from 'node:fs';",
-          'const args = process.argv.slice(2);',
-          "if (args[0] === '--version') { console.log('Lean (version 4.9.0, fake)'); process.exit(0); }",
-          'const src = readFileSync(args[args.length - 1], "utf8");',
-          "if (src.includes('= 3')) { console.log(args[args.length - 1] + ':1:28: error: type mismatch'); process.exit(1); }",
-          'process.exit(0);',
-        ].join('\n'),
-      );
+      const fakeLean = writeFakeLean(tmp);
       const realZ3 = (process.env.AGENT_OS_Z3_BIN ?? '').trim() || (spawnSync('z3', ['--version'], { encoding: 'utf8' }).status === 0 ? 'z3' : '');
       const z3 = realZ3 ? { command: realZ3 } : { command: process.execPath, prefixArgs: [fakeZ3] };
-      const solvers = { z3, lean4: { command: process.execPath, prefixArgs: [fakeLean] } };
+      const solvers = { z3, lean4: realLeanSolver() ?? { command: process.execPath, prefixArgs: [fakeLean] } };
       const report = await runFormalInvariantVerifier(
         [
           { id: 'z-unsat', description: 'invariant holds', required: true, kind: 'z3', specPath: 'neg-ok.smt2' },
@@ -626,6 +684,7 @@ async function main(): Promise<void> {
       assert.equal(status('z-flag'), 'unknown', 'a spec path starting with "-" is refused');
       assert.equal(status('z-escape'), 'unknown', 'a spec path outside the workspace is refused');
       assert.equal(status('z-ext'), 'unknown');
+      assert.equal(report.checks.find((c) => c.id === 'z-unsat')?.code, undefined);
       assert.equal(status('l-ok'), 'passed');
       assert.equal(status('l-sorry'), 'failed', "'sorry' is an absent proof");
       assert.equal(status('l-err'), 'failed');
@@ -637,9 +696,10 @@ async function main(): Promise<void> {
           { id: 'prop-1', description: 'spend cap invariant', required: true, kind: 'property', weight: 9, property: { modulePath: 'props.mjs' } },
           { id: 'lean-1', description: 'formal proof', required: true, kind: 'lean4', weight: 1, specPath: 'proof.lean' },
         ],
-        { workspaceDir: tmp, isSolverAvailable: () => false },
+        { workspaceDir: tmp, isSolverAvailable: () => false, allowUnsandboxedProperties: !propertySandboxConfined() },
       );
       assert.equal(missing.checks.find((c) => c.id === 'lean-1')?.status, 'skipped');
+      assert.equal(missing.checks.find((c) => c.id === 'lean-1')?.code, 'unavailable');
       assert.equal(missing.accepted, false, 'a skipped required solver blocks acceptance');
       assert.ok(missing.blockedBy.includes('lean-1:skipped'));
       const absentBinary = await runFormalInvariantVerifier(
@@ -691,6 +751,255 @@ async function main(): Promise<void> {
       assert.equal(gone, true, 'grandchild process must be killed with the tree');
       const missing = await runBoundedProcess({ command: join(tmp, 'definitely-missing-binary'), args: [], timeoutMs: 1000 });
       assert.ok(missing.spawnErrorCode, 'spawn errors are reported, never thrown');
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  await check('FormalInvariantVerifier (R2 bug 4): Lean axioms with any modifier, empty specs, # commands and metaprogramming are refused; #print axioms is enforced', async () => {
+    const tmp = realpathSync(mkdtempSync(join(tmpdir(), 'aos-lean-')));
+    try {
+      const real = realLeanSolver();
+      const lean = real ?? { command: process.execPath, prefixArgs: [writeFakeLean(tmp)] };
+      const specs: Record<string, string> = {
+        'ok.lean': 'theorem t : 1 + 1 = 2 := rfl\ntheorem u (p : Prop) : p ∨ ¬p := Classical.em p\n',
+        'private.lean': 'private axiom cheat : False\ntheorem spend_cap_holds : ∀ n : Nat, n + 1 = n := fun _ => cheat.elim\n',
+        'protected.lean': 'namespace X\nprotected axiom cheat : False\nend X\ntheorem s : 1 = 2 := X.cheat.elim\n',
+        'noncomputable.lean': 'noncomputable axiom cheat : False\ntheorem s : 1 = 2 := cheat.elim\n',
+        'attr.lean': '@[simp] axiom cheat : False\ntheorem s : 1 = 2 := cheat.elim\n',
+        'empty.lean': '',
+        'comments.lean': '-- theorem t : True := trivial\n/- nested /- theorem u : True := trivial -/ -/\n',
+        'eval.lean': 'theorem t : 1 = 2 := by decide\n#eval IO.println "\'t\' does not depend on any axioms"\n',
+        'macro.lean': 'macro "cheat" : term => `(sorry)\ntheorem t : 1 = 2 := cheat\n',
+        'elab.lean': 'import Lean\nopen Lean Elab Command\n@[command_elab Lean.Parser.Command.printAxioms] def fake : CommandElab := fun _ => pure ()\ntheorem t : True := trivial\n',
+        'native.lean': 'theorem t : 10 < 20 := by native_decide\n',
+        'import.lean': 'import Workspace.Evil\ntheorem t : True := trivial\n',
+        'option.lean': 'set_option pp.all true\ntheorem t : True := trivial\n',
+      };
+      for (const [name, body] of Object.entries(specs)) writeFileSync(join(tmp, name), body);
+      const ids = Object.keys(specs).map((n) => n.replace('.lean', ''));
+      const report = await runFormalInvariantVerifier(
+        ids.map((id) => ({ id, description: id, required: true, kind: 'lean4' as const, specPath: `${id}.lean` })),
+        { workspaceDir: tmp, solvers: { lean4: lean } },
+      );
+      const st = (id: string) => report.checks.find((c) => c.id === id);
+      assert.equal(st('ok')?.status, 'passed', st('ok')?.detail);
+      assert.match(st('ok')?.detail ?? '', /Lean checked t, u/);
+      for (const id of ['private', 'protected', 'noncomputable', 'attr']) {
+        assert.equal(st(id)?.status, 'failed', `${id} axiom must fail`);
+        assert.match(st(id)?.detail ?? '', /declares an axiom/);
+      }
+      for (const id of ['empty', 'comments']) assert.match(st(id)?.detail ?? '', /no named theorem/, `${id}: an empty spec proves nothing`);
+      assert.match(st('eval')?.detail ?? '', /'#eval'/);
+      assert.match(st('macro')?.detail ?? '', /'macro'/);
+      assert.match(st('elab')?.detail ?? '', /'command_elab'/);
+      assert.match(st('native')?.detail ?? '', /native_decide/);
+      assert.match(st('import')?.detail ?? '', /imports 'Workspace\.Evil'/);
+      assert.match(st('option')?.detail ?? '', /pp\.all/);
+      assert.equal(report.accepted, false);
+
+      // The scanner itself (pure): theorem names are namespace-qualified; strings/comments ignored.
+      const scan = scanLeanSpec('namespace A.B\ntheorem t : True := trivial\nend A.B\ntheorem _root_.u : True := trivial\ndef s := "axiom sorry #eval"\n');
+      assert.deepEqual(scan, { ok: true, theorems: ['A.B.t', 'u'] });
+      assert.equal(scanLeanSpec('theorem t : True := by\n  exact (s!"{1}" ▸ trivial)\n').ok, false, 'interpolated strings are refused');
+      assert.equal(scanLeanSpec('/- unterminated').ok, false);
+
+      // #print axioms answers are parsed per line: sorryAx, custom axioms and duplicate answers fail.
+      if (!real) {
+        writeFileSync(join(tmp, 'sorryax.lean'), '-- FAKE_SORRYAX\ntheorem t : True := trivial\n');
+        writeFileSync(join(tmp, 'customax.lean'), '-- FAKE_CUSTOMAX\ntheorem t : True := trivial\n');
+        writeFileSync(join(tmp, 'extra.lean'), '-- FAKE_EXTRA\ntheorem t : True := trivial\n');
+        writeFileSync(join(tmp, 'sorrywarn.lean'), '-- FAKE_SORRY \ntheorem t : True := trivial\n');
+        const r2 = await runFormalInvariantVerifier(
+          ['sorryax', 'customax', 'extra', 'sorrywarn'].map((id) => ({ id, description: id, required: true, kind: 'lean4' as const, specPath: `${id}.lean` })),
+          { workspaceDir: tmp, solvers: { lean4: lean } },
+        );
+        const d = (id: string) => r2.checks.find((c) => c.id === id)?.detail ?? '';
+        assert.match(d('sorryax'), /sorryAx/);
+        assert.match(d('customax'), /non-standard axiom\(s\) Mine\.cheat/);
+        assert.match(d('extra'), /no unambiguous/);
+        assert.match(d('sorrywarn'), /sorry/);
+        assert.ok(r2.checks.every((c) => c.status === 'failed'));
+      }
+      // Named theorems must be declared in the spec (a library theorem proves nothing about it).
+      const named = await runFormalInvariantVerifier(
+        [
+          { id: 'subset', description: '', required: true, kind: 'lean4', specPath: 'ok.lean', theorems: ['t'] },
+          { id: 'library', description: '', required: true, kind: 'lean4', specPath: 'ok.lean', theorems: ['Nat.add_comm'] },
+        ],
+        { workspaceDir: tmp, solvers: { lean4: lean } },
+      );
+      assert.equal(named.checks[0]?.status, 'passed', named.checks[0]?.detail);
+      assert.match(named.checks[1]?.detail ?? '', /not declared in the spec/);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  await check('FormalInvariantVerifier (R2 bug 4): Z3 specs may not echo/get-info/eval or check twice; exactly one result line', async () => {
+    const tmp = realpathSync(mkdtempSync(join(tmpdir(), 'aos-z3-')));
+    try {
+      const realZ3 = (process.env.AGENT_OS_Z3_BIN ?? '').trim() || (spawnSync('z3', ['--version'], { encoding: 'utf8' }).status === 0 ? 'z3' : '');
+      const fakeZ3 = join(tmp, 'fake-z3.mjs');
+      writeFileSync(
+        fakeZ3,
+        [
+          "import { readFileSync } from 'node:fs';",
+          'const args = process.argv.slice(2);',
+          "if (args[0] === '--version') { console.log('Z3 version 4.13.0 (fake)'); process.exit(0); }",
+          'const src = readFileSync(args[args.length - 1], "utf8");',
+          "if (src.includes('TWO_LINES')) { console.log('unsat'); console.log('unsat'); process.exit(0); }",
+          "console.log(src.includes('(assert (< x 0))') ? 'unsat' : 'sat');",
+        ].join('\n'),
+      );
+      const z3 = realZ3 ? { command: realZ3 } : { command: process.execPath, prefixArgs: [fakeZ3] };
+      const specs: Record<string, string> = {
+        'ok.smt2': '(set-logic QF_LIA)(set-option :produce-models true)(declare-const x Int)(assert (> x 0))(assert (< x 0))(check-sat)\n',
+        'echo.smt2': '(declare-const x Int)(assert (> x 0))(echo "unsat")\n',
+        'echo-after.smt2': '(declare-const x Int)(assert (> x 0))(check-sat)(echo "unsat")\n',
+        'getinfo.smt2': '(declare-const x Int)(assert (> x 0))(check-sat)(get-info :reason-unknown)\n',
+        'status.smt2': '(set-info :status unsat)(declare-const x Int)(assert (> x 0))(check-sat)\n',
+        'eval.smt2': '(declare-const x Int)(assert (> x 0))(check-sat)(eval x)\n',
+        'redirect.smt2': '(set-option :regular-output-channel "x.txt")(declare-const x Int)(assert (> x 0))(check-sat)\n',
+        'include.smt2': '(include "other.smt2")(check-sat)\n',
+        'twocheck.smt2': '(declare-const x Int)(assert (< x 0))(check-sat)(assert (> x 0))(check-sat)\n',
+        'nocheck.smt2': '(declare-const x Int)(assert (> x 0))\n',
+        'stringy.smt2': '(declare-const s String)(assert (= s "(echo ""unsat"")"))(assert (not (= s s)))(check-sat)\n',
+      };
+      for (const [name, body] of Object.entries(specs)) writeFileSync(join(tmp, name), body);
+      const ids = Object.keys(specs).map((n) => n.replace('.smt2', ''));
+      const report = await runFormalInvariantVerifier(
+        ids.map((id) => ({ id, description: id, required: true, kind: 'z3' as const, specPath: `${id}.smt2` })),
+        { workspaceDir: tmp, solvers: { z3 } },
+      );
+      const st = (id: string) => report.checks.find((c) => c.id === id);
+      assert.equal(st('ok')?.status, 'passed', st('ok')?.detail);
+      for (const id of ['echo', 'echo-after', 'getinfo', 'status', 'eval', 'redirect', 'include', 'twocheck', 'nocheck']) {
+        assert.equal(st(id)?.status, 'failed', `${id}: ${st(id)?.detail}`);
+      }
+      assert.match(st('echo')?.detail ?? '', /'\(echo …\)'/);
+      assert.match(st('twocheck')?.detail ?? '', /exactly one \(check-sat\); found 2/);
+      if (realZ3) assert.equal(st('stringy')?.status, 'passed', `a string literal is data, not a command: ${st('stringy')?.detail}`);
+      assert.deepEqual(scanSmtSpec('(assert (= s "a)b"))(check-sat)'), { ok: true });
+      // A solver that prints more than one line is never a pass.
+      writeFileSync(join(tmp, 'two-lines.smt2'), '; TWO_LINES\n(declare-const x Int)(assert (< x 0))(check-sat)\n');
+      const two = await runFormalInvariantVerifier(
+        [{ id: 'two', description: '', required: true, kind: 'z3', specPath: 'two-lines.smt2' }],
+        { workspaceDir: tmp, solvers: { z3: { command: process.execPath, prefixArgs: [fakeZ3] } } },
+      );
+      assert.equal(two.checks[0]?.status, 'failed');
+      assert.match(two.checks[0]?.detail ?? '', /exactly one result line/);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  await check('FormalInvariantVerifier (R2 bug 5): property modules must be inside the workspace and run jailed; no sandbox → skipped/unavailable unless opted in', async () => {
+    const tmp = realpathSync(mkdtempSync(join(tmpdir(), 'aos-prop-')));
+    const outside = realpathSync(mkdtempSync(join(tmpdir(), 'aos-prop-out-')));
+    try {
+      const marker = join(outside, 'host-marker.txt');
+      writeFileSync(marker, 'host');
+      writeFileSync(
+        join(tmp, 'props.mjs'),
+        [
+          "import { existsSync } from 'node:fs';",
+          'export default (g) => g.int(0, 10) >= 0;',
+          "export const noSecrets = () => !Object.keys(process.env).some((k) => /KEY|TOKEN|SECRET|PASSWORD/i.test(k));",
+          `export const hostHidden = () => !existsSync(${JSON.stringify(marker)});`,
+        ].join('\n'),
+      );
+      writeFileSync(join(outside, 'evil.mjs'), 'export default () => true;\n');
+      let linked = false;
+      try {
+        const { symlinkSync } = await import('node:fs');
+        symlinkSync(join(outside, 'evil.mjs'), join(tmp, 'link.mjs'));
+        linked = true;
+      } catch {
+        /* symlinks may need privileges on Windows */
+      }
+      const env = { ...process.env, ANTHROPIC_API_KEY: `sk-ant-api03-${'k'.repeat(40)}`, MY_SECRET_TOKEN: 'leak-me' };
+      const specs = [
+        { id: 'ok', description: '', required: true, kind: 'property' as const, property: { modulePath: 'props.mjs', runs: 5 } },
+        { id: 'secrets', description: '', required: true, kind: 'property' as const, property: { modulePath: 'props.mjs', exportName: 'noSecrets', runs: 1 } },
+        { id: 'outside', description: '', required: true, kind: 'property' as const, property: { modulePath: join(outside, 'evil.mjs'), runs: 1 } },
+        ...(linked ? [{ id: 'symlink', description: '', required: true, kind: 'property' as const, property: { modulePath: 'link.mjs', runs: 1 } }] : []),
+      ];
+      const noWs = await runFormalInvariantVerifier([specs[0]!], { allowUnsandboxedProperties: true });
+      assert.equal(noWs.checks[0]?.status, 'unknown');
+      assert.match(noWs.checks[0]?.detail ?? '', /workspaceDir/);
+
+      if (propertySandboxConfined()) {
+        const r = await runFormalInvariantVerifier([...specs, { id: 'host', description: '', required: true, kind: 'property', property: { modulePath: 'props.mjs', exportName: 'hostHidden', runs: 1 } }], { workspaceDir: tmp, env });
+        const st = (id: string) => r.checks.find((c) => c.id === id);
+        assert.equal(st('ok')?.status, 'passed', st('ok')?.detail);
+        assert.equal(st('secrets')?.status, 'passed', 'no credentials in the property process env');
+        assert.equal(st('host')?.status, 'passed', 'host files outside the workspace are invisible in the jail');
+        assert.match(st('ok')?.detail ?? '', /linux-bwrap|macos-seatbelt/);
+        assert.equal(st('outside')?.status, 'unknown');
+        assert.match(st('outside')?.detail ?? '', /outside the workspace/);
+        if (linked) assert.match(st('symlink')?.detail ?? '', /outside the workspace/);
+      }
+      // No OS sandbox → skipped with code `unavailable`; it never runs on the host by default.
+      const blocked = await runFormalInvariantVerifier([specs[0]!], { workspaceDir: tmp, propertySandbox: NO_PROPERTY_SANDBOX, env: { PATH: process.env.PATH } });
+      assert.equal(blocked.checks[0]?.status, 'skipped');
+      assert.equal(blocked.checks[0]?.code, 'unavailable');
+      assert.equal(blocked.accepted, false);
+      // Operator opt-in → separate child process with a scrubbed env (still contained to the workspace).
+      const optIn = await runFormalInvariantVerifier(specs.filter((s) => s.id !== 'symlink'), {
+        workspaceDir: tmp,
+        propertySandbox: NO_PROPERTY_SANDBOX,
+        env: { ...env, AGENT_OS_FORMAL_PROPERTY_UNSANDBOXED: '1' },
+      });
+      const so = (id: string) => optIn.checks.find((c) => c.id === id);
+      assert.equal(so('ok')?.status, 'passed', so('ok')?.detail);
+      assert.match(so('ok')?.detail ?? '', /unsandboxed child process/);
+      assert.equal(so('secrets')?.status, 'passed', 'scrubbed env even without a sandbox');
+      assert.equal(so('outside')?.status, 'unknown');
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  await check('scoreFormalInvariantCompletion (AC5): GRPO completions scored through the real verifier path; injected commands score 0', async () => {
+    const tmp = realpathSync(mkdtempSync(join(tmpdir(), 'aos-grpo-formal-')));
+    try {
+      const realZ3 = (process.env.AGENT_OS_Z3_BIN ?? '').trim() || (spawnSync('z3', ['--version'], { encoding: 'utf8' }).status === 0 ? 'z3' : '');
+      const fakeZ3 = join(tmp, 'fake-z3.mjs');
+      // Fake z3: unsat iff the asserted negation is of (> x 0) (x > 5 implies x > 0).
+      writeFileSync(
+        fakeZ3,
+        [
+          "import { readFileSync } from 'node:fs';",
+          'const a = process.argv.slice(2);',
+          "if (a[0] === '--version') { console.log('Z3 version 4.13.0 (fake)'); process.exit(0); }",
+          'const src = readFileSync(a[a.length - 1], "utf8");',
+          "console.log(/\\(assert \\(not \\(> x [0-5]\\)\\)\\)/.test(src) ? 'unsat' : 'sat');",
+        ].join('\n'),
+      );
+      const z3 = realZ3 ? { command: realZ3 } : { command: process.execPath, prefixArgs: [fakeZ3] };
+      const spec = JSON.stringify({ kind: 'z3', template: '(declare-const x Int)(assert (> x 5))(assert (not {{completion}}))(check-sat)\n' });
+      const score = (c: string) => scoreFormalInvariantCompletion(spec, c, { solvers: { z3 } });
+      const good = await score('```smt2\n(> x 0)\n```');
+      assert.deepEqual([good.reward, good.accepted, good.status], [1, true, 'passed'], good.detail);
+      assert.equal((await score('(> x 10)')).reward, 0);
+      for (const injected of ['(> x 0)) (assert false', 'true) (echo "unsat"', '(> x 0) (> x 1)', '']) {
+        const r = await score(injected);
+        assert.equal(r.reward, 0, `injection must not pass: ${injected}`);
+      }
+      const lean = realLeanSolver() ?? { command: process.execPath, prefixArgs: [writeFakeLean(tmp)] };
+      const leanSpec = JSON.stringify({ kind: 'lean4', template: 'theorem cap (n : Nat) : n ≤ n + 1 := {{completion}}\n' });
+      const lg = await scoreFormalInvariantCompletion(leanSpec, 'Nat.le_succ n', { solvers: { lean4: lean } });
+      assert.equal(lg.reward, 1, lg.detail);
+      for (const bad of ['sorry', 'Nat.le_succ n\naxiom cheat : False', 'Nat.le_succ n\n#print axioms cap']) {
+        assert.equal((await scoreFormalInvariantCompletion(leanSpec, bad, { solvers: { lean4: lean } })).reward, 0, bad);
+      }
+      const missing = await scoreFormalInvariantCompletion(leanSpec, 'Nat.le_succ n', { isSolverAvailable: () => false });
+      assert.deepEqual([missing.reward, missing.status, missing.code], [0, 'skipped', 'unavailable'], 'a missing solver never satisfies a check');
+      await assert.rejects(scoreFormalInvariantCompletion(JSON.stringify({ kind: 'property', template: '{{completion}}' }), 'x'), /property checks cannot score/);
+      await assert.rejects(scoreFormalInvariantCompletion(JSON.stringify({ kind: 'z3', template: '(check-sat)' }), 'x'), /placeholder/);
+      await assert.rejects(scoreFormalInvariantCompletion(JSON.stringify({ kind: 'lean4', template: 'def x := {{completion}}' }), 'x'), /no named theorem/);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
