@@ -41,6 +41,7 @@ agent-os/.vault-device-key
 agent-os/workspaces.json
 agent-os/workbench/
 agent-os/forge/
+agent-os/isolation/
 agent-os/sandboxes/
 agent-os/scheduled/state/*
 !agent-os/scheduled/state/.gitkeep
