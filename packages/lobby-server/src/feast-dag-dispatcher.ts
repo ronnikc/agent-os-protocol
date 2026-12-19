@@ -25,10 +25,13 @@
 import {
   redactSensitiveText,
   type LobbyAgent,
+  type LobbyAgentCapabilityClaims,
+  type LobbyAgentTier,
   type LobbyTask,
   type LobbyTaskCategory,
 } from '@agent-os-protocol/protocol-core';
 import {
+  FEAST_LOBBY_FRONTIER_AGENT_DESTINATION,
   normalizeFeastWorkspaceId,
   type FeastMachineNode,
   type FeastRouteDecision,
@@ -122,6 +125,13 @@ export interface FeastDagDispatcherOptions {
    * host or is stored (default: protocol-core `redactSensitiveText`).
    */
   redact?: (text: string) => string;
+  /**
+   * When the router refuses a frontier node but keeps it on a local agent (teacher role with a
+   * local agent online), pause it instead (`paused_needs_review` + the refusal code). Default
+   * false (the Panel keeps the router's explicit "remaining on local agent" decision); the
+   * standalone Swarm lobby sets it — no silent local fallback.
+   */
+  pauseRefusedFrontier?: boolean;
 }
 
 export interface FeastTaskHints {
@@ -165,6 +175,39 @@ export function feastTaskPrompt(task: LobbyTask, redact: (text: string) => strin
   return capText(redact(parts.join('\n')), FEAST_TASK_TEXT_CAP);
 }
 
+const TIERS = new Set(['frontier', 'local']);
+const LABEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$/;
+
+/**
+ * Strict validation of self-asserted capability claims presented at registration. Returns the
+ * stored claims (marked `self_asserted: true`) or an error string. Claims are NOT verified by the
+ * lobby — they are routing hints the owner chose to trust by enabling Feast routing.
+ */
+export function validateCapabilityClaims(raw: unknown): { ok: true; claims?: LobbyAgentCapabilityClaims } | { ok: false; error: string } {
+  if (raw === undefined || raw === null) return { ok: true };
+  if (typeof raw !== 'object' || Array.isArray(raw)) return { ok: false, error: 'capability_claims must be an object.' };
+  const r = raw as Record<string, unknown>;
+  const unknown = Object.keys(r).filter((k) => !['tier', 'roles', 'provider', 'model'].includes(k));
+  if (unknown.length) return { ok: false, error: `Unknown capability_claims field(s): ${unknown.slice(0, 5).join(', ')}.` };
+  const claims: LobbyAgentCapabilityClaims = { self_asserted: true };
+  if (r.tier !== undefined) {
+    if (typeof r.tier !== 'string' || !TIERS.has(r.tier)) return { ok: false, error: "capability_claims.tier must be 'frontier' or 'local'." };
+    claims.tier = r.tier as LobbyAgentTier;
+  }
+  if (r.roles !== undefined) {
+    if (!Array.isArray(r.roles) || r.roles.length > 32 || r.roles.some((x) => typeof x !== 'string' || !SLUG_RE.test(x))) {
+      return { ok: false, error: 'capability_claims.roles must be an array of at most 32 lowercase role slugs.' };
+    }
+    claims.roles = [...new Set(r.roles as string[])];
+  }
+  for (const k of ['provider', 'model'] as const) {
+    if (r[k] === undefined) continue;
+    if (typeof r[k] !== 'string' || !LABEL_RE.test(r[k] as string)) return { ok: false, error: `capability_claims.${k} must be a short label (no secrets).` };
+    claims[k] = r[k] as string;
+  }
+  return { ok: true, claims };
+}
+
 export function isHumanParticipant(agent: Pick<LobbyAgent, 'participant_type' | 'role'> | undefined): boolean {
   return Boolean(agent && (agent.participant_type === 'human' || agent.role === 'human'));
 }
@@ -182,6 +225,10 @@ export class FeastDagDispatcher {
     }
     this.router = opts.router;
     this.opts = opts;
+  }
+
+  get pauseRefusedFrontier(): boolean {
+    return this.opts.pauseRefusedFrontier === true;
   }
 
   get canInvokeFrontier(): boolean {
@@ -246,19 +293,45 @@ export class FeastDagDispatcher {
       ...eligible.filter((a) => a.agent_id !== opts.preferAgentId && a.agent_id !== opts.avoidAgentId),
       ...eligible.filter((a) => a.agent_id === opts.avoidAgentId),
     ];
-    const pool: FeastMachineNode[] = ordered.map((a) => ({
-      machineId: `agent:${a.agent_id}`,
-      label: a.display_name || a.agent_id,
-      kind: 'local',
-      providerId: FEAST_LOBBY_AGENT_PROVIDER_ID,
-      model: (a.model || a.runtime || 'local-agent').slice(0, 120),
-      roles: [role],
-      online: true,
-      workspaceIds: [workspaceId],
-      source: 'manual',
-    }));
-    for (const n of this.opts.bridge?.listNodes(lobbyId) ?? []) {
-      if (!n.online || n.local_models.length === 0) continue;
+    const pool: FeastMachineNode[] = [];
+    for (const a of ordered) {
+      const claims = a.capability_claims;
+      const label = (a.display_name || a.agent_id).slice(0, 120);
+      if (claims?.tier === 'frontier') {
+        // Swarm Mode frontier teacher: spends its OWN key; the lobby only assigns the node to it.
+        // Registered role claims are authoritative: a teacher that claimed other roles is not a
+        // candidate for this node (no claims → legacy, treated as role-capable).
+        if (claims.roles?.length && !claims.roles.includes(role)) continue;
+        pool.push({
+          machineId: `agent:${a.agent_id}`,
+          label,
+          kind: 'frontier',
+          providerId: FEAST_LOBBY_FRONTIER_AGENT_DESTINATION,
+          model: (claims.model || a.model || 'unspecified').slice(0, 120),
+          roles: claims.roles?.length ? [...claims.roles] : [role],
+          online: true,
+          workspaceIds: [workspaceId],
+          source: 'manual',
+        });
+        continue;
+      }
+      pool.push({
+        machineId: `agent:${a.agent_id}`,
+        label,
+        kind: 'local',
+        providerId: FEAST_LOBBY_AGENT_PROVIDER_ID,
+        model: (claims?.model || a.model || a.runtime || 'local-agent').slice(0, 120),
+        // Registered role claims are authoritative; an agent without claims keeps the legacy
+        // behaviour (treated as role-capable) and the decision event says so.
+        roles: claims?.roles?.length ? [...claims.roles] : [role],
+        online: true,
+        workspaceIds: [workspaceId],
+        source: 'manual',
+      });
+    }
+    const nodes = (this.opts.bridge?.listNodes(lobbyId) ?? []).filter((n) => n.online && n.local_models.length > 0);
+    const avoidNode = opts.avoidAgentId?.startsWith('bridge:') ? opts.avoidAgentId.slice('bridge:'.length) : undefined;
+    for (const n of [...nodes.filter((x) => x.node_id !== avoidNode), ...nodes.filter((x) => x.node_id === avoidNode)]) {
       pool.push({
         machineId: `bridge:${n.node_id}`,
         label: n.display_name,

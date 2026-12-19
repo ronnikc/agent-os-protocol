@@ -100,6 +100,19 @@ export class WorkstationBridgeClient {
     );
   }
 
+  /** The workstation owner reports the outcome of an approved proposal (feeds the lobby Task DAG). */
+  completeProposalLocally(
+    targetNodeId: string,
+    proposalId: string,
+    input: { outcome: 'completed' | 'failed'; result?: string; notes?: string },
+  ) {
+    return this.request<any>(
+      'POST',
+      `/bridges/${encodeURIComponent(targetNodeId)}/proposals/${encodeURIComponent(proposalId)}/complete`,
+      input,
+    );
+  }
+
   acquireFileLease(input: { agent_id: string; task_id: string; scopes: string[]; ttl_ms?: number }) {
     return this.request<any>('POST', '/team/leases/acquire', input);
   }

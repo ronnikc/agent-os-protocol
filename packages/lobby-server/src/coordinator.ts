@@ -67,13 +67,15 @@ import {
   capText,
   feastTaskPrompt,
   isHumanParticipant,
+  validateCapabilityClaims,
   validateFeastTaskHints,
   type FeastDagDispatcher,
   type FeastFrontierTaskRequest,
   type FeastTaskHints,
 } from './feast-dag-dispatcher.js';
 import { feastEstimateTokens, feastSha256, type FeastRouteDecision, type FeastRouteTaskInput } from './hybrid-feast-router.js';
-import type { LobbyTaskFeastState } from '@agent-os-protocol/protocol-core';
+import type { LobbyTaskFeastState, LobbyTaskUsageReport } from '@agent-os-protocol/protocol-core';
+import type { WorkstationBridgeProposal } from './workstation-bridge.js';
 
 /**
  * The read-only identity-verification seam (Phase 8). The coordinator stays decoupled from any
@@ -155,6 +157,22 @@ export interface CoordinatorOptions {
 
 /** Statuses in which a local attempt is still live (a failure or lost assignee is a stall). */
 const LIVE_LOCAL_STATUSES = new Set<LobbyTask['status']>(['assigned', 'accepted', 'in_progress']);
+
+/** Strict validation of a self-reported usage block on a task update. */
+function validateUsageReport(u: LobbyTaskUsageReport | undefined): string | null {
+  if (u === undefined) return null;
+  if (!u || typeof u !== 'object' || Array.isArray(u)) return 'usage must be an object.';
+  const extra = Object.keys(u).filter((k) => !['input_tokens', 'output_tokens', 'cost_usd'].includes(k));
+  if (extra.length) return `Unknown usage field(s): ${extra.slice(0, 5).join(', ')}.`;
+  for (const k of ['input_tokens', 'output_tokens'] as const) {
+    const v = u[k];
+    if (v !== undefined && (!Number.isInteger(v) || v < 0 || v > 10_000_000)) return `usage.${k} must be an integer between 0 and 10000000.`;
+  }
+  if (u.cost_usd !== undefined && (typeof u.cost_usd !== 'number' || !Number.isFinite(u.cost_usd) || u.cost_usd < 0 || u.cost_usd > 1000)) {
+    return 'usage.cost_usd must be a finite number between 0 and 1000.';
+  }
+  return null;
+}
 const FEAST_ACTOR = 'feast-router';
 
 const BROADCAST = new Set(['all', '*', 'broadcast']);
@@ -189,7 +207,7 @@ export class LobbyCoordinator {
   private readonly feastInflight = new Set<Promise<void>>();
 
   constructor(private readonly store: LobbyStore, options: CoordinatorOptions = {}) {
-    this.feast = options.feast;
+    if (options.feast) this.setFeastDispatcher(options.feast);
     this.rateLimit = options.rateLimit ?? 30;
     this.rateWindowMs = options.rateWindowMs ?? 10_000;
     this.autoFailover = options.autoFailover ?? false;
@@ -202,7 +220,26 @@ export class LobbyCoordinator {
 
   /** Attaches (or detaches) the Hybrid Feast Task DAG dispatcher. */
   setFeastDispatcher(dispatcher: FeastDagDispatcher | undefined): void {
+    this.bridgeUnsubscribe?.();
+    this.bridgeUnsubscribe = undefined;
     this.feast = dispatcher;
+    // Workstation Bridge outcomes (owner approval / rejection / completion) feed back into the DAG.
+    if (dispatcher?.bridge) {
+      this.bridgeUnsubscribe = dispatcher.bridge.onProposalChange((p) => this.trackFeastJob(this.onBridgeProposalChange(p)));
+    }
+  }
+
+  private bridgeUnsubscribe?: () => void;
+
+  /** Tracks a background Feast job (awaited by `whenFeastIdle`); its outbound goes to the async sink. */
+  private trackFeastJob(job: Promise<{ lobbyId: string; out: Outbound[] } | null>): void {
+    const tracked = job
+      .then((r) => {
+        if (r) this.emitAsync(r.lobbyId, r.out);
+      })
+      .catch(() => undefined);
+    this.feastInflight.add(tracked);
+    void tracked.finally(() => this.feastInflight.delete(tracked));
   }
 
   /**
@@ -345,6 +382,11 @@ export class LobbyCoordinator {
       const error = lobby ? 'lobby is not active' : `unknown lobby: ${conn.lobbyId}`;
       return { out: [{ target: { kind: 'self' }, message: { type: 'lobby-error', error } }], close: true };
     }
+    // Self-asserted Hybrid Feast capability claims: strictly validated, stored as claims.
+    const claimCheck = validateCapabilityClaims(msg.capability_claims);
+    if (!claimCheck.ok) {
+      return { out: [{ target: { kind: 'self' }, message: { type: 'lobby-error', error: claimCheck.error } }], close: true };
+    }
 
     let verification: IdentityVerificationResult | undefined;
     const policy = effectiveJoinPolicy(lobby);
@@ -486,6 +528,7 @@ export class LobbyCoordinator {
       runtime: msg.runtime,
       rooms: [...conn.rooms],
       ...(msg.capabilities ? { capabilities: msg.capabilities } : {}),
+      ...(claimCheck.claims && !isHuman ? { capability_claims: claimCheck.claims } : {}),
       ...(verification ? { identity_status: verification.status } : {}),
       ...(verification?.registryLinks ? { identity_registry_links: verification.registryLinks } : {}),
       ...(msg.execution_enabled === false ? { execution_enabled: false } : {}),
@@ -903,6 +946,77 @@ export class LobbyCoordinator {
       if (stalledOut) return { out: stalledOut };
     }
 
+    // Hybrid Feast (Swarm Mode): a frontier-tier assignee settles its remote dispatch with the usage
+    // it reports (self-reported; priced and debited against the remaining budget / day cap). A
+    // failure pauses the node for review — never a silent re-route.
+    let feastSettle: Partial<LobbyTaskFeastState> | undefined;
+    if (
+      this.feast &&
+      !engagement &&
+      isAssignee &&
+      existing.feast?.action === 'frontier' &&
+      existing.feast.remote &&
+      existing.feast.dispatch_id &&
+      (msg.status === 'completed' || msg.status === 'failed')
+    ) {
+      const usageError = validateUsageReport(msg.usage);
+      if (usageError) {
+        await this.event(conn.lobbyId, 'message_rejected', conn.agentId, { reason: usageError, task_id: msg.task_id });
+        return { out: [{ target: { kind: 'self' }, message: { type: 'lobby-error', error: usageError } }] };
+      }
+      const rec = this.feast.router.settleRemoteDispatch(existing.feast.dispatch_id, {
+        status: msg.status,
+        ...(msg.usage && (msg.usage.input_tokens !== undefined || msg.usage.output_tokens !== undefined)
+          ? { usage: { inputTokens: msg.usage.input_tokens, outputTokens: msg.usage.output_tokens } }
+          : {}),
+        ...(msg.usage?.cost_usd !== undefined ? { reportedCostUsd: msg.usage.cost_usd } : {}),
+        ...(msg.status === 'failed' ? { error: 'frontier-tier agent reported failure' } : {}),
+      });
+      if (rec) {
+        feastSettle = {
+          ...(rec.actualCostUsd !== undefined ? { actual_cost_usd: rec.actualCostUsd } : {}),
+          ...(rec.costBasis ? { cost_basis: rec.costBasis } : {}),
+          ...(rec.capExceeded ? { cost_cap_exceeded: true } : {}),
+        };
+        await this.event(conn.lobbyId, 'feast_frontier_completed', conn.agentId, {
+          task_id: existing.task_id,
+          dispatch_id: rec.dispatchId,
+          remote: true,
+          status: msg.status,
+          actual_cost_usd: rec.actualCostUsd,
+          cost_basis: rec.costBasis,
+        });
+        if (rec.capExceeded) {
+          await this.event(conn.lobbyId, 'feast_cost_cap_exceeded', conn.agentId, {
+            task_id: existing.task_id,
+            dispatch_id: rec.dispatchId,
+            actual_cost_usd: rec.actualCostUsd,
+            reserved_cost_usd: rec.reservedCostUsd,
+          });
+        }
+      }
+      if (msg.status === 'failed') {
+        const reason = 'The frontier-tier agent reported a failure.';
+        const paused: LobbyTask = {
+          ...existing,
+          status: 'pending',
+          dag_state: 'paused',
+          progress: `Paused by Feast router (${FEAST_FRONTIER_DISPATCH_FAILED_CODE}): ${reason}`,
+          result: sanitizedResult,
+          feast: {
+            ...existing.feast,
+            ...feastSettle,
+            action: 'paused',
+            code: FEAST_FRONTIER_DISPATCH_FAILED_CODE,
+            reason,
+            status: 'paused_needs_review',
+          },
+        };
+        await this.store.upsertTask(paused);
+        return { out: [{ target: { kind: 'lobby' }, message: { type: 'lobby-task-updated', task: paused } }] };
+      }
+    }
+
     // Hybrid Feast: the Boss or a human resumes a paused node after review (stall count reset).
     if (
       this.feast &&
@@ -924,6 +1038,7 @@ export class LobbyCoordinator {
       progress_pct: msg.progress_pct ?? existing.progress_pct,
       result: sanitizedResult,
       result_files: msg.result_files ?? existing.result_files,
+      ...(feastSettle && existing.feast ? { feast: { ...existing.feast, ...feastSettle } } : {}),
       ...(msg.status === 'completed' ? { completed_at: new Date().toISOString(), dag_state: 'completed' as const } : {}),
       ...(msg.status === 'failed' || msg.status === 'cancelled' ? { dag_state: 'failed' as const } : {}),
       ...(msg.status === 'in_progress' || msg.status === 'accepted' ? { dag_state: 'running' as const } : {}),
@@ -1081,6 +1196,61 @@ export class LobbyCoordinator {
       return { task: paused, out: [{ target: { kind: 'lobby' }, message: { type: 'lobby-task-updated', task: paused } }] };
     };
 
+    const selectedAgentId = decision.selectedMachineId?.startsWith('agent:') ? decision.selectedMachineId.slice('agent:'.length) : undefined;
+    const selectedAgent = selectedAgentId ? roster.find((a) => a.agent_id === selectedAgentId) : undefined;
+    const roleClaimed = selectedAgent ? Boolean(selectedAgent.capability_claims?.roles?.length) : undefined;
+    const claimInfo: Record<string, unknown> = selectedAgent
+      ? {
+          role_claims: roleClaimed ? 'registered' : 'none-registered (treated as role-capable)',
+          ...(selectedAgent.capability_claims
+            ? { capability_claims: { ...selectedAgent.capability_claims } }
+            : {}),
+        }
+      : {};
+
+    if (decision.action === 'frontier' && selectedAgentId) {
+      // Swarm Mode: a frontier-tier lobby agent (self-asserted claim) runs the node on ITS OWN key.
+      // The gate re-runs synchronously and the reservation is debited before the assignment; the
+      // agent's reported usage settles the dispatch later. The lobby makes no provider call.
+      const live = feast.router.reserveRemoteFrontier(input, { machines: pool });
+      if (live.action !== 'frontier' || !live.dispatchId) {
+        return pause(live.code ?? 'FEAST_PAUSED', live.reason, live.status);
+      }
+      const assigned: LobbyTask = {
+        ...task,
+        assigned_to: selectedAgentId,
+        status: 'assigned',
+        ...(selectedAgentId !== task.assigned_to ? { assigned_at: now } : {}),
+        ...(task.dag_state !== undefined ? { dag_state: 'ready' as const } : {}),
+        progress: `Assigned to frontier-tier agent ${selectedAgent?.display_name ?? selectedAgentId} (claimed ${selectedAgent?.capability_claims?.provider ?? 'provider'}/${live.model}).`,
+        feast: {
+          ...base,
+          machine_id: live.selectedMachineId,
+          provider_id: live.providerId,
+          model: live.model,
+          dispatch_id: live.dispatchId,
+          remote: true,
+          frontier_called: false,
+          ...(roleClaimed !== undefined ? { role_claimed: roleClaimed } : {}),
+        },
+      };
+      await this.store.upsertTask(assigned);
+      await this.feastDecisionEvent(lobbyId, actorId, assigned, live, {
+        remote_frontier: true,
+        dispatch_id: live.dispatchId,
+        reserved_cost_usd: live.reservedCostUsd,
+        ...claimInfo,
+        ...(selectedAgentId !== task.assigned_to ? { reassigned_from: task.assigned_to } : {}),
+      });
+      return {
+        task: assigned,
+        out: [
+          { target: { kind: 'agent', agentId: selectedAgentId }, message: { type: 'lobby-task-assigned', task: assigned } },
+          { target: { kind: 'lobby' }, message: { type: 'lobby-task-updated', task: assigned } },
+        ],
+      };
+    }
+
     if (decision.action === 'frontier') {
       if (!feast.canInvokeFrontier) return pause(FEAST_FRONTIER_DISPATCH_FAILED_CODE, 'No frontier executor is configured on this host.', 'paused_needs_review');
       // Everything below up to `dispatchWithGate` is synchronous: the gate re-checks workspace,
@@ -1144,6 +1314,12 @@ export class LobbyCoordinator {
       return { task: running, out: [{ target: { kind: 'lobby' }, message: { type: 'lobby-task-updated', task: running } }] };
     }
 
+    // A refused frontier escalation that the router kept local (teacher role with a local agent
+    // online) pauses instead when the dispatcher says so (Swarm Mode: no silent local fallback).
+    if (decision.action === 'local' && decision.code && feast.pauseRefusedFrontier) {
+      return pause(decision.code, `${decision.reason} Paused: this lobby never falls back to a local agent for a refused frontier node.`, 'paused_needs_review');
+    }
+
     if (decision.action === 'local') {
       const machineId = decision.selectedMachineId ?? '';
       if (machineId.startsWith('agent:')) {
@@ -1154,10 +1330,19 @@ export class LobbyCoordinator {
           status: 'assigned',
           ...(agentId !== task.assigned_to ? { assigned_at: now } : {}),
           ...(task.dag_state !== undefined ? { dag_state: 'ready' as const } : {}),
-          feast: { ...base, machine_id: machineId, provider_id: decision.providerId, model: decision.model },
+          feast: {
+            ...base,
+            machine_id: machineId,
+            provider_id: decision.providerId,
+            model: decision.model,
+            ...(roleClaimed !== undefined ? { role_claimed: roleClaimed } : {}),
+          },
         };
         await this.store.upsertTask(assigned);
-        await this.feastDecisionEvent(lobbyId, actorId, assigned, decision, agentId !== task.assigned_to ? { reassigned_from: task.assigned_to } : {});
+        await this.feastDecisionEvent(lobbyId, actorId, assigned, decision, {
+          ...claimInfo,
+          ...(agentId !== task.assigned_to ? { reassigned_from: task.assigned_to } : {}),
+        });
         return {
           task: assigned,
           out: [
@@ -1273,7 +1458,7 @@ export class LobbyCoordinator {
     lobbyId: string,
     task: LobbyTask,
     agentId: string,
-    reason: 'reported_failed' | 'agent_lost',
+    reason: 'reported_failed' | 'agent_lost' | 'bridge_rejected' | 'bridge_failed',
     attemptText?: string,
   ): Promise<Outbound[] | null> {
     if (!task.feast || !this.feast?.workspaceFor(lobbyId)) return null;
@@ -1295,10 +1480,82 @@ export class LobbyCoordinator {
     if (!this.feast?.workspaceFor(lobbyId)) return [];
     const out: Outbound[] = [];
     for (const t of await this.store.listTasks(lobbyId)) {
-      if (t.assigned_to !== agentId || t.feast?.action !== 'local' || !LIVE_LOCAL_STATUSES.has(t.status)) continue;
+      if (t.assigned_to !== agentId || !t.feast || !LIVE_LOCAL_STATUSES.has(t.status)) continue;
+      if (t.feast.action === 'frontier' && t.feast.remote) {
+        // A lost frontier-tier agent: its reservation stays debited (it may have spent), and the
+        // node is re-decided among the agents still online (another frontier-tier agent, or paused).
+        if (t.feast.dispatch_id) this.feast.router.settleRemoteDispatch(t.feast.dispatch_id, { status: 'failed', error: 'frontier-tier agent left the lobby' });
+        await this.event(lobbyId, 'feast_frontier_completed', FEAST_ACTOR, {
+          task_id: t.task_id,
+          dispatch_id: t.feast.dispatch_id ?? null,
+          remote: true,
+          status: 'failed',
+          reason: 'agent_lost',
+        });
+        const routed = await this.feastRouteReady(lobbyId, t, FEAST_ACTOR, { avoidAgentId: agentId });
+        if (routed) out.push(...routed.out);
+        continue;
+      }
+      if (t.feast.action !== 'local') continue;
       out.push(...((await this.feastStall(lobbyId, t, agentId, 'agent_lost')) ?? []));
     }
     return out;
+  }
+
+  /**
+   * Workstation Bridge outcome → Task DAG. Owner approval starts the node, rejection or a failed
+   * run is a real stall (re-routed / escalated / paused), completion completes the node and
+   * promotes its downstream nodes.
+   */
+  private async onBridgeProposalChange(p: WorkstationBridgeProposal): Promise<{ lobbyId: string; out: Outbound[] } | null> {
+    const lobbyId = p.lobby_id;
+    if (!this.feast?.workspaceFor(lobbyId)) return null;
+    const task = (await this.store.listTasks(lobbyId)).find((t) => t.feast?.bridge_proposal_id === p.proposal_id);
+    if (!task?.feast || !LIVE_LOCAL_STATUSES.has(task.status)) return null;
+    const machine = `bridge:${p.target_node_id}`;
+    // DAG-scoped feedback event (the HTTP route records the owner's own bridge_proposal_* audit event).
+    await this.event(lobbyId, 'feast_bridge_outcome', machine, { task_id: task.task_id, proposal_id: p.proposal_id, status: p.status });
+    if (p.status === 'locally_approved') {
+      const running: LobbyTask = {
+        ...task,
+        status: 'in_progress',
+        started_at: new Date().toISOString(),
+        ...(task.dag_state !== undefined ? { dag_state: 'running' as const } : {}),
+        progress: `Approved by the workstation owner; running on ${machine}.`,
+      };
+      await this.store.upsertTask(running);
+      return { lobbyId, out: [{ target: { kind: 'lobby' }, message: { type: 'lobby-task-updated', task: running } }] };
+    }
+    if (p.status === 'completed') {
+      const result = p.result_summary ? capText(this.feast.redact(p.result_summary), FEAST_TASK_TEXT_CAP) : 'Completed on the workstation (no summary reported).';
+      const done: LobbyTask = {
+        ...task,
+        status: 'completed',
+        completed_at: new Date().toISOString(),
+        ...(task.dag_state !== undefined || task.depends_on ? { dag_state: 'completed' as const } : {}),
+        result,
+        progress: `Completed on ${machine} (bridge proposal ${p.proposal_id}).`,
+      };
+      await this.store.upsertTask(done);
+      return {
+        lobbyId,
+        out: [
+          { target: { kind: 'lobby' }, message: { type: 'lobby-task-updated', task: done } },
+          ...(await this.promoteReadyTasks(lobbyId, FEAST_ACTOR, task.task_id)),
+        ],
+      };
+    }
+    if (p.status === 'locally_rejected' || p.status === 'failed') {
+      const out = await this.feastStall(
+        lobbyId,
+        task,
+        machine,
+        p.status === 'failed' ? 'bridge_failed' : 'bridge_rejected',
+        p.status === 'failed' ? p.result_summary : p.local_decision_notes,
+      );
+      return { lobbyId, out: out ?? [] };
+    }
+    return null;
   }
 
   // ── Requests ──
