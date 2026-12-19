@@ -14,18 +14,20 @@ import {
   Search,
   ShieldCheck,
   Sun,
-  Terminal,
   Wallet,
 } from 'lucide-react';
 import {
+  createWorkbenchThread,
   extractErrorMessage,
   loadWorkbenchSnapshot,
   type AgentSummary,
   type LobbyStatusSummary,
   type TaskSummary,
   type WorkbenchCapabilities,
+  type WorkbenchThreadSummary,
 } from './api';
 import { CommandPalette, type CommandItem } from './components/CommandPalette';
+import { WorktreeReviewPane } from './components/WorktreeReviewPane';
 
 type ThemeMode = 'dark' | 'light';
 type PermissionModeId = 'supervised' | 'auto-accept-edits' | 'policy-auto' | 'full-access';
@@ -65,6 +67,13 @@ export function App() {
   const [capabilities, setCapabilities] = useState<WorkbenchCapabilities | null>(null);
   const [agents, setAgents] = useState<AgentSummary[]>([]);
   const [tasks, setTasks] = useState<TaskSummary[]>([]);
+  const [threads, setThreads] = useState<WorkbenchThreadSummary[]>([]);
+  const [activeThreadId, setActiveThreadId] = useState<string>('active-workspace');
+  const [creatingThread, setCreatingThread] = useState(false);
+  const [newThreadTitle, setNewThreadTitle] = useState('');
+  const [newThreadProvider, setNewThreadProvider] = useState('claude-cli');
+  const [newThreadModel, setNewThreadModel] = useState('claude-sonnet-4');
+  const [newThreadMode, setNewThreadMode] = useState<PermissionModeId>('supervised');
   const [lobby, setLobby] = useState<LobbyStatusSummary | null>(null);
   const [lastRefreshed, setLastRefreshed] = useState<string | null>(null);
   const activeAbortRef = useRef<AbortController | null>(null);
@@ -90,6 +99,7 @@ export function App() {
       setCapabilities(snap.capabilities);
       setAgents(snap.agents);
       setTasks(snap.tasks);
+      setThreads(snap.threads);
       setLobby(snap.lobby);
       setLastRefreshed(new Date().toLocaleTimeString());
       setStatusNote(
@@ -140,6 +150,29 @@ export function App() {
       )
       .slice(0, 36);
   }, [agents, agentQuery]);
+
+  const handleCreateThread = useCallback(async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newThreadTitle.trim()) return;
+    setCreatingThread(true);
+    setErrorMsg(null);
+    try {
+      const created = await createWorkbenchThread({
+        title: newThreadTitle.trim(),
+        provider: newThreadProvider,
+        model: newThreadModel,
+        permissionMode: newThreadMode,
+      });
+      setThreads((prev) => [created, ...prev]);
+      setActiveThreadId(created.threadId);
+      setNewThreadTitle('');
+      setStatusNote(`Created thread ${created.title} (${created.threadId}).`);
+    } catch (err) {
+      setErrorMsg(`Operation failed: ${extractErrorMessage(err)}`);
+    } finally {
+      setCreatingThread(false);
+    }
+  }, [newThreadModel, newThreadMode, newThreadProvider, newThreadTitle]);
 
   const legacyHref = capabilities?.legacyFallbackPath ?? '/?legacy=1';
 
@@ -411,44 +444,96 @@ export function App() {
             </section>
 
             {section === 'threads' && (
-              <section className="wb-panel rounded-xl border p-5">
-                <h3 className="text-sm font-semibold">Three-PR Rollout for Sprint 37.1.0</h3>
-                <div className="mt-3 grid gap-3 md:grid-cols-3">
-                  <article className="wb-panel-alt rounded-lg border p-3.5">
-                    <div className="flex items-center justify-between">
-                      <span className="font-mono text-xs font-medium" style={{ color: 'var(--wb-success)' }}>
-                        PR 1 · Active
-                      </span>
-                      <ShieldCheck size={14} style={{ color: 'var(--wb-success)' }} aria-hidden="true" />
-                    </div>
-                    <h4 className="mt-2 text-sm font-medium">UI Package &amp; Strict CSP</h4>
-                    <p className="wb-muted mt-1 text-xs leading-relaxed">
-                      Zero-CDN React 19 build, bundled Desktop bootstrap, installed resource paths, and{' '}
-                      <code>?legacy=1</code> fallback.
-                    </p>
-                  </article>
-                  <article className="wb-panel-alt rounded-lg border p-3.5">
-                    <div className="flex items-center justify-between">
-                      <span className="wb-muted font-mono text-xs font-medium">PR 2 · Next</span>
-                      <GitBranch size={14} className="wb-muted" aria-hidden="true" />
-                    </div>
-                    <h4 className="mt-2 text-sm font-medium">Exact-Tree Diff &amp; PR Recovery</h4>
-                    <p className="wb-muted mt-1 text-xs leading-relaxed">
-                      Read-only worktree review, hunk selection, receipt-bound publication, and restart recovery.
-                    </p>
-                  </article>
-                  <article className="wb-panel-alt rounded-lg border p-3.5">
-                    <div className="flex items-center justify-between">
-                      <span className="wb-muted font-mono text-xs font-medium">PR 3 · Planned</span>
-                      <Terminal size={14} className="wb-muted" aria-hidden="true" />
-                    </div>
-                    <h4 className="mt-2 text-sm font-medium">Scoped PTY, CLI &amp; Mobile</h4>
-                    <p className="wb-muted mt-1 text-xs leading-relaxed">
-                      Shared execution policy, unified MCP gateway config diffs, and revocable companion grants.
-                    </p>
-                  </article>
-                </div>
-              </section>
+              <div className="space-y-4">
+                <section className="wb-panel rounded-xl border p-4">
+                  <form onSubmit={(e) => void handleCreateThread(e)} className="flex flex-wrap items-end gap-2">
+                    <label className="flex min-w-[180px] flex-1 flex-col gap-1 text-xs">
+                      <span className="wb-muted text-[11px]">Thread title</span>
+                      <input
+                        type="text"
+                        value={newThreadTitle}
+                        onChange={(e) => setNewThreadTitle(e.target.value)}
+                        placeholder="Review selected hunks…"
+                        className="wb-panel-alt rounded-lg border px-2.5 py-1.5 text-xs"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-1 text-xs">
+                      <span className="wb-muted text-[11px]">Provider</span>
+                      <select
+                        value={newThreadProvider}
+                        onChange={(e) => setNewThreadProvider(e.target.value)}
+                        className="wb-panel-alt rounded-lg border px-2 py-1.5 text-xs"
+                      >
+                        <option value="claude-cli">claude-cli</option>
+                        <option value="codex-cli">codex-cli</option>
+                        <option value="gemini-cli">gemini-cli</option>
+                        <option value="api">api (local / BYOK)</option>
+                      </select>
+                    </label>
+                    <label className="flex flex-col gap-1 text-xs">
+                      <span className="wb-muted text-[11px]">Model</span>
+                      <select
+                        value={newThreadModel}
+                        onChange={(e) => setNewThreadModel(e.target.value)}
+                        className="wb-panel-alt rounded-lg border px-2 py-1.5 text-xs"
+                      >
+                        <option value="claude-sonnet-4">claude-sonnet-4</option>
+                        <option value="gpt-5">gpt-5</option>
+                        <option value="gemini-2.5-pro">gemini-2.5-pro</option>
+                        <option value="local-model">local-model</option>
+                      </select>
+                    </label>
+                    <label className="flex flex-col gap-1 text-xs">
+                      <span className="wb-muted text-[11px]">Mode</span>
+                      <select
+                        value={newThreadMode}
+                        onChange={(e) => setNewThreadMode(e.target.value as PermissionModeId)}
+                        className="wb-panel-alt rounded-lg border px-2 py-1.5 text-xs"
+                      >
+                        {PERMISSION_MODES.map((m) => (
+                          <option key={m.id} value={m.id}>{m.label}</option>
+                        ))}
+                      </select>
+                    </label>
+                    <button
+                      type="submit"
+                      className="wb-btn wb-btn-accent"
+                      disabled={creatingThread || !newThreadTitle.trim()}
+                    >
+                      {creatingThread ? 'Creating…' : 'New Thread'}
+                    </button>
+                  </form>
+
+                  <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
+                    <span className="wb-muted text-[11px]">Review target:</span>
+                    <button
+                      type="button"
+                      className="wb-btn px-2 py-1"
+                      style={activeThreadId === 'active-workspace' ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
+                      onClick={() => setActiveThreadId('active-workspace')}
+                    >
+                      active-workspace
+                    </button>
+                    {threads.map((t) => (
+                      <button
+                        key={t.threadId}
+                        type="button"
+                        className="wb-btn px-2 py-1"
+                        style={activeThreadId === t.threadId ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
+                        onClick={() => setActiveThreadId(t.threadId)}
+                      >
+                        {t.title}
+                      </button>
+                    ))}
+                  </div>
+                </section>
+
+                <WorktreeReviewPane
+                  threadId={activeThreadId}
+                  onStatus={setStatusNote}
+                  onError={setErrorMsg}
+                />
+              </div>
             )}
 
             {section === 'roster' && (
@@ -543,6 +628,12 @@ export function App() {
               <div className="flex items-center justify-between">
                 <dt className="wb-muted">Local Execution</dt>
                 <dd className="font-mono">{capabilities?.localExecutionAllowed ? 'scoped' : 'denied'}</dd>
+              </div>
+              <div className="flex items-center justify-between">
+                <dt className="wb-muted">Exact-Tree Review</dt>
+                <dd className="font-mono" style={{ color: capabilities?.exactTreePublishAllowed ? 'var(--wb-success)' : 'var(--wb-muted)' }}>
+                  {capabilities?.exactTreePublishAllowed ? 'enabled' : 'unavailable'}
+                </dd>
               </div>
               <div className="flex items-center justify-between">
                 <dt className="wb-muted">PTY Access (PR 3)</dt>
