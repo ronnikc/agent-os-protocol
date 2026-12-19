@@ -51,6 +51,7 @@ import {
 } from '@agent-os-protocol/local-wallet';
 import { assertNotVoiceSigned } from '@agent-os/adapters';
 import type { PanelRouteContext } from './types.js';
+import { refuseWithoutOperator, type OperatorRequestCheck } from './operator-auth.js';
 
 export interface WalletVaultRouteDeps {
   getVault: () => LocalConcordiumVault;
@@ -68,6 +69,12 @@ export interface WalletVaultRouteDeps {
   buildRecoveryRequest?: Parameters<typeof recoverIdentitiesAndAccounts>[1]['buildRecoveryRequest'];
   submitCredentialDeployment?: Parameters<typeof deployConcordiumAccount>[1]['submitCredentialDeployment'];
   submitSponsoredMint?: Parameters<typeof mintAgentIdsWithEmbeddedWallet>[1]['submitSponsoredMint'];
+  /**
+   * Paired-operator check (Sprint 37.4.0). Loopback is not the owner: minting a signing confirmation
+   * token, approving an agent spend ticket and exporting the vault's unlock key need the paired
+   * human operator. Absent → those routes fail closed (403).
+   */
+  operator?: OperatorRequestCheck;
 }
 
 const inMemorySignerPreferences = new WeakMap<LocalConcordiumVault, SigningProviderPreference>();
@@ -418,6 +425,9 @@ export async function handleWalletVaultRoutes(
         sendJson(res, { ok: false, error: 'OS Keychain sealing is strictly restricted to Desktop IPC.' }, 403, req);
         return true;
       }
+      // The desktop header is forgeable by any local process: the unlock key leaves only to the
+      // paired operator.
+      if (refuseWithoutOperator(ctx, deps.operator, 'Exporting the wallet unlock key')) return true;
       const keyBuf = vault.getMasterKeyCopy();
       const unlockKeyHex = keyBuf.toString('hex');
       keyBuf.fill(0);
@@ -510,6 +520,9 @@ export async function handleWalletVaultRoutes(
 
     if (path === '/api/wallet/sign/prepare' && method === 'POST') {
       const body = await parseBody(req);
+      // The confirmation token minted here IS the human's consent for every vault signature (messages,
+      // decision receipts, agent mints, spend-ticket approvals): only the paired operator gets one.
+      if (refuseWithoutOperator(ctx, deps.operator, 'Preparing a wallet signature')) return true;
       const actionRaw = String(body.action ?? 'sign_message');
       const action =
         actionRaw === 'decision_receipt' || actionRaw === 'account_transaction' || actionRaw === 'agent_mint'
@@ -872,6 +885,8 @@ export async function handleWalletVaultRoutes(
         sendJson(res, { ok: false, code: 'INVALID_DECISION', error: 'Explicit decision ("approve" or "reject") is required.' }, 400, req);
         return true;
       }
+      // Approving an agent's spend ticket is the owner's call (rejecting is narrowing and stays open).
+      if (body.decision === 'approve' && refuseWithoutOperator(ctx, deps.operator, 'Approving an agent spend ticket')) return true;
       const confirmationToken = typeof body.confirmationToken === 'string' ? body.confirmationToken.trim() : '';
       if (body.decision === 'approve' && !confirmationToken) {
         sendJson(res, { ok: false, code: 'CONFIRMATION_TOKEN_REQUIRED', error: 'Explicit human-issued confirmationToken is required to approve a spend ticket.' }, 400, req);

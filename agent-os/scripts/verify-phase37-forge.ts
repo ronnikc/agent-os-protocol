@@ -39,6 +39,30 @@ async function check(name: string, fn: () => Promise<void> | void): Promise<void
   }
 }
 
+/**
+ * The paired operator factor (same-origin Origin + per-boot operator session), set once the suite
+ * has redeemed the Panel's printed one-time code. Owner-consent mutations (grants, permits, enabling
+ * capture) need it; an explicit `headers.Origin` override (e.g. a foreign origin) replaces it.
+ */
+let operatorHeaders: Record<string, string> = {};
+
+async function pairOperator(port: number, getOut: () => string): Promise<void> {
+  const origin = `http://127.0.0.1:${port}`;
+  const deadline = Date.now() + 20_000;
+  while (Date.now() < deadline) {
+    const code = /\/workbench\/pair#code=([A-Za-z0-9_~.-]+)/.exec(getOut())?.[1];
+    if (code) {
+      const r = await rawHttp({ port, path: '/api/workbench/operator/pair', method: 'POST', headers: { Origin: origin }, body: { code } });
+      if (r.status === 200 && typeof r.json?.operatorSession === 'string') {
+        operatorHeaders = { Origin: origin, 'X-Agent-OS-Operator-Session': r.json.operatorSession };
+        return;
+      }
+    }
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  throw new Error('Could not pair the operator with the Panel');
+}
+
 function rawHttp(opts: {
   port: number;
   path: string;
@@ -56,6 +80,7 @@ function rawHttp(opts: {
         method: opts.method ?? 'GET',
         headers: {
           ...(payload ? { 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(payload)) } : {}),
+          ...operatorHeaders,
           ...opts.headers,
         },
       },
@@ -122,13 +147,24 @@ async function main(): Promise<void> {
             AGENT_OS_ACTIVE_WORKSPACE_DIR: wsDir,
             AGENT_OS_PANEL_NO_OPEN: '1',
           },
-          stdio: 'ignore',
+          stdio: ['ignore', 'pipe', 'ignore'],
           windowsHide: true,
         },
       );
+      let panelOut = '';
+      child.stdout?.on('data', (c: Buffer) => {
+        panelOut += c.toString('utf8');
+      });
 
       try {
         await waitForPanel(port, child);
+
+        // Owner-consent mutations are the paired human's: an unpaired loopback client (an agent) is
+        // refused before any grant is issued or capture is enabled.
+        const agentGrant = await rawHttp({ port, path: '/api/forge/permissions', method: 'POST', headers: { Origin: `http://127.0.0.1:${port}` }, body: { purpose: 'background-capture', eligibleSources: ['*'] } });
+        assert.equal(agentGrant.status, 403);
+        assert.equal(agentGrant.json?.code, 'CONTROLLER_OPERATOR_TOKEN_REQUIRED');
+        await pairOperator(port, () => panelOut);
 
         // Foreign Host/Origin blocked on GET & POST
         const badHost = await rawHttp({ port, path: '/api/forge/hardware', headers: { Host: 'evil.example.com' } });

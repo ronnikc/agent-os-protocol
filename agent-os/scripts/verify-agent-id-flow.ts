@@ -26,6 +26,13 @@ import {
 } from '@agent-os-protocol/local-wallet';
 import { handleWalletVaultRoutes } from './panel-routes/wallet-vault-routes.js';
 
+/**
+ * These route-level checks exercise wallet behaviour as the PAIRED human operator. The operator factor
+ * itself (403 CONTROLLER_OPERATOR_TOKEN_REQUIRED for unpaired loopback clients) is enforced on the real
+ * Panel by verify-phase37-owner-consent.
+ */
+const PAIRED_OPERATOR = { isOperatorBrowserRequest: (): boolean => true };
+
 const REPO_ROOT = resolve(import.meta.dirname ?? __dirname, '../..');
 let passed = 0;
 let failed = 0;
@@ -131,6 +138,7 @@ async function main(): Promise<void> {
         },
         {
           getVault: () => vault,
+          operator: PAIRED_OPERATOR,
           submitSponsoredMint: async ({ agentSlug, network }) => ({
             agentDid: `did:ccd:${network}:agent:${agentSlug}`,
             txHash: '12'.repeat(32),
@@ -164,7 +172,7 @@ async function main(): Promise<void> {
   await test('3. Panel UI wires #btn-open-identity-wallet & 4-step Zero-Chrome Identity & Wallet Wizard', () => {
     const indexHtml = readFileSync(join(REPO_ROOT, 'agent-os-panel/index.html'), 'utf8');
     assert.ok(indexHtml.includes('id="btn-open-identity-wallet"'));
-    assert.ok(indexHtml.includes("import './tabs/identity-wallet.js'"));
+    assert.ok(readFileSync(join(REPO_ROOT, 'agent-os-panel/main.js'), 'utf8').includes("import './tabs/identity-wallet.js'"));
 
     const iwJs = readFileSync(join(REPO_ROOT, 'agent-os-panel/tabs/identity-wallet.js'), 'utf8');
     assert.ok(iwJs.includes('Concordium Mainnet'));

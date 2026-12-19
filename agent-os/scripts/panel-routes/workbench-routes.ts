@@ -43,6 +43,7 @@ import {
 } from '../../../packages/relay/src/workbench-publisher.js';
 import { ScopedPtyManager } from '../../../packages/relay/src/scoped-pty-manager.js';
 import type { PanelRouteContext } from './types.js';
+import { refuseWithoutOperator, type OperatorRequestCheck } from './operator-auth.js';
 
 export interface WorkbenchRouteDeps {
   manager: ThreadWorkbenchManager;
@@ -59,6 +60,12 @@ export interface WorkbenchRouteDeps {
   mcpGatewayLocations?: McpGatewayLocationOptions;
   prProvider?: WorkbenchPrProvider;
   onEvent?: (type: string, payload: Record<string, unknown>) => void;
+  /**
+   * Human-operator factor (Sprint 37.4.0 fix wave): issuing an execution grant (PTY write, CLI config
+   * apply, companion steer) raises permissions, so it needs the paired operator session; absent →
+   * fails closed (403). Revoking a grant stays open (narrowing).
+   */
+  operator?: OperatorRequestCheck;
 }
 
 const VALID_MODES = new Set<WorkbenchPermissionMode>([
@@ -158,6 +165,7 @@ export async function handleWorkbenchRoutes(
       sendJson(res, { ok: false, error: 'ExecutionPolicyStore unavailable.' }, 503, req);
       return true;
     }
+    if (refuseWithoutOperator(ctx, deps.operator, 'Issuing an execution grant')) return true;
     try {
       const body = await parseBody(req);
       const target = String(body.target ?? '').trim();

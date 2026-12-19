@@ -44,6 +44,7 @@ import { ForgeCaptureHooks } from './forge-capture-hooks.js';
 import { capturePostMerge } from './forge-capture-post-merge.mjs';
 import { perfectModel, startEmulator, type Emulator } from './forge-test-model.js';
 import { handleForgeRoutes } from './panel-routes/forge-routes.js';
+import { OperatorAuthority } from './panel-routes/operator-auth.js';
 import type { PanelRouteContext } from './panel-routes/types.js';
 
 let passed = 0;
@@ -126,6 +127,8 @@ function sign(termsDigest: string): DecisionReceipt {
 interface Host {
   server: Server;
   port: number;
+  /** Same-origin Origin + paired operator session (the human's factor for owner-consent mutations). */
+  operatorHeaders: Record<string, string>;
   surface: { value: 'local' | 'hosted' };
   close: () => Promise<void>;
 }
@@ -152,6 +155,8 @@ function isAllowedLocalMutation(req: IncomingMessage): boolean {
 
 async function startHost(service: ForgeService, workspaceDir: string): Promise<Host> {
   const surface = { value: 'local' as 'local' | 'hosted' };
+  // A real per-boot operator authority, exactly as the Panel wires it into the Forge routes.
+  const operator = new OperatorAuthority();
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
     const ctx: PanelRouteContext = {
@@ -188,6 +193,7 @@ async function startHost(service: ForgeService, workspaceDir: string): Promise<H
       getTrustedSignerKeys: () => [APPROVER.pub],
       service,
       sseHeartbeatMs: 50,
+      operator,
     }).then((handled) => {
       if (!handled && !res.headersSent) {
         res.writeHead(404).end();
@@ -196,9 +202,12 @@ async function startHost(service: ForgeService, workspaceDir: string): Promise<H
   });
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   const port = (server.address() as AddressInfo).port;
+  const secret = operator.pairWithCode(operator.issuePairingCode().code);
+  assert.ok(secret, 'the operator pairs with a fresh one-time code');
   return {
     server,
     port,
+    operatorHeaders: { Origin: `http://127.0.0.1:${port}`, 'X-Agent-OS-Operator-Session': secret },
     surface,
     close: () =>
       new Promise<void>((r) => {
@@ -215,6 +224,9 @@ interface ApiResult {
   json: Record<string, any>;
 }
 
+/** Operator headers sent by default once the host is up (an explicit `headers` entry overrides). */
+let defaultHeaders: Record<string, string> = {};
+
 function api(port: number, method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<ApiResult> {
   return new Promise((resolveReq, rejectReq) => {
     const payload = body !== undefined ? JSON.stringify(body) : undefined;
@@ -226,6 +238,7 @@ function api(port: number, method: string, path: string, body?: unknown, headers
         method,
         headers: {
           ...(payload ? { 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(payload)) } : {}),
+          ...defaultHeaders,
           ...headers,
         },
       },
@@ -397,6 +410,22 @@ async function main(): Promise<void> {
   });
   const host = await startHost(service, ws);
   const port = host.port;
+  // Owner-consent mutations without the paired factor (what a same-user agent can send: loopback
+  // Host, forged same-origin Origin, no operator session) are refused before anything changes.
+  {
+    const agent = { Origin: `http://127.0.0.1:${port}` };
+    for (const [path, body] of [
+      ['/api/forge/permissions', { purpose: 'background-capture', eligibleSources: ['*'] }],
+      ['/api/forge/capture-toggle', { enabled: true }],
+      ['/api/forge/datasets/ds_any/permit', { manifestDigest: 'f'.repeat(64), uses: ['local-training'] }],
+      ['/api/forge/permissions/grant-any/revoke', { withdrawData: true }],
+    ] as const) {
+      const r = await api(port, 'POST', path, body, agent);
+      assert.equal(r.status, 403, `${path} without the operator factor`);
+      assert.equal(r.json.code, 'CONTROLLER_OPERATOR_TOKEN_REQUIRED', path);
+    }
+  }
+  defaultHeaders = host.operatorHeaders;
   const model = await startModelServer();
 
   const state: {

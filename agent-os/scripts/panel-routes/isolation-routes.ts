@@ -37,6 +37,7 @@ import {
   CONTROLLER_OPERATOR_TOKEN_REQUIRED_CODE,
   OPERATOR_NONCE_RATE_LIMITED_CODE,
   OperatorAuthError,
+  operatorNonceClientKey,
   operatorRequestDigest,
   type OperatorAuthBinding,
   type OperatorAuthority,
@@ -137,6 +138,9 @@ function sendError(ctx: PanelRouteContext, err: unknown): void {
   }
   if (err instanceof TargetControllerError) {
     const code = err.code === CONTROLLER_INVALID_REQUEST_CODE ? ISOLATION_INVALID_REQUEST_CODE : err.code;
+    if (err.statusCode === 429 && typeof err.extra.retryAfterMs === 'number') {
+      res.setHeader('Retry-After', String(Math.max(1, Math.ceil(err.extra.retryAfterMs / 1000))));
+    }
     sendJson(res, { error: err.message, code, ...err.extra }, err.statusCode, req);
     return;
   }
@@ -337,8 +341,12 @@ export async function handleIsolationRoutes(ctx: PanelRouteContext, deps: Isolat
     if (path === '/api/controllers/operator/nonce' && method === 'POST') {
       await readBody(ctx, []);
       if (!deps.operator) throw new IsolationHttpError(403, CONTROLLER_OPERATOR_TOKEN_REQUIRED_CODE, 'No operator authority is configured.');
-      // Per-client token bucket; live nonces are never evicted to make room (429 instead).
-      const issued = deps.operator.issueNonce(req.socket?.remoteAddress ?? 'local');
+      // Per-client (all of loopback = one client) + global token buckets; live nonces are never
+      // evicted to make room (429 instead). A paired operator request bypasses the buckets and has
+      // reserved slots, so a local flood can never lock the human out.
+      const issued = deps.operator.issueNonce(operatorNonceClientKey(req.socket?.remoteAddress), {
+        operator: deps.operator.isOperatorBrowserRequest(req),
+      });
       if (!issued.ok) {
         res.setHeader('Retry-After', String(Math.max(1, Math.ceil(issued.retryAfterMs / 1000))));
         throw new IsolationHttpError(

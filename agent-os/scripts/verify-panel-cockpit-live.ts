@@ -321,7 +321,9 @@ async function main(): Promise<void> {
       assert.ok(existsSync(join(REPO_ROOT, 'agent-os-panel', 'tabs', 'control-plane-live.js')));
       assert.match(indexHtml, /id="btn-pair-phone-qr"/);
       assert.match(indexHtml, /id="sse-live-indicator"/);
-      assert.match(indexHtml, /import '\.\/tabs\/control-plane-live\.js'/);
+      // Tab modules are imported by the external entry module (strict CSP: no inline <script>).
+      assert.match(indexHtml, /<script type="module" src="main\.js"><\/script>/);
+      assert.match(readFileSync(join(REPO_ROOT, 'agent-os-panel', 'main.js'), 'utf8'), /import '\.\/tabs\/control-plane-live\.js'/);
       assert.match(cpJs, /EventSource\('\/api\/events'\)/);
       assert.match(cpJs, /\/api\/companion\/pair/);
       assert.match(cpJs, /\/api\/compliance\/export/);

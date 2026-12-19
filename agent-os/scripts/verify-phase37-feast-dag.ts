@@ -223,7 +223,14 @@ function getFreePort(): Promise<number> {
   });
 }
 
-function api(port: number, method: string, path: string, body?: unknown): Promise<ApiResponse> {
+/**
+ * Paired operator factor (same-origin Origin + per-boot operator session), re-obtained after every
+ * Panel boot from the printed one-time code. Owner-consent mutations (routing policy, provider-terms
+ * attestation, capture grants, materialize) need it; loopback alone is not owner consent.
+ */
+let operatorHeaders: Record<string, string> = {};
+
+function api(port: number, method: string, path: string, body?: unknown, extraHeaders: Record<string, string> = operatorHeaders): Promise<ApiResponse> {
   return new Promise((resolveReq, rejectReq) => {
     const payload = body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body);
     const req = httpRequest(
@@ -232,7 +239,10 @@ function api(port: number, method: string, path: string, body?: unknown): Promis
         port,
         method,
         path,
-        headers: payload !== undefined ? { 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(payload)) } : {},
+        headers: {
+          ...(payload !== undefined ? { 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(payload)) } : {}),
+          ...extraHeaders,
+        },
       },
       (res) => {
         const chunks: Buffer[] = [];
@@ -341,13 +351,35 @@ async function waitForPanel(port: number, p: PanelProc): Promise<void> {
     if (p.child.exitCode !== null) throw new Error(`Panel exited early (${p.child.exitCode}): ${p.output.join('').slice(-2000)}`);
     try {
       const r = await api(port, 'GET', '/api/feast/topology');
-      if (r.status === 200 && r.json.ok === true) return;
+      if (r.status === 200 && r.json.ok === true) {
+        await pairOperator(port, p);
+        return;
+      }
     } catch {
       /* retry */
     }
     await new Promise((r) => setTimeout(r, 200));
   }
   throw new Error(`Timed out waiting for the Panel on port ${port}`);
+}
+
+/** Redeem this boot's printed one-time pairing code as the human operator would. */
+async function pairOperator(port: number, p: PanelProc): Promise<void> {
+  const origin = `http://127.0.0.1:${port}`;
+  const deadline = Date.now() + 20_000;
+  while (Date.now() < deadline) {
+    const codes = [...p.output.join('').matchAll(/\/workbench\/pair#code=([A-Za-z0-9_~.-]+)/g)].map((m) => m[1]!);
+    const code = codes[codes.length - 1];
+    if (code) {
+      const r = await api(port, 'POST', '/api/workbench/operator/pair', { code }, { Origin: origin });
+      if (r.status === 200 && typeof r.json.operatorSession === 'string') {
+        operatorHeaders = { Origin: origin, 'X-Agent-OS-Operator-Session': r.json.operatorSession };
+        return;
+      }
+    }
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  throw new Error('Could not pair the operator with the Panel');
 }
 
 async function stopPanel(p: PanelProc | null): Promise<void> {

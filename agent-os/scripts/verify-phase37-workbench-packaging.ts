@@ -161,7 +161,7 @@ async function main() {
       const def = resolvePanelAssetTarget({ pathname: '/', panelDir: fakePanel, workbenchUiDir: fakeWb, env: {} });
       assert.ok(!('error' in def));
       assert.equal(def.surface, 'legacy');
-      assert.equal(def.strictCsp, false);
+      assert.equal(def.strictCsp, true, 'the legacy Panel is served under a strict CSP too');
 
       // `?legacy=1` overrides AGENT_OS_WORKBENCH_UI=1 and /workbench/
       const forcedLegacy = resolvePanelAssetTarget({

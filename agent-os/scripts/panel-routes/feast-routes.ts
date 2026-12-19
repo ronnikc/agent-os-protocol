@@ -92,6 +92,7 @@ import {
   type FeastEscalationStall,
 } from './feast-state.js';
 import type { PanelRouteContext } from './types.js';
+import { refuseWithoutOperator, type OperatorRequestCheck } from './operator-auth.js';
 
 export const FEAST_HOSTED_DENIED_CODE = 'FEAST_HOSTED_DENIED' as const;
 export const FEAST_LOOPBACK_REQUIRED_CODE = 'FEAST_LOOPBACK_REQUIRED' as const;
@@ -179,6 +180,14 @@ export interface FeastRouteDeps {
   listRooms?: () => Promise<string[]> | string[];
   /** Optional override for frontier model discovery (tests). */
   listProviderModels?: typeof listFrontierModels;
+  /**
+   * Human-operator factor (Sprint 37.4.0 fix wave). Loopback is not the owner: routing policy (frontier
+   * spend + training reuse), provider-terms attestation, human-review distillation capture, dataset
+   * materialize/export and Red/Blue finding review need the paired operator session. Absent → those
+   * routes fail closed (403 CONTROLLER_OPERATOR_TOKEN_REQUIRED). Escalate, local-outcome, topology,
+   * sweeps and every GET stay open to agents (they are policy-gated, not consent).
+   */
+  operator?: OperatorRequestCheck;
 }
 
 export interface FeastRuntimeOptions {
@@ -853,6 +862,12 @@ export async function handleFeastRoutes(ctx: PanelRouteContext, deps: FeastRoute
       return true;
     }
 
+    // Every mutation of the routing policy (POST, and any PUT / DELETE) authorises frontier spend and
+    // training reuse: owner consent. Checked before the body is read for methods we do not serve.
+    if (path === '/api/feast/routing-policy' && method !== 'GET' && method !== 'POST' && method !== 'HEAD') {
+      if (refuseWithoutOperator(ctx, deps.operator, 'Changing the Feast routing policy')) return true;
+    }
+
     // ── POST /api/feast/routing-policy ───────────────────────────────────────
     if (path === '/api/feast/routing-policy' && method === 'POST') {
       const b = await readFeastBody(ctx, [
@@ -871,6 +886,7 @@ export async function handleFeastRoutes(ctx: PanelRouteContext, deps: FeastRoute
         'frontierModels',
       ]);
       if (!b) return true;
+      if (refuseWithoutOperator(ctx, deps.operator, 'Changing the Feast routing policy')) return true;
       const workspaceId = pinWorkspace(b.workspaceId, activeWs, 'workspaceId', true);
       const allowFrontierReview = optBool(b.allowFrontierReview, 'allowFrontierReview', false);
       const permittedDestinations = reqStringArray(b.permittedDestinations, 'permittedDestinations', 8).map((d) => d.trim().toLowerCase()).filter(Boolean);
@@ -1212,6 +1228,7 @@ export async function handleFeastRoutes(ctx: PanelRouteContext, deps: FeastRoute
     if (path === '/api/feast/distillation/export' && method === 'POST') {
       const b = await readFeastBody(ctx, ['workspaceId', 'pairIds']);
       if (!b) return true;
+      if (refuseWithoutOperator(ctx, deps.operator, 'Exporting distillation pairs')) return true;
       pinWorkspace(b.workspaceId, activeWs, 'workspaceId');
       const pairIds = reqStringArray(b.pairIds, 'pairIds', 200);
       if (pairIds.length === 0) bad('pairIds must name at least one pair.');
@@ -1265,6 +1282,8 @@ export async function handleFeastRoutes(ctx: PanelRouteContext, deps: FeastRoute
       if (extra.length) bad(`Unknown verification field(s): ${extra.join(', ')}.`);
       if (typeof vr.verified !== 'boolean') bad('verification.verified must be a boolean.');
       if (vr.method !== 'human-review' && vr.method !== 'tests-passed' && vr.method !== 'verifier') bad("verification.method must be 'human-review', 'tests-passed' or 'verifier'.");
+      // A human-review verification IS owner consent: an agent cannot assert it for its own output.
+      if (vr.method === 'human-review' && refuseWithoutOperator(ctx, deps.operator, 'Capturing a human-review distillation pair')) return true;
       const verifiedBy = reqString(vr.verifiedBy, 'verification.verifiedBy', 200);
       let evidence: { verifierId: string; resultDigest: string } | undefined;
       if (vr.evidence !== undefined) {
@@ -1310,6 +1329,7 @@ export async function handleFeastRoutes(ctx: PanelRouteContext, deps: FeastRoute
     if (path === '/api/feast/distillation/materialize' && method === 'POST') {
       const b = await readFeastBody(ctx, ['workspaceId', 'datasetId']);
       if (!b) return true;
+      if (refuseWithoutOperator(ctx, deps.operator, 'Materializing a distillation dataset')) return true;
       pinWorkspace(b.workspaceId, activeWs, 'workspaceId');
       let datasetId: string | undefined;
       if (b.datasetId !== undefined) {
@@ -1383,6 +1403,8 @@ export async function handleFeastRoutes(ctx: PanelRouteContext, deps: FeastRoute
     if (path === '/api/feast/distillation/provider-terms' && method === 'POST') {
       const b = await readFeastBody(ctx, ['providerId', 'modelId', 'training', 'export', 'attestedBy', 'revoke']);
       if (!b) return true;
+      // Attesting provider terms is owner consent; revoking an attestation is narrowing (stays open).
+      if (b.revoke !== true && refuseWithoutOperator(ctx, deps.operator, 'Attesting provider terms')) return true;
       const providerId = reqString(b.providerId, 'providerId', 64).toLowerCase();
       if (providerId === LOCAL_DETERMINISTIC_PROVIDER_ID) bad('The deterministic local-tools attestation is fixed.');
       if (!isFeastFrontierProviderId(providerId)) bad(`providerId '${providerId.slice(0, 40)}' is not a frontier provider.`);
@@ -1485,6 +1507,8 @@ export async function handleFeastRoutes(ctx: PanelRouteContext, deps: FeastRoute
     if (reviewParams && method === 'POST') {
       const b = await readFeastBody(ctx, ['decision', 'reviewer', 'note']);
       if (!b) return true;
+      // An approved finding becomes training-eligible: the review is the owner's.
+      if (refuseWithoutOperator(ctx, deps.operator, 'Reviewing a Red/Blue finding')) return true;
       if (b.decision !== 'approve' && b.decision !== 'reject') bad("decision must be 'approve' or 'reject'.");
       const reviewer = reqString(b.reviewer, 'reviewer', 200);
       const note = b.note === undefined ? undefined : typeof b.note === 'string' && b.note.length <= 1000 ? b.note : bad('note must be a string (≤ 1000 chars).');

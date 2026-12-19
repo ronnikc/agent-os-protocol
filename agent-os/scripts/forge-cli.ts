@@ -125,6 +125,14 @@ async function panelRequest(
   } catch {
     throw new CliError('FORGE_PANEL_BAD_RESPONSE', `The Panel returned HTTP ${res.status} without JSON.`);
   }
+  if (res.status === 403 && json.code === 'CONTROLLER_OPERATOR_TOKEN_REQUIRED') {
+    // Loopback is not the owner: owner-consent mutations need the paired human operator, which a
+    // terminal process does not hold. Point at the paired Workbench instead of retrying.
+    throw new CliError(
+      'CONTROLLER_OPERATOR_TOKEN_REQUIRED',
+      `${String(json.error ?? 'This action needs the human operator.')} Use the paired Workbench (Forge Studio) for this step.`,
+    );
+  }
   if (!res.ok || json.ok === false) {
     const reasons = Array.isArray(json.reasons)
       ? `\n${(json.reasons as Array<{ code?: string; detail?: string }>).map((r) => `  - [${r.code}] ${r.detail}`).join('\n')}`
