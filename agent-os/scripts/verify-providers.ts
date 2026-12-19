@@ -75,7 +75,7 @@ async function main(): Promise<void> {
   // 1 ── Registry ──────────────────────────────────────────────────────────────
   await check('registry registers cloud BYOK + local offline providers', () => {
     const ids = providerRegistry.list().map((p) => p.id).sort();
-    assert.deepEqual(ids, ['anthropic-compatible', 'gemini-compatible', 'lmstudio-local', 'ollama-local', 'openai-compatible', 'unsloth-local']);
+    assert.deepEqual(ids, ['anthropic-compatible', 'gemini-compatible', 'lmstudio-local', 'ollama-local', 'openai-compatible', 'unsloth-local', 'xai-compatible']);
   });
 
   await check('validateAll degrades unconfigured / keyless providers (no throw)', async () => {

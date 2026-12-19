@@ -11,6 +11,7 @@ import type { ModelProviderAdapter, ProviderId, ProviderConfig, ProviderValidati
 import { openAICompatibleProvider } from './openai-compatible.js';
 import { anthropicCompatibleProvider, unslothLocalProvider } from './anthropic-compatible.js';
 import { geminiCompatibleProvider } from './gemini-compatible.js';
+import { xaiCompatibleProvider } from './xai-compatible.js';
 import { ollamaLocalProvider, lmStudioLocalProvider } from './local-offline.js';
 
 export class ProviderRegistry {
@@ -57,6 +58,7 @@ export const providerRegistry = new ProviderRegistry()
   .register(openAICompatibleProvider)
   .register(anthropicCompatibleProvider)
   .register(geminiCompatibleProvider)
+  .register(xaiCompatibleProvider)
   .register(unslothLocalProvider)
   .register(ollamaLocalProvider)
   .register(lmStudioLocalProvider);

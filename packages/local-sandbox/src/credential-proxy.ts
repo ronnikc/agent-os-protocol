@@ -64,6 +64,34 @@ export const SANDBOX_UPSTREAM_FAILED_CODE = 'SANDBOX_UPSTREAM_FAILED' as const;
 /** Base env keys a sandboxed child may inherit (matched case-insensitively; values still checked). */
 export const ALLOWED_SANDBOX_BASE_ENV_KEYS: ReadonlySet<string> = new Set(ZERO_CREDENTIAL_BASE_ENV_ALLOWLIST);
 
+/** Exact default HTTPS provider origins permitted for zero-credential host-side key injection. */
+export const DEFAULT_PROVIDER_PROXY_ORIGINS: readonly string[] = [
+  'https://api.anthropic.com',
+  'https://api.openai.com',
+  'https://generativelanguage.googleapis.com',
+  'https://api.x.ai',
+];
+
+const DEFAULT_PROVIDER_ORIGIN_SET = new Set(DEFAULT_PROVIDER_PROXY_ORIGINS.map((o) => canonicalOrigin(new URL(o))));
+
+/**
+ * Returns true ONLY when `rawUrl` uses `https:` on an exact allowlisted provider host and default
+ * port `443` (refuses `http://api.x.ai`, non-443 ports, credentials, and spoofed subdomains).
+ */
+export function isAllowedProviderProxyOrigin(rawUrl: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(String(rawUrl ?? '').trim());
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'https:') return false;
+  if (parsed.username || parsed.password) return false;
+  const port = parsed.port || '443';
+  if (port !== '443') return false;
+  return DEFAULT_PROVIDER_ORIGIN_SET.has(canonicalOrigin(parsed));
+}
+
 const LOOPBACK_BIND_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 const MAX_FORWARD_BODY_BYTES = 1024 * 1024;
 /** Default per-turn token lifetime. */
