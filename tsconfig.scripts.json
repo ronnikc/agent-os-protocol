@@ -137,6 +137,8 @@
     "agent-os/scripts/verify-phase37-xai-and-feast.ts",
     "agent-os/scripts/verify-phase37-feast-and-swarms.ts",
     "agent-os/scripts/benchmark-takeover.ts",
+    "agent-os/scripts/controller-test-harness.ts",
+    "agent-os/scripts/verify-phase37-controller-drivers.ts",
     "examples/verifiable-approvals/**/*.ts"
   ]
 }
