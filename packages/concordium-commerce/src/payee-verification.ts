@@ -898,7 +898,12 @@ export class PayOnceIdempotencyLedger {
           }
           break;
         } catch (err: any) {
-          if (err?.code !== 'EEXIST') {
+          const retryable =
+            !acquiredLock &&
+            (err?.code === 'EEXIST' ||
+              (process.platform === 'win32' &&
+                (err?.code === 'EPERM' || err?.code === 'EACCES' || err?.code === 'EBUSY')));
+          if (!retryable) {
             throw err;
           }
           if (Date.now() >= deadline) {
