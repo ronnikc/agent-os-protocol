@@ -38,7 +38,8 @@ export const FORGE_GRPO_VERIFIERS: readonly ForgeGrpoVerifierSpec[] = [
     id: 'python-unit-tests',
     kind: 'completion',
     executesCode: true,
-    description: 'unittest source in expectedAssertions[0] passes against the completion (solution.py) in a bubblewrap sandbox with a timeout and resource limits.',
+    description:
+      'unittest source in expectedAssertions[0] passes against the completion (module `solution`). The tests and the completion run in separate jailed processes (bubblewrap by default) and talk only through a plain-data RPC proxy, so the completion cannot reach the test reporter; timeout, resource limits and a process-tree kill apply.',
   },
   {
     id: 'smt-unsat',
