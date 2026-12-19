@@ -45,6 +45,7 @@ import {
   FEAST_NO_LOCAL_CAPACITY_CODE,
   FEAST_PAUSED_NEEDS_REVIEW_CODE,
   FEAST_POLICY_INVALID_CODE,
+  FeastModelPricing,
   FeastPolicyError,
   HybridFeastRouter,
   WATERCOOLER_ACL_ISOLATED_CODE,
@@ -178,7 +179,9 @@ async function main(): Promise<void> {
 
   await check('HybridFeastRouter: every refused escalation makes ZERO provider calls (counting fake provider)', async () => {
     const ws = 'ws-feast-1';
-    const router = new HybridFeastRouter();
+    // Explicit xAI pricing keeps the server-side cost floor below the caller's $0.10 estimate, so the
+    // reservation equals the estimate (the floor itself is covered by verify-phase37-feast-dag).
+    const router = new HybridFeastRouter({ pricing: new FeastModelPricing({ 'xai-compatible/*': { inputPerMTokUsd: 1, outputPerMTokUsd: 2 } }) });
     router.registerMachine({ machineId: 'local-1', label: 'AMD 8060S', kind: 'local', providerId: 'ollama-local', model: 'qwen3:32b', roles: ['coder', 'architect'], online: true, workspaceIds: [ws] });
     router.registerMachine({ machineId: 'grok-1', label: 'xAI Grok', kind: 'frontier', providerId: 'xai-compatible', model: 'grok-4', roles: ['architect'], online: true, workspaceIds: [ws] });
     router.registerMachine({ machineId: 'claude-off', label: 'Claude', kind: 'frontier', providerId: 'anthropic-compatible', model: 'claude', roles: ['architect'], online: false, workspaceIds: [ws] });

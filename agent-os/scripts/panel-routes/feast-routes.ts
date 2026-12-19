@@ -36,12 +36,17 @@ import {
   type WorkspaceDistillationPermissions,
 } from '@agent-os/forge';
 import {
+  FeastModelPricing,
   FeastPolicyError,
   HybridFeastRouter,
+  feastEstimateTokens,
   feastSha256,
   isFeastFrontierProviderId,
   normalizeFeastWorkspaceId,
   type FeastFrontierProviderId,
+  type FeastFrontierTaskExecutor,
+  type FeastFrontierResultInfo,
+  type FeastMachineNode,
   type FeastRouteDecision,
   type FeastRouteTaskInput,
   type FeastRoutingPolicy,
@@ -57,9 +62,12 @@ import {
 } from '@agent-os/loop';
 import {
   AnthropicCompatibleProvider,
+  DEFAULT_UNSLOTH_BASE_URL,
   GeminiCompatibleProvider,
+  LocalOfflineProvider,
   OpenAICompatibleProvider,
   XaiCompatibleProvider,
+  isSafeLocalBaseUrl,
   listXaiModels,
   loadProviderConfigsFromEnv,
 } from '@agent-os/providers';
@@ -69,9 +77,11 @@ import {
   frontierBaseUrl,
   frontierKeyEnv,
   isKeySafeBaseUrl,
+  listFrontierModels,
   probeFeastTopology,
   type FeastTopologySnapshot,
 } from './feast-topology.js';
+import { FEAST_STATE_FILENAME, FeastStateStore } from './feast-state.js';
 import type { PanelRouteContext } from './types.js';
 
 export const FEAST_HOSTED_DENIED_CODE = 'FEAST_HOSTED_DENIED' as const;
@@ -88,6 +98,17 @@ export const FEAST_DISPATCH_FAILED_CODE = 'FEAST_DISPATCH_FAILED' as const;
 export const FEAST_DISPATCH_NOT_FOUND_CODE = 'FEAST_DISPATCH_NOT_FOUND' as const;
 export const FEAST_FINDING_NOT_FOUND_CODE = 'FEAST_FINDING_NOT_FOUND' as const;
 export const FEAST_INTERNAL_ERROR_CODE = 'FEAST_INTERNAL_ERROR' as const;
+export const FEAST_LOCAL_UNAVAILABLE_CODE = 'FEAST_LOCAL_UNAVAILABLE' as const;
+export const FEAST_LOCAL_BRIDGE_APPROVAL_REQUIRED_CODE = 'FEAST_LOCAL_BRIDGE_APPROVAL_REQUIRED' as const;
+export const FEAST_NO_ELIGIBLE_PAIRS_CODE = 'FEAST_NO_ELIGIBLE_PAIRS' as const;
+export const FEAST_RETRIES_SERVER_COUNTED_CODE = 'FEAST_RETRIES_SERVER_COUNTED' as const;
+export const FEAST_OUTCOME_ALREADY_REPORTED_CODE = 'FEAST_OUTCOME_ALREADY_REPORTED' as const;
+/** Output tokens requested from a frontier teacher (also the router's output-token reservation). */
+export const FEAST_FRONTIER_MAX_OUTPUT_TOKENS = 2048;
+const FRONTIER_SYSTEM_PROMPT =
+  'You are a frontier teacher reviewing work from a local student agent. Answer the task directly and concisely. Secrets in the input have been redacted.';
+const TASK_REF_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const MAX_STALL_REFS = 1000;
 
 export const FEAST_DEFAULT_LOBBY_ID = 'local-feast-lobby' as const;
 export const FEAST_DEFAULT_ROOM_ID = 'general' as const;
@@ -98,6 +119,8 @@ export const FEAST_TOPOLOGY_TTL_MS = 15_000;
 const MAX_TASK_BYTES = 32 * 1024;
 const MAX_ARTIFACTS = 200;
 const FRONTIER_TIMEOUT_MS = 60_000;
+const LOCAL_TIMEOUT_MS = 120_000;
+const DATASET_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const VALID_RED_BLUE_KINDS = new Set<RedBlueTargetCheck['kind']>(['cbom-inventory', 'soc-policy', 'regression-suite']);
 
 /** What a frontier dispatch actually sent and received (redacted), kept for lineage-verified capture. */
@@ -116,12 +139,20 @@ export interface FeastRuntime {
   router: HybridFeastRouter;
   sweeps: RedBlueSweepResult[];
   findings: RedBlueFinding[];
-  rooms: Set<string>;
   distiller: TeacherStudentDistiller;
   providerTerms: ProviderTermsRegistry;
   artifacts: Map<string, FeastDispatchArtifact>;
   topologyCache: Map<string, { snapshot: FeastTopologySnapshot; at: number }>;
   topologyInflight: Map<string, Promise<FeastTopologySnapshot>>;
+  /** Explicit routing policies + provider-terms attestations (persisted when a state file is set). */
+  state: FeastStateStore;
+  /**
+   * Server-counted local stalls per task reference (`<ws>\u0000<taskRef>`): a failed local
+   * execution, or an owner-reported unsolved local dispatch. Feeds `retriesSoFar` on execution.
+   */
+  stalls: Map<string, { count: number; dispatchIds: Set<string>; lastLocalAttempt?: string }>;
+  /** Completed local executions (dispatchId → task reference + redacted response). */
+  localDispatches: Map<string, { workspaceKey: string; taskRef: string; response: string }>;
 }
 
 export interface FeastRouteDeps {
@@ -136,6 +167,10 @@ export interface FeastRouteDeps {
   regressionSandbox?: RegressionSandboxDriver;
   /** Environment used for provider keys / base URLs (default `process.env`). */
   env?: NodeJS.ProcessEnv;
+  /** Real rooms of the Panel's lobby (Local Mode); omitted → no rooms are reported. */
+  listRooms?: () => Promise<string[]> | string[];
+  /** Optional override for frontier model discovery (tests). */
+  listProviderModels?: typeof listFrontierModels;
 }
 
 export interface FeastRuntimeOptions {
@@ -144,6 +179,18 @@ export interface FeastRuntimeOptions {
   /** The Panel's Forge background-capture queue (`capture.json` toggle). */
   captureQueue?: { isEnabled(workspaceDir: string): boolean };
   providerTerms?: ProviderTermsRegistry;
+  /**
+   * Durable state file (explicit routing policies, day spend, provider-terms attestations). The
+   * Panel passes `<user-data>/forge/feast-state.json`; omitted → in-memory only.
+   */
+  stateFile?: string;
+  /** Env for `AGENT_OS_FEAST_MODEL_PRICING` (default `process.env`). */
+  env?: NodeJS.ProcessEnv;
+}
+
+/** Default durable state path under a Forge state dir. */
+export function feastStateFilePath(forgeStateDir: string): string {
+  return join(forgeStateDir, FEAST_STATE_FILENAME);
 }
 
 /** Independent training / export permissions: routing-policy flags AND the data policy. */
@@ -177,7 +224,7 @@ export function ensureFeastPolicy(router: HybridFeastRouter, workspaceDir: strin
 }
 
 export function createDefaultFeastRuntime(defaultWorkspaceDir: string, opts: FeastRuntimeOptions = {}): FeastRuntime {
-  const router = new HybridFeastRouter();
+  const router = new HybridFeastRouter({ pricing: FeastModelPricing.fromEnv(opts.env ?? process.env) });
   const permissionStore = opts.permissionStore ?? new ForgePermissionStore();
   const captureQueue = opts.captureQueue ?? new ForgeBackgroundCaptureQueue({ permissionStore });
   const providerTerms = opts.providerTerms ?? createDefaultProviderTermsRegistry();
@@ -205,6 +252,12 @@ export function createDefaultFeastRuntime(defaultWorkspaceDir: string, opts: Fea
     },
   });
 
+  // Restore (and re-validate) persisted state BEFORE the restrictive default is ensured.
+  const state = new FeastStateStore(opts.stateFile ?? null, router, providerTerms);
+  state.load();
+  router.onStateChange(() => state.save());
+  providerTerms.onChange(() => state.save());
+
   const wsId = resolvePath(defaultWorkspaceDir || '.');
   ensureFeastPolicy(router, wsId);
 
@@ -212,13 +265,90 @@ export function createDefaultFeastRuntime(defaultWorkspaceDir: string, opts: Fea
     router,
     sweeps: [],
     findings: [],
-    rooms: new Set([FEAST_DEFAULT_ROOM_ID, 'security', 'architecture']),
     distiller,
     providerTerms,
     artifacts: new Map(),
     topologyCache: new Map(),
     topologyInflight: new Map(),
+    state,
+    stalls: new Map(),
+    localDispatches: new Map(),
   };
+}
+
+/**
+ * A workspace is Feast-managed (its lobby's Task DAG is routed by the router) only once the owner
+ * explicitly saved a routing policy for it — the auto-created restrictive default does not opt in.
+ */
+export function isFeastWorkspaceManaged(runtime: FeastRuntime, workspaceDir: string): boolean {
+  return runtime.state.hasExplicitPolicy(workspaceDir) && runtime.router.hasRoutingPolicy(workspaceDir);
+}
+
+/** Secret redaction used for every Feast prompt / response that leaves or is stored on this host. */
+export function feastRedact(text: string): string {
+  return forgeRedactText(text).text;
+}
+
+/**
+ * Live frontier teachers for a workspace (keyed + authenticated `/models` probe; cached). Used by
+ * the local lobby's Feast Task DAG dispatcher.
+ */
+export async function feastFrontierAgentsFor(
+  runtime: FeastRuntime,
+  workspaceDir: string,
+  opts: { env?: NodeJS.ProcessEnv; probeTopology?: typeof probeFeastTopology } = {},
+): Promise<FeastMachineNode[]> {
+  const ws = resolvePath(workspaceDir || '.');
+  const { snapshot } = await liveTopology(
+    {
+      runtime,
+      getActiveWorkspaceDir: () => ws,
+      ...(opts.env ? { env: opts.env } : {}),
+      ...(opts.probeTopology ? { probeTopology: opts.probeTopology } : {}),
+    },
+    ws,
+    false,
+  );
+  return snapshot.frontierAgents.map((a) => ({ ...a, roles: [...a.roles], workspaceIds: [...a.workspaceIds] }));
+}
+
+/**
+ * Real frontier executor for gated Task DAG dispatch: a fresh BYOK provider instance with the key
+ * read from the local env (never sent to lobby agents or bridge nodes), https-or-loopback base URL,
+ * `redirect: 'error'`. Called ONLY by `HybridFeastRouter.dispatchWithGate`.
+ */
+export function createFeastFrontierTaskExecutor(env: NodeJS.ProcessEnv = process.env): FeastFrontierTaskExecutor {
+  return async (req) => {
+    frontierPreflight(req.decision.providerId ?? '', env);
+    const prompt = req.localAttempt
+      ? `${req.prompt}\n\nThe local student agent's last failed attempt (redacted):\n${req.localAttempt}`
+      : req.prompt;
+    const { content, usage } = await callFrontier(req.decision, prompt, env);
+    return { content, ...(usage ? { usage } : {}) };
+  };
+}
+
+/** Keeps a completed DAG frontier dispatch as a lineage-verifiable distillation artifact. */
+export function recordFeastFrontierArtifact(runtime: FeastRuntime, info: FeastFrontierResultInfo): void {
+  storeArtifact(runtime, {
+    dispatchId: info.dispatchId,
+    workspaceId: resolvePath(info.workspaceId),
+    providerId: info.decision.providerId ?? '',
+    model: info.decision.model ?? '',
+    prompt: info.prompt,
+    response: info.response,
+    ...(info.localAttempt !== undefined ? { localAttempt: info.localAttempt } : {}),
+    createdAt: new Date().toISOString(),
+  });
+}
+
+function storeArtifact(runtime: FeastRuntime, art: FeastDispatchArtifact): void {
+  runtime.artifacts.set(art.dispatchId, art);
+  while (runtime.artifacts.size > MAX_ARTIFACTS) {
+    const oldest = runtime.artifacts.keys().next().value;
+    if (oldest === undefined) break;
+    runtime.artifacts.delete(oldest);
+  }
 }
 
 class FeastHttpError extends Error {
@@ -386,12 +516,60 @@ async function xaiModelIds(deps: FeastRouteDeps): Promise<{ models: string[]; so
   return { models: Array.isArray(r.models) ? r.models : [], source: r.source };
 }
 
+/**
+ * A picked frontier model must be a known model of the KEYED provider: xAI via its discovery
+ * helper, every other provider via an authenticated `GET /models` listing. No key, an unreachable
+ * listing or an unlisted id → 400 `FEAST_INVALID_MODEL` (fail closed).
+ */
 async function assertKnownModel(deps: FeastRouteDeps, providerId: string, model: string): Promise<void> {
-  if (providerId !== 'xai-compatible') return;
-  const { models } = await xaiModelIds(deps);
-  if (!models.includes(model)) {
-    throw new FeastHttpError(400, FEAST_INVALID_MODEL_CODE, `Grok model '${model.slice(0, 80)}' is not in the discovered xAI model list.`);
+  if (providerId === 'xai-compatible') {
+    const { models } = await xaiModelIds(deps);
+    if (!models.includes(model)) {
+      throw new FeastHttpError(400, FEAST_INVALID_MODEL_CODE, `Grok model '${model.slice(0, 80)}' is not in the discovered xAI model list.`);
+    }
+    return;
   }
+  if (!isFeastFrontierProviderId(providerId)) bad(`'${providerId.slice(0, 40)}' is not a frontier provider.`);
+  const listing = await (deps.listProviderModels ?? listFrontierModels)(providerId, { env: deps.env ?? process.env });
+  if (listing.status !== 'ok') {
+    throw new FeastHttpError(400, FEAST_INVALID_MODEL_CODE, `Cannot verify model '${model.slice(0, 80)}' for ${providerId}: model listing ${listing.status}.`);
+  }
+  if (!listing.models.includes(model)) {
+    throw new FeastHttpError(400, FEAST_INVALID_MODEL_CODE, `Model '${model.slice(0, 80)}' is not a known ${providerId} model for the configured key.`);
+  }
+}
+
+/** Unknown query parameters → 400 (same strictness as the Watercooler routes). */
+function strictQuery(url: URL, allowed: readonly string[]): void {
+  const unknown = [...new Set([...url.searchParams.keys()])].filter((k) => !allowed.includes(k));
+  if (unknown.length) bad(`Unknown query parameter(s): ${unknown.slice(0, 5).map((k) => k.slice(0, 40)).join(', ')}.`);
+}
+
+const PAGING_QUERY = ['page', 'page_size', 'pageSize'] as const;
+
+function stallKey(workspaceDir: string, taskRef: string): string {
+  return `${normalizeFeastWorkspaceId(workspaceDir)}\u0000${taskRef}`;
+}
+
+/** Records one server-observed local stall (idempotent per dispatch id). */
+function recordStall(runtime: FeastRuntime, workspaceDir: string, taskRef: string, dispatchId: string, attempt?: string): number {
+  const key = stallKey(workspaceDir, taskRef);
+  let entry = runtime.stalls.get(key);
+  if (!entry) {
+    entry = { count: 0, dispatchIds: new Set() };
+    runtime.stalls.set(key, entry);
+    while (runtime.stalls.size > MAX_STALL_REFS) {
+      const oldest = runtime.stalls.keys().next().value;
+      if (oldest === undefined) break;
+      runtime.stalls.delete(oldest);
+    }
+  }
+  if (!entry.dispatchIds.has(dispatchId)) {
+    entry.dispatchIds.add(dispatchId);
+    entry.count += 1;
+  }
+  if (attempt !== undefined) entry.lastLocalAttempt = attempt;
+  return entry.count;
 }
 
 /** Fails closed BEFORE dispatch when the provider cannot be called safely (no budget is debited). */
@@ -429,17 +607,60 @@ async function callFrontier(
   await provider.configure(cfg);
   const result = await provider.complete({
     messages: [
-      {
-        role: 'system',
-        content:
-          'You are a frontier teacher reviewing work from a local student agent. Answer the task directly and concisely. Secrets in the input have been redacted.',
-      },
+      { role: 'system', content: FRONTIER_SYSTEM_PROMPT },
       { role: 'user', content: prompt },
     ],
-    maxOutputTokens: 2048,
+    maxOutputTokens: FEAST_FRONTIER_MAX_OUTPUT_TOKENS,
     signal: AbortSignal.timeout(FRONTIER_TIMEOUT_MS),
   });
   if (typeof result?.content !== 'string' || !result.content.trim()) throw new Error(`${providerId} returned an empty completion.`);
+  return { content: result.content, ...(result.usage ? { usage: result.usage } : {}) };
+}
+
+/**
+ * One real completion on a LOCAL runtime of this machine (Ollama / LM Studio / llama.cpp via their
+ * OpenAI-compatible `/chat/completions`, Unsloth via its local Anthropic-compatible endpoint).
+ * Loopback only (`isSafeLocalBaseUrl`), `redirect: 'error'`; no frontier key is involved.
+ */
+async function callLocalRuntime(
+  machine: FeastMachineNode,
+  baseUrl: string,
+  prompt: string,
+  env: NodeJS.ProcessEnv,
+): Promise<{ content: string; usage?: { inputTokens?: number; outputTokens?: number } }> {
+  if (!isSafeLocalBaseUrl(baseUrl).ok) throw new Error(`Local runtime base URL is not loopback: ${baseUrl}`);
+  const fetchNoRedirect: typeof fetch = (input, init) => globalThis.fetch(input, { ...init, redirect: 'error' });
+  const provider =
+    machine.providerId === 'unsloth-local'
+      ? new AnthropicCompatibleProvider({
+          id: 'unsloth-local',
+          label: 'Unsloth (local)',
+          defaultBaseUrl: DEFAULT_UNSLOTH_BASE_URL,
+          authScheme: 'bearer',
+          requireLocalLoopback: true,
+          allowKeylessLocal: true,
+          fetchFn: fetchNoRedirect,
+          env,
+        })
+      : new LocalOfflineProvider({
+          // Ollama, LM Studio and llama.cpp all serve the same OpenAI-compatible loopback API.
+          id: machine.providerId as 'ollama-local',
+          label: machine.label,
+          defaultBaseUrl: baseUrl,
+          fetchFn: fetchNoRedirect,
+        });
+  const envCfg = loadProviderConfigsFromEnv(env)[machine.providerId];
+  const cfg: ProviderConfig = { ...(envCfg ?? {}), id: machine.providerId, model: machine.model, baseUrl };
+  await provider.configure(cfg);
+  const result = await provider.complete({
+    messages: [
+      { role: 'system', content: 'You are a local student agent. Answer the task directly and concisely.' },
+      { role: 'user', content: prompt },
+    ],
+    maxOutputTokens: 2048,
+    signal: AbortSignal.timeout(LOCAL_TIMEOUT_MS),
+  });
+  if (typeof result?.content !== 'string' || !result.content.trim()) throw new Error(`${machine.providerId} returned an empty completion.`);
   return { content: result.content, ...(result.usage ? { usage: result.usage } : {}) };
 }
 
@@ -526,6 +747,7 @@ export async function handleFeastRoutes(ctx: PanelRouteContext, deps: FeastRoute
 
     // ── GET /api/feast/topology ──────────────────────────────────────────────
     if (path === '/api/feast/topology' && method === 'GET') {
+      strictQuery(url, ['refresh', ...PAGING_QUERY]);
       const refreshRaw = url.searchParams.get('refresh');
       if (refreshRaw !== null && !['0', '1', 'true', 'false'].includes(refreshRaw)) bad('refresh must be 0/1/true/false.');
       const { snapshot, cached } = await liveTopology(deps, activeWs, refreshRaw === '1' || refreshRaw === 'true');
@@ -544,7 +766,7 @@ export async function handleFeastRoutes(ctx: PanelRouteContext, deps: FeastRoute
           probedAt: snapshot.probedAt,
           cached,
           distillationPairsCaptured: distiller.countPairs(activeWs),
-          rooms: [...deps.runtime.rooms],
+          rooms: deps.listRooms ? [...new Set(await deps.listRooms())].filter((r) => typeof r === 'string' && r) : [],
           ...paginate(agents, url),
         },
         200,
@@ -555,6 +777,7 @@ export async function handleFeastRoutes(ctx: PanelRouteContext, deps: FeastRoute
 
     // ── GET /api/feast/policies ──────────────────────────────────────────────
     if (path === '/api/feast/policies' && method === 'GET') {
+      strictQuery(url, []);
       sendJson(
         res,
         {
@@ -571,6 +794,7 @@ export async function handleFeastRoutes(ctx: PanelRouteContext, deps: FeastRoute
 
     // ── GET /api/feast/routing-policy ────────────────────────────────────────
     if (path === '/api/feast/routing-policy' && method === 'GET') {
+      strictQuery(url, ['workspaceId']);
       const requested = url.searchParams.get('workspaceId');
       if (requested !== null) {
         if (!requested.trim() || requested.length > 4096) bad('workspaceId must be a non-empty path.');
@@ -655,6 +879,10 @@ export async function handleFeastRoutes(ctx: PanelRouteContext, deps: FeastRoute
         ...(frontierModels ? { frontierModels } : {}),
       };
       const saved = router.setRoutingPolicy(policy);
+      // An explicitly saved policy opts the workspace (and its local lobby DAG) into Feast routing
+      // and is persisted (re-validated on the next boot).
+      deps.runtime.state.markExplicit(activeWs);
+      deps.runtime.state.save();
       // Revoking training reuse purges the workspace's captured pairs (AC2).
       const after = feastWorkspacePermissions(router, activeWs);
       const purgedPairs = before.trainingReuse === true && after.trainingReuse !== true ? distiller.revokeWorkspaceTraining(activeWs) : 0;
@@ -676,13 +904,32 @@ export async function handleFeastRoutes(ctx: PanelRouteContext, deps: FeastRoute
         'execute',
         'task',
         'localAttempt',
+        'taskRef',
       ]);
       if (!b) return true;
       const workspaceId = pinWorkspace(b.workspaceId, activeWs, 'workspaceId', true);
+      const executeFlag = optBool(b.execute, 'execute', false);
+      // Stalls are counted server-side: an execution never trusts a client-supplied retry count.
+      // `retriesSoFar` is accepted only for a plan-only what-if preview.
+      if (executeFlag && b.retriesSoFar !== undefined) {
+        throw new FeastHttpError(
+          400,
+          FEAST_RETRIES_SERVER_COUNTED_CODE,
+          'retriesSoFar is counted server-side for executions (failed / unsolved local dispatches of the same taskRef); omit it.',
+        );
+      }
+      let taskRef: string | undefined;
+      if (b.taskRef !== undefined) {
+        if (typeof b.taskRef !== 'string' || !TASK_REF_RE.test(b.taskRef)) bad('taskRef must be a lowercase slug (≤ 64 chars).');
+        taskRef = b.taskRef;
+      }
+      if (executeFlag && taskRef === undefined && typeof b.task === 'string') taskRef = `t-${feastSha256(b.task).slice(0, 16)}`;
+      const stallEntry = taskRef ? deps.runtime.stalls.get(stallKey(activeWs, taskRef)) : undefined;
+      const serverRetries = stallEntry?.count ?? 0;
       const input: FeastRouteTaskInput = {
         workspaceId,
         role: reqString(b.role, 'role', 64),
-        retriesSoFar: reqNonNegInt(b.retriesSoFar, 'retriesSoFar', 1000),
+        retriesSoFar: b.retriesSoFar === undefined ? serverRetries : reqNonNegInt(b.retriesSoFar, 'retriesSoFar', 1000),
         inputClass: reqString(b.inputClass, 'inputClass', 64),
         estimatedCostUsd: reqNonNegNumber(b.estimatedCostUsd, 'estimatedCostUsd', 1000),
       };
@@ -696,27 +943,137 @@ export async function handleFeastRoutes(ctx: PanelRouteContext, deps: FeastRoute
         input.frontierModel = reqString(b.frontierModel, 'frontierModel', 128);
         await assertKnownModel(deps, input.preferredFrontierProvider, input.frontierModel);
       }
-      const execute = optBool(b.execute, 'execute', false);
+      const execute = executeFlag;
       let task: string | undefined;
       let localAttempt: string | undefined;
       if (execute) {
         task = reqString(b.task, 'task', MAX_TASK_BYTES);
         if (b.localAttempt !== undefined) localAttempt = reqString(b.localAttempt, 'localAttempt', MAX_TASK_BYTES);
+        // The last server-observed unsolved local attempt is the default lineage attempt.
+        if (localAttempt === undefined && stallEntry?.lastLocalAttempt) localAttempt = stallEntry.lastLocalAttempt;
+        // Server-side cost floor inputs: what will actually be sent and the output reservation.
+        input.promptTokens =
+          feastEstimateTokens(FRONTIER_SYSTEM_PROMPT) + feastEstimateTokens(task) + (localAttempt ? feastEstimateTokens(localAttempt) + 50 : 0) + 50;
+        input.maxOutputTokens = FEAST_FRONTIER_MAX_OUTPUT_TOKENS;
       } else if (b.task !== undefined || b.localAttempt !== undefined) {
         bad('task / localAttempt are only accepted with execute: true.');
       }
+      const refInfo = taskRef ? { taskRef, retriesSoFar: input.retriesSoFar, retriesSource: b.retriesSoFar === undefined ? 'server' : 'client-preview' } : {};
 
       // Route among live agents only.
-      await liveTopology(deps, activeWs, false);
+      const { snapshot } = await liveTopology(deps, activeWs, false);
+      // Per-call pool: a local runtime of THIS machine is a general-purpose model that can attempt
+      // any role the owner routes to it (the policy still decides local-primary / teacher / stall
+      // handling). Workstation Bridge nodes keep their advertised roles.
+      const pool: { machines: FeastMachineNode[] } = {
+        machines: [
+          ...snapshot.localAgents.map((m) =>
+            m.source === 'workstation-bridge' || m.roles.includes(input.role) ? m : { ...m, roles: [...m.roles, input.role] },
+          ),
+          ...snapshot.frontierAgents,
+        ],
+      };
       if (!execute) {
-        sendJson(res, { ok: true, executed: false, decision: router.routeTask(input) }, 200, req);
+        sendJson(res, { ok: true, executed: false, ...refInfo, decision: router.routeTask(input, pool) }, 200, req);
         return true;
       }
 
-      const preview = router.routeTask(input);
-      if (preview.action !== 'frontier') {
-        // Refused, local or paused: zero provider calls. Local execution is the agent runtime's job.
-        sendJson(res, { ok: true, executed: false, decision: preview }, 200, req);
+      const preview = router.routeTask(input, pool);
+      if (preview.action === 'paused') {
+        // Refused / paused: zero provider calls.
+        sendJson(res, { ok: true, executed: false, ...refInfo, decision: preview }, 200, req);
+        return true;
+      }
+      if (preview.action === 'local') {
+        // `local` is executed for real on the selected local runtime of THIS machine. A Workstation
+        // Bridge agent runs only after its owner approves a bridge proposal (zero implicit remote
+        // execution), so it is never executed from here.
+        const machine = pool.machines.find((m) => m.kind === 'local' && m.machineId === preview.selectedMachineId);
+        if (machine?.source === 'workstation-bridge') {
+          sendJson(
+            res,
+            {
+              ok: true,
+              executed: false,
+              ...refInfo,
+              decision: preview,
+              code: FEAST_LOCAL_BRIDGE_APPROVAL_REQUIRED_CODE,
+              reason:
+                'Workstation Bridge agents run only after the workstation owner approves a bridge proposal locally; route the work through the lobby Task DAG or a bridge proposal.',
+            },
+            200,
+            req,
+          );
+          return true;
+        }
+        const rt = machine ? snapshot.localRuntimes.find((r) => r.providerId === machine.providerId && r.reachable) : undefined;
+        if (!machine || !rt || !isSafeLocalBaseUrl(rt.baseUrl).ok) {
+          throw new FeastHttpError(501, FEAST_LOCAL_UNAVAILABLE_CODE, `Selected local agent '${preview.selectedMachineId ?? '?'}' is not a reachable loopback runtime.`);
+        }
+        const localPrompt = forgeRedactText(task!).text;
+        let localDispatchId = '';
+        let localOutcome: Awaited<ReturnType<typeof router.dispatchWithGate<{ content: string; usage?: { inputTokens?: number; outputTokens?: number } }>>>;
+        try {
+          // Synchronous re-route inside the gate: identical decision (no await since the preview).
+          localOutcome = await router.dispatchWithGate(input, {
+            invokeFrontier: () => Promise.reject(new Error('The gate changed its decision; nothing was sent.')),
+            invokeLocal: (d) => {
+              localDispatchId = d.dispatchId ?? '';
+              return callLocalRuntime(machine, rt.baseUrl, localPrompt, env);
+            },
+          }, pool);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          // A failed local execution is a server-observed stall for this task reference.
+          const stalls = localDispatchId ? recordStall(deps.runtime, activeWs, taskRef!, localDispatchId) : serverRetries;
+          sendJson(
+            res,
+            {
+              ok: false,
+              code: FEAST_DISPATCH_FAILED_CODE,
+              error: `Local dispatch failed: ${forgeRedactText(msg).text.slice(0, 300)}`,
+              taskRef,
+              stalls,
+            },
+            502,
+            req,
+          );
+          return true;
+        }
+        if (!localOutcome.result || !localOutcome.decision.dispatchId) {
+          sendJson(res, { ok: true, executed: false, ...refInfo, decision: localOutcome.decision }, 200, req);
+          return true;
+        }
+        const localResponse = forgeRedactText(localOutcome.result.content).text;
+        deps.runtime.localDispatches.set(localOutcome.decision.dispatchId, {
+          workspaceKey: normalizeWorkspaceKey(activeWs),
+          taskRef: taskRef!,
+          response: localResponse.slice(0, MAX_TASK_BYTES),
+        });
+        while (deps.runtime.localDispatches.size > MAX_ARTIFACTS) {
+          const oldest = deps.runtime.localDispatches.keys().next().value;
+          if (oldest === undefined) break;
+          deps.runtime.localDispatches.delete(oldest);
+        }
+        sendJson(
+          res,
+          {
+            ok: true,
+            executed: true,
+            ...refInfo,
+            decision: localOutcome.decision,
+            dispatch: {
+              dispatchId: localOutcome.decision.dispatchId,
+              local: true,
+              providerId: machine.providerId,
+              model: machine.model,
+              response: localResponse,
+              ...(localOutcome.result.usage ? { usage: localOutcome.result.usage } : {}),
+            },
+          },
+          200,
+          req,
+        );
         return true;
       }
       frontierPreflight(preview.providerId!, env);
@@ -726,24 +1083,26 @@ export async function handleFeastRoutes(ctx: PanelRouteContext, deps: FeastRoute
       try {
         outcome = await router.dispatchWithGate(input, {
           invokeFrontier: (d) => callFrontier(d, prompt, env),
+          // Spend is reconciled to the provider-reported usage (the reservation stays otherwise).
+          usage: (r) => r.usage,
           lineage: (r) => ({
             promptSha256: feastSha256(prompt),
             // Hash what is stored (the redacted response) so capture can verify it.
             responseSha256: feastSha256(forgeRedactText(r.content).text),
             ...(attempt !== undefined ? { localAttemptSha256: feastSha256(attempt) } : {}),
           }),
-        });
+        }, pool);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         throw new FeastHttpError(502, FEAST_DISPATCH_FAILED_CODE, `Frontier dispatch failed: ${forgeRedactText(msg).text.slice(0, 300)}`);
       }
       const { decision, result } = outcome;
       if (!result || !decision.dispatchId) {
-        sendJson(res, { ok: true, executed: false, decision }, 200, req);
+        sendJson(res, { ok: true, executed: false, ...refInfo, decision }, 200, req);
         return true;
       }
       const response = forgeRedactText(result.content).text;
-      deps.runtime.artifacts.set(decision.dispatchId, {
+      storeArtifact(deps.runtime, {
         dispatchId: decision.dispatchId,
         workspaceId: activeWs,
         providerId: decision.providerId!,
@@ -753,19 +1112,19 @@ export async function handleFeastRoutes(ctx: PanelRouteContext, deps: FeastRoute
         ...(attempt !== undefined ? { localAttempt: attempt } : {}),
         createdAt: new Date().toISOString(),
       });
-      while (deps.runtime.artifacts.size > MAX_ARTIFACTS) {
-        const oldest = deps.runtime.artifacts.keys().next().value;
-        if (oldest === undefined) break;
-        deps.runtime.artifacts.delete(oldest);
-      }
       sendJson(
         res,
         {
           ok: true,
           executed: true,
+          ...refInfo,
           decision,
           dispatch: {
             dispatchId: decision.dispatchId,
+            ...(() => {
+              const rec = router.getDispatchRecord(decision.dispatchId!);
+              return rec ? { reservedCostUsd: rec.reservedCostUsd, actualCostUsd: rec.actualCostUsd, costBasis: rec.costBasis } : {};
+            })(),
             providerId: decision.providerId,
             model: decision.model,
             response,
@@ -779,8 +1138,77 @@ export async function handleFeastRoutes(ctx: PanelRouteContext, deps: FeastRoute
       return true;
     }
 
+    // ── POST /api/feast/local-outcome ────────────────────────────────────────
+    // The owner reviews a REAL local execution (a completed local ledger dispatch of this
+    // workspace): `solved: false` records one server-side stall for its taskRef (idempotent).
+    if (path === '/api/feast/local-outcome' && method === 'POST') {
+      const b = await readFeastBody(ctx, ['workspaceId', 'dispatchId', 'solved']);
+      if (!b) return true;
+      pinWorkspace(b.workspaceId, activeWs, 'workspaceId');
+      const dispatchId = reqString(b.dispatchId, 'dispatchId', 64);
+      if (typeof b.solved !== 'boolean') bad('solved must be a boolean.');
+      const local = deps.runtime.localDispatches.get(dispatchId);
+      const rec = router.getDispatchRecord(dispatchId);
+      if (!local || !rec || rec.action !== 'local' || rec.status !== 'completed' || local.workspaceKey !== normalizeWorkspaceKey(activeWs)) {
+        throw new FeastHttpError(404, FEAST_DISPATCH_NOT_FOUND_CODE, `No completed local dispatch '${dispatchId.slice(0, 64)}' in this workspace.`);
+      }
+      const entry = deps.runtime.stalls.get(stallKey(activeWs, local.taskRef));
+      if (entry?.dispatchIds.has(dispatchId)) {
+        throw new FeastHttpError(409, FEAST_OUTCOME_ALREADY_REPORTED_CODE, 'An outcome was already recorded for this local dispatch.');
+      }
+      const stalls = b.solved
+        ? (entry?.count ?? 0)
+        : recordStall(deps.runtime, activeWs, local.taskRef, dispatchId, local.response);
+      if (b.solved) {
+        // Mark as reviewed without counting a stall.
+        const e = deps.runtime.stalls.get(stallKey(activeWs, local.taskRef)) ?? { count: 0, dispatchIds: new Set<string>() };
+        e.dispatchIds.add(dispatchId);
+        deps.runtime.stalls.set(stallKey(activeWs, local.taskRef), e);
+      }
+      sendJson(res, { ok: true, taskRef: local.taskRef, solved: b.solved, stalls }, 200, req);
+      return true;
+    }
+
+    // ── POST /api/feast/distillation/export ──────────────────────────────────
+    // Export re-check at the moment of export: every requested pair goes through the distiller's
+    // `assertEligibleForExport` (stored identity + live permissions); ineligible pairs are refused.
+    if (path === '/api/feast/distillation/export' && method === 'POST') {
+      const b = await readFeastBody(ctx, ['workspaceId', 'pairIds']);
+      if (!b) return true;
+      pinWorkspace(b.workspaceId, activeWs, 'workspaceId');
+      const pairIds = reqStringArray(b.pairIds, 'pairIds', 200);
+      if (pairIds.length === 0) bad('pairIds must name at least one pair.');
+      const rows: Array<Record<string, unknown>> = [];
+      const refused: Array<{ pairId: string; code: string; error: string }> = [];
+      for (const pairId of [...new Set(pairIds)]) {
+        try {
+          const p = distiller.assertEligibleForExport(pairId, activeWs);
+          rows.push({
+            pairId: p.pairId,
+            format: p.format,
+            prompt: p.prompt,
+            chosen: p.chosen,
+            ...(p.rejected !== undefined ? { rejected: p.rejected } : {}),
+            providerId: p.providerId,
+            modelId: p.modelId,
+            sourceLineageId: p.sourceLineageId,
+          });
+        } catch (err) {
+          if (err instanceof ForgeError) refused.push({ pairId: pairId.slice(0, 64), code: err.code, error: err.message.slice(0, 300) });
+          else throw err;
+        }
+      }
+      if (rows.length === 0) {
+        sendJson(res, { ok: false, code: 'DISTILLATION_PERMISSION_DENIED', error: 'No requested pair is eligible for export.', refused }, 403, req);
+        return true;
+      }
+      sendJson(res, { ok: true, exported: rows.length, rows, refused }, 200, req);
+      return true;
+    }
+
     // ── GET /api/feast/dispatches ────────────────────────────────────────────
     if (path === '/api/feast/dispatches' && method === 'GET') {
+      strictQuery(url, [...PAGING_QUERY]);
       const records = router.listDispatchRecords(activeWs).reverse().map((r) => ({ ...r, captureAvailable: deps.runtime.artifacts.has(r.dispatchId) }));
       sendJson(res, { ok: true, ...paginate(records, url) }, 200, req);
       return true;
@@ -827,8 +1255,57 @@ export async function handleFeastRoutes(ctx: PanelRouteContext, deps: FeastRoute
       return true;
     }
 
+    // ── POST /api/feast/distillation/materialize ─────────────────────────────
+    // Re-checks every pair for training (live permissions + lineage) and compiles the eligible ones
+    // into a Forge dataset whose rows start with `permittedUses: ['background-capture']` only;
+    // training / export rights need the separate `/api/forge/datasets/:id/permit` approval.
+    if (path === '/api/feast/distillation/materialize' && method === 'POST') {
+      const b = await readFeastBody(ctx, ['workspaceId', 'datasetId']);
+      if (!b) return true;
+      pinWorkspace(b.workspaceId, activeWs, 'workspaceId');
+      let datasetId: string | undefined;
+      if (b.datasetId !== undefined) {
+        if (typeof b.datasetId !== 'string' || !DATASET_ID_RE.test(b.datasetId)) bad('datasetId must be a lowercase slug (≤ 64 chars).');
+        datasetId = b.datasetId;
+      }
+      const result = distiller.materializeDataset(activeWs, datasetId ? { datasetId } : {});
+      if (!result.dataset) {
+        sendJson(
+          res,
+          {
+            ok: false,
+            code: FEAST_NO_ELIGIBLE_PAIRS_CODE,
+            error: 'No distillation pair is currently eligible for training; nothing was materialized.',
+            included: [],
+            excluded: result.excluded,
+          },
+          409,
+          req,
+        );
+        return true;
+      }
+      const m = result.dataset.manifest;
+      sendJson(
+        res,
+        {
+          ok: true,
+          datasetId: result.dataset.datasetId,
+          manifestDigest: m.manifestDigest,
+          rowCounts: m.rowCounts,
+          splitCounts: m.splitCounts,
+          permittedUses: [...new Set(m.lineage.flatMap((r) => [...r.permittedUses]))],
+          included: result.included,
+          excluded: result.excluded,
+        },
+        201,
+        req,
+      );
+      return true;
+    }
+
     // ── GET /api/feast/distillation/pairs ────────────────────────────────────
     if (path === '/api/feast/distillation/pairs' && method === 'GET') {
+      strictQuery(url, ['includeQuarantined', ...PAGING_QUERY]);
       const inc = url.searchParams.get('includeQuarantined');
       if (inc !== null && !['0', '1', 'true', 'false'].includes(inc)) bad('includeQuarantined must be 0/1/true/false.');
       const pairs = distiller.listPairs(activeWs, { includeQuarantined: inc === '1' || inc === 'true' }).map((p) => ({
@@ -851,6 +1328,7 @@ export async function handleFeastRoutes(ctx: PanelRouteContext, deps: FeastRoute
 
     // ── GET / POST /api/feast/distillation/provider-terms ────────────────────
     if (path === '/api/feast/distillation/provider-terms' && method === 'GET') {
+      strictQuery(url, [...PAGING_QUERY]);
       sendJson(res, { ok: true, ...paginate(deps.runtime.providerTerms.list(), url) }, 200, req);
       return true;
     }
@@ -865,6 +1343,7 @@ export async function handleFeastRoutes(ctx: PanelRouteContext, deps: FeastRoute
         if (b.training !== undefined || b.export !== undefined || b.attestedBy !== undefined) bad('revoke cannot be combined with training / export / attestedBy.');
         const before = distiller.listPairs(activeWs, { includeQuarantined: true }).filter((p) => p.status === 'quarantined').length;
         const revoked = deps.runtime.providerTerms.revoke(providerId, modelId);
+        deps.runtime.state.save();
         const after = distiller.listPairs(activeWs, { includeQuarantined: true }).filter((p) => p.status === 'quarantined').length;
         sendJson(res, { ok: true, revoked, quarantinedPairs: after - before }, 200, req);
         return true;
@@ -880,12 +1359,14 @@ export async function handleFeastRoutes(ctx: PanelRouteContext, deps: FeastRoute
         export: perm(b.export, 'export'),
         attestedBy: reqString(b.attestedBy, 'attestedBy', 200),
       });
+      deps.runtime.state.save();
       sendJson(res, { ok: true, attestation }, 200, req);
       return true;
     }
 
     // ── GET /api/loop/red-blue/findings ──────────────────────────────────────
     if (path === '/api/loop/red-blue/findings' && method === 'GET') {
+      strictQuery(url, ['reviewState', ...PAGING_QUERY]);
       const state = url.searchParams.get('reviewState');
       if (state !== null && !['pending_review', 'approved', 'rejected'].includes(state)) bad('reviewState must be pending_review, approved or rejected.');
       const ws = normalizeWorkspaceKey(activeWs);
@@ -898,6 +1379,7 @@ export async function handleFeastRoutes(ctx: PanelRouteContext, deps: FeastRoute
 
     // ── GET /api/loop/red-blue/targets ───────────────────────────────────────
     if (path === '/api/loop/red-blue/targets' && method === 'GET') {
+      strictQuery(url, []);
       sendJson(
         res,
         {
@@ -978,6 +1460,7 @@ export async function handleFeastRoutes(ctx: PanelRouteContext, deps: FeastRoute
 
     // ── GET /api/providers/xai/models ────────────────────────────────────────
     if (path === '/api/providers/xai/models' && method === 'GET') {
+      strictQuery(url, []);
       const discover = deps.discoverXaiModels ?? listXaiModels;
       const result = await discover({
         apiKey: env.XAI_API_KEY,

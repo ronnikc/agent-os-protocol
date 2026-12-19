@@ -46,7 +46,16 @@ import { handleWorkbenchRoutes } from './panel-routes/workbench-routes.js';
 import { handleForgeRoutes } from './panel-routes/forge-routes.js';
 import { handleIsolationRoutes } from './panel-routes/isolation-routes.js';
 import { OPERATOR_PAIR_PATH, OperatorAuthority, handleOperatorRoutes } from './panel-routes/operator-auth.js';
-import { createDefaultFeastRuntime, handleFeastRoutes } from './panel-routes/feast-routes.js';
+import {
+  createDefaultFeastRuntime,
+  createFeastFrontierTaskExecutor,
+  feastFrontierAgentsFor,
+  feastRedact,
+  feastStateFilePath,
+  handleFeastRoutes,
+  isFeastWorkspaceManaged,
+  recordFeastFrontierArtifact,
+} from './panel-routes/feast-routes.js';
 import { createLocalWatercoolerRuntime, handleWatercoolerRoutes } from './panel-routes/watercooler-routes.js';
 import { CredentialIsolatingProxy, createNocaBackendFromEnv, createOsTerminalSandbox } from '@agent-os/local-sandbox';
 import {
@@ -154,6 +163,7 @@ import {
 } from '@agent-os-protocol/protocol-core';
 import {
   AutomationRuleEngine,
+  FeastDagDispatcher,
   InMemoryLobbyStore,
   LobbyCoordinator,
   SmartDispatcher,
@@ -520,9 +530,12 @@ const targetControllerManager = new UnifiedTargetControllerManager({
     : {}),
 });
 // Sprint 37.4.0 — distillation reuses the Forge capture toggle + background-capture grants (R-43).
+// Explicit routing policies, day spend and provider-terms attestations persist (atomic, 0600) under
+// the Forge state dir and are re-validated on boot.
 const feastRuntime = createDefaultFeastRuntime(activeWorkspaceDir, {
   permissionStore: forgeService.permissionStore,
   captureQueue: forgeService.captureQueue,
+  stateFile: feastStateFilePath(join(USER_DATA_DIR, 'forge')),
 });
 forgeService.startBackgroundFlush(() => [activeWorkspaceDir]);
 const forgeCaptureHooks = new ForgeCaptureHooks((event) => forgeService.capture(event));
@@ -993,7 +1006,18 @@ const localLobbyStoreHandle = createResilientLocalLobbyStore({
   preferJson: process.env.AGENT_OS_LOBBY_STORE?.trim().toLowerCase() === 'json',
 });
 const localLobbyStore = localLobbyStoreHandle.store;
-const localLobbyCoordinator = new LobbyCoordinator(localLobbyStore, { autoFailover: true });
+// Sprint 37.4.0 — Feast-aware Task DAG: once the owner saves a routing policy for the active
+// workspace, ready DAG nodes of the local lobby are routed local / gated frontier / paused.
+const localFeastDispatcher = new FeastDagDispatcher({
+  router: feastRuntime.router,
+  workspaceForLobby: (lobbyId) =>
+    lobbyId === LOCAL_LOBBY_ID && isFeastWorkspaceManaged(feastRuntime, activeWorkspaceDir) ? activeWorkspaceDir : undefined,
+  frontierAgents: (ws) => feastFrontierAgentsFor(feastRuntime, ws),
+  invokeFrontier: createFeastFrontierTaskExecutor(process.env),
+  redact: feastRedact,
+  onFrontierResult: (info) => recordFeastFrontierArtifact(feastRuntime, info),
+});
+const localLobbyCoordinator = new LobbyCoordinator(localLobbyStore, { autoFailover: true, feast: localFeastDispatcher });
 const localCoordinator = localLobbyCoordinator;
 const localLobbyConns = new Map<string, { ws: WebSocket; conn: Connection }>(); // connId → { ws, conn }
 let localLobbyBossId: string | null = null;
@@ -3433,6 +3457,9 @@ const server = createServer(async (req, res) => {
       getSurface: () => LOCAL_EXECUTION_SURFACE,
       getActiveWorkspaceDir: () => activeWorkspaceDir,
       runtime: feastRuntime,
+      // Real rooms of the local lobby (Local Mode); a Swarm lobby's rooms are not listed here.
+      listRooms: async () =>
+        activeLobbyUrl ? [] : (await localLobbyStore.listRooms(LOCAL_LOBBY_ID)).map((r) => r.room_id),
     })
   ) {
     return;
@@ -5884,6 +5911,11 @@ function dispatchLocalLobbyOut(senderConn: Connection, out: Outbound[]): void {
     }
   }
 }
+
+// Gated Feast frontier completions arrive after the Boss's handle() call returned.
+localLobbyCoordinator.setAsyncOutboundSink((_lobbyId, out) =>
+  dispatchLocalLobbyOut({ connId: '', lobbyId: LOCAL_LOBBY_ID, orgId: 'local' }, out),
+);
 
 localLobbyWss.on('connection', (ws: WebSocket) => {
   const conn: Connection = {

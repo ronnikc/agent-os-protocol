@@ -27,6 +27,8 @@ export interface DagSummary {
   running: number;
   completed: number;
   failed: number;
+  /** Nodes held by the Hybrid Feast router for human review (never silently re-routed). */
+  paused: number;
   edges: Array<{ from: string; to: string }>;
 }
 
@@ -96,11 +98,14 @@ export function evaluateDependencies(
   return { satisfied: pending.length === 0 && failed.length === 0, pending, failed };
 }
 
-/** Find all `pending` tasks whose prerequisites are now all `completed`. */
+/**
+ * Find all `pending` tasks whose prerequisites are now all `completed`. Feast-paused nodes
+ * (`dag_state: 'paused'`) stay paused until a human / the Boss resumes them.
+ */
 export function findNewlyReadyTasks(allTasks: LobbyTask[]): LobbyTask[] {
   const byId = new Map(allTasks.map(t => [t.task_id, t]));
   return allTasks.filter((t) => {
-    if (t.status !== 'pending' || !t.depends_on?.length) return false;
+    if (t.status !== 'pending' || !t.depends_on?.length || t.dag_state === 'paused') return false;
     return evaluateDependencies(byId, t.depends_on).satisfied;
   });
 }
@@ -126,6 +131,7 @@ export function computeDagSummary(allTasks: LobbyTask[]): DagSummary {
   let running = 0;
   let completed = 0;
   let failed = 0;
+  let paused = 0;
   const edges: Array<{ from: string; to: string }> = [];
   for (const t of allTasks) {
     for (const dep of t.depends_on ?? []) {
@@ -134,8 +140,9 @@ export function computeDagSummary(allTasks: LobbyTask[]): DagSummary {
     if (t.status === 'completed') completed++;
     else if (t.status === 'failed' || t.status === 'cancelled' || t.dag_state === 'failed') failed++;
     else if (t.status === 'in_progress' || t.status === 'accepted') running++;
+    else if (t.dag_state === 'paused') paused++;
     else if (t.status === 'pending' && t.depends_on?.length) waiting++;
     else ready++;
   }
-  return { total: allTasks.length, waiting, ready, running, completed, failed, edges };
+  return { total: allTasks.length, waiting, ready, running, completed, failed, paused, edges };
 }

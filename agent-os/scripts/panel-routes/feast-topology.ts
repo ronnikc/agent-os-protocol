@@ -127,15 +127,7 @@ async function probeFrontier(
 ): Promise<FeastFrontierProviderStatus['status']> {
   const base = frontierBaseUrl(providerId, env);
   if (!isKeySafeBaseUrl(base)) return 'insecure_base_url';
-  const headers: Record<string, string> = { Accept: 'application/json' };
-  if (providerId === 'anthropic-compatible') {
-    headers['x-api-key'] = key;
-    headers['anthropic-version'] = '2023-06-01';
-  } else if (providerId === 'gemini-compatible') {
-    headers['x-goog-api-key'] = key;
-  } else {
-    headers.authorization = `Bearer ${key}`;
-  }
+  const headers = frontierAuthHeaders(providerId, key);
   try {
     const modelsUrl =
       providerId === 'anthropic-compatible' ? `${base.replace(/\/v1$/, '')}/v1/models` : `${base}/models`;
@@ -146,6 +138,63 @@ async function probeFrontier(
     return 'error';
   } catch {
     return 'unreachable';
+  }
+}
+
+function frontierAuthHeaders(providerId: FeastFrontierProviderId, key: string): Record<string, string> {
+  const headers: Record<string, string> = { Accept: 'application/json' };
+  if (providerId === 'anthropic-compatible') {
+    headers['x-api-key'] = key;
+    headers['anthropic-version'] = '2023-06-01';
+  } else if (providerId === 'gemini-compatible') {
+    headers['x-goog-api-key'] = key;
+  } else {
+    headers.authorization = `Bearer ${key}`;
+  }
+  return headers;
+}
+
+export interface FrontierModelListing {
+  providerId: FeastFrontierProviderId;
+  status: 'ok' | 'no_key' | 'insecure_base_url' | 'auth_failed' | 'unreachable' | 'error';
+  models: string[];
+}
+
+/**
+ * Authenticated model listing of a KEYED frontier provider (`GET /models`; https or loopback only;
+ * `redirect: 'error'`). Never throws; never returns the key.
+ */
+export async function listFrontierModels(
+  providerId: FeastFrontierProviderId,
+  deps: { env?: NodeJS.ProcessEnv; fetchFn?: typeof fetch; timeoutMs?: number } = {},
+): Promise<FrontierModelListing> {
+  const env = deps.env ?? process.env;
+  const fetchFn = deps.fetchFn ?? globalThis.fetch;
+  const timeoutMs = Math.max(100, Math.min(10_000, deps.timeoutMs ?? 3_000));
+  const keyEnv = frontierKeyEnv(providerId, env);
+  const key = keyEnv ? env[keyEnv]?.trim() : undefined;
+  if (!key) return { providerId, status: 'no_key', models: [] };
+  const base = frontierBaseUrl(providerId, env);
+  if (!isKeySafeBaseUrl(base)) return { providerId, status: 'insecure_base_url', models: [] };
+  const modelsUrl = providerId === 'anthropic-compatible' ? `${base.replace(/\/v1$/, '')}/v1/models` : `${base}/models`;
+  try {
+    const res = await fetchWithTimeout(fetchFn, modelsUrl, { method: 'GET', headers: frontierAuthHeaders(providerId, key) }, timeoutMs);
+    if (res.status === 401 || res.status === 403) {
+      await res.body?.cancel().catch(() => undefined);
+      return { providerId, status: 'auth_failed', models: [] };
+    }
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      return { providerId, status: 'error', models: [] };
+    }
+    const json = (await res.json()) as { data?: Array<{ id?: unknown }>; models?: Array<{ name?: unknown; id?: unknown }> };
+    const ids = [
+      ...(Array.isArray(json?.data) ? json.data.map((m) => m?.id) : []),
+      ...(Array.isArray(json?.models) ? json.models.map((m) => (typeof m?.name === 'string' ? m.name.replace(/^models\//, '') : m?.id)) : []),
+    ].filter((m): m is string => typeof m === 'string' && m.length > 0 && m.length <= 128);
+    return { providerId, status: 'ok', models: [...new Set(ids)].slice(0, 1000) };
+  } catch {
+    return { providerId, status: 'unreachable', models: [] };
   }
 }
 

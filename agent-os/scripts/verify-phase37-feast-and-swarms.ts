@@ -134,10 +134,12 @@ interface FakeProvider {
   port: number;
   chatCalls: number;
   lastChatBody: string;
+  /** Completions served by the fake LOCAL llama.cpp runtime (a real local execution, no key). */
+  localChatCalls: number;
 }
 
 async function startFakeProvider(): Promise<FakeProvider> {
-  const state: FakeProvider = { server: null as unknown as Server, port: 0, chatCalls: 0, lastChatBody: '' };
+  const state: FakeProvider = { server: null as unknown as Server, port: 0, chatCalls: 0, lastChatBody: '', localChatCalls: 0 };
   const server = createHttpServer((req, res) => {
     const chunks: Buffer[] = [];
     req.on('data', (c: Buffer) => chunks.push(c));
@@ -152,6 +154,14 @@ async function startFakeProvider(): Promise<FakeProvider> {
         return send(200, { data: [{ id: 'gpt-fake' }] });
       }
       if (req.method === 'GET' && url === '/llama/v1/models') return send(200, { data: [{ id: 'qwen-local-7b' }] });
+      if (req.method === 'POST' && url === '/llama/v1/chat/completions') {
+        if (req.headers.authorization?.includes('sk-local-test-key')) return send(400, { error: 'frontier key leaked to a local runtime' });
+        state.localChatCalls += 1;
+        return send(200, {
+          choices: [{ message: { content: 'Local student answer: add a null check.' } }],
+          usage: { prompt_tokens: 20, completion_tokens: 8 },
+        });
+      }
       if (req.method === 'POST' && url === '/v1/chat/completions') {
         state.chatCalls += 1;
         state.lastChatBody = Buffer.concat(chunks).toString('utf8');
@@ -289,6 +299,8 @@ async function main(): Promise<void> {
       OPENAI_BASE_URL: `http://127.0.0.1:${fake.port}/v1`,
       OPENAI_MODEL: 'gpt-fake',
       LLAMACPP_BASE_URL: `http://127.0.0.1:${fake.port}/llama/v1`,
+      // Explicit price so the server-side cost floor stays below the $0.05 estimates used here.
+      AGENT_OS_FEAST_MODEL_PRICING: JSON.stringify({ 'openai-compatible/gpt-fake': { inputPerMTokUsd: 1, outputPerMTokUsd: 2 } }),
     });
     await waitForPanel(port, panel);
 
@@ -386,25 +398,38 @@ async function main(): Promise<void> {
       });
       assert.equal(ok.status, 200, ok.text);
       assert.deepEqual((ok.json.policy as Record<string, unknown>).frontierModels, { 'xai-compatible': 'grok-3' });
-      // xAI has no key → not online → a teacher role with a local agent stays local (zero calls).
+      // xAI has no key → not online → a teacher role with a local agent stays local (zero frontier
+      // calls); the local decision is EXECUTED on the live llama.cpp runtime.
       const before = fake.chatCalls;
-      const d = await esc({ role: 'security', retriesSoFar: 0, inputClass: 'diff', estimatedCostUsd: 0.05, preferredFrontierProvider: 'xai-compatible', frontierModel: 'grok-3', execute: true, task: 'review' });
+      const localBefore = fake.localChatCalls;
+      const d = await esc({ role: 'security', inputClass: 'diff', estimatedCostUsd: 0.05, preferredFrontierProvider: 'xai-compatible', frontierModel: 'grok-3', execute: true, task: 'review' });
       assert.equal(d.status, 200, d.text);
       assert.equal((d.json.decision as Record<string, unknown>).action, 'local');
+      assert.equal(d.json.executed, true);
+      assert.equal((d.json.dispatch as Record<string, unknown>).local, true);
       assert.equal(fake.chatCalls, before);
+      assert.equal(fake.localChatCalls, localBefore + 1, 'local decision executed on the local runtime');
     });
 
     await check('Local-only policy: teacher role stays local, local-primary stall pauses for review, ZERO provider calls', async () => {
       const reset = await setPolicy({ dataPolicyId: 'local-only', costPolicyId: 'owner-cap-default', permittedDestinations: [] });
       assert.equal(reset.status, 200, reset.text);
       const before = fake.chatCalls;
-      const sec = await esc({ role: 'security', retriesSoFar: 5, inputClass: 'diff', estimatedCostUsd: 0.05, execute: true, task: 'Review this diff.' });
+      // Executions never take a client retry count (stalls are counted server-side).
+      const clientRetries = await esc({ role: 'security', retriesSoFar: 5, inputClass: 'diff', estimatedCostUsd: 0.05, execute: true, task: 'Review this diff.' });
+      assert.equal(clientRetries.status, 400);
+      assert.equal(clientRetries.json.code, 'FEAST_RETRIES_SERVER_COUNTED');
+      const sec = await esc({ role: 'security', inputClass: 'diff', estimatedCostUsd: 0.05, execute: true, task: 'Review this diff.' });
       assert.equal(sec.status, 200, sec.text);
       const d1 = sec.json.decision as Record<string, unknown>;
       assert.equal(d1.action, 'local');
       assert.equal(d1.providerId, 'llamacpp-local');
       assert.equal(d1.frontierCalled, false);
-      assert.equal(sec.json.executed, false);
+      assert.equal(sec.json.executed, true, 'the local decision runs on the live local runtime');
+      assert.match(String((sec.json.dispatch as Record<string, unknown>).response), /Local student answer/);
+      // Plan-only what-if previews may still pass a retry count.
+      const teacherPreview = await esc({ role: 'security', retriesSoFar: 5, inputClass: 'diff', estimatedCostUsd: 0.05 });
+      assert.equal((teacherPreview.json.decision as Record<string, unknown>).action, 'local', 'local-only policy never escalates');
       const be = await esc({ role: 'backend', retriesSoFar: 3, inputClass: 'diff', estimatedCostUsd: 0.05 });
       const d2 = be.json.decision as Record<string, unknown>;
       assert.equal(d2.action, 'paused');
@@ -435,10 +460,9 @@ async function main(): Promise<void> {
       assert.equal(saved.status, 200, saved.text);
       const start = fake.chatCalls;
       const deniedCases: Array<Record<string, unknown>> = [
-        { role: 'security', retriesSoFar: 0, inputClass: 'diff', estimatedCostUsd: 0.05, preferredFrontierProvider: 'anthropic-compatible' },
-        { role: 'security', retriesSoFar: 0, inputClass: 'source-code', estimatedCostUsd: 0.05 },
-        { role: 'security', retriesSoFar: 0, inputClass: 'diff', estimatedCostUsd: 0.9 },
-        { role: 'backend', retriesSoFar: 9, inputClass: 'diff', estimatedCostUsd: 0.05 },
+        { role: 'security', inputClass: 'diff', estimatedCostUsd: 0.05, preferredFrontierProvider: 'anthropic-compatible' },
+        { role: 'security', inputClass: 'source-code', estimatedCostUsd: 0.05 },
+        { role: 'security', inputClass: 'diff', estimatedCostUsd: 0.9 },
       ];
       for (const c of deniedCases) {
         const r = await esc({ ...c, execute: true, task: 'Explain the failure.' });
@@ -446,13 +470,16 @@ async function main(): Promise<void> {
         const d = r.json.decision as Record<string, unknown>;
         assert.notEqual(d.action, 'frontier', JSON.stringify(c));
         assert.equal(d.frontierCalled, false);
-        assert.equal(r.json.executed, false);
+        // A refused escalation either pauses (nothing runs) or stays on the LOCAL runtime.
+        if (r.json.executed === true) assert.equal((r.json.dispatch as Record<string, unknown>).local, true, JSON.stringify(c));
       }
+      // A stalled local-primary role (plan preview) pauses for review instead of escalating.
+      const stalledPreview = await esc({ role: 'backend', retriesSoFar: 9, inputClass: 'diff', estimatedCostUsd: 0.05 });
+      assert.equal((stalledPreview.json.decision as Record<string, unknown>).action, 'paused');
       assert.equal(fake.chatCalls, start, 'refused escalations must make zero provider calls');
 
       const ok = await esc({
         role: 'security',
-        retriesSoFar: 0,
         inputClass: 'diff',
         estimatedCostUsd: 0.05,
         execute: true,
@@ -473,8 +500,13 @@ async function main(): Promise<void> {
       const dispatch = ok.json.dispatch as Record<string, unknown>;
       assert.match(String(dispatch.response), /Teacher answer/);
       firstDispatchId = String(dispatch.dispatchId);
+      // Reserved max(estimate, server floor), then reconciled to the provider-reported usage.
+      assert.equal(dispatch.reservedCostUsd, 0.05);
+      assert.equal(dispatch.costBasis, 'reported-usage');
+      const actual = Number(dispatch.actualCostUsd);
+      assert.ok(actual > 0 && actual < 0.05, `actual cost from usage: ${actual}`);
       const pol = await api(port, 'GET', '/api/feast/routing-policy');
-      assert.equal((pol.json.policy as Record<string, unknown>).remainingBudgetUsd, 0.95, 'budget debited');
+      assert.equal((pol.json.policy as Record<string, unknown>).remainingBudgetUsd, Number((1 - actual).toFixed(6)), 'budget debited by actual usage');
       const plan = await esc({ role: 'security', retriesSoFar: 0, inputClass: 'diff', estimatedCostUsd: 0.05 });
       assert.equal(plan.json.executed, false);
       assert.equal(fake.chatCalls, start + 1, 'plan-only escalation never calls the provider');
