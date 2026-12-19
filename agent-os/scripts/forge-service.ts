@@ -35,6 +35,8 @@ import {
   validateKvCacheFlashAttentionCombo,
   type HardwareProbeInput,
   type HardwareProfile,
+  MANAGED_MODEL_SERVER_LEDGER_FILE,
+  type ManagedModelServerOrphanReport,
   type ManagedModelServerRecord,
   type ManagedModelServerSupervisorOptions,
   type QuantizationFormat,
@@ -565,10 +567,20 @@ export class ForgeService {
     if (!this.modelServerInstance) {
       this.modelServerInstance = new ManagedModelServerSupervisor({
         ...managedModelServerOptionsFromEnv(process.env),
+        // Durable record of live children: a later boot reaps the ones a SIGKILLed Panel left behind.
+        ledgerPath: join(this.stateDir, MANAGED_MODEL_SERVER_LEDGER_FILE),
         ...(this.options.modelServerOptions ?? {}),
       });
     }
     return this.modelServerInstance;
+  }
+
+  /**
+   * Panel boot: creates the model server supervisor, which reaps managed servers a previous Panel
+   * left running (SIGKILL, crash) when their recorded identity still matches. Resolves with the report.
+   */
+  reapOrphanedModelServers(): Promise<ManagedModelServerOrphanReport | null> {
+    return this.modelServers.orphanReap;
   }
 
   get endpointPolicy(): SelfForgeEndpointPolicy {
@@ -1217,6 +1229,7 @@ export class ForgeService {
     endpointPolicy: SelfForgeEndpointPolicy;
     modelStores: string[];
     servers: ManagedModelServerRecord[];
+    orphanReap?: ManagedModelServerOrphanReport;
   } {
     const bin = this.modelServers.binaryStatus();
     return {
@@ -1227,6 +1240,7 @@ export class ForgeService {
       endpointPolicy: this.endpointPolicy,
       modelStores: this.modelStoreDirs(),
       servers: this.modelServers.list(),
+      ...(this.modelServers.orphanReport() ? { orphanReap: this.modelServers.orphanReport()! } : {}),
     };
   }
 

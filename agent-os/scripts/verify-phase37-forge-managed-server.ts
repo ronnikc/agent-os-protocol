@@ -16,22 +16,78 @@
  *      another port, refuses a foreign server that takes over the port (crash hand-off and, on
  *      Linux, a live child that stopped listening), records a crash as `exited`, kills the process
  *      on stop, and kills every live server when the Panel exits.
+ *   3. Orphan reaping: a Panel that is SIGKILLed (Windows: `taskkill /F` on the Panel only) leaves
+ *      its server running; the next Panel boot on the same state dir reaps it from the durable
+ *      ledger (identity = start time + executable) and frees the port, but never kills a live pid
+ *      whose recorded start time does not match (a reused pid) or whose owner is still running.
+ * Plus unit checks of the port-ownership / process-identity tools behind the injectable command
+ * runner (macOS `lsof`, Windows `Get-NetTCPConnection` + `netstat`, `ps`, CIM) with canned outputs,
+ * and the supervisor failing closed when the tool is unavailable.
+ *
+ * Endpoint identity on the real host: `verified_managed_server` is asserted on Linux (procfs) and
+ * Windows (`Get-NetTCPConnection` / `netstat`), and on macOS when `lsof` is present; the check is
+ * skipped with a printed reason only when the OS tool is genuinely absent.
  */
 
 import assert from 'node:assert/strict';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import {
+  ManagedModelServerSupervisor,
+  WINDOWS_PORT_OWNER_SCRIPT,
+  WINDOWS_PROCESS_IDENTITY_SCRIPT,
+  parseDarwinPsIdentity,
+  parseNetstatListeners,
+  parseWindowsProcessIdentity,
+  proveLoopbackPortOwnership,
+  readProcessIdentity,
+  type ManagedModelServerLedger,
+  type ProcessCommandResult,
+  type ProcessCommandRunner,
+} from '@agent-os/providers';
 
 const REPO_ROOT = resolve(import.meta.dirname, '..', '..');
 const NODE = process.execPath;
 const FAKE_SERVER = join(REPO_ROOT, 'agent-os', 'scripts', 'fixtures', 'forge-fake-model-server.mjs');
 const IS_WIN = process.platform === 'win32';
 const IS_LINUX = process.platform === 'linux';
+const LEDGER_FILE = 'model-servers.ledger.json';
+
+/** Whether this host has the OS tool the port-ownership proof needs (null = available). */
+function ownershipToolMissing(): string | null {
+  if (IS_LINUX) return existsSync('/proc/net/tcp') ? null : '/proc/net/tcp is not readable';
+  if (IS_WIN) {
+    const root = process.env.SystemRoot ?? 'C:\\Windows';
+    const ps = join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    const ns = join(root, 'System32', 'NETSTAT.EXE');
+    return existsSync(ps) || existsSync(ns) ? null : `neither ${ps} nor ${ns} exists`;
+  }
+  if (process.platform === 'darwin') {
+    return ['/usr/sbin/lsof', '/usr/bin/lsof'].some((p) => existsSync(p)) ? null : 'lsof is not installed';
+  }
+  return `no port-ownership proof is implemented for ${process.platform}`;
+}
+
+/** Canned command runner: records every call, answers from `respond`. */
+function cannedRunner(respond: (file: string, args: readonly string[], env: Record<string, string>) => ProcessCommandResult): {
+  runner: ProcessCommandRunner;
+  calls: Array<{ file: string; args: readonly string[]; env: Record<string, string>; timeoutMs: number }>;
+} {
+  const calls: Array<{ file: string; args: readonly string[]; env: Record<string, string>; timeoutMs: number }> = [];
+  return {
+    calls,
+    runner: async (file, args, options) => {
+      calls.push({ file, args: [...args], env: { ...(options.env ?? {}) }, timeoutMs: options.timeoutMs });
+      return respond(file, args, options.env ?? {});
+    },
+  };
+}
+const ok = (stdout: string): ProcessCommandResult => ({ exitCode: 0, stdout, stderr: '' });
 
 let passed = 0;
 let failed = 0;
@@ -135,6 +191,28 @@ function bootPanel(port: number, env: Record<string, string>): ChildProcess {
   });
 }
 
+/**
+ * The Panel run directly under Node with the tsx loader (no tsx CLI wrapper process), so the pid we
+ * hold IS the Panel and a SIGKILL skips every shutdown path.
+ */
+function bootPanelDirect(port: number, env: Record<string, string>): ChildProcess {
+  return spawn(NODE, ['--import', 'tsx', join(REPO_ROOT, 'agent-os', 'scripts', 'agent-os-panel-server.ts'), '--no-relay', '--port', String(port)], {
+    cwd: REPO_ROOT,
+    env: { ...process.env, AGENT_OS_PANEL_NO_OPEN: '1', ...env },
+    stdio: 'ignore',
+    windowsHide: true,
+  });
+}
+
+/** True when 127.0.0.1:port can be bound (nothing listens there). */
+function portBindable(port: number): Promise<boolean> {
+  return new Promise((res) => {
+    const srv = createServer();
+    srv.once('error', () => res(false));
+    srv.listen({ port, host: '127.0.0.1', exclusive: true }, () => srv.close(() => res(true)));
+  });
+}
+
 async function waitForPanel(port: number, child: ChildProcess): Promise<void> {
   const deadline = Date.now() + 60_000;
   while (Date.now() < deadline) {
@@ -231,6 +309,163 @@ async function main(): Promise<void> {
 
   try {
     // ---------------------------------------------------------------------------------------------
+    await check('macOS lsof port proof: fixed argv, pid / process-group owners, foreign, none, tool missing', async () => {
+      const port = 43125;
+      const darwin = (out: ProcessCommandResult) => cannedRunner(() => out);
+      let c = darwin(ok('p501\ng501\n'));
+      let r = await proveLoopbackPortOwnership(port, 501, { platform: 'darwin', runner: c.runner });
+      assert.deepEqual({ status: r.status, method: r.method }, { status: 'owned', method: 'lsof' });
+      assert.equal(c.calls.length, 1);
+      assert.match(c.calls[0]!.file, /lsof$/);
+      assert.deepEqual(c.calls[0]!.args, ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-Fpg']);
+      assert.equal(c.calls[0]!.env.LC_ALL, 'C');
+      // A wrapper's server grandchild in the child's process group counts as the child.
+      c = darwin(ok('p777\ng501\n'));
+      assert.equal((await proveLoopbackPortOwnership(port, 501, { platform: 'darwin', runner: c.runner })).status, 'owned');
+      c = darwin(ok('p501\ng501\np900\ng900\n'));
+      r = await proveLoopbackPortOwnership(port, 501, { platform: 'darwin', runner: c.runner });
+      assert.equal(r.status, 'foreign');
+      assert.deepEqual(r.listenerPids, [501, 900]);
+      c = darwin({ exitCode: 1, stdout: '', stderr: '' });
+      assert.equal((await proveLoopbackPortOwnership(port, 501, { platform: 'darwin', runner: c.runner })).status, 'none');
+      c = darwin({ exitCode: 1, stdout: '', stderr: 'lsof: WARNING: can\'t stat()' });
+      assert.equal((await proveLoopbackPortOwnership(port, 501, { platform: 'darwin', runner: c.runner })).status, 'unavailable');
+      c = darwin({ exitCode: null, stdout: '', stderr: '', error: 'ENOENT' });
+      r = await proveLoopbackPortOwnership(port, 501, { platform: 'darwin', runner: c.runner });
+      assert.equal(r.status, 'unavailable');
+      assert.match(String(r.reason), /ENOENT/);
+    });
+
+    await check('Windows port proof: constant PowerShell script (port via env), tree owners, stale parent, netstat fallback', async () => {
+      const port = 43126;
+      const calls: string[] = [];
+      let r = await proveLoopbackPortOwnership(port, 4242, {
+        platform: 'win32',
+        runner: cannedRunner((file, args, env) => {
+          calls.push(file);
+          assert.match(file, /powershell\.exe$/i);
+          assert.deepEqual(args.slice(0, 5), ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand']);
+          const script = Buffer.from(String(args[5]), 'base64').toString('utf16le');
+          assert.equal(script, WINDOWS_PORT_OWNER_SCRIPT, 'the script text is a constant');
+          assert.ok(!script.includes(String(port)), 'the port is never interpolated into the script');
+          assert.match(script, /Get-NetTCPConnection -LocalPort \$port -State Listen/);
+          assert.equal(env.AGENT_OS_QUERY_PORT, String(port));
+          assert.equal(env.AGENT_OS_QUERY_PID, '4242');
+          return ok('L 127.0.0.1 4242:0\r\nOK\r\n');
+        }).runner,
+      });
+      assert.deepEqual({ status: r.status, method: r.method }, { status: 'owned', method: 'get-nettcpconnection' });
+      assert.equal(calls.length, 1);
+      // Listener 5000 is a descendant of 4242 (parent created first): owned.
+      r = await proveLoopbackPortOwnership(port, 4242, { platform: 'win32', runner: cannedRunner(() => ok('L 127.0.0.1 5000:200 4242:100\nOK\n')).runner });
+      assert.equal(r.status, 'owned');
+      // A stale ParentProcessId (the "parent" was created after the listener) is not ownership.
+      r = await proveLoopbackPortOwnership(port, 4242, { platform: 'win32', runner: cannedRunner(() => ok('L 127.0.0.1 5000:100 4242:200\nOK\n')).runner });
+      assert.equal(r.status, 'foreign');
+      r = await proveLoopbackPortOwnership(port, 4242, { platform: 'win32', runner: cannedRunner(() => ok('L 127.0.0.1 4242:0\nL 0.0.0.0 6000:5 4:1\nOK\n')).runner });
+      assert.equal(r.status, 'foreign');
+      assert.deepEqual(r.listenerPids, [4242, 6000]);
+      r = await proveLoopbackPortOwnership(port, 4242, { platform: 'win32', runner: cannedRunner(() => ok('OK\n')).runner });
+      assert.equal(r.status, 'none');
+      // Truncated output (no OK sentinel) is not trusted: falls back to netstat.
+      const netstat = [
+        '',
+        'Active Connections',
+        '',
+        '  Proto  Local Address          Foreign Address        State           PID',
+        `  TCP    127.0.0.1:${port}        0.0.0.0:0              LISTENING       4242`,
+        `  TCP    127.0.0.1:${port}        127.0.0.1:51000        ESTABLISHED     4242`,
+        `  TCP    127.0.0.1:51000        127.0.0.1:${port}        ESTABLISHED     999`,
+        `  TCP    0.0.0.0:${port + 1}         0.0.0.0:0              ABHÖREN         888`,
+      ].join('\r\n');
+      const seen: Array<{ file: string; args: readonly string[] }> = [];
+      r = await proveLoopbackPortOwnership(port, 4242, {
+        platform: 'win32',
+        runner: cannedRunner((file, args) => {
+          seen.push({ file, args });
+          return /powershell/i.test(file) ? { exitCode: 3, stdout: '', stderr: '' } : ok(netstat);
+        }).runner,
+      });
+      assert.deepEqual({ status: r.status, method: r.method }, { status: 'owned', method: 'netstat' });
+      assert.match(seen[1]!.file, /netstat\.exe$/i);
+      assert.deepEqual(seen[1]!.args, ['-ano', '-p', 'TCP']);
+      assert.deepEqual(parseNetstatListeners(netstat, port + 1), [{ address: '0.0.0.0', pid: 888 }], 'localized LISTENING state is recognised');
+      r = await proveLoopbackPortOwnership(port + 1, 4242, {
+        platform: 'win32',
+        runner: cannedRunner((file) => (/powershell/i.test(file) ? ok('L 127.0.0.1 4242:0\n') : ok(netstat))).runner,
+      });
+      assert.equal(r.status, 'foreign', 'netstat fallback: another pid is foreign');
+      r = await proveLoopbackPortOwnership(port, 4242, {
+        platform: 'win32',
+        runner: cannedRunner(() => ({ exitCode: null, stdout: '', stderr: '', error: 'ENOENT' })).runner,
+      });
+      assert.equal(r.status, 'unavailable', 'both tools missing: unavailable (fail closed)');
+    });
+
+    await check('Process identity tools: ps lstart/comm (macOS) and CIM CreationDate (Windows) parsing and argv', async () => {
+      assert.deepEqual(parseDarwinPsIdentity('Sat Dec 19 10:00:01 2026     /opt/homebrew/bin/node\n'), {
+        startIdentity: 'lstart:Sat Dec 19 10:00:01 2026',
+        executable: '/opt/homebrew/bin/node',
+      });
+      assert.equal(parseDarwinPsIdentity('garbage'), null);
+      assert.deepEqual(parseWindowsProcessIdentity('T 639012345678901234\r\nE C:\\Program Files\\nodejs\\node.exe\r\n'), {
+        startIdentity: 'win:639012345678901234',
+        executable: 'C:\\Program Files\\nodejs\\node.exe',
+      });
+      assert.equal(parseWindowsProcessIdentity('T 0\nE x'), null);
+      const mac = cannedRunner(() => ok('Sat Dec 19 10:00:01 2026 /nonexistent/node\n'));
+      const macId = await readProcessIdentity(321, { platform: 'darwin', runner: mac.runner });
+      assert.equal(macId.startIdentity, 'lstart:Sat Dec 19 10:00:01 2026');
+      assert.deepEqual(mac.calls[0]!.args, ['-p', '321', '-o', 'lstart=', '-o', 'comm=']);
+      assert.equal(mac.calls[0]!.env.TZ, 'UTC');
+      const win = cannedRunner(() => ok('T 42\nE C:\\x\\node.exe\n'));
+      const winId = await readProcessIdentity(321, { platform: 'win32', runner: win.runner });
+      assert.equal(winId.startIdentity, 'win:42');
+      assert.equal(win.calls[0]!.env.AGENT_OS_QUERY_PID, '321');
+      assert.equal(Buffer.from(String(win.calls[0]!.args[5]), 'base64').toString('utf16le'), WINDOWS_PROCESS_IDENTITY_SCRIPT, 'constant script; the pid only travels in the environment');
+      const gone = await readProcessIdentity(321, { platform: 'win32', runner: cannedRunner(() => ({ exitCode: 4, stdout: '', stderr: '' })).runner });
+      assert.deepEqual(gone, { startIdentity: null, executable: null });
+      if (IS_LINUX) {
+        const self = await readProcessIdentity(process.pid);
+        assert.match(String(self.startIdentity), /^linux:[0-9a-f-]+:\d+$/);
+        assert.equal(self.executable, realpathSync(process.execPath));
+      }
+    });
+
+    await check('Supervisor: verified only with a port proof (canned lsof / Get-NetTCPConnection); tool missing -> not verified', async () => {
+      // A real child on this host, verified through the OTHER platforms' code paths via the runner seam.
+      const cases: Array<{ platform: NodeJS.Platform; respond: (pid: number) => ProcessCommandResult; expect: string | null }> = [
+        { platform: 'darwin', respond: (pid) => ok(`p${pid}\ng${pid}\n`), expect: 'lsof' },
+        { platform: 'win32', respond: (pid) => ok(`L 127.0.0.1 ${pid}:0\nOK\n`), expect: 'get-nettcpconnection' },
+        { platform: 'darwin', respond: () => ({ exitCode: null, stdout: '', stderr: '', error: 'ENOENT' }), expect: null },
+        { platform: 'win32', respond: () => ({ exitCode: null, stdout: '', stderr: '', error: 'ENOENT' }), expect: null },
+      ];
+      for (const tc of cases) {
+        let childPid = 0;
+        const sup = new ManagedModelServerSupervisor({
+          binaryPath: FAKE_SERVER,
+          startupTimeoutMs: 15_000,
+          processTools: { platform: tc.platform, runner: async () => tc.respond(childPid) },
+        });
+        try {
+          const { record, ready } = await sup.start({ modelPath: modelFile, modelId: 'tiny', artifactDigest: modelSha, artifactKind: 'file' });
+          childPid = record.pid;
+          await ready;
+          const id = await sup.verifyIdentity(record.baseUrl, 'tiny');
+          if (tc.expect) {
+            assert.equal(id.ok, true, `${tc.platform}: ${id.reason}`);
+            assert.equal(id.portOwnership, tc.expect);
+          } else {
+            assert.equal(id.ok, false, `${tc.platform}: tool missing must not verify`);
+            assert.match(String(id.reason), /could not be proven/);
+          }
+        } finally {
+          await sup.shutdown();
+        }
+      }
+    });
+
+    // ---------------------------------------------------------------------------------------------
     await check('No server binary: strict validation first, then an honest 501 (no fabricated record)', async () => {
       const port = await freePort();
       panel = bootPanel(port, { ...baseEnv, AGENT_OS_FORGE_MODEL_SERVER_BIN: '' });
@@ -320,13 +555,21 @@ async function main(): Promise<void> {
       const v = await api(port, 'POST', '/api/forge/servers/verify', { baseUrl: first.baseUrl, modelId: 'tiny' });
       assert.equal(v.status, 200, v.text);
       const id = v.json.identity as Record<string, unknown>;
-      assert.equal(id.kind, 'verified_managed_server', JSON.stringify(id));
-      assert.equal(id.serverId, first.serverId);
-      assert.equal(id.artifactSha256, modelSha);
-      if (IS_LINUX) assert.equal(id.portOwnership, 'procfs-inode');
+      const missing = ownershipToolMissing();
+      if (missing) {
+        console.log(`    (skip verified-identity assertion: ${missing}; the endpoint must stay operator_attested)`);
+        assert.equal(id.kind, 'operator_attested', JSON.stringify(id));
+        assert.match(String(id.reason), /could not be proven/);
+      } else {
+        assert.equal(id.kind, 'verified_managed_server', JSON.stringify(id));
+        assert.equal(id.serverId, first.serverId);
+        assert.equal(id.artifactSha256, modelSha);
+        const expectedMethods = IS_LINUX ? ['procfs-inode'] : IS_WIN ? ['get-nettcpconnection', 'netstat'] : ['lsof'];
+        assert.ok(expectedMethods.includes(String(id.portOwnership)), `portOwnership ${String(id.portOwnership)}`);
 
-      const viaLocalhost = await api(port, 'POST', '/api/forge/servers/verify', { baseUrl: `http://localhost:${first.port}/v1`, modelId: 'tiny' });
-      assert.equal((viaLocalhost.json.identity as Record<string, unknown>).kind, 'verified_managed_server', viaLocalhost.text);
+        const viaLocalhost = await api(port, 'POST', '/api/forge/servers/verify', { baseUrl: `http://localhost:${first.port}/v1`, modelId: 'tiny' });
+        assert.equal((viaLocalhost.json.identity as Record<string, unknown>).kind, 'verified_managed_server', viaLocalhost.text);
+      }
 
       const wrongModel = await api(port, 'POST', '/api/forge/servers/verify', { baseUrl: first.baseUrl, modelId: 'other' });
       assert.equal((wrongModel.json.identity as Record<string, unknown>).kind, 'operator_attested');
@@ -409,6 +652,147 @@ async function main(): Promise<void> {
         return;
       }
       assert.ok(await waitFor(() => !pidAlive(rec.pid), 10_000), 'managed child exits with the Panel');
+      const ledger = JSON.parse(readFileSync(join(baseEnv.AGENT_OS_USER_DATA_DIR, 'forge', LEDGER_FILE), 'utf8')) as ManagedModelServerLedger;
+      assert.deepEqual(ledger.entries, [], 'a graceful Panel exit clears its ledger entries');
+    });
+
+    await check('SIGKILLed Panel: orphan survives, next boot reaps it from the ledger; reused pid / live owner never killed', async () => {
+      const ud = join(tmp, 'ud-orphan');
+      const ledgerPath = join(ud, 'forge', LEDGER_FILE);
+      const env = { ...baseEnv, AGENT_OS_USER_DATA_DIR: ud, AGENT_OS_FORGE_MODEL_SERVER_BIN: FAKE_SERVER, AGENT_OS_FORGE_MODEL_SERVER_STARTUP_MS: '20000' };
+      let p1: ChildProcess | undefined;
+      let p2: ChildProcess | undefined;
+      let sleeper: ChildProcess | undefined;
+      let orphanPid = 0;
+      try {
+        const port1 = await freePort();
+        p1 = bootPanelDirect(port1, env);
+        await waitForPanel(port1, p1);
+        const r = await api(port1, 'POST', '/api/forge/servers/start', { modelPath: modelFile, modelId: 'orphan' });
+        assert.equal(r.status, 202, r.text);
+        const rec = await waitState(port1, (r.json.server as ServerRecord).serverId, ['running']);
+        orphanPid = rec.pid;
+        const before = JSON.parse(readFileSync(ledgerPath, 'utf8')) as ManagedModelServerLedger;
+        const entry = before.entries.find((e) => e.serverId === rec.serverId);
+        assert.ok(entry, 'the live child is in the ledger');
+        assert.equal(entry.pid, rec.pid);
+        assert.equal(entry.port, rec.port);
+        assert.equal(entry.ownerPid, p1.pid);
+        assert.equal(entry.executable, realpathSync(NODE));
+        assert.equal(entry.binary, realpathSync(FAKE_SERVER));
+        assert.ok(entry.startIdentity, 'start-time identity recorded');
+        assert.equal(entry.pgid, IS_WIN ? null : rec.pid);
+
+        // Kill the Panel itself, without any shutdown path (Windows: the Panel only, no /T).
+        if (IS_WIN) execFileSync('taskkill', ['/PID', String(p1.pid), '/F'], { windowsHide: true, stdio: 'ignore' });
+        else p1.kill('SIGKILL');
+        assert.ok(await waitFor(() => p1!.exitCode !== null || p1!.signalCode !== null, 10_000), 'Panel is dead');
+        await new Promise((res) => setTimeout(res, 300));
+        let ledgerEntries = before.entries;
+        if (IS_WIN && !pidAlive(rec.pid)) {
+          // libuv puts non-detached children in a kill-on-close job object, so on Windows the
+          // Panel's server died with it. Exercise the Windows reap path (CIM identity + taskkill /T)
+          // with a genuinely orphaned server: detached from this suite, recorded like the Panel does.
+          console.log('    (Windows: the job object killed the child with the Panel; reaping a detached orphan instead)');
+          const orphan = spawn(NODE, [FAKE_SERVER, '--model', modelFile, '--host', '127.0.0.1', '--port', String(rec.port), '--alias', 'orphan'], {
+            detached: true,
+            stdio: 'ignore',
+            windowsHide: true,
+          });
+          orphan.unref();
+          await new Promise((res) => orphan.once('spawn', res));
+          const orphanId = await readProcessIdentity(orphan.pid!);
+          assert.ok(orphanId.startIdentity, 'Windows start-time identity readable');
+          ledgerEntries = before.entries.map((e) => (e.serverId === rec.serverId ? { ...e, pid: orphan.pid!, startIdentity: orphanId.startIdentity } : e));
+          rec.pid = orphan.pid!;
+          assert.ok(
+            await waitFor(async () => {
+              try {
+                return (await fetch(`${rec.baseUrl}/v1/models`)).ok;
+              } catch {
+                return false;
+              }
+            }, 10_000),
+            'detached orphan serves the port',
+          );
+        }
+        orphanPid = rec.pid;
+        assert.ok(pidAlive(rec.pid), 'the managed server outlived the SIGKILLed Panel (orphan)');
+        assert.ok((await fetch(`${rec.baseUrl}/v1/models`)).ok, 'orphan still serves its port');
+
+        // A harmless live process with forged ledger entries: one with a wrong start time (pid reuse)
+        // whose owner is dead, one with its real identity but whose owner (this suite) is alive.
+        sleeper = spawn(NODE, ['-e', 'setInterval(() => {}, 1e6)'], { stdio: 'ignore', windowsHide: true });
+        await new Promise((res) => sleeper!.once('spawn', res));
+        const sleeperId = await readProcessIdentity(sleeper.pid!);
+        const selfId = await readProcessIdentity(process.pid);
+        const forgedBase = {
+          pid: sleeper.pid!,
+          pgid: IS_WIN ? null : sleeper.pid!,
+          port: rec.port + 1,
+          binary: realpathSync(FAKE_SERVER),
+          executable: realpathSync(NODE),
+          modelId: 'forged',
+          startedAt: new Date().toISOString(),
+        };
+        const forged: ManagedModelServerLedger = {
+          schemaVersion: 1,
+          entries: [
+            ...ledgerEntries,
+            { ...forgedBase, serverId: 'msrv_forgedreuse0', startIdentity: `${sleeperId.startIdentity ?? 'x'}-not-this-process`, ownerPid: p1.pid!, ownerStartIdentity: entry.ownerStartIdentity, bootId: 'forged-boot-1' },
+            { ...forgedBase, serverId: 'msrv_forgedowner0', startIdentity: sleeperId.startIdentity, ownerPid: process.pid, ownerStartIdentity: selfId.startIdentity, bootId: 'forged-boot-2' },
+          ],
+        };
+        writeFileSync(ledgerPath, JSON.stringify(forged, null, 2));
+
+        const port2 = await freePort();
+        p2 = bootPanelDirect(port2, env);
+        await waitForPanel(port2, p2);
+        assert.ok(await waitFor(() => !pidAlive(rec.pid), 20_000), 'the orphan was reaped by the next Panel boot');
+        assert.ok(
+          await waitFor(async () => {
+            try {
+              await fetch(`${rec.baseUrl}/v1/models`);
+              return false;
+            } catch {
+              return true;
+            }
+          }, 5000),
+          'the orphan port no longer answers',
+        );
+        assert.ok(await waitFor(() => portBindable(rec.port), 5000), 'the orphan port is free again');
+        assert.ok(pidAlive(sleeper.pid!), 'the unrelated live process behind forged entries was NOT killed');
+
+        let list = await api(port2, 'GET', '/api/forge/servers');
+        await waitFor(async () => {
+          list = await api(port2, 'GET', '/api/forge/servers');
+          return Boolean(list.json.orphanReap);
+        }, 15_000);
+        const report = list.json.orphanReap as { reaped: Array<{ serverId: string }>; skipped: Array<{ serverId: string; reason: string }>; kept: Array<{ serverId: string }> };
+        assert.ok(report, list.text);
+        assert.deepEqual(report.reaped.map((x) => x.serverId), [rec.serverId]);
+        const reuse = report.skipped.find((x) => x.serverId === 'msrv_forgedreuse0');
+        assert.ok(reuse, JSON.stringify(report));
+        assert.match(reuse.reason, /start time differs|identity unavailable/);
+        assert.ok(report.kept.some((x) => x.serverId === 'msrv_forgedowner0'), 'an entry whose owner is alive is kept');
+        const after = JSON.parse(readFileSync(ledgerPath, 'utf8')) as ManagedModelServerLedger;
+        assert.deepEqual(after.entries.map((e) => e.serverId), ['msrv_forgedowner0'], 'reaped and stale entries removed from the ledger');
+      } finally {
+        if (p1) await stopPanel(p1);
+        if (p2) await stopPanel(p2);
+        if (orphanPid && pidAlive(orphanPid)) {
+          try {
+            process.kill(orphanPid, 'SIGKILL');
+          } catch {
+            // gone
+          }
+        }
+        try {
+          sleeper?.kill('SIGKILL');
+        } catch {
+          // gone
+        }
+      }
     });
   } finally {
     if (panel) await stopPanel(panel);

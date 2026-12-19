@@ -561,8 +561,11 @@ export interface SelfForgeEndpointIdentity {
   artifactSha256?: string;
   /** Model id confirmed via live `GET /v1/models` probe on the managed server. */
   confirmedModelId?: string;
-  /** How the listening port was tied to the Panel's child (`procfs-inode` on Linux). */
-  portOwnership?: 'procfs-inode' | 'bind-probe';
+  /**
+   * How the listening port was proven to belong to the Panel's child: `procfs-inode` (Linux),
+   * `lsof` (macOS), `get-nettcpconnection` / `netstat` (Windows).
+   */
+  portOwnership?: 'procfs-inode' | 'lsof' | 'get-nettcpconnection' | 'netstat';
   baselineServerId?: string;
   /** Why the candidate endpoint could not be verified (when `kind === 'operator_attested'`). */
   reason?: string;

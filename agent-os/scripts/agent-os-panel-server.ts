@@ -378,6 +378,13 @@ const forgeService = new ForgeService({
   ...(process.env.AGENT_OS_LLAMA_CPP_DIR?.trim() ? { llamaCppDir: process.env.AGENT_OS_LLAMA_CPP_DIR.trim() } : {}),
   supervisorOptions: forgeWorkerScriptPath ? { runnerOptions: { workerScriptPath: forgeWorkerScriptPath } } : {},
 });
+// Reap managed model servers a previous Panel left running (SIGKILL / crash): only processes whose
+// recorded start time and executable still match are killed, and only when their owner is gone.
+void forgeService.reapOrphanedModelServers().then((report) => {
+  if (!report) return;
+  for (const r of report.reaped) console.log(`[forge] reaped orphaned model server ${r.serverId} (pid ${r.pid}, port ${r.port})`);
+  for (const r of report.skipped) console.log(`[forge] dropped stale model server ledger entry ${r.serverId} (pid ${r.pid}): ${r.reason}`);
+});
 // Sprint 37.3.0 — Zero-Credential Isolation Proxy & Unified 3-Controller Target Plane
 // The proxy listens on loopback TCP (ephemeral port) and, on POSIX, also on a 0600 unix socket
 // under the user-data dir (skipped when the path would exceed the platform's sun_path limit).
