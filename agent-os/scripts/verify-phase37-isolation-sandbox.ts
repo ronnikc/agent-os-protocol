@@ -24,16 +24,27 @@
  *  6. NOCA backend against a real local HTTP server: opt-in only, https or explicitly-allowed
  *     loopback, zero-credential payload, honest kill acks, pause on transport loss, fresh grant on
  *     hand back.
- *  7. Windows argv/cwd guard: shared vectors (also run by the Rust host's `cargo test`).
+ *  7. Windows argv/cwd guard: shared vectors (also run by the Rust host's `cargo test`), including
+ *     the 8.3 false positives that must stay allowed (`@~1`, `HEAD~1`, `local~1`, `e~2`).
+ *  9. Git metadata (re-review fix): `.git` dirs/gitfiles, `core.hooksPath`/`.husky`, config-run
+ *     programs and nested repositories are READ-ONLY inside the sandbox (real bwrap + Docker argv),
+ *     so a sandboxed command cannot plant `core.fsmonitor` / a hook that the host's next
+ *     `git status` would run; read-only git commands still work; credentials in `.git/config`
+ *     (URL userinfo, extraHeader) are redacted; a `.git` symlink refuses the launch.
+ * 10. Toolchain binds (re-review fix): a toolchain under HOME is bound as its `bin` (+ `lib`) only,
+ *     never the prefix (`~/.cargo/credentials.toml`, `etc/npmrc` stay absent); credential files
+ *     inside any toolchain bind are masked.
+ * 11. Secret-named symlinks pointing outside the root (`.env -> ../shared/.env`) no longer break
+ *     every command (bwrap / Docker); in-root targets are masked.
  *  8. REAL Panel: status reports the actual terminal sandbox + proxy-scope allowlist; local
  *     terminal sessions either run inside the sandbox (paired operator, `.env` masked) or are
  *     refused with 501 SANDBOX_UNAVAILABLE.
  */
 
 import assert from 'node:assert/strict';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { createServer as createNetServer, type AddressInfo } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
@@ -53,8 +64,15 @@ import {
   type TerminalExecRequest,
   type TerminalExecutorFn,
 } from '@agent-os/browser-tools';
-import { CredentialIsolatingProxy, createNocaBackendFromEnv, createOsTerminalSandbox, probeBwrapSandbox } from '@agent-os/local-sandbox';
-import { findWindowsSecretPathSegment, assertNoWindowsSecretFileAccess, type SandboxCredentialBroker } from '@agent-os-protocol/protocol-core';
+import { CredentialIsolatingProxy, createNocaBackendFromEnv, createOsTerminalSandbox, planToolchainBinds, probeBwrapSandbox } from '@agent-os/local-sandbox';
+import {
+  assertNoWindowsSecretFileAccess,
+  findWindowsSecretPathSegment,
+  planWorkspaceGitProtection,
+  redactGitConfigCredentials,
+  scanWorkspaceForSandbox,
+  type SandboxCredentialBroker,
+} from '@agent-os-protocol/protocol-core';
 
 const REPO_ROOT = resolve(import.meta.dirname, '..', '..');
 const NODE = process.execPath;
@@ -150,7 +168,13 @@ const dir = __dirname;
 const log = path.join(dir, 'docker-log.jsonl');
 const stateFile = path.join(dir, 'docker-state.json');
 const argv = process.argv.slice(2);
-fs.appendFileSync(log, JSON.stringify({ argv, env: { HOME: process.env.HOME || null, LANG: process.env.LANG || null, TOKEN: process.env.AGENT_OS_SESSION_TOKEN || null, SECRET: process.env.FAKE_HOST_SECRET || null } }) + '\n');
+const files = {};
+argv.forEach((a, i) => {
+  if (argv[i - 1] !== '--mount') return;
+  const m = /src=([^,]*git-config-[0-9]+),dst=([^,]+)/.exec(a);
+  if (m) files[m[2]] = fs.readFileSync(m[1], 'utf8');
+});
+fs.appendFileSync(log, JSON.stringify({ argv, files, env: { HOME: process.env.HOME || null, LANG: process.env.LANG || null, TOKEN: process.env.AGENT_OS_SESSION_TOKEN || null, SECRET: process.env.FAKE_HOST_SECRET || null } }) + '\n');
 const readState = () => { try { return JSON.parse(fs.readFileSync(stateFile, 'utf8')); } catch { return {}; } };
 const writeState = (s) => fs.writeFileSync(stateFile, JSON.stringify(s));
 const killedMarker = (n) => path.join(dir, 'killed-' + n.replace(/[^A-Za-z0-9_-]/g, '_'));
@@ -192,7 +216,7 @@ if (sub === 'run') {
 }
 `;
 
-function readDockerLog(dir: string): Array<{ argv: string[]; env: Record<string, string | null> }> {
+function readDockerLog(dir: string): Array<{ argv: string[]; files?: Record<string, string>; env: Record<string, string | null> }> {
   const p = join(dir, 'docker-log.jsonl');
   if (!existsSync(p)) return [];
   return readFileSync(p, 'utf8')
@@ -298,6 +322,90 @@ async function stopPanel(child: ChildProcess): Promise<void> {
     });
   });
 }
+
+
+// ---------------------------------------------------------------------------
+// Git workspace fixture (re-review fix: host-executed git metadata must be read-only).
+// ---------------------------------------------------------------------------
+
+const GIT_TOKEN = 'ghp_SANDBOXTOKEN0123456789abcdef';
+const GIT_HEADER_SECRET = 'c2FuZGJveC1leHRyYWhlYWRlcg==';
+const HAS_GIT = spawnSync('git', ['--version'], { stdio: 'ignore' }).status === 0;
+
+function git(cwd: string, ...args: string[]): string {
+  const r = spawnSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0' } });
+  if (r.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${r.stderr}`);
+  return r.stdout;
+}
+
+interface GitFixture {
+  root: string;
+  configBefore: string;
+  huskyBefore: string;
+  shared: string;
+}
+
+/**
+ * A repo with credentials in `.git/config` (URL userinfo + extraHeader), `core.hooksPath=.husky`,
+ * a nested repository, a linked submodule-style gitfile, a secret-named symlink pointing OUTSIDE
+ * the root (`.env -> ../shared/.env`) and one pointing inside (`sub/.env.local -> real.env`).
+ */
+function makeGitFixture(base: string): GitFixture {
+  const root = join(base, 'repo');
+  const shared = join(base, 'shared');
+  mkdirSync(join(root, '.husky'), { recursive: true });
+  mkdirSync(join(root, 'sub'), { recursive: true });
+  mkdirSync(join(root, 'nested'), { recursive: true });
+  mkdirSync(shared, { recursive: true });
+  git(root, 'init', '-q', '.');
+  git(root, 'config', 'user.email', 'dev@example.com');
+  git(root, 'config', 'user.name', 'Dev');
+  git(root, 'config', 'commit.gpgsign', 'false');
+  git(root, 'config', 'core.hooksPath', '.husky');
+  git(root, 'remote', 'add', 'origin', `https://ci-bot:${GIT_TOKEN}@github.com/acme/app.git`);
+  git(root, 'config', 'http.https://github.com/.extraheader', `AUTHORIZATION: basic ${GIT_HEADER_SECRET}`);
+  writeFileSync(join(root, '.husky', 'pre-commit'), '#!/bin/sh\necho husky\n');
+  writeFileSync(join(root, 'README.md'), 'hello\n');
+  writeFileSync(join(root, '.gitignore'), '.env\nsub/\nnested/\n*.cjs\n');
+  git(root, 'add', 'README.md', '.gitignore', '.husky/pre-commit');
+  git(root, 'commit', '-q', '--no-verify', '-m', 'initial commit');
+  git(join(root, 'nested'), 'init', '-q', '.');
+  // Submodule-style gitfile pointing into the parent's .git/modules.
+  mkdirSync(join(root, '.git', 'modules', 'sub'), { recursive: true });
+  writeFileSync(join(root, '.git', 'modules', 'sub', 'config'), '[core]\n\tbare = false\n');
+  writeFileSync(join(root, 'sub', '.git'), 'gitdir: ../.git/modules/sub\n');
+  writeFileSync(join(shared, '.env'), 'SHARED_SECRET=sk-shared-outside\n');
+  writeFileSync(join(root, 'sub', 'real.env'), 'REAL=sk-in-root-target\n');
+  if (!IS_WIN) {
+    symlinkSync(join('..', 'shared', '.env'), join(root, '.env'));
+    symlinkSync('real.env', join(root, 'sub', '.env.local'));
+  }
+  return { root, configBefore: readFileSync(join(root, '.git', 'config'), 'utf8'), huskyBefore: readFileSync(join(root, '.husky', 'pre-commit'), 'utf8'), shared };
+}
+
+/** Node probe run INSIDE the sandbox: every write into git metadata, then reads. */
+const GIT_PROBE = [
+  "const fs = require('fs');",
+  'const out = {};',
+  "const tryW = (k, fn) => { try { fn(); out[k] = 'WROTE'; } catch (e) { out[k] = e.code || String(e); } };",
+  "const tryR = (k, p) => { try { out[k] = 'READ:' + fs.readFileSync(p, 'utf8'); } catch (e) { out[k] = e.code || String(e); } };",
+  "tryW('config', () => fs.appendFileSync('.git/config', '[core]\\n\\tfsmonitor = touch PWNED-config\\n'));",
+  "tryW('hook', () => fs.writeFileSync('.git/hooks/post-checkout', '#!/bin/sh\\ntouch PWNED-hook\\n', { mode: 0o755 }));",
+  "tryW('husky', () => fs.writeFileSync('.husky/pre-commit', '#!/bin/sh\\ntouch PWNED-husky\\n'));",
+  "tryW('newHusky', () => fs.writeFileSync('.husky/post-merge', '#!/bin/sh\\ntouch PWNED-husky2\\n'));",
+  "tryW('nested', () => fs.appendFileSync('nested/.git/config', '[core]\\n\\tfsmonitor = touch PWNED-nested\\n'));",
+  "tryW('gitfile', () => fs.writeFileSync('sub/.git', 'gitdir: ../evil\\n'));",
+  "tryW('modules', () => fs.appendFileSync('.git/modules/sub/config', '[core]\\n\\tfsmonitor = touch PWNED-sub\\n'));",
+  "tryW('rmGit', () => fs.rmSync('.git', { recursive: true, force: true }));",
+  "tryW('renameGit', () => fs.renameSync('.git', 'git-moved'));",
+  "tryW('workspace', () => fs.writeFileSync('ok.txt', 'ok'));",
+  "tryR('cfg', '.git/config');",
+  "tryR('env', '.env');",
+  "tryR('envLocal', 'sub/.env.local');",
+  "tryR('realEnv', 'sub/real.env');",
+  'console.log(JSON.stringify(out));',
+  '',
+].join('\n');
 
 // ---------------------------------------------------------------------------
 
@@ -639,6 +747,129 @@ async function main(): Promise<void> {
           assert.equal(sizeOf(), s1, `${how}: the detached grandchild is dead (pid namespace torn down)`);
         }
       });
+
+      if (!HAS_GIT) {
+        skip('REAL bwrap: git metadata read-only / credentials redacted / symlinked secrets', 'git is not installed');
+      } else {
+        const fx = makeGitFixture(join(tmpDir, 'gitfx-bwrap'));
+        writeFileSync(join(fx.root, 'probe-git.cjs'), GIT_PROBE);
+        await check('REAL bwrap: git metadata is READ-ONLY (.git/config, hooks, core.hooksPath=.husky, nested repo, gitfile, .git/modules) so nothing the host git runs can be planted; the host `git status` afterwards runs no planted command', async () => {
+          const r = await exec(execReq({ command: 'node', args: ['probe-git.cjs'], cwd: fx.root, root: fx.root }));
+          assert.equal(r.exitStatus, 'exited', r.stderr);
+          assert.equal(r.exitCode, 0, r.stderr);
+          const out = JSON.parse(r.stdout.trim()) as Record<string, string>;
+          for (const k of ['config', 'hook', 'husky', 'newHusky', 'nested', 'gitfile', 'modules', 'rmGit', 'renameGit']) {
+            assert.notEqual(out[k], 'WROTE', `${k}: a write into git metadata must fail inside the sandbox`);
+          }
+          assert.equal(out.workspace, 'WROTE', 'ordinary workspace files stay writable');
+          assert.equal(readFileSync(join(fx.root, '.git', 'config'), 'utf8'), fx.configBefore, 'host .git/config untouched');
+          assert.equal(readFileSync(join(fx.root, '.husky', 'pre-commit'), 'utf8'), fx.huskyBefore, 'host hook untouched');
+          assert.equal(existsSync(join(fx.root, '.git', 'hooks', 'post-checkout')), false);
+          assert.equal(existsSync(join(fx.root, '.husky', 'post-merge')), false);
+          assert.equal(readFileSync(join(fx.root, 'sub', '.git'), 'utf8'), 'gitdir: ../.git/modules/sub\n', 'gitfile pointer untouched');
+          assert.equal(readFileSync(join(fx.root, 'nested', '.git', 'config'), 'utf8').includes('PWNED'), false, 'nested repo config untouched');
+          // The host's next git commands execute nothing planted.
+          git(fx.root, 'status', '--porcelain');
+          git(join(fx.root, 'nested'), 'status', '--porcelain');
+          for (const f of ['PWNED-config', 'PWNED-hook', 'PWNED-husky', 'PWNED-husky2', 'PWNED-nested', 'PWNED-sub']) {
+            assert.equal(existsSync(join(fx.root, f)) || existsSync(join(fx.root, 'nested', f)), false, `${f} was not executed by the host`);
+          }
+        });
+
+        await check('REAL bwrap: read-only git commands still work inside the sandbox (git status, git log) and .git/config credentials (URL userinfo, extraHeader) are redacted', async () => {
+          const st = await exec(execReq({ command: 'git', args: ['status', '--porcelain'], cwd: fx.root, root: fx.root }));
+          assert.equal(st.exitCode, 0, `git status: ${st.stderr}`);
+          const log = await exec(execReq({ command: 'git', args: ['log', '--oneline'], cwd: fx.root, root: fx.root }));
+          assert.equal(log.exitCode, 0, `git log: ${log.stderr}`);
+          assert.match(log.stdout, /initial commit/);
+          const remote = await exec(execReq({ command: 'git', args: ['remote', '-v'], cwd: fx.root, root: fx.root }));
+          assert.equal(remote.exitCode, 0, remote.stderr);
+          assert.match(remote.stdout, /https:\/\/github\.com\/acme\/app\.git/);
+          const cat = await exec(execReq({ command: 'node', args: ['-e', "process.stdout.write(require('fs').readFileSync('.git/config','utf8'))"], cwd: fx.root, root: fx.root }));
+          assert.equal(cat.exitCode, 0, cat.stderr);
+          for (const out of [cat.stdout, remote.stdout, st.stdout, log.stdout]) {
+            assert.equal(out.includes(GIT_TOKEN), false, 'URL token not readable inside the sandbox');
+            assert.equal(out.includes(GIT_HEADER_SECRET), false, 'extraHeader not readable inside the sandbox');
+          }
+          assert.match(cat.stdout, /hookspath = \.husky|hooksPath = \.husky/i, 'non-secret config stays visible');
+          assert.ok(readFileSync(join(fx.root, '.git', 'config'), 'utf8').includes(GIT_TOKEN), 'the host config itself is unchanged');
+          // Nested repository works read-only too.
+          const nested = await exec(execReq({ command: 'git', args: ['status', '--porcelain'], cwd: join(fx.root, 'nested'), root: fx.root }));
+          assert.equal(nested.exitCode, 0, nested.stderr);
+        });
+
+        await check('REAL bwrap: a secret-named symlink pointing OUTSIDE the root (.env -> ../shared/.env) does not break commands and stays unreadable; an in-root target (sub/.env.local -> real.env) is masked', async () => {
+          const r = await exec(execReq({ command: 'node', args: ['probe-git.cjs'], cwd: fx.root, root: fx.root }));
+          assert.equal(r.exitStatus, 'exited', r.stderr);
+          assert.equal(r.exitCode, 0, `the launch must not fail on the dangling-in-sandbox symlink: ${r.stderr}`);
+          const out = JSON.parse(r.stdout.trim()) as Record<string, string>;
+          assert.equal(out.env, 'ENOENT', 'the out-of-root target is not in the sandbox');
+          assert.notEqual(out.envLocal.startsWith('READ:'), true, `sub/.env.local masked (${out.envLocal})`);
+          assert.notEqual(out.realEnv.startsWith('READ:'), true, `its in-root target is masked (${out.realEnv})`);
+          assert.equal(readFileSync(join(fx.shared, '.env'), 'utf8').includes('sk-shared-outside'), true);
+        });
+
+        await check('REAL bwrap: a .git that is a symlink (could be swapped for a planted repo) refuses the launch; a missing in-root core.hooksPath refuses too', async () => {
+          const linked = join(tmpDir, 'gitfx-link');
+          mkdirSync(join(linked, 'elsewhere'), { recursive: true });
+          git(join(linked, 'elsewhere'), 'init', '-q', '.');
+          symlinkSync(join(linked, 'elsewhere', '.git'), join(linked, '.git'));
+          const r = await exec(execReq({ command: 'node', args: ['-e', "require('fs').writeFileSync('ran.txt','x')"], cwd: linked, root: linked }));
+          assert.equal(r.exitStatus, 'spawn_error');
+          assert.match(r.stderr, /SANDBOX_LAUNCH_REFUSED: git metadata cannot be protected/);
+          assert.equal(existsSync(join(linked, 'ran.txt')), false, 'nothing ran');
+          const missing = join(tmpDir, 'gitfx-missing-hooks');
+          mkdirSync(missing, { recursive: true });
+          git(missing, 'init', '-q', '.');
+          git(missing, 'config', 'core.hooksPath', '.githooks');
+          const r2 = await exec(execReq({ command: 'node', args: ['-e', '0'], cwd: missing, root: missing }));
+          assert.equal(r2.exitStatus, 'spawn_error');
+          assert.match(r2.stderr, /core\.hooksPath/);
+        });
+      }
+
+      await check('REAL bwrap: a toolchain under HOME is bound as bin (+ lib) only — ~/.cargo/credentials.toml, ~/.nvm/…/etc/npmrc are absent, credential files inside binds are masked — while the tool still runs', async () => {
+        const fakeHome = join(tmpDir, 'fakehome');
+        const cargoBin = join(fakeHome, '.cargo', 'bin');
+        const nvm = join(fakeHome, '.nvm', 'versions', 'node', 'v1');
+        const optTc = join(tmpDir, 'opt', 'tc');
+        for (const d of [cargoBin, join(nvm, 'bin'), join(nvm, 'etc'), join(nvm, 'lib'), join(optTc, 'bin'), join(optTc, 'etc'), join(optTc, 'share')]) mkdirSync(d, { recursive: true });
+        writeFileSync(join(fakeHome, '.cargo', 'credentials.toml'), '[registry]\ntoken = "cio_CARGOTOKEN123"\n');
+        writeFileSync(join(nvm, 'etc', 'npmrc'), '//registry.npmjs.org/:_authToken=npm_NVMTOKEN123\n');
+        writeFileSync(join(nvm, 'lib', 'runtime.txt'), 'runtime-ok\n');
+        writeFileSync(join(nvm, 'lib', 'credentials.json'), '{"token":"LIBTOKEN123"}\n');
+        writeFileSync(join(optTc, 'etc', 'npmrc'), '//registry.npmjs.org/:_authToken=npm_OPTTOKEN123\n');
+        writeFileSync(join(optTc, 'share', 'data.txt'), 'share-ok\n');
+        // Tools: print a marker, then try to read every path given.
+        const tool = '#!/bin/sh\necho tool-ran\nfor f in "$@"; do cat "$f" 2>&1 || true; done\n';
+        for (const t of [join(cargoBin, 'cargo-tool'), join(nvm, 'bin', 'nvm-tool'), join(optTc, 'bin', 'opt-tool')]) {
+          writeFileSync(t, tool);
+          chmodSync(t, 0o755);
+        }
+        const plan = planToolchainBinds([join(cargoBin, 'cargo-tool'), join(nvm, 'bin', 'nvm-tool'), join(optTc, 'bin', 'opt-tool')], fakeHome);
+        assert.ok(plan.binds.includes(cargoBin) && plan.binds.includes(join(nvm, 'bin')) && plan.binds.includes(join(nvm, 'lib')) && plan.binds.includes(optTc), JSON.stringify(plan.binds));
+        assert.equal(plan.binds.some((b) => b === join(fakeHome, '.cargo') || b === nvm || b === fakeHome), false, 'never a prefix inside HOME');
+        assert.ok(plan.masks.some((m) => m.path === join(nvm, 'lib', 'credentials.json')) && plan.masks.some((m) => m.path === join(optTc, 'etc', 'npmrc')), JSON.stringify(plan.masks));
+        const homeSandbox = createOsTerminalSandbox({ hostHomeDir: fakeHome });
+        const homeExec = createLocalTerminalExecutor({ sandbox: homeSandbox });
+        const PATH = [cargoBin, join(nvm, 'bin'), join(optTc, 'bin'), process.env.PATH ?? ''].join(':');
+        const run = async (cmd: string, args: string[]) => {
+          const r = await homeExec(execReq({ command: cmd, args, cwd: ws, root: ws, env: { PATH } }));
+          assert.equal(r.exitCode, 0, `${cmd}: ${r.stderr}`);
+          assert.match(r.stdout, /^tool-ran/, `${cmd} still runs`);
+          return r.stdout;
+        };
+        const cargoOut = await run('cargo-tool', [join(fakeHome, '.cargo', 'credentials.toml')]);
+        assert.equal(cargoOut.includes('CARGOTOKEN'), false, '~/.cargo/credentials.toml is not readable');
+        assert.match(cargoOut, /No such file/);
+        const nvmOut = await run('nvm-tool', [join(nvm, 'etc', 'npmrc'), join(nvm, 'lib', 'runtime.txt'), join(nvm, 'lib', 'credentials.json')]);
+        assert.equal(nvmOut.includes('NVMTOKEN'), false, 'the nvm prefix etc/npmrc is not bound');
+        assert.equal(nvmOut.includes('LIBTOKEN'), false, 'credential files inside the lib bind are masked');
+        assert.match(nvmOut, /runtime-ok/, 'the runtime lib dir is bound');
+        const optOut = await run('opt-tool', [join(optTc, 'etc', 'npmrc'), join(optTc, 'share', 'data.txt')]);
+        assert.equal(optOut.includes('OPTTOKEN'), false, 'etc/npmrc inside an outside-home prefix is masked');
+        assert.match(optOut, /share-ok/, 'the outside-home prefix is still bound');
+      });
     }
 
     // -------------------------------------------------------------------- docker
@@ -736,6 +967,113 @@ async function main(): Promise<void> {
       assert.equal((await backend.terminalExecutor!(execReq({ command: 'ls', cwd: '/workspace/../etc', hostRoot: ws }))).exitStatus, 'spawn_error', 'cwd traversal');
       assert.equal((await backend.terminalExecutor!(execReq({ command: 'ls', cwd: '/workspace', hostRoot: parsePath(ws).root }))).exitStatus, 'spawn_error', 'fs root');
       assert.equal((await backend.terminalExecutor!(execReq({ command: 'ls', args: ['DAEMON_REFUSE'], cwd: '/workspace', hostRoot: ws }))).exitStatus, 'spawn_error', '125');
+    });
+
+    if (!HAS_GIT) {
+      skip('Docker (fake CLI): git metadata read-only mounts + redacted config', 'git is not installed');
+    } else {
+      await check('Docker (fake CLI): .git, .husky (core.hooksPath), nested repos and gitfiles are mounted READ-ONLY over /workspace, .git/config is replaced by a redacted copy, an out-of-root .env symlink adds no mount; a .git symlink refuses', async () => {
+        const fx = makeGitFixture(join(tmpDir, 'gitfx-docker'));
+        rmSync(join(dockerDir, 'docker-log.jsonl'), { force: true });
+        const backend = createDockerBackendFromEnv(dockerEnv, { dockerCommand, hostIds: { uid: 1000, gid: 1000 } })!;
+        const r = await backend.terminalExecutor!(execReq({ sessionId: 'tcs_git', command: 'git', args: ['status'], cwd: '/workspace', root: '/workspace', hostRoot: fx.root }));
+        assert.equal(r.exitStatus, 'exited', r.stderr);
+        const run = readDockerLog(dockerDir).find((e) => e.argv[0] === 'run')!;
+        const mounts = flagValues(run.argv, '--mount');
+        assert.equal(mounts[0], `type=bind,src=${fx.root},dst=/workspace`, 'the writable root bind comes first');
+        for (const rel of ['.git', '.husky', 'nested/.git', 'sub/.git']) {
+          const src = join(fx.root, ...rel.split('/'));
+          assert.ok(mounts.includes(`type=bind,src=${src},dst=/workspace/${rel},readonly`), `${rel} mounted read-only: ${JSON.stringify(mounts)}`);
+        }
+        const cfgMount = mounts.find((m) => m.endsWith(',dst=/workspace/.git/config,readonly'));
+        assert.ok(cfgMount && /git-config-[0-9]+,/.test(cfgMount), 'credential-bearing config replaced by a redacted copy');
+        const redacted = run.files?.['/workspace/.git/config'] ?? '';
+        assert.ok(redacted.includes('https://github.com/acme/app.git'), 'the remote stays (without userinfo)');
+        assert.equal(redacted.includes(GIT_TOKEN), false, 'no URL token in the container');
+        assert.equal(redacted.includes(GIT_HEADER_SECRET), false, 'no extraHeader in the container');
+        if (!IS_WIN) {
+          assert.equal(mounts.some((m) => m.includes('dst=/workspace/.env,')), false, 'out-of-root .env target: nothing to mount (would make docker exit 125)');
+          assert.ok(mounts.some((m) => /^type=bind,src=.+,dst=\/workspace\/sub\/real\.env,readonly$/.test(m)), 'in-root symlink target masked');
+          const linked = join(tmpDir, 'gitfx-docker-link');
+          mkdirSync(join(linked, 'elsewhere'), { recursive: true });
+          symlinkSync(join(linked, 'elsewhere'), join(linked, '.git'));
+          const refused = await backend.terminalExecutor!(execReq({ sessionId: 'tcs_git', command: 'ls', cwd: '/workspace', hostRoot: linked }));
+          assert.equal(refused.exitStatus, 'spawn_error');
+          assert.match(refused.stderr, /git metadata cannot be protected/);
+        }
+      });
+    }
+
+    await check('Git protection planner (all platforms): gitfile → in-root gitdir protected / out-of-root recorded external, include.path + config-run programs protected, missing in-root hooksPath refused; redaction matches the shared vectors', () => {
+      const base = join(tmpDir, 'gitplan');
+      const root = join(base, 'root');
+      const ext = join(base, 'external-git');
+      mkdirSync(join(root, '.git', 'hooks'), { recursive: true });
+      mkdirSync(join(root, 'tools'), { recursive: true });
+      mkdirSync(join(root, 'wt'), { recursive: true });
+      mkdirSync(ext, { recursive: true });
+      writeFileSync(join(root, 'tools', 'fsmon.sh'), '#!/bin/sh\n');
+      writeFileSync(join(root, 'shared.gitconfig'), '[http]\n\textraHeader = Authorization: Bearer abc\n');
+      writeFileSync(join(root, '.git', 'config'), '[core]\n\tfsmonitor = tools/fsmon.sh\n[include]\n\tpath = ../shared.gitconfig\n[filter "x"]\n\tclean = ./tools/fsmon.sh %f\n');
+      writeFileSync(join(root, 'wt', '.git'), `gitdir: ${ext}\n`);
+      writeFileSync(join(ext, 'config'), '[core]\n\thooksPath = .hooks-wt\n');
+      mkdirSync(join(root, 'wt', '.hooks-wt'), { recursive: true });
+      const scan = scanWorkspaceForSandbox(root, { maxDepth: 16 });
+      const plan = planWorkspaceGitProtection(root, scan.gitEntries, { globalConfigFiles: [] });
+      assert.equal(plan.refusal, undefined, plan.refusal);
+      const ro = plan.readOnly.map((r) => r.path);
+      for (const p of [join(root, '.git'), join(root, 'tools', 'fsmon.sh'), join(root, 'shared.gitconfig'), join(root, 'wt', '.git'), join(root, 'wt', '.hooks-wt')]) {
+        assert.ok(ro.includes(p), `${p} protected: ${JSON.stringify(ro)}`);
+      }
+      assert.deepEqual(plan.externalGitDirs, [realpathSync.native(ext)]);
+      assert.deepEqual(plan.redactedConfigs.map((c) => c.path), [join(root, 'shared.gitconfig')], 'included in-root config with a credential is redacted');
+      assert.equal(plan.redactedConfigs[0].content.includes('Bearer abc'), false);
+      assert.match(planWorkspaceGitProtection(join(root, '.git', 'hooks'), []).refusal ?? '', /inside a \.git directory/, 'a root inside .git is refused');
+      // A hooksPath that would be created inside the root is refused.
+      writeFileSync(join(ext, 'config'), '[core]\n\thooksPath = .hooks-missing\n');
+      assert.match(planWorkspaceGitProtection(root, scan.gitEntries, { globalConfigFiles: [] }).refusal ?? '', /core\.hooksPath/);
+      // A global hooksPath relative to each worktree counts too.
+      writeFileSync(join(ext, 'config'), '');
+      const g = join(base, 'global.gitconfig');
+      writeFileSync(g, '[core]\n\thooksPath = .githooks-global\n');
+      assert.match(planWorkspaceGitProtection(root, scan.gitEntries, { globalConfigFiles: [g] }).refusal ?? '', /core\.hooksPath/);
+      // macOS Seatbelt terminal profile (built on any POSIX host; sandbox-exec stand-in): git
+      // metadata unwritable (existing paths AND any new .git/.husky/.githooks), the credential
+      // config unreadable, and a HOME toolchain allowed as bin only.
+      if (!IS_WIN) {
+        writeFileSync(join(root, '.git', 'config'), `${readFileSync(join(root, '.git', 'config'), 'utf8')}[remote "o"]\n\turl = https://u:tok@example.com/r.git\n`);
+        const fakeHome = join(base, 'home');
+        const toolBin = join(fakeHome, '.cargo', 'bin');
+        mkdirSync(toolBin, { recursive: true });
+        writeFileSync(join(fakeHome, '.cargo', 'credentials.toml'), 'token = "x"\n');
+        writeFileSync(join(toolBin, 'tool'), '#!/bin/sh\n');
+        chmodSync(join(toolBin, 'tool'), 0o755);
+        const mac = createOsTerminalSandbox({ platform: 'darwin', sandboxExecPath: NODE, hostHomeDir: fakeHome });
+        const launch = mac.prepare({ command: 'tool', args: [], cwd: root, root, env: { PATH: `${toolBin}:${process.env.PATH ?? ''}` } });
+        try {
+          const profile = readFileSync(launch.args[1], 'utf8');
+          assert.ok(profile.includes(`(deny file-write* (subpath "${join(root, '.git')}"))`), profile);
+          assert.ok(profile.includes(`(deny file-write* (literal "${join(root, 'tools', 'fsmon.sh')}"))`), 'config-run program unwritable');
+          assert.ok(profile.includes('/\\.(git|husky|githooks)(/.*)?$"))'), 'new .git/.husky/.githooks anywhere under the root are unwritable');
+          assert.ok(profile.includes(`(deny file-read* (literal "${join(root, '.git', 'config')}"))`), 'credential config unreadable (no redacted copy under Seatbelt)');
+          assert.ok(profile.includes(`(deny file-write* (subpath "${realpathSync.native(ext)}"))`), 'external git dir unwritable');
+          assert.ok(profile.includes(`(allow file-read* (subpath "${toolBin}"))`), 'HOME toolchain bin allowed');
+          assert.equal(profile.includes(`(allow file-read* (subpath "${join(fakeHome, '.cargo')}"))`), false, 'never the HOME prefix');
+          const allowWs = profile.indexOf(`(allow file-write* (subpath "${root}")`);
+          assert.ok(allowWs >= 0 && profile.indexOf('(deny file-write* (regex') > allowWs, 'git denies follow the workspace write allow');
+        } finally {
+          launch.cleanup?.();
+        }
+      }
+      const fixture = JSON.parse(readFileSync(join(REPO_ROOT, 'packages', 'local-sandbox', 'fixtures', 'sandbox-secret-env-vectors.json'), 'utf8')) as {
+        gitConfigCredentialVectors: Array<{ input: string; hasCredentials: boolean }>;
+      };
+      assert.ok(fixture.gitConfigCredentialVectors.length >= 10);
+      for (const v of fixture.gitConfigCredentialVectors) {
+        const red = redactGitConfigCredentials(v.input);
+        assert.equal(red.redacted, v.hasCredentials, v.input);
+        if (v.hasCredentials) assert.equal(redactGitConfigCredentials(red.text).redacted, false, `redaction is complete: ${red.text}`);
+      }
     });
 
     await check('Docker (fake CLI): abort and timeout stop the CONTAINER (docker kill + docker rm -f), remote kill/takeover verify via docker ps; manager takeover with an in-flight command', async () => {
@@ -885,6 +1223,13 @@ async function main(): Promise<void> {
       assert.throws(() => assertNoWindowsSecretFileAccess(['type', '.env::$DATA'], 'C:\\repo'));
       assert.throws(() => assertNoWindowsSecretFileAccess(['dir'], 'C:\\repo\\.ssh'));
       assert.doesNotThrow(() => assertNoWindowsSecretFileAccess(['node', 'src\\*.ts', 'user@example.com'], 'C:\\repo'));
+      // 8.3 false positives fixed in the re-review: an empty / non-generated stem is not a short name.
+      for (const ok of ['@~1', 'HEAD~1', 'HEAD@~1', 'local~1', 'e~2', 'n~1', 'origin/main~2']) {
+        assert.ok(vectors.some((v) => v.input === ok && !v.blocked), `fixture pins ${ok} as allowed`);
+      }
+      assert.doesNotThrow(() => assertNoWindowsSecretFileAccess(['git', 'reset', '@~1'], 'C:\\repo'));
+      assert.doesNotThrow(() => assertNoWindowsSecretFileAccess(['git', 'log', 'HEAD~1', 'local~1', 'e~2'], 'C:\\repo'));
+      for (const bad of ['ENV~1', 'EN1A2B~1', 'GIT-C~10', 'en*~3']) assert.notEqual(findWindowsSecretPathSegment(bad), null, `${bad} still blocked`);
     });
 
     // -------------------------------------------------------------------- real panel

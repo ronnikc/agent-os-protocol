@@ -11,8 +11,8 @@
  * tmpfs (bwrap) / denied by Seatbelt rules.
  */
 
-import { readdirSync, type Dirent } from 'node:fs';
-import { join } from 'node:path';
+import { readdirSync, realpathSync, statSync, type Dirent } from 'node:fs';
+import { join, relative, resolve, sep } from 'node:path';
 
 /** `.env` and `.env.*` — except the conventional non-secret templates. */
 export const SANDBOX_SECRET_FILE_RE = /^\.env(?:\..+)?$/;
@@ -34,32 +34,158 @@ export const SANDBOX_DENIED_SENSITIVE_NAMES: readonly string[] = [
   '.pypirc',
 ];
 
+/**
+ * Credential stores that are additionally masked inside every read-only TOOLCHAIN bind (a
+ * toolchain prefix such as `/opt/node22` or `~/.nvm/versions/node/v22/bin`): cargo/gem/cloud
+ * `credentials*`, `etc/npmrc` (npm's global config), `.config` (gh, gcloud, hub tokens), `.azure`,
+ * `.cargo`, netrc variants, `.pgpass`, `.boto`, `.s3cfg`, `.terraformrc`, `.password-store`.
+ * Not part of the Windows argv guard or the workspace scan (those use
+ * {@link SANDBOX_DENIED_SENSITIVE_NAMES}).
+ */
+export const SANDBOX_TOOLCHAIN_CREDENTIAL_NAMES: readonly string[] = [
+  'credentials',
+  'credentials.toml',
+  'credentials.json',
+  'application_default_credentials.json',
+  '.credentials.json',
+  '_netrc',
+  '.pgpass',
+  '.boto',
+  '.s3cfg',
+  '.dockercfg',
+  '.terraformrc',
+  '.terraform.d',
+  '.password-store',
+  '.azure',
+  '.config',
+  '.cargo',
+];
+
+/**
+ * Directory names (or `a/b` segment pairs) that are never bound into a sandbox as a toolchain
+ * dir, nor may any toolchain bind lie beneath them.
+ */
+export const SANDBOX_CREDENTIAL_STORE_PATH_SEGMENTS: readonly string[] = [
+  ...SANDBOX_DENIED_SENSITIVE_NAMES,
+  '.azure',
+  '.password-store',
+  '.terraform.d',
+  '.config/gh',
+  '.config/gcloud',
+  '.config/hub',
+  '.config/op',
+];
+
 export function isSandboxSecretFileName(name: string): boolean {
   if (SANDBOX_DENIED_SENSITIVE_NAMES.includes(name)) return true;
   return SANDBOX_SECRET_FILE_RE.test(name) && !SANDBOX_SECRET_FILE_TEMPLATE_RE.test(name);
 }
 
+/** Secret matcher for toolchain binds: workspace secret names + credential stores + `etc/npmrc`. */
+export function isSandboxToolchainCredentialName(name: string, parentName: string): boolean {
+  if (isSandboxSecretFileName(name)) return true;
+  if (SANDBOX_TOOLCHAIN_CREDENTIAL_NAMES.includes(name)) return true;
+  return name === 'npmrc' && parentName === 'etc';
+}
+
+/** True when an absolute path lies in (or is) a credential store (`~/.ssh`, `.aws`, `.config/gh`, …). */
+export function pathTouchesSandboxCredentialStore(absPath: string): boolean {
+  const segs = absPath.split(/[\\/]+/).filter(Boolean);
+  for (const store of SANDBOX_CREDENTIAL_STORE_PATH_SEGMENTS) {
+    const parts = store.split('/');
+    for (let i = 0; i + parts.length <= segs.length; i++) {
+      if (parts.every((p, j) => segs[i + j] === p)) return true;
+    }
+  }
+  return false;
+}
+
 export interface WorkspaceSecretPath {
   path: string;
   kind: 'file' | 'dir';
+  /**
+   * Set only with `includeExternalLinkTargets`: a secret-named SYMLINK whose target resolves
+   * OUTSIDE the scanned root. `path` is then the resolved (absolute, real) target: a bind-mount
+   * builder must only mask it when that path is reachable through some other bind; a Seatbelt
+   * profile denies it outright.
+   */
+  external?: boolean;
 }
 
-const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'target', '.venv', 'venv', '__pycache__']);
+/** Directories never descended into by the workspace secret scan. */
+export const SANDBOX_SECRET_SCAN_SKIP_DIRS: readonly string[] = ['node_modules', '.git', 'dist', 'target', '.venv', 'venv', '__pycache__'];
+
+export interface WorkspaceSandboxScanOptions {
+  maxDepth?: number;
+  /** Stop after this many secret paths (callers treat `>= maxEntries` as "refuse"). */
+  maxEntries?: number;
+  /** Directory budget; when exhausted the scan stops and `truncated` is set. Default unbounded. */
+  maxDirs?: number;
+  deniedNames?: readonly string[];
+  /** Custom secret matcher (replaces the default name/.env rule). */
+  isSecret?: (name: string, parentName: string) => boolean;
+  /** Directory names not descended into (default {@link SANDBOX_SECRET_SCAN_SKIP_DIRS}). */
+  skipDirs?: readonly string[];
+  /** List secret-named symlinks whose target is outside the root (as `external: true`). */
+  includeExternalLinkTargets?: boolean;
+}
+
+export interface WorkspaceSandboxScan {
+  secrets: WorkspaceSecretPath[];
+  /** Every `.git` entry (dir, gitfile or symlink) found within the scanned depth — never descended into. */
+  gitEntries: string[];
+  /** The directory budget ran out before the whole tree was visited. */
+  truncated: boolean;
+}
+
+function realOrNull(p: string): string | null {
+  try {
+    return realpathSync.native(p);
+  } catch {
+    return null;
+  }
+}
+
+function insideOrEqual(root: string, p: string): boolean {
+  if (p === root) return true;
+  return p.startsWith(root.endsWith(sep) ? root : `${root}${sep}`);
+}
 
 /**
- * Lists secret files/dirs inside `root` (bounded depth and count; symlinks are listed as files
- * so they are masked rather than followed).
+ * One bounded walk of `root` for the sandbox builders: secret files/dirs to mask and `.git`
+ * entries to protect. Symlinks are never followed while walking. A secret-named symlink is
+ * resolved: a target inside the root is listed at its in-root path (that is what has to be
+ * masked — bind-mounting over the link itself would follow it); a target outside the root is not
+ * reachable through the root bind and is only listed (`external`) on request; a dangling link is
+ * skipped (there is nothing to read).
  */
-export function listWorkspaceSecretPaths(
-  root: string,
-  options: { maxDepth?: number; maxEntries?: number; deniedNames?: readonly string[] } = {},
-): WorkspaceSecretPath[] {
+export function scanWorkspaceForSandbox(root: string, options: WorkspaceSandboxScanOptions = {}): WorkspaceSandboxScan {
   const maxDepth = options.maxDepth ?? 4;
   const maxEntries = options.maxEntries ?? 512;
+  const maxDirs = options.maxDirs ?? Number.POSITIVE_INFINITY;
   const denied = new Set(options.deniedNames ?? SANDBOX_DENIED_SENSITIVE_NAMES);
-  const out: WorkspaceSecretPath[] = [];
-  const walk = (dir: string, depth: number): void => {
-    if (depth > maxDepth || out.length >= maxEntries) return;
+  const skip = new Set(options.skipDirs ?? SANDBOX_SECRET_SCAN_SKIP_DIRS);
+  const isSecret =
+    options.isSecret ?? ((name: string) => denied.has(name) || (SANDBOX_SECRET_FILE_RE.test(name) && !SANDBOX_SECRET_FILE_TEMPLATE_RE.test(name)));
+  const rootAbs = resolve(root);
+  const realRoot = realOrNull(rootAbs) ?? rootAbs;
+  const secrets: WorkspaceSecretPath[] = [];
+  const seen = new Set<string>();
+  const gitEntries: string[] = [];
+  let dirs = 0;
+  let truncated = false;
+  const push = (p: WorkspaceSecretPath) => {
+    const key = `${p.kind}:${p.path}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    secrets.push(p);
+  };
+  const walk = (dir: string, parentName: string, depth: number): void => {
+    if (depth > maxDepth || secrets.length >= maxEntries || truncated) return;
+    if (++dirs > maxDirs) {
+      truncated = true;
+      return;
+    }
     let entries: Dirent[];
     try {
       entries = readdirSync(dir, { withFileTypes: true });
@@ -67,20 +193,52 @@ export function listWorkspaceSecretPaths(
       return;
     }
     for (const entry of entries) {
-      if (out.length >= maxEntries) return;
+      if (secrets.length >= maxEntries || truncated) return;
       const full = join(dir, entry.name);
-      const secret = denied.has(entry.name) || (SANDBOX_SECRET_FILE_RE.test(entry.name) && !SANDBOX_SECRET_FILE_TEMPLATE_RE.test(entry.name));
-      // Symlinks are never followed: a secret-named symlink is masked as a file.
-      const isDir = entry.isDirectory() && !entry.isSymbolicLink();
-      if (secret) {
-        out.push({ path: full, kind: isDir ? 'dir' : 'file' });
+      if (entry.name === '.git') {
+        gitEntries.push(full);
         continue;
       }
-      if (isDir && !SKIP_DIRS.has(entry.name)) walk(full, depth + 1);
+      const isLink = entry.isSymbolicLink();
+      const isDir = entry.isDirectory() && !isLink;
+      if (isSecret(entry.name, parentName)) {
+        if (!isLink) {
+          push({ path: full, kind: isDir ? 'dir' : 'file' });
+          continue;
+        }
+        const target = realOrNull(full);
+        if (!target) continue; // dangling: nothing to read
+        let kind: 'file' | 'dir' = 'file';
+        try {
+          kind = statSync(target).isDirectory() ? 'dir' : 'file';
+        } catch {
+          continue;
+        }
+        if (insideOrEqual(realRoot, target)) {
+          if (target === realRoot) continue; // a link to the root itself cannot be masked meaningfully
+          push({ path: join(rootAbs, relative(realRoot, target)), kind });
+        } else if (options.includeExternalLinkTargets) {
+          push({ path: target, kind, external: true });
+        }
+        continue;
+      }
+      if (isDir && !skip.has(entry.name)) walk(full, entry.name, depth + 1);
     }
   };
-  walk(root, 0);
-  return out;
+  walk(rootAbs, '', 0);
+  return { secrets, gitEntries, truncated };
+}
+
+/**
+ * Lists secret files/dirs inside `root` (bounded depth and count). See
+ * {@link scanWorkspaceForSandbox} for symlink handling (in-root targets are listed at their
+ * in-root path; out-of-root targets are skipped unless `includeExternalLinkTargets`).
+ */
+export function listWorkspaceSecretPaths(
+  root: string,
+  options: { maxDepth?: number; maxEntries?: number; deniedNames?: readonly string[]; includeExternalLinkTargets?: boolean } = {},
+): WorkspaceSecretPath[] {
+  return scanWorkspaceForSandbox(root, options).secrets;
 }
 
 /**
@@ -137,8 +295,61 @@ const WILDCARD_PROBE_NAMES: readonly string[] = [
   '.env.x',
 ];
 
-/** Secret names as Windows 8.3 short-name bases see them: leading dots and inner dots/spaces removed. */
-const SHORT_NAME_SECRET_STEMS: readonly string[] = [...new Set(WILDCARD_PROBE_NAMES.map((n) => n.replace(/^\.+/, '').replace(/[.\s]/g, '')))];
+/**
+ * 8.3 short-name bases of every secret name. Windows drops leading dots, takes the base before the
+ * LAST dot with inner dots/spaces removed (`.env.local` → `env`, `local-wallet.vault.json` →
+ * `local-walletvault`) and keeps its first 6 characters (fewer when the `~N` tail is longer). The
+ * all-dots-removed form (`envlocal`) is accepted too, to stay conservative. Mirrored by `os_sandbox.rs`.
+ */
+function shortNameBaseVariants(name: string): { bases: string[]; ext: string } {
+  const n = name.replace(/^\.+/, '');
+  const lastDot = n.lastIndexOf('.');
+  const base = (lastDot > 0 ? n.slice(0, lastDot) : n).replace(/[.\s]/g, '');
+  const flat = n.replace(/[.\s]/g, '');
+  return { bases: [...new Set([base, flat])].filter(Boolean), ext: lastDot > 0 ? n.slice(lastDot + 1, lastDot + 4) : '' };
+}
+
+const SHORT_NAME_SECRET_BASES: readonly string[] = [...new Set(WILDCARD_PROBE_NAMES.flatMap((n) => shortNameBaseVariants(n).bases))];
+
+/** Concrete short names (`env~1` … `env~9`, `env~1.loc`, `local-~1.jso`) a wildcard segment is matched against. */
+const SHORT_NAME_WILDCARD_CANDIDATES: readonly string[] = [
+  ...new Set(
+    WILDCARD_PROBE_NAMES.flatMap((n) => {
+      const { bases, ext } = shortNameBaseVariants(n);
+      const out: string[] = [];
+      for (const b of bases) {
+        for (let i = 1; i <= 9; i++) {
+          out.push(`${b.slice(0, 6)}~${i}`);
+          if (ext) out.push(`${b.slice(0, 6)}~${i}.${ext}`);
+        }
+      }
+      return out;
+    }),
+  ),
+];
+
+/** `STEM~N[.EXT]` — an exact (wildcard-free) 8.3 short name. */
+const SHORT_NAME_RE = /^([^~]+)~([0-9]{1,6})(?:\.[^.]*)?$/;
+
+/**
+ * True when `seg` (lowercase, wildcard-free) is the 8.3 short name Windows would generate for a
+ * secret: a NON-EMPTY stem equal to the first `min(7 - digits, len)` base characters
+ * (`ENV~1`, `GIT-CR~1`, `ENV~10`), or the hash form after many collisions (first 2 base
+ * characters + 4 hex digits, `EN1A2B~1`). `@~1`, `HEAD~1`, `local~1`, `e~2` are not.
+ */
+function isSecretShortName(seg: string): boolean {
+  const m = SHORT_NAME_RE.exec(seg);
+  if (!m) return false;
+  const stem = m[1].replace(/^\.+/, '').replace(/[.\s]/g, '');
+  if (!stem) return false;
+  const maxBase = Math.max(1, 7 - m[2].length);
+  for (const b of SHORT_NAME_SECRET_BASES) {
+    if (stem === b.slice(0, Math.min(maxBase, b.length))) return true;
+    const head = b.slice(0, 2);
+    if (stem.length === head.length + 4 && stem.startsWith(head) && /^[0-9a-f]{4}$/.test(stem.slice(head.length))) return true;
+  }
+  return false;
+}
 
 /** Windows ignores trailing dots and spaces in a path segment (`.env.` / `.env .` open `.env`). */
 function normalizeWindowsSegment(seg: string): string {
@@ -199,17 +410,13 @@ export function windowsWildcardMatches(pattern: string, name: string): boolean {
 function isSecretSegmentLower(seg: string): boolean {
   if (DENIED_LOWER.has(seg)) return true;
   if (SANDBOX_SECRET_FILE_RE.test(seg) && !SANDBOX_SECRET_FILE_TEMPLATE_RE.test(seg)) return true;
-  // 8.3 short names (`ENV~1`, `SSH~1`, `ENV~1.LOC`, `GIT-CR~1`): the stem before `~` is a prefix of
-  // a secret name with its leading dot and inner dots removed.
-  const tilde = seg.search(/~[0-9*?<>]/);
-  if (tilde >= 0) {
-    const stem = seg.slice(0, tilde).replace(/^\.+/, '').replace(/[.\s]/g, '');
-    if (SHORT_NAME_SECRET_STEMS.some((name) => name.startsWith(stem))) return true;
-    if ([...stem].some((ch) => WINDOWS_WILDCARD_CHARS.has(ch)) && SHORT_NAME_SECRET_STEMS.some((name) => windowsWildcardMatches(`${stem}*`, name))) return true;
-  }
-  // Wildcards that could enumerate or open a secret name (`.e*`, `*.env`, `.en?`, `.env.*`, `*`).
+  // 8.3 short names (`ENV~1`, `SSH~1`, `ENV~1.LOC`, `GIT-CR~1`, `EN1A2B~1`).
+  if (isSecretShortName(seg)) return true;
+  // Wildcards that could enumerate or open a secret name or its short name (`.e*`, `*.env`,
+  // `.en?`, `.env.*`, `*`, `EN*~1`).
   if ([...seg].some((ch) => WINDOWS_WILDCARD_CHARS.has(ch))) {
     if (WILDCARD_PROBE_NAMES.some((name) => windowsWildcardMatches(seg, name))) return true;
+    if (SHORT_NAME_WILDCARD_CANDIDATES.some((name) => windowsWildcardMatches(seg, name))) return true;
     if (seg.startsWith('.env.')) return true;
   }
   return false;

@@ -70,3 +70,4 @@ export * from './execution-policy.js';
 export * from './companion-thread-grants.js';
 export * from './sandbox-env-secrets.js';
 export * from './sandbox-secret-files.js';
+export * from './sandbox-git-protection.js';

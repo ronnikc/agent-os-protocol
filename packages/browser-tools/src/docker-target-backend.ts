@@ -10,7 +10,12 @@
  *   bound with `--mount type=bind,src=<host>,dst=/workspace`. Commands, cwd and policy use the
  *   container path (`/workspace/...`), never host paths.
  * - Workspace secret files are overlaid read-only with an empty file and secret dirs with an
- *   empty tmpfs (same list as the bwrap/Seatbelt masks: `listWorkspaceSecretPaths`).
+ *   empty tmpfs (same list as the bwrap/Seatbelt masks: `scanWorkspaceForSandbox`). A secret-named
+ *   symlink is masked at its in-root target; an out-of-root target is not in the container at all.
+ * - Git metadata is re-mounted READ-ONLY over the writable workspace (`.git` dirs/gitfiles, hooks
+ *   dirs, config-run programs: `planWorkspaceGitProtection`), and git configs carrying credentials
+ *   are replaced by a redacted copy — otherwise a command could plant `core.fsmonitor` / a hook that
+ *   the HOST runs on its next `git status`.
  * - Non-root `--user`, `--read-only` root fs + tmpfs `/tmp`, `--cap-drop ALL`,
  *   `--security-opt no-new-privileges`, `--init`, `--pids-limit`, `--memory`, `--cpus`,
  *   `--network none` (the credential proxy socket is the only way out when the session has
@@ -29,7 +34,7 @@ import { randomBytes } from 'node:crypto';
 import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, parse as parsePath, posix as posixPath, relative } from 'node:path';
-import { SANDBOX_PROXY_SOCKET_IN_SANDBOX, listWorkspaceSecretPaths } from '@agent-os-protocol/protocol-core';
+import { SANDBOX_PROXY_SOCKET_IN_SANDBOX, planWorkspaceGitProtection, scanWorkspaceForSandbox } from '@agent-os-protocol/protocol-core';
 import type { TargetBackendDriver, TerminalExecRequest, TerminalExecResult, TerminalExecutorFn } from './target-controllers.js';
 
 export const DOCKER_CONTAINER_WORKSPACE = '/workspace' as const;
@@ -205,9 +210,14 @@ export function createDockerBackendFromEnv(env: NodeJS.ProcessEnv = process.env,
         fail('Docker backend: cwd must be inside /workspace.');
         return;
       }
-      const secrets = listWorkspaceSecretPaths(hostRoot, SECRET_SCAN);
-      if (secrets.length >= SECRET_SCAN.maxEntries) {
+      const scan = scanWorkspaceForSandbox(hostRoot, SECRET_SCAN);
+      if (scan.secrets.length >= SECRET_SCAN.maxEntries) {
         fail('Docker backend: too many secret files to mask; refusing rather than masking only some.');
+        return;
+      }
+      const git = planWorkspaceGitProtection(hostRoot, scan.gitEntries);
+      if (git.refusal) {
+        fail(`Docker backend: git metadata cannot be protected (${git.refusal}); nothing was started.`);
         return;
       }
       const work = mkdtempSync(join(tmpdir(), 'aos-docker-'));
@@ -217,12 +227,39 @@ export function createDockerBackendFromEnv(env: NodeJS.ProcessEnv = process.env,
       const cidFile = join(work, 'cid');
       const name = containerName(req.sessionId);
       const mounts: string[] = ['--mount', `type=bind,src=${hostRoot},dst=${DOCKER_CONTAINER_WORKSPACE}`];
-      for (const sp of secrets) {
-        const rel = relative(hostRoot, sp.path).split(/[\\/]/).join('/');
+      /** `/workspace/<rel>` for a host path inside the root, or null (outside / unsafe). */
+      const containerPath = (hostPath: string): string | null => {
+        const rel = relative(hostRoot, hostPath).split(/[\\/]/).join('/');
+        if (!rel || rel === '..' || rel.startsWith('../') || isAbsolute(rel)) return null;
         const dst = posixPath.join(DOCKER_CONTAINER_WORKSPACE, rel);
-        if (!mountSafe(dst) || rel.startsWith('..')) {
+        return mountSafe(dst) ? dst : null;
+      };
+      // Git metadata read-only (docker applies mounts parent-first by destination).
+      for (const ro of git.readOnly) {
+        const dst = containerPath(ro.path);
+        if (!dst || !mountSafe(ro.path)) {
           cleanupWork();
-          fail(`Docker backend: secret path '${rel.slice(0, 64)}' cannot be masked safely; nothing was started.`);
+          fail(`Docker backend: git path '${ro.path.slice(-64)}' cannot be protected safely; nothing was started.`);
+          return;
+        }
+        mounts.push('--mount', `type=bind,src=${ro.path},dst=${dst},readonly`);
+      }
+      for (const [i, cfg] of git.redactedConfigs.entries()) {
+        const dst = containerPath(cfg.path);
+        if (!dst) {
+          cleanupWork();
+          fail(`Docker backend: git config '${cfg.path.slice(-64)}' cannot be redacted safely; nothing was started.`);
+          return;
+        }
+        const src = join(work, `git-config-${i}`);
+        writeFileSync(src, cfg.content, { mode: 0o444 });
+        mounts.push('--mount', `type=bind,src=${src},dst=${dst},readonly`);
+      }
+      for (const sp of scan.secrets) {
+        const dst = containerPath(sp.path);
+        if (!dst) {
+          cleanupWork();
+          fail(`Docker backend: secret path '${sp.path.slice(-64)}' cannot be masked safely; nothing was started.`);
           return;
         }
         if (sp.kind === 'dir') mounts.push('--mount', `type=tmpfs,dst=${dst},tmpfs-size=65536`);
