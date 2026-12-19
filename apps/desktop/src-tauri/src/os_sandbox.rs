@@ -2,15 +2,36 @@
 // Copyright (c) 2026 R Digital
 
 //! Rootless Cross-Platform OS Process Sandbox policy & diagnostics for Agent OS Desktop
-//! (Phase 15 Sprint 15.4.0 — AO-15E).
+//! (Phase 15 Sprint 15.4.0 — AO-15E; zero-credential env scrub — Sprint 37.3.0 AO-37C).
 //!
 //! Provides deterministic Seatbelt profile generation (macOS), rootless `bubblewrap` (`bwrap`)
 //! argument building (Linux), Win32 Job Object / Restricted Token policy specs (Windows),
 //! and fail-closed `os-native-strict` capability checks with zero privileged daemon required.
+//!
+//! Spawn paths: this crate does not itself spawn sandboxed agent processes on any platform
+//! (the only process it spawns is the trusted host Panel sidecar, which must keep the owner's
+//! credentials). Sandboxed children are launched by `packages/local-sandbox`. Every Linux
+//! argument vector this module builds is zero-credential (`--clearenv` + explicit `--setenv`
+//! of a verified scrubbed env) — there is no env-inheriting builder.
 
 use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
 
 pub const SANDBOX_CREDENTIAL_LEAK_BLOCKED: &str = "SANDBOX_CREDENTIAL_LEAK_BLOCKED";
+
+/// Env names the sandbox owns: incoming copies are always dropped and only the values passed
+/// explicitly by the host are injected.
+pub const SANDBOX_PROXY_URL_ENV: &str = "AGENT_OS_PROXY_URL";
+pub const SANDBOX_SESSION_TOKEN_ENV: &str = "AGENT_OS_SESSION_TOKEN";
+pub const SANDBOX_PROXY_SOCKET_ENV: &str = "AGENT_OS_PROXY_SOCKET";
+const RESERVED_SANDBOX_ENV_KEYS: &[&str] = &[
+    SANDBOX_PROXY_URL_ENV,
+    SANDBOX_SESSION_TOKEN_ENV,
+    SANDBOX_PROXY_SOCKET_ENV,
+];
+
+/// In-sandbox path the host credential-proxy unix socket is bound to (Linux).
+pub const SANDBOX_PROXY_SOCKET_MOUNT: &str = "/run/agent-os/proxy.sock";
 
 pub const ALLOWED_SANDBOX_BASE_ENV_KEYS: &[&str] = &[
     "PATH",
@@ -22,6 +43,9 @@ pub const ALLOWED_SANDBOX_BASE_ENV_KEYS: &[&str] = &[
     "LANG",
     "LC_ALL",
     "TERM",
+    "COLORTERM",
+    "NO_COLOR",
+    "TZ",
     "NODE_ENV",
     "SystemRoot",
     "ComSpec",
@@ -34,6 +58,9 @@ pub const SENSITIVE_ENV_EXACT_KEYS: &[&str] = &[
     "ANTHROPIC_API_KEY",
     "GEMINI_API_KEY",
     "GOOGLE_API_KEY",
+    "XAI_API_KEY",
+    "DEEPSEEK_API_KEY",
+    "OPENROUTER_API_KEY",
     "GH_TOKEN",
     "GITHUB_TOKEN",
     "HF_TOKEN",
@@ -43,31 +70,120 @@ pub const SENSITIVE_ENV_EXACT_KEYS: &[&str] = &[
     "AWS_SESSION_TOKEN",
     "NPM_TOKEN",
     "CARGO_REGISTRY_TOKEN",
+    "DATABASE_PASSWORD",
 ];
 
-pub const SENSITIVE_ENV_KEY_SUFFIXES: &[&str] = &[
-    "_API_KEY",
-    "_SECRET",
-    "_SECRET_KEY",
-    "_PRIVATE_KEY",
-    "_TOKEN",
-    "_PASSWORD",
-    "_PASSPHRASE",
-    "_CREDENTIAL",
+/// Case-insensitive name fragments that mark an env entry as a credential. Mirrors
+/// `SECRET_ENV_NAME_RE` in `packages/local-sandbox/src/os-sandbox.ts` (plus `PASSPHRASE`).
+pub const SENSITIVE_ENV_NAME_FRAGMENTS: &[&str] = &[
+    "KEY",
+    "TOKEN",
+    "SECRET",
+    "PASSWORD",
+    "PASSWD",
+    "PASSPHRASE",
+    "CREDENTIAL",
+    "AUTH",
+    "COOKIE",
+    "PRIVATE",
+    "SEED",
+    "MNEMONIC",
+    "APIKEY",
+    "SIGNING",
 ];
 
-const SENSITIVE_VALUE_PREFIXES: &[&str] = &[
-    "sk-",
-    "sk-ant-",
-    "ghp_",
-    "gho_",
-    "ghu_",
-    "ghs_",
-    "github_pat_",
-    "AKIA",
-    "AIza",
-    "-----BEGIN ",
+/// Case-insensitive whole name segments (split on `_`, `-`, `.`) that mark a credential but are
+/// too short to match as fragments (`PASS` would hit `COMPASS`, `PAT` would hit `PATH`).
+pub const SENSITIVE_ENV_NAME_SEGMENTS: &[&str] = &["PASS", "PAT"];
+
+/// Case-insensitive provider name prefixes. Mirrors `SENSITIVE_ENV_PREFIX_RE` in
+/// `packages/local-sandbox/src/os-sandbox.ts` plus BYOK providers added since.
+pub const SENSITIVE_ENV_KEY_PREFIXES: &[&str] = &[
+    "ANTHROPIC_",
+    "OPENAI_",
+    "GEMINI_",
+    "GOOGLE_API",
+    "XAI_",
+    "DEEPSEEK_",
+    "OPENROUTER_",
+    "AWS_",
+    "AZURE_",
+    "GCP_",
+    "GH_",
+    "GITHUB_",
+    "SLACK_",
+    "DISCORD_",
+    "TELEGRAM_",
+    "SUPABASE_",
+    "DREAMBASE_",
+    "CONCORDIUM_",
+    "VERCEL_",
+    "DAYTONA_",
+    "E2B_",
+    "MODAL_",
+    "UPSTASH_",
+    "AGENT37_",
+    "NPM_TOKEN",
 ];
+
+/// Token-shaped credential value: `prefix` must start the value or follow a non-word character
+/// (`[A-Za-z0-9_]`, i.e. JS `\b`), and be followed by at least `min_body` body characters.
+struct ValueTokenPattern {
+    prefix: &'static str,
+    min_body: usize,
+    body: fn(char) -> bool,
+}
+
+fn is_token_body(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_' || c == '-'
+}
+
+fn is_alnum_body(c: char) -> bool {
+    c.is_ascii_alphanumeric()
+}
+
+fn is_github_pat_body(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+fn is_upper_alnum_body(c: char) -> bool {
+    c.is_ascii_uppercase() || c.is_ascii_digit()
+}
+
+const fn token(prefix: &'static str, min_body: usize, body: fn(char) -> bool) -> ValueTokenPattern {
+    ValueTokenPattern {
+        prefix,
+        min_body,
+        body,
+    }
+}
+
+const SENSITIVE_VALUE_TOKENS: &[ValueTokenPattern] = &[
+    token("sk-", 12, is_token_body),
+    token("ghp_", 16, is_alnum_body),
+    token("gho_", 16, is_alnum_body),
+    token("ghu_", 16, is_alnum_body),
+    token("ghs_", 16, is_alnum_body),
+    token("ghr_", 16, is_alnum_body),
+    token("github_pat_", 16, is_github_pat_body),
+    token("glpat-", 20, is_token_body),
+    token("hf_", 20, is_alnum_body),
+    token("npm_", 30, is_alnum_body),
+    token("xai-", 20, is_token_body),
+    token("xoxa-", 10, is_token_body),
+    token("xoxb-", 10, is_token_body),
+    token("xoxp-", 10, is_token_body),
+    token("xoxr-", 10, is_token_body),
+    token("xoxs-", 10, is_token_body),
+    token("AKIA", 16, is_upper_alnum_body),
+    token("ASIA", 16, is_upper_alnum_body),
+    token("AIza", 20, is_token_body),
+];
+
+/// Minimum length of a bare hex run treated as raw key material (32-byte keys). Shorter runs
+/// (40-char git SHAs etc.) are not secrets.
+const RAW_HEX_KEY_MIN_LEN: usize = 64;
+const BEARER_MIN_BODY: usize = 16;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -77,24 +193,132 @@ pub struct ScrubbedSandboxEnv {
     pub zero_secret_verified: bool,
 }
 
-pub fn is_sensitive_env_entry(key: &str, value: &str) -> bool {
+fn is_reserved_sandbox_env_key(key: &str) -> bool {
+    RESERVED_SANDBOX_ENV_KEYS
+        .iter()
+        .any(|reserved| reserved.eq_ignore_ascii_case(key))
+}
+
+fn is_word_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+/// True when `value[idx..]` starts at a token boundary (start of value or after a non-word char).
+fn at_token_boundary(value: &str, idx: usize) -> bool {
+    value[..idx]
+        .chars()
+        .next_back()
+        .is_none_or(|prev| !is_word_char(prev))
+}
+
+/// Case-insensitive (ASCII) name classifier.
+pub fn is_sensitive_env_name(key: &str) -> bool {
     let upper = key.to_ascii_uppercase();
-    if upper == "AGENT_OS_SESSION_TOKEN" || upper == "AGENT_OS_PROXY_URL" {
-        return false;
-    }
-    if SENSITIVE_ENV_EXACT_KEYS.contains(&upper.as_str()) {
-        return true;
-    }
-    if upper.starts_with("CONCORDIUM_")
-        || SENSITIVE_ENV_KEY_SUFFIXES
+    if SENSITIVE_ENV_EXACT_KEYS.contains(&upper.as_str())
+        || SENSITIVE_ENV_KEY_PREFIXES
             .iter()
-            .any(|suffix| upper.ends_with(suffix))
+            .any(|prefix| upper.starts_with(prefix))
+        || SENSITIVE_ENV_NAME_FRAGMENTS
+            .iter()
+            .any(|fragment| upper.contains(fragment))
     {
         return true;
     }
-    SENSITIVE_VALUE_PREFIXES
-        .iter()
-        .any(|prefix| value.contains(prefix))
+    upper
+        .split(['_', '-', '.'])
+        .any(|segment| SENSITIVE_ENV_NAME_SEGMENTS.contains(&segment))
+}
+
+fn has_token_pattern(value: &str) -> bool {
+    SENSITIVE_VALUE_TOKENS.iter().any(|pattern| {
+        value.match_indices(pattern.prefix).any(|(idx, prefix)| {
+            at_token_boundary(value, idx)
+                && value[idx + prefix.len()..]
+                    .chars()
+                    .take_while(|c| (pattern.body)(*c))
+                    .count()
+                    >= pattern.min_body
+        })
+    })
+}
+
+/// `-----BEGIN … PRIVATE KEY-----` (PKCS#8, RSA, EC, OpenSSH, encrypted, PGP key blocks).
+/// Certificates and public keys are not secrets.
+fn has_private_key_block(value: &str) -> bool {
+    value.match_indices("-----BEGIN ").any(|(idx, marker)| {
+        let rest = &value[idx + marker.len()..];
+        rest.find("-----")
+            .is_some_and(|end| rest[..end].contains("PRIVATE KEY"))
+    })
+}
+
+fn has_bearer_token(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    lower.match_indices("bearer").any(|(idx, word)| {
+        if !at_token_boundary(value, idx) {
+            return false;
+        }
+        let after = &value[idx + word.len()..];
+        let token = after.trim_start();
+        token.len() < after.len()
+            && token
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || "._~+/=-".contains(*c))
+                .count()
+                >= BEARER_MIN_BODY
+    })
+}
+
+/// `scheme://user:password@host` — a URL carrying an inline password.
+fn has_url_password(value: &str) -> bool {
+    value.match_indices("://").any(|(idx, sep)| {
+        let rest = &value[idx + sep.len()..];
+        let authority_end = rest
+            .find(|c: char| c == '/' || c == '?' || c == '#' || c.is_whitespace())
+            .unwrap_or(rest.len());
+        let authority = &rest[..authority_end];
+        authority.rfind('@').is_some_and(|at| {
+            authority[..at]
+                .split_once(':')
+                .is_some_and(|(_, password)| !password.is_empty())
+        })
+    })
+}
+
+/// Bare (optionally `0x`-prefixed) hex run of at least 64 chars bounded by non-alphanumerics.
+fn has_raw_hex_key(value: &str) -> bool {
+    value
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|run| {
+            let digits = run
+                .strip_prefix("0x")
+                .or_else(|| run.strip_prefix("0X"))
+                .unwrap_or(run);
+            digits.len() >= RAW_HEX_KEY_MIN_LEN && digits.chars().all(|c| c.is_ascii_hexdigit())
+        })
+}
+
+/// Value classifier for provider tokens, private keys, bearer headers and URL passwords.
+pub fn is_sensitive_env_value(value: &str) -> bool {
+    has_token_pattern(value)
+        || has_private_key_block(value)
+        || has_bearer_token(value)
+        || has_url_password(value)
+        || has_raw_hex_key(value)
+}
+
+/// Shared conformance contract: `packages/local-sandbox/fixtures/sandbox-secret-env-vectors.json`.
+/// Names are matched case-insensitively; values are matched on token boundaries only.
+pub fn is_sensitive_env_entry(key: &str, value: &str) -> bool {
+    if is_reserved_sandbox_env_key(key) {
+        // Sandbox-owned entries: the scoped session token is itself a 64-hex string, so only
+        // provider-credential shapes are checked here.
+        return has_token_pattern(value)
+            || has_private_key_block(value)
+            || has_bearer_token(value)
+            || has_url_password(value);
+    }
+    is_sensitive_env_name(key) || is_sensitive_env_value(value)
 }
 
 pub fn scrub_sandbox_env(
@@ -106,7 +330,7 @@ pub fn scrub_sandbox_env(
     let mut stripped_keys = Vec::new();
 
     for (key, value) in raw_env {
-        if key == "AGENT_OS_PROXY_URL" || key == "AGENT_OS_SESSION_TOKEN" {
+        if is_reserved_sandbox_env_key(key) {
             continue;
         }
         let is_allowed_base = ALLOWED_SANDBOX_BASE_ENV_KEYS
@@ -119,15 +343,11 @@ pub fn scrub_sandbox_env(
         env.push((key.clone(), value.clone()));
     }
 
-    if let Some(url) = proxy_url {
-        if !url.is_empty() {
-            env.push(("AGENT_OS_PROXY_URL".to_string(), url.to_string()));
-        }
+    if let Some(url) = proxy_url.filter(|url| !url.is_empty()) {
+        env.push((SANDBOX_PROXY_URL_ENV.to_string(), url.to_string()));
     }
-    if let Some(token) = session_token {
-        if !token.is_empty() {
-            env.push(("AGENT_OS_SESSION_TOKEN".to_string(), token.to_string()));
-        }
+    if let Some(token) = session_token.filter(|token| !token.is_empty()) {
+        env.push((SANDBOX_SESSION_TOKEN_ENV.to_string(), token.to_string()));
     }
 
     let zero_secret_verified = verify_zero_credential_env(&env).is_ok();
@@ -155,56 +375,6 @@ pub fn verify_zero_credential_env(env: &[(String, String)]) -> Result<(), String
     }
 }
 
-pub fn build_linux_bwrap_args_zero_cred(
-    workspace_root: &str,
-    command: &str,
-    args: &[&str],
-    allow_network: bool,
-    scrubbed_env: &ScrubbedSandboxEnv,
-) -> Result<Vec<String>, String> {
-    verify_zero_credential_env(&scrubbed_env.env)?;
-    let mut out: Vec<String> = vec![
-        "--clearenv",
-        "--unshare-pid",
-        "--die-with-parent",
-        "--new-session",
-        "--ro-bind", "/usr", "/usr",
-        "--ro-bind", "/lib", "/lib",
-        "--ro-bind-try", "/lib64", "/lib64",
-        "--ro-bind", "/bin", "/bin",
-        "--ro-bind", "/sbin", "/sbin",
-        "--proc", "/proc",
-        "--dev", "/dev",
-        "--tmpfs", "/tmp",
-        "--bind", workspace_root, workspace_root,
-        "--chdir", workspace_root,
-    ]
-    .into_iter()
-    .map(String::from)
-    .collect();
-
-    for (key, value) in &scrubbed_env.env {
-        out.push("--setenv".to_string());
-        out.push(key.clone());
-        out.push(value.clone());
-    }
-
-    if !allow_network {
-        out.push("--unshare-net".to_string());
-    } else {
-        out.push("--ro-bind-try".to_string());
-        out.push("/etc/resolv.conf".to_string());
-        out.push("/etc/resolv.conf".to_string());
-    }
-
-    out.push("--".to_string());
-    out.push(command.to_string());
-    for arg in args {
-        out.push((*arg).to_string());
-    }
-    Ok(out)
-}
-
 pub const DENIED_SENSITIVE_PATHS: &[&str] = &[
     ".ssh",
     ".aws",
@@ -216,6 +386,208 @@ pub const DENIED_SENSITIVE_PATHS: &[&str] = &[
     ".npmrc",
     ".kube",
 ];
+
+/// Directories never descended into while looking for repo secret files to mask.
+const SECRET_MASK_SKIP_DIRS: &[&str] = &[
+    ".git",
+    "node_modules",
+    "target",
+    "dist",
+    "build",
+    "vendor",
+    ".venv",
+    "venv",
+    "__pycache__",
+    ".next",
+    ".turbo",
+    ".cache",
+];
+const SECRET_MASK_MAX_DEPTH: usize = 3;
+const SECRET_MASK_MAX_DIRS: usize = 4096;
+
+/// A path inside the workspace that is hidden from the sandboxed child.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "path", rename_all = "camelCase")]
+pub enum SecretMask {
+    /// Covered by a read-only `/dev/null` bind. bwrap bind mounts are `nodev`, so any open
+    /// inside the sandbox fails with `EACCES` and the host file cannot be written or removed.
+    File(String),
+    /// Replaced by an empty tmpfs.
+    Dir(String),
+}
+
+impl SecretMask {
+    pub fn path(&self) -> &str {
+        match self {
+            SecretMask::File(p) | SecretMask::Dir(p) => p,
+        }
+    }
+}
+
+/// Committed, secret-free dotenv templates stay readable (tooling copies them into `.env`).
+const DOTENV_TEMPLATE_NAMES: &[&str] = &[".env.example", ".env.sample", ".env.template"];
+
+fn is_dotenv_file_name(name: &str) -> bool {
+    (name == ".env" || name.starts_with(".env.")) && !DOTENV_TEMPLATE_NAMES.contains(&name)
+}
+
+fn push_mask(
+    masks: &mut Vec<SecretMask>,
+    in_sandbox: &Path,
+    host_path: &Path,
+    canonical_root: &Path,
+    workspace_root: &Path,
+) {
+    let Ok(meta) = std::fs::symlink_metadata(host_path) else {
+        return;
+    };
+    let (target, is_dir) = if meta.file_type().is_symlink() {
+        // Only a symlink resolving inside the workspace is readable in the sandbox; mask its
+        // target. Targets outside the workspace are not mounted at all.
+        let Ok(resolved) = std::fs::canonicalize(host_path) else {
+            return;
+        };
+        let Ok(rel) = resolved.strip_prefix(canonical_root) else {
+            return;
+        };
+        (workspace_root.join(rel), resolved.is_dir())
+    } else {
+        (in_sandbox.to_path_buf(), meta.is_dir())
+    };
+    let path = target.to_string_lossy().into_owned();
+    let mask = if is_dir {
+        SecretMask::Dir(path)
+    } else {
+        SecretMask::File(path)
+    };
+    if !masks.contains(&mask) {
+        masks.push(mask);
+    }
+}
+
+/// Finds repo secret files (`.env`, `.env.*`) and `DENIED_SENSITIVE_PATHS` entries inside the
+/// workspace (up to 3 levels deep, skipping dependency/build dirs) so the sandbox can mask them.
+/// Fails closed when the workspace cannot be read or the scan budget is exhausted.
+pub fn collect_workspace_secret_masks(workspace_root: &str) -> Result<Vec<SecretMask>, String> {
+    let root = PathBuf::from(workspace_root);
+    let canonical_root = std::fs::canonicalize(&root)
+        .map_err(|e| format!("sandbox workspace root {workspace_root} is not readable: {e}"))?;
+    let mut masks = Vec::new();
+    let mut queue: Vec<(PathBuf, usize)> = vec![(PathBuf::new(), 0)];
+    let mut visited = 0usize;
+
+    while let Some((rel_dir, depth)) = queue.pop() {
+        visited += 1;
+        if visited > SECRET_MASK_MAX_DIRS {
+            return Err(format!(
+                "sandbox secret-file scan exceeded {SECRET_MASK_MAX_DIRS} directories under {workspace_root}"
+            ));
+        }
+        let host_dir = canonical_root.join(&rel_dir);
+        let sandbox_dir = root.join(&rel_dir);
+
+        for denied in DENIED_SENSITIVE_PATHS.iter().filter(|d| d.contains('/')) {
+            push_mask(
+                &mut masks,
+                &sandbox_dir.join(denied),
+                &host_dir.join(denied),
+                &canonical_root,
+                &root,
+            );
+        }
+
+        let entries = match std::fs::read_dir(&host_dir) {
+            Ok(entries) => entries,
+            // The child runs as the same uid: a subdirectory the host cannot list is not
+            // listable inside the sandbox either. Only the root itself must be readable.
+            Err(_) if depth > 0 => continue,
+            Err(e) => {
+                return Err(format!(
+                    "sandbox secret-file scan failed for {}: {e}",
+                    host_dir.display()
+                ))
+            }
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            // A directory called `.env` is usually a Python virtualenv, not a dotenv file.
+            let is_dotenv = is_dotenv_file_name(&name) && !file_type.is_dir();
+            if is_dotenv || DENIED_SENSITIVE_PATHS.contains(&name.as_str()) {
+                push_mask(
+                    &mut masks,
+                    &sandbox_dir.join(&name),
+                    &host_dir.join(&name),
+                    &canonical_root,
+                    &root,
+                );
+                continue;
+            }
+            if file_type.is_dir()
+                && depth < SECRET_MASK_MAX_DEPTH
+                && !SECRET_MASK_SKIP_DIRS.contains(&name.as_str())
+            {
+                queue.push((rel_dir.join(&name), depth + 1));
+            }
+        }
+    }
+
+    masks.sort_by(|a, b| a.path().cmp(b.path()));
+    Ok(masks)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SandboxNetworkMode {
+    /// `--unshare-net`, no proxy socket: no network at all (the loopback credential proxy is
+    /// unreachable too).
+    Isolated,
+    /// `--unshare-net` plus the host credential-proxy unix socket bound in: the proxy is the only
+    /// way out.
+    ProxySocketOnly,
+    /// Host network namespace: unrestricted egress that does not have to go through the proxy.
+    Unrestricted,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinuxBwrapPlan {
+    pub args: Vec<String>,
+    pub network_mode: SandboxNetworkMode,
+    /// The sandboxed child can actually reach the credential proxy.
+    pub proxy_reachable: bool,
+    /// The child can reach the network without going through the proxy.
+    pub unrestricted_egress: bool,
+    pub masked_paths: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct LinuxBwrapRequest<'a> {
+    pub workspace_root: &'a str,
+    pub command: &'a str,
+    pub args: &'a [&'a str],
+    pub allow_network: bool,
+    /// Host path of the credential proxy's unix socket. Bound to `SANDBOX_PROXY_SOCKET_MOUNT`
+    /// and exported as `AGENT_OS_PROXY_SOCKET`; pathname sockets stay reachable under
+    /// `--unshare-net`.
+    pub proxy_socket_path: Option<&'a str>,
+    pub scrubbed_env: &'a ScrubbedSandboxEnv,
+}
+
+fn validate_sandbox_abs_path(label: &str, path: &str) -> Result<(), String> {
+    let p = Path::new(path);
+    if path.contains('\0') || !p.is_absolute() {
+        return Err(format!("sandbox {label} must be an absolute path"));
+    }
+    if p.components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(format!("sandbox {label} must not contain '..'"));
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -250,10 +622,30 @@ pub struct OsSandboxStatus {
     pub install_guidance: Vec<String>,
 }
 
+fn escape_seatbelt_regex_literal(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for c in raw.chars() {
+        if ".^$|()[]{}*+?\\".contains(c) {
+            out.push('\\');
+        }
+        if c == '"' {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// macOS Seatbelt profile. Seatbelt applies the last matching rule, so every deny comes after
+/// the workspace/temp allow: vault paths and repo `.env` / `.env.*` files stay unreadable even
+/// inside the workspace. With `allow_network == false` all network is denied except, when
+/// `proxy_loopback_port` is set, outbound connections to that loopback port (the credential
+/// proxy).
 pub fn build_macos_seatbelt_profile(
     workspace_root: &str,
     temp_dir: &str,
     allow_network: bool,
+    proxy_loopback_port: Option<u16>,
 ) -> String {
     let mut lines = vec![
         "(version 1)".to_string(),
@@ -262,69 +654,153 @@ pub fn build_macos_seatbelt_profile(
         "(allow process-exec)".to_string(),
         "(allow process-fork)".to_string(),
         "(allow file-read* (subpath \"/usr\") (subpath \"/System\") (subpath \"/Library\") (subpath \"/bin\") (subpath \"/sbin\"))".to_string(),
+        format!(
+            "(allow file-read* file-write* (subpath \"{}\") (subpath \"{}\"))",
+            workspace_root.replace('\\', "\\\\").replace('"', "\\\""),
+            temp_dir.replace('\\', "\\\\").replace('"', "\\\"")
+        ),
     ];
-
-    for sensitive in DENIED_SENSITIVE_PATHS {
-        lines.push(format!(
-            "(deny file-read* file-write* (regex #\"/{}(/|$)\"))",
-            sensitive
-        ));
-    }
-
-    lines.push(format!(
-        "(allow file-read* file-write* (subpath \"{}\") (subpath \"{}\"))",
-        workspace_root.replace('"', "\\\""),
-        temp_dir.replace('"', "\\\"")
-    ));
 
     if allow_network {
         lines.push("(allow network*)".to_string());
     } else {
         lines.push("(deny network*)".to_string());
+        if let Some(port) = proxy_loopback_port {
+            lines.push(format!(
+                "(allow network-outbound (remote ip \"localhost:{port}\"))"
+            ));
+        }
     }
+
+    for sensitive in DENIED_SENSITIVE_PATHS {
+        lines.push(format!(
+            "(deny file-read* file-write* (regex #\"/{}(/|$)\"))",
+            escape_seatbelt_regex_literal(sensitive)
+        ));
+    }
+    lines.push("(deny file-read* file-write* (regex #\"/\\.env(\\.[^/]*)?$\"))".to_string());
 
     lines.join("\n")
 }
 
-pub fn build_linux_bwrap_args(
-    workspace_root: &str,
-    command: &str,
-    args: &[&str],
-    allow_network: bool,
-) -> Vec<String> {
-    let mut out: Vec<String> = vec![
+/// The only Linux `bwrap` builder: always zero-credential. `--clearenv` drops the inherited
+/// env, then exactly the verified scrubbed env is re-added with `--setenv`. Repo secret files
+/// (`.env`, `.env.*`) and `DENIED_SENSITIVE_PATHS` inside the workspace are masked. Fails
+/// closed when the env carries a credential or the workspace cannot be scanned.
+pub fn build_linux_bwrap_args(request: &LinuxBwrapRequest<'_>) -> Result<LinuxBwrapPlan, String> {
+    verify_zero_credential_env(&request.scrubbed_env.env)?;
+    validate_sandbox_abs_path("workspace root", request.workspace_root)?;
+    if Path::new(request.workspace_root).parent().is_none() {
+        return Err("sandbox workspace root must not be the filesystem root".to_string());
+    }
+    if let Some(socket) = request.proxy_socket_path {
+        validate_sandbox_abs_path("proxy socket path", socket)?;
+    }
+    let masks = collect_workspace_secret_masks(request.workspace_root)?;
+    let workspace = request.workspace_root;
+
+    let mut out: Vec<String> = [
+        "--clearenv",
         "--unshare-pid",
         "--die-with-parent",
         "--new-session",
-        "--ro-bind", "/usr", "/usr",
-        "--ro-bind", "/lib", "/lib",
-        "--ro-bind-try", "/lib64", "/lib64",
-        "--ro-bind", "/bin", "/bin",
-        "--ro-bind", "/sbin", "/sbin",
-        "--proc", "/proc",
-        "--dev", "/dev",
-        "--tmpfs", "/tmp",
-        "--bind", workspace_root, workspace_root,
-        "--chdir", workspace_root,
+        "--ro-bind",
+        "/usr",
+        "/usr",
+        "--ro-bind",
+        "/lib",
+        "/lib",
+        "--ro-bind-try",
+        "/lib64",
+        "/lib64",
+        "--ro-bind",
+        "/bin",
+        "/bin",
+        "--ro-bind",
+        "/sbin",
+        "/sbin",
+        "--proc",
+        "/proc",
+        "--dev",
+        "/dev",
+        "--tmpfs",
+        "/tmp",
+        "--bind",
+        workspace,
+        workspace,
     ]
     .into_iter()
     .map(String::from)
     .collect();
 
-    if !allow_network {
-        out.push("--unshare-net".to_string());
-    } else {
-        out.push("--ro-bind-try".to_string());
-        out.push("/etc/resolv.conf".to_string());
-        out.push("/etc/resolv.conf".to_string());
+    for mask in &masks {
+        match mask {
+            SecretMask::File(path) => {
+                out.extend([
+                    "--ro-bind".to_string(),
+                    "/dev/null".to_string(),
+                    path.clone(),
+                ]);
+            }
+            SecretMask::Dir(path) => {
+                out.extend(["--tmpfs".to_string(), path.clone()]);
+            }
+        }
+    }
+    out.extend(["--chdir".to_string(), workspace.to_string()]);
+
+    for (key, value) in &request.scrubbed_env.env {
+        if key.eq_ignore_ascii_case(SANDBOX_PROXY_SOCKET_ENV) {
+            continue;
+        }
+        out.extend(["--setenv".to_string(), key.clone(), value.clone()]);
     }
 
-    out.push("--".to_string());
-    out.push(command.to_string());
-    for arg in args {
-        out.push((*arg).to_string());
+    if let Some(socket) = request.proxy_socket_path {
+        out.extend([
+            "--bind".to_string(),
+            socket.to_string(),
+            SANDBOX_PROXY_SOCKET_MOUNT.to_string(),
+            "--setenv".to_string(),
+            SANDBOX_PROXY_SOCKET_ENV.to_string(),
+            SANDBOX_PROXY_SOCKET_MOUNT.to_string(),
+        ]);
     }
-    out
+
+    let has_proxy_url = request
+        .scrubbed_env
+        .env
+        .iter()
+        .any(|(k, v)| k.eq_ignore_ascii_case(SANDBOX_PROXY_URL_ENV) && !v.is_empty());
+    let network_mode = if request.allow_network {
+        out.extend([
+            "--ro-bind-try".to_string(),
+            "/etc/resolv.conf".to_string(),
+            "/etc/resolv.conf".to_string(),
+        ]);
+        SandboxNetworkMode::Unrestricted
+    } else {
+        out.push("--unshare-net".to_string());
+        if request.proxy_socket_path.is_some() {
+            SandboxNetworkMode::ProxySocketOnly
+        } else {
+            SandboxNetworkMode::Isolated
+        }
+    };
+    let proxy_reachable = request.proxy_socket_path.is_some()
+        || (network_mode == SandboxNetworkMode::Unrestricted && has_proxy_url);
+
+    out.push("--".to_string());
+    out.push(request.command.to_string());
+    out.extend(request.args.iter().map(|arg| (*arg).to_string()));
+
+    Ok(LinuxBwrapPlan {
+        args: out,
+        network_mode,
+        proxy_reachable,
+        unrestricted_egress: network_mode == SandboxNetworkMode::Unrestricted,
+        masked_paths: masks.iter().map(|m| m.path().to_string()).collect(),
+    })
 }
 
 pub fn build_windows_job_limits(
@@ -351,9 +827,7 @@ pub fn resolve_sandbox_status(
     let (native_backend, install_guidance) = match platform {
         "macos" | "darwin" => (
             "macos-seatbelt".to_string(),
-            vec![
-                "Verify /usr/bin/sandbox-exec is present (bundled with macOS).".to_string(),
-            ],
+            vec!["Verify /usr/bin/sandbox-exec is present (bundled with macOS).".to_string()],
         ),
         "windows" | "win32" => (
             "windows-job-object".to_string(),
@@ -422,8 +896,10 @@ pub fn detect_host_sandbox_status() -> OsSandboxStatus {
     let native_available = match platform {
         "macos" => std::path::Path::new("/usr/bin/sandbox-exec").exists(),
         "windows" => true, // Win32 Job Objects + Restricted Tokens are kernel-native
-        _ => std::path::Path::new("/usr/bin/bwrap").exists()
-            || std::path::Path::new("/bin/bwrap").exists(),
+        _ => {
+            std::path::Path::new("/usr/bin/bwrap").exists()
+                || std::path::Path::new("/bin/bwrap").exists()
+        }
     };
 
     resolve_sandbox_status(platform, configured_tier, native_available)
@@ -541,6 +1017,443 @@ pub mod win32_job {
 mod tests {
     use super::*;
 
+    const SHARED_SECRET_ENV_VECTORS: &str =
+        include_str!("../../../../packages/local-sandbox/fixtures/sandbox-secret-env-vectors.json");
+
+    #[derive(Deserialize)]
+    struct SecretEnvVectorFile {
+        schema: String,
+        vectors: Vec<SecretEnvVector>,
+    }
+
+    #[derive(Deserialize)]
+    struct SecretEnvVector {
+        name: String,
+        value: String,
+        sensitive: bool,
+    }
+
+    fn pair(key: &str, value: &str) -> (String, String) {
+        (key.to_string(), value.to_string())
+    }
+
+    fn clean_env() -> ScrubbedSandboxEnv {
+        scrub_sandbox_env(
+            &[pair("PATH", "/usr/bin")],
+            Some("http://127.0.0.1:8090"),
+            Some("4f3edf983ac636a65a842ce7c78d9aa706d3b113bce9c46f30d7d21715b23b1d"),
+        )
+    }
+
+    struct TempWorkspace(PathBuf);
+
+    impl TempWorkspace {
+        fn new(label: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "agent-os-sbx-{}-{}-{}",
+                label,
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0)
+            ));
+            std::fs::create_dir_all(&dir).expect("create temp workspace");
+            Self(dir)
+        }
+
+        fn path(&self) -> &str {
+            self.0.to_str().expect("utf-8 temp path")
+        }
+
+        fn join(&self, rel: &str) -> PathBuf {
+            rel.split('/')
+                .fold(self.0.clone(), |acc, part| acc.join(part))
+        }
+
+        fn write(&self, rel: &str) -> String {
+            let path = self.join(rel);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+            std::fs::write(&path, "ANTHROPIC_API_KEY=sk-ant-api03-abcdefghijklmnop\n")
+                .expect("write");
+            path.to_string_lossy().into_owned()
+        }
+
+        fn mkdir(&self, rel: &str) -> String {
+            let path = self.join(rel);
+            std::fs::create_dir_all(&path).expect("mkdir");
+            path.to_string_lossy().into_owned()
+        }
+    }
+
+    impl Drop for TempWorkspace {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn request<'a>(
+        workspace_root: &'a str,
+        allow_network: bool,
+        proxy_socket_path: Option<&'a str>,
+        scrubbed_env: &'a ScrubbedSandboxEnv,
+    ) -> LinuxBwrapRequest<'a> {
+        LinuxBwrapRequest {
+            workspace_root,
+            command: "node",
+            args: &["run.mjs"],
+            allow_network,
+            proxy_socket_path,
+            scrubbed_env,
+        }
+    }
+
+    fn flag_triples(args: &[String], flag: &str) -> Vec<(String, String)> {
+        args.windows(3)
+            .filter(|w| w[0] == flag)
+            .map(|w| (w[1].clone(), w[2].clone()))
+            .collect()
+    }
+
+    #[test]
+    fn shared_secret_env_vectors_classify_exactly() {
+        let file: SecretEnvVectorFile =
+            serde_json::from_str(SHARED_SECRET_ENV_VECTORS).expect("vector file must parse");
+        assert_eq!(file.schema, "agent-os-sandbox-secret-env-vectors/1");
+        assert!(file.vectors.len() >= 30);
+
+        let mut mismatches = Vec::new();
+        for v in &file.vectors {
+            if is_sensitive_env_entry(&v.name, &v.value) != v.sensitive {
+                mismatches.push(format!("{} (expected sensitive={})", v.name, v.sensitive));
+            }
+            let single = vec![pair(&v.name, &v.value)];
+            let verdict = verify_zero_credential_env(&single);
+            assert_eq!(verdict.is_err(), v.sensitive, "verify: {}", v.name);
+            if let Err(err) = verdict {
+                assert!(err.contains(SANDBOX_CREDENTIAL_LEAK_BLOCKED));
+                assert!(err.contains(&v.name));
+                if v.value.len() >= 8 {
+                    assert!(!err.contains(&v.value), "error must not echo {}", v.name);
+                }
+            }
+
+            let scrubbed = scrub_sandbox_env(&single, None, None);
+            assert!(scrubbed.zero_secret_verified, "scrub verified: {}", v.name);
+            let kept = scrubbed.env.iter().any(|(k, _)| k == &v.name);
+            let allowlisted = ALLOWED_SANDBOX_BASE_ENV_KEYS
+                .iter()
+                .any(|allowed| allowed.eq_ignore_ascii_case(&v.name));
+            if v.sensitive {
+                assert!(!kept, "scrub must strip {}", v.name);
+                assert!(scrubbed.stripped_keys.contains(&v.name));
+            } else if allowlisted {
+                assert_eq!(scrubbed.env, single, "scrub must keep {}", v.name);
+            }
+        }
+        assert!(
+            mismatches.is_empty(),
+            "misclassified vectors: {mismatches:?}"
+        );
+
+        let all: Vec<(String, String)> = file
+            .vectors
+            .iter()
+            .map(|v| pair(&v.name, &v.value))
+            .collect();
+        let scrubbed = scrub_sandbox_env(&all, None, None);
+        assert!(scrubbed.zero_secret_verified);
+        for v in file.vectors.iter().filter(|v| v.sensitive) {
+            assert!(!scrubbed.env.iter().any(|(k, _)| k == &v.name));
+        }
+        for kept in ["PATH", "Path", "HOME", "LANG", "TERM", "TZ"] {
+            assert!(scrubbed.env.iter().any(|(k, _)| k == kept), "{kept} kept");
+        }
+    }
+
+    #[test]
+    fn secret_env_names_match_case_insensitively() {
+        for name in [
+            "openai_key",
+            "Github_Pat",
+            "agent_os_wallet_pass",
+            "agent_os_treasury_keystore",
+            "mnemonic",
+            "Seed",
+            "secret_key",
+            "my-app.password",
+        ] {
+            assert!(is_sensitive_env_entry(name, "x"), "{name}");
+        }
+        for name in [
+            "path",
+            "Path",
+            "COMPASS_DIR",
+            "PATHEXT",
+            "BYPASS_CACHE_DIR",
+            "PWD",
+            "TASK_LABEL",
+        ] {
+            assert!(!is_sensitive_env_entry(name, "x"), "{name}");
+        }
+    }
+
+    #[test]
+    fn secret_env_values_are_token_anchored() {
+        for value in [
+            "/home/u/task-runner/bin:/usr/bin",
+            "/home/desk-user",
+            "risk-assessment disk-cleanup-abcdefghijklmnop",
+            "mask-abcdefghijklmnopqrstuvwxyz",
+            "4f3edf983ac636a65a842ce7c78d9aa706d3b113",
+            "postgres://db.internal:5432/app",
+            "https://user@example.com/repo.git",
+            "-----BEGIN CERTIFICATE-----\nabc\n-----END CERTIFICATE-----",
+            "-----BEGIN PUBLIC KEY-----\nabc\n-----END PUBLIC KEY-----",
+            "bearer short",
+        ] {
+            assert!(!is_sensitive_env_value(value), "{value}");
+        }
+        for value in [
+            "sk-abcdefghijklmnop",
+            "key=sk-abcdefghijklmnop",
+            "prefix sk-ant-api03-abcdefghijklmnop",
+            "ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+            "https://x:ghp_abcdefghijklmnopqrstuvwxyz@github.com/o/r.git",
+            "glpat-abcdefghijklmnopqrst",
+            "hf_abcdefghijklmnopqrstuvwxyz0123",
+            "xoxb-123456789012-abcdefghijkl",
+            "npm_abcdefghijklmnopqrstuvwxyz0123456789",
+            "xai-abcdefghijklmnopqrstuvwxyz",
+            "AKIAABCDEFGHIJKLMNOP",
+            "authorization: Bearer abcdefghijklmnopqrstuvwxyz0123",
+            "mysql://root:hunter2@127.0.0.1/db",
+            "4f3edf983ac636a65a842ce7c78d9aa706d3b113bce9c46f30d7d21715b23b1d",
+            "0x4f3edf983ac636a65a842ce7c78d9aa706d3b113bce9c46f30d7d21715b23b1d",
+            "-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----",
+            "-----BEGIN RSA PRIVATE KEY-----\nabc",
+            "-----BEGIN ENCRYPTED PRIVATE KEY-----\nabc",
+            "-----BEGIN PGP PRIVATE KEY BLOCK-----\nabc",
+        ] {
+            assert!(is_sensitive_env_value(value), "{value}");
+        }
+    }
+
+    #[test]
+    fn scrub_sandbox_env_strips_secrets_and_allows_scoped_proxy_token() {
+        let raw = vec![
+            pair("PATH", "/home/u/task-runner/bin:/usr/bin"),
+            pair("HOME", "/home/desk-user"),
+            pair("OPENAI_API_KEY", "sk-test1234567890"),
+            pair("GITHUB_TOKEN", "ghp_1234567890abcdef"),
+            pair("AWS_SECRET_ACCESS_KEY", "awssecret"),
+            pair("CONCORDIUM_WALLET_SEED", "word1 word2"),
+            pair("CUSTOM_NOTE", "sk-ant-hiddenkey12345"),
+            pair("SAFE_DISGUISED", "AKIAIOSFODNN7EXAMPLE"),
+            pair("agent_os_session_token", "attacker-planted"),
+            pair("LANG", "en_US.UTF-8"),
+        ];
+
+        let token = "4f3edf983ac636a65a842ce7c78d9aa706d3b113bce9c46f30d7d21715b23b1d";
+        let scrubbed = scrub_sandbox_env(&raw, Some("http://127.0.0.1:8090"), Some(token));
+        assert!(scrubbed.zero_secret_verified);
+        for stripped in [
+            "OPENAI_API_KEY",
+            "GITHUB_TOKEN",
+            "AWS_SECRET_ACCESS_KEY",
+            "CONCORDIUM_WALLET_SEED",
+            "CUSTOM_NOTE",
+            "SAFE_DISGUISED",
+        ] {
+            assert!(
+                scrubbed.stripped_keys.contains(&stripped.to_string()),
+                "{stripped}"
+            );
+        }
+        assert!(scrubbed
+            .env
+            .contains(&pair("PATH", "/home/u/task-runner/bin:/usr/bin")));
+        assert!(scrubbed.env.contains(&pair("HOME", "/home/desk-user")));
+        assert!(scrubbed
+            .env
+            .contains(&pair("AGENT_OS_PROXY_URL", "http://127.0.0.1:8090")));
+        assert!(scrubbed
+            .env
+            .contains(&pair("AGENT_OS_SESSION_TOKEN", token)));
+        assert!(!scrubbed.env.iter().any(|(_, v)| v == "attacker-planted"));
+        assert!(verify_zero_credential_env(&scrubbed.env).is_ok());
+
+        // A provider credential smuggled into a sandbox-owned name is still a leak.
+        let smuggled = vec![pair(
+            "AGENT_OS_SESSION_TOKEN",
+            "sk-ant-api03-abcdefghijklmnop",
+        )];
+        assert!(verify_zero_credential_env(&smuggled).is_err());
+    }
+
+    #[test]
+    fn verify_zero_credential_env_blocks_leaked_key_and_value() {
+        let dirty = vec![
+            pair("PATH", "/usr/bin"),
+            pair("CUSTOM_VAR", "ghp_secretvalue123456"),
+        ];
+        let err = verify_zero_credential_env(&dirty).expect_err("must reject leaked value");
+        assert!(err.contains(SANDBOX_CREDENTIAL_LEAK_BLOCKED));
+        assert!(err.contains("CUSTOM_VAR"));
+        assert!(!err.contains("ghp_secretvalue123456"));
+    }
+
+    #[test]
+    fn macos_seatbelt_denies_vaults_and_dotenv_after_workspace_allow() {
+        let offline = build_macos_seatbelt_profile("/tmp/ws", "/tmp/scratch", false, None);
+        assert!(offline.contains("(deny default)"));
+        assert!(offline.contains("/\\.ssh(/|$)"));
+        assert!(offline.contains("/\\.aws(/|$)"));
+        assert!(offline.contains("/Library/Keychains(/|$)"));
+        assert!(offline.contains("/local-wallet\\.vault\\.json(/|$)"));
+        assert!(offline.contains("/\\.env(\\.[^/]*)?$"));
+        assert!(offline.contains("(subpath \"/tmp/ws\")"));
+        assert!(offline.contains("(deny network*)"));
+        assert!(!offline.contains("network-outbound"));
+
+        // Seatbelt applies the last matching rule: every deny must follow the workspace allow.
+        let allow_idx = offline
+            .find("(subpath \"/tmp/ws\")")
+            .expect("workspace allow");
+        let lines: Vec<&str> = offline.lines().collect();
+        for line in lines.iter().filter(|l| l.starts_with("(deny file-read*")) {
+            assert!(offline.find(line).expect("line") > allow_idx, "{line}");
+        }
+
+        let proxied = build_macos_seatbelt_profile("/tmp/ws", "/tmp/scratch", false, Some(8090));
+        assert!(proxied.contains("(deny network*)"));
+        let deny_idx = proxied.find("(deny network*)").expect("deny");
+        let allow_idx = proxied
+            .find("(allow network-outbound (remote ip \"localhost:8090\"))")
+            .expect("loopback proxy allow");
+        assert!(allow_idx > deny_idx);
+
+        let online = build_macos_seatbelt_profile("/tmp/ws", "/tmp/scratch", true, None);
+        assert!(online.contains("(allow network*)"));
+        assert!(!online.contains("(deny network*)"));
+    }
+
+    #[test]
+    fn linux_bwrap_is_zero_credential_and_masks_repo_secrets() {
+        let ws = TempWorkspace::new("mask");
+        let dotenv = ws.write(".env");
+        let dotenv_local = ws.write(".env.local");
+        let nested = ws.write("packages/app/.env.production");
+        let npmrc = ws.write(".npmrc");
+        let ssh = ws.mkdir(".ssh");
+        let venv = ws.mkdir(".env-not-a-file/.env");
+        ws.write("node_modules/pkg/.env");
+        ws.write("README.md");
+        let template = ws.write(".env.example");
+
+        let env = clean_env();
+        let plan = build_linux_bwrap_args(&request(ws.path(), false, None, &env))
+            .expect("clean env must build args");
+        let args = &plan.args;
+        assert_eq!(args[0], "--clearenv");
+        assert!(args.contains(&"--unshare-pid".to_string()));
+        assert!(args.contains(&"--die-with-parent".to_string()));
+
+        let binds = flag_triples(args, "--bind");
+        assert_eq!(binds[0], (ws.path().to_string(), ws.path().to_string()));
+        let null_binds: Vec<String> = flag_triples(args, "--ro-bind")
+            .into_iter()
+            .filter(|(src, _)| src == "/dev/null")
+            .map(|(_, dest)| dest)
+            .collect();
+        for masked in [&dotenv, &dotenv_local, &nested, &npmrc] {
+            assert!(null_binds.contains(masked), "{masked} must be masked");
+            assert!(plan.masked_paths.contains(masked));
+        }
+        assert!(args.windows(2).any(|w| w[0] == "--tmpfs" && w[1] == ssh));
+        assert!(
+            !plan.masked_paths.contains(&venv),
+            "a .env directory is not a dotenv file"
+        );
+        assert!(!plan.masked_paths.iter().any(|p| p.contains("node_modules")));
+        assert!(!plan.masked_paths.iter().any(|p| p.ends_with("README.md")));
+        assert!(
+            !plan.masked_paths.contains(&template),
+            "committed templates stay readable"
+        );
+        // Masks are applied after the workspace bind they cover.
+        let ws_bind = args.iter().position(|a| a == "--bind").expect("bind");
+        let first_mask = args.iter().position(|a| a == "/dev/null").expect("mask");
+        assert!(first_mask > ws_bind);
+
+        let setenv = flag_triples(args, "--setenv");
+        assert!(setenv.contains(&("PATH".to_string(), "/usr/bin".to_string())));
+        assert!(setenv.iter().any(|(k, _)| k == "AGENT_OS_SESSION_TOKEN"));
+        assert!(!setenv.iter().any(|(k, _)| k == "AGENT_OS_PROXY_SOCKET"));
+
+        assert!(args.contains(&"--unshare-net".to_string()));
+        assert_eq!(plan.network_mode, SandboxNetworkMode::Isolated);
+        assert!(
+            !plan.proxy_reachable,
+            "loopback proxy is unreachable under --unshare-net"
+        );
+        assert!(!plan.unrestricted_egress);
+        assert_eq!(&args[args.len() - 3..], ["--", "node", "run.mjs"]);
+    }
+
+    #[test]
+    fn linux_bwrap_proxy_socket_and_network_modes_are_reported_honestly() {
+        let ws = TempWorkspace::new("net");
+        let env = clean_env();
+
+        let socket_path = ws.0.join("proxy.sock");
+        let socket = socket_path.to_str().expect("utf-8");
+        let plan = build_linux_bwrap_args(&request(ws.path(), false, Some(socket), &env))
+            .expect("socket plan");
+        assert!(plan.args.contains(&"--unshare-net".to_string()));
+        assert!(flag_triples(&plan.args, "--bind")
+            .contains(&(socket.to_string(), SANDBOX_PROXY_SOCKET_MOUNT.to_string())));
+        assert!(flag_triples(&plan.args, "--setenv").contains(&(
+            SANDBOX_PROXY_SOCKET_ENV.to_string(),
+            SANDBOX_PROXY_SOCKET_MOUNT.to_string()
+        )));
+        assert_eq!(plan.network_mode, SandboxNetworkMode::ProxySocketOnly);
+        assert!(plan.proxy_reachable);
+        assert!(!plan.unrestricted_egress);
+
+        let online =
+            build_linux_bwrap_args(&request(ws.path(), true, None, &env)).expect("online plan");
+        assert!(!online.args.contains(&"--unshare-net".to_string()));
+        assert_eq!(online.network_mode, SandboxNetworkMode::Unrestricted);
+        assert!(online.proxy_reachable);
+        assert!(online.unrestricted_egress);
+        assert_eq!(online.args[0], "--clearenv");
+
+        assert!(
+            build_linux_bwrap_args(&request(ws.path(), false, Some("proxy.sock"), &env)).is_err()
+        );
+    }
+
+    #[test]
+    fn linux_bwrap_fails_closed() {
+        let ws = TempWorkspace::new("closed");
+        let dirty = ScrubbedSandboxEnv {
+            env: vec![pair("OPENAI_API_KEY", "sk-123456")],
+            stripped_keys: vec![],
+            zero_secret_verified: false,
+        };
+        let err = build_linux_bwrap_args(&request(ws.path(), false, None, &dirty))
+            .expect_err("dirty env must fail closed");
+        assert!(err.contains(SANDBOX_CREDENTIAL_LEAK_BLOCKED));
+
+        let env = clean_env();
+        assert!(build_linux_bwrap_args(&request("relative/ws", false, None, &env)).is_err());
+        assert!(build_linux_bwrap_args(&request("/", false, None, &env)).is_err());
+        let missing = ws.0.join("does-not-exist");
+        let missing = missing.to_str().expect("utf-8");
+        assert!(build_linux_bwrap_args(&request(missing, false, None, &env)).is_err());
+    }
+
     #[cfg(windows)]
     #[test]
     fn windows_kernel_job_object_creates_and_sets_limits() {
@@ -548,34 +1461,6 @@ mod tests {
         let job = win32_job::LiveWindowsJob::create(&limits)
             .expect("Win32 CreateJobObjectW + SetInformationJobObject must succeed");
         drop(job);
-    }
-
-    #[test]
-    fn macos_seatbelt_denies_vaults_and_toggles_network() {
-        let offline = build_macos_seatbelt_profile("/tmp/ws", "/tmp/scratch", false);
-        assert!(offline.contains("(deny default)"));
-        assert!(offline.contains("/.ssh(/|$)"));
-        assert!(offline.contains("/.aws(/|$)"));
-        assert!(offline.contains("/Library/Keychains(/|$)"));
-        assert!(offline.contains("/local-wallet.vault.json(/|$)"));
-        assert!(offline.contains("(subpath \"/tmp/ws\")"));
-        assert!(offline.contains("(deny network*)"));
-
-        let online = build_macos_seatbelt_profile("/tmp/ws", "/tmp/scratch", true);
-        assert!(online.contains("(allow network*)"));
-        assert!(!online.contains("(deny network*)"));
-    }
-
-    #[test]
-    fn linux_bwrap_scopes_workspace_and_unshares_network() {
-        let args = build_linux_bwrap_args("/home/dev/project", "node", &["test.mjs"], false);
-        assert!(args.contains(&"--unshare-pid".to_string()));
-        assert!(args.contains(&"--die-with-parent".to_string()));
-        assert!(args.contains(&"--unshare-net".to_string()));
-        assert!(args.contains(&"--tmpfs".to_string()));
-        let bind_idx = args.iter().position(|a| a == "--bind").expect("bind flag");
-        assert_eq!(args[bind_idx + 1], "/home/dev/project");
-        assert_eq!(args[bind_idx + 2], "/home/dev/project");
     }
 
     #[test]
@@ -597,74 +1482,15 @@ mod tests {
         let status = resolve_sandbox_status("linux", OsSandboxTier::OsNativeStrict, false);
         assert!(!status.ok);
         assert_eq!(status.active_tier, OsSandboxTier::OsNativeStrict);
-        assert!(status.error.as_deref().unwrap_or("").contains("Fail-closed"));
+        assert!(status
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("Fail-closed"));
         assert!(!status.install_guidance.is_empty());
 
         let fallback = resolve_sandbox_status("linux", OsSandboxTier::OsNative, false);
         assert!(fallback.ok);
         assert_eq!(fallback.active_tier, OsSandboxTier::Snapshot);
-    }
-
-    #[test]
-    fn scrub_sandbox_env_strips_secrets_and_allows_scoped_proxy_token() {
-        let raw = vec![
-            ("PATH".to_string(), "/usr/bin".to_string()),
-            ("HOME".to_string(), "/home/dev".to_string()),
-            ("OPENAI_API_KEY".to_string(), "sk-test1234567890".to_string()),
-            ("GITHUB_TOKEN".to_string(), "ghp_1234567890abcdef".to_string()),
-            ("AWS_SECRET_ACCESS_KEY".to_string(), "awssecret".to_string()),
-            ("CONCORDIUM_WALLET_SEED".to_string(), "word1 word2".to_string()),
-            ("CUSTOM_NOTE".to_string(), "sk-ant-hiddenkey12345".to_string()),
-            ("SAFE_DISGUISED".to_string(), "AKIAIOSFODNN7EXAMPLE".to_string()),
-            ("LANG".to_string(), "en_US.UTF-8".to_string()),
-        ];
-
-        let scrubbed = scrub_sandbox_env(&raw, Some("http://127.0.0.1:8090"), Some("ephemeral-tok"));
-        assert!(scrubbed.zero_secret_verified);
-        assert!(scrubbed.stripped_keys.contains(&"OPENAI_API_KEY".to_string()));
-        assert!(scrubbed.stripped_keys.contains(&"GITHUB_TOKEN".to_string()));
-        assert!(scrubbed.stripped_keys.contains(&"AWS_SECRET_ACCESS_KEY".to_string()));
-        assert!(scrubbed.stripped_keys.contains(&"CONCORDIUM_WALLET_SEED".to_string()));
-        assert!(scrubbed.stripped_keys.contains(&"CUSTOM_NOTE".to_string()));
-        assert!(scrubbed.stripped_keys.contains(&"SAFE_DISGUISED".to_string()));
-        assert!(scrubbed.env.iter().any(|(k, v)| k == "PATH" && v == "/usr/bin"));
-        assert!(scrubbed.env.iter().any(|(k, v)| k == "AGENT_OS_PROXY_URL" && v == "http://127.0.0.1:8090"));
-        assert!(scrubbed.env.iter().any(|(k, v)| k == "AGENT_OS_SESSION_TOKEN" && v == "ephemeral-tok"));
-        assert!(verify_zero_credential_env(&scrubbed.env).is_ok());
-    }
-
-    #[test]
-    fn verify_zero_credential_env_blocks_leaked_key_and_value() {
-        let dirty = vec![
-            ("PATH".to_string(), "/usr/bin".to_string()),
-            ("CUSTOM_VAR".to_string(), "ghp_secretvalue123456".to_string()),
-        ];
-        let err = verify_zero_credential_env(&dirty).expect_err("must reject leaked value");
-        assert!(err.contains(SANDBOX_CREDENTIAL_LEAK_BLOCKED));
-        assert!(err.contains("CUSTOM_VAR"));
-        assert!(!err.contains("ghp_secretvalue123456"));
-    }
-
-    #[test]
-    fn linux_bwrap_zero_cred_emits_clearenv_and_fails_closed() {
-        let clean = scrub_sandbox_env(
-            &[("PATH".to_string(), "/usr/bin".to_string())],
-            Some("http://127.0.0.1:8090"),
-            Some("tok"),
-        );
-        let args = build_linux_bwrap_args_zero_cred("/tmp/ws", "node", &["run.mjs"], false, &clean)
-            .expect("clean env must build args");
-        assert_eq!(args[0], "--clearenv");
-        assert!(args.contains(&"--setenv".to_string()));
-        assert!(args.contains(&"AGENT_OS_SESSION_TOKEN".to_string()));
-
-        let dirty = ScrubbedSandboxEnv {
-            env: vec![("OPENAI_API_KEY".to_string(), "sk-123456".to_string())],
-            stripped_keys: vec![],
-            zero_secret_verified: false,
-        };
-        let err = build_linux_bwrap_args_zero_cred("/tmp/ws", "node", &["run.mjs"], false, &dirty)
-            .expect_err("dirty env must fail closed");
-        assert!(err.contains(SANDBOX_CREDENTIAL_LEAK_BLOCKED));
     }
 }
