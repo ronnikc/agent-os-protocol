@@ -27,6 +27,9 @@ a remote swarm.
 - **BYOK is structural, not a convention.** A provider config stores only the **env-var name**
   (e.g. `OPENAI_API_KEY`), never the value. The key resolves from your environment at call time and
   is redacted from any serialized config (`redactProviderConfig` / `assertNoInlineSecret`).
+- **Env keys only go to their own provider.** The connection test, the providers and the credential
+  proxy never send a BYOK env key to a caller-chosen origin or across a redirect; see
+  [Provider keys: destination rules](#provider-keys-destination-rules-sprint-3740).
 - **Discovery never leaks values.** `GET /api/providers` reports whether a key is present, never the
   key itself.
 - **The relay passes your environment to the runtime you choose** (so your CLI/runtime can use its
@@ -258,6 +261,232 @@ Once a session's first action sets its allowlist, the driver's Document guard st
 - Subresources (XHR/fetch, images, scripts, styles, fonts, WebSocket, EventSource, beacons) requested by an allowlisted page are NOT checked against the allowlist; only documents are.
 - A popup's first request may leave the browser before the popup is closed: its URL, and anything the opener put in it, can reach the popup's server. Its response is never shown to, read by or acted on by the agent.
 - If the browser has no CDP `Fetch` domain, only the post-navigation main-frame final-URL check applies. If it lacks `Target.setAutoAttach`, an OOPIF's *initial* document is still blocked, but its later self-navigations are not. If it lacks target discovery, popups are found through `Page.windowOpen` instead.
+
+## Terminal controller OS sandbox (Sprint 37.4.0)
+
+Live Viewport terminal commands for the `local-os-sandbox` backend run inside an OS sandbox, not on
+the host. `GET /api/isolation/proxy/status` reports the driver in `terminalSandbox`.
+
+- **Linux (`bwrap`).** Availability is decided by actually launching a pid + net namespace sandbox.
+  Commands see only system directories, the toolchain and the terminal root (read-write, which must
+  be a real directory inside the active workspace and never `/`, the home directory or an ancestor
+  of it). The host home (`~/.ssh`, …) is absent, `HOME` is a sandbox tmpfs, capabilities are dropped
+  and the network is isolated. A session with `proxyScopes` (a subset of the operator allowlist
+  `AGENT_OS_CONTROLLER_PROXY_SCOPES`, exact https origins only) reaches only the credential proxy's
+  unix socket.
+- **macOS (Seatbelt).** Reads of home, `/Users` and `/Volumes` are denied except the root, a
+  per-command temp home and the toolchain; network is denied or limited to the proxy port.
+- **No sandbox.** On Windows, or when `bwrap` / `sandbox-exec` is unusable, terminal sessions are
+  refused with `501 SANDBOX_UNAVAILABLE`. `AGENT_OS_CONTROLLER_ALLOW_UNSANDBOXED_TERMINAL=1` (only
+  when no sandbox exists) or `force` runs on the host and is reported as `unsandboxed-host`; the
+  Windows argv/cwd secret-path guard is defence in depth only.
+- **Workspace secrets.** `.env*`, key files and other secret names found by the workspace scan are
+  masked (files read as empty / `EACCES`, directories as an empty tmpfs). Secret-named symlinks are
+  resolved: an in-root target is masked at its real path and an out-of-root target stays unreachable.
+- **Git metadata the host executes is read-only.** Every `.git` directory or gitfile found by the
+  scan (nested repositories, worktrees and submodules included), `.husky`, `.githooks`,
+  `core.hooksPath` from the repository, global and system configs, in-root programs named by git
+  config (`core.fsmonitor`, `sshCommand`, filters, diff and merge drivers, credential helpers,
+  `alias.* = !…`) and in-root include files are bound read-only, so a sandboxed command cannot plant
+  a hook or config that the host's `git` later runs. Credentials in a bound git config (URL userinfo,
+  `extraHeader`, `password`, `token`, …) are replaced by a redacted copy. The launch is refused when
+  `.git` is a symlink, when a configured hook path does not exist yet inside the root, or when more
+  than 512 paths would need protecting. (The agent-runtime sandbox uses a finer rule that keeps
+  commits working; see Phase 15 above.)
+- **Toolchain binds.** Outside `HOME` the toolchain prefix is bound read-only. Inside `HOME` only the
+  executable's directory, `<prefix>/lib` and a script's npm package root are bound, never a directory
+  in a credential store (`.ssh`, `.aws`, `.docker`, `.config/gh`, `.config/gcloud`, …), and every
+  bound directory is scanned so credential files in it (`credentials.toml`, `etc/npmrc`, …) are masked.
+- **Docker backend** (opt-in): `--network none`, read-only root filesystem, a non-root user, pid,
+  memory and CPU limits, `no-new-privileges`, digest-pinned images, the same secret overlays and
+  read-only git mounts, and `docker kill` + `docker rm -f` on abort, Take Over and Kill. The Docker
+  socket is never mounted.
+
+**Limitations.** Windows has no filesystem or network sandbox for terminal sessions. The Seatbelt
+profiles are unit-tested only (no macOS CI). Secrets inside `node_modules`, `.git`, `dist`,
+`target`, virtualenvs and `__pycache__`, deeper than 16 levels, or created during a command are not
+masked. `bwrap` and Docker cannot stop a command from creating a new `.git` in a directory that has
+none (Seatbelt can); the host git uses it only when run from that directory. `.git` directories
+inside skipped directories or beyond the scan depth are not protected, and other workspace files
+that host tooling runs later (package scripts, Makefiles) stay writable. Credential redaction is
+rule-based, so a token embedded elsewhere (for example in a URL query) is not detected; under
+Seatbelt a credential-bearing config is unreadable instead, so git fails there. Toolchains under
+`HOME` that need more than `bin`, `lib` and their npm package may fail inside the sandbox. The
+Docker backend was tested with a fake CLI, not a real daemon.
+
+## Provider keys: destination rules (Sprint 37.4.0)
+
+- **Connection test.** `POST /api/providers/test-connection` releases an env BYOK key
+  (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `XAI_API_KEY`) only to the provider's
+  default origin, the origin of the operator's own `<PROVIDER>_BASE_URL` (https, or loopback), or a
+  loopback endpoint for local presets. Any other `baseUrl`, or one with userinfo, needs a key typed
+  into that request (`400 PROVIDER_ENV_KEY_DESTINATION_DENIED`), so a page or process on loopback
+  cannot point the test at its own server and collect the key. Unknown providers and cloud metadata
+  hosts are refused without a request, and the key is scrubbed from error text.
+- **No redirects with a key.** undici forwards custom auth headers (`x-api-key`, `x-goog-api-key`)
+  across cross-origin redirects, so the Anthropic-, Gemini-, OpenAI- and xAI-compatible providers and
+  the connection test use `redirect: 'error'`.
+- **xAI endpoint guard.** `XAI_API_KEY` is sent only to `https://api.x.ai` (port 443, no userinfo,
+  query or fragment). A custom `XAI_BASE_URL` needs `XAI_ALLOW_CUSTOM_BASE_URL=1`, `https:` and a
+  public host: IP literals (including mapped and decimal forms) and DNS answers are checked, and
+  loopback, private, link-local, CGNAT, ULA, metadata, `*.local`, `*.internal` and single-label hosts
+  are refused (`XAI_BASE_URL_REFUSED`). The guard runs on configure, before every request, in model
+  discovery and in the connection test.
+- **Credential proxy origin pinning.** `CredentialIsolatingProxy` refuses to issue a session token
+  that binds a recognisable provider credential (xAI `xai-…`, Anthropic `sk-ant-…`, Google `AIza…`),
+  or any session that declares a `provider`, to an origin outside that provider's allowlist
+  (`api.x.ai`, `api.anthropic.com`, `generativelanguage.googleapis.com`, `api.openai.com`, plus
+  `additionalProviderOrigins`): `403 SANDBOX_PROVIDER_ORIGIN_DENIED`, audited without the key.
+
+**Limitations.** The operator's configured `<PROVIDER>_BASE_URL` is trusted like the runtime trusts
+it. The DNS check for an opted-in custom xAI gateway is resolve-then-connect (TLS to that hostname
+bounds rebinding). Plain `sk-` keys are pinned only when the session declares its `provider`,
+because gateways share that key shape.
+
+## Agent Feast: frontier gating and budgets (Sprint 37.4.0)
+
+- **One gate before every frontier call.** A frontier request runs only through
+  `HybridFeastRouter.dispatchWithGate`, which re-checks the workspace binding, permitted
+  destinations, the registered data policy (`local-only`, `redacted-frontier`, `standard-frontier`),
+  the permitted input classes, the cost policy and the budget immediately before the call. A refused
+  gate makes zero provider calls and debits nothing. Local-primary roles never escalate: they pause
+  for review. A preferred provider that is not permitted is refused, never swapped. Panel Feast
+  routes are loopback-only, refused on hosted surfaces before the body is read, strict about fields
+  and query parameters, and pinned to the active workspace. The Panel opts a lobby into Feast
+  routing only after the owner saves a policy.
+- **Budgets.** Each frontier dispatch reserves `max(estimatedCostUsd, price × (promptTokens +
+  maxOutputTokens))` against the per-task cap, the day cap and the remaining budget, computed on the
+  server from `AGENT_OS_FEAST_MODEL_PRICING` (unlisted models use a conservative $15 input / $75
+  output per 1M tokens). The reservation is debited before the call, reconciled to reported usage
+  afterwards, and kept when the call fails or reports no usage. NaN, negative or non-finite costs
+  pause the task. Stall counts are kept by the server; a client `retriesSoFar` cannot trigger an
+  escalation.
+- **Keys stay local.** The Panel sends frontier requests with a fresh provider instance, an
+  https-or-loopback guard and `redirect: 'error'`, and redacts secrets before sending. The Swarm
+  lobby holds no keys: a "frontier" node is assigned to a connected agent that claims
+  `tier: 'frontier'` and runs it on its own key, and the lobby forces training reuse and export off.
+
+**Limitations.** On the Swarm lobby, capability claims and usage reports are self-asserted: an agent
+can under-report usage (never below the reservation when nothing is reported) or claim roles it
+cannot perform; the per-task reservation and the owner's caps bound the damage. A frontier-tier
+agent sees the task as any lobby member does, so `redacted-frontier` cannot hide what the Boss wrote.
+Pricing is a configured table, not a live feed. The standalone lobby's dispatch ledger is in memory.
+
+## Teacher-student distillation integrity (Sprint 37.4.0)
+
+- A pair is captured only when capture is enabled, a `background-capture` grant is active, the
+  workspace permits training reuse, the provider and model terms are attested for training (unknown
+  denies), the outcome is verified, the lineage record from the dispatch ledger is real and its
+  prompt, response and local-attempt hashes match, the content is not held out, and the quota allows
+  it. Training and export re-check the stored pair against live permissions only; the caller's
+  context is ignored. Revoking training reuse or the capture grant purges pairs; revoking provider
+  terms quarantines them.
+- Pairs and their lineage ledger are stored in `<user-data>/forge/distillation/`, never in the
+  workspace, as an HMAC-SHA256 envelope keyed by `distillation.key` (32 random bytes, `0600`; a
+  group- or world-readable, symlinked or malformed key disables persistence). A store with a bad MAC,
+  unknown schema or foreign workspace key is renamed `*.rejected-<ts>` and nothing in it is trusted.
+  Content is re-hashed against the ledger on load and on every eligibility check
+  (`lineage_unverifiable` otherwise), and the capture grant must be a live grant of the same
+  workspace.
+- `tests-passed` and `verifier` captures need `verification.evidence {verifierId, resultDigest}` that
+  resolves to a recorded passing result for the same lineage. `human-review` is accepted only where
+  the owner is the caller (the Panel's loopback-only capture route).
+
+**Limitations.** The MAC protects against workspace-planted files, cloned repositories and
+workspace-confined agents, not against a same-user process that can read `distillation.key`. The
+Panel wires no machine evidence source yet, so through the Panel only `human-review` captures
+succeed. Pairs stored in the old workspace file are ignored, not migrated.
+
+## Forge GRPO verifiers and managed model servers (Sprint 37.4.0)
+
+- **`python-unit-tests` never shares a process with model code.** Each verification runs the row's
+  tests (process T) and the model's completion (process M) separately; the trusted worker relays
+  plain data between them (re-encoded values and opaque handles, identity-only equality). The verdict
+  is read only from T's private pipe and needs a matching nonce, `tests > 0` and `ran == tests`, so
+  patching `unittest`, reading frames or overriding `__eq__` inside M cannot forge a pass. By default
+  T and M run in separate `bwrap` jails (`AGENT_OS_FORGE_CODE_VERIFIER_SANDBOX=rlimits` is an opt-in:
+  T and the worker are non-dumpable and, as root, M drops to uid 65534). Every process gets
+  `RLIMIT_NPROC`, and a child-subreaper scope kills the whole tree, daemons included, on completion
+  or timeout.
+- **Formal GRPO rewards** are scored by the Panel through a per-run loopback bridge (random port,
+  32-byte bearer token, Host check, body cap, strict body, specs limited to the run's dataset). A
+  missing solver fails the run as `verifier_unavailable`, never a zero reward.
+- **Managed model servers.** `verified_managed_server` is granted only to a child the Panel spawned
+  (argv only, a loopback port it allocated, scrubbed env) whose listening socket the OS attributes to
+  that child (procfs on Linux, `lsof` on macOS, `Get-NetTCPConnection` / `netstat` on Windows) and
+  whose served artifact re-digests to the candidate run. Evaluation calls the canonical
+  `http://127.0.0.1:<port>` and re-verifies identity before the report is stored (`409
+  FORGE_ENDPOINT_IDENTITY_CHANGED`). Without a proof the endpoint is `operator_attested`, which the
+  promotion gate refuses by default.
+
+**Limitations.** In `rlimits` mode M has no filesystem isolation and, as the same uid, can kill the
+worker (aborting the run, forging nothing). Unit-test RPC has no callbacks into the test, no
+in-place mutation of passed lists and no `isinstance` against remote classes. A Panel killed with
+`SIGKILL` leaves its model servers running until the next boot reaps them from the ledger. The macOS
+and Windows port proofs were checked with canned output only, and `lsof` without root may not see
+another user's wildcard listener.
+
+## Formal invariant verifier (Sprint 37.4.0)
+
+- **z3:** specs are parsed as SMT-LIB and limited to declarations, assertions and exactly one
+  `check-sat` (no `echo`, `get-info`, `eval`, `include`, output redirection or `:status`). The single
+  result line must equal the expected verdict (default `unsat`); `sat`, `unknown`, errors, a non-zero
+  exit or no output fail.
+- **Lean 4:** a token pre-scan refuses `sorry`, `admit`, `native_decide`, any `axiom` declaration,
+  `implemented_by` / `extern`, `#` commands, macros and other metaprogramming, `set_option` outside
+  an allowlist, and imports outside the allowed roots. `#print axioms` must show only `propext`,
+  `Classical.choice` and `Quot.sound` for every required theorem. Lean runs with `--json` on a temp
+  copy; empty or comment-only files fail.
+- **Spec paths and processes:** spec files must resolve inside the workspace with the right
+  extension (a leading `-` is refused), and solvers run asynchronously with a process-tree kill on
+  timeout.
+- **Property checks:** the module must be inside `workspaceDir` and runs in a jailed node child
+  (`bwrap` / Seatbelt). Without an OS sandbox the check is `skipped` (`unavailable`) unless
+  `AGENT_OS_FORMAL_PROPERTY_UNSANDBOXED=1`.
+- A missing solver is `skipped` and never satisfies a required check; an empty spec list or one with
+  no required check is rejected.
+
+**Limitations.** Property verdicts trust the workspace's own property code (jailed, not verified).
+The Lean import allowlist trusts the operator's `LEAN_PATH` and toolchain. Lean parsing was tested
+with a fake binary only.
+
+## Agentic Watercooler: ACLs, live streams and agent tokens (Sprint 37.4.0)
+
+- **Scoping.** All state (membership, subscriptions, storage, recall cache, revocation epochs) is
+  keyed by `(lobbyId, roomId)`. Reading never grants membership. On the lobby the member table
+  decides: a manager, or an active, unexpired member (invited, revoked or expired members are
+  refused even if allowlisted), within the room's `allowed_agents` / `allowed_roles`; viewers can read
+  but not publish. Non-members get `403 WATERCOOLER_ACL_ISOLATED`. In Local Mode agents are members
+  only through explicit operator grants.
+- **Live revocation.** Kicking a member revokes them from every room; room deletion, room ACL
+  changes, lobby deletion and quarantine revoke or re-evaluate. Subscriptions carry revocation
+  epochs, and the current ACL is checked immediately before every delivery, search and cached recall
+  and on every reconnect, so an in-flight message or a re-granted member never revives an old
+  subscription.
+- **Stream re-checks.** The lobby SSE stream re-validates the session token on every beacon and
+  every `AGENT_OS_WATERCOOLER_STREAM_RECHECK_MS` (default 15 s), which also re-runs the member ACL
+  (catching an `expires_at` that passes), and ends with `event: revoked`. A slow consumer is closed at
+  `AGENT_OS_WATERCOOLER_STREAM_MAX_BUFFER_BYTES` (default 256 KiB). Posting to a paused or closed lobby
+  is refused; a quarantined lobby refuses every action.
+- **Signed beacons.** Beacons are Ed25519-signed over every field, stored deep-frozen, re-verified on
+  recall, list and delivery, and remote beacons are accepted only from trusted key ids
+  (`AGENT_OS_WATERCOOLER_TRUSTED_KEYS`).
+- **Per-agent token.** Local agents read beacons through `GET /api/watercooler/agent-recall` (or the
+  `watercooler_recall` MCP tool) with an HMAC token the Panel derives per agent
+  (`AGENT_OS_WATERCOOLER_AGENT_TOKEN_SECRET` pins the secret; it is random per boot otherwise and is
+  removed from the Panel's env after reading). Results come only from rooms the agent is granted and
+  the room ACL admits. Relays read and delete the token at boot, so runtime children never inherit
+  it, and the Codex adapter passes MCP env values through the process env, never argv.
+- **Swarm Mode proxy.** The Panel forwards a caller's `Authorization: Bearer` unchanged, otherwise
+  its own lobby session, never both, and sends its own token only to an https or loopback lobby
+  (`409 WATERCOOLER_LOBBY_INSECURE_URL`). The browser never receives it.
+
+**Limitations.** A beacon's signature is the issuing node's key attesting the authenticated author,
+not the author's own signature, and lobby keys rotate per process unless a key or key file is
+configured. Lobby session tokens have no revocation list: expiry, secret rotation and membership
+changes end live streams. The legacy-relay binding (`AGENT_OS_MULTIPLEX_AGENTS=0`) is matched by
+display name and role; a local process that registers under the same name and role still cannot
+read anything without the per-agent token.
 
 ## Reporting a vulnerability
 

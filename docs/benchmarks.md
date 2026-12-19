@@ -37,16 +37,18 @@ The benchmark boots the real Panel server and pairs the operator when session st
   - Terminal: a real `node slow.js` child process in the workspace. Its process group is killed before (b).
 - **Computer** is measured only on a host with a native OS bridge. Otherwise the row reports the honest `501 COMPUTER_DRIVER_UNAVAILABLE` probe reason.
 
-Reference run (`2026-12-19T18:44:40Z` · `linux/x64 6.18.44-fc-v3140` · `Intel(R) Xeon(R) Processor @ 2.10GHz` × 4 · `15.7 GB` RAM · Node.js `v22.23.5`, 200 iterations per row, operator paired via cookie):
+Reference run (`2026-12-19T20:19:25Z` · `linux/x64 6.18.44-fc-v3140` · `Intel(R) Xeon(R) Processor @ 2.10GHz` × 4 · `15.7 GB` RAM · Node.js `v22.23.5` · headless container, no `DISPLAY`; 200 iterations per row, `--report-only`). The benchmark paired the operator with the code the Panel printed to its stdout (`POST /api/workbench/operator/pair`) and sent the returned secret in the `X-Agent-OS-Operator-Session` header. Terminal rows ran inside the Linux `bwrap` terminal sandbox (bubblewrap 0.9.0); the benchmark sets `AGENT_OS_CONTROLLER_ALLOW_UNSANDBOXED_TERMINAL=1`, so on a host without a sandbox they run on the host instead.
 
 | Controller | Metric | n | p50 | p95 | p99 | Max | Budget Gate |
 |---|---|---:|---:|---:|---:|---:|---:|
 | **Computer** | — | — | — | — | — | — | not measurable on this host: `501 COMPUTER_DRIVER_UNAVAILABLE` (no graphical session, `DISPLAY` not set) |
-| **Browser** | (a) request → suspension acknowledged | 200 | **2.685 ms** | **5.104 ms** | **8.059 ms** | 19.901 ms | `< 100 ms` (pass) |
-| **Browser** | (b) request → in-flight action aborted and settled | 200 | **4.457 ms** | **7.279 ms** | **16.068 ms** | 20.821 ms | `< 100 ms` (pass) |
-| **Browser** | (b′) request → CDP target receives `Page.stopLoading` | 200 | **0.850 ms** | **1.471 ms** | **3.054 ms** | 3.509 ms | `< 100 ms` (pass) |
-| **Terminal** | (a) request → suspension acknowledged | 200 | **5.504 ms** | **8.958 ms** | **9.719 ms** | 12.090 ms | `< 100 ms` (pass) |
-| **Terminal** | (b) request → in-flight process killed and settled | 200 | **9.486 ms** | **13.583 ms** | **16.226 ms** | 19.251 ms | `< 100 ms` (pass) |
+| **Browser** | (a) request → suspension acknowledged | 200 | **2.488 ms** | **4.246 ms** | **5.822 ms** | 7.443 ms | `< 100 ms` (pass) |
+| **Browser** | (b) request → in-flight action aborted and settled | 200 | **4.251 ms** | **7.117 ms** | **9.945 ms** | 21.607 ms | `< 100 ms` (pass) |
+| **Browser** | (b′) request → CDP target receives `Page.stopLoading` | 200 | **0.884 ms** | **1.650 ms** | **2.514 ms** | 3.684 ms | `< 100 ms` (pass) |
+| **Terminal** | (a) request → suspension acknowledged | 200 | **6.194 ms** | **9.544 ms** | **10.456 ms** | 10.854 ms | `< 100 ms` (pass) |
+| **Terminal** | (b) request → in-flight process killed and settled | 200 | **10.096 ms** | **14.551 ms** | **15.753 ms** | 16.929 ms | `< 100 ms` (pass) |
+
+The browser rows use a loopback fake CDP browser (real WebSocket JSON-RPC frames), not Chromium, so they measure the Panel and driver path, not a browser's own stop latency.
 
 ### In-process state flip with simulated 15 ms drivers (diagnostic only)
 
@@ -56,9 +58,9 @@ Same host and run, 200 iterations per controller:
 
 | Controller | Iterations | p50 Latency | p95 Latency | p99 Latency | Max Latency | Budget Gate |
 |---|---:|---:|---:|---:|---:|---:|
-| **Computer** | 200 | **1.360 ms** | **3.239 ms** | **4.243 ms** | 6.583 ms | `< 100 ms` |
-| **Browser** | 200 | **1.322 ms** | **2.668 ms** | **4.269 ms** | 6.081 ms | `< 100 ms` |
-| **Terminal** | 200 | **1.361 ms** | **5.136 ms** | **6.041 ms** | 47.879 ms | `< 100 ms` |
+| **Computer** | 200 | **1.359 ms** | **2.533 ms** | **3.662 ms** | 4.013 ms | `< 100 ms` |
+| **Browser** | 200 | **1.282 ms** | **2.544 ms** | **3.714 ms** | 4.562 ms | `< 100 ms` |
+| **Terminal** | 200 | **1.256 ms** | **3.855 ms** | **5.188 ms** | 9.021 ms | `< 100 ms` |
 
 An earlier in-process state-flip run (`2026-12-19T16:09:02Z` · `win32/x64 10.0.26300` · `AMD Ryzen 5 5600H with Radeon Graphics` · Node.js `v24.14.0`) used only 10 iterations, so its p95, p99 and max were the same sample. It measured 1.2–1.6 ms for all three controllers.
 
