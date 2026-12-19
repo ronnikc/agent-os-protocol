@@ -123,11 +123,39 @@ export interface FakePageSpec {
   /** Never fire `Page.loadEventFired`. */
   neverLoad?: boolean;
   elements?: FakeElementSpec[];
+  /** In-process subframe documents requested after commit (`Fetch.requestPaused` with a subframe `frameId` on the page session). */
+  subframes?: string[];
+  /**
+   * Out-of-process iframes: the initial document is paused on the PARENT session (frameId = the
+   * OOPIF target id, like Chromium); if continued and auto-attach is on, the child is attached
+   * (`Target.attachedToTarget` type `iframe`, `waitingForDebugger`) and, once resumed, navigates
+   * itself to `navigatesTo` through its OWN session.
+   */
+  oopifs?: Array<{ url: string; navigatesTo?: string }>;
+  /** A dedicated worker is auto-attached (waiting for the debugger) after commit. */
+  worker?: boolean;
+  /**
+   * `window.open` on load: a new page target is created in the opener's browser context
+   * (`openerId` unless `noopener`), announced to discovery sockets and via `Page.windowOpen`; it
+   * "loads" its URL after `loadAfterMs` unless closed first.
+   */
+  popup?: { url: string; noopener?: boolean; loadAfterMs?: number };
+}
+
+/** A document load observed by the fake browser and how the client decided it. */
+export interface FakeFrameLoad {
+  kind: 'subframe' | 'oopif-initial' | 'oopif-navigation' | 'page-script' | 'popup';
+  url: string;
+  /** CDP session the request was paused on (`null` when it was never paused). */
+  sessionId: string | null;
+  decision: 'continue' | 'fail' | 'unguarded' | 'closed-before-load';
 }
 
 interface FakeTarget {
   targetId: string;
   frameId: string;
+  type: string;
+  openerId: string | null;
   browserContextId: string | null;
   sessionId: string | null;
   socket: WsSocket | null;
@@ -138,6 +166,9 @@ interface FakeTarget {
   nodes: Map<number, FakeElement>;
   fetchEnabled: boolean;
   pendingNav: { id: number; socket: WsSocket } | null;
+  autoAttach: boolean;
+  waitingForDebugger: boolean;
+  onResume: (() => void) | null;
 }
 
 export interface FakeCdpLogEntry {
@@ -163,10 +194,26 @@ export interface FakeCdpBrowser {
   failMasking: boolean;
   /** Override the ws URL `/json/version` reports (discovery pivot tests). */
   versionWsOverride: string | null;
+  /** `Target.setDiscoverTargets` support (false → it fails like a browser without discovery). */
+  discoverySupported: boolean;
+  /** `Target.setAutoAttach` support (false → it fails like a browser without auto-attach). */
+  autoAttachSupported: boolean;
+  /** The next N `Target.closeTarget` calls on popups answer `success` but leave the popup open (a close lost by the browser). */
+  ignoreNextPopupCloses: number;
+  /** Subframe / OOPIF / popup / page-script document loads and the client's decision for each. */
+  frameLoads: FakeFrameLoad[];
+  /** Page targets created by `window.open` (popups), with their opener. */
+  popups: Array<{ targetId: string; openerId: string | null; browserContextId: string | null }>;
+  /** Attached OOPIF / worker child sessions. */
+  children: Array<{ sessionId: string; targetId: string; type: string; parentSessionId: string; resumed: boolean; fetchEnabled: boolean; autoAttach: boolean; detached: boolean }>;
   targets(): Array<{ targetId: string; url: string; browserContextId: string | null }>;
   target(targetId: string): { url: string; doc: FakeDocument } | null;
   count(method: string): number;
   onCommand(listener: (entry: FakeCdpLogEntry) => void): () => void;
+  /** Page JavaScript (not the client) navigates the main frame, e.g. `location.href = url` between actions. */
+  pageScriptNavigate(targetId: string, url: string): Promise<Record<string, unknown>>;
+  /** A tab the USER opened in their own browser context (never the client's): announced to discovery sockets. */
+  openUserTab(url: string, options?: { browserContextId?: string | null; openerId?: string }): string;
   close(): Promise<void>;
 }
 
@@ -183,7 +230,14 @@ export async function startFakeCdpBrowser(options: { pages?: Record<string, Fake
     fetchSupported: true,
     failMasking: false,
     versionWsOverride: null as string | null,
+    discoverySupported: true,
+    autoAttachSupported: true,
+    ignoreNextPopupCloses: 0,
+    frameLoads: [] as FakeFrameLoad[],
+    popups: [] as Array<{ targetId: string; openerId: string | null; browserContextId: string | null }>,
   };
+  const discoverySockets = new Set<WsSocket>();
+  const childInfo = new Map<string, { sessionId: string; targetId: string; type: string; parentSessionId: string; resumed: boolean; fetchEnabled: boolean; autoAttach: boolean; detached: boolean; target: FakeTarget }>();
   const targets = new Map<string, FakeTarget>();
   const bySession = new Map<string, FakeTarget>();
   const listeners = new Set<(e: FakeCdpLogEntry) => void>();
@@ -197,6 +251,124 @@ export async function startFakeCdpBrowser(options: { pages?: Record<string, Fake
   const event = (t: FakeTarget, method: string, params: Record<string, unknown>) => {
     if (t.socket && t.sessionId) sendJson(t.socket, { method, params, sessionId: t.sessionId });
   };
+  const targetInfo = (t: FakeTarget, url = t.history[t.index] ?? '') => ({
+    targetId: t.targetId,
+    type: t.type,
+    title: '',
+    url,
+    attached: !!t.sessionId,
+    ...(t.openerId ? { openerId: t.openerId } : {}),
+    ...(t.browserContextId ? { browserContextId: t.browserContextId } : {}),
+  });
+  /** Browser-level (no sessionId) event to every connection that enabled target discovery. */
+  const broadcast = (method: string, params: Record<string, unknown>) => {
+    for (const s of discoverySockets) sendJson(s, { method, params });
+  };
+  function newTarget(type: string, browserContextId: string | null, openerId: string | null, prefix = 'TGT'): FakeTarget {
+    const targetId = `${prefix}${++seq}`;
+    return {
+      targetId,
+      frameId: targetId,
+      type,
+      openerId,
+      browserContextId,
+      sessionId: null,
+      socket: null,
+      history: ['about:blank'],
+      index: 0,
+      doc: new FakeDocument([]),
+      nodeIds: new Map(),
+      nodes: new Map(),
+      fetchEnabled: false,
+      pendingNav: null,
+      autoAttach: false,
+      waitingForDebugger: false,
+      onResume: null,
+    };
+  }
+  /** Pause a Document request on `t`'s session and wait for the client's decision. */
+  function pauseDocument(t: FakeTarget, url: string, frameId: string): Promise<'continue' | 'fail'> {
+    const requestId = `req-${++requestSeq}`;
+    return new Promise<'continue' | 'fail'>((r) => {
+      pausedRequests.set(requestId, r);
+      event(t, 'Fetch.requestPaused', { requestId, request: { url, method: 'GET' }, frameId, resourceType: 'Document' });
+    });
+  }
+
+  /** After a main-frame commit: subframes, OOPIFs, workers and popups the page spec declares. */
+  function runPageEffects(t: FakeTarget, url: string): void {
+    const spec = state.pages[url];
+    if (!spec) return;
+    for (const sub of spec.subframes ?? []) {
+      const frameId = `${t.frameId}.sub${++seq}`;
+      if (!t.fetchEnabled) {
+        state.frameLoads.push({ kind: 'subframe', url: sub, sessionId: null, decision: 'unguarded' });
+        continue;
+      }
+      void pauseDocument(t, sub, frameId).then((decision) => state.frameLoads.push({ kind: 'subframe', url: sub, sessionId: t.sessionId, decision }));
+    }
+    for (const o of spec.oopifs ?? []) void loadOopif(t, o);
+    if (spec.worker && t.autoAttach && t.sessionId) {
+      const w = newTarget('worker', t.browserContextId, null, 'WRK');
+      attachChild(t, w);
+    }
+    if (spec.popup) openPopup(t, spec.popup);
+  }
+
+  function attachChild(parent: FakeTarget, child: FakeTarget): void {
+    child.sessionId = `SESS${++seq}`;
+    child.socket = parent.socket;
+    child.waitingForDebugger = true;
+    bySession.set(child.sessionId, child);
+    childInfo.set(child.sessionId, { sessionId: child.sessionId, targetId: child.targetId, type: child.type, parentSessionId: parent.sessionId!, resumed: false, fetchEnabled: false, autoAttach: false, detached: false, target: child });
+    event(parent, 'Target.attachedToTarget', { sessionId: child.sessionId, targetInfo: { ...targetInfo(child, ''), parentId: parent.targetId }, waitingForDebugger: true });
+  }
+
+  async function loadOopif(parent: FakeTarget, o: { url: string; navigatesTo?: string }): Promise<void> {
+    const child = newTarget('iframe', parent.browserContextId, null, 'OOPIF');
+    let decision: FakeFrameLoad['decision'] = 'unguarded';
+    if (parent.fetchEnabled) decision = await pauseDocument(parent, o.url, child.frameId);
+    state.frameLoads.push({ kind: 'oopif-initial', url: o.url, sessionId: parent.fetchEnabled ? parent.sessionId : null, decision });
+    if (decision === 'fail' || !parent.autoAttach || !parent.sessionId) return;
+    child.history = [o.url];
+    child.onResume = () => {
+      if (!o.navigatesTo) return;
+      const next = o.navigatesTo;
+      if (!child.fetchEnabled) {
+        child.history.push(next);
+        child.index = child.history.length - 1;
+        state.frameLoads.push({ kind: 'oopif-navigation', url: next, sessionId: null, decision: 'unguarded' });
+        return;
+      }
+      void pauseDocument(child, next, child.frameId).then((d) => {
+        if (d === 'continue') {
+          child.history.push(next);
+          child.index = child.history.length - 1;
+        }
+        state.frameLoads.push({ kind: 'oopif-navigation', url: next, sessionId: child.sessionId, decision: d });
+      });
+    };
+    attachChild(parent, child);
+  }
+
+  function openPopup(opener: FakeTarget, p: { url: string; noopener?: boolean; loadAfterMs?: number }): FakeTarget {
+    const pop = newTarget('page', opener.browserContextId, p.noopener ? null : opener.targetId, 'POP');
+    pop.history = [''];
+    targets.set(pop.targetId, pop);
+    state.popups.push({ targetId: pop.targetId, openerId: pop.openerId, browserContextId: pop.browserContextId });
+    broadcast('Target.targetCreated', { targetInfo: targetInfo(pop, '') });
+    event(opener, 'Page.windowOpen', { url: p.url, windowName: '', windowFeatures: [], userGesture: false });
+    setTimeout(() => {
+      if (!targets.has(pop.targetId)) {
+        state.frameLoads.push({ kind: 'popup', url: p.url, sessionId: null, decision: 'closed-before-load' });
+        return;
+      }
+      commit(pop, p.url);
+      broadcast('Target.targetInfoChanged', { targetInfo: targetInfo(pop) });
+      state.frameLoads.push({ kind: 'popup', url: p.url, sessionId: null, decision: 'unguarded' });
+    }, p.loadAfterMs ?? 40);
+    return pop;
+  }
 
   function loadDocument(t: FakeTarget, url: string): void {
     const spec = state.pages[url];
@@ -223,11 +395,7 @@ export async function startFakeCdpBrowser(options: { pages?: Record<string, Fake
     let current = url;
     for (let hop = 0; hop < 10; hop += 1) {
       if (t.fetchEnabled) {
-        const requestId = `req-${++requestSeq}`;
-        const decision = await new Promise<'continue' | 'fail'>((r) => {
-          pausedRequests.set(requestId, r);
-          event(t, 'Fetch.requestPaused', { requestId, request: { url: current, method: 'GET' }, frameId: t.frameId, resourceType: 'Document' });
-        });
+        const decision = await pauseDocument(t, current, t.frameId);
         if (decision === 'fail') {
           commit(t, 'chrome-error://chromewebdata/');
           return { frameId: t.frameId, loaderId, errorText: 'net::ERR_BLOCKED_BY_CLIENT' };
@@ -246,6 +414,7 @@ export async function startFakeCdpBrowser(options: { pages?: Record<string, Fake
     event(t, 'Page.frameStartedLoading', { frameId: t.frameId });
     commit(t, current);
     event(t, 'Page.frameNavigated', { frame: { id: t.frameId, url: current, loaderId } });
+    runPageEffects(t, current);
     if (!spec.neverLoad) {
       setTimeout(() => event(t, 'Page.loadEventFired', { timestamp: Date.now() / 1000 }), spec.loadDelayMs ?? 5);
     }
@@ -277,23 +446,10 @@ export async function startFakeCdpBrowser(options: { pages?: Record<string, Fake
         return { browserContextId: `ctx-${++seq}` };
       }
       case 'Target.createTarget': {
-        const targetId = `TGT${++seq}`;
-        const nt: FakeTarget = {
-          targetId,
-          frameId: targetId,
-          browserContextId: typeof p.browserContextId === 'string' ? p.browserContextId : null,
-          sessionId: null,
-          socket: null,
-          history: ['about:blank'],
-          index: 0,
-          doc: new FakeDocument([]),
-          nodeIds: new Map(),
-          nodes: new Map(),
-          fetchEnabled: false,
-          pendingNav: null,
-        };
-        targets.set(targetId, nt);
-        return { targetId };
+        const nt = newTarget('page', typeof p.browserContextId === 'string' ? p.browserContextId : null, null);
+        targets.set(nt.targetId, nt);
+        if (discoverySockets.size) broadcast('Target.targetCreated', { targetInfo: targetInfo(nt) });
+        return { targetId: nt.targetId };
       }
       case 'Target.attachToTarget': {
         const nt = targets.get(String(p.targetId));
@@ -305,12 +461,48 @@ export async function startFakeCdpBrowser(options: { pages?: Record<string, Fake
       }
       case 'Target.closeTarget': {
         const nt = targets.get(String(p.targetId));
+        if (nt && state.ignoreNextPopupCloses > 0 && state.popups.some((x) => x.targetId === nt.targetId)) {
+          state.ignoreNextPopupCloses -= 1;
+          return { success: true };
+        }
         if (nt) {
           targets.delete(nt.targetId);
           if (nt.sessionId) bySession.delete(nt.sessionId);
           state.closedTargets.push(nt.targetId);
+          broadcast('Target.targetDestroyed', { targetId: nt.targetId });
         }
         return { success: !!nt };
+      }
+      case 'Target.setDiscoverTargets': {
+        if (!state.discoverySupported) throw Object.assign(new Error("'Target.setDiscoverTargets' wasn't found"), { cdpCode: -32601 });
+        if (msg.sessionId) throw Object.assign(new Error('Only available at the browser target'), { cdpCode: -32000 });
+        if (p.discover === true) {
+          discoverySockets.add(socket);
+          // Like Chromium: announce every existing target (the user's tabs included) right away.
+          for (const et of targets.values()) sendJson(socket, { method: 'Target.targetCreated', params: { targetInfo: targetInfo(et) } });
+        } else discoverySockets.delete(socket);
+        return {};
+      }
+      case 'Target.setAutoAttach': {
+        if (!state.autoAttachSupported) throw Object.assign(new Error("'Target.setAutoAttach' wasn't found"), { cdpCode: -32601 });
+        if (t) {
+          t.autoAttach = p.autoAttach === true;
+          const ci = childInfo.get(t.sessionId ?? '');
+          if (ci) ci.autoAttach = t.autoAttach;
+        }
+        return {};
+      }
+      case 'Target.getTargets': {
+        return { targetInfos: [...targets.values()].map((et) => targetInfo(et)) };
+      }
+      case 'Target.detachFromTarget': {
+        const ci = childInfo.get(String(p.sessionId));
+        if (ci) {
+          ci.detached = true;
+          bySession.delete(ci.sessionId);
+          if (t) event(t, 'Target.detachedFromTarget', { sessionId: ci.sessionId, targetId: ci.targetId });
+        }
+        return {};
       }
       case 'Target.disposeBrowserContext': {
         state.disposedContexts.push(String(p.browserContextId));
@@ -325,10 +517,24 @@ export async function startFakeCdpBrowser(options: { pages?: Record<string, Fake
         return {};
       case 'Page.getFrameTree':
         return { frameTree: { frame: { id: t.frameId, url: t.history[t.index] } } };
-      case 'Fetch.enable':
+      case 'Fetch.enable': {
         if (!state.fetchSupported) throw Object.assign(new Error("'Fetch.enable' wasn't found"), { cdpCode: -32601 });
         t.fetchEnabled = true;
+        const ci = childInfo.get(t.sessionId ?? '');
+        if (ci) ci.fetchEnabled = true;
         return {};
+      }
+      case 'Runtime.runIfWaitingForDebugger': {
+        const ci = childInfo.get(t.sessionId ?? '');
+        if (t.waitingForDebugger) {
+          t.waitingForDebugger = false;
+          if (ci) ci.resumed = true;
+          const resume = t.onResume;
+          t.onResume = null;
+          if (resume) setTimeout(resume, 1);
+        }
+        return {};
+      }
       case 'Fetch.continueRequest':
       case 'Fetch.failRequest': {
         const r = pausedRequests.get(String(p.requestId));
@@ -481,6 +687,7 @@ export async function startFakeCdpBrowser(options: { pages?: Record<string, Fake
         );
       });
       ws.on('close', () => {
+        discoverySockets.delete(ws);
         state.log.push({ t: performance.now(), method: '__socket_closed', params: {} });
         for (const l of listeners) l({ t: performance.now(), method: '__socket_closed', params: {} });
       });
@@ -520,6 +727,43 @@ export async function startFakeCdpBrowser(options: { pages?: Record<string, Fake
     },
     set versionWsOverride(v) {
       state.versionWsOverride = v;
+    },
+    get discoverySupported() {
+      return state.discoverySupported;
+    },
+    set discoverySupported(v) {
+      state.discoverySupported = v;
+    },
+    get autoAttachSupported() {
+      return state.autoAttachSupported;
+    },
+    set autoAttachSupported(v) {
+      state.autoAttachSupported = v;
+    },
+    get ignoreNextPopupCloses() {
+      return state.ignoreNextPopupCloses;
+    },
+    set ignoreNextPopupCloses(v) {
+      state.ignoreNextPopupCloses = v;
+    },
+    frameLoads: state.frameLoads,
+    popups: state.popups,
+    get children() {
+      return [...childInfo.values()].map(({ target: _t, ...rest }) => ({ ...rest }));
+    },
+    pageScriptNavigate: async (targetId, url) => {
+      const t = targets.get(targetId);
+      if (!t) throw new Error(`no target ${targetId}`);
+      const r = await navigate(t, url);
+      state.frameLoads.push({ kind: 'page-script', url, sessionId: t.fetchEnabled ? t.sessionId : null, decision: typeof r.errorText === 'string' ? 'fail' : t.fetchEnabled ? 'continue' : 'unguarded' });
+      return r;
+    },
+    openUserTab: (url, opts = {}) => {
+      const ut = newTarget('page', opts.browserContextId === undefined ? 'ctx-user' : opts.browserContextId, opts.openerId ?? null, 'USER');
+      ut.history = [url];
+      targets.set(ut.targetId, ut);
+      broadcast('Target.targetCreated', { targetInfo: targetInfo(ut) });
+      return ut.targetId;
     },
     targets: () => [...targets.values()].map((t) => ({ targetId: t.targetId, url: t.history[t.index]!, browserContextId: t.browserContextId })),
     target: (id) => {

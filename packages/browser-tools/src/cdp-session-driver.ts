@@ -9,12 +9,39 @@
  * target (`Target.createTarget` + flat `Target.attachToTarget`). The user's existing tabs are never
  * listed, attached to, screenshotted or driven (`/json/list` is never read).
  *
- * Origin policy is enforced three times for every navigation:
- *  1. before navigating (requested URL must be https + on the session allowlist);
- *  2. while navigating (`Fetch.requestPaused` for main-frame documents: off-allowlist redirect hops
- *     fail with `BlockedByClient` before they load);
- *  3. after navigating (`Page.getNavigationHistory` final URL). An off-allowlist final URL stops
+ * Origin policy. Once a session has an allowlist (set by its first action and replaced by every
+ * later action), the document guard stays on for the target's whole lifetime: during actions AND
+ * between them (page script, timers and meta refresh cannot navigate off the allowlist while no
+ * action runs). It is only lifted for the driver's own `about:blank` reset.
+ *  1. Before navigating: the requested URL must be https and on the session allowlist.
+ *  2. While loading (`Fetch.enable` for Document requests, request stage):
+ *     - main frame: an off-allowlist document request (including every redirect hop) fails with
+ *       `BlockedByClient` before it loads. During an action this fails the action with
+ *       `BROWSER_REDIRECT_BLOCKED`; between actions it is counted, and does not fail the next action;
+ *     - subframes: an off-allowlist iframe document request fails with `BlockedByClient` on the page
+ *       session AND on every out-of-process iframe (OOPIF) session. `Target.setAutoAttach`
+ *       (`waitForDebuggerOnStart`, flat) is set on the page session; each attached iframe child
+ *       gets its own `Fetch.enable` and recursive auto-attach BEFORE `Runtime.runIfWaitingForDebugger`
+ *       resumes it, so later navigations inside the OOPIF are guarded too. If the child cannot be
+ *       guarded it is left paused (fail closed). Workers are resumed and detached. Subframe blocks
+ *       never fail the action; they are counted and reported in the result summary.
+ *  3. After navigating: the `Page.getNavigationHistory` final URL. An off-allowlist final URL stops
  *     loading, resets the target to `about:blank` and fails with `BROWSER_REDIRECT_BLOCKED`.
+ *  4. Popups: target discovery (`Target.setDiscoverTargets`, page targets) is enabled on the
+ *     driver's own browser connection. Discovery events are observed ONLY to close popups of the
+ *     session target: a page target whose `openerId` is the session target, or (isolated context)
+ *     any other page target in the session's own browser context, is closed at once with
+ *     `Target.closeTarget`. Popups are never attached to, read or driven; events about every other
+ *     target (the user's tabs included) are ignored and their URLs are never logged. If discovery
+ *     is unsupported, `Page.windowOpen` triggers the same check.
+ *
+ * Documented limitations (not governed by the allowlist):
+ *  - Subresources (XHR/fetch, images, scripts, styles, WebSocket, EventSource, beacons) requested
+ *    by an allowlisted page are NOT checked against the allowlist; only documents are.
+ *  - A popup is closed as soon as the browser announces it, but its first request may already have
+ *    left the browser before it is closed. Its response is never shown to, read by or acted on by
+ *    the agent.
+ *  - If the browser has no `Fetch` domain, only the post-navigation main-frame check (3) applies.
  *
  * `Page.navigate` `errorText` fails the action, load is awaited with a timeout, and the request's
  * `AbortSignal` (Take Over / Kill) interrupts in-flight work immediately: pending commands are
@@ -396,11 +423,28 @@ interface CdpTarget {
   browserContextId: string | null;
   mainFrameId: string;
   fetchGuard: boolean;
+  /** `Target.setAutoAttach` accepted on the page session (OOPIF children are guarded). */
+  autoAttach: boolean;
+  /** `Target.setDiscoverTargets` accepted on this connection (popups are closed on creation). */
+  popupDiscovery: boolean;
   dead: boolean;
-  /** Origins allowed for the action currently running (guard is off between agent actions, e.g. during Take Over). */
+  /** Origins allowed by the latest action; the guard keeps enforcing them between actions. */
   allowedOrigins: readonly string[];
+  /** Armed by the first action and kept on for the target's lifetime (lifted only by `resetToBlank`). */
   guardActive: boolean;
+  /** True while an agent action runs: only then does a main-frame block fail the action. */
+  actionRunning: boolean;
+  /** Main-frame documents blocked during the running action. */
   blockedUrls: string[];
+  /** Attached OOPIF / worker child sessions (flat sessionId → child). */
+  children: Map<string, CdpChildSession>;
+  /** Popups being closed (target id → close attempts); removed once the browser reports them destroyed or gone. */
+  closingPopups: Map<string, number>;
+  /** Popup target ids already counted (each popup is counted once). */
+  closedPopups: Set<string>;
+  stats: CdpGuardStats;
+  /** Counts already reported in an action summary. */
+  reported: CdpGuardStats;
   navStartSeq: number;
   loadSeq: number;
   navWaiters: Set<Waiter>;
@@ -408,6 +452,40 @@ interface CdpTarget {
   tail: Promise<void>;
   unsubscribe: () => void;
 }
+
+interface CdpChildSession {
+  sessionId: string;
+  parentSessionId: string;
+  targetId: string;
+  type: string;
+  /** The child's own Document Fetch guard is on. */
+  guarded: boolean;
+}
+
+/** Cumulative origin-guard events for one session target (no URLs are kept). */
+export interface CdpGuardStats {
+  /** Popup page targets closed with `Target.closeTarget`. */
+  popupsClosed: number;
+  /** Off-allowlist subframe documents failed (page session + OOPIF sessions). */
+  subframesBlocked: number;
+  /** Off-allowlist main-frame navigations failed while no action was running. */
+  backgroundNavigationsBlocked: number;
+  /** Attached iframe children whose own Fetch guard could not be enabled (left paused, fail closed). */
+  childGuardFailures: number;
+  /** Worker / other non-document children resumed and detached. */
+  workersDetached: number;
+}
+
+function emptyStats(): CdpGuardStats {
+  return { popupsClosed: 0, subframesBlocked: 0, backgroundNavigationsBlocked: 0, childGuardFailures: 0, workersDetached: 0 };
+}
+
+const DOCUMENT_FETCH_PATTERNS = [{ urlPattern: '*', resourceType: 'Document', requestStage: 'Request' }];
+/** Auto-attached target types that host documents (guarded); every other type is resumed and detached. */
+const DOCUMENT_CHILD_TYPES = new Set(['iframe', 'page']);
+/** A popup not reported destroyed this long after `Target.closeTarget` is closed again (bounded). */
+const POPUP_CLOSE_VERIFY_MS = 400;
+const POPUP_CLOSE_MAX_ATTEMPTS = 5;
 
 export interface CdpSessionBrowserDriverOptions {
   /** `http://<loopback>:<port>` (discovered via `/json/version`) or `ws://<loopback>:<port>/devtools/browser/<id>`. */
@@ -428,7 +506,9 @@ export interface CdpSessionBrowserDriver extends BrowserDriver {
   endSession(sessionId: string): Promise<void>;
   dispose(): Promise<void>;
   /** Diagnostic view of the targets this driver created (never the user's tabs). */
-  ownedTargets(): Array<{ sessionId: string; targetId: string; browserContextId: string | null; fetchGuard: boolean }>;
+  ownedTargets(): Array<{ sessionId: string; targetId: string; browserContextId: string | null; fetchGuard: boolean; autoAttach: boolean; popupDiscovery: boolean }>;
+  /** Cumulative origin-guard events for a session's target (popups closed, subframes / background navigations blocked). */
+  guardStats(sessionId: string): CdpGuardStats | null;
 }
 
 function abortable<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -531,10 +611,18 @@ export function createCdpSessionBrowserDriver(options: CdpSessionBrowserDriverOp
         browserContextId,
         mainFrameId: targetId,
         fetchGuard: false,
+        autoAttach: false,
+        popupDiscovery: false,
         dead: false,
         allowedOrigins: [],
         guardActive: false,
+        actionRunning: false,
         blockedUrls: [],
+        children: new Map(),
+        closingPopups: new Map(),
+        closedPopups: new Set(),
+        stats: emptyStats(),
+        reported: emptyStats(),
         navStartSeq: 0,
         loadSeq: 0,
         navWaiters: new Set(),
@@ -542,39 +630,7 @@ export function createCdpSessionBrowserDriver(options: CdpSessionBrowserDriverOp
         tail: Promise.resolve(),
         unsubscribe: () => undefined,
       };
-      t.unsubscribe = conn.onEvent((method, params, evSession) => {
-        if (method === 'Target.detachedFromTarget' && params.sessionId === cdpSessionId) {
-          t.dead = true;
-          return;
-        }
-        if (method === 'Target.targetDestroyed' && params.targetId === targetId) {
-          t.dead = true;
-          return;
-        }
-        if (evSession !== cdpSessionId) return;
-        if (method === 'Fetch.requestPaused') {
-          const requestId = String(params.requestId ?? '');
-          const req = (params.request ?? {}) as { url?: string };
-          const url = typeof req.url === 'string' ? req.url : '';
-          const isMain = params.frameId === t.mainFrameId;
-          if (t.guardActive && isMain && !isCdpUrlAllowed(url, t.allowedOrigins)) {
-            t.blockedUrls.push(url);
-            void conn.send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }, { sessionId: cdpSessionId }).catch(() => undefined);
-          } else {
-            void conn.send('Fetch.continueRequest', { requestId }, { sessionId: cdpSessionId }).catch(() => undefined);
-          }
-          return;
-        }
-        if (method === 'Page.frameStartedLoading' && params.frameId === t.mainFrameId) {
-          t.navStartSeq += 1;
-          wake(t.navWaiters);
-          return;
-        }
-        if (method === 'Page.loadEventFired') {
-          t.loadSeq += 1;
-          wake(t.loadWaiters);
-        }
-      });
+      t.unsubscribe = conn.onEvent((method, params, evSession) => onTargetEvent(t, method, params, evSession));
       conn.onClose(() => {
         t.dead = true;
         wake(t.loadWaiters);
@@ -585,17 +641,211 @@ export function createCdpSessionBrowserDriver(options: CdpSessionBrowserDriverOp
       const frameId = ((tree.frameTree as { frame?: { id?: unknown } } | undefined)?.frame?.id);
       if (typeof frameId === 'string' && frameId) t.mainFrameId = frameId;
       try {
-        await send(t, 'Fetch.enable', { patterns: [{ urlPattern: '*', resourceType: 'Document', requestStage: 'Request' }] }, signal);
+        await send(t, 'Fetch.enable', { patterns: DOCUMENT_FETCH_PATTERNS }, signal);
         t.fetchGuard = true;
       } catch (err) {
         if (err instanceof CdpAbortError) throw err;
         t.fetchGuard = false; // the post-navigation final-URL check still applies
       }
+      // OOPIFs: their later navigations go through their own session, which must be guarded before it runs.
+      try {
+        await send(t, 'Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, signal);
+        t.autoAttach = true;
+      } catch (err) {
+        if (err instanceof CdpAbortError) throw err;
+        t.autoAttach = false; // the page-session Fetch guard still blocks an OOPIF's initial document
+      }
+      // Popups: observe page-target creation on this (driver-owned) connection only to close them.
+      t.popupDiscovery = await enableDiscovery(conn, signal);
       return t;
     } catch (err) {
       conn.close();
       throw err;
     }
+  }
+
+  async function enableDiscovery(conn: CdpConnection, signal: AbortSignal): Promise<boolean> {
+    for (const params of [{ discover: true, filter: [{ type: 'page' }] }, { discover: true }]) {
+      try {
+        await conn.send('Target.setDiscoverTargets', params, { signal });
+        return true;
+      } catch (err) {
+        if (err instanceof CdpAbortError) throw err;
+        // `filter` unsupported by an older browser: retry without it; then give up (Page.windowOpen fallback).
+      }
+    }
+    return false;
+  }
+
+  function bump(t: CdpTarget, key: keyof CdpGuardStats): void {
+    t.stats[key] += 1;
+  }
+
+  /** Every event on the driver's own connection. Only the session target, its children and its popups are acted on. */
+  function onTargetEvent(t: CdpTarget, method: string, params: Record<string, unknown>, evSession: string | undefined): void {
+    if (method === 'Target.detachedFromTarget') {
+      const sid = params.sessionId;
+      if (sid === t.cdpSessionId) t.dead = true;
+      else if (typeof sid === 'string') t.children.delete(sid);
+      return;
+    }
+    if (method === 'Target.targetDestroyed') {
+      if (params.targetId === t.targetId) t.dead = true;
+      else if (typeof params.targetId === 'string') t.closingPopups.delete(params.targetId);
+      return;
+    }
+    if (method === 'Target.targetCreated' || method === 'Target.targetInfoChanged') {
+      if (evSession === undefined || evSession === t.cdpSessionId || t.children.has(evSession)) closeIfPopup(t, params.targetInfo);
+      return;
+    }
+    if (evSession === undefined) return; // any other browser-level event is ignored
+    const own = evSession === t.cdpSessionId;
+    if (!own && !t.children.has(evSession)) return; // another session (never ours to read)
+    if (method === 'Fetch.requestPaused') {
+      onRequestPaused(t, params, evSession);
+      return;
+    }
+    if (method === 'Target.attachedToTarget') {
+      onChildAttached(t, params, evSession);
+      return;
+    }
+    if (!own) return;
+    if (method === 'Page.windowOpen') {
+      // Discovery normally closes the popup already; without it, look for the new page target now.
+      if (!t.popupDiscovery) sweepPopups(t);
+      return;
+    }
+    if (method === 'Page.frameStartedLoading' && params.frameId === t.mainFrameId) {
+      t.navStartSeq += 1;
+      wake(t.navWaiters);
+      return;
+    }
+    if (method === 'Page.loadEventFired') {
+      t.loadSeq += 1;
+      wake(t.loadWaiters);
+    }
+  }
+
+  function onRequestPaused(t: CdpTarget, params: Record<string, unknown>, evSession: string): void {
+    const requestId = String(params.requestId ?? '');
+    const req = (params.request ?? {}) as { url?: string };
+    const url = typeof req.url === 'string' ? req.url : '';
+    const isMain = evSession === t.cdpSessionId && params.frameId === t.mainFrameId;
+    const block = t.guardActive && !isCdpUrlAllowed(url, t.allowedOrigins);
+    if (block) {
+      if (!isMain) bump(t, 'subframesBlocked');
+      else if (t.actionRunning) t.blockedUrls.push(url);
+      else bump(t, 'backgroundNavigationsBlocked');
+      void t.conn.send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }, { sessionId: evSession }).catch(() => undefined);
+    } else {
+      void t.conn.send('Fetch.continueRequest', { requestId }, { sessionId: evSession }).catch(() => undefined);
+    }
+  }
+
+  /** An auto-attached child of the page session (or of an OOPIF): guard document hosts, release workers. */
+  function onChildAttached(t: CdpTarget, params: Record<string, unknown>, parentSessionId: string): void {
+    const sid = typeof params.sessionId === 'string' ? params.sessionId : '';
+    const info = (params.targetInfo ?? {}) as { targetId?: unknown; type?: unknown };
+    if (!sid) return;
+    const type = typeof info.type === 'string' ? info.type : '';
+    const child: CdpChildSession = { sessionId: sid, parentSessionId, targetId: typeof info.targetId === 'string' ? info.targetId : '', type, guarded: false };
+    const conn = t.conn;
+    if (!DOCUMENT_CHILD_TYPES.has(type)) {
+      // Workers cannot load documents: let them run and stop watching them.
+      void conn
+        .send('Runtime.runIfWaitingForDebugger', {}, { sessionId: sid })
+        .catch(() => undefined)
+        .then(() => conn.send('Target.detachFromTarget', { sessionId: sid }, { sessionId: parentSessionId }))
+        .then(
+          () => bump(t, 'workersDetached'),
+          () => undefined,
+        );
+      return;
+    }
+    t.children.set(sid, child);
+    void (async () => {
+      if (t.fetchGuard) {
+        try {
+          await conn.send('Fetch.enable', { patterns: DOCUMENT_FETCH_PATTERNS }, { sessionId: sid });
+          child.guarded = true;
+        } catch {
+          // Fail closed: an iframe whose navigations cannot be guarded is never resumed.
+          bump(t, 'childGuardFailures');
+          return;
+        }
+      }
+      await conn.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, { sessionId: sid }).catch(() => undefined);
+      await conn.send('Runtime.runIfWaitingForDebugger', {}, { sessionId: sid }).catch(() => undefined);
+    })();
+  }
+
+  /** Close a page target that is a popup of the session target. Never attaches, reads or logs it. */
+  function closeIfPopup(t: CdpTarget, rawInfo: unknown): void {
+    if (!rawInfo || typeof rawInfo !== 'object') return;
+    const info = rawInfo as { targetId?: unknown; type?: unknown; openerId?: unknown; browserContextId?: unknown };
+    if (info.type !== 'page' || typeof info.targetId !== 'string' || !info.targetId || info.targetId === t.targetId) return;
+    const related = info.openerId === t.targetId || (t.browserContextId !== null && info.browserContextId === t.browserContextId);
+    if (!related || t.dead || t.conn.closed) return;
+    if (!t.closedPopups.has(info.targetId)) {
+      t.closedPopups.add(info.targetId);
+      bump(t, 'popupsClosed');
+    } else if (t.closingPopups.has(info.targetId)) {
+      return; // a close is already in flight; its verification timer closes it again if it survives
+    }
+    closePopup(t, info.targetId);
+  }
+
+  /**
+   * `Target.closeTarget` answering `success` does not prove the page is gone, so the close is
+   * verified: until the browser reports `Target.targetDestroyed` (or answers that the target no
+   * longer exists) it is closed again, a bounded number of times.
+   */
+  function closePopup(t: CdpTarget, targetId: string): void {
+    const attempts = (t.closingPopups.get(targetId) ?? 0) + 1;
+    if (attempts > POPUP_CLOSE_MAX_ATTEMPTS || t.dead || t.conn.closed) {
+      t.closingPopups.delete(targetId);
+      return;
+    }
+    t.closingPopups.set(targetId, attempts);
+    void t.conn.send('Target.closeTarget', { targetId }, { timeoutMs: 2_000 }).then(
+      (r) => {
+        if (r.success === false) {
+          t.closingPopups.delete(targetId); // the browser no longer knows the target
+          return;
+        }
+        const timer = setTimeout(() => {
+          if (t.closingPopups.has(targetId)) closePopup(t, targetId);
+        }, POPUP_CLOSE_VERIFY_MS);
+        timer.unref?.();
+      },
+      (err: unknown) => {
+        // "No target with given id": already gone. Anything else (timeout): try again, bounded.
+        if (err instanceof CdpProtocolError) t.closingPopups.delete(targetId);
+        else if (t.closingPopups.has(targetId)) closePopup(t, targetId);
+      },
+    );
+  }
+
+  function sweepPopups(t: CdpTarget): void {
+    void t.conn
+      .send('Target.getTargets', {}, { timeoutMs: 2_000 })
+      .then((r) => {
+        for (const info of Array.isArray(r.targetInfos) ? r.targetInfos : []) closeIfPopup(t, info);
+      })
+      .catch(() => undefined);
+  }
+
+  /** Append the guard events since the previous report (counts only, never URLs). */
+  function withGuardNote(t: CdpTarget, result: BrowserDriverResult): BrowserDriverResult {
+    const d = (k: keyof CdpGuardStats) => t.stats[k] - t.reported[k];
+    const parts: string[] = [];
+    if (d('popupsClosed')) parts.push(`closed ${d('popupsClosed')} popup window(s)`);
+    if (d('subframesBlocked')) parts.push(`blocked ${d('subframesBlocked')} off-allowlist subframe document(s)`);
+    if (d('backgroundNavigationsBlocked')) parts.push(`blocked ${d('backgroundNavigationsBlocked')} off-allowlist main-frame navigation(s) between actions`);
+    if (d('childGuardFailures')) parts.push(`left ${d('childGuardFailures')} unguardable iframe(s) paused`);
+    t.reported = { ...t.stats };
+    if (parts.length === 0) return result;
+    return { ...result, summary: `${result.summary} Origin guard: ${parts.join('; ')}.` };
   }
 
   async function getTarget(sessionId: string, signal: AbortSignal): Promise<CdpTarget> {
@@ -903,19 +1153,23 @@ export function createCdpSessionBrowserDriver(options: CdpSessionBrowserDriverOp
       }
       const onAbort = () => interrupt(t);
       req.signal.addEventListener('abort', onAbort, { once: true });
+      // The allowlist is replaced per action; the guard then stays armed for the target's lifetime.
       t.allowedOrigins = allowed;
       t.blockedUrls = [];
       t.guardActive = true;
+      t.actionRunning = true;
+      let result: BrowserDriverResult;
       try {
-        return await runAction(t, req);
+        result = await runAction(t, req);
       } catch (err) {
-        if (err instanceof CdpAbortError || req.signal.aborted) return aborted(`during ${req.action}`);
-        return failFrom(err);
+        if (err instanceof CdpAbortError || req.signal.aborted) result = aborted(`during ${req.action}`);
+        else result = failFrom(err);
       } finally {
-        t.guardActive = false;
+        t.actionRunning = false;
         req.signal.removeEventListener('abort', onAbort);
         release();
       }
+      return withGuardNote(t, result);
     },
     async endSession(sessionId) {
       const p = targets.get(sessionId);
@@ -933,7 +1187,18 @@ export function createCdpSessionBrowserDriver(options: CdpSessionBrowserDriverOp
     ownedTargets() {
       return [...live.values()]
         .filter((t) => !t.dead)
-        .map((t) => ({ sessionId: t.controllerSessionId, targetId: t.targetId, browserContextId: t.browserContextId, fetchGuard: t.fetchGuard }));
+        .map((t) => ({
+          sessionId: t.controllerSessionId,
+          targetId: t.targetId,
+          browserContextId: t.browserContextId,
+          fetchGuard: t.fetchGuard,
+          autoAttach: t.autoAttach,
+          popupDiscovery: t.popupDiscovery,
+        }));
+    },
+    guardStats(sessionId) {
+      const t = live.get(sessionId);
+      return t ? { ...t.stats } : null;
     },
   };
   return driver;
