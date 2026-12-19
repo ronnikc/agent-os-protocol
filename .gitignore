@@ -39,6 +39,7 @@ agent-os/.graph-stale
 agent-os/facts.jsonl
 agent-os/.vault-device-key
 agent-os/workspaces.json
+agent-os/workbench/
 agent-os/scheduled/state/*
 !agent-os/scheduled/state/.gitkeep
 agent-os/self-learning/reviews/*

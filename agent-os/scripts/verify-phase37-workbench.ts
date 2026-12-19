@@ -221,8 +221,9 @@ async function main() {
       };
 
       const clients = listMcpGatewayClients(ws, locations);
-      assert.equal(clients.length, 5);
+      assert.equal(clients.length, 6);
       assert.equal(clients.find((c) => c.id === 'claude')?.configRelPath, '.mcp.json');
+      assert.equal(clients.find((c) => c.id === 'vscode')?.configRelPath, '.vscode/mcp.json');
       assert.equal(clients.find((c) => c.id === 'codex')?.scope, 'user');
       assert.equal(clients.find((c) => c.id === 'codex')?.configPath, join(codexHome, 'config.toml'));
 

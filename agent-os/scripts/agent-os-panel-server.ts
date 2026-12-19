@@ -69,7 +69,7 @@ function spawnTsx(args: string[], opts: import('node:child_process').SpawnOption
 
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
-import { runtimeRegistry } from '@agent-os/adapters';
+import { resolveAgentOsMcpServer, runtimeRegistry } from '@agent-os/adapters';
 import {
   providerRegistry,
   loadProviderConfigsFromEnv,
@@ -371,16 +371,7 @@ const scopedPtyManager = new ScopedPtyManager(executionPolicyStore, {
  * from any client working directory without a published npm package.
  */
 function resolveMcpGatewayServer(): { command: string; args: string[] } {
-  const tail = ['--stdio', '--lobby-url', `http://127.0.0.1:${boundPort}`, '--lobby-id', 'local', '--agent-id', 'mcp-client'];
-  const sidecar = join(APP_RESOURCES_DIR, 'dist', 'sidecar', 'lobby-mcp-server.mjs');
-  if (existsSync(sidecar)) {
-    return { command: process.execPath, args: [sidecar, ...tail] };
-  }
-  const tsxCli = join(REPO_ROOT, 'node_modules', 'tsx', 'dist', 'cli.mjs');
-  return {
-    command: process.execPath,
-    args: [tsxCli, join(REPO_ROOT, 'packages', 'relay', 'src', 'lobby-mcp-server.ts'), ...tail],
-  };
+  return resolveAgentOsMcpServer({ appRoot: APP_RESOURCES_DIR, lobbyUrl: `http://127.0.0.1:${boundPort}` });
 }
 const SHARED_MEM_DIR = RUNTIME_PATHS.sharedMemDir;
 const OBS_FILE = RUNTIME_PATHS.observationsFile;

@@ -43,7 +43,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { redactSensitiveText, type ExecutionPolicyStore, type ExecutionSurface } from '@agent-os-protocol/protocol-core';
 
-export type McpGatewayClientId = 'claude' | 'codex' | 'gemini' | 'opencode' | 'cursor';
+export type McpGatewayClientId = 'claude' | 'codex' | 'gemini' | 'opencode' | 'cursor' | 'vscode';
 
 export const MCP_GATEWAY_SERVER_NAME = 'agent-os-governance';
 
@@ -139,7 +139,7 @@ interface ClientDef {
   scope: 'workspace' | 'user';
   format: 'json' | 'toml';
   /** JSON section key holding servers. */
-  rootKey?: 'mcpServers' | 'mcp';
+  rootKey?: 'mcpServers' | 'mcp' | 'servers';
   relPath: (loc: Required<McpGatewayLocationOptions>) => string;
   baseDir: (workspaceDir: string, loc: Required<McpGatewayLocationOptions>) => string;
 }
@@ -184,9 +184,40 @@ const CLIENT_DEFS: Record<McpGatewayClientId, ClientDef> = {
     relPath: () => '.cursor/mcp.json',
     baseDir: (ws) => ws,
   },
+  vscode: {
+    label: 'VS Code',
+    scope: 'workspace',
+    format: 'json',
+    rootKey: 'servers',
+    relPath: () => '.vscode/mcp.json',
+    baseDir: (ws) => ws,
+  },
 };
 
 const ALL_CLIENT_IDS = Object.keys(CLIENT_DEFS) as McpGatewayClientId[];
+
+/**
+ * The stdio MCP server every client is pointed at: the Agent OS Lobby MCP server, bridged to
+ * the local Panel's built-in lobby. Uses the bundled desktop sidecar when present, otherwise
+ * runs the TypeScript entry through the repo's own tsx. Shared by the Panel and `agent-os connect`.
+ */
+export function resolveAgentOsMcpServer(opts: {
+  appRoot: string;
+  lobbyUrl: string;
+  lobbyId?: string;
+  agentId?: string;
+  nodePath?: string;
+}): McpGatewayServerSpec {
+  const tail = ['--stdio', '--lobby-url', opts.lobbyUrl, '--lobby-id', opts.lobbyId ?? 'local', '--agent-id', opts.agentId ?? 'mcp-client'];
+  const node = opts.nodePath ?? process.execPath;
+  const root = resolve(opts.appRoot);
+  const sidecar = join(root, 'dist', 'sidecar', 'lobby-mcp-server.mjs');
+  if (existsSync(sidecar)) return { command: node, args: [sidecar, ...tail] };
+  return {
+    command: node,
+    args: [join(root, 'node_modules', 'tsx', 'dist', 'cli.mjs'), join(root, 'packages', 'relay', 'src', 'lobby-mcp-server.ts'), ...tail],
+  };
+}
 
 function resolveLocations(loc: McpGatewayLocationOptions = {}): Required<McpGatewayLocationOptions> {
   return {
@@ -279,7 +310,7 @@ function buildJsonEntry(clientId: McpGatewayClientId, server: McpGatewayServerSp
     };
   }
   return {
-    ...(clientId === 'claude' ? { type: 'stdio' } : {}),
+    ...(clientId === 'claude' || clientId === 'vscode' ? { type: 'stdio' } : {}),
     command: server.command,
     args: server.args,
     ...(env ? { env } : {}),

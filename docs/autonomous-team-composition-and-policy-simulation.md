@@ -71,20 +71,24 @@ npx agent-os roster audit --format sarif --out roster.sarif
 
 Drop the reusable composite GitHub Action into any repository via `actions/agent-os-gate/action.yml` (see [actions/agent-os-gate/README.md](../actions/agent-os-gate/README.md)).
 
-Wire Agent OS governance into Claude Code, Codex CLI, Cursor, VS Code, or generic `.mcp.json` hosts with safe dry-run previews and reversible backups:
+Wire the Agent OS MCP server into Claude Code, Codex CLI, Gemini CLI, OpenCode, Cursor, or VS Code with safe dry-run previews and reversible backups. Each target writes that client's own config file: `.mcp.json` (Claude Code; `mcp` is an alias), `$CODEX_HOME/config.toml` (Codex, user-wide), `.gemini/settings.json`, `opencode.json`, `.cursor/mcp.json`, or `.vscode/mcp.json`. The registered server is the Agent OS Lobby MCP server, bridged to your local Panel (`--lobby-url` to point elsewhere).
 
 ```bash
-# Preview unified config diff (writes 0 files)
+# Preview the resulting config (writes 0 files)
 npx agent-os connect cursor --workspace .
-
-# Apply with automatic timestamped backup
-npx agent-os connect cursor --workspace . --apply
-
-# Restore previous config losslessly
-npx agent-os connect cursor --workspace . --restore .cursor/mcp.json.agent-os-connect-backup.<ts>.json
 ```
 
-Generated payloads are scanned and rejected if any secret/token literal is present (`CONNECT_SECRET_EXPOSURE_BLOCKED`).
+```bash
+# Apply atomically; prints a backup id (backups are kept outside the workspace)
+npx agent-os connect cursor --workspace . --apply
+```
+
+```bash
+# Restore the previous config (removes the file if apply created it)
+npx agent-os connect cursor --workspace . --restore <backupId>
+```
+
+Unparseable or symlinked config files are refused rather than overwritten, and restore refuses files edited since apply unless you pass `--force`. Generated payloads are scanned and rejected if any secret/token literal is present (`CONNECT_SECRET_EXPOSURE_BLOCKED`).
 
 ---
 
