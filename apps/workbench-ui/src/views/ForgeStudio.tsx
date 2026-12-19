@@ -332,6 +332,9 @@ export function ForgeStudio({
   const [tuneGpuAuto, setTuneGpuAuto] = useState(true);
   const [tuneGpuLayers, setTuneGpuLayers] = useState(99);
   const [tuneFlashAttention, setTuneFlashAttention] = useState(true);
+  // llama.cpp needs flash attention for a quantized (q8_0 / q4_0) V cache; the server rejects
+  // the combination with 400 FORGE_KV_CACHE_REQUIRES_FLASH_ATTENTION.
+  const tuneKvComboInvalid = tuneKvCache !== 'f16' && !tuneFlashAttention;
   const [tuneTemperature, setTuneTemperature] = useState(0.2);
   const [tuneTopP, setTuneTopP] = useState(0.95);
   const [tuneMinP, setTuneMinP] = useState(0.05);
@@ -1215,10 +1218,22 @@ export function ForgeStudio({
           </Field>
         </div>
         <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-          <label className="flex items-center gap-1.5 text-xs">
-            <input type="checkbox" checked={tuneFlashAttention} onChange={(e) => setTuneFlashAttention(e.target.checked)} />
-            Flash Attention
-          </label>
+          <div className="flex flex-col gap-0.5">
+            <label className="flex items-center gap-1.5 text-xs">
+              <input
+                type="checkbox"
+                checked={tuneFlashAttention}
+                aria-describedby={tuneKvComboInvalid ? 'forge-tune-fa-hint' : undefined}
+                onChange={(e) => setTuneFlashAttention(e.target.checked)}
+              />
+              Flash Attention
+            </label>
+            {tuneKvComboInvalid && (
+              <span id="forge-tune-fa-hint" className="text-xs" style={{ color: 'var(--wb-danger)' }} role="alert">
+                A {tuneKvCache} KV cache requires Flash Attention (llama.cpp quantized V cache).
+              </span>
+            )}
+          </div>
           <div className="flex flex-wrap items-center gap-2">
           {quantResult && (
             <span className="wb-muted text-xs" role="status">
@@ -1228,7 +1243,7 @@ export function ForgeStudio({
           <button type="button" className="wb-btn" disabled={busy || !Number.isFinite(paramsBillions)} onClick={() => void checkMemory()}>
             Check memory
           </button>
-          <button type="button" className="wb-btn wb-btn-accent" disabled={busy} onClick={() => void saveProfile()}>
+          <button type="button" className="wb-btn wb-btn-accent" disabled={busy || tuneKvComboInvalid} onClick={() => void saveProfile()}>
             Save profile
           </button>
           </div>

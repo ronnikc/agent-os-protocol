@@ -756,6 +756,25 @@ export function validateLocalStudioEndpoint(
  */
 export type KvCacheQuantFormat = 'f16' | 'q8_0' | 'q4_0';
 
+/** Effective bits per KV-cache element including llama.cpp per-block scales (32 elems + fp16 scale). */
+export const KV_CACHE_BITS_PER_ELEMENT: Readonly<Record<KvCacheQuantFormat, number>> = {
+  f16: 16,
+  q8_0: 8.5,
+  q4_0: 4.5,
+};
+
+/**
+ * llama.cpp only supports a quantized V cache with flash attention enabled; a q8_0/q4_0
+ * KV cache with flash attention off fails at load time (or silently falls back). Returns an
+ * error message for an invalid combination, otherwise `null`.
+ */
+export function validateKvCacheFlashAttentionCombo(kvCacheQuant: KvCacheQuantFormat, flashAttention: boolean): string | null {
+  if (kvCacheQuant !== 'f16' && !flashAttention) {
+    return `kvCacheQuant '${kvCacheQuant}' requires flashAttention: true (llama.cpp needs flash attention for a quantized V cache).`;
+  }
+  return null;
+}
+
 export function computeSafeModelMemoryPlan(
   profile: HardwareProfile,
   paramsBillions: number,
@@ -806,7 +825,9 @@ export function computeSafeModelMemoryPlan(
   // 1e9 * bytes / (1024*1024) = ~953.674 MB per billion bytes, plus ~10% runtime overhead.
   const estimatedModelMb = Math.ceil(params * bytesPerParam * 953.674 * 1.1);
   // Conservative KV-cache estimate (~0.06–0.28 MB/token scaled by parameter size and KV quant).
-  const kvMultiplier = kvCacheQuant === 'q4_0' ? 0.25 : kvCacheQuant === 'q8_0' ? 0.5 : 1;
+  // llama.cpp block quants carry a per-block fp16 scale: q8_0 = 8.5 bits/elem, q4_0 = 4.5 bits/elem
+  // (vs 16 bits for f16), so the KV multipliers are 8.5/16 and 4.5/16 — not 0.5 / 0.25.
+  const kvMultiplier = KV_CACHE_BITS_PER_ELEMENT[kvCacheQuant] / 16;
   const kvMbPer1kTokens = Math.max(24, Math.ceil(params * 4.5));
   const estimatedKvCacheMb = Math.ceil((ctx / 1024) * kvMbPer1kTokens * kvMultiplier);
   const totalEstimatedMb = estimatedModelMb + estimatedKvCacheMb;

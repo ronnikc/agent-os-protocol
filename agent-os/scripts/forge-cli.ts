@@ -474,7 +474,7 @@ async function main(): Promise<void> {
         out({ ok: true, profile }, asJson, `Saved tuning profile for ${profile.modelId} (${profile.profileDigest}).`);
         return;
       }
-      throw new CliError('FORGE_INVALID_REQUEST', 'Usage: forge tune list | save --model <id> [--kv-cache f16|q8_0|q4_0] [--gpu-layers auto|N] [--flash-attention|--no-flash-attention] [--min-p 0..1] [--system-prompt text] [--chat-template text]');
+      throw new CliError('FORGE_INVALID_REQUEST', 'Usage: forge tune list | save --model <id> [--kv-cache f16|q8_0|q4_0 (q8_0/q4_0 require flash attention)] [--gpu-layers auto|N] [--flash-attention|--no-flash-attention (f16 KV cache only)] [--min-p 0..1] [--system-prompt text] [--chat-template text]');
     }
 
     case 'quantize': {

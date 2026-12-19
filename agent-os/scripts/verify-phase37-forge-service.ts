@@ -30,6 +30,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   buildDecisionReceiptPayload,
+  canonicalDecisionJson,
   signDecisionReceiptEd25519,
   type DecisionReceipt,
 } from '@agent-os-protocol/protocol-core';
@@ -564,6 +565,35 @@ async function main(): Promise<void> {
       assert.match(t1.json.profile.profileDigest, /^[0-9a-f]{64}$/);
       const t2 = await api(port, 'POST', '/api/forge/tune', { modelId: 'Qwen/Qwen3-8B', backend: 'llama-server', quant: 'Q4_K_M', contextTokens: 8192, paramsBillions: 8 });
       assert.equal(t2.json.profile.profileDigest, t1.json.profile.profileDigest);
+      // Regression: re-saving an unchanged PRE-UPGRADE profile (no kvCacheQuant / gpuLayers /
+      // flashAttention / minP fields) must keep the exact digest the pre-upgrade build computed,
+      // otherwise frozen SelfForge baselines fail PROFILE_MISMATCH.
+      const preUpgradeBody = {
+        modelId: 'Qwen/Qwen3-8B',
+        backend: 'llama-server',
+        quant: 'Q4_K_M',
+        contextTokens: 8192,
+        temperature: 0.2,
+        topP: 0.95,
+        maxTokens: 1024,
+        paramsBillions: 8,
+      };
+      const preUpgradeDigest = createHash('sha256')
+        .update(`agent-os-forge-tuning-profile-v1:${canonicalDecisionJson(preUpgradeBody)}`)
+        .digest('hex');
+      assert.equal(t1.json.profile.profileDigest, preUpgradeDigest, 'pre-upgrade profile digest must be stable after the tuning-settings upgrade');
+      const explicitDefaults = await api(port, 'POST', '/api/forge/tune', {
+        ...preUpgradeBody,
+        kvCacheQuant: 'f16',
+        gpuLayers: 'auto',
+        flashAttention: true,
+        minP: 0.05,
+      });
+      assert.equal(explicitDefaults.json.profile.profileDigest, preUpgradeDigest, 'explicit default tuning fields must not perturb the digest');
+      const nonDefault = await api(port, 'POST', '/api/forge/tune', { ...preUpgradeBody, minP: 0.06 });
+      assert.notEqual(nonDefault.json.profile.profileDigest, preUpgradeDigest, 'a non-default tuning field must change the digest');
+      const restored = await api(port, 'POST', '/api/forge/tune', preUpgradeBody);
+      assert.equal(restored.json.profile.profileDigest, preUpgradeDigest);
       const list = await api(port, 'GET', '/api/forge/tune');
       assert.equal(list.json.profiles.length, 1);
       const badQuant = await api(port, 'POST', '/api/forge/tune', { modelId: 'Qwen/Qwen3-8B', quant: 'Q2_FAKE' });
@@ -591,6 +621,22 @@ async function main(): Promise<void> {
       assert.equal(tunedFull.json.profile.minP, 0.07);
       const badKv = await api(port, 'POST', '/api/forge/tune', { modelId: 'Qwen/Qwen3-8B', kvCacheQuant: 'q2_nope' });
       assert.equal(badKv.status, 400);
+      // llama.cpp needs flash attention for a quantized V cache: q8_0 / q4_0 + flashAttention:false is refused.
+      for (const kv of ['q8_0', 'q4_0']) {
+        const badCombo = await api(port, 'POST', '/api/forge/tune', { modelId: 'Qwen/Qwen3-8B', kvCacheQuant: kv, flashAttention: false });
+        assert.equal(badCombo.status, 400, badCombo.text);
+        assert.equal(badCombo.json.code, 'FORGE_KV_CACHE_REQUIRES_FLASH_ATTENTION');
+      }
+      const f16NoFa = await api(port, 'POST', '/api/forge/tune', { modelId: 'Qwen/Qwen3-0.6B', kvCacheQuant: 'f16', flashAttention: false });
+      assert.equal(f16NoFa.status, 200, f16NoFa.text);
+      // q8_0 = 8.5 bits/elem, q4_0 = 4.5 bits/elem (per-block fp16 scale) — not 8 / 4.
+      const kvF16 = await api(port, 'POST', '/api/forge/quantize', { modelId: 'Qwen/Qwen3-8B', quant: 'Q4_K_M', kvCacheQuant: 'f16', paramsBillions: 8, contextTokens: 32_768 });
+      const kvQ8 = await api(port, 'POST', '/api/forge/quantize', { modelId: 'Qwen/Qwen3-8B', quant: 'Q4_K_M', kvCacheQuant: 'q8_0', paramsBillions: 8, contextTokens: 32_768 });
+      const kvQ4 = await api(port, 'POST', '/api/forge/quantize', { modelId: 'Qwen/Qwen3-8B', quant: 'Q4_K_M', kvCacheQuant: 'q4_0', paramsBillions: 8, contextTokens: 32_768 });
+      const kvRaw = (32_768 / 1024) * Math.max(24, Math.ceil(8 * 4.5));
+      assert.equal(kvF16.json.plan.estimatedKvCacheMb, Math.ceil(kvRaw));
+      assert.equal(kvQ8.json.plan.estimatedKvCacheMb, Math.ceil(kvRaw * (8.5 / 16)));
+      assert.equal(kvQ4.json.plan.estimatedKvCacheMb, Math.ceil(kvRaw * (4.5 / 16)));
       const over = await api(port, 'POST', '/api/forge/quantize', { modelId: 'Llama-405B', quant: 'BF16', paramsBillions: 405, contextTokens: 32_768 });
       assert.equal(over.status, 400);
       assert.equal(over.json.ok, false);
