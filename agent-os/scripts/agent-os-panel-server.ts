@@ -13,7 +13,7 @@
  */
 
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import {
   readFileSync, readdirSync, existsSync, writeFileSync, mkdirSync,
   appendFileSync, statSync, watch,
@@ -45,6 +45,7 @@ import { handleWalletVaultRoutes } from './panel-routes/wallet-vault-routes.js';
 import { handleWorkbenchRoutes } from './panel-routes/workbench-routes.js';
 import { handleForgeRoutes } from './panel-routes/forge-routes.js';
 import { handleIsolationRoutes } from './panel-routes/isolation-routes.js';
+import { OPERATOR_PAIR_PATH, OperatorAuthority, handleOperatorRoutes } from './panel-routes/operator-auth.js';
 import { createDefaultFeastRuntime, handleFeastRoutes } from './panel-routes/feast-routes.js';
 import { CredentialIsolatingProxy } from '@agent-os/local-sandbox';
 import {
@@ -373,14 +374,20 @@ const forgeService = new ForgeService({
 // under the user-data dir (skipped when the path would exceed the platform's sun_path limit).
 const ISOLATION_STATE_DIR = join(USER_DATA_DIR, 'isolation');
 const isolationProxySocketPath = process.platform !== 'win32' ? join(ISOLATION_STATE_DIR, 'proxy.sock') : '';
-// Strictly in-memory per-Panel-boot operator mutation token for /api/controllers/session/:id/{confirm,handback}.
-// NEVER written to disk, NEVER placed in process.env, NEVER passed to terminal child env or JSON status endpoints.
-const ISOLATION_OPERATOR_TOKEN = `aosop_${randomBytes(24).toString('hex')}`;
-const ISOLATION_OPERATOR_COOKIE = 'agent_os_op';
+// Strictly in-memory per-Panel-boot human-presence factor for human-only controller mutations
+// (start / confirm / handback / allowlist widening / audit delete). The pairing code goes ONLY to this
+// process's stdout (or, in desktop mode, the private Tauri sidecar pipe); the operator session secret
+// only into an HttpOnly cookie. Neither is ever served in HTML/JS or a GET body, written to disk or
+// the Panel log, placed in process.env or passed to any child env.
+const operatorAuthority = new OperatorAuthority();
 
-function injectOperatorTokenMeta(html: string): string {
-  const tag = `<meta name="agent-os-operator-token" content="${ISOLATION_OPERATOR_TOKEN}">`;
-  return html.includes('</head>') ? html.replace('</head>', `  ${tag}\n</head>`) : `${tag}\n${html}`;
+function printOperatorPairingLink(port: number): void {
+  const { code, expiresAt } = operatorAuthority.issuePairingCode();
+  console.log(
+    `Operator pairing (single use, expires ${expiresAt}; open in the browser you will supervise agents from):\n`
+    + `  http://127.0.0.1:${port}${OPERATOR_PAIR_PATH}#code=${code}\n`
+    + `  Anyone who can read this terminal can pair. Print a new link: restart the Panel${process.platform === 'win32' ? '' : ` or run \`kill -USR2 ${process.pid}\``}.`,
+  );
 }
 
 function appendSetCookie(headers: Record<string, string | string[]>, cookie: string): void {
@@ -3324,12 +3331,22 @@ const server = createServer(async (req, res) => {
     return;
   }
 
+  // Sprint 37.4.0 fix wave — operator pairing (human-presence factor for the isolation controllers)
+  if (
+    await handleOperatorRoutes(wave2RouteCtx, {
+      getSurface: () => LOCAL_EXECUTION_SURFACE,
+      authority: operatorAuthority,
+    })
+  ) {
+    return;
+  }
+
   // Sprint 37.3.0 — Zero-Credential Isolation Proxy & Unified 3-Controller Target Plane
   if (
     await handleIsolationRoutes(wave2RouteCtx, {
       getSurface: () => LOCAL_EXECUTION_SURFACE,
       getActiveWorkspaceDir: () => activeWorkspaceDir,
-      getOperatorToken: () => ISOLATION_OPERATOR_TOKEN,
+      operator: operatorAuthority,
       getTrustedSignerKeys: loadWorkbenchTrustedSignerKeys,
       proxy: isolationProxy,
       controllers: targetControllerManager,
@@ -5614,11 +5631,17 @@ const server = createServer(async (req, res) => {
       });
       if (check.ok) {
         appendSetCookie(headers, `${DESKTOP_SESSION_COOKIE}=${encodeURIComponent(DESKTOP_SESSION_TOKEN)}; HttpOnly; SameSite=Strict; Path=/`);
+        // Desktop operator pairing: the Tauri shell received the single-use code over the private
+        // sidecar stdout pipe and passes it once on this desktop-token-authenticated first load.
+        // Only the Set-Cookie header changes; the code and session secret never enter the body.
+        const pairCode = url.searchParams.get('pair');
+        if (pairCode && operatorAuthority.consumePairingCode(pairCode)) {
+          appendSetCookie(headers, operatorAuthority.sessionCookie());
+        }
       }
     }
     let fileContent: Buffer | string = readFileSync(fullPath);
     if (filePath === '/index.html') {
-      appendSetCookie(headers, `${ISOLATION_OPERATOR_COOKIE}=${ISOLATION_OPERATOR_TOKEN}; HttpOnly; SameSite=Strict; Path=/api/controllers`);
       let html = fileContent.toString('utf-8');
       // Cache-bust JS imports in legacy index.html so tab files always load fresh
       if (surface === 'legacy') {
@@ -5627,7 +5650,7 @@ const server = createServer(async (req, res) => {
           (_, p) => `import './${p}.js?t=${Date.now()}'`,
         );
       }
-      fileContent = injectOperatorTokenMeta(html);
+      fileContent = html;
     }
     res.writeHead(200, headers);
     res.end(fileContent);
@@ -5642,7 +5665,6 @@ const server = createServer(async (req, res) => {
         'Content-Type': 'text/html',
         ...sameOriginHeader(req),
         'Cache-Control': 'no-cache, no-store, must-revalidate',
-        'Set-Cookie': `${ISOLATION_OPERATOR_COOKIE}=${ISOLATION_OPERATOR_TOKEN}; HttpOnly; SameSite=Strict; Path=/api/controllers`,
         'Content-Security-Policy': [
           "default-src 'self'",
           "script-src 'self'",
@@ -5655,7 +5677,7 @@ const server = createServer(async (req, res) => {
           "frame-ancestors 'none'",
         ].join('; '),
       });
-      res.end(injectOperatorTokenMeta(readFileSync(wbIndex, 'utf-8')));
+      res.end(readFileSync(wbIndex));
       return;
     }
   }
@@ -6052,10 +6074,12 @@ server.listen(PORT, '127.0.0.1', () => {
     mode: RUNTIME_PATHS.mode,
     panelPort: boundPort,
     relayPort: RELAY_PORT,
-    ...(DESKTOP_MODE ? { token: DESKTOP_SESSION_TOKEN } : {}),
+    ...(DESKTOP_MODE ? { token: DESKTOP_SESSION_TOKEN, operatorPairCode: operatorAuthority.issuePairingCode().code } : {}),
     pid: process.pid,
   };
   console.log(`AGENT_OS_READY:${JSON.stringify(readyPayload)}`);
+  // Local (browser) mode: the operator pairing link goes to this terminal only.
+  if (!DESKTOP_MODE) printOperatorPairingLink(boundPort);
 
   // Auto-start relay unless --no-relay
   if (!NO_RELAY) {
@@ -6111,3 +6135,9 @@ const shutdown = () => {
 };
 process.on('SIGTERM', shutdown);
 process.on('SIGINT', shutdown);
+// Terminal-only re-pairing path (no HTTP endpoint can mint a pairing code): `kill -USR2 <pid>`.
+if (!DESKTOP_MODE && process.platform !== 'win32') {
+  process.on('SIGUSR2', () => {
+    if (boundPort) printOperatorPairingLink(boundPort);
+  });
+}

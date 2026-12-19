@@ -153,6 +153,68 @@ stoppable. See [Loop Mode](loop-mode.md).
 - **Zero-Token Reactive Control, Fixture-Tested Skill Compilation, Native ACP, Cooperative Steering, Signed Capability Packs & Four-Language Offline Ed25519 Verification (Phase 21 / `v3.1.0`):** `ReactiveBehaviorEngine` executes deterministic zero-token behavior trees strictly *after* Stage 1 Mandate/Policy/Delegation and Stage 2 Prompt Firewall gates inside `ExecutionGovernancePipeline`, enforcing bounded `maxTicksPerEvent` (`REACTIVE_TICK_LIMIT_EXCEEDED`) and fail-closed `DecisionReceipt` verification on mutating actions; `evaluateSkillAdmission` enforces fail-closed **Test-Before-Admit** (`SKILL_SAFETY_LINT_FAILED` blocking secrets & `curl | sh`, 100% isolated fixture replay, human + Ed25519 `DecisionReceipt` promotion, and `EVAL_REGRESSION_BLOCKED`); `AcpGovernanceServer` (`agent-os acp`) enforces `-32001 APPROVAL_REQUIRED` with canonical `termsDigest` while `AcpClientRuntimeAdapter` confines external ACP agents with `DelegationChain`, `buildSanitizedToolEnv()`, and `InboundPromptFirewall`; `TaskRunCoordinator` yields in `< 100 ms` (`HUMAN_INPUT_YIELD`), rejects mid-turn scope widening (`STEERING_SCOPE_WIDENING_FORBIDDEN`), and isolates controllers from `workspace` / `browser` / `desktop-surface` workers via `EnvironmentWorkerBoundary` (`WORKER_PLACE_SCOPE_DENIED`); `agent-os install` verifies signed `agent-os-package/v1` SHA-256 + Ed25519 capability packs offline (`PACK_SIGNATURE_INVALID`); `LocalModelServiceManager` enforces strict loopback-only SSRF (`LOCAL_MODEL_LOOPBACK_ONLY`) and VRAM ceilings (`LOCAL_MODEL_MEMORY_EXCEEDED`); and **all four polyglot SDKs** — TypeScript, zero-dep Python (`ed25519.py`), Go (`crypto/ed25519`), and Rust (`ed25519-dalek`) — cryptographically verify RFC 8032 Ed25519 `DecisionReceipt` signatures offline. See [Reactive Control & ACP Guide](reactive-control-and-acp.md) and [Phase 21 Release Evidence](phase-21/release-evidence.md).
 - **Unhobbled Adaptive Harnesses, EU Reg 2024/886 VoP Commerce, 42-Attack Adversarial Proof & Optional Hybrid Post-Quantum Receipts (Phase 22 / `v3.2.0`):** `auditHarnessWorkspace` (`agent-os harness audit`) permanently marks all Stage 1–3 governance gates `removable: false`, and `runHarnessAblationSuite` (`agent-os eval ablate`) fails closed with `GOVERNANCE_ABLATION_FORBIDDEN` on any governance toggle and `EVAL_REGRESSION_BLOCKED` on any eval pass-rate regression; `evaluatePayeeVerificationGate` enforces EU Reg 2024/886 Verification of Payee (`MATCH` allow, `CLOSE_MATCH` → `APPROVAL_REQUIRED`, `NO_MATCH`/`UNVERIFIED` → `PAYEE_VERIFICATION_FAILED` fail-closed even with a receipt) alongside durable `PayOnceIdempotencyLedger` (`PAYABLE_ALREADY_PAID`), SSRF-guarded opt-in HTTPS badge/payee probes, and SHA-256 + binary Merkle Proof-of-Delivery verification (`DELIVERY_HASH_MISMATCH`, `DELIVERY_PROOF_INVALID`) driving zero-contract PLL-ready escrow (`PROTOCOL_LEVEL_ESCROW_MODE = 'pll-ready-no-custom-contract'`); `agent-os audit attacks` executes 42 real adversarial attacks across 7 security domains (31 distinct refusal codes) plus 1,000 impostor fuzz trials asserting `0` false-green allows and emits a tamper-evident SHA-256 scoreboard verifiable offline in `apps/auditor-portal/`; and optional `pq-receipts` (`spec/v1/pq-hybrid-extension.md`, `ML-DSA-65` FIPS-204 / `SLH-DSA-SHA2-128s` FIPS-205, incl. zero-dep native Node/OpenSSL FIPS-204 support) bind PQ co-signatures to `agent-os-pq-cosig-v1:<payload_digest>` fail-closed (`PQ_DIGEST_BINDING_MISMATCH`, `PQ_COSIGNATURE_INVALID`, `PQ_PROVIDER_REQUIRED`). See [Unhobbled Harnesses & Verified Commerce Guide](unhobbled-harnesses-and-verified-commerce.md) and [Phase 22 Release Evidence](phase-22/release-evidence.md).
 
+## Isolation controllers: the human operator factor (Sprint 37.4.0)
+
+The Live Viewport's target controllers (`/api/controllers/*`) separate **agent** actions (dispatch
+under a server-minted grant) from **human-only** decisions. Human-only mutations are
+`POST /api/controllers/session/start`, Lite `…/confirm`, `…/handback`, allowlist **widening**
+(`…/allowlist` that adds any app or origin) and `DELETE …/audit`. Take Over, Emergency Kill and
+allowlist narrowing only reduce agent privilege and never need the factor.
+
+**Threat model.** Agents run as the same OS user as the Panel and can reach its loopback API with
+any HTTP client, forging `Host`, `Origin` and `Sec-Fetch-Site`. Before this sprint the factor was a
+token injected into a `<meta>` tag of the unauthenticated `/` and `/workbench/*` pages, so any local
+process could `GET /`, read it and hand a session back to itself; the DecisionReceipt alternative was
+replayable forever; and allowlist widening and audit deletion had no factor at all.
+
+**What a human mutation needs now** — one of:
+
+1. **A paired operator browser.** At boot the Panel mints a single-use pairing code (10 minute TTL,
+   `aosop_` + 128 random bits) and prints
+   `http://127.0.0.1:<port>/workbench/pair#code=<code>` to **its own stdout only** — never to an HTTP
+   response, the Panel log, disk or `process.env`. The code is in the URL fragment, so it never
+   reaches the server's request line, proxies or `Referer`. The pair page reads the fragment, strips
+   it with `history.replaceState`, and POSTs it once to `POST /api/workbench/operator/pair` (loopback
+   Host, `Origin` equal to `http://<Host>`, `Sec-Fetch-Site: same-origin` when sent; strict body).
+   The Panel consumes the code (constant-time compare) and sets
+   `agent_os_op=<per-boot secret>; HttpOnly; SameSite=Strict; Path=/`. The secret is distinct from
+   the code and rotates on every Panel start. Each human mutation then needs that cookie (constant
+   time) **and** a loopback `Host` **and** an `Origin` exactly equal to `http://<Host>` **and**, when
+   present, `Sec-Fetch-Site: same-origin`. A new link is printed by restarting the Panel or, on
+   macOS/Linux, `kill -USR2 <panel pid>` (the old code dies). No HTTP endpoint mints a code.
+   `GET /api/workbench/operator/status` tells the page whether it is paired and never returns a secret.
+2. **A trusted-signer DecisionReceipt bound to a fresh server nonce.** `POST
+   /api/controllers/operator/nonce` returns a single-use nonce (5 minute TTL; readable by anyone on
+   loopback, it authorizes nothing). The receipt's `payload.request_id` must be that nonce and its
+   `terms_digest` must equal `sha256("agent-os-controller-operator-auth-v2:" +
+   canonicalJson({action, sessionId, nonce, confirmationId?, requestDigest?}))` where `action` is
+   `session_start | confirm | handback | allowlist | audit_delete`, `confirmationId` binds a Lite
+   confirm to one confirmation, and `requestDigest` (`sha256(canonicalJson(body without
+   decisionReceipt))`) binds an allowlist change or session start to its exact body. `decided_at` must
+   be within 5 minutes of server time and not before the nonce was issued; the signer must be in
+   `AGENT_OS_WORKBENCH_TRUSTED_SIGNERS`. On success the nonce and `payload_digest` are consumed, so a
+   replay, a stale or 2020-dated receipt, a receipt for another session, action or confirmation, or a
+   self-chosen nonce is refused with `403 CONTROLLER_OPERATOR_TOKEN_REQUIRED`. Helpers:
+   `operatorAuthTermsDigest` / `operatorRequestDigest` in `agent-os/scripts/panel-routes/operator-auth.ts`.
+
+**Desktop app.** The Tauri shell already reads the private sidecar stdout pipe for the
+`AGENT_OS_READY` handshake. In desktop mode the Panel puts the pairing code there
+(`operatorPairCode`) and prints no browser link. The shell strips the code from the stored handshake
+(`get_sidecar_info` never returns it), hands it once to the bundled bootstrap page
+(`take_operator_pair_code`), and the bootstrap passes it on the desktop-token-authenticated first page
+load (`/?token=…&pair=…`). The Panel consumes it once and answers with the `Set-Cookie` header only.
+The desktop session token alone is **not** the human factor (CLIs may hold it).
+
+**Residual risk (honest).** This raises the bar from "any local HTTP GET" to "read the human's
+terminal or browser profile". A same-user process that can read the Panel's terminal output
+(scrollback, a `tmux`/`screen` log, a systemd/journald unit for the tray service, a redirected
+stdout file), the browser's cookie store, or the Panel's memory can still pair or reuse the cookie,
+and so can a same-user process with `ptrace` rights. Pair from the terminal you control, do not
+redirect the Panel's stdout to files agents can read, and run agents under OS-level isolation (a
+separate user, container or the OS sandbox) when that matters. A process that can signal the Panel
+can also invalidate an unused code with `SIGUSR2` (denial of service only; it cannot read the new code
+from the terminal unless it can already read the terminal).
+
 ## Reporting a vulnerability
 
 This is an early-stage, Apache-2.0 project. If you find a security issue, please open a GitHub

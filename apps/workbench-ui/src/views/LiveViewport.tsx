@@ -36,7 +36,9 @@ import {
   type LiteConfirmation,
   type TargetBackend,
   type TargetSessionView,
+  OPERATOR_REQUIRED_CODE,
 } from '../api';
+import { OperatorPairingNotice, useOperatorStatus } from '../isolation/OperatorPairing';
 import {
   TAKEOVER_ALT_SHORTCUT,
   TAKEOVER_SHORTCUT,
@@ -68,6 +70,8 @@ const ACTIONS_BY_CONTROLLER: Record<ControllerKind, readonly string[]> = {
   computer: ['inspect_tree', 'screenshot', 'focus', 'click', 'type', 'shortcut', 'submit', 'delete'],
 };
 const inputClass = 'wb-input w-full';
+const OPERATOR_HINT_ID = 'operator-pairing-notice';
+const OPERATOR_HINT = 'Needs a paired operator browser: open the pairing link printed in the Panel terminal.';
 
 type ActionBase = Omit<ControllerActionInput, 'grantId' | 'decisionReceipt' | 'confirmationId'>;
 
@@ -346,6 +350,18 @@ export function LiveViewport({ trustedSignerConfigured }: { trustedSignerConfigu
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [showAllKilled, setShowAllKilled] = useState(false);
+  // Human-presence factor: Start / Confirm / Hand Back / allowlist widening / audit delete need it;
+  // Take Over and Emergency Kill never do.
+  const { paired: operatorPaired, refresh: refreshOperator } = useOperatorStatus();
+  const operatorReady = operatorPaired === true;
+  /** Prefix a failure with pairing guidance when the server refused for lack of the operator factor. */
+  const failureText = (label: string, err: unknown): string => {
+    if ((err as ApiError)?.code === OPERATOR_REQUIRED_CODE) {
+      void refreshOperator();
+      return `${label} needs the human operator: pair this browser with the link printed in the Panel terminal. (${describeApiError(err)})`;
+    }
+    return `${label} failed: ${describeApiError(err)}`;
+  };
 
   // Launcher form (separate from the selected session's allowlist editor)
   const [mode, setMode] = useState<ExecutionMode>('lite');
@@ -560,7 +576,7 @@ export function LiveViewport({ trustedSignerConfigured }: { trustedSignerConfigu
       } else if (code === 'COMPUTER_DRIVER_UNAVAILABLE') {
         setErrorMsg(`Computer controller unavailable (no OS driver configured): ${describeApiError(err)}`);
       } else {
-        setErrorMsg(`Start Session failed: ${describeApiError(err)}`);
+        setErrorMsg(failureText('Start Session', err));
       }
     } finally {
       setSaving(false);
@@ -579,7 +595,7 @@ export function LiveViewport({ trustedSignerConfigured }: { trustedSignerConfigu
       announce(`Handed back session ${id}; the Panel issued a fresh grant. Automation resumes under the new grant only.`);
       setErrorMsg(null);
     } catch (err) {
-      setErrorMsg(`Hand Back failed: ${describeApiError(err)}`);
+      setErrorMsg(failureText('Hand Back', err));
     } finally {
       setSaving(false);
     }
@@ -592,6 +608,11 @@ export function LiveViewport({ trustedSignerConfigured }: { trustedSignerConfigu
     if (selectedSession.controllers.includes('browser') && allowEdit.origins.length === 0) allowErrors.push('Browser sessions need at least one allowed https origin.');
     if (allowEdit.origins.some((o) => !isHttpsOrigin(o))) allowErrors.push('Allowed origins must be https origins.');
   }
+  // Narrowing (only removing entries) reduces privilege and needs no operator; adding anything does.
+  const allowWidens = !!(allowEdit && selectedSession) && (
+    allowEdit.apps.some((a) => !selectedSession.appAllowlist.some((c) => c.toLowerCase() === a.trim().toLowerCase()))
+    || allowEdit.origins.some((o) => !selectedSession.allowedOrigins.includes(o.trim()))
+  );
   const saveAllowlist = async () => {
     if (!selectedSession || !allowEdit || allowEdit.sessionId !== selectedSession.sessionId || allowErrors.length) return;
     setSaving(true);
@@ -610,7 +631,7 @@ export function LiveViewport({ trustedSignerConfigured }: { trustedSignerConfigu
       announce(`Allowlist saved for session ${selectedSession.sessionId}.`);
       setErrorMsg(null);
     } catch (err) {
-      setErrorMsg(`Save Allowlist failed: ${describeApiError(err)}`);
+      setErrorMsg(failureText('Save Allowlist', err));
     } finally {
       setSaving(false);
     }
@@ -625,7 +646,7 @@ export function LiveViewport({ trustedSignerConfigured }: { trustedSignerConfigu
       setErrorMsg(null);
       void loadAudit(selectedSession.sessionId, 'newest');
     } catch (err) {
-      setErrorMsg(`Delete audit failed: ${describeApiError(err)}`);
+      setErrorMsg(failureText('Delete audit', err));
     } finally {
       setSaving(false);
     }
@@ -723,7 +744,7 @@ export function LiveViewport({ trustedSignerConfigured }: { trustedSignerConfigu
     try {
       await confirmControllerAction(sessionId, confirmation.confirmationId);
     } catch (err) {
-      setApprovalError(`Confirmation failed: ${describeApiError(err)}`);
+      setApprovalError(failureText('Confirmation', err));
       setSaving(false);
       return;
     }
@@ -947,6 +968,7 @@ export function LiveViewport({ trustedSignerConfigured }: { trustedSignerConfigu
             <button type="button" className="wb-link-btn" onClick={() => setErrorMsg(null)}>Dismiss</button>
           </div>
         )}
+        <OperatorPairingNotice paired={operatorPaired} onRecheck={() => void refreshOperator()} />
       </section>
 
       {/* Session Launcher */}
@@ -1044,8 +1066,9 @@ export function LiveViewport({ trustedSignerConfigured }: { trustedSignerConfigu
           <button
             type="button"
             className="wb-btn wb-btn-accent"
-            disabled={saving || loading}
-            aria-describedby={launchAttempted && launchErrors.length ? 'launch-errors' : undefined}
+            disabled={saving || loading || !operatorReady}
+            title={operatorReady ? undefined : OPERATOR_HINT}
+            aria-describedby={launchAttempted && launchErrors.length ? 'launch-errors' : !operatorReady ? OPERATOR_HINT_ID : undefined}
             onClick={() => void startSession()}
           >
             {saving ? 'Working…' : 'Start Session'}
@@ -1089,7 +1112,14 @@ export function LiveViewport({ trustedSignerConfigured }: { trustedSignerConfigu
               <button type="button" className="wb-btn" onClick={() => void takeOver(sel.sessionId, 'pointer')}>
                 <Hand size={13} aria-hidden="true" /> Take Over
               </button>
-              <button type="button" className="wb-btn" disabled={saving || loading || !canHandBack} onClick={() => void handBack()}>
+              <button
+                type="button"
+                className="wb-btn"
+                disabled={saving || loading || !canHandBack || !operatorReady}
+                title={operatorReady ? undefined : OPERATOR_HINT}
+                aria-describedby={operatorReady ? undefined : OPERATOR_HINT_ID}
+                onClick={() => void handBack()}
+              >
                 <Undo2 size={13} aria-hidden="true" /> Hand Back (fresh grant)
               </button>
               <button type="button" className="wb-btn wb-btn-danger" onClick={() => void kill(sel.sessionId)}>
@@ -1134,11 +1164,16 @@ export function LiveViewport({ trustedSignerConfigured }: { trustedSignerConfigu
                     <button
                       type="button"
                       className="wb-btn"
-                      disabled={saving || loading || sel.status === 'killed' || !allowEdit.dirty || allowErrors.length > 0}
+                      disabled={saving || loading || sel.status === 'killed' || !allowEdit.dirty || allowErrors.length > 0 || (allowWidens && !operatorReady)}
+                      title={allowWidens && !operatorReady ? OPERATOR_HINT : undefined}
+                      aria-describedby={allowWidens && !operatorReady ? OPERATOR_HINT_ID : undefined}
                       onClick={() => void saveAllowlist()}
                     >
                       Save Allowlist
                     </button>
+                    {allowWidens && !operatorReady && (
+                      <span className="wb-text-warn text-[11px]">Adding apps or origins needs a paired operator browser; removing them does not.</span>
+                    )}
                     {allowEdit.dirty && (
                       <button
                         type="button"
@@ -1260,7 +1295,14 @@ export function LiveViewport({ trustedSignerConfigured }: { trustedSignerConfigu
               : ''}
           </h3>
           {sel && (
-            <button type="button" className="wb-btn" disabled={saving || loading} onClick={() => void deleteAudit()}>
+            <button
+              type="button"
+              className="wb-btn"
+              disabled={saving || loading || !operatorReady}
+              title={operatorReady ? undefined : OPERATOR_HINT}
+              aria-describedby={operatorReady ? undefined : OPERATOR_HINT_ID}
+              onClick={() => void deleteAudit()}
+            >
               <Trash2 size={12} aria-hidden="true" />
               Delete Audit Replay
             </button>
@@ -1353,6 +1395,12 @@ export function LiveViewport({ trustedSignerConfigured }: { trustedSignerConfigu
                 <p className="wb-muted text-[11px]">
                   Confirmation expires {new Date(approval.confirmation.expiresAt).toLocaleTimeString()}. It is single-use and bound to exactly this action.
                 </p>
+                {!operatorReady && (
+                  <p role="alert" className="wb-text-warn text-[11px]">
+                    Confirming needs a paired operator browser. Open the single-use pairing link printed in the Panel terminal, then
+                    confirm here.
+                  </p>
+                )}
               </>
             ) : (
               <>
@@ -1393,7 +1441,13 @@ export function LiveViewport({ trustedSignerConfigured }: { trustedSignerConfigu
                 Cancel
               </button>
               {approval.kind === 'lite' ? (
-                <button type="button" className="wb-btn wb-btn-accent" disabled={saving} onClick={() => void confirmLite()}>
+                <button
+                  type="button"
+                  className="wb-btn wb-btn-accent"
+                  disabled={saving || !operatorReady}
+                  title={operatorReady ? undefined : OPERATOR_HINT}
+                  onClick={() => void confirmLite()}
+                >
                   Confirm step
                 </button>
               ) : (
