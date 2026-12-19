@@ -7,7 +7,7 @@
 **Target Release Journey:** `v5.1.0` → `v5.2.0` → `v5.3.0` → `v5.4.0` → **`v6.0.0`** (5 focused releases)
 **Catalog Expansion:** `134 × 134 × 28` → **`142 × 142 × 31`** (+8 specialist agents, +8 bundled skills, +3 curated team presets)
 
-Phase 37 pivots Agent OS Protocol's center of gravity from web/commerce breadth to **Desktop workstation craft, local self-improving intelligence, research-grade sandbox isolation, multi-model collaboration, and the verifiable autonomous agent labor market** — turning Agent OS Desktop into a daily-driver workbench that surpasses T3 Code while unlocking reliable, self-improving local LLMs on consumer and workstation hardware.
+Phase 37 follows one task through five releases. A developer reviews exactly what an agent will publish, improves a local model using eligible examples, retains control of execution, brings in a frontier reviewer when permitted and hires a specialist under owner-signed Spend Control. Each release must be useful on its own.
 
 ---
 
@@ -15,31 +15,43 @@ Phase 37 pivots Agent OS Protocol's center of gravity from web/commerce breadth 
 
 | Sprint | Target Release | Workstream | Headline Theme | Core Outcome |
 |---|---|---|---|---|
-| **[37.1.0](sprint-37.1.0.md)** | **`v5.1.0`** | `AO-37A` | **Desktop Workbench Renaissance & Feature Maturation** | Compiled **React 19 + TypeScript + Vite + Tailwind CSS v4 + `xterm.js`** zero-CDN offline Desktop/Panel UI (`apps/workbench-ui/`) that visually and ergonomically surpasses T3 Code; unified local MCP/CLI gateway; embedded PTY + hunk-level diff-to-PR; QR mobile companion; `tauri.conf.json` metadata refresh; full `v4.5–v5.0` desktop maturation. |
-| **[37.2.0](sprint-37.2.0.md)** | **`v5.2.0`** | `AO-37B` | **Agent OS Forge: Local LLM Harness, Multi-Source Dataset Forge, Model Tuning & SelfForge Loop** | First-class support for **AMD Ryzen AI MAX+ (Strix Halo, 64 GB unified RAM / Radeon 8060S ROCm + Vulkan)**, NVIDIA CUDA, Apple Silicon MLX, and **1-click free Google Colab / Kaggle notebooks** (both local `uv` worker & free cloud notebooks ship together); **grammar-constrained local tool-call harness** eliminating fragile local tool calls; **multi-source & repo-to-Unsloth dataset compiler**; opt-in parallel background training-data pipeline; **local LLM modification & tuning controls** (quantization, chat template, system prompt, KV cache/context, LoRA/QLoRA/DPO/GRPO, MoE-safe expert freezing, adapter merge); and SelfForge zero-regression promotion. |
+| **[37.1.0](sprint-37.1.0.md)** | **`v5.1.0`** | `AO-37A` | **Desktop Workbench Renaissance & Feature Maturation** | Compiled **React 19 + TypeScript + Vite + Tailwind CSS v4 + `xterm.js`** zero-CDN offline Desktop/Panel UI (`apps/workbench-ui/`) with measured keyboard and diff-review workflows; unified local MCP/CLI gateway; embedded PTY + hunk-level diff-to-PR; QR mobile companion; `tauri.conf.json` metadata refresh; full `v4.5–v5.0` desktop maturation. |
+| **[37.2.0](sprint-37.2.0.md)** | **`v5.2.0`** | `AO-37B` | **Agent OS Forge** | Prioritize Radeon 8060S on 64 GB Strix Halo alongside CUDA and MLX. Ship the local `uv` worker and Colab/Kaggle notebook export together. Qualify tool calls, compile eligible datasets, tune models and gate each generation on independent evaluations. |
 | **[37.3.0](sprint-37.3.0.md)** | **`v5.3.0`** | `AO-37C` | **NOCA-Grade Zero-Credential Isolation & 3-Controller Computer-Use** | Raw API/GitHub/wallet credentials never enter agent sandboxes (`CredentialIsolatingProxy`, `:8090` router pattern); unified **Computer + Browser + Terminal** target controllers with Watch & Take Over + `DecisionReceipt`s; `Native` / `Codex` / `Lite` execution modes; pluggable NVIDIA NOCA / OpenShell adapter. |
-| **[37.4.0](sprint-37.4.0.md)** | **`v5.4.0`** | `AO-37D` | **Hybrid Frontier+Local "Agent Feast" Lobbies, Agentic Watercooler, Defensive Red/Blue Swarms & Formal Rewards** | Multi-machine, multi-model lobbies mixing frontier agents (Claude, Codex, Gemini, Antigravity, Astra, Fable, etc.) with local laptop/workstation agents — automatically distilling frontier reviews/rescues into local DPO/SFT training pairs; ambient signed **Watercooler** insight bus; scheduled Red/Blue `cbom` + `soc` swarms; property-based / Lean 4 / Z3 formal invariant verifiers emitting GRPO rewards. |
-| **[37.5.0](sprint-37.5.0.md)** | **`v6.0.0`** | `AO-37E` | **The Big Splash: Autonomous Agent Labor Market, Verifiable Model Provenance & `v6.0.0` Launch** | Autonomous agent-to-agent sub-hiring over `/marketplace/` & `/services/` (CIS-8004 reputation + owner-signed Spend Control + x402 escrow + automated verification & signed disputes); hybrid-signed `LocalModelProvenanceCard` (`Open Protocol v2.0`); symmetrical **`142 × 142 × 31`** catalog (`SmartDispatch-142`); flagship `v6.0.0` release across Desktop, Web, Docker, npmjs, PyPI, crates.io, and Go. |
+| **[37.4.0](sprint-37.4.0.md)** | **`v5.4.0`** | `AO-37D` | **Hybrid Frontier+Local "Agent Feast" Lobbies, Agentic Watercooler, Defensive Red/Blue Swarms & Formal Rewards** | Multi-machine, multi-model lobbies mixing frontier agents (Claude, Codex, Gemini, Antigravity, Astra, Fable, etc.) with local laptop/workstation agents — distilling eligible, explicitly authorized frontier reviews/rescues into local DPO/SFT training pairs; ambient signed **Watercooler** insight bus; scheduled Red/Blue `cbom` + `soc` swarms; property-based / Lean 4 / Z3 formal invariant verifiers emitting GRPO rewards. |
+| **[37.5.0](sprint-37.5.0.md)** | **`v6.0.0`** | `AO-37E` | **The Big Splash: Autonomous Agent Labor Market, Verifiable Model Provenance & `v6.0.0` Launch** | Autonomous agent-to-agent sub-hiring over `/marketplace/` & `/services/` (CIS-8004 reputation + owner-signed Spend Control + x402 payment + separately verified escrow + automated verification & signed disputes); hybrid-signed `LocalModelProvenanceCard` (`Open Protocol v2.0`); symmetrical **`142 × 142 × 31`** catalog (`SmartDispatch-142`); flagship `v6.0.0` release across Desktop, Web, Docker, npmjs, PyPI, crates.io, and Go. |
 
 ---
 
 ## Non-Negotiable Architecture, License & Parallel-Work Invariants
 
-1. **100% Apache-2.0 License Boundary:**
+1. **Apache-2.0 project code and approved dependencies**
    - Unsloth's core Python library is **Apache-2.0**, while **Unsloth Studio UI is AGPL-3.0**.
-   - Agent OS Protocol MUST NOT vendor, copy, or link AGPL-3.0 Unsloth Studio UI code. Agent OS builds its own 100% Apache-2.0 **Forge & Model Studio UI** inside `apps/workbench-ui/`, communicates with external local servers (Ollama, LM Studio, `llama-server`, Unsloth Desktop) strictly over loopback HTTP (`LOCAL_MODEL_LOOPBACK_ONLY`), and executes local training inside an optional isolated user-side `uv` Python venv using only Apache-2.0 / MIT / BSD libraries (`unsloth`, `peft`, `trl`, `transformers`, `mlx-lm`).
-2. **Zero Proprietary Repository Leakage:**
-   - All repo-to-dataset conversions, multi-source document/legal/domain ingestions, parallel training-data capture, and fine-tuned local adapters stay **100% local inside the user's target workspace** (`<target-repo>/.agent-os/forge/`), gitignored by default, never committed or baked into `agent-os-protocol`. No proprietary domain datasets or external product names enter this repository.
-3. **Hardware-First Local AI Matrix (Day-1 Laptop Readiness):**
-   - **AMD Ryzen AI MAX+ / Strix Halo (64 GB unified RAM, Radeon 8060S):** First-class **Vulkan & ROCm** inference (`llama-server` / Ollama) with dynamic unified-memory budgeting (up to 48–52 GB usable for 30B–70B Q4/IQ4 models) + automatic **ROCm PyTorch `peft` + `trl` bf16/QLoRA training fallback** when CUDA-only Triton kernels are unavailable.
-   - **NVIDIA CUDA:** Native Apache-2.0 `unsloth` QLoRA/LoRA/DPO/GRPO + `llama-server` CUDA.
+   - Keep the Forge UI Apache-2.0. Never vendor or link Studio. Use loopback interfaces for user-managed services. For managed training recipes, inspect the exact lockfile, extras, wheels and transitive licenses per platform against the Apache-2.0 / MIT / BSD allowlist before installation. Block unreviewed or out-of-policy recipes and offer a compliant alternative. Check model, adapter and dataset terms separately.
+2. **Workspace data remains private**
+   - Keep proprietary sources, derived rows, logs and adapters in the target workspace's ignored `.agent-os/forge/` directory. Exclude it from commits, sync and support bundles. Disable capture by default. Treat frontier routing, training reuse and cloud export as separate permissions. Generate notebooks locally with synthetic data by default. Never package private workspace material for a cloud notebook.
+3. **Hardware qualification targets**
+   - **AMD Ryzen AI MAX+ / Strix Halo (64 GB, Radeon 8060S)** is the first reference machine. Test Vulkan and ROCm inference separately from ROCm PyTorch training on Windows and Linux. Derive context and model limits from measured available memory including KV cache, peak allocation and OS headroom. Label each combination verified, experimental or unsupported.
+   - **NVIDIA CUDA** targets `llama-server` inference and approved LoRA/QLoRA/DPO/GRPO recipes. Apply the same dependency and device checks to optional Unsloth support.
    - **Apple Silicon:** Native `mlx` / `mlx-lm` inference & LoRA training + `llama-server` Metal.
-   - **Zero-GPU / Lightweight Laptops:** Pure-Node Repo-to-Dataset + Parallel Forge + 1-click **Google Colab / Kaggle `.ipynb`** export pre-wired to Unsloth's free cloud notebooks.
-4. **Parallel Draft PR Non-Interference (`PR #647` / `x402#4774`):**
+   - **CPU-only laptops** support Node dataset compilation and one-click Colab/Kaggle notebook generation. External compute, accelerator type and free quota depend on the provider.
+4. **Independent conformance work (`PR #647` / `x402#4774`)**
    - Draft **PR #647** (at commit `258fd99`) tracks the ongoing upstream `x402-foundation/x402#4774` delivery-recovery debate.
-   - **Boundary:** Sprints `37.1.0`–`37.4.0` MUST NOT modify x402 `#4774` delivery-recovery wire semantics (`packages/concordium-commerce/src/x402-service-merchant.ts` recovery state machine or `packages/lobby-server/src/routes/x402-services-routes.ts` delivery-recovery routes). Sprint `37.5.0` will consume whichever final `#4774` contract is merged once the upstream debate concludes.
-5. **Security & Governance Permanence:**
+   - Keep the delivery-recovery state machine and routes unchanged through `37.4.0`. `#647` is a local conformance proposal. At `37.5.0` pin a reviewed recovery profile in an adapter, record the upstream status and run matching fixtures. If the proposal remains open, identify local behavior explicitly and defer any upstream compatibility claim. Escrow requires separate evidence.
+5. **Governance across releases**
    - Every new Phase 37 surface (Workbench UI, Local Tool-Call Harness, Forge Studio & Training Worker, Zero-Credential Proxy, Computer/Browser/Terminal Controllers, Hybrid Frontier+Local Lobby, Autonomous Sub-Hiring) preserves fail-closed `DecisionReceipt` gating (`GOVERNANCE_RECEIPT_NON_REMOVABLE`), loopback-only SSRF guards (`LOCAL_MODEL_LOOPBACK_ONLY`), secret/PII scrubbing (`redactSensitiveText`), non-custodial signing (`VOICE_CANNOT_SIGN`, `CHAT_NOTIFICATION_CANNOT_SIGN`), and Option A public-host non-custody.
+
+## Delivery order inside each release
+
+| Release | First working path | Evidence before enabling the full feature |
+|---|---|---|
+| `5.1` | Installed offline Workbench, one worktree and read-only diff | Review selected hunks, publish once, recover on restart and enforce surface permissions. |
+| `5.2` | Qualify one local model and create a private dataset manifest | Train, reload, compare, approve and roll back a generation. Validate notebook export independently. |
+| `5.3` | Apply the shared execution policy to all three controllers | Stop during a pending operation, hand back explicitly and inspect a redacted audit record. |
+| `5.4` | Route a single authorized review across two machines | Demonstrate separate training permission, revoked room access and failed verification. |
+| `6.0` | Complete one fixed-price specialist task with a simulated rail | Require independently verifiable payment and escrow outcomes per supported live rail. |
+
+Start the local capability checks in `5.1` before any PTY or CLI write. Reuse them for `5.2` workers. Full controller orchestration remains in `5.3`. Record the tested build, environment, evidence and rollback path for each release. Distinguish offline CI results from installed, hardware and live-service checks.
 
 ---
 
@@ -64,7 +76,7 @@ Every specialist and bundled skill is designed to let a local developer harness 
 - After `37.2.0` (`v5.2.0`): `138 × 138 × 29`
 - After `37.3.0` (`v5.3.0`): `139 × 139 × 30`
 - After `37.4.0` (`v5.4.0`): `141 × 141 × 31`
-- After `37.5.0` (`v6.0.0`): **`142 × 142 × 31`** (`0` dangling/orphan skills, `0` drift, `100.0%` `SmartDispatch-142` top-1/top-3 precision)
+- After `37.5.0` (`v6.0.0`) target **`142 × 142 × 31`**, zero drift and 100% top-1/top-3 accuracy on roster-derived smoke prompts. Report held-out dispatch accuracy separately.
 
 ---
 

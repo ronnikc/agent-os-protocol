@@ -8,7 +8,7 @@
 **Catalog Milestone:** `134 × 134 × 28` → `135 × 135 × 28`
 
 ## Goal
-Replace the legacy 15-tab vanilla HTML/JS panel experience with a compiled, zero-CDN **React 19 + TypeScript + Vite + Tailwind CSS v4 + `xterm.js`** Desktop Workbench (`apps/workbench-ui/`) that visually and ergonomically surpasses T3 Code while surfacing Agent OS Protocol's governance, Agent ID, wallet, and multi-agent advantages seamlessly — and mature all `v4.5–v5.0` desktop workflows.
+Deliver a compiled, zero-CDN **React 19 + TypeScript + Vite + Tailwind CSS v4 + `xterm.js`** Workbench. Make the first complete workflow a keyboard-driven path from an existing worktree through selected-hunk review to one receipt-authorized pull request. Preserve the `v4.5–v5.0` desktop workflows and the legacy fallback.
 
 ## Dependencies
 - `v5.0.1` baseline (`packages/protocol-core/src/thread-workbench.ts`, `packages/relay/src/worktree-manager.ts`, `apps/desktop/src-tauri/`).
@@ -16,6 +16,7 @@ Replace the legacy 15-tab vanilla HTML/JS panel experience with a compiled, zero
 
 ## Affected Modules
 - `apps/workbench-ui/` *(new Vite + React 19 + TypeScript + Tailwind CSS v4 + `xterm.js` SPA compiled to `dist/workbench-ui/`)*
+- Root workspace and build scripts, lockfile, `packages/protocol-core/src/runtime-paths.ts`, `apps/desktop/src/index.html`, sidecar resources and `.github/workflows/release-desktop.yml`.
 - `apps/desktop/src-tauri/tauri.conf.json` & `apps/desktop/src-tauri/src/` *(strict CSP, refreshed metadata/catalog counts, native window chrome & PTY bridge)*
 - `agent-os/scripts/agent-os-panel-server.ts` & `agent-os/scripts/panel-routes/workbench-routes.ts` *(serve compiled `dist/workbench-ui/`, thread/diff/PTY/MCP-gateway endpoints, legacy fallback `?legacy=1`)*
 - `packages/adapters/src/unified-mcp-gateway.ts` *(sync MCP servers across Claude Code, Codex CLI, Gemini CLI, OpenCode, Cursor)*
@@ -25,16 +26,23 @@ Replace the legacy 15-tab vanilla HTML/JS panel experience with a compiled, zero
 
 ## Acceptance Criteria
 1. **Flagship "Wow" Thread Workbench UI (`apps/workbench-ui/`):** Zero-CDN offline build (bundled Inter/JetBrains Mono fonts, dark-first + crisp light themes, no `unsafe-inline` scripts in CSP). Three-pane IDE-grade layout: collapsible Workspace/Worktree Thread Sidebar, Streaming Multi-Agent Conversation & Tool-Call Timeline (with collapsible tool cards, live token/cost/VRAM telemetry, mid-thread model/provider switcher, and 2–4 model parallel compare split view), and Right Inspector Drawer (syntax-highlighted Inline Hunk-Level Diff Viewer + Integrated `xterm.js` PTY Terminal + Live Browser Viewport).
-2. **Command Palette & Keyboard-First Speed:** Global `Cmd/Ctrl+K` Command Palette covering thread creation, worktree switching, model handoff, skill recall, agent summon, approval inbox, and theme/mode switching; sub-50 ms UI interaction latency on 500-message threads via virtualized list rendering.
-3. **4 Governance-Bounded Permission Modes + 1-Click Diff-to-PR:** Renders `Supervised`, `Auto-Edits`, `Policy-Auto`, and `Full Access` pills bound directly to `packages/protocol-core/src/thread-workbench.ts`, with hunk-level accept/discard and 1-click Commit → Push → PR gated by a verified `DecisionReceipt` modal (`GOVERNANCE_RECEIPT_NON_REMOVABLE`).
+2. **Command Palette & Keyboard-First Speed:** Global `Cmd/Ctrl+K` Command Palette covering thread creation, worktree switching, model handoff, skill recall, agent summon, approval inbox, and theme/mode switching. Measure p95 input-to-next-paint below 50 ms for palette open, thread selection and hunk expansion on a 500-message fixture. Record the reference machine, build, warm-up and sample count.
+3. **4 Governance-Bounded Permission Modes + 1-Click Diff-to-PR:** Renders `Supervised`, `Auto-Edits`, `Policy-Auto`, and `Full Access` pills bound directly to `packages/protocol-core/src/thread-workbench.ts`, with hunk-level accept/discard and 1-click Commit → Push → PR gated by a verified `DecisionReceipt` modal (`GOVERNANCE_RECEIPT_NON_REMOVABLE`). Bind approval to repository, worktree, source and target refs and SHAs, selected tree, message and destination. Verify the receipt on the server against the immutable operation before any publish step.
 4. **Unified Local MCP & CLI Gateway:** Single Desktop view detects installed local CLIs (Claude Code, Codex CLI, Gemini CLI, OpenCode, Cursor), previews dry-run config diffs, and syncs MCP servers + Agent OS governance proxy without exposing raw secrets (`CONNECT_SECRET_EXPOSURE_BLOCKED`).
-5. **Zero-Friction Mobile Companion:** 1-click QR code in Desktop header pairs `companion.html` (LAN/Lobby/Tailscale) to watch live streaming threads, review diffs, pause/steer agents, and sign approvals via Passkey or WalletConnect.
-6. **Pagination, Error Parsing & Loading States:** All paginated Workbench/Thread/Task/Audit API fetches unwrap `(res as any).data ?? []` per **R-23**; every mutation surfaces structured `err?.response?.data?.error ?? error.message` via `toast.error('Operation failed: ...')`; every async submit/action button implements `disabled={saving || loading}` with spinner and `aria-live="polite"` status text.
+5. **Mobile Companion.** Preserve existing QR pairing for approval inspection and co-signing only (`allowRemoteExecution: false`). Require separate revocable per-thread grants to view a redacted stream or request pause/steer. Recheck grants at the desktop. Steering is a policy-evaluated request with no direct PTY, signing or execution authority.
+6. **Pagination, Error Parsing & Loading States:** All paginated Workbench/Thread/Task/Audit API fetches unwrap `(res as any).data ?? []` per **R-23**. Every mutation surfaces structured `err?.response?.data?.error ?? error.message` via `toast.error('Operation failed: ...')`. Each ordinary submit button implements `disabled={saving || loading}` with spinner and `aria-live="polite"` status text. Stop and revoke stay responsive during pending operations.
 7. **Desktop Installer & Maturation Pass:** Refresh stale `tauri.conf.json` metadata (live catalog counts, icons, frameless titlebar support), wire all existing `v4.5–v5.0` drawers (Identity/Wallet, Spend Control, Marketplace, CBOM, SOC, Loop, Memory, Approvals) into progressive-disclosure views, add `desktop-workbench-ux-architect` + `tauri-workbench-ux-and-diff-ergonomics`, and pass `npm run verify-phase37-workbench` + `npm run verify-all`.
 
+### Release evidence
+
+- Build the UI before packaging. Include it in the installed sidecar resource paths and move the inline bootstrap into a bundled script. Run the installed app offline on Windows, macOS and Linux. Verify fonts, icons, PTY availability, strict script CSP and `?legacy=1` recovery. Keep the legacy default until the installed checks pass.
+- Apply [the shared execution policy](architecture-spec.md) before enabling CLI changes or PTY access. Test hosted and legacy access independently of UI flags, revoked companion grants, disconnect and reconnect. Preview and restore config changes per client.
+- Use the exact Git tree for approval. The redacted, possibly truncated diff is for display. Test two hunks in one file, unrelated staged edits and an untracked file. Publish only the approved selection, preserve other edits and reject changed inputs before further effects.
+- Persist the operation ID and commit, push and PR checkpoints. Reconcile remote state before retrying an uncertain step. Simulate restart after push and timeout after PR creation. Expect one commit and one PR with the approved tree.
+
 ## Reuse Check (R-43)
-- **Reusing:** `ThreadWorkbenchManager` (`packages/protocol-core/src/thread-workbench.ts`), `WorktreeManager` (`packages/relay/src/worktree-manager.ts`), `DecisionReceipt` verification (`packages/protocol-core/src/decision-receipts.ts`), `BrowserTakeoverSession` (`packages/browser-tools/src/takeover-and-recorder.ts`), and `agent-os connect` (`agent-os/scripts/connect-cli.ts`).
-- **No match:** `apps/workbench-ui/` React 19 + Tailwind CSS v4 compiled SPA and `UnifiedMcpGateway` — legacy `agent-os-panel/` is unbundled vanilla JS and cannot deliver virtualized split-pane diffs, PTY terminals, or T3-class ergonomics.
+- **Reusing:** `ThreadWorkbenchManager` (`packages/protocol-core/src/thread-workbench.ts`), worktree functions (`packages/relay/src/worktree-manager.ts`), `DecisionReceipt` verification (`packages/protocol-core/src/decision-receipts.ts`), `BrowserTakeoverSession` (`packages/browser-tools/src/takeover-and-recorder.ts`), and `agent-os connect` (`agent-os/scripts/connect-cli.ts`). `prepareOneClickPr` returns a plan. Add durable execution and independent receipt verification.
+- **No match** for the compiled Workbench, selection-aware publication coordinator or unified gateway. Reuse legacy panel behavior as the migration baseline.
 
 ## C.1 API Contract Trace
 - Mount point: `agent-os/scripts/agent-os-panel-server.ts` → `/api/workbench/*`, `/api/mcp-gateway/*`, `/api/pty/*`
@@ -43,13 +51,17 @@ Replace the legacy 15-tab vanilla HTML/JS panel experience with a compiled, zero
   - `POST /api/workbench/threads` → required: `title`, `projectDir`, `provider`, `model`, `permissionMode`
   - `POST /api/workbench/threads/:id/handoff` → required: `toProvider`, `toModel`
   - `POST /api/workbench/threads/:id/compare` → required: `variants[]` (2–4 `{ provider, model }`)
-  - `POST /api/workbench/threads/:id/pr` → required: `baseBranch`, `commitMessage`, `decisionReceipt`
-  - `GET /api/mcp-gateway/clients` & `POST /api/mcp-gateway/sync` → required: `clientIds[]`, `dryRun`
-  - `WS /api/pty/:sessionId` → loopback-only PTY stream bound to thread worktree cwd.
+  - `POST /api/workbench/threads/:id/selection` → `expectedHead`, `hunkIds[]` and `action`. Return a reviewable immutable plan with `planId` and `treeOid`. Require separate confirmation for destructive discard.
+  - `POST /api/workbench/threads/:id/pr-preview` → `planId`, destination, `baseBranch` and `commitMessage`. Return the exact publish terms and digest for review and signing.
+  - `POST /api/workbench/threads/:id/pr` → `operationId`, `planId`, `treeOid`, `baseBranch`, `commitMessage`, `decisionReceipt`. Reject reuse of an ID with changed terms.
+  - `GET /api/workbench/threads/:id/operations/:operationId` → checkpoint, reconciliation status and PR URL when known.
+  - `GET /api/mcp-gateway/clients` lists available clients. `POST /api/mcp-gateway/sync` takes `clientIds[]` and `dryRun`. Apply requires the unchanged preview digest and scoped authorization.
+  - `POST /api/workbench/threads/:id/companion-grants` → paired principal, scopes, expiry and local authorization. `DELETE /api/workbench/threads/:id/companion-grants/:grantId` revokes access, including active streams.
+  - `WS /api/pty/:sessionId` → authenticated loopback stream bound to the active principal, thread, worktree and revocable session. Close on expiry or revocation.
 
 ## C.2 Form Completeness Gate
 - Entity reference check: Project selector, Provider/Model dropdown, Permission Mode selector, and Target CLI checklist use `<select>` / multi-select controls (never free-text IDs).
-- Required field check: Matches backend route validation (`title`, `projectDir`, `provider`, `model`).
+- Required field check covers `title`, `projectDir`, `provider`, `model`, `permissionMode` and the current publication plan. Generate evidence references from server state.
 - Button state check: All submit/sync/PR buttons enforce `disabled={saving || loading}` with clear in-flight labels.
 
 ## B5 Accessibility (MANDATORY)
