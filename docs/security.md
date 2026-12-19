@@ -250,6 +250,15 @@ service of an unused link only; it cannot read the new code unless it can alread
 and it never unpairs a paired browser). A local process can also exhaust the nonce and narrowing
 rate limits (denial of service of the receipt path, never a bypass).
 
+## Browser controller (CDP) origin allowlist — what it governs (Sprint 37.4.0)
+
+Once a session's first action sets its allowlist, the driver's Document guard stays on for the session target's lifetime, during and between actions. It covers main-frame navigations (including every redirect hop and navigations started by page script, timers or meta refresh), in-process iframes, and out-of-process iframes. OOPIFs are auto-attached paused and get their own guard before they run. Off-allowlist documents are failed with `BlockedByClient` before they load. Popups opened by the session target (or any other page in its isolated browser context) are closed as soon as the browser announces them. They are never attached to, read or driven, and the user's own tabs are never touched.
+
+**Not governed by the allowlist:**
+- Subresources (XHR/fetch, images, scripts, styles, fonts, WebSocket, EventSource, beacons) requested by an allowlisted page are NOT checked against the allowlist; only documents are.
+- A popup's first request may leave the browser before the popup is closed: its URL, and anything the opener put in it, can reach the popup's server. Its response is never shown to, read by or acted on by the agent.
+- If the browser has no CDP `Fetch` domain, only the post-navigation main-frame final-URL check applies. If it lacks `Target.setAutoAttach`, an OOPIF's *initial* document is still blocked, but its later self-navigations are not. If it lacks target discovery, popups are found through `Page.windowOpen` instead.
+
 ## Reporting a vulnerability
 
 This is an early-stage, Apache-2.0 project. If you find a security issue, please open a GitHub
