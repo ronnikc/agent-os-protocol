@@ -441,8 +441,8 @@ const controllerBackends: Partial<Record<'docker' | 'noca-openshell', TargetBack
   ...(optInDockerBackend ? { docker: optInDockerBackend } : {}),
   ...(optInNocaBackend ? { 'noca-openshell': optInNocaBackend } : {}),
 };
-// Local terminal commands run ONLY inside the OS sandbox (bwrap / Seatbelt; Windows: argv guard,
-// reported as not filesystem-confined). Without one, terminal sessions get 501 SANDBOX_UNAVAILABLE
+// Local terminal commands run ONLY inside the OS sandbox (bwrap / Seatbelt). Windows has no
+// confinement (argv guard only) and is treated as unavailable. Without one, terminal sessions get 501 SANDBOX_UNAVAILABLE
 // unless the operator explicitly opts into unsandboxed host execution.
 const terminalSandbox = createOsTerminalSandbox();
 // `1`: if no OS sandbox is available, run unsandboxed instead of refusing. `force`: always run

@@ -454,6 +454,7 @@ async function main(): Promise<void> {
       assert.equal(win.status.driver, 'windows-argv-guard');
       assert.equal(win.status.filesystemConfined, false, 'Windows reports honestly: no filesystem confinement');
       assert.equal(win.status.networkConfined, false);
+      assert.equal(win.status.available, false, 'Windows fails closed: the argv guard alone is not a sandbox (explicit opt-in required)');
       assert.throws(() => win.prepare({ command: 'type', args: ['.env::$DATA'], cwd: ws, env: baseEnv() }));
       const host = createLocalTerminalExecutor();
       assert.equal(host.sandboxStatus?.driver, 'unsandboxed-host', 'the explicit host executor says so');

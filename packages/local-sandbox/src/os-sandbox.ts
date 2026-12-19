@@ -804,11 +804,15 @@ export function createOsTerminalSandbox(options: OsTerminalSandboxOptions = {}):
   if (os === 'win32') {
     const status: OsTerminalSandboxStatus = {
       driver: 'windows-argv-guard',
-      available: true,
+      // Fail closed: the argv/cwd secret-path guard is defence in depth, NOT confinement, so local
+      // terminal sessions on Windows are refused (501) unless the operator explicitly opts into
+      // unsandboxed host execution (AGENT_OS_CONTROLLER_ALLOW_UNSANDBOXED_TERMINAL=1), in which case
+      // the host executor still applies this guard, the zero-credential env and process-tree kill.
+      available: false,
       filesystemConfined: false,
       secretMasking: false,
       networkConfined: false,
-      detail: 'Windows: no filesystem or network sandbox is available to the Panel. Commands run with a zero-credential env, the argv/cwd secret-path guard (defence in depth only) and process-tree kill.',
+      detail: 'Windows: no filesystem or network sandbox is available to the Panel (the argv/cwd secret-path guard is defence in depth only). Local terminal sessions need an explicit AGENT_OS_CONTROLLER_ALLOW_UNSANDBOXED_TERMINAL=1 opt-in.',
     };
     return {
       status,
