@@ -8161,7 +8161,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       return json({ lobby, token: creatingIdentity ? issueSessionToken(creatingIdentity, lobbyId) : undefined }, 201);
     }
 
-    const lobbyMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)(\/(roster|events|messages|members))?$/);
+    const lobbyMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)(\/(roster|events|messages|members|rooms))?$/);
     if (lobbyMatch && req.method === 'GET') {
       const lobbyId = lobbyMatch[1];
       const sub = lobbyMatch[3];

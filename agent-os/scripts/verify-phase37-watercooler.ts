@@ -564,10 +564,17 @@ async function lobbySuite(): Promise<void> {
     await check('room ACL change re-authorizes live subscriptions and drops cached recall', async () => {
       const sse = await openSse(port, wc(A, '/stream?roomId=security'), tok('did:bob'));
       await waitFor(() => sse.events.some((e) => e.event === 'ready'), 5_000, 'ready');
-      await store.upsertRoom({ room_id: 'security', lobby_id: A, name: 'Security', allowed_roles: ['boss'], created_at: now });
-      const res = await bus.reevaluate(A, 'security'); // what the room upsert route calls
-      assert.ok(res.revoked.some((r) => r.memberId === 'did:bob'));
+      // Non-managers cannot change room ACLs through the real route.
+      const denied = await api(port, 'POST', `/api/v1/agent-lobby/lobbies/${A}/rooms`, { room_id: 'security', name: 'Security', allowed_roles: [] }, auth('did:bob'));
+      assert.equal(denied.status, 403);
+      // The owner narrows the room ACL through the REAL lobby route (POST /lobbies/:id/rooms).
+      const upsert = await api(port, 'POST', `/api/v1/agent-lobby/lobbies/${A}/rooms`, { room_id: 'security', name: 'Security', allowed_roles: ['boss'] }, auth('did:alice'));
+      assert.equal(upsert.status, 200, `room upsert route reachable: ${JSON.stringify(upsert.json)}`);
+      assert.deepEqual(upsert.json.room.allowed_roles, ['boss']);
       await sse.ended;
+      const listed = await api(port, 'GET', `/api/v1/agent-lobby/lobbies/${A}/rooms`, undefined, auth('did:alice'));
+      assert.equal(listed.status, 200);
+      assert.ok(listed.json.rooms.some((r: { room_id: string; allowed_roles?: string[] }) => r.room_id === 'security' && r.allowed_roles?.[0] === 'boss'));
       assert.equal((await api(port, 'GET', wc(A, '?roomId=security&query=cve'), undefined, auth('did:bob'))).status, 403);
     });
   } finally {
