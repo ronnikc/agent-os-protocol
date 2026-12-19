@@ -23,6 +23,7 @@
     { "path": "packages/governance-bridge" },
     { "path": "packages/browser-tools" },
     { "path": "packages/conformance" },
-    { "path": "packages/pq-crypto" }
+    { "path": "packages/pq-crypto" },
+    { "path": "packages/forge" }
   ]
 }
