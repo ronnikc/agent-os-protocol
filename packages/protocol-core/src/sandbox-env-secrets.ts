@@ -49,6 +49,7 @@ export const SANDBOX_SECRET_ENV_VALUE_PATTERNS: readonly RegExp[] = [
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/, // PEM private keys (certificates are NOT secret)
   /(?<![A-Za-z0-9_])Bearer\s+[A-Za-z0-9._~+/=-]{16,}/i, // Authorization header material
   /(?<![A-Za-z0-9_])(?:0x)?[0-9A-Fa-f]{64,}/, // raw ≥32-byte hex keys (Ed25519 / secp256k1); 40-hex git SHAs pass
+  /(?<![A-Za-z0-9_])aosop_[0-9A-Fa-f]{24,}/, // in-memory Panel operator mutation token
   /[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s/:@]+:[^\s/@]+@/, // URL with embedded password (postgres://u:p@h)
 ];
 

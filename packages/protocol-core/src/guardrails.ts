@@ -78,6 +78,11 @@ const REDACTION_RULES: SecretRule[] = [
     replace: '[REDACTED:npm_token]',
   },
   {
+    category: 'operator_token',
+    pattern: /\baosop_[0-9A-Fa-f]{24,}\b/g,
+    replace: '[REDACTED:operator_token]',
+  },
+  {
     category: 'google_api_key',
     pattern: /\bAIza[0-9A-Za-z_-]{30,}/g,
     replace: '[REDACTED:google_api_key]',

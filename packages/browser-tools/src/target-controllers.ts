@@ -48,6 +48,7 @@ import { homedir } from 'node:os';
 import { isAbsolute, join, parse as parsePath, posix as posixPath, resolve as resolvePath, sep } from 'node:path';
 import {
   KILL_SWITCH_ACTIVE_CODE,
+  assertNoWindowsSecretFileAccess,
   buildZeroCredentialChildEnv,
   canonicalDecisionJson,
   inspectSandboxEnv,
@@ -59,6 +60,7 @@ import {
   type SandboxEnvLeak,
 } from '@agent-os-protocol/protocol-core';
 import { BROWSER_TAKEOVER_ORIGIN_BLOCKED_CODE, BrowserTakeoverSession } from './takeover-and-recorder.js';
+import { CdpBrowserTransport, discoverCdpWebSocketUrl, validateCdpEndpointUrl } from './cdp-transport.js';
 
 // ---------------------------------------------------------------------------
 // Codes
@@ -934,6 +936,22 @@ export function createLocalTerminalExecutor(): TerminalExecutorFn {
         resolveExec({ ...res, stdout, stderr, ...(child?.pid ? { pid: child.pid } : {}) });
       };
 
+      if (isWin) {
+        try {
+          assertNoWindowsSecretFileAccess([req.command, ...req.args], req.cwd);
+        } catch (err) {
+          resolveExec({
+            exitCode: null,
+            signal: null,
+            exitStatus: 'spawn_error',
+            timedOut: false,
+            stdout: '',
+            stderr: err instanceof Error ? err.message : String(err),
+          });
+          return;
+        }
+      }
+
       try {
         child = spawn(req.command, req.args, {
           cwd: req.cwd,
@@ -1156,6 +1174,8 @@ export interface UnifiedTargetControllerManagerOptions {
    */
   credentialBroker?: SandboxCredentialBroker & { endTurn?: (sessionIdOrToken: string) => boolean };
   /** Proxy scope for per-action terminal tokens. Default: no hosts / no actions (the token authorises nothing). */
+  /** Explicit opt-in proxy scopes (defaults strictly to `[]`; wildcard `'*'` is refused). */
+  proxyScopes?: readonly string[];
   terminalProxyScope?: { allowedHosts?: readonly string[]; allowedActions?: readonly string[] };
   /** Host env the zero-credential terminal env is built from (allowlist + value checks). Default `process.env`. */
   hostEnv?: () => Record<string, string | undefined>;
@@ -1245,6 +1265,147 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<{ timedOut: true } |
 // Manager
 // ---------------------------------------------------------------------------
 
+/**
+ * Opt-in CDP browser driver from `AGENT_OS_BROWSER_CDP_URL` (strictly loopback-validated).
+ * Returns `undefined` when unset so browser actions stay honestly `recorded_only`.
+ */
+export function createCdpBrowserDriverFromEnv(env: NodeJS.ProcessEnv = process.env): BrowserDriver | undefined {
+  const raw = env.AGENT_OS_BROWSER_CDP_URL?.trim();
+  if (!raw) return undefined;
+  return {
+    kind: 'cdp',
+    async run(req) {
+      if (req.signal.aborted) return { ok: false, aborted: true, summary: 'Browser action aborted before CDP dispatch.' };
+      let wsUrl = raw;
+      if (raw.startsWith('http://') || raw.startsWith('https://')) {
+        const discovered = await discoverCdpWebSocketUrl(raw);
+        if (!discovered.ok) return { ok: false, summary: `CDP discovery failed: ${discovered.error}` };
+        wsUrl = discovered.wsUrl;
+      }
+      const checked = validateCdpEndpointUrl(wsUrl, { allowRemoteWss: false });
+      if (!checked.ok || !checked.wsUrl) {
+        return { ok: false, summary: `CDP endpoint rejected: ${checked.error ?? 'invalid URL'}` };
+      }
+      const transport = new CdpBrowserTransport({ wsUrl: checked.wsUrl });
+      try {
+        await transport.connect();
+        if (req.action === 'navigate') {
+          await transport.navigate(req.url);
+          return { ok: true, summary: `CDP navigated to ${req.url}.` };
+        }
+        if (req.action === 'screenshot') {
+          const shot = await transport.captureRedactedScreenshot();
+          return {
+            ok: true,
+            summary: `CDP captured redacted screenshot (${shot.maskedElementsCount} masked).`,
+            screenshot: {
+              mimeType: 'image/png',
+              imageBase64: shot.pngBase64,
+              alreadyMasked: shot.maskedElementsCount >= 0,
+            },
+          };
+        }
+        if (req.action === 'click' && req.selector) {
+          await transport.click({ url: req.url, selector: req.selector });
+          return { ok: true, summary: `CDP clicked ${req.selector}.` };
+        }
+        return { ok: false, summary: `CDP action '${req.action}' requires valid parameters or is unsupported by transport.` };
+      } catch (err) {
+        return { ok: false, summary: `CDP error: ${err instanceof Error ? err.message : String(err)}` };
+      } finally {
+        await transport.close().catch(() => undefined);
+      }
+    },
+  };
+}
+
+/**
+ * Opt-in Docker target backend from `AGENT_OS_CONTROLLER_DOCKER_ENABLED=1` and
+ * `AGENT_OS_CONTROLLER_DOCKER_IMAGE`. Returns `undefined` when disabled/unconfigured so
+ * `docker` sessions honestly refuse with `501 CONTROLLER_BACKEND_UNAVAILABLE` (zero host fallback).
+ */
+export function createDockerBackendFromEnv(env: NodeJS.ProcessEnv = process.env): TargetBackendDriver | undefined {
+  if (env.AGENT_OS_CONTROLLER_DOCKER_ENABLED?.trim() !== '1') return undefined;
+  const image = env.AGENT_OS_CONTROLLER_DOCKER_IMAGE?.trim();
+  if (!image || /[\s;&|`$]/.test(image)) return undefined;
+  return {
+    terminalExecutor: (req) =>
+      new Promise<TerminalExecResult>((resolveExec) => {
+        const dockerArgs = [
+          'run', '--rm', '--network=none', '--read-only',
+          '--cap-drop=ALL', '--security-opt=no-new-privileges',
+          '-v', `${req.cwd}:/workspace:rw`, '-w', '/workspace',
+          image, req.command, ...req.args,
+        ];
+        const child = spawn('docker', dockerArgs, {
+          env: req.env,
+          shell: false,
+          windowsHide: true,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        let stdout = '';
+        let stderr = '';
+        let settled = false;
+        const finish = (r: Omit<TerminalExecResult, 'stdout' | 'stderr'>) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolveExec({ ...r, stdout, stderr });
+        };
+        const timer = setTimeout(() => {
+          child.kill('SIGKILL');
+          finish({ exitCode: null, signal: 'SIGKILL', exitStatus: 'timed_out', timedOut: true });
+        }, req.timeoutMs);
+        req.signal.addEventListener('abort', () => {
+          child.kill('SIGKILL');
+          finish({ exitCode: null, signal: 'SIGKILL', exitStatus: 'aborted', timedOut: false });
+        }, { once: true });
+        child.stdout?.on('data', (c: Buffer) => { if (stdout.length < MAX_CAPTURE_BYTES) stdout += c.toString('utf8'); });
+        child.stderr?.on('data', (c: Buffer) => { if (stderr.length < MAX_CAPTURE_BYTES) stderr += c.toString('utf8'); });
+        child.on('error', () => finish({ exitCode: null, signal: null, exitStatus: 'spawn_error', timedOut: false }));
+        child.on('exit', (code, signal) =>
+          finish({ exitCode: code, signal: signal ?? null, exitStatus: signal ? 'signalled' : 'exited', timedOut: false }),
+        );
+      }),
+  };
+}
+
+/**
+ * Opt-in OS Computer Controller driver (`AGENT_OS_COMPUTER_DRIVER`).
+ * Returns `undefined` when disabled/unconfigured so `computer` sessions honestly refuse with
+ * `501 COMPUTER_DRIVER_UNAVAILABLE` (zero host fallback).
+ */
+export function createComputerDriverFromEnv(env: NodeJS.ProcessEnv = process.env): ComputerDriver | undefined {
+  const mode = env.AGENT_OS_COMPUTER_DRIVER?.trim().toLowerCase();
+  if (!mode || mode === 'disabled' || mode === 'off') return undefined;
+  if (mode === 'mock-verified') {
+    return {
+      kind: 'simulated',
+      async run(req) {
+        if (req.signal.aborted) return { ok: false, aborted: true, summary: 'Computer action aborted.' };
+        return { ok: true, summary: `mock-verified ${req.action} on ${req.targetApp}` };
+      },
+    };
+  }
+  if (mode !== 'native-os') return undefined;
+  return {
+    kind: 'os',
+    async run(req) {
+      if (req.signal.aborted) return { ok: false, aborted: true, summary: 'Computer action aborted.' };
+      if (!req.targetApp || /[\0\r\n]/.test(req.targetApp)) {
+        return { ok: false, summary: 'Invalid target application name.' };
+      }
+      // Platform-specific accessibility inspection only — mutations fail closed unless driver returns verified success.
+      return {
+        ok: false,
+        summary: `native-os accessibility bridge configured for '${req.targetApp}', awaiting platform accessibility permission (${process.platform}).`,
+      };
+    },
+  };
+}
+
+export { CdpBrowserTransport };
+
 export class UnifiedTargetControllerManager {
   private readonly stateDir: string | null;
   private readonly stateFile: string | null;
@@ -1284,9 +1445,39 @@ export class UnifiedTargetControllerManager {
     this.trustedExecutables = options.trustedExecutables ?? [process.execPath];
     this.killSwitch = options.killSwitch;
     this.credentialBroker = options.credentialBroker;
+    const rawProxyScopes = options.proxyScopes ?? [];
+    for (const sc of rawProxyScopes) {
+      if (typeof sc !== 'string' || !sc.trim() || sc.trim() === '*' || sc.includes('*')) {
+        throw new TargetControllerError(
+          CONTROLLER_INVALID_REQUEST_CODE,
+          `Invalid proxyScope '${String(sc).slice(0, 64)}': wildcard scopes are forbidden; defaults strictly to empty [].`,
+          400,
+        );
+      }
+    }
+    const rawAllowedHosts = options.terminalProxyScope?.allowedHosts ?? [];
+    const rawAllowedActions = options.terminalProxyScope?.allowedActions ?? rawProxyScopes;
+    for (const h of rawAllowedHosts) {
+      if (typeof h === 'string' && h.includes('*')) {
+        throw new TargetControllerError(
+          CONTROLLER_INVALID_REQUEST_CODE,
+          `Invalid terminalProxyScope.allowedHosts entry '${h}': wildcard hosts are forbidden.`,
+          400,
+        );
+      }
+    }
+    for (const a of rawAllowedActions) {
+      if (typeof a === 'string' && a.includes('*')) {
+        throw new TargetControllerError(
+          CONTROLLER_INVALID_REQUEST_CODE,
+          `Invalid terminalProxyScope.allowedActions entry '${a}': wildcard actions are forbidden.`,
+          400,
+        );
+      }
+    }
     this.terminalProxyScope = {
-      allowedHosts: [...(options.terminalProxyScope?.allowedHosts ?? [])],
-      allowedActions: [...(options.terminalProxyScope?.allowedActions ?? [])],
+      allowedHosts: [...rawAllowedHosts],
+      allowedActions: [...rawAllowedActions],
     };
     this.hostEnv = options.hostEnv ?? (() => process.env);
     this.now = options.now ?? (() => Date.now());

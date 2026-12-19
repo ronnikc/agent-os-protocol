@@ -392,11 +392,23 @@ export function killControllerSession(id: string, signal?: AbortSignal): Promise
   return fetchJson(sessionPath(id, 'kill'), { method: 'POST', body: '{}', signal });
 }
 
+function readOperatorToken(): string | null {
+  if (typeof document === 'undefined') return null;
+  const meta = document.querySelector('meta[name="agent-os-operator-token"]');
+  const content = meta?.getAttribute('content')?.trim();
+  return content || null;
+}
+
+function operatorHeaders(): Record<string, string> {
+  const tok = readOperatorToken();
+  return tok ? { 'X-Agent-OS-Operator-Token': tok } : {};
+}
+
 export function handBackControllerSession(
   id: string,
   signal?: AbortSignal,
 ): Promise<{ session: TargetSessionView; grantId: string }> {
-  return fetchJson(sessionPath(id, 'handback'), { method: 'POST', body: '{}', signal });
+  return fetchJson(sessionPath(id, 'handback'), { method: 'POST', body: '{}', headers: operatorHeaders(), signal });
 }
 
 export function updateControllerAllowlist(
@@ -420,7 +432,12 @@ export function confirmControllerAction(
   confirmationId: string,
   signal?: AbortSignal,
 ): Promise<{ confirmationId: string; confirmed: true; expiresAt: string }> {
-  return fetchJson(sessionPath(id, 'confirm'), { method: 'POST', body: JSON.stringify({ confirmationId }), signal });
+  return fetchJson(sessionPath(id, 'confirm'), {
+    method: 'POST',
+    body: JSON.stringify({ confirmationId }),
+    headers: operatorHeaders(),
+    signal,
+  });
 }
 
 export async function getControllerAudit(

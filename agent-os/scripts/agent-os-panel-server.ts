@@ -13,7 +13,7 @@
  */
 
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import {
   readFileSync, readdirSync, existsSync, writeFileSync, mkdirSync,
   appendFileSync, statSync, watch,
@@ -46,7 +46,12 @@ import { handleWorkbenchRoutes } from './panel-routes/workbench-routes.js';
 import { handleForgeRoutes } from './panel-routes/forge-routes.js';
 import { handleIsolationRoutes } from './panel-routes/isolation-routes.js';
 import { CredentialIsolatingProxy } from '@agent-os/local-sandbox';
-import { UnifiedTargetControllerManager } from '@agent-os/browser-tools';
+import {
+  UnifiedTargetControllerManager,
+  createCdpBrowserDriverFromEnv,
+  createComputerDriverFromEnv,
+  createDockerBackendFromEnv,
+} from '@agent-os/browser-tools';
 import { ForgeService } from './forge-service.js';
 import { ForgeCaptureHooks, sandboxChangesToDiff } from './forge-capture-hooks.js';
 import { BackgroundAgentRunner, CompanionPairingManager } from '@agent-os/lobby-server';
@@ -367,6 +372,23 @@ const forgeService = new ForgeService({
 // under the user-data dir (skipped when the path would exceed the platform's sun_path limit).
 const ISOLATION_STATE_DIR = join(USER_DATA_DIR, 'isolation');
 const isolationProxySocketPath = process.platform !== 'win32' ? join(ISOLATION_STATE_DIR, 'proxy.sock') : '';
+// Strictly in-memory per-Panel-boot operator mutation token for /api/controllers/session/:id/{confirm,handback}.
+// NEVER written to disk, NEVER placed in process.env, NEVER passed to terminal child env or JSON status endpoints.
+const ISOLATION_OPERATOR_TOKEN = `aosop_${randomBytes(24).toString('hex')}`;
+const ISOLATION_OPERATOR_COOKIE = 'agent_os_op';
+
+function injectOperatorTokenMeta(html: string): string {
+  const tag = `<meta name="agent-os-operator-token" content="${ISOLATION_OPERATOR_TOKEN}">`;
+  return html.includes('</head>') ? html.replace('</head>', `  ${tag}\n</head>`) : `${tag}\n${html}`;
+}
+
+function appendSetCookie(headers: Record<string, string | string[]>, cookie: string): void {
+  const existing = headers['Set-Cookie'];
+  if (!existing) headers['Set-Cookie'] = cookie;
+  else if (Array.isArray(existing)) existing.push(cookie);
+  else headers['Set-Cookie'] = [existing, cookie];
+}
+
 const isolationProxy = new CredentialIsolatingProxy(
   isolationProxySocketPath && Buffer.byteLength(isolationProxySocketPath) <= 100 ? { socketPath: isolationProxySocketPath } : {},
 );
@@ -386,13 +408,20 @@ const isolationProxyReady: Promise<void> = (async () => {
 })();
 // Every terminal-controller spawn: zero-credential allowlist env, leak check before spawn,
 // per-action proxy token (revoked on exit, redacted from output/audit), verification recorded.
-// No OS accessibility driver, CDP transport or docker / NOCA backend is wired here: the
-// manager then refuses `computer` sessions (501 COMPUTER_DRIVER_UNAVAILABLE) and non-host
-// backends (501 CONTROLLER_BACKEND_UNAVAILABLE), and browser actions are `recorded_only`.
+// Optional CDP, Docker, and OS accessibility drivers are wired strictly when their explicit
+// opt-in env vars are configured; when unset, `computer` and non-host backends refuse with 501
+// and browser actions remain `recorded_only` (zero host fallback).
+const optInBrowserDriver = createCdpBrowserDriverFromEnv(process.env);
+const optInComputerDriver = createComputerDriverFromEnv(process.env);
+const optInDockerBackend = createDockerBackendFromEnv(process.env);
 const targetControllerManager = new UnifiedTargetControllerManager({
   stateDir: ISOLATION_STATE_DIR,
   getTrustedSignerKeys: loadWorkbenchTrustedSignerKeys,
   credentialBroker: isolationProxy,
+  proxyScopes: [],
+  ...(optInBrowserDriver ? { browserDriver: optInBrowserDriver } : {}),
+  ...(optInComputerDriver ? { computerDriver: optInComputerDriver } : {}),
+  ...(optInDockerBackend ? { backends: { docker: optInDockerBackend } } : {}),
   ...(process.env.AGENT_OS_CONTROLLER_TERMINAL_ALLOWLIST?.trim()
     ? {
         terminalAllowlist: process.env.AGENT_OS_CONTROLLER_TERMINAL_ALLOWLIST.split(',')
@@ -3298,6 +3327,8 @@ const server = createServer(async (req, res) => {
     await handleIsolationRoutes(wave2RouteCtx, {
       getSurface: () => LOCAL_EXECUTION_SURFACE,
       getActiveWorkspaceDir: () => activeWorkspaceDir,
+      getOperatorToken: () => ISOLATION_OPERATOR_TOKEN,
+      getTrustedSignerKeys: loadWorkbenchTrustedSignerKeys,
       proxy: isolationProxy,
       controllers: targetControllerManager,
     })
@@ -5541,7 +5572,7 @@ const server = createServer(async (req, res) => {
   if (existsSync(fullPath) && statSync(fullPath).isFile()) {
     const ext = extname(fullPath);
     const contentType = MIME_TYPES[ext] ?? 'application/octet-stream';
-    const headers: Record<string, string> = {
+    const headers: Record<string, string | string[]> = {
       'Content-Type': contentType,
       ...sameOriginHeader(req),
       'Cache-Control': surface === 'workbench' && filePath.startsWith('/assets/')
@@ -5569,18 +5600,23 @@ const server = createServer(async (req, res) => {
         queryToken: url.searchParams.get('token'),
       });
       if (check.ok) {
-        headers['Set-Cookie'] = `${DESKTOP_SESSION_COOKIE}=${encodeURIComponent(DESKTOP_SESSION_TOKEN)}; HttpOnly; SameSite=Strict; Path=/`;
+        appendSetCookie(headers, `${DESKTOP_SESSION_COOKIE}=${encodeURIComponent(DESKTOP_SESSION_TOKEN)}; HttpOnly; SameSite=Strict; Path=/`);
       }
     }
-    res.writeHead(200, headers);
     let fileContent: Buffer | string = readFileSync(fullPath);
-    // Cache-bust JS imports in legacy index.html so tab files always load fresh
-    if (surface === 'legacy' && filePath === '/index.html') {
-      fileContent = fileContent.toString('utf-8').replace(
-        /import\s+'\.\/(.+?)\.js'/g,
-        (_, p) => `import './${p}.js?t=${Date.now()}'`,
-      );
+    if (filePath === '/index.html') {
+      appendSetCookie(headers, `${ISOLATION_OPERATOR_COOKIE}=${ISOLATION_OPERATOR_TOKEN}; HttpOnly; SameSite=Strict; Path=/api/controllers`);
+      let html = fileContent.toString('utf-8');
+      // Cache-bust JS imports in legacy index.html so tab files always load fresh
+      if (surface === 'legacy') {
+        html = html.replace(
+          /import\s+'\.\/(.+?)\.js'/g,
+          (_, p) => `import './${p}.js?t=${Date.now()}'`,
+        );
+      }
+      fileContent = injectOperatorTokenMeta(html);
     }
+    res.writeHead(200, headers);
     res.end(fileContent);
     return;
   }
@@ -5593,6 +5629,7 @@ const server = createServer(async (req, res) => {
         'Content-Type': 'text/html',
         ...sameOriginHeader(req),
         'Cache-Control': 'no-cache, no-store, must-revalidate',
+        'Set-Cookie': `${ISOLATION_OPERATOR_COOKIE}=${ISOLATION_OPERATOR_TOKEN}; HttpOnly; SameSite=Strict; Path=/api/controllers`,
         'Content-Security-Policy': [
           "default-src 'self'",
           "script-src 'self'",
@@ -5605,7 +5642,7 @@ const server = createServer(async (req, res) => {
           "frame-ancestors 'none'",
         ].join('; '),
       });
-      res.end(readFileSync(wbIndex));
+      res.end(injectOperatorTokenMeta(readFileSync(wbIndex, 'utf-8')));
       return;
     }
   }
