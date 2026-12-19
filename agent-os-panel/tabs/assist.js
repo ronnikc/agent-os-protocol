@@ -237,7 +237,7 @@ function renderAssistTasks() {
         <select id="at-priority"><option value="normal">Normal</option><option value="high">High</option><option value="critical">Critical</option><option value="low">Low</option></select>
       </div>
       <div class="form-actions">
-        <button class="btn btn-secondary" onclick="document.getElementById('modal-overlay').style.display='none'">Cancel</button>
+        <button class="btn btn-secondary" data-ui-action="hide-modal-overlay">Cancel</button>
         <button class="btn btn-primary" id="at-save">Add</button>
       </div>
     `);
@@ -312,7 +312,7 @@ function renderSprint() {
       <h2>Add to Sprint</h2>
       <div class="form-group"><label>Title</label><input type="text" id="si-title" placeholder="Task title" /></div>
       <div class="form-actions">
-        <button class="btn btn-secondary" onclick="document.getElementById('modal-overlay').style.display='none'">Cancel</button>
+        <button class="btn btn-secondary" data-ui-action="hide-modal-overlay">Cancel</button>
         <button class="btn btn-primary" id="si-save">Add</button>
       </div>
     `);

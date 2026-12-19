@@ -158,14 +158,16 @@ async function main(): Promise<void> {
     }
   });
 
-  await check('index.html imports all 11 tab scripts', () => {
-    const html = read('agent-os-panel/index.html');
+  await check('index.html imports all 11 tab scripts (via the external main.js module entry)', () => {
+    // Strict CSP (script-src 'self'): the module entry is the external main.js, never an inline script.
+    assert.ok(read('agent-os-panel/index.html').includes('<script type="module" src="main.js"></script>'), 'index.html loads main.js');
+    const html = read('agent-os-panel/main.js');
     const requiredImports = [
       './tabs/agents.js', './tabs/lobby.js', './tabs/messages.js', './tabs/tasks.js', './tabs/requests.js',
       './tabs/sprint.js', './tabs/scheduled.js', './tabs/files.js', './tabs/gantt.js', './tabs/memory.js', './tabs/loop.js'
     ];
     for (const imp of requiredImports) {
-      assert.ok(html.includes(`import '${imp}'`), `Tab script import for "${imp}" is missing in index.html`);
+      assert.ok(html.includes(`import '${imp}'`), `Tab script import for "${imp}" is missing in main.js`);
     }
   });
 
@@ -344,7 +346,7 @@ async function main(): Promise<void> {
     for (const id of ['btn-ux-mode-toggle', 'btn-open-onboarding', 'btn-open-sandbox-diff', 'header-workspace-pill']) {
       assert.ok(html.includes(`id="${id}"`), `index.html missing ${id}`);
     }
-    assert.ok(html.includes("./tabs/desktop-ux.js"), 'index.html missing desktop-ux.js import');
+    assert.ok(read('agent-os-panel/main.js').includes("./tabs/desktop-ux.js"), 'main.js missing desktop-ux.js import');
     assert.ok(css.includes('body.workspace-mode') && css.includes('.onboarding-stepper'), 'styles.css missing Workspace Mode or onboarding styles');
     for (const token of ['openOnboardingWizard', 'openSandboxDiffDrawer', 'keychain_set_secret', '/api/desktop/secrets', '/api/sandbox/capabilities', '/api/sandbox/undo', 'buildMcpClientConfigPreview']) {
       assert.ok(uxJs.includes(token), `desktop-ux.js missing ${token}`);
@@ -366,7 +368,7 @@ async function main(): Promise<void> {
     assert.ok(existsSync(R('agent-os-panel/tabs/ops-cockpit.js')), 'ops-cockpit.js missing');
     const opsJs = read('agent-os-panel/tabs/ops-cockpit.js');
     assert.ok(html.includes('id="btn-open-ops-cockpit"'), 'index.html missing btn-open-ops-cockpit');
-    assert.ok(html.includes('./tabs/ops-cockpit.js'), 'index.html missing ops-cockpit.js import');
+    assert.ok(read('agent-os-panel/main.js').includes('./tabs/ops-cockpit.js'), 'main.js missing ops-cockpit.js import');
     for (const token of ['openOpsCockpitModal', '/api/finops/policy', '/api/providers/local-models', '/api/learning/scorecards', '/api/learning/proposals', '/api/eval/run', '/api/ops/otel', '/api/ops/workspace-export', '/api/ops/workspace-import']) {
       assert.ok(opsJs.includes(token), `ops-cockpit.js missing ${token}`);
     }

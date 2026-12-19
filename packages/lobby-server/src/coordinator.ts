@@ -43,6 +43,8 @@ import {
   extractRequestMandateRef,
   extractRequestTerms,
   isRegistryResolved,
+  isLobbyMessageType,
+  LOBBY_MESSAGE_TYPES,
   validateLobbyMessageContent,
   redactSensitiveText,
   type AgentCapabilityGrant,
@@ -626,6 +628,15 @@ export class LobbyCoordinator {
     if (!rate.ok) {
       await this.event(conn.lobbyId, 'message_rejected', conn.agentId, { reason: 'rate limited' });
       return { out: [{ target: { kind: 'self' }, message: { type: 'lobby-error', error: 'rate limited — slow down' } }] };
+    }
+
+    // message_type is rendered by every lobby UI: refuse anything outside the protocol enum instead
+    // of storing client-supplied text verbatim (stored XSS through the Panel's Messages tab).
+    if (!isLobbyMessageType(msg.message_type)) {
+      await this.event(conn.lobbyId, 'message_rejected', conn.agentId, { reason: 'invalid message_type' });
+      return {
+        out: [{ target: { kind: 'self' }, message: { type: 'lobby-error', error: `invalid message_type: expected one of ${LOBBY_MESSAGE_TYPES.join(', ')}` } }],
+      };
     }
 
     const validated = validateLobbyMessageContent(msg.content);

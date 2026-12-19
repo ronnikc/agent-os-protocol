@@ -729,7 +729,10 @@ async function main(): Promise<void> {
       assert.equal(legacyQuery.status, 200);
       assert.equal(/agent_os_op/i.test(legacyQuery.setCookie), false, 'no operator cookie on the first load');
       assert.equal(SECRET_RE.test(legacyQuery.text) || legacyQuery.text.includes(info.operatorPairCode!), false, 'first-load body carries neither code nor secret');
-      assert.ok(legacyQuery.text.includes('lib/operator-pairing.js'), 'the legacy page loads the pairing module');
+      assert.ok(legacyQuery.text.includes('<script type="module" src="main.js"></script>'), 'the legacy page loads its external module entry');
+      const mainJs = await api(dport, 'GET', `/main.js?${tokenQ}`, undefined, deskHdr);
+      assert.equal(mainJs.status, 200);
+      assert.ok(mainJs.text.includes('./lib/operator-pairing.js'), 'the legacy page loads the pairing module');
       // Without the desktop token the API (and so pairing) is refused outright.
       const noTok = await api(dport, 'POST', '/api/workbench/operator/pair', { code: info.operatorPairCode }, { Origin: dOrigin });
       assert.equal(noTok.status >= 400 && noTok.status < 500, true, `pairing without the desktop token refused: ${noTok.status}`);

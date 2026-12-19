@@ -18,11 +18,7 @@
 <meta name="twitter:image" content="og-image.svg">
 <meta name="theme-color" content="#050b18">
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Outfit:wght@500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="styles.css?v=task-column-scroll">
-<script src="lib/marked.umd.js"></script>
 </head>
 <body>
 
@@ -347,33 +343,7 @@
 
 </div>
 
-<script type="module">
-import './lib/operator-pairing.js';
-import { init } from './app.js';
-import './tabs/agents.js';
-import './tabs/scheduled.js';
-import './tabs/lobby.js';
-import './tabs/apps.js';
-import './tabs/messages.js';
-import './tabs/tasks.js';
-import './tabs/requests.js';
-import './tabs/sprint.js';
-import './tabs/files.js';
-import './tabs/gantt.js';
-import './tabs/kb.js';
-import './tabs/loop.js';
-import './tabs/identity.js';
-import './tabs/uiassist.js';
-import './tabs/memory.js';
-import './tabs/desktop-ux.js';
-import './tabs/ops-cockpit.js';
-import './tabs/control-plane-live.js';
-import './tabs/identity-wallet.js';
-import './tabs/welcome-blueprints.js';
-import './tabs/voice-bar.js';
-import './tabs/marketplace-browser.js';
-
-init();
-</script>
+<!-- Strict CSP (script-src 'self'): no inline script. Entry module + tab imports live in main.js. -->
+<script type="module" src="main.js"></script>
 </body>
 </html>

@@ -3,7 +3,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ShieldCheck, Smartphone, Square, Terminal } from 'lucide-react';
-import { extractErrorMessage } from '../api';
+import { extractErrorMessage, operatorHeaders } from '../api';
 
 interface PtySessionInfo {
   sessionId: string;
@@ -35,6 +35,8 @@ async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
     headers: {
       Accept: 'application/json',
       ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+      // Issuing / revoking execution grants is the operator's call: send the paired session factor.
+      ...operatorHeaders(url),
     },
   });
   const body = (await res.json()) as T & { error?: string };

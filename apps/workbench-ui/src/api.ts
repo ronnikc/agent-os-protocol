@@ -259,7 +259,8 @@ function isSameOriginUrl(url: string): boolean {
   }
 }
 
-function operatorHeaders(url: string): Record<string, string> {
+/** The operator-session header for a same-origin URL (empty for cross-origin URLs or when unpaired). */
+export function operatorHeaders(url: string): Record<string, string> {
   if (!isSameOriginUrl(url)) return {};
   const secret = readOperatorSession();
   return secret ? { [OPERATOR_SESSION_HEADER]: secret } : {};

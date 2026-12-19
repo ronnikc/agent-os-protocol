@@ -3,7 +3,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { RefreshCw, RotateCcw, ShieldCheck, Wrench } from 'lucide-react';
-import { extractErrorMessage } from '../api';
+import { extractErrorMessage, operatorHeaders } from '../api';
 
 interface GatewayClientStatus {
   id: string;
@@ -53,6 +53,8 @@ async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
     headers: {
       Accept: 'application/json',
       ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+      // Issuing / revoking execution grants is the operator's call: send the paired session factor.
+      ...operatorHeaders(url),
     },
   });
   const body = (await res.json()) as T & { error?: string };

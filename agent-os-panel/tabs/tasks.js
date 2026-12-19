@@ -60,23 +60,23 @@ function renderKanban() {
       </div>
       <div class="kanban-column-body" data-drop-status="${col.id}">
         ${colTasks.length ? colTasks.map(t => `
-          <div class="kanban-card priority-${t.priority || 'normal'}" draggable="true" data-task-id="${t.task_id}">
+          <div class="kanban-card priority-${escapeHtml(t.priority || 'normal')}" draggable="true" data-task-id="${escapeHtml(t.task_id)}">
             <div class="title">${escapeHtml(t.title || 'Untitled')}</div>
             <div style="font-size:10px;color:var(--text-muted);font-family:var(--mono);margin:2px 0;">${escapeHtml(t.task_id || '')}</div>
             <div class="meta">
               ${t.assigned_to ? `<span class="badge badge-info">${escapeHtml(agentName(t.assigned_to))}</span>` : ''}
               ${Array.isArray(t.depends_on) && t.depends_on.length ? `<span class="badge badge-warning" title="DAG dependencies: ${escapeHtml(t.depends_on.join(', '))}">DAG: ${t.depends_on.length}</span>` : ''}
-              ${t.result_pr_url ? `<a href="${escapeHtml(t.result_pr_url)}" target="_blank" class="badge badge-success" title="Pull Request opened for review" onclick="event.stopPropagation()">🔀 PR</a>` : ''}
+              ${t.result_pr_url ? `<a href="${escapeHtml(t.result_pr_url)}" target="_blank" class="badge badge-success" title="Pull Request opened for review" data-ui-action="stop-propagation">🔀 PR</a>` : ''}
               ${t.result_ci_revision && t.result_ci_status && t.result_ci_status !== 'none' ? `<span class="badge ${t.result_ci_status === 'passing' ? 'badge-success' : t.result_ci_status === 'failing' ? 'badge-danger' : 'badge-warning'}" title="CI ${escapeHtml(t.result_ci_status)} for task commit ${escapeHtml(t.result_ci_revision)}">${t.result_ci_status === 'passing' ? '✓ CI' : t.result_ci_status === 'failing' ? '✗ CI' : '● CI'}</span>` : ''}
-              ${t.priority && t.priority !== 'normal' ? `<span class="badge ${t.priority === 'critical' ? 'badge-danger' : t.priority === 'high' ? 'badge-warning' : 'badge-muted'}">${t.priority}</span>` : ''}
+              ${t.priority && t.priority !== 'normal' ? `<span class="badge ${t.priority === 'critical' ? 'badge-danger' : t.priority === 'high' ? 'badge-warning' : 'badge-muted'}">${escapeHtml(t.priority)}</span>` : ''}
               ${t.category ? `<span style="color:var(--text-muted);font-size:10px">${escapeHtml(t.category)}</span>` : ''}
             </div>
             <div style="margin-top:6px;display:flex;gap:4px;flex-wrap:wrap;">
-              <button class="btn btn-sm btn-secondary" data-action="advance" data-task-id="${t.task_id}" data-status="${NEXT_STATUS[t.status] || 'pending'}">
+              <button class="btn btn-sm btn-secondary" data-action="advance" data-task-id="${escapeHtml(t.task_id)}" data-status="${NEXT_STATUS[t.status] || 'pending'}">
                 ${t.status === 'done' ? 'Reopen' : t.status === 'pending' ? 'Start' : t.status === 'in_progress' ? 'Complete' : 'Reopen'}
               </button>
-              <button class="btn btn-sm btn-secondary" data-action="smart-assign" data-task-id="${t.task_id}" title="Recommend best specialist via Phase 6 SmartDispatcher">Auto-Assign</button>
-              <button class="btn btn-sm btn-secondary" data-action="detail" data-task-id="${t.task_id}">Detail</button>
+              <button class="btn btn-sm btn-secondary" data-action="smart-assign" data-task-id="${escapeHtml(t.task_id)}" title="Recommend best specialist via Phase 6 SmartDispatcher">Auto-Assign</button>
+              <button class="btn btn-sm btn-secondary" data-action="detail" data-task-id="${escapeHtml(t.task_id)}">Detail</button>
             </div>
           </div>
         `).join('') : '<div class="empty-state" style="padding:20px;font-size:11px">Empty</div>'}
@@ -216,7 +216,7 @@ function showTaskDetail(taskId) {
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px 16px;">
       <div class="form-group"><label>Assigned To</label><div style="font-size:12px;">${escapeHtml(agentName(t.assigned_to) || 'unassigned')}</div></div>
       <div class="form-group"><label>Assigned By</label><div style="font-size:12px;">${escapeHtml(agentName(t.assigned_by))}</div></div>
-      <div class="form-group"><label>Priority</label><div style="font-size:12px;">${t.priority || 'normal'}</div></div>
+      <div class="form-group"><label>Priority</label><div style="font-size:12px;">${escapeHtml(t.priority || 'normal')}</div></div>
       <div class="form-group"><label>Category</label><div style="font-size:12px;">${escapeHtml(t.category || 'general')}</div></div>
       <div class="form-group"><label>Created</label><div style="font-size:12px;">${escapeHtml(t.created_at || t.assigned_at || '?')}</div></div>
       <div class="form-group"><label>Task ID</label><div style="font-size:10px;font-family:var(--mono);">${escapeHtml(t.task_id)}</div></div>
@@ -231,11 +231,11 @@ function showTaskDetail(taskId) {
     </details>
     ${t.dependencies?.length || t.depends_on?.length ? `<div class="form-group"><label>Dependencies (DAG)</label><div>${escapeHtml((t.depends_on || t.dependencies).join(', '))}${t.dag_state ? ` <span class="badge badge-info">${escapeHtml(t.dag_state)}</span>` : ''}</div></div>` : ''}
     <div class="form-actions">
-      <button class="btn btn-danger btn-sm" data-action="delete-modal" data-task-id="${t.task_id}">Delete</button>
+      <button class="btn btn-danger btn-sm" data-action="delete-modal" data-task-id="${escapeHtml(t.task_id)}">Delete</button>
       ${['done', 'failed', 'completed', 'cancelled'].includes(rawStatus) || t.status === 'done' || t.status === 'failed' ? `
-        <button class="btn btn-secondary btn-sm" data-action="reopen-modal" data-task-id="${t.task_id}">${t.output_mode === 'workspace' ? 'Reopen for workspace launch' : 'Reopen & Re-run'}</button>` : ''}
+        <button class="btn btn-secondary btn-sm" data-action="reopen-modal" data-task-id="${escapeHtml(t.task_id)}">${t.output_mode === 'workspace' ? 'Reopen for workspace launch' : 'Reopen & Re-run'}</button>` : ''}
       <span style="flex:1"></span>
-      <button class="btn btn-secondary" onclick="document.getElementById('modal-overlay').style.display='none'">Close</button>
+      <button class="btn btn-secondary" data-ui-action="hide-modal-overlay">Close</button>
     </div>
   `);
 
@@ -263,8 +263,8 @@ function showTaskDetail(taskId) {
         ? tr.recalledSkills.map(s => `<span class="badge badge-info" style="margin-right:4px;">${escapeHtml(s)}</span>`).join('')
         : '<span style="color:var(--text-muted);">None recorded</span>';
       const budgetBar = bud?.utilizationPct != null
-        ? `<div style="margin:6px 0;"><div style="font-size:11px;">Lobby period budget: ${bud.totalTokens} / ${bud.periodLimitTokens} tok (${bud.utilizationPct}%) · ~$${bud.estimatedCostUsd}</div>
-           <div style="height:6px;background:var(--bg-elevated);border-radius:3px;overflow:hidden;margin-top:3px;"><div style="height:100%;width:${Math.min(100, bud.utilizationPct)}%;background:var(--color-cyan);"></div></div></div>`
+        ? `<div style="margin:6px 0;"><div style="font-size:11px;">Lobby period budget: ${escapeHtml(bud.totalTokens)} / ${escapeHtml(bud.periodLimitTokens)} tok (${escapeHtml(bud.utilizationPct)}%) · ~$${escapeHtml(bud.estimatedCostUsd)}</div>
+           <div style="height:6px;background:var(--bg-elevated);border-radius:3px;overflow:hidden;margin-top:3px;"><div style="height:100%;width:${Math.min(100, Number(bud.utilizationPct) || 0)}%;background:var(--color-cyan);"></div></div></div>`
         : '';
       const timelineHtml = (tr.timeline || []).length
         ? `<ol style="margin:6px 0 0 16px;padding:0;">${tr.timeline.map(ev => `<li style="margin-bottom:4px;"><code>${escapeHtml(ev.kind)}</code> ${escapeHtml(ev.summary)} <span style="font-size:10px;color:var(--text-muted);">${escapeHtml(ev.at)}</span></li>`).join('')}</ol>`
@@ -355,7 +355,7 @@ function showTaskDetail(taskId) {
   document.querySelector('[data-action="delete-modal"]')?.addEventListener('click', async () => {
     if (confirm('Delete this task?')) {
       const base = lobbyMode === 'swarm' ? '/api/lobby/remote/tasks' : '/api/tasks';
-      await postJson(`${base}/${t.task_id}/delete`, {});
+      await postJson(`${base}/${encodeURIComponent(t.task_id)}/delete`, {});
       closeModal();
       await refresh();
     }
@@ -365,7 +365,7 @@ function showTaskDetail(taskId) {
     const base = lobbyMode === 'swarm' ? '/api/lobby/remote/tasks' : '/api/tasks';
     // In swarm mode 'assigned' re-delivers the task to the assignee (the server re-sends
     // lobby-task-assigned); locally 'pending' re-queues the work item.
-    await patchJson(`${base}/${t.task_id}`, { status: lobbyMode === 'swarm' ? 'assigned' : 'pending' });
+    await patchJson(`${base}/${encodeURIComponent(t.task_id)}`, { status: lobbyMode === 'swarm' ? 'assigned' : 'pending' });
     closeModal();
     await refresh();
   });
@@ -560,7 +560,7 @@ async function showCreateModal(reviewSource) {
     }
   } catch { /* fall through to local definitions */ }
   if (!agentOptions && !reviewSource) {
-    agentOptions = state.agents.map(a => `<option value="${a.slug}">${a.name}</option>`).join('');
+    agentOptions = state.agents.map(a => `<option value="${escapeHtml(a.slug)}">${escapeHtml(a.name)}</option>`).join('');
   }
   showModal(`
     <h2>${reviewSource ? 'Request independent review' : 'Create Task'}</h2>
@@ -597,7 +597,7 @@ async function showCreateModal(reviewSource) {
       </select>
     </div>
     <div class="form-actions">
-      <button class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+      <button class="btn btn-secondary" data-ui-action="close-modal">Cancel</button>
       <button class="btn btn-primary" id="create-task-btn">Create</button>
     </div>
   `, { keyboardDialog: true });
@@ -692,6 +692,8 @@ function init() {
   // Kanban event delegation. Clicking anywhere on a card (not just the small Detail button)
   // opens the detail modal — reading what happened is the most common action.
   document.getElementById('tasks-kanban')?.addEventListener('click', async (e) => {
+    // Links inside a card (e.g. the PR badge) open normally without also opening the detail modal.
+    if (e.target.closest('[data-ui-action="stop-propagation"]')) return;
     const btn = e.target.closest('[data-action]');
     if (!btn) {
       const card = e.target.closest('.kanban-card[data-task-id]');

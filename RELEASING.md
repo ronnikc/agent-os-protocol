@@ -80,9 +80,118 @@ Pushing a `vX.Y.Z` tag runs [`.github/workflows/publish-sdk.yml`](.github/workfl
   PyPI Trusted Publishing (owner `ronnikc`, repo `agent-os-protocol`, workflow `publish-sdk.yml`,
   no environment). No API token is stored.
 
-Before tagging, the versions must agree: root `package.json`, the 5 SDK `package.json` files and
-their cross-SDK dependency ranges, and `sdks/python/agent_os_bridge/pyproject.toml`. Registry
-versions are immutable — a failed publish is fixed forward with a new patch version.
+Before tagging, the versions must agree: root `package.json`, the 7 SDK `package.json` files and
+their cross-SDK dependency ranges, `sdks/rust/agent-os-bridge/Cargo.toml`,
+`apps/desktop/src-tauri/tauri.conf.json` and `sdks/python/agent_os_bridge/pyproject.toml`. The
+release workflow's `plan` job refuses the tag otherwise. Registry versions are immutable — a failed
+publish is fixed forward with a new patch version.
+
+## Release pipeline (one owner)
+
+The tag push runs [`.github/workflows/publish-sdk.yml`](.github/workflows/publish-sdk.yml) (shown as
+"Release (SDKs, desktop, images)"). Keep that file name: the npm and PyPI trusted publishers are
+registered for it. All decisions come from
+[`scripts/release/release-plan.mjs`](scripts/release/release-plan.mjs), which
+`npm run verify-release-workflows` tests.
+
+| Job | What it does |
+|---|---|
+| `plan` | Accepts only a strict `vX.Y.Z` tag. The tag must resolve to the pushed commit and every version file must match it. Pre-release tags such as `v5.4.0-rc.1` are refused. It also decides `latest`: true only when the tag is the highest strict-semver tag in the repository. |
+| `publish-sdks`, `publish-python`, `publish-rust`, `desktop` | Producers. They build from the planned commit and publish to npm, PyPI and crates.io. Each stages its release files as a `release-asset-*` workflow artifact (7 SDK tarballs, `agent-os-protocol-bridge-X.Y.Z.crate`, 6 installers + 6 manifests). None of them touches the GitHub Release. `desktop` calls [`release-desktop.yml`](.github/workflows/release-desktop.yml) as a reusable workflow. |
+| `github-release` | The only job that creates or edits the GitHub Release. It waits for every producer, so whether the Rust job finishes first or last makes no difference. It checks the staged set against the expected manifest. It creates the release once with `--verify-tag`, uploads with `--clobber` and clears draft and pre-release flags. A rerun, or a draft left by a failed run, converges on the same single release. |
+| `lobby-image`, `identity-bridge-image` | Call [`publish-lobby-image.yml`](.github/workflows/publish-lobby-image.yml) and [`publish-identity-bridge-image.yml`](.github/workflows/publish-identity-bridge-image.yml) through `workflow_call`, passing the validated tag and commit. Each builds that exact commit and smoke-tests it. It pushes `:vX.Y.Z`, but never overwrites a version tag built from another commit. It moves `:latest` only if the tag is still the highest release after a fresh `git fetch --tags`. |
+| `verify-publication` | The completeness gate. Every job must have succeeded. The release must be published, not a draft or a pre-release, and must carry every expected asset. Both `ghcr.io/...:vX.Y.Z` digests must resolve to the digests the builds reported. When the tag is the highest release, `:latest` must match them. |
+
+Why the images are called explicitly: a release created with `GITHUB_TOKEN` does not start other
+workflows. For that reason the old `release: published` trigger never fired for v5.1.0–v5.3.0. The
+trigger is removed rather than kept as a fallback. A release created by hand would start a second
+build of the same tag, racing the explicit call. Branch pushes to `main` only push `:sha-<short>`.
+`:latest` now means "the highest release".
+
+No PAT or new repository setting is needed: reusable workflows inherit the caller's
+`GITHUB_TOKEN`. The caller grants `packages: write` to the image jobs and `contents: write` to
+`github-release` only.
+
+Rerunning a release: use "Re-run failed jobs" on the tag's run. Alternatively, dispatch
+`publish-sdk.yml` from `main` with `tag=vX.Y.Z`, `sha=<commit>` and `dry_run=false`. With
+`dry_run=true` (the default), the dispatch validates the tag and builds its commit without
+publishing. A dispatch without a tag builds the selected branch.
+
+## Backfilling images and release assets
+
+Run backfills from `main` after this pipeline has landed there. The dispatched workflow must be
+the new one. `latest` only moves forward: backfilling an older tag pushes only its version and
+`sha-` tags.
+
+**1. Inspect before rebuilding.** Anonymous pulls work for the public packages. To check one
+reference directly, run `docker buildx imagetools inspect ghcr.io/ronnikc/<image>:<tag>`:
+
+```bash
+for image in agent-os-protocol-lobby agent-os-concordium-identity-bridge; do
+  for tag in v5.1.0 v5.2.0 v5.3.0 latest; do
+    # wraps `docker buildx imagetools inspect --format '{{json .Manifest}}'`; exit 1 = not found
+    printf '%s:%s  ' "$image" "$tag"
+    node scripts/release/release-plan.mjs image-digest --image "ghcr.io/ronnikc/$image" --tag "$tag" || echo "missing"
+  done
+done
+```
+
+The six historical references were checked on 2026-12-19. All six (`:v5.1.0`, `:v5.2.0` and
+`:v5.3.0` for both images) returned `not found`. `:latest` resolved to the `:v5.0.1` digest for
+both images, built from `118b97a2f2310d9686e92a8da3c7c1d42f78aab8`. Re-run the loop before
+dispatching. If a tag now exists, the workflow reuses it when its
+`org.opencontainers.image.revision` label equals the tag's commit. It refuses to overwrite it
+otherwise.
+
+**2. Dispatch one backfill per tag, with its commit.** Each commit is `git rev-list -n1 <tag>`, after
+`git fetch origin --tags`:
+
+| Tag | Commit |
+|---|---|
+| `v5.1.0` | `397dc287044d37fee1d14698de29533ff964ee53` |
+| `v5.2.0` | `8989888e52389ba9987630cc3f04a2fc48b4e71c` |
+| `v5.3.0` | `9bfc7ce763b360408c36950793fe6175327afe79` |
+
+```bash
+gh workflow run publish-lobby-image.yml --ref main -f tag=v5.1.0 -f sha=397dc287044d37fee1d14698de29533ff964ee53
+gh workflow run publish-lobby-image.yml --ref main -f tag=v5.2.0 -f sha=8989888e52389ba9987630cc3f04a2fc48b4e71c
+gh workflow run publish-lobby-image.yml --ref main -f tag=v5.3.0 -f sha=9bfc7ce763b360408c36950793fe6175327afe79
+gh workflow run publish-identity-bridge-image.yml --ref main -f tag=v5.1.0 -f sha=397dc287044d37fee1d14698de29533ff964ee53
+gh workflow run publish-identity-bridge-image.yml --ref main -f tag=v5.2.0 -f sha=8989888e52389ba9987630cc3f04a2fc48b4e71c
+gh workflow run publish-identity-bridge-image.yml --ref main -f tag=v5.3.0 -f sha=9bfc7ce763b360408c36950793fe6175327afe79
+```
+
+Each run fails before building if the tag does not resolve to the given commit. It also fails if
+that commit's `package.json` carries another version. If v5.4.0 is already tagged, none of these
+runs moves `:latest`. Otherwise `v5.3.0` moves it forward from v5.0.1. Afterwards, rerun step 1:
+each `:vX.Y.Z` must resolve.
+
+**3. Re-attach the missing `.crate` to v5.1.0, v5.2.0 and v5.3.0.** Those releases lack
+`agent-os-protocol-bridge-X.Y.Z.crate`, although crates.io has all three versions. Attach the
+registry's own bytes, verified against the crates.io checksum, so the GitHub asset matches the
+published crate exactly:
+
+```bash
+for v in 5.1.0 5.2.0 5.3.0; do
+  f="agent-os-protocol-bridge-$v.crate"
+  curl -fsSL -o "$f" "https://static.crates.io/crates/agent-os-protocol-bridge/$f"
+  want=$(curl -fsSL -A agent-os-release "https://crates.io/api/v1/crates/agent-os-protocol-bridge/$v" | jq -r .version.checksum)
+  echo "$want  $f" | sha256sum -c -
+  gh release upload "v$v" "$f" --clobber --repo ronnikc/agent-os-protocol
+done
+```
+
+The expected checksums are:
+
+| Version | SHA-256 |
+|---|---|
+| 5.1.0 | `21f08cb6e5f8d76b4c87b2e7895852b846710b825f376936435a4b528f803c56` |
+| 5.2.0 | `42788dc79f2ce89383794c980b2178844153ca7f7daa66de432845ae4743834e` |
+| 5.3.0 | `b76a882956be18e580fc350da21820c36df76ba1601029563b29a4bc15b66320` |
+
+Then confirm each release is complete:
+`GH_REPO=ronnikc/agent-os-protocol node scripts/release/release-plan.mjs verify-release --tag v5.1.0 --version 5.1.0`.
+Repeat for 5.2.0 and 5.3.0.
 
 ## Deferred (infra-gated — not part of the tag yet)
 
