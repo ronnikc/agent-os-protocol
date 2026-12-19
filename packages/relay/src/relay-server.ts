@@ -25,11 +25,12 @@ import { createServer as createHttpServer, type IncomingMessage, type ServerResp
 import { WebSocketServer, WebSocket } from 'ws';
 import { execSync } from 'node:child_process';
 import { readFileSync, existsSync } from 'node:fs';
-import { resolve as pathResolve } from 'node:path';
+import { join as pathJoin, resolve as pathResolve } from 'node:path';
 import { hostname as osHostname } from 'node:os';
 import { query, type Options, type SDKAssistantMessage } from '@anthropic-ai/claude-agent-sdk';
 import { loadEnv, type LobbyToAgentMessage, type HandRaiseCategory, type RuntimeId } from '@agent-os-protocol/protocol-core';
-import { runtimeRegistry } from '@agent-os/adapters';
+import { resolveLocalApiProviderFromEnv, runtimeRegistry } from '@agent-os/adapters';
+import { deriveAgentCapabilityClaims } from './agent-lobby/capability-claims.js';
 import { localTrainingContext } from './local-training.js';
 import { renderDiaryContext } from './spawn-prompt-context.js';
 import { buildWatercoolerTurnContext, createHttpWatercoolerTurnSource, watercoolerTurnBudgetFromEnv } from './watercooler-turn-context.js';
@@ -696,6 +697,10 @@ interface ParsedArgs {
   model?: string;
   /** Identity reference (e.g. Concordium agent DID) presented as the lobby join token. */
   joinToken?: string;
+  /** Self-asserted Feast tier claim (`--agent-tier frontier|local`; overrides AGENT_OS_AGENT_TIER). */
+  agentTier?: string;
+  /** Self-asserted Feast role claims (`--agent-roles a,b`; overrides AGENT_OS_AGENT_ROLES). */
+  agentRoles?: string;
 }
 
 function parseArgs(): ParsedArgs {
@@ -710,6 +715,8 @@ function parseArgs(): ParsedArgs {
   let runtimeId: string | undefined = process.env.AGENT_OS_RUNTIME || undefined;
   let model: string | undefined = process.env.AGENT_OS_MODEL || undefined;
   let joinToken: string | undefined;
+  let agentTier: string | undefined;
+  let agentRoles: string | undefined;
 
   for (let i = 0; i < args.length; i++) {
     if ((args[i] === '--port' || args[i] === '-p') && args[i + 1]) {
@@ -738,10 +745,14 @@ function parseArgs(): ParsedArgs {
     } else if (args[i] === '--join-token' && args[i + 1]) {
       joinToken = args[i + 1];
       i++;
+    } else if (args[i] === '--agent-tier' && args[i + 1]) {
+      agentTier = args[++i];
+    } else if (args[i] === '--agent-roles' && args[i + 1]) {
+      agentRoles = args[++i];
     }
   }
 
-  return { port, cwd, lobbyBaseUrl, lobbyId, agentName, agentRole, runtimeId, model, joinToken };
+  return { port, cwd, lobbyBaseUrl, lobbyId, agentName, agentRole, runtimeId, model, joinToken, agentTier, agentRoles };
 }
 
 /** Auto-discover the active lobby via the public /discover endpoint (no auth required). */
@@ -774,7 +785,7 @@ async function discoverActiveLobby(
   }
 }
 
-const { port, cwd, lobbyBaseUrl, lobbyId, agentName, agentRole, runtimeId: cliRuntimeId, model: agentModel, joinToken } = parseArgs();
+const { port, cwd, lobbyBaseUrl, lobbyId, agentName, agentRole, runtimeId: cliRuntimeId, model: agentModel, joinToken, agentTier, agentRoles } = parseArgs();
 const lobbySessionToken = process.env.AGENT_OS_LOBBY_SESSION_TOKEN?.trim();
 delete process.env.AGENT_OS_LOBBY_SESSION_TOKEN;
 relayCwd = cwd;
@@ -814,6 +825,76 @@ if (!runtimeDetect.installed) {
 }
 
 startRelayServer(port);
+
+// ── Hybrid Feast capability claims (self-asserted; see agent-lobby/capability-claims.ts) ──
+const resolvedApiProvider = activeRuntimeId === 'api' ? resolveLocalApiProviderFromEnv(process.env) : undefined;
+const derivedClaims = deriveAgentCapabilityClaims({
+  runtimeId: activeRuntimeId,
+  model: activeModel,
+  ...(resolvedApiProvider ? { apiProvider: { id: resolvedApiProvider.provider.id, model: resolvedApiProvider.provider.model } } : {}),
+  ...(agentTier !== undefined ? { tierFlag: agentTier } : {}),
+  ...(agentRoles !== undefined ? { rolesFlag: agentRoles } : {}),
+});
+for (const w of derivedClaims.warnings) log('warn', `[capability-claims] ${w}`);
+if (derivedClaims.claims) {
+  log('info', `[capability-claims] self-asserted claims (tier from ${derivedClaims.tierSource}): ${JSON.stringify(derivedClaims.claims)}`);
+}
+
+/** Runs one prompt to completion on this relay's runtime (used by the bridge executor). */
+async function runPromptToResult(prompt: string, sessionId: string): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
+  let text = '';
+  let error = '';
+  for await (const chunk of runClaudeAgent(prompt, { sessionId, cwd })) {
+    if (chunk.type === 'error' && !error) error = chunk.content || 'Runtime failed';
+    if (chunk.type === 'done' && chunk.content) text = chunk.content;
+  }
+  if (error) return { ok: false, error: error.slice(0, 500) };
+  return { ok: true, text };
+}
+
+// ── Workstation Bridge executor (optional): runs proposals the OWNER approved for this node ──
+const bridgeNodeId = process.env.AGENT_OS_BRIDGE_NODE_ID?.trim();
+if (bridgeNodeId) {
+  void (async () => {
+    if (!lobbyBaseUrl || !lobbyId || !lobbySessionToken) {
+      log('error', '[bridge] AGENT_OS_BRIDGE_NODE_ID needs a lobby URL, AGENT_OS_LOBBY_ID and the owner\'s AGENT_OS_LOBBY_SESSION_TOKEN; the bridge executor is NOT running.');
+      return;
+    }
+    if (!/^[A-Za-z0-9._-]{1,64}$/.test(bridgeNodeId)) {
+      log('error', '[bridge] AGENT_OS_BRIDGE_NODE_ID must be 1-64 characters of [A-Za-z0-9._-]; the bridge executor is NOT running.');
+      return;
+    }
+    const { WorkstationBridgeClient } = await import('@agent-os-protocol/lobby-client');
+    const { WorkstationBridgeExecutor } = await import('./workstation-bridge-executor.js');
+    const { getDefaultOsUserDataDir } = await import('@agent-os-protocol/protocol-core');
+    const httpBase = lobbyBaseUrl.replace(/^ws(s)?:\/\//i, (_m: string, ssl?: string) => (ssl ? 'https://' : 'http://'));
+    const client = new WorkstationBridgeClient({ baseUrl: httpBase, lobbyId, bearerToken: lobbySessionToken });
+    const modelLabel = derivedClaims.claims?.model || activeModel || activeRuntimeId;
+    const register = async (): Promise<boolean> => {
+      const plat = process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'macos' : process.platform === 'linux' ? 'linux' : 'unknown';
+      const res = await client
+        .registerWorkstation({ node_id: bridgeNodeId, display_name: agentName ?? `${osHostname().split('.')[0]}-bridge`, platform: plat, local_models: [modelLabel] })
+        .catch((err: unknown) => ({ status: 0, data: { error: err instanceof Error ? err.message : String(err) } }));
+      if (res.status !== 201) log('warn', `[bridge] registering node ${bridgeNodeId} failed (HTTP ${res.status}: ${String(res.data?.error ?? '').slice(0, 200)})`);
+      return res.status === 201;
+    };
+    if (!(await register())) log('warn', '[bridge] will retry registration with each heartbeat.');
+    const heartbeat = setInterval(() => void register(), 60_000);
+    heartbeat.unref();
+    const stateFile = process.env.AGENT_OS_BRIDGE_EXECUTOR_STATE_FILE?.trim() ||
+      pathJoin(getDefaultOsUserDataDir(), 'bridge-executor', `${bridgeNodeId}.json`);
+    const executor = new WorkstationBridgeExecutor({
+      client,
+      nodeId: bridgeNodeId,
+      stateFile,
+      pollMs: Number(process.env.AGENT_OS_BRIDGE_POLL_MS) || 3000,
+      run: (prompt, proposal) => runPromptToResult(prompt, `bridge-${proposal.proposal_id}`),
+      log: (level, message) => log(level, `[bridge] ${message}`),
+    });
+    executor.start();
+    log('info', `[bridge] executor running for node ${bridgeNodeId} (only owner-approved proposals run).`);
+  })().catch((err) => log('error', `[bridge] executor failed to start: ${err instanceof Error ? err.message : String(err)}`));
+}
 
 // ── Agent Lobby Bridge (optional) ──
 if (lobbyBaseUrl) {
@@ -865,6 +946,7 @@ if (lobbyBaseUrl) {
         joinToken: lobbySessionToken || joinToken,
         agentIdentityRef: lobbySessionToken && joinToken?.startsWith('did:ccd:') ? joinToken : undefined,
         allowLobbyInvites: fullExecution,
+        ...(derivedClaims.claims ? { capabilityClaims: derivedClaims.claims } : {}),
         onLobbyMessage: (() => {
           // Persistent lobby session ID for conversation continuity (--resume)
           const lobbySessionId = `lobby-${name}-${Date.now().toString(36)}`;

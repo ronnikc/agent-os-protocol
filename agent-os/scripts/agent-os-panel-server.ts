@@ -82,6 +82,7 @@ import { BackgroundAgentRunner, CompanionPairingManager } from '@agent-os/lobby-
 import { LocalConcordiumVault } from '@agent-os-protocol/local-wallet';
 import { renderDiaryContext } from '../../packages/relay/src/spawn-prompt-context.js';
 import { MultiplexedAgentHost } from '../../packages/relay/src/agent-host.js';
+import { deriveAgentCapabilityClaims } from '../../packages/relay/src/agent-lobby/capability-claims.js';
 import {
   createTaskWorktree,
   getTaskWorktreeDiff,
@@ -104,7 +105,7 @@ function spawnTsx(args: string[], opts: import('node:child_process').SpawnOption
 
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
-import { resolveAgentOsMcpServer, runtimeRegistry } from '@agent-os/adapters';
+import { resolveAgentOsMcpServer, resolveLocalApiProviderFromEnv, runtimeRegistry } from '@agent-os/adapters';
 import {
   providerRegistry,
   loadProviderConfigsFromEnv,
@@ -1350,6 +1351,10 @@ interface AgentDef {
   file: string;
   filePath?: string;
   custom?: boolean;
+  /** Self-asserted Feast tier claim from the def header (`Tier: frontier|local`). */
+  tier?: string;
+  /** Self-asserted Feast role claims from the def header (`Roles: planning, security`). */
+  roles?: string;
   /** Runtime adapter id from the def header (`Runtime: codex-cli`) — defaults to claude-cli. */
   runtime?: string;
   /** Model override from the def header (`Model: claude-sonnet-5`). */
@@ -1409,6 +1414,8 @@ function parseAgentDefFile(dir: string, f: string, custom = false): AgentDef {
   const runtimeMatch = content.match(/^Runtime:\s*(.+)$/m);
   const modelMatch = content.match(/^Model:\s*(.+)$/m);
   const identityMatch = content.match(/^Identity:\s*(.+)$/m);
+  const tierMatch = content.match(/^Tier:\s*(.+)$/m);
+  const rolesMatch = content.match(/^Roles:\s*(.+)$/m);
   return {
     slug: slugMatch?.[1]?.trim() ?? f.replace('.md', ''),
     name: titleMatch?.[1]?.trim() ?? f.replace('.md', ''),
@@ -1419,6 +1426,8 @@ function parseAgentDefFile(dir: string, f: string, custom = false): AgentDef {
     runtime: runtimeMatch?.[1]?.trim(),
     model: modelMatch?.[1]?.trim(),
     identity: identityMatch?.[1]?.trim(),
+    ...(tierMatch?.[1]?.trim() ? { tier: tierMatch[1].trim() } : {}),
+    ...(rolesMatch?.[1]?.trim() ? { roles: rolesMatch[1].trim() } : {}),
   };
 }
 
@@ -1564,6 +1573,20 @@ function startAgent(
       mcpServers,
     }).then(async () => {
       const nowIso = new Date().toISOString();
+      // Self-asserted Feast capability claims derived from this agent's runtime config. Tier only
+      // when the def says so (`Tier:`) or the runtime is a local-only preset; roles only from the
+      // def's `Roles:` header. The process-wide AGENT_OS_AGENT_TIER / _ROLES (meant for one relay)
+      // are not applied to every in-process agent.
+      const apiProvider = chosenRuntime === 'api' ? resolveLocalApiProviderFromEnv(process.env) : undefined;
+      const derived = deriveAgentCapabilityClaims({
+        env: {},
+        runtimeId: chosenRuntime,
+        model: chosenModel,
+        ...(agentDef.tier ? { tierFlag: agentDef.tier } : {}),
+        ...(agentDef.roles ? { rolesFlag: agentDef.roles } : {}),
+        ...(apiProvider ? { apiProvider: { id: apiProvider.provider.id, model: apiProvider.provider.model } } : {}),
+      });
+      for (const w of derived.warnings) console.warn(`[agent-host] ${slug}: ${w}`);
       const lobbyAgent: LobbyAgent = {
         agent_id: slug,
         display_name: agentDef.name,
@@ -1578,6 +1601,7 @@ function startAgent(
         identity_ref: agentDef.identity,
         registered_at: nowIso,
         last_seen: nowIso,
+        ...(derived.claims ? { capability_claims: { ...derived.claims, self_asserted: true as const } } : {}),
       };
       localLobbyAgents.set(slug, lobbyAgent);
       await localLobbyStore.addAgent(LOCAL_LOBBY_ID, lobbyAgent);
@@ -1610,6 +1634,9 @@ function startAgent(
   if (spawnRuntime) agentArgs.push('--runtime', spawnRuntime);
   if (spawnModel) agentArgs.push('--model', spawnModel);
   if (agentDef?.identity) agentArgs.push('--join-token', agentDef.identity);
+  // Per-agent self-asserted Feast claims from the def header (override the relay's env defaults).
+  if (agentDef?.tier) agentArgs.push('--agent-tier', agentDef.tier);
+  if (agentDef?.roles) agentArgs.push('--agent-roles', agentDef.roles);
 
   const logFile = join(LOGS_DIR, `${slug}.log`);
 
