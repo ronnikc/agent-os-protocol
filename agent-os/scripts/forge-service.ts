@@ -117,6 +117,20 @@ export const FORGE_KV_CACHE_REQUIRES_FLASH_ATTENTION_CODE = 'FORGE_KV_CACHE_REQU
 export const FORGE_MODEL_SERVER_ARTIFACT_MISMATCH_CODE = 'FORGE_MODEL_SERVER_ARTIFACT_MISMATCH' as const;
 /** 409: a verified managed endpoint changed (died, replaced, lost its port) during evaluation. */
 export const FORGE_ENDPOINT_IDENTITY_CHANGED_CODE = 'FORGE_ENDPOINT_IDENTITY_CHANGED' as const;
+
+/**
+ * Linux proves listener ownership from procfs (two small file reads plus the child's fd table,
+ * a few ms), so a verified evaluation proves it freshly before AND after every call.
+ */
+const LISTENER_PROOF_FRESH_EVERY_CALL = process.platform === 'linux';
+/**
+ * macOS / Windows run `lsof` / PowerShell for the proof (~0.1 s / ~1 s). There, a call's pre-call
+ * proof may be the previous call's post-call proof when that is at most this old; each call still
+ * gets a fresh post-call proof. This adds no new blind spot: a co-listener bound in that gap is
+ * found by the next call's post-call proof while it is still bound, exactly like one bound after a
+ * fresh pre-call proof; only a co-listener bound AND gone within one call (plus this gap) is missed.
+ */
+const LISTENER_PROOF_REUSE_MS = 250;
 /** 400: `modelPath` resolves outside the run directory / approved model stores. */
 export const FORGE_MODEL_PATH_OUTSIDE_STORE_CODE = 'FORGE_MODEL_PATH_OUTSIDE_STORE' as const;
 
@@ -1712,7 +1726,51 @@ export class ForgeService {
         ? [{ label: 'baseline', client: baselineClient, digest: activeGen.artifactDigest, serverId: baselineIdentity.serverId }]
         : []),
     ];
+    // Listener ownership is re-proven around EVERY evaluation call of a verified endpoint, not only
+    // before and after the suite: a same-uid process can co-bind the port mid-suite when the server
+    // sets SO_REUSEPORT, answer some calls and leave before the final re-check. Any proof other than
+    // `owned` is sticky: the failing call errors, and the report is refused below (409).
+    let identityViolation: string | null = null;
+    const lastOwnedAt = new Map<string, number>();
+    const assertListenerOwned = async (ep: (typeof verifiedEndpoints)[number], phase: 'before' | 'after'): Promise<void> => {
+      if (identityViolation === null && phase === 'before' && !LISTENER_PROOF_FRESH_EVERY_CALL) {
+        // macOS / Windows: the proof runs an OS tool (lsof / PowerShell). A call may start on the
+        // previous call's post-call proof when it is at most LISTENER_PROOF_REUSE_MS old; every call
+        // still gets its own fresh post-call proof (see LISTENER_PROOF_REUSE_MS).
+        const at = lastOwnedAt.get(ep.serverId!);
+        if (at !== undefined && Date.now() - at <= LISTENER_PROOF_REUSE_MS) return;
+      }
+      if (identityViolation === null) {
+        const proof = this.modelServerInstance
+          ? await this.modelServerInstance.proveListenerOwnership(ep.serverId!)
+          : ({ status: 'unavailable', reason: 'No Panel-managed model server.' } as const);
+        if (proof.status === 'owned') {
+          lastOwnedAt.set(ep.serverId!, Date.now());
+          return;
+        }
+        identityViolation =
+          `the ${ep.label} endpoint's port stopped being owned by the verified managed server ${ep.serverId} ` +
+          `${phase} an evaluation call (${proof.status}${proof.reason ? `: ${proof.reason}` : ''})`;
+      }
+      throw new ForgeError(FORGE_ENDPOINT_IDENTITY_CHANGED_CODE, `${identityViolation}; no report will be stored.`, 409);
+    };
+    const chatFor = (
+      client: ReturnType<typeof createLoopbackChatClient>,
+      ep: (typeof verifiedEndpoints)[number] | undefined,
+    ): SelfForgeChatFn => {
+      const plain = toChat(client);
+      if (!ep) return plain;
+      return async (messages) => {
+        await assertListenerOwned(ep, 'before');
+        const reply = await plain(messages);
+        await assertListenerOwned(ep, 'after');
+        return reply;
+      };
+    };
     const reverifyEndpointIdentity = async (): Promise<void> => {
+      if (identityViolation !== null) {
+        throw new ForgeError(FORGE_ENDPOINT_IDENTITY_CHANGED_CODE, `During the evaluation suite ${identityViolation}; no report was stored.`, 409);
+      }
       for (const ep of verifiedEndpoints) {
         const again = await this.resolveEndpointIdentity(ep.client.endpoint, ep.client.model, ep.digest);
         if (again.kind !== 'verified_managed_server' || again.serverId !== ep.serverId) {
@@ -1738,9 +1796,9 @@ export class ForgeService {
         tokenizerDigest: computeTokenizerDigest(artifact.artifactDir),
         templateDigest: computeTemplateDigest(artifact.artifactDir),
         datasetIds: [run.datasetId],
-        chat: toChat(candidateClient),
+        chat: chatFor(candidateClient, verifiedEndpoints.find((e) => e.label === 'candidate')),
       },
-      baselineChat: toChat(baselineClient),
+      baselineChat: chatFor(baselineClient, verifiedEndpoints.find((e) => e.label === 'baseline')),
       qualification: { baseline: baselineQual.report, candidate: candidateQual.report },
       verifyQualificationReport: (r) => verifyQualificationReportDigest(r as ToolQualificationReport),
       trainingRowHashes: this.trainingRowHashes(run.workspaceDir, run.datasetId, run.manifestDigest),

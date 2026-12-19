@@ -288,16 +288,37 @@ export interface PortOwnershipProof {
   reason?: string;
 }
 
-/** Linux: inodes of LISTEN sockets on 127.0.0.1:port or 0.0.0.0:port (`null` when procfs is unavailable). */
-export function parseProcNetTcpListeners(text: string, port: number): Set<string> {
+/**
+ * Local addresses (procfs hex, both byte orders) whose sockets can take a TCP connection to
+ * 127.0.0.1: `127.0.0.1` and `0.0.0.0` in `/proc/net/tcp`; `::` (dual-stack unless IPV6_V6ONLY,
+ * which procfs does not show, so it always counts) and `::ffff:127.0.0.1` in `/proc/net/tcp6`.
+ * `::1` cannot take an IPv4 connection and is not counted.
+ */
+const LOOPBACK_V4_ADDRS = ['0100007F', '7F000001', '00000000'];
+const LOOPBACK_V6_ADDRS = ['00000000000000000000000000000000', '0000000000000000FFFF00000100007F', '00000000000000000000FFFF7F000001'];
+
+/**
+ * Linux: inodes of LISTEN sockets on `port` that can accept a connection to 127.0.0.1, from
+ * `/proc/net/tcp` (and `/proc/net/tcp6` text when given). With `includeAccepted`, also the inodes
+ * of server-side sockets on that port that are still held by a process (state other than LISTEN
+ * with a non-zero inode): a co-listener that accepted a connection and dropped its listener is
+ * still visible through them.
+ */
+export function parseProcNetTcpListeners(text: string, port: number, opts: { v6Text?: string; includeAccepted?: boolean } = {}): Set<string> {
   const hexPort = port.toString(16).toUpperCase().padStart(4, '0');
-  // 127.0.0.1:port and the 0.0.0.0:port wildcard both answer loopback connections.
-  const wanted = new Set([`0100007F:${hexPort}`, `00000000:${hexPort}`]);
+  const wanted = new Set([
+    ...LOOPBACK_V4_ADDRS.map((a) => `${a}:${hexPort}`),
+    ...LOOPBACK_V6_ADDRS.map((a) => `${a}:${hexPort}`),
+  ]);
   const inodes = new Set<string>();
-  for (const line of text.split('\n').slice(1)) {
-    const cols = line.trim().split(/\s+/);
-    if (cols.length < 10) continue;
-    if (wanted.has(cols[1]!) && cols[3] === '0A') inodes.add(cols[9]!);
+  for (const table of [text, opts.v6Text ?? '']) {
+    for (const line of table.split('\n').slice(1)) {
+      const cols = line.trim().split(/\s+/);
+      if (cols.length < 10) continue;
+      if (!wanted.has(cols[1]!.toUpperCase())) continue;
+      if (cols[3] === '0A') inodes.add(cols[9]!);
+      else if (opts.includeAccepted && cols[9] !== '0') inodes.add(cols[9]!);
+    }
   }
   return inodes;
 }
@@ -340,19 +361,53 @@ function linuxSocketInodesOfGroup(pid: number): Set<string> | null {
   return readable ? out : null;
 }
 
-function proveLinux(port: number, pid: number): PortOwnershipProof {
-  let text: string;
+function readProcNetTcp(): { v4: string; v6: string } | { error: string } {
+  let v4: string;
   try {
-    text = readFileSync('/proc/net/tcp', 'utf8');
+    v4 = readFileSync('/proc/net/tcp', 'utf8');
   } catch (err) {
-    return { status: 'unavailable', reason: `procfs unreadable: ${err instanceof Error ? err.message : String(err)}` };
+    return { error: `procfs unreadable: ${err instanceof Error ? err.message : String(err)}` };
   }
-  const listening = parseProcNetTcpListeners(text, port);
+  let v6 = '';
+  try {
+    v6 = readFileSync('/proc/net/tcp6', 'utf8');
+  } catch {
+    // No IPv6 in this kernel / network namespace: nothing can listen there.
+  }
+  return { v4, v6 };
+}
+
+/** How long an accepted socket that the child does not hold may stay visible before it counts as foreign. */
+const LINUX_ACCEPT_SETTLE_MS = 25;
+
+async function proveLinux(port: number, pid: number, includeAccepted: boolean): Promise<PortOwnershipProof> {
+  const tables = readProcNetTcp();
+  if ('error' in tables) return { status: 'unavailable', reason: tables.error };
+  const listening = parseProcNetTcpListeners(tables.v4, port, { v6Text: tables.v6 });
   if (listening.size === 0) return { status: 'none', method: 'procfs-inode', reason: `Nothing listens on 127.0.0.1:${port}.` };
   const held = linuxSocketInodesOfGroup(pid);
   if (!held) return { status: 'unavailable', reason: `procfs fd table of pid ${pid} unreadable.` };
   if (![...listening].every((ino) => held.has(ino))) {
     return { status: 'foreign', method: 'procfs-inode', reason: `127.0.0.1:${port} is not listened on by the managed child (pid ${pid}).` };
+  }
+  if (!includeAccepted) return { status: 'owned', method: 'procfs-inode' };
+  // Accepted (server-side) sockets on the port must be the child's too. A socket is briefly visible
+  // with an inode while the child's accept() installs it or its close() orphans it, so one the child
+  // does not hold only counts once it is still there, still unheld, after a short settle time.
+  const unowned = [...parseProcNetTcpListeners(tables.v4, port, { v6Text: tables.v6, includeAccepted: true })].filter((ino) => !held.has(ino));
+  if (unowned.length === 0) return { status: 'owned', method: 'procfs-inode' };
+  await new Promise((r) => setTimeout(r, LINUX_ACCEPT_SETTLE_MS));
+  const again = readProcNetTcp();
+  if ('error' in again) return { status: 'unavailable', reason: again.error };
+  const heldNow = linuxSocketInodesOfGroup(pid);
+  if (!heldNow) return { status: 'unavailable', reason: `procfs fd table of pid ${pid} unreadable.` };
+  const present = parseProcNetTcpListeners(again.v4, port, { v6Text: again.v6, includeAccepted: true });
+  if (unowned.some((ino) => present.has(ino) && !heldNow.has(ino))) {
+    return {
+      status: 'foreign',
+      method: 'procfs-inode',
+      reason: `A process other than the managed child (pid ${pid}) holds a connection accepted on 127.0.0.1:${port}.`,
+    };
   }
   return { status: 'owned', method: 'procfs-inode' };
 }
@@ -492,14 +547,24 @@ async function proveWindows(port: number, pid: number, platform: NodeJS.Platform
 /**
  * Proves who listens on TCP `port`. `owned` only when at least one listener exists and every
  * listener is `pid` (or, on POSIX, in its process group; on Windows, a verified descendant).
+ *
+ * `opts.includeAccepted` (Linux): also require every server-side socket on the port that a live
+ * process still holds to belong to `pid`'s group, so a co-listener (SO_REUSEPORT) that accepted a
+ * connection and already dropped its listener is still reported `foreign`. macOS / Windows list
+ * listeners only.
  */
-export async function proveLoopbackPortOwnership(port: number, pid: number, deps: ProcessToolDeps = {}): Promise<PortOwnershipProof> {
+export async function proveLoopbackPortOwnership(
+  port: number,
+  pid: number,
+  deps: ProcessToolDeps = {},
+  opts: { includeAccepted?: boolean } = {},
+): Promise<PortOwnershipProof> {
   const { platform, runner } = depsOf(deps);
   if (!Number.isInteger(port) || port < 1 || port > 65535 || !Number.isInteger(pid) || pid <= 0) {
     return { status: 'unavailable', reason: 'Invalid port or pid.' };
   }
   try {
-    if (platform === 'linux') return proveLinux(port, pid);
+    if (platform === 'linux') return await proveLinux(port, pid, opts.includeAccepted === true);
     if (platform === 'win32') return await proveWindows(port, pid, platform, runner);
     if (platform === 'darwin' || platform === 'freebsd' || platform === 'openbsd') return await proveDarwin(port, pid, platform, runner);
   } catch (err) {
