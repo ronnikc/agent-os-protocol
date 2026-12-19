@@ -231,7 +231,7 @@
             <a href="https://github.com/ronnikc/agent-os-protocol/releases/latest" class="btn-primary-download" target="_blank" rel="noopener noreferrer">Download macOS DMG</a>
           </div>
           <code class="desktop-install-cmd">brew tap ronnikc/agent-os &amp;&amp; brew install --cask agent-os --no-quarantine</code>
-          <p class="desktop-os-note">On macOS 15 Sequoia+ browser downloads, approve once in <strong>System Settings → Privacy &amp; Security → Open Anyway</strong>, or use the Homebrew command above.</p>
+          <p class="desktop-os-note">On macOS 15 Sequoia+ browser/chat downloads, if Gatekeeper shows <em>&ldquo;damaged&rdquo;</em> or <em>&ldquo;could not verify&rdquo;</em> on this unnotarized OSS build, run <code>xattr -cr "/Applications/Agent OS Protocol.app"</code> (or install via Homebrew above).</p>
         </article>
 
         <article class="desktop-os-card" data-os="linux">

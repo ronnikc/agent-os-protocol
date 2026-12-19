@@ -4,3 +4,4 @@
 export * from './browser-sandbox.js';
 export * from './cdp-transport.js';
 export * from './takeover-and-recorder.js';
+export * from './target-controllers.js';
