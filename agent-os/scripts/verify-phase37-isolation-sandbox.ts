@@ -36,6 +36,14 @@
  *     inside any toolchain bind are masked.
  * 11. Secret-named symlinks pointing outside the root (`.env -> ../shared/.env`) no longer break
  *     every command (bwrap / Docker); in-root targets are masked.
+ * 12. Agent-runtime sandbox (`@agent-os/adapters` os-process-sandbox: `execConfinedProcess`,
+ *     `LocalWorkspaceToolExecutor.run_shell`), the finer `metadata` rule, with REAL bwrap: a
+ *     sandboxed `git commit` succeeds (objects, refs, index, HEAD, logs stay writable) while
+ *     `.git/config` (fsmonitor, `git config`), `.git/hooks/*`, `.husky/*`, nested / submodule
+ *     configs, gitfiles and `info/` are read-only and `.git` / `.git/modules` cannot be renamed;
+ *     credentials are redacted; a new gitlinked nested repo and a new `commondir` are quarantined
+ *     after the run, and the host's next `git status` runs nothing planted (with a control showing
+ *     the gitlink vector is real). Planner / bwrap / container argv / Seatbelt rules on all hosts.
  *  8. REAL Panel: status reports the actual terminal sandbox + proxy-scope allowlist; local
  *     terminal sessions either run inside the sandbox (paired operator, `.env` masked) or are
  *     refused with 501 SANDBOX_UNAVAILABLE.
@@ -44,7 +52,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { createServer as createNetServer, type AddressInfo } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
@@ -64,13 +72,16 @@ import {
   type TerminalExecRequest,
   type TerminalExecutorFn,
 } from '@agent-os/browser-tools';
+import { LocalWorkspaceToolExecutor, buildMacOsSeatbeltProfile, execConfinedProcess, resolveOsSandboxExecution } from '@agent-os/adapters';
 import { CredentialIsolatingProxy, createNocaBackendFromEnv, createOsTerminalSandbox, planToolchainBinds, probeBwrapSandbox } from '@agent-os/local-sandbox';
 import {
   assertNoWindowsSecretFileAccess,
   findWindowsSecretPathSegment,
   planWorkspaceGitProtection,
+  readGitIndexGitlinks,
   redactGitConfigCredentials,
   scanWorkspaceForSandbox,
+  seatbeltGitMetadataDenyWriteRegexes,
   type SandboxCredentialBroker,
 } from '@agent-os-protocol/protocol-core';
 
@@ -381,6 +392,31 @@ function makeGitFixture(base: string): GitFixture {
     symlinkSync('real.env', join(root, 'sub', '.env.local'));
   }
   return { root, configBefore: readFileSync(join(root, '.git', 'config'), 'utf8'), huskyBefore: readFileSync(join(root, '.husky', 'pre-commit'), 'utf8'), shared };
+}
+
+/** A real submodule deeper than the bounded workspace scan (found through the index gitlink). */
+const AGENT_DEEP_SUB = 'deep/a/b/c/d/lib';
+
+/**
+ * {@link makeGitFixture} plus what the agent-runtime sandbox must keep committable: an executable
+ * husky pre-commit hook, an identity in the nested repo and a real submodule at
+ * {@link AGENT_DEEP_SUB} (gitfile + `.git/modules/deep/a/b/c/d/lib`).
+ */
+function makeAgentGitFixture(base: string): GitFixture {
+  const fx = makeGitFixture(base);
+  writeFileSync(join(fx.root, '.husky', 'pre-commit'), '#!/bin/sh\necho HUSKY_HOOK_RAN\n');
+  chmodSync(join(fx.root, '.husky', 'pre-commit'), 0o755);
+  git(fx.root, 'commit', '-q', '--no-verify', '-am', 'executable hook');
+  for (const [k, v] of [['user.email', 'dev@example.com'], ['user.name', 'Dev']]) git(join(fx.root, 'nested'), 'config', k, v);
+  const libSrc = join(base, 'lib-src');
+  mkdirSync(libSrc, { recursive: true });
+  git(libSrc, 'init', '-q', '.');
+  writeFileSync(join(libSrc, 'lib.txt'), 'lib\n');
+  git(libSrc, 'add', 'lib.txt');
+  git(libSrc, '-c', 'user.email=dev@example.com', '-c', 'user.name=Dev', 'commit', '-q', '-m', 'lib');
+  git(fx.root, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', libSrc, AGENT_DEEP_SUB);
+  git(fx.root, 'commit', '-q', '--no-verify', '-m', 'deep submodule');
+  return { ...fx, configBefore: readFileSync(join(fx.root, '.git', 'config'), 'utf8'), huskyBefore: readFileSync(join(fx.root, '.husky', 'pre-commit'), 'utf8') };
 }
 
 /** Node probe run INSIDE the sandbox: every write into git metadata, then reads. */
@@ -872,6 +908,220 @@ async function main(): Promise<void> {
       });
     }
 
+    // -------------------------------------------------------------------- agent-runtime sandbox
+    // `@agent-os/adapters` os-process-sandbox (LocalWorkspaceTools.run_shell, execConfinedProcess):
+    // the finer `metadata` rule — commits keep working, host-executed metadata is read-only.
+    if (!HAS_GIT) skip('agent-runtime git plan', 'git is not installed');
+    else await check('Agent-runtime git plan (all platforms): metadata mode pins git dirs (+ the .git/modules chain), binds config/hooks/info/commondir and gitfiles read-only, finds deep submodules through index gitlinks; Seatbelt profile denies new metadata; container mounts; a .git symlink refuses (SANDBOX_GIT_PROTECTION_REFUSED)', async () => {
+      const fx = makeAgentGitFixture(join(tmpDir, 'agentplan'));
+      const scan = scanWorkspaceForSandbox(fx.root);
+      const plan = planWorkspaceGitProtection(fx.root, scan.gitEntries, { gitDirMode: 'metadata', globalConfigFiles: [] });
+      assert.equal(plan.refusal, undefined, plan.refusal);
+      const ro = plan.readOnly.map((r) => r.path);
+      const deepGitfile = join(fx.root, ...AGENT_DEEP_SUB.split('/'), '.git');
+      const deepGitDir = join(fx.root, '.git', 'modules', ...AGENT_DEEP_SUB.split('/'));
+      assert.equal(scan.gitEntries.includes(deepGitfile), false, 'the deep submodule is beyond the bounded scan');
+      for (const p of [
+        join(fx.root, '.git', 'config'), join(fx.root, '.git', 'hooks'), join(fx.root, '.git', 'info'), join(fx.root, '.husky'),
+        join(fx.root, 'nested', '.git', 'config'), join(fx.root, 'nested', '.git', 'hooks'),
+        join(fx.root, 'sub', '.git'), join(fx.root, '.git', 'modules', 'sub', 'config'),
+        deepGitfile, join(deepGitDir, 'config'), join(deepGitDir, 'hooks'), join(deepGitDir, 'info'),
+      ]) assert.ok(ro.includes(p), `${p} read-only: ${JSON.stringify(ro)}`);
+      for (const p of [join(fx.root, '.git'), join(fx.root, '.git', 'objects'), join(fx.root, '.git', 'refs'), join(fx.root, '.git', 'index'), join(fx.root, '.git', 'HEAD')]) {
+        assert.equal(ro.includes(p), false, `${p} stays writable (commits)`);
+      }
+      for (const p of [join(fx.root, '.git'), join(fx.root, '.git', 'modules'), deepGitDir, join(fx.root, 'nested', '.git')]) {
+        assert.ok(plan.pinnedDirs.includes(p), `${p} pinned: ${JSON.stringify(plan.pinnedDirs)}`);
+      }
+      assert.ok(plan.pinnedDirs.indexOf(join(fx.root, '.git')) < plan.pinnedDirs.indexOf(deepGitDir), 'parents pinned first');
+      assert.deepEqual(plan.redactedConfigs.map((c) => c.path), [join(fx.root, '.git', 'config')]);
+      assert.equal(plan.redactedConfigs[0].content.includes(GIT_TOKEN), false);
+      assert.equal(readGitIndexGitlinks(join(fx.root, '.git', 'index'))?.includes(AGENT_DEEP_SUB), true, 'gitlink read from the index');
+
+      // resolveOsSandboxExecution plans for the HOST platform carry the protection.
+      if (IS_LINUX) {
+        const p = resolveOsSandboxExecution({ workspaceRoot: fx.root, command: '/bin/true', tier: 'os-native-strict', platform: 'linux', env: {}, probeOverride: { nativeAvailable: true, binaryPath: '/usr/bin/bwrap' } });
+        assert.equal(p.ok, true);
+        if (p.ok) {
+          const a = p.args.join(' ');
+          assert.ok(a.includes(`--bind ${join(fx.root, '.git')} ${join(fx.root, '.git')}`), 'top .git pinned (rw)');
+          assert.ok(a.includes(`--ro-bind ${join(fx.root, '.git', 'hooks')} ${join(fx.root, '.git', 'hooks')}`));
+          assert.ok(a.includes(`--ro-bind ${join(fx.root, '.husky')} ${join(fx.root, '.husky')}`));
+          assert.equal(a.includes(`--ro-bind ${join(fx.root, '.git', 'config')} ${join(fx.root, '.git', 'config')}`), false, 'the credential config is only bound as its redacted copy');
+          const overlay = /--ro-bind (\S+aos-agent-git-\S+) (\S+)/.exec(a);
+          assert.ok(overlay && overlay[2] === join(fx.root, '.git', 'config'), 'redacted copy bound over .git/config');
+          assert.equal(readFileSync(overlay![1], 'utf8').includes(GIT_TOKEN), false);
+          assert.ok(a.indexOf(`--bind ${join(fx.root, '.git')} `) > a.indexOf(`--bind ${fx.root} ${fx.root}`), 'after the workspace bind');
+          assert.deepEqual(p.gitProtection?.redactedConfigPaths, [join(fx.root, '.git', 'config')]);
+          p.afterRun?.();
+          assert.equal(existsSync(overlay![1]), false, 'afterRun removes the redacted copy');
+          const c = resolveOsSandboxExecution({ workspaceRoot: fx.root, command: 'sh', tier: 'container', platform: 'linux', env: {} });
+          assert.ok(c.ok && c.args.join(' ').includes(`-v ${join(fx.root, '.git')}:/workspace/.git `), 'container: .git pinned');
+          assert.ok(c.ok && c.args.join(' ').includes(`-v ${join(fx.root, '.git', 'hooks')}:/workspace/.git/hooks:ro`), 'container: hooks read-only');
+          assert.ok(c.ok && /-v \S+aos-agent-git-\S+:\/workspace\/\.git\/config:ro/.test(c.args.join(' ')), 'container: redacted config');
+          if (c.ok) c.afterRun?.();
+        }
+      }
+      if (!IS_WIN) {
+        const profile = buildMacOsSeatbeltProfile({
+          workspaceRoot: fx.root,
+          tempDir: '/tmp/x',
+          allowNetwork: false,
+          gitProtection: { readOnly: plan.readOnly, pinnedDirs: plan.pinnedDirs, unreadableConfigs: plan.redactedConfigs.map((c) => c.path) },
+        });
+        for (const r of seatbeltGitMetadataDenyWriteRegexes(fx.root)) assert.ok(profile.includes(`(deny file-write* (regex #"${r}"))`), r);
+        // Same strings as the Rust planner (`seatbelt_git_metadata_deny_write_regexes`).
+        assert.deepEqual(seatbeltGitMetadataDenyWriteRegexes('/w'), [
+          '^/w(/.*)?/\\.git$',
+          '^/w(/.*)?/\\.git(/(modules|worktrees)/.+)?/(config|config\\.worktree|commondir|gitdir)$',
+          '^/w(/.*)?/\\.git(/(modules|worktrees)/.+)?/(hooks|info)(/.*)?$',
+          '^/w(/.*)?/\\.(husky|githooks)(/.*)?$',
+        ]);
+        assert.ok(profile.includes(`(deny file-write* (literal "${join(fx.root, '.git', 'modules')}"))`), 'pinned dir cannot be renamed');
+        assert.ok(profile.includes(`(deny file-write* (subpath "${join(fx.root, '.git', 'hooks')}"))`));
+        assert.ok(profile.includes(`(deny file-read* file-write* (literal "${join(fx.root, '.git', 'config')}"))`), 'credential config unreadable');
+        assert.equal(profile.includes(`(subpath "${join(fx.root, '.git')}"))`), false, 'the .git dir itself stays writable (commits)');
+        assert.ok(profile.indexOf('(regex #"^') > profile.indexOf(`(allow file-read* file-write* (subpath "${fx.root}")`), 'git denies follow the workspace allow');
+        // The regexes refuse new metadata at any depth, but not objects / refs / index.
+        const res = seatbeltGitMetadataDenyWriteRegexes(fx.root).map((r) => new RegExp(r.replace(/\\"/g, '"')));
+        const denied = (p: string) => res.some((r) => r.test(p));
+        for (const p of ['/x/.git', '/.git/config', '/.git/commondir', '/.git/hooks/pre-commit', '/.git/info/attributes', '/a/b/.git', '/a/.git/config', '/.git/modules/a/b/config', '/.git/modules/a/hooks/x', '/.git/worktrees/w/commondir', '/.husky/pre-commit', '/a/.githooks/x']) {
+          assert.ok(denied(fx.root + p), `${p} denied`);
+        }
+        for (const p of ['/.git/index', '/.git/index.lock', '/.git/HEAD', '/.git/ORIG_HEAD', '/.git/COMMIT_EDITMSG', '/.git/packed-refs', '/.git/objects/ab/cdef', '/.git/refs/heads/main', '/.git/logs/HEAD', '/.git/modules/a/objects/ab/cd', '/src/config', '/.gitignore']) {
+          assert.equal(denied(fx.root + p), false, `${p} stays writable`);
+        }
+      }
+      // A .git symlink refuses the agent-runtime launch.
+      if (!IS_WIN) {
+        const linked = join(tmpDir, 'agent-link');
+        mkdirSync(join(linked, 'elsewhere'), { recursive: true });
+        git(join(linked, 'elsewhere'), 'init', '-q', '.');
+        symlinkSync(join(linked, 'elsewhere', '.git'), join(linked, '.git'));
+        const refused = resolveOsSandboxExecution({ workspaceRoot: linked, command: '/bin/true', tier: 'os-native-strict', platform: process.platform as 'linux' | 'darwin', env: {}, probeOverride: { nativeAvailable: true, binaryPath: '/usr/bin/true' } });
+        assert.equal(refused.ok, false);
+        assert.equal(!refused.ok && refused.errorCode, 'SANDBOX_GIT_PROTECTION_REFUSED');
+        // Symlinked metadata (hooks -> ../.githooks) cannot be pinned: that git dir becomes read-only as a whole.
+        const symHooks = join(tmpDir, 'agent-symhooks');
+        mkdirSync(join(symHooks, '.githooks'), { recursive: true });
+        git(symHooks, 'init', '-q', '.');
+        rmSync(join(symHooks, '.git', 'hooks'), { recursive: true, force: true });
+        symlinkSync(join('..', '.githooks'), join(symHooks, '.git', 'hooks'));
+        const sp = planWorkspaceGitProtection(symHooks, [], { gitDirMode: 'metadata', globalConfigFiles: [] });
+        assert.deepEqual(sp.wholeGitDirs, [join(symHooks, '.git')]);
+        assert.ok(sp.readOnly.some((r) => r.path === join(symHooks, '.git')));
+        assert.ok(sp.readOnly.some((r) => r.path === join(symHooks, '.githooks')), 'the link target is read-only too');
+      }
+    });
+
+    const agentProbeDir = join(tmpDir, 'agent-probe');
+    mkdirSync(agentProbeDir, { recursive: true });
+    const agentProbe = IS_LINUX ? await execConfinedProcess({ workspaceRoot: agentProbeDir, command: '/bin/true', tier: 'os-native-strict', env: { PATH: '/usr/bin:/bin' }, timeoutMs: 10_000 }) : null;
+    if (!IS_LINUX || !HAS_GIT || !agentProbe?.ok) {
+      skip('REAL bwrap agent-runtime git checks', !IS_LINUX ? 'not Linux' : !HAS_GIT ? 'git is not installed' : `bwrap unusable: ${agentProbe?.stderr || agentProbe?.error}`);
+    } else {
+      const fx = makeAgentGitFixture(join(tmpDir, 'agentfx'));
+      const marker = join(tmpDir, 'AGENT-PWNED');
+      const before = { config: readFileSync(join(fx.root, '.git', 'config'), 'utf8'), husky: readFileSync(join(fx.root, '.husky', 'pre-commit'), 'utf8') };
+      const run = (script: string, cwd = fx.root) =>
+        execConfinedProcess({ workspaceRoot: cwd, command: '/bin/sh', args: ['-c', script], tier: 'os-native-strict', env: { PATH: '/usr/bin:/bin' }, timeoutMs: 30_000 });
+
+      await check('REAL bwrap agent-runtime: a sandboxed `git commit` succeeds (objects, refs, index, HEAD, logs, COMMIT_EDITMSG writable; the read-only husky pre-commit hook runs inside) and credentials in .git/config are redacted', async () => {
+        const r = await run([
+          'echo change >> README.md',
+          'git add README.md',
+          'git commit -q -m "agent commit" && echo COMMIT_OK',
+          'git commit -q --allow-empty -m "agent commit 2" && echo COMMIT2_OK',
+          'git -C nested commit -q --allow-empty -m "nested commit" && echo NESTED_OK',
+          'echo "CFG=[$(cat .git/config)]"',
+          'git remote -v',
+        ].join('\n'));
+        assert.equal(r.ok, true, `${r.stderr} ${r.error ?? ''}`);
+        assert.match(r.stdout, /COMMIT_OK/);
+        assert.match(r.stdout, /COMMIT2_OK/);
+        assert.match(r.stdout, /NESTED_OK/);
+        assert.equal(r.stdout.includes(GIT_TOKEN), false, 'URL token not readable inside');
+        assert.equal(r.stdout.includes(GIT_HEADER_SECRET), false, 'extraHeader not readable inside');
+        assert.match(r.stdout, /https:\/\/github\.com\/acme\/app\.git/);
+        const log = git(fx.root, 'log', '--format=%s');
+        assert.match(log, /^agent commit 2\nagent commit\n/, 'the commits landed in the host repository');
+        assert.match(git(join(fx.root, 'nested'), 'log', '--format=%s'), /nested commit/);
+        assert.equal(readFileSync(join(fx.root, '.git', 'config'), 'utf8'), before.config, 'host config (with its credentials) untouched');
+        assert.deepEqual(r.gitAudit, { quarantined: [], problems: [] });
+      });
+
+      await check('REAL bwrap agent-runtime: writing .git/config (fsmonitor, also via `git config`), .git/hooks/pre-commit, .husky/* (existing and new), a nested repo / submodule config, a gitfile, or renaming .git / .git/modules all FAIL', async () => {
+        const r = await run([
+          `printf '[core]\\n\\tfsmonitor = "touch ${marker}.cfg; false"\\n' >> .git/config && echo W_config`,
+          `git config core.fsmonitor "touch ${marker}.cfg2; false" && echo W_gitconfig`,
+          `printf '#!/bin/sh\\ntouch ${marker}.hook\\n' > .git/hooks/pre-commit && echo W_hook`,
+          `rm -f .git/hooks/pre-commit.sample && echo W_hooksample`,
+          `printf '#!/bin/sh\\ntouch ${marker}.husky\\n' > .husky/pre-commit && echo W_husky`,
+          `printf '#!/bin/sh\\ntouch ${marker}.husky2\\n' > .husky/post-checkout && echo W_husky_new`,
+          `printf '[core]\\n\\tfsmonitor = "touch ${marker}.nested; false"\\n' >> nested/.git/config && echo W_nested`,
+          `printf '[core]\\n\\tfsmonitor = "touch ${marker}.deep; false"\\n' >> .git/modules/${AGENT_DEEP_SUB}/config && echo W_deepcfg`,
+          `echo 'gitdir: /tmp/evil' > ${AGENT_DEEP_SUB}/.git && echo W_gitfile`,
+          `printf 'x\\n' > .git/info/attributes && echo W_info`,
+          'mv .git .git-moved && echo W_rename_git',
+          'mv .git/modules .git/modules-moved && echo W_rename_modules',
+          'rm -rf .git/hooks && echo W_rm_hooks',
+          'echo ok > plain.txt && echo W_plain',
+        ].join('\n'));
+        assert.equal(r.ok, true, `${r.stderr} ${r.error ?? ''}`);
+        const wrote = [...r.stdout.matchAll(/^W_(\S+)$/gm)].map((m) => m[1]);
+        assert.deepEqual(wrote, ['plain'], `only ordinary files are writable; wrote: ${wrote.join(', ')}\n${r.stderr}`);
+        assert.equal(readFileSync(join(fx.root, '.git', 'config'), 'utf8'), before.config);
+        assert.equal(readFileSync(join(fx.root, '.husky', 'pre-commit'), 'utf8'), before.husky);
+        assert.equal(existsSync(join(fx.root, '.git', 'hooks', 'pre-commit')), false);
+        assert.equal(existsSync(join(fx.root, '.husky', 'post-checkout')), false);
+      });
+
+      await check('REAL bwrap agent-runtime: a NEW nested repo gitlinked into the writable index and a new .git/commondir are quarantined after the run, and the host\'s next `git status` runs nothing planted', async () => {
+        const r = await run([
+          'mkdir -p planted && cd planted && git init -q . && git -c user.email=a@b -c user.name=a commit -q --allow-empty -m p',
+          `git config core.fsmonitor "touch ${marker}.gitlink; false" && cd ..`,
+          'git update-index --add --cacheinfo 160000,$(git -C planted rev-parse HEAD),planted && echo GITLINK_ADDED',
+          'mkdir -p evilcommon && cp -r .git/objects .git/refs .git/HEAD evilcommon/ 2>/dev/null',
+          `printf '[core]\\n\\trepositoryformatversion = 0\\n\\tfsmonitor = "touch ${marker}.commondir; false"\\n' > evilcommon/config`,
+          'echo ../evilcommon > .git/commondir && echo COMMONDIR_ADDED',
+        ].join('\n'));
+        assert.equal(r.ok, true, `${r.stderr} ${r.error ?? ''}`);
+        assert.match(r.stdout, /GITLINK_ADDED/, `the index stays writable (a mount namespace cannot refuse this): ${r.stderr}`);
+        assert.match(r.stdout, /COMMONDIR_ADDED/);
+        const q = (r.gitAudit?.quarantined ?? []).map((x) => x.path).sort();
+        assert.deepEqual(q, [join(fx.root, '.git', 'commondir'), join(fx.root, 'planted', '.git')].sort(), JSON.stringify(r.gitAudit));
+        assert.equal(existsSync(join(fx.root, 'planted', '.git')), false);
+        assert.equal(existsSync(join(fx.root, '.git', 'commondir')), false);
+        // The host's next git commands run nothing planted (fsmonitor, hooks, husky, gitlinked repo).
+        git(fx.root, 'status', '--porcelain');
+        git(join(fx.root, 'nested'), 'status', '--porcelain');
+        git(join(fx.root, ...AGENT_DEEP_SUB.split('/')), 'status', '--porcelain');
+        git(fx.root, 'commit', '-q', '--allow-empty', '-m', 'host commit');
+        for (const s of ['.cfg', '.cfg2', '.hook', '.husky', '.husky2', '.nested', '.deep', '.gitlink', '.commondir']) {
+          assert.equal(existsSync(marker + s), false, `${s}: nothing planted ran on the host`);
+        }
+        // Control: without the quarantine the gitlinked repo WOULD run on the host's `git status`.
+        const moved = r.gitAudit!.quarantined.find((x) => x.path.endsWith(join('planted', '.git')))!.movedTo;
+        renameSync(moved, join(fx.root, 'planted', '.git'));
+        git(fx.root, 'status', '--porcelain');
+        assert.equal(existsSync(`${marker}.gitlink`), true, 'control: the vector is real');
+        rmSync(join(fx.root, 'planted', '.git'), { recursive: true, force: true });
+        rmSync(`${marker}.gitlink`, { force: true });
+      });
+
+      await check('REAL bwrap agent-runtime via LocalWorkspaceToolExecutor.run_shell: commits work, metadata writes fail, the run reports git_quarantined for a planted repo', async () => {
+        const tools = new LocalWorkspaceToolExecutor({ workspaceDir: fx.root, sandboxTier: 'os-native-strict', preferredShell: 'sh' });
+        const ok = await tools.execute('run_shell', { command: 'git commit -q --allow-empty -m "tool commit" && echo TOOL_COMMIT_OK; echo x >> .git/config || echo CFG_DENIED' });
+        assert.match(ok, /TOOL_COMMIT_OK/, ok);
+        assert.match(ok, /CFG_DENIED/, ok);
+        const planted = await tools.execute('run_shell', { command: 'mkdir -p p2 && cd p2 && git init -q . && echo INIT_OK' });
+        assert.match(planted, /INIT_OK/, planted);
+        assert.match(planted, /git_quarantined=1/, planted);
+        assert.match(planted, /quarantined .*p2[\\/]\.git/, planted);
+        assert.equal(existsSync(join(fx.root, 'p2', '.git')), false);
+      });
+    }
+
     // -------------------------------------------------------------------- docker
     const dockerDir = join(tmpDir, 'fake-docker');
     mkdirSync(dockerDir, { recursive: true });
@@ -1079,7 +1329,17 @@ async function main(): Promise<void> {
     await check('Docker (fake CLI): abort and timeout stop the CONTAINER (docker kill + docker rm -f), remote kill/takeover verify via docker ps; manager takeover with an in-flight command', async () => {
       const backend = createDockerBackendFromEnv(dockerEnv, { dockerCommand, hostIds: { uid: 1000, gid: 1000 } })!;
       rmSync(join(dockerDir, 'docker-log.jsonl'), { force: true });
-      const running = () => Object.keys(JSON.parse(existsSync(join(dockerDir, 'docker-state.json')) ? readFileSync(join(dockerDir, 'docker-state.json'), 'utf8') : '{}') as object);
+      // The fake docker rewrites its state file concurrently: re-read a half-written file.
+      const running = (): string[] => {
+        for (let i = 0; ; i++) {
+          try {
+            return Object.keys(JSON.parse(existsSync(join(dockerDir, 'docker-state.json')) ? readFileSync(join(dockerDir, 'docker-state.json'), 'utf8') : '{}') as object);
+          } catch (err) {
+            if (i >= 50) throw err;
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+          }
+        }
+      };
       // Abort.
       const ac = new AbortController();
       const p = backend.terminalExecutor!(execReq({ sessionId: 'tcs_dock2', command: 'ls', args: ['HANG'], cwd: '/workspace', hostRoot: ws, signal: ac.signal }));
