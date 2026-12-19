@@ -501,6 +501,8 @@ const targetControllerManager = new UnifiedTargetControllerManager({
 const feastRuntime = createDefaultFeastRuntime(activeWorkspaceDir, {
   permissionStore: forgeService.permissionStore,
   captureQueue: forgeService.captureQueue,
+  // Pairs + lineage ledger live in user-data under a Panel-held HMAC key, never in the workspace.
+  distillationStateDir: join(forgeService.stateDir, 'distillation'),
 });
 forgeService.startBackgroundFlush(() => [activeWorkspaceDir]);
 const forgeCaptureHooks = new ForgeCaptureHooks((event) => forgeService.capture(event));

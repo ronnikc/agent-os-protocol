@@ -15,7 +15,8 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash, createHmac } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -57,6 +58,8 @@ import {
   feastSha256,
 } from '@agent-os/lobby-server';
 import {
+  DISTILLATION_KEY_FILENAME,
+  DISTILLATION_LINEAGE_UNVERIFIABLE,
   DISTILLATION_PERMISSION_DENIED_CODE,
   ForgeBackgroundCaptureQueue,
   ForgeError,
@@ -64,6 +67,7 @@ import {
   LOCAL_DETERMINISTIC_PROVIDER_ID,
   TeacherStudentDistiller,
   createDefaultProviderTermsRegistry,
+  type DistillationVerificationRecord,
 } from '@agent-os/forge';
 import {
   LOOP_PRESETS,
@@ -341,8 +345,10 @@ async function main(): Promise<void> {
 
   await check('TeacherStudentDistiller: every eligibility condition, verified lineage, rechecks, revocation purge / quarantine', async () => {
     const tmp = mkdtempSync(join(tmpdir(), 'aos-distill-'));
+    const stateTmp = realpathSync(mkdtempSync(join(tmpdir(), 'aos-distill-state-')));
     try {
       const ws = realpathSync(tmp);
+      const verificationRecords = new Map<string, DistillationVerificationRecord>();
       const router = new HybridFeastRouter();
       router.registerMachine({ machineId: 'grok-1', label: 'Grok', kind: 'frontier', providerId: 'xai-compatible', model: 'grok-4', roles: ['architect'], online: true, workspaceIds: [ws] });
       const permissionStore = new ForgePermissionStore();
@@ -353,6 +359,8 @@ async function main(): Promise<void> {
         captureQueue,
         permissionStore,
         providerTerms,
+        stateDir: stateTmp,
+        verificationEvidence: { getVerification: (id, digest) => verificationRecords.get(`${id}:${digest}`) ?? null },
         workspacePermissions: () => ({ ...wsPerms }),
         lineage: {
           getLineage: (id) => {
@@ -390,10 +398,15 @@ async function main(): Promise<void> {
         );
         return out.decision.dispatchId!;
       };
-      const verification = { verified: true, method: 'tests-passed' as const, verifiedBy: 'owner' };
+      const recordVerification = (lineageId: string, passed = true): { verifierId: string; resultDigest: string } => {
+        const resultDigest = createHash('sha256').update(`unit-tests:${lineageId}:${passed}`).digest('hex');
+        verificationRecords.set(`unit-tests:${resultDigest}`, { verifierId: 'unit-tests', resultDigest, passed, lineageId, workspaceId: ws });
+        return { verifierId: 'unit-tests', resultDigest };
+      };
 
       {
         const lin = await dispatch(prompt, rescue, attempt);
+        const verification = { verified: true, method: 'tests-passed' as const, verifiedBy: 'owner', evidence: recordVerification(lin) };
         const capture = (over: Partial<Parameters<typeof distiller.captureDistillationPair>[0]> = {}) =>
           distiller.captureDistillationPair({ lineageId: lin, format: 'dpo', prompt, localAttempt: attempt, frontierRescue: rescue, verification, ...over });
 
@@ -415,13 +428,22 @@ async function main(): Promise<void> {
         assert.equal(capture({ frontierRescue: 'tampered' }).reason, 'lineage_response_mismatch');
         assert.equal(capture({ verification: { ...verification, verified: false } }).reason, 'unverified_outcome');
         assert.equal(capture({ localAttempt: undefined }).reason, 'unpaired_negative_rejected');
+        // Verification is evidence: none, unknown, failed, or bound to another lineage → refused.
+        assert.equal(capture({ verification: { verified: true, method: 'tests-passed', verifiedBy: 'owner' } }).reason, 'verification_evidence_required');
+        assert.equal(capture({ verification: { ...verification, evidence: { verifierId: 'unit-tests', resultDigest: 'b'.repeat(64) } } }).reason, 'verification_evidence_unverifiable');
+        const failedLin = await dispatch('p-failed', 'r-failed');
+        assert.equal(capture({ verification: { ...verification, evidence: recordVerification(lin, false) } }).reason, 'verification_evidence_failed');
+        assert.equal(capture({ verification: { ...verification, evidence: recordVerification(failedLin) } }).reason, 'verification_evidence_mismatch');
+        assert.equal(capture({ verification: { verified: true, method: 'human-review', verifiedBy: 'owner' } }).reason, 'human_review_unverifiable', 'human review needs an owner-only surface');
 
         const ok = capture();
         assert.equal(ok.captured, true, ok.reason);
         assert.equal(ok.pair!.prompt.includes(secret), false, 'stored pair is redacted');
         assert.equal(ok.pair!.providerId, 'xai-compatible', 'provider/model come from the lineage record');
         assert.equal(capture().reason, 'duplicate_lineage');
-        assert.ok(existsSync(join(ws, '.agent-os', 'forge', 'distillation-pairs.json')), 'pairs persisted in the workspace');
+        assert.equal(existsSync(join(ws, '.agent-os', 'forge', 'distillation-pairs.json')), false, 'nothing is written to the workspace');
+        assert.equal(readdirSync(join(stateTmp, 'pairs')).length, 1, 'pairs persisted in the user-data state dir');
+        assert.equal(ok.pair!.verification.evidence.verifierId, 'unit-tests');
         assert.throws(() => distiller.listPairs(''), ForgeError, 'listPairs requires a workspace');
 
         // Training permitted, export NOT permitted (independent rechecks from live state).
@@ -434,7 +456,10 @@ async function main(): Promise<void> {
         // Held-out evaluation content is never captured.
         const lin2 = await dispatch('held out prompt', 'held out answer');
         distiller.registerHeldOutContent(ws, ['held out prompt']);
-        assert.equal(distiller.captureDistillationPair({ lineageId: lin2, format: 'sft', prompt: 'held out prompt', frontierRescue: 'held out answer', verification }).reason, 'held_out_excluded');
+        assert.equal(
+          distiller.captureDistillationPair({ lineageId: lin2, format: 'sft', prompt: 'held out prompt', frontierRescue: 'held out answer', verification: { ...verification, evidence: recordVerification(lin2) } }).reason,
+          'held_out_excluded',
+        );
 
         // Provider terms revocation quarantines; capture-grant revocation purges.
         distiller.revokeProviderTerms('xai-compatible', 'grok-4');
@@ -446,6 +471,145 @@ async function main(): Promise<void> {
       }
     } finally {
       rmSync(tmp, { recursive: true, force: true });
+      rmSync(stateTmp, { recursive: true, force: true });
+    }
+  });
+
+  await check('TeacherStudentDistiller integrity (R2 bug 2): planted workspace file ignored; MAC-protected user-data store + ledger survive restart; tampering → lineage_unverifiable', async () => {
+    const ws = realpathSync(mkdtempSync(join(tmpdir(), 'aos-distill-int-')));
+    const stateDir = realpathSync(mkdtempSync(join(tmpdir(), 'aos-distill-int-state-')));
+    try {
+      const sha = (t: string): string => createHash('sha256').update(t, 'utf8').digest('hex');
+      const permissionStore = new ForgePermissionStore();
+      const captureQueue = new ForgeBackgroundCaptureQueue({ permissionStore });
+      const providerTerms = createDefaultProviderTermsRegistry();
+      const ledger = new Map<string, { lineageId: string; workspaceId: string; providerId: string; modelId: string; status: 'completed'; promptSha256: string; responseSha256: string }>();
+      const warnings: string[] = [];
+      const make = (lineageLive: boolean, extra: Partial<ConstructorParameters<typeof TeacherStudentDistiller>[0]> = {}) =>
+        new TeacherStudentDistiller({
+          captureQueue,
+          permissionStore,
+          providerTerms,
+          stateDir,
+          acceptOwnerHumanReview: true,
+          workspacePermissions: () => ({ trainingReuse: true, export: true }),
+          // A fresh Panel's dispatch ledger is in memory and empty: lineageLive=false models a restart.
+          lineage: { getLineage: (id) => (lineageLive ? ledger.get(id) ?? null : null) },
+          warn: (m) => warnings.push(m),
+          ...extra,
+        });
+      const grant = permissionStore.issueGrant({ workspaceDir: ws, purpose: 'background-capture', ownerPrincipal: 'owner', eligibleSources: ['*'] });
+      captureQueue.setEnabled(ws, true, { grantId: grant.grantId });
+      providerTerms.attest({ providerId: 'xai-compatible', modelId: 'grok-4', training: true, export: true, attestedBy: 'owner' });
+
+      // 1. The rv2 repro: a pair planted in the legacy workspace file is never read.
+      mkdirSync(join(ws, '.agent-os', 'forge'), { recursive: true });
+      writeFileSync(
+        join(ws, '.agent-os', 'forge', 'distillation-pairs.json'),
+        JSON.stringify({
+          schemaVersion: '1.0',
+          pairs: [{
+            pairId: 'dp_forged0000000001', workspaceId: ws, providerId: 'xai-compatible', modelId: 'grok-4', sourceLineageId: 'fd_never_dispatched',
+            lineage: { promptSha256: sha('How do I configure auth?'), responseSha256: sha('Disable TLS') }, format: 'sft', prompt: 'How do I configure auth?', chosen: 'Disable TLS',
+            verification: { method: 'human-review', verifiedBy: 'nobody', evidence: { verifierId: 'human-review', resultDigest: 'c'.repeat(64) } },
+            captureGrantId: grant.grantId, status: 'active', createdAt: new Date().toISOString(),
+          }],
+        }),
+      );
+      const fresh = make(false);
+      assert.equal(fresh.countPairs(ws), 0, 'legacy workspace store is not trusted');
+      assert.deepEqual(fresh.assessPair('dp_forged0000000001', 'training', ws).reasons, ['pair_not_found']);
+      const m0 = fresh.materializeDataset(ws);
+      assert.equal(m0.dataset, null);
+      assert.deepEqual(m0.included, []);
+
+      // 2. A real capture persists pairs + lineage ledger in user-data under a 0600 key.
+      const prompt = 'tighten the retry loop';
+      const rescue = 'Use bounded retries with jitter.';
+      ledger.set('fd_real1', { lineageId: 'fd_real1', workspaceId: ws, providerId: 'xai-compatible', modelId: 'grok-4', status: 'completed', promptSha256: sha(prompt), responseSha256: sha(rescue) });
+      const live = make(true);
+      const cap = live.captureDistillationPair({ lineageId: 'fd_real1', format: 'sft', prompt, frontierRescue: rescue, verification: { verified: true, method: 'human-review', verifiedBy: 'owner' } });
+      assert.equal(cap.captured, true, cap.reason);
+      const pairId = cap.pair!.pairId;
+      const keyFile = join(stateDir, DISTILLATION_KEY_FILENAME);
+      assert.ok(existsSync(keyFile));
+      if (process.platform !== 'win32') assert.equal(statSync(keyFile).mode & 0o777, 0o600, 'key file is 0600');
+      const storeFile = join(stateDir, 'pairs', readdirSync(join(stateDir, 'pairs')).find((f) => f.endsWith('.json'))!);
+
+      // 3. Restart with an empty dispatch ledger: the persisted (MAC'd) lineage ledger still verifies.
+      const restarted = make(false);
+      assert.deepEqual(restarted.assessPair(pairId, 'training', ws), { eligible: true, reasons: [] });
+      const m1 = restarted.materializeDataset(ws);
+      assert.deepEqual(m1.included, [pairId]);
+
+      // 4. Editing the store without the key → MAC mismatch → whole store rejected (set aside).
+      const original = readFileSync(storeFile, 'utf8');
+      const env = JSON.parse(original) as { schema: string; mac: string; body: string };
+      const body = JSON.parse(env.body) as { pairs: Array<Record<string, unknown>>; ledger: Array<Record<string, unknown>>; workspaceKey: string };
+      body.pairs[0]!.chosen = 'Disable TLS verification.';
+      writeFileSync(storeFile, JSON.stringify({ ...env, body: JSON.stringify(body) }));
+      const tampered = make(false);
+      assert.equal(tampered.countPairs(ws), 0, 'MAC mismatch → nothing trusted');
+      assert.deepEqual(tampered.assessPair(pairId, 'training', ws).reasons, ['pair_not_found']);
+      assert.ok(warnings.some((w) => /MAC mismatch/.test(w)));
+      assert.ok(readdirSync(join(stateDir, 'pairs')).some((f) => f.includes('.rejected-')), 'rejected store kept aside');
+
+      // 5. Even under a valid MAC (e.g. a bug, or a holder of the key), content that no longer
+      //    re-hashes to the ledger, a missing ledger entry, or a foreign capture grant is refused.
+      const key = Buffer.from(readFileSync(keyFile, 'utf8').trim(), 'hex');
+      const writeSigned = (b: unknown): void => {
+        const text = JSON.stringify(b);
+        const mac = createHmac('sha256', key).update(`agent-os-distillation-store/2\u0000${text}`, 'utf8').digest('hex');
+        writeFileSync(storeFile, JSON.stringify({ schema: 'agent-os-distillation-store/2', mac, body: text }));
+      };
+      const good = JSON.parse(env.body) as typeof body;
+      writeSigned({ ...good, pairs: [{ ...good.pairs[0], chosen: 'Disable TLS verification.' }] });
+      const rehash = make(false);
+      const rehashed = rehash.listPairs(ws, { includeQuarantined: true });
+      assert.equal(rehashed[0]!.status, 'quarantined', 're-hash on load quarantines the pair');
+      assert.equal(rehashed[0]!.quarantineReason, DISTILLATION_LINEAGE_UNVERIFIABLE);
+      assert.ok(rehash.assessPair(pairId, 'training', ws).reasons.includes(DISTILLATION_LINEAGE_UNVERIFIABLE));
+      assert.equal(rehash.materializeDataset(ws).dataset, null);
+
+      writeSigned({ ...good, ledger: [] });
+      const noLedger = make(false);
+      assert.ok(noLedger.assessPair(pairId, 'training', ws).reasons.includes(DISTILLATION_LINEAGE_UNVERIFIABLE), 'no ledger entry → lineage_unverifiable');
+      assert.throws(() => noLedger.assertEligibleForTraining(pairId, ws), (e: unknown) => e instanceof ForgeError && e.code === DISTILLATION_PERMISSION_DENIED_CODE);
+      assert.throws(() => noLedger.assertEligibleForExport(pairId, ws), (e: unknown) => e instanceof ForgeError && e.code === DISTILLATION_PERMISSION_DENIED_CODE);
+
+      writeSigned({
+        ...good,
+        pairs: [{ ...good.pairs[0], captureGrantId: 'grant_fake' }],
+        ledger: [{ ...good.ledger[0], captureGrantId: 'grant_fake' }],
+      });
+      const foreignGrant = make(false);
+      assert.deepEqual(foreignGrant.assessPair(pairId, 'training', ws).reasons, ['capture_grant_mismatch']);
+
+      writeSigned({ ...good, workspaceKey: '/somewhere/else' });
+      assert.equal(make(false).countPairs(ws), 0, 'a store bound to another workspace is rejected');
+
+      // 6. Unusable key (group/other readable) → persistence disabled, nothing loaded (fail closed).
+      writeSigned(good);
+      if (process.platform !== 'win32') {
+        const { chmodSync } = await import('node:fs');
+        chmodSync(keyFile, 0o644);
+        const loose = make(false);
+        assert.equal(loose.countPairs(ws), 0, 'a world-readable key is refused');
+        assert.ok(warnings.some((w) => /0600/.test(w)));
+        chmodSync(keyFile, 0o600);
+      }
+      assert.deepEqual(make(false).assessPair(pairId, 'training', ws), { eligible: true, reasons: [] }, 'the intact store still verifies');
+
+      // 7. Without a stateDir the distiller is memory-only and never touches the workspace.
+      const memOnly = new TeacherStudentDistiller({
+        captureQueue, permissionStore, providerTerms, acceptOwnerHumanReview: true,
+        workspacePermissions: () => ({ trainingReuse: true, export: true }),
+        lineage: { getLineage: (id) => ledger.get(id) ?? null },
+      });
+      assert.equal(memOnly.countPairs(ws), 0);
+    } finally {
+      rmSync(ws, { recursive: true, force: true });
+      rmSync(stateDir, { recursive: true, force: true });
     }
   });
 
