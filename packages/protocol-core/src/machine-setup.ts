@@ -397,6 +397,53 @@ const DEFAULT_BASE_URLS: Record<string, string> = {
 const LOCAL_ONLY_PROVIDERS = new Set(['unsloth-local', 'ollama-local', 'lmstudio-local']);
 
 /**
+ * Whether a key read from the environment (rather than typed by the user for this one test) may
+ * be sent to `baseUrl` for `providerId`. A BYOK env key is only ever released to the provider's
+ * own default origin, or, for local presets, to a loopback endpoint. Any other destination needs
+ * an explicit one-shot key in the request, so a caller cannot point the test at a server it
+ * controls and collect OPENAI_API_KEY / ANTHROPIC_API_KEY / GEMINI_API_KEY.
+ */
+export function providerEnvKeyAllowedFor(
+  providerId: string,
+  baseUrl: string | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  const id = isXaiProviderId(providerId) ? 'xai-compatible' : providerId;
+  const defaultBase = DEFAULT_BASE_URLS[id];
+  if (!defaultBase) return false;
+  if (!baseUrl) return true;
+  if (LOCAL_ONLY_PROVIDERS.has(id)) return isLoopbackEndpoint(baseUrl);
+  let target: URL;
+  try {
+    target = new URL(baseUrl);
+  } catch {
+    return false;
+  }
+  if (target.username || target.password) return false;
+  // The operator's own env pairing (e.g. OPENAI_BASE_URL next to OPENAI_API_KEY) is trusted the
+  // same way the runtime trusts it; any other origin is a caller-chosen destination.
+  const configured = env[PROVIDER_BASE_URL_ENV[id] ?? '']?.trim();
+  for (const candidate of [defaultBase, configured]) {
+    if (!candidate) continue;
+    try {
+      const allowed = new URL(candidate);
+      if (target.origin === allowed.origin && (target.protocol === 'https:' || isLoopbackEndpoint(candidate))) return true;
+    } catch {
+      // ignore a malformed configured URL
+    }
+  }
+  return false;
+}
+
+const PROVIDER_BASE_URL_ENV: Record<string, string> = {
+  'openai-compatible': 'OPENAI_BASE_URL',
+  'anthropic-compatible': 'ANTHROPIC_BASE_URL',
+  'gemini-compatible': 'GEMINI_BASE_URL',
+  'xai-compatible': 'XAI_BASE_URL',
+  'unsloth-local': 'UNSLOTH_BASE_URL',
+};
+
+/**
  * Validates URL safety, probes model listing, and runs a 1-turn synthetic tool-calling probe
  * (`ping_tool`) so users verify their local LLM or cloud API works before launching agents.
  */
@@ -503,6 +550,9 @@ export async function testProviderConnection(
         : `${baseUrl}${baseUrl.endsWith('/v1') ? '/models' : '/v1/models'}`;
     const res = await fetchFn(modelsUrl, {
       method: 'GET',
+      // Never follow a redirect with a provider key attached (custom headers such as
+      // x-api-key survive cross-origin redirects in undici).
+      redirect: 'error',
       headers,
       signal: AbortSignal.timeout(timeoutMs),
     });
@@ -545,6 +595,7 @@ export async function testProviderConnection(
       const endpoint = baseUrl.endsWith('/v1') ? `${baseUrl}/messages` : `${baseUrl}/v1/messages`;
       const res = await fetchFn(endpoint, {
         method: 'POST',
+        redirect: 'error',
         headers,
         body: JSON.stringify({
           model,
@@ -601,6 +652,7 @@ export async function testProviderConnection(
     const endpoint = baseUrl.endsWith('/v1') ? `${baseUrl}/chat/completions` : `${baseUrl}/v1/chat/completions`;
     const res = await fetchFn(endpoint, {
       method: 'POST',
+      redirect: 'error',
       headers,
       body: JSON.stringify({
         model,

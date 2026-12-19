@@ -156,7 +156,7 @@ export class OpenAICompatibleProvider implements ModelProviderAdapter {
 
   async complete(request: AgentCompletionRequest): Promise<AgentCompletionResult> {
     const { url, headers, key } = await this.endpoint();
-    const res = await this.fetchFn(url, { method: 'POST', headers, body: this.body(request, false), signal: request.signal });
+    const res = await this.fetchFn(url, { method: 'POST', headers, body: this.body(request, false), signal: request.signal, redirect: 'error' });
     if (!res.ok) throw new Error(this.errorText(`${res.status} ${await safeText(res)}`, key));
     const data = (await res.json()) as {
       choices?: Array<{ message?: { content?: string; tool_calls?: any[] } }>;
@@ -198,7 +198,7 @@ export class OpenAICompatibleProvider implements ModelProviderAdapter {
     const { url, headers, key } = endpoint;
     let res: Response;
     try {
-      res = await this.fetchFn(url, { method: 'POST', headers, body: this.body(request, true), ...(signal ? { signal } : {}) });
+      res = await this.fetchFn(url, { method: 'POST', headers, body: this.body(request, true), ...(signal ? { signal } : {}), redirect: 'error' });
     } catch (err) {
       yield { type: 'error', content: signal?.aborted ? `${this.id}: aborted` : this.errorText(err instanceof Error ? err.message : String(err), key) };
       return;

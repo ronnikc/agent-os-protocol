@@ -185,7 +185,7 @@ export class GeminiCompatibleProvider implements ModelProviderAdapter {
 
   async complete(request: AgentCompletionRequest): Promise<AgentCompletionResult> {
     const { url, headers } = this.endpoint(false);
-    const res = await this.fetchFn(url, { method: 'POST', headers, body: this.body(request), signal: request.signal });
+    const res = await this.fetchFn(url, { method: 'POST', headers, body: this.body(request), signal: request.signal, redirect: 'error' });
     if (!res.ok) throw new Error(`gemini-compatible: ${res.status} ${await safeText(res)}`);
     const data = (await res.json()) as {
       candidates?: Array<{
@@ -233,7 +233,7 @@ export class GeminiCompatibleProvider implements ModelProviderAdapter {
 
   async *stream(request: AgentCompletionRequest): AsyncIterable<AgentCompletionEvent> {
     const { url, headers } = this.endpoint(true);
-    const res = await this.fetchFn(url, { method: 'POST', headers, body: this.body(request), signal: request.signal });
+    const res = await this.fetchFn(url, { method: 'POST', headers, body: this.body(request), signal: request.signal, redirect: 'error' });
     if (!res.ok) {
       yield { type: 'error', content: `gemini-compatible: ${res.status} ${await safeText(res)}` };
       return;

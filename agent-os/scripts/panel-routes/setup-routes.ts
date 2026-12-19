@@ -14,6 +14,7 @@ import {
   isXaiProviderId,
   probeRemoteLobbyBridge,
   testProviderConnection,
+  providerEnvKeyAllowedFor,
   validateAndParseSetupBlueprint,
 } from '@agent-os-protocol/protocol-core';
 import { discoverLocalModels } from '@agent-os/providers';
@@ -170,6 +171,14 @@ export async function handleSetupRoutes(
       return true;
     }
     const body = (await parseBody(req)) as Record<string, unknown>;
+    if (body && (body as { __invalid_json?: boolean }).__invalid_json) {
+      sendJson(res, { ok: false, error: 'Invalid JSON body', code: 'INVALID_JSON' }, 400, req);
+      return true;
+    }
+    if (body && (body as { __body_too_large?: boolean }).__body_too_large) {
+      sendJson(res, { ok: false, error: 'Request body too large', code: 'BODY_TOO_LARGE' }, 413, req);
+      return true;
+    }
     const providerId = String(body.providerId ?? 'unsloth-local').trim();
     const baseUrl = typeof body.baseUrl === 'string' && body.baseUrl.trim() ? body.baseUrl.trim() : undefined;
     const model = typeof body.model === 'string' && body.model.trim() ? body.model.trim() : undefined;
@@ -190,10 +199,25 @@ export async function handleSetupRoutes(
               : isXaiProviderId(providerId)
                 ? process.env.XAI_API_KEY
                 : undefined;
-    const apiKey =
-      typeof body.apiKey === 'string' && body.apiKey.trim()
-        ? body.apiKey.trim()
-        : envFallbackKey;
+    const explicitKey = typeof body.apiKey === 'string' && body.apiKey.trim() ? body.apiKey.trim() : undefined;
+    // An env BYOK key is only released to the provider's own origin (or the operator's configured
+    // <PROVIDER>_BASE_URL / a loopback endpoint for local presets). A caller-chosen baseUrl must
+    // bring its own one-shot key, otherwise the test would hand the env key to that server.
+    if (!explicitKey && envFallbackKey && !providerEnvKeyAllowedFor(providerId, baseUrl)) {
+      sendJson(
+        res,
+        {
+          ok: false,
+          providerId,
+          error: 'The configured API key is only sent to the provider\'s own endpoint. Paste a key to test a custom base URL.',
+          code: 'PROVIDER_ENV_KEY_DESTINATION_DENIED',
+        },
+        400,
+        req,
+      );
+      return true;
+    }
+    const apiKey = explicitKey ?? envFallbackKey;
 
     const result = await testProviderConnection({
       providerId,
