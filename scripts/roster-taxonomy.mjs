@@ -182,6 +182,9 @@ export const AGENT_COHORT_MAP = {
   'isolated-browser-wallet-signer-engineer': 'cms',
   'x402-delivery-recovery-and-lifecycle-auditor': 'auditing',
   'desktop-workbench-ux-architect': 'engineering',
+  'dataset-curation-and-forge-engineer': 'engineering',
+  'local-llm-finetuning-and-eval-specialist': 'auditing',
+  'local-gpu-inference-and-model-tuning-engineer': 'engineering',
 };
 
 export const SKILL_CATEGORY_MAP = {
@@ -337,4 +340,7 @@ export const SKILL_CATEGORY_MAP = {
   'isolated-origin-browser-wallet-vault': 'domain',
   'x402-delivery-recovery-and-crash-reconciliation': 'quality',
   'tauri-workbench-ux-and-diff-ergonomics': 'engineering',
+  'repo-and-multi-source-dataset-forging-for-unsloth': 'engineering',
+  'unsloth-rocm-qlora-grpo-and-selfforge-promotion': 'quality',
+  'amd-rocm-vulkan-cuda-mlx-quantization-and-tool-harness': 'engineering',
 };

@@ -7,6 +7,7 @@ import {
   Bot,
   Command,
   ExternalLink,
+  Flame,
   GitBranch,
   Lock,
   Moon,
@@ -32,10 +33,11 @@ import { CommandPalette, type CommandItem } from './components/CommandPalette';
 import { WorktreeReviewPane } from './components/WorktreeReviewPane';
 import { McpGatewayPane } from './components/McpGatewayPane';
 import { PtyAndCompanionPane } from './components/PtyAndCompanionPane';
+import { ForgeStudio } from './views/ForgeStudio';
 
 type ThemeMode = 'dark' | 'light';
 type PermissionModeId = 'supervised' | 'auto-accept-edits' | 'policy-auto' | 'full-access';
-type WorkbenchSection = 'threads' | 'gateway' | 'pty' | 'roster' | 'tasks';
+type WorkbenchSection = 'threads' | 'forge' | 'gateway' | 'pty' | 'roster' | 'tasks';
 
 const PERMISSION_MODES: ReadonlyArray<{ id: PermissionModeId; label: string; hint: string }> = [
   { id: 'supervised', label: 'Supervised', hint: 'Ask before edits and commands' },
@@ -183,6 +185,7 @@ export function App() {
   const commands: CommandItem[] = useMemo(
     () => [
       { id: 'view-threads', label: 'Show Worktree Threads', group: 'View', action: () => setSection('threads') },
+      { id: 'view-forge', label: 'Open Forge Studio (Local LLM)', group: 'View', action: () => setSection('forge') },
       { id: 'view-gateway', label: 'Open Unified MCP Gateway', group: 'View', action: () => setSection('gateway') },
       { id: 'view-pty', label: 'Open Scoped PTY & Companion Grants', group: 'View', action: () => setSection('pty') },
       { id: 'view-roster', label: 'Search Specialist Roster', group: 'View', action: () => setSection('roster') },
@@ -369,6 +372,16 @@ export function App() {
             >
               <Smartphone size={14} aria-hidden="true" />
               PTY &amp; Companion
+            </button>
+            <button
+              type="button"
+              className="wb-btn w-full justify-start"
+              aria-current={section === 'forge' ? 'page' : undefined}
+              style={section === 'forge' ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
+              onClick={() => setSection('forge')}
+            >
+              <Flame size={14} aria-hidden="true" />
+              Forge Studio
             </button>
             <button
               type="button"
@@ -564,6 +577,10 @@ export function App() {
 
             {section === 'gateway' && (
               <McpGatewayPane onStatus={setStatusNote} onError={setErrorMsg} />
+            )}
+
+            {section === 'forge' && (
+              <ForgeStudio onStatus={setStatusNote} onError={setErrorMsg} />
             )}
 
             {section === 'pty' && (

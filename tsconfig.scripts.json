@@ -119,6 +119,8 @@
     "agent-os/scripts/verify-phase37-workbench.ts",
     "agent-os/scripts/verify-phase37-forge-harness.ts",
     "agent-os/scripts/verify-phase37-forge-core.ts",
+    "agent-os/scripts/forge-cli.ts",
+    "agent-os/scripts/verify-phase37-forge.ts",
     "examples/verifiable-approvals/**/*.ts"
   ]
 }

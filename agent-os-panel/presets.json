@@ -138,5 +138,10 @@
     "name": "Autonomous v5 Commerce, Spend Control & Treasury Governance",
     "agents": ["boss-agent", "spend-control-and-order-engine-architect", "hosted-treasury-and-payout-security-engineer", "isolated-browser-wallet-signer-engineer", "x402-delivery-recovery-and-lifecycle-auditor", "x402-merchant-and-marketplace-architect"],
     "description": "Build and audit zero-preset Spend Control policies, SQLite WAL order engines, isolated Unix-socket Ed25519 treasury signers, isolated-origin WebCrypto self-custody web wallets (wallet.agent-os-protocol.com), and crash-safe x402 delivery-recovery (#4774) across multi-runner deployments (6 agents)"
+  },
+  "local-llm-self-forge-lab": {
+    "name": "Local LLM Self-Forge Lab (AMD Strix Halo / CUDA / MLX)",
+    "agents": ["boss-agent", "dataset-curation-and-forge-engineer", "local-llm-finetuning-and-eval-specialist", "local-gpu-inference-and-model-tuning-engineer", "security"],
+    "description": "Profile local GPUs (AMD Ryzen AI MAX+ / Radeon 8060S, CUDA, MLX), compile redacted SFT/DPO/GRPO datasets and synthetic Colab/Kaggle notebooks, harden local tool calls with GBNF and 20-task qualification, and run receipt-gated zero-regression SelfForge promotions (5 agents)"
   }
 }
