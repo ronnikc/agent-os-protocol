@@ -14,3 +14,5 @@ export * from './snapshot-workspace.js';
 export * from './os-sandbox.js';
 export * from './egress-proxy.js';
 export * from './container-sandbox.js';
+export * from './credential-proxy.js';
+export * from './noca-adapter.js';

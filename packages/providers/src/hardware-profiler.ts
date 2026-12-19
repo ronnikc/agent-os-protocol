@@ -754,11 +754,14 @@ export function validateLocalStudioEndpoint(
  * `fits: false` with `LOCAL_MODEL_PLAN_INVALID` — never `NaN` and never a silent pass.
  * A plan that would starve the GPU/OS returns `LOCAL_MODEL_MEMORY_EXCEEDED`.
  */
+export type KvCacheQuantFormat = 'f16' | 'q8_0' | 'q4_0';
+
 export function computeSafeModelMemoryPlan(
   profile: HardwareProfile,
   paramsBillions: number,
   quant: QuantizationFormat,
   contextTokens: number,
+  kvCacheQuant: KvCacheQuantFormat = 'f16',
 ): SafeModelMemoryPlan {
   const budgetRaw = profile?.recommendedVramBudgetMb;
   const budgetMb = typeof budgetRaw === 'number' && Number.isFinite(budgetRaw) && budgetRaw > 0 ? Math.floor(budgetRaw) : 0;
@@ -776,6 +779,9 @@ export function computeSafeModelMemoryPlan(
     return invalid(
       `Unsupported quantization '${String(quant)}'. Supported: ${SUPPORTED_QUANTIZATION_FORMATS.join(', ')}.`,
     );
+  }
+  if (kvCacheQuant !== 'f16' && kvCacheQuant !== 'q8_0' && kvCacheQuant !== 'q4_0') {
+    return invalid(`Unsupported KV-cache quantization '${String(kvCacheQuant)}'. Supported: f16, q8_0, q4_0.`);
   }
   if (typeof paramsBillions !== 'number' || !Number.isFinite(paramsBillions) || paramsBillions <= 0) {
     return invalid(`Model size must be a finite number of billions of parameters > 0 (got ${String(paramsBillions)}).`);
@@ -799,9 +805,10 @@ export function computeSafeModelMemoryPlan(
 
   // 1e9 * bytes / (1024*1024) = ~953.674 MB per billion bytes, plus ~10% runtime overhead.
   const estimatedModelMb = Math.ceil(params * bytesPerParam * 953.674 * 1.1);
-  // Conservative KV-cache estimate (~0.06–0.28 MB/token scaled by parameter size).
+  // Conservative KV-cache estimate (~0.06–0.28 MB/token scaled by parameter size and KV quant).
+  const kvMultiplier = kvCacheQuant === 'q4_0' ? 0.25 : kvCacheQuant === 'q8_0' ? 0.5 : 1;
   const kvMbPer1kTokens = Math.max(24, Math.ceil(params * 4.5));
-  const estimatedKvCacheMb = Math.ceil((ctx / 1024) * kvMbPer1kTokens);
+  const estimatedKvCacheMb = Math.ceil((ctx / 1024) * kvMbPer1kTokens * kvMultiplier);
   const totalEstimatedMb = estimatedModelMb + estimatedKvCacheMb;
 
   if (!Number.isFinite(totalEstimatedMb)) {

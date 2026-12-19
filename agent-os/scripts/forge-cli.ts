@@ -428,37 +428,67 @@ async function main(): Promise<void> {
       const action = pos1 ?? 'list';
       if (action === 'list') {
         const profiles = svc.tuningStore.list();
-        out({ ok: true, profiles }, asJson, profiles.length ? profiles.map((p) => `${p.modelId}  ${p.backend}  ${p.quant}  ctx=${p.contextTokens}  ${p.profileDigest.slice(0, 16)}…`).join('\n') : 'No tuning profiles saved.');
+        out(
+          { ok: true, profiles },
+          asJson,
+          profiles.length
+            ? profiles
+                .map(
+                  (p) =>
+                    `${p.modelId}  ${p.backend}  ${p.quant}  ctx=${p.contextTokens}  kv=${p.kvCacheQuant ?? 'f16'}  gpu=${p.gpuLayers ?? 'auto'}  fa=${p.flashAttention ?? true}  minP=${p.minP ?? 0.05}  ${p.profileDigest.slice(0, 16)}…`,
+                )
+                .join('\n')
+            : 'No tuning profiles saved.',
+        );
         return;
       }
       if (action === 'save') {
+        const rawGpuLayers = getFlag(args, '--gpu-layers');
+        const gpuLayers =
+          rawGpuLayers === undefined || rawGpuLayers === 'auto'
+            ? rawGpuLayers === 'auto'
+              ? 'auto'
+              : undefined
+            : Number(rawGpuLayers);
+        const flashAttention = args.includes('--no-flash-attention')
+          ? false
+          : args.includes('--flash-attention')
+            ? true
+            : undefined;
         const profile = await svc.saveTuningProfile({
           modelId: getFlag(args, '--model'),
           ...(getFlag(args, '--backend') ? { backend: getFlag(args, '--backend') } : {}),
           ...(getFlag(args, '--quant') ? { quant: getFlag(args, '--quant') } : {}),
+          ...(getFlag(args, '--kv-cache') ? { kvCacheQuant: getFlag(args, '--kv-cache') } : {}),
+          ...(gpuLayers !== undefined ? { gpuLayers } : {}),
+          ...(flashAttention !== undefined ? { flashAttention } : {}),
           ...(numberFlag(args, '--context') !== undefined ? { contextTokens: numberFlag(args, '--context') } : {}),
           ...(numberFlag(args, '--temperature') !== undefined ? { temperature: numberFlag(args, '--temperature') } : {}),
           ...(numberFlag(args, '--top-p') !== undefined ? { topP: numberFlag(args, '--top-p') } : {}),
+          ...(numberFlag(args, '--min-p') !== undefined ? { minP: numberFlag(args, '--min-p') } : {}),
           ...(numberFlag(args, '--max-tokens') !== undefined ? { maxTokens: numberFlag(args, '--max-tokens') } : {}),
+          ...(getFlag(args, '--system-prompt') !== undefined ? { systemPrompt: getFlag(args, '--system-prompt') } : {}),
+          ...(getFlag(args, '--chat-template') !== undefined ? { chatTemplateOverride: getFlag(args, '--chat-template') } : {}),
           ...(numberFlag(args, '--params-b') !== undefined ? { paramsBillions: numberFlag(args, '--params-b') } : {}),
         });
         out({ ok: true, profile }, asJson, `Saved tuning profile for ${profile.modelId} (${profile.profileDigest}).`);
         return;
       }
-      throw new CliError('FORGE_INVALID_REQUEST', 'Usage: forge tune list | save --model <id> …');
+      throw new CliError('FORGE_INVALID_REQUEST', 'Usage: forge tune list | save --model <id> [--kv-cache f16|q8_0|q4_0] [--gpu-layers auto|N] [--flash-attention|--no-flash-attention] [--min-p 0..1] [--system-prompt text] [--chat-template text]');
     }
 
     case 'quantize': {
       const { modelId, plan } = await createService().planQuantize({
         modelId: getFlag(args, '--model'),
         quant: getFlag(args, '--quant') ?? 'Q4_K_M',
+        ...(getFlag(args, '--kv-cache') ? { kvCacheQuant: getFlag(args, '--kv-cache') } : {}),
         paramsBillions: numberFlag(args, '--params-b'),
         contextTokens: numberFlag(args, '--context') ?? 8192,
       });
       out(
         { ok: plan.fits, modelId, plan },
         asJson,
-        `${modelId} ${plan.quant}: ${plan.totalEstimatedMb} / ${plan.budgetMb} MB → ${plan.fits ? 'FITS' : `DOES NOT FIT${plan.reason ? ` (${plan.reason})` : ''}`}`,
+        `${modelId} ${plan.quant} (kv=${plan.kvCacheQuant}): ${plan.totalEstimatedMb} / ${plan.budgetMb} MB → ${plan.fits ? 'FITS' : `DOES NOT FIT${plan.reason ? ` (${plan.reason})` : ''}`}`,
       );
       if (!plan.fits) process.exitCode = 1;
       return;

@@ -35,6 +35,7 @@ import { isAbsolute, join, resolve } from 'node:path';
 import {
   computeSafeModelMemoryPlan,
   type HardwareProfile,
+  type KvCacheQuantFormat,
   type QuantizationFormat,
   type SafeModelMemoryPlan,
   type TrainingBackend,
@@ -702,11 +703,13 @@ export function planAdapterMergeAndQuantize(
   paramsBillions: number,
   quant: QuantizationFormat,
   contextTokens: number,
-): SafeModelMemoryPlan & { quant: QuantizationFormat; mergeFormat: 'gguf' | 'mlx' } {
-  const plan = computeSafeModelMemoryPlan(profile, paramsBillions, quant, contextTokens);
+  kvCacheQuant: KvCacheQuantFormat = 'f16',
+): SafeModelMemoryPlan & { quant: QuantizationFormat; kvCacheQuant: KvCacheQuantFormat; mergeFormat: 'gguf' | 'mlx' } {
+  const plan = computeSafeModelMemoryPlan(profile, paramsBillions, quant, contextTokens, kvCacheQuant);
   return {
     ...plan,
     quant,
+    kvCacheQuant,
     mergeFormat: profile.hardwareClass === 'apple-silicon-mlx' ? 'mlx' : 'gguf',
   };
 }
