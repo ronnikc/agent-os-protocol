@@ -7,9 +7,9 @@ All notable changes to **Agent OS Protocol** are documented here. The format fol
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project aims to follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [5.3.0] — 2026-12-19
 
-Phase 37 / Sprint `37.3.0` / `AO-37C`: **zero-credential isolation, the unified Computer / Browser / Terminal controller plane, the Live Viewport and the `139 × 139 × 30` catalog** (PRs #677, #678, #679 plus the review fixes).
+Minor Release (Phase 37 / Sprint `37.3.0` / `AO-37C`): **zero-credential isolation, the unified Computer / Browser / Terminal controller plane, the Live Viewport, Forge tuning settings, macOS DMG sign-before-package fix, and the `139 × 139 × 30` catalog** (`#677`, `#678`, `#679`, `#680`).
 
 ### Upgrade Steps & Breaking Changes
 - **Controller sessions use server-issued grants:** `POST /api/controllers/session/start` and `/handback` return a server-minted `grantId`; a client-chosen grant (`freshGrantId`) is refused. Hand Back only works after Take Over or a disconnect pause, and every earlier grant stays revoked.

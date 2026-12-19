@@ -3,7 +3,7 @@
 
 # Sprint 37.3.0 — NOCA-Grade Zero-Credential Isolation & 3-Controller Computer-Use (`v5.3.0` / `AO-37C`)
 
-**Status:** Planning Draft (awaiting Phase 37 approval)
+**Status:** Shipped in v5.3.0 (#677, #678, #679, #680 — hardware/driver follow-ups tracked below)
 **Target Release:** `v5.3.0`
 **Catalog Milestone:** `138 × 138 × 29` → `139 × 139 × 30`
 
