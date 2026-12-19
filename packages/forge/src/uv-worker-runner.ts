@@ -460,6 +460,8 @@ export const FORGE_WORKER_ERROR_CODES = new Set([
   'merge_error',
   'quantize_error',
   'internal_error',
+  /** GRPO: every completion of every prompt got the same reward for too long (zero policy gradient). */
+  'no_learning_signal',
 ]);
 
 const MAX_STEP = 1_000_000_000;

@@ -1,0 +1,90 @@
+#!/usr/bin/env node
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 R Digital
+
+/**
+ * Tiny OpenAI-compatible model server used by the Forge managed-server suites in place of
+ * llama-server. It accepts llama-server's argv (`--model <path> --host <h> --port <p> --alias <id>`),
+ * refuses to start when the model path is missing, exits non-zero when the port is taken (like a
+ * real server), and serves:
+ *   GET  /v1/models            -> { data: [{ id: <alias> }] }
+ *   POST /v1/chat/completions  -> a deterministic assistant message
+ *   POST /__crash              -> exits with code 42 (lets a suite exercise the crash path)
+ *   POST /__unlisten           -> stops listening but keeps the process alive (port hand-off test)
+ * Point AGENT_OS_FORGE_MODEL_SERVER_BIN at this file (it is run with the current Node binary).
+ */
+
+import { createServer } from 'node:http';
+import { existsSync } from 'node:fs';
+
+const args = process.argv.slice(2);
+const opt = (name) => {
+  const i = args.indexOf(name);
+  return i >= 0 ? args[i + 1] : undefined;
+};
+const model = opt('--model');
+const host = opt('--host') ?? '127.0.0.1';
+const port = Number(opt('--port'));
+const alias = opt('--alias') ?? 'fake-model';
+
+if (!model || !existsSync(model)) {
+  process.stderr.write(`fake-model-server: model not found: ${model}\n`);
+  process.exit(2);
+}
+if (!Number.isInteger(port) || port <= 0) {
+  process.stderr.write('fake-model-server: --port is required\n');
+  process.exit(2);
+}
+
+const json = (res, status, body) => {
+  res.writeHead(status, { 'content-type': 'application/json' });
+  res.end(JSON.stringify(body));
+};
+
+const server = createServer((req, res) => {
+  if (req.method === 'GET' && req.url === '/v1/models') {
+    json(res, 200, { object: 'list', data: [{ id: alias, object: 'model', owned_by: 'fake' }] });
+    return;
+  }
+  if (req.method === 'POST' && req.url === '/__crash') {
+    json(res, 200, { ok: true });
+    setTimeout(() => process.exit(42), 20);
+    return;
+  }
+  if (req.method === 'POST' && req.url === '/__unlisten') {
+    json(res, 200, { ok: true });
+    setInterval(() => undefined, 60_000);
+    setTimeout(() => {
+      server.close();
+      server.closeAllConnections?.();
+    }, 20);
+    return;
+  }
+  if (req.method === 'POST' && req.url === '/v1/chat/completions') {
+    let body = '';
+    req.on('data', (c) => {
+      body += c;
+    });
+    req.on('end', () => {
+      json(res, 200, {
+        id: 'chatcmpl-fake',
+        object: 'chat.completion',
+        model: alias,
+        choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: `ok from ${alias}` } }],
+        usage: { prompt_tokens: body.length, completion_tokens: 3, total_tokens: body.length + 3 },
+      });
+    });
+    return;
+  }
+  json(res, 404, { error: 'not found' });
+});
+
+server.on('error', (err) => {
+  process.stderr.write(`fake-model-server: ${err.code ?? err.message}\n`);
+  process.exit(3);
+});
+server.listen(port, host);
+
+const stop = () => server.close(() => process.exit(0));
+process.on('SIGTERM', stop);
+process.on('SIGINT', stop);

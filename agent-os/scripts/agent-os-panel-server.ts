@@ -55,6 +55,7 @@ import {
 } from '@agent-os/browser-tools';
 import { ForgeService } from './forge-service.js';
 import { ForgeCaptureHooks, sandboxChangesToDiff } from './forge-capture-hooks.js';
+import { buildLoopDelegatePrompt, createLoopForgeCapture, evaluateLoopCriterion, runLoopDelegateTurn } from './forge-loop-capture.js';
 import { BackgroundAgentRunner, CompanionPairingManager } from '@agent-os/lobby-server';
 import { LocalConcordiumVault } from '@agent-os-protocol/local-wallet';
 import { renderDiaryContext } from '../../packages/relay/src/spawn-prompt-context.js';
@@ -596,40 +597,16 @@ function startLoopRun(presetName: string, unattended: boolean): { ok: boolean; i
   const run: PanelLoopRun = { id, preset: presetName, goal: spec.goal, status: 'running', iterations: 0, passing: 0, total, attended: !unattended, killed: false, paused: false };
   loopRuns.set(id, run);
 
+  // Criteria are evaluated, the delegate runs, and capture is recorded in the workspace that was
+  // active when the loop started (a later workspace switch does not move a running loop).
+  const loopWorkspaceDir = activeWorkspaceDir;
+  const captureLoopTask = createLoopForgeCapture(forgeService, loopWorkspaceDir, id);
   const orchestrator = new LoopOrchestrator({
     evaluate: async (ctx): Promise<CriterionResult[]> => {
       await checkPause(id);
       if (run.killed) return [...ctx.results];
       const results: CriterionResult[] = [];
-      const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-      for (const c of spec.exitCriteria) {
-        let passed = false;
-        let detail: string | undefined;
-        try {
-          if (c.type === 'tests') {
-            await execFileAsync(npmBin, ['run', 'verify-all'], { cwd: REPO_ROOT, timeout: 10 * 60_000, maxBuffer: 4 * 1024 * 1024 });
-            passed = true;
-          } else if (c.type === 'gate' && c.skill) {
-            await execFileAsync(npmBin, ['run', c.skill], { cwd: REPO_ROOT, timeout: 10 * 60_000, maxBuffer: 4 * 1024 * 1024 });
-            passed = true;
-          } else if (c.type === 'assertion' && c.expr) {
-            const shell = process.platform === 'win32' ? 'cmd.exe' : '/bin/sh';
-            const shellArgs = process.platform === 'win32' ? ['/c', c.expr] : ['-c', c.expr];
-            await execFileAsync(shell, shellArgs, { cwd: REPO_ROOT, timeout: 5 * 60_000, maxBuffer: 2 * 1024 * 1024 });
-            passed = true;
-          } else if (c.type === 'review') {
-            passed = false; // Evaluated manually via human approval
-            detail = 'Awaiting human review approval';
-          }
-        } catch (err) {
-          passed = false;
-          const execErr = err as { stderr?: string; message?: string; code?: number | string };
-          detail = redactSensitiveText(
-            (execErr.stderr?.trim() || execErr.message || `exit ${execErr.code ?? 'error'}`).slice(0, 400),
-          ).text;
-        }
-        results.push({ criterion: c, passed, ...(detail ? { detail } : {}) });
-      }
+      for (const c of spec.exitCriteria) results.push(await evaluateLoopCriterion(c, loopWorkspaceDir));
       run.criteriaResults = results;
       run.budgetUsed = { ...ctx.budgetUsed };
       return results;
@@ -639,66 +616,42 @@ function startLoopRun(presetName: string, unattended: boolean): { ok: boolean; i
       if (run.killed) return {};
       const runtimeId = (process.env.AGENT_OS_RUNTIME as any) || 'claude-cli';
       const adapter = runtimeRegistry.get(runtimeId) || runtimeRegistry.get('claude-cli')!;
+      const prompt = buildLoopDelegatePrompt(spec.goal, gap);
+      let output = '';
       let summary = '';
       let tokensUsed = 0;
       let costUSD = 0;
       try {
-        const handle = await adapter.startAgent({
-          cwd: REPO_ROOT,
-          systemPrompt: `You are UI Assist in Loop Mode.
-Goal: ${spec.goal}
-
-Please resolve the following exit criteria gaps:
-${gap.map(g => `- Type: ${g.type}, Detail: ${JSON.stringify(g)}`).join('\n')}
-
-Fix the issues in the workspace files directly and exit once resolved.`,
+        const turn = await runLoopDelegateTurn(adapter, {
+          cwd: loopWorkspaceDir,
+          systemPrompt: prompt,
+          isKilled: () => run.killed,
+          beforeEvent: () => checkPause(id),
+          registerStop: (stop) => stopDelegates.set(id, stop),
         });
-
-        let stopping: Promise<void> | undefined;
-        const stop = () => stopping ??= adapter.stopAgent(handle).then(() => {}, () => {});
-        stopDelegates.set(id, stop);
-        try {
-          if (!run.killed) {
-            await adapter.sendInput(handle, { type: 'user', content: '' });
-            for await (const message of adapter.readOutput(handle)) {
-              await checkPause(id);
-              if (run.killed) break;
-              if (message.type === 'output' && message.content) {
-                summary += message.content;
-              }
-              if (message.type === 'status' && message.data && typeof message.data === 'object') {
-                const usage = (message.data as { usage?: { inputTokens?: number; outputTokens?: number; input_tokens?: number; output_tokens?: number; costUSD?: number } }).usage;
-                if (usage) {
-                  const inp = usage.inputTokens ?? usage.input_tokens ?? 0;
-                  const out = usage.outputTokens ?? usage.output_tokens ?? 0;
-                  if (Number.isFinite(inp) && inp > 0) tokensUsed += inp;
-                  if (Number.isFinite(out) && out > 0) tokensUsed += out;
-                  if (typeof usage.costUSD === 'number' && Number.isFinite(usage.costUSD) && usage.costUSD > 0) {
-                    costUSD += usage.costUSD;
-                  }
-                }
-              }
-            }
-          }
-        } finally {
-          await stop();
-          stopDelegates.delete(id);
-        }
+        output = turn.output;
+        summary = output;
+        tokensUsed = turn.tokensUsed;
+        costUSD = turn.costUSD;
       } catch (err: any) {
         summary = `Delegation failed: ${err.message || err}`;
+      } finally {
+        stopDelegates.delete(id);
       }
 
       const work: IterationWork = {
         ...(tokensUsed > 0 ? { tokensUsed } : {}),
         ...(costUSD > 0 ? { costUSD } : {}),
         summary: redactSensitiveText(summary.slice(0, 200) || `delegated to ${adapter.label}`).text,
-        requestedActions: ['commit'] as CheckpointAction[]
+        requestedActions: ['commit'] as CheckpointAction[],
+        prompt,
+        output,
       };
       run.budgetUsed = { ...ctx.budgetUsed };
       return work;
     },
     approveCheckpoint: async (_ctx, action): Promise<boolean> => {
-      const pending = checkpointApprovals.request(id, action, REPO_ROOT);
+      const pending = checkpointApprovals.request(id, action, loopWorkspaceDir);
       run.status = 'awaiting_checkpoint';
       run.pendingCheckpoint = action;
       run.checkpointId = pending.request.id;
@@ -714,16 +667,7 @@ Fix the issues in the workspace files directly and exit once resolved.`,
       return allowed;
     },
     isKilled: () => run.killed,
-    onVerifiedTask: (info) => {
-      forgeService.captureVerifiedLoopTask({
-        workspaceDir: activeWorkspaceDir,
-        sourceId: `loop:${id}:iter:${info.iteration}`,
-        prompt: info.goal,
-        chosen: info.results.map((r) => `${r.criterion.type}: ${r.detail ?? 'passed'}`).join('\n'),
-        verifierId: 'unit-test-exit-zero',
-        expectedAssertions: info.expectedAssertions,
-      });
-    },
+    onVerifiedTask: captureLoopTask,
     emit: (e: LoopEvent) => {
       run.iterations = e.iteration;
       if (e.passing != null) { run.passing = e.passing; run.total = e.total ?? total; }

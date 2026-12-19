@@ -72,7 +72,8 @@ const MAX_INBOX_BYTES = 16 * 1024 * 1024;
  * - `verified_diff`: verified worktree diff / PR merge → SFT (`prompt` = task, `chosen` = diff).
  * - `retry_resolved` / `sandbox_undo_fixed`: failed attempt + verified fix → DPO (`rejected` required).
  * - `memory_update` / `skill_approved`: domain SFT (`prompt` = title, `chosen` = content).
- * - `verifier_task`: GRPO (`verifierId` must be an approved local verifier).
+ * - `verifier_task`: GRPO (`verifierId` must be an approved local verifier; `chosen` = the verified
+ *   completion actually produced, kept as `referenceCompletion`).
  */
 export interface ForgeCaptureEvent {
   sourceId: string;
@@ -657,6 +658,7 @@ export class ForgeBackgroundCaptureQueue {
             prompt: ev.prompt,
             verifierId: ev.verifierId!,
             expectedAssertions: ev.expectedAssertions ?? [],
+            referenceCompletion: ev.chosen,
             expiresAt,
           });
         } else {

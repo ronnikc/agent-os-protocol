@@ -15,5 +15,6 @@ export * from './registry.js';
 export * from './env-config.js';
 export * from './evidence-router.js';
 export * from './local-model-service-manager.js';
+export * from './managed-model-server.js';
 export * from './hardware-profiler.js';
 export * from './hardware-probe.js';

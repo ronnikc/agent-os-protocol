@@ -543,16 +543,48 @@ export interface SelfForgeCaseReport {
 
 export type SelfForgeEndpointIdentityKind = 'verified_managed_server' | 'operator_attested';
 
+/**
+ * Promotion policy for evaluation endpoints. `verified_required` (the default) refuses any report
+ * whose candidate or baseline endpoint is not a verified Panel-managed server;
+ * `operator_attested_allowed` is an explicit operator opt-in (`AGENT_OS_FORGE_ALLOW_ATTESTED_ENDPOINTS=1`)
+ * and the attested identity is then recorded in the approval terms and the generation.
+ */
+export type SelfForgeEndpointPolicy = 'verified_required' | 'operator_attested_allowed';
+
 export interface SelfForgeEndpointIdentity {
   kind: SelfForgeEndpointIdentityKind;
   /** Separate attestation for the baseline endpoint (defaults to `'operator_attested'` when not probed). */
   baselineKind?: SelfForgeEndpointIdentityKind;
   /** Managed server id owned by this Panel process (only set when `kind === 'verified_managed_server'`). */
   serverId?: string;
-  /** Artifact SHA-256 bound when the Panel started the managed server. */
+  /** SHA-256 the Panel recomputed from the file/directory the managed server was spawned with. */
   artifactSha256?: string;
   /** Model id confirmed via live `GET /v1/models` probe on the managed server. */
   confirmedModelId?: string;
+  /** How the listening port was tied to the Panel's child (`procfs-inode` on Linux). */
+  portOwnership?: 'procfs-inode' | 'bind-probe';
+  baselineServerId?: string;
+  /** Why the candidate endpoint could not be verified (when `kind === 'operator_attested'`). */
+  reason?: string;
+  baselineReason?: string;
+}
+
+/** The endpoint identity a promotion was approved under (bound into the terms digest). */
+export interface SelfForgeEndpointIdentityTerms {
+  candidate: SelfForgeEndpointIdentityKind;
+  baseline: SelfForgeEndpointIdentityKind;
+  policy: SelfForgeEndpointPolicy;
+}
+
+export function selfForgeEndpointIdentityTerms(
+  identity: SelfForgeEndpointIdentity | undefined,
+  policy: SelfForgeEndpointPolicy,
+): SelfForgeEndpointIdentityTerms {
+  return {
+    candidate: identity?.kind === 'verified_managed_server' ? 'verified_managed_server' : 'operator_attested',
+    baseline: identity?.baselineKind === 'verified_managed_server' ? 'verified_managed_server' : 'operator_attested',
+    policy,
+  };
 }
 
 export interface SelfForgeEvaluationReport {
@@ -848,7 +880,8 @@ export type SelfForgeGateReasonCode =
   | 'NON_REQUIRED_LOSS_EXCEEDS_TOLERANCE'
   | 'PASS_RATE_DROP_EXCEEDS_TOLERANCE'
   | 'HELD_OUT_TRAINING_OVERLAP'
-  | 'TRAINING_HASH_EVIDENCE_MISSING';
+  | 'TRAINING_HASH_EVIDENCE_MISSING'
+  | 'ENDPOINT_NOT_VERIFIED';
 
 export interface SelfForgeGateReason {
   code: SelfForgeGateReasonCode;
@@ -873,6 +906,8 @@ export interface SelfForgeGateVerdict {
     tokenizerChanged: boolean;
     templateChanged: boolean;
   };
+  /** Endpoint identity of the evaluated report under the effective policy. */
+  endpointIdentity?: SelfForgeEndpointIdentityTerms;
 }
 
 export interface SelfForgeGateInput {
@@ -896,6 +931,8 @@ export interface SelfForgeGateInput {
   approveTokenizerChange?: boolean;
   approveTemplateChange?: boolean;
   withdrawnDatasetIds?: ReadonlySet<string> | readonly string[];
+  /** Defaults to `verified_required`. */
+  endpointPolicy?: SelfForgeEndpointPolicy;
 }
 
 function passedAll(trials: readonly SelfForgeTrialResult[], expected: number): boolean {
@@ -1005,6 +1042,28 @@ export function evaluateSelfForgePromotionGate(input: SelfForgeGateInput): SelfF
     add('ARTIFACT_DRIFT', 'Run has no final artifact digest.');
   } else if (report.candidate.artifactDigest !== input.runArtifactDigest) {
     add('ARTIFACT_DRIFT', `Evaluated artifact ${report.candidate.artifactDigest} != run's final artifact ${input.runArtifactDigest}.`);
+  }
+  const endpointPolicy: SelfForgeEndpointPolicy = input.endpointPolicy === 'operator_attested_allowed' ? 'operator_attested_allowed' : 'verified_required';
+  const endpointTerms = selfForgeEndpointIdentityTerms(report.endpointIdentity, endpointPolicy);
+  if (endpointPolicy === 'verified_required') {
+    if (endpointTerms.candidate !== 'verified_managed_server') {
+      add(
+        'ENDPOINT_NOT_VERIFIED',
+        `Candidate endpoint is ${endpointTerms.candidate}${report.endpointIdentity?.reason ? ` (${report.endpointIdentity.reason})` : ''}; promotion requires a verified Panel-managed server unless the operator allows attested endpoints.`,
+      );
+    }
+    if (endpointTerms.baseline !== 'verified_managed_server') {
+      add(
+        'ENDPOINT_NOT_VERIFIED',
+        `Baseline endpoint is ${endpointTerms.baseline}${report.endpointIdentity?.baselineReason ? ` (${report.endpointIdentity.baselineReason})` : ''}; promotion requires a verified Panel-managed server unless the operator allows attested endpoints.`,
+      );
+    }
+  }
+  if (
+    report.endpointIdentity?.kind === 'verified_managed_server' &&
+    report.endpointIdentity.artifactSha256 !== report.candidate.artifactDigest
+  ) {
+    add('ENDPOINT_NOT_VERIFIED', 'Verified candidate endpoint served a different artifact digest than the evaluated candidate.');
   }
   const runDatasets = [...new Set(input.runDatasetIds.map(String))].sort();
   if (canonicalDecisionJson(runDatasets) !== canonicalDecisionJson(report.candidate.datasetIds)) {
@@ -1167,8 +1226,8 @@ export function evaluateSelfForgePromotionGate(input: SelfForgeGateInput): SelfF
     templateChanged,
   };
   return reasons.length === 0
-    ? { eligible: true, reasons, summary }
-    : { eligible: false, code: EVAL_REGRESSION_BLOCKED_CODE, reasons, summary };
+    ? { eligible: true, reasons, summary, endpointIdentity: endpointTerms }
+    : { eligible: false, code: EVAL_REGRESSION_BLOCKED_CODE, reasons, summary, endpointIdentity: endpointTerms };
 }
 
 /** Thrown when the gate blocks; carries the precise reason list. */

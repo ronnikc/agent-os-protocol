@@ -338,6 +338,11 @@ async function main(): Promise<void> {
     onEvent: (type, payload) => events.push({ type, payload }),
     trainingWorkerRunner: workerRunner,
     modelCallTimeoutMs: 10_000,
+    // The scripted loopback model servers below are not Panel-spawned, so evaluation reports are
+    // operator_attested; this suite runs under the explicit operator policy. The default policy's
+    // refusal is asserted in the promote check (verify-phase37-forge-managed-server covers the
+    // Panel-spawned, verified path).
+    endpointPolicy: 'operator_attested_allowed',
   });
   const host = await startHost(service, ws);
   const port = host.port;
@@ -809,6 +814,13 @@ async function main(): Promise<void> {
       assert.match(preview.json.termsDigest, /^[0-9a-f]{64}$/);
       assert.equal(preview.json.terms.action, 'promote');
       assert.equal(preview.json.terms.evalReportId, state.evalReportId);
+      assert.deepEqual(preview.json.terms.endpointIdentity, { candidate: 'operator_attested', baseline: 'operator_attested', policy: 'operator_attested_allowed' });
+      // Same state, default policy: an operator-attested evaluation cannot be promoted.
+      const strict = new ForgeService({ stateDir, getTrustedSignerKeys: () => [APPROVER.pub] });
+      assert.equal(strict.endpointPolicy, 'verified_required');
+      const strictPreview = strict.previewPromotion(state.runId!, promoteBody);
+      assert.equal(strictPreview.verdict.eligible, false);
+      assert.ok(strictPreview.verdict.reasons.some((r) => r.code === 'ENDPOINT_NOT_VERIFIED'), JSON.stringify(strictPreview.verdict.reasons));
 
       const unsigned = await api(port, 'POST', `/api/forge/runs/${state.runId}/promote`, promoteBody);
       assert.ok(unsigned.status >= 400, unsigned.text);

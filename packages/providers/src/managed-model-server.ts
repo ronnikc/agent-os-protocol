@@ -1,0 +1,567 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 R Digital
+
+/**
+ * Panel-managed local model server processes (`@agent-os/providers`).
+ *
+ * The Panel itself spawns an operator-configured server binary (llama.cpp `llama-server`, or any
+ * OpenAI-compatible server that accepts the same flags) with a fixed argv and no shell:
+ *
+ *     <bin> --model <path> --host 127.0.0.1 --port <panel-chosen port> --alias <modelId>
+ *
+ * (a `.js`/`.mjs`/`.cjs` binary runs under the current Node executable, so a scripted server works
+ * on every OS). The supervisor:
+ * - picks a free loopback port and refuses to start when that port is already bound (a foreign
+ *   process listening there could otherwise impersonate the server);
+ * - tracks the child (pid, process group on POSIX, `taskkill /T /F` tree kill on Windows), kills it
+ *   on stop, on supervisor shutdown and on Node process exit, and records a crash as `exited`;
+ * - reports a server `running` only after `GET /v1/models` on the assigned port lists the alias;
+ * - `verifyIdentity` proves, at the moment it is called, that the endpoint is this exact live child
+ *   on its assigned port (Linux: the listening socket's inode is held by the child pid, via procfs;
+ *   elsewhere: the port is held, the child is alive and nothing else could bind first) and that
+ *   `/v1/models` lists the expected model id.
+ *
+ * It never adopts a server it did not spawn. Artifact digests are computed by the caller from the
+ * model file on disk, never taken from a request.
+ */
+
+import { execFile, spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { accessSync, constants as fsConstants, readFileSync, readdirSync, readlinkSync, realpathSync, statSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { basename, extname, isAbsolute } from 'node:path';
+
+export const MODEL_SERVER_UNAVAILABLE_CODE = 'FORGE_MODEL_SERVER_UNAVAILABLE' as const;
+export const MODEL_SERVER_PORT_IN_USE_CODE = 'FORGE_MODEL_SERVER_PORT_IN_USE' as const;
+export const MODEL_SERVER_NOT_FOUND_CODE = 'FORGE_MODEL_SERVER_NOT_FOUND' as const;
+export const MODEL_SERVER_LIMIT_CODE = 'FORGE_MODEL_SERVER_LIMIT' as const;
+export const MODEL_SERVER_INVALID_CODE = 'FORGE_MODEL_SERVER_INVALID' as const;
+
+export type ManagedModelServerKind = 'llama-server' | 'openai-compatible';
+export type ManagedModelServerState = 'starting' | 'running' | 'stopping' | 'stopped' | 'exited' | 'failed';
+
+export class ManagedModelServerError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+    this.name = 'ManagedModelServerError';
+  }
+}
+
+export interface ManagedModelServerRecord {
+  serverId: string;
+  kind: ManagedModelServerKind;
+  binary: string;
+  pid: number;
+  host: '127.0.0.1';
+  port: number;
+  baseUrl: string;
+  modelId: string;
+  modelPath: string;
+  artifactDigest: string;
+  artifactKind: 'file' | 'directory';
+  runId?: string;
+  state: ManagedModelServerState;
+  startedAt: string;
+  readyAt?: string;
+  exitedAt?: string;
+  exitCode?: number | null;
+  exitSignal?: string | null;
+  error?: string;
+  startedByPanel: true;
+}
+
+export interface ManagedModelServerStartInput {
+  modelPath: string;
+  modelId: string;
+  artifactDigest: string;
+  artifactKind: 'file' | 'directory';
+  runId?: string;
+}
+
+export interface ManagedModelServerIdentity {
+  ok: boolean;
+  reason?: string;
+  record?: ManagedModelServerRecord;
+  /** How the listening socket was tied to the child. */
+  portOwnership?: 'procfs-inode' | 'bind-probe';
+  models?: string[];
+}
+
+export interface ManagedModelServerSupervisorOptions {
+  /** Absolute path of the server binary (`AGENT_OS_FORGE_MODEL_SERVER_BIN`). */
+  binaryPath?: string;
+  /** Defaults to `llama-server` when the binary is named so, else `openai-compatible`. */
+  kind?: ManagedModelServerKind;
+  /** Readiness deadline. Default 180 s (`AGENT_OS_FORGE_MODEL_SERVER_STARTUP_MS`). */
+  startupTimeoutMs?: number;
+  /** Max concurrently tracked live servers. Default 4. */
+  maxServers?: number;
+  /** Test seam: choose the port (the pre-spawn bind check still runs). */
+  allocatePort?: () => Promise<number>;
+  fetchImpl?: typeof fetch;
+  /** Extra environment variable names passed to the child (e.g. GPU selection). */
+  passEnv?: readonly string[];
+}
+
+const DEFAULT_PASS_ENV = [
+  'PATH', 'HOME', 'USERPROFILE', 'SystemRoot', 'SYSTEMROOT', 'windir', 'TEMP', 'TMP', 'TMPDIR', 'LANG', 'LC_ALL',
+  'LD_LIBRARY_PATH', 'DYLD_LIBRARY_PATH', 'CUDA_VISIBLE_DEVICES', 'HIP_VISIBLE_DEVICES', 'ROCR_VISIBLE_DEVICES',
+  'HSA_OVERRIDE_GFX_VERSION', 'GGML_VK_VISIBLE_DEVICES',
+];
+
+export function managedModelServerOptionsFromEnv(env: NodeJS.ProcessEnv = process.env): ManagedModelServerSupervisorOptions {
+  const bin = env.AGENT_OS_FORGE_MODEL_SERVER_BIN?.trim();
+  const kindRaw = env.AGENT_OS_FORGE_MODEL_SERVER_KIND?.trim();
+  const startup = Number.parseInt(env.AGENT_OS_FORGE_MODEL_SERVER_STARTUP_MS ?? '', 10);
+  return {
+    ...(bin ? { binaryPath: bin } : {}),
+    ...(kindRaw === 'llama-server' || kindRaw === 'openai-compatible' ? { kind: kindRaw } : {}),
+    ...(Number.isFinite(startup) && startup >= 1000 ? { startupTimeoutMs: Math.min(startup, 30 * 60_000) } : {}),
+  };
+}
+
+/** Free loopback port chosen by the OS. */
+export function allocateLoopbackPort(): Promise<number> {
+  return new Promise((resolvePort, reject) => {
+    const srv = createServer();
+    srv.unref();
+    srv.once('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const addr = srv.address();
+      const port = typeof addr === 'object' && addr ? addr.port : 0;
+      srv.close(() => (port > 0 ? resolvePort(port) : reject(new Error('no port'))));
+    });
+  });
+}
+
+/** Resolves true when 127.0.0.1:port can be bound right now (nothing listens there). */
+export function isLoopbackPortFree(port: number): Promise<boolean> {
+  return new Promise((resolveFree) => {
+    const srv = createServer();
+    srv.unref();
+    srv.once('error', () => resolveFree(false));
+    srv.listen({ port, host: '127.0.0.1', exclusive: true }, () => {
+      srv.close(() => resolveFree(true));
+    });
+  });
+}
+
+/** Normalises a loopback URL to `127.0.0.1:<port>` (localhost → 127.0.0.1). `null` for anything else. */
+export function normalizeLoopbackEndpoint(rawUrl: string): { host: '127.0.0.1'; port: number } | null {
+  let u: URL;
+  try {
+    u = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+  if (u.protocol !== 'http:' || u.username || u.password) return null;
+  const host = u.hostname.toLowerCase();
+  if (host !== '127.0.0.1' && host !== 'localhost') return null;
+  const port = u.port ? Number(u.port) : 80;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  return { host: '127.0.0.1', port };
+}
+
+/** Linux: inodes of LISTEN sockets on 127.0.0.1:port (`null` when procfs is unavailable). */
+function listeningInodes(port: number): Set<string> | null {
+  if (process.platform !== 'linux') return null;
+  let text: string;
+  try {
+    text = readFileSync('/proc/net/tcp', 'utf8');
+  } catch {
+    return null;
+  }
+  const hexPort = port.toString(16).toUpperCase().padStart(4, '0');
+  // 127.0.0.1:port and the 0.0.0.0:port wildcard both answer loopback connections.
+  const wanted = new Set([`0100007F:${hexPort}`, `00000000:${hexPort}`]);
+  const inodes = new Set<string>();
+  for (const line of text.split('\n').slice(1)) {
+    const cols = line.trim().split(/\s+/);
+    if (cols.length < 10) continue;
+    if (wanted.has(cols[1]!) && cols[3] === '0A') inodes.add(cols[9]!);
+  }
+  return inodes;
+}
+
+/**
+ * Linux: socket inodes held open by `pid` and every process in its process group (the child is
+ * spawned detached, so it leads its own group: a wrapper script's server grandchild is included).
+ * `null` when procfs is unreadable.
+ */
+function socketInodesOf(pid: number): Set<string> | null {
+  const pids = new Set<number>([pid]);
+  try {
+    for (const entry of readdirSync('/proc')) {
+      if (!/^\d+$/.test(entry)) continue;
+      try {
+        const stat = readFileSync(`/proc/${entry}/stat`, 'utf8');
+        const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+        if (Number(fields[2]) === pid) pids.add(Number(entry));
+      } catch {
+        // process exited meanwhile
+      }
+    }
+  } catch {
+    return null;
+  }
+  const out = new Set<string>();
+  let readable = false;
+  for (const p of pids) {
+    let fds: string[];
+    try {
+      fds = readdirSync(`/proc/${p}/fd`);
+      readable = true;
+    } catch {
+      continue;
+    }
+    for (const fd of fds) {
+      try {
+        const m = /^socket:\[(\d+)\]$/.exec(readlinkSync(`/proc/${p}/fd/${fd}`));
+        if (m) out.add(m[1]!);
+      } catch {
+        // fd closed meanwhile
+      }
+    }
+  }
+  return readable ? out : null;
+}
+
+interface Tracked {
+  record: ManagedModelServerRecord;
+  child: ChildProcess;
+  exited: Promise<void>;
+  stopRequested: boolean;
+}
+
+export class ManagedModelServerSupervisor {
+  private readonly servers = new Map<string, Tracked>();
+  private readonly fetchImpl: typeof fetch;
+  private readonly startupTimeoutMs: number;
+  private readonly maxServers: number;
+  private readonly passEnv: readonly string[];
+  private exitHandlerInstalled = false;
+  private readonly onProcessExit = (): void => this.killAllSync();
+
+  constructor(private readonly options: ManagedModelServerSupervisorOptions = {}) {
+    this.fetchImpl = options.fetchImpl ?? fetch;
+    this.startupTimeoutMs = options.startupTimeoutMs ?? 180_000;
+    this.maxServers = Math.max(1, options.maxServers ?? 4);
+    this.passEnv = [...DEFAULT_PASS_ENV, ...(options.passEnv ?? [])];
+  }
+
+  /** The configured binary after validation, or the reason it is unusable. */
+  binaryStatus(): { configured: boolean; binary?: string; kind?: ManagedModelServerKind; reason?: string } {
+    const raw = this.options.binaryPath;
+    if (!raw) {
+      return { configured: false, reason: 'No model server binary configured (set AGENT_OS_FORGE_MODEL_SERVER_BIN to llama-server or an OpenAI-compatible server).' };
+    }
+    if (!isAbsolute(raw)) return { configured: false, reason: 'AGENT_OS_FORGE_MODEL_SERVER_BIN must be an absolute path.' };
+    let real: string;
+    try {
+      real = realpathSync(raw);
+      if (!statSync(real).isFile()) return { configured: false, reason: 'AGENT_OS_FORGE_MODEL_SERVER_BIN is not a file.' };
+      if (!this.isScript(real) && process.platform !== 'win32') accessSync(real, fsConstants.X_OK);
+    } catch (err) {
+      return { configured: false, reason: `AGENT_OS_FORGE_MODEL_SERVER_BIN is not an executable file: ${err instanceof Error ? err.message : String(err)}` };
+    }
+    const name = basename(real).toLowerCase();
+    const kind = this.options.kind ?? (name.startsWith('llama-server') ? 'llama-server' : 'openai-compatible');
+    return { configured: true, binary: real, kind };
+  }
+
+  private isScript(path: string): boolean {
+    return ['.js', '.mjs', '.cjs'].includes(extname(path).toLowerCase());
+  }
+
+  list(): ManagedModelServerRecord[] {
+    return [...this.servers.values()].map((t) => ({ ...t.record }));
+  }
+
+  get(serverId: string): ManagedModelServerRecord | undefined {
+    const t = this.servers.get(serverId);
+    return t ? { ...t.record } : undefined;
+  }
+
+  private childAlive(t: Tracked): boolean {
+    if (t.child.exitCode !== null || t.child.signalCode !== null) return false;
+    try {
+      process.kill(t.record.pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private childEnv(): NodeJS.ProcessEnv {
+    const env: NodeJS.ProcessEnv = {};
+    for (const k of this.passEnv) {
+      const v = process.env[k];
+      if (v !== undefined) env[k] = v;
+    }
+    return env;
+  }
+
+  private installExitHandler(): void {
+    if (this.exitHandlerInstalled) return;
+    process.on('exit', this.onProcessExit);
+    this.exitHandlerInstalled = true;
+  }
+
+  /**
+   * Spawns the server for a model whose digest the caller computed from disk. Resolves once the
+   * child is spawned (`starting`); `waitReady` resolves when `/v1/models` lists the alias.
+   */
+  async start(input: ManagedModelServerStartInput): Promise<{ record: ManagedModelServerRecord; ready: Promise<ManagedModelServerRecord> }> {
+    const bin = this.binaryStatus();
+    if (!bin.configured || !bin.binary || !bin.kind) {
+      throw new ManagedModelServerError(MODEL_SERVER_UNAVAILABLE_CODE, bin.reason ?? 'Model server unavailable.', 501);
+    }
+    if (bin.kind === 'llama-server' && input.artifactKind !== 'file') {
+      throw new ManagedModelServerError(
+        MODEL_SERVER_INVALID_CODE,
+        'llama-server serves a single GGUF file; merge and quantize the run first (or configure an OpenAI-compatible server that loads directories).',
+        400,
+      );
+    }
+    const live = [...this.servers.values()].filter((t) => t.record.state === 'starting' || t.record.state === 'running');
+    if (live.length >= this.maxServers) {
+      throw new ManagedModelServerError(MODEL_SERVER_LIMIT_CODE, `At most ${this.maxServers} managed model servers can run at once.`, 409);
+    }
+    const port = await (this.options.allocatePort ?? allocateLoopbackPort)();
+    if (!Number.isInteger(port) || port < 1024 || port > 65535) {
+      throw new ManagedModelServerError(MODEL_SERVER_INVALID_CODE, `Invalid port ${String(port)}.`, 500);
+    }
+    if (!(await isLoopbackPortFree(port))) {
+      throw new ManagedModelServerError(
+        MODEL_SERVER_PORT_IN_USE_CODE,
+        `127.0.0.1:${port} is already bound by another process; refusing to start a managed server there.`,
+        409,
+      );
+    }
+    const args = ['--model', input.modelPath, '--host', '127.0.0.1', '--port', String(port), '--alias', input.modelId];
+    const argv0 = this.isScript(bin.binary) ? process.execPath : bin.binary;
+    const argv = this.isScript(bin.binary) ? [bin.binary, ...args] : args;
+    const child = spawn(argv0, argv, {
+      shell: false,
+      stdio: ['ignore', 'ignore', 'pipe'],
+      detached: process.platform !== 'win32',
+      windowsHide: true,
+      env: this.childEnv(),
+    });
+    let stderrTail = '';
+    child.stderr?.on('data', (d: Buffer) => {
+      stderrTail = (stderrTail + d.toString('utf8')).slice(-2000);
+    });
+    const spawned = await new Promise<{ ok: true } | { ok: false; error: string }>((res) => {
+      child.once('spawn', () => res({ ok: true }));
+      child.once('error', (err) => res({ ok: false, error: err.message }));
+    });
+    if (!spawned.ok || !child.pid) {
+      throw new ManagedModelServerError(MODEL_SERVER_UNAVAILABLE_CODE, `Model server could not be started: ${spawned.ok ? 'no pid' : spawned.error}`, 501);
+    }
+    this.installExitHandler();
+    const serverId = `msrv_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+    const record: ManagedModelServerRecord = {
+      serverId,
+      kind: bin.kind,
+      binary: basename(bin.binary),
+      pid: child.pid,
+      host: '127.0.0.1',
+      port,
+      baseUrl: `http://127.0.0.1:${port}`,
+      modelId: input.modelId,
+      modelPath: input.modelPath,
+      artifactDigest: input.artifactDigest,
+      artifactKind: input.artifactKind,
+      ...(input.runId ? { runId: input.runId } : {}),
+      state: 'starting',
+      startedAt: new Date().toISOString(),
+      startedByPanel: true,
+    };
+    const tracked: Tracked = {
+      record,
+      child,
+      stopRequested: false,
+      exited: new Promise<void>((res) => {
+        child.once('exit', (code, signal) => {
+          record.exitedAt = new Date().toISOString();
+          record.exitCode = code;
+          record.exitSignal = signal;
+          if (tracked.stopRequested) record.state = 'stopped';
+          else {
+            record.state = record.state === 'starting' ? 'failed' : 'exited';
+            record.error = `Server exited unexpectedly (${code ?? signal})${stderrTail ? `: ${stderrTail.trim().slice(-400)}` : ''}`;
+          }
+          res();
+        });
+      }),
+    };
+    this.servers.set(serverId, tracked);
+    const ready = this.waitReady(tracked);
+    ready.catch(() => undefined);
+    return { record: { ...record }, ready };
+  }
+
+  private async listModels(port: number): Promise<string[] | null> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 2000);
+    try {
+      const resp = await this.fetchImpl(`http://127.0.0.1:${port}/v1/models`, {
+        method: 'GET',
+        redirect: 'manual',
+        signal: controller.signal,
+        headers: { Accept: 'application/json' },
+      });
+      if (!resp.ok) {
+        await resp.body?.cancel().catch(() => undefined);
+        return null;
+      }
+      const json = (await resp.json()) as { data?: Array<{ id?: unknown }> };
+      return Array.isArray(json.data) ? json.data.map((m) => (typeof m?.id === 'string' ? m.id : '')).filter(Boolean) : [];
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private async waitReady(t: Tracked): Promise<ManagedModelServerRecord> {
+    const deadline = Date.now() + this.startupTimeoutMs;
+    while (Date.now() < deadline) {
+      if (t.record.state !== 'starting') break;
+      if (!this.childAlive(t)) break;
+      const models = await this.listModels(t.record.port);
+      if (models && models.includes(t.record.modelId) && this.childAlive(t) && t.record.state === 'starting') {
+        const listening = listeningInodes(t.record.port);
+        const held = listening ? socketInodesOf(t.record.pid) : null;
+        if (listening && held && (listening.size === 0 || ![...listening].every((ino) => held.has(ino)))) {
+          // Something else answers on the assigned port: never report it as this child's readiness.
+          t.record.error = `127.0.0.1:${t.record.port} answered but is not listened on by the managed child (pid ${t.record.pid}).`;
+          await this.kill(t);
+          t.record.state = 'failed';
+          break;
+        }
+        t.record.state = 'running';
+        t.record.readyAt = new Date().toISOString();
+        return { ...t.record };
+      }
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    if (t.record.state === 'starting') {
+      t.record.error = `Server did not list model '${t.record.modelId}' on /v1/models within ${this.startupTimeoutMs} ms.`;
+      await this.kill(t);
+      t.record.state = 'failed';
+    }
+    throw new ManagedModelServerError(MODEL_SERVER_UNAVAILABLE_CODE, t.record.error ?? `Server is ${t.record.state}.`, 502);
+  }
+
+  private async kill(t: Tracked): Promise<void> {
+    t.stopRequested = true;
+    if (!this.childAlive(t)) return;
+    const pid = t.record.pid;
+    if (process.platform === 'win32') {
+      await new Promise<void>((res) => execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, () => res()));
+    } else {
+      try {
+        process.kill(-pid, 'SIGTERM');
+      } catch {
+        try {
+          t.child.kill('SIGTERM');
+        } catch {
+          // already gone
+        }
+      }
+    }
+    const done = await Promise.race([t.exited.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), 5000).unref())]);
+    if (!done) {
+      try {
+        if (process.platform === 'win32') spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true });
+        else process.kill(-pid, 'SIGKILL');
+      } catch {
+        try {
+          t.child.kill('SIGKILL');
+        } catch {
+          // gone
+        }
+      }
+      await Promise.race([t.exited, new Promise((r) => setTimeout(r, 3000).unref())]);
+    }
+  }
+
+  async stop(serverId: string): Promise<ManagedModelServerRecord> {
+    const t = this.servers.get(serverId);
+    if (!t) throw new ManagedModelServerError(MODEL_SERVER_NOT_FOUND_CODE, `Managed server '${serverId}' was not started by this Panel.`, 404);
+    if (this.childAlive(t)) {
+      t.record.state = 'stopping';
+      await this.kill(t);
+    }
+    if (!this.childAlive(t)) {
+      if (t.record.state === 'stopping' || t.record.state === 'starting' || t.record.state === 'running') t.record.state = 'stopped';
+    }
+    return { ...t.record };
+  }
+
+  /**
+   * Proves the endpoint at `baseUrl` is a live child this supervisor spawned, listening on the port
+   * it assigned, serving `expectedModelId`. Never trusts a server it did not start.
+   */
+  async verifyIdentity(baseUrl: string, expectedModelId: string): Promise<ManagedModelServerIdentity> {
+    const ep = normalizeLoopbackEndpoint(baseUrl);
+    if (!ep) return { ok: false, reason: 'Endpoint is not an http loopback URL on 127.0.0.1/localhost.' };
+    const t = [...this.servers.values()].find((s) => s.record.port === ep.port && (s.record.state === 'running' || s.record.state === 'starting'));
+    if (!t) return { ok: false, reason: `No Panel-managed server is running on 127.0.0.1:${ep.port}.` };
+    if (t.record.state !== 'running') return { ok: false, record: { ...t.record }, reason: `Managed server is ${t.record.state}.` };
+    if (!this.childAlive(t)) return { ok: false, record: { ...t.record }, reason: 'Managed server process is not alive.' };
+    let portOwnership: ManagedModelServerIdentity['portOwnership'];
+    const listening = listeningInodes(ep.port);
+    const held = listening ? socketInodesOf(t.record.pid) : null;
+    if (listening && held) {
+      if (listening.size === 0 || ![...listening].every((ino) => held.has(ino))) {
+        return { ok: false, record: { ...t.record }, reason: `127.0.0.1:${ep.port} is not listened on by the managed child (pid ${t.record.pid}).` };
+      }
+      portOwnership = 'procfs-inode';
+    } else {
+      if (await isLoopbackPortFree(ep.port)) {
+        return { ok: false, record: { ...t.record }, reason: `Nothing listens on 127.0.0.1:${ep.port}.` };
+      }
+      portOwnership = 'bind-probe';
+    }
+    const models = await this.listModels(ep.port);
+    if (!models) return { ok: false, record: { ...t.record }, portOwnership, reason: '/v1/models did not answer.' };
+    if (!models.includes(expectedModelId) || t.record.modelId !== expectedModelId) {
+      return { ok: false, record: { ...t.record }, portOwnership, models, reason: `/v1/models does not list '${expectedModelId}' for this server.` };
+    }
+    if (!this.childAlive(t)) return { ok: false, record: { ...t.record }, reason: 'Managed server exited during verification.' };
+    return { ok: true, record: { ...t.record }, portOwnership, models };
+  }
+
+  /** Synchronous tree kill of every live child (process `exit` handler). */
+  killAllSync(): void {
+    for (const t of this.servers.values()) {
+      if (t.child.exitCode !== null || t.child.signalCode !== null) continue;
+      t.stopRequested = true;
+      try {
+        if (process.platform === 'win32') spawnSync('taskkill', ['/PID', String(t.record.pid), '/T', '/F'], { windowsHide: true });
+        else process.kill(-t.record.pid, 'SIGKILL');
+      } catch {
+        try {
+          t.child.kill('SIGKILL');
+        } catch {
+          // gone
+        }
+      }
+    }
+  }
+
+  async shutdown(): Promise<void> {
+    await Promise.all([...this.servers.values()].map((t) => this.kill(t).catch(() => undefined)));
+    if (this.exitHandlerInstalled) {
+      process.removeListener('exit', this.onProcessExit);
+      this.exitHandlerInstalled = false;
+    }
+  }
+}

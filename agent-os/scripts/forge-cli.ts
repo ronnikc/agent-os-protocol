@@ -22,7 +22,7 @@
 import { readFileSync, statSync, writeFileSync } from 'node:fs';
 import { basename, extname, resolve } from 'node:path';
 import { resolveRuntimePaths } from '@agent-os-protocol/protocol-core';
-import { ForgeError, type ForgeSourceDocument } from '@agent-os/forge';
+import { ForgeError, readForgeRunRecordReadOnly, type ForgeSourceDocument, type ForgeTrainRun } from '@agent-os/forge';
 import { ForgeService } from './forge-service.js';
 
 const REPO_ROOT = resolve(import.meta.dirname ?? __dirname, '../..');
@@ -205,6 +205,10 @@ Local commands
   tune list | save --model <id> [--backend llama-server|ollama|openai-compatible] [--quant Q4_K_M] [--context N] [--params-b B]
   quantize --model <id> --params-b <B> [--quant Q4_K_M] [--context N]
   qualify-model --base-url <http://127.0.0.1:port> --model <name> [--backend llama-server]
+  gpu-evidence [--run <runId>] [--out evidence.json]
+                                            this machine's probe (devices, budget, provenance) and, with --run,
+                                            what that run's worker recorded (Panel API, else the state file read-only);
+                                            secrets (HF_TOKEN, API keys) and the home path are scrubbed
 
 Panel commands (require the running Panel; --panel <url>)
   train --dataset <id> --digest <d> --grant <g> --base-model <hf-id> [--backend b] [--method LoRA] [--hyperparams file.json] [--watch]
@@ -634,16 +638,41 @@ async function main(): Promise<void> {
     }
 
     case 'gpu-evidence': {
+      // Never instantiates the training supervisor (it would rewrite the Panel's forge-runs.json):
+      // the run comes from the running Panel's API, else from a read-only read of the state file.
       const runId = getFlag(args, '--run');
-      const evidence = await createService().buildGpuEvidence(runId);
+      let run: ForgeTrainRun | undefined;
+      let runSource: 'panel-api' | 'state-file' | undefined;
+      if (runId) {
+        try {
+          const json = await panelRequest(args, 'GET', `/api/forge/runs/${encodeURIComponent(runId)}`);
+          run = json.run as ForgeTrainRun;
+          runSource = 'panel-api';
+        } catch (err) {
+          if (!(err instanceof CliError) || err.code !== 'FORGE_PANEL_UNREACHABLE') throw err;
+          run = readForgeRunRecordReadOnly(userDataForgeDir(), runId) ?? undefined;
+          runSource = 'state-file';
+          if (!run) throw new CliError('FORGE_RUN_NOT_FOUND', `Run '${runId}' was not found (Panel not running; state file read-only).`);
+        }
+      }
+      const evidence = await createService().buildGpuEvidence(run ? { run, runSource } : {});
       const outPath = getFlag(args, '--out');
       if (outPath) writeFileSync(resolve(outPath), `${JSON.stringify(evidence, null, 2)}\n`, 'utf8');
+      const devices = evidence.probe.detectedDevices
+        .map((d) => `${d.name} (${d.memoryMb.value} MiB, ${d.memoryMb.provenance})`)
+        .join('; ') || 'none';
       out(
         evidence,
         asJson,
-        `GPU evidence (${evidence.hardwareClass}, device=${evidence.executionDevice}, gpuRunVerified=${String(evidence.gpuRunVerified)})\n` +
-          `  usable budget: ${evidence.memoryBudget.usableBudgetMb.value} MiB (${evidence.memoryBudget.usableBudgetMb.provenance})\n` +
-          `  preferred backend: ${evidence.preferredTrainingBackend}` +
+        `GPU evidence: executionDevice=${evidence.executionDevice}, gpuRunVerified=${String(evidence.gpuRunVerified)}\n` +
+          `  this machine (${evidence.probe.source}): ${evidence.probe.hardwareClass}; devices: ${devices}\n` +
+          `  usable budget: ${evidence.probe.memoryBudget.usableBudgetMb.value} MiB (${evidence.probe.memoryBudget.usableBudgetMb.provenance}); ` +
+          `preferred backend: ${evidence.probe.preferredTrainingBackend}` +
+          (evidence.run
+            ? `\n  run ${evidence.run.runId} (${evidence.run.source}): ${evidence.run.backend}/${evidence.run.method} ${evidence.run.status}, ` +
+              `recorded device ${evidence.run.recordedDevice}${evidence.run.recordedDeviceName ? ` (${evidence.run.recordedDeviceName})` : ''}, ` +
+              `peak ${evidence.run.peakMemoryMb.value} MiB (${evidence.run.peakMemoryMb.provenance})`
+            : '') +
           (outPath ? `\n  written: ${resolve(outPath)}` : ''),
       );
       return;
