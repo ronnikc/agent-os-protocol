@@ -588,18 +588,34 @@ async function main() {
       git(repoDir, ['add', '.gitignore']);
       git(repoDir, ['commit', '-m', 'chore: ignore env']);
       writeFileSync(join(repoDir, '.env'), 'API_TOKEN=abc\n', 'utf8');
-      symlinkSync(join(scratch, 'outside-secret.txt'), join(repoDir, 'link.txt'));
+      let symlinkCreated = false;
+      try {
+        symlinkSync(join(scratch, 'outside-secret.txt'), join(repoDir, 'link.txt'));
+        symlinkCreated = true;
+      } catch (err: unknown) {
+        const code = (err as NodeJS.ErrnoException | undefined)?.code;
+        if (process.platform === 'win32' && (code === 'EPERM' || code === 'EACCES')) {
+          console.log('    [note] symlink check skipped on Windows without symlink privilege');
+        } else {
+          throw err;
+        }
+      }
       writeFileSync(join(repoDir, 'run.sh'), '#!/bin/sh\necho hi\n', 'utf8');
       chmodSync(join(repoDir, 'run.sh'), 0o755);
       const head = git(repoDir, ['rev-parse', 'HEAD']);
 
       const review = await inspectWorktreeForSelection({ worktreePath: repoDir });
-      assert.equal(review.untrackedFiles.some((u) => u.path === 'link.txt'), false, 'symlink must not be previewed');
+      if (symlinkCreated) {
+        assert.equal(review.untrackedFiles.some((u) => u.path === 'link.txt'), false, 'symlink must not be previewed');
+      }
       assert.equal(review.untrackedFiles.some((u) => u.path === '.env'), false, 'ignored file must not be listed');
 
       const select = (untrackedPaths: string[]) =>
         coordinator.createSelectionPlan({ threadId: 'thr_u', worktreePath: repoDir, expectedHead: head, hunkIds: [], untrackedPaths, action: 'stage-for-pr' });
-      for (const bad of ['link.txt', '.env', '../outside-secret.txt']) {
+      const badPaths = symlinkCreated
+        ? ['link.txt', '.env', '../outside-secret.txt']
+        : ['.env', '../outside-secret.txt'];
+      for (const bad of badPaths) {
         await assert.rejects(
           () => select([bad]),
           (err: unknown) => err instanceof WorkbenchPublishError && ['UNTRACKED_PATH_NOT_ELIGIBLE', 'PATH_TRAVERSAL_BLOCKED'].includes(err.code),

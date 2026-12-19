@@ -245,11 +245,24 @@ async function main() {
       // A symlinked config directory that escapes the workspace is refused.
       const outside = join(scratch, 'outside-cursor');
       mkdirSync(outside, { recursive: true });
-      symlinkSync(outside, join(ws, '.cursor'), 'dir');
-      assert.throws(
-        () => previewMcpGatewaySync({ workspaceDir: ws, clientIds: ['cursor'], server, locations }),
-        (err: unknown) => err instanceof McpGatewayError && err.code === 'PATH_TRAVERSAL_BLOCKED',
-      );
+      let symlinkCreated = false;
+      try {
+        symlinkSync(outside, join(ws, '.cursor'), 'dir');
+        symlinkCreated = true;
+      } catch (err: unknown) {
+        const code = (err as NodeJS.ErrnoException | undefined)?.code;
+        if (process.platform === 'win32' && (code === 'EPERM' || code === 'EACCES')) {
+          console.log('    [note] symlink check skipped on Windows without symlink privilege');
+        } else {
+          throw err;
+        }
+      }
+      if (symlinkCreated) {
+        assert.throws(
+          () => previewMcpGatewaySync({ workspaceDir: ws, clientIds: ['cursor'], server, locations }),
+          (err: unknown) => err instanceof McpGatewayError && err.code === 'PATH_TRAVERSAL_BLOCKED',
+        );
+      }
 
       const ids = ['claude', 'codex', 'opencode'] as const;
       const preview = previewMcpGatewaySync({ workspaceDir: ws, clientIds: [...ids], server, locations });
