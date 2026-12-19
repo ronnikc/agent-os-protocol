@@ -692,6 +692,12 @@ async function main(): Promise<void> {
         remoteTimeoutMs: 300,
       });
       await expectCode(() => mgr.startSession({ controllers: ['terminal'], mode: 'native', targetBackend: 'docker', terminalRoot: '/workspace' }), CONTROLLER_BACKEND_UNAVAILABLE_CODE);
+      // Unconfigured backends are refused before backend-specific fields, whatever the root looks like.
+      await expectCode(() => mgr.startSession({ controllers: ['terminal'], mode: 'native', targetBackend: 'docker' }), CONTROLLER_BACKEND_UNAVAILABLE_CODE);
+      await expectCode(() => mgr.startSession({ controllers: ['terminal'], mode: 'native', targetBackend: 'docker', terminalRoot: 'C:\\Users\\x' }), CONTROLLER_BACKEND_UNAVAILABLE_CODE);
+      // A configured backend still requires an absolute POSIX root inside the backend.
+      await expectCode(() => mgr.startSession({ controllers: ['terminal'], mode: 'native', targetBackend: 'noca-openshell' }), 'CONTROLLER_INVALID_REQUEST');
+      await expectCode(() => mgr.startSession({ controllers: ['terminal'], mode: 'native', targetBackend: 'noca-openshell', terminalRoot: 'C:\\Users\\x' }), 'CONTROLLER_INVALID_REQUEST');
       await expectCode(() => mgr.startSession({ controllers: ['computer'], mode: 'native', targetBackend: 'local-os-sandbox', appAllowlist: ['X'] }), COMPUTER_DRIVER_UNAVAILABLE_CODE);
       const { session, grantId } = mgr.startSession({ controllers: ['terminal'], mode: 'native', targetBackend: 'noca-openshell', terminalRoot: '/workspace' });
       const id = session.sessionId;

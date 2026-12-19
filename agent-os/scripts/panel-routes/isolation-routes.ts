@@ -264,7 +264,13 @@ export async function handleIsolationRoutes(ctx: PanelRouteContext, deps: Isolat
       const controllers = body.controllers;
       const wantsTerminal = Array.isArray(controllers) && controllers.includes('terminal');
       if (body.terminalRoot !== undefined && !wantsTerminal) bad('terminalRoot is only valid with the terminal controller.');
-      const terminalRoot = wantsTerminal ? resolveTerminalRoot(body.terminalRoot, deps.getActiveWorkspaceDir()) : undefined;
+      // Only the local backend runs on this host: its root defaults to, and must stay inside, the
+      // active workspace. A remote backend's root is a path inside that backend, passed through as given.
+      const terminalRoot = !wantsTerminal
+        ? undefined
+        : body.targetBackend === 'local-os-sandbox'
+          ? resolveTerminalRoot(body.terminalRoot, deps.getActiveWorkspaceDir())
+          : body.terminalRoot;
       const started = deps.controllers.startSession({
         controllers,
         mode: body.mode,

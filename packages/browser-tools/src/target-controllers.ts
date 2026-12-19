@@ -1650,6 +1650,14 @@ export class UnifiedTargetControllerManager {
     }
 
     const local = targetBackend === 'local-os-sandbox';
+    // An unconfigured remote backend is refused before its backend-specific fields are validated.
+    if (!local && !this.backends[targetBackend as Exclude<TargetBackendKind, 'local-os-sandbox'>]) {
+      throw new TargetControllerError(
+        CONTROLLER_BACKEND_UNAVAILABLE_CODE,
+        `Target backend '${targetBackend}' is not configured; refusing to run on the host.`,
+        501,
+      );
+    }
     let terminalRoot: string | null = null;
     if (input.terminalRoot !== undefined && input.terminalRoot !== null) {
       if (!controllers.includes('terminal')) invalid('terminalRoot is only valid with the terminal controller.');

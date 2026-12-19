@@ -319,6 +319,8 @@ async function main(): Promise<void> {
       expectErr(await post('/api/controllers/session/start', { ...base, humanConfirmed: true }), 400, 'ISOLATION_INVALID_REQUEST', 'unknown field');
       expectErr(await post('/api/controllers/session/start', { ...base, targetBackend: 'docker' }), 501, 'CONTROLLER_BACKEND_UNAVAILABLE', 'docker');
       expectErr(await post('/api/controllers/session/start', { ...base, targetBackend: 'noca-openshell' }), 501, 'CONTROLLER_BACKEND_UNAVAILABLE', 'noca');
+      // A remote backend never receives the host workspace path as its root.
+      expectErr(await post('/api/controllers/session/start', { ...base, targetBackend: 'docker', terminalRoot: '/workspace' }), 501, 'CONTROLLER_BACKEND_UNAVAILABLE', 'docker with backend root');
       expectErr(await post('/api/controllers/session/start', { controllers: ['computer'], mode: 'native', targetBackend: 'local-os-sandbox', appAllowlist: ['VSCode'] }), 501, 'COMPUTER_DRIVER_UNAVAILABLE', 'computer');
       expectErr(await post('/api/controllers/session/start', { controllers: ['computer'], mode: 'native', targetBackend: 'local-os-sandbox' }), 400, 'COMPUTER_APP_NOT_ALLOWLISTED', 'computer without allowlist');
       assert.equal((await get('/api/controllers/sessions')).json.total, 0, 'refused starts created nothing');
