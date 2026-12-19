@@ -50,6 +50,7 @@ import {
   type ProcessCommandResult,
   type ProcessCommandRunner,
 } from '@agent-os/providers';
+import { pruneServerIdentities, startServerPolling } from '../../apps/workbench-ui/src/views/forge-servers-state.js';
 
 const REPO_ROOT = resolve(import.meta.dirname, '..', '..');
 const NODE = process.execPath;
@@ -465,6 +466,51 @@ async function main(): Promise<void> {
       }
     });
 
+    await check('Supervisor: concurrent starts cannot exceed maxServers; a failed start releases its slot', async () => {
+      const sup = new ManagedModelServerSupervisor({ binaryPath: FAKE_SERVER, maxServers: 2, startupTimeoutMs: 20_000 });
+      try {
+        const results = await Promise.allSettled(
+          Array.from({ length: 6 }, (_, i) => sup.start({ modelPath: modelFile, modelId: `m${i}`, artifactDigest: modelSha, artifactKind: 'file' })),
+        );
+        const ok = results.filter((r) => r.status === 'fulfilled');
+        const refused = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+        assert.equal(ok.length, 2, 'exactly maxServers starts succeed');
+        assert.equal(refused.length, 4);
+        for (const r of refused) assert.equal((r.reason as { code?: string }).code, 'FORGE_MODEL_SERVER_LIMIT');
+        await Promise.all(ok.map((r) => (r as PromiseFulfilledResult<{ ready: Promise<unknown> }>).value.ready));
+        assert.equal(sup.list().filter((x) => x.state === 'running').length, 2);
+      } finally {
+        await sup.shutdown();
+      }
+      // maxServers = 1: a start that fails after reserving (port already bound) must free the slot.
+      const squat = createServer();
+      await new Promise<void>((res) => squat.listen(0, '127.0.0.1', () => res()));
+      const squatPort = (squat.address() as { port: number }).port;
+      let useSquat = true;
+      const one = new ManagedModelServerSupervisor({
+        binaryPath: FAKE_SERVER,
+        maxServers: 1,
+        startupTimeoutMs: 20_000,
+        allocatePort: async () => (useSquat ? squatPort : freePort()),
+      });
+      try {
+        await assert.rejects(
+          one.start({ modelPath: modelFile, modelId: 'a', artifactDigest: modelSha, artifactKind: 'file' }),
+          (err: { code?: string }) => err.code === 'FORGE_MODEL_SERVER_PORT_IN_USE',
+        );
+        useSquat = false;
+        const { ready } = await one.start({ modelPath: modelFile, modelId: 'b', artifactDigest: modelSha, artifactKind: 'file' });
+        await ready;
+        await assert.rejects(
+          one.start({ modelPath: modelFile, modelId: 'c', artifactDigest: modelSha, artifactKind: 'file' }),
+          (err: { code?: string }) => err.code === 'FORGE_MODEL_SERVER_LIMIT',
+        );
+      } finally {
+        await one.shutdown();
+        squat.close();
+      }
+    });
+
     // ---------------------------------------------------------------------------------------------
     await check('No server binary: strict validation first, then an honest 501 (no fabricated record)', async () => {
       const port = await freePort();
@@ -635,6 +681,92 @@ async function main(): Promise<void> {
         assert.ok(await waitFor(() => !pidAlive(rec.pid), 8000));
       });
     }
+
+    await check('Panel: 6 concurrent start requests -> exactly 4 (default maxServers) accepted, the rest 409 FORGE_MODEL_SERVER_LIMIT', async () => {
+      const live = ((await api(port, 'GET', '/api/forge/servers')).json.servers as ServerRecord[]).filter((x) => ['starting', 'running', 'stopping'].includes(x.state));
+      assert.equal(live.length, 0, 'no live managed server before the burst');
+      const responses = await Promise.all(
+        Array.from({ length: 6 }, (_, i) => api(port, 'POST', '/api/forge/servers/start', { modelPath: modelFile, modelId: `burst-${i}` })),
+      );
+      const accepted = responses.filter((r) => r.status === 202);
+      const refused = responses.filter((r) => r.status === 409);
+      assert.equal(accepted.length, 4, responses.map((r) => r.status).join(','));
+      assert.equal(refused.length, 2);
+      for (const r of refused) expectErr(r, 409, 'FORGE_MODEL_SERVER_LIMIT', 'burst over the limit');
+      for (const r of accepted) await waitState(port, (r.json.server as ServerRecord).serverId, ['running']);
+      for (const r of accepted) {
+        const stopped = await api(port, 'POST', '/api/forge/servers/stop', { serverId: (r.json.server as ServerRecord).serverId });
+        assert.equal(stopped.status, 200, stopped.text);
+      }
+    });
+
+    await check('Forge Studio state: polling with backoff while a server starts (stops once none is); identity cache pruned on exit/stop/disappear', async () => {
+      // Deterministic backoff trace with injected timers: starting, starting, error, running -> stop.
+      const script: Array<'starting' | 'error' | 'running'> = ['starting', 'starting', 'error', 'running'];
+      const timers: Array<{ fn: () => void; ms: number }> = [];
+      const errors: unknown[] = [];
+      const seen: string[] = [];
+      const fake = startServerPolling({
+        fetchServers: async () => {
+          const next = script.shift();
+          if (next === 'error') throw new Error('panel unreachable');
+          return { servers: [{ serverId: 's1', state: next ?? 'running' }] };
+        },
+        onUpdate: (info) => seen.push(info.servers[0]!.state),
+        onError: (e) => errors.push(e),
+        initialDelayMs: 1000,
+        maxDelayMs: 2500,
+        factor: 2,
+        setTimer: (fn, ms) => timers.push({ fn, ms }),
+        clearTimer: () => undefined,
+      });
+      while (timers.length > 0) {
+        timers.shift()!.fn();
+        await new Promise((res) => setTimeout(res, 5));
+      }
+      await fake.done;
+      assert.deepEqual(seen, ['starting', 'starting', 'running']);
+      assert.equal(errors.length, 1, 'a failed poll is reported and polling continues');
+      assert.deepEqual([...fake.delays], [1000, 2000, 2500, 2500], 'exponential backoff capped at maxDelayMs');
+      assert.equal(fake.polls, 4);
+
+      const r = await api(port, 'POST', '/api/forge/servers/start', { modelPath: modelFile, modelId: 'ui-poll' });
+      assert.equal(r.status, 202, r.text);
+      const rec = r.json.server as ServerRecord;
+      let last: { servers: ServerRecord[] } | undefined;
+      const updates: string[] = [];
+      const poller = startServerPolling({
+        fetchServers: async () => (await api(port, 'GET', '/api/forge/servers')).json as unknown as { servers: ServerRecord[] },
+        onUpdate: (info) => {
+          last = info;
+          updates.push(info.servers.find((x) => x.serverId === rec.serverId)?.state ?? 'missing');
+        },
+        initialDelayMs: 50,
+        maxDelayMs: 400,
+      });
+      const finished = await Promise.race([poller.done.then(() => true), new Promise<boolean>((res) => setTimeout(() => res(false), 30_000))]);
+      poller.stop();
+      assert.ok(finished, `polling stopped by itself once nothing was starting (updates: ${updates.join(',')})`);
+      assert.equal(updates[updates.length - 1], 'running', updates.join(','));
+      assert.ok(poller.polls >= 1);
+      const d = poller.delays;
+      for (let i = 1; i < d.length; i++) assert.ok(d[i]! >= d[i - 1]! && d[i]! <= 400, `backoff ${d.join(',')}`);
+      const pollsAtStop = poller.polls;
+      await new Promise((res) => setTimeout(res, 600));
+      assert.equal(poller.polls, pollsAtStop, 'no polling after it stopped');
+
+      // Identity cache: a real verified identity is kept while running and dropped once the server is gone.
+      const v = await api(port, 'POST', '/api/forge/servers/verify', { baseUrl: rec.baseUrl, modelId: 'ui-poll' });
+      let cache: Record<string, unknown> = { [rec.serverId]: v.json.identity, msrv_vanished000: { kind: 'verified_managed_server' } };
+      cache = pruneServerIdentities(cache, last!.servers);
+      assert.deepEqual(Object.keys(cache), [rec.serverId], 'identity of a server missing from the list is dropped');
+      const same = pruneServerIdentities(cache, last!.servers);
+      assert.equal(same, cache, 'unchanged cache keeps its identity (no re-render churn)');
+      await fetch(`${rec.baseUrl}/__crash`, { method: 'POST' });
+      await waitState(port, rec.serverId, ['exited']);
+      const after = (await api(port, 'GET', '/api/forge/servers')).json as unknown as { servers: ServerRecord[] };
+      assert.deepEqual(pruneServerIdentities(cache, after.servers), {}, 'identity of an exited server is dropped');
+    });
 
     await check('Panel exit kills every live managed server', async () => {
       const r = await api(port, 'POST', '/api/forge/servers/start', { modelPath: modelFile, modelId: 'tiny-exit' });

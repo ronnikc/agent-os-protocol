@@ -660,6 +660,13 @@ export interface SelfForgeEvaluationInput {
   runAbEvalSuite: SelfForgeAbEvalRunner;
   /** Identity attestation for the evaluated candidate/baseline endpoint (defaults to `'operator_attested'`). */
   endpointIdentity?: SelfForgeEndpointIdentity;
+  /**
+   * Runs after the A/B suite and before the report is built and digested: re-proves that every
+   * endpoint attested as `verified_managed_server` is still the same live managed server. Throws
+   * (e.g. `FORGE_ENDPOINT_IDENTITY_CHANGED`) to refuse sealing evidence gathered from a server that
+   * died, was replaced or lost its port during the evaluation.
+   */
+  reverifyEndpointIdentity?: () => Promise<void>;
   caseTimeoutMs?: number;
   now?: () => Date;
 }
@@ -818,6 +825,8 @@ export async function runSelfForgeEvaluation(input: SelfForgeEvaluationInput): P
       candidatePassed: ab.variantB.passedCount,
     });
   }
+
+  if (input.reverifyEndpointIdentity) await input.reverifyEndpointIdentity();
 
   const body: Omit<SelfForgeEvaluationReport, 'reportDigest'> = {
     schema: SELFFORGE_REPORT_SCHEMA,

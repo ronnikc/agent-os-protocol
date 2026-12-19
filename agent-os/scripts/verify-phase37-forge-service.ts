@@ -22,12 +22,13 @@
 
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, request as httpRequest, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { createServer as createNetServer } from 'node:net';
 import {
   buildDecisionReceiptPayload,
   canonicalDecisionJson,
@@ -35,7 +36,8 @@ import {
   type DecisionReceipt,
 } from '@agent-os-protocol/protocol-core';
 import { LOCAL_TOOL_QUALIFICATION_TASKS } from '@agent-os/adapters';
-import type { ForgeWorkerRunner } from '@agent-os/forge';
+import type { ForgeWorkerRunner, SelfForgeAbEvalRunner } from '@agent-os/forge';
+import { runAbEvalSuite } from '../../packages/relay/src/eval-harness.js';
 import { ForgeService } from './forge-service.js';
 import { ForgeCaptureHooks } from './forge-capture-hooks.js';
 // @ts-expect-error — plain ESM hook script without type declarations
@@ -46,6 +48,40 @@ import type { PanelRouteContext } from './panel-routes/types.js';
 
 let passed = 0;
 let failed = 0;
+
+const FAKE_MODEL_SERVER = resolve(import.meta.dirname, 'fixtures', 'forge-fake-model-server.mjs');
+
+/** True when [::1] can be bound on this host. */
+function ipv6LoopbackAvailable(): Promise<boolean> {
+  return new Promise((res) => {
+    const srv = createNetServer();
+    srv.once('error', () => res(false));
+    srv.listen(0, '::1', () => srv.close(() => res(true)));
+  });
+}
+
+/** A foreign (not Panel-spawned) fake model server on host:port. */
+async function startFakeServer(host: string, port: number, alias: string): Promise<ChildProcess> {
+  const child = spawn(process.execPath, [FAKE_MODEL_SERVER, '--model', FAKE_MODEL_SERVER, '--host', host, '--port', String(port), '--alias', alias], {
+    stdio: 'ignore',
+    windowsHide: true,
+  });
+  const url = `http://${host.includes(':') ? `[${host}]` : host}:${port}/__stats`;
+  for (let i = 0; i < 100; i++) {
+    try {
+      const r = await fetch(url);
+      if (r.ok) {
+        const stats = (await r.json()) as { pid: number };
+        if (stats.pid === child.pid) return child;
+      }
+    } catch {
+      // not up yet
+    }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  child.kill('SIGKILL');
+  throw new Error(`foreign fake server on ${host}:${port} did not come up`);
+}
 
 async function check(name: string, fn: () => Promise<void> | void): Promise<void> {
   try {
@@ -324,6 +360,8 @@ async function main(): Promise<void> {
     emitLine(JSON.stringify({ event: 'done', adapter_dir: join(outputDir, 'adapter') }));
   };
 
+  const chatCalls: string[] = [];
+  const afterAbSuite: { fn?: () => Promise<void> } = {};
   const service = new ForgeService({
     stateDir,
     getTrustedSignerKeys: () => [APPROVER.pub],
@@ -338,6 +376,19 @@ async function main(): Promise<void> {
     onEvent: (type, payload) => events.push({ type, payload }),
     trainingWorkerRunner: workerRunner,
     modelCallTimeoutMs: 10_000,
+    // Panel-managed server for the canonical-endpoint / re-verification check (fake binary).
+    modelServerOptions: { binaryPath: FAKE_MODEL_SERVER, startupTimeoutMs: 20_000 },
+    // Records which URLs evaluation chat calls go to (real fetch underneath).
+    chatFetchImpl: (input, init) => {
+      chatCalls.push(String(input instanceof Request ? input.url : input));
+      return fetch(input, init);
+    },
+    // The real runAbEvalSuite; a check can hook in after it to change the world mid-evaluation.
+    abEvalRunner: (async (...args: Parameters<SelfForgeAbEvalRunner>) => {
+      const result = await (runAbEvalSuite as unknown as SelfForgeAbEvalRunner)(...args);
+      if (afterAbSuite.fn) await afterAbSuite.fn();
+      return result;
+    }) as SelfForgeAbEvalRunner,
     // The scripted loopback model servers below are not Panel-spawned, so evaluation reports are
     // operator_attested; this suite runs under the explicit operator policy. The default policy's
     // refusal is asserted in the promote check (verify-phase37-forge-managed-server covers the
@@ -803,6 +854,85 @@ async function main(): Promise<void> {
         });
         assert.equal(refused.status, 400, `${field}: ${refused.text}`);
         assert.equal(refused.json.code, 'EVAL_CLIENT_REPORT_REFUSED');
+      }
+    });
+
+    await check('Managed endpoint: evaluation calls the canonical 127.0.0.1 server (not the caller\'s localhost); identity re-verified after the suite', async () => {
+      const foreign: ChildProcess[] = [];
+      let serverId = '';
+      try {
+        const started = await api(port, 'POST', '/api/forge/servers/start', { runId: state.runId, modelId: 'candidate-model' });
+        assert.equal(started.status, 202, started.text);
+        serverId = started.json.server.serverId;
+        const mPort: number = started.json.server.port;
+        let rec: { state: string; pid: number } | undefined;
+        for (let i = 0; i < 200 && rec?.state !== 'running'; i++) {
+          rec = (await api(port, 'GET', '/api/forge/servers')).json.servers.find((x: { serverId: string }) => x.serverId === serverId);
+          if (rec?.state !== 'running') await new Promise((r) => setTimeout(r, 100));
+        }
+        assert.equal(rec?.state, 'running', JSON.stringify(rec));
+        // Where IPv6 loopback exists, a foreign server on [::1]:<same port> does not conflict with the
+        // child's 127.0.0.1 bind and would answer a `localhost` URL that resolves to ::1 first.
+        const v6 = await ipv6LoopbackAvailable();
+        if (v6) foreign.push(await startFakeServer('::1', mPort, 'candidate-model'));
+        else console.log('    (no IPv6 loopback on this host: the [::1] impersonator is not started; canonical URL use is still asserted)');
+
+        const evalBody = {
+          backend: 'llama-server',
+          candidateBaseUrl: `http://localhost:${mPort}`,
+          candidateModel: 'candidate-model',
+          candidateQualificationReportId: state.candidateReportId,
+          baselineBaseUrl: model.baseUrl,
+          baselineModel: 'baseline-model',
+          baselineQualificationReportId: state.baselineReportId,
+        };
+        chatCalls.length = 0;
+        const evaluated = await api(port, 'POST', `/api/forge/runs/${state.runId}/evaluate`, evalBody);
+        assert.equal(evaluated.status, 200, evaluated.text);
+        const identity = evaluated.json.report.endpointIdentity;
+        assert.equal(identity.kind, 'verified_managed_server', JSON.stringify(identity));
+        assert.equal(identity.serverId, serverId);
+        const candidateCalls = chatCalls.filter((u) => new URL(u).port === String(mPort));
+        assert.ok(candidateCalls.length > 0, 'candidate chat calls were made');
+        assert.ok(
+          candidateCalls.every((u) => u.startsWith(`http://127.0.0.1:${mPort}/`)),
+          `every candidate call used the canonical managed URL: ${[...new Set(candidateCalls)].join(', ')}`,
+        );
+        const managedStats = (await (await fetch(`http://127.0.0.1:${mPort}/__stats`)).json()) as { pid: number; chatCompletions: number };
+        assert.equal(managedStats.pid, rec!.pid);
+        assert.equal(managedStats.chatCompletions, candidateCalls.length, 'the managed child answered every candidate call');
+        if (v6) {
+          const impostor = (await (await fetch(`http://[::1]:${mPort}/__stats`)).json()) as { chatCompletions: number };
+          assert.equal(impostor.chatCompletions, 0, 'the [::1] impersonator answered nothing');
+        }
+
+        // The server is replaced mid-evaluation: crash after the suite, a foreign server takes the
+        // port with the same alias. The report must not be sealed.
+        const reportsDir = join(stateDir, 'selfforge-reports');
+        const reportsBefore = existsSync(reportsDir) ? readdirSync(reportsDir).length : 0;
+        afterAbSuite.fn = async () => {
+          afterAbSuite.fn = undefined;
+          await fetch(`http://127.0.0.1:${mPort}/__crash`, { method: 'POST' }).catch(() => undefined);
+          for (let i = 0; i < 100; i++) {
+            try {
+              process.kill(rec!.pid, 0);
+              await new Promise((r) => setTimeout(r, 50));
+            } catch {
+              break;
+            }
+          }
+          foreign.push(await startFakeServer('127.0.0.1', mPort, 'candidate-model'));
+        };
+        const replaced = await api(port, 'POST', `/api/forge/runs/${state.runId}/evaluate`, evalBody);
+        assert.equal(replaced.status, 409, replaced.text);
+        assert.equal(replaced.json.code, 'FORGE_ENDPOINT_IDENTITY_CHANGED');
+        assert.match(replaced.json.error, /no report was stored/);
+        const reportsAfter = existsSync(reportsDir) ? readdirSync(reportsDir).length : 0;
+        assert.equal(reportsAfter, reportsBefore, 'no evaluation report was sealed');
+      } finally {
+        afterAbSuite.fn = undefined;
+        if (serverId) await api(port, 'POST', '/api/forge/servers/stop', { serverId }).catch(() => undefined);
+        for (const f of foreign) f.kill('SIGKILL');
       }
     });
 
