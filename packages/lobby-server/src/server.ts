@@ -9611,6 +9611,31 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       res.end(raw);
     };
 
+    // ── Server-resolved Workbench capabilities (Sprint 37.1.0 / PR 1 of 3) ──
+    // Hosted surfaces strictly deny local execution, PTY, CLI writes, training, and local signing.
+    if ((path === '/api/workbench/capabilities' || path === '/panel/api/workbench/capabilities') && req.method === 'GET') {
+      res.writeHead(200, {
+        'content-type': 'application/json; charset=utf-8',
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+      });
+      res.end(JSON.stringify({
+        ok: true,
+        surface: 'hosted',
+        desktopMode: false,
+        defaultSurface: 'legacy',
+        workbenchUiAvailable: false,
+        legacyFallbackPath: '/panel/?legacy=1',
+        localExecutionAllowed: false,
+        ptyAllowed: false,
+        cliConfigWriteAllowed: false,
+        localTrainingAllowed: false,
+        localSigningAllowed: false,
+        strictScriptCsp: true,
+      }));
+      return;
+    }
+
     // ── Hosted full Agent OS Panel ──
     if (path === '/panel' || path === '/panel/' || path.startsWith('/panel/')) {
       const panelDir = resolve(fileURLToPath(import.meta.url), '../../../../agent-os-panel');

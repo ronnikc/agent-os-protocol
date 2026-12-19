@@ -1,0 +1,115 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+  --wb-bg: #070d1a;
+  --wb-surface: #0d1629;
+  --wb-surface-2: #121e36;
+  --wb-surface-hover: #182644;
+  --wb-border: rgba(148, 163, 184, 0.2);
+  --wb-border-strong: rgba(148, 163, 184, 0.34);
+  --wb-text: #eef2ff;
+  --wb-text-muted: #9fb0cc;
+  --wb-accent: #22d3ee;
+  --wb-accent-ink: #041b22;
+  --wb-success: #34d399;
+  --wb-warn: #fbbf24;
+  --wb-danger: #fb7185;
+  --wb-focus: #38bdf8;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --wb-bg: #f4f7fb;
+  --wb-surface: #ffffff;
+  --wb-surface-2: #edf2f8;
+  --wb-surface-hover: #e2e9f3;
+  --wb-border: rgba(15, 23, 42, 0.14);
+  --wb-border-strong: rgba(15, 23, 42, 0.26);
+  --wb-text: #0f172a;
+  --wb-text-muted: #475569;
+  --wb-accent: #0284c7;
+  --wb-accent-ink: #ffffff;
+  --wb-success: #047857;
+  --wb-warn: #b45309;
+  --wb-danger: #be123c;
+  --wb-focus: #0284c7;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  height: 100%;
+  background: var(--wb-bg);
+  color: var(--wb-text);
+  font-family: "Inter", system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+code,
+pre,
+.font-mono {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+:focus-visible {
+  outline: 2px solid var(--wb-focus);
+  outline-offset: 2px;
+}
+
+.wb-panel {
+  background: var(--wb-surface);
+  border-color: var(--wb-border);
+}
+
+.wb-panel-alt {
+  background: var(--wb-surface-2);
+  border-color: var(--wb-border);
+}
+
+.wb-muted {
+  color: var(--wb-text-muted);
+}
+
+.wb-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  border-radius: 0.5rem;
+  border: 1px solid var(--wb-border);
+  background: var(--wb-surface-2);
+  color: var(--wb-text);
+  font-size: 0.78rem;
+  font-weight: 500;
+  line-height: 1;
+  padding: 0.45rem 0.7rem;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, opacity 120ms ease;
+}
+
+.wb-btn:hover:not(:disabled) {
+  background: var(--wb-surface-hover);
+  border-color: var(--wb-border-strong);
+}
+
+.wb-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.wb-btn-accent {
+  background: var(--wb-accent);
+  color: var(--wb-accent-ink);
+  border-color: transparent;
+}
+
+.wb-btn-accent:hover:not(:disabled) {
+  filter: brightness(1.06);
+  background: var(--wb-accent);
+}

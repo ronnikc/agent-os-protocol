@@ -33,6 +33,7 @@ jobs:
         run: |
           npm ci
           npm run build-sdk
+          npm run build-workbench-ui
           npm run build-desktop-sidecar
       - uses: dtolnay/rust-toolchain@stable
       - name: Install Linux Tauri v2 system dependencies

@@ -52,6 +52,7 @@ jobs:
         run: |
           npm ci
           npm run build-sdk
+          npm run build-workbench-ui
           npm run build-desktop-sidecar
 
       - name: Fetch SHA-256-verified bundled Node.js 22 runtime (${{ matrix.target }})
