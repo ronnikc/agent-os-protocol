@@ -8,6 +8,22 @@
     <language>en-us</language>
     <lastBuildDate>Sat, 19 Dec 2026 12:00:00 GMT</lastBuildDate>
     <item>
+      <title>Agent OS Protocol v5.1.0: Compiled React 19 Workbench, Hardened PR Publisher &amp; MCP Gateway, 135×135×28 Roster &amp; Fizzl FZTI v4 Mainnet PQ Replay</title>
+      <link>https://agent-os-protocol.com/news/v5.1.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v5.1.0.html</guid>
+      <pubDate>Sat, 19 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v5.1.0 delivers Sprint 37.1.0 of Phase 37 alongside Concordium mainnet post-quantum anchor interoperability: ships a compiled zero-CDN React 19 Workbench UI (keeping the legacy panel as default on / with ?legacy=1 pending installed offline desktop verification), an isolated exact-tree hunk publisher with trusted-signer-verified DecisionReceipts and real GitHub PR creation, a shared unified MCP gateway powering both the Workbench and agent-os connect across all 7 real client configs, hardened pipe-backed scoped shell sessions and companion grants, the 135 × 135 × 28 catalog pack, and deterministic offline replay of Fizzl’s FZTI v4 ML-DSA-65 Concordium mainnet anchor. Desktop and local developers get a fast, strict-CSP React 19 review workbench that publishes only exact approved hunks, refuses forged self-signed receipts, configures real local MCP clients safely with rollback, and independently verifies post-quantum mainnet anchors offline.</description>
+      <category>v5.1.0</category>
+      <category>Workbench</category>
+      <category>React 19</category>
+      <category>MCP</category>
+      <category>Security</category>
+      <category>Post-Quantum</category>
+      <category>ML-DSA-65</category>
+      <category>Concordium</category>
+      <category>Fizzl</category>
+    </item>
+    <item>
       <title>Agent OS Protocol v5.0.1: Strict RFC 7493 Noncharacter Rejection, Complete HTTP 413 Wire Flushing, USDR Removal &amp; Clear Non-Custodial / Operator Custody Disclosure</title>
       <link>https://agent-os-protocol.com/news/v5.0.1.html</link>
       <guid isPermaLink="true">https://agent-os-protocol.com/news/v5.0.1.html</guid>

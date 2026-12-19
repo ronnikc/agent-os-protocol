@@ -3,7 +3,7 @@
 
 # Sprint 37.1.0 — Desktop Workbench Renaissance & Feature Maturation (`v5.1.0` / `AO-37A`)
 
-**Status:** Planning Draft (awaiting Phase 37 approval)
+**Status:** Delivered in `v5.1.0` (PRs #666–#668, #670; legacy `/` default preserved pending installed offline desktop verification; pipe-backed scoped shell sessions shipped in place of native `xterm.js` PTY — native `xterm.js` PTY & p95 latency evidence tracked as follow-up)
 **Target Release:** `v5.1.0`
 **Catalog Milestone:** `134 × 134 × 28` → `135 × 135 × 28`
 
