@@ -44,6 +44,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { BlockList, isIP } from 'node:net';
 import { homedir } from 'node:os';
 import { isAbsolute, join, parse as parsePath, posix as posixPath, resolve as resolvePath, sep } from 'node:path';
 import {
@@ -98,6 +99,10 @@ export const CONTROLLER_INVALID_REQUEST_CODE = 'CONTROLLER_INVALID_REQUEST' as c
 export const CONTROLLER_SCREENSHOT_REFUSED_CODE = 'CONTROLLER_SCREENSHOT_REFUSED' as const;
 export const NO_TRUSTED_SIGNERS_CONFIGURED_CODE = 'NO_TRUSTED_SIGNERS_CONFIGURED' as const;
 export const CONTROLLER_KILL_SWITCH_ACTIVE_CODE = KILL_SWITCH_ACTIVE_CODE;
+/** No OS sandbox is available for local terminal commands (and no explicit unsandboxed opt-in). */
+export const TERMINAL_SANDBOX_UNAVAILABLE_CODE = 'SANDBOX_UNAVAILABLE' as const;
+/** Action name the per-action proxy token authorises when a session has `proxyScopes`. */
+export const CONTROLLER_TERMINAL_PROXY_ACTION = 'terminal.http' as const;
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -156,6 +161,8 @@ export interface TargetSessionView {
 export interface TargetSessionDetail extends TargetSessionView {
   grantSeq: number;
   terminalRoot: string | null;
+  terminalHostRoot: string | null;
+  proxyScopes: string[];
   optInScreenshots: boolean;
   auditRetentionMs: number;
   takeoverLatencyMs: number | null;
@@ -293,14 +300,23 @@ export interface BrowserDriver {
   run(req: BrowserDriverRequest): Promise<BrowserDriverResult>;
 }
 
+export type TerminalNetworkMode = 'isolated' | 'proxy-socket-only';
+
 export interface TerminalExecRequest {
   sessionId: string;
   command: string;
   args: string[];
+  /** Local: host path. Backends: path inside the backend (e.g. `/workspace/sub`). */
   cwd: string;
   env: Record<string, string>;
   timeoutMs: number;
   signal: AbortSignal;
+  /** Session terminal root (same coordinate space as `cwd`). */
+  root?: string;
+  /** Validated host directory a host-mounting backend (Docker) binds at its container root. */
+  hostRoot?: string;
+  /** Network the command may use: `isolated` unless the session has proxy scopes. */
+  network?: { mode: TerminalNetworkMode; proxySocketPath?: string; proxyUrl?: string };
 }
 
 export interface TerminalExecResult {
@@ -312,14 +328,56 @@ export interface TerminalExecResult {
   stderr: string;
   /** Process-group id the executor killed/reaped (diagnostic). */
   pid?: number;
+  /** The remote backend lost connectivity / paused itself: the session must pause (fresh grant on hand back). */
+  backendPaused?: boolean;
 }
 
-export type TerminalExecutorFn = (req: TerminalExecRequest) => Promise<TerminalExecResult>;
+/** What the local terminal sandbox enforces (reported honestly in the Panel status). */
+export interface TerminalSandboxStatus {
+  driver: 'linux-bwrap' | 'macos-seatbelt' | 'windows-argv-guard' | 'unsandboxed-host' | 'unavailable' | 'custom';
+  available: boolean;
+  filesystemConfined: boolean;
+  secretMasking: boolean;
+  networkConfined: boolean;
+  detail: string;
+}
+
+/** A launch plan produced by an OS sandbox (`createOsTerminalSandbox` in `@agent-os/local-sandbox`). */
+export interface TerminalSandboxLaunch {
+  command: string;
+  args: string[];
+  cwd: string;
+  env: Record<string, string>;
+  networkMode: 'isolated' | 'proxy-socket-only' | 'unrestricted';
+  cleanup?: () => void;
+}
+
+export interface TerminalSandbox {
+  readonly status: TerminalSandboxStatus;
+  /** Throws (refusing the launch) when the command cannot be confined. */
+  prepare(req: { command: string; args: string[]; cwd: string; env: Record<string, string>; root?: string; network?: TerminalExecRequest['network'] }): TerminalSandboxLaunch;
+}
+
+export type TerminalExecutorFn = ((req: TerminalExecRequest) => Promise<TerminalExecResult>) & {
+  /** Set by {@link createLocalTerminalExecutor}; custom executors are reported as `custom`. */
+  sandboxStatus?: TerminalSandboxStatus;
+};
 
 /** A configured non-host target. Without one, `docker` / `noca-openshell` sessions are refused (501). */
 export interface TargetBackendDriver {
   /** Runs commands INSIDE the backend — never on the host. */
   terminalExecutor?: TerminalExecutorFn;
+  /**
+   * The backend binds a validated HOST directory (the session `terminalRoot`, which must be inside
+   * the workspace) at `containerRoot`; commands, cwd and policy then use the container path.
+   */
+  hostWorkspaceMount?: { containerRoot: string };
+  /** The backend runs a local process (e.g. the docker CLI): build + verify the zero-credential env and issue the per-action token. */
+  runsLocalProcess?: boolean;
+  /** The backend can carry the credential proxy into its isolated network (session `proxyScopes`). */
+  supportsProxyScopes?: boolean;
+  /** Called after hand back minted a fresh grant (remote backends resume only then). */
+  onFreshGrant?: (sessionId: string) => void;
   computerDriver?: ComputerDriver;
   browserDriver?: BrowserDriver;
   remoteKill?: (sessionId: string, localSuspendedAt: string) => Promise<boolean>;
@@ -917,11 +975,28 @@ function killProcessTree(child: ChildProcess, sig: NodeJS.Signals): void {
  * so timeout/abort/kill signal every descendant; Windows: `taskkill /T /F`.
  * Resolves promptly on timeout/abort (does not wait for inherited pipes).
  */
-export function createLocalTerminalExecutor(): TerminalExecutorFn {
-  return (req) =>
+export const UNSANDBOXED_HOST_TERMINAL_STATUS: TerminalSandboxStatus = {
+  driver: 'unsandboxed-host',
+  available: true,
+  filesystemConfined: false,
+  secretMasking: false,
+  networkConfined: false,
+  detail: 'UNSANDBOXED: commands run directly on the host (explicit operator opt-in). Only the allowlist, zero-credential env and process-group kill apply.',
+};
+
+/**
+ * Local terminal executor. With `sandbox` (see `createOsTerminalSandbox` in
+ * `@agent-os/local-sandbox`) every command is launched through the OS sandbox plan; a plan that
+ * cannot be built refuses the launch (`spawn_error`) — it never falls back to the host. Without
+ * `sandbox` the command runs directly on the host: use only behind an explicit opt-in.
+ */
+export function createLocalTerminalExecutor(options: { sandbox?: TerminalSandbox } = {}): TerminalExecutorFn {
+  const sandbox = options.sandbox;
+  const fn: TerminalExecutorFn = (req) =>
     new Promise<TerminalExecResult>((resolveExec) => {
       const isWin = process.platform === 'win32';
       let child: ChildProcess;
+      let cleanup: (() => void) | undefined;
       let stdout = '';
       let stderr = '';
       let settled = false;
@@ -933,8 +1008,44 @@ export function createLocalTerminalExecutor(): TerminalExecutorFn {
         settled = true;
         for (const t of timers) clearTimeout(t);
         req.signal.removeEventListener('abort', onAbort);
+        try {
+          cleanup?.();
+        } catch {
+          // best effort
+        }
         resolveExec({ ...res, stdout, stderr, ...(child?.pid ? { pid: child.pid } : {}) });
       };
+
+      let launch: { command: string; args: string[]; cwd: string; env: Record<string, string> } = {
+        command: req.command,
+        args: req.args,
+        cwd: req.cwd,
+        env: req.env,
+      };
+      if (sandbox) {
+        try {
+          const plan = sandbox.prepare({
+            command: req.command,
+            args: req.args,
+            cwd: req.cwd,
+            env: req.env,
+            ...(req.root ? { root: req.root } : {}),
+            ...(req.network ? { network: req.network } : {}),
+          });
+          launch = plan;
+          cleanup = plan.cleanup;
+        } catch (err) {
+          resolveExec({
+            exitCode: null,
+            signal: null,
+            exitStatus: 'spawn_error',
+            timedOut: false,
+            stdout: '',
+            stderr: err instanceof Error ? err.message : String(err),
+          });
+          return;
+        }
+      }
 
       if (isWin) {
         try {
@@ -953,15 +1064,20 @@ export function createLocalTerminalExecutor(): TerminalExecutorFn {
       }
 
       try {
-        child = spawn(req.command, req.args, {
-          cwd: req.cwd,
-          env: req.env,
+        child = spawn(launch.command, launch.args, {
+          cwd: launch.cwd,
+          env: launch.env,
           shell: false,
           windowsHide: true,
           detached: !isWin,
           stdio: ['ignore', 'pipe', 'pipe'],
         });
       } catch (err) {
+        try {
+          cleanup?.();
+        } catch {
+          // best effort
+        }
         resolveExec({
           exitCode: null,
           signal: null,
@@ -1045,9 +1161,9 @@ export function createLocalTerminalExecutor(): TerminalExecutorFn {
       timer.unref?.();
       timers.push(timer);
     });
+  fn.sandboxStatus = sandbox ? { ...sandbox.status } : { ...UNSANDBOXED_HOST_TERMINAL_STATUS };
+  return fn;
 }
-
-const defaultTerminalExecutor = createLocalTerminalExecutor();
 
 // ---------------------------------------------------------------------------
 // Manager internals
@@ -1059,6 +1175,8 @@ interface PreparedTerminalEnv {
   env: Record<string, string>;
   token: string | null;
   tokenSessionId: string | null;
+  proxyUrl: string | null;
+  proxySocketPath: string | null;
 }
 
 /** Removes a per-action proxy token from captured child output (broker redaction + literal scrub). */
@@ -1110,6 +1228,10 @@ interface InternalTargetSession {
   appAllowlist: string[];
   allowedOrigins: string[];
   terminalRoot: string | null;
+  /** Host directory a host-mounting backend binds at `terminalRoot` (Docker); null otherwise. */
+  terminalHostRoot: string | null;
+  /** Session proxy scopes (normalised https origins, subset of the operator allowlist). */
+  proxyScopes: string[];
   status: ControllerSessionStatus;
   connected: boolean;
   grantSeq: number;
@@ -1156,8 +1278,17 @@ export interface UnifiedTargetControllerManagerOptions {
   computerDriver?: ComputerDriver;
   /** CDP driver. Without one, browser actions are recorded only (`recorded_only`). */
   browserDriver?: BrowserDriver;
-  /** Local terminal executor (defaults to the argv-only process-group executor). */
+  /**
+   * Local terminal executor. There is NO default: without one, `local-os-sandbox` terminal
+   * sessions are refused with `501 SANDBOX_UNAVAILABLE` (never an unsandboxed host spawn). Pass
+   * `createLocalTerminalExecutor({ sandbox: createOsTerminalSandbox() })` for the OS sandbox, or
+   * `createLocalTerminalExecutor()` only behind an explicit unsandboxed opt-in.
+   */
   terminalExecutor?: TerminalExecutorFn;
+  /** Status reported when no executor is configured (e.g. why the OS sandbox is unavailable). */
+  terminalSandboxStatus?: TerminalSandboxStatus;
+  /** Active workspace: local and host-mounted (Docker) terminal roots must resolve inside it. */
+  getWorkspaceRoot?: () => string;
   /** Non-host backends. Missing entries make `docker` / `noca-openshell` sessions fail with 501. */
   backends?: Partial<Record<Exclude<TargetBackendKind, 'local-os-sandbox'>, TargetBackendDriver>>;
   /** Terminal binary allowlist (bare basenames). Defaults to {@link DEFAULT_TERMINAL_ALLOWLIST}. */
@@ -1173,10 +1304,17 @@ export interface UnifiedTargetControllerManagerOptions {
    * command settles, redacted from output/audit, and each spawn's env verification is recorded.
    */
   credentialBroker?: SandboxCredentialBroker & { endTurn?: (sessionIdOrToken: string) => boolean };
-  /** Proxy scope for per-action terminal tokens. Default: no hosts / no actions (the token authorises nothing). */
-  /** Explicit opt-in proxy scopes (defaults strictly to `[]`; wildcard `'*'` is refused). */
+  /**
+   * Operator allowlist of proxy scopes (exact https origins, see {@link normalizeProxyScope}).
+   * Default `[]`. A session opts into a subset with `startSession({ proxyScopes })`; a session with
+   * scopes gets `proxy-socket-only` network and a per-action token whose `allowedHosts` are the
+   * scope hosts. Scopes are hosts for the credential proxy, never actions.
+   */
   proxyScopes?: readonly string[];
-  terminalProxyScope?: { allowedHosts?: readonly string[]; allowedActions?: readonly string[] };
+  /** Permit loopback / private IP-literal scopes (default false). */
+  allowPrivateProxyScopes?: boolean;
+  /** Overrides the actions a scoped token authorises (default `[CONTROLLER_TERMINAL_PROXY_ACTION]`). */
+  terminalProxyScope?: { allowedActions?: readonly string[] };
   /** Host env the zero-credential terminal env is built from (allowlist + value checks). Default `process.env`. */
   hostEnv?: () => Record<string, string | undefined>;
   now?: () => number;
@@ -1217,6 +1355,61 @@ export function normalizeAllowedOrigin(raw: unknown): string {
   if (u.username || u.password) invalid(`Origin '${s}' must not contain credentials.`);
   if ((u.pathname && u.pathname !== '/') || u.search || u.hash) invalid(`'${s}' must be an origin (scheme://host[:port]) without a path.`);
   return u.origin;
+}
+
+const PRIVATE_SCOPE_BLOCKLIST = (() => {
+  const b = new BlockList();
+  for (const [net, prefix] of [
+    ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12],
+    ['192.0.0.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15], ['224.0.0.0', 4], ['240.0.0.0', 4],
+  ] as const) b.addSubnet(net, prefix, 'ipv4');
+  for (const [net, prefix] of [['::', 128], ['::1', 128], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8], ['::ffff:0:0', 96]] as const) b.addSubnet(net, prefix, 'ipv6');
+  return b;
+})();
+const METADATA_SCOPE_HOSTS = new Set(['metadata.google.internal', 'metadata', 'instance-data', 'metadata.azure.com']);
+
+/**
+ * Normalise one credential-proxy scope: an EXACT https origin (`https://api.example.com[:port]`).
+ * Refused: other schemes, userinfo, any path/query/fragment, wildcards, `localhost` /
+ * `*.localhost`, cloud metadata names and — unless `allowPrivate` — loopback / private /
+ * link-local / CGNAT / multicast IP literals. Returns the canonical origin (lowercase host,
+ * default port dropped).
+ */
+export function normalizeProxyScope(raw: unknown, options: { allowPrivate?: boolean } = {}): string {
+  if (typeof raw !== 'string' || !raw.trim()) invalid('proxyScopes entries must be non-empty strings.');
+  const s = (raw as string).trim();
+  if (s.length > 255) invalid('proxyScopes entries must be at most 255 characters.');
+  if (/[*?#@\s\\]/.test(s)) invalid(`proxyScope '${s.slice(0, 64)}' must be an exact https origin (no wildcard, userinfo, query or fragment).`);
+  let u: URL;
+  try {
+    u = new URL(s);
+  } catch {
+    invalid(`proxyScope '${s.slice(0, 64)}' is not a valid URL.`);
+  }
+  if (u.protocol !== 'https:') invalid(`proxyScope '${s.slice(0, 64)}' must use https.`);
+  if (u.username || u.password) invalid(`proxyScope '${s.slice(0, 64)}' must not contain credentials.`);
+  if (u.pathname !== '/' || u.search || u.hash || /^https:\/\/[^/]+\/./i.test(s)) {
+    invalid(`proxyScope '${s.slice(0, 64)}' must be an origin (https://host[:port]) without a path.`);
+  }
+  const host = u.hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '').toLowerCase();
+  if (!host) invalid('proxyScope host is empty.');
+  if (METADATA_SCOPE_HOSTS.has(host)) invalid(`proxyScope host '${host}' is a cloud metadata address.`);
+  const family = isIP(host);
+  if (family) {
+    if (host === '169.254.169.254' || host === 'fd00:ec2::254') invalid(`proxyScope host '${host}' is a cloud metadata address.`);
+    if (!options.allowPrivate && PRIVATE_SCOPE_BLOCKLIST.check(host, family === 6 ? 'ipv6' : 'ipv4')) {
+      invalid(`proxyScope '${host}' is a loopback/private/link-local address (explicit allowPrivate required).`);
+    }
+  } else {
+    if (!options.allowPrivate && (host === 'localhost' || host.endsWith('.localhost'))) invalid(`proxyScope '${host}' is loopback (explicit allowPrivate required).`);
+    if (!/^[a-z0-9.-]+$/.test(host) || (!host.includes('.') && !options.allowPrivate)) invalid(`proxyScope host '${host.slice(0, 64)}' must be a fully-qualified DNS name.`);
+  }
+  return u.origin;
+}
+
+/** Hostname of a normalised scope origin, as the credential proxy's `allowedHosts` expects it. */
+export function proxyScopeHost(origin: string): string {
+  return new URL(origin).hostname.replace(/^\[|\]$/g, '').toLowerCase();
 }
 
 function normalizeAppAllowlist(raw: unknown): string[] {
@@ -1319,56 +1512,8 @@ export function createCdpBrowserDriverFromEnv(env: NodeJS.ProcessEnv = process.e
   };
 }
 
-/**
- * Opt-in Docker target backend from `AGENT_OS_CONTROLLER_DOCKER_ENABLED=1` and
- * `AGENT_OS_CONTROLLER_DOCKER_IMAGE`. Returns `undefined` when disabled/unconfigured so
- * `docker` sessions honestly refuse with `501 CONTROLLER_BACKEND_UNAVAILABLE` (zero host fallback).
- */
-export function createDockerBackendFromEnv(env: NodeJS.ProcessEnv = process.env): TargetBackendDriver | undefined {
-  if (env.AGENT_OS_CONTROLLER_DOCKER_ENABLED?.trim() !== '1') return undefined;
-  const image = env.AGENT_OS_CONTROLLER_DOCKER_IMAGE?.trim();
-  if (!image || /[\s;&|`$]/.test(image)) return undefined;
-  return {
-    terminalExecutor: (req) =>
-      new Promise<TerminalExecResult>((resolveExec) => {
-        const dockerArgs = [
-          'run', '--rm', '--network=none', '--read-only',
-          '--cap-drop=ALL', '--security-opt=no-new-privileges',
-          '-v', `${req.cwd}:/workspace:rw`, '-w', '/workspace',
-          image, req.command, ...req.args,
-        ];
-        const child = spawn('docker', dockerArgs, {
-          env: req.env,
-          shell: false,
-          windowsHide: true,
-          stdio: ['ignore', 'pipe', 'pipe'],
-        });
-        let stdout = '';
-        let stderr = '';
-        let settled = false;
-        const finish = (r: Omit<TerminalExecResult, 'stdout' | 'stderr'>) => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          resolveExec({ ...r, stdout, stderr });
-        };
-        const timer = setTimeout(() => {
-          child.kill('SIGKILL');
-          finish({ exitCode: null, signal: 'SIGKILL', exitStatus: 'timed_out', timedOut: true });
-        }, req.timeoutMs);
-        req.signal.addEventListener('abort', () => {
-          child.kill('SIGKILL');
-          finish({ exitCode: null, signal: 'SIGKILL', exitStatus: 'aborted', timedOut: false });
-        }, { once: true });
-        child.stdout?.on('data', (c: Buffer) => { if (stdout.length < MAX_CAPTURE_BYTES) stdout += c.toString('utf8'); });
-        child.stderr?.on('data', (c: Buffer) => { if (stderr.length < MAX_CAPTURE_BYTES) stderr += c.toString('utf8'); });
-        child.on('error', () => finish({ exitCode: null, signal: null, exitStatus: 'spawn_error', timedOut: false }));
-        child.on('exit', (code, signal) =>
-          finish({ exitCode: code, signal: signal ?? null, exitStatus: signal ? 'signalled' : 'exited', timedOut: false }),
-        );
-      }),
-  };
-}
+// Docker target backend: hardened `docker run` (see docker-target-backend.ts).
+export { createDockerBackendFromEnv, validateDockerImageRef, DOCKER_CONTAINER_WORKSPACE } from './docker-target-backend.js';
 
 /**
  * Opt-in OS Computer Controller driver (`AGENT_OS_COMPUTER_DRIVER`).
@@ -1413,13 +1558,17 @@ export class UnifiedTargetControllerManager {
   private readonly getTrustedSignerKeys: () => string[];
   private readonly computerDriver?: ComputerDriver;
   private readonly browserDriver?: BrowserDriver;
-  private readonly terminalExecutor: TerminalExecutorFn;
+  private readonly terminalExecutor: TerminalExecutorFn | null;
+  private readonly terminalSandboxStatus: TerminalSandboxStatus;
+  private readonly getWorkspaceRoot?: () => string;
+  private readonly operatorProxyScopes: readonly string[];
   private readonly backends: Partial<Record<Exclude<TargetBackendKind, 'local-os-sandbox'>, TargetBackendDriver>>;
   private readonly terminalAllowlist: ReadonlySet<string>;
   private readonly trustedExecutables: readonly string[];
   private readonly killSwitch?: KillSwitchController;
   private readonly credentialBroker?: SandboxCredentialBroker & { endTurn?: (sessionIdOrToken: string) => boolean };
-  private readonly terminalProxyScope: { allowedHosts: string[]; allowedActions: string[] };
+  private readonly terminalProxyActions: string[];
+  private readonly allowPrivateProxyScopes: boolean;
   private readonly hostEnv: () => Record<string, string | undefined>;
   private readonly unsubscribeKillSwitch?: () => void;
   private readonly now: () => number;
@@ -1439,46 +1588,35 @@ export class UnifiedTargetControllerManager {
     this.getTrustedSignerKeys = options.getTrustedSignerKeys;
     this.computerDriver = options.computerDriver;
     this.browserDriver = options.browserDriver;
-    this.terminalExecutor = options.terminalExecutor ?? defaultTerminalExecutor;
+    this.terminalExecutor = options.terminalExecutor ?? null;
+    this.terminalSandboxStatus = options.terminalExecutor
+      ? { ...(options.terminalExecutor.sandboxStatus ?? { driver: 'custom', available: true, filesystemConfined: false, secretMasking: false, networkConfined: false, detail: 'Custom terminal executor.' }) }
+      : { ...(options.terminalSandboxStatus ?? { driver: 'unavailable', available: false, filesystemConfined: false, secretMasking: false, networkConfined: false, detail: 'No sandboxed terminal executor is configured.' }), available: false };
+    this.getWorkspaceRoot = options.getWorkspaceRoot;
     this.backends = { ...(options.backends ?? {}) };
     this.terminalAllowlist = new Set((options.terminalAllowlist ?? DEFAULT_TERMINAL_ALLOWLIST).map((b) => normalizeTerminalBinary(b)).filter(Boolean));
     this.trustedExecutables = options.trustedExecutables ?? [process.execPath];
     this.killSwitch = options.killSwitch;
     this.credentialBroker = options.credentialBroker;
-    const rawProxyScopes = options.proxyScopes ?? [];
-    for (const sc of rawProxyScopes) {
-      if (typeof sc !== 'string' || !sc.trim() || sc.trim() === '*' || sc.includes('*')) {
+    const allowPrivate = options.allowPrivateProxyScopes === true;
+    this.allowPrivateProxyScopes = allowPrivate;
+    const scopes: string[] = [];
+    for (const sc of options.proxyScopes ?? []) {
+      const n = normalizeProxyScope(sc, { allowPrivate });
+      if (!scopes.includes(n)) scopes.push(n);
+    }
+    this.operatorProxyScopes = scopes;
+    const actions = options.terminalProxyScope?.allowedActions ?? [CONTROLLER_TERMINAL_PROXY_ACTION];
+    for (const a of actions) {
+      if (typeof a !== 'string' || !a.trim() || a.includes('*')) {
         throw new TargetControllerError(
           CONTROLLER_INVALID_REQUEST_CODE,
-          `Invalid proxyScope '${String(sc).slice(0, 64)}': wildcard scopes are forbidden; defaults strictly to empty [].`,
+          `Invalid terminalProxyScope.allowedActions entry '${String(a).slice(0, 64)}': wildcard / empty actions are forbidden.`,
           400,
         );
       }
     }
-    const rawAllowedHosts = options.terminalProxyScope?.allowedHosts ?? [];
-    const rawAllowedActions = options.terminalProxyScope?.allowedActions ?? rawProxyScopes;
-    for (const h of rawAllowedHosts) {
-      if (typeof h === 'string' && h.includes('*')) {
-        throw new TargetControllerError(
-          CONTROLLER_INVALID_REQUEST_CODE,
-          `Invalid terminalProxyScope.allowedHosts entry '${h}': wildcard hosts are forbidden.`,
-          400,
-        );
-      }
-    }
-    for (const a of rawAllowedActions) {
-      if (typeof a === 'string' && a.includes('*')) {
-        throw new TargetControllerError(
-          CONTROLLER_INVALID_REQUEST_CODE,
-          `Invalid terminalProxyScope.allowedActions entry '${a}': wildcard actions are forbidden.`,
-          400,
-        );
-      }
-    }
-    this.terminalProxyScope = {
-      allowedHosts: [...rawAllowedHosts],
-      allowedActions: [...rawAllowedActions],
-    };
+    this.terminalProxyActions = [...actions];
     this.hostEnv = options.hostEnv ?? (() => process.env);
     this.now = options.now ?? (() => Date.now());
     this.maxAuditEntries = options.maxAuditEntries ?? DEFAULT_MAX_AUDIT_ENTRIES;
@@ -1571,6 +1709,11 @@ export class UnifiedTargetControllerManager {
         appAllowlist: Array.isArray(raw.appAllowlist) ? (raw.appAllowlist as unknown[]).filter((a): a is string => typeof a === 'string') : [],
         allowedOrigins,
         terminalRoot: typeof raw.terminalRoot === 'string' ? raw.terminalRoot : null,
+        terminalHostRoot: typeof raw.terminalHostRoot === 'string' ? raw.terminalHostRoot : null,
+        // Re-checked against the CURRENT operator allowlist: a narrowed allowlist narrows restored sessions.
+        proxyScopes: (Array.isArray(raw.proxyScopes) ? (raw.proxyScopes as unknown[]) : []).filter(
+          (o): o is string => typeof o === 'string' && this.operatorProxyScopes.includes(o),
+        ),
         status,
         connected: true,
         grantSeq: typeof raw.grantSeq === 'number' ? raw.grantSeq : 1,
@@ -1618,6 +1761,8 @@ export class UnifiedTargetControllerManager {
         appAllowlist: s.appAllowlist,
         allowedOrigins: s.allowedOrigins,
         terminalRoot: s.terminalRoot,
+        terminalHostRoot: s.terminalHostRoot,
+        proxyScopes: s.proxyScopes,
         status: s.status,
         grantSeq: s.grantSeq,
         optInScreenshots: s.optInScreenshots,
@@ -1802,6 +1947,7 @@ export class UnifiedTargetControllerManager {
     appAllowlist?: unknown;
     allowedOrigins?: unknown;
     terminalRoot?: unknown;
+    proxyScopes?: unknown;
     optInScreenshots?: unknown;
     auditRetentionMs?: unknown;
   }): { session: TargetSessionView; grantId: string } {
@@ -1849,28 +1995,46 @@ export class UnifiedTargetControllerManager {
         501,
       );
     }
+    const backendDriver = local ? null : this.backends[targetBackend as Exclude<TargetBackendKind, 'local-os-sandbox'>] ?? null;
+    const hostMount = backendDriver?.hostWorkspaceMount ?? null;
     let terminalRoot: string | null = null;
+    let terminalHostRoot: string | null = null;
     if (input.terminalRoot !== undefined && input.terminalRoot !== null) {
       if (!controllers.includes('terminal')) invalid('terminalRoot is only valid with the terminal controller.');
       if (typeof input.terminalRoot !== 'string' || !input.terminalRoot.trim()) invalid('terminalRoot must be a non-empty path.');
       const rawRoot = (input.terminalRoot as string).trim();
-      if (local) {
-        if (!isAbsolute(rawRoot)) invalid('terminalRoot must be an absolute path.');
-        let real: string;
-        try {
-          real = realpathSync.native(rawRoot);
-        } catch {
-          invalid('terminalRoot does not exist.');
+      if (local || hostMount) {
+        // Host directory: the local sandbox root, or the directory a backend bind-mounts.
+        const real = this.validateHostTerminalRoot(rawRoot);
+        if (local) {
+          terminalRoot = real;
+        } else {
+          terminalHostRoot = real;
+          terminalRoot = posixPath.normalize(hostMount!.containerRoot);
         }
-        if (!statSync(real).isDirectory()) invalid('terminalRoot must be a directory.');
-        if (real === parsePath(real).root) invalid('terminalRoot must not be a filesystem root.');
-        terminalRoot = real;
       } else {
         if (!posixPath.isAbsolute(rawRoot)) invalid('terminalRoot must be an absolute path inside the backend.');
         terminalRoot = posixPath.normalize(rawRoot);
       }
     } else if (controllers.includes('terminal')) {
       invalid('The terminal controller requires a terminalRoot.');
+    }
+
+    let proxyScopes: string[] = [];
+    if (input.proxyScopes !== undefined && input.proxyScopes !== null) {
+      if (!Array.isArray(input.proxyScopes)) invalid('proxyScopes must be an array of https origins.');
+      if ((input.proxyScopes as unknown[]).length > 32) invalid('proxyScopes supports at most 32 entries.');
+      for (const raw of input.proxyScopes as unknown[]) {
+        const n = normalizeProxyScope(raw, { allowPrivate: this.allowPrivateProxyScopes });
+        if (!this.operatorProxyScopes.includes(n)) {
+          invalid(`proxyScope '${n}' is not in the operator allowlist (AGENT_OS_CONTROLLER_PROXY_SCOPES).`);
+        }
+        if (!proxyScopes.includes(n)) proxyScopes.push(n);
+      }
+      if (proxyScopes.length > 0 && !controllers.includes('terminal')) invalid('proxyScopes are only valid with the terminal controller.');
+      if (proxyScopes.length > 0 && !local && !backendDriver?.supportsProxyScopes) {
+        invalid(`Backend '${targetBackend}' cannot carry the credential proxy; proxyScopes are not supported there.`);
+      }
     }
 
     // Capability checks AFTER validation: never fall back to the host.
@@ -1896,6 +2060,13 @@ export class UnifiedTargetControllerManager {
         501,
       );
     }
+    if (local && controllers.includes('terminal') && !this.terminalExecutor) {
+      throw new TargetControllerError(
+        TERMINAL_SANDBOX_UNAVAILABLE_CODE,
+        `No OS sandbox is available for local terminal commands; refusing to run on the host unsandboxed (${this.terminalSandboxStatus.detail})`,
+        501,
+      );
+    }
 
     const sessionId = mintId('tcs_').slice(0, 28);
     const grantId = mintId('tg_');
@@ -1908,6 +2079,8 @@ export class UnifiedTargetControllerManager {
       appAllowlist,
       allowedOrigins,
       terminalRoot,
+      terminalHostRoot,
+      proxyScopes,
       status: 'active',
       connected: true,
       grantSeq: 1,
@@ -1940,6 +2113,50 @@ export class UnifiedTargetControllerManager {
     return { session: this.toView(session), grantId };
   }
 
+  /** What local terminal commands run inside (Panel status; never claims more than is enforced). */
+  getTerminalSandboxStatus(): TerminalSandboxStatus {
+    return { ...this.terminalSandboxStatus };
+  }
+
+  /** True when a non-host backend of this kind is configured (unconfigured ones refuse with 501). */
+  hasBackend(kind: Exclude<TargetBackendKind, 'local-os-sandbox'>): boolean {
+    return Boolean(this.backends[kind]);
+  }
+
+  /** Operator proxy-scope allowlist (normalised origins). */
+  getOperatorProxyScopes(): string[] {
+    return [...this.operatorProxyScopes];
+  }
+
+  /**
+   * A host directory a terminal may use: absolute, existing, a directory (realpath), not a
+   * filesystem root, not the home directory or any ancestor of it, and inside the active
+   * workspace when one is configured.
+   */
+  private validateHostTerminalRoot(rawRoot: string): string {
+    if (!isAbsolute(rawRoot)) invalid('terminalRoot must be an absolute path.');
+    let real: string;
+    try {
+      real = realpathSync.native(rawRoot);
+    } catch {
+      invalid('terminalRoot does not exist.');
+    }
+    if (!statSync(real).isDirectory()) invalid('terminalRoot must be a directory.');
+    if (real === parsePath(real).root) invalid('terminalRoot must not be a filesystem root.');
+    const home = realpathNearest(homedir());
+    if (isPathInside(real, home)) invalid('terminalRoot must not be the home directory or an ancestor of it.');
+    if (this.getWorkspaceRoot) {
+      let ws: string;
+      try {
+        ws = realpathSync.native(this.getWorkspaceRoot());
+      } catch {
+        invalid('The active workspace directory is not available.');
+      }
+      if (!isPathInside(ws, real)) invalid('terminalRoot must resolve inside the active workspace.');
+    }
+    return real;
+  }
+
   getSession(sessionId: string): TargetSessionView {
     return this.toView(this.requireSession(sessionId));
   }
@@ -1950,6 +2167,8 @@ export class UnifiedTargetControllerManager {
       ...this.toView(s),
       grantSeq: s.grantSeq,
       terminalRoot: s.terminalRoot,
+      terminalHostRoot: s.terminalHostRoot,
+      proxyScopes: [...s.proxyScopes],
       optInScreenshots: s.optInScreenshots,
       auditRetentionMs: s.auditRetentionMs,
       takeoverLatencyMs: s.takeoverLatencyMs,
@@ -2412,7 +2631,7 @@ export class UnifiedTargetControllerManager {
       }
       // Local terminal: build + verify the zero-credential child env (and issue the per-action proxy
       // token) LAST, so refused actions never mint tokens. A leak refuses the spawn (403).
-      if (a.controller === 'terminal' && !this.backendFor(s)) terminalEnv = this.prepareTerminalEnv(s);
+      if (a.controller === 'terminal' && (!this.backendFor(s) || this.backendFor(s)?.runsLocalProcess)) terminalEnv = this.prepareTerminalEnv(s);
     } catch (err) {
       const e = err instanceof TargetControllerError ? err : new TargetControllerError(CONTROLLER_INVALID_REQUEST_CODE, err instanceof Error ? err.message : String(err), 400);
       this.pushAudit(s, {
@@ -2523,6 +2742,13 @@ export class UnifiedTargetControllerManager {
             env: terminalEnv ? terminalEnv.env : this.buildTerminalChildEnv(),
             timeoutMs: a.timeoutMs,
             signal: entry.abort.signal,
+            ...(s.terminalRoot ? { root: s.terminalRoot } : {}),
+            ...(s.terminalHostRoot ? { hostRoot: s.terminalHostRoot } : {}),
+            network: {
+              mode: s.proxyScopes.length > 0 ? 'proxy-socket-only' : 'isolated',
+              ...(terminalEnv?.proxySocketPath ? { proxySocketPath: terminalEnv.proxySocketPath } : {}),
+              ...(terminalEnv?.proxyUrl ? { proxyUrl: terminalEnv.proxyUrl } : {}),
+            },
           });
         } finally {
           // The per-action token dies the moment the command settles (exit, timeout, kill, error).
@@ -2533,6 +2759,12 @@ export class UnifiedTargetControllerManager {
           r = { ...r, stdout: scrubToken(r.stdout, tok, this.credentialBroker), stderr: scrubToken(r.stderr, tok, this.credentialBroker) };
         }
         terminalExit = r.exitStatus;
+        if (r.backendPaused && s.status === 'active') {
+          // The remote target paused itself (connectivity / transport policy): pause the session
+          // too. Only an explicit hand back (fresh grant, `onFreshGrant`) resumes it.
+          this.reportDisconnect(s.sessionId);
+          this.reportReconnect(s.sessionId);
+        }
         const outcome: ControllerActionOutcome =
           r.exitStatus === 'exited'
             ? r.exitCode === 0
@@ -2648,8 +2880,9 @@ export class UnifiedTargetControllerManager {
           principalId: 'agent-os-local-operator',
           agentId: s.sessionId,
           target: `controller-session:${s.sessionId}`,
-          allowedHosts: [...this.terminalProxyScope.allowedHosts],
-          allowedActions: [...this.terminalProxyScope.allowedActions],
+          // Scopes are HOSTS for the proxy; with no scopes the token authorises nothing.
+          allowedHosts: s.proxyScopes.map((o) => proxyScopeHost(o)),
+          allowedActions: s.proxyScopes.length > 0 ? [...this.terminalProxyActions] : [],
           ttlMs: 15 * 60 * 1000,
         });
       } catch (err) {
@@ -2669,7 +2902,13 @@ export class UnifiedTargetControllerManager {
     const leaks: SandboxEnvLeak[] = inspection.clean && built.verification.clean ? [] : [...inspection.leaks, ...built.verification.leaks];
     const leakNames = [...new Set(leaks.map((l) => l.name))];
     broker?.recordSandboxEnvVerification({ verifiedAt: new Date(this.now()).toISOString(), leakCount: leakNames.length, source: CONTROLLER_TERMINAL_ENV_SOURCE });
-    const prepared: PreparedTerminalEnv = { env: built.env, token: issued?.token ?? null, tokenSessionId: issued?.sessionId ?? null };
+    const prepared: PreparedTerminalEnv = {
+      env: built.env,
+      token: issued?.token ?? null,
+      tokenSessionId: issued?.sessionId ?? null,
+      proxyUrl: issued?.proxyUrl ?? null,
+      proxySocketPath: issued?.proxySocketPath ?? null,
+    };
     if (leakNames.length > 0) {
       this.endTerminalToken(prepared);
       throw new TargetControllerError(
@@ -2780,6 +3019,11 @@ export class UnifiedTargetControllerManager {
     s.remoteAcknowledged = 'not_applicable';
     this.invalidatePending(s);
     if (s.browserSession && s.browserSession.getMode() === 'human_takeover') s.browserSession.handBackToAgent(options.operatorId ?? 'operator');
+    try {
+      this.backendFor(s)?.onFreshGrant?.(s.sessionId);
+    } catch {
+      // A backend that cannot resume reports failures on the next action.
+    }
     this.pushAudit(s, { controller: 'system', action: 'handback', outcome: 'handback', summary: `fresh grant issued (epoch ${s.grantSeq})` });
     this.persistState();
     return { session: this.toView(s), grantId };

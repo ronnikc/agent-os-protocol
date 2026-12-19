@@ -19,9 +19,10 @@
  */
 
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { accessSync, constants as fsConstants, existsSync, mkdirSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir, platform, tmpdir } from 'node:os';
-import { join, posix, relative, resolve } from 'node:path';
+import { delimiter, dirname, isAbsolute, join, parse as parsePath, posix, relative, resolve, sep } from 'node:path';
 import {
   SANDBOX_PROXY_SOCKET_IN_SANDBOX,
   SANDBOX_SECRET_ENV_NAME_RE,
@@ -35,6 +36,7 @@ import {
   type SandboxCredentialBroker,
   type SandboxNetworkMode,
   type SandboxNetworkReport,
+  type WorkspaceSecretPath,
 } from '@agent-os-protocol/protocol-core';
 
 /** Re-exported for callers that used the original local names (R-43: one definition, in protocol-core). */
@@ -132,6 +134,14 @@ export function buildMacSeatbeltProfile(params: {
   allowNetworkLoopbackOnly?: boolean;
   /** When set with `allowNetworkLoopbackOnly`, only this loopback port (the proxy) is reachable. */
   proxyPort?: number;
+  /** Deny ALL outbound network (terminal `isolated` mode). Wins over `allowNetworkLoopbackOnly`. */
+  denyAllNetwork?: boolean;
+  /** Subpaths whose reads are denied (e.g. the host home), applied before `allowReadSubpaths`. */
+  denyReadSubpaths?: readonly string[];
+  /** Subpaths re-allowed for reading after `denyReadSubpaths` (workspace, toolchain prefixes). */
+  allowReadSubpaths?: readonly string[];
+  /** Precomputed workspace secret paths (default: `listWorkspaceSecretPaths(sandboxWorkDir)`). */
+  secretPaths?: readonly WorkspaceSecretPath[];
 }): string {
   const work = escapeSeatbeltString(posix.resolve(params.sandboxWorkDir.replace(/\\/g, '/')));
   const home = escapeSeatbeltString(posix.resolve((params.hostHomeDir ?? homedir()).replace(/\\/g, '/')));
@@ -157,7 +167,12 @@ export function buildMacSeatbeltProfile(params: {
     ...deniedDirs.map(d => `(deny file-read* file-write* (subpath "${d}"))`),
   ];
 
-  if (params.allowNetworkLoopbackOnly) {
+  const sbPath = (p: string) => escapeSeatbeltString(posix.resolve(p.replace(/\\/g, '/')));
+  for (const d of params.denyReadSubpaths ?? []) lines.push(`(deny file-read* (subpath "${sbPath(d)}"))`);
+  for (const a of params.allowReadSubpaths ?? []) lines.push(`(allow file-read* (subpath "${sbPath(a)}"))`);
+  if (params.denyAllNetwork) {
+    lines.push('(deny network*)');
+  } else if (params.allowNetworkLoopbackOnly) {
     lines.push('(deny network-outbound)');
     if (typeof params.proxyPort === 'number' && params.proxyPort > 0) {
       lines.push(`(allow network-outbound (remote ip "localhost:${Math.floor(params.proxyPort)}"))`);
@@ -165,7 +180,7 @@ export function buildMacSeatbeltProfile(params: {
       lines.push('(allow network-outbound (remote ip "localhost:*") (remote ip "127.0.0.1:*"))');
     }
   }
-  lines.push(...buildSeatbeltSecretMaskRules(existsSync(params.sandboxWorkDir) ? listWorkspaceSecretPaths(params.sandboxWorkDir) : []));
+  lines.push(...buildSeatbeltSecretMaskRules(params.secretPaths ?? (existsSync(params.sandboxWorkDir) ? listWorkspaceSecretPaths(params.sandboxWorkDir) : [])));
   return lines.join('\n') + '\n';
 }
 
@@ -176,6 +191,20 @@ export interface LinuxBwrapPlanParams {
   isolateNetwork?: boolean;
   /** Host path of the proxy unix socket; bound at `/run/agent-os/proxy.sock` when network is isolated. */
   proxySocketPath?: string;
+  /** In-sandbox mount point of the workspace (default `/workspace`). */
+  mountAt?: string;
+  /** In-sandbox working directory (default: `mountAt`). */
+  chdir?: string;
+  /** Extra host paths bound read-only at the same path (toolchain prefixes, system files). */
+  extraRoBinds?: readonly string[];
+  /** Precomputed workspace secret paths (default: `listWorkspaceSecretPaths(sandboxWorkDir)`). */
+  secretPaths?: readonly WorkspaceSecretPath[];
+  /**
+   * Terminal-grade hardening: unshare IPC/UTS/cgroup, drop every capability (bwrap run by root
+   * otherwise keeps them) and create `homeDir` on the sandbox tmpfs.
+   */
+  hardened?: boolean;
+  homeDir?: string;
 }
 
 /** Network mode the bwrap args below actually enforce (same names as the Rust host). */
@@ -187,26 +216,33 @@ export function resolveBwrapNetworkMode(params: Pick<LinuxBwrapPlanParams, 'isol
 /** Build Linux `bubblewrap` (`bwrap`) arguments isolating filesystem & PID namespace. */
 export function buildLinuxBwrapArgs(params: LinuxBwrapPlanParams): string[] {
   const work = resolve(params.sandboxWorkDir);
+  const mountAt = params.mountAt ?? '/workspace';
   const bwrapArgs: string[] = [
     '--die-with-parent',
     '--unshare-pid',
+    ...(params.hardened ? ['--unshare-ipc', '--unshare-uts', '--unshare-cgroup-try', '--cap-drop', 'ALL'] : []),
     '--proc', '/proc',
     '--dev', '/dev',
     '--tmpfs', '/tmp',
   ];
+  if (params.hardened && params.homeDir) bwrapArgs.push('--dir', params.homeDir);
   for (const sysDir of ['/usr', '/bin', '/sbin', '/lib', '/lib64', '/etc/alternatives', '/etc/ssl', '/etc/resolv.conf']) {
     if (existsSync(sysDir)) {
       bwrapArgs.push('--ro-bind', sysDir, sysDir);
     }
   }
-  bwrapArgs.push('--bind', work, '/workspace');
+  for (const extra of params.extraRoBinds ?? []) {
+    if (existsSync(extra)) bwrapArgs.push('--ro-bind', extra, extra);
+  }
+  bwrapArgs.push('--bind', work, mountAt);
   // Mask workspace secret files/dirs AFTER the workspace bind so the masks win.
-  for (const secret of existsSync(work) ? listWorkspaceSecretPaths(work) : []) {
-    const inSandbox = posix.join('/workspace', relative(work, secret.path).split(/[\\/]/).join('/'));
+  const secrets = params.secretPaths ?? (existsSync(work) ? listWorkspaceSecretPaths(work) : []);
+  for (const secret of secrets) {
+    const inSandbox = posix.join(mountAt, relative(work, secret.path).split(/[\\/]/).join('/'));
     if (secret.kind === 'dir') bwrapArgs.push('--tmpfs', inSandbox);
     else bwrapArgs.push('--ro-bind', '/dev/null', inSandbox);
   }
-  bwrapArgs.push('--chdir', '/workspace');
+  bwrapArgs.push('--chdir', params.chdir ?? mountAt);
   if (params.isolateNetwork) {
     bwrapArgs.push('--unshare-net');
     if (params.proxySocketPath) {
@@ -438,4 +474,355 @@ export async function runSandboxedCommand(opts: SandboxedCommandOptions): Promis
       finish({ exitCode: 1, timedOut, stdout: redact(stdout), stderr: redact(err.message) });
     });
   });
+}
+
+// ---------------------------------------------------------------------------
+// OS-sandboxed terminal controller launches (Sprint 37.4.0 fix wave, B3)
+// ---------------------------------------------------------------------------
+
+export const TERMINAL_SANDBOX_UNAVAILABLE_CODE = 'SANDBOX_UNAVAILABLE' as const;
+export const TERMINAL_SANDBOX_REFUSED_CODE = 'SANDBOX_LAUNCH_REFUSED' as const;
+
+/** Honest description of what the terminal sandbox enforces (surfaced in the Panel status). */
+export interface OsTerminalSandboxStatus {
+  driver: 'linux-bwrap' | 'macos-seatbelt' | 'windows-argv-guard' | 'unavailable';
+  available: boolean;
+  /** Reads/writes outside the workspace (e.g. `~/.ssh`) are impossible inside the sandbox. */
+  filesystemConfined: boolean;
+  /** Workspace secret files (`.env`, `.npmrc`, `.ssh/`, …) are masked inside the sandbox. */
+  secretMasking: boolean;
+  /** Network is `isolated` / `proxy-socket-only` (never host network). */
+  networkConfined: boolean;
+  detail: string;
+}
+
+export interface OsTerminalSandboxRequest {
+  command: string;
+  args: string[];
+  cwd: string;
+  env: Record<string, string>;
+  /** Session terminal root (host path); defaults to `cwd`. */
+  root?: string;
+  network?: { mode: 'isolated' | 'proxy-socket-only'; proxySocketPath?: string; proxyUrl?: string };
+}
+
+export interface OsTerminalSandboxLaunch {
+  command: string;
+  args: string[];
+  cwd: string;
+  env: Record<string, string>;
+  networkMode: SandboxNetworkMode;
+  cleanup?: () => void;
+}
+
+/** Structurally compatible with `TerminalSandbox` in `@agent-os/browser-tools`. */
+export interface OsTerminalSandbox {
+  readonly status: OsTerminalSandboxStatus;
+  prepare(req: OsTerminalSandboxRequest): OsTerminalSandboxLaunch;
+}
+
+class TerminalSandboxError extends Error {
+  constructor(
+    public readonly code: string,
+    message: string,
+  ) {
+    super(`${code}: ${message}`);
+    this.name = 'TerminalSandboxError';
+  }
+}
+
+/** In-sandbox HOME / TMPDIR for terminal children (on the sandbox's private tmpfs). */
+export const TERMINAL_SANDBOX_HOME = '/tmp/.agent-os-home';
+const TERMINAL_SECRET_SCAN = { maxDepth: 16, maxEntries: 1024 } as const;
+/** Non-secret system files a dynamically linked toolchain needs (bound read-only when present). */
+const LINUX_TERMINAL_SYSTEM_FILES = [
+  '/etc/ld.so.cache', '/etc/ld.so.conf', '/etc/ld.so.conf.d', '/etc/passwd', '/etc/group', '/etc/hosts',
+  '/etc/nsswitch.conf', '/etc/localtime', '/etc/host.conf', '/etc/pki', '/etc/ca-certificates',
+];
+
+function pathInsideOrEqual(root: string, p: string): boolean {
+  if (p === root) return true;
+  const prefix = root.endsWith(sep) ? root : `${root}${sep}`;
+  return p.startsWith(prefix);
+}
+
+function realOrSelf(p: string): string {
+  try {
+    return realpathSync.native(p);
+  } catch {
+    return p;
+  }
+}
+
+function isExecutableFile(p: string): boolean {
+  try {
+    if (!statSync(p).isFile()) return false;
+    accessSync(p, fsConstants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Resolve a bare command against the child PATH (absolute commands are used as given). */
+export function resolveCommandOnPath(command: string, pathValue: string | undefined): string | null {
+  if (isAbsolute(command)) return isExecutableFile(command) ? command : null;
+  if (/[\\/]/.test(command)) return null;
+  for (const dir of (pathValue ?? '').split(delimiter)) {
+    if (!dir || !isAbsolute(dir)) continue;
+    const candidate = join(dir, command);
+    if (isExecutableFile(candidate)) return candidate;
+  }
+  return null;
+}
+
+/**
+ * Toolchain prefixes to expose read-only (e.g. `/opt/node22`, `~/.nvm/versions/node/v22`): the
+ * parent of the executable's `bin` dir. Never `/`, the home directory or any ancestor of it.
+ */
+function toolchainBinds(executables: readonly string[], home: string): string[] {
+  const out = new Set<string>();
+  const covered = ['/usr', '/bin', '/sbin', '/lib', '/lib64'];
+  for (const exe of executables) {
+    for (const p of new Set([exe, realOrSelf(exe)])) {
+      const binDir = dirname(p);
+      const prefix = dirname(binDir);
+      const candidates = [prefix, binDir];
+      for (const c of candidates) {
+        if (c === parsePath(c).root) continue;
+        if (pathInsideOrEqual(c, home)) continue; // c is home or an ancestor of home
+        if (covered.some((cv) => pathInsideOrEqual(cv, c))) break;
+        out.add(c);
+        break;
+      }
+    }
+  }
+  return [...out];
+}
+
+let bwrapProbeCache: Map<string, { ok: boolean; detail: string }> | null = null;
+
+/** Really launches a trivial bwrap sandbox (pid + net namespaces): presence alone is not enough. */
+export function probeBwrapSandbox(bwrapCommand = 'bwrap'): { ok: boolean; detail: string } {
+  bwrapProbeCache ??= new Map();
+  const cached = bwrapProbeCache.get(bwrapCommand);
+  if (cached) return cached;
+  let res: { ok: boolean; detail: string };
+  try {
+    execFileSync(
+      bwrapCommand,
+      ['--die-with-parent', '--unshare-pid', '--unshare-net', '--ro-bind', '/', '/', '--proc', '/proc', '--dev', '/dev', '--', process.execPath, '-e', '0'],
+      { stdio: 'pipe', windowsHide: true, timeout: 10_000 },
+    );
+    res = { ok: true, detail: `bubblewrap (${bwrapCommand}) launched a pid+net namespace sandbox.` };
+  } catch (err) {
+    const e = err as { code?: string; stderr?: Buffer };
+    const why = e.code === 'ENOENT' ? `'${bwrapCommand}' is not installed` : (e.stderr?.toString('utf8').trim() || (err instanceof Error ? err.message : String(err))).slice(0, 200);
+    res = { ok: false, detail: `bubblewrap cannot create a sandbox on this host (${why}). Install bubblewrap and allow unprivileged user namespaces.` };
+  }
+  bwrapProbeCache.set(bwrapCommand, res);
+  return res;
+}
+
+export interface OsTerminalSandboxOptions {
+  platform?: NodeJS.Platform;
+  /** bwrap binary (Linux). Default `bwrap` from PATH. */
+  bwrapCommand?: string;
+  /** sandbox-exec binary (macOS). Default `/usr/bin/sandbox-exec`. */
+  sandboxExecPath?: string;
+  /** Host home directory to deny (macOS) / never bind (Linux). Default `os.homedir()`. */
+  hostHomeDir?: string;
+}
+
+function unavailable(detail: string): OsTerminalSandbox {
+  const status: OsTerminalSandboxStatus = {
+    driver: 'unavailable',
+    available: false,
+    filesystemConfined: false,
+    secretMasking: false,
+    networkConfined: false,
+    detail,
+  };
+  return {
+    status,
+    prepare() {
+      throw new TerminalSandboxError(TERMINAL_SANDBOX_UNAVAILABLE_CODE, detail);
+    },
+  };
+}
+
+function terminalRootAndCwd(req: OsTerminalSandboxRequest): { root: string; cwd: string } {
+  const root = realOrSelf(resolve(req.root ?? req.cwd));
+  const cwd = realOrSelf(resolve(req.cwd));
+  if (root === parsePath(root).root) throw new TerminalSandboxError(TERMINAL_SANDBOX_REFUSED_CODE, 'the terminal root must not be a filesystem root.');
+  if (!pathInsideOrEqual(root, cwd)) throw new TerminalSandboxError(TERMINAL_SANDBOX_REFUSED_CODE, 'cwd must be inside the terminal root.');
+  return { root, cwd };
+}
+
+function terminalSecretPaths(root: string): WorkspaceSecretPath[] {
+  const secrets = listWorkspaceSecretPaths(root, TERMINAL_SECRET_SCAN);
+  if (secrets.length >= TERMINAL_SECRET_SCAN.maxEntries) {
+    throw new TerminalSandboxError(TERMINAL_SANDBOX_REFUSED_CODE, `more than ${TERMINAL_SECRET_SCAN.maxEntries - 1} secret files in the workspace; refusing rather than masking only some.`);
+  }
+  return secrets;
+}
+
+function stripProxyEnv(env: Record<string, string>): Record<string, string> {
+  const out = { ...env };
+  delete out.AGENT_OS_PROXY_URL;
+  delete out.AGENT_OS_PROXY_SOCKET;
+  delete out.AGENT_OS_SESSION_TOKEN;
+  return out;
+}
+
+/**
+ * The OS sandbox every LOCAL terminal-controller command runs in (no host fallback):
+ * - Linux: bubblewrap. Only system dirs + the toolchain prefix (read-only) and the terminal root
+ *   (read-write, at its own path) exist; the host home (`~/.ssh`, …) does not. Workspace secret
+ *   files are masked (`/dev/null` bind → `EACCES`; secret dirs → empty tmpfs). PID/IPC/UTS/net
+ *   namespaces are unshared and every capability is dropped. Network: `isolated`, or
+ *   `proxy-socket-only` (only the credential proxy's unix socket is bound in).
+ * - macOS: Seatbelt. Home reads denied except the workspace/toolchain, writes only to the
+ *   workspace and the per-command temp home, secret masks last; network denied or loopback-proxy-port only.
+ * - Windows: no filesystem sandbox is available to this TS layer. The argv/cwd secret-path guard,
+ *   zero-credential env and process-tree kill apply; status reports `filesystemConfined: false`.
+ * - Anything else, or bwrap/sandbox-exec missing or unusable: `available: false` and every
+ *   launch throws `SANDBOX_UNAVAILABLE`.
+ */
+export function createOsTerminalSandbox(options: OsTerminalSandboxOptions = {}): OsTerminalSandbox {
+  const os = options.platform ?? platform();
+  const home = realOrSelf(resolve(options.hostHomeDir ?? homedir()));
+
+  if (os === 'linux') {
+    const bwrap = options.bwrapCommand ?? 'bwrap';
+    const probe = probeBwrapSandbox(bwrap);
+    if (!probe.ok) return unavailable(probe.detail);
+    const status: OsTerminalSandboxStatus = {
+      driver: 'linux-bwrap',
+      available: true,
+      filesystemConfined: true,
+      secretMasking: true,
+      networkConfined: true,
+      detail: `${probe.detail} Terminal commands see only system dirs, the toolchain prefix and the terminal root; workspace secrets are masked; network is isolated or proxy-socket-only.`,
+    };
+    return {
+      status,
+      prepare(req) {
+        const { root, cwd } = terminalRootAndCwd(req);
+        const exe = resolveCommandOnPath(req.command, req.env.PATH);
+        if (!exe) throw new TerminalSandboxError(TERMINAL_SANDBOX_REFUSED_CODE, `command '${req.command.slice(0, 64)}' was not found on the sandbox PATH.`);
+        const mode = req.network?.mode ?? 'isolated';
+        let env: Record<string, string> = { ...req.env, HOME: TERMINAL_SANDBOX_HOME, TMPDIR: '/tmp', TMP: '/tmp', TEMP: '/tmp' };
+        let proxySocketPath: string | undefined;
+        if (mode === 'proxy-socket-only') {
+          proxySocketPath = req.network?.proxySocketPath;
+          if (!proxySocketPath || !existsSync(proxySocketPath)) {
+            throw new TerminalSandboxError(TERMINAL_SANDBOX_REFUSED_CODE, 'proxy-socket-only network needs the credential proxy unix socket, which is not available.');
+          }
+          env = { ...env, AGENT_OS_PROXY_URL: 'http://localhost', AGENT_OS_PROXY_SOCKET: SANDBOX_PROXY_SOCKET_IN_SANDBOX };
+        } else {
+          env = stripProxyEnv(env);
+        }
+        const args = buildLinuxBwrapArgs({
+          sandboxWorkDir: root,
+          mountAt: root,
+          chdir: cwd,
+          command: exe,
+          args: req.args,
+          isolateNetwork: true,
+          ...(proxySocketPath ? { proxySocketPath } : {}),
+          extraRoBinds: [...LINUX_TERMINAL_SYSTEM_FILES, ...toolchainBinds([exe, process.execPath], home)],
+          secretPaths: terminalSecretPaths(root),
+          hardened: true,
+          homeDir: TERMINAL_SANDBOX_HOME,
+        });
+        return { command: bwrap, args, cwd, env, networkMode: mode };
+      },
+    };
+  }
+
+  if (os === 'darwin') {
+    const sandboxExec = options.sandboxExecPath ?? '/usr/bin/sandbox-exec';
+    if (!existsSync(sandboxExec)) return unavailable(`macOS Seatbelt (${sandboxExec}) is not available on this host.`);
+    const status: OsTerminalSandboxStatus = {
+      driver: 'macos-seatbelt',
+      available: true,
+      filesystemConfined: true,
+      secretMasking: true,
+      networkConfined: true,
+      detail: 'macOS Seatbelt: home reads denied outside the workspace/toolchain, writes only to the workspace and a per-command temp home, secrets masked, network denied or proxy-port only.',
+    };
+    return {
+      status,
+      prepare(req) {
+        const { root, cwd } = terminalRootAndCwd(req);
+        const exe = resolveCommandOnPath(req.command, req.env.PATH);
+        if (!exe) throw new TerminalSandboxError(TERMINAL_SANDBOX_REFUSED_CODE, `command '${req.command.slice(0, 64)}' was not found on the sandbox PATH.`);
+        const mode = req.network?.mode ?? 'isolated';
+        let proxyPort = 0;
+        if (mode === 'proxy-socket-only') {
+          try {
+            proxyPort = Number(new URL(req.network?.proxyUrl ?? '').port);
+          } catch {
+            proxyPort = 0;
+          }
+          if (!proxyPort) throw new TerminalSandboxError(TERMINAL_SANDBOX_REFUSED_CODE, 'proxy-socket-only network needs the credential proxy loopback port.');
+        }
+        const tmpHome = join('/tmp', `agent-os-term-${randomBytes(8).toString('hex')}`);
+        mkdirSync(tmpHome, { recursive: true, mode: 0o700 });
+        const profile = buildMacSeatbeltProfile({
+          sandboxWorkDir: root,
+          hostHomeDir: home,
+          ...(mode === 'proxy-socket-only' ? { allowNetworkLoopbackOnly: true, proxyPort } : { denyAllNetwork: true }),
+          denyReadSubpaths: [home, '/Users', '/Volumes'],
+          allowReadSubpaths: [root, tmpHome, ...toolchainBinds([exe, process.execPath], home)],
+          secretPaths: terminalSecretPaths(root),
+        });
+        const profilePath = join(tmpHome, 'profile.sb');
+        writeFileSync(profilePath, profile, { encoding: 'utf8', mode: 0o600 });
+        const env = mode === 'proxy-socket-only'
+          ? { ...req.env, HOME: tmpHome, TMPDIR: tmpHome, TMP: tmpHome, TEMP: tmpHome }
+          : stripProxyEnv({ ...req.env, HOME: tmpHome, TMPDIR: tmpHome, TMP: tmpHome, TEMP: tmpHome });
+        return {
+          command: sandboxExec,
+          args: ['-f', profilePath, exe, ...req.args],
+          cwd,
+          env,
+          networkMode: mode,
+          cleanup: () => {
+            try {
+              rmSync(tmpHome, { recursive: true, force: true });
+            } catch {
+              // best effort
+            }
+          },
+        };
+      },
+    };
+  }
+
+  if (os === 'win32') {
+    const status: OsTerminalSandboxStatus = {
+      driver: 'windows-argv-guard',
+      available: true,
+      filesystemConfined: false,
+      secretMasking: false,
+      networkConfined: false,
+      detail: 'Windows: no filesystem or network sandbox is available to the Panel. Commands run with a zero-credential env, the argv/cwd secret-path guard (defence in depth only) and process-tree kill.',
+    };
+    return {
+      status,
+      prepare(req) {
+        const { cwd } = terminalRootAndCwd(req);
+        try {
+          assertNoWindowsSecretFileAccess([req.command, ...req.args], cwd);
+        } catch (err) {
+          throw new TerminalSandboxError(SANDBOX_WINDOWS_SECRET_PATH_BLOCKED_CODE, err instanceof Error ? err.message : String(err));
+        }
+        return { command: req.command, args: [...req.args], cwd, env: { ...req.env }, networkMode: 'unrestricted' };
+      },
+    };
+  }
+
+  return unavailable(`No terminal sandbox is implemented for platform '${os}'.`);
 }

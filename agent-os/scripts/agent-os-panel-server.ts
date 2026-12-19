@@ -18,7 +18,7 @@ import {
   readFileSync, readdirSync, existsSync, writeFileSync, mkdirSync,
   appendFileSync, statSync, watch,
 } from 'node:fs';
-import { join, resolve, extname } from 'node:path';
+import { join, resolve, extname, isAbsolute } from 'node:path';
 import { spawn, execFile, type ChildProcess } from 'node:child_process';
 import { promisify } from 'node:util';
 import { hostname, platform } from 'node:os';
@@ -47,12 +47,16 @@ import { handleForgeRoutes } from './panel-routes/forge-routes.js';
 import { handleIsolationRoutes } from './panel-routes/isolation-routes.js';
 import { OPERATOR_PAIR_PATH, OperatorAuthority, handleOperatorRoutes } from './panel-routes/operator-auth.js';
 import { createDefaultFeastRuntime, handleFeastRoutes } from './panel-routes/feast-routes.js';
-import { CredentialIsolatingProxy } from '@agent-os/local-sandbox';
+import { CredentialIsolatingProxy, createNocaBackendFromEnv, createOsTerminalSandbox } from '@agent-os/local-sandbox';
 import {
   UnifiedTargetControllerManager,
   createCdpBrowserDriverFromEnv,
   createComputerDriverFromEnv,
   createDockerBackendFromEnv,
+  createLocalTerminalExecutor,
+  normalizeProxyScope,
+  type TargetBackendDriver,
+  type TerminalExecutorFn,
 } from '@agent-os/browser-tools';
 import { ForgeService } from './forge-service.js';
 import { ForgeCaptureHooks, sandboxChangesToDiff } from './forge-capture-hooks.js';
@@ -421,15 +425,65 @@ const isolationProxyReady: Promise<void> = (async () => {
 // and browser actions remain `recorded_only` (zero host fallback).
 const optInBrowserDriver = createCdpBrowserDriverFromEnv(process.env);
 const optInComputerDriver = createComputerDriverFromEnv(process.env);
-const optInDockerBackend = createDockerBackendFromEnv(process.env);
+const dockerCli = process.env.AGENT_OS_CONTROLLER_DOCKER_CLI?.trim();
+const optInDockerBackend = createDockerBackendFromEnv(process.env, {
+  ...(dockerCli && isAbsolute(dockerCli) ? { dockerCommand: [dockerCli] } : {}),
+  onConfigError: (msg) => console.error(`Docker controller backend refused (sessions get 501): ${msg}`),
+});
+const optInNocaBackend = createNocaBackendFromEnv(process.env, {
+  onConfigError: (msg) => console.error(`NOCA controller backend refused (sessions get 501): ${msg}`),
+});
+const controllerBackends: Partial<Record<'docker' | 'noca-openshell', TargetBackendDriver>> = {
+  ...(optInDockerBackend ? { docker: optInDockerBackend } : {}),
+  ...(optInNocaBackend ? { 'noca-openshell': optInNocaBackend } : {}),
+};
+// Local terminal commands run ONLY inside the OS sandbox (bwrap / Seatbelt; Windows: argv guard,
+// reported as not filesystem-confined). Without one, terminal sessions get 501 SANDBOX_UNAVAILABLE
+// unless the operator explicitly opts into unsandboxed host execution.
+const terminalSandbox = createOsTerminalSandbox();
+// `1`: if no OS sandbox is available, run unsandboxed instead of refusing. `force`: always run
+// unsandboxed (debugging / contract tests). Either way the status reports `unsandboxed-host`.
+const unsandboxedTerminalOptIn = process.env.AGENT_OS_CONTROLLER_ALLOW_UNSANDBOXED_TERMINAL?.trim().toLowerCase() ?? '';
+const allowUnsandboxedTerminal = unsandboxedTerminalOptIn === '1' || unsandboxedTerminalOptIn === 'force';
+let localTerminalExecutor: TerminalExecutorFn | undefined;
+if (terminalSandbox.status.available && unsandboxedTerminalOptIn !== 'force') {
+  localTerminalExecutor = createLocalTerminalExecutor({ sandbox: terminalSandbox });
+} else if (allowUnsandboxedTerminal) {
+  localTerminalExecutor = createLocalTerminalExecutor();
+  console.warn(`Terminal controller: UNSANDBOXED host execution enabled by AGENT_OS_CONTROLLER_ALLOW_UNSANDBOXED_TERMINAL=${unsandboxedTerminalOptIn} (OS sandbox: ${terminalSandbox.status.detail})`);
+} else {
+  console.warn(`Terminal controller: ${terminalSandbox.status.detail} Local terminal sessions are refused (501 SANDBOX_UNAVAILABLE).`);
+}
+/** Operator proxy-scope allowlist; one invalid entry disables them all (fail closed, default []). */
+function controllerProxyScopesFromEnv(): { scopes: string[]; allowPrivate: boolean } {
+  const allowPrivate = process.env.AGENT_OS_CONTROLLER_PROXY_SCOPES_ALLOW_PRIVATE?.trim() === '1';
+  const raw = process.env.AGENT_OS_CONTROLLER_PROXY_SCOPES?.trim();
+  if (!raw) return { scopes: [], allowPrivate };
+  const scopes: string[] = [];
+  for (const entry of raw.split(',').map((e) => e.trim()).filter(Boolean)) {
+    try {
+      scopes.push(normalizeProxyScope(entry, { allowPrivate }));
+    } catch (err) {
+      console.error(`AGENT_OS_CONTROLLER_PROXY_SCOPES refused (${err instanceof Error ? err.message : String(err)}); no proxy scopes are enabled.`);
+      return { scopes: [], allowPrivate };
+    }
+  }
+  return { scopes, allowPrivate };
+}
+const controllerProxyScopes = controllerProxyScopesFromEnv();
 const targetControllerManager = new UnifiedTargetControllerManager({
   stateDir: ISOLATION_STATE_DIR,
   getTrustedSignerKeys: loadWorkbenchTrustedSignerKeys,
   credentialBroker: isolationProxy,
-  proxyScopes: [],
+  proxyScopes: controllerProxyScopes.scopes,
+  allowPrivateProxyScopes: controllerProxyScopes.allowPrivate,
+  getWorkspaceRoot: () => activeWorkspaceDir,
+  ...(localTerminalExecutor
+    ? { terminalExecutor: localTerminalExecutor }
+    : { terminalSandboxStatus: terminalSandbox.status }),
   ...(optInBrowserDriver ? { browserDriver: optInBrowserDriver } : {}),
   ...(optInComputerDriver ? { computerDriver: optInComputerDriver } : {}),
-  ...(optInDockerBackend ? { backends: { docker: optInDockerBackend } } : {}),
+  backends: controllerBackends,
   ...(process.env.AGENT_OS_CONTROLLER_TERMINAL_ALLOWLIST?.trim()
     ? {
         terminalAllowlist: process.env.AGENT_OS_CONTROLLER_TERMINAL_ALLOWLIST.split(',')

@@ -16,4 +16,5 @@ export * from './egress-proxy.js';
 export * from './container-sandbox.js';
 export * from './credential-proxy.js';
 export * from './noca-adapter.js';
+export * from './noca-backend.js';
 export * from './net-guard.js';
