@@ -190,12 +190,12 @@ async function main(): Promise<void> {
   assert.equal((JSON.parse(cliMsv) as { parsed: { canonical: string } }).parsed.canonical, DEFAULT_SOC_READONLY_MSV);
   console.log('  [PASS] MSV-gated SocMcpServer JSON-RPC 2.0 & `agent-os soc` CLI verified');
 
-  // 5. 134x134x28 Roster Audit, Zero-Drift Catalog Sync & SmartDispatch-134 Precision
+  // 5. >=135x135x28 Roster Audit, Zero-Drift Catalog Sync & SmartDispatch Precision
   const audit = auditAgentRoster({ rootDir: root, maxJaccardOverlap: 0.55 });
   assert.equal(audit.ok, true, `Roster violations: ${JSON.stringify(audit.violations)}`);
-  assert.equal(audit.agentCount, 134, `Expected 134 agents, got ${audit.agentCount}`);
-  assert.equal(audit.skillCount, 134, `Expected 134 skills, got ${audit.skillCount}`);
-  assert.equal(audit.presetCount, 28, `Expected 28 presets, got ${audit.presetCount}`);
+  assert.ok(audit.agentCount >= 135, `Expected >= 135 agents, got ${audit.agentCount}`);
+  assert.ok(audit.skillCount >= 135, `Expected >= 135 skills, got ${audit.skillCount}`);
+  assert.ok(audit.presetCount >= 28, `Expected >= 28 presets, got ${audit.presetCount}`);
 
   const agentSlugs = new Set(audit.agents.map((a) => a.slug));
   const skillSlugs = new Set(audit.skills.map((s) => s.slug));

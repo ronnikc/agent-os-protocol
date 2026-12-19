@@ -55,6 +55,7 @@ import {
   removeTaskWorktree,
 } from '../../packages/relay/src/worktree-manager.js';
 import { WorkbenchPublicationCoordinator } from '../../packages/relay/src/workbench-publisher.js';
+import { ScopedPtyManager } from '../../packages/relay/src/scoped-pty-manager.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -78,9 +79,11 @@ import {
 } from '@agent-os/providers';
 import {
   loadEnv,
+  CompanionThreadGrantStore,
   DEFAULT_ROOM_ID,
   DESKTOP_SESSION_COOKIE,
   DesktopSecretVault,
+  ExecutionPolicyStore,
   JOG_CI_REFERRAL_URL,
   JOG_RUNNER_TIERS,
   LocalMcpRegistry,
@@ -314,6 +317,9 @@ const PANEL_DIR = RUNTIME_PATHS.panelDir;
 const WORKBENCH_UI_DIR = RUNTIME_PATHS.workbenchUiDir;
 const workbenchManager = new ThreadWorkbenchManager();
 const workbenchPublisher = new WorkbenchPublicationCoordinator(join(USER_DATA_DIR, 'workbench'));
+const executionPolicyStore = new ExecutionPolicyStore();
+const companionThreadGrants = new CompanionThreadGrantStore();
+const scopedPtyManager = new ScopedPtyManager(executionPolicyStore);
 const SHARED_MEM_DIR = RUNTIME_PATHS.sharedMemDir;
 const OBS_FILE = RUNTIME_PATHS.observationsFile;
 const TASKS_FILE = RUNTIME_PATHS.tasksFile;
@@ -3084,11 +3090,15 @@ const server = createServer(async (req, res) => {
     return;
   }
 
-  // Sprint 37.1.0 PR 2 — Worktree Threads, Read-Only Review, Exact-Tree Selection & Receipt-Bound PRs
+  // Sprint 37.1.0 PRs 2 & 3 — Worktree Threads, Exact-Tree PRs, Execution Grants, MCP Gateway, Scoped PTY & Companion Grants
   if (
     await handleWorkbenchRoutes(wave2RouteCtx, {
       manager: workbenchManager,
       publisher: workbenchPublisher,
+      policyStore: executionPolicyStore,
+      companionGrants: companionThreadGrants,
+      ptyManager: scopedPtyManager,
+      getSurface: () => (DESKTOP_MODE ? 'desktop' : 'local'),
       getActiveWorkspaceDir: () => activeWorkspaceDir,
       onEvent: (type, payload) => {
         panelEventBus.publish(type, payload);
@@ -5304,8 +5314,8 @@ const server = createServer(async (req, res) => {
       localExecutionAllowed: true,
       worktreeReviewAllowed: true,
       exactTreePublishAllowed: true,
-      ptyAllowed: false,
-      cliConfigWriteAllowed: false,
+      ptyAllowed: true,
+      cliConfigWriteAllowed: true,
       localTrainingAllowed: false,
       localSigningAllowed: true,
       strictScriptCsp: true,
@@ -5434,6 +5444,17 @@ server.on('upgrade', (request, socket, head) => {
     panelWss.handleUpgrade(request, socket, head, (ws) => panelWss.emit('connection', ws, request));
   } else if (pathname === '/api/v1/agent-lobby/ws/agent') {
     localLobbyWss.handleUpgrade(request, socket, head, (ws) => localLobbyWss.emit('connection', ws, request));
+  } else if (pathname.startsWith('/api/pty/')) {
+    const ptySessionId = decodeURIComponent(pathname.slice('/api/pty/'.length));
+    const grantId = reqUrl.searchParams.get('grantId') ?? undefined;
+    const wsSurface = DESKTOP_MODE ? 'desktop' : 'local';
+    panelWss.handleUpgrade(request, socket, head, (ws) => {
+      scopedPtyManager.attachWebSocket(ptySessionId, ws, {
+        grantId,
+        surface: wsSurface,
+        workspaceDir: activeWorkspaceDir,
+      });
+    });
   } else {
     socket.destroy();
   }

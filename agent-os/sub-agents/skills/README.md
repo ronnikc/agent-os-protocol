@@ -10,7 +10,7 @@ Scan this index to find the right skill for a task. Each skill has a summary lin
 
 ## Skill Format (v1.1.0)
 
-All 134 bundled skills follow the unified v1.1.0 layered format with these mandatory sections:
+All 135 bundled skills follow the unified v1.1.0 layered format with these mandatory sections:
 
 | Section | Purpose |
 |---------|---------|
@@ -24,9 +24,9 @@ All 134 bundled skills follow the unified v1.1.0 layered format with these manda
 
 ---
 
-## Skill Registry (134 Skills)
+## Skill Registry (135 Skills)
 
-### Engineering & Integrations (35)
+### Engineering & Integrations (36)
 
 | Skill | File | Summary | Used by agents |
 |---|---|---|---|
@@ -62,6 +62,7 @@ All 134 bundled skills follow the unified v1.1.0 layered format with these manda
 | `spec-linting` | `spec-linting/SKILL.md` | Audit sprint and architecture specifications for clear deliverables, testable acceptance criteria, explicit risk mitigations, and zero ambiguity. | `code-review`, `open-standards-liaison`, `product`, `seo-link-architect` |
 | `sprint-decomposition` | `sprint-decomposition/SKILL.md` | Break a sprint specification into right-sized, ordered engineering tasks with explicit file ownership, dependencies, and specialist assignments. | `planning`, `product`, `proposal-architect`, `scrum-coordinator` |
 | `task-routing` | `task-routing/SKILL.md` | Route decomposed sprint tasks to the best-fit specialist agents with exact file paths, scope boundaries, and relevant context. | `lobby-dispatcher`, `planning` |
+| `tauri-workbench-ux-and-diff-ergonomics` | `tauri-workbench-ux-and-diff-ergonomics/SKILL.md` | Build, audit, or verify the zero-CDN React 19 Desktop Workbench, strict CSP packaging, exact-tree hunk PR publication, unified MCP gateway, scoped PTY, and revocable companion grants. | `desktop-workbench-ux-architect` |
 | `test-patterns` | `test-patterns/SKILL.md` | Write maintainable, deterministic unit and integration tests for backend services and frontend views following repository testing standards. | `chaos-steward`, `e2e-architect`, `test`, `backend`, `frontend` |
 | `thread-workbench-and-commerce-mcp-apps` | `thread-workbench-and-commerce-mcp-apps/SKILL.md` | Build or verify T3 worktree Thread Workbench, hosted Commerce MCP (/mcp/commerce), Claude/ChatGPT/Codex apps, Dual-Rail checkout, and x402-list discovery. | `thread-workbench-and-commerce-mcp-engineer`, `x402-merchant-and-marketplace-architect`, `personal-agent-commerce-engineer`, `frontend` |
 | `x402-concordium-commerce` | `x402-concordium-commerce/SKILL.md` | Implement and audit Concordium x402 CCD/PLT payments, receipt-gated authorizations, on-chain memo bindings, spending caps, and facilitator flows. | `backend`, `commerce-payments`, `concordium-pll-and-x402-engineer`, `finops-steward`, `payment-compliance-vop-specialist`, `personal-agent-commerce-engineer` |

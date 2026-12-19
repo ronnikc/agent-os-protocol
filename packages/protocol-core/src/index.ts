@@ -65,3 +65,5 @@ export * from './harness-reliability.js';
 export * from './mcp-skill-vector.js';
 export * from './soc-triage-and-dac.js';
 export * from './thread-workbench.js';
+export * from './execution-policy.js';
+export * from './companion-thread-grants.js';

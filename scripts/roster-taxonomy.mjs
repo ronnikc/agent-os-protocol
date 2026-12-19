@@ -181,6 +181,7 @@ export const AGENT_COHORT_MAP = {
   'hosted-treasury-and-payout-security-engineer': 'engineering',
   'isolated-browser-wallet-signer-engineer': 'cms',
   'x402-delivery-recovery-and-lifecycle-auditor': 'auditing',
+  'desktop-workbench-ux-architect': 'engineering',
 };
 
 export const SKILL_CATEGORY_MAP = {
@@ -335,4 +336,5 @@ export const SKILL_CATEGORY_MAP = {
   'isolated-treasury-signer-and-hosted-ledger': 'quality',
   'isolated-origin-browser-wallet-vault': 'domain',
   'x402-delivery-recovery-and-crash-reconciliation': 'quality',
+  'tauri-workbench-ux-and-diff-ergonomics': 'engineering',
 };
