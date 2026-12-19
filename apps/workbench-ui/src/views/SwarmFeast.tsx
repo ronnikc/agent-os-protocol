@@ -583,7 +583,7 @@ export function SwarmFeast({ workspaceDir }: { workspaceDir?: string }) {
           : `Recorded a local stall for task ${res.taskRef} (${res.stalls} so far); executing the same task again uses this count.`,
       );
     } catch (err) {
-      setErrorToast(parseErr(err));
+      toast.error(parseErr(err));
     } finally {
       setSaving(false);
     }
@@ -591,14 +591,13 @@ export function SwarmFeast({ workspaceDir }: { workspaceDir?: string }) {
 
   const handleMaterialize = async () => {
     setSaving(true);
-    setErrorToast(null);
     try {
       const res = await materializeFeastDistillationDataset();
       setStatusMsg(
         `Materialized Forge dataset ${res.datasetId} from ${res.included.length} eligible pair(s)${res.excluded.length ? `; ${res.excluded.length} excluded` : ''}.`,
       );
     } catch (err) {
-      setErrorToast(parseErr(err));
+      toast.error(parseErr(err));
     } finally {
       setSaving(false);
     }
