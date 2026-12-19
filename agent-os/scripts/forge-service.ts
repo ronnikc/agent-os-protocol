@@ -28,6 +28,7 @@ import {
   detectHardwareProfile,
   detectHardwareProfileLive,
   isSupportedQuantizationFormat,
+  validateKvCacheFlashAttentionCombo,
   type HardwareProbeInput,
   type HardwareProfile,
   type QuantizationFormat,
@@ -90,6 +91,8 @@ export const FORGE_RUN_NOT_COMPLETED_CODE = 'FORGE_RUN_NOT_COMPLETED' as const;
 export const FORGE_INVALID_REQUEST_CODE = 'FORGE_INVALID_REQUEST' as const;
 export const FORGE_TUNING_PROFILE_NOT_FOUND_CODE = 'FORGE_TUNING_PROFILE_NOT_FOUND' as const;
 export const FORGE_QUANT_UNSUPPORTED_CODE = 'FORGE_QUANT_UNSUPPORTED' as const;
+/** 400: a quantized KV cache (q8_0 / q4_0) was requested with flashAttention: false. */
+export const FORGE_KV_CACHE_REQUIRES_FLASH_ATTENTION_CODE = 'FORGE_KV_CACHE_REQUIRES_FLASH_ATTENTION' as const;
 
 const QUALIFICATION_REPORT_ID_RE = /^qr_[0-9a-f]{24}$/;
 const MODEL_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$/;
@@ -262,7 +265,32 @@ export interface ForgeTuningProfile {
   savedAt: string;
 }
 
+/**
+ * Defaults of the inference-tuning fields added after profiles were first frozen into SelfForge
+ * baselines. A field at its default value is omitted from the digest so re-saving an unchanged
+ * pre-upgrade profile keeps the exact same `profileDigest` (no spurious PROFILE_MISMATCH).
+ */
+const TUNING_FIELD_DEFAULTS: Readonly<Record<'kvCacheQuant' | 'gpuLayers' | 'flashAttention' | 'minP', unknown>> = {
+  kvCacheQuant: 'f16',
+  gpuLayers: 'auto',
+  flashAttention: true,
+  minP: 0.05,
+};
+
+function digestBodyOmittingDefaults(p: Omit<ForgeTuningProfile, 'profileDigest' | 'savedAt'>): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...p };
+  for (const [k, def] of Object.entries(TUNING_FIELD_DEFAULTS)) {
+    if (out[k] === def) delete out[k];
+  }
+  return out;
+}
+
 export function computeTuningProfileDigest(p: Omit<ForgeTuningProfile, 'profileDigest' | 'savedAt'>): string {
+  return sha256Hex(`agent-os-forge-tuning-profile-v1:${canonicalDecisionJson(digestBodyOmittingDefaults(p))}`);
+}
+
+/** Digest as computed by the short-lived build that hashed explicit defaults (accepted on read only). */
+function computeLegacyExplicitDefaultsDigest(p: Omit<ForgeTuningProfile, 'profileDigest' | 'savedAt'>): string {
   return sha256Hex(`agent-os-forge-tuning-profile-v1:${canonicalDecisionJson(p)}`);
 }
 
@@ -278,7 +306,13 @@ export class ForgeTuningProfileStore {
       const p = v as unknown as ForgeTuningProfile;
       const { profileDigest, savedAt: _savedAt, ...body } = p;
       void _savedAt;
-      if (computeTuningProfileDigest(body) === profileDigest) out[k] = p;
+      if (computeTuningProfileDigest(body) === profileDigest) {
+        out[k] = p;
+      } else if (computeLegacyExplicitDefaultsDigest(body) === profileDigest) {
+        // Saved by an unreleased build that hashed explicit defaults: keep it verbatim (its digest
+        // may already be frozen into a baseline). A later re-save moves it to the stable digest.
+        out[k] = p;
+      }
     }
     return out;
   }
@@ -755,6 +789,11 @@ export class ForgeService {
         throw invalidRequest('flashAttention must be a boolean.');
       }
       flashAttention = body.flashAttention;
+    }
+
+    const comboError = validateKvCacheFlashAttentionCombo(kvCacheQuant, flashAttention);
+    if (comboError) {
+      throw new ForgeError(FORGE_KV_CACHE_REQUIRES_FLASH_ATTENTION_CODE, comboError, 400);
     }
 
     const minP = finiteNumber(body.minP ?? 0.05, 'minP', 0, 1);

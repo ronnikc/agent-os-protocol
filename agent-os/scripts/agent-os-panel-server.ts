@@ -363,10 +363,43 @@ const forgeService = new ForgeService({
   supervisorOptions: forgeWorkerScriptPath ? { runnerOptions: { workerScriptPath: forgeWorkerScriptPath } } : {},
 });
 // Sprint 37.3.0 — Zero-Credential Isolation Proxy & Unified 3-Controller Target Plane
-const isolationProxy = new CredentialIsolatingProxy();
+// The proxy listens on loopback TCP (ephemeral port) and, on POSIX, also on a 0600 unix socket
+// under the user-data dir (skipped when the path would exceed the platform's sun_path limit).
+const ISOLATION_STATE_DIR = join(USER_DATA_DIR, 'isolation');
+const isolationProxySocketPath = process.platform !== 'win32' ? join(ISOLATION_STATE_DIR, 'proxy.sock') : '';
+const isolationProxy = new CredentialIsolatingProxy(
+  isolationProxySocketPath && Buffer.byteLength(isolationProxySocketPath) <= 100 ? { socketPath: isolationProxySocketPath } : {},
+);
+const isolationProxyReady: Promise<void> = (async () => {
+  try {
+    if (isolationProxySocketPath) mkdirSync(ISOLATION_STATE_DIR, { recursive: true, mode: 0o700 });
+    await isolationProxy.start();
+  } catch (err) {
+    // The unix socket could not be bound: keep the loopback TCP listener (start() is idempotent for it).
+    console.warn(`Isolation proxy: unix socket unavailable (${err instanceof Error ? err.message : String(err)}); loopback TCP only.`);
+    try {
+      await isolationProxy.start();
+    } catch (err2) {
+      console.error(`Isolation proxy failed to start: ${err2 instanceof Error ? err2.message : String(err2)} — terminal controller spawns are refused (503).`);
+    }
+  }
+})();
+// Every terminal-controller spawn: zero-credential allowlist env, leak check before spawn,
+// per-action proxy token (revoked on exit, redacted from output/audit), verification recorded.
+// No OS accessibility driver, CDP transport or docker / NOCA backend is wired here: the
+// manager then refuses `computer` sessions (501 COMPUTER_DRIVER_UNAVAILABLE) and non-host
+// backends (501 CONTROLLER_BACKEND_UNAVAILABLE), and browser actions are `recorded_only`.
 const targetControllerManager = new UnifiedTargetControllerManager({
-  stateDir: join(USER_DATA_DIR, 'isolation'),
+  stateDir: ISOLATION_STATE_DIR,
   getTrustedSignerKeys: loadWorkbenchTrustedSignerKeys,
+  credentialBroker: isolationProxy,
+  ...(process.env.AGENT_OS_CONTROLLER_TERMINAL_ALLOWLIST?.trim()
+    ? {
+        terminalAllowlist: process.env.AGENT_OS_CONTROLLER_TERMINAL_ALLOWLIST.split(',')
+          .map((b) => b.trim())
+          .filter(Boolean),
+      }
+    : {}),
 });
 forgeService.startBackgroundFlush(() => [activeWorkspaceDir]);
 const forgeCaptureHooks = new ForgeCaptureHooks((event) => forgeService.capture(event));
@@ -3254,7 +3287,7 @@ const server = createServer(async (req, res) => {
   if (
     await handleIsolationRoutes(wave2RouteCtx, {
       getSurface: () => LOCAL_EXECUTION_SURFACE,
-      getTrustedSignerKeys: loadWorkbenchTrustedSignerKeys,
+      getActiveWorkspaceDir: () => activeWorkspaceDir,
       proxy: isolationProxy,
       controllers: targetControllerManager,
     })
@@ -6007,8 +6040,12 @@ const shutdown = () => {
   }
   server.close();
   // Stop Forge training/merge workers (whole process trees) and flush capture before exiting.
+  try { targetControllerManager.dispose(); } catch { /* ignore */ }
   void Promise.race([
-    forgeService.shutdown().catch(() => undefined),
+    Promise.all([
+      forgeService.shutdown().catch(() => undefined),
+      isolationProxyReady.then(() => isolationProxy.stop()).catch(() => undefined),
+    ]),
     new Promise((resolveWait) => setTimeout(resolveWait, 15_000).unref()),
   ]).finally(() => process.exit(0));
 };

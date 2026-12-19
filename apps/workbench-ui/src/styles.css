@@ -15,6 +15,10 @@
   --wb-success: #34d399;
   --wb-warn: #fbbf24;
   --wb-danger: #fb7185;
+  --wb-danger-bg: rgba(251, 113, 133, 0.12);
+  --wb-warn-bg: rgba(251, 191, 36, 0.12);
+  --wb-success-bg: rgba(52, 211, 153, 0.12);
+  --wb-overlay: rgba(2, 6, 23, 0.66);
   --wb-focus: #38bdf8;
 }
 
@@ -28,11 +32,17 @@
   --wb-border-strong: rgba(15, 23, 42, 0.26);
   --wb-text: #0f172a;
   --wb-text-muted: #475569;
-  --wb-accent: #0284c7;
+  /* AA: #0369a1 >= 4.86:1 on every light surface (was #0284c7, 3.35-4.10:1). */
+  --wb-accent: #0369a1;
   --wb-accent-ink: #ffffff;
-  --wb-success: #047857;
-  --wb-warn: #b45309;
+  /* AA: >= 5.8:1 on every light surface (was #047857 / #b45309, 4.11-4.49:1 on hover/alt surfaces). */
+  --wb-success: #065f46;
+  --wb-warn: #92400e;
   --wb-danger: #be123c;
+  --wb-danger-bg: rgba(190, 18, 60, 0.08);
+  --wb-warn-bg: rgba(146, 64, 14, 0.08);
+  --wb-success-bg: rgba(6, 95, 70, 0.08);
+  --wb-overlay: rgba(15, 23, 42, 0.55);
   --wb-focus: #0284c7;
 }
 
@@ -139,4 +149,144 @@ pre,
 .wb-btn-accent:hover:not(:disabled) {
   filter: brightness(1.06);
   background: var(--wb-accent);
+}
+
+/* Destructive / emergency controls (WCAG AA: danger text >= 5.1:1 in both themes). */
+.wb-btn-danger {
+  color: var(--wb-danger);
+  border-color: var(--wb-danger);
+}
+
+.wb-btn-danger:hover:not(:disabled) {
+  background: var(--wb-danger-bg);
+  border-color: var(--wb-danger);
+}
+
+.wb-alert {
+  border: 1px solid var(--wb-border);
+  border-radius: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  font-size: 0.75rem;
+  line-height: 1.4;
+}
+
+.wb-alert-danger {
+  border-color: var(--wb-danger);
+  background: var(--wb-danger-bg);
+  color: var(--wb-danger);
+}
+
+.wb-alert-warn {
+  border-color: var(--wb-warn);
+  background: var(--wb-warn-bg);
+  color: var(--wb-warn);
+}
+
+.wb-text-danger {
+  color: var(--wb-danger);
+}
+
+.wb-text-warn {
+  color: var(--wb-warn);
+}
+
+.wb-text-success {
+  color: var(--wb-success);
+}
+
+.wb-link-btn {
+  background: none;
+  border: none;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+  padding: 0;
+}
+
+.wb-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  border: 1px solid var(--wb-border);
+  border-radius: 0.375rem;
+  padding: 0.125rem 0.5rem;
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.6875rem;
+}
+
+.wb-chip button {
+  background: none;
+  border: none;
+  color: inherit;
+  cursor: pointer;
+  padding: 0;
+  display: inline-flex;
+}
+
+.wb-kbd {
+  border: 1px solid var(--wb-border-strong);
+  border-radius: 0.25rem;
+  padding: 0.05rem 0.3rem;
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.625rem;
+}
+
+/* Modal layer: the backdrop sits at z 50; the emergency bar stays above it. */
+.wb-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem 1rem 5rem;
+  background: var(--wb-overlay);
+}
+
+.wb-emergency-bar {
+  position: fixed;
+  left: 50%;
+  bottom: 0.75rem;
+  transform: translateX(-50%);
+  z-index: 70;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  max-width: calc(100vw - 1.5rem);
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--wb-border-strong);
+  border-radius: 0.75rem;
+  background: var(--wb-surface);
+  color: var(--wb-text);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+  font-size: 0.75rem;
+}
+
+.wb-emergency-bar-status {
+  color: var(--wb-text-muted);
+}
+
+.wb-emergency-bar-error {
+  color: var(--wb-danger);
+  flex-basis: 100%;
+}
+
+.wb-dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  column-gap: 0.75rem;
+  row-gap: 0.15rem;
+  font-size: 0.6875rem;
+}
+
+.wb-dl dt {
+  color: var(--wb-text-muted);
+}
+
+.wb-dl dd {
+  margin: 0;
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  overflow-wrap: anywhere;
 }

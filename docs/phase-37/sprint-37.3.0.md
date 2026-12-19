@@ -45,14 +45,18 @@ Adopt NVIDIA NOCA's 3-tier isolation architecture inside Agent OS Protocol — e
 - **No match:** `CredentialIsolatingProxy`, `ComputerController` (OS window/accessibility driver), and `NocaOpenShellAdapter`.
 
 ## C.1 API Contract Trace
-- Mount point: `agent-os/scripts/agent-os-panel-server.ts` → `/api/isolation/*`, `/api/controllers/*`
+- Mount point: `agent-os/scripts/agent-os-panel-server.ts` → `agent-os/scripts/panel-routes/isolation-routes.ts` (`/api/isolation/*`, `/api/controllers/*`). Every route enforces the loopback `Host`/`Origin` guard and returns `403 ISOLATION_HOSTED_DENIED` on hosted surfaces. Malformed JSON → `400 ISOLATION_INVALID_JSON`; oversize body → `413 ISOLATION_BODY_TOO_LARGE`; invalid or unknown fields → `400 ISOLATION_INVALID_REQUEST`.
 - Endpoints:
-  - `GET /api/isolation/proxy/status` → `{ active, activeSessions, blockedCredentialLeaks, zeroSecretEnvVerified }`
-  - `GET /api/controllers/sessions` → `{ data: TargetSession[], total, page, page_size }` (R-23 unwrap)
-  - `POST /api/controllers/session/start` → required: `controllers[]` (`computer`|`browser`|`terminal`), `mode` (`native`|`codex`|`lite`), `appAllowlist[]`
-  - `POST /api/controllers/session/:id/takeover` & `POST /api/controllers/session/:id/handback`
-  - `POST /api/controllers/session/:id/kill` → idempotent revocation and termination status. Show local suspension and remote acknowledgment separately.
-  - `GET /api/controllers/session/:id/audit` → `{ data: ControllerAuditStep[], total, page, page_size }`.
+  - `GET /api/isolation/proxy/status` → `{ active, activeSessions, blockedCredentialLeaks, zeroSecretEnvVerified, lastVerification }`. `zeroSecretEnvVerified` is true only after a real sandboxed child env was verified clean (`lastVerification.leakCount === 0`).
+  - `POST /api/isolation/proxy/check-env` → `{ clean, leaks[] }`. Dry run; it never changes the status counters.
+  - `GET /api/controllers/sessions` → `{ data: TargetSession[], total, page, page_size }` (R-23 unwrap; `page_size` ≤ 200). Sessions never include grant ids, confirmation ids or tokens.
+  - `POST /api/controllers/session/start` → required: `controllers[]` (`computer`|`browser`|`terminal`), `mode` (`native`|`codex`|`lite`), `targetBackend` (`local-os-sandbox`|`docker`|`noca-openshell`), `appAllowlist[]` (non-empty with `computer`), `allowedOrigins[]` (https, non-empty with `browser`). Returns `201 { session, grantId }`. Unconfigured `docker` / `noca-openshell` → `501 CONTROLLER_BACKEND_UNAVAILABLE`; `computer` without an OS driver → `501 COMPUTER_DRIVER_UNAVAILABLE`.
+  - `POST /api/controllers/session/:id/action` → `{ result: { ok, outcome, exitCode?, exitSignal?, summary }, auditId }`. Lite without confirmation → `409 CONTROLLER_LITE_APPROVAL_REQUIRED` with `confirmation`; receipt required → `403 *_RECEIPT_REQUIRED` with `actionSummary` and `termsDigest`.
+  - `POST /api/controllers/session/:id/confirm` → single-use confirmation bound to the exact action digest.
+  - `POST /api/controllers/session/:id/takeover` (`inputSource`: `keyboard`|`pointer`) & `POST /api/controllers/session/:id/handback` (server mints a fresh grant; only from `human_takeover` or `paused_disconnected`).
+  - `POST /api/controllers/session/:id/kill` → idempotent; returns local suspension and `remoteAcknowledged` (`not_applicable`|`pending`|`acknowledged`|`failed`|`unknown`) separately, plus in-flight outcomes. Killed state is persisted before any remote call.
+  - `POST /api/controllers/session/:id/allowlist` → updates the session's app and origin allowlists (refused on killed sessions).
+  - `GET /api/controllers/session/:id/audit` → `{ data: ControllerAuditStep[], total, page, page_size }`; `DELETE` erases it.
 
 ## C.2 Form Completeness Gate
 - Entity reference check: Execution Mode (`native`|`codex`|`lite`), Controller checkboxes, Target Backend (`local-os-sandbox`|`docker`|`noca-openshell`), and App/Window Allowlist use `<select>` / multi-select chips.
@@ -76,3 +80,17 @@ Adopt NVIDIA NOCA's 3-tier isolation architecture inside Agent OS Protocol — e
 |---|---|---|
 | Cross-machine Frontier+Local Lobby orchestration & Watercooler | Deferred improvement | Sub-sprint 37.4.0 (`AO-37D`) |
 | Shipping a full Linux VM hypervisor image inside Tauri | Scope boundary | Users optionally connect Docker or NVIDIA NOCA/OpenShell; native OS sandbox handles zero-Docker local execution |
+
+## Implementation Status
+Shipped in PRs #677, #678 and #679 plus the review-fix PR.
+
+| Criterion | Status |
+|---|---|
+| 1. Zero-credential sandbox boundary | Done for the OS sandbox, confined-process and `run_shell` spawn paths and every Live Viewport terminal command: allowlist env, pre-spawn leak check (`SANDBOX_CREDENTIAL_LEAK_BLOCKED`), per-turn token revoked at turn end, token redacted from output and audit. Linux `bwrap` keeps the network unshared and reaches the proxy through a bind-mounted unix socket. Windows tiers report network honestly as `unrestricted`. |
+| 2. Unified 3-controller plane | Terminal: done (allowlisted binaries, no shell, cwd pinned, process-tree kill, honest exit outcomes). Browser: policy, receipts and recording done; no CDP transport wired, so actions are `recorded_only`. Computer: policy and receipts done; no OS accessibility driver wired, so sessions are refused with `501`. |
+| 3. NOCA execution modes | Done: Native, Codex and Lite with server-minted Lite confirmations; receipts required for irreversible, financial and external actions in every mode. |
+| 4. NOCA / OpenShell adapter | Adapter done (HTTPS/mTLS, connect-time SSRF guard, receipts, hash-chained audit). Not yet wired as a Panel backend, so `noca-openshell` sessions are refused with `501`. |
+| 5. Audit replay | Done: minimal redacted metadata, screenshots only with opt-in and a masking attestation, on-disk retention, deletion, read-only replay. |
+| 6. Pagination, errors, loading states | Done. Errors render in an inline `role="alert"` region because the Workbench has no toast component. |
+| Release evidence | Take Over and Kill by keyboard and pointer, grant revocation and fresh grant on Hand Back, stale-response and reconnect handling, and the input → last-dispatch latency (< 100 ms) are covered by `verify-phase37-noca-controllers` and `verify-phase37-noca-isolation`. A measurement on a named reference host is still outstanding. |
+

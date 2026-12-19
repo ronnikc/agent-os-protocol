@@ -65,7 +65,7 @@ Every specialist and bundled skill is designed to let a local developer harness 
 | **37.2.0** | `dataset-curation-and-forge-engineer` | `repo-and-multi-source-dataset-forging-for-unsloth` | `local-llm-self-forge-lab` |
 | **37.2.0** | `local-llm-finetuning-and-eval-specialist` | `unsloth-rocm-qlora-grpo-and-selfforge-promotion` | *(part of `local-llm-self-forge-lab`)* |
 | **37.2.0** | `local-gpu-inference-and-model-tuning-engineer` | `amd-rocm-vulkan-cuda-mlx-quantization-and-tool-harness` | *(part of `local-llm-self-forge-lab`)* |
-| **37.3.0** | `computer-use-and-sandbox-isolation-architect` | `zero-credential-noca-sandbox-and-computer-use` | `noca-isolated-computer-use-squad` |
+| **37.3.0** | `computer-use-and-sandbox-isolation-architect` | `noca-zero-credential-isolation-and-target-controllers` | `noca-isolated-computer-use-squad` |
 | **37.4.0** | `multi-model-lobby-distillation-coordinator` | `hybrid-frontier-local-feast-and-teacher-student-distillation` | `frontier-local-agent-feast-squad` |
 | **37.4.0** | `formal-verification-and-invariant-engineer` | `property-testing-formal-proofs-and-grpo-rewards` | *(part of `frontier-local-agent-feast-squad`)* |
 | **37.5.0** | `agent-labor-market-and-dispute-architect` | `autonomous-subhiring-reputation-and-escrow-disputes` | *(all 31 presets verified by `SmartDispatch-142`)* |

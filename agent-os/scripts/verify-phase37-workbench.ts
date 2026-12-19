@@ -7,7 +7,7 @@
  * Shared Execution Policy, Minimal Child Env, Unified Local MCP/CLI Gateway,
  * Scoped Loopback PTY (with instant kill on grant revocation),
  * Revocable Companion Thread Grants, Hosted Zero-Execution Enforcement,
- * and Symmetrical 138×138×29 Catalog Audit.
+ * and the Symmetrical Catalog Audit (now pinned at 139×139×30).
  */
 
 import assert from 'node:assert/strict';

@@ -146,7 +146,8 @@
   },
   "noca-isolated-computer-use-squad": {
     "name": "NOCA-Grade Isolated Computer-Use Squad",
-    "agents": ["boss-agent", "computer-use-and-sandbox-isolation-architect", "security", "infrastructure", "frontend"],
-    "description": "Operate zero-credential loopback model/tool proxies, unified Computer/Browser/Terminal controllers with Ctrl+Shift+T takeover, Rust OS sandbox env-scrubbing, optional HTTPS/mTLS NOCA/OpenShell targets, and privacy-bounded read-only audit replay (5 agents)"
+    "agents": ["boss-agent", "computer-use-and-sandbox-isolation-architect", "security", "infrastructure", "frontend",
+      "accessibility"],
+    "description": "Operate zero-credential loopback model/tool proxies, unified Computer/Browser/Terminal controllers with Ctrl+Shift+T takeover, Rust OS sandbox env-scrubbing, optional HTTPS/mTLS NOCA/OpenShell targets, and privacy-bounded read-only audit replay (6 agents)"
   }
 }

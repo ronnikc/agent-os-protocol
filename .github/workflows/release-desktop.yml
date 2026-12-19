@@ -103,13 +103,26 @@ jobs:
               echo "ERROR: built macOS .app bundle not found" >&2
               exit 1
             fi
-            # Ad-hoc sign bundled executables/sidecar resources, then sign and strictly verify the .app bundle
-            find "$APP_BUNDLE/Contents" -type f \( -name 'node' -o -name '*.dylib' -o -name '*.so' \) -exec codesign --force --sign - {} \; 2>/dev/null || true
+            # Ad-hoc sign EVERY embedded Mach-O (Contents/MacOS/agent-os-node sidecar, the main
+            # executable, *.node addons, dylibs) inside-out, then the bundle. Failures are fatal.
+            SIGNED=0
+            while IFS= read -r -d '' f; do
+              if file -b "$f" | grep -q 'Mach-O'; then
+                codesign --force --sign - "$f"
+                SIGNED=$((SIGNED + 1))
+              fi
+            done < <(find "$APP_BUNDLE/Contents" -type f -print0)
+            if [ "$SIGNED" -eq 0 ]; then
+              echo "ERROR: no embedded Mach-O executables found under $APP_BUNDLE/Contents" >&2
+              exit 1
+            fi
+            echo "Ad-hoc signed $SIGNED embedded Mach-O binaries"
             codesign --force --deep --sign - "$APP_BUNDLE"
             codesign --verify --deep --strict "$APP_BUNDLE"
             echo "Ad-hoc signed & verified $APP_BUNDLE prior to DMG packaging"
 
-            APP_VER=$(node -p "require('./package.json').version")
+            # Version source of truth for bundle names is tauri.conf.json (not package.json)
+            APP_VER=$(node -p "require('./src-tauri/tauri.conf.json').version")
             DMG_ARCH="x64"
             if [ "${{ matrix.target }}" = "aarch64-apple-darwin" ]; then
               DMG_ARCH="aarch64"
@@ -121,9 +134,22 @@ jobs:
             ln -s /Applications "$DMG_STAGE/Applications"
             DMG_OUT="$DMG_DIR/Agent OS Protocol_${APP_VER}_${DMG_ARCH}.dmg"
             rm -f "$DMG_OUT"
-            hdiutil create -volname "Agent OS Protocol" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_OUT"
+            # hdiutil intermittently fails with "Resource busy" on hosted macOS runners: retry with backoff.
+            for attempt in 1 2 3 4 5; do
+              if hdiutil create -volname "Agent OS Protocol" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_OUT"; then
+                break
+              fi
+              if [ "$attempt" -eq 5 ]; then
+                echo "ERROR: hdiutil create failed after $attempt attempts" >&2
+                exit 1
+              fi
+              echo "hdiutil create failed (attempt $attempt; usually 'Resource busy'); retrying in $((attempt * 5))s" >&2
+              sleep $((attempt * 5))
+            done
             rm -rf "$DMG_STAGE"
-            echo "Created signed DMG: $DMG_OUT"
+            hdiutil verify "$DMG_OUT"
+            # The .app inside is ad-hoc signed; the DMG container itself is not signed or notarized.
+            echo "Created DMG containing the ad-hoc-signed app (DMG itself unsigned, not notarized): $DMG_OUT"
           else
             npx tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
           fi

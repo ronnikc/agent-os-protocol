@@ -7,6 +7,47 @@ All notable changes to **Agent OS Protocol** are documented here. The format fol
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project aims to follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+Phase 37 / Sprint `37.3.0` / `AO-37C`: **zero-credential isolation, the unified Computer / Browser / Terminal controller plane, the Live Viewport and the `139 × 139 × 30` catalog** (PRs #677, #678, #679 plus the review fixes).
+
+### Upgrade Steps & Breaking Changes
+- **Controller sessions use server-issued grants:** `POST /api/controllers/session/start` and `/handback` return a server-minted `grantId`; a client-chosen grant (`freshGrantId`) is refused. Hand Back only works after Take Over or a disconnect pause, and every earlier grant stays revoked.
+- **Lite mode needs a server confirmation:** an action without a confirmation returns `409 CONTROLLER_LITE_APPROVAL_REQUIRED` with a single-use `confirmationId`; `POST /session/:id/confirm` approves it and the identical action is re-sent with that id. The client `humanConfirmed` flag is gone.
+- **Docker / NOCA backends and the computer driver refuse instead of running on the host:** without a configured backend or OS driver, session start returns `501 CONTROLLER_BACKEND_UNAVAILABLE` or `501 COMPUTER_DRIVER_UNAVAILABLE`.
+- **Terminal controller allowlist:** commands run without a shell, from an allowlist of binaries (`AGENT_OS_CONTROLLER_TERMINAL_ALLOWLIST`, new in `.env.example`), inside the session root. Shells, wrappers and interpreter inline code are refused; `git push`, `npm publish` and mutating `curl`/`wget` need a signed receipt in every mode.
+- **Credential proxy:** credentials are injected only over https for an exact origin (scheme, host and port); plain http needs an explicit loopback opt-in. Requests must name their `target`. Tokens live 5 minutes by default (15 minutes at most) and are revoked at the end of each turn.
+- **NOCA adapter:** `dispatchAction` takes `{ sessionId, grantId, controller, action, payload?, decisionReceipt? }`; irreversible, financial and external actions need a DecisionReceipt from a trusted signer (`AGENT_OS_WORKBENCH_TRUSTED_SIGNERS`).
+- **Forge tuning:** a `q8_0` or `q4_0` KV cache now requires `flashAttention: true` (`400 FORGE_KV_CACHE_REQUIRES_FLASH_ATTENTION`). Profiles saved before the new settings keep their digest.
+- **Light theme:** the Workbench accent, success and warning colours are darker so text meets WCAG AA contrast.
+
+### Added
+- **`CredentialIsolatingProxy` (`@agent-os/local-sandbox`):** loopback model & tool proxy with per-turn session tokens, scope checks, host-side credential injection, redacted audit and export, and an optional unix socket (`socketPath`, mode `0600`).
+- **Zero-credential sandbox env:** a shared allowlist builder and secret detector in `protocol-core` (`sandbox-env-secrets.ts`) used by the OS sandbox, confined process and `run_shell` spawn paths, with conformance vectors shared with the Rust detector (`packages/local-sandbox/fixtures/sandbox-secret-env-vectors.json`). Each spawn is checked before it starts and blocked with `SANDBOX_CREDENTIAL_LEAK_BLOCKED` on a leak.
+- **Rust OS sandbox (`apps/desktop/src-tauri/src/os_sandbox.rs`):** one Linux `bwrap` builder with `--clearenv`, repo `.env` / `.env.*` and denied-path masking, and honest network modes (`isolated`, `proxy-socket-only`, `unrestricted`); macOS Seatbelt denies now override the workspace allow rule.
+- **NOCA / OpenShell adapter:** HTTPS/mTLS target driver with IP-parsing SSRF guards checked again at connect time, hash-chained audit records, and late replies after Kill or pause discarded as stale.
+- **Unified target controllers (`@agent-os/browser-tools`):** Computer, Browser and Terminal controllers in Native, Codex and Lite modes with server-side risk classification, receipts bound to the full action (selector, text digest, shortcut, argv, cwd), Take Over / Hand Back / Kill, process-tree termination, honest exit outcomes, and privacy-bounded audit replay with on-disk retention.
+- **`/api/isolation/*` and `/api/controllers/*` routes:** loopback-only, refused on hosted surfaces, strict validation and R-23 pagination. The Panel starts its proxy at boot and every terminal-controller command runs with a zero-credential env and its own token; `zeroSecretEnvVerified` turns true only after a real clean spawn.
+- **Live Viewport (Workbench):** session launcher, per-session state (suspension, remote acknowledgement, connection, grant, in-flight), global Take Over on `Ctrl+Shift+T` and `Ctrl+Shift+Y` from any section, an always-available emergency bar, Lite confirmation and receipt dialogs with a focus trap, and a paginated keyboard-navigable audit stepper.
+- **`139 × 139 × 30` catalog:** `computer-use-and-sandbox-isolation-architect`, the `noca-zero-credential-isolation-and-target-controllers` skill and the `noca-isolated-computer-use-squad` preset.
+- **macOS DMG:** the release workflow signs every bundled Mach-O binary and the `.app`, verifies with `codesign --verify --deep --strict`, then builds the DMG with retries.
+- **Verification:** `verify-phase37-noca-proxy`, `verify-phase37-noca-hardening`, `verify-phase37-noca-controllers` and `verify-phase37-noca-isolation` (boots the real Panel and exercises every route) join `verify-all`.
+
+### Security & Hardening
+- Session tokens and secrets are redacted from every audit field, export, command output and API response; audit fields are length-capped and dead sessions pruned.
+- Receipts are verified against trusted signers before they are consumed, are single-use, expire, and are consumed only after every other check passes.
+- Kill is persisted before any remote call, survives a restart, and can never be handed back. Take Over and Kill stop the whole process tree.
+- Remote acknowledgement is reported as `not_applicable`, `pending`, `acknowledged`, `failed` or `unknown`, never assumed.
+- `redactSensitiveText` now also covers Stripe, npm and Google keys, JWTs, URL passwords, Basic auth, JSON secret fields and `.netrc` passwords.
+- `agent-os/isolation/` runtime state is gitignored.
+
+### Known Limitations
+- No real OS accessibility driver, CDP transport, Docker or NOCA backend is wired into the Panel yet: those sessions are refused with `501`, and browser actions are recorded only (`recorded_only`, `ok: false`).
+- The terminal allowlist is a guardrail, not a sandbox: allowlisted interpreters and package scripts can still run code inside the session root. Terminal-controller tokens have an empty scope by default.
+- Windows sandbox tiers report network as `unrestricted` and apply no file masks; the unix proxy socket is POSIX-only.
+- `/confirm` and Hand Back are reachable by any local loopback process, the same trust boundary as other Panel mutations.
+- Take Over latency was measured in the test suites, not on a named reference host.
+
 ## [5.2.0] — 2026-12-19
 
 Minor Release (Phase 37 / Sprint `37.2.0` / `AO-37B`): **Agent OS Forge — local tool-call harness, hardware profiler, dataset forge, `uv` training worker, SelfForge promotion gate, Forge Studio and the `138 × 138 × 29` catalog** (`#672`, `#673`, `#674`, `#675`).

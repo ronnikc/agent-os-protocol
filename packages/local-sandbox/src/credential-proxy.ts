@@ -7,20 +7,44 @@
  * Mirrors NVIDIA NOCA's `:8090` router pattern inside Agent OS Protocol:
  * - Sandboxed agents, local CLI sub-processes, and container/VM workers NEVER
  *   receive raw LLM API keys, GitHub PATs, cloud credentials, or wallet keys.
- * - They receive only an ephemeral per-turn `AGENT_OS_SESSION_TOKEN` pointing
- *   at this loopback-only `CredentialIsolatingProxy`.
- * - The proxy verifies token validity/expiry/revocation in constant time,
- *   enforces target + action scope, host allowlists, SSRF/redirect blocking,
- *   and request budgets, and injects real upstream credentials strictly in
- *   host memory.
- * - Every issued and revoked session token is scrubbed from all audit logs,
- *   error messages, and exports (the token itself is treated as sensitive).
+ *   The real spawn paths (`runSandboxedCommand`, `@agent-os/adapters`
+ *   `spawnConfinedProcess` / `execConfinedProcess`) build the child env with the
+ *   shared allowlist builder (`buildZeroCredentialChildEnv`, protocol-core),
+ *   verify it immediately before spawn, and report the result here via
+ *   {@link CredentialIsolatingProxy.recordSandboxEnvVerification}.
+ * - They receive only an ephemeral per-turn `AGENT_OS_SESSION_TOKEN` (default TTL
+ *   5 min, hard cap 15 min, revoked at turn end) pointing at this loopback-only proxy.
+ * - The proxy verifies token validity/expiry/revocation, REQUIRES the target and
+ *   action to match the token scope, enforces host allowlists, SSRF guards at
+ *   connect time (resolved-address check), redirect blocking, request budgets,
+ *   upstream deadline + response size caps, and injects real upstream credentials
+ *   in host memory ONLY for the exact `https:` origin they were configured for.
+ * - Every issued session token and injected secret is scrubbed from responses,
+ *   audit records (every string field, length-capped) and exports.
  */
 
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import { isIP } from 'node:net';
-import { redactSensitiveText } from '@agent-os-protocol/protocol-core';
+import { existsSync, unlinkSync, chmodSync } from 'node:fs';
+import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { request as httpsRequest } from 'node:https';
+import { isIP, type LookupFunction } from 'node:net';
+import {
+  ZERO_CREDENTIAL_BASE_ENV_ALLOWLIST,
+  buildZeroCredentialChildEnv,
+  inspectSandboxEnv,
+  redactSensitiveText,
+  type SandboxCredentialBroker,
+  type SandboxEnvLeak,
+  type SandboxEnvVerificationRecord,
+} from '@agent-os-protocol/protocol-core';
+import {
+  classifyIpAddress,
+  createGuardedLookup,
+  isLoopbackHostname,
+  isMetadataHostname,
+  normalizeHostname,
+  type NetGuardPolicy,
+} from './net-guard.js';
 
 export const SANDBOX_CREDENTIAL_LEAK_BLOCKED_CODE = 'SANDBOX_CREDENTIAL_LEAK_BLOCKED' as const;
 export const SANDBOX_TOKEN_INVALID_CODE = 'SANDBOX_TOKEN_INVALID' as const;
@@ -28,76 +52,41 @@ export const SANDBOX_TOKEN_EXPIRED_CODE = 'SANDBOX_TOKEN_EXPIRED' as const;
 export const SANDBOX_TOKEN_REVOKED_CODE = 'SANDBOX_TOKEN_REVOKED' as const;
 export const SANDBOX_SCOPE_DENIED_CODE = 'SANDBOX_SCOPE_DENIED' as const;
 export const SANDBOX_SSRF_BLOCKED_CODE = 'SANDBOX_SSRF_BLOCKED' as const;
+export const SANDBOX_TLS_REQUIRED_CODE = 'SANDBOX_TLS_REQUIRED' as const;
 export const SANDBOX_BUDGET_EXCEEDED_CODE = 'SANDBOX_BUDGET_EXCEEDED' as const;
 export const SANDBOX_HOST_HEADER_INVALID_CODE = 'SANDBOX_HOST_HEADER_INVALID' as const;
+export const SANDBOX_PROXY_NOT_STARTED_CODE = 'SANDBOX_PROXY_NOT_STARTED' as const;
+export const SANDBOX_SESSION_LIMIT_CODE = 'SANDBOX_SESSION_LIMIT' as const;
+export const SANDBOX_UPSTREAM_TIMEOUT_CODE = 'SANDBOX_UPSTREAM_TIMEOUT' as const;
+export const SANDBOX_UPSTREAM_TOO_LARGE_CODE = 'SANDBOX_UPSTREAM_TOO_LARGE' as const;
+export const SANDBOX_UPSTREAM_FAILED_CODE = 'SANDBOX_UPSTREAM_FAILED' as const;
 
-export const ALLOWED_SANDBOX_BASE_ENV_KEYS: ReadonlySet<string> = new Set([
-  'PATH',
-  'HOME',
-  'USERPROFILE',
-  'TMPDIR',
-  'TEMP',
-  'TMP',
-  'LANG',
-  'LC_ALL',
-  'TERM',
-  'NODE_ENV',
-  'SystemRoot',
-  'ComSpec',
-  'PATHEXT',
-  'WINDIR',
-]);
+/** Base env keys a sandboxed child may inherit (matched case-insensitively; values still checked). */
+export const ALLOWED_SANDBOX_BASE_ENV_KEYS: ReadonlySet<string> = new Set(ZERO_CREDENTIAL_BASE_ENV_ALLOWLIST);
 
-const SENSITIVE_EXACT_KEYS: ReadonlySet<string> = new Set([
-  'OPENAI_API_KEY',
-  'ANTHROPIC_API_KEY',
-  'GEMINI_API_KEY',
-  'GOOGLE_API_KEY',
-  'XAI_API_KEY',
-  'DEEPSEEK_API_KEY',
-  'OPENROUTER_API_KEY',
-  'HF_TOKEN',
-  'AGENT_OS_FORGE_HF_TOKEN',
-  'GH_TOKEN',
-  'GITHUB_TOKEN',
-  'AWS_ACCESS_KEY_ID',
-  'AWS_SECRET_ACCESS_KEY',
-  'AWS_SESSION_TOKEN',
-  'NPM_TOKEN',
-  'CARGO_REGISTRY_TOKEN',
-]);
-
-const SENSITIVE_KEY_PATTERNS: readonly RegExp[] = [
-  /^CONCORDIUM_/i,
-  /_PRIVATE_KEY$/i,
-  /_API_KEY$/i,
-  /_SECRET(?:_.*)?$/i,
-  /_TOKEN$/i,
-  /_PASSWORD$/i,
-  /_PASSPHRASE$/i,
-  /_CREDENTIAL$/i,
-];
-
-const SENSITIVE_VALUE_PATTERNS: readonly RegExp[] = [
-  /\bsk-[A-Za-z0-9_-]{12,}/,
-  /\bsk-ant-[A-Za-z0-9_-]{12,}/,
-  /\bghp_[A-Za-z0-9]{16,}/,
-  /\bgho_[A-Za-z0-9]{16,}/,
-  /\bghu_[A-Za-z0-9]{16,}/,
-  /\bghs_[A-Za-z0-9]{16,}/,
-  /\bgithub_pat_[A-Za-z0-9_]{16,}/,
-  /\bAKIA[0-9A-Z]{16}\b/,
-  /\bAIza[0-9A-Za-z_-]{20,}/,
-  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/,
-  /\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/i,
-];
-
-const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
-const METADATA_HOSTS = new Set(['169.254.169.254', 'metadata.google.internal', 'fd00:ec2::254']);
-const PRIVATE_IP_RE = /^(?:127\.|10\.|192\.168\.|169\.254\.|172\.(?:1[6-9]|2\d|3[01])\.|0\.|::1$|fc00:|fd00:|fe80:)/i;
+const LOOPBACK_BIND_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 const MAX_FORWARD_BODY_BYTES = 1024 * 1024;
-const DEFAULT_TTL_MS = 5 * 60 * 1000;
+/** Default per-turn token lifetime. */
+export const DEFAULT_SESSION_TOKEN_TTL_MS = 5 * 60 * 1000;
+/** Hard upper bound for any per-turn token lifetime (configurable lower via `maxTtlMs`). */
+export const MAX_SESSION_TOKEN_TTL_MS = 15 * 60 * 1000;
 const DEFAULT_MAX_REQUESTS = 64;
+const MAX_LIVE_SESSIONS = 1024;
+/** Dead (revoked/expired) sessions are kept this long so callers get REVOKED/EXPIRED, then pruned. */
+const DEAD_SESSION_RETENTION_MS = 10 * 60 * 1000;
+const PRUNED_REDACTION_RING = 1024;
+const MAX_AUDIT_ENTRIES = 2000;
+const DEFAULT_UPSTREAM_TIMEOUT_MS = 60_000;
+const DEFAULT_MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
+const AUDIT_FIELD_CAPS: Record<string, number> = {
+  sessionId: 64,
+  agentId: 128,
+  target: 128,
+  action: 128,
+  urlHost: 255,
+  code: 64,
+  detail: 400,
+};
 
 export class SandboxCredentialError extends Error {
   constructor(
@@ -110,41 +99,21 @@ export class SandboxCredentialError extends Error {
   }
 }
 
-function isSensitiveKeyName(key: string): boolean {
-  const upper = key.toUpperCase();
-  if (upper === 'AGENT_OS_SESSION_TOKEN' || upper === 'AGENT_OS_PROXY_URL') return false;
-  if (SENSITIVE_EXACT_KEYS.has(upper)) return true;
-  return SENSITIVE_KEY_PATTERNS.some((re) => re.test(upper));
-}
-
-function hasSensitiveValueFormat(value: string): boolean {
-  return SENSITIVE_VALUE_PATTERNS.some((re) => re.test(value));
-}
-
 /**
- * Inspects an environment record for leaked credentials by key name AND value format.
- * Never returns raw secret values — only the names of offending keys.
+ * Pure dry-run inspection of an env record for leaked credentials by key name AND value format
+ * (shared protocol-core classifier). Never returns raw values; never mutates any counter.
  */
 export function inspectEnvForCredentialLeaks(
   env: Record<string, string | undefined>,
-): { clean: boolean; leakedKeys: string[] } {
-  const leakedKeys: string[] = [];
-  for (const [key, val] of Object.entries(env)) {
-    if (val === undefined || val === '') continue;
-    if (key === 'AGENT_OS_PROXY_URL') continue;
-    if (key === 'AGENT_OS_SESSION_TOKEN') continue;
-    if (isSensitiveKeyName(key) || hasSensitiveValueFormat(val)) {
-      leakedKeys.push(key);
-    }
-  }
-  return { clean: leakedKeys.length === 0, leakedKeys };
+): { clean: boolean; leakedKeys: string[]; leaks: SandboxEnvLeak[] } {
+  return inspectSandboxEnv(env);
 }
 
 /**
  * Fails closed with `SANDBOX_CREDENTIAL_LEAK_BLOCKED` if any sensitive env key or value is found.
  */
 export function assertZeroCredentialEnv(env: Record<string, string | undefined>): void {
-  const inspection = inspectEnvForCredentialLeaks(env);
+  const inspection = inspectSandboxEnv(env);
   if (!inspection.clean) {
     throw new SandboxCredentialError(
       SANDBOX_CREDENTIAL_LEAK_BLOCKED_CODE,
@@ -155,41 +124,40 @@ export function assertZeroCredentialEnv(env: Record<string, string | undefined>)
 }
 
 /**
- * Constructs a minimal, zero-credential child environment containing only safe base keys,
- * `AGENT_OS_PROXY_URL`, `AGENT_OS_SESSION_TOKEN`, and verified non-secret `extraSafeEnv`.
+ * Constructs a minimal, zero-credential child environment containing only allowlisted base keys
+ * (case-insensitive on Windows), `AGENT_OS_PROXY_URL`, `AGENT_OS_SESSION_TOKEN`, and verified
+ * non-secret `extraSafeEnv`. Throws `SANDBOX_CREDENTIAL_LEAK_BLOCKED` for a sensitive extra entry.
  */
 export function buildZeroCredentialSandboxEnv(
   hostEnv: Record<string, string | undefined>,
   options: {
     proxyUrl: string;
     sessionToken: string;
+    proxySocketPath?: string;
     extraSafeEnv?: Record<string, string>;
+    overrides?: Record<string, string>;
+    platform?: NodeJS.Platform | string;
   },
 ): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const key of ALLOWED_SANDBOX_BASE_ENV_KEYS) {
-    const val = hostEnv[key];
-    if (typeof val === 'string' && val.length > 0 && !hasSensitiveValueFormat(val)) {
-      out[key] = val;
-    }
+  const built = buildZeroCredentialChildEnv(hostEnv, {
+    platform: options.platform,
+    overrides: options.overrides,
+    extraSafeEnv: options.extraSafeEnv,
+    proxySession: {
+      proxyUrl: options.proxyUrl,
+      sessionToken: options.sessionToken,
+      ...(options.proxySocketPath ? { proxySocketPath: options.proxySocketPath } : {}),
+    },
+  });
+  if (built.refusedExtraKeys.length > 0) {
+    throw new SandboxCredentialError(
+      SANDBOX_CREDENTIAL_LEAK_BLOCKED_CODE,
+      `Refused to pass sensitive extraSafeEnv entries into sandbox environment: ${built.refusedExtraKeys.join(', ')}.`,
+      403,
+    );
   }
-  if (options.extraSafeEnv) {
-    for (const [key, val] of Object.entries(options.extraSafeEnv)) {
-      if (key === 'AGENT_OS_SESSION_TOKEN' || key === 'AGENT_OS_PROXY_URL') continue;
-      if (isSensitiveKeyName(key) || hasSensitiveValueFormat(val)) {
-        throw new SandboxCredentialError(
-          SANDBOX_CREDENTIAL_LEAK_BLOCKED_CODE,
-          `Refused to pass sensitive extraSafeEnv entry '${key}' into sandbox environment.`,
-          403,
-        );
-      }
-      out[key] = val;
-    }
-  }
-  out.AGENT_OS_PROXY_URL = options.proxyUrl;
-  out.AGENT_OS_SESSION_TOKEN = options.sessionToken;
-  assertZeroCredentialEnv(out);
-  return out;
+  assertZeroCredentialEnv(built.env);
+  return built.env;
 }
 
 function safeEqual(a: string, b: string): boolean {
@@ -215,48 +183,82 @@ function isLoopbackHostHeader(rawHostHeader: string | undefined): boolean {
   const host = colonIdx === -1 ? trimmed : trimmed.slice(0, colonIdx);
   const port = colonIdx === -1 ? '' : trimmed.slice(colonIdx + 1);
   if (port && !/^\d{1,5}$/.test(port)) return false;
-  return LOOPBACK_HOSTS.has(host);
+  return host === '127.0.0.1' || host === 'localhost';
 }
 
-function isTargetHostAllowed(hostname: string, allowedHosts: readonly string[]): boolean {
-  const lower = hostname.toLowerCase().replace(/^\[|\]$/g, '');
-  if (!lower) return false;
-  if (METADATA_HOSTS.has(lower)) return false;
-  const isPrivateOrLoopback = lower === 'localhost' || PRIVATE_IP_RE.test(lower);
-  if (isPrivateOrLoopback) {
-    return allowedHosts.some((rule) => rule.toLowerCase().replace(/^\[|\]$/g, '') === lower);
-  }
-  // Reject non-loopback raw IPv4/IPv6 unless explicitly listed
-  if (isIP(lower) !== 0 && !allowedHosts.some((rule) => rule.toLowerCase() === lower)) {
-    return false;
-  }
-  return allowedHosts.some((rule) => {
-    const r = rule.toLowerCase();
-    return r.startsWith('.') ? lower.endsWith(r) : lower === r;
-  });
+/** Canonical origin `scheme://host:port` (explicit default port) for exact credential binding. */
+export function canonicalOrigin(url: URL): string {
+  const port = url.port || (url.protocol === 'https:' ? '443' : url.protocol === 'http:' ? '80' : '');
+  const host = url.hostname.toLowerCase();
+  return `${url.protocol}//${host}:${port}`;
 }
 
-function stripHeaderSecrets(rawHeaders: Record<string, string | undefined>): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(rawHeaders)) {
-    if (v === undefined) continue;
-    const lower = k.toLowerCase();
-    if (lower === 'authorization' || lower === 'x-api-key' || lower === 'x-sandbox-token' || lower === 'proxy-authorization' || lower === 'cookie' || lower === 'set-cookie') {
-      continue;
-    }
-    out[k] = v;
+/**
+ * Normalises an `injectedHeadersByHost` key to a canonical origin. A bare host
+ * (`api.openai.com`) means exactly `https://api.openai.com:443`; a full origin keeps its scheme
+ * and port. `http:` origins are only accepted for loopback literals.
+ */
+function normalizeInjectionKey(key: string): string {
+  const trimmed = key.trim();
+  const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  let parsed: URL;
+  try {
+    parsed = new URL(withScheme);
+  } catch {
+    throw new SandboxCredentialError(SANDBOX_SCOPE_DENIED_CODE, 'injectedHeadersByHost contains a malformed host/origin key.', 400);
   }
-  return out;
+  if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && classifyIpAddress(parsed.hostname) === 'loopback')) {
+    throw new SandboxCredentialError(
+      SANDBOX_TLS_REQUIRED_CODE,
+      'Credentials may only be injected for https: origins (or an explicit loopback http: origin).',
+      400,
+    );
+  }
+  if (parsed.username || parsed.password || (parsed.pathname && parsed.pathname !== '/') || parsed.search) {
+    throw new SandboxCredentialError(SANDBOX_SCOPE_DENIED_CODE, 'injectedHeadersByHost keys must be a host or bare origin.', 400);
+  }
+  return canonicalOrigin(parsed);
 }
+
+function hostMatchesRule(host: string, rule: string): boolean {
+  const r = normalizeHostname(rule);
+  if (!r) return false;
+  return r.startsWith('.') ? host.endsWith(r) && host.length > r.length : host === r;
+}
+
+const HOP_BY_HOP_OR_SECRET_HEADERS = new Set([
+  'authorization',
+  'x-api-key',
+  'x-sandbox-token',
+  'proxy-authorization',
+  'cookie',
+  'set-cookie',
+  'host',
+  'connection',
+  'keep-alive',
+  'transfer-encoding',
+  'content-length',
+  'upgrade',
+  'te',
+  'trailer',
+  'proxy-connection',
+]);
 
 export interface CredentialProxySessionSpec {
   principalId: string;
   agentId: string;
+  /** Target the token is bound to; every request MUST name exactly this target. */
   target: string;
   allowedHosts: string[];
   allowedActions: string[];
+  /** Token lifetime (default 5 min, clamped to the proxy's `maxTtlMs` ≤ 15 min). */
   ttlMs?: number;
   maxRequests?: number;
+  /**
+   * Headers injected host-side, keyed by host (`api.openai.com` ⇒ exactly
+   * `https://api.openai.com:443`) or by explicit origin (`https://host:8443`,
+   * loopback-only `http://127.0.0.1:port`).
+   */
   injectedHeadersByHost?: Record<string, Record<string, string>>;
 }
 
@@ -265,6 +267,8 @@ export interface IssuedCredentialProxyToken {
   token: string;
   expiresAt: string;
   proxyUrl: string;
+  /** Host path of the proxy's unix socket (for network-isolated sandboxes), when configured. */
+  proxySocketPath?: string;
 }
 
 export interface CredentialProxyAuditEntry {
@@ -287,7 +291,12 @@ export interface CredentialProxyStatus {
   totalIssuedSessions: number;
   revokedSessions: number;
   blockedCredentialLeaks: number;
+  /**
+   * True ONLY when a real sandbox child env was verified clean immediately before spawn
+   * (`lastVerification.leakCount === 0`). False when never verified or the last check leaked.
+   */
   zeroSecretEnvVerified: boolean;
+  lastVerification: SandboxEnvVerificationRecord | null;
 }
 
 interface InternalProxySession {
@@ -303,60 +312,112 @@ interface InternalProxySession {
   maxRequests: number;
   requestCount: number;
   revoked: boolean;
+  revokedAtMs?: number;
   revocationReason?: string;
-  injectedHeadersByHost: Record<string, Record<string, string>>;
+  /** canonical origin → headers */
+  injectedHeadersByOrigin: Record<string, Record<string, string>>;
+  secrets: string[];
+}
+
+export interface UpstreamResult {
+  status: number;
+  contentType: string | null;
+  body: Buffer;
 }
 
 export interface CredentialIsolatingProxyOptions {
   bindHost?: string;
   port?: number;
+  /**
+   * Also listen on this unix-domain socket path (mode 0600). Network-isolated sandboxes
+   * (bwrap `--unshare-net`) reach the proxy through a bind mount of this socket.
+   */
+  socketPath?: string;
+  /**
+   * Test seam: fetch-compatible upstream. When set, the connect-time resolved-address SSRF
+   * check is NOT applied (the default transport applies it); scheme/host/port policy still is.
+   */
   fetchImpl?: typeof fetch;
+  /** Test seam for DNS resolution used by the connect-time SSRF guard. */
+  lookupImpl?: typeof import('node:dns').lookup;
+  /** Extra CA bundle (PEM) trusted for upstream TLS (e.g. a private model gateway). */
+  upstreamCa?: string;
+  /** Permit plaintext `http:` upstreams on explicitly allowlisted loopback literals. Default false. */
+  allowLoopbackHttp?: boolean;
+  /** Allowlisted hostnames allowed to RESOLVE to private / CGNAT / ULA addresses. Default none. */
+  privateResolutionAllowedHosts?: string[];
+  /** Total upstream deadline (connect + headers + body). Default 60 s. */
+  upstreamTimeoutMs?: number;
+  /** Upstream response size cap; larger responses fail with 502 `SANDBOX_UPSTREAM_TOO_LARGE`. Default 8 MiB. */
+  maxResponseBytes?: number;
+  /** Upper bound for per-turn token TTL (≤ 15 min). */
+  maxTtlMs?: number;
   now?: () => number;
+}
+
+class UpstreamError extends Error {
+  constructor(public readonly code: string, message: string, public readonly statusCode: number) {
+    super(message);
+  }
 }
 
 /**
  * Loopback-only zero-credential proxy server implementing NOCA's `:8090` isolation pattern.
  */
-export class CredentialIsolatingProxy {
+export class CredentialIsolatingProxy implements SandboxCredentialBroker {
   private readonly bindHost: string;
   private readonly requestedPort: number;
-  private readonly fetchImpl: typeof fetch;
+  private readonly options: CredentialIsolatingProxyOptions;
   private readonly now: () => number;
+  private readonly maxTtlMs: number;
   private server: Server | null = null;
+  private socketServer: Server | null = null;
   private port = 0;
   private readonly sessionsById = new Map<string, InternalProxySession>();
-  private readonly allTokens = new Set<string>();
-  private readonly allInjectedSecrets = new Set<string>();
+  private readonly prunedTokens: string[] = [];
+  private readonly prunedSecrets: string[] = [];
   private readonly auditLog: CredentialProxyAuditEntry[] = [];
   private blockedCredentialLeaks = 0;
+  private totalIssued = 0;
+  private totalRevoked = 0;
+  private lastVerification: SandboxEnvVerificationRecord | null = null;
 
   constructor(options: CredentialIsolatingProxyOptions = {}) {
-    const bindHost = (options.bindHost ?? '127.0.0.1').trim();
-    if (!LOOPBACK_HOSTS.has(bindHost.toLowerCase())) {
+    const rawBind = (options.bindHost ?? '127.0.0.1').trim().toLowerCase();
+    if (!LOOPBACK_BIND_HOSTS.has(rawBind)) {
       throw new SandboxCredentialError(
         SANDBOX_SSRF_BLOCKED_CODE,
-        `CredentialIsolatingProxy must bind strictly to loopback (got '${bindHost}').`,
+        `CredentialIsolatingProxy must bind strictly to loopback (got '${rawBind.slice(0, 64)}').`,
         403,
       );
     }
-    this.bindHost = bindHost;
+    this.bindHost = rawBind === '[::1]' ? '::1' : rawBind;
     this.requestedPort = options.port ?? 0;
-    this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
+    this.options = options;
     this.now = options.now ?? (() => Date.now());
+    const requestedMax = typeof options.maxTtlMs === 'number' && Number.isFinite(options.maxTtlMs) && options.maxTtlMs > 0
+      ? options.maxTtlMs
+      : MAX_SESSION_TOKEN_TTL_MS;
+    this.maxTtlMs = Math.min(requestedMax, MAX_SESSION_TOKEN_TTL_MS);
   }
 
   get listenUrl(): string | null {
-    return this.server && this.port > 0 ? `http://${this.bindHost}:${this.port}` : null;
+    if (!this.server || this.port <= 0) return null;
+    const host = isIP(this.bindHost) === 6 ? `[${this.bindHost}]` : this.bindHost;
+    return `http://${host}:${this.port}`;
   }
 
-  async start(): Promise<{ url: string; port: number }> {
+  get socketPath(): string | null {
+    return this.socketServer ? this.options.socketPath ?? null : null;
+  }
+
+  async start(): Promise<{ url: string; port: number; socketPath?: string }> {
     if (this.server && this.port > 0) {
-      return { url: this.listenUrl!, port: this.port };
+      return { url: this.listenUrl!, port: this.port, ...(this.socketPath ? { socketPath: this.socketPath } : {}) };
     }
     const server = createServer((req, res) => {
       void this.handleRequest(req, res);
     });
-    this.server = server;
     await new Promise<void>((resolveStart, rejectStart) => {
       server.once('error', rejectStart);
       server.listen(this.requestedPort, this.bindHost, () => {
@@ -365,102 +426,191 @@ export class CredentialIsolatingProxy {
         resolveStart();
       });
     });
-    return { url: this.listenUrl!, port: this.port };
+    this.server = server;
+    if (this.options.socketPath) {
+      const sockPath = this.options.socketPath;
+      if (existsSync(sockPath)) unlinkSync(sockPath);
+      const sockServer = createServer((req, res) => {
+        void this.handleRequest(req, res);
+      });
+      await new Promise<void>((resolveStart, rejectStart) => {
+        sockServer.once('error', rejectStart);
+        sockServer.listen(sockPath, () => resolveStart());
+      });
+      try {
+        chmodSync(sockPath, 0o600);
+      } catch {
+        // best effort (Windows named pipes have no mode)
+      }
+      this.socketServer = sockServer;
+    }
+    return { url: this.listenUrl!, port: this.port, ...(this.socketPath ? { socketPath: this.socketPath } : {}) };
   }
 
   async stop(): Promise<void> {
-    if (!this.server) return;
-    const srv = this.server;
+    const servers = [this.server, this.socketServer].filter((s): s is Server => Boolean(s));
     this.server = null;
+    this.socketServer = null;
     this.port = 0;
-    await new Promise<void>((resolveStop) => srv.close(() => resolveStop()));
+    await Promise.all(servers.map((srv) => new Promise<void>((resolveStop) => {
+      srv.closeAllConnections?.();
+      srv.close(() => resolveStop());
+    })));
   }
 
+  private redactionTokens(): string[] {
+    const out: string[] = [];
+    for (const s of this.sessionsById.values()) out.push(s.token);
+    return out.concat(this.prunedTokens);
+  }
+
+  private redactionSecrets(): string[] {
+    const out: string[] = [];
+    for (const s of this.sessionsById.values()) out.push(...s.secrets);
+    return out.concat(this.prunedSecrets);
+  }
+
+  /** Redacts every issued session token and injected upstream secret (plus generic secret formats). */
   redactSensitiveAndSessionTokens(text: string): string {
     let out = String(text ?? '');
-    for (const token of this.allTokens) {
-      if (token && out.includes(token)) {
-        out = out.split(token).join('[REDACTED_SESSION_TOKEN]');
-      }
+    for (const token of this.redactionTokens()) {
+      if (token && out.includes(token)) out = out.split(token).join('[REDACTED_SESSION_TOKEN]');
     }
-    for (const secret of this.allInjectedSecrets) {
-      if (secret && secret.length >= 6 && out.includes(secret)) {
-        out = out.split(secret).join('[REDACTED_SECRET]');
-      }
+    for (const secret of this.redactionSecrets()) {
+      if (secret && secret.length >= 6 && out.includes(secret)) out = out.split(secret).join('[REDACTED_SECRET]');
     }
     return redactSensitiveText(out).text;
   }
 
+  private sanitizeField(value: string, max: number): string {
+    // Truncate BEFORE redaction (bounded work), then redact, then cap again (markers may grow it).
+    const pre = String(value).slice(0, max * 4).replace(/[\u0000-\u001f\u007f]/g, ' ');
+    const redacted = this.redactSensitiveAndSessionTokens(pre);
+    return redacted.length > max ? `${redacted.slice(0, max - 1)}…` : redacted;
+  }
+
   private recordAudit(entry: Omit<CredentialProxyAuditEntry, 'auditId' | 'ts'>): void {
-    this.auditLog.push({
+    const clean: CredentialProxyAuditEntry = {
       auditId: `pxa_${randomUUID().slice(0, 12)}`,
       ts: new Date(this.now()).toISOString(),
-      ...entry,
-      ...(entry.detail ? { detail: this.redactSensitiveAndSessionTokens(entry.detail).slice(0, 400) } : {}),
-    });
-    if (this.auditLog.length > 2000) {
-      this.auditLog.splice(0, this.auditLog.length - 2000);
+      status: Number.isInteger(entry.status) ? entry.status : 0,
+    };
+    for (const [field, max] of Object.entries(AUDIT_FIELD_CAPS)) {
+      const v = (entry as Record<string, unknown>)[field];
+      if (typeof v === 'string' && v.length > 0) {
+        (clean as unknown as Record<string, unknown>)[field] = this.sanitizeField(v, max);
+      }
+    }
+    this.auditLog.push(clean);
+    if (this.auditLog.length > MAX_AUDIT_ENTRIES) {
+      this.auditLog.splice(0, this.auditLog.length - MAX_AUDIT_ENTRIES);
     }
   }
 
-  issueSessionToken(spec: CredentialProxySessionSpec): IssuedCredentialProxyToken {
-    if (!spec.principalId.trim() || !spec.agentId.trim() || !spec.target.trim()) {
-      throw new SandboxCredentialError(SANDBOX_SCOPE_DENIED_CODE, 'principalId, agentId, and target are required.', 400);
-    }
-    const nowMs = this.now();
-    const ttlMs = typeof spec.ttlMs === 'number' && Number.isFinite(spec.ttlMs) && spec.ttlMs > 0
-      ? Math.min(spec.ttlMs, 24 * 60 * 60 * 1000)
-      : DEFAULT_TTL_MS;
-    const maxRequests = typeof spec.maxRequests === 'number' && Number.isInteger(spec.maxRequests) && spec.maxRequests > 0
-      ? spec.maxRequests
-      : DEFAULT_MAX_REQUESTS;
-    const sessionId = `pxs_${randomUUID().slice(0, 12)}`;
-    const token = randomBytes(32).toString('hex');
-    const injectedHeadersByHost: Record<string, Record<string, string>> = {};
-    if (spec.injectedHeadersByHost) {
-      for (const [host, headers] of Object.entries(spec.injectedHeadersByHost)) {
-        const normalizedHost = host.toLowerCase();
-        injectedHeadersByHost[normalizedHost] = {};
-        for (const [hk, hv] of Object.entries(headers)) {
-          injectedHeadersByHost[normalizedHost][hk] = hv;
-          this.allInjectedSecrets.add(hv);
-          // Also track raw token after "Bearer " prefix if present
-          const bearerMatch = /^Bearer\s+(.+)$/i.exec(hv);
-          if (bearerMatch && bearerMatch[1]) {
-            this.allInjectedSecrets.add(bearerMatch[1].trim());
-          }
-        }
+  private isDead(s: InternalProxySession, nowMs: number): boolean {
+    return s.revoked || nowMs >= s.expiresAtMs;
+  }
+
+  /** Drops dead sessions past retention; their tokens/secrets move to a bounded redaction ring. */
+  private prune(nowMs = this.now()): void {
+    for (const [id, s] of this.sessionsById) {
+      const deadSince = s.revoked ? (s.revokedAtMs ?? nowMs) : s.expiresAtMs;
+      if (this.isDead(s, nowMs) && nowMs - deadSince >= DEAD_SESSION_RETENTION_MS) {
+        this.sessionsById.delete(id);
+        this.prunedTokens.push(s.token);
+        this.prunedSecrets.push(...s.secrets);
       }
     }
+    if (this.prunedTokens.length > PRUNED_REDACTION_RING) this.prunedTokens.splice(0, this.prunedTokens.length - PRUNED_REDACTION_RING);
+    if (this.prunedSecrets.length > PRUNED_REDACTION_RING) this.prunedSecrets.splice(0, this.prunedSecrets.length - PRUNED_REDACTION_RING);
+  }
+
+  /** Number of session records currently held in memory (bounded; exposed for diagnostics/tests). */
+  get trackedSessionCount(): number {
+    return this.sessionsById.size;
+  }
+
+  issueSessionToken(spec: CredentialProxySessionSpec): IssuedCredentialProxyToken {
+    const listenUrl = this.listenUrl;
+    if (!listenUrl) {
+      throw new SandboxCredentialError(
+        SANDBOX_PROXY_NOT_STARTED_CODE,
+        'CredentialIsolatingProxy must be started before issuing session tokens (no usable proxy URL yet).',
+        409,
+      );
+    }
+    const str = (v: unknown, name: string, max: number): string => {
+      const s = typeof v === 'string' ? v.trim() : '';
+      if (!s || s.length > max || /[\u0000-\u001f]/.test(s)) {
+        throw new SandboxCredentialError(SANDBOX_SCOPE_DENIED_CODE, `${name} is required (max ${max} characters).`, 400);
+      }
+      return s;
+    };
+    const principalId = str(spec.principalId, 'principalId', 128);
+    const agentId = str(spec.agentId, 'agentId', 128);
+    const target = str(spec.target, 'target', 128);
+    if (!Array.isArray(spec.allowedHosts) || !Array.isArray(spec.allowedActions) || spec.allowedHosts.length > 64 || spec.allowedActions.length > 64) {
+      throw new SandboxCredentialError(SANDBOX_SCOPE_DENIED_CODE, 'allowedHosts and allowedActions must be arrays (max 64 entries).', 400);
+    }
+    const allowedHosts = spec.allowedHosts.map((h) => str(h, 'allowedHosts[]', 255).toLowerCase());
+    const allowedActions = spec.allowedActions.map((a) => str(a, 'allowedActions[]', 128));
+
+    const nowMs = this.now();
+    this.prune(nowMs);
+    let live = 0;
+    for (const s of this.sessionsById.values()) if (!this.isDead(s, nowMs)) live += 1;
+    if (live >= MAX_LIVE_SESSIONS) {
+      throw new SandboxCredentialError(SANDBOX_SESSION_LIMIT_CODE, `Too many live sandbox sessions (max ${MAX_LIVE_SESSIONS}).`, 429);
+    }
+
+    const ttlMs = typeof spec.ttlMs === 'number' && Number.isFinite(spec.ttlMs) && spec.ttlMs > 0
+      ? Math.min(spec.ttlMs, this.maxTtlMs)
+      : Math.min(DEFAULT_SESSION_TOKEN_TTL_MS, this.maxTtlMs);
+    const maxRequests = typeof spec.maxRequests === 'number' && Number.isInteger(spec.maxRequests) && spec.maxRequests > 0
+      ? Math.min(spec.maxRequests, 10_000)
+      : DEFAULT_MAX_REQUESTS;
+
+    const injectedHeadersByOrigin: Record<string, Record<string, string>> = {};
+    const secrets: string[] = [];
+    for (const [key, headers] of Object.entries(spec.injectedHeadersByHost ?? {})) {
+      const origin = normalizeInjectionKey(key);
+      injectedHeadersByOrigin[origin] = {};
+      for (const [hk, hv] of Object.entries(headers ?? {})) {
+        if (typeof hv !== 'string') continue;
+        injectedHeadersByOrigin[origin][hk] = hv;
+        secrets.push(hv);
+        const bearerMatch = /^(?:Bearer|Token|Basic)\s+(.+)$/i.exec(hv);
+        if (bearerMatch && bearerMatch[1]) secrets.push(bearerMatch[1].trim());
+      }
+    }
+
+    const sessionId = `pxs_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
+    const token = randomBytes(32).toString('hex');
     const session: InternalProxySession = {
       sessionId,
       token,
-      principalId: spec.principalId,
-      agentId: spec.agentId,
-      target: spec.target,
-      allowedHosts: spec.allowedHosts.map((h) => h.toLowerCase()),
-      allowedActions: [...spec.allowedActions],
+      principalId,
+      agentId,
+      target,
+      allowedHosts,
+      allowedActions,
       issuedAtMs: nowMs,
       expiresAtMs: nowMs + ttlMs,
       maxRequests,
       requestCount: 0,
       revoked: false,
-      injectedHeadersByHost,
+      injectedHeadersByOrigin,
+      secrets,
     };
     this.sessionsById.set(sessionId, session);
-    this.allTokens.add(token);
-    this.recordAudit({
-      sessionId,
-      agentId: session.agentId,
-      target: session.target,
-      action: 'session_issued',
-      status: 201,
-    });
+    this.totalIssued += 1;
+    this.recordAudit({ sessionId, agentId, target, action: 'session_issued', status: 201 });
     return {
       sessionId,
       token,
       expiresAt: new Date(session.expiresAtMs).toISOString(),
-      proxyUrl: this.listenUrl ?? `http://${this.bindHost}:${this.requestedPort}`,
+      proxyUrl: listenUrl,
+      ...(this.socketPath ? { proxySocketPath: this.socketPath } : {}),
     };
   }
 
@@ -475,8 +625,12 @@ export class CredentialIsolatingProxy {
       }
     }
     if (!target) return false;
-    target.revoked = true;
-    target.revocationReason = this.redactSensitiveAndSessionTokens(reason);
+    if (!target.revoked) {
+      target.revoked = true;
+      target.revokedAtMs = this.now();
+      this.totalRevoked += 1;
+    }
+    target.revocationReason = this.sanitizeField(reason, 200);
     this.recordAudit({
       sessionId: target.sessionId,
       agentId: target.agentId,
@@ -486,6 +640,11 @@ export class CredentialIsolatingProxy {
       detail: target.revocationReason,
     });
     return true;
+  }
+
+  /** Explicit end-of-turn revocation: the per-turn token is dead the moment the turn ends. */
+  endTurn(sessionIdOrToken: string): boolean {
+    return this.revokeSessionToken(sessionIdOrToken, 'turn_ended');
   }
 
   recordBlockedCredentialLeak(detail: string): void {
@@ -498,22 +657,39 @@ export class CredentialIsolatingProxy {
     });
   }
 
+  /**
+   * Records the verification of a REAL sandbox child env performed immediately before spawn.
+   * A leak (`leakCount > 0`) means the spawn was blocked; it is counted as a blocked leak.
+   */
+  recordSandboxEnvVerification(record: SandboxEnvVerificationRecord): void {
+    const leakCount = Number.isInteger(record.leakCount) && record.leakCount >= 0 ? record.leakCount : 1;
+    const verifiedAt = typeof record.verifiedAt === 'string' && !Number.isNaN(Date.parse(record.verifiedAt))
+      ? new Date(record.verifiedAt).toISOString()
+      : new Date(this.now()).toISOString();
+    this.lastVerification = { verifiedAt, leakCount, source: this.sanitizeField(record.source || 'unknown', 128) };
+    if (leakCount > 0) {
+      this.recordBlockedCredentialLeak(`sandbox spawn blocked: ${leakCount} credential leak(s) in child env (${this.lastVerification.source})`);
+    } else {
+      this.recordAudit({ action: 'sandbox_env_verified', status: 200, detail: this.lastVerification.source });
+    }
+  }
+
   getStatus(): CredentialProxyStatus {
     const nowMs = this.now();
+    this.prune(nowMs);
     let activeSessions = 0;
-    let revokedSessions = 0;
     for (const s of this.sessionsById.values()) {
-      if (s.revoked) revokedSessions += 1;
-      else if (s.expiresAtMs > nowMs) activeSessions += 1;
+      if (!this.isDead(s, nowMs)) activeSessions += 1;
     }
     return {
       active: Boolean(this.server && this.port > 0),
       listenUrl: this.listenUrl,
       activeSessions,
-      totalIssuedSessions: this.sessionsById.size,
-      revokedSessions,
+      totalIssuedSessions: this.totalIssued,
+      revokedSessions: this.totalRevoked,
       blockedCredentialLeaks: this.blockedCredentialLeaks,
-      zeroSecretEnvVerified: this.blockedCredentialLeaks === 0,
+      zeroSecretEnvVerified: this.lastVerification !== null && this.lastVerification.leakCount === 0,
+      lastVerification: this.lastVerification ? { ...this.lastVerification } : null,
     };
   }
 
@@ -531,18 +707,23 @@ export class CredentialIsolatingProxy {
       schemaVersion: '1.0',
       exportedAt: new Date(this.now()).toISOString(),
       status: this.getStatus(),
-      entries: this.getAuditLog().map((e) => ({
-        ...e,
-        ...(e.detail ? { detail: this.redactSensitiveAndSessionTokens(e.detail) } : {}),
-      })),
+      // Fields were sanitized at write time; re-redact every string field (tokens issued later).
+      entries: this.getAuditLog().map((e) => {
+        const out: Record<string, unknown> = { ...e };
+        for (const [k, v] of Object.entries(out)) {
+          if (typeof v === 'string' && k !== 'auditId' && k !== 'ts') out[k] = this.redactSensitiveAndSessionTokens(v);
+        }
+        return out as unknown as CredentialProxyAuditEntry;
+      }),
     };
   }
 
   private findSessionByToken(rawToken: string): InternalProxySession | null {
+    let found: InternalProxySession | null = null;
     for (const s of this.sessionsById.values()) {
-      if (safeEqual(s.token, rawToken)) return s;
+      if (safeEqual(s.token, rawToken)) found = s;
     }
-    return null;
+    return found;
   }
 
   private async readBody(req: IncomingMessage): Promise<Buffer> {
@@ -559,8 +740,106 @@ export class CredentialIsolatingProxy {
     return Buffer.concat(chunks);
   }
 
+  /** Upstream call with a TOTAL deadline and a response size cap (errors, never silently truncates). */
+  private async callUpstream(
+    target: URL,
+    init: { method: string; headers: Record<string, string>; body?: string },
+    guard: NetGuardPolicy,
+  ): Promise<UpstreamResult> {
+    const timeoutMs = Math.max(100, this.options.upstreamTimeoutMs ?? DEFAULT_UPSTREAM_TIMEOUT_MS);
+    const maxBytes = Math.max(1024, this.options.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES);
+    const hasBody = init.body !== undefined && init.method !== 'GET' && init.method !== 'HEAD';
+
+    if (this.options.fetchImpl) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const res = await this.options.fetchImpl(target.toString(), {
+          method: init.method,
+          headers: init.headers,
+          ...(hasBody ? { body: init.body } : {}),
+          redirect: 'manual',
+          signal: controller.signal,
+        });
+        const chunks: Buffer[] = [];
+        let size = 0;
+        if (res.body) {
+          const reader = res.body.getReader();
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            size += value.byteLength;
+            if (size > maxBytes) {
+              await reader.cancel().catch(() => undefined);
+              throw new UpstreamError(SANDBOX_UPSTREAM_TOO_LARGE_CODE, `Upstream response exceeds ${maxBytes} bytes.`, 502);
+            }
+            chunks.push(Buffer.from(value));
+          }
+        }
+        return { status: res.status, contentType: res.headers.get('content-type'), body: Buffer.concat(chunks) };
+      } catch (err) {
+        if (err instanceof UpstreamError) throw err;
+        if (controller.signal.aborted) {
+          throw new UpstreamError(SANDBOX_UPSTREAM_TIMEOUT_CODE, `Upstream exceeded ${timeoutMs} ms deadline.`, 504);
+        }
+        throw err;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    const lookup: LookupFunction = createGuardedLookup(guard, this.options.lookupImpl);
+    const isHttps = target.protocol === 'https:';
+    return await new Promise<UpstreamResult>((resolveUp, rejectUp) => {
+      let settled = false;
+      const finish = (fn: () => void) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(deadline);
+        fn();
+      };
+      const reqFn = isHttps ? httpsRequest : httpRequest;
+      const upstreamReq = reqFn(
+        target,
+        {
+          method: init.method,
+          headers: { ...init.headers, ...(hasBody ? { 'content-length': String(Buffer.byteLength(init.body!)) } : {}) },
+          lookup,
+          ...(isHttps ? { rejectUnauthorized: true, ...(this.options.upstreamCa ? { ca: this.options.upstreamCa } : {}) } : {}),
+        },
+        (res) => {
+          const chunks: Buffer[] = [];
+          let size = 0;
+          res.on('data', (c: Buffer) => {
+            size += c.length;
+            if (size > maxBytes) {
+              res.destroy();
+              upstreamReq.destroy();
+              finish(() => rejectUp(new UpstreamError(SANDBOX_UPSTREAM_TOO_LARGE_CODE, `Upstream response exceeds ${maxBytes} bytes.`, 502)));
+              return;
+            }
+            chunks.push(c);
+          });
+          res.on('end', () => {
+            const ct = res.headers['content-type'];
+            finish(() => resolveUp({ status: res.statusCode ?? 0, contentType: typeof ct === 'string' ? ct : null, body: Buffer.concat(chunks) }));
+          });
+          res.on('error', (e) => finish(() => rejectUp(e)));
+        },
+      );
+      const deadline = setTimeout(() => {
+        upstreamReq.destroy();
+        finish(() => rejectUp(new UpstreamError(SANDBOX_UPSTREAM_TIMEOUT_CODE, `Upstream exceeded ${timeoutMs} ms deadline.`, 504)));
+      }, timeoutMs);
+      upstreamReq.on('error', (e) => finish(() => rejectUp(e)));
+      if (hasBody) upstreamReq.write(init.body);
+      upstreamReq.end();
+    });
+  }
+
   private async handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const send = (status: number, body: Record<string, unknown>) => {
+      if (res.headersSent) return;
       const sanitized = this.redactSensitiveAndSessionTokens(JSON.stringify(body));
       res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
       res.end(sanitized);
@@ -578,16 +857,19 @@ export class CredentialIsolatingProxy {
       return;
     }
 
-    const tokenHeader = Array.isArray(req.headers['x-sandbox-token'])
-      ? req.headers['x-sandbox-token'][0]
-      : req.headers['x-sandbox-token'];
+    const header = (name: string): string | undefined => {
+      const v = req.headers[name];
+      return Array.isArray(v) ? v[0] : v;
+    };
 
-    if (!tokenHeader || typeof tokenHeader !== 'string') {
+    const tokenHeader = header('x-sandbox-token');
+    if (!tokenHeader) {
       this.recordAudit({ status: 401, code: SANDBOX_TOKEN_INVALID_CODE, detail: 'Missing X-Sandbox-Token header.' });
       send(401, { error: SANDBOX_TOKEN_INVALID_CODE, message: 'Missing sandbox session token.' });
       return;
     }
 
+    const nowMs = this.now();
     const session = this.findSessionByToken(tokenHeader);
     if (!session) {
       this.recordAudit({ status: 401, code: SANDBOX_TOKEN_INVALID_CODE, detail: 'Unknown sandbox session token.' });
@@ -599,23 +881,24 @@ export class CredentialIsolatingProxy {
       send(401, { error: SANDBOX_TOKEN_REVOKED_CODE, message: 'Sandbox session token has been revoked.' });
       return;
     }
-    if (this.now() >= session.expiresAtMs) {
+    if (nowMs >= session.expiresAtMs) {
       this.recordAudit({ sessionId: session.sessionId, agentId: session.agentId, status: 401, code: SANDBOX_TOKEN_EXPIRED_CODE });
       send(401, { error: SANDBOX_TOKEN_EXPIRED_CODE, message: 'Sandbox session token has expired.' });
       return;
     }
 
-    let targetUrlRaw = Array.isArray(req.headers['x-target-url']) ? req.headers['x-target-url'][0] : req.headers['x-target-url'];
-    let targetAction = Array.isArray(req.headers['x-target-action']) ? req.headers['x-target-action'][0] : req.headers['x-target-action'];
-    let targetName = Array.isArray(req.headers['x-target-name']) ? req.headers['x-target-name'][0] : req.headers['x-target-name'];
-    let upstreamMethod = req.method ?? 'GET';
+    let targetUrlRaw = header('x-target-url');
+    let targetAction = header('x-target-action');
+    let targetName = header('x-target-name');
+    let upstreamMethod = (req.method ?? 'GET').toUpperCase();
     let upstreamBody: string | undefined;
-    let extraHeaders: Record<string, string> = {};
+    const extraHeaders: Record<string, string> = {};
 
     try {
       const rawBody = await this.readBody(req);
       if (req.method === 'POST' && reqUrl.startsWith('/proxy/forward')) {
         const parsed = rawBody.length > 0 ? (JSON.parse(rawBody.toString('utf8')) as Record<string, unknown>) : {};
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('payload must be an object');
         if (typeof parsed.url === 'string') targetUrlRaw = parsed.url;
         if (typeof parsed.action === 'string') targetAction = parsed.action;
         if (typeof parsed.target === 'string') targetName = parsed.target;
@@ -638,31 +921,29 @@ export class CredentialIsolatingProxy {
       return;
     }
 
-    if (targetName && targetName !== session.target) {
+    const base = { sessionId: session.sessionId, agentId: session.agentId, target: session.target, action: targetAction };
+
+    // Target is REQUIRED and must match the token's bound target (never skipped when omitted).
+    if (!targetName || targetName !== session.target) {
       this.recordAudit({
-        sessionId: session.sessionId,
-        agentId: session.agentId,
-        target: targetName,
-        action: targetAction,
+        ...base,
+        target: targetName ?? '',
         status: 403,
         code: SANDBOX_SCOPE_DENIED_CODE,
-        detail: `Target '${targetName}' outside token scope.`,
+        detail: targetName ? 'Target outside token scope.' : 'Target missing; every request must name the token-bound target.',
       });
-      send(403, { error: SANDBOX_SCOPE_DENIED_CODE, message: 'Target is outside session token scope.' });
+      send(403, { error: SANDBOX_SCOPE_DENIED_CODE, message: 'Target is required and must match the session token scope.' });
       return;
     }
 
     if (!targetAction || (!session.allowedActions.includes('*') && !session.allowedActions.includes(targetAction))) {
-      this.recordAudit({
-        sessionId: session.sessionId,
-        agentId: session.agentId,
-        target: session.target,
-        action: targetAction,
-        status: 403,
-        code: SANDBOX_SCOPE_DENIED_CODE,
-        detail: `Action '${targetAction ?? ''}' outside token scope.`,
-      });
+      this.recordAudit({ ...base, status: 403, code: SANDBOX_SCOPE_DENIED_CODE, detail: 'Action outside token scope.' });
       send(403, { error: SANDBOX_SCOPE_DENIED_CODE, message: 'Action is outside session token scope.' });
+      return;
+    }
+
+    if (!/^[A-Z]{3,10}$/.test(upstreamMethod)) {
+      send(400, { error: 'SANDBOX_INVALID_REQUEST', message: 'Invalid upstream method.' });
       return;
     }
 
@@ -679,109 +960,86 @@ export class CredentialIsolatingProxy {
       return;
     }
 
-    if ((parsedTarget.protocol !== 'https:' && parsedTarget.protocol !== 'http:') || parsedTarget.username || parsedTarget.password) {
-      this.recordAudit({
-        sessionId: session.sessionId,
-        agentId: session.agentId,
-        target: session.target,
-        action: targetAction,
-        urlHost: parsedTarget.hostname,
-        status: 403,
-        code: SANDBOX_SSRF_BLOCKED_CODE,
-      });
+    const hostname = normalizeHostname(parsedTarget.hostname);
+    if (parsedTarget.username || parsedTarget.password || (parsedTarget.protocol !== 'https:' && parsedTarget.protocol !== 'http:')) {
+      this.recordAudit({ ...base, urlHost: hostname, status: 403, code: SANDBOX_SSRF_BLOCKED_CODE, detail: 'Protocol or userinfo blocked.' });
       send(403, { error: SANDBOX_SSRF_BLOCKED_CODE, message: 'Target URL protocol or userinfo is blocked.' });
       return;
     }
 
-    const hostname = parsedTarget.hostname.toLowerCase();
-    if (!isTargetHostAllowed(hostname, session.allowedHosts)) {
-      this.recordAudit({
-        sessionId: session.sessionId,
-        agentId: session.agentId,
-        target: session.target,
-        action: targetAction,
-        urlHost: hostname,
-        status: 403,
-        code: SANDBOX_SSRF_BLOCKED_CODE,
-        detail: `Host '${hostname}' blocked by allowlist/SSRF guard.`,
-      });
+    const ipClass = classifyIpAddress(hostname);
+    const explicitlyListed = session.allowedHosts.some((r) => normalizeHostname(r) === hostname);
+    const isLoopbackTarget = isLoopbackHostname(hostname);
+
+    let hostAllowed: boolean;
+    if (!hostname || isMetadataHostname(hostname)) {
+      hostAllowed = false;
+    } else if (ipClass !== null || isLoopbackTarget) {
+      // IP literals and loopback names: only when listed EXACTLY, and never metadata/unspecified/multicast.
+      hostAllowed = explicitlyListed && (ipClass === null || !['metadata', 'unspecified', 'multicast', 'reserved'].includes(ipClass));
+    } else {
+      hostAllowed = session.allowedHosts.some((rule) => hostMatchesRule(hostname, rule));
+    }
+    if (!hostAllowed) {
+      this.recordAudit({ ...base, urlHost: hostname, status: 403, code: SANDBOX_SSRF_BLOCKED_CODE, detail: 'Host blocked by allowlist/SSRF guard.' });
       send(403, { error: SANDBOX_SSRF_BLOCKED_CODE, message: 'Target host is blocked by egress allowlist.' });
       return;
     }
 
+    if (parsedTarget.protocol === 'http:' && !(this.options.allowLoopbackHttp && isLoopbackTarget && explicitlyListed)) {
+      this.recordAudit({ ...base, urlHost: hostname, status: 403, code: SANDBOX_TLS_REQUIRED_CODE, detail: 'Plaintext http upstream refused.' });
+      send(403, { error: SANDBOX_TLS_REQUIRED_CODE, message: 'Upstream must use https: (loopback http only with explicit opt-in).' });
+      return;
+    }
+
     if (session.requestCount >= session.maxRequests) {
-      this.recordAudit({
-        sessionId: session.sessionId,
-        agentId: session.agentId,
-        target: session.target,
-        action: targetAction,
-        urlHost: hostname,
-        status: 429,
-        code: SANDBOX_BUDGET_EXCEEDED_CODE,
-      });
+      this.recordAudit({ ...base, urlHost: hostname, status: 429, code: SANDBOX_BUDGET_EXCEEDED_CODE });
       send(429, { error: SANDBOX_BUDGET_EXCEEDED_CODE, message: 'Session request budget exceeded.' });
       return;
     }
     session.requestCount += 1;
 
-    const outboundHeaders = stripHeaderSecrets(extraHeaders);
-    const injected = session.injectedHeadersByHost[hostname] ?? {};
-    for (const [k, v] of Object.entries(injected)) {
+    const outboundHeaders: Record<string, string> = {};
+    for (const [k, v] of Object.entries(extraHeaders)) {
+      if (HOP_BY_HOP_OR_SECRET_HEADERS.has(k.toLowerCase())) continue;
+      if (this.redactionTokens().some((t) => t && v.includes(t))) continue; // never forward the session token upstream
       outboundHeaders[k] = v;
     }
+    // Credentials are bound to the EXACT origin (scheme + host + port) they were configured for.
+    const injected = session.injectedHeadersByOrigin[canonicalOrigin(parsedTarget)] ?? {};
+    for (const [k, v] of Object.entries(injected)) outboundHeaders[k] = v;
+
+    // Connect-time guard: the resolved address must be public unless the target is an explicitly
+    // listed loopback/private literal, or the hostname is explicitly allowed to resolve privately.
+    const privateResolutionOk = (this.options.privateResolutionAllowedHosts ?? []).some((h) => normalizeHostname(h) === hostname);
+    const guard: NetGuardPolicy = {
+      allowLoopback: explicitlyListed && (isLoopbackTarget || privateResolutionOk),
+      allowPrivate: (explicitlyListed && ipClass !== null && ipClass !== 'public') || privateResolutionOk,
+    };
 
     try {
-      const upstreamRes = await this.fetchImpl(parsedTarget.toString(), {
-        method: upstreamMethod,
-        headers: outboundHeaders,
-        ...(upstreamBody !== undefined && upstreamMethod !== 'GET' && upstreamMethod !== 'HEAD' ? { body: upstreamBody } : {}),
-        redirect: 'manual',
-      });
+      const upstreamRes = await this.callUpstream(parsedTarget, { method: upstreamMethod, headers: outboundHeaders, ...(upstreamBody !== undefined ? { body: upstreamBody } : {}) }, guard);
 
       if (upstreamRes.status >= 300 && upstreamRes.status < 400) {
-        this.recordAudit({
-          sessionId: session.sessionId,
-          agentId: session.agentId,
-          target: session.target,
-          action: targetAction,
-          urlHost: hostname,
-          status: 403,
-          code: SANDBOX_SSRF_BLOCKED_CODE,
-          detail: 'Upstream redirect blocked.',
-        });
+        this.recordAudit({ ...base, urlHost: hostname, status: 403, code: SANDBOX_SSRF_BLOCKED_CODE, detail: 'Upstream redirect blocked.' });
         send(403, { error: SANDBOX_SSRF_BLOCKED_CODE, message: 'Upstream redirects are blocked by SSRF policy.' });
         return;
       }
 
-      const rawText = await upstreamRes.text();
-      const sanitizedText = this.redactSensitiveAndSessionTokens(rawText);
-      const safeRespHeaders: Record<string, string> = {
-        'Content-Type': upstreamRes.headers.get('content-type') ?? 'application/json',
+      const sanitizedText = this.redactSensitiveAndSessionTokens(upstreamRes.body.toString('utf8'));
+      this.recordAudit({ ...base, urlHost: hostname, status: upstreamRes.status });
+      res.writeHead(upstreamRes.status, {
+        'Content-Type': upstreamRes.contentType ?? 'application/json',
         'Cache-Control': 'no-store',
-      };
-
-      this.recordAudit({
-        sessionId: session.sessionId,
-        agentId: session.agentId,
-        target: session.target,
-        action: targetAction,
-        urlHost: hostname,
-        status: upstreamRes.status,
       });
-      res.writeHead(upstreamRes.status, safeRespHeaders);
       res.end(sanitizedText);
     } catch (err) {
+      const isGuard = err instanceof Error && err.name === 'NetGuardError';
+      const code = err instanceof UpstreamError ? err.code : isGuard ? SANDBOX_SSRF_BLOCKED_CODE : SANDBOX_UPSTREAM_FAILED_CODE;
+      const status = err instanceof UpstreamError ? err.statusCode : isGuard ? 403 : 502;
       const msg = this.redactSensitiveAndSessionTokens(err instanceof Error ? err.message : String(err));
-      this.recordAudit({
-        sessionId: session.sessionId,
-        agentId: session.agentId,
-        target: session.target,
-        action: targetAction,
-        urlHost: hostname,
-        status: 502,
-        detail: msg,
-      });
-      send(502, { error: 'SANDBOX_UPSTREAM_FAILED', message: msg });
+      this.recordAudit({ ...base, urlHost: hostname, status, code, detail: msg });
+      send(status, { error: code, message: msg });
     }
   }
 }

@@ -4,86 +4,200 @@
 /**
  * Local Panel HTTP routes for Sprint 37.3.0 (`AO-37C` — `/api/isolation/*`, `/api/controllers/*`).
  *
- * All routes enforce the loopback Host/Origin guard (`isAllowedLocalMutation`),
- * are refused on hosted surfaces (`403 ISOLATION_HOSTED_DENIED`), and map invalid
- * payloads strictly to `400` rather than `500`.
+ * - Every route enforces the loopback Host/Origin guard (`isAllowedLocalMutation`) and is
+ *   refused on hosted surfaces (`403 ISOLATION_HOSTED_DENIED`).
+ * - Bodies: malformed JSON → `400 ISOLATION_INVALID_JSON`, oversize → `413 ISOLATION_BODY_TOO_LARGE`;
+ *   unknown fields / invalid values → `400 ISOLATION_INVALID_REQUEST` (never silently dropped or defaulted).
+ * - Responses expose only the contract shapes: no grant ids (except from start / handback),
+ *   confirmation ids (except in a Lite challenge), tokens or raw typed text.
  */
 
-import type { ExecutionSurface } from '@agent-os-protocol/protocol-core';
+import { realpathSync, statSync } from 'node:fs';
+import { isAbsolute, resolve as resolvePath } from 'node:path';
+import type { DecisionReceipt, ExecutionSurface } from '@agent-os-protocol/protocol-core';
+import { inspectEnvForCredentialLeaks, type CredentialIsolatingProxy } from '@agent-os/local-sandbox';
 import {
-  SandboxCredentialError,
-  buildZeroCredentialSandboxEnv,
-  inspectEnvForCredentialLeaks,
-  type CredentialIsolatingProxy,
-} from '@agent-os/local-sandbox';
-import {
+  CONTROLLER_INVALID_REQUEST_CODE,
   TargetControllerError,
+  isPathInside,
+  type ControllerAuditStep,
   type ControllerInputSource,
-  type NocaExecutionMode,
-  type TargetBackendKind,
-  type TargetControllerKind,
+  type DispatchControllerActionInput,
+  type PaginatedResult,
+  type TargetSessionView,
   type UnifiedTargetControllerManager,
 } from '@agent-os/browser-tools';
 import type { PanelRouteContext } from './types.js';
 
 export const ISOLATION_HOSTED_DENIED_CODE = 'ISOLATION_HOSTED_DENIED' as const;
+export const ISOLATION_LOOPBACK_REQUIRED_CODE = 'ISOLATION_LOOPBACK_REQUIRED' as const;
+export const ISOLATION_INVALID_JSON_CODE = 'ISOLATION_INVALID_JSON' as const;
+export const ISOLATION_BODY_TOO_LARGE_CODE = 'ISOLATION_BODY_TOO_LARGE' as const;
+export const ISOLATION_INVALID_REQUEST_CODE = 'ISOLATION_INVALID_REQUEST' as const;
+export const ISOLATION_ROUTE_NOT_FOUND_CODE = 'ISOLATION_ROUTE_NOT_FOUND' as const;
 
 export interface IsolationRouteDeps {
   getSurface?: () => ExecutionSurface;
-  getTrustedSignerKeys: () => string[];
+  getActiveWorkspaceDir: () => string;
   proxy: CredentialIsolatingProxy;
   controllers: UnifiedTargetControllerManager;
 }
 
-function sendIsolationError(ctx: PanelRouteContext, err: unknown): void {
+class IsolationHttpError extends Error {
+  constructor(
+    public readonly status: number,
+    public readonly code: string,
+    message: string,
+    public readonly extra: Record<string, unknown> = {},
+  ) {
+    super(message);
+  }
+}
+
+function bad(message: string): never {
+  throw new IsolationHttpError(400, ISOLATION_INVALID_REQUEST_CODE, message);
+}
+
+function sendError(ctx: PanelRouteContext, err: unknown): void {
   const { res, req, sendJson } = ctx;
+  if (err instanceof IsolationHttpError) {
+    sendJson(res, { error: err.message, code: err.code, ...err.extra }, err.status, req);
+    return;
+  }
   if (err instanceof TargetControllerError) {
-    sendJson(res, { ok: false, code: err.code, error: err.message }, err.statusCode, req);
+    const code = err.code === CONTROLLER_INVALID_REQUEST_CODE ? ISOLATION_INVALID_REQUEST_CODE : err.code;
+    sendJson(res, { error: err.message, code, ...err.extra }, err.statusCode, req);
     return;
   }
-  if (err instanceof SandboxCredentialError) {
-    sendJson(res, { ok: false, code: err.code, error: err.message }, err.statusCode, req);
-    return;
-  }
-  if (err instanceof TypeError || err instanceof RangeError || err instanceof URIError || err instanceof SyntaxError) {
-    sendJson(res, { ok: false, code: 'CONTROLLER_INVALID_REQUEST', error: err.message }, 400, req);
-    return;
-  }
-  const msg = err instanceof Error ? err.message : String(err);
-  sendJson(res, { ok: false, code: 'ISOLATION_INTERNAL_ERROR', error: msg }, 500, req);
+  // Never echo internal error text (it may contain paths); keep it in the server log.
+  console.error('[isolation] internal error:', err instanceof Error ? err.message : String(err));
+  sendJson(res, { error: 'Internal isolation error.', code: 'ISOLATION_INTERNAL_ERROR' }, 500, req);
 }
 
-function asRecord(value: unknown): Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
-  return value as Record<string, unknown>;
+async function readBody(ctx: PanelRouteContext, allowed: readonly string[]): Promise<Record<string, unknown>> {
+  const body = (await ctx.parseBody(ctx.req)) as unknown;
+  if (body && typeof body === 'object' && !Array.isArray(body)) {
+    const rec = body as Record<string, unknown>;
+    if (rec.__invalid_json === true) throw new IsolationHttpError(400, ISOLATION_INVALID_JSON_CODE, 'Request body is not valid JSON.');
+    if (rec.__body_too_large === true) throw new IsolationHttpError(413, ISOLATION_BODY_TOO_LARGE_CODE, 'Request body is too large.');
+    if (rec.__read_error === true) throw new IsolationHttpError(400, ISOLATION_INVALID_JSON_CODE, 'Request body could not be read.');
+    const unknown = Object.keys(rec).filter((k) => !allowed.includes(k));
+    if (unknown.length > 0) bad(`Unknown field(s): ${unknown.slice(0, 5).join(', ')}.`);
+    return rec;
+  }
+  bad('Request body must be a JSON object.');
 }
 
-function parseInputSource(raw: unknown): ControllerInputSource {
-  if (raw === 'keyboard' || raw === 'pointer' || raw === 'api') return raw;
-  return 'api';
+function parsePaging(url: URL): { page: number; pageSize: number } {
+  const parseInt10 = (name: string, fallback: number, min: number, max: number): number => {
+    const raw = url.searchParams.get(name);
+    if (raw === null) return fallback;
+    if (!/^\d{1,9}$/.test(raw)) bad(`${name} must be an integer.`);
+    const n = Number(raw);
+    if (n < min || n > max) bad(`${name} must be between ${min} and ${max}.`);
+    return n;
+  };
+  return { page: parseInt10('page', 1, 1, 1_000_000), pageSize: parseInt10('page_size', 50, 1, 200) };
 }
+
+function optionalInputSource(raw: unknown, required: boolean): ControllerInputSource | undefined {
+  if (raw === undefined) {
+    if (required) bad("inputSource is required ('keyboard' | 'pointer').");
+    return undefined;
+  }
+  if (raw === 'keyboard' || raw === 'pointer') return raw;
+  bad("inputSource must be 'keyboard' or 'pointer'.");
+}
+
+function optionalShortString(raw: unknown, field: string, max = 200): string | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== 'string' || raw.length > max) bad(`${field} must be a string of at most ${max} characters.`);
+  return raw;
+}
+
+function exactView(v: TargetSessionView): TargetSessionView {
+  return {
+    sessionId: v.sessionId,
+    status: v.status,
+    mode: v.mode,
+    controllers: [...v.controllers],
+    targetBackend: v.targetBackend,
+    appAllowlist: [...v.appAllowlist],
+    allowedOrigins: [...v.allowedOrigins],
+    grantActive: v.grantActive,
+    connected: v.connected,
+    pausedOnDisconnect: v.pausedOnDisconnect,
+    localSuspendedAt: v.localSuspendedAt,
+    remoteAcknowledged: v.remoteAcknowledged,
+    inFlightCount: v.inFlightCount,
+    createdAt: v.createdAt,
+    updatedAt: v.updatedAt,
+  };
+}
+
+function exactAuditPage(p: PaginatedResult<ControllerAuditStep>): PaginatedResult<ControllerAuditStep> {
+  return {
+    data: p.data.map((s) => ({
+      id: s.id,
+      at: s.at,
+      controller: s.controller,
+      action: s.action,
+      outcome: s.outcome,
+      summary: s.summary,
+      ...(s.inputSource ? { inputSource: s.inputSource } : {}),
+      ...(s.receiptDigest ? { receiptDigest: s.receiptDigest } : {}),
+      ...(s.screenshotRef ? { screenshotRef: s.screenshotRef } : {}),
+    })),
+    total: p.total,
+    page: p.page,
+    page_size: p.page_size,
+  };
+}
+
+/** Resolve `terminalRoot` (default: active workspace) and require it to be inside the active workspace. */
+function resolveTerminalRoot(raw: unknown, activeWorkspaceDir: string): string {
+  let workspace: string;
+  try {
+    workspace = realpathSync.native(activeWorkspaceDir);
+  } catch {
+    throw new IsolationHttpError(409, 'ISOLATION_NO_ACTIVE_WORKSPACE', 'The active workspace directory is not available.');
+  }
+  if (raw === undefined) return workspace;
+  if (typeof raw !== 'string' || !raw.trim()) bad('terminalRoot must be a non-empty path.');
+  const candidate = isAbsolute(raw) ? raw : resolvePath(workspace, raw);
+  let real: string;
+  try {
+    real = realpathSync.native(candidate);
+  } catch {
+    bad('terminalRoot does not exist.');
+  }
+  if (!statSync(real).isDirectory()) bad('terminalRoot must be a directory.');
+  if (!isPathInside(workspace, real)) bad('terminalRoot must resolve inside the active workspace.');
+  return real;
+}
+
+const START_FIELDS = ['controllers', 'mode', 'targetBackend', 'appAllowlist', 'allowedOrigins', 'terminalRoot', 'optInScreenshots', 'auditRetentionMs'] as const;
+const ACTION_FIELDS = [
+  'controller', 'action', 'grantId', 'target', 'targetApp', 'selector', 'text', 'shortcut', 'url', 'command', 'args', 'cwd',
+  'timeoutMs', 'decisionReceipt', 'confirmationId', 'screenshot',
+] as const;
 
 export async function handleIsolationRoutes(ctx: PanelRouteContext, deps: IsolationRouteDeps): Promise<boolean> {
-  const { req, res, url, path, method, parseBody, sendJson, isAllowedLocalMutation, matchRoute } = ctx;
+  const { req, res, url, path, method, sendJson, isAllowedLocalMutation, matchRoute } = ctx;
   if (!path.startsWith('/api/isolation/') && !path.startsWith('/api/controllers/')) {
     return false;
   }
 
   // Loopback Host / Origin guard on ALL /api/isolation/* and /api/controllers/* routes.
   if (!isAllowedLocalMutation(req)) {
-    sendJson(res, { ok: false, error: 'Cross-origin requests are blocked on the local Panel.' }, 403, req);
+    sendJson(res, { error: 'Isolation and controller routes are only available from the local Panel origin.', code: ISOLATION_LOOPBACK_REQUIRED_CODE }, 403, req);
     return true;
   }
-
   const surface: ExecutionSurface = deps.getSurface?.() ?? 'local';
   if (surface === 'hosted') {
     sendJson(
       res,
-      {
-        ok: false,
-        code: ISOLATION_HOSTED_DENIED_CODE,
-        error: 'Local zero-credential isolation and target controllers are disabled on hosted surfaces.',
-      },
+      { error: 'Local zero-credential isolation and target controllers are disabled on hosted surfaces.', code: ISOLATION_HOSTED_DENIED_CODE },
       403,
       req,
     );
@@ -91,14 +205,19 @@ export async function handleIsolationRoutes(ctx: PanelRouteContext, deps: Isolat
   }
 
   try {
-    // ----- Zero-credential proxy status & env leak check -----
-    if (method === 'GET' && path === '/api/isolation/proxy/status') {
+    // ----- Zero-credential proxy -----
+    if (path === '/api/isolation/proxy/status' && method === 'GET') {
+      const st = deps.proxy.getStatus();
+      const lv = st.lastVerification;
       sendJson(
         res,
         {
-          ok: true,
-          ...deps.proxy.getStatus(),
-          trustedSignerConfigured: deps.getTrustedSignerKeys().length > 0,
+          active: st.active,
+          activeSessions: st.activeSessions,
+          blockedCredentialLeaks: st.blockedCredentialLeaks,
+          // True ONLY when a real terminal child env was verified clean immediately before spawn.
+          zeroSecretEnvVerified: lv ? lv.leakCount === 0 : false,
+          lastVerification: lv ? { verifiedAt: lv.verifiedAt, leakCount: lv.leakCount, source: lv.source } : null,
         },
         200,
         req,
@@ -106,151 +225,214 @@ export async function handleIsolationRoutes(ctx: PanelRouteContext, deps: Isolat
       return true;
     }
 
-    if (method === 'POST' && path === '/api/isolation/proxy/check-env') {
-      const body = asRecord(await parseBody(req));
-      let envToInspect: Record<string, string | undefined>;
-      if (body.env && typeof body.env === 'object' && !Array.isArray(body.env)) {
-        envToInspect = {};
-        for (const [k, v] of Object.entries(body.env as Record<string, unknown>)) {
-          if (typeof v === 'string') envToInspect[k] = v;
-        }
+    if (path === '/api/isolation/proxy/check-env' && method === 'POST') {
+      const body = await readBody(ctx, ['env']);
+      let env: Record<string, string>;
+      if (body.env === undefined) {
+        // Dry-run of the exact env the terminal controller hands to local children.
+        env = deps.controllers.buildTerminalChildEnv();
       } else {
-        envToInspect = buildZeroCredentialSandboxEnv(process.env, {
-          proxyUrl: deps.proxy.listenUrl ?? 'http://127.0.0.1:0',
-          sessionToken: 'ephemeral-check',
-        });
+        if (!body.env || typeof body.env !== 'object' || Array.isArray(body.env)) bad('env must be an object of string values.');
+        const entries = Object.entries(body.env as Record<string, unknown>);
+        if (entries.length > 1000) bad('env supports at most 1000 entries.');
+        env = {};
+        for (const [k, v] of entries) {
+          if (typeof v !== 'string') bad(`env.${k.slice(0, 64)} must be a string.`);
+          env[k] = v as string;
+        }
       }
-      const inspection = inspectEnvForCredentialLeaks(envToInspect);
-      if (!inspection.clean) {
-        deps.proxy.recordBlockedCredentialLeak(`env-check blocked keys: ${inspection.leakedKeys.join(', ')}`);
+      // Pure dry run: never touches proxy counters, verification state or session tokens.
+      const inspection = inspectEnvForCredentialLeaks(env);
+      const leaks = inspection.leaks.map((l) => ({ name: l.name, reason: l.reason }));
+      sendJson(res, { leaks, clean: inspection.clean }, 200, req);
+      return true;
+    }
+
+    // ----- Controller sessions -----
+    if (path === '/api/controllers/sessions' && method === 'GET') {
+      const { page, pageSize } = parsePaging(url);
+      const list = deps.controllers.listSessions({ page, pageSize });
+      sendJson(res, { data: list.data.map(exactView), total: list.total, page: list.page, page_size: list.page_size }, 200, req);
+      return true;
+    }
+
+    if (path === '/api/controllers/session/start' && method === 'POST') {
+      const body = await readBody(ctx, START_FIELDS);
+      if (body.controllers === undefined) bad('controllers is required.');
+      if (body.mode === undefined) bad('mode is required.');
+      if (body.targetBackend === undefined) bad('targetBackend is required.');
+      const controllers = body.controllers;
+      const wantsTerminal = Array.isArray(controllers) && controllers.includes('terminal');
+      if (body.terminalRoot !== undefined && !wantsTerminal) bad('terminalRoot is only valid with the terminal controller.');
+      // Only the local backend runs on this host: its root defaults to, and must stay inside, the
+      // active workspace. A remote backend's root is a path inside that backend, passed through as given.
+      const terminalRoot = !wantsTerminal
+        ? undefined
+        : body.targetBackend === 'local-os-sandbox'
+          ? resolveTerminalRoot(body.terminalRoot, deps.getActiveWorkspaceDir())
+          : body.terminalRoot;
+      const started = deps.controllers.startSession({
+        controllers,
+        mode: body.mode,
+        targetBackend: body.targetBackend,
+        ...(body.appAllowlist !== undefined ? { appAllowlist: body.appAllowlist } : {}),
+        ...(body.allowedOrigins !== undefined ? { allowedOrigins: body.allowedOrigins } : {}),
+        ...(terminalRoot !== undefined ? { terminalRoot } : {}),
+        ...(body.optInScreenshots !== undefined ? { optInScreenshots: body.optInScreenshots } : {}),
+        ...(body.auditRetentionMs !== undefined ? { auditRetentionMs: body.auditRetentionMs } : {}),
+      });
+      sendJson(res, { session: exactView(started.session), grantId: started.grantId }, 201, req);
+      return true;
+    }
+
+    const sessionRoute = (suffix: string): string | null => {
+      const params = matchRoute(`/api/controllers/session/:id/${suffix}`, path);
+      if (!params) return null;
+      let id: string;
+      try {
+        id = decodeURIComponent(params.id);
+      } catch {
+        bad('Malformed session id.');
       }
+      if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) bad('Malformed session id.');
+      return id;
+    };
+
+    const actionId = sessionRoute('action');
+    if (actionId && method === 'POST') {
+      const body = await readBody(ctx, ACTION_FIELDS);
+      if (body.target !== undefined && body.targetApp !== undefined && body.target !== body.targetApp) {
+        bad('target and targetApp disagree; send only target.');
+      }
+      if (typeof body.grantId !== 'string' || !body.grantId) bad('grantId is required.');
+      if (body.decisionReceipt !== undefined && (!body.decisionReceipt || typeof body.decisionReceipt !== 'object' || Array.isArray(body.decisionReceipt))) {
+        bad('decisionReceipt must be a DecisionReceipt object.');
+      }
+      if (body.confirmationId !== undefined && (typeof body.confirmationId !== 'string' || !body.confirmationId)) bad('confirmationId must be a string.');
+      if (body.screenshot !== undefined && (!body.screenshot || typeof body.screenshot !== 'object' || Array.isArray(body.screenshot))) {
+        bad('screenshot must be an object.');
+      }
+      const input: DispatchControllerActionInput = {
+        controller: body.controller as string,
+        action: body.action as string,
+        grantId: body.grantId as string,
+        ...(body.target !== undefined || body.targetApp !== undefined ? { target: (body.target ?? body.targetApp) as string } : {}),
+        ...(body.selector !== undefined ? { selector: body.selector as string } : {}),
+        ...(body.text !== undefined ? { text: body.text as string } : {}),
+        ...(body.shortcut !== undefined ? { shortcut: body.shortcut as string } : {}),
+        ...(body.url !== undefined ? { url: body.url as string } : {}),
+        ...(body.command !== undefined ? { command: body.command as string } : {}),
+        ...(body.args !== undefined ? { args: body.args as string[] } : {}),
+        ...(body.cwd !== undefined ? { cwd: body.cwd as string } : {}),
+        ...(body.timeoutMs !== undefined ? { timeoutMs: body.timeoutMs as number } : {}),
+        ...(body.decisionReceipt !== undefined ? { decisionReceipt: body.decisionReceipt as DecisionReceipt } : {}),
+        ...(body.confirmationId !== undefined ? { confirmationId: body.confirmationId as string } : {}),
+        ...(body.screenshot !== undefined ? { screenshot: body.screenshot as DispatchControllerActionInput['screenshot'] } : {}),
+      };
+      const out = await deps.controllers.dispatchAction(actionId, input);
+      const r = out.result;
       sendJson(
         res,
         {
-          ok: inspection.clean,
-          clean: inspection.clean,
-          leakedKeys: inspection.leakedKeys,
-          blockedCredentialLeaks: deps.proxy.getStatus().blockedCredentialLeaks,
+          result: {
+            ok: r.ok,
+            outcome: r.outcome,
+            ...(r.exitCode !== undefined ? { exitCode: r.exitCode } : {}),
+            ...(r.exitSignal !== undefined ? { exitSignal: r.exitSignal } : {}),
+            summary: r.summary,
+          },
+          auditId: out.auditId,
         },
-        inspection.clean ? 200 : 403,
+        200,
         req,
       );
       return true;
     }
 
-    // ----- Controller sessions -----
-    if (method === 'GET' && path === '/api/controllers/sessions') {
-      const page = Number.parseInt(url.searchParams.get('page') ?? '1', 10) || 1;
-      const pageSize = Number.parseInt(url.searchParams.get('page_size') ?? '20', 10) || 20;
-      sendJson(res, deps.controllers.listSessions({ page, pageSize }), 200, req);
+    const confirmId = sessionRoute('confirm');
+    if (confirmId && method === 'POST') {
+      const body = await readBody(ctx, ['confirmationId']);
+      const out = deps.controllers.confirmAction(confirmId, body.confirmationId);
+      sendJson(res, { confirmationId: out.confirmationId, confirmed: true, expiresAt: out.expiresAt }, 200, req);
       return true;
     }
 
-    if (method === 'POST' && path === '/api/controllers/session/start') {
-      const body = asRecord(await parseBody(req));
-      const controllers = Array.isArray(body.controllers) ? (body.controllers as TargetControllerKind[]) : [];
-      const mode = (body.mode ?? 'lite') as NocaExecutionMode;
-      const appAllowlist = Array.isArray(body.appAllowlist) ? (body.appAllowlist as string[]) : [];
-      const allowedOrigins = Array.isArray(body.allowedOrigins) ? (body.allowedOrigins as string[]) : [];
-      const targetBackend = (body.targetBackend ?? 'local-os-sandbox') as TargetBackendKind;
-      const started = deps.controllers.startSession({
-        controllers,
-        mode,
-        appAllowlist,
-        allowedOrigins,
-        targetBackend,
-        optInScreenshots: Boolean(body.optInScreenshots),
-        ...(typeof body.auditRetentionMs === 'number' ? { auditRetentionMs: body.auditRetentionMs } : {}),
-        ...(typeof body.operatorId === 'string' ? { operatorId: body.operatorId } : {}),
+    const takeoverId = sessionRoute('takeover');
+    if (takeoverId && method === 'POST') {
+      const body = await readBody(ctx, ['inputSource', 'operatorId', 'reason']);
+      const inputSource = optionalInputSource(body.inputSource, true);
+      const operatorId = optionalShortString(body.operatorId, 'operatorId');
+      const reason = optionalShortString(body.reason, 'reason', 500);
+      const out = deps.controllers.takeOver(takeoverId, {
+        ...(inputSource ? { inputSource } : {}),
+        ...(operatorId ? { operatorId } : {}),
+        ...(reason ? { reason } : {}),
       });
-      sendJson(res, { ok: true, ...started }, 201, req);
+      sendJson(res, { session: exactView(out.session), localSuspendedAt: out.localSuspendedAt, remoteAcknowledged: out.remoteAcknowledged }, 200, req);
       return true;
     }
 
-    const actionParams = matchRoute(path, '/api/controllers/session/:id/action');
-    if (method === 'POST' && actionParams) {
-      const body = asRecord(await parseBody(req));
-      const result = await deps.controllers.dispatchAction(decodeURIComponent(actionParams.id), {
-        controller: body.controller as TargetControllerKind,
-        action: typeof body.action === 'string' ? body.action : '',
-        grantId: typeof body.grantId === 'string' ? body.grantId : '',
-        ...(typeof body.targetApp === 'string' ? { targetApp: body.targetApp } : {}),
-        ...(typeof body.url === 'string' ? { url: body.url } : {}),
-        ...(typeof body.selector === 'string' ? { selector: body.selector } : {}),
-        ...(typeof body.text === 'string' ? { text: body.text } : {}),
-        ...(typeof body.shortcut === 'string' ? { shortcut: body.shortcut } : {}),
-        ...(typeof body.command === 'string' ? { command: body.command } : {}),
-        ...(Array.isArray(body.args) ? { args: body.args.filter((a): a is string => typeof a === 'string') } : {}),
-        ...(typeof body.humanConfirmed === 'boolean' ? { humanConfirmed: body.humanConfirmed } : {}),
-        ...(body.decisionReceipt ? { decisionReceipt: body.decisionReceipt as Parameters<UnifiedTargetControllerManager['dispatchAction']>[1]['decisionReceipt'] } : {}),
+    const handbackId = sessionRoute('handback');
+    if (handbackId && method === 'POST') {
+      const body = await readBody(ctx, ['operatorId']);
+      const operatorId = optionalShortString(body.operatorId, 'operatorId');
+      const out = deps.controllers.handBack(handbackId, operatorId ? { operatorId } : {});
+      sendJson(res, { session: exactView(out.session), grantId: out.grantId }, 200, req);
+      return true;
+    }
+
+    const killId = sessionRoute('kill');
+    if (killId && method === 'POST') {
+      const body = await readBody(ctx, ['inputSource', 'operatorId', 'reason']);
+      const inputSource = optionalInputSource(body.inputSource, false);
+      const operatorId = optionalShortString(body.operatorId, 'operatorId');
+      const reason = optionalShortString(body.reason, 'reason', 500);
+      const out = await deps.controllers.kill(killId, {
+        ...(inputSource ? { inputSource } : {}),
+        ...(operatorId ? { operatorId } : {}),
+        ...(reason ? { reason } : {}),
       });
-      sendJson(res, result, 200, req);
+      sendJson(
+        res,
+        {
+          session: exactView(out.session),
+          localSuspendedAt: out.localSuspendedAt,
+          remoteAcknowledged: out.remoteAcknowledged,
+          inFlightOutcomes: out.inFlightOutcomes.map((o) => ({ actionId: o.actionId, outcome: o.outcome })),
+        },
+        200,
+        req,
+      );
       return true;
     }
 
-    const takeoverParams = matchRoute(path, '/api/controllers/session/:id/takeover');
-    if (method === 'POST' && takeoverParams) {
-      const body = asRecord(await parseBody(req));
-      const result = deps.controllers.takeOver(decodeURIComponent(takeoverParams.id), {
-        operatorId: typeof body.operatorId === 'string' ? body.operatorId : 'operator',
-        inputSource: parseInputSource(body.inputSource),
-        ...(typeof body.reason === 'string' ? { reason: body.reason } : {}),
+    const allowlistId = sessionRoute('allowlist');
+    if (allowlistId && method === 'POST') {
+      const body = await readBody(ctx, ['appAllowlist', 'allowedOrigins']);
+      const session = deps.controllers.updateAllowlist(allowlistId, {
+        ...(body.appAllowlist !== undefined ? { appAllowlist: body.appAllowlist } : {}),
+        ...(body.allowedOrigins !== undefined ? { allowedOrigins: body.allowedOrigins } : {}),
       });
-      sendJson(res, { ok: true, ...result }, 200, req);
+      sendJson(res, { session: exactView(session) }, 200, req);
       return true;
     }
 
-    const handbackParams = matchRoute(path, '/api/controllers/session/:id/handback');
-    if (method === 'POST' && handbackParams) {
-      const body = asRecord(await parseBody(req));
-      const session = deps.controllers.handBack(decodeURIComponent(handbackParams.id), {
-        operatorId: typeof body.operatorId === 'string' ? body.operatorId : 'operator',
-        freshGrantId: typeof body.freshGrantId === 'string' ? body.freshGrantId : '',
-      });
-      sendJson(res, { ok: true, session }, 200, req);
+    const auditId = sessionRoute('audit');
+    if (auditId && method === 'GET') {
+      const { page, pageSize } = parsePaging(url);
+      sendJson(res, exactAuditPage(deps.controllers.getAuditReplay(auditId, { page, pageSize })), 200, req);
+      return true;
+    }
+    if (auditId && method === 'DELETE') {
+      const out = deps.controllers.deleteAudit(auditId);
+      sendJson(res, { deleted: out.deleted }, 200, req);
       return true;
     }
 
-    const killParams = matchRoute(path, '/api/controllers/session/:id/kill');
-    if (method === 'POST' && killParams) {
-      const body = asRecord(await parseBody(req));
-      const result = await deps.controllers.kill(decodeURIComponent(killParams.id), {
-        operatorId: typeof body.operatorId === 'string' ? body.operatorId : 'operator',
-        inputSource: parseInputSource(body.inputSource),
-        ...(typeof body.reason === 'string' ? { reason: body.reason } : {}),
-      });
-      sendJson(res, { ok: true, ...result }, 200, req);
-      return true;
-    }
-
-    const allowlistParams = matchRoute(path, '/api/controllers/session/:id/allowlist');
-    if (method === 'POST' && allowlistParams) {
-      const body = asRecord(await parseBody(req));
-      const session = deps.controllers.updateAllowlist(decodeURIComponent(allowlistParams.id), {
-        ...(Array.isArray(body.appAllowlist) ? { appAllowlist: body.appAllowlist as string[] } : {}),
-        ...(Array.isArray(body.allowedOrigins) ? { allowedOrigins: body.allowedOrigins as string[] } : {}),
-      });
-      sendJson(res, { ok: true, session }, 200, req);
-      return true;
-    }
-
-    const auditParams = matchRoute(path, '/api/controllers/session/:id/audit');
-    if (auditParams && method === 'GET') {
-      const page = Number.parseInt(url.searchParams.get('page') ?? '1', 10) || 1;
-      const pageSize = Number.parseInt(url.searchParams.get('page_size') ?? '50', 10) || 50;
-      sendJson(res, deps.controllers.getAuditReplay(decodeURIComponent(auditParams.id), { page, pageSize }), 200, req);
-      return true;
-    }
-    if (auditParams && method === 'DELETE') {
-      const result = deps.controllers.deleteAudit(decodeURIComponent(auditParams.id));
-      sendJson(res, { ok: true, ...result }, 200, req);
-      return true;
-    }
-
-    sendJson(res, { ok: false, code: 'ISOLATION_ROUTE_NOT_FOUND', error: `Unknown isolation route: ${method} ${path}` }, 404, req);
+    sendJson(res, { error: `Unknown isolation route: ${method} ${path}`, code: ISOLATION_ROUTE_NOT_FOUND_CODE }, 404, req);
     return true;
   } catch (err) {
-    sendIsolationError(ctx, err);
+    sendError(ctx, err);
     return true;
   }
 }

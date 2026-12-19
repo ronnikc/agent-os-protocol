@@ -67,3 +67,5 @@ export * from './soc-triage-and-dac.js';
 export * from './thread-workbench.js';
 export * from './execution-policy.js';
 export * from './companion-thread-grants.js';
+export * from './sandbox-env-secrets.js';
+export * from './sandbox-secret-files.js';

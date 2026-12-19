@@ -129,6 +129,7 @@
     "agent-os/scripts/forge-test-model.ts",
     "agent-os/scripts/verify-phase37-forge.ts",
     "agent-os/scripts/verify-phase37-noca-proxy.ts",
+    "agent-os/scripts/verify-phase37-noca-hardening.ts",
     "agent-os/scripts/verify-phase37-noca-controllers.ts",
     "agent-os/scripts/verify-phase37-noca-isolation.ts",
     "examples/verifiable-approvals/**/*.ts"

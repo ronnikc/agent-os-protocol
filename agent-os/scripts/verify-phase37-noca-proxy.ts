@@ -284,7 +284,11 @@ async function main(): Promise<void> {
         assert.equal(exported.includes(upstreamSecret), false, 'exported audit must redact upstream secret');
         assert.equal(exported.includes(SANDBOX_HOST_HEADER_INVALID_CODE), true);
         assert.equal(proxy.getStatus().blockedCredentialLeaks, 1);
+        // zeroSecretEnvVerified is true ONLY after a real sandbox child env was verified clean;
+        // this proxy never verified one, so it must be false (previously the suite asserted the
+        // inverted meaning "false because a leak was blocked").
         assert.equal(proxy.getStatus().zeroSecretEnvVerified, false);
+        assert.equal(proxy.getStatus().lastVerification, null);
       } finally {
         await proxy.stop();
       }
@@ -336,8 +340,6 @@ async function main(): Promise<void> {
         controller: 'browser',
         action: 'navigate',
         payload: { url: 'https://example.org' },
-        receiptId: 'rcpt-1',
-        receiptDigest: 'sha256:abc',
       });
       assert.equal(ok.ok, true);
 
@@ -384,7 +386,10 @@ async function main(): Promise<void> {
       assert.equal(kill2.alreadyKilled, true);
 
       const audits = adapter.getAuditRecords();
-      assert.ok(audits.some((a) => a.receiptId === 'rcpt-1' && a.outcome === 'ok'));
+      // Unverified client-supplied receipt ids are no longer recorded (only verified receipts are;
+      // see verify-phase37-noca-hardening for the signed-receipt path).
+      assert.ok(audits.some((a) => a.action === 'navigate' && a.outcome === 'ok' && a.receiptId === undefined));
+      assert.equal(adapter.verifyAuditChain(), true);
       assert.ok(audits.some((a) => a.outcome === 'unknown'));
       assert.ok(audits.every((a) => a.schema === 'agent-os-noca-audit/v2'));
     });
@@ -416,7 +421,7 @@ async function main(): Promise<void> {
         quant: 'Q4_K_M',
         kvCacheQuant: 'q8_0',
         gpuLayers: 48,
-        flashAttention: false,
+        flashAttention: true,
         contextTokens: 16_384,
         temperature: 0.3,
         topP: 0.9,
@@ -428,7 +433,12 @@ async function main(): Promise<void> {
       });
       assert.equal(saved.kvCacheQuant, 'q8_0');
       assert.equal(saved.gpuLayers, 48);
-      assert.equal(saved.flashAttention, false);
+      assert.equal(saved.flashAttention, true);
+      // llama.cpp needs flash attention for a quantized V cache: q8_0 + flashAttention:false is refused.
+      await assert.rejects(
+        () => svc.saveTuningProfile({ modelId: 'Qwen/Qwen3-8B', kvCacheQuant: 'q8_0', flashAttention: false }),
+        (err: unknown) => (err as { code?: string }).code === 'FORGE_KV_CACHE_REQUIRES_FLASH_ATTENTION' && (err as { status?: number }).status === 400,
+      );
       assert.equal(saved.minP, 0.08);
       assert.equal(saved.systemPrompt?.includes('concise'), true);
       assert.equal(saved.chatTemplateOverride?.includes('messages'), true);
@@ -440,7 +450,7 @@ async function main(): Promise<void> {
         quant: 'Q4_K_M',
         kvCacheQuant: 'q8_0',
         gpuLayers: 48,
-        flashAttention: false,
+        flashAttention: true,
         contextTokens: 16_384,
         temperature: 0.3,
         topP: 0.9,
@@ -471,7 +481,7 @@ async function main(): Promise<void> {
           'q4_0',
           '--gpu-layers',
           'auto',
-          '--no-flash-attention',
+          '--flash-attention',
           '--min-p',
           '0.06',
           '--json',
@@ -486,8 +496,23 @@ async function main(): Promise<void> {
       assert.equal(cliJson.ok, true);
       assert.equal(cliJson.profile.kvCacheQuant, 'q4_0');
       assert.equal(cliJson.profile.gpuLayers, 'auto');
-      assert.equal(cliJson.profile.flashAttention, false);
+      assert.equal(cliJson.profile.flashAttention, true);
       assert.equal(cliJson.profile.minP, 0.06);
+
+      // CLI: a quantized KV cache with --no-flash-attention fails closed.
+      let cliRefused = false;
+      try {
+        execFileSync(
+          process.execPath,
+          [join(REPO_ROOT, 'bin', 'agent-os.mjs'), 'forge', 'tune', 'save', '--model', 'Qwen/Qwen3-4B', '--kv-cache', 'q4_0', '--no-flash-attention', '--json'],
+          { cwd: REPO_ROOT, env: { ...process.env, AGENT_OS_FORGE_STATE_DIR: stateDir }, encoding: 'utf8', stdio: 'pipe' },
+        );
+      } catch (err) {
+        cliRefused = true;
+        const out = String((err as { stdout?: string }).stdout ?? '') + String((err as { stderr?: string }).stderr ?? '');
+        assert.match(out, /FORGE_KV_CACHE_REQUIRES_FLASH_ATTENTION/);
+      }
+      assert.equal(cliRefused, true, 'q4_0 KV cache with --no-flash-attention must be refused by the CLI');
     });
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });

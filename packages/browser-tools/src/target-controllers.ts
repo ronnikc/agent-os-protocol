@@ -4,128 +4,200 @@
 /**
  * Unified 3-Controller Target Plane (Phase 37 / Sprint 37.3.0 / AO-37C).
  *
- * Unifies Computer (opt-in OS accessibility + bounded screenshot), Browser
- * (reusing `BrowserTakeoverSession` + `SkillRecorderSession`), and Terminal
- * (policy-gated command execution with minimal zero-credential env, secret
- * redaction, and honest exit statuses) under NOCA execution modes (`native`,
- * `codex`, `lite`) with:
- * - Instant Human Take Over (`< 100 ms` local dispatch suspension) and
- *   idempotent Emergency Kill accessible via keyboard/pointer/API even while
- *   actions are pending or in-flight.
- * - Active grant revocation on Take Over, Kill, or disconnect; late in-flight
- *   completions and reconnects never resume automation without an explicit
- *   `handBack` supplying a fresh grant ID.
- * - Trusted-signer `DecisionReceipt` verification with replay protection on
- *   destructive/mutating computer and browser actions.
- * - Minimal redacted audit replay by default (opt-in screenshots only, masked
- *   sensitive fields, bounded retention, deletion support, zero re-dispatch).
+ * Computer (opt-in OS accessibility driver), Browser (`BrowserTakeoverSession` +
+ * Teach-a-Skill recorder, optional CDP driver) and Terminal (allowlisted binaries,
+ * argv-only spawn, process-group kill, pinned cwd, zero-credential env) controllers
+ * under NOCA execution modes (`native`, `codex`, `lite`).
+ *
+ * Security invariants (each enforced server-side, never by a caller flag):
+ * - Actions are validated against closed vocabularies (case-normalised); unknown
+ *   actions are refused. Risk is classified from the action, selector/label, typed
+ *   text, shortcut and terminal argv — never from a caller-chosen label.
+ * - Receipt-gated actions need a trusted-signer `DecisionReceipt` whose
+ *   `terms_digest` binds the FULL action (session, grant epoch, controller, action,
+ *   target, URL, selector, sha256(text), shortcut, command, argv, cwd). Receipts
+ *   expire, are verified before consumption and are consumed (single use) only
+ *   after every other check passes.
+ * - Lite mode needs a server-minted, single-use `confirmationId` bound to the same
+ *   action digest and confirmed through a separate call.
+ * - Grants are server-minted 128-bit random ids. Take Over / Kill / disconnect
+ *   revoke the active grant, invalidate pending confirmations and abort in-flight
+ *   actions; only an explicit hand back (from `human_takeover` or
+ *   `paused_disconnected`) mints a fresh grant. Late completions never resume work.
+ * - Kill is persisted before any remote call, remote calls are bounded by a
+ *   timeout, and a killed session stays killed across restarts.
+ * - Audit replay stores minimal redacted metadata only (never typed text, grant
+ *   ids or tokens); screenshots are persisted only with an explicit opt-in AND a
+ *   masking attestation; retention is enforced for every session on load and save.
  */
 
-import { spawn } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import {
-  buildMinimalChildEnv,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { homedir } from 'node:os';
+import { isAbsolute, join, parse as parsePath, posix as posixPath, resolve as resolvePath, sep } from 'node:path';
+import {
+  KILL_SWITCH_ACTIVE_CODE,
+  buildZeroCredentialChildEnv,
   canonicalDecisionJson,
+  inspectSandboxEnv,
   redactSensitiveText,
   verifyDecisionReceipt,
   type DecisionReceipt,
+  type KillSwitchController,
+  type SandboxCredentialBroker,
+  type SandboxEnvLeak,
 } from '@agent-os-protocol/protocol-core';
-import { BrowserTakeoverSession } from './takeover-and-recorder.js';
+import { BROWSER_TAKEOVER_ORIGIN_BLOCKED_CODE, BrowserTakeoverSession } from './takeover-and-recorder.js';
+
+// ---------------------------------------------------------------------------
+// Codes
+// ---------------------------------------------------------------------------
 
 export const HUMAN_TAKEOVER_ACTIVE_CODE = 'HUMAN_TAKEOVER_ACTIVE' as const;
-export const CONTROLLER_KILLED_CODE = 'CONTROLLER_KILLED' as const;
+export const CONTROLLER_SESSION_KILLED_CODE = 'CONTROLLER_SESSION_KILLED' as const;
+/** @deprecated alias of {@link CONTROLLER_SESSION_KILLED_CODE}. */
+export const CONTROLLER_KILLED_CODE = CONTROLLER_SESSION_KILLED_CODE;
+export const CONTROLLER_PAUSED_DISCONNECTED_CODE = 'CONTROLLER_PAUSED_DISCONNECTED' as const;
+/** Same code as `@agent-os/local-sandbox`: a terminal child env failed the zero-credential check (spawn refused). */
+export const SANDBOX_CREDENTIAL_LEAK_BLOCKED_CODE = 'SANDBOX_CREDENTIAL_LEAK_BLOCKED' as const;
+/** The per-action proxy session token could not be issued (e.g. proxy not started); nothing was spawned. */
+export const CONTROLLER_PROXY_UNAVAILABLE_CODE = 'CONTROLLER_PROXY_UNAVAILABLE' as const;
+/** `lastVerification.source` recorded on the credential broker for every local terminal spawn. */
+export const CONTROLLER_TERMINAL_ENV_SOURCE = 'controller-terminal' as const;
+/** @deprecated alias of {@link CONTROLLER_PAUSED_DISCONNECTED_CODE}. */
+export const CONTROLLER_DISCONNECTED_PAUSED_CODE = CONTROLLER_PAUSED_DISCONNECTED_CODE;
+export const CONTROLLER_SESSION_NOT_FOUND_CODE = 'CONTROLLER_SESSION_NOT_FOUND' as const;
+export const CONTROLLER_HANDBACK_INVALID_STATE_CODE = 'CONTROLLER_HANDBACK_INVALID_STATE' as const;
+export const CONTROLLER_BACKEND_UNAVAILABLE_CODE = 'CONTROLLER_BACKEND_UNAVAILABLE' as const;
+export const COMPUTER_DRIVER_UNAVAILABLE_CODE = 'COMPUTER_DRIVER_UNAVAILABLE' as const;
 export const COMPUTER_MUTATION_RECEIPT_REQUIRED_CODE = 'COMPUTER_MUTATION_RECEIPT_REQUIRED' as const;
+export const BROWSER_MUTATION_RECEIPT_REQUIRED_CODE = 'BROWSER_MUTATION_RECEIPT_REQUIRED' as const;
+export const TERMINAL_RECEIPT_REQUIRED_CODE = 'TERMINAL_RECEIPT_REQUIRED' as const;
 export const COMPUTER_APP_NOT_ALLOWLISTED_CODE = 'COMPUTER_APP_NOT_ALLOWLISTED' as const;
+export const BROWSER_ORIGIN_BLOCKED_CODE = BROWSER_TAKEOVER_ORIGIN_BLOCKED_CODE;
 export const CONTROLLER_NOT_ENABLED_CODE = 'CONTROLLER_NOT_ENABLED' as const;
 export const CONTROLLER_GRANT_REVOKED_CODE = 'CONTROLLER_GRANT_REVOKED' as const;
 export const CONTROLLER_LITE_APPROVAL_REQUIRED_CODE = 'CONTROLLER_LITE_APPROVAL_REQUIRED' as const;
-export const CONTROLLER_DISCONNECTED_PAUSED_CODE = 'CONTROLLER_DISCONNECTED_PAUSED' as const;
+export const CONTROLLER_CONFIRMATION_NOT_FOUND_CODE = 'CONTROLLER_CONFIRMATION_NOT_FOUND' as const;
+export const CONTROLLER_CONFIRMATION_EXPIRED_CODE = 'CONTROLLER_CONFIRMATION_EXPIRED' as const;
 export const CONTROLLER_TERMINAL_POLICY_DENIED_CODE = 'CONTROLLER_TERMINAL_POLICY_DENIED' as const;
 export const CONTROLLER_INVALID_REQUEST_CODE = 'CONTROLLER_INVALID_REQUEST' as const;
+export const CONTROLLER_SCREENSHOT_REFUSED_CODE = 'CONTROLLER_SCREENSHOT_REFUSED' as const;
 export const NO_TRUSTED_SIGNERS_CONFIGURED_CODE = 'NO_TRUSTED_SIGNERS_CONFIGURED' as const;
+export const CONTROLLER_KILL_SWITCH_ACTIVE_CODE = KILL_SWITCH_ACTIVE_CODE;
+
+// ---------------------------------------------------------------------------
+// Public types
+// ---------------------------------------------------------------------------
 
 export type TargetControllerKind = 'computer' | 'browser' | 'terminal';
 export type NocaExecutionMode = 'native' | 'codex' | 'lite';
 export type TargetBackendKind = 'local-os-sandbox' | 'docker' | 'noca-openshell';
 export type ControllerSessionStatus = 'active' | 'human_takeover' | 'paused_disconnected' | 'killed';
 export type ControllerInputSource = 'keyboard' | 'pointer' | 'api';
+export type RemoteAckState = 'not_applicable' | 'pending' | 'acknowledged' | 'unknown' | 'failed';
 export type ComputerActionKind = 'inspect_tree' | 'screenshot' | 'focus' | 'click' | 'type' | 'shortcut' | 'submit' | 'delete';
 export type BrowserActionKind = 'navigate' | 'click' | 'type' | 'select' | 'assert' | 'screenshot';
 export type TerminalActionKind = 'exec';
+export type ScreenshotMimeType = 'image/png' | 'image/jpeg' | 'image/webp';
+
+export const TARGET_CONTROLLER_KINDS: readonly TargetControllerKind[] = ['computer', 'browser', 'terminal'];
+export const NOCA_EXECUTION_MODES: readonly NocaExecutionMode[] = ['native', 'codex', 'lite'];
+export const TARGET_BACKEND_KINDS: readonly TargetBackendKind[] = ['local-os-sandbox', 'docker', 'noca-openshell'];
+export const COMPUTER_ACTION_KINDS: readonly ComputerActionKind[] = ['inspect_tree', 'screenshot', 'focus', 'click', 'type', 'shortcut', 'submit', 'delete'];
+export const BROWSER_ACTION_KINDS: readonly BrowserActionKind[] = ['navigate', 'click', 'type', 'select', 'assert', 'screenshot'];
+export const TERMINAL_ACTION_KINDS: readonly TerminalActionKind[] = ['exec'];
 
 export class TargetControllerError extends Error {
   constructor(
     public readonly code: string,
     message: string,
     public readonly statusCode = 400,
+    public readonly extra: Record<string, unknown> = {},
   ) {
     super(message);
     this.name = 'TargetControllerError';
   }
 }
 
-export interface ControllerAuditScreenshot {
-  mimeType: 'image/png' | 'image/jpeg' | 'image/webp';
-  imageBase64: string;
-  maskedSensitiveFields: true;
-}
-
-export interface ControllerAuditStep {
-  stepIndex: number;
-  stepId: string;
+/** Exact session view exposed over the API. Never contains grant ids, confirmation ids or tokens. */
+export interface TargetSessionView {
   sessionId: string;
-  timestamp: string;
-  expiresAt: string;
-  controller: TargetControllerKind | 'system';
+  status: ControllerSessionStatus;
   mode: NocaExecutionMode;
-  action: string;
-  targetSummary: string;
-  outcome:
-    | 'ok'
-    | 'denied'
-    | 'failed'
-    | 'cancelled_by_takeover'
-    | 'stale_after_takeover'
-    | 'stale_after_kill'
-    | 'takeover'
-    | 'handback'
-    | 'disconnected'
-    | 'reconnected'
-    | 'killed';
-  exitCode?: number | null;
-  signal?: string | null;
-  exitStatus?: string;
-  receiptId?: string;
-  receiptDigest?: string;
-  detail?: string;
-  redacted: true;
-  screenshot?: ControllerAuditScreenshot;
-}
-
-export interface TargetSessionSummary {
-  sessionId: string;
   controllers: TargetControllerKind[];
-  mode: NocaExecutionMode;
   targetBackend: TargetBackendKind;
   appAllowlist: string[];
   allowedOrigins: string[];
-  status: ControllerSessionStatus;
+  grantActive: boolean;
   connected: boolean;
   pausedOnDisconnect: boolean;
+  localSuspendedAt: string | null;
+  remoteAcknowledged: RemoteAckState;
+  inFlightCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** Diagnostic detail for in-process callers / tests (never sent over the API). */
+export interface TargetSessionDetail extends TargetSessionView {
   grantSeq: number;
-  grantActive: boolean;
+  terminalRoot: string | null;
   optInScreenshots: boolean;
   auditRetentionMs: number;
-  createdAt: string;
-  lastActivityAt: string;
-  localSuspendedAt?: string;
-  remoteAcknowledged?: boolean | 'pending' | 'unknown';
-  takeoverLatencyMs?: number;
-  inFlightCount: number;
-  queuedCount: number;
+  takeoverLatencyMs: number | null;
+  pendingConfirmations: number;
   auditCount: number;
+}
+
+export type ControllerAuditOutcome =
+  | 'ok'
+  | 'failed'
+  | 'timed_out'
+  | 'signalled'
+  | 'spawn_error'
+  | 'killed'
+  | 'aborted'
+  | 'recorded_only'
+  | 'simulated'
+  | 'denied'
+  | 'confirmation_required'
+  | 'confirmed'
+  | 'stale_after_takeover'
+  | 'stale_after_disconnect'
+  | 'stale_after_kill'
+  | 'started'
+  | 'takeover'
+  | 'handback'
+  | 'disconnected'
+  | 'reconnected'
+  | 'remote_ack'
+  | 'allowlist_updated';
+
+/** Exact audit replay step exposed over the API. */
+export interface ControllerAuditStep {
+  id: string;
+  at: string;
+  controller: TargetControllerKind | 'system';
+  action: string;
+  outcome: ControllerAuditOutcome;
+  /** Redacted + truncated. Never contains typed text, grant ids or tokens. */
+  summary: string;
+  inputSource?: ControllerInputSource;
+  /** `receipt.payload_digest` of the consumed DecisionReceipt. */
+  receiptDigest?: string;
+  screenshotRef?: string;
 }
 
 export interface PaginatedResult<T> {
@@ -135,30 +207,95 @@ export interface PaginatedResult<T> {
   page_size: number;
 }
 
+export type ControllerActionOutcome =
+  | 'ok'
+  | 'failed'
+  | 'timed_out'
+  | 'signalled'
+  | 'spawn_error'
+  | 'killed'
+  | 'aborted'
+  | 'recorded_only'
+  | 'simulated';
+
+export interface ControllerActionResult {
+  ok: boolean;
+  outcome: ControllerActionOutcome;
+  exitCode?: number | null;
+  exitSignal?: string | null;
+  /** Redacted. */
+  summary: string;
+  /** Redacted terminal output (in-process callers only; the HTTP route returns only the contract fields). */
+  stdout?: string;
+  stderr?: string;
+  accessibilityTree?: string;
+}
+
+export interface ControllerDispatchResult {
+  result: ControllerActionResult;
+  auditId: string;
+  actionId: string;
+}
+
 export interface ComputerDriverRequest {
   sessionId: string;
   targetApp: string;
   action: ComputerActionKind;
   selector?: string;
+  /** Raw text — redaction applies only to audit/summary, never to what the driver types. */
   text?: string;
   shortcut?: string;
   signal: AbortSignal;
 }
 
+export interface ControllerScreenshotInput {
+  mimeType: ScreenshotMimeType;
+  imageBase64: string;
+  /** Explicit attestation that sensitive fields were masked BEFORE this image reached the manager. */
+  alreadyMasked?: boolean;
+}
+
 export interface ComputerDriverResult {
   ok: boolean;
   summary: string;
+  /** Set when the driver observed the abort and did not complete the action. */
+  aborted?: boolean;
   accessibilityTree?: string;
-  screenshot?: { mimeType: 'image/png' | 'image/jpeg' | 'image/webp'; imageBase64: string };
+  screenshot?: ControllerScreenshotInput;
 }
 
-export type ComputerDriverFn = (req: ComputerDriverRequest) => Promise<ComputerDriverResult>;
+export interface ComputerDriver {
+  /** `simulated` drivers are a test seam only: their results are never audited as `ok`. */
+  readonly kind: 'os' | 'simulated';
+  run(req: ComputerDriverRequest): Promise<ComputerDriverResult>;
+}
+
+export interface BrowserDriverRequest {
+  sessionId: string;
+  action: BrowserActionKind;
+  url: string;
+  selector?: string;
+  text?: string;
+  signal: AbortSignal;
+}
+
+export interface BrowserDriverResult {
+  ok: boolean;
+  summary: string;
+  aborted?: boolean;
+  screenshot?: ControllerScreenshotInput;
+}
+
+export interface BrowserDriver {
+  readonly kind: 'cdp' | 'simulated';
+  run(req: BrowserDriverRequest): Promise<BrowserDriverResult>;
+}
 
 export interface TerminalExecRequest {
   sessionId: string;
   command: string;
   args: string[];
-  cwd?: string;
+  cwd: string;
   env: Record<string, string>;
   timeoutMs: number;
   signal: AbortSignal;
@@ -171,248 +308,780 @@ export interface TerminalExecResult {
   timedOut: boolean;
   stdout: string;
   stderr: string;
+  /** Process-group id the executor killed/reaped (diagnostic). */
+  pid?: number;
 }
 
 export type TerminalExecutorFn = (req: TerminalExecRequest) => Promise<TerminalExecResult>;
 
+/** A configured non-host target. Without one, `docker` / `noca-openshell` sessions are refused (501). */
+export interface TargetBackendDriver {
+  /** Runs commands INSIDE the backend — never on the host. */
+  terminalExecutor?: TerminalExecutorFn;
+  computerDriver?: ComputerDriver;
+  browserDriver?: BrowserDriver;
+  remoteKill?: (sessionId: string, localSuspendedAt: string) => Promise<boolean>;
+  remoteTakeover?: (sessionId: string, localSuspendedAt: string) => Promise<boolean>;
+}
+
 export interface DispatchControllerActionInput {
-  controller: TargetControllerKind;
+  controller: string;
   action: string;
   grantId: string;
-  targetApp?: string;
+  /** Computer target application/window (must be allowlisted). */
+  target?: string;
   url?: string;
   selector?: string;
   text?: string;
   shortcut?: string;
   command?: string;
   args?: string[];
+  /** Terminal cwd; must resolve inside the session's terminal root. */
   cwd?: string;
   timeoutMs?: number;
-  humanConfirmed?: boolean;
   decisionReceipt?: DecisionReceipt;
-  screenshot?: { mimeType: 'image/png' | 'image/jpeg' | 'image/webp'; imageBase64: string };
+  confirmationId?: string;
+  screenshot?: ControllerScreenshotInput;
 }
 
-export interface ControllerActionTermsPayload {
-  schema: 'agent-os-controller-action-terms/v1';
+/** Everything a receipt / Lite confirmation binds. */
+export interface ControllerActionBinding {
   sessionId: string;
+  grantSeq: number;
   controller: TargetControllerKind;
   action: string;
-  grantSeq: number;
-  targetSummary: string;
+  target: string | null;
+  url: string | null;
+  selector: string | null;
+  textDigest: string | null;
+  shortcut: string | null;
+  command: string | null;
+  args: string[] | null;
+  cwd: string | null;
+}
+
+export interface ControllerActionTermsPayload extends ControllerActionBinding {
+  schema: 'agent-os-controller-action-terms/v2';
 }
 
 export interface TakeOverResult {
-  sessionId: string;
-  status: ControllerSessionStatus;
-  inputSource: ControllerInputSource;
+  session: TargetSessionView;
   localSuspendedAt: string;
+  remoteAcknowledged: RemoteAckState;
   takeoverLatencyMs: number;
-  cancelledQueuedCount: number;
+  alreadySuspended: boolean;
+  invalidatedPendingCount: number;
   abortedInFlightCount: number;
-  grantRevoked: boolean;
-  remoteAcknowledged: boolean | 'pending' | 'unknown';
 }
+
+export type InFlightKillOutcome = 'killed' | 'unknown' | 'completed_before_kill';
 
 export interface KillControllerResult {
-  sessionId: string;
+  session: TargetSessionView;
   alreadyKilled: boolean;
   localSuspendedAt: string;
-  localTerminated: true;
-  remoteAcknowledged: boolean | 'pending' | 'unknown';
-  inFlightOutcomes: Array<{ opId: string; controller: TargetControllerKind; action: string; outcome: 'pending' | 'unknown' | 'killed' }>;
-  cancelledQueuedCount: number;
+  remoteAcknowledged: RemoteAckState;
+  inFlightOutcomes: Array<{ actionId: string; outcome: InFlightKillOutcome }>;
+  invalidatedPendingCount: number;
 }
 
-const VALID_CONTROLLERS = new Set<TargetControllerKind>(['computer', 'browser', 'terminal']);
-const VALID_MODES = new Set<NocaExecutionMode>(['native', 'codex', 'lite']);
-const VALID_BACKENDS = new Set<TargetBackendKind>(['local-os-sandbox', 'docker', 'noca-openshell']);
-const COMPUTER_DESTRUCTIVE_ACTIONS = new Set<string>(['submit', 'delete']);
-const COMPUTER_MUTATING_ACTIONS = new Set<string>(['click', 'type', 'shortcut', 'submit', 'delete']);
-const BROWSER_MUTATING_ACTIONS = new Set<string>(['click', 'type', 'select']);
-const DESTRUCTIVE_SHORTCUT_RE = /(?:delete|backspace|cmd\+q|ctrl\+alt\+del|alt\+f4|cmd\+shift\+delete)/i;
-const DENIED_TERMINAL_BINARIES = new Set<string>(['sudo', 'su', 'doas', 'mkfs', 'dd', 'shutdown', 'reboot', 'poweroff']);
-const DENIED_TERMINAL_PATTERNS: readonly RegExp[] = [
-  /\brm\s+-[a-z]*r[a-z]*f?\s+\/(?:\s|$|\*)/i,
-  /\bcurl\b[^|\n]*\|\s*(?:sh|bash|zsh)\b/i,
-  /\bwget\b[^|\n]*\|\s*(?:sh|bash|zsh)\b/i,
-  /:\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;/,
-];
+export interface ControllerActionPreview {
+  controller: TargetControllerKind;
+  action: string;
+  actionSummary: string;
+  termsDigest: string;
+  receiptRequired: boolean;
+  receiptReasons: string[];
+  confirmationRequired: boolean;
+}
+
+// ---------------------------------------------------------------------------
+// Constants
+// ---------------------------------------------------------------------------
+
 const DEFAULT_AUDIT_RETENTION_MS = 24 * 60 * 60 * 1000;
+const MAX_AUDIT_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 const DEFAULT_MAX_AUDIT_ENTRIES = 2000;
+const DEFAULT_TERMINAL_TIMEOUT_MS = 15_000;
+export const MAX_TERMINAL_TIMEOUT_MS = 600_000;
+const DEFAULT_RECEIPT_MAX_AGE_MS = 10 * 60 * 1000;
+const RECEIPT_CLOCK_SKEW_MS = 60_000;
+const CONFIRMATION_TTL_MS = 2 * 60 * 1000;
+const MAX_PENDING_CONFIRMATIONS = 32;
+const DEFAULT_REMOTE_TIMEOUT_MS = 5_000;
+const DEFAULT_INFLIGHT_SETTLE_MS = 1_500;
+export const MAX_SCREENSHOT_BYTES = 2 * 1024 * 1024;
+const MAX_TEXT_CHARS = 32_768;
+const MAX_FIELD_CHARS = 2_048;
+const MAX_ARGS = 128;
+const MAX_RESULT_SUMMARY_CHARS = 4_000;
+const MAX_AUDIT_SUMMARY_CHARS = 240;
+const REVOKED_GRANT_MEMORY = 64;
+const SCREENSHOT_MIME_TYPES = new Set<ScreenshotMimeType>(['image/png', 'image/jpeg', 'image/webp']);
+
+const COMPUTER_ACTIONS = new Set<string>(COMPUTER_ACTION_KINDS);
+const BROWSER_ACTIONS = new Set<string>(BROWSER_ACTION_KINDS);
+const TERMINAL_ACTIONS = new Set<string>(TERMINAL_ACTION_KINDS);
+const COMPUTER_MUTATING = new Set<string>(['click', 'type', 'shortcut', 'submit', 'delete']);
+const COMPUTER_ALWAYS_DESTRUCTIVE = new Set<string>(['submit', 'delete']);
+const BROWSER_MUTATING = new Set<string>(['click', 'type', 'select']);
+
+/** Words in a selector / label / option that make a click or select destructive, irreversible or financial. */
+const DESTRUCTIVE_WORD_RE =
+  /\b(?:delet(?:e|es|ed|ing|ion)|remov(?:e|es|ed|ing|al)|erase[sd]?|erasing|destroy(?:s|ed|ing)?|drop(?:s|ped|ping)?|purg(?:e|es|ed|ing)|wip(?:e|es|ed|ing)|trash(?:es|ed|ing)?|empty(?:ing)?|discard(?:s|ed|ing)?|reset(?:s|ting)?|revok(?:e|es|ed|ing)|deactivat(?:e|es|ed|ing)|terminat(?:e|es|ed|ing)|uninstall(?:s|ed|ing)?|format(?:s|ted|ting)?|overwrit(?:e|es|ing)|send(?:s|ing)?|sent|submit(?:s|ted|ting)?|pay(?:s|ment|ments|ing)?|purchas(?:e|es|ed|ing)|buy(?:s|ing)?|checkout|check out|place order|transfer(?:s|red|ring)?|withdraw(?:s|al|ing)?|publish(?:es|ed|ing)?|deploy(?:s|ed|ing)?|merg(?:e|es|ed|ing)|approv(?:e|es|ed|al|ing)|confirm(?:s|ed|ing|ation)?|unsubscrib(?:e|es|ed|ing)|close account|cancel (?:account|subscription|order|plan)|factory reset|log ?out everywhere)\b/;
+
+/** Normalise a selector / label for risk matching: split camelCase, lowercase, collapse separators. */
+function normaliseRiskText(raw: string): string {
+  return raw
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function isDestructiveLabel(raw: string | null | undefined): boolean {
+  if (!raw) return false;
+  return DESTRUCTIVE_WORD_RE.test(normaliseRiskText(raw));
+}
+
+const MODIFIER_SYNONYMS: Record<string, string> = {
+  cmd: 'meta',
+  command: 'meta',
+  meta: 'meta',
+  super: 'meta',
+  win: 'meta',
+  windows: 'meta',
+  os: 'meta',
+  '⌘': 'meta',
+  ctrl: 'ctrl',
+  control: 'ctrl',
+  ctl: 'ctrl',
+  '^': 'ctrl',
+  alt: 'alt',
+  option: 'alt',
+  opt: 'alt',
+  '⌥': 'alt',
+  shift: 'shift',
+  '⇧': 'shift',
+};
+const KEY_SYNONYMS: Record<string, string> = {
+  return: 'enter',
+  enter: 'enter',
+  '↵': 'enter',
+  del: 'delete',
+  delete: 'delete',
+  backspace: 'backspace',
+  bksp: 'backspace',
+  esc: 'escape',
+  escape: 'escape',
+};
+
+/** Parse `Meta+Q`, `cmd + q`, `Alt + F4`, `ctrl-w` into a canonical `alt+ctrl+meta+shift+key` string. */
+export function normalizeShortcut(raw: string): string {
+  const compact = raw.trim().toLowerCase().replace(/\s+/g, '');
+  if (!compact || compact.length > 64) {
+    throw new TargetControllerError(CONTROLLER_INVALID_REQUEST_CODE, 'shortcut must be a non-empty key combination.', 400);
+  }
+  const parts = compact.split(/\+|(?<=[a-z⌘⌥⇧^])-(?=.)/).filter((p) => p.length > 0);
+  if (parts.length === 0) {
+    throw new TargetControllerError(CONTROLLER_INVALID_REQUEST_CODE, `Unparseable shortcut '${raw}'.`, 400);
+  }
+  const mods = new Set<string>();
+  let key = '';
+  for (const part of parts) {
+    const mod = MODIFIER_SYNONYMS[part];
+    if (mod) {
+      mods.add(mod);
+      continue;
+    }
+    if (key) {
+      throw new TargetControllerError(CONTROLLER_INVALID_REQUEST_CODE, `Shortcut '${raw}' has more than one non-modifier key.`, 400);
+    }
+    if (!/^(?:[a-z0-9]|f(?:[1-9]|1[0-9]|2[0-4])|[a-z]+|[`~!@#$%&*()_=[\]{};:'",.<>/?\\|-])$/.test(part)) {
+      throw new TargetControllerError(CONTROLLER_INVALID_REQUEST_CODE, `Unsupported key '${part}' in shortcut.`, 400);
+    }
+    key = KEY_SYNONYMS[part] ?? part;
+  }
+  if (!key) {
+    throw new TargetControllerError(CONTROLLER_INVALID_REQUEST_CODE, `Shortcut '${raw}' has no key.`, 400);
+  }
+  return [...[...mods].sort(), key].join('+');
+}
+
+/** Destructive: submit (Enter), deletes, quit/close window/tab, force quit, Ctrl+Alt+Del. */
+export function isDestructiveShortcut(canonical: string): boolean {
+  const parts = canonical.split('+');
+  const key = parts[parts.length - 1];
+  const mods = new Set(parts.slice(0, -1));
+  if (key === 'enter' || key === 'delete' || key === 'backspace') return true;
+  const hasCommandMod = mods.has('meta') || mods.has('ctrl') || mods.has('alt');
+  if (hasCommandMod && (key === 'q' || key === 'w' || key === 'f4')) return true;
+  if (mods.has('alt') && (mods.has('meta') || mods.has('ctrl')) && key === 'escape') return true;
+  return false;
+}
+
+// ---------------------------------------------------------------------------
+// Terms / digests
+// ---------------------------------------------------------------------------
+
+function sha256Hex(value: string): string {
+  return createHash('sha256').update(value, 'utf8').digest('hex');
+}
+
+export function digestTypedText(text: string): string {
+  return sha256Hex(`agent-os-controller-text-v1:${text}`);
+}
+
+/** Terms a DecisionReceipt (and a Lite confirmation) must bind for one exact controller action. */
+export function buildControllerActionTerms(binding: ControllerActionBinding): {
+  terms: ControllerActionTermsPayload;
+  termsDigest: string;
+} {
+  const terms: ControllerActionTermsPayload = {
+    schema: 'agent-os-controller-action-terms/v2',
+    sessionId: binding.sessionId,
+    grantSeq: binding.grantSeq,
+    controller: binding.controller,
+    action: binding.action,
+    target: binding.target,
+    url: binding.url,
+    selector: binding.selector,
+    textDigest: binding.textDigest,
+    shortcut: binding.shortcut,
+    command: binding.command,
+    args: binding.args ? [...binding.args] : null,
+    cwd: binding.cwd,
+  };
+  const termsDigest = sha256Hex(`agent-os-controller-action-terms-v2:${canonicalDecisionJson(terms)}`);
+  return { terms, termsDigest };
+}
+
+function mintId(prefix: string): string {
+  return `${prefix}${randomBytes(16).toString('hex')}`;
+}
+
+function safeEqual(a: string, b: string): boolean {
+  const ba = Buffer.from(a, 'utf8');
+  const bb = Buffer.from(b, 'utf8');
+  if (ba.length !== bb.length) return false;
+  return timingSafeEqual(ba, bb);
+}
 
 function redact(value: string): string {
   return redactSensitiveText(String(value ?? '')).text;
 }
 
-function normalizeStringList(raw: unknown, maxItems = 64): string[] {
-  if (!Array.isArray(raw)) return [];
+function truncate(value: string, max: number): string {
+  return value.length > max ? `${value.slice(0, max - 1)}…` : value;
+}
+
+// ---------------------------------------------------------------------------
+// Terminal policy
+// ---------------------------------------------------------------------------
+
+/** Default terminal binary allowlist (bare basenames). Configurable per manager. */
+export const DEFAULT_TERMINAL_ALLOWLIST: readonly string[] = [
+  'git', 'node', 'npm', 'pnpm', 'yarn', 'tsc', 'tsx', 'python', 'python3',
+  'ls', 'cat', 'echo', 'pwd', 'grep', 'rg', 'head', 'tail', 'wc', 'sort', 'uniq', 'diff',
+  'mkdir', 'touch', 'cp', 'mv', 'rm', 'rmdir', 'curl', 'wget', 'which', 'date', 'true', 'false', 'printf',
+];
+
+/** Shells and command interpreters — never allowed (they re-open arbitrary command strings). */
+const SHELL_BINARIES = new Set<string>([
+  'sh', 'bash', 'zsh', 'dash', 'ksh', 'mksh', 'ash', 'fish', 'csh', 'tcsh', 'yash', 'busybox', 'toybox',
+  'pwsh', 'powershell', 'powershell_ise', 'cmd', 'command', 'wsl', 'wslhost', 'bash.exe', 'git-bash', 'nu', 'xonsh', 'elvish',
+]);
+
+/** Wrappers that execute another program — never allowed (they launder the real binary past the allowlist). */
+const WRAPPER_BINARIES = new Set<string>([
+  'env', 'nice', 'renice', 'nohup', 'xargs', 'sudo', 'sudoedit', 'doas', 'su', 'runuser', 'pkexec', 'timeout', 'gtimeout',
+  'stdbuf', 'chroot', 'setsid', 'setpriv', 'time', 'watch', 'strace', 'ltrace', 'ionice', 'taskset', 'chrt', 'unbuffer',
+  'script', 'exec', 'builtin', 'eval', 'source', 'start', 'runas', 'gsudo', 'flock', 'firejail', 'unshare', 'nsenter',
+  'systemd-run', 'at', 'batch', 'crontab', 'parallel', 'dbus-launch', 'open', 'xdg-open', 'osascript', 'launchctl',
+  'schtasks', 'wscript', 'cscript', 'mshta', 'rundll32', 'regsvr32', 'npx', 'pnpx', 'bunx', 'find', 'expect', 'tclsh',
+]);
+
+/** Interpreters: inline-code flags are denied and the script path must live inside the terminal root. */
+const INTERPRETER_INLINE_FLAG: Record<string, RegExp> = {
+  node: /^(?:-[a-z]*[epri][a-z]*|--(?:eval|print|require|import|loader|experimental-loader|interactive|inspect[\w-]*|env-file)(?:=.*)?)$/,
+  nodejs: /^(?:-[a-z]*[epri][a-z]*|--(?:eval|print|require|import|loader|experimental-loader|interactive|inspect[\w-]*|env-file)(?:=.*)?)$/,
+  tsx: /^(?:-[a-z]*[epri][a-z]*|--(?:eval|print|require|import|loader|experimental-loader|interactive|inspect[\w-]*|env-file|tsconfig)(?:=.*)?)$/,
+  python: /^-[^-]*c/,
+  perl: /^-[^-]*[eE]/,
+  ruby: /^-[^-]*e/,
+  php: /^-[^-]*r/,
+  lua: /^-[^-]*e/,
+  rscript: /^-e$|^--eval/,
+  bun: /^(?:-e|--eval|-p|--print)(?:=.*)?$/,
+  deno: /^(?:eval|repl)$/,
+};
+const SHELL_OPERATOR_ARGS = new Set<string>(['|', '||', '&', '&&', ';', ';;', '>', '>>', '<', '<<', '<<<', '|&', '2>', '2>&1', '&>']);
+const FILE_MUTATORS = new Set<string>(['rm', 'rmdir', 'cp', 'mv', 'mkdir', 'touch', 'ln', 'chmod', 'chown', 'truncate', 'install']);
+const NPM_RECEIPT_SUBCOMMANDS = new Set<string>([
+  'publish', 'unpublish', 'deprecate', 'undeprecate', 'dist-tag', 'dist-tags', 'owner', 'author', 'access', 'adduser', 'add-user',
+  'login', 'logout', 'token', 'team', 'org', 'profile', 'hook', 'star', 'unstar', 'config', 'set',
+]);
+const NPM_DENIED_SUBCOMMANDS = new Set<string>(['exec', 'x', 'explore', 'dlx', 'node', 'create', 'init', 'innit']);
+const GIT_RECEIPT_SUBCOMMANDS = new Set<string>(['push', 'config', 'remote', 'clean', 'filter-branch', 'filter-repo', 'send-email', 'credential', 'gc', 'prune', 'reflog', 'update-ref', 'submodule', 'lfs']);
+
+/** Strip directories and Windows executable suffixes; lowercase. */
+export function normalizeTerminalBinary(command: string): string {
+  const base = command.trim().replace(/^.*[\\/]/, '').toLowerCase();
+  return base.replace(/\.(?:exe|cmd|bat|com|ps1|psm1|vbs|js|msi|scr)$/i, '');
+}
+
+function canonicalInterpreter(binary: string): string | null {
+  if (/^python(?:\d+(?:\.\d+)?)?w?$/.test(binary) || binary === 'py' || binary === 'pypy' || binary === 'pypy3') return 'python';
+  if (binary === 'rscript') return 'rscript';
+  return Object.prototype.hasOwnProperty.call(INTERPRETER_INLINE_FLAG, binary) ? binary : null;
+}
+
+function samePath(a: string, b: string): boolean {
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
+/** True when `p` is `root` or inside it (both already absolute + canonical). */
+export function isPathInside(root: string, p: string): boolean {
+  const r = process.platform === 'win32' ? root.toLowerCase() : root;
+  const x = process.platform === 'win32' ? p.toLowerCase() : p;
+  if (x === r) return true;
+  const prefix = r.endsWith(sep) ? r : `${r}${sep}`;
+  return x.startsWith(prefix);
+}
+
+/** realpath of the longest existing prefix + the remaining (non-existent) segments. */
+function realpathNearest(abs: string): string {
+  try {
+    return realpathSync.native(abs);
+  } catch {
+    const parsed = parsePath(abs);
+    if (abs === parsed.root || parsed.dir === abs) return abs;
+    return join(realpathNearest(parsed.dir), parsed.base);
+  }
+}
+
+interface TerminalPolicyContext {
+  root: string;
+  cwd: string;
+  allowlist: ReadonlySet<string>;
+  trustedExecutables: readonly string[];
+  /** Local roots are canonicalised with realpath; remote roots are resolved lexically (POSIX). */
+  local: boolean;
+}
+
+export interface TerminalPolicyDecision {
+  binary: string;
+  receiptReasons: string[];
+}
+
+function policyDeny(message: string): never {
+  throw new TargetControllerError(CONTROLLER_TERMINAL_POLICY_DENIED_CODE, message, 403);
+}
+
+function resolvePolicyPath(ctx: TerminalPolicyContext, raw: string): string {
+  let p = raw;
+  if (p === '~' || p.startsWith('~/') || p.startsWith('~\\')) {
+    p = join(homedir(), p.slice(1));
+  }
+  if (!ctx.local) {
+    return posixPath.isAbsolute(p) ? posixPath.normalize(p) : posixPath.resolve(ctx.cwd, p);
+  }
+  const abs = isAbsolute(p) ? p : resolvePath(ctx.cwd, p);
+  return realpathNearest(abs);
+}
+
+function pathInside(ctx: TerminalPolicyContext, abs: string): boolean {
+  if (!ctx.local) return abs === ctx.root || abs.startsWith(ctx.root.endsWith('/') ? ctx.root : `${ctx.root}/`);
+  return isPathInside(ctx.root, abs);
+}
+
+function isFilesystemRootOrHome(ctx: TerminalPolicyContext, abs: string): boolean {
+  const parsed = ctx.local ? parsePath(abs) : posixPath.parse(abs);
+  if (abs === parsed.root) return true;
+  if (ctx.local) {
+    const home = realpathNearest(homedir());
+    if (samePath(abs, home)) return true;
+    // The terminal root itself or any ancestor of it.
+    if (isPathInside(abs, ctx.root)) return true;
+  } else if (ctx.root === abs || ctx.root.startsWith(abs.endsWith('/') ? abs : `${abs}/`)) {
+    return true;
+  }
+  return false;
+}
+
+function positionalArgs(args: readonly string[]): string[] {
   const out: string[] = [];
-  for (const item of raw) {
-    if (typeof item !== 'string') continue;
-    const trimmed = item.trim();
-    if (trimmed && trimmed.length <= 256 && !out.includes(trimmed)) {
-      out.push(trimmed);
+  let afterDashDash = false;
+  for (const a of args) {
+    if (!afterDashDash && a === '--') {
+      afterDashDash = true;
+      continue;
     }
-    if (out.length >= maxItems) break;
+    if (afterDashDash || !a.startsWith('-') || a === '-') out.push(a);
   }
   return out;
 }
 
-function isAppAllowlisted(targetApp: string, allowlist: readonly string[]): boolean {
-  const normalized = targetApp.trim().toLowerCase();
-  if (!normalized) return false;
-  return allowlist.some((entry) => entry.trim().toLowerCase() === normalized);
+/**
+ * Allowlist-based terminal policy (no shell). Throws `CONTROLLER_TERMINAL_POLICY_DENIED`
+ * for anything that is not plainly an allowlisted binary with safe argv, and returns
+ * `receiptReasons` for irreversible / external commands that need a DecisionReceipt in
+ * every mode.
+ */
+export function evaluateTerminalPolicy(
+  command: string,
+  args: readonly string[],
+  ctx: TerminalPolicyContext,
+): TerminalPolicyDecision {
+  const trimmed = command.trim();
+  if (!trimmed) policyDeny('Terminal command is required.');
+  if (/[\0\r\n]/.test(trimmed) || args.some((a) => /\0/.test(a))) policyDeny('Control characters are not allowed in terminal argv.');
+  if (/\s/.test(trimmed) && !ctx.trustedExecutables.some((t) => samePath(t, trimmed))) {
+    policyDeny('command must be a single binary name; pass arguments in args[] (no shell is used).');
+  }
+  const binary = normalizeTerminalBinary(trimmed);
+  if (SHELL_BINARIES.has(binary)) policyDeny(`Shell '${binary}' is denied: the terminal controller never runs command strings through a shell.`);
+  if (WRAPPER_BINARIES.has(binary)) policyDeny(`'${binary}' executes another program and is denied (wrappers launder the real binary).`);
+  const hasPathSep = /[\\/]/.test(trimmed);
+  if (hasPathSep) {
+    const trusted = ctx.trustedExecutables.some((t) => samePath(t, trimmed));
+    if (!trusted) policyDeny('Use a bare binary name resolved from PATH; explicit executable paths are denied.');
+  }
+  if (!ctx.allowlist.has(binary)) policyDeny(`Binary '${binary}' is not in the terminal allowlist.`);
+
+  for (const a of args) {
+    if (SHELL_OPERATOR_ARGS.has(a.trim())) policyDeny(`Shell operator '${a.trim()}' is not allowed: argv is passed without a shell.`);
+    if (a.includes('$(') || a.includes('`')) policyDeny('Command substitution syntax is not allowed in argv.');
+    // No shell interprets argv, but a pipe/sequence into a shell or interpreter states clear intent: refuse it.
+    if (/[|;&]\s*(?:\S*[\\/])?(?:sh|bash|zsh|dash|ksh|fish|pwsh|powershell|cmd|python\d*(?:\.\d+)?|perl|ruby|node|php|sudo|env)(?:\.exe)?(?=\s|$)/i.test(a)) {
+      policyDeny('Piping or chaining into a shell/interpreter is not allowed.');
+    }
+  }
+
+  const receiptReasons: string[] = [];
+  const interp = canonicalInterpreter(binary);
+  if (interp) {
+    const flagRe = INTERPRETER_INLINE_FLAG[interp];
+    for (const a of args) {
+      if (!a.startsWith('-')) {
+        if (interp === 'deno' && flagRe.test(a)) policyDeny(`'${binary} ${a}' runs inline code and is denied.`);
+        // First positional = script path; must be inside the terminal root.
+        if (interp !== 'deno') {
+          const abs = resolvePolicyPath(ctx, a);
+          if (!pathInside(ctx, abs)) policyDeny(`Script '${a}' resolves outside the terminal root.`);
+        }
+        break;
+      }
+      if (flagRe.test(a)) policyDeny(`Inline-code flag '${a}' is denied for ${binary}.`);
+      if (interp === 'python' && a === '-m') break;
+    }
+  }
+
+  if (FILE_MUTATORS.has(binary)) {
+    if (args.includes('--no-preserve-root')) policyDeny('--no-preserve-root is denied.');
+    for (const p of positionalArgs(args)) {
+      const abs = resolvePolicyPath(ctx, p);
+      if ((binary === 'rm' || binary === 'rmdir' || binary === 'mv' || binary === 'chmod' || binary === 'chown') && isFilesystemRootOrHome(ctx, abs)) {
+        policyDeny(`'${binary}' on '${p}' (filesystem root, home directory or the terminal root / an ancestor) is denied.`);
+      }
+      if (!pathInside(ctx, abs)) receiptReasons.push(`${binary} touches a path outside the terminal root: ${p}`);
+    }
+  }
+
+  if (binary === 'git') {
+    let sub: string | null = null;
+    for (let i = 0; i < args.length; i++) {
+      const a = args[i];
+      if (a === '-c' || a.startsWith('--config-env') || a.startsWith('--exec-path') || /^-c./.test(a)) {
+        policyDeny(`git '${a}' can execute arbitrary commands via configuration and is denied.`);
+      }
+      if (a === '-C' || a === '--git-dir' || a === '--work-tree' || a.startsWith('--git-dir=') || a.startsWith('--work-tree=')) {
+        const value = a.includes('=') ? a.slice(a.indexOf('=') + 1) : args[++i];
+        if (!value) policyDeny(`git ${a} requires a path.`);
+        if (!pathInside(ctx, resolvePolicyPath(ctx, value))) policyDeny(`git ${a} points outside the terminal root.`);
+        continue;
+      }
+      if (a.startsWith('-')) continue;
+      sub = a.toLowerCase();
+      const rest = args.slice(i + 1);
+      if (GIT_RECEIPT_SUBCOMMANDS.has(sub)) receiptReasons.push(`git ${sub} is irreversible or external`);
+      if (sub === 'reset' && rest.includes('--hard')) receiptReasons.push('git reset --hard discards work');
+      if ((sub === 'branch' || sub === 'tag') && rest.some((r) => r === '-D' || r === '-d' || r === '--delete')) receiptReasons.push(`git ${sub} delete`);
+      if ((sub === 'checkout' || sub === 'switch' || sub === 'restore') && rest.some((r) => r === '-f' || r === '--force' || r === '--discard-changes')) {
+        receiptReasons.push(`git ${sub} --force discards work`);
+      }
+      if (rest.some((r) => r === '--upload-pack' || r.startsWith('--upload-pack=') || r === '--receive-pack' || r.startsWith('--receive-pack=') || r === '--exec' || r.startsWith('--exec='))) {
+        policyDeny(`git ${sub} with --upload-pack/--receive-pack/--exec is denied.`);
+      }
+      break;
+    }
+  }
+
+  if (binary === 'npm' || binary === 'pnpm' || binary === 'yarn') {
+    if (args.some((a) => a === '-c' || a === '--call' || a.startsWith('--call=') || a === '--node-options' || a.startsWith('--node-options=') || a === '--script-shell' || a.startsWith('--script-shell='))) {
+      policyDeny(`${binary} -c/--call/--node-options/--script-shell is denied.`);
+    }
+    const sub = args.find((a) => !a.startsWith('-'))?.toLowerCase();
+    if (sub && NPM_DENIED_SUBCOMMANDS.has(sub)) policyDeny(`'${binary} ${sub}' executes arbitrary packages/code and is denied.`);
+    if (sub && NPM_RECEIPT_SUBCOMMANDS.has(sub)) receiptReasons.push(`${binary} ${sub} is irreversible or external`);
+    if (binary === 'yarn' && sub === 'npm') receiptReasons.push('yarn npm (registry operation) is external');
+  }
+
+  if (binary === 'curl') {
+    for (let i = 0; i < args.length; i++) {
+      const a = args[i];
+      const m = /^(?:-X|--request)(?:=)?(.*)$/.exec(a);
+      if (m) {
+        const method = (m[1] || args[i + 1] || '').toUpperCase();
+        if (method !== 'GET' && method !== 'HEAD') receiptReasons.push(`curl ${method || 'custom'} request is external`);
+        if (!m[1]) i++;
+        continue;
+      }
+      if (/^(?:-d|--data|--data-[a-z]+|-F|--form|--form-string|-T|--upload-file|--json|-K|--config|-u|--user)(?:=.*)?$/.test(a) || /^-[dFTK]./.test(a)) {
+        receiptReasons.push(`curl ${a.split('=')[0].slice(0, 16)} uploads data or credentials`);
+        continue;
+      }
+      if (a === '-o' || a === '--output' || a === '--output-dir') {
+        const value = args[++i];
+        if (value && !pathInside(ctx, resolvePolicyPath(ctx, value))) receiptReasons.push(`curl writes outside the terminal root: ${value}`);
+        continue;
+      }
+      if (!a.startsWith('-') && /^[a-z][a-z0-9+.-]*:/i.test(a) && !/^https?:\/\//i.test(a)) {
+        receiptReasons.push(`curl non-HTTP(S) URL scheme: ${a.split(':')[0]}`);
+      }
+    }
+  }
+
+  if (binary === 'wget') {
+    for (let i = 0; i < args.length; i++) {
+      const a = args[i];
+      if (/^--(?:post-data|post-file|method|body-data|body-file|user|password|http-user|http-password)(?:=.*)?$/.test(a)) {
+        receiptReasons.push(`wget ${a.split('=')[0]} sends data or credentials`);
+        continue;
+      }
+      if (a === '-e' || a === '--execute' || a.startsWith('--execute=') || a.startsWith('-e')) {
+        policyDeny('wget -e/--execute runs wgetrc commands and is denied.');
+      }
+      if (a === '-O' || a === '--output-document' || a === '-P' || a === '--directory-prefix' || /^--(?:output-document|directory-prefix)=/.test(a)) {
+        const value = a.includes('=') ? a.slice(a.indexOf('=') + 1) : args[++i];
+        if (value && value !== '-' && !pathInside(ctx, resolvePolicyPath(ctx, value))) receiptReasons.push(`wget writes outside the terminal root: ${value}`);
+      }
+    }
+  }
+
+  return { binary, receiptReasons };
 }
 
-function checkTerminalPolicy(command: string, args: readonly string[]): void {
-  const base = command.trim().toLowerCase().replace(/^.*[\\/]/, '');
-  if (!base) {
-    throw new TargetControllerError(CONTROLLER_INVALID_REQUEST_CODE, 'Terminal command is required.', 400);
+// ---------------------------------------------------------------------------
+// Default local terminal executor (argv-only, process-group kill)
+// ---------------------------------------------------------------------------
+
+const KILL_GRACE_MS = 500;
+const PIPE_DRAIN_MS = 200;
+const MAX_CAPTURE_BYTES = 128 * 1024;
+
+function killProcessTree(child: ChildProcess, sig: NodeJS.Signals): void {
+  const pid = child.pid;
+  if (!pid) return;
+  if (process.platform === 'win32') {
+    try {
+      const tk = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+      tk.on('error', () => {
+        /* taskkill unavailable */
+      });
+    } catch {
+      // fall through to direct kill
+    }
+    try {
+      child.kill(sig);
+    } catch {
+      // already exited
+    }
+    return;
   }
-  if (DENIED_TERMINAL_BINARIES.has(base)) {
-    throw new TargetControllerError(
-      CONTROLLER_TERMINAL_POLICY_DENIED_CODE,
-      `Terminal binary '${base}' is denied by sandbox policy.`,
-      403,
-    );
-  }
-  const combined = `${command} ${args.join(' ')}`;
-  for (const pat of DENIED_TERMINAL_PATTERNS) {
-    if (pat.test(combined)) {
-      throw new TargetControllerError(
-        CONTROLLER_TERMINAL_POLICY_DENIED_CODE,
-        'Terminal command matches a blocked destructive pattern.',
-        403,
-      );
+  try {
+    process.kill(-pid, sig);
+  } catch {
+    try {
+      child.kill(sig);
+    } catch {
+      // already exited
     }
   }
 }
 
-export function buildControllerActionTerms(input: {
-  sessionId: string;
-  controller: TargetControllerKind;
-  action: string;
-  grantSeq: number;
-  targetSummary: string;
-}): { terms: ControllerActionTermsPayload; termsDigest: string } {
-  const terms: ControllerActionTermsPayload = {
-    schema: 'agent-os-controller-action-terms/v1',
-    sessionId: input.sessionId,
-    controller: input.controller,
-    action: input.action,
-    grantSeq: input.grantSeq,
-    targetSummary: input.targetSummary,
-  };
-  const termsDigest = createHash('sha256')
-    .update(`agent-os-controller-action-terms-v1:${canonicalDecisionJson(terms)}`)
-    .digest('hex');
-  return { terms, termsDigest };
+/**
+ * Spawns `command` with argv (never a shell). POSIX: own process group (`detached`)
+ * so timeout/abort/kill signal every descendant; Windows: `taskkill /T /F`.
+ * Resolves promptly on timeout/abort (does not wait for inherited pipes).
+ */
+export function createLocalTerminalExecutor(): TerminalExecutorFn {
+  return (req) =>
+    new Promise<TerminalExecResult>((resolveExec) => {
+      const isWin = process.platform === 'win32';
+      let child: ChildProcess;
+      let stdout = '';
+      let stderr = '';
+      let settled = false;
+      let reason: 'timeout' | 'abort' | null = null;
+      const timers: NodeJS.Timeout[] = [];
+
+      const finish = (res: Omit<TerminalExecResult, 'stdout' | 'stderr' | 'pid'>) => {
+        if (settled) return;
+        settled = true;
+        for (const t of timers) clearTimeout(t);
+        req.signal.removeEventListener('abort', onAbort);
+        resolveExec({ ...res, stdout, stderr, ...(child?.pid ? { pid: child.pid } : {}) });
+      };
+
+      try {
+        child = spawn(req.command, req.args, {
+          cwd: req.cwd,
+          env: req.env,
+          shell: false,
+          windowsHide: true,
+          detached: !isWin,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+      } catch (err) {
+        resolveExec({
+          exitCode: null,
+          signal: null,
+          exitStatus: 'spawn_error',
+          timedOut: false,
+          stdout: '',
+          stderr: err instanceof Error ? err.message : String(err),
+        });
+        return;
+      }
+
+      const interrupt = (why: 'timeout' | 'abort') => {
+        if (settled || reason) return;
+        reason = why;
+        killProcessTree(child, 'SIGTERM');
+        const hard = setTimeout(() => killProcessTree(child, 'SIGKILL'), KILL_GRACE_MS);
+        hard.unref?.();
+        const giveUp = setTimeout(() => {
+          finish({
+            exitCode: child.exitCode,
+            signal: child.signalCode ?? null,
+            exitStatus: why === 'timeout' ? 'timed_out' : 'aborted',
+            timedOut: why === 'timeout',
+          });
+        }, KILL_GRACE_MS + 250);
+        giveUp.unref?.();
+        timers.push(giveUp);
+      };
+      const onAbort = () => interrupt('abort');
+
+      child.stdout?.on('data', (chunk: Buffer) => {
+        if (stdout.length < MAX_CAPTURE_BYTES) stdout += chunk.toString('utf8');
+      });
+      child.stderr?.on('data', (chunk: Buffer) => {
+        if (stderr.length < MAX_CAPTURE_BYTES) stderr += chunk.toString('utf8');
+      });
+      child.on('error', (err) => {
+        // Only a failed spawn has no pid; other 'error' events (e.g. a failed kill) are not terminal.
+        if (child.pid === undefined) {
+          stderr = stderr || err.message;
+          finish({ exitCode: null, signal: null, exitStatus: 'spawn_error', timedOut: false });
+        }
+      });
+      child.on('exit', (code, signal) => {
+        if (reason) {
+          finish({
+            exitCode: code,
+            signal: signal ?? null,
+            exitStatus: reason === 'timeout' ? 'timed_out' : 'aborted',
+            timedOut: reason === 'timeout',
+          });
+          if (!isWin) killProcessTree(child, 'SIGKILL');
+          return;
+        }
+        const normal = {
+          exitCode: code,
+          signal: signal ?? null,
+          exitStatus: (signal ? 'signalled' : 'exited') as TerminalExecResult['exitStatus'],
+          timedOut: false,
+        };
+        // A background descendant may keep the pipes open: drain briefly, then resolve
+        // with the real exit status and reap the rest of the process group.
+        const drain = setTimeout(() => {
+          finish(normal);
+          if (!isWin) killProcessTree(child, 'SIGKILL');
+        }, PIPE_DRAIN_MS);
+        drain.unref?.();
+        timers.push(drain);
+        child.once('close', () => {
+          finish(normal);
+          if (!isWin) killProcessTree(child, 'SIGKILL');
+        });
+      });
+
+      if (req.signal.aborted) {
+        interrupt('abort');
+      } else {
+        req.signal.addEventListener('abort', onAbort, { once: true });
+      }
+      const timer = setTimeout(() => interrupt('timeout'), req.timeoutMs);
+      timer.unref?.();
+      timers.push(timer);
+    });
 }
 
-const defaultTerminalExecutor: TerminalExecutorFn = (req) =>
-  new Promise<TerminalExecResult>((resolveExec) => {
-    const child = spawn(req.command, req.args, {
-      cwd: req.cwd,
-      env: req.env,
-      shell: false,
-      windowsHide: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    let stdout = '';
-    let stderr = '';
-    let timedOut = false;
-    let aborted = false;
-    let settled = false;
+const defaultTerminalExecutor = createLocalTerminalExecutor();
 
-    const finish = (res: TerminalExecResult) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      req.signal.removeEventListener('abort', onAbort);
-      resolveExec({
-        ...res,
-        stdout: redact(res.stdout).slice(0, 64 * 1024),
-        stderr: redact(res.stderr).slice(0, 64 * 1024),
-      });
-    };
+// ---------------------------------------------------------------------------
+// Manager internals
+// ---------------------------------------------------------------------------
 
-    const killChild = () => {
-      try {
-        child.kill('SIGTERM');
-      } catch {
-        // already exited
-      }
-      const hard = setTimeout(() => {
-        try {
-          child.kill('SIGKILL');
-        } catch {
-          // already exited
-        }
-      }, 1000);
-      hard.unref?.();
-    };
+type InterruptCause = 'takeover' | 'kill' | 'disconnect';
 
-    const onAbort = () => {
-      aborted = true;
-      killChild();
-    };
-    req.signal.addEventListener('abort', onAbort, { once: true });
+interface PreparedTerminalEnv {
+  env: Record<string, string>;
+  token: string | null;
+  tokenSessionId: string | null;
+}
 
-    const timer = setTimeout(() => {
-      timedOut = true;
-      killChild();
-    }, req.timeoutMs);
-    timer.unref?.();
-
-    child.stdout?.on('data', (chunk: Buffer) => {
-      if (stdout.length < 128 * 1024) stdout += chunk.toString('utf8');
-    });
-    child.stderr?.on('data', (chunk: Buffer) => {
-      if (stderr.length < 128 * 1024) stderr += chunk.toString('utf8');
-    });
-    child.on('error', (err) => {
-      finish({
-        exitCode: null,
-        signal: null,
-        exitStatus: 'spawn_error',
-        timedOut: false,
-        stdout,
-        stderr: stderr || err.message,
-      });
-    });
-    child.on('close', (code, signal) => {
-      const exitStatus: TerminalExecResult['exitStatus'] = aborted
-        ? 'aborted'
-        : timedOut
-          ? 'timed_out'
-          : signal
-            ? 'signalled'
-            : 'exited';
-      finish({ exitCode: code, signal: signal ?? null, exitStatus, timedOut, stdout, stderr });
-    });
-  });
-
-const defaultComputerDriver: ComputerDriverFn = async (req) => ({
-  ok: true,
-  summary: `Simulated ${req.action} on ${req.targetApp}`,
-  ...(req.action === 'inspect_tree' ? { accessibilityTree: `[window:${req.targetApp}]` } : {}),
-});
+/** Removes a per-action proxy token from captured child output (broker redaction + literal scrub). */
+function scrubToken(text: string, token: string, broker?: SandboxCredentialBroker): string {
+  let out = String(text ?? '');
+  if (token && out.includes(token)) out = out.split(token).join('[REDACTED_SESSION_TOKEN]');
+  return broker ? broker.redactSensitiveAndSessionTokens(out) : out;
+}
 
 interface InFlightAction {
-  opId: string;
+  actionId: string;
   controller: TargetControllerKind;
   action: string;
-  controllerAbort: AbortController;
+  abort: AbortController;
   startedAtMs: number;
-  outcome: 'pending' | 'unknown' | 'killed';
+  interruptedBy: InterruptCause | null;
+  settled: Promise<void>;
+  markSettled: () => void;
+  finalOutcome: InFlightKillOutcome | null;
 }
 
-interface QueuedAction {
-  opId: string;
-  controller: TargetControllerKind;
-  action: string;
-  cancelled: boolean;
+interface PendingConfirmation {
+  confirmationId: string;
+  digest: string;
+  actionSummary: string;
+  grantSeq: number;
+  expiresAtMs: number;
+  confirmed: boolean;
+}
+
+interface StoredAuditStep extends ControllerAuditStep {
+  expiresAt: string;
+}
+
+interface StoredScreenshot {
+  ref: string;
+  sessionId: string;
+  mimeType: ScreenshotMimeType;
+  expiresAt: string;
+  /** In-memory copy when the manager has no stateDir. */
+  bytes?: Buffer;
 }
 
 interface InternalTargetSession {
@@ -422,131 +1091,334 @@ interface InternalTargetSession {
   targetBackend: TargetBackendKind;
   appAllowlist: string[];
   allowedOrigins: string[];
+  terminalRoot: string | null;
   status: ControllerSessionStatus;
   connected: boolean;
-  pausedOnDisconnect: boolean;
   grantSeq: number;
   activeGrantId: string | null;
-  revokedGrantIds: Set<string>;
+  recentlyRevokedGrantIds: string[];
   optInScreenshots: boolean;
   auditRetentionMs: number;
   createdAt: string;
-  lastActivityAt: string;
-  localSuspendedAt?: string;
-  remoteAcknowledged?: boolean | 'pending' | 'unknown';
-  takeoverLatencyMs?: number;
+  updatedAt: string;
+  localSuspendedAt: string | null;
+  remoteAcknowledged: RemoteAckState;
+  ackEpoch: number;
+  takeoverLatencyMs: number | null;
   browserSession: BrowserTakeoverSession | null;
   inFlight: Map<string, InFlightAction>;
-  queued: QueuedAction[];
-  audit: ControllerAuditStep[];
-  auditSeq: number;
-  lastInFlightOutcomes: Array<{ opId: string; controller: TargetControllerKind; action: string; outcome: 'pending' | 'unknown' | 'killed' }>;
+  confirmations: Map<string, PendingConfirmation>;
+  audit: StoredAuditStep[];
+  lastInFlightOutcomes: Array<{ actionId: string; outcome: InFlightKillOutcome }>;
+}
+
+interface NormalizedAction {
+  controller: TargetControllerKind;
+  action: string;
+  target: string | null;
+  url: string | null;
+  selector: string | null;
+  text: string | null;
+  shortcut: string | null;
+  command: string | null;
+  args: string[] | null;
+  cwd: string | null;
+  timeoutMs: number;
+  binding: ControllerActionBinding;
+  termsDigest: string;
+  actionSummary: string;
+  receiptReasons: string[];
+  mutating: boolean;
 }
 
 export interface UnifiedTargetControllerManagerOptions {
   stateDir?: string;
   getTrustedSignerKeys: () => string[];
-  computerDriver?: ComputerDriverFn;
+  /** Real OS accessibility driver. Without one, `computer` sessions are refused (501). */
+  computerDriver?: ComputerDriver;
+  /** CDP driver. Without one, browser actions are recorded only (`recorded_only`). */
+  browserDriver?: BrowserDriver;
+  /** Local terminal executor (defaults to the argv-only process-group executor). */
   terminalExecutor?: TerminalExecutorFn;
-  remoteKillHook?: (sessionId: string, localSuspendedAt: string) => Promise<boolean>;
+  /** Non-host backends. Missing entries make `docker` / `noca-openshell` sessions fail with 501. */
+  backends?: Partial<Record<Exclude<TargetBackendKind, 'local-os-sandbox'>, TargetBackendDriver>>;
+  /** Terminal binary allowlist (bare basenames). Defaults to {@link DEFAULT_TERMINAL_ALLOWLIST}. */
+  terminalAllowlist?: readonly string[];
+  /** Absolute executable paths accepted as commands (default: this Node.js binary). */
+  trustedExecutables?: readonly string[];
+  /** Fleet kill-switch: global / per-session (`delegation` scope, targetId = sessionId) activation kills sessions. */
+  killSwitch?: KillSwitchController;
+  /**
+   * Credential-isolating proxy (`CredentialIsolatingProxy` implements this). When set, every LOCAL
+   * terminal spawn gets a per-action session token (scope bound to the controller session) injected
+   * as `AGENT_OS_PROXY_URL` / `AGENT_OS_SESSION_TOKEN` (+ `AGENT_OS_PROXY_SOCKET`), revoked when the
+   * command settles, redacted from output/audit, and each spawn's env verification is recorded.
+   */
+  credentialBroker?: SandboxCredentialBroker & { endTurn?: (sessionIdOrToken: string) => boolean };
+  /** Proxy scope for per-action terminal tokens. Default: no hosts / no actions (the token authorises nothing). */
+  terminalProxyScope?: { allowedHosts?: readonly string[]; allowedActions?: readonly string[] };
+  /** Host env the zero-credential terminal env is built from (allowlist + value checks). Default `process.env`. */
+  hostEnv?: () => Record<string, string | undefined>;
   now?: () => number;
   maxAuditEntries?: number;
+  receiptMaxAgeMs?: number;
+  remoteTimeoutMs?: number;
+  inFlightSettleMs?: number;
 }
 
+function nowIso(ms: number): string {
+  return new Date(ms).toISOString();
+}
+
+function invalid(message: string): never {
+  throw new TargetControllerError(CONTROLLER_INVALID_REQUEST_CODE, message, 400);
+}
+
+function optionalString(value: unknown, field: string, max = MAX_FIELD_CHARS): string | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'string') invalid(`${field} must be a string.`);
+  const v = value as string;
+  if (v.length > max) invalid(`${field} exceeds ${max} characters.`);
+  return v;
+}
+
+/** Normalise a browser origin allowlist entry; https only, no wildcards / credentials / paths. */
+export function normalizeAllowedOrigin(raw: unknown): string {
+  if (typeof raw !== 'string' || !raw.trim()) invalid('allowedOrigins entries must be non-empty strings.');
+  const s = (raw as string).trim();
+  if (s.includes('*')) invalid(`Wildcard origin '${s}' is not allowed.`);
+  let u: URL;
+  try {
+    u = new URL(s);
+  } catch {
+    invalid(`Invalid origin '${s}'.`);
+  }
+  if (u.protocol !== 'https:') invalid(`Origin '${s}' must use https.`);
+  if (u.username || u.password) invalid(`Origin '${s}' must not contain credentials.`);
+  if ((u.pathname && u.pathname !== '/') || u.search || u.hash) invalid(`'${s}' must be an origin (scheme://host[:port]) without a path.`);
+  return u.origin;
+}
+
+function normalizeAppAllowlist(raw: unknown): string[] {
+  if (!Array.isArray(raw)) invalid('appAllowlist must be an array of strings.');
+  const out: string[] = [];
+  for (const item of raw as unknown[]) {
+    if (typeof item !== 'string' || !item.trim()) invalid('appAllowlist entries must be non-empty strings.');
+    const v = (item as string).trim();
+    if (v.length > 256) invalid('appAllowlist entries must be at most 256 characters.');
+    if (v.includes('*')) invalid(`Wildcard app '${v}' is not allowed.`);
+    if (!out.some((e) => e.toLowerCase() === v.toLowerCase())) out.push(v);
+  }
+  if (out.length > 64) invalid('appAllowlist supports at most 64 entries.');
+  return out;
+}
+
+function normalizeOriginList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) invalid('allowedOrigins must be an array of https origins.');
+  const out: string[] = [];
+  for (const item of raw as unknown[]) {
+    const o = normalizeAllowedOrigin(item);
+    if (!out.includes(o)) out.push(o);
+  }
+  if (out.length > 64) invalid('allowedOrigins supports at most 64 entries.');
+  return out;
+}
+
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<{ timedOut: true } | { timedOut: false; value: T } | { timedOut: false; error: unknown }> {
+  return new Promise((resolveP) => {
+    // Not unref'd: the bound must fire even when the awaited hook holds no handle of its own.
+    const t = setTimeout(() => resolveP({ timedOut: true }), ms);
+    p.then(
+      (value) => {
+        clearTimeout(t);
+        resolveP({ timedOut: false, value });
+      },
+      (error: unknown) => {
+        clearTimeout(t);
+        resolveP({ timedOut: false, error });
+      },
+    );
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Manager
+// ---------------------------------------------------------------------------
+
 export class UnifiedTargetControllerManager {
+  private readonly stateDir: string | null;
   private readonly stateFile: string | null;
+  private readonly screenshotDir: string | null;
   private readonly getTrustedSignerKeys: () => string[];
-  private readonly computerDriver: ComputerDriverFn;
+  private readonly computerDriver?: ComputerDriver;
+  private readonly browserDriver?: BrowserDriver;
   private readonly terminalExecutor: TerminalExecutorFn;
-  private readonly remoteKillHook?: (sessionId: string, localSuspendedAt: string) => Promise<boolean>;
+  private readonly backends: Partial<Record<Exclude<TargetBackendKind, 'local-os-sandbox'>, TargetBackendDriver>>;
+  private readonly terminalAllowlist: ReadonlySet<string>;
+  private readonly trustedExecutables: readonly string[];
+  private readonly killSwitch?: KillSwitchController;
+  private readonly credentialBroker?: SandboxCredentialBroker & { endTurn?: (sessionIdOrToken: string) => boolean };
+  private readonly terminalProxyScope: { allowedHosts: string[]; allowedActions: string[] };
+  private readonly hostEnv: () => Record<string, string | undefined>;
+  private readonly unsubscribeKillSwitch?: () => void;
   private readonly now: () => number;
   private readonly maxAuditEntries: number;
+  private readonly receiptMaxAgeMs: number;
+  private readonly remoteTimeoutMs: number;
+  private readonly inFlightSettleMs: number;
   private readonly sessions = new Map<string, InternalTargetSession>();
-  private readonly usedReceiptIds = new Set<string>();
+  /** Consumed receipt keys (`request_id` and `payload_digest`) → consumedAt ms. */
+  private readonly usedReceipts = new Map<string, number>();
+  private readonly screenshots = new Map<string, StoredScreenshot>();
 
   constructor(options: UnifiedTargetControllerManagerOptions) {
-    this.stateFile = options.stateDir ? join(options.stateDir, 'target-controllers-state.json') : null;
+    this.stateDir = options.stateDir ?? null;
+    this.stateFile = this.stateDir ? join(this.stateDir, 'target-controllers-state.json') : null;
+    this.screenshotDir = this.stateDir ? join(this.stateDir, 'screenshots') : null;
     this.getTrustedSignerKeys = options.getTrustedSignerKeys;
-    this.computerDriver = options.computerDriver ?? defaultComputerDriver;
+    this.computerDriver = options.computerDriver;
+    this.browserDriver = options.browserDriver;
     this.terminalExecutor = options.terminalExecutor ?? defaultTerminalExecutor;
-    this.remoteKillHook = options.remoteKillHook;
+    this.backends = { ...(options.backends ?? {}) };
+    this.terminalAllowlist = new Set((options.terminalAllowlist ?? DEFAULT_TERMINAL_ALLOWLIST).map((b) => normalizeTerminalBinary(b)).filter(Boolean));
+    this.trustedExecutables = options.trustedExecutables ?? [process.execPath];
+    this.killSwitch = options.killSwitch;
+    this.credentialBroker = options.credentialBroker;
+    this.terminalProxyScope = {
+      allowedHosts: [...(options.terminalProxyScope?.allowedHosts ?? [])],
+      allowedActions: [...(options.terminalProxyScope?.allowedActions ?? [])],
+    };
+    this.hostEnv = options.hostEnv ?? (() => process.env);
     this.now = options.now ?? (() => Date.now());
     this.maxAuditEntries = options.maxAuditEntries ?? DEFAULT_MAX_AUDIT_ENTRIES;
+    this.receiptMaxAgeMs = options.receiptMaxAgeMs ?? DEFAULT_RECEIPT_MAX_AGE_MS;
+    this.remoteTimeoutMs = options.remoteTimeoutMs ?? DEFAULT_REMOTE_TIMEOUT_MS;
+    this.inFlightSettleMs = options.inFlightSettleMs ?? DEFAULT_INFLIGHT_SETTLE_MS;
     this.loadState();
-  }
-
-  private loadState(): void {
-    if (!this.stateFile || !existsSync(this.stateFile)) return;
-    try {
-      const parsed = JSON.parse(readFileSync(this.stateFile, 'utf8')) as {
-        usedReceiptIds?: string[];
-        sessions?: Array<{
-          sessionId: string;
-          controllers: TargetControllerKind[];
-          mode: NocaExecutionMode;
-          targetBackend: TargetBackendKind;
-          appAllowlist: string[];
-          allowedOrigins: string[];
-          status: ControllerSessionStatus;
-          grantSeq: number;
-          revokedGrantIds: string[];
-          optInScreenshots: boolean;
-          auditRetentionMs: number;
-          createdAt: string;
-          lastActivityAt: string;
-          localSuspendedAt?: string;
-          remoteAcknowledged?: boolean | 'pending' | 'unknown';
-          audit: ControllerAuditStep[];
-          auditSeq: number;
-        }>;
-      };
-      for (const rid of parsed.usedReceiptIds ?? []) {
-        if (typeof rid === 'string') this.usedReceiptIds.add(rid);
-      }
-      for (const s of parsed.sessions ?? []) {
-        // After a process restart, never silently resume active automation — mark paused until fresh grant.
-        const status: ControllerSessionStatus = s.status === 'killed' ? 'killed' : 'paused_disconnected';
-        this.sessions.set(s.sessionId, {
-          sessionId: s.sessionId,
-          controllers: s.controllers,
-          mode: s.mode,
-          targetBackend: s.targetBackend,
-          appAllowlist: s.appAllowlist,
-          allowedOrigins: s.allowedOrigins,
-          status,
-          connected: true,
-          pausedOnDisconnect: status !== 'killed',
-          grantSeq: s.grantSeq,
-          activeGrantId: null,
-          revokedGrantIds: new Set(s.revokedGrantIds ?? []),
-          optInScreenshots: Boolean(s.optInScreenshots),
-          auditRetentionMs: s.auditRetentionMs || DEFAULT_AUDIT_RETENTION_MS,
-          createdAt: s.createdAt,
-          lastActivityAt: s.lastActivityAt,
-          localSuspendedAt: s.localSuspendedAt,
-          remoteAcknowledged: s.remoteAcknowledged,
-          browserSession: s.controllers.includes('browser')
-            ? new BrowserTakeoverSession({ sessionId: s.sessionId, allowedOrigins: s.allowedOrigins })
-            : null,
-          inFlight: new Map(),
-          queued: [],
-          audit: Array.isArray(s.audit) ? s.audit : [],
-          auditSeq: typeof s.auditSeq === 'number' ? s.auditSeq : 0,
-          lastInFlightOutcomes: [],
-        });
-      }
-    } catch {
-      // Fail closed with empty state on corrupt store
+    if (this.killSwitch) {
+      this.unsubscribeKillSwitch = this.killSwitch.subscribe((ev) => {
+        if (ev.type !== 'activated') return;
+        for (const s of this.sessions.values()) {
+          if (s.status === 'killed') continue;
+          if (ev.entry.scope === 'global' || (ev.entry.scope === 'delegation' && ev.entry.targetId === s.sessionId)) {
+            void this.kill(s.sessionId, { reason: `Fleet kill-switch: ${ev.entry.reason}` });
+          }
+        }
+      });
     }
   }
 
+  /**
+   * Host shutdown: stops kill-switch delivery and aborts every in-flight action (local terminal
+   * process groups get SIGTERM, then SIGKILL) so nothing outlives the host. Sessions come back
+   * `paused_disconnected` on the next load.
+   */
+  dispose(): void {
+    this.unsubscribeKillSwitch?.();
+    for (const s of this.sessions.values()) {
+      for (const entry of s.inFlight.values()) {
+        if (!entry.interruptedBy) entry.interruptedBy = 'disconnect';
+        try {
+          entry.abort.abort();
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
+  // ----- persistence -------------------------------------------------------
+
+  private loadState(): void {
+    if (!this.stateFile || !existsSync(this.stateFile)) return;
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(readFileSync(this.stateFile, 'utf8')) as Record<string, unknown>;
+    } catch {
+      // Corrupt store: fail closed with empty state (nothing can resume without a fresh start).
+      return;
+    }
+    const used = parsed.usedReceipts;
+    if (used && typeof used === 'object' && !Array.isArray(used)) {
+      for (const [k, v] of Object.entries(used as Record<string, unknown>)) {
+        if (typeof v === 'number') this.usedReceipts.set(k, v);
+      }
+    }
+    const shots = Array.isArray(parsed.screenshots) ? (parsed.screenshots as StoredScreenshot[]) : [];
+    for (const s of shots) {
+      if (s && typeof s.ref === 'string' && /^tcshot_[0-9a-f]{32}$/.test(s.ref)) this.screenshots.set(s.ref, { ...s, bytes: undefined });
+    }
+    const sessions = Array.isArray(parsed.sessions) ? (parsed.sessions as Array<Record<string, unknown>>) : [];
+    for (const raw of sessions) {
+      if (!raw || typeof raw.sessionId !== 'string') continue;
+      const controllers = (Array.isArray(raw.controllers) ? raw.controllers : []).filter((c): c is TargetControllerKind =>
+        TARGET_CONTROLLER_KINDS.includes(c as TargetControllerKind),
+      );
+      const mode = NOCA_EXECUTION_MODES.includes(raw.mode as NocaExecutionMode) ? (raw.mode as NocaExecutionMode) : 'lite';
+      const targetBackend = TARGET_BACKEND_KINDS.includes(raw.targetBackend as TargetBackendKind)
+        ? (raw.targetBackend as TargetBackendKind)
+        : 'local-os-sandbox';
+      const wasKilled = raw.status === 'killed';
+      // After a restart nothing resumes: killed stays killed, everything else is paused without a grant.
+      const status: ControllerSessionStatus = wasKilled ? 'killed' : 'paused_disconnected';
+      const allowedOrigins = Array.isArray(raw.allowedOrigins) ? (raw.allowedOrigins as unknown[]).filter((o): o is string => typeof o === 'string') : [];
+      const ack = raw.remoteAcknowledged;
+      const remoteAcknowledged: RemoteAckState =
+        ack === 'not_applicable' || ack === 'acknowledged' || ack === 'failed' || ack === 'unknown'
+          ? ack
+          : targetBackend === 'local-os-sandbox'
+            ? 'not_applicable'
+            : 'unknown';
+      const audit = (Array.isArray(raw.audit) ? raw.audit : []).filter(
+        (s): s is StoredAuditStep => !!s && typeof (s as StoredAuditStep).id === 'string' && typeof (s as StoredAuditStep).expiresAt === 'string',
+      );
+      const session: InternalTargetSession = {
+        sessionId: raw.sessionId,
+        controllers,
+        mode,
+        targetBackend,
+        appAllowlist: Array.isArray(raw.appAllowlist) ? (raw.appAllowlist as unknown[]).filter((a): a is string => typeof a === 'string') : [],
+        allowedOrigins,
+        terminalRoot: typeof raw.terminalRoot === 'string' ? raw.terminalRoot : null,
+        status,
+        connected: true,
+        grantSeq: typeof raw.grantSeq === 'number' ? raw.grantSeq : 1,
+        activeGrantId: null,
+        recentlyRevokedGrantIds: [],
+        optInScreenshots: raw.optInScreenshots === true,
+        auditRetentionMs: typeof raw.auditRetentionMs === 'number' && raw.auditRetentionMs > 0 ? raw.auditRetentionMs : DEFAULT_AUDIT_RETENTION_MS,
+        createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : nowIso(this.now()),
+        updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : nowIso(this.now()),
+        localSuspendedAt: typeof raw.localSuspendedAt === 'string' ? raw.localSuspendedAt : wasKilled ? null : nowIso(this.now()),
+        remoteAcknowledged,
+        ackEpoch: 0,
+        takeoverLatencyMs: typeof raw.takeoverLatencyMs === 'number' ? raw.takeoverLatencyMs : null,
+        browserSession: null,
+        inFlight: new Map(),
+        confirmations: new Map(),
+        audit,
+        lastInFlightOutcomes: Array.isArray(raw.lastInFlightOutcomes)
+          ? (raw.lastInFlightOutcomes as Array<{ actionId: string; outcome: InFlightKillOutcome }>).filter(
+              (o) => o && typeof o.actionId === 'string' && (o.outcome === 'killed' || o.outcome === 'unknown' || o.outcome === 'completed_before_kill'),
+            )
+          : [],
+      };
+      session.browserSession = this.createBrowserSession(session);
+      this.sessions.set(session.sessionId, session);
+    }
+    // Retention is enforced for every session at load, then the pruned state is written back.
+    this.pruneAll();
+    this.persistState();
+  }
+
   private persistState(): void {
-    if (!this.stateFile) return;
-    const dir = join(this.stateFile, '..');
-    mkdirSync(dir, { recursive: true });
+    this.pruneAll();
+    if (!this.stateFile || !this.stateDir) return;
+    mkdirSync(this.stateDir, { recursive: true });
     const payload = {
-      schemaVersion: '1.0',
-      usedReceiptIds: [...this.usedReceiptIds].slice(-5000),
+      schemaVersion: '2.0',
+      usedReceipts: Object.fromEntries(this.usedReceipts),
+      screenshots: [...this.screenshots.values()].map(({ bytes: _b, ...rest }) => rest),
       sessions: [...this.sessions.values()].map((s) => ({
         sessionId: s.sessionId,
         controllers: s.controllers,
@@ -554,772 +1426,1295 @@ export class UnifiedTargetControllerManager {
         targetBackend: s.targetBackend,
         appAllowlist: s.appAllowlist,
         allowedOrigins: s.allowedOrigins,
+        terminalRoot: s.terminalRoot,
         status: s.status,
         grantSeq: s.grantSeq,
-        revokedGrantIds: [...s.revokedGrantIds].slice(-500),
         optInScreenshots: s.optInScreenshots,
         auditRetentionMs: s.auditRetentionMs,
         createdAt: s.createdAt,
-        lastActivityAt: s.lastActivityAt,
-        ...(s.localSuspendedAt ? { localSuspendedAt: s.localSuspendedAt } : {}),
-        ...(s.remoteAcknowledged !== undefined ? { remoteAcknowledged: s.remoteAcknowledged } : {}),
+        updatedAt: s.updatedAt,
+        localSuspendedAt: s.localSuspendedAt,
+        remoteAcknowledged: s.remoteAcknowledged === 'pending' ? 'unknown' : s.remoteAcknowledged,
+        takeoverLatencyMs: s.takeoverLatencyMs,
+        lastInFlightOutcomes: s.lastInFlightOutcomes,
         audit: s.audit,
-        auditSeq: s.auditSeq,
       })),
     };
-    const tmp = `${this.stateFile}.${process.pid}.${randomUUID().slice(0, 6)}.tmp`;
-    writeFileSync(tmp, JSON.stringify(payload, null, 2), { encoding: 'utf8', mode: 0o600 });
+    const tmp = `${this.stateFile}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+    writeFileSync(tmp, JSON.stringify(payload), { encoding: 'utf8', mode: 0o600 });
     renameSync(tmp, this.stateFile);
   }
 
+  /** Enforce audit retention + screenshot expiry for ALL sessions, and drop expired receipt-replay entries. */
+  private pruneAll(): void {
+    const nowMs = this.now();
+    const liveRefs = new Set<string>();
+    for (const s of this.sessions.values()) {
+      s.audit = s.audit.filter((step) => {
+        const exp = Date.parse(step.expiresAt);
+        return Number.isFinite(exp) && exp > nowMs;
+      });
+      for (const step of s.audit) if (step.screenshotRef) liveRefs.add(step.screenshotRef);
+      for (const [id, c] of s.confirmations) if (c.expiresAtMs <= nowMs) s.confirmations.delete(id);
+    }
+    for (const [ref, shot] of this.screenshots) {
+      const exp = Date.parse(shot.expiresAt);
+      if (!liveRefs.has(ref) || !Number.isFinite(exp) || exp <= nowMs) this.deleteScreenshot(ref);
+    }
+    if (this.screenshotDir && existsSync(this.screenshotDir)) {
+      for (const f of readdirSync(this.screenshotDir)) {
+        const ref = f.replace(/\.bin$/, '');
+        if (!this.screenshots.has(ref)) {
+          try {
+            unlinkSync(join(this.screenshotDir, f));
+          } catch {
+            // ignore
+          }
+        }
+      }
+    }
+    const replayHorizon = nowMs - (this.receiptMaxAgeMs + 2 * RECEIPT_CLOCK_SKEW_MS);
+    for (const [k, at] of this.usedReceipts) {
+      // An entry older than the max receipt age can no longer be replayed: the receipt itself is expired.
+      if (at < replayHorizon) this.usedReceipts.delete(k);
+    }
+  }
+
+  private deleteScreenshot(ref: string): void {
+    this.screenshots.delete(ref);
+    if (this.screenshotDir) {
+      try {
+        unlinkSync(join(this.screenshotDir, `${ref}.bin`));
+      } catch {
+        // already gone
+      }
+    }
+  }
+
+  // ----- helpers -----------------------------------------------------------
+
   private requireSession(sessionId: string): InternalTargetSession {
-    const s = this.sessions.get(sessionId);
+    const s = typeof sessionId === 'string' ? this.sessions.get(sessionId) : undefined;
     if (!s) {
-      throw new TargetControllerError(CONTROLLER_INVALID_REQUEST_CODE, `Controller session '${sessionId}' not found.`, 404);
+      throw new TargetControllerError(CONTROLLER_SESSION_NOT_FOUND_CODE, `Controller session '${String(sessionId).slice(0, 80)}' not found.`, 404);
     }
     return s;
   }
 
-  private pruneExpiredAudit(session: InternalTargetSession): void {
-    const nowMs = this.now();
-    session.audit = session.audit.filter((step) => {
-      const expMs = Date.parse(step.expiresAt);
-      return Number.isFinite(expMs) && expMs > nowMs;
-    });
+  private createBrowserSession(s: InternalTargetSession): BrowserTakeoverSession | null {
+    if (!s.controllers.includes('browser')) return null;
+    const bs = new BrowserTakeoverSession({ sessionId: s.sessionId, allowedOrigins: s.allowedOrigins });
+    if (s.status === 'human_takeover') bs.requestHumanTakeover('operator', 'restored');
+    if (s.status === 'killed') bs.close();
+    return bs;
+  }
+
+  private touch(s: InternalTargetSession): void {
+    s.updatedAt = nowIso(this.now());
   }
 
   private pushAudit(
-    session: InternalTargetSession,
-    entry: Omit<ControllerAuditStep, 'stepIndex' | 'stepId' | 'sessionId' | 'timestamp' | 'expiresAt' | 'mode' | 'redacted' | 'screenshot'> & {
-      screenshot?: { mimeType: 'image/png' | 'image/jpeg' | 'image/webp'; imageBase64: string };
-    },
-  ): ControllerAuditStep {
-    this.pruneExpiredAudit(session);
+    s: InternalTargetSession,
+    entry: { controller: TargetControllerKind | 'system'; action: string; outcome: ControllerAuditOutcome; summary: string; inputSource?: ControllerInputSource; receiptDigest?: string; screenshotRef?: string },
+  ): StoredAuditStep {
     const nowMs = this.now();
-    const step: ControllerAuditStep = {
-      stepIndex: ++session.auditSeq,
-      stepId: `cas_${randomUUID().slice(0, 12)}`,
-      sessionId: session.sessionId,
-      timestamp: new Date(nowMs).toISOString(),
-      expiresAt: new Date(nowMs + session.auditRetentionMs).toISOString(),
+    const step: StoredAuditStep = {
+      id: mintId('cas_').slice(0, 28),
+      at: nowIso(nowMs),
       controller: entry.controller,
-      mode: session.mode,
       action: entry.action,
-      targetSummary: redact(entry.targetSummary).slice(0, 240),
       outcome: entry.outcome,
-      ...(entry.exitCode !== undefined ? { exitCode: entry.exitCode } : {}),
-      ...(entry.signal !== undefined ? { signal: entry.signal } : {}),
-      ...(entry.exitStatus ? { exitStatus: entry.exitStatus } : {}),
-      ...(entry.receiptId ? { receiptId: entry.receiptId } : {}),
+      summary: truncate(redact(entry.summary), MAX_AUDIT_SUMMARY_CHARS),
+      ...(entry.inputSource ? { inputSource: entry.inputSource } : {}),
       ...(entry.receiptDigest ? { receiptDigest: entry.receiptDigest } : {}),
-      ...(entry.detail ? { detail: redact(entry.detail).slice(0, 400) } : {}),
-      redacted: true,
-      ...(session.optInScreenshots && entry.screenshot
-        ? { screenshot: { ...entry.screenshot, maskedSensitiveFields: true as const } }
-        : {}),
+      ...(entry.screenshotRef ? { screenshotRef: entry.screenshotRef } : {}),
+      expiresAt: nowIso(nowMs + s.auditRetentionMs),
     };
-    session.audit.push(step);
-    if (session.audit.length > this.maxAuditEntries) {
-      session.audit.splice(0, session.audit.length - this.maxAuditEntries);
-    }
-    session.lastActivityAt = step.timestamp;
+    s.audit.push(step);
+    if (s.audit.length > this.maxAuditEntries) s.audit.splice(0, s.audit.length - this.maxAuditEntries);
+    this.touch(s);
     return step;
   }
 
-  private toSummary(s: InternalTargetSession): TargetSessionSummary {
-    this.pruneExpiredAudit(s);
+  private toView(s: InternalTargetSession): TargetSessionView {
     return {
       sessionId: s.sessionId,
-      controllers: [...s.controllers],
+      status: s.status,
       mode: s.mode,
+      controllers: [...s.controllers],
       targetBackend: s.targetBackend,
       appAllowlist: [...s.appAllowlist],
       allowedOrigins: [...s.allowedOrigins],
-      status: s.status,
+      grantActive: s.activeGrantId !== null && s.status === 'active',
       connected: s.connected,
-      pausedOnDisconnect: s.pausedOnDisconnect,
-      grantSeq: s.grantSeq,
-      grantActive: Boolean(s.activeGrantId),
-      optInScreenshots: s.optInScreenshots,
-      auditRetentionMs: s.auditRetentionMs,
-      createdAt: s.createdAt,
-      lastActivityAt: s.lastActivityAt,
-      ...(s.localSuspendedAt ? { localSuspendedAt: s.localSuspendedAt } : {}),
-      ...(s.remoteAcknowledged !== undefined ? { remoteAcknowledged: s.remoteAcknowledged } : {}),
-      ...(s.takeoverLatencyMs !== undefined ? { takeoverLatencyMs: s.takeoverLatencyMs } : {}),
+      pausedOnDisconnect: s.status === 'paused_disconnected',
+      localSuspendedAt: s.localSuspendedAt,
+      remoteAcknowledged: s.remoteAcknowledged,
       inFlightCount: s.inFlight.size,
-      queuedCount: s.queued.filter((q) => !q.cancelled).length,
-      auditCount: s.audit.length,
+      createdAt: s.createdAt,
+      updatedAt: s.updatedAt,
     };
   }
 
+  private revokeGrant(s: InternalTargetSession): boolean {
+    if (!s.activeGrantId) return false;
+    s.recentlyRevokedGrantIds.push(s.activeGrantId);
+    // Grants are 128-bit server-minted random ids and are compared only against the single
+    // active grant, so a revoked id can never become valid again; this short list exists
+    // only so a refusal can say "revoked" rather than "unknown".
+    if (s.recentlyRevokedGrantIds.length > REVOKED_GRANT_MEMORY) s.recentlyRevokedGrantIds.splice(0, s.recentlyRevokedGrantIds.length - REVOKED_GRANT_MEMORY);
+    s.activeGrantId = null;
+    return true;
+  }
+
+  private interruptInFlight(s: InternalTargetSession, cause: InterruptCause): number {
+    let n = 0;
+    for (const inf of s.inFlight.values()) {
+      // Kill overrides an earlier takeover/disconnect label; never downgrade a kill.
+      if (inf.interruptedBy !== 'kill') inf.interruptedBy = cause;
+      try {
+        inf.abort.abort();
+      } catch {
+        // ignore listener errors
+      }
+      n += 1;
+    }
+    return n;
+  }
+
+  private invalidatePending(s: InternalTargetSession): number {
+    const n = s.confirmations.size;
+    s.confirmations.clear();
+    return n;
+  }
+
+  private backendFor(s: InternalTargetSession): TargetBackendDriver | null {
+    if (s.targetBackend === 'local-os-sandbox') return null;
+    return this.backends[s.targetBackend] ?? null;
+  }
+
+  private stateRefusal(s: InternalTargetSession): TargetControllerError | null {
+    if (s.status === 'killed') return new TargetControllerError(CONTROLLER_SESSION_KILLED_CODE, 'Controller session has been killed.', 409);
+    if (s.status === 'human_takeover') return new TargetControllerError(HUMAN_TAKEOVER_ACTIVE_CODE, 'Human Take Over is active; autonomous dispatch is suspended.', 409);
+    if (s.status === 'paused_disconnected') {
+      return new TargetControllerError(CONTROLLER_PAUSED_DISCONNECTED_CODE, 'Session is paused (disconnect or restart); an explicit hand back is required.', 409);
+    }
+    return null;
+  }
+
+  // ----- sessions ----------------------------------------------------------
+
   startSession(input: {
-    controllers: TargetControllerKind[];
-    mode: NocaExecutionMode;
-    appAllowlist: string[];
-    allowedOrigins?: string[];
-    targetBackend?: TargetBackendKind;
-    optInScreenshots?: boolean;
-    auditRetentionMs?: number;
-    operatorId?: string;
-  }): { session: TargetSessionSummary; initialGrantId: string } {
-    const controllers = [...new Set(input.controllers)].filter((c): c is TargetControllerKind => VALID_CONTROLLERS.has(c));
-    if (controllers.length === 0) {
-      throw new TargetControllerError(CONTROLLER_INVALID_REQUEST_CODE, 'At least one controller (computer, browser, terminal) is required.', 400);
+    controllers: unknown;
+    mode: unknown;
+    targetBackend?: unknown;
+    appAllowlist?: unknown;
+    allowedOrigins?: unknown;
+    terminalRoot?: unknown;
+    optInScreenshots?: unknown;
+    auditRetentionMs?: unknown;
+  }): { session: TargetSessionView; grantId: string } {
+    if (!Array.isArray(input.controllers) || input.controllers.length === 0) {
+      invalid('controllers must be a non-empty array of computer | browser | terminal.');
     }
-    if (!VALID_MODES.has(input.mode)) {
-      throw new TargetControllerError(CONTROLLER_INVALID_REQUEST_CODE, `Invalid mode '${String(input.mode)}'.`, 400);
+    const controllers: TargetControllerKind[] = [];
+    for (const c of input.controllers as unknown[]) {
+      if (typeof c !== 'string' || !TARGET_CONTROLLER_KINDS.includes(c as TargetControllerKind)) invalid(`Invalid controller '${String(c)}'.`);
+      if (controllers.includes(c as TargetControllerKind)) invalid(`Duplicate controller '${String(c)}'.`);
+      controllers.push(c as TargetControllerKind);
     }
-    const targetBackend: TargetBackendKind = input.targetBackend ?? 'local-os-sandbox';
-    if (!VALID_BACKENDS.has(targetBackend)) {
-      throw new TargetControllerError(CONTROLLER_INVALID_REQUEST_CODE, `Invalid targetBackend '${String(targetBackend)}'.`, 400);
+    if (typeof input.mode !== 'string' || !NOCA_EXECUTION_MODES.includes(input.mode as NocaExecutionMode)) {
+      invalid(`mode must be one of ${NOCA_EXECUTION_MODES.join(', ')}.`);
     }
-    const appAllowlist = normalizeStringList(input.appAllowlist);
+    const mode = input.mode as NocaExecutionMode;
+    const targetBackend = (input.targetBackend ?? 'local-os-sandbox') as TargetBackendKind;
+    if (typeof targetBackend !== 'string' || !TARGET_BACKEND_KINDS.includes(targetBackend)) {
+      invalid(`targetBackend must be one of ${TARGET_BACKEND_KINDS.join(', ')}.`);
+    }
+    const appAllowlist = input.appAllowlist === undefined ? [] : normalizeAppAllowlist(input.appAllowlist);
     if (controllers.includes('computer') && appAllowlist.length === 0) {
+      throw new TargetControllerError(COMPUTER_APP_NOT_ALLOWLISTED_CODE, 'The computer controller requires a non-empty appAllowlist.', 400);
+    }
+    const allowedOrigins = input.allowedOrigins === undefined ? [] : normalizeOriginList(input.allowedOrigins);
+    if (controllers.includes('browser') && allowedOrigins.length === 0) {
+      invalid('The browser controller requires a non-empty allowedOrigins list (https origins).');
+    }
+    if (input.optInScreenshots !== undefined && typeof input.optInScreenshots !== 'boolean') invalid('optInScreenshots must be a boolean.');
+    let auditRetentionMs = DEFAULT_AUDIT_RETENTION_MS;
+    if (input.auditRetentionMs !== undefined) {
+      const r = input.auditRetentionMs;
+      if (typeof r !== 'number' || !Number.isInteger(r) || r < 1000 || r > MAX_AUDIT_RETENTION_MS) {
+        invalid(`auditRetentionMs must be an integer between 1000 and ${MAX_AUDIT_RETENTION_MS}.`);
+      }
+      auditRetentionMs = r as number;
+    }
+
+    const local = targetBackend === 'local-os-sandbox';
+    // An unconfigured remote backend is refused before its backend-specific fields are validated.
+    if (!local && !this.backends[targetBackend as Exclude<TargetBackendKind, 'local-os-sandbox'>]) {
       throw new TargetControllerError(
-        COMPUTER_APP_NOT_ALLOWLISTED_CODE,
-        'Enabling the computer controller requires a non-empty appAllowlist.',
-        400,
+        CONTROLLER_BACKEND_UNAVAILABLE_CODE,
+        `Target backend '${targetBackend}' is not configured; refusing to run on the host.`,
+        501,
       );
     }
-    const allowedOrigins = normalizeStringList(input.allowedOrigins ?? []);
-    const retentionRaw = input.auditRetentionMs ?? DEFAULT_AUDIT_RETENTION_MS;
-    const auditRetentionMs = Number.isFinite(retentionRaw) && retentionRaw > 0
-      ? Math.min(Math.floor(retentionRaw), 30 * 24 * 60 * 60 * 1000)
-      : DEFAULT_AUDIT_RETENTION_MS;
-    const sessionId = `tcs_${randomUUID().slice(0, 12)}`;
-    const initialGrantId = `tcg_${randomUUID().slice(0, 16)}`;
-    const nowIso = new Date(this.now()).toISOString();
+    let terminalRoot: string | null = null;
+    if (input.terminalRoot !== undefined && input.terminalRoot !== null) {
+      if (!controllers.includes('terminal')) invalid('terminalRoot is only valid with the terminal controller.');
+      if (typeof input.terminalRoot !== 'string' || !input.terminalRoot.trim()) invalid('terminalRoot must be a non-empty path.');
+      const rawRoot = (input.terminalRoot as string).trim();
+      if (local) {
+        if (!isAbsolute(rawRoot)) invalid('terminalRoot must be an absolute path.');
+        let real: string;
+        try {
+          real = realpathSync.native(rawRoot);
+        } catch {
+          invalid('terminalRoot does not exist.');
+        }
+        if (!statSync(real).isDirectory()) invalid('terminalRoot must be a directory.');
+        if (real === parsePath(real).root) invalid('terminalRoot must not be a filesystem root.');
+        terminalRoot = real;
+      } else {
+        if (!posixPath.isAbsolute(rawRoot)) invalid('terminalRoot must be an absolute path inside the backend.');
+        terminalRoot = posixPath.normalize(rawRoot);
+      }
+    } else if (controllers.includes('terminal')) {
+      invalid('The terminal controller requires a terminalRoot.');
+    }
+
+    // Capability checks AFTER validation: never fall back to the host.
+    if (!local) {
+      const backend = this.backends[targetBackend as Exclude<TargetBackendKind, 'local-os-sandbox'>];
+      if (!backend) {
+        throw new TargetControllerError(
+          CONTROLLER_BACKEND_UNAVAILABLE_CODE,
+          `Target backend '${targetBackend}' is not configured; refusing to run on the host.`,
+          501,
+        );
+      }
+      if (controllers.includes('terminal') && !backend.terminalExecutor) {
+        throw new TargetControllerError(CONTROLLER_BACKEND_UNAVAILABLE_CODE, `Backend '${targetBackend}' has no terminal executor.`, 501);
+      }
+      if (controllers.includes('computer') && !backend.computerDriver) {
+        throw new TargetControllerError(COMPUTER_DRIVER_UNAVAILABLE_CODE, `Backend '${targetBackend}' has no computer driver.`, 501);
+      }
+    } else if (controllers.includes('computer') && !this.computerDriver) {
+      throw new TargetControllerError(
+        COMPUTER_DRIVER_UNAVAILABLE_CODE,
+        'No OS accessibility driver is configured for the computer controller.',
+        501,
+      );
+    }
+
+    const sessionId = mintId('tcs_').slice(0, 28);
+    const grantId = mintId('tg_');
+    const createdAt = nowIso(this.now());
     const session: InternalTargetSession = {
       sessionId,
       controllers,
-      mode: input.mode,
+      mode,
       targetBackend,
       appAllowlist,
       allowedOrigins,
+      terminalRoot,
       status: 'active',
       connected: true,
-      pausedOnDisconnect: false,
       grantSeq: 1,
-      activeGrantId: initialGrantId,
-      revokedGrantIds: new Set(),
-      optInScreenshots: Boolean(input.optInScreenshots),
+      activeGrantId: grantId,
+      recentlyRevokedGrantIds: [],
+      optInScreenshots: input.optInScreenshots === true,
       auditRetentionMs,
-      createdAt: nowIso,
-      lastActivityAt: nowIso,
-      browserSession: controllers.includes('browser')
-        ? new BrowserTakeoverSession({ sessionId, allowedOrigins })
-        : null,
+      createdAt,
+      updatedAt: createdAt,
+      localSuspendedAt: null,
+      // Nothing has been suspended yet, so there is nothing for a remote target to acknowledge.
+      remoteAcknowledged: 'not_applicable',
+      ackEpoch: 0,
+      takeoverLatencyMs: null,
+      browserSession: null,
       inFlight: new Map(),
-      queued: [],
+      confirmations: new Map(),
       audit: [],
-      auditSeq: 0,
       lastInFlightOutcomes: [],
     };
+    session.browserSession = this.createBrowserSession(session);
     this.sessions.set(sessionId, session);
     this.pushAudit(session, {
       controller: 'system',
       action: 'session_started',
-      targetSummary: `controllers=${controllers.join(',')} backend=${targetBackend}`,
-      outcome: 'ok',
+      outcome: 'started',
+      summary: `controllers=${controllers.join(',')} mode=${mode} backend=${targetBackend}`,
     });
     this.persistState();
-    return { session: this.toSummary(session), initialGrantId };
+    return { session: this.toView(session), grantId };
   }
 
-  getSession(sessionId: string): TargetSessionSummary {
-    return this.toSummary(this.requireSession(sessionId));
+  getSession(sessionId: string): TargetSessionView {
+    return this.toView(this.requireSession(sessionId));
   }
 
-  listSessions(params: { page?: number; pageSize?: number } = {}): PaginatedResult<TargetSessionSummary> {
-    const page = Math.max(1, Math.floor(params.page ?? 1));
-    const pageSize = Math.min(100, Math.max(1, Math.floor(params.pageSize ?? 20)));
-    const all = [...this.sessions.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map((s) => this.toSummary(s));
+  getSessionDetail(sessionId: string): TargetSessionDetail {
+    const s = this.requireSession(sessionId);
+    return {
+      ...this.toView(s),
+      grantSeq: s.grantSeq,
+      terminalRoot: s.terminalRoot,
+      optInScreenshots: s.optInScreenshots,
+      auditRetentionMs: s.auditRetentionMs,
+      takeoverLatencyMs: s.takeoverLatencyMs,
+      pendingConfirmations: s.confirmations.size,
+      auditCount: s.audit.length,
+    };
+  }
+
+  listSessions(params: { page?: number; pageSize?: number } = {}): PaginatedResult<TargetSessionView> {
+    const page = params.page ?? 1;
+    const pageSize = params.pageSize ?? 50;
+    if (!Number.isSafeInteger(page) || page < 1) invalid('page must be an integer >= 1.');
+    if (!Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 200) invalid('page_size must be an integer between 1 and 200.');
+    const all = [...this.sessions.values()]
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.sessionId.localeCompare(b.sessionId))
+      .map((s) => this.toView(s));
     const start = (page - 1) * pageSize;
     return { data: all.slice(start, start + pageSize), total: all.length, page, page_size: pageSize };
   }
 
-  updateAllowlist(sessionId: string, patch: { appAllowlist?: string[]; allowedOrigins?: string[] }): TargetSessionSummary {
-    const session = this.requireSession(sessionId);
-    if (patch.appAllowlist !== undefined) {
-      const next = normalizeStringList(patch.appAllowlist);
-      if (session.controllers.includes('computer') && next.length === 0) {
-        throw new TargetControllerError(COMPUTER_APP_NOT_ALLOWLISTED_CODE, 'appAllowlist cannot be empty while computer controller is enabled.', 400);
-      }
-      session.appAllowlist = next;
+  updateAllowlist(sessionId: string, patch: { appAllowlist?: unknown; allowedOrigins?: unknown }): TargetSessionView {
+    const s = this.requireSession(sessionId);
+    if (s.status === 'killed') throw new TargetControllerError(CONTROLLER_SESSION_KILLED_CODE, 'Killed sessions cannot change policy.', 409);
+    if (patch.appAllowlist === undefined && patch.allowedOrigins === undefined) invalid('Provide appAllowlist and/or allowedOrigins.');
+    const nextApps = patch.appAllowlist === undefined ? s.appAllowlist : normalizeAppAllowlist(patch.appAllowlist);
+    const nextOrigins = patch.allowedOrigins === undefined ? s.allowedOrigins : normalizeOriginList(patch.allowedOrigins);
+    if (s.controllers.includes('computer') && nextApps.length === 0) {
+      throw new TargetControllerError(COMPUTER_APP_NOT_ALLOWLISTED_CODE, 'appAllowlist cannot be empty while the computer controller is enabled.', 400);
     }
-    if (patch.allowedOrigins !== undefined) {
-      session.allowedOrigins = normalizeStringList(patch.allowedOrigins);
-      if (session.browserSession) {
-        session.browserSession = new BrowserTakeoverSession({ sessionId: session.sessionId, allowedOrigins: session.allowedOrigins });
-      }
+    if (s.controllers.includes('browser') && nextOrigins.length === 0) invalid('allowedOrigins cannot be empty while the browser controller is enabled.');
+    s.appAllowlist = nextApps;
+    s.allowedOrigins = nextOrigins;
+    if (s.browserSession) {
+      // Update in place: keeps the takeover mode and the Teach-a-Skill recorded steps.
+      s.browserSession.allowedOrigins.splice(0, s.browserSession.allowedOrigins.length, ...nextOrigins);
     }
-    this.pushAudit(session, {
+    // A policy change invalidates outstanding Lite confirmations (they were shown under the old policy).
+    this.invalidatePending(s);
+    this.pushAudit(s, {
       controller: 'system',
       action: 'allowlist_updated',
-      targetSummary: `apps=${session.appAllowlist.length} origins=${session.allowedOrigins.length}`,
-      outcome: 'ok',
+      outcome: 'allowlist_updated',
+      summary: `apps=${nextApps.length} origins=${nextOrigins.length}`,
     });
     this.persistState();
-    return this.toSummary(session);
+    return this.toView(s);
   }
 
-  enqueuePendingAction(sessionId: string, controller: TargetControllerKind, action: string): string {
-    const session = this.requireSession(sessionId);
-    const opId = `tcq_${randomUUID().slice(0, 12)}`;
-    session.queued.push({ opId, controller, action, cancelled: false });
-    return opId;
+  // ----- action normalisation & risk ---------------------------------------
+
+  private normalizeAction(s: InternalTargetSession, input: DispatchControllerActionInput): NormalizedAction {
+    if (typeof input.controller !== 'string') invalid('controller is required.');
+    const controller = input.controller.trim().toLowerCase() as TargetControllerKind;
+    if (!TARGET_CONTROLLER_KINDS.includes(controller)) invalid(`Unknown controller '${input.controller}'.`);
+    if (!s.controllers.includes(controller)) {
+      throw new TargetControllerError(CONTROLLER_NOT_ENABLED_CODE, `Controller '${controller}' is not enabled in this session.`, 403);
+    }
+    if (typeof input.action !== 'string' || !input.action.trim()) invalid('action is required.');
+    const action = input.action.trim().toLowerCase();
+    const vocab = controller === 'computer' ? COMPUTER_ACTIONS : controller === 'browser' ? BROWSER_ACTIONS : TERMINAL_ACTIONS;
+    if (!vocab.has(action)) invalid(`Unknown ${controller} action '${input.action}'. Allowed: ${[...vocab].join(', ')}.`);
+
+    const targetRaw = optionalString(input.target, 'target', 256);
+    const url = optionalString(input.url, 'url');
+    const selector = optionalString(input.selector, 'selector');
+    const text = optionalString(input.text, 'text', MAX_TEXT_CHARS);
+    const shortcutRaw = optionalString(input.shortcut, 'shortcut', 64);
+    const commandRaw = optionalString(input.command, 'command', 1024);
+    const cwdRaw = optionalString(input.cwd, 'cwd', 4096);
+    let args: string[] | null = null;
+    if (input.args !== undefined && input.args !== null) {
+      if (!Array.isArray(input.args) || input.args.some((a) => typeof a !== 'string')) invalid('args must be an array of strings.');
+      if (input.args.length > MAX_ARGS) invalid(`args supports at most ${MAX_ARGS} entries.`);
+      if (input.args.some((a) => a.length > 8192)) invalid('args entries must be at most 8192 characters.');
+      args = [...input.args];
+    }
+    let timeoutMs = DEFAULT_TERMINAL_TIMEOUT_MS;
+    if (input.timeoutMs !== undefined && input.timeoutMs !== null) {
+      if (typeof input.timeoutMs !== 'number' || !Number.isInteger(input.timeoutMs) || input.timeoutMs < 1 || input.timeoutMs > MAX_TERMINAL_TIMEOUT_MS) {
+        invalid(`timeoutMs must be an integer between 1 and ${MAX_TERMINAL_TIMEOUT_MS}.`);
+      }
+      timeoutMs = input.timeoutMs as number;
+    }
+
+    const foreign = (field: string, value: unknown) => {
+      if (value !== null && value !== undefined) invalid(`${field} is not valid for ${controller}.${action}.`);
+    };
+    const receiptReasons: string[] = [];
+    let mutating = false;
+    let target: string | null = null;
+    let normUrl: string | null = null;
+    let shortcut: string | null = null;
+    let command: string | null = null;
+    let cwd: string | null = null;
+    let summary = '';
+
+    if (controller === 'computer') {
+      foreign('url', url);
+      foreign('command', commandRaw);
+      foreign('args', args);
+      foreign('cwd', cwdRaw);
+      if (input.timeoutMs !== undefined) foreign('timeoutMs', input.timeoutMs);
+      if (!targetRaw || !targetRaw.trim()) invalid('target (application/window) is required for computer actions.');
+      target = targetRaw!.trim();
+      if (action === 'type' && (text === null || text === '')) invalid('text is required for computer.type.');
+      if (action !== 'type' && text !== null) invalid(`text is only valid for computer.type.`);
+      if (action === 'shortcut') {
+        if (!shortcutRaw) invalid('shortcut is required for computer.shortcut.');
+        shortcut = normalizeShortcut(shortcutRaw!);
+      } else if (shortcutRaw !== null) {
+        invalid('shortcut is only valid for computer.shortcut.');
+      }
+      if ((action === 'inspect_tree' || action === 'screenshot') && selector !== null) invalid(`selector is not valid for computer.${action}.`);
+      mutating = COMPUTER_MUTATING.has(action);
+      if (COMPUTER_ALWAYS_DESTRUCTIVE.has(action)) receiptReasons.push(`computer.${action} is destructive`);
+      if ((action === 'click' || action === 'focus' || action === 'type') && isDestructiveLabel(selector)) {
+        if (action !== 'focus') receiptReasons.push('target element label is destructive/irreversible/financial');
+      }
+      if (action === 'type' && text !== null && /[\r\n]/.test(text)) receiptReasons.push('typed text contains Enter (form submit)');
+      if (action === 'shortcut' && shortcut && isDestructiveShortcut(shortcut)) receiptReasons.push(`shortcut ${shortcut} submits, deletes or closes/quits`);
+      summary = `computer.${action} on ${target}${selector ? ` selector ${selector}` : ''}${shortcut ? ` keys ${shortcut}` : ''}${text !== null ? ` (${text.length} chars typed)` : ''}`;
+    } else if (controller === 'browser') {
+      foreign('target', targetRaw);
+      foreign('command', commandRaw);
+      foreign('args', args);
+      foreign('cwd', cwdRaw);
+      foreign('shortcut', shortcutRaw);
+      if (input.timeoutMs !== undefined) foreign('timeoutMs', input.timeoutMs);
+      if (!url) invalid('url is required for browser actions.');
+      let parsed: URL;
+      try {
+        parsed = new URL(url!);
+      } catch {
+        invalid('url must be an absolute URL.');
+      }
+      if (parsed.username || parsed.password) invalid('url must not contain credentials.');
+      normUrl = parsed.toString();
+      if ((action === 'click' || action === 'type' || action === 'select') && !selector) invalid(`selector is required for browser.${action}.`);
+      if ((action === 'type' || action === 'select') && text === null) invalid(`text (value) is required for browser.${action}.`);
+      if (action !== 'type' && action !== 'select' && text !== null) invalid(`text is not valid for browser.${action}.`);
+      mutating = BROWSER_MUTATING.has(action);
+      if ((action === 'click' || action === 'select') && (isDestructiveLabel(selector) || (action === 'select' && isDestructiveLabel(text)))) {
+        receiptReasons.push('target element / option is destructive/irreversible/financial');
+      }
+      if (action === 'type' && text !== null && /[\r\n]/.test(text)) receiptReasons.push('typed text contains Enter (form submit)');
+      summary = `browser.${action} ${parsed.origin}${parsed.pathname}${selector ? ` selector ${selector}` : ''}${action === 'type' && text !== null ? ` (${text.length} chars typed)` : ''}`;
+    } else {
+      foreign('target', targetRaw);
+      foreign('url', url);
+      foreign('selector', selector);
+      foreign('text', text);
+      foreign('shortcut', shortcutRaw);
+      if (!commandRaw || !commandRaw.trim()) invalid('command is required for terminal.exec.');
+      command = commandRaw!.trim();
+      args = args ?? [];
+      const root = s.terminalRoot;
+      if (!root) invalid('Session has no terminal root.');
+      const local = s.targetBackend === 'local-os-sandbox';
+      if (cwdRaw === null || cwdRaw === '') {
+        cwd = root;
+      } else if (local) {
+        const abs = isAbsolute(cwdRaw) ? cwdRaw : resolvePath(root!, cwdRaw);
+        let real: string;
+        try {
+          real = realpathSync.native(abs);
+        } catch {
+          policyDeny('cwd does not exist.');
+        }
+        if (!isPathInside(root!, real)) policyDeny('cwd must resolve inside the session terminal root.');
+        if (!statSync(real).isDirectory()) invalid('cwd must be a directory.');
+        cwd = real;
+      } else {
+        const abs = posixPath.isAbsolute(cwdRaw) ? posixPath.normalize(cwdRaw) : posixPath.resolve(root!, cwdRaw);
+        if (!(abs === root || abs.startsWith(root!.endsWith('/') ? root! : `${root}/`))) policyDeny('cwd must resolve inside the session terminal root.');
+        cwd = abs;
+      }
+      const decision = evaluateTerminalPolicy(command, args, {
+        root: root!,
+        cwd: cwd!,
+        allowlist: this.terminalAllowlist,
+        trustedExecutables: this.trustedExecutables,
+        local,
+      });
+      receiptReasons.push(...decision.receiptReasons);
+      mutating = true;
+      const rel = local ? (cwd === root ? '.' : cwd!.slice(root!.length + 1)) : cwd!;
+      summary = `terminal.exec ${decision.binary}${args.length ? ` ${args.join(' ')}` : ''} (cwd ${rel})`;
+    }
+
+    const binding: ControllerActionBinding = {
+      sessionId: s.sessionId,
+      grantSeq: s.grantSeq,
+      controller,
+      action,
+      target,
+      url: normUrl,
+      selector,
+      textDigest: text !== null ? digestTypedText(text) : null,
+      shortcut,
+      command,
+      args: controller === 'terminal' ? args : null,
+      cwd,
+    };
+    const { termsDigest } = buildControllerActionTerms(binding);
+    return {
+      controller,
+      action,
+      target,
+      url: normUrl,
+      selector,
+      text,
+      shortcut,
+      command,
+      args: controller === 'terminal' ? args : null,
+      cwd,
+      timeoutMs,
+      binding,
+      termsDigest,
+      actionSummary: truncate(redact(summary), 400),
+      receiptReasons,
+      mutating,
+    };
   }
 
-  private verifyActionReceipt(
-    session: InternalTargetSession,
-    req: DispatchControllerActionInput,
-    targetSummary: string,
-    errorCode: string,
-  ): { receiptId: string; receiptDigest: string } {
+  private receiptRequired(s: InternalTargetSession, a: NormalizedAction): boolean {
+    if (a.receiptReasons.length > 0) return true;
+    if (a.controller === 'terminal') return false;
+    // Codex (terminal/code-focused) and Lite require receipts for every GUI mutation.
+    return s.mode !== 'native' && a.mutating;
+  }
+
+  private receiptErrorCode(controller: TargetControllerKind): string {
+    return controller === 'computer'
+      ? COMPUTER_MUTATION_RECEIPT_REQUIRED_CODE
+      : controller === 'browser'
+        ? BROWSER_MUTATION_RECEIPT_REQUIRED_CODE
+        : TERMINAL_RECEIPT_REQUIRED_CODE;
+  }
+
+  /** Verify (never consume) a receipt for the exact action. */
+  private verifyReceipt(a: NormalizedAction, receipt: DecisionReceipt | undefined): { keys: string[]; payloadDigest: string } {
+    const code = this.receiptErrorCode(a.controller);
+    const extra = { actionSummary: a.actionSummary, termsDigest: a.termsDigest, reasons: a.receiptReasons };
     const trusted = this.getTrustedSignerKeys();
     if (!trusted || trusted.length === 0) {
-      throw new TargetControllerError(
-        NO_TRUSTED_SIGNERS_CONFIGURED_CODE,
-        'No trusted approver public keys configured; receipt-gated action refused.',
-        403,
-      );
+      throw new TargetControllerError(NO_TRUSTED_SIGNERS_CONFIGURED_CODE, 'No trusted approver public keys configured; receipt-gated action refused.', 403, extra);
     }
-    const receipt = req.decisionReceipt;
-    if (!receipt) {
-      throw new TargetControllerError(
-        errorCode,
-        `Signed DecisionReceipt required for ${req.controller}.${req.action}.`,
-        403,
-      );
+    if (!receipt || typeof receipt !== 'object') {
+      throw new TargetControllerError(code, `Signed DecisionReceipt required for ${a.controller}.${a.action}.`, 403, extra);
     }
-    const receiptId = receipt.payload?.request_id;
-    if (typeof receiptId !== 'string' || !receiptId) {
-      throw new TargetControllerError(errorCode, 'DecisionReceipt missing request_id.', 403);
+    const payload = (receipt as DecisionReceipt).payload;
+    if (!payload || typeof payload !== 'object' || typeof payload.request_id !== 'string' || !payload.request_id) {
+      throw new TargetControllerError(code, 'DecisionReceipt is malformed (missing payload.request_id).', 403, extra);
     }
-    if (this.usedReceiptIds.has(receiptId)) {
-      throw new TargetControllerError(errorCode, 'DecisionReceipt has already been used (replay refused).', 403);
-    }
-    const { termsDigest } = buildControllerActionTerms({
-      sessionId: session.sessionId,
-      controller: req.controller,
-      action: req.action,
-      grantSeq: session.grantSeq,
-      targetSummary,
-    });
-    const check = verifyDecisionReceipt(receipt, {
-      trustedPublicKeys: trusted,
-      requireTrustedSigner: true,
-      expectedTermsDigest: termsDigest,
-    });
+    const check = verifyDecisionReceipt(receipt, { trustedPublicKeys: trusted, requireTrustedSigner: true, expectedTermsDigest: a.termsDigest });
     if (!check.valid) {
-      throw new TargetControllerError(errorCode, `Invalid DecisionReceipt: ${check.reason ?? 'VERIFICATION_FAILED'}`, 403);
+      throw new TargetControllerError(code, `Invalid DecisionReceipt: ${check.reason ?? 'VERIFICATION_FAILED'}`, 403, extra);
     }
-    if (receipt.payload.decision !== 'approved') {
-      throw new TargetControllerError(errorCode, `DecisionReceipt decision is '${receipt.payload.decision}', not 'approved'.`, 403);
+    if (payload.decision !== 'approved') {
+      throw new TargetControllerError(code, `DecisionReceipt decision is '${payload.decision}', not 'approved'.`, 403, extra);
     }
-    this.usedReceiptIds.add(receiptId);
-    const receiptDigest = canonicalDecisionJson(receipt.payload).slice(0, 120);
-    return { receiptId, receiptDigest };
+    const decidedAt = Date.parse(payload.decided_at);
+    const nowMs = this.now();
+    if (!Number.isFinite(decidedAt) || decidedAt > nowMs + RECEIPT_CLOCK_SKEW_MS || nowMs - decidedAt > this.receiptMaxAgeMs) {
+      throw new TargetControllerError(code, 'DecisionReceipt is expired or not yet valid.', 403, extra);
+    }
+    const keys = [`rid:${payload.request_id}`, `pd:${receipt.payload_digest}`];
+    if (keys.some((k) => this.usedReceipts.has(k))) {
+      throw new TargetControllerError(code, 'DecisionReceipt has already been used (replay refused).', 403, extra);
+    }
+    return { keys, payloadDigest: receipt.payload_digest };
   }
 
-  async dispatchAction(
-    sessionId: string,
-    req: DispatchControllerActionInput,
-  ): Promise<{ ok: true; opId: string; result: unknown; auditStep: ControllerAuditStep }> {
-    const session = this.requireSession(sessionId);
-    if (session.status === 'killed') {
-      throw new TargetControllerError(CONTROLLER_KILLED_CODE, 'Controller session has been killed.', 409);
+  private checkLiteConfirmation(s: InternalTargetSession, a: NormalizedAction, confirmationId: string | undefined): PendingConfirmation {
+    const nowMs = this.now();
+    if (typeof confirmationId === 'string' && confirmationId) {
+      const c = s.confirmations.get(confirmationId);
+      if (c && c.confirmed && c.expiresAtMs > nowMs && c.grantSeq === s.grantSeq && safeEqual(c.digest, a.termsDigest)) {
+        return c;
+      }
+      if (c && !c.confirmed && c.expiresAtMs > nowMs && safeEqual(c.digest, a.termsDigest)) {
+        throw new TargetControllerError(CONTROLLER_LITE_APPROVAL_REQUIRED_CODE, 'Lite mode: this step has not been confirmed yet.', 409, {
+          confirmation: { confirmationId: c.confirmationId, actionSummary: c.actionSummary, expiresAt: nowIso(c.expiresAtMs) },
+        });
+      }
     }
-    if (session.status === 'human_takeover') {
-      throw new TargetControllerError(HUMAN_TAKEOVER_ACTIVE_CODE, 'Human Take Over is active; autonomous dispatch is suspended.', 409);
+    if (s.confirmations.size >= MAX_PENDING_CONFIRMATIONS) {
+      // Drop the oldest outstanding confirmation; it would need re-confirming anyway.
+      const oldest = [...s.confirmations.values()].sort((x, y) => x.expiresAtMs - y.expiresAtMs)[0];
+      if (oldest) s.confirmations.delete(oldest.confirmationId);
     }
-    if (session.pausedOnDisconnect || session.status === 'paused_disconnected') {
-      throw new TargetControllerError(CONTROLLER_DISCONNECTED_PAUSED_CODE, 'Session is paused after disconnect; explicit handBack with a fresh grant required.', 409);
-    }
-    if (!session.activeGrantId || req.grantId !== session.activeGrantId || session.revokedGrantIds.has(req.grantId)) {
-      throw new TargetControllerError(CONTROLLER_GRANT_REVOKED_CODE, 'Active matching grant is required for controller dispatch.', 403);
-    }
-    if (!session.controllers.includes(req.controller)) {
-      throw new TargetControllerError(CONTROLLER_NOT_ENABLED_CODE, `Controller '${req.controller}' is not enabled in this session.`, 403);
-    }
-
-    const opId = `tco_${randomUUID().slice(0, 12)}`;
-    const abortCtrl = new AbortController();
-    const inFlightEntry: InFlightAction = {
-      opId,
-      controller: req.controller,
-      action: req.action,
-      controllerAbort: abortCtrl,
-      startedAtMs: this.now(),
-      outcome: 'pending',
+    const c: PendingConfirmation = {
+      confirmationId: mintId('tcc_'),
+      digest: a.termsDigest,
+      actionSummary: a.actionSummary,
+      grantSeq: s.grantSeq,
+      expiresAtMs: nowMs + CONFIRMATION_TTL_MS,
+      confirmed: false,
     };
-    const grantSeqAtStart = session.grantSeq;
+    s.confirmations.set(c.confirmationId, c);
+    throw new TargetControllerError(CONTROLLER_LITE_APPROVAL_REQUIRED_CODE, `Lite mode requires a human confirmation for ${a.controller}.${a.action}.`, 409, {
+      confirmation: { confirmationId: c.confirmationId, actionSummary: c.actionSummary, expiresAt: nowIso(c.expiresAtMs) },
+    });
+  }
 
-    const targetSummary = req.controller === 'computer'
-      ? `${req.targetApp ?? ''}:${req.action}`
-      : req.controller === 'browser'
-        ? `${req.url ?? ''}:${req.action}`
-        : `${req.command ?? ''} ${(req.args ?? []).join(' ')}`.trim();
+  /** Describe an action exactly as the manager would gate it (for UIs and receipt signing). */
+  previewAction(sessionId: string, input: Omit<DispatchControllerActionInput, 'grantId'> & { grantId?: string }): ControllerActionPreview {
+    const s = this.requireSession(sessionId);
+    const a = this.normalizeAction(s, { ...input, grantId: input.grantId ?? '' });
+    return {
+      controller: a.controller,
+      action: a.action,
+      actionSummary: a.actionSummary,
+      termsDigest: a.termsDigest,
+      receiptRequired: this.receiptRequired(s, a),
+      receiptReasons: [...a.receiptReasons],
+      confirmationRequired: s.mode === 'lite',
+    };
+  }
 
-    // Governance gate checks BEFORE dispatch
-    let verifiedReceipt: { receiptId: string; receiptDigest: string } | undefined;
-    try {
-      if (session.mode === 'lite' && !req.humanConfirmed && !req.decisionReceipt) {
-        throw new TargetControllerError(
-          CONTROLLER_LITE_APPROVAL_REQUIRED_CODE,
-          `Lite mode requires human confirmation for ${req.controller}.${req.action}.`,
-          403,
-        );
+  /** Human confirmation of a pending Lite step (server-minted, single use, bound to the action digest). */
+  confirmAction(sessionId: string, confirmationId: unknown): { confirmationId: string; confirmed: true; expiresAt: string } {
+    const s = this.requireSession(sessionId);
+    const refusal = this.stateRefusal(s);
+    if (refusal) throw refusal;
+    if (typeof confirmationId !== 'string' || !confirmationId) invalid('confirmationId is required.');
+    const c = s.confirmations.get(confirmationId as string);
+    if (!c) throw new TargetControllerError(CONTROLLER_CONFIRMATION_NOT_FOUND_CODE, 'Unknown, used or invalidated confirmation.', 404);
+    if (c.expiresAtMs <= this.now() || c.grantSeq !== s.grantSeq) {
+      s.confirmations.delete(c.confirmationId);
+      throw new TargetControllerError(CONTROLLER_CONFIRMATION_EXPIRED_CODE, 'Confirmation expired; request the step again.', 409);
+    }
+    c.confirmed = true;
+    this.pushAudit(s, { controller: 'system', action: 'lite_confirmed', outcome: 'confirmed', summary: c.actionSummary });
+    this.persistState();
+    return { confirmationId: c.confirmationId, confirmed: true, expiresAt: nowIso(c.expiresAtMs) };
+  }
+
+  private validateScreenshot(s: InternalTargetSession, controller: TargetControllerKind, shot: ControllerScreenshotInput): Buffer {
+    if (controller === 'terminal') {
+      throw new TargetControllerError(CONTROLLER_SCREENSHOT_REFUSED_CODE, 'Screenshots are only accepted for computer and browser controllers.', 400);
+    }
+    if (!s.optInScreenshots) {
+      throw new TargetControllerError(CONTROLLER_SCREENSHOT_REFUSED_CODE, 'Screenshot persistence requires optInScreenshots on the session.', 400);
+    }
+    if (!shot || typeof shot !== 'object' || !SCREENSHOT_MIME_TYPES.has(shot.mimeType) || typeof shot.imageBase64 !== 'string') {
+      invalid('screenshot must be { mimeType: image/png|image/jpeg|image/webp, imageBase64, alreadyMasked: true }.');
+    }
+    if (shot.alreadyMasked !== true) {
+      throw new TargetControllerError(
+        CONTROLLER_SCREENSHOT_REFUSED_CODE,
+        'Refusing to persist a screenshot without an explicit alreadyMasked attestation (sensitive fields must be masked before persistence).',
+        400,
+      );
+    }
+    if (!/^[A-Za-z0-9+/]+={0,2}$/.test(shot.imageBase64)) invalid('screenshot.imageBase64 must be base64.');
+    const bytes = Buffer.from(shot.imageBase64, 'base64');
+    if (bytes.length === 0 || bytes.length > MAX_SCREENSHOT_BYTES) {
+      throw new TargetControllerError(CONTROLLER_SCREENSHOT_REFUSED_CODE, `Screenshot must be 1..${MAX_SCREENSHOT_BYTES} bytes.`, 413);
+    }
+    return bytes;
+  }
+
+  private storeScreenshot(s: InternalTargetSession, mimeType: ScreenshotMimeType, bytes: Buffer): string {
+    const ref = mintId('tcshot_');
+    const expiresAt = nowIso(this.now() + s.auditRetentionMs);
+    if (this.screenshotDir) {
+      mkdirSync(this.screenshotDir, { recursive: true });
+      writeFileSync(join(this.screenshotDir, `${ref}.bin`), bytes, { mode: 0o600 });
+      this.screenshots.set(ref, { ref, sessionId: s.sessionId, mimeType, expiresAt });
+    } else {
+      this.screenshots.set(ref, { ref, sessionId: s.sessionId, mimeType, expiresAt, bytes });
+    }
+    return ref;
+  }
+
+  /** Read a persisted (masked, attested) screenshot by audit `screenshotRef`. */
+  getScreenshot(sessionId: string, ref: string): { mimeType: ScreenshotMimeType; imageBase64: string } | null {
+    this.requireSession(sessionId);
+    this.pruneAll();
+    const shot = this.screenshots.get(ref);
+    if (!shot || shot.sessionId !== sessionId) return null;
+    let bytes = shot.bytes;
+    if (!bytes && this.screenshotDir) {
+      try {
+        bytes = readFileSync(join(this.screenshotDir, `${ref}.bin`));
+      } catch {
+        return null;
       }
+    }
+    return bytes ? { mimeType: shot.mimeType, imageBase64: bytes.toString('base64') } : null;
+  }
 
-      if (req.controller === 'computer') {
-        const targetApp = (req.targetApp ?? '').trim();
-        if (!isAppAllowlisted(targetApp, session.appAllowlist)) {
-          throw new TargetControllerError(
-            COMPUTER_APP_NOT_ALLOWLISTED_CODE,
-            `Application '${targetApp}' is not in session appAllowlist.`,
-            403,
-          );
-        }
-        const isDestructive =
-          COMPUTER_DESTRUCTIVE_ACTIONS.has(req.action) ||
-          (req.action === 'shortcut' && Boolean(req.shortcut && DESTRUCTIVE_SHORTCUT_RE.test(req.shortcut)));
-        const needsReceipt =
-          isDestructive || (session.mode !== 'native' && COMPUTER_MUTATING_ACTIONS.has(req.action));
-        if (needsReceipt) {
-          verifiedReceipt = this.verifyActionReceipt(
-            session,
-            req,
-            targetSummary,
-            COMPUTER_MUTATION_RECEIPT_REQUIRED_CODE,
-          );
-        }
-      } else if (req.controller === 'browser') {
-        const needsReceipt = session.mode !== 'native' && BROWSER_MUTATING_ACTIONS.has(req.action);
-        if (needsReceipt) {
-          verifiedReceipt = this.verifyActionReceipt(
-            session,
-            req,
-            targetSummary,
-            'BROWSER_MUTATION_RECEIPT_REQUIRED',
-          );
-        }
-      } else if (req.controller === 'terminal') {
-        checkTerminalPolicy(req.command ?? '', req.args ?? []);
+  // ----- dispatch ----------------------------------------------------------
+
+  async dispatchAction(sessionId: string, input: DispatchControllerActionInput): Promise<ControllerDispatchResult> {
+    const s = this.requireSession(sessionId);
+    const refusal = this.stateRefusal(s);
+    if (refusal) throw refusal;
+    if (this.killSwitch) {
+      const ks = this.killSwitch.check({ delegationGrantIds: [s.sessionId] });
+      if (!ks.allowed) {
+        void this.kill(s.sessionId, { reason: ks.reason });
+        throw new TargetControllerError(CONTROLLER_KILL_SWITCH_ACTIVE_CODE, ks.reason, 409);
       }
-    } catch (err) {
-      const code = err instanceof TargetControllerError ? err.code : 'CONTROLLER_DENIED';
-      this.pushAudit(session, {
-        controller: req.controller,
-        action: req.action,
-        targetSummary,
+    }
+    const grantOk = typeof input.grantId === 'string' && s.activeGrantId !== null && safeEqual(input.grantId, s.activeGrantId);
+    if (!grantOk) {
+      const revoked = typeof input.grantId === 'string' && s.recentlyRevokedGrantIds.includes(input.grantId);
+      this.pushAudit(s, {
+        controller: typeof input.controller === 'string' && TARGET_CONTROLLER_KINDS.includes(input.controller as TargetControllerKind) ? (input.controller as TargetControllerKind) : 'system',
+        action: typeof input.action === 'string' ? input.action.slice(0, 32) : 'unknown',
         outcome: 'denied',
-        detail: `${code}: ${err instanceof Error ? err.message : String(err)}`,
+        summary: `${CONTROLLER_GRANT_REVOKED_CODE}: ${revoked ? 'revoked grant' : 'missing or unknown grant'}`,
       });
       this.persistState();
-      throw err;
+      throw new TargetControllerError(CONTROLLER_GRANT_REVOKED_CODE, 'An active, server-issued grant is required for controller dispatch.', 403);
     }
 
-    session.inFlight.set(opId, inFlightEntry);
+    let a: NormalizedAction | null = null;
+    let verified: { keys: string[]; payloadDigest: string } | null = null;
+    let confirmation: PendingConfirmation | null = null;
+    let screenshotBytes: Buffer | null = null;
+    let terminalEnv: PreparedTerminalEnv | null = null;
     try {
-      let result: unknown;
-      let exitCode: number | null | undefined;
-      let signal: string | null | undefined;
-      let exitStatus: string | undefined;
-      let screenshot: { mimeType: 'image/png' | 'image/jpeg' | 'image/webp'; imageBase64: string } | undefined = req.screenshot;
-
-      if (req.controller === 'computer') {
-        const compRes = await this.computerDriver({
-          sessionId: session.sessionId,
-          targetApp: req.targetApp ?? '',
-          action: req.action as ComputerActionKind,
-          selector: req.selector,
-          text: req.text ? redact(req.text) : undefined,
-          shortcut: req.shortcut,
-          signal: abortCtrl.signal,
-        });
-        screenshot = compRes.screenshot ?? screenshot;
-        result = { ok: compRes.ok, summary: redact(compRes.summary), ...(compRes.accessibilityTree ? { accessibilityTree: redact(compRes.accessibilityTree) } : {}) };
-      } else if (req.controller === 'browser') {
-        const bs = session.browserSession;
-        if (!bs) {
-          throw new TargetControllerError(CONTROLLER_NOT_ENABLED_CODE, 'Browser session unavailable.', 409);
+      a = this.normalizeAction(s, input);
+      // Policy checks that do not depend on approvals.
+      if (a.controller === 'computer' && !s.appAllowlist.some((e) => e.toLowerCase() === a!.target!.toLowerCase())) {
+        throw new TargetControllerError(COMPUTER_APP_NOT_ALLOWLISTED_CODE, `Application '${a.target}' is not in the session appAllowlist.`, 403);
+      }
+      if (a.controller === 'browser') {
+        const origin = new URL(a.url!).origin;
+        if (!a.url!.startsWith('https:') || !s.allowedOrigins.includes(origin)) {
+          throw new TargetControllerError(BROWSER_ORIGIN_BLOCKED_CODE, `Origin '${origin}' is outside the session allowedOrigins.`, 403);
         }
-        if (req.action === 'screenshot' && req.screenshot && req.url) {
-          const pushRes = bs.pushViewportFrame({
-            url: req.url,
-            title: req.targetApp ?? 'Browser',
-            imageBase64: req.screenshot.imageBase64,
-            mimeType: req.screenshot.mimeType,
-          });
-          if (!pushRes.ok) {
-            throw new TargetControllerError(pushRes.code, pushRes.reason, 403);
-          }
-          result = pushRes.frame;
+        const bs = s.browserSession;
+        const gate = bs?.assertAgentActionAllowed({ url: a.url!, mutating: false });
+        if (!bs || !gate || !gate.allowed) {
+          throw new TargetControllerError(gate && !gate.allowed ? gate.code : CONTROLLER_NOT_ENABLED_CODE, gate && !gate.allowed ? gate.reason : 'Browser session unavailable.', 409);
+        }
+      }
+      if (input.screenshot !== undefined && input.screenshot !== null) {
+        if (a.action !== 'screenshot') invalid('screenshot is only valid for the screenshot action.');
+        screenshotBytes = this.validateScreenshot(s, a.controller, input.screenshot);
+      }
+      // Lite: the per-step human confirmation comes first (UI flow: 409 → confirm → re-post); with a
+      // valid confirmed confirmationId the request then proceeds to the receipt check (403 if missing).
+      if (s.mode === 'lite') confirmation = this.checkLiteConfirmation(s, a, input.confirmationId);
+      else if (input.confirmationId !== undefined && input.confirmationId !== null) invalid('confirmationId is only valid in lite mode.');
+      // Receipt: verify against trusted signers BEFORE anything is consumed.
+      if (this.receiptRequired(s, a)) verified = this.verifyReceipt(a, input.decisionReceipt);
+      else if (input.decisionReceipt !== undefined && input.decisionReceipt !== null) {
+        // A receipt on an action that does not need one is still verified (never silently ignored).
+        verified = this.verifyReceipt(a, input.decisionReceipt);
+      }
+      if (a.controller === 'browser' && verified) {
+        // The recorder gate re-checks origin + takeover with the verified digest.
+        const gate = s.browserSession!.assertAgentActionAllowed({ url: a.url!, mutating: true, verifiedReceiptDigest: verified.payloadDigest });
+        if (!gate.allowed) throw new TargetControllerError(gate.code, gate.reason, 403);
+      }
+      // Local terminal: build + verify the zero-credential child env (and issue the per-action proxy
+      // token) LAST, so refused actions never mint tokens. A leak refuses the spawn (403).
+      if (a.controller === 'terminal' && !this.backendFor(s)) terminalEnv = this.prepareTerminalEnv(s);
+    } catch (err) {
+      const e = err instanceof TargetControllerError ? err : new TargetControllerError(CONTROLLER_INVALID_REQUEST_CODE, err instanceof Error ? err.message : String(err), 400);
+      this.pushAudit(s, {
+        controller: a?.controller ?? (TARGET_CONTROLLER_KINDS.includes(String(input.controller).toLowerCase() as TargetControllerKind) ? (String(input.controller).toLowerCase() as TargetControllerKind) : 'system'),
+        action: a?.action ?? String(input.action ?? '').slice(0, 32),
+        outcome: e.code === CONTROLLER_LITE_APPROVAL_REQUIRED_CODE ? 'confirmation_required' : 'denied',
+        summary: `${e.code}: ${a ? a.actionSummary : e.message}`,
+      });
+      this.persistState();
+      throw e;
+    }
+
+    // Every check passed: consume single-use approvals atomically (no await since verification).
+    const nowMs = this.now();
+    if (verified) for (const k of verified.keys) this.usedReceipts.set(k, nowMs);
+    if (confirmation) s.confirmations.delete(confirmation.confirmationId);
+
+    const actionId = mintId('tca_').slice(0, 28);
+    let markSettled!: () => void;
+    const settled = new Promise<void>((r) => {
+      markSettled = r;
+    });
+    const entry: InFlightAction = {
+      actionId,
+      controller: a.controller,
+      action: a.action,
+      abort: new AbortController(),
+      startedAtMs: nowMs,
+      interruptedBy: null,
+      settled,
+      markSettled,
+      finalOutcome: null,
+    };
+    s.inFlight.set(actionId, entry);
+    this.persistState();
+
+    let result: ControllerActionResult;
+    let driverScreenshot: ControllerScreenshotInput | undefined;
+    let driverAborted = false;
+    let terminalExit: TerminalExecResult['exitStatus'] | null = null;
+    try {
+      const backend = this.backendFor(s);
+      if (a.controller === 'computer') {
+        const driver = backend ? backend.computerDriver : this.computerDriver;
+        if (!driver) throw new TargetControllerError(COMPUTER_DRIVER_UNAVAILABLE_CODE, 'No computer driver configured.', 501);
+        const r = await driver.run({
+          sessionId: s.sessionId,
+          targetApp: a.target!,
+          action: a.action as ComputerActionKind,
+          ...(a.selector !== null ? { selector: a.selector } : {}),
+          ...(a.text !== null ? { text: a.text } : {}),
+          ...(a.shortcut !== null ? { shortcut: a.shortcut } : {}),
+          signal: entry.abort.signal,
+        });
+        driverAborted = r.aborted === true;
+        driverScreenshot = r.screenshot;
+        const simulated = driver.kind === 'simulated';
+        result = {
+          ok: r.ok && !simulated && !driverAborted,
+          outcome: driverAborted ? 'aborted' : simulated ? 'simulated' : r.ok ? 'ok' : 'failed',
+          summary: truncate(redact(`${simulated ? '[simulated driver — not executed] ' : ''}${r.summary}`), MAX_RESULT_SUMMARY_CHARS),
+          ...(r.accessibilityTree ? { accessibilityTree: redact(r.accessibilityTree).slice(0, 64 * 1024) } : {}),
+        };
+      } else if (a.controller === 'browser') {
+        const driver = backend ? backend.browserDriver : this.browserDriver;
+        // Teach-a-Skill recorder gets redacted values only.
+        s.browserSession?.recordStep({
+          actor: 'agent',
+          action: (a.action === 'screenshot' ? 'assert' : a.action) as 'navigate' | 'click' | 'type' | 'select' | 'assert',
+          url: a.url!,
+          ...(a.selector !== null ? { selector: a.selector } : {}),
+          ...(a.text !== null ? { value: redact(a.text) } : {}),
+        });
+        if (!driver) {
+          result = {
+            ok: false,
+            outcome: 'recorded_only',
+            summary: truncate(redact(`${a.actionSummary} — recorded only: no browser (CDP) transport is attached, nothing was executed.`), MAX_RESULT_SUMMARY_CHARS),
+          };
         } else {
-          const actionAllowed = bs.assertAgentActionAllowed({
-            url: req.url ?? (session.allowedOrigins[0] ?? 'https://example.invalid'),
-            mutating: BROWSER_MUTATING_ACTIONS.has(req.action),
-            verifiedReceiptDigest: verifiedReceipt?.receiptDigest,
+          const r = await driver.run({
+            sessionId: s.sessionId,
+            action: a.action as BrowserActionKind,
+            url: a.url!,
+            ...(a.selector !== null ? { selector: a.selector } : {}),
+            ...(a.text !== null ? { text: a.text } : {}),
+            signal: entry.abort.signal,
           });
-          if (!actionAllowed.allowed) {
-            throw new TargetControllerError(actionAllowed.code ?? 'BROWSER_ACTION_DENIED', actionAllowed.reason ?? 'Browser action denied.', 403);
-          }
-          const stepRes = bs.recordStep({
-            actor: 'agent',
-            action: (req.action === 'screenshot' ? 'assert' : req.action) as 'navigate' | 'click' | 'type' | 'select' | 'assert',
-            url: req.url ?? (session.allowedOrigins[0] ?? 'https://example.invalid'),
-            selector: req.selector,
-            value: req.text,
-          });
-          if (!stepRes.ok) {
-            throw new TargetControllerError(stepRes.code, stepRes.reason, 403);
-          }
-          result = stepRes.step;
+          driverAborted = r.aborted === true;
+          driverScreenshot = r.screenshot;
+          const simulated = driver.kind === 'simulated';
+          result = {
+            ok: r.ok && !simulated && !driverAborted,
+            outcome: driverAborted ? 'aborted' : simulated ? 'simulated' : r.ok ? 'ok' : 'failed',
+            summary: truncate(redact(`${simulated ? '[simulated driver — not executed] ' : ''}${r.summary}`), MAX_RESULT_SUMMARY_CHARS),
+          };
         }
       } else {
-        const rawEnv = buildMinimalChildEnv(process.env);
-        const env: Record<string, string> = {};
-        for (const [k, v] of Object.entries(rawEnv)) {
-          if (typeof v === 'string') env[k] = v;
+        const executor = backend ? backend.terminalExecutor : this.terminalExecutor;
+        if (!executor) throw new TargetControllerError(CONTROLLER_BACKEND_UNAVAILABLE_CODE, 'No terminal executor for this backend.', 501);
+        let r: TerminalExecResult;
+        try {
+          r = await executor({
+            sessionId: s.sessionId,
+            command: a.command!,
+            args: a.args ?? [],
+            cwd: a.cwd!,
+            env: terminalEnv ? terminalEnv.env : this.buildTerminalChildEnv(),
+            timeoutMs: a.timeoutMs,
+            signal: entry.abort.signal,
+          });
+        } finally {
+          // The per-action token dies the moment the command settles (exit, timeout, kill, error).
+          if (terminalEnv) this.endTerminalToken(terminalEnv);
         }
-        const execRes = await this.terminalExecutor({
-          sessionId: session.sessionId,
-          command: req.command ?? '',
-          args: req.args ?? [],
-          cwd: req.cwd,
-          env,
-          timeoutMs: req.timeoutMs ?? 15_000,
-          signal: abortCtrl.signal,
-        });
-        exitCode = execRes.exitCode;
-        signal = execRes.signal;
-        exitStatus = execRes.exitStatus;
+        if (terminalEnv?.token) {
+          const tok = terminalEnv.token;
+          r = { ...r, stdout: scrubToken(r.stdout, tok, this.credentialBroker), stderr: scrubToken(r.stderr, tok, this.credentialBroker) };
+        }
+        terminalExit = r.exitStatus;
+        const outcome: ControllerActionOutcome =
+          r.exitStatus === 'exited'
+            ? r.exitCode === 0
+              ? 'ok'
+              : 'failed'
+            : r.exitStatus === 'aborted'
+              ? entry.interruptedBy === 'kill'
+                ? 'killed'
+                : 'aborted'
+              : r.exitStatus;
+        const stdout = redact(r.stdout).slice(0, 64 * 1024);
+        const stderr = redact(r.stderr).slice(0, 64 * 1024);
+        const status =
+          r.exitStatus === 'exited'
+            ? `exit ${r.exitCode}`
+            : r.exitStatus === 'signalled'
+              ? `signal ${r.signal}`
+              : r.exitStatus === 'timed_out'
+                ? `timed out after ${a.timeoutMs} ms`
+                : r.exitStatus === 'spawn_error'
+                  ? 'spawn error'
+                  : 'aborted';
+        const tail = (stdout.trim() || stderr.trim()).slice(-1500);
         result = {
-          ...execRes,
-          stdout: redact(execRes.stdout),
-          stderr: redact(execRes.stderr),
+          ok: outcome === 'ok',
+          outcome,
+          exitCode: r.exitCode,
+          exitSignal: r.signal,
+          summary: truncate(`${a.actionSummary} → ${status}${tail ? `\n${tail}` : ''}`, MAX_RESULT_SUMMARY_CHARS),
+          stdout,
+          stderr,
         };
       }
-
-      session.inFlight.delete(opId);
-
-      // Post-await fence: if Take Over, Kill, or Disconnect occurred while in-flight,
-      // discard completion as stale and NEVER resume execution.
-      const statusAfterAwait: ControllerSessionStatus = this.requireSession(sessionId).status;
-      if (statusAfterAwait === 'killed') {
-        const step = this.pushAudit(session, {
-          controller: req.controller,
-          action: req.action,
-          targetSummary,
-          outcome: 'stale_after_kill',
-          exitCode,
-          signal,
-          exitStatus,
-          receiptId: verifiedReceipt?.receiptId,
-          receiptDigest: verifiedReceipt?.receiptDigest,
-          detail: 'Late response discarded after emergency kill.',
-        });
-        this.persistState();
-        throw new TargetControllerError(CONTROLLER_KILLED_CODE, `Action completed after kill and was discarded (${step.stepId}).`, 409);
-      }
-      if (statusAfterAwait === 'human_takeover' || session.grantSeq !== grantSeqAtStart || !session.activeGrantId) {
-        const step = this.pushAudit(session, {
-          controller: req.controller,
-          action: req.action,
-          targetSummary,
-          outcome: 'stale_after_takeover',
-          exitCode,
-          signal,
-          exitStatus,
-          receiptId: verifiedReceipt?.receiptId,
-          receiptDigest: verifiedReceipt?.receiptDigest,
-          detail: 'Late response discarded after takeover/grant revocation.',
-        });
-        this.persistState();
-        throw new TargetControllerError(HUMAN_TAKEOVER_ACTIVE_CODE, `Action completed after takeover and was discarded (${step.stepId}).`, 409);
-      }
-
-      const auditStep = this.pushAudit(session, {
-        controller: req.controller,
-        action: req.action,
-        targetSummary,
-        outcome: 'ok',
-        exitCode,
-        signal,
-        exitStatus,
-        receiptId: verifiedReceipt?.receiptId,
-        receiptDigest: verifiedReceipt?.receiptDigest,
-        screenshot,
-      });
-      this.persistState();
-      return { ok: true, opId, result, auditStep };
     } catch (err) {
-      session.inFlight.delete(opId);
-      if (err instanceof TargetControllerError) throw err;
-      const errStatus: ControllerSessionStatus = this.requireSession(sessionId).status;
-      const step = this.pushAudit(session, {
-        controller: req.controller,
-        action: req.action,
-        targetSummary,
-        outcome: errStatus === 'killed' ? 'stale_after_kill' : errStatus === 'human_takeover' ? 'stale_after_takeover' : 'failed',
-        detail: err instanceof Error ? err.message : String(err),
+      result = {
+        ok: false,
+        outcome: 'failed',
+        summary: truncate(redact(`${a.actionSummary} → driver error: ${err instanceof Error ? err.message : String(err)}`), MAX_RESULT_SUMMARY_CHARS),
+      };
+    }
+
+    s.inFlight.delete(actionId);
+    // Kill outcome bookkeeping (also updates an already-returned kill report).
+    if (entry.interruptedBy === 'kill') {
+      const killed = terminalExit === 'aborted' || terminalExit === 'timed_out' || driverAborted;
+      const completed = terminalExit === 'exited' || terminalExit === 'signalled';
+      entry.finalOutcome = killed ? 'killed' : completed ? 'completed_before_kill' : 'unknown';
+      const rec = s.lastInFlightOutcomes.find((o) => o.actionId === actionId);
+      if (rec) rec.outcome = entry.finalOutcome;
+    }
+    entry.markSettled();
+
+    // Stored only now, together with the audit step that references it (unreferenced files are pruned).
+    let screenshotRef: string | undefined;
+    if (screenshotBytes && input.screenshot) screenshotRef = this.storeScreenshot(s, input.screenshot.mimeType, screenshotBytes);
+    // Screenshot from a driver: persisted only with opt-in AND a masking attestation.
+    let screenshotNote = '';
+    if (driverScreenshot && !screenshotRef) {
+      try {
+        const bytes = this.validateScreenshot(s, a.controller, driverScreenshot);
+        screenshotRef = this.storeScreenshot(s, driverScreenshot.mimeType, bytes);
+      } catch (err) {
+        screenshotNote = ` [screenshot not persisted: ${err instanceof TargetControllerError ? err.code : 'invalid'}]`;
+      }
+    }
+
+    if (entry.interruptedBy) {
+      const cause = entry.interruptedBy;
+      const outcome: ControllerAuditOutcome = cause === 'kill' ? 'stale_after_kill' : cause === 'disconnect' ? 'stale_after_disconnect' : 'stale_after_takeover';
+      const step = this.pushAudit(s, {
+        controller: a.controller,
+        action: a.action,
+        outcome,
+        summary: `${a.actionSummary} → late result discarded after ${cause} (${result.outcome})`,
+        ...(verified ? { receiptDigest: verified.payloadDigest } : {}),
+        ...(screenshotRef ? { screenshotRef } : {}),
       });
       this.persistState();
-      throw new TargetControllerError('CONTROLLER_ACTION_FAILED', `${step.detail ?? 'Action failed'}`, 500);
+      const code = cause === 'kill' ? CONTROLLER_SESSION_KILLED_CODE : cause === 'disconnect' ? CONTROLLER_PAUSED_DISCONNECTED_CODE : HUMAN_TAKEOVER_ACTIVE_CODE;
+      throw new TargetControllerError(code, `Action was interrupted by ${cause}; its late result was discarded and nothing resumes.`, 409, {
+        auditId: step.id,
+        outcome: result.outcome,
+      });
+    }
+
+    const step = this.pushAudit(s, {
+      controller: a.controller,
+      action: a.action,
+      outcome: result.outcome,
+      summary: `${a.controller === 'terminal' ? result.summary.split('\n')[0] : `${a.actionSummary} → ${result.outcome}`}${screenshotNote}`,
+      ...(verified ? { receiptDigest: verified.payloadDigest } : {}),
+      ...(screenshotRef ? { screenshotRef } : {}),
+    });
+    this.persistState();
+    return { result, auditId: step.id, actionId };
+  }
+
+  /**
+   * The zero-credential base env handed to local terminal children (shared protocol-core allowlist
+   * builder), WITHOUT the per-action proxy session entries (those are added at spawn time).
+   */
+  buildTerminalChildEnv(): Record<string, string> {
+    return buildZeroCredentialChildEnv(this.hostEnv()).env;
+  }
+
+  /** Builds + verifies the spawn env; issues the per-action proxy token when a broker is configured. */
+  private prepareTerminalEnv(s: InternalTargetSession): PreparedTerminalEnv {
+    const broker = this.credentialBroker;
+    let issued: { sessionId: string; token: string; proxyUrl: string; proxySocketPath?: string } | null = null;
+    if (broker) {
+      try {
+        issued = broker.issueSessionToken({
+          principalId: 'agent-os-local-operator',
+          agentId: s.sessionId,
+          target: `controller-session:${s.sessionId}`,
+          allowedHosts: [...this.terminalProxyScope.allowedHosts],
+          allowedActions: [...this.terminalProxyScope.allowedActions],
+          ttlMs: 15 * 60 * 1000,
+        });
+      } catch (err) {
+        const code = (err as { code?: unknown })?.code;
+        throw new TargetControllerError(
+          CONTROLLER_PROXY_UNAVAILABLE_CODE,
+          `The credential-isolating proxy could not issue a session token${typeof code === 'string' ? ` (${code})` : ''}; nothing was spawned.`,
+          503,
+        );
+      }
+    }
+    const built = buildZeroCredentialChildEnv(this.hostEnv(), issued
+      ? { proxySession: { proxyUrl: issued.proxyUrl, sessionToken: issued.token, ...(issued.proxySocketPath ? { proxySocketPath: issued.proxySocketPath } : {}) } }
+      : {});
+    // Independent re-inspection of the FINAL env immediately before spawn (fail closed).
+    const inspection = inspectSandboxEnv(built.env, { sandboxOwnedNames: built.sandboxOwnedNames });
+    const leaks: SandboxEnvLeak[] = inspection.clean && built.verification.clean ? [] : [...inspection.leaks, ...built.verification.leaks];
+    const leakNames = [...new Set(leaks.map((l) => l.name))];
+    broker?.recordSandboxEnvVerification({ verifiedAt: new Date(this.now()).toISOString(), leakCount: leakNames.length, source: CONTROLLER_TERMINAL_ENV_SOURCE });
+    const prepared: PreparedTerminalEnv = { env: built.env, token: issued?.token ?? null, tokenSessionId: issued?.sessionId ?? null };
+    if (leakNames.length > 0) {
+      this.endTerminalToken(prepared);
+      throw new TargetControllerError(
+        SANDBOX_CREDENTIAL_LEAK_BLOCKED_CODE,
+        `Terminal child env failed the zero-credential check (keys: ${leakNames.join(', ')}); nothing was spawned.`,
+        403,
+      );
+    }
+    return prepared;
+  }
+
+  private endTerminalToken(p: PreparedTerminalEnv): void {
+    if (!p.tokenSessionId || !this.credentialBroker) return;
+    try {
+      if (typeof this.credentialBroker.endTurn === 'function') this.credentialBroker.endTurn(p.tokenSessionId);
+      else this.credentialBroker.revokeSessionToken(p.tokenSessionId, 'turn_ended');
+    } catch {
+      // revocation is best effort; the token also expires
     }
   }
 
-  takeOver(
-    sessionId: string,
-    options: { operatorId?: string; inputSource?: ControllerInputSource; reason?: string } = {},
-  ): TakeOverResult {
+  // ----- take over / hand back / kill ---------------------------------------
+
+  takeOver(sessionId: string, options: { inputSource?: ControllerInputSource; operatorId?: string; reason?: string } = {}): TakeOverResult {
     const t0 = performance.now();
-    const session = this.requireSession(sessionId);
-    const inputSource: ControllerInputSource = options.inputSource ?? 'api';
-    const localSuspendedAt = new Date(this.now()).toISOString();
-
-    let grantRevoked = false;
-    if (session.activeGrantId) {
-      session.revokedGrantIds.add(session.activeGrantId);
-      session.activeGrantId = null;
-      grantRevoked = true;
+    const s = this.requireSession(sessionId);
+    const inputSource = options.inputSource ?? 'api';
+    if (s.status === 'killed' || s.status === 'human_takeover') {
+      // Idempotent no-op: never overwrite a killed session's (or an existing takeover's) fields.
+      return {
+        session: this.toView(s),
+        localSuspendedAt: s.localSuspendedAt ?? s.updatedAt,
+        remoteAcknowledged: s.remoteAcknowledged,
+        takeoverLatencyMs: Number((performance.now() - t0).toFixed(3)),
+        alreadySuspended: true,
+        invalidatedPendingCount: 0,
+        abortedInFlightCount: 0,
+      };
     }
-
-    if (session.status !== 'killed') {
-      session.status = 'human_takeover';
-    }
-    session.localSuspendedAt = localSuspendedAt;
-
-    let cancelledQueuedCount = 0;
-    for (const q of session.queued) {
-      if (!q.cancelled) {
-        q.cancelled = true;
-        cancelledQueuedCount += 1;
-      }
-    }
-
-    let abortedInFlightCount = 0;
-    for (const inf of session.inFlight.values()) {
-      inf.outcome = 'unknown';
-      try {
-        inf.controllerAbort.abort();
-      } catch {
-        // ignore abort listener errors
-      }
-      abortedInFlightCount += 1;
-    }
-
-    if (session.browserSession && session.browserSession.getMode() !== 'closed') {
-      session.browserSession.requestHumanTakeover(options.operatorId ?? 'operator', options.reason ?? 'Operator takeover');
-    }
-
+    // Suspend local dispatch first (synchronously), then do the bookkeeping.
+    const wasPaused = s.status === 'paused_disconnected';
+    s.status = 'human_takeover';
+    this.revokeGrant(s);
+    const invalidatedPendingCount = this.invalidatePending(s);
+    const abortedInFlightCount = this.interruptInFlight(s, 'takeover');
+    s.browserSession?.requestHumanTakeover(options.operatorId ?? 'operator', options.reason ?? 'Operator takeover');
+    if (!wasPaused || !s.localSuspendedAt) s.localSuspendedAt = nowIso(this.now());
     const takeoverLatencyMs = Number((performance.now() - t0).toFixed(3));
-    session.takeoverLatencyMs = takeoverLatencyMs;
-    const remoteAcknowledged: TakeOverResult['remoteAcknowledged'] =
-      session.targetBackend === 'noca-openshell' ? 'pending' : true;
-    session.remoteAcknowledged = remoteAcknowledged;
+    s.takeoverLatencyMs = takeoverLatencyMs;
 
-    this.pushAudit(session, {
+    const backend = this.backendFor(s);
+    s.ackEpoch += 1;
+    if (s.targetBackend === 'local-os-sandbox') {
+      s.remoteAcknowledged = 'not_applicable';
+    } else if (backend?.remoteTakeover) {
+      s.remoteAcknowledged = 'pending';
+      const epoch = s.ackEpoch;
+      void withTimeout(backend.remoteTakeover(s.sessionId, s.localSuspendedAt), this.remoteTimeoutMs).then((r) => {
+        if (s.ackEpoch !== epoch || s.status === 'killed') return;
+        s.remoteAcknowledged = r.timedOut ? 'unknown' : 'error' in r ? 'unknown' : r.value ? 'acknowledged' : 'failed';
+        this.pushAudit(s, { controller: 'system', action: 'remote_takeover_ack', outcome: 'remote_ack', summary: `remote=${s.remoteAcknowledged}` });
+        this.persistState();
+      });
+    } else {
+      s.remoteAcknowledged = 'unknown';
+    }
+
+    this.pushAudit(s, {
       controller: 'system',
       action: 'human_takeover',
-      targetSummary: `source=${inputSource} cancelled=${cancelledQueuedCount} aborted=${abortedInFlightCount}`,
       outcome: 'takeover',
-      detail: options.reason ?? `Take over triggered via ${inputSource} in ${takeoverLatencyMs} ms.`,
+      inputSource,
+      summary: `suspended in ${takeoverLatencyMs} ms; invalidated=${invalidatedPendingCount} aborted=${abortedInFlightCount} remote=${s.remoteAcknowledged}`,
     });
     this.persistState();
     return {
-      sessionId: session.sessionId,
-      status: session.status,
-      inputSource,
-      localSuspendedAt,
+      session: this.toView(s),
+      localSuspendedAt: s.localSuspendedAt,
+      remoteAcknowledged: s.remoteAcknowledged,
       takeoverLatencyMs,
-      cancelledQueuedCount,
+      alreadySuspended: false,
+      invalidatedPendingCount,
       abortedInFlightCount,
-      grantRevoked,
-      remoteAcknowledged,
     };
   }
 
-  handBack(
-    sessionId: string,
-    options: { operatorId?: string; freshGrantId: string },
-  ): TargetSessionSummary {
-    const session = this.requireSession(sessionId);
-    if (session.status === 'killed') {
-      throw new TargetControllerError(CONTROLLER_KILLED_CODE, 'Killed session cannot be handed back.', 409);
-    }
-    if (!session.connected) {
-      throw new TargetControllerError(CONTROLLER_DISCONNECTED_PAUSED_CODE, 'Cannot hand back while target is disconnected.', 409);
-    }
-    const freshGrantId = (options.freshGrantId ?? '').trim();
-    if (!freshGrantId || freshGrantId === session.activeGrantId || session.revokedGrantIds.has(freshGrantId)) {
+  /** Explicit hand back: only from `human_takeover` / `paused_disconnected`; mints a fresh server grant. */
+  handBack(sessionId: string, options: { operatorId?: string } = {}): { session: TargetSessionView; grantId: string } {
+    const s = this.requireSession(sessionId);
+    if (s.status !== 'human_takeover' && s.status !== 'paused_disconnected') {
       throw new TargetControllerError(
-        CONTROLLER_GRANT_REVOKED_CODE,
-        'Explicit handBack requires a brand-new, non-revoked grant ID.',
-        403,
+        CONTROLLER_HANDBACK_INVALID_STATE_CODE,
+        `Hand back is only valid from human_takeover or paused_disconnected (session is ${s.status}).`,
+        409,
       );
     }
-    session.grantSeq += 1;
-    session.activeGrantId = freshGrantId;
-    session.pausedOnDisconnect = false;
-    session.status = 'active';
-    if (session.browserSession && session.browserSession.getMode() === 'human_takeover') {
-      session.browserSession.handBackToAgent(options.operatorId ?? 'operator');
+    if (!s.connected) {
+      throw new TargetControllerError(CONTROLLER_PAUSED_DISCONNECTED_CODE, 'Cannot hand back while the target is disconnected.', 409);
     }
-    this.pushAudit(session, {
-      controller: 'system',
-      action: 'handback',
-      targetSummary: `grantSeq=${session.grantSeq}`,
-      outcome: 'handback',
-    });
+    this.revokeGrant(s);
+    const grantId = mintId('tg_');
+    s.grantSeq += 1;
+    s.activeGrantId = grantId;
+    s.status = 'active';
+    s.localSuspendedAt = null;
+    // The suspension is over; late takeover acknowledgements are ignored (epoch bump).
+    s.ackEpoch += 1;
+    s.remoteAcknowledged = 'not_applicable';
+    this.invalidatePending(s);
+    if (s.browserSession && s.browserSession.getMode() === 'human_takeover') s.browserSession.handBackToAgent(options.operatorId ?? 'operator');
+    this.pushAudit(s, { controller: 'system', action: 'handback', outcome: 'handback', summary: `fresh grant issued (epoch ${s.grantSeq})` });
     this.persistState();
-    return this.toSummary(session);
+    return { session: this.toView(s), grantId };
   }
 
   async kill(
     sessionId: string,
-    options: { operatorId?: string; inputSource?: ControllerInputSource; reason?: string } = {},
+    options: { inputSource?: ControllerInputSource; operatorId?: string; reason?: string } = {},
   ): Promise<KillControllerResult> {
-    const session = this.requireSession(sessionId);
-    if (session.status === 'killed') {
+    const s = this.requireSession(sessionId);
+    if (s.status === 'killed') {
       return {
-        sessionId: session.sessionId,
+        session: this.toView(s),
         alreadyKilled: true,
-        localSuspendedAt: session.localSuspendedAt ?? session.lastActivityAt,
-        localTerminated: true,
-        remoteAcknowledged: session.remoteAcknowledged ?? 'unknown',
-        inFlightOutcomes: [...session.lastInFlightOutcomes],
-        cancelledQueuedCount: 0,
+        localSuspendedAt: s.localSuspendedAt ?? s.updatedAt,
+        remoteAcknowledged: s.remoteAcknowledged,
+        inFlightOutcomes: s.lastInFlightOutcomes.map((o) => ({ ...o })),
+        invalidatedPendingCount: 0,
       };
     }
-
-    const localSuspendedAt = new Date(this.now()).toISOString();
-    session.status = 'killed';
-    session.localSuspendedAt = localSuspendedAt;
-    if (session.activeGrantId) {
-      session.revokedGrantIds.add(session.activeGrantId);
-      session.activeGrantId = null;
-    }
-
-    let cancelledQueuedCount = 0;
-    for (const q of session.queued) {
-      if (!q.cancelled) {
-        q.cancelled = true;
-        cancelledQueuedCount += 1;
-      }
-    }
-
-    const inFlightOutcomes: KillControllerResult['inFlightOutcomes'] = [];
-    for (const inf of session.inFlight.values()) {
-      inf.outcome = 'unknown';
-      inFlightOutcomes.push({ opId: inf.opId, controller: inf.controller, action: inf.action, outcome: 'unknown' });
-      try {
-        inf.controllerAbort.abort();
-      } catch {
-        // ignore abort error
-      }
-    }
-    session.lastInFlightOutcomes = inFlightOutcomes;
-
-    if (session.browserSession && session.browserSession.getMode() !== 'closed') {
-      session.browserSession.close();
-    }
-
-    let remoteAcknowledged: KillControllerResult['remoteAcknowledged'] =
-      session.targetBackend === 'noca-openshell' ? 'pending' : true;
-    if (this.remoteKillHook) {
-      try {
-        const ack = await this.remoteKillHook(session.sessionId, localSuspendedAt);
-        remoteAcknowledged = ack ? true : 'unknown';
-        if (ack) {
-          for (const item of inFlightOutcomes) item.outcome = 'killed';
-        }
-      } catch {
-        remoteAcknowledged = 'unknown';
-      }
-    }
-    session.remoteAcknowledged = remoteAcknowledged;
-
-    this.pushAudit(session, {
+    // 1. Local suspension + durable 'killed' state BEFORE any await or remote call.
+    s.status = 'killed';
+    this.revokeGrant(s);
+    const invalidatedPendingCount = this.invalidatePending(s);
+    const inFlight = [...s.inFlight.values()];
+    this.interruptInFlight(s, 'kill');
+    s.lastInFlightOutcomes = inFlight.map((i) => ({ actionId: i.actionId, outcome: 'unknown' as InFlightKillOutcome }));
+    s.browserSession?.close();
+    const localSuspendedAt = nowIso(this.now());
+    s.localSuspendedAt = localSuspendedAt;
+    s.ackEpoch += 1;
+    const backend = this.backendFor(s);
+    s.remoteAcknowledged = s.targetBackend === 'local-os-sandbox' ? 'not_applicable' : backend?.remoteKill ? 'pending' : 'unknown';
+    this.pushAudit(s, {
       controller: 'system',
       action: 'emergency_kill',
-      targetSummary: `source=${options.inputSource ?? 'api'} remoteAck=${String(remoteAcknowledged)}`,
       outcome: 'killed',
-      detail: options.reason ?? 'Emergency kill revoked grants and terminated local controllers.',
+      ...(options.inputSource ? { inputSource: options.inputSource } : {}),
+      summary: options.reason ?? `Emergency kill: grant revoked, ${inFlight.length} in-flight aborted, ${invalidatedPendingCount} pending invalidated`,
     });
     this.persistState();
+
+    // 2. Bounded waits: in-flight settlement and remote acknowledgement.
+    const settleWait = inFlight.length
+      ? withTimeout(Promise.all(inFlight.map((i) => i.settled)), this.inFlightSettleMs)
+      : Promise.resolve(null);
+    const remoteWait = s.remoteAcknowledged === 'pending' && backend?.remoteKill
+      ? withTimeout(Promise.resolve().then(() => backend.remoteKill!(s.sessionId, localSuspendedAt)), this.remoteTimeoutMs)
+      : Promise.resolve(null);
+    const [, remote] = await Promise.all([settleWait, remoteWait]);
+    if (remote) {
+      s.remoteAcknowledged = remote.timedOut ? 'unknown' : 'error' in remote ? 'unknown' : remote.value ? 'acknowledged' : 'failed';
+      this.pushAudit(s, { controller: 'system', action: 'remote_kill_ack', outcome: 'remote_ack', summary: `remote=${s.remoteAcknowledged}` });
+    }
+    for (const rec of s.lastInFlightOutcomes) {
+      const inf = inFlight.find((i) => i.actionId === rec.actionId);
+      if (inf?.finalOutcome) rec.outcome = inf.finalOutcome;
+    }
+    this.persistState();
     return {
-      sessionId: session.sessionId,
+      session: this.toView(s),
       alreadyKilled: false,
       localSuspendedAt,
-      localTerminated: true,
-      remoteAcknowledged,
-      inFlightOutcomes,
-      cancelledQueuedCount,
+      remoteAcknowledged: s.remoteAcknowledged,
+      inFlightOutcomes: s.lastInFlightOutcomes.map((o) => ({ ...o })),
+      invalidatedPendingCount,
     };
   }
 
-  reportDisconnect(sessionId: string): TargetSessionSummary {
-    const session = this.requireSession(sessionId);
-    session.connected = false;
-    if (session.status !== 'killed') {
-      session.pausedOnDisconnect = true;
-      session.status = 'paused_disconnected';
-      if (session.activeGrantId) {
-        session.revokedGrantIds.add(session.activeGrantId);
-        session.activeGrantId = null;
+  reportDisconnect(sessionId: string): TargetSessionView {
+    const s = this.requireSession(sessionId);
+    s.connected = false;
+    if (s.status !== 'killed') {
+      if (s.status === 'active') {
+        s.status = 'paused_disconnected';
+        s.localSuspendedAt = nowIso(this.now());
       }
+      this.revokeGrant(s);
+      this.invalidatePending(s);
+      this.interruptInFlight(s, 'disconnect');
     }
-    this.pushAudit(session, {
-      controller: 'system',
-      action: 'connectivity_lost',
-      targetSummary: 'automation paused; grant revoked',
-      outcome: 'disconnected',
-    });
+    this.pushAudit(s, { controller: 'system', action: 'connectivity_lost', outcome: 'disconnected', summary: 'automation paused; grant revoked' });
     this.persistState();
-    return this.toSummary(session);
+    return this.toView(s);
   }
 
-  reportReconnect(sessionId: string): TargetSessionSummary {
-    const session = this.requireSession(sessionId);
-    session.connected = true;
-    // CRITICAL INVARIANT: reconnect NEVER resumes automation automatically.
-    // pausedOnDisconnect remains true until explicit handBack(freshGrantId).
-    this.pushAudit(session, {
-      controller: 'system',
-      action: 'connectivity_restored',
-      targetSummary: 'remains paused awaiting fresh grant',
-      outcome: 'reconnected',
-    });
+  reportReconnect(sessionId: string): TargetSessionView {
+    const s = this.requireSession(sessionId);
+    s.connected = true;
+    // Reconnect NEVER resumes automation: the session stays paused until an explicit hand back.
+    this.pushAudit(s, { controller: 'system', action: 'connectivity_restored', outcome: 'reconnected', summary: 'remains paused awaiting explicit hand back' });
     this.persistState();
-    return this.toSummary(session);
+    return this.toView(s);
   }
 
-  getAuditReplay(
-    sessionId: string,
-    params: { page?: number; pageSize?: number } = {},
-  ): PaginatedResult<ControllerAuditStep> & { retentionMs: number; screenshotsEnabled: boolean } {
-    const session = this.requireSession(sessionId);
-    this.pruneExpiredAudit(session);
-    const page = Math.max(1, Math.floor(params.page ?? 1));
-    const pageSize = Math.min(200, Math.max(1, Math.floor(params.pageSize ?? 50)));
+  // ----- audit -------------------------------------------------------------
+
+  getAuditReplay(sessionId: string, params: { page?: number; pageSize?: number } = {}): PaginatedResult<ControllerAuditStep> {
+    const s = this.requireSession(sessionId);
+    this.pruneAll();
+    const page = params.page ?? 1;
+    const pageSize = params.pageSize ?? 50;
+    if (!Number.isSafeInteger(page) || page < 1) invalid('page must be an integer >= 1.');
+    if (!Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 200) invalid('page_size must be an integer between 1 and 200.');
     const start = (page - 1) * pageSize;
     return {
-      data: session.audit.slice(start, start + pageSize).map((step) => ({ ...step })),
-      total: session.audit.length,
+      data: s.audit.slice(start, start + pageSize).map(({ expiresAt: _e, ...step }) => ({ ...step })),
+      total: s.audit.length,
       page,
       page_size: pageSize,
-      retentionMs: session.auditRetentionMs,
-      screenshotsEnabled: session.optInScreenshots,
     };
+  }
+
+  /** Teach-a-Skill recorder steps for a browser session (values already redacted). */
+  getRecordedBrowserSteps(sessionId: string): ReturnType<BrowserTakeoverSession['getRecordedSteps']> {
+    return this.requireSession(sessionId).browserSession?.getRecordedSteps() ?? [];
   }
 
   deleteAudit(sessionId: string): { deleted: number } {
-    const session = this.requireSession(sessionId);
-    const deleted = session.audit.length;
-    session.audit = [];
+    const s = this.requireSession(sessionId);
+    const deleted = s.audit.length;
+    for (const step of s.audit) if (step.screenshotRef) this.deleteScreenshot(step.screenshotRef);
+    s.audit = [];
+    // The Teach-a-Skill recorder holds the same steps: clear them too (mode is preserved).
+    s.browserSession = this.createBrowserSession(s);
+    this.touch(s);
     this.persistState();
     return { deleted };
   }
