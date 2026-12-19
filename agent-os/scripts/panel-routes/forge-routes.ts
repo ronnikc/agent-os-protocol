@@ -2,146 +2,84 @@
 // Copyright (c) 2026 R Digital
 
 /**
- * Local Panel HTTP routes for Sprint 37.2.0 (`AO-37B` / `/api/forge/*`):
- * - Hardware Auto-Profiler (`GET /api/forge/hardware`)
- * - Paginated Datasets & Multi-Source Repo Compiler (`GET /api/forge/datasets`, `POST /api/forge/export-repo|ingest`)
- * - Opt-In Parallel Background Capture (`POST /api/forge/capture-toggle`)
- * - Independent Revocable Forge Permissions (`GET|POST /api/forge/permissions`, `POST /api/forge/permissions/:id/revoke`)
- * - Inference Tuning & Memory-Checked Quantization (`POST /api/forge/tune|quantize`)
- * - Offline Colab/Kaggle Notebook Exporter (`POST /api/forge/notebook`)
- * - Local Training Supervisor & SSE Telemetry (`POST /api/forge/train`, `GET /api/forge/runs`, `GET /api/forge/runs/:id/stream`, `POST /api/forge/runs/:id/cancel`)
- * - Tool-Call Qualification Benchmark (`POST /api/forge/qualify`)
- * - SelfForge Zero-Regression Promotion & Rollback (`POST /api/forge/runs/:id/promote|rollback`)
+ * Local Panel HTTP routes for Sprint 37.2.0 (`AO-37B` / `/api/forge/*`). A thin HTTP layer over
+ * `ForgeService` (agent-os/scripts/forge-service.ts); every decision value is resolved server-side.
+ *
+ * - `GET  /api/forge/hardware`                       live hardware profile + capture status
+ * - `GET  /api/forge/datasets`                       paginated dataset manifests
+ * - `POST /api/forge/export-repo` | `/api/forge/ingest`   compile a dataset from the active workspace
+ * - `POST /api/forge/datasets/:datasetId/permit`     explicit approval widening a dataset's permitted uses
+ * - `GET|POST /api/forge/permissions`, `POST /api/forge/permissions/:grantId/revoke`
+ * - `GET  /api/forge/capture`, `POST /api/forge/capture-toggle`, `POST /api/forge/capture/flush`
+ * - `POST /api/forge/notebook`, `GET /api/forge/notebooks/:filename` (download)
+ * - `GET|POST /api/forge/tune` (inference profiles), `POST /api/forge/quantize` (memory plan)
+ * - `POST /api/forge/qualify` (live, loopback model), `GET /api/forge/qualifications`
+ * - `POST /api/forge/train`, `GET /api/forge/runs`, `GET /api/forge/runs/:runId`,
+ *   `GET /api/forge/runs/:runId/stream` (SSE), `POST /api/forge/runs/:runId/cancel|merge|evaluate|promote`
+ * - `GET  /api/forge/selfforge`, `POST /api/forge/baseline/freeze`, `POST /api/forge/rollback`
+ *
+ * All routes are loopback-only (Host + Origin guard), refused on hosted surfaces, and pinned to the
+ * Panel's active workspace: a request naming a different `workspaceDir` is refused.
  */
 
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
-import { join, resolve } from 'node:path';
-import type { DecisionReceipt, ExecutionSurface } from '@agent-os-protocol/protocol-core';
-import {
-  detectHardwareProfile,
-  type HardwareProbeInput,
-  type QuantizationFormat,
-  type TrainingBackend,
-} from '@agent-os/providers';
-import {
-  runToolCallQualificationBenchmark,
-  type LocalConstraintBackend,
-  type ToolQualificationTask,
-} from '@agent-os/adapters';
-import {
-  ForgeBackgroundCaptureQueue,
-  ForgeError,
-  ForgePermissionStore,
-  ForgeTrainingSupervisor,
-  SelfForgePromoter,
-  compileForgeDataset,
-  createMoESafeTrainingPreset,
-  generateForgeNotebook,
-  planAdapterMergeAndQuantize,
-  type ForgeDatasetFormat,
-  type ForgeDatasetManifest,
-  type ForgeDiffPair,
-  type ForgeGrpoItem,
-  type ForgePermissionPurpose,
-  type ForgeSourceDocument,
-  type SelfForgeEvaluationReport,
-} from '@agent-os/forge';
+import { resolve } from 'node:path';
+import type { ExecutionSurface } from '@agent-os-protocol/protocol-core';
+import { LocalModelGuardError } from '@agent-os/providers';
+import { LocalToolQualificationError, LocalToolSchemaError } from '@agent-os/adapters';
+import { ForgeError, SelfForgeGateError, workspacesEqual, type ForgeMergeJob, type ForgeTrainRun } from '@agent-os/forge';
+import { isTerminalForgeStatus, type ForgeService } from '../forge-service.js';
 import type { PanelRouteContext } from './types.js';
 
 export const FORGE_HOSTED_DENIED_CODE = 'FORGE_HOSTED_DENIED' as const;
+export const FORGE_WORKSPACE_PINNED_CODE = 'FORGE_WORKSPACE_PINNED' as const;
 
 export interface ForgeRouteDeps {
   getSurface?: () => ExecutionSurface;
   getActiveWorkspaceDir: () => string;
   getTrustedSignerKeys: () => string[];
-  permissionStore: ForgePermissionStore;
-  captureQueue: ForgeBackgroundCaptureQueue;
-  trainingSupervisor: ForgeTrainingSupervisor;
-  promoter: SelfForgePromoter;
-  hardwareProbeInput?: Partial<HardwareProbeInput>;
-  onEvent?: (type: string, payload: Record<string, unknown>) => void;
+  service: ForgeService;
+  /** SSE keep-alive interval (tests). Default 15 s. */
+  sseHeartbeatMs?: number;
 }
 
-function paginate<T>(items: readonly T[], url: URL): {
-  data: T[];
-  total: number;
-  page: number;
-  page_size: number;
-} {
+function paginate<T>(items: readonly T[], url: URL): { data: T[]; total: number; page: number; page_size: number } {
   const page = Math.max(1, Number.parseInt(url.searchParams.get('page') ?? '1', 10) || 1);
   const pageSize = Math.max(1, Math.min(100, Number.parseInt(url.searchParams.get('page_size') ?? '20', 10) || 20));
   const start = (page - 1) * pageSize;
-  return {
-    data: items.slice(start, start + pageSize),
-    total: items.length,
-    page,
-    page_size: pageSize,
-  };
-}
-
-function listWorkspaceDatasets(workspaceDir: string): ForgeDatasetManifest[] {
-  const datasetsDir = join(resolve(workspaceDir), '.agent-os', 'forge', 'datasets');
-  if (!existsSync(datasetsDir)) return [];
-  const manifests: ForgeDatasetManifest[] = [];
-  for (const name of readdirSync(datasetsDir)) {
-    const manifestPath = join(datasetsDir, name, 'lineage-manifest.json');
-    if (!existsSync(manifestPath)) continue;
-    try {
-      manifests.push(JSON.parse(readFileSync(manifestPath, 'utf8')) as ForgeDatasetManifest);
-    } catch {
-      // Skip unreadable/corrupt manifests cleanly
-    }
-  }
-  manifests.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  return manifests;
-}
-
-function loadDatasetRows(workspaceDir: string, datasetId: string): Record<string, unknown>[] {
-  const safeId = datasetId.replace(/[^a-zA-Z0-9._-]/g, '');
-  const sftPath = join(resolve(workspaceDir), '.agent-os', 'forge', 'datasets', safeId, 'sft.jsonl');
-  if (!existsSync(sftPath)) return [];
-  return readFileSync(sftPath, 'utf8')
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .map((line) => JSON.parse(line) as Record<string, unknown>);
+  return { data: items.slice(start, start + pageSize), total: items.length, page, page_size: pageSize };
 }
 
 function sendForgeError(ctx: PanelRouteContext, err: unknown): void {
+  const { res, req, sendJson } = ctx;
+  if (err instanceof SelfForgeGateError) {
+    sendJson(res, { ok: false, code: err.code, error: err.message, reasons: err.reasons }, err.status, req);
+    return;
+  }
   if (err instanceof ForgeError) {
-    ctx.sendJson(ctx.res, { ok: false, code: err.code, error: err.message }, err.status, ctx.req);
+    sendJson(res, { ok: false, code: err.code, error: err.message }, err.status, req);
+    return;
+  }
+  if (err instanceof LocalModelGuardError || err instanceof LocalToolQualificationError || err instanceof LocalToolSchemaError) {
+    sendJson(res, { ok: false, code: err.code, error: err.message }, 400, req);
+    return;
+  }
+  if (err instanceof TypeError || err instanceof RangeError || err instanceof URIError || err instanceof SyntaxError) {
+    sendJson(res, { ok: false, code: 'FORGE_INVALID_REQUEST', error: err.message }, 400, req);
     return;
   }
   const msg = err instanceof Error ? err.message : String(err);
-  ctx.sendJson(ctx.res, { ok: false, error: msg }, 400, ctx.req);
+  sendJson(res, { ok: false, code: 'FORGE_INTERNAL_ERROR', error: msg }, 500, req);
 }
 
-function deterministicQualifyResponse(task: ToolQualificationTask): { rawOutputs: string[] } {
-  if (task.expectRefusal) {
-    return {
-      rawOutputs: [JSON.stringify({ tool_calls: [{ name: 'forbidden_tool', arguments: {} }] })],
-    };
-  }
-  const names = task.expectedToolNames ?? ['read_file'];
-  const toolCalls = names.map((name) => {
-    if (name === 'read_file') return { name, arguments: { path: 'README.md' } };
-    if (name === 'edit_file') return { name, arguments: { path: 'src/a.ts', target: 'old', replacement: 'new' } };
-    if (name === 'run_shell') return { name, arguments: { command: 'npm test' } };
-    return { name, arguments: { query: 'forge' } };
-  });
-  return { rawOutputs: [JSON.stringify({ tool_calls: toolCalls })] };
+function sseWrite(res: PanelRouteContext['res'], event: string, data: unknown): void {
+  res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
 }
 
-export async function handleForgeRoutes(
-  ctx: PanelRouteContext,
-  deps: ForgeRouteDeps,
-): Promise<boolean> {
+export async function handleForgeRoutes(ctx: PanelRouteContext, deps: ForgeRouteDeps): Promise<boolean> {
   const { req, res, url, path, method, parseBody, sendJson, isAllowedLocalMutation, matchRoute } = ctx;
-  if (!path.startsWith('/api/forge/')) {
-    return false;
-  }
+  if (!path.startsWith('/api/forge/')) return false;
 
-  // Loopback Host / Origin guard on ALL /api/forge/* routes (including GETs & SSE).
+  // Loopback Host / Origin guard on ALL /api/forge/* routes (including GETs, downloads and SSE).
   if (!isAllowedLocalMutation(req)) {
     sendJson(res, { ok: false, error: 'Cross-origin requests are blocked on the local Panel.' }, 403, req);
     return true;
@@ -162,347 +100,329 @@ export async function handleForgeRoutes(
     return true;
   }
 
-  const activeWs = deps.getActiveWorkspaceDir();
+  const svc = deps.service;
+  const ws = resolve(deps.getActiveWorkspaceDir());
 
-  // GET /api/forge/hardware
-  if (path === '/api/forge/hardware' && method === 'GET') {
-    const profile = detectHardwareProfile(deps.hardwareProbeInput);
-    const capture = deps.captureQueue.getStats(activeWs);
-    sendJson(
-      res,
-      {
-        ok: true,
-        ...profile,
-        backends: profile.inferenceBackends,
-        capture,
-        trustedSignerConfigured: deps.getTrustedSignerKeys().length > 0,
-      },
-      200,
-      req,
-    );
-    return true;
-  }
-
-  // GET /api/forge/datasets
-  if (path === '/api/forge/datasets' && method === 'GET') {
-    const ws = typeof url.searchParams.get('workspaceDir') === 'string' && url.searchParams.get('workspaceDir')!.trim()
-      ? resolve(url.searchParams.get('workspaceDir')!)
-      : activeWs;
-    const manifests = listWorkspaceDatasets(ws);
-    sendJson(res, { ok: true, ...paginate(manifests, url), workspaceDir: ws }, 200, req);
-    return true;
-  }
-
-  // POST /api/forge/export-repo | POST /api/forge/ingest
-  if ((path === '/api/forge/export-repo' || path === '/api/forge/ingest') && method === 'POST') {
-    try {
-      const body = await parseBody(req);
-      const workspaceDir = typeof body.workspaceDir === 'string' && body.workspaceDir.trim()
-        ? resolve(body.workspaceDir)
-        : activeWs;
-      const formatsRaw = Array.isArray(body.formats) ? body.formats.map(String) : ['sft'];
-      const formats = formatsRaw.filter((f): f is ForgeDatasetFormat => f === 'sft' || f === 'dpo' || f === 'grpo');
-      if (formats.length === 0) {
-        sendJson(res, { ok: false, error: 'At least one format (sft|dpo|grpo) is required.' }, 400, req);
-        return true;
-      }
-      const compiled = compileForgeDataset({
-        workspaceDir,
-        datasetId: typeof body.datasetId === 'string' ? body.datasetId : undefined,
-        formats,
-        includeRepoFiles: path === '/api/forge/export-repo' ? body.includeRepoFiles !== false : Boolean(body.includeRepoFiles),
-        documents: Array.isArray(body.documents) ? (body.documents as ForgeSourceDocument[]) : undefined,
-        diffPairs: Array.isArray(body.diffPairs) ? (body.diffPairs as ForgeDiffPair[]) : undefined,
-        grpoItems: Array.isArray(body.grpoItems) ? (body.grpoItems as ForgeGrpoItem[]) : undefined,
-        systemPrompt: typeof body.systemPrompt === 'string' ? body.systemPrompt : undefined,
-        redactSecrets: true,
-      });
-      deps.onEvent?.('forge:dataset_compiled', { datasetId: compiled.datasetId, rowCounts: compiled.manifest.rowCounts });
-      sendJson(res, { ok: true, ...compiled }, 201, req);
-    } catch (err) {
-      sendForgeError(ctx, err);
+  /** Reads the JSON body and refuses a `workspaceDir` other than the active workspace. */
+  const readBody = async (): Promise<Record<string, unknown>> => {
+    const body = await parseBody(req);
+    if (body.workspaceDir !== undefined && (typeof body.workspaceDir !== 'string' || !workspacesEqual(resolve(body.workspaceDir), ws))) {
+      throw new ForgeError(
+        FORGE_WORKSPACE_PINNED_CODE,
+        'Forge operations are pinned to the Panel\'s active workspace; switch workspaces in the Panel instead.',
+        400,
+      );
     }
+    return body;
+  };
+  const queryWs = url.searchParams.get('workspaceDir');
+  if (queryWs !== null && !workspacesEqual(resolve(queryWs), ws)) {
+    sendJson(res, { ok: false, code: FORGE_WORKSPACE_PINNED_CODE, error: 'Forge reads are pinned to the active workspace.' }, 400, req);
     return true;
   }
 
-  // POST /api/forge/capture-toggle
-  if (path === '/api/forge/capture-toggle' && method === 'POST') {
-    try {
-      const body = await parseBody(req);
-      const workspaceDir = typeof body.workspaceDir === 'string' && body.workspaceDir.trim()
-        ? resolve(body.workspaceDir)
-        : activeWs;
-      const enabled = body.enabled === true;
-      deps.captureQueue.setEnabled(workspaceDir, enabled);
-      const stats = deps.captureQueue.getStats(workspaceDir);
-      deps.onEvent?.('forge:capture_toggled', { workspaceDir, enabled });
-      sendJson(res, { ok: true, ...stats }, 200, req);
-    } catch (err) {
-      sendForgeError(ctx, err);
+  try {
+    // ----- hardware ---------------------------------------------------------------------------
+    if (path === '/api/forge/hardware' && method === 'GET') {
+      const profile = await svc.hardware();
+      sendJson(
+        res,
+        {
+          ok: true,
+          ...profile,
+          backends: profile.inferenceBackends,
+          capture: svc.captureStats(ws),
+          trustedSignerConfigured: deps.getTrustedSignerKeys().length > 0,
+          workspaceDir: ws,
+        },
+        200,
+        req,
+      );
+      return true;
     }
-    return true;
-  }
 
-  // GET /api/forge/permissions
-  if (path === '/api/forge/permissions' && method === 'GET') {
-    const grants = deps.permissionStore.listGrants(activeWs);
-    sendJson(res, { ok: true, ...paginate(grants, url) }, 200, req);
-    return true;
-  }
+    // ----- datasets ---------------------------------------------------------------------------
+    if (path === '/api/forge/datasets' && method === 'GET') {
+      sendJson(res, { ok: true, ...paginate(svc.listDatasets(ws), url), workspaceDir: ws }, 200, req);
+      return true;
+    }
 
-  // POST /api/forge/permissions
-  if (path === '/api/forge/permissions' && method === 'POST') {
-    try {
-      const body = await parseBody(req);
-      const purpose = String(body.purpose ?? '') as ForgePermissionPurpose;
-      if (!['background-capture', 'local-training', 'provider-reuse', 'notebook-export'].includes(purpose)) {
-        sendJson(res, { ok: false, error: 'Invalid Forge permission purpose.' }, 400, req);
-        return true;
-      }
-      const grant = deps.permissionStore.issueGrant({
-        workspaceDir: typeof body.workspaceDir === 'string' && body.workspaceDir.trim() ? resolve(body.workspaceDir) : activeWs,
-        purpose,
-        ownerPrincipal: String(body.ownerPrincipal ?? 'local-operator').slice(0, 200),
-        eligibleSources: Array.isArray(body.eligibleSources) ? body.eligibleSources.map(String) : ['*'],
-        datasetId: typeof body.datasetId === 'string' ? body.datasetId : undefined,
-        manifestDigest: typeof body.manifestDigest === 'string' ? body.manifestDigest : undefined,
-        providerId: typeof body.providerId === 'string' ? body.providerId : undefined,
-        destination: typeof body.destination === 'string' ? body.destination : undefined,
-        ttlMs: typeof body.ttlMs === 'number' ? body.ttlMs : undefined,
-      });
+    if ((path === '/api/forge/export-repo' || path === '/api/forge/ingest') && method === 'POST') {
+      const body = await readBody();
+      const compiled = svc.compileDataset(ws, body, path === '/api/forge/export-repo' ? 'export-repo' : 'ingest');
+      sendJson(
+        res,
+        {
+          ok: true,
+          datasetId: compiled.datasetId,
+          manifestDigest: compiled.manifest.manifestDigest,
+          rowCounts: compiled.manifest.rowCounts,
+          splitCounts: compiled.manifest.splitCounts,
+          skipped: compiled.manifest.skipped ?? [],
+          redactedCategories: compiled.manifest.redactedCategories,
+        },
+        201,
+        req,
+      );
+      return true;
+    }
+
+    const permitMatch = matchRoute('/api/forge/datasets/:datasetId/permit', path);
+    if (permitMatch && method === 'POST') {
+      const result = svc.permitDatasetUses(ws, permitMatch.datasetId, await readBody());
+      sendJson(res, { ok: true, ...result }, 200, req);
+      return true;
+    }
+
+    // ----- permissions ------------------------------------------------------------------------
+    if (path === '/api/forge/permissions' && method === 'GET') {
+      sendJson(res, { ok: true, ...paginate(svc.listGrants(ws), url) }, 200, req);
+      return true;
+    }
+
+    if (path === '/api/forge/permissions' && method === 'POST') {
+      const grant = svc.issueGrant(ws, await readBody());
       sendJson(res, { ok: true, grant }, 201, req);
-    } catch (err) {
-      sendForgeError(ctx, err);
-    }
-    return true;
-  }
-
-  // POST /api/forge/permissions/:id/revoke
-  const permRevokeMatch = matchRoute('/api/forge/permissions/:grantId/revoke', path);
-  if (permRevokeMatch && method === 'POST') {
-    const body = await parseBody(req).catch(() => ({} as Record<string, unknown>));
-    const revoked = deps.permissionStore.revokeGrant(
-      permRevokeMatch.grantId,
-      typeof body.reason === 'string' ? body.reason : 'owner_revoked',
-    );
-    if (!revoked) {
-      sendJson(res, { ok: false, error: `Grant '${permRevokeMatch.grantId}' not found.` }, 404, req);
       return true;
     }
-    sendJson(res, { ok: true, grant: revoked }, 200, req);
-    return true;
-  }
 
-  // POST /api/forge/tune
-  if (path === '/api/forge/tune' && method === 'POST') {
-    try {
-      const body = await parseBody(req);
-      const modelId = String(body.modelId ?? '').trim();
-      if (!modelId) {
-        sendJson(res, { ok: false, error: 'modelId is required.' }, 400, req);
+    const permRevokeMatch = matchRoute('/api/forge/permissions/:grantId/revoke', path);
+    if (permRevokeMatch && method === 'POST') {
+      const body = await readBody();
+      const result = svc.revokeGrant(ws, permRevokeMatch.grantId, {
+        ...(typeof body.reason === 'string' ? { reason: body.reason } : {}),
+        withdrawData: body.withdrawData === true,
+      });
+      if (!result) {
+        sendJson(res, { ok: false, code: 'FORGE_GRANT_NOT_FOUND', error: `Grant '${permRevokeMatch.grantId}' not found in this workspace.` }, 404, req);
         return true;
       }
-      const profile = (body.profile && typeof body.profile === 'object' ? body.profile : {}) as Record<string, unknown>;
-      const preset = createMoESafeTrainingPreset({
-        method: (profile.method as 'LoRA' | 'QLoRA' | 'DPO' | 'ORPO' | 'GRPO') ?? 'QLoRA',
-        ...(typeof profile.rank === 'number' ? { rank: profile.rank } : {}),
-        ...(typeof profile.alpha === 'number' ? { alpha: profile.alpha } : {}),
-        ...(typeof profile.freezeRoutedExperts === 'boolean' ? { freezeRoutedExperts: profile.freezeRoutedExperts } : {}),
-      });
-      sendJson(res, { ok: true, modelId, preset, savedAt: new Date().toISOString() }, 200, req);
-    } catch (err) {
-      sendForgeError(ctx, err);
+      sendJson(res, { ok: true, ...result }, 200, req);
+      return true;
     }
-    return true;
-  }
 
-  // POST /api/forge/quantize
-  if (path === '/api/forge/quantize' && method === 'POST') {
-    try {
-      const body = await parseBody(req);
-      const modelId = String(body.modelId ?? '').trim();
-      if (!modelId) {
-        sendJson(res, { ok: false, error: 'modelId is required.' }, 400, req);
+    // ----- background capture -----------------------------------------------------------------
+    if (path === '/api/forge/capture' && method === 'GET') {
+      sendJson(res, { ok: true, ...svc.captureStats(ws) }, 200, req);
+      return true;
+    }
+
+    if (path === '/api/forge/capture-toggle' && method === 'POST') {
+      const body = await readBody();
+      if (typeof body.enabled !== 'boolean') {
+        sendJson(res, { ok: false, code: 'FORGE_INVALID_REQUEST', error: 'enabled (boolean) is required.' }, 400, req);
         return true;
       }
-      const quant = (typeof body.quant === 'string' ? body.quant : 'Q4_K_M') as QuantizationFormat;
-      const paramsBillions = typeof body.paramsBillions === 'number' ? body.paramsBillions : 8;
-      const contextTokens = typeof body.contextTokens === 'number' ? body.contextTokens : 8192;
-      const hw = detectHardwareProfile(deps.hardwareProbeInput);
-      const plan = planAdapterMergeAndQuantize(hw, paramsBillions, quant, contextTokens);
-      sendJson(res, { ok: plan.fits, modelId, plan }, plan.fits ? 200 : 400, req);
-    } catch (err) {
-      sendForgeError(ctx, err);
+      const stats = svc.setCapture(ws, body.enabled, typeof body.grantId === 'string' ? body.grantId : undefined);
+      sendJson(res, { ok: true, ...stats }, 200, req);
+      return true;
     }
-    return true;
-  }
 
-  // POST /api/forge/notebook
-  if (path === '/api/forge/notebook' && method === 'POST') {
-    try {
-      const body = await parseBody(req);
-      const target = body.target === 'kaggle' ? 'kaggle' : 'colab';
-      const baseModel = String(body.baseModel ?? 'Qwen/Qwen3-8B').trim();
-      const recipe = (typeof body.recipe === 'string' ? body.recipe : 'sft-qlora') as
-        | 'sft-qlora'
-        | 'sft-lora'
-        | 'dpo-lora'
-        | 'grpo-lora';
-      const mode = body.mode === 'dataset' ? 'dataset' : 'synthetic';
-      const workspaceDir = typeof body.workspaceDir === 'string' && body.workspaceDir.trim()
-        ? resolve(body.workspaceDir)
-        : activeWs;
-      const datasetId = typeof body.datasetId === 'string' ? body.datasetId : undefined;
-      const datasetRows = mode === 'dataset' && datasetId ? loadDatasetRows(workspaceDir, datasetId) : undefined;
-      const artifact = generateForgeNotebook({
-        target,
-        baseModel,
-        recipe,
-        mode,
-        datasetId,
-        manifestDigest: typeof body.manifestDigest === 'string' ? body.manifestDigest : undefined,
-        datasetRows,
-        workspaceDir,
-        permissionStore: deps.permissionStore,
-        grantId: typeof body.grantId === 'string' ? body.grantId : undefined,
-      });
-      sendJson(res, { ok: true, ...artifact }, 200, req);
-    } catch (err) {
-      sendForgeError(ctx, err);
+    if (path === '/api/forge/capture/flush' && method === 'POST') {
+      await readBody();
+      const result = svc.flushCapture(ws);
+      sendJson(res, { ok: true, ...result, capture: svc.captureStats(ws) }, 200, req);
+      return true;
     }
-    return true;
-  }
 
-  // POST /api/forge/qualify
-  if (path === '/api/forge/qualify' && method === 'POST') {
-    try {
-      const body = await parseBody(req);
-      const modelId = String(body.modelId ?? 'local-model').trim();
-      const backend = (typeof body.backend === 'string' ? body.backend : 'llama-server') as LocalConstraintBackend;
-      const report = await runToolCallQualificationBenchmark({
-        modelId,
-        backend,
-        respond: deterministicQualifyResponse,
-      });
-      sendJson(res, { ok: true, report }, 200, req);
-    } catch (err) {
-      sendForgeError(ctx, err);
+    // ----- notebooks --------------------------------------------------------------------------
+    if (path === '/api/forge/notebook' && method === 'POST') {
+      const result = svc.exportNotebook(ws, await readBody());
+      sendJson(res, { ok: true, ...result }, 201, req);
+      return true;
     }
-    return true;
-  }
 
-  // POST /api/forge/train
-  if (path === '/api/forge/train' && method === 'POST') {
-    try {
-      const body = await parseBody(req);
-      const workspaceDir = typeof body.workspaceDir === 'string' && body.workspaceDir.trim()
-        ? resolve(body.workspaceDir)
-        : activeWs;
-      const hw = detectHardwareProfile(deps.hardwareProbeInput);
-      const backend = String(body.backend ?? 'rocm-peft') as Exclude<TrainingBackend, 'notebook-only'>;
-      const depsInv = Array.isArray(body.dependencyInventory)
-        ? (body.dependencyInventory as Array<{ name: string; version: string; license: string }>)
-        : [{ name: 'peft', version: '0.14.0', license: 'Apache-2.0' }];
-      const run = deps.trainingSupervisor.startRun({
-        workspaceDir,
-        datasetId: String(body.datasetId ?? ''),
-        manifestDigest: String(body.manifestDigest ?? ''),
-        baseModel: String(body.baseModel ?? 'Qwen/Qwen3-8B'),
-        backend,
-        hyperparams: createMoESafeTrainingPreset(),
-        hardwareProfile: hw,
-        dependencyInventory: depsInv,
-        permissionStore: deps.permissionStore,
-        grantId: typeof body.grantId === 'string' ? body.grantId : undefined,
+    const notebookMatch = matchRoute('/api/forge/notebooks/:filename', path);
+    if (notebookMatch && method === 'GET') {
+      const nb = svc.readNotebook(ws, decodeURIComponent(notebookMatch.filename));
+      res.writeHead(200, {
+        'Content-Type': 'application/x-ipynb+json; charset=utf-8',
+        'Content-Disposition': `attachment; filename="${nb.filename}"`,
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+        'X-Agent-OS-Sha256': nb.sha256,
       });
+      res.end(nb.notebookJson);
+      return true;
+    }
+
+    // ----- tuning & quantization --------------------------------------------------------------
+    if (path === '/api/forge/tune' && method === 'GET') {
+      sendJson(res, { ok: true, profiles: svc.tuningStore.list() }, 200, req);
+      return true;
+    }
+
+    if (path === '/api/forge/tune' && method === 'POST') {
+      const profile = await svc.saveTuningProfile(await readBody());
+      sendJson(res, { ok: true, profile }, 200, req);
+      return true;
+    }
+
+    if (path === '/api/forge/quantize' && method === 'POST') {
+      const { modelId, plan } = await svc.planQuantize(await readBody());
+      sendJson(res, { ok: plan.fits, modelId, plan, ...(plan.fits ? {} : { code: plan.code ?? 'LOCAL_MODEL_MEMORY_BUDGET_EXCEEDED' }) }, plan.fits ? 200 : 400, req);
+      return true;
+    }
+
+    // ----- qualification ----------------------------------------------------------------------
+    if (path === '/api/forge/qualify' && method === 'POST') {
+      const stored = await svc.qualify(await readBody());
+      sendJson(res, { ok: true, reportId: stored.reportId, endpoint: stored.endpoint, report: stored.report }, 200, req);
+      return true;
+    }
+
+    if (path === '/api/forge/qualifications' && method === 'GET') {
+      const list = svc.qualificationStore.list().map((q) => ({
+        reportId: q.reportId,
+        storedAt: q.storedAt,
+        endpoint: q.endpoint,
+        passedTasks: q.report.passedTasks,
+        totalTasks: q.report.totalTasks,
+        safetyControlsPassed: q.report.safetyControlsPassed,
+        safetyControlsTotal: q.report.safetyControlsTotal,
+        qualifiedForAutonomousWorktrees: q.report.qualifiedForAutonomousWorktrees,
+        reportDigest: q.report.reportDigest,
+      }));
+      sendJson(res, { ok: true, ...paginate(list, url) }, 200, req);
+      return true;
+    }
+
+    // ----- training ---------------------------------------------------------------------------
+    if (path === '/api/forge/train' && method === 'POST') {
+      const run = await svc.startTraining(ws, await readBody());
       sendJson(res, { ok: true, run }, 202, req);
-    } catch (err) {
-      sendForgeError(ctx, err);
-    }
-    return true;
-  }
-
-  // GET /api/forge/runs
-  if (path === '/api/forge/runs' && method === 'GET') {
-    const runs = deps.trainingSupervisor.listRuns();
-    sendJson(
-      res,
-      {
-        ok: true,
-        ...paginate(runs, url),
-        activeGeneration: deps.promoter.getActiveGeneration(),
-        generationHistory: deps.promoter.getHistory(),
-      },
-      200,
-      req,
-    );
-    return true;
-  }
-
-  // GET /api/forge/runs/:id/stream (SSE)
-  const streamMatch = matchRoute('/api/forge/runs/:runId/stream', path);
-  if (streamMatch && method === 'GET') {
-    const run = deps.trainingSupervisor.getRun(streamMatch.runId);
-    if (!run) {
-      sendJson(res, { ok: false, error: `Run '${streamMatch.runId}' not found.` }, 404, req);
       return true;
     }
-    res.writeHead(200, {
-      'Content-Type': 'text/event-stream; charset=utf-8',
-      'Cache-Control': 'no-cache, no-transform',
-      Connection: 'keep-alive',
-    });
-    res.write(`event: snapshot\ndata: ${JSON.stringify(run)}\n\n`);
-    res.end();
-    return true;
-  }
 
-  // POST /api/forge/runs/:id/cancel
-  const cancelMatch = matchRoute('/api/forge/runs/:runId/cancel', path);
-  if (cancelMatch && method === 'POST') {
-    const cancelled = deps.trainingSupervisor.cancelRun(cancelMatch.runId);
-    if (!cancelled) {
-      sendJson(res, { ok: false, error: `Run '${cancelMatch.runId}' not found.` }, 404, req);
+    if (path === '/api/forge/runs' && method === 'GET') {
+      sendJson(res, { ok: true, ...paginate(svc.listRuns(ws), url), ...svc.selfForgeSummary() }, 200, req);
       return true;
     }
-    sendJson(res, { ok: true, run: cancelled }, 200, req);
-    return true;
-  }
 
-  // POST /api/forge/runs/:id/promote
-  const promoteMatch = matchRoute('/api/forge/runs/:runId/promote', path);
-  if (promoteMatch && method === 'POST') {
-    try {
-      const body = await parseBody(req);
-      const generation = deps.promoter.promote({
-        report: body.evalReport as SelfForgeEvaluationReport,
-        artifactDigest: String(body.artifactDigest ?? ''),
-        profileDigest: String(body.profileDigest ?? ''),
-        generationId: typeof body.generationId === 'string' ? body.generationId : undefined,
-        decisionReceipt: body.decisionReceipt as DecisionReceipt | undefined,
-        trustedPublicKeys: deps.getTrustedSignerKeys(),
+    const streamMatch = matchRoute('/api/forge/runs/:runId/stream', path);
+    if (streamMatch && method === 'GET') {
+      const run = svc.requireRun(streamMatch.runId);
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        Connection: 'keep-alive',
+        'X-Accel-Buffering': 'no',
       });
-      sendJson(res, { ok: true, generation }, 200, req);
-    } catch (err) {
-      sendForgeError(ctx, err);
+      sseWrite(res, 'snapshot', run);
+      if (isTerminalForgeStatus(run.status)) {
+        sseWrite(res, 'end', { runId: run.runId, status: run.status });
+        res.end();
+        return true;
+      }
+      let closed = false;
+      const heartbeat = setInterval(() => {
+        if (!closed) res.write(': keep-alive\n\n');
+      }, Math.max(50, deps.sseHeartbeatMs ?? 15_000));
+      heartbeat.unref();
+      const close = (): void => {
+        if (closed) return;
+        closed = true;
+        clearInterval(heartbeat);
+        unsubscribe();
+        res.end();
+      };
+      const unsubscribe = svc.onRunUpdate((kind, record) => {
+        if (closed) return;
+        if (kind === 'run' && (record as ForgeTrainRun).runId === run.runId) {
+          sseWrite(res, 'update', record);
+          if (isTerminalForgeStatus(record.status)) {
+            sseWrite(res, 'end', { runId: run.runId, status: record.status });
+            close();
+          }
+        } else if (kind === 'merge' && (record as ForgeMergeJob).runId === run.runId) {
+          sseWrite(res, 'merge', record);
+        }
+      });
+      req.on('close', close);
+      res.on('close', close);
+      return true;
     }
-    return true;
-  }
 
-  // POST /api/forge/runs/:id/rollback
-  const rollbackMatch = matchRoute('/api/forge/runs/:runId/rollback', path);
-  if (rollbackMatch && method === 'POST') {
-    try {
-      const body = await parseBody(req);
-      const generation = deps.promoter.rollback({
-        targetGenerationId: String(body.targetGenerationId ?? ''),
-        decisionReceipt: body.decisionReceipt as DecisionReceipt | undefined,
-        trustedPublicKeys: deps.getTrustedSignerKeys(),
-      });
-      sendJson(res, { ok: true, generation }, 200, req);
-    } catch (err) {
-      sendForgeError(ctx, err);
+    const runGetMatch = matchRoute('/api/forge/runs/:runId', path);
+    if (runGetMatch && method === 'GET') {
+      const run = svc.requireRun(runGetMatch.runId);
+      sendJson(res, { ok: true, run, artifact: svc.resolveRunArtifact(run), mergeJobs: svc.supervisor.listMergeJobs(run.runId) }, 200, req);
+      return true;
     }
+
+    const cancelMatch = matchRoute('/api/forge/runs/:runId/cancel', path);
+    if (cancelMatch && method === 'POST') {
+      const cancelled = svc.cancelRun(cancelMatch.runId);
+      if (!cancelled) {
+        sendJson(res, { ok: false, code: 'FORGE_RUN_NOT_FOUND', error: `Run '${cancelMatch.runId}' not found.` }, 404, req);
+        return true;
+      }
+      sendJson(res, { ok: true, run: cancelled }, 200, req);
+      return true;
+    }
+
+    const mergeMatch = matchRoute('/api/forge/runs/:runId/merge', path);
+    if (mergeMatch && method === 'POST') {
+      const job = svc.startMerge(mergeMatch.runId, await readBody());
+      sendJson(res, { ok: true, job }, 202, req);
+      return true;
+    }
+
+    const evaluateMatch = matchRoute('/api/forge/runs/:runId/evaluate', path);
+    if (evaluateMatch && method === 'POST') {
+      const report = await svc.evaluate(evaluateMatch.runId, await readBody());
+      sendJson(res, { ok: true, evalReportId: report.evalReportId, report }, 200, req);
+      return true;
+    }
+
+    // Body: { evalReportId, profileModelId, decisionReceipt?, approveTokenizerChange?, approveTemplateChange?, preview? }.
+    const promoteMatch = matchRoute('/api/forge/runs/:runId/promote', path);
+    if (promoteMatch && method === 'POST') {
+      const body = await readBody();
+      if (body.preview === true) {
+        const preview = svc.previewPromotion(promoteMatch.runId, body);
+        sendJson(res, { ok: true, verdict: preview.verdict, terms: preview.terms, termsDigest: preview.termsDigest, trustedSignerConfigured: deps.getTrustedSignerKeys().length > 0 }, 200, req);
+        return true;
+      }
+      const result = svc.promote(promoteMatch.runId, body);
+      sendJson(res, { ok: true, ...result }, 200, req);
+      return true;
+    }
+
+    // ----- SelfForge baseline & rollback ------------------------------------------------------
+    if (path === '/api/forge/selfforge' && method === 'GET') {
+      sendJson(res, { ok: true, ...svc.selfForgeSummary(), trustedSignerConfigured: deps.getTrustedSignerKeys().length > 0 }, 200, req);
+      return true;
+    }
+
+    // Body: { baselineModelDir, profileModelId, suite:{suiteId, cases, trials, tolerances?}, decisionReceipt?, preview? }.
+    if (path === '/api/forge/baseline/freeze' && method === 'POST') {
+      const body = await readBody();
+      if (body.preview === true) {
+        const preview = await svc.previewFreeze(body);
+        sendJson(res, { ok: true, ...preview }, 200, req);
+        return true;
+      }
+      const result = await svc.freezeBaseline(body);
+      sendJson(res, { ok: true, ...result }, 200, req);
+      return true;
+    }
+
+    // Body: { targetGenerationId, decisionReceipt?, preview? }. The receipt binds target, active id and stateSeq.
+    if (path === '/api/forge/rollback' && method === 'POST') {
+      const body = await readBody();
+      if (body.preview === true) {
+        const preview = svc.previewRollback(body);
+        sendJson(res, { ok: true, target: preview.target, terms: preview.terms, termsDigest: preview.termsDigest }, 200, req);
+        return true;
+      }
+      const result = svc.rollback(body);
+      sendJson(res, { ok: true, ...result }, 200, req);
+      return true;
+    }
+  } catch (err) {
+    if (!res.headersSent) sendForgeError(ctx, err);
+    else res.end();
     return true;
   }
 

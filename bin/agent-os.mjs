@@ -30,7 +30,7 @@
  *   agent-os cbom [dir] [--json]    Offline CycloneDX 1.6 CBOM & quantum-risk scanner (or --mcp stdio server)
  *   agent-os soc <iocs|triage|validate-rule|msv|--mcp>  MSV-gated SOC triage & Detection-as-Code engine
  *   agent-os pay <slug-or-url|status|recover|budget>    Governed autonomous x402 payment & recovery CLI
- *   agent-os forge <hardware|export-repo|ingest|capture|dataset|notebook|tune|quantize|train|qualify-model|promote>  Local LLM Forge CLI
+ *   agent-os forge <hardware|export-repo|ingest|dataset|grant|capture|notebook|tune|quantize|qualify-model|train|runs|run|watch|cancel|merge|evaluate|freeze|promote|rollback>  Local LLM Forge CLI
  */
 
 import { execFileSync, spawn } from 'node:child_process';
@@ -111,6 +111,7 @@ function runInit(targetDir) {
   const additions = [
     '.env',
     '.agent-os/worktrees/',
+    '.agent-os/forge/',
     'agent-os/training/skills/',
     'agent-os/training/agents/',
     '*.sqlite',

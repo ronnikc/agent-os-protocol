@@ -44,12 +44,8 @@ import {
 import { handleWalletVaultRoutes } from './panel-routes/wallet-vault-routes.js';
 import { handleWorkbenchRoutes } from './panel-routes/workbench-routes.js';
 import { handleForgeRoutes } from './panel-routes/forge-routes.js';
-import {
-  ForgeBackgroundCaptureQueue,
-  ForgePermissionStore,
-  ForgeTrainingSupervisor,
-  SelfForgePromoter,
-} from '@agent-os/forge';
+import { ForgeService } from './forge-service.js';
+import { ForgeCaptureHooks, sandboxChangesToDiff } from './forge-capture-hooks.js';
 import { BackgroundAgentRunner, CompanionPairingManager } from '@agent-os/lobby-server';
 import { LocalConcordiumVault } from '@agent-os-protocol/local-wallet';
 import { renderDiaryContext } from '../../packages/relay/src/spawn-prompt-context.js';
@@ -347,10 +343,44 @@ const workbenchPublisher = new WorkbenchPublicationCoordinator(join(USER_DATA_DI
   getTrustedSignerKeys: loadWorkbenchTrustedSignerKeys,
   prProvider: createGitHubPrProvider(),
 });
-const forgePermissionStore = new ForgePermissionStore(join(USER_DATA_DIR, 'forge', 'permissions.json'));
-const forgeCaptureQueue = new ForgeBackgroundCaptureQueue({ permissionStore: forgePermissionStore });
-const forgeTrainingSupervisor = new ForgeTrainingSupervisor();
-const forgePromoter = new SelfForgePromoter(join(USER_DATA_DIR, 'forge', 'selfforge-state.json'));
+/** Forge uv training worker: the copy bundled with the desktop sidecar, else the package source. */
+function resolveForgeWorkerScriptPath(): string | undefined {
+  const bundled = join(APP_RESOURCES_DIR, 'dist', 'sidecar', 'forge-worker', 'forge_worker.py');
+  if (DESKTOP_MODE && existsSync(bundled)) return bundled;
+  const source = join(APP_RESOURCES_DIR, 'packages', 'forge', 'worker', 'forge_worker.py');
+  return existsSync(source) ? source : undefined;
+}
+const forgeWorkerScriptPath = resolveForgeWorkerScriptPath();
+// Sprint 37.2.0 — Local LLM Forge (datasets, capture, training, qualification, SelfForge promotion)
+const forgeService = new ForgeService({
+  stateDir: join(USER_DATA_DIR, 'forge'),
+  getTrustedSignerKeys: loadWorkbenchTrustedSignerKeys,
+  onEvent: (type, payload) => panelEventBus.publish('forge_updated', { event: type, ...payload }),
+  ...(process.env.AGENT_OS_LLAMA_CPP_DIR?.trim() ? { llamaCppDir: process.env.AGENT_OS_LLAMA_CPP_DIR.trim() } : {}),
+  supervisorOptions: forgeWorkerScriptPath ? { runnerOptions: { workerScriptPath: forgeWorkerScriptPath } } : {},
+});
+forgeService.startBackgroundFlush(() => [activeWorkspaceDir]);
+const forgeCaptureHooks = new ForgeCaptureHooks((event) => forgeService.capture(event));
+/** Workbench PR published from a receipt-approved exact tree → Forge `verified_diff` capture (default OFF). */
+function captureWorkbenchPublish(payload: Record<string, unknown>): void {
+  try {
+    const threadId = typeof payload.threadId === 'string' ? payload.threadId : '';
+    const operationId = typeof payload.operationId === 'string' ? payload.operationId : '';
+    const thread = threadId ? workbenchManager.getThread(threadId) : undefined;
+    const op = thread && operationId ? workbenchPublisher.getOperation(threadId, operationId) : null;
+    if (!thread || !op?.commitSha) return;
+    forgeCaptureHooks.prPublished({
+      workspaceDir: thread.projectDir,
+      repoDir: thread.projectDir,
+      commitSha: op.commitSha,
+      operationId: op.operationId,
+      commitMessage: op.prTitle && op.prTitle !== op.commitMessage ? `${op.prTitle}\n\n${op.commitMessage}` : op.commitMessage,
+      isEnabled: () => forgeService.captureQueue.isEnabled(thread.projectDir),
+    });
+  } catch {
+    // capture is best-effort
+  }
+}
 const executionPolicyStore = new ExecutionPolicyStore();
 const LOCAL_EXECUTION_SURFACE = DESKTOP_MODE ? 'desktop' : 'local';
 // Companion grants stay valid only while the desktop-side execution grant behind them does.
@@ -2407,6 +2437,7 @@ const server = createServer(async (req, res) => {
     if (!undoId) { sendJson(res, { error: 'Missing undoId.' }, 400, req); return; }
     try {
       const result = LocalSnapshotSandbox.undo(RUNTIME_PATHS.sandboxesDir, undoId);
+      forgeCaptureHooks.sandboxUndone(undoId);
       try {
         const { learning } = getLearningStores();
         learning.learnFromOutcome({
@@ -2484,6 +2515,18 @@ const server = createServer(async (req, res) => {
     try {
       const result = sbx.apply(selected);
       sendJson(res, { ...result, ...(gate.receipt ? { decision_receipt: gate.receipt } : {}) }, 200, req);
+      // Forge capture (default OFF): only changes applied under a verified DecisionReceipt.
+      if (result.ok && gate.receipt) {
+        forgeCaptureHooks.sandboxApplied({
+          taskId: sbx.taskId,
+          undoId: result.undoId,
+          workspaceDir: diffSummary.hostWorkspaceDir,
+          prompt: typeof body.prompt === 'string' && body.prompt.trim()
+            ? body.prompt.trim().slice(0, 8000)
+            : `Task ${sbx.taskId}: change ${result.appliedPaths.join(', ')}`.slice(0, 8000),
+          diff: sandboxChangesToDiff(diffSummary.changes, result.appliedPaths),
+        });
+      }
     } catch (err) {
       sendJson(res, { error: err instanceof Error ? err.message : 'Apply failed.' }, 400, req);
     }
@@ -2500,6 +2543,7 @@ const server = createServer(async (req, res) => {
     if (!sbx) { sendJson(res, { error: 'Sandbox not found.' }, 404, req); return; }
     const resDestroy = sbx.destroy();
     activeLocalSandboxes.delete(sbxDelMatch.id);
+    forgeCaptureHooks.sandboxFinalized(sbxDelMatch.id);
     sendJson(res, { ok: true, ...resDestroy }, 200, req);
     return;
   }
@@ -2551,6 +2595,7 @@ const server = createServer(async (req, res) => {
       sourceRef: typeof body.sourceRef === 'string' ? body.sourceRef : 'panel-ui',
     });
     sendJson(res, { ok: true, entry }, 200, req);
+    forgeCaptureHooks.memoryAdded({ workspaceDir: activeWorkspaceDir, entryId: entry.id, title, content });
     return;
   }
 
@@ -2782,6 +2827,15 @@ const server = createServer(async (req, res) => {
     const updated = getLearningStores().learning.decideProposal(propDecideMatch.id, decision);
     if (!updated) { sendJson(res, { error: 'Proposal not found.' }, 404, req); return; }
     sendJson(res, { ok: true, proposal: updated }, 200, req);
+    if (updated.status === 'approved') {
+      forgeCaptureHooks.skillApproved({
+        workspaceDir: activeWorkspaceDir,
+        proposalId: updated.id,
+        skillSlug: updated.targetSkillSlug,
+        rationale: updated.rationale,
+        ruleMarkdown: updated.proposedRuleMarkdown,
+      });
+    }
     return;
   }
 
@@ -3168,6 +3222,7 @@ const server = createServer(async (req, res) => {
       mcpGatewayStateDir: join(USER_DATA_DIR, 'workbench'),
       onEvent: (type, payload) => {
         panelEventBus.publish(type, payload);
+        if (type === 'workbench_pr_published') captureWorkbenchPublish(payload);
       },
     })
   ) {
@@ -3180,13 +3235,7 @@ const server = createServer(async (req, res) => {
       getSurface: () => LOCAL_EXECUTION_SURFACE,
       getActiveWorkspaceDir: () => activeWorkspaceDir,
       getTrustedSignerKeys: loadWorkbenchTrustedSignerKeys,
-      permissionStore: forgePermissionStore,
-      captureQueue: forgeCaptureQueue,
-      trainingSupervisor: forgeTrainingSupervisor,
-      promoter: forgePromoter,
-      onEvent: (type, payload) => {
-        panelEventBus.publish(type, payload);
-      },
+      service: forgeService,
     })
   ) {
     return;
@@ -5936,7 +5985,11 @@ const shutdown = () => {
     try { client.close(); } catch { /* ignore */ }
   }
   server.close();
-  process.exit(0);
+  // Stop Forge training/merge workers (whole process trees) and flush capture before exiting.
+  void Promise.race([
+    forgeService.shutdown().catch(() => undefined),
+    new Promise((resolveWait) => setTimeout(resolveWait, 15_000).unref()),
+  ]).finally(() => process.exit(0));
 };
 process.on('SIGTERM', shutdown);
 process.on('SIGINT', shutdown);

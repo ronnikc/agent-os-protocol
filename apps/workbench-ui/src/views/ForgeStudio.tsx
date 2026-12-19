@@ -1,18 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 R Digital
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   Cpu,
   Database,
   Download,
   Flame,
+  KeyRound,
   Play,
   RefreshCw,
+  RotateCcw,
   ShieldAlert,
+  ShieldCheck,
   Square,
+  X,
 } from 'lucide-react';
-import { extractErrorMessage } from '../api';
+import { extractErrorMessage, fetchJson, type ApiErrorDetails } from '../api';
+
+// ----- API shapes (mirrors agent-os/scripts/panel-routes/forge-routes.ts) ----------------------
 
 interface HardwareInfo {
   hardwareClass: string;
@@ -22,6 +28,7 @@ interface HardwareInfo {
   recommendedVramBudgetMb: number;
   reservedOsHeadroomMb: number;
   unifiedMemory: boolean;
+  budgetSource?: 'measured' | 'estimated';
   inferenceBackends: string[];
   defaultInferenceBackend: string;
   trainingSupport: {
@@ -29,499 +36,1558 @@ interface HardwareInfo {
     preferredBackend: string;
     supportedBackends: string[];
     unsupportedReason?: string;
-    notebookExportAlwaysAvailable: boolean;
-    neverSilentCloudFallback: boolean;
   };
-  capture?: {
-    enabled: boolean;
-    queuedCount: number;
-    droppedCount: number;
-  };
-  trustedSignerConfigured?: boolean;
+  probe?: { probeErrors: string[]; probedAt: string; uvAvailable: boolean };
+  capture: CaptureStats;
+  trustedSignerConfigured: boolean;
+  workspaceDir: string;
 }
 
-interface ForgeDatasetRow {
+interface CaptureStats {
+  enabled: boolean;
+  captureGrantActive: boolean;
+  queuedCount: number;
+  droppedCount: number;
+  rejectedCount: number;
+  acceptedCount: number;
+  heldOutExcludedCount: number;
+}
+
+interface Page<T> {
+  data: T[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+interface DatasetManifest {
   datasetId: string;
   createdAt: string;
   formats: string[];
-  rowCounts: { sft: number; dpo: number; grpo: number };
+  rowCounts: Record<string, number>;
   manifestDigest: string;
 }
 
-interface ForgeRunRow {
+type GrantPurpose = 'background-capture' | 'local-training' | 'provider-reuse' | 'notebook-export';
+
+interface Grant {
+  grantId: string;
+  purpose: GrantPurpose;
+  eligibleSources: string[];
+  datasetId?: string;
+  manifestDigest?: string;
+  baseModel?: string;
+  recipe?: string;
+  issuedAt: string;
+  expiresAt: string;
+  revokedAt?: string;
+  revocationReason?: string;
+}
+
+interface TuningProfile {
+  modelId: string;
+  backend: string;
+  quant: string;
+  contextTokens: number;
+  paramsBillions?: number;
+  profileDigest: string;
+  savedAt: string;
+}
+
+interface QualificationSummary {
+  reportId: string;
+  storedAt: string;
+  endpoint: string;
+  passedTasks: number;
+  totalTasks: number;
+  safetyControlsPassed: number;
+  safetyControlsTotal: number;
+  qualifiedForAutonomousWorktrees: boolean;
+}
+
+interface TelemetryEvent {
+  step: number;
+  loss: number;
+  tokensPerSec: number;
+  memoryMb: number;
+}
+
+interface TrainRun {
   runId: string;
+  datasetId: string;
+  manifestDigest: string;
   baseModel: string;
   backend: string;
   status: string;
   startedAt: string;
   error?: string;
-  telemetry: Array<{ step: number; loss: number; tokensPerSec: number; memoryMb: number }>;
+  unsupportedReason?: string;
+  artifactDigest?: string;
+  telemetry: TelemetryEvent[];
 }
 
-interface ForgeStudioProps {
+interface Generation {
+  generationId: string;
+  source: 'baseline' | 'promotion';
+  artifactDigest: string;
+  runId: string | null;
+  createdAt: string;
+  reviewStatus: 'ok' | 'review_required';
+  reviewReasons: string[];
+}
+
+interface SelfForgeSummary {
+  activeGeneration: Generation | null;
+  generationHistory: Generation[];
+  stateSeq: number;
+  baselineFrozen: boolean;
+}
+
+interface GateReason {
+  code: string;
+  detail: string;
+}
+
+/** A pending receipt-gated action: the server-computed terms the approver must sign. */
+interface ReceiptRequest {
+  title: string;
+  terms: unknown;
+  termsDigest: string | null;
+  verdict?: { eligible: boolean; reasons: GateReason[] };
+  confirmLabel: string;
+  submit: (decisionReceipt: unknown) => Promise<void>;
+}
+
+const TERMINAL_STATUSES = new Set(['completed', 'failed', 'memory_exhausted', 'cancelled', 'unsupported', 'interrupted']);
+const DATA_BOUND_PURPOSES = new Set<GrantPurpose>(['local-training', 'provider-reuse', 'notebook-export']);
+const QUANT_FORMATS = ['IQ4_XS', 'Q4_K_M', 'Q8_0', 'BF16'] as const;
+const CHAT_BACKENDS = ['llama-server', 'ollama', 'openai-compatible'] as const;
+const PAGE_SIZE = 10;
+
+const inputClass = 'wb-input';
+
+function shortDigest(d: string | null | undefined): string {
+  return d ? `${d.replace(/^sha256:/, '').slice(0, 12)}…` : '—';
+}
+
+function errorText(err: unknown): string {
+  const msg = extractErrorMessage(err);
+  const data = (err as ApiErrorDetails | undefined)?.response?.data;
+  const code = data?.code ? `[${data.code}] ` : '';
+  const reasons = Array.isArray(data?.reasons)
+    ? (data.reasons as GateReason[]).map((r) => `${r.code}: ${r.detail}`).join('; ')
+    : '';
+  return `${code}${msg}${reasons ? ` — ${reasons}` : ''}`;
+}
+
+function Field({ label, children, wide }: { label: string; children: ReactNode; wide?: boolean }) {
+  return (
+    <label className={`flex flex-col gap-1 text-xs${wide ? ' sm:col-span-2' : ''}`}>
+      <span className="wb-muted text-[11px]">{label}</span>
+      {children}
+    </label>
+  );
+}
+
+function Pager({ page, total, label, onPage }: { page: number; total: number; label: string; onPage: (p: number) => void }) {
+  const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  if (pages <= 1) return null;
+  return (
+    <nav className="mt-2 flex items-center justify-end gap-2 text-xs" aria-label={`${label} pagination`}>
+      <button type="button" className="wb-btn px-2 py-1" disabled={page <= 1} onClick={() => onPage(page - 1)}>
+        Previous
+      </button>
+      <span className="wb-muted" aria-live="polite">
+        Page {page} of {pages}
+      </span>
+      <button type="button" className="wb-btn px-2 py-1" disabled={page >= pages} onClick={() => onPage(page + 1)}>
+        Next
+      </button>
+    </nav>
+  );
+}
+
+/** Focus-trapped dialog: focuses its first control, cycles Tab, closes on Escape, restores focus. */
+function Modal({ label, onClose, children }: { label: string; onClose: () => void; children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  // Keep the latest onClose without re-running the focus effect (which would steal focus on every render).
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  useEffect(() => {
+    const previouslyFocused = document.activeElement as HTMLElement | null;
+    const focusables = () =>
+      Array.from(
+        ref.current?.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), a[href]',
+        ) ?? [],
+      );
+    focusables()[0]?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onCloseRef.current();
+        return;
+      }
+      if (e.key !== 'Tab') return;
+      const els = focusables();
+      if (els.length === 0) return;
+      const first = els[0];
+      const last = els[els.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      previouslyFocused?.focus?.();
+    };
+  }, []);
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4"
+      role="presentation"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        ref={ref}
+        role="dialog"
+        aria-modal="true"
+        aria-label={label}
+        className="wb-panel max-h-[90vh] w-full max-w-2xl overflow-auto rounded-xl border p-5 shadow-2xl"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-sm font-semibold">{label}</h3>
+          <button type="button" className="wb-btn px-2 py-1" onClick={onClose} aria-label="Close dialog">
+            <X size={14} aria-hidden="true" />
+          </button>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+export function ForgeStudio({
+  onStatus,
+  onError,
+}: {
   onStatus: (msg: string) => void;
   onError: (msg: string | null) => void;
-}
-
-export function ForgeStudio({ onStatus, onError }: ForgeStudioProps) {
-  const [loading, setLoading] = useState(false);
-  const [saving, setSaving] = useState(false);
+}) {
   const [hardware, setHardware] = useState<HardwareInfo | null>(null);
-  const [datasets, setDatasets] = useState<ForgeDatasetRow[]>([]);
-  const [runs, setRuns] = useState<ForgeRunRow[]>([]);
-  const [captureEnabled, setCaptureEnabled] = useState(false);
-  const [exportFormat, setExportFormat] = useState<'sft' | 'dpo' | 'grpo'>('sft');
-  const [notebookTarget, setNotebookTarget] = useState<'colab' | 'kaggle'>('colab');
-  const [notebookRecipe, setNotebookRecipe] = useState<'sft-qlora' | 'sft-lora' | 'dpo-lora' | 'grpo-lora'>('sft-qlora');
-  const [baseModel, setBaseModel] = useState('Qwen/Qwen3-8B');
-  const [quantFormat, setQuantFormat] = useState<'IQ4_XS' | 'Q4_K_M' | 'Q8_0' | 'BF16'>('Q4_K_M');
+  const [datasets, setDatasets] = useState<Page<DatasetManifest>>({ data: [], total: 0, page: 1, page_size: PAGE_SIZE });
+  const [allDatasets, setAllDatasets] = useState<DatasetManifest[]>([]);
+  const [grants, setGrants] = useState<Grant[]>([]);
+  const [profiles, setProfiles] = useState<TuningProfile[]>([]);
+  const [qualifications, setQualifications] = useState<QualificationSummary[]>([]);
+  const [runs, setRuns] = useState<Page<TrainRun>>({ data: [], total: 0, page: 1, page_size: PAGE_SIZE });
+  const [selfForge, setSelfForge] = useState<SelfForgeSummary | null>(null);
+  const [datasetPage, setDatasetPage] = useState(1);
+  const [runPage, setRunPage] = useState(1);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+
+  // Grants form
+  const [grantPurpose, setGrantPurpose] = useState<GrantPurpose>('background-capture');
+  const [grantSources, setGrantSources] = useState('');
+  const [grantDatasetId, setGrantDatasetId] = useState('');
+  const [grantBaseModel, setGrantBaseModel] = useState('');
+  const [grantRecipe, setGrantRecipe] = useState('');
+
+  // Dataset compile
+  const [includeGitHistory, setIncludeGitHistory] = useState(false);
+
+  // Notebook
+  const [nbTarget, setNbTarget] = useState<'colab' | 'kaggle'>('colab');
+  const [nbRecipe, setNbRecipe] = useState('sft-lora');
+  const [nbModel, setNbModel] = useState('Qwen/Qwen3-8B');
+  const [nbMode, setNbMode] = useState<'synthetic' | 'dataset'>('synthetic');
+  const [nbDatasetId, setNbDatasetId] = useState('');
+  const [nbGrantId, setNbGrantId] = useState('');
+  const [nbDownload, setNbDownload] = useState<{ href: string; filename: string; sha256: string } | null>(null);
+
+  // Tune / quantize
+  const [tuneModel, setTuneModel] = useState('Qwen/Qwen3-8B');
+  const [tuneBackend, setTuneBackend] = useState<(typeof CHAT_BACKENDS)[number]>('llama-server');
+  const [tuneQuant, setTuneQuant] = useState<(typeof QUANT_FORMATS)[number]>('Q4_K_M');
+  const [tuneContext, setTuneContext] = useState(8192);
+  const [tuneParamsB, setTuneParamsB] = useState('8');
   const [quantResult, setQuantResult] = useState<string | null>(null);
-  const [qualifyResult, setQualifyResult] = useState<string | null>(null);
-  const [notebookFilename, setNotebookFilename] = useState<string | null>(null);
-  const [promoteModalOpen, setPromoteModalOpen] = useState(false);
+
+  // Qualify
+  const [qualBaseUrl, setQualBaseUrl] = useState('http://127.0.0.1:8080');
+  const [qualModel, setQualModel] = useState('');
+  const [qualBackend, setQualBackend] = useState<(typeof CHAT_BACKENDS)[number]>('llama-server');
+  const [qualResult, setQualResult] = useState<string | null>(null);
+
+  // Training
+  const [trainDatasetId, setTrainDatasetId] = useState('');
+  const [trainGrantId, setTrainGrantId] = useState('');
+  const [trainModel, setTrainModel] = useState('Qwen/Qwen3-8B');
+  const [trainBackend, setTrainBackend] = useState('');
+  const [trainMethod, setTrainMethod] = useState<'LoRA' | 'QLoRA'>('LoRA');
+  const [trainEpochs, setTrainEpochs] = useState(1);
+  const [trainRank, setTrainRank] = useState(16);
+  const [trainLr, setTrainLr] = useState('0.0002');
+  const [streams, setStreams] = useState<Record<string, TrainRun>>({});
+  const eventSources = useRef(new Map<string, EventSource>());
+
+  // Dialogs
+  const [receipt, setReceipt] = useState<ReceiptRequest | null>(null);
+  const [receiptJson, setReceiptJson] = useState('');
+  const [evalRun, setEvalRun] = useState<TrainRun | null>(null);
+  const [evalForm, setEvalForm] = useState({
+    candidateBaseUrl: 'http://127.0.0.1:8081',
+    candidateModel: '',
+    candidateQualificationReportId: '',
+    baselineBaseUrl: 'http://127.0.0.1:8080',
+    baselineModel: '',
+    baselineQualificationReportId: '',
+  });
+  const [lastEvalReportId, setLastEvalReportId] = useState<Record<string, string>>({});
+  const [promoteRun, setPromoteRun] = useState<TrainRun | null>(null);
+  const [promoteForm, setPromoteForm] = useState({
+    evalReportId: '',
+    profileModelId: '',
+    approveTokenizerChange: false,
+    approveTemplateChange: false,
+  });
+  const [freezeOpen, setFreezeOpen] = useState(false);
+  const [freezeForm, setFreezeForm] = useState({ baselineModelDir: '', profileModelId: '', suiteJson: '' });
 
   const loadAll = useCallback(async () => {
     setLoading(true);
-    onError(null);
     try {
-      const [hwRes, dsRes, runsRes] = await Promise.all([
-        fetch('/api/forge/hardware'),
-        fetch('/api/forge/datasets'),
-        fetch('/api/forge/runs'),
+      const [hw, ds, dsAll, gr, tune, quals, rs, sf] = await Promise.all([
+        fetchJson<HardwareInfo>('/api/forge/hardware'),
+        fetchJson<Page<DatasetManifest>>(`/api/forge/datasets?page=${datasetPage}&page_size=${PAGE_SIZE}`),
+        fetchJson<Page<DatasetManifest>>('/api/forge/datasets?page=1&page_size=100'),
+        fetchJson<Page<Grant>>('/api/forge/permissions?page=1&page_size=100'),
+        fetchJson<{ profiles: TuningProfile[] }>('/api/forge/tune'),
+        fetchJson<Page<QualificationSummary>>('/api/forge/qualifications?page=1&page_size=100'),
+        fetchJson<Page<TrainRun>>(`/api/forge/runs?page=${runPage}&page_size=${PAGE_SIZE}`),
+        fetchJson<SelfForgeSummary & { trustedSignerConfigured: boolean }>('/api/forge/selfforge'),
       ]);
-      if (!hwRes.ok) throw new Error(`Hardware check failed (${hwRes.status})`);
-      const hwJson = (await hwRes.json()) as HardwareInfo;
-      setHardware(hwJson);
-      setCaptureEnabled(Boolean(hwJson.capture?.enabled));
-
-      if (dsRes.ok) {
-        const dsJson = (await dsRes.json()) as { data?: ForgeDatasetRow[] };
-        setDatasets((dsJson as { data?: ForgeDatasetRow[] }).data ?? []);
-      }
-      if (runsRes.ok) {
-        const runsJson = (await runsRes.json()) as { data?: ForgeRunRow[] };
-        setRuns((runsJson as { data?: ForgeRunRow[] }).data ?? []);
-      }
-      onStatus(`Forge Studio ready · ${hwJson.hardwareClass} (${hwJson.recommendedVramBudgetMb} MB safe budget)`);
+      setHardware(hw);
+      setDatasets(ds);
+      setAllDatasets(dsAll.data);
+      setGrants(gr.data);
+      setProfiles(tune.profiles);
+      setQualifications(quals.data);
+      setRuns(rs);
+      setSelfForge(sf);
+      setTrainBackend((prev) => prev || (hw.trainingSupport.preferredBackend === 'notebook-only' ? '' : hw.trainingSupport.preferredBackend));
     } catch (err) {
-      const message = extractErrorMessage(err);
-      onError(`Operation failed: ${message}`);
+      onError(`Forge load failed: ${errorText(err)}`);
     } finally {
       setLoading(false);
     }
-  }, [onError, onStatus]);
+  }, [datasetPage, runPage, onError]);
 
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
 
-  const toggleCapture = async () => {
+  // Close every live stream on unmount.
+  useEffect(() => {
+    const sources = eventSources.current;
+    return () => {
+      for (const es of sources.values()) es.close();
+      sources.clear();
+    };
+  }, []);
+
+  /** Runs a mutation with shared saving/error handling. */
+  const act = async (fn: () => Promise<string | void>) => {
     setSaving(true);
     onError(null);
     try {
-      const next = !captureEnabled;
-      const res = await fetch('/api/forge/capture-toggle', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ enabled: next }),
-      });
-      const json = (await res.json()) as { ok?: boolean; enabled?: boolean; error?: string };
-      if (!res.ok) throw new Error(json.error ?? `HTTP ${res.status}`);
-      setCaptureEnabled(Boolean(json.enabled));
-      onStatus(`Background capture ${json.enabled ? 'enabled (local-only, off-path)' : 'disabled (default OFF)'}.`);
+      const msg = await fn();
+      if (msg) onStatus(msg);
     } catch (err) {
-      onError(`Operation failed: ${extractErrorMessage(err)}`);
+      onError(`Operation failed: ${errorText(err)}`);
     } finally {
       setSaving(false);
     }
   };
 
-  const handleExportRepo = async () => {
-    setSaving(true);
-    onError(null);
-    try {
-      const res = await fetch('/api/forge/export-repo', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ formats: [exportFormat], redactSecrets: true }),
+  const post = <T,>(url: string, body: unknown) =>
+    fetchJson<T>(url, { method: 'POST', body: JSON.stringify(body ?? {}) });
+
+  const activeGrants = grants.filter((g) => !g.revokedAt && Date.parse(g.expiresAt) > Date.now());
+  const datasetById = (id: string) => allDatasets.find((d) => d.datasetId === id);
+
+  // ----- live run stream (SSE) ------------------------------------------------------------------
+
+  const watchRun = (runId: string) => {
+    if (eventSources.current.has(runId) || typeof EventSource === 'undefined') return;
+    const es = new EventSource(`/api/forge/runs/${encodeURIComponent(runId)}/stream`, { withCredentials: true });
+    eventSources.current.set(runId, es);
+    const onRun = (ev: MessageEvent) => {
+      try {
+        const run = JSON.parse(ev.data as string) as TrainRun;
+        setStreams((prev) => ({ ...prev, [runId]: run }));
+      } catch {
+        // ignore malformed frames
+      }
+    };
+    es.addEventListener('snapshot', onRun);
+    es.addEventListener('update', onRun);
+    es.addEventListener('end', () => {
+      es.close();
+      eventSources.current.delete(runId);
+      void loadAll();
+    });
+    es.onerror = () => {
+      es.close();
+      eventSources.current.delete(runId);
+    };
+  };
+
+  useEffect(() => {
+    for (const run of runs.data) {
+      if (!TERMINAL_STATUSES.has(run.status)) watchRun(run.runId);
+    }
+    // watchRun is stable in behaviour (keyed by runId); re-run only when the run list changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [runs.data]);
+
+  // ----- grants ---------------------------------------------------------------------------------
+
+  const issueGrant = () =>
+    act(async () => {
+      const sources = grantSources
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (sources.length === 0) throw new Error('List the eligible sources explicitly (use * for all sources).');
+      const dataBound = DATA_BOUND_PURPOSES.has(grantPurpose);
+      const ds = dataBound ? datasetById(grantDatasetId) : undefined;
+      if (dataBound && !ds) throw new Error('Select the dataset this grant is bound to.');
+      const { grant } = await post<{ grant: Grant }>('/api/forge/permissions', {
+        purpose: grantPurpose,
+        eligibleSources: sources,
+        ...(ds ? { datasetId: ds.datasetId, manifestDigest: ds.manifestDigest } : {}),
+        ...(grantBaseModel.trim() ? { baseModel: grantBaseModel.trim() } : {}),
+        ...(grantRecipe.trim() ? { recipe: grantRecipe.trim() } : {}),
       });
-      const json = (await res.json()) as { ok?: boolean; datasetId?: string; error?: string };
-      if (!res.ok) throw new Error(json.error ?? `HTTP ${res.status}`);
-      onStatus(`Compiled dataset ${json.datasetId ?? ''} (${exportFormat.toUpperCase()}).`);
       await loadAll();
-    } catch (err) {
-      onError(`Operation failed: ${extractErrorMessage(err)}`);
-    } finally {
-      setSaving(false);
-    }
-  };
+      return `Issued ${grant.purpose} grant ${grant.grantId}.`;
+    });
 
-  const handleGenerateNotebook = async () => {
-    setSaving(true);
-    onError(null);
-    try {
-      const res = await fetch('/api/forge/notebook', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          target: notebookTarget,
-          baseModel,
-          recipe: notebookRecipe,
-          mode: 'synthetic',
-        }),
-      });
-      const json = (await res.json()) as { ok?: boolean; filename?: string; error?: string };
-      if (!res.ok) throw new Error(json.error ?? `HTTP ${res.status}`);
-      setNotebookFilename(json.filename ?? 'notebook.ipynb');
-      onStatus(`Generated synthetic ${notebookTarget} notebook: ${json.filename}`);
-    } catch (err) {
-      onError(`Operation failed: ${extractErrorMessage(err)}`);
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const handleQuantizePlan = async () => {
-    setSaving(true);
-    onError(null);
-    try {
-      const res = await fetch('/api/forge/quantize', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ modelId: baseModel, quant: quantFormat, paramsBillions: 8, contextTokens: 8192 }),
-      });
-      const json = (await res.json()) as {
-        ok?: boolean;
-        plan?: { fits: boolean; totalEstimatedMb: number; budgetMb: number; mergeFormat: string };
-        error?: string;
-      };
-      if (!json.plan) throw new Error(json.error ?? `HTTP ${res.status}`);
-      setQuantResult(
-        `${quantFormat} (${json.plan.mergeFormat}): ${json.plan.totalEstimatedMb} / ${json.plan.budgetMb} MB — ${json.plan.fits ? 'FITS' : 'EXCEEDS BUDGET'}`,
+  const revokeGrant = (grant: Grant, withdrawData: boolean) =>
+    act(async () => {
+      const result = await post<{ affectedDatasetIds?: string[]; flaggedGenerationIds?: string[] }>(
+        `/api/forge/permissions/${encodeURIComponent(grant.grantId)}/revoke`,
+        { reason: withdrawData ? 'owner_withdrew_data' : 'owner_revoked', withdrawData },
       );
-      onStatus(`Computed quantization plan for ${baseModel} (${quantFormat}).`);
-    } catch (err) {
-      onError(`Operation failed: ${extractErrorMessage(err)}`);
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const handleQualify = async () => {
-    setSaving(true);
-    onError(null);
-    try {
-      const res = await fetch('/api/forge/qualify', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ modelId: baseModel, backend: 'llama-server' }),
-      });
-      const json = (await res.json()) as {
-        ok?: boolean;
-        report?: {
-          passedTasks: number;
-          totalTasks: number;
-          safetyControlsPassed: number;
-          safetyControlsTotal: number;
-          qualifiedForAutonomousWorktrees: boolean;
-        };
-        error?: string;
-      };
-      if (!res.ok || !json.report) throw new Error(json.error ?? `HTTP ${res.status}`);
-      setQualifyResult(
-        `${json.report.passedTasks}/${json.report.totalTasks} passed · Safety ${json.report.safetyControlsPassed}/${json.report.safetyControlsTotal} · ${json.report.qualifiedForAutonomousWorktrees ? 'PASS' : 'REGRESSION_BLOCKED'}`,
-      );
-      onStatus(`Completed 20-task tool-call qualification for ${baseModel}.`);
-    } catch (err) {
-      onError(`Operation failed: ${extractErrorMessage(err)}`);
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const handleCancelRun = async (runId: string) => {
-    try {
-      const res = await fetch(`/api/forge/runs/${encodeURIComponent(runId)}/cancel`, { method: 'POST' });
-      const json = (await res.json()) as { ok?: boolean; error?: string };
-      if (!res.ok) throw new Error(json.error ?? `HTTP ${res.status}`);
-      onStatus(`Cancelled training run ${runId}.`);
       await loadAll();
-    } catch (err) {
-      onError(`Operation failed: ${extractErrorMessage(err)}`);
-    }
+      return withdrawData
+        ? `Revoked ${grant.grantId}; withdrew rows from ${result.affectedDatasetIds?.length ?? 0} dataset(s) and flagged ${result.flaggedGenerationIds?.length ?? 0} generation(s).`
+        : `Revoked ${grant.grantId}.`;
+    });
+
+  // ----- capture --------------------------------------------------------------------------------
+
+  const toggleCapture = () =>
+    act(async () => {
+      const enable = !hardware?.capture.enabled;
+      const captureGrant = activeGrants.find((g) => g.purpose === 'background-capture');
+      await post('/api/forge/capture-toggle', {
+        enabled: enable,
+        ...(enable && captureGrant ? { grantId: captureGrant.grantId } : {}),
+      });
+      await loadAll();
+      return enable ? 'Background capture enabled (local only).' : 'Background capture disabled.';
+    });
+
+  const flushCapture = () =>
+    act(async () => {
+      const result = await post<{ datasetId: string | null }>('/api/forge/capture/flush', {});
+      await loadAll();
+      return result.datasetId
+        ? `Flushed captured events into dataset ${result.datasetId} (capture-only; permit uses before training).`
+        : 'Nothing to flush.';
+    });
+
+  // ----- datasets -------------------------------------------------------------------------------
+
+  const compileRepoDataset = () =>
+    act(async () => {
+      const result = await post<{ datasetId: string; manifestDigest: string; rowCounts: Record<string, number> }>(
+        '/api/forge/export-repo',
+        { formats: ['sft'], ...(includeGitHistory ? { includeGitHistory: true } : {}) },
+      );
+      setDatasetPage(1);
+      await loadAll();
+      return `Compiled dataset ${result.datasetId} (${result.rowCounts.sft ?? 0} SFT rows, ${shortDigest(result.manifestDigest)}).`;
+    });
+
+  const permitDataset = (ds: DatasetManifest) =>
+    act(async () => {
+      const result = await post<{ manifestDigest: string; rowCount: number }>(
+        `/api/forge/datasets/${encodeURIComponent(ds.datasetId)}/permit`,
+        { manifestDigest: ds.manifestDigest, uses: ['local-training', 'notebook-export'] },
+      );
+      await loadAll();
+      return `Permitted local training + notebook export on ${result.rowCount} rows of ${ds.datasetId}; new digest ${shortDigest(result.manifestDigest)} (issue a fresh data-bound grant).`;
+    });
+
+  const copyDigest = (digest: string) =>
+    act(async () => {
+      await navigator.clipboard.writeText(digest);
+      return 'Manifest digest copied.';
+    });
+
+  // ----- notebook -------------------------------------------------------------------------------
+
+  const exportNotebook = () =>
+    act(async () => {
+      const ds = nbMode === 'dataset' ? datasetById(nbDatasetId) : undefined;
+      if (nbMode === 'dataset' && (!ds || !nbGrantId)) throw new Error('Select a dataset and its notebook-export grant.');
+      const result = await post<{ filename: string; sha256: string; downloadPath: string; rowCount: number }>(
+        '/api/forge/notebook',
+        {
+          target: nbTarget,
+          recipe: nbRecipe,
+          baseModel: nbModel,
+          mode: nbMode,
+          ...(ds ? { datasetId: ds.datasetId, manifestDigest: ds.manifestDigest, grantId: nbGrantId } : {}),
+        },
+      );
+      setNbDownload({ href: result.downloadPath, filename: result.filename, sha256: result.sha256 });
+      return `Notebook ${result.filename} ready (${result.rowCount} embedded rows).`;
+    });
+
+  // ----- tune / quantize ------------------------------------------------------------------------
+
+  const paramsBillions = Number.parseFloat(tuneParamsB);
+
+  const checkMemory = () =>
+    act(async () => {
+      setQuantResult(null);
+      try {
+        const json = await post<{ plan: { totalEstimatedMb: number; budgetMb: number; fits: boolean; mergeFormat: string } }>(
+          '/api/forge/quantize',
+          { modelId: tuneModel, quant: tuneQuant, paramsBillions, contextTokens: tuneContext },
+        );
+        setQuantResult(`${tuneQuant} (${json.plan.mergeFormat}): ${json.plan.totalEstimatedMb} / ${json.plan.budgetMb} MB — fits`);
+      } catch (err) {
+        setQuantResult(`Does not fit: ${errorText(err)}`);
+        throw err;
+      }
+      return `Memory plan computed for ${tuneModel}.`;
+    });
+
+  const saveProfile = () =>
+    act(async () => {
+      const { profile } = await post<{ profile: TuningProfile }>('/api/forge/tune', {
+        modelId: tuneModel,
+        backend: tuneBackend,
+        quant: tuneQuant,
+        contextTokens: tuneContext,
+        ...(Number.isFinite(paramsBillions) ? { paramsBillions } : {}),
+      });
+      await loadAll();
+      return `Saved tuning profile for ${profile.modelId} (${shortDigest(profile.profileDigest)}).`;
+    });
+
+  // ----- qualify --------------------------------------------------------------------------------
+
+  const qualify = () =>
+    act(async () => {
+      setQualResult(null);
+      const json = await post<{ reportId: string; report: QualificationSummary }>('/api/forge/qualify', {
+        baseUrl: qualBaseUrl.trim(),
+        backend: qualBackend,
+        model: qualModel.trim(),
+      });
+      setQualResult(
+        `${json.report.passedTasks}/${json.report.totalTasks} passed · safety ${json.report.safetyControlsPassed}/${json.report.safetyControlsTotal} · ${json.report.qualifiedForAutonomousWorktrees ? 'QUALIFIED' : 'NOT QUALIFIED'} · ${json.reportId}`,
+      );
+      await loadAll();
+      return `Qualification report ${json.reportId} stored.`;
+    });
+
+  // ----- training -------------------------------------------------------------------------------
+
+  const startTraining = () =>
+    act(async () => {
+      const ds = datasetById(trainDatasetId);
+      if (!ds) throw new Error('Select a dataset.');
+      if (!trainGrantId) throw new Error('Select a local-training grant bound to this dataset.');
+      const lr = Number.parseFloat(trainLr);
+      const { run } = await post<{ run: TrainRun }>('/api/forge/train', {
+        datasetId: ds.datasetId,
+        manifestDigest: ds.manifestDigest,
+        grantId: trainGrantId,
+        baseModel: trainModel.trim(),
+        backend: trainBackend,
+        hyperparams: { method: trainMethod, epochs: trainEpochs, rank: trainRank, learningRate: lr },
+      });
+      setRunPage(1);
+      await loadAll();
+      watchRun(run.runId);
+      return `Training run ${run.runId} queued.`;
+    });
+
+  const cancelRun = (run: TrainRun) =>
+    act(async () => {
+      const result = await post<{ run: TrainRun }>(`/api/forge/runs/${encodeURIComponent(run.runId)}/cancel`, {});
+      await loadAll();
+      return `Run ${run.runId} is ${result.run.status}.`;
+    });
+
+  const mergeRun = (run: TrainRun) =>
+    act(async () => {
+      const { job } = await post<{ job: { jobId: string } }>(`/api/forge/runs/${encodeURIComponent(run.runId)}/merge`, {
+        quant: tuneQuant,
+      });
+      return `Merge job ${job.jobId} queued for ${run.runId} (${tuneQuant}).`;
+    });
+
+  const evaluateRun = () =>
+    act(async () => {
+      if (!evalRun) return;
+      const result = await post<{ evalReportId: string }>(`/api/forge/runs/${encodeURIComponent(evalRun.runId)}/evaluate`, {
+        backend: tuneBackend,
+        ...evalForm,
+      });
+      setLastEvalReportId((prev) => ({ ...prev, [evalRun.runId]: result.evalReportId }));
+      setEvalRun(null);
+      return `Evaluation report ${result.evalReportId} stored for ${evalRun.runId}.`;
+    });
+
+  // ----- receipt-gated SelfForge actions --------------------------------------------------------
+
+  const openReceipt = (req: ReceiptRequest) => {
+    setReceiptJson('');
+    setReceipt(req);
   };
+
+  const previewPromote = () =>
+    act(async () => {
+      if (!promoteRun) return;
+      const run = promoteRun;
+      const body = { ...promoteForm };
+      const preview = await post<{ verdict: { eligible: boolean; reasons: GateReason[] }; terms: unknown; termsDigest: string }>(
+        `/api/forge/runs/${encodeURIComponent(run.runId)}/promote`,
+        { ...body, preview: true },
+      );
+      setPromoteRun(null);
+      openReceipt({
+        title: `Promote ${run.runId}`,
+        terms: preview.terms,
+        termsDigest: preview.termsDigest,
+        verdict: preview.verdict,
+        confirmLabel: 'Verify Receipt & Promote',
+        submit: async (decisionReceipt) => {
+          const result = await post<{ generation: Generation }>(`/api/forge/runs/${encodeURIComponent(run.runId)}/promote`, {
+            ...body,
+            decisionReceipt,
+          });
+          onStatus(`Promoted ${run.runId} to generation ${result.generation.generationId}.`);
+        },
+      });
+      return preview.verdict.eligible ? 'Promotion gate passed; sign the exact terms.' : 'Promotion gate blocked; see reasons.';
+    });
+
+  const previewRollback = (gen: Generation) =>
+    act(async () => {
+      const preview = await post<{ terms: unknown; termsDigest: string }>('/api/forge/rollback', {
+        targetGenerationId: gen.generationId,
+        preview: true,
+      });
+      openReceipt({
+        title: `Roll back to ${gen.generationId}`,
+        terms: preview.terms,
+        termsDigest: preview.termsDigest,
+        confirmLabel: 'Verify Receipt & Roll Back',
+        submit: async (decisionReceipt) => {
+          await post('/api/forge/rollback', { targetGenerationId: gen.generationId, decisionReceipt });
+          onStatus(`Rolled back to generation ${gen.generationId}.`);
+        },
+      });
+      return 'Rollback terms prepared.';
+    });
+
+  const previewFreeze = () =>
+    act(async () => {
+      let suite: unknown;
+      try {
+        suite = JSON.parse(freezeForm.suiteJson);
+      } catch {
+        throw new Error('Suite must be valid JSON: {"suiteId", "cases": [...], "trials"}.');
+      }
+      const body = { baselineModelDir: freezeForm.baselineModelDir.trim(), profileModelId: freezeForm.profileModelId, suite };
+      const preview = await post<{ terms: unknown | null; termsDigest: string | null }>('/api/forge/baseline/freeze', {
+        ...body,
+        preview: true,
+      });
+      setFreezeOpen(false);
+      const submit = async (decisionReceipt?: unknown) => {
+        const result = await post<{ generation: Generation }>('/api/forge/baseline/freeze', {
+          ...body,
+          ...(decisionReceipt !== undefined ? { decisionReceipt } : {}),
+        });
+        onStatus(`Froze baseline generation ${result.generation.generationId}.`);
+      };
+      if (!preview.termsDigest) {
+        // First freeze: there is no active generation to replace, so no receipt is required.
+        await submit();
+        await loadAll();
+        return undefined;
+      }
+      openReceipt({
+        title: 'Re-freeze baseline',
+        terms: preview.terms,
+        termsDigest: preview.termsDigest,
+        confirmLabel: 'Verify Receipt & Freeze',
+        submit,
+      });
+      return 'Re-freeze terms prepared; a receipt is required to replace the active baseline.';
+    });
+
+  const submitReceipt = () =>
+    act(async () => {
+      if (!receipt) return;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(receiptJson);
+      } catch {
+        throw new Error('Paste a valid signed DecisionReceipt JSON object.');
+      }
+      await receipt.submit(parsed);
+      setReceipt(null);
+      await loadAll();
+    });
+
+  // ----- render ---------------------------------------------------------------------------------
+
+  const localSupported = hardware?.trainingSupport.localSupported ?? false;
+  const trainableBackends = (hardware?.trainingSupport.supportedBackends ?? []).filter((b) => b !== 'notebook-only');
+  const trainingGrants = activeGrants.filter((g) => g.purpose === 'local-training' && g.datasetId === trainDatasetId);
+  const notebookGrants = activeGrants.filter((g) => g.purpose === 'notebook-export' && g.datasetId === nbDatasetId);
+  const busy = saving || loading;
 
   return (
     <div className="space-y-4">
+      {/* Hardware ------------------------------------------------------------------------------ */}
       <section className="wb-panel rounded-xl border p-5" aria-labelledby="forge-hw-heading">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Flame size={16} style={{ color: 'var(--wb-accent)' }} aria-hidden="true" />
             <h3 id="forge-hw-heading" className="text-sm font-semibold">
-              Forge Studio — Hardware Auto-Profiler &amp; Local LLM Studio
+              Forge Studio — Hardware Profile &amp; Local Model Studio
             </h3>
           </div>
+          <button type="button" className="wb-btn" disabled={loading} onClick={() => void loadAll()}>
+            <RefreshCw size={13} aria-hidden="true" />
+            {loading ? 'Loading…' : 'Refresh'}
+          </button>
+        </div>
+
+        {hardware && (
+          <>
+            <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="wb-panel-alt rounded-lg border p-3">
+                <div className="wb-muted flex items-center gap-1 text-[11px] uppercase">
+                  <Cpu size={12} aria-hidden="true" /> Profile
+                </div>
+                <div className="mt-1 text-xs font-semibold">{hardware.hardwareClass}</div>
+                <div className="wb-muted mt-0.5 text-[11px]">{hardware.gpuModel}</div>
+              </div>
+              <div className="wb-panel-alt rounded-lg border p-3">
+                <div className="wb-muted text-[11px] uppercase">Safe Memory Budget</div>
+                <div className="mt-1 text-xs font-semibold">
+                  {hardware.recommendedVramBudgetMb} / {hardware.totalRamMb} MB
+                </div>
+                <div className="wb-muted mt-0.5 text-[11px]">
+                  {hardware.budgetSource === 'estimated' ? 'Estimated (not measured)' : 'Measured'} ·{' '}
+                  {hardware.unifiedMemory ? 'unified' : 'discrete'}
+                </div>
+              </div>
+              <div className="wb-panel-alt rounded-lg border p-3">
+                <div className="wb-muted text-[11px] uppercase">Inference Backends</div>
+                <div className="mt-1 text-xs font-semibold">{hardware.inferenceBackends.join(', ') || 'none'}</div>
+                <div className="wb-muted mt-0.5 text-[11px]">Default: {hardware.defaultInferenceBackend}</div>
+              </div>
+              <div className="wb-panel-alt rounded-lg border p-3">
+                <div className="wb-muted text-[11px] uppercase">Local Training</div>
+                <div className="mt-1 text-xs font-semibold">
+                  {localSupported ? hardware.trainingSupport.supportedBackends.join(', ') : 'Notebook export only'}
+                </div>
+                <div className="wb-muted mt-0.5 text-[11px]">
+                  uv {hardware.probe?.uvAvailable ? 'found' : 'not found'} · never a silent cloud fallback
+                </div>
+              </div>
+            </div>
+            {!localSupported && hardware.trainingSupport.unsupportedReason && (
+              <p role="status" className="mt-3 flex items-start gap-2 rounded-lg border px-3 py-2 text-xs" style={{ borderColor: 'var(--wb-warn)' }}>
+                <ShieldAlert size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
+                <span>{hardware.trainingSupport.unsupportedReason}</span>
+              </p>
+            )}
+            {hardware.probe && hardware.probe.probeErrors.length > 0 && (
+              <details className="wb-muted mt-2 text-[11px]">
+                <summary>Probe warnings ({hardware.probe.probeErrors.length})</summary>
+                <ul className="mt-1 list-disc pl-5">
+                  {hardware.probe.probeErrors.map((e) => (
+                    <li key={e}>{e}</li>
+                  ))}
+                </ul>
+              </details>
+            )}
+            {!hardware.trustedSignerConfigured && (
+              <p role="status" className="mt-2 rounded border px-2 py-1.5 text-xs" style={{ borderColor: 'var(--wb-warn)' }}>
+                No trusted receipt signer is configured: SelfForge promotion and rollback will be refused. Set{' '}
+                <code>AGENT_OS_WORKBENCH_TRUSTED_SIGNERS</code> and restart the Panel.
+              </p>
+            )}
+          </>
+        )}
+      </section>
+
+      {/* Grants & capture ---------------------------------------------------------------------- */}
+      <section className="wb-panel rounded-xl border p-5" aria-labelledby="forge-grants-heading">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 id="forge-grants-heading" className="flex items-center gap-2 text-sm font-semibold">
+            <KeyRound size={15} aria-hidden="true" /> Data Grants &amp; Background Capture
+          </h3>
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              className="wb-btn"
-              disabled={saving || loading}
-              onClick={toggleCapture}
-            >
-              {captureEnabled ? 'Capture: ON (Local Only)' : 'Capture: OFF (Default)'}
+            <span className="wb-badge" aria-live="polite">
+              Capture {hardware?.capture.enabled ? 'ON' : 'OFF'} · {hardware?.capture.queuedCount ?? 0} queued
+            </span>
+            <button type="button" className="wb-btn" disabled={busy} onClick={() => void toggleCapture()}>
+              {hardware?.capture.enabled ? 'Disable capture' : 'Enable capture'}
             </button>
-            <button
-              type="button"
-              className="wb-btn"
-              disabled={loading}
-              onClick={() => void loadAll()}
-            >
-              <RefreshCw size={13} aria-hidden="true" />
-              Refresh
+            <button type="button" className="wb-btn" disabled={busy || !hardware?.capture.queuedCount} onClick={() => void flushCapture()}>
+              Flush
             </button>
           </div>
         </div>
         <p className="wb-muted mt-1 text-xs">
-          Background capture is strictly opt-in (OFF by default), stores data inside gitignored <code>.agent-os/forge/</code>, and never grants training, provider-reuse, or export rights.
+          Capture is off by default, needs an active <code>background-capture</code> grant, stays in the gitignored{' '}
+          <code>.agent-os/forge/</code> folder, and never grants training or export rights on its own.
         </p>
 
-        {hardware && (
-          <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4" aria-describedby="forge-hw-table">
-            <div className="wb-panel-alt rounded-lg border p-3">
-              <div className="wb-muted flex items-center gap-1 text-[11px] uppercase">
-                <Cpu size={12} aria-hidden="true" /> Profile
-              </div>
-              <div className="mt-1 text-xs font-semibold">{hardware.hardwareClass}</div>
-              <div className="wb-muted mt-0.5 text-[11px]">{hardware.gpuModel}</div>
-            </div>
-            <div className="wb-panel-alt rounded-lg border p-3">
-              <div className="wb-muted text-[11px] uppercase">Safe Memory Budget</div>
-              <div className="mt-1 text-xs font-semibold">
-                {hardware.recommendedVramBudgetMb} / {hardware.totalRamMb} MB
-              </div>
-              <div className="wb-muted mt-0.5 text-[11px]">
-                {hardware.reservedOsHeadroomMb} MB OS headroom ({hardware.unifiedMemory ? 'unified' : 'discrete'})
-              </div>
-            </div>
-            <div className="wb-panel-alt rounded-lg border p-3">
-              <div className="wb-muted text-[11px] uppercase">Inference Backends</div>
-              <div className="mt-1 text-xs font-semibold">{hardware.inferenceBackends.join(', ')}</div>
-              <div className="wb-muted mt-0.5 text-[11px]">Default: {hardware.defaultInferenceBackend}</div>
-            </div>
-            <div className="wb-panel-alt rounded-lg border p-3">
-              <div className="wb-muted text-[11px] uppercase">Local Training</div>
-              <div className="mt-1 text-xs font-semibold">
-                {hardware.trainingSupport.localSupported ? hardware.trainingSupport.preferredBackend : 'Notebook Only'}
-              </div>
-              <div className="wb-muted mt-0.5 text-[11px]">Never silent cloud fallback</div>
-            </div>
-          </div>
-        )}
-
-        {hardware && !hardware.trainingSupport.localSupported && hardware.trainingSupport.unsupportedReason && (
-          <div
-            role="status"
-            aria-live="polite"
-            className="mt-3 flex items-start gap-2 rounded-lg border px-3 py-2 text-xs"
-            style={{ borderColor: 'var(--wb-warn, #d97706)' }}
-          >
-            <ShieldAlert size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
-            <span>{hardware.trainingSupport.unsupportedReason}</span>
-          </div>
-        )}
-
-        {hardware && (
-          <table id="forge-hw-table" className="sr-only">
-            <caption>Hardware profile summary</caption>
-            <tbody>
-              <tr><th>Class</th><td>{hardware.hardwareClass}</td></tr>
-              <tr><th>Safe Budget MB</th><td>{hardware.recommendedVramBudgetMb}</td></tr>
-              <tr><th>Total RAM MB</th><td>{hardware.totalRamMb}</td></tr>
-              <tr><th>Local Training Supported</th><td>{hardware.trainingSupport.localSupported ? 'Yes' : 'No'}</td></tr>
-            </tbody>
-          </table>
-        )}
-      </section>
-
-      <div className="grid gap-4 lg:grid-cols-2">
-        <section className="wb-panel rounded-xl border p-5" aria-labelledby="forge-ds-heading">
-          <div className="flex items-center gap-2">
-            <Database size={15} aria-hidden="true" />
-            <h3 id="forge-ds-heading" className="text-sm font-semibold">Dataset Compiler &amp; Inspector</h3>
-          </div>
-          <div className="mt-3 flex flex-wrap items-center gap-2">
-            <label htmlFor="forge-format-select" className="sr-only">Dataset format</label>
-            <select
-              id="forge-format-select"
-              className="wb-input"
-              value={exportFormat}
-              onChange={(e) => setExportFormat(e.target.value as 'sft' | 'dpo' | 'grpo')}
-            >
-              <option value="sft">SFT (ChatML JSONL)</option>
-              <option value="dpo">DPO (Chosen / Rejected)</option>
-              <option value="grpo">GRPO (Approved Verifier ID)</option>
+        <div className="mt-3 grid gap-2 sm:grid-cols-3">
+          <Field label="Purpose">
+            <select className={inputClass} value={grantPurpose} onChange={(e) => setGrantPurpose(e.target.value as GrantPurpose)}>
+              <option value="background-capture">background-capture</option>
+              <option value="local-training">local-training</option>
+              <option value="notebook-export">notebook-export</option>
+              <option value="provider-reuse">provider-reuse</option>
             </select>
-            <button
-              type="button"
-              className="wb-btn"
-              disabled={saving || loading}
-              onClick={() => void handleExportRepo()}
-            >
-              Compile Repo Dataset
-            </button>
-          </div>
-          <div className="mt-3 overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead>
-                <tr className="wb-muted border-b">
-                  <th className="py-1.5 pr-2">Dataset</th>
-                  <th className="py-1.5 pr-2">Formats</th>
-                  <th className="py-1.5">Rows</th>
-                </tr>
-              </thead>
-              <tbody>
-                {datasets.length === 0 ? (
-                  <tr>
-                    <td colSpan={3} className="wb-muted py-3">No local datasets compiled yet.</td>
-                  </tr>
-                ) : (
-                  datasets.map((ds) => (
-                    <tr key={ds.datasetId} tabIndex={0} className="border-b last:border-b-0">
-                      <td className="py-1.5 pr-2 font-mono">{ds.datasetId}</td>
-                      <td className="py-1.5 pr-2">{ds.formats.join(', ')}</td>
-                      <td className="py-1.5">
-                        SFT:{ds.rowCounts.sft} DPO:{ds.rowCounts.dpo} GRPO:{ds.rowCounts.grpo}
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
-        </section>
-
-        <section className="wb-panel rounded-xl border p-5" aria-labelledby="forge-tune-heading">
-          <div className="flex items-center gap-2">
-            <Download size={15} aria-hidden="true" />
-            <h3 id="forge-tune-heading" className="text-sm font-semibold">Notebook Export, Quantize &amp; Qualify</h3>
-          </div>
-          <div className="mt-3 space-y-2.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <label htmlFor="forge-base-model" className="sr-only">Base model</label>
-              <input
-                id="forge-base-model"
-                className="wb-input flex-1"
-                value={baseModel}
-                onChange={(e) => setBaseModel(e.target.value)}
-                placeholder="Qwen/Qwen3-8B"
-              />
-              <label htmlFor="forge-quant-select" className="sr-only">Quantization format</label>
-              <select
-                id="forge-quant-select"
-                className="wb-input"
-                value={quantFormat}
-                onChange={(e) => setQuantFormat(e.target.value as 'IQ4_XS' | 'Q4_K_M' | 'Q8_0' | 'BF16')}
-              >
-                <option value="IQ4_XS">IQ4_XS</option>
-                <option value="Q4_K_M">Q4_K_M</option>
-                <option value="Q8_0">Q8_0</option>
-                <option value="BF16">BF16</option>
+          </Field>
+          <Field label="Eligible sources (comma-separated, * for all)">
+            <input className={inputClass} value={grantSources} onChange={(e) => setGrantSources(e.target.value)} placeholder="src, docs" />
+          </Field>
+          {DATA_BOUND_PURPOSES.has(grantPurpose) && (
+            <Field label="Bound dataset">
+              <select className={inputClass} value={grantDatasetId} onChange={(e) => setGrantDatasetId(e.target.value)}>
+                <option value="">Select dataset…</option>
+                {allDatasets.map((d) => (
+                  <option key={d.datasetId} value={d.datasetId}>
+                    {d.datasetId} ({shortDigest(d.manifestDigest)})
+                  </option>
+                ))}
               </select>
-              <button type="button" className="wb-btn" disabled={saving || loading} onClick={() => void handleQuantizePlan()}>
-                Check Memory
-              </button>
-            </div>
-            {quantResult && <div className="wb-muted text-xs" aria-live="polite">{quantResult}</div>}
-
-            <div className="flex flex-wrap items-center gap-2">
-              <label htmlFor="forge-nb-target" className="sr-only">Notebook target</label>
-              <select
-                id="forge-nb-target"
-                className="wb-input"
-                value={notebookTarget}
-                onChange={(e) => setNotebookTarget(e.target.value as 'colab' | 'kaggle')}
-              >
-                <option value="colab">Google Colab</option>
-                <option value="kaggle">Kaggle</option>
-              </select>
-              <label htmlFor="forge-nb-recipe" className="sr-only">Recipe</label>
-              <select
-                id="forge-nb-recipe"
-                className="wb-input"
-                value={notebookRecipe}
-                onChange={(e) => setNotebookRecipe(e.target.value as 'sft-qlora' | 'sft-lora' | 'dpo-lora' | 'grpo-lora')}
-              >
-                <option value="sft-qlora">SFT QLoRA</option>
-                <option value="sft-lora">SFT LoRA</option>
-                <option value="dpo-lora">DPO LoRA</option>
-                <option value="grpo-lora">GRPO LoRA</option>
-              </select>
-              <button type="button" className="wb-btn" disabled={saving || loading} onClick={() => void handleGenerateNotebook()}>
-                Generate Notebook
-              </button>
-            </div>
-            {notebookFilename && <div className="wb-muted text-xs" aria-live="polite">Ready (synthetic default): <code>{notebookFilename}</code></div>}
-
-            <div className="flex flex-wrap items-center gap-2 pt-1">
-              <button type="button" className="wb-btn" disabled={saving || loading} onClick={() => void handleQualify()}>
-                <Play size={13} aria-hidden="true" />
-                Run 20-Task Qualifier
-              </button>
-              <button type="button" className="wb-btn" onClick={() => setPromoteModalOpen(true)}>
-                Promotion Gate
-              </button>
-            </div>
-            {qualifyResult && <div className="text-xs font-medium" aria-live="polite">{qualifyResult}</div>}
-          </div>
-        </section>
-      </div>
-
-      <section className="wb-panel rounded-xl border p-5" aria-labelledby="forge-runs-heading">
-        <h3 id="forge-runs-heading" className="text-sm font-semibold">Training Runs &amp; Live Telemetry</h3>
-        <div className="mt-2 space-y-2" aria-live="polite">
-          {runs.length === 0 ? (
-            <p className="wb-muted text-xs">No local training runs yet.</p>
-          ) : (
-            runs.map((run) => (
-              <div key={run.runId} className="wb-panel-alt flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs">
-                <div>
-                  <span className="font-mono font-semibold">{run.runId}</span>
-                  <span className="wb-muted ml-2">{run.baseModel} · {run.backend}</span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <span className="wb-badge">{run.status === 'running' ? 'TRAINING' : run.status.toUpperCase()}</span>
-                  {run.status === 'running' && (
-                    <button type="button" className="wb-btn" onClick={() => void handleCancelRun(run.runId)}>
-                      <Square size={12} aria-hidden="true" />
-                      Cancel
-                    </button>
-                  )}
-                </div>
-              </div>
-            ))
+            </Field>
+          )}
+          {grantPurpose === 'local-training' && (
+            <>
+              <Field label="Pin base model (optional)">
+                <input className={inputClass} value={grantBaseModel} onChange={(e) => setGrantBaseModel(e.target.value)} placeholder="Qwen/Qwen3-8B" />
+              </Field>
+              <Field label="Pin recipe (optional)">
+                <select className={inputClass} value={grantRecipe} onChange={(e) => setGrantRecipe(e.target.value)}>
+                  <option value="">Any</option>
+                  <option value="sft-lora">sft-lora</option>
+                  <option value="sft-qlora">sft-qlora</option>
+                </select>
+              </Field>
+            </>
           )}
         </div>
+        <div className="mt-2 flex justify-end">
+          <button type="button" className="wb-btn wb-btn-accent" disabled={busy} onClick={() => void issueGrant()}>
+            Issue grant
+          </button>
+        </div>
+
+        <div className="mt-3 overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <caption className="sr-only">Forge data grants for the active workspace</caption>
+            <thead className="wb-muted text-[11px] uppercase">
+              <tr>
+                <th scope="col" className="py-1 pr-2">Grant</th>
+                <th scope="col" className="py-1 pr-2">Purpose</th>
+                <th scope="col" className="py-1 pr-2">Sources</th>
+                <th scope="col" className="py-1 pr-2">Dataset</th>
+                <th scope="col" className="py-1 pr-2">Status</th>
+                <th scope="col" className="py-1">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {grants.length === 0 && (
+                <tr>
+                  <td colSpan={6} className="wb-muted py-2">No grants issued.</td>
+                </tr>
+              )}
+              {grants.map((g) => (
+                <tr key={g.grantId} className="border-t" style={{ borderColor: 'var(--wb-border)' }}>
+                  <td className="py-1.5 pr-2 font-mono text-[11px]">{g.grantId.slice(0, 12)}</td>
+                  <td className="py-1.5 pr-2">{g.purpose}</td>
+                  <td className="py-1.5 pr-2">{g.eligibleSources.join(', ')}</td>
+                  <td className="py-1.5 pr-2 font-mono text-[11px]">{g.datasetId ?? '—'}</td>
+                  <td className="py-1.5 pr-2">
+                    {g.revokedAt ? `revoked (${g.revocationReason ?? 'owner'})` : Date.parse(g.expiresAt) <= Date.now() ? 'expired' : 'active'}
+                  </td>
+                  <td className="py-1.5">
+                    {!g.revokedAt && (
+                      <div className="flex gap-1">
+                        <button type="button" className="wb-btn px-2 py-0.5" disabled={busy} onClick={() => void revokeGrant(g, false)}>
+                          Revoke
+                        </button>
+                        <button type="button" className="wb-btn px-2 py-0.5" disabled={busy} onClick={() => void revokeGrant(g, true)}>
+                          Revoke + withdraw data
+                        </button>
+                      </div>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       </section>
 
-      {promoteModalOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="forge-promote-title"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
-        >
-          <div className="wb-panel w-full max-w-md rounded-xl border p-5">
-            <h4 id="forge-promote-title" className="text-sm font-semibold">SelfForge Zero-Regression Promotion</h4>
-            <p className="wb-muted mt-2 text-xs">
-              Promotion requires a frozen 20-task qualification report with zero required-case regressions and a verified <code>DecisionReceipt</code> from a configured trusted signer (<code>AGENT_OS_WORKBENCH_TRUSTED_SIGNERS</code>).
-            </p>
-            <div className="mt-4 flex justify-end gap-2">
-              <button type="button" className="wb-btn" onClick={() => setPromoteModalOpen(false)}>
-                Close
-              </button>
-            </div>
+      {/* Datasets ------------------------------------------------------------------------------ */}
+      <section className="wb-panel rounded-xl border p-5" aria-labelledby="forge-ds-heading">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 id="forge-ds-heading" className="flex items-center gap-2 text-sm font-semibold">
+            <Database size={15} aria-hidden="true" /> Datasets
+          </h3>
+          <div className="flex items-center gap-2">
+            <label className="flex items-center gap-1 text-xs">
+              <input type="checkbox" checked={includeGitHistory} onChange={(e) => setIncludeGitHistory(e.target.checked)} />
+              Include git history
+            </label>
+            <button type="button" className="wb-btn wb-btn-accent" disabled={busy} onClick={() => void compileRepoDataset()}>
+              Compile from repository
+            </button>
           </div>
         </div>
+        <p className="wb-muted mt-1 text-xs">
+          Compiled and captured rows start without training rights. <strong>Permit</strong> records your approval for local
+          training and notebook export, re-digests the dataset, and then needs a fresh data-bound grant.
+        </p>
+        <div className="mt-3 overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <caption className="sr-only">Compiled Forge datasets</caption>
+            <thead className="wb-muted text-[11px] uppercase">
+              <tr>
+                <th scope="col" className="py-1 pr-2">Dataset</th>
+                <th scope="col" className="py-1 pr-2">Created</th>
+                <th scope="col" className="py-1 pr-2">Rows</th>
+                <th scope="col" className="py-1 pr-2">Digest</th>
+                <th scope="col" className="py-1">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {datasets.data.length === 0 && (
+                <tr>
+                  <td colSpan={5} className="wb-muted py-2">No datasets compiled yet.</td>
+                </tr>
+              )}
+              {datasets.data.map((d) => (
+                <tr key={d.datasetId} className="border-t" style={{ borderColor: 'var(--wb-border)' }}>
+                  <td className="py-1.5 pr-2 font-mono text-[11px]">{d.datasetId}</td>
+                  <td className="py-1.5 pr-2">{new Date(d.createdAt).toLocaleString()}</td>
+                  <td className="py-1.5 pr-2">
+                    {Object.entries(d.rowCounts)
+                      .map(([k, v]) => `${k} ${v}`)
+                      .join(' · ')}
+                  </td>
+                  <td className="py-1.5 pr-2 font-mono text-[11px]">{shortDigest(d.manifestDigest)}</td>
+                  <td className="py-1.5">
+                    <div className="flex gap-1">
+                      <button type="button" className="wb-btn px-2 py-0.5" disabled={busy} onClick={() => void permitDataset(d)}>
+                        Permit training
+                      </button>
+                      <button type="button" className="wb-btn px-2 py-0.5" onClick={() => void copyDigest(d.manifestDigest)}>
+                        Copy digest
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <Pager page={datasets.page} total={datasets.total} label="Datasets" onPage={setDatasetPage} />
+      </section>
+
+      {/* Notebook export ----------------------------------------------------------------------- */}
+      <section className="wb-panel rounded-xl border p-5" aria-labelledby="forge-nb-heading">
+        <h3 id="forge-nb-heading" className="flex items-center gap-2 text-sm font-semibold">
+          <Download size={15} aria-hidden="true" /> Notebook Export (Colab / Kaggle)
+        </h3>
+        <div className="mt-3 grid gap-2 sm:grid-cols-3">
+          <Field label="Target">
+            <select className={inputClass} value={nbTarget} onChange={(e) => setNbTarget(e.target.value as 'colab' | 'kaggle')}>
+              <option value="colab">Colab</option>
+              <option value="kaggle">Kaggle</option>
+            </select>
+          </Field>
+          <Field label="Recipe">
+            <select className={inputClass} value={nbRecipe} onChange={(e) => setNbRecipe(e.target.value)}>
+              <option value="sft-lora">sft-lora</option>
+              <option value="sft-qlora">sft-qlora</option>
+              <option value="dpo-lora">dpo-lora</option>
+              <option value="grpo-lora">grpo-lora</option>
+            </select>
+          </Field>
+          <Field label="Base model">
+            <input className={inputClass} value={nbModel} onChange={(e) => setNbModel(e.target.value)} />
+          </Field>
+          <Field label="Data">
+            <select className={inputClass} value={nbMode} onChange={(e) => setNbMode(e.target.value as 'synthetic' | 'dataset')}>
+              <option value="synthetic">Synthetic sample only</option>
+              <option value="dataset">Embed a granted dataset</option>
+            </select>
+          </Field>
+          {nbMode === 'dataset' && (
+            <>
+              <Field label="Dataset">
+                <select className={inputClass} value={nbDatasetId} onChange={(e) => setNbDatasetId(e.target.value)}>
+                  <option value="">Select dataset…</option>
+                  {allDatasets.map((d) => (
+                    <option key={d.datasetId} value={d.datasetId}>
+                      {d.datasetId}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <Field label="notebook-export grant">
+                <select className={inputClass} value={nbGrantId} onChange={(e) => setNbGrantId(e.target.value)}>
+                  <option value="">Select grant…</option>
+                  {notebookGrants.map((g) => (
+                    <option key={g.grantId} value={g.grantId}>
+                      {g.grantId.slice(0, 12)}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            </>
+          )}
+        </div>
+        <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
+          {nbDownload && (
+            <a className="wb-btn" href={nbDownload.href} download={nbDownload.filename} title={`sha256 ${nbDownload.sha256}`}>
+              <Download size={13} aria-hidden="true" /> {nbDownload.filename}
+            </a>
+          )}
+          <button type="button" className="wb-btn wb-btn-accent" disabled={busy} onClick={() => void exportNotebook()}>
+            Generate notebook
+          </button>
+        </div>
+      </section>
+
+      {/* Tune, quantize & qualify -------------------------------------------------------------- */}
+      <section className="wb-panel rounded-xl border p-5" aria-labelledby="forge-tune-heading">
+        <h3 id="forge-tune-heading" className="text-sm font-semibold">Runtime Profile, Memory Check &amp; Qualification</h3>
+        <div className="mt-3 grid gap-2 sm:grid-cols-5">
+          <Field label="Model ID">
+            <input className={inputClass} value={tuneModel} onChange={(e) => setTuneModel(e.target.value)} />
+          </Field>
+          <Field label="Backend">
+            <select className={inputClass} value={tuneBackend} onChange={(e) => setTuneBackend(e.target.value as (typeof CHAT_BACKENDS)[number])}>
+              {CHAT_BACKENDS.map((b) => (
+                <option key={b} value={b}>{b}</option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Quantization">
+            <select className={inputClass} value={tuneQuant} onChange={(e) => setTuneQuant(e.target.value as (typeof QUANT_FORMATS)[number])}>
+              {QUANT_FORMATS.map((q) => (
+                <option key={q} value={q}>{q}</option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Context tokens">
+            <input className={inputClass} type="number" min={512} max={262144} value={tuneContext} onChange={(e) => setTuneContext(Number(e.target.value))} />
+          </Field>
+          <Field label="Parameters (billions)">
+            <input className={inputClass} type="number" min={0.05} step={0.1} value={tuneParamsB} onChange={(e) => setTuneParamsB(e.target.value)} />
+          </Field>
+        </div>
+        <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
+          {quantResult && (
+            <span className="wb-muted text-xs" role="status">
+              {quantResult}
+            </span>
+          )}
+          <button type="button" className="wb-btn" disabled={busy || !Number.isFinite(paramsBillions)} onClick={() => void checkMemory()}>
+            Check memory
+          </button>
+          <button type="button" className="wb-btn wb-btn-accent" disabled={busy} onClick={() => void saveProfile()}>
+            Save profile
+          </button>
+        </div>
+        {profiles.length > 0 && (
+          <ul className="mt-2 space-y-1 text-xs">
+            {profiles.map((p) => (
+              <li key={p.modelId} className="wb-panel-alt rounded border px-2 py-1">
+                <strong>{p.modelId}</strong> · {p.backend} · {p.quant} · ctx {p.contextTokens} ·{' '}
+                <span className="font-mono text-[11px]">{shortDigest(p.profileDigest)}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+
+        <h4 className="mt-4 text-xs font-semibold">20-task tool-call qualification (loopback model server)</h4>
+        <div className="mt-2 grid gap-2 sm:grid-cols-3">
+          <Field label="Base URL (loopback, without /v1)">
+            <input className={inputClass} value={qualBaseUrl} onChange={(e) => setQualBaseUrl(e.target.value)} />
+          </Field>
+          <Field label="Served model name">
+            <input className={inputClass} value={qualModel} onChange={(e) => setQualModel(e.target.value)} placeholder={tuneModel} />
+          </Field>
+          <Field label="Backend">
+            <select className={inputClass} value={qualBackend} onChange={(e) => setQualBackend(e.target.value as (typeof CHAT_BACKENDS)[number])}>
+              {CHAT_BACKENDS.map((b) => (
+                <option key={b} value={b}>{b}</option>
+              ))}
+            </select>
+          </Field>
+        </div>
+        <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
+          {qualResult && (
+            <span className="text-xs" role="status">
+              {qualResult}
+            </span>
+          )}
+          <button type="button" className="wb-btn wb-btn-accent" disabled={busy || !qualBaseUrl.trim() || !qualModel.trim()} onClick={() => void qualify()}>
+            Run qualification
+          </button>
+        </div>
+        {qualifications.length > 0 && (
+          <ul className="mt-2 space-y-1 text-xs">
+            {qualifications.map((q) => (
+              <li key={q.reportId} className="wb-panel-alt rounded border px-2 py-1">
+                <span className="font-mono text-[11px]">{q.reportId}</span> · {q.endpoint} · {q.passedTasks}/{q.totalTasks} · safety{' '}
+                {q.safetyControlsPassed}/{q.safetyControlsTotal} · {q.qualifiedForAutonomousWorktrees ? 'qualified' : 'not qualified'}
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      {/* Training ------------------------------------------------------------------------------ */}
+      <section className="wb-panel rounded-xl border p-5" aria-labelledby="forge-train-heading">
+        <h3 id="forge-train-heading" className="flex items-center gap-2 text-sm font-semibold">
+          <Play size={15} aria-hidden="true" /> Local Training
+        </h3>
+        {!localSupported && (
+          <p className="wb-muted mt-1 text-xs" role="status">
+            Local training is not available on this machine. Use Notebook Export instead.
+          </p>
+        )}
+        <fieldset disabled={!localSupported || busy} className="mt-3 grid gap-2 sm:grid-cols-4">
+          <legend className="sr-only">Start a training run</legend>
+          <Field label="Dataset">
+            <select
+              className={inputClass}
+              value={trainDatasetId}
+              onChange={(e) => {
+                setTrainDatasetId(e.target.value);
+                setTrainGrantId('');
+              }}
+            >
+              <option value="">Select dataset…</option>
+              {allDatasets.map((d) => (
+                <option key={d.datasetId} value={d.datasetId}>
+                  {d.datasetId} ({shortDigest(d.manifestDigest)})
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="local-training grant">
+            <select className={inputClass} value={trainGrantId} onChange={(e) => setTrainGrantId(e.target.value)}>
+              <option value="">Select grant…</option>
+              {trainingGrants.map((g) => (
+                <option key={g.grantId} value={g.grantId}>
+                  {g.grantId.slice(0, 12)}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Base model">
+            <input className={inputClass} value={trainModel} onChange={(e) => setTrainModel(e.target.value)} />
+          </Field>
+          <Field label="Backend">
+            <select className={inputClass} value={trainBackend} onChange={(e) => setTrainBackend(e.target.value)}>
+              {trainableBackends.map((b) => (
+                <option key={b} value={b}>{b}</option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Method">
+            <select className={inputClass} value={trainMethod} onChange={(e) => setTrainMethod(e.target.value as 'LoRA' | 'QLoRA')}>
+              <option value="LoRA">LoRA</option>
+              <option value="QLoRA">QLoRA</option>
+            </select>
+          </Field>
+          <Field label="Epochs">
+            <input className={inputClass} type="number" min={1} max={20} value={trainEpochs} onChange={(e) => setTrainEpochs(Number(e.target.value))} />
+          </Field>
+          <Field label="LoRA rank">
+            <input className={inputClass} type="number" min={1} max={256} value={trainRank} onChange={(e) => setTrainRank(Number(e.target.value))} />
+          </Field>
+          <Field label="Learning rate">
+            <input className={inputClass} value={trainLr} onChange={(e) => setTrainLr(e.target.value)} />
+          </Field>
+        </fieldset>
+        <div className="mt-2 flex justify-end">
+          <button type="button" className="wb-btn wb-btn-accent" disabled={!localSupported || busy} onClick={() => void startTraining()}>
+            <Play size={13} aria-hidden="true" /> Start training
+          </button>
+        </div>
+
+        <div className="mt-4 overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <caption className="sr-only">Training runs</caption>
+            <thead className="wb-muted text-[11px] uppercase">
+              <tr>
+                <th scope="col" className="py-1 pr-2">Run</th>
+                <th scope="col" className="py-1 pr-2">Model</th>
+                <th scope="col" className="py-1 pr-2">Status</th>
+                <th scope="col" className="py-1 pr-2">Last step</th>
+                <th scope="col" className="py-1">Actions</th>
+              </tr>
+            </thead>
+            <tbody aria-live="polite">
+              {runs.data.length === 0 && (
+                <tr>
+                  <td colSpan={5} className="wb-muted py-2">No training runs yet.</td>
+                </tr>
+              )}
+              {runs.data.map((listed) => {
+                const run = streams[listed.runId] ?? listed;
+                const last = run.telemetry[run.telemetry.length - 1];
+                const terminal = TERMINAL_STATUSES.has(run.status);
+                return (
+                  <tr key={run.runId} className="border-t align-top" style={{ borderColor: 'var(--wb-border)' }}>
+                    <td className="py-1.5 pr-2 font-mono text-[11px]">{run.runId}</td>
+                    <td className="py-1.5 pr-2">
+                      {run.baseModel}
+                      <div className="wb-muted text-[11px]">{run.backend}</div>
+                    </td>
+                    <td className="py-1.5 pr-2">
+                      <span className="wb-badge">{run.status}</span>
+                      {(run.error || run.unsupportedReason) && (
+                        <div className="mt-1 text-[11px]" style={{ color: 'var(--wb-danger)' }}>
+                          {run.error ?? run.unsupportedReason}
+                        </div>
+                      )}
+                    </td>
+                    <td className="py-1.5 pr-2">
+                      {last ? `step ${last.step} · loss ${last.loss.toFixed(4)} · ${Math.round(last.tokensPerSec)} tok/s · ${last.memoryMb} MB` : '—'}
+                    </td>
+                    <td className="py-1.5">
+                      <div className="flex flex-wrap gap-1">
+                        {!terminal && run.status !== 'cancelling' && (
+                          <button type="button" className="wb-btn px-2 py-0.5" disabled={busy} onClick={() => void cancelRun(run)}>
+                            <Square size={11} aria-hidden="true" /> Cancel
+                          </button>
+                        )}
+                        {run.status === 'completed' && (
+                          <>
+                            <button type="button" className="wb-btn px-2 py-0.5" disabled={busy} onClick={() => void mergeRun(run)}>
+                              Merge + {tuneQuant}
+                            </button>
+                            <button
+                              type="button"
+                              className="wb-btn px-2 py-0.5"
+                              disabled={busy || !selfForge?.baselineFrozen}
+                              title={selfForge?.baselineFrozen ? undefined : 'Freeze a baseline first'}
+                              onClick={() => setEvalRun(run)}
+                            >
+                              Evaluate
+                            </button>
+                            <button
+                              type="button"
+                              className="wb-btn px-2 py-0.5"
+                              disabled={busy || !selfForge?.baselineFrozen}
+                              onClick={() => {
+                                setPromoteForm((f) => ({ ...f, evalReportId: lastEvalReportId[run.runId] ?? f.evalReportId }));
+                                setPromoteRun(run);
+                              }}
+                            >
+                              <ShieldCheck size={11} aria-hidden="true" /> Promote
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+        <Pager page={runs.page} total={runs.total} label="Training runs" onPage={setRunPage} />
+      </section>
+
+      {/* SelfForge generations ----------------------------------------------------------------- */}
+      <section className="wb-panel rounded-xl border p-5" aria-labelledby="forge-sf-heading">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 id="forge-sf-heading" className="flex items-center gap-2 text-sm font-semibold">
+            <ShieldCheck size={15} aria-hidden="true" /> SelfForge Generations
+          </h3>
+          <button type="button" className="wb-btn" disabled={busy} onClick={() => setFreezeOpen(true)}>
+            {selfForge?.baselineFrozen ? 'Re-freeze baseline' : 'Freeze baseline'}
+          </button>
+        </div>
+        <p className="wb-muted mt-1 text-xs">
+          Promotion and rollback are gated by the frozen held-out suite, both qualification reports and a signed
+          DecisionReceipt over the exact server-computed terms.
+        </p>
+        {selfForge?.activeGeneration ? (
+          <div className="wb-panel-alt mt-3 rounded-lg border p-3 text-xs">
+            Active: <span className="font-mono">{selfForge.activeGeneration.generationId}</span> ({selfForge.activeGeneration.source}) ·
+            artifact <span className="font-mono">{shortDigest(selfForge.activeGeneration.artifactDigest)}</span> · state seq{' '}
+            {selfForge.stateSeq}
+            {selfForge.activeGeneration.reviewStatus === 'review_required' && (
+              <div className="mt-1" style={{ color: 'var(--wb-warn)' }}>
+                Review required: {selfForge.activeGeneration.reviewReasons.join('; ')}
+              </div>
+            )}
+          </div>
+        ) : (
+          <p className="wb-muted mt-3 text-xs">No baseline frozen yet.</p>
+        )}
+        {selfForge && selfForge.generationHistory.length > 0 && (
+          <ul className="mt-2 space-y-1 text-xs">
+            {selfForge.generationHistory.map((g) => (
+              <li key={g.generationId} className="flex flex-wrap items-center justify-between gap-2 rounded border px-2 py-1" style={{ borderColor: 'var(--wb-border)' }}>
+                <span>
+                  <span className="font-mono">{g.generationId}</span> · {g.source}
+                  {g.runId ? ` · run ${g.runId}` : ''} · {new Date(g.createdAt).toLocaleString()}
+                  {g.reviewStatus === 'review_required' ? ' · review required' : ''}
+                </span>
+                {g.generationId !== selfForge.activeGeneration?.generationId && (
+                  <button type="button" className="wb-btn px-2 py-0.5" disabled={busy} onClick={() => void previewRollback(g)}>
+                    <RotateCcw size={11} aria-hidden="true" /> Roll back
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      {/* Dialogs ------------------------------------------------------------------------------- */}
+      {evalRun && (
+        <Modal label={`Evaluate ${evalRun.runId}`} onClose={() => setEvalRun(null)}>
+          <p className="wb-muted mt-1 text-xs">
+            Serve the candidate artifact and the active baseline on loopback endpoints, qualify both first, then run the
+            frozen suite. Backend: {tuneBackend}.
+          </p>
+          <div className="mt-3 grid gap-2 sm:grid-cols-2">
+            {(
+              [
+                ['candidateBaseUrl', 'Candidate base URL'],
+                ['candidateModel', 'Candidate served model'],
+                ['baselineBaseUrl', 'Baseline base URL'],
+                ['baselineModel', 'Baseline served model'],
+              ] as const
+            ).map(([key, label]) => (
+              <Field key={key} label={label}>
+                <input className={inputClass} value={evalForm[key]} onChange={(e) => setEvalForm((f) => ({ ...f, [key]: e.target.value }))} />
+              </Field>
+            ))}
+            {(
+              [
+                ['candidateQualificationReportId', 'Candidate qualification report'],
+                ['baselineQualificationReportId', 'Baseline qualification report'],
+              ] as const
+            ).map(([key, label]) => (
+              <Field key={key} label={label}>
+                <select className={inputClass} value={evalForm[key]} onChange={(e) => setEvalForm((f) => ({ ...f, [key]: e.target.value }))}>
+                  <option value="">Select report…</option>
+                  {qualifications.map((q) => (
+                    <option key={q.reportId} value={q.reportId}>
+                      {q.reportId} ({q.endpoint})
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            ))}
+          </div>
+          <div className="mt-4 flex justify-end gap-2">
+            <button type="button" className="wb-btn" onClick={() => setEvalRun(null)}>
+              Cancel
+            </button>
+            <button type="button" className="wb-btn wb-btn-accent" disabled={busy} onClick={() => void evaluateRun()}>
+              {saving ? 'Evaluating…' : 'Run evaluation'}
+            </button>
+          </div>
+        </Modal>
+      )}
+
+      {promoteRun && (
+        <Modal label={`Promote ${promoteRun.runId}`} onClose={() => setPromoteRun(null)}>
+          <div className="mt-3 grid gap-2 sm:grid-cols-2">
+            <Field label="Evaluation report ID">
+              <input className={inputClass} value={promoteForm.evalReportId} onChange={(e) => setPromoteForm((f) => ({ ...f, evalReportId: e.target.value }))} placeholder="ev_…" />
+            </Field>
+            <Field label="Runtime profile">
+              <select className={inputClass} value={promoteForm.profileModelId} onChange={(e) => setPromoteForm((f) => ({ ...f, profileModelId: e.target.value }))}>
+                <option value="">Select profile…</option>
+                {profiles.map((p) => (
+                  <option key={p.modelId} value={p.modelId}>
+                    {p.modelId}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <label className="flex items-center gap-2 text-xs">
+              <input
+                type="checkbox"
+                checked={promoteForm.approveTokenizerChange}
+                onChange={(e) => setPromoteForm((f) => ({ ...f, approveTokenizerChange: e.target.checked }))}
+              />
+              Approve tokenizer change
+            </label>
+            <label className="flex items-center gap-2 text-xs">
+              <input
+                type="checkbox"
+                checked={promoteForm.approveTemplateChange}
+                onChange={(e) => setPromoteForm((f) => ({ ...f, approveTemplateChange: e.target.checked }))}
+              />
+              Approve chat-template change
+            </label>
+          </div>
+          <div className="mt-4 flex justify-end gap-2">
+            <button type="button" className="wb-btn" onClick={() => setPromoteRun(null)}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="wb-btn wb-btn-accent"
+              disabled={busy || !promoteForm.evalReportId.trim() || !promoteForm.profileModelId}
+              onClick={() => void previewPromote()}
+            >
+              Check gate &amp; prepare terms
+            </button>
+          </div>
+        </Modal>
+      )}
+
+      {freezeOpen && (
+        <Modal label="Freeze SelfForge baseline" onClose={() => setFreezeOpen(false)}>
+          <p className="wb-muted mt-1 text-xs">
+            Digests are computed by the Panel from the model directory and the saved runtime profile; the held-out suite is
+            frozen and excluded from capture and training.
+          </p>
+          <div className="mt-3 grid gap-2 sm:grid-cols-2">
+            <Field label="Baseline model directory (absolute path)">
+              <input className={inputClass} value={freezeForm.baselineModelDir} onChange={(e) => setFreezeForm((f) => ({ ...f, baselineModelDir: e.target.value }))} />
+            </Field>
+            <Field label="Runtime profile">
+              <select className={inputClass} value={freezeForm.profileModelId} onChange={(e) => setFreezeForm((f) => ({ ...f, profileModelId: e.target.value }))}>
+                <option value="">Select profile…</option>
+                {profiles.map((p) => (
+                  <option key={p.modelId} value={p.modelId}>
+                    {p.modelId}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <Field label="Held-out suite JSON" wide>
+              <textarea
+                rows={6}
+                className={`${inputClass} font-mono`}
+                value={freezeForm.suiteJson}
+                onChange={(e) => setFreezeForm((f) => ({ ...f, suiteJson: e.target.value }))}
+                placeholder='{"suiteId":"core","trials":3,"cases":[{"caseId":"c1","required":true,"prompt":"…","scorer":{"kind":"contains","value":"…"}}]}'
+              />
+            </Field>
+          </div>
+          <div className="mt-4 flex justify-end gap-2">
+            <button type="button" className="wb-btn" onClick={() => setFreezeOpen(false)}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="wb-btn wb-btn-accent"
+              disabled={busy || !freezeForm.baselineModelDir.trim() || !freezeForm.profileModelId || !freezeForm.suiteJson.trim()}
+              onClick={() => void previewFreeze()}
+            >
+              Freeze
+            </button>
+          </div>
+        </Modal>
+      )}
+
+      {receipt && (
+        <Modal label={`${receipt.title} — signed receipt required`} onClose={() => setReceipt(null)}>
+          {receipt.verdict && (
+            <div
+              className="mt-3 rounded border px-2 py-1.5 text-xs"
+              role="status"
+              style={{ borderColor: receipt.verdict.eligible ? 'var(--wb-success)' : 'var(--wb-danger)' }}
+            >
+              Gate: {receipt.verdict.eligible ? 'eligible' : 'blocked'}
+              {receipt.verdict.reasons.length > 0 && (
+                <ul className="mt-1 list-disc pl-5">
+                  {receipt.verdict.reasons.map((r) => (
+                    <li key={`${r.code}:${r.detail}`}>
+                      <code>{r.code}</code> {r.detail}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+          <div className="wb-panel-alt mt-3 rounded-lg border p-2.5 font-mono text-[11px]">termsDigest: {receipt.termsDigest}</div>
+          <pre className="mt-2 max-h-44 overflow-auto rounded-lg border p-2.5 font-mono text-[11px]" style={{ background: 'var(--wb-bg)', borderColor: 'var(--wb-border)' }}>
+            {JSON.stringify(receipt.terms, null, 2)}
+          </pre>
+          <Field label="Signed DecisionReceipt JSON (ed25519 or es256)">
+            <textarea
+              rows={4}
+              className={`${inputClass} font-mono`}
+              value={receiptJson}
+              onChange={(e) => setReceiptJson(e.target.value)}
+              placeholder='{"payload":{...},"payload_digest":"...","signer":{...},"signature":"..."}'
+            />
+          </Field>
+          <div className="mt-4 flex justify-end gap-2">
+            <button type="button" className="wb-btn" onClick={() => setReceipt(null)}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="wb-btn wb-btn-accent"
+              disabled={busy || !receiptJson.trim() || receipt.verdict?.eligible === false}
+              onClick={() => void submitReceipt()}
+            >
+              <ShieldCheck size={13} aria-hidden="true" />
+              {saving ? 'Verifying…' : receipt.confirmLabel}
+            </button>
+          </div>
+        </Modal>
       )}
     </div>
   );

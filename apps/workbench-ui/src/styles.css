@@ -103,6 +103,33 @@ pre,
   cursor: not-allowed;
 }
 
+.wb-input {
+  background: var(--wb-surface-2);
+  border: 1px solid var(--wb-border);
+  border-radius: 0.375rem;
+  color: var(--wb-text);
+  font-size: 0.75rem;
+  line-height: 1.2;
+  padding: 0.4rem 0.55rem;
+  min-width: 0;
+}
+
+.wb-input:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.wb-badge {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--wb-border);
+  border-radius: 9999px;
+  padding: 0.125rem 0.5rem;
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
 .wb-btn-accent {
   background: var(--wb-accent);
   color: var(--wb-accent-ink);

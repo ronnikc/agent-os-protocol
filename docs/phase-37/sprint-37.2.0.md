@@ -61,20 +61,30 @@ Make local LLMs genuinely reliable as coding and domain specialists on consumer 
 - **No match:** `@agent-os/forge` (multi-source & repo-to-Unsloth compiler, hardware profiler for AMD Strix Halo/ROCm/Vulkan, Colab/Kaggle `.ipynb` generator, model tweak/quant helper, and `uv` training worker supervisor) and `local-tool-harness.ts` (GBNF grammar + multi-dialect tool-call repair).
 
 ## C.1 API Contract Trace
-- Mount point: `agent-os/scripts/agent-os-panel-server.ts` → `/api/forge/*`
-- Endpoints:
-  - `GET /api/forge/hardware` → `{ gpuVendor, gpuModel, backends[], totalRamMb, recommendedVramBudgetMb, trainingSupport }`
-  - `GET /api/forge/datasets` → `{ data: ForgeDataset[], total, page, page_size }` (R-23 unwrap)
-  - `POST /api/forge/export-repo` & `POST /api/forge/ingest` → required: `workspaceDir`, `sources[]`, `formats[]` (`sft`|`dpo`|`grpo`), `redactSecrets: true`
-  - `POST /api/forge/capture-toggle` → required: `workspaceDir`, `enabled`
-  - `POST /api/forge/permissions` → workspace, purpose, eligible source manifest, destination, expiry and owner authorization. Support independent grants and revocation for training, provider reuse and export. Capture alone grants none of these.
-  - `POST /api/forge/tune` & `POST /api/forge/quantize` → required: `modelId`, `profile`
-  - `POST /api/forge/notebook` → `baseModel`, `target` (`colab` or `kaggle`), `recipe`. Default to synthetic input. Custom exports require `datasetId`, manifest digest and export authorization.
-  - `POST /api/forge/train` → required: `datasetId`, `baseModel`, `backend` (`unsloth-cuda`|`rocm-peft`|`mlx-lora`), `preset` Require a current local training grant tied to the resolved dataset and recipe.
-  - `GET /api/forge/runs` → `{ data: ForgeTrainRun[], total, page, page_size }` + SSE stream `GET /api/forge/runs/:id/stream`
-  - `POST /api/forge/runs/:id/cancel` → idempotent cancellation with worker termination status.
-  - `POST /api/forge/runs/:id/promote` → `artifactDigest`, `profileDigest`, `baselineId`, `evalReportId`, `decisionReceipt`. Resolve and verify the report digest before activation.
-  - `POST /api/forge/runs/:id/rollback` → prior authorized generation and scoped receipt.
+- Mount point: `agent-os/scripts/agent-os-panel-server.ts` → `/api/forge/*` (`agent-os/scripts/panel-routes/forge-routes.ts` over `agent-os/scripts/forge-service.ts`). Every route enforces the loopback `Host`/`Origin` guard, is refused on hosted surfaces (`403 FORGE_HOSTED_DENIED`) and is pinned to the Panel's active workspace (`400 FORGE_WORKSPACE_PINNED` for any other `workspaceDir`).
+- Endpoints (as shipped):
+  - `GET /api/forge/hardware` → live profile (`hardwareClass`, `gpuModel`, `inferenceBackends`, `recommendedVramBudgetMb`, `budgetSource`, `trainingSupport`, `probe`) + `capture` stats + `trustedSignerConfigured`.
+  - `GET /api/forge/datasets` → `{ data, total, page, page_size }` (R-23).
+  - `POST /api/forge/export-repo` | `POST /api/forge/ingest` → `formats[]`, optional `datasetId`, `includeGitHistory`, `documents[]`, `diffPairs[]`, `grpoItems[]`. Redaction is always on.
+  - `POST /api/forge/datasets/:datasetId/permit` → `manifestDigest`, `uses[]` (`local-training`, `notebook-export`). Records the approval and re-digests the dataset.
+  - `GET|POST /api/forge/permissions`, `POST /api/forge/permissions/:grantId/revoke` → `purpose`, explicit `eligibleSources[]`; data-bound purposes need `datasetId` + `manifestDigest`; optional `baseModel`, `recipe`, `providerId`, `destination`, `ttlMs`. Revoke takes `reason` and `withdrawData`.
+  - `GET /api/forge/capture`, `POST /api/forge/capture-toggle` (`enabled`, optional `grantId`; enabling needs a `background-capture` grant), `POST /api/forge/capture/flush`.
+  - `POST /api/forge/notebook` → `target`, `baseModel`, `recipe`, `mode` (`synthetic` default; `dataset` needs `datasetId`, `manifestDigest` and a `notebook-export` `grantId`); `GET /api/forge/notebooks/:filename` downloads it with `X-Agent-OS-Sha256`.
+  - `GET|POST /api/forge/tune` → runtime profile (`modelId`, `backend`, `quant`, `contextTokens`, `temperature`, `topP`, `maxTokens`, optional `paramsBillions`) with a server-computed `profileDigest`; `POST /api/forge/quantize` → memory plan (`400` when it does not fit).
+  - `POST /api/forge/qualify` → `baseUrl` (loopback), `backend`, `model`; stores the report as `qr_…`. `GET /api/forge/qualifications`.
+  - `POST /api/forge/train` (`202`) → `datasetId`, `manifestDigest`, `grantId`, `baseModel`, optional `backend` (`unsloth-cuda`|`rocm-peft`|`mlx-lora`) and `hyperparams`. The grant must be bound to the dataset digest and, when pinned, the base model and recipe.
+  - `GET /api/forge/runs` (R-23 + SelfForge summary), `GET /api/forge/runs/:runId` (run, resolved artifact, merge jobs), `GET /api/forge/runs/:runId/stream` (SSE: `snapshot`, `update`, `merge`, `end`).
+  - `POST /api/forge/runs/:runId/cancel` → idempotent; `cancelling` until the worker exits, then `cancelled` with `workerTerminated: true`.
+  - `POST /api/forge/runs/:runId/merge` → merge + optional GGUF quantization job.
+  - `POST /api/forge/runs/:runId/evaluate` → candidate and baseline loopback endpoints plus their stored qualification report IDs; returns a server-stored `evalReportId`.
+  - `POST /api/forge/runs/:runId/promote` → `evalReportId`, `profileModelId`, optional tokenizer/template change approvals, `decisionReceipt`; `preview: true` returns the gate verdict, exact terms and `termsDigest`. Artifact, profile, tokenizer and template digests are computed server-side; client reports, generation IDs and artifact digests are refused.
+  - `GET /api/forge/selfforge`, `POST /api/forge/baseline/freeze` (`baselineModelDir`, `profileModelId`, `suite`, `decisionReceipt` when replacing an active baseline, `preview`), `POST /api/forge/rollback` (`targetGenerationId`, `decisionReceipt`, `preview`).
+
+## Implementation Status (`v5.2.0` candidate)
+- **Automated evidence:** `verify-phase37-forge-harness`, `-hardware`, `-core`, `-training`, `-promotion`, `-service` and `-forge` (live Panel + CLI) run in `verify-all` on Linux and Windows. The service suite exercises the real routes end to end: capture producers, dataset permit, grants and pins, notebook download, live 20-task qualification against scripted loopback models, training with SSE, server-side evaluation, signed promotion, replay refusal, rollback and data withdrawal.
+- **Outstanding release evidence:** the real-hardware runs listed under *Release evidence* (Radeon 8060S on Windows and Linux, CUDA, MLX: completed step, checkpoint, reload, inference, cancellation and memory exhaustion) have not been recorded. Automated training uses an in-process worker seam.
+- **Not yet implemented from the acceptance criteria:** local DPO, ORPO and GRPO training (refused locally; DPO and GRPO notebook recipes exist), ROCm training on Windows, the KV-cache / GPU-offload / flash-attention / min-p / chat-template knobs and server start/stop from Forge Studio (criteria 1 and 5), and runtime producers for retried-task and verifier-task capture events (the inbox accepts them).
+- **Trust boundary:** the evaluation endpoints are attested by the operator; the gate binds the evaluated run's artifact digest, but cannot prove which weights a loopback server is serving.
 
 ## C.2 Form Completeness Gate
 - Entity reference check: Base Model, Dataset, Source Types, Training Backend, LoRA Preset (incl. MoE-Safe), Quantization Format, and Target Cloud (`colab`|`kaggle`) use `<select>` / multi-select controls.

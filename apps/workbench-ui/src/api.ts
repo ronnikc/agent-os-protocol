@@ -175,7 +175,14 @@ function unwrapArray<T>(payload: unknown): T[] {
   return [];
 }
 
-async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
+/** Extra fields attached to errors thrown by {@link fetchJson}. */
+export interface ApiErrorDetails {
+  status?: number;
+  code?: string;
+  response?: { data?: { error: string; code?: string; reasons?: unknown } };
+}
+
+export async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     credentials: 'same-origin',
     ...init,
@@ -187,14 +194,20 @@ async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
   });
   if (!res.ok) {
     let detail = `HTTP ${res.status}`;
+    let code: string | undefined;
+    let reasons: unknown;
     try {
-      const body = (await res.json()) as { error?: string; message?: string };
+      const body = (await res.json()) as { error?: string; message?: string; code?: unknown; reasons?: unknown };
       if (body.error || body.message) detail = body.error || body.message || detail;
+      if (typeof body.code === 'string') code = body.code;
+      reasons = body.reasons;
     } catch {
       // Keep HTTP status fallback
     }
-    const err = new Error(detail) as Error & { response?: { data?: { error: string } } };
-    err.response = { data: { error: detail } };
+    const err = new Error(detail) as Error & ApiErrorDetails;
+    err.status = res.status;
+    if (code) err.code = code;
+    err.response = { data: { error: detail, ...(code ? { code } : {}), ...(reasons !== undefined ? { reasons } : {}) } };
     throw err;
   }
   return (await res.json()) as T;

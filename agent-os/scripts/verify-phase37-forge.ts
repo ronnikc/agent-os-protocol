@@ -3,16 +3,19 @@
 
 /**
  * Sprint 37.2.0 PR 3 of 3 Integrated Verification Gate (`AO-37B`):
- * 1. Live Panel HTTP `/api/forge/*` routes (hardware, export-repo, paginated datasets,
- *    capture-toggle, independent permissions & revoke, synthetic + grant-gated custom
- *    notebook, tune/quantize, qualify, hosted denial, foreign Host/Origin 403 block)
- * 2. `agent-os forge` CLI (`hardware --json`, `notebook --target colab --json`, `qualify-model --json`)
+ * 1. Live Panel HTTP `/api/forge/*` routes on a real Panel process (foreign Host/Origin 403,
+ *    live hardware profile, workspace pinning, grant-gated capture toggle, export-repo + R-23
+ *    pagination, data-bound grants, notebook export + download, tune/quantize, loopback-only
+ *    qualification, runs/SelfForge summary, client report refusal). The full flow (training,
+ *    SSE, evaluation, signed promotion/rollback) runs in verify-phase37-forge-service.ts.
+ * 2. `agent-os forge` CLI (`hardware --json`, `notebook --json`, loopback-only `qualify-model`,
+ *    Panel commands fail closed when the Panel is unreachable)
  * 3. Compiled `dist/workbench-ui/` includes Forge Studio UI with zero CDN links & zero inline scripts
  * 4. Symmetrical `138 × 138 × 29` specialist roster & skills audit (`0` violations, `0` drift)
  */
 
 import assert from 'node:assert/strict';
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -116,7 +119,7 @@ async function main(): Promise<void> {
           env: {
             ...process.env,
             AGENT_OS_USER_DATA_DIR: userDataDir,
-            AGENT_OS_WORKSPACE_DIR: wsDir,
+            AGENT_OS_ACTIVE_WORKSPACE_DIR: wsDir,
             AGENT_OS_PANEL_NO_OPEN: '1',
           },
           stdio: 'ignore',
@@ -128,13 +131,8 @@ async function main(): Promise<void> {
         await waitForPanel(port, child);
 
         // Foreign Host/Origin blocked on GET & POST
-        const badHost = await rawHttp({
-          port,
-          path: '/api/forge/hardware',
-          headers: { Host: 'evil.example.com' },
-        });
+        const badHost = await rawHttp({ port, path: '/api/forge/hardware', headers: { Host: 'evil.example.com' } });
         assert.equal(badHost.status, 403);
-
         const badOrigin = await rawHttp({
           port,
           path: '/api/forge/capture-toggle',
@@ -144,76 +142,90 @@ async function main(): Promise<void> {
         });
         assert.equal(badOrigin.status, 403);
 
-        // Hardware profile
+        // Live hardware profile (whatever this runner is): budget provenance and no cloud fallback
         const hw = await rawHttp({ port, path: '/api/forge/hardware' });
         assert.equal(hw.status, 200);
         assert.equal(hw.json?.ok, true);
         assert.ok(typeof hw.json?.recommendedVramBudgetMb === 'number');
+        assert.ok(['measured', 'estimated'].includes(String(hw.json?.budgetSource)));
         assert.equal((hw.json?.trainingSupport as { neverSilentCloudFallback?: boolean })?.neverSilentCloudFallback, true);
+        assert.equal((hw.json?.capture as { enabled?: boolean })?.enabled, false);
+        assert.equal(hw.json?.workspaceDir, resolve(wsDir));
 
-        // Capture toggle defaults OFF, toggles ON and back OFF
+        // Operations are pinned to the Panel's active workspace
+        const pinned = await rawHttp({ port, path: '/api/forge/export-repo', method: 'POST', body: { workspaceDir: REPO_ROOT } });
+        assert.equal(pinned.status, 400);
+        assert.equal(pinned.json?.code, 'FORGE_WORKSPACE_PINNED');
+
+        // Capture: OFF by default, cannot be enabled without a background-capture grant
+        const capDenied = await rawHttp({ port, path: '/api/forge/capture-toggle', method: 'POST', body: { enabled: true } });
+        assert.equal(capDenied.status, 403);
+        assert.equal(capDenied.json?.code, 'FORGE_CAPTURE_GRANT_REQUIRED');
+        const capGrant = await rawHttp({ port, path: '/api/forge/permissions', method: 'POST', body: { purpose: 'background-capture', eligibleSources: ['*'] } });
+        assert.equal(capGrant.status, 201);
         const capOn = await rawHttp({ port, path: '/api/forge/capture-toggle', method: 'POST', body: { workspaceDir: wsDir, enabled: true } });
         assert.equal(capOn.status, 200);
         assert.equal(capOn.json?.enabled, true);
-        const capOff = await rawHttp({ port, path: '/api/forge/capture-toggle', method: 'POST', body: { workspaceDir: wsDir, enabled: false } });
+        const capOff = await rawHttp({ port, path: '/api/forge/capture-toggle', method: 'POST', body: { enabled: false } });
         assert.equal(capOff.json?.enabled, false);
 
         // Export repo dataset + R-23 paginated listing
-        const exp = await rawHttp({
-          port,
-          path: '/api/forge/export-repo',
-          method: 'POST',
-          body: { workspaceDir: wsDir, datasetId: 'ds_http_1', formats: ['sft'], redactSecrets: true },
-        });
-        assert.equal(exp.status, 201);
-        const dsList = await rawHttp({ port, path: `/api/forge/datasets?workspaceDir=${encodeURIComponent(wsDir)}` });
+        const exp = await rawHttp({ port, path: '/api/forge/export-repo', method: 'POST', body: { workspaceDir: wsDir, datasetId: 'ds_http_1', formats: ['sft'] } });
+        assert.equal(exp.status, 201, exp.text);
+        const dsList = await rawHttp({ port, path: `/api/forge/datasets?workspaceDir=${encodeURIComponent(wsDir)}&page=1&page_size=5` });
         assert.equal(dsList.status, 200);
-        assert.ok(Array.isArray(dsList.json?.data));
+        assert.equal(dsList.json?.page_size, 5);
         assert.equal((dsList.json?.data as Array<{ datasetId: string }>).some((d) => d.datasetId === 'ds_http_1'), true);
 
-        // Synthetic notebook succeeds without grant; custom dataset export fails without grant
-        const nbSyn = await rawHttp({
-          port,
-          path: '/api/forge/notebook',
-          method: 'POST',
-          body: { target: 'colab', baseModel: 'Qwen/Qwen3-8B', recipe: 'sft-qlora' },
-        });
-        assert.equal(nbSyn.status, 200);
-        assert.equal(nbSyn.json?.mode, 'synthetic');
+        // Data-bound grants need a dataset + digest
+        const unbound = await rawHttp({ port, path: '/api/forge/permissions', method: 'POST', body: { purpose: 'local-training', eligibleSources: ['src'] } });
+        assert.equal(unbound.status, 400);
 
+        // Synthetic notebook downloads; dataset export without a grant is refused
+        const nbSyn = await rawHttp({ port, path: '/api/forge/notebook', method: 'POST', body: { target: 'colab', baseModel: 'Qwen/Qwen3-8B', recipe: 'sft-qlora' } });
+        assert.equal(nbSyn.status, 201, nbSyn.text);
+        assert.equal(nbSyn.json?.mode, 'synthetic');
+        const dl = await rawHttp({ port, path: String(nbSyn.json?.downloadPath) });
+        assert.equal(dl.status, 200);
+        assert.equal(JSON.parse(dl.text).nbformat, 4);
         const nbCustomDenied = await rawHttp({
           port,
           path: '/api/forge/notebook',
           method: 'POST',
-          body: { target: 'colab', baseModel: 'Qwen/Qwen3-8B', recipe: 'sft-qlora', mode: 'dataset', datasetId: 'ds_http_1', manifestDigest: 'a'.repeat(64) },
+          body: { target: 'colab', baseModel: 'Qwen/Qwen3-8B', recipe: 'sft-qlora', mode: 'dataset', datasetId: 'ds_http_1', manifestDigest: exp.json?.manifestDigest, grantId: 'missing-grant' },
         });
         assert.equal(nbCustomDenied.status, 403);
         assert.equal(nbCustomDenied.json?.code, 'FORGE_EXPORT_PERMISSION_REQUIRED');
 
-        // Permission issue + revoke
-        const perm = await rawHttp({
-          port,
-          path: '/api/forge/permissions',
-          method: 'POST',
-          body: { workspaceDir: wsDir, purpose: 'local-training', eligibleSources: ['src/'] },
-        });
-        assert.equal(perm.status, 201);
-        const grantId = (perm.json?.grant as { grantId: string }).grantId;
-        const rev = await rawHttp({ port, path: `/api/forge/permissions/${grantId}/revoke`, method: 'POST', body: {} });
-        assert.equal(rev.status, 200);
+        // Permission revoke
+        const revoked = await rawHttp({ port, path: `/api/forge/permissions/${(capGrant.json?.grant as { grantId: string }).grantId}/revoke`, method: 'POST', body: {} });
+        assert.equal(revoked.status, 200);
 
-        // Tune, quantize & qualify
-        const tune = await rawHttp({ port, path: '/api/forge/tune', method: 'POST', body: { modelId: 'Qwen/Qwen3-8B', profile: { method: 'QLoRA' } } });
-        assert.equal(tune.status, 200);
+        // Tune profile, memory plans and loopback-only qualification
+        const tune = await rawHttp({ port, path: '/api/forge/tune', method: 'POST', body: { modelId: 'Qwen/Qwen3-8B', backend: 'llama-server', quant: 'Q4_K_M' } });
+        assert.equal(tune.status, 200, tune.text);
+        assert.match(String((tune.json?.profile as { profileDigest: string }).profileDigest), /^[0-9a-f]{64}$/);
         const quant = await rawHttp({ port, path: '/api/forge/quantize', method: 'POST', body: { modelId: 'Qwen/Qwen3-1.5B', quant: 'IQ4_XS', paramsBillions: 1.5, contextTokens: 2048 } });
         assert.ok(quant.status === 200 || quant.status === 400, `Unexpected quantize status ${quant.status}`);
         assert.ok(typeof (quant.json?.plan as { totalEstimatedMb?: number })?.totalEstimatedMb === 'number');
         const quantOver = await rawHttp({ port, path: '/api/forge/quantize', method: 'POST', body: { modelId: 'Llama-405B', quant: 'BF16', paramsBillions: 405, contextTokens: 32768 } });
         assert.equal(quantOver.status, 400);
-        assert.equal((quantOver.json?.plan as { code?: string })?.code, 'LOCAL_MODEL_MEMORY_EXCEEDED');
-        const qual = await rawHttp({ port, path: '/api/forge/qualify', method: 'POST', body: { modelId: 'Qwen/Qwen3-8B', backend: 'llama-server' } });
-        assert.equal(qual.status, 200);
-        assert.equal((qual.json?.report as { totalTasks: number }).totalTasks, 20);
+        assert.equal((quantOver.json?.plan as { fits?: boolean })?.fits, false);
+        const qualRemote = await rawHttp({ port, path: '/api/forge/qualify', method: 'POST', body: { baseUrl: 'http://example.com:8080', backend: 'llama-server', model: 'x' } });
+        assert.equal(qualRemote.status, 400);
+        assert.equal(qualRemote.json?.code, 'LOCAL_MODEL_LOOPBACK_ONLY');
+
+        // Runs + SelfForge summary; client-supplied reports are refused before any state is touched
+        const runs = await rawHttp({ port, path: '/api/forge/runs' });
+        assert.equal(runs.status, 200);
+        assert.ok(Array.isArray(runs.json?.data));
+        assert.equal(runs.json?.baselineFrozen, false);
+        const clientReport = await rawHttp({ port, path: '/api/forge/runs/run-x/promote', method: 'POST', body: { evalReport: { forged: true }, profileModelId: 'Qwen/Qwen3-8B' } });
+        assert.equal(clientReport.status, 400);
+        assert.equal(clientReport.json?.code, 'EVAL_CLIENT_REPORT_REFUSED');
+        const sf = await rawHttp({ port, path: '/api/forge/selfforge' });
+        assert.equal(sf.status, 200);
+        assert.equal(typeof sf.json?.trustedSignerConfigured, 'boolean');
       } finally {
         if (child.exitCode === null) {
           child.kill('SIGTERM');
@@ -228,24 +240,34 @@ async function main(): Promise<void> {
       }
     });
 
-    await check('agent-os forge CLI runs hardware, notebook, and qualify-model with --json output', () => {
+    await check('agent-os forge CLI: hardware and notebook --json, loopback-only qualify-model, unreachable Panel fails closed', () => {
       const cli = join(REPO_ROOT, 'bin', 'agent-os.mjs');
-      const hwOut = JSON.parse(
-        execFileSync(process.execPath, [cli, 'forge', 'hardware', '--json'], { cwd: REPO_ROOT, encoding: 'utf8', windowsHide: true }),
-      ) as { trainingSupport: { neverSilentCloudFallback: boolean } };
+      const cliWs = join(scratch, 'ws-cli');
+      mkdirSync(cliWs, { recursive: true });
+      const env = { ...process.env, AGENT_OS_USER_DATA_DIR: join(scratch, 'cli-user-data'), AGENT_OS_PANEL_URL: 'http://127.0.0.1:9' };
+      const run = (args: string[]) =>
+        spawnSync(process.execPath, [cli, 'forge', ...args], { cwd: REPO_ROOT, encoding: 'utf8', windowsHide: true, env });
+
+      const hw = run(['hardware', '--json']);
+      assert.equal(hw.status, 0, hw.stderr);
+      const hwOut = JSON.parse(hw.stdout) as { trainingSupport: { neverSilentCloudFallback: boolean }; budgetSource: string };
       assert.equal(hwOut.trainingSupport.neverSilentCloudFallback, true);
+      assert.ok(['measured', 'estimated'].includes(hwOut.budgetSource));
 
-      const nbOut = JSON.parse(
-        execFileSync(process.execPath, [cli, 'forge', 'notebook', '--target', 'colab', '--model', 'Qwen/Qwen3-8B', '--recipe', 'sft-qlora', '--json'], { cwd: REPO_ROOT, encoding: 'utf8', windowsHide: true }),
-      ) as { mode: string; nbformat: number };
+      const nb = run(['notebook', '--target', 'colab', '--model', 'Qwen/Qwen3-8B', '--recipe', 'sft-qlora', '--workspace', cliWs, '--json']);
+      assert.equal(nb.status, 0, nb.stderr);
+      const nbOut = JSON.parse(nb.stdout) as { mode: string; filename: string; sha256: string };
       assert.equal(nbOut.mode, 'synthetic');
-      assert.equal(nbOut.nbformat, 4);
+      const nbFile = join(cliWs, '.agent-os', 'forge', 'notebooks', nbOut.filename);
+      assert.equal(JSON.parse(readFileSync(nbFile, 'utf8')).nbformat, 4);
 
-      const qualOut = JSON.parse(
-        execFileSync(process.execPath, [cli, 'forge', 'qualify-model', 'test-model', '--json'], { cwd: REPO_ROOT, encoding: 'utf8', windowsHide: true }),
-      ) as { totalTasks: number; qualifiedForAutonomousWorktrees: boolean };
-      assert.equal(qualOut.totalTasks, 20);
-      assert.equal(qualOut.qualifiedForAutonomousWorktrees, true);
+      const qual = run(['qualify-model', '--base-url', 'http://example.com:8080', '--model', 'test-model']);
+      assert.equal(qual.status, 1);
+      assert.match(qual.stderr, /LOCAL_MODEL_LOOPBACK_ONLY/);
+
+      const runs = run(['runs']);
+      assert.equal(runs.status, 1);
+      assert.match(runs.stderr, /FORGE_PANEL_UNREACHABLE/);
     });
 
     await check('Compiled dist/workbench-ui/ includes Forge Studio with zero CDN links and zero inline scripts', () => {

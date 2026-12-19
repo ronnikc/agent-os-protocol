@@ -9,6 +9,41 @@ All notable changes to **Agent OS Protocol** are documented here. The format fol
 
 ## [Unreleased]
 
+Phase 37 / Sprint `37.2.0` (`AO-37B`): **Agent OS Forge — local tool-call harness, hardware profiler, dataset forge, `uv` training worker, SelfForge promotion gate, Forge Studio and the `138 × 138 × 29` catalog** (`#672`, `#673`, `#674`, plus a hardening pass on top of them).
+
+### Upgrade Steps & Breaking Changes
+- **SelfForge promotion, rollback and baseline re-freeze need a trusted approver key:** they reuse `AGENT_OS_WORKBENCH_TRUSTED_SIGNERS` (or `_FILE`) and are refused without one. The first baseline freeze needs no receipt; replacing an active baseline does.
+- **Forge requests are pinned to the Panel's active workspace:** a `workspaceDir` naming any other folder is refused with `400 FORGE_WORKSPACE_PINNED`. Switch workspaces in the Panel instead.
+- **Training rights are explicit:** compiled and captured rows start without `local-training` / `notebook-export` rights. `POST /api/forge/datasets/:id/permit` (`agent-os forge dataset permit`) records the approval and re-digests the dataset; a data-bound grant for the new digest is then required. `local-training`, `notebook-export` and `provider-reuse` grants must name a dataset and manifest digest and list their eligible sources explicitly (`*` for all).
+- **Capture needs a grant:** enabling background capture requires an active `background-capture` grant (`403 FORGE_CAPTURE_GRANT_REQUIRED`).
+- **`agent-os forge` CLI:** local commands (hardware, export-repo, ingest, dataset, grant, capture, notebook, tune, quantize, qualify-model) run directly; train, runs, watch, cancel, merge, evaluate, freeze, promote and rollback go through the running Panel (`--panel`, `AGENT_OS_PANEL_URL`). `qualify-model` now needs `--base-url` and `--model` for a loopback model server.
+- New optional variables in `.env.example`: `AGENT_OS_FORGE_UV_BIN`, `AGENT_OS_FORGE_HF_TOKEN`, `AGENT_OS_LLAMA_CPP_DIR`, `AGENT_OS_PANEL_URL`.
+
+### Added
+- **Hardware profiler with live probes (`packages/providers`):** `detectHardwareProfileLive()` probes GPUs, drivers and runtimes without throwing; budgets are labelled `measured` or `estimated`; memory plans fail closed on unknown or non-finite inputs; quantization is limited to `IQ4_XS`, `Q4_K_M`, `Q8_0` and `BF16`.
+- **Local tool-call harness and live qualification (`packages/adapters`):** loopback-only chat client (redirects refused), backend-native constrained decoding, a linear fail-closed multi-dialect parser, schema validation with bounded repair, and the 20-task qualification benchmark run against a live loopback model. Reports carry a canonical `reportDigest` and are stored by the Panel as `qr_…` records that are re-verified on every read.
+- **Dataset forge (`@agent-os/forge`):** repo, git-history and document ingestion into SFT/DPO/GRPO datasets with `.agent-os-forgeignore`, secret redaction, normalized dedup and held-out leakage checks; per-row private lineage; atomic, digest-verified manifests under the gitignored `<workspace>/.agent-os/forge/`.
+- **`uv` training worker:** real LoRA/QLoRA SFT training through `packages/forge/worker/forge_worker.py` in a pinned `uv` environment with dependency licence checks, telemetry, checkpoint → reload → done evidence, `memory_exhausted`, cancel with worker termination, and restart recovery (`interrupted`). The desktop sidecar build ships the worker script.
+- **SelfForge promotion gate:** server-side evaluation on a frozen held-out suite through `runAbEvalSuite` plus both qualification reports; reports stored by ID (`ev_…`) and resolved server-side; promotion, rollback and re-freeze bound to signed `DecisionReceipt`s over server-computed terms (`agent-os-forge-selfforge-terms/v2`) with replay protection and state-sequence conflict detection.
+- **Background capture producers:** sandbox apply → undo → re-apply pairs become DPO events, finalized sandboxes, Workbench PR publishes and post-merge commits (`.husky/post-merge` → `forge-capture-post-merge.mjs`) become verified diffs, and memory entries and approved skills become documents. Capture is off by default and runs off the request path.
+- **`/api/forge/*` and Forge Studio:** routes for hardware, datasets, permit, grants, capture, notebooks (download with `X-Agent-OS-Sha256`), tuning profiles, memory plans, qualification, training with an SSE stream, cancel, merge/quantize, evaluate, promote, freeze and rollback. Forge Studio drives the whole flow with focus-trapped receipt dialogs and paginated tables.
+- **`138 × 138 × 29` catalog:** three local-LLM roles and skills plus the `local-llm-self-forge-lab` preset.
+- **Verification:** `verify-phase37-forge-hardware`, `-training`, `-promotion` and the in-process `-service` suite (real routes, service, SSE, scripted loopback models and signed receipts) join `verify-all`; the catalog audit asserts exact counts again.
+
+### Security & Hardening
+- Held-out suite content is excluded from capture whether it appears whole or as any single field, raw or redacted.
+- Revoking a data-bound grant with `withdrawData` removes the rows of its dataset that the grant covered and flags every generation trained on that dataset for review.
+- Grants issued or revoked by another process (the CLI) are picked up by the Panel without a restart.
+- All `/api/forge/*` routes, including downloads and the SSE stream, enforce the loopback `Host`/`Origin` guard and are refused on hosted surfaces. Client-supplied evaluation reports, generation IDs and artifact digests are refused (`EVAL_CLIENT_REPORT_REFUSED`).
+- `agent-os/forge/` and `.agent-os/forge/` are gitignored, and `agent-os init` adds `.agent-os/forge/` to target repositories.
+
+### Known Limitations
+- No real-GPU training evidence is recorded yet: the CUDA, ROCm (Radeon 8060S, Windows and Linux) and MLX release-evidence runs in `docs/phase-37/sprint-37.2.0.md` are still outstanding. Automated suites use an in-process worker seam and scripted loopback models.
+- The local worker trains LoRA and QLoRA SFT only; DPO, ORPO and GRPO are refused locally (DPO and GRPO are available as notebook recipes). ROCm training on Windows is unsupported.
+- The model served at the evaluation endpoints is attested by the operator: the gate binds the run's artifact digest, but cannot prove the loopback server is serving that artifact.
+- Tuning profiles store backend, quantization, context and sampling settings; KV-cache type, GPU layer offload, flash attention, min-p and chat-template override are not yet configurable, and Forge Studio does not yet start or stop local model servers.
+- Capture events for retried-task resolutions and verifier-backed loop tasks are accepted from the inbox but have no runtime producer yet.
+
 ## [5.1.0] — 2026-12-19
 
 Minor Release (Phase 37 / Sprint `37.1.0`): **Compiled React 19 Workbench UI, Exact-Tree Receipt-Bound PR Publisher, Unified MCP Gateway & `agent-os connect` Overhaul, Hardened Scoped Shell Sessions & Companion Grants, `135 × 135 × 28` Catalog Pack, and Fizzl FZTI v4 Post-Quantum Anchor Interoperability on Concordium Mainnet**.

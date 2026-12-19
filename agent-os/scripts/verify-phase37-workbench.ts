@@ -7,7 +7,7 @@
  * Shared Execution Policy, Minimal Child Env, Unified Local MCP/CLI Gateway,
  * Scoped Loopback PTY (with instant kill on grant revocation),
  * Revocable Companion Thread Grants, Hosted Zero-Execution Enforcement,
- * and Symmetrical 135×135×28 Catalog Audit.
+ * and Symmetrical 138×138×29 Catalog Audit.
  */
 
 import assert from 'node:assert/strict';
@@ -523,12 +523,13 @@ async function main() {
       assert.equal((await post('/api/workbench/threads/thr_live/companion-steer', { grantId: cgGrant.grantId, pairedPrincipal: pr, directive: 'pause' })).status, 403, 'revoking the local exec grant ends companion access');
     });
 
-    await check('Symmetrical 135×135×28 catalog audit passes with zero drift and zero overlap violations', () => {
+    await check('Symmetrical 138×138×29 catalog audit passes with zero drift and zero overlap violations', () => {
       const audit = auditAgentRoster({ rootDir: REPO_ROOT, maxJaccardOverlap: 0.55 });
       assert.equal(audit.ok, true, `Roster violations: ${JSON.stringify(audit.violations)}`);
-      assert.ok(audit.agentCount >= 135, `Expected 135 agents, got ${audit.agentCount}`);
-      assert.ok(audit.skillCount >= 135, `Expected 135 skills, got ${audit.skillCount}`);
-      assert.ok(audit.presetCount >= 28, `Expected >= 28 presets, got ${audit.presetCount}`);
+      // Exact counts: the catalog is a closed, audited set (Sprint 37.2.0 added 3 Forge roles + 1 preset).
+      assert.equal(audit.agentCount, 138, `Expected 138 agents, got ${audit.agentCount}`);
+      assert.equal(audit.skillCount, 138, `Expected 138 skills, got ${audit.skillCount}`);
+      assert.equal(audit.presetCount, 29, `Expected 29 presets, got ${audit.presetCount}`);
       assert.ok(audit.agents.some((a) => a.slug === 'desktop-workbench-ux-architect'));
       assert.ok(audit.skills.some((s) => s.slug === 'tauri-workbench-ux-and-diff-ergonomics'));
     });

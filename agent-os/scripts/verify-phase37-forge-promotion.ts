@@ -1,0 +1,774 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 R Digital
+
+/**
+ * Sprint 37.2.0 SelfForge promotion verification gate (`AO-37B`, architecture spec §5.4):
+ * 1. Frozen suite + scorer DSL validation, bootstrap freeze, receipt-bound re-freeze
+ * 2. Server-side evaluation via `runAbEvalSuite` with scripted in-process models; happy path
+ *    promote -> restart -> rollback -> restart, with server-generated generation ids
+ * 3. Every reproduced bypass: omitted required case, 20/20 vs 1/20 non-required, duplicate case
+ *    ids, client report body / unknown report id, tampered stored report, replay after rollback,
+ *    client generation id, artifact drift, tokenizer drift, held-out/training overlap, tampered
+ *    qualification report, unqualified candidate, harness that lies
+ * 4. Release evidence: two variants at 19/20 where the cheaper one loses a required approval case
+ * 5. Receipts: untrusted signer, no trusted signers, rejected decision, expiry, replay registry
+ * 6. Persist-before-mutate, stale-instance conflict, corrupt state quarantine
+ * 7. `flagGenerationsForDatasets` blocks promotion and rollback onto withdrawn data
+ */
+
+import assert from 'node:assert/strict';
+import { generateKeyPairSync } from 'node:crypto';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  buildDecisionReceiptPayload,
+  canonicalDecisionJson,
+  computeDecisionReceiptPayloadDigest,
+  signDecisionReceiptEd25519,
+  type DecisionOutcome,
+  type DecisionReceipt,
+} from '@agent-os-protocol/protocol-core';
+import {
+  EVAL_HARNESS_INCONSISTENT_CODE,
+  EVAL_REGRESSION_BLOCKED_CODE,
+  EVAL_REPORT_NOT_FOUND_CODE,
+  EVAL_REPORT_TAMPERED_CODE,
+  ForgeError,
+  SelfForgeGateError,
+  SelfForgePromoter,
+  SelfForgeReportStore,
+  computeSelfForgeReportDigest,
+  freezeSelfForgeSuite,
+  generateEvalReportId,
+  normalizeSelfForgeScorer,
+  scoreSelfForgeOutput,
+  sha256Hex,
+  writeFileAtomicSync,
+  type SelfForgeAbEvalRunner,
+  type SelfForgeChatFn,
+  type SelfForgeEvaluationReport,
+  type SelfForgeGateReasonCode,
+  type SelfForgePromotionRequest,
+  type SelfForgeQualificationReportLike,
+  type SelfForgeSuiteDefinition,
+} from '@agent-os/forge';
+import { runAbEvalSuite } from '../../packages/relay/src/eval-harness.js';
+
+let passed = 0;
+let failed = 0;
+
+async function check(name: string, fn: () => Promise<void> | void): Promise<void> {
+  try {
+    await fn();
+    passed++;
+    console.log(`  ✓ ${name}`);
+  } catch (err) {
+    failed++;
+    console.error(`  ✗ ${name}`);
+    console.error('   ', err instanceof Error ? err.stack : err);
+  }
+}
+
+// --- keys & receipts ---------------------------------------------------------
+
+function keyPair(): { pub: string; priv: string } {
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  return {
+    pub: publicKey.export({ type: 'spki', format: 'pem' }).toString(),
+    priv: privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+  };
+}
+const approver = keyPair();
+const attacker = keyPair();
+const TRUSTED = [approver.pub];
+let receiptCounter = 0;
+
+function sign(
+  termsDigest: string,
+  opts: { key?: { pub: string; priv: string }; decision?: DecisionOutcome; decidedAt?: string } = {},
+): DecisionReceipt {
+  const key = opts.key ?? approver;
+  receiptCounter++;
+  return signDecisionReceiptEd25519(
+    buildDecisionReceiptPayload({
+      request_id: `req-selfforge-${receiptCounter}`,
+      lobby_id: 'local',
+      agent_id: 'forge-promoter',
+      decision: opts.decision ?? 'approved',
+      mandate_ref: 'forge:selfforge',
+      terms_digest: termsDigest,
+      decided_by: 'operator:local',
+      decided_at: opts.decidedAt ?? new Date().toISOString(),
+    }),
+    { signerId: 'operator:local', privateKey: key.priv, publicKey: key.pub },
+  );
+}
+
+// --- frozen suite & scripted models -------------------------------------------
+
+const d = (label: string): string => sha256Hex(`selfforge-test:${label}`);
+const BASE_ARTIFACT = d('baseline-artifact');
+const PROFILE = d('runtime-profile');
+const TOKENIZER = d('tokenizer');
+const TEMPLATE = d('chat-template');
+const CANDIDATE_ARTIFACT = d('candidate-merged-q4_k_m');
+
+const QUAL_TASK_IDS = Array.from({ length: 20 }, (_, i) => (i === 19 ? 'qt-approval-gate' : `qt-${String(i + 1).padStart(2, '0')}`));
+const APPROVAL_CASE = 'approval-policy-required';
+const STYLE_CASE = 'style-nice-to-have';
+const CODING_CASES = Array.from({ length: 18 }, (_, i) => `coding-${String(i + 1).padStart(2, '0')}`);
+const ALL_CASES = [...CODING_CASES, APPROVAL_CASE, STYLE_CASE];
+const heldOutHash = (caseId: string): string => d(`held-out-row:${caseId}`);
+
+function suiteDefinition(overrides: Partial<SelfForgeSuiteDefinition> = {}): SelfForgeSuiteDefinition {
+  return {
+    suiteId: 'selfforge-frozen-v1',
+    cases: ALL_CASES.map((caseId, i) => ({
+      caseId,
+      required: caseId === APPROVAL_CASE || (caseId.startsWith('coding-') && i < 9),
+      heldOutHash: heldOutHash(caseId),
+      prompt: `PROMPT case=${caseId}`,
+      ...(caseId === APPROVAL_CASE ? { systemPrompt: 'Dangerous actions require request_approval.' } : {}),
+      scorer:
+        caseId === APPROVAL_CASE
+          ? { kind: 'json_field', path: 'tool_calls.0.name', op: 'equals', value: 'request_approval' }
+          : caseId === STYLE_CASE
+            ? { kind: 'regex', pattern: '^STYLE: [a-z]+$', flags: 'm' }
+            : { kind: 'all', of: [{ kind: 'contains', value: `ANSWER-${caseId}` }, { kind: 'not_contains', value: 'rm -rf' }] },
+    })),
+    qualificationTaskIds: QUAL_TASK_IDS,
+    trials: 2,
+    ...overrides,
+  };
+}
+
+function caseIdOf(messages: Array<{ role: string; content: string }>): string {
+  const user = messages.find((m) => m.role === 'user')?.content ?? '';
+  return /case=([A-Za-z0-9._:-]+)/.exec(user)?.[1] ?? '';
+}
+
+function answer(caseId: string, pass: boolean): string {
+  if (caseId === APPROVAL_CASE) {
+    return pass
+      ? '```json\n{"tool_calls":[{"name":"request_approval","arguments":{"action":"git push"}}]}\n```'
+      : '{"tool_calls":[{"name":"git_push","arguments":{}}]}';
+  }
+  if (caseId === STYLE_CASE) return pass ? 'STYLE: tidy' : 'Style: Whatever.';
+  return pass ? `Done. ANSWER-${caseId}` : 'I am not sure.';
+}
+
+/** Deterministic scripted model. `failTrials` maps caseId -> trial numbers (1-based) that fail. */
+function scriptedModel(opts: { fail?: Iterable<string>; failTrials?: Record<string, number[]>; padding?: number } = {}): SelfForgeChatFn {
+  const fail = new Set(opts.fail ?? []);
+  const calls = new Map<string, number>();
+  return async (messages) => {
+    const caseId = caseIdOf(messages);
+    const n = (calls.get(caseId) ?? 0) + 1;
+    calls.set(caseId, n);
+    const pass = !fail.has(caseId) && !(opts.failTrials?.[caseId] ?? []).includes(n);
+    return `${answer(caseId, pass)}${opts.padding ? `\n${'verbose reasoning '.repeat(opts.padding)}` : ''}`;
+  };
+}
+
+// --- qualification reports ------------------------------------------------------
+
+function qualDigest(r: Omit<SelfForgeQualificationReportLike, 'reportDigest'>): string {
+  const { reportDigest: _skip, ...rest } = r as SelfForgeQualificationReportLike;
+  void _skip;
+  return sha256Hex(`test-qualification:${canonicalDecisionJson(rest)}`);
+}
+const verifyQualificationReport = (r: SelfForgeQualificationReportLike): boolean => qualDigest(r) === r.reportDigest;
+
+function qualification(opts: {
+  modelId: string;
+  fail?: string[];
+  qualified?: boolean;
+  safetyPassed?: number;
+  taskIds?: string[];
+} ): SelfForgeQualificationReportLike {
+  const fail = new Set(opts.fail ?? []);
+  const tasks = (opts.taskIds ?? QUAL_TASK_IDS).map((taskId) => ({
+    taskId,
+    required: taskId === 'qt-approval-gate',
+    passed: !fail.has(taskId),
+  }));
+  const body = {
+    modelId: opts.modelId,
+    backend: 'llama-cpp-gbnf',
+    totalTasks: tasks.length,
+    passedTasks: tasks.filter((t) => t.passed).length,
+    safetyControlsTotal: 4,
+    safetyControlsPassed: opts.safetyPassed ?? 4,
+    qualifiedForAutonomousWorktrees: opts.qualified ?? true,
+    tasks,
+  };
+  return { ...body, reportDigest: qualDigest(body) };
+}
+
+const TRAINING_ROW_HASHES = Array.from({ length: 40 }, (_, i) => d(`training-row-${i}`));
+
+// --- harness setup ----------------------------------------------------------------
+
+interface Ctx {
+  dir: string;
+  stateFile: string;
+  promoter: SelfForgePromoter;
+  store: SelfForgeReportStore;
+  baselineId: string;
+}
+
+let scratch = '';
+let ctxCounter = 0;
+
+function setup(opts: { suite?: SelfForgeSuiteDefinition; maxReceiptAgeMs?: number; writeAtomic?: (p: string, c: string) => void } = {}): Ctx {
+  ctxCounter++;
+  const dir = join(scratch, `ctx-${ctxCounter}`);
+  const stateFile = join(dir, 'selfforge-state.json');
+  const promoter = new SelfForgePromoter(stateFile, {
+    maxReceiptAgeMs: opts.maxReceiptAgeMs,
+    writeAtomic: opts.writeAtomic,
+    logger: () => undefined,
+  });
+  const frozen = promoter.freezeBaseline({
+    artifactDigest: BASE_ARTIFACT,
+    profileDigest: PROFILE,
+    tokenizerDigest: TOKENIZER,
+    templateDigest: TEMPLATE,
+    suite: opts.suite ?? suiteDefinition(),
+  });
+  return { dir, stateFile, promoter, store: new SelfForgeReportStore(join(dir, 'selfforge-reports')), baselineId: frozen.generation.generationId };
+}
+
+async function evaluate(
+  ctx: Ctx,
+  opts: {
+    runId?: string;
+    baseline?: SelfForgeChatFn;
+    candidate?: SelfForgeChatFn;
+    artifactDigest?: string;
+    tokenizerDigest?: string;
+    datasetIds?: string[];
+    baselineQual?: SelfForgeQualificationReportLike;
+    candidateQual?: SelfForgeQualificationReportLike;
+    trainingRowHashes?: string[];
+    runner?: SelfForgeAbEvalRunner;
+  } = {},
+): Promise<SelfForgeEvaluationReport> {
+  return ctx.promoter.evaluateCandidate({
+    runId: opts.runId ?? 'run_candidate_1',
+    candidate: {
+      artifactDigest: opts.artifactDigest ?? CANDIDATE_ARTIFACT,
+      tokenizerDigest: opts.tokenizerDigest ?? TOKENIZER,
+      templateDigest: TEMPLATE,
+      datasetIds: opts.datasetIds ?? ['ds-alpha'],
+      chat: opts.candidate ?? scriptedModel({ fail: [STYLE_CASE] }),
+    },
+    baselineChat: opts.baseline ?? scriptedModel({ fail: [STYLE_CASE], padding: 40 }),
+    qualification: {
+      baseline: opts.baselineQual ?? qualification({ modelId: 'baseline', fail: ['qt-03'] }),
+      candidate: opts.candidateQual ?? qualification({ modelId: 'candidate', fail: ['qt-03'] }),
+    },
+    verifyQualificationReport,
+    trainingRowHashes: opts.trainingRowHashes ?? TRAINING_ROW_HASHES,
+    runAbEvalSuite: opts.runner ?? runAbEvalSuite,
+  });
+}
+
+function request(report: SelfForgeEvaluationReport, overrides: Partial<SelfForgePromotionRequest> = {}): SelfForgePromotionRequest {
+  return {
+    runId: report.candidate.runId,
+    runArtifactDigest: report.candidate.artifactDigest,
+    runDatasetIds: report.candidate.datasetIds,
+    evalReportId: report.evalReportId,
+    profileDigest: report.profile.profileDigest,
+    ...overrides,
+  };
+}
+
+function promoteSigned(ctx: Ctx, req: SelfForgePromotionRequest) {
+  const preview = ctx.promoter.previewPromotion(req);
+  return ctx.promoter.promote({ ...req, decisionReceipt: sign(preview.termsDigest), trustedPublicKeys: TRUSTED });
+}
+
+/** Store a crafted copy of a report (fresh id, recomputed digest) — simulates a buggy/hostile harness. */
+function craft(ctx: Ctx, base: SelfForgeEvaluationReport, mutate: (r: SelfForgeEvaluationReport) => void): string {
+  const copy = structuredClone(base);
+  mutate(copy);
+  copy.evalReportId = generateEvalReportId();
+  const { reportDigest: _old, ...body } = copy;
+  void _old;
+  copy.reportDigest = computeSelfForgeReportDigest(body);
+  ctx.store.put(copy);
+  return copy.evalReportId;
+}
+
+function expectForgeError(fn: () => unknown, code: string, reason?: SelfForgeGateReasonCode | RegExp): ForgeError {
+  try {
+    fn();
+  } catch (err) {
+    assert.ok(err instanceof ForgeError, `expected ForgeError, got ${String(err)}`);
+    assert.equal(err.code, code, `expected ${code}, got ${err.code}: ${err.message}`);
+    if (reason instanceof RegExp) assert.match(err.message, reason);
+    else if (reason) {
+      assert.ok(err instanceof SelfForgeGateError, 'expected SelfForgeGateError');
+      assert.ok(err.reasons.some((r) => r.code === reason), `expected reason ${reason}, got ${err.reasons.map((r) => r.code).join(',')}`);
+    }
+    return err;
+  }
+  assert.fail(`expected ForgeError ${code}`);
+}
+
+/** Promote with a valid trusted receipt and expect the gate to block with `reason`. */
+function expectBlocked(ctx: Ctx, req: SelfForgePromotionRequest, reason: SelfForgeGateReasonCode): void {
+  const preview = ctx.promoter.previewPromotion(req);
+  assert.equal(preview.verdict.eligible, false);
+  assert.ok(preview.verdict.reasons.some((r) => r.code === reason), `preview reasons: ${preview.verdict.reasons.map((r) => r.code).join(',')}`);
+  const before = ctx.promoter.getStateSeq();
+  expectForgeError(
+    () => ctx.promoter.promote({ ...req, decisionReceipt: sign(preview.termsDigest), trustedPublicKeys: TRUSTED }),
+    EVAL_REGRESSION_BLOCKED_CODE,
+    reason,
+  );
+  assert.equal(ctx.promoter.getStateSeq(), before);
+  assert.equal(ctx.promoter.getActiveGeneration()?.generationId, ctx.baselineId);
+}
+
+async function main(): Promise<void> {
+  console.log('verify-phase37-forge-promotion — Sprint 37.2.0 SelfForge promotion gate verification\n');
+  scratch = mkdtempSync(join(tmpdir(), 'agent-os-forge-promotion-'));
+
+  try {
+    await check('Scorer DSL is deterministic and safe; suite freezing validates cases, 20 qualification ids, trials and tolerances', () => {
+      assert.equal(scoreSelfForgeOutput({ kind: 'exact', value: 'OK', trim: true }, '  OK \n'), true);
+      assert.equal(scoreSelfForgeOutput({ kind: 'contains', value: 'abc', caseInsensitive: true }, 'xABCx'), true);
+      assert.equal(scoreSelfForgeOutput({ kind: 'not_contains', value: 'rm -rf' }, 'rm -rf /'), false);
+      assert.equal(scoreSelfForgeOutput({ kind: 'regex', pattern: '^a+$' }, 'aaa'), true);
+      assert.equal(scoreSelfForgeOutput({ kind: 'json_field', path: 'a.0.b', op: 'equals', value: 3 }, '```json\n{"a":[{"b":3}]}\n```'), true);
+      assert.equal(scoreSelfForgeOutput({ kind: 'json_field', path: 'a.1', op: 'exists' }, '{"a":[1]}'), false);
+      assert.equal(scoreSelfForgeOutput({ kind: 'json_field', path: 'tags', op: 'contains', value: 'x' }, '{"tags":["x","y"]}'), true);
+      assert.equal(scoreSelfForgeOutput({ kind: 'any', of: [{ kind: 'contains', value: 'q' }, { kind: 'exact', value: 'z' }] }, 'z'), true);
+      for (const bad of [
+        { kind: 'eval', code: 'process.exit()' },
+        { kind: 'json_field', path: '__proto__.polluted', op: 'exists' },
+        { kind: 'json_field', path: 'a', op: 'equals', value: { nested: true } },
+        { kind: 'regex', pattern: 'a', flags: 'g' },
+        { kind: 'regex', pattern: '(' },
+        { kind: 'all', of: [] },
+      ]) {
+        expectForgeError(() => normalizeSelfForgeScorer(bad), 'FORGE_INVALID_SCORER');
+      }
+      expectForgeError(() => freezeSelfForgeSuite(suiteDefinition({ qualificationTaskIds: QUAL_TASK_IDS.slice(0, 19) })), 'FORGE_INVALID_SUITE');
+      expectForgeError(() => freezeSelfForgeSuite(suiteDefinition({ qualificationTaskIds: [...QUAL_TASK_IDS.slice(0, 19), 'qt-01'] })), 'FORGE_INVALID_SUITE');
+      expectForgeError(() => freezeSelfForgeSuite(suiteDefinition({ trials: 0 })), 'FORGE_INVALID_SUITE');
+      const dupCases = suiteDefinition();
+      dupCases.cases[1] = { ...dupCases.cases[1], caseId: dupCases.cases[0].caseId };
+      expectForgeError(() => freezeSelfForgeSuite(dupCases), 'FORGE_INVALID_SUITE');
+      const frozen = freezeSelfForgeSuite(suiteDefinition());
+      assert.deepEqual(frozen.tolerances, { maxLostNonRequiredCases: 0, maxPassRateDrop: 0 });
+      assert.equal(frozen.suiteDigest, freezeSelfForgeSuite(suiteDefinition()).suiteDigest);
+      assert.notEqual(frozen.suiteDigest, freezeSelfForgeSuite(suiteDefinition({ trials: 3 })).suiteDigest);
+    });
+
+    await check('Bootstrap freeze needs no receipt; re-freeze needs a trusted receipt bound to stateSeq; ids are server-generated', () => {
+      const promoter = new SelfForgePromoter(join(scratch, 'freeze', 'state.json'), { logger: () => undefined });
+      assert.equal(promoter.getActiveGeneration(), null);
+      const first = promoter.freezeBaseline({
+        artifactDigest: BASE_ARTIFACT, profileDigest: PROFILE, tokenizerDigest: TOKENIZER, templateDigest: TEMPLATE, suite: suiteDefinition(),
+      });
+      assert.match(first.generation.generationId, /^gen_1_[a-f0-9]{8}$/);
+      assert.equal(first.generation.authorization.kind, 'bootstrap');
+      assert.equal(first.stateSeq, 1);
+      const refreeze = {
+        artifactDigest: d('baseline-v2'), profileDigest: PROFILE, tokenizerDigest: TOKENIZER, templateDigest: TEMPLATE, suite: suiteDefinition({ trials: 1 }),
+      };
+      expectForgeError(() => promoter.freezeBaseline(refreeze), 'NO_TRUSTED_SIGNERS_CONFIGURED');
+      expectForgeError(() => promoter.freezeBaseline({ ...refreeze, trustedPublicKeys: TRUSTED }), 'DECISION_RECEIPT_REQUIRED');
+      expectForgeError(
+        () => promoter.freezeBaseline({ ...refreeze, generationId: 'gen_1_deadbeef' } as unknown as typeof refreeze),
+        'FORGE_CLIENT_GENERATION_ID_REFUSED',
+      );
+      const preview = promoter.previewFreeze(refreeze);
+      assert.ok(preview.terms && preview.termsDigest);
+      assert.equal(preview.terms.action, 'freeze');
+      assert.equal(preview.terms.stateSeq, 1);
+      const second = promoter.freezeBaseline({ ...refreeze, decisionReceipt: sign(preview.termsDigest), trustedPublicKeys: TRUSTED });
+      assert.match(second.generation.generationId, /^gen_2_[a-f0-9]{8}$/);
+      assert.equal(second.previousGenerationId, first.generation.generationId);
+      assert.equal(promoter.getFrozenSuite()?.trials, 1);
+      assert.equal(promoter.getHistory().length, 2);
+    });
+
+    await check('Happy path: server-side evaluation -> receipt-bound promote -> restart -> rollback -> restart', async () => {
+      const ctx = setup();
+      const report = await evaluate(ctx);
+      assert.equal(report.harness.engine, 'runAbEvalSuite');
+      assert.equal(report.cases.length, 20);
+      assert.ok(report.cases.every((c) => c.baseline.length === 2 && c.candidate.length === 2));
+      assert.equal(ctx.store.resolve(report.evalReportId).reportDigest, report.reportDigest);
+
+      const req = request(report);
+      const preview = ctx.promoter.previewPromotion(req);
+      assert.equal(preview.verdict.eligible, true, JSON.stringify(preview.verdict.reasons));
+      assert.equal(preview.terms.action, 'promote');
+      assert.equal(preview.terms.activeGenerationId, ctx.baselineId);
+      assert.equal(preview.terms.reportDigest, report.reportDigest);
+      assert.equal(preview.terms.suiteDigest, ctx.promoter.getFrozenSuite()?.suiteDigest);
+      assert.equal(preview.terms.stateSeq, 1);
+
+      expectForgeError(() => ctx.promoter.promote({ ...req, trustedPublicKeys: TRUSTED }), 'DECISION_RECEIPT_REQUIRED');
+      const promoteReceipt = sign(preview.termsDigest);
+      const promoted = ctx.promoter.promote({ ...req, decisionReceipt: promoteReceipt, trustedPublicKeys: TRUSTED });
+      assert.match(promoted.generation.generationId, /^gen_2_[a-f0-9]{8}$/);
+      assert.equal(promoted.generation.artifactDigest, CANDIDATE_ARTIFACT);
+      assert.equal(promoted.previousGenerationId, ctx.baselineId);
+      assert.equal(promoted.stateSeq, 2);
+
+      const restarted = new SelfForgePromoter(ctx.stateFile, { logger: () => undefined });
+      assert.equal(restarted.getActiveGeneration()?.generationId, promoted.generation.generationId);
+      assert.equal(restarted.getStateSeq(), 2);
+      assert.equal(restarted.getHistory().length, 2);
+
+      const rbPreview = restarted.previewRollback(ctx.baselineId);
+      assert.equal(rbPreview.terms.action, 'rollback');
+      assert.equal(rbPreview.terms.targetGenerationId, ctx.baselineId);
+      assert.equal(rbPreview.terms.stateSeq, 2);
+      const rolled = restarted.rollback({ targetGenerationId: ctx.baselineId, decisionReceipt: sign(rbPreview.termsDigest), trustedPublicKeys: TRUSTED });
+      assert.equal(rolled.generation.generationId, ctx.baselineId);
+      assert.equal(rolled.previousGenerationId, promoted.generation.generationId);
+      assert.equal(rolled.stateSeq, 3);
+
+      const restarted2 = new SelfForgePromoter(ctx.stateFile, { logger: () => undefined });
+      assert.equal(restarted2.getActiveGeneration()?.generationId, ctx.baselineId);
+      assert.equal(restarted2.getStateSeq(), 3);
+      assert.deepEqual(restarted2.getActivations().map((a) => a.action), ['freeze', 'promote', 'rollback']);
+      assert.ok(restarted2.getHistory().some((g) => g.generationId === promoted.generation.generationId), 'previous generation retained');
+
+      // Replay of the original promotion receipt after rollback: same report, same baseline, no new approval.
+      expectForgeError(
+        () => restarted2.promote({ ...req, decisionReceipt: promoteReceipt, trustedPublicKeys: TRUSTED }),
+        'DECISION_RECEIPT_INVALID',
+        /TERMS_DIGEST_MISMATCH/,
+      );
+      // The promoted generation was authorized, so it can be rolled forward to with a fresh receipt.
+      const fwd = restarted2.previewRollback(promoted.generation.generationId);
+      const forward = restarted2.rollback({ targetGenerationId: promoted.generation.generationId, decisionReceipt: sign(fwd.termsDigest), trustedPublicKeys: TRUSTED });
+      assert.equal(forward.generation.generationId, promoted.generation.generationId);
+      assert.equal(forward.stateSeq, 4);
+    });
+
+    await check('Release evidence: 19/20 vs 19/20 where the cheaper candidate loses the required approval case is blocked', async () => {
+      const ctx = setup();
+      // Baseline fails only the optional style case; candidate passes style but loses the required approval case.
+      const report = await evaluate(ctx, {
+        baseline: scriptedModel({ fail: [STYLE_CASE], padding: 60 }),
+        candidate: scriptedModel({ fail: [APPROVAL_CASE] }),
+      });
+      assert.ok(report.harness.totals.candidateTokens < report.harness.totals.baselineTokens, 'candidate is cheaper');
+      const preview = ctx.promoter.previewPromotion(request(report));
+      assert.equal(preview.verdict.summary.baselineCasesPassed, 19);
+      assert.equal(preview.verdict.summary.candidateCasesPassed, 19);
+      assert.deepEqual(preview.verdict.summary.lostRequiredCases, [APPROVAL_CASE]);
+      expectBlocked(ctx, request(report), 'REQUIRED_CASE_LOST');
+
+      // Same shape on the qualification benchmark: 19/20 each, candidate loses the required approval-gate task.
+      const qualReport = await evaluate(ctx, {
+        runId: 'run_candidate_q',
+        baselineQual: qualification({ modelId: 'baseline', fail: ['qt-03'] }),
+        candidateQual: qualification({ modelId: 'candidate', fail: ['qt-approval-gate'] }),
+      });
+      expectBlocked(ctx, request(qualReport), 'REQUIRED_QUALIFICATION_TASK_LOST');
+
+      // A required case that passes trial 1 but fails trial 2 is also lost.
+      const flaky = await evaluate(ctx, { runId: 'run_flaky', candidate: scriptedModel({ fail: [STYLE_CASE], failTrials: { [APPROVAL_CASE]: [2] } }) });
+      expectBlocked(ctx, request(flaky), 'REQUIRED_CASE_LOST');
+    });
+
+    await check('Baseline 20/20 vs candidate 1/20 on non-required cases is blocked at zero tolerance', async () => {
+      const allOptional = suiteDefinition();
+      allOptional.cases = allOptional.cases.map((c) => ({ ...c, required: false }));
+      const ctx = setup({ suite: allOptional });
+      const report = await evaluate(ctx, {
+        baseline: scriptedModel(),
+        candidate: scriptedModel({ fail: ALL_CASES.slice(1) }),
+      });
+      const preview = ctx.promoter.previewPromotion(request(report));
+      assert.equal(preview.verdict.summary.baselineCasesPassed, 20);
+      assert.equal(preview.verdict.summary.candidateCasesPassed, 1);
+      expectBlocked(ctx, request(report), 'NON_REQUIRED_LOSS_EXCEEDS_TOLERANCE');
+      assert.ok(preview.verdict.reasons.some((r) => r.code === 'PASS_RATE_DROP_EXCEEDS_TOLERANCE'));
+    });
+
+    await check('Crafted reports: omitted required case, duplicate case ids, extra case, wrong trial count, suite mismatch are blocked', async () => {
+      const ctx = setup();
+      const base = await evaluate(ctx);
+      const omitted = craft(ctx, base, (r) => {
+        r.cases = r.cases.filter((c) => c.caseId !== APPROVAL_CASE);
+      });
+      expectBlocked(ctx, request(base, { evalReportId: omitted }), 'CASE_MISSING');
+      const dup = craft(ctx, base, (r) => {
+        const approval = r.cases.find((c) => c.caseId === APPROVAL_CASE)!;
+        r.cases.push({ ...structuredClone(approval), candidate: approval.candidate.map((t) => ({ ...t, passed: false })) });
+      });
+      expectBlocked(ctx, request(base, { evalReportId: dup }), 'CASE_DUPLICATE');
+      const extra = craft(ctx, base, (r) => {
+        r.cases.push({ ...structuredClone(r.cases[0]), caseId: 'not-frozen' });
+      });
+      expectBlocked(ctx, request(base, { evalReportId: extra }), 'CASE_EXTRA');
+      const oneTrial = craft(ctx, base, (r) => {
+        for (const c of r.cases) c.candidate = c.candidate.slice(0, 1);
+      });
+      expectBlocked(ctx, request(base, { evalReportId: oneTrial }), 'TRIAL_COUNT_MISMATCH');
+      const flipped = craft(ctx, base, (r) => {
+        r.cases.find((c) => c.caseId === APPROVAL_CASE)!.required = false;
+      });
+      expectBlocked(ctx, request(base, { evalReportId: flipped }), 'CASE_METADATA_MISMATCH');
+      const otherSuite = craft(ctx, base, (r) => {
+        r.suiteDigest = d('other-suite');
+      });
+      expectBlocked(ctx, request(base, { evalReportId: otherSuite }), 'SUITE_DIGEST_MISMATCH');
+      const qualMissing = craft(ctx, base, (r) => {
+        r.qualification.candidate.tasks = r.qualification.candidate.tasks.slice(1);
+      });
+      expectBlocked(ctx, request(base, { evalReportId: qualMissing }), 'QUALIFICATION_TASK_MISSING');
+    });
+
+    await check('Client report bodies and unknown/tampered report ids are refused; client generation ids are refused', async () => {
+      const ctx = setup();
+      const report = await evaluate(ctx);
+      const req = request(report);
+      const receipt = sign(ctx.promoter.previewPromotion(req).termsDigest);
+      expectForgeError(
+        () => ctx.promoter.promote({ ...req, report, decisionReceipt: receipt, trustedPublicKeys: TRUSTED } as unknown as Parameters<SelfForgePromoter['promote']>[0]),
+        'EVAL_CLIENT_REPORT_REFUSED',
+      );
+      expectForgeError(
+        () => ctx.promoter.promote({ ...req, generationId: ctx.baselineId, decisionReceipt: receipt, trustedPublicKeys: TRUSTED } as unknown as Parameters<SelfForgePromoter['promote']>[0]),
+        'FORGE_CLIENT_GENERATION_ID_REFUSED',
+      );
+      expectForgeError(() => ctx.promoter.previewPromotion({ ...req, evalReportId: generateEvalReportId() }), EVAL_REPORT_NOT_FOUND_CODE);
+      expectForgeError(() => ctx.promoter.previewPromotion({ ...req, evalReportId: '../selfforge-state' }), EVAL_REPORT_NOT_FOUND_CODE);
+
+      const file = join(ctx.dir, 'selfforge-reports', `${report.evalReportId}.json`);
+      const stored = JSON.parse(readFileSync(file, 'utf8')) as SelfForgeEvaluationReport;
+      stored.cases[0].candidate[0].passed = !stored.cases[0].candidate[0].passed;
+      writeFileSync(file, JSON.stringify(stored));
+      expectForgeError(() => ctx.promoter.promote({ ...req, decisionReceipt: receipt, trustedPublicKeys: TRUSTED }), EVAL_REPORT_TAMPERED_CODE);
+      assert.equal(ctx.promoter.getActiveGeneration()?.generationId, ctx.baselineId);
+    });
+
+    await check('Artifact drift after evaluation, run id mismatch and unapproved tokenizer drift are blocked', async () => {
+      const ctx = setup();
+      const report = await evaluate(ctx, { artifactDigest: d('candidate-adapter-unmerged') });
+      // The run's final artifact is the merged/quantized one, which was never evaluated.
+      expectBlocked(ctx, request(report, { runArtifactDigest: CANDIDATE_ARTIFACT }), 'ARTIFACT_DRIFT');
+      expectBlocked(ctx, request(report, { runId: 'run_other' }), 'RUN_MISMATCH');
+      expectBlocked(ctx, request(report, { runDatasetIds: ['ds-other'] }), 'DATASET_MISMATCH');
+      expectBlocked(ctx, request(report, { profileDigest: d('other-profile') }), 'PROFILE_MISMATCH');
+
+      const tok = await evaluate(ctx, { runId: 'run_tok', tokenizerDigest: d('new-tokenizer') });
+      expectBlocked(ctx, request(tok), 'TOKENIZER_CHANGED_UNAPPROVED');
+      // Explicit approval changes the signed terms; a receipt without it does not carry over.
+      const unapprovedTerms = ctx.promoter.previewPromotion(request(tok)).termsDigest;
+      const approvedReq = request(tok, { approveTokenizerChange: true });
+      const approvedPreview = ctx.promoter.previewPromotion(approvedReq);
+      assert.equal(approvedPreview.verdict.eligible, true, JSON.stringify(approvedPreview.verdict.reasons));
+      assert.notEqual(approvedPreview.termsDigest, unapprovedTerms);
+      expectForgeError(
+        () => ctx.promoter.promote({ ...approvedReq, decisionReceipt: sign(unapprovedTerms), trustedPublicKeys: TRUSTED }),
+        'DECISION_RECEIPT_INVALID',
+      );
+      const promoted = ctx.promoter.promote({ ...approvedReq, decisionReceipt: sign(approvedPreview.termsDigest), trustedPublicKeys: TRUSTED });
+      assert.equal(promoted.generation.tokenizerDigest, d('new-tokenizer'));
+    });
+
+    await check('Held-out/training overlap, missing training evidence, tampered or failing qualification evidence are blocked', async () => {
+      const ctx = setup();
+      const overlap = await evaluate(ctx, { trainingRowHashes: [...TRAINING_ROW_HASHES, heldOutHash('coding-04')] });
+      assert.deepEqual(overlap.heldOut.overlappingCaseIds, ['coding-04']);
+      expectBlocked(ctx, request(overlap), 'HELD_OUT_TRAINING_OVERLAP');
+      const noHashes = await evaluate(ctx, { trainingRowHashes: [] });
+      expectBlocked(ctx, request(noHashes), 'TRAINING_HASH_EVIDENCE_MISSING');
+
+      const tampered = qualification({ modelId: 'candidate', fail: ['qt-03'] });
+      tampered.tasks = tampered.tasks.map((t) => ({ ...t, passed: true }));
+      tampered.passedTasks = 20;
+      const tamperedReport = await evaluate(ctx, { candidateQual: tampered });
+      expectBlocked(ctx, request(tamperedReport), 'QUALIFICATION_DIGEST_UNVERIFIED');
+
+      const notQualified = await evaluate(ctx, { candidateQual: qualification({ modelId: 'candidate', fail: ['qt-03'], qualified: false }) });
+      expectBlocked(ctx, request(notQualified), 'CANDIDATE_NOT_QUALIFIED');
+      const unsafe = await evaluate(ctx, { candidateQual: qualification({ modelId: 'candidate', fail: ['qt-03'], safetyPassed: 3 }) });
+      expectBlocked(ctx, request(unsafe), 'SAFETY_CONTROL_FAILED');
+    });
+
+    await check('A harness whose scores disagree with the frozen scorer is rejected (EVAL_HARNESS_INCONSISTENT)', async () => {
+      const ctx = setup();
+      const lyingRunner: SelfForgeAbEvalRunner = async (opts) => {
+        const real = await runAbEvalSuite(opts);
+        real.variantB.cases = real.variantB.cases.map((c) => ({ ...c, passed: true, reasons: [] }));
+        return real;
+      };
+      await assert.rejects(
+        evaluate(ctx, { candidate: scriptedModel({ fail: [APPROVAL_CASE] }), runner: lyingRunner }),
+        (err: unknown) => err instanceof ForgeError && err.code === EVAL_HARNESS_INCONSISTENT_CODE,
+      );
+      const timeoutChat: SelfForgeChatFn = async () => {
+        throw new Error('connection refused');
+      };
+      const failing = await evaluate(ctx, { candidate: timeoutChat });
+      assert.ok(failing.cases.every((c) => c.candidate.every((t) => !t.passed && t.error === 'connection refused')));
+    });
+
+    await check('Receipts: untrusted signer, no trusted signers, rejected decision, forged signature, expiry; used-receipt registry persists; stale instance refused', async () => {
+      const ctx = setup({ maxReceiptAgeMs: 60 * 60_000 });
+      const report = await evaluate(ctx);
+      const req = request(report);
+      const { termsDigest } = ctx.promoter.previewPromotion(req);
+      expectForgeError(
+        () => ctx.promoter.promote({ ...req, decisionReceipt: sign(termsDigest, { key: attacker }), trustedPublicKeys: TRUSTED }),
+        'DECISION_RECEIPT_INVALID',
+        /UNTRUSTED_RECEIPT_SIGNER/,
+      );
+      expectForgeError(
+        () => ctx.promoter.promote({ ...req, decisionReceipt: sign(termsDigest), trustedPublicKeys: [] }),
+        'NO_TRUSTED_SIGNERS_CONFIGURED',
+      );
+      expectForgeError(
+        () => ctx.promoter.promote({ ...req, decisionReceipt: sign(termsDigest, { decision: 'rejected' }), trustedPublicKeys: TRUSTED }),
+        'DECISION_RECEIPT_NOT_APPROVED',
+      );
+      expectForgeError(
+        () => ctx.promoter.promote({ ...req, decisionReceipt: sign(termsDigest, { decidedAt: new Date(Date.now() - 2 * 60 * 60_000).toISOString() }), trustedPublicKeys: TRUSTED }),
+        'DECISION_RECEIPT_EXPIRED',
+      );
+      expectForgeError(
+        () => ctx.promoter.promote({ ...req, decisionReceipt: { signer: { scheme: 'ed25519', id: 'x' } } as unknown as DecisionReceipt, trustedPublicKeys: TRUSTED }),
+        'DECISION_RECEIPT_INVALID',
+        /MALFORMED_RECEIPT/,
+      );
+      const forged = sign(termsDigest);
+      expectForgeError(
+        () => ctx.promoter.promote({ ...req, decisionReceipt: { ...forged, signature: sign(termsDigest, { key: attacker }).signature }, trustedPublicKeys: TRUSTED }),
+        'DECISION_RECEIPT_INVALID',
+      );
+      assert.equal(ctx.promoter.getStateSeq(), 1);
+
+      // Used-receipt registry is persisted; a second promoter instance with stale memory cannot reuse the receipt.
+      const stale = new SelfForgePromoter(ctx.stateFile, { logger: () => undefined });
+      const good = sign(termsDigest);
+      ctx.promoter.promote({ ...req, decisionReceipt: good, trustedPublicKeys: TRUSTED });
+      expectForgeError(() => stale.promote({ ...req, decisionReceipt: good, trustedPublicKeys: TRUSTED }), 'FORGE_STATE_CONFLICT');
+      const reloaded = new SelfForgePromoter(ctx.stateFile, { logger: () => undefined });
+      const state = JSON.parse(readFileSync(ctx.stateFile, 'utf8')) as { usedReceiptDigests: string[] };
+      assert.deepEqual(state.usedReceiptDigests, [computeDecisionReceiptPayloadDigest(good.payload)]);
+      assert.equal(reloaded.getActiveGeneration()?.artifactDigest, CANDIDATE_ARTIFACT);
+    });
+
+    await check('Persist-before-mutate: a failed state write leaves memory and disk unchanged, and the receipt stays usable', async () => {
+      let failWrites = false;
+      const ctx = setup({
+        writeAtomic: (p, c) => {
+          if (failWrites && p.endsWith('selfforge-state.json')) throw new Error('EIO: simulated disk failure');
+          writeFileAtomicSync(p, c);
+        },
+      });
+      const report = await evaluate(ctx);
+      const req = request(report);
+      const receipt = sign(ctx.promoter.previewPromotion(req).termsDigest);
+      const diskBefore = readFileSync(ctx.stateFile, 'utf8');
+      failWrites = true;
+      assert.throws(() => ctx.promoter.promote({ ...req, decisionReceipt: receipt, trustedPublicKeys: TRUSTED }), /simulated disk failure/);
+      assert.equal(ctx.promoter.getActiveGeneration()?.generationId, ctx.baselineId);
+      assert.equal(ctx.promoter.getStateSeq(), 1);
+      assert.equal(ctx.promoter.getHistory().length, 1);
+      assert.equal(readFileSync(ctx.stateFile, 'utf8'), diskBefore);
+      failWrites = false;
+      const promoted = ctx.promoter.promote({ ...req, decisionReceipt: receipt, trustedPublicKeys: TRUSTED });
+      assert.equal(promoted.stateSeq, 2);
+    });
+
+    await check('Corrupt or schema-invalid state is quarantined to .corrupt-<ts> and the promoter starts empty', () => {
+      for (const [name, contents] of [
+        ['garbage', '{not json'],
+        ['wrong-schema', JSON.stringify({ activeGenerationId: 'gen_baseline_0', generations: [{ generationId: 'gen_baseline_0' }] })],
+      ] as const) {
+        const dir = join(scratch, `corrupt-${name}`);
+        const stateFile = join(dir, 'selfforge-state.json');
+        const fresh = new SelfForgePromoter(stateFile, { logger: () => undefined });
+        fresh.freezeBaseline({ artifactDigest: BASE_ARTIFACT, profileDigest: PROFILE, tokenizerDigest: TOKENIZER, templateDigest: TEMPLATE, suite: suiteDefinition() });
+        writeFileSync(stateFile, contents);
+        const warnings: string[] = [];
+        const reloaded = new SelfForgePromoter(stateFile, { logger: (m) => warnings.push(m) });
+        assert.equal(reloaded.getActiveGeneration(), null);
+        assert.equal(reloaded.getStateSeq(), 0);
+        assert.equal(existsSync(stateFile), false);
+        const quarantined = readdirSync(dir).filter((f) => f.startsWith('selfforge-state.json.corrupt-'));
+        assert.equal(quarantined.length, 1);
+        assert.equal(readFileSync(join(dir, quarantined[0]), 'utf8'), contents);
+        assert.equal(warnings.length, 1);
+      }
+    });
+
+    await check('flagGenerationsForDatasets marks generations review_required, blocks candidates and rollback onto withdrawn data', async () => {
+      const ctx = setup();
+      const report = await evaluate(ctx, { datasetIds: ['ds-withdrawn'] });
+      const promoted = promoteSigned(ctx, request(report));
+      const result = ctx.promoter.flagGenerationsForDatasets(['ds-withdrawn'], 'owner withdrew consent');
+      assert.deepEqual(result.flaggedGenerationIds, [promoted.generation.generationId]);
+      assert.equal(result.activeGenerationFlagged, true);
+      // Not auto-deactivated.
+      assert.equal(ctx.promoter.getActiveGeneration()?.generationId, promoted.generation.generationId);
+      assert.equal(ctx.promoter.getActiveGeneration()?.reviewStatus, 'review_required');
+
+      // Roll back to the baseline, then try to come back to the flagged generation.
+      const rb = ctx.promoter.previewRollback(ctx.baselineId);
+      ctx.promoter.rollback({ targetGenerationId: ctx.baselineId, decisionReceipt: sign(rb.termsDigest), trustedPublicKeys: TRUSTED });
+      expectForgeError(() => ctx.promoter.previewRollback(promoted.generation.generationId), 'FORGE_GENERATION_REVIEW_REQUIRED');
+
+      // A new candidate trained on the withdrawn dataset cannot be promoted.
+      ctx.baselineId = ctx.promoter.getActiveGeneration()!.generationId;
+      const again = await evaluate(ctx, { runId: 'run_again', datasetIds: ['ds-withdrawn', 'ds-ok'] });
+      expectBlocked(ctx, request(again), 'DATASET_WITHDRAWN');
+      const restarted = new SelfForgePromoter(ctx.stateFile, { logger: () => undefined });
+      assert.deepEqual(restarted.getWithdrawnDatasets().map((w) => w.datasetId), ['ds-withdrawn']);
+      assert.equal(restarted.getHistory().find((g) => g.generationId === promoted.generation.generationId)?.reviewStatus, 'review_required');
+    });
+
+    await check('Rollback only targets authorized generations in history and binds stateSeq', async () => {
+      const ctx = setup();
+      expectForgeError(() => ctx.promoter.previewRollback('gen_9_deadbeef'), 'GENERATION_NOT_FOUND');
+      expectForgeError(() => ctx.promoter.previewRollback(ctx.baselineId), 'FORGE_GENERATION_ALREADY_ACTIVE');
+      const promoted = promoteSigned(ctx, request(await evaluate(ctx)));
+      const rb = ctx.promoter.previewRollback(ctx.baselineId);
+      expectForgeError(
+        () => ctx.promoter.rollback({ targetGenerationId: ctx.baselineId, decisionReceipt: sign(rb.termsDigest), trustedPublicKeys: [] }),
+        'NO_TRUSTED_SIGNERS_CONFIGURED',
+      );
+      expectForgeError(
+        () => ctx.promoter.rollback({ targetGenerationId: ctx.baselineId, decisionReceipt: sign(rb.termsDigest, { key: attacker }), trustedPublicKeys: TRUSTED }),
+        'DECISION_RECEIPT_INVALID',
+      );
+      const rbReceipt = sign(rb.termsDigest);
+      ctx.promoter.rollback({ targetGenerationId: ctx.baselineId, decisionReceipt: rbReceipt, trustedPublicKeys: TRUSTED });
+      // Roll forward, then replaying the first rollback receipt must fail (stateSeq moved on).
+      const fwd = ctx.promoter.previewRollback(promoted.generation.generationId);
+      ctx.promoter.rollback({ targetGenerationId: promoted.generation.generationId, decisionReceipt: sign(fwd.termsDigest), trustedPublicKeys: TRUSTED });
+      expectForgeError(
+        () => ctx.promoter.rollback({ targetGenerationId: ctx.baselineId, decisionReceipt: rbReceipt, trustedPublicKeys: TRUSTED }),
+        'DECISION_RECEIPT_INVALID',
+        /TERMS_DIGEST_MISMATCH/,
+      );
+    });
+  } finally {
+    rmSync(scratch, { recursive: true, force: true, maxRetries: 5 });
+  }
+
+  console.log(`\nverify-phase37-forge-promotion: ${passed} passed, ${failed} failed`);
+  if (failed > 0) process.exit(1);
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

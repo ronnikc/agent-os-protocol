@@ -5,36 +5,68 @@
  * Pure-Node Multi-Source & Repo-to-Unsloth Dataset Compiler
  * (`@agent-os/forge`, Phase 37 — Sprint 37.2.0 / AO-37B).
  *
- * Converts source repositories, git diffs, docs/HTML/PDF text, KB entries, diaries,
- * and approved skill patches into Unsloth-ready SFT (ChatML JSONL), DPO (chosen/rejected),
- * and GRPO (prompt + approved local verifier ID) datasets stored strictly under
- * `<workspaceDir>/.agent-os/forge/datasets/<datasetId>/` (gitignored by default).
+ * Converts source repositories (symbol-level code chunks + import neighborhoods, Markdown /
+ * text / HTML / PDF documents), git history (commit messages + per-file diffs), inline
+ * docs / KB entries / diaries / approved skill patches, diff pairs and verifier-backed items
+ * into Unsloth-ready SFT (ChatML JSONL), DPO (prompt/chosen/rejected) and GRPO (prompt +
+ * approved local verifier ID) datasets stored strictly under
+ * `<workspaceDir>/.agent-os/forge/datasets/<datasetId>/` (gitignored by default), one file
+ * per format and split (`sft.train.jsonl`, `sft.validation.jsonl`, `sft.held_out.jsonl`, …).
+ *
+ * Privacy & safety: `.agent-os-forgeignore` (gitignore semantics) + a non-negatable
+ * credential denylist are checked BEFORE any file is opened; symlinks / binaries / oversize
+ * files are skipped and recorded; files are read through a single fd with a hard cap;
+ * every text field (content, titles, paths, commit messages, diffs, DPO pairs) passes the
+ * Forge redaction layer on top of `redactSensitiveText`; deduplication runs within a split on
+ * normalized content and near-duplicates across splits are dropped from the training side
+ * (or fail closed with `onSplitLeakage: 'throw'`).
  */
 
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
+import { readdirSync, realpathSync, rmSync } from 'node:fs';
+import { extname, isAbsolute, join, relative, resolve } from 'node:path';
+import { collectGitHistory, type GitHistoryOptions } from './git-history.js';
 import {
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  readFileSync,
-  readdirSync,
-  realpathSync,
-  writeFileSync,
-} from 'node:fs';
-import { basename, extname, isAbsolute, join, relative, resolve } from 'node:path';
-import { redactSensitiveText } from '@agent-os-protocol/protocol-core';
+  FORGE_DATASET_SCHEMA_VERSION,
+  FORGE_DATASET_SPLITS,
+  FORGE_MANIFEST_FILENAME,
+  computeDatasetManifestDigest,
+  datasetFileName,
+  forgeContentHash,
+  recountManifest,
+  resolveForgeDatasetDir,
+} from './dataset-store.js';
+import { ForgeError } from './forge-errors.js';
 import {
-  ForgeError,
+  assertValidDatasetId,
+  atomicWriteFile,
+  looksBinary,
+  readFileCapped,
+  resolveWorkspaceReal,
+  sha256Hex,
+} from './forge-paths.js';
+import { forgeRedactText } from './forge-redaction.js';
+import { ForgeIgnoreMatcher } from './forgeignore.js';
+import {
   assertSplitDisjoint,
-  computeManifestDigest,
   type ForgeDatasetManifest,
   type ForgeDatasetSplit,
   type ForgeLineageRecord,
   type ForgePermissionPurpose,
 } from './permissions-and-lineage.js';
+import {
+  chunkSourceCode,
+  detectSourceLanguage,
+  extractImportSpecifiers,
+  extractPdfText,
+  htmlToText,
+  markdownToText,
+  resolveRelativeImport,
+} from './source-extractors.js';
 
-export const FORGE_PATH_TRAVERSAL_CODE = 'FORGE_PATH_TRAVERSAL_BLOCKED' as const;
 export const FORGE_UNKNOWN_VERIFIER_CODE = 'FORGE_UNKNOWN_VERIFIER_REJECTED' as const;
+export const FORGE_INVALID_INPUT_CODE = 'FORGE_INVALID_INPUT' as const;
+export const FORGE_INVALID_RETENTION_CODE = 'FORGE_INVALID_RETENTION' as const;
 
 export const APPROVED_GRPO_VERIFIERS = new Set<string>([
   'unit-test-exit-zero',
@@ -45,15 +77,24 @@ export const APPROVED_GRPO_VERIFIERS = new Set<string>([
   'tool-call-qual-20',
 ]);
 
+/** Default retention for compiled dataset rows (lineage `expiresAt`). */
+export const FORGE_DEFAULT_DATASET_RETENTION_MS = 180 * 24 * 60 * 60 * 1000;
+
 export type ForgeDatasetFormat = 'sft' | 'dpo' | 'grpo';
 
 export interface ForgeSourceDocument {
   sourceId: string;
   sourceType: 'doc' | 'kb' | 'diary' | 'skill-patch';
   title: string;
+  /** Text content (Markdown / plain text / HTML). Ignored for PDFs when `contentBase64` is set. */
   content: string;
+  /** Content media type (default `text`). `html` → text conversion, `pdf` → text extraction. */
+  mediaType?: 'text' | 'markdown' | 'html' | 'pdf';
+  /** Base64 bytes (PDF). */
+  contentBase64?: string;
   revision?: string;
   split?: ForgeDatasetSplit;
+  expiresAt?: string;
 }
 
 export interface ForgeDiffPair {
@@ -63,6 +104,7 @@ export interface ForgeDiffPair {
   rejected?: string;
   revision?: string;
   split?: ForgeDatasetSplit;
+  expiresAt?: string;
 }
 
 export interface ForgeGrpoItem {
@@ -72,6 +114,7 @@ export interface ForgeGrpoItem {
   expectedAssertions: readonly string[];
   revision?: string;
   split?: ForgeDatasetSplit;
+  expiresAt?: string;
 }
 
 export interface CompileForgeDatasetInput {
@@ -80,400 +123,683 @@ export interface CompileForgeDatasetInput {
   formats: readonly ForgeDatasetFormat[];
   includeRepoFiles?: boolean;
   repoMaxFiles?: number;
+  /** Hard cap for text/code files read from the repository (default 64 KB). */
   maxFileBytes?: number;
+  /** Hard cap for PDFs read from the repository / inline (default 8 MB). */
+  maxDocumentBytes?: number;
+  /** Per-chunk character cap for code symbols and document sections (default 6000). */
+  maxChunkChars?: number;
+  /** Ingest git commit messages + per-file diffs into SFT rows. */
+  includeGitHistory?: GitHistoryOptions;
   documents?: readonly ForgeSourceDocument[];
   diffPairs?: readonly ForgeDiffPair[];
   grpoItems?: readonly ForgeGrpoItem[];
   systemPrompt?: string;
   policyRevision?: string;
+  /** Source rights recorded on every row (default `['local-training', 'notebook-export']`). */
   permittedUses?: readonly ForgePermissionPurpose[];
   approvedVerifiers?: ReadonlySet<string> | readonly string[];
+  /** Defaults to true. */
   redactSecrets?: boolean;
+  /** Grant under which the data was ingested (recorded on every lineage row). */
+  grantId?: string;
+  /** Absolute row expiry (ISO-8601). Takes precedence over `retentionMs`. */
+  expiresAt?: string;
+  /** Row retention from now (default 180 days). */
+  retentionMs?: number;
+  nowMs?: number;
+  origin?: 'compile' | 'background-capture';
+  /** Cross-split near-duplicates: drop the training copy (default) or fail closed. */
+  onSplitLeakage?: 'drop-train' | 'throw';
 }
 
 export interface CompiledForgeDataset {
   datasetId: string;
   outputDir: string;
   manifestPath: string;
+  /** Train-split file per format (backward-compatible primary file). */
   files: Partial<Record<ForgeDatasetFormat, string>>;
+  /** Every row file, per format and split. */
+  splitFiles: Partial<Record<ForgeDatasetFormat, Record<ForgeDatasetSplit, string>>>;
   manifest: ForgeDatasetManifest;
 }
 
-const BUILTIN_IGNORE_SEGMENTS = new Set([
-  '.git',
-  'node_modules',
-  'dist',
-  'target',
-  '.agent-os',
-  'coverage',
-  '.next',
-]);
+const CODE_EXTENSIONS = new Set(['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs', '.py', '.rs', '.go']);
+const DOC_EXTENSIONS = new Set(['.md', '.markdown', '.txt', '.rst']);
+const HTML_EXTENSIONS = new Set(['.html', '.htm']);
+const CONFIG_EXTENSIONS = new Set(['.json', '.yaml', '.yml', '.toml', '.css']);
 
-const BUILTIN_IGNORE_EXTENSIONS = new Set(['.pem', '.key', '.p12', '.pfx', '.woff', '.woff2', '.png', '.jpg', '.jpeg', '.exe', '.dll', '.node']);
-
-const ALLOWED_TEXT_EXTENSIONS = new Set([
-  '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.py', '.rs', '.go', '.md', '.txt', '.json', '.yaml', '.yml', '.toml', '.html', '.css',
-]);
-
-function sha256(text: string): string {
-  return createHash('sha256').update(text, 'utf8').digest('hex');
+interface Candidate {
+  format: ForgeDatasetFormat;
+  payload: Record<string, unknown>;
+  /** Normalized prompt+response hash (cross-split leakage key). */
+  leakHash: string;
+  /** Within-split dedup key. */
+  dedupKey: string;
+  split: ForgeDatasetSplit;
+  meta: Omit<ForgeLineageRecord, 'rowId' | 'contentSha256' | 'normalizedSha256' | 'format' | 'split'>;
 }
 
-function loadForgeIgnorePatterns(workspaceDir: string): string[] {
-  const ignoreFile = join(workspaceDir, '.agent-os-forgeignore');
-  if (!existsSync(ignoreFile)) return [];
-  return readFileSync(ignoreFile, 'utf8')
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0 && !line.startsWith('#'));
-}
-
-function isIgnored(relPosix: string, patterns: readonly string[]): boolean {
-  const parts = relPosix.split('/');
-  if (parts.some((p) => BUILTIN_IGNORE_SEGMENTS.has(p))) return true;
-  const base = basename(relPosix);
-  if (base === '.env' || base.startsWith('.env.')) return true;
-  const ext = extname(base).toLowerCase();
-  if (BUILTIN_IGNORE_EXTENSIONS.has(ext)) return true;
-
-  for (const pat of patterns) {
-    const clean = pat.replace(/\\/g, '/').replace(/\/+$/, '');
-    if (clean.endsWith('/')) {
-      if (relPosix.startsWith(clean)) return true;
-    } else if (clean.startsWith('*.')) {
-      if (relPosix.endsWith(clean.slice(1))) return true;
-    } else if (relPosix === clean || relPosix.startsWith(`${clean}/`) || base === clean) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function ensureInsideWorkspace(rootReal: string, candidatePath: string): void {
-  const resolvedReal = realpathSync(candidatePath);
-  const rel = relative(rootReal, resolvedReal);
-  if (rel.startsWith('..') || isAbsolute(rel)) {
-    throw new ForgeError(
-      FORGE_PATH_TRAVERSAL_CODE,
-      `Refused path escaping workspace root: ${candidatePath}`,
-      403,
-    );
-  }
-}
-
-function collectRepoFiles(workspaceDir: string, maxFiles: number, maxBytes: number): Array<{ relPath: string; content: string }> {
-  const rootReal = realpathSync(workspaceDir);
-  const ignorePatterns = loadForgeIgnorePatterns(workspaceDir);
-  const out: Array<{ relPath: string; content: string }> = [];
-
-  const walk = (dir: string): void => {
-    if (out.length >= maxFiles) return;
-    const entries = readdirSync(dir).sort((a, b) => a.localeCompare(b));
-    for (const name of entries) {
-      if (out.length >= maxFiles) return;
-      const fullPath = join(dir, name);
-      const relPosix = relative(workspaceDir, fullPath).replace(/\\/g, '/');
-      if (isIgnored(relPosix, ignorePatterns)) continue;
-
-      const stat = lstatSync(fullPath);
-      if (stat.isSymbolicLink()) {
-        // Refuse symlinks pointing outside workspace; skip internal symlinks for determinism.
-        try {
-          ensureInsideWorkspace(rootReal, fullPath);
-        } catch (err) {
-          throw err;
-        }
-        continue;
-      }
-
-      if (stat.isDirectory()) {
-        walk(fullPath);
-        continue;
-      }
-
-      if (!stat.isFile()) continue;
-      if (!ALLOWED_TEXT_EXTENSIONS.has(extname(name).toLowerCase())) continue;
-      if (stat.size === 0 || stat.size > maxBytes) continue;
-
-      ensureInsideWorkspace(rootReal, fullPath);
-      const content = readFileSync(fullPath, 'utf8');
-      out.push({ relPath: relPosix, content });
-    }
-  };
-
-  walk(workspaceDir);
-  return out;
-}
-
-function deterministicSplit(hashHex: string): ForgeDatasetSplit {
-  const bucket = parseInt(hashHex.slice(0, 2), 16) % 20;
+function deterministicSplit(key: string): ForgeDatasetSplit {
+  const bucket = parseInt(sha256Hex(key).slice(0, 2), 16) % 20;
   if (bucket === 0) return 'held_out';
   if (bucket === 1) return 'validation';
   return 'train';
 }
 
-function scrub(text: string, enabled: boolean, categoriesOut: Set<string>): { text: string; transformed: string[] } {
-  if (!enabled) return { text, transformed: [] };
-  const res = redactSensitiveText(text);
-  for (const c of res.categories) categoriesOut.add(c);
-  return { text: res.text, transformed: res.redacted ? ['redact-secrets'] : [] };
+function invalidInput(message: string): ForgeError {
+  return new ForgeError(FORGE_INVALID_INPUT_CODE, message, 400);
+}
+
+function requireString(value: unknown, name: string, max: number, allowEmpty = false): string {
+  if (typeof value !== 'string' || (!allowEmpty && value.length === 0) || value.length > max) {
+    throw invalidInput(`${name} must be a ${allowEmpty ? '' : 'non-empty '}string of at most ${max} characters.`);
+  }
+  return value;
+}
+
+function optionalSplit(value: unknown, name: string): ForgeDatasetSplit | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (!FORGE_DATASET_SPLITS.includes(value as ForgeDatasetSplit)) throw invalidInput(`${name} must be train|validation|held_out.`);
+  return value as ForgeDatasetSplit;
+}
+
+function resolveExpiry(value: unknown, fallback: string, nowMs: number, name: string): string {
+  if (value === undefined || value === null) return fallback;
+  const ms = typeof value === 'string' ? Date.parse(value) : Number.NaN;
+  if (!Number.isFinite(ms) || ms <= nowMs) {
+    throw new ForgeError(FORGE_INVALID_RETENTION_CODE, `${name} must be a valid future ISO-8601 timestamp.`, 400);
+  }
+  return new Date(ms).toISOString();
+}
+
+/** Splits long text into sections at blank lines / headings, each ≤ maxChars. */
+function splitTextSections(text: string, maxChars: number): string[] {
+  if (text.length <= maxChars) return text.trim() ? [text.trim()] : [];
+  const paras = text.split(/\n{2,}/);
+  const out: string[] = [];
+  let buf = '';
+  const push = (): void => {
+    if (buf.trim()) out.push(buf.trim());
+    buf = '';
+  };
+  for (const p of paras) {
+    const piece = p;
+    if (/^#{1,6}\s/.test(piece) && buf.length > maxChars / 2) push();
+    if (buf.length + piece.length + 2 > maxChars) push();
+    if (piece.length > maxChars) {
+      for (let i = 0; i < piece.length; i += maxChars) out.push(piece.slice(i, i + maxChars));
+      continue;
+    }
+    buf = buf ? `${buf}\n\n${piece}` : piece;
+  }
+  push();
+  return out;
+}
+
+interface CollectedRepoFile {
+  relPath: string;
+  kind: 'code' | 'doc' | 'html' | 'pdf' | 'config';
+  text?: string;
+  bytes?: Buffer;
+}
+
+function collectRepoFiles(
+  workspaceDir: string,
+  matcher: ForgeIgnoreMatcher,
+  maxFiles: number,
+  maxFileBytes: number,
+  maxDocumentBytes: number,
+  skipped: Array<{ sourceId: string; reason: string }>,
+): CollectedRepoFile[] {
+  const rootReal = resolveWorkspaceReal(workspaceDir);
+  const out: CollectedRepoFile[] = [];
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+
+  const walk = (dirAbs: string, relDir: string, depth: number): void => {
+    if (out.length >= maxFiles || depth > 64) return;
+    let entries;
+    try {
+      entries = readdirSync(dirAbs, { withFileTypes: true });
+    } catch {
+      skipped.push({ sourceId: relDir || '.', reason: 'unreadable_directory' });
+      return;
+    }
+    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    for (const ent of entries) {
+      if (out.length >= maxFiles) return;
+      const rel = relDir ? `${relDir}/${ent.name}` : ent.name;
+      const isDir = ent.isDirectory();
+      // Ignore rules are evaluated BEFORE the entry is opened / stat'ed / read.
+      if (matcher.isIgnoredEntry(rel, isDir)) continue;
+      if (ent.isSymbolicLink()) {
+        skipped.push({ sourceId: rel, reason: 'symlink' });
+        continue;
+      }
+      const full = join(dirAbs, ent.name);
+      if (isDir) {
+        walk(full, rel, depth + 1);
+        continue;
+      }
+      if (!ent.isFile()) continue;
+      const ext = extname(ent.name).toLowerCase();
+      const kind: CollectedRepoFile['kind'] | null = CODE_EXTENSIONS.has(ext)
+        ? 'code'
+        : DOC_EXTENSIONS.has(ext)
+          ? 'doc'
+          : HTML_EXTENSIONS.has(ext)
+            ? 'html'
+            : ext === '.pdf'
+              ? 'pdf'
+              : CONFIG_EXTENSIONS.has(ext)
+                ? 'config'
+                : null;
+      if (!kind) continue;
+      const res = readFileCapped(full, kind === 'pdf' ? maxDocumentBytes : maxFileBytes);
+      if (!res.ok) {
+        skipped.push({ sourceId: rel, reason: res.reason });
+        continue;
+      }
+      // Defense in depth: the opened file must still resolve inside the workspace.
+      try {
+        const real = realpathSync(full);
+        const r = relative(rootReal, real);
+        if (r.startsWith('..') || isAbsolute(r)) {
+          skipped.push({ sourceId: rel, reason: 'outside_workspace' });
+          continue;
+        }
+      } catch {
+        skipped.push({ sourceId: rel, reason: 'unreadable' });
+        continue;
+      }
+      if (res.size === 0) continue;
+      if (kind === 'pdf') {
+        out.push({ relPath: rel, kind, bytes: res.data });
+        continue;
+      }
+      if (looksBinary(res.data)) {
+        skipped.push({ sourceId: rel, reason: 'binary' });
+        continue;
+      }
+      let text: string;
+      try {
+        text = decoder.decode(res.data);
+      } catch {
+        skipped.push({ sourceId: rel, reason: 'invalid_utf8' });
+        continue;
+      }
+      out.push({ relPath: rel, kind, text });
+    }
+  };
+
+  walk(rootReal, '', 0);
+  return out;
 }
 
 /**
- * Compiles repository files, diffs, docs/KB/diaries/skill patches, and GRPO items into
- * Unsloth-ready JSONL files inside `<workspaceDir>/.agent-os/forge/datasets/<datasetId>/`.
+ * Compiles repository files, git history, diffs, docs/KB/diaries/skill patches, and GRPO
+ * items into Unsloth-ready JSONL files inside `<workspaceDir>/.agent-os/forge/datasets/<datasetId>/`.
+ * All validation (dataset id, inputs, verifiers, expiries) happens before anything is written.
  */
 export function compileForgeDataset(input: CompileForgeDatasetInput): CompiledForgeDataset {
+  if (!input || typeof input.workspaceDir !== 'string' || !input.workspaceDir.trim()) {
+    throw invalidInput('workspaceDir is required.');
+  }
   const workspaceDir = resolve(input.workspaceDir);
+  resolveWorkspaceReal(workspaceDir);
   const datasetId = input.datasetId ?? `ds_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
-  const formats = [...new Set(input.formats)];
-  const systemPrompt =
-    input.systemPrompt ??
-    'You are a grounded local engineering assistant trained inside Agent OS Protocol.';
-  const policyRevision = input.policyRevision ?? 'forge-policy/v1';
-  const permittedUses: readonly ForgePermissionPurpose[] = input.permittedUses ?? ['local-training'];
+  assertValidDatasetId(datasetId);
+  if (!Array.isArray(input.formats) || input.formats.length === 0) throw invalidInput('At least one format (sft|dpo|grpo) is required.');
+  for (const f of input.formats) if (f !== 'sft' && f !== 'dpo' && f !== 'grpo') throw invalidInput(`Unknown dataset format '${String(f)}'.`);
+  const formats: ForgeDatasetFormat[] = [...new Set<ForgeDatasetFormat>(input.formats)];
+  const nowMs = input.nowMs ?? Date.now();
+  if (!Number.isFinite(nowMs)) throw invalidInput('Invalid nowMs.');
+  const systemPrompt = requireString(
+    input.systemPrompt ?? 'You are a grounded local engineering assistant trained inside Agent OS Protocol.',
+    'systemPrompt',
+    8192,
+  );
+  const policyRevision = requireString(input.policyRevision ?? 'forge-policy/v2', 'policyRevision', 128);
+  const permittedUses: readonly ForgePermissionPurpose[] = input.permittedUses ?? ['local-training', 'notebook-export'];
   const doRedact = input.redactSecrets !== false;
+  const maxChunkChars = Math.max(200, Math.min(64 * 1024, input.maxChunkChars ?? 6000));
+  const maxFileBytes = Math.max(1, Math.min(16 * 1024 * 1024, input.maxFileBytes ?? 64 * 1024));
+  const maxDocumentBytes = Math.max(1, Math.min(64 * 1024 * 1024, input.maxDocumentBytes ?? 8 * 1024 * 1024));
+  const leakageMode = input.onSplitLeakage ?? 'drop-train';
+  const origin = input.origin ?? 'compile';
+  const grantId = input.grantId === undefined ? undefined : requireString(input.grantId, 'grantId', 128);
 
-  const approvedVerifiers = input.approvedVerifiers
-    ? new Set(input.approvedVerifiers)
-    : APPROVED_GRPO_VERIFIERS;
-
-  const forgeRoot = join(workspaceDir, '.agent-os', 'forge');
-  const outputDir = join(forgeRoot, 'datasets', datasetId);
-  mkdirSync(outputDir, { recursive: true });
-  const gitignorePath = join(forgeRoot, '.gitignore');
-  if (!existsSync(gitignorePath)) {
-    writeFileSync(gitignorePath, '*\n!.gitignore\n', 'utf8');
+  let defaultExpiry: string;
+  if (input.expiresAt !== undefined) {
+    defaultExpiry = resolveExpiry(input.expiresAt, '', nowMs, 'expiresAt');
+  } else {
+    const retention = input.retentionMs ?? FORGE_DEFAULT_DATASET_RETENTION_MS;
+    if (typeof retention !== 'number' || !Number.isFinite(retention) || retention <= 0) {
+      throw new ForgeError(FORGE_INVALID_RETENTION_CODE, 'retentionMs must be a positive finite number.', 400);
+    }
+    defaultExpiry = new Date(nowMs + retention).toISOString();
   }
 
-  const sftLines: string[] = [];
-  const dpoLines: string[] = [];
-  const grpoLines: string[] = [];
-  const lineage: ForgeLineageRecord[] = [];
+  const approvedVerifiers = input.approvedVerifiers ? new Set(input.approvedVerifiers) : APPROVED_GRPO_VERIFIERS;
+
   const redactedCategories = new Set<string>();
-  const seenHashes = new Set<string>();
-  const trainHashes: string[] = [];
-  const heldOutHashes: string[] = [];
-  const splitCounts = { train: 0, validation: 0, held_out: 0 };
-  let deduplicatedCount = 0;
+  const skipped: Array<{ sourceId: string; reason: string }> = [];
+  const scrub = (text: string): { text: string; redacted: boolean } => {
+    if (!doRedact) return { text, redacted: false };
+    const res = forgeRedactText(text);
+    for (const c of res.categories) redactedCategories.add(c);
+    return { text: res.text, redacted: res.redacted };
+  };
+  const transformsFor = (base: string[], ...results: Array<{ redacted: boolean }>): string[] =>
+    results.some((r) => r.redacted) ? [...base, 'redact-secrets'] : base;
 
-  const recordRow = (
-    fmt: ForgeDatasetFormat,
-    payload: unknown,
-    meta: Omit<ForgeLineageRecord, 'rowId' | 'contentSha256'>,
-    forcedSplit?: ForgeDatasetSplit,
-  ): void => {
-    const canonical = JSON.stringify(payload);
-    const contentSha256 = sha256(canonical);
-    if (seenHashes.has(contentSha256)) {
-      deduplicatedCount++;
-      return;
-    }
-    seenHashes.add(contentSha256);
-
-    const split = forcedSplit ?? meta.split ?? deterministicSplit(contentSha256);
-    if (split === 'train') trainHashes.push(contentSha256);
-    if (split === 'held_out') heldOutHashes.push(contentSha256);
-    splitCounts[split]++;
-
-    lineage.push({
-      rowId: `row_${lineage.length + 1}`,
-      ...meta,
-      split,
-      contentSha256,
-    });
-
-    if (fmt === 'sft') sftLines.push(canonical);
-    if (fmt === 'dpo') dpoLines.push(canonical);
-    if (fmt === 'grpo') grpoLines.push(canonical);
+  const candidates: Candidate[] = [];
+  const baseMeta = {
+    workspaceDir,
+    permittedUses: [...permittedUses],
+    policyRevision,
+    ...(grantId ? { grantId } : {}),
   };
 
-  // 1. Repository files -> SFT ChatML
-  if (input.includeRepoFiles && formats.includes('sft')) {
-    const repoFiles = collectRepoFiles(
-      workspaceDir,
-      input.repoMaxFiles ?? 250,
-      input.maxFileBytes ?? 64 * 1024,
-    );
-    for (const file of repoFiles) {
-      const cleaned = scrub(file.content, doRedact, redactedCategories);
-      const row = {
+  const pushSft = (
+    user: string,
+    assistant: string,
+    leakText: string,
+    split: ForgeDatasetSplit,
+    meta: Candidate['meta'],
+  ): void => {
+    const leakHash = forgeContentHash(leakText);
+    candidates.push({
+      format: 'sft',
+      payload: {
         messages: [
           { role: 'system', content: systemPrompt },
-          { role: 'user', content: `Explain and summarize the purpose of \`${file.relPath}\` in this repository.` },
-          { role: 'assistant', content: cleaned.text },
+          { role: 'user', content: user },
+          { role: 'assistant', content: assistant },
         ],
-      };
-      recordRow('sft', row, {
-        sourceId: file.relPath,
-        sourceType: 'repo-file',
-        sourceRevision: 'working-tree',
-        workspaceDir,
-        permittedUses,
-        policyRevision,
-        split: deterministicSplit(sha256(file.relPath)),
-        transformations: ['chatml-format', ...cleaned.transformed],
+      },
+      leakHash,
+      dedupKey: `sft|${leakHash}`,
+      split,
+      meta,
+    });
+  };
+
+  // 1. Repository files -> symbol chunks / documents -> SFT ChatML
+  const matcher = ForgeIgnoreMatcher.fromWorkspace(workspaceDir);
+  if (input.includeRepoFiles && formats.includes('sft')) {
+    const files = collectRepoFiles(
+      workspaceDir,
+      matcher,
+      Math.max(1, Math.min(100_000, input.repoMaxFiles ?? 250)),
+      maxFileBytes,
+      maxDocumentBytes,
+      skipped,
+    );
+    const known = new Set(files.map((f) => f.relPath));
+    const importedBy = new Map<string, Set<string>>();
+    const importsOf = new Map<string, string[]>();
+    for (const f of files) {
+      if (f.kind !== 'code' || f.text === undefined) continue;
+      const lang = detectSourceLanguage(f.relPath);
+      if (!lang) continue;
+      const targets = new Set<string>();
+      for (const spec of extractImportSpecifiers(f.text, lang)) {
+        const hit = resolveRelativeImport(f.relPath, spec, lang, known);
+        if (hit && hit !== f.relPath) targets.add(hit);
+      }
+      importsOf.set(f.relPath, [...targets].sort());
+      for (const t of targets) {
+        if (!importedBy.has(t)) importedBy.set(t, new Set());
+        importedBy.get(t)!.add(f.relPath);
+      }
+    }
+    for (const f of files) {
+      const relPath = scrub(f.relPath);
+      const split = deterministicSplit(`file:${f.relPath}`);
+      const commonMeta = { ...baseMeta, sourceId: relPath.text, sourceRevision: 'working-tree', expiresAt: defaultExpiry };
+      if (f.kind === 'code' && f.text !== undefined) {
+        const lang = detectSourceLanguage(f.relPath)!;
+        const imports = (importsOf.get(f.relPath) ?? []).slice(0, 8).map((p) => scrub(p).text);
+        const users = [...(importedBy.get(f.relPath) ?? [])].sort().slice(0, 8).map((p) => scrub(p).text);
+        for (const chunk of chunkSourceCode(f.text, lang, { maxChunkChars })) {
+          const body = scrub(chunk.text);
+          const symbol = scrub(chunk.symbol);
+          const container = chunk.container ? scrub(chunk.container) : undefined;
+          let user = `Implement the ${chunk.kind} \`${symbol.text}\` in \`${relPath.text}\` (${lang}, lines ${chunk.startLine}-${chunk.endLine}).`;
+          if (container) user += `\nIt is a member of: ${container.text}`;
+          if (imports.length) user += `\nImport neighborhood: ${imports.join(', ')}`;
+          if (users.length) user += `\nUsed by: ${users.join(', ')}`;
+          pushSft(user, body.text, body.text, split, {
+            ...commonMeta,
+            sourceType: 'repo-chunk',
+            symbol: symbol.text,
+            transformations: transformsFor(['symbol-chunk', 'import-neighborhood', 'chatml-format'], relPath, body, symbol),
+          });
+        }
+        continue;
+      }
+      let text = '';
+      const transforms: string[] = [];
+      if (f.kind === 'pdf' && f.bytes) {
+        const pdf = extractPdfText(f.bytes);
+        if (!pdf.text) {
+          skipped.push({ sourceId: relPath.text, reason: `pdf_${pdf.reason ?? 'no_text'}` });
+          continue;
+        }
+        text = pdf.text;
+        transforms.push('pdf-text-extract');
+      } else if (f.kind === 'html') {
+        text = htmlToText(f.text ?? '');
+        transforms.push('html-to-text');
+      } else if (f.kind === 'doc') {
+        text = markdownToText(f.text ?? '');
+      } else {
+        text = (f.text ?? '').trim();
+      }
+      if (!text.trim()) {
+        skipped.push({ sourceId: relPath.text, reason: 'empty_after_extraction' });
+        continue;
+      }
+      const sections = splitTextSections(text, maxChunkChars);
+      sections.forEach((section, i) => {
+        const body = scrub(section);
+        const part = sections.length > 1 ? ` (part ${i + 1}/${sections.length})` : '';
+        const user =
+          f.kind === 'config'
+            ? `Explain and summarize the purpose of \`${relPath.text}\` in this repository${part}.`
+            : `What does \`${relPath.text}\` say${part}?`;
+        pushSft(user, body.text, body.text, split, {
+          ...commonMeta,
+          sourceType: f.kind === 'config' ? 'repo-file' : 'doc',
+          transformations: transformsFor([...transforms, 'section-chunk', 'chatml-format'], relPath, body),
+        });
       });
     }
   }
 
-  // 2. Multi-source docs / KB / diaries / skill patches -> SFT ChatML
+  // 2. Git history -> SFT (commit message + per-file diff)
+  if (input.includeGitHistory && formats.includes('sft')) {
+    const hist = collectGitHistory(workspaceDir, matcher, input.includeGitHistory);
+    if (hist.error) skipped.push({ sourceId: 'git-history', reason: hist.error });
+    for (const s of hist.skipped) skipped.push({ sourceId: scrub(s.sourceId).text, reason: s.reason });
+    for (const commit of hist.commits) {
+      const subject = scrub(commit.subject);
+      const body = scrub(commit.body);
+      const split = deterministicSplit(`commit:${commit.sha}`);
+      for (const file of commit.files) {
+        const path = scrub(file.path);
+        const diff = scrub(file.diff);
+        const message = body.text ? `${subject.text}\n\n${body.text}` : subject.text;
+        pushSft(
+          `Write the change to \`${path.text}\` described by this commit message:\n${message}`,
+          diff.text,
+          `${message}\n${diff.text}`,
+          split,
+          {
+            ...baseMeta,
+            sourceId: path.text,
+            sourceType: 'git-diff',
+            sourceRevision: commit.sha,
+            expiresAt: defaultExpiry,
+            transformations: transformsFor(['git-commit-diff', 'chatml-format'], subject, body, path, diff),
+          },
+        );
+      }
+    }
+  }
+
+  // 3. Multi-source docs / KB / diaries / skill patches -> SFT ChatML
   if (formats.includes('sft')) {
-    for (const doc of input.documents ?? []) {
-      const cleanedTitle = scrub(doc.title, doRedact, redactedCategories);
-      const cleanedBody = scrub(doc.content, doRedact, redactedCategories);
-      const row = {
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: `Reference: ${cleanedTitle.text}` },
-          { role: 'assistant', content: cleanedBody.text },
-        ],
-      };
-      recordRow(
-        'sft',
-        row,
-        {
-          sourceId: doc.sourceId,
+    for (const [i, doc] of (input.documents ?? []).entries()) {
+      if (!doc || typeof doc !== 'object') throw invalidInput(`documents[${i}] must be an object.`);
+      const sourceIdRaw = requireString(doc.sourceId, `documents[${i}].sourceId`, 1024);
+      if (!['doc', 'kb', 'diary', 'skill-patch'].includes(doc.sourceType)) throw invalidInput(`documents[${i}].sourceType is invalid.`);
+      const titleRaw = requireString(doc.title ?? '', `documents[${i}].title`, 2048, true);
+      const mediaType = doc.mediaType ?? 'text';
+      if (!['text', 'markdown', 'html', 'pdf'].includes(mediaType)) throw invalidInput(`documents[${i}].mediaType is invalid.`);
+      const split = optionalSplit(doc.split, `documents[${i}].split`);
+      const expiresAt = resolveExpiry(doc.expiresAt, defaultExpiry, nowMs, `documents[${i}].expiresAt`);
+      const sourceId = scrub(sourceIdRaw);
+      let text: string;
+      const transforms: string[] = [];
+      if (mediaType === 'pdf') {
+        const b64 = requireString(doc.contentBase64, `documents[${i}].contentBase64`, Math.ceil((maxDocumentBytes * 4) / 3) + 8);
+        const pdf = extractPdfText(Buffer.from(b64, 'base64'));
+        if (!pdf.text) {
+          skipped.push({ sourceId: sourceId.text, reason: `pdf_${pdf.reason ?? 'no_text'}` });
+          continue;
+        }
+        text = pdf.text;
+        transforms.push('pdf-text-extract');
+      } else {
+        const raw = requireString(doc.content, `documents[${i}].content`, maxDocumentBytes, true);
+        if (mediaType === 'html') {
+          text = htmlToText(raw);
+          transforms.push('html-to-text');
+        } else if (mediaType === 'markdown') {
+          text = markdownToText(raw);
+        } else {
+          text = raw;
+        }
+      }
+      if (!text.trim()) {
+        skipped.push({ sourceId: sourceId.text, reason: 'empty_after_extraction' });
+        continue;
+      }
+      const title = scrub(titleRaw);
+      const sections = splitTextSections(text, maxChunkChars);
+      sections.forEach((section, k) => {
+        const body = scrub(section);
+        const part = sections.length > 1 ? ` (part ${k + 1}/${sections.length})` : '';
+        pushSft(`Reference: ${title.text}${part}`, body.text, body.text, split ?? deterministicSplit(`doc:${sourceIdRaw}`), {
+          ...baseMeta,
+          sourceId: sourceId.text,
           sourceType: doc.sourceType,
-          sourceRevision: doc.revision ?? 'inline',
-          workspaceDir,
-          permittedUses,
-          policyRevision,
-          split: doc.split ?? deterministicSplit(sha256(doc.sourceId)),
-          transformations: ['chatml-format', ...cleanedBody.transformed],
-        },
-        doc.split,
-      );
+          sourceRevision: typeof doc.revision === 'string' ? doc.revision.slice(0, 128) : 'inline',
+          expiresAt,
+          transformations: transformsFor([...transforms, 'chatml-format'], sourceId, title, body),
+        });
+      });
     }
   }
 
-  // 3. Git diffs / fix pairs -> SFT and/or DPO
-  for (const pair of input.diffPairs ?? []) {
-    const p = scrub(pair.prompt, doRedact, redactedCategories);
-    const chosen = scrub(pair.chosen, doRedact, redactedCategories);
+  // 4. Git diffs / fix pairs -> SFT and/or DPO
+  for (const [i, pair] of (input.diffPairs ?? []).entries()) {
+    if (!pair || typeof pair !== 'object') throw invalidInput(`diffPairs[${i}] must be an object.`);
+    const sourceIdRaw = requireString(pair.sourceId, `diffPairs[${i}].sourceId`, 1024);
+    const promptRaw = requireString(pair.prompt, `diffPairs[${i}].prompt`, maxDocumentBytes);
+    const chosenRaw = requireString(pair.chosen, `diffPairs[${i}].chosen`, maxDocumentBytes);
+    const rejectedRaw = pair.rejected === undefined ? undefined : requireString(pair.rejected, `diffPairs[${i}].rejected`, maxDocumentBytes);
+    const split = optionalSplit(pair.split, `diffPairs[${i}].split`) ?? deterministicSplit(`pair:${sourceIdRaw}`);
+    const expiresAt = resolveExpiry(pair.expiresAt, defaultExpiry, nowMs, `diffPairs[${i}].expiresAt`);
+    const sourceId = scrub(sourceIdRaw);
+    const p = scrub(promptRaw);
+    const chosen = scrub(chosenRaw);
+    const meta = {
+      ...baseMeta,
+      sourceId: sourceId.text,
+      sourceType: 'git-diff' as const,
+      sourceRevision: typeof pair.revision === 'string' ? pair.revision.slice(0, 128) : 'inline',
+      expiresAt,
+    };
     if (formats.includes('sft')) {
-      recordRow(
-        'sft',
-        {
-          messages: [
-            { role: 'system', content: systemPrompt },
-            { role: 'user', content: p.text },
-            { role: 'assistant', content: chosen.text },
-          ],
-        },
-        {
-          sourceId: pair.sourceId,
-          sourceType: 'git-diff',
-          sourceRevision: pair.revision ?? 'inline',
-          workspaceDir,
-          permittedUses,
-          policyRevision,
-          split: pair.split ?? deterministicSplit(sha256(pair.sourceId)),
-          transformations: ['chatml-diff', ...p.transformed, ...chosen.transformed],
-        },
-        pair.split,
-      );
+      pushSft(p.text, chosen.text, `${p.text}\n${chosen.text}`, split, {
+        ...meta,
+        transformations: transformsFor(['chatml-diff'], sourceId, p, chosen),
+      });
     }
-    if (formats.includes('dpo') && pair.rejected !== undefined) {
-      const rej = scrub(pair.rejected, doRedact, redactedCategories);
-      recordRow(
-        'dpo',
-        {
-          prompt: p.text,
-          chosen: chosen.text,
-          rejected: rej.text,
-        },
-        {
-          sourceId: pair.sourceId,
-          sourceType: 'git-diff',
-          sourceRevision: pair.revision ?? 'inline',
-          workspaceDir,
-          permittedUses,
-          policyRevision,
-          split: pair.split ?? deterministicSplit(sha256(pair.sourceId)),
-          transformations: ['dpo-pair', ...p.transformed, ...chosen.transformed, ...rej.transformed],
-        },
-        pair.split,
-      );
+    if (formats.includes('dpo') && rejectedRaw !== undefined) {
+      const rej = scrub(rejectedRaw);
+      const leakHash = forgeContentHash(`${p.text}\n${chosen.text}`);
+      candidates.push({
+        format: 'dpo',
+        payload: { prompt: p.text, chosen: chosen.text, rejected: rej.text },
+        leakHash,
+        dedupKey: `dpo|${leakHash}|${forgeContentHash(rej.text)}`,
+        split,
+        meta: { ...meta, transformations: transformsFor(['dpo-pair'], sourceId, p, chosen, rej) },
+      });
     }
   }
 
-  // 4. GRPO verifier-backed items (never execute imported text; validate against local allowlist)
+  // 5. GRPO verifier-backed items (never execute imported text; validate against local allowlist)
   if (formats.includes('grpo')) {
-    for (const item of input.grpoItems ?? []) {
-      if (!approvedVerifiers.has(item.verifierId)) {
+    for (const [i, item] of (input.grpoItems ?? []).entries()) {
+      if (!item || typeof item !== 'object') throw invalidInput(`grpoItems[${i}] must be an object.`);
+      if (typeof item.verifierId !== 'string' || !approvedVerifiers.has(item.verifierId)) {
         throw new ForgeError(
           FORGE_UNKNOWN_VERIFIER_CODE,
-          `GRPO verifier '${item.verifierId}' is not in the approved local verifier registry.`,
+          `GRPO verifier '${String(item.verifierId).slice(0, 80)}' is not in the approved local verifier registry.`,
           400,
         );
       }
-      const p = scrub(item.prompt, doRedact, redactedCategories);
-      const assertions = item.expectedAssertions.map((a) => scrub(a, doRedact, redactedCategories).text);
-      recordRow(
-        'grpo',
-        {
-          prompt: p.text,
-          verifierId: item.verifierId,
-          expectedAssertions: assertions,
-        },
-        {
-          sourceId: item.sourceId,
+      const sourceIdRaw = requireString(item.sourceId, `grpoItems[${i}].sourceId`, 1024);
+      const promptRaw = requireString(item.prompt, `grpoItems[${i}].prompt`, maxDocumentBytes);
+      if (!Array.isArray(item.expectedAssertions)) throw invalidInput(`grpoItems[${i}].expectedAssertions must be an array.`);
+      const split = optionalSplit(item.split, `grpoItems[${i}].split`) ?? deterministicSplit(`grpo:${sourceIdRaw}`);
+      const expiresAt = resolveExpiry(item.expiresAt, defaultExpiry, nowMs, `grpoItems[${i}].expiresAt`);
+      const sourceId = scrub(sourceIdRaw);
+      const p = scrub(promptRaw);
+      const assertions = item.expectedAssertions.map((a, k) => scrub(requireString(a, `grpoItems[${i}].expectedAssertions[${k}]`, 8192, true)));
+      const leakHash = forgeContentHash(p.text);
+      candidates.push({
+        format: 'grpo',
+        payload: { prompt: p.text, verifierId: item.verifierId, expectedAssertions: assertions.map((a) => a.text) },
+        leakHash,
+        dedupKey: `grpo|${leakHash}|${item.verifierId}`,
+        split,
+        meta: {
+          ...baseMeta,
+          sourceId: sourceId.text,
           sourceType: 'trajectory',
-          sourceRevision: item.revision ?? 'inline',
-          workspaceDir,
-          permittedUses,
-          policyRevision,
-          split: item.split ?? deterministicSplit(sha256(item.sourceId)),
-          transformations: ['grpo-verifier-ref', ...p.transformed],
+          sourceRevision: typeof item.revision === 'string' ? item.revision.slice(0, 128) : 'inline',
+          expiresAt,
+          transformations: transformsFor(['grpo-verifier-ref'], sourceId, p, ...assertions),
         },
-        item.split,
-      );
+      });
     }
   }
 
-  assertSplitDisjoint(trainHashes, heldOutHashes);
+  // 6. Within-split dedup on normalized content.
+  let deduplicatedCount = 0;
+  const seen = new Set<string>();
+  const deduped: Candidate[] = [];
+  for (const c of candidates) {
+    const key = `${c.split}|${c.dedupKey}`;
+    if (seen.has(key)) {
+      deduplicatedCount++;
+      continue;
+    }
+    seen.add(key);
+    deduped.push(c);
+  }
 
+  // 7. Cross-split leakage: evaluation copies win (held_out > validation > train).
+  const leakSplits = new Map<string, Set<ForgeDatasetSplit>>();
+  for (const c of deduped) {
+    if (!leakSplits.has(c.leakHash)) leakSplits.set(c.leakHash, new Set());
+    leakSplits.get(c.leakHash)!.add(c.split);
+  }
+  if (leakageMode === 'throw') {
+    const byS = (s: ForgeDatasetSplit): string[] => deduped.filter((c) => c.split === s).map((c) => c.leakHash);
+    assertSplitDisjoint(byS('train'), byS('held_out'));
+    assertSplitDisjoint(byS('train'), byS('validation'));
+    assertSplitDisjoint(byS('validation'), byS('held_out'));
+  }
+  const dropped: NonNullable<ForgeDatasetManifest['leakage']>['dropped'] = [];
+  const finalRows: Candidate[] = [];
+  for (const c of deduped) {
+    const splits = leakSplits.get(c.leakHash)!;
+    const keptIn: ForgeDatasetSplit | null =
+      c.split === 'train' && splits.has('held_out')
+        ? 'held_out'
+        : c.split === 'train' && splits.has('validation')
+          ? 'validation'
+          : c.split === 'validation' && splits.has('held_out')
+            ? 'held_out'
+            : null;
+    if (keptIn) {
+      dropped.push({ sourceId: c.meta.sourceId, normalizedSha256: c.leakHash, droppedFrom: c.split, keptIn });
+      continue;
+    }
+    finalRows.push(c);
+  }
+  // Invariant: train and held_out must now be disjoint on normalized content.
+  assertSplitDisjoint(
+    finalRows.filter((c) => c.split === 'train').map((c) => c.leakHash),
+    finalRows.filter((c) => c.split === 'held_out').map((c) => c.leakHash),
+  );
+
+  // 8. Build lineage + row files (lineage order == file line order per format/split).
+  const lineage: ForgeLineageRecord[] = [];
+  const linesByFile = new Map<string, string[]>();
+  for (const f of formats) for (const s of FORGE_DATASET_SPLITS) linesByFile.set(datasetFileName(f, s), []);
+  for (const c of finalRows) {
+    const line = JSON.stringify(c.payload);
+    linesByFile.get(datasetFileName(c.format, c.split))!.push(line);
+    lineage.push({
+      rowId: `row_${lineage.length + 1}`,
+      ...c.meta,
+      format: c.format,
+      split: c.split,
+      contentSha256: sha256Hex(line),
+      normalizedSha256: c.leakHash,
+    });
+  }
+
+  // 9. Write (all validation is complete; nothing above touched the filesystem).
+  const outputDir = resolveForgeDatasetDir(workspaceDir, datasetId, { create: true });
+  const fileEntries: NonNullable<ForgeDatasetManifest['files']> = {};
   const files: Partial<Record<ForgeDatasetFormat, string>> = {};
-  if (formats.includes('sft')) {
-    const p = join(outputDir, 'sft.jsonl');
-    writeFileSync(p, sftLines.join('\n') + (sftLines.length ? '\n' : ''), 'utf8');
-    files.sft = p;
+  const splitFiles: CompiledForgeDataset['splitFiles'] = {};
+  for (const f of formats) {
+    const perSplit = {} as Record<ForgeDatasetSplit, string>;
+    for (const s of FORGE_DATASET_SPLITS) {
+      const name = datasetFileName(f, s);
+      const lines = linesByFile.get(name)!;
+      const content = lines.length ? `${lines.join('\n')}\n` : '';
+      const p = join(outputDir, name);
+      atomicWriteFile(p, content);
+      fileEntries[name] = { format: f, split: s, sha256: sha256Hex(content), rows: lines.length };
+      perSplit[s] = p;
+    }
+    files[f] = perSplit.train;
+    splitFiles[f] = perSplit;
   }
-  if (formats.includes('dpo')) {
-    const p = join(outputDir, 'dpo.jsonl');
-    writeFileSync(p, dpoLines.join('\n') + (dpoLines.length ? '\n' : ''), 'utf8');
-    files.dpo = p;
-  }
-  if (formats.includes('grpo')) {
-    const p = join(outputDir, 'grpo.jsonl');
-    writeFileSync(p, grpoLines.join('\n') + (grpoLines.length ? '\n' : ''), 'utf8');
-    files.grpo = p;
+  // Remove stale row files from a previous compile / legacy layout (e.g. `sft.jsonl`).
+  for (const ent of readdirSync(outputDir, { withFileTypes: true })) {
+    if (ent.isFile() && ent.name.endsWith('.jsonl') && !fileEntries[ent.name]) {
+      rmSync(join(outputDir, ent.name), { force: true });
+    }
   }
 
   const manifestBody: Omit<ForgeDatasetManifest, 'manifestDigest'> = {
-    schemaVersion: '1.0',
+    schemaVersion: FORGE_DATASET_SCHEMA_VERSION,
     datasetId,
     workspaceDir,
-    createdAt: new Date().toISOString(),
+    createdAt: new Date(nowMs).toISOString(),
+    origin,
     formats,
-    rowCounts: {
-      sft: sftLines.length,
-      dpo: dpoLines.length,
-      grpo: grpoLines.length,
-    },
-    splitCounts,
+    rowCounts: { sft: 0, dpo: 0, grpo: 0 },
+    splitCounts: { train: 0, validation: 0, held_out: 0 },
     redactedCategories: [...redactedCategories].sort(),
     deduplicatedCount,
+    leakage: { mode: leakageMode, droppedCount: dropped.length, dropped },
+    files: fileEntries,
+    skipped,
+    ...(grantId ? { grantId } : {}),
+    policyRevision,
+    withdrawals: [],
     lineage,
   };
+  recountManifest(manifestBody as ForgeDatasetManifest);
   const manifest: ForgeDatasetManifest = {
     ...manifestBody,
-    manifestDigest: computeManifestDigest(manifestBody),
+    manifestDigest: computeDatasetManifestDigest(manifestBody),
   };
+  const manifestPath = join(outputDir, FORGE_MANIFEST_FILENAME);
+  atomicWriteFile(manifestPath, JSON.stringify(manifest, null, 2));
 
-  const manifestPath = join(outputDir, 'lineage-manifest.json');
-  writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), 'utf8');
-
-  return { datasetId, outputDir, manifestPath, files, manifest };
+  return { datasetId, outputDir, manifestPath, files, splitFiles, manifest };
 }

@@ -178,8 +178,20 @@ async function defaultLoopbackProbe(healthUrl: string): Promise<LocalModelProbeR
       method: 'GET',
       signal: controller.signal,
       headers: { Accept: 'application/json' },
+      // Never follow redirects: a loopback endpoint could otherwise bounce the probe to a
+      // LAN/metadata host after the loopback check passed (SSRF). A 3xx is "not ready".
+      redirect: 'manual',
     });
     const latencyMs = Date.now() - t0;
+    if (resp.type === 'opaqueredirect' || resp.status === 0 || (resp.status >= 300 && resp.status < 400)) {
+      await resp.body?.cancel().catch(() => undefined);
+      return {
+        healthy: false,
+        latencyMs,
+        models: [],
+        error: `Redirect (HTTP ${resp.status}) refused by loopback-only probe.`,
+      };
+    }
     if (!resp.ok) {
       return { healthy: false, latencyMs, models: [], error: `HTTP ${resp.status}` };
     }

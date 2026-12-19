@@ -119,7 +119,14 @@
     "agent-os/scripts/verify-phase37-workbench.ts",
     "agent-os/scripts/verify-phase37-forge-harness.ts",
     "agent-os/scripts/verify-phase37-forge-core.ts",
+    "agent-os/scripts/verify-phase37-forge-hardware.ts",
+    "agent-os/scripts/verify-phase37-forge-training.ts",
+    "agent-os/scripts/verify-phase37-forge-promotion.ts",
+    "agent-os/scripts/verify-phase37-forge-service.ts",
     "agent-os/scripts/forge-cli.ts",
+    "agent-os/scripts/forge-service.ts",
+    "agent-os/scripts/forge-capture-hooks.ts",
+    "agent-os/scripts/forge-test-model.ts",
     "agent-os/scripts/verify-phase37-forge.ts",
     "examples/verifiable-approvals/**/*.ts"
   ]
