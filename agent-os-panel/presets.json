@@ -149,5 +149,10 @@
     "agents": ["boss-agent", "computer-use-and-sandbox-isolation-architect", "security", "infrastructure", "frontend",
       "accessibility"],
     "description": "Operate zero-credential loopback model/tool proxies, unified Computer/Browser/Terminal controllers with Ctrl+Shift+T takeover, Rust OS sandbox env-scrubbing, optional HTTPS/mTLS NOCA/OpenShell targets, and privacy-bounded read-only audit replay (6 agents)"
+  },
+  "frontier-local-agent-feast-squad": {
+    "name": "Frontier + Local Agent Feast Squad",
+    "agents": ["boss-agent", "multi-model-lobby-distillation-coordinator", "formal-verification-and-invariant-engineer", "lobby-architect", "dataset-curation-and-forge-engineer", "security", "frontend"],
+    "description": "Coordinate multi-machine lobbies combining frontier teachers (Claude, OpenAI, Gemini, xAI Grok) with local workstation students, separate review/training/export distillation gates, ACL-isolated Watercooler beacons, defensive Red/Blue sweeps, and Lean 4 / Z3 GRPO invariant verifiers (7 agents)"
   }
 }

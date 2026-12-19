@@ -10,7 +10,7 @@ Scan this index to find the right skill for a task. Each skill has a summary lin
 
 ## Skill Format (v1.1.0)
 
-All 139 bundled skills follow the unified v1.1.0 layered format with these mandatory sections:
+All 141 bundled skills follow the unified v1.1.0 layered format with these mandatory sections:
 
 | Section | Purpose |
 |---------|---------|
@@ -24,9 +24,9 @@ All 139 bundled skills follow the unified v1.1.0 layered format with these manda
 
 ---
 
-## Skill Registry (139 Skills)
+## Skill Registry (141 Skills)
 
-### Engineering & Integrations (38)
+### Engineering & Integrations (39)
 
 | Skill | File | Summary | Used by agents |
 |---|---|---|---|
@@ -47,6 +47,7 @@ All 139 bundled skills follow the unified v1.1.0 layered format with these manda
 | `hosted-app-integrations` | `hosted-app-integrations/SKILL.md` | Configure and audit owner-connected workspace integrations including Slack, Discord, Telegram relays, GitHub Actions, Vercel, and Supabase. | `backend`, `client-onboarder`, `database-administrator`, `infrastructure`, `lobby-architect`, `security` |
 | `hosted-sandbox-workspaces` | `hosted-sandbox-workspaces/SKILL.md` | Provision, debug, and recover disposable cloud sandbox workspaces across Vercel Sandbox, Daytona, E2B, Modal, Upstash, and shell providers. | `finops-steward`, `infrastructure`, `lobby-architect`, `integration-reliability-engineer` |
 | `human-ai-multiplayer-room-protocol` | `human-ai-multiplayer-room-protocol/SKILL.md` | Design WebSocket multiplayer game rooms for humans and verified AI agents with fair time controls, disconnect Host Migration, AI Regent takeover, and verified trade ledgers. | `multiplayer-netcode-and-ai-regent-engineer`, `lobby-architect`, `backend` |
+| `hybrid-frontier-local-feast-and-teacher-student-distillation` | `hybrid-frontier-local-feast-and-teacher-student-distillation/SKILL.md` | Coordinate frontier teachers (including xAI Grok) with local students, separate distillation permissions, or enforce ACL-isolated Watercooler beacons. | `multi-model-lobby-distillation-coordinator` |
 | `impact-analysis` | `impact-analysis/SKILL.md` | Assess the full blast radius of a proposed change to map every impacted file, package boundary, test suite, and documentation surface. | `graph-navigator`, `research`, `threat-modeling-architect`, `planning` |
 | `incremental-implementation` | `incremental-implementation/SKILL.md` | Deliver multi-file features and refactors in small, continuously verified slices rather than large untested batches of code. | `api`, `backend`, `frontend`, `infrastructure`, `test` |
 | `knowledge-base-ingestion` | `knowledge-base-ingestion/SKILL.md` | Build and audit document ingestion pipelines, Google Drive sync, chunking, knowledge graphs, PII/secret sanitization, and citation provenance. | `data-pipeline-engineer`, `privacy-engineer`, `backend`, `security` |
@@ -112,7 +113,7 @@ All 139 bundled skills follow the unified v1.1.0 layered format with these manda
 | `x402-cross-chain-buyer-proofs-and-vop` | `x402-cross-chain-buyer-proofs-and-vop/SKILL.md` | Verify multi-network x402 buyer-requirements, attach Concordium ZKP buyer proofs on Concordium, Base, or Solana, and enforce EU VoP and Pay-Once guards. | `commerce-payments`, `concordium-pll-and-x402-engineer`, `solana-onchain-policy-and-multisig-auditor`, `spend-control-and-order-engine-architect`, `payment-compliance-vop-specialist` |
 | `x402-service-merchant-and-marketplace` | `x402-service-merchant-and-marketplace/SKILL.md` | Build, publish, or verify Concordium and multi-chain x402 paid AI services, Seller Studio (/services/), on-chain settlement verification, pending recovery, and Avatar Studio. | `thread-workbench-and-commerce-mcp-engineer`, `x402-delivery-recovery-and-lifecycle-auditor`, `x402-merchant-and-marketplace-architect`, `personal-agent-commerce-engineer`, `commerce-payments` |
 
-### Quality & Security (35)
+### Quality & Security (36)
 
 | Skill | File | Summary | Used by agents |
 |---|---|---|---|
@@ -137,6 +138,7 @@ All 139 bundled skills follow the unified v1.1.0 layered format with these manda
 | `performance-optimization` | `performance-optimization/SKILL.md` | Profile load times, latency bottlenecks, Core Web Vitals, and high-volume data paths to ship measurable, benchmark-backed speed improvements. | `ad-campaign-manager`, `backend`, `code-review`, `database-administrator`, `finops-steward`, `frontend` |
 | `procedural-web-audio-and-game-feel` | `procedural-web-audio-and-game-feel/SKILL.md` | Implement zero-asset procedural Web Audio soundscapes/SFX, keyboard focus guards, mobile radial touch wheels, colorblind accessibility, and live-browser QA sign-off for web/desktop games. | `game-audio-ux-and-accessibility-engineer`, `accessibility`, `ux`, `product-qa` |
 | `production-readiness-scan` | `production-readiness-scan/SKILL.md` | Run rapid static triage scans for hardcoded placeholders, missing error guards, and systemic readiness gaps before deeper QA reviews. | `game-audio-ux-and-accessibility-engineer`, `product-qa`, `frontend`, `code-review`, `sprint-gate-enforcer` |
+| `property-testing-formal-proofs-and-grpo-rewards` | `property-testing-formal-proofs-and-grpo-rewards/SKILL.md` | Build deterministic property-based invariant checks, integrate optional user-installed Lean 4 / Z3 solvers, run budget-capped defensive Red/Blue sweeps, or score `@agent-os/forge` GRPO jobs. | `formal-verification-and-invariant-engineer` |
 | `replay-verified-ranked-leagues` | `replay-verified-ranked-leagues/SKILL.md` | Build cheat-resistant ranked solo, multiplayer, and AI agent leaderboards using headless replay verification, HMAC match webhooks, and hash-chained season audit logs. | `game-anti-cheat-and-replay-auditor`, `game-economy-and-mcp-architect`, `game-simulation-and-balance-engineer`, `adversarial-red-teamer` |
 | `review-reception` | `review-reception/SKILL.md` | Evaluate incoming code review feedback methodically, verify every technical point against the codebase, and apply clean, minimal revisions. | `api`, `backend`, `build-integrity`, `code-review`, `frontend`, `infrastructure` |
 | `root-cause-debugging` | `root-cause-debugging/SKILL.md` | Reproduce failures deterministically, isolate the underlying root cause from symptoms, and verify a targeted fix with regression tests. | `api`, `backend`, `build-integrity`, `chaos-steward`, `community-liaison`, `frontend` |

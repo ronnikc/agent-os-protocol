@@ -186,6 +186,8 @@ export const AGENT_COHORT_MAP = {
   'local-llm-finetuning-and-eval-specialist': 'auditing',
   'local-gpu-inference-and-model-tuning-engineer': 'engineering',
   'computer-use-and-sandbox-isolation-architect': 'engineering',
+  'multi-model-lobby-distillation-coordinator': 'engineering',
+  'formal-verification-and-invariant-engineer': 'auditing',
 };
 
 export const SKILL_CATEGORY_MAP = {
@@ -345,4 +347,6 @@ export const SKILL_CATEGORY_MAP = {
   'unsloth-rocm-qlora-grpo-and-selfforge-promotion': 'quality',
   'amd-rocm-vulkan-cuda-mlx-quantization-and-tool-harness': 'engineering',
   'noca-zero-credential-isolation-and-target-controllers': 'quality',
+  'hybrid-frontier-local-feast-and-teacher-student-distillation': 'engineering',
+  'property-testing-formal-proofs-and-grpo-rewards': 'quality',
 };

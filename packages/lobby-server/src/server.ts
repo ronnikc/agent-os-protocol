@@ -105,6 +105,7 @@ import {
   type CapabilityRefusalRecord,
 } from '@agent-os-protocol/protocol-core';
 import { OrgRbacManager } from './org-rbac.js';
+import { WatercoolerBus, WatercoolerError } from './watercooler-bus.js';
 import { WorkstationBridgeManager } from './workstation-bridge.js';
 import { InMemoryLobbyStore, type LobbyStore, type HostedAgentSpec, type LobbyWorkSession } from './store.js';
 import { SqliteLobbyStore } from './sqlite-store.js';
@@ -642,6 +643,7 @@ export interface LobbyServerOptions {
   outboundWebhookDispatcher?: OutboundWebhookDispatcher;
   /** Optional multi-user Org RBAC, invite, quorum policy, and budget manager (Phase 14). */
   orgRbac?: OrgRbacManager;
+  watercoolerBus?: WatercoolerBus;
   /** Optional cross-machine workstation bridge, distributed lease & blackboard manager (Phase 14). */
   workstationBridge?: WorkstationBridgeManager;
   /** Optional Federated Cross-Org A2A registry & handoff handler (Phase 15). */
@@ -2015,6 +2017,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
   const autoDefault = options.autoDefaultLobby ?? true;
   const outboundWebhookDispatcher = options.outboundWebhookDispatcher ?? resolveOutboundWebhookFromEnv();
   const orgRbac = options.orgRbac ?? new OrgRbacManager();
+  const watercoolerBus = options.watercoolerBus ?? new WatercoolerBus();
   const workstationBridge = options.workstationBridge ?? new WorkstationBridgeManager();
   const requestDecisionHook: RequestDecisionHook | undefined =
     options.onRequestDecision ??
@@ -8391,11 +8394,65 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           await store.updateLobby(lobbyId, { allowlist: lobby.allowlist.filter((r) => r !== updated.identity_ref) });
         }
         await disconnectLobbyAgents(lobbyId, updated.identity_ref);
+        watercoolerBus.revokeMembership('general', updated.identity_ref);
       }
       await recordEvent(lobbyId, status === 'revoked' ? 'member_revoked' : 'member_status_updated', managementActor!, {
         identity_ref: updated.identity_ref, status,
       });
       return json({ member: updated });
+    }
+
+    // ── Sprint 37.4.0 (AO-37D): Agentic Watercooler Insight Bus ──
+
+    const watercoolerMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/watercooler$/);
+    if (watercoolerMatch && (req.method === 'GET' || req.method === 'POST')) {
+      const lobbyId = watercoolerMatch[1];
+      if (!scopedLobby) return json({ error: 'lobby not found' }, 404);
+      const actor = sessionIdentity(lobbyId);
+      if (!actor) return json({ error: 'authentication required' }, 401);
+      const lobby = await store.getLobby(lobbyId);
+      const allowedMember =
+        lobby?.created_by === actor ||
+        (lobby?.allowlist ?? []).includes(actor);
+      if (!allowedMember) {
+        return json({ error: 'member is not authorized for this lobby', code: 'WATERCOOLER_ACL_ISOLATED' }, 403);
+      }
+      try {
+        if (req.method === 'GET') {
+          const roomId = url.searchParams.get('roomId')?.trim() || 'general';
+          const query = url.searchParams.get('query')?.trim() ?? '';
+          const page = Math.max(1, Number.parseInt(url.searchParams.get('page') ?? '1', 10) || 1);
+          const pageSize = Math.max(1, Math.min(200, Number.parseInt(url.searchParams.get('page_size') ?? '20', 10) || 20));
+          watercoolerBus.grantMembership(roomId, actor);
+          if (query) {
+            const recalled = watercoolerBus.recallBeacons({ roomId, memberId: actor, query, limit: pageSize });
+            return json({ ok: true, data: recalled, total: recalled.length, page: 1, page_size: pageSize });
+          }
+          const listed = watercoolerBus.listBeacons({ lobbyId, memberId: actor, roomId, page, pageSize });
+          return json({ ok: true, ...listed });
+        }
+        const body = await readBody(req);
+        const roomId = typeof body.roomId === 'string' ? body.roomId.trim() : '';
+        const summary = typeof body.summary === 'string' ? body.summary.trim() : '';
+        const tags = Array.isArray(body.tags) && body.tags.every((t: unknown) => typeof t === 'string') ? (body.tags as string[]) : null;
+        if (!roomId || !summary || !tags) {
+          return json({ error: 'Required: roomId, summary (1..280 chars), tags[]' }, 400);
+        }
+        watercoolerBus.grantMembership(roomId, actor);
+        const result = await watercoolerBus.publishBeacon({
+          lobbyId,
+          roomId,
+          authorId: actor,
+          summary,
+          tags,
+        });
+        return json({ ok: true, ...result }, 201);
+      } catch (err) {
+        if (err instanceof WatercoolerError) {
+          return json({ error: err.message, code: err.code }, err.statusCode);
+        }
+        return json({ error: err instanceof Error ? err.message : String(err) }, 400);
+      }
     }
 
     // ── Phase 14 (AO-14A): Multi-User Org Invites, RBAC, Presence, Quorum Policy & Org FinOps Budget ──

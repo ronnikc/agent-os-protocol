@@ -3,9 +3,9 @@
 
 # Sprint 37.4.0 — Hybrid Frontier+Local "Agent Feast" Lobbies, Agentic Watercooler, Defensive Red/Blue Swarms & Formal Rewards (`v5.4.0` / `AO-37D`)
 
-**Status:** Planning Draft (awaiting Phase 37 approval)
+**Status:** Implemented (PRs 1–4; awaiting Ronni's pre-release review before cutting `v5.4.0`)
 **Target Release:** `v5.4.0`
-**Catalog Milestone:** `139 × 139 × 30` → `141 × 141 × 31`
+**Catalog Milestone:** `139 × 139 × 30` → `141 × 141 × 31` (completed)
 
 ## Goal
 Enable multi-machine lobbies where frontier and local agents collaborate under the owner's routing policy. Turn eligible reviews into training pairs only with separate permission. Add the Agentic Watercooler, scheduled defensive review and deterministic invariant checks for GRPO.
