@@ -140,12 +140,11 @@ export const FORGE_PINNED_DEPENDENCY_SETS: Readonly<Record<ForgeLocalTrainingBac
     index: 'https://download.pytorch.org/whl/rocm7.1',
     resolutionCutoff: FORGE_DEPENDENCY_RESOLUTION_CUTOFF,
     packages: [{ name: 'torch', version: '2.10.0+rocm7.1' }, ...HF_TRAINING_STACK],
-    methods: ['LoRA'],
+    methods: ['LoRA', 'DPO', 'ORPO', 'GRPO'],
     reviewedLicenseExceptions: FORGE_REVIEWED_LICENSE_EXCEPTIONS,
     notes: [
       'PyTorch ROCm wheels are published for Linux x86_64 only; Windows ROCm training is unsupported (use Vulkan inference or export a notebook).',
-      'QLoRA is disabled: bitsandbytes ROCm builds are not part of the reviewed pin set. LoRA trains in bf16 (fp16 when the device lacks bf16).',
-      'DPO, ORPO and GRPO are not implemented by the local worker yet.',
+      'QLoRA is disabled: bitsandbytes ROCm builds are not part of the reviewed pin set. LoRA/DPO/ORPO/GRPO train in bf16 (fp16 when the device lacks bf16) using already-pinned Apache-2.0 trl.',
     ],
   },
   'unsloth-cuda': {
@@ -159,12 +158,11 @@ export const FORGE_PINNED_DEPENDENCY_SETS: Readonly<Record<ForgeLocalTrainingBac
       { name: 'bitsandbytes', version: '0.47.0' },
       ...HF_TRAINING_STACK,
     ],
-    methods: ['LoRA', 'QLoRA'],
+    methods: ['LoRA', 'QLoRA', 'DPO', 'ORPO', 'GRPO'],
     reviewedLicenseExceptions: FORGE_REVIEWED_LICENSE_EXCEPTIONS,
     notes: [
       'Runs the Apache-2.0 peft + trl recipe on CUDA; the unsloth package is not installed because unsloth-zoo is LGPL-3.0.',
-      'QLoRA uses bitsandbytes 4-bit NF4 with bf16 compute.',
-      'DPO, ORPO and GRPO are not implemented by the local worker yet.',
+      'QLoRA uses bitsandbytes 4-bit NF4 with bf16 compute. DPO, ORPO and GRPO run through already-pinned Apache-2.0 trl.',
     ],
   },
   'mlx-lora': {
@@ -186,7 +184,7 @@ export const FORGE_PINNED_DEPENDENCY_SETS: Readonly<Record<ForgeLocalTrainingBac
     reviewedLicenseExceptions: FORGE_REVIEWED_LICENSE_EXCEPTIONS,
     notes: [
       'mlx-lm native LoRA on Apple Silicon (Metal).',
-      'DPO, ORPO and GRPO are not implemented by the local worker yet.',
+      'DPO, ORPO and GRPO run on the PyTorch ROCm/CUDA backends via Apache-2.0 trl; export a notebook on Apple Silicon.',
     ],
   },
 };

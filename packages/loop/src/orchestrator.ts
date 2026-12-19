@@ -122,6 +122,16 @@ export interface LoopSeams {
    * the orchestrator awaits it but swallows any error so reflection can never stall or fail a loop.
    */
   reflect?: (ctx: LoopContext, info: ReflectInfo) => Promise<void> | void;
+  /**
+   * Optional best-effort capture hook fired ONLY when every exit criterion passes (`converged`).
+   * Used by Agent OS Forge to queue verifier-backed loop tasks when background capture is granted.
+   */
+  onVerifiedTask?: (info: {
+    goal: string;
+    iteration: number;
+    results: CriterionResult[];
+    expectedAssertions: string[];
+  }) => Promise<void> | void;
   /** Invoked right before each iteration's delegate step (e.g. capture speculative sandbox snapshot). */
   onBeforeIteration?: (ctx: LoopContext) => Promise<void> | void;
   /** Invoked immediately when `regression_blocked` fires (e.g. rollback sandbox to pre-iteration baseline). */
@@ -293,6 +303,18 @@ export class LoopOrchestrator {
 
     if (isKilled()) return finishKilled();
     if (countPassing(results) === total) {
+      if (this.seams.onVerifiedTask) {
+        try {
+          await this.seams.onVerifiedTask({
+            goal: spec.goal,
+            iteration,
+            results,
+            expectedAssertions: results.map((r) => `${r.criterion.type}:pass`),
+          });
+        } catch {
+          /* best effort — capture must never break loop convergence */
+        }
+      }
       record({ type: 'converged', iteration, passing: total, total });
       return finish('converged');
     }
@@ -387,6 +409,18 @@ export class LoopOrchestrator {
 
       // ── Decide ──
       if (countPassing(results) === total) {
+        if (this.seams.onVerifiedTask) {
+          try {
+            await this.seams.onVerifiedTask({
+              goal: spec.goal,
+              iteration,
+              results,
+              expectedAssertions: results.map((r) => `${r.criterion.type}:pass`),
+            });
+          } catch {
+            /* best effort — capture must never break loop convergence */
+          }
+        }
         record({ type: 'converged', iteration, passing: total, total });
         return finish('converged');
       }

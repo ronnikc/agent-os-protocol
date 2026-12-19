@@ -25,12 +25,16 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, statSync }
 import { isAbsolute, join, resolve } from 'node:path';
 import { canonicalDecisionJson, type DecisionReceipt } from '@agent-os-protocol/protocol-core';
 import {
+  LocalModelServiceManager,
+  assertLoopbackModelUrl,
   detectHardwareProfile,
   detectHardwareProfileLive,
   isSupportedQuantizationFormat,
   validateKvCacheFlashAttentionCombo,
   type HardwareProbeInput,
   type HardwareProfile,
+  type LocalModelActionResult,
+  type LocalModelManagerSummary,
   type QuantizationFormat,
   type TrainingBackend,
 } from '@agent-os/providers';
@@ -73,10 +77,12 @@ import {
   type ForgePermissionPurpose,
   type ForgeResolvedDataset,
   type ForgeTrainRun,
+  type ForgeTrainingMethod,
   type ForgeTrainingSupervisorOptions,
   type ForgeWorkerRunner,
   type SelfForgeAbEvalRunner,
   type SelfForgeChatFn,
+  type SelfForgeEndpointIdentity,
   type SelfForgeScorer,
   type SelfForgeTolerances,
   type TrainingHyperparams,
@@ -364,6 +370,54 @@ export interface ForgeServiceOptions {
   llamaCppDir?: string;
   /** Per-model-call timeout for qualification and evaluation. Default 120 s. */
   modelCallTimeoutMs?: number;
+  /** Optional managed local model server manager (tests / desktop wiring). */
+  modelServiceManager?: LocalModelServiceManager;
+}
+
+export interface ManagedForgeServerOwnership {
+  serverId: string;
+  baseUrl: string;
+  modelId: string;
+  artifactSha256?: string;
+  startedAt: string;
+  startedByPanel: true;
+}
+
+export interface ForgeProvenanceMetric<T extends number> {
+  value: T;
+  provenance: 'measured' | 'estimated';
+}
+
+export interface ForgeGpuEvidenceReport {
+  schema: 'agent-os.forge.gpu-evidence.v1';
+  capturedAt: string;
+  platform: NodeJS.Platform;
+  arch: NodeJS.Architecture;
+  hardwareClass: HardwareProfile['hardwareClass'];
+  executionDevice: 'gpu' | 'cpu-fallback' | 'none';
+  gpuRunVerified: boolean;
+  preferredTrainingBackend: HardwareProfile['trainingSupport']['preferredBackend'];
+  localTrainingSupported: boolean;
+  unsupportedReason?: string;
+  memoryBudget: {
+    usableBudgetMb: ForgeProvenanceMetric<number>;
+    totalRamMb: ForgeProvenanceMetric<number>;
+  };
+  devices: Array<{
+    name: string;
+    vendor: string;
+    memoryMb: ForgeProvenanceMetric<number>;
+    driver?: string;
+  }>;
+  run?: {
+    runId: string;
+    backend: string;
+    method: string;
+    status: string;
+    steps: number;
+    peakMemoryMb: ForgeProvenanceMetric<number>;
+  };
+  notes: string[];
 }
 
 export interface ForgeRunArtifact {
@@ -392,6 +446,8 @@ export class ForgeService {
   readonly captureQueue: ForgeBackgroundCaptureQueue;
   readonly qualificationStore: ForgeQualificationReportStore;
   readonly tuningStore: ForgeTuningProfileStore;
+  readonly modelServers: LocalModelServiceManager;
+  private readonly ownedManagedServers = new Map<string, ManagedForgeServerOwnership>();
   private supervisorInstance?: ForgeTrainingSupervisor;
   private promoterInstance?: SelfForgePromoter;
   private readonly heldOutRegistered = new Set<string>();
@@ -404,6 +460,7 @@ export class ForgeService {
     this.captureQueue = new ForgeBackgroundCaptureQueue({ permissionStore: this.permissionStore });
     this.qualificationStore = new ForgeQualificationReportStore(join(stateDir, 'qualification-reports'));
     this.tuningStore = new ForgeTuningProfileStore(join(stateDir, 'tuning-profiles.json'));
+    this.modelServers = options.modelServiceManager ?? new LocalModelServiceManager();
   }
 
   get stateDir(): string {
@@ -416,7 +473,7 @@ export class ForgeService {
       this.supervisorInstance = new ForgeTrainingSupervisor({
         ...(this.options.supervisorOptions ?? {}),
         stateDir: this.stateDir,
-        resolveDataset: (ws, datasetId, manifestDigest) => this.stageTrainingDataset(ws, datasetId, manifestDigest),
+        resolveDataset: (ws, datasetId, manifestDigest, method) => this.stageTrainingDataset(ws, datasetId, manifestDigest, method),
       });
       this.supervisorInstance.onUpdate((kind, record) => {
         this.emit(kind === 'run' ? 'forge:run_update' : 'forge:merge_update', {
@@ -521,22 +578,30 @@ export class ForgeService {
   }
 
   /**
-   * Resolver for the training supervisor: verifies the dataset, keeps only `train`-split SFT rows
-   * whose lineage permits `local-training`, and stages them as the worker's JSONL input.
+   * Resolver for the training supervisor: verifies the dataset, keeps only `train`-split rows of the
+   * format matching `method` (`sft` for LoRA/QLoRA, `dpo` for DPO/ORPO, `grpo` for GRPO) whose
+   * lineage permits `local-training`, and stages them as the worker's JSONL input.
    */
-  stageTrainingDataset(workspaceDir: string, datasetId: string, manifestDigest: string): ForgeResolvedDataset {
+  stageTrainingDataset(
+    workspaceDir: string,
+    datasetId: string,
+    manifestDigest: string,
+    method: ForgeTrainingMethod = 'LoRA',
+  ): ForgeResolvedDataset {
+    const format: ForgeDatasetFormat =
+      method === 'DPO' || method === 'ORPO' ? 'dpo' : method === 'GRPO' ? 'grpo' : 'sft';
     const verified = loadVerifiedForgeDataset({
       workspaceDir,
       datasetId,
       manifestDigest,
       split: 'train',
-      format: 'sft',
+      format,
       purpose: 'local-training',
     });
     if (verified.rows.length === 0) {
       throw new ForgeError(
         'FORGE_DATASET_EMPTY',
-        `Dataset '${datasetId}' has no train-split SFT rows permitted for local training` +
+        `Dataset '${datasetId}' has no train-split ${format.toUpperCase()} rows permitted for local training` +
           ` (excluded: ${verified.excluded.purpose} purpose, ${verified.excluded.expired} expired, ${verified.excluded.withdrawn} withdrawn).`,
         409,
       );
@@ -546,7 +611,7 @@ export class ForgeService {
     }
     const lines = verified.rows.map((r) => JSON.stringify(r.row));
     const content = `${lines.join('\n')}\n`;
-    const name = `${datasetId}-${manifestDigest.slice(0, 16)}.train.jsonl`;
+    const name = `${datasetId}-${manifestDigest.slice(0, 16)}.${format}.train.jsonl`;
     resolveForgePath(workspaceDir, ['staging'], { createDir: true });
     const trainPath = resolveForgePath(workspaceDir, ['staging', name]);
     atomicWriteFile(trainPath, content);
@@ -984,6 +1049,214 @@ export class ForgeService {
     return { artifactDigest: run.artifactDigest, artifactDir: run.adapterDir, kind: 'adapter' };
   }
 
+  // ----- managed local model servers -----------------------------------------------------------
+
+  listManagedServers(): LocalModelManagerSummary & { ownedByPanel: ManagedForgeServerOwnership[] } {
+    return {
+      ...this.modelServers.getSummary(),
+      ownedByPanel: [...this.ownedManagedServers.values()],
+    };
+  }
+
+  async startManagedServer(body: Record<string, unknown>): Promise<LocalModelActionResult & { ownership?: ManagedForgeServerOwnership }> {
+    const serviceId = requireString(body.serviceId, 'serviceId', 128);
+    const artifactSha256 = optionalString(body.artifactSha256, 'artifactSha256', 64);
+    if (artifactSha256 !== undefined && !/^[a-f0-9]{64}$/.test(artifactSha256)) {
+      throw invalidRequest('artifactSha256 must be a 64-character lowercase hex SHA-256 digest.');
+    }
+    const modelId = optionalString(body.modelId, 'modelId', 256);
+    const res = await this.modelServers.startService(serviceId);
+    if (!res.ok || !res.service) return res;
+    const ownership: ManagedForgeServerOwnership = {
+      serverId: res.service.id,
+      baseUrl: res.service.baseUrl,
+      modelId: modelId ?? res.service.models[0] ?? '',
+      ...(artifactSha256 ? { artifactSha256 } : {}),
+      startedAt: new Date().toISOString(),
+      startedByPanel: true,
+    };
+    this.ownedManagedServers.set(res.service.id, ownership);
+    this.emit('forge:server_started', { serverId: res.service.id, baseUrl: res.service.baseUrl });
+    return { ...res, ownership };
+  }
+
+  async stopManagedServer(body: Record<string, unknown>): Promise<LocalModelActionResult> {
+    const serviceId = requireString(body.serviceId, 'serviceId', 128);
+    const res = await this.modelServers.stopService(serviceId);
+    this.ownedManagedServers.delete(serviceId);
+    if (res.ok) this.emit('forge:server_stopped', { serverId: serviceId });
+    return res;
+  }
+
+  /**
+   * Returns `verified_managed_server` ONLY if:
+   * 1. This Panel process personally started and still owns a managed server matching `baseUrl`.
+   * 2. The server was bound to an `artifactSha256` matching `expectedArtifactSha256`.
+   * 3. A live loopback `GET /v1/models` (or `/api/tags` for Ollama) confirms `expectedModelId` is loaded.
+   * Otherwise returns `operator_attested`.
+   */
+  async resolveEndpointIdentity(
+    baseUrl: string,
+    expectedModelId: string,
+    expectedArtifactSha256: string,
+  ): Promise<SelfForgeEndpointIdentity> {
+    let origin: string;
+    try {
+      origin = assertLoopbackModelUrl(baseUrl).origin;
+    } catch {
+      return { kind: 'operator_attested' };
+    }
+    const owned = [...this.ownedManagedServers.values()].find((s) => {
+      try {
+        return assertLoopbackModelUrl(s.baseUrl).origin === origin;
+      } catch {
+        return false;
+      }
+    });
+    if (!owned || !owned.artifactSha256 || owned.artifactSha256 !== expectedArtifactSha256) {
+      return { kind: 'operator_attested' };
+    }
+    const svcStatus = this.modelServers.getServiceStatus(owned.serverId);
+    if (!svcStatus || svcStatus.state !== 'running') {
+      return { kind: 'operator_attested' };
+    }
+    const fetchFn = this.options.chatFetchImpl ?? fetch;
+    const probePath = svcStatus.healthUrl.endsWith('/api/tags') ? '/api/tags' : '/v1/models';
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 2000);
+    try {
+      const resp = await fetchFn(`${origin}${probePath}`, {
+        method: 'GET',
+        signal: controller.signal,
+        redirect: 'error',
+        headers: { Accept: 'application/json' },
+      });
+      if (!resp.ok) return { kind: 'operator_attested' };
+      const json = (await resp.json()) as { data?: Array<{ id?: unknown }>; models?: Array<{ name?: unknown; id?: unknown }> };
+      const loadedModels = [
+        ...(Array.isArray(json.data) ? json.data.map((m) => (typeof m?.id === 'string' ? m.id : '')) : []),
+        ...(Array.isArray(json.models) ? json.models.map((m) => (typeof m?.name === 'string' ? m.name : typeof m?.id === 'string' ? m.id : '')) : []),
+      ].filter(Boolean);
+      if (!loadedModels.includes(expectedModelId)) {
+        return { kind: 'operator_attested' };
+      }
+      return {
+        kind: 'verified_managed_server',
+        serverId: owned.serverId,
+        artifactSha256: owned.artifactSha256,
+        confirmedModelId: expectedModelId,
+      };
+    } catch {
+      return { kind: 'operator_attested' };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** Builds a hardware evidence report with explicit `measured` / `estimated` provenance labels. */
+  async buildGpuEvidence(runId?: string): Promise<ForgeGpuEvidenceReport> {
+    const hardware = await this.hardware();
+    const budgetProvenance: 'measured' | 'estimated' = hardware.budgetSource === 'measured' ? 'measured' : 'estimated';
+    const hasGpu = hardware.gpuVendor !== 'none' && hardware.hardwareClass !== 'cpu-only';
+    const notes: string[] = [];
+    if (hardware.trainingSupport.unsupportedReason) notes.push(hardware.trainingSupport.unsupportedReason);
+    let executionDevice: ForgeGpuEvidenceReport['executionDevice'] =
+      hasGpu && hardware.trainingSupport.localSupported ? 'gpu' : hasGpu ? 'cpu-fallback' : 'none';
+    let gpuRunVerified = false;
+    let runBlock: ForgeGpuEvidenceReport['run'];
+
+    if (runId) {
+      const run = this.requireRun(runId);
+      const peakMem = run.telemetry.reduce((max, t) => Math.max(max, Number.isFinite(t.memoryMb) ? t.memoryMb : 0), 0);
+      const isGpuBackend = run.backend === 'rocm-peft' || run.backend === 'unsloth-cuda' || run.backend === 'mlx-lora';
+      const hasRealGpuTelemetry = isGpuBackend && run.status === 'completed' && run.evidence.steps > 0 && peakMem > 0;
+      gpuRunVerified = hasRealGpuTelemetry;
+      executionDevice = hasRealGpuTelemetry ? 'gpu' : hasGpu ? 'cpu-fallback' : 'none';
+      if (!hasRealGpuTelemetry) {
+        notes.push('No verified GPU execution telemetry recorded for this run; gpuRunVerified remains false.');
+      }
+      runBlock = {
+        runId: run.runId,
+        backend: run.backend,
+        method: run.hyperparams.method,
+        status: run.status,
+        steps: run.evidence.steps,
+        peakMemoryMb: {
+          value: peakMem,
+          provenance: hasRealGpuTelemetry ? 'measured' : 'estimated',
+        },
+      };
+    } else {
+      notes.push('Hardware probe only — no training run attached; gpuRunVerified is false.');
+    }
+
+    return {
+      schema: 'agent-os.forge.gpu-evidence.v1',
+      capturedAt: new Date().toISOString(),
+      platform: process.platform,
+      arch: process.arch,
+      hardwareClass: hardware.hardwareClass,
+      executionDevice,
+      gpuRunVerified,
+      preferredTrainingBackend: hardware.trainingSupport.preferredBackend,
+      localTrainingSupported: hardware.trainingSupport.localSupported,
+      ...(hardware.trainingSupport.unsupportedReason ? { unsupportedReason: hardware.trainingSupport.unsupportedReason } : {}),
+      memoryBudget: {
+        usableBudgetMb: { value: hardware.recommendedVramBudgetMb, provenance: budgetProvenance },
+        totalRamMb: { value: hardware.totalRamMb, provenance: hardware.totalRamMb > 0 ? 'measured' : 'estimated' },
+      },
+      devices: hasGpu
+        ? [
+            {
+              name: hardware.gpuModel,
+              vendor: hardware.gpuVendor,
+              memoryMb: {
+                value: hardware.dedicatedVramMb > 0 ? hardware.dedicatedVramMb : hardware.recommendedVramBudgetMb,
+                provenance: hardware.dedicatedVramMb > 0 ? 'measured' : budgetProvenance,
+              },
+              ...(hardware.driverVersion ? { driver: hardware.driverVersion } : {}),
+            },
+          ]
+        : [],
+      ...(runBlock ? { run: runBlock } : {}),
+      notes,
+    };
+  }
+
+  /** Capture producer helper for retried-task resolutions (off request path, grant-gated, held-out excluded). */
+  captureRetryResolved(input: { workspaceDir: string; sourceId: string; prompt: string; rejected: string; chosen: string }): void {
+    this.capture({
+      sourceId: input.sourceId,
+      kind: 'retry_resolved',
+      workspaceDir: input.workspaceDir,
+      prompt: input.prompt,
+      chosen: input.chosen,
+      rejected: input.rejected,
+      outcomePassed: true,
+    });
+  }
+
+  /** Capture producer helper for verifier-backed loop tasks (off request path, grant-gated, held-out excluded). */
+  captureVerifiedLoopTask(input: {
+    workspaceDir: string;
+    sourceId: string;
+    prompt: string;
+    chosen: string;
+    verifierId: string;
+    expectedAssertions: readonly string[];
+  }): void {
+    this.capture({
+      sourceId: input.sourceId,
+      kind: 'verifier_task',
+      workspaceDir: input.workspaceDir,
+      prompt: input.prompt,
+      chosen: input.chosen,
+      verifierId: input.verifierId,
+      expectedAssertions: input.expectedAssertions,
+      outcomePassed: true,
+    });
+  }
+
   // ----- SelfForge ----------------------------------------------------------------------------
 
   /** Server-computed freeze input: digests from the baseline model directory and tuning profile. */
@@ -1066,6 +1339,19 @@ export class ForgeService {
     }
     const toChat = (client: ReturnType<typeof createLoopbackChatClient>): SelfForgeChatFn =>
       (messages) => client.chat(messages.map((m) => ({ role: m.role, content: m.content })));
+    const candidateIdentity = await this.resolveEndpointIdentity(
+      candidateClient.endpoint,
+      candidateClient.model,
+      artifact.artifactDigest,
+    );
+    const activeGen = this.promoter.getActiveGeneration();
+    const baselineIdentity = activeGen
+      ? await this.resolveEndpointIdentity(baselineClient.endpoint, baselineClient.model, activeGen.artifactDigest)
+      : ({ kind: 'operator_attested' } as const);
+    const endpointIdentity: SelfForgeEndpointIdentity = {
+      ...candidateIdentity,
+      baselineKind: baselineIdentity.kind,
+    };
     const report = await this.promoter.evaluateCandidate({
       runId,
       candidate: {
@@ -1080,6 +1366,7 @@ export class ForgeService {
       verifyQualificationReport: (r) => verifyQualificationReportDigest(r as ToolQualificationReport),
       trainingRowHashes: this.trainingRowHashes(run.workspaceDir, run.datasetId, run.manifestDigest),
       runAbEvalSuite: this.options.abEvalRunner ?? (runAbEvalSuite as unknown as SelfForgeAbEvalRunner),
+      endpointIdentity,
       ...(typeof body.caseTimeoutMs === 'number' ? { caseTimeoutMs: finiteNumber(body.caseTimeoutMs, 'caseTimeoutMs', 1000, 600_000, true) } : {}),
     });
     this.emit('forge:evaluation_completed', { runId, evalReportId: report.evalReportId });

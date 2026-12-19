@@ -41,8 +41,8 @@ PROTOCOL_VERSION = 1
 BACKENDS = ("rocm-peft", "unsloth-cuda", "mlx-lora")
 TORCH_BACKENDS = ("rocm-peft", "unsloth-cuda")
 METHODS_BY_BACKEND = {
-    "rocm-peft": ("LoRA",),
-    "unsloth-cuda": ("LoRA", "QLoRA"),
+    "rocm-peft": ("LoRA", "DPO", "ORPO", "GRPO"),
+    "unsloth-cuda": ("LoRA", "QLoRA", "DPO", "ORPO", "GRPO"),
     "mlx-lora": ("LoRA",),
 }
 REQUIRED_MODULES = {
@@ -428,6 +428,22 @@ def load_rows(path: Path) -> List[Dict[str, Any]]:
                 raise WorkerError("dataset_error", f"line {lineno}: row must be an object")
             if "messages" in obj:
                 row_kind, row = "messages", {"messages": _validate_messages(obj["messages"], lineno)}
+            elif isinstance(obj.get("prompt"), str) and isinstance(obj.get("chosen"), str) and isinstance(obj.get("rejected"), str):
+                row_kind, row = "preference", {"prompt": obj["prompt"], "chosen": obj["chosen"], "rejected": obj["rejected"]}
+            elif isinstance(obj.get("prompt"), str) and ("expectedAssertions" in obj or "expected_assertions" in obj or "reward" in obj or "reward_score" in obj):
+                raw_assertions = obj.get("expectedAssertions", obj.get("expected_assertions", []))
+                if not isinstance(raw_assertions, list) or not all(isinstance(a, str) for a in raw_assertions):
+                    raise WorkerError("dataset_error", f"line {lineno}: GRPO expectedAssertions must be a string list")
+                reward_val = obj.get("reward_score", obj.get("reward"))
+                if reward_val is not None:
+                    reward_f = _finite(reward_val)
+                    if reward_f is None or reward_f < 0.0 or reward_f > 1.0:
+                        raise WorkerError("dataset_error", f"line {lineno}: GRPO reward_score must be finite in [0.0, 1.0]")
+                    reward_val = reward_f
+                row_kind = "grpo"
+                row = {"prompt": obj["prompt"], "expected_assertions": list(raw_assertions)}
+                if reward_val is not None:
+                    row["reward_score"] = reward_val
             elif isinstance(obj.get("text"), str):
                 row_kind, row = "text", {"text": obj["text"]}
             elif isinstance(obj.get("prompt"), str) and isinstance(obj.get("completion"), str):
@@ -564,23 +580,32 @@ def train_torch(cfg: Dict[str, Any]) -> None:
     from datasets import Dataset  # noqa: PLC0415
     from peft import LoraConfig, PeftModel  # noqa: PLC0415
     from transformers import AutoModelForCausalLM, AutoTokenizer, TrainerCallback  # noqa: PLC0415
-    from trl import SFTConfig, SFTTrainer  # noqa: PLC0415
+
+    method = hp["method"]
+    row_has_pref = "chosen" in rows[0] and "rejected" in rows[0]
+    row_has_grpo = "expected_assertions" in rows[0] or "reward_score" in rows[0]
+    if method in ("DPO", "ORPO") and not row_has_pref:
+        raise WorkerError("dataset_error", f"{method} requires preference rows with prompt, chosen, and rejected fields")
+    if method == "GRPO" and not row_has_grpo:
+        raise WorkerError("dataset_error", "GRPO requires rows with prompt and expected_assertions or reward_score")
+    if method in ("LoRA", "QLoRA") and (row_has_pref or row_has_grpo):
+        raise WorkerError("dataset_error", f"{method} SFT requires messages, text, or prompt/completion rows")
 
     torch.manual_seed(hp["seed"])
     tokenizer = AutoTokenizer.from_pretrained(base)
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
-    if "messages" in rows[0] and not getattr(tokenizer, "chat_template", None):
+    if method in ("LoRA", "QLoRA") and "messages" in rows[0] and not getattr(tokenizer, "chat_template", None):
         log("tokenizer has no chat template; rendering ChatML text")
         train_rows = [{"text": chatml(r["messages"])} for r in rows]
     else:
         train_rows = rows
     dataset = Dataset.from_list(train_rows)
 
-    mk = _torch_model_kwargs(torch, backend, hp["method"])
+    mk = _torch_model_kwargs(torch, backend, method)
     model = AutoModelForCausalLM.from_pretrained(base, **mk["kwargs"])
     model.config.use_cache = False
-    if hp["method"] == "QLoRA":
+    if method == "QLoRA":
         from peft import prepare_model_for_kbit_training  # noqa: PLC0415
 
         model = prepare_model_for_kbit_training(model, use_gradient_checkpointing=True)
@@ -616,39 +641,94 @@ def train_torch(cfg: Dict[str, Any]) -> None:
             if path.is_dir():
                 emit("checkpoint", step=int(state.global_step), path=str(path))
 
-    sft_config = SFTConfig(
-        output_dir=str(ckpt_dir),
-        max_steps=hp["max_steps"],
-        num_train_epochs=hp["epochs"],
-        save_strategy="steps",
-        save_steps=hp["save_steps"],
-        save_total_limit=2,
-        save_only_model=True,
-        logging_steps=1,
-        per_device_train_batch_size=hp["batch_size"],
-        gradient_accumulation_steps=hp["grad_accum"],
-        learning_rate=hp["learning_rate"],
-        warmup_steps=hp["warmup_steps"],
-        seed=hp["seed"],
-        bf16=mk["bf16"],
-        fp16=not mk["bf16"],
-        max_length=hp["max_seq_length"],
-        packing=False,
-        gradient_checkpointing=True,
-        gradient_checkpointing_kwargs={"use_reentrant": False},
-        dataloader_num_workers=0,
-        disable_tqdm=True,
-        include_num_input_tokens_seen=True,
-        report_to=[],
-    )
-    trainer = SFTTrainer(
-        model=model,
-        args=sft_config,
-        train_dataset=dataset,
-        processing_class=tokenizer,
-        peft_config=peft_config,
-        callbacks=[TelemetryCallback()],
-    )
+    common_args: Dict[str, Any] = {
+        "output_dir": str(ckpt_dir),
+        "max_steps": hp["max_steps"],
+        "num_train_epochs": hp["epochs"],
+        "save_strategy": "steps",
+        "save_steps": hp["save_steps"],
+        "save_total_limit": 2,
+        "save_only_model": True,
+        "logging_steps": 1,
+        "per_device_train_batch_size": hp["batch_size"],
+        "gradient_accumulation_steps": hp["grad_accum"],
+        "learning_rate": hp["learning_rate"],
+        "warmup_steps": hp["warmup_steps"],
+        "seed": hp["seed"],
+        "bf16": mk["bf16"],
+        "fp16": not mk["bf16"],
+        "gradient_checkpointing": True,
+        "gradient_checkpointing_kwargs": {"use_reentrant": False},
+        "dataloader_num_workers": 0,
+        "disable_tqdm": True,
+        "include_num_input_tokens_seen": True,
+        "report_to": [],
+    }
+    if method in ("DPO", "ORPO"):
+        if method == "DPO":
+            from trl import DPOConfig, DPOTrainer  # noqa: PLC0415
+
+            dpo_cfg = DPOConfig(**common_args, max_length=hp["max_seq_length"], max_prompt_length=max(32, hp["max_seq_length"] // 2))
+            trainer = DPOTrainer(
+                model=model,
+                args=dpo_cfg,
+                train_dataset=dataset,
+                processing_class=tokenizer,
+                peft_config=peft_config,
+                callbacks=[TelemetryCallback()],
+            )
+        else:
+            from trl import ORPOConfig, ORPOTrainer  # noqa: PLC0415
+
+            orpo_cfg = ORPOConfig(**common_args, max_length=hp["max_seq_length"], max_prompt_length=max(32, hp["max_seq_length"] // 2))
+            trainer = ORPOTrainer(
+                model=model,
+                args=orpo_cfg,
+                train_dataset=dataset,
+                processing_class=tokenizer,
+                peft_config=peft_config,
+                callbacks=[TelemetryCallback()],
+            )
+    elif method == "GRPO":
+        from trl import GRPOConfig, GRPOTrainer  # noqa: PLC0415
+
+        def _grpo_reward(completions: List[str], expected_assertions: Optional[List[List[str]]] = None, reward_score: Optional[List[Optional[float]]] = None, **_: Any) -> List[float]:
+            scores: List[float] = []
+            for idx, comp in enumerate(completions):
+                if reward_score and idx < len(reward_score) and reward_score[idx] is not None:
+                    scores.append(max(0.0, min(1.0, float(reward_score[idx]))))
+                    continue
+                assertions = expected_assertions[idx] if expected_assertions and idx < len(expected_assertions) else []
+                if not assertions:
+                    scores.append(0.0)
+                    continue
+                text = comp if isinstance(comp, str) else str(comp)
+                hits = sum(1 for a in assertions if a and a in text)
+                scores.append(float(hits) / float(len(assertions)))
+            return scores
+
+        grpo_cfg = GRPOConfig(**common_args, max_completion_length=min(512, max(64, hp["max_seq_length"] // 2)))
+        trainer = GRPOTrainer(
+            model=model,
+            args=grpo_cfg,
+            train_dataset=dataset,
+            processing_class=tokenizer,
+            peft_config=peft_config,
+            reward_funcs=[_grpo_reward],
+            callbacks=[TelemetryCallback()],
+        )
+    else:
+        from trl import SFTConfig, SFTTrainer  # noqa: PLC0415
+
+        sft_config = SFTConfig(**common_args, max_length=hp["max_seq_length"], packing=False)
+        trainer = SFTTrainer(
+            model=model,
+            args=sft_config,
+            train_dataset=dataset,
+            processing_class=tokenizer,
+            peft_config=peft_config,
+            callbacks=[TelemetryCallback()],
+        )
     trainer.train()
     trainer.save_model(str(adapter_dir))
     tokenizer.save_pretrained(str(adapter_dir))

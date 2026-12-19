@@ -556,7 +556,15 @@ process.exit(5);
       assert.equal(code(() => start(sup, { hyperparams: { ...loraPreset, rank: 0 } })), `${FORGE_INVALID_TRAINING_INPUT_CODE}:400`);
       assert.equal(code(() => start(sup, { baseModel: '../../etc' })), `${FORGE_INVALID_TRAINING_INPUT_CODE}:400`);
       assert.equal(code(() => start(sup, { hyperparams: createMoESafeTrainingPreset() })), `${FORGE_UNSUPPORTED_TRAINING_METHOD_CODE}:400`, 'QLoRA refused on rocm-peft');
-      assert.equal(code(() => start(sup, { hyperparams: { ...loraPreset, method: 'GRPO' } })), `${FORGE_UNSUPPORTED_TRAINING_METHOD_CODE}:400`);
+      assert.deepEqual(
+        FORGE_PINNED_DEPENDENCY_SETS['mlx-lora'].methods,
+        ['LoRA'],
+        'mlx-lora remains LoRA-only (DPO/ORPO/GRPO run on PyTorch ROCm/CUDA)',
+      );
+      assert.ok(FORGE_PINNED_DEPENDENCY_SETS['rocm-peft'].methods.includes('GRPO'), 'rocm-peft supports GRPO via trl');
+      assert.ok(FORGE_PINNED_DEPENDENCY_SETS['unsloth-cuda'].methods.includes('DPO'), 'unsloth-cuda supports DPO via trl');
+      assert.ok(FORGE_PINNED_DEPENDENCY_SETS['unsloth-cuda'].methods.includes('ORPO'), 'unsloth-cuda supports ORPO via trl');
+      assert.ok(FORGE_PINNED_DEPENDENCY_SETS['unsloth-cuda'].methods.includes('GRPO'), 'unsloth-cuda supports GRPO via trl');
       assert.equal(sup.listRuns().length, 0, 'no run records for refused inputs');
     });
 

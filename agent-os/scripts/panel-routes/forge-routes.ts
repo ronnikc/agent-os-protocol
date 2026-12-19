@@ -389,6 +389,26 @@ export async function handleForgeRoutes(ctx: PanelRouteContext, deps: ForgeRoute
       return true;
     }
 
+    // ----- managed local model servers --------------------------------------------------------
+    if (path === '/api/forge/servers' && method === 'GET') {
+      sendJson(res, { ok: true, ...svc.listManagedServers() }, 200, req);
+      return true;
+    }
+
+    if (path === '/api/forge/servers/start' && method === 'POST') {
+      const body = await readBody();
+      const result = await svc.startManagedServer(body);
+      sendJson(res, result, result.ok ? 200 : result.code === 'SERVICE_NOT_FOUND' ? 404 : 400, req);
+      return true;
+    }
+
+    if (path === '/api/forge/servers/stop' && method === 'POST') {
+      const body = await readBody();
+      const result = await svc.stopManagedServer(body);
+      sendJson(res, result, result.ok ? 200 : result.code === 'SERVICE_NOT_FOUND' ? 404 : 400, req);
+      return true;
+    }
+
     // ----- SelfForge baseline & rollback ------------------------------------------------------
     if (path === '/api/forge/selfforge' && method === 'GET') {
       sendJson(res, { ok: true, ...svc.selfForgeSummary(), trustedSignerConfigured: deps.getTrustedSignerKeys().length > 0 }, 200, req);

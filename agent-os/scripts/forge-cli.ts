@@ -633,6 +633,22 @@ async function main(): Promise<void> {
       return;
     }
 
+    case 'gpu-evidence': {
+      const runId = getFlag(args, '--run');
+      const evidence = await createService().buildGpuEvidence(runId);
+      const outPath = getFlag(args, '--out');
+      if (outPath) writeFileSync(resolve(outPath), `${JSON.stringify(evidence, null, 2)}\n`, 'utf8');
+      out(
+        evidence,
+        asJson,
+        `GPU evidence (${evidence.hardwareClass}, device=${evidence.executionDevice}, gpuRunVerified=${String(evidence.gpuRunVerified)})\n` +
+          `  usable budget: ${evidence.memoryBudget.usableBudgetMb.value} MiB (${evidence.memoryBudget.usableBudgetMb.provenance})\n` +
+          `  preferred backend: ${evidence.preferredTrainingBackend}` +
+          (outPath ? `\n  written: ${resolve(outPath)}` : ''),
+      );
+      return;
+    }
+
     default:
       throw new CliError('FORGE_UNKNOWN_COMMAND', `Unknown forge command '${sub}'.\n\n${USAGE}`);
   }
