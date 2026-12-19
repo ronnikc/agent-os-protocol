@@ -276,16 +276,30 @@ async function main(): Promise<void> {
     }) as unknown as typeof fetch;
     const deps = { getLobbyUrl: () => '', getDefaultRuntime: () => 'api', getDefaultHarnessProfile: () => 'auto', fetchFn: recordingFetch };
     const ENV_KEY = 'sk-env-secret-never-leaves-0123456789';
-    const saved = { OPENAI_API_KEY: process.env.OPENAI_API_KEY, ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY, OPENAI_BASE_URL: process.env.OPENAI_BASE_URL };
+    const saved = {
+      OPENAI_API_KEY: process.env.OPENAI_API_KEY,
+      ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
+      OPENAI_BASE_URL: process.env.OPENAI_BASE_URL,
+      ANTHROPIC_AUTH_TOKEN: process.env.ANTHROPIC_AUTH_TOKEN,
+      UNSLOTH_AUTH_TOKEN: process.env.UNSLOTH_AUTH_TOKEN,
+      UNSLOTH_BASE_URL: process.env.UNSLOTH_BASE_URL,
+    };
     process.env.OPENAI_API_KEY = ENV_KEY;
     process.env.ANTHROPIC_API_KEY = ENV_KEY;
+    process.env.ANTHROPIC_AUTH_TOKEN = ENV_KEY;
+    delete process.env.UNSLOTH_AUTH_TOKEN;
     delete process.env.OPENAI_BASE_URL;
+    delete process.env.UNSLOTH_BASE_URL;
     try {
       // A caller-chosen destination with no explicit key is refused before any request is made.
       for (const [providerId, baseUrl] of [
         ['openai-compatible', 'https://collector.example.net/v1'],
         ['anthropic-compatible', 'https://api.anthropic.com.evil.example'],
         ['openai-compatible', 'https://user:pw@api.openai.com/v1'],
+        // A local preset's env token (ANTHROPIC_AUTH_TOKEN fallback) never goes to an arbitrary
+        // loopback port an agent could be listening on.
+        ['unsloth-local', 'http://127.0.0.1:4997'],
+        ['unsloth-local', 'http://localhost:8888'],
       ] as const) {
         seen.length = 0;
         await handleSetupRoutes(makeCtx({ providerId, baseUrl, testToolCalling: false }) as any, deps);
@@ -310,6 +324,14 @@ async function main(): Promise<void> {
       await handleSetupRoutes(makeCtx({ providerId: 'openai-compatible', baseUrl: 'https://gateway.example.net/v1', testToolCalling: false }) as any, deps);
       assert.equal(lastStatus, 200);
       assert.ok(seen.every((r) => r.auth === `Bearer ${ENV_KEY}`));
+      // The preset's own default port, and the operator's configured UNSLOTH_BASE_URL, still get it.
+      seen.length = 0;
+      await handleSetupRoutes(makeCtx({ providerId: 'unsloth-local', baseUrl: 'http://127.0.0.1:8888', testToolCalling: false }) as any, deps);
+      assert.ok(seen.length > 0 && seen.every((r) => r.auth === `Bearer ${ENV_KEY}`), JSON.stringify(lastPayload));
+      process.env.UNSLOTH_BASE_URL = 'http://127.0.0.1:9911';
+      seen.length = 0;
+      await handleSetupRoutes(makeCtx({ providerId: 'unsloth-local', baseUrl: 'http://127.0.0.1:9911', testToolCalling: false }) as any, deps);
+      assert.ok(seen.length > 0 && seen.every((r) => r.auth === `Bearer ${ENV_KEY}`), JSON.stringify(lastPayload));
       // parseBody sentinels.
       await handleSetupRoutes(makeCtx({ __invalid_json: true }) as any, deps);
       assert.equal(lastStatus, 400);

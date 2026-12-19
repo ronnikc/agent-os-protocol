@@ -200,9 +200,10 @@ export async function handleSetupRoutes(
                 ? process.env.XAI_API_KEY
                 : undefined;
     const explicitKey = typeof body.apiKey === 'string' && body.apiKey.trim() ? body.apiKey.trim() : undefined;
-    // An env BYOK key is only released to the provider's own origin (or the operator's configured
-    // <PROVIDER>_BASE_URL / a loopback endpoint for local presets). A caller-chosen baseUrl must
-    // bring its own one-shot key, otherwise the test would hand the env key to that server.
+    // An env BYOK key is only released to the provider's own origin or the operator's configured
+    // <PROVIDER>_BASE_URL (local presets: their default loopback port or configured base URL, never
+    // an arbitrary loopback port). A caller-chosen baseUrl must bring its own one-shot key,
+    // otherwise the test would hand the env key to that server.
     if (!explicitKey && envFallbackKey && !providerEnvKeyAllowedFor(providerId, baseUrl)) {
       sendJson(
         res,

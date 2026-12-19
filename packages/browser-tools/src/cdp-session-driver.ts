@@ -897,13 +897,9 @@ export function createCdpSessionBrowserDriver(options: CdpSessionBrowserDriverOp
   async function resetToBlank(t: CdpTarget): Promise<void> {
     // Not tied to the action signal: a policy reset must complete even if the action was aborted.
     await send(t, 'Page.stopLoading', {}, undefined, 2_000).catch(() => undefined);
-    const prevGuard = t.guardActive;
-    t.guardActive = false;
-    try {
-      await send(t, 'Page.navigate', { url: 'about:blank' }, undefined, 5_000).catch(() => undefined);
-    } finally {
-      t.guardActive = prevGuard;
-    }
+    // The Document guard stays ON: `about:blank` is always allowed and never reaches Fetch, while
+    // the still-live document being replaced must not get a window to load off-allowlist frames.
+    await send(t, 'Page.navigate', { url: 'about:blank' }, undefined, 5_000).catch(() => undefined);
   }
 
   /** Final-URL policy check after any action that may have navigated. */

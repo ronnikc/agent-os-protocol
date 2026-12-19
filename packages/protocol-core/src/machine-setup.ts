@@ -399,7 +399,8 @@ const LOCAL_ONLY_PROVIDERS = new Set(['unsloth-local', 'ollama-local', 'lmstudio
 /**
  * Whether a key read from the environment (rather than typed by the user for this one test) may
  * be sent to `baseUrl` for `providerId`. A BYOK env key is only ever released to the provider's
- * own default origin, or, for local presets, to a loopback endpoint. Any other destination needs
+ * own default origin or the operator's configured `<PROVIDER>_BASE_URL` (for local presets: the
+ * preset's default loopback port or its configured base URL, never an arbitrary loopback port). Any other destination needs
  * an explicit one-shot key in the request, so a caller cannot point the test at a server it
  * controls and collect OPENAI_API_KEY / ANTHROPIC_API_KEY / GEMINI_API_KEY.
  */
@@ -412,7 +413,9 @@ export function providerEnvKeyAllowedFor(
   const defaultBase = DEFAULT_BASE_URLS[id];
   if (!defaultBase) return false;
   if (!baseUrl) return true;
-  if (LOCAL_ONLY_PROVIDERS.has(id)) return isLoopbackEndpoint(baseUrl);
+  // Local presets are NOT "any loopback port": an agent can listen on 127.0.0.1:<its port> and
+  // collect UNSLOTH_AUTH_TOKEN / ANTHROPIC_AUTH_TOKEN. Only the preset's default port or the
+  // operator's configured <PRESET>_BASE_URL receives the env key.
   let target: URL;
   try {
     target = new URL(baseUrl);
@@ -441,6 +444,8 @@ const PROVIDER_BASE_URL_ENV: Record<string, string> = {
   'gemini-compatible': 'GEMINI_BASE_URL',
   'xai-compatible': 'XAI_BASE_URL',
   'unsloth-local': 'UNSLOTH_BASE_URL',
+  'ollama-local': 'OLLAMA_BASE_URL',
+  'lmstudio-local': 'LMSTUDIO_BASE_URL',
 };
 
 /**
