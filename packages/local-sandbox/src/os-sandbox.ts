@@ -20,7 +20,7 @@
 
 import { execFileSync, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { accessSync, constants as fsConstants, existsSync, mkdirSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { accessSync, constants as fsConstants, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir, platform, tmpdir } from 'node:os';
 import { delimiter, dirname, isAbsolute, join, parse as parsePath, posix, relative, resolve, sep } from 'node:path';
 import {
@@ -31,8 +31,13 @@ import {
   assertNoWindowsSecretFileAccess,
   buildZeroCredentialChildEnv,
   describeSandboxNetworkMode,
+  isSandboxToolchainCredentialName,
   listWorkspaceSecretPaths,
+  pathTouchesSandboxCredentialStore,
+  planWorkspaceGitProtection,
   redactSensitiveText,
+  scanWorkspaceForSandbox,
+  type WorkspaceGitProtectionPlan,
   type SandboxCredentialBroker,
   type SandboxNetworkMode,
   type SandboxNetworkReport,
@@ -142,6 +147,12 @@ export function buildMacSeatbeltProfile(params: {
   allowReadSubpaths?: readonly string[];
   /** Precomputed workspace secret paths (default: `listWorkspaceSecretPaths(sandboxWorkDir)`). */
   secretPaths?: readonly WorkspaceSecretPath[];
+  /** Paths whose writes are denied even inside the writable workspace (git metadata, hooks). */
+  denyWritePaths?: readonly { path: string; kind: 'file' | 'dir' }[];
+  /** Regexes (Seatbelt syntax, already escaped) whose writes are denied (e.g. any `.git` under the root). */
+  denyWriteRegexes?: readonly string[];
+  /** Files whose reads are denied (git configs carrying credentials: Seatbelt cannot substitute a redacted copy). */
+  denyReadLiterals?: readonly string[];
 }): string {
   const work = escapeSeatbeltString(posix.resolve(params.sandboxWorkDir.replace(/\\/g, '/')));
   const home = escapeSeatbeltString(posix.resolve((params.hostHomeDir ?? homedir()).replace(/\\/g, '/')));
@@ -170,6 +181,10 @@ export function buildMacSeatbeltProfile(params: {
   const sbPath = (p: string) => escapeSeatbeltString(posix.resolve(p.replace(/\\/g, '/')));
   for (const d of params.denyReadSubpaths ?? []) lines.push(`(deny file-read* (subpath "${sbPath(d)}"))`);
   for (const a of params.allowReadSubpaths ?? []) lines.push(`(allow file-read* (subpath "${sbPath(a)}"))`);
+  // Git metadata stays read-only inside the writable workspace (the host executes it).
+  for (const w of params.denyWritePaths ?? []) lines.push(`(deny file-write* (${w.kind === 'dir' ? 'subpath' : 'literal'} "${sbPath(w.path)}"))`);
+  for (const r of params.denyWriteRegexes ?? []) lines.push(`(deny file-write* (regex #"${r}"))`);
+  for (const f of params.denyReadLiterals ?? []) lines.push(`(deny file-read* (literal "${sbPath(f)}"))`);
   if (params.denyAllNetwork) {
     lines.push('(deny network*)');
   } else if (params.allowNetworkLoopbackOnly) {
@@ -205,6 +220,19 @@ export interface LinuxBwrapPlanParams {
    */
   hardened?: boolean;
   homeDir?: string;
+  /**
+   * Host paths INSIDE `sandboxWorkDir` re-bound read-only over the writable workspace bind (git
+   * metadata and hooks: see `planWorkspaceGitProtection`).
+   */
+  readOnlyPaths?: readonly { path: string; kind: 'file' | 'dir' }[];
+  /** Host files bound read-only over workspace paths (`source` → in-workspace `path`), e.g. redacted git configs. */
+  fileOverlays?: readonly { source: string; path: string }[];
+  /**
+   * Absolute host paths to mask that live OUTSIDE the workspace (credential files inside toolchain
+   * binds, out-of-root targets of secret-named workspace symlinks). Masked only when they are
+   * actually reachable through one of the read-only binds; otherwise they do not exist inside.
+   */
+  outsideMasks?: readonly WorkspaceSecretPath[];
 }
 
 /** Network mode the bwrap args below actually enforce (same names as the Rust host). */
@@ -226,21 +254,48 @@ export function buildLinuxBwrapArgs(params: LinuxBwrapPlanParams): string[] {
     '--tmpfs', '/tmp',
   ];
   if (params.hardened && params.homeDir) bwrapArgs.push('--dir', params.homeDir);
-  for (const sysDir of ['/usr', '/bin', '/sbin', '/lib', '/lib64', '/etc/alternatives', '/etc/ssl', '/etc/resolv.conf']) {
-    if (existsSync(sysDir)) {
-      bwrapArgs.push('--ro-bind', sysDir, sysDir);
+  /** Every read-only bind made below (system dirs + extras), at its own path. */
+  const bound: string[] = [];
+  for (const ro of ['/usr', '/bin', '/sbin', '/lib', '/lib64', '/etc/alternatives', '/etc/ssl', '/etc/resolv.conf', ...(params.extraRoBinds ?? [])]) {
+    if (existsSync(ro)) {
+      bwrapArgs.push('--ro-bind', ro, ro);
+      bound.push(ro);
     }
   }
-  for (const extra of params.extraRoBinds ?? []) {
-    if (existsSync(extra)) bwrapArgs.push('--ro-bind', extra, extra);
+  const mask = (inSandbox: string, kind: 'file' | 'dir') => {
+    if (kind === 'dir') bwrapArgs.push('--tmpfs', inSandbox);
+    else bwrapArgs.push('--ro-bind', '/dev/null', inSandbox);
+  };
+  // Credential files inside read-only toolchain binds (only where a bind makes them reachable).
+  const reachable = (p: string) => bound.some((b) => pathInsideOrEqual(b, p));
+  for (const m of params.outsideMasks ?? []) {
+    if (isAbsolute(m.path) && reachable(m.path) && existsSync(m.path)) mask(m.path, m.kind);
   }
   bwrapArgs.push('--bind', work, mountAt);
-  // Mask workspace secret files/dirs AFTER the workspace bind so the masks win.
+  /** In-sandbox path of a host path inside the workspace, or null when it is not inside. */
+  const mapped = (hostPath: string): string | null => {
+    const rel = relative(work, resolve(hostPath));
+    if (!rel || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return null;
+    return posix.join(mountAt, rel.split(/[\\/]/).join('/'));
+  };
+  // Git metadata/hooks read-only over the writable workspace (parents first), then redacted
+  // copies over credential-bearing configs, then secret masks (so masks win everywhere).
+  for (const ro of params.readOnlyPaths ?? []) {
+    const inSandbox = mapped(ro.path);
+    if (inSandbox) bwrapArgs.push('--ro-bind', ro.path, inSandbox);
+  }
+  for (const ov of params.fileOverlays ?? []) {
+    const inSandbox = mapped(ov.path);
+    if (inSandbox) bwrapArgs.push('--ro-bind', ov.source, inSandbox);
+  }
   const secrets = params.secretPaths ?? (existsSync(work) ? listWorkspaceSecretPaths(work) : []);
   for (const secret of secrets) {
-    const inSandbox = posix.join(mountAt, relative(work, secret.path).split(/[\\/]/).join('/'));
-    if (secret.kind === 'dir') bwrapArgs.push('--tmpfs', inSandbox);
-    else bwrapArgs.push('--ro-bind', '/dev/null', inSandbox);
+    if (secret.external) {
+      if (reachable(secret.path) && existsSync(secret.path)) mask(secret.path, secret.kind);
+      continue;
+    }
+    const inSandbox = mapped(secret.path);
+    if (inSandbox) mask(inSandbox, secret.kind);
   }
   bwrapArgs.push('--chdir', params.chdir ?? mountAt);
   if (params.isolateNetwork) {
@@ -576,28 +631,100 @@ export function resolveCommandOnPath(command: string, pathValue: string | undefi
   return null;
 }
 
+const SYSTEM_RO_DIRS = ['/usr', '/bin', '/sbin', '/lib', '/lib64'];
+/** Bounded credential scan of every toolchain bind (node_modules included: npm ships no credentials). */
+const TOOLCHAIN_SCAN = { maxDepth: 12, maxEntries: 256, maxDirs: 4096 } as const;
+
+/** `<…>/node_modules/<pkg>` (or `@scope/pkg`) containing `p`, if any. */
+function nodePackageRoot(p: string): string | null {
+  const segs = p.split(sep);
+  const i = segs.lastIndexOf('node_modules');
+  if (i < 0) return null;
+  const n = segs[i + 1]?.startsWith('@') ? 3 : 2;
+  if (i + n >= segs.length) return null;
+  return segs.slice(0, i + n).join(sep) || null;
+}
+
+export interface ToolchainBindPlan {
+  /** Directories bound read-only at their own path. */
+  binds: string[];
+  /** Credential files/dirs inside those binds (absolute host paths) that must be masked. */
+  masks: WorkspaceSecretPath[];
+}
+
 /**
- * Toolchain prefixes to expose read-only (e.g. `/opt/node22`, `~/.nvm/versions/node/v22`): the
- * parent of the executable's `bin` dir. Never `/`, the home directory or any ancestor of it.
+ * Read-only toolchain binds for the resolved command and the Panel's node (and their realpaths):
+ * - Outside the home directory: the toolchain prefix (parent of `bin`, e.g. `/opt/node22`), or
+ *   just the `bin` dir when the prefix is unsuitable.
+ * - Inside the home directory NEVER a prefix wholesale (`~/.cargo` holds `credentials.toml`,
+ *   `~/.nvm/…` an `etc/npmrc`, `~/.local` other tools' state): only the executable's own dir, the
+ *   runtime dir beside it (`<prefix>/lib`: rust toolchain libs, node's `lib/node_modules`) and the
+ *   npm package containing a script entry point.
+ * Never `/`, the home dir or an ancestor of it, nor anything in or under a credential store
+ * (`.ssh`, `.aws`, `.config/gh`, …). Every bind is scanned (bounded) for credential files
+ * (`credentials*`, `etc/npmrc`, `.npmrc`, `.netrc`, `.pypirc`, `.git-credentials`, `.docker`, …)
+ * which are returned as masks; a bind whose scan exceeds the budget is not bound at all.
  */
-function toolchainBinds(executables: readonly string[], home: string): string[] {
-  const out = new Set<string>();
-  const covered = ['/usr', '/bin', '/sbin', '/lib', '/lib64'];
+export function planToolchainBinds(executables: readonly string[], home: string): ToolchainBindPlan {
+  const chains: string[][] = [];
   for (const exe of executables) {
     for (const p of new Set([exe, realOrSelf(exe)])) {
       const binDir = dirname(p);
-      const prefix = dirname(binDir);
-      const candidates = [prefix, binDir];
-      for (const c of candidates) {
-        if (c === parsePath(c).root) continue;
-        if (pathInsideOrEqual(c, home)) continue; // c is home or an ancestor of home
-        if (covered.some((cv) => pathInsideOrEqual(cv, c))) break;
-        out.add(c);
-        break;
+      if (SYSTEM_RO_DIRS.some((cv) => pathInsideOrEqual(cv, binDir))) continue;
+      if (pathInsideOrEqual(home, p)) {
+        chains.push([binDir]);
+        const prefix = dirname(binDir);
+        if (prefix !== home && pathInsideOrEqual(home, prefix)) chains.push([join(prefix, 'lib')]);
+        const pkg = nodePackageRoot(p);
+        if (pkg) chains.push([pkg]);
+      } else {
+        chains.push([dirname(binDir), binDir]);
       }
     }
   }
-  return [...out];
+  const scanned = new Map<string, WorkspaceSecretPath[] | null>();
+  const scanOf = (d: string): WorkspaceSecretPath[] | null => {
+    if (scanned.has(d)) return scanned.get(d)!;
+    const res = scanWorkspaceForSandbox(d, {
+      ...TOOLCHAIN_SCAN,
+      isSecret: isSandboxToolchainCredentialName,
+      skipDirs: ['.git'],
+      includeExternalLinkTargets: true,
+    });
+    const ok = !res.truncated && res.secrets.length < TOOLCHAIN_SCAN.maxEntries ? res.secrets : null;
+    scanned.set(d, ok);
+    return ok;
+  };
+  const acceptable = (d: string): boolean => {
+    if (!d || d === parsePath(d).root) return false;
+    if (pathInsideOrEqual(d, home)) return false; // home itself or an ancestor of it
+    if (SYSTEM_RO_DIRS.some((cv) => pathInsideOrEqual(cv, d))) return false;
+    if (pathTouchesSandboxCredentialStore(d)) return false;
+    try {
+      if (!statSync(d).isDirectory()) return false;
+    } catch {
+      return false;
+    }
+    return scanOf(d) !== null;
+  };
+  const chosen = new Set<string>();
+  for (const chain of chains) {
+    const pick = chain.find((d) => acceptable(d));
+    if (pick) chosen.add(pick);
+  }
+  // Drop binds already covered by a broader chosen bind.
+  const binds = [...chosen].filter((d) => ![...chosen].some((o) => o !== d && pathInsideOrEqual(o, d)));
+  const masks: WorkspaceSecretPath[] = [];
+  const seen = new Set<string>();
+  for (const d of chosen) {
+    for (const m of scanOf(d) ?? []) {
+      const key = `${m.kind}:${m.path}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      masks.push(m.external ? m : { path: m.path, kind: m.kind, external: true });
+    }
+  }
+  return { binds, masks };
 }
 
 let bwrapProbeCache: Map<string, { ok: boolean; detail: string }> | null = null;
@@ -659,12 +786,48 @@ function terminalRootAndCwd(req: OsTerminalSandboxRequest): { root: string; cwd:
   return { root, cwd };
 }
 
-function terminalSecretPaths(root: string): WorkspaceSecretPath[] {
-  const secrets = listWorkspaceSecretPaths(root, TERMINAL_SECRET_SCAN);
-  if (secrets.length >= TERMINAL_SECRET_SCAN.maxEntries) {
+interface TerminalWorkspacePlan {
+  secrets: WorkspaceSecretPath[];
+  git: WorkspaceGitProtectionPlan;
+}
+
+function terminalWorkspacePlan(root: string, home: string): TerminalWorkspacePlan {
+  const scan = scanWorkspaceForSandbox(root, { ...TERMINAL_SECRET_SCAN, includeExternalLinkTargets: true });
+  if (scan.secrets.length >= TERMINAL_SECRET_SCAN.maxEntries) {
     throw new TerminalSandboxError(TERMINAL_SANDBOX_REFUSED_CODE, `more than ${TERMINAL_SECRET_SCAN.maxEntries - 1} secret files in the workspace; refusing rather than masking only some.`);
   }
-  return secrets;
+  const git = planWorkspaceGitProtection(root, scan.gitEntries, { homeDir: home });
+  if (git.refusal) throw new TerminalSandboxError(TERMINAL_SANDBOX_REFUSED_CODE, `git metadata cannot be protected: ${git.refusal}`);
+  return { secrets: scan.secrets, git };
+}
+
+/** Writes redacted git config copies to a private temp dir (removed by the returned cleanup). */
+function materializeRedactedConfigs(git: WorkspaceGitProtectionPlan): { overlays: { source: string; path: string }[]; cleanup: () => void } {
+  if (git.redactedConfigs.length === 0) return { overlays: [], cleanup: () => undefined };
+  const dir = mkdtempSync(join(tmpdir(), 'aos-git-redacted-'));
+  const cleanup = () => {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // best effort
+    }
+  };
+  try {
+    const overlays = git.redactedConfigs.map((c, i) => {
+      const source = join(dir, `config-${i}`);
+      writeFileSync(source, c.content, { encoding: 'utf8', mode: 0o444 });
+      return { source, path: c.path };
+    });
+    return { overlays, cleanup };
+  } catch (err) {
+    cleanup();
+    throw err;
+  }
+}
+
+/** Seatbelt regex literal escaping (path → POSIX ERE). */
+function seatbeltRegexEscape(p: string): string {
+  return p.replace(/[.^$|()[\]{}*+?\\]/g, (c) => `\\${c}`).replace(/"/g, '\\"');
 }
 
 function stripProxyEnv(env: Record<string, string>): Record<string, string> {
@@ -677,13 +840,19 @@ function stripProxyEnv(env: Record<string, string>): Record<string, string> {
 
 /**
  * The OS sandbox every LOCAL terminal-controller command runs in (no host fallback):
- * - Linux: bubblewrap. Only system dirs + the toolchain prefix (read-only) and the terminal root
- *   (read-write, at its own path) exist; the host home (`~/.ssh`, …) does not. Workspace secret
- *   files are masked (`/dev/null` bind → `EACCES`; secret dirs → empty tmpfs). PID/IPC/UTS/net
- *   namespaces are unshared and every capability is dropped. Network: `isolated`, or
- *   `proxy-socket-only` (only the credential proxy's unix socket is bound in).
- * - macOS: Seatbelt. Home reads denied except the workspace/toolchain, writes only to the
- *   workspace and the per-command temp home, secret masks last; network denied or loopback-proxy-port only.
+ * - Linux: bubblewrap. Only system dirs + the toolchain (read-only; under HOME only the
+ *   executable's `bin` + `lib`, never the prefix; credential files in every toolchain bind masked)
+ *   and the terminal root (read-write, at its own path) exist; the host home (`~/.ssh`, …) does
+ *   not. Workspace secret files are masked (`/dev/null` bind → `EACCES`; secret dirs → empty
+ *   tmpfs; secret-named symlinks at their in-root target). Git metadata the HOST executes
+ *   (`.git`, gitfiles, hooks dirs, config-run programs) is re-bound read-only and credential-bearing
+ *   git configs are replaced by a redacted copy. PID/IPC/UTS/net namespaces are unshared and every
+ *   capability is dropped. Network: `isolated`, or `proxy-socket-only` (only the credential
+ *   proxy's unix socket is bound in).
+ * - macOS: Seatbelt. Home reads denied except the workspace/toolchain bin dirs, writes only to the
+ *   workspace (never any `.git` / `.husky` / `.githooks`, existing or new) and the per-command temp
+ *   home, credential-bearing git configs unreadable, secret masks last; network denied or
+ *   loopback-proxy-port only.
  * - Windows: no filesystem sandbox is available to this TS layer. The argv/cwd secret-path guard,
  *   zero-credential env and process-tree kill apply; status reports `filesystemConfined: false`.
  * - Anything else, or bwrap/sandbox-exec missing or unusable: `available: false` and every
@@ -703,7 +872,7 @@ export function createOsTerminalSandbox(options: OsTerminalSandboxOptions = {}):
       filesystemConfined: true,
       secretMasking: true,
       networkConfined: true,
-      detail: `${probe.detail} Terminal commands see only system dirs, the toolchain prefix and the terminal root; workspace secrets are masked; network is isolated or proxy-socket-only.`,
+      detail: `${probe.detail} Terminal commands see only system dirs, the toolchain (bin/lib only under HOME; credential files masked) and the terminal root; workspace secrets are masked; git metadata (.git, hooks) is read-only and git credentials are redacted; network is isolated or proxy-socket-only.`,
     };
     return {
       status,
@@ -723,20 +892,31 @@ export function createOsTerminalSandbox(options: OsTerminalSandboxOptions = {}):
         } else {
           env = stripProxyEnv(env);
         }
-        const args = buildLinuxBwrapArgs({
-          sandboxWorkDir: root,
-          mountAt: root,
-          chdir: cwd,
-          command: exe,
-          args: req.args,
-          isolateNetwork: true,
-          ...(proxySocketPath ? { proxySocketPath } : {}),
-          extraRoBinds: [...LINUX_TERMINAL_SYSTEM_FILES, ...toolchainBinds([exe, process.execPath], home)],
-          secretPaths: terminalSecretPaths(root),
-          hardened: true,
-          homeDir: TERMINAL_SANDBOX_HOME,
-        });
-        return { command: bwrap, args, cwd, env, networkMode: mode };
+        const ws = terminalWorkspacePlan(root, home);
+        const toolchain = planToolchainBinds([exe, process.execPath], home);
+        const redacted = materializeRedactedConfigs(ws.git);
+        try {
+          const args = buildLinuxBwrapArgs({
+            sandboxWorkDir: root,
+            mountAt: root,
+            chdir: cwd,
+            command: exe,
+            args: req.args,
+            isolateNetwork: true,
+            ...(proxySocketPath ? { proxySocketPath } : {}),
+            extraRoBinds: [...LINUX_TERMINAL_SYSTEM_FILES, ...toolchain.binds],
+            outsideMasks: toolchain.masks,
+            secretPaths: ws.secrets,
+            readOnlyPaths: ws.git.readOnly,
+            fileOverlays: redacted.overlays,
+            hardened: true,
+            homeDir: TERMINAL_SANDBOX_HOME,
+          });
+          return { command: bwrap, args, cwd, env, networkMode: mode, cleanup: redacted.cleanup };
+        } catch (err) {
+          redacted.cleanup();
+          throw err;
+        }
       },
     };
   }
@@ -750,7 +930,7 @@ export function createOsTerminalSandbox(options: OsTerminalSandboxOptions = {}):
       filesystemConfined: true,
       secretMasking: true,
       networkConfined: true,
-      detail: 'macOS Seatbelt: home reads denied outside the workspace/toolchain, writes only to the workspace and a per-command temp home, secrets masked, network denied or proxy-port only.',
+      detail: 'macOS Seatbelt: home reads denied outside the workspace/toolchain bin dirs, writes only to the workspace (never .git/hooks) and a per-command temp home, secrets and credential-bearing git configs unreadable, network denied or proxy-port only.',
     };
     return {
       status,
@@ -768,6 +948,8 @@ export function createOsTerminalSandbox(options: OsTerminalSandboxOptions = {}):
           }
           if (!proxyPort) throw new TerminalSandboxError(TERMINAL_SANDBOX_REFUSED_CODE, 'proxy-socket-only network needs the credential proxy loopback port.');
         }
+        const ws = terminalWorkspacePlan(root, home);
+        const toolchain = planToolchainBinds([exe, process.execPath], home);
         const tmpHome = join('/tmp', `agent-os-term-${randomBytes(8).toString('hex')}`);
         mkdirSync(tmpHome, { recursive: true, mode: 0o700 });
         const profile = buildMacSeatbeltProfile({
@@ -775,8 +957,14 @@ export function createOsTerminalSandbox(options: OsTerminalSandboxOptions = {}):
           hostHomeDir: home,
           ...(mode === 'proxy-socket-only' ? { allowNetworkLoopbackOnly: true, proxyPort } : { denyAllNetwork: true }),
           denyReadSubpaths: [home, '/Users', '/Volumes'],
-          allowReadSubpaths: [root, tmpHome, ...toolchainBinds([exe, process.execPath], home)],
-          secretPaths: terminalSecretPaths(root),
+          allowReadSubpaths: [root, tmpHome, ...toolchain.binds],
+          // Seatbelt CAN refuse creation, so no `.git` (existing or new, at any depth) is writable;
+          // plus the hooks dirs / config-run programs and git dirs outside the root.
+          denyWritePaths: [...ws.git.readOnly, ...ws.git.externalGitDirs.map((path) => ({ path, kind: 'dir' as const }))],
+          denyWriteRegexes: [`^${seatbeltRegexEscape(posix.resolve(root.replace(/\\/g, '/')))}(/.*)?/\\.(git|husky|githooks)(/.*)?$`],
+          // Seatbelt cannot substitute a redacted copy: credential-bearing configs are unreadable.
+          denyReadLiterals: ws.git.redactedConfigs.map((c) => c.path),
+          secretPaths: [...ws.secrets, ...toolchain.masks],
         });
         const profilePath = join(tmpHome, 'profile.sb');
         writeFileSync(profilePath, profile, { encoding: 'utf8', mode: 0o600 });
