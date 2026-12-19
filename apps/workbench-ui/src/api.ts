@@ -392,23 +392,35 @@ export function killControllerSession(id: string, signal?: AbortSignal): Promise
   return fetchJson(sessionPath(id, 'kill'), { method: 'POST', body: '{}', signal });
 }
 
-function readOperatorToken(): string | null {
-  if (typeof document === 'undefined') return null;
-  const meta = document.querySelector('meta[name="agent-os-operator-token"]');
-  const content = meta?.getAttribute('content')?.trim();
-  return content || null;
+// ---------------------------------------------------------------------------
+// Operator pairing (human-presence factor). The Panel never serves a token to the page: the human
+// opens the single-use pairing link printed in the Panel's terminal (`/workbench/pair#code=…`), the
+// pair page POSTs the code once, and the Panel sets an HttpOnly SameSite=Strict operator cookie that
+// `fetchJson` sends with every same-origin request (`credentials: 'same-origin'`).
+// ---------------------------------------------------------------------------
+
+/** Server error code when a human-only mutation lacks the operator factor. */
+export const OPERATOR_REQUIRED_CODE = 'CONTROLLER_OPERATOR_TOKEN_REQUIRED';
+export const OPERATOR_PAIR_PATH = '/workbench/pair';
+
+export interface OperatorStatus {
+  paired: boolean;
+  pairPath: string;
 }
 
-function operatorHeaders(): Record<string, string> {
-  const tok = readOperatorToken();
-  return tok ? { 'X-Agent-OS-Operator-Token': tok } : {};
+export function getOperatorStatus(signal?: AbortSignal): Promise<OperatorStatus> {
+  return fetchJson<OperatorStatus>('/api/workbench/operator/status', { signal });
+}
+
+export function pairOperator(code: string, signal?: AbortSignal): Promise<{ paired: true }> {
+  return fetchJson('/api/workbench/operator/pair', { method: 'POST', body: JSON.stringify({ code }), signal });
 }
 
 export function handBackControllerSession(
   id: string,
   signal?: AbortSignal,
 ): Promise<{ session: TargetSessionView; grantId: string }> {
-  return fetchJson(sessionPath(id, 'handback'), { method: 'POST', body: '{}', headers: operatorHeaders(), signal });
+  return fetchJson(sessionPath(id, 'handback'), { method: 'POST', body: '{}', signal });
 }
 
 export function updateControllerAllowlist(
@@ -435,7 +447,6 @@ export function confirmControllerAction(
   return fetchJson(sessionPath(id, 'confirm'), {
     method: 'POST',
     body: JSON.stringify({ confirmationId }),
-    headers: operatorHeaders(),
     signal,
   });
 }

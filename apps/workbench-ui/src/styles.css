@@ -182,6 +182,12 @@ pre,
   color: var(--wb-warn);
 }
 
+.wb-alert-success {
+  border-color: var(--wb-success);
+  background: var(--wb-success-bg);
+  color: var(--wb-success);
+}
+
 .wb-text-danger {
   color: var(--wb-danger);
 }

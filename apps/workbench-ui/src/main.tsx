@@ -11,6 +11,7 @@ import '@fontsource/jetbrains-mono/400.css';
 import '@fontsource/jetbrains-mono/500.css';
 import './styles.css';
 import { App } from './App';
+import { OperatorPairPage, isOperatorPairRoute } from './isolation/OperatorPairing';
 
 const container = document.getElementById('root');
 if (!container) {
@@ -18,7 +19,5 @@ if (!container) {
 }
 
 createRoot(container).render(
-  <StrictMode>
-    <App />
-  </StrictMode>,
+  <StrictMode>{isOperatorPairRoute(window.location.pathname) ? <OperatorPairPage /> : <App />}</StrictMode>,
 );
