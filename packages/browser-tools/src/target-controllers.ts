@@ -60,7 +60,9 @@ import {
   type SandboxEnvLeak,
 } from '@agent-os-protocol/protocol-core';
 import { BROWSER_TAKEOVER_ORIGIN_BLOCKED_CODE, BrowserTakeoverSession } from './takeover-and-recorder.js';
-import { CdpBrowserTransport, discoverCdpWebSocketUrl, validateCdpEndpointUrl } from './cdp-transport.js';
+import { CdpBrowserTransport } from './cdp-transport.js';
+import { checkCdpEndpointConfig, createCdpSessionBrowserDriver } from './cdp-session-driver.js';
+import { createNativeOsComputerDriver } from './native-os-computer-driver.js';
 
 // ---------------------------------------------------------------------------
 // Codes
@@ -247,7 +249,22 @@ export interface ComputerDriverRequest {
   /** Raw text — redaction applies only to audit/summary, never to what the driver types. */
   text?: string;
   shortcut?: string;
+  /**
+   * The session's app/window allowlist. Real OS drivers enforce it against the window the OS
+   * reports as focused (never the caller-supplied name). Missing → fail closed.
+   */
+  appAllowlist?: readonly string[];
   signal: AbortSignal;
+}
+
+/** Honest capability probe result for a computer driver (`available: false` → 501 at session start). */
+export interface ComputerDriverAvailability {
+  available: boolean;
+  state: 'available' | 'unavailable' | 'probing';
+  reason: string;
+  platform?: string;
+  backend?: string;
+  probedAt?: string;
 }
 
 export interface ControllerScreenshotInput {
@@ -262,6 +279,8 @@ export interface ComputerDriverResult {
   summary: string;
   /** Set when the driver observed the abort and did not complete the action. */
   aborted?: boolean;
+  /** Machine-readable failure code (e.g. `COMPUTER_FOCUS_MISMATCH`). */
+  code?: string;
   accessibilityTree?: string;
   screenshot?: ControllerScreenshotInput;
 }
@@ -270,6 +289,10 @@ export interface ComputerDriver {
   /** `simulated` drivers are a test seam only: their results are never audited as `ok`. */
   readonly kind: 'os' | 'simulated';
   run(req: ComputerDriverRequest): Promise<ComputerDriverResult>;
+  /** Cached capability probe. When present and not available, `computer` sessions are refused with 501. */
+  availability?(): ComputerDriverAvailability;
+  /** Release per-session OS resources (called on kill / host dispose). */
+  endSession?(sessionId: string): Promise<void> | void;
 }
 
 export interface BrowserDriverRequest {
@@ -278,6 +301,8 @@ export interface BrowserDriverRequest {
   url: string;
   selector?: string;
   text?: string;
+  /** The session's https origin allowlist; enforced on the requested AND the final (post-redirect) URL. Missing → fail closed. */
+  allowedOrigins?: readonly string[];
   signal: AbortSignal;
 }
 
@@ -285,12 +310,18 @@ export interface BrowserDriverResult {
   ok: boolean;
   summary: string;
   aborted?: boolean;
+  /** Machine-readable failure code (e.g. `BROWSER_REDIRECT_BLOCKED`). */
+  code?: string;
   screenshot?: ControllerScreenshotInput;
+  /** Number of sensitive elements masked in-page before a screenshot was captured. */
+  maskedElementsCount?: number;
 }
 
 export interface BrowserDriver {
   readonly kind: 'cdp' | 'simulated';
   run(req: BrowserDriverRequest): Promise<BrowserDriverResult>;
+  /** Close the session-owned target (called on kill / host dispose). */
+  endSession?(sessionId: string): Promise<void> | void;
 }
 
 export interface TerminalExecRequest {
@@ -1261,62 +1292,48 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<{ timedOut: true } |
   });
 }
 
+/** Honest capability gate: a driver whose probe says unavailable (or still probing) refuses the session with 501. */
+function assertComputerDriverAvailable(driver: ComputerDriver): void {
+  const av = driver.availability?.();
+  if (av && !av.available) {
+    throw new TargetControllerError(
+      COMPUTER_DRIVER_UNAVAILABLE_CODE,
+      `OS computer driver unavailable on this host: ${av.reason}`,
+      501,
+      { driverState: av.state, ...(av.backend ? { driverBackend: av.backend } : {}) },
+    );
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Manager
 // ---------------------------------------------------------------------------
 
 /**
- * Opt-in CDP browser driver from `AGENT_OS_BROWSER_CDP_URL` (strictly loopback-validated).
- * Returns `undefined` when unset so browser actions stay honestly `recorded_only`.
+ * Opt-in CDP browser driver from `AGENT_OS_BROWSER_CDP_URL` (`http://<loopback>:<port>` or
+ * `ws://<loopback>:<port>/devtools/browser/<id>`). Each controller session owns a dedicated target in
+ * an isolated browser context; the user's tabs are never touched. Returns `undefined` when unset so
+ * browser actions stay honestly `recorded_only`. A non-loopback / page endpoint is refused: the
+ * returned driver then fails every action with `BROWSER_CDP_ENDPOINT_REJECTED` (never a fallback).
+ *
+ * Optional: `AGENT_OS_BROWSER_CDP_NAV_TIMEOUT_MS` (default 30000), `AGENT_OS_BROWSER_MASK_SELECTORS`
+ * (comma-separated extra CSS selectors masked before every screenshot).
  */
 export function createCdpBrowserDriverFromEnv(env: NodeJS.ProcessEnv = process.env): BrowserDriver | undefined {
   const raw = env.AGENT_OS_BROWSER_CDP_URL?.trim();
   if (!raw) return undefined;
-  return {
-    kind: 'cdp',
-    async run(req) {
-      if (req.signal.aborted) return { ok: false, aborted: true, summary: 'Browser action aborted before CDP dispatch.' };
-      let wsUrl = raw;
-      if (raw.startsWith('http://') || raw.startsWith('https://')) {
-        const discovered = await discoverCdpWebSocketUrl(raw);
-        if (!discovered.ok) return { ok: false, summary: `CDP discovery failed: ${discovered.error}` };
-        wsUrl = discovered.wsUrl;
-      }
-      const checked = validateCdpEndpointUrl(wsUrl, { allowRemoteWss: false });
-      if (!checked.ok || !checked.wsUrl) {
-        return { ok: false, summary: `CDP endpoint rejected: ${checked.error ?? 'invalid URL'}` };
-      }
-      const transport = new CdpBrowserTransport({ wsUrl: checked.wsUrl });
-      try {
-        await transport.connect();
-        if (req.action === 'navigate') {
-          await transport.navigate(req.url);
-          return { ok: true, summary: `CDP navigated to ${req.url}.` };
-        }
-        if (req.action === 'screenshot') {
-          const shot = await transport.captureRedactedScreenshot();
-          return {
-            ok: true,
-            summary: `CDP captured redacted screenshot (${shot.maskedElementsCount} masked).`,
-            screenshot: {
-              mimeType: 'image/png',
-              imageBase64: shot.pngBase64,
-              alreadyMasked: shot.maskedElementsCount >= 0,
-            },
-          };
-        }
-        if (req.action === 'click' && req.selector) {
-          await transport.click({ url: req.url, selector: req.selector });
-          return { ok: true, summary: `CDP clicked ${req.selector}.` };
-        }
-        return { ok: false, summary: `CDP action '${req.action}' requires valid parameters or is unsupported by transport.` };
-      } catch (err) {
-        return { ok: false, summary: `CDP error: ${err instanceof Error ? err.message : String(err)}` };
-      } finally {
-        await transport.close().catch(() => undefined);
-      }
-    },
-  };
+  const check = checkCdpEndpointConfig(raw);
+  if (!check.ok) console.warn(`Browser controller: AGENT_OS_BROWSER_CDP_URL refused (${check.error}); browser actions will fail closed.`);
+  const navTimeout = Number(env.AGENT_OS_BROWSER_CDP_NAV_TIMEOUT_MS);
+  const masks = (env.AGENT_OS_BROWSER_MASK_SELECTORS ?? '')
+    .split(',')
+    .map((m) => m.trim())
+    .filter(Boolean);
+  return createCdpSessionBrowserDriver({
+    endpoint: raw,
+    ...(Number.isInteger(navTimeout) && navTimeout >= 250 && navTimeout <= 300_000 ? { navigationTimeoutMs: navTimeout } : {}),
+    ...(masks.length ? { extraMaskSelectors: masks } : {}),
+  });
 }
 
 /**
@@ -1372,36 +1389,31 @@ export function createDockerBackendFromEnv(env: NodeJS.ProcessEnv = process.env)
 
 /**
  * Opt-in OS Computer Controller driver (`AGENT_OS_COMPUTER_DRIVER`).
- * Returns `undefined` when disabled/unconfigured so `computer` sessions honestly refuse with
- * `501 COMPUTER_DRIVER_UNAVAILABLE` (zero host fallback).
+ *  - `native-os`: real per-platform bridge (X11 xdotool/xprop/AT-SPI, macOS JXA, Windows UIAutomation)
+ *    with an up-front capability probe; when a tool or OS permission is missing the manager refuses
+ *    `computer` sessions with `501 COMPUTER_DRIVER_UNAVAILABLE`.
+ *  - `mock-verified`: simulated test driver, ONLY with `AGENT_OS_CONTROLLER_ALLOW_MOCK_DRIVERS=1`;
+ *    its results are always reported `simulated` (never `ok`).
+ * Returns `undefined` when disabled/unconfigured so `computer` sessions honestly refuse with 501.
  */
 export function createComputerDriverFromEnv(env: NodeJS.ProcessEnv = process.env): ComputerDriver | undefined {
   const mode = env.AGENT_OS_COMPUTER_DRIVER?.trim().toLowerCase();
   if (!mode || mode === 'disabled' || mode === 'off') return undefined;
   if (mode === 'mock-verified') {
+    if (env.AGENT_OS_CONTROLLER_ALLOW_MOCK_DRIVERS?.trim() !== '1') {
+      console.warn('Computer controller: AGENT_OS_COMPUTER_DRIVER=mock-verified ignored (requires AGENT_OS_CONTROLLER_ALLOW_MOCK_DRIVERS=1, tests only).');
+      return undefined;
+    }
     return {
       kind: 'simulated',
       async run(req) {
         if (req.signal.aborted) return { ok: false, aborted: true, summary: 'Computer action aborted.' };
-        return { ok: true, summary: `mock-verified ${req.action} on ${req.targetApp}` };
+        return { ok: false, summary: `simulated ${req.action} on ${req.targetApp} (mock driver; nothing executed)` };
       },
     };
   }
   if (mode !== 'native-os') return undefined;
-  return {
-    kind: 'os',
-    async run(req) {
-      if (req.signal.aborted) return { ok: false, aborted: true, summary: 'Computer action aborted.' };
-      if (!req.targetApp || /[\0\r\n]/.test(req.targetApp)) {
-        return { ok: false, summary: 'Invalid target application name.' };
-      }
-      // Platform-specific accessibility inspection only — mutations fail closed unless driver returns verified success.
-      return {
-        ok: false,
-        summary: `native-os accessibility bridge configured for '${req.targetApp}', awaiting platform accessibility permission (${process.platform}).`,
-      };
-    },
-  };
+  return createNativeOsComputerDriver({ env });
 }
 
 export { CdpBrowserTransport };
@@ -1507,6 +1519,7 @@ export class UnifiedTargetControllerManager {
   dispose(): void {
     this.unsubscribeKillSwitch?.();
     for (const s of this.sessions.values()) {
+      this.endDriverSessions(s);
       for (const entry of s.inFlight.values()) {
         if (!entry.interruptedBy) entry.interruptedBy = 'disconnect';
         try {
@@ -1779,6 +1792,21 @@ export class UnifiedTargetControllerManager {
     return n;
   }
 
+  /** Close session-owned driver resources (CDP target, OS helpers). Never throws, never blocks. */
+  private endDriverSessions(s: InternalTargetSession): void {
+    const backend = this.backendFor(s);
+    const browser = backend ? backend.browserDriver : this.browserDriver;
+    const computer = backend ? backend.computerDriver : this.computerDriver;
+    for (const d of [s.controllers.includes('browser') ? browser : undefined, s.controllers.includes('computer') ? computer : undefined]) {
+      if (!d?.endSession) continue;
+      try {
+        void Promise.resolve(d.endSession(s.sessionId)).catch(() => undefined);
+      } catch {
+        // ignore
+      }
+    }
+  }
+
   private backendFor(s: InternalTargetSession): TargetBackendDriver | null {
     if (s.targetBackend === 'local-os-sandbox') return null;
     return this.backends[s.targetBackend] ?? null;
@@ -1889,12 +1917,15 @@ export class UnifiedTargetControllerManager {
       if (controllers.includes('computer') && !backend.computerDriver) {
         throw new TargetControllerError(COMPUTER_DRIVER_UNAVAILABLE_CODE, `Backend '${targetBackend}' has no computer driver.`, 501);
       }
+      if (controllers.includes('computer')) assertComputerDriverAvailable(backend.computerDriver!);
     } else if (controllers.includes('computer') && !this.computerDriver) {
       throw new TargetControllerError(
         COMPUTER_DRIVER_UNAVAILABLE_CODE,
         'No OS accessibility driver is configured for the computer controller.',
         501,
       );
+    } else if (controllers.includes('computer')) {
+      assertComputerDriverAvailable(this.computerDriver!);
     }
 
     const sessionId = mintId('tcs_').slice(0, 28);
@@ -2465,6 +2496,7 @@ export class UnifiedTargetControllerManager {
           ...(a.selector !== null ? { selector: a.selector } : {}),
           ...(a.text !== null ? { text: a.text } : {}),
           ...(a.shortcut !== null ? { shortcut: a.shortcut } : {}),
+          appAllowlist: [...s.appAllowlist],
           signal: entry.abort.signal,
         });
         driverAborted = r.aborted === true;
@@ -2499,6 +2531,7 @@ export class UnifiedTargetControllerManager {
             url: a.url!,
             ...(a.selector !== null ? { selector: a.selector } : {}),
             ...(a.text !== null ? { text: a.text } : {}),
+            allowedOrigins: [...s.allowedOrigins],
             signal: entry.abort.signal,
           });
           driverAborted = r.aborted === true;
@@ -2808,6 +2841,7 @@ export class UnifiedTargetControllerManager {
     this.interruptInFlight(s, 'kill');
     s.lastInFlightOutcomes = inFlight.map((i) => ({ actionId: i.actionId, outcome: 'unknown' as InFlightKillOutcome }));
     s.browserSession?.close();
+    this.endDriverSessions(s);
     const localSuspendedAt = nowIso(this.now());
     s.localSuspendedAt = localSuspendedAt;
     s.ackEpoch += 1;
