@@ -8,6 +8,8 @@ import { extractErrorMessage } from '../api';
 interface GatewayClientStatus {
   id: string;
   label: string;
+  /** `user` means a file in the home directory (Codex reads ~/.codex/config.toml). */
+  scope?: 'workspace' | 'user';
   configRelPath: string;
   exists: boolean;
   configured: boolean;
@@ -15,6 +17,7 @@ interface GatewayClientStatus {
 
 interface GatewayClientDiff {
   clientId: string;
+  scope?: 'workspace' | 'user';
   configRelPath: string;
   beforeJson: string;
   afterJson: string;
@@ -26,9 +29,16 @@ interface GatewayPreview {
   clients: GatewayClientDiff[];
 }
 
-interface GatewayBackup {
+interface GatewayBackupEntry {
   clientId: string;
-  backupPath: string | null;
+  configPath: string;
+  existedBefore: boolean;
+}
+
+interface GatewayBackup {
+  backupId: string;
+  createdAt: string;
+  entries: GatewayBackupEntry[];
 }
 
 interface McpGatewayPaneProps {
@@ -54,7 +64,8 @@ async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
 
 export function McpGatewayPane({ onStatus, onError }: McpGatewayPaneProps) {
   const [clients, setClients] = useState<GatewayClientStatus[]>([]);
-  const [selected, setSelected] = useState<Set<string>>(new Set(['claude', 'codex']));
+  // Workspace-scoped clients by default; Codex writes to the home directory, so it is opt-in.
+  const [selected, setSelected] = useState<Set<string>>(new Set(['claude']));
   const [preview, setPreview] = useState<GatewayPreview | null>(null);
   const [grantId, setGrantId] = useState<string>('');
   const [backups, setBackups] = useState<GatewayBackup[]>([]);
@@ -68,7 +79,9 @@ export function McpGatewayPane({ onStatus, onError }: McpGatewayPaneProps) {
       const res = await reqJson<{ data?: GatewayClientStatus[] }>('/api/mcp-gateway/clients');
       setClients((res as { data?: GatewayClientStatus[] }).data ?? []);
     } catch (err) {
-      onError(`Operation failed: ${extractErrorMessage(err)}`);
+      const msg = extractErrorMessage(err);
+      if (/GRANT_(EXPIRED|REVOKED|NOT_FOUND)/.test(msg)) setGrantId('');
+      onError(`Operation failed: ${msg}`);
     } finally {
       setLoading(false);
     }
@@ -99,7 +112,10 @@ export function McpGatewayPane({ onStatus, onError }: McpGatewayPaneProps) {
       setPreview(res);
       onStatus(`Preview ready (${res.previewDigest.slice(0, 12)}…) for ${res.clients.length} client(s).`);
     } catch (err) {
-      onError(`Operation failed: ${extractErrorMessage(err)}`);
+      const msg = extractErrorMessage(err);
+      if (/GRANT_(EXPIRED|REVOKED|NOT_FOUND)/.test(msg)) setGrantId('');
+      if (/GRANT_(EXPIRED|REVOKED|NOT_FOUND)/.test(msg)) setGrantId('');
+      onError(`Operation failed: ${msg}`);
     } finally {
       setSaving(false);
     }
@@ -120,7 +136,10 @@ export function McpGatewayPane({ onStatus, onError }: McpGatewayPaneProps) {
       setGrantId(res.grant.grantId);
       onStatus(`Issued scoped CLI config grant ${res.grant.grantId}.`);
     } catch (err) {
-      onError(`Operation failed: ${extractErrorMessage(err)}`);
+      const msg = extractErrorMessage(err);
+      if (/GRANT_(EXPIRED|REVOKED|NOT_FOUND)/.test(msg)) setGrantId('');
+      if (/GRANT_(EXPIRED|REVOKED|NOT_FOUND)/.test(msg)) setGrantId('');
+      onError(`Operation failed: ${msg}`);
     } finally {
       setSaving(false);
     }
@@ -134,16 +153,31 @@ export function McpGatewayPane({ onStatus, onError }: McpGatewayPaneProps) {
       setGrantId('');
       onStatus('Execution grant revoked immediately.');
     } catch (err) {
-      onError(`Operation failed: ${extractErrorMessage(err)}`);
+      const msg = extractErrorMessage(err);
+      if (/GRANT_(EXPIRED|REVOKED|NOT_FOUND)/.test(msg)) setGrantId('');
+      onError(`Operation failed: ${msg}`);
     }
   };
+
+  const loadBackups = useCallback(async () => {
+    try {
+      const res = await reqJson<{ data?: GatewayBackup[] }>('/api/mcp-gateway/backups');
+      setBackups(res.data ?? []);
+    } catch {
+      // Non-fatal
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadBackups();
+  }, [loadBackups]);
 
   const handleApply = async () => {
     if (!preview || !grantId) return;
     setSaving(true);
     onError(null);
     try {
-      const res = await reqJson<{ backups: GatewayBackup[] }>('/api/mcp-gateway/sync', {
+      const res = await reqJson<{ backupId: string; appliedClients: string[] }>('/api/mcp-gateway/sync', {
         method: 'POST',
         body: JSON.stringify({
           clientIds: Array.from(selected),
@@ -152,29 +186,40 @@ export function McpGatewayPane({ onStatus, onError }: McpGatewayPaneProps) {
           grantId,
         }),
       });
-      setBackups(res.backups ?? []);
-      onStatus(`Applied MCP gateway config to ${selected.size} client(s) with backups.`);
-      await loadClients();
+      onStatus(`Applied MCP gateway config to ${res.appliedClients.length} client(s); backup ${res.backupId}.`);
+      setPreview(null);
+      await Promise.all([loadClients(), loadBackups()]);
     } catch (err) {
-      onError(`Operation failed: ${extractErrorMessage(err)}`);
+      const msg = extractErrorMessage(err);
+      if (/GRANT_(EXPIRED|REVOKED|NOT_FOUND)/.test(msg)) setGrantId('');
+      if (/GRANT_(EXPIRED|REVOKED|NOT_FOUND)/.test(msg)) setGrantId('');
+      onError(`Operation failed: ${msg}`);
     } finally {
       setSaving(false);
     }
   };
 
-  const handleRestore = async (b: GatewayBackup) => {
-    if (!b.backupPath || !grantId) return;
+  const handleRestore = async (b: GatewayBackup, force = false) => {
+    if (!grantId) return;
     setSaving(true);
     onError(null);
     try {
       await reqJson('/api/mcp-gateway/restore', {
         method: 'POST',
-        body: JSON.stringify({ clientId: b.clientId, backupPath: b.backupPath, grantId }),
+        body: JSON.stringify({ backupId: b.backupId, grantId, force }),
       });
-      onStatus(`Restored ${b.clientId} from backup.`);
-      await loadClients();
+      onStatus(`Restored ${b.entries.map((e) => e.clientId).join(', ')} from backup ${b.backupId}.`);
+      await Promise.all([loadClients(), loadBackups()]);
     } catch (err) {
-      onError(`Operation failed: ${extractErrorMessage(err)}`);
+      const msg = extractErrorMessage(err);
+      if (!force && msg.includes('CONFIG_CHANGED_SINCE_APPLY')
+        && window.confirm('This config was edited after the sync. Restore anyway and discard those edits?')) {
+        setSaving(false);
+        await handleRestore(b, true);
+        return;
+      }
+      if (/GRANT_(EXPIRED|REVOKED|NOT_FOUND)/.test(msg)) setGrantId('');
+      onError(`Operation failed: ${msg}`);
     } finally {
       setSaving(false);
     }
@@ -206,6 +251,9 @@ export function McpGatewayPane({ onStatus, onError }: McpGatewayPaneProps) {
                 <input type="checkbox" checked={selected.has(c.id)} onChange={() => toggle(c.id)} />
                 <span className="font-medium">{c.label}</span>
                 <code className="wb-muted font-mono text-[10px]">{c.configRelPath}</code>
+                {c.scope === 'user' && (
+                  <span className="wb-muted text-[10px]" title="Written to your home directory, not the workspace">(user-wide)</span>
+                )}
               </span>
               <span className="font-mono text-[10px]" style={{ color: c.configured ? 'var(--wb-success)' : 'var(--wb-text-muted)' }}>
                 {c.configured ? 'synced' : c.exists ? 'detected' : 'new'}
@@ -257,13 +305,21 @@ export function McpGatewayPane({ onStatus, onError }: McpGatewayPaneProps) {
         </div>
       )}
 
-      {backups.some((b) => b.backupPath) && (
+      {backups.length > 0 && (
         <div className="wb-panel rounded-xl border p-4 text-xs">
-          <h4 className="mb-2 font-semibold">Saved Backups (Lossless Restore)</h4>
+          <h4 className="mb-2 font-semibold">Saved Backups (Restore)</h4>
+          <p className="wb-muted mb-2 text-[11px]">
+            Restore puts back each file as it was before the sync, and removes files the sync created.
+          </p>
           <ul className="space-y-2">
-            {backups.filter((b) => b.backupPath).map((b) => (
-              <li key={b.backupPath!} className="wb-panel-alt flex items-center justify-between gap-2 rounded-lg border px-3 py-2">
-                <code className="truncate font-mono text-[11px]">{b.backupPath}</code>
+            {backups.map((b) => (
+              <li key={b.backupId} className="wb-panel-alt flex items-center justify-between gap-2 rounded-lg border px-3 py-2">
+                <span className="min-w-0">
+                  <code className="font-mono text-[11px]">{b.backupId}</code>
+                  <span className="wb-muted block truncate text-[10px]">
+                    {b.entries.map((e) => `${e.clientId}${e.existedBefore ? '' : ' (new file)'}`).join(', ')}
+                  </span>
+                </span>
                 <button type="button" className="wb-btn px-2 py-1" disabled={saving || !grantId} onClick={() => void handleRestore(b)}>
                   <RotateCcw size={12} aria-hidden="true" />
                   Restore

@@ -206,21 +206,37 @@ export class ExecutionPolicyStore {
         reason: `Execution grant "${grant.grantId}" expired at ${grant.expiresAt}.`,
       };
     }
-    if (normalizePath(grant.workspaceDir) !== normalizePath(params.workspaceDir)) {
+    if (grant.surface !== params.surface) {
+      return {
+        allowed: false,
+        code: EXECUTION_POLICY_ERROR_CODES.SCOPE_MISMATCH,
+        reason: `Execution grant was issued for the "${grant.surface}" surface, not "${params.surface}".`,
+      };
+    }
+    if (!params.workspaceDir || normalizePath(grant.workspaceDir) !== normalizePath(params.workspaceDir)) {
       return {
         allowed: false,
         code: EXECUTION_POLICY_ERROR_CODES.SCOPE_MISMATCH,
         reason: 'Execution grant workspaceDir does not match requested workspace.',
       };
     }
-    if (grant.threadId && params.threadId && grant.threadId !== params.threadId) {
+    // A thread-scoped grant only ever authorizes requests that name that exact thread;
+    // omitting threadId is a mismatch, never a bypass.
+    if (grant.threadId && grant.threadId !== params.threadId) {
       return {
         allowed: false,
         code: EXECUTION_POLICY_ERROR_CODES.SCOPE_MISMATCH,
-        reason: `Execution grant is scoped to thread "${grant.threadId}", not "${params.threadId}".`,
+        reason: `Execution grant is scoped to thread "${grant.threadId}", not "${params.threadId ?? '(none)'}".`,
       };
     }
-    if (params.target && grant.target !== '*' && grant.target !== params.target) {
+    if (!params.target) {
+      return {
+        allowed: false,
+        code: EXECUTION_POLICY_ERROR_CODES.SCOPE_MISMATCH,
+        reason: 'Execution request must name its target.',
+      };
+    }
+    if (grant.target !== '*' && grant.target !== params.target) {
       return {
         allowed: false,
         code: EXECUTION_POLICY_ERROR_CODES.SCOPE_MISMATCH,

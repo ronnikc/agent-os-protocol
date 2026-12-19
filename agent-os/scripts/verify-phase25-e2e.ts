@@ -158,9 +158,11 @@ function main(): void {
   try {
     const existingMcp = join(tmp, '.mcp.json');
     writeFileSync(existingMcp, '{"existing":true}\n', 'utf8');
-    const conn = runConnectTarget({ target: 'mcp', workspaceDir: tmp, apply: true });
-    assert.ok(conn.backupPath && existsSync(conn.backupPath));
-    restoreConnectBackup(existingMcp, conn.backupPath!);
+    const connOpts = { workspaceDir: tmp, stateDir: join(tmp, '.state'), codexHome: join(tmp, '.codex-home') };
+    const conn = runConnectTarget({ ...connOpts, target: 'mcp', apply: true });
+    assert.ok(conn.applied && conn.backupId);
+    assert.ok(readFileSync(existingMcp, 'utf8').includes('agent-os-governance'));
+    restoreConnectBackup({ ...connOpts, backupId: conn.backupId! });
     assert.equal(readFileSync(existingMcp, 'utf8'), '{"existing":true}\n');
     console.log('  PASS 3. Concordium audit -> SARIF 2.1.0 / JUnit XML & `agent-os connect` apply/restore verified');
 

@@ -271,12 +271,27 @@ export function WorktreeReviewPane({ threadId, onStatus, onError }: WorktreeRevi
             <div className="mt-3 grid gap-2 sm:grid-cols-3">
               <label className="flex flex-col gap-1">
                 <span className="wb-muted text-[11px]">Destination remote</span>
-                <input
-                  type="text"
-                  value={destination}
-                  onChange={(e) => setDestination(e.target.value)}
-                  className="wb-panel-alt rounded border px-2 py-1 font-mono text-xs"
-                />
+                {review?.remotes && review.remotes.length > 0 ? (
+                  <select
+                    value={destination}
+                    onChange={(e) => setDestination(e.target.value)}
+                    aria-label="Destination git remote"
+                    className="wb-panel-alt rounded border px-2 py-1 font-mono text-xs"
+                  >
+                    {!review.remotes.includes(destination) && <option value={destination} disabled>{destination}</option>}
+                    {review.remotes.map((r) => (
+                      <option key={r} value={r}>{r}</option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    type="text"
+                    value={destination}
+                    onChange={(e) => setDestination(e.target.value)}
+                    aria-label="Destination git remote"
+                    className="wb-panel-alt rounded border px-2 py-1 font-mono text-xs"
+                  />
+                )}
               </label>
               <label className="flex flex-col gap-1">
                 <span className="wb-muted text-[11px]">Base branch</span>
@@ -341,6 +356,18 @@ export function WorktreeReviewPane({ threadId, onStatus, onError }: WorktreeRevi
             {operation.prUrl && (
               <p className="mt-2">
                 PR: <a className="underline" href={operation.prUrl} target="_blank" rel="noreferrer">{operation.prUrl}</a>
+              </p>
+            )}
+            {!operation.prUrl && operation.prStatus === 'manual_required' && (
+              <p className="mt-2" role="status">
+                Branch pushed, but no PR was opened: the remote is not on github.com or no GitHub token is
+                available (GH_TOKEN, GITHUB_TOKEN or <code>gh auth login</code>).{' '}
+                {operation.compareUrl ? (
+                  <a className="underline" href={operation.compareUrl} target="_blank" rel="noreferrer">Open the PR manually</a>
+                ) : (
+                  <>Open a PR from <code className="font-mono">{operation.publishBranch}</code> manually.</>
+                )}{' '}
+                Re-run publish with the same operation ID to retry automatic PR creation.
               </p>
             )}
           </div>
@@ -473,6 +500,12 @@ export function WorktreeReviewPane({ threadId, onStatus, onError }: WorktreeRevi
               Server verifies the signed <code>DecisionReceipt</code> cryptographically against this exact{' '}
               <code>termsDigest</code> before creating any commit, push, or PR.
             </p>
+            {preview.trustedSignerConfigured === false && (
+              <p className="mt-2 rounded border px-2 py-1.5 text-xs" role="alert" style={{ borderColor: 'var(--wb-warn)' }}>
+                No trusted receipt signer is configured, so publishing will be refused. Set{' '}
+                <code>AGENT_OS_WORKBENCH_TRUSTED_SIGNERS</code> to the approver&apos;s public key and restart the Panel.
+              </p>
+            )}
             <div className="wb-panel-alt mt-3 rounded-lg border p-2.5 font-mono text-[11px]">
               termsDigest: {preview.termsDigest}
             </div>

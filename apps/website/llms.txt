@@ -64,7 +64,7 @@
 - `agent-os compose "<goal>"` — Dynamically compose a 2–6 specialist Maker-Checker DAG across the 135-agent roster with budget conservation and `DelegationChain` scopes
 - `agent-os cbom [dir] [--json|--sarif|--mcp]` — Offline read-only CycloneDX 1.6 CBOM & quantum-risk discovery scanner (with skipped-file coverage accounting and read-only MCP server)
 - `agent-os soc <iocs|triage|validate-rule|msv|--mcp>` — MSV-gated SOC alert triage, offline IOC defanging, Sigma/Elastic Detection-as-Code validation, and fail-closed containment MCP server
-- `agent-os connect <claude|codex|cursor|vscode|mcp>` — Dry-run-first, reversible IDE & MCP governance wiring (`CONNECT_SECRET_EXPOSURE_BLOCKED`)
+- `agent-os connect <claude|codex|gemini|opencode|cursor|vscode|mcp>` — Dry-run-first, reversible wiring of the Agent OS MCP server into each client's own config (`CONNECT_SECRET_EXPOSURE_BLOCKED`)
 - `agent-os memory compact` — Digest-preserving trace compaction (`COMPACT_CHAIN_BREAK_PREVENTED`)
 - `agent-os install <pack>` / `agent-os list` — Signed on-demand capability packs (`browser-cdp`, `local-models`, `acp-bridge`, `enterprise-auditor`, `commerce-x402`, `pq-receipts`)
 - `agent-os models status|up|down|health` — Loopback-guarded local model service manager
