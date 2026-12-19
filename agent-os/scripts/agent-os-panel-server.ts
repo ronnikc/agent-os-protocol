@@ -42,6 +42,7 @@ import {
   PanelLiveEventBus,
 } from './panel-routes/events-routes.js';
 import { handleWalletVaultRoutes } from './panel-routes/wallet-vault-routes.js';
+import { handleWorkbenchRoutes } from './panel-routes/workbench-routes.js';
 import { BackgroundAgentRunner, CompanionPairingManager } from '@agent-os/lobby-server';
 import { LocalConcordiumVault } from '@agent-os-protocol/local-wallet';
 import { renderDiaryContext } from '../../packages/relay/src/spawn-prompt-context.js';
@@ -53,6 +54,7 @@ import {
   mergeTaskWorktree,
   removeTaskWorktree,
 } from '../../packages/relay/src/worktree-manager.js';
+import { WorkbenchPublicationCoordinator } from '../../packages/relay/src/workbench-publisher.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -85,6 +87,7 @@ import {
   MAX_PANEL_BODY_BYTES,
   MAX_PANEL_UPLOAD_BYTES,
   MAX_WS_PAYLOAD_BYTES,
+  ThreadWorkbenchManager,
   WalletHandoffManager,
   WorkspaceFinOpsGuard,
   WorkspaceRegistry,
@@ -309,6 +312,8 @@ const AGENTS_DIR = RUNTIME_PATHS.bundledAgentsDir;
 const CUSTOM_AGENTS_DIR = RUNTIME_PATHS.customAgentsDir;
 const PANEL_DIR = RUNTIME_PATHS.panelDir;
 const WORKBENCH_UI_DIR = RUNTIME_PATHS.workbenchUiDir;
+const workbenchManager = new ThreadWorkbenchManager();
+const workbenchPublisher = new WorkbenchPublicationCoordinator(join(USER_DATA_DIR, 'workbench'));
 const SHARED_MEM_DIR = RUNTIME_PATHS.sharedMemDir;
 const OBS_FILE = RUNTIME_PATHS.observationsFile;
 const TASKS_FILE = RUNTIME_PATHS.tasksFile;
@@ -3079,6 +3084,20 @@ const server = createServer(async (req, res) => {
     return;
   }
 
+  // Sprint 37.1.0 PR 2 — Worktree Threads, Read-Only Review, Exact-Tree Selection & Receipt-Bound PRs
+  if (
+    await handleWorkbenchRoutes(wave2RouteCtx, {
+      manager: workbenchManager,
+      publisher: workbenchPublisher,
+      getActiveWorkspaceDir: () => activeWorkspaceDir,
+      onEvent: (type, payload) => {
+        panelEventBus.publish(type, payload);
+      },
+    })
+  ) {
+    return;
+  }
+
   if (path === '/api/workspaces') {
     if (method === 'GET') {
       const wsState = workspaceRegistry.read();
@@ -5283,6 +5302,8 @@ const server = createServer(async (req, res) => {
       legacyFallbackPath: '/?legacy=1',
       workbenchPath: '/workbench/',
       localExecutionAllowed: true,
+      worktreeReviewAllowed: true,
+      exactTreePublishAllowed: true,
       ptyAllowed: false,
       cliConfigWriteAllowed: false,
       localTrainingAllowed: false,

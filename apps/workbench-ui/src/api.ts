@@ -10,6 +10,8 @@ export interface WorkbenchCapabilities {
   legacyFallbackPath: string;
   workbenchPath?: string;
   localExecutionAllowed: boolean;
+  worktreeReviewAllowed?: boolean;
+  exactTreePublishAllowed?: boolean;
   ptyAllowed: boolean;
   cliConfigWriteAllowed: boolean;
   localTrainingAllowed?: boolean;
@@ -40,6 +42,106 @@ export interface LobbyStatusSummary {
   roomCount?: number;
 }
 
+export interface WorkbenchThreadSummary {
+  threadId: string;
+  title: string;
+  projectDir: string;
+  provider: string;
+  model: string;
+  permissionMode: 'supervised' | 'auto-accept-edits' | 'policy-auto' | 'full-access';
+  branch: string;
+  worktreePath: string;
+  status: string;
+  updatedAt: string;
+}
+
+export interface WorktreeHunkReview {
+  hunkId: string;
+  filePath: string;
+  header: string;
+  oldStart: number;
+  oldLines: number;
+  newStart: number;
+  newLines: number;
+  additions: number;
+  deletions: number;
+  displayPatch: string;
+  truncated: boolean;
+  redacted: boolean;
+}
+
+export interface WorktreeFileReview {
+  path: string;
+  status: string;
+  staged: boolean;
+  hunks: WorktreeHunkReview[];
+}
+
+export interface WorktreeUntrackedReview {
+  path: string;
+  bytes: number;
+  displayPreview: string;
+  truncated: boolean;
+  redacted: boolean;
+}
+
+export interface WorktreeReviewSnapshot {
+  ok: true;
+  threadId: string;
+  worktreePath: string;
+  branch: string;
+  headSha: string;
+  baseRef: string;
+  baseSha: string;
+  remoteUrl: string | null;
+  files: WorktreeFileReview[];
+  untrackedFiles: WorktreeUntrackedReview[];
+  stagedPaths: string[];
+  inspectedAt: string;
+}
+
+export interface SelectionPlanResponse {
+  ok: true;
+  action: 'stage-for-pr';
+  planId: string;
+  threadId: string;
+  branch: string;
+  expectedHead: string;
+  hunkIds: string[];
+  untrackedPaths: string[];
+  treeOid: string;
+  filesAffected: string[];
+  createdAt: string;
+}
+
+export interface PrPreviewResponse {
+  ok: true;
+  planId: string;
+  treeOid: string;
+  publishTerms: Record<string, unknown>;
+  termsDigest: string;
+}
+
+export interface PublishOperationRecord {
+  operationId: string;
+  threadId: string;
+  planId: string;
+  treeOid: string;
+  termsDigest: string;
+  publishBranch: string;
+  destination: string;
+  baseBranch: string;
+  commitMessage: string;
+  prTitle: string;
+  stage: 'pending' | 'committed' | 'pushed' | 'completed';
+  commitSha: string | null;
+  prUrl: string | null;
+  prNumber: number | null;
+  receiptDigest: string;
+  reconciliationStatus: string;
+  updatedAt: string;
+}
+
 export function extractErrorMessage(err: unknown): string {
   if (err && typeof err === 'object') {
     const asRec = err as {
@@ -65,11 +167,15 @@ function unwrapArray<T>(payload: unknown): T[] {
   return [];
 }
 
-async function fetchJson<T>(url: string, signal?: AbortSignal): Promise<T> {
+async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     credentials: 'same-origin',
-    headers: { Accept: 'application/json' },
-    signal,
+    ...init,
+    headers: {
+      Accept: 'application/json',
+      ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+      ...(init?.headers ?? {}),
+    },
   });
   if (!res.ok) {
     let detail = `HTTP ${res.status}`;
@@ -91,13 +197,15 @@ export async function loadWorkbenchSnapshot(signal?: AbortSignal): Promise<{
   agents: AgentSummary[];
   tasks: TaskSummary[];
   lobby: LobbyStatusSummary | null;
+  threads: WorkbenchThreadSummary[];
 }> {
-  const capabilities = await fetchJson<WorkbenchCapabilities>('/api/workbench/capabilities', signal);
+  const capabilities = await fetchJson<WorkbenchCapabilities>('/api/workbench/capabilities', { signal });
 
-  const [agentsRes, tasksRes, lobbyRes] = await Promise.allSettled([
-    fetchJson<unknown>('/api/agents?summary=1', signal),
-    fetchJson<unknown>('/api/tasks', signal),
-    fetchJson<LobbyStatusSummary>('/api/lobby/status', signal),
+  const [agentsRes, tasksRes, lobbyRes, threadsRes] = await Promise.allSettled([
+    fetchJson<unknown>('/api/agents?summary=1', { signal }),
+    fetchJson<unknown>('/api/tasks', { signal }),
+    fetchJson<LobbyStatusSummary>('/api/lobby/status', { signal }),
+    fetchJson<unknown>('/api/workbench/threads', { signal }),
   ]);
 
   const rawAgents = agentsRes.status === 'fulfilled' ? unwrapArray<Record<string, unknown>>(agentsRes.value) : [];
@@ -119,6 +227,84 @@ export async function loadWorkbenchSnapshot(signal?: AbortSignal): Promise<{
   }));
 
   const lobby = lobbyRes.status === 'fulfilled' ? lobbyRes.value : null;
+  const threads = threadsRes.status === 'fulfilled' ? unwrapArray<WorkbenchThreadSummary>(threadsRes.value) : [];
 
-  return { capabilities, agents, tasks, lobby };
+  return { capabilities, agents, tasks, lobby, threads };
+}
+
+export async function createWorkbenchThread(input: {
+  title: string;
+  provider: string;
+  model: string;
+  permissionMode: 'supervised' | 'auto-accept-edits' | 'policy-auto' | 'full-access';
+  createWorktree?: boolean;
+}): Promise<WorkbenchThreadSummary> {
+  const res = await fetchJson<{ ok: true; thread: WorkbenchThreadSummary }>('/api/workbench/threads', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+  return res.thread;
+}
+
+export async function getWorktreeReview(threadId: string): Promise<WorktreeReviewSnapshot> {
+  return fetchJson<WorktreeReviewSnapshot>(`/api/workbench/threads/${encodeURIComponent(threadId)}/review`);
+}
+
+export async function createSelectionPlan(
+  threadId: string,
+  input: {
+    expectedHead: string;
+    hunkIds: string[];
+    untrackedPaths: string[];
+    action: 'stage-for-pr' | 'discard';
+    confirmDestructiveDiscard?: boolean;
+  },
+): Promise<SelectionPlanResponse> {
+  return fetchJson<SelectionPlanResponse>(`/api/workbench/threads/${encodeURIComponent(threadId)}/selection`, {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function previewPrPublication(
+  threadId: string,
+  input: {
+    planId: string;
+    destination: string;
+    baseBranch: string;
+    commitMessage: string;
+    prTitle?: string;
+  },
+): Promise<PrPreviewResponse> {
+  return fetchJson<PrPreviewResponse>(`/api/workbench/threads/${encodeURIComponent(threadId)}/pr-preview`, {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function publishPrWithReceipt(
+  threadId: string,
+  input: {
+    operationId: string;
+    planId: string;
+    treeOid: string;
+    baseBranch: string;
+    commitMessage: string;
+    prTitle?: string;
+    destination: string;
+    decisionReceipt: unknown;
+  },
+): Promise<PublishOperationRecord> {
+  const res = await fetchJson<{ ok: true; operation: PublishOperationRecord }>(
+    `/api/workbench/threads/${encodeURIComponent(threadId)}/pr`,
+    { method: 'POST', body: JSON.stringify(input) },
+  );
+  return res.operation;
+}
+
+export async function getPublishOperation(threadId: string, operationId: string): Promise<PublishOperationRecord> {
+  const res = await fetchJson<{ ok: true; operation: PublishOperationRecord }>(
+    `/api/workbench/threads/${encodeURIComponent(threadId)}/operations/${encodeURIComponent(operationId)}`,
+  );
+  return res.operation;
 }
