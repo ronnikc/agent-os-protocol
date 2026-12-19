@@ -12,19 +12,27 @@
  *      leak repro, member-table semantics (active / invited / expired / viewer), room ACLs, strict
  *      validation, R-23 pagination, and removing a reviewer mid-session (live delivery, in-flight
  *      message, search, cached recall, reconnect, re-grant).
+ *   B2. REAL lobby server hardening: SSE session-token expiry & membership expiry re-checked
+ *      after connect, no subscription leak when the client closes during `await subscribe`,
+ *      bounded buffer for slow consumers, closed / quarantined lobbies, redacted rooms list and a
+ *      signing key persisted next to the state file (beacons survive a restart).
  *   C. REAL Local Panel (`agent-os-panel-server.ts`): loopback guard, strict bodies & queries,
- *      server-side identity, no phantom rooms, persistence across restart, hosted refusal, and
- *      Swarm Mode proxying to a remote lobby.
+ *      server-side identity, no phantom rooms, persistence across restart, hosted refusal,
+ *      agent-scoped recall (+ Lobby MCP `watercooler_recall`) and Swarm Mode proxying to a remote
+ *      lobby with the Panel's own lobby session (UI request shape: no Authorization header).
+ *   D. AC3: agents receive top-K beacons in their turns — MultiplexedAgentHost turn prompts (Local)
+ *      and the relay/MCP HTTP source against a REAL lobby server (Swarm), room ACLs honoured.
  */
 
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http';
 import { createServer as createNetServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import type { LobbyMember, LobbySession } from '@agent-os-protocol/protocol-core';
+import type { AgentRuntimeAdapter, LobbyMember, LobbySession, RuntimeEvent, StartAgentConfig } from '@agent-os-protocol/protocol-core';
+import { LobbyClient } from '@agent-os-protocol/lobby-client';
 import {
   InMemoryLobbyStore,
   WATERCOOLER_ACL_ISOLATED_CODE,
@@ -42,6 +50,16 @@ import {
 } from '@agent-os/lobby-server';
 import { issueSessionToken } from '../../packages/lobby-server/src/auth/identityProof.js';
 import { WATERCOOLER_HOSTED_DENIED_CODE, createLocalWatercoolerRuntime, handleWatercoolerRoutes } from './panel-routes/watercooler-routes.js';
+import { MultiplexedAgentHost } from '../../packages/relay/src/agent-host.js';
+import { LobbyMcpServer, createHttpLobbyMcpBackend } from '../../packages/relay/src/lobby-mcp-server.js';
+import {
+  WATERCOOLER_TURN_HEADER,
+  buildWatercoolerTurnContext,
+  createBusWatercoolerTurnSource,
+  createHttpWatercoolerTurnSource,
+  deriveWatercoolerAgentToken,
+  watercoolerTurnBudgetFromEnv,
+} from '../../packages/relay/src/watercooler-turn-context.js';
 
 const REPO_ROOT = resolve(import.meta.dirname, '..', '..');
 let passed = 0;
@@ -577,8 +595,390 @@ async function lobbySuite(): Promise<void> {
       assert.ok(listed.json.rooms.some((r: { room_id: string; allowed_roles?: string[] }) => r.room_id === 'security' && r.allowed_roles?.[0] === 'boss'));
       assert.equal((await api(port, 'GET', wc(A, '?roomId=security&query=cve'), undefined, auth('did:bob'))).status, 403);
     });
+
+    await check('rooms list: ACL lists only for managers; anonymous / member callers get redacted rows (+ own can_access)', async () => {
+      const anon = await api(port, 'GET', `/api/v1/agent-lobby/lobbies/${A}/rooms`);
+      assert.equal(anon.status, 200);
+      assert.ok(anon.json.rooms.length >= 2);
+      for (const r of anon.json.rooms as Array<Record<string, unknown>>) {
+        assert.equal(r.allowed_agents, undefined, 'anonymous caller saw allowed_agents');
+        assert.equal(r.allowed_roles, undefined, 'anonymous caller saw allowed_roles');
+        assert.equal(r.acl_redacted, true);
+        assert.equal('can_access' in r, false);
+      }
+      assert.equal(anon.json.rooms.find((r: { room_id: string }) => r.room_id === 'restricted').restricted, true);
+      const bob = await api(port, 'GET', `/api/v1/agent-lobby/lobbies/${A}/rooms`, undefined, auth('did:bob'));
+      const byId = new Map((bob.json.rooms as Array<Record<string, unknown>>).map((r) => [r.room_id, r]));
+      assert.equal(byId.get('restricted')?.allowed_roles, undefined);
+      assert.equal(byId.get('restricted')?.can_access, false);
+      assert.equal(byId.get('security')?.can_access, false, 'security was narrowed to boss in the previous check');
+      const owner = await api(port, 'GET', `/api/v1/agent-lobby/lobbies/${A}/rooms`, undefined, auth('did:alice'));
+      assert.deepEqual(owner.json.rooms.find((r: { room_id: string }) => r.room_id === 'restricted').allowed_roles, ['boss']);
+    });
+
+    await check('AC3 Swarm: an agent\'s turn context (relay / MCP HTTP source, its own session) holds beacons of its rooms only', async () => {
+      // bob may read `general`; `security` was narrowed to boss and `restricted` is boss-only.
+      assert.equal((await api(port, 'POST', wc(A), { roomId: 'general', summary: 'payments retry storm fixed by idempotency keys', tags: ['payments', 'retry'] }, auth('did:alice'))).status, 201);
+      assert.equal((await api(port, 'POST', wc(A), { roomId: 'security', summary: 'payments retry token leaked in security review', tags: ['payments', 'secret'] }, auth('did:alice'))).status, 201);
+      assert.equal((await api(port, 'POST', wc(A), { roomId: 'restricted', summary: 'payments retry boss-only escalation plan', tags: ['payments'] }, auth('did:alice'))).status, 201);
+      const lobbyUrl = `http://127.0.0.1:${port}`;
+      const ctx = await buildWatercoolerTurnContext({
+        source: createHttpWatercoolerTurnSource({ lobbyUrl, lobbyId: A, token: tok('did:bob') }),
+        taskText: 'Fix the payments retry bug in the checkout worker',
+        budget: { maxTokens: 400, topK: 5 },
+      });
+      assert.ok(ctx.block.startsWith(WATERCOOLER_TURN_HEADER), ctx.block);
+      assert.ok(ctx.block.includes('idempotency keys'), 'beacon from a room the agent is in is missing');
+      assert.equal(ctx.block.includes('token leaked'), false, 'beacon from a room the agent is NOT in leaked');
+      assert.equal(ctx.block.includes('boss-only escalation'), false, 'restricted-room beacon leaked');
+      assert.deepEqual(ctx.rooms, ['general']);
+      assert.ok(ctx.usedTokens <= 400);
+      // The owner (manager) is in every room: the same task text reaches all three.
+      const ownerCtx = await buildWatercoolerTurnContext({
+        source: createHttpWatercoolerTurnSource({ lobbyUrl, lobbyId: A, token: tok('did:alice') }),
+        taskText: 'Fix the payments retry bug in the checkout worker',
+        budget: { maxTokens: 400, topK: 10 },
+      });
+      assert.ok(ownerCtx.block.includes('token leaked') && ownerCtx.block.includes('boss-only escalation'));
+      // Lobby MCP `watercooler_recall` over HTTP with the agent's own lobby session (Swarm Mode).
+      const mcp = new LobbyMcpServer({ lobbyId: A, agentId: 'did:bob', workspace: REPO_ROOT, backend: createHttpLobbyMcpBackend(lobbyUrl, tok('did:bob')) });
+      const call = await mcp.handleRequest({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'watercooler_recall', arguments: { query: 'payments retry bug' } } });
+      const payload = JSON.parse((call?.result as { content: Array<{ text: string }> }).content[0].text);
+      assert.equal(payload.informational_only, true);
+      assert.ok(payload.beacons.some((b: { summary: string }) => b.summary.includes('idempotency keys')));
+      assert.equal(payload.beacons.some((b: { roomId: string }) => b.roomId !== 'general'), false);
+      // A token for another lobby gets nothing (401 → rooms unreadable → empty context).
+      const foreign = await buildWatercoolerTurnContext({
+        source: createHttpWatercoolerTurnSource({ lobbyUrl, lobbyId: A, token: tok('did:mallory', B) }),
+        taskText: 'payments retry',
+        budget: { maxTokens: 400, topK: 5 },
+      });
+      assert.equal(foreign.block, '');
+    });
   } finally {
     await server.close();
+  }
+}
+
+/** In-memory store whose `getMember` can be held open for one identity (subscribe-race seam). */
+class GatedStore extends InMemoryLobbyStore {
+  private gateIdentity: string | null = null;
+  private gate: Promise<void> | null = null;
+  private release: (() => void) | null = null;
+  gateHits = 0;
+  arm(identity: string): void {
+    this.gateIdentity = identity;
+    this.gateHits = 0;
+    this.gate = new Promise<void>((r) => (this.release = r));
+  }
+  open(): void {
+    this.gateIdentity = null;
+    this.release?.();
+  }
+  override async getMember(lobbyId: string, identityRef: string): Promise<LobbyMember | undefined> {
+    if (this.gateIdentity && identityRef === this.gateIdentity && this.gate) {
+      this.gateHits += 1;
+      await this.gate;
+    }
+    return super.getMember(lobbyId, identityRef);
+  }
+}
+
+async function streamHardeningSuite(tmp: string): Promise<void> {
+  console.log('\n  B2. Lobby SSE hardening, lobby status, rooms redaction & persisted signing key (real HTTP)');
+  const store = new GatedStore();
+  const L = 'lobby-s';
+  await store.createLobby(lobby(L, 'did:alice'));
+  for (const [who, role] of [['did:alice', 'owner'], ['did:bob', 'contributor'], ['did:slow', 'contributor'], ['did:lag', 'contributor'], ['did:exp', 'contributor']] as const) {
+    await store.addMember(member(L, who, role, 'active'));
+  }
+  const bus = new WatercoolerBus({ maxBeacons: 200_000 });
+  const port = await getFreePort();
+  const server = await startLobbyServer({
+    port,
+    store,
+    autoDefaultLobby: false,
+    watercoolerBus: bus,
+    watercoolerStreamRecheckMs: 100,
+    watercoolerStreamMaxBufferedBytes: 16 * 1024,
+  });
+  const wc = (qs = '') => `/api/v1/agent-lobby/lobbies/${L}/watercooler${qs}`;
+  const auth = (id: string) => ({ Authorization: `Bearer ${issueSessionToken(id, L)}` });
+  try {
+    await check('SSE: an expiring session token ends the live stream after connect (re-checked, not only at connect)', async () => {
+      const shortTok = issueSessionToken('did:bob', L, { ttlMs: 1_200 });
+      const sse = await openSse(port, wc('/stream?roomId=general'), shortTok);
+      assert.equal(sse.status, 200);
+      await waitFor(() => sse.events.some((e) => e.event === 'ready'), 5_000, 'ready');
+      assert.equal(bus.subscriptionCount(L, 'general'), 1);
+      await waitFor(() => sse.isEnded(), 8_000, 'stream end after token expiry');
+      assert.ok(sse.events.some((e) => e.event === 'revoked' && e.data.code === 'WATERCOOLER_AUTH_EXPIRED'), JSON.stringify(sse.events));
+      assert.equal(bus.subscriptionCount(L, 'general'), 0, 'expired stream must release its subscription');
+      const again = await openSse(port, wc('/stream?roomId=general'), shortTok);
+      assert.equal(again.status, 401);
+      await again.ended;
+    });
+
+    await check('SSE: membership that lapses without a revoke call (expires_at passes) ends the stream on the periodic re-check', async () => {
+      const sse = await openSse(port, wc('/stream?roomId=general'), issueSessionToken('did:exp', L));
+      await waitFor(() => sse.events.some((e) => e.event === 'ready'), 5_000, 'ready');
+      await store.updateMember(L, `mem_${L}_did:exp`, { expires_at: new Date(Date.now() + 300).toISOString() });
+      await waitFor(() => sse.isEnded(), 5_000, 'stream end after membership expiry');
+      assert.ok(sse.events.some((e) => e.event === 'revoked' && e.data.code === WATERCOOLER_ACL_ISOLATED_CODE));
+      assert.equal(bus.subscriptionCount(L, 'general'), 0);
+    });
+
+    await check('SSE: a client that disconnects during `await subscribe` leaks no subscription', async () => {
+      store.arm('did:slow');
+      const req = httpRequest({ host: '127.0.0.1', port, method: 'GET', path: wc('/stream?roomId=general'), headers: { ...auth('did:slow'), Accept: 'text/event-stream' } });
+      req.on('error', () => undefined);
+      req.end();
+      await waitFor(() => store.gateHits > 0, 5_000, 'subscribe authorization in progress');
+      req.destroy();
+      await sleep(150); // let the server observe the close while authorization is still pending
+      store.open();
+      await sleep(200);
+      assert.equal(bus.subscriptionCount(L, 'general'), 0, 'subscription leaked after early close');
+      // The bus still delivers to fresh subscribers (no stale record blocks the room).
+      const ok = await openSse(port, wc('/stream?roomId=general'), issueSessionToken('did:slow', L));
+      await waitFor(() => ok.events.some((e) => e.event === 'ready'), 5_000, 'ready');
+      assert.equal(bus.subscriptionCount(L, 'general'), 1);
+      ok.close();
+      await waitFor(() => bus.subscriptionCount(L, 'general') === 0, 5_000, 'release on close');
+    });
+
+    await check('SSE backpressure: a consumer that stops reading is closed at the bounded buffer (memory never grows unbounded)', async () => {
+      let paused: IncomingMessage | null = null;
+      const events: string[] = [];
+      let ended = false;
+      const req = httpRequest({ host: '127.0.0.1', port, method: 'GET', path: wc('/stream?roomId=general'), headers: { ...auth('did:lag'), Accept: 'text/event-stream' } }, (res) => {
+        paused = res;
+        res.setEncoding('utf8');
+        res.on('data', (c: string) => {
+          for (const m of c.matchAll(/^event: (\w+)$/gm)) events.push(m[1]);
+        });
+        res.on('end', () => (ended = true));
+        res.on('close', () => (ended = true));
+      });
+      req.on('error', () => undefined);
+      req.end();
+      try {
+        await waitFor(() => paused !== null && events.includes('ready'), 5_000, 'ready');
+        paused!.pause();
+        const summary = `backpressure filler ${'x'.repeat(240)}`;
+        let published = 0;
+        const deadline = Date.now() + 30_000;
+        while (bus.subscriptionCount(L, 'general') > 0 && published < 60_000 && Date.now() < deadline) {
+          await bus.publishBeacon({ lobbyId: L, roomId: 'general', authorId: 'did:alice', summary, tags: ['load'] });
+          published += 1;
+        }
+        assert.equal(bus.subscriptionCount(L, 'general'), 0, `slow consumer still subscribed after ${published} beacons`);
+        paused!.resume();
+        await waitFor(() => ended, 10_000, 'slow stream end');
+        assert.ok(events.includes('overflow'), `expected an overflow event (got ${events.slice(-3).join(',')})`);
+        assert.ok(events.filter((e) => e === 'beacon').length < published, 'buffer was not bounded');
+      } finally {
+        req.destroy(); // never leave a paused connection holding the server open on failure
+      }
+    });
+
+    await check('closed lobby: posts refused 409 WATERCOOLER_LOBBY_NOT_ACTIVE (route + bus); members still read; quarantine denies all', async () => {
+      const patched = await api(port, 'PATCH', `/api/v1/agent-lobby/lobbies/${L}`, { status: 'closed' }, auth('did:alice'));
+      assert.equal(patched.status, 200, patched.text);
+      const post = await api(port, 'POST', wc(), { roomId: 'general', summary: 'still posting into a closed lobby', tags: [] }, auth('did:bob'));
+      assert.equal(post.status, 409, post.text);
+      assert.equal(post.json.code, 'WATERCOOLER_LOBBY_NOT_ACTIVE');
+      const ownerPost = await api(port, 'POST', wc(), { roomId: 'general', summary: 'owner posting into a closed lobby', tags: [] }, auth('did:alice'));
+      assert.equal(ownerPost.status, 409, 'closed means closed for managers too');
+      await assert.rejects(bus.publishBeacon({ lobbyId: L, roomId: 'general', authorId: 'did:alice', summary: 'direct bus write', tags: [] }), isAcl);
+      const read = await api(port, 'GET', wc('?roomId=general&page=1&page_size=5'), undefined, auth('did:bob'));
+      assert.equal(read.status, 200, 'decision: current members may still read a closed lobby');
+      await store.updateLobby(L, { status: 'quarantined' });
+      const q = await api(port, 'GET', wc('?roomId=general'), undefined, auth('did:alice'));
+      assert.equal(q.status, 403);
+      assert.equal(q.json.code, 'WATERCOOLER_LOBBY_QUARANTINED');
+      await store.updateLobby(L, { status: 'active' });
+      assert.equal((await api(port, 'POST', wc(), { roomId: 'general', summary: 'reopened lobby accepts beacons', tags: [] }, auth('did:bob'))).status, 201);
+    });
+  } finally {
+    store.open();
+    await server.close();
+  }
+
+  await check('restart: with a state file and no signing key, a key is persisted next to it (0600) and beacons survive', async () => {
+    const stateFile = join(tmp, 'lobby-wc-state.json');
+    const saved = {
+      state: process.env.AGENT_OS_WATERCOOLER_STATE_FILE,
+      key: process.env.AGENT_OS_WATERCOOLER_SIGNING_KEY,
+      keyFile: process.env.AGENT_OS_WATERCOOLER_SIGNING_KEY_FILE,
+    };
+    process.env.AGENT_OS_WATERCOOLER_STATE_FILE = stateFile;
+    delete process.env.AGENT_OS_WATERCOOLER_SIGNING_KEY;
+    delete process.env.AGENT_OS_WATERCOOLER_SIGNING_KEY_FILE;
+    const restartStore = new InMemoryLobbyStore();
+    await restartStore.createLobby(lobby('lobby-r', 'did:alice'));
+    await restartStore.addMember(member('lobby-r', 'did:alice', 'owner', 'active'));
+    const p = await getFreePort();
+    const rAuth = { Authorization: `Bearer ${issueSessionToken('did:alice', 'lobby-r')}` };
+    const path = '/api/v1/agent-lobby/lobbies/lobby-r/watercooler';
+    try {
+      const first = await startLobbyServer({ port: p, store: restartStore, autoDefaultLobby: false });
+      try {
+        assert.equal((await api(p, 'POST', path, { roomId: 'general', summary: 'beacon that must survive a lobby restart', tags: [] }, rAuth)).status, 201);
+      } finally {
+        await first.close();
+      }
+      const keyFile = `${stateFile}.signing-key.pem`;
+      assert.ok(existsSync(keyFile), 'signing key not persisted next to the state file');
+      if (process.platform !== 'win32') assert.equal(statSync(keyFile).mode & 0o777, 0o600);
+      const second = await startLobbyServer({ port: p, store: restartStore, autoDefaultLobby: false });
+      try {
+        const list = await api(p, 'GET', `${path}?roomId=general`, undefined, rAuth);
+        assert.equal(list.status, 200);
+        assert.ok(list.json.data.some((b: InsightBeacon) => b.summary === 'beacon that must survive a lobby restart'), list.text);
+      } finally {
+        await second.close();
+      }
+    } finally {
+      for (const [k, v] of [['AGENT_OS_WATERCOOLER_STATE_FILE', saved.state], ['AGENT_OS_WATERCOOLER_SIGNING_KEY', saved.key], ['AGENT_OS_WATERCOOLER_SIGNING_KEY_FILE', saved.keyFile]] as const) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  });
+}
+
+// ── D. AC3 Local: agent turns receive top-K beacons ─────────────────────────
+
+function recordingAdapter(seen: string[]): AgentRuntimeAdapter {
+  const queues = new Map<string, string[]>();
+  let n = 0;
+  return {
+    id: 'claude-cli',
+    label: 'Recording runtime',
+    supportsInteractiveMode: true,
+    supportsHeadlessMode: true,
+    supportsSessionResume: false,
+    supportsMcp: true,
+    async detect() {
+      return { installed: true, version: 'test' };
+    },
+    async startAgent(_cfg: StartAgentConfig) {
+      const id = `rec-${++n}`;
+      queues.set(id, []);
+      return { id, runtime: 'claude-cli' };
+    },
+    async stopAgent(handle) {
+      queues.delete(handle.id);
+    },
+    async sendInput(handle, msg) {
+      seen.push(msg.content);
+      queues.get(handle.id)?.push(msg.content);
+    },
+    async *readOutput(handle): AsyncIterable<RuntimeEvent> {
+      queues.get(handle.id)?.shift();
+      yield { type: 'output', content: 'ack' };
+      yield { type: 'done' };
+    },
+  };
+}
+
+async function turnContextSuite(): Promise<void> {
+  console.log('\n  D. AC3 — agent turns receive top-K Watercooler beacons (Local agent host)');
+  const tmp = mkdtempSync(join(tmpdir(), 'aos-wc-turn-'));
+  try {
+    await check('MultiplexedAgentHost turn prompt carries beacons from the agent\'s granted rooms only, within the budget', async () => {
+      // Local Mode runtime (same wiring as the Panel): explicit grants AND room ACLs.
+      const rooms = [
+        { roomId: 'backend', name: 'Backend' },
+        { roomId: 'secops', name: 'SecOps' },
+        { roomId: 'boss-room', name: 'Boss', allowedRoles: ['boss'] },
+      ];
+      const runtime = createLocalWatercoolerRuntime({
+        lobbyId: 'local-test',
+        listRooms: async () => rooms,
+        getAgent: async (id) => (id === 'backend-dev' ? { agentId: id, agentRole: 'backend' } : undefined),
+      });
+      const op = runtime.operatorId;
+      await runtime.bus.publishBeacon({ lobbyId: 'local-test', roomId: 'backend', authorId: op, summary: 'scheduler retry loop fixed with jittered backoff', tags: ['scheduler', 'retry'] });
+      await runtime.bus.publishBeacon({ lobbyId: 'local-test', roomId: 'secops', authorId: op, summary: 'scheduler retry credentials rotated in vault', tags: ['scheduler', 'secret'] });
+      await runtime.bus.publishBeacon({ lobbyId: 'local-test', roomId: 'boss-room', authorId: op, summary: 'scheduler retry escalation for the boss', tags: ['scheduler'] });
+      await runtime.bus.publishBeacon({ lobbyId: 'local-test', roomId: 'backend', authorId: op, summary: 'css color tweak for dark mode', tags: ['ui'] });
+      runtime.bus.grantMembership('local-test', 'backend', 'backend-dev');
+      runtime.bus.grantMembership('local-test', 'boss-room', 'backend-dev'); // granted, but the room ACL refuses the role
+
+      const seen: string[] = [];
+      const adapter = recordingAdapter(seen);
+      const host = new MultiplexedAgentHost({
+        stateFile: join(tmp, 'host.json'),
+        adapterFor: () => adapter,
+        turnContext: async ({ slug, prompt }) =>
+          (
+            await buildWatercoolerTurnContext({
+              source: createBusWatercoolerTurnSource({
+                bus: runtime.bus,
+                lobbyId: runtime.lobbyId,
+                memberId: slug,
+                listRoomIds: async () => (await runtime.listRooms()).map((r) => r.roomId),
+              }),
+              taskText: prompt,
+              budget: watercoolerTurnBudgetFromEnv({ AGENT_OS_WATERCOOLER_TURN_MAX_TOKENS: '400', AGENT_OS_WATERCOOLER_TURN_TOP_K: '5' }),
+            })
+          ).block,
+      });
+      await host.startSession({ slug: 'backend-dev', cwd: tmp });
+      const turn = await host.sendTurn('backend-dev', 'Investigate the scheduler retry regression');
+      assert.equal(turn.ok, true, turn.error);
+      const prompt = seen.at(-1) ?? '';
+      assert.ok(prompt.startsWith(WATERCOOLER_TURN_HEADER), prompt.slice(0, 200));
+      assert.ok(prompt.includes('jittered backoff'), 'beacon from a granted room is missing');
+      assert.equal(prompt.includes('credentials rotated'), false, 'beacon from an ungranted room leaked');
+      assert.equal(prompt.includes('escalation for the boss'), false, 'room ACL ignored');
+      assert.equal(prompt.includes('css color tweak'), false, 'irrelevant beacon was injected');
+      assert.ok(prompt.endsWith('Investigate the scheduler retry regression'));
+
+      // Grant secops → the next turn sees it; revoke → gone again (live membership per turn).
+      runtime.bus.grantMembership('local-test', 'secops', 'backend-dev');
+      await host.sendTurn('backend-dev', 'Investigate the scheduler retry regression');
+      assert.ok((seen.at(-1) ?? '').includes('credentials rotated'));
+      runtime.bus.revokeMembership('local-test', 'secops', 'backend-dev');
+      await host.sendTurn('backend-dev', 'Investigate the scheduler retry regression');
+      assert.equal((seen.at(-1) ?? '').includes('credentials rotated'), false);
+      await host.stopAll();
+    });
+
+    await check('turn budget: env bounds the injected context (tokens + top-K); 0 disables; a failing provider never blocks the turn', async () => {
+      assert.deepEqual(watercoolerTurnBudgetFromEnv({}), { maxTokens: 400, topK: 5 });
+      assert.deepEqual(watercoolerTurnBudgetFromEnv({ AGENT_OS_WATERCOOLER_TURN_MAX_TOKENS: '9999', AGENT_OS_WATERCOOLER_TURN_TOP_K: '50' }), { maxTokens: 400, topK: 10 });
+      assert.deepEqual(watercoolerTurnBudgetFromEnv({ AGENT_OS_WATERCOOLER_TURN_MAX_TOKENS: 'NaN', AGENT_OS_WATERCOOLER_TURN_TOP_K: '-3' }), { maxTokens: 400, topK: 5 });
+      const bus = new WatercoolerBus();
+      bus.grantMembership('L', 'general', 'a');
+      for (let i = 0; i < 30; i += 1) {
+        await bus.publishBeacon({ lobbyId: 'L', roomId: 'general', authorId: 'a', summary: `retry budget note ${i} ${'y'.repeat(200)}`, tags: ['retry'] });
+      }
+      const source = createBusWatercoolerTurnSource({ bus, lobbyId: 'L', memberId: 'a', listRoomIds: async () => [] });
+      const small = await buildWatercoolerTurnContext({ source, taskText: 'retry budget', budget: watercoolerTurnBudgetFromEnv({ AGENT_OS_WATERCOOLER_TURN_MAX_TOKENS: '120', AGENT_OS_WATERCOOLER_TURN_TOP_K: '3' }) });
+      assert.ok(small.beacons.length >= 1 && small.beacons.length <= 3);
+      assert.ok(small.usedTokens <= 120, `usedTokens ${small.usedTokens}`);
+      assert.ok(small.block.length <= 120 * 4 + WATERCOOLER_TURN_HEADER.length + 3 * 96);
+      const off = await buildWatercoolerTurnContext({ source, taskText: 'retry budget', budget: watercoolerTurnBudgetFromEnv({ AGENT_OS_WATERCOOLER_TURN_MAX_TOKENS: '0' }) });
+      assert.equal(off.block, '');
+      const seen: string[] = [];
+      const adapter = recordingAdapter(seen);
+      const host = new MultiplexedAgentHost({
+        stateFile: join(tmp, 'host2.json'),
+        adapterFor: () => adapter,
+        turnContext: async () => {
+          throw new Error('provider down');
+        },
+      });
+      await host.startSession({ slug: 'x', cwd: tmp });
+      assert.equal((await host.sendTurn('x', 'plain turn')).ok, true);
+      assert.equal(seen.at(-1), 'plain turn');
+      await host.stopAll();
+    });
+  } finally {
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 }
 
@@ -627,7 +1027,8 @@ async function stopPanel(child: ChildProcess | null): Promise<void> {
 async function panelSuite(tmp: string): Promise<void> {
   console.log('\n  C. Real Local Panel routes');
   const userDataDir = join(tmp, 'user-data');
-  const env = { AGENT_OS_USER_DATA_DIR: userDataDir, AGENT_OS_ACTIVE_WORKSPACE_DIR: join(tmp, 'ws') };
+  const agentTokenSecret = 'wc-agent-secret-for-tests-0123456789abcdef';
+  const env = { AGENT_OS_USER_DATA_DIR: userDataDir, AGENT_OS_ACTIVE_WORKSPACE_DIR: join(tmp, 'ws'), AGENT_OS_WATERCOOLER_AGENT_TOKEN_SECRET: agentTokenSecret };
   const port = await getFreePort();
   let panel: ChildProcess | null = bootPanel(port, env);
   try {
@@ -696,6 +1097,67 @@ async function panelSuite(tmp: string): Promise<void> {
       }
     });
 
+    await check('AC3 Local: agent-scoped recall route + Lobby MCP `watercooler_recall` return only the agent\'s granted rooms', async () => {
+      // A real local agent registers on the Panel's local lobby socket.
+      const client = new LobbyClient({
+        lobbyUrl: `http://127.0.0.1:${port}`,
+        lobbyId,
+        register: { type: 'lobby-register', display_name: 'wc-backend', agent_role: 'backend' },
+        heartbeatMs: 0,
+        reconnect: false,
+      });
+      let agentId = '';
+      client.onMessage((m) => {
+        if (m.type === 'lobby-registered') agentId = m.agent_id;
+      });
+      await client.connect();
+      try {
+        await waitFor(() => Boolean(agentId), 10_000, 'local agent registration');
+        const room = await api(port, 'POST', '/api/rooms', { room_id: 'secops', name: 'SecOps' });
+        assert.ok(room.status === 201 || room.status === 200, room.text);
+        assert.equal((await api(port, 'POST', wc(), { roomId: 'general', summary: 'payments retry fixed with idempotency keys', tags: ['payments'] })).status, 201);
+        assert.equal((await api(port, 'POST', wc(), { roomId: 'secops', summary: 'payments retry secret rotated in vault', tags: ['payments'] })).status, 201);
+        assert.equal((await api(port, 'POST', wc('/members'), { roomId: 'general', memberId: agentId, action: 'grant' })).status, 200);
+
+        const token = deriveWatercoolerAgentToken(agentTokenSecret, agentId);
+        const recall = (q: string, headers: Record<string, string>) => api(port, 'GET', `/api/watercooler/agent-recall?query=${encodeURIComponent(q)}`, undefined, headers);
+        const agentHeaders = { Authorization: `Bearer ${token}`, 'X-Agent-OS-Agent-Id': agentId };
+        const r1 = await recall('payments retry bug', agentHeaders);
+        assert.equal(r1.status, 200, r1.text);
+        assert.ok(r1.json.block.includes('idempotency keys'));
+        assert.equal(r1.json.block.includes('secret rotated'), false, 'ungranted room leaked into the agent turn');
+        assert.deepEqual(r1.json.rooms, ['general']);
+        // A token for another agent id, a missing token, or unknown params are refused.
+        assert.equal((await recall('payments', { Authorization: `Bearer ${token}`, 'X-Agent-OS-Agent-Id': 'someone-else' })).status, 401);
+        assert.equal((await recall('payments', {})).status, 401);
+        assert.equal((await api(port, 'GET', '/api/watercooler/agent-recall?query=x&memberId=local-operator', undefined, agentHeaders)).status, 400);
+        // Grant secops → visible; via the REAL Lobby MCP tool over HTTP with the agent token.
+        assert.equal((await api(port, 'POST', wc('/members'), { roomId: 'secops', memberId: agentId, action: 'grant' })).status, 200);
+        const mcp = new LobbyMcpServer({
+          lobbyId,
+          agentId,
+          workspace: REPO_ROOT,
+          backend: createHttpLobbyMcpBackend(`http://127.0.0.1:${port}`, undefined, { watercoolerAgentToken: token }),
+        });
+        const listed = await mcp.handleRequest({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
+        assert.ok((listed?.result as { tools: Array<{ name: string }> }).tools.some((t) => t.name === 'watercooler_recall'));
+        const call = await mcp.handleRequest({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'watercooler_recall', arguments: { query: 'payments retry bug', top_k: 5 } } });
+        const payload = JSON.parse((call?.result as { content: Array<{ text: string }> }).content[0].text);
+        assert.equal(payload.informational_only, true, JSON.stringify(payload));
+        assert.deepEqual(new Set(payload.beacons.map((b: { roomId: string }) => b.roomId)), new Set(['general', 'secops']));
+        // Revoke secops → gone on the very next call (no cached access).
+        assert.equal((await api(port, 'POST', wc('/members'), { roomId: 'secops', memberId: agentId, action: 'revoke' })).status, 200);
+        const r2 = await recall('payments retry bug', agentHeaders);
+        assert.equal(r2.json.block.includes('secret rotated'), false);
+        // Without an agent credential the MCP tool is unavailable (never falls back to the operator view).
+        const anonMcp = new LobbyMcpServer({ lobbyId, agentId, workspace: REPO_ROOT, backend: createHttpLobbyMcpBackend(`http://127.0.0.1:${port}`) });
+        const denied = await anonMcp.handleRequest({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'watercooler_recall', arguments: { query: 'payments' } } });
+        assert.equal((denied?.result as { isError?: boolean }).isError, true);
+      } finally {
+        client.close();
+      }
+    });
+
     await check('Local Mode bus persists across a Panel restart (same user-data dir & port)', async () => {
       await stopPanel(panel);
       panel = bootPanel(port, env);
@@ -740,33 +1202,63 @@ async function panelSuite(tmp: string): Promise<void> {
     assert.equal(runtime.bus.knownRooms('local-x').length, 0);
   });
 
-  // Swarm Mode: Panel connected to a remote lobby proxies to the lobby-server route.
+  // Swarm Mode: Panel connected to a remote lobby proxies to the lobby-server route with ITS OWN
+  // lobby session. Requests use the exact shape the Workbench UI sends (`fetchJson`: Accept, plus
+  // Content-Type and a same-origin Origin on POST) — never an Authorization header.
   const store = new InMemoryLobbyStore();
   await store.createLobby(lobby('swarm-1', 'did:owner'));
   await store.addMember(member('swarm-1', 'did:owner', 'owner', 'active'));
+  await store.createLobby(lobby('swarm-2', 'did:other'));
+  await store.addMember(member('swarm-2', 'did:other', 'owner', 'active'));
   const lobbyPort = await getFreePort();
   const lobbyServer = await startLobbyServer({ port: lobbyPort, store, autoDefaultLobby: false });
   const swarmPort = await getFreePort();
-  const swarmEnv = { AGENT_OS_USER_DATA_DIR: join(tmp, 'user-data-swarm'), AGENT_OS_ACTIVE_WORKSPACE_DIR: join(tmp, 'ws'), AGENT_OS_LOBBY_URL: `http://127.0.0.1:${lobbyPort}` };
+  const swarmEnv = {
+    AGENT_OS_USER_DATA_DIR: join(tmp, 'user-data-swarm'),
+    AGENT_OS_ACTIVE_WORKSPACE_DIR: join(tmp, 'ws'),
+    AGENT_OS_LOBBY_URL: `http://127.0.0.1:${lobbyPort}`,
+    AGENT_OS_LOBBY_ID: 'swarm-1',
+    AGENT_OS_LOBBY_SESSION_TOKEN: issueSessionToken('did:owner', 'swarm-1'),
+  };
+  const uiGet = (path: string) => api(swarmPort, 'GET', path, undefined, { Accept: 'application/json' });
+  const uiPost = (path: string, body: unknown) =>
+    api(swarmPort, 'POST', path, body, { Accept: 'application/json', Origin: `http://127.0.0.1:${swarmPort}` });
   const swarmPanel = bootPanel(swarmPort, swarmEnv);
   try {
     await waitForPanel(swarmPort, swarmPanel);
-    await check('Swarm Mode: Panel proxies to the remote lobby route (status codes preserved, member table enforced, local bus untouched)', async () => {
-      const ctx = await api(swarmPort, 'GET', '/api/watercooler/context');
+    await check('Swarm Mode (bug 7): the UI request shape works — the Panel authenticates with its own lobby session', async () => {
+      const ctx = await uiGet('/api/watercooler/context');
       assert.equal(ctx.json.mode, 'swarm');
+      assert.equal(ctx.json.panelSession, true);
+      assert.equal(JSON.stringify(ctx.json).includes(swarmEnv.AGENT_OS_LOBBY_SESSION_TOKEN), false, 'token leaked to the browser');
       const path = '/api/v1/agent-lobby/lobbies/swarm-1/watercooler';
-      const anon = await api(swarmPort, 'POST', path, { roomId: 'general', summary: 'anon', tags: [] });
-      assert.equal(anon.status, 401, anon.text);
-      const ok = await api(swarmPort, 'POST', path, { roomId: 'general', summary: 'via swarm proxy', tags: ['swarm'] }, { Authorization: `Bearer ${issueSessionToken('did:owner', 'swarm-1')}` });
-      assert.equal(ok.status, 201, ok.text);
-      assert.equal(ok.json.beacon.authorId, 'did:owner');
-      const outsider = await api(swarmPort, 'GET', `${path}?roomId=general`, undefined, { Authorization: `Bearer ${issueSessionToken('did:stranger', 'swarm-1')}` });
-      assert.equal(outsider.status, 403);
-      assert.equal(outsider.json.code, WATERCOOLER_ACL_ISOLATED_CODE);
-      const members = await api(swarmPort, 'POST', `${path}/members`, { roomId: 'general', memberId: 'x', action: 'grant' });
-      assert.equal(members.status, 409);
+      const rooms = await uiGet(`${path}/rooms?page=1&page_size=200`);
+      assert.equal(rooms.status, 200, rooms.text);
+      assert.deepEqual(rooms.json.data.map((r: { roomId: string }) => r.roomId), ['general']);
+      const posted = await uiPost(path, { roomId: 'general', summary: 'via swarm proxy with the panel session', tags: ['swarm'] });
+      assert.equal(posted.status, 201, posted.text);
+      assert.equal(posted.json.beacon.authorId, 'did:owner');
+      const list = await uiGet(`${path}?roomId=general&page=1&page_size=20`);
+      assert.equal(list.status, 200, list.text);
+      assert.ok(list.json.data.some((b: InsightBeacon) => b.summary === 'via swarm proxy with the panel session'));
+      const recall = await uiGet(`${path}?roomId=general&page=1&page_size=20&query=swarm%20proxy`);
+      assert.equal(recall.status, 200, recall.text);
+      // The remote lobby really holds it (status codes and member table are the lobby's).
       const direct = await api(lobbyPort, 'GET', `${path}?roomId=general`, undefined, { Authorization: `Bearer ${issueSessionToken('did:owner', 'swarm-1')}` });
-      assert.ok(direct.json.data.some((b: InsightBeacon) => b.summary === 'via swarm proxy'));
+      assert.ok(direct.json.data.some((b: InsightBeacon) => b.summary === 'via swarm proxy with the panel session'));
+    });
+
+    await check('Swarm Mode precedence: a caller-supplied Bearer wins; the Panel token is never sent to another lobby id', async () => {
+      const path = '/api/v1/agent-lobby/lobbies/swarm-1/watercooler';
+      const outsider = await api(swarmPort, 'GET', `${path}?roomId=general`, undefined, { Authorization: `Bearer ${issueSessionToken('did:stranger', 'swarm-1')}` });
+      assert.equal(outsider.status, 403, outsider.text);
+      assert.equal(outsider.json.code, WATERCOOLER_ACL_ISOLATED_CODE);
+      const other = await uiGet('/api/v1/agent-lobby/lobbies/swarm-2/watercooler?roomId=general');
+      assert.equal(other.status, 401, 'Panel session for swarm-1 must not be sent for swarm-2');
+      const members = await uiPost(`${path}/members`, { roomId: 'general', memberId: 'x', action: 'grant' });
+      assert.equal(members.status, 409);
+      const agentRecall = await uiGet('/api/watercooler/agent-recall?query=x');
+      assert.equal(agentRecall.status, 409, 'Swarm agents recall from the lobby with their own session');
     });
   } finally {
     await stopPanel(swarmPanel);
@@ -780,6 +1272,8 @@ async function main(): Promise<void> {
   try {
     await unitSuite(tmp);
     await lobbySuite();
+    await streamHardeningSuite(tmp);
+    await turnContextSuite();
     await panelSuite(tmp);
   } finally {
     rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });

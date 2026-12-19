@@ -944,6 +944,8 @@ export interface WatercoolerContextView {
   mode: 'local' | 'swarm';
   lobbyId: string | null;
   memberId: string | null;
+  /** Swarm Mode: whether the Panel holds its own lobby session (the browser never holds a token). */
+  panelSession?: boolean;
 }
 
 export interface WatercoolerRoomView {

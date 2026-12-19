@@ -31,6 +31,7 @@ import {
   type WorkbenchThreadSummary,
 } from './api';
 import { CommandPalette, type CommandItem } from './components/CommandPalette';
+import { Toaster } from './components/Toast';
 import { WorktreeReviewPane } from './components/WorktreeReviewPane';
 import { McpGatewayPane } from './components/McpGatewayPane';
 import { PtyAndCompanionPane } from './components/PtyAndCompanionPane';
@@ -69,6 +70,8 @@ export function App() {
   return (
     <IsolationControlProvider>
       <WorkbenchApp />
+      {/* Outside the (possibly inert) shell so `toast.error` notices stay reachable and announced. */}
+      <Toaster />
     </IsolationControlProvider>
   );
 }

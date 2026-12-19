@@ -13,7 +13,7 @@
  */
 
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import {
   readFileSync, readdirSync, existsSync, writeFileSync, mkdirSync,
   appendFileSync, statSync, watch,
@@ -48,6 +48,13 @@ import { handleIsolationRoutes } from './panel-routes/isolation-routes.js';
 import { OPERATOR_PAIR_PATH, OperatorAuthority, handleOperatorRoutes } from './panel-routes/operator-auth.js';
 import { createDefaultFeastRuntime, handleFeastRoutes } from './panel-routes/feast-routes.js';
 import { createLocalWatercoolerRuntime, handleWatercoolerRoutes } from './panel-routes/watercooler-routes.js';
+import {
+  buildWatercoolerTurnContext,
+  createBusWatercoolerTurnSource,
+  deriveWatercoolerAgentToken,
+  verifyWatercoolerAgentToken,
+  watercoolerTurnBudgetFromEnv,
+} from '../../packages/relay/src/watercooler-turn-context.js';
 import { CredentialIsolatingProxy, createNocaBackendFromEnv, createOsTerminalSandbox } from '@agent-os/local-sandbox';
 import {
   UnifiedTargetControllerManager,
@@ -1011,6 +1018,38 @@ const localWatercooler = createLocalWatercoolerRuntime({
 if (localWatercooler.bus.loadReport.rejected > 0) {
   console.warn(`[watercooler] Dropped ${localWatercooler.bus.loadReport.rejected} persisted beacon(s) that failed signature verification.`);
 }
+// Per-agent Watercooler credential secret (AC3): the Panel derives HMAC(secret, agentId) for each
+// agent's Lobby MCP server so `watercooler_recall` is scoped to THAT agent's grants + room ACLs.
+// `AGENT_OS_WATERCOOLER_AGENT_TOKEN_SECRET` (>= 32 chars) pins it; otherwise it is random per boot.
+const WATERCOOLER_AGENT_TOKEN_SECRET = (() => {
+  const pinned = process.env.AGENT_OS_WATERCOOLER_AGENT_TOKEN_SECRET?.trim();
+  delete process.env.AGENT_OS_WATERCOOLER_AGENT_TOKEN_SECRET;
+  return pinned && pinned.length >= 32 ? pinned : randomBytes(32).toString('hex');
+})();
+
+/** Top-K Watercooler beacons for a LOCAL agent's turn (explicit grants + room ACLs enforced by the bus). */
+async function localWatercoolerTurnContext(agentId: string, taskText: string): Promise<string> {
+  const ctx = await buildWatercoolerTurnContext({
+    source: createBusWatercoolerTurnSource({
+      bus: localWatercooler.bus,
+      lobbyId: localWatercooler.lobbyId,
+      memberId: agentId,
+      listRoomIds: async () => (await localWatercooler.listRooms()).map((r) => r.roomId),
+    }),
+    taskText,
+    budget: watercoolerTurnBudgetFromEnv(),
+  });
+  return ctx.block;
+}
+
+/** The Panel's own lobby session for a remote lobby (never sent to the browser). */
+function panelLobbySessionToken(lobbyId: string): string | undefined {
+  if (panelCredential && panelCredential.lobbyId === lobbyId) return panelCredential.token;
+  const envToken = process.env.AGENT_OS_LOBBY_SESSION_TOKEN?.trim();
+  const envLobby = process.env.AGENT_OS_LOBBY_ID?.trim();
+  if (envToken && (!envLobby || envLobby === lobbyId)) return envToken;
+  return undefined;
+}
 
 async function recordLocalRequestDecision(params: {
   requestId: string;
@@ -1287,6 +1326,8 @@ const multiplexedAgentHost = new MultiplexedAgentHost({
   stateFile: AGENT_HOST_STATE_FILE,
   adapterFor: (id) => runtimeRegistry.get(id),
   defaultRuntime: ((process.env.AGENT_OS_RUNTIME as RuntimeId) || 'claude-cli'),
+  // AC3: every multiplexed turn receives the agent's top-K Watercooler beacons for the turn's text.
+  turnContext: ({ slug, prompt }) => localWatercoolerTurnContext(slug, prompt),
   onEvent: (evt) => {
     if (evt.type === 'start') broadcastWs('agent-start', { slug: evt.slug, mode: 'multiplexed', ...(evt.detail || {}) });
     if (evt.type === 'stop') broadcastWs('agent-exit', { slug: evt.slug, mode: 'multiplexed' });
@@ -1453,6 +1494,7 @@ function startAgent(
           'agent-os-lobby': {
             command: process.execPath,
             args: [TSX_CLI, LOBBY_MCP_SERVER_PATH, '--stdio', '--lobby-url', `http://localhost:${PORT}`, '--lobby-id', LOCAL_LOBBY_ID, '--agent-id', slug, '--agent-role', slug, '--workspace', REPO_ROOT],
+            env: { AGENT_OS_WATERCOOLER_AGENT_TOKEN: deriveWatercoolerAgentToken(WATERCOOLER_AGENT_TOKEN_SECRET, slug) },
           },
         }
       : undefined;
@@ -3398,8 +3440,20 @@ const server = createServer(async (req, res) => {
     await handleWatercoolerRoutes(wave2RouteCtx, {
       getSurface: () => LOCAL_EXECUTION_SURFACE,
       getRemoteLobbyUrl: () => DEFAULT_LOBBY_URL,
-      getRemoteLobbyId: () => resolveLobbyId(req),
+      // Selected lobby (header / Panel selection) first, then the configured AGENT_OS_LOBBY_ID
+      // (the lobby the Panel's own session belongs to), then discovery.
+      getRemoteLobbyId: async () => {
+        const header = req.headers['x-lobby-id'];
+        if (typeof header === 'string' && header.trim()) return header.trim();
+        if (activeLobbyId) return activeLobbyId;
+        return process.env.AGENT_OS_LOBBY_ID?.trim() || (await resolveLobbyId(req));
+      },
       local: localWatercooler,
+      getLobbySessionToken: panelLobbySessionToken,
+      agentRecall: {
+        verifyAgentToken: (agentId, token) => verifyWatercoolerAgentToken(WATERCOOLER_AGENT_TOKEN_SECRET, agentId, token),
+        budget: () => watercoolerTurnBudgetFromEnv(),
+      },
     })
   ) {
     return;

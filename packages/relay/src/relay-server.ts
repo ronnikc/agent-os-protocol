@@ -32,6 +32,7 @@ import { loadEnv, type LobbyToAgentMessage, type HandRaiseCategory, type Runtime
 import { runtimeRegistry } from '@agent-os/adapters';
 import { localTrainingContext } from './local-training.js';
 import { renderDiaryContext } from './spawn-prompt-context.js';
+import { buildWatercoolerTurnContext, createHttpWatercoolerTurnSource, watercoolerTurnBudgetFromEnv } from './watercooler-turn-context.js';
 import { LocalTaskRunConflict, LocalTaskRuns } from './local-task-runs.js';
 import {
   type UiAssistContext as AgentContext,
@@ -872,6 +873,24 @@ if (lobbyBaseUrl) {
           let lastHandRaiseEvalAt = 0;
           const HAND_EVAL_COOLDOWN_MS = 15_000;
 
+          // AC3 (Swarm Mode): top-K Watercooler beacons for the task, recalled as THIS agent's lobby
+          // session identity — the lobby enforces its member table + room ACLs. Best-effort.
+          const watercoolerLobbyId = lobbyId ?? lobby?.lobbyId;
+          const watercoolerBlockFor = async (taskText: string): Promise<string> => {
+            if (!lobbySessionToken || !watercoolerLobbyId) return '';
+            try {
+              const ctx = await buildWatercoolerTurnContext({
+                source: createHttpWatercoolerTurnSource({ lobbyUrl: lobbyBaseUrl, lobbyId: watercoolerLobbyId, token: lobbySessionToken }),
+                taskText,
+                budget: watercoolerTurnBudgetFromEnv(),
+              });
+              return ctx.block;
+            } catch (err) {
+              log('warn', `[watercooler] recall skipped: ${err instanceof Error ? err.message : String(err)}`);
+              return '';
+            }
+          };
+
           const buildRoleAndMemoryHeader = async (): Promise<string> => {
             const parts: string[] = [];
             if (agentRoleTag) parts.push(agentRoleTag);
@@ -923,6 +942,8 @@ if (lobbyBaseUrl) {
                 }
                 const roleHeader = await buildRoleAndMemoryHeader();
                 if (roleHeader) prompt += roleHeader + '\n\n';
+                const watercoolerBlock = await watercoolerBlockFor(`${task.title} ${task.description ?? ''}`);
+                if (watercoolerBlock) prompt += watercoolerBlock + '\n\n';
                 prompt += `## TASK ASSIGNMENT\n`;
                 prompt += `**Task ID:** ${task.task_id}\n`;
                 prompt += `**Title:** ${task.title}\n`;

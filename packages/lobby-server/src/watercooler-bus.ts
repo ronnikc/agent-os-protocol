@@ -297,7 +297,13 @@ export class WatercoolerSigner {
     mkdirSync(dirname(file), { recursive: true });
     const { privateKey } = generateKeyPairSync('ed25519');
     const pem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
-    writeFileSync(file, pem, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    try {
+      writeFileSync(file, pem, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    } catch (err) {
+      // Another process created it first: use that key (never overwrite an existing key).
+      if ((err as NodeJS.ErrnoException).code === 'EEXIST') return WatercoolerSigner.fromPrivateKeyPem(readFileSync(file, 'utf8'));
+      throw err;
+    }
     try {
       chmodSync(file, 0o600);
     } catch {
