@@ -8,4 +8,5 @@ export * from './dataset-compiler.js';
 export * from './background-capture.js';
 export * from './notebook-exporter.js';
 export * from './model-tuner-and-worker.js';
+export * from './selfforge-evaluator.js';
 export * from './selfforge-promoter.js';

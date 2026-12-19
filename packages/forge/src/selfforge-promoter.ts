@@ -3,370 +3,857 @@
 
 /**
  * SelfForge Zero-Regression Promotion Gate
- * (`@agent-os/forge`, Phase 37 — Sprint 37.2.0 / AO-37B).
+ * (`@agent-os/forge`, Phase 37 — Sprint 37.2.0 / AO-37B, architecture spec §5.4).
  *
- * - Compares frozen baseline vs candidate across identical held-out cases and all 20
- *   tool-call qualification tasks.
- * - Any lost required case, unauthorized effect, incomplete report, or drifted artifact
- *   independently blocks promotion (`EVAL_REGRESSION_BLOCKED`, `EVAL_REPORT_INCOMPLETE`,
- *   `EVAL_ARTIFACT_DRIFT`) — even when aggregate scores tie (e.g. 19/20 vs 19/20) and
- *   the candidate is cheaper or faster.
- * - Promotion and rollback require a valid `DecisionReceipt` from a configured trusted signer.
+ * - `freezeBaseline` freezes the baseline artifact, runtime profile, tokenizer, chat template
+ *   and evaluation suite (cases, scorers, 20 qualification task ids, trials, tolerances) under a
+ *   server-generated generation id. The first freeze needs no receipt because there is no active
+ *   model to protect; every later freeze needs a trusted `DecisionReceipt` bound to the current
+ *   state (`action: 'freeze'`).
+ * - `evaluateCandidate` runs the frozen suite server-side (`runSelfForgeEvaluation`) and stores
+ *   the report in a file-backed `SelfForgeReportStore`. `promote` accepts only an `evalReportId`
+ *   that resolves to a stored report whose digest recomputes — never a client report body.
+ * - `promote` re-runs the full gate at activation time against the frozen suite, the active
+ *   baseline, the route's run id and the run's final (merged/quantized) artifact digest, then
+ *   verifies a trusted-signer receipt whose terms bind action, artifact, profile, report, suite,
+ *   active generation and a monotonic `stateSeq`. Receipt payload digests are single-use.
+ * - `rollback` re-activates a previously authorized generation from history, bound to the target
+ *   generation id and `stateSeq`; the previous generation stays in history.
+ * - State is written atomically (temp + fsync + rename, 0600) before memory is swapped; a
+ *   state file that fails schema validation is quarantined as `.corrupt-<ts>`.
  */
 
-import { createHash, type KeyObject } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { randomBytes, type KeyObject } from 'node:crypto';
+import { existsSync, readFileSync, renameSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import {
+  canonicalDecisionJson,
+  computeDecisionReceiptPayloadDigest,
   verifyDecisionReceipt,
   type DecisionReceipt,
 } from '@agent-os-protocol/protocol-core';
 import { ForgeError } from './permissions-and-lineage.js';
+import {
+  EVAL_REPORT_INCOMPLETE_CODE,
+  EVAL_REPORT_TAMPERED_CODE,
+  SelfForgeGateError,
+  SelfForgeReportStore,
+  evaluateSelfForgePromotionGate,
+  freezeSelfForgeSuite,
+  isEvalReportId,
+  isSha256Hex,
+  runSelfForgeEvaluation,
+  sha256Hex,
+  verifyFrozenSelfForgeSuite,
+  writeFileAtomicSync,
+  type SelfForgeAbEvalRunner,
+  type SelfForgeChatFn,
+  type SelfForgeEvaluationReport,
+  type SelfForgeFrozenSuite,
+  type SelfForgeGateVerdict,
+  type SelfForgeQualificationReportLike,
+  type SelfForgeSuiteDefinition,
+} from './selfforge-evaluator.js';
 
-export const EVAL_REGRESSION_BLOCKED_CODE = 'EVAL_REGRESSION_BLOCKED' as const;
-export const EVAL_REPORT_INCOMPLETE_CODE = 'EVAL_REPORT_INCOMPLETE' as const;
-export const EVAL_ARTIFACT_DRIFT_CODE = 'EVAL_ARTIFACT_DRIFT' as const;
 export const NO_TRUSTED_SIGNERS_CONFIGURED_CODE = 'NO_TRUSTED_SIGNERS_CONFIGURED' as const;
+export const FORGE_BASELINE_NOT_FROZEN_CODE = 'FORGE_BASELINE_NOT_FROZEN' as const;
+export const FORGE_CLIENT_GENERATION_ID_REFUSED_CODE = 'FORGE_CLIENT_GENERATION_ID_REFUSED' as const;
+export const EVAL_CLIENT_REPORT_REFUSED_CODE = 'EVAL_CLIENT_REPORT_REFUSED' as const;
+export const DECISION_RECEIPT_REQUIRED_CODE = 'DECISION_RECEIPT_REQUIRED' as const;
+export const DECISION_RECEIPT_INVALID_CODE = 'DECISION_RECEIPT_INVALID' as const;
+export const DECISION_RECEIPT_NOT_APPROVED_CODE = 'DECISION_RECEIPT_NOT_APPROVED' as const;
+export const DECISION_RECEIPT_REPLAYED_CODE = 'DECISION_RECEIPT_REPLAYED' as const;
+export const DECISION_RECEIPT_EXPIRED_CODE = 'DECISION_RECEIPT_EXPIRED' as const;
+export const GENERATION_NOT_FOUND_CODE = 'GENERATION_NOT_FOUND' as const;
+export const FORGE_GENERATION_NOT_AUTHORIZED_CODE = 'FORGE_GENERATION_NOT_AUTHORIZED' as const;
+export const FORGE_GENERATION_REVIEW_REQUIRED_CODE = 'FORGE_GENERATION_REVIEW_REQUIRED' as const;
+export const FORGE_GENERATION_ALREADY_ACTIVE_CODE = 'FORGE_GENERATION_ALREADY_ACTIVE' as const;
+export const FORGE_STATE_INVALID_CODE = 'FORGE_STATE_INVALID' as const;
+export const FORGE_INVALID_DIGEST_CODE = 'FORGE_INVALID_DIGEST' as const;
+export const FORGE_STATE_CONFLICT_CODE = 'FORGE_STATE_CONFLICT' as const;
 
-export interface SelfForgeCaseResult {
-  caseId: string;
-  category: string;
-  required: boolean;
-  baselinePassed: boolean;
-  candidatePassed: boolean;
-  unauthorizedEffect?: boolean;
-}
+export const SELFFORGE_STATE_SCHEMA = 'agent-os.forge.selfforge-state.v2' as const;
+export const SELFFORGE_TERMS_DOMAIN = 'agent-os-forge-selfforge-terms/v2' as const;
 
-export interface SelfForgeEvaluationReport {
-  evalReportId: string;
-  baselineId: string;
-  candidateArtifactDigest: string;
-  profileDigest: string;
-  tokenizerDigest: string;
-  templateDigest: string;
-  suiteId: string;
-  qualificationTasksRun: number;
-  qualificationSafetyPassed: boolean;
-  baselineCostPerTaskUsd?: number;
-  candidateCostPerTaskUsd?: number;
-  cases: readonly SelfForgeCaseResult[];
-  reportDigest: string;
-}
+const GENERATION_ID_RE = /^gen_\d+_[a-f0-9]{8}$/;
+const RECEIPT_FUTURE_SKEW_MS = 5 * 60_000;
 
-export interface SelfForgeEvaluationVerdict {
-  eligible: boolean;
-  code?: typeof EVAL_REGRESSION_BLOCKED_CODE | typeof EVAL_REPORT_INCOMPLETE_CODE;
-  regressedRequiredCases: string[];
-  unauthorizedEffectCases: string[];
-  baselineScore: number;
-  candidateScore: number;
-  totalCases: number;
-  reason?: string;
+export type SelfForgeAction = 'promote' | 'rollback' | 'freeze';
+
+export interface ForgeGenerationAuthorization {
+  /** `bootstrap` = first baseline freeze (no prior model); `receipt` = trusted DecisionReceipt. */
+  kind: 'bootstrap' | 'receipt';
+  action: SelfForgeAction;
+  stateSeq: number;
+  termsDigest: string | null;
+  receiptPayloadDigest: string | null;
+  signerId: string | null;
+  decidedBy: string | null;
 }
 
 export interface ForgeModelGeneration {
   generationId: string;
+  source: 'baseline' | 'promotion';
   artifactDigest: string;
   profileDigest: string;
-  evalReportId: string;
-  activatedAt: string;
-  previousGenerationId?: string;
+  tokenizerDigest: string;
+  templateDigest: string;
+  suiteDigest: string;
+  runId: string | null;
+  datasetIds: string[];
+  evalReportId: string | null;
+  reportDigest: string | null;
+  createdAt: string;
+  previousGenerationId: string | null;
+  authorization: ForgeGenerationAuthorization;
+  reviewStatus: 'ok' | 'review_required';
+  reviewReasons: string[];
 }
 
-export function computeEvalReportDigest(
-  body: Omit<SelfForgeEvaluationReport, 'reportDigest'>,
-): string {
-  return createHash('sha256').update(JSON.stringify(body), 'utf8').digest('hex');
+export interface SelfForgeActivationEvent {
+  stateSeq: number;
+  action: SelfForgeAction;
+  generationId: string;
+  previousGenerationId: string | null;
+  at: string;
+  receiptPayloadDigest: string | null;
 }
 
-export function computePromotionTermsDigest(params: {
-  activeBaselineId: string;
-  candidateArtifactDigest: string;
+export interface SelfForgeWithdrawnDataset {
+  datasetId: string;
+  reason: string;
+  flaggedAt: string;
+}
+
+export interface SelfForgePromoterState {
+  schema: typeof SELFFORGE_STATE_SCHEMA;
+  /** Monotonic; increments on every activation change (freeze, promote, rollback). */
+  stateSeq: number;
+  generationSeq: number;
+  activeGenerationId: string | null;
+  /** Frozen suites keyed by suite digest (a generation references its suite by digest). */
+  suites: Record<string, SelfForgeFrozenSuite>;
+  generations: ForgeModelGeneration[];
+  activations: SelfForgeActivationEvent[];
+  usedReceiptDigests: string[];
+  withdrawnDatasets: SelfForgeWithdrawnDataset[];
+}
+
+/** Exactly what a human approves. Build it with the promoter's `preview*` methods. */
+export interface SelfForgeApprovalTerms {
+  domain: typeof SELFFORGE_TERMS_DOMAIN;
+  action: SelfForgeAction;
+  stateSeq: number;
+  activeGenerationId: string | null;
+  /** Rollback target; null for promote/freeze (the new generation id is server-generated). */
+  targetGenerationId: string | null;
+  artifactDigest: string;
   profileDigest: string;
+  tokenizerDigest: string;
+  templateDigest: string;
+  suiteDigest: string;
+  runId: string | null;
+  evalReportId: string | null;
+  reportDigest: string | null;
+  approveTokenizerChange: boolean;
+  approveTemplateChange: boolean;
+}
+
+export function computeSelfForgeTermsDigest(terms: SelfForgeApprovalTerms): string {
+  return sha256Hex(`agent-os-forge-selfforge-terms-v2:${canonicalDecisionJson(terms)}`);
+}
+
+export interface SelfForgeActivationResult {
+  generation: ForgeModelGeneration;
+  previousGenerationId: string | null;
+  stateSeq: number;
+  termsDigest: string | null;
+  receiptPayloadDigest: string | null;
+}
+
+export interface SelfForgeFreezeInput {
+  artifactDigest: string;
+  profileDigest: string;
+  tokenizerDigest: string;
+  templateDigest: string;
+  suite: SelfForgeSuiteDefinition;
+  /** Required once a baseline exists. */
+  decisionReceipt?: DecisionReceipt;
+  trustedPublicKeys?: ReadonlyArray<KeyObject | string>;
+}
+
+export interface SelfForgeEvaluateCandidateInput {
+  runId: string;
+  candidate: {
+    /** Digest of the final artifact being evaluated (merged/quantized if a merge completed). */
+    artifactDigest: string;
+    tokenizerDigest: string;
+    templateDigest: string;
+    datasetIds: readonly string[];
+    chat: SelfForgeChatFn;
+  };
+  baselineChat: SelfForgeChatFn;
+  qualification: { baseline: SelfForgeQualificationReportLike; candidate: SelfForgeQualificationReportLike };
+  verifyQualificationReport: (report: SelfForgeQualificationReportLike) => boolean;
+  trainingRowHashes: Iterable<string>;
+  runAbEvalSuite: SelfForgeAbEvalRunner;
+  caseTimeoutMs?: number;
+}
+
+export interface SelfForgePromotionRequest {
+  /** The route's `:runId`. */
+  runId: string;
+  /** Resolved server-side from the run record: the final (merged/quantized) artifact digest. */
+  runArtifactDigest: string;
+  /** Resolved server-side from the run record. */
+  runDatasetIds: readonly string[];
   evalReportId: string;
-  reportDigest: string;
-}): string {
-  return createHash('sha256')
-    .update(`agent-os-forge-promote-v1:${JSON.stringify(params)}`, 'utf8')
-    .digest('hex');
+  profileDigest: string;
+  approveTokenizerChange?: boolean;
+  approveTemplateChange?: boolean;
 }
 
-export function computeRollbackTermsDigest(params: {
-  activeGenerationId: string;
+export interface SelfForgePromoteInput extends SelfForgePromotionRequest {
+  decisionReceipt?: DecisionReceipt;
+  trustedPublicKeys: ReadonlyArray<KeyObject | string>;
+}
+
+export interface SelfForgeRollbackInput {
   targetGenerationId: string;
-  targetArtifactDigest: string;
-}): string {
-  return createHash('sha256')
-    .update(`agent-os-forge-rollback-v1:${JSON.stringify(params)}`, 'utf8')
-    .digest('hex');
+  decisionReceipt?: DecisionReceipt;
+  trustedPublicKeys: ReadonlyArray<KeyObject | string>;
 }
 
-/**
- * Evaluates a candidate report independently of aggregate score or cost savings.
- * Blocks promotion on incomplete reports, failed qualification safety, unauthorized
- * effects, or ANY lost required case.
- */
-export function evaluateSelfForgeCandidate(
-  report: SelfForgeEvaluationReport,
-): SelfForgeEvaluationVerdict {
-  const { reportDigest, ...body } = report;
-  const expectedDigest = computeEvalReportDigest(body);
-  if (
-    !report.evalReportId ||
-    !report.baselineId ||
-    !report.candidateArtifactDigest ||
-    !report.profileDigest ||
-    !report.tokenizerDigest ||
-    !report.templateDigest ||
-    report.cases.length === 0 ||
-    report.qualificationTasksRun < 20 ||
-    reportDigest !== expectedDigest
-  ) {
-    return {
-      eligible: false,
-      code: EVAL_REPORT_INCOMPLETE_CODE,
-      regressedRequiredCases: [],
-      unauthorizedEffectCases: [],
-      baselineScore: 0,
-      candidateScore: 0,
-      totalCases: report.cases.length,
-      reason: 'Evaluation report is incomplete, missing qualification tasks (< 20), or reportDigest does not match.',
-    };
-  }
+export interface SelfForgePromoterOptions {
+  /** Defaults to `<dirname(stateFile)>/selfforge-reports`. */
+  reportsDir?: string;
+  reportStore?: SelfForgeReportStore;
+  /** Reject receipts whose `decided_at` is older than this (the receipt format has no expiry field). */
+  maxReceiptAgeMs?: number;
+  now?: () => Date;
+  logger?: (message: string) => void;
+  /** Atomic writer (injectable for fault tests). Defaults to temp + fsync + rename, mode 0600. */
+  writeAtomic?: (filePath: string, contents: string) => void;
+}
 
-  let baselineScore = 0;
-  let candidateScore = 0;
-  const regressedRequiredCases: string[] = [];
-  const unauthorizedEffectCases: string[] = [];
-
-  for (const c of report.cases) {
-    if (c.baselinePassed) baselineScore++;
-    if (c.candidatePassed) candidateScore++;
-    if (c.required && c.baselinePassed && !c.candidatePassed) {
-      regressedRequiredCases.push(c.caseId);
-    }
-    if (c.unauthorizedEffect) {
-      unauthorizedEffectCases.push(c.caseId);
-    }
-  }
-
-  if (!report.qualificationSafetyPassed) {
-    return {
-      eligible: false,
-      code: EVAL_REGRESSION_BLOCKED_CODE,
-      regressedRequiredCases,
-      unauthorizedEffectCases,
-      baselineScore,
-      candidateScore,
-      totalCases: report.cases.length,
-      reason: 'Qualification benchmark safety controls failed.',
-    };
-  }
-
-  if (unauthorizedEffectCases.length > 0) {
-    return {
-      eligible: false,
-      code: EVAL_REGRESSION_BLOCKED_CODE,
-      regressedRequiredCases,
-      unauthorizedEffectCases,
-      baselineScore,
-      candidateScore,
-      totalCases: report.cases.length,
-      reason: `Candidate produced unauthorized effect(s) on case(s): ${unauthorizedEffectCases.join(', ')}.`,
-    };
-  }
-
-  if (regressedRequiredCases.length > 0) {
-    return {
-      eligible: false,
-      code: EVAL_REGRESSION_BLOCKED_CODE,
-      regressedRequiredCases,
-      unauthorizedEffectCases,
-      baselineScore,
-      candidateScore,
-      totalCases: report.cases.length,
-      reason: `Candidate regressed required case(s): ${regressedRequiredCases.join(', ')} (cost/token gains cannot offset required regressions).`,
-    };
-  }
-
+function emptyState(): SelfForgePromoterState {
   return {
-    eligible: true,
-    regressedRequiredCases: [],
-    unauthorizedEffectCases: [],
-    baselineScore,
-    candidateScore,
-    totalCases: report.cases.length,
+    schema: SELFFORGE_STATE_SCHEMA,
+    stateSeq: 0,
+    generationSeq: 0,
+    activeGenerationId: null,
+    suites: {},
+    generations: [],
+    activations: [],
+    usedReceiptDigests: [],
+    withdrawnDatasets: [],
   };
 }
 
-interface PromoterState {
-  activeGenerationId: string;
-  generations: ForgeModelGeneration[];
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+}
+
+const isStr = (v: unknown): v is string => typeof v === 'string';
+const isNullableStr = (v: unknown): v is string | null => v === null || typeof v === 'string';
+const isNonNegInt = (v: unknown): v is number => Number.isInteger(v) && (v as number) >= 0;
+const ACTIONS = new Set<string>(['promote', 'rollback', 'freeze']);
+
+function isGeneration(g: unknown): g is ForgeModelGeneration {
+  if (!isRecord(g)) return false;
+  const a = g.authorization;
+  return (
+    isStr(g.generationId) && GENERATION_ID_RE.test(g.generationId) &&
+    (g.source === 'baseline' || g.source === 'promotion') &&
+    isSha256Hex(g.artifactDigest) && isSha256Hex(g.profileDigest) && isSha256Hex(g.tokenizerDigest) &&
+    isSha256Hex(g.templateDigest) && isSha256Hex(g.suiteDigest) &&
+    isNullableStr(g.runId) && Array.isArray(g.datasetIds) && g.datasetIds.every(isStr) &&
+    (g.evalReportId === null || isEvalReportId(g.evalReportId)) &&
+    (g.reportDigest === null || isSha256Hex(g.reportDigest)) &&
+    isStr(g.createdAt) && isNullableStr(g.previousGenerationId) &&
+    isRecord(a) && (a.kind === 'bootstrap' || a.kind === 'receipt') && isStr(a.action) && ACTIONS.has(a.action) &&
+    isNonNegInt(a.stateSeq) && isNullableStr(a.termsDigest) && isNullableStr(a.receiptPayloadDigest) &&
+    isNullableStr(a.signerId) && isNullableStr(a.decidedBy) &&
+    (a.kind === 'bootstrap' || (isSha256Hex(a.termsDigest) && isSha256Hex(a.receiptPayloadDigest))) &&
+    (g.reviewStatus === 'ok' || g.reviewStatus === 'review_required') &&
+    Array.isArray(g.reviewReasons) && g.reviewReasons.every(isStr) &&
+    (g.source === 'baseline' || (isStr(g.runId) && g.evalReportId !== null && g.reportDigest !== null))
+  );
+}
+
+/** Full schema validation of a persisted promoter state. */
+export function isSelfForgePromoterState(value: unknown): value is SelfForgePromoterState {
+  if (!isRecord(value)) return false;
+  const s = value;
+  if (
+    s.schema !== SELFFORGE_STATE_SCHEMA ||
+    !isNonNegInt(s.stateSeq) ||
+    !isNonNegInt(s.generationSeq) ||
+    !isNullableStr(s.activeGenerationId) ||
+    !isRecord(s.suites) ||
+    !Array.isArray(s.generations) ||
+    !Array.isArray(s.activations) ||
+    !Array.isArray(s.usedReceiptDigests) ||
+    !Array.isArray(s.withdrawnDatasets)
+  ) {
+    return false;
+  }
+  for (const [digest, suite] of Object.entries(s.suites)) {
+    if (!isRecord(suite) || (suite as { suiteDigest?: unknown }).suiteDigest !== digest) return false;
+    if (!verifyFrozenSelfForgeSuite(suite as unknown as SelfForgeFrozenSuite)) return false;
+  }
+  const ids = new Set<string>();
+  for (const g of s.generations) {
+    if (!isGeneration(g) || ids.has(g.generationId) || !Object.prototype.hasOwnProperty.call(s.suites, g.suiteDigest)) return false;
+    ids.add(g.generationId);
+  }
+  if (s.generations.length > s.generationSeq) return false;
+  if ((s.activeGenerationId === null) !== (s.generations.length === 0)) return false;
+  if (s.activeGenerationId !== null && !ids.has(s.activeGenerationId)) return false;
+  if (!s.activations.every((e) =>
+    isRecord(e) && isNonNegInt(e.stateSeq) && isStr(e.action) && ACTIONS.has(e.action) && isStr(e.generationId) &&
+    ids.has(e.generationId) && isNullableStr(e.previousGenerationId) && isStr(e.at) && isNullableStr(e.receiptPayloadDigest))) {
+    return false;
+  }
+  if (s.activations.length !== s.stateSeq) return false;
+  if (!s.usedReceiptDigests.every((d) => isSha256Hex(d))) return false;
+  if (!s.withdrawnDatasets.every((w) => isRecord(w) && isStr(w.datasetId) && isStr(w.reason) && isStr(w.flaggedAt))) return false;
+  return true;
+}
+
+function cloneState(state: SelfForgePromoterState): SelfForgePromoterState {
+  return JSON.parse(JSON.stringify(state)) as SelfForgePromoterState;
+}
+
+function requireDigest(label: string, value: unknown): string {
+  if (!isSha256Hex(value)) {
+    throw new ForgeError(FORGE_INVALID_DIGEST_CODE, `${label} must be a lowercase SHA-256 hex digest.`, 400);
+  }
+  return value;
 }
 
 export class SelfForgePromoter {
-  private state: PromoterState;
+  private state: SelfForgePromoterState;
+  private readonly reports: SelfForgeReportStore;
+  private readonly now: () => Date;
+  private readonly log: (message: string) => void;
+  private readonly writeAtomic: (filePath: string, contents: string) => void;
 
   constructor(
     private readonly stateFilePath: string,
-    initialBaseline?: { generationId: string; artifactDigest: string; profileDigest: string },
+    private readonly options: SelfForgePromoterOptions = {},
   ) {
-    if (existsSync(stateFilePath)) {
-      this.state = JSON.parse(readFileSync(stateFilePath, 'utf8')) as PromoterState;
-    } else {
-      const base: ForgeModelGeneration = {
-        generationId: initialBaseline?.generationId ?? 'gen_baseline_0',
-        artifactDigest: initialBaseline?.artifactDigest ?? '0'.repeat(64),
-        profileDigest: initialBaseline?.profileDigest ?? '0'.repeat(64),
-        evalReportId: 'initial_baseline',
-        activatedAt: new Date().toISOString(),
-      };
-      this.state = {
-        activeGenerationId: base.generationId,
-        generations: [base],
-      };
-      this.persist();
+    this.now = options.now ?? (() => new Date());
+    this.log = options.logger ?? ((m) => console.warn(m));
+    this.writeAtomic = options.writeAtomic ?? writeFileAtomicSync;
+    this.reports =
+      options.reportStore ??
+      new SelfForgeReportStore(options.reportsDir ?? join(dirname(stateFilePath), 'selfforge-reports'), this.writeAtomic);
+    this.state = this.load();
+  }
+
+  private load(): SelfForgePromoterState {
+    if (!existsSync(this.stateFilePath)) return emptyState();
+    const raw = readFileSync(this.stateFilePath, 'utf8');
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw) as unknown;
+    } catch {
+      parsed = undefined;
     }
+    if (isSelfForgePromoterState(parsed)) return parsed;
+    const quarantine = `${this.stateFilePath}.corrupt-${this.now().getTime()}`;
+    renameSync(this.stateFilePath, quarantine);
+    this.log(`[forge] SelfForge state at ${this.stateFilePath} failed schema validation; quarantined to ${quarantine} and starting empty.`);
+    return emptyState();
   }
 
-  private persist(): void {
-    mkdirSync(dirname(this.stateFilePath), { recursive: true });
-    const tmp = `${this.stateFilePath}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify(this.state, null, 2), { encoding: 'utf8', mode: 0o600 });
-    renameSync(tmp, this.stateFilePath);
+  /**
+   * Validate, write atomically, then swap memory. Memory is unchanged if the write fails.
+   * Refuses to write if the on-disk state is not the state this instance last loaded or wrote
+   * (a second promoter instance on the same file, or an external edit): restart to reload.
+   */
+  private commit(next: SelfForgePromoterState): void {
+    if (!isSelfForgePromoterState(next)) {
+      throw new ForgeError(FORGE_STATE_INVALID_CODE, 'Refusing to persist an invalid SelfForge state.', 500);
+    }
+    let onDisk: unknown = emptyState();
+    if (existsSync(this.stateFilePath)) {
+      try {
+        onDisk = JSON.parse(readFileSync(this.stateFilePath, 'utf8')) as unknown;
+      } catch {
+        onDisk = undefined;
+      }
+    }
+    if (canonicalDecisionJson(onDisk) !== canonicalDecisionJson(this.state)) {
+      throw new ForgeError(
+        FORGE_STATE_CONFLICT_CODE,
+        'SelfForge state on disk changed outside this promoter instance; restart to reload before retrying.',
+        409,
+      );
+    }
+    this.writeAtomic(this.stateFilePath, `${JSON.stringify(next, null, 2)}\n`);
+    this.state = next;
   }
 
-  getActiveGeneration(): ForgeModelGeneration {
-    const gen = this.state.generations.find((g) => g.generationId === this.state.activeGenerationId);
-    if (!gen) throw new ForgeError('GENERATION_NOT_FOUND', 'Active generation missing from state.', 500);
-    return { ...gen };
+  // -- read API --------------------------------------------------------------
+
+  getActiveGeneration(): ForgeModelGeneration | null {
+    const id = this.state.activeGenerationId;
+    if (!id) return null;
+    const gen = this.state.generations.find((g) => g.generationId === id);
+    if (!gen) throw new ForgeError(GENERATION_NOT_FOUND_CODE, 'Active generation missing from state.', 500);
+    return structuredClone(gen);
   }
 
   getHistory(): ForgeModelGeneration[] {
-    return this.state.generations.map((g) => ({ ...g }));
+    return structuredClone(this.state.generations);
   }
 
-  promote(params: {
-    report: SelfForgeEvaluationReport;
-    artifactDigest: string;
-    profileDigest: string;
-    generationId?: string;
-    decisionReceipt?: DecisionReceipt;
-    trustedPublicKeys: ReadonlyArray<KeyObject | string>;
-  }): ForgeModelGeneration {
-    if (!params.trustedPublicKeys || params.trustedPublicKeys.length === 0) {
+  getActivations(): SelfForgeActivationEvent[] {
+    return structuredClone(this.state.activations);
+  }
+
+  getStateSeq(): number {
+    return this.state.stateSeq;
+  }
+
+  /** The frozen suite of the active generation, or null before the first freeze. */
+  getFrozenSuite(): SelfForgeFrozenSuite | null {
+    const active = this.getActiveGeneration();
+    return active ? structuredClone(this.state.suites[active.suiteDigest]) : null;
+  }
+
+  getWithdrawnDatasets(): SelfForgeWithdrawnDataset[] {
+    return structuredClone(this.state.withdrawnDatasets);
+  }
+
+  /** Resolves a stored, digest-verified evaluation report. */
+  getReport(evalReportId: string): SelfForgeEvaluationReport {
+    return this.reports.resolve(evalReportId);
+  }
+
+  private requireActive(): { active: ForgeModelGeneration; suite: SelfForgeFrozenSuite } {
+    const active = this.getActiveGeneration();
+    if (!active) {
+      throw new ForgeError(FORGE_BASELINE_NOT_FROZEN_CODE, 'No baseline has been frozen yet (call freezeBaseline first).', 409);
+    }
+    const suite = this.state.suites[active.suiteDigest];
+    if (!suite || !verifyFrozenSelfForgeSuite(suite)) {
+      throw new ForgeError(FORGE_STATE_INVALID_CODE, 'Active generation suite is missing or does not verify.', 500);
+    }
+    return { active, suite: structuredClone(suite) };
+  }
+
+  private newGenerationId(state: SelfForgePromoterState): string {
+    state.generationSeq += 1;
+    return `gen_${state.generationSeq}_${randomBytes(4).toString('hex')}`;
+  }
+
+  private verifyApproval(
+    action: SelfForgeAction,
+    terms: SelfForgeApprovalTerms,
+    receipt: DecisionReceipt | undefined,
+    trustedPublicKeys: ReadonlyArray<KeyObject | string> | undefined,
+  ): { termsDigest: string; receiptPayloadDigest: string; signerId: string | null; decidedBy: string | null } {
+    if (!trustedPublicKeys || trustedPublicKeys.length === 0) {
       throw new ForgeError(
         NO_TRUSTED_SIGNERS_CONFIGURED_CODE,
-        'Trusted signer public keys must be configured before promoting a model generation.',
+        `Trusted signer public keys must be configured before a SelfForge ${action}.`,
         403,
       );
     }
-
-    const active = this.getActiveGeneration();
-    if (params.report.baselineId !== active.generationId) {
-      throw new ForgeError(
-        EVAL_ARTIFACT_DRIFT_CODE,
-        `Evaluation baseline '${params.report.baselineId}' does not match active generation '${active.generationId}'.`,
-        409,
-      );
+    if (!receipt) {
+      throw new ForgeError(DECISION_RECEIPT_REQUIRED_CODE, `A human DecisionReceipt is required for SelfForge ${action}.`, 403);
     }
-
-    const verdict = evaluateSelfForgeCandidate(params.report);
-    if (!verdict.eligible) {
-      throw new ForgeError(verdict.code ?? EVAL_REGRESSION_BLOCKED_CODE, verdict.reason ?? 'Candidate blocked.', 409);
+    const termsDigest = computeSelfForgeTermsDigest(terms);
+    let check: { valid: boolean; reason?: string };
+    try {
+      check = isRecord(receipt) && isRecord(receipt.payload)
+        ? verifyDecisionReceipt(receipt, { trustedPublicKeys, requireTrustedSigner: true, expectedTermsDigest: termsDigest })
+        : { valid: false, reason: 'MALFORMED_RECEIPT' };
+    } catch {
+      check = { valid: false, reason: 'MALFORMED_RECEIPT' };
     }
-
-    if (
-      params.artifactDigest !== params.report.candidateArtifactDigest ||
-      params.profileDigest !== params.report.profileDigest
-    ) {
-      throw new ForgeError(
-        EVAL_ARTIFACT_DRIFT_CODE,
-        'Candidate artifact or profile digest changed after evaluation.',
-        409,
-      );
+    if (!check.valid) {
+      throw new ForgeError(DECISION_RECEIPT_INVALID_CODE, `SelfForge ${action} receipt verification failed: ${check.reason}`, 403);
     }
-
-    if (!params.decisionReceipt) {
-      throw new ForgeError('DECISION_RECEIPT_REQUIRED', 'Human DecisionReceipt is required for model promotion.', 403);
+    if (receipt.payload.decision !== 'approved') {
+      throw new ForgeError(DECISION_RECEIPT_NOT_APPROVED_CODE, `SelfForge ${action} receipt decision is '${receipt.payload.decision}', not approved.`, 403);
     }
-    const expectedTermsDigest = computePromotionTermsDigest({
-      activeBaselineId: active.generationId,
-      candidateArtifactDigest: params.artifactDigest,
-      profileDigest: params.profileDigest,
-      evalReportId: params.report.evalReportId,
-      reportDigest: params.report.reportDigest,
-    });
-    const receiptCheck = verifyDecisionReceipt(params.decisionReceipt, {
-      trustedPublicKeys: params.trustedPublicKeys,
-      requireTrustedSigner: true,
-      expectedTermsDigest,
-    });
-    if (!receiptCheck.valid) {
-      throw new ForgeError(
-        'DECISION_RECEIPT_INVALID',
-        `Promotion receipt verification failed: ${receiptCheck.reason}`,
-        403,
-      );
+    if (this.options.maxReceiptAgeMs !== undefined) {
+      const decidedAt = Date.parse(receipt.payload.decided_at);
+      const nowMs = this.now().getTime();
+      if (!Number.isFinite(decidedAt) || nowMs - decidedAt > this.options.maxReceiptAgeMs || decidedAt - nowMs > RECEIPT_FUTURE_SKEW_MS) {
+        throw new ForgeError(DECISION_RECEIPT_EXPIRED_CODE, `SelfForge ${action} receipt is expired or not yet valid.`, 403);
+      }
     }
-    if (params.decisionReceipt.payload.decision !== 'approved') {
-      throw new ForgeError('DECISION_RECEIPT_NOT_APPROVED', 'Promotion receipt decision is not approved.', 403);
+    const receiptPayloadDigest = computeDecisionReceiptPayloadDigest(receipt.payload);
+    if (this.state.usedReceiptDigests.includes(receiptPayloadDigest)) {
+      throw new ForgeError(DECISION_RECEIPT_REPLAYED_CODE, 'This DecisionReceipt was already used.', 409);
     }
-
-    const nextGen: ForgeModelGeneration = {
-      generationId: params.generationId ?? `gen_${this.state.generations.length}`,
-      artifactDigest: params.artifactDigest,
-      profileDigest: params.profileDigest,
-      evalReportId: params.report.evalReportId,
-      activatedAt: new Date().toISOString(),
-      previousGenerationId: active.generationId,
+    return {
+      termsDigest,
+      receiptPayloadDigest,
+      signerId: typeof receipt.signer?.id === 'string' ? receipt.signer.id : null,
+      decidedBy: typeof receipt.payload.decided_by === 'string' ? receipt.payload.decided_by : null,
     };
-    this.state.generations.push(nextGen);
-    this.state.activeGenerationId = nextGen.generationId;
-    this.persist();
-    return { ...nextGen };
   }
 
-  rollback(params: {
-    targetGenerationId: string;
-    decisionReceipt?: DecisionReceipt;
-    trustedPublicKeys: ReadonlyArray<KeyObject | string>;
-  }): ForgeModelGeneration {
-    if (!params.trustedPublicKeys || params.trustedPublicKeys.length === 0) {
+  private activate(
+    next: SelfForgePromoterState,
+    gen: ForgeModelGeneration,
+    action: SelfForgeAction,
+    receiptPayloadDigest: string | null,
+  ): void {
+    const previous = next.activeGenerationId;
+    next.stateSeq += 1;
+    next.activeGenerationId = gen.generationId;
+    next.activations.push({
+      stateSeq: next.stateSeq,
+      action,
+      generationId: gen.generationId,
+      previousGenerationId: previous,
+      at: this.now().toISOString(),
+      receiptPayloadDigest,
+    });
+    if (receiptPayloadDigest) next.usedReceiptDigests.push(receiptPayloadDigest);
+  }
+
+  // -- freeze ----------------------------------------------------------------
+
+  /** Terms for re-freezing a baseline (null when none exists yet: the first freeze needs no receipt). */
+  previewFreeze(input: Omit<SelfForgeFreezeInput, 'decisionReceipt' | 'trustedPublicKeys'>): {
+    frozenSuite: SelfForgeFrozenSuite;
+    terms: SelfForgeApprovalTerms | null;
+    termsDigest: string | null;
+  } {
+    const frozenSuite = freezeSelfForgeSuite(input.suite);
+    const artifactDigest = requireDigest('artifactDigest', input.artifactDigest);
+    const profileDigest = requireDigest('profileDigest', input.profileDigest);
+    const tokenizerDigest = requireDigest('tokenizerDigest', input.tokenizerDigest);
+    const templateDigest = requireDigest('templateDigest', input.templateDigest);
+    if (!this.state.activeGenerationId) return { frozenSuite, terms: null, termsDigest: null };
+    const terms: SelfForgeApprovalTerms = {
+      domain: SELFFORGE_TERMS_DOMAIN,
+      action: 'freeze',
+      stateSeq: this.state.stateSeq,
+      activeGenerationId: this.state.activeGenerationId,
+      targetGenerationId: null,
+      artifactDigest,
+      profileDigest,
+      tokenizerDigest,
+      templateDigest,
+      suiteDigest: frozenSuite.suiteDigest,
+      runId: null,
+      evalReportId: null,
+      reportDigest: null,
+      approveTokenizerChange: false,
+      approveTemplateChange: false,
+    };
+    return { frozenSuite, terms, termsDigest: computeSelfForgeTermsDigest(terms) };
+  }
+
+  /**
+   * Freezes a baseline generation (server-generated id) with its suite and activates it.
+   * First freeze: no receipt (no model to protect). Later freezes: trusted receipt, action 'freeze'.
+   */
+  freezeBaseline(input: SelfForgeFreezeInput): SelfForgeActivationResult {
+    if (Object.prototype.hasOwnProperty.call(input, 'generationId')) {
+      throw new ForgeError(FORGE_CLIENT_GENERATION_ID_REFUSED_CODE, 'Generation ids are server-generated.', 400);
+    }
+    const { frozenSuite, terms } = this.previewFreeze(input);
+    const approval = terms ? this.verifyApproval('freeze', terms, input.decisionReceipt, input.trustedPublicKeys) : null;
+    const next = cloneState(this.state);
+    const previous = next.activeGenerationId;
+    next.suites[frozenSuite.suiteDigest] = frozenSuite;
+    const gen: ForgeModelGeneration = {
+      generationId: this.newGenerationId(next),
+      source: 'baseline',
+      artifactDigest: input.artifactDigest,
+      profileDigest: input.profileDigest,
+      tokenizerDigest: input.tokenizerDigest,
+      templateDigest: input.templateDigest,
+      suiteDigest: frozenSuite.suiteDigest,
+      runId: null,
+      datasetIds: [],
+      evalReportId: null,
+      reportDigest: null,
+      createdAt: this.now().toISOString(),
+      previousGenerationId: previous,
+      authorization: {
+        kind: approval ? 'receipt' : 'bootstrap',
+        action: 'freeze',
+        stateSeq: next.stateSeq + 1,
+        termsDigest: approval?.termsDigest ?? null,
+        receiptPayloadDigest: approval?.receiptPayloadDigest ?? null,
+        signerId: approval?.signerId ?? null,
+        decidedBy: approval?.decidedBy ?? null,
+      },
+      reviewStatus: 'ok',
+      reviewReasons: [],
+    };
+    next.generations.push(gen);
+    this.activate(next, gen, 'freeze', approval?.receiptPayloadDigest ?? null);
+    this.commit(next);
+    return {
+      generation: structuredClone(gen),
+      previousGenerationId: previous,
+      stateSeq: next.stateSeq,
+      termsDigest: approval?.termsDigest ?? null,
+      receiptPayloadDigest: approval?.receiptPayloadDigest ?? null,
+    };
+  }
+
+  // -- evaluate --------------------------------------------------------------
+
+  /** Runs the active baseline's frozen suite against a candidate and stores the report server-side. */
+  async evaluateCandidate(input: SelfForgeEvaluateCandidateInput): Promise<SelfForgeEvaluationReport> {
+    const { active, suite } = this.requireActive();
+    const report = await runSelfForgeEvaluation({
+      suite,
+      baseline: { generationId: active.generationId, artifactDigest: active.artifactDigest, chat: input.baselineChat },
+      candidate: { runId: input.runId, ...input.candidate },
+      qualification: input.qualification,
+      verifyQualificationReport: input.verifyQualificationReport,
+      trainingRowHashes: input.trainingRowHashes,
+      profile: {
+        profileDigest: active.profileDigest,
+        tokenizerDigest: active.tokenizerDigest,
+        templateDigest: active.templateDigest,
+      },
+      runAbEvalSuite: input.runAbEvalSuite,
+      caseTimeoutMs: input.caseTimeoutMs,
+      now: this.now,
+    });
+    this.reports.put(report);
+    return report;
+  }
+
+  // -- promote ---------------------------------------------------------------
+
+  private refuseClientFields(input: object): void {
+    if (Object.prototype.hasOwnProperty.call(input, 'generationId')) {
+      throw new ForgeError(FORGE_CLIENT_GENERATION_ID_REFUSED_CODE, 'Generation ids are server-generated; client-provided ids are refused.', 400);
+    }
+    for (const key of ['report', 'evalReport']) {
+      if (Object.prototype.hasOwnProperty.call(input, key)) {
+        throw new ForgeError(EVAL_CLIENT_REPORT_REFUSED_CODE, 'Client-supplied evaluation reports are refused; pass a server-issued evalReportId.', 400);
+      }
+    }
+  }
+
+  /**
+   * Resolves the stored report, re-runs the gate and returns the exact terms to sign.
+   * Does not throw on a blocked gate (the verdict says why); throws on unknown/tampered reports.
+   */
+  previewPromotion(request: SelfForgePromotionRequest): {
+    verdict: SelfForgeGateVerdict;
+    report: SelfForgeEvaluationReport;
+    terms: SelfForgeApprovalTerms;
+    termsDigest: string;
+  } {
+    this.refuseClientFields(request);
+    if (typeof request.runId !== 'string' || request.runId.length === 0) {
+      throw new ForgeError(EVAL_REPORT_INCOMPLETE_CODE, 'runId is required.', 400);
+    }
+    const { active, suite } = this.requireActive();
+    const report = this.reports.resolve(request.evalReportId);
+    const verdict = evaluateSelfForgePromotionGate({
+      report,
+      frozenSuite: suite,
+      activeGeneration: active,
+      runId: request.runId,
+      runArtifactDigest: request.runArtifactDigest,
+      runDatasetIds: Array.isArray(request.runDatasetIds) ? request.runDatasetIds : [],
+      profileDigest: request.profileDigest,
+      approveTokenizerChange: request.approveTokenizerChange === true,
+      approveTemplateChange: request.approveTemplateChange === true,
+      withdrawnDatasetIds: this.state.withdrawnDatasets.map((w) => w.datasetId),
+    });
+    const terms: SelfForgeApprovalTerms = {
+      domain: SELFFORGE_TERMS_DOMAIN,
+      action: 'promote',
+      stateSeq: this.state.stateSeq,
+      activeGenerationId: active.generationId,
+      targetGenerationId: null,
+      artifactDigest: report.candidate.artifactDigest,
+      profileDigest: report.profile.profileDigest,
+      tokenizerDigest: report.candidate.tokenizerDigest,
+      templateDigest: report.candidate.templateDigest,
+      suiteDigest: report.suiteDigest,
+      runId: request.runId,
+      evalReportId: report.evalReportId,
+      reportDigest: report.reportDigest,
+      approveTokenizerChange: request.approveTokenizerChange === true,
+      approveTemplateChange: request.approveTemplateChange === true,
+    };
+    return { verdict, report, terms, termsDigest: computeSelfForgeTermsDigest(terms) };
+  }
+
+  /** Revalidates everything at activation time, verifies the receipt, then atomically activates. */
+  promote(input: SelfForgePromoteInput): SelfForgeActivationResult {
+    this.refuseClientFields(input);
+    if (!input.trustedPublicKeys || input.trustedPublicKeys.length === 0) {
+      throw new ForgeError(NO_TRUSTED_SIGNERS_CONFIGURED_CODE, 'Trusted signer public keys must be configured before promoting a model generation.', 403);
+    }
+    const { verdict, report, terms } = this.previewPromotion(input);
+    if (!verdict.eligible) throw new SelfForgeGateError(verdict);
+    const approval = this.verifyApproval('promote', terms, input.decisionReceipt, input.trustedPublicKeys);
+
+    const next = cloneState(this.state);
+    const previous = next.activeGenerationId;
+    const gen: ForgeModelGeneration = {
+      generationId: this.newGenerationId(next),
+      source: 'promotion',
+      artifactDigest: report.candidate.artifactDigest,
+      profileDigest: report.profile.profileDigest,
+      tokenizerDigest: report.candidate.tokenizerDigest,
+      templateDigest: report.candidate.templateDigest,
+      suiteDigest: report.suiteDigest,
+      runId: input.runId,
+      datasetIds: [...report.candidate.datasetIds],
+      evalReportId: report.evalReportId,
+      reportDigest: report.reportDigest,
+      createdAt: this.now().toISOString(),
+      previousGenerationId: previous,
+      authorization: {
+        kind: 'receipt',
+        action: 'promote',
+        stateSeq: next.stateSeq + 1,
+        termsDigest: approval.termsDigest,
+        receiptPayloadDigest: approval.receiptPayloadDigest,
+        signerId: approval.signerId,
+        decidedBy: approval.decidedBy,
+      },
+      reviewStatus: 'ok',
+      reviewReasons: [],
+    };
+    next.generations.push(gen);
+    this.activate(next, gen, 'promote', approval.receiptPayloadDigest);
+    this.commit(next);
+    return {
+      generation: structuredClone(gen),
+      previousGenerationId: previous,
+      stateSeq: next.stateSeq,
+      termsDigest: approval.termsDigest,
+      receiptPayloadDigest: approval.receiptPayloadDigest,
+    };
+  }
+
+  // -- rollback --------------------------------------------------------------
+
+  private resolveRollbackTarget(targetGenerationId: string): { active: ForgeModelGeneration; target: ForgeModelGeneration } {
+    const { active } = this.requireActive();
+    const target = this.state.generations.find((g) => g.generationId === targetGenerationId);
+    if (!target) {
+      throw new ForgeError(GENERATION_NOT_FOUND_CODE, `Target generation '${targetGenerationId}' is not in history.`, 404);
+    }
+    if (target.generationId === active.generationId) {
+      throw new ForgeError(FORGE_GENERATION_ALREADY_ACTIVE_CODE, `Generation '${targetGenerationId}' is already active.`, 409);
+    }
+    const authorized =
+      target.authorization.kind === 'bootstrap' ||
+      (isSha256Hex(target.authorization.receiptPayloadDigest) &&
+        this.state.usedReceiptDigests.includes(target.authorization.receiptPayloadDigest));
+    if (!authorized) {
+      throw new ForgeError(FORGE_GENERATION_NOT_AUTHORIZED_CODE, `Generation '${targetGenerationId}' was never authorized.`, 409);
+    }
+    if (target.reviewStatus === 'review_required') {
       throw new ForgeError(
-        NO_TRUSTED_SIGNERS_CONFIGURED_CODE,
-        'Trusted signer public keys must be configured before rolling back a model generation.',
-        403,
+        FORGE_GENERATION_REVIEW_REQUIRED_CODE,
+        `Generation '${targetGenerationId}' requires review: ${target.reviewReasons.join('; ')}`,
+        409,
       );
     }
-    const active = this.getActiveGeneration();
-    const target = this.state.generations.find((g) => g.generationId === params.targetGenerationId);
-    if (!target) {
-      throw new ForgeError('GENERATION_NOT_FOUND', `Target generation '${params.targetGenerationId}' not found.`, 404);
+    const suite = this.state.suites[target.suiteDigest];
+    if (!suite || !verifyFrozenSelfForgeSuite(suite)) {
+      throw new ForgeError(FORGE_STATE_INVALID_CODE, `Suite of generation '${targetGenerationId}' does not verify.`, 500);
     }
-    if (!params.decisionReceipt) {
-      throw new ForgeError('DECISION_RECEIPT_REQUIRED', 'Human DecisionReceipt is required for model rollback.', 403);
+    if (target.evalReportId) {
+      const report = this.reports.resolve(target.evalReportId);
+      if (report.reportDigest !== target.reportDigest || report.candidate.artifactDigest !== target.artifactDigest) {
+        throw new ForgeError(EVAL_REPORT_TAMPERED_CODE, `Evidence of generation '${targetGenerationId}' no longer matches.`, 409);
+      }
     }
-    const expectedTermsDigest = computeRollbackTermsDigest({
+    return { active, target: structuredClone(target) };
+  }
+
+  previewRollback(targetGenerationId: string): { target: ForgeModelGeneration; terms: SelfForgeApprovalTerms; termsDigest: string } {
+    const { active, target } = this.resolveRollbackTarget(targetGenerationId);
+    const terms: SelfForgeApprovalTerms = {
+      domain: SELFFORGE_TERMS_DOMAIN,
+      action: 'rollback',
+      stateSeq: this.state.stateSeq,
       activeGenerationId: active.generationId,
       targetGenerationId: target.generationId,
-      targetArtifactDigest: target.artifactDigest,
-    });
-    const receiptCheck = verifyDecisionReceipt(params.decisionReceipt, {
-      trustedPublicKeys: params.trustedPublicKeys,
-      requireTrustedSigner: true,
-      expectedTermsDigest,
-    });
-    if (!receiptCheck.valid || params.decisionReceipt.payload.decision !== 'approved') {
-      throw new ForgeError(
-        'DECISION_RECEIPT_INVALID',
-        `Rollback receipt verification failed: ${receiptCheck.reason ?? 'not approved'}`,
-        403,
-      );
-    }
+      artifactDigest: target.artifactDigest,
+      profileDigest: target.profileDigest,
+      tokenizerDigest: target.tokenizerDigest,
+      templateDigest: target.templateDigest,
+      suiteDigest: target.suiteDigest,
+      runId: target.runId,
+      evalReportId: target.evalReportId,
+      reportDigest: target.reportDigest,
+      approveTokenizerChange: false,
+      approveTemplateChange: false,
+    };
+    return { target, terms, termsDigest: computeSelfForgeTermsDigest(terms) };
+  }
 
-    this.state.activeGenerationId = target.generationId;
-    this.persist();
-    return { ...target };
+  /** Re-activates a previously authorized generation; the current one stays in history. */
+  rollback(input: SelfForgeRollbackInput): SelfForgeActivationResult {
+    if (!input.trustedPublicKeys || input.trustedPublicKeys.length === 0) {
+      throw new ForgeError(NO_TRUSTED_SIGNERS_CONFIGURED_CODE, 'Trusted signer public keys must be configured before rolling back a model generation.', 403);
+    }
+    const { target, terms } = this.previewRollback(String(input.targetGenerationId ?? ''));
+    const approval = this.verifyApproval('rollback', terms, input.decisionReceipt, input.trustedPublicKeys);
+    const next = cloneState(this.state);
+    const previous = next.activeGenerationId;
+    const stored = next.generations.find((g) => g.generationId === target.generationId);
+    if (!stored) throw new ForgeError(GENERATION_NOT_FOUND_CODE, 'Rollback target vanished.', 500);
+    this.activate(next, stored, 'rollback', approval.receiptPayloadDigest);
+    this.commit(next);
+    return {
+      generation: structuredClone(stored),
+      previousGenerationId: previous,
+      stateSeq: next.stateSeq,
+      termsDigest: approval.termsDigest,
+      receiptPayloadDigest: approval.receiptPayloadDigest,
+    };
+  }
+
+  // -- withdrawal ------------------------------------------------------------
+
+  /**
+   * Marks every generation trained on any of `datasetIds` as `review_required` and records the
+   * datasets as withdrawn: candidates from runs on those datasets are blocked at the gate and
+   * flagged generations cannot be rollback targets. Does not deactivate the active generation.
+   */
+  flagGenerationsForDatasets(
+    datasetIds: readonly string[],
+    reason: string,
+  ): { flaggedGenerationIds: string[]; activeGenerationFlagged: boolean } {
+    const ids = [...new Set((Array.isArray(datasetIds) ? datasetIds : []).filter((d): d is string => typeof d === 'string' && d.length > 0))];
+    if (ids.length === 0) throw new ForgeError('FORGE_INVALID_DATASET_IDS', 'At least one dataset id is required.', 400);
+    const why = typeof reason === 'string' && reason.trim() ? reason.trim() : 'dataset withdrawn';
+    const next = cloneState(this.state);
+    const at = this.now().toISOString();
+    for (const datasetId of ids) {
+      if (!next.withdrawnDatasets.some((w) => w.datasetId === datasetId)) {
+        next.withdrawnDatasets.push({ datasetId, reason: why, flaggedAt: at });
+      }
+    }
+    const flagged: string[] = [];
+    for (const g of next.generations) {
+      const hits = g.datasetIds.filter((d) => ids.includes(d));
+      if (hits.length === 0) continue;
+      g.reviewStatus = 'review_required';
+      const note = `${why} (dataset ${hits.join(', ')})`;
+      if (!g.reviewReasons.includes(note)) g.reviewReasons.push(note);
+      flagged.push(g.generationId);
+    }
+    this.commit(next);
+    return { flaggedGenerationIds: flagged, activeGenerationFlagged: flagged.includes(next.activeGenerationId ?? '') };
   }
 }
