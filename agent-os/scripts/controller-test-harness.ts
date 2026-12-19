@@ -8,8 +8,9 @@
  *    (masking, select) are actually executed against a small DOM shim in a `vm` context, so the
  *    masking count and the select change events are produced by the driver's own code.
  *  - `bootControllerPanel()` — boots the REAL Panel server and transparently pairs the operator
- *    (one-time pairing code from Panel stdout → `POST /api/workbench/operator/pair` → cookie) or uses
- *    the legacy `<meta name="agent-os-operator-token">` header when a route answers 403.
+ *    (one-time pairing code from Panel stdout → `POST /api/workbench/operator/pair` → session secret in
+ *    the JSON body → `X-Agent-OS-Operator-Session` header with a same-origin `Origin`, exactly like the
+ *    Workbench page) when a route answers 403.
  */
 
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -561,8 +562,8 @@ export interface ControllerPanel {
   request(method: string, path: string, body?: unknown): Promise<PanelResponse>;
   /** Low-level request without retry (for timing). */
   raw(method: string, path: string, body?: unknown): Promise<PanelResponse>;
-  /** Whether an operator factor was needed and obtained (`cookie` / `header` / `none`). */
-  operatorFactor(): 'cookie' | 'header' | 'none';
+  /** Whether an operator factor was needed and obtained (`session` header / `none`). */
+  operatorFactor(): 'session' | 'none';
   stop(): Promise<void>;
 }
 
@@ -635,39 +636,27 @@ export async function bootControllerPanel(options: { port?: number; env: Record<
     await new Promise((r) => setTimeout(r, 200));
   }
 
-  let cookie = '';
-  let tokenHeader = '';
-  let factor: 'cookie' | 'header' | 'none' = 'none';
+  let operatorSession = '';
+  let factor: 'session' | 'none' = 'none';
 
   // Same-origin requests, exactly like the Workbench page (the operator factor needs a same-origin Origin).
   const origin = `http://127.0.0.1:${port}`;
   const headers = (): Record<string, string> => ({
     Origin: origin,
-    ...(cookie ? { Cookie: cookie } : {}),
-    ...(tokenHeader ? { 'x-agent-os-operator-token': tokenHeader } : {}),
+    ...(operatorSession ? { 'X-Agent-OS-Operator-Session': operatorSession } : {}),
   });
 
   async function obtainFactor(): Promise<boolean> {
-    // 1. One-time pairing code printed by the Panel (`.../workbench/pair#code=<code>`).
+    // One-time pairing code printed by the Panel (`.../workbench/pair#code=<code>`); the pairing POST
+    // returns the per-boot operator session secret once, in its JSON body (no cookie is ever set).
     const codes = [...out.matchAll(/\/workbench\/pair#code=([A-Za-z0-9_~.-]+)/g)].map((m) => m[1]!);
     for (const code of codes.reverse()) {
       const r = await panelHttp(port, 'POST', '/api/workbench/operator/pair', { code }, { Origin: origin });
-      const c = r.setCookie.map((s) => s.split(';')[0]).filter(Boolean).join('; ');
-      if (r.status >= 200 && r.status < 300 && c) {
-        cookie = c;
-        factor = 'cookie';
+      if (r.status === 200 && typeof r.json.operatorSession === 'string') {
+        operatorSession = r.json.operatorSession;
+        factor = 'session';
         return true;
       }
-    }
-    // 2. Legacy in-page operator token meta tag.
-    const page = await panelHttp(port, 'GET', '/workbench/', undefined, {});
-    const m = /name="agent-os-operator-token"\s+content="([^"]+)"/.exec(page.text);
-    if (m) {
-      tokenHeader = m[1]!;
-      const c = page.setCookie.map((s) => s.split(';')[0]).filter(Boolean).join('; ');
-      if (c) cookie = c;
-      factor = 'header';
-      return true;
     }
     return false;
   }

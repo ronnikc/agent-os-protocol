@@ -275,7 +275,7 @@ async function main(): Promise<void> {
       panel = bootPanel(port, panelEnv);
       await waitForPanel(port, panel);
       // Operator factor: pages never carry it; pair with the code from the Panel's own stdout.
-      const pairOperatorCookie = async (child: PanelChild): Promise<string> => {
+      const pairOperatorSession = async (child: PanelChild): Promise<string> => {
         for (const page of ['/', '/workbench/']) {
           const res = await fetch(`http://127.0.0.1:${port}${page}`);
           assert.equal(res.status, 200, `${page} served`);
@@ -286,13 +286,15 @@ async function main(): Promise<void> {
         const code = await readPairCode(child);
         const paired = await api(port, 'POST', '/api/workbench/operator/pair', { code }, { Origin: `http://127.0.0.1:${port}` });
         assert.equal(paired.status, 200, paired.text);
-        const cookie = /agent_os_op=(aosop_[0-9a-f]{64})/.exec(paired.headersSetCookie ?? '');
-        assert.ok(cookie, `pairing sets the operator cookie: ${paired.headersSetCookie}`);
-        assert.equal(paired.text.includes(cookie[1]) || paired.text.includes(code), false, 'pairing response body carries no secret');
-        return cookie[1];
+        assert.equal((paired.headersSetCookie ?? '').includes('agent_os_op'), false, 'pairing sets no operator cookie (cookies leak across loopback ports)');
+        const secret = typeof paired.json.operatorSession === 'string' ? paired.json.operatorSession : '';
+        assert.match(secret, /^aosop_[0-9a-f]{64}$/, `pairing returns the operator session secret once: ${paired.text.slice(0, 200)}`);
+        assert.notEqual(secret, code, 'session secret is distinct from the pairing code');
+        assert.equal(paired.text.includes(code), false, 'pairing response never echoes the code');
+        return secret;
       };
-      let opToken = await pairOperatorCookie(panel);
-      let opHeaders = (): Record<string, string> => ({ Cookie: `agent_os_op=${opToken}`, Origin: `http://127.0.0.1:${port}` });
+      let opToken = await pairOperatorSession(panel);
+      let opHeaders = (): Record<string, string> => ({ 'X-Agent-OS-Operator-Session': opToken, Origin: `http://127.0.0.1:${port}` });
       const statusLeakCheck = await api(port, 'GET', '/api/isolation/proxy/status');
       assert.equal(statusLeakCheck.text.includes(opToken), false, 'operator token must NEVER appear in /api/isolation/proxy/status');
       const sessLeakCheck = await api(port, 'GET', '/api/controllers/sessions');
@@ -309,7 +311,7 @@ async function main(): Promise<void> {
         }
       };
       scanDirForToken(userDataDir);
-      // Human-side requests carry the paired operator cookie + same Origin by default; pass explicit
+      // Human-side requests carry the paired operator session header + same Origin by default; pass explicit
       // headers (e.g. `{}`) to act as a non-operator local process.
       const post = (path: string, body?: unknown, headers?: Record<string, string>) => api(port, 'POST', path, body ?? {}, headers ?? opHeaders());
       const get = (path: string, headers?: Record<string, string>) => api(port, 'GET', path, undefined, headers);
@@ -658,9 +660,9 @@ async function main(): Promise<void> {
       panel = bootPanel(port, panelEnv);
       await waitForPanel(port, panel);
       const oldOpHeaders = opHeaders();
-      opToken = await pairOperatorCookie(panel);
-      opHeaders = () => ({ Cookie: `agent_os_op=${opToken}`, Origin: `http://127.0.0.1:${port}` });
-      assert.notEqual(opHeaders().Cookie, oldOpHeaders.Cookie, 'operator session secret rotates on Panel restart');
+      opToken = await pairOperatorSession(panel);
+      opHeaders = () => ({ 'X-Agent-OS-Operator-Session': opToken, Origin: `http://127.0.0.1:${port}` });
+      assert.notEqual(opHeaders()['X-Agent-OS-Operator-Session'], oldOpHeaders['X-Agent-OS-Operator-Session'], 'operator session secret rotates on Panel restart');
       expectErr(await post(`/api/controllers/session/${id2}/handback`, {}, oldOpHeaders), 403, 'CONTROLLER_OPERATOR_TOKEN_REQUIRED', 'pre-restart operator token rejected');
       const after = await get('/api/controllers/sessions?page=1&page_size=50');
       const byId = new Map((after.json.data as Array<{ sessionId: string; status: string; grantActive: boolean }>).map((s) => [s.sessionId, s]));

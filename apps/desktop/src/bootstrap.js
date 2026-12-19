@@ -24,18 +24,20 @@ async function bootDesktop() {
     }
     const info = await invoke('get_sidecar_info');
     if (info && info.panelPort && info.token) {
-      // One-shot operator pairing code (human-presence factor for the isolation controllers). The
-      // Panel consumes it once on this desktop-token-authenticated load and sets an HttpOnly cookie.
+      // One-shot operator pairing code (human-presence factor for the isolation controllers). It goes
+      // in the URL FRAGMENT, which is never sent to the Panel, logs or referrers: the legacy Panel page
+      // POSTs it once and keeps the returned operator session secret in the Panel origin's
+      // localStorage (no cookie: cookies are not port-isolated across 127.0.0.1 ports).
       let pair = null;
       try {
         pair = await invoke('take_operator_pair_code');
       } catch {
         pair = null;
       }
-      const pairParam = typeof pair === 'string' && pair ? `&pair=${encodeURIComponent(pair)}` : '';
+      const pairFragment = typeof pair === 'string' && pair ? `#operatorPair=${encodeURIComponent(pair)}` : '';
       // Keep legacy panel as the default landing surface until installed Workbench verification passes.
       window.location.replace(
-        `http://127.0.0.1:${info.panelPort}/?token=${encodeURIComponent(info.token)}&desktop=1${pairParam}`,
+        `http://127.0.0.1:${info.panelPort}/?token=${encodeURIComponent(info.token)}&desktop=1${pairFragment}`,
       );
       return;
     }

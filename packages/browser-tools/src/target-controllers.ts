@@ -507,6 +507,38 @@ const MAX_FIELD_CHARS = 2_048;
 const MAX_ARGS = 128;
 const MAX_RESULT_SUMMARY_CHARS = 4_000;
 const MAX_AUDIT_SUMMARY_CHARS = 240;
+/**
+ * Allowlist updates can be made without the operator factor (narrowing), so they are audit "noise"
+ * as far as eviction goes: they live in their own bounded share of the ring and are always evicted
+ * before any other entry. Session lifecycle entries (`controller: 'system'`: start, takeover,
+ * handback, kill, Lite confirm, connectivity) are evicted only after every non-system entry.
+ */
+const ALLOWLIST_AUDIT_ACTION = 'allowlist_updated';
+const MAX_ALLOWLIST_AUDIT_ENTRIES = 100;
+
+/** Same entries regardless of order (lists are already normalized and de-duplicated). */
+function sameEntries(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  const have = new Set(b);
+  return a.every((v) => have.has(v));
+}
+
+/** Bounded audit ring: evict allowlist noise first, then agent/controller steps, lifecycle last. */
+function trimAuditRing(audit: Array<{ controller: string; action: string }>, maxEntries: number): void {
+  const noiseCap = Math.max(1, Math.min(MAX_ALLOWLIST_AUDIT_ENTRIES, Math.floor(maxEntries / 4)));
+  let noise = 0;
+  for (const step of audit) if (step.action === ALLOWLIST_AUDIT_ACTION) noise += 1;
+  while (noise > noiseCap) {
+    audit.splice(audit.findIndex((step) => step.action === ALLOWLIST_AUDIT_ACTION), 1);
+    noise -= 1;
+  }
+  while (audit.length > maxEntries) {
+    let idx = noise > 0 ? audit.findIndex((step) => step.action === ALLOWLIST_AUDIT_ACTION) : -1;
+    if (idx >= 0) noise -= 1;
+    else idx = audit.findIndex((step) => step.controller !== 'system');
+    audit.splice(idx >= 0 ? idx : 0, 1);
+  }
+}
 const REVOKED_GRANT_MEMORY = 64;
 const SCREENSHOT_MIME_TYPES = new Set<ScreenshotMimeType>(['image/png', 'image/jpeg', 'image/webp']);
 
@@ -1880,7 +1912,7 @@ export class UnifiedTargetControllerManager {
       expiresAt: nowIso(nowMs + s.auditRetentionMs),
     };
     s.audit.push(step);
-    if (s.audit.length > this.maxAuditEntries) s.audit.splice(0, s.audit.length - this.maxAuditEntries);
+    trimAuditRing(s.audit, this.maxAuditEntries);
     this.touch(s);
     return step;
   }
@@ -2230,6 +2262,9 @@ export class UnifiedTargetControllerManager {
       throw new TargetControllerError(COMPUTER_APP_NOT_ALLOWLISTED_CODE, 'appAllowlist cannot be empty while the computer controller is enabled.', 400);
     }
     if (s.controllers.includes('browser') && nextOrigins.length === 0) invalid('allowedOrigins cannot be empty while the browser controller is enabled.');
+    // A no-op update (same entries) changes nothing: no audit entry, no cancelled confirmations, no
+    // persistence write. Otherwise a factor-less caller could flood the audit ring with no-ops.
+    if (sameEntries(nextApps, s.appAllowlist) && sameEntries(nextOrigins, s.allowedOrigins)) return this.toView(s);
     s.appAllowlist = nextApps;
     s.allowedOrigins = nextOrigins;
     if (s.browserSession) {

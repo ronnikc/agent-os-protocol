@@ -103,7 +103,7 @@ function PairInstructions() {
   );
 }
 
-/** Whether this browser holds the operator session cookie (`null` while unknown). */
+/** Whether this browser holds a current operator session (`null` while unknown). A stale stored secret is cleared. */
 export function useOperatorStatus(): { paired: boolean | null; refresh: () => Promise<void> } {
   const [paired, setPaired] = useState<boolean | null>(null);
   const seq = useRef(0);

@@ -159,34 +159,55 @@ The Live Viewport's target controllers (`/api/controllers/*`) separate **agent**
 under a server-minted grant) from **human-only** decisions. Human-only mutations are
 `POST /api/controllers/session/start`, Lite `…/confirm`, `…/handback`, allowlist **widening**
 (`…/allowlist` that adds any app or origin) and `DELETE …/audit`. Take Over, Emergency Kill and
-allowlist narrowing only reduce agent privilege and never need the factor.
+allowlist narrowing only reduce agent privilege and never need the factor (narrowing without the
+factor is rate limited, see below).
 
 **Threat model.** Agents run as the same OS user as the Panel and can reach its loopback API with
-any HTTP client, forging `Host`, `Origin` and `Sec-Fetch-Site`. Before this sprint the factor was a
-token injected into a `<meta>` tag of the unauthenticated `/` and `/workbench/*` pages, so any local
-process could `GET /`, read it and hand a session back to itself; the DecisionReceipt alternative was
-replayable forever; and allowlist widening and audit deletion had no factor at all.
+any HTTP client, forging `Host`, `Origin` and `Sec-Fetch-Site`. They can also run their own HTTP
+server on another loopback port (an app preview, a dev server) that the human's browser visits.
+Before this sprint the factor was a token injected into a `<meta>` tag of the unauthenticated `/` and
+`/workbench/*` pages, so any local process could `GET /`, read it and hand a session back to itself;
+the DecisionReceipt alternative was replayable forever; and allowlist widening and audit deletion had
+no factor at all. A first fix carried the factor in an HttpOnly `SameSite=Strict` cookie; that is
+**not** safe on loopback: cookies are not port-isolated (RFC 6265 §8.5) and every `127.0.0.1` port
+is same-site, so the browser sent the cookie to an agent's server on `127.0.0.1:<other port>`, which
+replayed it from a non-browser client with a forged `Origin`. `Origin` / `Sec-Fetch-Site` checks
+only constrain browsers. The Panel therefore sets **no operator cookie at all**.
 
 **What a human mutation needs now** — one of:
 
-1. **A paired operator browser.** At boot the Panel mints a single-use pairing code (10 minute TTL,
-   `aosop_` + 128 random bits) and prints
+1. **A paired operator session (request header).** At boot the Panel mints a single-use pairing
+   code (10 minute TTL, `aosop_` + 128 random bits) and prints
    `http://127.0.0.1:<port>/workbench/pair#code=<code>` to **its own stdout only** — never to an HTTP
    response, the Panel log, disk or `process.env`. The code is in the URL fragment, so it never
    reaches the server's request line, proxies or `Referer`. The pair page reads the fragment, strips
    it with `history.replaceState`, and POSTs it once to `POST /api/workbench/operator/pair` (loopback
    Host, `Origin` equal to `http://<Host>`, `Sec-Fetch-Site: same-origin` when sent; strict body).
-   The Panel consumes the code (constant-time compare) and sets
-   `agent_os_op=<per-boot secret>; HttpOnly; SameSite=Strict; Path=/`. The secret is distinct from
-   the code and rotates on every Panel start. Each human mutation then needs that cookie (constant
-   time) **and** a loopback `Host` **and** an `Origin` exactly equal to `http://<Host>` **and**, when
-   present, `Sec-Fetch-Site: same-origin`. A new link is printed by restarting the Panel or, on
-   macOS/Linux, `kill -USR2 <panel pid>` (the old code dies). No HTTP endpoint mints a code.
-   `GET /api/workbench/operator/status` tells the page whether it is paired and never returns a secret.
+   The Panel consumes the code (constant-time compare) and returns the per-boot operator session
+   secret (`aosop_` + 256 random bits, distinct from the code, rotated on every Panel start) **once,
+   in that response's JSON body** (`Cache-Control: no-store`). No other endpoint ever returns it, and
+   it never appears in an error body, log line or status response. The page stores it in
+   origin-scoped `localStorage` (`agent-os:operator-session:v1`); the origin includes the port, so a
+   page served from another loopback port cannot read it. The Workbench's `fetchJson` sends it as the
+   `X-Agent-OS-Operator-Session` request header on **same-origin requests only** (never to another
+   origin). Each human mutation then needs that header (constant-time compare) **and** a loopback
+   `Host` **and** an `Origin` exactly equal to `http://<Host>` **and**, when present,
+   `Sec-Fetch-Site: same-origin` (browser-side defence in depth; the secret is the factor). A cookie
+   alone authorizes nothing. `GET /api/workbench/operator/status` says whether the header the request
+   carries is current (never returns a secret); the Workbench clears a stale stored secret when it
+   answers `paired: false` (for example after a Panel restart).
+   **Re-pairing.** Restart the Panel, or on macOS/Linux `kill -USR2 <panel pid>`: a fresh link is
+   printed to the terminal, which supersedes only the previous **unused** code. Re-issue is rate
+   limited (one per 30 seconds; extra signals are ignored and the previous link stays valid) and
+   never rotates or revokes the session secret already held by paired browsers. No HTTP endpoint
+   mints a code.
 2. **A trusted-signer DecisionReceipt bound to a fresh server nonce.** `POST
    /api/controllers/operator/nonce` returns a single-use nonce (5 minute TTL; readable by anyone on
-   loopback, it authorizes nothing). The receipt's `payload.request_id` must be that nonce and its
-   `terms_digest` must equal `sha256("agent-os-controller-operator-auth-v2:" +
+   loopback, it authorizes nothing). Issuance is rate limited per client (token bucket: burst 20,
+   then one every 2 seconds) and the live-nonce store (1024) is never evicted to make room: when
+   either limit is hit the answer is `429 OPERATOR_NONCE_RATE_LIMITED` with `Retry-After`, so a local
+   process cannot flush the nonce a human is about to sign. The receipt's `payload.request_id` must be
+   that nonce and its `terms_digest` must equal `sha256("agent-os-controller-operator-auth-v2:" +
    canonicalJson({action, sessionId, nonce, confirmationId?, requestDigest?}))` where `action` is
    `session_start | confirm | handback | allowlist | audit_delete`, `confirmationId` binds a Lite
    confirm to one confirmation, and `requestDigest` (`sha256(canonicalJson(body without
@@ -197,23 +218,37 @@ replayable forever; and allowlist widening and audit deletion had no factor at a
    self-chosen nonce is refused with `403 CONTROLLER_OPERATOR_TOKEN_REQUIRED`. Helpers:
    `operatorAuthTermsDigest` / `operatorRequestDigest` in `agent-os/scripts/panel-routes/operator-auth.ts`.
 
+**Allowlist narrowing and the audit trail.** Narrowing needs no factor, so it must not be usable to
+destroy evidence or cancel the human's pending decisions. A no-op update (same entries) changes
+nothing: no audit entry, no cancelled Lite confirmation, no state write. Factor-less narrowing is
+rate limited per session (burst 10, then one every 5 seconds; `429
+CONTROLLER_ALLOWLIST_RATE_LIMITED`). In the per-session audit ring (2000 entries) `allowlist_updated`
+entries live in their own bounded share (at most 100) and are always evicted first; session
+lifecycle entries (start, take over, hand back, kill, Lite confirm, connectivity) are evicted only
+after every controller step.
+
 **Desktop app.** The Tauri shell already reads the private sidecar stdout pipe for the
 `AGENT_OS_READY` handshake. In desktop mode the Panel puts the pairing code there
 (`operatorPairCode`) and prints no browser link. The shell strips the code from the stored handshake
-(`get_sidecar_info` never returns it), hands it once to the bundled bootstrap page
-(`take_operator_pair_code`), and the bootstrap passes it on the desktop-token-authenticated first page
-load (`/?token=…&pair=…`). The Panel consumes it once and answers with the `Set-Cookie` header only.
-The desktop session token alone is **not** the human factor (CLIs may hold it).
+(`get_sidecar_info` never returns it, nor any env var), hands it once to the bundled bootstrap page
+(`take_operator_pair_code`), and the bootstrap navigates to the desktop-token-authenticated first page
+load with the code in the URL **fragment** (`/?token=…&desktop=1#operatorPair=…`; never sent to the
+Panel). The legacy Panel page (`agent-os-panel/lib/operator-pairing.js`) strips the fragment, POSTs
+the code once and stores the returned secret in the Panel origin's `localStorage`, where the Workbench
+(same origin) uses it. The code is single use; the desktop session token alone is **not** the human
+factor (CLIs may hold it).
 
-**Residual risk (honest).** This raises the bar from "any local HTTP GET" to "read the human's
+**Residual risk (honest).** This raises the bar from "any local HTTP request" to "read the human's
 terminal or browser profile". A same-user process that can read the Panel's terminal output
 (scrollback, a `tmux`/`screen` log, a systemd/journald unit for the tray service, a redirected
-stdout file), the browser's cookie store, or the Panel's memory can still pair or reuse the cookie,
-and so can a same-user process with `ptrace` rights. Pair from the terminal you control, do not
-redirect the Panel's stdout to files agents can read, and run agents under OS-level isolation (a
-separate user, container or the OS sandbox) when that matters. A process that can signal the Panel
-can also invalidate an unused code with `SIGUSR2` (denial of service only; it cannot read the new code
-from the terminal unless it can already read the terminal).
+stdout file), the browser profile's `localStorage` on disk, or the Panel's memory can still pair or
+reuse the secret, and so can a same-user process with `ptrace` rights. Pair from the terminal you
+control, do not redirect the Panel's stdout to files agents can read, and run agents under OS-level
+isolation (a separate user, container or the OS sandbox) when that matters. A process that can
+signal the Panel can supersede an unused code with `SIGUSR2` at most once per 30 seconds (denial of
+service of an unused link only; it cannot read the new code unless it can already read the terminal,
+and it never unpairs a paired browser). A local process can also exhaust the nonce and narrowing
+rate limits (denial of service of the receipt path, never a bypass).
 
 ## Reporting a vulnerability
 

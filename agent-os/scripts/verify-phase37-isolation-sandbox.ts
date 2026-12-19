@@ -914,9 +914,10 @@ async function main(): Promise<void> {
         const origin = `http://127.0.0.1:${port}`;
         const paired = await api(port, 'POST', '/api/workbench/operator/pair', { code }, { Origin: origin });
         assert.equal(paired.status, 200, paired.text);
-        const cookie = /agent_os_op=(aosop_[0-9a-f]{64})/.exec(paired.setCookie)?.[1];
-        assert.ok(cookie, 'operator cookie');
-        const op = { Cookie: `agent_os_op=${cookie}`, Origin: origin };
+        const secret = typeof paired.json.operatorSession === 'string' ? paired.json.operatorSession : '';
+        assert.match(secret, /^aosop_[0-9a-f]{64}$/, 'operator session secret returned once by the pairing POST');
+        assert.equal(paired.setCookie.includes('agent_os_op'), false, 'pairing sets no operator cookie');
+        const op = { 'X-Agent-OS-Operator-Session': secret, Origin: origin };
         const start = (body: Record<string, unknown>) => api(port, 'POST', '/api/controllers/session/start', { controllers: ['terminal'], mode: 'native', targetBackend: 'local-os-sandbox', ...body }, op);
 
         const notAllowed = await start({ proxyScopes: ['https://evil.example.com'] });
