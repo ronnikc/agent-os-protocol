@@ -13,3 +13,5 @@ export * from './self-improve-eval.js';
 export * from './ablation-runner.js';
 export * from './security-recall-benchmark.js';
 export * from './invariant-patch-verifier.js';
+export * from './defensive-red-blue-preset.js';
+export * from './formal-invariant-verifier.js';

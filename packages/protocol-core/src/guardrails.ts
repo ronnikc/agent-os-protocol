@@ -78,6 +78,11 @@ const REDACTION_RULES: SecretRule[] = [
     replace: '[REDACTED:npm_token]',
   },
   {
+    category: 'xai_api_key',
+    pattern: /\bxai-[A-Za-z0-9_-]{16,}\b/g,
+    replace: '[REDACTED:xai_api_key]',
+  },
+  {
     category: 'operator_token',
     pattern: /\baosop_[0-9A-Fa-f]{24,}\b/g,
     replace: '[REDACTED:operator_token]',

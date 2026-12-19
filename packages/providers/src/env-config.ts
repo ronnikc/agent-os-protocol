@@ -39,6 +39,13 @@ const CONVENTIONS: Record<string, ProviderEnvConvention> = {
     modelEnv: 'GEMINI_MODEL',
     defaultModel: 'gemini-2.5-flash',
   },
+  'xai-compatible': {
+    apiKeyEnv: 'XAI_API_KEY',
+    baseUrlEnv: 'XAI_BASE_URL',
+    modelEnv: 'XAI_MODEL',
+    defaultModel: 'grok-4',
+    defaultBaseUrl: 'https://api.x.ai/v1',
+  },
   'unsloth-local': {
     apiKeyEnv: 'UNSLOTH_AUTH_TOKEN',
     baseUrlEnv: 'UNSLOTH_BASE_URL',
