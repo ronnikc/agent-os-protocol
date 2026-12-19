@@ -3,9 +3,14 @@
 
 /**
  * Sprint 28.3.0 Verification Gate (`AO-28D`):
- * Live Concordium PLL Escrow Transport (`ConcordiumPllEscrowTransport`),
+ * Offline Concordium PLL-Ready Escrow Transport (`ConcordiumPllEscrowTransport`),
  * Fizzl `/delivery/:tx` SSRF Guard, Daily Mainnet `{"FZDL":1,...}` Anchor Memo Verification,
  * & Deterministic Offline Replay Fixture Verification.
+ *
+ * NOTE: Concordium Protocol-Level Locking (PLL) is not yet live on mainnet
+ * (`PROTOCOL_LEVEL_ESCROW_MODE = 'pll-ready-no-custom-contract'`). This script runs
+ * 100% offline mocked stubs and deterministic replay fixtures; the legacy filename and
+ * `verify-live-pll-and-fizzl` script alias are retained for backward compatibility.
  */
 
 import assert from 'node:assert/strict';
@@ -29,7 +34,7 @@ import {
 } from '@agent-os-protocol/concordium-commerce';
 
 async function main() {
-  console.log('\n=== Sprint 28.3.0 — Live Concordium PLL Escrow & Fizzl /delivery/:tx Harness (AO-28D) ===');
+  console.log('\n=== Sprint 28.3.0 — Offline Concordium PLL-Ready Escrow Stub & Fizzl /delivery/:tx Replay (AO-28D) ===');
 
   const fixturePath = join(process.cwd(), 'spec/v1.2/vectors/fizzl-live-delivery-replay.json');
   const fixture = JSON.parse(readFileSync(fixturePath, 'utf8')) as {

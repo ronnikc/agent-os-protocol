@@ -20,3 +20,4 @@ export * from './harness-context-guard.js';
 export * from './harness-turn-controller.js';
 export * from './soc-mcp-server.js';
 export * from './unified-mcp-gateway.js';
+export * from './local-tool-harness.js';

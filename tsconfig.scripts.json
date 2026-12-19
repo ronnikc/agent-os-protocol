@@ -117,6 +117,7 @@
     "agent-os/scripts/verify-phase37-workbench-packaging.ts",
     "agent-os/scripts/verify-phase37-workbench-publish.ts",
     "agent-os/scripts/verify-phase37-workbench.ts",
+    "agent-os/scripts/verify-phase37-forge-harness.ts",
     "examples/verifiable-approvals/**/*.ts"
   ]
 }
