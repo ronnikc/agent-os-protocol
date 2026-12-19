@@ -12,6 +12,8 @@ import {
   listFeastDistillationPairs,
   listRedBlueFindings,
   listRedBlueTargets,
+  materializeFeastDistillationDataset,
+  reportFeastLocalOutcome,
   requestFeastEscalation,
   reviewRedBlueFinding,
   saveFeastRoutingPolicy,
@@ -317,6 +319,7 @@ export function SwarmFeast({ workspaceDir }: { workspaceDir?: string }) {
   const [escalationLocalAttempt, setEscalationLocalAttempt] = useState('');
   const [lastEscalation, setLastEscalation] = useState<FeastEscalationResponse | null>(null);
   const [lastEscalationHadAttempt, setLastEscalationHadAttempt] = useState(false);
+  const [localOutcomeSent, setLocalOutcomeSent] = useState(false);
   const [confirmEscalateOpen, setConfirmEscalateOpen] = useState(false);
   const [captureFormat, setCaptureFormat] = useState<'sft' | 'dpo'>('sft');
   const [captureMethod, setCaptureMethod] = useState<'human-review' | 'tests-passed' | 'verifier'>('human-review');
@@ -523,7 +526,8 @@ export function SwarmFeast({ workspaceDir }: { workspaceDir?: string }) {
   const retriesNum = Number(escalationRetries);
   const costNum = Number(escalationCost);
   const escalationErrors: string[] = [];
-  if (!/^\d+$/.test(escalationRetries) || retriesNum > 1000) escalationErrors.push('Retries so far must be a whole number (0–1000).');
+  // The retry count is a plan-only what-if: executions use the server-side stall count.
+  if (!escalationExecute && (!/^\d+$/.test(escalationRetries) || retriesNum > 1000)) escalationErrors.push('Retries so far must be a whole number (0–1000).');
   if (!Number.isFinite(costNum) || costNum < 0 || costNum > 1000 || escalationCost.trim() === '') escalationErrors.push('Estimated cost must be a number between 0 and 1000.');
   if (escalationExecute && !escalationTask.trim()) escalationErrors.push('Describe the task to send when executing.');
 
@@ -537,7 +541,7 @@ export function SwarmFeast({ workspaceDir }: { workspaceDir?: string }) {
       const res = await requestFeastEscalation({
         workspaceId: policy.workspaceId,
         role: escalationRole,
-        retriesSoFar: retriesNum,
+        ...(escalationExecute ? {} : { retriesSoFar: retriesNum }),
         inputClass: escalationInputClass,
         estimatedCostUsd: costNum,
         ...(escalationProvider ? { preferredFrontierProvider: escalationProvider } : {}),
@@ -547,6 +551,7 @@ export function SwarmFeast({ workspaceDir }: { workspaceDir?: string }) {
           : {}),
       });
       setLastEscalation(res);
+      setLocalOutcomeSent(false);
       setLastEscalationHadAttempt(escalationExecute && !!escalationLocalAttempt.trim());
       setCaptureFormat('sft');
       setCaptureVerified(false);
@@ -561,6 +566,41 @@ export function SwarmFeast({ workspaceDir }: { workspaceDir?: string }) {
     } catch (err) {
       setErrorToast(parseErr(err));
       setConfirmEscalateOpen(false);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleLocalOutcome = async (solved: boolean) => {
+    const dispatch = lastEscalation?.dispatch;
+    if (!dispatch?.local) return;
+    setSaving(true);
+    setCaptureResult(null);
+    try {
+      const res = await reportFeastLocalOutcome({ dispatchId: dispatch.dispatchId, solved });
+      setLocalOutcomeSent(true);
+      setCaptureResult(
+        solved
+          ? `Marked solved (task ${res.taskRef}).`
+          : `Recorded a local stall for task ${res.taskRef} (${res.stalls} so far); executing the same task again uses this count.`,
+      );
+    } catch (err) {
+      setErrorToast(parseErr(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleMaterialize = async () => {
+    setSaving(true);
+    setErrorToast(null);
+    try {
+      const res = await materializeFeastDistillationDataset();
+      setStatusMsg(
+        `Materialized Forge dataset ${res.datasetId} from ${res.included.length} eligible pair(s)${res.excluded.length ? `; ${res.excluded.length} excluded` : ''}.`,
+      );
+    } catch (err) {
+      setErrorToast(parseErr(err));
     } finally {
       setSaving(false);
     }
@@ -1078,13 +1118,16 @@ export function SwarmFeast({ workspaceDir }: { workspaceDir?: string }) {
             </select>
           </label>
           <label className="flex flex-col gap-1">
-            <span className="wb-muted text-[11px]">Local retries so far</span>
+            <span className="wb-muted text-[11px]">{escalationExecute ? 'Local retries (counted by the server)' : 'Local retries (plan preview)'}</span>
             <input
               type="number"
               min={0}
               step={1}
-              required
-              value={escalationRetries}
+              required={!escalationExecute}
+              disabled={escalationExecute}
+              title={escalationExecute ? 'Executions use the server-side stall count for this task.' : undefined}
+              value={escalationExecute ? '' : escalationRetries}
+              placeholder={escalationExecute ? 'server' : undefined}
               onChange={(e) => setEscalationRetries(e.target.value)}
               className="wb-panel-alt rounded border px-2 py-1.5 font-mono text-xs"
             />
@@ -1161,7 +1204,28 @@ export function SwarmFeast({ workspaceDir }: { workspaceDir?: string }) {
               {lastEscalation.decision.code ? ` · ${lastEscalation.decision.code}` : ''}
             </div>
             <div>{lastEscalation.decision.reason}</div>
-            {lastEscalation.dispatch && (
+            {lastEscalation.taskRef && (
+              <div className="wb-muted font-mono">
+                taskRef={lastEscalation.taskRef} · retries={lastEscalation.retriesSoFar ?? 0} ({lastEscalation.retriesSource ?? 'server'})
+              </div>
+            )}
+            {!lastEscalation.executed && lastEscalation.reason && <div role="status">{lastEscalation.reason}</div>}
+            {lastEscalation.dispatch?.local && (
+              <>
+                <pre className="max-h-48 overflow-auto whitespace-pre-wrap rounded border p-2 font-mono text-[11px]">{lastEscalation.dispatch.response}</pre>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="wb-muted">Local answer from {lastEscalation.dispatch.providerId} / {lastEscalation.dispatch.model}. Did it solve the task?</span>
+                  <button type="button" className="wb-btn text-xs" disabled={saving || localOutcomeSent} onClick={() => void handleLocalOutcome(true)}>
+                    Solved
+                  </button>
+                  <button type="button" className="wb-btn text-xs" disabled={saving || localOutcomeSent} onClick={() => void handleLocalOutcome(false)}>
+                    Not solved (count a stall)
+                  </button>
+                </div>
+                {captureResult && <p role="status">{captureResult}</p>}
+              </>
+            )}
+            {lastEscalation.dispatch && !lastEscalation.dispatch.local && (
               <>
                 <pre className="max-h-48 overflow-auto whitespace-pre-wrap rounded border p-2 font-mono text-[11px]">{lastEscalation.dispatch.response}</pre>
                 <fieldset className="flex flex-wrap items-end gap-2">
@@ -1200,6 +1264,9 @@ export function SwarmFeast({ workspaceDir }: { workspaceDir?: string }) {
         <div className="mt-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h4 className="text-xs font-semibold">Distillation pairs</h4>
+            <button type="button" className="wb-btn text-xs" disabled={saving || loading} onClick={() => void handleMaterialize()}>
+              Materialize Forge dataset
+            </button>
             <label className="flex items-center gap-1.5 text-[11px]">
               <input
                 type="checkbox"
@@ -1439,7 +1506,7 @@ export function SwarmFeast({ workspaceDir }: { workspaceDir?: string }) {
       <ConfirmDialog
         open={confirmEscalateOpen}
         title={escalationExecute ? 'Confirm Feast Escalation' : 'Confirm Feast Routing Check'}
-        description={`Role "${escalationRole}", teacher ${escalationProvider || 'any permitted'}${escalationProvider === XAI && selectedXaiModel ? ` (${selectedXaiModel})` : ''}, retries ${escalationRetries}, input class ${escalationInputClass}, est. $${escalationCost}. ${
+        description={`Role "${escalationRole}", teacher ${escalationProvider || 'any permitted'}${escalationProvider === XAI && selectedXaiModel ? ` (${selectedXaiModel})` : ''}, retries ${escalationExecute ? 'counted by the server' : escalationRetries}, input class ${escalationInputClass}, est. $${escalationCost}. ${
           escalationExecute
             ? 'If every gate (workspace, destination, input class, data and cost policy, remaining budget) permits it, the redacted task is sent to the frontier teacher and the budget is debited.'
             : 'Plan only: no provider is called.'

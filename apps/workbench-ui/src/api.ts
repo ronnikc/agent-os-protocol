@@ -717,14 +717,50 @@ export interface FeastEscalationResponse {
   ok: true;
   executed: boolean;
   decision: FeastRouteDecisionView;
+  /** Task reference + the retry count the decision used (`server` = counted server-side). */
+  taskRef?: string;
+  retriesSoFar?: number;
+  retriesSource?: 'server' | 'client-preview';
+  /** Set when a decision was not executed for a stated reason (e.g. bridge approval required). */
+  code?: string;
+  reason?: string;
   dispatch?: {
     dispatchId: string;
+    /** true = executed on a local runtime of this machine (no frontier call, nothing to capture). */
+    local?: boolean;
     providerId: string;
     model: string;
     response: string;
     usage?: { inputTokens?: number; outputTokens?: number };
-    promptRedacted: boolean;
+    reservedCostUsd?: number;
+    actualCostUsd?: number;
+    costBasis?: 'reported-usage' | 'reserved-estimate';
+    promptRedacted?: boolean;
   };
+}
+
+/** Owner review of a real local execution: `solved: false` records one server-side stall. */
+export async function reportFeastLocalOutcome(input: {
+  dispatchId: string;
+  solved: boolean;
+}): Promise<{ ok: true; taskRef: string; solved: boolean; stalls: number }> {
+  return fetchJson('/api/feast/local-outcome', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+/** Re-checks distillation pairs for training and compiles the eligible ones into a Forge dataset. */
+export async function materializeFeastDistillationDataset(input: { datasetId?: string } = {}): Promise<{
+  ok: true;
+  datasetId: string;
+  included: string[];
+  excluded: Array<{ pairId: string; reasons: string[] }>;
+}> {
+  return fetchJson('/api/feast/distillation/materialize', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
 }
 
 export interface FeastEligibilityView {
@@ -841,7 +877,13 @@ export async function saveFeastRoutingPolicy(
 export async function requestFeastEscalation(input: {
   workspaceId: string;
   role: string;
-  retriesSoFar: number;
+  /**
+   * Plan-only what-if preview. Executions must omit it: the server counts stalls itself
+   * (failed / unsolved local dispatches of the same `taskRef`) and refuses a client count.
+   */
+  retriesSoFar?: number;
+  /** Stable task reference the server counts stalls under (defaults to a hash of `task`). */
+  taskRef?: string;
   inputClass: string;
   estimatedCostUsd: number;
   preferredFrontierProvider?: string;
