@@ -85,6 +85,14 @@ function getFreePort(): Promise<number> {
   });
 }
 
+/**
+ * Paired operator factor (same-origin Origin + per-boot operator session), sent by default once the
+ * suite has redeemed the Panel's printed one-time code. Owner-consent mutations need it; an explicit
+ * header (e.g. a foreign Origin) still overrides it.
+ */
+let defaultHeaders: Record<string, string> = {};
+const panelStdout = new WeakMap<ChildProcess, { out: string }>();
+
 function api(
   port: number,
   method: string,
@@ -104,6 +112,7 @@ function api(
           ...(payload !== undefined
             ? { 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(payload)) }
             : {}),
+          ...defaultHeaders,
           ...headers,
         },
       },
@@ -182,7 +191,7 @@ async function startFakeProvider(): Promise<FakeProvider> {
 
 function bootPanel(port: number, env: Record<string, string>): ChildProcess {
   const tsxCli = join(REPO_ROOT, 'node_modules', 'tsx', 'dist', 'cli.mjs');
-  return spawn(
+  const child = spawn(
     NODE,
     [tsxCli, join(REPO_ROOT, 'agent-os', 'scripts', 'agent-os-panel-server.ts'), '--no-relay', '--port', String(port)],
     {
@@ -198,10 +207,35 @@ function bootPanel(port: number, env: Record<string, string>): ChildProcess {
         AGENT_OS_LOBBY_URL: '',
         ...env,
       },
-      stdio: 'ignore',
+      stdio: ['ignore', 'pipe', 'ignore'],
       windowsHide: true,
     },
   );
+  const buf = { out: '' };
+  panelStdout.set(child, buf);
+  child.stdout?.on('data', (c: Buffer) => {
+    buf.out += c.toString('utf8');
+    if (buf.out.length > 256 * 1024) buf.out = buf.out.slice(-128 * 1024);
+  });
+  return child;
+}
+
+/** Redeem the Panel's printed one-time pairing code as the human operator would. */
+async function pairOperator(port: number, child: ChildProcess): Promise<void> {
+  const origin = `http://127.0.0.1:${port}`;
+  const deadline = Date.now() + 20_000;
+  while (Date.now() < deadline) {
+    const code = /\/workbench\/pair#code=([A-Za-z0-9_~.-]+)/.exec(panelStdout.get(child)?.out ?? '')?.[1];
+    if (code) {
+      const r = await api(port, 'POST', '/api/workbench/operator/pair', { code }, { Origin: origin });
+      if (r.status === 200 && typeof r.json.operatorSession === 'string') {
+        defaultHeaders = { Origin: origin, 'X-Agent-OS-Operator-Session': r.json.operatorSession };
+        return;
+      }
+    }
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  throw new Error('Could not pair the operator with the Panel');
 }
 
 async function waitForPanel(port: number, child: ChildProcess): Promise<void> {
@@ -303,6 +337,25 @@ async function main(): Promise<void> {
       AGENT_OS_FEAST_MODEL_PRICING: JSON.stringify({ 'openai-compatible/gpt-fake': { inputPerMTokUsd: 1, outputPerMTokUsd: 2 } }),
     });
     await waitForPanel(port, panel);
+
+    await check('Owner-consent Feast/Forge mutations refuse an unpaired loopback client (403 CONTROLLER_OPERATOR_TOKEN_REQUIRED)', async () => {
+      const agent = { Origin: `http://127.0.0.1:${port}` };
+      const cases: Array<[string, Record<string, unknown>]> = [
+        ['/api/feast/routing-policy', { workspaceId: workspaceDir, ...POLICY_BASE, allowFrontierTrainingReuse: true }],
+        ['/api/feast/distillation/provider-terms', { providerId: 'openai-compatible', modelId: 'gpt-fake', training: true, export: false, attestedBy: 'agent' }],
+        ['/api/feast/distillation/capture', { dispatchId: 'fd_x', format: 'sft', verification: { verified: true, method: 'human-review', verifiedBy: 'agent' } }],
+        ['/api/feast/distillation/materialize', { workspaceId: workspaceDir }],
+        ['/api/feast/distillation/export', { workspaceId: workspaceDir }],
+        ['/api/loop/red-blue/findings/x/review', { decision: 'approve', reviewer: 'agent' }],
+        ['/api/forge/permissions', { purpose: 'background-capture', eligibleSources: ['*'] }],
+      ];
+      for (const [p, body] of cases) {
+        const r = await api(port, 'POST', p, body, agent);
+        assert.equal(r.status, 403, `${p}: ${r.text}`);
+        assert.equal(r.json.code, 'CONTROLLER_OPERATOR_TOKEN_REQUIRED', p);
+      }
+    });
+    await pairOperator(port, panel);
 
     await check('GET /api/feast/topology is live (no seeds): keyed frontier only, probed local runtime, R-23 paging, no keys', async () => {
       const r = await api(port, 'GET', '/api/feast/topology?refresh=1&page=1&page_size=10');

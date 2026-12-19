@@ -85,6 +85,8 @@ import {
   DEFAULT_ROOM_ID,
   MAX_WS_PAYLOAD_BYTES,
   validateLobbyMessageContent,
+  isLobbyMessageType,
+  LOBBY_MESSAGE_TYPES,
   computeRequestTermsDigest,
   extractRequestMandateRef,
   evaluateQuorumRequirement,
@@ -9314,6 +9316,9 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
 
         const validated = validateLobbyMessageContent(typeof body.content === 'string' ? body.content : '');
         if (!validated.ok) return json({ error: validated.error }, 400);
+        if (body.message_type !== undefined && body.message_type !== null && body.message_type !== '' && !isLobbyMessageType(body.message_type)) {
+          return json({ error: `invalid message_type: expected one of ${LOBBY_MESSAGE_TYPES.join(', ')}`, code: 'LOBBY_INVALID_MESSAGE_TYPE' }, 400);
+        }
 
         const roomId = typeof body.room_id === 'string' && body.room_id.trim() ? body.room_id.trim() : DEFAULT_ROOM_ID;
         if (roomId !== DEFAULT_ROOM_ID && !(await store.getRoom(lobbyId, roomId))) {
@@ -10066,18 +10071,44 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     }
 
     // ── Hosted full Agent OS Panel ──
+    // The hosted flags are served as an external script (no inline script) and every hosted Panel HTML
+    // response carries a CSP without 'unsafe-inline' for scripts, so injected markup (inline handlers,
+    // inline <script>) cannot run. https://esm.sh stays allowed for the in-browser Agent ID mint (the
+    // Concordium web SDK); connect/img stay open to https for wallet and explorer APIs.
+    if (path === '/panel/__hosted-config.js') {
+      res.writeHead(200, {
+        'content-type': 'application/javascript; charset=utf-8',
+        'cache-control': 'no-cache, must-revalidate',
+        'x-content-type-options': 'nosniff',
+      });
+      res.end('window.AGENT_OS_HOSTED=true;window.AGENT_OS_LOBBY_ORIGIN=location.origin;\n');
+      return;
+    }
     if (path === '/panel' || path === '/panel/' || path.startsWith('/panel/')) {
       const panelDir = resolve(fileURLToPath(import.meta.url), '../../../../agent-os-panel');
+      const hostedHead = '<head>\n<script src="/panel/__hosted-config.js"></script>';
+      const hostedCsp = [
+        "default-src 'self'",
+        "script-src 'self' https://esm.sh",
+        "script-src-attr 'none'",
+        "style-src 'self' 'unsafe-inline'",
+        "font-src 'self'",
+        "img-src 'self' data: blob: https:",
+        "connect-src 'self' https: wss:",
+        "frame-src 'none'",
+        "object-src 'none'",
+        "base-uri 'none'",
+        "form-action 'self' https://github.com/settings/apps/new",
+        "frame-ancestors 'none'",
+      ].join('; ');
       const rel = path === '/panel' || path === '/panel/' ? 'index.html' : path.slice('/panel/'.length);
       const panelPath = resolve(panelDir, rel);
       if ((panelPath === panelDir || panelPath.startsWith(panelDir + sep)) && existsSync(panelPath) && statSync(panelPath).isFile()) {
         const ext = extname(panelPath);
         const mime = MIME_TYPES[ext] ?? 'application/octet-stream';
         if (ext === '.html') {
-          const html = readFileSync(panelPath, 'utf-8').replace(
-            /<head>/i,
-            `<head>\n<script>window.AGENT_OS_HOSTED=true;window.AGENT_OS_LOBBY_ORIGIN=location.origin;</script>`,
-          );
+          const html = readFileSync(panelPath, 'utf-8').replace(/<head>/i, hostedHead);
+          res.setHeader('content-security-policy', hostedCsp);
           sendStaticAsset(html, mime, true);
         } else {
           sendStaticAsset(readFileSync(panelPath), mime, false);
@@ -10087,10 +10118,8 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       // SPA fallback for /panel/<tab> routes → serve the panel index.
       const indexPath = resolve(panelDir, 'index.html');
       if (existsSync(indexPath)) {
-        const html = readFileSync(indexPath, 'utf-8').replace(
-          /<head>/i,
-          `<head>\n<script>window.AGENT_OS_HOSTED=true;window.AGENT_OS_LOBBY_ORIGIN=location.origin;</script>`,
-        );
+        const html = readFileSync(indexPath, 'utf-8').replace(/<head>/i, hostedHead);
+        res.setHeader('content-security-policy', hostedCsp);
         sendStaticAsset(html, 'text/html; charset=utf-8', true);
         return;
       }

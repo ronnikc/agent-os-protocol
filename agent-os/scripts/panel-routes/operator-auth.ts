@@ -34,7 +34,10 @@
  *    confirmation id for `confirm`, the request-body digest for `allowlist` / `session_start`),
  *    `decided_at` must be within 5 min of server time and not before the nonce was issued, and the
  *    nonce plus `payload_digest` are consumed on first successful use (replay → 403). Nonce issuance is
- *    rate limited per client and live nonces are never evicted to make room (429 instead).
+ *    rate limited per client (every loopback address counts as ONE client) and globally, and live
+ *    nonces are never evicted to make room (429 instead). A request carrying the paired operator
+ *    session bypasses those limits (and has reserved slots), so a paired human is never locked out;
+ *    receipt-only use can be rate limited by a local process (denial of service, never a bypass).
  *
  * Re-pairing: SIGUSR2 (POSIX) prints a fresh code. It is rate limited, it supersedes only the previous
  * UNUSED code, and it never rotates or revokes the session secret already held by paired browsers.
@@ -70,6 +73,27 @@ export const OPERATOR_PAIR_REISSUE_MIN_INTERVAL_MS = 30_000;
 export const OPERATOR_NONCE_BURST = 20;
 export const OPERATOR_NONCE_REFILL_PER_SEC = 0.5;
 export const OPERATOR_MAX_LIVE_NONCES = 1024;
+/**
+ * Live-nonce slots only a paired operator request can use: a flood of receipt-path nonces from other
+ * local processes can fill {@link OPERATOR_MAX_LIVE_NONCES} but never these.
+ */
+export const OPERATOR_RESERVED_NONCES = 64;
+/** Global (all-clients) nonce bucket: burst and steady refill, on top of the per-client bucket. */
+export const OPERATOR_NONCE_GLOBAL_BURST = 60;
+export const OPERATOR_NONCE_GLOBAL_REFILL_PER_SEC = 1;
+
+const LOOPBACK_V4_RE = /^(?:::ffff:)?127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/i;
+
+/**
+ * Rate-limit key for a socket's remote address. Every loopback address (all of 127.0.0.0/8, `::1`,
+ * and their IPv4-mapped forms) is ONE client: a local process can bind any of them, so keying on the
+ * literal address would let it rotate through 16M buckets.
+ */
+export function operatorNonceClientKey(remoteAddress: string | undefined | null): string {
+  const addr = (remoteAddress ?? '').trim();
+  if (!addr || addr === '::1' || addr === '0:0:0:0:0:0:0:1' || LOOPBACK_V4_RE.test(addr)) return 'loopback';
+  return addr.slice(0, 64);
+}
 
 /** 403 when neither a paired operator session nor a valid bound receipt is presented. */
 export const CONTROLLER_OPERATOR_TOKEN_REQUIRED_CODE = 'CONTROLLER_OPERATOR_TOKEN_REQUIRED' as const;
@@ -163,6 +187,11 @@ export interface OperatorAuthorityOptions {
   /** Per-client nonce token bucket. */
   nonceBurst?: number;
   nonceRefillPerSec?: number;
+  /** Global nonce token bucket shared by every client. */
+  nonceGlobalBurst?: number;
+  nonceGlobalRefillPerSec?: number;
+  /** Extra live-nonce slots usable only by paired operator requests. */
+  reservedOperatorNonces?: number;
   /** Minimum spacing between terminal re-issues of the pairing code. */
   pairReissueMinIntervalMs?: number;
 }
@@ -190,6 +219,9 @@ export class OperatorAuthority {
   private readonly maxNonces: number;
   private readonly nonceBurst: number;
   private readonly nonceRefillPerSec: number;
+  private readonly nonceGlobalBurst: number;
+  private readonly nonceGlobalRefillPerSec: number;
+  private readonly reservedOperatorNonces: number;
   private readonly pairReissueMinIntervalMs: number;
   /**
    * Per-boot operator session secret, handed out only in the response to a successful pairing POST.
@@ -200,6 +232,7 @@ export class OperatorAuthority {
   private lastReissueAtMs: number | null = null;
   private readonly nonces = new Map<string, { issuedAtMs: number; expiresAtMs: number }>();
   private readonly nonceBuckets = new Map<string, { tokens: number; atMs: number }>();
+  private globalNonceBucket: { tokens: number; atMs: number } | null = null;
   private readonly usedReceiptDigests = new Map<string, number>();
 
   constructor(options: OperatorAuthorityOptions = {}) {
@@ -210,6 +243,9 @@ export class OperatorAuthority {
     this.maxNonces = options.maxNonces ?? OPERATOR_MAX_LIVE_NONCES;
     this.nonceBurst = options.nonceBurst ?? OPERATOR_NONCE_BURST;
     this.nonceRefillPerSec = options.nonceRefillPerSec ?? OPERATOR_NONCE_REFILL_PER_SEC;
+    this.nonceGlobalBurst = options.nonceGlobalBurst ?? OPERATOR_NONCE_GLOBAL_BURST;
+    this.nonceGlobalRefillPerSec = options.nonceGlobalRefillPerSec ?? OPERATOR_NONCE_GLOBAL_REFILL_PER_SEC;
+    this.reservedOperatorNonces = options.reservedOperatorNonces ?? OPERATOR_RESERVED_NONCES;
     this.pairReissueMinIntervalMs = options.pairReissueMinIntervalMs ?? OPERATOR_PAIR_REISSUE_MIN_INTERVAL_MS;
   }
 
@@ -274,28 +310,51 @@ export class OperatorAuthority {
   // ----- receipt alternative --------------------------------------------------------
 
   /**
-   * Issue an anti-replay nonce for the receipt alternative. Per-client token bucket; when the bucket is
-   * empty or the live-nonce store is full the answer is a refusal (429): live nonces are never evicted,
-   * so a local process cannot flush the nonce a human is about to sign.
+   * Issue an anti-replay nonce for the receipt alternative. Rate limited by a per-client token bucket
+   * (all loopback addresses are ONE client, see {@link operatorNonceClientKey}) AND a global bucket;
+   * when either is empty or the live-nonce store is full the answer is a refusal (429): live nonces are
+   * never evicted, so a local process cannot flush the nonce a human is about to sign.
+   *
+   * `operator: true` (the request carries the paired operator session) bypasses both buckets and may
+   * use {@link OPERATOR_RESERVED_NONCES} extra slots, so a paired human is never locked out. Unpaired
+   * (receipt-only) use can still be rate limited by a local process: denial of service only, never a
+   * bypass (a nonce authorizes nothing without a trusted-signer receipt).
    */
-  issueNonce(clientKey = 'local'): OperatorNonceIssue {
+  issueNonce(clientKey = 'local', opts: { operator?: boolean } = {}): OperatorNonceIssue {
     const nowMs = this.now();
     this.pruneNonces(nowMs);
-    const key = clientKey.slice(0, 128);
+    const operator = opts.operator === true;
+    const key = operatorNonceClientKey(clientKey === 'local' ? '127.0.0.1' : clientKey);
+    const refill = (b: { tokens: number; atMs: number }, burst: number, perSec: number): void => {
+      b.tokens = Math.min(burst, b.tokens + ((nowMs - b.atMs) / 1000) * perSec);
+      b.atMs = nowMs;
+    };
     const bucket = this.nonceBuckets.get(key) ?? { tokens: this.nonceBurst, atMs: nowMs };
-    bucket.tokens = Math.min(this.nonceBurst, bucket.tokens + ((nowMs - bucket.atMs) / 1000) * this.nonceRefillPerSec);
-    bucket.atMs = nowMs;
-    if (bucket.tokens < 1) {
-      this.nonceBuckets.set(key, bucket);
-      return { ok: false, reason: 'rate_limited', retryAfterMs: Math.ceil(((1 - bucket.tokens) / this.nonceRefillPerSec) * 1000) };
+    refill(bucket, this.nonceBurst, this.nonceRefillPerSec);
+    const global = this.globalNonceBucket ?? { tokens: this.nonceGlobalBurst, atMs: nowMs };
+    refill(global, this.nonceGlobalBurst, this.nonceGlobalRefillPerSec);
+    this.globalNonceBucket = global;
+    if (!operator) {
+      if (bucket.tokens < 1) {
+        this.nonceBuckets.set(key, bucket);
+        return { ok: false, reason: 'rate_limited', retryAfterMs: Math.ceil(((1 - bucket.tokens) / this.nonceRefillPerSec) * 1000) };
+      }
+      if (global.tokens < 1) {
+        this.nonceBuckets.set(key, bucket);
+        return { ok: false, reason: 'rate_limited', retryAfterMs: Math.ceil(((1 - global.tokens) / this.nonceGlobalRefillPerSec) * 1000) };
+      }
     }
-    if (this.nonces.size >= this.maxNonces) {
+    const capacity = this.maxNonces + (operator ? this.reservedOperatorNonces : 0);
+    if (this.nonces.size >= capacity) {
       let soonest = Number.POSITIVE_INFINITY;
       for (const v of this.nonces.values()) soonest = Math.min(soonest, v.expiresAtMs);
       return { ok: false, reason: 'store_full', retryAfterMs: Math.max(1, soonest - nowMs) };
     }
-    bucket.tokens -= 1;
-    this.nonceBuckets.set(key, bucket);
+    if (!operator) {
+      bucket.tokens -= 1;
+      global.tokens -= 1;
+      this.nonceBuckets.set(key, bucket);
+    }
     if (this.nonceBuckets.size > 4096) {
       // Bounded: drop buckets that have fully refilled (they carry no state).
       for (const [k, v] of this.nonceBuckets) {
@@ -367,6 +426,42 @@ export class OperatorAuthority {
       + `${reason ? ` — ${reason}` : ''}.`,
     );
   }
+}
+
+// ----- owner-consent gate for non-controller routes ---------------------------------
+
+/** What a route needs from the authority to gate a human-consent mutation. */
+export type OperatorRequestCheck = Pick<OperatorAuthority, 'isOperatorBrowserRequest'>;
+
+/**
+ * Owner-consent gate for routes that record human consent or authorise spend / permissions (Forge
+ * capture grants and dataset permits, Feast routing policy, provider-terms attestation, human-review
+ * distillation capture, dataset materialize/export, unified approval decisions, execution grants…).
+ *
+ * Loopback is NOT the owner: every agent can reach these routes with any HTTP client. They therefore
+ * need the paired operator session (same-origin request carrying `X-Agent-OS-Operator-Session`).
+ * Fails closed when no authority is wired. Returns true when the request was refused (a JSON 403
+ * `{ ok: false, code: CONTROLLER_OPERATOR_TOKEN_REQUIRED, error }` has been sent).
+ */
+export function refuseWithoutOperator(
+  ctx: Pick<PanelRouteContext, 'req' | 'res' | 'sendJson'>,
+  operator: OperatorRequestCheck | undefined,
+  what: string,
+): boolean {
+  if (operator?.isOperatorBrowserRequest(ctx.req)) return false;
+  ctx.sendJson(
+    ctx.res,
+    {
+      ok: false,
+      code: CONTROLLER_OPERATOR_TOKEN_REQUIRED_CODE,
+      error:
+        `${what} needs the human operator: pair this browser with the link printed in the Panel's terminal`
+        + ` (same-origin request carrying the ${OPERATOR_SESSION_HEADER_DISPLAY} header from pairing). Loopback access alone is not owner consent.`,
+    },
+    403,
+    ctx.req,
+  );
+  return true;
 }
 
 // ----- routes ---------------------------------------------------------------------

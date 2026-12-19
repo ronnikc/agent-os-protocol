@@ -255,7 +255,7 @@ async function openPromptEditor(name) {
   const data = await fetchJson(`/api/scheduled/${name}/prompt`);
   if (!data || data.error) {
     showModal(`<h2>Error</h2><p>${escapeHtml(data?.error || 'Failed to load prompt')}</p>
-      <div class="form-actions"><button class="btn btn-secondary" onclick="document.getElementById('modal-overlay').style.display='none'">Close</button></div>`);
+      <div class="form-actions"><button class="btn btn-secondary" data-ui-action="hide-modal-overlay">Close</button></div>`);
     return;
   }
   promptPreviewMode = false;
@@ -277,7 +277,7 @@ async function openPromptEditor(name) {
         }
       </div>
       <div class="form-actions">
-        <button class="btn btn-secondary" onclick="document.getElementById('modal-overlay').style.display='none'">Cancel</button>
+        <button class="btn btn-secondary" data-ui-action="hide-modal-overlay">Cancel</button>
         ${!promptPreviewMode ? `<button class="btn btn-primary" id="prompt-save">Save</button>` : ''}
       </div>
     `, { wide: true });
@@ -417,7 +417,7 @@ function init() {
           <input type="time" id="modal-time" value="${currentTime}" />
         </div>
         <div class="form-actions">
-          <button class="btn btn-secondary" onclick="document.getElementById('modal-overlay').style.display='none'">Cancel</button>
+          <button class="btn btn-secondary" data-ui-action="hide-modal-overlay">Cancel</button>
           <button class="btn btn-primary" id="modal-save">Save</button>
         </div>
       `);
@@ -446,7 +446,7 @@ function init() {
           <div class="log-viewer">${escapeHtml(lines)}</div>
         </div>
         <div class="form-actions">
-          <button class="btn btn-secondary" onclick="document.getElementById('modal-overlay').style.display='none'">Close</button>
+          <button class="btn btn-secondary" data-ui-action="hide-modal-overlay">Close</button>
         </div>
       `);
     }

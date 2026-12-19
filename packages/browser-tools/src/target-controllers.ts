@@ -93,6 +93,8 @@ export const COMPUTER_APP_NOT_ALLOWLISTED_CODE = 'COMPUTER_APP_NOT_ALLOWLISTED' 
 export const BROWSER_ORIGIN_BLOCKED_CODE = BROWSER_TAKEOVER_ORIGIN_BLOCKED_CODE;
 export const CONTROLLER_NOT_ENABLED_CODE = 'CONTROLLER_NOT_ENABLED' as const;
 export const CONTROLLER_GRANT_REVOKED_CODE = 'CONTROLLER_GRANT_REVOKED' as const;
+/** 429: too many denied dispatches for one session (grant-less noise or refused grant-holder steps). */
+export const CONTROLLER_DISPATCH_RATE_LIMITED_CODE = 'CONTROLLER_DISPATCH_RATE_LIMITED' as const;
 export const CONTROLLER_LITE_APPROVAL_REQUIRED_CODE = 'CONTROLLER_LITE_APPROVAL_REQUIRED' as const;
 export const CONTROLLER_CONFIRMATION_NOT_FOUND_CODE = 'CONTROLLER_CONFIRMATION_NOT_FOUND' as const;
 export const CONTROLLER_CONFIRMATION_EXPIRED_CODE = 'CONTROLLER_CONFIRMATION_EXPIRED' as const;
@@ -200,7 +202,11 @@ export type ControllerAuditOutcome =
 export interface ControllerAuditStep {
   id: string;
   at: string;
-  controller: TargetControllerKind | 'system';
+  /**
+   * `system` = session lifecycle (start, takeover, hand back, kill, Lite confirm, connectivity,
+   * allowlist). `unknown` = a refused dispatch that named no valid controller (never `system`).
+   */
+  controller: TargetControllerKind | 'system' | 'unknown';
   action: string;
   outcome: ControllerAuditOutcome;
   /** Redacted + truncated. Never contains typed text, grant ids or tokens. */
@@ -508,13 +514,45 @@ const MAX_ARGS = 128;
 const MAX_RESULT_SUMMARY_CHARS = 4_000;
 const MAX_AUDIT_SUMMARY_CHARS = 240;
 /**
- * Allowlist updates can be made without the operator factor (narrowing), so they are audit "noise"
- * as far as eviction goes: they live in their own bounded share of the ring and are always evicted
- * before any other entry. Session lifecycle entries (`controller: 'system'`: start, takeover,
- * handback, kill, Lite confirm, connectivity) are evicted only after every non-system entry.
+ * Bounded audit ring, by eviction class (oldest first within a class):
+ *
+ * 1. `allowlist`: allowlist updates can be made without the operator factor (narrowing), so they are
+ *    noise as far as eviction goes.
+ * 2. `unauthenticated`: refused dispatches that carried no valid grant (missing / unknown / revoked)
+ *    or named no valid controller. Anyone on loopback can produce these, so they are NEVER recorded
+ *    as `system` lifecycle entries.
+ * 3. `denied`: refused / confirmation-pending steps of the grant holder.
+ * 4. `step`: real controller steps (executed, failed, interrupted, recorded).
+ * 5. `lifecycle`: `controller: 'system'` session lifecycle (start, takeover, hand back, kill, Lite
+ *    confirm, connectivity), evicted only after every other entry.
+ *
+ * Classes 1-3 each live in their own bounded share of the ring and are always evicted before any
+ * real step or lifecycle entry, so no flood of refused requests can push evidence out.
  */
 const ALLOWLIST_AUDIT_ACTION = 'allowlist_updated';
 const MAX_ALLOWLIST_AUDIT_ENTRIES = 100;
+const MAX_UNAUTHENTICATED_AUDIT_ENTRIES = 100;
+/** Per-session token bucket for grant-less (factor-less) denied dispatches: past it the request answers 429 and is not audited. */
+const DENIED_DISPATCH_BURST = 30;
+const DENIED_DISPATCH_REFILL_PER_SEC = 2;
+
+type AuditEvictionClass = 'allowlist' | 'unauthenticated' | 'denied' | 'step' | 'lifecycle';
+const AUDIT_EVICTION_ORDER: readonly AuditEvictionClass[] = ['allowlist', 'unauthenticated', 'denied', 'step', 'lifecycle'];
+
+interface AuditRingEntry {
+  controller: string;
+  action: string;
+  outcome: string;
+  noise?: 'unauthenticated';
+}
+
+function auditEvictionClass(step: AuditRingEntry): AuditEvictionClass {
+  if (step.action === ALLOWLIST_AUDIT_ACTION && step.controller === 'system') return 'allowlist';
+  if (step.noise === 'unauthenticated') return 'unauthenticated';
+  if (step.controller === 'system') return 'lifecycle';
+  if (step.outcome === 'denied' || step.outcome === 'confirmation_required') return 'denied';
+  return 'step';
+}
 
 /** Same entries regardless of order (lists are already normalized and de-duplicated). */
 function sameEntries(a: readonly string[], b: readonly string[]): boolean {
@@ -523,23 +561,53 @@ function sameEntries(a: readonly string[], b: readonly string[]): boolean {
   return a.every((v) => have.has(v));
 }
 
-/** Bounded audit ring: evict allowlist noise first, then agent/controller steps, lifecycle last. */
-function trimAuditRing(audit: Array<{ controller: string; action: string }>, maxEntries: number): void {
-  const noiseCap = Math.max(1, Math.min(MAX_ALLOWLIST_AUDIT_ENTRIES, Math.floor(maxEntries / 4)));
-  let noise = 0;
-  for (const step of audit) if (step.action === ALLOWLIST_AUDIT_ACTION) noise += 1;
-  while (noise > noiseCap) {
-    audit.splice(audit.findIndex((step) => step.action === ALLOWLIST_AUDIT_ACTION), 1);
-    noise -= 1;
+/** Bounded audit ring: evict noise shares first, then refused steps, then real steps, lifecycle last. */
+export function trimAuditRing(audit: AuditRingEntry[], maxEntries: number): void {
+  const caps: Partial<Record<AuditEvictionClass, number>> = {
+    allowlist: Math.max(1, Math.min(MAX_ALLOWLIST_AUDIT_ENTRIES, Math.floor(maxEntries / 4))),
+    unauthenticated: Math.max(1, Math.min(MAX_UNAUTHENTICATED_AUDIT_ENTRIES, Math.floor(maxEntries / 4))),
+    denied: Math.max(1, Math.floor(maxEntries / 4)),
+  };
+  const counts: Record<AuditEvictionClass, number> = { allowlist: 0, unauthenticated: 0, denied: 0, step: 0, lifecycle: 0 };
+  const classes = audit.map(auditEvictionClass);
+  for (const c of classes) counts[c] += 1;
+  // Decide how many to drop per class: first everything above each share's cap, then (in eviction
+  // order) whatever is still needed to fit maxEntries.
+  const drop: Record<AuditEvictionClass, number> = { allowlist: 0, unauthenticated: 0, denied: 0, step: 0, lifecycle: 0 };
+  let total = audit.length;
+  for (const c of AUDIT_EVICTION_ORDER) {
+    const cap = caps[c];
+    if (cap !== undefined && counts[c] > cap) {
+      drop[c] = counts[c] - cap;
+      total -= drop[c];
+    }
   }
-  while (audit.length > maxEntries) {
-    let idx = noise > 0 ? audit.findIndex((step) => step.action === ALLOWLIST_AUDIT_ACTION) : -1;
-    if (idx >= 0) noise -= 1;
-    else idx = audit.findIndex((step) => step.controller !== 'system');
-    audit.splice(idx >= 0 ? idx : 0, 1);
+  for (const c of AUDIT_EVICTION_ORDER) {
+    if (total <= maxEntries) break;
+    const available = counts[c] - drop[c];
+    const n = Math.min(available, total - maxEntries);
+    drop[c] += n;
+    total -= n;
   }
+  if (AUDIT_EVICTION_ORDER.every((c) => drop[c] === 0)) return;
+  // Oldest first within each class: one stable pass.
+  const kept: AuditRingEntry[] = [];
+  for (let i = 0; i < audit.length; i++) {
+    const c = classes[i];
+    if (drop[c] > 0) {
+      drop[c] -= 1;
+      continue;
+    }
+    kept.push(audit[i]);
+  }
+  audit.splice(0, audit.length, ...kept);
 }
 const REVOKED_GRANT_MEMORY = 64;
+
+/** Audit controller for a refused request: a known controller kind, else `unknown` (never `system`). */
+function auditControllerOf(raw: unknown): TargetControllerKind | 'unknown' {
+  return typeof raw === 'string' && TARGET_CONTROLLER_KINDS.includes(raw as TargetControllerKind) ? (raw as TargetControllerKind) : 'unknown';
+}
 const SCREENSHOT_MIME_TYPES = new Set<ScreenshotMimeType>(['image/png', 'image/jpeg', 'image/webp']);
 
 const COMPUTER_ACTIONS = new Set<string>(COMPUTER_ACTION_KINDS);
@@ -1272,6 +1340,8 @@ interface PendingConfirmation {
 
 interface StoredAuditStep extends ControllerAuditStep {
   expiresAt: string;
+  /** Internal eviction class marker (never exposed over the API). */
+  noise?: 'unauthenticated';
 }
 
 interface StoredScreenshot {
@@ -1313,6 +1383,10 @@ interface InternalTargetSession {
   confirmations: Map<string, PendingConfirmation>;
   audit: StoredAuditStep[];
   lastInFlightOutcomes: Array<{ actionId: string; outcome: InFlightKillOutcome }>;
+  /** In-memory only: per-session bucket for denied dispatches (see CONTROLLER_DISPATCH_RATE_LIMITED_CODE). */
+  deniedDispatchBucket?: { tokens: number; atMs: number };
+  /** In-memory only: denied dispatches answered 429 (not audited) since the last audited denial. */
+  suppressedDeniedDispatches?: number;
 }
 
 interface NormalizedAction {
@@ -1743,9 +1817,15 @@ export class UnifiedTargetControllerManager {
           : targetBackend === 'local-os-sandbox'
             ? 'not_applicable'
             : 'unknown';
-      const audit = (Array.isArray(raw.audit) ? raw.audit : []).filter(
-        (s): s is StoredAuditStep => !!s && typeof (s as StoredAuditStep).id === 'string' && typeof (s as StoredAuditStep).expiresAt === 'string',
-      );
+      const audit = (Array.isArray(raw.audit) ? raw.audit : [])
+        .filter(
+          (s): s is StoredAuditStep => !!s && typeof (s as StoredAuditStep).id === 'string' && typeof (s as StoredAuditStep).expiresAt === 'string',
+        )
+        .map((step) => {
+          // Only the known marker survives a restart; anything else is dropped (never trusted).
+          const { noise, ...rest } = step;
+          return noise === 'unauthenticated' ? { ...rest, noise } : rest;
+        });
       const session: InternalTargetSession = {
         sessionId: raw.sessionId,
         controllers,
@@ -1894,9 +1974,41 @@ export class UnifiedTargetControllerManager {
     s.updatedAt = nowIso(this.now());
   }
 
+  /**
+   * Per-session token bucket for grant-less denied dispatches (anyone on loopback). When it is empty the request is answered 429
+   * WITHOUT an audit entry (counted, and the count is folded into the next audited denial), so a
+   * flood of refused posts costs neither audit space nor a state write per request.
+   */
+  private takeDeniedDispatchToken(s: InternalTargetSession): void {
+    const nowMs = this.now();
+    const b = s.deniedDispatchBucket ?? { tokens: DENIED_DISPATCH_BURST, atMs: nowMs };
+    b.tokens = Math.min(DENIED_DISPATCH_BURST, b.tokens + ((nowMs - b.atMs) / 1000) * DENIED_DISPATCH_REFILL_PER_SEC);
+    b.atMs = nowMs;
+    s.deniedDispatchBucket = b;
+    if (b.tokens < 1) {
+      s.suppressedDeniedDispatches = (s.suppressedDeniedDispatches ?? 0) + 1;
+      const retryAfterMs = Math.ceil(((1 - b.tokens) / DENIED_DISPATCH_REFILL_PER_SEC) * 1000);
+      throw new TargetControllerError(
+        CONTROLLER_DISPATCH_RATE_LIMITED_CODE,
+        'Too many refused controller dispatches for this session; retry shortly.',
+        429,
+        { retryAfterMs },
+      );
+    }
+    b.tokens -= 1;
+  }
+
+  /** `; N earlier refusals rate limited` once, then reset. */
+  private suppressedSuffix(s: InternalTargetSession): string {
+    const n = s.suppressedDeniedDispatches ?? 0;
+    if (n === 0) return '';
+    s.suppressedDeniedDispatches = 0;
+    return `; ${n} earlier refusal(s) rate limited (not individually audited)`;
+  }
+
   private pushAudit(
     s: InternalTargetSession,
-    entry: { controller: TargetControllerKind | 'system'; action: string; outcome: ControllerAuditOutcome; summary: string; inputSource?: ControllerInputSource; receiptDigest?: string; screenshotRef?: string },
+    entry: { controller: TargetControllerKind | 'system' | 'unknown'; action: string; outcome: ControllerAuditOutcome; summary: string; inputSource?: ControllerInputSource; receiptDigest?: string; screenshotRef?: string; noise?: 'unauthenticated' },
   ): StoredAuditStep {
     const nowMs = this.now();
     const step: StoredAuditStep = {
@@ -1910,6 +2022,7 @@ export class UnifiedTargetControllerManager {
       ...(entry.receiptDigest ? { receiptDigest: entry.receiptDigest } : {}),
       ...(entry.screenshotRef ? { screenshotRef: entry.screenshotRef } : {}),
       expiresAt: nowIso(nowMs + s.auditRetentionMs),
+      ...(entry.noise ? { noise: entry.noise } : {}),
     };
     s.audit.push(step);
     trimAuditRing(s.audit, this.maxAuditEntries);
@@ -2643,12 +2756,17 @@ export class UnifiedTargetControllerManager {
     }
     const grantOk = typeof input.grantId === 'string' && s.activeGrantId !== null && safeEqual(input.grantId, s.activeGrantId);
     if (!grantOk) {
+      // Anyone on loopback can post here: the refusal is audited only within the per-session denied
+      // bucket, as `unauthenticated` noise (its own bounded share, evicted first), and NEVER as a
+      // `system` lifecycle entry.
+      this.takeDeniedDispatchToken(s);
       const revoked = typeof input.grantId === 'string' && s.recentlyRevokedGrantIds.includes(input.grantId);
       this.pushAudit(s, {
-        controller: typeof input.controller === 'string' && TARGET_CONTROLLER_KINDS.includes(input.controller as TargetControllerKind) ? (input.controller as TargetControllerKind) : 'system',
+        controller: auditControllerOf(input.controller),
         action: typeof input.action === 'string' ? input.action.slice(0, 32) : 'unknown',
         outcome: 'denied',
-        summary: `${CONTROLLER_GRANT_REVOKED_CODE}: ${revoked ? 'revoked grant' : 'missing or unknown grant'}`,
+        summary: `${CONTROLLER_GRANT_REVOKED_CODE}: ${revoked ? 'revoked grant' : 'missing or unknown grant'}${this.suppressedSuffix(s)}`,
+        noise: 'unauthenticated',
       });
       this.persistState();
       throw new TargetControllerError(CONTROLLER_GRANT_REVOKED_CODE, 'An active, server-issued grant is required for controller dispatch.', 403);
@@ -2700,11 +2818,18 @@ export class UnifiedTargetControllerManager {
       if (a.controller === 'terminal' && (!this.backendFor(s) || this.backendFor(s)?.runsLocalProcess)) terminalEnv = this.prepareTerminalEnv(s);
     } catch (err) {
       const e = err instanceof TargetControllerError ? err : new TargetControllerError(CONTROLLER_INVALID_REQUEST_CODE, err instanceof Error ? err.message : String(err), 400);
+      const pendingConfirmation = e.code === CONTROLLER_LITE_APPROVAL_REQUIRED_CODE;
+      // Grant-bearing refusals (policy denials, Lite confirmations) come from the session's own agent:
+      // they are not rate limited (the agent must see the real refusal code) and are held to the
+      // grant-bearing `denied` share of the ring, so they can never evict lifecycle entries or steps.
+      const controller = a?.controller ?? auditControllerOf(typeof input.controller === 'string' ? input.controller.toLowerCase() : input.controller);
       this.pushAudit(s, {
-        controller: a?.controller ?? (TARGET_CONTROLLER_KINDS.includes(String(input.controller).toLowerCase() as TargetControllerKind) ? (String(input.controller).toLowerCase() as TargetControllerKind) : 'system'),
+        controller,
         action: a?.action ?? String(input.action ?? '').slice(0, 32),
-        outcome: e.code === CONTROLLER_LITE_APPROVAL_REQUIRED_CODE ? 'confirmation_required' : 'denied',
-        summary: `${e.code}: ${a ? a.actionSummary : e.message}`,
+        outcome: pendingConfirmation ? 'confirmation_required' : 'denied',
+        summary: `${e.code}: ${a ? a.actionSummary : e.message}${pendingConfirmation ? '' : this.suppressedSuffix(s)}`,
+        // A request that named no valid controller is noise, never a lifecycle entry.
+        ...(controller === 'unknown' ? { noise: 'unauthenticated' as const } : {}),
       });
       this.persistState();
       throw e;
@@ -3199,7 +3324,7 @@ export class UnifiedTargetControllerManager {
     if (!Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 200) invalid('page_size must be an integer between 1 and 200.');
     const start = (page - 1) * pageSize;
     return {
-      data: s.audit.slice(start, start + pageSize).map(({ expiresAt: _e, ...step }) => ({ ...step })),
+      data: s.audit.slice(start, start + pageSize).map(({ expiresAt: _e, noise: _n, ...step }) => ({ ...step })),
       total: s.audit.length,
       page,
       page_size: pageSize,

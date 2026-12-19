@@ -16,12 +16,18 @@ import {
 import { assertNotVoiceSigned } from '@agent-os/adapters';
 import type { LobbyStore } from '@agent-os/lobby-server';
 import type { PanelRouteContext, RecordLocalRequestDecisionFn } from './types.js';
+import { refuseWithoutOperator, type OperatorRequestCheck } from './operator-auth.js';
 
 export interface LocalRequestsRouteDeps {
   localLobbyId: string;
   localLobbyStore: LobbyStore;
   localLobbyRequestsMirror: Array<Record<string, unknown>>;
   recordLocalRequestDecision: RecordLocalRequestDecisionFn;
+  /**
+   * Human-operator factor (Sprint 37.4.0 fix wave): a request decision is owner consent (and the Panel
+   * signs a DecisionReceipt for it), so it needs the paired operator session; absent → fails closed.
+   */
+  operator?: OperatorRequestCheck;
 }
 
 export async function handleLocalRequestsRoutes(
@@ -140,6 +146,14 @@ export async function handleLocalRequestsRoutes(
       return true;
     }
     const body = await parseBody(req);
+    if (body.__invalid_json === true) {
+      sendJson(res, { error: 'Request body is not valid JSON.', code: 'APPROVAL_INVALID_JSON' }, 400, req);
+      return true;
+    }
+    if (body.__body_too_large === true) {
+      sendJson(res, { error: 'Request body is too large.', code: 'APPROVAL_BODY_TOO_LARGE' }, 413, req);
+      return true;
+    }
     const voiceGuard = assertNotVoiceSigned({
       body,
       headers: req.headers,
@@ -149,6 +163,9 @@ export async function handleLocalRequestsRoutes(
       sendJson(res, { ok: false, code: voiceGuard.code, error: voiceGuard.error }, voiceGuard.status, req);
       return true;
     }
+    // Voice can never sign (checked first, whoever asks); beyond that,
+    // loopback is not the owner: an agent must never decide (and get a signed receipt for) a request.
+    if (refuseWithoutOperator(ctx, deps.operator, 'An approval decision')) return true;
     const reqId = decodeURIComponent(reqParams[1]);
     const decision = (typeof body.decision === 'string' ? body.decision : 'approved') as DecisionOutcome;
     if (!['approved', 'rejected', 'deferred'].includes(decision)) {

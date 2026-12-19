@@ -511,7 +511,7 @@ function renderAgents() {
   }
   el.innerHTML = visible.map(a => {
     const checked = selected.has(a.slug) ? 'checked' : '';
-    const statusClass = `status-${a.status}`;
+    const statusClass = /^[a-z_-]{1,24}$/.test(String(a.status)) ? `status-${a.status}` : '';
     const isRunning = a.status === 'running';
     const hasDid = !!a.identity;
     const didCell = hasDid
@@ -520,30 +520,30 @@ function renderAgents() {
         : escapeHtml(shortDid(a.identity))}</div>`
       : '';
     const idBtn = hasDid
-      ? `<button class="btn btn-sm" data-action="create-id" data-slug="${a.slug}" title="Mint a NEW on-chain Agent ID (sponsored) and bind it to this agent">Re-mint ID</button>
-         <button class="btn btn-sm" data-action="set-id" data-slug="${a.slug}" title="Change the Agent ID (DID) this agent connects with (enter an existing DID)">Change ID</button>
-         <button class="btn btn-sm" data-action="revoke-id" data-slug="${a.slug}" title="Remove the persisted Agent ID">Revoke</button>`
-      : `<button class="btn btn-primary btn-sm" data-action="create-id" data-slug="${a.slug}" title="Mint a new on-chain Agent ID (sponsored, gasless) and bind it to this agent">Create ID</button>
-         <button class="btn btn-sm" data-action="set-id" data-slug="${a.slug}" title="Enter an existing Agent ID (DID) manually">Set ID</button>`;
+      ? `<button class="btn btn-sm" data-action="create-id" data-slug="${escapeHtml(a.slug)}" title="Mint a NEW on-chain Agent ID (sponsored) and bind it to this agent">Re-mint ID</button>
+         <button class="btn btn-sm" data-action="set-id" data-slug="${escapeHtml(a.slug)}" title="Change the Agent ID (DID) this agent connects with (enter an existing DID)">Change ID</button>
+         <button class="btn btn-sm" data-action="revoke-id" data-slug="${escapeHtml(a.slug)}" title="Remove the persisted Agent ID">Revoke</button>`
+      : `<button class="btn btn-primary btn-sm" data-action="create-id" data-slug="${escapeHtml(a.slug)}" title="Mint a new on-chain Agent ID (sponsored, gasless) and bind it to this agent">Create ID</button>
+         <button class="btn btn-sm" data-action="set-id" data-slug="${escapeHtml(a.slug)}" title="Enter an existing Agent ID (DID) manually">Set ID</button>`;
     const nick = (window.__agentNicknames || {})[a.slug];
     const displayName = nick || a.name;
     const customBadge = a.custom ? ' <span class="badge badge-info" style="font-size:9px;">custom</span>' : '';
     return `<tr>
-      <td><input type="checkbox" ${checked} data-slug="${a.slug}" /></td>
+      <td><input type="checkbox" ${checked} data-slug="${escapeHtml(a.slug)}" /></td>
       <td>
         <strong>${escapeHtml(displayName)}</strong>${customBadge}
         ${nick ? `<span style="font-size:10px;color:var(--text-muted);"> (${escapeHtml(a.slug)})</span>` : ''}
-        <button class="btn btn-sm" data-action="rename" data-slug="${a.slug}" title="Give this agent a nickname (persisted)" style="padding:0 5px;margin-left:4px;font-size:10px;">✎</button>
+        <button class="btn btn-sm" data-action="rename" data-slug="${escapeHtml(a.slug)}" title="Give this agent a nickname (persisted)" style="padding:0 5px;margin-left:4px;font-size:10px;">✎</button>
       </td>
       <td class="scope" title="${escapeHtml(a.scope)}">${escapeHtml(a.scope)}</td>
       <td>${identityBadgeFor(a)}${didCell}</td>
-      <td><span class="status-dot ${statusClass}"></span>${a.status}</td>
+      <td><span class="status-dot ${statusClass}"></span>${escapeHtml(a.status)}</td>
       <td>${getActivityIndicator(a.status)}</td>
       <td><span style="font-family:var(--mono);font-size:11px;">${escapeHtml(a.runtime || '—')}</span></td>
       <td><span style="font-family:var(--mono);font-size:11px;">${escapeHtml(a.model || '—')}</span></td>
       <td><div style="display:flex;gap:4px;flex-wrap:wrap;">${isRunning
-        ? `<button class="btn btn-danger btn-sm" data-action="stop" data-slug="${a.slug}">Stop</button>`
-        : `<button class="btn btn-primary btn-sm" data-action="start" data-slug="${a.slug}">Start</button>`
+        ? `<button class="btn btn-danger btn-sm" data-action="stop" data-slug="${escapeHtml(a.slug)}">Stop</button>`
+        : `<button class="btn btn-primary btn-sm" data-action="start" data-slug="${escapeHtml(a.slug)}">Start</button>`
       }<button type="button" class="btn btn-sm btn-secondary" data-action="agent-skills" data-slug="${escapeHtml(a.slug)}" title="Manage skills bound to ${escapeHtml(a.name)}">Skills</button>${idBtn}${a.remoteAgentId && a.identity ? `<button type="button" class="btn btn-sm" data-action="agent-wallet" data-slug="${escapeHtml(a.slug)}">Wallet</button>` : ''}</div></td>
     </tr>`;
   }).join('');
@@ -699,7 +699,7 @@ function handleLaunchError(error, slug) {
         <input type="password" id="modal-provider-api-key" placeholder="sk-... / AIza..." style="width:100%; padding:8px 12px; background:var(--bg-elevated); border:1px solid var(--border); color:var(--text-primary); border-radius:4px; font-size:13px;" />
       </div>
       <div class="form-actions" style="margin:0; display:flex; gap:8px; justify-content:flex-end;">
-        <button class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+        <button class="btn btn-secondary" data-ui-action="close-modal">Cancel</button>
         <button class="btn btn-primary" id="btn-save-modal-key">Save &amp; Launch</button>
       </div>
     `);
@@ -788,7 +788,7 @@ async function startOne(slug) {
         <input type="text" id="start-model-custom" placeholder="e.g. gpt-4o-mini" style="width:100%; padding:8px 12px; background:var(--bg-elevated); border:1px solid var(--border); color:var(--text-primary); border-radius:4px; font-size:13px;" />
       </div>
       <div class="form-actions" style="margin:0; display:flex; gap:8px; justify-content:flex-end;">
-        <button class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+        <button class="btn btn-secondary" data-ui-action="close-modal">Cancel</button>
         <button class="btn btn-primary" id="btn-confirm-start">Launch</button>
       </div>
     `, { keyboardDialog: true });
@@ -988,7 +988,7 @@ async function renameAgent(slug) {
       <input type="text" id="modal-nickname" value="${escapeHtml(current)}" placeholder="${escapeHtml(agent?.name || slug)}" style="width:100%;padding:8px 12px;background:var(--bg-elevated);border:1px solid var(--border);color:var(--text-primary);border-radius:4px;font-size:13px;" />
     </div>
     <div class="form-actions" style="margin:0;display:flex;gap:8px;justify-content:flex-end;">
-      <button class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+      <button class="btn btn-secondary" data-ui-action="close-modal">Cancel</button>
       <button class="btn btn-primary" id="btn-save-nickname">Save</button>
     </div>
   `);
@@ -1014,7 +1014,7 @@ async function setId(slug) {
       <input type="text" id="modal-set-agent-did" value="${escapeHtml(current)}" placeholder="did:ccd:testnet:..." style="width:100%; padding:8px 12px; background:var(--bg-elevated); border:1px solid var(--border); color:var(--text-primary); border-radius:4px; font-size:13px;" />
     </div>
     <div class="form-actions" style="margin:0; display:flex; gap:8px; justify-content:flex-end;">
-      <button class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+      <button class="btn btn-secondary" data-ui-action="close-modal">Cancel</button>
       <button class="btn btn-primary" id="btn-save-agent-did">Save DID</button>
     </div>
   `);

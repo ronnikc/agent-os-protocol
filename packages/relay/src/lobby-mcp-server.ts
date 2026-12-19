@@ -31,6 +31,8 @@ import {
   slugifySkillName,
   validateLobbyMessageContent,
   validateSkillRecord,
+  isLobbyMessageType,
+  LOBBY_MESSAGE_TYPES,
   type DecisionReceipt,
   type HandRaise,
   type HandRaiseCategory,
@@ -175,7 +177,7 @@ export const LOBBY_MCP_TOOLS: McpToolDefinition[] = [
         room_id: { type: 'string', description: 'Target room ID (default "general").' },
         message_type: {
           type: 'string',
-          enum: ['chat', 'task_assignment', 'task_update', 'coordination', 'system'],
+          enum: ['chat', 'status_update', 'handoff', 'coordination', 'system'],
         },
       },
       required: ['content'],
@@ -449,7 +451,14 @@ export class LobbyMcpServer {
       const validated = validateLobbyMessageContent(typeof args.content === 'string' ? args.content : '');
       if (!validated.ok) return this.toolResult({ error: validated.error }, true);
       const toAgent = typeof args.to_agent_id === 'string' && args.to_agent_id.trim() ? args.to_agent_id.trim() : 'all';
-      const msgType = (typeof args.message_type === 'string' ? args.message_type : 'chat') as LobbyMessage['message_type'];
+      const rawType = args.message_type === undefined || args.message_type === null || args.message_type === '' ? 'chat' : args.message_type;
+      // Legacy aliases from the old schema map onto the protocol enum; anything else is refused
+      // (message_type is rendered by every lobby UI, so it is never stored verbatim).
+      const aliased = rawType === 'task_assignment' ? 'coordination' : rawType === 'task_update' ? 'status_update' : rawType;
+      if (!isLobbyMessageType(aliased)) {
+        return this.toolResult({ error: `invalid message_type: expected one of ${LOBBY_MESSAGE_TYPES.join(', ')}` }, true);
+      }
+      const msgType: LobbyMessage['message_type'] = aliased;
       const message: LobbyMessage = {
         message_id: randomUUID(),
         seq: await this.nextSeq(),

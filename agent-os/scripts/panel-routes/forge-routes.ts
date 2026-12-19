@@ -21,6 +21,11 @@
  *
  * All routes are loopback-only (Host + Origin guard), refused on hosted surfaces, and pinned to the
  * Panel's active workspace: a request naming a different `workspaceDir` is refused.
+ *
+ * Owner consent (Sprint 37.4.0 fix wave): loopback is not the owner, so issuing a background-capture
+ * grant, permitting a dataset's uses, enabling capture and withdrawing captured data need the paired
+ * operator session (403 `CONTROLLER_OPERATOR_TOKEN_REQUIRED` otherwise). Narrowing (disabling capture,
+ * revoking a grant without withdrawing data) stays open to any local caller.
  */
 
 import { resolve } from 'node:path';
@@ -30,6 +35,7 @@ import { LocalToolQualificationError, LocalToolSchemaError } from '@agent-os/ada
 import { ForgeError, SelfForgeGateError, workspacesEqual, type ForgeMergeJob, type ForgeTrainRun } from '@agent-os/forge';
 import { isTerminalForgeStatus, type ForgeService } from '../forge-service.js';
 import type { PanelRouteContext } from './types.js';
+import { refuseWithoutOperator, type OperatorRequestCheck } from './operator-auth.js';
 
 export const FORGE_HOSTED_DENIED_CODE = 'FORGE_HOSTED_DENIED' as const;
 export const FORGE_WORKSPACE_PINNED_CODE = 'FORGE_WORKSPACE_PINNED' as const;
@@ -39,6 +45,8 @@ export interface ForgeRouteDeps {
   getActiveWorkspaceDir: () => string;
   getTrustedSignerKeys: () => string[];
   service: ForgeService;
+  /** Human-operator factor for owner-consent mutations; absent → those routes fail closed (403). */
+  operator?: OperatorRequestCheck;
   /** SSE keep-alive interval (tests). Default 15 s. */
   sseHeartbeatMs?: number;
 }
@@ -172,7 +180,9 @@ export async function handleForgeRoutes(ctx: PanelRouteContext, deps: ForgeRoute
 
     const permitMatch = matchRoute('/api/forge/datasets/:datasetId/permit', path);
     if (permitMatch && method === 'POST') {
-      const result = svc.permitDatasetUses(ws, permitMatch.datasetId, await readBody());
+      const body = await readBody();
+      if (refuseWithoutOperator(ctx, deps.operator, 'Permitting a dataset\'s uses')) return true;
+      const result = svc.permitDatasetUses(ws, permitMatch.datasetId, body);
       sendJson(res, { ok: true, ...result }, 200, req);
       return true;
     }
@@ -184,7 +194,9 @@ export async function handleForgeRoutes(ctx: PanelRouteContext, deps: ForgeRoute
     }
 
     if (path === '/api/forge/permissions' && method === 'POST') {
-      const grant = svc.issueGrant(ws, await readBody());
+      const body = await readBody();
+      if (refuseWithoutOperator(ctx, deps.operator, 'Issuing a Forge capture grant')) return true;
+      const grant = svc.issueGrant(ws, body);
       sendJson(res, { ok: true, grant }, 201, req);
       return true;
     }
@@ -192,6 +204,8 @@ export async function handleForgeRoutes(ctx: PanelRouteContext, deps: ForgeRoute
     const permRevokeMatch = matchRoute('/api/forge/permissions/:grantId/revoke', path);
     if (permRevokeMatch && method === 'POST') {
       const body = await readBody();
+      // Revoking is narrowing; withdrawing (deleting) the captured data is the owner's call.
+      if (body.withdrawData === true && refuseWithoutOperator(ctx, deps.operator, 'Withdrawing captured data')) return true;
       const result = svc.revokeGrant(ws, permRevokeMatch.grantId, {
         ...(typeof body.reason === 'string' ? { reason: body.reason } : {}),
         withdrawData: body.withdrawData === true,
@@ -216,6 +230,8 @@ export async function handleForgeRoutes(ctx: PanelRouteContext, deps: ForgeRoute
         sendJson(res, { ok: false, code: 'FORGE_INVALID_REQUEST', error: 'enabled (boolean) is required.' }, 400, req);
         return true;
       }
+      // Turning capture ON records owner consent; turning it off is narrowing.
+      if (body.enabled && refuseWithoutOperator(ctx, deps.operator, 'Enabling background capture')) return true;
       const stats = svc.setCapture(ws, body.enabled, typeof body.grantId === 'string' ? body.grantId : undefined);
       sendJson(res, { ok: true, ...stats }, 200, req);
       return true;

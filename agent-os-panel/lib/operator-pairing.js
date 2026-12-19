@@ -18,14 +18,21 @@ export const OPERATOR_SESSION_STORAGE_KEY = 'agent-os:operator-session:v1';
 const SECRET_RE = /^aosop_[0-9a-f]{64}$/;
 const CODE_RE = /^aosop_[0-9a-f]{32,128}$/;
 
+const PAIR_PATH = '/workbench/pair';
+
 function takePairCodeFromFragment() {
   const raw = window.location.hash.startsWith('#') ? window.location.hash.slice(1) : '';
   if (!raw) return null;
   const params = new URLSearchParams(raw);
-  const code = params.get('operatorPair');
+  // Desktop bootstrap: `#operatorPair=<code>`. Terminal link when the Workbench UI is not built (the
+  // Panel then serves this page at /workbench/pair): `#code=<code>`.
+  // (The Panel 302s /workbench/pair to /?operatorPairing=1 when the Workbench UI is not built; the
+  // browser carries the fragment across the redirect.)
+  const onPairPath = window.location.pathname === PAIR_PATH || new URLSearchParams(window.location.search).get('operatorPairing') === '1';
+  const code = params.get('operatorPair') ?? (onPairPath ? params.get('code') : null);
   if (code === null) return null;
   // Strip the fragment from the address bar and history entry before anything else happens.
-  window.history.replaceState(null, '', window.location.pathname + window.location.search);
+  window.history.replaceState(null, '', onPairPath ? '/' : window.location.pathname + window.location.search);
   return CODE_RE.test(code) ? code : null;
 }
 

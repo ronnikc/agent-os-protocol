@@ -103,10 +103,10 @@ function renderGantt() {
               ${escapeHtml(sprint.title || sprint.id)}
             </div>
             <div class="gantt-bar-area" style="display:flex;align-items:center;gap:6px;">
-              <div class="gantt-bar ${sprint.status || 'unknown'}" style="width:${Math.max(sprintPct || (sprint.status === 'complete' ? 100 : 10), 5)}%">
-                ${sprint.taskCount ? `${sprint.tasksDone}/${sprint.taskCount}` : sprint.status || '?'}
+              <div class="gantt-bar ${escapeHtml(sprint.status || 'unknown')}" style="width:${Math.max(sprintPct || (sprint.status === 'complete' ? 100 : 10), 5)}%">
+                ${sprint.taskCount ? `${escapeHtml(sprint.tasksDone)}/${escapeHtml(sprint.taskCount)}` : escapeHtml(sprint.status || '?')}
               </div>
-              <button class="btn btn-sm btn-secondary" data-action="menu" data-target="${sprint.id}" data-type="sprint" data-file="${sprint.file || ''}" style="font-size:10px;padding:1px 6px;">...</button>
+              <button class="btn btn-sm btn-secondary" data-action="menu" data-target="${escapeHtml(sprint.id)}" data-type="sprint" data-file="${escapeHtml(sprint.file || '')}" style="font-size:10px;padding:1px 6px;">...</button>
             </div>
           </div>
         `;
@@ -216,7 +216,7 @@ async function handleMenuAction(action, target, type, file) {
         </select>
       </div>
       <div class="form-actions">
-        <button class="btn btn-secondary" onclick="document.getElementById('modal-overlay').style.display='none'">Cancel</button>
+        <button class="btn btn-secondary" data-ui-action="hide-modal-overlay">Cancel</button>
         <button class="btn btn-primary" id="gantt-create-btn">Create</button>
       </div>
     `);
