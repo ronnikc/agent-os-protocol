@@ -16,6 +16,7 @@
     "@agent-os/adapters": "*",
     "@agent-os/identity-concordium": "*",
     "@agent-os/identity-derived": "*",
+    "@agent-os/memory": "*",
     "@agent-os/providers": "*",
     "@daytona/sdk": "2.11.0",
     "@upstash/box": "0.8.3",

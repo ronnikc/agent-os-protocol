@@ -630,18 +630,6 @@ export interface FeastRouteDecisionView {
   exportPermitted: boolean;
 }
 
-export interface InsightBeaconView {
-  beaconId: string;
-  lobbyId: string;
-  roomId: string;
-  authorId: string;
-  summary: string;
-  tags: string[];
-  informationalOnly: true;
-  createdAt: string;
-  signature: string;
-}
-
 export interface RedBlueFindingView {
   findingId: string;
   checkId: string;
@@ -692,32 +680,6 @@ export async function requestFeastEscalation(input: {
   });
 }
 
-export async function listWatercoolerBeacons(
-  lobbyId: string,
-  roomId: string,
-  query = '',
-  page = 1,
-  pageSize = 20,
-): Promise<{ ok: true; data: InsightBeaconView[]; total: number; page: number; page_size: number }> {
-  const params = new URLSearchParams({
-    roomId,
-    page: String(page),
-    page_size: String(pageSize),
-  });
-  if (query.trim()) params.set('query', query.trim());
-  return fetchJson(`/api/v1/agent-lobby/lobbies/${encodeURIComponent(lobbyId)}/watercooler?${params.toString()}`);
-}
-
-export async function pinWatercoolerBeacon(
-  lobbyId: string,
-  input: { roomId: string; summary: string; tags: string[] },
-): Promise<{ ok: true; beacon: InsightBeaconView }> {
-  return fetchJson(`/api/v1/agent-lobby/lobbies/${encodeURIComponent(lobbyId)}/watercooler`, {
-    method: 'POST',
-    body: JSON.stringify(input),
-  });
-}
-
 export async function listRedBlueFindings(
   page = 1,
   pageSize = 20,
@@ -738,4 +700,90 @@ export async function startRedBlueSweep(input: {
 
 export async function getXaiModels(): Promise<XaiModelsResponse> {
   return fetchJson<XaiModelsResponse>('/api/providers/xai/models');
+}
+
+// ── Sprint 37.4.0 (AO-37D): Agentic Watercooler (Local Panel bus or Swarm-Mode lobby proxy) ──
+
+export interface InsightBeaconSignerView {
+  scheme: 'ed25519';
+  keyId: string;
+  publicKey: string;
+}
+
+export interface InsightBeaconView {
+  beaconId: string;
+  lobbyId: string;
+  roomId: string;
+  authorId: string;
+  summary: string;
+  tags: string[];
+  informationalOnly: true;
+  createdAt: string;
+  signer: InsightBeaconSignerView;
+  signature: string;
+}
+
+export interface WatercoolerContextView {
+  ok: true;
+  mode: 'local' | 'swarm';
+  lobbyId: string | null;
+  memberId: string | null;
+}
+
+export interface WatercoolerRoomView {
+  roomId: string;
+  name: string;
+  canPublish: boolean;
+}
+
+export interface WatercoolerPageView<T> {
+  ok?: boolean;
+  data: T[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+/** R-23 unwrap: `(res as any).data ?? []`. */
+export function unwrapWatercoolerPage<T>(res: unknown): T[] {
+  const data = (res as { data?: unknown } | null | undefined)?.data;
+  return Array.isArray(data) ? (data as T[]) : [];
+}
+
+export async function getWatercoolerContext(signal?: AbortSignal): Promise<WatercoolerContextView> {
+  return fetchJson<WatercoolerContextView>('/api/watercooler/context', { signal });
+}
+
+export async function listWatercoolerRooms(
+  lobbyId: string,
+  signal?: AbortSignal,
+): Promise<WatercoolerPageView<WatercoolerRoomView>> {
+  return fetchJson(`/api/v1/agent-lobby/lobbies/${encodeURIComponent(lobbyId)}/watercooler/rooms?page=1&page_size=200`, { signal });
+}
+
+export async function listWatercoolerBeacons(
+  lobbyId: string,
+  roomId: string,
+  query = '',
+  page = 1,
+  pageSize = 20,
+  signal?: AbortSignal,
+): Promise<WatercoolerPageView<InsightBeaconView>> {
+  const params = new URLSearchParams({
+    roomId,
+    page: String(page),
+    page_size: String(pageSize),
+  });
+  if (query.trim()) params.set('query', query.trim());
+  return fetchJson(`/api/v1/agent-lobby/lobbies/${encodeURIComponent(lobbyId)}/watercooler?${params.toString()}`, { signal });
+}
+
+export async function pinWatercoolerBeacon(
+  lobbyId: string,
+  input: { roomId: string; summary: string; tags: string[] },
+): Promise<{ ok: true; beacon: InsightBeaconView }> {
+  return fetchJson(`/api/v1/agent-lobby/lobbies/${encodeURIComponent(lobbyId)}/watercooler`, {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
 }

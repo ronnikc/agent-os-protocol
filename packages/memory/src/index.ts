@@ -24,7 +24,10 @@ export {
 } from './sqlite-memory-store.js';
 
 export {
+  rankByHybridRelevance,
   recallForTask,
+  type HybridRankCandidate,
+  type HybridRankedItem,
   type HybridRecallRequest,
   type HybridRecallResult,
   type ScoredMemory,

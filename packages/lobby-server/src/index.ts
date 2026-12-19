@@ -48,3 +48,4 @@ export * from './saas-billing.js';
 export * from './enterprise-analytics.js';
 export * from './hybrid-feast-router.js';
 export * from './watercooler-bus.js';
+export * from './watercooler-lobby-acl.js';
