@@ -3,7 +3,7 @@
 
 # Sprint 37.2.0 — Agent OS Forge: Local LLM Harness, Multi-Source Dataset Forge, Model Tuning & SelfForge Loop (`v5.2.0` / `AO-37B`)
 
-**Status:** Planning Draft (awaiting Phase 37 approval)
+**Status:** Shipped in v5.2.0 (#672, #673, #674, #675 — hardware evidence & listed follow-ups tracked below)
 **Target Release:** `v5.2.0`
 **Catalog Milestone:** `135 × 135 × 28` → `138 × 138 × 29`
 

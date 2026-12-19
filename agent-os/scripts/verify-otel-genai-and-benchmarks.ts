@@ -18,7 +18,7 @@ async function main() {
   console.log('\n=== AO-30E: OpenTelemetry GenAI Conventions & v4 Benchmark Gate ===');
 
   // 1. OTel GenAI semantic convention spans & secret redaction
-  const rec = new OtelGenAiTelemetryRecorder('agent-os-protocol', '5.1.0');
+  const rec = new OtelGenAiTelemetryRecorder('agent-os-protocol', '5.2.0');
   rec.recordSpan({
     name: 'governance.verify_receipt',
     system: 'google_gemini',

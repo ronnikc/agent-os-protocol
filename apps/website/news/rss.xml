@@ -8,6 +8,21 @@
     <language>en-us</language>
     <lastBuildDate>Sat, 19 Dec 2026 12:00:00 GMT</lastBuildDate>
     <item>
+      <title>Agent OS Protocol v5.2.0: Agent OS Forge, Hardened Local Tool-Call Harness, Dataset Compiler, uv Training Worker, SelfForge Gate &amp; 138×138×29 Roster</title>
+      <link>https://agent-os-protocol.com/news/v5.2.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v5.2.0.html</guid>
+      <pubDate>Sat, 19 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v5.2.0 delivers Sprint 37.2.0 of Phase 37 (Agent OS Forge, #672–#675): adds live GPU/driver/runtime hardware probing with measured vs estimated memory budgets, a hardened loopback-only local tool-call harness and live 20-task qualification benchmark, the Apache-2.0 @agent-os/forge multi-source and repo-to-Unsloth dataset compiler with explicit permit and data-bound grants, opt-in background capture, Colab/Kaggle notebook export, a pinned uv LoRA/QLoRA SFT training worker with dependency license checks, a server-side replay-safe SelfForge promotion gate, wired /api/forge/* routes, CLI and Forge Studio UI, and the symmetrical 138 × 138 × 29 catalog. Local developers can inspect real hardware limits, qualify loopback models with fail-closed tool calling before granting worktree access, compile redacted and lineage-tracked datasets without leaving Node, train LoRA/QLoRA SFT adapters or export notebooks under explicit data rights, and gate model promotions on verified held-out regressions and signed receipts.</description>
+      <category>v5.2.0</category>
+      <category>Forge</category>
+      <category>Local LLM</category>
+      <category>Unsloth</category>
+      <category>SelfForge</category>
+      <category>Tool Harness</category>
+      <category>Hardware Probe</category>
+      <category>Security</category>
+    </item>
+    <item>
       <title>Agent OS Protocol v5.1.0: Compiled React 19 Workbench, Hardened PR Publisher &amp; MCP Gateway, 135×135×28 Roster &amp; Fizzl FZTI v4 Mainnet PQ Replay</title>
       <link>https://agent-os-protocol.com/news/v5.1.0.html</link>
       <guid isPermaLink="true">https://agent-os-protocol.com/news/v5.1.0.html</guid>
