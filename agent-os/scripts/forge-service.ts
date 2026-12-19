@@ -240,6 +240,9 @@ export class ForgeQualificationReportStore {
 // Inference tuning profiles (the frozen runtime profile SelfForge binds to)
 // ---------------------------------------------------------------------------------------------
 
+export type KvCacheQuantOption = 'f16' | 'q8_0' | 'q4_0';
+const KV_CACHE_QUANTS: readonly KvCacheQuantOption[] = ['f16', 'q8_0', 'q4_0'];
+
 export interface ForgeTuningProfile {
   modelId: string;
   backend: LocalConstraintBackend;
@@ -249,6 +252,12 @@ export interface ForgeTuningProfile {
   topP: number;
   maxTokens: number;
   paramsBillions?: number;
+  kvCacheQuant?: KvCacheQuantOption;
+  gpuLayers?: number | 'auto';
+  flashAttention?: boolean;
+  minP?: number;
+  systemPrompt?: string;
+  chatTemplateOverride?: string;
   profileDigest: string;
   savedAt: string;
 }
@@ -729,6 +738,43 @@ export class ForgeService {
     if (!isSupportedQuantizationFormat(quant)) {
       throw new ForgeError(FORGE_QUANT_UNSUPPORTED_CODE, `Unsupported quantization '${String(quant).slice(0, 32)}'.`, 400);
     }
+    const kvCacheRaw = body.kvCacheQuant ?? 'f16';
+    if (typeof kvCacheRaw !== 'string' || !(KV_CACHE_QUANTS as readonly string[]).includes(kvCacheRaw)) {
+      throw invalidRequest(`kvCacheQuant must be one of ${KV_CACHE_QUANTS.join(', ')}.`);
+    }
+    const kvCacheQuant = kvCacheRaw as KvCacheQuantOption;
+
+    let gpuLayers: number | 'auto' = 'auto';
+    if (body.gpuLayers !== undefined && body.gpuLayers !== 'auto') {
+      gpuLayers = finiteNumber(body.gpuLayers, 'gpuLayers', 0, 1024, true);
+    }
+
+    let flashAttention = true;
+    if (body.flashAttention !== undefined) {
+      if (typeof body.flashAttention !== 'boolean') {
+        throw invalidRequest('flashAttention must be a boolean.');
+      }
+      flashAttention = body.flashAttention;
+    }
+
+    const minP = finiteNumber(body.minP ?? 0.05, 'minP', 0, 1);
+
+    let systemPrompt: string | undefined;
+    if (body.systemPrompt !== undefined && body.systemPrompt !== null && body.systemPrompt !== '') {
+      if (typeof body.systemPrompt !== 'string' || body.systemPrompt.length > 8192 || body.systemPrompt.includes('\0')) {
+        throw invalidRequest('systemPrompt must be a string (max 8192 characters, no null bytes).');
+      }
+      systemPrompt = body.systemPrompt;
+    }
+
+    let chatTemplateOverride: string | undefined;
+    if (body.chatTemplateOverride !== undefined && body.chatTemplateOverride !== null && body.chatTemplateOverride !== '') {
+      if (typeof body.chatTemplateOverride !== 'string' || body.chatTemplateOverride.length > 16384 || body.chatTemplateOverride.includes('\0')) {
+        throw invalidRequest('chatTemplateOverride must be a string (max 16384 characters, no null bytes).');
+      }
+      chatTemplateOverride = body.chatTemplateOverride;
+    }
+
     const profile: Omit<ForgeTuningProfile, 'profileDigest' | 'savedAt'> = {
       modelId,
       backend: chatBackend(body.backend ?? 'llama-server'),
@@ -737,12 +783,18 @@ export class ForgeService {
       temperature: finiteNumber(body.temperature ?? 0.2, 'temperature', 0, 2),
       topP: finiteNumber(body.topP ?? 0.95, 'topP', 0.01, 1),
       maxTokens: finiteNumber(body.maxTokens ?? 1024, 'maxTokens', 16, 32_768, true),
+      kvCacheQuant,
+      gpuLayers,
+      flashAttention,
+      minP,
+      ...(systemPrompt !== undefined ? { systemPrompt } : {}),
+      ...(chatTemplateOverride !== undefined ? { chatTemplateOverride } : {}),
       ...(body.paramsBillions !== undefined
         ? { paramsBillions: finiteNumber(body.paramsBillions, 'paramsBillions', 0.05, 2000) }
         : {}),
     };
     if (profile.paramsBillions !== undefined) {
-      const plan = planAdapterMergeAndQuantize(await this.hardware(), profile.paramsBillions, quant, profile.contextTokens);
+      const plan = planAdapterMergeAndQuantize(await this.hardware(), profile.paramsBillions, quant, profile.contextTokens, kvCacheQuant);
       if (!plan.fits) {
         throw new ForgeError(
           'LOCAL_MODEL_MEMORY_BUDGET_EXCEEDED',
@@ -762,9 +814,13 @@ export class ForgeService {
     if (!isSupportedQuantizationFormat(quant)) {
       throw new ForgeError(FORGE_QUANT_UNSUPPORTED_CODE, `Unsupported quantization '${String(quant).slice(0, 32)}'.`, 400);
     }
+    const kvCacheRaw = body.kvCacheQuant ?? 'f16';
+    if (typeof kvCacheRaw !== 'string' || !(KV_CACHE_QUANTS as readonly string[]).includes(kvCacheRaw)) {
+      throw invalidRequest(`kvCacheQuant must be one of ${KV_CACHE_QUANTS.join(', ')}.`);
+    }
     const paramsBillions = finiteNumber(body.paramsBillions, 'paramsBillions', 0.05, 2000);
     const contextTokens = finiteNumber(body.contextTokens ?? 8192, 'contextTokens', 512, 262_144, true);
-    return { modelId, plan: planAdapterMergeAndQuantize(await this.hardware(), paramsBillions, quant, contextTokens) };
+    return { modelId, plan: planAdapterMergeAndQuantize(await this.hardware(), paramsBillions, quant, contextTokens, kvCacheRaw as KvCacheQuantOption) };
   }
 
   startMerge(runId: string, body: Record<string, unknown>): ForgeMergeJob {

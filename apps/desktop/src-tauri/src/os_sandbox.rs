@@ -10,6 +10,201 @@
 
 use serde::{Deserialize, Serialize};
 
+pub const SANDBOX_CREDENTIAL_LEAK_BLOCKED: &str = "SANDBOX_CREDENTIAL_LEAK_BLOCKED";
+
+pub const ALLOWED_SANDBOX_BASE_ENV_KEYS: &[&str] = &[
+    "PATH",
+    "HOME",
+    "USERPROFILE",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "LANG",
+    "LC_ALL",
+    "TERM",
+    "NODE_ENV",
+    "SystemRoot",
+    "ComSpec",
+    "PATHEXT",
+    "WINDIR",
+];
+
+pub const SENSITIVE_ENV_EXACT_KEYS: &[&str] = &[
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "HF_TOKEN",
+    "AGENT_OS_FORGE_HF_TOKEN",
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "NPM_TOKEN",
+    "CARGO_REGISTRY_TOKEN",
+];
+
+pub const SENSITIVE_ENV_KEY_SUFFIXES: &[&str] = &[
+    "_API_KEY",
+    "_SECRET",
+    "_SECRET_KEY",
+    "_PRIVATE_KEY",
+    "_TOKEN",
+    "_PASSWORD",
+    "_PASSPHRASE",
+    "_CREDENTIAL",
+];
+
+const SENSITIVE_VALUE_PREFIXES: &[&str] = &[
+    "sk-",
+    "sk-ant-",
+    "ghp_",
+    "gho_",
+    "ghu_",
+    "ghs_",
+    "github_pat_",
+    "AKIA",
+    "AIza",
+    "-----BEGIN ",
+];
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScrubbedSandboxEnv {
+    pub env: Vec<(String, String)>,
+    pub stripped_keys: Vec<String>,
+    pub zero_secret_verified: bool,
+}
+
+pub fn is_sensitive_env_entry(key: &str, value: &str) -> bool {
+    let upper = key.to_ascii_uppercase();
+    if upper == "AGENT_OS_SESSION_TOKEN" || upper == "AGENT_OS_PROXY_URL" {
+        return false;
+    }
+    if SENSITIVE_ENV_EXACT_KEYS.contains(&upper.as_str()) {
+        return true;
+    }
+    if upper.starts_with("CONCORDIUM_")
+        || SENSITIVE_ENV_KEY_SUFFIXES
+            .iter()
+            .any(|suffix| upper.ends_with(suffix))
+    {
+        return true;
+    }
+    SENSITIVE_VALUE_PREFIXES
+        .iter()
+        .any(|prefix| value.contains(prefix))
+}
+
+pub fn scrub_sandbox_env(
+    raw_env: &[(String, String)],
+    proxy_url: Option<&str>,
+    session_token: Option<&str>,
+) -> ScrubbedSandboxEnv {
+    let mut env = Vec::new();
+    let mut stripped_keys = Vec::new();
+
+    for (key, value) in raw_env {
+        if key == "AGENT_OS_PROXY_URL" || key == "AGENT_OS_SESSION_TOKEN" {
+            continue;
+        }
+        let is_allowed_base = ALLOWED_SANDBOX_BASE_ENV_KEYS
+            .iter()
+            .any(|allowed| allowed.eq_ignore_ascii_case(key));
+        if !is_allowed_base || is_sensitive_env_entry(key, value) {
+            stripped_keys.push(key.clone());
+            continue;
+        }
+        env.push((key.clone(), value.clone()));
+    }
+
+    if let Some(url) = proxy_url {
+        if !url.is_empty() {
+            env.push(("AGENT_OS_PROXY_URL".to_string(), url.to_string()));
+        }
+    }
+    if let Some(token) = session_token {
+        if !token.is_empty() {
+            env.push(("AGENT_OS_SESSION_TOKEN".to_string(), token.to_string()));
+        }
+    }
+
+    let zero_secret_verified = verify_zero_credential_env(&env).is_ok();
+    ScrubbedSandboxEnv {
+        env,
+        stripped_keys,
+        zero_secret_verified,
+    }
+}
+
+pub fn verify_zero_credential_env(env: &[(String, String)]) -> Result<(), String> {
+    let leaked: Vec<String> = env
+        .iter()
+        .filter(|(k, v)| is_sensitive_env_entry(k, v))
+        .map(|(k, _)| k.clone())
+        .collect();
+    if leaked.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{}: prohibited credential env entries detected: {}",
+            SANDBOX_CREDENTIAL_LEAK_BLOCKED,
+            leaked.join(", ")
+        ))
+    }
+}
+
+pub fn build_linux_bwrap_args_zero_cred(
+    workspace_root: &str,
+    command: &str,
+    args: &[&str],
+    allow_network: bool,
+    scrubbed_env: &ScrubbedSandboxEnv,
+) -> Result<Vec<String>, String> {
+    verify_zero_credential_env(&scrubbed_env.env)?;
+    let mut out: Vec<String> = vec![
+        "--clearenv",
+        "--unshare-pid",
+        "--die-with-parent",
+        "--new-session",
+        "--ro-bind", "/usr", "/usr",
+        "--ro-bind", "/lib", "/lib",
+        "--ro-bind-try", "/lib64", "/lib64",
+        "--ro-bind", "/bin", "/bin",
+        "--ro-bind", "/sbin", "/sbin",
+        "--proc", "/proc",
+        "--dev", "/dev",
+        "--tmpfs", "/tmp",
+        "--bind", workspace_root, workspace_root,
+        "--chdir", workspace_root,
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+
+    for (key, value) in &scrubbed_env.env {
+        out.push("--setenv".to_string());
+        out.push(key.clone());
+        out.push(value.clone());
+    }
+
+    if !allow_network {
+        out.push("--unshare-net".to_string());
+    } else {
+        out.push("--ro-bind-try".to_string());
+        out.push("/etc/resolv.conf".to_string());
+        out.push("/etc/resolv.conf".to_string());
+    }
+
+    out.push("--".to_string());
+    out.push(command.to_string());
+    for arg in args {
+        out.push((*arg).to_string());
+    }
+    Ok(out)
+}
+
 pub const DENIED_SENSITIVE_PATHS: &[&str] = &[
     ".ssh",
     ".aws",
@@ -408,5 +603,68 @@ mod tests {
         let fallback = resolve_sandbox_status("linux", OsSandboxTier::OsNative, false);
         assert!(fallback.ok);
         assert_eq!(fallback.active_tier, OsSandboxTier::Snapshot);
+    }
+
+    #[test]
+    fn scrub_sandbox_env_strips_secrets_and_allows_scoped_proxy_token() {
+        let raw = vec![
+            ("PATH".to_string(), "/usr/bin".to_string()),
+            ("HOME".to_string(), "/home/dev".to_string()),
+            ("OPENAI_API_KEY".to_string(), "sk-test1234567890".to_string()),
+            ("GITHUB_TOKEN".to_string(), "ghp_1234567890abcdef".to_string()),
+            ("AWS_SECRET_ACCESS_KEY".to_string(), "awssecret".to_string()),
+            ("CONCORDIUM_WALLET_SEED".to_string(), "word1 word2".to_string()),
+            ("CUSTOM_NOTE".to_string(), "sk-ant-hiddenkey12345".to_string()),
+            ("SAFE_DISGUISED".to_string(), "AKIAIOSFODNN7EXAMPLE".to_string()),
+            ("LANG".to_string(), "en_US.UTF-8".to_string()),
+        ];
+
+        let scrubbed = scrub_sandbox_env(&raw, Some("http://127.0.0.1:8090"), Some("ephemeral-tok"));
+        assert!(scrubbed.zero_secret_verified);
+        assert!(scrubbed.stripped_keys.contains(&"OPENAI_API_KEY".to_string()));
+        assert!(scrubbed.stripped_keys.contains(&"GITHUB_TOKEN".to_string()));
+        assert!(scrubbed.stripped_keys.contains(&"AWS_SECRET_ACCESS_KEY".to_string()));
+        assert!(scrubbed.stripped_keys.contains(&"CONCORDIUM_WALLET_SEED".to_string()));
+        assert!(scrubbed.stripped_keys.contains(&"CUSTOM_NOTE".to_string()));
+        assert!(scrubbed.stripped_keys.contains(&"SAFE_DISGUISED".to_string()));
+        assert!(scrubbed.env.iter().any(|(k, v)| k == "PATH" && v == "/usr/bin"));
+        assert!(scrubbed.env.iter().any(|(k, v)| k == "AGENT_OS_PROXY_URL" && v == "http://127.0.0.1:8090"));
+        assert!(scrubbed.env.iter().any(|(k, v)| k == "AGENT_OS_SESSION_TOKEN" && v == "ephemeral-tok"));
+        assert!(verify_zero_credential_env(&scrubbed.env).is_ok());
+    }
+
+    #[test]
+    fn verify_zero_credential_env_blocks_leaked_key_and_value() {
+        let dirty = vec![
+            ("PATH".to_string(), "/usr/bin".to_string()),
+            ("CUSTOM_VAR".to_string(), "ghp_secretvalue123456".to_string()),
+        ];
+        let err = verify_zero_credential_env(&dirty).expect_err("must reject leaked value");
+        assert!(err.contains(SANDBOX_CREDENTIAL_LEAK_BLOCKED));
+        assert!(err.contains("CUSTOM_VAR"));
+        assert!(!err.contains("ghp_secretvalue123456"));
+    }
+
+    #[test]
+    fn linux_bwrap_zero_cred_emits_clearenv_and_fails_closed() {
+        let clean = scrub_sandbox_env(
+            &[("PATH".to_string(), "/usr/bin".to_string())],
+            Some("http://127.0.0.1:8090"),
+            Some("tok"),
+        );
+        let args = build_linux_bwrap_args_zero_cred("/tmp/ws", "node", &["run.mjs"], false, &clean)
+            .expect("clean env must build args");
+        assert_eq!(args[0], "--clearenv");
+        assert!(args.contains(&"--setenv".to_string()));
+        assert!(args.contains(&"AGENT_OS_SESSION_TOKEN".to_string()));
+
+        let dirty = ScrubbedSandboxEnv {
+            env: vec![("OPENAI_API_KEY".to_string(), "sk-123456".to_string())],
+            stripped_keys: vec![],
+            zero_secret_verified: false,
+        };
+        let err = build_linux_bwrap_args_zero_cred("/tmp/ws", "node", &["run.mjs"], false, &dirty)
+            .expect_err("dirty env must fail closed");
+        assert!(err.contains(SANDBOX_CREDENTIAL_LEAK_BLOCKED));
     }
 }

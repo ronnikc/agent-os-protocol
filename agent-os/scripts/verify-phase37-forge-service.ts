@@ -568,9 +568,29 @@ async function main(): Promise<void> {
       assert.equal(list.json.profiles.length, 1);
       const badQuant = await api(port, 'POST', '/api/forge/tune', { modelId: 'Qwen/Qwen3-8B', quant: 'Q2_FAKE' });
       assert.equal(badQuant.status, 400);
-      const fits = await api(port, 'POST', '/api/forge/quantize', { modelId: 'Qwen/Qwen3-1.7B', quant: 'IQ4_XS', paramsBillions: 1.7, contextTokens: 2048 });
+      const fits = await api(port, 'POST', '/api/forge/quantize', { modelId: 'Qwen/Qwen3-1.7B', quant: 'IQ4_XS', kvCacheQuant: 'q4_0', paramsBillions: 1.7, contextTokens: 2048 });
       assert.equal(fits.status, 200, fits.text);
       assert.equal(fits.json.plan.fits, true);
+      assert.equal(fits.json.plan.kvCacheQuant, 'q4_0');
+      const tunedFull = await api(port, 'POST', '/api/forge/tune', {
+        modelId: 'Qwen/Qwen3-8B',
+        backend: 'llama-server',
+        quant: 'Q4_K_M',
+        kvCacheQuant: 'q8_0',
+        gpuLayers: 'auto',
+        flashAttention: true,
+        minP: 0.07,
+        contextTokens: 8192,
+        paramsBillions: 8,
+        systemPrompt: 'Follow repository conventions.',
+        chatTemplateOverride: '{{ messages }}',
+      });
+      assert.equal(tunedFull.status, 200, tunedFull.text);
+      assert.equal(tunedFull.json.profile.kvCacheQuant, 'q8_0');
+      assert.equal(tunedFull.json.profile.flashAttention, true);
+      assert.equal(tunedFull.json.profile.minP, 0.07);
+      const badKv = await api(port, 'POST', '/api/forge/tune', { modelId: 'Qwen/Qwen3-8B', kvCacheQuant: 'q2_nope' });
+      assert.equal(badKv.status, 400);
       const over = await api(port, 'POST', '/api/forge/quantize', { modelId: 'Llama-405B', quant: 'BF16', paramsBillions: 405, contextTokens: 32_768 });
       assert.equal(over.status, 400);
       assert.equal(over.json.ok, false);

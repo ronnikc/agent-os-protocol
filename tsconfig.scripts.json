@@ -128,6 +128,7 @@
     "agent-os/scripts/forge-capture-hooks.ts",
     "agent-os/scripts/forge-test-model.ts",
     "agent-os/scripts/verify-phase37-forge.ts",
+    "agent-os/scripts/verify-phase37-noca-proxy.ts",
     "examples/verifiable-approvals/**/*.ts"
   ]
 }

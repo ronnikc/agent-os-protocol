@@ -89,6 +89,15 @@ interface TuningProfile {
   backend: string;
   quant: string;
   contextTokens: number;
+  temperature?: number;
+  topP?: number;
+  minP?: number;
+  maxTokens?: number;
+  kvCacheQuant?: 'f16' | 'q8_0' | 'q4_0';
+  gpuLayers?: number | 'auto';
+  flashAttention?: boolean;
+  systemPrompt?: string;
+  chatTemplateOverride?: string;
   paramsBillions?: number;
   profileDigest: string;
   savedAt: string;
@@ -319,6 +328,16 @@ export function ForgeStudio({
   const [tuneQuant, setTuneQuant] = useState<(typeof QUANT_FORMATS)[number]>('Q4_K_M');
   const [tuneContext, setTuneContext] = useState(8192);
   const [tuneParamsB, setTuneParamsB] = useState('8');
+  const [tuneKvCache, setTuneKvCache] = useState<'f16' | 'q8_0' | 'q4_0'>('f16');
+  const [tuneGpuAuto, setTuneGpuAuto] = useState(true);
+  const [tuneGpuLayers, setTuneGpuLayers] = useState(99);
+  const [tuneFlashAttention, setTuneFlashAttention] = useState(true);
+  const [tuneTemperature, setTuneTemperature] = useState(0.2);
+  const [tuneTopP, setTuneTopP] = useState(0.95);
+  const [tuneMinP, setTuneMinP] = useState(0.05);
+  const [tuneMaxTokens, setTuneMaxTokens] = useState(1024);
+  const [tuneSystemPrompt, setTuneSystemPrompt] = useState('');
+  const [tuneChatTemplate, setTuneChatTemplate] = useState('');
   const [quantResult, setQuantResult] = useState<string | null>(null);
 
   // Qualify
@@ -574,11 +593,11 @@ export function ForgeStudio({
     act(async () => {
       setQuantResult(null);
       try {
-        const json = await post<{ plan: { totalEstimatedMb: number; budgetMb: number; fits: boolean; mergeFormat: string } }>(
+        const json = await post<{ plan: { totalEstimatedMb: number; budgetMb: number; fits: boolean; mergeFormat: string; kvCacheQuant?: string } }>(
           '/api/forge/quantize',
-          { modelId: tuneModel, quant: tuneQuant, paramsBillions, contextTokens: tuneContext },
+          { modelId: tuneModel, quant: tuneQuant, kvCacheQuant: tuneKvCache, paramsBillions, contextTokens: tuneContext },
         );
-        setQuantResult(`${tuneQuant} (${json.plan.mergeFormat}): ${json.plan.totalEstimatedMb} / ${json.plan.budgetMb} MB — fits`);
+        setQuantResult(`${tuneQuant} kv=${json.plan.kvCacheQuant ?? tuneKvCache} (${json.plan.mergeFormat}): ${json.plan.totalEstimatedMb} / ${json.plan.budgetMb} MB — fits`);
       } catch (err) {
         setQuantResult(`Does not fit: ${errorText(err)}`);
         throw err;
@@ -593,6 +612,15 @@ export function ForgeStudio({
         backend: tuneBackend,
         quant: tuneQuant,
         contextTokens: tuneContext,
+        kvCacheQuant: tuneKvCache,
+        gpuLayers: tuneGpuAuto ? 'auto' : tuneGpuLayers,
+        flashAttention: tuneFlashAttention,
+        temperature: tuneTemperature,
+        topP: tuneTopP,
+        minP: tuneMinP,
+        maxTokens: tuneMaxTokens,
+        ...(tuneSystemPrompt.trim() ? { systemPrompt: tuneSystemPrompt } : {}),
+        ...(tuneChatTemplate.trim() ? { chatTemplateOverride: tuneChatTemplate } : {}),
         ...(Number.isFinite(paramsBillions) ? { paramsBillions } : {}),
       });
       await loadAll();
@@ -1130,7 +1158,68 @@ export function ForgeStudio({
             <input className={inputClass} type="number" min={0.05} step={0.1} value={tuneParamsB} onChange={(e) => setTuneParamsB(e.target.value)} />
           </Field>
         </div>
-        <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
+        <div className="mt-2 grid gap-2 sm:grid-cols-6">
+          <Field label="KV-cache quant">
+            <select className={inputClass} value={tuneKvCache} onChange={(e) => setTuneKvCache(e.target.value as 'f16' | 'q8_0' | 'q4_0')}>
+              <option value="f16">f16</option>
+              <option value="q8_0">q8_0</option>
+              <option value="q4_0">q4_0</option>
+            </select>
+          </Field>
+          <Field label="GPU layers">
+            <div className="flex items-center gap-2">
+              <label className="flex items-center gap-1 text-xs whitespace-nowrap">
+                <input type="checkbox" checked={tuneGpuAuto} onChange={(e) => setTuneGpuAuto(e.target.checked)} />
+                auto
+              </label>
+              <input
+                className={inputClass}
+                type="number"
+                min={0}
+                max={1024}
+                disabled={tuneGpuAuto}
+                value={tuneGpuLayers}
+                onChange={(e) => setTuneGpuLayers(Number(e.target.value))}
+              />
+            </div>
+          </Field>
+          <Field label="Temperature">
+            <input className={inputClass} type="number" min={0} max={2} step={0.05} value={tuneTemperature} onChange={(e) => setTuneTemperature(Number(e.target.value))} />
+          </Field>
+          <Field label="Top-P">
+            <input className={inputClass} type="number" min={0.01} max={1} step={0.01} value={tuneTopP} onChange={(e) => setTuneTopP(Number(e.target.value))} />
+          </Field>
+          <Field label="Min-P">
+            <input className={inputClass} type="number" min={0} max={1} step={0.01} value={tuneMinP} onChange={(e) => setTuneMinP(Number(e.target.value))} />
+          </Field>
+          <Field label="Max tokens">
+            <input className={inputClass} type="number" min={16} max={32768} step={16} value={tuneMaxTokens} onChange={(e) => setTuneMaxTokens(Number(e.target.value))} />
+          </Field>
+        </div>
+        <div className="mt-2 grid gap-2 sm:grid-cols-2">
+          <Field label="System prompt (optional)">
+            <textarea
+              className={`${inputClass} min-h-[56px]`}
+              placeholder="Optional system prompt override..."
+              value={tuneSystemPrompt}
+              onChange={(e) => setTuneSystemPrompt(e.target.value)}
+            />
+          </Field>
+          <Field label="Chat template override (optional Jinja)">
+            <textarea
+              className={`${inputClass} min-h-[56px] font-mono`}
+              placeholder="Optional Jinja chat template override..."
+              value={tuneChatTemplate}
+              onChange={(e) => setTuneChatTemplate(e.target.value)}
+            />
+          </Field>
+        </div>
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+          <label className="flex items-center gap-1.5 text-xs">
+            <input type="checkbox" checked={tuneFlashAttention} onChange={(e) => setTuneFlashAttention(e.target.checked)} />
+            Flash Attention
+          </label>
+          <div className="flex flex-wrap items-center gap-2">
           {quantResult && (
             <span className="wb-muted text-xs" role="status">
               {quantResult}
@@ -1142,12 +1231,15 @@ export function ForgeStudio({
           <button type="button" className="wb-btn wb-btn-accent" disabled={busy} onClick={() => void saveProfile()}>
             Save profile
           </button>
+          </div>
         </div>
         {profiles.length > 0 && (
           <ul className="mt-2 space-y-1 text-xs">
             {profiles.map((p) => (
               <li key={p.modelId} className="wb-panel-alt rounded border px-2 py-1">
-                <strong>{p.modelId}</strong> · {p.backend} · {p.quant} · ctx {p.contextTokens} ·{' '}
+                <strong>{p.modelId}</strong> · {p.backend} · {p.quant} · ctx {p.contextTokens} · kv {p.kvCacheQuant ?? 'f16'} · gpu {p.gpuLayers ?? 'auto'} · fa {String(p.flashAttention ?? true)} · minP {p.minP ?? 0.05}
+                {p.systemPrompt ? ' · sys-prompt' : ''}
+                {p.chatTemplateOverride ? ' · custom-template' : ''} ·{' '}
                 <span className="font-mono text-[11px]">{shortDigest(p.profileDigest)}</span>
               </li>
             ))}
