@@ -36,6 +36,13 @@ import { McpGatewayPane } from './components/McpGatewayPane';
 import { PtyAndCompanionPane } from './components/PtyAndCompanionPane';
 import { ForgeStudio } from './views/ForgeStudio';
 import { LiveViewport } from './views/LiveViewport';
+import {
+  EmergencyControlBar,
+  IsolationControlProvider,
+  TAKEOVER_ALT_SHORTCUT,
+  TAKEOVER_SHORTCUT,
+  useIsolationControl,
+} from './isolation/IsolationControl';
 
 type ThemeMode = 'dark' | 'light';
 type PermissionModeId = 'supervised' | 'auto-accept-edits' | 'policy-auto' | 'full-access';
@@ -58,6 +65,17 @@ const LEGACY_SHORTCUTS: ReadonlyArray<{ id: string; label: string; tab: string }
 ];
 
 export function App() {
+  return (
+    <IsolationControlProvider>
+      <WorkbenchApp />
+    </IsolationControlProvider>
+  );
+}
+
+function WorkbenchApp() {
+  // Global Human Take Over (Ctrl/Cmd+Shift+T and Ctrl/Cmd+Shift+Y) is registered by the
+  // provider for every section; the modal layer makes this shell inert except the emergency bar.
+  const { modalOpen, announcement: isolationAnnouncement, takeOverAll, killAll } = useIsolationControl();
   const [theme, setTheme] = useState<ThemeMode>(() => {
     try {
       const saved = window.localStorage.getItem('agent-os-workbench-theme');
@@ -188,11 +206,24 @@ export function App() {
     () => [
       { id: 'view-threads', label: 'Show Worktree Threads', group: 'View', action: () => setSection('threads') },
       { id: 'view-forge', label: 'Open Forge Studio (Local LLM)', group: 'View', action: () => setSection('forge') },
-      { id: 'view-isolation', label: 'Open Live Viewport & Isolation (Ctrl+Shift+T)', group: 'View', action: () => setSection('isolation') },
+      { id: 'view-isolation', label: 'Open Live Viewport & Isolation', group: 'View', action: () => setSection('isolation') },
       { id: 'view-gateway', label: 'Open Unified MCP Gateway', group: 'View', action: () => setSection('gateway') },
       { id: 'view-pty', label: 'Open Scoped PTY & Companion Grants', group: 'View', action: () => setSection('pty') },
       { id: 'view-roster', label: 'Search Specialist Roster', group: 'View', action: () => setSection('roster') },
       { id: 'view-tasks', label: 'Show Workspace Tasks', group: 'View', action: () => setSection('tasks') },
+      {
+        id: 'takeover-all',
+        label: 'Human Take Over: suspend every active controller session',
+        group: 'Emergency',
+        hint: `${TAKEOVER_SHORTCUT} / ${TAKEOVER_ALT_SHORTCUT}`,
+        action: () => void takeOverAll('keyboard'),
+      },
+      {
+        id: 'kill-all',
+        label: 'Emergency Kill: terminate every live controller session',
+        group: 'Emergency',
+        action: () => void killAll(),
+      },
       { id: 'refresh', label: 'Refresh Workbench Snapshot', group: 'Actions', hint: 'GET', action: () => void refreshSnapshot() },
       {
         id: 'theme',
@@ -210,13 +241,14 @@ export function App() {
         },
       },
     ],
-    [legacyHref, refreshSnapshot, theme],
+    [killAll, legacyHref, refreshSnapshot, takeOverAll, theme],
   );
 
   const surfaceBadge = capabilities?.surface ?? 'local';
 
   return (
-    <div className="flex h-full flex-col">
+    <>
+    <div className="flex h-full flex-col" inert={modalOpen}>
       {/* Top Bar */}
       <header
         className="wb-panel flex shrink-0 items-center justify-between gap-3 border-b px-4 py-2.5"
@@ -451,7 +483,7 @@ export function App() {
 
         {/* Center Main Stage */}
         <main className="min-h-0 overflow-y-auto p-5" aria-label="Workbench main view">
-          <div className="mx-auto max-w-4xl space-y-5">
+          <div className="mx-auto max-w-4xl space-y-5 pb-20">
             <section className="wb-panel rounded-xl border p-5">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
@@ -596,7 +628,9 @@ export function App() {
               <ForgeStudio onStatus={setStatusNote} onError={setErrorMsg} />
             )}
 
-            {section === 'isolation' && <LiveViewport />}
+            {section === 'isolation' && (
+              <LiveViewport trustedSignerConfigured={capabilities?.trustedSignerConfigured} />
+            )}
 
             {section === 'pty' && (
               <PtyAndCompanionPane
@@ -748,5 +782,12 @@ export function App() {
 
       <CommandPalette open={paletteOpen} items={commands} onClose={() => setPaletteOpen(false)} />
     </div>
+
+    {/* Outside the inert region: isolation announcements and the always-reachable emergency bar. */}
+    <div className="sr-only" aria-live="polite" role="status">
+      {isolationAnnouncement}
+    </div>
+    <EmergencyControlBar forceVisible={section === 'isolation'} />
+    </>
   );
 }

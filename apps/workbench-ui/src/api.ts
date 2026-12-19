@@ -175,11 +175,29 @@ function unwrapArray<T>(payload: unknown): T[] {
   return [];
 }
 
-/** Extra fields attached to errors thrown by {@link fetchJson}. */
+/**
+ * Extra fields attached to errors thrown by {@link fetchJson}. `response.data`
+ * carries the full JSON error body (`{ error, code, ...extra }`), so callers can
+ * read route-specific extras such as a Lite-mode `confirmation` or a receipt
+ * `termsDigest` without re-parsing the response.
+ */
 export interface ApiErrorDetails {
   status?: number;
   code?: string;
-  response?: { data?: { error: string; code?: string; reasons?: unknown } };
+  response?: { data?: { error: string; code?: string; reasons?: unknown; [extra: string]: unknown } };
+}
+
+export type ApiError = Error & ApiErrorDetails;
+
+export function isApiError(err: unknown): err is ApiError {
+  return err instanceof Error;
+}
+
+/** True when the request never got an HTTP answer (offline, refused, timed out or aborted). */
+export function isNetworkFailure(err: unknown): boolean {
+  if (err instanceof DOMException && (err.name === 'AbortError' || err.name === 'TimeoutError')) return true;
+  if (err instanceof TypeError) return true;
+  return false;
 }
 
 export async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
@@ -195,22 +213,235 @@ export async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> 
   if (!res.ok) {
     let detail = `HTTP ${res.status}`;
     let code: string | undefined;
-    let reasons: unknown;
+    let extra: Record<string, unknown> = {};
     try {
-      const body = (await res.json()) as { error?: string; message?: string; code?: unknown; reasons?: unknown };
-      if (body.error || body.message) detail = body.error || body.message || detail;
-      if (typeof body.code === 'string') code = body.code;
-      reasons = body.reasons;
+      const body = (await res.json()) as Record<string, unknown> & { error?: unknown; message?: unknown; code?: unknown };
+      if (body && typeof body === 'object') {
+        extra = body;
+        const msg = typeof body.error === 'string' && body.error ? body.error : typeof body.message === 'string' ? body.message : '';
+        if (msg) detail = msg;
+        if (typeof body.code === 'string') code = body.code;
+      }
     } catch {
       // Keep HTTP status fallback
     }
-    const err = new Error(detail) as Error & ApiErrorDetails;
+    const err = new Error(detail) as ApiError;
     err.status = res.status;
     if (code) err.code = code;
-    err.response = { data: { error: detail, ...(code ? { code } : {}), ...(reasons !== undefined ? { reasons } : {}) } };
+    err.response = { data: { ...extra, error: detail, ...(code ? { code } : {}) } };
     throw err;
   }
   return (await res.json()) as T;
+}
+
+// ---------------------------------------------------------------------------
+// Isolation & 3-controller target plane (/api/isolation/*, /api/controllers/*)
+// ---------------------------------------------------------------------------
+
+export type ControllerKind = 'computer' | 'browser' | 'terminal';
+export type ExecutionMode = 'native' | 'codex' | 'lite';
+export type TargetBackend = 'local-os-sandbox' | 'docker' | 'noca-openshell';
+export type ControllerSessionStatus = 'active' | 'human_takeover' | 'paused_disconnected' | 'killed';
+export type RemoteAcknowledgement = 'not_applicable' | 'pending' | 'acknowledged' | 'unknown' | 'failed';
+export type TakeoverInputSource = 'keyboard' | 'pointer';
+
+/** Server view of a target session. Never contains grant ids, confirmation ids or tokens. */
+export interface TargetSessionView {
+  sessionId: string;
+  status: ControllerSessionStatus;
+  mode: ExecutionMode;
+  controllers: ControllerKind[];
+  targetBackend: TargetBackend;
+  appAllowlist: string[];
+  allowedOrigins: string[];
+  grantActive: boolean;
+  connected: boolean;
+  pausedOnDisconnect: boolean;
+  localSuspendedAt: string | null;
+  remoteAcknowledged: RemoteAcknowledgement;
+  inFlightCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface IsolationProxyStatus {
+  active: boolean;
+  activeSessions: number;
+  blockedCredentialLeaks: number;
+  zeroSecretEnvVerified: boolean;
+  lastVerification: { verifiedAt: string; leakCount: number; source: string } | null;
+}
+
+export interface ControllerAuditStep {
+  id: string;
+  at: string;
+  controller: string;
+  action: string;
+  outcome: string;
+  summary: string;
+  inputSource?: string;
+  receiptDigest?: string;
+  screenshotRef?: string;
+}
+
+export interface Paginated<T> {
+  data: T[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+export interface StartControllerSessionInput {
+  controllers: ControllerKind[];
+  mode: ExecutionMode;
+  targetBackend: TargetBackend;
+  appAllowlist: string[];
+  allowedOrigins?: string[];
+  terminalRoot?: string;
+}
+
+export interface ControllerActionInput {
+  controller: ControllerKind;
+  action: string;
+  grantId: string;
+  target?: string;
+  selector?: string;
+  text?: string;
+  shortcut?: string;
+  url?: string;
+  command?: string;
+  args?: string[];
+  decisionReceipt?: unknown;
+  confirmationId?: string;
+}
+
+export interface ControllerActionResult {
+  result: { ok: boolean; outcome: string; exitCode?: number | null; exitSignal?: string | null; summary: string };
+  auditId: string;
+}
+
+export interface LiteConfirmation {
+  confirmationId: string;
+  actionSummary: string;
+  expiresAt: string;
+}
+
+export interface EmergencyResult {
+  session: TargetSessionView;
+  localSuspendedAt: string | null;
+  remoteAcknowledged: RemoteAcknowledgement;
+  inFlightOutcomes?: Array<{ actionId: string; outcome: 'killed' | 'unknown' | 'completed_before_kill' }>;
+}
+
+const sessionPath = (id: string, suffix: string) => `/api/controllers/session/${encodeURIComponent(id)}/${suffix}`;
+
+/** R-23 unwrap: `(res as any).data ?? []`. */
+export function unwrapPage<T>(res: unknown): Paginated<T> {
+  const rec = (res ?? {}) as Partial<Paginated<T>>;
+  const data = Array.isArray(rec.data) ? rec.data : [];
+  return {
+    data,
+    total: typeof rec.total === 'number' && Number.isFinite(rec.total) ? rec.total : data.length,
+    page: typeof rec.page === 'number' && rec.page >= 1 ? rec.page : 1,
+    page_size: typeof rec.page_size === 'number' && rec.page_size >= 1 ? rec.page_size : Math.max(1, data.length),
+  };
+}
+
+export function getIsolationProxyStatus(signal?: AbortSignal): Promise<IsolationProxyStatus> {
+  return fetchJson<IsolationProxyStatus>('/api/isolation/proxy/status', { signal });
+}
+
+export async function listControllerSessions(
+  page: number,
+  pageSize: number,
+  signal?: AbortSignal,
+): Promise<Paginated<TargetSessionView>> {
+  const res = await fetchJson<unknown>(`/api/controllers/sessions?page=${page}&page_size=${pageSize}`, { signal });
+  return unwrapPage<TargetSessionView>(res);
+}
+
+/** Fetch every page of the session list (bounded) so emergency actions see all sessions. */
+export async function listAllControllerSessions(signal?: AbortSignal, maxPages = 10): Promise<TargetSessionView[]> {
+  const pageSize = 200;
+  const first = await listControllerSessions(1, pageSize, signal);
+  const all = [...first.data];
+  const pages = Math.min(maxPages, Math.ceil(first.total / pageSize));
+  for (let p = 2; p <= pages; p += 1) {
+    const next = await listControllerSessions(p, pageSize, signal);
+    all.push(...next.data);
+  }
+  return all;
+}
+
+export function startControllerSession(
+  input: StartControllerSessionInput,
+  signal?: AbortSignal,
+): Promise<{ session: TargetSessionView; grantId: string }> {
+  return fetchJson('/api/controllers/session/start', { method: 'POST', body: JSON.stringify(input), signal });
+}
+
+export function takeOverControllerSession(
+  id: string,
+  inputSource: TakeoverInputSource,
+  signal?: AbortSignal,
+): Promise<EmergencyResult> {
+  return fetchJson(sessionPath(id, 'takeover'), { method: 'POST', body: JSON.stringify({ inputSource }), signal });
+}
+
+export function killControllerSession(id: string, signal?: AbortSignal): Promise<EmergencyResult> {
+  return fetchJson(sessionPath(id, 'kill'), { method: 'POST', body: '{}', signal });
+}
+
+export function handBackControllerSession(
+  id: string,
+  signal?: AbortSignal,
+): Promise<{ session: TargetSessionView; grantId: string }> {
+  return fetchJson(sessionPath(id, 'handback'), { method: 'POST', body: '{}', signal });
+}
+
+export function updateControllerAllowlist(
+  id: string,
+  input: { appAllowlist: string[]; allowedOrigins: string[] },
+  signal?: AbortSignal,
+): Promise<{ session: TargetSessionView }> {
+  return fetchJson(sessionPath(id, 'allowlist'), { method: 'POST', body: JSON.stringify(input), signal });
+}
+
+export function dispatchControllerAction(
+  id: string,
+  input: ControllerActionInput,
+  signal?: AbortSignal,
+): Promise<ControllerActionResult> {
+  return fetchJson(sessionPath(id, 'action'), { method: 'POST', body: JSON.stringify(input), signal });
+}
+
+export function confirmControllerAction(
+  id: string,
+  confirmationId: string,
+  signal?: AbortSignal,
+): Promise<{ confirmationId: string; confirmed: true; expiresAt: string }> {
+  return fetchJson(sessionPath(id, 'confirm'), { method: 'POST', body: JSON.stringify({ confirmationId }), signal });
+}
+
+export async function getControllerAudit(
+  id: string,
+  page: number,
+  pageSize: number,
+  signal?: AbortSignal,
+): Promise<Paginated<ControllerAuditStep>> {
+  const res = await fetchJson<unknown>(`${sessionPath(id, 'audit')}?page=${page}&page_size=${pageSize}`, { signal });
+  return unwrapPage<ControllerAuditStep>(res);
+}
+
+export function deleteControllerAudit(id: string, signal?: AbortSignal): Promise<{ deleted: number }> {
+  return fetchJson(sessionPath(id, 'audit'), { method: 'DELETE', signal });
+}
+
+/** Error code + AC6 message (`err?.response?.data?.error ?? err.message`). */
+export function describeApiError(err: unknown): string {
+  const message = extractErrorMessage(err);
+  const code = isApiError(err) ? (err as ApiError).code : undefined;
+  return code ? `[${code}] ${message}` : message;
 }
 
 export async function loadWorkbenchSnapshot(signal?: AbortSignal): Promise<{
