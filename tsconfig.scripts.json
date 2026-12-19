@@ -135,6 +135,7 @@
     "agent-os/scripts/verify-phase37-noca-isolation.ts",
     "agent-os/scripts/verify-phase37-isolation-drivers.ts",
     "agent-os/scripts/verify-phase37-xai-and-feast.ts",
+    "agent-os/scripts/verify-phase37-feast-and-swarms.ts",
     "agent-os/scripts/benchmark-takeover.ts",
     "examples/verifiable-approvals/**/*.ts"
   ]

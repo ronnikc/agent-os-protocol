@@ -45,6 +45,7 @@ import { handleWalletVaultRoutes } from './panel-routes/wallet-vault-routes.js';
 import { handleWorkbenchRoutes } from './panel-routes/workbench-routes.js';
 import { handleForgeRoutes } from './panel-routes/forge-routes.js';
 import { handleIsolationRoutes } from './panel-routes/isolation-routes.js';
+import { createDefaultFeastRuntime, handleFeastRoutes } from './panel-routes/feast-routes.js';
 import { CredentialIsolatingProxy } from '@agent-os/local-sandbox';
 import {
   UnifiedTargetControllerManager,
@@ -430,6 +431,7 @@ const targetControllerManager = new UnifiedTargetControllerManager({
       }
     : {}),
 });
+const feastRuntime = createDefaultFeastRuntime(activeWorkspaceDir);
 forgeService.startBackgroundFlush(() => [activeWorkspaceDir]);
 const forgeCaptureHooks = new ForgeCaptureHooks((event) => forgeService.capture(event));
 /** Workbench PR published from a receipt-approved exact tree → Forge `verified_diff` capture (default OFF). */
@@ -3331,6 +3333,17 @@ const server = createServer(async (req, res) => {
       getTrustedSignerKeys: loadWorkbenchTrustedSignerKeys,
       proxy: isolationProxy,
       controllers: targetControllerManager,
+    })
+  ) {
+    return;
+  }
+
+  // Sprint 37.4.0 — Hybrid Feast Router, Agentic Watercooler, Defensive Red/Blue & xAI Grok Discovery
+  if (
+    await handleFeastRoutes(wave2RouteCtx, {
+      getSurface: () => LOCAL_EXECUTION_SURFACE,
+      getActiveWorkspaceDir: () => activeWorkspaceDir,
+      runtime: feastRuntime,
     })
   ) {
     return;

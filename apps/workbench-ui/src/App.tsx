@@ -36,6 +36,7 @@ import { McpGatewayPane } from './components/McpGatewayPane';
 import { PtyAndCompanionPane } from './components/PtyAndCompanionPane';
 import { ForgeStudio } from './views/ForgeStudio';
 import { LiveViewport } from './views/LiveViewport';
+import { SwarmFeast } from './views/SwarmFeast';
 import {
   EmergencyControlBar,
   IsolationControlProvider,
@@ -46,7 +47,7 @@ import {
 
 type ThemeMode = 'dark' | 'light';
 type PermissionModeId = 'supervised' | 'auto-accept-edits' | 'policy-auto' | 'full-access';
-type WorkbenchSection = 'threads' | 'forge' | 'isolation' | 'gateway' | 'pty' | 'roster' | 'tasks';
+type WorkbenchSection = 'threads' | 'forge' | 'isolation' | 'feast' | 'gateway' | 'pty' | 'roster' | 'tasks';
 
 const PERMISSION_MODES: ReadonlyArray<{ id: PermissionModeId; label: string; hint: string }> = [
   { id: 'supervised', label: 'Supervised', hint: 'Ask before edits and commands' },
@@ -207,6 +208,7 @@ function WorkbenchApp() {
       { id: 'view-threads', label: 'Show Worktree Threads', group: 'View', action: () => setSection('threads') },
       { id: 'view-forge', label: 'Open Forge Studio (Local LLM)', group: 'View', action: () => setSection('forge') },
       { id: 'view-isolation', label: 'Open Live Viewport & Isolation', group: 'View', action: () => setSection('isolation') },
+      { id: 'view-feast', label: 'Open Swarm Feast, Watercooler & Red/Blue', group: 'View', action: () => setSection('feast') },
       { id: 'view-gateway', label: 'Open Unified MCP Gateway', group: 'View', action: () => setSection('gateway') },
       { id: 'view-pty', label: 'Open Scoped PTY & Companion Grants', group: 'View', action: () => setSection('pty') },
       { id: 'view-roster', label: 'Search Specialist Roster', group: 'View', action: () => setSection('roster') },
@@ -431,6 +433,16 @@ function WorkbenchApp() {
             <button
               type="button"
               className="wb-btn w-full justify-start"
+              aria-current={section === 'feast' ? 'page' : undefined}
+              style={section === 'feast' ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
+              onClick={() => setSection('feast')}
+            >
+              <Activity size={14} aria-hidden="true" />
+              Swarm Feast
+            </button>
+            <button
+              type="button"
+              className="wb-btn w-full justify-start"
               aria-current={section === 'roster' ? 'page' : undefined}
               style={section === 'roster' ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
               onClick={() => setSection('roster')}
@@ -551,6 +563,7 @@ function WorkbenchApp() {
                         <option value="claude-cli">claude-cli</option>
                         <option value="codex-cli">codex-cli</option>
                         <option value="gemini-cli">gemini-cli</option>
+                        <option value="xai-compatible">xai-compatible (Grok BYOK)</option>
                         <option value="api">api (local / BYOK)</option>
                       </select>
                     </label>
@@ -564,6 +577,9 @@ function WorkbenchApp() {
                         <option value="claude-sonnet-4">claude-sonnet-4</option>
                         <option value="gpt-5">gpt-5</option>
                         <option value="gemini-2.5-pro">gemini-2.5-pro</option>
+                        <option value="grok-4">grok-4</option>
+                        <option value="grok-3">grok-3</option>
+                        <option value="grok-3-mini">grok-3-mini</option>
                         <option value="local-model">local-model</option>
                       </select>
                     </label>
@@ -630,6 +646,10 @@ function WorkbenchApp() {
 
             {section === 'isolation' && (
               <LiveViewport trustedSignerConfigured={capabilities?.trustedSignerConfigured} />
+            )}
+
+            {section === 'feast' && (
+              <SwarmFeast />
             )}
 
             {section === 'pty' && (

@@ -162,9 +162,9 @@ async function main(): Promise<void> {
     assert.ok(appJs.includes('loadHostedAgentDefinitionsCached'));
     assert.ok(appJs.includes('agent-definitions?summary=1'));
     assert.ok(stylesCss.includes('body.hosted-mode #btn-voice-ptt'));
-    assert.ok(panelIdx.includes('Search 139 roles'));
+    assert.ok(panelIdx.includes('Search 141 roles'));
     assert.ok(lobbyIdx.includes('btn-lobby-add-eth') && lobbyIdx.includes('btn-lobby-add-sol'));
-    console.log('  [PASS] Hosted /panel/ & lobby-web UI hygiene, 139-role placeholder & single-flight cache verified');
+    console.log('  [PASS] Hosted /panel/ & lobby-web UI hygiene, 141-role placeholder & single-flight cache verified');
 
     console.log('\nSprint AO-33H hosted lobby & /panel/ speed and parity verification passed.\n');
   } finally {

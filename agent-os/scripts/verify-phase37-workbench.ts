@@ -7,7 +7,7 @@
  * Shared Execution Policy, Minimal Child Env, Unified Local MCP/CLI Gateway,
  * Scoped Loopback PTY (with instant kill on grant revocation),
  * Revocable Companion Thread Grants, Hosted Zero-Execution Enforcement,
- * and the Symmetrical Catalog Audit (now pinned at 139×139×30).
+ * and the Symmetrical Catalog Audit (now pinned at 141×141×31).
  */
 
 import assert from 'node:assert/strict';
@@ -523,13 +523,13 @@ async function main() {
       assert.equal((await post('/api/workbench/threads/thr_live/companion-steer', { grantId: cgGrant.grantId, pairedPrincipal: pr, directive: 'pause' })).status, 403, 'revoking the local exec grant ends companion access');
     });
 
-    await check('Symmetrical 139×139×30 catalog audit passes with zero drift and zero overlap violations', () => {
+    await check('Symmetrical 141×141×31 catalog audit passes with zero drift and zero overlap violations', () => {
       const audit = auditAgentRoster({ rootDir: REPO_ROOT, maxJaccardOverlap: 0.55 });
       assert.equal(audit.ok, true, `Roster violations: ${JSON.stringify(audit.violations)}`);
-      // Exact counts: the catalog is a closed, audited set (Sprint 37.3.0 added 1 NOCA isolation role + 1 preset).
-      assert.equal(audit.agentCount, 139, `Expected 139 agents, got ${audit.agentCount}`);
-      assert.equal(audit.skillCount, 139, `Expected 139 skills, got ${audit.skillCount}`);
-      assert.equal(audit.presetCount, 30, `Expected 30 presets, got ${audit.presetCount}`);
+      // Exact counts: the catalog is a closed, audited set (Sprint 37.4.0 added 2 Feast/Formal roles + 1 preset).
+      assert.equal(audit.agentCount, 141, `Expected 141 agents, got ${audit.agentCount}`);
+      assert.equal(audit.skillCount, 141, `Expected 141 skills, got ${audit.skillCount}`);
+      assert.equal(audit.presetCount, 31, `Expected 31 presets, got ${audit.presetCount}`);
       assert.ok(audit.agents.some((a) => a.slug === 'desktop-workbench-ux-architect'));
       assert.ok(audit.skills.some((s) => s.slug === 'tauri-workbench-ux-and-diff-ergonomics'));
     });

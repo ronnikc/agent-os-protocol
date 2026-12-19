@@ -157,7 +157,7 @@ function renderOnboardingQuickstart() {
     ? `<button type="button" class="readiness-pill" data-open-provider-keys="true" style="cursor:pointer;">🔑 Manage API Keys &amp; Models</button>`
     : providers.length > 0
       ? `<span class="readiness-pill ok">✓ Providers: ${escapeHtml(providers.join(', '))}</span>`
-      : `<span class="readiness-pill warn" title="Set ANTHROPIC_API_KEY, OPENAI_API_KEY, or GEMINI_API_KEY for API-runtime agents">ℹ Optional BYOK env keys not set</span>`;
+      : `<span class="readiness-pill warn" title="Set ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY, or XAI_API_KEY for API-runtime agents">ℹ Optional BYOK env keys not set</span>`;
 
   const teamPill = runningCount > 0
     ? `<span class="readiness-pill ok">✓ ${runningCount} agent${runningCount === 1 ? '' : 's'} running</span>`
@@ -171,7 +171,7 @@ function renderOnboardingQuickstart() {
 
   const hasAiReady = lobbyMode === 'swarm' || runtimes.length > 0 || providers.length > 0;
   const subtitleText = lobbyMode === 'swarm'
-    ? '① Connect your GitHub repo &amp; add an AI Provider API key (Anthropic, OpenAI, Gemini, or OpenAI-Compatible) → ② Start a starter team or custom agent → ③ Chat in Rooms.'
+    ? '① Connect your GitHub repo &amp; add an AI Provider API key (Anthropic, OpenAI, Gemini, xAI Grok, or OpenAI-Compatible) → ② Start a starter team or custom agent → ③ Chat in Rooms.'
     : '① Connect a Local AI (Unsloth / Ollama / LM Studio) or API key → ② Launch a starter team or custom agent → ③ Chat in Rooms.';
   const wizardBtnLabel = lobbyMode === 'swarm' ? '🔑 Hosted Setup &amp; API Keys' : '⚙ Setup Wizard';
   card.innerHTML = `

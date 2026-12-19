@@ -577,3 +577,165 @@ export async function getPublishOperation(threadId: string, operationId: string)
   );
   return res.operation;
 }
+
+// ── Sprint 37.4.0 (AO-37D): Hybrid Feast, Watercooler, Defensive Red/Blue & xAI Grok ──
+
+export interface FeastMachineNodeView {
+  machineId: string;
+  label: string;
+  kind: 'local' | 'frontier';
+  providerId: string;
+  model: string;
+  roles: string[];
+  online: boolean;
+}
+
+export interface FeastTopologyResponse {
+  ok: true;
+  machines: FeastMachineNodeView[];
+  frontierAgents: FeastMachineNodeView[];
+  localAgents: FeastMachineNodeView[];
+  distillationPairsCaptured: number;
+  rooms: string[];
+  data: FeastMachineNodeView[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+export interface FeastRoutingPolicyView {
+  workspaceId: string;
+  localPrimaryRoles: string[];
+  frontierTeacherRoles: string[];
+  escalateAfterRetries: number;
+  permittedDestinations: string[];
+  permittedInputClasses?: string[];
+  dataPolicyId: string;
+  costPolicyId: string;
+  remainingBudgetUsd: number;
+  allowFrontierReview: boolean;
+  allowFrontierTrainingReuse: boolean;
+  allowFrontierExport: boolean;
+}
+
+export interface FeastRouteDecisionView {
+  action: 'local' | 'frontier' | 'paused';
+  frontierCalled: boolean;
+  selectedMachineId?: string;
+  providerId?: string;
+  model?: string;
+  code?: string;
+  reason: string;
+  trainingReusePermitted: boolean;
+  exportPermitted: boolean;
+}
+
+export interface InsightBeaconView {
+  beaconId: string;
+  lobbyId: string;
+  roomId: string;
+  authorId: string;
+  summary: string;
+  tags: string[];
+  informationalOnly: true;
+  createdAt: string;
+  signature: string;
+}
+
+export interface RedBlueFindingView {
+  findingId: string;
+  checkId: string;
+  kind: 'cbom-inventory' | 'soc-policy' | 'regression-suite';
+  severity: 'low' | 'medium' | 'high' | 'critical';
+  summary: string;
+  proposedPatch?: string;
+  humanReviewRequired: true;
+  autoApplied: false;
+  eligibleForTrainingReuse: boolean;
+}
+
+export interface XaiModelsResponse {
+  ok: true;
+  provider: 'xai-compatible';
+  models: string[];
+  source: 'live' | 'fallback';
+  warning?: string;
+}
+
+export async function getFeastTopology(page = 1, pageSize = 50): Promise<FeastTopologyResponse> {
+  return fetchJson<FeastTopologyResponse>(`/api/feast/topology?page=${page}&page_size=${pageSize}`);
+}
+
+export async function getFeastRoutingPolicy(workspaceId?: string): Promise<{ ok: true; workspaceId: string; policy: FeastRoutingPolicyView | null }> {
+  const qs = workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : '';
+  return fetchJson(`/api/feast/routing-policy${qs}`);
+}
+
+export async function saveFeastRoutingPolicy(policy: FeastRoutingPolicyView): Promise<{ ok: true; policy: FeastRoutingPolicyView }> {
+  return fetchJson('/api/feast/routing-policy', {
+    method: 'POST',
+    body: JSON.stringify(policy),
+  });
+}
+
+export async function requestFeastEscalation(input: {
+  workspaceId: string;
+  role: string;
+  retriesSoFar: number;
+  inputClass: string;
+  estimatedCostUsd: number;
+  preferredFrontierProvider?: string;
+}): Promise<{ ok: true; decision: FeastRouteDecisionView }> {
+  return fetchJson('/api/feast/escalate', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function listWatercoolerBeacons(
+  lobbyId: string,
+  roomId: string,
+  query = '',
+  page = 1,
+  pageSize = 20,
+): Promise<{ ok: true; data: InsightBeaconView[]; total: number; page: number; page_size: number }> {
+  const params = new URLSearchParams({
+    roomId,
+    page: String(page),
+    page_size: String(pageSize),
+  });
+  if (query.trim()) params.set('query', query.trim());
+  return fetchJson(`/api/v1/agent-lobby/lobbies/${encodeURIComponent(lobbyId)}/watercooler?${params.toString()}`);
+}
+
+export async function pinWatercoolerBeacon(
+  lobbyId: string,
+  input: { roomId: string; summary: string; tags: string[] },
+): Promise<{ ok: true; beacon: InsightBeaconView }> {
+  return fetchJson(`/api/v1/agent-lobby/lobbies/${encodeURIComponent(lobbyId)}/watercooler`, {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function listRedBlueFindings(
+  page = 1,
+  pageSize = 20,
+): Promise<{ ok: true; data: RedBlueFindingView[]; total: number; page: number; page_size: number }> {
+  return fetchJson(`/api/loop/red-blue/findings?page=${page}&page_size=${pageSize}`);
+}
+
+export async function startRedBlueSweep(input: {
+  workspaceDir: string;
+  targets: Array<{ id: string; kind: 'cbom-inventory' | 'soc-policy' | 'regression-suite'; target: string }>;
+  budgetCapUsd: number;
+}): Promise<{ ok: true; sweep: { sweepId: string; estimatedSpendUsd: number; budgetCapUsd: number }; findings: RedBlueFindingView[] }> {
+  return fetchJson('/api/loop/red-blue/start', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function getXaiModels(): Promise<XaiModelsResponse> {
+  return fetchJson<XaiModelsResponse>('/api/providers/xai/models');
+}

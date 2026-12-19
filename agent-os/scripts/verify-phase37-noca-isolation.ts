@@ -16,7 +16,7 @@
  *      Panel itself is never hosted).
  *   3. Compiled `dist/workbench-ui/` includes LiveViewport (`Ctrl+Shift+T`, `aria-live`, `Emergency Kill`)
  *      with zero CDN links and zero inline `<script>` tags.
- *   4. Symmetrical `139 × 139 × 30` catalog audit with zero drift and zero violations.
+ *   4. Symmetrical `141 × 141 × 31` catalog audit with zero drift and zero violations.
  */
 
 import assert from 'node:assert/strict';
@@ -697,13 +697,13 @@ async function main(): Promise<void> {
       assert.ok(jsText.includes('/api/isolation/proxy/status'), 'Compiled bundle must call /api/isolation/proxy/status');
     });
 
-    await check('Symmetrical 139×139×30 catalog audit passes with zero drift and zero overlap violations', () => {
+    await check('Symmetrical 141×141×31 catalog audit passes with zero drift and zero overlap violations', () => {
       const audit = auditAgentRoster({ rootDir: REPO_ROOT });
       assert.equal(audit.violations.length, 0, `Roster violations: ${JSON.stringify(audit.violations)}`);
-      assert.equal(audit.agentCount, 139, `Expected 139 agents, got ${audit.agentCount}`);
-      assert.equal(audit.skillCount, 139, `Expected 139 skills, got ${audit.skillCount}`);
+      assert.equal(audit.agentCount, 141, `Expected 141 agents, got ${audit.agentCount}`);
+      assert.equal(audit.skillCount, 141, `Expected 141 skills, got ${audit.skillCount}`);
       const presets = JSON.parse(readFileSync(join(REPO_ROOT, 'agent-os-panel', 'presets.json'), 'utf8')) as Record<string, unknown>;
-      assert.equal(Object.keys(presets).length, 30, `Expected 30 presets, got ${Object.keys(presets).length}`);
+      assert.equal(Object.keys(presets).length, 31, `Expected 31 presets, got ${Object.keys(presets).length}`);
       assert.ok(presets['noca-isolated-computer-use-squad'], 'Missing noca-isolated-computer-use-squad preset');
       const syncOut = execFileSync(NODE, [join(REPO_ROOT, 'scripts', 'sync-roster-catalog.mjs'), '--check'], { cwd: REPO_ROOT, encoding: 'utf8', windowsHide: true });
       assert.ok(syncOut.includes('0 drift'), `Catalog drift detected: ${syncOut}`);
