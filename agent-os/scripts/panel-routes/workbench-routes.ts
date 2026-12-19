@@ -11,6 +11,7 @@
  */
 
 import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
 import {
   CompanionThreadGrantStore,
   ExecutionPolicyError,
@@ -25,10 +26,13 @@ import {
 import {
   McpGatewayError,
   applyMcpGatewaySync,
+  listMcpGatewayBackups,
   listMcpGatewayClients,
   previewMcpGatewaySync,
   restoreMcpGatewayBackup,
   type McpGatewayClientId,
+  type McpGatewayLocationOptions,
+  type McpGatewayServerSpec,
 } from '@agent-os/adapters';
 import { createTaskWorktree } from '../../../packages/relay/src/worktree-manager.js';
 import {
@@ -48,6 +52,11 @@ export interface WorkbenchRouteDeps {
   ptyManager?: ScopedPtyManager;
   getSurface?: () => ExecutionSurface;
   getActiveWorkspaceDir: () => string;
+  /** Stdio MCP server the gateway registers in each client (absolute command + args). */
+  getMcpGatewayServer?: () => McpGatewayServerSpec;
+  /** Panel state directory for gateway backups (never inside the workspace). */
+  mcpGatewayStateDir?: string;
+  mcpGatewayLocations?: McpGatewayLocationOptions;
   prProvider?: WorkbenchPrProvider;
   onEvent?: (type: string, payload: Record<string, unknown>) => void;
 }
@@ -58,6 +67,29 @@ const VALID_MODES = new Set<WorkbenchPermissionMode>([
   'policy-auto',
   'full-access',
 ]);
+
+/** Targets and the actions each one may be granted. `*` is never issued over HTTP. */
+const GRANTABLE_ACTIONS: Record<string, ReadonlySet<ExecutionAction>> = {
+  pty: new Set<ExecutionAction>(['pty:attach', 'pty:write']),
+  'mcp-gateway': new Set<ExecutionAction>(['cli-config:preview', 'cli-config:apply', 'cli-config:restore']),
+  companion: new Set<ExecutionAction>(['companion:view', 'companion:steer']),
+};
+
+function samePath(a: string, b: string): boolean {
+  const norm = (p: string) => (process.platform === 'win32' ? resolve(p).toLowerCase() : resolve(p));
+  return norm(a) === norm(b);
+}
+
+/**
+ * Local execution is pinned to the Panel's active workspace. A request may restate it
+ * (`workspaceDir`), but naming any other directory is refused rather than honoured.
+ */
+function pinnedWorkspace(requested: unknown, active: string): string {
+  if (typeof requested === 'string' && requested.trim() && !samePath(requested.trim(), active)) {
+    throw new ExecutionPolicyError(403, 'SCOPE_MISMATCH', 'Requests are limited to the Panel\'s active workspace.');
+  }
+  return active;
+}
 
 function resolveThreadWorktreePath(
   threadId: string,
@@ -104,6 +136,13 @@ export async function handleWorkbenchRoutes(
 
   const surface: ExecutionSurface = deps.getSurface?.() ?? 'local';
 
+  // Reads here expose diffs, session ids and grant ids, so they get the same loopback Host /
+  // Origin check as mutations (blocks DNS-rebinding pages from reading them).
+  if (!isAllowedLocalMutation(req)) {
+    sendJson(res, { error: 'Cross-origin requests are blocked on the local Panel.' }, 403, req);
+    return true;
+  }
+
   // ── Shared Execution Policy Grants ──
   if (path === '/api/workbench/execution-grants' && method === 'GET') {
     sendJson(res, { ok: true, data: deps.policyStore?.listGrants() ?? [] }, 200, req);
@@ -121,14 +160,26 @@ export async function handleWorkbenchRoutes(
     }
     try {
       const body = await parseBody(req);
-      const reqSurface = (typeof body.surface === 'string' ? body.surface : surface) as ExecutionSurface;
+      const target = String(body.target ?? '').trim();
+      const allowed = GRANTABLE_ACTIONS[target];
+      if (!allowed) {
+        sendJson(res, { ok: false, code: 'ACTION_DENIED', error: `target must be one of: ${Object.keys(GRANTABLE_ACTIONS).join(', ')}.` }, 400, req);
+        return true;
+      }
+      const actions = Array.isArray(body.actions) ? body.actions.map(String) : [];
+      const invalid = actions.filter((a) => !allowed.has(a as ExecutionAction));
+      if (actions.length === 0 || invalid.length > 0) {
+        sendJson(res, { ok: false, code: 'ACTION_DENIED', error: `Invalid actions for target "${target}": ${invalid.join(', ') || '(none given)'}.` }, 400, req);
+        return true;
+      }
       const grant = deps.policyStore.issueGrant({
-        principal: String(body.principal ?? 'local-operator'),
-        surface: reqSurface,
-        workspaceDir: String(body.workspaceDir ?? deps.getActiveWorkspaceDir()),
+        principal: String(body.principal ?? 'local-operator').slice(0, 200),
+        // The surface is the server's own, never a value the client asserts.
+        surface,
+        workspaceDir: pinnedWorkspace(body.workspaceDir, deps.getActiveWorkspaceDir()),
         threadId: typeof body.threadId === 'string' ? body.threadId : undefined,
-        target: String(body.target ?? '*'),
-        actions: Array.isArray(body.actions) ? (body.actions as ExecutionAction[]) : [],
+        target,
+        actions: actions as ExecutionAction[],
         ttlMs: typeof body.ttlMs === 'number' ? body.ttlMs : undefined,
       });
       sendJson(res, { ok: true, grant }, 201, req);
@@ -150,10 +201,30 @@ export async function handleWorkbenchRoutes(
   }
 
   // ── Unified Local MCP & CLI Gateway ──
+  const gatewayServer = (): McpGatewayServerSpec => {
+    const spec = deps.getMcpGatewayServer?.();
+    if (!spec) throw new McpGatewayError(503, 'INVALID_SERVER', 'MCP gateway server command is not configured on this Panel.');
+    return spec;
+  };
+  const gatewayStateDir = (): string => {
+    if (!deps.mcpGatewayStateDir) throw new McpGatewayError(503, 'INVALID_SERVER', 'MCP gateway state directory is not configured.');
+    return deps.mcpGatewayStateDir;
+  };
+
   if (path === '/api/mcp-gateway/clients' && method === 'GET') {
     try {
-      const ws = url.searchParams.get('workspaceDir')?.trim() || deps.getActiveWorkspaceDir();
-      sendJson(res, { ok: true, workspaceDir: ws, data: listMcpGatewayClients(ws) }, 200, req);
+      const ws = pinnedWorkspace(url.searchParams.get('workspaceDir'), deps.getActiveWorkspaceDir());
+      sendJson(res, { ok: true, workspaceDir: ws, data: listMcpGatewayClients(ws, deps.mcpGatewayLocations) }, 200, req);
+    } catch (err) {
+      sendRouteError(ctx, err);
+    }
+    return true;
+  }
+
+  if (path === '/api/mcp-gateway/backups' && method === 'GET') {
+    try {
+      const ws = deps.getActiveWorkspaceDir();
+      sendJson(res, { ok: true, data: listMcpGatewayBackups(gatewayStateDir(), ws) }, 200, req);
     } catch (err) {
       sendRouteError(ctx, err);
     }
@@ -161,21 +232,18 @@ export async function handleWorkbenchRoutes(
   }
 
   if (path === '/api/mcp-gateway/sync' && method === 'POST') {
-    if (!isAllowedLocalMutation(req)) {
-      sendJson(res, { error: 'Cross-origin mutations are blocked on the local Panel.' }, 403, req);
-      return true;
-    }
     try {
       const body = await parseBody(req);
-      const workspaceDir = String(body.workspaceDir ?? deps.getActiveWorkspaceDir()).trim();
+      const workspaceDir = pinnedWorkspace(body.workspaceDir, deps.getActiveWorkspaceDir());
       const clientIds = Array.isArray(body.clientIds) ? (body.clientIds.map(String) as McpGatewayClientId[]) : [];
       const dryRun = body.dryRun !== false;
       const extraEnv = body.extraEnv && typeof body.extraEnv === 'object' && !Array.isArray(body.extraEnv)
         ? (body.extraEnv as Record<string, string>)
         : undefined;
+      const server = gatewayServer();
 
       if (dryRun) {
-        const preview = previewMcpGatewaySync({ workspaceDir, clientIds, extraEnv });
+        const preview = previewMcpGatewaySync({ workspaceDir, clientIds, extraEnv, server, locations: deps.mcpGatewayLocations });
         sendJson(res, preview, 200, req);
         return true;
       }
@@ -195,11 +263,14 @@ export async function handleWorkbenchRoutes(
         clientIds,
         previewDigest,
         extraEnv,
+        server,
+        stateDir: gatewayStateDir(),
+        locations: deps.mcpGatewayLocations,
         policyStore: deps.policyStore,
         grantId,
         surface,
       });
-      deps.onEvent?.('mcp_gateway_synced', { clients: applied.appliedClients, previewDigest: applied.previewDigest });
+      deps.onEvent?.('mcp_gateway_synced', { clients: applied.appliedClients, previewDigest: applied.previewDigest, backupId: applied.backupId });
       sendJson(res, applied, 200, req);
     } catch (err) {
       sendRouteError(ctx, err);
@@ -208,28 +279,30 @@ export async function handleWorkbenchRoutes(
   }
 
   if (path === '/api/mcp-gateway/restore' && method === 'POST') {
-    if (!isAllowedLocalMutation(req)) {
-      sendJson(res, { error: 'Cross-origin mutations are blocked on the local Panel.' }, 403, req);
-      return true;
-    }
     if (!deps.policyStore) {
       sendJson(res, { ok: false, error: 'ExecutionPolicyStore unavailable.' }, 503, req);
       return true;
     }
     try {
       const body = await parseBody(req);
-      const workspaceDir = String(body.workspaceDir ?? deps.getActiveWorkspaceDir()).trim();
-      const clientId = String(body.clientId ?? '').trim() as McpGatewayClientId;
-      const backupPath = String(body.backupPath ?? '').trim();
+      const workspaceDir = pinnedWorkspace(body.workspaceDir, deps.getActiveWorkspaceDir());
+      const backupId = String(body.backupId ?? '').trim();
+      const clientId = typeof body.clientId === 'string' && body.clientId.trim()
+        ? (body.clientId.trim() as McpGatewayClientId)
+        : undefined;
       const grantId = typeof body.grantId === 'string' ? body.grantId.trim() : undefined;
       const restored = restoreMcpGatewayBackup({
         workspaceDir,
+        backupId,
         clientId,
-        backupPath,
+        force: body.force === true,
+        stateDir: gatewayStateDir(),
+        locations: deps.mcpGatewayLocations,
         policyStore: deps.policyStore,
         grantId,
         surface,
       });
+      deps.onEvent?.('mcp_gateway_restored', { backupId, clients: restored.restored.map((r) => r.clientId) });
       sendJson(res, restored, 200, req);
     } catch (err) {
       sendRouteError(ctx, err);
@@ -255,7 +328,7 @@ export async function handleWorkbenchRoutes(
     try {
       const body = await parseBody(req);
       const threadId = String(body.threadId ?? 'active-workspace').trim();
-      const workspaceDir = String(body.workspaceDir ?? deps.getActiveWorkspaceDir()).trim();
+      const workspaceDir = pinnedWorkspace(body.workspaceDir, deps.getActiveWorkspaceDir());
       const grantId = typeof body.grantId === 'string' ? body.grantId.trim() : undefined;
       const worktreePath = resolveThreadWorktreePath(threadId, deps.manager, () => workspaceDir);
       const session = deps.ptyManager.createSession({
@@ -303,7 +376,13 @@ export async function handleWorkbenchRoutes(
       const body = await parseBody(req);
       const pairedPrincipal = String(body.pairedPrincipal ?? '').trim();
       const scopes = Array.isArray(body.scopes) ? (body.scopes.map(String) as CompanionThreadScope[]) : [];
-      const localAuthorizationGrantId = String(body.localAuthorizationGrantId ?? 'local-operator').trim();
+      // Must name a live execution grant for target "companion" on this thread; the store
+      // rechecks it on create and on every companion request.
+      const localAuthorizationGrantId = String(body.localAuthorizationGrantId ?? '').trim();
+      if (!localAuthorizationGrantId) {
+        sendJson(res, { ok: false, code: 'COMPANION_SCOPE_DENIED', error: 'localAuthorizationGrantId is required.' }, 400, req);
+        return true;
+      }
       const grant = deps.companionGrants.createGrant({
         threadId: cgListMatch.id,
         pairedPrincipal,

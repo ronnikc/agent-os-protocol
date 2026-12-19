@@ -21,17 +21,22 @@
 import { execFile, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import {
+  closeSync,
   existsSync,
+  fsyncSync,
+  lstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
-  statSync,
-  writeFileSync,
+  writeSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
+import type { KeyObject } from 'node:crypto';
 import {
   computeRequestTermsDigest,
   redactSensitiveText,
@@ -55,6 +60,11 @@ export const WORKBENCH_PUBLISH_ERROR_CODES = {
   INVALID_DECISION_RECEIPT: 'INVALID_DECISION_RECEIPT',
   OPERATION_ID_CONFLICT: 'OPERATION_ID_CONFLICT',
   PATH_TRAVERSAL_BLOCKED: 'PATH_TRAVERSAL_BLOCKED',
+  NO_TRUSTED_SIGNERS_CONFIGURED: 'NO_TRUSTED_SIGNERS_CONFIGURED',
+  INVALID_DESTINATION: 'INVALID_DESTINATION',
+  INVALID_BASE_BRANCH: 'INVALID_BASE_BRANCH',
+  UNTRACKED_PATH_NOT_ELIGIBLE: 'UNTRACKED_PATH_NOT_ELIGIBLE',
+  OPERATION_IN_PROGRESS: 'OPERATION_IN_PROGRESS',
 } as const;
 
 export class WorkbenchPublishError extends Error {
@@ -106,6 +116,8 @@ export interface WorktreeReviewSnapshot {
   baseRef: string;
   baseSha: string;
   remoteUrl: string | null;
+  /** Configured git remote names; the only accepted publish destinations. */
+  remotes: string[];
   files: WorktreeFileReview[];
   untrackedFiles: WorktreeUntrackedReview[];
   stagedPaths: string[];
@@ -160,26 +172,38 @@ export interface WorkbenchPrRecord {
   prNumber: number;
 }
 
+export interface WorkbenchPrTarget {
+  /** Validated git remote name the branch was pushed to. */
+  destination: string;
+  /** `git remote get-url <destination>` at publish time. */
+  remoteUrl: string;
+  headBranch: string;
+  headSha: string;
+  baseBranch: string;
+}
+
 export interface WorkbenchPrProvider {
-  findExistingPr(input: {
-    destination: string;
-    headBranch: string;
-    headSha: string;
-    baseBranch: string;
-  }): Promise<WorkbenchPrRecord | null>;
-  createPr(input: {
-    destination: string;
-    headBranch: string;
-    headSha: string;
-    baseBranch: string;
+  /** Whether this provider can open PRs for the remote (e.g. a github.com URL with a token). */
+  supports(target: { remoteUrl: string }): boolean | Promise<boolean>;
+  findExistingPr(input: WorkbenchPrTarget): Promise<WorkbenchPrRecord | null>;
+  createPr(input: WorkbenchPrTarget & {
     title: string;
     body: string;
     treeOid: string;
     receiptDigest: string;
   }): Promise<WorkbenchPrRecord>;
+  /** Optional web URL a human can use to open the PR manually. */
+  compareUrl?(target: WorkbenchPrTarget): string | null;
 }
 
+/**
+ * `completed` is reached only once a PR exists (created or reconciled). When no PR
+ * provider can serve the remote, the operation stays at `pushed` with
+ * `prStatus: 'manual_required'` and a `compareUrl` when one can be derived.
+ */
 export type PublishOperationStage = 'pending' | 'committed' | 'pushed' | 'completed';
+
+export type PublishPrStatus = 'not_started' | 'manual_required' | 'created' | 'reconciled';
 
 export interface PublishOperationRecord {
   operationId: string;
@@ -198,8 +222,23 @@ export interface PublishOperationRecord {
   prNumber: number | null;
   receiptDigest: string;
   reconciliationStatus: 'none' | 'reconciled_existing_push' | 'reconciled_existing_pr';
+  prStatus?: PublishPrStatus;
+  compareUrl?: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface WorkbenchPublicationOptions {
+  /**
+   * Trusted DecisionReceipt signer public keys (Ed25519 / ES256 as SPKI PEM, JWK or hex).
+   * Publication fails closed with `NO_TRUSTED_SIGNERS_CONFIGURED` when this is empty:
+   * a receipt is never trusted merely because it verifies against its own embedded key.
+   */
+  getTrustedSignerKeys?: () => ReadonlyArray<KeyObject | string>;
+  /** Default PR provider used when a publish call does not pass one. */
+  prProvider?: WorkbenchPrProvider;
+  /** Plans older than this with no open operation are pruned on load (default 7 days). */
+  planRetentionMs?: number;
 }
 
 interface ParsedHunkInternal extends WorktreeHunkReview {
@@ -238,12 +277,51 @@ function assertInsideRoot(rootDir: string, relPath: string): string {
   return absTarget;
 }
 
+const GIT_LOCAL_TIMEOUT_MS = 60_000;
+const GIT_NETWORK_TIMEOUT_MS = 120_000;
+
+/**
+ * Porcelain `git diff` pinned against user configuration that would change the patch
+ * format (noprefix/mnemonicPrefix/relative, textconv and external drivers, colour).
+ * The output is applied byte-for-byte to an isolated index, so it must stay canonical.
+ */
+const RAW_DIFF_ARGS = [
+  '-c', 'core.quotepath=false',
+  '-c', 'diff.noprefix=false',
+  '-c', 'diff.mnemonicPrefix=false',
+  '-c', 'diff.relative=false',
+  'diff', '-U3', '--no-color', '--no-ext-diff', '--no-textconv', '--no-relative',
+  '--src-prefix=a/', '--dst-prefix=b/', 'HEAD', '--',
+];
+
+/** Strip userinfo from URLs and secret-looking material before echoing git errors. */
+export function redactGitText(text: string): string {
+  const noUserinfo = text.replace(/([a-z][a-z0-9+.-]*:\/\/)[^/@\s]+@/gi, '$1***@');
+  return redactSensitiveText(noUserinfo).text;
+}
+
+function gitEnv(extra?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  // Never let an inherited repository/index override the worktree we were asked to use.
+  for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_COMMON_DIR']) {
+    delete env[key];
+  }
+  // Fail instead of blocking on an interactive credential prompt.
+  env.GIT_TERMINAL_PROMPT = '0';
+  env.GCM_INTERACTIVE = 'never';
+  return { ...env, ...(extra ?? {}) };
+}
+
 async function runGit(
   cwd: string,
   args: string[],
-  opts: { env?: NodeJS.ProcessEnv; input?: string; maxBuffer?: number } = {},
+  opts: { env?: NodeJS.ProcessEnv; input?: string; maxBuffer?: number; timeoutMs?: number } = {},
 ): Promise<string> {
-  const fullEnv = opts.env ? { ...process.env, ...opts.env } : process.env;
+  const fullEnv = gitEnv(opts.env);
+  const timeoutMs = opts.timeoutMs ?? GIT_LOCAL_TIMEOUT_MS;
+  const subcommand = args.find((a) => !a.startsWith('-') && !a.includes('=')) ?? 'git';
+  const fail = (detail: string): Error => new Error(`git ${subcommand} failed: ${redactGitText(detail).slice(0, 2_000)}`);
+
   if (opts.input !== undefined) {
     return new Promise((resolveOut, rejectOut) => {
       const child = spawn('git', args, {
@@ -254,36 +332,150 @@ async function runGit(
       });
       const outChunks: Buffer[] = [];
       const errChunks: Buffer[] = [];
+      const timer = setTimeout(() => {
+        child.kill('SIGKILL');
+        rejectOut(fail(`timed out after ${timeoutMs} ms`));
+      }, timeoutMs);
       child.stdout.on('data', (c: Buffer) => outChunks.push(c));
       child.stderr.on('data', (c: Buffer) => errChunks.push(c));
-      child.on('error', rejectOut);
+      child.on('error', (err) => {
+        clearTimeout(timer);
+        rejectOut(fail(err.message));
+      });
       child.on('close', (code) => {
+        clearTimeout(timer);
         if (code === 0) {
           resolveOut(Buffer.concat(outChunks).toString('utf8'));
         } else {
-          rejectOut(new Error(`git ${args.join(' ')} failed (exit ${code}): ${Buffer.concat(errChunks).toString('utf8').trim()}`));
+          rejectOut(fail(`exit ${code}: ${Buffer.concat(errChunks).toString('utf8').trim()}`));
         }
+      });
+      child.stdin.on('error', () => {
+        // Surfaced through the close handler.
       });
       child.stdin.write(opts.input, 'utf8');
       child.stdin.end();
     });
   }
 
-  const { stdout } = await execFileAsync('git', args, {
-    cwd,
-    env: fullEnv,
-    maxBuffer: opts.maxBuffer ?? 16 * 1024 * 1024,
-    windowsHide: true,
-  });
-  return stdout;
+  try {
+    const { stdout } = await execFileAsync('git', args, {
+      cwd,
+      env: fullEnv,
+      maxBuffer: opts.maxBuffer ?? 16 * 1024 * 1024,
+      windowsHide: true,
+      timeout: timeoutMs,
+      killSignal: 'SIGKILL',
+    });
+    return stdout;
+  } catch (err) {
+    const e = err as { stderr?: string; code?: unknown; killed?: boolean; message?: string };
+    const detail = e.killed
+      ? `timed out after ${timeoutMs} ms`
+      : `exit ${String(e.code ?? '?')}: ${(e.stderr ?? e.message ?? '').trim()}`;
+    throw fail(detail);
+  }
 }
 
-async function runGitOptional(cwd: string, args: string[]): Promise<string | null> {
+async function runGitOptional(cwd: string, args: string[], opts: { timeoutMs?: number } = {}): Promise<string | null> {
   try {
-    return await runGit(cwd, args);
+    return await runGit(cwd, args, opts);
   } catch {
     return null;
   }
+}
+
+/**
+ * A destination must be the name of a remote already configured in the worktree.
+ * Arbitrary URLs/paths are refused (no pushing to attacker-chosen remotes) and nothing
+ * starting with `-` can reach git's argument parser.
+ */
+export async function resolveDestinationRemote(worktreePath: string, destination: string): Promise<{ name: string; url: string }> {
+  const name = destination.trim();
+  if (!name || name.startsWith('-') || !/^[A-Za-z0-9._][A-Za-z0-9._/-]{0,99}$/.test(name)) {
+    throw new WorkbenchPublishError(
+      400,
+      WORKBENCH_PUBLISH_ERROR_CODES.INVALID_DESTINATION,
+      'destination must be the name of a git remote configured in the worktree (for example "origin").',
+    );
+  }
+  const remotes = ((await runGitOptional(worktreePath, ['remote'])) ?? '')
+    .split(/\r?\n/)
+    .map((r) => r.trim())
+    .filter(Boolean);
+  if (!remotes.includes(name)) {
+    throw new WorkbenchPublishError(
+      400,
+      WORKBENCH_PUBLISH_ERROR_CODES.INVALID_DESTINATION,
+      `destination "${name}" is not a configured git remote (known: ${remotes.join(', ') || 'none'}).`,
+    );
+  }
+  const url = ((await runGitOptional(worktreePath, ['remote', 'get-url', name])) ?? '').trim();
+  return { name, url };
+}
+
+export async function assertValidBaseBranch(worktreePath: string, baseBranch: string): Promise<string> {
+  const name = baseBranch.trim() || 'main';
+  if (name.startsWith('-') || /[\s\0]/.test(name)) {
+    throw new WorkbenchPublishError(400, WORKBENCH_PUBLISH_ERROR_CODES.INVALID_BASE_BRANCH, `Invalid base branch "${name}".`);
+  }
+  const ok = await runGitOptional(worktreePath, ['check-ref-format', '--branch', name]);
+  if (ok === null) {
+    throw new WorkbenchPublishError(400, WORKBENCH_PUBLISH_ERROR_CODES.INVALID_BASE_BRANCH, `Invalid base branch "${name}".`);
+  }
+  return name;
+}
+
+function isInsideDir(root: string, target: string): boolean {
+  const rel = relative(root, target);
+  return rel === '' || (!rel.startsWith(`..${sep}`) && rel !== '..' && !isAbsolute(rel));
+}
+
+/**
+ * Untracked selections must be regular files that git itself reports as untracked and
+ * not ignored, with no symlink anywhere on the path. Returns the git file mode.
+ */
+function assertEligibleUntrackedFile(worktreePath: string, posixRel: string, eligible: Set<string>): { absPath: string; mode: '100644' | '100755' } {
+  const absPath = assertInsideRoot(worktreePath, posixRel);
+  if (!eligible.has(posixRel)) {
+    throw new WorkbenchPublishError(
+      400,
+      WORKBENCH_PUBLISH_ERROR_CODES.UNTRACKED_PATH_NOT_ELIGIBLE,
+      `"${posixRel}" is not an untracked, non-ignored file in this worktree.`,
+    );
+  }
+  let st;
+  try {
+    st = lstatSync(absPath);
+  } catch {
+    throw new WorkbenchPublishError(
+      409,
+      WORKBENCH_PUBLISH_ERROR_CODES.SELECTION_DRIFT_DETECTED,
+      `Selected untracked file "${posixRel}" no longer exists.`,
+    );
+  }
+  if (!st.isFile()) {
+    throw new WorkbenchPublishError(
+      400,
+      WORKBENCH_PUBLISH_ERROR_CODES.UNTRACKED_PATH_NOT_ELIGIBLE,
+      `"${posixRel}" is not a regular file (symlinks and special files cannot be published).`,
+    );
+  }
+  const realRoot = realpathSync(worktreePath);
+  if (!isInsideDir(realRoot, realpathSync(absPath))) {
+    throw new WorkbenchPublishError(
+      400,
+      WORKBENCH_PUBLISH_ERROR_CODES.PATH_TRAVERSAL_BLOCKED,
+      `"${posixRel}" resolves outside the worktree through a symlinked directory.`,
+    );
+  }
+  const executable = process.platform !== 'win32' && (st.mode & 0o111) !== 0;
+  return { absPath, mode: executable ? '100755' : '100644' };
+}
+
+async function listEligibleUntracked(worktreePath: string): Promise<Set<string>> {
+  const out = (await runGitOptional(worktreePath, ['-c', 'core.quotepath=false', 'ls-files', '-z', '--others', '--exclude-standard'])) ?? '';
+  return new Set(out.split('\0').map((s) => toPosix(s)).filter(Boolean));
 }
 
 function makeHunkId(filePath: string, header: string, rawLines: string[]): string {
@@ -295,8 +487,9 @@ function makeHunkId(filePath: string, header: string, rawLines: string[]): strin
 
 function parseUnifiedDiff(rawDiff: string, maxDisplayChars = DEFAULT_MAX_DISPLAY_HUNK_CHARS): ParsedFileInternal[] {
   if (!rawDiff.trim()) return [];
-  const normalized = rawDiff.replace(/\r\n/g, '\n');
-  const lines = normalized.split('\n');
+  // Split on LF only: content lines of CRLF files keep their trailing CR so the raw patch
+  // still applies to the exact blobs. CRs are stripped only for display and header parsing.
+  const lines = rawDiff.split('\n');
   const files: ParsedFileInternal[] = [];
 
   let currentFile: ParsedFileInternal | null = null;
@@ -305,7 +498,7 @@ function parseUnifiedDiff(rawDiff: string, maxDisplayChars = DEFAULT_MAX_DISPLAY
   const flushHunk = () => {
     if (!currentFile || !currentHunk) return;
     currentHunk.hunkId = makeHunkId(currentFile.path, currentHunk.header, currentHunk.rawLines);
-    const fullText = [currentHunk.header, ...currentHunk.rawLines].join('\n');
+    const fullText = [currentHunk.header, ...currentHunk.rawLines].join('\n').replace(/\r$/gm, '');
     const truncated = fullText.length > maxDisplayChars;
     const clipped = truncated ? `${fullText.slice(0, maxDisplayChars)}\n... [truncated]` : fullText;
     const redacted = redactSensitiveText(clipped);
@@ -363,6 +556,10 @@ function parseUnifiedDiff(rawDiff: string, maxDisplayChars = DEFAULT_MAX_DISPLAY
     }
 
     if (!currentHunk) {
+      // Prefer the unambiguous ---/+++ headers over the `diff --git a/x b/y` line, which
+      // cannot be split reliably when a path itself contains " b/".
+      if (line.startsWith('+++ b/')) currentFile.path = line.slice('+++ b/'.length);
+      else if (line.startsWith('--- a/') && currentFile.status === 'deleted') currentFile.path = line.slice('--- a/'.length);
       if (line.startsWith('new file mode ')) currentFile.status = 'added';
       else if (line.startsWith('deleted file mode ')) currentFile.status = 'deleted';
       else if (line.startsWith('rename to ')) {
@@ -443,20 +640,14 @@ async function computeExactSelectionTree(opts: {
       }
     }
 
+    const eligibleUntracked = opts.untrackedPaths.length > 0 ? await listEligibleUntracked(opts.worktreePath) : new Set<string>();
     for (const rel of opts.untrackedPaths) {
       const posixRel = toPosix(rel.trim());
-      const absPath = assertInsideRoot(opts.worktreePath, posixRel);
-      if (!existsSync(absPath) || !statSync(absPath).isFile()) {
-        throw new WorkbenchPublishError(
-          409,
-          WORKBENCH_PUBLISH_ERROR_CODES.SELECTION_DRIFT_DETECTED,
-          `Selected untracked file "${posixRel}" no longer exists.`,
-        );
-      }
+      const { absPath, mode } = assertEligibleUntrackedFile(opts.worktreePath, posixRel, eligibleUntracked);
       const blobOid = (await runGit(opts.worktreePath, ['hash-object', '-w', '--', absPath])).trim();
       await runGit(
         opts.worktreePath,
-        ['update-index', '--add', '--cacheinfo', `100644,${blobOid},${posixRel}`],
+        ['update-index', '--add', '--cacheinfo', `${mode},${blobOid},${posixRel}`],
         { env: idxEnv },
       );
       affected.add(posixRel);
@@ -489,12 +680,13 @@ export async function inspectWorktreeForSelection(opts: {
   const baseRef = resolvedBaseSha ? requestedBase : branch;
   const baseSha = resolvedBaseSha ?? headSha;
   const remoteUrl = (await runGitOptional(wt, ['remote', 'get-url', 'origin']))?.trim() || null;
+  const remotes = ((await runGitOptional(wt, ['remote'])) ?? '').split(/\r?\n/).map((r) => r.trim()).filter(Boolean);
 
   const stagedOut = (await runGitOptional(wt, ['-c', 'core.quotepath=false', 'diff', '--cached', '--name-only'])) ?? '';
   const stagedPaths = stagedOut.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
   const stagedSet = new Set(stagedPaths);
 
-  const rawDiff = await runGit(wt, ['-c', 'core.quotepath=false', 'diff', '-U3', '--no-color', '--no-ext-diff', 'HEAD']);
+  const rawDiff = await runGit(wt, RAW_DIFF_ARGS);
   const parsedFiles = parseUnifiedDiff(rawDiff);
   const files: WorktreeFileReview[] = parsedFiles.map((f) => ({
     path: f.path,
@@ -503,20 +695,25 @@ export async function inspectWorktreeForSelection(opts: {
     hunks: f.hunks.map(({ rawLines: _omit, ...pub }) => pub),
   }));
 
-  const untrackedOut = (await runGitOptional(wt, ['-c', 'core.quotepath=false', 'ls-files', '--others', '--exclude-standard'])) ?? '';
-  const untrackedPaths = untrackedOut.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  const untrackedPaths = Array.from(await listEligibleUntracked(wt));
   const untrackedFiles: WorktreeUntrackedReview[] = [];
   for (const rel of untrackedPaths) {
     const abs = join(wt, rel);
-    if (!existsSync(abs) || !statSync(abs).isFile()) continue;
-    const size = statSync(abs).size;
+    let st;
+    try {
+      st = lstatSync(abs);
+    } catch {
+      continue;
+    }
+    // Never follow symlinks or read special files into the review preview.
+    if (!st.isFile()) continue;
     const rawBuf = readFileSync(abs);
     const truncated = rawBuf.byteLength > DEFAULT_MAX_UNTRACKED_PREVIEW_BYTES;
     const previewRaw = rawBuf.subarray(0, DEFAULT_MAX_UNTRACKED_PREVIEW_BYTES).toString('utf8');
     const redacted = redactSensitiveText(previewRaw);
     untrackedFiles.push({
       path: toPosix(rel),
-      bytes: size,
+      bytes: st.size,
       displayPreview: redacted.text,
       truncated,
       redacted: redacted.redacted,
@@ -529,7 +726,8 @@ export async function inspectWorktreeForSelection(opts: {
     headSha,
     baseRef,
     baseSha,
-    remoteUrl,
+    remoteUrl: remoteUrl ? redactGitText(remoteUrl) : null,
+    remotes,
     files,
     untrackedFiles,
     stagedPaths,
@@ -537,14 +735,49 @@ export async function inspectWorktreeForSelection(opts: {
   };
 }
 
+/**
+ * Parse trusted signer keys from configuration text: one or more SPKI PEM blocks, a JSON
+ * array of PEM/hex/JWK entries, or whitespace/comma separated hex keys.
+ */
+export function parseTrustedSignerKeys(raw: string | undefined | null): string[] {
+  const text = (raw ?? '').replace(/\\n/g, '\n').trim();
+  if (!text) return [];
+  const pemBlocks = text.match(/-----BEGIN PUBLIC KEY-----[\s\S]+?-----END PUBLIC KEY-----/g);
+  if (pemBlocks && pemBlocks.length > 0) return pemBlocks.map((b) => b.trim());
+  if (text.startsWith('[')) {
+    try {
+      const arr = JSON.parse(text) as unknown[];
+      return arr
+        .map((v) => (typeof v === 'string' ? v.trim() : v && typeof v === 'object' ? JSON.stringify(v) : ''))
+        .filter(Boolean);
+    } catch {
+      return [];
+    }
+  }
+  if (text.startsWith('{')) return [text];
+  return text.split(/[\s,]+/).map((k) => k.trim()).filter((k) => /^[0-9a-fA-F]{64,}$/.test(k));
+}
+
+const DEFAULT_PLAN_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+
 export class WorkbenchPublicationCoordinator {
   private readonly stateFile: string;
   private state: PersistedState;
+  private readonly options: WorkbenchPublicationOptions;
+  /** Single-flight guard: one publish pipeline per operationId at a time. */
+  private readonly inflight = new Map<string, Promise<PublishOperationRecord>>();
 
-  constructor(stateDir: string) {
+  constructor(stateDir: string, options: WorkbenchPublicationOptions = {}) {
     mkdirSync(stateDir, { recursive: true });
     this.stateFile = join(resolve(stateDir), 'workbench-publications.json');
+    this.options = options;
     this.state = this.loadState();
+    if (this.prunePlans()) this.persist();
+  }
+
+  /** True when at least one trusted DecisionReceipt signer key is configured. */
+  hasTrustedSigners(): boolean {
+    return (this.options.getTrustedSignerKeys?.() ?? []).length > 0;
   }
 
   private loadState(): PersistedState {
@@ -557,16 +790,51 @@ export class WorkbenchPublicationCoordinator {
         plans: parsed.plans && typeof parsed.plans === 'object' ? parsed.plans : {},
         operations: parsed.operations && typeof parsed.operations === 'object' ? parsed.operations : {},
       };
-    } catch {
+    } catch (err) {
+      // Never silently drop checkpoints: keep the unreadable file for recovery and say so.
+      const quarantined = `${this.stateFile}.corrupt-${Date.now()}`;
+      try {
+        renameSync(this.stateFile, quarantined);
+      } catch {
+        // Best effort; continue with empty state.
+      }
+      console.warn(
+        `[workbench-publisher] State file was unreadable (${err instanceof Error ? err.message : String(err)}); `
+          + `moved to ${quarantined}. Publication checkpoints in it are not loaded.`,
+      );
       return { plans: {}, operations: {} };
     }
+  }
+
+  private prunePlans(nowMs = Date.now()): boolean {
+    const retention = this.options.planRetentionMs ?? DEFAULT_PLAN_RETENTION_MS;
+    const referenced = new Set(
+      Object.values(this.state.operations)
+        .filter((op) => op.stage !== 'completed')
+        .map((op) => op.planId),
+    );
+    let changed = false;
+    for (const [planId, plan] of Object.entries(this.state.plans)) {
+      const created = Date.parse(plan.createdAt);
+      if (!referenced.has(planId) && Number.isFinite(created) && nowMs - created > retention) {
+        delete this.state.plans[planId];
+        changed = true;
+      }
+    }
+    return changed;
   }
 
   private persist(): void {
     const dir = dirname(this.stateFile);
     mkdirSync(dir, { recursive: true });
     const tmp = `${this.stateFile}.${randomUUID()}.tmp`;
-    writeFileSync(tmp, `${JSON.stringify(this.state, null, 2)}\n`, 'utf8');
+    const fd = openSync(tmp, 'w', 0o600);
+    try {
+      writeSync(fd, `${JSON.stringify(this.state, null, 2)}\n`, null, 'utf8');
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
     renameSync(tmp, this.stateFile);
   }
 
@@ -599,7 +867,7 @@ export class WorkbenchPublicationCoordinator {
       );
     }
 
-    const rawDiff = await runGit(wt, ['-c', 'core.quotepath=false', 'diff', '-U3', '--no-color', '--no-ext-diff', 'HEAD']);
+    const rawDiff = await runGit(wt, RAW_DIFF_ARGS);
     const parsedFiles = parseUnifiedDiff(rawDiff);
 
     if (input.action === 'discard') {
@@ -664,7 +932,7 @@ export class WorkbenchPublicationCoordinator {
         `Worktree HEAD drifted since selection (${plan.expectedHead.slice(0, 8)} -> ${currentHead.slice(0, 8)}). Re-stage and reapprove.`,
       );
     }
-    const rawDiff = await runGit(plan.worktreePath, ['-c', 'core.quotepath=false', 'diff', '-U3', '--no-color', '--no-ext-diff', 'HEAD']);
+    const rawDiff = await runGit(plan.worktreePath, RAW_DIFF_ARGS);
     const parsedFiles = parseUnifiedDiff(rawDiff);
     let recomputed: { treeOid: string; filesAffected: string[] };
     try {
@@ -694,23 +962,24 @@ export class WorkbenchPublicationCoordinator {
     }
   }
 
-  async previewPrPublication(input: {
-    threadId: string;
-    planId: string;
+  private async buildPublishTerms(plan: SelectionPlan, input: {
     destination: string;
     baseBranch: string;
     commitMessage: string;
     prTitle?: string;
-  }): Promise<PrPreviewResult> {
-    const plan = this.requirePlan(input.threadId, input.planId);
-    await this.assertPlanMatchesLiveWorktree(plan);
-
-    const baseBranch = input.baseBranch.trim() || 'main';
-    const baseSha = (await runGitOptional(plan.worktreePath, ['rev-parse', '--verify', baseBranch]))?.trim() || plan.expectedHead;
+  }, opts: { reusePreviewBaseSha: boolean }): Promise<{ publishTerms: PrPublishTerms; termsDigest: string; remoteUrl: string }> {
+    const remote = await resolveDestinationRemote(plan.worktreePath, input.destination);
+    const baseBranch = await assertValidBaseBranch(plan.worktreePath, input.baseBranch);
+    const resolveBaseSha = async () =>
+      (await runGitOptional(plan.worktreePath, ['rev-parse', '--verify', '--end-of-options', baseBranch]))?.trim() || plan.expectedHead;
+    const baseSha = opts.reusePreviewBaseSha && plan.lastPreview && plan.lastPreview.baseBranch === baseBranch
+      ? plan.lastPreview.baseSha
+      : await resolveBaseSha();
     const commitMessage = input.commitMessage.trim();
-    const prTitle = (input.prTitle?.trim() || commitMessage).slice(0, 160);
-    const destination = input.destination.trim();
-
+    if (!commitMessage) {
+      throw new WorkbenchPublishError(400, WORKBENCH_PUBLISH_ERROR_CODES.EMPTY_SELECTION, 'commitMessage is required.');
+    }
+    const prTitle = (input.prTitle?.trim() || commitMessage.split('\n')[0]).slice(0, 160);
     const publishTerms: PrPublishTerms = {
       planId: plan.planId,
       threadId: plan.threadId,
@@ -721,21 +990,34 @@ export class WorkbenchPublicationCoordinator {
       treeOid: plan.treeOid,
       commitMessage,
       prTitle,
-      destination,
+      destination: remote.name,
     };
-
     const termsDigest = computeRequestTermsDigest({
       title: prTitle,
       category: 'workbench_git_pr',
       terms: publishTerms as unknown as Record<string, unknown>,
     });
+    return { publishTerms, termsDigest, remoteUrl: remote.url };
+  }
+
+  async previewPrPublication(input: {
+    threadId: string;
+    planId: string;
+    destination: string;
+    baseBranch: string;
+    commitMessage: string;
+    prTitle?: string;
+  }): Promise<PrPreviewResult & { trustedSignerConfigured: boolean }> {
+    const plan = this.requirePlan(input.threadId, input.planId);
+    await this.assertPlanMatchesLiveWorktree(plan);
+    const { publishTerms, termsDigest } = await this.buildPublishTerms(plan, input, { reusePreviewBaseSha: false });
 
     plan.lastPreview = {
-      destination,
-      baseBranch,
-      baseSha,
-      commitMessage,
-      prTitle,
+      destination: publishTerms.destination,
+      baseBranch: publishTerms.baseBranch,
+      baseSha: publishTerms.baseSha,
+      commitMessage: publishTerms.commitMessage,
+      prTitle: publishTerms.prTitle,
       termsDigest,
       previewedAt: new Date().toISOString(),
     };
@@ -747,65 +1029,29 @@ export class WorkbenchPublicationCoordinator {
       treeOid: plan.treeOid,
       publishTerms,
       termsDigest,
+      trustedSignerConfigured: this.hasTrustedSigners(),
     };
   }
 
-  async publishSelectedTreeAsPr(input: {
-    operationId: string;
-    threadId: string;
-    planId: string;
-    treeOid: string;
-    baseBranch: string;
-    commitMessage: string;
-    prTitle?: string;
-    destination: string;
-    decisionReceipt: DecisionReceipt | undefined | null;
-    prProvider?: WorkbenchPrProvider;
-  }): Promise<PublishOperationRecord> {
-    const plan = this.requirePlan(input.threadId, input.planId);
-    if (plan.treeOid !== input.treeOid) {
-      throw new WorkbenchPublishError(
-        409,
-        WORKBENCH_PUBLISH_ERROR_CODES.TREE_OID_MISMATCH,
-        `Requested treeOid ${input.treeOid} does not match immutable plan treeOid ${plan.treeOid}.`,
-      );
-    }
-
-    const baseBranch = input.baseBranch.trim() || 'main';
-    const baseSha = plan.lastPreview && plan.lastPreview.baseBranch === baseBranch
-      ? plan.lastPreview.baseSha
-      : ((await runGitOptional(plan.worktreePath, ['rev-parse', '--verify', baseBranch]))?.trim() || plan.expectedHead);
-    const commitMessage = input.commitMessage.trim();
-    const prTitle = (input.prTitle?.trim() || commitMessage).slice(0, 160);
-    const destination = input.destination.trim();
-
-    const publishTerms: PrPublishTerms = {
-      planId: plan.planId,
-      threadId: plan.threadId,
-      sourceBranch: plan.branch,
-      sourceHeadSha: plan.expectedHead,
-      baseBranch,
-      baseSha,
-      treeOid: plan.treeOid,
-      commitMessage,
-      prTitle,
-      destination,
-    };
-    const termsDigest = computeRequestTermsDigest({
-      title: prTitle,
-      category: 'workbench_git_pr',
-      terms: publishTerms as unknown as Record<string, unknown>,
-    });
-
-    // 1. Fail-closed cryptographic receipt verification (never trust a boolean flag).
-    const receipt = input.decisionReceipt;
-    if (!receipt) {
+  /** Fail-closed receipt verification against the configured trusted signer set. */
+  private verifyReceipt(receipt: DecisionReceipt | undefined | null, plan: SelectionPlan, termsDigest: string): DecisionReceipt {
+    if (!receipt || typeof receipt !== 'object' || !receipt.signer || !receipt.signature) {
       throw new WorkbenchPublishError(
         403,
         WORKBENCH_PUBLISH_ERROR_CODES.GOVERNANCE_RECEIPT_NON_REMOVABLE,
         'PR publication requires a signed DecisionReceipt bound to the exact termsDigest.',
       );
     }
+    const trustedPublicKeys = this.options.getTrustedSignerKeys?.() ?? [];
+    if (trustedPublicKeys.length === 0) {
+      throw new WorkbenchPublishError(
+        403,
+        WORKBENCH_PUBLISH_ERROR_CODES.NO_TRUSTED_SIGNERS_CONFIGURED,
+        'No trusted DecisionReceipt signer is configured. Set AGENT_OS_WORKBENCH_TRUSTED_SIGNERS (or AGENT_OS_APPROVER_PUBKEY_PEM) to the approver public key(s).',
+      );
+    }
+    // Binding: the receipt must approve exactly this plan, thread and terms. decided_by /
+    // decided_at are attested by the trusted signature below, not compared to themselves.
     const binding = validateDecisionReceiptBinding(
       receipt,
       {
@@ -827,7 +1073,11 @@ export class WorkbenchPublicationCoordinator {
         `Receipt binding invalid: ${binding.reason ?? 'unknown'}`,
       );
     }
-    const sigCheck = verifyDecisionReceipt(receipt, { expectedTermsDigest: termsDigest });
+    const sigCheck = verifyDecisionReceipt(receipt, {
+      expectedTermsDigest: termsDigest,
+      trustedPublicKeys,
+      requireTrustedSigner: true,
+    });
     if (!sigCheck.valid) {
       throw new WorkbenchPublishError(
         403,
@@ -835,9 +1085,41 @@ export class WorkbenchPublicationCoordinator {
         `Receipt signature invalid: ${sigCheck.reason ?? 'unknown'}`,
       );
     }
+    return receipt;
+  }
 
-    // 2. Check existing operation checkpoint for idempotency & conflict detection.
-    const existing = this.state.operations[input.operationId];
+  async publishSelectedTreeAsPr(input: {
+    operationId: string;
+    threadId: string;
+    planId: string;
+    treeOid: string;
+    baseBranch: string;
+    commitMessage: string;
+    prTitle?: string;
+    destination: string;
+    decisionReceipt: DecisionReceipt | undefined | null;
+    prProvider?: WorkbenchPrProvider;
+  }): Promise<PublishOperationRecord> {
+    const operationId = input.operationId.trim();
+    if (!/^[A-Za-z0-9._:-]{1,128}$/.test(operationId)) {
+      throw new WorkbenchPublishError(400, WORKBENCH_PUBLISH_ERROR_CODES.OPERATION_ID_CONFLICT, 'operationId must be 1-128 characters of [A-Za-z0-9._:-].');
+    }
+    const plan = this.requirePlan(input.threadId, input.planId);
+    if (plan.treeOid !== input.treeOid) {
+      throw new WorkbenchPublishError(
+        409,
+        WORKBENCH_PUBLISH_ERROR_CODES.TREE_OID_MISMATCH,
+        `Requested treeOid ${input.treeOid} does not match immutable plan treeOid ${plan.treeOid}.`,
+      );
+    }
+
+    const { publishTerms, termsDigest, remoteUrl } = await this.buildPublishTerms(plan, input, { reusePreviewBaseSha: true });
+
+    // 1. Fail-closed cryptographic receipt verification against trusted signers only.
+    const receipt = this.verifyReceipt(input.decisionReceipt, plan, termsDigest);
+
+    // 2. Idempotency & conflict detection on the persisted checkpoint.
+    const existing = this.state.operations[operationId];
     if (existing) {
       if (
         existing.termsDigest !== termsDigest
@@ -848,44 +1130,85 @@ export class WorkbenchPublicationCoordinator {
         throw new WorkbenchPublishError(
           409,
           WORKBENCH_PUBLISH_ERROR_CODES.OPERATION_ID_CONFLICT,
-          `operationId "${input.operationId}" is already bound to different publication terms.`,
+          `operationId "${operationId}" is already bound to different publication terms.`,
         );
       }
       if (existing.stage === 'completed') {
-        return existing;
+        return { ...existing };
       }
     }
 
-    const publishBranch = `agent-os/publish/${plan.planId}`;
+    // 3. Single flight: a concurrent retry of the same operation joins the running pipeline.
+    const running = this.inflight.get(operationId);
+    if (running) {
+      return { ...(await running) };
+    }
+    const pipeline = this.runPublishPipeline({
+      operationId,
+      plan,
+      publishTerms,
+      termsDigest,
+      remoteUrl,
+      receipt,
+      existing,
+      prProvider: input.prProvider ?? this.options.prProvider,
+    });
+    this.inflight.set(operationId, pipeline);
+    try {
+      return { ...(await pipeline) };
+    } finally {
+      this.inflight.delete(operationId);
+    }
+  }
+
+  private async runPublishPipeline(ctx: {
+    operationId: string;
+    plan: SelectionPlan;
+    publishTerms: PrPublishTerms;
+    termsDigest: string;
+    remoteUrl: string;
+    receipt: DecisionReceipt;
+    existing: PublishOperationRecord | undefined;
+    prProvider: WorkbenchPrProvider | undefined;
+  }): Promise<PublishOperationRecord> {
+    const { plan, publishTerms, termsDigest, receipt } = ctx;
+    const destination = publishTerms.destination;
+    const baseBranch = publishTerms.baseBranch;
+    // One branch per operation, so a second approved operation on the same plan never
+    // force-pushes over (or is rejected by) the first one's branch.
+    const opSuffix = createHash('sha256').update(ctx.operationId, 'utf8').digest('hex').slice(0, 12);
     const now = new Date().toISOString();
-    const op: PublishOperationRecord = existing ?? {
-      operationId: input.operationId,
+    const op: PublishOperationRecord = ctx.existing ?? {
+      operationId: ctx.operationId,
       threadId: plan.threadId,
       planId: plan.planId,
       treeOid: plan.treeOid,
       termsDigest,
-      publishBranch,
+      publishBranch: `agent-os/publish/${plan.planId}-${opSuffix}`,
       destination,
       baseBranch,
-      commitMessage,
-      prTitle,
+      commitMessage: publishTerms.commitMessage,
+      prTitle: publishTerms.prTitle,
       stage: 'pending',
       commitSha: null,
       prUrl: null,
       prNumber: null,
       receiptDigest: receipt.payload_digest,
       reconciliationStatus: 'none',
+      prStatus: 'not_started',
+      compareUrl: null,
       createdAt: now,
       updatedAt: now,
     };
+    const publishBranch = op.publishBranch;
     this.state.operations[op.operationId] = op;
     this.persist();
 
-    // 3. Stage: commit exact tree via Git plumbing (leaves worktree HEAD/index untouched).
+    // 4. Commit the exact tree via plumbing (worktree HEAD/index untouched).
     if (!op.commitSha) {
       await this.assertPlanMatchesLiveWorktree(plan);
       const commitSha = (
-        await runGit(plan.worktreePath, ['commit-tree', plan.treeOid, '-p', plan.expectedHead, '-m', commitMessage])
+        await runGit(plan.worktreePath, ['commit-tree', plan.treeOid, '-p', plan.expectedHead, '-m', publishTerms.commitMessage])
       ).trim();
       await runGit(plan.worktreePath, ['update-ref', `refs/heads/${publishBranch}`, commitSha]);
       op.commitSha = commitSha;
@@ -894,47 +1217,69 @@ export class WorkbenchPublicationCoordinator {
       this.persist();
     }
 
-    // 4. Stage: reconcile remote branch, then push only if absent.
+    // 5. Reconcile the remote branch, then push only if it is absent.
     if (op.stage === 'committed') {
-      const lsOut = (await runGitOptional(plan.worktreePath, ['ls-remote', destination, `refs/heads/${publishBranch}`])) ?? '';
+      const lsOut = (await runGitOptional(
+        plan.worktreePath,
+        ['ls-remote', '--', destination, `refs/heads/${publishBranch}`],
+        { timeoutMs: GIT_NETWORK_TIMEOUT_MS },
+      )) ?? '';
       const remoteSha = lsOut.trim().split(/\s+/)[0] || '';
       if (remoteSha === op.commitSha) {
         op.reconciliationStatus = 'reconciled_existing_push';
       } else {
-        await runGit(plan.worktreePath, ['push', destination, `refs/heads/${publishBranch}:refs/heads/${publishBranch}`]);
+        await runGit(
+          plan.worktreePath,
+          ['push', '--', destination, `refs/heads/${publishBranch}:refs/heads/${publishBranch}`],
+          { timeoutMs: GIT_NETWORK_TIMEOUT_MS },
+        );
       }
       op.stage = 'pushed';
       op.updatedAt = new Date().toISOString();
       this.persist();
     }
 
-    // 5. Stage: reconcile existing PR before creating a new one.
+    // 6. Reconcile an existing PR before creating one. Without a provider that serves
+    //    this remote the operation stays `pushed` and reports a manual compare link.
     if (op.stage === 'pushed') {
-      if (input.prProvider) {
-        const found = await input.prProvider.findExistingPr({
-          destination,
-          headBranch: publishBranch,
-          headSha: op.commitSha!,
-          baseBranch,
+      const target: WorkbenchPrTarget = {
+        destination,
+        remoteUrl: ctx.remoteUrl,
+        headBranch: publishBranch,
+        headSha: op.commitSha!,
+        baseBranch,
+      };
+      const provider = ctx.prProvider;
+      op.compareUrl = provider?.compareUrl?.(target) ?? null;
+      if (!provider || !(await provider.supports({ remoteUrl: ctx.remoteUrl }))) {
+        op.prStatus = 'manual_required';
+        op.updatedAt = new Date().toISOString();
+        this.persist();
+        return op;
+      }
+      const found = await provider.findExistingPr(target);
+      if (found) {
+        op.prUrl = found.prUrl;
+        op.prNumber = found.prNumber;
+        op.reconciliationStatus = 'reconciled_existing_pr';
+        op.prStatus = 'reconciled';
+      } else {
+        const created = await provider.createPr({
+          ...target,
+          title: publishTerms.prTitle,
+          body: [
+            `Exact-tree PR published from Agent OS Workbench (${plan.planId}).`,
+            '',
+            `- treeOid: \`${plan.treeOid}\``,
+            `- termsDigest: \`${termsDigest}\``,
+            `- receiptDigest: \`${receipt.payload_digest}\``,
+          ].join('\n'),
+          treeOid: plan.treeOid,
+          receiptDigest: receipt.payload_digest,
         });
-        if (found) {
-          op.prUrl = found.prUrl;
-          op.prNumber = found.prNumber;
-          op.reconciliationStatus = 'reconciled_existing_pr';
-        } else {
-          const created = await input.prProvider.createPr({
-            destination,
-            headBranch: publishBranch,
-            headSha: op.commitSha!,
-            baseBranch,
-            title: prTitle,
-            body: `Exact-tree PR published from Agent OS Workbench (${plan.planId}).\ntreeOid: ${plan.treeOid}\ntermsDigest: ${termsDigest}\nreceiptDigest: ${receipt.payload_digest}`,
-            treeOid: plan.treeOid,
-            receiptDigest: receipt.payload_digest,
-          });
-          op.prUrl = created.prUrl;
-          op.prNumber = created.prNumber;
-        }
+        op.prUrl = created.prUrl;
+        op.prNumber = created.prNumber;
+        op.prStatus = 'created';
       }
       op.stage = 'completed';
       op.updatedAt = new Date().toISOString();

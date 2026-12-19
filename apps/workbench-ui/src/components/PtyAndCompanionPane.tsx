@@ -74,8 +74,7 @@ export function PtyAndCompanionPane({ threadId, onStatus, onError }: PtyAndCompa
     setSaving(true);
     onError(null);
     try {
-      let activeGrant = grantId;
-      if (!activeGrant) {
+      const issuePtyGrant = async () => {
         const g = await reqJson<{ grant: { grantId: string } }>('/api/workbench/execution-grants', {
           method: 'POST',
           body: JSON.stringify({
@@ -85,14 +84,25 @@ export function PtyAndCompanionPane({ threadId, onStatus, onError }: PtyAndCompa
             actions: ['pty:attach', 'pty:write'],
           }),
         });
-        activeGrant = g.grant.grantId;
-        setGrantId(activeGrant);
-      }
+        setGrantId(g.grant.grantId);
+        return g.grant.grantId;
+      };
+      let activeGrant = grantId || (await issuePtyGrant());
 
-      const s = await reqJson<{ session: PtySessionInfo }>('/api/pty/sessions', {
-        method: 'POST',
-        body: JSON.stringify({ threadId, grantId: activeGrant }),
-      });
+      const createSession = () =>
+        reqJson<{ session: PtySessionInfo }>('/api/pty/sessions', {
+          method: 'POST',
+          body: JSON.stringify({ threadId, grantId: activeGrant }),
+        });
+      let s: { session: PtySessionInfo };
+      try {
+        s = await createSession();
+      } catch (err) {
+        // A grant kept in state may have expired or been revoked: issue a fresh one once.
+        if (!/GRANT_(EXPIRED|REVOKED|NOT_FOUND)/.test(extractErrorMessage(err))) throw err;
+        activeGrant = await issuePtyGrant();
+        s = await createSession();
+      }
       setSession(s.session);
       setTerminalLog(`[scoped minimal-env PTY started: ${s.session.sessionId} (${s.session.shell})]\n`);
 
@@ -148,12 +158,22 @@ export function PtyAndCompanionPane({ threadId, onStatus, onError }: PtyAndCompa
     setSaving(true);
     onError(null);
     try {
+      // Desktop-side authorization for this thread; revoking it also ends the companion grant.
+      const local = await reqJson<{ grant: { grantId: string } }>('/api/workbench/execution-grants', {
+        method: 'POST',
+        body: JSON.stringify({
+          principal: 'local-operator',
+          threadId,
+          target: 'companion',
+          actions: ['companion:view', 'companion:steer'],
+        }),
+      });
       await reqJson(`/api/workbench/threads/${encodeURIComponent(threadId)}/companion-grants`, {
         method: 'POST',
         body: JSON.stringify({
           pairedPrincipal: companionPrincipal,
           scopes: ['view_redacted_stream', 'request_pause_steer'],
-          localAuthorizationGrantId: grantId || 'local-operator',
+          localAuthorizationGrantId: local.grant.grantId,
         }),
       });
       await loadCompanionGrants();

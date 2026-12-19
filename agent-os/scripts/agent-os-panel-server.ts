@@ -54,7 +54,8 @@ import {
   mergeTaskWorktree,
   removeTaskWorktree,
 } from '../../packages/relay/src/worktree-manager.js';
-import { WorkbenchPublicationCoordinator } from '../../packages/relay/src/workbench-publisher.js';
+import { WorkbenchPublicationCoordinator, parseTrustedSignerKeys } from '../../packages/relay/src/workbench-publisher.js';
+import { createGitHubPrProvider } from '../../packages/relay/src/workbench-github-pr-provider.js';
 import { ScopedPtyManager } from '../../packages/relay/src/scoped-pty-manager.js';
 
 const execFileAsync = promisify(execFile);
@@ -316,10 +317,71 @@ const CUSTOM_AGENTS_DIR = RUNTIME_PATHS.customAgentsDir;
 const PANEL_DIR = RUNTIME_PATHS.panelDir;
 const WORKBENCH_UI_DIR = RUNTIME_PATHS.workbenchUiDir;
 const workbenchManager = new ThreadWorkbenchManager();
-const workbenchPublisher = new WorkbenchPublicationCoordinator(join(USER_DATA_DIR, 'workbench'));
+/**
+ * Trusted DecisionReceipt signers for Workbench PR publication. Read on each publish so a
+ * key file can be rotated without restarting. Empty => publication fails closed.
+ */
+function loadWorkbenchTrustedSignerKeys(): string[] {
+  const keys = [
+    ...parseTrustedSignerKeys(process.env.AGENT_OS_WORKBENCH_TRUSTED_SIGNERS),
+    ...parseTrustedSignerKeys(process.env.AGENT_OS_APPROVER_PUBKEY_PEM),
+  ];
+  const file = process.env.AGENT_OS_WORKBENCH_TRUSTED_SIGNERS_FILE?.trim();
+  if (file) {
+    try {
+      keys.push(...parseTrustedSignerKeys(readFileSync(file, 'utf8')));
+    } catch (err) {
+      console.warn(`[workbench] Could not read AGENT_OS_WORKBENCH_TRUSTED_SIGNERS_FILE: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  return Array.from(new Set(keys));
+}
+const workbenchPublisher = new WorkbenchPublicationCoordinator(join(USER_DATA_DIR, 'workbench'), {
+  getTrustedSignerKeys: loadWorkbenchTrustedSignerKeys,
+  prProvider: createGitHubPrProvider(),
+});
 const executionPolicyStore = new ExecutionPolicyStore();
-const companionThreadGrants = new CompanionThreadGrantStore();
-const scopedPtyManager = new ScopedPtyManager(executionPolicyStore);
+const LOCAL_EXECUTION_SURFACE = DESKTOP_MODE ? 'desktop' : 'local';
+// Companion grants stay valid only while the desktop-side execution grant behind them does.
+const companionThreadGrants = new CompanionThreadGrantStore({
+  localAuthorizer: (localGrantId, threadId, scope) => {
+    const grant = executionPolicyStore.getGrant(localGrantId);
+    if (!grant) return false;
+    return executionPolicyStore.evaluate({
+      grantId: localGrantId,
+      surface: LOCAL_EXECUTION_SURFACE,
+      workspaceDir: grant.workspaceDir,
+      threadId,
+      target: 'companion',
+      action: scope === 'view_redacted_stream' ? 'companion:view' : 'companion:steer',
+    }).allowed;
+  },
+});
+executionPolicyStore.onRevoke((grantId) => {
+  companionThreadGrants.revokeByLocalAuthorization(grantId);
+});
+const scopedPtyManager = new ScopedPtyManager(executionPolicyStore, {
+  idleReapMs: Number(process.env.AGENT_OS_PTY_IDLE_REAP_MS) > 0 ? Number(process.env.AGENT_OS_PTY_IDLE_REAP_MS) : undefined,
+});
+
+/**
+ * The stdio MCP server the gateway registers in Claude Code, Codex, Gemini, OpenCode and
+ * Cursor: the Agent OS Lobby MCP server (roster, rooms, tasks, request_approval,
+ * get_decision_receipt) pointed at this Panel's local lobby. Absolute paths, so it runs
+ * from any client working directory without a published npm package.
+ */
+function resolveMcpGatewayServer(): { command: string; args: string[] } {
+  const tail = ['--stdio', '--lobby-url', `http://127.0.0.1:${boundPort}`, '--lobby-id', 'local', '--agent-id', 'mcp-client'];
+  const sidecar = join(APP_RESOURCES_DIR, 'dist', 'sidecar', 'lobby-mcp-server.mjs');
+  if (existsSync(sidecar)) {
+    return { command: process.execPath, args: [sidecar, ...tail] };
+  }
+  const tsxCli = join(REPO_ROOT, 'node_modules', 'tsx', 'dist', 'cli.mjs');
+  return {
+    command: process.execPath,
+    args: [tsxCli, join(REPO_ROOT, 'packages', 'relay', 'src', 'lobby-mcp-server.ts'), ...tail],
+  };
+}
 const SHARED_MEM_DIR = RUNTIME_PATHS.sharedMemDir;
 const OBS_FILE = RUNTIME_PATHS.observationsFile;
 const TASKS_FILE = RUNTIME_PATHS.tasksFile;
@@ -3098,8 +3160,10 @@ const server = createServer(async (req, res) => {
       policyStore: executionPolicyStore,
       companionGrants: companionThreadGrants,
       ptyManager: scopedPtyManager,
-      getSurface: () => (DESKTOP_MODE ? 'desktop' : 'local'),
+      getSurface: () => LOCAL_EXECUTION_SURFACE,
       getActiveWorkspaceDir: () => activeWorkspaceDir,
+      getMcpGatewayServer: resolveMcpGatewayServer,
+      mcpGatewayStateDir: join(USER_DATA_DIR, 'workbench'),
       onEvent: (type, payload) => {
         panelEventBus.publish(type, payload);
       },
@@ -5319,6 +5383,7 @@ const server = createServer(async (req, res) => {
       localTrainingAllowed: false,
       localSigningAllowed: true,
       strictScriptCsp: true,
+      trustedSignerConfigured: workbenchPublisher.hasTrustedSigners(),
     });
     return;
   }
@@ -5423,6 +5488,14 @@ const localLobbyWss = new WebSocketServer({ noServer: true, maxPayload: MAX_WS_P
 server.on('upgrade', (request, socket, head) => {
   const reqUrl = new URL(request.url ?? '/', `http://127.0.0.1:${boundPort}`);
   const pathname = reqUrl.pathname;
+  // Every upgrade, in every mode, must target a loopback Host and come from a loopback
+  // Origin (when a browser sends one). This blocks DNS-rebinding and cross-site pages from
+  // opening the panel, lobby or PTY sockets; desktop mode additionally checks the token.
+  if (!isAllowedLocalMutation(request)) {
+    socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+    socket.destroy();
+    return;
+  }
   if (DESKTOP_MODE) {
     const authCheck = verifyDesktopSessionRequest({
       expectedToken: DESKTOP_SESSION_TOKEN,
@@ -5445,7 +5518,13 @@ server.on('upgrade', (request, socket, head) => {
   } else if (pathname === '/api/v1/agent-lobby/ws/agent') {
     localLobbyWss.handleUpgrade(request, socket, head, (ws) => localLobbyWss.emit('connection', ws, request));
   } else if (pathname.startsWith('/api/pty/')) {
-    const ptySessionId = decodeURIComponent(pathname.slice('/api/pty/'.length));
+    let ptySessionId = '';
+    try {
+      ptySessionId = decodeURIComponent(pathname.slice('/api/pty/'.length));
+    } catch {
+      socket.destroy();
+      return;
+    }
     const grantId = reqUrl.searchParams.get('grantId') ?? undefined;
     const wsSurface = DESKTOP_MODE ? 'desktop' : 'local';
     panelWss.handleUpgrade(request, socket, head, (ws) => {
@@ -5829,6 +5908,7 @@ const shutdown = () => {
   stopRelay();
   for (const slug of [...runningProcesses.keys()]) stopAgent(slug);
   void multiplexedAgentHost.stopAll();
+  scopedPtyManager.disposeAll();
   for (const run of scheduledRuns.values()) {
     void run.abort();
   }

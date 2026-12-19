@@ -17,6 +17,8 @@ export interface WorkbenchCapabilities {
   localTrainingAllowed?: boolean;
   localSigningAllowed?: boolean;
   strictScriptCsp?: boolean;
+  /** False until AGENT_OS_WORKBENCH_TRUSTED_SIGNERS (or AGENT_OS_APPROVER_PUBKEY_PEM) is set. */
+  trustedSignerConfigured?: boolean;
 }
 
 export interface AgentSummary {
@@ -94,6 +96,8 @@ export interface WorktreeReviewSnapshot {
   baseRef: string;
   baseSha: string;
   remoteUrl: string | null;
+  /** Configured git remote names; the only accepted publish destinations. */
+  remotes?: string[];
   files: WorktreeFileReview[];
   untrackedFiles: WorktreeUntrackedReview[];
   stagedPaths: string[];
@@ -120,6 +124,7 @@ export interface PrPreviewResponse {
   treeOid: string;
   publishTerms: Record<string, unknown>;
   termsDigest: string;
+  trustedSignerConfigured?: boolean;
 }
 
 export interface PublishOperationRecord {
@@ -139,6 +144,9 @@ export interface PublishOperationRecord {
   prNumber: number | null;
   receiptDigest: string;
   reconciliationStatus: string;
+  /** `manual_required` means the branch is pushed but no PR provider could open the PR. */
+  prStatus?: 'not_started' | 'manual_required' | 'created' | 'reconciled';
+  compareUrl?: string | null;
   updatedAt: string;
 }
 

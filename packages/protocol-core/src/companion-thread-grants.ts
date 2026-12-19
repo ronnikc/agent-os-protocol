@@ -51,9 +51,20 @@ export interface CompanionScopeCheckResult {
 const DEFAULT_TTL_MS = 15 * 60 * 1000;
 const MAX_TTL_MS = 60 * 60 * 1000;
 
+/**
+ * Checks that the desktop-side authorization a companion grant was issued under is still
+ * valid for the thread and scope (for example a live ExecutionPolicyStore grant).
+ */
+export type CompanionLocalAuthorizer = (localAuthorizationGrantId: string, threadId: string, scope: CompanionThreadScope) => boolean;
+
 export class CompanionThreadGrantStore {
   private readonly grants = new Map<string, CompanionThreadGrant>();
   private readonly revokeListeners = new Set<(threadId: string, grantId: string) => void>();
+  private readonly localAuthorizer?: CompanionLocalAuthorizer;
+
+  constructor(options: { localAuthorizer?: CompanionLocalAuthorizer } = {}) {
+    this.localAuthorizer = options.localAuthorizer;
+  }
 
   onRevoke(listener: (threadId: string, grantId: string) => void): () => void {
     this.revokeListeners.add(listener);
@@ -77,6 +88,15 @@ export class CompanionThreadGrantStore {
     );
     if (!input.threadId.trim() || !input.pairedPrincipal.trim() || allowedScopes.length === 0) {
       throw new Error('COMPANION_SCOPE_DENIED: Grant requires threadId, pairedPrincipal, and at least one valid scope.');
+    }
+    if (this.localAuthorizer) {
+      for (const scope of allowedScopes) {
+        if (!this.localAuthorizer(input.localAuthorizationGrantId.trim(), input.threadId.trim(), scope)) {
+          throw new Error(
+            `COMPANION_SCOPE_DENIED: Local authorization "${input.localAuthorizationGrantId}" does not permit "${scope}" on thread "${input.threadId}".`,
+          );
+        }
+      }
     }
 
     const nowMs = input.nowMs ?? Date.now();
@@ -106,6 +126,18 @@ export class CompanionThreadGrantStore {
     return Array.from(this.grants.values())
       .filter((g) => g.threadId === threadId)
       .map((g) => ({ ...g, scopes: [...g.scopes] }));
+  }
+
+  /** Revoke every companion grant issued under a given local authorization. */
+  revokeByLocalAuthorization(localAuthorizationGrantId: string): number {
+    let n = 0;
+    for (const grant of this.grants.values()) {
+      if (grant.localAuthorizationGrantId === localAuthorizationGrantId && !grant.revokedAt) {
+        this.revokeGrant(grant.threadId, grant.grantId);
+        n += 1;
+      }
+    }
+    return n;
   }
 
   revokeGrant(threadId: string, grantId: string): boolean {
@@ -167,11 +199,20 @@ export class CompanionThreadGrantStore {
         reason: `Companion grant "${grant.grantId}" expired at ${grant.expiresAt}.`,
       };
     }
-    if (params.pairedPrincipal && grant.pairedPrincipal !== params.pairedPrincipal) {
+    if (!params.pairedPrincipal || grant.pairedPrincipal !== params.pairedPrincipal) {
       return {
         allowed: false,
         code: COMPANION_GRANT_ERROR_CODES.COMPANION_PRINCIPAL_MISMATCH,
         reason: 'Companion principal does not match grant.',
+      };
+    }
+    // Recheck the desktop-side authorization on every use: revoking or expiring the local
+    // execution grant behind a companion grant ends the companion's access too.
+    if (this.localAuthorizer && !this.localAuthorizer(grant.localAuthorizationGrantId, grant.threadId, params.scope)) {
+      return {
+        allowed: false,
+        code: COMPANION_GRANT_ERROR_CODES.COMPANION_GRANT_REVOKED,
+        reason: `Local authorization "${grant.localAuthorizationGrantId}" behind companion grant "${grant.grantId}" is no longer valid.`,
       };
     }
     if (!grant.scopes.includes(params.scope)) {

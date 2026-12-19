@@ -77,6 +77,12 @@ const TARGETS = [
     entry: join(REPO_ROOT, 'packages', 'aesirx-cmp-mcp', 'src', 'mcp-server.ts'),
     outfile: join(OUT_DIR, 'aesirx-cmp-mcp.mjs'),
   },
+  {
+    // Registered in CLI configs by the Workbench MCP gateway (`--stdio`).
+    name: 'lobby-mcp-server',
+    entry: join(REPO_ROOT, 'packages', 'relay', 'src', 'lobby-mcp-server.ts'),
+    outfile: join(OUT_DIR, 'lobby-mcp-server.mjs'),
+  },
 ];
 
 const built = [];

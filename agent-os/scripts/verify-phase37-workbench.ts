@@ -12,7 +12,8 @@
 
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { request as httpRequest } from 'node:http';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import WebSocket from 'ws';
@@ -25,6 +26,7 @@ import {
 import {
   McpGatewayError,
   applyMcpGatewaySync,
+  listMcpGatewayBackups,
   listMcpGatewayClients,
   previewMcpGatewaySync,
   restoreMcpGatewayBackup,
@@ -47,6 +49,43 @@ async function check(name: string, fn: () => void | Promise<void>) {
     failures.push(name);
   }
 }
+
+function rawGet(url: string, headers: Record<string, string>): Promise<number> {
+  return new Promise((resolveStatus, rejectStatus) => {
+    const req = httpRequest(url, { method: 'GET', headers }, (res) => {
+      res.resume();
+      resolveStatus(res.statusCode ?? 0);
+    });
+    req.on('error', rejectStatus);
+    req.end();
+  });
+}
+
+/** Open a WS and resolve with either the HTTP status of a refused upgrade or the close code. */
+function wsOutcome(url: string, options: WebSocket.ClientOptions = {}): Promise<{ refusedStatus?: number; closeCode?: number; ws?: WebSocket }> {
+  return new Promise((resolveOutcome) => {
+    const ws = new WebSocket(url, options);
+    ws.once('unexpected-response', (_req, res) => {
+      resolveOutcome({ refusedStatus: res.statusCode });
+      ws.terminate();
+    });
+    ws.once('close', (code) => resolveOutcome({ closeCode: code }));
+    ws.once('error', () => {
+      // close/unexpected-response carry the outcome
+    });
+  });
+}
+
+function processAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 async function waitForPanelUrl(child: ChildProcess, timeoutMs = 20_000): Promise<string> {
   return new Promise((resolveUrl, rejectUrl) => {
@@ -143,6 +182,13 @@ async function main() {
         'GRANT_REVOKED',
       );
 
+      // Fail-closed on missing or mismatched scope fields.
+      const scoped = store.issueGrant({ principal: 'local-op', surface: 'desktop', workspaceDir: ws, threadId: 'thr_9', target: 'pty', actions: ['pty:attach'] });
+      assert.equal(store.evaluate({ grantId: scoped.grantId, surface: 'desktop', workspaceDir: ws, target: 'pty', action: 'pty:attach' }).code, 'SCOPE_MISMATCH', 'omitted threadId must not bypass a thread-scoped grant');
+      assert.equal(store.evaluate({ grantId: scoped.grantId, surface: 'desktop', workspaceDir: ws, threadId: 'thr_9', action: 'pty:attach' }).code, 'SCOPE_MISMATCH', 'omitted target must not bypass the target check');
+      assert.equal(store.evaluate({ grantId: scoped.grantId, surface: 'local', workspaceDir: ws, threadId: 'thr_9', target: 'pty', action: 'pty:attach' }).code, 'SCOPE_MISMATCH', 'surface must match the grant');
+      assert.equal(store.evaluate({ grantId: scoped.grantId, surface: 'desktop', workspaceDir: `${ws}-evil`, threadId: 'thr_9', target: 'pty', action: 'pty:attach' }).code, 'SCOPE_MISMATCH');
+
       const minEnv = buildMinimalChildEnv({
         PATH: '/usr/bin',
         HOME: '/home/dev',
@@ -158,83 +204,131 @@ async function main() {
       assert.equal(minEnv.CONCORDIUM_PRIVATE_KEY, undefined);
     });
 
-    await check('UnifiedMcpGateway blocks secrets, rejects previewDigest drift (409), backs up, applies, and restores losslessly', () => {
+    await check('UnifiedMcpGateway: correct client files, runnable server, refuses unparseable/symlinked targets, atomic apply, manifest restore', async () => {
       const ws = join(scratch, 'ws-mcp');
-      mkdirSync(join(ws, '.claude'), { recursive: true });
-      const original = '{\n  "customKey": "keep-me"\n}\n';
-      writeFileSync(join(ws, '.claude', 'settings.local.json'), original, 'utf8');
+      const codexHome = join(scratch, 'codex-home');
+      const stateDir = join(scratch, 'mcp-state');
+      mkdirSync(ws, { recursive: true });
+      mkdirSync(codexHome, { recursive: true });
+      const originalMcp = '{\n  "customKey": "keep-me",\n  "mcpServers": {\n    "other": { "command": "other-server" }\n  }\n}\n';
+      writeFileSync(join(ws, '.mcp.json'), originalMcp, 'utf8');
+      const originalToml = 'model = "o4"\n\n[mcp_servers.other]\ncommand = "x"\n';
+      writeFileSync(join(codexHome, 'config.toml'), originalToml, 'utf8');
+      const locations = { codexHome };
+      const server = {
+        command: process.execPath,
+        args: [TSX_CLI, join(REPO_ROOT, 'packages', 'relay', 'src', 'lobby-mcp-server.ts'), '--stdio', '--lobby-url', 'http://127.0.0.1:9', '--agent-id', 'mcp-client'],
+      };
 
-      const clients = listMcpGatewayClients(ws);
+      const clients = listMcpGatewayClients(ws, locations);
       assert.equal(clients.length, 5);
-      assert.equal(clients.find((c) => c.id === 'claude')?.exists, true);
+      assert.equal(clients.find((c) => c.id === 'claude')?.configRelPath, '.mcp.json');
+      assert.equal(clients.find((c) => c.id === 'codex')?.scope, 'user');
+      assert.equal(clients.find((c) => c.id === 'codex')?.configPath, join(codexHome, 'config.toml'));
 
-      // Secret literal blocked fail-closed
       assert.throws(
-        () =>
-          previewMcpGatewaySync({
-            workspaceDir: ws,
-            clientIds: ['claude'],
-            extraEnv: { OPENAI_API_KEY: 'sk-live-1234567890abcdef' },
-          }),
+        () => previewMcpGatewaySync({ workspaceDir: ws, clientIds: ['claude'], server, locations, extraEnv: { OPENAI_API_KEY: 'sk-live-1234567890abcdef' } }),
         (err: unknown) => err instanceof McpGatewayError && err.code === 'CONNECT_SECRET_EXPOSURE_BLOCKED',
       );
 
-      const preview = previewMcpGatewaySync({ workspaceDir: ws, clientIds: ['claude', 'opencode'] });
-      const store = new ExecutionPolicyStore();
-      const grant = store.issueGrant({
-        principal: 'local-op',
-        surface: 'desktop',
-        workspaceDir: ws,
-        target: 'mcp-gateway',
-        actions: ['cli-config:apply', 'cli-config:restore'],
-      });
-
-      // Drift rejected before write
+      // JSONC / broken config is refused, never replaced with {}.
+      mkdirSync(join(ws, '.gemini'), { recursive: true });
+      const jsonc = '{\n  // user comment\n  "theme": "dark"\n}\n';
+      writeFileSync(join(ws, '.gemini', 'settings.json'), jsonc, 'utf8');
       assert.throws(
-        () =>
-          applyMcpGatewaySync({
-            workspaceDir: ws,
-            clientIds: ['claude', 'opencode'],
-            previewDigest: '0'.repeat(64),
-            policyStore: store,
-            grantId: grant.grantId,
-            surface: 'desktop',
-          }),
-        (err: unknown) => err instanceof McpGatewayError && err.status === 409 && err.code === 'PREVIEW_DIGEST_MISMATCH',
+        () => previewMcpGatewaySync({ workspaceDir: ws, clientIds: ['gemini'], server, locations }),
+        (err: unknown) => err instanceof McpGatewayError && err.code === 'CONFIG_UNPARSEABLE',
+      );
+      assert.equal(readFileSync(join(ws, '.gemini', 'settings.json'), 'utf8'), jsonc);
+
+      // A symlinked config directory that escapes the workspace is refused.
+      const outside = join(scratch, 'outside-cursor');
+      mkdirSync(outside, { recursive: true });
+      symlinkSync(outside, join(ws, '.cursor'), 'dir');
+      assert.throws(
+        () => previewMcpGatewaySync({ workspaceDir: ws, clientIds: ['cursor'], server, locations }),
+        (err: unknown) => err instanceof McpGatewayError && err.code === 'PATH_TRAVERSAL_BLOCKED',
       );
 
-      const applied = applyMcpGatewaySync({
-        workspaceDir: ws,
-        clientIds: ['claude', 'opencode'],
-        previewDigest: preview.previewDigest,
-        policyStore: store,
-        grantId: grant.grantId,
-        surface: 'desktop',
-      });
-      assert.deepEqual(applied.appliedClients.sort(), ['claude', 'opencode']);
-      const updated = JSON.parse(readFileSync(join(ws, '.claude', 'settings.local.json'), 'utf8')) as {
-        customKey: string;
-        mcpServers: Record<string, unknown>;
-      };
-      assert.equal(updated.customKey, 'keep-me');
-      assert.ok('agent-os-governance' in updated.mcpServers);
-      assert.ok(existsSync(join(ws, 'opencode.json')));
+      const ids = ['claude', 'codex', 'opencode'] as const;
+      const preview = previewMcpGatewaySync({ workspaceDir: ws, clientIds: [...ids], server, locations });
+      assert.equal(existsSync(join(ws, 'opencode.json')), false, 'dry-run must not create files');
+      assert.equal(existsSync(stateDir), false, 'dry-run must not create backups');
 
-      const claudeBackup = applied.backups.find((b) => b.clientId === 'claude')?.backupPath;
-      assert.ok(claudeBackup);
-      restoreMcpGatewayBackup({
-        workspaceDir: ws,
-        clientId: 'claude',
-        backupPath: claudeBackup!,
-        policyStore: store,
-        grantId: grant.grantId,
-        surface: 'desktop',
+      const store = new ExecutionPolicyStore();
+      const grant = store.issueGrant({ principal: 'local-op', surface: 'desktop', workspaceDir: ws, target: 'mcp-gateway', actions: ['cli-config:apply', 'cli-config:restore'] });
+      const applyArgs = { workspaceDir: ws, clientIds: [...ids], server, stateDir, locations, policyStore: store, grantId: grant.grantId, surface: 'desktop' as const };
+
+      assert.throws(
+        () => applyMcpGatewaySync({ ...applyArgs, previewDigest: '0'.repeat(64) }),
+        (err: unknown) => err instanceof McpGatewayError && err.status === 409 && err.code === 'PREVIEW_DIGEST_MISMATCH',
+      );
+      assert.throws(
+        () => applyMcpGatewaySync({ ...applyArgs, previewDigest: preview.previewDigest, grantId: undefined }),
+        (err: unknown) => err instanceof McpGatewayError && err.status === 403,
+      );
+
+      const applied = applyMcpGatewaySync({ ...applyArgs, previewDigest: preview.previewDigest });
+      assert.deepEqual([...applied.appliedClients].sort(), ['claude', 'codex', 'opencode']);
+      const mcp = JSON.parse(readFileSync(join(ws, '.mcp.json'), 'utf8')) as { customKey: string; mcpServers: Record<string, { command: string; args: string[] }> };
+      assert.equal(mcp.customKey, 'keep-me');
+      assert.ok(mcp.mcpServers.other, 'other servers preserved');
+      assert.equal(mcp.mcpServers['agent-os-governance'].command, process.execPath);
+      const opencode = JSON.parse(readFileSync(join(ws, 'opencode.json'), 'utf8')) as { mcp: Record<string, { type: string; command: string[] }> };
+      assert.equal(opencode.mcp['agent-os-governance'].type, 'local');
+      assert.equal(opencode.mcp['agent-os-governance'].command[0], process.execPath);
+      const toml = readFileSync(join(codexHome, 'config.toml'), 'utf8');
+      assert.ok(toml.startsWith(originalToml.trimEnd()), 'existing TOML preserved byte-for-byte');
+      assert.ok(toml.includes('[mcp_servers.agent-os-governance]'));
+      assert.ok(toml.includes(`command = ${JSON.stringify(process.execPath)}`));
+      assert.equal(readdirSync(ws).some((f) => f.includes('backup') || f.includes('agent-os-tmp')), false, 'no backups or temp files in the workspace');
+
+      // Idempotent: a second preview changes nothing.
+      const again = previewMcpGatewaySync({ workspaceDir: ws, clientIds: [...ids], server, locations });
+      assert.equal(again.clients.every((c) => !c.changed), true);
+
+      // The registered server really speaks MCP over stdio.
+      const child = spawn(server.command, server.args, { stdio: ['pipe', 'pipe', 'pipe'] });
+      const reply = await new Promise<string>((resolveReply, rejectReply) => {
+        let buf = '';
+        const timer = setTimeout(() => rejectReply(new Error(`no MCP reply: ${buf}`)), 15_000);
+        child.stdout.on('data', (c: Buffer) => {
+          buf += c.toString('utf8');
+          if (buf.includes('\n')) {
+            clearTimeout(timer);
+            resolveReply(buf.split('\n')[0]);
+          }
+        });
+        child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} })}\n`);
       });
-      assert.equal(readFileSync(join(ws, '.claude', 'settings.local.json'), 'utf8'), original);
+      child.kill();
+      const toolsReply = JSON.parse(reply) as { result?: { tools?: Array<{ name: string }> } };
+      assert.ok(toolsReply.result?.tools?.some((t) => t.name === 'request_approval'), 'gateway server exposes Agent OS MCP tools');
+
+      // Restore: edited-after-apply is refused unless forced; created files are removed.
+      assert.equal(listMcpGatewayBackups(stateDir, ws)[0]?.backupId, applied.backupId);
+      writeFileSync(join(ws, 'opencode.json'), '{"edited": true}\n', 'utf8');
+      assert.throws(
+        () => restoreMcpGatewayBackup({ workspaceDir: ws, backupId: applied.backupId, stateDir, locations, policyStore: store, grantId: grant.grantId, surface: 'desktop' }),
+        (err: unknown) => err instanceof McpGatewayError && err.code === 'CONFIG_CHANGED_SINCE_APPLY',
+      );
+      assert.ok(readFileSync(join(ws, '.mcp.json'), 'utf8').includes('agent-os-governance'), 'refused restore touched nothing');
+      const restored = restoreMcpGatewayBackup({ workspaceDir: ws, backupId: applied.backupId, force: true, stateDir, locations, policyStore: store, grantId: grant.grantId, surface: 'desktop' });
+      assert.equal(restored.restored.length, 3);
+      assert.equal(readFileSync(join(ws, '.mcp.json'), 'utf8'), originalMcp);
+      assert.equal(readFileSync(join(codexHome, 'config.toml'), 'utf8'), originalToml);
+      assert.equal(existsSync(join(ws, 'opencode.json')), false, 'file created by apply is removed on restore');
+
+      // Restore takes a backup id, never a path.
+      assert.throws(
+        () => restoreMcpGatewayBackup({ workspaceDir: ws, backupId: '../../.env', stateDir, locations, policyStore: store, grantId: grant.grantId, surface: 'desktop' }),
+        (err: unknown) => err instanceof McpGatewayError && err.code === 'BACKUP_NOT_FOUND',
+      );
     });
 
-    await check('CompanionThreadGrantStore isolates scopes, denies direct execution/PTY/signing, and revokes immediately', () => {
-      const cg = new CompanionThreadGrantStore();
+    await check('CompanionThreadGrantStore isolates scopes, requires the paired principal, rechecks local authorization, and revokes immediately', () => {
+      let localValid = true;
+      const cg = new CompanionThreadGrantStore({ localAuthorizer: () => localValid });
       const grant = cg.createGrant({
         threadId: 'thr_mob',
         pairedPrincipal: 'did:ccd:testnet:phone',
@@ -246,26 +340,20 @@ async function main() {
       assert.equal(grant.allowRemoteExecution, false);
       assert.equal(grant.directPtyAllowed, false);
       assert.equal(grant.directSigningAllowed, false);
-      assert.equal(
-        cg.verifyScope({ threadId: 'thr_mob', grantId: grant.grantId, pairedPrincipal: 'did:ccd:testnet:phone', scope: 'request_pause_steer', nowMs: 2_000 }).allowed,
-        true,
-      );
-      assert.equal(
-        cg.verifyScope({ threadId: 'thr_mob', grantId: grant.grantId, scope: 'request_pause_steer', requestedAction: 'pty:write', nowMs: 2_000 }).code,
-        'COMPANION_EXECUTION_FORBIDDEN',
-      );
-      assert.equal(
-        cg.verifyScope({ threadId: 'thr_mob', grantId: grant.grantId, scope: 'request_pause_steer', requestedAction: 'sign:receipt', nowMs: 2_000 }).code,
-        'COMPANION_EXECUTION_FORBIDDEN',
-      );
-      cg.revokeGrant('thr_mob', grant.grantId);
-      assert.equal(
-        cg.verifyScope({ threadId: 'thr_mob', grantId: grant.grantId, scope: 'view_redacted_stream', nowMs: 2_000 }).code,
-        'COMPANION_GRANT_REVOKED',
-      );
+      const principal = 'did:ccd:testnet:phone';
+      assert.equal(cg.verifyScope({ threadId: 'thr_mob', grantId: grant.grantId, pairedPrincipal: principal, scope: 'request_pause_steer', nowMs: 2_000 }).allowed, true);
+      assert.equal(cg.verifyScope({ threadId: 'thr_mob', grantId: grant.grantId, scope: 'request_pause_steer', nowMs: 2_000 }).code, 'COMPANION_PRINCIPAL_MISMATCH', 'omitted principal must not bypass the check');
+      assert.equal(cg.verifyScope({ threadId: 'thr_mob', grantId: grant.grantId, pairedPrincipal: principal, scope: 'request_pause_steer', requestedAction: 'pty:write', nowMs: 2_000 }).code, 'COMPANION_EXECUTION_FORBIDDEN');
+      assert.equal(cg.verifyScope({ threadId: 'thr_mob', grantId: grant.grantId, pairedPrincipal: principal, scope: 'request_pause_steer', requestedAction: 'sign:receipt', nowMs: 2_000 }).code, 'COMPANION_EXECUTION_FORBIDDEN');
+      localValid = false;
+      assert.equal(cg.verifyScope({ threadId: 'thr_mob', grantId: grant.grantId, pairedPrincipal: principal, scope: 'view_redacted_stream', nowMs: 2_000 }).code, 'COMPANION_GRANT_REVOKED', 'revoked local authorization ends companion access');
+      assert.throws(() => cg.createGrant({ threadId: 'thr_mob', pairedPrincipal: principal, scopes: ['view_redacted_stream'], localAuthorizationGrantId: 'exg_dead' }), /COMPANION_SCOPE_DENIED/);
+      localValid = true;
+      assert.equal(cg.revokeByLocalAuthorization('exg_local'), 1);
+      assert.equal(cg.verifyScope({ threadId: 'thr_mob', grantId: grant.grantId, pairedPrincipal: principal, scope: 'view_redacted_stream', nowMs: 2_000 }).code, 'COMPANION_GRANT_REVOKED');
     });
 
-    await check('Live Panel server enforces scoped PTY WebSocket lifecycle, kill-on-revoke, and companion steer API', async () => {
+    await check('Live Panel server: guarded upgrades, grant-bound attach, env scrub, tree kill on revoke, idle reap, companion bound to an exec grant', async () => {
       const userDataDir = join(scratch, 'panel-data');
       const wsDir = join(scratch, 'panel-ws');
       mkdirSync(userDataDir, { recursive: true });
@@ -281,86 +369,144 @@ async function main() {
             AGENT_OS_USER_DATA_DIR: userDataDir,
             AGENT_OS_ACTIVE_WORKSPACE_DIR: wsDir,
             AGENT_OS_APP_RESOURCES_DIR: REPO_ROOT,
+            AGENT_OS_PTY_IDLE_REAP_MS: '1500',
             FAKE_SECRET_API_KEY: 'should-never-enter-pty-env',
           },
           stdio: ['ignore', 'pipe', 'pipe'],
         },
       );
       const baseUrl = await waitForPanelUrl(panelProc);
-
-      // Issue PTY execution grant
-      const gRes = await fetch(`${baseUrl}/api/workbench/execution-grants`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const wsBase = baseUrl.replace(/^http/, 'ws');
+      const post = (path: string, body: unknown) =>
+        fetch(`${baseUrl}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const issuePtyGrant = async () => {
+        const res = await post('/api/workbench/execution-grants', {
           principal: 'local-operator',
+          surface: 'desktop', // client-asserted surface is ignored
           threadId: 'active-workspace',
           target: 'pty',
           actions: ['pty:attach', 'pty:write'],
-        }),
-      });
-      assert.equal(gRes.status, 201);
-      const { grant } = (await gRes.json()) as { grant: { grantId: string } };
+        });
+        assert.equal(res.status, 201);
+        return ((await res.json()) as { grant: { grantId: string; surface: string } }).grant;
+      };
 
-      // Spawn scoped PTY session
-      const sRes = await fetch(`${baseUrl}/api/pty/sessions`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ threadId: 'active-workspace', grantId: grant.grantId }),
-      });
+      // Grant issuance: server surface, grantable targets only, workspace pinned.
+      const grant = await issuePtyGrant();
+      assert.equal(grant.surface, 'local', 'grant surface comes from the server, not the request');
+      assert.equal((await post('/api/workbench/execution-grants', { target: '*', actions: ['pty:write'] })).status, 400);
+      assert.equal((await post('/api/workbench/execution-grants', { target: 'pty', actions: ['cli-config:apply'] })).status, 400);
+      assert.equal((await post('/api/workbench/execution-grants', { target: 'pty', actions: ['pty:attach'], workspaceDir: scratch })).status, 403, 'foreign workspace is refused');
+
+      // Cross-origin / rebinding requests are refused on reads and upgrades alike.
+      assert.equal(await rawGet(`${baseUrl}/api/workbench/execution-grants`, { Host: 'evil.test:4800' }), 403);
+      assert.equal(await rawGet(`${baseUrl}/api/pty/sessions`, { Origin: 'https://evil.test' }), 403);
+
+      const sRes = await post('/api/pty/sessions', { threadId: 'active-workspace', grantId: grant.grantId });
       assert.equal(sRes.status, 201);
       const { session } = (await sRes.json()) as { session: { sessionId: string } };
+      const listed = (await (await fetch(`${baseUrl}/api/pty/sessions`)).json()) as { data: Array<Record<string, unknown>> };
+      assert.ok(listed.data.length >= 1);
+      assert.equal(listed.data.every((s) => !('grantId' in s)), true, 'session list never discloses grant ids');
 
-      // Attach WS, verify ready frame and close-on-revoke
-      const wsUrl = `${baseUrl.replace(/^http/, 'ws')}/api/pty/${session.sessionId}?grantId=${grant.grantId}`;
-      const ws = new WebSocket(wsUrl);
-      const closedPromise = new Promise<number>((resolveClose) => {
-        ws.once('close', (code) => resolveClose(code));
+      const sessionUrl = `${wsBase}/api/pty/${session.sessionId}`;
+      assert.equal((await wsOutcome(`${sessionUrl}?grantId=${grant.grantId}`, { origin: 'https://evil.test' })).refusedStatus, 403, 'foreign Origin upgrade refused');
+      assert.equal((await wsOutcome(`${sessionUrl}?grantId=${grant.grantId}`, { headers: { Host: 'evil.test' } })).refusedStatus, 403, 'foreign Host upgrade refused');
+      assert.equal((await wsOutcome(sessionUrl)).closeCode, 1008, 'attach without a grant is refused');
+      const otherGrant = await issuePtyGrant();
+      assert.equal((await wsOutcome(`${sessionUrl}?grantId=${otherGrant.grantId}`)).closeCode, 1008, 'attach with a different grant is refused');
+
+      const ws = new WebSocket(`${sessionUrl}?grantId=${grant.grantId}`);
+      let output = '';
+      const closedPromise = new Promise<number>((resolveClose) => ws.once('close', (code) => resolveClose(code)));
+      ws.on('message', (data) => {
+        const frame = JSON.parse(String(data)) as { type?: string; data?: string };
+        if (frame.type === 'output' && frame.data) output += frame.data;
       });
       await new Promise<void>((resolveReady, rejectReady) => {
         const timer = setTimeout(() => rejectReady(new Error('PTY WS ready timeout')), 5_000);
         ws.on('message', (data) => {
-          const frame = JSON.parse(String(data)) as { type?: string };
-          if (frame.type === 'ready') {
+          if ((JSON.parse(String(data)) as { type?: string }).type === 'ready') {
             clearTimeout(timer);
             resolveReady();
           }
         });
         ws.once('error', rejectReady);
       });
+      const waitFor = async (needle: string, ms = 5_000) => {
+        const until = Date.now() + ms;
+        while (!output.includes(needle)) {
+          if (Date.now() > until) throw new Error(`timed out waiting for ${needle}; output so far: ${output.slice(-500)}`);
+          await sleep(50);
+        }
+      };
 
-      // Revoking the grant must immediately close the WS (1008)
-      const delRes = await fetch(`${baseUrl}/api/workbench/execution-grants/${grant.grantId}`, { method: 'DELETE' });
-      assert.equal(delRes.status, 200);
-      const closeCode = await closedPromise;
-      assert.equal(closeCode, 1008);
+      if (process.platform !== 'win32') {
+        ws.send(JSON.stringify({ type: 'resize', cols: 120, rows: 40 }));
+        ws.send(JSON.stringify({ type: 'input', data: 'env; echo ENV_DONE\n' }));
+        await waitFor('ENV_DONE');
+        assert.equal(output.includes('should-never-enter-pty-env'), false, 'secrets never reach the PTY env');
+        assert.equal(output.includes('resize'), false, 'control frames are not written to the shell');
+        ws.send(JSON.stringify({ type: 'input', data: 'sleep 4242 & echo "BG_PID=$!"\n' }));
+        await waitFor('BG_PID=');
+        const bgPid = Number(/BG_PID=(\d+)/.exec(output)?.[1]);
+        assert.ok(bgPid > 0 && processAlive(bgPid));
 
-      // Companion grant create -> steer -> reject exec -> revoke
-      const cgRes = await fetch(`${baseUrl}/api/workbench/threads/thr_live/companion-grants`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          pairedPrincipal: 'did:ccd:testnet:mob',
-          scopes: ['view_redacted_stream', 'request_pause_steer'],
-          localAuthorizationGrantId: 'exg_local',
-        }),
+        const delRes = await fetch(`${baseUrl}/api/workbench/execution-grants/${grant.grantId}`, { method: 'DELETE' });
+        assert.equal(delRes.status, 200);
+        assert.equal(await closedPromise, 1008);
+        const until = Date.now() + 5_000;
+        while (processAlive(bgPid) && Date.now() < until) await sleep(100);
+        assert.equal(processAlive(bgPid), false, 'background children die with the session on revoke');
+      } else {
+        await fetch(`${baseUrl}/api/workbench/execution-grants/${grant.grantId}`, { method: 'DELETE' });
+        assert.equal(await closedPromise, 1008);
+      }
+
+      // A detached session with no client is reaped after the idle window.
+      const reapRes = await post('/api/pty/sessions', { threadId: 'active-workspace', grantId: otherGrant.grantId });
+      assert.equal(reapRes.status, 201);
+      const reapId = ((await reapRes.json()) as { session: { sessionId: string } }).session.sessionId;
+      const reapUntil = Date.now() + 8_000;
+      let reaped = false;
+      while (Date.now() < reapUntil) {
+        const rows = ((await (await fetch(`${baseUrl}/api/pty/sessions`)).json()) as { data: Array<{ sessionId: string; status?: string }> }).data;
+        const row = rows.find((r) => r.sessionId === reapId);
+        if (!row || row.status !== 'running') {
+          reaped = true;
+          break;
+        }
+        await sleep(200);
+      }
+      assert.ok(reaped, 'idle detached PTY session is reaped');
+
+      // Companion grants must name a live "companion" execution grant for that thread.
+      const pr = 'did:ccd:testnet:mob';
+      assert.equal(
+        (await post('/api/workbench/threads/thr_live/companion-grants', { pairedPrincipal: pr, scopes: ['view_redacted_stream'] })).status,
+        400,
+        'companion grant without a local authorization is refused',
+      );
+      assert.equal(
+        (await post('/api/workbench/threads/thr_live/companion-grants', { pairedPrincipal: pr, scopes: ['view_redacted_stream'], localAuthorizationGrantId: 'exg_local' })).status,
+        403,
+        'a made-up local authorization id is refused',
+      );
+      const exRes = await post('/api/workbench/execution-grants', { threadId: 'thr_live', target: 'companion', actions: ['companion:view', 'companion:steer'] });
+      assert.equal(exRes.status, 201);
+      const exGrant = ((await exRes.json()) as { grant: { grantId: string } }).grant;
+      const cgRes = await post('/api/workbench/threads/thr_live/companion-grants', {
+        pairedPrincipal: pr,
+        scopes: ['view_redacted_stream', 'request_pause_steer'],
+        localAuthorizationGrantId: exGrant.grantId,
       });
       assert.equal(cgRes.status, 201);
       const { grant: cgGrant } = (await cgRes.json()) as { grant: { grantId: string } };
-
-      const steerOk = await fetch(`${baseUrl}/api/workbench/threads/thr_live/companion-steer`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ grantId: cgGrant.grantId, pairedPrincipal: 'did:ccd:testnet:mob', directive: 'pause' }),
-      });
-      assert.equal(steerOk.status, 200);
-
-      const steerBlocked = await fetch(`${baseUrl}/api/workbench/threads/thr_live/companion-steer`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ grantId: cgGrant.grantId, requestedAction: 'pty:write' }),
-      });
-      assert.equal(steerBlocked.status, 403);
+      assert.equal((await post('/api/workbench/threads/thr_live/companion-steer', { grantId: cgGrant.grantId, pairedPrincipal: pr, directive: 'pause' })).status, 200);
+      assert.equal((await post('/api/workbench/threads/thr_live/companion-steer', { grantId: cgGrant.grantId, directive: 'pause' })).status, 403, 'steer without the paired principal is refused');
+      assert.equal((await post('/api/workbench/threads/thr_live/companion-steer', { grantId: cgGrant.grantId, pairedPrincipal: pr, requestedAction: 'pty:write' })).status, 403);
+      assert.equal((await fetch(`${baseUrl}/api/workbench/execution-grants/${exGrant.grantId}`, { method: 'DELETE' })).status, 200);
+      assert.equal((await post('/api/workbench/threads/thr_live/companion-steer', { grantId: cgGrant.grantId, pairedPrincipal: pr, directive: 'pause' })).status, 403, 'revoking the local exec grant ends companion access');
     });
 
     await check('Symmetrical 135×135×28 catalog audit passes with zero drift and zero overlap violations', () => {
