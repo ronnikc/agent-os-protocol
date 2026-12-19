@@ -414,7 +414,10 @@ def _validate_messages(messages: Any, lineno: int) -> List[Dict[str, str]]:
 
 # Verifiers that score a sampled completion inside this worker. Must match
 # FORGE_GRPO_COMPLETION_VERIFIER_IDS in packages/forge/src/grpo-verifiers.ts.
-GRPO_COMPLETION_VERIFIERS = ("exact-answer", "regex-full-match", "json-schema", "python-unit-tests", "smt-unsat")
+GRPO_COMPLETION_VERIFIERS = ("exact-answer", "regex-full-match", "json-schema", "python-unit-tests", "smt-unsat", "formal-invariant")
+# Scored by the Panel's FormalInvariantVerifier over the per-run loopback bridge (verifier_policy.formal_bridge).
+BRIDGE_SCORED_VERIFIERS = ("formal-invariant",)
+FORMAL_SPEC_KEYS = ("kind", "template", "theorems", "expect", "timeoutMs")
 # Workspace / provenance verifiers (loop criteria, CI checks): they record how an outcome was
 # verified when it was captured but cannot score a new completion here, so GRPO refuses them.
 GRPO_PROVENANCE_VERIFIERS = (
@@ -473,6 +476,18 @@ def validate_verifier_row(verifier_id: str, assertions: List[str], lineno: int) 
         problem = json_schema_definition_error(schema)
         if problem:
             raise WorkerError("dataset_error", f"line {lineno}: unsupported JSON schema ({problem})")
+    elif verifier_id == "formal-invariant":
+        try:
+            spec = json.loads(arg)
+        except ValueError as exc:
+            raise WorkerError("dataset_error", f"line {lineno}: formal-invariant spec is not JSON ({exc})") from exc
+        if not isinstance(spec, dict) or any(k not in FORMAL_SPEC_KEYS for k in spec):
+            raise WorkerError("dataset_error", f"line {lineno}: formal-invariant spec must be an object with keys {', '.join(FORMAL_SPEC_KEYS)}")
+        if spec.get("kind") not in ("lean4", "z3"):
+            raise WorkerError("dataset_error", f"line {lineno}: formal-invariant kind must be 'lean4' or 'z3'")
+        template = spec.get("template")
+        if not isinstance(template, str) or template.count(SMT_PLACEHOLDER) != 1:
+            raise WorkerError("dataset_error", f"line {lineno}: formal-invariant template needs exactly one {SMT_PLACEHOLDER} placeholder")
     elif verifier_id == "smt-unsat":
         if arg.count(SMT_PLACEHOLDER) != 1:
             raise WorkerError("dataset_error", f"line {lineno}: smt-unsat template needs exactly one {SMT_PLACEHOLDER} placeholder")
@@ -1407,6 +1422,20 @@ def _uid_task_count(uid: int) -> int:
     return total
 
 
+def _parse_formal_bridge(raw: Any) -> Optional[Dict[str, Any]]:
+    """``verifier_policy.formal_bridge``: loopback http URL + bearer token (else ``None``)."""
+    if not isinstance(raw, dict):
+        return None
+    url, token = raw.get("url"), raw.get("token")
+    if not isinstance(url, str) or not re.fullmatch(r"http://127\.0\.0\.1:[0-9]{1,5}/score", url):
+        return None
+    if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_-]{16,256}", token):
+        return None
+    timeout = raw.get("timeout_s")
+    timeout_s = int(timeout) if isinstance(timeout, int) and not isinstance(timeout, bool) and 1 <= timeout <= 600 else 180
+    return {"url": url, "token": token, "timeout_s": timeout_s}
+
+
 class VerifierProcessScope:
     """Kills every process a verification started, including setsid / double-fork daemons.
 
@@ -1606,6 +1635,7 @@ class VerifierRuntime:
         self.smt_timeout_s = int(policy.get("smt_timeout_s") or DEFAULT_SMT_TIMEOUT_S)
         self.bwrap_path = policy.get("bwrap_path") if isinstance(policy.get("bwrap_path"), str) else None
         self._z3_checked: Optional[str] = None
+        self.formal_bridge = _parse_formal_bridge(policy.get("formal_bridge"))
 
     # -- availability -----------------------------------------------------------------------
 
@@ -1630,6 +1660,11 @@ class VerifierRuntime:
 
     def unavailable_reason(self, verifier_id: str) -> Optional[str]:
         """Why a verifier cannot run here (``None`` when it can). Never falls back to the host."""
+        if verifier_id in BRIDGE_SCORED_VERIFIERS and self.formal_bridge is None:
+            return (
+                f"{verifier_id} is scored by the Panel's FormalInvariantVerifier through a per-run loopback bridge, "
+                "and this run has none (start GRPO from the Panel / ForgeService with a formal scorer)"
+            )
         if verifier_id == "smt-unsat":
             if self._z3_checked is None:
                 self._z3_checked = self.resolve_z3() or ""
@@ -1800,6 +1835,40 @@ class VerifierRuntime:
         rc, out, _err = run_bounded([z3, "-smt2", "-in", f"-T:{self.smt_timeout_s}"], script, self.smt_timeout_s + 5, None)
         return 1.0 if rc is not None and out.strip() == "unsat" else 0.0
 
+    def run_formal_invariant(self, completion: str, spec: str) -> float:
+        """POSTs the completion to the run's formal reward bridge; any transport failure aborts the run."""
+        import urllib.error  # noqa: PLC0415
+        import urllib.request  # noqa: PLC0415
+
+        bridge = self.formal_bridge
+        if bridge is None:
+            raise Unsupported("GRPO verifier unavailable: formal-invariant has no formal reward bridge")
+        body = json.dumps({"spec": spec, "completion": completion}).encode("utf-8")
+        req = urllib.request.Request(
+            bridge["url"],
+            data=body,
+            method="POST",
+            headers={"Content-Type": "application/json", "Authorization": "Bearer " + bridge["token"]},
+        )
+        # Loopback only: never route through a proxy from the environment.
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            with opener.open(req, timeout=bridge["timeout_s"]) as resp:
+                data = json.loads(resp.read(1024 * 1024).decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            detail = ""
+            try:
+                detail = json.loads(exc.read(64 * 1024).decode("utf-8")).get("error", "")
+            except Exception:  # noqa: BLE001
+                pass
+            raise WorkerError("verifier_unavailable", f"formal reward bridge refused a completion (HTTP {exc.code}): {detail}") from exc
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            raise WorkerError("verifier_unavailable", f"formal reward bridge is unreachable: {exc}") from exc
+        reward = data.get("reward") if isinstance(data, dict) else None
+        if isinstance(reward, bool) or not isinstance(reward, (int, float)) or not (0.0 <= float(reward) <= 1.0):
+            raise WorkerError("verifier_unavailable", "formal reward bridge returned no valid reward")
+        return float(reward)
+
     def score(self, verifier_id: str, completion: Any, assertions: List[str]) -> float:
         text = completion_text(completion)
         if not isinstance(assertions, list) or len(assertions) != 1 or not isinstance(assertions[0], str):
@@ -1815,6 +1884,8 @@ class VerifierRuntime:
             return self.run_python_unit_tests(text, arg)
         if verifier_id == "smt-unsat":
             return self.run_smt_unsat(text, arg)
+        if verifier_id == "formal-invariant":
+            return self.run_formal_invariant(text, arg)
         raise WorkerError("dataset_error", f"unknown GRPO verifier {verifier_id!r}")
 
 

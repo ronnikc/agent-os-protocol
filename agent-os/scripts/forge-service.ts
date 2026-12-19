@@ -24,6 +24,7 @@ import { randomBytes } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { basename, delimiter, isAbsolute, join, relative, resolve } from 'node:path';
 import { canonicalDecisionJson, type DecisionReceipt } from '@agent-os-protocol/protocol-core';
+import { parseFormalCompletionRewardSpec, scoreFormalInvariantCompletion } from '@agent-os/loop';
 import {
   ManagedModelServerSupervisor,
   managedModelServerOptionsFromEnv,
@@ -60,6 +61,8 @@ import {
   computeFileDigest,
   createMoESafeTrainingPreset,
   assertGrpoRowsExecutable,
+  FORGE_GRPO_FORMAL_VERIFIER_ID,
+  FORGE_GRPO_INVALID_VERIFIER_ARGS_CODE,
   planTrainingMemory,
   validateTrainingHyperparams,
   FORGE_METHOD_DEFAULT_LEARNING_RATE,
@@ -584,6 +587,9 @@ export class ForgeService {
   get supervisor(): ForgeTrainingSupervisor {
     if (!this.supervisorInstance) {
       this.supervisorInstance = new ForgeTrainingSupervisor({
+        // GRPO `formal-invariant` rows are scored by the Panel's FormalInvariantVerifier (Lean 4 / Z3)
+        // over the run's loopback bridge; an injected scorer (tests) takes precedence.
+        grpoFormalScorer: (spec, completion) => scoreFormalInvariantCompletion(spec, completion),
         ...(this.options.supervisorOptions ?? {}),
         stateDir: this.stateDir,
         resolveDataset: (ws, datasetId, manifestDigest, method) => this.stageTrainingDataset(ws, datasetId, manifestDigest, method),
@@ -727,6 +733,19 @@ export class ForgeService {
     if (format === 'grpo') {
       // Only completion verifiers can score sampled completions; provenance rows are refused.
       assertGrpoRowsExecutable(verified.rows.map((r) => r.row as { verifierId?: unknown; expectedAssertions?: unknown }));
+      for (const [i, r] of verified.rows.entries()) {
+        const row = r.row as { verifierId?: unknown; expectedAssertions?: unknown };
+        if (row.verifierId !== FORGE_GRPO_FORMAL_VERIFIER_ID || !Array.isArray(row.expectedAssertions)) continue;
+        try {
+          parseFormalCompletionRewardSpec(String(row.expectedAssertions[0]));
+        } catch (err) {
+          throw new ForgeError(
+            FORGE_GRPO_INVALID_VERIFIER_ARGS_CODE,
+            `GRPO row ${i}: ${err instanceof Error ? err.message : String(err)}.`,
+            400,
+          );
+        }
+      }
     }
     const lines = verified.rows.map((r) => JSON.stringify(r.row));
     const content = `${lines.join('\n')}\n`;

@@ -462,6 +462,8 @@ export const FORGE_WORKER_ERROR_CODES = new Set([
   'internal_error',
   /** GRPO: every completion of every prompt got the same reward for too long (zero policy gradient). */
   'no_learning_signal',
+  /** GRPO: a verifier needed mid-run became unreachable (e.g. the formal reward bridge). */
+  'verifier_unavailable',
 ]);
 
 const MAX_STEP = 1_000_000_000;

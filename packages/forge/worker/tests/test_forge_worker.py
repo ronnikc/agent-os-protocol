@@ -588,6 +588,96 @@ def add(a, b):
         self.assertEqual(captured.get(resource.RLIMIT_NPROC), (123, 123))
 
 
+class FormalInvariantBridgeTest(unittest.TestCase):
+    """``formal-invariant`` rows are scored by the Panel over the loopback bridge, never in Python."""
+
+    SPEC = json.dumps({"kind": "z3", "template": "(declare-const x Int)(assert (> x 0))(assert {{completion}})(check-sat)"})
+
+    def _serve(self, handler):
+        import http.server  # noqa: PLC0415
+        import threading as _t  # noqa: PLC0415
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):  # noqa: N802
+                n = int(self.headers.get("content-length") or 0)
+                status, body = handler(self.headers, json.loads(self.rfile.read(n) or b"{}"))
+                raw = json.dumps(body).encode("utf-8")
+                self.send_response(status)
+                self.send_header("content-type", "application/json")
+                self.send_header("content-length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def log_message(self, *_a):
+                pass
+
+        srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+        _t.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        return "http://127.0.0.1:%d/score" % srv.server_address[1]
+
+    def test_row_validation(self):
+        fw.validate_verifier_row("formal-invariant", [self.SPEC], 1)
+        for bad in ("{nope", json.dumps({"kind": "property", "template": "{{completion}}"}),
+                    json.dumps({"kind": "z3", "template": "(check-sat)"}),
+                    json.dumps({"kind": "z3", "template": "{{completion}}", "reward": 1})):
+            with self.assertRaises(fw.WorkerError):
+                fw.validate_verifier_row("formal-invariant", [bad], 1)
+
+    def test_no_bridge_is_unavailable(self):
+        rt = fw.VerifierRuntime({})
+        self.assertIsNotNone(rt.unavailable_reason("formal-invariant"))
+        with self.assertRaises(fw.Unsupported):
+            rt.preflight({"formal-invariant"})
+        # Only a loopback /score URL and a well-formed token are accepted.
+        for bridge in ({"url": "http://10.0.0.1:80/score", "token": "t" * 32},
+                       {"url": "http://localhost:9/score", "token": "t" * 32},
+                       {"url": "http://127.0.0.1:9/score", "token": "short"}):
+            self.assertIsNone(fw.VerifierRuntime({"formal_bridge": bridge}).formal_bridge)
+
+    def test_scores_through_bridge(self):
+        token = "k" * 43
+        seen = []
+
+        def handler(headers, body):
+            if headers.get("authorization") != "Bearer " + token:
+                return 401, {"error": "no", "code": "FORGE_GRPO_FORMAL_UNAUTHORIZED"}
+            seen.append(body)
+            if body["completion"] == "NOSOLVER":
+                return 503, {"error": "Formal solver unavailable", "code": "FORGE_GRPO_FORMAL_BRIDGE_UNAVAILABLE"}
+            if body["completion"] == "LIE":
+                return 200, {"reward": 7}
+            return 200, {"reward": 1 if body["completion"] == "(< x 0)" else 0, "status": "passed"}
+
+        url = self._serve(handler)
+        rt = fw.VerifierRuntime({"formal_bridge": {"url": url, "token": token, "timeout_s": 5}})
+        rt.preflight({"formal-invariant"})
+        self.assertEqual(rt.score("formal-invariant", "(< x 0)", [self.SPEC]), 1.0)
+        self.assertEqual(rt.score("formal-invariant", "(> x 1)", [self.SPEC]), 0.0)
+        self.assertEqual(seen[0], {"spec": self.SPEC, "completion": "(< x 0)"})
+        for bad in ("NOSOLVER", "LIE"):
+            with self.assertRaises(fw.WorkerError) as ctx:
+                rt.score("formal-invariant", bad, [self.SPEC])
+            self.assertEqual(ctx.exception.code, "verifier_unavailable")
+        wrong = fw.VerifierRuntime({"formal_bridge": {"url": url, "token": "w" * 43}})
+        with self.assertRaises(fw.WorkerError) as ctx:
+            wrong.score("formal-invariant", "(< x 0)", [self.SPEC])
+        self.assertEqual(ctx.exception.code, "verifier_unavailable")
+
+    def test_unreachable_bridge_fails_the_run(self):
+        import socket  # noqa: PLC0415
+
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+        s.close()
+        rt = fw.VerifierRuntime({"formal_bridge": {"url": "http://127.0.0.1:%d/score" % port, "token": "k" * 43, "timeout_s": 2}})
+        with self.assertRaises(fw.WorkerError) as ctx:
+            rt.score("formal-invariant", "(< x 0)", [self.SPEC])
+        self.assertEqual(ctx.exception.code, "verifier_unavailable")
+
+
 class VarianceGuardTest(unittest.TestCase):
     def test_flat_rewards_fail(self):
         g = fw.RewardVarianceGuard(num_generations=2, patience=3)

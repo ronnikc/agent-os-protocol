@@ -8,7 +8,8 @@
  * - **completion** verifiers score each sampled completion inside the local training worker
  *   (`packages/forge/worker/forge_worker.py`, `GRPO_COMPLETION_VERIFIERS`). They are deterministic:
  *   `exact-answer`, `regex-full-match`, `json-schema`, `python-unit-tests` (sandboxed), `smt-unsat`
- *   (z3). Only these can drive a local GRPO run.
+ *   (z3) and `formal-invariant` (Lean 4 / Z3 through the Panel's `FormalInvariantVerifier`, over
+ *   the per-run loopback bridge in `grpo-formal-bridge.ts`). Only these can drive a local GRPO run.
  * - **provenance** verifiers record how a captured workspace outcome was verified (a loop's test
  *   command exiting 0, a gate skill, an assertion expression, a human review). They cannot score a
  *   new completion, so GRPO training refuses datasets that contain them.
@@ -28,6 +29,8 @@ export interface ForgeGrpoVerifierSpec {
   executesCode?: boolean;
   /** External tool the worker needs. */
   requiresTool?: 'z3';
+  /** Scored by the Panel over the per-run formal reward bridge (not inside the Python worker). */
+  scoredByPanelBridge?: boolean;
 }
 
 export const FORGE_GRPO_VERIFIERS: readonly ForgeGrpoVerifierSpec[] = [
@@ -47,6 +50,13 @@ export const FORGE_GRPO_VERIFIERS: readonly ForgeGrpoVerifierSpec[] = [
     requiresTool: 'z3',
     description: 'The completion (one SMT-LIB term) substituted into the {{completion}} template of expectedAssertions[0] makes z3 print exactly "unsat".',
   },
+  {
+    id: 'formal-invariant',
+    kind: 'completion',
+    scoredByPanelBridge: true,
+    description:
+      'expectedAssertions[0] is a JSON spec { kind: "lean4" | "z3", template, theorems?, expect?, timeoutMs? } whose template holds one {{completion}}. The completion is substituted and checked by the FormalInvariantVerifier (Lean #print axioms with standard axioms only, or exactly one z3 result); reward 1 only when the required check passed.',
+  },
   { id: 'command-exit-zero', kind: 'provenance', description: 'A loop test command exited 0 in the verified workspace.' },
   { id: 'gate-skill-pass', kind: 'provenance', description: 'A loop gate skill script exited 0 in the verified workspace.' },
   { id: 'assertion-expr-exit-zero', kind: 'provenance', description: 'A loop assertion expression exited 0 in the verified workspace.' },
@@ -55,7 +65,11 @@ export const FORGE_GRPO_VERIFIERS: readonly ForgeGrpoVerifierSpec[] = [
   { id: 'typecheck-strict-zero', kind: 'provenance', description: 'Strict type check reported zero errors.' },
   { id: 'lint-check-zero', kind: 'provenance', description: 'Lint reported zero errors.' },
   { id: 'schema-json-valid', kind: 'provenance', description: 'Produced JSON validated against a workspace schema.' },
-  { id: 'invariant-property-pass', kind: 'provenance', description: 'Property-based invariant suite passed.' },
+  {
+    id: 'invariant-property-pass',
+    kind: 'provenance',
+    description: 'Property-based invariant suite passed in the workspace (provenance only; use formal-invariant to score GRPO completions).',
+  },
   { id: 'tool-call-qual-20', kind: 'provenance', description: '20-task tool-call qualification passed.' },
 ];
 
@@ -98,6 +112,21 @@ export function grpoVerifierArgsError(verifierId: string, assertions: readonly s
     } catch {
       return 'json-schema argument is not valid JSON';
     }
+  }
+  if (verifierId === 'formal-invariant') {
+    let spec: unknown;
+    try {
+      spec = JSON.parse(arg);
+    } catch {
+      return 'formal-invariant argument is not valid JSON';
+    }
+    if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return 'formal-invariant argument must be a JSON object';
+    const o = spec as Record<string, unknown>;
+    const allowed = ['kind', 'template', 'theorems', 'expect', 'timeoutMs'];
+    const extra = Object.keys(o).find((k) => !allowed.includes(k));
+    if (extra) return `formal-invariant spec has an unknown field '${extra.slice(0, 40)}'`;
+    if (o.kind !== 'lean4' && o.kind !== 'z3') return "formal-invariant kind must be 'lean4' or 'z3'";
+    if (typeof o.template !== 'string' || o.template.split('{{completion}}').length !== 2) return 'formal-invariant template needs exactly one {{completion}} placeholder';
   }
   if (verifierId === 'smt-unsat') {
     if (arg.split('{{completion}}').length !== 2) return 'smt-unsat template needs exactly one {{completion}} placeholder';
