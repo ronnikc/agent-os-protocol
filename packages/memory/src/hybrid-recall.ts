@@ -252,3 +252,64 @@ export function recallForTask(store: MemoryStore, req: HybridRecallRequest): Hyb
     totalChars: promptBlock.length,
   };
 }
+
+/** A generic candidate for {@link rankByHybridRelevance} (beacons, notes, snippets…). */
+export interface HybridRankCandidate<T> {
+  item: T;
+  /** Text the sparse TF-IDF cosine similarity is computed against. */
+  text: string;
+  /** ISO timestamp used for the same exponential recency decay as `recallForTask`. */
+  timestamp?: string;
+  pinned?: boolean;
+}
+
+export interface HybridRankedItem<T> {
+  item: T;
+  score: number;
+  reasons: string[];
+}
+
+/**
+ * Rank arbitrary candidates with the same hybrid scoring `recallForTask` applies to memories
+ * (sparse cosine similarity × 2.5, pinned boost, recency decay). Used by consumers that hold
+ * their own candidate pool (e.g. the Watercooler insight bus) and must not re-implement scoring.
+ *
+ * - With a non-empty query, candidates without any lexical relevance are dropped (`minScore`).
+ * - With an empty query every candidate is kept and ordered by recency.
+ * - Ties are broken by recency, then by input order, so results are deterministic.
+ */
+export function rankByHybridRelevance<T>(
+  candidates: readonly HybridRankCandidate<T>[],
+  query: string,
+  options: { now?: Date; minScore?: number } = {},
+): HybridRankedItem<T>[] {
+  const nowMs = (options.now ?? new Date()).getTime();
+  const queryTokens = tokenize(query);
+  const minScore = options.minScore ?? 0.05;
+  const ranked: Array<HybridRankedItem<T> & { recency: number; index: number }> = [];
+  candidates.forEach((candidate, index) => {
+    const recency = candidate.timestamp ? recencyMultiplier(candidate.timestamp, nowMs) : 0.7;
+    const reasons: string[] = [];
+    let score: number;
+    if (queryTokens.length === 0) {
+      score = recency;
+      reasons.push('recency');
+    } else {
+      const sim = sparseCosine(queryTokens, candidate.text);
+      score = 0;
+      if (sim > 0) {
+        score += sim * 2.5;
+        reasons.push(`sim:${sim.toFixed(2)}`);
+      }
+      if (candidate.pinned && score > 0) {
+        score += 2.0;
+        reasons.push('pinned');
+      }
+      score *= 0.55 + 0.45 * recency;
+      if (score <= minScore) return;
+    }
+    ranked.push({ item: candidate.item, score, reasons, recency, index });
+  });
+  ranked.sort((a, b) => b.score - a.score || b.recency - a.recency || a.index - b.index);
+  return ranked.map(({ item, score, reasons }) => ({ item, score, reasons }));
+}

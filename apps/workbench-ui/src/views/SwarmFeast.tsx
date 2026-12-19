@@ -8,19 +8,15 @@ import {
   getFeastTopology,
   getXaiModels,
   listRedBlueFindings,
-  listWatercoolerBeacons,
-  pinWatercoolerBeacon,
   requestFeastEscalation,
   saveFeastRoutingPolicy,
   startRedBlueSweep,
   type FeastMachineNodeView,
   type FeastRouteDecisionView,
   type FeastRoutingPolicyView,
-  type InsightBeaconView,
   type RedBlueFindingView,
 } from '../api';
-
-const FEAST_LOBBY_ID = 'local-feast-lobby';
+import { WatercoolerPanel } from './WatercoolerPanel';
 
 const LOCAL_ROLE_OPTIONS = ['backend', 'frontend', 'test', 'implementation', 'documentation'] as const;
 const FRONTIER_ROLE_OPTIONS = ['planning', 'security', 'code-review', 'architecture', 'research'] as const;
@@ -138,7 +134,6 @@ export function SwarmFeast({ workspaceDir }: { workspaceDir?: string }) {
 
   const [machines, setMachines] = useState<FeastMachineNodeView[]>([]);
   const [distillationCount, setDistillationCount] = useState(0);
-  const [rooms, setRooms] = useState<string[]>(['general', 'security', 'architecture']);
   const [topologyView, setTopologyView] = useState<'table' | 'cards'>('table');
 
   const [xaiModels, setXaiModels] = useState<string[]>(['grok-4', 'grok-3', 'grok-3-mini']);
@@ -166,12 +161,6 @@ export function SwarmFeast({ workspaceDir }: { workspaceDir?: string }) {
   const [lastDecision, setLastDecision] = useState<FeastRouteDecisionView | null>(null);
   const [confirmEscalateOpen, setConfirmEscalateOpen] = useState(false);
 
-  const [selectedRoom, setSelectedRoom] = useState('general');
-  const [streamPaused, setStreamPaused] = useState(false);
-  const [beacons, setBeacons] = useState<InsightBeaconView[]>([]);
-  const [beaconSummary, setBeaconSummary] = useState('');
-  const [beaconTags, setBeaconTags] = useState('policy, grok');
-
   const [findings, setFindings] = useState<RedBlueFindingView[]>([]);
   const [selectedTargets, setSelectedTargets] = useState<string[]>(['cbom-root', 'soc-policy']);
   const [budgetCapUsd, setBudgetCapUsd] = useState('0.25');
@@ -181,17 +170,15 @@ export function SwarmFeast({ workspaceDir }: { workspaceDir?: string }) {
     setLoading(true);
     setErrorToast(null);
     try {
-      const [topoRes, polRes, xaiRes, wcRes, rbRes] = await Promise.all([
+      const [topoRes, polRes, xaiRes, rbRes] = await Promise.all([
         getFeastTopology(1, 50),
         getFeastRoutingPolicy(workspaceDir || undefined),
         getXaiModels(),
-        listWatercoolerBeacons(FEAST_LOBBY_ID, selectedRoom, '', 1, 20),
         listRedBlueFindings(1, 20),
       ]);
       const topoList = (topoRes as { data?: FeastMachineNodeView[] }).data ?? topoRes.machines ?? [];
       setMachines(topoList);
       setDistillationCount(topoRes.distillationPairsCaptured ?? 0);
-      if (Array.isArray(topoRes.rooms) && topoRes.rooms.length > 0) setRooms(topoRes.rooms);
       if (polRes.policy) {
         setPolicy(polRes.policy);
       } else if (polRes.workspaceId) {
@@ -202,30 +189,17 @@ export function SwarmFeast({ workspaceDir }: { workspaceDir?: string }) {
         setSelectedXaiModel(xaiRes.models[0]);
       }
       setXaiSource(xaiRes.source);
-      setBeacons((wcRes as { data?: InsightBeaconView[] }).data ?? []);
       setFindings((rbRes as { data?: RedBlueFindingView[] }).data ?? []);
     } catch (err) {
       setErrorToast(parseErr(err));
     } finally {
       setLoading(false);
     }
-  }, [selectedRoom, workspaceDir]);
+  }, [workspaceDir]);
 
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
-
-  useEffect(() => {
-    if (streamPaused) return;
-    const id = window.setInterval(() => {
-      void listWatercoolerBeacons(FEAST_LOBBY_ID, selectedRoom, '', 1, 20)
-        .then((res) => setBeacons((res as { data?: InsightBeaconView[] }).data ?? []))
-        .catch(() => {
-          // keep current stream view on transient poll errors
-        });
-    }, 8_000);
-    return () => window.clearInterval(id);
-  }, [selectedRoom, streamPaused]);
 
   const toggleInList = (list: string[], value: string): string[] =>
     list.includes(value) ? list.filter((x) => x !== value) : [...list, value];
@@ -266,33 +240,6 @@ export function SwarmFeast({ workspaceDir }: { workspaceDir?: string }) {
       setLastDecision(res.decision);
       setStatusMsg(`Routing decision: ${res.decision.action} — ${res.decision.reason}`);
       setConfirmEscalateOpen(false);
-    } catch (err) {
-      setErrorToast(parseErr(err));
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const handlePinBeacon = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const summary = beaconSummary.trim();
-    if (!summary) return;
-    setSaving(true);
-    setErrorToast(null);
-    setStatusMsg(null);
-    try {
-      const tags = beaconTags
-        .split(',')
-        .map((t) => t.trim())
-        .filter(Boolean);
-      const res = await pinWatercoolerBeacon(FEAST_LOBBY_ID, {
-        roomId: selectedRoom,
-        summary,
-        tags,
-      });
-      setBeacons((prev) => [res.beacon, ...prev]);
-      setBeaconSummary('');
-      setStatusMsg(`Pinned signed InsightBeacon ${res.beacon.beaconId} to room #${selectedRoom}.`);
     } catch (err) {
       setErrorToast(parseErr(err));
     } finally {
@@ -659,80 +606,8 @@ export function SwarmFeast({ workspaceDir }: { workspaceDir?: string }) {
         </form>
       </section>
 
-      {/* Agentic Watercooler */}
-      <section className="wb-panel rounded-xl border p-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-sm font-semibold">Agentic Watercooler (Signed Insight Beacons)</h3>
-          <div className="flex items-center gap-2">
-            <select
-              aria-label="Watercooler room scope"
-              value={selectedRoom}
-              onChange={(e) => setSelectedRoom(e.target.value)}
-              className="wb-panel-alt rounded border px-2 py-1 text-xs"
-            >
-              {rooms.map((room) => (
-                <option key={room} value={room}>#{room}</option>
-              ))}
-            </select>
-            <button
-              type="button"
-              className="wb-btn text-xs"
-              aria-pressed={streamPaused}
-              onClick={() => setStreamPaused((p) => !p)}
-            >
-              {streamPaused ? 'Resume Stream' : 'Pause Stream'}
-            </button>
-          </div>
-        </div>
-
-        <form onSubmit={(e) => void handlePinBeacon(e)} className="mt-3 flex flex-wrap items-end gap-2 text-xs">
-          <label className="flex min-w-[220px] flex-1 flex-col gap-1">
-            <span className="wb-muted text-[11px]">Beacon summary (max 280 chars, informational only)</span>
-            <input
-              type="text"
-              maxLength={280}
-              required
-              value={beaconSummary}
-              onChange={(e) => setBeaconSummary(e.target.value)}
-              placeholder="Share compact cross-worktree insight…"
-              className="wb-panel-alt rounded border px-2.5 py-1.5 text-xs"
-            />
-          </label>
-          <label className="flex flex-col gap-1">
-            <span className="wb-muted text-[11px]">Tags (comma-separated)</span>
-            <input
-              type="text"
-              value={beaconTags}
-              onChange={(e) => setBeaconTags(e.target.value)}
-              className="wb-panel-alt w-40 rounded border px-2 py-1.5 font-mono text-xs"
-            />
-          </label>
-          <button type="submit" className="wb-btn wb-btn-primary text-xs" disabled={saving || loading}>
-            Pin Beacon
-          </button>
-        </form>
-
-        <div aria-live="polite" aria-atomic="false" className="mt-3 space-y-2">
-          {beacons.length === 0 ? (
-            <p className="wb-muted py-3 text-xs">
-              {loading ? 'Loading Watercooler beacons…' : `No beacons pinned in #${selectedRoom} yet.`}
-            </p>
-          ) : (
-            beacons.map((b) => (
-              <div key={b.beaconId} className="wb-panel-alt rounded-lg border p-2.5 text-xs">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-mono text-[11px]">#{b.roomId} · {b.authorId}</span>
-                  <span className="wb-muted font-mono text-[10px]">informationalOnly · {b.signature.slice(0, 10)}</span>
-                </div>
-                <p className="mt-1">{b.summary}</p>
-                {b.tags.length > 0 && (
-                  <div className="wb-muted mt-1 font-mono text-[10px]">[{b.tags.join(', ')}]</div>
-                )}
-              </div>
-            ))
-          )}
-        </div>
-      </section>
+      {/* Agentic Watercooler — independent load/error state (WatercoolerPanel) */}
+      <WatercoolerPanel />
 
       {/* Defensive Red/Blue Security Posture */}
       <section className="wb-panel rounded-xl border p-4">

@@ -13,6 +13,7 @@
     { "path": "../identity-concordium" },
     { "path": "../identity-derived" },
     { "path": "../knowledge-engine" },
+    { "path": "../memory" },
     { "path": "../registry-identity" }
   ]
 }

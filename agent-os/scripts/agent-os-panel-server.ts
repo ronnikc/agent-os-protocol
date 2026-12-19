@@ -47,6 +47,7 @@ import { handleForgeRoutes } from './panel-routes/forge-routes.js';
 import { handleIsolationRoutes } from './panel-routes/isolation-routes.js';
 import { OPERATOR_PAIR_PATH, OperatorAuthority, handleOperatorRoutes } from './panel-routes/operator-auth.js';
 import { createDefaultFeastRuntime, handleFeastRoutes } from './panel-routes/feast-routes.js';
+import { createLocalWatercoolerRuntime, handleWatercoolerRoutes } from './panel-routes/watercooler-routes.js';
 import { CredentialIsolatingProxy } from '@agent-os/local-sandbox';
 import {
   UnifiedTargetControllerManager,
@@ -167,6 +168,9 @@ import {
   type Connection,
   type Outbound,
   type RequestDecisionHook,
+  WatercoolerFileStore,
+  WatercoolerSigner,
+  parseWatercoolerTrustedKeyIds,
 } from '@agent-os/lobby-server';
 import { LobbyClient } from '@agent-os-protocol/lobby-client';
 import { validateAgentCard, hashAgentCard, prepareRegistration } from '@agent-os/identity-concordium';
@@ -973,6 +977,35 @@ const localLobbyTasks: Array<Record<string, unknown>> = [];
 const localLobbyRequests: Array<Record<string, unknown>> = [];
 const unifiedReceiptStore = new UnifiedDecisionReceiptStore(join(SHARED_MEM_DIR, 'state', `unified-receipts-${PORT}.json`));
 const LOCAL_LOBBY_STATE_FILE = join(SHARED_MEM_DIR, 'state/local-lobby.json');
+// Sprint 37.4.0 — Local Mode Watercooler bus, persisted next to the local lobby store and scoped to
+// the real local lobby + its real rooms (Swarm Mode proxies to the remote lobby instead).
+const localWatercooler = createLocalWatercoolerRuntime({
+  lobbyId: LOCAL_LOBBY_ID,
+  listRooms: async () =>
+    (await localLobbyStore.listRooms(LOCAL_LOBBY_ID)).map((r) => ({
+      roomId: r.room_id,
+      name: r.name || r.room_id,
+      allowedAgents: r.allowed_agents ?? [],
+      allowedRoles: r.allowed_roles ?? [],
+    })),
+  getAgent: async (agentId) => {
+    const live = localLobbyAgents.get(agentId);
+    if (live) return { agentId: live.agent_id, agentRole: live.agent_role };
+    const stored = await localLobbyStore.getAgent(LOCAL_LOBBY_ID, agentId);
+    return stored ? { agentId: stored.agent_id, agentRole: stored.agent_role } : undefined;
+  },
+  busOptions: (() => {
+    const { signer } = WatercoolerSigner.fromEnv(process.env, join(SHARED_MEM_DIR, 'state', 'watercooler-signing-key.pem'));
+    return {
+      signer,
+      trustedKeyIds: parseWatercoolerTrustedKeyIds(process.env.AGENT_OS_WATERCOOLER_TRUSTED_KEYS),
+      persistence: new WatercoolerFileStore(join(SHARED_MEM_DIR, 'state', `local-watercooler-${PORT}.json`)),
+    };
+  })(),
+});
+if (localWatercooler.bus.loadReport.rejected > 0) {
+  console.warn(`[watercooler] Dropped ${localWatercooler.bus.loadReport.rejected} persisted beacon(s) that failed signature verification.`);
+}
 
 async function recordLocalRequestDecision(params: {
   requestId: string;
@@ -3350,6 +3383,18 @@ const server = createServer(async (req, res) => {
       getTrustedSignerKeys: loadWorkbenchTrustedSignerKeys,
       proxy: isolationProxy,
       controllers: targetControllerManager,
+    })
+  ) {
+    return;
+  }
+
+  // Sprint 37.4.0 — Agentic Watercooler (mounted before Feast; Swarm Mode proxies to the remote lobby)
+  if (
+    await handleWatercoolerRoutes(wave2RouteCtx, {
+      getSurface: () => LOCAL_EXECUTION_SURFACE,
+      getRemoteLobbyUrl: () => DEFAULT_LOBBY_URL,
+      getRemoteLobbyId: () => resolveLobbyId(req),
+      local: localWatercooler,
     })
   ) {
     return;

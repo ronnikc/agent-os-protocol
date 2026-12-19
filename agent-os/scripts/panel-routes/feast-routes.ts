@@ -19,8 +19,6 @@ import { resolve as resolvePath } from 'node:path';
 import type { ExecutionSurface } from '@agent-os-protocol/protocol-core';
 import {
   HybridFeastRouter,
-  WatercoolerBus,
-  WatercoolerError,
   type FeastMachineNode,
   type FeastRoutingPolicy,
 } from '@agent-os/lobby-server';
@@ -53,7 +51,6 @@ const VALID_RED_BLUE_KINDS = new Set<RedBlueTargetCheck['kind']>([
 
 export interface FeastRuntime {
   router: HybridFeastRouter;
-  watercooler: WatercoolerBus;
   sweeps: RedBlueSweepResult[];
   findings: RedBlueFinding[];
   rooms: Set<string>;
@@ -136,14 +133,8 @@ export function createDefaultFeastRuntime(defaultWorkspaceDir: string): FeastRun
     allowFrontierExport: false,
   });
 
-  const watercooler = new WatercoolerBus();
-  watercooler.grantMembership(FEAST_DEFAULT_ROOM_ID, FEAST_DEFAULT_OPERATOR_ID);
-  watercooler.grantMembership('security', FEAST_DEFAULT_OPERATOR_ID);
-  watercooler.grantMembership('architecture', FEAST_DEFAULT_OPERATOR_ID);
-
   return {
     router,
-    watercooler,
     sweeps: [],
     findings: [],
     rooms: new Set([FEAST_DEFAULT_ROOM_ID, 'security', 'architecture']),
@@ -165,8 +156,7 @@ function isFeastPath(path: string): boolean {
   return (
     path.startsWith('/api/feast/') ||
     path.startsWith('/api/loop/red-blue/') ||
-    path.startsWith('/api/providers/xai/') ||
-    /^\/api\/v1\/agent-lobby\/lobbies\/[^/]+\/watercooler(?:\/members)?$/.test(path)
+    path.startsWith('/api/providers/xai/')
   );
 }
 
@@ -240,7 +230,7 @@ export async function handleFeastRoutes(ctx: PanelRouteContext, deps: FeastRoute
     return true;
   }
 
-  const { router, watercooler } = deps.runtime;
+  const { router } = deps.runtime;
   const activeWs = resolvePath(deps.getActiveWorkspaceDir() || '.');
 
   try {
@@ -393,92 +383,6 @@ export async function handleFeastRoutes(ctx: PanelRouteContext, deps: FeastRoute
       return true;
     }
 
-    // ── POST /api/v1/agent-lobby/lobbies/:id/watercooler/members ─────────────
-    const wcMembersParams = matchRoute('/api/v1/agent-lobby/lobbies/:id/watercooler/members', path);
-    if (wcMembersParams && method === 'POST') {
-      const parsed = await readStrictJsonBody(ctx);
-      if (!parsed.ok) return true;
-      const b = parsed.body;
-      const roomId = typeof b.roomId === 'string' ? b.roomId.trim() : '';
-      const memberId = typeof b.memberId === 'string' ? b.memberId.trim() : '';
-      const action = b.action;
-      if (!roomId || !memberId || (action !== 'grant' && action !== 'revoke')) {
-        sendJson(
-          res,
-          { ok: false, code: FEAST_INVALID_REQUEST_CODE, error: 'Required: roomId, memberId, action ("grant" | "revoke").' },
-          400,
-          req,
-        );
-        return true;
-      }
-      deps.runtime.rooms.add(roomId);
-      if (action === 'grant') {
-        watercooler.grantMembership(roomId, memberId);
-      } else {
-        watercooler.revokeMembership(roomId, memberId);
-      }
-      sendJson(
-        res,
-        { ok: true, lobbyId: wcMembersParams.id, roomId, memberId, member: watercooler.isMember(roomId, memberId) },
-        200,
-        req,
-      );
-      return true;
-    }
-
-    // ── GET / POST /api/v1/agent-lobby/lobbies/:id/watercooler ───────────────
-    const wcParams = matchRoute('/api/v1/agent-lobby/lobbies/:id/watercooler', path);
-    if (wcParams && method === 'GET') {
-      const roomId = url.searchParams.get('roomId')?.trim() || undefined;
-      const memberId = (url.searchParams.get('memberId')?.trim() || FEAST_DEFAULT_OPERATOR_ID);
-      const query = url.searchParams.get('query')?.trim() ?? '';
-      const page = Math.max(1, Number.parseInt(url.searchParams.get('page') ?? '1', 10) || 1);
-      const pageSize = Math.max(1, Math.min(200, Number.parseInt(url.searchParams.get('page_size') ?? '20', 10) || 20));
-      if (query && roomId) {
-        const recalled = watercooler.recallBeacons({ roomId, memberId, query, limit: pageSize });
-        sendJson(res, { ok: true, data: recalled, total: recalled.length, page: 1, page_size: pageSize }, 200, req);
-        return true;
-      }
-      const listed = watercooler.listBeacons({
-        lobbyId: wcParams.id,
-        memberId,
-        roomId,
-        page,
-        pageSize,
-      });
-      sendJson(res, { ok: true, ...listed }, 200, req);
-      return true;
-    }
-
-    if (wcParams && method === 'POST') {
-      const parsed = await readStrictJsonBody(ctx);
-      if (!parsed.ok) return true;
-      const b = parsed.body;
-      const roomId = typeof b.roomId === 'string' ? b.roomId.trim() : '';
-      const summary = typeof b.summary === 'string' ? b.summary.trim() : '';
-      const authorId =
-        typeof b.authorId === 'string' && b.authorId.trim() ? b.authorId.trim() : FEAST_DEFAULT_OPERATOR_ID;
-      if (!roomId || !summary || !isStringArray(b.tags)) {
-        sendJson(
-          res,
-          { ok: false, code: FEAST_INVALID_REQUEST_CODE, error: 'Required: roomId, summary (1..280 chars), tags[].' },
-          400,
-          req,
-        );
-        return true;
-      }
-      deps.runtime.rooms.add(roomId);
-      const result = await watercooler.publishBeacon({
-        lobbyId: wcParams.id,
-        roomId,
-        authorId,
-        summary,
-        tags: b.tags,
-      });
-      sendJson(res, { ok: true, ...result }, 201, req);
-      return true;
-    }
-
     // ── GET /api/loop/red-blue/findings ──────────────────────────────────────
     if (path === '/api/loop/red-blue/findings' && method === 'GET') {
       const paged = paginate(deps.runtime.findings, url);
@@ -590,10 +494,6 @@ export async function handleFeastRoutes(ctx: PanelRouteContext, deps: FeastRoute
     sendJson(res, { ok: false, code: FEAST_ROUTE_NOT_FOUND_CODE, error: `Unknown Feast route: ${method} ${path}` }, 404, req);
     return true;
   } catch (err) {
-    if (err instanceof WatercoolerError) {
-      sendJson(res, { ok: false, code: err.code, error: err.message }, err.statusCode, req);
-      return true;
-    }
     const msg = err instanceof Error ? err.message : String(err);
     sendJson(res, { ok: false, code: FEAST_INVALID_REQUEST_CODE, error: msg }, 500, req);
     return true;

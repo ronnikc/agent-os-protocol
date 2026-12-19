@@ -231,32 +231,35 @@ async function main(): Promise<void> {
     const receivedByReviewer: string[] = [];
     const receivedByLead: string[] = [];
     let revokedNotified = false;
+    const L = 'lob-1';
+    const R = 'room-sec';
 
     const bus = new WatercoolerBus({
       beforeDeliverHook: async (_beacon, memberId) => {
         if (memberId === 'reviewer') {
           // Simulate ACL revocation happening while the beacon is mid-flight!
-          bus.revokeMembership('room-sec', 'reviewer');
+          bus.revokeMembership(L, R, 'reviewer');
         }
       },
     });
-    bus.grantMembership('room-sec', 'lead');
-    bus.grantMembership('room-sec', 'reviewer');
+    bus.grantMembership(L, R, 'lead');
+    bus.grantMembership(L, R, 'reviewer');
 
-    bus.subscribe({ memberId: 'lead', roomId: 'room-sec', onBeacon: (b) => { receivedByLead.push(b.beaconId); } });
-    bus.subscribe({
+    await bus.subscribe({ lobbyId: L, memberId: 'lead', roomId: R, onBeacon: (b) => { receivedByLead.push(b.beaconId); } });
+    await bus.subscribe({
+      lobbyId: L,
       memberId: 'reviewer',
-      roomId: 'room-sec',
+      roomId: R,
       onBeacon: (b) => { receivedByReviewer.push(b.beaconId); },
       onRevoked: () => { revokedNotified = true; },
     });
 
     // Prime reviewer's recall cache before revocation.
-    assert.equal(bus.recallBeacons({ roomId: 'room-sec', memberId: 'reviewer', query: 'policy' }).length, 0);
+    assert.equal((await bus.recallBeacons({ lobbyId: L, roomId: R, memberId: 'reviewer', query: 'policy' })).data.length, 0);
 
     const pub = await bus.publishBeacon({
-      lobbyId: 'lob-1',
-      roomId: 'room-sec',
+      lobbyId: L,
+      roomId: R,
       authorId: 'lead',
       summary: 'Policy gate caught an unapproved retry loop in scheduler',
       tags: ['policy', 'scheduler'],
@@ -269,14 +272,16 @@ async function main(): Promise<void> {
     assert.equal(receivedByLead.length, 1);
     assert.equal(revokedNotified, true);
 
+    const isAcl = (e: unknown) => e instanceof WatercoolerError && e.code === WATERCOOLER_ACL_ISOLATED_CODE;
     // Search/recall/list/reconnect MUST all fail closed after revocation.
-    assert.throws(() => bus.recallBeacons({ roomId: 'room-sec', memberId: 'reviewer', query: 'policy' }), (e: unknown) => e instanceof WatercoolerError && e.code === WATERCOOLER_ACL_ISOLATED_CODE);
-    assert.throws(() => bus.listBeacons({ lobbyId: 'lob-1', memberId: 'reviewer', roomId: 'room-sec' }), (e: unknown) => e instanceof WatercoolerError && e.code === WATERCOOLER_ACL_ISOLATED_CODE);
-    assert.throws(() => bus.reconnect({ memberId: 'reviewer', roomId: 'room-sec', onBeacon: () => {} }), (e: unknown) => e instanceof WatercoolerError && e.code === WATERCOOLER_ACL_ISOLATED_CODE);
+    await assert.rejects(bus.recallBeacons({ lobbyId: L, roomId: R, memberId: 'reviewer', query: 'policy' }), isAcl);
+    await assert.rejects(bus.listBeacons({ lobbyId: L, memberId: 'reviewer', roomId: R }), isAcl);
+    await assert.rejects(bus.reconnect({ lobbyId: L, memberId: 'reviewer', roomId: R, onBeacon: () => {} }), isAcl);
 
-    // Budget cap <= 400 tokens/turn honored.
-    const recalled = bus.recallBeacons({ roomId: 'room-sec', memberId: 'lead', query: 'policy', maxTokens: 9999 });
-    assert.equal(recalled.length, 1);
+    // Budget cap <= 400 tokens/turn honored (oversized requests are clamped).
+    const recalled = await bus.recallBeacons({ lobbyId: L, roomId: R, memberId: 'lead', query: 'policy', maxTokens: 9999 });
+    assert.equal(recalled.data.length, 1);
+    assert.equal(recalled.maxTokens, WATERCOOLER_MAX_TOKENS_PER_TURN);
     assert.ok(WATERCOOLER_MAX_TOKENS_PER_TURN === 400);
   });
 

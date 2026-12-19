@@ -266,58 +266,7 @@ async function main(): Promise<void> {
       assert.equal(decDenied.frontierCalled, false);
     });
 
-    await check('Watercooler routes support signed beacons, R-23 pagination & 403 WATERCOOLER_ACL_ISOLATED after revocation', async () => {
-      const lobby = 'local-feast-lobby';
-      const post = await api(port, 'POST', `/api/v1/agent-lobby/lobbies/${lobby}/watercooler`, {
-        roomId: 'general',
-        summary: 'Verified xAI Grok proxy exact-origin guard.',
-        tags: ['xai', 'proxy'],
-      });
-      assert.equal(post.status, 201);
-      const beacon = post.json.beacon as { summary: string; informationalOnly: boolean; signature: string };
-      assert.ok(beacon.summary.length <= 280);
-      assert.equal(beacon.informationalOnly, true);
-      assert.ok(beacon.signature.length >= 32);
-
-      const listed = await api(port, 'GET', `/api/v1/agent-lobby/lobbies/${lobby}/watercooler?roomId=general&page=1&page_size=10`);
-      assert.equal(listed.status, 200);
-      assert.ok(Array.isArray(listed.json.data) && (listed.json.data as unknown[]).length >= 1);
-
-      const revokedList = await api(
-        port,
-        'GET',
-        `/api/v1/agent-lobby/lobbies/${lobby}/watercooler?roomId=general&memberId=revoked-user`,
-      );
-      assert.equal(revokedList.status, 403);
-      assert.equal(revokedList.json.code, 'WATERCOOLER_ACL_ISOLATED');
-
-      // Grant then revoke explicit member and confirm 403 immediately afterward.
-      const g = await api(port, 'POST', `/api/v1/agent-lobby/lobbies/${lobby}/watercooler/members`, {
-        roomId: 'general',
-        memberId: 'temp-reviewer',
-        action: 'grant',
-      });
-      assert.equal(g.status, 200);
-      const okRead = await api(
-        port,
-        'GET',
-        `/api/v1/agent-lobby/lobbies/${lobby}/watercooler?roomId=general&memberId=temp-reviewer`,
-      );
-      assert.equal(okRead.status, 200);
-      const rv = await api(port, 'POST', `/api/v1/agent-lobby/lobbies/${lobby}/watercooler/members`, {
-        roomId: 'general',
-        memberId: 'temp-reviewer',
-        action: 'revoke',
-      });
-      assert.equal(rv.status, 200);
-      const blocked = await api(
-        port,
-        'GET',
-        `/api/v1/agent-lobby/lobbies/${lobby}/watercooler?roomId=general&memberId=temp-reviewer`,
-      );
-      assert.equal(blocked.status, 403);
-      assert.equal(blocked.json.code, 'WATERCOOLER_ACL_ISOLATED');
-    });
+    // Watercooler routes moved to panel-routes/watercooler-routes.ts — covered by verify-phase37-watercooler.
 
     await check('Red/Blue sweep routes validate input, pin workspace, enforce humanReviewRequired & R-23 paginate findings', async () => {
       const badCap = await api(port, 'POST', '/api/loop/red-blue/start', {
@@ -367,8 +316,6 @@ async function main(): Promise<void> {
         ['GET', '/api/feast/routing-policy'],
         ['POST', '/api/feast/routing-policy'],
         ['POST', '/api/feast/escalate'],
-        ['GET', '/api/v1/agent-lobby/lobbies/local-feast-lobby/watercooler'],
-        ['POST', '/api/v1/agent-lobby/lobbies/local-feast-lobby/watercooler'],
         ['GET', '/api/loop/red-blue/findings'],
         ['POST', '/api/loop/red-blue/start'],
         ['GET', '/api/providers/xai/models'],
@@ -400,9 +347,6 @@ async function main(): Promise<void> {
         ['GET', '/api/feast/routing-policy'],
         ['POST', '/api/feast/routing-policy'],
         ['POST', '/api/feast/escalate'],
-        ['GET', '/api/v1/agent-lobby/lobbies/local-feast-lobby/watercooler'],
-        ['POST', '/api/v1/agent-lobby/lobbies/local-feast-lobby/watercooler'],
-        ['POST', '/api/v1/agent-lobby/lobbies/local-feast-lobby/watercooler/members'],
         ['GET', '/api/loop/red-blue/findings'],
         ['POST', '/api/loop/red-blue/start'],
         ['GET', '/api/providers/xai/models'],

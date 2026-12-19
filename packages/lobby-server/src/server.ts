@@ -105,7 +105,17 @@ import {
   type CapabilityRefusalRecord,
 } from '@agent-os-protocol/protocol-core';
 import { OrgRbacManager } from './org-rbac.js';
-import { WatercoolerBus, WatercoolerError } from './watercooler-bus.js';
+import {
+  WATERCOOLER_ACL_ISOLATED_CODE,
+  WATERCOOLER_INVALID_REQUEST_CODE,
+  WatercoolerBus,
+  WatercoolerError,
+  WatercoolerFileStore,
+  WatercoolerSigner,
+  parseWatercoolerInt,
+  parseWatercoolerTrustedKeyIds,
+} from './watercooler-bus.js';
+import { createLobbyWatercoolerAclResolver, listReadableWatercoolerRooms } from './watercooler-lobby-acl.js';
 import { WorkstationBridgeManager } from './workstation-bridge.js';
 import { InMemoryLobbyStore, type LobbyStore, type HostedAgentSpec, type LobbyWorkSession } from './store.js';
 import { SqliteLobbyStore } from './sqlite-store.js';
@@ -2017,7 +2027,9 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
   const autoDefault = options.autoDefaultLobby ?? true;
   const outboundWebhookDispatcher = options.outboundWebhookDispatcher ?? resolveOutboundWebhookFromEnv();
   const orgRbac = options.orgRbac ?? new OrgRbacManager();
-  const watercoolerBus = options.watercoolerBus ?? new WatercoolerBus();
+  const watercoolerBus = options.watercoolerBus ?? createWatercoolerBusFromEnv();
+  // Watercooler membership is ALWAYS the lobby member table (active, unexpired, role, room ACL).
+  watercoolerBus.setAclResolver(createLobbyWatercoolerAclResolver(store));
   const workstationBridge = options.workstationBridge ?? new WorkstationBridgeManager();
   const requestDecisionHook: RequestDecisionHook | undefined =
     options.onRequestDecision ??
@@ -8232,6 +8244,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       }
       await disconnectLobbyAgents(lobbyId);
       await store.deleteLobby(lobbyId);
+      watercoolerBus.revokeLobby(lobbyId);
       return json({ ok: true, deleted: lobbyId, actedAsAdmin: isManagementPlatformAdmin });
     }
 
@@ -8394,7 +8407,11 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           await store.updateLobby(lobbyId, { allowlist: lobby.allowlist.filter((r) => r !== updated.identity_ref) });
         }
         await disconnectLobbyAgents(lobbyId, updated.identity_ref);
-        watercoolerBus.revokeMembership('general', updated.identity_ref);
+      }
+      if (status !== 'active') {
+        // Kick / demotion: revoke Watercooler access in EVERY room of this lobby (live streams,
+        // in-flight deliveries and cached recall included).
+        watercoolerBus.revokeMemberFromLobby(lobbyId, updated.identity_ref, `member ${status}`);
       }
       await recordEvent(lobbyId, status === 'revoked' ? 'member_revoked' : 'member_status_updated', managementActor!, {
         identity_ref: updated.identity_ref, status,
@@ -8403,55 +8420,137 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     }
 
     // ── Sprint 37.4.0 (AO-37D): Agentic Watercooler Insight Bus ──
-
-    const watercoolerMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/watercooler$/);
-    if (watercoolerMatch && (req.method === 'GET' || req.method === 'POST')) {
+    // Membership comes from the lobby member table via the bus ACL resolver (installed at boot);
+    // reads never grant membership and the author is always the authenticated session identity.
+    const watercoolerMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/watercooler(?:\/(rooms|stream))?$/);
+    if (watercoolerMatch) {
       const lobbyId = watercoolerMatch[1];
-      if (!scopedLobby) return json({ error: 'lobby not found' }, 404);
+      const sub = watercoolerMatch[2];
+      const wcError = (status: number, code: string, error: string): void => json({ ok: false, error, code }, status);
+      const allowedMethod = sub ? req.method === 'GET' : req.method === 'GET' || req.method === 'POST';
+      if (!allowedMethod) return wcError(405, 'WATERCOOLER_METHOD_NOT_ALLOWED', 'Method not allowed.');
+      if (!scopedLobby) return wcError(404, 'WATERCOOLER_LOBBY_NOT_FOUND', 'lobby not found');
       const actor = sessionIdentity(lobbyId);
-      if (!actor) return json({ error: 'authentication required' }, 401);
-      const lobby = await store.getLobby(lobbyId);
-      const allowedMember =
-        lobby?.created_by === actor ||
-        (lobby?.allowlist ?? []).includes(actor);
-      if (!allowedMember) {
-        return json({ error: 'member is not authorized for this lobby', code: 'WATERCOOLER_ACL_ISOLATED' }, 403);
+      if (!actor) return wcError(401, 'WATERCOOLER_AUTH_REQUIRED', 'authentication required');
+      res.setHeader('Cache-Control', 'no-store');
+      const allowedQuery: Record<string, readonly string[]> = {
+        rooms: ['page', 'page_size'],
+        stream: ['roomId'],
+        GET: ['roomId', 'query', 'page', 'page_size', 'limit', 'maxTokens'],
+        POST: [],
+      };
+      const allowedKeys = allowedQuery[sub ?? req.method!] ?? [];
+      const unknownParams = [...new Set(url.searchParams.keys())].filter((k) => !allowedKeys.includes(k));
+      if (unknownParams.length > 0) {
+        return wcError(400, WATERCOOLER_INVALID_REQUEST_CODE, `Unknown query parameter(s): ${unknownParams.slice(0, 5).join(', ')}.`);
       }
       try {
-        if (req.method === 'GET') {
-          const roomId = url.searchParams.get('roomId')?.trim() || 'general';
-          const query = url.searchParams.get('query')?.trim() ?? '';
-          const page = Math.max(1, Number.parseInt(url.searchParams.get('page') ?? '1', 10) || 1);
-          const pageSize = Math.max(1, Math.min(200, Number.parseInt(url.searchParams.get('page_size') ?? '20', 10) || 20));
-          watercoolerBus.grantMembership(roomId, actor);
-          if (query) {
-            const recalled = watercoolerBus.recallBeacons({ roomId, memberId: actor, query, limit: pageSize });
-            return json({ ok: true, data: recalled, total: recalled.length, page: 1, page_size: pageSize });
+        if (sub === 'rooms') {
+          const page = parseWatercoolerInt(url.searchParams.get('page') ?? undefined, 'page', { min: 1, max: 1_000_000, fallback: 1 });
+          const pageSize = parseWatercoolerInt(url.searchParams.get('page_size') ?? undefined, 'page_size', { min: 1, max: 200, fallback: 50 });
+          const rooms = await listReadableWatercoolerRooms(store, lobbyId, actor);
+          if (rooms.length === 0) {
+            return wcError(403, WATERCOOLER_ACL_ISOLATED_CODE, 'Not an active member of this lobby.');
           }
-          const listed = watercoolerBus.listBeacons({ lobbyId, memberId: actor, roomId, page, pageSize });
+          const start = (page - 1) * pageSize;
+          return json({ ok: true, data: rooms.slice(start, start + pageSize), total: rooms.length, page, page_size: pageSize, memberId: actor });
+        }
+        const roomParam = url.searchParams.get('roomId');
+        if (sub === 'stream') {
+          const roomId = roomParam ?? DEFAULT_ROOM_ID;
+          let closed = false;
+          let unsubscribe: (() => void) | undefined;
+          unsubscribe = await watercoolerBus.subscribe({
+            lobbyId,
+            roomId,
+            memberId: actor,
+            onBeacon: (beacon) => {
+              if (!closed) res.write(`event: beacon\ndata: ${JSON.stringify(beacon)}\n\n`);
+            },
+            onRevoked: (info) => {
+              if (closed) return;
+              closed = true;
+              res.write(`event: revoked\ndata: ${JSON.stringify({ code: WATERCOOLER_ACL_ISOLATED_CODE, reason: info.reason, roomId: info.roomId })}\n\n`);
+              res.end();
+            },
+          });
+          res.writeHead(200, {
+            'content-type': 'text/event-stream; charset=utf-8',
+            'cache-control': 'no-store',
+            connection: 'keep-alive',
+            'x-accel-buffering': 'no',
+            'access-control-allow-origin': '*',
+          });
+          res.write(`event: ready\ndata: ${JSON.stringify({ lobbyId, roomId, memberId: actor, signerKeyId: watercoolerBus.signer.keyId })}\n\n`);
+          const ping = setInterval(() => {
+            if (!closed) res.write(': keep-alive\n\n');
+          }, 25_000);
+          ping.unref?.();
+          req.on('close', () => {
+            closed = true;
+            clearInterval(ping);
+            unsubscribe?.();
+            unsubscribe = undefined;
+          });
+          return;
+        }
+        if (req.method === 'GET') {
+          const roomId = roomParam ?? DEFAULT_ROOM_ID;
+          const query = url.searchParams.get('query');
+          if (query !== null && query.trim()) {
+            const limitRaw = url.searchParams.get('limit') ?? url.searchParams.get('page_size') ?? undefined;
+            const recalled = await watercoolerBus.recallBeacons({
+              lobbyId,
+              roomId,
+              memberId: actor,
+              query,
+              limit: limitRaw,
+              maxTokens: url.searchParams.get('maxTokens') ?? undefined,
+            });
+            return json({
+              ok: true,
+              data: recalled.data,
+              total: recalled.total,
+              page: 1,
+              page_size: recalled.limit,
+              usedTokens: recalled.usedTokens,
+              maxTokens: recalled.maxTokens,
+            });
+          }
+          const listed = await watercoolerBus.listBeacons({
+            lobbyId,
+            roomId,
+            memberId: actor,
+            page: url.searchParams.get('page') ?? undefined,
+            pageSize: url.searchParams.get('page_size') ?? undefined,
+          });
           return json({ ok: true, ...listed });
         }
-        const body = await readBody(req);
-        const roomId = typeof body.roomId === 'string' ? body.roomId.trim() : '';
-        const summary = typeof body.summary === 'string' ? body.summary.trim() : '';
-        const tags = Array.isArray(body.tags) && body.tags.every((t: unknown) => typeof t === 'string') ? (body.tags as string[]) : null;
-        if (!roomId || !summary || !tags) {
-          return json({ error: 'Required: roomId, summary (1..280 chars), tags[]' }, 400);
+        const raw = await readRawBody(req, 16 * 1024);
+        if (raw === null) return wcError(413, 'WATERCOOLER_BODY_TOO_LARGE', 'Request body is too large.');
+        let body: unknown;
+        try {
+          body = raw.trim() ? JSON.parse(raw) : undefined;
+        } catch {
+          return wcError(400, 'WATERCOOLER_INVALID_JSON', 'Request body is not valid JSON.');
         }
-        watercoolerBus.grantMembership(roomId, actor);
-        const result = await watercoolerBus.publishBeacon({
-          lobbyId,
-          roomId,
-          authorId: actor,
-          summary,
-          tags,
-        });
-        return json({ ok: true, ...result }, 201);
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+          return wcError(400, 'WATERCOOLER_INVALID_JSON', 'Request body must be a JSON object.');
+        }
+        const rec = body as Record<string, unknown>;
+        const unknownFields = Object.keys(rec).filter((k) => !['roomId', 'summary', 'tags'].includes(k));
+        if (unknownFields.length > 0) {
+          return wcError(400, WATERCOOLER_INVALID_REQUEST_CODE, `Unknown field(s): ${unknownFields.slice(0, 5).join(', ')}. authorId is always the signed-in identity.`);
+        }
+        if (typeof rec.roomId !== 'string' || typeof rec.summary !== 'string' || !Array.isArray(rec.tags)) {
+          return wcError(400, WATERCOOLER_INVALID_REQUEST_CODE, 'Required: roomId, summary (1..280 chars), tags[].');
+        }
+        const result = await watercoolerBus.publishBeacon({ lobbyId, roomId: rec.roomId, authorId: actor, summary: rec.summary, tags: rec.tags });
+        return json({ ok: true, beacon: result.beacon, deliveredTo: result.deliveredTo.length, droppedRevoked: result.droppedRevoked.length }, 201);
       } catch (err) {
-        if (err instanceof WatercoolerError) {
-          return json({ error: err.message, code: err.code }, err.statusCode);
-        }
-        return json({ error: err instanceof Error ? err.message : String(err) }, 400);
+        if (err instanceof WatercoolerError) return wcError(err.statusCode, err.code, err.message);
+        console.error('[watercooler] internal error:', err instanceof Error ? err.message : String(err));
+        return wcError(500, 'WATERCOOLER_INTERNAL_ERROR', 'Watercooler request failed.');
       }
     }
 
@@ -8888,6 +8987,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       if (roomId === DEFAULT_ROOM_ID) return json({ error: 'cannot delete the default room' }, 400);
       const deleted = await store.deleteRoom(lobbyId, roomId);
       if (!deleted) return json({ error: 'room not found' }, 404);
+      watercoolerBus.revokeRoom(lobbyId, roomId);
       await recordEvent(lobbyId, 'room_deleted', identityRef, { room_id: roomId });
       return json({ ok: true, room_id: roomId });
     }
@@ -8923,6 +9023,8 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           created_by: existing?.created_by ?? identityRef,
         };
         await store.upsertRoom(room);
+        // Room ACL may have narrowed: re-authorize live Watercooler subscriptions + drop cached recall.
+        await watercoolerBus.reevaluate(lobbyId, room.room_id);
         await recordEvent(lobbyId, existing ? 'room_updated' : 'room_created', identityRef, { room_id: room.room_id, name: room.name });
         return json({ room }, existing ? 200 : 201);
       }
@@ -9988,6 +10090,24 @@ async function readRawBody(req: IncomingMessage, maxBytes = MAX_BODY_BYTES): Pro
     chunks.push(c as Buffer);
   }
   return Buffer.concat(chunks).toString('utf8');
+}
+
+/**
+ * Lobby Watercooler bus from env: `AGENT_OS_WATERCOOLER_SIGNING_KEY` / `_SIGNING_KEY_FILE` (Ed25519
+ * PKCS#8; ephemeral per process when unset), `AGENT_OS_WATERCOOLER_TRUSTED_KEYS` (remote signer key
+ * ids) and `AGENT_OS_WATERCOOLER_STATE_FILE` (JSON persistence; in-memory when unset).
+ */
+function createWatercoolerBusFromEnv(env: NodeJS.ProcessEnv = process.env): WatercoolerBus {
+  const { signer, source } = WatercoolerSigner.fromEnv(env);
+  if (source === 'ephemeral' && isProduction()) {
+    console.warn('[watercooler] No AGENT_OS_WATERCOOLER_SIGNING_KEY(_FILE) set — beacons are signed with an ephemeral per-process key.');
+  }
+  const stateFile = env.AGENT_OS_WATERCOOLER_STATE_FILE?.trim();
+  return new WatercoolerBus({
+    signer,
+    trustedKeyIds: parseWatercoolerTrustedKeyIds(env.AGENT_OS_WATERCOOLER_TRUSTED_KEYS),
+    ...(stateFile ? { persistence: new WatercoolerFileStore(stateFile) } : {}),
+  });
 }
 
 async function readBody(req: IncomingMessage, maxBytes = MAX_BODY_BYTES): Promise<Record<string, any>> {
