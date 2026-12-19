@@ -125,7 +125,8 @@ async function main() {
       assert.equal(js.includes('workbench=1'), false, 'bootstrap.js must preserve legacy default landing page');
     });
 
-    await check('tauri.conf.json enforces strict script-src CSP, packages dist/workbench-ui/, and keeps v5.0.1', () => {
+    await check('tauri.conf.json enforces strict script-src CSP, packages dist/workbench-ui/, and matches root package.json version', () => {
+      const rootPkg = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8')) as { version: string };
       const conf = JSON.parse(
         readFileSync(join(REPO_ROOT, 'apps', 'desktop', 'src-tauri', 'tauri.conf.json'), 'utf8'),
       ) as {
@@ -133,7 +134,7 @@ async function main() {
         app: { security: { csp: string } };
         bundle: { resources: Record<string, string>; longDescription: string };
       };
-      assert.equal(conf.version, '5.0.1', 'No release bump allowed during Sprint 37.1.0 PR 1');
+      assert.equal(conf.version, rootPkg.version, 'tauri.conf.json version must match root package.json version');
       const csp = conf.app.security.csp;
       const scriptDirective = csp.split(';').map((s) => s.trim()).find((d) => d.startsWith('script-src'));
       assert.ok(scriptDirective, 'tauri.conf.json CSP missing script-src directive');

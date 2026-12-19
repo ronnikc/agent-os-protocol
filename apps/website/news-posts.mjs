@@ -9,6 +9,39 @@
 
 export const NEWS_POSTS = [
   {
+    version: '5.1.0',
+    slug: 'v5.1.0',
+    date: '2026-12-19',
+    phase: 'Sprint 37.1.0 — React 19 Workbench UI, Exact-Tree Receipt-Bound PR Publisher, Unified MCP Gateway & agent-os connect Overhaul, 135×135×28 Catalog & Fizzl FZTI v4 PQ Interoperability',
+    category: 'minor',
+    badge: 'Minor Release',
+    headline: 'Agent OS Protocol v5.1.0: Compiled React 19 Workbench, Hardened PR Publisher & MCP Gateway, 135×135×28 Roster & Fizzl FZTI v4 Mainnet PQ Replay',
+    summary:
+      'v5.1.0 delivers Sprint 37.1.0 of Phase 37 alongside Concordium mainnet post-quantum anchor interoperability: ships a compiled zero-CDN React 19 Workbench UI (keeping the legacy panel as default on / with ?legacy=1 pending installed offline desktop verification), an isolated exact-tree hunk publisher with trusted-signer-verified DecisionReceipts and real GitHub PR creation, a shared unified MCP gateway powering both the Workbench and agent-os connect across all 7 real client configs, hardened pipe-backed scoped shell sessions and companion grants, the 135 × 135 × 28 catalog pack, and deterministic offline replay of Fizzl’s FZTI v4 ML-DSA-65 Concordium mainnet anchor.',
+    whyItMatters:
+      'Desktop and local developers get a fast, strict-CSP React 19 review workbench that publishes only exact approved hunks, refuses forged self-signed receipts, configures real local MCP clients safely with rollback, and independently verifies post-quantum mainnet anchors offline.',
+    highlights: [
+      {
+        title: 'Upgrade Step: Trusted Signer Required for Workbench Publishing (#670)',
+        body: 'Publishing from the Workbench now requires a trusted approver public key in AGENT_OS_WORKBENCH_TRUSTED_SIGNERS (or AGENT_OS_WORKBENCH_TRUSTED_SIGNERS_FILE; AGENT_OS_APPROVER_PUBKEY_PEM is also accepted). Without one, publishing is deliberately refused with NO_TRUSTED_SIGNERS_CONFIGURED. GH_TOKEN / GITHUB_TOKEN / gh auth login is optional: when set, the PR is opened or reconciled automatically; otherwise the branch still pushes and returns a GitHub compare link.',
+      },
+      {
+        title: 'Breaking Change: agent-os connect --restore <backupId> & Real Client Configs (#670)',
+        body: 'agent-os connect now shares the Workbench unified MCP gateway and writes the runnable Agent OS Lobby MCP server to each tool’s real config (.mcp.json for Claude Code with mcp alias, ~/.codex/config.toml, .cursor/mcp.json, .vscode/mcp.json, .gemini/settings.json, and opencode.json). Backups live outside the workspace, and --restore now takes the backup ID printed by --apply instead of a file path.',
+      },
+      {
+        title: 'Compiled React 19 Workbench UI & Strict CSP (#666, #667, #668, #670)',
+        body: 'Zero-CDN React 19 + Vite 6 + Tailwind v4 UI with bundled Inter and JetBrains Mono fonts, strict script-src CSP (no unsafe-inline), isolated GIT_INDEX_FILE exact-tree hunk selection, named-remote validation, loopback Host/Origin WebSocket checks, revocable companion thread grants (allowRemoteExecution: false), and pipe-backed scoped shell sessions with process-group kill, idle reaping, and line-buffered secret redaction (pipes, not a native/full PTY — native xterm.js PTY and p95 latency benchmarks remain tracked follow-ups; legacy / default remains preserved).',
+      },
+      {
+        title: 'Fizzl FZTI v4 Post-Quantum Anchor Interoperability (#669) & 135×135×28 Catalog (#668)',
+        body: 'Adds deterministic offline replay of Fizzl’s December 19, 2026 Concordium mainnet RegisterData anchor (block 55,768,404, 133,830 records) and ML-DSA-65 (FIPS-204) cosignature with 7 negative regression controls. Expands the catalog symmetrically to 135 specialist agents × 135 bundled skills × 28 team presets.',
+      },
+    ],
+    verifyCmd: 'npm run verify-phase37-workbench-packaging && npm run verify-phase37-workbench-publish && npm run verify-phase37-workbench && npm run verify-fizzl-pq-anchor && npm run verify-sarif-and-connect',
+    tags: ['v5.1.0', 'Workbench', 'React 19', 'MCP', 'Security', 'Post-Quantum', 'ML-DSA-65', 'Concordium', 'Fizzl'],
+  },
+  {
     version: '5.0.1',
     slug: 'v5.0.1',
     date: '2026-12-19',
