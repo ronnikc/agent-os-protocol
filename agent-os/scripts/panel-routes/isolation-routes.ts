@@ -171,6 +171,12 @@ function parsePaging(url: URL): { page: number; pageSize: number } {
   return { page: parseInt10('page', 1, 1, 1_000_000), pageSize: parseInt10('page_size', 50, 1, 200) };
 }
 
+/** GET routes without parameters: any query string is an unknown field (400), never ignored. */
+function rejectQuery(url: URL): void {
+  const names = [...new Set([...url.searchParams.keys()])];
+  if (names.length > 0) bad(`Unknown query parameter(s): ${names.map((n) => n.slice(0, 32)).join(', ')}.`);
+}
+
 function optionalInputSource(raw: unknown, required: boolean): ControllerInputSource | undefined {
   if (raw === undefined) {
     if (required) bad("inputSource is required ('keyboard' | 'pointer').");
@@ -332,6 +338,15 @@ export async function handleIsolationRoutes(ctx: PanelRouteContext, deps: Isolat
       return true;
     }
 
+    // What each backend's controllers can really do (driver probes refreshed when stale), shown by
+    // the Workbench before any session or action: live / simulated / recording-only / unavailable.
+    if (path === '/api/controllers/capabilities' && method === 'GET') {
+      rejectQuery(url);
+      await deps.controllers.refreshCapabilityProbes();
+      sendJson(res, deps.controllers.describeCapabilities(), 200, req);
+      return true;
+    }
+
     // Anti-replay nonce for the DecisionReceipt alternative to the operator session. Readable by anyone
     // on loopback: it authorizes nothing by itself (the receipt must be signed by a trusted key).
     if (path === '/api/controllers/operator/nonce' && method === 'POST') {
@@ -398,6 +413,15 @@ export async function handleIsolationRoutes(ctx: PanelRouteContext, deps: Isolat
       if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) bad('Malformed session id.');
       return id;
     };
+
+    const capsId = sessionRoute('capabilities');
+    if (capsId && method === 'GET') {
+      rejectQuery(url);
+      deps.controllers.getSession(capsId); // 404 before probing for an unknown session
+      await deps.controllers.refreshCapabilityProbes();
+      sendJson(res, deps.controllers.describeSessionCapabilities(capsId), 200, req);
+      return true;
+    }
 
     const actionId = sessionRoute('action');
     if (actionId && method === 'POST') {

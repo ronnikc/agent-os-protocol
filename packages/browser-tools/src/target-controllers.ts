@@ -298,6 +298,13 @@ export interface ComputerDriver {
   run(req: ComputerDriverRequest): Promise<ComputerDriverResult>;
   /** Cached capability probe. When present and not available, `computer` sessions are refused with 501. */
   availability?(): ComputerDriverAvailability;
+  /** Re-run the capability probe now (the capability route awaits it when the cached result is stale). */
+  probe?(): Promise<ComputerDriverAvailability>;
+  /**
+   * Actions this driver really performs on this host right now (from its probe). Without it every
+   * vocabulary action counts as supported once the driver is available.
+   */
+  actionSupport?(): DriverActionSupport<ComputerActionKind>;
   /** Release per-session OS resources (called on kill / host dispose). */
   endSession?(sessionId: string): Promise<void> | void;
 }
@@ -324,9 +331,31 @@ export interface BrowserDriverResult {
   maskedElementsCount?: number;
 }
 
+/** Verified per-action support reported by a driver: `unsupported[action]` explains every action it cannot perform. */
+export interface DriverActionSupport<A extends string> {
+  supported: readonly A[];
+  unsupported?: Partial<Record<A, string>>;
+  /** Optional caveat shown with the capability (e.g. "element names need AT-SPI"). */
+  note?: string;
+}
+
+/** Cached reachability of a driver's backing service (e.g. the CDP browser endpoint). */
+export interface DriverAvailability {
+  available: boolean;
+  state: 'available' | 'unavailable' | 'probing';
+  reason: string;
+  probedAt?: string;
+}
+
 export interface BrowserDriver {
   readonly kind: 'cdp' | 'simulated';
   run(req: BrowserDriverRequest): Promise<BrowserDriverResult>;
+  /** Cached reachability of the browser. When present and not available, browser actions are reported unavailable. */
+  availability?(): DriverAvailability;
+  /** Re-probe the browser now (bounded; never throws). */
+  probe?(): Promise<DriverAvailability>;
+  /** Actions this driver really performs. Without it every vocabulary action counts as supported. */
+  actionSupport?(): DriverActionSupport<BrowserActionKind>;
   /** Close the session-owned target (called on kill / host dispose). */
   endSession?(sessionId: string): Promise<void> | void;
 }
@@ -484,6 +513,57 @@ export interface ControllerActionPreview {
   receiptRequired: boolean;
   receiptReasons: string[];
   confirmationRequired: boolean;
+}
+
+/**
+ * What a controller can really do on this Panel, before any action is sent:
+ * - `live`: a real driver / executor is configured and its probe (when it has one) succeeded;
+ * - `simulated`: a test driver; nothing is executed and results are reported `simulated`;
+ * - `recording-only`: browser without a CDP transport; steps are recorded for Teach-a-Skill, nothing runs;
+ * - `unavailable`: no driver, an unconfigured backend, or a failed probe (`reason` says which).
+ */
+export type ControllerCapabilityKind = 'live' | 'simulated' | 'recording-only' | 'unavailable';
+
+export interface ControllerActionCapability {
+  action: string;
+  enabled: boolean;
+  /** Why the action is disabled (always set when `enabled` is false), or a caveat for an enabled one. */
+  reason: string | null;
+}
+
+export interface ControllerCapability {
+  controller: TargetControllerKind;
+  kind: ControllerCapabilityKind;
+  /** The driver / executor behind it: `cdp`, `native-os/linux-x11`, `linux-bwrap`, `docker`, `noca-openshell`, `simulated`, `none`, … */
+  driver: string;
+  /** Always set unless `kind` is `live`; for live controllers an optional caveat. */
+  reason: string | null;
+  actions: ControllerActionCapability[];
+}
+
+export interface BackendCapabilityDescriptor {
+  targetBackend: TargetBackendKind;
+  /** `local-os-sandbox` is always configured; `docker` / `noca-openshell` only with their opt-in env. */
+  configured: boolean;
+  reason: string | null;
+  controllers: ControllerCapability[];
+}
+
+export const CONTROLLER_CAPABILITIES_SCHEMA = 'agent-os-controller-capabilities/v1' as const;
+
+export interface ControllerCapabilityDescriptor {
+  schema: typeof CONTROLLER_CAPABILITIES_SCHEMA;
+  generatedAt: string;
+  backends: BackendCapabilityDescriptor[];
+}
+
+export interface SessionCapabilityDescriptor {
+  schema: typeof CONTROLLER_CAPABILITIES_SCHEMA;
+  sessionId: string;
+  targetBackend: TargetBackendKind;
+  generatedAt: string;
+  /** Only the controllers enabled in the session. */
+  controllers: ControllerCapability[];
 }
 
 // ---------------------------------------------------------------------------
@@ -1517,6 +1597,33 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<{ timedOut: true } |
   });
 }
 
+/** One controller's capability: every vocabulary action, enabled only when supported (disabled ones carry a reason). */
+function capabilityOf(
+  controller: TargetControllerKind,
+  kind: ControllerCapabilityKind,
+  driver: string,
+  reason: string | null,
+  supported: readonly string[],
+  unsupported: Partial<Record<string, string>> = {},
+): ControllerCapability {
+  const vocab: readonly string[] = controller === 'computer' ? COMPUTER_ACTION_KINDS : controller === 'browser' ? BROWSER_ACTION_KINDS : TERMINAL_ACTION_KINDS;
+  const fallback = reason ?? `${controller} controller is not available.`;
+  return {
+    controller,
+    kind,
+    driver,
+    reason,
+    actions: vocab.map((action) => {
+      const enabled = kind !== 'unavailable' && supported.includes(action);
+      return {
+        action,
+        enabled,
+        reason: enabled ? null : (unsupported[action] ?? (kind === 'unavailable' ? fallback : `This ${driver} driver does not support ${controller}.${action}.`)),
+      };
+    }),
+  };
+}
+
 /** Honest capability gate: a driver whose probe says unavailable (or still probing) refuses the session with 501. */
 function assertComputerDriverAvailable(driver: ComputerDriver): void {
   const av = driver.availability?.();
@@ -2191,6 +2298,141 @@ export class UnifiedTargetControllerManager {
     return [...this.operatorProxyScopes];
   }
 
+  // ----- capabilities ----------------------------------------------------------
+
+  /**
+   * Re-run driver probes whose cached result is missing or stale, bounded by `timeoutMs` (a probe
+   * that does not answer in time leaves the driver `probing`, which is reported as unavailable).
+   */
+  async refreshCapabilityProbes(options: { timeoutMs?: number; maxAgeMs?: number } = {}): Promise<void> {
+    const timeoutMs = options.timeoutMs ?? 3_000;
+    const maxAgeMs = options.maxAgeMs ?? 30_000;
+    const nowMs = this.now();
+    const stale = (av: { state: string; probedAt?: string } | undefined): boolean =>
+      !av || av.state === 'probing' || !av.probedAt || nowMs - Date.parse(av.probedAt) > maxAgeMs;
+    const probes: Array<Promise<unknown>> = [];
+    const drivers: Array<BrowserDriver | ComputerDriver | undefined> = [this.browserDriver, this.computerDriver];
+    for (const b of Object.values(this.backends)) drivers.push(b?.browserDriver, b?.computerDriver);
+    for (const d of new Set(drivers)) {
+      if (!d?.probe) continue;
+      if (!stale(d.availability?.())) continue;
+      probes.push(Promise.resolve().then(() => d.probe!()).catch(() => undefined));
+    }
+    if (probes.length === 0) return;
+    await withTimeout(Promise.all(probes), timeoutMs);
+  }
+
+  /** Capability descriptor for every target backend (what the launcher shows before a session exists). */
+  describeCapabilities(): ControllerCapabilityDescriptor {
+    return {
+      schema: CONTROLLER_CAPABILITIES_SCHEMA,
+      generatedAt: nowIso(this.now()),
+      backends: TARGET_BACKEND_KINDS.map((b) => this.describeBackend(b)),
+    };
+  }
+
+  /** Capability descriptor for one session: its backend, restricted to the controllers it enabled. */
+  describeSessionCapabilities(sessionId: string): SessionCapabilityDescriptor {
+    const s = this.requireSession(sessionId);
+    const backend = this.describeBackend(s.targetBackend);
+    return {
+      schema: CONTROLLER_CAPABILITIES_SCHEMA,
+      sessionId: s.sessionId,
+      targetBackend: s.targetBackend,
+      generatedAt: nowIso(this.now()),
+      controllers: backend.controllers.filter((c) => s.controllers.includes(c.controller)),
+    };
+  }
+
+  private describeBackend(targetBackend: TargetBackendKind): BackendCapabilityDescriptor {
+    if (targetBackend !== 'local-os-sandbox' && !this.backends[targetBackend]) {
+      const reason =
+        targetBackend === 'docker'
+          ? "Target backend 'docker' is not configured on this Panel (AGENT_OS_CONTROLLER_DOCKER_ENABLED=1 and a digest-pinned AGENT_OS_CONTROLLER_DOCKER_IMAGE); sessions are refused with 501."
+          : "Target backend 'noca-openshell' is not configured on this Panel (AGENT_OS_CONTROLLER_NOCA_ENDPOINT); sessions are refused with 501.";
+      return {
+        targetBackend,
+        configured: false,
+        reason,
+        controllers: TARGET_CONTROLLER_KINDS.map((c) => capabilityOf(c, 'unavailable', 'none', reason, [])),
+      };
+    }
+    const backend = targetBackend === 'local-os-sandbox' ? null : this.backends[targetBackend]!;
+    return {
+      targetBackend,
+      configured: true,
+      reason: null,
+      controllers: [
+        this.describeComputer(backend, targetBackend),
+        this.describeBrowser(backend),
+        this.describeTerminal(backend, targetBackend),
+      ],
+    };
+  }
+
+  private describeComputer(backend: TargetBackendDriver | null, targetBackend: TargetBackendKind): ControllerCapability {
+    const driver = backend ? backend.computerDriver : this.computerDriver;
+    if (!driver) {
+      const reason = backend
+        ? `Backend '${targetBackend}' has no computer driver; computer sessions are refused with 501.`
+        : 'No OS accessibility driver is configured (AGENT_OS_COMPUTER_DRIVER=native-os); computer sessions are refused with 501.';
+      return capabilityOf('computer', 'unavailable', 'none', reason, []);
+    }
+    if (driver.kind === 'simulated') {
+      return capabilityOf('computer', 'simulated', 'simulated', 'Simulated test driver: nothing is executed and every result is reported as simulated.', COMPUTER_ACTION_KINDS);
+    }
+    const av = driver.availability?.();
+    const name = `native-os${av?.backend ? `/${av.backend}` : ''}`;
+    if (av && !av.available) {
+      return capabilityOf('computer', 'unavailable', name, `OS computer driver unavailable on this host: ${av.reason}`, []);
+    }
+    const support = driver.actionSupport?.();
+    return capabilityOf('computer', 'live', name, support?.note ?? null, support ? support.supported : COMPUTER_ACTION_KINDS, support?.unsupported);
+  }
+
+  private describeBrowser(backend: TargetBackendDriver | null): ControllerCapability {
+    const driver = backend ? backend.browserDriver : this.browserDriver;
+    if (!driver) {
+      return capabilityOf(
+        'browser',
+        'recording-only',
+        'none',
+        'No browser (CDP) transport is attached: actions are recorded as Teach-a-Skill steps and nothing is executed.',
+        ['navigate', 'click', 'type', 'select', 'assert'],
+        { screenshot: 'No browser is attached, so there is nothing to capture (recording only).' },
+      );
+    }
+    if (driver.kind === 'simulated') {
+      return capabilityOf('browser', 'simulated', 'simulated', 'Simulated test driver: nothing is executed and every result is reported as simulated.', BROWSER_ACTION_KINDS);
+    }
+    const av = driver.availability?.();
+    if (av && !av.available) {
+      return capabilityOf('browser', 'unavailable', driver.kind, `CDP browser unavailable: ${av.reason}`, []);
+    }
+    const support = driver.actionSupport?.();
+    return capabilityOf('browser', 'live', driver.kind, support?.note ?? null, support ? support.supported : BROWSER_ACTION_KINDS, support?.unsupported);
+  }
+
+  private describeTerminal(backend: TargetBackendDriver | null, targetBackend: TargetBackendKind): ControllerCapability {
+    if (backend) {
+      if (!backend.terminalExecutor) {
+        return capabilityOf('terminal', 'unavailable', 'none', `Backend '${targetBackend}' has no terminal executor; terminal sessions are refused with 501.`, []);
+      }
+      return capabilityOf('terminal', 'live', targetBackend, `Commands run inside the '${targetBackend}' backend, never on the host.`, TERMINAL_ACTION_KINDS);
+    }
+    const st = this.terminalSandboxStatus;
+    if (!this.terminalExecutor) {
+      return capabilityOf('terminal', 'unavailable', st.driver, `No OS sandbox is available for local terminal commands: ${st.detail}`, []);
+    }
+    return capabilityOf(
+      'terminal',
+      'live',
+      st.driver,
+      st.driver === 'unsandboxed-host' ? `UNSANDBOXED host execution (explicit opt-in): ${st.detail}` : st.detail || null,
+      TERMINAL_ACTION_KINDS,
+    );
+  }
+
   /**
    * A host directory a terminal may use: absolute, existing, a directory (realpath), not a
    * filesystem root, not the home directory or any ancestor of it, and inside the active
@@ -2374,13 +2616,15 @@ export class UnifiedTargetControllerManager {
       normUrl = parsed.toString();
       if ((action === 'click' || action === 'type' || action === 'select') && !selector) invalid(`selector is required for browser.${action}.`);
       if ((action === 'type' || action === 'select') && text === null) invalid(`text (value) is required for browser.${action}.`);
-      if (action !== 'type' && action !== 'select' && text !== null) invalid(`text is not valid for browser.${action}.`);
+      // browser.assert takes an optional expected text (substring of the element's / page's text).
+      if (action !== 'type' && action !== 'select' && action !== 'assert' && text !== null) invalid(`text is not valid for browser.${action}.`);
+      if (action === 'assert' && text === '') invalid('text for browser.assert must not be empty (omit it to assert only the URL / selector).');
       mutating = BROWSER_MUTATING.has(action);
       if ((action === 'click' || action === 'select') && (isDestructiveLabel(selector) || (action === 'select' && isDestructiveLabel(text)))) {
         receiptReasons.push('target element / option is destructive/irreversible/financial');
       }
       if (action === 'type' && text !== null && /[\r\n]/.test(text)) receiptReasons.push('typed text contains Enter (form submit)');
-      summary = `browser.${action} ${parsed.origin}${parsed.pathname}${selector ? ` selector ${selector}` : ''}${action === 'type' && text !== null ? ` (${text.length} chars typed)` : ''}`;
+      summary = `browser.${action} ${parsed.origin}${parsed.pathname}${selector ? ` selector ${selector}` : ''}${action === 'type' && text !== null ? ` (${text.length} chars typed)` : ''}${action === 'assert' && text !== null ? ` (expects ${text.length} chars of text)` : ''}`;
     } else {
       foreign('target', targetRaw);
       foreign('url', url);
