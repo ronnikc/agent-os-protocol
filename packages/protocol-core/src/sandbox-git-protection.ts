@@ -3,7 +3,7 @@
 
 /**
  * Git-metadata protection for sandboxes that bind a workspace READ-WRITE (bwrap, Seatbelt,
- * Docker). Mirrored by the Rust host (`apps/desktop/src-tauri/src/os_sandbox.rs`).
+ * Docker). The Rust host (`apps/desktop/src-tauri/src/os_sandbox.rs`) mirrors the `metadata` mode.
  *
  * The workspace is writable, but its git metadata is executed by the HOST: a sandboxed command
  * that appends `[core] fsmonitor = <cmd>` to `.git/config`, drops a `.git/hooks/*` script, or
@@ -21,9 +21,27 @@
  * swapped for a planted repository). Git configs inside the root that carry credentials (URL
  * userinfo `https://user:token@`, `http.*.extraHeader`, `credential.helper`, `sendemail.smtpPass`,
  * …) are bound as a redacted copy so tokens are not readable inside the sandbox.
+ *
+ * Two modes:
+ *  - `whole` (terminal sandboxes): every in-root git dir is read-only as a whole.
+ *  - `metadata` (agent-runtime sandboxes, `@agent-os/adapters` `resolveOsSandboxExecution`):
+ *    commits keep working — objects, refs, index, `HEAD`, `logs`, `packed-refs`, `COMMIT_EDITMSG`,
+ *    `ORIG_HEAD` stay writable — while what the host EXECUTES or is redirected by is read-only:
+ *    `config`, `config.worktree`, `commondir`, `gitdir`, `hooks/`, `info/` of every in-root git
+ *    dir (top level, nested repos, `.git/modules/**` submodule and `.git/worktrees/*` git dirs).
+ *    Each git dir, and every dir between a `.git` and a submodule/worktree git dir inside it, is
+ *    re-bound onto itself (`pinnedDirs`) so it cannot be renamed away and replaced by a planted
+ *    copy (a parent of a mount point can be renamed, the mount point itself cannot). Missing
+ *    `hooks/` / `info/` dirs are created empty first so they can be bound. A git dir whose
+ *    metadata entries are symlinks falls back to `whole` (a link inside a writable dir cannot be
+ *    pinned). What a mount namespace cannot prevent — a NEW nested repository (and a gitlink to it
+ *    in the writable index, which the host's `git status` recurses into), or a new `commondir` /
+ *    `config.worktree` in a writable git dir — is caught after the run by
+ *    {@link auditWorkspaceGitAfterRun}, which renames it out of git's reach. Submodule gitfiles are
+ *    also found through the gitlinks of every protected index, at any depth.
  */
 
-import { lstatSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 
@@ -38,7 +56,23 @@ export interface WorkspaceGitProtectionPlan {
   externalGitDirs: string[];
   /** When set the sandbox must NOT launch (e.g. a `.git` symlink that could be swapped). */
   refusal?: string;
+  /** Protection mode the plan was built for. */
+  mode: GitDirProtectionMode;
+  /**
+   * `metadata` mode: in-root dirs re-bound READ-WRITE onto themselves (bind before `readOnly`,
+   * parents first) so they cannot be renamed or replaced: every git dir and the dirs between a
+   * `.git` and a submodule / linked-worktree git dir inside it.
+   */
+  pinnedDirs: string[];
+  /** Every `.git` entry (dir, gitfile) this plan protects; the post-run audit treats any other as new. */
+  gitEntries: string[];
+  /** In-root git dirs protected in `metadata` mode, with their worktree top when known. */
+  repos: Array<{ gitDir: string; worktreeTop: string | null; whole: boolean }>;
+  /** Git dirs bound read-only as a whole in `metadata` mode because their metadata is symlinked. */
+  wholeGitDirs: string[];
 }
+
+export type GitDirProtectionMode = 'whole' | 'metadata';
 
 export interface WorkspaceGitProtectionOptions {
   /** Host home (global `~/.gitconfig`, `~/.config/git/config`). Default `os.homedir()`. */
@@ -47,7 +81,15 @@ export interface WorkspaceGitProtectionOptions {
   globalConfigFiles?: readonly string[];
   /** Upper bound on read-only entries before the plan is refused. Default 512. */
   maxReadOnly?: number;
+  /** `whole` (default): every in-root git dir read-only. `metadata`: commits stay possible. */
+  gitDirMode?: GitDirProtectionMode;
 }
+
+/** Metadata inside a git dir that git reads as config / executes / follows (metadata mode). */
+const GIT_DIR_METADATA_FILES = ['config', 'config.worktree', 'commondir', 'gitdir'] as const;
+const GIT_DIR_METADATA_DIRS = ['hooks', 'info'] as const;
+const MAX_GITLINKS_PER_INDEX = 1024;
+const MAX_INDEX_BYTES = 256 * 1024 * 1024;
 
 const MAX_CONFIG_BYTES = 1024 * 1024;
 const MAX_INCLUDE_DEPTH = 5;
@@ -208,7 +250,9 @@ function expandHome(p: string, home: string): string {
 /**
  * Plans read-only re-binds (and redacted config copies) protecting every git repository found in
  * `root`. `gitEntries` are the `.git` paths from {@link scanWorkspaceForSandbox}; the top-level
- * `root/.git` is always considered.
+ * `root/.git` is always considered, and so is the `.git` of every gitlink (submodule) recorded in
+ * a protected index, at any depth. In `metadata` mode missing `hooks/` / `info/` dirs of in-root
+ * git dirs are created (empty) so they can be bound read-only.
  */
 export function planWorkspaceGitProtection(
   root: string,
@@ -219,16 +263,30 @@ export function planWorkspaceGitProtection(
   const realRoot = realOrNull(rootAbs) ?? rootAbs;
   const home = resolve(options.homeDir ?? homedir());
   const maxReadOnly = options.maxReadOnly ?? 512;
-  const plan: WorkspaceGitProtectionPlan = { readOnly: [], redactedConfigs: [], externalGitDirs: [] };
+  const mode: GitDirProtectionMode = options.gitDirMode ?? 'whole';
+  const plan: WorkspaceGitProtectionPlan = {
+    readOnly: [],
+    redactedConfigs: [],
+    externalGitDirs: [],
+    mode,
+    pinnedDirs: [],
+    gitEntries: [],
+    repos: [],
+    wholeGitDirs: [],
+  };
   if (realRoot.split(/[\\/]+/).includes('.git')) {
     plan.refusal = 'the terminal root lies inside a .git directory; its contents are executed by the host git, so the launch is refused.';
     return plan;
   }
   const roSeen = new Set<string>();
+  const pinSeen = new Set<string>();
   const configSeen = new Set<string>();
+  const gitDirSeen = new Set<string>();
   /** Maps a real in-root path back to its path under `root` (what the sandbox sees). */
   const toRootPath = (real: string): string => (real === realRoot ? rootAbs : join(rootAbs, real.slice(realRoot.length + 1)));
   const inRoot = (real: string) => insideOrEqual(realRoot, real);
+  /** A path under the real root expressed under `root`; other paths unchanged. */
+  const rootish = (p: string): string => (insideOrEqual(realRoot, p) ? toRootPath(p) : p);
 
   const addReadOnly = (anyPath: string): boolean => {
     const real = realOrNull(anyPath);
@@ -244,6 +302,15 @@ export function planWorkspaceGitProtection(
     roSeen.add(p);
     plan.readOnly.push({ path: p, kind });
     return true;
+  };
+
+  /** Pins an in-root real dir: re-bound onto itself so it cannot be renamed / replaced. */
+  const pin = (real: string) => {
+    if (!inRoot(real) || real === realRoot) return;
+    const p = toRootPath(real);
+    if (pinSeen.has(p)) return;
+    pinSeen.add(p);
+    plan.pinnedDirs.push(p);
   };
 
   const globalConfigs =
@@ -327,34 +394,100 @@ export function planWorkspaceGitProtection(
     }
   };
 
-  /** Protects one git dir (in-root: read-only; outside: recorded) and inspects its configs. */
-  const visitGitDir = (gitDir: string, worktreeTop: string, depth = 0) => {
-    const real = realOrNull(gitDir);
-    if (!real) return;
-    if (inRoot(real)) addReadOnly(real);
-    else if (!plan.externalGitDirs.includes(real)) plan.externalGitDirs.push(real);
-    for (const name of ['config', 'config.worktree']) visitConfig(join(real, name), worktreeTop, 0);
-    // Symlinks directly inside the git dir or its hooks/ whose target is inside the root.
-    for (const sub of [real, join(real, 'hooks')]) {
-      let names: string[] = [];
+  /** In-root targets of symlinks found directly inside `dir` (the links themselves sit in `dir`). */
+  const protectLinkTargets = (dir: string, only?: ReadonlySet<string>) => {
+    let names: string[] = [];
+    try {
+      names = readdirSync(dir);
+    } catch {
+      return;
+    }
+    for (const n of names.slice(0, 256)) {
+      if (only && !only.has(n)) continue;
+      const p = join(dir, n);
       try {
-        names = readdirSync(sub);
+        if (lstatSync(p).isSymbolicLink()) addReadOnly(p);
       } catch {
-        continue;
-      }
-      for (const n of names.slice(0, 256)) {
-        const p = join(sub, n);
-        try {
-          if (lstatSync(p).isSymbolicLink()) addReadOnly(p);
-        } catch {
-          // gone
-        }
+        // gone
       }
     }
+  };
+
+  const isLink = (p: string): boolean => {
+    try {
+      return lstatSync(p).isSymbolicLink();
+    } catch {
+      return false;
+    }
+  };
+
+  /**
+   * Metadata mode, one in-root git dir: pin it (and every dir between the `.git` it lives in and
+   * itself), bind its metadata read-only, create missing `hooks/` / `info/` so they can be bound.
+   */
+  const protectGitDirMetadata = (real: string, worktreeTop: string | null) => {
+    const metaNames = [...GIT_DIR_METADATA_FILES, ...GIT_DIR_METADATA_DIRS];
+    if (metaNames.some((n) => isLink(join(real, n)))) {
+      // A symlink inside a writable dir can be replaced; the whole git dir becomes read-only.
+      addReadOnly(real);
+      plan.wholeGitDirs.push(toRootPath(real));
+      plan.repos.push({ gitDir: toRootPath(real), worktreeTop, whole: true });
+      protectLinkTargets(real, new Set(metaNames));
+      return;
+    }
+    const rel = real.slice(realRoot.length + 1).split(sep);
+    const firstGit = rel.indexOf('.git');
+    if (firstGit >= 0 && firstGit < rel.length - 1) {
+      for (let j = firstGit; j < rel.length - 1; j++) pin(join(realRoot, ...rel.slice(0, j + 1)));
+    }
+    pin(real);
+    for (const d of GIT_DIR_METADATA_DIRS) {
+      const p = join(real, d);
+      try {
+        lstatSync(p);
+      } catch {
+        try {
+          mkdirSync(p);
+        } catch {
+          // left to the post-run audit
+        }
+      }
+      addReadOnly(p);
+    }
+    for (const f of GIT_DIR_METADATA_FILES) addReadOnly(join(real, f));
+    plan.repos.push({ gitDir: toRootPath(real), worktreeTop, whole: false });
+  };
+
+  /** Worktree top of a submodule / linked-worktree git dir (`core.worktree`, `gitdir` file). */
+  const worktreeTopOf = (gitDirReal: string): string | null => {
+    const wt = parseGitConfig(readSmall(join(gitDirReal, 'config')) ?? '').find((e) => e.section === 'core' && e.key === 'worktree');
+    if (wt?.value) return resolve(gitDirReal, wt.value);
+    const back = readSmall(join(gitDirReal, 'gitdir'))?.trim();
+    if (back) return dirname(resolve(gitDirReal, back));
+    return null;
+  };
+
+  /** Protects one git dir (in-root: read-only / metadata; outside: recorded) and inspects its configs. */
+  const visitGitDir = (gitDir: string, worktreeTop: string, depth = 0, ownWorktree: string | null = worktreeTop) => {
+    const real = realOrNull(gitDir);
+    if (!real || gitDirSeen.has(real)) return;
+    gitDirSeen.add(real);
+    if (inRoot(real)) {
+      const own = ownWorktree === null ? null : rootish(realOrNull(ownWorktree) ?? ownWorktree);
+      if (mode === 'metadata') protectGitDirMetadata(real, own);
+      else {
+        addReadOnly(real);
+        plan.repos.push({ gitDir: toRootPath(real), worktreeTop: own, whole: true });
+      }
+    } else if (!plan.externalGitDirs.includes(real)) plan.externalGitDirs.push(real);
+    for (const name of ['config', 'config.worktree']) visitConfig(join(real, name), worktreeTop, 0);
+    // Symlinks directly inside the git dir (whole mode) or its hooks/ whose target is inside the root.
+    if (mode === 'whole') protectLinkTargets(real);
+    protectLinkTargets(join(real, 'hooks'));
     // A linked worktree's git dir names the shared repository in `commondir`.
     const common = readSmall(join(real, 'commondir'))?.trim();
-    if (common && depth === 0) visitGitDir(isAbsolute(common) ? common : resolve(real, common), worktreeTop, 1);
-    // Submodule repositories and linked-worktree configs under an in-root git dir.
+    if (common && depth === 0) visitGitDir(isAbsolute(common) ? common : resolve(real, common), worktreeTop, 1, null);
+    // Submodule repositories and linked-worktree git dirs under an in-root git dir.
     if (depth === 0 && inRoot(real)) {
       const walkModules = (dir: string, d: number) => {
         if (d > 4) return;
@@ -362,6 +495,13 @@ export function planWorkspaceGitProtection(
         try {
           names = readdirSync(dir);
         } catch {
+          return;
+        }
+        if (mode === 'metadata' && d > 0 && names.includes('HEAD') && names.includes('config')) {
+          // A submodule / linked-worktree git dir: protect it like any other, then keep walking
+          // its own `modules/` (nested submodules).
+          visitGitDir(dir, worktreeTop, 1, worktreeTopOf(dir));
+          walkModules(join(dir, 'modules'), d + 1);
           return;
         }
         for (const n of names.slice(0, 256)) {
@@ -381,8 +521,26 @@ export function planWorkspaceGitProtection(
     }
   };
 
-  const entries = new Set<string>([join(rootAbs, '.git'), ...gitEntries.map((g) => resolve(g))]);
-  for (const entry of entries) {
+  const queue: string[] = [join(rootAbs, '.git'), ...gitEntries.map((g) => resolve(g))];
+  const queued = new Set<string>(queue);
+  /** Submodules: the `.git` of every gitlink in a protected index is protected too, at any depth. */
+  const enqueueGitlinks = () => {
+    for (const repo of plan.repos) {
+      if (!repo.worktreeTop) continue;
+      const realGitDir = realOrNull(repo.gitDir);
+      if (!realGitDir) continue;
+      const links = readGitIndexGitlinks(join(realGitDir, 'index'), gitHashBytes(realGitDir)) ?? [];
+      for (const l of links.slice(0, MAX_GITLINKS_PER_INDEX)) {
+        const entry = join(repo.worktreeTop, ...l.split('/'), '.git');
+        const anc = realAncestor(entry);
+        if (!anc || !inRoot(anc) || queued.has(entry)) continue;
+        queued.add(entry);
+        queue.push(entry);
+      }
+    }
+  };
+  for (let i = 0; i < queue.length || (enqueueGitlinks(), i < queue.length); i++) {
+    const entry = queue[i];
     let st;
     try {
       st = lstatSync(entry);
@@ -395,8 +553,10 @@ export function planWorkspaceGitProtection(
       return plan;
     }
     if (st.isDirectory()) {
+      plan.gitEntries.push(entry);
       visitGitDir(entry, worktreeTop);
     } else if (st.isFile()) {
+      plan.gitEntries.push(entry);
       // gitfile: `gitdir: <path>` (linked worktree / submodule). The pointer itself is protected.
       addReadOnly(entry);
       const m = /^gitdir:\s*(.+?)\s*$/m.exec(readSmall(entry) ?? '');
@@ -406,12 +566,202 @@ export function planWorkspaceGitProtection(
     for (const d of ['.husky', '.githooks']) addReadOnly(join(worktreeTop, d));
     protectConfigTargets(globalEntries, worktreeTop);
   }
-  if (plan.readOnly.length > maxReadOnly) {
-    plan.refusal = `more than ${maxReadOnly} git paths need read-only protection; refusing rather than protecting only some.`;
+  if (plan.readOnly.length + plan.pinnedDirs.length > maxReadOnly) {
+    plan.refusal = `more than ${maxReadOnly} git paths need protection; refusing rather than protecting only some.`;
   }
   // Parents before children; entries already inside a read-only dir need no bind of their own.
   plan.readOnly.sort((a, b) => a.path.length - b.path.length);
   const dirs = plan.readOnly.filter((r) => r.kind === 'dir').map((r) => r.path);
   plan.readOnly = plan.readOnly.filter((r) => !dirs.some((d) => d !== r.path && insideOrEqual(d, r.path)));
+  plan.pinnedDirs.sort((a, b) => a.length - b.length);
+  plan.pinnedDirs = plan.pinnedDirs.filter((p) => !dirs.some((d) => insideOrEqual(d, p)));
   return plan;
+}
+
+/** Object hash width of a repository (`extensions.objectFormat = sha256` → 32 bytes). */
+function gitHashBytes(gitDirReal: string): number {
+  const cfgs = [join(gitDirReal, 'config')];
+  const common = readSmall(join(gitDirReal, 'commondir'))?.trim();
+  if (common) cfgs.push(join(resolve(gitDirReal, common), 'config'));
+  for (const c of cfgs) {
+    const fmt = parseGitConfig(readSmall(c) ?? '').find((e) => e.section === 'extensions' && e.key === 'objectformat');
+    if (fmt) return fmt.value.toLowerCase() === 'sha256' ? 32 : 20;
+  }
+  return 20;
+}
+
+/**
+ * Paths of the gitlink (submodule, mode 160000) entries of a git index (versions 2-4, split
+ * index included). `null` when the file is missing or cannot be parsed.
+ */
+export function readGitIndexGitlinks(indexPath: string, hashBytes = 20): string[] | null {
+  let buf: Buffer;
+  try {
+    const st = statSync(indexPath);
+    if (!st.isFile() || st.size > MAX_INDEX_BYTES) return null;
+    buf = readFileSync(indexPath);
+  } catch {
+    return null;
+  }
+  const parsed = parseGitIndexGitlinks(buf, hashBytes);
+  if (!parsed) return null;
+  const out = parsed.links;
+  if (parsed.sharedIndex) {
+    // Split index: the shared base lives next to the index.
+    const shared = readGitIndexGitlinks(join(dirname(indexPath), `sharedindex.${parsed.sharedIndex}`), hashBytes);
+    if (shared === null) return null;
+    for (const l of shared) if (!out.includes(l)) out.push(l);
+  }
+  return out;
+}
+
+function parseGitIndexGitlinks(buf: Buffer, hb: number): { links: string[]; sharedIndex?: string } | null {
+  if (buf.length < 12 + hb || buf.toString('latin1', 0, 4) !== 'DIRC') return null;
+  const version = buf.readUInt32BE(4);
+  if (version < 2 || version > 4) return null;
+  const count = buf.readUInt32BE(8);
+  const end = buf.length - hb;
+  const links: string[] = [];
+  let off = 12;
+  let prev: Buffer = Buffer.alloc(0);
+  for (let i = 0; i < count; i++) {
+    const fixed = 40 + hb + 2;
+    if (off + fixed > end) return null;
+    const mode = buf.readUInt32BE(off + 24);
+    const flags = buf.readUInt16BE(off + 40 + hb);
+    const extended = version >= 3 && (flags & 0x4000) !== 0;
+    const head = fixed + (extended ? 2 : 0);
+    let nameStart = off + head;
+    let name: Buffer;
+    if (version === 4) {
+      // Prefix-compressed path: varint (bytes to strip from the previous path) + NUL-terminated suffix.
+      let c = buf[nameStart++];
+      if (c === undefined) return null;
+      let strip = c & 127;
+      while (c & 128) {
+        c = buf[nameStart++];
+        if (c === undefined) return null;
+        strip = ((strip + 1) << 7) + (c & 127);
+      }
+      const nul = buf.indexOf(0, nameStart);
+      if (nul < 0 || nul > end || strip > prev.length) return null;
+      name = Buffer.concat([prev.subarray(0, prev.length - strip), buf.subarray(nameStart, nul)]);
+      off = nul + 1;
+    } else {
+      const nul = buf.indexOf(0, nameStart);
+      if (nul < 0 || nul > end) return null;
+      name = buf.subarray(nameStart, nul);
+      off += (head + name.length + 8) & ~7;
+    }
+    prev = name;
+    if ((mode & 0o170000) === 0o160000) links.push(name.toString('utf8'));
+  }
+  // Extensions: 4-byte signature + 4-byte size. `link` = split index (shared index hash first).
+  let sharedIndex: string | undefined;
+  while (off + 8 <= end) {
+    const sig = buf.toString('latin1', off, off + 4);
+    const size = buf.readUInt32BE(off + 4);
+    if (sig === 'link' && size >= hb) {
+      const h = buf.subarray(off + 8, off + 8 + hb);
+      if (h.some((b) => b !== 0)) sharedIndex = h.toString('hex');
+    }
+    off += 8 + size;
+  }
+  return { links, ...(sharedIndex ? { sharedIndex } : {}) };
+}
+
+export interface WorkspaceGitAuditResult {
+  /** New git metadata created during the run, renamed out of git's reach. */
+  quarantined: Array<{ path: string; movedTo: string; reason: string }>;
+  /** Things the audit could not check or move (fail-open is reported, never silent). */
+  problems: string[];
+}
+
+/** Suffix of quarantined git metadata (`.git.agent-os-quarantined-<ms>`); git never reads it. */
+export const SANDBOX_GIT_QUARANTINE_SUFFIX = '.agent-os-quarantined';
+
+/**
+ * Post-run audit for `metadata`-mode plans (a mount namespace cannot stop a sandboxed command
+ * from creating new entries in a writable tree). Renames, out of git's reach:
+ *  - any `.git` (dir, gitfile or symlink) that the plan did not protect — found by the bounded
+ *    workspace `gitEntries` scan given here and by the gitlinks of every protected index (a new
+ *    gitlink to a planted nested repository makes the host's `git status` run that repository's
+ *    `core.fsmonitor`);
+ *  - a new `commondir` / `config.worktree` / `gitdir` / `hooks` / `info` in a protected git dir
+ *    (`commondir` redirects the whole repository config).
+ */
+export function auditWorkspaceGitAfterRun(
+  plan: WorkspaceGitProtectionPlan,
+  scannedGitEntries: readonly string[],
+  now: () => number = Date.now,
+): WorkspaceGitAuditResult {
+  const result: WorkspaceGitAuditResult = { quarantined: [], problems: [] };
+  if (plan.mode !== 'metadata') return result;
+  const known = new Set(plan.gitEntries.map((p) => resolve(p)));
+  const isProtected = (p: string) =>
+    plan.readOnly.some((r) => (r.kind === 'dir' ? insideOrEqual(resolve(r.path), p) : resolve(r.path) === p));
+  const quarantine = (p: string, reason: string) => {
+    const movedTo = `${p}${SANDBOX_GIT_QUARANTINE_SUFFIX}-${now()}`;
+    try {
+      renameSync(p, movedTo);
+      result.quarantined.push({ path: p, movedTo, reason });
+    } catch (err) {
+      result.problems.push(`could not quarantine ${p} (${reason}): ${(err as Error).message}`);
+    }
+  };
+  const exists = (p: string) => {
+    try {
+      lstatSync(p);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const candidates = new Set<string>(scannedGitEntries.map((p) => resolve(p)));
+  for (const repo of plan.repos) {
+    if (!repo.worktreeTop) continue;
+    const links = readGitIndexGitlinks(join(repo.gitDir, 'index'), gitHashBytes(repo.gitDir));
+    if (links === null) {
+      if (exists(join(repo.gitDir, 'index'))) result.problems.push(`index of ${repo.gitDir} could not be parsed; its gitlinks were not audited`);
+      continue;
+    }
+    for (const l of links.slice(0, MAX_GITLINKS_PER_INDEX)) candidates.add(join(repo.worktreeTop, ...l.split('/'), '.git'));
+  }
+  for (const c of candidates) {
+    if (known.has(c) || !exists(c)) continue;
+    quarantine(c, 'git repository created inside the sandbox');
+  }
+  for (const repo of plan.repos) {
+    if (repo.whole) continue;
+    for (const n of [...GIT_DIR_METADATA_FILES, ...GIT_DIR_METADATA_DIRS]) {
+      const p = join(repo.gitDir, n);
+      if (!isProtected(resolve(p)) && exists(p)) quarantine(p, `${n} created inside a protected git dir during the run`);
+    }
+  }
+  return result;
+}
+
+/** Seatbelt regex literal escaping (path → POSIX ERE inside `#"…"`). */
+export function seatbeltRegexEscape(p: string): string {
+  return p.replace(/[.^$|()[\]{}*+?\\]/g, (c) => `\\${c}`).replace(/"/g, '\\"');
+}
+
+/**
+ * Seatbelt `(deny file-write* (regex #"…"))` patterns for `metadata` mode (mirrored by the Rust
+ * planner). Seatbelt checks the path of every create / rename / unlink, so unlike a mount
+ * namespace it can refuse NEW entries: no `.git` may be created, renamed or replaced anywhere
+ * under the root, and no `config` / `config.worktree` / `commondir` / `gitdir` / `hooks/` /
+ * `info/` may be written in any git dir (top level, nested, `.git/modules/**`,
+ * `.git/worktrees/*`), nor anything under `.husky` / `.githooks`. Objects, refs, the index,
+ * `HEAD`, logs, `packed-refs`, `COMMIT_EDITMSG` and `ORIG_HEAD` stay writable.
+ */
+export function seatbeltGitMetadataDenyWriteRegexes(root: string): string[] {
+  const r = seatbeltRegexEscape(root.replace(/\\/g, '/').replace(/\/+$/, ''));
+  const gitDir = `^${r}(/.*)?/\\.git(/(modules|worktrees)/.+)?`;
+  return [
+    `^${r}(/.*)?/\\.git$`,
+    `${gitDir}/(config|config\\.worktree|commondir|gitdir)$`,
+    `${gitDir}/(hooks|info)(/.*)?$`,
+    `^${r}(/.*)?/\\.(husky|githooks)(/.*)?$`,
+  ];
 }
