@@ -408,8 +408,799 @@ def _validate_messages(messages: Any, lineno: int) -> List[Dict[str, str]]:
     return out
 
 
+# ---------------------------------------------------------------------------------------------
+# GRPO verifiers (deterministic, per completion). Pure functions: no torch needed.
+# ---------------------------------------------------------------------------------------------
+
+# Verifiers that score a sampled completion inside this worker. Must match
+# FORGE_GRPO_COMPLETION_VERIFIER_IDS in packages/forge/src/grpo-verifiers.ts.
+GRPO_COMPLETION_VERIFIERS = ("exact-answer", "regex-full-match", "json-schema", "python-unit-tests", "smt-unsat")
+# Workspace / provenance verifiers (loop criteria, CI checks): they record how an outcome was
+# verified when it was captured but cannot score a new completion here, so GRPO refuses them.
+GRPO_PROVENANCE_VERIFIERS = (
+    "command-exit-zero",
+    "gate-skill-pass",
+    "assertion-expr-exit-zero",
+    "human-review-approved",
+    "unit-test-exit-zero",
+    "typecheck-strict-zero",
+    "lint-check-zero",
+    "schema-json-valid",
+    "invariant-property-pass",
+    "tool-call-qual-20",
+)
+CODE_EXECUTING_VERIFIERS = ("python-unit-tests",)
+SMT_PLACEHOLDER = "{{completion}}"
+MAX_VERIFIER_ASSERTION_CHARS = 64 * 1024
+MAX_SCORED_COMPLETION_CHARS = 64 * 1024
+DEFAULT_UNIT_TEST_TIMEOUT_S = 10
+DEFAULT_SMT_TIMEOUT_S = 10
+_JSON_SCHEMA_TYPES = ("string", "number", "integer", "boolean", "object", "array", "null")
+_JSON_SCHEMA_ANNOTATIONS = ("$schema", "$id", "title", "description", "default", "examples", "$comment")
+_JSON_SCHEMA_KEYWORDS = (
+    "type", "enum", "const", "properties", "required", "additionalProperties", "items", "minItems",
+    "maxItems", "uniqueItems", "minLength", "maxLength", "pattern", "minimum", "maximum",
+    "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "minProperties", "maxProperties",
+    "anyOf", "allOf", "oneOf", "not",
+)
+
+
+def validate_verifier_row(verifier_id: str, assertions: List[str], lineno: int) -> None:
+    """Load-time validation of a GRPO row's verifier and its arguments (fail closed)."""
+    if verifier_id in GRPO_PROVENANCE_VERIFIERS:
+        raise WorkerError(
+            "dataset_error",
+            f"line {lineno}: verifier {verifier_id!r} records how a workspace outcome was verified; "
+            "it cannot score a sampled completion in the training worker",
+        )
+    if verifier_id not in GRPO_COMPLETION_VERIFIERS:
+        raise WorkerError("dataset_error", f"line {lineno}: unknown GRPO verifier {verifier_id!r}")
+    if len(assertions) != 1 or not assertions[0].strip():
+        raise WorkerError("dataset_error", f"line {lineno}: verifier {verifier_id!r} needs exactly one non-empty expectedAssertions entry")
+    arg = assertions[0]
+    if len(arg) > MAX_VERIFIER_ASSERTION_CHARS:
+        raise WorkerError("dataset_error", f"line {lineno}: verifier argument too large")
+    if verifier_id == "regex-full-match":
+        try:
+            re.compile(arg)
+        except re.error as exc:
+            raise WorkerError("dataset_error", f"line {lineno}: invalid regex-full-match pattern ({exc})") from exc
+    elif verifier_id == "json-schema":
+        try:
+            schema = json.loads(arg)
+        except ValueError as exc:
+            raise WorkerError("dataset_error", f"line {lineno}: json-schema argument is not JSON ({exc})") from exc
+        problem = json_schema_definition_error(schema)
+        if problem:
+            raise WorkerError("dataset_error", f"line {lineno}: unsupported JSON schema ({problem})")
+    elif verifier_id == "smt-unsat":
+        if arg.count(SMT_PLACEHOLDER) != 1:
+            raise WorkerError("dataset_error", f"line {lineno}: smt-unsat template needs exactly one {SMT_PLACEHOLDER} placeholder")
+        if len(re.findall(r"\(\s*check-sat\s*\)", arg)) != 1:
+            raise WorkerError("dataset_error", f"line {lineno}: smt-unsat template needs exactly one (check-sat)")
+
+
+def completion_text(completion: Any) -> str:
+    """Text of one trl completion: a string, or a conversational list of message dicts."""
+    if isinstance(completion, str):
+        text = completion
+    elif isinstance(completion, dict):
+        text = str(completion.get("content", ""))
+    elif isinstance(completion, list):
+        text = "".join(
+            str(m.get("content", "")) for m in completion if isinstance(m, dict) and m.get("role", "assistant") == "assistant"
+        )
+    else:
+        text = "" if completion is None else str(completion)
+    return text[:MAX_SCORED_COMPLETION_CHARS]
+
+
+def extract_code_block(text: str, languages: "tuple[str, ...]" = ()) -> str:
+    """The last fenced code block (optionally of the given languages), else the whole text."""
+    blocks = re.findall(r"```([A-Za-z0-9_+-]*)[ \t]*\n(.*?)```", text, flags=re.DOTALL)
+    if languages:
+        tagged = [b for lang, b in blocks if lang.lower() in languages]
+        if tagged:
+            return tagged[-1]
+    if blocks:
+        return blocks[-1][1]
+    return text
+
+
+def _balanced_braces(text: str, start: int) -> Optional[str]:
+    depth = 0
+    for i in range(start, len(text)):
+        ch = text[i]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start + 1 : i]
+    return None
+
+
+def extract_final_answer(text: str) -> str:
+    """Final answer of a completion: last ``\\boxed{...}``, else last ``Answer:`` line, else last line."""
+    t = text.strip()
+    idx = t.rfind("\\boxed{")
+    if idx != -1:
+        inner = _balanced_braces(t, idx + len("\\boxed"))
+        if inner is not None:
+            return inner
+    matches = list(re.finditer(r"(?im)^\s*(?:\*\*)?(?:final\s+answer|answer)\s*[:=]?\s*(?:\*\*)?\s*[:=]\s*(?:\*\*)?\s*(.+?)\s*$", t))
+    if matches:
+        return matches[-1].group(1)
+    lines = [ln for ln in t.splitlines() if ln.strip()]
+    return lines[-1] if lines else ""
+
+
+def normalize_answer(value: str) -> str:
+    s = value.strip()
+    for _ in range(3):
+        s = s.strip().strip("$").strip("`").strip()
+        if s.startswith("**") and s.endswith("**") and len(s) >= 4:
+            s = s[2:-2]
+    s = s.rstrip(".").strip()
+    s = " ".join(s.split()).casefold()
+    numeric = s.replace(",", "")
+    if re.fullmatch(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?", numeric):
+        from decimal import Decimal, InvalidOperation  # noqa: PLC0415
+
+        try:
+            d = Decimal(numeric)
+            if d.is_finite():
+                return format(d.normalize(), "f") if abs(d.adjusted()) <= 50 else str(d.normalize())
+        except InvalidOperation:
+            pass
+    return s
+
+
+def verify_exact_answer(completion: str, expected: str) -> float:
+    answer = extract_final_answer(completion)
+    return 1.0 if answer.strip() and normalize_answer(answer) == normalize_answer(expected) else 0.0
+
+
+def verify_regex_full_match(completion: str, pattern: str) -> float:
+    try:
+        return 1.0 if re.fullmatch(pattern, completion.strip()) is not None else 0.0
+    except re.error:
+        return 0.0
+
+
+def json_schema_definition_error(schema: Any, path: str = "$") -> Optional[str]:
+    """Checks a schema uses only the supported keyword subset (unknown keywords fail closed)."""
+    if isinstance(schema, bool):
+        return None
+    if not isinstance(schema, dict):
+        return f"{path}: schema must be an object or boolean"
+    for key, value in schema.items():
+        if key in _JSON_SCHEMA_ANNOTATIONS:
+            continue
+        if key not in _JSON_SCHEMA_KEYWORDS:
+            return f"{path}: unsupported keyword {key!r}"
+        if key == "type":
+            types = value if isinstance(value, list) else [value]
+            if not types or not all(t in _JSON_SCHEMA_TYPES for t in types):
+                return f"{path}.type: invalid type {value!r}"
+        elif key in ("properties",):
+            if not isinstance(value, dict):
+                return f"{path}.properties must be an object"
+            for prop, sub in value.items():
+                err = json_schema_definition_error(sub, f"{path}.properties.{prop}")
+                if err:
+                    return err
+        elif key in ("items", "not") or (key == "additionalProperties" and not isinstance(value, bool)):
+            err = json_schema_definition_error(value, f"{path}.{key}")
+            if err:
+                return err
+        elif key in ("anyOf", "allOf", "oneOf"):
+            if not isinstance(value, list) or not value:
+                return f"{path}.{key} must be a non-empty array"
+            for i, sub in enumerate(value):
+                err = json_schema_definition_error(sub, f"{path}.{key}[{i}]")
+                if err:
+                    return err
+        elif key == "required":
+            if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+                return f"{path}.required must be a string array"
+        elif key == "enum":
+            if not isinstance(value, list) or not value:
+                return f"{path}.enum must be a non-empty array"
+        elif key == "pattern":
+            if not isinstance(value, str):
+                return f"{path}.pattern must be a string"
+            try:
+                re.compile(value)
+            except re.error as exc:
+                return f"{path}.pattern invalid ({exc})"
+        elif key in ("minItems", "maxItems", "minLength", "maxLength", "minProperties", "maxProperties"):
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                return f"{path}.{key} must be a non-negative integer"
+        elif key in ("minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf"):
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+                return f"{path}.{key} must be a finite number"
+            if key == "multipleOf" and float(value) <= 0:
+                return f"{path}.multipleOf must be > 0"
+        elif key == "uniqueItems":
+            if not isinstance(value, bool):
+                return f"{path}.uniqueItems must be a boolean"
+    return None
+
+
+def _json_type_ok(value: Any, t: str) -> bool:
+    if t == "null":
+        return value is None
+    if t == "boolean":
+        return isinstance(value, bool)
+    if t == "integer":
+        return not isinstance(value, bool) and (isinstance(value, int) or (isinstance(value, float) and value.is_integer()))
+    if t == "number":
+        return not isinstance(value, bool) and isinstance(value, (int, float))
+    if t == "string":
+        return isinstance(value, str)
+    if t == "array":
+        return isinstance(value, list)
+    if t == "object":
+        return isinstance(value, dict)
+    return False
+
+
+def _json_equal(a: Any, b: Any) -> bool:
+    if isinstance(a, bool) or isinstance(b, bool):
+        return type(a) is type(b) and a == b
+    return a == b
+
+
+def json_schema_validate(instance: Any, schema: Any) -> bool:
+    """Validates ``instance`` against the supported JSON Schema subset (stdlib only)."""
+    if schema is True:
+        return True
+    if schema is False or not isinstance(schema, dict):
+        return False
+    if "type" in schema:
+        types = schema["type"] if isinstance(schema["type"], list) else [schema["type"]]
+        if not any(_json_type_ok(instance, t) for t in types):
+            return False
+    if "enum" in schema and not any(_json_equal(instance, e) for e in schema["enum"]):
+        return False
+    if "const" in schema and not _json_equal(instance, schema["const"]):
+        return False
+    if isinstance(instance, str):
+        if "minLength" in schema and len(instance) < schema["minLength"]:
+            return False
+        if "maxLength" in schema and len(instance) > schema["maxLength"]:
+            return False
+        if "pattern" in schema and re.search(schema["pattern"], instance) is None:
+            return False
+    if not isinstance(instance, bool) and isinstance(instance, (int, float)):
+        if "minimum" in schema and instance < schema["minimum"]:
+            return False
+        if "maximum" in schema and instance > schema["maximum"]:
+            return False
+        if "exclusiveMinimum" in schema and instance <= schema["exclusiveMinimum"]:
+            return False
+        if "exclusiveMaximum" in schema and instance >= schema["exclusiveMaximum"]:
+            return False
+        if "multipleOf" in schema:
+            q = instance / schema["multipleOf"]
+            if not math.isfinite(q) or abs(q - round(q)) > 1e-9:
+                return False
+    if isinstance(instance, list):
+        if "minItems" in schema and len(instance) < schema["minItems"]:
+            return False
+        if "maxItems" in schema and len(instance) > schema["maxItems"]:
+            return False
+        if schema.get("uniqueItems") is True:
+            seen = [json.dumps(v, sort_keys=True) for v in instance]
+            if len(set(seen)) != len(seen):
+                return False
+        if "items" in schema and not all(json_schema_validate(v, schema["items"]) for v in instance):
+            return False
+    if isinstance(instance, dict):
+        props = schema.get("properties", {})
+        if any(r not in instance for r in schema.get("required", [])):
+            return False
+        if "minProperties" in schema and len(instance) < schema["minProperties"]:
+            return False
+        if "maxProperties" in schema and len(instance) > schema["maxProperties"]:
+            return False
+        for key, value in instance.items():
+            if key in props:
+                if not json_schema_validate(value, props[key]):
+                    return False
+            elif "additionalProperties" in schema and not json_schema_validate(value, schema["additionalProperties"]):
+                return False
+    if "allOf" in schema and not all(json_schema_validate(instance, s) for s in schema["allOf"]):
+        return False
+    if "anyOf" in schema and not any(json_schema_validate(instance, s) for s in schema["anyOf"]):
+        return False
+    if "oneOf" in schema and sum(1 for s in schema["oneOf"] if json_schema_validate(instance, s)) != 1:
+        return False
+    if "not" in schema and json_schema_validate(instance, schema["not"]):
+        return False
+    return True
+
+
+def verify_json_schema(completion: str, schema_text: str) -> float:
+    text = completion.strip()
+    fenced = re.fullmatch(r"```(?:json)?[ \t]*\n(.*?)\n?```", text, flags=re.DOTALL)
+    if fenced:
+        text = fenced.group(1).strip()
+
+    def _reject_constant(name: str) -> Any:
+        raise ValueError(f"non-standard JSON constant {name}")
+
+    try:
+        instance = json.loads(text, parse_constant=_reject_constant)
+        schema = json.loads(schema_text)
+    except ValueError:
+        return 0.0
+    if json_schema_definition_error(schema):
+        return 0.0
+    return 1.0 if json_schema_validate(instance, schema) else 0.0
+
+
+def is_single_smt_term(term: str) -> bool:
+    """True iff ``term`` is exactly one balanced SMT-LIB S-expression (atom or list).
+
+    Comments (``;``) are refused so a completion cannot comment out the rest of the template line,
+    and a term that closes more parentheses than it opens (escaping its slot) is refused.
+    """
+    t = term.strip()
+    if not t or len(t) > MAX_SCORED_COMPLETION_CHARS:
+        return False
+    depth = 0
+    datums = 0
+    i = 0
+    n = len(t)
+    in_atom = False
+    while i < n:
+        ch = t[i]
+        if ch == ";":
+            return False
+        if ch == '"':
+            if depth == 0:
+                datums += 1
+            i += 1
+            while i < n:
+                if t[i] == '"':
+                    if i + 1 < n and t[i + 1] == '"':
+                        i += 2
+                        continue
+                    break
+                i += 1
+            if i >= n:
+                return False
+            in_atom = False
+        elif ch == "|":
+            if depth == 0:
+                datums += 1
+            j = t.find("|", i + 1)
+            if j == -1 or "\\" in t[i + 1 : j]:
+                return False
+            i = j
+            in_atom = False
+        elif ch == "(":
+            if depth == 0:
+                datums += 1
+            depth += 1
+            in_atom = False
+        elif ch == ")":
+            depth -= 1
+            if depth < 0:
+                return False
+            in_atom = False
+        elif ch.isspace():
+            in_atom = False
+        else:
+            if depth == 0 and not in_atom:
+                datums += 1
+            in_atom = True
+        i += 1
+    return depth == 0 and datums == 1
+
+
+def minimal_verifier_env() -> Dict[str, str]:
+    """Scrubbed environment for verifier subprocesses: no proxies, credentials or user config."""
+    env: Dict[str, str] = {
+        "PATH": "/usr/bin:/bin" if os.name == "posix" else os.environ.get("PATH", ""),
+        "LANG": "C.UTF-8",
+        "LC_ALL": "C.UTF-8",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONHASHSEED": "0",
+        "PYTHONIOENCODING": "utf-8",
+        "NO_PROXY": "*",
+    }
+    if os.name == "nt":
+        for key in ("SystemRoot", "SYSTEMROOT", "TEMP", "TMP"):
+            if os.environ.get(key):
+                env[key] = os.environ[key]
+    return env
+
+
+def _posix_limits(cpu_seconds: int, memory_bytes: int) -> Any:
+    def _apply() -> None:
+        import resource  # noqa: PLC0415
+
+        for name, value in (
+            ("RLIMIT_CPU", (cpu_seconds, cpu_seconds + 1)),
+            ("RLIMIT_AS", (memory_bytes, memory_bytes)),
+            ("RLIMIT_FSIZE", (16 * 1024 * 1024, 16 * 1024 * 1024)),
+            ("RLIMIT_NOFILE", (256, 256)),
+            ("RLIMIT_CORE", (0, 0)),
+        ):
+            lim = getattr(resource, name, None)
+            if lim is None:
+                continue
+            try:
+                resource.setrlimit(lim, value)
+            except (ValueError, OSError):
+                pass
+
+    return _apply
+
+
+def _kill_tree(proc: "subprocess.Popen[str]") -> None:
+    try:
+        if os.name == "posix":
+            os.killpg(proc.pid, signal.SIGKILL)
+        else:
+            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True, check=False)
+    except (OSError, ProcessLookupError):
+        pass
+    try:
+        proc.kill()
+    except OSError:
+        pass
+
+
+def run_bounded(argv: List[str], stdin_text: str, timeout_s: float, cwd: Optional[str], limits: Any = None) -> "tuple[Optional[int], str, str]":
+    """Runs argv with a hard timeout (whole process group killed), a scrubbed env and no shell."""
+    kwargs: Dict[str, Any] = {
+        "stdin": subprocess.PIPE,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "cwd": cwd,
+        "env": minimal_verifier_env(),
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+    }
+    if os.name == "posix":
+        kwargs["start_new_session"] = True
+        if limits is not None:
+            kwargs["preexec_fn"] = limits
+    else:
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    try:
+        proc = subprocess.Popen(argv, **kwargs)  # noqa: S603 - fixed argv, no shell
+    except OSError as exc:
+        return None, "", f"spawn failed: {exc}"
+    try:
+        out, err = proc.communicate(stdin_text, timeout=timeout_s)
+        return proc.returncode, out or "", err or ""
+    except subprocess.TimeoutExpired:
+        _kill_tree(proc)
+        try:
+            proc.communicate(timeout=2)
+        except Exception:  # noqa: BLE001
+            pass
+        return None, "", "timeout"
+
+
+_UNIT_TEST_RUNNER = r'''
+import io, os, sys, unittest
+
+
+def _main():
+    nonce = sys.stdin.readline().strip()
+    try:
+        sys.stdin.close()
+    except Exception:
+        pass
+    here = os.path.dirname(os.path.abspath(__file__))
+    sys.path.insert(0, here)
+    real_out = sys.__stdout__
+    sys.stdout = io.StringIO()
+    try:
+        suite = unittest.defaultTestLoader.loadTestsFromName("test_solution")
+        result = unittest.TextTestRunner(stream=io.StringIO(), verbosity=0).run(suite)
+        ran = result.testsRun - len(result.skipped)
+        ok = ran > 0 and result.wasSuccessful() and not result.unexpectedSuccesses
+    except BaseException:
+        ok, ran = False, 0
+    real_out.write("FORGE_VERIFIER_RESULT %s %s %d\n" % (nonce, "PASS" if ok else "FAIL", ran))
+    real_out.flush()
+    os._exit(0 if ok else 1)
+
+
+_main()
+'''
+
+
+def _sandbox_python() -> str:
+    return os.path.realpath(sys.executable)
+
+
+def bwrap_argv(bwrap: str, work_dir: str, inner: List[str]) -> List[str]:
+    """bubblewrap prefix: no network, no host filesystem except a read-only runtime, one rw dir."""
+    argv = [
+        bwrap, "--unshare-all", "--die-with-parent", "--new-session",
+        "--ro-bind", "/usr", "/usr",
+        "--ro-bind-try", "/lib", "/lib", "--ro-bind-try", "/lib64", "/lib64", "--ro-bind-try", "/bin", "/bin",
+        "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
+    ]
+    prefix = os.path.realpath(sys.base_prefix)
+    if not prefix.startswith("/usr/") and prefix != "/usr":
+        argv += ["--ro-bind", prefix, prefix]
+    exe_dir = os.path.dirname(_sandbox_python())
+    if not exe_dir.startswith("/usr/") and not exe_dir.startswith(prefix):
+        argv += ["--ro-bind", exe_dir, exe_dir]
+    argv += ["--bind", work_dir, "/work", "--chdir", "/work", "--clearenv",
+             "--setenv", "PATH", "/usr/bin:/bin", "--setenv", "PYTHONDONTWRITEBYTECODE", "1",
+             "--setenv", "LANG", "C.UTF-8", "--"]
+    return argv + inner
+
+
+class VerifierRuntime:
+    """Scores completions with the approved deterministic verifiers under an explicit policy.
+
+    ``policy`` keys: ``code_sandbox`` (``bwrap`` = required bubblewrap jail, default; ``rlimits`` =
+    operator opt-in to process limits without a namespace jail), ``z3_path``,
+    ``unit_test_timeout_s``, ``smt_timeout_s``.
+    """
+
+    def __init__(self, policy: Optional[Dict[str, Any]] = None) -> None:
+        policy = policy or {}
+        sandbox = policy.get("code_sandbox", "bwrap")
+        if sandbox not in ("bwrap", "rlimits"):
+            raise WorkerError("config_error", "verifier_policy.code_sandbox must be 'bwrap' or 'rlimits'")
+        self.code_sandbox = sandbox
+        self.z3_path = policy.get("z3_path") if isinstance(policy.get("z3_path"), str) and policy.get("z3_path") else None
+        self.unit_test_timeout_s = int(policy.get("unit_test_timeout_s") or DEFAULT_UNIT_TEST_TIMEOUT_S)
+        self.smt_timeout_s = int(policy.get("smt_timeout_s") or DEFAULT_SMT_TIMEOUT_S)
+        self.bwrap_path = policy.get("bwrap_path") if isinstance(policy.get("bwrap_path"), str) else None
+        self._z3_checked: Optional[str] = None
+
+    # -- availability -----------------------------------------------------------------------
+
+    def resolve_z3(self) -> Optional[str]:
+        cand = self.z3_path or shutil.which("z3")
+        if not cand:
+            return None
+        rc, out, _err = run_bounded([cand, "-version"], "", 10, None)
+        return cand if rc == 0 and "Z3" in out.upper() else None
+
+    def resolve_bwrap(self) -> Optional[str]:
+        if not sys.platform.startswith("linux"):
+            return None
+        cand = self.bwrap_path or shutil.which("bwrap")
+        if not cand:
+            return None
+        import tempfile  # noqa: PLC0415
+
+        with tempfile.TemporaryDirectory(prefix="forge-bwrap-probe-") as d:
+            rc, out, _err = run_bounded(bwrap_argv(cand, d, [_sandbox_python(), "-I", "-c", "print('ok')"]), "", 20, d)
+        return cand if rc == 0 and out.strip() == "ok" else None
+
+    def unavailable_reason(self, verifier_id: str) -> Optional[str]:
+        """Why a verifier cannot run here (``None`` when it can). Never falls back to the host."""
+        if verifier_id == "smt-unsat":
+            if self._z3_checked is None:
+                self._z3_checked = self.resolve_z3() or ""
+            if not self._z3_checked:
+                return "smt-unsat needs the z3 solver (set AGENT_OS_FORGE_Z3_BIN or put z3 on PATH)"
+        if verifier_id in CODE_EXECUTING_VERIFIERS:
+            if self.code_sandbox == "bwrap":
+                if self.bwrap_path is None or not getattr(self, "_bwrap_ok", False):
+                    found = self.resolve_bwrap()
+                    self._bwrap_ok = found is not None
+                    self.bwrap_path = found or self.bwrap_path
+                if not getattr(self, "_bwrap_ok", False):
+                    return (
+                        f"{verifier_id} executes completions and the policy requires a bubblewrap sandbox, "
+                        "which is unavailable on this machine (Linux + bwrap with user namespaces). "
+                        "Set AGENT_OS_FORGE_CODE_VERIFIER_SANDBOX=rlimits to accept process limits only."
+                    )
+            elif os.name != "posix":
+                return f"{verifier_id} needs POSIX resource limits under the 'rlimits' policy; unavailable on {sys.platform}"
+        return None
+
+    def preflight(self, verifier_ids: "set[str]") -> None:
+        for vid in sorted(verifier_ids):
+            if vid not in GRPO_COMPLETION_VERIFIERS:
+                raise WorkerError("dataset_error", f"unknown GRPO verifier {vid!r}")
+            reason = self.unavailable_reason(vid)
+            if reason:
+                raise Unsupported(f"GRPO verifier unavailable: {reason}")
+
+    # -- scoring ----------------------------------------------------------------------------
+
+    def run_python_unit_tests(self, completion: str, test_source: str) -> float:
+        import secrets  # noqa: PLC0415
+        import tempfile  # noqa: PLC0415
+
+        code = extract_code_block(completion, ("python", "py", "python3"))
+        nonce = secrets.token_hex(16)
+        with tempfile.TemporaryDirectory(prefix="forge-verify-") as d:
+            for name, content in (("solution.py", code), ("test_solution.py", test_source), ("_forge_runner.py", _UNIT_TEST_RUNNER)):
+                with open(os.path.join(d, name), "w", encoding="utf-8") as fh:
+                    fh.write(content)
+            limits = _posix_limits(self.unit_test_timeout_s + 1, 1024 * 1024 * 1024) if os.name == "posix" else None
+            if self.code_sandbox == "bwrap":
+                if self.unavailable_reason("python-unit-tests"):
+                    return 0.0
+                argv = bwrap_argv(self.bwrap_path or "bwrap", d, [_sandbox_python(), "-I", "-B", "/work/_forge_runner.py"])
+            else:
+                if os.name != "posix":
+                    return 0.0
+                argv = [_sandbox_python(), "-I", "-B", os.path.join(d, "_forge_runner.py")]
+            rc, out, _err = run_bounded(argv, nonce + "\n", self.unit_test_timeout_s, d, limits)
+        lines = [ln for ln in out.splitlines() if ln.strip()]
+        if rc != 0 or not lines:
+            return 0.0
+        parts = lines[-1].split()
+        ok = len(parts) == 4 and parts[0] == "FORGE_VERIFIER_RESULT" and parts[1] == nonce and parts[2] == "PASS" and parts[3].isdigit() and int(parts[3]) > 0
+        return 1.0 if ok else 0.0
+
+    def run_smt_unsat(self, completion: str, template: str) -> float:
+        z3 = self._z3_checked if self._z3_checked else self.resolve_z3()
+        if not z3:
+            return 0.0
+        term = extract_code_block(completion, ("smt2", "smt", "smtlib", "lisp")).strip()
+        if not is_single_smt_term(term) or template.count(SMT_PLACEHOLDER) != 1:
+            return 0.0
+        script = template.replace(SMT_PLACEHOLDER, term)
+        rc, out, _err = run_bounded([z3, "-smt2", "-in", f"-T:{self.smt_timeout_s}"], script, self.smt_timeout_s + 5, None)
+        return 1.0 if rc is not None and out.strip() == "unsat" else 0.0
+
+    def score(self, verifier_id: str, completion: Any, assertions: List[str]) -> float:
+        text = completion_text(completion)
+        if not isinstance(assertions, list) or len(assertions) != 1 or not isinstance(assertions[0], str):
+            return 0.0
+        arg = assertions[0]
+        if verifier_id == "exact-answer":
+            return verify_exact_answer(text, arg)
+        if verifier_id == "regex-full-match":
+            return verify_regex_full_match(text, arg)
+        if verifier_id == "json-schema":
+            return verify_json_schema(text, arg)
+        if verifier_id == "python-unit-tests":
+            return self.run_python_unit_tests(text, arg)
+        if verifier_id == "smt-unsat":
+            return self.run_smt_unsat(text, arg)
+        raise WorkerError("dataset_error", f"unknown GRPO verifier {verifier_id!r}")
+
+
+class RewardVarianceGuard:
+    """Fails GRPO when rewards carry no learning signal.
+
+    GRPO's advantage is ``reward - mean(group)``: when every completion of every prompt group gets
+    the same reward, the policy gradient is exactly zero. ``observe`` raises ``no_learning_signal``
+    after ``patience`` consecutive reward batches with zero spread in every group;
+    ``assert_learning_signal`` raises at the end of a run that never had any spread.
+    """
+
+    def __init__(self, num_generations: int, patience: int) -> None:
+        self.num_generations = max(2, int(num_generations))
+        self.patience = max(0, int(patience))
+        self.batches = 0
+        self.consecutive_flat = 0
+        self.signal_batches = 0
+
+    def _groups(self, keys: Optional[List[str]], rewards: List[float]) -> List[List[float]]:
+        if keys and len(keys) == len(rewards):
+            grouped: Dict[str, List[float]] = {}
+            for k, r in zip(keys, rewards):
+                grouped.setdefault(k, []).append(r)
+            return list(grouped.values())
+        g = self.num_generations
+        return [rewards[i : i + g] for i in range(0, len(rewards), g)]
+
+    def observe(self, keys: Optional[List[str]], rewards: List[float]) -> bool:
+        groups = self._groups(keys, rewards)
+        has_signal = any(len(v) >= 2 and (max(v) - min(v)) > 1e-12 for v in groups)
+        self.batches += 1
+        if has_signal:
+            self.signal_batches += 1
+            self.consecutive_flat = 0
+        else:
+            self.consecutive_flat += 1
+            if self.patience and self.consecutive_flat >= self.patience:
+                raise WorkerError(
+                    "no_learning_signal",
+                    f"GRPO reward spread was zero in every prompt group for {self.consecutive_flat} consecutive "
+                    "reward batches (zero advantage, zero policy gradient); refusing to report a trained model",
+                )
+        return has_signal
+
+    def assert_learning_signal(self) -> None:
+        if self.signal_batches == 0:
+            raise WorkerError(
+                "no_learning_signal",
+                f"GRPO rewards never differed within any prompt group across {self.batches} reward batches; "
+                "the run produced no policy gradient",
+            )
+
+
+def _prompt_key(prompt: Any) -> str:
+    return prompt if isinstance(prompt, str) else json.dumps(prompt, sort_keys=True, default=str)
+
+
+def make_grpo_reward(runtime: VerifierRuntime, guard: RewardVarianceGuard) -> Any:
+    """trl reward function: per-completion deterministic verifier scores + the variance guard."""
+
+    def forge_verifier_reward(
+        prompts: Optional[List[Any]] = None,
+        completions: Optional[List[Any]] = None,
+        verifier_id: Optional[List[str]] = None,
+        expected_assertions: Optional[List[List[str]]] = None,
+        **_: Any,
+    ) -> List[float]:
+        comps = list(completions or [])
+        if not verifier_id or not expected_assertions or len(verifier_id) != len(comps) or len(expected_assertions) != len(comps):
+            raise WorkerError("training_error", "GRPO reward received completions without matching verifier columns")
+        scores = [runtime.score(verifier_id[i], comps[i], expected_assertions[i]) for i in range(len(comps))]
+        keys = [_prompt_key(p) for p in prompts] if prompts is not None and len(prompts) == len(comps) else None
+        guard.observe(keys, scores)
+        return scores
+
+    forge_verifier_reward.__name__ = "forge_verifier_reward"
+    return forge_verifier_reward
+
+
+GRPO_STATIC_REWARD_KEYS = ("reward", "reward_score", "rewardScore")
+
+
+def classify_row(obj: Any, lineno: int) -> "tuple[str, Dict[str, Any]]":
+    """Classifies one dataset row (pure; no torch).
+
+    Classification is by explicit, unambiguous keys so a row can never silently change method:
+
+    * ``messages`` -> chat SFT;
+    * ``prompt`` + ``chosen`` + ``rejected`` -> preference (DPO / ORPO);
+    * ``prompt`` + ``verifierId`` -> GRPO (needs ``expectedAssertions``; static rewards are refused);
+    * ``text`` -> text SFT; ``prompt`` + ``completion`` -> prompt/completion SFT (a stray
+      ``reward`` key on such a row is ignored, it never turns the row into GRPO);
+    * a ``prompt`` row carrying only a static ``reward`` / ``reward_score`` is refused: GRPO needs a
+      verifier that scores each sampled completion.
+    """
+    if not isinstance(obj, dict):
+        raise WorkerError("dataset_error", f"line {lineno}: row must be an object")
+    if "messages" in obj:
+        return "messages", {"messages": _validate_messages(obj["messages"], lineno)}
+    prompt = obj.get("prompt")
+    if isinstance(prompt, str) and isinstance(obj.get("chosen"), str) and isinstance(obj.get("rejected"), str):
+        return "preference", {"prompt": prompt, "chosen": obj["chosen"], "rejected": obj["rejected"]}
+    verifier_raw = obj.get("verifierId", obj.get("verifier_id"))
+    if isinstance(prompt, str) and verifier_raw is not None:
+        if any(k in obj for k in GRPO_STATIC_REWARD_KEYS):
+            raise WorkerError(
+                "dataset_error",
+                f"line {lineno}: GRPO rows must not carry a static reward; the verifier scores every sampled completion",
+            )
+        if not isinstance(verifier_raw, str) or not verifier_raw:
+            raise WorkerError("dataset_error", f"line {lineno}: GRPO verifierId must be a non-empty string")
+        raw_assertions = obj.get("expectedAssertions", obj.get("expected_assertions"))
+        if not isinstance(raw_assertions, list) or not all(isinstance(a, str) for a in raw_assertions):
+            raise WorkerError("dataset_error", f"line {lineno}: GRPO expectedAssertions must be a string list")
+        validate_verifier_row(verifier_raw, raw_assertions, lineno)
+        return "grpo", {"prompt": prompt, "verifier_id": verifier_raw, "expected_assertions": list(raw_assertions)}
+    if isinstance(obj.get("text"), str):
+        return "text", {"text": obj["text"]}
+    if isinstance(prompt, str) and isinstance(obj.get("completion"), str):
+        return "prompt", {"prompt": prompt, "completion": obj["completion"]}
+    if isinstance(prompt, str) and any(k in obj for k in GRPO_STATIC_REWARD_KEYS):
+        raise WorkerError(
+            "dataset_error",
+            f"line {lineno}: static reward rows are refused for GRPO; rows need an approved verifierId and expectedAssertions",
+        )
+    raise WorkerError("dataset_error", f"line {lineno}: unsupported row format")
+
+
 def load_rows(path: Path) -> List[Dict[str, Any]]:
-    """Reads an SFT JSONL file: ``messages`` (chat), ``text``, or ``prompt``/``completion`` rows."""
+    """Reads a training JSONL file. Every row must classify to the same kind (see ``classify_row``)."""
     if not path.is_file():
         raise WorkerError("dataset_error", f"dataset file not found: {path}")
     rows: List[Dict[str, Any]] = []
@@ -424,32 +1215,7 @@ def load_rows(path: Path) -> List[Dict[str, Any]]:
                 obj = json.loads(line)
             except ValueError as exc:
                 raise WorkerError("dataset_error", f"line {lineno}: invalid JSON ({exc})") from exc
-            if not isinstance(obj, dict):
-                raise WorkerError("dataset_error", f"line {lineno}: row must be an object")
-            if "messages" in obj:
-                row_kind, row = "messages", {"messages": _validate_messages(obj["messages"], lineno)}
-            elif isinstance(obj.get("prompt"), str) and isinstance(obj.get("chosen"), str) and isinstance(obj.get("rejected"), str):
-                row_kind, row = "preference", {"prompt": obj["prompt"], "chosen": obj["chosen"], "rejected": obj["rejected"]}
-            elif isinstance(obj.get("prompt"), str) and ("expectedAssertions" in obj or "expected_assertions" in obj or "reward" in obj or "reward_score" in obj):
-                raw_assertions = obj.get("expectedAssertions", obj.get("expected_assertions", []))
-                if not isinstance(raw_assertions, list) or not all(isinstance(a, str) for a in raw_assertions):
-                    raise WorkerError("dataset_error", f"line {lineno}: GRPO expectedAssertions must be a string list")
-                reward_val = obj.get("reward_score", obj.get("reward"))
-                if reward_val is not None:
-                    reward_f = _finite(reward_val)
-                    if reward_f is None or reward_f < 0.0 or reward_f > 1.0:
-                        raise WorkerError("dataset_error", f"line {lineno}: GRPO reward_score must be finite in [0.0, 1.0]")
-                    reward_val = reward_f
-                row_kind = "grpo"
-                row = {"prompt": obj["prompt"], "expected_assertions": list(raw_assertions)}
-                if reward_val is not None:
-                    row["reward_score"] = reward_val
-            elif isinstance(obj.get("text"), str):
-                row_kind, row = "text", {"text": obj["text"]}
-            elif isinstance(obj.get("prompt"), str) and isinstance(obj.get("completion"), str):
-                row_kind, row = "prompt", {"prompt": obj["prompt"], "completion": obj["completion"]}
-            else:
-                raise WorkerError("dataset_error", f"line {lineno}: unsupported row format")
+            row_kind, row = classify_row(obj, lineno)
             if kind is None:
                 kind = row_kind
             elif kind != row_kind:
@@ -460,6 +1226,30 @@ def load_rows(path: Path) -> List[Dict[str, Any]]:
     if not rows:
         raise WorkerError("dataset_error", "dataset has no rows")
     return rows
+
+
+def rows_kind(rows: List[Dict[str, Any]]) -> str:
+    first = rows[0]
+    if "messages" in first:
+        return "messages"
+    if "chosen" in first and "rejected" in first:
+        return "preference"
+    if "verifier_id" in first:
+        return "grpo"
+    if "text" in first:
+        return "text"
+    return "prompt"
+
+
+def check_rows_for_method(method: str, rows: List[Dict[str, Any]]) -> None:
+    """Refuses a dataset whose row kind does not match the training method (pure)."""
+    kind = rows_kind(rows)
+    if method in ("DPO", "ORPO") and kind != "preference":
+        raise WorkerError("dataset_error", f"{method} requires preference rows with prompt, chosen, and rejected fields")
+    if method == "GRPO" and kind != "grpo":
+        raise WorkerError("dataset_error", "GRPO requires rows with prompt, an approved verifierId and expectedAssertions")
+    if method in ("LoRA", "QLoRA") and kind not in ("messages", "text", "prompt"):
+        raise WorkerError("dataset_error", f"{method} SFT requires messages, text, or prompt/completion rows")
 
 
 def chatml(messages: List[Dict[str, str]], add_generation_prompt: bool = False) -> str:
@@ -518,7 +1308,37 @@ def _train_hparams(cfg: Dict[str, Any]) -> Dict[str, Any]:
             f"method {hp['method']} is not implemented by the local worker on {backend} "
             f"(available: {', '.join(METHODS_BY_BACKEND[backend])})"
         )
+    if hp["method"] == "GRPO":
+        hp.update(grpo_settings(cfg, hp))
     return hp
+
+
+def grpo_settings(cfg: Dict[str, Any], hp: Dict[str, Any]) -> Dict[str, Any]:
+    """GRPO-specific settings, validated the same way as the TypeScript supervisor (pure)."""
+    num_generations = _int_in(cfg, "num_generations", 2, 64)
+    effective = hp["batch_size"] * hp["grad_accum"]
+    if effective % num_generations != 0:
+        raise WorkerError(
+            "config_error",
+            f"batch_size * gradient_accumulation_steps ({effective}) must be divisible by num_generations ({num_generations})",
+        )
+    max_completion = max(32, min(1024, hp["max_seq_length"] // 2))
+    max_prompt = hp["max_seq_length"] - max_completion
+    if max_prompt < 32:
+        raise WorkerError("config_error", "max_seq_length leaves no room for the GRPO prompt")
+    patience_raw = cfg.get("grpo_zero_signal_patience", 8)
+    if isinstance(patience_raw, bool) or not isinstance(patience_raw, int) or not 0 <= patience_raw <= 100_000:
+        raise WorkerError("config_error", "config field 'grpo_zero_signal_patience' out of range [0, 100000]")
+    policy = cfg.get("verifier_policy") or {}
+    if not isinstance(policy, dict):
+        raise WorkerError("config_error", "config field 'verifier_policy' must be an object")
+    return {
+        "num_generations": num_generations,
+        "max_completion_length": max_completion,
+        "max_prompt_length": max_prompt,
+        "zero_signal_patience": patience_raw,
+        "verifier_policy": policy,
+    }
 
 
 # ---------------------------------------------------------------------------------------------
@@ -561,6 +1381,72 @@ def _torch_model_kwargs(torch: Any, backend: str, method: str) -> Dict[str, Any]
     return {"kwargs": kwargs, "bf16": bf16}
 
 
+def count_batch_tokens(inputs: Any) -> int:
+    """Real (non-padding) tokens in one collated batch: attention-mask sums, else input-id sizes."""
+    if not isinstance(inputs, dict):
+        return 0
+    total = 0
+    for key, value in inputs.items():
+        if isinstance(key, str) and key.endswith("attention_mask") and hasattr(value, "sum"):
+            try:
+                total += int(value.sum().item() if hasattr(value.sum(), "item") else value.sum())
+            except Exception:  # noqa: BLE001
+                continue
+    if total:
+        return total
+    for key, value in inputs.items():
+        if isinstance(key, str) and key.endswith("input_ids"):
+            numel = getattr(value, "numel", None)
+            try:
+                total += int(numel()) if callable(numel) else len(value)
+            except Exception:  # noqa: BLE001
+                continue
+    return total
+
+
+class BatchTokenCounter:
+    """Counts tokens of the batches a Trainer actually trains on (preference methods)."""
+
+    def __init__(self) -> None:
+        self.total = 0
+
+    def add(self, inputs: Any) -> None:
+        self.total += count_batch_tokens(inputs)
+
+    def wrap_training_step(self, trainer: Any) -> None:
+        original = trainer.training_step
+
+        def training_step(model: Any, inputs: Any, *args: Any, **kwargs: Any) -> Any:
+            self.add(inputs)
+            return original(model, inputs, *args, **kwargs)
+
+        trainer.training_step = training_step
+
+
+def enable_cached_generation(model: Any) -> None:
+    """Rollouts with a KV cache although training uses gradient checkpointing.
+
+    transformers disables ``use_cache`` whenever gradient checkpointing is on and the module is in
+    train mode, which would make every GRPO rollout recompute the whole prefix per token. Generation
+    runs under ``no_grad``, so the base model is switched to eval mode for the duration of
+    ``generate`` (cache on, dropout off) and restored afterwards; training steps are unaffected.
+    """
+    original = model.generate
+
+    def generate_with_cache(*args: Any, **kwargs: Any) -> Any:
+        was_training = bool(getattr(model, "training", False))
+        kwargs.setdefault("use_cache", True)
+        if was_training:
+            model.eval()
+        try:
+            return original(*args, **kwargs)
+        finally:
+            if was_training:
+                model.train()
+
+    model.generate = generate_with_cache
+
+
 def train_torch(cfg: Dict[str, Any]) -> None:
     backend = cfg["backend"]
     hp = _train_hparams(cfg)
@@ -582,14 +1468,12 @@ def train_torch(cfg: Dict[str, Any]) -> None:
     from transformers import AutoModelForCausalLM, AutoTokenizer, TrainerCallback  # noqa: PLC0415
 
     method = hp["method"]
-    row_has_pref = "chosen" in rows[0] and "rejected" in rows[0]
-    row_has_grpo = "expected_assertions" in rows[0] or "reward_score" in rows[0]
-    if method in ("DPO", "ORPO") and not row_has_pref:
-        raise WorkerError("dataset_error", f"{method} requires preference rows with prompt, chosen, and rejected fields")
-    if method == "GRPO" and not row_has_grpo:
-        raise WorkerError("dataset_error", "GRPO requires rows with prompt and expected_assertions or reward_score")
-    if method in ("LoRA", "QLoRA") and (row_has_pref or row_has_grpo):
-        raise WorkerError("dataset_error", f"{method} SFT requires messages, text, or prompt/completion rows")
+    check_rows_for_method(method, rows)
+    verifier_runtime: Optional[VerifierRuntime] = None
+    if method == "GRPO":
+        # Every verifier the dataset names must be runnable here before any model is loaded.
+        verifier_runtime = VerifierRuntime(hp["verifier_policy"])
+        verifier_runtime.preflight({r["verifier_id"] for r in rows})
 
     torch.manual_seed(hp["seed"])
     tokenizer = AutoTokenizer.from_pretrained(base)
@@ -604,7 +1488,9 @@ def train_torch(cfg: Dict[str, Any]) -> None:
 
     mk = _torch_model_kwargs(torch, backend, method)
     model = AutoModelForCausalLM.from_pretrained(base, **mk["kwargs"])
-    model.config.use_cache = False
+    model.config.use_cache = False  # training forward passes (gradient checkpointing)
+    if method == "GRPO":
+        enable_cached_generation(model)
     if method == "QLoRA":
         from peft import prepare_model_for_kbit_training  # noqa: PLC0415
 
@@ -619,6 +1505,8 @@ def train_torch(cfg: Dict[str, Any]) -> None:
         task_type="CAUSAL_LM",
     )
 
+    batch_tokens = BatchTokenCounter()
+
     class TelemetryCallback(TrainerCallback):  # type: ignore[misc]
         def __init__(self) -> None:
             self.last_t = time.monotonic()
@@ -629,7 +1517,9 @@ def train_torch(cfg: Dict[str, Any]) -> None:
             if "loss" not in logs:
                 return
             now = time.monotonic()
-            tokens = int(getattr(state, "num_input_tokens_seen", 0) or logs.get("num_tokens", 0) or 0)
+            # Preference batches carry prompt_/chosen_/rejected_input_ids (no plain input_ids), so the
+            # Trainer's own counter stays 0 for DPO/ORPO: use the counted real batches instead.
+            tokens = int(getattr(state, "num_input_tokens_seen", 0) or logs.get("num_tokens", 0) or batch_tokens.total or 0)
             dt = now - self.last_t
             tps = (tokens - self.last_tokens) / dt if dt > 0 and tokens >= self.last_tokens else 0.0
             self.last_t, self.last_tokens = now, tokens
@@ -692,29 +1582,23 @@ def train_torch(cfg: Dict[str, Any]) -> None:
     elif method == "GRPO":
         from trl import GRPOConfig, GRPOTrainer  # noqa: PLC0415
 
-        def _grpo_reward(completions: List[str], expected_assertions: Optional[List[List[str]]] = None, reward_score: Optional[List[Optional[float]]] = None, **_: Any) -> List[float]:
-            scores: List[float] = []
-            for idx, comp in enumerate(completions):
-                if reward_score and idx < len(reward_score) and reward_score[idx] is not None:
-                    scores.append(max(0.0, min(1.0, float(reward_score[idx]))))
-                    continue
-                assertions = expected_assertions[idx] if expected_assertions and idx < len(expected_assertions) else []
-                if not assertions:
-                    scores.append(0.0)
-                    continue
-                text = comp if isinstance(comp, str) else str(comp)
-                hits = sum(1 for a in assertions if a and a in text)
-                scores.append(float(hits) / float(len(assertions)))
-            return scores
-
-        grpo_cfg = GRPOConfig(**common_args, max_completion_length=min(512, max(64, hp["max_seq_length"] // 2)))
+        assert verifier_runtime is not None
+        guard = RewardVarianceGuard(hp["num_generations"], hp["zero_signal_patience"])
+        grpo_cfg = GRPOConfig(
+            **common_args,
+            num_generations=hp["num_generations"],
+            max_prompt_length=hp["max_prompt_length"],
+            max_completion_length=hp["max_completion_length"],
+            # KV cache on during rollouts; see enable_cached_generation for the train-mode toggle.
+            generation_kwargs={"use_cache": True},
+        )
         trainer = GRPOTrainer(
             model=model,
             args=grpo_cfg,
             train_dataset=dataset,
             processing_class=tokenizer,
             peft_config=peft_config,
-            reward_funcs=[_grpo_reward],
+            reward_funcs=[make_grpo_reward(verifier_runtime, guard)],
             callbacks=[TelemetryCallback()],
         )
     else:
@@ -729,7 +1613,11 @@ def train_torch(cfg: Dict[str, Any]) -> None:
             peft_config=peft_config,
             callbacks=[TelemetryCallback()],
         )
+    if method in ("DPO", "ORPO"):
+        batch_tokens.wrap_training_step(trainer)
     trainer.train()
+    if method == "GRPO":
+        guard.assert_learning_signal()
     trainer.save_model(str(adapter_dir))
     tokenizer.save_pretrained(str(adapter_dir))
 

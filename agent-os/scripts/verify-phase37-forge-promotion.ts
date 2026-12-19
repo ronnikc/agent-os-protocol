@@ -225,10 +225,14 @@ function setup(opts: { suite?: SelfForgeSuiteDefinition; maxReceiptAgeMs?: numbe
   ctxCounter++;
   const dir = join(scratch, `ctx-${ctxCounter}`);
   const stateFile = join(dir, 'selfforge-state.json');
+  // These tests evaluate through in-process chat functions (no loopback endpoint), so the reports
+  // are operator_attested: they run under the explicit operator policy. The default
+  // (verified_required) refusal is asserted in the happy path below.
   const promoter = new SelfForgePromoter(stateFile, {
     maxReceiptAgeMs: opts.maxReceiptAgeMs,
     writeAtomic: opts.writeAtomic,
     logger: () => undefined,
+    endpointPolicy: 'operator_attested_allowed',
   });
   const frozen = promoter.freezeBaseline({
     artifactDigest: BASE_ARTIFACT,
@@ -392,6 +396,7 @@ async function main(): Promise<void> {
       assert.ok(preview.terms && preview.termsDigest);
       assert.equal(preview.terms.action, 'freeze');
       assert.equal(preview.terms.stateSeq, 1);
+      assert.equal(preview.terms.endpointIdentity, null, 'a baseline freeze has no evaluation endpoint');
       const second = promoter.freezeBaseline({ ...refreeze, decisionReceipt: sign(preview.termsDigest), trustedPublicKeys: TRUSTED });
       assert.match(second.generation.generationId, /^gen_2_[a-f0-9]{8}$/);
       assert.equal(second.previousGenerationId, first.generation.generationId);
@@ -415,6 +420,14 @@ async function main(): Promise<void> {
       assert.equal(preview.terms.reportDigest, report.reportDigest);
       assert.equal(preview.terms.suiteDigest, ctx.promoter.getFrozenSuite()?.suiteDigest);
       assert.equal(preview.terms.stateSeq, 1);
+      assert.deepEqual(preview.terms.endpointIdentity, { candidate: 'operator_attested', baseline: 'operator_attested', policy: 'operator_attested_allowed' });
+      // The default policy refuses the same operator-attested report.
+      const strict = new SelfForgePromoter(ctx.stateFile, { logger: () => undefined });
+      assert.equal(strict.endpointPolicy, 'verified_required');
+      const strictPreview = strict.previewPromotion(req);
+      assert.equal(strictPreview.verdict.eligible, false);
+      assert.deepEqual([...new Set(strictPreview.verdict.reasons.map((r) => r.code))], ['ENDPOINT_NOT_VERIFIED']);
+      assert.notEqual(strictPreview.termsDigest, preview.termsDigest, 'the policy in force is part of the signed terms');
 
       expectForgeError(() => ctx.promoter.promote({ ...req, trustedPublicKeys: TRUSTED }), 'DECISION_RECEIPT_REQUIRED');
       const promoteReceipt = sign(preview.termsDigest);
@@ -423,8 +436,9 @@ async function main(): Promise<void> {
       assert.equal(promoted.generation.artifactDigest, CANDIDATE_ARTIFACT);
       assert.equal(promoted.previousGenerationId, ctx.baselineId);
       assert.equal(promoted.stateSeq, 2);
+      assert.deepEqual(promoted.generation.endpointIdentity, preview.terms.endpointIdentity, 'generation records the approved endpoint identity');
 
-      const restarted = new SelfForgePromoter(ctx.stateFile, { logger: () => undefined });
+      const restarted = new SelfForgePromoter(ctx.stateFile, { logger: () => undefined, endpointPolicy: 'operator_attested_allowed' });
       assert.equal(restarted.getActiveGeneration()?.generationId, promoted.generation.generationId);
       assert.equal(restarted.getStateSeq(), 2);
       assert.equal(restarted.getHistory().length, 2);
@@ -438,7 +452,7 @@ async function main(): Promise<void> {
       assert.equal(rolled.previousGenerationId, promoted.generation.generationId);
       assert.equal(rolled.stateSeq, 3);
 
-      const restarted2 = new SelfForgePromoter(ctx.stateFile, { logger: () => undefined });
+      const restarted2 = new SelfForgePromoter(ctx.stateFile, { logger: () => undefined, endpointPolicy: 'operator_attested_allowed' });
       assert.equal(restarted2.getActiveGeneration()?.generationId, ctx.baselineId);
       assert.equal(restarted2.getStateSeq(), 3);
       assert.deepEqual(restarted2.getActivations().map((a) => a.action), ['freeze', 'promote', 'rollback']);
@@ -655,11 +669,11 @@ async function main(): Promise<void> {
       assert.equal(ctx.promoter.getStateSeq(), 1);
 
       // Used-receipt registry is persisted; a second promoter instance with stale memory cannot reuse the receipt.
-      const stale = new SelfForgePromoter(ctx.stateFile, { logger: () => undefined });
+      const stale = new SelfForgePromoter(ctx.stateFile, { logger: () => undefined, endpointPolicy: 'operator_attested_allowed' });
       const good = sign(termsDigest);
       ctx.promoter.promote({ ...req, decisionReceipt: good, trustedPublicKeys: TRUSTED });
       expectForgeError(() => stale.promote({ ...req, decisionReceipt: good, trustedPublicKeys: TRUSTED }), 'FORGE_STATE_CONFLICT');
-      const reloaded = new SelfForgePromoter(ctx.stateFile, { logger: () => undefined });
+      const reloaded = new SelfForgePromoter(ctx.stateFile, { logger: () => undefined, endpointPolicy: 'operator_attested_allowed' });
       const state = JSON.parse(readFileSync(ctx.stateFile, 'utf8')) as { usedReceiptDigests: string[] };
       assert.deepEqual(state.usedReceiptDigests, [computeDecisionReceiptPayloadDigest(good.payload)]);
       assert.equal(reloaded.getActiveGeneration()?.artifactDigest, CANDIDATE_ARTIFACT);
@@ -695,11 +709,11 @@ async function main(): Promise<void> {
       ] as const) {
         const dir = join(scratch, `corrupt-${name}`);
         const stateFile = join(dir, 'selfforge-state.json');
-        const fresh = new SelfForgePromoter(stateFile, { logger: () => undefined });
+        const fresh = new SelfForgePromoter(stateFile, { logger: () => undefined, endpointPolicy: 'operator_attested_allowed' });
         fresh.freezeBaseline({ artifactDigest: BASE_ARTIFACT, profileDigest: PROFILE, tokenizerDigest: TOKENIZER, templateDigest: TEMPLATE, suite: suiteDefinition() });
         writeFileSync(stateFile, contents);
         const warnings: string[] = [];
-        const reloaded = new SelfForgePromoter(stateFile, { logger: (m) => warnings.push(m) });
+        const reloaded = new SelfForgePromoter(stateFile, { logger: (m) => warnings.push(m), endpointPolicy: 'operator_attested_allowed' });
         assert.equal(reloaded.getActiveGeneration(), null);
         assert.equal(reloaded.getStateSeq(), 0);
         assert.equal(existsSync(stateFile), false);
@@ -730,7 +744,7 @@ async function main(): Promise<void> {
       ctx.baselineId = ctx.promoter.getActiveGeneration()!.generationId;
       const again = await evaluate(ctx, { runId: 'run_again', datasetIds: ['ds-withdrawn', 'ds-ok'] });
       expectBlocked(ctx, request(again), 'DATASET_WITHDRAWN');
-      const restarted = new SelfForgePromoter(ctx.stateFile, { logger: () => undefined });
+      const restarted = new SelfForgePromoter(ctx.stateFile, { logger: () => undefined, endpointPolicy: 'operator_attested_allowed' });
       assert.deepEqual(restarted.getWithdrawnDatasets().map((w) => w.datasetId), ['ds-withdrawn']);
       assert.equal(restarted.getHistory().find((g) => g.generationId === promoted.generation.generationId)?.reviewStatus, 'review_required');
     });

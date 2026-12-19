@@ -63,19 +63,14 @@ import {
   markdownToText,
   resolveRelativeImport,
 } from './source-extractors.js';
+import { FORGE_GRPO_VERIFIERS, grpoVerifierArgsError } from './grpo-verifiers.js';
 
 export const FORGE_UNKNOWN_VERIFIER_CODE = 'FORGE_UNKNOWN_VERIFIER_REJECTED' as const;
 export const FORGE_INVALID_INPUT_CODE = 'FORGE_INVALID_INPUT' as const;
 export const FORGE_INVALID_RETENTION_CODE = 'FORGE_INVALID_RETENTION' as const;
 
-export const APPROVED_GRPO_VERIFIERS = new Set<string>([
-  'unit-test-exit-zero',
-  'typecheck-strict-zero',
-  'lint-check-zero',
-  'schema-json-valid',
-  'invariant-property-pass',
-  'tool-call-qual-20',
-]);
+/** Every approved verifier id (completion + provenance); see `grpo-verifiers.ts`. */
+export const APPROVED_GRPO_VERIFIERS: ReadonlySet<string> = new Set<string>(FORGE_GRPO_VERIFIERS.map((v) => v.id));
 
 /** Default retention for compiled dataset rows (lineage `expiresAt`). */
 export const FORGE_DEFAULT_DATASET_RETENTION_MS = 180 * 24 * 60 * 60 * 1000;
@@ -112,6 +107,8 @@ export interface ForgeGrpoItem {
   prompt: string;
   verifierId: string;
   expectedAssertions: readonly string[];
+  /** The verified completion that was actually produced (captured loop work); kept for review, not used as a reward. */
+  referenceCompletion?: string;
   revision?: string;
   split?: ForgeDatasetSplit;
   expiresAt?: string;
@@ -674,12 +671,23 @@ export function compileForgeDataset(input: CompileForgeDatasetInput): CompiledFo
       const expiresAt = resolveExpiry(item.expiresAt, defaultExpiry, nowMs, `grpoItems[${i}].expiresAt`);
       const sourceId = scrub(sourceIdRaw);
       const p = scrub(promptRaw);
-      const assertions = item.expectedAssertions.map((a, k) => scrub(requireString(a, `grpoItems[${i}].expectedAssertions[${k}]`, 8192, true)));
+      const rawAssertions = item.expectedAssertions.map((a, k) => requireString(a, `grpoItems[${i}].expectedAssertions[${k}]`, 64 * 1024, true));
+      const argsError = grpoVerifierArgsError(item.verifierId, rawAssertions);
+      if (argsError) throw new ForgeError(FORGE_UNKNOWN_VERIFIER_CODE, `grpoItems[${i}]: ${argsError}.`, 400);
+      const assertions = rawAssertions.map((a) => scrub(a));
       const leakHash = forgeContentHash(p.text);
+      const reference =
+        item.referenceCompletion !== undefined ? scrub(requireString(item.referenceCompletion, `grpoItems[${i}].referenceCompletion`, maxDocumentBytes)) : undefined;
       candidates.push({
         format: 'grpo',
-        payload: { prompt: p.text, verifierId: item.verifierId, expectedAssertions: assertions.map((a) => a.text) },
+        payload: {
+          prompt: p.text,
+          verifierId: item.verifierId,
+          expectedAssertions: assertions.map((a) => a.text),
+          ...(reference ? { referenceCompletion: reference.text } : {}),
+        },
         leakHash,
+        ...(reference ? { extraLeakHashes: [...new Set([forgeContentHash(item.referenceCompletion!), forgeContentHash(reference.text)])] } : {}),
         dedupKey: `grpo|${leakHash}|${item.verifierId}`,
         split,
         meta: {
@@ -688,7 +696,7 @@ export function compileForgeDataset(input: CompileForgeDatasetInput): CompiledFo
           sourceType: 'trajectory',
           sourceRevision: typeof item.revision === 'string' ? item.revision.slice(0, 128) : 'inline',
           expiresAt,
-          transformations: transformsFor(['grpo-verifier-ref'], sourceId, p, ...assertions),
+          transformations: transformsFor(['grpo-verifier-ref'], sourceId, p, ...assertions, ...(reference ? [reference] : [])),
         },
       });
     }

@@ -40,13 +40,27 @@ import {
   FORGE_REVIEWED_LICENSE_EXCEPTIONS,
   FORGE_TRAINING_BUSY_CODE,
   FORGE_UNSUPPORTED_TRAINING_METHOD_CODE,
+  FORGE_GRPO_COMPLETION_VERIFIER_IDS,
+  FORGE_GRPO_DEFAULT_NUM_GENERATIONS,
+  FORGE_GRPO_INVALID_VERIFIER_ARGS_CODE,
+  FORGE_GRPO_VERIFIER_NOT_EXECUTABLE_CODE,
+  FORGE_GRPO_ZERO_SIGNAL_PATIENCE,
+  FORGE_METHOD_DEFAULT_LEARNING_RATE,
+  FORGE_TRAINING_METHODS,
   ForgeError,
   ForgePermissionStore,
   ForgeTrainingSupervisor,
   buildForgeWorkerEnv,
   buildUvRunArgv,
+  assertGrpoRowsExecutable,
   createMoESafeTrainingPreset,
   defaultForgeWorkerScriptPath,
+  getGrpoVerifierSpec,
+  grpoLengths,
+  grpoVerifierArgsError,
+  isGrpoCompletionVerifier,
+  planTrainingMemory,
+  resolveGrpoVerifierPolicy,
   isOutOfMemoryText,
   isProcessAlive,
   normalizeDependencyLicense,
@@ -297,6 +311,11 @@ writeAdapter();
 emit({ event: 'reload_ok', sample: 'ok' });
 emit({ event: 'done', adapter_dir: join(out, 'adapter') });
 process.exit(0);
+`,
+    grpoNoSignal: `${workerHeader()}
+emit({ event: 'step', step: 1, loss: 0, learning_rate: 0.000005, tokens_per_sec: 300, memory_mb: 31000 });
+emit({ event: 'error', code: 'no_learning_signal', message: 'GRPO rewards had zero spread for 8 consecutive batches; every completion scored the same, so there is no advantage to learn from.' });
+process.exit(1);
 `,
     merge: `${workerHeader()}
 const merged = join(out, 'merged');
@@ -556,6 +575,22 @@ process.exit(5);
       assert.equal(code(() => start(sup, { hyperparams: { ...loraPreset, rank: 0 } })), `${FORGE_INVALID_TRAINING_INPUT_CODE}:400`);
       assert.equal(code(() => start(sup, { baseModel: '../../etc' })), `${FORGE_INVALID_TRAINING_INPUT_CODE}:400`);
       assert.equal(code(() => start(sup, { hyperparams: createMoESafeTrainingPreset() })), `${FORGE_UNSUPPORTED_TRAINING_METHOD_CODE}:400`, 'QLoRA refused on rocm-peft');
+      // A method the backend's worker does not implement is refused before any record or process.
+      const appleSilicon = detectHardwareProfile({
+        platform: 'darwin',
+        arch: 'arm64',
+        totalRamMb: 65536,
+        cpuModel: 'Apple M3 Max',
+        gpus: [{ vendor: 'apple', model: 'Apple M3 Max', unifiedMemory: true, metalAvailable: true }],
+      });
+      assert.ok(appleSilicon.trainingSupport.supportedBackends.includes('mlx-lora'), 'fixture: mlx-lora is a supported backend on Apple Silicon');
+      for (const method of ['DPO', 'ORPO', 'GRPO', 'QLoRA'] as const) {
+        assert.equal(
+          code(() => start(sup, { backend: 'mlx-lora', hardwareProfile: appleSilicon, hyperparams: createMoESafeTrainingPreset({ method }) })),
+          `${FORGE_UNSUPPORTED_TRAINING_METHOD_CODE}:400`,
+          `${method} refused on mlx-lora`,
+        );
+      }
       assert.deepEqual(
         FORGE_PINNED_DEPENDENCY_SETS['mlx-lora'].methods,
         ['LoRA'],
@@ -566,6 +601,142 @@ process.exit(5);
       assert.ok(FORGE_PINNED_DEPENDENCY_SETS['unsloth-cuda'].methods.includes('ORPO'), 'unsloth-cuda supports ORPO via trl');
       assert.ok(FORGE_PINNED_DEPENDENCY_SETS['unsloth-cuda'].methods.includes('GRPO'), 'unsloth-cuda supports GRPO via trl');
       assert.equal(sup.listRuns().length, 0, 'no run records for refused inputs');
+    });
+
+    // ------------------------------------------------------------------------------------------
+    await check('Method-aware defaults: per-method learning rate, GRPO group size/divisibility, numGenerations GRPO-only', () => {
+      const omitLr = (method: TrainingHyperparams['method']): TrainingHyperparams => {
+        const { learningRate: _lr, ...rest } = createMoESafeTrainingPreset({ method });
+        return rest as TrainingHyperparams;
+      };
+      for (const method of FORGE_TRAINING_METHODS) {
+        const res = validateTrainingHyperparams(omitLr(method));
+        assert.ok(res.ok, `${method}: ${!res.ok ? res.errors.join('; ') : ''}`);
+        assert.equal(res.value.learningRate, FORGE_METHOD_DEFAULT_LEARNING_RATE[method], `${method} default learning rate`);
+      }
+      assert.ok(FORGE_METHOD_DEFAULT_LEARNING_RATE.DPO < FORGE_METHOD_DEFAULT_LEARNING_RATE.LoRA / 10, 'preference LR is far below the SFT LR');
+      const explicit = validateTrainingHyperparams({ ...omitLr('DPO'), learningRate: 3e-6 });
+      assert.ok(explicit.ok && explicit.value.learningRate === 3e-6, 'an explicit learning rate wins over the method default');
+
+      const grpo = validateTrainingHyperparams(omitLr('GRPO'));
+      assert.ok(grpo.ok);
+      assert.equal(grpo.value.numGenerations, FORGE_GRPO_DEFAULT_NUM_GENERATIONS);
+      const rejected: Array<[Partial<TrainingHyperparams>, RegExp]> = [
+        [{ method: 'GRPO', batchSize: 1, gradientAccumulationSteps: 3 }, /divisible by numGenerations/],
+        [{ method: 'GRPO', numGenerations: 1, batchSize: 1, gradientAccumulationSteps: 1 }, /numGenerations/],
+        [{ method: 'GRPO', numGenerations: 65 }, /numGenerations/],
+        [{ method: 'GRPO', numGenerations: 2.5 }, /numGenerations/],
+        [{ method: 'DPO', numGenerations: 4 }, /numGenerations applies to GRPO only/],
+      ];
+      for (const [over, re] of rejected) {
+        const res = validateTrainingHyperparams({ ...omitLr(over.method ?? 'GRPO'), ...over });
+        assert.equal(res.ok, false, `expected rejection for ${JSON.stringify(over)}`);
+        assert.match((res as { errors: string[] }).errors.join('; '), re);
+      }
+      const six = validateTrainingHyperparams({ ...omitLr('GRPO'), numGenerations: 6, batchSize: 3, gradientAccumulationSteps: 2 });
+      assert.ok(six.ok && six.value.numGenerations === 6, 'complete prompt groups (3 x 2 = 6) are accepted');
+      const lens = grpoLengths(2048);
+      assert.equal(lens.maxCompletionLength + lens.maxPromptLength, 2048);
+      assert.ok(lens.maxCompletionLength <= 1024 && lens.maxPromptLength >= 1024);
+    });
+
+    // ------------------------------------------------------------------------------------------
+    await check('Method-aware memory planner: DPO reference forward, GRPO rollouts, refusal when over budget', () => {
+      const hp = (method: TrainingHyperparams['method'], numGenerations?: number) => ({
+        method,
+        rank: 16,
+        batchSize: 1,
+        maxSeqLength: 2048,
+        ...(numGenerations !== undefined ? { numGenerations } : {}),
+      });
+      const lora = planTrainingMemory({ budgetMb: 60_000, paramsBillions: 8, hyperparams: hp('LoRA') });
+      const dpo = planTrainingMemory({ budgetMb: 60_000, paramsBillions: 8, hyperparams: hp('DPO') });
+      const orpo = planTrainingMemory({ budgetMb: 60_000, paramsBillions: 8, hyperparams: hp('ORPO') });
+      const grpo4 = planTrainingMemory({ budgetMb: 60_000, paramsBillions: 8, hyperparams: hp('GRPO', 4) });
+      const grpo16 = planTrainingMemory({ budgetMb: 60_000, paramsBillions: 8, hyperparams: hp('GRPO', 16) });
+      const qlora = planTrainingMemory({ budgetMb: 60_000, paramsBillions: 8, hyperparams: hp('QLoRA') });
+      assert.ok(lora.fits && lora.components.referenceForwardMb === 0 && lora.components.rolloutMb === 0);
+      assert.ok(dpo.components.referenceForwardMb > 0, 'DPO accounts for the reference forward pass');
+      assert.equal(orpo.components.referenceForwardMb, 0, 'ORPO is reference-free');
+      assert.ok(orpo.components.activationsMb > lora.components.activationsMb, 'ORPO doubles sequences (chosen + rejected)');
+      assert.ok(dpo.totalEstimatedMb > orpo.totalEstimatedMb && orpo.totalEstimatedMb > lora.totalEstimatedMb);
+      assert.ok(grpo4.components.rolloutMb > 0, 'GRPO accounts for rollouts');
+      assert.ok(grpo16.components.rolloutMb > grpo4.components.rolloutMb, 'rollout memory grows with the group size');
+      assert.ok(qlora.components.weightsMb < lora.components.weightsMb / 3, 'QLoRA weights are 4-bit');
+      const over = planTrainingMemory({ budgetMb: 16_000, paramsBillions: 8, hyperparams: hp('DPO') });
+      assert.equal(over.fits, false);
+      assert.equal(over.code, 'FORGE_TRAINING_MEMORY_EXCEEDED');
+      assert.match(over.reason ?? '', /DPO on a 8B model needs ~\d+ MiB .*> budget 16000 MiB/);
+      const invalid = planTrainingMemory({ budgetMb: 0, paramsBillions: 8, hyperparams: hp('LoRA') });
+      assert.equal(invalid.code, 'FORGE_TRAINING_PLAN_INVALID');
+      assert.equal(planTrainingMemory({ budgetMb: 1000, paramsBillions: Number.NaN, hyperparams: hp('LoRA') }).code, 'FORGE_TRAINING_PLAN_INVALID');
+    });
+
+    // ------------------------------------------------------------------------------------------
+    await check('GRPO verifier registry: completion verifiers only, args validated, provenance rows refused with 409', () => {
+      assert.deepEqual([...FORGE_GRPO_COMPLETION_VERIFIER_IDS].sort(), ['exact-answer', 'json-schema', 'python-unit-tests', 'regex-full-match', 'smt-unsat']);
+      assert.equal(getGrpoVerifierSpec('python-unit-tests')?.executesCode, true);
+      assert.equal(getGrpoVerifierSpec('smt-unsat')?.requiresTool, 'z3');
+      assert.equal(isGrpoCompletionVerifier('command-exit-zero'), false);
+      assert.equal(grpoVerifierArgsError('exact-answer', ['42']), null);
+      assert.equal(grpoVerifierArgsError('json-schema', ['{"type":"object","required":["a"]}']), null);
+      assert.match(grpoVerifierArgsError('json-schema', ['{not json']) ?? '', /not valid JSON/);
+      assert.match(grpoVerifierArgsError('json-schema', ['[1,2]']) ?? '', /JSON Schema object/);
+      assert.match(grpoVerifierArgsError('exact-answer', []) ?? '', /exactly one non-empty/);
+      assert.match(grpoVerifierArgsError('exact-answer', ['a', 'b']) ?? '', /exactly one non-empty/);
+      assert.equal(grpoVerifierArgsError('smt-unsat', ['(declare-const x Int)(assert (> x {{completion}}))(assert (< x 0))(check-sat)']), null);
+      assert.match(grpoVerifierArgsError('smt-unsat', ['(assert true)(check-sat)']) ?? '', /\{\{completion\}\}/);
+      assert.match(grpoVerifierArgsError('smt-unsat', ['(assert {{completion}})(check-sat)(check-sat)']) ?? '', /exactly one \(check-sat\)/);
+      assert.match(grpoVerifierArgsError('nope', ['x']) ?? '', /unknown GRPO verifier/);
+
+      const code = (fn: () => unknown): string => {
+        try {
+          fn();
+        } catch (err) {
+          assert.ok(err instanceof ForgeError, String(err));
+          return `${err.code}:${err.status}`;
+        }
+        return 'no-throw';
+      };
+      assert.equal(
+        code(() => assertGrpoRowsExecutable([{ verifierId: 'exact-answer', expectedAssertions: ['4'] }, { verifierId: 'regex-full-match', expectedAssertions: ['\\d+'] }])),
+        'no-throw',
+      );
+      assert.equal(
+        code(() => assertGrpoRowsExecutable([{ verifierId: 'exact-answer', expectedAssertions: ['4'] }, { verifierId: 'command-exit-zero', expectedAssertions: ['command exited 0: npm test'] }])),
+        `${FORGE_GRPO_VERIFIER_NOT_EXECUTABLE_CODE}:409`,
+        'loop-captured provenance rows cannot drive GRPO',
+      );
+      assert.equal(code(() => assertGrpoRowsExecutable([{ verifierId: 'json-schema', expectedAssertions: ['nope'] }])), `${FORGE_GRPO_INVALID_VERIFIER_ARGS_CODE}:400`);
+      assert.equal(code(() => assertGrpoRowsExecutable([{ verifierId: 'made-up', expectedAssertions: ['x'] }])), 'FORGE_UNKNOWN_VERIFIER_REJECTED:400');
+    });
+
+    // ------------------------------------------------------------------------------------------
+    await check('GRPO run: worker config carries group size, zero-signal patience and sandbox policy; no_learning_signal → failed with failureCode', async () => {
+      const sup = makeSupervisor('grpoNoSignal');
+      const { learningRate: _lr, ...grpoNoLr } = createMoESafeTrainingPreset({ method: 'GRPO', maxSteps: 3, saveSteps: 2 });
+      const run = await finished(sup, start(sup, { hyperparams: grpoNoLr }).runId);
+      assert.equal(run.status, 'failed', run.error);
+      assert.equal(run.failureCode, 'no_learning_signal');
+      assert.match(run.error ?? '', /^no_learning_signal: GRPO rewards had zero spread/);
+      assert.equal(run.artifactDigest, undefined, 'no artifact from a run without learning signal');
+      const seen = JSON.parse(readFileSync(join(run.outputDir, 'seen-config.json'), 'utf8')) as Record<string, unknown>;
+      assert.equal(seen.method, 'GRPO');
+      assert.equal(seen.learning_rate, FORGE_METHOD_DEFAULT_LEARNING_RATE.GRPO);
+      assert.equal(seen.num_generations, FORGE_GRPO_DEFAULT_NUM_GENERATIONS);
+      assert.equal(seen.grpo_zero_signal_patience, FORGE_GRPO_ZERO_SIGNAL_PATIENCE);
+      const policy = seen.verifier_policy as Record<string, unknown>;
+      assert.equal(policy.code_sandbox, 'bwrap', 'code-executing verifiers default to the bubblewrap jail');
+      assert.equal(policy.unit_test_timeout_s, 10);
+      assert.equal(resolveGrpoVerifierPolicy(undefined, { AGENT_OS_FORGE_CODE_VERIFIER_SANDBOX: 'rlimits' }).code_sandbox, 'rlimits');
+      assert.equal(resolveGrpoVerifierPolicy(undefined, { AGENT_OS_FORGE_CODE_VERIFIER_SANDBOX: 'none' }).code_sandbox, 'bwrap', 'unknown values fail closed to bwrap');
+      assert.equal(resolveGrpoVerifierPolicy(undefined, { AGENT_OS_FORGE_Z3_BIN: '/opt/z3/bin/z3' }).z3_path, '/opt/z3/bin/z3');
+      // A LoRA run's config carries no GRPO keys.
+      const loraSup = makeSupervisor('noReload');
+      const loraRun = await finished(loraSup, start(loraSup).runId);
+      const loraSeen = JSON.parse(readFileSync(join(loraRun.outputDir, 'seen-config.json'), 'utf8')) as Record<string, unknown>;
+      assert.equal(loraSeen.num_generations, undefined);
+      assert.equal(loraSeen.verifier_policy, undefined);
     });
 
     // ------------------------------------------------------------------------------------------

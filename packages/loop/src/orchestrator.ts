@@ -38,6 +38,13 @@ export interface CriterionResult {
   /** Optional numeric score (e.g. coverage %), useful for "progress without a flip" detection. */
   score?: number;
   detail?: string;
+  /**
+   * Id of the verifier that actually decided this result (e.g. `command-exit-zero` for a test
+   * command). Set by evaluators that ran a real check; capture producers rely on it.
+   */
+  verifierId?: string;
+  /** The concrete assertion that held, e.g. `command exited 0: npm run verify-all`. */
+  evidence?: string;
 }
 
 /** Resource usage + requested actions reported by one delegation. */
@@ -47,6 +54,20 @@ export interface IterationWork {
   summary?: string;
   /** Irreversible actions this work wants to take (gated against `approvalCheckpoints`). */
   requestedActions?: CheckpointAction[];
+  /** The exact task given to the delegate this iteration (capture producers record it as the prompt). */
+  prompt?: string;
+  /** The delegate's full output this iteration (never synthesized; empty when it produced none). */
+  output?: string;
+}
+
+/** One delegate attempt and how the criteria evaluated right after it. */
+export interface LoopAttempt {
+  iteration: number;
+  prompt: string;
+  output: string;
+  results: CriterionResult[];
+  /** Whether every criterion passed right after this attempt. */
+  passedAll: boolean;
 }
 
 export type LoopStatus =
@@ -123,14 +144,23 @@ export interface LoopSeams {
    */
   reflect?: (ctx: LoopContext, info: ReflectInfo) => Promise<void> | void;
   /**
-   * Optional best-effort capture hook fired ONLY when every exit criterion passes (`converged`).
-   * Used by Agent OS Forge to queue verifier-backed loop tasks when background capture is granted.
+   * Optional best-effort capture hook fired ONLY when the loop converges right after a delegate
+   * iteration (`iteration >= 1`) whose delegate returned real output. Never fired for a loop that
+   * was already passing at the initial assessment (nothing was done, so nothing was verified).
+   * Used by Agent OS Forge to queue verifier-backed loop tasks and retry pairs.
    */
   onVerifiedTask?: (info: {
     goal: string;
     iteration: number;
     results: CriterionResult[];
+    /** Evidence of each passing criterion (`evidence` when the evaluator set one). */
     expectedAssertions: string[];
+    /** The exact delegate task of the converging iteration. */
+    prompt: string;
+    /** The converging delegate's output. */
+    output: string;
+    /** Earlier attempts of this run (each failed at least one criterion), oldest first. */
+    previousAttempts: LoopAttempt[];
   }) => Promise<void> | void;
   /** Invoked right before each iteration's delegate step (e.g. capture speculative sandbox snapshot). */
   onBeforeIteration?: (ctx: LoopContext) => Promise<void> | void;
@@ -303,21 +333,11 @@ export class LoopOrchestrator {
 
     if (isKilled()) return finishKilled();
     if (countPassing(results) === total) {
-      if (this.seams.onVerifiedTask) {
-        try {
-          await this.seams.onVerifiedTask({
-            goal: spec.goal,
-            iteration,
-            results,
-            expectedAssertions: results.map((r) => `${r.criterion.type}:pass`),
-          });
-        } catch {
-          /* best effort — capture must never break loop convergence */
-        }
-      }
+      // Already satisfied: no delegate ran, so there is no verified task to capture.
       record({ type: 'converged', iteration, passing: total, total });
       return finish('converged');
     }
+    const attempts: LoopAttempt[] = [];
 
     while (iteration < spec.maxIterations) {
       if (isKilled()) return finishKilled();
@@ -366,6 +386,13 @@ export class LoopOrchestrator {
       const verified = [...(await this.seams.evaluate(ctx()))];
       if (isKilled()) return finishKilled();
       record({ type: 'verified', iteration, passing: countPassing(verified), total });
+      const attempt: LoopAttempt = {
+        iteration,
+        prompt: typeof work.prompt === 'string' ? work.prompt : '',
+        output: typeof work.output === 'string' ? work.output : '',
+        results: verified,
+        passedAll: verified.length === total && countPassing(verified) === total,
+      };
 
       // ── Regression guard: never adopt a result that flips a passing criterion to failing ──
       let progressed = false;
@@ -409,13 +436,16 @@ export class LoopOrchestrator {
 
       // ── Decide ──
       if (countPassing(results) === total) {
-        if (this.seams.onVerifiedTask) {
+        if (this.seams.onVerifiedTask && attempt.passedAll && attempt.output.trim() && attempt.prompt.trim()) {
           try {
             await this.seams.onVerifiedTask({
               goal: spec.goal,
               iteration,
               results,
-              expectedAssertions: results.map((r) => `${r.criterion.type}:pass`),
+              expectedAssertions: results.filter((r) => r.passed).map((r) => r.evidence ?? `${r.criterion.type}:pass`),
+              prompt: attempt.prompt,
+              output: attempt.output,
+              previousAttempts: attempts.map((a) => ({ ...a, results: [...a.results] })),
             });
           } catch {
             /* best effort — capture must never break loop convergence */
@@ -424,6 +454,8 @@ export class LoopOrchestrator {
         record({ type: 'converged', iteration, passing: total, total });
         return finish('converged');
       }
+      attempts.push(attempt);
+      if (attempts.length > 16) attempts.shift();
       if (noProgress >= stallWindow) {
         record({ type: 'stalled', iteration, message: `no progress for ${noProgress} iterations` });
         return finish('stalled');

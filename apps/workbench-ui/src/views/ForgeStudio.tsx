@@ -157,12 +157,55 @@ interface GateReason {
   detail: string;
 }
 
+type EndpointKind = 'verified_managed_server' | 'operator_attested';
+
+interface EndpointIdentityTerms {
+  candidate: EndpointKind;
+  baseline: EndpointKind;
+  policy: 'verified_required' | 'operator_attested_allowed';
+}
+
+interface EndpointIdentity {
+  kind: EndpointKind;
+  baselineKind?: EndpointKind;
+  serverId?: string;
+  artifactSha256?: string;
+  portOwnership?: string;
+  reason?: string;
+  baselineReason?: string;
+}
+
+/** A Panel-spawned model server (`GET /api/forge/servers`). */
+interface ManagedServer {
+  serverId: string;
+  kind: string;
+  pid: number;
+  port: number;
+  baseUrl: string;
+  modelId: string;
+  modelPath: string;
+  artifactDigest: string;
+  runId?: string;
+  state: string;
+  error?: string;
+}
+
+interface ManagedServersInfo {
+  configured: boolean;
+  binary?: string;
+  kind?: string;
+  reason?: string;
+  endpointPolicy: 'verified_required' | 'operator_attested_allowed';
+  modelStores: string[];
+  servers: ManagedServer[];
+}
+
 /** A pending receipt-gated action: the server-computed terms the approver must sign. */
 interface ReceiptRequest {
   title: string;
   terms: unknown;
   termsDigest: string | null;
-  verdict?: { eligible: boolean; reasons: GateReason[] };
+  verdict?: { eligible: boolean; reasons: GateReason[]; endpointIdentity?: EndpointIdentityTerms };
   confirmLabel: string;
   submit: (decisionReceipt: unknown) => Promise<void>;
 }
@@ -298,16 +341,9 @@ export function ForgeStudio({
   const [qualifications, setQualifications] = useState<QualificationSummary[]>([]);
   const [runs, setRuns] = useState<Page<TrainRun>>({ data: [], total: 0, page: 1, page_size: PAGE_SIZE });
   const [selfForge, setSelfForge] = useState<SelfForgeSummary | null>(null);
-  const [managedServers, setManagedServers] = useState<Array<{
-    id: string;
-    label: string;
-    backend: string;
-    baseUrl: string;
-    state: string;
-    models: string[];
-    estimatedVramMb: number;
-    owned?: boolean;
-  }>>([]);
+  const [serversInfo, setServersInfo] = useState<ManagedServersInfo | null>(null);
+  const [serverIdentity, setServerIdentity] = useState<Record<string, EndpointIdentity>>({});
+  const [serveForm, setServeForm] = useState({ modelPath: '', modelId: '' });
   const [datasetPage, setDatasetPage] = useState(1);
   const [runPage, setRunPage] = useState(1);
   const [loading, setLoading] = useState(true);
@@ -406,7 +442,7 @@ export function ForgeStudio({
         fetchJson<Page<QualificationSummary>>('/api/forge/qualifications?page=1&page_size=100'),
         fetchJson<Page<TrainRun>>(`/api/forge/runs?page=${runPage}&page_size=${PAGE_SIZE}`),
         fetchJson<SelfForgeSummary & { trustedSignerConfigured: boolean }>('/api/forge/selfforge'),
-        fetchJson<{ services: Array<{ id: string; label: string; backend: string; baseUrl: string; state: string; models: string[]; estimatedVramMb: number }>; ownedByPanel?: Array<{ serverId: string }> }>('/api/forge/servers'),
+        fetchJson<ManagedServersInfo>('/api/forge/servers'),
       ]);
       setHardware(hw);
       setDatasets(ds);
@@ -416,8 +452,7 @@ export function ForgeStudio({
       setQualifications(quals.data);
       setRuns(rs);
       setSelfForge(sf);
-      const ownedIds = new Set((srvs.ownedByPanel ?? []).map((o) => o.serverId));
-      setManagedServers((srvs.services ?? []).map((s) => ({ ...s, owned: ownedIds.has(s.id) })));
+      setServersInfo(srvs);
       setTrainBackend((prev) => prev || (hw.trainingSupport.preferredBackend === 'notebook-only' ? '' : hw.trainingSupport.preferredBackend));
     } catch (err) {
       onError(`Forge load failed: ${errorText(err)}`);
@@ -697,16 +732,25 @@ export function ForgeStudio({
       return `Merge job ${job.jobId} queued for ${run.runId} (${tuneQuant}).`;
     });
 
+  const startServer = (body: { runId: string } | { modelPath: string; modelId?: string }) =>
+    act(async () => {
+      const r = await post<{ server: ManagedServer }>('/api/forge/servers/start', body);
+      await loadAll();
+      return `Starting ${r.server.modelId} on ${r.server.baseUrl} (pid ${r.server.pid}).`;
+    });
+
   const evaluateRun = () =>
     act(async () => {
       if (!evalRun) return;
-      const result = await post<{ evalReportId: string }>(`/api/forge/runs/${encodeURIComponent(evalRun.runId)}/evaluate`, {
+      const result = await post<{ evalReportId: string; report?: { endpointIdentity?: EndpointIdentity } }>(`/api/forge/runs/${encodeURIComponent(evalRun.runId)}/evaluate`, {
         backend: tuneBackend,
         ...evalForm,
       });
       setLastEvalReportId((prev) => ({ ...prev, [evalRun.runId]: result.evalReportId }));
       setEvalRun(null);
-      return `Evaluation report ${result.evalReportId} stored for ${evalRun.runId}.`;
+      const id = result.report?.endpointIdentity;
+      const identity = id ? ` Endpoints: candidate ${id.kind}, baseline ${id.baselineKind ?? 'operator_attested'}.` : '';
+      return `Evaluation report ${result.evalReportId} stored for ${evalRun.runId}.${identity}`;
     });
 
   // ----- receipt-gated SelfForge actions --------------------------------------------------------
@@ -721,7 +765,7 @@ export function ForgeStudio({
       if (!promoteRun) return;
       const run = promoteRun;
       const body = { ...promoteForm };
-      const preview = await post<{ verdict: { eligible: boolean; reasons: GateReason[] }; terms: unknown; termsDigest: string }>(
+      const preview = await post<{ verdict: { eligible: boolean; reasons: GateReason[]; endpointIdentity?: EndpointIdentityTerms }; terms: unknown; termsDigest: string }>(
         `/api/forge/runs/${encodeURIComponent(run.runId)}/promote`,
         { ...body, preview: true },
       );
@@ -907,64 +951,109 @@ export function ForgeStudio({
             Managed Local Model Servers
           </h3>
           <span className="wb-muted text-xs">
-            Loopback-only; SelfForge marks an eval <code>verified_managed_server</code> only when started by this Panel with a matching digest and live <code>/v1/models</code> probe.
+            The Panel spawns the server on 127.0.0.1, picks the port and hashes the served file itself. An evaluation is{' '}
+            <code>verified_managed_server</code> only when its endpoint is that live child serving the evaluated artifact; promotion
+            policy: <code>{serversInfo?.endpointPolicy ?? 'verified_required'}</code>.
           </span>
         </div>
+        {serversInfo && !serversInfo.configured && (
+          <p className="wb-muted mt-2 text-xs" role="status">
+            Not available: {serversInfo.reason}
+          </p>
+        )}
+        {serversInfo?.configured && (
+          <form
+            className="mt-3 flex flex-wrap items-end gap-2 text-xs"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void startServer({ modelPath: serveForm.modelPath.trim(), ...(serveForm.modelId.trim() ? { modelId: serveForm.modelId.trim() } : {}) });
+            }}
+          >
+            <label className="flex flex-col gap-1">
+              <span className="wb-muted">Model path (inside {serversInfo.modelStores.join(', ') || 'no model store'})</span>
+              <input className={inputClass} value={serveForm.modelPath} onChange={(e) => setServeForm((f) => ({ ...f, modelPath: e.target.value }))} placeholder="/path/to/model.gguf" />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="wb-muted">Model id (optional)</span>
+              <input className={inputClass} value={serveForm.modelId} onChange={(e) => setServeForm((f) => ({ ...f, modelId: e.target.value }))} placeholder="my-model" />
+            </label>
+            <button type="submit" className="wb-btn wb-btn-accent px-2 py-1" disabled={busy || !serveForm.modelPath.trim()}>
+              Start server
+            </button>
+          </form>
+        )}
         <div className="mt-3 overflow-x-auto">
           <table className="w-full text-left text-xs">
             <caption className="sr-only">Managed local model servers</caption>
             <thead className="wb-muted text-[11px] uppercase">
               <tr>
-                <th scope="col" className="py-1 pr-2">Server</th>
+                <th scope="col" className="py-1 pr-2">Model</th>
                 <th scope="col" className="py-1 pr-2">Endpoint</th>
                 <th scope="col" className="py-1 pr-2">State</th>
-                <th scope="col" className="py-1 pr-2">Ownership</th>
+                <th scope="col" className="py-1 pr-2">Artifact SHA-256</th>
+                <th scope="col" className="py-1 pr-2">Identity</th>
                 <th scope="col" className="py-1">Actions</th>
               </tr>
             </thead>
             <tbody>
-              {managedServers.length === 0 && (
+              {(serversInfo?.servers.length ?? 0) === 0 && (
                 <tr>
-                  <td colSpan={5} className="wb-muted py-2">No managed local model servers registered.</td>
+                  <td colSpan={6} className="wb-muted py-2">No Panel-managed model servers.</td>
                 </tr>
               )}
-              {managedServers.map((s) => (
-                <tr key={s.id} className="border-t" style={{ borderColor: 'var(--wb-border)' }}>
-                  <td className="py-1.5 pr-2 font-medium">{s.label}</td>
-                  <td className="py-1.5 pr-2 font-mono text-[11px]">{s.baseUrl}</td>
-                  <td className="py-1.5 pr-2">{s.state}</td>
-                  <td className="py-1.5 pr-2">{s.owned ? 'Panel-managed' : 'operator_attested'}</td>
-                  <td className="py-1.5">
-                    {s.state === 'running' ? (
-                      <button
-                        type="button"
-                        className="wb-btn px-2 py-0.5"
-                        disabled={busy}
-                        onClick={() => void act(async () => {
-                          await post('/api/forge/servers/stop', { serviceId: s.id });
-                          await loadAll();
-                          return `Stopped ${s.label}.`;
-                        })}
-                      >
-                        Stop
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        className="wb-btn wb-btn-accent px-2 py-0.5"
-                        disabled={busy}
-                        onClick={() => void act(async () => {
-                          await post('/api/forge/servers/start', { serviceId: s.id });
-                          await loadAll();
-                          return `Started ${s.label}.`;
-                        })}
-                      >
-                        Start
-                      </button>
-                    )}
-                  </td>
-                </tr>
-              ))}
+              {serversInfo?.servers.map((s) => {
+                const identity = serverIdentity[s.serverId];
+                const live = s.state === 'running' || s.state === 'starting';
+                return (
+                  <tr key={s.serverId} className="border-t" style={{ borderColor: 'var(--wb-border)' }}>
+                    <td className="py-1.5 pr-2 font-medium">
+                      {s.modelId}
+                      {s.runId && <span className="wb-muted"> ({s.runId})</span>}
+                    </td>
+                    <td className="py-1.5 pr-2 font-mono text-[11px]">{s.baseUrl}</td>
+                    <td className="py-1.5 pr-2" title={s.error}>
+                      {s.state}
+                      {s.error && <span className="wb-muted"> — {s.error.slice(0, 80)}</span>}
+                    </td>
+                    <td className="py-1.5 pr-2 font-mono text-[11px]">{s.artifactDigest.slice(0, 12)}…</td>
+                    <td className="py-1.5 pr-2" title={identity?.reason}>
+                      {identity ? <code>{identity.kind}</code> : <span className="wb-muted">not checked</span>}
+                    </td>
+                    <td className="py-1.5">
+                      <div className="flex gap-1">
+                        {s.state === 'running' && (
+                          <button
+                            type="button"
+                            className="wb-btn px-2 py-0.5"
+                            disabled={busy}
+                            onClick={() => void act(async () => {
+                              const r = await post<{ identity: EndpointIdentity }>('/api/forge/servers/verify', { baseUrl: s.baseUrl, modelId: s.modelId });
+                              setServerIdentity((prev) => ({ ...prev, [s.serverId]: r.identity }));
+                              return `${s.modelId}: ${r.identity.kind}${r.identity.reason ? ` (${r.identity.reason})` : ''}.`;
+                            })}
+                          >
+                            Verify
+                          </button>
+                        )}
+                        {live && (
+                          <button
+                            type="button"
+                            className="wb-btn px-2 py-0.5"
+                            disabled={busy}
+                            onClick={() => void act(async () => {
+                              await post('/api/forge/servers/stop', { serverId: s.serverId });
+                              await loadAll();
+                              return `Stopped ${s.modelId}.`;
+                            })}
+                          >
+                            Stop
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -1515,6 +1604,15 @@ export function ForgeStudio({
                             <button
                               type="button"
                               className="wb-btn px-2 py-0.5"
+                              disabled={busy || !serversInfo?.configured}
+                              title={serversInfo?.configured ? 'Serve this run\'s final artifact on a Panel-managed loopback server' : serversInfo?.reason}
+                              onClick={() => void startServer({ runId: run.runId })}
+                            >
+                              Serve
+                            </button>
+                            <button
+                              type="button"
+                              className="wb-btn px-2 py-0.5"
                               disabled={busy || !selfForge?.baselineFrozen}
                               title={selfForge?.baselineFrozen ? undefined : 'Freeze a baseline first'}
                               onClick={() => setEvalRun(run)}
@@ -1746,6 +1844,12 @@ export function ForgeStudio({
               style={{ borderColor: receipt.verdict.eligible ? 'var(--wb-success)' : 'var(--wb-danger)' }}
             >
               Gate: {receipt.verdict.eligible ? 'eligible' : 'blocked'}
+              {receipt.verdict.endpointIdentity && (
+                <div className="mt-1">
+                  Endpoint identity: candidate <code>{receipt.verdict.endpointIdentity.candidate}</code>, baseline{' '}
+                  <code>{receipt.verdict.endpointIdentity.baseline}</code> (policy <code>{receipt.verdict.endpointIdentity.policy}</code>)
+                </div>
+              )}
               {receipt.verdict.reasons.length > 0 && (
                 <ul className="mt-1 list-disc pl-5">
                   {receipt.verdict.reasons.map((r) => (
