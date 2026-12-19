@@ -885,7 +885,7 @@ export interface ForgeTrainingSupervisorOptions {
   inventoryTimeoutMs?: number;
   /** Max dataset file size copied into a run. Default 4 GiB. */
   maxDatasetBytes?: number;
-  /** GRPO verifier policy (defaults from `AGENT_OS_FORGE_CODE_VERIFIER_SANDBOX` / `AGENT_OS_FORGE_Z3_BIN`). */
+  /** GRPO verifier policy (defaults from `AGENT_OS_FORGE_CODE_VERIFIER_SANDBOX` / `AGENT_OS_FORGE_Z3_BIN`, else `AGENT_OS_Z3_BIN`). */
   grpoVerifierPolicy?: ForgeGrpoVerifierPolicy;
   warn?: (message: string) => void;
 }
@@ -906,7 +906,8 @@ export function resolveGrpoVerifierPolicy(
 ): { code_sandbox: 'bwrap' | 'rlimits'; z3_path?: string; unit_test_timeout_s: number; smt_timeout_s: number } {
   const envSandbox = env.AGENT_OS_FORGE_CODE_VERIFIER_SANDBOX?.trim().toLowerCase();
   const codeSandbox = policy?.codeSandbox ?? (envSandbox === 'rlimits' ? 'rlimits' : 'bwrap');
-  const z3 = policy?.z3Path ?? env.AGENT_OS_FORGE_Z3_BIN?.trim();
+  // `AGENT_OS_FORGE_Z3_BIN` wins; the shared `AGENT_OS_Z3_BIN` (FormalInvariantVerifier) is the fallback.
+  const z3 = policy?.z3Path ?? (env.AGENT_OS_FORGE_Z3_BIN?.trim() || env.AGENT_OS_Z3_BIN?.trim() || undefined);
   const clampS = (v: number | undefined, d: number): number => (typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 600 ? v : d);
   return {
     code_sandbox: codeSandbox,

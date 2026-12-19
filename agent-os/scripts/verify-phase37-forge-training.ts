@@ -731,6 +731,8 @@ process.exit(5);
       assert.equal(resolveGrpoVerifierPolicy(undefined, { AGENT_OS_FORGE_CODE_VERIFIER_SANDBOX: 'rlimits' }).code_sandbox, 'rlimits');
       assert.equal(resolveGrpoVerifierPolicy(undefined, { AGENT_OS_FORGE_CODE_VERIFIER_SANDBOX: 'none' }).code_sandbox, 'bwrap', 'unknown values fail closed to bwrap');
       assert.equal(resolveGrpoVerifierPolicy(undefined, { AGENT_OS_FORGE_Z3_BIN: '/opt/z3/bin/z3' }).z3_path, '/opt/z3/bin/z3');
+      assert.equal(resolveGrpoVerifierPolicy(undefined, { AGENT_OS_Z3_BIN: '/usr/local/bin/z3' }).z3_path, '/usr/local/bin/z3', 'shared AGENT_OS_Z3_BIN is the fallback');
+      assert.equal(resolveGrpoVerifierPolicy(undefined, { AGENT_OS_FORGE_Z3_BIN: '/a/z3', AGENT_OS_Z3_BIN: '/b/z3' }).z3_path, '/a/z3', 'the Forge-specific variable wins');
       // A LoRA run's config carries no GRPO keys.
       const loraSup = makeSupervisor('noReload');
       const loraRun = await finished(loraSup, start(loraSup).runId);

@@ -990,7 +990,7 @@ class VerifierRuntime:
             if self._z3_checked is None:
                 self._z3_checked = self.resolve_z3() or ""
             if not self._z3_checked:
-                return "smt-unsat needs the z3 solver (set AGENT_OS_FORGE_Z3_BIN or put z3 on PATH)"
+                return "smt-unsat needs the z3 solver (set AGENT_OS_FORGE_Z3_BIN / AGENT_OS_Z3_BIN or put z3 on PATH)"
         if verifier_id in CODE_EXECUTING_VERIFIERS:
             if self.code_sandbox == "bwrap":
                 if self.bwrap_path is None or not getattr(self, "_bwrap_ok", False):
