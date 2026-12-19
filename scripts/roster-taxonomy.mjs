@@ -185,6 +185,7 @@ export const AGENT_COHORT_MAP = {
   'dataset-curation-and-forge-engineer': 'engineering',
   'local-llm-finetuning-and-eval-specialist': 'auditing',
   'local-gpu-inference-and-model-tuning-engineer': 'engineering',
+  'computer-use-and-sandbox-isolation-architect': 'engineering',
 };
 
 export const SKILL_CATEGORY_MAP = {
@@ -343,4 +344,5 @@ export const SKILL_CATEGORY_MAP = {
   'repo-and-multi-source-dataset-forging-for-unsloth': 'engineering',
   'unsloth-rocm-qlora-grpo-and-selfforge-promotion': 'quality',
   'amd-rocm-vulkan-cuda-mlx-quantization-and-tool-harness': 'engineering',
+  'noca-zero-credential-isolation-and-target-controllers': 'quality',
 };

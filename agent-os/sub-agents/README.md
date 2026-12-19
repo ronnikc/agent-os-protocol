@@ -1,25 +1,25 @@
 # Agent OS Protocol — Sub-Agents & Skills Catalog
 
-This directory contains the definitions for all **138 Specialist Agents** and **138 Bundled Skills** that comprise the execution layer of the Agent OS Protocol.
+This directory contains the definitions for all **139 Specialist Agents** and **139 Bundled Skills** that comprise the execution layer of the Agent OS Protocol.
 
 In a Swarm Lobby (or Local Mode), the appointed **Boss Agent** coordinates work by decomposing sprints into tasks, evaluating connected specialist capabilities, and routing assignments to specialized agents who raise their hands in the lobby.
 
 ---
 
-## 1. Roster Divisions (138 Agents across 4 Website Cohorts)
+## 1. Roster Divisions (139 Agents across 4 Website Cohorts)
 
-- **Engineering & Coordination (55):** `acp-ide-integration-engineer`, `agent-os-framework-integrator`, `api`, `backend`, `boss-agent`, `browser-automation-specialist`, `build-integrity`, `concordium-go-sdk-specialist`, `concordium-rust-sdk-specialist`, `data-pipeline-engineer`, `database-administrator`, `dataset-curation-and-forge-engineer`, `desktop-packaging-engineer`, `desktop-workbench-ux-architect`, `detection-engineering-architect`, `developer-experience-engineer`, `devrel-advocate`, `documentation`, `domain-specialist`, `enterprise-saas-multitenancy-architect`, `frontend`, `game-canvas-and-rendering-engineer`, `game-rpg-dungeon-and-combat-designer`, `game-simulation-and-balance-engineer`, `go-distributed-systems-engineer`, `graphql-realtime-architect`, `harness-optimization-engineer`, `harness-reliability-and-recovery-engineer`, `hosted-treasury-and-payout-security-engineer`, `infrastructure`, `kubernetes-fleet-architect`, `lobby-dispatcher`, `local-gpu-inference-and-model-tuning-engineer`, `local-llm-inference-engineer`, `mcp-architect`, `mobile-specialist`, `multiplayer-netcode-and-ai-regent-engineer`, `observability-telemetry-engineer`, `pipeline-specialist`, `planning`, `polyglot-sdk-maintainer`, `product`, `python-ai-framework-specialist`, `reactive-control-engineer`, `release`, `runtime-adapter`, `rust-systems-engineer`, `scrum-coordinator`, `soc-triage-and-cti-analyst`, `sprint-gate-enforcer`, `tech-debt-steward`, `thread-workbench-and-commerce-mcp-engineer`, `training`, `visual-mission-control-engineer`, `workload-identity-architect`
+- **Engineering & Coordination (56):** `acp-ide-integration-engineer`, `agent-os-framework-integrator`, `api`, `backend`, `boss-agent`, `browser-automation-specialist`, `build-integrity`, `computer-use-and-sandbox-isolation-architect`, `concordium-go-sdk-specialist`, `concordium-rust-sdk-specialist`, `data-pipeline-engineer`, `database-administrator`, `dataset-curation-and-forge-engineer`, `desktop-packaging-engineer`, `desktop-workbench-ux-architect`, `detection-engineering-architect`, `developer-experience-engineer`, `devrel-advocate`, `documentation`, `domain-specialist`, `enterprise-saas-multitenancy-architect`, `frontend`, `game-canvas-and-rendering-engineer`, `game-rpg-dungeon-and-combat-designer`, `game-simulation-and-balance-engineer`, `go-distributed-systems-engineer`, `graphql-realtime-architect`, `harness-optimization-engineer`, `harness-reliability-and-recovery-engineer`, `hosted-treasury-and-payout-security-engineer`, `infrastructure`, `kubernetes-fleet-architect`, `lobby-dispatcher`, `local-gpu-inference-and-model-tuning-engineer`, `local-llm-inference-engineer`, `mcp-architect`, `mobile-specialist`, `multiplayer-netcode-and-ai-regent-engineer`, `observability-telemetry-engineer`, `pipeline-specialist`, `planning`, `polyglot-sdk-maintainer`, `product`, `python-ai-framework-specialist`, `reactive-control-engineer`, `release`, `runtime-adapter`, `rust-systems-engineer`, `scrum-coordinator`, `soc-triage-and-cti-analyst`, `sprint-gate-enforcer`, `tech-debt-steward`, `thread-workbench-and-commerce-mcp-engineer`, `training`, `visual-mission-control-engineer`, `workload-identity-architect`
 - **Auditing & Resilience (35):** `accessibility`, `adversarial-red-teamer`, `adversarial-redteam-engineer`, `agent-evaluation-engineer`, `chaos-steward`, `code-audit-falsifier`, `code-review`, `concordium-contract-auditor`, `crypto-asset-discovery-auditor`, `design-system-custodian`, `design`, `enterprise-sso-rbac-architect`, `eu-ai-act-compliance-auditor`, `finops-steward`, `fleet-safety-and-killswitch-operator`, `game-anti-cheat-and-replay-auditor`, `game-audio-ux-and-accessibility-engineer`, `i18n-specialist`, `incident-responder`, `integration-reliability-engineer`, `local-llm-finetuning-and-eval-specialist`, `performance-analyst`, `privacy-engineer`, `product-qa`, `reality-checker`, `security`, `solana-onchain-policy-and-multisig-auditor`, `spend-control-and-order-engine-architect`, `supply-chain-sbom-auditor`, `support-triage`, `threat-modeling-architect`, `user-validation`, `ux-researcher`, `ux`, `x402-delivery-recovery-and-lifecycle-auditor`
 - **CMS & Platform (34):** `age-of-jarls-player`, `autonomous-rfq-commerce-architect`, `commerce-payments`, `concordium-identity-bridge-architect`, `concordium-pll-and-x402-engineer`, `concordium-smart-contract-engineer`, `content`, `drupal-specialist`, `e2e-architect`, `game-economy-and-mcp-architect`, `gamemaster-treasury-and-league-operator`, `graph-navigator`, `hardware-signing-and-passkey-engineer`, `identity`, `isolated-browser-wallet-signer-engineer`, `joomla-specialist`, `lobby-architect`, `open-protocol-v2-standards-architect`, `payment-compliance-vop-specialist`, `personal-agent-commerce-engineer`, `post-quantum-cryptography-engineer`, `pqc-pki-and-tls-migration-architect`, `research`, `seo`, `shopify-headless-commerce-specialist`, `test`, `ui-assist-integration`, `ui-assist`, `umbraco-specialist`, `wallet-security-architect`, `walletconnect-multichain-agent-architect`, `wordpress-specialist`, `x402-merchant-and-marketplace-architect`, `zero-knowledge-proof-engineer`
 - **Growth & Sales (14):** `ad-campaign-manager`, `client-onboarder`, `comms-specialist`, `community-liaison`, `crm-integration-engineer`, `demo-architect`, `game-launch-and-storefront-compliance-specialist`, `newsletter-strategist`, `open-standards-liaison`, `proposal-architect`, `rfp-writer`, `seo-link-architect`, `solutions-architect`, `technical-benchmark-analyst`
 
 ---
 
-## 2. Specialist Agent Directory (138 Agents)
+## 2. Specialist Agent Directory (139 Agents)
 
 Click any agent name to view its full definition, owned source, skills, and verification evidence rules.
 
-### Engineering & Coordination (55)
+### Engineering & Coordination (56)
 | Agent | Slug | Core Mission |
 |:---|:---|:---|
 | **[ACP & IDE Protocol Integration Engineer](agents/acp-ide-integration-engineer.md)** | `acp-ide-integration-engineer` | Native Agent Client Protocol (ACP 2025-03-01) JSON-RPC 2.0 stdio server (agent-os acp), outbound AcpClientRuntimeAdapter bounded by DelegationChains, headless agent-os run/run rpc/replay, and multi-IDE setup |
@@ -29,6 +29,7 @@ Click any agent name to view its full definition, owned source, skills, and veri
 | **[Boss Agent Role](agents/boss-agent.md)** | `boss-agent` | Agent Lobby coordination, multi-session orchestration, work assignment, sprint responsibility delegation, verifiable approval triage, signed loop checkpoints, and handoff management. |
 | **[Browser Automation & CDP Sandbox Specialist](agents/browser-automation-specialist.md)** | `browser-automation-specialist` | Policy-scoped @agent-os/browser-tools sandbox, zero-dependency Node 22 WebSocket CdpBrowserTransport, origin allowlists, DOM secret/PII redaction, human DecisionReceipt mutation gating, and browser_assert verifiers |
 | **[Build Integrity Specialist](agents/build-integrity.md)** | `build-integrity` | Build health, TypeScript compilation, dependency graph validation, zero-tolerance for pre-existing errors |
+| **[Computer-Use & Sandbox Isolation Architect](agents/computer-use-and-sandbox-isolation-architect.md)** | `computer-use-and-sandbox-isolation-architect` | Architect and harden zero-credential model and tool proxies, unified Computer/Browser/Terminal target controllers, Rust OS sandbox env-scrubbing, and optional NVIDIA NOCA / OpenShell isolated targets. |
 | **[Concordium Go SDK Specialist](agents/concordium-go-sdk-specialist.md)** | `concordium-go-sdk-specialist` | Building and integrating the zero-dependency Go governance bridge, Concordium on-chain Go verifier sub-module, and Go post-quantum companion module with zero govulncheck vulnerabilities. |
 | **[Concordium Rust SDK Specialist](agents/concordium-rust-sdk-specialist.md)** | `concordium-rust-sdk-specialist` | Maintaining and integrating the Rust governance bridge, Concordium on-chain Rust verifier crate, and pure-Rust NIST FIPS-203/204/205 post-quantum crate with zero RustSec advisories. |
 | **[Data Pipeline Engineer](agents/data-pipeline-engineer.md)** | `data-pipeline-engineer` | Batch and streaming ingestion, Knowledge Engine and Google Drive KB sync, sanitization and provenance, schema evolution, and replay-safe backfills |
@@ -175,8 +176,8 @@ Click any agent name to view its full definition, owned source, skills, and veri
 
 ---
 
-## 3. Bundled Skills Catalog (138 Skills)
+## 3. Bundled Skills Catalog (139 Skills)
 
 Agent OS Protocol codifies repeatable engineering, compliance, Concordium smart-contract, gaming, and integration workflows as bundled v1.1.0 skills in [skills/README.md](skills/README.md), automatically surfaced in **Agents → Skill Studio**.
 
-*For the complete 138-skill registry with agent bindings and triggers, see the [Skills Registry Index](skills/README.md).*
+*For the complete 139-skill registry with agent bindings and triggers, see the [Skills Registry Index](skills/README.md).*
