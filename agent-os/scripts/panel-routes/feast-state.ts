@@ -11,7 +11,10 @@
  * - the per-workspace UTC-day frontier spend;
  * - provider / model terms attestations (the fixed deterministic local-tools entry excepted);
  * - the server-counted escalation stalls of `/api/feast/escalate` task references (bounded to
- *   `FEAST_STALL_MAX_REFS` entries, each expiring `FEAST_STALL_TTL_MS` after its last update).
+ *   `FEAST_STALL_MAX_REFS` entries, each expiring `FEAST_STALL_TTL_MS` after its last update);
+ * - the router's dispatch ledger and the completed local executions awaiting an owner outcome
+ *   (newest `FEAST_LEDGER_PERSIST_MAX` / `FEAST_LOCAL_DISPATCH_MAX` entries, `FEAST_STALL_TTL_MS`
+ *   TTL), so `/api/feast/local-outcome` keeps working across a Panel restart.
  *
  * On load every entry is re-validated: a policy is re-applied through
  * `HybridFeastRouter.setRoutingPolicy` (unknown data / cost policy ids, bad destinations, …
@@ -22,6 +25,8 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { atomicWriteFile, LOCAL_DETERMINISTIC_PROVIDER_ID, type ProviderTermsRegistry } from '@agent-os/forge';
 import {
+  FEAST_LEDGER_PERSIST_MAX,
+  FEAST_LEDGER_PERSIST_TTL_MS,
   isFeastFrontierProviderId,
   normalizeFeastWorkspaceId,
   type FeastRoutingPolicy,
@@ -39,6 +44,29 @@ const FEAST_STALL_MAX_DISPATCH_IDS = 50;
 const FEAST_STALL_ATTEMPT_MAX = 4 * 1024;
 const STALL_TASK_REF_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const STALL_DISPATCH_ID_RE = /^fd_[A-Za-z0-9]{1,64}$/;
+
+/** Completed local executions kept for the owner's solved / unsolved review. */
+export const FEAST_LOCAL_DISPATCH_MAX = 500;
+const FEAST_LOCAL_RESPONSE_PERSIST_MAX = 4 * 1024;
+
+/** A completed local execution of `/api/feast/escalate` (dispatchId → this entry). */
+export interface FeastLocalDispatch {
+  workspaceKey: string;
+  taskRef: string;
+  response: string;
+  /** Epoch ms of completion (TTL anchor). */
+  at: number;
+}
+
+/** Drops expired local dispatches and keeps the newest `FEAST_LOCAL_DISPATCH_MAX`. */
+export function pruneFeastLocalDispatches(map: Map<string, FeastLocalDispatch>, nowMs: number = Date.now()): void {
+  for (const [k, v] of map) if (nowMs - v.at > FEAST_STALL_TTL_MS) map.delete(k);
+  while (map.size > FEAST_LOCAL_DISPATCH_MAX) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
 
 /** Server-counted stalls of one escalate task reference. */
 export interface FeastEscalationStall {
@@ -69,6 +97,8 @@ export interface FeastStateLoadReport {
   attestations: number;
   daySpend: number;
   escalationStalls: number;
+  dispatchRecords: number;
+  localDispatches: number;
   warnings: string[];
 }
 
@@ -78,6 +108,12 @@ export class FeastStateStore {
   private readonly explicit = new Set<string>();
   private loading = false;
   private stalls?: Map<string, FeastEscalationStall>;
+  private localDispatches?: Map<string, FeastLocalDispatch>;
+
+  /** Attaches the runtime's completed-local-dispatch map: persisted on save, restored by `load`. */
+  attachLocalDispatches(map: Map<string, FeastLocalDispatch>): void {
+    this.localDispatches = map;
+  }
 
   /** Attaches the runtime's escalation-stall map: persisted on save, restored by `load`. */
   attachEscalationStalls(stalls: Map<string, FeastEscalationStall>): void {
@@ -103,7 +139,7 @@ export class FeastStateStore {
 
   /** Re-validating load. Never throws; returns what was restored and what was dropped. */
   load(): FeastStateLoadReport {
-    const report: FeastStateLoadReport = { loaded: false, policies: 0, attestations: 0, daySpend: 0, escalationStalls: 0, warnings: [] };
+    const report: FeastStateLoadReport = { loaded: false, policies: 0, attestations: 0, daySpend: 0, escalationStalls: 0, dispatchRecords: 0, localDispatches: 0, warnings: [] };
     const warn = (m: string): void => {
       report.warnings.push(m);
       this.warn(m);
@@ -203,6 +239,43 @@ export class FeastStateStore {
         }
         pruneFeastStalls(this.stalls, nowMs);
       }
+      // Dispatch ledger (validated by the router; expired / malformed / duplicate → dropped).
+      let droppedRecords = 0;
+      for (const rec of (Array.isArray(state.dispatchRecords) ? state.dispatchRecords : []).slice(-FEAST_LEDGER_PERSIST_MAX)) {
+        if (this.router.restoreDispatchRecord(rec, { ttlMs: FEAST_LEDGER_PERSIST_TTL_MS })) report.dispatchRecords += 1;
+        else droppedRecords += 1;
+      }
+      if (droppedRecords) warn(`Dropped ${droppedRecords} persisted Feast dispatch record(s) (invalid, expired or duplicate).`);
+      if (this.localDispatches) {
+        const nowMs = Date.now();
+        let droppedLocal = 0;
+        for (const e of (Array.isArray(state.localDispatches) ? state.localDispatches : []).slice(-FEAST_LOCAL_DISPATCH_MAX)) {
+          const r = e && typeof e === 'object' ? (e as Record<string, unknown>) : {};
+          const at = typeof r.at === 'string' ? Date.parse(r.at) : Number.NaN;
+          const valid =
+            typeof r.dispatchId === 'string' &&
+            STALL_DISPATCH_ID_RE.test(r.dispatchId) &&
+            typeof r.workspaceKey === 'string' &&
+            r.workspaceKey.trim().length > 0 &&
+            r.workspaceKey.length <= 4096 &&
+            typeof r.taskRef === 'string' &&
+            STALL_TASK_REF_RE.test(r.taskRef) &&
+            typeof r.response === 'string' &&
+            r.response.length <= FEAST_LOCAL_RESPONSE_PERSIST_MAX &&
+            Number.isFinite(at) &&
+            at <= nowMs + 60_000 &&
+            this.router.getDispatchRecord(r.dispatchId)?.action === 'local';
+          if (!valid) {
+            droppedLocal += 1;
+            continue;
+          }
+          if (nowMs - at > FEAST_STALL_TTL_MS) continue;
+          this.localDispatches.set(r.dispatchId as string, { workspaceKey: r.workspaceKey as string, taskRef: r.taskRef as string, response: r.response as string, at });
+          report.localDispatches += 1;
+        }
+        if (droppedLocal) warn(`Dropped ${droppedLocal} invalid persisted local-dispatch entr${droppedLocal === 1 ? 'y' : 'ies'}.`);
+        pruneFeastLocalDispatches(this.localDispatches, nowMs);
+      }
       report.loaded = true;
     } finally {
       this.loading = false;
@@ -238,8 +311,22 @@ export class FeastStateStore {
         });
       }
     }
+    const dispatchRecords = this.router.exportDispatchRecords({ max: FEAST_LEDGER_PERSIST_MAX, ttlMs: FEAST_LEDGER_PERSIST_TTL_MS });
+    const localDispatches: Array<Record<string, unknown>> = [];
+    if (this.localDispatches) {
+      pruneFeastLocalDispatches(this.localDispatches);
+      for (const [dispatchId, v] of this.localDispatches) {
+        localDispatches.push({
+          dispatchId,
+          workspaceKey: v.workspaceKey,
+          taskRef: v.taskRef,
+          response: v.response.slice(0, FEAST_LOCAL_RESPONSE_PERSIST_MAX),
+          at: new Date(v.at).toISOString(),
+        });
+      }
+    }
     const body = JSON.stringify(
-      { schema: FEAST_STATE_SCHEMA, savedAt: new Date().toISOString(), policies, daySpend, providerTerms, escalationStalls },
+      { schema: FEAST_STATE_SCHEMA, savedAt: new Date().toISOString(), policies, daySpend, providerTerms, escalationStalls, dispatchRecords, localDispatches },
       null,
       2,
     );

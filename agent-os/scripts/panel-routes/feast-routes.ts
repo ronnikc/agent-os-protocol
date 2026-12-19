@@ -88,8 +88,10 @@ import {
   FEAST_STATE_FILENAME,
   FeastStateStore,
   feastStallKey,
+  pruneFeastLocalDispatches,
   pruneFeastStalls,
   type FeastEscalationStall,
+  type FeastLocalDispatch,
 } from './feast-state.js';
 import type { PanelRouteContext } from './types.js';
 
@@ -160,7 +162,7 @@ export interface FeastRuntime {
    */
   stalls: Map<string, FeastEscalationStall>;
   /** Completed local executions (dispatchId → task reference + redacted response). */
-  localDispatches: Map<string, { workspaceKey: string; taskRef: string; response: string }>;
+  localDispatches: Map<string, FeastLocalDispatch>;
 }
 
 export interface FeastRouteDeps {
@@ -275,7 +277,9 @@ export function createDefaultFeastRuntime(defaultWorkspaceDir: string, opts: Fea
   // Restore (and re-validate) persisted state BEFORE the restrictive default is ensured.
   const state = new FeastStateStore(opts.stateFile ?? null, router, providerTerms);
   const stalls = new Map<string, FeastEscalationStall>();
+  const localDispatches = new Map<string, FeastLocalDispatch>();
   state.attachEscalationStalls(stalls);
+  state.attachLocalDispatches(localDispatches);
   state.load();
   router.onStateChange(() => state.save());
   providerTerms.onChange(() => state.save());
@@ -294,7 +298,7 @@ export function createDefaultFeastRuntime(defaultWorkspaceDir: string, opts: Fea
     topologyInflight: new Map(),
     state,
     stalls,
-    localDispatches: new Map(),
+    localDispatches,
   };
 }
 
@@ -1080,13 +1084,12 @@ export async function handleFeastRoutes(ctx: PanelRouteContext, deps: FeastRoute
         deps.runtime.localDispatches.set(localOutcome.decision.dispatchId, {
           workspaceKey: normalizeWorkspaceKey(activeWs),
           taskRef: taskRef!,
-          response: localResponse.slice(0, MAX_TASK_BYTES),
+          // The response feeds the stall's last local attempt (capped at 4 KB there too).
+          response: localResponse.slice(0, 4 * 1024),
+          at: Date.now(),
         });
-        while (deps.runtime.localDispatches.size > MAX_ARTIFACTS) {
-          const oldest = deps.runtime.localDispatches.keys().next().value;
-          if (oldest === undefined) break;
-          deps.runtime.localDispatches.delete(oldest);
-        }
+        pruneFeastLocalDispatches(deps.runtime.localDispatches);
+        deps.runtime.state.save();
         sendJson(
           res,
           {
