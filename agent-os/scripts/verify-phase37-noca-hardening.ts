@@ -344,10 +344,17 @@ async function main(): Promise<void> {
       assert.equal(plan.zeroCredentialVerification.leakCount, 0);
       assert.deepEqual(plan.network, { networkMode: 'proxy-socket-only', proxyReachable: true, unrestrictedEgress: false });
       const args = plan.args.join(' ');
-      assert.ok(args.includes(`--ro-bind /dev/null ${join(ws, '.env')}`));
-      assert.ok(args.includes(`--ro-bind /dev/null ${join(ws, '.env.local')}`));
-      assert.ok(!args.includes('.env.example'), 'templates stay readable');
-      assert.ok(args.includes(`--tmpfs ${join(ws, 'sub', '.ssh')}`));
+      if (process.platform === 'linux') {
+        // Workspace secret files are only scanned when the plan targets the host platform.
+        assert.ok(args.includes(`--ro-bind /dev/null ${join(ws, '.env')}`));
+        assert.ok(args.includes(`--ro-bind /dev/null ${join(ws, '.env.local')}`));
+        assert.ok(!args.includes('.env.example'), 'templates stay readable');
+        assert.ok(args.includes(`--tmpfs ${join(ws, 'sub', '.ssh')}`));
+      } else {
+        // A Linux plan built on another host cannot scan the workspace, so it must not claim masks.
+        assert.deepEqual(plan.maskedSecretPaths, []);
+        assert.ok(!args.includes('/dev/null'), 'no mask is claimed for a foreign-platform plan');
+      }
       assert.ok(args.includes(`--bind ${join(tmp, 'proxy.sock')} /run/agent-os/proxy.sock`));
       assert.ok(plan.args.indexOf('--unshare-net') > 0);
 
