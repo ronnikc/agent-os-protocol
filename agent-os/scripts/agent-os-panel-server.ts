@@ -393,16 +393,31 @@ const isolationProxySocketPath = process.platform !== 'win32' ? join(ISOLATION_S
 // Strictly in-memory per-Panel-boot human-presence factor for human-only controller mutations
 // (start / confirm / handback / allowlist widening / audit delete). The pairing code goes ONLY to this
 // process's stdout (or, in desktop mode, the private Tauri sidecar pipe); the operator session secret
-// only into an HttpOnly cookie. Neither is ever served in HTML/JS or a GET body, written to disk or
-// the Panel log, placed in process.env or passed to any child env.
+// only into the JSON body of the one POST that consumes a valid code (the page keeps it in origin-scoped
+// localStorage and sends it as the X-Agent-OS-Operator-Session header; there is no cookie, because
+// cookies leak to every other 127.0.0.1 port). Neither is ever served in HTML/JS or a GET body, written
+// to disk or the Panel log, placed in process.env or passed to any child env.
 const operatorAuthority = new OperatorAuthority();
 
-function printOperatorPairingLink(port: number): void {
-  const { code, expiresAt } = operatorAuthority.issuePairingCode();
+function printOperatorPairingLink(port: number, reissue = false): void {
+  let issued: { code: string; expiresAt: string };
+  if (reissue) {
+    // Terminal-only, rate-limited re-issue. Supersedes only the previous UNUSED code; browsers that
+    // already paired keep their session secret.
+    const r = operatorAuthority.reissuePairingCode();
+    if (!r.ok) {
+      console.log(`Operator pairing: re-issue ignored (rate limited; try again in ${Math.ceil(r.retryAfterMs / 1000)}s). The previous link stays valid.`);
+      return;
+    }
+    issued = r;
+  } else {
+    issued = operatorAuthority.issuePairingCode();
+  }
+  const { code, expiresAt } = issued;
   console.log(
     `Operator pairing (single use, expires ${expiresAt}; open in the browser you will supervise agents from):\n`
     + `  http://127.0.0.1:${port}${OPERATOR_PAIR_PATH}#code=${code}\n`
-    + `  Anyone who can read this terminal can pair. Print a new link: restart the Panel${process.platform === 'win32' ? '' : ` or run \`kill -USR2 ${process.pid}\``}.`,
+    + `  Anyone who can read this terminal can pair. Print a new link: restart the Panel${process.platform === 'win32' ? '' : ` or run \`kill -USR2 ${process.pid}\` (at most once per 30 s)`}; already-paired browsers stay paired.`,
   );
 }
 
@@ -5688,13 +5703,9 @@ const server = createServer(async (req, res) => {
       });
       if (check.ok) {
         appendSetCookie(headers, `${DESKTOP_SESSION_COOKIE}=${encodeURIComponent(DESKTOP_SESSION_TOKEN)}; HttpOnly; SameSite=Strict; Path=/`);
-        // Desktop operator pairing: the Tauri shell received the single-use code over the private
-        // sidecar stdout pipe and passes it once on this desktop-token-authenticated first load.
-        // Only the Set-Cookie header changes; the code and session secret never enter the body.
-        const pairCode = url.searchParams.get('pair');
-        if (pairCode && operatorAuthority.consumePairingCode(pairCode)) {
-          appendSetCookie(headers, operatorAuthority.sessionCookie());
-        }
+        // Desktop operator pairing: the Tauri bootstrap puts the single-use code in this load's URL
+        // FRAGMENT (never sent here); the legacy page POSTs it to /api/workbench/operator/pair and keeps
+        // the returned secret in this origin's localStorage. No operator cookie is ever set.
       }
     }
     let fileContent: Buffer | string = readFileSync(fullPath);
@@ -6193,8 +6204,9 @@ const shutdown = () => {
 process.on('SIGTERM', shutdown);
 process.on('SIGINT', shutdown);
 // Terminal-only re-pairing path (no HTTP endpoint can mint a pairing code): `kill -USR2 <pid>`.
+// Rate limited (one re-issue per 30 s); never invalidates the session secret of paired browsers.
 if (!DESKTOP_MODE && process.platform !== 'win32') {
   process.on('SIGUSR2', () => {
-    if (boundPort) printOperatorPairingLink(boundPort);
+    if (boundPort) printOperatorPairingLink(boundPort, true);
   });
 }

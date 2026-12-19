@@ -200,6 +200,69 @@ export function isNetworkFailure(err: unknown): boolean {
   return false;
 }
 
+// ---------------------------------------------------------------------------
+// Operator session (human-presence factor). The secret comes ONLY from the response to the single-use
+// pairing POST and is kept in this origin's localStorage (the origin includes the port, so pages served
+// from other loopback ports cannot read it). It is attached as a request header to same-origin requests
+// only, never to any other origin. There is no cookie: cookies are not port-isolated.
+// ---------------------------------------------------------------------------
+
+export const OPERATOR_SESSION_HEADER = 'X-Agent-OS-Operator-Session';
+export const OPERATOR_SESSION_STORAGE_KEY = 'agent-os:operator-session:v1';
+const OPERATOR_SESSION_RE = /^aosop_[0-9a-f]{64}$/;
+
+function operatorStorage(): Storage | null {
+  try {
+    return typeof window !== 'undefined' && window.localStorage ? window.localStorage : null;
+  } catch {
+    return null; // storage disabled (privacy mode / sandboxed frame)
+  }
+}
+
+export function readOperatorSession(): string | null {
+  try {
+    const v = operatorStorage()?.getItem(OPERATOR_SESSION_STORAGE_KEY) ?? null;
+    return v && OPERATOR_SESSION_RE.test(v) ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+function storeOperatorSession(secret: string): boolean {
+  if (!OPERATOR_SESSION_RE.test(secret)) return false;
+  try {
+    operatorStorage()?.setItem(OPERATOR_SESSION_STORAGE_KEY, secret);
+    return readOperatorSession() === secret;
+  } catch {
+    return false;
+  }
+}
+
+/** Forget a stale secret (the Panel rotates it on every boot). */
+export function clearOperatorSession(): void {
+  try {
+    operatorStorage()?.removeItem(OPERATOR_SESSION_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+/** True only when `url` resolves to this page's own origin (scheme + host + port). */
+function isSameOriginUrl(url: string): boolean {
+  if (typeof window === 'undefined' || !window.location) return false;
+  try {
+    return new URL(url, window.location.href).origin === window.location.origin;
+  } catch {
+    return false;
+  }
+}
+
+function operatorHeaders(url: string): Record<string, string> {
+  if (!isSameOriginUrl(url)) return {};
+  const secret = readOperatorSession();
+  return secret ? { [OPERATOR_SESSION_HEADER]: secret } : {};
+}
+
 export async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     credentials: 'same-origin',
@@ -207,6 +270,7 @@ export async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> 
     headers: {
       Accept: 'application/json',
       ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+      ...operatorHeaders(url),
       ...(init?.headers ?? {}),
     },
   });
@@ -393,10 +457,11 @@ export function killControllerSession(id: string, signal?: AbortSignal): Promise
 }
 
 // ---------------------------------------------------------------------------
-// Operator pairing (human-presence factor). The Panel never serves a token to the page: the human
-// opens the single-use pairing link printed in the Panel's terminal (`/workbench/pair#code=…`), the
-// pair page POSTs the code once, and the Panel sets an HttpOnly SameSite=Strict operator cookie that
-// `fetchJson` sends with every same-origin request (`credentials: 'same-origin'`).
+// Operator pairing (human-presence factor). The Panel never serves the secret to a page load: the
+// human opens the single-use pairing link printed in the Panel's terminal (`/workbench/pair#code=…`),
+// the pair page POSTs the code once, the Panel answers with the per-boot operator session secret, and
+// it is stored in this origin's localStorage. `fetchJson` then sends it as the
+// `X-Agent-OS-Operator-Session` header on same-origin requests only.
 // ---------------------------------------------------------------------------
 
 /** Server error code when a human-only mutation lacks the operator factor. */
@@ -408,12 +473,24 @@ export interface OperatorStatus {
   pairPath: string;
 }
 
-export function getOperatorStatus(signal?: AbortSignal): Promise<OperatorStatus> {
-  return fetchJson<OperatorStatus>('/api/workbench/operator/status', { signal });
+/** Ask the Panel whether the stored secret is current; a stale one (Panel restarted) is cleared. */
+export async function getOperatorStatus(signal?: AbortSignal): Promise<OperatorStatus> {
+  const st = await fetchJson<OperatorStatus>('/api/workbench/operator/status', { signal });
+  if (!st.paired && readOperatorSession()) clearOperatorSession();
+  return st;
 }
 
-export function pairOperator(code: string, signal?: AbortSignal): Promise<{ paired: true }> {
-  return fetchJson('/api/workbench/operator/pair', { method: 'POST', body: JSON.stringify({ code }), signal });
+/** POST the single-use code; store the returned secret (never returned to the caller or rendered). */
+export async function pairOperator(code: string, signal?: AbortSignal): Promise<{ paired: true }> {
+  const res = await fetchJson<{ paired?: unknown; operatorSession?: unknown }>('/api/workbench/operator/pair', {
+    method: 'POST',
+    body: JSON.stringify({ code }),
+    signal,
+  });
+  if (res.paired !== true || typeof res.operatorSession !== 'string' || !storeOperatorSession(res.operatorSession)) {
+    throw new Error('Pairing succeeded on the Panel, but this browser could not store the operator session (is site storage disabled?).');
+  }
+  return { paired: true };
 }
 
 export function handBackControllerSession(

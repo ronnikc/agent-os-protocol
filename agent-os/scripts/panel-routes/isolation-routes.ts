@@ -11,9 +11,10 @@
  * - Responses expose only the contract shapes: no grant ids (except from start / handback),
  *   confirmation ids (except in a Lite challenge), tokens or raw typed text.
  * - Human-only mutations (`/session/start`, `/confirm`, `/handback`, allowlist widening and
- *   `DELETE /audit`) need the operator factor from `./operator-auth.ts`: a paired, same-origin
- *   operator cookie, or a trusted-signer DecisionReceipt bound to a fresh single-use server nonce
- *   (`POST /api/controllers/operator/nonce`). Take Over and Kill stay available without it.
+ *   `DELETE /audit`) need the operator factor from `./operator-auth.ts`: the paired operator session
+ *   header (`X-Agent-OS-Operator-Session`) on a same-origin request, or a trusted-signer DecisionReceipt
+ *   bound to a fresh single-use server nonce (`POST /api/controllers/operator/nonce`, rate limited).
+ *   Take Over and Kill stay available without it; factor-less allowlist narrowing is rate limited.
  */
 
 import { realpathSync, statSync } from 'node:fs';
@@ -34,6 +35,7 @@ import {
 import type { PanelRouteContext } from './types.js';
 import {
   CONTROLLER_OPERATOR_TOKEN_REQUIRED_CODE,
+  OPERATOR_NONCE_RATE_LIMITED_CODE,
   OperatorAuthError,
   operatorRequestDigest,
   type OperatorAuthBinding,
@@ -46,13 +48,14 @@ export const ISOLATION_INVALID_JSON_CODE = 'ISOLATION_INVALID_JSON' as const;
 export const ISOLATION_BODY_TOO_LARGE_CODE = 'ISOLATION_BODY_TOO_LARGE' as const;
 export const ISOLATION_INVALID_REQUEST_CODE = 'ISOLATION_INVALID_REQUEST' as const;
 export const ISOLATION_ROUTE_NOT_FOUND_CODE = 'ISOLATION_ROUTE_NOT_FOUND' as const;
-export { CONTROLLER_OPERATOR_TOKEN_REQUIRED_CODE };
+export const CONTROLLER_ALLOWLIST_RATE_LIMITED_CODE = 'CONTROLLER_ALLOWLIST_RATE_LIMITED' as const;
+export { CONTROLLER_OPERATOR_TOKEN_REQUIRED_CODE, OPERATOR_NONCE_RATE_LIMITED_CODE };
 
 export interface IsolationRouteDeps {
   getSurface?: () => ExecutionSurface;
   getActiveWorkspaceDir: () => string;
   /**
-   * Strictly in-memory per-Panel-boot human-presence factor (paired operator cookie or a nonce-bound,
+   * Strictly in-memory per-Panel-boot human-presence factor (paired operator session header or a nonce-bound,
    * single-use trusted-signer DecisionReceipt). Required: without it every human-only mutation is refused.
    */
   operator?: OperatorAuthority;
@@ -76,6 +79,30 @@ function requireOperator(ctx: PanelRouteContext, deps: IsolationRouteDeps, bindi
     if (err instanceof OperatorAuthError) throw new IsolationHttpError(err.status, err.code, err.message);
     throw err;
   }
+}
+
+/** Factor-less allowlist narrowing: per-session token bucket (burst, then one update per interval). */
+export const ALLOWLIST_NARROWING_BURST = 10;
+export const ALLOWLIST_NARROWING_REFILL_MS = 5_000;
+const narrowingBuckets = new WeakMap<object, Map<string, { tokens: number; atMs: number }>>();
+
+/** Take one narrowing token for `sessionId`; returns 0 when allowed, else the wait in ms. */
+function takeNarrowingToken(owner: object, sessionId: string, nowMs = Date.now()): number {
+  let perOwner = narrowingBuckets.get(owner);
+  if (!perOwner) {
+    perOwner = new Map();
+    narrowingBuckets.set(owner, perOwner);
+  }
+  const b = perOwner.get(sessionId) ?? { tokens: ALLOWLIST_NARROWING_BURST, atMs: nowMs };
+  b.tokens = Math.min(ALLOWLIST_NARROWING_BURST, b.tokens + (nowMs - b.atMs) / ALLOWLIST_NARROWING_REFILL_MS);
+  b.atMs = nowMs;
+  perOwner.set(sessionId, b);
+  if (perOwner.size > 1024) {
+    for (const [k, v] of perOwner) if (v.tokens + (nowMs - v.atMs) / ALLOWLIST_NARROWING_REFILL_MS >= ALLOWLIST_NARROWING_BURST) perOwner.delete(k);
+  }
+  if (b.tokens < 1) return Math.ceil((1 - b.tokens) * ALLOWLIST_NARROWING_REFILL_MS);
+  b.tokens -= 1;
+  return 0;
 }
 
 /** True when every requested entry is already in the current list (a narrowing or no-op change). */
@@ -305,12 +332,24 @@ export async function handleIsolationRoutes(ctx: PanelRouteContext, deps: Isolat
       return true;
     }
 
-    // Anti-replay nonce for the DecisionReceipt alternative to the operator cookie. Readable by anyone
+    // Anti-replay nonce for the DecisionReceipt alternative to the operator session. Readable by anyone
     // on loopback: it authorizes nothing by itself (the receipt must be signed by a trusted key).
     if (path === '/api/controllers/operator/nonce' && method === 'POST') {
       await readBody(ctx, []);
       if (!deps.operator) throw new IsolationHttpError(403, CONTROLLER_OPERATOR_TOKEN_REQUIRED_CODE, 'No operator authority is configured.');
-      const issued = deps.operator.issueNonce();
+      // Per-client token bucket; live nonces are never evicted to make room (429 instead).
+      const issued = deps.operator.issueNonce(req.socket?.remoteAddress ?? 'local');
+      if (!issued.ok) {
+        res.setHeader('Retry-After', String(Math.max(1, Math.ceil(issued.retryAfterMs / 1000))));
+        throw new IsolationHttpError(
+          429,
+          OPERATOR_NONCE_RATE_LIMITED_CODE,
+          issued.reason === 'store_full'
+            ? 'Too many outstanding operator nonces; retry once some expire.'
+            : 'Operator nonce requests are rate limited; retry shortly.',
+          { retryAfterMs: issued.retryAfterMs },
+        );
+      }
       sendJson(res, { nonce: issued.nonce, expiresAt: issued.expiresAt, termsVersion: 'agent-os-controller-operator-auth-v2' }, 200, req);
       return true;
     }
@@ -480,6 +519,17 @@ export async function handleIsolationRoutes(ctx: PanelRouteContext, deps: Isolat
       const narrowing = isSubsetOf(body.appAllowlist, current.appAllowlist, true) && isSubsetOf(body.allowedOrigins, current.allowedOrigins, false);
       if (!narrowing || body.decisionReceipt !== undefined) {
         requireOperator(ctx, deps, { action: 'allowlist', sessionId: allowlistId, requestDigest: operatorRequestDigest(body) }, body.decisionReceipt);
+      } else if (!deps.operator?.isOperatorBrowserRequest(req)) {
+        // Factor-less narrowing (anyone on loopback, including an agent) is rate limited per session so
+        // it cannot be used to flood the audit ring or keep cancelling pending Lite confirmations.
+        // No-op updates change nothing at all (see UnifiedTargetControllerManager.updateAllowlist).
+        const wait = takeNarrowingToken(deps.controllers, allowlistId);
+        if (wait > 0) {
+          res.setHeader('Retry-After', String(Math.max(1, Math.ceil(wait / 1000))));
+          throw new IsolationHttpError(429, CONTROLLER_ALLOWLIST_RATE_LIMITED_CODE, 'Allowlist updates without the operator factor are rate limited for this session; retry shortly.', {
+            retryAfterMs: wait,
+          });
+        }
       }
       const session = deps.controllers.updateAllowlist(allowlistId, {
         ...(body.appAllowlist !== undefined ? { appAllowlist: body.appAllowlist } : {}),
