@@ -49,6 +49,15 @@
         <button id="btn-cosign-wc2" class="btn-wc2" type="button" disabled>Sign with WalletConnect v2</button>
       </div>
     </section>
+
+    <section id="companion-thread-grants" class="companion-card" aria-live="polite">
+      <h2 style="margin: 0 0 8px; font-size: 16px;">Scoped Thread Stream &amp; Pause/Steer</h2>
+      <p style="margin: 0 0 8px; font-size: 13px; color: #9eb0d0;">
+        Live viewing and pause/steer require a separate revocable per-thread grant issued on Desktop.
+        <strong>allowRemoteExecution: false</strong> — no direct PTY, filesystem, or signing authority.
+      </p>
+      <div class="digest-box" id="companion-thread-grant-status">No active thread grant attached.</div>
+    </section>
   </main>
 
   <script>

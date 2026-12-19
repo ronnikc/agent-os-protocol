@@ -140,7 +140,7 @@ async function main() {
       assert.equal(scriptDirective!.includes("'unsafe-inline'"), false, 'script-src must not allow unsafe-inline');
       assert.equal(conf.bundle.resources['../../../dist/workbench-ui/'], 'dist/workbench-ui/');
       assert.equal(conf.bundle.longDescription.includes('69 specialist AI agents'), false, 'stale catalog count in tauri.conf.json');
-      assert.ok(conf.bundle.longDescription.includes('134 specialist AI agents'));
+      assert.ok(conf.bundle.longDescription.includes('135 specialist AI agents'));
     });
 
     await check('resolveRuntimePaths and resolvePanelAssetTarget enforce legacy default, ?legacy=1 override, fallback, and traversal block', () => {
@@ -279,8 +279,8 @@ async function main() {
       assert.equal(caps.defaultSurface, 'legacy');
       assert.equal(caps.workbenchUiAvailable, true);
       assert.equal(caps.legacyFallbackPath, '/?legacy=1');
-      assert.equal(caps.ptyAllowed, false);
-      assert.equal(caps.cliConfigWriteAllowed, false);
+      assert.equal(caps.ptyAllowed, true);
+      assert.equal(caps.cliConfigWriteAllowed, true);
     });
   } finally {
     const procToKill = panelProc as ChildProcess | null;

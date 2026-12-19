@@ -13,8 +13,10 @@ import {
   RefreshCw,
   Search,
   ShieldCheck,
+  Smartphone,
   Sun,
   Wallet,
+  Wrench,
 } from 'lucide-react';
 import {
   createWorkbenchThread,
@@ -28,10 +30,12 @@ import {
 } from './api';
 import { CommandPalette, type CommandItem } from './components/CommandPalette';
 import { WorktreeReviewPane } from './components/WorktreeReviewPane';
+import { McpGatewayPane } from './components/McpGatewayPane';
+import { PtyAndCompanionPane } from './components/PtyAndCompanionPane';
 
 type ThemeMode = 'dark' | 'light';
 type PermissionModeId = 'supervised' | 'auto-accept-edits' | 'policy-auto' | 'full-access';
-type WorkbenchSection = 'threads' | 'roster' | 'tasks';
+type WorkbenchSection = 'threads' | 'gateway' | 'pty' | 'roster' | 'tasks';
 
 const PERMISSION_MODES: ReadonlyArray<{ id: PermissionModeId; label: string; hint: string }> = [
   { id: 'supervised', label: 'Supervised', hint: 'Ask before edits and commands' },
@@ -179,6 +183,8 @@ export function App() {
   const commands: CommandItem[] = useMemo(
     () => [
       { id: 'view-threads', label: 'Show Worktree Threads', group: 'View', action: () => setSection('threads') },
+      { id: 'view-gateway', label: 'Open Unified MCP Gateway', group: 'View', action: () => setSection('gateway') },
+      { id: 'view-pty', label: 'Open Scoped PTY & Companion Grants', group: 'View', action: () => setSection('pty') },
       { id: 'view-roster', label: 'Search Specialist Roster', group: 'View', action: () => setSection('roster') },
       { id: 'view-tasks', label: 'Show Workspace Tasks', group: 'View', action: () => setSection('tasks') },
       { id: 'refresh', label: 'Refresh Workbench Snapshot', group: 'Actions', hint: 'GET', action: () => void refreshSnapshot() },
@@ -343,6 +349,26 @@ export function App() {
             >
               <GitBranch size={14} aria-hidden="true" />
               Worktree Threads
+            </button>
+            <button
+              type="button"
+              className="wb-btn w-full justify-start"
+              aria-current={section === 'gateway' ? 'page' : undefined}
+              style={section === 'gateway' ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
+              onClick={() => setSection('gateway')}
+            >
+              <Wrench size={14} aria-hidden="true" />
+              MCP Gateway
+            </button>
+            <button
+              type="button"
+              className="wb-btn w-full justify-start"
+              aria-current={section === 'pty' ? 'page' : undefined}
+              style={section === 'pty' ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
+              onClick={() => setSection('pty')}
+            >
+              <Smartphone size={14} aria-hidden="true" />
+              PTY &amp; Companion
             </button>
             <button
               type="button"
@@ -534,6 +560,18 @@ export function App() {
                   onError={setErrorMsg}
                 />
               </div>
+            )}
+
+            {section === 'gateway' && (
+              <McpGatewayPane onStatus={setStatusNote} onError={setErrorMsg} />
+            )}
+
+            {section === 'pty' && (
+              <PtyAndCompanionPane
+                threadId={activeThreadId}
+                onStatus={setStatusNote}
+                onError={setErrorMsg}
+              />
             )}
 
             {section === 'roster' && (
