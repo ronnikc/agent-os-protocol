@@ -65,6 +65,9 @@ import { CredentialIsolatingProxy } from '@agent-os/local-sandbox';
 
 const REPO_ROOT = resolve(import.meta.dirname, '..', '..');
 const IS_WIN = process.platform === 'win32';
+// These suites exercise manager mechanics with real host spawns: the UNSANDBOXED host executor is
+// passed explicitly (the manager has no default; the OS sandbox is covered by verify-phase37-isolation-sandbox).
+const HOST_EXEC = createLocalTerminalExecutor();
 const NODE = process.execPath;
 
 let passed = 0;
@@ -234,7 +237,7 @@ async function main(): Promise<void> {
   try {
     await check('Unknown actions are refused, case is normalised, and risk is classified server-side (selectors, Enter, quit/close shortcuts)', async () => {
       const log: ComputerDriverRequest[] = [];
-      const mgr = new UnifiedTargetControllerManager({ getTrustedSignerKeys: () => [pub], computerDriver: makeComputerDriver({ log }), browserDriver: makeBrowserDriver() });
+      const mgr = new UnifiedTargetControllerManager({ terminalExecutor: HOST_EXEC, getTrustedSignerKeys: () => [pub], computerDriver: makeComputerDriver({ log }), browserDriver: makeBrowserDriver() });
       const { session, grantId } = mgr.startSession({ controllers: ['computer', 'browser'], mode: 'native', targetBackend: 'local-os-sandbox', appAllowlist: ['Mail'], allowedOrigins: ['https://app.example'] });
       const id = session.sessionId;
       assert.match(grantId, /^tg_[0-9a-f]{32}$/, 'grant ids are server-minted 128-bit random values');
@@ -273,7 +276,7 @@ async function main(): Promise<void> {
     await check('Receipts bind the full action (selector, text digest, shortcut), expire, are single-use and verified before consumption', async () => {
       let keys: string[] = [];
       const log: ComputerDriverRequest[] = [];
-      const mgr = new UnifiedTargetControllerManager({ getTrustedSignerKeys: () => keys, computerDriver: makeComputerDriver({ log }) });
+      const mgr = new UnifiedTargetControllerManager({ terminalExecutor: HOST_EXEC, getTrustedSignerKeys: () => keys, computerDriver: makeComputerDriver({ log }) });
       const { session, grantId } = mgr.startSession({ controllers: ['computer'], mode: 'codex', targetBackend: 'local-os-sandbox', appAllowlist: ['Mail'] });
       const id = session.sessionId;
       const del: Omit<DispatchControllerActionInput, 'grantId'> = { controller: 'computer', action: 'delete', target: 'Mail', selector: '#msg-1' };
@@ -312,7 +315,7 @@ async function main(): Promise<void> {
 
     await check('Lite mode: server-minted single-use confirmation bound to the action digest; receipt 403 after a valid confirmation; nothing consumed early', async () => {
       const log: ComputerDriverRequest[] = [];
-      const mgr = new UnifiedTargetControllerManager({ getTrustedSignerKeys: () => [pub], computerDriver: makeComputerDriver({ log }) });
+      const mgr = new UnifiedTargetControllerManager({ terminalExecutor: HOST_EXEC, getTrustedSignerKeys: () => [pub], computerDriver: makeComputerDriver({ log }) });
       const { session, grantId } = mgr.startSession({ controllers: ['computer', 'terminal'], mode: 'lite', targetBackend: 'local-os-sandbox', appAllowlist: ['Notes'], terminalRoot: root });
       const id = session.sessionId;
       const confOf = (e: TargetControllerError) => e.extra.confirmation as { confirmationId: string; actionSummary: string; expiresAt: string };
@@ -358,7 +361,7 @@ async function main(): Promise<void> {
     });
 
     await check('Grants: hand back only from takeover/paused, server mints a fresh grant, every older grant stays dead', async () => {
-      const mgr = new UnifiedTargetControllerManager({ getTrustedSignerKeys: () => [pub], computerDriver: makeComputerDriver() });
+      const mgr = new UnifiedTargetControllerManager({ terminalExecutor: HOST_EXEC, getTrustedSignerKeys: () => [pub], computerDriver: makeComputerDriver() });
       const { session, grantId: g1 } = mgr.startSession({ controllers: ['computer'], mode: 'native', targetBackend: 'local-os-sandbox', appAllowlist: ['VSCode'] });
       const id = session.sessionId;
       await expectCode(() => mgr.handBack(id), CONTROLLER_HANDBACK_INVALID_STATE_CODE, 'handBack while active');
@@ -478,7 +481,7 @@ async function main(): Promise<void> {
     });
 
     await check('Real executor: honest exit status, redacted output, zero-credential env, spawn error, signal', async () => {
-      const mgr = new UnifiedTargetControllerManager({ getTrustedSignerKeys: () => [pub], terminalAllowlist: ['node', 'definitely-missing-binary-xyz'] });
+      const mgr = new UnifiedTargetControllerManager({ terminalExecutor: HOST_EXEC, getTrustedSignerKeys: () => [pub], terminalAllowlist: ['node', 'definitely-missing-binary-xyz'] });
       const { session, grantId } = mgr.startSession({ controllers: ['terminal'], mode: 'native', targetBackend: 'local-os-sandbox', terminalRoot: root });
       const id = session.sessionId;
       const exec = (command: string, args: string[], extra: Partial<DispatchControllerActionInput> = {}) =>
@@ -545,7 +548,7 @@ async function main(): Promise<void> {
 
     await check('Measured Take Over latency: last permitted dispatch precedes suspension (< 100 ms) while an in-flight command is aborted', async () => {
       const stamps: number[] = [];
-      const mgr = new UnifiedTargetControllerManager({ getTrustedSignerKeys: () => [pub], computerDriver: makeComputerDriver({ stamps }) });
+      const mgr = new UnifiedTargetControllerManager({ terminalExecutor: HOST_EXEC, getTrustedSignerKeys: () => [pub], computerDriver: makeComputerDriver({ stamps }) });
       const { session, grantId } = mgr.startSession({ controllers: ['computer', 'terminal'], mode: 'native', targetBackend: 'local-os-sandbox', appAllowlist: ['VSCode'], terminalRoot: root });
       const id = session.sessionId;
       const pidFile = join(tmpDir, 'latency.pid');
@@ -597,7 +600,7 @@ async function main(): Promise<void> {
     await check('Keyboard & pointer Take Over and Kill for each controller while an action is in flight; disconnect is labelled; reconnect never resumes', async () => {
       for (const controller of ['computer', 'browser', 'terminal'] as const) {
         for (const [takeoverSrc, killSrc] of [['keyboard', 'pointer'], ['pointer', 'keyboard']] as const) {
-          const mgr = new UnifiedTargetControllerManager({
+          const mgr = new UnifiedTargetControllerManager({ terminalExecutor: HOST_EXEC,
             getTrustedSignerKeys: () => [pub],
             computerDriver: makeComputerDriver({ hang: true }),
             browserDriver: makeBrowserDriver({ hang: true }),
@@ -712,20 +715,20 @@ async function main(): Promise<void> {
       assert.ok(Date.now() - t0 < 2000, 'kill settles despite a hook that never resolves');
       assert.equal(hookCalls, 1);
       assert.equal(k.remoteAcknowledged, 'unknown', 'timeout => unknown, never acknowledged');
-      const restarted = new UnifiedTargetControllerManager({ stateDir, getTrustedSignerKeys: () => [pub], backends: { 'noca-openshell': backend } });
+      const restarted = new UnifiedTargetControllerManager({ terminalExecutor: HOST_EXEC, stateDir, getTrustedSignerKeys: () => [pub], backends: { 'noca-openshell': backend } });
       assert.equal(restarted.getSession(id).status, 'killed', 'killed survives restart');
       await expectCode(() => restarted.handBack(id), CONTROLLER_HANDBACK_INVALID_STATE_CODE);
       await expectCode(restarted.dispatchAction(id, { controller: 'terminal', action: 'exec', command: 'ls', grantId }), CONTROLLER_SESSION_KILLED_CODE);
       assert.equal(restarted.takeOver(id).session.status, 'killed');
       const { session: s2, grantId: g2 } = mgr.startSession({ controllers: ['terminal'], mode: 'native', targetBackend: 'local-os-sandbox', terminalRoot: root });
-      const restarted2 = new UnifiedTargetControllerManager({ stateDir, getTrustedSignerKeys: () => [pub] });
+      const restarted2 = new UnifiedTargetControllerManager({ terminalExecutor: HOST_EXEC, stateDir, getTrustedSignerKeys: () => [pub] });
       assert.equal(restarted2.getSession(s2.sessionId).status, 'paused_disconnected', 'non-killed sessions restart paused');
       await expectCode(restarted2.dispatchAction(s2.sessionId, { controller: 'terminal', action: 'exec', command: 'ls', grantId: g2 }), CONTROLLER_PAUSED_DISCONNECTED_CODE);
     });
 
     await check('Remote acknowledgement is honest (pending until a real ack, failed on a negative ack); fleet KillSwitchController kills sessions', async () => {
       let ackTakeover!: (v: boolean) => void;
-      const mgr = new UnifiedTargetControllerManager({
+      const mgr = new UnifiedTargetControllerManager({ terminalExecutor: HOST_EXEC,
         getTrustedSignerKeys: () => [pub],
         backends: {
           docker: {
@@ -748,7 +751,7 @@ async function main(): Promise<void> {
       const k = await mgr.kill(session.sessionId);
       assert.equal(k.remoteAcknowledged, 'failed');
       const ks = new KillSwitchController();
-      const mgr2 = new UnifiedTargetControllerManager({ getTrustedSignerKeys: () => [pub], killSwitch: ks });
+      const mgr2 = new UnifiedTargetControllerManager({ terminalExecutor: HOST_EXEC, getTrustedSignerKeys: () => [pub], killSwitch: ks });
       const { session: s3 } = mgr2.startSession({ controllers: ['terminal'], mode: 'native', targetBackend: 'local-os-sandbox', terminalRoot: root });
       ks.activate({ scope: 'global', reason: 'drill', activatedBy: 'ops' });
       await sleep(10);
@@ -758,7 +761,7 @@ async function main(): Promise<void> {
 
     await check('Redaction applies only to audit/summary: the driver receives the raw typed text; audit never stores typed text', async () => {
       const log: ComputerDriverRequest[] = [];
-      const mgr = new UnifiedTargetControllerManager({ getTrustedSignerKeys: () => [pub], computerDriver: makeComputerDriver({ log }) });
+      const mgr = new UnifiedTargetControllerManager({ terminalExecutor: HOST_EXEC, getTrustedSignerKeys: () => [pub], computerDriver: makeComputerDriver({ log }) });
       const { session, grantId } = mgr.startSession({ controllers: ['computer'], mode: 'native', targetBackend: 'local-os-sandbox', appAllowlist: ['Forms'] });
       const raw = 'Order ref 123-45-6789 key sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123';
       const res = await mgr.dispatchAction(session.sessionId, { controller: 'computer', action: 'type', target: 'Forms', selector: '#notes', text: raw, grantId });
@@ -774,7 +777,7 @@ async function main(): Promise<void> {
       let nowMs = Date.now();
       const stateDir = join(tmpDir, 'audit-state');
       const png = Buffer.from('fake-masked-png-bytes').toString('base64');
-      const mgr = new UnifiedTargetControllerManager({ stateDir, getTrustedSignerKeys: () => [pub], now: () => nowMs, computerDriver: makeComputerDriver() });
+      const mgr = new UnifiedTargetControllerManager({ terminalExecutor: HOST_EXEC, stateDir, getTrustedSignerKeys: () => [pub], now: () => nowMs, computerDriver: makeComputerDriver() });
       const { session: noShot, grantId: g0 } = mgr.startSession({ controllers: ['computer'], mode: 'native', targetBackend: 'local-os-sandbox', appAllowlist: ['Bank'] });
       await expectCode(
         mgr.dispatchAction(noShot.sessionId, { controller: 'computer', action: 'screenshot', target: 'Bank', grantId: g0, screenshot: { mimeType: 'image/png', imageBase64: png, alreadyMasked: true } }),
@@ -812,7 +815,7 @@ async function main(): Promise<void> {
       assert.equal(disk.includes(shot.auditId), false, 'expired audit step removed from disk');
       assert.equal(disk.includes(png), false);
       const restartedNow = nowMs;
-      const mgr2 = new UnifiedTargetControllerManager({ stateDir, getTrustedSignerKeys: () => [pub], now: () => restartedNow });
+      const mgr2 = new UnifiedTargetControllerManager({ terminalExecutor: HOST_EXEC, stateDir, getTrustedSignerKeys: () => [pub], now: () => restartedNow });
       assert.equal(mgr2.getAuditReplay(id).total, 0);
 
       const { session: pg, grantId: pgGrant } = mgr.startSession({ controllers: ['computer'], mode: 'native', targetBackend: 'local-os-sandbox', appAllowlist: ['VSCode'] });
@@ -836,7 +839,7 @@ async function main(): Promise<void> {
     });
 
     await check('Browser: native mutation works, origin check precedes receipt consumption, empty/insecure origins refused, allowlist update preserves takeover + recorder, delete clears recorder', async () => {
-      const mgr = new UnifiedTargetControllerManager({ getTrustedSignerKeys: () => [pub] });
+      const mgr = new UnifiedTargetControllerManager({ terminalExecutor: HOST_EXEC, getTrustedSignerKeys: () => [pub] });
       await expectCode(() => mgr.startSession({ controllers: ['browser'], mode: 'native', targetBackend: 'local-os-sandbox' }), CONTROLLER_INVALID_REQUEST_CODE, 'no origins');
       await expectCode(() => mgr.startSession({ controllers: ['browser'], mode: 'native', targetBackend: 'local-os-sandbox', allowedOrigins: [] }), CONTROLLER_INVALID_REQUEST_CODE, 'empty');
       await expectCode(() => mgr.startSession({ controllers: ['browser'], mode: 'native', targetBackend: 'local-os-sandbox', allowedOrigins: ['http://app.example'] }), CONTROLLER_INVALID_REQUEST_CODE, 'http');
@@ -887,7 +890,7 @@ async function main(): Promise<void> {
       });
       // Real proxy, not started → the spawn is refused (nothing runs), verification untouched.
       const proxy = new CredentialIsolatingProxy();
-      const cold = new UnifiedTargetControllerManager({ getTrustedSignerKeys: () => [pub], credentialBroker: proxy, hostEnv });
+      const cold = new UnifiedTargetControllerManager({ terminalExecutor: HOST_EXEC, getTrustedSignerKeys: () => [pub], credentialBroker: proxy, hostEnv });
       const c = cold.startSession({ controllers: ['terminal'], mode: 'native', targetBackend: 'local-os-sandbox', terminalRoot: root });
       const marker = join(root, 'cold-marker.txt');
       writeFileSync(join(root, 'touch.cjs'), "require('fs').writeFileSync(process.argv[2], 'ran');\n");
@@ -898,7 +901,7 @@ async function main(): Promise<void> {
 
       await proxy.start();
       try {
-        const mgr = new UnifiedTargetControllerManager({ getTrustedSignerKeys: () => [pub], credentialBroker: proxy, hostEnv });
+        const mgr = new UnifiedTargetControllerManager({ terminalExecutor: HOST_EXEC, getTrustedSignerKeys: () => [pub], credentialBroker: proxy, hostEnv });
         assert.equal(mgr.buildTerminalChildEnv().ANTHROPIC_API_KEY, undefined);
         assert.equal(mgr.buildTerminalChildEnv().AGENT_OS_SESSION_TOKEN, undefined, 'host copies of reserved names are dropped');
         const st = mgr.startSession({ controllers: ['terminal'], mode: 'native', targetBackend: 'local-os-sandbox', terminalRoot: root });
@@ -946,7 +949,7 @@ async function main(): Promise<void> {
           redactSensitiveAndSessionTokens: (t: string) => t,
         };
         const leakRecords: Array<{ leakCount: number; source: string }> = [];
-        const leaky = new UnifiedTargetControllerManager({ getTrustedSignerKeys: () => [pub], credentialBroker: leakyBroker, hostEnv });
+        const leaky = new UnifiedTargetControllerManager({ terminalExecutor: HOST_EXEC, getTrustedSignerKeys: () => [pub], credentialBroker: leakyBroker, hostEnv });
         const ls = leaky.startSession({ controllers: ['terminal'], mode: 'native', targetBackend: 'local-os-sandbox', terminalRoot: root });
         const leakMarker = join(root, 'leak-marker.txt');
         const e = await expectCode(leaky.dispatchAction(ls.session.sessionId, { controller: 'terminal', action: 'exec', command: NODE, args: ['touch.cjs', leakMarker], grantId: ls.grantId }), SANDBOX_CREDENTIAL_LEAK_BLOCKED_CODE, 'leak');

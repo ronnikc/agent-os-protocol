@@ -221,7 +221,7 @@ function resolveTerminalRoot(raw: unknown, activeWorkspaceDir: string): string {
 }
 
 const START_FIELDS = [
-  'controllers', 'mode', 'targetBackend', 'appAllowlist', 'allowedOrigins', 'terminalRoot', 'optInScreenshots', 'auditRetentionMs', 'decisionReceipt',
+  'controllers', 'mode', 'targetBackend', 'appAllowlist', 'allowedOrigins', 'terminalRoot', 'proxyScopes', 'optInScreenshots', 'auditRetentionMs', 'decisionReceipt',
 ] as const;
 const ACTION_FIELDS = [
   'controller', 'action', 'grantId', 'target', 'targetApp', 'selector', 'text', 'shortcut', 'url', 'command', 'args', 'cwd',
@@ -264,6 +264,9 @@ export async function handleIsolationRoutes(ctx: PanelRouteContext, deps: Isolat
           // True ONLY when a real terminal child env was verified clean immediately before spawn.
           zeroSecretEnvVerified: lv ? lv.leakCount === 0 : false,
           lastVerification: lv ? { verifiedAt: lv.verifiedAt, leakCount: lv.leakCount, source: lv.source } : null,
+          // What local terminal commands actually run inside (never claims more than is enforced).
+          terminalSandbox: deps.controllers.getTerminalSandboxStatus(),
+          proxyScopesAllowlist: deps.controllers.getOperatorProxyScopes(),
         },
         200,
         req,
@@ -321,11 +324,12 @@ export async function handleIsolationRoutes(ctx: PanelRouteContext, deps: Isolat
       const controllers = body.controllers;
       const wantsTerminal = Array.isArray(controllers) && controllers.includes('terminal');
       if (body.terminalRoot !== undefined && !wantsTerminal) bad('terminalRoot is only valid with the terminal controller.');
-      // Only the local backend runs on this host: its root defaults to, and must stay inside, the
-      // active workspace. A remote backend's root is a path inside that backend, passed through as given.
+      // The local sandbox and the Docker bind mount use a HOST directory: it defaults to, and must
+      // stay inside, the active workspace (realpath). Only a remote backend (NOCA) takes a path
+      // inside that backend, passed through as given.
       const terminalRoot = !wantsTerminal
         ? undefined
-        : body.targetBackend === 'local-os-sandbox'
+        : body.targetBackend === 'local-os-sandbox' || (body.targetBackend === 'docker' && deps.controllers.hasBackend('docker'))
           ? resolveTerminalRoot(body.terminalRoot, deps.getActiveWorkspaceDir())
           : body.terminalRoot;
       const started = deps.controllers.startSession({
@@ -335,6 +339,7 @@ export async function handleIsolationRoutes(ctx: PanelRouteContext, deps: Isolat
         ...(body.appAllowlist !== undefined ? { appAllowlist: body.appAllowlist } : {}),
         ...(body.allowedOrigins !== undefined ? { allowedOrigins: body.allowedOrigins } : {}),
         ...(terminalRoot !== undefined ? { terminalRoot } : {}),
+        ...(body.proxyScopes !== undefined ? { proxyScopes: body.proxyScopes } : {}),
         ...(body.optInScreenshots !== undefined ? { optInScreenshots: body.optInScreenshots } : {}),
         ...(body.auditRetentionMs !== undefined ? { auditRetentionMs: body.auditRetentionMs } : {}),
       });

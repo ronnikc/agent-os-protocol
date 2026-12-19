@@ -614,6 +614,183 @@ fn validate_sandbox_abs_path(label: &str, path: &str) -> Result<(), String> {
     Ok(())
 }
 
+pub const SANDBOX_WINDOWS_SECRET_PATH_BLOCKED: &str = "SANDBOX_WINDOWS_SECRET_PATH_BLOCKED";
+
+/// Names the Windows argv/cwd guard treats as secrets. Identical to the TS
+/// `SANDBOX_DENIED_SENSITIVE_NAMES` (packages/protocol-core/src/sandbox-secret-files.ts).
+pub const WINDOWS_GUARD_DENIED_NAMES: &[&str] = &[
+    ".ssh",
+    ".aws",
+    ".gnupg",
+    ".kube",
+    ".docker",
+    ".ccd-wallet",
+    "local-wallet.vault.json",
+    ".vault-device-key",
+    ".npmrc",
+    ".netrc",
+    ".git-credentials",
+    ".pypirc",
+];
+
+/// Argument piece delimiters (`--env-file=.env`, `if=.env`, `@.env`, `HEAD:.env`, `/f:.env`,
+/// `C:.env`, `.env::$DATA`, `a,.env`, `a;.env`). Mirrors TS `WINDOWS_SECRET_ARG_DELIMITERS`.
+pub const WINDOWS_SECRET_ARG_DELIMITERS: &[char] = &['=', '@', ':', ',', ';'];
+
+const WINDOWS_WILDCARD_CHARS: &[char] = &['*', '?', '<', '>', '"'];
+const WINDOWS_ENV_PROBE_NAMES: &[&str] = &[
+    ".env",
+    ".env.local",
+    ".env.production",
+    ".env.development",
+    ".env.test",
+    ".env.x",
+];
+
+fn windows_wildcard_probe_names() -> Vec<String> {
+    WINDOWS_GUARD_DENIED_NAMES
+        .iter()
+        .map(|n| n.to_lowercase())
+        .chain(WINDOWS_ENV_PROBE_NAMES.iter().map(|n| n.to_string()))
+        .collect()
+}
+
+fn windows_short_name_stem(name: &str) -> String {
+    name.trim_start_matches('.')
+        .chars()
+        .filter(|c| *c != '.' && !c.is_whitespace())
+        .collect()
+}
+
+/// Wildcard match: `*`, `<`, `"` match any run; `?`, `>` match one char. Mirrors TS
+/// `windowsWildcardMatches`.
+pub fn windows_wildcard_matches(pattern: &str, name: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let n: Vec<char> = name.chars().collect();
+    let is_star = |c: char| c == '*' || c == '<' || c == '"';
+    let (mut pi, mut ni) = (0usize, 0usize);
+    let mut star_p: Option<usize> = None;
+    let mut star_n = 0usize;
+    while ni < n.len() {
+        if pi < p.len()
+            && (p[pi] == '?' || p[pi] == '>' || (!WINDOWS_WILDCARD_CHARS.contains(&p[pi]) && p[pi] == n[ni]))
+        {
+            pi += 1;
+            ni += 1;
+        } else if pi < p.len() && is_star(p[pi]) {
+            star_p = Some(pi);
+            pi += 1;
+            star_n = ni;
+        } else if let Some(sp) = star_p {
+            pi = sp + 1;
+            star_n += 1;
+            ni = star_n;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && is_star(p[pi]) {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+fn normalize_windows_segment(seg: &str) -> String {
+    let mut s = seg.trim();
+    if s.len() >= 2
+        && ((s.starts_with('"') && s.ends_with('"')) || (s.starts_with('\'') && s.ends_with('\'')))
+    {
+        s = &s[1..s.len() - 1];
+    }
+    s.trim_end_matches(['.', ' ']).trim().to_lowercase()
+}
+
+fn is_windows_secret_segment(seg: &str) -> bool {
+    if WINDOWS_GUARD_DENIED_NAMES.iter().any(|n| n.to_lowercase() == seg) {
+        return true;
+    }
+    if is_dotenv_file_name(seg) {
+        return true;
+    }
+    let probes = windows_wildcard_probe_names();
+    let stems: Vec<String> = probes.iter().map(|n| windows_short_name_stem(n)).collect();
+    let chars: Vec<char> = seg.chars().collect();
+    let tilde = (0..chars.len()).find(|&i| {
+        chars[i] == '~'
+            && chars
+                .get(i + 1)
+                .is_some_and(|c| c.is_ascii_digit() || matches!(c, '*' | '?' | '<' | '>'))
+    });
+    if let Some(t) = tilde {
+        let raw_stem: String = chars[..t].iter().collect();
+        let stem = windows_short_name_stem(&raw_stem);
+        if stems.iter().any(|name| name.starts_with(&stem)) {
+            return true;
+        }
+        if stem.chars().any(|c| WINDOWS_WILDCARD_CHARS.contains(&c))
+            && stems.iter().any(|name| windows_wildcard_matches(&format!("{stem}*"), name))
+        {
+            return true;
+        }
+    }
+    if seg.chars().any(|c| WINDOWS_WILDCARD_CHARS.contains(&c)) {
+        if probes.iter().any(|name| windows_wildcard_matches(seg, name)) {
+            return true;
+        }
+        if seg.starts_with(".env.") {
+            return true;
+        }
+    }
+    false
+}
+
+/// Windows secret-path argv/cwd guard, mirroring TS `findWindowsSecretPathSegment`. Returns the
+/// first lowercase segment that names (or can resolve to) a secret file. Defence in depth only:
+/// the real boundary is masking (bwrap / Seatbelt) and the Job Object + restricted token.
+pub fn find_windows_secret_path_segment(candidate: &str) -> Option<String> {
+    let mut s = candidate.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let lower_prefix: String = s.chars().take(8).collect::<String>().to_lowercase();
+    if lower_prefix.starts_with("\\\\?\\unc\\") || lower_prefix.starts_with("\\\\.\\unc\\") {
+        s = &s[8..];
+    } else if s.starts_with("\\\\?\\") || s.starts_with("\\\\.\\") {
+        s = &s[4..];
+    }
+    for piece in s.split(|c: char| WINDOWS_SECRET_ARG_DELIMITERS.contains(&c)) {
+        for seg in piece.split(['\\', '/']) {
+            let n = normalize_windows_segment(seg);
+            if n.is_empty() || n == "." || n == ".." {
+                continue;
+            }
+            if is_windows_secret_segment(&n) {
+                return Some(n);
+            }
+        }
+    }
+    None
+}
+
+/// Refuses an argv/cwd that references a protected secret path (Windows defence in depth).
+pub fn assert_no_windows_secret_file_access(argv: &[&str], cwd: Option<&str>) -> Result<(), String> {
+    if let Some(dir) = cwd {
+        if let Some(hit) = find_windows_secret_path_segment(dir) {
+            return Err(format!(
+                "{SANDBOX_WINDOWS_SECRET_PATH_BLOCKED}: working directory references protected secret path '{hit}'."
+            ));
+        }
+    }
+    for arg in argv {
+        if let Some(hit) = find_windows_secret_path_segment(arg) {
+            return Err(format!(
+                "{SANDBOX_WINDOWS_SECRET_PATH_BLOCKED}: command argument references protected secret path '{hit}'."
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum OsSandboxTier {
@@ -1138,6 +1315,41 @@ mod tests {
             .filter(|w| w[0] == flag)
             .map(|w| (w[1].clone(), w[2].clone()))
             .collect()
+    }
+
+    #[derive(Deserialize)]
+    struct WindowsPathVectorFile {
+        #[serde(rename = "windowsSecretPathVectors")]
+        windows_secret_path_vectors: Vec<WindowsPathVector>,
+    }
+
+    #[derive(Deserialize)]
+    struct WindowsPathVector {
+        input: String,
+        blocked: bool,
+    }
+
+    #[test]
+    fn shared_windows_secret_path_vectors_match_ts_guard() {
+        let file: WindowsPathVectorFile =
+            serde_json::from_str(SHARED_SECRET_ENV_VECTORS).expect("vector file must parse");
+        assert!(file.windows_secret_path_vectors.len() >= 60);
+        let mut mismatches = Vec::new();
+        for v in &file.windows_secret_path_vectors {
+            let hit = find_windows_secret_path_segment(&v.input);
+            if hit.is_some() != v.blocked {
+                mismatches.push(format!("{:?} (expected blocked={}, got {:?})", v.input, v.blocked, hit));
+            }
+            let guard = assert_no_windows_secret_file_access(&["node", v.input.as_str()], None);
+            assert_eq!(guard.is_err(), v.blocked, "guard: {:?}", v.input);
+            if let Err(e) = guard {
+                assert!(e.contains(SANDBOX_WINDOWS_SECRET_PATH_BLOCKED));
+            }
+        }
+        assert!(mismatches.is_empty(), "windows guard mismatches: {mismatches:?}");
+        assert!(assert_no_windows_secret_file_access(&["node"], Some("C:\\repo\\.ssh")).is_err());
+        assert!(windows_wildcard_matches(".e*", ".env"));
+        assert!(!windows_wildcard_matches("*.ts", ".env"));
     }
 
     #[test]

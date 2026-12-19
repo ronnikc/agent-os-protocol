@@ -111,7 +111,9 @@ function bootPanel(args: string[], env: Record<string, string>): PanelChild {
   const tsxCli = join(REPO_ROOT, 'node_modules', 'tsx', 'dist', 'cli.mjs');
   const child = spawn(NODE, [tsxCli, join(REPO_ROOT, 'agent-os', 'scripts', 'agent-os-panel-server.ts'), '--no-relay', ...args], {
     cwd: REPO_ROOT,
-    env: { ...process.env, AGENT_OS_PANEL_NO_OPEN: '1', ...env },
+    // Terminal sessions here exercise the operator factor, not the OS sandbox: fall back to the host
+    // only where no sandbox exists (e.g. CI without bwrap); see verify-phase37-isolation-sandbox.
+    env: { ...process.env, AGENT_OS_PANEL_NO_OPEN: '1', AGENT_OS_CONTROLLER_ALLOW_UNSANDBOXED_TERMINAL: '1', ...env },
     stdio: ['pipe', 'pipe', 'ignore'],
     windowsHide: true,
   }) as PanelChild;

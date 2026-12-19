@@ -257,6 +257,9 @@ async function main(): Promise<void> {
     AGENT_OS_USER_DATA_DIR: userDataDir,
     AGENT_OS_ACTIVE_WORKSPACE_DIR: wsDir,
     AGENT_OS_WORKBENCH_TRUSTED_SIGNERS: pubPem,
+    // This suite inspects the proxy over TCP and the host pids of terminal children, so it runs the
+    // EXPLICIT unsandboxed opt-in; the OS sandbox itself is covered by verify-phase37-isolation-sandbox.
+    AGENT_OS_CONTROLLER_ALLOW_UNSANDBOXED_TERMINAL: 'force',
     ...FAKE_SECRETS,
   };
   const strayPids: number[] = [];
@@ -328,7 +331,11 @@ async function main(): Promise<void> {
       // --- Proxy status before any spawn: running, but nothing verified yet ---
       const st0 = await get('/api/isolation/proxy/status');
       assert.equal(st0.status, 200);
-      assert.deepEqual(Object.keys(st0.json).sort(), ['active', 'activeSessions', 'blockedCredentialLeaks', 'lastVerification', 'zeroSecretEnvVerified']);
+      assert.deepEqual(Object.keys(st0.json).sort(), ['active', 'activeSessions', 'blockedCredentialLeaks', 'lastVerification', 'proxyScopesAllowlist', 'terminalSandbox', 'zeroSecretEnvVerified']);
+      const tsb0 = st0.json.terminalSandbox as { driver: string; filesystemConfined: boolean };
+      assert.equal(tsb0.driver, 'unsandboxed-host', 'explicit opt-in is reported honestly as unsandboxed');
+      assert.equal(tsb0.filesystemConfined, false);
+      assert.deepEqual(st0.json.proxyScopesAllowlist, [], 'no operator proxy scopes by default');
       assert.equal(st0.json.active, true, 'the Panel starts its credential-isolating proxy at boot');
       assert.equal(st0.json.zeroSecretEnvVerified, false, 'not verified before any real spawn');
       assert.equal(st0.json.lastVerification, null);

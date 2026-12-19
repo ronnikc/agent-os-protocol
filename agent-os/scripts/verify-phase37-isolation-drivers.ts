@@ -127,7 +127,7 @@ async function main(): Promise<void> {
         (e: unknown) => e instanceof TargetControllerError && e.code === CONTROLLER_INVALID_REQUEST_CODE && e.statusCode === 400,
       );
       assert.throws(
-        () => new UnifiedTargetControllerManager({ stateDir: join(root, 'sc2'), getTrustedSignerKeys: () => [], terminalProxyScope: { allowedHosts: ['*'] } }),
+        () => new UnifiedTargetControllerManager({ stateDir: join(root, 'sc2'), getTrustedSignerKeys: () => [], terminalProxyScope: { allowedActions: ['*'] } }),
         (e: unknown) => e instanceof TargetControllerError && e.code === CONTROLLER_INVALID_REQUEST_CODE && e.statusCode === 400,
       );
     });

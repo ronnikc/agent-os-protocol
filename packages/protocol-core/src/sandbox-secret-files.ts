@@ -109,47 +109,128 @@ export function describeSandboxNetworkMode(mode: SandboxNetworkMode): SandboxNet
 
 export const SANDBOX_WINDOWS_SECRET_PATH_BLOCKED_CODE = 'SANDBOX_WINDOWS_SECRET_PATH_BLOCKED' as const;
 
-const WINDOWS_EXTENDED_PREFIX_RE = /^\\\\\?\\/;
-const WINDOWS_UNC_PREFIX_RE = /^\\\\\?\\UNC\\/i;
+const WINDOWS_EXTENDED_PREFIX_RE = /^\\\\[?.]\\/;
+const WINDOWS_UNC_PREFIX_RE = /^\\\\[?.]\\UNC\\/i;
 const DENIED_LOWER = new Set(SANDBOX_DENIED_SENSITIVE_NAMES.map((n) => n.toLowerCase()));
 
 /**
- * Splits a Windows or POSIX path (including `\\?\` extended-length prefixes, mixed separators,
- * and case variations) into lowercase path segments to detect secret files/directories.
+ * Argument piece delimiters: `--env-file=.env`, `if=.env`, `user@host:.env`, `HEAD:.env`,
+ * `/f:.env`, `C:.env` (drive-relative), `.env::$DATA` (NTFS stream), `a.txt,.env`, `x;.env`.
+ * Mirrored by `os_sandbox.rs` (`WINDOWS_SECRET_ARG_DELIMITERS`).
  */
-function pathSegmentsLower(raw: string): string[] {
+export const WINDOWS_SECRET_ARG_DELIMITERS: readonly string[] = ['=', '@', ':', ',', ';'];
+
+/** Characters Windows directory enumeration treats as wildcards (`<`, `>`, `"` are DOS_STAR / DOS_QM / DOS_DOT). */
+const WINDOWS_WILDCARD_CHARS = new Set(['*', '?', '<', '>', '"']);
+
+/**
+ * Representative names a wildcard segment is matched against: every denied name plus the `.env`
+ * family (`.env`, `.env.<anything>`). Mirrored by `os_sandbox.rs`.
+ */
+const WILDCARD_PROBE_NAMES: readonly string[] = [
+  ...SANDBOX_DENIED_SENSITIVE_NAMES.map((n) => n.toLowerCase()),
+  '.env',
+  '.env.local',
+  '.env.production',
+  '.env.development',
+  '.env.test',
+  '.env.x',
+];
+
+/** Secret names as Windows 8.3 short-name bases see them: leading dots and inner dots/spaces removed. */
+const SHORT_NAME_SECRET_STEMS: readonly string[] = [...new Set(WILDCARD_PROBE_NAMES.map((n) => n.replace(/^\.+/, '').replace(/[.\s]/g, '')))];
+
+/** Windows ignores trailing dots and spaces in a path segment (`.env.` / `.env .` open `.env`). */
+function normalizeWindowsSegment(seg: string): string {
+  let s = seg.trim();
+  if (s.length >= 2 && ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'")))) s = s.slice(1, -1);
+  return s.replace(/[. ]+$/, '').trim().toLowerCase();
+}
+
+/**
+ * Splits one argument into lowercase, Windows-normalised path segments. The argument is first
+ * split on {@link WINDOWS_SECRET_ARG_DELIMITERS} (so flag values, drive-relative paths and NTFS
+ * stream suffixes are inspected separately), then on `\` and `/`.
+ */
+function windowsCandidateSegments(raw: string): string[] {
   let s = raw.trim();
   if (!s) return [];
-  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
-    s = s.slice(1, -1);
-  }
   if (WINDOWS_UNC_PREFIX_RE.test(s)) s = s.slice(8);
   else if (WINDOWS_EXTENDED_PREFIX_RE.test(s)) s = s.slice(4);
-  return s
-    .replace(/\\/g, '/')
-    .split('/')
-    .map((seg) => seg.trim().toLowerCase())
-    .filter((seg) => seg.length > 0 && seg !== '.');
+  const out: string[] = [];
+  let pieces = [s];
+  for (const d of WINDOWS_SECRET_ARG_DELIMITERS) pieces = pieces.flatMap((p) => p.split(d));
+  for (const piece of pieces) {
+    for (const seg of piece.split(/[\\/]/)) {
+      const n = normalizeWindowsSegment(seg);
+      if (n && n !== '.' && n !== '..') out.push(n);
+    }
+  }
+  return out;
+}
+
+/** Wildcard match (`*`/`<` = any run, `?`/`>` = one char, `"` = any run): no regex, mirrored in Rust. */
+export function windowsWildcardMatches(pattern: string, name: string): boolean {
+  const p = [...pattern];
+  const n = [...name];
+  let pi = 0;
+  let ni = 0;
+  let starP = -1;
+  let starN = 0;
+  while (ni < n.length) {
+    const c = p[pi];
+    if (pi < p.length && (c === '?' || c === '>' || (!WINDOWS_WILDCARD_CHARS.has(c) && c === n[ni]))) {
+      pi++;
+      ni++;
+    } else if (pi < p.length && (c === '*' || c === '<' || c === '"')) {
+      starP = pi++;
+      starN = ni;
+    } else if (starP >= 0) {
+      pi = starP + 1;
+      ni = ++starN;
+    } else {
+      return false;
+    }
+  }
+  while (pi < p.length && (p[pi] === '*' || p[pi] === '<' || p[pi] === '"')) pi++;
+  return pi === p.length;
 }
 
 function isSecretSegmentLower(seg: string): boolean {
   if (DENIED_LOWER.has(seg)) return true;
-  return SANDBOX_SECRET_FILE_RE.test(seg) && !SANDBOX_SECRET_FILE_TEMPLATE_RE.test(seg);
+  if (SANDBOX_SECRET_FILE_RE.test(seg) && !SANDBOX_SECRET_FILE_TEMPLATE_RE.test(seg)) return true;
+  // 8.3 short names (`ENV~1`, `SSH~1`, `ENV~1.LOC`, `GIT-CR~1`): the stem before `~` is a prefix of
+  // a secret name with its leading dot and inner dots removed.
+  const tilde = seg.search(/~[0-9*?<>]/);
+  if (tilde >= 0) {
+    const stem = seg.slice(0, tilde).replace(/^\.+/, '').replace(/[.\s]/g, '');
+    if (SHORT_NAME_SECRET_STEMS.some((name) => name.startsWith(stem))) return true;
+    if ([...stem].some((ch) => WINDOWS_WILDCARD_CHARS.has(ch)) && SHORT_NAME_SECRET_STEMS.some((name) => windowsWildcardMatches(`${stem}*`, name))) return true;
+  }
+  // Wildcards that could enumerate or open a secret name (`.e*`, `*.env`, `.en?`, `.env.*`, `*`).
+  if ([...seg].some((ch) => WINDOWS_WILDCARD_CHARS.has(ch))) {
+    if (WILDCARD_PROBE_NAMES.some((name) => windowsWildcardMatches(seg, name))) return true;
+    if (seg.startsWith('.env.')) return true;
+  }
+  return false;
 }
 
 /**
  * Returns the first sensitive segment matched by `candidate`, or `null` if clean.
- * Handles inline flag values such as `--env-file=.env` or `/path/to/.ssh/id_rsa`.
+ *
+ * Defence in depth only: Windows has no bind-mount masking in the TS layer, so this argv/cwd guard
+ * cannot stop a program that opens a secret by a name it computes itself. The real boundary is the
+ * Linux bwrap / macOS Seatbelt mask (and the Rust host's Job Object + restricted token). Covered
+ * bypass shapes (shared vectors in `sandbox-secret-env-vectors.json`, run by TS and Rust):
+ * trailing dots/spaces (`.env.`, `.env .`), NTFS streams (`.env::$DATA`), drive-relative paths
+ * (`C:.env`), flag values (`--env-file=.env`, `if=.env`, `/f:.env`, `HEAD:.env`, `@.env`),
+ * 8.3 short names (`ENV~1`, `SSH~1`), and wildcards (`*`, `?`, `<`, `>`, `"`) that match a secret.
  */
 export function findWindowsSecretPathSegment(candidate: string): string | null {
   const raw = String(candidate ?? '').trim();
   if (!raw) return null;
-  const eqIdx = raw.indexOf('=');
-  const candidates = eqIdx > 0 && raw.startsWith('-') ? [raw.slice(eqIdx + 1)] : [raw];
-  for (const part of candidates) {
-    for (const seg of pathSegmentsLower(part)) {
-      if (isSecretSegmentLower(seg)) return seg;
-    }
+  for (const seg of windowsCandidateSegments(raw)) {
+    if (isSecretSegmentLower(seg)) return seg;
   }
   return null;
 }
