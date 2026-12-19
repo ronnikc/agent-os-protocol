@@ -42,6 +42,8 @@ import {
   feastEstimateTokens,
   feastSha256,
   isFeastFrontierProviderId,
+  isFeastDestinationId,
+  FEAST_LOBBY_FRONTIER_AGENT_DESTINATION,
   normalizeFeastWorkspaceId,
   type FeastFrontierProviderId,
   type FeastFrontierTaskExecutor,
@@ -81,7 +83,13 @@ import {
   probeFeastTopology,
   type FeastTopologySnapshot,
 } from './feast-topology.js';
-import { FEAST_STATE_FILENAME, FeastStateStore } from './feast-state.js';
+import {
+  FEAST_STATE_FILENAME,
+  FeastStateStore,
+  feastStallKey,
+  pruneFeastStalls,
+  type FeastEscalationStall,
+} from './feast-state.js';
 import type { PanelRouteContext } from './types.js';
 
 export const FEAST_HOSTED_DENIED_CODE = 'FEAST_HOSTED_DENIED' as const;
@@ -108,7 +116,6 @@ export const FEAST_FRONTIER_MAX_OUTPUT_TOKENS = 2048;
 const FRONTIER_SYSTEM_PROMPT =
   'You are a frontier teacher reviewing work from a local student agent. Answer the task directly and concisely. Secrets in the input have been redacted.';
 const TASK_REF_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
-const MAX_STALL_REFS = 1000;
 
 export const FEAST_DEFAULT_LOBBY_ID = 'local-feast-lobby' as const;
 export const FEAST_DEFAULT_ROOM_ID = 'general' as const;
@@ -150,7 +157,7 @@ export interface FeastRuntime {
    * Server-counted local stalls per task reference (`<ws>\u0000<taskRef>`): a failed local
    * execution, or an owner-reported unsolved local dispatch. Feeds `retriesSoFar` on execution.
    */
-  stalls: Map<string, { count: number; dispatchIds: Set<string>; lastLocalAttempt?: string }>;
+  stalls: Map<string, FeastEscalationStall>;
   /** Completed local executions (dispatchId → task reference + redacted response). */
   localDispatches: Map<string, { workspaceKey: string; taskRef: string; response: string }>;
 }
@@ -254,6 +261,8 @@ export function createDefaultFeastRuntime(defaultWorkspaceDir: string, opts: Fea
 
   // Restore (and re-validate) persisted state BEFORE the restrictive default is ensured.
   const state = new FeastStateStore(opts.stateFile ?? null, router, providerTerms);
+  const stalls = new Map<string, FeastEscalationStall>();
+  state.attachEscalationStalls(stalls);
   state.load();
   router.onStateChange(() => state.save());
   providerTerms.onChange(() => state.save());
@@ -271,7 +280,7 @@ export function createDefaultFeastRuntime(defaultWorkspaceDir: string, opts: Fea
     topologyCache: new Map(),
     topologyInflight: new Map(),
     state,
-    stalls: new Map(),
+    stalls,
     localDispatches: new Map(),
   };
 }
@@ -320,9 +329,7 @@ export async function feastFrontierAgentsFor(
 export function createFeastFrontierTaskExecutor(env: NodeJS.ProcessEnv = process.env): FeastFrontierTaskExecutor {
   return async (req) => {
     frontierPreflight(req.decision.providerId ?? '', env);
-    const prompt = req.localAttempt
-      ? `${req.prompt}\n\nThe local student agent's last failed attempt (redacted):\n${req.localAttempt}`
-      : req.prompt;
+    const prompt = feastFrontierPrompt(req.prompt, req.localAttempt);
     const { content, usage } = await callFrontier(req.decision, prompt, env);
     return { content, ...(usage ? { usage } : {}) };
   };
@@ -547,28 +554,38 @@ function strictQuery(url: URL, allowed: readonly string[]): void {
 
 const PAGING_QUERY = ['page', 'page_size', 'pageSize'] as const;
 
-function stallKey(workspaceDir: string, taskRef: string): string {
-  return `${normalizeFeastWorkspaceId(workspaceDir)}\u0000${taskRef}`;
+const stallKey = feastStallKey;
+
+/** Frontier teacher prompt: the redacted task plus, when known, the redacted last failed local attempt. */
+export function feastFrontierPrompt(task: string, localAttempt?: string): string {
+  return localAttempt ? `${task}\n\nThe local student agent's last failed attempt (redacted):\n${localAttempt}` : task;
 }
 
-/** Records one server-observed local stall (idempotent per dispatch id). */
+/** Live (unexpired) stall entry of a task reference. */
+function liveStall(runtime: FeastRuntime, workspaceDir: string, taskRef: string): FeastEscalationStall | undefined {
+  pruneFeastStalls(runtime.stalls);
+  return runtime.stalls.get(stallKey(workspaceDir, taskRef));
+}
+
+/**
+ * Records one server-observed local stall (idempotent per dispatch id) and persists the stall
+ * table with the rest of the Feast state (bounded, TTL-pruned).
+ */
 function recordStall(runtime: FeastRuntime, workspaceDir: string, taskRef: string, dispatchId: string, attempt?: string): number {
   const key = stallKey(workspaceDir, taskRef);
-  let entry = runtime.stalls.get(key);
+  let entry = liveStall(runtime, workspaceDir, taskRef);
   if (!entry) {
-    entry = { count: 0, dispatchIds: new Set() };
+    entry = { count: 0, dispatchIds: new Set(), updatedAt: Date.now() };
     runtime.stalls.set(key, entry);
-    while (runtime.stalls.size > MAX_STALL_REFS) {
-      const oldest = runtime.stalls.keys().next().value;
-      if (oldest === undefined) break;
-      runtime.stalls.delete(oldest);
-    }
   }
   if (!entry.dispatchIds.has(dispatchId)) {
     entry.dispatchIds.add(dispatchId);
     entry.count += 1;
   }
-  if (attempt !== undefined) entry.lastLocalAttempt = attempt;
+  if (attempt !== undefined) entry.lastLocalAttempt = attempt.slice(0, 4 * 1024);
+  entry.updatedAt = Date.now();
+  pruneFeastStalls(runtime.stalls);
+  runtime.state.save();
   return entry.count;
 }
 
@@ -844,8 +861,10 @@ export async function handleFeastRoutes(ctx: PanelRouteContext, deps: FeastRoute
       const workspaceId = pinWorkspace(b.workspaceId, activeWs, 'workspaceId', true);
       const allowFrontierReview = optBool(b.allowFrontierReview, 'allowFrontierReview', false);
       const permittedDestinations = reqStringArray(b.permittedDestinations, 'permittedDestinations', 8).map((d) => d.trim().toLowerCase()).filter(Boolean);
-      if (permittedDestinations.some((d) => !isFeastFrontierProviderId(d))) {
-        bad(`permittedDestinations may only contain: anthropic-compatible, openai-compatible, gemini-compatible, xai-compatible.`);
+      if (permittedDestinations.some((d) => !isFeastDestinationId(d))) {
+        bad(
+          `permittedDestinations may only contain: anthropic-compatible, openai-compatible, gemini-compatible, xai-compatible, ${FEAST_LOBBY_FRONTIER_AGENT_DESTINATION}.`,
+        );
       }
       if (allowFrontierReview && permittedDestinations.length === 0) {
         bad('permittedDestinations must name at least one frontier provider when allowFrontierReview is true.');
@@ -924,7 +943,7 @@ export async function handleFeastRoutes(ctx: PanelRouteContext, deps: FeastRoute
         taskRef = b.taskRef;
       }
       if (executeFlag && taskRef === undefined && typeof b.task === 'string') taskRef = `t-${feastSha256(b.task).slice(0, 16)}`;
-      const stallEntry = taskRef ? deps.runtime.stalls.get(stallKey(activeWs, taskRef)) : undefined;
+      const stallEntry = taskRef ? liveStall(deps.runtime, activeWs, taskRef) : undefined;
       const serverRetries = stallEntry?.count ?? 0;
       const input: FeastRouteTaskInput = {
         workspaceId,
@@ -1082,7 +1101,9 @@ export async function handleFeastRoutes(ctx: PanelRouteContext, deps: FeastRoute
       let outcome: Awaited<ReturnType<typeof router.dispatchWithGate<{ content: string; usage?: { inputTokens?: number; outputTokens?: number } }>>>;
       try {
         outcome = await router.dispatchWithGate(input, {
-          invokeFrontier: (d) => callFrontier(d, prompt, env),
+          // The teacher sees what failed: the redacted last local attempt is appended (as on the
+          // Task DAG path). The stored artifact prompt stays the task alone (distillation pair).
+          invokeFrontier: (d) => callFrontier(d, feastFrontierPrompt(prompt, attempt), env),
           // Spend is reconciled to the provider-reported usage (the reservation stays otherwise).
           usage: (r) => r.usage,
           lineage: (r) => ({
@@ -1152,7 +1173,7 @@ export async function handleFeastRoutes(ctx: PanelRouteContext, deps: FeastRoute
       if (!local || !rec || rec.action !== 'local' || rec.status !== 'completed' || local.workspaceKey !== normalizeWorkspaceKey(activeWs)) {
         throw new FeastHttpError(404, FEAST_DISPATCH_NOT_FOUND_CODE, `No completed local dispatch '${dispatchId.slice(0, 64)}' in this workspace.`);
       }
-      const entry = deps.runtime.stalls.get(stallKey(activeWs, local.taskRef));
+      const entry = liveStall(deps.runtime, activeWs, local.taskRef);
       if (entry?.dispatchIds.has(dispatchId)) {
         throw new FeastHttpError(409, FEAST_OUTCOME_ALREADY_REPORTED_CODE, 'An outcome was already recorded for this local dispatch.');
       }
@@ -1161,9 +1182,12 @@ export async function handleFeastRoutes(ctx: PanelRouteContext, deps: FeastRoute
         : recordStall(deps.runtime, activeWs, local.taskRef, dispatchId, local.response);
       if (b.solved) {
         // Mark as reviewed without counting a stall.
-        const e = deps.runtime.stalls.get(stallKey(activeWs, local.taskRef)) ?? { count: 0, dispatchIds: new Set<string>() };
+        const e = liveStall(deps.runtime, activeWs, local.taskRef) ?? { count: 0, dispatchIds: new Set<string>(), updatedAt: Date.now() };
         e.dispatchIds.add(dispatchId);
+        e.updatedAt = Date.now();
         deps.runtime.stalls.set(stallKey(activeWs, local.taskRef), e);
+        pruneFeastStalls(deps.runtime.stalls);
+        deps.runtime.state.save();
       }
       sendJson(res, { ok: true, taskRef: local.taskRef, solved: b.solved, stalls }, 200, req);
       return true;

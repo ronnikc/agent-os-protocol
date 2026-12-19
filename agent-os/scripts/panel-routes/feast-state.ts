@@ -9,7 +9,9 @@
  *   restrictive default is NOT persisted and does not make a lobby Feast-managed), including the
  *   remaining frontier budget as debited by `dispatchWithGate`;
  * - the per-workspace UTC-day frontier spend;
- * - provider / model terms attestations (the fixed deterministic local-tools entry excepted).
+ * - provider / model terms attestations (the fixed deterministic local-tools entry excepted);
+ * - the server-counted escalation stalls of `/api/feast/escalate` task references (bounded to
+ *   `FEAST_STALL_MAX_REFS` entries, each expiring `FEAST_STALL_TTL_MS` after its last update).
  *
  * On load every entry is re-validated: a policy is re-applied through
  * `HybridFeastRouter.setRoutingPolicy` (unknown data / cost policy ids, bad destinations, …
@@ -30,11 +32,43 @@ export const FEAST_STATE_SCHEMA = 'agent-os-feast-state/v1' as const;
 export const FEAST_STATE_FILENAME = 'feast-state.json';
 const MAX_STATE_BYTES = 2 * 1024 * 1024;
 
+/** Escalation stall bookkeeping limits (persisted with the rest of the Feast state). */
+export const FEAST_STALL_MAX_REFS = 500;
+export const FEAST_STALL_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const FEAST_STALL_MAX_DISPATCH_IDS = 50;
+const FEAST_STALL_ATTEMPT_MAX = 4 * 1024;
+const STALL_TASK_REF_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const STALL_DISPATCH_ID_RE = /^fd_[A-Za-z0-9]{1,64}$/;
+
+/** Server-counted stalls of one escalate task reference. */
+export interface FeastEscalationStall {
+  count: number;
+  dispatchIds: Set<string>;
+  lastLocalAttempt?: string;
+  /** Epoch ms of the last update (TTL anchor). */
+  updatedAt: number;
+}
+
+/** Key of the escalation stall map: normalised workspace + NUL + task reference. */
+export function feastStallKey(workspaceDir: string, taskRef: string): string {
+  return `${normalizeFeastWorkspaceId(workspaceDir)}\u0000${taskRef}`;
+}
+
+/** Drops expired entries and keeps the most recently updated `FEAST_STALL_MAX_REFS`. */
+export function pruneFeastStalls(stalls: Map<string, FeastEscalationStall>, nowMs: number = Date.now()): void {
+  for (const [k, v] of stalls) if (nowMs - v.updatedAt > FEAST_STALL_TTL_MS) stalls.delete(k);
+  if (stalls.size <= FEAST_STALL_MAX_REFS) return;
+  const keep = [...stalls.entries()].sort((a, b) => b[1].updatedAt - a[1].updatedAt).slice(0, FEAST_STALL_MAX_REFS);
+  stalls.clear();
+  for (const [k, v] of keep.reverse()) stalls.set(k, v);
+}
+
 export interface FeastStateLoadReport {
   loaded: boolean;
   policies: number;
   attestations: number;
   daySpend: number;
+  escalationStalls: number;
   warnings: string[];
 }
 
@@ -43,6 +77,12 @@ type Warn = (message: string) => void;
 export class FeastStateStore {
   private readonly explicit = new Set<string>();
   private loading = false;
+  private stalls?: Map<string, FeastEscalationStall>;
+
+  /** Attaches the runtime's escalation-stall map: persisted on save, restored by `load`. */
+  attachEscalationStalls(stalls: Map<string, FeastEscalationStall>): void {
+    this.stalls = stalls;
+  }
 
   /** `filePath: null` → in-memory only (explicit-policy tracking without persistence). */
   constructor(
@@ -63,7 +103,7 @@ export class FeastStateStore {
 
   /** Re-validating load. Never throws; returns what was restored and what was dropped. */
   load(): FeastStateLoadReport {
-    const report: FeastStateLoadReport = { loaded: false, policies: 0, attestations: 0, daySpend: 0, warnings: [] };
+    const report: FeastStateLoadReport = { loaded: false, policies: 0, attestations: 0, daySpend: 0, escalationStalls: 0, warnings: [] };
     const warn = (m: string): void => {
       report.warnings.push(m);
       this.warn(m);
@@ -129,6 +169,40 @@ export class FeastStateStore {
         if (!this.explicit.has(normalizeFeastWorkspaceId(ws))) continue;
         if (this.router.restoreDaySpend(ws, rec as { day: string; spentUsd: number })) report.daySpend += 1;
       }
+      if (this.stalls) {
+        const nowMs = Date.now();
+        for (const e of Array.isArray(state.escalationStalls) ? state.escalationStalls : []) {
+          const r = e && typeof e === 'object' ? (e as Record<string, unknown>) : {};
+          const updatedAt = typeof r.updatedAt === 'string' ? Date.parse(r.updatedAt) : Number.NaN;
+          const ids = Array.isArray(r.dispatchIds) ? r.dispatchIds : [];
+          const valid =
+            typeof r.workspace === 'string' &&
+            r.workspace.trim().length > 0 &&
+            typeof r.taskRef === 'string' &&
+            STALL_TASK_REF_RE.test(r.taskRef) &&
+            Number.isInteger(r.count) &&
+            (r.count as number) >= 0 &&
+            (r.count as number) <= 1000 &&
+            ids.length <= FEAST_STALL_MAX_DISPATCH_IDS &&
+            ids.every((d) => typeof d === 'string' && STALL_DISPATCH_ID_RE.test(d)) &&
+            (r.lastLocalAttempt === undefined || (typeof r.lastLocalAttempt === 'string' && r.lastLocalAttempt.length <= FEAST_STALL_ATTEMPT_MAX)) &&
+            Number.isFinite(updatedAt) &&
+            updatedAt <= nowMs + 60_000;
+          if (!valid) {
+            warn('Dropped an invalid persisted escalation-stall entry.');
+            continue;
+          }
+          if (nowMs - updatedAt > FEAST_STALL_TTL_MS) continue; // expired: silently aged out
+          this.stalls.set(feastStallKey(r.workspace as string, r.taskRef as string), {
+            count: r.count as number,
+            dispatchIds: new Set(ids as string[]),
+            ...(typeof r.lastLocalAttempt === 'string' ? { lastLocalAttempt: r.lastLocalAttempt } : {}),
+            updatedAt,
+          });
+          report.escalationStalls += 1;
+        }
+        pruneFeastStalls(this.stalls, nowMs);
+      }
       report.loaded = true;
     } finally {
       this.loading = false;
@@ -148,7 +222,27 @@ export class FeastStateStore {
       if (allSpend[key]) daySpend[key] = allSpend[key];
     }
     const providerTerms = this.providerTerms.list().filter((a) => a.providerId !== LOCAL_DETERMINISTIC_PROVIDER_ID);
-    const body = JSON.stringify({ schema: FEAST_STATE_SCHEMA, savedAt: new Date().toISOString(), policies, daySpend, providerTerms }, null, 2);
+    const escalationStalls: Array<Record<string, unknown>> = [];
+    if (this.stalls) {
+      pruneFeastStalls(this.stalls);
+      for (const [key, v] of this.stalls) {
+        const sep = key.lastIndexOf('\u0000');
+        if (sep <= 0) continue;
+        escalationStalls.push({
+          workspace: key.slice(0, sep),
+          taskRef: key.slice(sep + 1),
+          count: v.count,
+          dispatchIds: [...v.dispatchIds].slice(-FEAST_STALL_MAX_DISPATCH_IDS),
+          ...(v.lastLocalAttempt !== undefined ? { lastLocalAttempt: v.lastLocalAttempt.slice(0, FEAST_STALL_ATTEMPT_MAX) } : {}),
+          updatedAt: new Date(v.updatedAt).toISOString(),
+        });
+      }
+    }
+    const body = JSON.stringify(
+      { schema: FEAST_STATE_SCHEMA, savedAt: new Date().toISOString(), policies, daySpend, providerTerms, escalationStalls },
+      null,
+      2,
+    );
     try {
       atomicWriteFile(this.filePath, body);
     } catch (err) {
