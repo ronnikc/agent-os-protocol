@@ -44,6 +44,9 @@ import {
 import { handleWalletVaultRoutes } from './panel-routes/wallet-vault-routes.js';
 import { handleWorkbenchRoutes } from './panel-routes/workbench-routes.js';
 import { handleForgeRoutes } from './panel-routes/forge-routes.js';
+import { handleIsolationRoutes } from './panel-routes/isolation-routes.js';
+import { CredentialIsolatingProxy } from '@agent-os/local-sandbox';
+import { UnifiedTargetControllerManager } from '@agent-os/browser-tools';
 import { ForgeService } from './forge-service.js';
 import { ForgeCaptureHooks, sandboxChangesToDiff } from './forge-capture-hooks.js';
 import { BackgroundAgentRunner, CompanionPairingManager } from '@agent-os/lobby-server';
@@ -358,6 +361,12 @@ const forgeService = new ForgeService({
   onEvent: (type, payload) => panelEventBus.publish('forge_updated', { event: type, ...payload }),
   ...(process.env.AGENT_OS_LLAMA_CPP_DIR?.trim() ? { llamaCppDir: process.env.AGENT_OS_LLAMA_CPP_DIR.trim() } : {}),
   supervisorOptions: forgeWorkerScriptPath ? { runnerOptions: { workerScriptPath: forgeWorkerScriptPath } } : {},
+});
+// Sprint 37.3.0 — Zero-Credential Isolation Proxy & Unified 3-Controller Target Plane
+const isolationProxy = new CredentialIsolatingProxy();
+const targetControllerManager = new UnifiedTargetControllerManager({
+  stateDir: join(USER_DATA_DIR, 'isolation'),
+  getTrustedSignerKeys: loadWorkbenchTrustedSignerKeys,
 });
 forgeService.startBackgroundFlush(() => [activeWorkspaceDir]);
 const forgeCaptureHooks = new ForgeCaptureHooks((event) => forgeService.capture(event));
@@ -3236,6 +3245,18 @@ const server = createServer(async (req, res) => {
       getActiveWorkspaceDir: () => activeWorkspaceDir,
       getTrustedSignerKeys: loadWorkbenchTrustedSignerKeys,
       service: forgeService,
+    })
+  ) {
+    return;
+  }
+
+  // Sprint 37.3.0 — Zero-Credential Isolation Proxy & Unified 3-Controller Target Plane
+  if (
+    await handleIsolationRoutes(wave2RouteCtx, {
+      getSurface: () => LOCAL_EXECUTION_SURFACE,
+      getTrustedSignerKeys: loadWorkbenchTrustedSignerKeys,
+      proxy: isolationProxy,
+      controllers: targetControllerManager,
     })
   ) {
     return;

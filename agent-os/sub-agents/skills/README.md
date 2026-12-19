@@ -10,7 +10,7 @@ Scan this index to find the right skill for a task. Each skill has a summary lin
 
 ## Skill Format (v1.1.0)
 
-All 138 bundled skills follow the unified v1.1.0 layered format with these mandatory sections:
+All 139 bundled skills follow the unified v1.1.0 layered format with these mandatory sections:
 
 | Section | Purpose |
 |---------|---------|
@@ -24,7 +24,7 @@ All 138 bundled skills follow the unified v1.1.0 layered format with these manda
 
 ---
 
-## Skill Registry (138 Skills)
+## Skill Registry (139 Skills)
 
 ### Engineering & Integrations (38)
 
@@ -112,7 +112,7 @@ All 138 bundled skills follow the unified v1.1.0 layered format with these manda
 | `x402-cross-chain-buyer-proofs-and-vop` | `x402-cross-chain-buyer-proofs-and-vop/SKILL.md` | Verify multi-network x402 buyer-requirements, attach Concordium ZKP buyer proofs on Concordium, Base, or Solana, and enforce EU VoP and Pay-Once guards. | `commerce-payments`, `concordium-pll-and-x402-engineer`, `solana-onchain-policy-and-multisig-auditor`, `spend-control-and-order-engine-architect`, `payment-compliance-vop-specialist` |
 | `x402-service-merchant-and-marketplace` | `x402-service-merchant-and-marketplace/SKILL.md` | Build, publish, or verify Concordium and multi-chain x402 paid AI services, Seller Studio (/services/), on-chain settlement verification, pending recovery, and Avatar Studio. | `thread-workbench-and-commerce-mcp-engineer`, `x402-delivery-recovery-and-lifecycle-auditor`, `x402-merchant-and-marketplace-architect`, `personal-agent-commerce-engineer`, `commerce-payments` |
 
-### Quality & Security (34)
+### Quality & Security (35)
 
 | Skill | File | Summary | Used by agents |
 |---|---|---|---|
@@ -133,6 +133,7 @@ All 138 bundled skills follow the unified v1.1.0 layered format with these manda
 | `hybrid-post-quantum-open-protocol` | `hybrid-post-quantum-open-protocol/SKILL.md` | Implement and verify Always-Hybrid Ed25519 plus NIST FIPS-203/204/205 post-quantum receipts, hybrid KEM transport, Concordium PQ memos, and browser FIPS-204/205 verification. | `concordium-go-sdk-specialist`, `concordium-rust-sdk-specialist`, `crypto-asset-discovery-auditor`, `open-protocol-v2-standards-architect`, `post-quantum-cryptography-engineer`, `pqc-pki-and-tls-migration-architect` |
 | `isolated-treasury-signer-and-hosted-ledger` | `isolated-treasury-signer-and-hosted-ledger/SKILL.md` | Deploy or audit the Hosted Mainnet Balance double-entry ledger, isolated Unix-socket treasury signer, Ed25519 Payout Authority, and VPS recovery runbook. | `hosted-treasury-and-payout-security-engineer`, `spend-control-and-order-engine-architect`, `infrastructure`, `security` |
 | `memory-profiling` | `memory-profiling/SKILL.md` | Diagnose Node.js and browser memory leaks, inspect heap allocation snapshots, and track unclosed timers, listeners, or async connections. | `local-llm-inference-engineer`, `performance-analyst`, `test` |
+| `noca-zero-credential-isolation-and-target-controllers` | `noca-zero-credential-isolation-and-target-controllers/SKILL.md` | Isolate agent sandboxes behind a zero-credential proxy, govern computer/browser/terminal controllers, or wire instant takeover and redacted audit replay. | `computer-use-and-sandbox-isolation-architect` |
 | `performance-optimization` | `performance-optimization/SKILL.md` | Profile load times, latency bottlenecks, Core Web Vitals, and high-volume data paths to ship measurable, benchmark-backed speed improvements. | `ad-campaign-manager`, `backend`, `code-review`, `database-administrator`, `finops-steward`, `frontend` |
 | `procedural-web-audio-and-game-feel` | `procedural-web-audio-and-game-feel/SKILL.md` | Implement zero-asset procedural Web Audio soundscapes/SFX, keyboard focus guards, mobile radial touch wheels, colorblind accessibility, and live-browser QA sign-off for web/desktop games. | `game-audio-ux-and-accessibility-engineer`, `accessibility`, `ux`, `product-qa` |
 | `production-readiness-scan` | `production-readiness-scan/SKILL.md` | Run rapid static triage scans for hardcoded placeholders, missing error guards, and systemic readiness gaps before deeper QA reviews. | `game-audio-ux-and-accessibility-engineer`, `product-qa`, `frontend`, `code-review`, `sprint-gate-enforcer` |

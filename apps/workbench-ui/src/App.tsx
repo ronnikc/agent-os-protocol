@@ -10,6 +10,7 @@ import {
   Flame,
   GitBranch,
   Lock,
+  Monitor,
   Moon,
   RefreshCw,
   Search,
@@ -34,10 +35,11 @@ import { WorktreeReviewPane } from './components/WorktreeReviewPane';
 import { McpGatewayPane } from './components/McpGatewayPane';
 import { PtyAndCompanionPane } from './components/PtyAndCompanionPane';
 import { ForgeStudio } from './views/ForgeStudio';
+import { LiveViewport } from './views/LiveViewport';
 
 type ThemeMode = 'dark' | 'light';
 type PermissionModeId = 'supervised' | 'auto-accept-edits' | 'policy-auto' | 'full-access';
-type WorkbenchSection = 'threads' | 'forge' | 'gateway' | 'pty' | 'roster' | 'tasks';
+type WorkbenchSection = 'threads' | 'forge' | 'isolation' | 'gateway' | 'pty' | 'roster' | 'tasks';
 
 const PERMISSION_MODES: ReadonlyArray<{ id: PermissionModeId; label: string; hint: string }> = [
   { id: 'supervised', label: 'Supervised', hint: 'Ask before edits and commands' },
@@ -186,6 +188,7 @@ export function App() {
     () => [
       { id: 'view-threads', label: 'Show Worktree Threads', group: 'View', action: () => setSection('threads') },
       { id: 'view-forge', label: 'Open Forge Studio (Local LLM)', group: 'View', action: () => setSection('forge') },
+      { id: 'view-isolation', label: 'Open Live Viewport & Isolation (Ctrl+Shift+T)', group: 'View', action: () => setSection('isolation') },
       { id: 'view-gateway', label: 'Open Unified MCP Gateway', group: 'View', action: () => setSection('gateway') },
       { id: 'view-pty', label: 'Open Scoped PTY & Companion Grants', group: 'View', action: () => setSection('pty') },
       { id: 'view-roster', label: 'Search Specialist Roster', group: 'View', action: () => setSection('roster') },
@@ -386,6 +389,16 @@ export function App() {
             <button
               type="button"
               className="wb-btn w-full justify-start"
+              aria-current={section === 'isolation' ? 'page' : undefined}
+              style={section === 'isolation' ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
+              onClick={() => setSection('isolation')}
+            >
+              <Monitor size={14} aria-hidden="true" />
+              Live Viewport
+            </button>
+            <button
+              type="button"
+              className="wb-btn w-full justify-start"
               aria-current={section === 'roster' ? 'page' : undefined}
               style={section === 'roster' ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
               onClick={() => setSection('roster')}
@@ -582,6 +595,8 @@ export function App() {
             {section === 'forge' && (
               <ForgeStudio onStatus={setStatusNote} onError={setErrorMsg} />
             )}
+
+            {section === 'isolation' && <LiveViewport />}
 
             {section === 'pty' && (
               <PtyAndCompanionPane

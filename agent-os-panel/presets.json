@@ -143,5 +143,10 @@
     "name": "Local LLM Self-Forge Lab (AMD Strix Halo / CUDA / MLX)",
     "agents": ["boss-agent", "dataset-curation-and-forge-engineer", "local-llm-finetuning-and-eval-specialist", "local-gpu-inference-and-model-tuning-engineer", "security"],
     "description": "Profile local GPUs (AMD Ryzen AI MAX+ / Radeon 8060S, CUDA, MLX), compile redacted SFT/DPO/GRPO datasets and synthetic Colab/Kaggle notebooks, harden local tool calls with GBNF and 20-task qualification, and run receipt-gated zero-regression SelfForge promotions (5 agents)"
+  },
+  "noca-isolated-computer-use-squad": {
+    "name": "NOCA-Grade Isolated Computer-Use Squad",
+    "agents": ["boss-agent", "computer-use-and-sandbox-isolation-architect", "security", "infrastructure", "frontend"],
+    "description": "Operate zero-credential loopback model/tool proxies, unified Computer/Browser/Terminal controllers with Ctrl+Shift+T takeover, Rust OS sandbox env-scrubbing, optional HTTPS/mTLS NOCA/OpenShell targets, and privacy-bounded read-only audit replay (5 agents)"
   }
 }

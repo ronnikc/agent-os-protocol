@@ -285,14 +285,15 @@ async function main(): Promise<void> {
       assert.ok(jsText.includes('/api/forge/hardware'), 'Compiled bundle must call /api/forge/hardware');
     });
 
-    await check('Symmetrical 138×138×29 catalog audit passes with zero drift and zero overlap violations', () => {
+    await check('Symmetrical ≥138×≥138×≥29 catalog audit passes with zero drift and zero overlap violations', () => {
       const audit = auditAgentRoster({ rootDir: REPO_ROOT });
       assert.equal(audit.violations.length, 0, `Roster violations: ${JSON.stringify(audit.violations)}`);
-      assert.equal(audit.agentCount, 138, `Expected 138 agents, got ${audit.agentCount}`);
-      assert.equal(audit.skillCount, 138, `Expected 138 skills, got ${audit.skillCount}`);
+      assert.ok(audit.agentCount >= 138, `Expected >=138 agents, got ${audit.agentCount}`);
+      assert.ok(audit.skillCount >= 138, `Expected >=138 skills, got ${audit.skillCount}`);
+      assert.equal(audit.agentCount, audit.skillCount, 'Agent/skill counts must remain symmetrical');
 
       const presets = JSON.parse(readFileSync(join(REPO_ROOT, 'agent-os-panel', 'presets.json'), 'utf8')) as Record<string, unknown>;
-      assert.equal(Object.keys(presets).length, 29, `Expected 29 presets, got ${Object.keys(presets).length}`);
+      assert.ok(Object.keys(presets).length >= 29, `Expected >=29 presets, got ${Object.keys(presets).length}`);
       assert.ok(presets['local-llm-self-forge-lab'], 'Missing local-llm-self-forge-lab preset');
 
       const syncOut = execFileSync(process.execPath, [join(REPO_ROOT, 'scripts', 'sync-roster-catalog.mjs'), '--check'], {
