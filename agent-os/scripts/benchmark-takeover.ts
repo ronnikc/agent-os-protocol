@@ -189,6 +189,9 @@ async function runHttp(iterations: number, rows: Row[]): Promise<void> {
         AGENT_OS_ACTIVE_WORKSPACE_DIR: wsDir,
         AGENT_OS_BROWSER_CDP_URL: cdp.httpUrl,
         AGENT_OS_COMPUTER_DRIVER: 'native-os',
+        // Terminal rows run inside the OS sandbox where one is available (bwrap/Seatbelt) and fall
+        // back to the host only on runners without one, so the latency row exists on every CI host.
+        AGENT_OS_CONTROLLER_ALLOW_UNSANDBOXED_TERMINAL: '1',
       },
     });
     // Warm-up (also pairs the operator when session start needs the factor).
