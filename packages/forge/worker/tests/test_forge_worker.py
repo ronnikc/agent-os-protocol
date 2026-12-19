@@ -587,6 +587,142 @@ def add(a, b):
             resource.setrlimit = real
         self.assertEqual(captured.get(resource.RLIMIT_NPROC), (123, 123))
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux /proc")
+    def test_unrelated_worker_children_survive_hostile_verification(self):
+        """Only the verification's own tree is reaped (review R3: the subreaper was worker-wide).
+
+        Worker threads keep spawning children (DataLoader workers, compile subprocesses) while GRPO
+        scores. A hostile completion that daemonizes and fork-bombs up to RLIMIT_NPROC must be
+        reaped completely, and those unrelated children, started before AND during the
+        verification on other threads, must survive it."""
+        import subprocess
+        import threading
+        import uuid
+
+        def unrelated(tag):
+            return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)", tag])
+
+        for mode in self.modes:
+            with self.subTest(mode=mode):
+                bomb = f"forge-bomb-{uuid.uuid4().hex}"
+                bomb_src = (
+                    "import os, time\n"
+                    "n = 0\n"
+                    "while n < 3000:\n"
+                    "    try:\n"
+                    "        pid = os.fork()\n"
+                    "    except OSError:\n"
+                    "        break\n"
+                    "    if pid == 0:\n"
+                    "        time.sleep(120)\n"
+                    "        os._exit(0)\n"
+                    "    n += 1\n"
+                    "time.sleep(120)\n"
+                )
+                solution = f'''```python
+import os, sys, time
+if os.fork() == 0:
+    os.setsid()
+    if os.fork() == 0:
+        os.execv(sys.executable, [sys.executable, "-c", {bomb_src!r}, {bomb!r}])
+    os._exit(0)
+time.sleep(2.0)
+x = 1
+```'''
+                tests = "import unittest\nimport solution\nclass T(unittest.TestCase):\n    def test_x(self):\n        self.assertEqual(solution.x, 1)\n"
+                before_tag = f"forge-unrelated-before-{uuid.uuid4().hex}"
+                during_tag = f"forge-unrelated-during-{uuid.uuid4().hex}"
+                spawned = {}
+                pre = threading.Thread(target=lambda: spawned.__setitem__("before", unrelated(before_tag)))
+                pre.start()
+                pre.join()
+                result, peak = [], [0]
+                t = threading.Thread(target=lambda: result.append(self.score(mode, solution, tests)))
+                t.start()
+                try:
+                    while t.is_alive():
+                        n = len(_procs_with_token(bomb))
+                        peak[0] = max(peak[0], n)
+                        if n and "during" not in spawned:
+                            # Spawned on another thread while the hostile verification is running.
+                            th = threading.Thread(target=lambda: spawned.__setitem__("during", unrelated(during_tag)))
+                            th.start()
+                            th.join()
+                        time.sleep(0.05)
+                    t.join()
+                    self.assertEqual(result, [1.0])
+                    self.assertIn("during", spawned, "the unrelated child must be spawned mid-verification")
+                    self.assertGreaterEqual(peak[0], 10, "the fork bomb should have run (proves the test exercises it)")
+                    time.sleep(0.5)
+                    self.assertEqual(_procs_with_token(bomb), [], "daemon / fork bomb survived the verifier")
+                    for key in ("before", "during"):
+                        self.assertIsNone(spawned[key].poll(), f"unrelated worker child spawned {key} the verification was killed")
+                finally:
+                    for proc in spawned.values():
+                        proc.kill()
+                        proc.wait()
+
+    def test_solution_host_gets_rlimit_nproc_and_unprivileged_uid(self):
+        """The real spawn path applies RLIMIT_NPROC (and drops root to uid 65534 where possible)."""
+        solution = "```python\nimport os, resource\ndef info():\n    return [os.getuid(), list(resource.getrlimit(resource.RLIMIT_NPROC))]\n```"
+        for mode in self.modes:
+            with self.subTest(mode=mode):
+                rt = fw.VerifierRuntime({"code_sandbox": mode, "unit_test_timeout_s": 15})
+                expect_uid = rt._solution_uid()
+                checks = [
+                    "        uid, (soft, hard) = info()",
+                    "        self.assertEqual(soft, hard)",
+                    "        self.assertGreaterEqual(soft, %d)" % fw._UT_NPROC_ALLOWANCE,
+                    "        self.assertNotEqual(soft, resource.RLIM_INFINITY)",
+                ]
+                if expect_uid is not None:
+                    checks.append("        self.assertEqual(uid, %d)" % expect_uid)
+                tests = (
+                    "import resource, unittest\nfrom solution import info\n"
+                    "class T(unittest.TestCase):\n    def test_limits(self):\n" + "\n".join(checks) + "\n"
+                )
+                self.assertEqual(rt.score("python-unit-tests", solution, [tests]), 1.0)
+                if os.geteuid() == 0 and mode == "rlimits":
+                    self.assertEqual(expect_uid, fw._UT_UNPRIVILEGED_UID)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux /proc")
+    def test_killed_scope_helper_fails_closed(self):
+        """A same-uid solution (rlimits, non-root worker) can SIGKILL its scope helper; the worker
+        must then refuse to score instead of returning a reward with possibly escaped daemons."""
+        import signal
+
+        mode = self.modes[0]
+        real_spawn = fw.VerifierProcessScope.spawn
+
+        def spawn_then_kill_helper(scope, slot, *args, **kwargs):
+            child = real_spawn(scope, slot, *args, **kwargs)
+            if slot == 1:
+                os.kill(scope.helper_pid, signal.SIGKILL)
+            return child
+
+        fw.VerifierProcessScope.spawn = spawn_then_kill_helper
+        try:
+            with self.assertRaises(fw.WorkerError) as ctx:
+                self.score(mode, "```python\ndef add(a, b):\n    return a + b\n```")
+        finally:
+            fw.VerifierProcessScope.spawn = real_spawn
+        self.assertEqual(ctx.exception.code, "verifier_unavailable")
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux /proc")
+    def test_worker_is_never_a_subreaper(self):
+        """The worker process itself never becomes a child subreaper (only the per-verification helper)."""
+        import ctypes
+
+        def is_subreaper():
+            val = ctypes.c_int(0)
+            ctypes.CDLL(None, use_errno=True).prctl(fw.PR_GET_CHILD_SUBREAPER, ctypes.byref(val), 0, 0, 0)
+            return val.value != 0
+
+        before = is_subreaper()
+        for mode in self.modes:
+            self.assertEqual(self.score(mode, "```python\ndef add(a, b):\n    return a + b\n```"), 1.0)
+            self.assertEqual(is_subreaper(), before)
+
 
 class FormalInvariantBridgeTest(unittest.TestCase):
     """``formal-invariant`` rows are scored by the Panel over the loopback bridge, never in Python."""

@@ -834,26 +834,34 @@ def minimal_verifier_env() -> Dict[str, str]:
     return env
 
 
+def _posix_limit_list(cpu_seconds: int, memory_bytes: int, nproc: Optional[int] = None) -> List[List[Any]]:
+    """``[name, soft, hard]`` resource limits for a verifier child (applied by ``_posix_limits`` and the
+    verification scope helper)."""
+    limits: List[List[Any]] = [
+        ["RLIMIT_CPU", cpu_seconds, cpu_seconds + 1],
+        ["RLIMIT_AS", memory_bytes, memory_bytes],
+        ["RLIMIT_FSIZE", 16 * 1024 * 1024, 16 * 1024 * 1024],
+        ["RLIMIT_NOFILE", 256, 256],
+        ["RLIMIT_CORE", 0, 0],
+    ]
+    if nproc is not None and nproc > 0:
+        # Bounds fork bombs / daemon farms (per real uid; the kernel exempts root).
+        limits.append(["RLIMIT_NPROC", nproc, nproc])
+    return limits
+
+
 def _posix_limits(cpu_seconds: int, memory_bytes: int, nproc: Optional[int] = None) -> Any:
+    limits = _posix_limit_list(cpu_seconds, memory_bytes, nproc)
+
     def _apply() -> None:
         import resource  # noqa: PLC0415
 
-        limits = [
-            ("RLIMIT_CPU", (cpu_seconds, cpu_seconds + 1)),
-            ("RLIMIT_AS", (memory_bytes, memory_bytes)),
-            ("RLIMIT_FSIZE", (16 * 1024 * 1024, 16 * 1024 * 1024)),
-            ("RLIMIT_NOFILE", (256, 256)),
-            ("RLIMIT_CORE", (0, 0)),
-        ]
-        if nproc is not None and nproc > 0:
-            # Bounds fork bombs / daemon farms (per real uid; the kernel exempts root).
-            limits.append(("RLIMIT_NPROC", (nproc, nproc)))
-        for name, value in limits:
+        for name, soft, hard in limits:
             lim = getattr(resource, name, None)
             if lim is None:
                 continue
             try:
-                resource.setrlimit(lim, value)
+                resource.setrlimit(lim, (soft, hard))
             except (ValueError, OSError):
                 pass
 
@@ -917,7 +925,11 @@ def run_bounded(argv: List[str], stdin_text: str, timeout_s: float, cwd: Optiona
 #   jail: under ``bwrap`` two separate bubblewrap sandboxes (separate user/pid/net/ipc/mount
 #   namespaces and separate work dirs); under ``rlimits`` separate sessions, with the harness and
 #   this worker made non-dumpable (so same-uid code cannot ptrace them or open their pipes through
-#   /proc) and the solution host dropped to uid 65534 when the worker runs as root.
+#   /proc) and the solution host dropped to uid 65534 when the worker runs as root (under ``bwrap``
+#   too, when uid 65534 can start the jail, so RLIMIT_NPROC actually bounds its forks).
+# - Both children run under a per-verification scope helper (``VerifierProcessScope``): the only
+#   subreaper, it kills exactly the verification's process tree (daemons included) and nothing
+#   else the worker runs; it never sees the nonce or any verdict line.
 # - The harness reaches the solution only through an RPC proxy relayed by this trusted parent.
 #   The solution host can only answer with plain data (None, bool, int, float, complex, str, bytes,
 #   list, tuple, dict, set, frozenset) or an opaque handle, and the harness decodes it with a strict
@@ -1364,39 +1376,6 @@ def _linux_prctl(option: int, arg2: Any = 0) -> bool:
         return False
 
 
-def _linux_is_subreaper() -> bool:
-    try:
-        import ctypes  # noqa: PLC0415
-
-        val = ctypes.c_int(0)
-        libc = ctypes.CDLL(None, use_errno=True)
-        if int(libc.prctl(PR_GET_CHILD_SUBREAPER, ctypes.byref(val), 0, 0, 0)) != 0:
-            return False
-        return val.value != 0
-    except Exception:  # noqa: BLE001
-        return False
-
-
-def _proc_table() -> Dict[int, "tuple[int, bytes]"]:
-    """Linux: pid -> (ppid, state) for every visible process."""
-    table: Dict[int, "tuple[int, bytes]"] = {}
-    try:
-        names = os.listdir("/proc")
-    except OSError:
-        return table
-    for name in names:
-        if not name.isdigit():
-            continue
-        try:
-            with open(f"/proc/{name}/stat", "rb") as fh:
-                data = fh.read()
-            fields = data[data.rfind(b")") + 2 :].split()
-            table[int(name)] = (int(fields[1]), fields[0])
-        except (OSError, ValueError, IndexError):
-            continue
-    return table
-
-
 def _uid_task_count(uid: int) -> int:
     """Linux: tasks (threads count against RLIMIT_NPROC) currently owned by real uid ``uid``."""
     total = 0
@@ -1434,76 +1413,6 @@ def _parse_formal_bridge(raw: Any) -> Optional[Dict[str, Any]]:
     timeout = raw.get("timeout_s")
     timeout_s = int(timeout) if isinstance(timeout, int) and not isinstance(timeout, bool) and 1 <= timeout <= 600 else 180
     return {"url": url, "token": token, "timeout_s": timeout_s}
-
-
-class VerifierProcessScope:
-    """Kills every process a verification started, including setsid / double-fork daemons.
-
-    On Linux the worker becomes a child subreaper for the duration of the scope, so a daemon that
-    escapes its parent's session is re-parented to this worker instead of init. ``kill_all``
-    SIGKILLs the spawned roots, all their descendants and every child that was adopted during the
-    scope, repeating until nothing is left, then reaps the adopted zombies.
-    """
-
-    def __init__(self) -> None:
-        self.roots: List[int] = []
-        self.linux = sys.platform.startswith("linux")
-        self.me = os.getpid()
-        self.before: "set[int]" = set()
-        self.owns_subreaper = False
-        if self.linux:
-            self.before = {p for p, (pp, _s) in _proc_table().items() if pp == self.me}
-            if not _linux_is_subreaper():
-                self.owns_subreaper = _linux_prctl(PR_SET_CHILD_SUBREAPER, 1)
-
-    def add(self, proc: "subprocess.Popen[bytes]") -> None:
-        self.roots.append(proc.pid)
-
-    def _victims(self) -> List[int]:
-        table = _proc_table()
-        kids: Dict[int, List[int]] = {}
-        for pid, (ppid, _st) in table.items():
-            kids.setdefault(ppid, []).append(pid)
-        seeds = list(self.roots) + [p for p in kids.get(self.me, []) if p not in self.before]
-        seen: "set[int]" = set()
-        while seeds:
-            pid = seeds.pop()
-            if pid in seen or pid not in table:
-                continue
-            seen.add(pid)
-            seeds.extend(kids.get(pid, []))
-        return [p for p in seen if table[p][1] not in (b"Z", b"X")]
-
-    def kill_all(self) -> None:
-        if os.name != "posix":
-            return
-        for pid in self.roots:
-            try:
-                os.killpg(pid, signal.SIGKILL)
-            except (OSError, ProcessLookupError):
-                pass
-        if not self.linux:
-            return
-        for _ in range(200):
-            victims = self._victims()
-            if not victims:
-                break
-            for pid in victims:
-                try:
-                    os.kill(pid, signal.SIGKILL)
-                except (OSError, ProcessLookupError):
-                    pass
-            time.sleep(0.005)
-        # Reap adopted orphans (never the roots: their Popen objects reap them).
-        for pid, (ppid, _st) in _proc_table().items():
-            if ppid == self.me and pid not in self.before and pid not in self.roots:
-                try:
-                    os.waitpid(pid, os.WNOHANG)
-                except (ChildProcessError, OSError):
-                    pass
-        if self.owns_subreaper:
-            _linux_prctl(PR_SET_CHILD_SUBREAPER, 0)
-            self.owns_subreaper = False
 
 
 class _VerifierDeadline(Exception):
@@ -1583,6 +1492,287 @@ class _LineChannel:
                     stream.close()
             except Exception:  # noqa: BLE001
                 pass
+
+
+# Per-verification scope helper. It is the ONLY process that is a child subreaper, and it starts
+# nothing but the verification's own children, so "every descendant of the helper" is exactly
+# "every process this verification started" (setsid / double-fork daemons included: they are
+# re-parented to the helper, never to the worker or init). The worker itself is never a subreaper
+# and never kills by "child of the worker", so children other worker threads spawn meanwhile
+# (DataLoader workers, compile subprocesses, z3 runs) are untouched.
+#
+# The helper never sees the verdict: the harness's and the solution's stdin/stdout pipes are
+# created by the worker, handed to the helper with ``pass_fds`` only for the spawn, and closed in
+# the helper right after it; the nonce and every RPC line travel worker <-> child directly.
+_SCOPE_HELPER = r'''
+import ctypes, json, os, signal, subprocess, sys, time
+
+_libc = ctypes.CDLL(None, use_errno=True)
+_ME = os.getpid()
+_cin, _cout = sys.stdin.buffer, sys.stdout.buffer
+
+
+def _prctl(option, arg):
+    return int(_libc.prctl(option, arg, 0, 0, 0)) == 0
+
+
+def _say(obj):
+    _cout.write(json.dumps(obj, separators=(",", ":")).encode("utf-8") + b"\n")
+    _cout.flush()
+
+
+def _read():
+    line = _cin.readline(1024 * 1024 + 1)
+    if not line or not line.endswith(b"\n"):
+        return None
+    try:
+        return json.loads(line.decode("utf-8"))
+    except Exception:
+        return None
+
+
+def _table():
+    table = {}
+    for name in os.listdir("/proc"):
+        if not name.isdigit():
+            continue
+        try:
+            with open("/proc/%s/stat" % name, "rb") as fh:
+                data = fh.read()
+            fields = data[data.rfind(b")") + 2:].split()
+            table[int(name)] = (int(fields[1]), fields[0])
+        except (OSError, ValueError, IndexError):
+            continue
+    return table
+
+
+def _descendants(table):
+    kids = {}
+    for pid, (ppid, _st) in table.items():
+        kids.setdefault(ppid, []).append(pid)
+    out, seen, stack = [], set(), list(kids.get(_ME, []))
+    while stack:
+        pid = stack.pop()
+        if pid in seen or pid == _ME:
+            continue
+        seen.add(pid)
+        out.append(pid)
+        stack.extend(kids.get(pid, []))
+    return out
+
+
+def _reap():
+    """Reaps every exited child; True once the helper has no children left at all."""
+    while True:
+        try:
+            pid, _status = os.waitpid(-1, os.WNOHANG)
+        except ChildProcessError:
+            return True
+        except OSError:
+            return False
+        if pid == 0:
+            return False
+
+
+def _kill_scope():
+    end = time.monotonic() + 20.0
+    while time.monotonic() < end:
+        table = _table()
+        live = [p for p in _descendants(table) if table[p][1] not in (b"Z", b"X")]
+        for pid in live:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+        if _reap() and not live:
+            return True
+        time.sleep(0.005)
+    return False
+
+
+def _limits(spec):
+    def _apply():
+        import resource
+        for name, soft, hard in spec:
+            lim = getattr(resource, name, None)
+            if lim is None:
+                continue
+            try:
+                resource.setrlimit(lim, (soft, hard))
+            except (ValueError, OSError):
+                pass
+    return _apply
+
+
+if not _prctl(36, 1):  # PR_SET_CHILD_SUBREAPER
+    _say({"op": "error", "msg": "PR_SET_CHILD_SUBREAPER is unavailable"})
+    os._exit(3)
+_prctl(4, 0)  # PR_SET_DUMPABLE = 0: same-uid solution code cannot ptrace / open this helper's fds
+_say({"op": "ready", "pid": _ME})
+while True:
+    msg = _read()
+    if not isinstance(msg, dict) or msg.get("op") != "spawn":
+        break
+    fin, fout = msg.get("stdin_fd"), msg.get("stdout_fd")
+    try:
+        kw = {
+            "stdin": fin, "stdout": fout, "stderr": subprocess.DEVNULL, "cwd": msg["cwd"], "env": msg["env"],
+            "close_fds": True, "start_new_session": True, "preexec_fn": _limits(msg["limits"]),
+        }
+        run_as = msg.get("run_as")
+        if run_as is not None:
+            kw.update({"user": run_as, "group": run_as, "extra_groups": []})
+        proc = subprocess.Popen(msg["argv"], **kw)
+        _say({"op": "spawned", "pid": proc.pid})
+    except Exception as exc:
+        _say({"op": "spawn_failed", "msg": str(exc)[:300]})
+    finally:
+        for fd in (fin, fout):
+            try:
+                os.close(fd)
+            except Exception:
+                pass
+clean = _kill_scope()
+try:
+    _say({"op": "done", "clean": clean})
+except Exception:
+    pass
+os._exit(0 if clean else 4)
+'''
+
+
+class _ScopeHelperUnavailable(Exception):
+    pass
+
+
+class _ScopedChild:
+    """A verification child spawned by the scope helper; the worker holds only its stdin/stdout."""
+
+    def __init__(self, pid: int, stdin: Any, stdout: Any) -> None:
+        self.pid = pid
+        self.stdin = stdin
+        self.stdout = stdout
+
+
+class VerifierProcessScope:
+    """Kills every process ONE verification started, and nothing else (Linux).
+
+    Each verification runs under a dedicated short-lived helper process (``_SCOPE_HELPER``). The
+    helper is the child subreaper and the parent of the verification's harness and solution host,
+    so setsid / double-fork daemons are re-parented to the helper. ``close`` tells the helper to
+    SIGKILL its whole subtree (repeating until it has no live descendant and no unreaped child) and
+    exit. The worker is never a subreaper and never kills "children of the worker", so processes
+    other worker threads start during a verification survive it.
+
+    ``close`` returns ``False`` when the helper did not confirm a clean sweep, e.g. because a
+    same-uid solution killed it (only possible under ``rlimits`` when the worker is not root); the
+    caller fails the run closed instead of scoring.
+    """
+
+    def __init__(self, slots: int, deadline: float) -> None:
+        self.helper: "Optional[subprocess.Popen[bytes]]" = None
+        self.ctl: Optional[_LineChannel] = None
+        self.child_fds: List["tuple[int, int]"] = []
+        self.parent_fds: List[Optional["tuple[int, int]"]] = []
+        self.children: List[_ScopedChild] = []
+        self.closed = False
+        child_side: List[int] = []
+        try:
+            for _ in range(slots):
+                in_r, in_w = os.pipe()
+                out_r, out_w = os.pipe()
+                self.child_fds.append((in_r, out_w))
+                self.parent_fds.append((in_w, out_r))
+                child_side += [in_r, out_w]
+            self.helper = subprocess.Popen(  # noqa: S603 - fixed argv, no shell
+                [_sandbox_python(), "-I", "-B", "-c", _SCOPE_HELPER],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                cwd="/",
+                env=minimal_verifier_env(),
+                close_fds=True,
+                pass_fds=tuple(child_side),
+                start_new_session=True,
+            )
+        except OSError as exc:
+            self._close_parent_fds()
+            raise _ScopeHelperUnavailable(f"cannot start the verification scope helper: {exc}") from exc
+        finally:
+            # The worker never keeps the child ends: only the helper (until it spawns) and the child.
+            for fd in child_side:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+        self.ctl = _LineChannel(self.helper)
+        try:
+            hello = self.ctl.recv(deadline)
+        except _VerifierDeadline:
+            hello = None
+        if not isinstance(hello, dict) or hello.get("op") != "ready":
+            self.close()
+            raise _ScopeHelperUnavailable(
+                "the verification scope helper could not become a child subreaper"
+                if isinstance(hello, dict) and hello.get("op") == "error"
+                else "the verification scope helper did not start"
+            )
+        self.helper_pid = self.helper.pid
+
+    def spawn(self, slot: int, argv: List[str], cwd: str, run_as: Optional[int], limits: List[List[Any]], deadline: float) -> _ScopedChild:
+        fds = self.parent_fds[slot]
+        if fds is None or self.ctl is None:
+            raise OSError("verification scope slot already used")
+        in_r, out_w = self.child_fds[slot]
+        self.ctl.send({
+            "op": "spawn", "argv": argv, "cwd": cwd, "env": minimal_verifier_env(),
+            "stdin_fd": in_r, "stdout_fd": out_w, "run_as": run_as, "limits": limits,
+        })
+        reply = self.ctl.recv(deadline)
+        if not isinstance(reply, dict) or reply.get("op") != "spawned" or type(reply.get("pid")) is not int:
+            raise OSError("the verification scope helper could not spawn a child")
+        self.parent_fds[slot] = None
+        child = _ScopedChild(reply["pid"], os.fdopen(fds[0], "wb"), os.fdopen(fds[1], "rb"))
+        self.children.append(child)
+        return child
+
+    def _close_parent_fds(self) -> None:
+        for i, fds in enumerate(self.parent_fds):
+            if fds is None:
+                continue
+            for fd in fds:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+            self.parent_fds[i] = None
+
+    def close(self) -> bool:
+        """Kills the verification's whole subtree; ``True`` only when the helper confirmed it."""
+        if self.closed:
+            return False
+        self.closed = True
+        clean = False
+        helper = self.helper
+        if helper is not None and self.ctl is not None:
+            self.ctl.send({"op": "finish"})
+            try:
+                reply = self.ctl.recv(time.monotonic() + 30.0)
+            except _VerifierDeadline:
+                reply = None
+            clean = isinstance(reply, dict) and reply.get("op") == "done" and reply.get("clean") is True
+            try:
+                helper.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                clean = False
+                helper.kill()
+                helper.wait()
+            if helper.returncode != 0:
+                clean = False
+            self.ctl.reader.join(timeout=2)
+            self.ctl.close()
+        self._close_parent_fds()
+        return clean
 
 
 def _sandbox_python() -> str:
@@ -1704,24 +1894,50 @@ class VerifierRuntime:
 
     # -- scoring ----------------------------------------------------------------------------
 
-    def _spawn_unit_test_child(self, program: str, work_dir: str, run_as: Optional[int]) -> "subprocess.Popen[bytes]":
+    def _unit_test_child_argv(self, program: str, work_dir: str) -> List[str]:
         inner = [_sandbox_python(), "-I", "-B", "-c", program]
-        argv = bwrap_argv(self.bwrap_path or "bwrap", work_dir, inner) if self.code_sandbox == "bwrap" else inner
+        return bwrap_argv(self.bwrap_path or "bwrap", work_dir, inner) if self.code_sandbox == "bwrap" else inner
+
+    def _unit_test_child_limits(self, run_as: Optional[int]) -> List[List[Any]]:
         nproc_uid = run_as if run_as is not None else os.getuid()
         nproc = _uid_task_count(nproc_uid) + _UT_NPROC_ALLOWANCE if sys.platform.startswith("linux") else None
-        kwargs: Dict[str, Any] = {
-            "stdin": subprocess.PIPE,
-            "stdout": subprocess.PIPE,
-            "stderr": subprocess.DEVNULL,
-            "cwd": work_dir,
-            "env": minimal_verifier_env(),
-            "close_fds": True,
-            "start_new_session": True,
-            "preexec_fn": _posix_limits(self.unit_test_timeout_s + 1, 1024 * 1024 * 1024, nproc),
-        }
-        if run_as is not None:
-            kwargs.update({"user": run_as, "group": run_as, "extra_groups": []})
-        return subprocess.Popen(argv, **kwargs)  # noqa: S603 - fixed argv, no shell
+        return _posix_limit_list(self.unit_test_timeout_s + 1, 1024 * 1024 * 1024, nproc)
+
+    def _solution_uid(self) -> Optional[int]:
+        """uid for the solution host when the worker is root (RLIMIT_NPROC does not bound root).
+
+        ``rlimits``: always uid 65534. ``bwrap``: uid 65534 when that uid can start the jail
+        (unprivileged user namespaces); otherwise the jail runs as root as before (its pid
+        namespace still contains every process it starts, but forks are then not counted)."""
+        if os.name != "posix" or os.geteuid() != 0:
+            return None
+        if self.code_sandbox == "rlimits":
+            return _UT_UNPRIVILEGED_UID
+        return _UT_UNPRIVILEGED_UID if self._unprivileged_bwrap_ok() else None
+
+    def _unprivileged_bwrap_ok(self) -> bool:
+        """bwrap as root: can uid 65534 start the same jail over a chowned work dir? (cached)"""
+        cached = getattr(self, "_unpriv_bwrap_ok", None)
+        if cached is not None:
+            return bool(cached)
+        import tempfile  # noqa: PLC0415
+
+        ok = False
+        d = tempfile.mkdtemp(prefix="forge-bwrap-uid-probe-")
+        try:
+            os.chown(d, _UT_UNPRIVILEGED_UID, _UT_UNPRIVILEGED_UID)
+            proc = subprocess.run(  # noqa: S603
+                self._unit_test_child_argv("print('ok')", d),
+                capture_output=True, text=True, timeout=20, cwd=d, env=minimal_verifier_env(),
+                user=_UT_UNPRIVILEGED_UID, group=_UT_UNPRIVILEGED_UID, extra_groups=[], start_new_session=True,
+            )
+            ok = proc.returncode == 0 and proc.stdout.strip() == "ok"
+        except (OSError, subprocess.SubprocessError, ValueError):
+            ok = False
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+        self._unpriv_bwrap_ok = ok
+        return ok
 
     def _unprivileged_python_ok(self) -> bool:
         """rlimits as root: can uid 65534 run the sandbox interpreter? (cached)"""
@@ -1742,7 +1958,12 @@ class VerifierRuntime:
         return ok
 
     def run_python_unit_tests(self, completion: str, test_source: str) -> float:
-        """Split-process unit-test verifier (see the design note above ``_RPC_CODEC``)."""
+        """Split-process unit-test verifier (see the design note above ``_RPC_CODEC``).
+
+        Both children run under one ``VerifierProcessScope`` (a dedicated subreaper helper), which
+        kills exactly their process tree afterwards. When the helper cannot start, or does not
+        confirm the sweep (a same-uid solution killed it), the run fails closed with
+        ``verifier_unavailable`` instead of scoring."""
         import secrets  # noqa: PLC0415
         import tempfile  # noqa: PLC0415
 
@@ -1751,21 +1972,48 @@ class VerifierRuntime:
         code = extract_code_block(completion, ("python", "py", "python3"))
         nonce = secrets.token_hex(16)
         deadline = time.monotonic() + self.unit_test_timeout_s
-        rlimits = self.code_sandbox == "rlimits"
-        if rlimits:
+        if self.code_sandbox == "rlimits":
             # Same-uid completion code must not open this worker's pipes via /proc/<pid>/fd.
             _linux_prctl(PR_SET_DUMPABLE, 0)
-        run_as = _UT_UNPRIVILEGED_UID if rlimits and os.geteuid() == 0 else None
+        run_as = self._solution_uid()
         tdir = tempfile.mkdtemp(prefix="forge-ut-tests-")
         mdir = tempfile.mkdtemp(prefix="forge-ut-solution-")
-        scope = VerifierProcessScope()
-        procs: List["subprocess.Popen[bytes]"] = []
         chans: List[_LineChannel] = []
+        scope: Optional[VerifierProcessScope] = None
+        clean = True
         try:
-            harness = self._spawn_unit_test_child(_UNIT_TEST_HARNESS, tdir, None)
-            procs.append(harness)
-            scope.add(harness)
-            tch = _LineChannel(harness)
+            try:
+                scope = VerifierProcessScope(2, time.monotonic() + 30.0)
+            except _ScopeHelperUnavailable as exc:
+                raise WorkerError("verifier_unavailable", f"python-unit-tests: {exc}") from exc
+            score = self._relay_unit_tests(scope, chans, code, test_source, nonce, deadline, tdir, mdir, run_as)
+        finally:
+            if scope is not None:
+                clean = scope.close()
+            for ch in chans:
+                ch.reader.join(timeout=2)
+                if not ch.reader.is_alive():
+                    ch.close()
+                else:
+                    ch.out.put(None)
+            shutil.rmtree(tdir, ignore_errors=True)
+            shutil.rmtree(mdir, ignore_errors=True)
+        if not clean:
+            raise WorkerError(
+                "verifier_unavailable",
+                "python-unit-tests: the verification scope helper did not confirm that every process the "
+                "verification started was killed (was it killed by the solution?); refusing to score",
+            )
+        return score
+
+    def _relay_unit_tests(
+        self, scope: VerifierProcessScope, chans: List[_LineChannel], code: str, test_source: str,
+        nonce: str, deadline: float, tdir: str, mdir: str, run_as: Optional[int],
+    ) -> float:
+        try:
+            harness = scope.spawn(0, self._unit_test_child_argv(_UNIT_TEST_HARNESS, tdir), tdir, None,
+                                  self._unit_test_child_limits(None), deadline)
+            tch = _LineChannel(harness)  # type: ignore[arg-type]
             chans.append(tch)
             tch.send({"nonce": nonce, "tests": test_source})
             ready = tch.recv(deadline)
@@ -1773,10 +2021,9 @@ class VerifierRuntime:
                 return 0.0
             if run_as is not None:
                 os.chown(mdir, run_as, run_as)
-            host = self._spawn_unit_test_child(_SOLUTION_HOST, mdir, run_as)
-            procs.append(host)
-            scope.add(host)
-            mch = _LineChannel(host)
+            host = scope.spawn(1, self._unit_test_child_argv(_SOLUTION_HOST, mdir), mdir, run_as,
+                               self._unit_test_child_limits(run_as), deadline)
+            mch = _LineChannel(host)  # type: ignore[arg-type]
             chans.append(mch)
             mch.send({"source": code})
             calls = 0
@@ -1808,21 +2055,6 @@ class VerifierRuntime:
             return 0.0
         except (OSError, ValueError, subprocess.SubprocessError):
             return 0.0
-        finally:
-            scope.kill_all()
-            for proc in procs:
-                try:
-                    proc.wait(timeout=5)
-                except Exception:  # noqa: BLE001
-                    pass
-            for ch in chans:
-                ch.reader.join(timeout=2)
-                if not ch.reader.is_alive():
-                    ch.close()
-                else:
-                    ch.out.put(None)
-            shutil.rmtree(tdir, ignore_errors=True)
-            shutil.rmtree(mdir, ignore_errors=True)
 
     def run_smt_unsat(self, completion: str, template: str) -> float:
         z3 = self._z3_checked if self._z3_checked else self.resolve_z3()
