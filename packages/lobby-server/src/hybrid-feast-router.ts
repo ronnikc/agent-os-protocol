@@ -5,24 +5,208 @@
  * Hybrid Frontier + Local "Agent Feast" Lobby Router (Phase 37 / Sprint 37.4.0 / AO-37D).
  *
  * Coordinates remote/cloud frontier teacher agents (Anthropic, OpenAI, Gemini, xAI Grok)
- * alongside local workstation student agents (Ollama, LM Studio, Unsloth, llama.cpp) under an
- * owner-defined routing policy.
+ * alongside local workstation student agents (Ollama, LM Studio, Unsloth, llama.cpp, Workstation
+ * Bridge nodes) under an owner-defined routing policy. Tier / model selection reuses
+ * `HybridModelTierRouter` (`@agent-os/providers`, R-43).
  *
- * Security & Governance Invariants:
- * - Every frontier request (including automatic stall escalations after `N` retries) checks
- *   workspace binding, destination allowlist, permitted input classes, and remaining cost budget
- *   BEFORE invoking any provider.
- * - When permission or budget is absent, the router returns `local` or `paused` with
- *   `frontierCalled: false` and makes ZERO provider calls.
- * - Operational review permission, training reuse permission, and export permission are stored
- *   and resolved independently.
+ * Routing semantics (all decisions are made BEFORE any provider is invoked):
+ * - Invalid task input (non-finite or negative `estimatedCostUsd`, non-integer retries, …) is
+ *   refused with `paused` + `FEAST_INVALID_TASK` and zero provider calls.
+ * - `localPrimaryRoles` NEVER auto-escalate. Below `escalateAfterRetries` they run on a
+ *   role-capable local agent; at or beyond it they pause with `FEAST_PAUSED_NEEDS_REVIEW`
+ *   (`paused_needs_review`). To let such a role use a frontier teacher, the owner moves it to
+ *   `frontierTeacherRoles` in the routing policy (an explicit, reviewable policy change).
+ * - `frontierTeacherRoles` go to a frontier teacher when every gate passes; otherwise they stay
+ *   on a role-capable local agent, or pause when none is online.
+ * - Any other role runs locally until `escalateAfterRetries` stalls, then escalates through the
+ *   same gates; a refused escalation pauses (it never silently keeps retrying locally).
+ * - No role-capable local agent online → pause (`FEAST_NO_LOCAL_CAPACITY`); absence of local
+ *   capacity is never a reason to escalate.
+ * - Frontier gates (fail closed, in order): `allowFrontierReview`; the data policy
+ *   (`dataPolicyId`: `local-only` forbids frontier; `redacted-frontier` restricts input classes
+ *   and requires redaction); permitted input classes; the cost policy (`costPolicyId`: per-task
+ *   and per-day caps) and the remaining workspace budget; then a frontier agent that is online,
+ *   bound to the workspace AND in `permittedDestinations` (a named preferred provider that is
+ *   not permitted is refused, never substituted).
+ * - Agents (machines) are bound to workspaces; an agent not bound to the task's workspace is
+ *   never selected.
+ * - Operational review, training reuse and export permissions are resolved independently.
+ * - `dispatchWithGate` invokes the frontier handler ONLY for a `frontier` decision, debits the
+ *   budget before the call, and records a dispatch ledger entry (the lineage record later used to
+ *   verify distillation pairs).
  */
+
+import { createHash, randomUUID } from 'node:crypto';
+import { resolve } from 'node:path';
+import { HybridModelTierRouter, type HybridLocalProviderId } from '@agent-os/providers';
 
 export const FEAST_DESTINATION_DENIED_CODE = 'FEAST_DESTINATION_DENIED' as const;
 export const FEAST_WORKSPACE_MISMATCH_CODE = 'FEAST_WORKSPACE_MISMATCH' as const;
 export const FEAST_INPUT_CLASS_DENIED_CODE = 'FEAST_INPUT_CLASS_DENIED' as const;
 export const FEAST_BUDGET_EXHAUSTED_CODE = 'FEAST_BUDGET_EXHAUSTED' as const;
 export const FEAST_FRONTIER_DISABLED_CODE = 'FEAST_FRONTIER_DISABLED' as const;
+export const FEAST_INVALID_TASK_CODE = 'FEAST_INVALID_TASK' as const;
+export const FEAST_PAUSED_NEEDS_REVIEW_CODE = 'FEAST_PAUSED_NEEDS_REVIEW' as const;
+export const FEAST_NO_LOCAL_CAPACITY_CODE = 'FEAST_NO_LOCAL_CAPACITY' as const;
+export const FEAST_DATA_POLICY_DENIED_CODE = 'FEAST_DATA_POLICY_DENIED' as const;
+export const FEAST_COST_POLICY_DENIED_CODE = 'FEAST_COST_POLICY_DENIED' as const;
+export const FEAST_POLICY_INVALID_CODE = 'FEAST_POLICY_INVALID' as const;
+
+/** Frontier destinations a routing policy may permit. */
+export const FEAST_FRONTIER_PROVIDER_IDS = [
+  'anthropic-compatible',
+  'openai-compatible',
+  'gemini-compatible',
+  'xai-compatible',
+] as const;
+export type FeastFrontierProviderId = (typeof FEAST_FRONTIER_PROVIDER_IDS)[number];
+
+export function isFeastFrontierProviderId(id: unknown): id is FeastFrontierProviderId {
+  return typeof id === 'string' && (FEAST_FRONTIER_PROVIDER_IDS as readonly string[]).includes(id);
+}
+
+const MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$/;
+const ROLE_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const INPUT_CLASS_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+
+export class FeastPolicyError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+    readonly statusCode = 400,
+  ) {
+    super(message);
+    this.name = 'FeastPolicyError';
+  }
+}
+
+/** Normalised workspace key (resolved path; case-folded on Windows). */
+export function normalizeFeastWorkspaceId(workspaceId: string): string {
+  const resolved = resolve(String(workspaceId));
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+// ── Data & cost policy registries ───────────────────────────────────────────
+
+export interface FeastDataPolicy {
+  id: string;
+  label: string;
+  /** False → frontier dispatch is forbidden entirely. */
+  allowFrontier: boolean;
+  /** Prompts must be redacted (secrets scrubbed) before they leave the machine. */
+  redactionRequired: boolean;
+  /** When set, only these input classes may be sent to a frontier provider. */
+  frontierInputClasses: string[] | null;
+  /** Upper bound for training reuse of teacher output (the policy flag must ALSO allow it). */
+  allowTrainingReuse: boolean;
+  /** Upper bound for dataset export of teacher output (the policy flag must ALSO allow it). */
+  allowExport: boolean;
+}
+
+export interface FeastCostPolicy {
+  id: string;
+  label: string;
+  /** Maximum estimated cost of a single frontier request (USD). */
+  perTaskCapUsd: number;
+  /** Maximum frontier spend per workspace per UTC day (USD). */
+  perDayCapUsd: number;
+}
+
+export const FEAST_DEFAULT_DATA_POLICIES: readonly FeastDataPolicy[] = [
+  {
+    id: 'local-only',
+    label: 'Local only — nothing leaves this machine',
+    allowFrontier: false,
+    redactionRequired: true,
+    frontierInputClasses: [],
+    allowTrainingReuse: false,
+    allowExport: false,
+  },
+  {
+    id: 'redacted-frontier',
+    label: 'Redacted summaries, diffs and test output may go to permitted frontier teachers',
+    allowFrontier: true,
+    redactionRequired: true,
+    frontierInputClasses: ['summary', 'diff', 'test-output', 'error-log'],
+    allowTrainingReuse: true,
+    allowExport: false,
+  },
+  {
+    id: 'standard-frontier',
+    label: 'Any permitted input class may go to permitted frontier teachers (secrets always redacted)',
+    allowFrontier: true,
+    redactionRequired: true,
+    frontierInputClasses: null,
+    allowTrainingReuse: true,
+    allowExport: true,
+  },
+];
+
+export const FEAST_DEFAULT_COST_POLICIES: readonly FeastCostPolicy[] = [
+  { id: 'owner-cap-default', label: 'Owner default: $0.50 per task, $5 per day', perTaskCapUsd: 0.5, perDayCapUsd: 5 },
+  { id: 'frugal', label: 'Frugal: $0.10 per task, $1 per day', perTaskCapUsd: 0.1, perDayCapUsd: 1 },
+  { id: 'no-frontier-spend', label: 'No frontier spend', perTaskCapUsd: 0, perDayCapUsd: 0 },
+];
+
+function validId(id: unknown): id is string {
+  return typeof id === 'string' && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(id);
+}
+
+/** Registry of named data-classification and cost policies (clear defaults, owner-extensible). */
+export class FeastPolicyRegistry {
+  private readonly data = new Map<string, FeastDataPolicy>();
+  private readonly cost = new Map<string, FeastCostPolicy>();
+
+  constructor(opts: { dataPolicies?: readonly FeastDataPolicy[]; costPolicies?: readonly FeastCostPolicy[] } = {}) {
+    for (const p of opts.dataPolicies ?? FEAST_DEFAULT_DATA_POLICIES) this.registerDataPolicy(p);
+    for (const p of opts.costPolicies ?? FEAST_DEFAULT_COST_POLICIES) this.registerCostPolicy(p);
+  }
+
+  registerDataPolicy(p: FeastDataPolicy): void {
+    if (!validId(p?.id)) throw new FeastPolicyError(FEAST_POLICY_INVALID_CODE, 'Data policy id must be a lowercase slug.');
+    for (const k of ['allowFrontier', 'redactionRequired', 'allowTrainingReuse', 'allowExport'] as const) {
+      if (typeof p[k] !== 'boolean') throw new FeastPolicyError(FEAST_POLICY_INVALID_CODE, `Data policy ${k} must be a boolean.`);
+    }
+    if (p.frontierInputClasses !== null && (!Array.isArray(p.frontierInputClasses) || p.frontierInputClasses.some((c) => !INPUT_CLASS_RE.test(c)))) {
+      throw new FeastPolicyError(FEAST_POLICY_INVALID_CODE, 'Data policy frontierInputClasses must be null or an array of slugs.');
+    }
+    this.data.set(p.id, {
+      ...p,
+      label: String(p.label ?? p.id).slice(0, 200),
+      frontierInputClasses: p.frontierInputClasses === null ? null : [...p.frontierInputClasses],
+    });
+  }
+
+  registerCostPolicy(p: FeastCostPolicy): void {
+    if (!validId(p?.id)) throw new FeastPolicyError(FEAST_POLICY_INVALID_CODE, 'Cost policy id must be a lowercase slug.');
+    for (const k of ['perTaskCapUsd', 'perDayCapUsd'] as const) {
+      if (typeof p[k] !== 'number' || !Number.isFinite(p[k]) || p[k] < 0) {
+        throw new FeastPolicyError(FEAST_POLICY_INVALID_CODE, `Cost policy ${k} must be a finite number >= 0.`);
+      }
+    }
+    this.cost.set(p.id, { ...p, label: String(p.label ?? p.id).slice(0, 200) });
+  }
+
+  getDataPolicy(id: string): FeastDataPolicy | undefined {
+    const p = this.data.get(id);
+    return p ? { ...p, frontierInputClasses: p.frontierInputClasses === null ? null : [...p.frontierInputClasses] } : undefined;
+  }
+
+  getCostPolicy(id: string): FeastCostPolicy | undefined {
+    const p = this.cost.get(id);
+    return p ? { ...p } : undefined;
+  }
+
+  listDataPolicies(): FeastDataPolicy[] {
+    return [...this.data.keys()].map((id) => this.getDataPolicy(id)!);
+  }
+
+  listCostPolicies(): FeastCostPolicy[] {
+    return [...this.cost.keys()].map((id) => this.getCostPolicy(id)!);
+  }
+}
+
+// ── Types ───────────────────────────────────────────────────────────────────
 
 export interface FeastMachineNode {
   machineId: string;
@@ -32,6 +216,12 @@ export interface FeastMachineNode {
   model: string;
   roles: string[];
   online: boolean;
+  /** Workspaces this agent may serve (normalised by the router). Unbound agents are never selected. */
+  workspaceIds: string[];
+  /** Where the node came from (informational). */
+  source?: 'this-machine' | 'workstation-bridge' | 'frontier-provider' | 'manual';
+  /** Physical machine hosting this agent (topology grouping). */
+  hostMachineId?: string;
 }
 
 export interface FeastRoutingPolicy {
@@ -50,6 +240,8 @@ export interface FeastRoutingPolicy {
   allowFrontierTrainingReuse: boolean;
   /** Export permission for frontier teacher outputs (independent!). */
   allowFrontierExport: boolean;
+  /** Owner-selected model per frontier destination (e.g. `{ 'xai-compatible': 'grok-4' }`). */
+  frontierModels?: Record<string, string>;
 }
 
 export interface FeastRouteTaskInput {
@@ -59,29 +251,124 @@ export interface FeastRouteTaskInput {
   inputClass: string;
   estimatedCostUsd: number;
   preferredFrontierProvider?: string;
+  /**
+   * Owner-picked model for `preferredFrontierProvider` (e.g. a Grok model from the xAI picker).
+   * Requires `preferredFrontierProvider`; overrides the policy's `frontierModels` entry.
+   */
+  frontierModel?: string;
 }
 
+export type FeastRouteAction = 'local' | 'frontier' | 'paused';
+
 export interface FeastRouteDecision {
-  action: 'local' | 'frontier' | 'paused';
+  action: FeastRouteAction;
+  /** `paused_needs_review` when a local-primary role exceeded its retry threshold. */
+  status?: 'paused_needs_review';
   frontierCalled: boolean;
   selectedMachineId?: string;
   providerId?: string;
   model?: string;
+  tier?: string;
   code?: string;
   reason: string;
+  /** Prompts must be redacted before a frontier call (from the data policy). */
+  redactionRequired?: boolean;
   /** Resolved independently from operational review. */
   trainingReusePermitted: boolean;
   /** Resolved independently from operational review and training reuse. */
   exportPermitted: boolean;
+  /** Set by `dispatchWithGate` when a provider handler ran. */
+  dispatchId?: string;
 }
+
+export interface FeastDispatchRecord {
+  dispatchId: string;
+  workspaceId: string;
+  role: string;
+  action: 'local' | 'frontier';
+  providerId: string;
+  model: string;
+  machineId: string;
+  status: 'running' | 'completed' | 'failed';
+  estimatedCostUsd: number;
+  startedAt: string;
+  finishedAt?: string;
+  promptSha256?: string;
+  responseSha256?: string;
+  localAttemptSha256?: string;
+  error?: string;
+}
+
+export interface FeastDispatchLineage {
+  promptSha256: string;
+  responseSha256: string;
+  localAttemptSha256?: string;
+}
+
+export function feastSha256(text: string): string {
+  return createHash('sha256').update(text, 'utf8').digest('hex');
+}
+
+function utcDay(ms: number): string {
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
+function cloneNode(n: FeastMachineNode): FeastMachineNode {
+  return { ...n, roles: [...n.roles], workspaceIds: [...n.workspaceIds] };
+}
+
+function clonePolicy(p: FeastRoutingPolicy): FeastRoutingPolicy {
+  return structuredClone(p);
+}
+
+function stringArray(v: unknown, name: string, re: RegExp): string[] {
+  if (!Array.isArray(v) || v.some((x) => typeof x !== 'string')) {
+    throw new FeastPolicyError(FEAST_POLICY_INVALID_CODE, `${name} must be an array of strings.`);
+  }
+  const out = [...new Set((v as string[]).map((x) => x.trim()).filter(Boolean))];
+  for (const x of out) if (!re.test(x)) throw new FeastPolicyError(FEAST_POLICY_INVALID_CODE, `${name} entry '${x.slice(0, 40)}' is not a valid slug.`);
+  return out;
+}
+
+const MAX_LEDGER = 1000;
 
 export class HybridFeastRouter {
   private readonly machines = new Map<string, FeastMachineNode>();
   private readonly policies = new Map<string, FeastRoutingPolicy>();
-  private distillationPairsCaptured = 0;
+  private readonly daySpend = new Map<string, { day: string; spentUsd: number }>();
+  private readonly ledger = new Map<string, FeastDispatchRecord>();
+  readonly policyRegistry: FeastPolicyRegistry;
+  private readonly now: () => number;
+
+  constructor(opts: { policyRegistry?: FeastPolicyRegistry; now?: () => number } = {}) {
+    this.policyRegistry = opts.policyRegistry ?? new FeastPolicyRegistry();
+    this.now = opts.now ?? Date.now;
+  }
 
   registerMachine(node: FeastMachineNode): void {
-    this.machines.set(node.machineId, { ...node, roles: [...node.roles] });
+    if (!node || typeof node.machineId !== 'string' || !node.machineId.trim()) throw new FeastPolicyError(FEAST_POLICY_INVALID_CODE, 'machineId is required.');
+    if (node.kind !== 'local' && node.kind !== 'frontier') throw new FeastPolicyError(FEAST_POLICY_INVALID_CODE, 'kind must be local or frontier.');
+    if (node.kind === 'frontier' && !isFeastFrontierProviderId(node.providerId)) {
+      throw new FeastPolicyError(FEAST_POLICY_INVALID_CODE, `Unknown frontier provider '${String(node.providerId)}'.`);
+    }
+    if (typeof node.providerId !== 'string' || !node.providerId.trim()) throw new FeastPolicyError(FEAST_POLICY_INVALID_CODE, 'providerId is required.');
+    if (typeof node.online !== 'boolean') throw new FeastPolicyError(FEAST_POLICY_INVALID_CODE, 'online must be a boolean.');
+    if (!Array.isArray(node.workspaceIds) || node.workspaceIds.some((w) => typeof w !== 'string' || !w.trim())) {
+      throw new FeastPolicyError(FEAST_POLICY_INVALID_CODE, 'workspaceIds must be an array of workspace ids.');
+    }
+    this.machines.set(node.machineId, {
+      ...cloneNode(node),
+      roles: [...new Set(node.roles.map((r) => String(r).trim()).filter(Boolean))],
+      workspaceIds: [...new Set(node.workspaceIds.map(normalizeFeastWorkspaceId))],
+    });
+  }
+
+  /** Atomically replaces the registered agents (used by the live topology refresh). */
+  replaceMachines(nodes: readonly FeastMachineNode[]): void {
+    const staged = new HybridFeastRouter({ policyRegistry: this.policyRegistry });
+    for (const n of nodes) staged.registerMachine(n);
+    this.machines.clear();
+    for (const n of staged.machines.values()) this.machines.set(n.machineId, n);
   }
 
   removeMachine(machineId: string): boolean {
@@ -89,60 +376,125 @@ export class HybridFeastRouter {
   }
 
   setRoutingPolicy(policy: FeastRoutingPolicy): FeastRoutingPolicy {
-    if (!policy.workspaceId?.trim()) throw new Error('workspaceId is required.');
-    if (!Number.isInteger(policy.escalateAfterRetries) || policy.escalateAfterRetries < 0) {
-      throw new Error('escalateAfterRetries must be a non-negative integer.');
+    if (!policy || typeof policy !== 'object') throw new FeastPolicyError(FEAST_POLICY_INVALID_CODE, 'policy is required.');
+    if (typeof policy.workspaceId !== 'string' || !policy.workspaceId.trim()) {
+      throw new FeastPolicyError(FEAST_POLICY_INVALID_CODE, 'workspaceId is required.');
     }
-    if (!Number.isFinite(policy.remainingBudgetUsd) || policy.remainingBudgetUsd < 0) {
-      throw new Error('remainingBudgetUsd must be a non-negative finite number.');
+    if (!Number.isInteger(policy.escalateAfterRetries) || policy.escalateAfterRetries < 0 || policy.escalateAfterRetries > 100) {
+      throw new FeastPolicyError(FEAST_POLICY_INVALID_CODE, 'escalateAfterRetries must be an integer between 0 and 100.');
+    }
+    if (typeof policy.remainingBudgetUsd !== 'number' || !Number.isFinite(policy.remainingBudgetUsd) || policy.remainingBudgetUsd < 0) {
+      throw new FeastPolicyError(FEAST_POLICY_INVALID_CODE, 'remainingBudgetUsd must be a non-negative finite number.');
+    }
+    for (const k of ['allowFrontierReview', 'allowFrontierTrainingReuse', 'allowFrontierExport'] as const) {
+      if (typeof policy[k] !== 'boolean') throw new FeastPolicyError(FEAST_POLICY_INVALID_CODE, `${k} must be a boolean.`);
+    }
+    const localPrimaryRoles = stringArray(policy.localPrimaryRoles, 'localPrimaryRoles', ROLE_RE);
+    const frontierTeacherRoles = stringArray(policy.frontierTeacherRoles, 'frontierTeacherRoles', ROLE_RE);
+    const overlap = localPrimaryRoles.filter((r) => frontierTeacherRoles.includes(r));
+    if (overlap.length) {
+      throw new FeastPolicyError(FEAST_POLICY_INVALID_CODE, `Roles cannot be both local-primary and frontier-teacher: ${overlap.join(', ')}.`);
+    }
+    const permittedDestinations = stringArray(
+      (policy.permittedDestinations ?? []).map((d) => (typeof d === 'string' ? d.toLowerCase() : d)),
+      'permittedDestinations',
+      /^[a-z0-9-]+$/,
+    );
+    const unknownDest = permittedDestinations.filter((d) => !isFeastFrontierProviderId(d));
+    if (unknownDest.length) {
+      throw new FeastPolicyError(FEAST_POLICY_INVALID_CODE, `Unknown frontier destination(s): ${unknownDest.join(', ')}.`);
+    }
+    const permittedInputClasses =
+      policy.permittedInputClasses === undefined ? undefined : stringArray(policy.permittedInputClasses, 'permittedInputClasses', INPUT_CLASS_RE);
+    if (!this.policyRegistry.getDataPolicy(policy.dataPolicyId)) {
+      throw new FeastPolicyError(FEAST_POLICY_INVALID_CODE, `Unknown dataPolicyId '${String(policy.dataPolicyId)}'.`);
+    }
+    if (!this.policyRegistry.getCostPolicy(policy.costPolicyId)) {
+      throw new FeastPolicyError(FEAST_POLICY_INVALID_CODE, `Unknown costPolicyId '${String(policy.costPolicyId)}'.`);
+    }
+    let frontierModels: Record<string, string> | undefined;
+    if (policy.frontierModels !== undefined) {
+      if (!policy.frontierModels || typeof policy.frontierModels !== 'object' || Array.isArray(policy.frontierModels)) {
+        throw new FeastPolicyError(FEAST_POLICY_INVALID_CODE, 'frontierModels must be an object of provider → model.');
+      }
+      frontierModels = {};
+      for (const [provider, model] of Object.entries(policy.frontierModels)) {
+        if (!isFeastFrontierProviderId(provider)) throw new FeastPolicyError(FEAST_POLICY_INVALID_CODE, `frontierModels: unknown provider '${provider}'.`);
+        if (typeof model !== 'string' || !MODEL_ID_RE.test(model)) throw new FeastPolicyError(FEAST_POLICY_INVALID_CODE, `frontierModels: invalid model for '${provider}'.`);
+        frontierModels[provider] = model;
+      }
     }
     const stored: FeastRoutingPolicy = {
-      ...policy,
-      localPrimaryRoles: [...policy.localPrimaryRoles],
-      frontierTeacherRoles: [...policy.frontierTeacherRoles],
-      permittedDestinations: policy.permittedDestinations.map((d) => d.trim().toLowerCase()).filter(Boolean),
-      ...(policy.permittedInputClasses ? { permittedInputClasses: [...policy.permittedInputClasses] } : {}),
+      workspaceId: resolve(policy.workspaceId),
+      localPrimaryRoles,
+      frontierTeacherRoles,
+      escalateAfterRetries: policy.escalateAfterRetries,
+      permittedDestinations,
+      ...(permittedInputClasses ? { permittedInputClasses } : {}),
+      dataPolicyId: policy.dataPolicyId,
+      costPolicyId: policy.costPolicyId,
+      remainingBudgetUsd: policy.remainingBudgetUsd,
+      allowFrontierReview: policy.allowFrontierReview,
+      allowFrontierTrainingReuse: policy.allowFrontierTrainingReuse,
+      allowFrontierExport: policy.allowFrontierExport,
+      ...(frontierModels ? { frontierModels } : {}),
     };
-    this.policies.set(stored.workspaceId, stored);
-    return stored;
+    this.policies.set(normalizeFeastWorkspaceId(stored.workspaceId), stored);
+    return clonePolicy(stored);
   }
 
+  /** Deep copy — mutating the result never changes the stored policy. */
   getRoutingPolicy(workspaceId: string): FeastRoutingPolicy | undefined {
-    const p = this.policies.get(workspaceId);
-    return p ? { ...p } : undefined;
+    const p = this.policies.get(normalizeFeastWorkspaceId(workspaceId));
+    return p ? clonePolicy(p) : undefined;
   }
 
-  recordDistillationPair(): void {
-    this.distillationPairsCaptured += 1;
+  hasRoutingPolicy(workspaceId: string): boolean {
+    return this.policies.has(normalizeFeastWorkspaceId(workspaceId));
   }
 
-  getTopology(): {
-    machines: FeastMachineNode[];
-    frontierAgents: FeastMachineNode[];
-    localAgents: FeastMachineNode[];
-    distillationPairsCaptured: number;
-  } {
-    const all = [...this.machines.values()].map((m) => ({ ...m, roles: [...m.roles] }));
+  /** Frontier spend recorded today (UTC) for the workspace. */
+  getDaySpendUsd(workspaceId: string): number {
+    const rec = this.daySpend.get(normalizeFeastWorkspaceId(workspaceId));
+    return rec && rec.day === utcDay(this.now()) ? rec.spentUsd : 0;
+  }
+
+  getTopology(workspaceId?: string): { machines: FeastMachineNode[]; frontierAgents: FeastMachineNode[]; localAgents: FeastMachineNode[] } {
+    const key = workspaceId ? normalizeFeastWorkspaceId(workspaceId) : null;
+    const all = [...this.machines.values()].filter((m) => !key || m.workspaceIds.includes(key)).map(cloneNode);
     return {
       machines: all,
       frontierAgents: all.filter((m) => m.kind === 'frontier'),
       localAgents: all.filter((m) => m.kind === 'local'),
-      distillationPairsCaptured: this.distillationPairsCaptured,
     };
   }
 
-  private pickLocal(role: string): FeastMachineNode | undefined {
-    const locals = [...this.machines.values()].filter((m) => m.kind === 'local' && m.online);
-    return locals.find((m) => m.roles.includes(role)) ?? locals[0];
+  getDispatchRecord(dispatchId: string): FeastDispatchRecord | undefined {
+    const r = this.ledger.get(dispatchId);
+    return r ? { ...r } : undefined;
   }
 
-  private pickFrontier(role: string, preferredProvider?: string): FeastMachineNode | undefined {
-    const frontiers = [...this.machines.values()].filter((m) => m.kind === 'frontier' && m.online);
-    if (preferredProvider) {
-      const pref = frontiers.find((m) => m.providerId === preferredProvider);
-      if (pref) return pref;
-    }
-    return frontiers.find((m) => m.roles.includes(role)) ?? frontiers[0];
+  listDispatchRecords(workspaceId: string): FeastDispatchRecord[] {
+    const key = normalizeFeastWorkspaceId(workspaceId);
+    return [...this.ledger.values()].filter((r) => normalizeFeastWorkspaceId(r.workspaceId) === key).map((r) => ({ ...r }));
+  }
+
+  private pickLocal(wsKey: string, role: string): FeastMachineNode | undefined {
+    return [...this.machines.values()].find(
+      (m) => m.kind === 'local' && m.online && m.workspaceIds.includes(wsKey) && m.roles.includes(role),
+    );
+  }
+
+  private frontierCandidates(wsKey: string, role: string, policy: FeastRoutingPolicy): FeastMachineNode[] {
+    const permitted = [...this.machines.values()].filter(
+      (m) =>
+        m.kind === 'frontier' &&
+        m.online &&
+        m.workspaceIds.includes(wsKey) &&
+        policy.permittedDestinations.includes(m.providerId.toLowerCase()),
+    );
+    // Role-capable teachers first, then any other permitted teacher (stable order).
+    return [...permitted.filter((m) => m.roles.includes(role)), ...permitted.filter((m) => !m.roles.includes(role))];
   }
 
   /**
@@ -150,139 +502,234 @@ export class HybridFeastRouter {
    * before dispatch (returning `local` or `paused` with `frontierCalled: false`).
    */
   routeTask(input: FeastRouteTaskInput): FeastRouteDecision {
-    const policy = this.policies.get(input.workspaceId);
-    const local = this.pickLocal(input.role);
+    const base = { frontierCalled: false, trainingReusePermitted: false, exportPermitted: false } as const;
+    const paused = (code: string, reason: string, extra: Partial<FeastRouteDecision> = {}): FeastRouteDecision => ({
+      ...base,
+      action: 'paused',
+      code,
+      reason,
+      ...extra,
+    });
+
+    // 1. Input validation (fail closed, zero provider calls).
+    if (!input || typeof input !== 'object') return paused(FEAST_INVALID_TASK_CODE, 'Task input is required.');
+    if (typeof input.workspaceId !== 'string' || !input.workspaceId.trim()) return paused(FEAST_INVALID_TASK_CODE, 'workspaceId is required.');
+    if (typeof input.role !== 'string' || !ROLE_RE.test(input.role)) return paused(FEAST_INVALID_TASK_CODE, 'role must be a lowercase slug.');
+    if (typeof input.inputClass !== 'string' || !INPUT_CLASS_RE.test(input.inputClass)) return paused(FEAST_INVALID_TASK_CODE, 'inputClass must be a lowercase slug.');
+    if (!Number.isInteger(input.retriesSoFar) || input.retriesSoFar < 0) return paused(FEAST_INVALID_TASK_CODE, 'retriesSoFar must be a non-negative integer.');
+    if (typeof input.estimatedCostUsd !== 'number' || !Number.isFinite(input.estimatedCostUsd) || input.estimatedCostUsd < 0) {
+      return paused(FEAST_INVALID_TASK_CODE, 'estimatedCostUsd must be a finite number >= 0.');
+    }
+    if (input.preferredFrontierProvider !== undefined && typeof input.preferredFrontierProvider !== 'string') {
+      return paused(FEAST_INVALID_TASK_CODE, 'preferredFrontierProvider must be a string.');
+    }
+    if (input.frontierModel !== undefined) {
+      if (typeof input.frontierModel !== 'string' || !MODEL_ID_RE.test(input.frontierModel)) {
+        return paused(FEAST_INVALID_TASK_CODE, 'frontierModel must be a valid model id.');
+      }
+      if (!input.preferredFrontierProvider?.trim()) {
+        return paused(FEAST_INVALID_TASK_CODE, 'frontierModel requires preferredFrontierProvider.');
+      }
+    }
+
+    const wsKey = normalizeFeastWorkspaceId(input.workspaceId);
+    const local = this.pickLocal(wsKey, input.role);
+    const toLocal = (reason: string, code?: string): FeastRouteDecision => {
+      const tier = HybridModelTierRouter.selectTier({
+        complexity: 'low',
+        retryCount: input.retriesSoFar,
+        localModelsAvailable: [{ provider: local!.providerId as HybridLocalProviderId, model: local!.model }],
+        cloudProvidersAvailable: [],
+      });
+      return {
+        ...base,
+        action: 'local',
+        selectedMachineId: local!.machineId,
+        providerId: local!.providerId,
+        model: tier.model,
+        tier: tier.tier,
+        reason,
+        ...(code ? { code } : {}),
+      };
+    };
+
+    const policy = this.policies.get(wsKey);
     if (!policy) {
       return local
-        ? {
-            action: 'local',
-            frontierCalled: false,
-            selectedMachineId: local.machineId,
-            providerId: local.providerId,
-            model: local.model,
-            code: FEAST_WORKSPACE_MISMATCH_CODE,
-            reason: 'No routing policy configured for workspace; staying local.',
-            trainingReusePermitted: false,
-            exportPermitted: false,
-          }
-        : {
-            action: 'paused',
-            frontierCalled: false,
-            code: FEAST_WORKSPACE_MISMATCH_CODE,
-            reason: 'No routing policy configured for workspace and no local agent online.',
-            trainingReusePermitted: false,
-            exportPermitted: false,
-          };
+        ? toLocal('No routing policy configured for workspace; staying local.', FEAST_WORKSPACE_MISMATCH_CODE)
+        : paused(FEAST_WORKSPACE_MISMATCH_CODE, 'No routing policy configured for workspace and no role-capable local agent online.');
     }
 
-    const trainingReusePermitted = policy.allowFrontierTrainingReuse === true;
-    const exportPermitted = policy.allowFrontierExport === true;
+    const isLocalPrimary = policy.localPrimaryRoles.includes(input.role);
+    const isTeacherRole = policy.frontierTeacherRoles.includes(input.role);
+    const stalled = input.retriesSoFar >= policy.escalateAfterRetries;
 
-    const needsFrontier =
-      policy.frontierTeacherRoles.includes(input.role) ||
-      (input.retriesSoFar >= policy.escalateAfterRetries && !policy.localPrimaryRoles.includes(input.role)) ||
-      input.retriesSoFar >= policy.escalateAfterRetries;
-
-    if (!needsFrontier && local) {
-      return {
-        action: 'local',
-        frontierCalled: false,
-        selectedMachineId: local.machineId,
-        providerId: local.providerId,
-        model: local.model,
-        reason: 'Routed to local student agent.',
-        trainingReusePermitted: false,
-        exportPermitted: false,
-      };
+    // 2. Local-primary roles never auto-escalate.
+    if (isLocalPrimary) {
+      if (stalled) {
+        return paused(
+          FEAST_PAUSED_NEEDS_REVIEW_CODE,
+          `Local-primary role '${input.role}' stalled ${input.retriesSoFar} time(s) (threshold ${policy.escalateAfterRetries}); paused for human review — local-primary roles never auto-escalate.`,
+          { status: 'paused_needs_review' },
+        );
+      }
+      return local
+        ? toLocal('Routed to local student agent (local-primary role).')
+        : paused(FEAST_NO_LOCAL_CAPACITY_CODE, `No online local agent bound to this workspace can serve role '${input.role}'.`);
     }
 
-    // Fail-closed pre-dispatch gates for EVERY frontier request (including retry escalations).
+    const wantsFrontier = isTeacherRole || stalled;
+    if (!wantsFrontier) {
+      return local
+        ? toLocal('Routed to local student agent.')
+        : paused(FEAST_NO_LOCAL_CAPACITY_CODE, `No online local agent bound to this workspace can serve role '${input.role}'.`);
+    }
+
+    // 3. Fail-closed frontier gates. A teacher role may remain local; a refused stall escalation pauses.
     const refuse = (code: string, reason: string): FeastRouteDecision =>
-      local
-        ? {
-            action: 'local',
-            frontierCalled: false,
-            selectedMachineId: local.machineId,
-            providerId: local.providerId,
-            model: local.model,
-            code,
-            reason,
-            trainingReusePermitted: false,
-            exportPermitted: false,
-          }
-        : {
-            action: 'paused',
-            frontierCalled: false,
-            code,
-            reason,
-            trainingReusePermitted: false,
-            exportPermitted: false,
-          };
+      isTeacherRole && local
+        ? toLocal(`${reason} Remaining on local agent.`, code)
+        : paused(code, isTeacherRole ? `${reason} No role-capable local agent is online.` : `${reason} Escalation refused; paused.`, isTeacherRole ? {} : { status: 'paused_needs_review' });
 
-    if (!policy.allowFrontierReview) {
-      return refuse(FEAST_FRONTIER_DISABLED_CODE, 'Frontier review disabled by workspace policy.');
+    if (!policy.allowFrontierReview) return refuse(FEAST_FRONTIER_DISABLED_CODE, 'Frontier review disabled by workspace policy.');
+
+    const dataPolicy = this.policyRegistry.getDataPolicy(policy.dataPolicyId);
+    if (!dataPolicy) return refuse(FEAST_DATA_POLICY_DENIED_CODE, `Data policy '${policy.dataPolicyId}' is not registered.`);
+    if (!dataPolicy.allowFrontier) return refuse(FEAST_DATA_POLICY_DENIED_CODE, `Data policy '${dataPolicy.id}' forbids frontier dispatch.`);
+    if (dataPolicy.frontierInputClasses && !dataPolicy.frontierInputClasses.includes(input.inputClass)) {
+      return refuse(FEAST_DATA_POLICY_DENIED_CODE, `Data policy '${dataPolicy.id}' does not allow input class '${input.inputClass}' to leave this machine.`);
     }
-
-    if (
-      policy.permittedInputClasses &&
-      policy.permittedInputClasses.length > 0 &&
-      !policy.permittedInputClasses.includes(input.inputClass)
-    ) {
+    if (policy.permittedInputClasses && !policy.permittedInputClasses.includes(input.inputClass)) {
       return refuse(FEAST_INPUT_CLASS_DENIED_CODE, `Input class '${input.inputClass}' is not permitted for frontier dispatch.`);
     }
 
-    if (input.estimatedCostUsd > policy.remainingBudgetUsd || policy.remainingBudgetUsd <= 0) {
+    const costPolicy = this.policyRegistry.getCostPolicy(policy.costPolicyId);
+    if (!costPolicy) return refuse(FEAST_COST_POLICY_DENIED_CODE, `Cost policy '${policy.costPolicyId}' is not registered.`);
+    if (input.estimatedCostUsd > costPolicy.perTaskCapUsd) {
+      return refuse(FEAST_COST_POLICY_DENIED_CODE, `Estimated cost $${input.estimatedCostUsd} exceeds the per-task cap $${costPolicy.perTaskCapUsd} (${costPolicy.id}).`);
+    }
+    const daySpent = this.getDaySpendUsd(wsKey);
+    const dayRemaining = Math.max(0, costPolicy.perDayCapUsd - daySpent);
+    if (input.estimatedCostUsd > dayRemaining || costPolicy.perDayCapUsd <= 0) {
+      return refuse(FEAST_COST_POLICY_DENIED_CODE, `Daily frontier cap $${costPolicy.perDayCapUsd} (${costPolicy.id}) would be exceeded.`);
+    }
+    if (policy.remainingBudgetUsd <= 0 || input.estimatedCostUsd > policy.remainingBudgetUsd) {
       return refuse(FEAST_BUDGET_EXHAUSTED_CODE, 'Remaining frontier cost budget is insufficient.');
     }
 
-    const frontier = this.pickFrontier(input.role, input.preferredFrontierProvider);
-    if (!frontier) {
-      return refuse(FEAST_DESTINATION_DENIED_CODE, 'No online frontier teacher agent available.');
+    let candidates = this.frontierCandidates(wsKey, input.role, policy);
+    const preferred = input.preferredFrontierProvider?.trim().toLowerCase();
+    if (preferred) {
+      if (!policy.permittedDestinations.includes(preferred)) {
+        return refuse(FEAST_DESTINATION_DENIED_CODE, `Frontier destination '${preferred}' is not in permittedDestinations.`);
+      }
+      const pref = candidates.filter((m) => m.providerId.toLowerCase() === preferred);
+      if (pref.length === 0) return refuse(FEAST_DESTINATION_DENIED_CODE, `Preferred frontier destination '${preferred}' is not online for this workspace.`);
+      candidates = pref;
+    }
+    if (candidates.length === 0) {
+      return refuse(FEAST_DESTINATION_DENIED_CODE, 'No online, permitted frontier teacher is bound to this workspace.');
     }
 
-    if (!policy.permittedDestinations.includes(frontier.providerId.toLowerCase())) {
-      return refuse(
-        FEAST_DESTINATION_DENIED_CODE,
-        `Frontier destination '${frontier.providerId}' is not in permittedDestinations.`,
-      );
+    // 4. Tier selection (R-43 reuse): high complexity → cloud frontier among permitted candidates.
+    const tier = HybridModelTierRouter.selectTier({
+      complexity: 'high',
+      privacySensitive: false,
+      retryCount: input.retriesSoFar,
+      localModelsAvailable: local ? [{ provider: local.providerId as HybridLocalProviderId, model: local.model }] : [],
+      cloudProvidersAvailable: candidates.map((c) => c.providerId),
+      remainingDailyCloudBudgetUsd: Math.min(dayRemaining, policy.remainingBudgetUsd),
+      estimatedTokens: 2000,
+    });
+    if (tier.isLocal) {
+      return local ? toLocal(`Tier router kept the task local (${tier.reason}).`) : paused(FEAST_NO_LOCAL_CAPACITY_CODE, tier.reason);
     }
-
+    const frontier = candidates.find((c) => c.providerId === tier.providerId) ?? candidates[0];
+    const model =
+      (input.frontierModel && preferred === frontier.providerId.toLowerCase() ? input.frontierModel : undefined) ??
+      policy.frontierModels?.[frontier.providerId] ??
+      (frontier.model || tier.model);
     return {
       action: 'frontier',
-      frontierCalled: false, // caller flips true only after actually invoking the provider
+      frontierCalled: false, // dispatchWithGate flips this only after actually invoking the provider
       selectedMachineId: frontier.machineId,
       providerId: frontier.providerId,
-      model: frontier.model,
-      reason:
-        input.retriesSoFar >= policy.escalateAfterRetries
-          ? `Escalated to frontier teacher after ${input.retriesSoFar} local stalls.`
-          : 'Routed to frontier teacher role.',
-      trainingReusePermitted,
-      exportPermitted,
+      model,
+      tier: tier.tier,
+      redactionRequired: dataPolicy.redactionRequired,
+      reason: isTeacherRole
+        ? `Routed to frontier teacher role (${tier.reason}).`
+        : `Escalated to frontier teacher after ${input.retriesSoFar} local stalls (${tier.reason}).`,
+      trainingReusePermitted: policy.allowFrontierTrainingReuse === true && dataPolicy.allowTrainingReuse,
+      exportPermitted: policy.allowFrontierExport === true && dataPolicy.allowExport,
     };
+  }
+
+  private pushLedger(rec: FeastDispatchRecord): void {
+    this.ledger.set(rec.dispatchId, rec);
+    while (this.ledger.size > MAX_LEDGER) {
+      const oldest = this.ledger.keys().next().value;
+      if (oldest === undefined) break;
+      this.ledger.delete(oldest);
+    }
   }
 
   /**
    * Executes a task through the fail-closed gate: `invokeFrontier` is NEVER called when the gate
-   * refuses, stays local, or pauses.
+   * refuses, stays local, or pauses. The budget is debited synchronously before the frontier
+   * call (so concurrent dispatches cannot overspend) and a ledger record is kept.
    */
   async dispatchWithGate<T>(
     input: FeastRouteTaskInput,
     handlers: {
       invokeFrontier: (decision: FeastRouteDecision) => Promise<T>;
       invokeLocal?: (decision: FeastRouteDecision) => Promise<T>;
+      /** Content hashes recorded on the ledger (distillation lineage). */
+      lineage?: (result: T) => FeastDispatchLineage | undefined;
     },
   ): Promise<{ decision: FeastRouteDecision; result?: T }> {
     const decision = this.routeTask(input);
+    const run = async (action: 'local' | 'frontier', invoke: (d: FeastRouteDecision) => Promise<T>) => {
+      const dispatchId = `fd_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
+      const rec: FeastDispatchRecord = {
+        dispatchId,
+        workspaceId: resolve(input.workspaceId),
+        role: input.role,
+        action,
+        providerId: decision.providerId!,
+        model: decision.model!,
+        machineId: decision.selectedMachineId!,
+        status: 'running',
+        estimatedCostUsd: action === 'frontier' ? input.estimatedCostUsd : 0,
+        startedAt: new Date(this.now()).toISOString(),
+      };
+      this.pushLedger(rec);
+      const live: FeastRouteDecision = { ...decision, dispatchId, ...(action === 'frontier' ? { frontierCalled: true } : {}) };
+      try {
+        const result = await invoke(live);
+        const lin = handlers.lineage?.(result);
+        Object.assign(rec, { status: 'completed', finishedAt: new Date(this.now()).toISOString(), ...(lin ?? {}) });
+        return { decision: live, result };
+      } catch (err) {
+        Object.assign(rec, {
+          status: 'failed',
+          finishedAt: new Date(this.now()).toISOString(),
+          error: (err instanceof Error ? err.message : String(err)).slice(0, 300),
+        });
+        throw err;
+      }
+    };
     if (decision.action === 'frontier') {
-      const policy = this.policies.get(input.workspaceId)!;
+      const wsKey = normalizeFeastWorkspaceId(input.workspaceId);
+      const policy = this.policies.get(wsKey)!;
       policy.remainingBudgetUsd = Math.max(0, Number((policy.remainingBudgetUsd - input.estimatedCostUsd).toFixed(6)));
-      const result = await handlers.invokeFrontier({ ...decision, frontierCalled: true });
-      return { decision: { ...decision, frontierCalled: true }, result };
+      const day = utcDay(this.now());
+      const prev = this.daySpend.get(wsKey);
+      this.daySpend.set(wsKey, { day, spentUsd: Number((((prev?.day === day ? prev.spentUsd : 0)) + input.estimatedCostUsd).toFixed(6)) });
+      return run('frontier', handlers.invokeFrontier);
     }
     if (decision.action === 'local' && handlers.invokeLocal) {
-      const result = await handlers.invokeLocal(decision);
-      return { decision, result };
+      return run('local', handlers.invokeLocal);
     }
     return { decision };
   }

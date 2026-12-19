@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@agent-os-protocol/protocol-core": "*",
-    "@agent-os/local-sandbox": "*"
+    "@agent-os/local-sandbox": "*",
+    "@agent-os-protocol/pq-crypto": "*"
   }
 }
