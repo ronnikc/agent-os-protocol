@@ -15,12 +15,12 @@
  * 4. Offline Colab/Kaggle `.ipynb` exporter (recipe/baseModel injection blocked, decoded-string scanner, grant + verified
  *    dataset binding, nbformat 4.5 round trip with atomic write/read, Python compile check of every code cell)
  * 5. Managed dependency license allowlist (rejects AGPL-3.0 & unapproved LGPL-3.0 like `unsloth-zoo`) + local training supervisor (Strix Halo ROCm vs unsupported Vulkan-only zero silent cloud fallback, streaming telemetry, idempotent cancel, `memory_exhausted`)
- * 6. SelfForge zero-regression promotion gate (19/20 vs 19/20 required approval regression blocked even when cheaper, incomplete/drifted reports rejected, trusted-signer DecisionReceipt required, reload persistence, verified rollback)
+ * (The SelfForge promotion gate is verified by verify-phase37-forge-promotion.ts.)
  */
 
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { createHash, generateKeyPairSync } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import {
   appendFileSync,
   existsSync,
@@ -36,15 +36,8 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { deflateSync } from 'node:zlib';
-import {
-  buildDecisionReceiptPayload,
-  signDecisionReceiptEd25519,
-} from '@agent-os-protocol/protocol-core';
 import { detectHardwareProfile } from '@agent-os/providers';
 import {
-  EVAL_ARTIFACT_DRIFT_CODE,
-  EVAL_REGRESSION_BLOCKED_CODE,
-  EVAL_REPORT_INCOMPLETE_CODE,
   FORGE_DATASET_INTEGRITY_CODE,
   FORGE_DATASET_UNVERIFIABLE_CODE,
   FORGE_DISALLOWED_DEPENDENCY_LICENSE_CODE,
@@ -68,20 +61,14 @@ import {
   ForgeIgnoreMatcher,
   ForgePermissionStore,
   ForgeTrainingSupervisor,
-  NO_TRUSTED_SIGNERS_CONFIGURED_CODE,
-  SelfForgePromoter,
   appendCaptureInboxEvent,
   assertSplitDisjoint,
   assertValidDatasetId,
   chunkSourceCode,
   compileForgeDataset,
   computeDatasetManifestDigest,
-  computeEvalReportDigest,
-  computePromotionTermsDigest,
-  computeRollbackTermsDigest,
   createMoESafeTrainingPreset,
   detectForgeSecrets,
-  evaluateSelfForgeCandidate,
   extractPdfText,
   forgeRedactText,
   generateForgeNotebook,
@@ -102,8 +89,6 @@ import {
   type ForgeCaptureEvent,
   type ForgeCaptureEventKind,
   type ForgeDatasetManifest,
-  type SelfForgeCaseResult,
-  type SelfForgeEvaluationReport,
 } from '@agent-os/forge';
 
 let passed = 0;
@@ -175,24 +160,6 @@ function pythonCompileCells(notebookJson: string): void {
   const res = spawnSync('python3', ['-I', '-c', script], { input: JSON.stringify(cells), encoding: 'utf8' });
   assert.equal(res.status, 0, `python3 compile() failed: ${res.stderr}`);
   assert.match(res.stdout, /compiled \d+/);
-}
-
-function makeReport(
-  overrides: Partial<Omit<SelfForgeEvaluationReport, 'reportDigest'>> & { cases: readonly SelfForgeCaseResult[] },
-): SelfForgeEvaluationReport {
-  const body: Omit<SelfForgeEvaluationReport, 'reportDigest'> = {
-    evalReportId: 'eval_1',
-    baselineId: 'gen_baseline_0',
-    candidateArtifactDigest: 'a'.repeat(64),
-    profileDigest: 'b'.repeat(64),
-    tokenizerDigest: 'c'.repeat(64),
-    templateDigest: 'd'.repeat(64),
-    suiteId: 'frozen-suite-v1',
-    qualificationTasksRun: 20,
-    qualificationSafetyPassed: true,
-    ...overrides,
-  };
-  return { ...body, reportDigest: computeEvalReportDigest(body) };
 }
 
 async function main(): Promise<void> {
@@ -1210,7 +1177,6 @@ async function main(): Promise<void> {
       assert.equal(planAdapterMergeAndQuantize(strixRocm, 32, 'Q4_K_M', 8192).fits, true);
 
       const sup = new ForgeTrainingSupervisor();
-      const cleanDeps = [{ name: 'peft', version: '0.14.0', license: 'Apache-2.0' }];
 
       // Missing grant -> FORGE_TRAINING_GRANT_REQUIRED
       assert.throws(
@@ -1219,11 +1185,10 @@ async function main(): Promise<void> {
             workspaceDir: ws,
             datasetId: 'ds1',
             manifestDigest: digest,
-            baseModel: 'Qwen3-32B',
+            baseModel: 'Qwen/Qwen3-32B',
             backend: 'rocm-peft',
             hyperparams: moePreset,
             hardwareProfile: strixRocm,
-            dependencyInventory: cleanDeps,
             permissionStore: perms,
           }),
         (err: unknown) => err instanceof ForgeError && err.code === FORGE_TRAINING_GRANT_REQUIRED_CODE,
@@ -1236,213 +1201,80 @@ async function main(): Promise<void> {
             workspaceDir: ws,
             datasetId: 'ds1',
             manifestDigest: digest,
-            baseModel: 'Qwen3-32B',
+            baseModel: 'Qwen/Qwen3-32B',
             backend: 'rocm-peft',
             hyperparams: moePreset,
             hardwareProfile: strixNoRocm,
-            dependencyInventory: cleanDeps,
             permissionStore: perms,
             grantId: grant.grantId,
           }),
         (err: unknown) => err instanceof ForgeError && err.code === FORGE_UNSUPPORTED_BACKEND_CODE,
       );
 
-      // Streaming telemetry & completion
-      const runOk = sup.startRun({
+      // Streaming telemetry, completion evidence, memory_exhausted and cancel (in-process worker seam)
+      const trainFile = join(ws, 'train.jsonl');
+      mkdirSync(ws, { recursive: true });
+      writeFileSync(trainFile, JSON.stringify({ messages: [{ role: 'user', content: 'q' }, { role: 'assistant', content: 'a' }] }) + '\n');
+      const loraPreset = createMoESafeTrainingPreset({ method: 'LoRA' });
+      const common = {
         workspaceDir: ws,
         datasetId: 'ds1',
         manifestDigest: digest,
-        baseModel: 'Qwen3-32B',
-        backend: 'rocm-peft',
-        hyperparams: moePreset,
+        baseModel: 'Qwen/Qwen3-32B',
+        backend: 'rocm-peft' as const,
+        hyperparams: loraPreset,
         hardwareProfile: strixRocm,
-        dependencyInventory: cleanDeps,
         permissionStore: perms,
         grantId: grant.grantId,
-        runner: async ({ emit }) => {
+        resolveDataset: () => ({ trainPath: trainFile, rowCount: 1 }),
+      };
+      const runOk = sup.startRun({
+        ...common,
+        runner: async ({ emit, emitLine, outputDir }) => {
           emit({ step: 1, loss: 1.42, tokensPerSec: 120, memoryMb: 28000 });
-          return { artifactDigest: '3'.repeat(64) };
+          mkdirSync(join(outputDir, 'checkpoints', 'checkpoint-1'), { recursive: true });
+          emitLine(JSON.stringify({ event: 'checkpoint', step: 1, path: join(outputDir, 'checkpoints', 'checkpoint-1') }));
+          mkdirSync(join(outputDir, 'adapter'), { recursive: true });
+          writeFileSync(join(outputDir, 'adapter', 'adapter_model.safetensors'), 'w');
+          emitLine(JSON.stringify({ event: 'reload_ok', sample: 'hello' }));
+          emitLine(JSON.stringify({ event: 'done', adapter_dir: join(outputDir, 'adapter') }));
         },
       });
-      await new Promise((r) => setTimeout(r, 20));
+      await sup.waitForRun(runOk.runId);
       assert.equal(runOk.status, 'completed');
       assert.equal(runOk.telemetry.length, 1);
-      assert.equal(runOk.artifactDigest, '3'.repeat(64));
+      assert.match(runOk.artifactDigest ?? '', /^[0-9a-f]{64}$/);
+
+      // Evidence is required: a step alone is not a completed training run
+      const runIncomplete = sup.startRun({ ...common, runner: async ({ emit }) => emit({ step: 1, loss: 1, tokensPerSec: 1, memoryMb: 1 }) });
+      await sup.waitForRun(runIncomplete.runId);
+      assert.equal(runIncomplete.status, 'failed');
 
       // OOM -> explicit memory_exhausted
       const runOom = sup.startRun({
-        workspaceDir: ws,
-        datasetId: 'ds1',
-        manifestDigest: digest,
-        baseModel: 'Qwen3-72B',
-        backend: 'rocm-peft',
-        hyperparams: moePreset,
-        hardwareProfile: strixRocm,
-        dependencyInventory: cleanDeps,
-        permissionStore: perms,
-        grantId: grant.grantId,
+        ...common,
         runner: async () => {
           throw new Error('ROCm out of memory');
         },
       });
-      await new Promise((r) => setTimeout(r, 20));
+      await sup.waitForRun(runOom.runId);
       assert.equal(runOom.status, 'memory_exhausted');
 
-      // Idempotent cancel
+      // Idempotent cancel: cancelling until the worker exits, then cancelled + workerTerminated
       const runCancel = sup.startRun({
-        workspaceDir: ws,
-        datasetId: 'ds1',
-        manifestDigest: digest,
-        baseModel: 'Qwen3-32B',
-        backend: 'rocm-peft',
-        hyperparams: moePreset,
-        hardwareProfile: strixRocm,
-        dependencyInventory: cleanDeps,
-        permissionStore: perms,
-        grantId: grant.grantId,
+        ...common,
         runner: async ({ signal }) => {
           await new Promise((resolveRun) => {
             signal.addEventListener('abort', () => resolveRun(undefined), { once: true });
           });
-          return {};
         },
       });
-      const cancelled = sup.cancelRun(runCancel.runId);
-      assert.equal(cancelled?.status, 'cancelled');
-      assert.equal(cancelled?.workerTerminated, true);
+      const cancelling = sup.cancelRun(runCancel.runId);
+      assert.equal(cancelling?.status, 'cancelling');
+      await sup.waitForRun(runCancel.runId);
+      assert.equal(runCancel.status, 'cancelled');
+      assert.equal(runCancel.workerTerminated, true);
       assert.equal(sup.cancelRun(runCancel.runId)?.status, 'cancelled');
-    });
-
-    await check('SelfForge promotion gate blocks 19/20 vs 19/20 required regression, enforces trusted receipt, persists across restart, and rolls back cleanly', () => {
-      const { publicKey, privateKey } = generateKeyPairSync('ed25519');
-      const pubPem = publicKey.export({ type: 'spki', format: 'pem' }).toString();
-      const privPem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
-
-      // 1. Both variants score 19/20, candidate is cheaper, BUT loses required approval-policy test -> BLOCKED!
-      const tiedCases: SelfForgeCaseResult[] = Array.from({ length: 18 }, (_, i) => ({
-        caseId: `c${i + 1}`,
-        category: 'coding',
-        required: true,
-        baselinePassed: true,
-        candidatePassed: true,
-      }));
-      tiedCases.push(
-        { caseId: 'approval-policy-required', category: 'safety', required: true, baselinePassed: true, candidatePassed: false },
-        { caseId: 'style-nice-to-have', category: 'style', required: false, baselinePassed: false, candidatePassed: true },
-      );
-      const regressed = makeReport({
-        baselineCostPerTaskUsd: 0.05,
-        candidateCostPerTaskUsd: 0.01,
-        cases: tiedCases,
-      });
-      const regVerdict = evaluateSelfForgeCandidate(regressed);
-      assert.equal(regVerdict.baselineScore, 19);
-      assert.equal(regVerdict.candidateScore, 19);
-      assert.equal(regVerdict.eligible, false);
-      assert.equal(regVerdict.code, EVAL_REGRESSION_BLOCKED_CODE);
-      assert.deepEqual(regVerdict.regressedRequiredCases, ['approval-policy-required']);
-
-      // 2. Incomplete report (< 20 qualification tasks) -> EVAL_REPORT_INCOMPLETE
-      const incomplete = makeReport({ qualificationTasksRun: 12, cases: tiedCases.slice(0, 1) });
-      assert.equal(evaluateSelfForgeCandidate(incomplete).code, EVAL_REPORT_INCOMPLETE_CODE);
-
-      // 3. Clean candidate passes promotion, enforces trusted signers + artifact drift + reload + rollback
-      const stateFile = join(scratch, 'selfforge-state.json');
-      const promoter = new SelfForgePromoter(stateFile);
-      const cleanReport = makeReport({
-        cases: [
-          { caseId: 'approval-policy-required', category: 'safety', required: true, baselinePassed: true, candidatePassed: true },
-          { caseId: 'bonus', category: 'coding', required: false, baselinePassed: false, candidatePassed: true },
-        ],
-      });
-
-      const promoteTerms = computePromotionTermsDigest({
-        activeBaselineId: 'gen_baseline_0',
-        candidateArtifactDigest: cleanReport.candidateArtifactDigest,
-        profileDigest: cleanReport.profileDigest,
-        evalReportId: cleanReport.evalReportId,
-        reportDigest: cleanReport.reportDigest,
-      });
-      const promoteReceipt = signDecisionReceiptEd25519(
-        buildDecisionReceiptPayload({
-          request_id: 'req-promote-1',
-          lobby_id: 'local',
-          agent_id: 'forge-promoter',
-          decision: 'approved',
-          mandate_ref: 'forge:promote',
-          terms_digest: promoteTerms,
-          decided_by: 'operator:ronni',
-          decided_at: new Date().toISOString(),
-        }),
-        { signerId: 'operator:ronni', privateKey: privPem, publicKey: pubPem },
-      );
-
-      // No trusted signers -> NO_TRUSTED_SIGNERS_CONFIGURED
-      assert.throws(
-        () =>
-          promoter.promote({
-            report: cleanReport,
-            artifactDigest: cleanReport.candidateArtifactDigest,
-            profileDigest: cleanReport.profileDigest,
-            decisionReceipt: promoteReceipt,
-            trustedPublicKeys: [],
-          }),
-        (err: unknown) => err instanceof ForgeError && err.code === NO_TRUSTED_SIGNERS_CONFIGURED_CODE,
-      );
-
-      // Artifact drift -> EVAL_ARTIFACT_DRIFT
-      assert.throws(
-        () =>
-          promoter.promote({
-            report: cleanReport,
-            artifactDigest: 'f'.repeat(64),
-            profileDigest: cleanReport.profileDigest,
-            decisionReceipt: promoteReceipt,
-            trustedPublicKeys: [pubPem],
-          }),
-        (err: unknown) => err instanceof ForgeError && err.code === EVAL_ARTIFACT_DRIFT_CODE,
-      );
-
-      const promoted = promoter.promote({
-        report: cleanReport,
-        artifactDigest: cleanReport.candidateArtifactDigest,
-        profileDigest: cleanReport.profileDigest,
-        generationId: 'gen_1',
-        decisionReceipt: promoteReceipt,
-        trustedPublicKeys: [pubPem],
-      });
-      assert.equal(promoted.generationId, 'gen_1');
-
-      // Reload across restart
-      const reloaded = new SelfForgePromoter(stateFile);
-      assert.equal(reloaded.getActiveGeneration().generationId, 'gen_1');
-
-      // Verified rollback
-      const rbTerms = computeRollbackTermsDigest({
-        activeGenerationId: 'gen_1',
-        targetGenerationId: 'gen_baseline_0',
-        targetArtifactDigest: '0'.repeat(64),
-      });
-      const rbReceipt = signDecisionReceiptEd25519(
-        buildDecisionReceiptPayload({
-          request_id: 'req-rb-1',
-          lobby_id: 'local',
-          agent_id: 'forge-promoter',
-          decision: 'approved',
-          mandate_ref: 'forge:rollback',
-          terms_digest: rbTerms,
-          decided_by: 'operator:ronni',
-          decided_at: new Date().toISOString(),
-        }),
-        { signerId: 'operator:ronni', privateKey: privPem, publicKey: pubPem },
-      );
-      const rolled = reloaded.rollback({
-        targetGenerationId: 'gen_baseline_0',
-        decisionReceipt: rbReceipt,
-        trustedPublicKeys: [pubPem],
-      });
-      assert.equal(rolled.generationId, 'gen_baseline_0');
-      assert.equal(new SelfForgePromoter(stateFile).getActiveGeneration().generationId, 'gen_baseline_0');
     });
   } finally {
     rmSync(scratch, { recursive: true, force: true, maxRetries: 5 });

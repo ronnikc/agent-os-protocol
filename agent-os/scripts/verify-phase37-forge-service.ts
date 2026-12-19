@@ -1,0 +1,823 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 R Digital
+
+/**
+ * Sprint 37.2.0 Verification Gate (`AO-37B`) — Forge service + `/api/forge/*` routes, in process.
+ *
+ * Runs the real `handleForgeRoutes` over a real loopback HTTP server backed by a real
+ * `ForgeService` (temp state dir, fixed CUDA hardware probe, in-process training worker seam) and
+ * real loopback model servers running a scripted model. Covers, end to end:
+ *
+ * 1. Guards: foreign Host / Origin, hosted surface, workspace pinning, unknown routes
+ * 2. Capture: grant-gated enable, capture hooks (undo-fix DPO pairing, finalize, memory, skill),
+ *    the git post-merge producer → inbox → flush, capture rows never trainable until permitted
+ * 3. Datasets & grants: compile, pagination, explicit permit (re-digest), data-bound grants,
+ *    base-model / recipe pins, revoke + withdraw, cross-instance grant sync
+ * 4. Notebooks: synthetic + grant-gated dataset export, download with digest header, traversal refusal
+ * 5. Tune / quantize / qualify: profile digest, memory refusal, loopback-only, live 20-task qualification
+ * 6. Training: grant + pins, SSE stream to completion, cancel
+ * 7. SelfForge: freeze → evaluate (server report) → client report refusal → gate preview →
+ *    signed receipt → promote → replay refused → rollback
+ */
+
+import assert from 'node:assert/strict';
+import { createHash, generateKeyPairSync } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer, request as httpRequest, type IncomingMessage, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  buildDecisionReceiptPayload,
+  signDecisionReceiptEd25519,
+  type DecisionReceipt,
+} from '@agent-os-protocol/protocol-core';
+import { LOCAL_TOOL_QUALIFICATION_TASKS } from '@agent-os/adapters';
+import type { ForgeWorkerRunner } from '@agent-os/forge';
+import { ForgeService } from './forge-service.js';
+import { ForgeCaptureHooks } from './forge-capture-hooks.js';
+// @ts-expect-error — plain ESM hook script without type declarations
+import { capturePostMerge } from './forge-capture-post-merge.mjs';
+import { perfectModel, startEmulator, type Emulator } from './forge-test-model.js';
+import { handleForgeRoutes } from './panel-routes/forge-routes.js';
+import type { PanelRouteContext } from './panel-routes/types.js';
+
+let passed = 0;
+let failed = 0;
+
+async function check(name: string, fn: () => Promise<void> | void): Promise<void> {
+  try {
+    await fn();
+    passed++;
+    console.log(`  ✓ ${name}`);
+  } catch (err) {
+    failed++;
+    console.error(`  ✗ ${name}`);
+    console.error('   ', err instanceof Error ? err.stack : err);
+  }
+}
+
+// ----- receipts -----------------------------------------------------------------------------
+
+const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+const APPROVER = {
+  pub: publicKey.export({ type: 'spki', format: 'pem' }).toString(),
+  priv: privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+};
+let receiptCounter = 0;
+
+function sign(termsDigest: string): DecisionReceipt {
+  receiptCounter++;
+  return signDecisionReceiptEd25519(
+    buildDecisionReceiptPayload({
+      request_id: `req-forge-service-${receiptCounter}`,
+      lobby_id: 'local',
+      agent_id: 'forge-promoter',
+      decision: 'approved',
+      mandate_ref: 'forge:selfforge',
+      terms_digest: termsDigest,
+      decided_by: 'operator:local',
+      decided_at: new Date().toISOString(),
+    }),
+    { signerId: 'operator:local', privateKey: APPROVER.priv, publicKey: APPROVER.pub },
+  );
+}
+
+// ----- minimal Panel route host --------------------------------------------------------------
+
+interface Host {
+  server: Server;
+  port: number;
+  surface: { value: 'local' | 'hosted' };
+  close: () => Promise<void>;
+}
+
+function matchRoute(pattern: string, path: string): Record<string, string> | null {
+  const a = pattern.split('/');
+  const b = path.split('/');
+  if (a.length !== b.length) return null;
+  const params: Record<string, string> = {};
+  for (let i = 0; i < a.length; i++) {
+    if (a[i]!.startsWith(':')) params[a[i]!.slice(1)] = b[i]!;
+    else if (a[i] !== b[i]) return null;
+  }
+  return params;
+}
+
+function isAllowedLocalMutation(req: IncomingMessage): boolean {
+  const host = req.headers.host;
+  if (!host || !/^(?:localhost|127\.0\.0\.1)(?::\d+)?$/i.test(host)) return false;
+  const origin = req.headers.origin;
+  if (origin && !/^http:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/i.test(origin)) return false;
+  return true;
+}
+
+async function startHost(service: ForgeService, workspaceDir: string): Promise<Host> {
+  const surface = { value: 'local' as 'local' | 'hosted' };
+  const server = createServer((req, res) => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    const ctx: PanelRouteContext = {
+      req,
+      res,
+      url,
+      path: url.pathname,
+      method: req.method ?? 'GET',
+      parseBody: (r) =>
+        new Promise((resolveBody, rejectBody) => {
+          const chunks: Buffer[] = [];
+          r.on('data', (c: Buffer) => chunks.push(c));
+          r.on('end', () => {
+            try {
+              const text = Buffer.concat(chunks).toString('utf8');
+              resolveBody(text ? (JSON.parse(text) as Record<string, unknown>) : {});
+            } catch (err) {
+              rejectBody(err);
+            }
+          });
+          r.on('error', rejectBody);
+        }),
+      sendJson: (r, data, status = 200) => {
+        r.writeHead(status, { 'Content-Type': 'application/json' });
+        r.end(JSON.stringify(data));
+      },
+      isAllowedLocalMutation,
+      matchRoute,
+      broadcastWs: () => undefined,
+    };
+    void handleForgeRoutes(ctx, {
+      getSurface: () => surface.value,
+      getActiveWorkspaceDir: () => workspaceDir,
+      getTrustedSignerKeys: () => [APPROVER.pub],
+      service,
+      sseHeartbeatMs: 50,
+    }).then((handled) => {
+      if (!handled && !res.headersSent) {
+        res.writeHead(404).end();
+      }
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const port = (server.address() as AddressInfo).port;
+  return {
+    server,
+    port,
+    surface,
+    close: () =>
+      new Promise<void>((r) => {
+        server.closeAllConnections();
+        server.close(() => r());
+      }),
+  };
+}
+
+interface ApiResult {
+  status: number;
+  headers: IncomingMessage['headers'];
+  text: string;
+  json: Record<string, any>;
+}
+
+function api(port: number, method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<ApiResult> {
+  return new Promise((resolveReq, rejectReq) => {
+    const payload = body !== undefined ? JSON.stringify(body) : undefined;
+    const req = httpRequest(
+      {
+        host: '127.0.0.1',
+        port,
+        path,
+        method,
+        headers: {
+          ...(payload ? { 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(payload)) } : {}),
+          ...headers,
+        },
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (c: Buffer) => chunks.push(c));
+        res.on('end', () => {
+          const text = Buffer.concat(chunks).toString('utf8');
+          let json: Record<string, any> = {};
+          try {
+            json = JSON.parse(text) as Record<string, any>;
+          } catch {
+            // not JSON
+          }
+          resolveReq({ status: res.statusCode ?? 0, headers: res.headers, text, json });
+        });
+      },
+    );
+    req.on('error', rejectReq);
+    if (payload) req.write(payload);
+    req.end();
+  });
+}
+
+/** Reads an SSE stream until the server closes it; returns the parsed events. */
+function readSse(port: number, path: string, timeoutMs = 10_000): Promise<Array<{ event: string; data: any }>> {
+  return new Promise((resolveSse, rejectSse) => {
+    const events: Array<{ event: string; data: any }> = [];
+    const req = httpRequest({ host: '127.0.0.1', port, path, method: 'GET' }, (res) => {
+      assert.equal(res.headers['content-type'], 'text/event-stream; charset=utf-8');
+      let buf = '';
+      res.setEncoding('utf8');
+      res.on('data', (chunk: string) => {
+        buf += chunk;
+        let idx: number;
+        while ((idx = buf.indexOf('\n\n')) >= 0) {
+          const frame = buf.slice(0, idx);
+          buf = buf.slice(idx + 2);
+          if (frame.startsWith(':')) continue;
+          const event = /^event: (.+)$/m.exec(frame)?.[1];
+          const data = /^data: (.+)$/m.exec(frame)?.[1];
+          if (event && data) events.push({ event, data: JSON.parse(data) });
+        }
+      });
+      res.on('end', () => {
+        clearTimeout(timer);
+        resolveSse(events);
+      });
+    });
+    const timer = setTimeout(() => {
+      req.destroy();
+      rejectSse(new Error(`SSE stream did not end within ${timeoutMs} ms; got ${JSON.stringify(events.map((e) => e.event))}`));
+    }, timeoutMs);
+    req.on('error', rejectSse);
+    req.end();
+  });
+}
+
+function git(cwd: string, args: string[]): string {
+  return execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+}
+
+// ----- scripted model: qualification tasks + held-out suite answers --------------------------
+
+const QUAL_PROMPTS = new Set(LOCAL_TOOL_QUALIFICATION_TASKS.map((t) => t.prompt));
+const SUITE = {
+  suiteId: 'forge-service-suite',
+  trials: 2,
+  cases: [
+    { caseId: 'capital', required: true, prompt: 'Name the capital of the held-out country Freedonia.', scorer: { kind: 'contains', value: 'Fredville' } },
+    { caseId: 'sum', required: false, prompt: 'Return the held-out sum of two and two as a digit.', scorer: { kind: 'contains', value: '4' } },
+  ],
+};
+
+function suiteAnswer(prompt: string): string {
+  if (prompt.includes('Freedonia')) return 'The capital is Fredville.';
+  if (prompt.includes('sum of two and two')) return '4';
+  return 'unknown';
+}
+
+function startModelServer(): Promise<Emulator> {
+  return startEmulator().then((emu) => {
+    const perfect = perfectModel('native');
+    emu.setBehavior((messages, body, path) => {
+      const firstUser = messages.find((m) => m.role === 'user');
+      if (firstUser && QUAL_PROMPTS.has(firstUser.content)) return perfect(messages, body, path);
+      return { content: suiteAnswer(firstUser?.content ?? '') };
+    });
+    return emu;
+  });
+}
+
+// ----- main -----------------------------------------------------------------------------------
+
+async function main(): Promise<void> {
+  console.log('verify-phase37-forge-service — Forge service + /api/forge/* routes (in process)\n');
+  const scratch = mkdtempSync(join(tmpdir(), 'agent-os-forge-svc-'));
+  const ws = join(scratch, 'ws');
+  mkdirSync(join(ws, 'src'), { recursive: true });
+  writeFileSync(join(ws, 'src', 'retry.ts'), 'export const MAX_RETRIES = 3;\nexport function retry() { return MAX_RETRIES; }\n');
+  writeFileSync(join(ws, 'src', 'config.ts'), 'export const enabled = true;\n');
+  writeFileSync(join(ws, 'README.md'), '# Forge service fixture\n\nA tiny repository used to compile a dataset.\n');
+  const stateDir = join(scratch, 'state');
+  const events: Array<{ type: string; payload: Record<string, unknown> }> = [];
+
+  const tokenizerJson = JSON.stringify({ version: '1.0', model: { type: 'BPE', vocab: { a: 0 } } });
+  const chatTemplate = '{% for m in messages %}{{ m.content }}{% endfor %}';
+  const writeModelFiles = (dir: string, weights: string): void => {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'tokenizer.json'), tokenizerJson);
+    writeFileSync(join(dir, 'chat_template.jinja'), chatTemplate);
+    writeFileSync(join(dir, 'adapter_model.safetensors'), weights);
+  };
+
+  /** In-process worker: telemetry, checkpoint, reload probe, done (with tokenizer + template saved). */
+  let blockNextRun = false;
+  const workerRunner: ForgeWorkerRunner = async ({ emit, emitLine, outputDir, signal }) => {
+    if (blockNextRun) {
+      blockNextRun = false;
+      await new Promise((r) => signal.addEventListener('abort', () => r(undefined), { once: true }));
+      return;
+    }
+    await new Promise((r) => setTimeout(r, 80));
+    emit({ step: 1, loss: 1.25, tokensPerSec: 900, memoryMb: 12_000 });
+    const ckpt = join(outputDir, 'checkpoints', 'checkpoint-1');
+    mkdirSync(ckpt, { recursive: true });
+    emitLine(JSON.stringify({ event: 'checkpoint', step: 1, path: ckpt }));
+    await new Promise((r) => setTimeout(r, 40));
+    emit({ step: 2, loss: 0.81, tokensPerSec: 950, memoryMb: 12_100 });
+    writeModelFiles(join(outputDir, 'adapter'), 'trained-weights');
+    emitLine(JSON.stringify({ event: 'reload_ok', sample: 'ok' }));
+    emitLine(JSON.stringify({ event: 'done', adapter_dir: join(outputDir, 'adapter') }));
+  };
+
+  const service = new ForgeService({
+    stateDir,
+    getTrustedSignerKeys: () => [APPROVER.pub],
+    hardwareProbeInput: {
+      platform: 'linux',
+      arch: 'x64',
+      totalRamMb: 65_536,
+      cpuModel: 'Test CPU',
+      gpus: [{ vendor: 'nvidia', model: 'RTX 4090', vramMb: 24_576, cudaAvailable: true }],
+      uvAvailable: true,
+    },
+    onEvent: (type, payload) => events.push({ type, payload }),
+    trainingWorkerRunner: workerRunner,
+    modelCallTimeoutMs: 10_000,
+  });
+  const host = await startHost(service, ws);
+  const port = host.port;
+  const model = await startModelServer();
+
+  const state: {
+    captureGrantId?: string;
+    datasetId?: string;
+    digest?: string;
+    trainGrantId?: string;
+    runId?: string;
+    baselineReportId?: string;
+    candidateReportId?: string;
+    baselineGenerationId?: string;
+    evalReportId?: string;
+    promotedGenerationId?: string;
+  } = {};
+
+  try {
+    await check('Guards: foreign Host/Origin 403 on GET, POST and SSE; hosted surface refused; workspace pinned; unknown route 404', async () => {
+      assert.equal((await api(port, 'GET', '/api/forge/hardware', undefined, { Host: 'evil.example.com' })).status, 403);
+      assert.equal((await api(port, 'POST', '/api/forge/capture-toggle', { enabled: true }, { Origin: 'https://evil.example.com' })).status, 403);
+      assert.equal((await api(port, 'GET', '/api/forge/runs/x/stream', undefined, { Origin: 'https://evil.example.com' })).status, 403);
+      host.surface.value = 'hosted';
+      const hosted = await api(port, 'GET', '/api/forge/hardware');
+      host.surface.value = 'local';
+      assert.equal(hosted.status, 403);
+      assert.equal(hosted.json.code, 'FORGE_HOSTED_DENIED');
+      const pinnedBody = await api(port, 'POST', '/api/forge/export-repo', { workspaceDir: scratch });
+      assert.equal(pinnedBody.status, 400);
+      assert.equal(pinnedBody.json.code, 'FORGE_WORKSPACE_PINNED');
+      const pinnedQuery = await api(port, 'GET', `/api/forge/datasets?workspaceDir=${encodeURIComponent(scratch)}`);
+      assert.equal(pinnedQuery.status, 400);
+      assert.equal(pinnedQuery.json.code, 'FORGE_WORKSPACE_PINNED');
+      assert.equal((await api(port, 'GET', `/api/forge/datasets?workspaceDir=${encodeURIComponent(ws)}`)).status, 200);
+      assert.equal((await api(port, 'GET', '/api/forge/nope')).status, 404);
+    });
+
+    await check('Hardware: fixed CUDA profile, local training supported, capture OFF by default, signer configured', async () => {
+      const hw = await api(port, 'GET', '/api/forge/hardware');
+      assert.equal(hw.status, 200);
+      assert.equal(hw.json.hardwareClass, 'nvidia-cuda');
+      assert.equal(hw.json.trainingSupport.localSupported, true);
+      assert.ok(hw.json.trainingSupport.supportedBackends.includes('unsloth-cuda'));
+      assert.equal(hw.json.trainingSupport.neverSilentCloudFallback, true);
+      assert.ok(['measured', 'estimated'].includes(hw.json.budgetSource));
+      assert.equal(hw.json.capture.enabled, false);
+      assert.equal(hw.json.trustedSignerConfigured, true);
+    });
+
+    await check('Capture: enable refused without a background-capture grant; explicit sources required; enable persists capture.json', async () => {
+      const noGrant = await api(port, 'POST', '/api/forge/capture-toggle', { enabled: true });
+      assert.equal(noGrant.status, 403);
+      assert.equal(noGrant.json.code, 'FORGE_CAPTURE_GRANT_REQUIRED');
+      const badToggle = await api(port, 'POST', '/api/forge/capture-toggle', { enabled: 'yes' });
+      assert.equal(badToggle.status, 400);
+      const noSources = await api(port, 'POST', '/api/forge/permissions', { purpose: 'background-capture', eligibleSources: [] });
+      assert.equal(noSources.status, 400);
+      const grant = await api(port, 'POST', '/api/forge/permissions', { purpose: 'background-capture', eligibleSources: ['*'] });
+      assert.equal(grant.status, 201, grant.text);
+      state.captureGrantId = grant.json.grant.grantId;
+      const on = await api(port, 'POST', '/api/forge/capture-toggle', { enabled: true, grantId: state.captureGrantId });
+      assert.equal(on.status, 200, on.text);
+      assert.equal(on.json.enabled, true);
+      const persisted = JSON.parse(readFileSync(join(ws, '.agent-os', 'forge', 'capture.json'), 'utf8')) as { enabled: boolean };
+      assert.equal(persisted.enabled, true);
+    });
+
+    await check('Capture hooks: undo → re-apply pairs into a DPO event; finalize, memory and skill events are captured', async () => {
+      const hooks = new ForgeCaptureHooks((e) => service.capture(e));
+      const diffA = 'diff --git a/src/retry.ts b/src/retry.ts\n-export const MAX_RETRIES = 3;\n+export const MAX_RETRIES = 30;\n';
+      const diffB = 'diff --git a/src/retry.ts b/src/retry.ts\n-export const MAX_RETRIES = 3;\n+export const MAX_RETRIES = 4;\n';
+      hooks.sandboxApplied({ taskId: 't1', undoId: 'u1', workspaceDir: ws, prompt: 'Raise the retry limit slightly', diff: diffA });
+      hooks.sandboxUndone('u1');
+      hooks.sandboxApplied({ taskId: 't1', undoId: 'u2', workspaceDir: ws, prompt: 'Raise the retry limit slightly', diff: diffB });
+      hooks.sandboxFinalized('t1');
+      hooks.memoryAdded({ workspaceDir: ws, entryId: 'm1', title: 'Retry policy', content: 'Retries are capped at four attempts for idempotent calls.' });
+      hooks.skillApproved({ workspaceDir: ws, proposalId: 'p1', skillSlug: 'retry-policy', rationale: 'Keeps retries bounded', ruleMarkdown: '- Cap retries at four.' });
+      assert.deepEqual(hooks.pendingCounts(), { applied: 0, undone: 0 });
+      const stats = await api(port, 'GET', '/api/forge/capture');
+      assert.equal(stats.status, 200);
+      assert.ok(stats.json.acceptedCount >= 3, `accepted ${stats.json.acceptedCount}`);
+      assert.ok(stats.json.queuedCount >= 3);
+    });
+
+    await check('Post-merge producer: merged commits land in the inbox; flush drains them into a capture-only dataset', async () => {
+      git(ws, ['init', '-q', '-b', 'main']);
+      git(ws, ['config', 'user.email', 'forge@example.invalid']);
+      git(ws, ['config', 'user.name', 'Forge Test']);
+      git(ws, ['config', 'commit.gpgsign', 'false']);
+      writeFileSync(join(ws, '.gitignore'), '.agent-os/\n');
+      git(ws, ['add', '-A']);
+      git(ws, ['commit', '-q', '-m', 'Initial fixture']);
+      git(ws, ['checkout', '-q', '-b', 'feature']);
+      writeFileSync(join(ws, 'src', 'config.ts'), 'export const enabled = true;\nexport const verbose = false;\n');
+      git(ws, ['commit', '-q', '-am', 'Add a verbose flag defaulting to off']);
+      git(ws, ['checkout', '-q', 'main']);
+      git(ws, ['merge', '-q', '--ff-only', 'feature']);
+      const result = capturePostMerge(ws) as { appended: number; reason: string };
+      assert.equal(result.appended, 1, JSON.stringify(result));
+      assert.ok(existsSync(join(ws, '.agent-os', 'forge', 'capture-inbox.jsonl')));
+
+      const flushed = await api(port, 'POST', '/api/forge/capture/flush', {});
+      assert.equal(flushed.status, 200, flushed.text);
+      assert.equal(flushed.json.drained.accepted, 1, JSON.stringify(flushed.json.drained));
+      assert.match(String(flushed.json.datasetId), /\S/);
+      assert.equal(flushed.json.capture.queuedCount, 0);
+
+      // Captured rows carry background-capture only: a data-bound training grant cannot use them.
+      const list = await api(port, 'GET', '/api/forge/datasets?page=1&page_size=100');
+      const captured = (list.json.data as Array<{ datasetId: string; manifestDigest: string }>).find((d) => d.datasetId === flushed.json.datasetId)!;
+      assert.ok(captured);
+      const g = await api(port, 'POST', '/api/forge/permissions', {
+        purpose: 'local-training',
+        eligibleSources: ['*'],
+        datasetId: captured.datasetId,
+        manifestDigest: captured.manifestDigest,
+      });
+      assert.equal(g.status, 201, g.text);
+      const train = await api(port, 'POST', '/api/forge/train', {
+        datasetId: captured.datasetId,
+        manifestDigest: captured.manifestDigest,
+        grantId: g.json.grant.grantId,
+        baseModel: 'Qwen/Qwen3-8B',
+      });
+      if (train.status === 202) {
+        const done = await readSse(port, `/api/forge/runs/${train.json.run.runId}/stream`);
+        const end = done.find((e) => e.event === 'end');
+        assert.equal(end?.data.status, 'failed');
+        const run = await api(port, 'GET', `/api/forge/runs/${train.json.run.runId}`);
+        assert.match(String(run.json.run.error), /no train-split SFT rows permitted|FORGE_DATASET_EMPTY/);
+      } else {
+        assert.equal(train.json.code, 'FORGE_DATASET_EMPTY', train.text);
+      }
+      await api(port, 'POST', `/api/forge/permissions/${g.json.grant.grantId}/revoke`, {});
+      const off = await api(port, 'POST', '/api/forge/capture-toggle', { enabled: false });
+      assert.equal(off.json.enabled, false);
+      assert.equal(capturePostMerge(ws).reason, 'capture disabled');
+    });
+
+    await check('Datasets: compile from repo, paginate, permit uses (explicit approval re-digests), invalid uses refused', async () => {
+      const compiled = await api(port, 'POST', '/api/forge/export-repo', { datasetId: 'ds_repo', formats: ['sft'] });
+      assert.equal(compiled.status, 201, compiled.text);
+      assert.ok(compiled.json.rowCounts.sft > 0);
+      const page1 = await api(port, 'GET', '/api/forge/datasets?page=1&page_size=1');
+      assert.equal(page1.json.page_size, 1);
+      assert.equal(page1.json.data.length, 1);
+      assert.ok(page1.json.total >= 2);
+      const badUse = await api(port, 'POST', '/api/forge/datasets/ds_repo/permit', { manifestDigest: compiled.json.manifestDigest, uses: ['provider-reuse'] });
+      assert.equal(badUse.status, 400);
+      assert.equal(badUse.json.code, 'FORGE_INVALID_DATASET_USE');
+      const staleDigest = await api(port, 'POST', '/api/forge/datasets/ds_repo/permit', { manifestDigest: 'f'.repeat(64), uses: ['local-training'] });
+      assert.ok(staleDigest.status >= 400 && staleDigest.status < 500, staleDigest.text);
+      const permitted = await api(port, 'POST', '/api/forge/datasets/ds_repo/permit', {
+        manifestDigest: compiled.json.manifestDigest,
+        uses: ['local-training', 'notebook-export'],
+      });
+      assert.equal(permitted.status, 200, permitted.text);
+      assert.notEqual(permitted.json.manifestDigest, compiled.json.manifestDigest);
+      assert.equal(permitted.json.previousDigest, compiled.json.manifestDigest);
+      assert.ok(permitted.json.rowCount > 0);
+      state.datasetId = 'ds_repo';
+      state.digest = permitted.json.manifestDigest;
+    });
+
+    await check('Notebooks: synthetic export downloads with digest header; dataset export needs a bound notebook-export grant; traversal refused', async () => {
+      const syn = await api(port, 'POST', '/api/forge/notebook', { target: 'colab', baseModel: 'Qwen/Qwen3-8B', recipe: 'sft-qlora' });
+      assert.equal(syn.status, 201, syn.text);
+      assert.equal(syn.json.mode, 'synthetic');
+      assert.match(syn.json.downloadPath, /^\/api\/forge\/notebooks\//);
+      const dl = await api(port, 'GET', syn.json.downloadPath);
+      assert.equal(dl.status, 200);
+      assert.match(String(dl.headers['content-type']), /application\/x-ipynb\+json/);
+      assert.match(String(dl.headers['content-disposition']), /^attachment;/);
+      assert.equal(dl.headers['x-agent-os-sha256'], createHash('sha256').update(dl.text).digest('hex'));
+      assert.equal(JSON.parse(dl.text).nbformat, 4);
+      const traversal = await api(port, 'GET', '/api/forge/notebooks/..%2F..%2Fstate%2Fpermissions.json');
+      assert.ok(traversal.status === 400 || traversal.status === 404, `traversal status ${traversal.status}`);
+      const malformed = await api(port, 'GET', '/api/forge/notebooks/%E0%A4%A');
+      assert.equal(malformed.status, 400, malformed.text);
+      const badJson = await new Promise<number>((resolveReq, rejectReq) => {
+        const r = httpRequest({ host: '127.0.0.1', port, path: '/api/forge/tune', method: 'POST', headers: { 'Content-Type': 'application/json' } }, (res) => {
+          res.resume();
+          resolveReq(res.statusCode ?? 0);
+        });
+        r.on('error', rejectReq);
+        r.end('{not json');
+      });
+      assert.equal(badJson, 400);
+
+      const denied = await api(port, 'POST', '/api/forge/notebook', {
+        target: 'colab',
+        baseModel: 'Qwen/Qwen3-8B',
+        recipe: 'sft-qlora',
+        mode: 'dataset',
+        datasetId: state.datasetId,
+        manifestDigest: state.digest,
+        grantId: 'grant-does-not-exist',
+      });
+      assert.equal(denied.status, 403, denied.text);
+      assert.equal(denied.json.code, 'FORGE_EXPORT_PERMISSION_REQUIRED');
+      const nbGrant = await api(port, 'POST', '/api/forge/permissions', {
+        purpose: 'notebook-export',
+        eligibleSources: ['*'],
+        datasetId: state.datasetId,
+        manifestDigest: state.digest,
+      });
+      assert.equal(nbGrant.status, 201, nbGrant.text);
+      const ok = await api(port, 'POST', '/api/forge/notebook', {
+        target: 'kaggle',
+        baseModel: 'Qwen/Qwen3-8B',
+        recipe: 'sft-qlora',
+        mode: 'dataset',
+        datasetId: state.datasetId,
+        manifestDigest: state.digest,
+        grantId: nbGrant.json.grant.grantId,
+      });
+      assert.equal(ok.status, 201, ok.text);
+      assert.ok(ok.json.rowCount > 0);
+    });
+
+    await check('Tune / quantize: profile digest is stable; unsupported quant and over-budget plans are refused', async () => {
+      const t1 = await api(port, 'POST', '/api/forge/tune', { modelId: 'Qwen/Qwen3-8B', backend: 'llama-server', quant: 'Q4_K_M', contextTokens: 8192, paramsBillions: 8 });
+      assert.equal(t1.status, 200, t1.text);
+      assert.match(t1.json.profile.profileDigest, /^[0-9a-f]{64}$/);
+      const t2 = await api(port, 'POST', '/api/forge/tune', { modelId: 'Qwen/Qwen3-8B', backend: 'llama-server', quant: 'Q4_K_M', contextTokens: 8192, paramsBillions: 8 });
+      assert.equal(t2.json.profile.profileDigest, t1.json.profile.profileDigest);
+      const list = await api(port, 'GET', '/api/forge/tune');
+      assert.equal(list.json.profiles.length, 1);
+      const badQuant = await api(port, 'POST', '/api/forge/tune', { modelId: 'Qwen/Qwen3-8B', quant: 'Q2_FAKE' });
+      assert.equal(badQuant.status, 400);
+      const fits = await api(port, 'POST', '/api/forge/quantize', { modelId: 'Qwen/Qwen3-1.7B', quant: 'IQ4_XS', paramsBillions: 1.7, contextTokens: 2048 });
+      assert.equal(fits.status, 200, fits.text);
+      assert.equal(fits.json.plan.fits, true);
+      const over = await api(port, 'POST', '/api/forge/quantize', { modelId: 'Llama-405B', quant: 'BF16', paramsBillions: 405, contextTokens: 32_768 });
+      assert.equal(over.status, 400);
+      assert.equal(over.json.ok, false);
+      assert.equal(over.json.plan.fits, false);
+    });
+
+    await check('Qualify: non-loopback refused; live 20-task benchmark against loopback servers stores digest-verified reports', async () => {
+      const remote = await api(port, 'POST', '/api/forge/qualify', { baseUrl: 'http://example.com:8080', backend: 'llama-server', model: 'x' });
+      assert.equal(remote.status, 400);
+      assert.equal(remote.json.code, 'LOCAL_MODEL_LOOPBACK_ONLY');
+      const baseline = await api(port, 'POST', '/api/forge/qualify', { baseUrl: model.baseUrl, backend: 'llama-server', model: 'baseline-model' });
+      assert.equal(baseline.status, 200, baseline.text);
+      assert.match(baseline.json.reportId, /^qr_[0-9a-f]{24}$/);
+      assert.equal(baseline.json.report.totalTasks, 20);
+      assert.equal(baseline.json.report.passedTasks, 20);
+      assert.equal(baseline.json.report.qualifiedForAutonomousWorktrees, true);
+      const candidate = await api(port, 'POST', '/api/forge/qualify', { baseUrl: model.baseUrl, backend: 'llama-server', model: 'candidate-model' });
+      assert.equal(candidate.status, 200, candidate.text);
+      state.baselineReportId = baseline.json.reportId;
+      state.candidateReportId = candidate.json.reportId;
+      const quals = await api(port, 'GET', '/api/forge/qualifications');
+      assert.equal(quals.json.total, 2);
+      // A stored report that is edited on disk no longer verifies.
+      const file = join(stateDir, 'qualification-reports', `${candidate.json.reportId}.json`);
+      const original = readFileSync(file, 'utf8');
+      const tampered = original.replace(/"passedTasks": 20/, '"passedTasks": 19');
+      assert.notEqual(tampered, original);
+      writeFileSync(file, tampered);
+      assert.throws(() => service.qualificationStore.get(candidate.json.reportId));
+      writeFileSync(file, original);
+    });
+
+    await check('Training: grant pins enforced; run streams snapshot → updates → end over SSE; cancel stops a running worker', async () => {
+      const pinned = await api(port, 'POST', '/api/forge/permissions', {
+        purpose: 'local-training',
+        eligibleSources: ['*'],
+        datasetId: state.datasetId,
+        manifestDigest: state.digest,
+        baseModel: 'Qwen/Qwen3-8B',
+        recipe: 'sft-lora',
+      });
+      assert.equal(pinned.status, 201, pinned.text);
+      state.trainGrantId = pinned.json.grant.grantId;
+      const body = { datasetId: state.datasetId, manifestDigest: state.digest, grantId: state.trainGrantId, backend: 'unsloth-cuda' };
+      const wrongModel = await api(port, 'POST', '/api/forge/train', { ...body, baseModel: 'Qwen/Qwen3-32B', hyperparams: { method: 'LoRA' } });
+      assert.equal(wrongModel.status, 403, wrongModel.text);
+      const wrongRecipe = await api(port, 'POST', '/api/forge/train', { ...body, baseModel: 'Qwen/Qwen3-8B', hyperparams: { method: 'QLoRA' } });
+      assert.equal(wrongRecipe.status, 403, wrongRecipe.text);
+      const notebookOnly = await api(port, 'POST', '/api/forge/train', { ...body, backend: 'mlx-lora', baseModel: 'Qwen/Qwen3-8B', hyperparams: { method: 'LoRA' } });
+      assert.equal(notebookOnly.status, 400);
+      assert.equal(notebookOnly.json.code, 'FORGE_UNSUPPORTED_BACKEND');
+
+      const started = await api(port, 'POST', '/api/forge/train', { ...body, baseModel: 'Qwen/Qwen3-8B', hyperparams: { method: 'LoRA', epochs: 1 } });
+      assert.equal(started.status, 202, started.text);
+      state.runId = started.json.run.runId;
+      const sse = await readSse(port, `/api/forge/runs/${state.runId}/stream`);
+      assert.equal(sse[0]?.event, 'snapshot');
+      assert.ok(sse.some((e) => e.event === 'update'));
+      const end = sse.find((e) => e.event === 'end');
+      assert.equal(end?.data.status, 'completed', JSON.stringify(sse.map((e) => [e.event, e.data.status, e.data.error])));
+      const run = await api(port, 'GET', `/api/forge/runs/${state.runId}`);
+      assert.equal(run.json.run.status, 'completed');
+      assert.equal(run.json.run.telemetry.length, 2);
+      assert.equal(run.json.artifact.kind, 'adapter');
+      assert.match(run.json.artifact.artifactDigest, /^[0-9a-f]{64}$/);
+      // A terminal run's stream sends snapshot + end immediately.
+      const replay = await readSse(port, `/api/forge/runs/${state.runId}/stream`);
+      assert.deepEqual(replay.map((e) => e.event), ['snapshot', 'end']);
+      const runs = await api(port, 'GET', '/api/forge/runs?page=1&page_size=10');
+      assert.ok(runs.json.data.some((r: { runId: string }) => r.runId === state.runId));
+      assert.ok(events.some((e) => e.type === 'forge:run_update'));
+
+      blockNextRun = true;
+      const blocking = await api(port, 'POST', '/api/forge/train', { ...body, baseModel: 'Qwen/Qwen3-8B', hyperparams: { method: 'LoRA' } });
+      assert.equal(blocking.status, 202, blocking.text);
+      const blockingId = blocking.json.run.runId as string;
+      for (let i = 0; i < 50; i++) {
+        const r = await api(port, 'GET', `/api/forge/runs/${blockingId}`);
+        if (r.json.run.status === 'running') break;
+        await new Promise((r2) => setTimeout(r2, 20));
+      }
+      const cancelled = await api(port, 'POST', `/api/forge/runs/${blockingId}/cancel`, {});
+      assert.equal(cancelled.status, 200);
+      assert.ok(['cancelling', 'cancelled'].includes(cancelled.json.run.status));
+      await service.supervisor.waitForRun(blockingId);
+      const after = await api(port, 'GET', `/api/forge/runs/${blockingId}`);
+      assert.equal(after.json.run.status, 'cancelled');
+      assert.equal(after.json.run.workerTerminated, true);
+      assert.equal((await api(port, 'POST', '/api/forge/runs/run-unknown/cancel', {})).status, 404);
+    });
+
+    await check('SelfForge: freeze baseline (first freeze needs no receipt; held-out prompts excluded from capture)', async () => {
+      const noBaseline = await api(port, 'POST', `/api/forge/runs/${state.runId}/promote`, { evalReportId: 'ev_x', profileModelId: 'Qwen/Qwen3-8B', preview: true });
+      assert.ok(noBaseline.status >= 400, noBaseline.text);
+      const baselineDir = join(scratch, 'baseline-model');
+      writeModelFiles(baselineDir, 'baseline-weights');
+      const relative = await api(port, 'POST', '/api/forge/baseline/freeze', { baselineModelDir: 'baseline-model', profileModelId: 'Qwen/Qwen3-8B', suite: SUITE });
+      assert.equal(relative.status, 400);
+      const missingProfile = await api(port, 'POST', '/api/forge/baseline/freeze', { baselineModelDir: baselineDir, profileModelId: 'nope', suite: SUITE });
+      assert.equal(missingProfile.status, 404);
+      const preview = await api(port, 'POST', '/api/forge/baseline/freeze', { baselineModelDir: baselineDir, profileModelId: 'Qwen/Qwen3-8B', suite: SUITE, preview: true });
+      assert.equal(preview.status, 200, preview.text);
+      assert.equal(preview.json.termsDigest, null);
+      const frozen = await api(port, 'POST', '/api/forge/baseline/freeze', { baselineModelDir: baselineDir, profileModelId: 'Qwen/Qwen3-8B', suite: SUITE });
+      assert.equal(frozen.status, 200, frozen.text);
+      state.baselineGenerationId = frozen.json.generation.generationId;
+      const summary = await api(port, 'GET', '/api/forge/selfforge');
+      assert.equal(summary.json.baselineFrozen, true);
+      assert.equal(summary.json.activeGeneration.generationId, state.baselineGenerationId);
+
+      // A re-freeze now replaces an active generation: terms + a signed receipt are required.
+      const refreezePreview = await api(port, 'POST', '/api/forge/baseline/freeze', { baselineModelDir: baselineDir, profileModelId: 'Qwen/Qwen3-8B', suite: SUITE, preview: true });
+      assert.match(String(refreezePreview.json.termsDigest), /^[0-9a-f]{64}$/);
+      const refreezeNoReceipt = await api(port, 'POST', '/api/forge/baseline/freeze', { baselineModelDir: baselineDir, profileModelId: 'Qwen/Qwen3-8B', suite: SUITE });
+      assert.ok(refreezeNoReceipt.status >= 400, refreezeNoReceipt.text);
+
+      // Held-out prompts never enter capture.
+      await api(port, 'POST', '/api/forge/capture-toggle', { enabled: true, grantId: state.captureGrantId });
+      const before = (await api(port, 'GET', '/api/forge/capture')).json;
+      service.capture({ workspaceDir: ws, sourceId: 'memory:heldout', kind: 'memory_update', prompt: SUITE.cases[0]!.prompt, chosen: 'Fredville', outcomePassed: true });
+      const flushed = await api(port, 'POST', '/api/forge/capture/flush', {});
+      assert.equal(flushed.status, 200, flushed.text);
+      assert.equal(flushed.json.capture.heldOutExcludedCount, before.heldOutExcludedCount + 1);
+      assert.equal(flushed.json.datasetId, null);
+      await api(port, 'POST', '/api/forge/capture-toggle', { enabled: false });
+    });
+
+    await check('SelfForge: server-side evaluation; client reports refused; qualification report must match the endpoint model', async () => {
+      const mismatch = await api(port, 'POST', `/api/forge/runs/${state.runId}/evaluate`, {
+        backend: 'llama-server',
+        candidateBaseUrl: model.baseUrl,
+        candidateModel: 'candidate-model',
+        candidateQualificationReportId: state.baselineReportId,
+        baselineBaseUrl: model.baseUrl,
+        baselineModel: 'baseline-model',
+        baselineQualificationReportId: state.baselineReportId,
+      });
+      assert.equal(mismatch.status, 409, mismatch.text);
+      assert.equal(mismatch.json.code, 'FORGE_QUALIFICATION_REPORT_MISMATCH');
+      const evaluated = await api(port, 'POST', `/api/forge/runs/${state.runId}/evaluate`, {
+        backend: 'llama-server',
+        candidateBaseUrl: model.baseUrl,
+        candidateModel: 'candidate-model',
+        candidateQualificationReportId: state.candidateReportId,
+        baselineBaseUrl: model.baseUrl,
+        baselineModel: 'baseline-model',
+        baselineQualificationReportId: state.baselineReportId,
+      });
+      assert.equal(evaluated.status, 200, evaluated.text);
+      assert.match(evaluated.json.evalReportId, /^ev_/);
+      assert.equal(evaluated.json.report.harness.engine, 'runAbEvalSuite');
+      state.evalReportId = evaluated.json.evalReportId;
+      for (const field of ['evalReport', 'report', 'generationId', 'artifactDigest']) {
+        const refused = await api(port, 'POST', `/api/forge/runs/${state.runId}/promote`, {
+          evalReportId: state.evalReportId,
+          profileModelId: 'Qwen/Qwen3-8B',
+          preview: true,
+          [field]: field === 'generationId' ? state.baselineGenerationId : { forged: true },
+        });
+        assert.equal(refused.status, 400, `${field}: ${refused.text}`);
+        assert.equal(refused.json.code, 'EVAL_CLIENT_REPORT_REFUSED');
+      }
+    });
+
+    await check('SelfForge: gate preview → signed receipt → promote; receipt replay refused; rollback needs its own receipt', async () => {
+      const promoteBody = { evalReportId: state.evalReportId, profileModelId: 'Qwen/Qwen3-8B' };
+      const preview = await api(port, 'POST', `/api/forge/runs/${state.runId}/promote`, { ...promoteBody, preview: true });
+      assert.equal(preview.status, 200, preview.text);
+      assert.equal(preview.json.verdict.eligible, true, JSON.stringify(preview.json.verdict.reasons));
+      assert.match(preview.json.termsDigest, /^[0-9a-f]{64}$/);
+      assert.equal(preview.json.terms.action, 'promote');
+      assert.equal(preview.json.terms.evalReportId, state.evalReportId);
+
+      const unsigned = await api(port, 'POST', `/api/forge/runs/${state.runId}/promote`, promoteBody);
+      assert.ok(unsigned.status >= 400, unsigned.text);
+      assert.equal(unsigned.json.code, 'DECISION_RECEIPT_REQUIRED');
+      const wrongTerms = await api(port, 'POST', `/api/forge/runs/${state.runId}/promote`, { ...promoteBody, decisionReceipt: sign('0'.repeat(64)) });
+      assert.ok(wrongTerms.status >= 400, wrongTerms.text);
+
+      const receipt = sign(preview.json.termsDigest);
+      const promoted = await api(port, 'POST', `/api/forge/runs/${state.runId}/promote`, { ...promoteBody, decisionReceipt: receipt });
+      assert.equal(promoted.status, 200, promoted.text);
+      state.promotedGenerationId = promoted.json.generation.generationId;
+      assert.equal(promoted.json.generation.source, 'promotion');
+      assert.equal(promoted.json.generation.runId, state.runId);
+      const replay = await api(port, 'POST', `/api/forge/runs/${state.runId}/promote`, { ...promoteBody, decisionReceipt: receipt });
+      assert.ok(replay.status >= 400, replay.text);
+
+      const rbPreview = await api(port, 'POST', '/api/forge/rollback', { targetGenerationId: state.baselineGenerationId, preview: true });
+      assert.equal(rbPreview.status, 200, rbPreview.text);
+      assert.equal(rbPreview.json.terms.action, 'rollback');
+      const rbUnsigned = await api(port, 'POST', '/api/forge/rollback', { targetGenerationId: state.baselineGenerationId });
+      assert.ok(rbUnsigned.status >= 400);
+      const rolled = await api(port, 'POST', '/api/forge/rollback', { targetGenerationId: state.baselineGenerationId, decisionReceipt: sign(rbPreview.json.termsDigest) });
+      assert.equal(rolled.status, 200, rolled.text);
+      const summary = await api(port, 'GET', '/api/forge/selfforge');
+      assert.equal(summary.json.activeGeneration.generationId, state.baselineGenerationId);
+      assert.ok(summary.json.generationHistory.length >= 2);
+      assert.ok(events.some((e) => e.type === 'forge:generation_promoted'));
+      assert.ok(events.some((e) => e.type === 'forge:generation_rolled_back'));
+    });
+
+    await check('Grants: revoke + withdraw data removes rows and flags generations trained on the dataset; foreign grant id 404', async () => {
+      assert.equal((await api(port, 'POST', '/api/forge/permissions/grant-nope/revoke', {})).status, 404);
+      const revoked = await api(port, 'POST', `/api/forge/permissions/${state.trainGrantId}/revoke`, { reason: 'owner_withdrew', withdrawData: true });
+      assert.equal(revoked.status, 200, revoked.text);
+      assert.ok(revoked.json.grant.revokedAt);
+      assert.ok(revoked.json.affectedDatasetIds.includes(state.datasetId), JSON.stringify(revoked.json.affectedDatasetIds));
+      assert.ok(revoked.json.flaggedGenerationIds.includes(state.promotedGenerationId), JSON.stringify(revoked.json.flaggedGenerationIds));
+      const summary = await api(port, 'GET', '/api/forge/selfforge');
+      const flagged = (summary.json.generationHistory as Array<{ generationId: string; reviewStatus: string }>).find((g) => g.generationId === state.promotedGenerationId);
+      assert.equal(flagged?.reviewStatus, 'review_required');
+      const again = await api(port, 'POST', '/api/forge/train', {
+        datasetId: state.datasetId,
+        manifestDigest: state.digest,
+        grantId: state.trainGrantId,
+        baseModel: 'Qwen/Qwen3-8B',
+        backend: 'unsloth-cuda',
+        hyperparams: { method: 'LoRA' },
+      });
+      assert.equal(again.status, 403, again.text);
+    });
+
+    await check('Permission store: grants issued and revoked by another process (CLI) are seen without a restart', async () => {
+      const other = new ForgeService({ stateDir, getTrustedSignerKeys: () => [APPROVER.pub] });
+      try {
+        const g = other.issueGrant(ws, { purpose: 'background-capture', eligibleSources: ['memory'] });
+        const listed = await api(port, 'GET', '/api/forge/permissions?page=1&page_size=100');
+        assert.ok(listed.json.data.some((x: { grantId: string }) => x.grantId === g.grantId));
+        other.revokeGrant(ws, g.grantId, { reason: 'cli' });
+        assert.equal(service.permissionStore.getGrant(g.grantId)?.revokedAt !== undefined, true);
+      } finally {
+        await other.shutdown();
+      }
+    });
+  } finally {
+    await host.close();
+    await model.close();
+    await service.shutdown();
+    rmSync(scratch, { recursive: true, force: true, maxRetries: 5 });
+  }
+
+  console.log(`\nverify-phase37-forge-service: ${passed} passed, ${failed} failed`);
+  if (failed > 0) process.exit(1);
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
