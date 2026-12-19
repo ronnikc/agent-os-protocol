@@ -9,6 +9,39 @@
 
 export const NEWS_POSTS = [
   {
+    version: '5.3.0',
+    slug: 'v5.3.0',
+    date: '2026-12-19',
+    phase: 'Sprint 37.3.0 — Zero-Credential Isolation, Unified 3-Controller Target Plane, Live Viewport, Forge Tuning, macOS DMG Signing Fix & 139×139×30 Catalog',
+    category: 'minor',
+    badge: 'Minor Release',
+    headline: 'Agent OS Protocol v5.3.0: Zero-Credential Proxy, Unified Computer/Browser/Terminal Controllers, Live Viewport, macOS DMG Fix & 139×139×30 Roster',
+    summary:
+      'v5.3.0 delivers Sprint 37.3.0 of Phase 37 (#677–#680): ships the loopback CredentialIsolatingProxy with zero-credential sandbox environment scrubbing (38 shared TS/Rust vectors), hardened Linux bwrap and macOS Seatbelt OS sandboxes, an HTTPS/mTLS NOCA/OpenShell adapter, the unified Computer/Browser/Terminal controller plane with server-minted grants and persistent Kill, the Live Viewport UI with global Take Over shortcuts (Ctrl+Shift+T/Y) and WCAG AA light theme, expanded Forge inference tuning settings, the macOS DMG sign-before-package fix, and the symmetrical 139 × 139 × 30 catalog.',
+    whyItMatters:
+      'Sandboxed agents never see raw API keys, GitHub tokens, or wallet secrets—they receive short-lived scoped proxy tokens revoked at turn end—while human operators can take over or kill any Computer, Browser, or Terminal session globally from any Workbench screen with persistent fail-closed state.',
+    highlights: [
+      {
+        title: 'Upgrade Steps & Breaking Changes (#680)',
+        body: 'Controller sessions now issue server-minted grantIds (client-chosen freshGrantId is refused), and Lite mode requires server POST /session/:id/confirm (client humanConfirmed removed). Unconfigured Docker/NOCA backends and the computer driver refuse with 501 instead of falling back to the host. Terminal controller commands run shell-less from AGENT_OS_CONTROLLER_TERMINAL_ALLOWLIST inside the session root. CredentialIsolatingProxy injects credentials only over exact HTTPS origins (plain HTTP requires loopback opt-in). Forge q8_0/q4_0 KV cache now requires flashAttention: true.',
+      },
+      {
+        title: 'Zero-Credential Proxy, Shared TS/Rust Env Scrubbing & NOCA Adapter (#677, #680)',
+        body: 'Adds CredentialIsolatingProxy (@agent-os/local-sandbox) with per-turn scoped tokens, exact-origin HTTPS injection, optional POSIX 0600 unix socket, and redacted audit/export. Shared sandbox-env-secrets.ts enforces zero-secret spawn checks (SANDBOX_CREDENTIAL_LEAK_BLOCKED) validated against 38 shared TS/Rust conformance vectors. Linux bwrap applies --clearenv and .env masking; macOS Seatbelt denies override workspace allow rules. NocaOpenShellAdapter provides HTTPS/mTLS dispatch with IP-parsed SSRF guards, hash-chained audit, and discard-after-kill.',
+      },
+      {
+        title: 'Unified 3-Controller Plane, Live Viewport & 139×139×30 Catalog (#678, #679, #680)',
+        body: 'UnifiedTargetControllerManager (@agent-os/browser-tools) unifies Computer, Browser, and Terminal controllers across Native, Codex, and Lite modes with trusted-signer full-action DecisionReceipts, process-tree termination, persistent Kill surviving restart, and paginated audit replay. Live Viewport (Workbench) adds global Take Over on Ctrl+Shift+T/Y, an always-available emergency bar, and WCAG AA light-theme contrast. Expands catalog symmetrically to 139 agents × 139 skills × 30 presets (noca-isolated-computer-use-squad).',
+      },
+      {
+        title: 'macOS DMG Sign-Before-Package Fix (#678) & Forge Tuning Settings (#677)',
+        body: 'release-desktop.yml now builds the .app bundle first, ad-hoc signs every bundled Mach-O binary and the .app, verifies codesign --verify --deep --strict, then packages the DMG with retries—fixing the macOS "is damaged" Gatekeeper error. Forge adds kvCacheQuant, gpuLayers, flashAttention, minP, systemPrompt, and chatTemplateOverride. Known limitations: no real OS accessibility driver, CDP transport, Docker or NOCA backend is wired to the Panel yet (501 / recorded_only); terminal allowlist is a guardrail, not a sandbox; Windows sandbox reports network unrestricted with no file masks.',
+      },
+    ],
+    verifyCmd: 'npm run verify-phase37-noca-proxy && npm run verify-phase37-noca-hardening && npm run verify-phase37-noca-controllers && npm run verify-phase37-noca-isolation',
+    tags: ['v5.3.0', 'Isolation', 'Zero-Credential', 'NOCA', 'Sandbox', 'Controllers', 'Live Viewport', 'macOS', 'Security'],
+  },
+  {
     version: '5.2.0',
     slug: 'v5.2.0',
     date: '2026-12-19',
