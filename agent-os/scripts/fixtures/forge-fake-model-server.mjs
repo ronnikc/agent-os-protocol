@@ -13,6 +13,10 @@
  *   POST /__unlisten           -> stops listening but keeps the process alive (port hand-off test)
  *   GET  /__stats              -> { pid, chatCompletions } (lets a suite see which process answered)
  * Point AGENT_OS_FORGE_MODEL_SERVER_BIN at this file (it is run with the current Node binary).
+ *
+ * Env: FORGE_FAKE_REUSEPORT=1 listens with SO_REUSEPORT (Node `reusePort`, Linux / FreeBSD; exits 4
+ * where the platform does not support it), like a server binary that sets it, so a same-uid
+ * process can co-bind the port. FORGE_FAKE_ANNOUNCE=1 writes `listening <pid>` to stdout once bound.
  */
 
 import { createServer } from 'node:http';
@@ -91,7 +95,15 @@ server.on('error', (err) => {
   process.stderr.write(`fake-model-server: ${err.code ?? err.message}\n`);
   process.exit(3);
 });
-server.listen(port, host);
+const reusePort = process.env.FORGE_FAKE_REUSEPORT === '1';
+try {
+  server.listen({ port, host, ...(reusePort ? { reusePort: true } : {}) }, () => {
+    if (process.env.FORGE_FAKE_ANNOUNCE === '1') process.stdout.write(`listening ${process.pid}\n`);
+  });
+} catch (err) {
+  process.stderr.write(`fake-model-server: ${err.code ?? err.message}\n`);
+  process.exit(4);
+}
 
 const stop = () => server.close(() => process.exit(0));
 process.on('SIGTERM', stop);

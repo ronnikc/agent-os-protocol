@@ -34,17 +34,21 @@ import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
-import { createServer } from 'node:net';
+import { connect as netConnect, createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
+  ManagedModelServerLedgerStore,
   ManagedModelServerSupervisor,
   WINDOWS_PORT_OWNER_SCRIPT,
   WINDOWS_PROCESS_IDENTITY_SCRIPT,
+  managedModelServerLedgerDir,
   parseDarwinPsIdentity,
   parseNetstatListeners,
+  parseProcNetTcpListeners,
   parseWindowsProcessIdentity,
   proveLoopbackPortOwnership,
+  readManagedModelServerLedger,
   readProcessIdentity,
   type ManagedModelServerLedger,
   type ProcessCommandResult,
@@ -466,6 +470,104 @@ async function main(): Promise<void> {
       }
     });
 
+    await check('procfs port proof: tcp6 [::] and ::ffff:127.0.0.1 listeners count, ::1 does not; accepted sockets only with includeAccepted', async () => {
+      const port = 8080; // 1F90
+      const hdr = '  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n';
+      const row = (local: string, remote: string, st: string, inode: string) =>
+        `   0: ${local} ${remote} ${st} 00000000:00000000 00:00000000 00000000  1000        0 ${inode} 1 0000000000000000 100 0 0 10 0\n`;
+      const v4 =
+        hdr +
+        row('0100007F:1F90', '00000000:0000', '0A', '111') + // 127.0.0.1 LISTEN
+        row('0100007F:1F90', '0100007F:C350', '01', '112') + // accepted, held
+        row('0100007F:1F90', '0100007F:C351', '06', '0') + // TIME_WAIT (no inode)
+        row('0100007F:C350', '0100007F:1F90', '01', '113') + // our client side: other local port
+        row('0101A8C0:1F90', '00000000:0000', '0A', '114'); // 192.168.1.1: cannot take a 127.0.0.1 connection
+      const v6 =
+        hdr +
+        row('00000000000000000000000000000000:1F90', '00000000000000000000000000000000:0000', '0A', '221') + // [::]
+        row('0000000000000000FFFF00000100007F:1F90', '00000000000000000000000000000000:0000', '0A', '222') + // ::ffff:127.0.0.1
+        row('00000000000000000000000001000000:1F90', '00000000000000000000000000000000:0000', '0A', '223'); // ::1
+      assert.deepEqual([...parseProcNetTcpListeners(v4, port)].sort(), ['111']);
+      assert.deepEqual([...parseProcNetTcpListeners(v4, port, { v6Text: v6 })].sort(), ['111', '221', '222']);
+      assert.deepEqual([...parseProcNetTcpListeners(v4, port, { v6Text: v6, includeAccepted: true })].sort(), ['111', '112', '221', '222']);
+    });
+
+    if (IS_LINUX) {
+      await check('Linux: SO_REUSEPORT co-listener is foreign while bound, and still foreign through a connection it accepted after dropping its listener', async () => {
+        const reuse = await new Promise<string | null>((res) => {
+          const a = createServer();
+          a.once('error', (e) => res(e.message));
+          try {
+            a.listen({ port: 0, host: '127.0.0.1', reusePort: true }, () => a.close(() => res(null)));
+          } catch (e) {
+            res(e instanceof Error ? e.message : String(e));
+          }
+        });
+        if (reuse) {
+          console.log(`    (skipped: SO_REUSEPORT unavailable here: ${reuse})`);
+          return;
+        }
+        const sup = new ManagedModelServerSupervisor({ binaryPath: FAKE_SERVER, startupTimeoutMs: 20_000, passEnv: ['FORGE_FAKE_REUSEPORT'] });
+        const sockets: Socket[] = [];
+        let co: ChildProcess | undefined;
+        try {
+          process.env.FORGE_FAKE_REUSEPORT = '1';
+          let started;
+          try {
+            started = await sup.start({ modelPath: modelFile, modelId: 'tiny', artifactDigest: modelSha, artifactKind: 'file' });
+          } finally {
+            delete process.env.FORGE_FAKE_REUSEPORT;
+          }
+          const rec = await started.ready;
+          assert.equal((await sup.proveListenerOwnership(rec.serverId)).status, 'owned');
+          // Co-listener: binds the child's port with SO_REUSEPORT, accepts ONE connection, then closes
+          // its listening socket but keeps the accepted connection (it is the one answering).
+          const coSrc =
+            "const net=require('net');const port=Number(process.argv[process.argv.length-1]);" +
+            "const srv=net.createServer((s)=>{s.on('error',()=>{});if(srv.listening){srv.close();process.stdout.write('accepted\\n');}});" +
+            "srv.listen({port,host:'127.0.0.1',reusePort:true},()=>process.stdout.write('listening\\n'));setInterval(()=>{},1e6);";
+          co = spawn(NODE, ['-e', coSrc, String(rec.port)], { stdio: ['ignore', 'pipe', 'inherit'] });
+          let coOut = '';
+          co.stdout!.on('data', (d: Buffer) => {
+            coOut += d.toString('utf8');
+          });
+          assert.ok(await waitFor(() => coOut.includes('listening'), 10_000), 'co-listener bound the managed port (SO_REUSEPORT)');
+          const whileBound = await sup.proveListenerOwnership(rec.serverId);
+          assert.equal(whileBound.status, 'foreign', JSON.stringify(whileBound));
+          // Connect until the kernel hands one connection to the co-listener.
+          for (let i = 0; i < 400 && !coOut.includes('accepted'); i++) {
+            const sock = netConnect({ port: rec.port, host: '127.0.0.1' });
+            sock.on('error', () => undefined);
+            sockets.push(sock);
+            await new Promise((r) => setTimeout(r, 10));
+          }
+          assert.ok(await waitFor(() => coOut.includes('accepted'), 5000), 'the co-listener accepted a connection');
+          // Its listener is gone: a listener-only proof is blind to it ...
+          assert.ok(
+            await waitFor(async () => (await proveLoopbackPortOwnership(rec.port, rec.pid)).status === 'owned', 5000),
+            'listener-only proof sees only the child listening again',
+          );
+          // ... but the per-call proof still finds the connection it accepted.
+          const accepted = await sup.proveListenerOwnership(rec.serverId);
+          assert.equal(accepted.status, 'foreign', JSON.stringify(accepted));
+          assert.match(String(accepted.reason), /accepted/);
+          // Gone: the child owns the port again (no false positive from closed / TIME_WAIT sockets).
+          for (const sck of sockets) sck.destroy();
+          const exited = new Promise((r) => co!.once('exit', r));
+          co.kill('SIGKILL');
+          await exited;
+          assert.ok(
+            await waitFor(async () => (await sup.proveListenerOwnership(rec.serverId)).status === 'owned', 5000),
+            'owned again once the co-listener is gone',
+          );
+        } finally {
+          for (const sck of sockets) sck.destroy();
+          if (co && co.exitCode === null) co.kill('SIGKILL');
+          await sup.shutdown();
+        }
+      });
+    }
+
     await check('Supervisor: concurrent starts cannot exceed maxServers; a failed start releases its slot', async () => {
       const sup = new ManagedModelServerSupervisor({ binaryPath: FAKE_SERVER, maxServers: 2, startupTimeoutMs: 20_000 });
       try {
@@ -509,6 +611,59 @@ async function main(): Promise<void> {
         await one.shutdown();
         squat.close();
       }
+    });
+
+    await check('Ledger: concurrent writers in separate processes (Panels sharing one user-data dir) and a reaper lose no entries', async () => {
+      const dir = mkdtempSync(join(tmp, 'ledger-race-'));
+      const ledgerPath = join(dir, LEDGER_FILE);
+      const store = new ManagedModelServerLedgerStore(ledgerPath);
+      // Pre-existing state: two resolved orphans (one legacy row, one per-entry file) the reaper
+      // deletes, and one kept legacy row and one kept file it must not touch.
+      const seed = (serverId: string) => ({
+        serverId,
+        pid: 4_000_000,
+        pgid: null,
+        port: 1,
+        binary: '/x',
+        executable: '/x',
+        startIdentity: null,
+        modelId: 'seed',
+        startedAt: new Date().toISOString(),
+        ownerPid: 1,
+        ownerStartIdentity: null,
+        bootId: 'seed-boot',
+      });
+      writeFileSync(ledgerPath, JSON.stringify({ schemaVersion: 1, entries: [seed('msrv_legacygone'), seed('msrv_legacykept')] }));
+      store.put(seed('msrv_filegone'));
+      store.put(seed('msrv_filekept'));
+      const writers = 6;
+      const count = 60;
+      const fixture = join(REPO_ROOT, 'agent-os', 'scripts', 'fixtures', 'forge-ledger-writer.ts');
+      const run = (args: string[]) =>
+        new Promise<{ code: number | null; out: string; err: string }>((res) => {
+          const c = spawn(NODE, ['--import', 'tsx', fixture, ...args], { cwd: REPO_ROOT, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+          let out = '';
+          let err = '';
+          c.stdout!.on('data', (d: Buffer) => (out += d.toString('utf8')));
+          c.stderr!.on('data', (d: Buffer) => (err += d.toString('utf8')));
+          c.once('exit', (code) => res({ code, out, err }));
+        });
+      const procs = [
+        ...Array.from({ length: writers }, (_, w) => run(['writer', ledgerPath, `w${w}`, String(count)])),
+        run(['reaper', ledgerPath, 'msrv_legacygone,msrv_filegone']),
+      ];
+      await new Promise((r) => setTimeout(r, 1500)); // all processes up and waiting
+      writeFileSync(`${ledgerPath}.go`, '');
+      const results = await Promise.all(procs);
+      for (const r of results) assert.equal(r.code, 0, `${r.out}\n${r.err}`);
+      const ids = new Set(readManagedModelServerLedger(ledgerPath).entries.map((e) => e.serverId));
+      const expected = new Set(['msrv_legacykept', 'msrv_filekept']);
+      for (let w = 0; w < writers; w++) for (let i = 0; i < count; i += 2) expected.add(`msrv_w${w}_${i}`);
+      const lost = [...expected].filter((id) => !ids.has(id));
+      const extra = [...ids].filter((id) => !expected.has(id));
+      assert.deepEqual(lost, [], `entries lost under concurrency: ${lost.length}`);
+      assert.deepEqual(extra, [], 'deleted / resolved entries stay deleted');
+      assert.equal(ids.size, writers * (count / 2) + 2);
     });
 
     // ---------------------------------------------------------------------------------------------
@@ -784,7 +939,7 @@ async function main(): Promise<void> {
         return;
       }
       assert.ok(await waitFor(() => !pidAlive(rec.pid), 10_000), 'managed child exits with the Panel');
-      const ledger = JSON.parse(readFileSync(join(baseEnv.AGENT_OS_USER_DATA_DIR, 'forge', LEDGER_FILE), 'utf8')) as ManagedModelServerLedger;
+      const ledger = readManagedModelServerLedger(join(baseEnv.AGENT_OS_USER_DATA_DIR, 'forge', LEDGER_FILE));
       assert.deepEqual(ledger.entries, [], 'a graceful Panel exit clears its ledger entries');
     });
 
@@ -804,9 +959,11 @@ async function main(): Promise<void> {
         assert.equal(r.status, 202, r.text);
         const rec = await waitState(port1, (r.json.server as ServerRecord).serverId, ['running']);
         orphanPid = rec.pid;
-        const before = JSON.parse(readFileSync(ledgerPath, 'utf8')) as ManagedModelServerLedger;
+        const before = readManagedModelServerLedger(ledgerPath);
         const entry = before.entries.find((e) => e.serverId === rec.serverId);
         assert.ok(entry, 'the live child is in the ledger');
+        assert.ok(existsSync(join(managedModelServerLedgerDir(ledgerPath), `${rec.serverId}.json`)), 'recorded as its own per-entry file');
+        assert.ok(!existsSync(ledgerPath), 'the shared single-file ledger is never rewritten by a Panel');
         assert.equal(entry.pid, rec.pid);
         assert.equal(entry.port, rec.port);
         assert.equal(entry.ownerPid, p1.pid);
@@ -867,15 +1024,22 @@ async function main(): Promise<void> {
           modelId: 'forged',
           startedAt: new Date().toISOString(),
         };
-        const forged: ManagedModelServerLedger = {
+        // The reuse entry goes in a legacy single-file ledger (entries written by earlier versions are
+        // still read and pruned); the others are per-entry files.
+        const legacy: ManagedModelServerLedger = {
           schemaVersion: 1,
           entries: [
-            ...ledgerEntries,
             { ...forgedBase, serverId: 'msrv_forgedreuse0', startIdentity: `${sleeperId.startIdentity ?? 'x'}-not-this-process`, ownerPid: p1.pid!, ownerStartIdentity: entry.ownerStartIdentity, bootId: 'forged-boot-1' },
-            { ...forgedBase, serverId: 'msrv_forgedowner0', startIdentity: sleeperId.startIdentity, ownerPid: process.pid, ownerStartIdentity: selfId.startIdentity, bootId: 'forged-boot-2' },
           ],
         };
-        writeFileSync(ledgerPath, JSON.stringify(forged, null, 2));
+        writeFileSync(ledgerPath, JSON.stringify(legacy, null, 2));
+        const store = new ManagedModelServerLedgerStore(ledgerPath);
+        for (const e of ledgerEntries) store.put(e);
+        store.put({ ...forgedBase, serverId: 'msrv_forgedowner0', startIdentity: sleeperId.startIdentity, ownerPid: process.pid, ownerStartIdentity: selfId.startIdentity, bootId: 'forged-boot-2' });
+        assert.deepEqual(
+          readManagedModelServerLedger(ledgerPath).entries.map((e) => e.serverId).sort(),
+          [rec.serverId, 'msrv_forgedowner0', 'msrv_forgedreuse0'].sort(),
+        );
 
         const port2 = await freePort();
         p2 = bootPanelDirect(port2, env);
@@ -907,8 +1071,9 @@ async function main(): Promise<void> {
         assert.ok(reuse, JSON.stringify(report));
         assert.match(reuse.reason, /start time differs|identity unavailable/);
         assert.ok(report.kept.some((x) => x.serverId === 'msrv_forgedowner0'), 'an entry whose owner is alive is kept');
-        const after = JSON.parse(readFileSync(ledgerPath, 'utf8')) as ManagedModelServerLedger;
+        const after = readManagedModelServerLedger(ledgerPath);
         assert.deepEqual(after.entries.map((e) => e.serverId), ['msrv_forgedowner0'], 'reaped and stale entries removed from the ledger');
+        assert.ok(!existsSync(ledgerPath), 'the legacy file is deleted once all its entries are resolved');
       } finally {
         if (p1) await stopPanel(p1);
         if (p2) await stopPanel(p2);

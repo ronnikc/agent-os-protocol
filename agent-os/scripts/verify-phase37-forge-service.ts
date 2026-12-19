@@ -83,6 +83,52 @@ async function startFakeServer(host: string, port: number, alias: string): Promi
   throw new Error(`foreign fake server on ${host}:${port} did not come up`);
 }
 
+/** Whether two sockets can co-bind one 127.0.0.1 port with SO_REUSEPORT here (Node `reusePort`). */
+function reusePortSupport(): Promise<{ ok: true } | { ok: false; reason: string }> {
+  return new Promise((res) => {
+    const a = createNetServer();
+    const fail = (err: unknown) => {
+      a.close();
+      res({ ok: false, reason: `SO_REUSEPORT co-binding is unavailable on ${process.platform}: ${err instanceof Error ? err.message : String(err)}` });
+    };
+    a.once('error', fail);
+    try {
+      a.listen({ port: 0, host: '127.0.0.1', reusePort: true }, () => {
+        const b = createNetServer();
+        b.once('error', fail);
+        b.listen({ port: (a.address() as AddressInfo).port, host: '127.0.0.1', reusePort: true }, () => {
+          b.close();
+          a.close();
+          res({ ok: true });
+        });
+      });
+    } catch (err) {
+      fail(err);
+    }
+  });
+}
+
+/** A foreign fake model server co-bound to 127.0.0.1:port with SO_REUSEPORT; resolves once it listens. */
+function startReusePortCoListener(port: number, alias: string): Promise<ChildProcess> {
+  return new Promise((res, rej) => {
+    const child = spawn(process.execPath, [FAKE_MODEL_SERVER, '--model', FAKE_MODEL_SERVER, '--host', '127.0.0.1', '--port', String(port), '--alias', alias], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+      env: { ...process.env, FORGE_FAKE_REUSEPORT: '1', FORGE_FAKE_ANNOUNCE: '1' },
+    });
+    let out = '';
+    let err = '';
+    child.stdout!.on('data', (d: Buffer) => {
+      out += d.toString('utf8');
+      if (/^listening \d+/m.test(out)) res(child);
+    });
+    child.stderr!.on('data', (d: Buffer) => {
+      err += d.toString('utf8');
+    });
+    child.once('exit', (code) => rej(new Error(`co-listener exited (${code}) before binding: ${err.trim()}`)));
+  });
+}
+
 async function check(name: string, fn: () => Promise<void> | void): Promise<void> {
   try {
     await fn();
@@ -362,6 +408,7 @@ async function main(): Promise<void> {
 
   const chatCalls: string[] = [];
   const afterAbSuite: { fn?: () => Promise<void> } = {};
+  const beforeChatFetch: { fn?: (url: string) => Promise<void> } = {};
   const service = new ForgeService({
     stateDir,
     getTrustedSignerKeys: () => [APPROVER.pub],
@@ -377,10 +424,14 @@ async function main(): Promise<void> {
     trainingWorkerRunner: workerRunner,
     modelCallTimeoutMs: 10_000,
     // Panel-managed server for the canonical-endpoint / re-verification check (fake binary).
-    modelServerOptions: { binaryPath: FAKE_MODEL_SERVER, startupTimeoutMs: 20_000 },
-    // Records which URLs evaluation chat calls go to (real fetch underneath).
-    chatFetchImpl: (input, init) => {
-      chatCalls.push(String(input instanceof Request ? input.url : input));
+    // FORGE_FAKE_REUSEPORT is passed through so one check can start the child with SO_REUSEPORT.
+    modelServerOptions: { binaryPath: FAKE_MODEL_SERVER, startupTimeoutMs: 20_000, passEnv: ['FORGE_FAKE_REUSEPORT'] },
+    // Records which URLs evaluation chat calls go to (real fetch underneath); a check can hook in
+    // before a call to change the world mid-suite.
+    chatFetchImpl: async (input, init) => {
+      const url = String(input instanceof Request ? input.url : input);
+      chatCalls.push(url);
+      if (beforeChatFetch.fn) await beforeChatFetch.fn(url);
       return fetch(input, init);
     },
     // The real runAbEvalSuite; a check can hook in after it to change the world mid-evaluation.
@@ -933,6 +984,93 @@ async function main(): Promise<void> {
         afterAbSuite.fn = undefined;
         if (serverId) await api(port, 'POST', '/api/forge/servers/stop', { serverId }).catch(() => undefined);
         for (const f of foreign) f.kill('SIGKILL');
+      }
+    });
+
+    await check('Managed endpoint: an SO_REUSEPORT co-listener bound mid-suite fails the evaluation with FORGE_ENDPOINT_IDENTITY_CHANGED, even though it leaves before the final re-check', async () => {
+      const support = await reusePortSupport();
+      if (!support.ok) {
+        console.log(`    (skipped: ${support.reason})`);
+        return;
+      }
+      let serverId = '';
+      let co: ChildProcess | undefined;
+      try {
+        // The managed child listens with SO_REUSEPORT, like a server binary that sets it.
+        process.env.FORGE_FAKE_REUSEPORT = '1';
+        let started;
+        try {
+          started = await api(port, 'POST', '/api/forge/servers/start', { runId: state.runId, modelId: 'candidate-model' });
+        } finally {
+          delete process.env.FORGE_FAKE_REUSEPORT;
+        }
+        assert.equal(started.status, 202, started.text);
+        serverId = started.json.server.serverId;
+        const mPort: number = started.json.server.port;
+        let rec: { state: string; pid: number } | undefined;
+        for (let i = 0; i < 200 && rec?.state !== 'running'; i++) {
+          rec = (await api(port, 'GET', '/api/forge/servers')).json.servers.find((x: { serverId: string }) => x.serverId === serverId);
+          if (rec?.state !== 'running') await new Promise((r) => setTimeout(r, 100));
+        }
+        assert.equal(rec?.state, 'running', JSON.stringify(rec));
+        const evalBody = {
+          backend: 'llama-server',
+          candidateBaseUrl: `http://127.0.0.1:${mPort}`,
+          candidateModel: 'candidate-model',
+          candidateQualificationReportId: state.candidateReportId,
+          baselineBaseUrl: model.baseUrl,
+          baselineModel: 'baseline-model',
+          baselineQualificationReportId: state.baselineReportId,
+        };
+        // No co-listener: the per-call proofs pass (no false positive from keep-alive / accepted sockets).
+        chatCalls.length = 0;
+        const clean = await api(port, 'POST', `/api/forge/runs/${state.runId}/evaluate`, evalBody);
+        assert.equal(clean.status, 200, clean.text);
+        assert.equal(clean.json.report.endpointIdentity.kind, 'verified_managed_server');
+        const cleanCalls = chatCalls.filter((u) => new URL(u).port === String(mPort)).length;
+        assert.ok(cleanCalls >= 3, `the suite makes several candidate calls (${cleanCalls})`);
+
+        // Hostile: a same-uid process co-binds the port with SO_REUSEPORT before the 2nd candidate
+        // call and is gone before the post-suite re-verification.
+        const reportsDir = join(stateDir, 'selfforge-reports');
+        const reportsBefore = existsSync(reportsDir) ? readdirSync(reportsDir).length : 0;
+        let candidateCalls = 0;
+        let coBound = false;
+        beforeChatFetch.fn = async (url) => {
+          if (new URL(url).port !== String(mPort)) return;
+          candidateCalls += 1;
+          if (candidateCalls === 2 && !co) {
+            co = await startReusePortCoListener(mPort, 'candidate-model');
+            coBound = true;
+          }
+        };
+        afterAbSuite.fn = async () => {
+          afterAbSuite.fn = undefined;
+          if (co && co.exitCode === null) {
+            const gone = new Promise((r) => co!.once('exit', r));
+            co.kill('SIGKILL');
+            await gone;
+          }
+        };
+        const hostile = await api(port, 'POST', `/api/forge/runs/${state.runId}/evaluate`, evalBody);
+        assert.ok(coBound, 'the co-listener bound the managed port mid-suite (SO_REUSEPORT co-binding works)');
+        assert.equal(co?.exitCode !== null || co?.signalCode !== null, true, 'the co-listener left before the final re-check');
+        assert.equal(hostile.status, 409, hostile.text);
+        assert.equal(hostile.json.code, 'FORGE_ENDPOINT_IDENTITY_CHANGED');
+        assert.match(hostile.json.error, /during the evaluation suite/i);
+        assert.match(hostile.json.error, /no report was stored/);
+        const reportsAfter = existsSync(reportsDir) ? readdirSync(reportsDir).length : 0;
+        assert.equal(reportsAfter, reportsBefore, 'no evaluation report was sealed');
+        // The managed child itself is untouched and still verifies afterwards.
+        const after = await api(port, 'POST', `/api/forge/runs/${state.runId}/evaluate`, evalBody);
+        beforeChatFetch.fn = undefined;
+        assert.equal(after.status, 200, after.text);
+      } finally {
+        beforeChatFetch.fn = undefined;
+        afterAbSuite.fn = undefined;
+        delete process.env.FORGE_FAKE_REUSEPORT;
+        if (co && co.exitCode === null) co.kill('SIGKILL');
+        if (serverId) await api(port, 'POST', '/api/forge/servers/stop', { serverId }).catch(() => undefined);
       }
     });
 
