@@ -120,12 +120,23 @@ for (const wasmSrc of wasmCandidates) {
   }
 }
 
+// Copy the Forge uv training worker (launched with `uv run python -I <path>` by the Panel sidecar)
+const forgeWorkerSrc = join(REPO_ROOT, 'packages', 'forge', 'worker', 'forge_worker.py');
+if (!existsSync(forgeWorkerSrc)) {
+  throw new Error(`Forge training worker missing: ${forgeWorkerSrc}`);
+}
+const forgeWorkerDir = join(OUT_DIR, 'forge-worker');
+mkdirSync(forgeWorkerDir, { recursive: true });
+copyFileSync(forgeWorkerSrc, join(forgeWorkerDir, 'forge_worker.py'));
+console.log(`[sidecar] Copied Forge training worker -> ${join(forgeWorkerDir, 'forge_worker.py')}`);
+
 const workbenchStats = measureDir(WORKBENCH_OUT_DIR);
 const manifestPath = join(OUT_DIR, 'sidecar-manifest.json');
 writeFileSync(manifestPath, JSON.stringify({
   builtAt: new Date().toISOString(),
   nodeVersion: process.version,
   requiresTsx: false,
+  forgeWorker: 'forge-worker/forge_worker.py',
   targets: built,
   workbenchUi: {
     dir: 'dist/workbench-ui',

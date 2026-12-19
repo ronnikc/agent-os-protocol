@@ -29,4 +29,8 @@ node agent-os/scripts/process-spawn-requests.mjs >/dev/null 2>&1 || true
 #    skills-review report under agent-os/self-learning/reviews/.
 node agent-os/scripts/self-learning-review.mjs || true
 
+# 3) Forge background capture (default OFF): queue the merged commits' diffs in
+#    .agent-os/forge/capture-inbox.jsonl only when capture is enabled for this repo.
+node agent-os/scripts/forge-capture-post-merge.mjs >/dev/null 2>&1 || true
+
 exit 0

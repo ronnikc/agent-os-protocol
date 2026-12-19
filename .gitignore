@@ -40,6 +40,8 @@ agent-os/facts.jsonl
 agent-os/.vault-device-key
 agent-os/workspaces.json
 agent-os/workbench/
+agent-os/forge/
+agent-os/sandboxes/
 agent-os/scheduled/state/*
 !agent-os/scheduled/state/.gitkeep
 agent-os/self-learning/reviews/*
@@ -48,6 +50,7 @@ agent-os/sub-agents/*/diary.md
 agent-os/sub-agents/*/lessons/
 .claude/spawn-requests/
 .agent-os/worktrees/
+.agent-os/forge/
 packages/lobby-server/agent-cards.json
 
 # ── Lobby durable state (runtime; never commit — a committed copy is restored over live data on
