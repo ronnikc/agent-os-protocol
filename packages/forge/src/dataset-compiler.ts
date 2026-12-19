@@ -174,6 +174,8 @@ interface Candidate {
   payload: Record<string, unknown>;
   /** Normalized prompt+response hash (cross-split leakage key). */
   leakHash: string;
+  /** Additional normalized field hashes checked for cross-split / held-out leakage (e.g., DPO `rejected`, raw & redacted). */
+  extraLeakHashes?: string[];
   /** Within-split dedup key. */
   dedupKey: string;
   split: ForgeDatasetSplit;
@@ -632,10 +634,21 @@ export function compileForgeDataset(input: CompileForgeDatasetInput): CompiledFo
     if (formats.includes('dpo') && rejectedRaw !== undefined) {
       const rej = scrub(rejectedRaw);
       const leakHash = forgeContentHash(`${p.text}\n${chosen.text}`);
+      const extraLeakHashes = [
+        ...new Set([
+          forgeContentHash(promptRaw),
+          forgeContentHash(p.text),
+          forgeContentHash(chosenRaw),
+          forgeContentHash(chosen.text),
+          forgeContentHash(rejectedRaw),
+          forgeContentHash(rej.text),
+        ]),
+      ];
       candidates.push({
         format: 'dpo',
         payload: { prompt: p.text, chosen: chosen.text, rejected: rej.text },
         leakHash,
+        extraLeakHashes,
         dedupKey: `dpo|${leakHash}|${forgeContentHash(rej.text)}`,
         split,
         meta: { ...meta, transformations: transformsFor(['dpo-pair'], sourceId, p, chosen, rej) },
@@ -696,13 +709,18 @@ export function compileForgeDataset(input: CompileForgeDatasetInput): CompiledFo
   }
 
   // 7. Cross-split leakage: evaluation copies win (held_out > validation > train).
+  // Every field hash (including DPO `rejected`, raw and redacted) is indexed so a held-out sample
+  // cannot leak into `train` or `validation` through any single field.
+  const allLeakKeys = (c: Candidate): string[] => (c.extraLeakHashes ? [c.leakHash, ...c.extraLeakHashes] : [c.leakHash]);
   const leakSplits = new Map<string, Set<ForgeDatasetSplit>>();
   for (const c of deduped) {
-    if (!leakSplits.has(c.leakHash)) leakSplits.set(c.leakHash, new Set());
-    leakSplits.get(c.leakHash)!.add(c.split);
+    for (const h of allLeakKeys(c)) {
+      if (!leakSplits.has(h)) leakSplits.set(h, new Set());
+      leakSplits.get(h)!.add(c.split);
+    }
   }
   if (leakageMode === 'throw') {
-    const byS = (s: ForgeDatasetSplit): string[] => deduped.filter((c) => c.split === s).map((c) => c.leakHash);
+    const byS = (s: ForgeDatasetSplit): string[] => deduped.filter((c) => c.split === s).flatMap(allLeakKeys);
     assertSplitDisjoint(byS('train'), byS('held_out'));
     assertSplitDisjoint(byS('train'), byS('validation'));
     assertSplitDisjoint(byS('validation'), byS('held_out'));
@@ -710,25 +728,31 @@ export function compileForgeDataset(input: CompileForgeDatasetInput): CompiledFo
   const dropped: NonNullable<ForgeDatasetManifest['leakage']>['dropped'] = [];
   const finalRows: Candidate[] = [];
   for (const c of deduped) {
-    const splits = leakSplits.get(c.leakHash)!;
-    const keptIn: ForgeDatasetSplit | null =
-      c.split === 'train' && splits.has('held_out')
-        ? 'held_out'
-        : c.split === 'train' && splits.has('validation')
-          ? 'validation'
-          : c.split === 'validation' && splits.has('held_out')
-            ? 'held_out'
-            : null;
+    let keptIn: ForgeDatasetSplit | null = null;
+    for (const h of allLeakKeys(c)) {
+      const splits = leakSplits.get(h)!;
+      if (c.split === 'train' && splits.has('held_out')) {
+        keptIn = 'held_out';
+        break;
+      }
+      if (c.split === 'validation' && splits.has('held_out')) {
+        keptIn = 'held_out';
+        break;
+      }
+      if (c.split === 'train' && splits.has('validation')) {
+        keptIn = 'validation';
+      }
+    }
     if (keptIn) {
       dropped.push({ sourceId: c.meta.sourceId, normalizedSha256: c.leakHash, droppedFrom: c.split, keptIn });
       continue;
     }
     finalRows.push(c);
   }
-  // Invariant: train and held_out must now be disjoint on normalized content.
+  // Invariant: train and held_out must now be disjoint on every normalized content field.
   assertSplitDisjoint(
-    finalRows.filter((c) => c.split === 'train').map((c) => c.leakHash),
-    finalRows.filter((c) => c.split === 'held_out').map((c) => c.leakHash),
+    finalRows.filter((c) => c.split === 'train').flatMap(allLeakKeys),
+    finalRows.filter((c) => c.split === 'held_out').flatMap(allLeakKeys),
   );
 
   // 8. Build lineage + row files (lineage order == file line order per format/split).

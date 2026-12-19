@@ -541,6 +541,20 @@ export interface SelfForgeCaseReport {
   candidate: SelfForgeTrialResult[];
 }
 
+export type SelfForgeEndpointIdentityKind = 'verified_managed_server' | 'operator_attested';
+
+export interface SelfForgeEndpointIdentity {
+  kind: SelfForgeEndpointIdentityKind;
+  /** Separate attestation for the baseline endpoint (defaults to `'operator_attested'` when not probed). */
+  baselineKind?: SelfForgeEndpointIdentityKind;
+  /** Managed server id owned by this Panel process (only set when `kind === 'verified_managed_server'`). */
+  serverId?: string;
+  /** Artifact SHA-256 bound when the Panel started the managed server. */
+  artifactSha256?: string;
+  /** Model id confirmed via live `GET /v1/models` probe on the managed server. */
+  confirmedModelId?: string;
+}
+
 export interface SelfForgeEvaluationReport {
   schema: typeof SELFFORGE_REPORT_SCHEMA;
   evalReportId: string;
@@ -550,6 +564,8 @@ export interface SelfForgeEvaluationReport {
   trials: number;
   tolerances: SelfForgeTolerances;
   scoringUnit: typeof SELFFORGE_SCORING_UNIT;
+  /** Whether evaluation endpoints were verified Panel-managed servers or operator-attested external URLs. */
+  endpointIdentity: SelfForgeEndpointIdentity;
   /** Frozen runtime profile of the active baseline the candidate was evaluated under. */
   profile: { profileDigest: string; tokenizerDigest: string; templateDigest: string };
   baseline: { generationId: string; artifactDigest: string };
@@ -607,6 +623,8 @@ export interface SelfForgeEvaluationInput {
   profile: { profileDigest: string; tokenizerDigest: string; templateDigest: string };
   /** `runAbEvalSuite` from packages/relay/src/eval-harness.ts. */
   runAbEvalSuite: SelfForgeAbEvalRunner;
+  /** Identity attestation for the evaluated candidate/baseline endpoint (defaults to `'operator_attested'`). */
+  endpointIdentity?: SelfForgeEndpointIdentity;
   caseTimeoutMs?: number;
   now?: () => Date;
 }
@@ -775,6 +793,7 @@ export async function runSelfForgeEvaluation(input: SelfForgeEvaluationInput): P
     trials: suite.trials,
     tolerances: { ...suite.tolerances },
     scoringUnit: SELFFORGE_SCORING_UNIT,
+    endpointIdentity: input.endpointIdentity ?? { kind: 'operator_attested' },
     profile: { ...input.profile },
     baseline: { generationId: input.baseline.generationId, artifactDigest: input.baseline.artifactDigest },
     candidate: {

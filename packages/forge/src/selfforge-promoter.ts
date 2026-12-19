@@ -197,6 +197,8 @@ export interface SelfForgeEvaluateCandidateInput {
   verifyQualificationReport: (report: SelfForgeQualificationReportLike) => boolean;
   trainingRowHashes: Iterable<string>;
   runAbEvalSuite: SelfForgeAbEvalRunner;
+  /** Identity attestation for the evaluated candidate/baseline endpoint (defaults to `'operator_attested'`). */
+  endpointIdentity?: import('./selfforge-evaluator.js').SelfForgeEndpointIdentity;
   caseTimeoutMs?: number;
 }
 
@@ -623,6 +625,7 @@ export class SelfForgePromoter {
         templateDigest: active.templateDigest,
       },
       runAbEvalSuite: input.runAbEvalSuite,
+      ...(input.endpointIdentity ? { endpointIdentity: input.endpointIdentity } : {}),
       caseTimeoutMs: input.caseTimeoutMs,
       now: this.now,
     });

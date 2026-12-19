@@ -298,6 +298,7 @@ export type ForgeDatasetResolver = (
   workspaceDir: string,
   datasetId: string,
   manifestDigest: string,
+  method?: ForgeTrainingMethod,
 ) => ForgeResolvedDataset | Promise<ForgeResolvedDataset>;
 
 /**
@@ -1366,7 +1367,7 @@ export class ForgeTrainingSupervisor {
   private async prepareDataset(run: ForgeTrainRun, resolver: ForgeDatasetResolver): Promise<string | null> {
     let ds: ForgeResolvedDataset;
     try {
-      ds = await resolver(run.workspaceDir, run.datasetId, run.manifestDigest);
+      ds = await resolver(run.workspaceDir, run.datasetId, run.manifestDigest, run.hyperparams.method);
     } catch (err) {
       return `Dataset '${run.datasetId}' could not be resolved: ${err instanceof Error ? err.message : String(err)}`;
     }

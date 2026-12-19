@@ -298,6 +298,16 @@ export function ForgeStudio({
   const [qualifications, setQualifications] = useState<QualificationSummary[]>([]);
   const [runs, setRuns] = useState<Page<TrainRun>>({ data: [], total: 0, page: 1, page_size: PAGE_SIZE });
   const [selfForge, setSelfForge] = useState<SelfForgeSummary | null>(null);
+  const [managedServers, setManagedServers] = useState<Array<{
+    id: string;
+    label: string;
+    backend: string;
+    baseUrl: string;
+    state: string;
+    models: string[];
+    estimatedVramMb: number;
+    owned?: boolean;
+  }>>([]);
   const [datasetPage, setDatasetPage] = useState(1);
   const [runPage, setRunPage] = useState(1);
   const [loading, setLoading] = useState(true);
@@ -354,7 +364,7 @@ export function ForgeStudio({
   const [trainGrantId, setTrainGrantId] = useState('');
   const [trainModel, setTrainModel] = useState('Qwen/Qwen3-8B');
   const [trainBackend, setTrainBackend] = useState('');
-  const [trainMethod, setTrainMethod] = useState<'LoRA' | 'QLoRA'>('LoRA');
+  const [trainMethod, setTrainMethod] = useState<'LoRA' | 'QLoRA' | 'DPO' | 'ORPO' | 'GRPO'>('LoRA');
   const [trainEpochs, setTrainEpochs] = useState(1);
   const [trainRank, setTrainRank] = useState(16);
   const [trainLr, setTrainLr] = useState('0.0002');
@@ -387,7 +397,7 @@ export function ForgeStudio({
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [hw, ds, dsAll, gr, tune, quals, rs, sf] = await Promise.all([
+      const [hw, ds, dsAll, gr, tune, quals, rs, sf, srvs] = await Promise.all([
         fetchJson<HardwareInfo>('/api/forge/hardware'),
         fetchJson<Page<DatasetManifest>>(`/api/forge/datasets?page=${datasetPage}&page_size=${PAGE_SIZE}`),
         fetchJson<Page<DatasetManifest>>('/api/forge/datasets?page=1&page_size=100'),
@@ -396,6 +406,7 @@ export function ForgeStudio({
         fetchJson<Page<QualificationSummary>>('/api/forge/qualifications?page=1&page_size=100'),
         fetchJson<Page<TrainRun>>(`/api/forge/runs?page=${runPage}&page_size=${PAGE_SIZE}`),
         fetchJson<SelfForgeSummary & { trustedSignerConfigured: boolean }>('/api/forge/selfforge'),
+        fetchJson<{ services: Array<{ id: string; label: string; backend: string; baseUrl: string; state: string; models: string[]; estimatedVramMb: number }>; ownedByPanel?: Array<{ serverId: string }> }>('/api/forge/servers'),
       ]);
       setHardware(hw);
       setDatasets(ds);
@@ -405,6 +416,8 @@ export function ForgeStudio({
       setQualifications(quals.data);
       setRuns(rs);
       setSelfForge(sf);
+      const ownedIds = new Set((srvs.ownedByPanel ?? []).map((o) => o.serverId));
+      setManagedServers((srvs.services ?? []).map((s) => ({ ...s, owned: ownedIds.has(s.id) })));
       setTrainBackend((prev) => prev || (hw.trainingSupport.preferredBackend === 'notebook-only' ? '' : hw.trainingSupport.preferredBackend));
     } catch (err) {
       onError(`Forge load failed: ${errorText(err)}`);
@@ -887,6 +900,77 @@ export function ForgeStudio({
       </section>
 
       {/* Grants & capture ---------------------------------------------------------------------- */}
+      {/* Managed Local Model Servers ----------------------------------------------------------- */}
+      <section className="wb-panel rounded-xl border p-5" aria-labelledby="forge-servers-heading">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 id="forge-servers-heading" className="text-sm font-semibold">
+            Managed Local Model Servers
+          </h3>
+          <span className="wb-muted text-xs">
+            Loopback-only; SelfForge marks an eval <code>verified_managed_server</code> only when started by this Panel with a matching digest and live <code>/v1/models</code> probe.
+          </span>
+        </div>
+        <div className="mt-3 overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <caption className="sr-only">Managed local model servers</caption>
+            <thead className="wb-muted text-[11px] uppercase">
+              <tr>
+                <th scope="col" className="py-1 pr-2">Server</th>
+                <th scope="col" className="py-1 pr-2">Endpoint</th>
+                <th scope="col" className="py-1 pr-2">State</th>
+                <th scope="col" className="py-1 pr-2">Ownership</th>
+                <th scope="col" className="py-1">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {managedServers.length === 0 && (
+                <tr>
+                  <td colSpan={5} className="wb-muted py-2">No managed local model servers registered.</td>
+                </tr>
+              )}
+              {managedServers.map((s) => (
+                <tr key={s.id} className="border-t" style={{ borderColor: 'var(--wb-border)' }}>
+                  <td className="py-1.5 pr-2 font-medium">{s.label}</td>
+                  <td className="py-1.5 pr-2 font-mono text-[11px]">{s.baseUrl}</td>
+                  <td className="py-1.5 pr-2">{s.state}</td>
+                  <td className="py-1.5 pr-2">{s.owned ? 'Panel-managed' : 'operator_attested'}</td>
+                  <td className="py-1.5">
+                    {s.state === 'running' ? (
+                      <button
+                        type="button"
+                        className="wb-btn px-2 py-0.5"
+                        disabled={busy}
+                        onClick={() => void act(async () => {
+                          await post('/api/forge/servers/stop', { serviceId: s.id });
+                          await loadAll();
+                          return `Stopped ${s.label}.`;
+                        })}
+                      >
+                        Stop
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="wb-btn wb-btn-accent px-2 py-0.5"
+                        disabled={busy}
+                        onClick={() => void act(async () => {
+                          await post('/api/forge/servers/start', { serviceId: s.id });
+                          await loadAll();
+                          return `Started ${s.label}.`;
+                        })}
+                      >
+                        Start
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* Grants & background capture ----------------------------------------------------------- */}
       <section className="wb-panel rounded-xl border p-5" aria-labelledby="forge-grants-heading">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 id="forge-grants-heading" className="flex items-center gap-2 text-sm font-semibold">
@@ -943,6 +1027,9 @@ export function ForgeStudio({
                   <option value="">Any</option>
                   <option value="sft-lora">sft-lora</option>
                   <option value="sft-qlora">sft-qlora</option>
+                  <option value="dpo-lora">dpo-lora</option>
+                  <option value="orpo-lora">orpo-lora</option>
+                  <option value="grpo-lora">grpo-lora</option>
                 </select>
               </Field>
             </>
@@ -1349,9 +1436,12 @@ export function ForgeStudio({
             </select>
           </Field>
           <Field label="Method">
-            <select className={inputClass} value={trainMethod} onChange={(e) => setTrainMethod(e.target.value as 'LoRA' | 'QLoRA')}>
+            <select className={inputClass} value={trainMethod} onChange={(e) => setTrainMethod(e.target.value as 'LoRA' | 'QLoRA' | 'DPO' | 'ORPO' | 'GRPO')}>
               <option value="LoRA">LoRA</option>
               <option value="QLoRA">QLoRA</option>
+              <option value="DPO">DPO</option>
+              <option value="ORPO">ORPO</option>
+              <option value="GRPO">GRPO</option>
             </select>
           </Field>
           <Field label="Epochs">

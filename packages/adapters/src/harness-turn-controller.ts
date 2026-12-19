@@ -187,9 +187,12 @@ export async function* streamWithMidAnswerRecovery(input: {
   maxBackoffMs?: number;
   signal?: AbortSignal;
   openStream: (attempt: number, receivedSoFar: string, signal?: AbortSignal) => AsyncIterable<string | { error: string }>;
+  /** Optional best-effort capture hook fired ONLY when an earlier attempt failed and a retry completed cleanly. */
+  onRetryResolved?: (info: { attempts: number; lastError: string; recoveredOutput: string }) => void;
 }): AsyncGenerator<{ text: string; resumed: boolean; attempt: number }> {
   const maxRetries = Math.max(0, input.maxRetries ?? 2);
   let accumulated = '';
+  let lastError = '';
 
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
     if (input.signal?.aborted) {
@@ -226,9 +229,17 @@ export async function* streamWithMidAnswerRecovery(input: {
         accumulated += chunk;
         yield { text: chunk, resumed: attempt > 0, attempt };
       }
+      if (attempt > 0 && lastError && input.onRetryResolved) {
+        try {
+          input.onRetryResolved({ attempts: attempt + 1, lastError, recoveredOutput: accumulated });
+        } catch {
+          // capture hook is strictly best-effort
+        }
+      }
       return;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
+      lastError = msg;
       if (msg.startsWith('STREAM_ABORTED:') || attempt >= maxRetries) {
         throw err;
       }

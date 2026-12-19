@@ -683,6 +683,16 @@ Fix the issues in the workspace files directly and exit once resolved.`,
       return allowed;
     },
     isKilled: () => run.killed,
+    onVerifiedTask: (info) => {
+      forgeService.captureVerifiedLoopTask({
+        workspaceDir: activeWorkspaceDir,
+        sourceId: `loop:${id}:iter:${info.iteration}`,
+        prompt: info.goal,
+        chosen: info.results.map((r) => `${r.criterion.type}: ${r.detail ?? 'passed'}`).join('\n'),
+        verifierId: 'unit-test-exit-zero',
+        expectedAssertions: info.expectedAssertions,
+      });
+    },
     emit: (e: LoopEvent) => {
       run.iterations = e.iteration;
       if (e.passing != null) { run.passing = e.passing; run.total = e.total ?? total; }
