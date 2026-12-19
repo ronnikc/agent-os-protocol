@@ -496,7 +496,11 @@ const targetControllerManager = new UnifiedTargetControllerManager({
       }
     : {}),
 });
-const feastRuntime = createDefaultFeastRuntime(activeWorkspaceDir);
+// Sprint 37.4.0 — distillation reuses the Forge capture toggle + background-capture grants (R-43).
+const feastRuntime = createDefaultFeastRuntime(activeWorkspaceDir, {
+  permissionStore: forgeService.permissionStore,
+  captureQueue: forgeService.captureQueue,
+});
 forgeService.startBackgroundFlush(() => [activeWorkspaceDir]);
 const forgeCaptureHooks = new ForgeCaptureHooks((event) => forgeService.capture(event));
 /** Workbench PR published from a receipt-approved exact tree → Forge `verified_diff` capture (default OFF). */
@@ -655,6 +659,9 @@ function checkPause(runId: string): Promise<void> {
 function startLoopRun(presetName: string, unattended: boolean): { ok: boolean; id?: string; error?: string } {
   const preset = LOOP_PRESETS[presetName];
   if (!preset) return { ok: false, error: `unknown preset "${presetName}"` };
+  if (preset.runner === 'red-blue-sweep') {
+    return { ok: false, error: `preset "${presetName}" runs its own authorized checks; start it with POST /api/loop/red-blue/start` };
+  }
   const spec = preset.build();
   const total = spec.exitCriteria.length;
   const id = `loop-${Date.now()}-${++loopRunSeq}`;

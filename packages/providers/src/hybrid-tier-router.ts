@@ -13,11 +13,14 @@ import { resolveModelForTier, type ModelTier } from '@agent-os-protocol/protocol
 
 export type HybridExecutionTier = 'local_fast' | 'cloud_standard' | 'cloud_frontier';
 
+/** Local runtimes the tier router can select (loopback model servers). */
+export type HybridLocalProviderId = 'ollama-local' | 'lmstudio-local' | 'unsloth-local' | 'llamacpp-local';
+
 export interface HybridTierRequest {
   complexity: 'low' | 'medium' | 'high';
   privacySensitive?: boolean;
   retryCount?: number;
-  localModelsAvailable: Array<{ provider: 'ollama-local' | 'lmstudio-local'; model: string }>;
+  localModelsAvailable: Array<{ provider: HybridLocalProviderId; model: string }>;
   cloudProvidersAvailable: string[];
   remainingDailyCloudBudgetUsd?: number;
   estimatedTokens?: number;

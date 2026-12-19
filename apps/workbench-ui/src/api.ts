@@ -599,13 +599,50 @@ export interface FeastMachineNodeView {
   model: string;
   roles: string[];
   online: boolean;
+  workspaceIds?: string[];
+  source?: 'this-machine' | 'workstation-bridge' | 'frontier-provider' | 'manual';
+  hostMachineId?: string;
 }
 
+export interface FeastTopologyMachineView {
+  machineId: string;
+  label: string;
+  kind: 'this-machine' | 'workstation-bridge';
+  platform: string;
+  online: boolean;
+  hardware?: { hardwareClass: string; gpuVendor: string; gpuModel: string; totalRamMb: number; budgetSource: string };
+  localModels: string[];
+  lastSeenAt: string;
+}
+
+export interface FeastLocalRuntimeView {
+  runtime: 'ollama' | 'lmstudio' | 'unsloth' | 'llamacpp';
+  providerId: string;
+  reachable: boolean;
+  baseUrl: string;
+  models: string[];
+}
+
+export interface FeastFrontierProviderView {
+  providerId: string;
+  keyConfigured: true;
+  online: boolean;
+  status: 'online' | 'auth_failed' | 'unreachable' | 'insecure_base_url' | 'error';
+  model: string;
+}
+
+/** R-23 page of agents (`data`) plus the live machine / runtime / provider snapshot. */
 export interface FeastTopologyResponse {
   ok: true;
-  machines: FeastMachineNodeView[];
+  workspaceId: string;
+  machines: FeastTopologyMachineView[];
   frontierAgents: FeastMachineNodeView[];
   localAgents: FeastMachineNodeView[];
+  localRuntimes: FeastLocalRuntimeView[];
+  frontierProviders: FeastFrontierProviderView[];
+  lobby: { mode: 'local-only' | 'swarm'; connected: boolean; nodeCount: number; error?: string };
+  probedAt: string;
+  cached: boolean;
   distillationPairsCaptured: number;
   rooms: string[];
   data: FeastMachineNodeView[];
@@ -627,30 +664,140 @@ export interface FeastRoutingPolicyView {
   allowFrontierReview: boolean;
   allowFrontierTrainingReuse: boolean;
   allowFrontierExport: boolean;
+  /** Owner-picked model per frontier provider (e.g. the Grok picker). */
+  frontierModels?: Record<string, string>;
+}
+
+export interface FeastDataPolicyView {
+  id: string;
+  label: string;
+  allowFrontier: boolean;
+  redactionRequired: boolean;
+  frontierInputClasses: string[] | null;
+  allowTrainingReuse: boolean;
+  allowExport: boolean;
+}
+
+export interface FeastCostPolicyView {
+  id: string;
+  label: string;
+  perTaskCapUsd: number;
+  perDayCapUsd: number;
+}
+
+export type FeastPermissionView = boolean | 'unknown';
+
+export interface FeastRoutingPolicyResponse {
+  ok: true;
+  workspaceId: string;
+  policy: FeastRoutingPolicyView;
+  dataPolicy: FeastDataPolicyView | null;
+  costPolicy: FeastCostPolicyView | null;
+  daySpendUsd: number;
+  permissions: { trainingReuse: FeastPermissionView; export: FeastPermissionView };
 }
 
 export interface FeastRouteDecisionView {
   action: 'local' | 'frontier' | 'paused';
+  status?: 'paused_needs_review';
   frontierCalled: boolean;
   selectedMachineId?: string;
   providerId?: string;
   model?: string;
+  tier?: string;
   code?: string;
   reason: string;
+  redactionRequired?: boolean;
   trainingReusePermitted: boolean;
   exportPermitted: boolean;
+  dispatchId?: string;
 }
+
+export interface FeastEscalationResponse {
+  ok: true;
+  executed: boolean;
+  decision: FeastRouteDecisionView;
+  dispatch?: {
+    dispatchId: string;
+    providerId: string;
+    model: string;
+    response: string;
+    usage?: { inputTokens?: number; outputTokens?: number };
+    promptRedacted: boolean;
+  };
+}
+
+export interface FeastEligibilityView {
+  eligible: boolean;
+  reasons: string[];
+}
+
+export interface FeastDistillationPairView {
+  pairId: string;
+  providerId: string;
+  modelId: string;
+  sourceLineageId: string;
+  format: 'dpo' | 'sft';
+  status: 'active' | 'quarantined';
+  quarantineReason?: string;
+  verification: { method: 'human-review' | 'tests-passed' | 'verifier'; verifiedBy: string };
+  createdAt: string;
+  promptPreview: string;
+  training: FeastEligibilityView;
+  export: FeastEligibilityView;
+}
+
+export type RedBlueCheckKindView = 'cbom-inventory' | 'soc-policy' | 'regression-suite';
 
 export interface RedBlueFindingView {
   findingId: string;
+  sweepId: string;
   checkId: string;
-  kind: 'cbom-inventory' | 'soc-policy' | 'regression-suite';
+  kind: RedBlueCheckKindView;
   severity: 'low' | 'medium' | 'high' | 'critical';
   summary: string;
+  location?: string;
+  ruleId?: string;
   proposedPatch?: string;
   humanReviewRequired: true;
   autoApplied: false;
+  reviewState: 'pending_review' | 'approved' | 'rejected';
+  reviewedBy?: string;
+  reviewedAt?: string;
+  reviewNote?: string;
   eligibleForTrainingReuse: boolean;
+  trainingEligibilityReasons?: string[];
+}
+
+export interface RedBlueCheckReportView {
+  checkId: string;
+  kind: RedBlueCheckKindView;
+  target: string;
+  status: 'completed' | 'skipped' | 'unavailable' | 'budget_exhausted';
+  detail: string;
+  spendUsd: number;
+  itemsChecked: number;
+  findingsCount: number;
+  tool: string;
+}
+
+export interface RedBlueSweepView {
+  sweepId: string;
+  workspaceDir: string;
+  budgetCapUsd: number;
+  spendUsd: number;
+  estimatedSpendUsd: number;
+  checks: RedBlueCheckReportView[];
+  skippedTargets: Array<{ checkId: string; target: string; reason: string }>;
+  loopStatus: string;
+  startedAt: string;
+  finishedAt: string;
+}
+
+export interface RedBlueTargetOptionView {
+  kind: RedBlueCheckKindView;
+  target: string;
+  label: string;
 }
 
 export interface XaiModelsResponse {
@@ -661,16 +808,30 @@ export interface XaiModelsResponse {
   warning?: string;
 }
 
-export async function getFeastTopology(page = 1, pageSize = 50): Promise<FeastTopologyResponse> {
-  return fetchJson<FeastTopologyResponse>(`/api/feast/topology?page=${page}&page_size=${pageSize}`);
+export async function getFeastTopology(
+  page = 1,
+  pageSize = 50,
+  opts: { refresh?: boolean; signal?: AbortSignal } = {},
+): Promise<FeastTopologyResponse> {
+  const params = new URLSearchParams({ page: String(page), page_size: String(pageSize) });
+  if (opts.refresh) params.set('refresh', '1');
+  return fetchJson<FeastTopologyResponse>(`/api/feast/topology?${params.toString()}`, { signal: opts.signal });
 }
 
-export async function getFeastRoutingPolicy(workspaceId?: string): Promise<{ ok: true; workspaceId: string; policy: FeastRoutingPolicyView | null }> {
-  const qs = workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : '';
-  return fetchJson(`/api/feast/routing-policy${qs}`);
+export async function getFeastPolicies(
+  signal?: AbortSignal,
+): Promise<{ ok: true; dataPolicies: FeastDataPolicyView[]; costPolicies: FeastCostPolicyView[]; frontierProviders: string[] }> {
+  return fetchJson('/api/feast/policies', { signal });
 }
 
-export async function saveFeastRoutingPolicy(policy: FeastRoutingPolicyView): Promise<{ ok: true; policy: FeastRoutingPolicyView }> {
+/** The routing policy of the active Panel workspace (the server pins the workspace). */
+export async function getFeastRoutingPolicy(signal?: AbortSignal): Promise<FeastRoutingPolicyResponse> {
+  return fetchJson<FeastRoutingPolicyResponse>('/api/feast/routing-policy', { signal });
+}
+
+export async function saveFeastRoutingPolicy(
+  policy: FeastRoutingPolicyView,
+): Promise<{ ok: true; policy: FeastRoutingPolicyView; permissions: FeastRoutingPolicyResponse['permissions']; purgedPairs: number }> {
   return fetchJson('/api/feast/routing-policy', {
     method: 'POST',
     body: JSON.stringify(policy),
@@ -684,8 +845,35 @@ export async function requestFeastEscalation(input: {
   inputClass: string;
   estimatedCostUsd: number;
   preferredFrontierProvider?: string;
-}): Promise<{ ok: true; decision: FeastRouteDecisionView }> {
+  /** Grok (or other) model picked for the preferred provider. */
+  frontierModel?: string;
+  /** false/omitted = plan only (no provider call); true = dispatch through the gate. */
+  execute?: boolean;
+  task?: string;
+  localAttempt?: string;
+}): Promise<FeastEscalationResponse> {
   return fetchJson('/api/feast/escalate', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function listFeastDistillationPairs(
+  page = 1,
+  pageSize = 20,
+  opts: { includeQuarantined?: boolean; signal?: AbortSignal } = {},
+): Promise<{ ok: true; data: FeastDistillationPairView[]; total: number; page: number; page_size: number }> {
+  const params = new URLSearchParams({ page: String(page), page_size: String(pageSize) });
+  if (opts.includeQuarantined) params.set('includeQuarantined', '1');
+  return fetchJson(`/api/feast/distillation/pairs?${params.toString()}`, { signal: opts.signal });
+}
+
+export async function captureFeastDistillationPair(input: {
+  dispatchId: string;
+  format: 'dpo' | 'sft';
+  verification: { verified: boolean; method: 'human-review' | 'tests-passed' | 'verifier'; verifiedBy: string };
+}): Promise<{ ok: true; captured: true; pairsCaptured: number }> {
+  return fetchJson('/api/feast/distillation/capture', {
     method: 'POST',
     body: JSON.stringify(input),
   });
@@ -694,23 +882,40 @@ export async function requestFeastEscalation(input: {
 export async function listRedBlueFindings(
   page = 1,
   pageSize = 20,
-): Promise<{ ok: true; data: RedBlueFindingView[]; total: number; page: number; page_size: number }> {
-  return fetchJson(`/api/loop/red-blue/findings?page=${page}&page_size=${pageSize}`);
+  signal?: AbortSignal,
+): Promise<{ ok: true; data: RedBlueFindingView[]; total: number; page: number; page_size: number; sweeps: RedBlueSweepView[] }> {
+  return fetchJson(`/api/loop/red-blue/findings?page=${page}&page_size=${pageSize}`, { signal });
+}
+
+export async function listRedBlueTargets(
+  signal?: AbortSignal,
+): Promise<{ ok: true; workspaceDir: string; kinds: Array<{ kind: RedBlueCheckKindView; label: string }>; targets: RedBlueTargetOptionView[] }> {
+  return fetchJson('/api/loop/red-blue/targets', { signal });
 }
 
 export async function startRedBlueSweep(input: {
   workspaceDir: string;
-  targets: Array<{ id: string; kind: 'cbom-inventory' | 'soc-policy' | 'regression-suite'; target: string }>;
+  targets: Array<{ id: string; kind: RedBlueCheckKindView; target: string }>;
   budgetCapUsd: number;
-}): Promise<{ ok: true; sweep: { sweepId: string; estimatedSpendUsd: number; budgetCapUsd: number }; findings: RedBlueFindingView[] }> {
+}): Promise<{ ok: true; sweep: RedBlueSweepView; findings: RedBlueFindingView[]; skippedTargets: RedBlueSweepView['skippedTargets'] }> {
   return fetchJson('/api/loop/red-blue/start', {
     method: 'POST',
     body: JSON.stringify(input),
   });
 }
 
-export async function getXaiModels(): Promise<XaiModelsResponse> {
-  return fetchJson<XaiModelsResponse>('/api/providers/xai/models');
+export async function reviewRedBlueFinding(
+  findingId: string,
+  input: { decision: 'approve' | 'reject'; reviewer: string; note?: string },
+): Promise<{ ok: true; finding: RedBlueFindingView }> {
+  return fetchJson(`/api/loop/red-blue/findings/${encodeURIComponent(findingId)}/review`, {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function getXaiModels(signal?: AbortSignal): Promise<XaiModelsResponse> {
+  return fetchJson<XaiModelsResponse>('/api/providers/xai/models', { signal });
 }
 
 // ── Sprint 37.4.0 (AO-37D): Agentic Watercooler (Local Panel bus or Swarm-Mode lobby proxy) ──
