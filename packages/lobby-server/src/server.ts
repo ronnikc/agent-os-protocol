@@ -205,6 +205,8 @@ import {
   LiveMarketplaceRegistry,
 } from './routes/marketplace-registry-routes.js';
 import { handleX402ServicesRoutes } from './routes/x402-services-routes.js';
+import { JobServicesRuntime } from './job-services-runtime.js';
+import { handleJobServicesRoutes } from './routes/job-services-routes.js';
 import {
   MODERATION_DB_ENV_VAR,
   PUBLIC_MODERATION_UNAVAILABLE_MSG,
@@ -704,6 +706,10 @@ export interface LobbyServerOptions {
   /** Optional Live Hosted Signed Marketplace Registry (Phase 19 / AO-19D). */
   marketplaceRegistry?: LiveMarketplaceRegistry;
   x402ServiceMarketplace?: X402ServiceMarketplaceStore;
+  /** Optional SQLite WAL Reusable Agent Services runtime (`v5.6.0` / Sprint `37.4.6`). */
+  jobServicesRuntime?: JobServicesRuntime;
+  /** Optional owner identity resolver for `/api/v1/job-services*` (defaults to verified seller principal). */
+  resolveJobServiceOwner?: (req: IncomingMessage) => string | null;
   /** Optional AuthoritativeOrderEngine (tests may inject a shared SQLite engine with a custom clock). */
   orderEngine?: AuthoritativeOrderEngine;
   /** Optional durable SQLite publisher moderation store (tests may inject a shared instance across processes). */
@@ -804,6 +810,17 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       persistPath: options.store ? undefined : join(homedir(), '.agent-os-lobby', 'x402-services.json'),
       seedDefaults: false,
     });
+  let ephemeralJobServicesDir: string | null = null;
+  const ownsJobServicesRuntime = !options.jobServicesRuntime;
+  const jobServicesRuntime =
+    options.jobServicesRuntime ??
+    (() => {
+      if (options.store && !isProduction()) {
+        ephemeralJobServicesDir = mkdtempSync(join(tmpdir(), 'agent-os-job-services-'));
+        return new JobServicesRuntime({ dbPath: join(ephemeralJobServicesDir, 'job-services.sqlite') });
+      }
+      return new JobServicesRuntime({ dbPath: join(homedir(), '.agent-os-lobby', 'job-services.sqlite') });
+    })();
   let ephemeralModerationDir: string | null = null;
   const ownsModerationStore = !options.moderationStore;
   const moderationStore =
@@ -5772,6 +5789,24 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       return;
     }
     if (
+      await handleJobServicesRoutes({
+        req,
+        res,
+        path,
+        url,
+        runtime: jobServicesRuntime,
+        readBody,
+        json,
+        resolveOwnerId: (r) => {
+          if (options.resolveJobServiceOwner) return options.resolveJobServiceOwner(r);
+          const seller = requireVerifiedSellerPrincipal(r);
+          return seller.ok ? seller.principal.canonicalDid : null;
+        },
+      })
+    ) {
+      return;
+    }
+    if (
       await handleX402ServicesRoutes({
         path,
         url,
@@ -10354,6 +10389,14 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             }
             if (ownsModerationStore) moderationStore.close();
             if (ownsAlertsStore) alertsStore.close();
+            if (ownsJobServicesRuntime) jobServicesRuntime.close();
+            if (ephemeralJobServicesDir) {
+              try {
+                rmSync(ephemeralJobServicesDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+              } catch {
+                // ignore temp cleanup errors
+              }
+            }
             if (ephemeralModerationDir) {
               try {
                 rmSync(ephemeralModerationDir, { recursive: true, force: true });

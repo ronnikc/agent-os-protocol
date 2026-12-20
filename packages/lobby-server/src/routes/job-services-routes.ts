@@ -1,0 +1,481 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 R Digital
+
+/**
+ * Hosted & Standalone Lobby HTTP + Streamable-HTTP MCP routes for Reusable Agent Services
+ * (`packages/lobby-server/src/routes/job-services-routes.ts` — Phase 37 / `v5.6.0` PR 2).
+ *
+ * Endpoints:
+ *   Owner management (authenticated owner identity):
+ *     POST /api/v1/job-services
+ *     GET  /api/v1/job-services
+ *     POST /api/v1/job-services/:serviceId/validate
+ *     POST /api/v1/job-services/:serviceId/promote
+ *     POST /api/v1/job-services/:serviceId/pause
+ *     GET  /api/v1/job-services/:serviceId/grants
+ *     POST /api/v1/job-services/:serviceId/grants
+ *     POST /api/v1/job-services/:serviceId/grants/:grantId/revoke
+ *   Shared caller & owner surface (owner OR bearer grant token):
+ *     GET  /api/v1/job-services/:serviceId
+ *     POST /api/v1/job-services/:serviceId/invoke        (channel: 'form')
+ *     GET  /api/v1/job-services/:serviceId/invocations
+ *     POST /api/v1/job-services/:serviceId/comparisons
+ *     GET  /api/v1/job-services/:serviceId/comparisons
+ *   Authenticated Streamable-HTTP MCP endpoint:
+ *     POST /mcp/job-services                             (channel: 'mcp', exact same runtime.invoke)
+ *
+ * Security invariants:
+ *   - Uninvited/unauthenticated callers receive 401/403 without leaking service existence.
+ *   - Raw API keys, private owner examples, memory, and training permissions are NEVER returned.
+ *   - Sharing grants ZERO spending authority, buyer payment, public listing, or training right.
+ */
+
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import {
+  buildServiceInputFormSchema,
+  buildServiceMcpToolSchema,
+  type JobDefinitionContract,
+  type JobServiceRunnerBinding,
+  type JobServiceSkillRevision,
+} from '@agent-os-protocol/protocol-core';
+import { JobServiceError, type JobServicesRuntime } from '../job-services-runtime.js';
+
+export interface JobServicesRouteDeps {
+  req: IncomingMessage;
+  res: ServerResponse;
+  path: string;
+  url: URL;
+  runtime: JobServicesRuntime;
+  readBody: (req: IncomingMessage) => Promise<Record<string, unknown>>;
+  json: (data: unknown, status?: number) => void;
+  /** Optional owner identity resolver (e.g. verified wallet/admin session); falls back to none (401). */
+  resolveOwnerId: (req: IncomingMessage) => string | null;
+}
+
+function extractBearer(req: IncomingMessage): string {
+  const auth = req.headers.authorization;
+  if (typeof auth !== 'string') return '';
+  const m = /^Bearer\s+(.+)$/i.exec(auth.trim());
+  return m ? m[1].trim() : '';
+}
+
+function matchPath(pattern: string, path: string): Record<string, string> | null {
+  const pParts = pattern.split('/');
+  const aParts = path.split('/');
+  if (pParts.length !== aParts.length) return null;
+  const params: Record<string, string> = {};
+  for (let i = 0; i < pParts.length; i++) {
+    if (pParts[i].startsWith(':')) {
+      params[pParts[i].slice(1)] = decodeURIComponent(aParts[i]);
+    } else if (pParts[i] !== aParts[i]) {
+      return null;
+    }
+  }
+  return params;
+}
+
+function sendErr(json: (d: unknown, s?: number) => void, status: number, code: string, error: string): void {
+  json({ ok: false, code, error }, status);
+}
+
+export async function handleJobServicesRoutes(deps: JobServicesRouteDeps): Promise<boolean> {
+  const { req, res, path, runtime, readBody, json, resolveOwnerId } = deps;
+  const method = req.method || 'GET';
+
+  if (path !== '/mcp/job-services' && !path.startsWith('/api/v1/job-services')) {
+    return false;
+  }
+
+  try {
+    // ── Authenticated Streamable-HTTP MCP Endpoint (backed by exact same runtime.invoke) ──
+    if (path === '/mcp/job-services') {
+      if (method !== 'POST') {
+        sendErr(json, 405, 'METHOD_NOT_ALLOWED', 'Use POST for Streamable-HTTP MCP requests.');
+        return true;
+      }
+      const token = extractBearer(req);
+      if (!token) {
+        sendErr(json, 401, 'MCP_AUTH_REQUIRED', 'Bearer service grant token required.');
+        return true;
+      }
+      const auth = runtime.authenticateCallerToken(token, 'mcp');
+      if (!auth) {
+        sendErr(json, 403, 'SERVICE_ACCESS_REVOKED', 'Service grant token is invalid, revoked, or lacks mcp scope.');
+        return true;
+      }
+
+      const rpc = (await readBody(req)) as {
+        jsonrpc?: string;
+        id?: string | number | null;
+        method?: string;
+        params?: Record<string, unknown>;
+      };
+      const rpcId = rpc.id ?? null;
+
+      if (rpc.method === 'initialize') {
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+        res.end(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: rpcId,
+            result: {
+              protocolVersion: '2025-03-26',
+              capabilities: { tools: {} },
+              serverInfo: { name: 'agent-os-job-services-mcp', version: '1.0.0' },
+            },
+          }),
+        );
+        return true;
+      }
+
+      let descriptor;
+      try {
+        descriptor = runtime.getPublicDescriptor(auth.service.serviceId);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Service not active';
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: rpcId, error: { code: -32001, message: msg } }));
+        return true;
+      }
+      const toolSchema = buildServiceMcpToolSchema(descriptor);
+
+      if (rpc.method === 'tools/list') {
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+        res.end(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: rpcId,
+            result: { tools: [toolSchema] },
+          }),
+        );
+        return true;
+      }
+
+      if (rpc.method === 'tools/call') {
+        const toolName = String(rpc.params?.name ?? '');
+        if (toolName !== toolSchema.name) {
+          res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+          res.end(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: rpcId,
+              error: { code: -32602, message: `Unknown tool "${toolName}". Expected "${toolSchema.name}".` },
+            }),
+          );
+          return true;
+        }
+        const args = (rpc.params?.arguments && typeof rpc.params.arguments === 'object'
+          ? { ...(rpc.params.arguments as Record<string, unknown>) }
+          : {}) as Record<string, unknown>;
+        const idempotencyKey = typeof args.idempotencyKey === 'string' ? args.idempotencyKey : '';
+        delete args.idempotencyKey;
+
+        const invResult = await runtime.invoke({
+          serviceId: auth.service.serviceId,
+          callerId: auth.grant.callerId,
+          grantId: auth.grant.grantId,
+          channel: 'mcp',
+          idempotencyKey,
+          input: args,
+        });
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+        res.end(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: rpcId,
+            result: {
+              content: [{ type: 'text', text: JSON.stringify(invResult) }],
+              structuredContent: invResult,
+              isError: invResult.invocation.status === 'failed',
+            },
+          }),
+        );
+        return true;
+      }
+
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+      res.end(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: rpcId,
+          error: { code: -32601, message: `Unsupported MCP method "${String(rpc.method ?? '')}".` },
+        }),
+      );
+      return true;
+    }
+
+    // ── REST API: /api/v1/job-services* ──
+    if (path === '/api/v1/job-services' && method === 'POST') {
+      const ownerId = resolveOwnerId(req);
+      if (!ownerId) {
+        sendErr(json, 401, 'OWNER_AUTH_REQUIRED', 'Authenticated service owner required.');
+        return true;
+      }
+      const body = await readBody(req);
+      const created = runtime.createServiceFromTrial({
+        ownerId,
+        workspaceKey: typeof body.workspaceKey === 'string' ? body.workspaceKey : 'hosted',
+        slug: typeof body.slug === 'string' ? body.slug : undefined,
+        title: typeof body.title === 'string' ? body.title : undefined,
+        description: typeof body.description === 'string' ? body.description : undefined,
+        sourceTrialId: typeof body.sourceTrialId === 'string' ? body.sourceTrialId : '',
+        trialActionable: body.trialActionable === true,
+        contract: body.contract as JobDefinitionContract,
+        runnerBinding: body.runnerBinding as JobServiceRunnerBinding,
+        model: body.model as { provider: string; model: string; modelRevision?: string },
+        skillRevisions: Array.isArray(body.skillRevisions) ? (body.skillRevisions as JobServiceSkillRevision[]) : undefined,
+        allowedTools: Array.isArray(body.allowedTools) ? (body.allowedTools as string[]) : undefined,
+        spendCapPerCallUsd: body.spendCapPerCallUsd as number,
+        spendCapDailyUsd: body.spendCapDailyUsd as number,
+        dataDestinationLabel: typeof body.dataDestinationLabel === 'string' ? body.dataDestinationLabel : '',
+      });
+      json({ ok: true, ...created }, 201);
+      return true;
+    }
+
+    if (path === '/api/v1/job-services' && method === 'GET') {
+      const ownerId = resolveOwnerId(req);
+      if (!ownerId) {
+        sendErr(json, 401, 'OWNER_AUTH_REQUIRED', 'Authenticated service owner required.');
+        return true;
+      }
+      const data = runtime.listServices({ ownerId });
+      json({ ok: true, data, total: data.length }, 200);
+      return true;
+    }
+
+    const validateMatch = matchPath('/api/v1/job-services/:serviceId/validate', path);
+    if (validateMatch && method === 'POST') {
+      const ownerId = resolveOwnerId(req);
+      if (!ownerId) {
+        sendErr(json, 401, 'OWNER_AUTH_REQUIRED', 'Authenticated service owner required.');
+        return true;
+      }
+      const body = await readBody(req);
+      const revId = typeof body.revisionId === 'string' && body.revisionId.trim()
+        ? body.revisionId.trim()
+        : runtime.listRevisions(validateMatch.serviceId)[0]?.revisionId;
+      if (!revId) {
+        sendErr(json, 404, 'REVISION_NOT_FOUND', 'No revision found to validate.');
+        return true;
+      }
+      const report = await runtime.validateRevision(validateMatch.serviceId, revId, ownerId);
+      json({ ok: report.infraOk && report.comparatorPassed, revisionId: revId, validationReport: report }, 200);
+      return true;
+    }
+
+    const promoteMatch = matchPath('/api/v1/job-services/:serviceId/promote', path);
+    if (promoteMatch && method === 'POST') {
+      const ownerId = resolveOwnerId(req);
+      if (!ownerId) {
+        sendErr(json, 401, 'OWNER_AUTH_REQUIRED', 'Authenticated service owner required.');
+        return true;
+      }
+      const body = await readBody(req);
+      const revId = typeof body.revisionId === 'string' ? body.revisionId.trim() : '';
+      const result = runtime.promoteRevision(promoteMatch.serviceId, revId, ownerId);
+      json({ ok: true, ...result }, 200);
+      return true;
+    }
+
+    const pauseMatch = matchPath('/api/v1/job-services/:serviceId/pause', path);
+    if (pauseMatch && method === 'POST') {
+      const ownerId = resolveOwnerId(req);
+      if (!ownerId) {
+        sendErr(json, 401, 'OWNER_AUTH_REQUIRED', 'Authenticated service owner required.');
+        return true;
+      }
+      const service = runtime.pauseService(pauseMatch.serviceId, ownerId);
+      json({ ok: true, service }, 200);
+      return true;
+    }
+
+    const grantsMatch = matchPath('/api/v1/job-services/:serviceId/grants', path);
+    if (grantsMatch && method === 'GET') {
+      const ownerId = resolveOwnerId(req);
+      if (!ownerId) {
+        sendErr(json, 401, 'OWNER_AUTH_REQUIRED', 'Authenticated service owner required.');
+        return true;
+      }
+      const grants = runtime.listGrants(grantsMatch.serviceId, ownerId);
+      json({ ok: true, data: grants, total: grants.length }, 200);
+      return true;
+    }
+
+    if (grantsMatch && method === 'POST') {
+      const ownerId = resolveOwnerId(req);
+      if (!ownerId) {
+        sendErr(json, 401, 'OWNER_AUTH_REQUIRED', 'Authenticated service owner required.');
+        return true;
+      }
+      const body = await readBody(req);
+      const issued = runtime.grantCallerAccess({
+        serviceId: grantsMatch.serviceId,
+        ownerId,
+        callerId: typeof body.callerId === 'string' ? body.callerId : '',
+        callerLabel: typeof body.callerLabel === 'string' ? body.callerLabel : undefined,
+        scopes: Array.isArray(body.scopes) ? (body.scopes as Array<'form' | 'mcp'>) : undefined,
+      });
+      json({ ok: true, ...issued }, 201);
+      return true;
+    }
+
+    const revokeMatch = matchPath('/api/v1/job-services/:serviceId/grants/:grantId/revoke', path);
+    if (revokeMatch && method === 'POST') {
+      const ownerId = resolveOwnerId(req);
+      if (!ownerId) {
+        sendErr(json, 401, 'OWNER_AUTH_REQUIRED', 'Authenticated service owner required.');
+        return true;
+      }
+      const grant = runtime.revokeCallerAccess(revokeMatch.serviceId, revokeMatch.grantId, ownerId);
+      json({ ok: true, grant }, 200);
+      return true;
+    }
+
+    const invokeMatch = matchPath('/api/v1/job-services/:serviceId/invoke', path);
+    if (invokeMatch && method === 'POST') {
+      const token = extractBearer(req);
+      if (!token) {
+        sendErr(json, 401, 'CALLER_AUTH_REQUIRED', 'Bearer service grant token required.');
+        return true;
+      }
+      const auth = runtime.authenticateCallerToken(token, 'form');
+      if (!auth || auth.service.serviceId !== invokeMatch.serviceId) {
+        sendErr(json, 403, 'SERVICE_ACCESS_REVOKED', 'Caller is not authorized or grant has been revoked.');
+        return true;
+      }
+      const body = await readBody(req);
+      const result = await runtime.invoke({
+        serviceId: invokeMatch.serviceId,
+        callerId: auth.grant.callerId,
+        grantId: auth.grant.grantId,
+        channel: 'form',
+        idempotencyKey: typeof body.idempotencyKey === 'string' ? body.idempotencyKey : '',
+        input: body.input,
+      });
+      json(result, result.idempotentReplay ? 200 : 201);
+      return true;
+    }
+
+    const invListMatch = matchPath('/api/v1/job-services/:serviceId/invocations', path);
+    if (invListMatch && method === 'GET') {
+      const ownerId = resolveOwnerId(req);
+      const svc = runtime.getService(invListMatch.serviceId);
+      if (ownerId && svc?.ownerId === ownerId) {
+        const data = runtime.listInvocations(invListMatch.serviceId);
+        json({ ok: true, data, total: data.length }, 200);
+        return true;
+      }
+      const token = extractBearer(req);
+      const auth = token ? runtime.authenticateCallerToken(token) : null;
+      if (!auth || auth.service.serviceId !== invListMatch.serviceId) {
+        sendErr(json, 403, 'SERVICE_ACCESS_REVOKED', 'Not authorized to inspect invocations for this service.');
+        return true;
+      }
+      const data = runtime.listInvocations(invListMatch.serviceId, auth.grant.callerId);
+      json({ ok: true, data, total: data.length }, 200);
+      return true;
+    }
+
+    const cmpMatch = matchPath('/api/v1/job-services/:serviceId/comparisons', path);
+    if (cmpMatch && method === 'POST') {
+      const ownerId = resolveOwnerId(req);
+      const svc = runtime.getService(cmpMatch.serviceId);
+      let actorId = '';
+      if (ownerId && svc?.ownerId === ownerId) {
+        actorId = ownerId;
+      } else {
+        const auth = runtime.authenticateCallerToken(extractBearer(req), 'form');
+        if (!auth || auth.service.serviceId !== cmpMatch.serviceId) {
+          sendErr(json, 403, 'SERVICE_ACCESS_REVOKED', 'Not authorized to compare invocations.');
+          return true;
+        }
+        actorId = auth.grant.callerId;
+      }
+      const body = await readBody(req);
+      const comparison = runtime.createComparison({
+        serviceId: cmpMatch.serviceId,
+        callerId: actorId,
+        baselineInvocationId: typeof body.baselineInvocationId === 'string' ? body.baselineInvocationId : '',
+        revisedInvocationId: typeof body.revisedInvocationId === 'string' ? body.revisedInvocationId : '',
+        assumptionSummary: typeof body.assumptionSummary === 'string' ? body.assumptionSummary : '',
+      });
+      json({ ok: true, comparison }, 201);
+      return true;
+    }
+
+    if (cmpMatch && method === 'GET') {
+      const ownerId = resolveOwnerId(req);
+      const svc = runtime.getService(cmpMatch.serviceId);
+      if (ownerId && svc?.ownerId === ownerId) {
+        const data = runtime.listComparisons(cmpMatch.serviceId);
+        json({ ok: true, data, total: data.length }, 200);
+        return true;
+      }
+      const auth = runtime.authenticateCallerToken(extractBearer(req));
+      if (!auth || auth.service.serviceId !== cmpMatch.serviceId) {
+        sendErr(json, 403, 'SERVICE_ACCESS_REVOKED', 'Not authorized to view comparisons.');
+        return true;
+      }
+      const data = runtime.listComparisons(cmpMatch.serviceId, auth.grant.callerId);
+      json({ ok: true, data, total: data.length }, 200);
+      return true;
+    }
+
+    const svcOneMatch = matchPath('/api/v1/job-services/:serviceId', path);
+    if (svcOneMatch && method === 'GET') {
+      const ownerId = resolveOwnerId(req);
+      const svc = runtime.getService(svcOneMatch.serviceId);
+      if (!svc) {
+        sendErr(json, 403, 'SERVICE_ACCESS_REVOKED', 'Not authorized to view this service.');
+        return true;
+      }
+      if (ownerId && svc.ownerId === ownerId) {
+        const revisions = runtime.listRevisions(svc.serviceId);
+        const activeRev = revisions.find((r) => r.revisionId === svc.activeRevisionId);
+        const descriptor = activeRev ? runtime.getPublicDescriptor(svc.serviceId) : null;
+        json(
+          {
+            ok: true,
+            service: svc,
+            paused: svc.paused,
+            revisions,
+            descriptor,
+            formSchema: activeRev ? buildServiceInputFormSchema(activeRev.contract) : null,
+            mcpTool: descriptor ? buildServiceMcpToolSchema(descriptor) : null,
+          },
+          200,
+        );
+        return true;
+      }
+      const auth = runtime.authenticateCallerToken(extractBearer(req));
+      if (!auth || auth.service.serviceId !== svc.serviceId) {
+        sendErr(json, 403, 'SERVICE_ACCESS_REVOKED', 'Not authorized to view this service.');
+        return true;
+      }
+      const descriptor = runtime.getPublicDescriptor(svc.serviceId);
+      const activeRev = runtime.listRevisions(svc.serviceId).find((r) => r.revisionId === svc.activeRevisionId)!;
+      json(
+        {
+          ok: true,
+          paused: svc.paused,
+          descriptor,
+          formSchema: buildServiceInputFormSchema(activeRev.contract),
+          mcpTool: buildServiceMcpToolSchema(descriptor),
+        },
+        200,
+      );
+      return true;
+    }
+  } catch (err) {
+    if (err instanceof JobServiceError) {
+      sendErr(json, err.status, err.code, err.message);
+      return true;
+    }
+    sendErr(json, 500, 'JOB_SERVICES_INTERNAL_ERROR', err instanceof Error ? err.message : String(err));
+    return true;
+  }
+
+  sendErr(json, 404, 'JOB_SERVICES_NOT_FOUND', `Unknown Job Services route: ${method} ${path}`);
+  return true;
+}

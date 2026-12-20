@@ -1,0 +1,562 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 R Digital
+
+import { useCallback, useEffect, useState } from 'react';
+import {
+  createJobServiceComparison,
+  createJobServiceGrant,
+  extractErrorMessage,
+  getJobServiceDetail,
+  invokeJobService,
+  listJobServiceComparisons,
+  listJobServiceGrants,
+  listJobServiceInvocations,
+  listJobServices,
+  pauseJobService,
+  promoteJobService,
+  revokeJobServiceGrant,
+  validateJobService,
+  type JobServiceComparisonView,
+  type JobServiceDetailView,
+  type JobServiceFormFieldView,
+  type JobServiceGrantView,
+  type JobServiceInvocationView,
+  type JobServiceSummaryView,
+} from '../api';
+
+interface JobServiceConsoleProps {
+  onStatus?: (msg: string) => void;
+  onError?: (msg: string | null) => void;
+}
+
+function parseFieldValue(field: JobServiceFormFieldView, raw: string): unknown {
+  if (raw.trim() === '' && field.nullable) return null;
+  switch (field.type) {
+    case 'integer': {
+      const n = Number.parseInt(raw, 10);
+      return Number.isNaN(n) ? raw : n;
+    }
+    case 'number': {
+      const n = Number.parseFloat(raw);
+      return Number.isNaN(n) ? raw : n;
+    }
+    case 'boolean':
+      return raw === 'true' || raw === '1';
+    case 'array':
+    case 'object':
+      return JSON.parse(raw);
+    default:
+      return raw;
+  }
+}
+
+function formatFieldValue(value: unknown): string {
+  if (value === undefined || value === null) return '';
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  return JSON.stringify(value, null, 2);
+}
+
+export function JobServiceConsole({ onStatus, onError }: JobServiceConsoleProps) {
+  const [services, setServices] = useState<JobServiceSummaryView[]>([]);
+  const [selectedId, setSelectedId] = useState<string>('');
+  const [detail, setDetail] = useState<JobServiceDetailView | null>(null);
+  const [grants, setGrants] = useState<JobServiceGrantView[]>([]);
+  const [invocations, setInvocations] = useState<JobServiceInvocationView[]>([]);
+  const [comparisons, setComparisons] = useState<JobServiceComparisonView[]>([]);
+  const [busy, setBusy] = useState(false);
+
+  // Grant form state
+  const [newCallerId, setNewCallerId] = useState('');
+  const [newCallerLabel, setNewCallerLabel] = useState('');
+  const [issuedToken, setIssuedToken] = useState<string | null>(null);
+
+  // Generic schema-driven submission form state (no job-specific branching)
+  const [callerToken, setCallerToken] = useState('');
+  const [idempotencyKey, setIdempotencyKey] = useState(`form-${Date.now()}`);
+  const [formValues, setFormValues] = useState<Record<string, string>>({});
+  const [lastResult, setLastResult] = useState<JobServiceInvocationView | null>(null);
+
+  // Interactive Decision Report comparison state
+  const [baselineInvId, setBaselineInvId] = useState('');
+  const [revisedInvId, setRevisedInvId] = useState('');
+  const [assumptionNote, setAssumptionNote] = useState('');
+
+  const loadServices = useCallback(async () => {
+    try {
+      const res = await listJobServices();
+      setServices(res.data ?? []);
+      if (!selectedId && res.data?.[0]?.serviceId) {
+        setSelectedId(res.data[0].serviceId);
+      }
+    } catch (err) {
+      onError?.(`Failed to load shared services: ${extractErrorMessage(err)}`);
+    }
+  }, [onError, selectedId]);
+
+  const loadDetail = useCallback(async (id: string) => {
+    if (!id) {
+      setDetail(null);
+      return;
+    }
+    try {
+      const [d, g, inv, cmp] = await Promise.all([
+        getJobServiceDetail(id),
+        listJobServiceGrants(id),
+        listJobServiceInvocations(id),
+        listJobServiceComparisons(id),
+      ]);
+      setDetail(d);
+      setGrants(g.data ?? []);
+      setInvocations(inv.data ?? []);
+      setComparisons(cmp.data ?? []);
+      const exampleInput = d.descriptor?.publicExampleFixtures?.[0]?.input;
+      if (d.formSchema?.fields && exampleInput) {
+        const nextVals: Record<string, string> = {};
+        for (const f of d.formSchema.fields) {
+          nextVals[f.name] = formatFieldValue(exampleInput[f.name]);
+        }
+        setFormValues(nextVals);
+      }
+    } catch (err) {
+      onError?.(`Failed to load service detail: ${extractErrorMessage(err)}`);
+    }
+  }, [onError]);
+
+  useEffect(() => {
+    void loadServices();
+  }, [loadServices]);
+
+  useEffect(() => {
+    if (selectedId) void loadDetail(selectedId);
+  }, [selectedId, loadDetail]);
+
+  const handleValidate = async (revisionId?: string) => {
+    if (!selectedId) return;
+    setBusy(true);
+    try {
+      const res = await validateJobService(selectedId, revisionId);
+      onStatus?.(
+        res.ok
+          ? `Target probe passed (${res.validationReport.checksPassed}/${res.validationReport.checksTotal} checks).`
+          : `Target probe failed: ${res.validationReport.failureDetail || res.validationReport.failureCode}`,
+      );
+      await loadDetail(selectedId);
+    } catch (err) {
+      onError?.(extractErrorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handlePromote = async (revisionId: string) => {
+    if (!selectedId) return;
+    setBusy(true);
+    try {
+      await promoteJobService(selectedId, revisionId);
+      onStatus?.(`Promoted revision ${revisionId}.`);
+      await loadServices();
+      await loadDetail(selectedId);
+    } catch (err) {
+      onError?.(extractErrorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handlePause = async () => {
+    if (!selectedId) return;
+    setBusy(true);
+    try {
+      await pauseJobService(selectedId);
+      onStatus?.('Service paused. New invocations are blocked immediately.');
+      await loadServices();
+      await loadDetail(selectedId);
+    } catch (err) {
+      onError?.(extractErrorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCreateGrant = async () => {
+    if (!selectedId || !newCallerId.trim()) return;
+    setBusy(true);
+    try {
+      const issued = await createJobServiceGrant(selectedId, {
+        callerId: newCallerId.trim(),
+        callerLabel: newCallerLabel.trim() || undefined,
+        scopes: ['form', 'mcp'],
+      });
+      setIssuedToken(issued.bearerToken);
+      setCallerToken(issued.bearerToken);
+      setNewCallerId('');
+      setNewCallerLabel('');
+      onStatus?.(`Granted access to ${issued.grant.callerId}. Copy the bearer token now (shown once).`);
+      await loadDetail(selectedId);
+    } catch (err) {
+      onError?.(extractErrorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRevokeGrant = async (grantId: string) => {
+    if (!selectedId) return;
+    setBusy(true);
+    try {
+      await revokeJobServiceGrant(selectedId, grantId);
+      onStatus?.(`Revoked grant ${grantId}.`);
+      await loadDetail(selectedId);
+    } catch (err) {
+      onError?.(extractErrorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleInvokeForm = async () => {
+    if (!selectedId || !detail?.formSchema) return;
+    setBusy(true);
+    onError?.(null);
+    try {
+      const payload: Record<string, unknown> = {};
+      for (const f of detail.formSchema.fields) {
+        payload[f.name] = parseFieldValue(f, formValues[f.name] ?? '');
+      }
+      const res = await invokeJobService(selectedId, callerToken.trim(), {
+        idempotencyKey: idempotencyKey.trim() || `form-${Date.now()}`,
+        input: payload,
+      });
+      setLastResult(res.invocation);
+      setIdempotencyKey(`form-${Date.now()}`);
+      onStatus?.(
+        res.idempotentReplay
+          ? `Idempotent replay of ${res.invocation.invocationId} (pinned to ${res.invocation.pinnedRevisionId}).`
+          : `Completed ${res.invocation.status} (${res.invocation.checksPassed}/${res.invocation.checksTotal} checks).`,
+      );
+      await loadDetail(selectedId);
+    } catch (err) {
+      onError?.(extractErrorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCompare = async () => {
+    if (!selectedId || !baselineInvId || !revisedInvId) return;
+    setBusy(true);
+    try {
+      await createJobServiceComparison(selectedId, {
+        baselineInvocationId: baselineInvId,
+        revisedInvocationId: revisedInvId,
+        assumptionSummary: assumptionNote.trim() || 'Assumption updated',
+      });
+      setAssumptionNote('');
+      onStatus?.('Saved Interactive Decision Report comparison.');
+      await loadDetail(selectedId);
+    } catch (err) {
+      onError?.(extractErrorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      <section className="wb-panel rounded-xl border p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-semibold">Shared Services (Private · Zero Buyer Payment)</h3>
+            <p className="wb-muted mt-0.5 text-xs">
+              Turn a passing Job Trial into a private, revision-pinned form and authenticated MCP tool. Sharing grants no spending authority, public listing, reputation credit, or training right.
+            </p>
+          </div>
+          <button type="button" className="wb-btn" onClick={() => void loadServices()} disabled={busy}>
+            Refresh
+          </button>
+        </div>
+
+        {services.length === 0 ? (
+          <p className="wb-muted mt-4 rounded-lg border p-4 text-center text-xs">
+            No shared services yet. Open <strong>Test this job</strong> and click <strong>Share as a service</strong> on a passing measured trial.
+          </p>
+        ) : (
+          <div className="mt-3 flex flex-wrap gap-2">
+            {services.map((s) => (
+              <button
+                key={s.serviceId}
+                type="button"
+                className="wb-btn text-xs"
+                style={selectedId === s.serviceId ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
+                onClick={() => setSelectedId(s.serviceId)}
+              >
+                {s.title} ({s.paused ? 'paused' : s.activeRevisionId ? 'active' : 'draft'})
+              </button>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {detail && (
+        <>
+          <section className="wb-panel rounded-xl border p-5 space-y-3 text-xs">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <h4 className="text-sm font-semibold">{detail.service.title}</h4>
+                <p className="wb-muted mt-0.5">{detail.service.description}</p>
+                <div className="wb-muted mt-1 font-mono text-[11px]">
+                  {detail.service.serviceId} · dest: {detail.service.dataDestinationLabel} · status:{' '}
+                  {detail.paused ? 'paused' : detail.service.activeRevisionId ? 'active' : 'staged'}
+                </div>
+                <div className="wb-muted mt-1 text-[11px]">
+                  {detail.descriptor?.payerDisclosure ??
+                    `Inference paid by service owner (cap $${detail.service.payerPolicy.spendCapPerCallUsd.toFixed(2)}/call, $${detail.service.payerPolicy.spendCapDailyUsd.toFixed(2)}/day). No buyer payment required.`}
+                </div>
+                {detail.descriptor?.mutableAliasDisclosed && (
+                  <div className="mt-1 rounded border p-2 text-[11px]" style={{ borderColor: 'var(--wb-warn)', background: 'var(--wb-warn-bg)' }}>
+                    {detail.descriptor.aliasDisclosureNote}
+                  </div>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {detail.revisions[0] && (
+                  <button type="button" className="wb-btn" disabled={busy} onClick={() => void handleValidate(detail.revisions[0].revisionId)}>
+                    Validate latest
+                  </button>
+                )}
+                {detail.revisions.find((r) => r.status === 'validated') && (
+                  <button
+                    type="button"
+                    className="wb-btn wb-btn-accent"
+                    disabled={busy}
+                    onClick={() => void handlePromote(detail.revisions.find((r) => r.status === 'validated')!.revisionId)}
+                  >
+                    Promote validated
+                  </button>
+                )}
+                <button type="button" className="wb-btn" disabled={busy || detail.paused} onClick={() => void handlePause()}>
+                  Pause service
+                </button>
+              </div>
+            </div>
+
+            {detail.mcpTool && (
+              <div className="wb-panel-alt rounded-lg border p-3">
+                <div className="font-semibold">Authenticated MCP Tool</div>
+                <div className="wb-muted mt-0.5 font-mono text-[11px]">
+                  POST /mcp/job-services · tool: <strong>{detail.mcpTool.name}</strong> · Auth: Bearer &lt;grant-token&gt;
+                </div>
+              </div>
+            )}
+
+            {/* Caller Grants */}
+            <div className="wb-panel-alt rounded-lg border p-3 space-y-2">
+              <div className="font-semibold">Private Caller Grants</div>
+              <div className="flex flex-wrap items-end gap-2">
+                <input
+                  type="text"
+                  value={newCallerId}
+                  onChange={(e) => setNewCallerId(e.target.value)}
+                  placeholder="caller-id (e.g. colleague-did)"
+                  className="wb-panel rounded border px-2 py-1 font-mono text-xs"
+                />
+                <input
+                  type="text"
+                  value={newCallerLabel}
+                  onChange={(e) => setNewCallerLabel(e.target.value)}
+                  placeholder="Display label (optional)"
+                  className="wb-panel rounded border px-2 py-1 text-xs"
+                />
+                <button type="button" className="wb-btn" disabled={busy || !newCallerId.trim()} onClick={() => void handleCreateGrant()}>
+                  Issue grant
+                </button>
+              </div>
+              {issuedToken && (
+                <div className="rounded border p-2 font-mono text-[11px]" style={{ borderColor: 'var(--wb-success)', background: 'var(--wb-success-bg)' }}>
+                  Grant bearer token (shown once): {issuedToken}
+                </div>
+              )}
+              {grants.length > 0 && (
+                <div className="space-y-1">
+                  {grants.map((g) => (
+                    <div key={g.grantId} className="wb-panel flex items-center justify-between gap-2 rounded border px-2.5 py-1.5">
+                      <span>
+                        <strong>{g.callerLabel}</strong> <span className="wb-muted font-mono text-[10px]">({g.callerId} · {g.scopes.join(', ')})</span>
+                      </span>
+                      <button
+                        type="button"
+                        className="wb-btn px-2 py-0.5 text-[11px]"
+                        disabled={busy || g.revoked}
+                        onClick={() => void handleRevokeGrant(g.grantId)}
+                      >
+                        {g.revoked ? 'Revoked' : 'Revoke'}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </section>
+
+          {/* Generic Schema-Driven Submission Form (same machinery for every job) */}
+          {detail.formSchema && detail.descriptor && (
+            <section className="wb-panel rounded-xl border p-5 space-y-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h4 className="text-sm font-semibold">Constrained Submission Form</h4>
+                  <p className="wb-muted mt-0.5 text-[11px]">
+                    Generated dynamically from <code>{detail.descriptor.jobDefinitionId}@{detail.descriptor.jobRevision}</code> (<code>sha256:{detail.descriptor.jobDefinitionSha256.slice(0, 12)}</code>).
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {detail.descriptor.publicExampleFixtures.map((ex) => (
+                    <button
+                      key={ex.exampleId}
+                      type="button"
+                      className="wb-btn px-2 py-1 text-[11px]"
+                      onClick={() => {
+                        const next: Record<string, string> = {};
+                        for (const f of detail.formSchema!.fields) {
+                          next[f.name] = formatFieldValue(ex.input[f.name]);
+                        }
+                        setFormValues(next);
+                      }}
+                    >
+                      Load: {ex.title}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid gap-2 sm:grid-cols-2">
+                <label className="flex flex-col gap-1">
+                  <span className="wb-muted text-[10px]">Caller bearer grant token</span>
+                  <input
+                    type="password"
+                    value={callerToken}
+                    onChange={(e) => setCallerToken(e.target.value)}
+                    placeholder="jsvt_…"
+                    className="wb-panel-alt rounded border px-2 py-1 font-mono text-xs"
+                  />
+                </label>
+                <label className="flex flex-col gap-1">
+                  <span className="wb-muted text-[10px]">Idempotency key</span>
+                  <input
+                    type="text"
+                    value={idempotencyKey}
+                    onChange={(e) => setIdempotencyKey(e.target.value)}
+                    className="wb-panel-alt rounded border px-2 py-1 font-mono text-xs"
+                  />
+                </label>
+              </div>
+
+              <div className="space-y-2">
+                {detail.formSchema.fields.map((field) => (
+                  <label key={field.name} className="flex flex-col gap-1">
+                    <span className="text-[11px] font-medium">
+                      {field.label} ({field.type}{field.required ? ', required' : ''})
+                    </span>
+                    {field.type === 'array' || field.type === 'object' ? (
+                      <textarea
+                        rows={4}
+                        value={formValues[field.name] ?? ''}
+                        onChange={(e) => setFormValues((prev) => ({ ...prev, [field.name]: e.target.value }))}
+                        className="wb-panel-alt rounded border p-2 font-mono text-[11px]"
+                      />
+                    ) : field.type === 'boolean' ? (
+                      <select
+                        value={formValues[field.name] ?? 'false'}
+                        onChange={(e) => setFormValues((prev) => ({ ...prev, [field.name]: e.target.value }))}
+                        className="wb-panel-alt w-32 rounded border px-2 py-1 text-xs"
+                      >
+                        <option value="true">true</option>
+                        <option value="false">false</option>
+                      </select>
+                    ) : (
+                      <input
+                        type="text"
+                        value={formValues[field.name] ?? ''}
+                        onChange={(e) => setFormValues((prev) => ({ ...prev, [field.name]: e.target.value }))}
+                        className="wb-panel-alt rounded border px-2 py-1 font-mono text-xs"
+                      />
+                    )}
+                  </label>
+                ))}
+              </div>
+
+              <button type="button" className="wb-btn wb-btn-accent" disabled={busy || !callerToken.trim()} onClick={() => void handleInvokeForm()}>
+                Invoke service
+              </button>
+
+              {lastResult && (
+                <div className="wb-panel-alt rounded-lg border p-3 space-y-1">
+                  <div className="font-semibold">
+                    Result: {lastResult.status} · {lastResult.checksPassed}/{lastResult.checksTotal} checks · pinned {lastResult.pinnedRevisionId} · ${lastResult.costUsd.toFixed(4)} ({lastResult.costSource})
+                  </div>
+                  <pre className="max-h-56 overflow-auto font-mono text-[11px]">{JSON.stringify(lastResult.redactedOutput, null, 2)}</pre>
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* Interactive Decision Report Comparison */}
+          <section className="wb-panel rounded-xl border p-5 space-y-3 text-xs">
+            <div>
+              <h4 className="text-sm font-semibold">Interactive Decision Report Comparison</h4>
+              <p className="wb-muted mt-0.5 text-[11px]">
+                Compare two invocations side-by-side to see how changing an assumption alters the verified recommendation.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-end gap-2">
+              <select
+                value={baselineInvId}
+                onChange={(e) => setBaselineInvId(e.target.value)}
+                className="wb-panel-alt rounded border px-2 py-1 font-mono text-xs"
+              >
+                <option value="">Baseline invocation…</option>
+                {invocations.map((i) => (
+                  <option key={i.invocationId} value={i.invocationId}>{i.invocationId} ({i.status})</option>
+                ))}
+              </select>
+              <select
+                value={revisedInvId}
+                onChange={(e) => setRevisedInvId(e.target.value)}
+                className="wb-panel-alt rounded border px-2 py-1 font-mono text-xs"
+              >
+                <option value="">Revised invocation…</option>
+                {invocations.map((i) => (
+                  <option key={i.invocationId} value={i.invocationId}>{i.invocationId} ({i.status})</option>
+                ))}
+              </select>
+              <input
+                type="text"
+                value={assumptionNote}
+                onChange={(e) => setAssumptionNote(e.target.value)}
+                placeholder="What assumption changed?"
+                className="wb-panel-alt min-w-[200px] flex-1 rounded border px-2 py-1 text-xs"
+              />
+              <button type="button" className="wb-btn" disabled={busy || !baselineInvId || !revisedInvId} onClick={() => void handleCompare()}>
+                Compare
+              </button>
+            </div>
+            {comparisons.length > 0 && (
+              <div className="space-y-2">
+                {comparisons.map((c) => (
+                  <div key={c.comparisonId} className="wb-panel-alt rounded-lg border p-2.5">
+                    <div className="font-semibold">
+                      {c.assumptionSummary} · winnerChanged: {String(c.winnerChanged)}
+                    </div>
+                    <div className="wb-muted text-[11px]">
+                      Before: {c.baselineSummary} → After: {c.revisedSummary} ({c.deltaFields.length} changed field{c.deltaFields.length === 1 ? '' : 's'})
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        </>
+      )}
+    </div>
+  );
+}

@@ -15,6 +15,7 @@ import {
   Moon,
   RefreshCw,
   Search,
+  Share2,
   ShieldCheck,
   Smartphone,
   Sun,
@@ -52,6 +53,7 @@ import { ForgeStudio } from './views/ForgeStudio';
 import { LiveViewport } from './views/LiveViewport';
 import { SwarmFeast } from './views/SwarmFeast';
 import { JobTrials } from './views/JobTrials';
+import { JobServiceConsole } from './views/JobServiceConsole';
 import {
   EmergencyControlBar,
   IsolationControlProvider,
@@ -61,7 +63,7 @@ import {
 } from './isolation/IsolationControl';
 
 type ThemeMode = 'dark' | 'light';
-type WorkbenchSection = 'threads' | 'trials' | 'forge' | 'isolation' | 'feast' | 'gateway' | 'pty' | 'roster' | 'tasks';
+type WorkbenchSection = 'threads' | 'trials' | 'services' | 'forge' | 'isolation' | 'feast' | 'gateway' | 'pty' | 'roster' | 'tasks';
 
 const LEGACY_SHORTCUTS: ReadonlyArray<{ id: string; label: string; tab: string }> = [
   { id: 'agents', label: 'Agents & Skill Studio', tab: 'agents' },
@@ -266,6 +268,7 @@ function WorkbenchApp() {
     () => [
       { id: 'view-threads', label: 'Show Worktree Threads', group: 'View', action: () => setSection('threads') },
       { id: 'view-trials', label: 'Test this job (Job Trials)', group: 'View', action: () => setSection('trials') },
+      { id: 'view-services', label: 'Shared Services (Share as a service)', group: 'View', action: () => setSection('services') },
       { id: 'view-forge', label: 'Open Forge Studio (Local LLM)', group: 'View', action: () => setSection('forge') },
       { id: 'view-isolation', label: 'Open Live Viewport & Isolation', group: 'View', action: () => setSection('isolation') },
       { id: 'view-feast', label: 'Open Swarm Feast, Watercooler & Red/Blue', group: 'View', action: () => setSection('feast') },
@@ -462,6 +465,16 @@ function WorkbenchApp() {
             >
               <FlaskConical size={14} aria-hidden="true" />
               Test this job
+            </button>
+            <button
+              type="button"
+              className="wb-btn w-full justify-start"
+              aria-current={section === 'services' ? 'page' : undefined}
+              style={section === 'services' ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
+              onClick={() => setSection('services')}
+            >
+              <Share2 size={14} aria-hidden="true" />
+              Shared Services
             </button>
             <button
               type="button"
@@ -765,6 +778,10 @@ function WorkbenchApp() {
 
             {section === 'trials' && (
               <JobTrials onStatus={setStatusNote} onError={setErrorMsg} />
+            )}
+
+            {section === 'services' && (
+              <JobServiceConsole onStatus={setStatusNote} onError={setErrorMsg} />
             )}
 
             {section === 'pty' && (

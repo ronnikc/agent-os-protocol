@@ -1566,3 +1566,246 @@ export async function pauseJobTrialDelegation(delegationId: string): Promise<{ o
     body: JSON.stringify({}),
   });
 }
+
+// ── v5.6.0 / Sprint 37.4.6 — Reusable Agent Services ──
+
+export interface JobServiceSummaryView {
+  serviceId: string;
+  slug: string;
+  ownerId: string;
+  title: string;
+  description: string;
+  sharingEnabled: boolean;
+  paused: boolean;
+  activeRevisionId: string | null;
+  payerPolicy: {
+    payer: 'owner';
+    spendCapPerCallUsd: number;
+    spendCapDailyUsd: number;
+    buyerPaymentEnabled: false;
+  };
+  dataDestinationLabel: string;
+  trainingAuthorized: false;
+  publicListingAuthorized: false;
+  spendingAuthorityGranted: false;
+  createdAt: string;
+}
+
+export interface JobServiceRevisionView {
+  revisionId: string;
+  revisionNumber: number;
+  status: 'staged' | 'validation_failed' | 'validated' | 'active' | 'rolled_back';
+  jobDefinitionSha256: string;
+  modelSpec: {
+    provider: string;
+    model: string;
+    modelRevision?: string;
+    mutableAliasDisclosed: boolean;
+    aliasDisclosureNote?: string;
+  };
+  validationReport?: {
+    validationId: string;
+    infraOk: boolean;
+    comparatorPassed: boolean;
+    checksPassed: number;
+    checksTotal: number;
+    probeCaseCount: number;
+    probeLatencyMs: number;
+    failureCode?: string;
+    failureDetail?: string;
+    evidenceSha256: string;
+    validatedAt: string;
+  };
+  createdAt: string;
+  promotedAt?: string;
+  rolledBackAt?: string;
+}
+
+export interface JobServiceFormFieldView {
+  name: string;
+  label: string;
+  type: 'string' | 'number' | 'integer' | 'boolean' | 'array' | 'object';
+  required: boolean;
+  unit?: string;
+  description?: string;
+  nullable?: boolean;
+}
+
+export interface JobServiceDetailView {
+  ok: true;
+  service: JobServiceSummaryView;
+  paused: boolean;
+  revisions: JobServiceRevisionView[];
+  descriptor: {
+    serviceId: string;
+    slug: string;
+    title: string;
+    description: string;
+    activeRevisionId: string;
+    jobDefinitionId: string;
+    jobRevision: string;
+    jobDefinitionSha256: string;
+    dataDestinationLabel: string;
+    payerDisclosure: string;
+    mutableAliasDisclosed: boolean;
+    aliasDisclosureNote?: string;
+    mcpToolName: string;
+    publicExampleFixtures: Array<{
+      exampleId: string;
+      title: string;
+      description: string;
+      input: Record<string, unknown>;
+      expectedOutcomeSummary: string;
+    }>;
+  } | null;
+  formSchema: {
+    title: string;
+    brief: string;
+    fields: JobServiceFormFieldView[];
+  } | null;
+  mcpTool: { name: string; description: string } | null;
+}
+
+export interface JobServiceGrantView {
+  grantId: string;
+  serviceId: string;
+  callerId: string;
+  callerLabel: string;
+  scopes: Array<'form' | 'mcp'>;
+  revoked: boolean;
+  createdAt: string;
+  revokedAt?: string;
+}
+
+export interface JobServiceInvocationView {
+  invocationId: string;
+  callerId: string;
+  idempotencyKey: string;
+  channel: 'form' | 'mcp' | 'probe';
+  pinnedRevisionId: string;
+  pinnedJobDefinitionSha256: string;
+  status: 'in_flight' | 'committed' | 'failed' | 'paused_for_evidence' | 'reconciliation_required';
+  redactedOutput?: unknown;
+  checks?: Array<{ id: string; label: string; required: boolean; passed: boolean; detail: string }>;
+  checksPassed: number;
+  checksTotal: number;
+  costUsd: number;
+  costSource: string;
+  failureCode?: string;
+  failureReason?: string;
+  startedAt: string;
+  completedAt?: string;
+}
+
+export interface JobServiceComparisonView {
+  comparisonId: string;
+  baselineInvocationId: string;
+  revisedInvocationId: string;
+  assumptionSummary: string;
+  winnerChanged: boolean;
+  baselineSummary: string;
+  revisedSummary: string;
+  deltaFields: Array<{ field: string; before: unknown; after: unknown }>;
+  createdAt: string;
+}
+
+export async function listJobServices(signal?: AbortSignal): Promise<{ data: JobServiceSummaryView[]; total: number }> {
+  return fetchJson('/api/job-services', { signal });
+}
+
+export async function createJobServiceFromTrial(input: {
+  sourceTrialId: string;
+  slug?: string;
+  endpointOrigin?: string;
+  spendCapPerCallUsd: number;
+  spendCapDailyUsd: number;
+  dataDestinationLabel?: string;
+}): Promise<{ ok: true; service: JobServiceSummaryView; revision: JobServiceRevisionView }> {
+  return fetchJson('/api/job-services', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function getJobServiceDetail(serviceId: string, signal?: AbortSignal): Promise<JobServiceDetailView> {
+  return fetchJson(`/api/job-services/${encodeURIComponent(serviceId)}`, { signal });
+}
+
+export async function validateJobService(serviceId: string, revisionId?: string): Promise<{ ok: boolean; revisionId: string; validationReport: NonNullable<JobServiceRevisionView['validationReport']> }> {
+  return fetchJson(`/api/job-services/${encodeURIComponent(serviceId)}/validate`, {
+    method: 'POST',
+    body: JSON.stringify(revisionId ? { revisionId } : {}),
+  });
+}
+
+export async function promoteJobService(serviceId: string, revisionId: string): Promise<{ ok: true; service: JobServiceSummaryView }> {
+  return fetchJson(`/api/job-services/${encodeURIComponent(serviceId)}/promote`, {
+    method: 'POST',
+    body: JSON.stringify({ revisionId }),
+  });
+}
+
+export async function pauseJobService(serviceId: string): Promise<{ ok: true; service: JobServiceSummaryView }> {
+  return fetchJson(`/api/job-services/${encodeURIComponent(serviceId)}/pause`, {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+}
+
+export async function listJobServiceGrants(serviceId: string): Promise<{ data: JobServiceGrantView[] }> {
+  return fetchJson(`/api/job-services/${encodeURIComponent(serviceId)}/grants`);
+}
+
+export async function createJobServiceGrant(serviceId: string, input: {
+  callerId: string;
+  callerLabel?: string;
+  scopes: Array<'form' | 'mcp'>;
+}): Promise<{ ok: true; grant: JobServiceGrantView; bearerToken: string }> {
+  return fetchJson(`/api/job-services/${encodeURIComponent(serviceId)}/grants`, {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function revokeJobServiceGrant(serviceId: string, grantId: string): Promise<{ ok: true; grant: JobServiceGrantView }> {
+  return fetchJson(`/api/job-services/${encodeURIComponent(serviceId)}/grants/${encodeURIComponent(grantId)}/revoke`, {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+}
+
+export async function invokeJobService(serviceId: string, bearerToken: string, input: {
+  idempotencyKey: string;
+  input: Record<string, unknown>;
+}): Promise<{ ok: true; idempotentReplay: boolean; invocation: JobServiceInvocationView }> {
+  const res = await fetch(`/api/job-services/${encodeURIComponent(serviceId)}/invoke`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${bearerToken}`,
+    },
+    body: JSON.stringify(input),
+  });
+  const json = (await res.json()) as Record<string, unknown>;
+  if (!res.ok) throw new Error(String(json.error || `Invoke failed (${res.status})`));
+  return json as { ok: true; idempotentReplay: boolean; invocation: JobServiceInvocationView };
+}
+
+export async function listJobServiceInvocations(serviceId: string): Promise<{ data: JobServiceInvocationView[] }> {
+  return fetchJson(`/api/job-services/${encodeURIComponent(serviceId)}/invocations`);
+}
+
+export async function listJobServiceComparisons(serviceId: string): Promise<{ data: JobServiceComparisonView[] }> {
+  return fetchJson(`/api/job-services/${encodeURIComponent(serviceId)}/comparisons`);
+}
+
+export async function createJobServiceComparison(serviceId: string, input: {
+  baselineInvocationId: string;
+  revisedInvocationId: string;
+  assumptionSummary: string;
+}): Promise<{ ok: true; comparison: JobServiceComparisonView }> {
+  return fetchJson(`/api/job-services/${encodeURIComponent(serviceId)}/comparisons`, {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
