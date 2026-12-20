@@ -102,6 +102,7 @@ import {
   sha256Hex,
   writeForgeNotebook,
   type CompileForgeDatasetInput,
+  type ForgeCaptureEnqueueResult,
   type ForgeCaptureEvent,
   type ForgeDatasetFormat,
   type ForgeDatasetManifest,
@@ -962,14 +963,15 @@ export class ForgeService {
    * Hot-path capture hook (never throws, never blocks): a cheap enabled check, then the bounded
    * synchronous enqueue. Redaction, hashing and disk writes happen at flush.
    */
-  capture(event: Omit<ForgeCaptureEvent, 'workspaceDir'> & { workspaceDir: string }): void {
+  capture(event: Omit<ForgeCaptureEvent, 'workspaceDir'> & { workspaceDir: string }): ForgeCaptureEnqueueResult {
     try {
-      if (!this.captureQueue.isEnabled(event.workspaceDir)) return;
+      if (!this.captureQueue.isEnabled(event.workspaceDir)) return { accepted: false, reason: 'capture_disabled' };
       this.registerHeldOut(event.workspaceDir);
       this.captureWorkspaces.add(resolve(event.workspaceDir));
-      this.captureQueue.enqueue(event);
+      return this.captureQueue.enqueue(event);
     } catch {
       // capture is best-effort and off the request path
+      return { accepted: false, reason: 'capture_internal_error' };
     }
   }
 
@@ -1633,9 +1635,11 @@ export class ForgeService {
     rejected: string;
     chosen: string;
     outcomePassed: boolean;
-  }): void {
-    if (input.outcomePassed !== true || !input.rejected.trim() || !input.chosen.trim() || input.rejected.trim() === input.chosen.trim()) return;
-    this.capture({
+  }): ForgeCaptureEnqueueResult {
+    if (input.outcomePassed !== true || !input.rejected.trim() || !input.chosen.trim() || input.rejected.trim() === input.chosen.trim()) {
+      return { accepted: false, reason: 'unpaired_negative_rejected' };
+    }
+    return this.capture({
       sourceId: input.sourceId,
       kind: 'retry_resolved',
       workspaceDir: input.workspaceDir,
@@ -1658,9 +1662,11 @@ export class ForgeService {
     verifierId: string;
     expectedAssertions: readonly string[];
     outcomePassed: boolean;
-  }): void {
-    if (input.outcomePassed !== true || !input.chosen.trim() || input.expectedAssertions.length === 0) return;
-    this.capture({
+  }): ForgeCaptureEnqueueResult {
+    if (input.outcomePassed !== true || !input.chosen.trim() || input.expectedAssertions.length === 0) {
+      return { accepted: false, reason: 'outcome_not_verified' };
+    }
+    return this.capture({
       sourceId: input.sourceId,
       kind: 'verifier_task',
       workspaceDir: input.workspaceDir,

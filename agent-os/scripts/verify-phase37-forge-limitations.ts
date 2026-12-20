@@ -558,6 +558,16 @@ async function main(): Promise<void> {
         unattended: false,
       };
       const prompts: string[] = [];
+      // Records what the loop handed to Forge and what the queue answered, for the failure message.
+      const captureCalls: Array<{ kind: string; sourceId: string; result: unknown }> = [];
+      const recordingSink = {
+        captureVerifiedLoopTask: (input: Parameters<typeof svc.captureVerifiedLoopTask>[0]) => {
+          captureCalls.push({ kind: 'verifier_task', sourceId: input.sourceId, result: svc.captureVerifiedLoopTask(input) });
+        },
+        captureRetryResolved: (input: Parameters<typeof svc.captureRetryResolved>[0]) => {
+          captureCalls.push({ kind: 'retry_resolved', sourceId: input.sourceId, result: svc.captureRetryResolved(input) });
+        },
+      };
       const orch = new LoopOrchestrator({
         evaluate: async () => Promise.all(spec.exitCriteria.map((c) => evaluateLoopCriterion(c, loopWs))),
         delegate: async (_ctx, gap) => {
@@ -566,14 +576,18 @@ async function main(): Promise<void> {
           const turn = await runLoopDelegateTurn(adapter, { cwd: loopWs, systemPrompt: prompt });
           return { prompt, output: turn.output, summary: turn.output.slice(0, 200) };
         },
-        onVerifiedTask: createLoopForgeCapture(svc, loopWs, 'loop-test'),
+        onVerifiedTask: createLoopForgeCapture(recordingSink, loopWs, 'loop-test'),
       });
       const res = await orch.run(spec);
       assert.equal(res.status, 'converged', JSON.stringify(res.events.map((e) => e.type)));
       assert.equal(res.iterations, 2);
       assert.equal(res.results[0]!.verifierId, 'assertion-expr-exit-zero');
       assert.equal(prompts[0], prompts[1], 'same task retried');
-      assert.equal(svc.captureStats(loopWs).queuedCount, 2, 'one verifier task + one retry pair');
+      assert.equal(
+        svc.captureStats(loopWs).queuedCount,
+        2,
+        `one verifier task + one retry pair: ${JSON.stringify({ captureCalls, stats: svc.captureStats(loopWs) })}`,
+      );
 
       const flushed = svc.flushCapture(loopWs);
       assert.ok(flushed.datasetId);
