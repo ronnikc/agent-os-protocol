@@ -1877,7 +1877,7 @@ export async function resolveJobServiceInvocation(serviceId: string, invocationI
   });
 }
 
-// ── v6.0.0 / Sprint 37.5.0 — Autonomous Agent Labor Market & Model Provenance Cards ──
+// ── Sprint 37.5.0 — Autonomous Agent Labor Market & Model Provenance Cards ──
 
 export interface PaginatedResponse<T> {
   ok: boolean;
@@ -1940,6 +1940,7 @@ export interface LaborContractView {
   artifactAvailabilityObservation: string;
   escrowDispositionObservation: string;
   criteriaTimingStatus?: string;
+  pendingDisposition?: { kind: string };
   finalDisposition?: string;
   settlementRef?: string;
   autoRetryPaused: boolean;
@@ -1974,43 +1975,15 @@ export interface ModelProvenanceCardView {
   publishedAt?: string;
 }
 
-export async function listLaborMarketSpecialists(query = ''): Promise<PaginatedResponse<SpecialistListingView>> {
-  const qs = query.trim() ? `?query=${encodeURIComponent(query.trim())}` : '';
-  return fetchJson(`/api/v1/labor-market/specialists${qs}`);
+// The Workbench can inspect records only. Keep the three calls explicit and GET-only.
+export function listLaborMarketSpecialists(page: number, signal?: AbortSignal): Promise<PaginatedResponse<SpecialistListingView>> {
+  return fetchJson('/api/v1/labor-market/specialists?page=' + page, { signal });
 }
 
-export async function listLaborMarketContracts(): Promise<PaginatedResponse<LaborContractView>> {
-  return fetchJson('/api/v1/labor-market/contracts');
+export function listLaborMarketContracts(page: number, signal?: AbortSignal): Promise<PaginatedResponse<LaborContractView>> {
+  return fetchJson('/api/v1/labor-market/contracts?page=' + page, { signal });
 }
 
-export async function proposeLaborMarketHire(input: Record<string, unknown>): Promise<{ ok: boolean; contract: LaborContractView }> {
-  return fetchJson('/api/v1/labor-market/hire', { method: 'POST', body: JSON.stringify(input) });
-}
-
-export async function approveLaborMarketHire(contractId: string, input: { operationId: string; decisionReceipt: unknown }): Promise<{ ok: boolean; contract: LaborContractView }> {
-  return fetchJson(`/api/v1/labor-market/contracts/${encodeURIComponent(contractId)}/approve`, { method: 'POST', body: JSON.stringify(input) });
-}
-
-export async function verifyAndSettleLaborContract(contractId: string, input: Record<string, unknown>): Promise<{ ok: boolean; contract: LaborContractView }> {
-  return fetchJson(`/api/v1/labor-market/contracts/${encodeURIComponent(contractId)}/verify-and-settle`, { method: 'POST', body: JSON.stringify(input) });
-}
-
-export async function openLaborContractDispute(contractId: string, input: Record<string, unknown>): Promise<{ ok: boolean; contract: LaborContractView }> {
-  return fetchJson(`/api/v1/labor-market/contracts/${encodeURIComponent(contractId)}/dispute`, { method: 'POST', body: JSON.stringify(input) });
-}
-
-export async function listModelProvenanceCards(): Promise<PaginatedResponse<ModelProvenanceCardView>> {
-  return fetchJson('/api/forge/provenance/cards');
-}
-
-export async function previewModelProvenanceCard(input: Record<string, unknown>): Promise<{ ok: boolean; summary: ModelProvenanceCardView['summary']; summaryDigest: string; privateFieldsExcluded: string[] }> {
-  return fetchJson('/api/forge/provenance/preview', { method: 'POST', body: JSON.stringify(input) });
-}
-
-export async function signModelProvenanceCardApi(input: { summary: ModelProvenanceCardView['summary']; decisionReceipt: unknown }): Promise<{ ok: boolean; card: ModelProvenanceCardView }> {
-  return fetchJson('/api/forge/provenance/sign', { method: 'POST', body: JSON.stringify(input) });
-}
-
-export async function publishModelProvenanceCardApi(cardId: string, input: { publicationReceipt: unknown }): Promise<{ ok: boolean; card: ModelProvenanceCardView }> {
-  return fetchJson(`/api/forge/provenance/${encodeURIComponent(cardId)}/publish`, { method: 'POST', body: JSON.stringify(input) });
+export function listModelProvenanceCards(page: number, signal?: AbortSignal): Promise<PaginatedResponse<ModelProvenanceCardView>> {
+  return fetchJson('/api/forge/provenance/cards?page=' + page, { signal });
 }
