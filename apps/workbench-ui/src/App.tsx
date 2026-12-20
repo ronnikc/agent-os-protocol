@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   Bot,
+  Briefcase,
   Command,
   ExternalLink,
   Flame,
@@ -54,6 +55,7 @@ import { LiveViewport } from './views/LiveViewport';
 import { SwarmFeast } from './views/SwarmFeast';
 import { JobTrials } from './views/JobTrials';
 import { JobServiceConsole } from './views/JobServiceConsole';
+import { LaborMarket } from './views/LaborMarket';
 import {
   EmergencyControlBar,
   IsolationControlProvider,
@@ -63,7 +65,7 @@ import {
 } from './isolation/IsolationControl';
 
 type ThemeMode = 'dark' | 'light';
-type WorkbenchSection = 'threads' | 'trials' | 'services' | 'forge' | 'isolation' | 'feast' | 'gateway' | 'pty' | 'roster' | 'tasks';
+type WorkbenchSection = 'threads' | 'trials' | 'services' | 'labor' | 'forge' | 'isolation' | 'feast' | 'gateway' | 'pty' | 'roster' | 'tasks';
 
 const LEGACY_SHORTCUTS: ReadonlyArray<{ id: string; label: string; tab: string }> = [
   { id: 'agents', label: 'Agents & Skill Studio', tab: 'agents' },
@@ -269,6 +271,7 @@ function WorkbenchApp() {
       { id: 'view-threads', label: 'Show Worktree Threads', group: 'View', action: () => setSection('threads') },
       { id: 'view-trials', label: 'Test this job (Job Trials)', group: 'View', action: () => setSection('trials') },
       { id: 'view-services', label: 'Shared Services (Share as a service)', group: 'View', action: () => setSection('services') },
+      { id: 'view-labor', label: 'Labor Market & Model Provenance', group: 'View', action: () => setSection('labor') },
       { id: 'view-forge', label: 'Open Forge Studio (Local LLM)', group: 'View', action: () => setSection('forge') },
       { id: 'view-isolation', label: 'Open Live Viewport & Isolation', group: 'View', action: () => setSection('isolation') },
       { id: 'view-feast', label: 'Open Swarm Feast, Watercooler & Red/Blue', group: 'View', action: () => setSection('feast') },
@@ -475,6 +478,16 @@ function WorkbenchApp() {
             >
               <Share2 size={14} aria-hidden="true" />
               Shared Services
+            </button>
+            <button
+              type="button"
+              className="wb-btn w-full justify-start"
+              aria-current={section === 'labor' ? 'page' : undefined}
+              style={section === 'labor' ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
+              onClick={() => setSection('labor')}
+            >
+              <Briefcase size={14} aria-hidden="true" />
+              Labor Market
             </button>
             <button
               type="button"
@@ -782,6 +795,10 @@ function WorkbenchApp() {
 
             {section === 'services' && (
               <JobServiceConsole onStatus={setStatusNote} onError={setErrorMsg} />
+            )}
+
+            {section === 'labor' && (
+              <LaborMarket onStatus={setStatusNote} onError={setErrorMsg} />
             )}
 
             {section === 'pty' && (

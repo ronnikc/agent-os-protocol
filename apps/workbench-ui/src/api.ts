@@ -1876,3 +1876,141 @@ export async function resolveJobServiceInvocation(serviceId: string, invocationI
     body: JSON.stringify(input),
   });
 }
+
+// ── v6.0.0 / Sprint 37.5.0 — Autonomous Agent Labor Market & Model Provenance Cards ──
+
+export interface PaginatedResponse<T> {
+  ok: boolean;
+  data: T[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+export interface SpecialistListingView {
+  specialistDid: string;
+  displayName: string;
+  description: string;
+  payeeAddress: string;
+  sellerOrigin: string;
+  serviceSlug: string;
+  supportedNetworks: string[];
+  supportedAssetIds: string[];
+  capabilities: string[];
+  passportVerified: boolean;
+  reputation: {
+    verifiedBuyerCount: number;
+    passedVerdicts: number;
+    failedVerdicts: number;
+    passRate: number;
+    trustScore: number;
+  };
+  jobDefinitionRef?: { jobDefinitionId: string; revision: string; contentSha256: string };
+  jobServiceRef?: { serviceId: string; activeRevision: number };
+}
+
+export interface LaborContractView {
+  contractId: string;
+  purchaseId: string;
+  budgetId: string;
+  status: string;
+  termsDigest: string;
+  terms: {
+    principalDid: string;
+    specialistDid: string;
+    taskSpec: string;
+    network: string;
+    assetId: string;
+    feeAssetId: string;
+    maxBudgetAtomic: string;
+    maxFeeAtomic: string;
+    expiresAt: string;
+    spendPolicyId: string;
+    verifierContractSha256: string;
+    criteriaHash: string;
+    commitmentEvidenceId: string;
+    settlementPath: 'immediate_x402' | 'escrow_funding';
+    settlementMode: 'simulated' | 'verified_live';
+  };
+  spendDecisionCode?: string;
+  spendDecisionReason?: string;
+  paymentObservation: string;
+  fulfillmentObservation: string;
+  buyerAcceptanceObservation: string;
+  artifactAvailabilityObservation: string;
+  escrowDispositionObservation: string;
+  criteriaTimingStatus?: string;
+  finalDisposition?: string;
+  settlementRef?: string;
+  autoRetryPaused: boolean;
+  recoveryProfileId: string;
+  disputeReason?: string;
+  updatedAt: string;
+}
+
+export interface ModelProvenanceCardView {
+  summary: {
+    schema: string;
+    cardId: string;
+    generationId: string;
+    modelFamily: string;
+    baseModelRef: string;
+    recipeKind: string;
+    hardwareTarget: string;
+    gpuRunVerified: boolean;
+    evalSummary: {
+      passRatePct: number;
+      criticalRegressions: number;
+      qualificationTasksPassed: number;
+      qualificationTasksTotal: number;
+    };
+    licenseSummary: string;
+    issuedAt: string;
+    expiresAt: string;
+  };
+  summaryDigest: string;
+  pqCosignature?: { algorithm: string; nistFips: string; signedAt: string };
+  publicationStatus: 'draft' | 'published';
+  publishedAt?: string;
+}
+
+export async function listLaborMarketSpecialists(query = ''): Promise<PaginatedResponse<SpecialistListingView>> {
+  const qs = query.trim() ? `?query=${encodeURIComponent(query.trim())}` : '';
+  return fetchJson(`/api/v1/labor-market/specialists${qs}`);
+}
+
+export async function listLaborMarketContracts(): Promise<PaginatedResponse<LaborContractView>> {
+  return fetchJson('/api/v1/labor-market/contracts');
+}
+
+export async function proposeLaborMarketHire(input: Record<string, unknown>): Promise<{ ok: boolean; contract: LaborContractView }> {
+  return fetchJson('/api/v1/labor-market/hire', { method: 'POST', body: JSON.stringify(input) });
+}
+
+export async function approveLaborMarketHire(contractId: string, input: { operationId: string; decisionReceipt: unknown }): Promise<{ ok: boolean; contract: LaborContractView }> {
+  return fetchJson(`/api/v1/labor-market/contracts/${encodeURIComponent(contractId)}/approve`, { method: 'POST', body: JSON.stringify(input) });
+}
+
+export async function verifyAndSettleLaborContract(contractId: string, input: Record<string, unknown>): Promise<{ ok: boolean; contract: LaborContractView }> {
+  return fetchJson(`/api/v1/labor-market/contracts/${encodeURIComponent(contractId)}/verify-and-settle`, { method: 'POST', body: JSON.stringify(input) });
+}
+
+export async function openLaborContractDispute(contractId: string, input: Record<string, unknown>): Promise<{ ok: boolean; contract: LaborContractView }> {
+  return fetchJson(`/api/v1/labor-market/contracts/${encodeURIComponent(contractId)}/dispute`, { method: 'POST', body: JSON.stringify(input) });
+}
+
+export async function listModelProvenanceCards(): Promise<PaginatedResponse<ModelProvenanceCardView>> {
+  return fetchJson('/api/forge/provenance/cards');
+}
+
+export async function previewModelProvenanceCard(input: Record<string, unknown>): Promise<{ ok: boolean; summary: ModelProvenanceCardView['summary']; summaryDigest: string; privateFieldsExcluded: string[] }> {
+  return fetchJson('/api/forge/provenance/preview', { method: 'POST', body: JSON.stringify(input) });
+}
+
+export async function signModelProvenanceCardApi(input: { summary: ModelProvenanceCardView['summary']; decisionReceipt: unknown }): Promise<{ ok: boolean; card: ModelProvenanceCardView }> {
+  return fetchJson('/api/forge/provenance/sign', { method: 'POST', body: JSON.stringify(input) });
+}
+
+export async function publishModelProvenanceCardApi(cardId: string, input: { publicationReceipt: unknown }): Promise<{ ok: boolean; card: ModelProvenanceCardView }> {
+  return fetchJson(`/api/forge/provenance/${encodeURIComponent(cardId)}/publish`, { method: 'POST', body: JSON.stringify(input) });
+}

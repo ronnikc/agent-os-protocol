@@ -61,6 +61,9 @@ import { createVerifiedProductionRescueEvidenceSource, JobTrialsService, normali
 import { JobTrialDelegationManager } from './job-trials-delegation.js';
 import { handleJobTrialsRoutes } from './panel-routes/job-trials-routes.js';
 import { handleLocalJobServicesRoutes } from './panel-routes/job-services-routes.js';
+import { handleLocalLaborMarketRoutes } from './panel-routes/labor-market-routes.js';
+import { AgentLaborMarketCoordinator } from '@agent-os-protocol/concordium-commerce';
+import { ModelProvenanceStore } from '@agent-os/forge';
 import { createLocalWatercoolerRuntime, handleWatercoolerRoutes } from './panel-routes/watercooler-routes.js';
 import {
   buildWatercoolerTurnContext,
@@ -579,6 +582,12 @@ const jobServicesRuntime = new JobServicesRuntime({
     },
   },
 });
+const laborMarketCoordinator = new AgentLaborMarketCoordinator({
+  dbPath: join(USER_DATA_DIR, 'labor-market', 'labor-market.sqlite'),
+});
+const modelProvenanceStore = new ModelProvenanceStore(
+  join(USER_DATA_DIR, 'labor-market', 'provenance-cards.json'),
+);
 const jobTrialGovernancePipeline = new ExecutionGovernancePipeline({
   organizationId: 'local-workspace',
   lobbyId: `local-${PANEL_ID}`,
@@ -3565,6 +3574,19 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
         panelEventBus.publish(type, payload);
         if (type === 'workbench_pr_published') captureWorkbenchPublish(payload);
       },
+    })
+  ) {
+    return;
+  }
+
+  // v6.0.0 / Sprint 37.5.0 — Autonomous Agent Labor Market & Model Provenance Cards
+  // Mounted BEFORE handleForgeRoutes so /api/forge/provenance/* is not caught by /api/forge/*.
+  if (
+    await handleLocalLaborMarketRoutes(wave2RouteCtx, {
+      getSurface: () => LOCAL_EXECUTION_SURFACE,
+      coordinator: laborMarketCoordinator,
+      provenanceStore: modelProvenanceStore,
+      operator: operatorAuthority,
     })
   ) {
     return;

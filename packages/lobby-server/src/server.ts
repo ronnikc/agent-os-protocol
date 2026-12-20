@@ -42,6 +42,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, readFileSync, ren
 import { gzipSync } from 'node:zlib';
 import { WebSocketServer, WebSocket } from 'ws';
 import {
+  AgentLaborMarketCoordinator,
   AgentOsCommerceMcpServer,
   AuthoritativeOrderEngine,
   DevicePairingStore,
@@ -207,6 +208,7 @@ import {
 import { handleX402ServicesRoutes } from './routes/x402-services-routes.js';
 import { JobServicesRuntime } from './job-services-runtime.js';
 import { handleJobServicesRoutes, type ResolveJobServiceTrial } from './routes/job-services-routes.js';
+import { handleLaborMarketRoutes } from './routes/labor-market-routes.js';
 import {
   MODERATION_DB_ENV_VAR,
   PUBLIC_MODERATION_UNAVAILABLE_MSG,
@@ -711,6 +713,9 @@ export interface LobbyServerOptions {
   resolveJobServiceTrial?: ResolveJobServiceTrial;
   /** Optional owner identity resolver for `/api/v1/job-services*` (defaults to verified seller principal). */
   resolveJobServiceOwner?: (req: IncomingMessage) => string | null;
+  /** Optional SQLite WAL Autonomous Agent Labor Market coordinator (`v6.0.0` / Sprint `37.5.0`). */
+  laborMarketCoordinator?: AgentLaborMarketCoordinator;
+  resolveLaborMarketOwner?: (req: IncomingMessage) => string | null;
   /** Optional AuthoritativeOrderEngine (tests may inject a shared SQLite engine with a custom clock). */
   orderEngine?: AuthoritativeOrderEngine;
   /** Optional durable SQLite publisher moderation store (tests may inject a shared instance across processes). */
@@ -821,6 +826,17 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         return new JobServicesRuntime({ dbPath: join(ephemeralJobServicesDir, 'job-services.sqlite') });
       }
       return new JobServicesRuntime({ dbPath: join(homedir(), '.agent-os-lobby', 'job-services.sqlite') });
+    })();
+  let ephemeralLaborMarketDir: string | null = null;
+  const ownsLaborMarketCoordinator = !options.laborMarketCoordinator;
+  const laborMarketCoordinator =
+    options.laborMarketCoordinator ??
+    (() => {
+      if (options.store && !isProduction()) {
+        ephemeralLaborMarketDir = mkdtempSync(join(tmpdir(), 'agent-os-labor-market-'));
+        return new AgentLaborMarketCoordinator({ dbPath: join(ephemeralLaborMarketDir, 'labor-market.sqlite') });
+      }
+      return new AgentLaborMarketCoordinator({ dbPath: join(homedir(), '.agent-os-lobby', 'labor-market.sqlite') });
     })();
   let ephemeralModerationDir: string | null = null;
   const ownsModerationStore = !options.moderationStore;
@@ -5809,6 +5825,24 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       return;
     }
     if (
+      await handleLaborMarketRoutes({
+        req,
+        res,
+        path,
+        url,
+        coordinator: laborMarketCoordinator,
+        readBody,
+        json,
+        resolveOwnerId: (r) => {
+          if (options.resolveLaborMarketOwner) return options.resolveLaborMarketOwner(r);
+          const seller = requireVerifiedSellerPrincipal(r);
+          return seller.ok ? seller.principal.canonicalDid : null;
+        },
+      })
+    ) {
+      return;
+    }
+    if (
       await handleX402ServicesRoutes({
         path,
         url,
@@ -10393,6 +10427,12 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             if (ownsModerationStore) moderationStore.close();
             if (ownsAlertsStore) alertsStore.close();
             if (ownsJobServicesRuntime) jobServicesRuntime.close();
+            if (ownsLaborMarketCoordinator) laborMarketCoordinator.close();
+            if (ephemeralLaborMarketDir) {
+              try {
+                rmSync(ephemeralLaborMarketDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+              } catch { /* ignore temp cleanup failure */ }
+            }
             if (ephemeralJobServicesDir) {
               try {
                 rmSync(ephemeralJobServicesDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
