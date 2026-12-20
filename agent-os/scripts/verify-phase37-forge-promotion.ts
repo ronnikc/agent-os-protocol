@@ -37,6 +37,8 @@ import {
   ForgeError,
   SelfForgeGateError,
   SelfForgePromoter,
+  attributeModelGain,
+  computePerCaseChanges,
   SelfForgeReportStore,
   computeSelfForgeReportDigest,
   freezeSelfForgeSuite,
@@ -773,6 +775,104 @@ async function main(): Promise<void> {
         'DECISION_RECEIPT_INVALID',
         /TERMS_DIGEST_MISMATCH/,
       );
+    });
+
+    await check('37.6.3-1/-2/-3/-4: 4-condition attribution, per-case changes, CAS agent binding, in-flight pin across restart & rollback receipt', async () => {
+      // 1. Attribution: skill-only improvement earns zero model claim; positive weight delta earns model claim.
+      const skillOnly = attributeModelGain({
+        base_base_skills: 18,
+        base_approved_skills: 22,
+        new_base_skills: 18,
+        new_approved_skills: 22,
+      });
+      assert.equal(skillOnly.earnsModelClaim, false);
+      assert.equal(skillOnly.reason, 'skill_only_improvement');
+      assert.equal(skillOnly.skillOnlyDelta, 4);
+      assert.equal(skillOnly.weightOnlyDelta, 0);
+
+      const weightGain = attributeModelGain({
+        base_base_skills: 18,
+        base_approved_skills: 20,
+        new_base_skills: 22,
+        new_approved_skills: 24,
+      });
+      assert.equal(weightGain.earnsModelClaim, true);
+      assert.equal(weightGain.reason, 'weight_gain_verified');
+      assert.equal(weightGain.weightOnlyDelta, 4);
+
+      const regression = attributeModelGain({
+        base_base_skills: 20,
+        base_approved_skills: 21,
+        new_base_skills: 18,
+        new_approved_skills: 22,
+      });
+      assert.equal(regression.earnsModelClaim, false);
+      assert.equal(regression.reason, 'weight_regression');
+
+      // 2. Per-case changes helper reports improved/regressed/unchanged and unknown cost honestly.
+      const ctx = setup();
+      const report = await evaluate(ctx);
+      const changes = computePerCaseChanges(report);
+      assert.equal(changes.costKnown, false);
+      assert.equal(changes.improved.length + changes.regressed.length + changes.unchanged.length, report.cases.length);
+
+      // 3. Promote a winning generation and bind agent 'daily-coder' via compare-and-swap.
+      const promoted = promoteSigned(ctx, request(report));
+      const genA = ctx.baselineId;
+      const genB = promoted.generation.generationId;
+
+      const boundA = ctx.promoter.bindAgentGeneration({
+        agentId: 'daily-coder',
+        workspaceDir: scratch,
+        targetGenerationId: genA,
+        expectedGenerationId: null,
+      });
+      assert.equal(boundA.generationId, genA);
+
+      // Pin an in-flight task while agent is on genA.
+      const pin = ctx.promoter.pinInFlightTask('task_inflight_3763', 'daily-coder');
+      assert.equal(pin.generationId, genA);
+
+      // Stale CAS expectedGenerationId must be refused with FORGE_CAS_CONFLICT.
+      expectForgeError(
+        () =>
+          ctx.promoter.bindAgentGeneration({
+            agentId: 'daily-coder',
+            workspaceDir: scratch,
+            targetGenerationId: genB,
+            expectedGenerationId: 'gen_999_deadbeef',
+          }),
+        'FORGE_CAS_CONFLICT',
+      );
+
+      // Valid CAS switches 'daily-coder' to genB.
+      const boundB = ctx.promoter.bindAgentGeneration({
+        agentId: 'daily-coder',
+        workspaceDir: scratch,
+        targetGenerationId: genB,
+        expectedGenerationId: genA,
+      });
+      assert.equal(boundB.generationId, genB);
+
+      // Reload a fresh promoter from disk to prove restart durability.
+      const reloaded = new SelfForgePromoter(ctx.stateFile, { logger: () => undefined, endpointPolicy: 'operator_attested_allowed' });
+      assert.equal(reloaded.resolveAgentGeneration('daily-coder').generationId, genB);
+
+      // In-flight task keeps genA artifact digest; new task resolves genB.
+      const inflightReceipt = reloaded.recordInferenceReceipt({ taskId: 'task_inflight_3763', agentId: 'daily-coder', completeTask: true });
+      assert.equal(inflightReceipt.generationId, genA);
+      assert.equal(inflightReceipt.pinnedInFlight, true);
+      const nextReceipt = reloaded.recordInferenceReceipt({ taskId: 'task_fresh_3763', agentId: 'daily-coder' });
+      assert.equal(nextReceipt.generationId, genB);
+      assert.equal(nextReceipt.pinnedInFlight, false);
+
+      // Restore genA via rollback & bind 'daily-coder' back to genA; verify fresh receipt matches restored bytes.
+      const rb = reloaded.previewRollback(genA);
+      reloaded.rollback({ targetGenerationId: genA, decisionReceipt: sign(rb.termsDigest), trustedPublicKeys: TRUSTED });
+      reloaded.bindAgentGeneration({ agentId: 'daily-coder', workspaceDir: scratch, targetGenerationId: genA, expectedGenerationId: genB });
+      const restoredReceipt = reloaded.recordInferenceReceipt({ taskId: 'task_restored_3763', agentId: 'daily-coder' });
+      assert.equal(restoredReceipt.generationId, genA);
+      assert.equal(restoredReceipt.artifactDigest, boundA.artifactDigest);
     });
   } finally {
     rmSync(scratch, { recursive: true, force: true, maxRetries: 5 });

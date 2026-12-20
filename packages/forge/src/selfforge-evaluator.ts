@@ -1355,3 +1355,85 @@ export class SelfForgeReportStore {
     return parsed;
   }
 }
+
+// ---------------------------------------------------------------------------
+// Sprint 37.6.3: Four-condition attribution & per-case diff helpers
+// ---------------------------------------------------------------------------
+
+export type SelfForgeAttributionCondition =
+  | 'base_base_skills'
+  | 'base_approved_skills'
+  | 'new_base_skills'
+  | 'new_approved_skills';
+
+export interface SelfForgeAttributionScores {
+  base_base_skills: number;
+  base_approved_skills: number;
+  new_base_skills: number;
+  new_approved_skills: number;
+}
+
+export interface SelfForgeAttributionSummary {
+  scores: SelfForgeAttributionScores;
+  weightOnlyDelta: number;
+  skillOnlyDelta: number;
+  combinedDelta: number;
+  /** True only when new weights beat baseline weights at fixed skills (never on skill-only gain). */
+  earnsModelClaim: boolean;
+  reason: 'weight_gain_verified' | 'skill_only_improvement' | 'no_weight_gain' | 'weight_regression';
+}
+
+export function attributeModelGain(scores: SelfForgeAttributionScores): SelfForgeAttributionSummary {
+  const weightOnlyDelta = scores.new_base_skills - scores.base_base_skills;
+  const skillOnlyDelta = scores.base_approved_skills - scores.base_base_skills;
+  const combinedDelta = scores.new_approved_skills - scores.base_base_skills;
+  if (weightOnlyDelta > 0) {
+    return {
+      scores: { ...scores },
+      weightOnlyDelta,
+      skillOnlyDelta,
+      combinedDelta,
+      earnsModelClaim: true,
+      reason: 'weight_gain_verified',
+    };
+  }
+  if (weightOnlyDelta < 0) {
+    return {
+      scores: { ...scores },
+      weightOnlyDelta,
+      skillOnlyDelta,
+      combinedDelta,
+      earnsModelClaim: false,
+      reason: 'weight_regression',
+    };
+  }
+  return {
+    scores: { ...scores },
+    weightOnlyDelta,
+    skillOnlyDelta,
+    combinedDelta,
+    earnsModelClaim: false,
+    reason: skillOnlyDelta > 0 ? 'skill_only_improvement' : 'no_weight_gain',
+  };
+}
+
+export interface SelfForgePerCaseChanges {
+  improved: string[];
+  regressed: string[];
+  unchanged: string[];
+  costKnown: boolean;
+}
+
+export function computePerCaseChanges(report: SelfForgeEvaluationReport): SelfForgePerCaseChanges {
+  const improved: string[] = [];
+  const regressed: string[] = [];
+  const unchanged: string[] = [];
+  for (const c of report.cases) {
+    const baseOk = c.baseline.length > 0 && c.baseline.every((t) => t.passed === true);
+    const candOk = c.candidate.length > 0 && c.candidate.every((t) => t.passed === true);
+    if (!baseOk && candOk) improved.push(c.caseId);
+    else if (baseOk && !candOk) regressed.push(c.caseId);
+    else unchanged.push(c.caseId);
+  }
+  return { improved, regressed, unchanged, costKnown: false };
+}
