@@ -3,6 +3,12 @@
 
 # Sprint 37.4.0 — Hybrid Frontier+Local "Agent Feast" Lobbies, Agentic Watercooler, Defensive Red/Blue Swarms & Formal Rewards (`v5.4.0` / `AO-37D`)
 
+**Phase:** 37
+
+**Created:** 2026-12-20 (follow-up contract)
+
+**Priority:** Preserve shipped behavior
+
 **Status:** Released in `v5.4.0` (PRs `#682`–`#686`, including the review fix wave and independent `v5.1.0`–`v5.3.0` release-review fixes). Remaining evidence that needs real hardware or a maintainer is listed in the [Phase 37 overview](README.md#remaining-acceptance-evidence).
 **Target Release:** `v5.4.0`
 **Catalog Milestone:** `139 × 139 × 30` → `141 × 141 × 31` (completed)
@@ -118,7 +124,7 @@ Enable multi-machine lobbies where frontier and local agents collaborate under t
 ## Out of Scope
 | Item | Classification | Action |
 |---|---|---|
-| Autonomous cross-org agent sub-hiring, reputation escrow & dispute arbitration | Deferred improvement | Sub-sprint 37.5.0 (`AO-37E`) |
+| Autonomous cross-org agent sub-hiring, reputation escrow & dispute arbitration | Deferred improvement | Sub-sprint 37.7.4 (`AO-37G`) and 37.7.5 after coordinator support in 37.5.0 |
 | Building a custom theorem prover from scratch | Scope boundary | Integrates with standard property-test runners and user-installed Lean 4 / Z3 CLIs |
 
 ## Implementation Status
@@ -141,3 +147,11 @@ Shipped in PRs #682–#685, the Sprint 37.4.0 review fix wave and the fixes for 
 | Release review: Workbench mode indicator, workspaces and publication recovery | Delivered with limitations | `apps/workbench-ui/src/App.tsx`, `workbench-state.ts`, `WorktreeReviewPane.tsx`; `ThreadWorkbenchManager` (`workspaceMode`, `branch`, persisted threads); `WorkbenchPublicationCoordinator` (persisted terms and receipt, `listRecoverableOperations`, `resumeOperation`, `abandonOperation`); `workbench-routes.ts`; `AGENT_OS_GITHUB_API_URL` | `verify-phase37-workbench-recovery` (9 checks; real Panel SIGKILLed after push and after remote PR creation, fake GitHub REST API: original branch, one commit, one PR), `verify-phase37-workbench-publish`, `verify-phase37-workbench` | The recovery UI is checked through compiled-bundle markers and its pure helpers, not a browser-driven test; PRs only for github.com-style remotes; shared threads cannot use one-click PR prepare. |
 | Release review: Forge candidate import and GRPO reward | Delivered with limitations | `packages/forge/src/candidate-import.ts`, `forge-service.ts` (`importCandidate`, `requalifyImport`, re-hash points), `panel-routes/forge-import-routes.ts`, `forge-cli.ts`, `notebook-exporter.ts` (round-trip instructions, per-completion GRPO reward cell), `forge_worker.py` (verifier preflight before `import torch`, portable verifier block) | `verify-phase37-forge-import` (in process and real Panel + CLI: refusals, provenance mismatch, restart, signed promote, rollback, tamper → invalidated, event loop keeps ticking during a 192 MiB re-hash), `verify-phase37-forge-core` (all eight notebooks executed offline), `test-forge-worker` (`GrpoAdditionRegressionTest`) | No real GPU or Colab/Kaggle run; imported adapters cannot be merged or quantized; no Forge Studio import screen; notebooks refuse code-executing and bridge verifiers; the importer is the OS account. |
 | Release review: Live Viewport fields, capability descriptor and Take Over benchmark | Delivered with limitations | `apps/workbench-ui/src/lib/controller-actions.ts`, `views/ControllerActionControls.tsx`, `LiveViewport.tsx`; `describeCapabilities` / `describeSessionCapabilities` in `target-controllers.ts`; CDP `assert` with text; `agent-os/scripts/benchmark-takeover.ts` | `verify-phase37-controller-capabilities` (19 checks: descriptor cases, real CDP type/select/assert, builder transitions against `previewAction`, two real Panel boots, route guards, rendered controls and toast, `benchmark-takeover --validate`), `verify-phase37-noca-controllers` | The Windows reference host has not been re-measured; the published run is a headless Linux container with a fake CDP browser and a simulated remote; terminal Take Over under concurrent dispatch load reaches p95 66 ms (p99 up to 182 ms) because the request waits behind synchronous sandbox planning; NOCA has no remote Take Over. |
+
+## Work Breakdown for release regression
+
+Carry team outcomes through 37.6.8 and the formal and hardware checks in 37.6.9. Require independent replay in 37.8.1. See the [execution order](execution.md).
+
+## Risk Assessment for follow-up work
+
+Teacher consent can change after review. Quarantine unapproved rows, stop reuse and preserve a local route.
