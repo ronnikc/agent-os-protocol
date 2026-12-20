@@ -152,14 +152,26 @@ async function reqJson(
   return { status: res.status, json: text ? JSON.parse(text) : {} };
 }
 
+const calls: string[] = [];
+let behavior: 'valid' | 'wrong' | 'hold' = 'valid';
+
+async function waitUntilCalled(previous: number) {
+  for (let i = 0; i < 300 && calls.length === previous; i++) await new Promise((r) => setTimeout(r, 50));
+  assert.equal(calls.length, previous + 1, 'exactly one request must reach the candidate');
+  assert.equal(calls.at(-1), 'winner-b');
+}
+
 async function startCandidateServer(): Promise<{ server: Server; baseUrl: string }> {
   const server = createServer((req, res) => {
     let raw = '';
     req.on('data', (c) => (raw += c.toString('utf8')));
     req.on('end', () => {
       const parsed = JSON.parse(raw || '{}') as { model?: string };
-      const sub =
-        parsed.model === 'winner-b'
+      calls.push(parsed.model ?? '');
+      if (behavior === 'hold') return;
+      const sub = behavior === 'wrong'
+        ? { ...SUPPLIER_QUOTE_EXAMPLE_SUBMISSIONS.candidateA, note: 'secret-token sk-ant-api03-SHOULDBEREDACTED12345678' }
+        : parsed.model === 'winner-b'
           ? SUPPLIER_QUOTE_EXAMPLE_SUBMISSIONS.candidateB
           : SUPPLIER_QUOTE_EXAMPLE_SUBMISSIONS.candidateA;
       res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -273,21 +285,23 @@ async function main(): Promise<void> {
       assert.equal(created.json.delegation.enabled, false);
       assert.equal(created.json.delegation.outputKind, 'draft_report');
 
-      // Scheduled trigger before activation must NOT fire
-      const skipped = await reqJson(panel!, 'POST', `/api/job-trials/delegations/${delegationId}/run`, {
-        occurrenceKey: slotKey,
-        triggerKind: 'scheduled',
-        submission: SUPPLIER_QUOTE_EXAMPLE_SUBMISSIONS.candidateB,
-      });
-      assert.equal(skipped.status, 409);
-      assert.equal(skipped.json.code, 'DELEGATION_PAUSED');
-
-      // Manual run succeeds through BackgroundAgentRunner.executeGovernedStep() + ExecutionGovernancePipeline
-      const ran = await reqJson(panel!, 'POST', `/api/job-trials/delegations/${delegationId}/run`, {
-        occurrenceKey: slotKey,
-        triggerKind: 'manual',
-        submission: SUPPLIER_QUOTE_EXAMPLE_SUBMISSIONS.candidateB,
-      });
+      const path = `/api/job-trials/delegations/${delegationId}/run`;
+      const before = calls.length;
+      for (const extra of [{ triggerKind: 'scheduled' }, { costUsd: 0 }, { simulateIncomplete: true },
+        { observedActions: [] }, { submission: SUPPLIER_QUOTE_EXAMPLE_SUBMISSIONS.candidateB }]) {
+        assert.equal((await reqJson(panel!, 'POST', path, { occurrenceKey: slotKey, ...extra })).status, 400);
+      }
+      assert.equal(calls.length, before);
+      const responses = await Promise.all([1, 2].map(() => reqJson(panel!, 'POST', path, { occurrenceKey: slotKey })));
+      assert.equal(responses.filter((response) => response.status === 201).length, 1, JSON.stringify(responses));
+      const ran = responses.find((response) => response.status === 201)!;
+      const other = responses.find((response) => response !== ran)!;
+      if (other.status === 409) assert.equal(other.json.code, 'OCCURRENCE_IN_PROGRESS');
+      else assert.equal(other.json.report.reportId, ran.json.report.reportId);
+      assert.equal(calls.length, before + 1);
+      assert.equal(calls.at(-1), 'winner-b');
+      assert.equal(ran.json.report.redactedOutput.choice, 'Pine');
+      assert.equal(ran.json.report.costUsd, 0.01);
       assert.equal(ran.status, 201, JSON.stringify(ran.json));
       assert.equal(ran.json.idempotentReplay, false);
       assert.equal(ran.json.report.status, 'committed');
@@ -302,13 +316,16 @@ async function main(): Promise<void> {
         (r) => r.runId === ran.json.report.backgroundRunId,
       );
       assert.ok(completedRun, 'governed background run must be recorded');
+      assert.equal(completedRun.costUsd, 0.01);
+      const job = bgState.json.jobs.find((j: { jobId: string }) => j.jobId === delegationBgJobId);
+      assert.equal(job.spentUsd, 0.01);
+      assert.equal(job.enabled, false);
+      assert.equal(bgState.json.runs.filter((r: { jobId: string }) => r.jobId === delegationBgJobId).length, 1);
       assert.equal(completedRun.status, 'completed', 'background run must transition cleanly to completed');
 
       // Repeated trigger for same occurrence → idempotent replay, same reportId
       const repeat = await reqJson(panel!, 'POST', `/api/job-trials/delegations/${delegationId}/run`, {
         occurrenceKey: slotKey,
-        triggerKind: 'manual',
-        submission: SUPPLIER_QUOTE_EXAMPLE_SUBMISSIONS.candidateB,
       });
       assert.equal(repeat.status, 200);
       assert.equal(repeat.json.idempotentReplay, true);
@@ -327,16 +344,12 @@ async function main(): Promise<void> {
       const delegation2Id = created2.json.delegation.delegationId as string;
       const ran2 = await reqJson(panel!, 'POST', `/api/job-trials/delegations/${delegation2Id}/run`, {
         occurrenceKey: slotKey,
-        triggerKind: 'manual',
-        submission: SUPPLIER_QUOTE_EXAMPLE_SUBMISSIONS.candidateB,
       });
       assert.equal(ran2.status, 201, JSON.stringify(ran2.json));
       assert.equal(ran2.json.idempotentReplay, false);
       assert.notEqual(ran2.json.report.reportId, firstReportId, 'different delegations must not collide on occurrenceKey');
       const repeat2 = await reqJson(panel!, 'POST', `/api/job-trials/delegations/${delegation2Id}/run`, {
         occurrenceKey: slotKey,
-        triggerKind: 'manual',
-        submission: SUPPLIER_QUOTE_EXAMPLE_SUBMISSIONS.candidateB,
       });
       assert.equal(repeat2.status, 200);
       assert.equal(repeat2.json.idempotentReplay, true);
@@ -350,8 +363,6 @@ async function main(): Promise<void> {
 
       const again = await reqJson(panel!, 'POST', `/api/job-trials/delegations/${delegationId}/run`, {
         occurrenceKey: slotKey,
-        triggerKind: 'manual',
-        submission: SUPPLIER_QUOTE_EXAMPLE_SUBMISSIONS.candidateB,
       });
       assert.equal(again.status, 200);
       assert.equal(again.json.idempotentReplay, true);
@@ -364,16 +375,14 @@ async function main(): Promise<void> {
 
     await check('Failing / incomplete run creates exactly 1 deduplicated actionable item in /api/approvals/unified', async () => {
       const failSlot = '2026-12-20T10:00Z';
-      const payload = {
-        occurrenceKey: failSlot,
-        triggerKind: 'manual',
-        submission: {
-          ...SUPPLIER_QUOTE_EXAMPLE_SUBMISSIONS.candidateA,
-          note: 'secret-token sk-ant-api03-SHOULDBEREDACTED12345678',
-        },
-      };
+      const payload = { occurrenceKey: failSlot };
+      behavior = 'wrong';
+      const before = calls.length;
       const f1 = await reqJson(panel!, 'POST', `/api/job-trials/delegations/${delegationId}/run`, payload);
       const f2 = await reqJson(panel!, 'POST', `/api/job-trials/delegations/${delegationId}/run`, payload);
+      behavior = 'valid';
+      assert.equal(calls.length, before + 1);
+      assert.equal(f1.json.code, 'VERIFICATION_REQUIRED');
       assert.equal(f1.status, 422);
       assert.equal(f2.status, 422);
 
@@ -417,8 +426,6 @@ async function main(): Promise<void> {
 
       const afterRevoke = await reqJson(panel!, 'POST', `/api/job-trials/delegations/${delegationId}/run`, {
         occurrenceKey: '2026-12-20T11:00Z',
-        triggerKind: 'scheduled',
-        submission: SUPPLIER_QUOTE_EXAMPLE_SUBMISSIONS.candidateB,
       });
       assert.equal(afterRevoke.status, 409);
       assert.equal(afterRevoke.json.code, 'DELEGATION_REVOKED');
@@ -430,6 +437,71 @@ async function main(): Promise<void> {
       const bgAfterToggle = await reqJson(panel!, 'GET', '/api/background/jobs', undefined, false);
       const bgJob = (bgAfterToggle.json.jobs as Array<Record<string, any>>).find((j) => j.jobId === delegationBgJobId);
       assert.equal(bgJob?.enabled, false, 'revoked delegation background job must stay disabled');
+    });
+
+    const createDraft = async (cap: number) => {
+      const result = await reqJson(panel!, 'POST', '/api/job-trials/delegations', {
+        trialId, cronExpression: '* * * * *', spendCapUsd: cap, maxToolTurns: 2, allowedTools: ['read_file'],
+      });
+      assert.equal(result.status, 201);
+      return `/api/job-trials/delegations/${result.json.delegation.delegationId}`;
+    };
+
+    await check('Explicit zero prevents a priced model call. Revocation aborts an active draft.', async () => {
+      const zero = await createDraft(0);
+      const before = calls.length;
+      const blocked = await reqJson(panel!, 'POST', zero + '/run', { occurrenceKey: 'zero' });
+      assert.equal(blocked.json.code, 'SPEND_CAP_EXCEEDED');
+      assert.equal(calls.length, before);
+      const target = await createDraft(1);
+      behavior = 'hold';
+      const request = reqJson(panel!, 'POST', target + '/run', { occurrenceKey: 'revoke' });
+      await waitUntilCalled(before);
+      await reqJson(panel!, 'POST', target + '/pause', {}, false);
+      assert.equal((await request).json.code, 'DELEGATION_REVOKED');
+      behavior = 'valid';
+      assert.equal((await reqJson(panel!, 'GET', target)).json.reports.length, 0);
+    });
+
+    await check('Hard stop during dispatch retains the claim and prevents another provider call', async () => {
+      const target = await createDraft(1);
+      const before = calls.length;
+      behavior = 'hold';
+      const request = reqJson(panel!, 'POST', target + '/run', { occurrenceKey: 'crash' }).catch(() => null);
+      await waitUntilCalled(before);
+      const child = panel!.child;
+      await new Promise<void>((resolve) => {
+        child.once('exit', () => resolve());
+        child.kill('SIGKILL');
+      });
+      await request;
+      behavior = 'valid';
+      panel = await bootPanel(userData, ws);
+      await pairPanel(panel);
+      const retry = await reqJson(panel, 'POST', target + '/run', { occurrenceKey: 'crash' });
+      assert.equal(retry.status, 409, JSON.stringify(retry.json));
+      assert.equal(retry.json.code, 'RECONCILIATION_REQUIRED');
+      assert.equal(calls.length, before + 1);
+      assert.equal((await reqJson(panel, 'GET', target)).json.reports.length, 0);
+      const jobs = await reqJson(panel, 'GET', '/api/background/jobs');
+      assert.ok(!jobs.json.runs.some((run: { status: string }) => run.status === 'running'));
+    });
+
+    await check('Panel dispatches a due UTC slot through the same governed report path', async () => {
+      const target = await createDraft(1);
+      const before = calls.length;
+      assert.equal((await reqJson(panel!, 'POST', target + '/activate', {})).status, 200);
+      await waitUntilCalled(before);
+      let result = await reqJson(panel!, 'GET', target);
+      for (let i = 0; i < 80 && !result.json.reports.length; i++) {
+        await new Promise((r) => setTimeout(r, 50));
+        result = await reqJson(panel!, 'GET', target);
+      }
+      await reqJson(panel!, 'POST', target + '/pause', {}, false);
+      assert.equal(result.json.reports.length, 1);
+      assert.equal(result.json.reports[0].triggerKind, 'scheduled');
+      assert.match(result.json.reports[0].occurrenceKey, /^cron:/);
+      assert.ok(result.json.reports[0].termsDigest);
     });
 
     await check('Delegating from cancelled/ineligible trial is refused 409; regression case stays evaluation-only', async () => {

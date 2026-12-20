@@ -158,6 +158,7 @@ export class BackgroundAgentRunner {
     }
     this.db = openDatabaseSync(dbPath);
     this.db.exec(`
+      PRAGMA busy_timeout = 5000;
       PRAGMA journal_mode = WAL;
       PRAGMA synchronous = NORMAL;
       PRAGMA busy_timeout = 5000;
@@ -321,12 +322,14 @@ export class BackgroundAgentRunner {
   }
 
   setJobEnabled(jobId: string, enabled: boolean): BackgroundJobDefinition | undefined {
-    const job = this.getJob(jobId);
-    if (!job) return undefined;
-    job.enabled = enabled;
-    job.updatedAt = new Date().toISOString();
-    this.saveJob(job);
-    return structuredClone(job);
+    return this.transaction(() => {
+      const job = this.getJob(jobId);
+      if (!job) return undefined;
+      job.enabled = enabled;
+      job.updatedAt = new Date().toISOString();
+      this.saveJob(job);
+      return structuredClone(job);
+    });
   }
 
   // ── Run Lifecycle & WAL Checkpoints ──
@@ -390,11 +393,82 @@ export class BackgroundAgentRunner {
    * Start a persisted background run if the global kill switch is OFF, job is enabled,
    * cooldown has elapsed, and spend cap is not exhausted.
    */
-  startRun(
+  startRun(jobId: string, triggerSource: string, initialPayload: Record<string, unknown> = {}, nowMs = Date.now()) {
+    return this.beginRun(jobId, triggerSource, initialPayload, nowMs);
+  }
+
+  private transaction<T>(fn: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = fn();
+      this.db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  /** Reserve against cumulative job spend before the provider can be called. */
+  startJobTrialRun(jobId: string, runId: string, kind: 'scheduled' | 'manual', occurrenceKey: string,
+    reservedUsd: number, payload: Record<string, unknown>) {
+    if (!jobId.startsWith('bg_jtd_') || !Number.isFinite(reservedUsd) || reservedUsd < 0 || this.getRun(runId)) {
+      throw new Error('Invalid job trial reservation.');
+    }
+    return this.transaction(() => {
+      const started = this.beginRun(jobId, `job-trial:${kind}:${occurrenceKey}`,
+        { ...payload, occurrenceKey, reservedUsd }, Date.now(), { runId, manual: kind === 'manual' });
+      if (!started.ok) return started;
+      return this.recordStepCheckpoint(runId, {
+        checkpointStep: 0, toolTurnsDelta: 0, costUsdDelta: reservedUsd,
+        checkpointPayload: { reservationState: 'reserved' },
+      });
+    });
+  }
+
+  /** Settle once. A larger reported charge is recorded in full and stops this run. */
+  settleJobTrialRun(runId: string, actualUsd: number): boolean {
+    if (!Number.isFinite(actualUsd) || actualUsd < 0) throw new Error('Invalid model cost.');
+    return this.transaction(() => {
+      const run = this.getRun(runId);
+      if (!run || run.checkpointPayload.reservationState !== 'reserved') return false;
+      const job = this.getJob(run.jobId);
+      if (!job) return false;
+      job.spentUsd = Number(Math.max(0, job.spentUsd - run.costUsd + actualUsd).toFixed(6));
+      run.costUsd = actualUsd;
+      run.checkpointPayload.reservationState = 'settled';
+      job.updatedAt = run.updatedAt = new Date().toISOString();
+      if (job.spentUsd > job.spendCapUsd) {
+        run.status = 'spend_capped';
+        run.error = 'Reported model cost exceeded remaining spend cap.';
+        run.completedAt = run.updatedAt;
+      }
+      this.saveJob(job);
+      this.saveRun(run);
+      return run.status === 'running';
+    });
+  }
+
+  failRun(runId: string, reason: string): void {
+    const run = this.getRun(runId);
+    if (!run || run.status !== 'running') return;
+    run.status = 'failed';
+    run.error = reason;
+    run.updatedAt = run.completedAt = new Date().toISOString();
+    this.saveRun(run);
+  }
+
+  jobTrialDue(jobId: string, date: Date): boolean {
+    const job = this.getJob(jobId);
+    return !!job?.enabled && job.trigger.kind === 'cron' && matchesCronExpression(job.trigger.expression, date);
+  }
+
+  private beginRun(
     jobId: string,
     triggerSource: string,
     initialPayload: Record<string, unknown> = {},
     nowMs = Date.now(),
+    trial?: { runId: string; manual: boolean },
   ):
     | { ok: true; run: BackgroundRunRecord }
     | { ok: false; code: 'PAUSED_ALL' | 'JOB_NOT_FOUND' | 'JOB_DISABLED' | 'COOLDOWN_ACTIVE' | 'SPEND_CAP_EXCEEDED'; error: string } {
@@ -405,7 +479,7 @@ export class BackgroundAgentRunner {
     if (!job) {
       return { ok: false, code: 'JOB_NOT_FOUND', error: `Background job "${jobId}" not found.` };
     }
-    if (!job.enabled) {
+    if ((!job.enabled && !trial?.manual) || (job.jobId.startsWith('bg_jtd_') && !trial)) {
       return { ok: false, code: 'JOB_DISABLED', error: `Background job "${job.name}" is disabled.` };
     }
     if (job.lastTriggeredAt && job.cooldownMs > 0 && nowMs - job.lastTriggeredAt < job.cooldownMs) {
@@ -421,7 +495,7 @@ export class BackgroundAgentRunner {
     this.saveJob(job);
 
     const run: BackgroundRunRecord = {
-      runId: `bgrun_${randomUUID().slice(0, 12)}`,
+      runId: trial?.runId ?? `bgrun_${randomUUID().slice(0, 12)}`,
       jobId: job.jobId,
       jobName: job.name,
       status: 'running',
@@ -518,7 +592,7 @@ export class BackgroundAgentRunner {
       resource: step.resource,
       title: `Background job ${job.name}: ${step.action}`,
       category: 'background_agent_step',
-      amountUsd: step.costUsdDelta,
+      amountUsd: run.checkpointPayload.reservationState === 'reserved' ? run.costUsd : step.costUsdDelta,
       inputSource: step.inputSource ?? 'background',
       untrustedText: step.untrustedText,
       terms: step.terms ?? { jobId: job.jobId, runId, action: step.action, resource: step.resource },
@@ -551,7 +625,7 @@ export class BackgroundAgentRunner {
       };
     }
 
-    const ck = this.recordStepCheckpoint(runId, {
+    const ck = this.transaction(() => this.recordStepCheckpoint(runId, {
       checkpointStep: step.checkpointStep,
       toolName: step.toolName,
       toolTurnsDelta: step.toolTurnsDelta,
@@ -560,7 +634,7 @@ export class BackgroundAgentRunner {
         lastTraceId: pipelineResult.traceId,
         lastTermsDigest: pipelineResult.termsDigest,
       },
-    });
+    }));
     if (!ck.ok) {
       return { ...ck, pipelineResult };
     }
@@ -760,7 +834,7 @@ export class BackgroundAgentRunner {
     if (this.isPausedAll()) return [];
     const started: BackgroundRunRecord[] = [];
     for (const job of this.listJobs()) {
-      if (!job.enabled || job.trigger.kind !== 'cron') continue;
+      if (job.jobId.startsWith('bg_jtd_') || !job.enabled || job.trigger.kind !== 'cron') continue;
       if (!matchesCronExpression(job.trigger.expression, date)) continue;
       const res = this.startRun(job.jobId, `cron:${job.trigger.expression}`, { tickIso: date.toISOString() }, date.getTime());
       if (res.ok) started.push(res.run);

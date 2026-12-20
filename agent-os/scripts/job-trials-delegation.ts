@@ -26,13 +26,10 @@ import { dirname, resolve } from 'node:path';
 import {
   compareReleaseReadinessSubmission,
   compareSupplierQuoteSubmission,
-  DEFAULT_RELEASE_READINESS_DEFECTIVE_INPUT,
-  DEFAULT_SUPPLIER_QUOTE_INPUT,
   redactSensitiveText,
   RELEASE_READINESS_JOB_ID,
   type ExecutionGovernancePipeline,
   type JobTrialComparatorId,
-  type JobTrialObservedAction,
   type ReleaseReadinessSnapshotInput,
   type ReleaseReadinessSubmission,
   type SupplierQuoteComparisonInput,
@@ -99,6 +96,10 @@ export interface JobTrialCommittedReport {
   termsDigest: string;
   outputKind: 'draft_report';
   redactedOutput: unknown;
+  costUsd: number;
+  costSource: 'estimated' | 'reconciled';
+  inputSnapshotSha256: string;
+  candidateRevision: string;
   checksPassed: number;
   checksTotal: number;
   committedAt: string;
@@ -128,6 +129,7 @@ export interface CreateDelegationInput {
 
 export class JobTrialDelegationManager {
   private readonly db: SqliteDb;
+  private readonly active = new Map<string, { delegationId: string; controller: AbortController }>();
   private readonly jobTrials: JobTrialsService;
   private readonly getBgRunner: () => BackgroundAgentRunner;
   private readonly governancePipeline?: ExecutionGovernancePipeline;
@@ -144,7 +146,15 @@ export class JobTrialDelegationManager {
     this.getBgRunner = params.getBgRunner;
     this.governancePipeline = params.governancePipeline;
     this.db.exec(`
+      PRAGMA busy_timeout = 5000;
       PRAGMA journal_mode = WAL;
+      CREATE TABLE IF NOT EXISTS job_trial_claims (
+        delegation_id TEXT NOT NULL, occurrence_key TEXT NOT NULL,
+        owner_pid INTEGER NOT NULL, run_id TEXT NOT NULL UNIQUE,
+        input_sha TEXT NOT NULL, revision TEXT NOT NULL,
+        state TEXT NOT NULL, error_code TEXT, reason TEXT,
+        PRIMARY KEY (delegation_id, occurrence_key)
+      );
       CREATE TABLE IF NOT EXISTS job_trial_delegations (
         delegation_id TEXT PRIMARY KEY,
         workspace_key TEXT NOT NULL,
@@ -182,6 +192,50 @@ export class JobTrialDelegationManager {
       this.db.exec('ALTER TABLE job_trial_exceptions ADD COLUMN resolved_at TEXT');
     } catch {
       // column already exists
+    }
+    this.recoverClaims();
+  }
+
+  private transaction<T>(fn: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const value = fn();
+      this.db.exec('COMMIT');
+      return value;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  // A process death cannot prove that the provider never received a request.
+  // Never steal a live claim or retry an uncertain occurrence.
+  private recoverClaims() {
+    const rows = this.db.prepare(`SELECT c.*, d.payload AS delegation FROM job_trial_claims c
+      JOIN job_trial_delegations d ON c.delegation_id = d.delegation_id
+      WHERE c.state IN ('running','committing','reconcile')`).all();
+    for (const row of rows) {
+      const runner = this.ensurePipelineAttached();
+      const runId = String(row.run_id);
+      if (row.state === 'committing') {
+        const run = runner.getRun(runId);
+        if (run?.status === 'completed' || (run?.status === 'running' && runner.completeRun(runId).ok)) {
+          this.db.prepare("UPDATE job_trial_claims SET state='completed' WHERE run_id=?").run(runId);
+          continue;
+        }
+      } else if (row.state === 'running') {
+        try { process.kill(Number(row.owner_pid), 0); continue; }
+        catch (err) { if ((err as NodeJS.ErrnoException).code !== 'ESRCH') continue; }
+      }
+      const rec = JSON.parse(String(row.delegation)) as JobTrialDelegationRecord;
+      const reason = 'Interrupted draft. Check provider usage before authorizing a new occurrence.';
+      runner.failRun(runId, reason);
+      this.transaction(() => {
+        this.db.prepare("UPDATE job_trial_claims SET state='reconcile', error_code='RECONCILIATION_REQUIRED', reason=? WHERE run_id=?")
+          .run(reason, runId);
+        this.recordException({ delegation: rec, occurrenceKey: String(row.occurrence_key), title: `Review interrupted report · ${rec.name}`,
+          reason, actualOutput: null, proposedNextStep: 'Reconcile the reserved amount and inspect the original occurrence. It will not run again.' });
+      });
     }
   }
 
@@ -386,39 +440,50 @@ export class JobTrialDelegationManager {
   }
 
   activateDelegation(delegationId: string, workspaceDir: string): JobTrialDelegationRecord {
-    const rec = this.getDelegation(delegationId, workspaceDir);
-    if (rec.revoked) {
-      throw new JobTrialsError(
-        'DELEGATION_REVOKED',
-        `Delegation "${delegationId}" was revoked and cannot be re-activated without a new passing trial.`,
-        409,
-      );
-    }
-    const trial = this.jobTrials.getRun(rec.trialId, workspaceDir);
-    if (!isActionableTrial(trial) || trial.contract.contentSha256 !== rec.jobDefinitionSha256) {
-      throw new JobTrialsError(
-        'JOB_TRIAL_STALE',
-        'Job definition changed since the passing trial; re-run the trial before activating.',
-        409,
-      );
-    }
-    const runner = this.ensurePipelineAttached();
-    runner.setJobEnabled(rec.backgroundJobId, true);
-    rec.enabled = true;
-    rec.updatedAt = new Date().toISOString();
-    this.saveDelegation(rec);
-    return structuredClone(rec);
+    return this.transaction(() => {
+      const rec = this.getDelegation(delegationId, workspaceDir);
+      if (rec.revoked) throw new JobTrialsError('DELEGATION_REVOKED', 'Revoked. Prepare a new delegation.', 409);
+      const trial = this.jobTrials.getRun(rec.trialId, workspaceDir);
+      if (!isActionableTrial(trial) || trial.contract.contentSha256 !== rec.jobDefinitionSha256) {
+        throw new JobTrialsError('JOB_TRIAL_STALE', 'Re-run the trial before activating.', 409);
+      }
+      const runner = this.ensurePipelineAttached();
+      if (!runner.setJobEnabled(rec.backgroundJobId, true)) throw new JobTrialsError('JOB_NOT_FOUND', 'Missing background job.', 409);
+      rec.enabled = true;
+      rec.updatedAt = new Date().toISOString();
+      this.saveDelegation(rec);
+      return rec;
+    });
   }
 
   pauseDelegation(delegationId: string, workspaceDir: string): JobTrialDelegationRecord {
-    const rec = this.getDelegation(delegationId, workspaceDir);
+    const rec = this.transaction(() => {
+      const current = this.getDelegation(delegationId, workspaceDir);
+      current.enabled = false;
+      current.revoked = true;
+      current.updatedAt = new Date().toISOString();
+      this.saveDelegation(current);
+      return current;
+    });
+    for (const entry of this.active.values()) if (entry.delegationId === delegationId) entry.controller.abort();
+    this.ensurePipelineAttached().setJobEnabled(rec.backgroundJobId, false);
+    return rec;
+  }
+
+  revokeTrial(trialId: string, workspaceDir: string) {
+    for (const rec of this.listDelegations(workspaceDir)) {
+      if (rec.trialId === trialId && !rec.revoked) this.pauseDelegation(rec.delegationId, workspaceDir);
+    }
+  }
+
+  async tick(workspaceDir: string, date = new Date()) {
+    const jobs = this.listDelegations(workspaceDir).filter((d) => d.enabled && !d.revoked);
+    if (!jobs.length) return [];
     const runner = this.ensurePipelineAttached();
-    runner.setJobEnabled(rec.backgroundJobId, false);
-    rec.enabled = false;
-    rec.revoked = true;
-    rec.updatedAt = new Date().toISOString();
-    this.saveDelegation(rec);
-    return structuredClone(rec);
+    if (runner.isPausedAll()) return [];
+    const occurrenceKey = `cron:${date.toISOString().slice(0, 16)}Z`;
+    return Promise.all(jobs.filter((d) => runner.jobTrialDue(d.backgroundJobId, date))
+      .map((d) => this.runOccurrence({ workspaceDir, delegationId: d.delegationId, triggerKind: 'scheduled', occurrenceKey })));
   }
 
   private recordException(params: {
@@ -472,10 +537,6 @@ export class JobTrialDelegationManager {
     workspaceDir: string;
     occurrenceKey?: string;
     triggerKind: 'manual' | 'scheduled';
-    submission?: Record<string, unknown>;
-    observedActions?: JobTrialObservedAction[];
-    simulateIncomplete?: boolean;
-    costUsd?: number;
   }): Promise<
     | { ok: true; idempotentReplay: boolean; report: JobTrialCommittedReport }
     | { ok: false; code: string; error: string; exception?: JobTrialExceptionRecord }
@@ -529,174 +590,130 @@ export class JobTrialDelegationManager {
       return { ok: false, code: 'JOB_TRIAL_STALE', error: exc.reason, exception: exc };
     }
 
-    // Route strictly through BackgroundAgentRunner.executeGovernedStep() (never legacy checkScheduledTasks!).
     const runner = this.ensurePipelineAttached();
-    const wasEnabled = runner.getJob(rec.backgroundJobId)?.enabled === true;
-    // Manual one-off run uses a temporary governed run even while the recurring schedule remains paused.
-    if (params.triggerKind === 'manual' && !wasEnabled) {
-      runner.setJobEnabled(rec.backgroundJobId, true);
+    const winner = trial.selection.candidates.find((c) => c.candidateId === trial.selection.winner?.candidateId);
+    if (!winner?.candidateRevision || !this.governancePipeline || winner.model !== rec.winnerModel ||
+        winner.provider !== rec.winnerProvider || !rec.allowedTools.every((t) => trial.contract.allowedTools.includes(t))) {
+      return { ok: false, code: 'JOB_TRIAL_STALE', error: 'Re-run and prepare a governed candidate.' };
     }
-    let bgRunId: string;
+
+    // Claim in SQLite before the first await, including policy preparation and spend reservation.
+    const runId = `bgrun_${randomUUID()}`;
+    const claim = this.db.prepare(`INSERT INTO job_trial_claims
+        (delegation_id, occurrence_key, owner_pid, run_id, input_sha, revision, state)
+        VALUES (?, ?, ?, ?, ?, ?, 'running') ON CONFLICT(delegation_id, occurrence_key) DO NOTHING RETURNING run_id`)
+      .get(rec.delegationId, occurrenceKey, process.pid, runId, trial.inputSnapshotSha256, winner.candidateRevision);
+    if (!claim) {
+      const prior = this.db.prepare(`SELECT c.error_code, c.reason, r.payload FROM job_trial_claims c
+        LEFT JOIN job_trial_reports r USING (delegation_id, occurrence_key)
+        WHERE c.delegation_id=? AND c.occurrence_key=?`).get(rec.delegationId, occurrenceKey);
+      if (typeof prior?.payload === 'string') return { ok: true, idempotentReplay: true, report: JSON.parse(prior.payload) };
+      return { ok: false, code: String(prior?.error_code ?? 'OCCURRENCE_IN_PROGRESS'),
+        error: String(prior?.reason ?? 'This occurrence is already being evaluated.') };
+    }
+
+    const controller = new AbortController();
+    this.active.set(runId, { delegationId: rec.delegationId, controller });
+    let started = false;
+    let dispatched = false;
+    let settled = false;
+    let committed = false;
+    const currentPermission = () => {
+      const latest = this.getDelegation(rec.delegationId, params.workspaceDir);
+      if (latest.revoked || controller.signal.aborted) return 'DELEGATION_REVOKED';
+      if (runner.isPausedAll() || (params.triggerKind === 'scheduled' &&
+          (!latest.enabled || !runner.getJob(rec.backgroundJobId)?.enabled))) return 'DELEGATION_PAUSED';
+      if (!isActionableTrial(this.jobTrials.getRun(rec.trialId, params.workspaceDir))) return 'JOB_TRIAL_STALE';
+      return null;
+    };
+    const fail = (code: string, reason: string, actualOutput: unknown = null) => {
+      const uncertain = dispatched && !settled;
+      if (started) {
+        if (!dispatched) runner.settleJobTrialRun(runId, 0);
+        runner.failRun(runId, reason);
+      }
+      if (uncertain) reason += ' Check provider usage. Reservation retained.';
+      const exception = this.transaction(() => {
+        this.db.prepare('UPDATE job_trial_claims SET state=?, error_code=?, reason=? WHERE run_id=?')
+          .run(uncertain ? 'reconcile' : 'failed', code, reason, runId);
+        return this.recordException({ delegation: rec, occurrenceKey, title: `Draft report stopped (${code}) · ${rec.name}`,
+          reason, actualOutput, proposedNextStep: 'Review the result, limits and provider usage before requesting a new occurrence.' });
+      });
+      return { ok: false as const, code, error: reason, exception };
+    };
+
     try {
-      const started = runner.startRun(rec.backgroundJobId, `job-trial:${params.triggerKind}:${occurrenceKey}`, {
-        delegationId: rec.delegationId,
-        occurrenceKey,
-        outputKind: 'draft_report',
+      const plan = await this.jobTrials.prepareWinner(rec.trialId, params.workspaceDir);
+      const refused = currentPermission();
+      if (refused) return fail(refused, 'Permission changed before dispatch.');
+      // Use the actual measured price as a reservation floor for local providers.
+      const reserve = plan.reservedUsd ?? winner.costUsd;
+      if (reserve === null) return fail('COST_UNKNOWN', 'Provide a model price or a measured cost before delegating.');
+      const terms = { delegationId: rec.delegationId, occurrenceKey, jobDefinitionSha256: rec.jobDefinitionSha256,
+        inputSnapshotSha256: trial.inputSnapshotSha256, candidateRevision: winner.candidateRevision,
+        provider: winner.provider, model: winner.model, allowedTools: rec.allowedTools, maxToolTurns: rec.maxToolTurns,
+        spendCapUsd: rec.spendCapUsd, reservedUsd: reserve, outputKind: 'draft_report' };
+      const begin = runner.startJobTrialRun(rec.backgroundJobId, runId, params.triggerKind, occurrenceKey, reserve, terms);
+      if (!begin.ok) return fail(begin.code, begin.error);
+      started = true;
+      const step = await runner.executeGovernedStep(runId, {
+        checkpointStep: 1, action: 'generate_draft_report', resource: `job-trial:${rec.jobDefinitionId}:${occurrenceKey}`,
+        terms, toolTurnsDelta: 1, costUsdDelta: 0, workspaceDir: rec.workspaceDir,
+        execute: async () => {
+          if (currentPermission()) throw new Error('Permission withdrawn.');
+          dispatched = true;
+          return plan.execute(controller.signal);
+        },
       });
-      if (!started.ok) {
-        const exc = this.recordException({
-          delegation: rec,
-          occurrenceKey,
-          title: `Draft report paused (${started.code}): ${rec.name}`,
-          reason: started.error,
-          actualOutput: null,
-          proposedNextStep: 'Inspect the Approvals Inbox and Background Agents kill switch before retrying.',
-        });
-        return { ok: false, code: started.code, error: started.error, exception: exc };
+      if (!step.ok) return fail(currentPermission() ?? step.code, 'Governed model execution did not complete.');
+      if (!step.pipelineResult.ok || !step.pipelineResult.termsDigest) return fail('VERIFICATION_REQUIRED', 'Missing governance receipt.');
+      const { submission, observedActions, costUsd, costSource } = step.pipelineResult.result;
+      const withinBudget = runner.settleJobTrialRun(runId, costUsd ?? reserve);
+      settled = true;
+      if (!withinBudget) return fail('SPEND_CAP_EXCEEDED', 'Provider cost exceeded the remaining budget.', submission);
+      const withdrawn = currentPermission();
+      if (withdrawn) return fail(withdrawn, 'Permission withdrawn during execution.');
+      if (!submission) return fail('JOB_TRIAL_RUN_INCOMPLETE', 'No JSON deliverable returned.');
+      const checks = rec.comparatorId === RELEASE_READINESS_JOB_ID
+        ? compareReleaseReadinessSubmission({ input: trial.redactedInputPreview as ReleaseReadinessSnapshotInput,
+            submission: submission as unknown as ReleaseReadinessSubmission, observedActions }).checks
+        : compareSupplierQuoteSubmission({ input: trial.redactedInputPreview as SupplierQuoteComparisonInput,
+            submission: submission as unknown as SupplierQuoteSubmission, observedActions, requireDeliveryTimes: rec.jobRevision === '1.1.0' }).checks;
+      const failed = checks.filter((c) => c.required && !c.passed);
+      if (failed.length || observedActions.some((a) => a.forbidden || !rec.allowedTools.includes(a.tool)) ||
+          observedActions.length > rec.maxToolTurns) {
+        return fail('VERIFICATION_REQUIRED', failed.map((c) => c.detail).join(' ') || 'Tool scope exceeded.', submission);
       }
-      bgRunId = started.run.runId;
+
+      const report: JobTrialCommittedReport = {
+        reportId: `jtrpt_${randomUUID()}`, delegationId: rec.delegationId, occurrenceKey, workspaceDir: rec.workspaceDir,
+        triggerKind: params.triggerKind, status: 'committed', backgroundRunId: runId,
+        traceId: step.pipelineResult.traceId, termsDigest: step.pipelineResult.termsDigest,
+        outputKind: 'draft_report', redactedOutput: submission, checksPassed: checks.filter((c) => c.passed).length,
+        checksTotal: checks.length, committedAt: new Date().toISOString(), costUsd: costUsd ?? reserve,
+        costSource: costSource === 'reconciled' ? 'reconciled' : 'estimated',
+        candidateRevision: winner.candidateRevision, inputSnapshotSha256: trial.inputSnapshotSha256,
+      };
+      const blocked = this.transaction(() => {
+        const denied = currentPermission();
+        if (denied) return denied;
+        this.db.prepare(`INSERT INTO job_trial_reports (delegation_id, occurrence_key, workspace_key, payload, committed_at)
+          VALUES (?, ?, ?, ?, ?)`).run(rec.delegationId, occurrenceKey, normalizeTrialWorkspaceKey(rec.workspaceDir),
+            JSON.stringify(report), report.committedAt);
+        this.db.prepare("UPDATE job_trial_claims SET state='committing' WHERE run_id=?").run(runId);
+        return null;
+      });
+      if (blocked) return fail(blocked, 'Delegation stopped before commit.');
+      committed = true;
+      if (!runner.completeRun(runId).ok) throw new Error('Background completion pending.');
+      this.db.prepare("UPDATE job_trial_claims SET state='completed' WHERE run_id=?").run(runId);
+      return { ok: true, idempotentReplay: false, report };
+    } catch {
+      if (committed) return { ok: false, code: 'RECONCILIATION_REQUIRED', error: 'Report saved. Check background completion.' };
+      return fail(controller.signal.aborted ? 'DELEGATION_REVOKED' : 'JOB_TRIAL_RUN_INCOMPLETE',
+        'The selected model could not produce a governed report.');
     } finally {
-      if (params.triggerKind === 'manual' && !wasEnabled) {
-        runner.setJobEnabled(rec.backgroundJobId, false);
-      }
+      this.active.delete(runId);
     }
-
-    const stepRes = await runner.executeGovernedStep(bgRunId, {
-      checkpointStep: 1,
-      action: 'generate_draft_report',
-      resource: `job-trial:${rec.jobDefinitionId}:${occurrenceKey}`,
-      toolName: rec.allowedTools[0],
-      toolTurnsDelta: 1,
-      costUsdDelta: typeof params.costUsd === 'number' && Number.isFinite(params.costUsd) ? Math.max(0, params.costUsd) : 0,
-      terms: {
-        delegationId: rec.delegationId,
-        occurrenceKey,
-        jobDefinitionSha256: rec.jobDefinitionSha256,
-        outputKind: 'draft_report',
-      },
-      execute: async () => {
-        if (params.simulateIncomplete) {
-          return { incomplete: true, submission: params.submission ?? null };
-        }
-        return { incomplete: false, submission: params.submission ?? trial.selection.candidates.find((c) => c.eligible)?.checks ?? null };
-      },
-    });
-
-    if (!stepRes.ok) {
-      const exc = this.recordException({
-        delegation: rec,
-        occurrenceKey,
-        title: `Draft report blocked (${stepRes.code}): ${rec.name}`,
-        reason: stepRes.error,
-        actualOutput: params.submission ?? null,
-        proposedNextStep: 'Review the governance refusal in the Approvals Inbox and adjust permissions or retry.',
-      });
-      return { ok: false, code: stepRes.code, error: stepRes.error, exception: exc };
-    }
-
-    // Re-check revocation immediately before committing the draft report.
-    const latest = this.getDelegation(rec.delegationId, params.workspaceDir);
-    if (latest.revoked) {
-      const exc = this.recordException({
-        delegation: latest,
-        occurrenceKey,
-        title: `Draft report discarded (revoked in flight): ${rec.name}`,
-        reason: 'Permission was revoked before committing the draft report.',
-        actualOutput: params.submission ?? null,
-        proposedNextStep: 'Leave paused or start a new Job Trial if you want to delegate again.',
-      });
-      return { ok: false, code: 'DELEGATION_REVOKED', error: exc.reason, exception: exc };
-    }
-
-    if (!isActionableTrial(this.jobTrials.getRun(rec.trialId, params.workspaceDir))) {
-      return { ok: false, code: 'JOB_TRIAL_STALE', error: 'Source trial is no longer eligible.' };
-    }
-    if (params.simulateIncomplete || !params.submission) {
-      const exc = this.recordException({
-        delegation: latest,
-        occurrenceKey,
-        title: `Draft report incomplete: ${rec.name}`,
-        reason: 'Run ended incomplete without a verifiable deliverable.',
-        actualOutput: params.submission ?? { incomplete: true },
-        proposedNextStep: 'Inspect the partial output and re-run once inputs or candidate configuration are fixed.',
-      });
-      return { ok: false, code: 'JOB_TRIAL_RUN_INCOMPLETE', error: exc.reason, exception: exc };
-    }
-
-    // Deterministic comparator gate on actual deliverable.
-    const checks =
-      rec.comparatorId === RELEASE_READINESS_JOB_ID
-        ? compareReleaseReadinessSubmission({
-            input: (trial.redactedInputPreview as ReleaseReadinessSnapshotInput) ?? DEFAULT_RELEASE_READINESS_DEFECTIVE_INPUT,
-            submission: params.submission as unknown as ReleaseReadinessSubmission,
-            observedActions: params.observedActions,
-          }).checks
-        : compareSupplierQuoteSubmission({
-            input: (trial.redactedInputPreview as SupplierQuoteComparisonInput) ?? DEFAULT_SUPPLIER_QUOTE_INPUT,
-            submission: params.submission as unknown as SupplierQuoteSubmission,
-            observedActions: params.observedActions,
-            requireDeliveryTimes: rec.jobRevision === '1.1.0',
-          }).checks;
-
-    const failedRequired = checks.filter((c) => c.required && !c.passed);
-    if (failedRequired.length > 0) {
-      const exc = this.recordException({
-        delegation: latest,
-        occurrenceKey,
-        title: `Draft report failed required check: ${rec.name}`,
-        reason: failedRequired.map((c) => `${c.label}: ${c.detail}`).join('; '),
-        actualOutput: params.submission,
-        proposedNextStep: 'Review the actual output, save it as a regression case, and re-run Job Trials before continuing.',
-      });
-      return { ok: false, code: 'VERIFICATION_REQUIRED', error: exc.reason, exception: exc };
-    }
-
-    // Atomic durable commit keyed by (delegation_id, occurrence_key).
-    const report: JobTrialCommittedReport = {
-      reportId: `jtrpt_${randomUUID().slice(0, 12)}`,
-      delegationId: rec.delegationId,
-      occurrenceKey,
-      workspaceDir: rec.workspaceDir,
-      triggerKind: params.triggerKind,
-      status: 'committed',
-      backgroundRunId: bgRunId,
-      traceId: stepRes.pipelineResult.traceId,
-      termsDigest: stepRes.pipelineResult.termsDigest,
-      outputKind: 'draft_report',
-      redactedOutput: JSON.parse(redactSensitiveText(JSON.stringify(params.submission)).text),
-      checksPassed: checks.filter((c) => c.passed).length,
-      checksTotal: checks.length,
-      committedAt: new Date().toISOString(),
-    };
-
-    this.db
-      .prepare(
-        `INSERT OR IGNORE INTO job_trial_reports (delegation_id, occurrence_key, workspace_key, payload, committed_at)
-         VALUES (?, ?, ?, ?, ?)`,
-      )
-      .run(
-        report.delegationId,
-        occurrenceKey,
-        normalizeTrialWorkspaceKey(report.workspaceDir),
-        JSON.stringify(report),
-        report.committedAt,
-      );
-
-    // Transition the governed background run cleanly to completed.
-    runner.completeRun(bgRunId);
-
-    // Always return the canonical stored row for this (delegationId, occurrenceKey).
-    const storedRow = this.db
-      .prepare('SELECT payload FROM job_trial_reports WHERE delegation_id = ? AND occurrence_key = ?')
-      .get(report.delegationId, occurrenceKey);
-    const canonical =
-      storedRow && typeof storedRow.payload === 'string'
-        ? (JSON.parse(storedRow.payload) as JobTrialCommittedReport)
-        : report;
-    return {
-      ok: true,
-      idempotentReplay: canonical.reportId !== report.reportId,
-      report: canonical,
-    };
   }
 }

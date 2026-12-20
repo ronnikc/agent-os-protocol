@@ -39,6 +39,8 @@ import {
 import { createVerifiedProductionRescueEvidenceSource } from './job-trials-service.js';
 import { handleJobTrialsRoutes, JOB_TRIALS_HOSTED_DENIED_CODE } from './panel-routes/job-trials-routes.js';
 import { JobTrialsService } from './job-trials-service.js';
+import { createDefaultFeastRuntime, createTrialFrontierPlanner } from './panel-routes/feast-routes.js';
+import { normalizeFeastWorkspaceId } from '@agent-os/lobby-server';
 
 const REPO_ROOT = resolve(import.meta.dirname, '..', '..');
 const PANEL_SCRIPT = join(REPO_ROOT, 'agent-os', 'scripts', 'agent-os-panel-server.ts');
@@ -452,6 +454,56 @@ async function main(): Promise<void> {
       assert.equal(one.totalCostUsd, 0.04);
       assert.equal(one.selection.winner?.model, 'model-b');
       assert.equal(calls, 1);
+    });
+
+    await check('Feast binds the registered endpoint, checks the input class and reconciles model usage', async () => {
+      // The transport is local to this test. No external provider or credential is needed.
+      const baseUrl = 'https://model.example.test/v1';
+      const provider = 'openai-compatible';
+      const model = 'test-model';
+      const env = { OPENAI_API_KEY: 'fixture-only', OPENAI_BASE_URL: baseUrl };
+      const runtime = createDefaultFeastRuntime(ws, { env });
+      const policy = { ...runtime.router.getRoutingPolicy(ws)!, frontierTeacherRoles: ['job-trial'],
+        permittedDestinations: [provider], permittedInputClasses: ['redacted-snapshot'],
+        frontierModels: { [provider]: model }, allowFrontierReview: true };
+      runtime.router.setRoutingPolicy(policy);
+      runtime.state.markExplicit(ws);
+      runtime.topologyCache.set(normalizeFeastWorkspaceId(ws), { at: Date.now(), snapshot: {
+        probedAt: new Date().toISOString(), machines: [], localAgents: [], localRuntimes: [], frontierProviders: [],
+        lobby: { mode: 'local-only', connected: false, nodeCount: 0 },
+        frontierAgents: [{ machineId: 'fixture-1', label: 'Fixture', kind: 'frontier', providerId: provider, model,
+          online: true, roles: ['job-trial'], workspaceIds: [ws] }],
+      } });
+      const svc = new JobTrialsService({ stateFile: join(tmp, 'feast-trial.json'), planFrontier: createTrialFrontierPlanner(runtime, env) });
+      const trial = (base = baseUrl) => svc.runMeasuredTrial({ workspaceDir: ws, comparatorId: 'supplier-quote-comparison',
+        candidates: [{ provider, model, baseUrl: base }] });
+      const originalFetch = globalThis.fetch;
+      const prior = process.env.OPENAI_API_KEY;
+      const destinations: string[] = [];
+      try {
+        process.env.OPENAI_API_KEY = env.OPENAI_API_KEY;
+        globalThis.fetch = async (url) => {
+          destinations.push(String(url));
+          return Response.json({ choices: [{ message: { content: JSON.stringify(SUPPLIER_QUOTE_EXAMPLE_SUBMISSIONS.candidateB) } }],
+            usage: { prompt_tokens: 100, completion_tokens: 25 } });
+        };
+        await assert.rejects(trial(), /blocked/);
+        runtime.router.setRoutingPolicy({ ...policy, dataPolicyId: 'standard-frontier' });
+        await assert.rejects(trial(baseUrl + '/other'), /blocked/);
+        assert.equal(destinations.length, 0);
+        const actual = await trial();
+        assert.deepEqual(destinations, [baseUrl + '/chat/completions']);
+        assert.equal(actual.selection.winner?.model, model);
+        const ledger = runtime.router.listDispatchRecords(ws);
+        assert.equal(ledger.length, 1);
+        assert.equal(ledger[0].costBasis, 'reported-usage');
+        assert.equal(actual.totalCostUsd, ledger[0].actualCostUsd);
+        assert.equal(runtime.artifacts.size, 0);
+      } finally {
+        globalThis.fetch = originalFetch;
+        if (prior === undefined) delete process.env.OPENAI_API_KEY;
+        else process.env.OPENAI_API_KEY = prior;
+      }
     });
 
     await check('Distillation evidence source admits only genuine production rescues and blocks Job Trial digests', () => {

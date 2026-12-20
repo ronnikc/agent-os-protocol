@@ -1400,6 +1400,7 @@ export interface JobTrialRunRecordView {
 }
 
 export interface JobTrialCandidateConfigInput {
+  candidateRevision?: string;
   label?: string;
   provider: string;
   model: string;
@@ -1528,6 +1529,27 @@ export async function createJobTrialDelegation(input: {
   return fetchJson('/api/job-trials/delegations', {
     method: 'POST',
     body: JSON.stringify(input),
+  });
+}
+
+export interface JobTrialReportView {
+  reportId: string;
+  triggerKind: 'manual' | 'scheduled';
+  committedAt: string;
+  redactedOutput: unknown;
+  checksPassed: number;
+  checksTotal: number;
+  costUsd: number;
+  costSource: string;
+}
+
+export async function inspectJobTrialReports(id: string): Promise<{ reports: JobTrialReportView[] }> {
+  return fetchJson(`/api/job-trials/delegations/${encodeURIComponent(id)}`);
+}
+
+export async function runJobTrialReport(id: string, occurrenceKey: string): Promise<{ report: JobTrialReportView }> {
+  return fetchJson(`/api/job-trials/delegations/${encodeURIComponent(id)}/run`, {
+    method: 'POST', body: JSON.stringify({ occurrenceKey }),
   });
 }
 
