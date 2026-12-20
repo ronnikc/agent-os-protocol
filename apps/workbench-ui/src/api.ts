@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 R Digital
 
+import type { BackendCapabilityView, ControllerCapabilityView } from './lib/controller-actions';
+
 export interface WorkbenchCapabilities {
   ok: boolean;
   surface: 'desktop' | 'local' | 'hosted';
@@ -44,17 +46,38 @@ export interface LobbyStatusSummary {
   roomCount?: number;
 }
 
+export type PermissionModeId = 'supervised' | 'auto-accept-edits' | 'policy-auto' | 'full-access';
+export type WorkspaceModeId = 'dedicated' | 'shared';
+
 export interface WorkbenchThreadSummary {
   threadId: string;
   title: string;
   projectDir: string;
   provider: string;
   model: string;
-  permissionMode: 'supervised' | 'auto-accept-edits' | 'policy-auto' | 'full-access';
-  branch: string;
+  /** As stored by the server; the UI shows a neutral state for any value it does not know. */
+  permissionMode: PermissionModeId | string;
+  /** `dedicated`: own worktree + branch. `shared`: the project directory itself (no branch of its own). */
+  workspaceMode: WorkspaceModeId;
+  branch: string | null;
   worktreePath: string;
+  /** Whether the thread's worktree (dedicated) or project directory (shared) exists right now. */
+  worktreeAvailable?: boolean;
+  publicationOperationIds?: string[];
   status: string;
   updatedAt: string;
+}
+
+/** The Panel's active workspace (`GET /api/workbench/workspace`). */
+export interface WorkspaceInfo {
+  ok: true;
+  workspaceDir: string;
+  name: string;
+  isGitRepo: boolean;
+  hasCommits: boolean;
+  branch: string | null;
+  headSha: string | null;
+  defaultWorkspaceMode: WorkspaceModeId;
 }
 
 export interface WorktreeHunkReview {
@@ -90,6 +113,7 @@ export interface WorktreeUntrackedReview {
 export interface WorktreeReviewSnapshot {
   ok: true;
   threadId: string;
+  workspaceMode?: WorkspaceModeId;
   worktreePath: string;
   branch: string;
   headSha: string;
@@ -147,7 +171,46 @@ export interface PublishOperationRecord {
   /** `manual_required` means the branch is pushed but no PR provider could open the PR. */
   prStatus?: 'not_started' | 'manual_required' | 'created' | 'reconciled';
   compareUrl?: string | null;
+  /** The exact terms the approval covered (persisted server-side). */
+  publishTerms?: Record<string, unknown>;
+  /** True when the server holds a verified approval for these terms. */
+  approvalOnFile?: boolean;
+  abandonedAt?: string;
   updatedAt: string;
+}
+
+/** An unfinished publication the server can restore (`GET /api/workbench/threads/:id/publications`). */
+export interface RecoverablePublication {
+  operation: PublishOperationRecord;
+  plan: {
+    planId: string;
+    threadId: string;
+    branch: string;
+    expectedHead: string;
+    hunkIds: string[];
+    untrackedPaths: string[];
+    treeOid: string;
+    filesAffected: string[];
+    createdAt: string;
+  } | null;
+  publishTerms: {
+    planId: string;
+    threadId: string;
+    sourceBranch: string;
+    sourceHeadSha: string;
+    baseBranch: string;
+    baseSha: string;
+    treeOid: string;
+    commitMessage: string;
+    prTitle: string;
+    destination: string;
+  } | null;
+  termsDigest: string;
+  resumable: boolean;
+  /** `approval`: sign the same terms again; `drift` / `plan-missing`: stage the selection again. */
+  blocker: 'none' | 'approval' | 'drift' | 'plan-missing';
+  abandonable: boolean;
+  blockedReason: string | null;
 }
 
 export function extractErrorMessage(err: unknown): string {
@@ -416,6 +479,24 @@ export function getIsolationProxyStatus(signal?: AbortSignal): Promise<Isolation
   return fetchJson<IsolationProxyStatus>('/api/isolation/proxy/status', { signal });
 }
 
+/** What each backend's controllers can really do on this Panel (live / simulated / recording-only / unavailable). */
+export interface ControllerCapabilitiesResponse {
+  schema: string;
+  generatedAt: string;
+  backends: BackendCapabilityView[];
+}
+
+export function getControllerCapabilities(signal?: AbortSignal): Promise<ControllerCapabilitiesResponse> {
+  return fetchJson<ControllerCapabilitiesResponse>('/api/controllers/capabilities', { signal });
+}
+
+export function getControllerSessionCapabilities(
+  id: string,
+  signal?: AbortSignal,
+): Promise<{ schema: string; sessionId: string; targetBackend: TargetBackend; generatedAt: string; controllers: ControllerCapabilityView[] }> {
+  return fetchJson(sessionPath(id, 'capabilities'), { signal });
+}
+
 export async function listControllerSessions(
   page: number,
   pageSize: number,
@@ -556,14 +637,16 @@ export async function loadWorkbenchSnapshot(signal?: AbortSignal): Promise<{
   tasks: TaskSummary[];
   lobby: LobbyStatusSummary | null;
   threads: WorkbenchThreadSummary[];
+  workspace: WorkspaceInfo | null;
 }> {
   const capabilities = await fetchJson<WorkbenchCapabilities>('/api/workbench/capabilities', { signal });
 
-  const [agentsRes, tasksRes, lobbyRes, threadsRes] = await Promise.allSettled([
+  const [agentsRes, tasksRes, lobbyRes, threadsRes, workspaceRes] = await Promise.allSettled([
     fetchJson<unknown>('/api/agents?summary=1', { signal }),
     fetchJson<unknown>('/api/tasks', { signal }),
     fetchJson<LobbyStatusSummary>('/api/lobby/status', { signal }),
-    fetchJson<unknown>('/api/workbench/threads', { signal }),
+    fetchJson<unknown>('/api/workbench/threads?page_size=200', { signal }),
+    fetchJson<WorkspaceInfo>('/api/workbench/workspace', { signal }),
   ]);
 
   const rawAgents = agentsRes.status === 'fulfilled' ? unwrapArray<Record<string, unknown>>(agentsRes.value) : [];
@@ -586,16 +669,71 @@ export async function loadWorkbenchSnapshot(signal?: AbortSignal): Promise<{
 
   const lobby = lobbyRes.status === 'fulfilled' ? lobbyRes.value : null;
   const threads = threadsRes.status === 'fulfilled' ? unwrapArray<WorkbenchThreadSummary>(threadsRes.value) : [];
+  const workspace = workspaceRes.status === 'fulfilled' ? workspaceRes.value : null;
 
-  return { capabilities, agents, tasks, lobby, threads };
+  return { capabilities, agents, tasks, lobby, threads, workspace };
+}
+
+export async function getWorkspaceInfo(signal?: AbortSignal): Promise<WorkspaceInfo> {
+  return fetchJson<WorkspaceInfo>('/api/workbench/workspace', { signal });
+}
+
+export async function getWorkbenchThread(threadId: string, signal?: AbortSignal): Promise<WorkbenchThreadSummary> {
+  const res = await fetchJson<{ ok: true; thread: WorkbenchThreadSummary }>(
+    `/api/workbench/threads/${encodeURIComponent(threadId)}`,
+    { signal },
+  );
+  return res.thread;
+}
+
+/** Explicit recovery for a dedicated thread whose worktree is missing. */
+export async function updateThreadWorkspace(
+  threadId: string,
+  action: 'recreate-worktree' | 'convert-to-shared',
+): Promise<WorkbenchThreadSummary> {
+  const res = await fetchJson<{ ok: true; thread: WorkbenchThreadSummary }>(
+    `/api/workbench/threads/${encodeURIComponent(threadId)}/workspace`,
+    { method: 'POST', body: JSON.stringify({ action }) },
+  );
+  return res.thread;
+}
+
+export async function listRecoverablePublications(threadId: string, signal?: AbortSignal): Promise<RecoverablePublication[]> {
+  const res = await fetchJson<{ ok: true; data: RecoverablePublication[] }>(
+    `/api/workbench/threads/${encodeURIComponent(threadId)}/publications`,
+    { signal },
+  );
+  return Array.isArray(res.data) ? res.data : [];
+}
+
+/** Resume an interrupted publication from its checkpoint (optionally with a fresh receipt over the same terms). */
+export async function resumePublication(
+  threadId: string,
+  operationId: string,
+  decisionReceipt?: unknown,
+): Promise<PublishOperationRecord> {
+  const res = await fetchJson<{ ok: true; operation: PublishOperationRecord }>(
+    `/api/workbench/threads/${encodeURIComponent(threadId)}/operations/${encodeURIComponent(operationId)}/resume`,
+    { method: 'POST', body: JSON.stringify(decisionReceipt === undefined ? {} : { decisionReceipt }) },
+  );
+  return res.operation;
+}
+
+/** Discard an operation that never reached the remote. */
+export async function abandonPublication(threadId: string, operationId: string): Promise<PublishOperationRecord> {
+  const res = await fetchJson<{ ok: true; operation: PublishOperationRecord }>(
+    `/api/workbench/threads/${encodeURIComponent(threadId)}/operations/${encodeURIComponent(operationId)}/abandon`,
+    { method: 'POST', body: JSON.stringify({}) },
+  );
+  return res.operation;
 }
 
 export async function createWorkbenchThread(input: {
   title: string;
   provider: string;
   model: string;
-  permissionMode: 'supervised' | 'auto-accept-edits' | 'policy-auto' | 'full-access';
-  createWorktree?: boolean;
+  permissionMode: PermissionModeId;
+  workspaceMode: WorkspaceModeId;
 }): Promise<WorkbenchThreadSummary> {
   const res = await fetchJson<{ ok: true; thread: WorkbenchThreadSummary }>('/api/workbench/threads', {
     method: 'POST',

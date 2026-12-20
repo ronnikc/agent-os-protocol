@@ -59,6 +59,29 @@ async function defaultGetToken(): Promise<string | null> {
   }
 }
 
+/**
+ * Validate an operator-supplied GitHub REST API base URL (`AGENT_OS_GITHUB_API_URL`): an API proxy or
+ * a local test double. Only `https://` URLs, or `http://` on a loopback host, are accepted, without
+ * credentials, query or fragment. Returns undefined (use api.github.com) for an empty or invalid value.
+ */
+export function resolveGitHubApiBaseUrl(raw: string | undefined | null): string | undefined {
+  const text = (raw ?? '').trim();
+  if (!text) return undefined;
+  let u: URL;
+  try {
+    u = new URL(text);
+  } catch {
+    console.warn('[workbench] Ignoring AGENT_OS_GITHUB_API_URL: not a URL.');
+    return undefined;
+  }
+  const loopback = u.hostname === '127.0.0.1' || u.hostname === 'localhost' || u.hostname === '[::1]';
+  if ((u.protocol !== 'https:' && !(u.protocol === 'http:' && loopback)) || u.username || u.password || u.search || u.hash) {
+    console.warn('[workbench] Ignoring AGENT_OS_GITHUB_API_URL: use https:// (or http:// on loopback) without credentials, query or fragment.');
+    return undefined;
+  }
+  return u.toString().replace(/\/+$/, '');
+}
+
 export function createGitHubPrProvider(options: GitHubPrProviderOptions = {}): WorkbenchPrProvider {
   const getToken = options.getToken ?? defaultGetToken;
   const fetchImpl = options.fetchImpl ?? fetch;

@@ -12,7 +12,6 @@ import {
   OctagonX,
   Plus,
   RefreshCw,
-  Send,
   Trash2,
   Undo2,
   X,
@@ -23,6 +22,7 @@ import {
   describeApiError,
   dispatchControllerAction,
   getControllerAudit,
+  getControllerCapabilities,
   getIsolationProxyStatus,
   handBackControllerSession,
   startControllerSession,
@@ -39,6 +39,20 @@ import {
   OPERATOR_REQUIRED_CODE,
 } from '../api';
 import { OperatorPairingNotice, useOperatorStatus } from '../isolation/OperatorPairing';
+import { toast } from '../components/Toast';
+import {
+  CAPABILITY_KIND_LABELS,
+  backendCapability,
+  controllerCapability,
+  describeCapability,
+  firstEnabledAction,
+  writeField,
+  type ActionDrafts,
+  type BackendCapabilityView,
+  type BuiltControllerAction,
+  type ControllerCapabilityView,
+} from '../lib/controller-actions';
+import { ControllerActionControls } from './ControllerActionControls';
 import {
   TAKEOVER_ALT_SHORTCUT,
   TAKEOVER_SHORTCUT,
@@ -63,11 +77,6 @@ const BACKEND_LABELS: Record<TargetBackend, string> = {
   'local-os-sandbox': 'Local OS Sandbox',
   docker: 'Docker (rootless)',
   'noca-openshell': 'NVIDIA NOCA / OpenShell',
-};
-const ACTIONS_BY_CONTROLLER: Record<ControllerKind, readonly string[]> = {
-  terminal: ['exec'],
-  browser: ['navigate', 'click', 'type', 'select', 'assert', 'screenshot'],
-  computer: ['inspect_tree', 'screenshot', 'focus', 'click', 'type', 'shortcut', 'submit', 'delete'],
 };
 const inputClass = 'wb-input w-full';
 const OPERATOR_HINT_ID = 'operator-pairing-notice';
@@ -348,7 +357,6 @@ export function LiveViewport({ trustedSignerConfigured }: { trustedSignerConfigu
   const [selectedSessionId, setSelectedSessionId] = useState<string>('');
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [showAllKilled, setShowAllKilled] = useState(false);
   // Human-presence factor: Start / Confirm / Hand Back / allowlist widening / audit delete need it;
   // Take Over and Emergency Kill never do.
@@ -382,7 +390,11 @@ export function LiveViewport({ trustedSignerConfigured }: { trustedSignerConfigu
   // Action dispatcher
   const [actController, setActController] = useState<ControllerKind>('terminal');
   const [actAction, setActAction] = useState('exec');
-  const [actFields, setActFields] = useState({ target: '', selector: '', text: '', shortcut: '', url: '', command: '', args: '' });
+  // Per-action drafts: a value typed for one action is never sent with another (see lib/controller-actions).
+  const [actDrafts, setActDrafts] = useState<ActionDrafts>({});
+  // What each backend's controllers can really do (GET /api/controllers/capabilities); null until loaded.
+  const [capabilities, setCapabilities] = useState<BackendCapabilityView[] | null>(null);
+  const [capabilitiesError, setCapabilitiesError] = useState<string | null>(null);
   const [lastResult, setLastResult] = useState<string | null>(null);
 
   // Approval modal + receipt input
@@ -421,11 +433,30 @@ export function LiveViewport({ trustedSignerConfigured }: { trustedSignerConfigu
     }
   }, []);
 
+  const loadCapabilities = useCallback(async () => {
+    try {
+      const res = await getControllerCapabilities();
+      setCapabilities(Array.isArray(res?.backends) ? res.backends : []);
+      setCapabilitiesError(null);
+    } catch (err) {
+      // Unknown capabilities keep every action disabled (never assumed live).
+      setCapabilitiesError(describeApiError(err));
+    }
+  }, []);
+
   useEffect(() => {
     void loadProxyStatus();
-    const timer = window.setInterval(() => void loadProxyStatus(), 10_000);
+    void loadCapabilities();
+    const timer = window.setInterval(() => {
+      void loadProxyStatus();
+      void loadCapabilities();
+    }, 10_000);
     return () => window.clearInterval(timer);
-  }, [loadProxyStatus]);
+  }, [loadProxyStatus, loadCapabilities]);
+
+  useEffect(() => {
+    if (capabilitiesError) toast.error(`Controller capabilities unavailable: ${capabilitiesError}`);
+  }, [capabilitiesError]);
 
   // ---- Audit replay (newest page by default) --------------------------------
   const loadAudit = useCallback(
@@ -453,7 +484,9 @@ export function LiveViewport({ trustedSignerConfigured }: { trustedSignerConfigu
         setAuditError(null);
       } catch (err) {
         if (seq !== auditSeqRef.current || ctrl.signal.aborted) return;
-        setAuditError(describeApiError(err));
+        const message = describeApiError(err);
+        setAuditError(message);
+        toast.error(`Audit replay unavailable: ${message}`);
       } finally {
         if (seq === auditSeqRef.current) setAuditLoading(false);
       }
@@ -524,9 +557,9 @@ export function LiveViewport({ trustedSignerConfigured }: { trustedSignerConfigu
     if (!selectedSession.controllers.includes(actController)) {
       const c = selectedSession.controllers[0];
       setActController(c);
-      setActAction(ACTIONS_BY_CONTROLLER[c][0]);
+      setActAction(firstEnabledAction(controllerCapability(capabilities, selectedSession.targetBackend, c), c));
     }
-  }, [selectedSession, actController]);
+  }, [selectedSession, actController, capabilities]);
 
   // ---- Cancel a pending approval if its session is taken over / killed ------
   const approvalSession = approval ? sessions.find((s) => s.sessionId === approval.sessionId) : undefined;
@@ -549,6 +582,14 @@ export function LiveViewport({ trustedSignerConfigured }: { trustedSignerConfigu
   if (controllers.computer && launchApps.length === 0) launchErrors.push('The Computer controller needs at least one allowlisted app/window.');
   if (controllers.browser && launchOrigins.length === 0) launchErrors.push('The Browser controller needs at least one allowed https origin.');
   if (launchOrigins.some((o) => !isHttpsOrigin(o))) launchErrors.push('Allowed origins must be https origins (e.g. https://example.org).');
+  const launchBackendCaps = backendCapability(capabilities, targetBackend);
+  if (launchBackendCaps && !launchBackendCaps.configured) launchErrors.push(`${BACKEND_LABELS[targetBackend]}: ${launchBackendCaps.reason ?? 'not configured on this Panel.'}`);
+  else {
+    for (const c of selectedControllers) {
+      const cap = controllerCapability(capabilities, targetBackend, c);
+      if (cap?.kind === 'unavailable') launchErrors.push(`The ${c} controller is unavailable on ${BACKEND_LABELS[targetBackend]}: ${cap.reason ?? 'no driver.'}`);
+    }
+  }
 
   const startSession = async () => {
     setLaunchAttempted(true);
@@ -568,16 +609,17 @@ export function LiveViewport({ trustedSignerConfigured }: { trustedSignerConfigu
       setSelectedSessionId(res.session.sessionId);
       setLaunchAttempted(false);
       announce(`Session ${res.session.sessionId} started in ${MODE_LABELS[res.session.mode]} mode on ${BACKEND_LABELS[res.session.targetBackend]}.`);
-      setErrorMsg(null);
+      void loadCapabilities();
     } catch (err) {
       const code = (err as ApiError).code;
       if (code === 'CONTROLLER_BACKEND_UNAVAILABLE') {
-        setErrorMsg(`${BACKEND_LABELS[targetBackend]} is not available on this Panel: ${describeApiError(err)}`);
+        toast.error(`${BACKEND_LABELS[targetBackend]} is not available on this Panel: ${describeApiError(err)}`);
       } else if (code === 'COMPUTER_DRIVER_UNAVAILABLE') {
-        setErrorMsg(`Computer controller unavailable (no OS driver configured): ${describeApiError(err)}`);
+        toast.error(`Computer controller unavailable on this host: ${describeApiError(err)}`);
       } else {
-        setErrorMsg(failureText('Start Session', err));
+        toast.error(failureText('Start Session', err));
       }
+      void loadCapabilities();
     } finally {
       setSaving(false);
     }
@@ -593,9 +635,8 @@ export function LiveViewport({ trustedSignerConfigured }: { trustedSignerConfigu
       if (res.grantId) setGrant(id, res.grantId);
       applySession(res.session);
       announce(`Handed back session ${id}; the Panel issued a fresh grant. Automation resumes under the new grant only.`);
-      setErrorMsg(null);
     } catch (err) {
-      setErrorMsg(failureText('Hand Back', err));
+      toast.error(failureText('Hand Back', err));
     } finally {
       setSaving(false);
     }
@@ -629,9 +670,8 @@ export function LiveViewport({ trustedSignerConfigured }: { trustedSignerConfigu
         dirty: false,
       });
       announce(`Allowlist saved for session ${selectedSession.sessionId}.`);
-      setErrorMsg(null);
     } catch (err) {
-      setErrorMsg(failureText('Save Allowlist', err));
+      toast.error(failureText('Save Allowlist', err));
     } finally {
       setSaving(false);
     }
@@ -643,47 +683,19 @@ export function LiveViewport({ trustedSignerConfigured }: { trustedSignerConfigu
     try {
       const res = await deleteControllerAudit(selectedSession.sessionId);
       announce(`Deleted ${res?.deleted ?? 0} audit replay step(s) for ${selectedSession.sessionId}.`);
-      setErrorMsg(null);
       void loadAudit(selectedSession.sessionId, 'newest');
     } catch (err) {
-      setErrorMsg(failureText('Delete audit', err));
+      toast.error(failureText('Delete audit', err));
     } finally {
       setSaving(false);
     }
   };
 
   // ---- Action dispatch with Lite confirmation & receipt flows ---------------
-  const buildAction = (): ActionBase => {
-    const base: ActionBase = { controller: actController, action: actAction };
-    const f = actFields;
-    if (actController === 'terminal') {
-      return { ...base, command: f.command.trim(), args: f.args.trim() ? f.args.trim().split(/\s+/) : [] };
-    }
-    if (actController === 'browser') {
-      return {
-        ...base,
-        ...(f.url.trim() ? { url: f.url.trim() } : {}),
-        ...(f.selector.trim() ? { selector: f.selector.trim() } : {}),
-        ...(f.text ? { text: f.text } : {}),
-      };
-    }
-    return {
-      ...base,
-      ...(f.target.trim() ? { target: f.target.trim() } : {}),
-      ...(f.text ? { text: f.text } : {}),
-      ...(f.shortcut.trim() ? { shortcut: f.shortcut.trim() } : {}),
-    };
-  };
-
-  const actionErrors: string[] = [];
-  if (actController === 'terminal' && !actFields.command.trim()) actionErrors.push('Enter a command.');
-  if (actController === 'browser' && actAction === 'navigate' && !actFields.url.trim()) actionErrors.push('Enter a URL to navigate to.');
-  if (actController === 'computer' && !actFields.target.trim()) actionErrors.push('Enter the allowlisted target app/window.');
-
   const dispatch = async (sessionId: string, base: ActionBase, extras: Partial<ControllerActionInput> = {}) => {
     const grantId = getGrant(sessionId);
     if (!grantId) {
-      setErrorMsg(`No grant held for ${sessionId} in this window. Take Over, then Hand Back to issue a fresh grant.`);
+      toast.error(`No grant held for ${sessionId} in this window. Take Over, then Hand Back to issue a fresh grant.`);
       return;
     }
     if (!approval) approvalOpenerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -699,7 +711,7 @@ export function LiveViewport({ trustedSignerConfigured }: { trustedSignerConfigu
         : `${base.controller}.${base.action} did not succeed: ${r.outcome}${r.exitCode != null ? `, exit ${r.exitCode}` : ''}${r.exitSignal ? `, signal ${r.exitSignal}` : ''}. ${r.summary}`;
       setLastResult(msg);
       announce(msg);
-      setErrorMsg(null);
+      void loadCapabilities();
     } catch (err) {
       const apiErr = err as ApiError;
       const data = errorData(err);
@@ -726,7 +738,7 @@ export function LiveViewport({ trustedSignerConfigured }: { trustedSignerConfigu
         if (code === 'CONTROLLER_GRANT_REVOKED') dropGrant(sessionId);
         const message = `Action failed: ${describeApiError(err)}`;
         if (approval) setApprovalError(message);
-        setErrorMsg(message);
+        toast.error(message);
         if (code === 'CONTROLLER_GRANT_REVOKED' || code === 'HUMAN_TAKEOVER_ACTIVE' || code === 'CONTROLLER_SESSION_KILLED' || code === 'CONTROLLER_PAUSED_DISCONNECTED') {
           setApproval(null);
         }
@@ -791,6 +803,20 @@ export function LiveViewport({ trustedSignerConfigured }: { trustedSignerConfigu
   const selHasGrant = sel ? hasGrant(sel.sessionId) : false;
   const canDispatch = Boolean(sel && sel.status === 'active' && !selPending && selHasGrant && connection !== 'disconnected');
   const canHandBack = Boolean(sel && (sel.status === 'human_takeover' || sel.status === 'paused_disconnected') && !selPending);
+  const selCapabilities: Partial<Record<ControllerKind, ControllerCapabilityView | null>> = {};
+  if (sel) for (const c of sel.controllers) selCapabilities[c] = controllerCapability(capabilities, sel.targetBackend, c);
+  /** Why the selected session cannot dispatch right now (explained next to the disabled Dispatch button). */
+  const dispatchBlock: string | null = !sel
+    ? 'No session selected.'
+    : sel.status !== 'active'
+      ? `Session is ${sel.status.replace(/_/g, ' ')}; dispatch is suspended until an explicit Hand Back.`
+      : selPending
+        ? `${selPending} is pending for this session.`
+        : connection === 'disconnected'
+          ? 'Disconnected from the local Panel; automation stays paused.'
+          : !selHasGrant
+            ? 'No grant is held by this window. Take Over, then Hand Back to issue a fresh grant.'
+            : null;
   const currentStep = audit && audit.sessionId === selectedId ? audit.steps[audit.idx] ?? null : null;
   const stepNumber = audit ? (audit.page - 1) * audit.pageSize + audit.idx + 1 : 0;
 
@@ -847,6 +873,19 @@ export function LiveViewport({ trustedSignerConfigured }: { trustedSignerConfigu
           <dd>{s.mode}</dd>
           <dt>Controllers</dt>
           <dd>{s.controllers.join(', ') || 'none'}</dd>
+          <dt>What runs</dt>
+          <dd>
+            <ul className="space-y-0.5" aria-label={`What each controller of ${s.sessionId} really does`}>
+              {s.controllers.map((c) => {
+                const cap = controllerCapability(capabilities, s.targetBackend, c);
+                return (
+                  <li key={c} data-capability-kind={cap?.kind ?? 'unknown'} className={cap?.kind === 'live' ? '' : 'wb-text-warn'}>
+                    <span className="font-medium">{c}</span>: {describeCapability(cap)}
+                  </li>
+                );
+              })}
+            </ul>
+          </dd>
           <dt>Target backend</dt>
           <dd>{s.targetBackend}</dd>
           <dt>Grant</dt>
@@ -961,13 +1000,7 @@ export function LiveViewport({ trustedSignerConfigured }: { trustedSignerConfigu
         </div>
         {proxyError && <p className="wb-text-warn mt-2 text-[11px]">Proxy status unavailable: {proxyError}</p>}
 
-        {/* No toast library ships in the Workbench; errors use this inline alert region (AC6 message shape). */}
-        {errorMsg && (
-          <div role="alert" className="wb-alert wb-alert-danger mt-3 flex items-start justify-between gap-2">
-            <span>{errorMsg}</span>
-            <button type="button" className="wb-link-btn" onClick={() => setErrorMsg(null)}>Dismiss</button>
-          </div>
-        )}
+        {/* Errors go to the Workbench toast (`toast.error`, AC7); no inline error banner here. */}
         <OperatorPairingNotice paired={operatorPaired} onRecheck={() => void refreshOperator()} />
       </section>
 
@@ -1004,31 +1037,54 @@ export function LiveViewport({ trustedSignerConfigured }: { trustedSignerConfigu
                 announce(`Target backend set to ${BACKEND_LABELS[next]}.`);
               }}
             >
-              <option value="local-os-sandbox">{BACKEND_LABELS['local-os-sandbox']}</option>
-              <option value="docker">{BACKEND_LABELS.docker}</option>
-              <option value="noca-openshell">{BACKEND_LABELS['noca-openshell']}</option>
+              {(['local-os-sandbox', 'docker', 'noca-openshell'] as TargetBackend[]).map((b) => {
+                const bc = backendCapability(capabilities, b);
+                const notConfigured = bc ? !bc.configured : false;
+                return (
+                  <option key={b} value={b} disabled={notConfigured && b !== targetBackend} data-configured={bc ? String(bc.configured) : 'unknown'}>
+                    {BACKEND_LABELS[b]}
+                    {notConfigured ? ' — not configured' : ''}
+                  </option>
+                );
+              })}
             </select>
-            {targetBackend !== 'local-os-sandbox' && (
-              <span className="wb-muted text-[10px]">Requires a configured backend; the Panel refuses (501) rather than running on the host.</span>
-            )}
+            {launchBackendCaps && !launchBackendCaps.configured ? (
+              <span id="launch-backend-reason" className="wb-text-warn text-[10px]">{launchBackendCaps.reason}</span>
+            ) : targetBackend !== 'local-os-sandbox' ? (
+              <span className="wb-muted text-[10px]">Commands run inside this backend; the Panel refuses (501) rather than running on the host.</span>
+            ) : null}
           </label>
           <fieldset className="flex flex-col gap-1 text-xs" disabled={busy}>
             <legend className="wb-muted text-[11px]">Enabled Controllers (at least one)</legend>
             <div className="flex flex-wrap items-center gap-3 pt-1">
-              {(['browser', 'terminal', 'computer'] as ControllerKind[]).map((c) => (
-                <label key={c} className="flex items-center gap-1 capitalize">
-                  <input
-                    type="checkbox"
-                    checked={controllers[c]}
-                    onChange={(e) => setControllers((prev) => ({ ...prev, [c]: e.target.checked }))}
-                  />
-                  {c}
-                </label>
-              ))}
+              {(['browser', 'terminal', 'computer'] as ControllerKind[]).map((c) => {
+                const cap = controllerCapability(capabilities, targetBackend, c);
+                const unavailable = cap?.kind === 'unavailable';
+                return (
+                  <label key={c} className="flex items-center gap-1" title={describeCapability(cap)}>
+                    <input
+                      type="checkbox"
+                      checked={controllers[c]}
+                      // An unavailable controller cannot be newly selected (Start would get 501); it can always be unticked.
+                      disabled={unavailable && !controllers[c]}
+                      aria-describedby={`launch-cap-${c}`}
+                      onChange={(e) => setControllers((prev) => ({ ...prev, [c]: e.target.checked }))}
+                    />
+                    <span className="capitalize">{c}</span>
+                    <span className={`text-[10px] ${cap?.kind === 'live' ? 'wb-muted' : 'wb-text-warn'}`} data-capability-kind={cap?.kind ?? 'unknown'}>
+                      ({cap ? CAPABILITY_KIND_LABELS[cap.kind] : 'checking…'})
+                    </span>
+                  </label>
+                );
+              })}
             </div>
-            {controllers.computer && (
-              <span className="wb-muted text-[10px]">Computer needs a real OS driver on the Panel; otherwise Start returns 501.</span>
-            )}
+            <ul className="wb-muted space-y-0.5 text-[10px]">
+              {(['browser', 'terminal', 'computer'] as ControllerKind[]).map((c) => (
+                <li key={c} id={`launch-cap-${c}`}>
+                  <span className="capitalize">{c}</span>: {describeCapability(controllerCapability(capabilities, targetBackend, c))}
+                </li>
+              ))}
+            </ul>
           </fieldset>
         </div>
 
@@ -1188,99 +1244,30 @@ export function LiveViewport({ trustedSignerConfigured }: { trustedSignerConfigu
               )}
             </div>
 
-            {/* Action dispatcher */}
-            <form
-              className="space-y-2"
-              aria-labelledby="noca-action-heading"
-              onSubmit={(e) => {
-                e.preventDefault();
-                // Re-entry guard instead of disabling while saving, so keyboard focus stays on the button.
-                if (sel && canDispatch && !saving && actionErrors.length === 0) void dispatch(sel.sessionId, buildAction());
+            {/* Action dispatcher: per-action fields, capability-gated actions */}
+            <ControllerActionControls
+              idPrefix="noca-action"
+              controllers={sel.controllers}
+              controller={sel.controllers.includes(actController) ? actController : (sel.controllers[0] ?? 'terminal')}
+              action={actAction}
+              drafts={actDrafts}
+              capabilities={selCapabilities}
+              allowedOrigins={sel.allowedOrigins}
+              appAllowlist={sel.appAllowlist}
+              sessionBlock={dispatchBlock}
+              loading={loading}
+              saving={saving}
+              lastResult={lastResult}
+              onControllerChange={(c) => {
+                setActController(c);
+                setActAction(firstEnabledAction(selCapabilities[c], c));
               }}
-            >
-              <h4 id="noca-action-heading" className="text-xs font-semibold">Dispatch a controller action</h4>
-              {!selHasGrant && sel.status !== 'killed' && (
-                <p className="wb-muted text-[11px]">No grant held by this window. Take Over, then Hand Back to issue a fresh grant.</p>
-              )}
-              <div className="grid grid-cols-2 gap-2">
-                <label className="flex flex-col gap-1 text-xs">
-                  <span className="wb-muted text-[11px]">Controller</span>
-                  <select
-                    className={inputClass}
-                    value={actController}
-                    onChange={(e) => {
-                      const c = e.target.value as ControllerKind;
-                      setActController(c);
-                      setActAction(ACTIONS_BY_CONTROLLER[c][0]);
-                    }}
-                  >
-                    {sel.controllers.map((c) => <option key={c} value={c}>{c}</option>)}
-                  </select>
-                </label>
-                <label className="flex flex-col gap-1 text-xs">
-                  <span className="wb-muted text-[11px]">Action</span>
-                  <select className={inputClass} value={actAction} onChange={(e) => setActAction(e.target.value)}>
-                    {ACTIONS_BY_CONTROLLER[actController].map((a) => <option key={a} value={a}>{a}</option>)}
-                  </select>
-                </label>
-              </div>
-              {actController === 'terminal' && (
-                <div className="grid grid-cols-2 gap-2">
-                  <label className="flex flex-col gap-1 text-xs">
-                    <span className="wb-muted text-[11px]">Command</span>
-                    <input className={inputClass} value={actFields.command} onChange={(e) => setActFields({ ...actFields, command: e.target.value })} placeholder="git" />
-                  </label>
-                  <label className="flex flex-col gap-1 text-xs">
-                    <span className="wb-muted text-[11px]">Arguments (space-separated)</span>
-                    <input className={inputClass} value={actFields.args} onChange={(e) => setActFields({ ...actFields, args: e.target.value })} placeholder="status --short" />
-                  </label>
-                </div>
-              )}
-              {actController === 'browser' && (
-                <div className="grid grid-cols-2 gap-2">
-                  <label className="flex flex-col gap-1 text-xs">
-                    <span className="wb-muted text-[11px]">URL</span>
-                    <input className={inputClass} value={actFields.url} onChange={(e) => setActFields({ ...actFields, url: e.target.value })} placeholder="https://example.org/" />
-                  </label>
-                  <label className="flex flex-col gap-1 text-xs">
-                    <span className="wb-muted text-[11px]">Selector</span>
-                    <input className={inputClass} value={actFields.selector} onChange={(e) => setActFields({ ...actFields, selector: e.target.value })} />
-                  </label>
-                  <label className="col-span-2 flex flex-col gap-1 text-xs">
-                    <span className="wb-muted text-[11px]">Text</span>
-                    <input className={inputClass} value={actFields.text} onChange={(e) => setActFields({ ...actFields, text: e.target.value })} />
-                  </label>
-                </div>
-              )}
-              {actController === 'computer' && (
-                <div className="grid grid-cols-2 gap-2">
-                  <label className="flex flex-col gap-1 text-xs">
-                    <span className="wb-muted text-[11px]">Target app / window</span>
-                    <input className={inputClass} value={actFields.target} onChange={(e) => setActFields({ ...actFields, target: e.target.value })} />
-                  </label>
-                  <label className="flex flex-col gap-1 text-xs">
-                    <span className="wb-muted text-[11px]">Shortcut</span>
-                    <input className={inputClass} value={actFields.shortcut} onChange={(e) => setActFields({ ...actFields, shortcut: e.target.value })} />
-                  </label>
-                  <label className="col-span-2 flex flex-col gap-1 text-xs">
-                    <span className="wb-muted text-[11px]">Text</span>
-                    <input className={inputClass} value={actFields.text} onChange={(e) => setActFields({ ...actFields, text: e.target.value })} />
-                  </label>
-                </div>
-              )}
-              {actionErrors.length > 0 && <p className="wb-muted text-[11px]">{actionErrors.join(' ')}</p>}
-              <div className="flex items-center justify-end gap-2">
-                <button
-                  type="submit"
-                  className="wb-btn wb-btn-accent"
-                  disabled={loading || !canDispatch || actionErrors.length > 0}
-                  aria-busy={saving}
-                >
-                  <Send size={12} aria-hidden="true" /> {saving ? 'Dispatching…' : 'Dispatch'}
-                </button>
-              </div>
-              {lastResult && <p className="wb-muted font-mono text-[11px]" aria-label="Last action result">{lastResult}</p>}
-            </form>
+              onActionChange={(a) => setActAction(a)}
+              onFieldChange={(name, value) => setActDrafts((d) => writeField(d, actController, actAction, name, value))}
+              onDispatch={(input: BuiltControllerAction) => {
+                if (sel && canDispatch && !saving) void dispatch(sel.sessionId, input);
+              }}
+            />
           </div>
         </section>
       )}
@@ -1308,7 +1295,7 @@ export function LiveViewport({ trustedSignerConfigured }: { trustedSignerConfigu
             </button>
           )}
         </div>
-        {auditError && <p role="alert" className="wb-text-danger mt-2 text-[11px]">Audit unavailable: {auditError}</p>}
+        {auditError && <p className="wb-text-danger mt-2 text-[11px]">Audit unavailable: {auditError}</p>}
 
         {audit && audit.sessionId === selectedId && audit.total > 0 && (
           <nav className="mt-2 flex flex-wrap items-center gap-1.5" aria-label="Audit pages">

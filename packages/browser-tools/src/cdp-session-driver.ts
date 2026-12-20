@@ -51,7 +51,7 @@
 import { lookup as dnsLookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
 import { buildPreCaptureMaskingScript, RESTORE_MASKING_SCRIPT } from './cdp-transport.js';
-import type { BrowserDriver, BrowserDriverRequest, BrowserDriverResult } from './target-controllers.js';
+import type { BrowserActionKind, BrowserDriver, BrowserDriverRequest, BrowserDriverResult, DriverAvailability } from './target-controllers.js';
 
 export const BROWSER_CDP_ENDPOINT_REJECTED_CODE = 'BROWSER_CDP_ENDPOINT_REJECTED' as const;
 export const BROWSER_CDP_UNAVAILABLE_CODE = 'BROWSER_CDP_UNAVAILABLE' as const;
@@ -64,6 +64,12 @@ export const BROWSER_ELEMENT_NOT_INTERACTABLE_CODE = 'BROWSER_ELEMENT_NOT_INTERA
 export const BROWSER_ACTION_ABORTED_CODE = 'BROWSER_ACTION_ABORTED' as const;
 export const BROWSER_SCREENSHOT_MASKING_FAILED_CODE = 'BROWSER_SCREENSHOT_MASKING_FAILED' as const;
 export const BROWSER_CDP_ERROR_CODE = 'BROWSER_CDP_ERROR' as const;
+/** `browser.assert` with an expected text: the element (or `body`) does not contain it. */
+export const BROWSER_ASSERTION_FAILED_CODE = 'BROWSER_ASSERTION_FAILED' as const;
+
+/** Every browser action the session driver really performs (each is exercised against a CDP fake in the controller suites). */
+export const CDP_SUPPORTED_BROWSER_ACTIONS: readonly BrowserActionKind[] = ['navigate', 'click', 'type', 'select', 'assert', 'screenshot'];
+const PROBE_TIMEOUT_MS = 2_000;
 
 const DEFAULT_COMMAND_TIMEOUT_MS = 15_000;
 const DEFAULT_NAVIGATION_TIMEOUT_MS = 30_000;
@@ -503,6 +509,8 @@ export interface CdpSessionBrowserDriverOptions {
 
 export interface CdpSessionBrowserDriver extends BrowserDriver {
   readonly kind: 'cdp';
+  availability(): DriverAvailability;
+  probe(): Promise<DriverAvailability>;
   endSession(sessionId: string): Promise<void>;
   dispose(): Promise<void>;
   /** Diagnostic view of the targets this driver created (never the user's tabs). */
@@ -556,6 +564,13 @@ function waitSeq(set: Set<Waiter>, timeoutMs: number, signal: AbortSignal): Prom
 function wake(set: Set<Waiter>): void {
   for (const w of [...set]) w.resolve();
 }
+
+/** Fixed in-page function: does the element's rendered text contain `expected`? (The text is an argument, never code.) */
+const ASSERT_TEXT_FUNCTION = `function (expected) {
+  const raw = typeof this.innerText === 'string' ? this.innerText : this.textContent;
+  const text = String(raw == null ? '' : raw);
+  return { ok: text.indexOf(String(expected)) !== -1, length: text.length };
+}`;
 
 const SELECT_FUNCTION = `function (wanted) {
   if (!this || this.tagName !== 'SELECT') return { ok: false, reason: 'element is not a <select>' };
@@ -1053,6 +1068,24 @@ export function createCdpSessionBrowserDriver(options: CdpSessionBrowserDriverOp
     return `selected an option in ${selector.slice(0, 120)}`;
   }
 
+  async function assertText(t: CdpTarget, selector: string, expected: string, signal: AbortSignal): Promise<string> {
+    const nodeId = await querySelector(t, selector, signal);
+    const resolved = await send(t, 'DOM.resolveNode', { nodeId }, signal);
+    const objectId = (resolved.object as { objectId?: unknown } | undefined)?.objectId;
+    if (typeof objectId !== 'string') throw new DriverFailure(BROWSER_ELEMENT_NOT_INTERACTABLE_CODE, 'Element could not be resolved.');
+    try {
+      const r = await send(t, 'Runtime.callFunctionOn', { objectId, functionDeclaration: ASSERT_TEXT_FUNCTION, arguments: [{ value: expected }], returnByValue: true }, signal);
+      if (r.exceptionDetails) throw new DriverFailure(BROWSER_CDP_ERROR_CODE, 'Reading the element text threw in the page.');
+      const v = (r.result as { value?: { ok?: unknown } } | undefined)?.value;
+      if (!v || v.ok !== true) {
+        throw new DriverFailure(BROWSER_ASSERTION_FAILED_CODE, `${JSON.stringify(selector.slice(0, 120))} does not contain the expected text (${expected.length} chars).`);
+      }
+    } finally {
+      await send(t, 'Runtime.releaseObject', { objectId }, undefined, 2_000).catch(() => undefined);
+    }
+    return `assert passed (${selector.slice(0, 120)} contains the expected ${expected.length} chars of text)`;
+  }
+
   async function screenshot(t: CdpTarget, signal: AbortSignal): Promise<{ summary: string; imageBase64: string; masked: number }> {
     const mask = await send(t, 'Runtime.evaluate', { expression: buildPreCaptureMaskingScript(extraMask), returnByValue: true }, signal);
     const masked = (mask.result as { value?: unknown } | undefined)?.value;
@@ -1103,9 +1136,11 @@ export function createCdpSessionBrowserDriver(options: CdpSessionBrowserDriverOp
         return { ok: true, summary: `CDP ${await selectOption(t, req.selector, req.text, signal)}.` };
       }
       case 'assert': {
+        // The page is (guarded-)navigated to the asserted URL first; an off-allowlist URL fails there.
         await ensureAt(t, req.url, signal);
+        if (req.text !== undefined) return { ok: true, summary: `CDP ${await assertText(t, req.selector ?? 'body', req.text, signal)}.` };
         if (req.selector) await querySelector(t, req.selector, signal);
-        return { ok: true, summary: `CDP assert passed${req.selector ? ` (${req.selector.slice(0, 120)} present)` : ''}.` };
+        return { ok: true, summary: `CDP assert passed${req.selector ? ` (${req.selector.slice(0, 120)} present)` : ' (page is at the URL)'}.` };
       }
       case 'screenshot': {
         await ensureAt(t, req.url, signal);
@@ -1122,8 +1157,59 @@ export function createCdpSessionBrowserDriver(options: CdpSessionBrowserDriverOp
     }
   }
 
+  // Reachability of the browser: probed on demand (`/json/version` discovery + `Browser.getVersion`)
+  // and updated by every action (a successful one proves the browser answers; a transport failure
+  // marks it unavailable). Until then the driver is honestly `probing`, never assumed live.
+  const isoNow = () => new Date().toISOString();
+  let availability: DriverAvailability = configCheck.ok
+    ? { available: false, state: 'probing', reason: 'The CDP browser has not been probed yet.' }
+    : { available: false, state: 'unavailable', reason: `${BROWSER_CDP_ENDPOINT_REJECTED_CODE}: ${configCheck.error ?? 'CDP endpoint rejected.'}`, probedAt: isoNow() };
+  let probing: Promise<DriverAvailability> | null = null;
+  const setAvailability = (available: boolean, reason: string): DriverAvailability => {
+    availability = { available, state: available ? 'available' : 'unavailable', reason, probedAt: isoNow() };
+    return availability;
+  };
+  const probe = (): Promise<DriverAvailability> => {
+    if (!configCheck.ok) return Promise.resolve(availability);
+    if (probing) return probing;
+    probing = (async () => {
+      const ac = new AbortController();
+      const timer = setTimeout(() => ac.abort(), PROBE_TIMEOUT_MS);
+      try {
+        const resolved = await abortable(resolveCdpBrowserEndpoint(options.endpoint, options.resolverDeps), ac.signal);
+        if (!resolved.ok || !resolved.wsUrl) return setAvailability(false, `${BROWSER_CDP_ENDPOINT_REJECTED_CODE}: ${resolved.error ?? 'CDP endpoint rejected.'}`);
+        const conn = await CdpConnection.open(resolved.wsUrl, { commandTimeoutMs: PROBE_TIMEOUT_MS, signal: ac.signal });
+        try {
+          const v = await conn.send('Browser.getVersion', {}, { signal: ac.signal });
+          const product = typeof v.product === 'string' ? v.product.slice(0, 80) : 'unknown browser';
+          return setAvailability(true, `CDP browser reachable (${product}).`);
+        } finally {
+          conn.close();
+        }
+      } catch (err) {
+        if (err instanceof CdpAbortError || ac.signal.aborted) return setAvailability(false, `${BROWSER_CDP_UNAVAILABLE_CODE}: the CDP browser did not answer within ${PROBE_TIMEOUT_MS} ms.`);
+        const code = err instanceof DriverFailure ? err.code : BROWSER_CDP_UNAVAILABLE_CODE;
+        return setAvailability(false, `${code}: ${err instanceof Error ? err.message : String(err)}`);
+      } finally {
+        clearTimeout(timer);
+      }
+    })().finally(() => {
+      probing = null;
+    });
+    return probing;
+  };
+  /** Keep the cached availability honest with what real actions observe. */
+  const observe = (result: BrowserDriverResult): BrowserDriverResult => {
+    if (result.ok) setAvailability(true, 'A CDP action succeeded on this browser.');
+    else if (result.code === BROWSER_CDP_UNAVAILABLE_CODE || result.code === BROWSER_CDP_ENDPOINT_REJECTED_CODE) setAvailability(false, result.summary);
+    return result;
+  };
+
   const driver: CdpSessionBrowserDriver = {
     kind: 'cdp',
+    availability: () => ({ ...availability }),
+    probe,
+    actionSupport: () => ({ supported: CDP_SUPPORTED_BROWSER_ACTIONS }),
     async run(req) {
       if (req.signal.aborted) return aborted('before CDP dispatch');
       if (!configCheck.ok) return fail(BROWSER_CDP_ENDPOINT_REJECTED_CODE, configCheck.error ?? 'CDP endpoint rejected.');
@@ -1133,7 +1219,7 @@ export function createCdpSessionBrowserDriver(options: CdpSessionBrowserDriverOp
         t = await getTarget(req.sessionId, req.signal);
       } catch (err) {
         if (err instanceof CdpAbortError || req.signal.aborted) return aborted('while opening the session target');
-        return failFrom(err);
+        return observe(failFrom(err));
       }
       // One action at a time per session target.
       const prev = t.tail;
@@ -1165,7 +1251,7 @@ export function createCdpSessionBrowserDriver(options: CdpSessionBrowserDriverOp
         req.signal.removeEventListener('abort', onAbort);
         release();
       }
-      return withGuardNote(t, result);
+      return observe(withGuardNote(t, result));
     },
     async endSession(sessionId) {
       const p = targets.get(sessionId);

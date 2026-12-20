@@ -91,7 +91,7 @@ import {
   removeTaskWorktree,
 } from '../../packages/relay/src/worktree-manager.js';
 import { WorkbenchPublicationCoordinator, parseTrustedSignerKeys } from '../../packages/relay/src/workbench-publisher.js';
-import { createGitHubPrProvider } from '../../packages/relay/src/workbench-github-pr-provider.js';
+import { createGitHubPrProvider, resolveGitHubApiBaseUrl } from '../../packages/relay/src/workbench-github-pr-provider.js';
 import { ScopedPtyManager } from '../../packages/relay/src/scoped-pty-manager.js';
 
 const execFileAsync = promisify(execFile);
@@ -360,7 +360,8 @@ const AGENTS_DIR = RUNTIME_PATHS.bundledAgentsDir;
 const CUSTOM_AGENTS_DIR = RUNTIME_PATHS.customAgentsDir;
 const PANEL_DIR = RUNTIME_PATHS.panelDir;
 const WORKBENCH_UI_DIR = RUNTIME_PATHS.workbenchUiDir;
-const workbenchManager = new ThreadWorkbenchManager();
+// Threads persist (atomic JSON, 0600) so a Panel restart keeps them and their publication bindings.
+const workbenchManager = new ThreadWorkbenchManager({ stateFile: join(USER_DATA_DIR, 'workbench', 'workbench-threads.json') });
 /**
  * Trusted DecisionReceipt signers for Workbench PR publication. Read on each publish so a
  * key file can be rotated without restarting. Empty => publication fails closed.
@@ -382,7 +383,8 @@ function loadWorkbenchTrustedSignerKeys(): string[] {
 }
 const workbenchPublisher = new WorkbenchPublicationCoordinator(join(USER_DATA_DIR, 'workbench'), {
   getTrustedSignerKeys: loadWorkbenchTrustedSignerKeys,
-  prProvider: createGitHubPrProvider(),
+  prProvider: createGitHubPrProvider({ apiBaseUrl: resolveGitHubApiBaseUrl(process.env.AGENT_OS_GITHUB_API_URL) }),
+  onOperationCheckpoint: (op) => workbenchManager.bindPublicationOperation(op.threadId, op.operationId),
 });
 /** Forge uv training worker: the copy bundled with the desktop sidecar, else the package source. */
 function resolveForgeWorkerScriptPath(): string | undefined {
