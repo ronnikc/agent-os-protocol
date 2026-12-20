@@ -73,3 +73,4 @@ export * from './sandbox-secret-files.js';
 export * from './sandbox-git-protection.js';
 export * from './job-trials.js';
 export * from './job-services.js';
+export * from './declarative-job-definitions.js';

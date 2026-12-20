@@ -37,10 +37,14 @@ import {
   DEFAULT_SUPPLIER_QUOTE_INPUT,
   evaluateJobTrialSelection,
   evaluateSupplierQuoteExample,
+  evaluateDeclarativeJobRules,
   redactSensitiveText,
+  sanitizeJobDefinitionForExport,
+  validateDeclarativeJobDefinition,
   RELEASE_READINESS_JOB_ID,
   stripExpectedOutcomesFromSnapshot,
   SUPPLIER_QUOTE_COMPARISON_JOB_ID,
+  type DeclarativeJobDefinition,
   type JobDefinitionContract,
   type JobServiceRevision,
   type JobTrialCandidateEvidence,
@@ -1012,5 +1016,135 @@ export class JobTrialsService {
       report: matrixReport,
       minPassRate: 0,
     });
+  }
+
+  // -- Sprint 37.6.5: declarative v2.0 job definitions & immutable revisions ---
+
+  private declarativeDefsPath(): string {
+    return join(dirname(this.stateFile), 'declarative-job-definitions.json');
+  }
+
+  private loadDeclarativeDefs(): Record<string, Array<DeclarativeJobDefinition & { qualificationInvalidated: boolean; workspaceDir: string; createdAt: string }>> {
+    const p = this.declarativeDefsPath();
+    if (!existsSync(p)) return {};
+    try {
+      const parsed = JSON.parse(readFileSync(p, 'utf8'));
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+
+  private saveDeclarativeDefs(
+    map: Record<string, Array<DeclarativeJobDefinition & { qualificationInvalidated: boolean; workspaceDir: string; createdAt: string }>>,
+  ): void {
+    const p = this.declarativeDefsPath();
+    mkdirSync(dirname(p), { recursive: true });
+    const tmp = `${p}.tmp.${process.pid}.${randomUUID().slice(0, 8)}`;
+    writeFileSync(tmp, `${JSON.stringify(map, null, 2)}\n`, 'utf8');
+    renameSync(tmp, p);
+  }
+
+  listDeclarativeJobDefinitions(workspaceDir: string) {
+    const key = normalizeTrialWorkspaceKey(workspaceDir);
+    const map = this.loadDeclarativeDefs();
+    return Object.entries(map)
+      .map(([, revs]) => revs.filter((r) => normalizeTrialWorkspaceKey(r.workspaceDir) === key).at(-1))
+      .filter((x): x is NonNullable<typeof x> => Boolean(x));
+  }
+
+  listDeclarativeJobRevisions(workspaceDir: string, jobDefinitionId: string) {
+    const key = normalizeTrialWorkspaceKey(workspaceDir);
+    const map = this.loadDeclarativeDefs();
+    return (map[jobDefinitionId] ?? []).filter((r) => normalizeTrialWorkspaceKey(r.workspaceDir) === key);
+  }
+
+  createDeclarativeJobDefinition(workspaceDir: string, rawDef: unknown) {
+    const check = validateDeclarativeJobDefinition(rawDef);
+    if (!check.ok || !check.definition) {
+      return { ok: false as const, errors: check.errors };
+    }
+    const map = this.loadDeclarativeDefs();
+    const id = check.definition.jobDefinitionId;
+    if ((map[id] ?? []).length > 0) {
+      throw new JobTrialsError(
+        'JOB_DEFINITION_ALREADY_EXISTS',
+        `Job definition "${id}" already exists; submit a revision instead.`,
+        409,
+      );
+    }
+    const record = {
+      ...check.definition,
+      qualificationInvalidated: false,
+      workspaceDir: resolve(workspaceDir),
+      createdAt: new Date().toISOString(),
+    };
+    map[id] = [record];
+    this.saveDeclarativeDefs(map);
+    return { ok: true as const, definition: record, errors: [] };
+  }
+
+  addDeclarativeJobRevision(
+    workspaceDir: string,
+    jobDefinitionId: string,
+    rawDef: unknown,
+    expectedParentRevision: string,
+  ) {
+    const key = normalizeTrialWorkspaceKey(workspaceDir);
+    const map = this.loadDeclarativeDefs();
+    const revs = (map[jobDefinitionId] ?? []).filter((r) => normalizeTrialWorkspaceKey(r.workspaceDir) === key);
+    if (revs.length === 0) {
+      throw new JobTrialsError('JOB_DEFINITION_NOT_FOUND', `Job definition "${jobDefinitionId}" not found.`, 404);
+    }
+    const latest = revs[revs.length - 1]!;
+    if (latest.revision !== expectedParentRevision) {
+      throw new JobTrialsError(
+        'JOB_DEFINITION_PARENT_CONFLICT',
+        `Expected parent revision "${expectedParentRevision}", latest is "${latest.revision}".`,
+        409,
+      );
+    }
+    const check = validateDeclarativeJobDefinition({
+      ...(rawDef && typeof rawDef === 'object' ? (rawDef as Record<string, unknown>) : {}),
+      jobDefinitionId,
+      parentRevision: latest.revision,
+    });
+    if (!check.ok || !check.definition) {
+      return { ok: false as const, errors: check.errors };
+    }
+    const semanticChanged = check.definition.contentSha256 !== latest.contentSha256;
+    const record = {
+      ...check.definition,
+      qualificationInvalidated: semanticChanged,
+      workspaceDir: resolve(workspaceDir),
+      createdAt: new Date().toISOString(),
+    };
+    map[jobDefinitionId] = [...(map[jobDefinitionId] ?? []), record];
+    this.saveDeclarativeDefs(map);
+    return { ok: true as const, definition: record, qualificationInvalidated: semanticChanged, errors: [] };
+  }
+
+  validateAndPreviewDeclarativeJobDefinition(rawDef: unknown) {
+    const check = validateDeclarativeJobDefinition(rawDef);
+    if (!check.ok || !check.definition) {
+      return { ok: false as const, errors: check.errors, exampleOutcomes: [] };
+    }
+    const exampleOutcomes = check.definition.publicExampleFixtures.map((ex) => {
+      const outcome = evaluateDeclarativeJobRules(check.definition!, ex.input, ex.expectedOutput);
+      return {
+        exampleId: ex.exampleId,
+        expectedDecision: ex.expectedDecision,
+        actualDecision: outcome.decision,
+        matched: outcome.decision === ex.expectedDecision,
+        outcome,
+      };
+    });
+    return {
+      ok: true as const,
+      contentSha256: check.definition.contentSha256,
+      sanitizedExport: sanitizeJobDefinitionForExport(check.definition),
+      errors: [],
+      exampleOutcomes,
+    };
   }
 }
