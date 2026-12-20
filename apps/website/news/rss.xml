@@ -6,7 +6,24 @@
     <atom:link href="https://agent-os-protocol.com/news/rss.xml" rel="self" type="application/rss+xml" />
     <description>Release announcements and technical retrospectives for Agent OS Protocol (v1.0.0 onwards).</description>
     <language>en-us</language>
-    <lastBuildDate>Sat, 19 Dec 2026 12:00:00 GMT</lastBuildDate>
+    <lastBuildDate>Sun, 20 Dec 2026 12:00:00 GMT</lastBuildDate>
+    <item>
+      <title>Agent OS Protocol v5.4.0: Hybrid Agent Feast, xAI Grok, Operator-Paired Owner Consent, Local DPO/ORPO/GRPO Forge &amp; Single-Owner Release Pipeline</title>
+      <link>https://agent-os-protocol.com/news/v5.4.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v5.4.0.html</guid>
+      <pubDate>Sun, 20 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v5.4.0 delivers Sprint 37.4.0 of Phase 37 (#682–#686), folding in the full review fix wave and independent v5.1.0–v5.3.0 release-review fixes: Hybrid Feast routing across the Panel and standalone Swarm lobby Task DAG, xAI / Grok provider support pinned to api.x.ai, the (lobby, room)-scoped Ed25519 Agentic Watercooler with live ACL revocation, operator-paired owner consent across controllers, approvals, brake releases and wallet vault mutations, an OS-sandboxed terminal and hardened opt-in CDP / Docker / NOCA / native-os drivers, local DPO/ORPO/GRPO Forge training with Panel-managed model servers and explicit candidate import, Workbench dedicated/shared worktrees and crash-recoverable PR publication, strict legacy Panel CSP, single-owner release orchestration, the SwarmFeast Workbench UI, and the symmetrical 141 × 141 × 31 catalog. Owner consent is now backed by a real human-presence pairing factor printed only to the Panel terminal (no token in HTML or cookies), frontier dispatches fail closed with server-counted stalls and cost floors, local models train DPO/ORPO/GRPO with executable verifiers and proven listener ownership, and every release is owned by a single verified pipeline.</description>
+      <category>v5.4.0</category>
+      <category>Agent Feast</category>
+      <category>Grok</category>
+      <category>xAI</category>
+      <category>Watercooler</category>
+      <category>Owner Consent</category>
+      <category>Forge</category>
+      <category>DPO</category>
+      <category>GRPO</category>
+      <category>Security</category>
+    </item>
     <item>
       <title>Agent OS Protocol v5.3.0: Zero-Credential Proxy, Unified Computer/Browser/Terminal Controllers, Live Viewport, macOS DMG Fix &amp; 139×139×30 Roster</title>
       <link>https://agent-os-protocol.com/news/v5.3.0.html</link>

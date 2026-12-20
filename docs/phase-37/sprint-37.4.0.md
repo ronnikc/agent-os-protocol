@@ -3,7 +3,7 @@
 
 # Sprint 37.4.0 — Hybrid Frontier+Local "Agent Feast" Lobbies, Agentic Watercooler, Defensive Red/Blue Swarms & Formal Rewards (`v5.4.0` / `AO-37D`)
 
-**Status:** Implemented (PRs 1–4, the review fix wave and the fixes for the independent `v5.1.0`–`v5.3.0` release review; awaiting Ronni's pre-release review before cutting `v5.4.0`). Remaining evidence that needs real hardware or a maintainer is listed in the [Phase 37 overview](README.md#remaining-acceptance-evidence).
+**Status:** Released in `v5.4.0` (PRs `#682`–`#686`, including the review fix wave and independent `v5.1.0`–`v5.3.0` release-review fixes). Remaining evidence that needs real hardware or a maintainer is listed in the [Phase 37 overview](README.md#remaining-acceptance-evidence).
 **Target Release:** `v5.4.0`
 **Catalog Milestone:** `139 × 139 × 30` → `141 × 141 × 31` (completed)
 

@@ -9,6 +9,39 @@
 
 export const NEWS_POSTS = [
   {
+    version: '5.4.0',
+    slug: 'v5.4.0',
+    date: '2026-12-20',
+    phase: 'Sprint 37.4.0 — Hybrid Agent Feast, Operator-Paired Owner Consent, xAI / Grok, Local DPO/ORPO/GRPO Forge, OS-Sandboxed Terminal, Release Hardening & 141×141×31 Catalog',
+    category: 'minor',
+    badge: 'Minor Release',
+    headline: 'Agent OS Protocol v5.4.0: Hybrid Agent Feast, xAI Grok, Operator-Paired Owner Consent, Local DPO/ORPO/GRPO Forge & Single-Owner Release Pipeline',
+    summary:
+      'v5.4.0 delivers Sprint 37.4.0 of Phase 37 (#682–#686), folding in the full review fix wave and independent v5.1.0–v5.3.0 release-review fixes: Hybrid Feast routing across the Panel and standalone Swarm lobby Task DAG, xAI / Grok provider support pinned to api.x.ai, the (lobby, room)-scoped Ed25519 Agentic Watercooler with live ACL revocation, operator-paired owner consent across controllers, approvals, brake releases and wallet vault mutations, an OS-sandboxed terminal and hardened opt-in CDP / Docker / NOCA / native-os drivers, local DPO/ORPO/GRPO Forge training with Panel-managed model servers and explicit candidate import, Workbench dedicated/shared worktrees and crash-recoverable PR publication, strict legacy Panel CSP, single-owner release orchestration, the SwarmFeast Workbench UI, and the symmetrical 141 × 141 × 31 catalog.',
+    whyItMatters:
+      'Owner consent is now backed by a real human-presence pairing factor printed only to the Panel terminal (no token in HTML or cookies), frontier dispatches fail closed with server-counted stalls and cost floors, local models train DPO/ORPO/GRPO with executable verifiers and proven listener ownership, and every release is owned by a single verified pipeline.',
+    highlights: [
+      {
+        title: 'Upgrade Steps & Operator-Paired Owner Consent (#683, #686)',
+        body: 'Isolation controllers, Forge grants/permits, Feast routing/distillation, Red/Blue review, Unified Approvals, lobby request decisions, execution grants, FinOps policy, brake releases, and wallet vault mutations now require X-Agent-OS-Operator-Session from the single-use terminal pairing link (/workbench/pair#code=…, 10-min TTL; desktop pairs via its private sidecar handshake). Local terminals require bwrap or Seatbelt (501 SANDBOX_UNAVAILABLE otherwise, including Windows without opt-in). Docker images must be digest-pinned. Forge promotion terms moved to v3, GRPO rows must be executable, and distillation captures require verification evidence (human-review only on Panel today).',
+      },
+      {
+        title: 'Hybrid Agent Feast, xAI / Grok & Agentic Watercooler (#684, #685, #686)',
+        body: 'Adds XaiCompatibleProvider (https://api.x.ai:443 pinned, redirect: error across all providers) and HybridFeastRouter / FeastDagDispatcher on both the Panel and the standalone Swarm lobby (server-counted stalls, frontier cost floor, usage reconciliation, WorkstationBridgeExecutor). WatercoolerBus scopes state by (lobby, room) with Ed25519-signed beacons, live ACL revocation, HybridRecall top-K (<= 400 tokens), SSE stream on the lobby, and the watercooler_recall MCP tool (14 lobby MCP tools). Adds continuous-red-blue-defense and async Lean 4 / z3 / jailed property formal-invariant-verifier.',
+      },
+      {
+        title: 'Forge DPO/ORPO/GRPO, Managed Servers, Import & Workbench Recovery (#682, #686)',
+        body: 'Enables local DPO, ORPO, and GRPO training on rocm-peft and unsloth-cuda via pinned trl==0.23.0 with executable GRPO completion verifiers (reward-variance guard), Panel-managed model servers with port-ownership proof and orphan reaping, and explicit async-hashed Forge candidate import. Workbench now makes shared vs dedicated worktrees explicit, serves GET /api/lobby/status, recovers interrupted publications with the same op id and branch, and exposes Live Viewport capability descriptors.',
+      },
+      {
+        title: 'Single-Owner Release Pipeline, SwarmFeast UI & Known Limitations (#685, #686)',
+        body: 'publish-sdk.yml is now the sole GitHub Release owner with strict semver tag validation, 20-asset completeness gate (verify-publication), and forward-only GHCR :latest image publishing via workflow_call. Expands catalog symmetrically to 141 agents × 141 skills × 31 presets (frontier-local-agent-feast-squad) and ships SwarmFeast.tsx & WatercoolerPanel.tsx. Known limitations (see CHANGELOG.md): no real GPU training run recorded yet; same-user processes can read Panel stdout/localStorage; Windows lacks a terminal OS sandbox; GHCR v5.1.0–v5.3.0 backfill and desktop signing keys are maintainer steps.',
+      },
+    ],
+    verifyCmd: 'npm run verify-phase37-feast-and-swarms && npm run verify-phase37-owner-consent && npm run verify-phase37-panel-csp-xss && npm run verify-release-workflows',
+    tags: ['v5.4.0', 'Agent Feast', 'Grok', 'xAI', 'Watercooler', 'Owner Consent', 'Forge', 'DPO', 'GRPO', 'Security'],
+  },
+  {
     version: '5.3.0',
     slug: 'v5.3.0',
     date: '2026-12-19',

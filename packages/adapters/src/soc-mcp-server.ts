@@ -154,7 +154,7 @@ export class SocMcpServer {
           capabilities: { tools: {} },
           serverInfo: {
             name: 'agent-os-soc-mcp',
-            version: '5.3.0',
+            version: '5.4.0',
             msv: this.msv.canonical,
             msvSha256: this.msv.sha256,
           },
