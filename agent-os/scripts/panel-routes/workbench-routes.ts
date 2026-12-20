@@ -9,7 +9,8 @@
  *   `409 WORKBENCH_WORKTREE_MISSING` instead of falling back to the project directory)
  * - Durable publication recovery: `GET /api/workbench/threads/:id/publications` lists unfinished
  *   operations with their plan and approved terms; `POST .../operations/:opId/resume` continues one
- *   from its checkpoint (fresh approval only over the same termsDigest); `.../abandon` discards one
+ *   from its checkpoint (fresh approval only over the same termsDigest); `.../acknowledge` hands a
+ *   pushed one to the operator for a manual PR; `.../abandon` discards one
  *   that never reached the remote.
  * - Thread and publication routes: loopback Host/Origin guard, `403 WORKBENCH_HOSTED_DENIED` on
  *   hosted surfaces, `400 WORKBENCH_INVALID_JSON` / `413 WORKBENCH_BODY_TOO_LARGE`, unknown fields
@@ -48,7 +49,14 @@ import {
   type McpGatewayLocationOptions,
   type McpGatewayServerSpec,
 } from '@agent-os/adapters';
-import { createTaskWorktree, removeTaskWorktree } from '../../../packages/relay/src/worktree-manager.js';
+import {
+  createTaskWorktree,
+  inspectTaskWorktree,
+  removeTaskWorktree,
+  resolveTaskWorktreePath,
+  WorktreeSafetyError,
+  WORKTREE_ERROR_CODES,
+} from '../../../packages/relay/src/worktree-manager.js';
 import {
   WorkbenchPublicationCoordinator,
   WorkbenchPublishError,
@@ -123,6 +131,8 @@ export const WORKBENCH_ROUTE_ERROR_CODES = {
   WORKTREE_MISSING: 'WORKBENCH_WORKTREE_MISSING',
   WORKTREE_PRESENT: 'WORKBENCH_WORKTREE_PRESENT',
   WORKTREE_CREATE_FAILED: 'WORKBENCH_WORKTREE_CREATE_FAILED',
+  /** The worktree folder exists with content that is not this repository's worktree; nothing is touched. */
+  WORKTREE_PATH_OCCUPIED: 'WORKBENCH_WORKTREE_PATH_OCCUPIED',
   NOT_A_GIT_REPO: 'WORKBENCH_NOT_A_GIT_REPO',
   PROJECT_MISSING: 'WORKBENCH_PROJECT_MISSING',
 } as const;
@@ -311,17 +321,31 @@ function sendRouteError(ctx: PanelRouteContext, err: unknown): void {
 /**
  * Create (or re-attach) the dedicated worktree for `threadId`. For a new thread a failure leaves
  * nothing behind (worktree, branch); when recreating, the thread's branch and its commits are kept.
+ * A folder that already exists at the worktree path and is not this repository's worktree is refused
+ * with a 409 and never modified. Cleanup after a failure only touches what this call created, and
+ * only through `removeTaskWorktree` (registered, clean worktrees; never a recursive delete).
  */
 async function createDedicatedWorktree(
   projectDir: string,
   threadId: string,
   opts: { newThread: boolean },
 ): Promise<{ branch: string; worktreePath: string }> {
+  const wtPath = resolveTaskWorktreePath(projectDir, threadId);
+  const existedBefore = existsSync(wtPath);
   try {
     const wt = await createTaskWorktree(projectDir, threadId, 'workbench');
     return { branch: wt.branch, worktreePath: wt.worktreePath };
   } catch (err) {
-    await removeTaskWorktree(projectDir, threadId, { deleteBranch: opts.newThread }).catch(() => undefined);
+    if (err instanceof WorktreeSafetyError && err.code === WORKTREE_ERROR_CODES.PATH_OCCUPIED) {
+      throw new WorkbenchHttpError(409, WORKBENCH_ROUTE_ERROR_CODES.WORKTREE_PATH_OCCUPIED, err.message, {
+        threadId,
+        worktreePath: err.worktreePath,
+        recovery: opts.newThread ? [] : ['convert-to-shared'],
+      });
+    }
+    if (!existedBefore) {
+      await removeTaskWorktree(projectDir, threadId, { deleteBranch: opts.newThread }).catch(() => undefined);
+    }
     if (opts.newThread) await gitOut(projectDir, ['branch', '-D', `agent/workbench/${threadId}`]);
     const detail = err instanceof Error ? err.message.split('\n')[0].slice(0, 300) : String(err);
     throw new WorkbenchHttpError(500, WORKBENCH_ROUTE_ERROR_CODES.WORKTREE_CREATE_FAILED, `Could not create the dedicated worktree: ${detail}`);
@@ -788,7 +812,12 @@ export async function handleWorkbenchRoutes(
         invalid('This thread already uses the shared project directory.');
       }
       if (dedicatedWorktreePresent(thread)) {
-        throw new WorkbenchHttpError(409, WORKBENCH_ROUTE_ERROR_CODES.WORKTREE_PRESENT, 'The dedicated worktree is present; nothing to recover.', { threadId: thread.threadId });
+        // Present means a registered worktree of this repository; anything else at the path is
+        // reported (and left alone) instead of being treated as healthy.
+        const st = await inspectTaskWorktree(thread.projectDir, thread.threadId).catch(() => null);
+        if (!st || st.state === 'valid') {
+          throw new WorkbenchHttpError(409, WORKBENCH_ROUTE_ERROR_CODES.WORKTREE_PRESENT, 'The dedicated worktree is present; nothing to recover.', { threadId: thread.threadId });
+        }
       }
       let updated: WorkbenchThread;
       if (action === 'recreate-worktree') {
@@ -969,7 +998,9 @@ export async function handleWorkbenchRoutes(
       if (publicationsMatch.id !== ACTIVE_WORKSPACE_THREAD_ID) requireThread(deps.manager, publicationsMatch.id);
       for (const key of url.searchParams.keys()) invalid(`Unknown query parameter: ${key}.`);
       const data = await deps.publisher.listRecoverableOperations(publicationsMatch.id);
-      sendJson(res, { ok: true, threadId: publicationsMatch.id, data, total: data.length }, 200, req);
+      // Pushed publications whose PR the operator opens by hand: settled, listed apart, never recoverable.
+      const manualPr = deps.publisher.listManualPrOperations(publicationsMatch.id);
+      sendJson(res, { ok: true, threadId: publicationsMatch.id, data, total: data.length, manualPr }, 200, req);
     } catch (err) {
       sendRouteError(ctx, err);
     }
@@ -998,7 +1029,20 @@ export async function handleWorkbenchRoutes(
   if (abandonMatch && method === 'POST') {
     try {
       await readStrictBody(ctx, []);
-      const op = deps.publisher.abandonOperation(abandonMatch.id, abandonMatch.operationId);
+      const op = await deps.publisher.abandonOperation(abandonMatch.id, abandonMatch.operationId);
+      sendJson(res, { ok: true, operation: toPublicOperation(op) }, 200, req);
+    } catch (err) {
+      sendRouteError(ctx, err);
+    }
+    return true;
+  }
+
+  // The operator opens the PR of a pushed publication by hand (dismisses the manual-PR notice).
+  const acknowledgeMatch = matchRoute('/api/workbench/threads/:id/operations/:operationId/acknowledge', path);
+  if (acknowledgeMatch && method === 'POST') {
+    try {
+      await readStrictBody(ctx, []);
+      const op = deps.publisher.acknowledgeManualPr(acknowledgeMatch.id, acknowledgeMatch.operationId);
       sendJson(res, { ok: true, operation: toPublicOperation(op) }, 200, req);
     } catch (err) {
       sendRouteError(ctx, err);

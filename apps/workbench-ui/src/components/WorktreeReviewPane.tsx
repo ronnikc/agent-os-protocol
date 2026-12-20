@@ -14,12 +14,13 @@ import {
 } from 'lucide-react';
 import {
   abandonPublication,
+  acknowledgeManualPublication,
   createSelectionPlan,
   extractErrorMessage,
   getPublishOperation,
   getWorktreeReview,
   isApiError,
-  listRecoverablePublications,
+  listThreadPublications,
   previewPrPublication,
   publishPrWithReceipt,
   resumePublication,
@@ -34,9 +35,12 @@ import {
 import {
   ACTIVE_WORKSPACE_ID,
   deriveOperationId,
+  describeManualPr,
   pickRecoverablePublication,
   recoveryActionForError,
   restorePublication,
+  selectionLockedBy,
+  type ManualPrDisplay,
   type RestoredPublication,
 } from '../workbench-state';
 
@@ -86,6 +90,8 @@ export function WorktreeReviewPane({ threadId, thread, onStatus, onError, onThre
   const [receiptJson, setReceiptJson] = useState('');
   const [operation, setOperation] = useState<PublishOperationRecord | null>(null);
   const [recovery, setRecovery] = useState<RestoredPublication | null>(null);
+  /** Pushed publications waiting for a manual PR: settled, shown as such, never locking the selection. */
+  const [manualPrs, setManualPrs] = useState<ManualPrDisplay[]>([]);
   const [worktreeMissing, setWorktreeMissing] = useState<WorktreeMissingState | null>(null);
   const [confirmShared, setConfirmShared] = useState(false);
   const modalRef = useRef<HTMLDivElement | null>(null);
@@ -130,7 +136,8 @@ export function WorktreeReviewPane({ threadId, thread, onStatus, onError, onThre
 
   /** Ask the server for unfinished publications of this thread (survives reloads and Panel restarts). */
   const discoverRecoverable = useCallback(async (): Promise<RestoredPublication | null> => {
-    const list = await listRecoverablePublications(threadId);
+    const { recoverable: list, manualPr } = await listThreadPublications(threadId);
+    setManualPrs(manualPr.map(describeManualPr));
     onRecoverableCount?.(list.length);
     const rec = pickRecoverablePublication(list);
     if (!rec) {
@@ -152,6 +159,7 @@ export function WorktreeReviewPane({ threadId, thread, onStatus, onError, onThre
     setPreview(null);
     setOperation(null);
     setRecovery(null);
+    setManualPrs([]);
     try {
       const snap = await getWorktreeReview(threadId);
       setReview(snap);
@@ -214,7 +222,7 @@ export function WorktreeReviewPane({ threadId, thread, onStatus, onError, onThre
     return () => window.removeEventListener('keydown', onKey);
   }, [previewOpen]);
 
-  const selectionLocked = recovery !== null;
+  const selectionLocked = selectionLockedBy(recovery);
 
   const toggleHunk = (id: string) => {
     if (selectionLocked) return;
@@ -417,6 +425,27 @@ export function WorktreeReviewPane({ threadId, thread, onStatus, onError, onThre
       await loadReview();
     } catch (err) {
       onError(`Operation failed: ${extractErrorMessage(err)}`);
+      // The branch turned out to be on the remote: the server moved the operation to "pushed".
+      if (errorBody(err).reconciled === true) await discoverRecoverable().catch(() => null);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  /** The operator opens the PR by hand: settle the pushed operation and dismiss its notice. */
+  const handleAcknowledgeManualPr = async (operationId: string) => {
+    setSaving(true);
+    onError(null);
+    try {
+      await acknowledgeManualPublication(threadId, operationId);
+      onStatus(`Dismissed ${operationId}; its branch stays on the remote for your manual PR.`);
+      if (recovery?.operationId === operationId) {
+        await loadReview();
+      } else {
+        await discoverRecoverable();
+      }
+    } catch (err) {
+      onError(`Operation failed: ${extractErrorMessage(err)}`);
     } finally {
       setSaving(false);
     }
@@ -577,14 +606,53 @@ export function WorktreeReviewPane({ threadId, thread, onStatus, onError, onThre
                 </button>
               )}
               {recovery.action === 'restage' && !recovery.abandonable && (
-                <span>
-                  The branch was already pushed, so it cannot be discarded here. Open a PR from
-                  {' '}<code className="font-mono">{recovery.publishBranch}</code> manually.
-                </span>
+                <>
+                  <span>
+                    The branch was already pushed, so it cannot be discarded here. Open a PR from
+                    {' '}<code className="font-mono">{recovery.publishBranch}</code> manually.
+                  </span>
+                  <button
+                    type="button"
+                    className="wb-btn"
+                    disabled={saving}
+                    onClick={() => void handleAcknowledgeManualPr(recovery.operationId)}
+                  >
+                    I&apos;ll open the PR manually
+                  </button>
+                </>
               )}
             </div>
           </div>
         )}
+
+        {manualPrs.map((m) => (
+          <div
+            key={m.operationId}
+            className="mt-4 rounded-lg border p-3 text-xs"
+            role="region"
+            aria-label="Pushed publication waiting for a manual PR"
+            data-publication="manual-pr"
+            style={{ borderColor: 'var(--wb-accent)' }}
+          >
+            <div className="flex flex-wrap items-center gap-2 font-semibold">
+              <GitBranch size={14} aria-hidden="true" />
+              <span>{m.headline}</span>
+            </div>
+            <p className="wb-muted mt-1">
+              Branch <code className="font-mono">{m.publishBranch}</code> is on {m.destination}; target
+              {' '}<code className="font-mono">{m.target}</code> · operation <code className="font-mono">{m.operationId}</code>
+            </p>
+            <p className="mt-1">{m.instruction}</p>
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              {m.compareUrl && (
+                <a className="wb-btn" href={m.compareUrl} target="_blank" rel="noreferrer">Open the PR manually</a>
+              )}
+              <button type="button" className="wb-btn" disabled={saving} onClick={() => void handleAcknowledgeManualPr(m.operationId)}>
+                Dismiss
+              </button>
+            </div>
+          </div>
+        ))}
 
         {plan && !recovery && (
           <div
