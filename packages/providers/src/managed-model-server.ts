@@ -1013,7 +1013,7 @@ export class ManagedModelServerSupervisor {
         externalAliasWarning: false,
         record: { ...t.record },
         ...(this.lastVerifiedProfile ? { lastVerifiedProfile: { ...this.lastVerifiedProfile } } : {}),
-        reason: `Model artifact on disk changed or disappeared since server start (expected ${normalizedExpected}).`,
+        reason: `Model artifact changed on disk or disappeared since server start (expected ${normalizedExpected}).`,
       };
     }
     const proof = await proveLoopbackPortOwnership(ep.port, t.record.pid, this.options.processTools);
