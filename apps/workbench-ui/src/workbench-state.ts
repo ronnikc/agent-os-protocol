@@ -16,6 +16,7 @@
 
 import type {
   PermissionModeId,
+  PublishOperationRecord,
   RecoverablePublication,
   WorkbenchThreadSummary,
   WorkspaceInfo,
@@ -188,6 +189,40 @@ export function restorePublication(rec: RecoverablePublication): RestoredPublica
 export function pickRecoverablePublication(list: readonly RecoverablePublication[]): RecoverablePublication | null {
   if (list.length === 0) return null;
   return [...list].sort((a, b) => String(b.operation.updatedAt).localeCompare(String(a.operation.updatedAt)))[0];
+}
+
+/**
+ * The review pane locks hunk selection only while an unsettled publication is restored. A pushed
+ * publication waiting for a manual PR is settled, never restored, and so never locks anything.
+ */
+export function selectionLockedBy(recovery: RestoredPublication | null): boolean {
+  return recovery !== null;
+}
+
+export interface ManualPrDisplay {
+  operationId: string;
+  headline: string;
+  publishBranch: string;
+  destination: string;
+  target: string;
+  compareUrl: string | null;
+  instruction: string;
+}
+
+/** A settled publication whose branch is pushed but whose PR the operator opens by hand. */
+export function describeManualPr(op: Pick<PublishOperationRecord, 'operationId' | 'publishBranch' | 'destination' | 'baseBranch' | 'compareUrl'>): ManualPrDisplay {
+  const target = `${op.destination}/${op.baseBranch}`;
+  return {
+    operationId: op.operationId,
+    headline: 'Pushed; open the PR manually',
+    publishBranch: op.publishBranch,
+    destination: op.destination,
+    target,
+    compareUrl: op.compareUrl ?? null,
+    instruction: op.compareUrl
+      ? `No PR provider serves this remote. Open the PR from ${op.publishBranch} into ${target} with the compare link.`
+      : `No PR provider serves this remote. Open a PR from ${op.publishBranch} into ${target} on your Git host.`,
+  };
 }
 
 /** Map a resume failure code to the next step the UI offers. */

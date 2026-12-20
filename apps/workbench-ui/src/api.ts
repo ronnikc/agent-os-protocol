@@ -176,6 +176,8 @@ export interface PublishOperationRecord {
   /** True when the server holds a verified approval for these terms. */
   approvalOnFile?: boolean;
   abandonedAt?: string;
+  /** Set once the operator dismissed the "open the PR manually" notice. */
+  manualPrAcknowledgedAt?: string;
   updatedAt: string;
 }
 
@@ -698,12 +700,36 @@ export async function updateThreadWorkspace(
   return res.thread;
 }
 
-export async function listRecoverablePublications(threadId: string, signal?: AbortSignal): Promise<RecoverablePublication[]> {
-  const res = await fetchJson<{ ok: true; data: RecoverablePublication[] }>(
+/**
+ * A thread's publications that still need the operator: `recoverable` ones the server can resume
+ * (these lock the staged selection), and `manualPr` ones that are pushed and settled, waiting for the
+ * operator to open the PR by hand (these never lock anything).
+ */
+export async function listThreadPublications(
+  threadId: string,
+  signal?: AbortSignal,
+): Promise<{ recoverable: RecoverablePublication[]; manualPr: PublishOperationRecord[] }> {
+  const res = await fetchJson<{ ok: true; data: RecoverablePublication[]; manualPr?: PublishOperationRecord[] }>(
     `/api/workbench/threads/${encodeURIComponent(threadId)}/publications`,
     { signal },
   );
-  return Array.isArray(res.data) ? res.data : [];
+  return {
+    recoverable: Array.isArray(res.data) ? res.data : [],
+    manualPr: Array.isArray(res.manualPr) ? res.manualPr : [],
+  };
+}
+
+export async function listRecoverablePublications(threadId: string, signal?: AbortSignal): Promise<RecoverablePublication[]> {
+  return (await listThreadPublications(threadId, signal)).recoverable;
+}
+
+/** Dismiss the "open the PR manually" notice of a pushed publication (the operator owns the PR). */
+export async function acknowledgeManualPublication(threadId: string, operationId: string): Promise<PublishOperationRecord> {
+  const res = await fetchJson<{ ok: true; operation: PublishOperationRecord }>(
+    `/api/workbench/threads/${encodeURIComponent(threadId)}/operations/${encodeURIComponent(operationId)}/acknowledge`,
+    { method: 'POST', body: JSON.stringify({}) },
+  );
+  return res.operation;
 }
 
 /** Resume an interrupted publication from its checkpoint (optionally with a fresh receipt over the same terms). */

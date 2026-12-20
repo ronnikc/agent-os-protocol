@@ -8,10 +8,15 @@
  * Uses `execFile('git', ...)` exclusively (zero shell interpolation), validates task/role IDs
  * strictly, enforces path containment under `.agent-os/worktrees/`, and redacts leaked secrets
  * from diff previews before returning them to the Panel.
+ *
+ * It never deletes a directory recursively on its own: a worktree is removed only through
+ * `git worktree remove` when git has it registered for THIS repository (and, unless the caller
+ * explicitly discards changes, only when it is clean). A task path that holds anything else is
+ * reported as occupied and left untouched.
  */
 
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, realpathSync, rmdirSync, statSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { redactSensitiveText } from '@agent-os-protocol/protocol-core';
@@ -54,6 +59,39 @@ export interface MergeWorktreeResult {
   error?: string;
 }
 
+/** Codes of the typed refusals this module throws (the caller maps them to HTTP errors). */
+export const WORKTREE_ERROR_CODES = {
+  /** The task path exists, is not empty, and is not a registered worktree of this repository. */
+  PATH_OCCUPIED: 'WORKTREE_PATH_OCCUPIED',
+  /** Removal refused: the worktree has uncommitted or untracked changes. */
+  DIRTY: 'WORKTREE_DIRTY',
+} as const;
+
+export class WorktreeSafetyError extends Error {
+  constructor(
+    public readonly code: (typeof WORKTREE_ERROR_CODES)[keyof typeof WORKTREE_ERROR_CODES],
+    message: string,
+    public readonly worktreePath: string,
+  ) {
+    super(message);
+    this.name = 'WorktreeSafetyError';
+  }
+}
+
+/**
+ * What is on disk at a task's worktree path:
+ * - `absent`: nothing there (git may still list a stale registration; `git worktree prune` drops it);
+ * - `empty`: an empty directory (safe to create the worktree into);
+ * - `valid`: a worktree git has registered for THIS repository, rooted exactly at the path;
+ * - `occupied`: anything else (a folder whose `.git` link is gone or damaged, another repository,
+ *   stray files). Such a path is never written to or deleted.
+ */
+export type TaskWorktreePathState =
+  | { state: 'absent'; worktreePath: string }
+  | { state: 'empty'; worktreePath: string }
+  | { state: 'valid'; worktreePath: string; branch: string | null }
+  | { state: 'occupied'; worktreePath: string; reason: string };
+
 export function worktreesRoot(repoRoot: string): string {
   return join(resolve(repoRoot), '.agent-os', 'worktrees');
 }
@@ -89,6 +127,81 @@ async function gitOptional(cwd: string, args: string[]): Promise<string | null> 
   }
 }
 
+/** Comparable form of a filesystem path (real path when it exists; case-folded on Windows/macOS). */
+function samePathKey(p: string): string {
+  let out = resolve(p);
+  try {
+    out = realpathSync.native(out);
+  } catch {
+    // keep the resolved form for paths that do not exist
+  }
+  return process.platform === 'win32' || process.platform === 'darwin' ? out.toLowerCase() : out;
+}
+
+/** Worktrees git has registered for `repoRoot` (path -> branch ref, or null when detached). */
+async function registeredWorktrees(repoRoot: string): Promise<Map<string, string | null>> {
+  const out = (await gitOptional(repoRoot, ['worktree', 'list', '--porcelain'])) ?? '';
+  const map = new Map<string, string | null>();
+  let current: string | null = null;
+  for (const line of out.split(/\r?\n/)) {
+    if (line.startsWith('worktree ')) {
+      current = samePathKey(line.slice('worktree '.length));
+      map.set(current, null);
+    } else if (current && line.startsWith('branch ')) {
+      map.set(current, line.slice('branch '.length).replace(/^refs\/heads\//, ''));
+    } else if (!line.trim()) {
+      current = null;
+    }
+  }
+  return map;
+}
+
+/** Classify a task's worktree path without changing anything on disk. */
+export async function inspectTaskWorktree(repoRoot: string, taskId: string): Promise<TaskWorktreePathState> {
+  const absRoot = resolve(repoRoot);
+  const wtPath = resolveTaskWorktreePath(absRoot, taskId);
+  if (!existsSync(wtPath)) return { state: 'absent', worktreePath: wtPath };
+  let isDir = false;
+  try {
+    isDir = statSync(wtPath).isDirectory();
+  } catch {
+    isDir = false;
+  }
+  if (!isDir) return { state: 'occupied', worktreePath: wtPath, reason: 'the path is a file, not a directory' };
+  if (readdirSync(wtPath).length === 0) return { state: 'empty', worktreePath: wtPath };
+  if (!existsSync(join(wtPath, '.git'))) {
+    return { state: 'occupied', worktreePath: wtPath, reason: 'the folder has files but no .git link, so it is not a Git worktree any more' };
+  }
+  const key = samePathKey(wtPath);
+  const registered = await registeredWorktrees(absRoot);
+  if (!registered.has(key)) {
+    return { state: 'occupied', worktreePath: wtPath, reason: 'the folder is not a worktree registered for this repository' };
+  }
+  const top = (await gitOptional(wtPath, ['rev-parse', '--show-toplevel']))?.trim();
+  if (!top || samePathKey(top) !== key) {
+    return { state: 'occupied', worktreePath: wtPath, reason: 'the .git link in the folder is damaged or points elsewhere' };
+  }
+  // A nested `git init` (or a link to another repository) keeps git's registration alive but is not ours.
+  const commonDir = async (cwd: string) => {
+    const raw = (await gitOptional(cwd, ['rev-parse', '--git-common-dir']))?.trim();
+    return raw ? samePathKey(resolve(cwd, raw)) : null;
+  };
+  const [wtCommon, repoCommon] = [await commonDir(wtPath), await commonDir(absRoot)];
+  if (!wtCommon || wtCommon !== repoCommon) {
+    return { state: 'occupied', worktreePath: wtPath, reason: 'the folder belongs to a different Git repository' };
+  }
+  return { state: 'valid', worktreePath: wtPath, branch: registered.get(key) ?? null };
+}
+
+function occupiedError(st: { worktreePath: string; reason: string }): WorktreeSafetyError {
+  return new WorktreeSafetyError(
+    WORKTREE_ERROR_CODES.PATH_OCCUPIED,
+    `${st.worktreePath} already exists and ${st.reason}. Nothing in it was changed. `
+      + 'Move any files you want to keep out of that folder, delete the folder, then try again.',
+    st.worktreePath,
+  );
+}
+
 /** Create or reuse an isolated Git worktree for `taskId` on branch `agent/<role>/<taskId>`. */
 export async function createTaskWorktree(
   repoRoot: string,
@@ -101,10 +214,15 @@ export async function createTaskWorktree(
   const cleanRole = sanitizeRole(role);
   const branch = `agent/${cleanRole}/${taskId}`;
 
-  if (existsSync(join(wtPath, '.git'))) {
-    const existingBranch = (await gitOptional(wtPath, ['rev-parse', '--abbrev-ref', 'HEAD']))?.trim() || branch;
+  // Drop registrations whose folder is gone (e.g. the user deleted it by hand), so `worktree add`
+  // can reuse the path and the branch on the first try.
+  await gitOptional(absRoot, ['worktree', 'prune']);
+  const st = await inspectTaskWorktree(absRoot, taskId);
+  if (st.state === 'valid') {
+    const existingBranch = (await gitOptional(wtPath, ['rev-parse', '--abbrev-ref', 'HEAD']))?.trim() || st.branch || branch;
     return { taskId, role: cleanRole, branch: existingBranch, worktreePath: wtPath, baseRef, created: false };
   }
+  if (st.state === 'occupied') throw occupiedError(st);
 
   mkdirSync(worktreesRoot(absRoot), { recursive: true });
   // If branch already exists (e.g. previous worktree pruned), attach it; otherwise create new branch from baseRef.
@@ -203,26 +321,46 @@ export async function mergeTaskWorktree(
   const mergedCommit = (await gitOptional(absRoot, ['rev-parse', 'HEAD']))?.trim();
   let cleanedUp = false;
   if (opts.cleanup !== false) {
-    await removeTaskWorktree(absRoot, taskId, { deleteBranch: true });
-    cleanedUp = true;
+    // Everything was committed above, so the worktree is clean; a refusal leaves it in place.
+    cleanedUp = await removeTaskWorktree(absRoot, taskId, { deleteBranch: true }).then(() => true, () => false);
   }
   return { ok: true, branch: status.branch, mergedCommit, cleanedUp };
 }
 
-/** Remove a task's worktree directory and optionally delete its branch. */
+/**
+ * Remove a task's worktree and optionally delete its `agent/*` branch.
+ *
+ * Only a worktree git has registered for this repository is removed, and only through
+ * `git worktree remove` (which refuses a worktree with uncommitted or untracked changes unless
+ * `discardUncommitted` is set by an explicit, user-confirmed discard). A path holding anything else
+ * throws `WORKTREE_PATH_OCCUPIED` and is left untouched; an empty leftover folder is removed with a
+ * non-recursive rmdir. Nothing here deletes a directory tree by itself.
+ */
 export async function removeTaskWorktree(
   repoRoot: string,
   taskId: string,
-  opts: { deleteBranch?: boolean } = {},
+  opts: { deleteBranch?: boolean; discardUncommitted?: boolean } = {},
 ): Promise<{ ok: boolean; removedBranch?: string }> {
   const absRoot = resolve(repoRoot);
   const wtPath = resolveTaskWorktreePath(absRoot, taskId);
-  const branch = existsSync(join(wtPath, '.git'))
-    ? ((await gitOptional(wtPath, ['rev-parse', '--abbrev-ref', 'HEAD']))?.trim() || undefined)
-    : undefined;
-  if (existsSync(wtPath)) {
-    await gitOptional(absRoot, ['worktree', 'remove', '--force', wtPath]);
-    if (existsSync(wtPath)) rmSync(wtPath, { recursive: true, force: true });
+  await gitOptional(absRoot, ['worktree', 'prune']);
+  const st = await inspectTaskWorktree(absRoot, taskId);
+  let branch: string | undefined;
+  if (st.state === 'occupied') throw occupiedError(st);
+  if (st.state === 'empty') {
+    rmdirSync(wtPath);
+  } else if (st.state === 'valid') {
+    branch = st.branch ?? undefined;
+    try {
+      await git(absRoot, ['worktree', 'remove', ...(opts.discardUncommitted ? ['--force'] : []), wtPath]);
+    } catch (err) {
+      throw new WorktreeSafetyError(
+        WORKTREE_ERROR_CODES.DIRTY,
+        `The worktree ${wtPath} has uncommitted or untracked changes, so it was kept. Commit or move them first. `
+          + `(${err instanceof Error ? err.message.split('\n')[0].slice(0, 200) : String(err)})`,
+        wtPath,
+      );
+    }
   }
   await gitOptional(absRoot, ['worktree', 'prune']);
   if (opts.deleteBranch && branch && branch.startsWith('agent/')) {

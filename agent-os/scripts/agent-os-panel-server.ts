@@ -5161,7 +5161,8 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
         return sendJson(res, result, result.ok ? 200 : 409);
       }
       if (action === 'discard') {
-        const result = await removeTaskWorktree(REPO_ROOT, localTaskWorktreeRoute.id, { deleteBranch: true });
+        // Explicit, user-confirmed discard: may drop uncommitted changes of a REGISTERED worktree only.
+        const result = await removeTaskWorktree(REPO_ROOT, localTaskWorktreeRoute.id, { deleteBranch: true, discardUncommitted: true });
         return sendJson(res, result);
       }
       return sendJson(res, { error: `Unknown worktree action: ${action}` }, 400);
