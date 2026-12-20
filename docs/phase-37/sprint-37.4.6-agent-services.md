@@ -31,7 +31,16 @@ Before expanding service UX, prove with two identities on one supported deployme
 - **Draft PR `#647`** (`258fd99`) remains untouched and independent.
 - **Install and Retest** (portable signed job definitions executed on a recipient's own infrastructure) is deferred past `v6.0.0`.
 
+## Private loopback deployment
+
+1. Set `AGENT_OS_JOB_SERVICES_PORT=0` before starting the local Panel to request a separate ephemeral caller port. Leave it unset to keep the listener off. The listener binds only to `127.0.0.1`.
+2. Pair Workbench and complete a measured Job Trial with a loopback winner. Choose **Share as a service** and enter both owner caps. Each probe or request reserves the per-call cap against the UTC daily budget. Either cap at zero prevents dispatch. Unknown costs retain this estimate. An upstream overrun can only be recorded after the provider responds.
+3. In **Shared Services**, validate the candidate, promote it, and issue a named caller grant. Share only the caller URL, service ID and grant through a private channel. Keep the Panel URL and operator pairing code private. The caller opens the form on the same host or uses the caller origin with `POST /mcp/job-services` and the bearer grant. Use a fresh idempotency key for new inputs and retain the same key on retries. A new ephemeral URL is assigned on restart.
+4. To change the model, run a new measured trial of the same job and stage its trial ID. Validate before promotion. Rollback accepts only a prior active revision. Check interrupted calls before marking them failed or aborted. Reconciliation never launches another call.
+
+The standalone lobby requires an application-provided `resolveJobServiceTrial` that resolves verified passing evidence by authenticated owner and trial ID. It refuses creation and staging without that evidence. The local Panel and standalone lobby do not exchange trial records or credentials.
+
 ## Known Limitations
-- Automated PR 1–3 suites exercise real `lobby-server`, real local Panel HTTP, and real loopback OpenAI-compatible runner servers; live remote provider execution and external multi-user hosted deployments remain maintainer verification steps before cutting `v5.6.0`.
+- Automated PR 1–3 suites exercise real `lobby-server`, real local Panel HTTP, and real loopback OpenAI-compatible runner servers; the supported Panel deployment uses a measured loopback winner. Remote providers and multi-user hosted deployment are unverified and outside this local path.
 - Mutable model aliases (without an immutable `sha256:` or dated snapshot pin) are disclosed on descriptors and validation reports because provider weights may drift after validation.
 - Service execution uses owner-paid per-call/daily spend caps (`buyerPaymentEnabled: false`); autonomous buyer payment, marketplace escrow, and disputes remain in Sprint [37.5.0](sprint-37.5.0.md) (`v6.0.0`).

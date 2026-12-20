@@ -79,9 +79,8 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
   const [delegationCron, setDelegationCron] = useState('0 9 * * 1');
   const [reports, setReports] = useState<Record<string, JobTrialReportView[]>>({});
   const [busyReport, setBusyReport] = useState<string | null>(null);
-  const [sharePerCallUsd, setSharePerCallUsd] = useState('0.25');
-  const [shareDailyUsd, setShareDailyUsd] = useState('2.00');
-  const [shareEndpointOrigin, setShareEndpointOrigin] = useState('');
+  const [sharePerCallUsd, setSharePerCallUsd] = useState('');
+  const [shareDailyUsd, setShareDailyUsd] = useState('');
   const [regressionNotice, setRegressionNotice] = useState<string | null>(null);
 
   const loadExample = useCallback(async () => {
@@ -760,9 +759,9 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
                     className="wb-btn wb-btn-accent"
                     disabled={!!pendingId}
                     onClick={() => {
-                      const perCall = Number.parseFloat(sharePerCallUsd);
-                      const daily = Number.parseFloat(shareDailyUsd);
-                      if (!Number.isFinite(perCall) || perCall < 0 || !Number.isFinite(daily) || daily < 0) {
+                      const perCall = Number(sharePerCallUsd);
+                      const daily = Number(shareDailyUsd);
+                      if (!sharePerCallUsd.trim() || !shareDailyUsd.trim() || !Number.isFinite(perCall) || perCall < 0 || !Number.isFinite(daily) || daily < 0) {
                         onError?.('Enter explicit non-negative per-call and daily USD spend caps before sharing.');
                         return;
                       }
@@ -770,7 +769,6 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
                         sourceTrialId: activeMeasured.trialId,
                         spendCapPerCallUsd: perCall,
                         spendCapDailyUsd: daily,
-                        ...(shareEndpointOrigin.trim() ? { endpointOrigin: shareEndpointOrigin.trim() } : {}),
                       })
                         .then((r) => onStatus?.(`Created shared service ${r.service.serviceId} (staged). Open Shared Services to validate and promote.`))
                         .catch((err) => onError?.(extractErrorMessage(err)));
@@ -806,10 +804,7 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
                 <span className="wb-muted">Share cap/day (USD)</span>
                 <input type="text" value={shareDailyUsd} onChange={(e) => setShareDailyUsd(e.target.value)} className="wb-panel w-24 rounded border px-1.5 py-0.5 font-mono text-xs" />
               </label>
-              <label className="flex flex-col gap-0.5 text-[10px]">
-                <span className="wb-muted">Runner origin (optional)</span>
-                <input type="text" value={shareEndpointOrigin} onChange={(e) => setShareEndpointOrigin(e.target.value)} placeholder="http://127.0.0.1:…" className="wb-panel w-48 rounded border px-1.5 py-0.5 font-mono text-xs" />
-              </label>
+              <span>Uses the measured loopback winner. Probes count toward the budget. Zero blocks dispatch.</span>
             </div>
           </div>
         )}

@@ -56,6 +56,7 @@ export interface JobServiceRunnerBinding {
   kind: 'lobby-provider-runner' | 'loopback-openai-runner';
   targetLabel: string;
   endpointOrigin?: string;
+  candidateRevision?: string;
   lobbyId?: string;
 }
 
@@ -324,7 +325,7 @@ export function validateServiceInputAgainstContract(
     const { quotes, sku, quantity } = value as SupplierQuoteComparisonInput;
     if (!text(sku) || !Array.isArray(quotes) || !quotes.length) return invalid;
     for (const q of quotes) {
-      if (!q || !text(q.name) || !text(q.id) || !amount(q.unitCents) ||
+      if (!q || !text(q.name) || !text(q.id) || !amount(q.unitCents) || !amount(q.deliveryDays) || !amount(q.validDays) ||
           (q.freightCents != null && !amount(q.freightCents)) ||
           !amount(q.unitCents * quantity + (q.freightCents ?? 0))) return invalid;
       q.freightCents ??= null;
@@ -333,7 +334,7 @@ export function validateServiceInputAgainstContract(
         new Set(quotes.map(q => q.name)).size !== quotes.length) return invalid;
   } else if (contract.comparatorId === RELEASE_READINESS_JOB_ID) {
     const { releaseTag, expectedAssets, presentAssets, containerImages } = value as ReleaseReadinessSnapshotInput;
-    if (!text(releaseTag) || !Array.isArray(expectedAssets) || !expectedAssets.every(text) ||
+    if (!text(releaseTag) || !Array.isArray(expectedAssets) || !expectedAssets.length || !expectedAssets.every(text) ||
         !Array.isArray(presentAssets) || !presentAssets.every(text) || !Array.isArray(containerImages) ||
         !containerImages.every(i => i && text(i.name) && typeof i.digestVerified === 'boolean')) return invalid;
   } else return invalid;
@@ -424,7 +425,9 @@ export function buildPublicServiceDescriptor(
     dataDestinationLabel: service.dataDestinationLabel,
     payerDisclosure,
     mutableAliasDisclosed: revision.modelSpec.mutableAliasDisclosed,
-    ...(revision.modelSpec.aliasDisclosureNote ? { aliasDisclosureNote: revision.modelSpec.aliasDisclosureNote } : {}),
+    ...(revision.modelSpec.mutableAliasDisclosed
+      ? { aliasDisclosureNote: 'Model alias is mutable. Provider weights may change after validation.' }
+      : {}),
     publicExampleFixtures: structuredClone(revision.contract.publicExampleFixtures),
     mcpToolName: `job_service_${safeSlug}`,
     buyerPaymentEnabled: false,

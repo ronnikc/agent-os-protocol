@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 R Digital
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   createJobServiceComparison,
   createJobServiceGrant,
@@ -41,15 +41,13 @@ function parseFieldValue(field: JobServiceFormFieldView, raw: string): unknown {
   if (raw.trim() === '' && field.nullable) return null;
   switch (field.type) {
     case 'integer': {
-      const n = Number.parseInt(raw, 10);
-      return Number.isNaN(n) ? raw : n;
+      return raw.trim() ? Number(raw) : raw;
     }
     case 'number': {
-      const n = Number.parseFloat(raw);
-      return Number.isNaN(n) ? raw : n;
+      return raw.trim() ? Number(raw) : raw;
     }
     case 'boolean':
-      return raw === 'true' || raw === '1';
+      return raw === 'true' ? true : raw === 'false' ? false : raw;
     case 'array':
     case 'object':
       return JSON.parse(raw);
@@ -68,13 +66,14 @@ function formatFieldValue(value: unknown): string {
 export function JobServiceConsole({ onStatus, onError }: JobServiceConsoleProps) {
   const [services, setServices] = useState<JobServiceSummaryView[]>([]);
   const [selectedId, setSelectedId] = useState<string>('');
+  const selected = useRef(selectedId);
+  selected.current = selectedId;
   const [detail, setDetail] = useState<JobServiceDetailView | null>(null);
   const [grants, setGrants] = useState<JobServiceGrantView[]>([]);
   const [invocations, setInvocations] = useState<JobServiceInvocationView[]>([]);
   const [comparisons, setComparisons] = useState<JobServiceComparisonView[]>([]);
   const [metrics, setMetrics] = useState<JobServiceMetricsView | null>(null);
-  const [stageModel, setStageModel] = useState('');
-  const [stageRevisionPin, setStageRevisionPin] = useState('');
+  const [stageTrialId, setStageTrialId] = useState('');
   const [busy, setBusy] = useState(false);
 
   // Grant form state
@@ -84,7 +83,7 @@ export function JobServiceConsole({ onStatus, onError }: JobServiceConsoleProps)
 
   // Generic schema-driven submission form state (no job-specific branching)
   const [callerToken, setCallerToken] = useState('');
-  const [idempotencyKey, setIdempotencyKey] = useState(`form-${Date.now()}`);
+  const [idempotencyKey, setIdempotencyKey] = useState(`form-${crypto.randomUUID()}`);
   const [formValues, setFormValues] = useState<Record<string, string>>({});
   const [lastResult, setLastResult] = useState<JobServiceInvocationView | null>(null);
 
@@ -118,6 +117,7 @@ export function JobServiceConsole({ onStatus, onError }: JobServiceConsoleProps)
         listJobServiceComparisons(id),
         getJobServiceMetrics(id),
       ]);
+      if (selected.current !== id) return;
       setDetail(d);
       setGrants(g.data ?? []);
       setInvocations(inv.data ?? []);
@@ -141,6 +141,12 @@ export function JobServiceConsole({ onStatus, onError }: JobServiceConsoleProps)
   }, [loadServices]);
 
   useEffect(() => {
+    setIssuedToken(null);
+    setCallerToken('');
+    setLastResult(null);
+    setDetail(null);
+    setBaselineInvId('');
+    setRevisedInvId('');
     if (selectedId) void loadDetail(selectedId);
   }, [selectedId, loadDetail]);
 
@@ -223,19 +229,11 @@ export function JobServiceConsole({ onStatus, onError }: JobServiceConsoleProps)
   };
 
   const handleStageUpdate = async () => {
-    if (!selectedId || !stageModel.trim()) return;
+    if (!selectedId || !stageTrialId.trim()) return;
     setBusy(true);
     try {
-      const provider = detail?.revisions[0]?.modelSpec.provider ?? 'loopback';
-      const res = await stageJobServiceRevision(selectedId, {
-        model: {
-          provider,
-          model: stageModel.trim(),
-          ...(stageRevisionPin.trim() ? { modelRevision: stageRevisionPin.trim() } : {}),
-        },
-      });
-      setStageModel('');
-      setStageRevisionPin('');
+      const res = await stageJobServiceRevision(selectedId, { sourceTrialId: stageTrialId.trim() });
+      setStageTrialId('');
       onStatus?.(`Staged candidate revision ${res.revision.revisionId} (active revision unchanged).`);
       await loadDetail(selectedId);
     } catch (err) {
@@ -271,6 +269,7 @@ export function JobServiceConsole({ onStatus, onError }: JobServiceConsoleProps)
         callerLabel: newCallerLabel.trim() || undefined,
         scopes: ['form', 'mcp'],
       });
+      if (selected.current !== selectedId) return;
       setIssuedToken(issued.bearerToken);
       setCallerToken(issued.bearerToken);
       setNewCallerId('');
@@ -308,11 +307,12 @@ export function JobServiceConsole({ onStatus, onError }: JobServiceConsoleProps)
         payload[f.name] = parseFieldValue(f, formValues[f.name] ?? '');
       }
       const res = await invokeJobService(selectedId, callerToken.trim(), {
-        idempotencyKey: idempotencyKey.trim() || `form-${Date.now()}`,
+        idempotencyKey: idempotencyKey.trim(),
         input: payload,
       });
+      if (selected.current !== selectedId) return;
       setLastResult(res.invocation);
-      setIdempotencyKey(`form-${Date.now()}`);
+      setIdempotencyKey(`form-${crypto.randomUUID()}`);
       onStatus?.(
         res.idempotentReplay
           ? `Idempotent replay of ${res.invocation.invocationId} (pinned to ${res.invocation.pinnedRevisionId}).`
@@ -403,7 +403,7 @@ export function JobServiceConsole({ onStatus, onError }: JobServiceConsoleProps)
                 )}
               </div>
               <div className="flex flex-wrap gap-2">
-                {detail.revisions[0] && (
+                {detail.revisions[0] && ['staged', 'validation_failed'].includes(detail.revisions[0].status) && (
                   <button type="button" className="wb-btn" disabled={busy} onClick={() => void handleValidate(detail.revisions[0].revisionId)}>
                     Validate latest
                   </button>
@@ -448,7 +448,7 @@ export function JobServiceConsole({ onStatus, onError }: JobServiceConsoleProps)
                   <div className="font-mono text-xs font-semibold">{metrics.reconciliationRequiredCount} / {metrics.creatorInterventions}</div>
                 </div>
                 <div className="wb-panel-alt rounded-lg border p-2">
-                  <div className="wb-muted text-[10px]">Today spend</div>
+                  <div className="wb-muted text-[10px]">Today spent or reserved</div>
                   <div className="font-mono text-xs font-semibold">${metrics.dailySpendUsd.toFixed(4)}</div>
                 </div>
               </div>
@@ -460,19 +460,12 @@ export function JobServiceConsole({ onStatus, onError }: JobServiceConsoleProps)
               <div className="flex flex-wrap items-end gap-2">
                 <input
                   type="text"
-                  value={stageModel}
-                  onChange={(e) => setStageModel(e.target.value)}
-                  placeholder="Candidate model ID"
+                  value={stageTrialId}
+                  onChange={(e) => setStageTrialId(e.target.value)}
+                  placeholder="Passing trial ID for this job"
                   className="wb-panel rounded border px-2 py-1 font-mono text-xs"
                 />
-                <input
-                  type="text"
-                  value={stageRevisionPin}
-                  onChange={(e) => setStageRevisionPin(e.target.value)}
-                  placeholder="Revision pin (sha256:… optional)"
-                  className="wb-panel rounded border px-2 py-1 font-mono text-xs"
-                />
-                <button type="button" className="wb-btn" disabled={busy || !stageModel.trim()} onClick={() => void handleStageUpdate()}>
+                <button type="button" className="wb-btn" disabled={busy || !stageTrialId.trim()} onClick={() => void handleStageUpdate()}>
                   Stage update
                 </button>
               </div>
@@ -489,11 +482,11 @@ export function JobServiceConsole({ onStatus, onError }: JobServiceConsoleProps)
                       )}
                     </div>
                     <div className="flex gap-1.5">
-                      <button type="button" className="wb-btn px-2 py-0.5 text-[11px]" disabled={busy} onClick={() => void validateJobServiceRevision(selectedId, r.revisionId).then(() => loadDetail(selectedId)).catch((e) => onError?.(extractErrorMessage(e)))}>
+                      <button type="button" className="wb-btn px-2 py-0.5 text-[11px]" disabled={busy || !['staged', 'validation_failed'].includes(r.status)} onClick={() => void validateJobServiceRevision(selectedId, r.revisionId).then(() => loadDetail(selectedId)).catch((e) => onError?.(extractErrorMessage(e)))}>
                         Validate
                       </button>
                       {(r.status === 'validated' || r.status === 'rolled_back') && (
-                        <button type="button" className="wb-btn px-2 py-0.5 text-[11px]" disabled={busy} onClick={() => void promoteJobServiceRevision(selectedId, r.revisionId).then(() => loadDetail(selectedId)).catch((e) => onError?.(extractErrorMessage(e)))}>
+                        <button type="button" className="wb-btn px-2 py-0.5 text-[11px]" disabled={busy} onClick={() => void (r.status === 'rolled_back' ? rollbackJobService(selectedId, r.revisionId) : promoteJobServiceRevision(selectedId, r.revisionId)).then(() => loadDetail(selectedId)).catch((e) => onError?.(extractErrorMessage(e)))}>
                           {r.status === 'rolled_back' ? 'Roll back here' : 'Promote'}
                         </button>
                       )}
@@ -523,7 +516,9 @@ export function JobServiceConsole({ onStatus, onError }: JobServiceConsoleProps)
               <div className="wb-panel-alt rounded-lg border p-3">
                 <div className="font-semibold">Authenticated MCP Tool</div>
                 <div className="wb-muted mt-0.5 font-mono text-[11px]">
-                  POST /mcp/job-services · tool: <strong>{detail.mcpTool.name}</strong> · Auth: Bearer &lt;grant-token&gt;
+                  {detail.callerOrigin
+                    ? `Caller form: ${detail.callerOrigin}/ · MCP: ${detail.callerOrigin}/mcp/job-services`
+                    : 'Caller port off. Set AGENT_OS_JOB_SERVICES_PORT=0 and restart for private loopback access.'} · tool: <strong>{detail.mcpTool.name}</strong> · Auth: Bearer &lt;grant-token&gt;
                 </div>
               </div>
             )}
@@ -663,7 +658,7 @@ export function JobServiceConsole({ onStatus, onError }: JobServiceConsoleProps)
                 ))}
               </div>
 
-              <button type="button" className="wb-btn wb-btn-accent" disabled={busy || !callerToken.trim()} onClick={() => void handleInvokeForm()}>
+              <button type="button" className="wb-btn wb-btn-accent" disabled={busy || !callerToken.trim() || !idempotencyKey.trim()} onClick={() => void handleInvokeForm()}>
                 Invoke service
               </button>
 

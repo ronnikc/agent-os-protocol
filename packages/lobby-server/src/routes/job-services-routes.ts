@@ -34,13 +34,15 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   buildServiceInputFormSchema,
   buildServiceMcpToolSchema,
-  type JobDefinitionContract,
-  type JobServiceRunnerBinding,
-  type JobServiceSkillRevision,
 } from '@agent-os-protocol/protocol-core';
-import { JobServiceError, type JobServicesRuntime } from '../job-services-runtime.js';
+import { JobServiceError, type CreateJobServiceInput, type JobServicesRuntime } from '../job-services-runtime.js';
+
+/** The host resolves the authenticated owner's measured evidence, never a client assertion. */
+export type ResolveJobServiceTrial = (ownerId: string, trialId: string) => Pick<CreateJobServiceInput,
+  'workspaceKey' | 'contract' | 'runnerBinding' | 'model' | 'skillRevisions' | 'allowedTools'> | null;
 
 export interface JobServicesRouteDeps {
+  resolveTrial?: ResolveJobServiceTrial;
   req: IncomingMessage;
   res: ServerResponse;
   path: string;
@@ -81,6 +83,12 @@ function sendErr(json: (d: unknown, s?: number) => void, status: number, code: s
 export async function handleJobServicesRoutes(deps: JobServicesRouteDeps): Promise<boolean> {
   const { req, res, path, runtime, readBody, json, resolveOwnerId } = deps;
   const method = req.method || 'GET';
+  function binding(ownerId: string, body: Record<string, unknown>) {
+    const sourceTrialId = typeof body.sourceTrialId === 'string' ? body.sourceTrialId.trim() : '';
+    const trial = sourceTrialId && deps.resolveTrial?.(ownerId, sourceTrialId);
+    if (!trial) throw new JobServiceError('TRIAL_NOT_ACTIONABLE', 'A verified owner trial is required.', 409);
+    return { ...trial, sourceTrialId };
+  }
 
   if (path !== '/mcp/job-services' && !path.startsWith('/api/v1/job-services')) {
     return false;
@@ -112,6 +120,11 @@ export async function handleJobServicesRoutes(deps: JobServicesRouteDeps): Promi
       };
       const rpcId = rpc.id ?? null;
 
+      if (rpc.method === 'notifications/initialized' && rpc.id === undefined) {
+        res.writeHead(202);
+        res.end();
+        return true;
+      }
       if (rpc.method === 'initialize') {
         res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
         res.end(
@@ -212,22 +225,17 @@ export async function handleJobServicesRoutes(deps: JobServicesRouteDeps): Promi
         return true;
       }
       const body = await readBody(req);
+      const measured = binding(ownerId, body);
       const created = runtime.createServiceFromTrial({
         ownerId,
-        workspaceKey: typeof body.workspaceKey === 'string' ? body.workspaceKey : 'hosted',
+        ...measured,
         slug: typeof body.slug === 'string' ? body.slug : undefined,
         title: typeof body.title === 'string' ? body.title : undefined,
         description: typeof body.description === 'string' ? body.description : undefined,
-        sourceTrialId: typeof body.sourceTrialId === 'string' ? body.sourceTrialId : '',
-        trialActionable: body.trialActionable === true,
-        contract: body.contract as JobDefinitionContract,
-        runnerBinding: body.runnerBinding as JobServiceRunnerBinding,
-        model: body.model as { provider: string; model: string; modelRevision?: string },
-        skillRevisions: Array.isArray(body.skillRevisions) ? (body.skillRevisions as JobServiceSkillRevision[]) : undefined,
-        allowedTools: Array.isArray(body.allowedTools) ? (body.allowedTools as string[]) : undefined,
+        trialActionable: true,
         spendCapPerCallUsd: body.spendCapPerCallUsd as number,
         spendCapDailyUsd: body.spendCapDailyUsd as number,
-        dataDestinationLabel: typeof body.dataDestinationLabel === 'string' ? body.dataDestinationLabel : '',
+        dataDestinationLabel: measured.runnerBinding.targetLabel,
       });
       json({ ok: true, ...created }, 201);
       return true;
@@ -264,16 +272,13 @@ export async function handleJobServicesRoutes(deps: JobServicesRouteDeps): Promi
         return true;
       }
       const body = await readBody(req);
-      const revision = runtime.stageRevision({
-        serviceId: revListMatch.serviceId,
-        ownerId,
-        sourceTrialId: typeof body.sourceTrialId === 'string' ? body.sourceTrialId : undefined,
-        contract: body.contract as JobDefinitionContract,
-        runnerBinding: body.runnerBinding as JobServiceRunnerBinding | undefined,
-        model: body.model as { provider: string; model: string; modelRevision?: string },
-        skillRevisions: Array.isArray(body.skillRevisions) ? (body.skillRevisions as JobServiceSkillRevision[]) : undefined,
-        allowedTools: Array.isArray(body.allowedTools) ? (body.allowedTools as string[]) : undefined,
-      });
+      const measured = binding(ownerId, body);
+      const service = runtime.getService(revListMatch.serviceId);
+      if (!service || service.ownerId !== ownerId || service.workspaceKey !== measured.workspaceKey ||
+          runtime.listRevisions(service.serviceId)[0]?.contract.jobDefinitionId !== measured.contract.jobDefinitionId) {
+        throw new JobServiceError('JOB_MISMATCH', 'Choose a trial for this service.', 409);
+      }
+      const revision = runtime.stageRevision({ serviceId: service.serviceId, ownerId, ...measured });
       json({ ok: true, revision }, 201);
       return true;
     }
@@ -350,7 +355,10 @@ export async function handleJobServicesRoutes(deps: JobServicesRouteDeps): Promi
         return true;
       }
       const body = await readBody(req);
-      const resolution = body.resolution === 'mark_aborted' ? 'mark_aborted' : 'mark_failed';
+      const resolution = body.resolution;
+      if (resolution !== 'mark_aborted' && resolution !== 'mark_failed') {
+        throw new JobServiceError('INVALID_RESOLUTION', 'Choose mark_aborted or mark_failed explicitly.', 400);
+      }
       const invocation = runtime.resolveInvocation({
         serviceId: resolveInvMatch.serviceId,
         invocationId: resolveInvMatch.invocationId,
@@ -485,7 +493,7 @@ export async function handleJobServicesRoutes(deps: JobServicesRouteDeps): Promi
         return true;
       }
       const token = extractBearer(req);
-      const auth = token ? runtime.authenticateCallerToken(token) : null;
+      const auth = token ? runtime.authenticateCallerToken(token, 'form') : null;
       if (!auth || auth.service.serviceId !== invListMatch.serviceId) {
         sendErr(json, 403, 'SERVICE_ACCESS_REVOKED', 'Not authorized to inspect invocations for this service.');
         return true;
@@ -511,6 +519,11 @@ export async function handleJobServicesRoutes(deps: JobServicesRouteDeps): Promi
         actorId = auth.grant.callerId;
       }
       const body = await readBody(req);
+      if (ownerId && svc?.ownerId === ownerId) {
+        const baseline = runtime.listInvocations(svc.serviceId).find(row => row.invocationId === body.baselineInvocationId);
+        if (!baseline) throw new JobServiceError('INVOCATION_NOT_FOUND', 'Unknown baseline.', 404);
+        actorId = baseline.callerId;
+      }
       const comparison = runtime.createComparison({
         serviceId: cmpMatch.serviceId,
         callerId: actorId,
@@ -530,7 +543,7 @@ export async function handleJobServicesRoutes(deps: JobServicesRouteDeps): Promi
         json({ ok: true, data, total: data.length }, 200);
         return true;
       }
-      const auth = runtime.authenticateCallerToken(extractBearer(req));
+      const auth = runtime.authenticateCallerToken(extractBearer(req), 'form');
       if (!auth || auth.service.serviceId !== cmpMatch.serviceId) {
         sendErr(json, 403, 'SERVICE_ACCESS_REVOKED', 'Not authorized to view comparisons.');
         return true;
@@ -566,7 +579,7 @@ export async function handleJobServicesRoutes(deps: JobServicesRouteDeps): Promi
         );
         return true;
       }
-      const auth = runtime.authenticateCallerToken(extractBearer(req));
+      const auth = runtime.authenticateCallerToken(extractBearer(req), 'form');
       if (!auth || auth.service.serviceId !== svc.serviceId) {
         sendErr(json, 403, 'SERVICE_ACCESS_REVOKED', 'Not authorized to view this service.');
         return true;
@@ -590,7 +603,7 @@ export async function handleJobServicesRoutes(deps: JobServicesRouteDeps): Promi
       sendErr(json, err.status, err.code, err.message);
       return true;
     }
-    sendErr(json, 500, 'JOB_SERVICES_INTERNAL_ERROR', err instanceof Error ? err.message : String(err));
+    sendErr(json, 500, 'JOB_SERVICES_INTERNAL_ERROR', 'Service request failed.');
     return true;
   }
 

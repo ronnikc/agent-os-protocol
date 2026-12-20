@@ -166,7 +166,7 @@ async function httpJson(
   return { status: res.status, json: text ? JSON.parse(text) : {} };
 }
 
-async function bootLobby(dbPath: string) {
+async function bootLobby(dbPath: string, endpointOrigin: string) {
   const runtime = new JobServicesRuntime({
     dbPath,
     executor: createOpenAiCompatibleServiceExecutor(),
@@ -175,6 +175,14 @@ async function bootLobby(dbPath: string) {
     port: 0,
     store: new InMemoryLobbyStore(),
     jobServicesRuntime: runtime,
+    resolveJobServiceTrial: (owner, id) => {
+      const model = new Map([['jt_life_1', 'valid-v1'], ['jt_broken', 'broken-base-price'], ['jt_v2', 'valid-v2']]).get(id);
+      return owner === 'owner-did' && model ? {
+        workspaceKey: 'fixture', contract: buildSupplierQuoteJobDefinition(false),
+        runnerBinding: { kind: 'loopback-openai-runner', targetLabel: 'Controlled Runner', endpointOrigin },
+        model: { provider: 'loopback', model },
+      } : null;
+    },
     resolveJobServiceOwner: (req) => (req.headers['x-test-owner'] === 'owner-did' ? 'owner-did' : null),
   });
   return { runtime, server, url: `http://127.0.0.1:${server.port}` };
@@ -187,7 +195,7 @@ async function main(): Promise<void> {
   const runner = await startControlledRunner();
   const ownerHeaders = { 'x-test-owner': 'owner-did' };
 
-  let inst = await bootLobby(dbPath);
+  let inst = await bootLobby(dbPath, runner.origin);
   try {
     const contract = buildSupplierQuoteJobDefinition(false);
     const created = await httpJson(`${inst.url}/api/v1/job-services`, 'POST', ownerHeaders, {
@@ -215,8 +223,7 @@ async function main(): Promise<void> {
 
     await check('Broken candidate (cheapest base price) fails validation & blocks promotion while rev1 keeps serving', async () => {
       const badStaged = await httpJson(`${inst.url}/api/v1/job-services/${serviceId}/revisions`, 'POST', ownerHeaders, {
-        contract,
-        model: { provider: 'loopback', model: 'broken-base-price' },
+        sourceTrialId: 'jt_broken',
       });
       assert.equal(badStaged.status, 201);
       const badRevId = badStaged.json.revision.revisionId as string;
@@ -242,13 +249,15 @@ async function main(): Promise<void> {
     let rev2Id = '';
     await check('In-flight request on rev1 stays pinned through promotion to rev2 AND rollback back to rev1', async () => {
       const stagedV2 = await httpJson(`${inst.url}/api/v1/job-services/${serviceId}/revisions`, 'POST', ownerHeaders, {
-        contract,
-        model: { provider: 'loopback', model: 'valid-v2', modelRevision: `sha256:${'2'.repeat(64)}` },
+        sourceTrialId: 'jt_v2',
       });
       rev2Id = stagedV2.json.revision.revisionId as string;
       const valV2 = await httpJson(`${inst.url}/api/v1/job-services/${serviceId}/revisions/${rev2Id}/validate`, 'POST', ownerHeaders, {});
       assert.equal(valV2.json.ok, true);
 
+      const premature = await httpJson(inst.url + '/api/v1/job-services/' + serviceId + '/rollback', 'POST',
+        ownerHeaders, { targetRevisionId: rev2Id });
+      assert.equal(premature.status, 409, 'a validated candidate has never been active');
       // Start delayed in-flight call on rev1
       runner.holdNext = true;
       const inFlightPromise = httpJson(`${inst.url}/api/v1/job-services/${serviceId}/invoke`, 'POST', cHeaders, {
@@ -295,7 +304,7 @@ async function main(): Promise<void> {
 
       await inst.server.close();
       inst.runtime.close();
-      inst = await bootLobby(dbPath);
+      inst = await bootLobby(dbPath, runner.origin);
 
       const callsBefore = runner.callCount();
       const replay = await httpJson(`${inst.url}/api/v1/job-services/${serviceId}/invoke`, 'POST', cHeaders, {
@@ -319,7 +328,7 @@ async function main(): Promise<void> {
 
       await inst.server.close();
       inst.runtime.close();
-      inst = await bootLobby(dbPath);
+      inst = await bootLobby(dbPath, runner.origin);
 
       const callsBefore = runner.callCount();
       const retry = await httpJson(`${inst.url}/api/v1/job-services/${serviceId}/invoke`, 'POST', cHeaders, {
@@ -379,6 +388,33 @@ async function main(): Promise<void> {
       assert.equal(metrics.json.metrics.failedCount, 1);
       assert.equal(metrics.json.metrics.creatorInterventions, 3, 'rollback + reconcile + pause');
       assert.equal(typeof metrics.json.metrics.timeToFirstExternalUseMs, 'number');
+    });
+
+    await check('Revoked in-flight result is withheld while its measured usage is retained', async () => {
+      const root = inst.url + '/api/v1/job-services/' + serviceId;
+      const issued = await httpJson(root + '/grants', 'POST', ownerHeaders, { callerId: 'late', scopes: ['form'] });
+      const headers = { Authorization: 'Bearer ' + issued.json.bearerToken };
+      const before = inst.runtime.getServiceMetrics(serviceId, 'owner-did').dailySpendUsd;
+      runner.holdNext = true;
+      const started = runner.sawInFlight();
+      const pending = httpJson(root + '/invoke', 'POST', headers, {
+        idempotencyKey: 'revoked-during-execution', input: DEFAULT_SUPPLIER_QUOTE_INPUT,
+      });
+      try {
+        await Promise.race([started, pending.then(r => { throw new Error('Expected held call, got ' + r.status); })]);
+        const revoked = await httpJson(root + '/grants/' + issued.json.grant.grantId + '/revoke', 'POST', ownerHeaders, {});
+        assert.equal(revoked.status, 200);
+      } finally {
+        runner.releaseHeld();
+      }
+      const result = await pending;
+      assert.equal(result.status, 403);
+      assert.equal(result.json.invocation, undefined);
+      const [row] = inst.runtime.listInvocations(serviceId, 'late');
+      assert.equal(row.status, 'failed');
+      assert.equal(row.redactedOutput, undefined);
+      assert.equal(row.costUsd, 0.02);
+      assert.ok(Math.abs(inst.runtime.getServiceMetrics(serviceId, 'owner-did').dailySpendUsd - before - 0.02) < 1e-9);
     });
   } finally {
     await inst.server.close();
