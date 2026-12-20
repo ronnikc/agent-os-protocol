@@ -113,6 +113,28 @@ export interface PersistedJobTrialRecord {
   updatedAt: string;
 }
 
+function withheld(selection: JobTrialSelectionResult, rationale: string): JobTrialSelectionResult {
+  return { ...selection, decision: 'pause_for_review', winner: null, qualifiesForRouting: false, rationale };
+}
+
+/** Only consume records returned by getRun, which refreshes contract and verifier freshness. */
+export function isActionableTrial(rec: PersistedJobTrialRecord): boolean {
+  const { selection, contract } = rec;
+  const winner = selection.winner;
+  if (rec.status !== 'completed' || rec.executionMode !== 'measured' ||
+      selection.executionMode !== 'measured' || selection.stale || !selection.qualifiesForRouting ||
+      selection.jobDefinitionSha256 !== contract.contentSha256 ||
+      selection.inputSnapshotSha256 !== rec.inputSnapshotSha256 ||
+      selection.decision !== 'recommend' || !winner) return false;
+  const matches = selection.candidates.filter((c) => c.candidateId === winner.candidateId);
+  const candidate = matches[0];
+  return matches.length === 1 && candidate.eligible && candidate.provider === winner.provider &&
+    candidate.model === winner.model && candidate.requiredChecksTotal > 0 &&
+    candidate.requiredChecksPassed === candidate.requiredChecksTotal &&
+    contract.checks.filter((c) => c.required).every((required) =>
+      candidate.checks.some((check) => check.id === required.id && check.required && check.passed));
+}
+
 export interface JobTrialRegressionCase {
   regressionId: string;
   trialId: string;
@@ -894,7 +916,7 @@ export class JobTrialsService {
         inputSnapshotSha256: snapshot.inputSha256,
         redactedInputPreview: redactedInput,
         rankingOrder,
-        selection,
+        selection: status === 'completed' ? selection : withheld(selection, `Trial ${status}. Re-run before using these results.`),
         totalCostUsd,
         payback: computeJobTrialPaybackEstimate(totalCostUsd, params.savingsPerAcceptedReportUsd),
         policyChecks: preflight.policyResults.map(({ candidateId, destination, allowed, code, reason }) => ({
@@ -931,14 +953,13 @@ export class JobTrialsService {
   }
 
   cancelTrial(trialId: string, workspaceDir: string): PersistedJobTrialRecord {
-    const active = this.activeAborts.get(trialId);
-    if (active) active.abort();
     const rec = this.runs.get(trialId);
     if (!rec || !sameWorkspace(rec.workspaceDir, workspaceDir)) {
       throw new JobTrialsError('JOB_TRIAL_NOT_FOUND', `Job trial "${trialId}" not found in active workspace.`, 404);
     }
+    this.activeAborts.get(trialId)?.abort();
     rec.status = 'cancelled';
-    rec.selection = { ...rec.selection, qualifiesForRouting: false };
+    rec.selection = withheld(rec.selection, 'Trial cancelled.');
     rec.updatedAt = new Date().toISOString();
     this.saveState();
     return structuredClone(rec);
@@ -955,7 +976,7 @@ export class JobTrialsService {
     return {
       ...structuredClone(rec),
       selection: {
-        ...structuredClone(rec.selection),
+        ...withheld(structuredClone(rec.selection), 'Evidence is stale.'),
         stale: true,
         qualifiesForRouting: false,
       },
@@ -1014,6 +1035,9 @@ export class JobTrialsService {
     expectedJobDefinitionSha256?: string;
   }): { ok: true; proposal: EvidenceRoutingProposal } | { ok: false; code: string; error: string } {
     const rec = this.getRun(params.trialId, params.workspaceDir);
+    if (!isActionableTrial(rec)) {
+      return { ok: false, code: 'NON_MEASURED_OR_STALE_EVIDENCE', error: 'A completed, current measured trial with an eligible winner is required.' };
+    }
     const staleByContract =
       Boolean(params.expectedJobDefinitionSha256) &&
       params.expectedJobDefinitionSha256 !== rec.contract.contentSha256;

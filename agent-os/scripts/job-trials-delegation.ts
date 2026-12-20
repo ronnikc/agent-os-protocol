@@ -40,6 +40,7 @@ import {
 } from '@agent-os-protocol/protocol-core';
 import type { BackgroundAgentRunner } from '@agent-os/lobby-server';
 import {
+  isActionableTrial,
   JobTrialsError,
   normalizeTrialWorkspaceKey,
   type JobTrialsService,
@@ -234,13 +235,7 @@ export class JobTrialDelegationManager {
     }
 
     const trial = this.jobTrials.getRun(input.trialId, input.workspaceDir);
-    if (
-      trial.executionMode !== 'measured' ||
-      trial.status !== 'completed' ||
-      trial.selection.stale ||
-      trial.selection.decision !== 'recommend' ||
-      !trial.selection.winner
-    ) {
+    if (!isActionableTrial(trial) || !trial.selection.winner) {
       throw new JobTrialsError(
         'JOB_TRIAL_NOT_ELIGIBLE_FOR_DELEGATION',
         `Trial "${trial.trialId}" cannot be delegated (mode=${trial.executionMode}, status=${trial.status}, stale=${trial.selection.stale}, decision=${trial.selection.decision}). Only a fresh, completed, measured trial with a unique eligible winner can prepare a draft report.`,
@@ -368,7 +363,7 @@ export class JobTrialDelegationManager {
       }
       try {
         const trial = this.jobTrials.getRun(rec.trialId, rec.workspaceDir);
-        if (trial.selection.stale || trial.contract.contentSha256 !== rec.jobDefinitionSha256) {
+        if (!isActionableTrial(trial) || trial.contract.contentSha256 !== rec.jobDefinitionSha256) {
           return {
             ok: false,
             code: 'JOB_TRIAL_STALE',
@@ -397,7 +392,7 @@ export class JobTrialDelegationManager {
       );
     }
     const trial = this.jobTrials.getRun(rec.trialId, workspaceDir);
-    if (trial.selection.stale || trial.contract.contentSha256 !== rec.jobDefinitionSha256) {
+    if (!isActionableTrial(trial) || trial.contract.contentSha256 !== rec.jobDefinitionSha256) {
       throw new JobTrialsError(
         'JOB_TRIAL_STALE',
         'Job definition changed since the passing trial; re-run the trial before activating.',
@@ -519,7 +514,7 @@ export class JobTrialDelegationManager {
 
     // Re-check contract freshness against the original passing trial.
     const trial = this.jobTrials.getRun(rec.trialId, params.workspaceDir);
-    if (trial.selection.stale || trial.contract.contentSha256 !== rec.jobDefinitionSha256) {
+    if (!isActionableTrial(trial) || trial.contract.contentSha256 !== rec.jobDefinitionSha256) {
       const exc = this.recordException({
         delegation: rec,
         occurrenceKey,
@@ -610,6 +605,9 @@ export class JobTrialDelegationManager {
       return { ok: false, code: 'DELEGATION_REVOKED', error: exc.reason, exception: exc };
     }
 
+    if (!isActionableTrial(this.jobTrials.getRun(rec.trialId, params.workspaceDir))) {
+      return { ok: false, code: 'JOB_TRIAL_STALE', error: 'Source trial is no longer eligible.' };
+    }
     if (params.simulateIncomplete || !params.submission) {
       const exc = this.recordException({
         delegation: latest,
