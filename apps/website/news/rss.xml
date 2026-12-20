@@ -6,7 +6,22 @@
     <atom:link href="https://agent-os-protocol.com/news/rss.xml" rel="self" type="application/rss+xml" />
     <description>Release announcements and technical retrospectives for Agent OS Protocol (v1.0.0 onwards).</description>
     <language>en-us</language>
-    <lastBuildDate>Sun, 20 Dec 2026 12:00:00 GMT</lastBuildDate>
+    <lastBuildDate>Mon, 21 Dec 2026 12:00:00 GMT</lastBuildDate>
+    <item>
+      <title>Agent OS Protocol v5.7.0: Labor Market &amp; Model Provenance Foundations, Browse-Only Workbench Inspection &amp; 142×142×31 Catalog</title>
+      <link>https://agent-os-protocol.com/news/v5.7.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v5.7.0.html</guid>
+      <pubDate>Mon, 21 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v5.7.0 delivers Sprint 37.5.0 of Phase 37 (#701–#711): adds the offline SQLite WAL AgentLaborMarketCoordinator (multi-asset budget reservations across UTC rollover, Spend Control hard-limit denial, pre-payment criteriaHash timing, 5-observation settlement separation, M-of-N dispute arbitration, lost-response reconciliation, and x402-recovery-profile/v1-local), local_simulation hybrid Ed25519 + ML-DSA-65 model provenance cards with damaged-store preservation and separate signing vs local publication receipts, browse-only keyboard-paginated Workbench inspection (Specialists, Contracts, Model provenance cards), the symmetrical 142 × 142 × 31 catalog with SmartDispatch-142, and the retargeted Phase 37 plan (5.7.0 → 5.8.0 → 5.9.0 → 6.0.0). Live escrow, hiring mutations, measured Windows learning gains, and the v6.0.0 launch remain in v5.8.0–v6.0.0. Separating audited foundations (v5.7.0) from real-hardware Windows learning (v5.8.0), two-device commercial execution (v5.9.0), and the integrated v6.0.0 release ensures every enabled control matches verified evidence with zero premature live-escrow or launch claims.</description>
+      <category>v5.7.0</category>
+      <category>Labor Market</category>
+      <category>Model Provenance</category>
+      <category>ML-DSA-65</category>
+      <category>Spend Control</category>
+      <category>Workbench</category>
+      <category>142x142</category>
+      <category>Foundations</category>
+    </item>
     <item>
       <title>Agent OS Protocol v5.6.0: Reusable Agent Services, Contract-Generated Form &amp; Authenticated MCP Tool, Serialized Owner Budgets &amp; Controlled Rollback</title>
       <link>https://agent-os-protocol.com/news/v5.6.0.html</link>

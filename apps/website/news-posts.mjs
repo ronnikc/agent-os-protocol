@@ -9,6 +9,39 @@
 
 export const NEWS_POSTS = [
   {
+    version: '5.7.0',
+    slug: 'v5.7.0',
+    date: '2026-12-21',
+    phase: 'Sprint 37.5.0 — Agent Labor Market & Model Provenance Foundations (Browse-Only Inspection, Offline Coordinator, Local Simulated PQ Provenance & 142×142×31 Catalog)',
+    category: 'minor',
+    badge: 'Minor Release',
+    headline: 'Agent OS Protocol v5.7.0: Labor Market & Model Provenance Foundations, Browse-Only Workbench Inspection & 142×142×31 Catalog',
+    summary:
+      'v5.7.0 delivers Sprint 37.5.0 of Phase 37 (#701–#711): adds the offline SQLite WAL AgentLaborMarketCoordinator (multi-asset budget reservations across UTC rollover, Spend Control hard-limit denial, pre-payment criteriaHash timing, 5-observation settlement separation, M-of-N dispute arbitration, lost-response reconciliation, and x402-recovery-profile/v1-local), local_simulation hybrid Ed25519 + ML-DSA-65 model provenance cards with damaged-store preservation and separate signing vs local publication receipts, browse-only keyboard-paginated Workbench inspection (Specialists, Contracts, Model provenance cards), the symmetrical 142 × 142 × 31 catalog with SmartDispatch-142, and the retargeted Phase 37 plan (5.7.0 → 5.8.0 → 5.9.0 → 6.0.0). Live escrow, hiring mutations, measured Windows learning gains, and the v6.0.0 launch remain in v5.8.0–v6.0.0.',
+    whyItMatters:
+      'Separating audited foundations (v5.7.0) from real-hardware Windows learning (v5.8.0), two-device commercial execution (v5.9.0), and the integrated v6.0.0 release ensures every enabled control matches verified evidence with zero premature live-escrow or launch claims.',
+    highlights: [
+      {
+        title: 'Offline SQLite WAL Labor Market Coordinator (#701, #705, #709)',
+        body: 'Implements cross-connection budget reservations per (budgetId, network, assetId) and feeAssetId across UTC rollover, pinned USD valuation checks, child fee ceilings, AgentPassport v2 proof-backed reputation, JobDefinitionContract and jobServiceRef binding, pre-payment criteriaHash commitment pinning, unconditional browse_only and hard-limit denial, 5-observation settlement separation, M-of-N dispute arbitration, persisted pre-dispatch disposition claims, and x402-recovery-profile/v1-local.',
+      },
+      {
+        title: 'Local Simulated Hybrid Provenance Cards (#702, #704, #708)',
+        body: 'Adds LocalModelProvenanceCard v2 with mandatory Ed25519 + ML-DSA-65 cosignatures (PQ_DOWNGRADE_REJECTED if stripped), fail-closed private leak blocking (PROVENANCE_PRIVATE_DATA_LEAK), exact numeric preservation, damaged-store byte preservation (STORE_UNAVAILABLE), local_simulation scope binding, and separate signing vs local publication DecisionReceipts.',
+      },
+      {
+        title: 'Browse-Only Paginated Workbench Inspection (#707)',
+        body: 'Replaces partial write forms and placeholder controls with three independent, keyboard-paginated local GET views (Specialists, Contracts, Model provenance cards), explicit simulation, pending-reconciliation, and paused-retry labels, independent error isolation so a card error clears stale data without hiding contracts, and clear signature/measurement/publication disclaimers.',
+      },
+      {
+        title: '142 × 142 × 31 Catalog, Reliability Fixes & Scope Boundaries (#703, #706, #710, #711)',
+        body: 'Adds agent-labor-market-and-dispute-architect and autonomous-subhiring-reputation-and-escrow-disputes (0 violations, 0 drift; SmartDispatch-142 smoke 142/142, frozen unfamiliar in-scope 13/18 top-1 and 17/18 top-3), fixes Panel fixture port binding (#710) and publication alert first-boot wait (#711), and documents all boundaries clearly: browse-only UI, offline/simulated escrow only, local_simulation provenance only, RustSec RUSTSEC-2026-0620 optional verifier exception + 7 unmaintained warnings, and Draft #647 untouched.',
+      },
+    ],
+    verifyCmd: 'npm run verify-phase37-labor-market-core && npm run verify-phase37-labor-market-and-provenance && npm run verify-phase37-e2e',
+    tags: ['v5.7.0', 'Labor Market', 'Model Provenance', 'ML-DSA-65', 'Spend Control', 'Workbench', '142x142', 'Foundations'],
+  },
+  {
     version: '5.6.0',
     slug: 'v5.6.0',
     date: '2026-12-20',

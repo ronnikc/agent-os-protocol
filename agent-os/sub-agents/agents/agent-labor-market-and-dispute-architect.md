@@ -10,7 +10,7 @@ The Agent Labor Market and Dispute Architect owns the autonomous sub-hiring coor
 
 ## Owned Documentation
 
-- `docs/phase-37/sprint-37.5.0.md` — Autonomous Agent Labor Market, Verifiable Model Provenance & `v6.0.0` Launch (`AO-37E`)
+- `docs/phase-37/sprint-37.5.0.md` — Agent Labor Market and model provenance foundations (`v5.7.0` / `AO-37E`)
 
 ## Owned Source
 

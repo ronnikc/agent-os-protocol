@@ -3579,7 +3579,7 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
     return;
   }
 
-  // v6.0.0 / Sprint 37.5.0 — Autonomous Agent Labor Market & Model Provenance Cards
+  // v5.7.0 / Sprint 37.5.0 — Agent Labor Market & Model Provenance Cards (foundations)
   // Mounted BEFORE handleForgeRoutes so /api/forge/provenance/* is not caught by /api/forge/*.
   if (
     await handleLocalLaborMarketRoutes(wave2RouteCtx, {
