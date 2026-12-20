@@ -3,7 +3,7 @@
 
 /**
  * Local Panel HTTP routes for Autonomous Agent Labor Market & Verifiable Model Provenance Cards
- * (`agent-os/scripts/panel-routes/labor-market-routes.ts` — Sprint `37.5.0` / `v6.0.0` PR 2).
+ * (`agent-os/scripts/panel-routes/labor-market-routes.ts` — Sprint `37.5.0` / `v5.7.0`).
  *
  * Routes:
  *   - `/api/v1/labor-market/*`
@@ -61,6 +61,7 @@ export interface LocalLaborMarketRouteDeps {
   provenanceStore: ModelProvenanceStore;
   operator?: OperatorRequestCheck;
   trustedApproverKeys?: ReadonlyArray<KeyObject | string>;
+  getProvenanceApprovers?: () => ReadonlyArray<KeyObject | string>;
   /** Optional issuer signing keys; generated once per Panel process when unset. */
   issuerKeyPair?: { privateKey: KeyObject; publicKey: KeyObject };
   pqKeyPair?: PqKeyPairBytes;
@@ -194,7 +195,9 @@ export async function handleLocalLaborMarketRoutes(
             ? body.trustedPqKeyHashes.map(String)
             : undefined,
         });
-        sendJson(res, { ok: result.valid, ...result }, result.valid ? 200 : 400, req);
+        // Signature integrity does not establish generation or publication evidence.
+        const evidenceLevel = result.valid ? card.summary.evidenceLevel ?? 'unverified' : 'unverified';
+        sendJson(res, { ok: result.valid, ...result, evidenceLevel }, result.valid ? 200 : 400, req);
         return true;
       }
 
@@ -204,12 +207,17 @@ export async function handleLocalLaborMarketRoutes(
         }
         const body = await readJson();
         const summary = body.summary as ModelProvenanceSummaryPayload;
+        const trustedApproverKeys = deps.getProvenanceApprovers?.() ?? deps.trustedApproverKeys;
+        if (!trustedApproverKeys?.length) {
+          sendErr(ctx, 403, PROVENANCE_ERROR_CODES.SIGN_RECEIPT_INVALID, 'Configure a trusted local approver before signing.');
+          return true;
+        }
         const issuerKp = getIssuerKeyPair(deps);
         const pqKp = getPqKeyPair(deps);
         const card = await signModelProvenanceCard({
           summary,
           decisionReceipt: body.decisionReceipt as Parameters<typeof signModelProvenanceCard>[0]['decisionReceipt'],
-          trustedApproverKeys: deps.trustedApproverKeys,
+          trustedApproverKeys,
           issuerPrivateKey: issuerKp.privateKey,
           issuerPublicKey: issuerKp.publicKey,
           pq: {
@@ -234,10 +242,20 @@ export async function handleLocalLaborMarketRoutes(
           return true;
         }
         const body = await readJson();
+        const integrity = await verifyModelProvenanceCard(existing, { pqProvider });
+        if (!integrity.valid) {
+          sendErr(ctx, 409, integrity.code ?? PROVENANCE_ERROR_CODES.SIGNATURE_INVALID, 'The stored card could not be verified.');
+          return true;
+        }
+        const trustedApproverKeys = deps.getProvenanceApprovers?.() ?? deps.trustedApproverKeys;
+        if (!trustedApproverKeys?.length) {
+          sendErr(ctx, 403, PROVENANCE_ERROR_CODES.PUBLISH_RECEIPT_INVALID, 'Configure a trusted local approver before publishing.');
+          return true;
+        }
         const published = publishModelProvenanceCard({
           card: existing,
           publicationReceipt: body.publicationReceipt as Parameters<typeof publishModelProvenanceCard>[0]['publicationReceipt'],
-          trustedApproverKeys: deps.trustedApproverKeys,
+          trustedApproverKeys,
         });
         deps.provenanceStore.save(published);
         sendJson(res, { ok: true, card: published }, 200, req);
@@ -424,7 +442,7 @@ export async function handleLocalLaborMarketRoutes(
     if (err instanceof ModelProvenanceError) {
       const status = err.code === PROVENANCE_ERROR_CODES.CARD_NOT_FOUND
         ? 404
-        : err.code === PROVENANCE_ERROR_CODES.ALREADY_PUBLISHED
+        : err.code === PROVENANCE_ERROR_CODES.ALREADY_PUBLISHED || err.code === PROVENANCE_ERROR_CODES.CARD_CONFLICT
           ? 409
           : err.code === PROVENANCE_ERROR_CODES.STORE_UNAVAILABLE
             ? 503
