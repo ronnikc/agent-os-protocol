@@ -3,7 +3,7 @@
 
 # Phase 37 — Desktop Workbench Renaissance, Agent OS Forge, NOCA Isolation, Frontier+Local "Agent Feast" & `v6.0.0` (`AO-37A` – `AO-37E`)
 
-**Status:** Planning PR Draft (awaiting review & approval before implementation)
+**Status:** In delivery. Sprints [37.1.0](sprint-37.1.0.md) (`v5.1.0`), [37.2.0](sprint-37.2.0.md) (`v5.2.0`) and [37.3.0](sprint-37.3.0.md) (`v5.3.0`) are released; [37.4.0](sprint-37.4.0.md) is implemented, together with the fixes from the independent `v5.1.0`–`v5.3.0` release review, and awaits the `v5.4.0` pre-release review; [37.5.0](sprint-37.5.0.md) (`v6.0.0`) is still a planning draft. The automated gates pass in `npm run verify-all`; the hardware, installed-app and registry evidence that CI cannot produce is listed under [Remaining acceptance evidence](#remaining-acceptance-evidence).
 **Target Release Journey:** `v5.1.0` → `v5.2.0` → `v5.3.0` → `v5.4.0` → **`v6.0.0`** (5 focused releases)
 **Catalog Expansion:** `134 × 134 × 28` → **`142 × 142 × 31`** (+8 specialist agents, +8 bundled skills, +3 curated team presets)
 
@@ -20,6 +20,29 @@ Phase 37 follows one task through five releases. A developer reviews exactly wha
 | **[37.3.0](sprint-37.3.0.md)** | **`v5.3.0`** | `AO-37C` | **NOCA-Grade Zero-Credential Isolation & 3-Controller Computer-Use** | Raw API/GitHub/wallet credentials never enter agent sandboxes (`CredentialIsolatingProxy`, `:8090` router pattern); unified **Computer + Browser + Terminal** target controllers with Watch & Take Over + `DecisionReceipt`s; `Native` / `Codex` / `Lite` execution modes; pluggable NVIDIA NOCA / OpenShell adapter. |
 | **[37.4.0](sprint-37.4.0.md)** | **`v5.4.0`** | `AO-37D` | **Hybrid Frontier+Local "Agent Feast" Lobbies, Agentic Watercooler, Defensive Red/Blue Swarms & Formal Rewards** | Multi-machine, multi-model lobbies mixing frontier agents (Claude, Codex, Gemini, Antigravity, Astra, Fable, etc.) with local laptop/workstation agents — distilling eligible, explicitly authorized frontier reviews/rescues into local DPO/SFT training pairs; ambient signed **Watercooler** insight bus; scheduled Red/Blue `cbom` + `soc` swarms; property-based / Lean 4 / Z3 formal invariant verifiers emitting GRPO rewards. |
 | **[37.5.0](sprint-37.5.0.md)** | **`v6.0.0`** | `AO-37E` | **The Big Splash: Autonomous Agent Labor Market, Verifiable Model Provenance & `v6.0.0` Launch** | Autonomous agent-to-agent sub-hiring over `/marketplace/` & `/services/` (CIS-8004 reputation + owner-signed Spend Control + x402 payment + separately verified escrow + automated verification & signed disputes); hybrid-signed `LocalModelProvenanceCard` (`Open Protocol v2.0`); symmetrical **`142 × 142 × 31`** catalog (`SmartDispatch-142`); flagship `v6.0.0` release across Desktop, Web, Docker, npmjs, PyPI, crates.io, and Go. |
+
+
+## Delivery status
+
+| Sprint | Release | State | Where the evidence is |
+|---|---|---|---|
+| [37.1.0](sprint-37.1.0.md) | `v5.1.0` | Released; release-review fixes (permission-mode indicator, shared vs dedicated worktree, durable publication recovery) land in `v5.4.0` | [Sprint 37.1.0 status note](sprint-37.1.0.md#status-after-the-v510v530-release-review) · `verify-phase37-workbench`, `-workbench-publish`, `-workbench-recovery` |
+| [37.2.0](sprint-37.2.0.md) | `v5.2.0` | Released; release-review fixes (explicit notebook candidate import, per-completion GRPO reward) land in `v5.4.0` | [Sprint 37.2.0 implementation status](sprint-37.2.0.md#implementation-status-v520-candidate) · `verify-phase37-forge-*`, `-forge-import`, `test-forge-worker` |
+| [37.3.0](sprint-37.3.0.md) | `v5.3.0` | Released; release-review fixes (per-action Live Viewport fields, capability descriptor, valid Take Over benchmark) land in `v5.4.0` | [Sprint 37.3.0 implementation status](sprint-37.3.0.md#implementation-status) · `verify-phase37-noca-*`, `-controller-drivers`, `-controller-capabilities`, [Benchmarks](../benchmarks.md#controller-take-over-latency-npm-run-benchmark-takeover) |
+| [37.4.0](sprint-37.4.0.md) | `v5.4.0` | Implemented; awaiting pre-release review. Release orchestration is rebuilt (`verify-release-workflows`) | [Sprint 37.4.0 implementation status](sprint-37.4.0.md#implementation-status) |
+| [37.5.0](sprint-37.5.0.md) | `v6.0.0` | Planning draft | — |
+
+## Remaining acceptance evidence
+
+These items need real hardware, an installed build or access to the release registries, so the maintainer must record them; CI and the container-based suites cannot produce them. Until each is recorded, the UI and release notes keep the current support labels.
+
+| Item | Sprint | What to record | How |
+|---|---|---|---|
+| Windows Take Over benchmark re-run | 37.3.0 / 37.4.0 | Local suspension, last permitted dispatch and remote acknowledgement on the named host (`win32/x64 10.0.26300`, Ryzen 5 5600H, Node.js `v24.14.0`) in a graphical session, so the computer row is measured through the native OS bridge | `npm run benchmark-takeover -- --validate`, then `--iterations 200 --report-only` with and without `--no-race`; paste the tables into [Benchmarks](../benchmarks.md#windows-host-re-run-maintainer-action-required) |
+| GPU training evidence | 37.2.0 / 37.4.0 | Completed step, checkpoint, reload, inference, cancellation and memory exhaustion on Radeon 8060S (Windows and Linux), CUDA and Apple Silicon MLX; local DPO / ORPO / GRPO with `trl`; one Colab or Kaggle notebook run imported back with `agent-os forge import` | `agent-os forge train …`, then `agent-os forge gpu-evidence --run <runId> --out evidence.json` (`gpuRunVerified: true`); see [Sprint 37.2.0](sprint-37.2.0.md#release-evidence) |
+| Installed-app measurements | 37.1.0 | The installed desktop app offline on Windows, macOS and Linux: fonts, icons, shell availability, strict script CSP and `?legacy=1` recovery. The legacy Panel stays the default until these pass | Installed builds from the release workflow; see [Sprint 37.1.0](sprint-37.1.0.md#release-evidence) |
+| 500-message UI measurements | 37.1.0 | p95 input-to-next-paint below 50 ms for palette open, thread selection and hunk expansion on a 500-message fixture, with the reference machine, build, warm-up and sample count | Record in [Benchmarks](../benchmarks.md) |
+| GHCR and crate backfill | Release pipeline | `ghcr.io/ronnikc/agent-os-protocol-lobby` and `…/agent-os-concordium-identity-bridge` at `v5.1.0`, `v5.2.0` and `v5.3.0` (today only `:latest` = `v5.0.1` exists), and `agent-os-protocol-bridge-X.Y.Z.crate` attached to each of those GitHub releases | After the release-pipeline change is on `main`, follow "Backfilling images and release assets" in [`RELEASING.md`](../../RELEASING.md); `release-plan.mjs verify-release` must then pass 20/20 per tag |
 
 ---
 
@@ -91,16 +114,17 @@ Every specialist and bundled skill is designed to let a local developer harness 
 
 ---
 
-## Planned Verification Gates
+## Verification Gates
 
 ```bash
 # Sprint spec Gate -2 structural lint (active now for planning PR)
 bash agent-os/scripts/lint-sprint-spec.sh docs/phase-37/sprint-37.*.0.md
 
-# Planned runtime verification suites (wired into npm run verify-all as each sprint lands)
+# Runtime verification suites (wired into npm run verify-all; verify-phase37-e2e is still planned)
 npm run verify-phase37-workbench          # 37.1.0 (AO-37A)
 npm run verify-phase37-forge              # 37.2.0 (AO-37B)
 npm run verify-phase37-noca-isolation     # 37.3.0 (AO-37C)
 npm run verify-phase37-feast-and-swarms   # 37.4.0 (AO-37D)
+npm run verify-release-workflows          # release pipeline (all releases)
 npm run verify-phase37-e2e                # 37.5.0 (AO-37E / v6.0.0)
 ```

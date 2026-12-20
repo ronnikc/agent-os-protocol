@@ -207,8 +207,9 @@ only constrain browsers. The Panel therefore sets **no operator cookie at all**.
 2. **A trusted-signer DecisionReceipt bound to a fresh server nonce.** `POST
    /api/controllers/operator/nonce` returns a single-use nonce (5 minute TTL; readable by anyone on
    loopback, it authorizes nothing). Issuance is rate limited per client (token bucket: burst 20,
-   then one every 2 seconds) and the live-nonce store (1024) is never evicted to make room: when
-   either limit is hit the answer is `429 OPERATOR_NONCE_RATE_LIMITED` with `Retry-After`, so a local
+   then one every 2 seconds; every loopback address, `127/8`, `::1` and `::ffff:127.x`, counts as one
+   client) under a global bucket (burst 60, then one per second), and the live-nonce store (1024) is
+   never evicted to make room: when either limit is hit the answer is `429 OPERATOR_NONCE_RATE_LIMITED` with `Retry-After`, so a local
    process cannot flush the nonce a human is about to sign. The receipt's `payload.request_id` must be
    that nonce and its `terms_digest` must equal `sha256("agent-os-controller-operator-auth-v2:" +
    canonicalJson({action, sessionId, nonce, confirmationId?, requestDigest?}))` where `action` is
@@ -229,6 +230,17 @@ CONTROLLER_ALLOWLIST_RATE_LIMITED`). In the per-session audit ring (2000 entries
 entries live in their own bounded share (at most 100) and are always evicted first; session
 lifecycle entries (start, take over, hand back, kill, Lite confirm, connectivity) are evicted only
 after every controller step.
+
+**Refused dispatches cannot flood the audit trail.** A refused dispatch is never recorded as a
+session lifecycle entry, and a missing or invalid controller is audited as `unknown`. Refusals of
+requests that carry no valid grant form their own internal class (the tag is not shown in replay),
+capped at 100 entries; refusals that carry a grant have their own share (a quarter of the ring). Eviction removes the
+oldest entries of the noisiest class first. Grant-less refused dispatches are also rate limited per
+session (burst 30, then 2 per second): past that they get `429 CONTROLLER_DISPATCH_RATE_LIMITED` with
+`Retry-After`, nothing is audited, and the suppressed count is folded into the next audited refusal.
+Grant-bearing refusals are never rate limited, so an agent always sees the real policy code. In the
+suite, 10,000 bogus dispatches produce about 30 audited refusals; `session_started` and the agent's
+real steps survive.
 
 **Desktop app.** The Tauri shell already reads the private sidecar stdout pipe for the
 `AGENT_OS_READY` handshake. In desktop mode the Panel puts the pairing code there
@@ -251,7 +263,94 @@ isolation (a separate user, container or the OS sandbox) when that matters. A pr
 signal the Panel can supersede an unused code with `SIGUSR2` at most once per 30 seconds (denial of
 service of an unused link only; it cannot read the new code unless it can already read the terminal,
 and it never unpairs a paired browser). A local process can also exhaust the nonce and narrowing
-rate limits (denial of service of the receipt path, never a bypass).
+rate limits (denial of service of the receipt path, never a bypass). A paired operator's requests
+bypass the nonce buckets and have 64 reserved live-nonce slots, so the human is never locked out.
+
+## Owner consent and the wallet vault: the paired operator (Sprint 37.4.0)
+
+The same operator factor now gates every Panel route that **grants consent or approves something**,
+because an agent on loopback could otherwise approve its own request. The review's example chain was:
+issue a Forge capture grant, attest provider terms, capture a pair as `human-review`, materialize it
+as a dataset and permit it for training; or prepare a wallet signature and approve its own spend
+ticket while the vault was unlocked. `refuseWithoutOperator` in
+`agent-os/scripts/panel-routes/operator-auth.ts` answers `403 CONTROLLER_OPERATOR_TOKEN_REQUIRED`
+unless the request carries the paired `X-Agent-OS-Operator-Session` header with a loopback `Host` and
+a same-origin `Origin`, and fails closed when no authority is wired. The strict-body checks, the
+invalid-JSON / body-too-large sentinels and the cross-origin guard run before it.
+
+- **Consent routes.** Forge grants (`POST /api/forge/permissions`), dataset permits, grant revoke
+  with `withdrawData: true` (it deletes captured data) and turning capture on; the Feast routing
+  policy (any write), provider-terms attestation, `human-review` captures, distillation materialize
+  and export; Red/Blue finding review (an approved finding becomes training-eligible); unified
+  approval decisions; lobby request decisions that sign a DecisionReceipt (after the
+  `VOICE_CANNOT_SIGN` guard); Workbench execution grants; loop checkpoint decisions; and FinOps policy
+  changes (`action: 'evaluate'` stays open).
+- **Wallet vault.** `POST /api/wallet/sign/prepare` mints the `confirmationToken` that every vault
+  signature needs (messages, decision receipts, agent mints, spend-ticket approvals), so it is the
+  wallet's single consent chokepoint. It is gated, as are spend-ticket approval, `keychain/export-key`
+  (its `X-Agent-OS-Desktop: 1` header is forgeable by any local process) and every route that
+  replaces, recovers, unlocks, exports or re-points the vault: `create` (which used to overwrite an
+  existing vault without a check), `import`, `recover`, `unlock`, `unlock-with-key`, `export-backup`,
+  `network`, `signer-preference`, account derive and select, WalletConnect pair and connect,
+  identity start and complete, `account/deploy`, `faucet`, passkey bind, export-recovery, recover and
+  rotate, `cwp/link`, `linked-wallets/add`, `agents/lock`, `agents/mint-batch`, and `agents/drain` to
+  any destination other than the session owner.
+- **What stays open.** Routes that only narrow or read: status reads, wallet `lock`, agent
+  freeze and revoke, a drain to the owner, WalletConnect disconnect, removing a linked wallet, spend
+  ticket `reject`, capture off, grant revoke without data withdrawal and provider-terms `revoke`.
+  Agent-facing routes bounded by operator-set policy also stay open: `POST /api/feast/escalate`
+  (bounded by the routing policy, the FinOps budget and the cost floor), `POST
+  /api/feast/local-outcome` (can only escalate within the policy) and `agents/spend` (a proposal under
+  the agent's mandate). Forge promotion, freeze and rollback already need a trusted-signer
+  DecisionReceipt.
+- **Clients.** The legacy Panel's `fetchJson` / `postJson` and the Workbench send the header on
+  relative same-origin requests only and turn a `403` into "open the pairing link". Terminal tools have
+  no operator session: `agent-os forge grant revoke --withdraw-data` points to Forge Studio.
+
+**Limitations.** This closes the HTTP and browser paths an agent can reach without file access (for
+example from a sandboxed command or a network-only tool). It does not protect against an unsandboxed
+process running as the same OS user, which can edit the Panel's state files, run `forge-cli dataset
+permit` / `grant issue` (they write the stores directly) or read the browser profile. A Workbench
+thread's `permissionMode` at creation and Forge candidate import are loopback-guarded, not
+operator-gated.
+
+## Legacy Panel content security policy (Sprint 37.4.0)
+
+Agent-controlled text (agent names, message bodies, task and request fields) is shown in the legacy
+Panel, and the operator secret lives in that origin's `localStorage`. A stored XSS there would hand the
+secret to an agent, so the Panel no longer relies on escaping alone.
+
+- **CSP on every response.** `buildPanelContentSecurityPolicy`
+  (`packages/protocol-core/src/runtime-paths.ts`) serves the legacy Panel and the Workbench with
+  `default-src 'self'`, `script-src 'self'`, `script-src-attr 'none'` (no `unsafe-inline`,
+  `unsafe-eval` or CDN), `connect-src 'self'` plus `ws://` on loopback for the Panel port (the legacy
+  page also for the relay port), `img-src 'self' data: blob:`, `font-src 'self'`, `worker-src
+  'self'`, `frame-src 'none'`, `object-src 'none'`, `base-uri 'none'`, `frame-ancestors 'none'` and
+  `form-action 'self'` (the legacy page adds GitHub's App-manifest URL). Every response also has
+  `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`.
+- **No inline code.** The inline bootstrap moved to `agent-os-panel/main.js`, the 32 inline `on*=`
+  handlers became one delegated `data-ui-action` handler, the GitHub manifest popup is built with DOM
+  APIs instead of `document.write`, and Google Fonts and the unused vendored `marked.umd.js` were
+  removed.
+- **Escaping.** `escapeHtml` escapes `& < > " '`, so it is safe in text and quoted attributes; links
+  go through `safeHttpUrl` (absolute http(s) only); markdown rendering scheme-checks and re-escapes
+  hrefs and adds `rel="noopener noreferrer"`. The messages, tasks, requests, lobby, agents, sprint and
+  Gantt views escape agent-controlled values.
+- **Server side.** Lobby message types are an enum (`LOBBY_MESSAGE_TYPES`), refused otherwise on the
+  coordinator, the lobby REST API and Panel `POST /api/messages`. An unhandled Panel error becomes a
+  JSON `500 PANEL_INTERNAL_ERROR` (only the method and path are logged), so a malformed body such as
+  JSON `null` no longer takes the Panel down.
+- **Hosted `/panel/`.** Its config is the external `/panel/__hosted-config.js`. The hosted CSP also
+  allows `https://esm.sh` scripts (the in-browser Agent ID mint SDK) and `https:` / `wss:`
+  connections; the hosted lobby holds no operator secret. On the local Panel the esm.sh mint is
+  refused (`LOCAL_CSP_MINT_ERROR`) in favour of the embedded wallet route.
+
+**Limitations.** `style-src` keeps `'unsafe-inline'`: the legacy Panel has thousands of inline
+`style=` attributes. Inline styles cannot run script under this policy, and `connect-src` / `img-src`
+block third-party hosts, but CSS-only UI redressing remains possible. The escaping audit covered the
+views that show agent-controlled data; the CSP is the primary barrier. `verify-phase37-panel-csp-xss`
+drives Chromium through every tab with hostile agent names and content when Playwright is available
+and skips that part, saying why, when it is not.
 
 ## Browser controller (CDP) origin allowlist — what it governs (Sprint 37.4.0)
 
@@ -318,8 +417,12 @@ Docker backend was tested with a fake CLI, not a real daemon.
 
 - **Connection test.** `POST /api/providers/test-connection` releases an env BYOK key
   (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `XAI_API_KEY`) only to the provider's
-  default origin, the origin of the operator's own `<PROVIDER>_BASE_URL` (https, or loopback), or a
-  loopback endpoint for local presets. Any other `baseUrl`, or one with userinfo, needs a key typed
+  default origin or the origin of the operator's own `<PROVIDER>_BASE_URL` (https, or loopback). The
+  local presets are not "any loopback port": `UNSLOTH_AUTH_TOKEN` and the other local-preset env
+  tokens go only to the preset's default port or its `UNSLOTH_` / `OLLAMA_` / `LMSTUDIO_BASE_URL`, so
+  an agent listening on `127.0.0.1:<its port>` cannot collect them
+  (`providerEnvKeyAllowedFor` in `packages/protocol-core/src/machine-setup.ts`). Any other `baseUrl`,
+  or one with userinfo, needs a key typed
   into that request (`400 PROVIDER_ENV_KEY_DESTINATION_DENIED`), so a page or process on loopback
   cannot point the test at its own server and collect the key. Unknown providers and cloud metadata
   hosts are refused without a request, and the key is scrubbed from error text.
@@ -337,6 +440,9 @@ Docker backend was tested with a fake CLI, not a real daemon.
   or any session that declares a `provider`, to an origin outside that provider's allowlist
   (`api.x.ai`, `api.anthropic.com`, `generativelanguage.googleapis.com`, `api.openai.com`, plus
   `additionalProviderOrigins`): `403 SANDBOX_PROVIDER_ORIGIN_DENIED`, audited without the key.
+- **GitHub token.** The Workbench's PR step sends `GH_TOKEN` (or `gh auth token`) only to
+  `https://api.github.com` or the operator's `AGENT_OS_GITHUB_API_URL`, which must be https (or http on
+  loopback) without credentials, query or fragment; anything else is ignored with a warning.
 
 **Limitations.** The operator's configured `<PROVIDER>_BASE_URL` is trusted like the runtime trusts
 it. The DNS check for an opted-in custom xAI gateway is resolve-then-connect (TLS to that hostname
@@ -361,6 +467,14 @@ because gateways share that key shape.
   afterwards, and kept when the call fails or reports no usage. NaN, negative or non-finite costs
   pause the task. Stall counts are kept by the server; a client `retriesSoFar` cannot trigger an
   escalation.
+- **Workstation Bridge executor.** A relay started with `AGENT_OS_BRIDGE_NODE_ID` executes only
+  proposals that are `locally_approved` by the target workstation's owner, whose verifier verdict
+  passed when one is required, and whose title, description and files pass a local secret re-scan.
+  It records the proposal as started before running it (at most once; a run interrupted by a restart
+  is reported failed, never re-run), and redacts and caps the reported result at 16 KB. It needs the
+  owner's lobby session token in the relay env, runs on the relay's own runtime in its `--cwd`, and
+  does not apply the proposal's `files` list as a sandbox scope: the runtime's own permission and
+  sandbox rules apply.
 - **Keys stay local.** The Panel sends frontier requests with a fresh provider instance, an
   https-or-loopback guard and `redirect: 'error'`, and redacts secrets before sending. The Swarm
   lobby holds no keys: a "frontier" node is assigned to a connected agent that claims
@@ -370,7 +484,9 @@ because gateways share that key shape.
 can under-report usage (never below the reservation when nothing is reported) or claim roles it
 cannot perform; the per-task reservation and the owner's caps bound the damage. A frontier-tier
 agent sees the task as any lobby member does, so `redacted-frontier` cannot hide what the Boss wrote.
-Pricing is a configured table, not a live feed. The standalone lobby's dispatch ledger is in memory.
+Pricing is a configured table, not a live feed. The dispatch ledgers persist (the standalone lobby in
+`AGENT_OS_LOBBY_FEAST_STATE_FILE`, the Panel in `feast-state.json`) and are strictly re-validated on
+load (record shape, digests, a 7-day TTL, no duplicates), and restored records never re-debit spend.
 
 ## Teacher-student distillation integrity (Sprint 37.4.0)
 
@@ -405,9 +521,12 @@ succeed. Pairs stored in the old workspace file are ignored, not migrated.
   is read only from T's private pipe and needs a matching nonce, `tests > 0` and `ran == tests`, so
   patching `unittest`, reading frames or overriding `__eq__` inside M cannot forge a pass. By default
   T and M run in separate `bwrap` jails (`AGENT_OS_FORGE_CODE_VERIFIER_SANDBOX=rlimits` is an opt-in:
-  T and the worker are non-dumpable and, as root, M drops to uid 65534). Every process gets
-  `RLIMIT_NPROC`, and a child-subreaper scope kills the whole tree, daemons included, on completion
-  or timeout.
+  T and the worker are non-dumpable and, as root, M drops to uid 65534; with `bwrap` as root M also
+  runs as uid 65534 when that uid can start the jail). Every process gets `RLIMIT_NPROC`. Each
+  verification runs under its own short-lived helper process that is the only child subreaper and
+  spawns nothing but T and M, so it can kill exactly that verification's tree, daemons included, on
+  completion or timeout, and the worker's other children survive. If the helper cannot start or does
+  not confirm a clean sweep, the score is refused with `verifier_unavailable`.
 - **Formal GRPO rewards** are scored by the Panel through a per-run loopback bridge (random port,
   32-byte bearer token, Host check, body cap, strict body, specs limited to the run's dataset). A
   missing solver fails the run as `verifier_unavailable`, never a zero reward.
@@ -415,16 +534,58 @@ succeed. Pairs stored in the old workspace file are ignored, not migrated.
   (argv only, a loopback port it allocated, scrubbed env) whose listening socket the OS attributes to
   that child (procfs on Linux, `lsof` on macOS, `Get-NetTCPConnection` / `netstat` on Windows) and
   whose served artifact re-digests to the candidate run. Evaluation calls the canonical
-  `http://127.0.0.1:<port>` and re-verifies identity before the report is stored (`409
-  FORGE_ENDPOINT_IDENTITY_CHANGED`). Without a proof the endpoint is `operator_attested`, which the
-  promotion gate refuses by default.
+  `http://127.0.0.1:<port>`, proves listener ownership again before and after every evaluation call
+  (on Linux every accepted server-side socket on the port must be the child's too, over `tcp` and
+  `tcp6`, so an `SO_REUSEPORT` co-listener is caught even after it drops its listener), and
+  re-verifies identity before the report is stored (`409 FORGE_ENDPOINT_IDENTITY_CHANGED`, no report).
+  Without a proof the endpoint is `operator_attested`, which the promotion gate refuses by default.
+  Live children are recorded one file per server in `<user-data>/forge/model-servers.ledger.d/`, so
+  Panels sharing a user-data directory never overwrite each other's entries.
 
 **Limitations.** In `rlimits` mode M has no filesystem isolation and, as the same uid, can kill the
 worker (aborting the run, forging nothing). Unit-test RPC has no callbacks into the test, no
 in-place mutation of passed lists and no `isinstance` against remote classes. A Panel killed with
 `SIGKILL` leaves its model servers running until the next boot reaps them from the ledger. The macOS
-and Windows port proofs were checked with canned output only, and `lsof` without root may not see
-another user's wildcard listener.
+and Windows port proofs were checked with canned output only, check listeners but not accepted
+connections, and `lsof` without root may not see another user's wildcard listener. A co-listener that
+binds and leaves within a single evaluation call (plus up to 250 ms on macOS/Windows) is not seen. In
+`rlimits` mode a non-root solution can kill its scope helper: the run fails closed, but daemons it
+started before that are not reaped.
+
+## Forge imported candidates (Sprint 37.4.0)
+
+A notebook-trained adapter comes back through an explicit import (`agent-os forge import`,
+`POST /api/forge/imports`), never by copying files into the Forge directory.
+
+- **Copy, do not trust the folder.** The source must be an absolute path to a real directory (a
+  symlink or junction root is refused). Symlinks inside it, hard links, paths that resolve outside it
+  (`FORGE_IMPORT_PATH_ESCAPE`), special files, unsafe names and pickle formats (`.bin`, `.pt`,
+  `.pth`, `.pkl`, `.pickle`, `.ckpt`, `.joblib`) are refused. Size, file count and depth are capped
+  (`AGENT_OS_FORGE_IMPORT_MAX_BYTES`, default 8 GiB; `AGENT_OS_FORGE_IMPORT_MAX_FILES`, default 256;
+  depth 6; `413 FORGE_IMPORT_TOO_LARGE`). Each file is opened with `O_NOFOLLOW`, its inode, device and
+  size are checked, it is hashed while copying, written with `wx` / `0600` and verified afterwards; a
+  partial copy is removed. `adapter_config.json` and a structurally valid `adapter_model.safetensors`
+  are required.
+- **Provenance is checked, not asserted.** The record keeps the notebook export (file name, SHA-256,
+  target, mode, recipe), the base model, the dataset id and manifest digest (re-verified on disk), the
+  importer and the time. A synthetic notebook, another dataset or digest, or another base model (in
+  the notebook or in `adapter_config.json`) is `409 FORGE_IMPORT_PROVENANCE_MISMATCH`. The record is
+  sealed by a digest (`FORGE_IMPORT_RECORD_TAMPERED`).
+- **Changed bytes invalidate everything.** The stored files are re-hashed before serving,
+  requalification, evaluation (before and after the suite) and promotion. Any change, addition or
+  removal invalidates the candidate permanently (`409 FORGE_IMPORT_ARTIFACT_CHANGED`, then
+  `FORGE_IMPORT_INVALIDATED`), because every earlier result was for other bytes. Re-hashing reads in
+  chunks that yield to the event loop, so a multi-GB adapter cannot stall Take Over or the kill
+  switch.
+- **Same gates as a local run.** Under the default `verified_required` policy, requalification needs
+  a Panel-managed server serving exactly the imported digest (`409 FORGE_IMPORT_ENDPOINT_UNVERIFIED`),
+  evaluation needs that requalification, promotion needs the candidate's own evaluation of the current
+  digest, and the signed promotion gate is unchanged.
+
+**Limitations.** The import routes are loopback-guarded and refused on hosted surfaces but not
+operator-gated: any local process can import (it only copies files into Forge storage; promotion still
+needs a trusted-signer receipt). The importer is the OS account running the Panel, not an
+authenticated identity.
 
 ## Formal invariant verifier (Sprint 37.4.0)
 
