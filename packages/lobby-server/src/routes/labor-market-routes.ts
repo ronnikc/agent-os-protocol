@@ -3,7 +3,7 @@
 
 /**
  * Lobby HTTP routes for the Autonomous Agent Labor Market
- * (`packages/lobby-server/src/routes/labor-market-routes.ts` — Sprint `37.5.0` / `v6.0.0` PR 2).
+ * (`packages/lobby-server/src/routes/labor-market-routes.ts` — Sprint `37.5.0` / `v5.7.0`).
  *
  * Endpoints:
  *   GET  /api/v1/labor-market/specialists
@@ -43,6 +43,7 @@ export interface LaborMarketRouteDeps {
   readBody: (req: IncomingMessage) => Promise<Record<string, unknown>>;
   json: (data: unknown, status?: number) => void;
   resolveOwnerId: (req: IncomingMessage) => string | null;
+  resolveSimulationWorkspace?: (principalDid: string, contractId: string) => string | null;
 }
 
 function matchPath(pattern: string, path: string): Record<string, string> | null {
@@ -123,16 +124,27 @@ export async function handleLaborMarketRoutes(deps: LaborMarketRouteDeps): Promi
       return true;
     }
 
+    // Public specialist discovery conveys no rights over a private agreement.
+    const ownerId = resolveOwnerId(req)?.trim();
+    if (!ownerId) {
+      sendErr(json, 401, 'LABOR_AUTH_REQUIRED', 'Authentication is required for this Labor Market operation.');
+      return true;
+    }
+    const owned = (id: string) => {
+      const record = coordinator.getContract(id);
+      return record?.terms.principalDid === ownerId ? record : null;
+    };
+    const notFound = () => {
+      sendErr(json, 404, LABOR_MARKET_ERROR_CODES.CONTRACT_NOT_FOUND, 'Contract not found.');
+      return true;
+    };
+
     if (method === 'GET' && path === '/api/v1/labor-market/contracts') {
-      const ownerId = resolveOwnerId(req);
-      if (!ownerId) {
-        sendErr(json, 401, 'LABOR_AUTH_REQUIRED', 'Authentication is required to list labor-market contracts.');
-        return true;
-      }
       const page = Number(url.searchParams.get('page') ?? '1');
       const pageSize = Number(url.searchParams.get('pageSize') ?? url.searchParams.get('page_size') ?? '20');
       const status = (url.searchParams.get('status') ?? undefined) as LaborContractStatus | undefined;
       const result = coordinator.listContracts({
+        principalDid: ownerId,
         budgetId: url.searchParams.get('budgetId') ?? undefined,
         status,
         page,
@@ -144,25 +156,26 @@ export async function handleLaborMarketRoutes(deps: LaborMarketRouteDeps): Promi
 
     const contractMatch = matchPath('/api/v1/labor-market/contracts/:id', path);
     if (method === 'GET' && contractMatch) {
-      const ownerId = resolveOwnerId(req);
-      if (!ownerId) {
-        sendErr(json, 401, 'LABOR_AUTH_REQUIRED', 'Authentication is required to inspect a labor-market contract.');
-        return true;
-      }
-      const contract = coordinator.getContract(contractMatch.id);
-      if (!contract) {
-        sendErr(json, 404, LABOR_MARKET_ERROR_CODES.CONTRACT_NOT_FOUND, `Contract "${contractMatch.id}" not found.`);
-        return true;
-      }
+      const contract = owned(contractMatch.id);
+      if (!contract) return notFound();
       json({ ok: true, contract });
       return true;
     }
 
-    // All mutations require authenticated owner/principal identity.
-    const ownerId = resolveOwnerId(req);
-    if (!ownerId) {
-      sendErr(json, 401, 'LABOR_AUTH_REQUIRED', 'Authentication is required for labor-market mutations.');
+    // A signed-in seller is not authority to launch a live rail. Write paths
+    // here exercise synthetic agreements with a server-selected workspace.
+    if (!deps.resolveSimulationWorkspace) {
+      sendErr(json, 403, 'LABOR_BROWSE_ONLY', 'This Lobby supports Labor Market inspection only.');
       return true;
+    }
+    const action = matchPath('/api/v1/labor-market/contracts/:id/:action', path);
+    if (action) {
+      const target = owned(action.id);
+      if (!target) return notFound();
+      if (target.terms.settlementMode !== 'simulated') {
+        sendErr(json, 409, LABOR_MARKET_ERROR_CODES.LIVE_TRANSPORT_UNAVAILABLE, 'Only simulated agreements can change here.');
+        return true;
+      }
     }
 
     const body = await readBody(req);
@@ -176,17 +189,27 @@ export async function handleLaborMarketRoutes(deps: LaborMarketRouteDeps): Promi
     }
 
     if (method === 'POST' && path === '/api/v1/labor-market/specialists') {
+      if (body.specialistDid !== ownerId) {
+        sendErr(json, 403, 'LABOR_OWNER_REQUIRED', 'Only the specialist can register its listing.');
+        return true;
+      }
       const specialist = await coordinator.registerSpecialist(body as unknown as RegisterSpecialistInput);
       json({ ok: true, specialist }, 201);
       return true;
     }
 
     if (method === 'POST' && path === '/api/v1/labor-market/commitments') {
+      const commitmentEvidenceId = String(body.commitmentEvidenceId ?? '');
+      const existing = coordinator.getCriteriaCommitment(commitmentEvidenceId);
+      if ((existing && existing.committedBy !== ownerId) || (body.committedBy !== undefined && body.committedBy !== ownerId)) {
+        sendErr(json, 403, 'LABOR_OWNER_REQUIRED', 'The commitment must identify its author.');
+        return true;
+      }
       const commitment = coordinator.registerCriteriaCommitment({
-        commitmentEvidenceId: String(body.commitmentEvidenceId ?? ''),
+        commitmentEvidenceId,
         criteriaHash: String(body.criteriaHash ?? ''),
         verifierContractSha256: String(body.verifierContractSha256 ?? ''),
-        committedBy: typeof body.committedBy === 'string' ? body.committedBy : ownerId,
+        committedBy: ownerId,
         committedAt: typeof body.committedAt === 'string' ? body.committedAt : new Date().toISOString(),
         evidenceRef: String(body.evidenceRef ?? ''),
       });
@@ -195,9 +218,19 @@ export async function handleLaborMarketRoutes(deps: LaborMarketRouteDeps): Promi
     }
 
     if (method === 'POST' && path === '/api/v1/labor-market/hire') {
+      if (body.principalDid !== undefined && body.principalDid !== ownerId) {
+        sendErr(json, 403, 'LABOR_OWNER_REQUIRED', 'Only the authenticated principal can propose its agreement.');
+        return true;
+      }
+      if (body.parentContractId !== undefined &&
+          (typeof body.parentContractId !== 'string' || !owned(body.parentContractId))) return notFound();
+      if (body.settlementMode !== 'simulated') {
+        sendErr(json, 409, LABOR_MARKET_ERROR_CODES.LIVE_TRANSPORT_UNAVAILABLE, 'Select an explicit simulation.');
+        return true;
+      }
       const hireInput: ProposeHireInput = {
         ...(body as unknown as ProposeHireInput),
-        principalDid: typeof body.principalDid === 'string' && body.principalDid.trim() ? body.principalDid.trim() : ownerId,
+        principalDid: ownerId,
         payerAvailableAssetAtomic: parseBigIntOpt(body.payerAvailableAssetAtomic),
         payerAvailableFeeAtomic:
           body.payerAvailableFeeAtomic !== undefined ? parseBigIntOpt(body.payerAvailableFeeAtomic) : undefined,
@@ -231,6 +264,11 @@ export async function handleLaborMarketRoutes(deps: LaborMarketRouteDeps): Promi
 
     const settleMatch = matchPath('/api/v1/labor-market/contracts/:id/verify-and-settle', path);
     if (method === 'POST' && settleMatch) {
+      const workspace = deps.resolveSimulationWorkspace(ownerId, settleMatch.id);
+      if (!workspace || (body.deliverableWorkspaceDir !== undefined && body.deliverableWorkspaceDir !== workspace)) {
+        sendErr(json, 403, 'LABOR_WORKSPACE_REQUIRED', 'An authorized simulation workspace is required.');
+        return true;
+      }
       const deliverableBytes =
         typeof body.deliverableBase64 === 'string'
           ? Buffer.from(body.deliverableBase64, 'base64')
@@ -240,7 +278,7 @@ export async function handleLaborMarketRoutes(deps: LaborMarketRouteDeps): Promi
         operationId: String(body.operationId ?? ''),
         ...(deliverableBytes ? { deliverableBytes } : {}),
         ...(typeof body.deliverableSha256 === 'string' ? { deliverableSha256: body.deliverableSha256 } : {}),
-        ...(typeof body.deliverableWorkspaceDir === 'string' ? { deliverableWorkspaceDir: body.deliverableWorkspaceDir } : {}),
+        deliverableWorkspaceDir: workspace,
         ...(typeof body.evidenceBundleId === 'string' ? { evidenceBundleId: body.evidenceBundleId } : {}),
         ...(body.verifierAttestation ? { verifierAttestation: body.verifierAttestation as VerifyAndSettleInput['verifierAttestation'] } : {}),
         ...(body.callerClaimedVerdict !== undefined ? { callerClaimedVerdict: body.callerClaimedVerdict } : {}),
