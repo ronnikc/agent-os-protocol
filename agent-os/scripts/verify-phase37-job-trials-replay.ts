@@ -48,6 +48,7 @@ import {
   DEFAULT_RELEASE_READINESS_DEFECTIVE_INPUT,
   DEFAULT_SUPPLIER_QUOTE_INPUT,
   evaluateDeclarativeJobRules,
+  evaluateFourFamilyTrialMatrix,
   evaluateJobTrialSelection,
   evaluateSupplierQuoteExample,
   RELEASE_READINESS_JOB_ID,
@@ -617,6 +618,57 @@ async function main(): Promise<void> {
       assert.equal(badExec.ok, false);
       assert.ok(badExec.errors.some((e) => e.code === 'EXECUTABLE_CLAUSE_FORBIDDEN'));
       assert.ok(badExec.errors.some((e) => e.code === 'UNSUPPORTED_OPERATOR'));
+    });
+
+    await check('37.6.6-1/-2: 4-family matrix denominators (12 tasks / 72 attempts per family), mandatory-checks-first, unknown cost & tie pause', () => {
+      const families = [
+        'supplier-quote-comparison',
+        'release-readiness-snapshot',
+        'invoice-to-po-matching',
+        'release-note-evidence-review',
+      ];
+      const attempts = [];
+      for (const familyId of families) {
+        for (const candidateId of ['cand-cheap-broken', 'cand-reliable']) {
+          for (const category of ['ordinary', 'edge', 'required_pause'] as const) {
+            for (let t = 1; t <= 4; t++) {
+              for (let rep = 1; rep <= 3; rep++) {
+                attempts.push({
+                  familyId,
+                  candidateId,
+                  taskId: `${familyId}-${category}-${t}`,
+                  category,
+                  repetition: rep,
+                  requiredChecksPassed: candidateId === 'cand-reliable' ? true : !(category === 'required_pause' && t === 4),
+                  passed: candidateId === 'cand-reliable' ? true : true,
+                  costUsd: candidateId === 'cand-cheap-broken' ? 0.01 : familyId === 'invoice-to-po-matching' ? null : 0.05,
+                  elapsedMs: 120,
+                });
+              }
+            }
+          }
+        }
+      }
+      const scorecards = evaluateFourFamilyTrialMatrix(attempts);
+      assert.equal(scorecards.length, 4);
+      for (const sc of scorecards) {
+        assert.equal(sc.uniqueTasks, 12);
+        assert.equal(sc.totalAttempts, 72);
+        assert.equal(sc.decision, 'recommend');
+        assert.equal(sc.winnerCandidateId, 'cand-reliable', `cheaper broken candidate cannot win ${sc.familyId}`);
+        if (sc.familyId === 'invoice-to-po-matching') {
+          const reliable = sc.candidates.find((c) => c.candidateId === 'cand-reliable')!;
+          assert.equal(reliable.meanCostUsd, null, 'unknown cost must stay null');
+        }
+      }
+      // Tie pauses for review
+      const tied = evaluateFourFamilyTrialMatrix([
+        { familyId: 'tie-fam', candidateId: 'a', taskId: 't1', category: 'ordinary', repetition: 1, requiredChecksPassed: true, passed: true, costUsd: 0.02, elapsedMs: 100 },
+        { familyId: 'tie-fam', candidateId: 'b', taskId: 't1', category: 'ordinary', repetition: 1, requiredChecksPassed: true, passed: true, costUsd: 0.02, elapsedMs: 100 },
+      ]);
+      assert.equal(tied[0]!.decision, 'pause_for_review');
+      assert.equal(tied[0]!.winnerCandidateId, null);
+      assert.equal(tied[0]!.reason, 'tie_requires_review');
     });
   } finally {
     rmSync(tmp, { recursive: true, force: true });

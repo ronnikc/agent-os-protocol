@@ -510,6 +510,30 @@ async function main(): Promise<void> {
       assert.equal(reg.json.regression.evaluationOnly, true);
       assert.equal(reg.json.regression.trainingAuthorized, false);
 
+      // 37.6.6-3: same occurrence key across two distinct delegations stays independent (1 report each).
+      const dA = await reqJson(panel!, 'POST', '/api/job-trials/delegations', {
+        trialId,
+        spendCapUsd: 0.5,
+        maxToolTurns: 4,
+        allowedTools: ['read_file'],
+      });
+      const dB = await reqJson(panel!, 'POST', '/api/job-trials/delegations', {
+        trialId,
+        spendCapUsd: 0.5,
+        maxToolTurns: 4,
+        allowedTools: ['read_file'],
+      });
+      assert.equal(dA.status, 201);
+      assert.equal(dB.status, 201);
+      const idA = dA.json.delegation.delegationId as string;
+      const idB = dB.json.delegation.delegationId as string;
+      const sharedOcc = '2026-12-20T18:00Z-shared';
+      const runA = await reqJson(panel!, 'POST', `/api/job-trials/delegations/${idA}/run`, { occurrenceKey: sharedOcc });
+      const runB = await reqJson(panel!, 'POST', `/api/job-trials/delegations/${idB}/run`, { occurrenceKey: sharedOcc });
+      assert.equal(runA.status, 201, JSON.stringify(runA.json));
+      assert.equal(runB.status, 201, JSON.stringify(runB.json));
+      assert.notEqual(runA.json.report.reportId, runB.json.report.reportId);
+
       await reqJson(panel!, 'POST', `/api/job-trials/runs/${trialId}/cancel`, {});
       const badDel = await reqJson(panel!, 'POST', '/api/job-trials/delegations', {
         trialId,
