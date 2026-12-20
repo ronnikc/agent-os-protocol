@@ -74,6 +74,7 @@ export const FORGE_GENERATION_ALREADY_ACTIVE_CODE = 'FORGE_GENERATION_ALREADY_AC
 export const FORGE_STATE_INVALID_CODE = 'FORGE_STATE_INVALID' as const;
 export const FORGE_INVALID_DIGEST_CODE = 'FORGE_INVALID_DIGEST' as const;
 export const FORGE_STATE_CONFLICT_CODE = 'FORGE_STATE_CONFLICT' as const;
+export const FORGE_CAS_CONFLICT_CODE = 'FORGE_CAS_CONFLICT' as const;
 
 export const SELFFORGE_STATE_SCHEMA = 'agent-os.forge.selfforge-state.v2' as const;
 export const SELFFORGE_TERMS_DOMAIN = 'agent-os-forge-selfforge-terms/v3' as const;
@@ -130,6 +131,37 @@ export interface SelfForgeWithdrawnDataset {
   flaggedAt: string;
 }
 
+export interface AgentGenerationBinding {
+  agentId: string;
+  workspaceDir: string;
+  generationId: string;
+  artifactDigest: string;
+  profileDigest: string;
+  evalReportId: string | null;
+  stateSeq: number;
+  boundAt: string;
+}
+
+export interface InFlightTaskPin {
+  taskId: string;
+  agentId: string;
+  generationId: string;
+  artifactDigest: string;
+  profileDigest: string;
+  pinnedAt: string;
+}
+
+export interface InferenceGenerationReceipt {
+  receiptId: string;
+  agentId: string;
+  taskId: string;
+  generationId: string;
+  artifactDigest: string;
+  profileDigest: string;
+  pinnedInFlight: boolean;
+  observedAt: string;
+}
+
 export interface SelfForgePromoterState {
   schema: typeof SELFFORGE_STATE_SCHEMA;
   /** Monotonic; increments on every activation change (freeze, promote, rollback). */
@@ -142,6 +174,12 @@ export interface SelfForgePromoterState {
   activations: SelfForgeActivationEvent[];
   usedReceiptDigests: string[];
   withdrawnDatasets: SelfForgeWithdrawnDataset[];
+  /** Sprint 37.6.3: per-agent generation bindings (CAS-updated). */
+  agentBindings?: Record<string, AgentGenerationBinding>;
+  /** Sprint 37.6.3: active in-flight tasks pinned to the generation they started on. */
+  inFlightPins?: Record<string, InFlightTaskPin>;
+  /** Sprint 37.6.3: bounded ring of observed inference generation receipts. */
+  inferenceReceipts?: InferenceGenerationReceipt[];
 }
 
 /** Exactly what a human approves. Build it with the promoter's `preview*` methods. */
@@ -895,5 +933,137 @@ export class SelfForgePromoter {
     }
     this.commit(next);
     return { flaggedGenerationIds: flagged, activeGenerationFlagged: flagged.includes(next.activeGenerationId ?? '') };
+  }
+
+  // -- Sprint 37.6.3: CAS agent bindings & inference receipts ----------------
+
+  /**
+   * Compare-and-swap binding of `agentId` to an authorized generation in history.
+   * Refuses stale `expectedGenerationId` or `expectedStateSeq` with `FORGE_CAS_CONFLICT` (409).
+   * Does not mutate already pinned in-flight tasks.
+   */
+  bindAgentGeneration(input: {
+    agentId: string;
+    workspaceDir: string;
+    targetGenerationId: string;
+    expectedGenerationId?: string | null;
+    expectedStateSeq?: number;
+  }): AgentGenerationBinding {
+    const agentId = typeof input.agentId === 'string' ? input.agentId.trim() : '';
+    if (!agentId || agentId.length > 128) {
+      throw new ForgeError('FORGE_INVALID_AGENT_ID', 'agentId is required (max 128 chars).', 400);
+    }
+    const workspaceDir = typeof input.workspaceDir === 'string' ? input.workspaceDir.trim() : '';
+    if (!workspaceDir) {
+      throw new ForgeError('FORGE_INVALID_WORKSPACE', 'workspaceDir is required.', 400);
+    }
+    const target = this.state.generations.find((g) => g.generationId === input.targetGenerationId);
+    if (!target) {
+      throw new ForgeError(GENERATION_NOT_FOUND_CODE, `Target generation '${input.targetGenerationId}' not found.`, 404);
+    }
+    if (target.reviewStatus === 'review_required') {
+      throw new ForgeError(
+        FORGE_GENERATION_REVIEW_REQUIRED_CODE,
+        `Generation '${target.generationId}' requires review: ${target.reviewReasons.join('; ')}`,
+        409,
+      );
+    }
+    const current = this.state.agentBindings?.[agentId] ?? null;
+    if (input.expectedStateSeq !== undefined && input.expectedStateSeq !== this.state.stateSeq) {
+      throw new ForgeError(
+        FORGE_CAS_CONFLICT_CODE,
+        `Expected stateSeq ${input.expectedStateSeq}, current is ${this.state.stateSeq}.`,
+        409,
+      );
+    }
+    if (input.expectedGenerationId !== undefined) {
+      const actualId = current?.generationId ?? null;
+      if (actualId !== input.expectedGenerationId) {
+        throw new ForgeError(
+          FORGE_CAS_CONFLICT_CODE,
+          `Agent '${agentId}' is bound to '${actualId ?? 'none'}', expected '${input.expectedGenerationId ?? 'none'}'.`,
+          409,
+        );
+      }
+    }
+    const next = cloneState(this.state);
+    if (!next.agentBindings) next.agentBindings = {};
+    const binding: AgentGenerationBinding = {
+      agentId,
+      workspaceDir,
+      generationId: target.generationId,
+      artifactDigest: target.artifactDigest,
+      profileDigest: target.profileDigest,
+      evalReportId: target.evalReportId,
+      stateSeq: next.stateSeq,
+      boundAt: this.now().toISOString(),
+    };
+    next.agentBindings[agentId] = binding;
+    this.commit(next);
+    return structuredClone(binding);
+  }
+
+  getAgentBindings(): Record<string, AgentGenerationBinding> {
+    return structuredClone(this.state.agentBindings ?? {});
+  }
+
+  /** Resolves the generation an agent should use for a NEW task (falls back to active generation). */
+  resolveAgentGeneration(agentId: string): ForgeModelGeneration {
+    const binding = this.state.agentBindings?.[agentId];
+    if (binding) {
+      const g = this.state.generations.find((x) => x.generationId === binding.generationId);
+      if (g) return structuredClone(g);
+    }
+    return structuredClone(this.requireActive().active);
+  }
+
+  /** Pins an in-flight task to the generation resolved at start time (unaffected by later switches). */
+  pinInFlightTask(taskId: string, agentId: string): InFlightTaskPin {
+    const cleanTaskId = typeof taskId === 'string' ? taskId.trim() : '';
+    if (!cleanTaskId) throw new ForgeError('FORGE_INVALID_TASK_ID', 'taskId is required.', 400);
+    const existing = this.state.inFlightPins?.[cleanTaskId];
+    if (existing) return structuredClone(existing);
+    const gen = this.resolveAgentGeneration(agentId);
+    const next = cloneState(this.state);
+    if (!next.inFlightPins) next.inFlightPins = {};
+    const pin: InFlightTaskPin = {
+      taskId: cleanTaskId,
+      agentId,
+      generationId: gen.generationId,
+      artifactDigest: gen.artifactDigest,
+      profileDigest: gen.profileDigest,
+      pinnedAt: this.now().toISOString(),
+    };
+    next.inFlightPins[cleanTaskId] = pin;
+    this.commit(next);
+    return structuredClone(pin);
+  }
+
+  /** Records an inference receipt with the actual observed generation/artifact/profile digest. */
+  recordInferenceReceipt(input: { taskId: string; agentId: string; completeTask?: boolean }): InferenceGenerationReceipt {
+    const pin = this.state.inFlightPins?.[input.taskId];
+    const gen = pin ? null : this.resolveAgentGeneration(input.agentId);
+    const receipt: InferenceGenerationReceipt = {
+      receiptId: `ir_${randomBytes(8).toString('hex')}`,
+      agentId: input.agentId,
+      taskId: input.taskId,
+      generationId: pin ? pin.generationId : gen!.generationId,
+      artifactDigest: pin ? pin.artifactDigest : gen!.artifactDigest,
+      profileDigest: pin ? pin.profileDigest : gen!.profileDigest,
+      pinnedInFlight: Boolean(pin),
+      observedAt: this.now().toISOString(),
+    };
+    const next = cloneState(this.state);
+    const list = [...(next.inferenceReceipts ?? []), receipt];
+    next.inferenceReceipts = list.length > 500 ? list.slice(list.length - 500) : list;
+    if (input.completeTask && next.inFlightPins) {
+      delete next.inFlightPins[input.taskId];
+    }
+    this.commit(next);
+    return structuredClone(receipt);
+  }
+
+  listInferenceReceipts(): InferenceGenerationReceipt[] {
+    return structuredClone(this.state.inferenceReceipts ?? []);
   }
 }

@@ -2076,6 +2076,10 @@ export function ForgeStudio({
               Approve chat-template change
             </label>
           </div>
+          <p className="wb-muted mt-2 text-[11px]">
+            Promotion binds to the active baseline, evaluation digest, and runtime profile. Already running in-flight tasks remain
+            pinned to their starting generation; new tasks use the promoted or restored generation.
+          </p>
           <div className="mt-4 flex justify-end gap-2">
             <button type="button" className="wb-btn" onClick={() => setPromoteRun(null)}>
               Cancel

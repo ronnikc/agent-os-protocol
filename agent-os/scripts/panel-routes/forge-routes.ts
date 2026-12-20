@@ -493,6 +493,21 @@ export async function handleForgeRoutes(ctx: PanelRouteContext, deps: ForgeRoute
       return true;
     }
 
+    if (path === '/api/forge/selfforge/bind-agent' && method === 'POST') {
+      const binding = svc.bindAgentGeneration(ws, await readBody());
+      sendJson(res, { ok: true, binding }, 200, req);
+      return true;
+    }
+
+    if (path === '/api/forge/selfforge/receipts' && method === 'GET') {
+      const receipts = svc.listInferenceReceipts();
+      const page = Math.max(1, Number.parseInt(url.searchParams.get('page') ?? '1', 10) || 1);
+      const pageSize = Math.max(1, Math.min(100, Number.parseInt(url.searchParams.get('page_size') ?? '20', 10) || 20));
+      const start = (page - 1) * pageSize;
+      sendJson(res, { ok: true, data: receipts.slice(start, start + pageSize), total: receipts.length, page, page_size: pageSize }, 200, req);
+      return true;
+    }
+
     // Body: { baselineModelDir, profileModelId, suite:{suiteId, cases, trials, tolerances?}, decisionReceipt?, preview? }.
     if (path === '/api/forge/baseline/freeze' && method === 'POST') {
       const body = await readBody();

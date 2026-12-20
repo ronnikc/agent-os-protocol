@@ -2472,16 +2472,39 @@ export class ForgeService {
     generationHistory: ReturnType<SelfForgePromoter['getHistory']>;
     stateSeq: number;
     baselineFrozen: boolean;
+    agentBindings: ReturnType<SelfForgePromoter['getAgentBindings']>;
   } {
     if (!this.promoterInstance && !existsSync(join(this.stateDir, 'selfforge-state.json'))) {
-      return { activeGeneration: null, generationHistory: [], stateSeq: 0, baselineFrozen: false };
+      return { activeGeneration: null, generationHistory: [], stateSeq: 0, baselineFrozen: false, agentBindings: {} };
     }
     return {
       activeGeneration: this.promoter.getActiveGeneration(),
       generationHistory: this.promoter.getHistory(),
       stateSeq: this.promoter.getStateSeq(),
       baselineFrozen: this.promoter.getFrozenSuite() !== null,
+      agentBindings: this.promoter.getAgentBindings(),
     };
+  }
+
+  bindAgentGeneration(workspaceDir: string, body: Record<string, unknown>): ReturnType<SelfForgePromoter['bindAgentGeneration']> {
+    return this.promoter.bindAgentGeneration({
+      agentId: requireString(body.agentId, 'agentId', 128),
+      workspaceDir,
+      targetGenerationId: requireString(body.targetGenerationId, 'targetGenerationId', 128),
+      ...(body.expectedGenerationId === null || typeof body.expectedGenerationId === 'string'
+        ? { expectedGenerationId: body.expectedGenerationId }
+        : {}),
+      ...(typeof body.expectedStateSeq === 'number' && Number.isSafeInteger(body.expectedStateSeq)
+        ? { expectedStateSeq: body.expectedStateSeq }
+        : {}),
+    });
+  }
+
+  listInferenceReceipts(): ReturnType<SelfForgePromoter['listInferenceReceipts']> {
+    if (!this.promoterInstance && !existsSync(join(this.stateDir, 'selfforge-state.json'))) {
+      return [];
+    }
+    return this.promoter.listInferenceReceipts();
   }
 
   async shutdown(): Promise<void> {
