@@ -3,7 +3,7 @@
 
 # Phase 37 — Desktop Workbench Renaissance, Agent OS Forge, NOCA Isolation, Frontier+Local "Agent Feast" & `v6.0.0` (`AO-37A` – `AO-37E`)
 
-**Status:** In delivery. Sprints [37.1.0](sprint-37.1.0.md) (`v5.1.0`), [37.2.0](sprint-37.2.0.md) (`v5.2.0`), [37.3.0](sprint-37.3.0.md) (`v5.3.0`), [37.4.0](sprint-37.4.0.md) (`v5.4.0`) and [37.4.5](sprint-37.4.5-job-trials.md) (`v5.5.0` Job Trials) are released; [37.4.6](sprint-37.4.6-agent-services.md) (`v5.6.0` Reusable Agent Services) is a queued planning draft; [37.5.0](sprint-37.5.0.md) (`v6.0.0`) remains the Labor Market planning draft. The automated gates pass in `npm run verify-all`; the hardware, installed-app and registry evidence that CI cannot produce is listed under [Remaining acceptance evidence](#remaining-acceptance-evidence).
+**Status:** In delivery. Sprints [37.1.0](sprint-37.1.0.md) (`v5.1.0`), [37.2.0](sprint-37.2.0.md) (`v5.2.0`), [37.3.0](sprint-37.3.0.md) (`v5.3.0`), [37.4.0](sprint-37.4.0.md) (`v5.4.0`) and [37.4.5](sprint-37.4.5-job-trials.md) (`v5.5.0` Job Trials) are released; [37.4.6](sprint-37.4.6-agent-services.md) (`v5.6.0` Reusable Agent Services) is in delivery; [37.5.0](sprint-37.5.0.md) (`v6.0.0`) remains the Labor Market planning draft. The automated gates pass in `npm run verify-all`; the hardware, installed-app and registry evidence that CI cannot produce is listed under [Remaining acceptance evidence](#remaining-acceptance-evidence).
 **Target Release Journey:** `v5.1.0` → `v5.2.0` → `v5.3.0` → `v5.4.0` → `v5.5.0` → `v5.6.0` → **`v6.0.0`** (preserving Sprint `37.5.0` for `v6.0.0`)
 **Catalog Expansion:** `134 × 134 × 28` → **`142 × 142 × 31`** (+8 specialist agents, +8 bundled skills, +3 curated team presets)
 
@@ -33,7 +33,7 @@ Phase 37 follows one task through five releases. A developer reviews exactly wha
 | [37.3.0](sprint-37.3.0.md) | `v5.3.0` | Released; release-review fixes (per-action Live Viewport fields, capability descriptor, valid Take Over benchmark) land in `v5.4.0` | [Sprint 37.3.0 implementation status](sprint-37.3.0.md#implementation-status) · `verify-phase37-noca-*`, `-controller-drivers`, `-controller-capabilities`, [Benchmarks](../benchmarks.md#controller-take-over-latency-npm-run-benchmark-takeover) |
 | [37.4.0](sprint-37.4.0.md) | `v5.4.0` | Released; release orchestration rebuilt (`verify-release-workflows`) | [Sprint 37.4.0 implementation status](sprint-37.4.0.md#implementation-status) |
 | [37.4.5](sprint-37.4.5-job-trials.md) | `v5.5.0` | Released (`#688`–`#693`; no catalog additions) | `verify-phase37-job-trials-*` |
-| [37.4.6](sprint-37.4.6-agent-services.md) | `v5.6.0` | Queued planning draft (no catalog additions) | — |
+| [37.4.6](sprint-37.4.6-agent-services.md) | `v5.6.0` | In delivery (PRs 1–3; no catalog additions) | `verify-phase37-job-services-*` |
 | [37.5.0](sprint-37.5.0.md) | `v6.0.0` | Planning draft | — |
 
 ## Remaining acceptance evidence
