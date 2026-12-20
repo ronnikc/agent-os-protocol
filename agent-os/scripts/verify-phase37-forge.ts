@@ -14,6 +14,7 @@
  * 4. Symmetrical `138 × 138 × 29` specialist roster & skills audit (`0` violations, `0` drift)
  */
 
+import { testPanelPort } from './panel-test-port.js';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -131,14 +132,12 @@ async function main(): Promise<void> {
       const wsDir = join(scratch, 'ws-http');
       mkdirSync(join(wsDir, 'src'), { recursive: true });
       writeFileSync(join(wsDir, 'src', 'hello.ts'), 'export const hello = "forge";\n', 'utf8');
-      const port = 4900 + Math.floor(Math.random() * 600);
       const userDataDir = join(scratch, 'user-data');
       mkdirSync(userDataDir, { recursive: true });
 
-      const tsxCli = join(REPO_ROOT, 'node_modules', 'tsx', 'dist', 'cli.mjs');
       const child = spawn(
         process.execPath,
-        [tsxCli, join(REPO_ROOT, 'agent-os', 'scripts', 'agent-os-panel-server.ts'), '--no-relay', '--port', String(port)],
+        ['--import', 'tsx', join(REPO_ROOT, 'agent-os', 'scripts', 'agent-os-panel-server.ts'), '--no-relay', '--port', '0'],
         {
           cwd: REPO_ROOT,
           env: {
@@ -157,6 +156,7 @@ async function main(): Promise<void> {
       });
 
       try {
+        const port = await testPanelPort(child, () => panelOut);
         await waitForPanel(port, child);
 
         // Owner-consent mutations are the paired human's: an unpaired loopback client (an agent) is

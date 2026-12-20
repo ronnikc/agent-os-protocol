@@ -19,6 +19,7 @@
  *   4. Symmetrical `142 × 142 × 31` catalog audit with zero drift and zero violations.
  */
 
+import { testPanelPort } from './panel-test-port.js';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
@@ -252,7 +253,6 @@ async function main(): Promise<void> {
   mkdirSync(outsideDir, { recursive: true });
   const userDataDir = join(tmpDir, 'ud');
   mkdirSync(userDataDir, { recursive: true });
-  const port = 4900 + Math.floor(Math.random() * 600);
   const panelEnv: Record<string, string> = {
     AGENT_OS_USER_DATA_DIR: userDataDir,
     AGENT_OS_ACTIVE_WORKSPACE_DIR: wsDir,
@@ -272,7 +272,8 @@ async function main(): Promise<void> {
 
   try {
     await check('Real Panel: /api/isolation/* & /api/controllers/* contract over HTTP (AC1 zero-credential spawn, guards, validation, 501s, receipts, Lite, takeover/handback/kill/audit, restart durability)', async () => {
-      panel = bootPanel(port, panelEnv);
+      panel = bootPanel(0, panelEnv);
+      const port = await testPanelPort(panel, panel.stdoutText);
       await waitForPanel(port, panel);
       // Operator factor: pages never carry it; pair with the code from the Panel's own stdout.
       const pairOperatorSession = async (child: PanelChild): Promise<string> => {

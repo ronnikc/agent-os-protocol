@@ -21,6 +21,7 @@
  * plus the loopback guard, JSON / unknown-field refusals and symlink rejection on the live routes.
  */
 
+import { testPanelPort } from './panel-test-port.js';
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync } from 'node:crypto';
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -901,7 +902,7 @@ async function realPanel(scratch: string, model: Emulator): Promise<void> {
   writeWorkspace(ws);
   const userData = join(scratch, 'panel-user-data');
   mkdirSync(userData, { recursive: true });
-  const port = 4900 + Math.floor(Math.random() * 600);
+  let port: number;
   const env = {
     ...process.env,
     AGENT_OS_USER_DATA_DIR: userData,
@@ -913,7 +914,7 @@ async function realPanel(scratch: string, model: Emulator): Promise<void> {
   };
   const child = spawn(
     process.execPath,
-    [join(REPO_ROOT, 'node_modules', 'tsx', 'dist', 'cli.mjs'), join(REPO_ROOT, 'agent-os', 'scripts', 'agent-os-panel-server.ts'), '--no-relay', '--port', String(port)],
+    ['--import', 'tsx', join(REPO_ROOT, 'agent-os', 'scripts', 'agent-os-panel-server.ts'), '--no-relay', '--port', '0'],
     { cwd: REPO_ROOT, env, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true },
   );
   let panelOut = '';
@@ -942,6 +943,7 @@ async function realPanel(scratch: string, model: Emulator): Promise<void> {
   const st: { notebookPath?: string; datasetId?: string; baselineReportId?: string; impId?: string; evalId?: string; artifactDir?: string } = {};
 
   try {
+    port = await testPanelPort(child, () => panelOut);
     await waitForPanel(port, child);
 
     await check('Live Panel: import routes enforce the loopback guard, invalid JSON (400), unknown fields (400), workspace pinning and unknown ids (404)', async () => {

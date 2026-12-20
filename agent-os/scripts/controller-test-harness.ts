@@ -13,6 +13,7 @@
  *    Workbench page) when a route answers 403.
  */
 
+import { testPanelPort } from './panel-test-port.js';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdirSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -880,9 +881,6 @@ function panelHttp(port: number, method: string, path: string, body: unknown, he
 }
 
 export async function bootControllerPanel(options: { port?: number; env: Record<string, string> }): Promise<ControllerPanel> {
-  // 5357 is reserved by Windows (WSDAPI); the Panel exits when an explicit --port is taken.
-  let port = options.port ?? 4900 + Math.floor(Math.random() * 600);
-  if (options.port === undefined && port === 5357) port = 5358;
   // The Panel keeps the wallet vault and the background-agent database under AGENT_OS_DATA_DIR, which
   // defaults to the repository's agent-os/ folder: a suite must never write (or replace) a developer's
   // real vault there. Default it next to the suite's user-data dir, else to a fresh temp dir.
@@ -891,7 +889,7 @@ export async function bootControllerPanel(options: { port?: number; env: Record<
   mkdirSync(dataDir, { recursive: true });
   // `--import tsx` runs the Panel in this child (no tsx supervisor process), so stop() kills the Panel
   // itself and its SQLite handles are closed by the time 'exit' fires (Windows cannot delete open files).
-  const child = spawn(process.execPath, ['--import', 'tsx', join(REPO_ROOT, 'agent-os', 'scripts', 'agent-os-panel-server.ts'), '--no-relay', '--port', String(port)], {
+  const child = spawn(process.execPath, ['--import', 'tsx', join(REPO_ROOT, 'agent-os', 'scripts', 'agent-os-panel-server.ts'), '--no-relay', '--port', String(options.port ?? 0)], {
     cwd: REPO_ROOT,
     env: { ...process.env, AGENT_OS_PANEL_NO_OPEN: '1', ...options.env, AGENT_OS_DATA_DIR: dataDir },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -907,6 +905,14 @@ export async function bootControllerPanel(options: { port?: number; env: Record<
     if (out.length > 256 * 1024) out = out.slice(-128 * 1024);
   });
 
+  const port = await testPanelPort(child, () => out, 90_000).catch((err) => {
+    child.kill();
+    throw err;
+  });
+  if (options.port && options.port !== port) {
+    child.kill();
+    throw new Error('Panel did not bind the requested port');
+  }
   const deadline = Date.now() + 90_000;
   for (;;) {
     if (child.exitCode !== null) throw new Error(`Panel exited early (${child.exitCode}): ${out.slice(-2000)}`);
