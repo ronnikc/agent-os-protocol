@@ -802,7 +802,8 @@ async function main() {
       const recreated = await api(p, 'POST', `/api/workbench/threads/${b.threadId}/workspace`, { action: 'recreate-worktree' });
       assert.equal(recreated.status, 200, `first attempt succeeds: ${JSON.stringify(recreated.body)}`);
       assert.equal(recreated.body.thread.branch, b.branch);
-      assert.equal(readFileSync(join(b.worktreePath, 'work.txt'), 'utf8'), 'committed on the thread branch\n', 'committed work is back');
+      // Line endings follow the checkout's core.autocrlf (CRLF on Windows runners); the content is what matters.
+      assert.equal(readFileSync(join(b.worktreePath, 'work.txt'), 'utf8').replace(/\r\n/g, '\n'), 'committed on the thread branch\n', 'committed work is back');
     });
 
     await check('D: a worktree folder that is not this repository\'s worktree is refused with a typed 409 and never deleted', async () => {
