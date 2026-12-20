@@ -21,7 +21,8 @@
  */
 
 import { randomBytes } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { userInfo } from 'node:os';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { basename, delimiter, isAbsolute, join, relative, resolve } from 'node:path';
 import { canonicalDecisionJson, type DecisionReceipt } from '@agent-os-protocol/protocol-core';
 import { parseFormalCompletionRewardSpec, scoreFormalInvariantCompletion } from '@agent-os/loop';
@@ -52,6 +53,26 @@ import {
   type ToolQualificationReport,
 } from '@agent-os/adapters';
 import {
+  FORGE_IMPORT_ARTIFACT_CHANGED_CODE,
+  FORGE_IMPORT_ENDPOINT_UNVERIFIED_CODE,
+  FORGE_IMPORT_EVALUATION_STALE_CODE,
+  FORGE_IMPORT_INVALIDATED_CODE,
+  FORGE_IMPORT_MERGE_UNSUPPORTED_CODE,
+  FORGE_IMPORT_NOTEBOOK_NOT_FOUND_CODE,
+  FORGE_IMPORT_PROVENANCE_MISMATCH_CODE,
+  FORGE_IMPORT_REQUALIFICATION_REQUIRED_CODE,
+  ForgeImportStore,
+  assertValidBaseModelId,
+  assertValidDatasetId,
+  copyForgeImportFiles,
+  forgeImportLimitsFromEnv,
+  isForgeImportRunId,
+  newForgeImportRunId,
+  scanForgeImportSource,
+  verifyForgeImportedArtifactSync,
+  type ForgeImportLimits,
+  type ForgeImportNotebookProvenance,
+  type ForgeImportedCandidate,
   ForgeBackgroundCaptureQueue,
   ForgeError,
   ForgePermissionStore,
@@ -419,6 +440,27 @@ export interface ForgeServiceOptions {
    * selects `operator_attested_allowed`.
    */
   endpointPolicy?: SelfForgeEndpointPolicy;
+  /**
+   * Candidate import limits. Defaults to `AGENT_OS_FORGE_IMPORT_MAX_BYTES` (8 GiB) /
+   * `AGENT_OS_FORGE_IMPORT_MAX_FILES` (256).
+   */
+  importLimits?: ForgeImportLimits;
+}
+
+const IMPORT_KEYS = new Set(['adapterDir', 'datasetId', 'manifestDigest', 'baseModel', 'notebookExport', 'client', 'workspaceDir']);
+const IMPORT_NOTEBOOK_KEYS = new Set(['filename', 'sha256']);
+const REQUALIFY_KEYS = new Set(['baseUrl', 'backend', 'model', 'maxRepairAttempts', 'workspaceDir']);
+
+/** A promotion candidate: a completed training run or an imported adapter (`origin: 'imported'`). */
+interface ForgeCandidateRef {
+  runId: string;
+  status: string;
+  workspaceDir: string;
+  datasetId: string;
+  manifestDigest: string;
+  runDir: string;
+  artifact: ForgeRunArtifact | null;
+  imported?: ForgeImportedCandidate;
 }
 
 const MANAGED_SERVER_START_KEYS = new Set(['runId', 'modelPath', 'modelId', 'workspaceDir']);
@@ -569,6 +611,7 @@ export class ForgeService {
   private modelServerInstance?: ManagedModelServerSupervisor;
   private supervisorInstance?: ForgeTrainingSupervisor;
   private promoterInstance?: SelfForgePromoter;
+  private importStoreInstance?: ForgeImportStore;
   private readonly heldOutRegistered = new Set<string>();
   private readonly captureWorkspaces = new Set<string>();
   private flushTimer?: NodeJS.Timeout;
@@ -1094,6 +1137,13 @@ export class ForgeService {
   }
 
   startMerge(runId: string, body: Record<string, unknown>): ForgeMergeJob {
+    if (isForgeImportRunId(runId)) {
+      throw new ForgeError(
+        FORGE_IMPORT_MERGE_UNSUPPORTED_CODE,
+        `'${runId}' is an imported adapter: merge / quantize it where it was trained (or train it locally); imported candidates are evaluated and promoted as the adapter that was imported.`,
+        409,
+      );
+    }
     const run = this.requireRun(runId);
     if (run.status !== 'completed') {
       throw new ForgeError(FORGE_RUN_NOT_COMPLETED_CODE, `Run '${runId}' is ${run.status}; only completed runs can be merged.`, 409);
@@ -1312,8 +1362,9 @@ export class ForgeService {
     let expectedDigest: string | undefined;
     let modelId: string;
     if (runId !== undefined) {
-      const run = this.requireRun(runId);
-      const artifact = this.resolveRunArtifact(run);
+      const run = this.resolveCandidate(runId);
+      if (run.imported) this.assertImportIntact(run.imported);
+      const artifact = run.artifact;
       if (!artifact) {
         throw new ForgeError(FORGE_RUN_NOT_COMPLETED_CODE, `Run '${runId}' is ${run.status}; only a completed run's artifact can be served.`, 409);
       }
@@ -1390,8 +1441,8 @@ export class ForgeService {
     const runId = optionalString(body.runId, 'runId', 128);
     let expected: string | undefined;
     if (runId !== undefined) {
-      const run = this.requireRun(runId);
-      const artifact = this.resolveRunArtifact(run);
+      const run = this.resolveCandidate(runId);
+      const artifact = run.artifact;
       if (!artifact) {
         throw new ForgeError(FORGE_RUN_NOT_COMPLETED_CODE, `Run '${runId}' is ${run.status}; it has no artifact to verify against.`, 409);
       }
@@ -1617,6 +1668,270 @@ export class ForgeService {
     });
   }
 
+  // ----- imported candidates (notebook round trip) -------------------------------------------
+
+  /** Lazily created: `<stateDir>/imports/<runId>.json`. */
+  get importStore(): ForgeImportStore {
+    if (!this.importStoreInstance) this.importStoreInstance = new ForgeImportStore(join(this.stateDir, 'imports'));
+    return this.importStoreInstance;
+  }
+
+  /** A training run or an imported candidate (`imp_…`), with the artifact evaluation is about. */
+  private resolveCandidate(runId: string): ForgeCandidateRef {
+    if (isForgeImportRunId(runId)) {
+      const rec = this.importStore.require(runId);
+      if (rec.invalidation) {
+        throw new ForgeError(
+          FORGE_IMPORT_INVALIDATED_CODE,
+          `Imported candidate '${runId}' was invalidated (${rec.invalidation.code}: ${rec.invalidation.detail}); import the adapter again.`,
+          409,
+        );
+      }
+      return {
+        runId,
+        status: rec.status,
+        workspaceDir: rec.workspaceDir,
+        datasetId: rec.datasetId,
+        manifestDigest: rec.manifestDigest,
+        runDir: rec.importDir,
+        artifact: { artifactDigest: rec.artifactDigest, artifactDir: rec.artifactDir, kind: 'adapter', servePath: rec.artifactDir },
+        imported: rec,
+      };
+    }
+    const run = this.requireRun(runId);
+    return {
+      runId,
+      status: run.status,
+      workspaceDir: run.workspaceDir,
+      datasetId: run.datasetId,
+      manifestDigest: run.manifestDigest,
+      runDir: run.runDir,
+      artifact: this.resolveRunArtifact(run),
+    };
+  }
+
+  /**
+   * Re-hashes an imported candidate's stored files against its import record. Any difference
+   * (changed, added, removed file) invalidates the candidate permanently: every prior
+   * requalification and evaluation was of other bytes. Throws `FORGE_IMPORT_ARTIFACT_CHANGED`.
+   */
+  private assertImportIntact(rec: ForgeImportedCandidate): void {
+    const check = verifyForgeImportedArtifactSync(rec.artifactDir, rec.files);
+    if (check.ok && check.artifactDigest === rec.artifactDigest) return;
+    const detail = check.problems.slice(0, 5).join('; ') || 'artifact digest differs from the import record';
+    this.importStore.update(rec.runId, () => ({ stage: 'invalidated', invalidation: { at: new Date().toISOString(), code: FORGE_IMPORT_ARTIFACT_CHANGED_CODE, detail } }));
+    this.emit('forge:candidate_invalidated', { runId: rec.runId, detail });
+    throw new ForgeError(
+      FORGE_IMPORT_ARTIFACT_CHANGED_CODE,
+      `The imported artifact of '${rec.runId}' no longer matches its import checksums (${detail}). Prior requalification and evaluation results are void; import the adapter again.`,
+      409,
+    );
+  }
+
+  /** The stored notebook export an import cites (by file name and/or SHA-256), with its metadata. */
+  private resolveNotebookExport(workspaceDir: string, raw: unknown): ForgeImportNotebookProvenance {
+    if (!isRecord(raw)) throw invalidRequest('notebookExport must be an object { filename?, sha256 }.');
+    refuseUnknownKeys(raw, IMPORT_NOTEBOOK_KEYS, 'imports.notebookExport');
+    const filename = optionalString(raw.filename, 'notebookExport.filename', 200);
+    const sha = optionalString(raw.sha256, 'notebookExport.sha256', 64)?.toLowerCase();
+    if (sha !== undefined && !/^[0-9a-f]{64}$/.test(sha)) throw invalidRequest('notebookExport.sha256 must be a SHA-256 hex digest.');
+    if (filename === undefined && sha === undefined) throw invalidRequest('notebookExport needs filename or sha256.');
+    let candidates: string[];
+    if (filename !== undefined) {
+      candidates = [filename];
+    } else {
+      let dir: string;
+      try {
+        dir = resolveForgePath(workspaceDir, ['notebooks']);
+      } catch {
+        dir = '';
+      }
+      candidates = dir && existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith('.ipynb') && f.includes(sha!.slice(0, 12))) : [];
+    }
+    for (const name of candidates) {
+      let nb: ReturnType<typeof readForgeNotebook>;
+      try {
+        nb = readForgeNotebook(workspaceDir, name);
+      } catch {
+        continue;
+      }
+      if (sha !== undefined && nb.sha256 !== sha) continue;
+      const meta = (JSON.parse(nb.notebookJson) as { metadata?: { agent_os_forge?: Record<string, unknown> } }).metadata?.agent_os_forge;
+      if (!isRecord(meta)) continue;
+      const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
+      return {
+        filename: nb.filename,
+        sha256: nb.sha256,
+        target: str(meta.target) ?? '',
+        mode: str(meta.mode) ?? '',
+        recipe: str(meta.recipe) ?? '',
+        baseModel: str(meta.base_model) ?? '',
+        ...(str(meta.dataset_id) ? { datasetId: str(meta.dataset_id) } : {}),
+        ...(str(meta.manifest_digest) ? { manifestDigest: str(meta.manifest_digest) } : {}),
+        ...(str(meta.split) ? { split: str(meta.split) } : {}),
+      };
+    }
+    throw new ForgeError(
+      FORGE_IMPORT_NOTEBOOK_NOT_FOUND_CODE,
+      'No notebook exported by this workspace matches that manifest. Pass the .ipynb Agent OS wrote under .agent-os/forge/notebooks/ (not a copy saved from Colab / Kaggle) or the JSON printed by `agent-os forge notebook --json`.',
+      404,
+    );
+  }
+
+  /**
+   * Imports an externally trained PEFT adapter folder as a promotion candidate (`origin: 'imported'`):
+   * validates the folder, verifies the claimed lineage (dataset manifest, notebook export, base
+   * model), copies every file into `<workspace>/.agent-os/forge/imports/<runId>/artifact` with its
+   * SHA-256, and records the provenance. The candidate must be requalified before evaluation.
+   */
+  async importCandidate(workspaceDir: string, body: Record<string, unknown>): Promise<ForgeImportedCandidate> {
+    refuseUnknownKeys(body, IMPORT_KEYS, 'imports');
+    const adapterDir = requireString(body.adapterDir, 'adapterDir', 4096);
+    const datasetId = requireString(body.datasetId, 'datasetId', 64);
+    assertValidDatasetId(datasetId);
+    const baseModel = requireString(body.baseModel, 'baseModel', 200);
+    assertValidBaseModelId(baseModel);
+    if (body.client !== undefined && body.client !== 'cli' && body.client !== 'panel') throw invalidRequest("client must be 'cli' or 'panel'.");
+
+    const mismatch = (what: string): ForgeError => new ForgeError(FORGE_IMPORT_PROVENANCE_MISMATCH_CODE, `Provenance mismatch: ${what}`, 409);
+    const manifest = readForgeDatasetManifest(workspaceDir, datasetId);
+    const manifestDigest = optionalString(body.manifestDigest, 'manifestDigest', 64) ?? manifest.manifestDigest;
+    if (manifestDigest !== manifest.manifestDigest) {
+      throw mismatch(`dataset '${datasetId}' is now at manifest ${manifest.manifestDigest}, not the claimed ${manifestDigest}.`);
+    }
+    // The claimed dataset must verify on disk (digest, row hashes): its train rows are what the
+    // held-out overlap check compares the frozen suite against.
+    this.trainingRowHashes(workspaceDir, datasetId, manifestDigest);
+
+    const notebook = body.notebookExport !== undefined ? this.resolveNotebookExport(workspaceDir, body.notebookExport) : undefined;
+    if (notebook) {
+      if (notebook.baseModel !== baseModel) throw mismatch(`notebook export ${notebook.filename} trained '${notebook.baseModel}', not '${baseModel}'.`);
+      if (notebook.mode !== 'dataset' || !notebook.datasetId) {
+        throw mismatch(`notebook export ${notebook.filename} trained on the synthetic sample, not on dataset '${datasetId}'; export a dataset notebook to train a promotable candidate.`);
+      }
+      if (notebook.datasetId !== datasetId) throw mismatch(`notebook export ${notebook.filename} exported dataset '${notebook.datasetId}', not '${datasetId}'.`);
+      if (notebook.manifestDigest !== manifestDigest) {
+        throw mismatch(`notebook export ${notebook.filename} exported manifest ${notebook.manifestDigest ?? 'unknown'}, but dataset '${datasetId}' is at ${manifestDigest}.`);
+      }
+    }
+
+    const limits = this.options.importLimits ?? forgeImportLimitsFromEnv(process.env);
+    const scan = scanForgeImportSource(adapterDir, limits);
+    const declaredBase = scan.adapterConfig.baseModelNameOrPath;
+    if (declaredBase !== undefined && declaredBase !== baseModel) {
+      throw mismatch(`adapter_config.json declares base_model_name_or_path '${declaredBase.slice(0, 120)}', not '${baseModel}'.`);
+    }
+
+    const runId = newForgeImportRunId();
+    const importDir = resolveForgePath(workspaceDir, ['imports', runId], { createDir: true });
+    const artifactDir = join(importDir, 'artifact');
+    let copied: Awaited<ReturnType<typeof copyForgeImportFiles>>;
+    try {
+      copied = await copyForgeImportFiles(scan, artifactDir);
+    } catch (err) {
+      rmSync(importDir, { recursive: true, force: true });
+      throw err;
+    }
+    let user = 'unknown';
+    try {
+      user = userInfo().username || 'unknown';
+    } catch {
+      // no passwd entry
+    }
+    const record = this.importStore.put({
+      schema: 'agent-os-forge-import/1',
+      runId,
+      origin: 'imported',
+      status: 'completed',
+      stage: 'imported',
+      workspaceDir: resolve(workspaceDir),
+      baseModel,
+      datasetId,
+      manifestDigest,
+      lineage: { claimedBy: 'importer', verifiedAgainstNotebookExport: notebook !== undefined },
+      ...(notebook ? { notebookExport: notebook } : {}),
+      importedBy: { user, via: body.client === 'cli' ? 'cli' : 'panel' },
+      importedAt: new Date().toISOString(),
+      source: { path: scan.root, fileCount: scan.files.length, totalBytes: scan.totalBytes, excluded: scan.excluded },
+      adapterConfig: scan.adapterConfig,
+      safetensors: scan.safetensors,
+      importDir,
+      artifactDir,
+      files: copied.files,
+      artifactDigest: copied.artifactDigest,
+      evaluations: [],
+    });
+    this.emit('forge:candidate_imported', { runId, artifactDigest: record.artifactDigest, datasetId, baseModel });
+    return record;
+  }
+
+  listImports(workspaceDir: string): ForgeImportedCandidate[] {
+    return this.importStore.list(workspaceDir);
+  }
+
+  getImport(runId: string): ForgeImportedCandidate {
+    return this.importStore.require(runId);
+  }
+
+  /**
+   * Requalifies an imported candidate through the existing live 20-task qualification path
+   * (`qualify`) against the endpoint serving it, and binds the stored report to the candidate.
+   * Under the default `verified_required` policy the endpoint must be a Panel-managed server
+   * serving exactly the imported artifact.
+   */
+  async requalifyImport(runId: string, body: Record<string, unknown>): Promise<{ candidate: ForgeImportedCandidate; qualification: StoredQualificationReport }> {
+    refuseUnknownKeys(body, REQUALIFY_KEYS, 'imports/requalify');
+    const ref = this.resolveCandidate(runId);
+    const rec = ref.imported;
+    if (!rec) throw invalidRequest(`'${runId}' is not an imported candidate.`);
+    this.assertImportIntact(rec);
+    const client = this.chatClient(body.baseUrl, body.backend, body.model);
+    const identity = await this.resolveEndpointIdentity(client.endpoint, client.model, rec.artifactDigest);
+    if (identity.kind !== 'verified_managed_server' && this.endpointPolicy === 'verified_required') {
+      throw new ForgeError(
+        FORGE_IMPORT_ENDPOINT_UNVERIFIED_CODE,
+        `The endpoint is not a Panel-managed server serving imported artifact ${rec.artifactDigest} (${identity.reason ?? identity.kind}). ` +
+          `Serve it with POST /api/forge/servers/start { runId: '${runId}' } (agent-os forge serve ${runId}), or opt in to operator-attested endpoints with AGENT_OS_FORGE_ALLOW_ATTESTED_ENDPOINTS=1.`,
+        409,
+      );
+    }
+    const baseUrl = identity.kind === 'verified_managed_server' ? this.canonicalManagedBaseUrl(body.baseUrl, identity) : body.baseUrl;
+    const stored = await this.qualify({
+      baseUrl,
+      backend: body.backend,
+      model: body.model,
+      ...(body.maxRepairAttempts !== undefined ? { maxRepairAttempts: body.maxRepairAttempts } : {}),
+    });
+    if (identity.kind === 'verified_managed_server') {
+      const again = await this.resolveEndpointIdentity(client.endpoint, client.model, rec.artifactDigest);
+      if (again.kind !== 'verified_managed_server' || again.serverId !== identity.serverId) {
+        throw new ForgeError(FORGE_ENDPOINT_IDENTITY_CHANGED_CODE, `The endpoint stopped being the verified managed server ${identity.serverId} during requalification.`, 409);
+      }
+    }
+    this.assertImportIntact(this.importStore.require(runId));
+    const r = stored.report;
+    const candidate = this.importStore.update(runId, (cur) => ({
+      stage: cur.stage === 'imported' ? 'requalified' : cur.stage,
+      requalification: {
+        reportId: stored.reportId,
+        storedAt: stored.storedAt,
+        modelId: r.modelId,
+        backend: r.backend,
+        passedTasks: r.passedTasks,
+        totalTasks: r.totalTasks,
+        qualified: r.qualifiedForAutonomousWorktrees,
+        endpointIdentity: {
+          kind: identity.kind,
+          ...(identity.serverId ? { serverId: identity.serverId } : {}),
+          ...(identity.reason ? { reason: identity.reason } : {}),
+        },
+        artifactDigest: rec.artifactDigest,
+      },
+    }));
+    this.emit('forge:candidate_requalified', { runId, reportId: stored.reportId, qualified: r.qualifiedForAutonomousWorktrees });
+    return { candidate, qualification: stored };
+  }
+
   // ----- SelfForge ----------------------------------------------------------------------------
 
   /** Server-computed freeze input: digests from the baseline model directory and tuning profile. */
@@ -1680,11 +1995,33 @@ export class ForgeService {
    * Evaluates a completed run's artifact against the active baseline: the frozen suite through
    * `runAbEvalSuite` on both loopback endpoints, plus the two stored qualification reports.
    */
-  async evaluate(runId: string, body: Record<string, unknown>): Promise<ReturnType<SelfForgePromoter['evaluateCandidate']>> {
-    const run = this.requireRun(runId);
-    const artifact = this.resolveRunArtifact(run);
+  async evaluate(runId: string, bodyIn: Record<string, unknown>): Promise<ReturnType<SelfForgePromoter['evaluateCandidate']>> {
+    const run = this.resolveCandidate(runId);
+    const artifact = run.artifact;
     if (!artifact) {
       throw new ForgeError(FORGE_RUN_NOT_COMPLETED_CODE, `Run '${runId}' is ${run.status}; only completed runs with an artifact can be evaluated.`, 409);
+    }
+    let body = bodyIn;
+    if (run.imported) {
+      // Imported candidates: the stored copy must still match the import checksums, and the
+      // candidate qualification is the post-import requalification (never a report from before).
+      this.assertImportIntact(run.imported);
+      const requal = run.imported.requalification;
+      if (!requal || requal.artifactDigest !== run.imported.artifactDigest) {
+        throw new ForgeError(
+          FORGE_IMPORT_REQUALIFICATION_REQUIRED_CODE,
+          `Imported candidate '${runId}' must be requalified first: serve it, then POST /api/forge/imports/${runId}/requalify (agent-os forge requalify ${runId} --base-url … --model …).`,
+          409,
+        );
+      }
+      if (body.candidateQualificationReportId !== undefined && body.candidateQualificationReportId !== requal.reportId) {
+        throw new ForgeError(
+          FORGE_IMPORT_REQUALIFICATION_REQUIRED_CODE,
+          `Imported candidate '${runId}' is evaluated with its requalification report ${requal.reportId}, not '${String(body.candidateQualificationReportId).slice(0, 40)}'.`,
+          409,
+        );
+      }
+      body = { ...body, candidateQualificationReportId: requal.reportId };
     }
     const backend = chatBackend(body.backend);
     // Validated as given; replaced below by the managed server's canonical 127.0.0.1 URL when verified.
@@ -1807,6 +2144,18 @@ export class ForgeService {
       reverifyEndpointIdentity,
       ...(typeof body.caseTimeoutMs === 'number' ? { caseTimeoutMs: finiteNumber(body.caseTimeoutMs, 'caseTimeoutMs', 1000, 600_000, true) } : {}),
     });
+    if (run.imported) {
+      // The artifact must not have changed while it was being evaluated; a changed artifact
+      // invalidates the candidate and this report can never be promoted.
+      this.assertImportIntact(this.importStore.require(runId));
+      this.importStore.update(runId, (rec) => ({
+        stage: rec.stage === 'promoted' ? rec.stage : 'evaluated',
+        evaluations: [
+          ...rec.evaluations,
+          { evalReportId: report.evalReportId, reportDigest: report.reportDigest, artifactDigest: report.candidate.artifactDigest, evaluatedAt: new Date().toISOString() },
+        ].slice(-50),
+      }));
+    }
     this.emit('forge:evaluation_completed', { runId, evalReportId: report.evalReportId });
     return report;
   }
@@ -1819,8 +2168,23 @@ export class ForgeService {
         400,
       );
     }
-    const run = this.requireRun(runId);
-    const artifact = this.resolveRunArtifact(run);
+    const run = this.resolveCandidate(runId);
+    const artifact = run.artifact;
+    const evalReportId = requireString(body.evalReportId, 'evalReportId', 64);
+    if (run.imported) {
+      // Re-hash at promotion time: the files must match the import record, and the evaluation
+      // being promoted must be of exactly this artifact.
+      this.assertImportIntact(run.imported);
+      const evaluated = run.imported.evaluations.find((e) => e.evalReportId === evalReportId);
+      const report = this.promoter.getReport(evalReportId);
+      if (!evaluated || evaluated.artifactDigest !== run.imported.artifactDigest || report.candidate.artifactDigest !== run.imported.artifactDigest || report.candidate.runId !== runId) {
+        throw new ForgeError(
+          FORGE_IMPORT_EVALUATION_STALE_CODE,
+          `Evaluation '${evalReportId}' is not an evaluation of imported candidate '${runId}' at its imported digest ${run.imported.artifactDigest}; evaluate it again.`,
+          409,
+        );
+      }
+    }
     const profileModelId = requireString(body.profileModelId, 'profileModelId', 256);
     const profile = this.tuningStore.get(profileModelId);
     if (!profile) {
@@ -1830,7 +2194,7 @@ export class ForgeService {
       runId: run.runId,
       runArtifactDigest: artifact?.artifactDigest ?? '',
       runDatasetIds: [run.datasetId],
-      evalReportId: requireString(body.evalReportId, 'evalReportId', 64),
+      evalReportId,
       profileDigest: profile.profileDigest,
       approveTokenizerChange: body.approveTokenizerChange === true,
       approveTemplateChange: body.approveTemplateChange === true,
@@ -1847,6 +2211,9 @@ export class ForgeService {
       ...(isRecord(body.decisionReceipt) ? { decisionReceipt: body.decisionReceipt as unknown as DecisionReceipt } : {}),
       trustedPublicKeys: this.options.getTrustedSignerKeys(),
     });
+    if (isForgeImportRunId(runId)) {
+      this.importStore.update(runId, () => ({ stage: 'promoted', promotedGenerationId: result.generation.generationId }));
+    }
     this.emit('forge:generation_promoted', { runId, generationId: result.generation.generationId, stateSeq: result.stateSeq });
     return result;
   }

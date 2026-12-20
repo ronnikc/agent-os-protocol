@@ -14,11 +14,13 @@
  * so one process owns training runs and the SelfForge promotion state:
  *   train | runs | run <id> | watch <id> | cancel <id> | merge <id> | evaluate <id>
  *   freeze | promote <runId> | rollback | grant revoke <id> --withdraw-data
+ *   import <adapterDir> | imports | requalify <imp_id> | serve <runId>   (notebook round trip)
  *
  * Every command exits non-zero with the Forge error code on failure. Nothing is simulated: training
  * needs a supported local GPU backend and `uv`; qualification and evaluation need a loopback model.
  */
 
+import { createHash } from 'node:crypto';
 import { readFileSync, statSync, writeFileSync } from 'node:fs';
 import { basename, extname, resolve } from 'node:path';
 import { resolveRuntimePaths } from '@agent-os-protocol/protocol-core';
@@ -222,10 +224,21 @@ Panel commands (require the running Panel; --panel <url>)
   train --dataset <id> --digest <d> --grant <g> --base-model <hf-id> [--backend b] [--method LoRA] [--hyperparams file.json] [--watch]
   runs | run <runId> | watch <runId> | cancel <runId> | merge <runId> [--quant Q4_K_M]
   evaluate <runId> --backend b --candidate-url u --candidate-model m --candidate-report qr_… --baseline-url u --baseline-model m --baseline-report qr_…
+                                            (imported candidates: --candidate-report defaults to the requalification report)
   freeze --model-dir <abs> --profile <modelId> --suite suite.json [--receipt r.json] [--preview]
   promote <runId> --eval-report ev_… --profile <modelId> [--receipt r.json] [--preview] [--approve-tokenizer-change] [--approve-template-change]
   rollback --target <generationId> [--receipt r.json] [--preview]
-  grant revoke <grantId> --withdraw-data [--reason r]`;
+  grant revoke <grantId> --withdraw-data [--reason r]
+
+Notebook round trip (Panel commands): bring a Colab / Kaggle adapter back as a promotion candidate
+  import <adapterDir> --dataset <datasetId> --base <hf-id> [--notebook-manifest <exported.ipynb | notebook --json output>] [--digest d]
+                                            copies the PEFT adapter into Forge storage with per-file SHA-256 and provenance;
+                                            prints the candidate id (imp_…)
+  imports                                   imported candidates of this workspace
+  serve <runId|imp_id> [--model-id id]      start a Panel-managed loopback server for the artifact (AGENT_OS_FORGE_MODEL_SERVER_BIN)
+  requalify <imp_id> --base-url <http://127.0.0.1:port> --model <served id> [--backend llama-server]
+                                            live 20-task qualification bound to the imported candidate
+  then: evaluate <imp_id> … (the candidate report is the requalification) and promote <imp_id> …`;
 
 function workspaceBody(workspaceDir: string, extra: Record<string, unknown>): Record<string, unknown> {
   return { workspaceDir, ...extra };
@@ -589,7 +602,7 @@ async function main(): Promise<void> {
         backend: getFlag(args, '--backend') ?? 'llama-server',
         candidateBaseUrl: getFlag(args, '--candidate-url'),
         candidateModel: getFlag(args, '--candidate-model'),
-        candidateQualificationReportId: getFlag(args, '--candidate-report'),
+        ...(getFlag(args, '--candidate-report') ? { candidateQualificationReportId: getFlag(args, '--candidate-report') } : {}),
         baselineBaseUrl: getFlag(args, '--baseline-url'),
         baselineModel: getFlag(args, '--baseline-model'),
         baselineQualificationReportId: getFlag(args, '--baseline-report'),
@@ -622,13 +635,14 @@ async function main(): Promise<void> {
         ...(getFlag(args, '--receipt') ? { decisionReceipt: readJsonFile(getFlag(args, '--receipt')!, 'receipt') } : {}),
       });
       if (hasFlag(args, '--preview')) {
-        const verdict = json.verdict as { allowed: boolean; reasons: Array<{ code: string; detail: string }> };
+        // SelfForgeGateVerdict: `eligible` (there is no `allowed` field; reading it made every preview exit 1).
+        const verdict = json.verdict as { eligible: boolean; reasons: Array<{ code: string; detail: string }> };
         out(
           json,
           asJson,
-          `Gate: ${verdict.allowed ? 'PASS' : 'BLOCKED'}\n${verdict.reasons.map((r) => `  - [${r.code}] ${r.detail}`).join('\n')}\nSign termsDigest ${String(json.termsDigest)}`,
+          `Gate: ${verdict.eligible ? 'PASS' : 'BLOCKED'}\n${verdict.reasons.map((r) => `  - [${r.code}] ${r.detail}`).join('\n')}\nSign termsDigest ${String(json.termsDigest)}`,
         );
-        if (!verdict.allowed) process.exitCode = 1;
+        if (!verdict.eligible) process.exitCode = 1;
         return;
       }
       out(json, asJson, `Promoted ${String((json.generation as { generationId: string }).generationId)} (stateSeq ${String(json.stateSeq)}).`);
@@ -642,6 +656,88 @@ async function main(): Promise<void> {
         ...(getFlag(args, '--receipt') ? { decisionReceipt: readJsonFile(getFlag(args, '--receipt')!, 'receipt') } : {}),
       });
       out(json, asJson, hasFlag(args, '--preview') ? `Sign termsDigest ${String(json.termsDigest)}` : `Active generation: ${String((json.generation as { generationId: string }).generationId)} (stateSeq ${String(json.stateSeq)}).`);
+      return;
+    }
+
+    case 'import': {
+      if (!pos1) throw new CliError('FORGE_INVALID_REQUEST', 'Usage: forge import <adapterDir> --dataset <datasetId> --base <hf-id> [--notebook-manifest <file>]');
+      const manifestPath = getFlag(args, '--notebook-manifest');
+      let notebookExport: Record<string, unknown> | undefined;
+      if (manifestPath) {
+        let bytes: Buffer;
+        try {
+          bytes = readFileSync(resolve(manifestPath));
+        } catch (err) {
+          throw new CliError('FORGE_INVALID_REQUEST', `Could not read --notebook-manifest '${manifestPath}': ${err instanceof Error ? err.message : String(err)}`);
+        }
+        let parsed: Record<string, unknown>;
+        try {
+          parsed = JSON.parse(bytes.toString('utf8')) as Record<string, unknown>;
+        } catch {
+          throw new CliError('FORGE_INVALID_REQUEST', `--notebook-manifest '${manifestPath}' is not JSON (pass the exported .ipynb or the output of \`agent-os forge notebook --json\`).`);
+        }
+        if (parsed && typeof parsed === 'object' && 'nbformat' in parsed) {
+          // The exported notebook itself: identified by the SHA-256 of its bytes.
+          notebookExport = { sha256: createHash('sha256').update(bytes).digest('hex') };
+        } else if (parsed && typeof parsed.sha256 === 'string') {
+          notebookExport = { sha256: parsed.sha256, ...(typeof parsed.filename === 'string' ? { filename: parsed.filename } : {}) };
+        } else {
+          throw new CliError('FORGE_INVALID_REQUEST', `--notebook-manifest '${manifestPath}' is neither an exported notebook nor a notebook export manifest ({ filename, sha256 }).`);
+        }
+      }
+      const json = await panelRequest(args, 'POST', '/api/forge/imports', workspaceBody(workspaceDir, {
+        adapterDir: resolve(pos1),
+        datasetId: getFlag(args, '--dataset'),
+        baseModel: getFlag(args, '--base') ?? getFlag(args, '--base-model'),
+        ...(getFlag(args, '--digest') ? { manifestDigest: getFlag(args, '--digest') } : {}),
+        ...(notebookExport ? { notebookExport } : {}),
+        client: 'cli',
+      }));
+      const c = json.candidate as { runId: string; files: unknown[]; artifactDigest: string; source: { excluded: string[] }; notebookExport?: { filename: string } };
+      out(
+        json,
+        asJson,
+        `Imported candidate ${c.runId} (origin: imported): ${c.files.length} file(s), artifact sha256 ${c.artifactDigest}` +
+          (c.notebookExport ? `\n  notebook export: ${c.notebookExport.filename}` : '') +
+          (c.source.excluded.length ? `\n  not imported (trainer bookkeeping / hidden): ${c.source.excluded.join(', ')}` : '') +
+          `\nNext: agent-os forge serve ${c.runId}, then agent-os forge requalify ${c.runId} --base-url <http://127.0.0.1:port> --model <served id>`,
+      );
+      return;
+    }
+
+    case 'imports': {
+      const json = await panelRequest(args, 'GET', '/api/forge/imports?page_size=100');
+      const list = (json.data as Array<{ runId: string; stage: string; baseModel: string; datasetId: string; importedAt: string }>) ?? [];
+      out(json, asJson, list.length ? list.map((c) => `${c.runId}  ${c.stage}  ${c.baseModel}  dataset=${c.datasetId}  ${c.importedAt}`).join('\n') : 'No imported candidates.');
+      return;
+    }
+
+    case 'requalify': {
+      if (!pos1) throw new CliError('FORGE_INVALID_REQUEST', 'Usage: forge requalify <imp_id> --base-url <http://127.0.0.1:port> --model <served id> [--backend llama-server]');
+      const json = await panelRequest(args, 'POST', `/api/forge/imports/${encodeURIComponent(pos1)}/requalify`, {
+        baseUrl: getFlag(args, '--base-url'),
+        backend: getFlag(args, '--backend') ?? 'llama-server',
+        model: getFlag(args, '--model'),
+      });
+      const r = json.report as { passedTasks: number; totalTasks: number; qualifiedForAutonomousWorktrees: boolean };
+      out(
+        json,
+        asJson,
+        `Requalified ${pos1}: report ${String(json.reportId)} · ${r.passedTasks}/${r.totalTasks} passed · ${r.qualifiedForAutonomousWorktrees ? 'QUALIFIED' : 'NOT QUALIFIED'}\n` +
+          `Next: agent-os forge evaluate ${pos1} --candidate-url … --candidate-model … --baseline-url … --baseline-model … --baseline-report qr_…`,
+      );
+      if (!r.qualifiedForAutonomousWorktrees) process.exitCode = 1;
+      return;
+    }
+
+    case 'serve': {
+      if (!pos1) throw new CliError('FORGE_INVALID_REQUEST', 'Usage: forge serve <runId|imp_id> [--model-id id]');
+      const json = await panelRequest(args, 'POST', '/api/forge/servers/start', {
+        runId: pos1,
+        ...(getFlag(args, '--model-id') ? { modelId: getFlag(args, '--model-id') } : {}),
+      });
+      const srv = json.server as { serverId: string; baseUrl: string; modelId: string; state: string };
+      out(json, asJson, `Server ${srv.serverId} ${srv.state}: ${srv.baseUrl} (model id ${srv.modelId})`);
       return;
     }
 

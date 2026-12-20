@@ -18,6 +18,8 @@
  *   `GET /api/forge/runs/:runId/stream` (SSE), `POST /api/forge/runs/:runId/cancel|merge|evaluate|promote`
  * - `GET  /api/forge/servers`, `POST /api/forge/servers/start|stop|verify` (Panel-spawned loopback model servers)
  * - `GET  /api/forge/selfforge`, `POST /api/forge/baseline/freeze`, `POST /api/forge/rollback`
+ * - `GET|POST /api/forge/imports`, `GET /api/forge/imports/:runId`, `POST /api/forge/imports/:runId/requalify`
+ *   (imported adapter candidates; see forge-import-routes.ts)
  *
  * All routes are loopback-only (Host + Origin guard), refused on hosted surfaces, and pinned to the
  * Panel's active workspace: a request naming a different `workspaceDir` is refused.
@@ -34,6 +36,7 @@ import { LocalModelGuardError, ManagedModelServerError } from '@agent-os/provide
 import { LocalToolQualificationError, LocalToolSchemaError } from '@agent-os/adapters';
 import { ForgeError, SelfForgeGateError, workspacesEqual, type ForgeMergeJob, type ForgeTrainRun } from '@agent-os/forge';
 import { isTerminalForgeStatus, type ForgeService } from '../forge-service.js';
+import { handleForgeImportRoutes } from './forge-import-routes.js';
 import type { PanelRouteContext } from './types.js';
 import { refuseWithoutOperator, type OperatorRequestCheck } from './operator-auth.js';
 
@@ -133,6 +136,9 @@ export async function handleForgeRoutes(ctx: PanelRouteContext, deps: ForgeRoute
   }
 
   try {
+    // ----- imported candidates (notebook round trip): forge-import-routes.ts ------------------
+    if (await handleForgeImportRoutes(ctx, { service: svc, workspaceDir: ws, readBody })) return true;
+
     // ----- hardware ---------------------------------------------------------------------------
     if (path === '/api/forge/hardware' && method === 'GET') {
       const profile = await svc.hardware();

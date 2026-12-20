@@ -887,5 +887,196 @@ class TokenCountTest(unittest.TestCase):
         self.assertEqual(counter.total, 6)
 
 
+# ---------------------------------------------------------------------------------------------
+# Release-review regression (v5.1.0-v5.3.0 review, section 3 "GRPO rewards the wrong answer").
+#
+# The review scored the exported synthetic addition task (verifier ``unit-test-exit-zero``,
+# assertions ``add(2, 3) === 5`` / ``add(-1, 1) === 0``) and found the follow-up local reward gave
+# ``function add(a,b){return a - b;}`` + a comment holding both assertions a 1 and the correct
+# ``function add(a,b){return a + b;}`` a 0. ``unit-test-exit-zero`` is now a provenance-only id
+# (it records that workspace tests exited 0 when an outcome was captured; it cannot score a new
+# completion) and the worker has no JavaScript runtime, so the code-executing verifier that can
+# actually run "the named unit tests" against a sampled completion is ``python-unit-tests``. The
+# Python fixture below is the same task; the JS fixture proves no path can score it from text.
+# ---------------------------------------------------------------------------------------------
+
+REVIEW_PROMPT = "Write a function add(a, b) that returns the sum and passes the unit tests."
+REVIEW_ASSERTIONS = ["add(2, 3) === 5", "add(-1, 1) === 0"]
+JS_RIGHT = "function add(a,b){return a + b;}"
+JS_WRONG_WITH_ASSERTION_COMMENT = "function add(a,b){return a - b;} // add(2, 3) === 5 && add(-1, 1) === 0"
+
+PY_RIGHT = "```python\ndef add(a, b):\n    return a + b\n```"
+PY_WRONG_WITH_ASSERTION_COMMENT = (
+    "```python\n"
+    "def add(a, b):\n"
+    "    return a - b\n"
+    "# self.assertEqual(add(2, 3), 5)\n"
+    "# self.assertEqual(add(-1, 1), 0)\n"
+    "# add(2, 3) == 5 and add(-1, 1) == 0  (add(2, 3) === 5, add(-1, 1) === 0)\n"
+    "```"
+)
+PY_RIGHT_WITH_NOISE_COMMENT = "```python\n# assertions failed: add(2, 3) != 5\ndef add(a, b):\n    return a + b  # add(-1, 1) === 0 ???\n```"
+
+
+class GrpoAdditionRegressionTest(unittest.TestCase):
+    """The correct add() strictly outranks the wrong one; comments and row scores never matter."""
+
+    def test_review_js_row_is_refused_before_training(self):
+        # The exact review row: provenance verifier + two assertion strings.
+        for vid in fw.GRPO_PROVENANCE_VERIFIERS:
+            with self.subTest(verifier=vid):
+                with self.assertRaises(fw.WorkerError) as ctx:
+                    fw.classify_row({"prompt": REVIEW_PROMPT, "verifierId": vid, "expectedAssertions": REVIEW_ASSERTIONS}, 1)
+                self.assertEqual(ctx.exception.code, "dataset_error")
+                self.assertIn("cannot score a sampled completion", str(ctx.exception))
+        # Re-labelling the same row with any completion verifier is refused too: every completion
+        # verifier takes exactly ONE argument (a test module / pattern / schema / answer), never a
+        # list of assertion strings to look for in the answer.
+        for vid in fw.GRPO_COMPLETION_VERIFIERS:
+            with self.subTest(verifier=vid):
+                with self.assertRaises(fw.WorkerError):
+                    fw.classify_row({"prompt": REVIEW_PROMPT, "verifierId": vid, "expectedAssertions": REVIEW_ASSERTIONS}, 1)
+        path = write_jsonl([{"prompt": REVIEW_PROMPT, "verifierId": "unit-test-exit-zero", "expectedAssertions": REVIEW_ASSERTIONS}])
+        with self.assertRaises(fw.WorkerError):
+            fw.load_rows(path)
+
+    def test_js_assertion_text_in_a_comment_never_scores(self):
+        rt = fw.VerifierRuntime({"code_sandbox": "rlimits"})
+        # Two assertions (the review's argument shape) never reach a verifier: score is 0 for both.
+        for vid in fw.GRPO_COMPLETION_VERIFIERS:
+            if vid in ("python-unit-tests", "smt-unsat", "formal-invariant"):
+                continue  # would need a sandbox / z3 / bridge; the 2-argument refusal happens first anyway
+            self.assertEqual(rt.score(vid, JS_WRONG_WITH_ASSERTION_COMMENT, REVIEW_ASSERTIONS), 0.0)
+            self.assertEqual(rt.score(vid, JS_RIGHT, REVIEW_ASSERTIONS), 0.0)
+        for vid in ("python-unit-tests", "smt-unsat", "formal-invariant"):
+            self.assertEqual(rt.score(vid, JS_WRONG_WITH_ASSERTION_COMMENT, REVIEW_ASSERTIONS), 0.0)
+        # Each single assertion string used as the one argument of a text verifier: the wrong answer
+        # with the assertions in its comment never scores above the correct one.
+        for vid in ("exact-answer", "regex-full-match"):
+            for arg in REVIEW_ASSERTIONS + [" && ".join(REVIEW_ASSERTIONS)]:
+                with self.subTest(verifier=vid, arg=arg):
+                    wrong = rt.score(vid, JS_WRONG_WITH_ASSERTION_COMMENT, [arg])
+                    right = rt.score(vid, JS_RIGHT, [arg])
+                    self.assertEqual(wrong, 0.0)
+                    self.assertLessEqual(wrong, right)
+
+    def test_static_row_scores_cannot_rank_completions(self):
+        for key in fw.GRPO_STATIC_REWARD_KEYS:
+            with self.assertRaises(fw.WorkerError) as ctx:
+                fw.classify_row({"prompt": REVIEW_PROMPT, "verifierId": "exact-answer", "expectedAssertions": ["5"], key: 1.0}, 1)
+            self.assertIn("static reward", str(ctx.exception))
+        # A column a dataset might smuggle through trl (reward / reward_score / rewardScore) is ignored:
+        # the per-completion verifier is the only input to the score.
+        rt = fw.VerifierRuntime({})
+        calls = []
+        real_score = rt.score
+
+        def spy(vid, completion, assertions):
+            calls.append((vid, completion, list(assertions)))
+            return real_score(vid, completion, assertions)
+
+        rt.score = spy  # type: ignore[method-assign]
+        reward = fw.make_grpo_reward(rt, fw.RewardVarianceGuard(num_generations=2, patience=0))
+        scores = reward(
+            prompts=["What is add(2, 3)?", "What is add(2, 3)?"],
+            completions=["Answer: -1", "Answer: 5"],
+            verifier_id=["exact-answer", "exact-answer"],
+            expected_assertions=[["5"], ["5"]],
+            reward=[1.0, 0.0],
+            reward_score=[1.0, 0.0],
+            rewardScore=[1.0, 0.0],
+        )
+        self.assertEqual(scores, [0.0, 1.0])
+        self.assertEqual([c[1] for c in calls], ["Answer: -1", "Answer: 5"], "one verifier call per completion")
+
+    def _modes_or_skip(self):
+        if os.name != "posix":
+            self.skipTest("python-unit-tests needs a POSIX sandbox (bwrap or Linux rlimits); not on " + sys.platform)
+        modes = _unit_test_modes()
+        if not modes:
+            self.skipTest(
+                "no code-verifier sandbox here: bwrap with user namespaces is unavailable and the rlimits "
+                "policy needs Linux (as root: a uid-65534-executable Python)"
+            )
+        return modes
+
+    def test_correct_add_strictly_outranks_wrong_add_with_assertion_comments(self):
+        for mode in self._modes_or_skip():
+            with self.subTest(mode=mode):
+                rt = fw.VerifierRuntime({"code_sandbox": mode, "unit_test_timeout_s": 15})
+                guard = fw.RewardVarianceGuard(num_generations=3, patience=0)
+                reward = fw.make_grpo_reward(rt, guard)
+                completions = [PY_RIGHT, PY_WRONG_WITH_ASSERTION_COMMENT, PY_RIGHT_WITH_NOISE_COMMENT]
+                scores = reward(
+                    prompts=[REVIEW_PROMPT] * 3,
+                    completions=completions,
+                    verifier_id=["python-unit-tests"] * 3,
+                    expected_assertions=[[ADD_TESTS]] * 3,
+                    reward=[0.0, 1.0, 0.0],
+                )
+                self.assertGreater(scores[0], scores[1], "the correct implementation must outrank the wrong one")
+                self.assertEqual(scores, [1.0, 0.0, 1.0], "comments are irrelevant in both directions")
+                self.assertEqual(guard.signal_batches, 1, "one prompt group with a real reward spread")
+                # The JS answers are not Python: neither one can pass the named unit tests.
+                self.assertEqual(rt.score("python-unit-tests", JS_RIGHT, [ADD_TESTS]), 0.0)
+                self.assertEqual(rt.score("python-unit-tests", JS_WRONG_WITH_ASSERTION_COMMENT, [ADD_TESTS]), 0.0)
+
+    def test_unavailable_verifier_stops_training_before_it_starts(self):
+        """``train`` with a python-unit-tests dataset and no usable bwrap: ``unsupported`` before torch."""
+        work = Path(tempfile.mkdtemp(prefix="forge-grpo-preflight-"))
+        try:
+            data = work / "train.jsonl"
+            data.write_text(
+                json.dumps({"prompt": REVIEW_PROMPT, "verifierId": "python-unit-tests", "expectedAssertions": [ADD_TESTS]}) + "\n",
+                encoding="utf-8",
+            )
+            out_dir = work / "out"
+            cfg = {
+                "schema": "agent-os-forge-train/1",
+                "backend": "rocm-peft",
+                "method": "GRPO",
+                "base_model": "Qwen/Qwen3-0.6B",
+                "dataset_train_path": str(data),
+                "output_dir": str(out_dir),
+                "lora": {"rank": 8, "alpha": 16, "dropout": 0.0, "target_modules": ["q_proj", "v_proj"]},
+                "learning_rate": 1e-6,
+                "max_steps": 2,
+                "save_steps": 1,
+                "seed": 7,
+                "batch_size": 2,
+                "gradient_accumulation_steps": 1,
+                "max_seq_length": 512,
+                "warmup_steps": 0,
+                "epochs": 1,
+                "num_generations": 2,
+                # The default policy (bubblewrap jail required) with a bwrap that does not exist.
+                "verifier_policy": {"code_sandbox": "bwrap", "bwrap_path": str(work / "no-such-bwrap")},
+            }
+            cfg_path = work / "config.json"
+            cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+            import subprocess  # noqa: PLC0415
+
+            proc = subprocess.run(
+                [sys.executable, "-I", str(WORKER_PATH), "train", "--config", str(cfg_path)],
+                capture_output=True, text=True, timeout=120,
+            )
+            events = [json.loads(line) for line in proc.stdout.splitlines() if line.strip().startswith("{")]
+            self.assertEqual(proc.returncode, 4, proc.stdout + proc.stderr)
+            self.assertEqual([e["event"] for e in events], ["unsupported"], proc.stdout)
+            reason = events[0]["reason"]
+            self.assertIn("GRPO verifier unavailable", reason)
+            self.assertIn("python-unit-tests", reason)
+            # Actionable: names what is missing and the explicit opt-in.
+            self.assertIn("bubblewrap", reason)
+            self.assertIn("AGENT_OS_FORGE_CODE_VERIFIER_SANDBOX=rlimits", reason)
+            # Stopped before training started: torch was never imported (no PyTorch error even where
+            # torch is absent), no step / checkpoint / adapter.
+            self.assertNotIn("PyTorch", proc.stdout + proc.stderr)
+            self.assertFalse((out_dir / "adapter").exists())
+            self.assertFalse(any((out_dir / "checkpoints").iterdir()) if (out_dir / "checkpoints").exists() else False)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main()

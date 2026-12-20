@@ -125,6 +125,7 @@
     "agent-os/scripts/verify-phase37-forge-promotion.ts",
     "agent-os/scripts/verify-phase37-forge-service.ts",
     "agent-os/scripts/verify-phase37-forge-limitations.ts",
+    "agent-os/scripts/verify-phase37-forge-import.ts",
     "agent-os/scripts/forge-cli.ts",
     "agent-os/scripts/forge-service.ts",
     "agent-os/scripts/forge-capture-hooks.ts",

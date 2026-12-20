@@ -50,6 +50,7 @@ import {
   FORGE_NOTEBOOK_NOT_FOUND_CODE,
   FORGE_NOTEBOOK_POLICY_VIOLATION_CODE,
   FORGE_NOTEBOOK_RECIPES,
+  FORGE_NOTEBOOK_REFUSED_GRPO_VERIFIERS,
   FORGE_PATH_TRAVERSAL_CODE,
   FORGE_PERMISSION_DENIED_CODE,
   FORGE_SPLIT_LEAKAGE_CODE,
@@ -160,6 +161,32 @@ function pythonCompileCells(notebookJson: string): void {
   const res = spawnSync('python3', ['-I', '-c', script], { input: JSON.stringify(cells), encoding: 'utf8' });
   assert.equal(res.status, 0, `python3 compile() failed: ${res.stderr}`);
   assert.match(res.stdout, /compiled \d+/);
+}
+
+/**
+ * Executes a generated notebook's code cells offline with python3 (IPython `!pip` lines become
+ * `pass`; nothing is installed). `afterSamples` runs right after the SAMPLES cell (to swap in other
+ * rows), `epilogue` after the last cell; `runTraining` flips `RUN_TRAINING`. Returns null without python3.
+ */
+function pythonRunNotebook(
+  notebookJson: string,
+  opts: { runTraining?: boolean; afterSamples?: string; epilogue?: string } = {},
+): { status: number | null; stdout: string; stderr: string } | null {
+  if (pythonAvailable === undefined) pythonAvailable = spawnSync('python3', ['--version'], { encoding: 'utf8' }).status === 0;
+  if (!pythonAvailable) return null;
+  const nb = JSON.parse(notebookJson) as { cells: Array<{ cell_type: string; source: string[] }> };
+  const cells = nb.cells
+    .filter((c) => c.cell_type === 'code')
+    .map((c) => c.source.join('').split('\n').map((l) => (/^\s*!/.test(l) ? l.replace(/!.*/, 'pass') : l)).join('\n'));
+  const parts: string[] = [];
+  for (const cell of cells) {
+    parts.push(opts.runTraining ? cell.replace(/^RUN_TRAINING = False$/m, 'RUN_TRAINING = True') : cell);
+    if (opts.afterSamples && /^SAMPLES = json\.loads\(/m.test(cell)) parts.push(opts.afterSamples);
+  }
+  if (opts.epilogue) parts.push(opts.epilogue);
+  parts.push('import sys\nassert not any(m in sys.modules for m in ("torch", "transformers", "trl", "peft", "datasets")), "dry run imported a training library"\n');
+  const res = spawnSync('python3', ['-I', '-'], { input: parts.join('\n\n'), encoding: 'utf8', timeout: 60_000 });
+  return { status: res.status, stdout: res.stdout, stderr: res.stderr };
 }
 
 async function main(): Promise<void> {
@@ -1008,7 +1035,12 @@ async function main(): Promise<void> {
         for (const target of ['colab', 'kaggle'] as const) {
           const nb = generateForgeNotebook({ target, baseModel: recipe === 'sft-lora' ? 'gpt2' : 'Qwen/Qwen3-8B', recipe });
           assert.equal(nb.mode, 'synthetic');
-          const code = nb.notebook.cells.filter((c) => c.cell_type === 'code').map((c) => c.source.join('')).join('\n');
+          // The GRPO reward cell embeds the worker's verifier block verbatim (fixed code, no notebook
+          // inputs); everything the exporter itself generates must be free of f-string interpolation.
+          const code = nb.notebook.cells
+            .filter((c) => c.cell_type === 'code')
+            .map((c) => c.source.join('').replace(/# >>> forge-portable-verifiers >>>[\s\S]*?\n\n\nNOTEBOOK_VERIFIERS/, 'NOTEBOOK_VERIFIERS'))
+            .join('\n');
           assert.equal(/f"[^"\n]*\{/.test(code) || /f'[^'\n]*\{/.test(code), false, 'no f-string interpolation in generated code');
           assert.ok(code.includes(`RECIPE = ${JSON.stringify(recipe)}`));
           assert.deepEqual(validateNotebookStructure(JSON.parse(nb.notebookJson)), []);
@@ -1115,6 +1147,122 @@ async function main(): Promise<void> {
       // Withdrawal changes the digest -> the old grant can no longer export.
       perms.withdrawByGrantOrSource({ sourceId: 'src/env.md', workspaceDir: ws, reason: 'withdrawn' });
       expectForgeError(() => generateForgeNotebook({ ...base, datasetId: 'ds_a', manifestDigest: a.manifest.manifestDigest, grantId: grantA.grantId }), FORGE_MANIFEST_DIGEST_MISMATCH_CODE);
+    });
+
+    await check('Notebook dry runs: all 8 synthetic notebooks (Colab/Kaggle x SFT LoRA/QLoRA/DPO/GRPO) execute offline; the GRPO reward scores each completion with the worker verifiers and training refuses rows it cannot score', () => {
+      const workerPath = resolvePath(import.meta.dirname, '..', '..', 'packages', 'forge', 'worker', 'forge_worker.py');
+      let ran = 0;
+      for (const target of ['colab', 'kaggle'] as const) {
+        for (const recipe of FORGE_NOTEBOOK_RECIPES) {
+          const nb = generateForgeNotebook({ target, baseModel: 'Qwen/Qwen3-8B', recipe });
+          const res = pythonRunNotebook(nb.notebookJson);
+          if (!res) continue;
+          ran++;
+          assert.equal(res.status, 0, `${target}/${recipe} dry run failed: ${res.stderr}`);
+          assert.match(res.stdout, /Loaded \d+ training sample\(s\)/);
+          assert.match(res.stdout, /Schema check passed/);
+          assert.match(res.stdout, /Dry run: set RUN_TRAINING = True/);
+          const instructions = nb.notebook.cells.at(-1)!.source.join('');
+          // The final instructions are the real round trip, never "copy it into the Forge directory".
+          assert.equal(/Copy it into the workspace Forge directory/i.test(instructions), false);
+          assert.ok(instructions.includes('agent-os forge import ./agent-os-forge-output --dataset <datasetId> --base Qwen/Qwen3-8B --notebook-manifest'), instructions);
+          for (const cmd of ['agent-os forge serve <imp_id>', 'agent-os forge requalify <imp_id>', 'agent-os forge evaluate <imp_id>', 'agent-os forge promote <imp_id>', 'FORGE_IMPORT_ARTIFACT_CHANGED']) {
+            assert.ok(instructions.includes(cmd), `instructions miss ${cmd}`);
+          }
+          if (recipe === 'grpo-lora') {
+            assert.match(res.stdout, /GRPO reward ready: per-completion verifiers \['exact-answer', 'json-schema', 'regex-full-match'\] \(self-test passed\)/);
+            const code = nb.notebook.cells.map((c) => c.source.join('')).join('\n');
+            assert.equal(/return \[0\.0 for _ in completions\]/.test(code), false, 'no placeholder reward that gives every answer 0');
+          } else {
+            assert.equal(res.stdout.includes('GRPO'), false);
+          }
+        }
+      }
+      if (ran === 0) {
+        console.log('    (python3 not available: notebook dry runs skipped)');
+        return;
+      }
+      assert.equal(ran, 8);
+
+      const grpo = generateForgeNotebook({ target: 'colab', baseModel: 'Qwen/Qwen3-8B', recipe: 'grpo-lora' });
+      // The review's addition fixture through the notebook reward: correct strictly outranks the wrong
+      // answer whose comment carries both assertions; extra row columns (a static score) are ignored.
+      const ranking = pythonRunNotebook(grpo.notebookJson, {
+        epilogue: [
+          'row = [r for r in SAMPLES if r["verifierId"] == "regex-full-match"][0]',
+          'scores = forge_verifier_reward(prompts=[row["prompt"]] * 2,',
+          '    completions=["function add(a,b){return a + b;}", "function add(a,b){return a - b;} // add(2, 3) === 5 && add(-1, 1) === 0"],',
+          '    verifierId=[row["verifierId"]] * 2, expectedAssertions=[row["expectedAssertions"]] * 2, reward=[0.0, 1.0])',
+          'assert scores == [1.0, 0.0], scores',
+          'conv = forge_verifier_reward(prompts=["q", "q"], completions=[[{"role": "assistant", "content": "Answer: 5"}], "Answer: 6"],',
+          '    verifierId=["exact-answer"] * 2, expectedAssertions=[["5"], ["5"]])',
+          'assert conv == [1.0, 0.0], conv',
+          'for bad in ("unit-test-exit-zero", "python-unit-tests", "nope"):',
+          '    try:',
+          '        forge_verifier_reward(prompts=["q"], completions=["x"], verifierId=[bad], expectedAssertions=[["a"]])',
+          '    except RuntimeError:',
+          '        pass',
+          '    else:',
+          '        raise AssertionError("an unscorable verifier must raise, never score 0: " + bad)',
+          'print("RANKING_OK")',
+        ].join('\n'),
+      })!;
+      assert.equal(ranking.status, 0, ranking.stderr);
+      assert.match(ranking.stdout, /RANKING_OK/);
+
+      // Parity: the notebook's verifiers ARE the worker's (same block, same scores on a corpus).
+      const parity = pythonRunNotebook(grpo.notebookJson, {
+        epilogue: [
+          'import importlib.util, sys',
+          `spec = importlib.util.spec_from_file_location("forge_worker_parity", ${JSON.stringify(workerPath)})`,
+          'fw = importlib.util.module_from_spec(spec)',
+          'sys.modules[spec.name] = fw',
+          'spec.loader.exec_module(fw)',
+          'rt = fw.VerifierRuntime({})',
+          'corpus = [',
+          '    ("exact-answer", "\\\\boxed{5}", "5"), ("exact-answer", "Answer: 5.0", "5"), ("exact-answer", "5\\nAnswer: 4", "5"),',
+          '    ("regex-full-match", "  abc  ", "abc"), ("regex-full-match", "abcd", "abc"), ("regex-full-match", "x", "("),',
+          '    ("json-schema", "```json\\n{\\"a\\": 1}\\n```", "{\\"type\\":\\"object\\",\\"required\\":[\\"a\\"]}"),',
+          '    ("json-schema", "{\\"a\\": NaN}", "{\\"type\\":\\"object\\"}"), ("json-schema", "[1, 1]", "{\\"type\\":\\"array\\",\\"uniqueItems\\":true}"),',
+          ']',
+          'for vid, completion, arg in corpus:',
+          '    a = NOTEBOOK_VERIFIERS[vid](completion_text(completion), arg)',
+          '    b = rt.score(vid, completion, [arg])',
+          '    assert a == b, (vid, completion, arg, a, b)',
+          'print("PARITY_OK", len(corpus))',
+        ].join('\n'),
+      })!;
+      assert.equal(parity.status, 0, parity.stderr);
+      assert.match(parity.stdout, /PARITY_OK 9/);
+
+      // Rows the notebook cannot score: dry run stays green but reports BLOCKED; RUN_TRAINING=True
+      // raises an actionable error BEFORE any training library is imported.
+      const unscorable = `SAMPLES = ${JSON.stringify([
+        { prompt: 'Write add(a, b).', verifierId: 'python-unit-tests', expectedAssertions: ['import unittest\nfrom solution import add\n'] },
+        { prompt: 'Write add(a, b).', verifierId: 'unit-test-exit-zero', expectedAssertions: ['add(2, 3) === 5', 'add(-1, 1) === 0'] },
+        { prompt: 'Prove it.', verifierId: 'formal-invariant', expectedAssertions: ['{"kind":"z3","template":"{{completion}}"}'] },
+      ])}`;
+      const blockedDry = pythonRunNotebook(grpo.notebookJson, { afterSamples: unscorable })!;
+      assert.equal(blockedDry.status, 0, blockedDry.stderr);
+      assert.match(blockedDry.stdout, /GRPO training is BLOCKED/);
+      assert.ok(blockedDry.stdout.includes(FORGE_NOTEBOOK_REFUSED_GRPO_VERIFIERS['python-unit-tests']!));
+      assert.match(blockedDry.stdout, /'unit-test-exit-zero' is not an approved completion verifier/);
+      assert.match(blockedDry.stdout, /formal-invariant/);
+      const refused = pythonRunNotebook(grpo.notebookJson, { afterSamples: unscorable, runTraining: true })!;
+      assert.notEqual(refused.status, 0);
+      assert.match(refused.stderr, /RuntimeError: GRPO training refused/);
+      assert.match(refused.stderr, /USER_REWARD_FUNCTION/);
+      assert.match(refused.stderr, /agent-os forge train --method GRPO/);
+      assert.equal(/No module named/.test(refused.stderr), false, 'refused before importing any training library');
+      // A user-supplied per-completion reward lifts the block (training then proceeds to the GPU stack,
+      // absent here, so it stops at the first training-library import instead).
+      const withUserReward = pythonRunNotebook(
+        grpo.notebookJson.replace('USER_REWARD_FUNCTION = None', 'USER_REWARD_FUNCTION = lambda prompts, completions, **kw: [float(len(c) % 2) for c in completions]'),
+        { afterSamples: unscorable, runTraining: true },
+      )!;
+      assert.equal(/GRPO training refused/.test(withUserReward.stderr), false, withUserReward.stderr);
+      assert.notEqual(withUserReward.status, 0);
+      assert.match(withUserReward.stderr, /No module named '(torch|datasets|peft|trl|transformers)'/, withUserReward.stderr);
     });
 
     await check('Notebook artifacts round-trip: valid nbformat 4.5 JSON, written atomically under .agent-os/forge/notebooks with sha256, safe download by filename, code cells compile in Python', () => {

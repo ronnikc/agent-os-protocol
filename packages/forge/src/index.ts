@@ -21,3 +21,4 @@ export * from './selfforge-evaluator.js';
 export * from './teacher-student-distiller.js';
 export * from './selfforge-promoter.js';
 export * from './uv-worker-runner.js';
+export * from './candidate-import.js';
