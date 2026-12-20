@@ -3,7 +3,7 @@
 // Copyright (c) 2026 R Digital
 
 /**
- * Phase 37 / Sprint `37.5.0` (`v6.0.0`) — PR 2 Real-Server & Provenance Gate
+ * Phase 37 / Sprint `37.5.0` (`v5.7.0`) — PR 2 Real-Server & Provenance Gate
  * (`verify-phase37-labor-market-and-provenance`).
  *
  * Tests against REAL `startLobbyServer` AND REAL local Panel HTTP server (no fake routers!):
@@ -11,7 +11,7 @@
  *      with 403 strictly BEFORE `parseBody()`.
  *   2. Real Panel enforces paired-operator consent (`403 CONTROLLER_OPERATOR_TOKEN_REQUIRED`)
  *      on owner mutations when unpaired, and succeeds when paired.
- *   3. Full real-HTTP Labor Market flow on both Lobby and Panel: register specialist ->
+ *   3. Simulated agreements over real Lobby HTTP: register specialist ->
  *      register commitment -> propose hire (paginated list + 409 on changed-terms replay) ->
  *      approve -> fund -> verify-and-settle -> dispute -> M-of-N resolve.
  *   4. Hybrid `Ed25519 + ML-DSA-65` `LocalModelProvenanceCard` over real Panel HTTP:
@@ -160,11 +160,14 @@ async function httpJson(
   return { status: res.status, json: text ? JSON.parse(text) : {} };
 }
 
-async function bootPanel(userData: string, ws: string): Promise<{ child: ChildProcess; baseUrl: string; operatorSession: string }> {
+async function bootPanel(userData: string, ws: string, trustedPem: string): Promise<{ child: ChildProcess; baseUrl: string; operatorSession: string }> {
   const child = spawn(process.execPath, ['--import', 'tsx', PANEL_SCRIPT, '--no-relay', '--port', '0'], {
     cwd: REPO_ROOT,
     env: {
       ...process.env,
+      AGENT_OS_WORKBENCH_TRUSTED_SIGNERS: trustedPem,
+      AGENT_OS_WORKBENCH_TRUSTED_SIGNERS_FILE: '',
+      AGENT_OS_APPROVER_PUBKEY_PEM: '',
       AGENT_OS_DATA_DIR: userData,
       AGENT_OS_USER_DATA_DIR: userData,
       AGENT_OS_ACTIVE_WORKSPACE_DIR: ws,
@@ -451,7 +454,8 @@ async function main(): Promise<void> {
       assert.equal(computeLaborTermsDigest(hired.json.contract.terms), termsDigest);
     });
 
-    panel = await bootPanel(userData, wsDir);
+    const trustedPem = ownerKp.publicKey.export({ type: 'spki', format: 'pem' }).toString();
+    panel = await bootPanel(userData, wsDir, trustedPem);
 
     await check('3. Real Panel HTTP: enforces paired operator consent on mutations & serves paginated Labor Market reads', async () => {
       const unpaired = await httpJson(`${panel!.baseUrl}/api/v1/labor-market/specialists`, 'POST', { Origin: panel!.baseUrl }, { specialistDid });
@@ -510,11 +514,33 @@ async function main(): Promise<void> {
       });
       assert.equal(preview.status, 200, JSON.stringify(preview.json));
 
+      assert.equal(preview.json.summary.evidenceLevel, 'local_simulation');
       const signTerms = computeProvenanceSignTermsDigest({
         generationId: preview.json.summary.generationId,
         summaryDigest: preview.json.summaryDigest,
       });
       const signingReceipt = signReceipt(ownerKp, ownerDid, 'req_sign_mpc', signTerms);
+
+      const signUrl = panel!.baseUrl + '/api/forge/provenance/sign';
+      const submit = (summary: unknown, decisionReceipt: unknown) =>
+        httpJson(signUrl, 'POST', operator, { summary, decisionReceipt });
+      const summary = preview.json.summary;
+      // A paired client cannot turn a synthetic observation into measured evidence.
+      for (const invalid of [
+        { ...summary, evidenceLevel: undefined },
+        { ...summary, evidenceLevel: 'measured' },
+        { ...summary, workspaceId: 'private-marker' },
+        { ...summary, evalSummary: { ...summary.evalSummary, sourceNote: 'private-marker' } },
+      ]) {
+        const rejected = await submit(invalid, signingReceipt);
+        assert.equal(rejected.status, 400);
+        assert.equal(rejected.json.code, PROVENANCE_ERROR_CODES.INVALID_SUMMARY);
+      }
+      const otherSigner = signReceipt(arb1Kp, arb1Did, 'other', signTerms);
+      assert.equal((await submit(summary, otherSigner)).status, 403);
+      assert.equal((await submit(summary, undefined)).status, 403);
+      assert.equal((await submit({ ...summary, evalSummary: { ...summary.evalSummary, passRatePct: 95.125 } }, signingReceipt)).status, 403);
+      assert.equal((await httpJson(panel!.baseUrl + '/api/forge/provenance/cards', 'GET', operator)).json.total, 0);
 
       // Sign creates DRAFT card (real ML-DSA-65 cosignature)
       const signed = await httpJson(`${panel!.baseUrl}/api/forge/provenance/sign`, 'POST', operator, {
@@ -534,18 +560,26 @@ async function main(): Promise<void> {
       assert.equal(reused.status, 403);
       assert.equal(reused.json.code, PROVENANCE_ERROR_CODES.PUBLISH_RECEIPT_INVALID);
 
-      // Separate publication receipt publishes card
+      const publishUrl = panel!.baseUrl + '/api/forge/provenance/' + cardId + '/publish';
+      assert.equal((await httpJson(publishUrl, 'POST', operator, {})).status, 403);
+
+      // Separate publication receipt changes only local simulator state
       const pubTerms = computeProvenancePublishTermsDigest({
         cardId,
         generationId: preview.json.summary.generationId,
         summaryDigest: preview.json.summaryDigest,
       });
       const pubReceipt = signReceipt(ownerKp, ownerDid, 'req_pub_mpc', pubTerms);
+      const wrongPublisher = signReceipt(arb1Kp, arb1Did, 'other-publish', pubTerms);
+      assert.equal((await httpJson(publishUrl, 'POST', operator, { publicationReceipt: wrongPublisher })).status, 403);
       const published = await httpJson(`${panel!.baseUrl}/api/forge/provenance/${cardId}/publish`, 'POST', operator, {
         publicationReceipt: pubReceipt,
       });
       assert.equal(published.status, 200, JSON.stringify(published.json));
       assert.equal(published.json.card.publicationStatus, 'published');
+
+      assert.equal((await submit(summary, signingReceipt)).status, 409, 'retry cannot replace published evidence');
+      assert.equal((await httpJson(publishUrl, 'POST', operator, { publicationReceipt: pubReceipt })).status, 409);
 
       // Paginated cards list
       const listRes = await httpJson(`${panel!.baseUrl}/api/forge/provenance/cards?publicationStatus=published`, 'GET', operator);
@@ -560,6 +594,35 @@ async function main(): Promise<void> {
       assert.equal(verified.status, 200, JSON.stringify(verified.json));
       assert.equal(verified.json.pqVerified, true);
 
+      assert.equal(verified.json.evidenceLevel, 'local_simulation');
+      const card = published.json.card;
+      const concurrentPath = join(tmp, 'concurrent.json');
+      const first = new ModelProvenanceStore(concurrentPath);
+      const stale = new ModelProvenanceStore(concurrentPath);
+      first.save(signed.json.card);
+      const draftBytes = readFileSync(concurrentPath, 'utf8');
+      assert.throws(() => stale.save(card), new RegExp(PROVENANCE_ERROR_CODES.STORE_UNAVAILABLE));
+      assert.equal(readFileSync(concurrentPath, 'utf8'), draftBytes);
+      writeFileSync(concurrentPath, '{"cards":');
+      assert.throws(() => first.save(card), new RegExp(PROVENANCE_ERROR_CODES.STORE_UNAVAILABLE));
+      assert.equal(readFileSync(concurrentPath, 'utf8'), '{"cards":');
+      writeFileSync(concurrentPath, draftBytes);
+      first.save(card);
+      assert.deepEqual(new ModelProvenanceStore(concurrentPath).get(cardId), card);
+
+      const verifyUrl = panel!.baseUrl + '/api/forge/provenance/verify';
+      for (const changed of [
+        { ...card, summary: { ...card.summary, evidenceLevel: undefined } },
+        { ...card, summary: { ...card.summary, gpuRunVerified: true } },
+        { ...card, signatureBase64Url: 'invalid' },
+        { ...card, pqCosignature: { ...card.pqCosignature, signatureBase64Url: 'invalid' } },
+        { ...card, pqCosignature: { ...card.pqCosignature, algorithm: 'unsupported' } },
+      ]) {
+        const result = await httpJson(verifyUrl, 'POST', operator, { card: changed });
+        assert.equal(result.status, 400);
+        assert.equal(result.json.valid, false);
+      }
+
       // Stripping pqCosignature MUST fail closed with PQ_DOWNGRADE_REJECTED
       const downgraded = structuredClone(published.json.card);
       delete downgraded.pqCosignature;
@@ -568,6 +631,43 @@ async function main(): Promise<void> {
       });
       assert.equal(downgradeCheck.status, 400);
       assert.equal(downgradeCheck.json.code, PROVENANCE_ERROR_CODES.PQ_DOWNGRADE_REJECTED);
+
+      // Exercise the real HTTP store across restart, including damaged evidence.
+      const stored = join(userData, 'labor-market', 'provenance-cards.json');
+      const restart = async (pem: string) => {
+        const child = panel!.child;
+        const stopped = new Promise<void>((resolve) => child.once('exit', () => resolve()));
+        child.kill('SIGTERM');
+        await stopped;
+        panel = await bootPanel(userData, wsDir, pem);
+        return { Origin: panel.baseUrl, 'X-Agent-OS-Operator-Session': panel.operatorSession };
+      };
+      const noTrust = await restart('');
+      const recovered = await httpJson(noTrust.Origin + '/api/forge/provenance/cards?page=bad&page_size=NaN', 'GET', noTrust);
+      assert.equal(recovered.json.page, 1);
+      assert.equal(recovered.json.page_size, 20);
+      assert.deepEqual(recovered.json.data, [card]);
+      assert.equal((await httpJson(noTrust.Origin + '/api/forge/provenance/sign', 'POST', noTrust,
+        { summary, decisionReceipt: signingReceipt })).status, 403);
+      const original = readFileSync(stored, 'utf8');
+      const invalidDraft = structuredClone(signed.json.card);
+      invalidDraft.pqCosignature.signatureBase64Url = 'invalid';
+      const invalidBytes = JSON.stringify({ cards: [invalidDraft] });
+      writeFileSync(stored, invalidBytes);
+      const corrupt = await restart(trustedPem);
+      const refused = await httpJson(corrupt.Origin + '/api/forge/provenance/' + cardId + '/publish',
+        'POST', corrupt, { publicationReceipt: pubReceipt });
+      assert.equal(refused.status, 409);
+      assert.equal(readFileSync(stored, 'utf8'), invalidBytes);
+      writeFileSync(stored, '{"cards":');
+      const damaged = await restart(trustedPem);
+      assert.equal((await httpJson(damaged.Origin + '/api/forge/provenance/cards', 'GET', damaged)).status, 503);
+      assert.equal((await httpJson(damaged.Origin + '/api/forge/provenance/sign', 'POST', damaged,
+        { summary, decisionReceipt: signingReceipt })).status, 503);
+      assert.equal(readFileSync(stored, 'utf8'), '{"cards":');
+      writeFileSync(stored, original);
+      const restored = await restart(trustedPem);
+      assert.deepEqual((await httpJson(restored.Origin + '/api/forge/provenance/cards', 'GET', restored)).json.data, [card]);
     });
 
     await check('5. Provenance summaries preserve exact evaluation evidence and reject invalid measurements', async () => {

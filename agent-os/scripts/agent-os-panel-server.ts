@@ -3586,6 +3586,7 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
       getSurface: () => LOCAL_EXECUTION_SURFACE,
       coordinator: laborMarketCoordinator,
       provenanceStore: modelProvenanceStore,
+      getProvenanceApprovers: loadWorkbenchTrustedSignerKeys,
       operator: operatorAuthority,
     })
   ) {

@@ -2,10 +2,10 @@
 // Copyright (c) 2026 R Digital
 
 /**
- * Verifiable Local Model Provenance Card (`@agent-os/forge` — Sprint `37.5.0` / `v6.0.0`).
+ * Verifiable Local Model Provenance Card (`@agent-os/forge` — Sprint `37.5.0` / `v5.7.0`).
  *
- * Open Protocol v2.0 hybrid-signed public summary derived from private `v5.2.0` Forge
- * training and evaluation evidence.
+ * The local simulation exercises hybrid signatures and separate local publication
+ * consent. No generation lookup, measured-model attestation or public distribution.
  *
  * Security invariants:
  *  - Private workspace identifiers, dataset fingerprints, raw prompts, local paths, and
@@ -46,6 +46,7 @@ export const MODEL_PROVENANCE_CARD_SCHEMA = 'agent-os-model-provenance/v2' as co
 export const PROVENANCE_ERROR_CODES = {
   PRIVATE_DATA_LEAK: 'PROVENANCE_PRIVATE_DATA_LEAK',
   INVALID_SUMMARY: 'PROVENANCE_INVALID_SUMMARY',
+  CARD_CONFLICT: 'PROVENANCE_CARD_CONFLICT',
   STORE_UNAVAILABLE: 'PROVENANCE_STORE_UNAVAILABLE',
   SIGN_RECEIPT_INVALID: 'PROVENANCE_SIGN_RECEIPT_INVALID',
   PUBLISH_RECEIPT_INVALID: 'PROVENANCE_PUBLISH_RECEIPT_INVALID',
@@ -76,6 +77,8 @@ export interface ModelProvenanceEvalSummary {
 }
 
 export interface ModelProvenanceSummaryPayload {
+  /** Absent only on historical cards. An unlabelled card cannot be issued or published. */
+  evidenceLevel?: 'local_simulation';
   schema: typeof MODEL_PROVENANCE_CARD_SCHEMA;
   cardId: string;
   generationId: string;
@@ -269,6 +272,9 @@ function validateProvenanceFields(input: PreviewModelProvenanceInput): void {
 
 function validateSummary(summary: ModelProvenanceSummaryPayload): void {
   validateProvenanceFields(summary);
+  if (summary.evidenceLevel !== undefined && summary.evidenceLevel !== 'local_simulation') {
+    invalidSummary('Unrecognized evidence level.');
+  }
   if (summary.schema !== MODEL_PROVENANCE_CARD_SCHEMA) invalidSummary('Invalid provenance schema.');
   requiredPublicText(summary.cardId, 'cardId');
   requiredPublicText(summary.issuedAt, 'issuedAt');
@@ -288,6 +294,9 @@ export function previewModelProvenanceSummary(
   const nowIso = input.issuedAt ?? new Date().toISOString();
   const expiresAt = input.expiresAt ?? new Date(Date.parse(nowIso) + 90 * 86_400_000).toISOString();
   const summary: ModelProvenanceSummaryPayload = {
+    // The supplied fields are not independently measured. Include the limitation
+    // in the digest covered by both the decisions and both signatures.
+    evidenceLevel: 'local_simulation',
     schema: MODEL_PROVENANCE_CARD_SCHEMA,
     cardId: (input.cardId?.trim() || `mpc_${randomUUID().slice(0, 12)}`),
     generationId: input.generationId.trim(),
@@ -323,6 +332,22 @@ export function previewModelProvenanceSummary(
   };
 }
 
+function requireSimulationSummary(summary: ModelProvenanceSummaryPayload): void {
+  validateSummary(summary);
+  if (summary.evidenceLevel !== 'local_simulation') invalidSummary('Only explicitly labelled local simulations are supported.');
+  const publicKeys = ['schema', 'evidenceLevel', 'cardId', 'generationId', 'modelFamily', 'baseModelRef',
+    'recipeKind', 'hardwareTarget', 'gpuRunVerified', 'evalSummary', 'licenseSummary', 'issuedAt', 'expiresAt'];
+  const metrics = ['passRatePct', 'criticalRegressions', 'qualificationTasksPassed', 'qualificationTasksTotal'];
+  if (Object.keys(summary).some((key) => !publicKeys.includes(key)) ||
+      Object.keys(summary.evalSummary).some((key) => !metrics.includes(key))) {
+    invalidSummary('Only the public preview fields are allowed.');
+  }
+  const now = Date.now();
+  if (now < Date.parse(summary.issuedAt) || now >= Date.parse(summary.expiresAt)) {
+    invalidSummary('The summary is outside its validity period.');
+  }
+}
+
 export async function signModelProvenanceCard(input: {
   summary: ModelProvenanceSummaryPayload;
   decisionReceipt: DecisionReceipt;
@@ -335,24 +360,25 @@ export async function signModelProvenanceCard(input: {
     publicKey: Uint8Array;
   };
 }): Promise<LocalModelProvenanceCard> {
-  assertNoPrivateProvenanceLeak(input.summary, 'summary');
-  validateSummary(input.summary);
-  const summaryDigest = computeModelProvenanceSummaryDigest(input.summary);
+  const summary = structuredClone(input.summary);
+  assertNoPrivateProvenanceLeak(summary, 'summary');
+  requireSimulationSummary(summary);
+  const summaryDigest = computeModelProvenanceSummaryDigest(summary);
   const expectedSignTerms = computeProvenanceSignTermsDigest({
-    generationId: input.summary.generationId,
+    generationId: summary.generationId,
     summaryDigest,
   });
 
   const trusted = input.trustedApproverKeys ?? [];
   const receiptCheck = verifyDecisionReceipt(input.decisionReceipt, {
-    trustedPublicKeys: trusted.length > 0 ? trusted : undefined,
-    requireTrustedSigner: trusted.length > 0,
+    trustedPublicKeys: trusted,
+    requireTrustedSigner: true,
     expectedTermsDigest: expectedSignTerms,
   });
-  if (!receiptCheck.valid || input.decisionReceipt.payload.decision !== 'approved') {
+  if (!trusted.length || !receiptCheck.valid || input.decisionReceipt?.payload?.decision !== 'approved') {
     throw new ModelProvenanceError(
       PROVENANCE_ERROR_CODES.SIGN_RECEIPT_INVALID,
-      `Signing DecisionReceipt invalid: ${receiptCheck.reason || `decision=${input.decisionReceipt.payload.decision}`}`,
+      `Signing DecisionReceipt invalid: ${receiptCheck.reason || `decision=${input.decisionReceipt?.payload?.decision}`}`,
     );
   }
 
@@ -368,7 +394,7 @@ export async function signModelProvenanceCard(input: {
   const issuerPublicKeyPem = input.issuerPublicKey.export({ type: 'spki', format: 'pem' }).toString();
 
   return {
-    summary: structuredClone(input.summary),
+    summary,
     summaryDigest,
     issuerPublicKeyPem,
     signatureBase64Url: classicalSig,
@@ -398,7 +424,11 @@ export function publishModelProvenanceCard(input: {
       `Model provenance card "${input.card.summary.cardId}" is already published.`,
     );
   }
-  if (input.publicationReceipt.payload_digest === input.card.signingReceiptDigest) {
+  requireSimulationSummary(input.card.summary);
+  if (computeModelProvenanceSummaryDigest(input.card.summary) !== input.card.summaryDigest) {
+    invalidSummary('Stored summary differs from its signed digest.');
+  }
+  if (!input.publicationReceipt || input.publicationReceipt.payload_digest === input.card.signingReceiptDigest) {
     throw new ModelProvenanceError(
       PROVENANCE_ERROR_CODES.PUBLISH_RECEIPT_INVALID,
       'Publication requires a separate DecisionReceipt; the signing receipt cannot be reused to publish.',
@@ -412,14 +442,14 @@ export function publishModelProvenanceCard(input: {
   });
   const trusted = input.trustedApproverKeys ?? [];
   const check = verifyDecisionReceipt(input.publicationReceipt, {
-    trustedPublicKeys: trusted.length > 0 ? trusted : undefined,
-    requireTrustedSigner: trusted.length > 0,
+    trustedPublicKeys: trusted,
+    requireTrustedSigner: true,
     expectedTermsDigest: expectedPubTerms,
   });
-  if (!check.valid || input.publicationReceipt.payload.decision !== 'approved') {
+  if (!trusted.length || !check.valid || input.publicationReceipt?.payload?.decision !== 'approved') {
     throw new ModelProvenanceError(
       PROVENANCE_ERROR_CODES.PUBLISH_RECEIPT_INVALID,
-      `Publication DecisionReceipt invalid: ${check.reason || `decision=${input.publicationReceipt.payload.decision}`}`,
+      `Publication DecisionReceipt invalid: ${check.reason || `decision=${input.publicationReceipt?.payload?.decision}`}`,
     );
   }
 
@@ -560,6 +590,7 @@ export async function verifyModelProvenanceCard(
 export class ModelProvenanceStore {
   private readonly cards = new Map<string, LocalModelProvenanceCard>();
   private loadError: ModelProvenanceError | undefined;
+  private loadedBytes?: string;
 
   constructor(private readonly filePath?: string) {
     this.load();
@@ -568,10 +599,13 @@ export class ModelProvenanceStore {
   private load(): void {
     if (!this.filePath || !existsSync(this.filePath)) return;
     try {
-      const parsed = JSON.parse(readFileSync(this.filePath, 'utf8')) as { cards?: LocalModelProvenanceCard[] };
+      this.loadedBytes = readFileSync(this.filePath, 'utf8');
+      const parsed = JSON.parse(this.loadedBytes) as { cards?: LocalModelProvenanceCard[] };
       if (!Array.isArray(parsed?.cards)) throw new Error('Invalid card store');
       for (const card of parsed.cards) {
         validateSummary(card?.summary);
+        if (card.summaryDigest !== computeModelProvenanceSummaryDigest(card.summary) ||
+            !['draft', 'published'].includes(card.publicationStatus)) throw new Error('Invalid stored card');
         if (this.cards.has(card.summary.cardId)) throw new Error('Duplicate card ID');
         this.cards.set(card.summary.cardId, card);
       }
@@ -589,10 +623,24 @@ export class ModelProvenanceStore {
     if (!this.filePath) return;
     mkdirSync(dirname(this.filePath), { recursive: true });
     const tmp = `${this.filePath}.${randomUUID()}.tmp`;
+    const bytes = JSON.stringify({ cards: [...cards.values()] }, null, 2);
+    // Never break a writer's lock automatically. After an interrupted write,
+    // stop all writers and inspect the store before removing an abandoned lock.
+    const lock = this.filePath + '.lock';
+    let acquired = false;
     try {
-      writeFileSync(tmp, JSON.stringify({ cards: [...cards.values()] }, null, 2), { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+      writeFileSync(lock, '', { flag: 'wx', mode: 0o600 });
+      acquired = true;
+      const current = existsSync(this.filePath) ? readFileSync(this.filePath, 'utf8') : undefined;
+      if (current !== this.loadedBytes) throw new Error('Store changed');
+      writeFileSync(tmp, bytes, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
       renameSync(tmp, this.filePath);
+      this.loadedBytes = bytes;
+    } catch {
+      throw new ModelProvenanceError(PROVENANCE_ERROR_CODES.STORE_UNAVAILABLE,
+        'Store busy, changed or unavailable. Reopen with the latest records before retrying.');
     } finally {
+      if (acquired) rmSync(lock, { force: true });
       rmSync(tmp, { force: true });
     }
   }
@@ -600,6 +648,16 @@ export class ModelProvenanceStore {
   save(card: LocalModelProvenanceCard): LocalModelProvenanceCard {
     this.assertAvailable();
     validateSummary(card.summary);
+    const prior = this.cards.get(card.summary.cardId);
+    // The only update is draft -> published for the exact signed card. An old
+    // signing request must never erase publication or replace another summary.
+    if (prior && (prior.publicationStatus !== 'draft' || card.publicationStatus !== 'published' ||
+        prior.summaryDigest !== card.summaryDigest || prior.signingReceiptDigest !== card.signingReceiptDigest ||
+        prior.signatureBase64Url !== card.signatureBase64Url ||
+        prior.pqCosignature?.signatureBase64Url !== card.pqCosignature?.signatureBase64Url)) {
+      throw new ModelProvenanceError(PROVENANCE_ERROR_CODES.CARD_CONFLICT, 'A signed card with this ID already exists.');
+    }
+    if (computeModelProvenanceSummaryDigest(card.summary) !== card.summaryDigest) invalidSummary('Card digest mismatch.');
     const snapshot = new Map(this.cards);
     const stored = structuredClone(card);
     snapshot.set(card.summary.cardId, stored);
