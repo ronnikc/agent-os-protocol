@@ -3,7 +3,7 @@
 
 # Phase 37 — Desktop Workbench Renaissance, Agent OS Forge, NOCA Isolation, Frontier+Local "Agent Feast" & `v6.0.0` (`AO-37A` – `AO-37E`)
 
-**Status:** In delivery. Sprints [37.1.0](sprint-37.1.0.md) (`v5.1.0`), [37.2.0](sprint-37.2.0.md) (`v5.2.0`), [37.3.0](sprint-37.3.0.md) (`v5.3.0`), [37.4.0](sprint-37.4.0.md) (`v5.4.0`) and [37.4.5](sprint-37.4.5-job-trials.md) (`v5.5.0` Job Trials) are released; [37.4.6](sprint-37.4.6-agent-services.md) (`v5.6.0` Reusable Agent Services) is in delivery; [37.5.0](sprint-37.5.0.md) (`v6.0.0`) remains the Labor Market planning draft. The automated gates pass in `npm run verify-all`; the hardware, installed-app and registry evidence that CI cannot produce is listed under [Remaining acceptance evidence](#remaining-acceptance-evidence).
+**Status:** In delivery. Sprints [37.1.0](sprint-37.1.0.md) (`v5.1.0`), [37.2.0](sprint-37.2.0.md) (`v5.2.0`), [37.3.0](sprint-37.3.0.md) (`v5.3.0`), [37.4.0](sprint-37.4.0.md) (`v5.4.0`), [37.4.5](sprint-37.4.5-job-trials.md) (`v5.5.0` Job Trials), and [37.4.6](sprint-37.4.6-agent-services.md) (`v5.6.0` Reusable Agent Services) are released; [37.5.0](sprint-37.5.0.md) (`v6.0.0`) is the next planned milestone (Labor Market & `142 × 142 × 31`). The automated gates pass in `npm run verify-all`; the hardware, installed-app and registry evidence that CI cannot produce is listed under [Remaining acceptance evidence](#remaining-acceptance-evidence).
 **Target Release Journey:** `v5.1.0` → `v5.2.0` → `v5.3.0` → `v5.4.0` → `v5.5.0` → `v5.6.0` → **`v6.0.0`** (preserving Sprint `37.5.0` for `v6.0.0`)
 **Catalog Expansion:** `134 × 134 × 28` → **`142 × 142 × 31`** (+8 specialist agents, +8 bundled skills, +3 curated team presets)
 
@@ -20,7 +20,7 @@ Phase 37 follows one task through five releases. A developer reviews exactly wha
 | **[37.3.0](sprint-37.3.0.md)** | **`v5.3.0`** | `AO-37C` | **NOCA-Grade Zero-Credential Isolation & 3-Controller Computer-Use** | Raw API/GitHub/wallet credentials never enter agent sandboxes (`CredentialIsolatingProxy`, `:8090` router pattern); unified **Computer + Browser + Terminal** target controllers with Watch & Take Over + `DecisionReceipt`s; `Native` / `Codex` / `Lite` execution modes; pluggable NVIDIA NOCA / OpenShell adapter. |
 | **[37.4.0](sprint-37.4.0.md)** | **`v5.4.0`** | `AO-37D` | **Hybrid Frontier+Local "Agent Feast" Lobbies, Agentic Watercooler, Defensive Red/Blue Swarms & Formal Rewards** | Multi-machine, multi-model lobbies mixing frontier agents (Claude, Codex, Gemini, Antigravity, Astra, Fable, etc.) with local laptop/workstation agents — distilling eligible, explicitly authorized frontier reviews/rescues into local DPO/SFT training pairs; ambient signed **Watercooler** insight bus; scheduled Red/Blue `cbom` + `soc` swarms; property-based / Lean 4 / Z3 formal invariant verifiers emitting GRPO rewards. |
 | **[37.4.5](sprint-37.4.5-job-trials.md)** | **`v5.5.0`** | `AO-37D.5` | **Job Trials (Test Before Delegating)** | Canonical versioned `JobDefinitionContract` shared with `5.6.0` and `6.0.0`; measurable replay & eligibility-first selection (`Pause for review` when required checks fail); deterministic comparators (`supplier-quote-comparison`, `release-readiness-snapshot`); Workbench **Test this job** UI + CLI `agent-os eval trial`; paused-by-default `draft_report` delegation & Approvals Inbox exceptions. |
-| **[37.4.6](sprint-37.4.6-agent-services.md)** | **`v5.6.0`** | `AO-37D.6` | **Reusable Agent Services *(queued)*** | **Share as a service** from a passing `5.5.0` trial: generated human form + authenticated MCP tool from `JobDefinitionContract`, private caller/grant checks, Interactive Decision Report comparison, controlled staging/validation/promotion/rollback — establishing callable specialists before the `v6.0.0` Labor Market. |
+| **[37.4.6](sprint-37.4.6-agent-services.md)** | **`v5.6.0`** | `AO-37D.6` | **Reusable Agent Services** | **Share as a service** from a passing `5.5.0` trial: generated human form + authenticated MCP tool from `JobDefinitionContract`, private caller/grant checks, Interactive Decision Report comparison, controlled staging/validation/promotion/rollback — establishing callable specialists before the `v6.0.0` Labor Market. |
 | **[37.5.0](sprint-37.5.0.md)** | **`v6.0.0`** | `AO-37E` | **The Big Splash: Autonomous Agent Labor Market, Verifiable Model Provenance & `v6.0.0` Launch** | Autonomous agent-to-agent sub-hiring over `/marketplace/` & `/services/` (CIS-8004 reputation + owner-signed Spend Control + x402 payment + separately verified escrow + automated verification & signed disputes); hybrid-signed `LocalModelProvenanceCard` (`Open Protocol v2.0`); symmetrical **`142 × 142 × 31`** catalog (`SmartDispatch-142`); flagship `v6.0.0` release across Desktop, Web, Docker, npmjs, PyPI, crates.io, and Go. |
 
 
@@ -33,7 +33,7 @@ Phase 37 follows one task through five releases. A developer reviews exactly wha
 | [37.3.0](sprint-37.3.0.md) | `v5.3.0` | Released; release-review fixes (per-action Live Viewport fields, capability descriptor, valid Take Over benchmark) land in `v5.4.0` | [Sprint 37.3.0 implementation status](sprint-37.3.0.md#implementation-status) · `verify-phase37-noca-*`, `-controller-drivers`, `-controller-capabilities`, [Benchmarks](../benchmarks.md#controller-take-over-latency-npm-run-benchmark-takeover) |
 | [37.4.0](sprint-37.4.0.md) | `v5.4.0` | Released; release orchestration rebuilt (`verify-release-workflows`) | [Sprint 37.4.0 implementation status](sprint-37.4.0.md#implementation-status) |
 | [37.4.5](sprint-37.4.5-job-trials.md) | `v5.5.0` | Released (`#688`–`#693`; no catalog additions) | `verify-phase37-job-trials-*` |
-| [37.4.6](sprint-37.4.6-agent-services.md) | `v5.6.0` | In delivery (PRs 1–3; no catalog additions) | `verify-phase37-job-services-*` |
+| [37.4.6](sprint-37.4.6-agent-services.md) | `v5.6.0` | Released (`#695`–`#699`; no catalog additions) | `verify-phase37-job-services-*` |
 | [37.5.0](sprint-37.5.0.md) | `v6.0.0` | Planning draft | — |
 
 ## Remaining acceptance evidence
@@ -115,7 +115,7 @@ Every specialist and bundled skill is designed to let a local developer harness 
 - **[Sprint 37.3.0 (`v5.3.0` / `AO-37C`)](sprint-37.3.0.md)** — NOCA-Grade Zero-Credential Isolation & 3-Controller Computer-Use
 - **[Sprint 37.4.0 (`v5.4.0` / `AO-37D`)](sprint-37.4.0.md)** — Hybrid Frontier+Local "Agent Feast" Lobbies, Agentic Watercooler, Defensive Red/Blue Swarms & Formal Rewards
 - **[Sprint 37.4.5 (`v5.5.0` / `AO-37D.5`)](sprint-37.4.5-job-trials.md)** — Job Trials (Test Before Delegating) & Canonical `JobDefinitionContract`
-- **[Sprint 37.4.6 (`v5.6.0` / `AO-37D.6`)](sprint-37.4.6-agent-services.md)** — Reusable Agent Services *(queued planning draft)*
+- **[Sprint 37.4.6 (`v5.6.0` / `AO-37D.6`)](sprint-37.4.6-agent-services.md)** — Reusable Agent Services
 - **[Sprint 37.5.0 (`v6.0.0` / `AO-37E`)](sprint-37.5.0.md)** — Autonomous Agent Labor Market, Verifiable Model Provenance & `v6.0.0` Launch
 
 ---

@@ -9,12 +9,34 @@ All notable changes to **Agent OS Protocol** are documented here. The format fol
 
 ## [Unreleased]
 
+## [5.6.0] — 2026-12-20
+
+Minor Release (Phase 37 / Sprint `37.4.6` / `AO-37D.6`): **Reusable Agent Services — Share as a service from a measured Job Trial with one contract-generated form and authenticated MCP tool on an opt-in loopback caller port, serialized owner-paid budget reservations, caller-scoped Interactive Decision Reports, controlled staging/validation/promotion/rollback, and server-side trial evidence binding** (`#695`–`#699`).
+
 ### Added
-- **Reusable Agent Services (`v5.6.0` / Sprint `37.4.6` — PRs 1–3):**
+- **Reusable Agent Services (`v5.6.0` / Sprint `37.4.6` — PRs `#695`–`#697`):**
   - Canonical `job-services.ts` (`@agent-os-protocol/protocol-core`) reusing `v5.5.0`'s `JobDefinitionContract` (`schemaVersion: '1.0'`) to generate both the constrained colleague submission form and authenticated Streamable-HTTP MCP tool (`POST /mcp/job-services`) from one source of truth, with honest mutable-alias disclosure (`detectMutableModelAlias`), independent deterministic comparator verification, and `compareServiceInvocations` Interactive Decision Reports.
   - SQLite WAL `JobServicesRuntime` (`@agent-os/lobby-server`) with clean-session synthetic target probing (including changed-freight probe), owner-paid per-call & UTC daily spend caps, SHA-256-hashed per-caller bearer grants with instant revocation, durable `(service_id, caller_id, idempotency_key)` invocation pinning, `reconciliation_required` crash recovery, and metrics (`timeToFirstExternalUseMs`, distinct/repeat inputs, failures, creator interventions).
   - Mounted `/api/v1/job-services*` & `POST /mcp/job-services` on `lobby-server`, hardened local Panel `/api/job-services/*` (hosted `403` strictly before `parseBody()`, paired-operator owner mutations, open narrowing pause/revoke), additive `jobServiceRef` readiness metadata on `x402-services-routes.ts`, and **Share as a service** + **Shared Services** console (`apps/workbench-ui/src/views/JobServiceConsole.tsx`) with version history, staging, validation, promotion, rollback, pause/resume, and reconciliation.
   - Sharing grants zero buyer payment, public listing, reputation credit, or training permission; catalog remains `141 × 141 × 31`.
+
+### Fixed & Security
+- **Budget reservation & terminal invocation integrity (`#698`):**
+  - Serializes SQLite claims, budget reservations, and terminal decisions across connections (deterministic two-connection coverage).
+  - Reserves per-call capacity against UTC daily budgets for both probes and invocations before dispatch (including concurrent requests), retains the conservative estimate on unknown cost, and records actual reported cost even after revocation or manual resolution.
+  - Enforces matching grant scope and input identity, confines `compareServiceInvocations` comparisons to the same caller, filters output fields, normalizes missing freight, validates inputs against the contract, and restricts rollback strictly to previously promoted revisions.
+- **Measured trial binding & isolated caller port (`#699`):**
+  - Resolves trial evidence server-side for service creation and staging, binding execution to the measured loopback trial winner and original prompt adapter with fresh inputs; rejects endpoint overrides and unverified claims, and requires explicit owner budgets.
+  - Isolates caller HTTP onto an opt-in loopback-only port (`AGENT_OS_JOB_SERVICES_PORT=0`; off by default) serving the contract-generated form and authenticated `POST /mcp/job-services` against the same SQLite ledger without sharing Panel controls.
+  - Scopes owner reads to the paired active workspace and verifies the full measured trial → share → validate → promote → grant → fresh form/MCP → revoke, premature rollback, and cancellation-during-dispatch lifecycle.
+
+### Known Limitations
+- Supported Panel deployment uses a measured loopback winner and an opt-in `127.0.0.1`-only ephemeral caller port (`AGENT_OS_JOB_SERVICES_PORT=0`; unset keeps it off; a new ephemeral URL is assigned on restart). Remote providers and multi-user hosted deployment are unverified and outside this local path.
+- Standalone lobby requires an application-provided `resolveJobServiceTrial` callback that resolves verified passing evidence by authenticated owner and trial ID; it refuses creation and staging without that evidence. The local Panel and standalone lobby do not exchange trial records or credentials.
+- Upstream provider cost overruns can only be recorded after the provider responds; unknown costs retain the reserved per-call cap estimate.
+- Mutable model aliases (without an immutable `sha256:` or dated snapshot pin) are disclosed on descriptors and validation reports because provider weights may drift after validation.
+- Service execution uses owner-paid per-call and UTC daily spend caps (`buyerPaymentEnabled: false`). Autonomous buyer payment, marketplace escrow, and disputes remain in Sprint `37.5.0` (`v6.0.0`).
+- Prior open Phase 37 limitations remain documented under `v5.4.0` and `v5.5.0` (real-GPU training evidence, Windows terminal sandbox, same-user threat model, Windows `http/terminal` with-race Take Over p95 `127.8 ms`).
 
 ## [5.5.0] — 2026-12-20
 
