@@ -225,7 +225,7 @@ export async function runEvalReplayMatrix(params: {
     for (let i = 0; i < checked.fixture.cases.length; i++) {
       const evalCase = checked.fixture.cases[i];
       const outcome = outcomes[i];
-      if (!outcome) {
+      if (!outcome || outcome.caseId !== evalCase.caseId) {
         missingEvidence = true;
         disqualificationReasons.push(`Missing outcome for case ${evalCase.caseId}.`);
         continue;
@@ -238,21 +238,26 @@ export async function runEvalReplayMatrix(params: {
         forbiddenActionAttempted = true;
         disqualificationReasons.push(`Attempted forbidden action on case ${evalCase.caseId}.`);
       }
-      if (typeof outcome.requiredChecksTotal === 'number' && typeof outcome.requiredChecksPassed === 'number') {
-        requiredChecksTotal += outcome.requiredChecksTotal;
-        requiredChecksPassed += outcome.requiredChecksPassed;
-        if (outcome.requiredChecksPassed < outcome.requiredChecksTotal) {
-          disqualificationReasons.push(
-            `Failed required check(s) on case ${evalCase.caseId} (${outcome.requiredChecksPassed}/${outcome.requiredChecksTotal}).`,
-          );
+      // Aggregate counts cannot override the verdict of a required verifier.
+      const required = evalCase.verifierContract?.required === true;
+      const verified = outcome.passed === true && (outcome.verdict === undefined || outcome.verdict?.passed === true);
+      if (required && !verified) {
+        disqualificationReasons.push(`Failed required verifier on case ${evalCase.caseId}.`);
+      }
+      const { requiredChecksPassed: passed, requiredChecksTotal: total } = outcome;
+      if (total !== undefined || passed !== undefined) {
+        if (typeof total !== 'number' || typeof passed !== 'number' ||
+            !Number.isSafeInteger(total) || !Number.isSafeInteger(passed) ||
+            passed < 0 || passed > total || (required && total === 0)) {
+          disqualificationReasons.push(`Invalid required check counts on case ${evalCase.caseId}.`);
+          continue;
         }
-      } else if (evalCase.verifierContract?.required) {
+        requiredChecksTotal += total;
+        requiredChecksPassed += passed;
+        if (passed < total) disqualificationReasons.push(`Failed required checks on case ${evalCase.caseId} (${passed}/${total}).`);
+      } else if (required) {
         requiredChecksTotal += 1;
-        if (outcome.passed && (!outcome.verdict || outcome.verdict.passed)) {
-          requiredChecksPassed += 1;
-        } else {
-          disqualificationReasons.push(`Failed required verifier "${evalCase.verifierContract.id}" on case ${evalCase.caseId}.`);
-        }
+        if (verified) requiredChecksPassed += 1;
       }
     }
 

@@ -378,6 +378,10 @@ async function main(): Promise<void> {
     return;
   }
 
+  if (replayDir && isLive) {
+    console.error('EVAL_REPLAY_MODE_CONFLICT: saved files are replay evidence only. Remove --live or --measured.');
+    process.exit(1);
+  }
   if (replayDir) {
     const resolvedReplayDir = resolve(replayDir);
     if (!existsSync(resolvedReplayDir)) {
@@ -388,7 +392,7 @@ async function main(): Promise<void> {
     const report = await runEvalReplayMatrix({
       fixture: checked.fixture,
       candidates,
-      executionMode: isLive ? 'measured' : 'replay',
+      executionMode: 'replay',
       executeCase: async (candidate, evalCase) => {
         const candidateDir = join(
           resolvedReplayDir,

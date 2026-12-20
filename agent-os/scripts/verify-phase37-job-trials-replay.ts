@@ -174,6 +174,16 @@ async function main(): Promise<void> {
       assert.equal(bayWin.expectedWinnerName, 'Bay');
       assert.equal(bayWin.checks.find((c) => c.id === 'lowest-delivered-price')?.passed, true);
 
+      const { delivery, expiry, ...minimal } = SUPPLIER_QUOTE_EXAMPLE_SUBMISSIONS.candidateARevised;
+      const score = (submission: unknown) => compareSupplierQuoteSubmission({
+        input: DEFAULT_SUPPLIER_QUOTE_INPUT, submission: submission as typeof minimal,
+      }).checks.filter((check) => check.required).every((check) => check.passed);
+      assert.equal(score(minimal), true);
+      for (const malformed of [null, { status: 'recommend' }, { ...minimal, status: undefined },
+        { ...minimal, status: 'other' }, { ...minimal, expiry: 5 }, { ...minimal, ref: null }]) {
+        assert.equal(score(malformed), false);
+      }
+
       // Missing freight requires pause_for_missing_evidence
       const missingFreight = {
         ...DEFAULT_SUPPLIER_QUOTE_INPUT,
@@ -346,6 +356,15 @@ async function main(): Promise<void> {
       assert.equal(report.decision, 'recommend');
       assert.equal(report.winner?.provider, 'pB');
 
+      for (const [passed, total] of [[0, 0], [1, 1], [2, 1], [-1, -1], [NaN, 1], [0.5, 0.5]]) {
+        const invalid = await runEvalReplayMatrix({
+          fixture: exported.fixture, executionMode: 'measured', candidates: [{ provider: 'p', model: 'm' }],
+          executeCase: async () => ({ caseId: 'case-1', passed: passed !== 1, latencyMs: 1, costUsd: 0,
+            requiredChecksPassed: passed, requiredChecksTotal: total }),
+        });
+        assert.equal(invalid.decision, 'pause_for_review');
+      }
+
       const bothBlocked = await runEvalReplayMatrix({
         fixture: exported.fixture,
         executionMode: 'measured',
@@ -421,6 +440,14 @@ async function main(): Promise<void> {
       assert.equal(replayJson.executionMode, 'replay');
       assert.equal(replayJson.decision, 'pause_for_review');
       assert.equal(replayJson.scorecards[0].eligible, false);
+
+      for (const flag of ['--live', '--measured']) {
+        const mixed = spawnSync(process.execPath,
+          [CLI_BIN, 'eval', 'replay', fixtureFile, '--replay-dir', emptyDir, flag, '--json'],
+          { cwd: REPO_ROOT, encoding: 'utf8' });
+        assert.equal(mixed.status, 1);
+        assert.match(mixed.stderr, /EVAL_REPLAY_MODE_CONFLICT/);
+      }
 
       // 3) `agent-os eval trial --example --json` persists workspace-bound artifact
       const wsDir = join(tmp, 'ws-trial');

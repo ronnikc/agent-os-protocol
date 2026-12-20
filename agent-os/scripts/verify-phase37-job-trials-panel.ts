@@ -394,6 +394,9 @@ async function main(): Promise<void> {
       assert.equal(cancelled.status, 200);
       assert.equal(cancelled.json.trial.status, 'cancelled');
       assert.equal(cancelled.json.trial.selection.qualifiesForRouting, false);
+      assert.equal(cancelled.json.trial.selection.winner, null);
+      const proposal = await reqJson(panel, 'POST', `/api/job-trials/runs/${trialId}/propose-routing`, { taskCategory: 'procurement' });
+      assert.equal(proposal.status, 409);
     });
 
     await check('Distillation evidence source admits only genuine production rescues and blocks Job Trial digests', () => {
