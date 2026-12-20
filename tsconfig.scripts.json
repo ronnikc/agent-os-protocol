@@ -142,6 +142,7 @@
     "agent-os/scripts/verify-phase37-owner-consent.ts",
     "agent-os/scripts/verify-phase37-panel-hardening.ts",
     "agent-os/scripts/verify-phase37-panel-csp-xss.ts",
+    "agent-os/scripts/verify-phase37-marketplace-lobby-proxy.ts",
     "agent-os/scripts/verify-phase37-xai-and-feast.ts",
     "agent-os/scripts/verify-phase37-feast-and-swarms.ts",
     "agent-os/scripts/verify-phase37-feast-dag.ts",

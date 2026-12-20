@@ -1004,7 +1004,11 @@ export class ForgeService {
 
   exportNotebook(workspaceDir: string, body: Record<string, unknown>): { filename: string; sha256: string; target: string; mode: string; rowCount: number; downloadPath: string } {
     const mode = body.mode === 'dataset' ? 'dataset' : 'synthetic';
+    // GRPO notebooks embed the worker's verifier block: read it from the worker the host resolved for
+    // training (the desktop sidecar bundles it at dist/sidecar/forge-worker/, outside the package).
+    const workerScriptPath = this.options.supervisorOptions?.runnerOptions?.workerScriptPath;
     const artifact = generateForgeNotebook({
+      ...(workerScriptPath ? { workerScriptPath } : {}),
       target: body.target === 'kaggle' ? 'kaggle' : 'colab',
       baseModel: requireString(body.baseModel, 'baseModel', 200),
       recipe: requireString(body.recipe, 'recipe', 32) as ForgeNotebookRecipe,

@@ -6,14 +6,22 @@
  *
  * Local, file-scoped commands run in this process through `ForgeService` (shared state under
  * `<userData>/forge`, datasets under `<workspace>/.agent-os/forge`):
- *   hardware | export-repo | ingest | dataset <list|show|permit> | grant <list|issue|revoke>
- *   capture <status|enable|disable|flush> | notebook | tune <list|save> | quantize | qualify-model
+ *   hardware | export-repo | ingest | dataset <list|show> | grant <list|revoke>
+ *   capture <status|disable|flush> | notebook | tune <list|save> | quantize | qualify-model
+ *
+ * Owner-consent actions are refused here (exit 1, `CONTROLLER_OPERATOR_TOKEN_REQUIRED`): `grant issue`,
+ * `dataset permit`, `capture enable` and `grant revoke --withdraw-data`. They record the owner's consent,
+ * so the Panel accepts them only from the paired human operator (Forge Studio in the paired Workbench);
+ * a terminal process holds no operator session, and writing the stores directly from here would let
+ * any agent with a shell bypass that gate. Narrowing stays available
+ * (`grant revoke` without withdrawal, `capture disable`). Residual: a same-user process with file write
+ * access can still edit the state files directly (docs/security.md).
  *
  * Stateful commands go through the running Panel's loopback API (`--panel <url>`, default
  * `http://127.0.0.1:$AGENT_OS_PANEL_PORT` or :4800; desktop mode reads `AGENT_OS_SESSION_TOKEN`),
  * so one process owns training runs and the SelfForge promotion state:
  *   train | runs | run <id> | watch <id> | cancel <id> | merge <id> | evaluate <id>
- *   freeze | promote <runId> | rollback | grant revoke <id> --withdraw-data
+ *   freeze | promote <runId> | rollback
  *   import <adapterDir> | imports | requalify <imp_id> | serve <runId>   (notebook round trip)
  *
  * Every command exits non-zero with the Forge error code on failure. Nothing is simulated: training
@@ -70,6 +78,29 @@ class CliError extends Error {
 
 function out(data: unknown, asJson: boolean, human: string): void {
   console.log(asJson ? JSON.stringify(data, null, 2) : human);
+}
+
+/** Owner-consent actions the Panel gates on the paired operator session (see forge-routes.ts). */
+const OWNER_CONSENT_ACTIONS = {
+  'grant issue': 'Issuing a Forge grant',
+  'dataset permit': "Permitting a dataset's uses",
+  'capture enable': 'Enabling background capture',
+  'grant revoke --withdraw-data': 'Withdrawing captured data',
+} as const;
+
+/**
+ * Refuses an owner-consent action before any state is read or written. The Panel gates the same
+ * actions on the paired operator session (`X-Agent-OS-Operator-Session`), which only a paired browser
+ * holds; there is no terminal operator path, so the CLI must not write these stores itself.
+ */
+function refuseOwnerConsentAction(action: keyof typeof OWNER_CONSENT_ACTIONS): never {
+  throw new CliError(
+    'CONTROLLER_OPERATOR_TOKEN_REQUIRED',
+    `${OWNER_CONSENT_ACTIONS[action]} records the owner's consent and needs the human operator. ` +
+      '`agent-os forge ' + action + '` is not available from a terminal: use Forge Studio in the Workbench served by the Panel, ' +
+      "with the browser paired through the link printed in the Panel's terminal. " +
+      'Narrowing stays available here: `forge grant revoke <id>` (without --withdraw-data) and `forge capture disable`.',
+  );
 }
 
 function userDataForgeDir(): string {
@@ -206,10 +237,9 @@ Local commands
   hardware                                  live hardware profile and training support
   export-repo [--formats sft,dpo,grpo] [--dataset-id id] [--git-history N]
   ingest --file <path> [--file <path> ...] [--formats sft]
-  dataset list | show <id> | permit <id> --digest <manifestDigest> --uses local-training[,notebook-export]
-  grant list | issue --purpose <p> --sources <a,b|*> [--dataset id --digest d] [--base-model m] [--recipe r] [--ttl-hours h]
-  grant revoke <grantId> [--reason r]
-  capture status | enable [--grant <id>] | disable | flush
+  dataset list | show <id>
+  grant list | revoke <grantId> [--reason r]        (revoking without withdrawing data is narrowing)
+  capture status | disable | flush
   notebook --model <hf-id> --recipe <sft-qlora|sft-lora|dpo-lora|grpo-lora> [--target colab|kaggle]
            [--dataset id --digest d --grant g] [--out file.ipynb]
   tune list | save --model <id> [--backend llama-server|ollama|openai-compatible] [--quant Q4_K_M] [--context N] [--params-b B]
@@ -228,7 +258,11 @@ Panel commands (require the running Panel; --panel <url>)
   freeze --model-dir <abs> --profile <modelId> --suite suite.json [--receipt r.json] [--preview]
   promote <runId> --eval-report ev_… --profile <modelId> [--receipt r.json] [--preview] [--approve-tokenizer-change] [--approve-template-change]
   rollback --target <generationId> [--receipt r.json] [--preview]
-  grant revoke <grantId> --withdraw-data [--reason r]
+
+Owner consent (refused here; use Forge Studio in the paired Workbench)
+  grant issue | dataset permit | capture enable | grant revoke <grantId> --withdraw-data
+                                            these record the owner's consent; the Panel accepts them only
+                                            from the paired human operator, which a terminal does not hold
 
 Notebook round trip (Panel commands): bring a Colab / Kaggle adapter back as a promotion candidate
   import <adapterDir> --dataset <datasetId> --base <hf-id> [--notebook-manifest <exported.ipynb | notebook --json output>] [--digest d]
@@ -323,8 +357,9 @@ async function main(): Promise<void> {
     }
 
     case 'dataset': {
-      const svc = createService();
       const action = pos1 ?? 'list';
+      if (action === 'permit') refuseOwnerConsentAction('dataset permit');
+      const svc = createService();
       if (action === 'list') {
         const list = svc.listDatasets(workspaceDir);
         out(
@@ -343,32 +378,13 @@ async function main(): Promise<void> {
         out({ ok: true, ...summary, lineageRows: lineage.length }, asJson, JSON.stringify({ ...summary, lineageRows: lineage.length }, null, 2));
         return;
       }
-      if (action === 'permit' && pos2) {
-        const result = svc.permitDatasetUses(workspaceDir, pos2, {
-          manifestDigest: getFlag(args, '--digest'),
-          uses: listFlag(args, '--uses') ?? [],
-          approvedBy: getFlag(args, '--approved-by') ?? 'local-operator',
-        });
-        out(
-          { ok: true, ...result },
-          asJson,
-          `Permitted ${result.uses.join(', ')} for ${result.rowCount} row(s) of ${result.datasetId}.\n  new manifestDigest ${result.manifestDigest} (grants bound to ${result.previousDigest.slice(0, 16)}… no longer match)`,
-        );
-        return;
-      }
-      throw new CliError('FORGE_INVALID_REQUEST', 'Usage: forge dataset list | show <id> | permit <id> --digest <d> --uses <uses>');
+      throw new CliError('FORGE_INVALID_REQUEST', 'Usage: forge dataset list | show <id>');
     }
 
     case 'grant': {
       const action = pos1 ?? 'list';
-      if (action === 'revoke' && pos2 && hasFlag(args, '--withdraw-data')) {
-        const json = await panelRequest(args, 'POST', `/api/forge/permissions/${encodeURIComponent(pos2)}/revoke`, workspaceBody(workspaceDir, {
-          withdrawData: true,
-          ...(getFlag(args, '--reason') ? { reason: getFlag(args, '--reason') } : {}),
-        }));
-        out(json, asJson, `Revoked ${pos2} and withdrew its data (datasets: ${(json.affectedDatasetIds as string[]).join(', ') || 'none'}; flagged generations: ${(json.flaggedGenerationIds as string[]).join(', ') || 'none'}).`);
-        return;
-      }
+      if (action === 'issue') refuseOwnerConsentAction('grant issue');
+      if (action === 'revoke' && hasFlag(args, '--withdraw-data')) refuseOwnerConsentAction('grant revoke --withdraw-data');
       const svc = createService();
       if (action === 'list') {
         const grants = svc.listGrants(workspaceDir);
@@ -381,43 +397,27 @@ async function main(): Promise<void> {
         );
         return;
       }
-      if (action === 'issue') {
-        const ttlHours = numberFlag(args, '--ttl-hours');
-        const grant = svc.issueGrant(workspaceDir, {
-          purpose: getFlag(args, '--purpose'),
-          eligibleSources: listFlag(args, '--sources'),
-          ownerPrincipal: getFlag(args, '--owner') ?? 'local-operator',
-          ...(getFlag(args, '--dataset') ? { datasetId: getFlag(args, '--dataset') } : {}),
-          ...(getFlag(args, '--digest') ? { manifestDigest: getFlag(args, '--digest') } : {}),
-          ...(getFlag(args, '--base-model') ? { baseModel: getFlag(args, '--base-model') } : {}),
-          ...(getFlag(args, '--recipe') ? { recipe: getFlag(args, '--recipe') } : {}),
-          ...(getFlag(args, '--provider') ? { providerId: getFlag(args, '--provider') } : {}),
-          ...(getFlag(args, '--destination') ? { destination: getFlag(args, '--destination') } : {}),
-          ...(ttlHours !== undefined ? { ttlMs: ttlHours * 3_600_000 } : {}),
-        });
-        out({ ok: true, grant }, asJson, `Issued ${grant.purpose} grant ${grant.grantId} (expires ${grant.expiresAt}).`);
-        return;
-      }
       if (action === 'revoke' && pos2) {
+        // Narrowing: revoking without withdrawing data needs no operator (same as the Panel route).
         const result = svc.revokeGrant(workspaceDir, pos2, { ...(getFlag(args, '--reason') ? { reason: getFlag(args, '--reason') } : {}) });
         if (!result) throw new CliError('FORGE_GRANT_NOT_FOUND', `Grant '${pos2}' not found in this workspace.`);
         out({ ok: true, grant: result.grant }, asJson, `Revoked ${pos2}.`);
         return;
       }
-      throw new CliError('FORGE_INVALID_REQUEST', 'Usage: forge grant list | issue … | revoke <grantId> [--withdraw-data]');
+      throw new CliError('FORGE_INVALID_REQUEST', 'Usage: forge grant list | revoke <grantId>');
     }
 
     case 'capture': {
-      const svc = createService();
       const action = pos1 ?? 'status';
+      if (action === 'enable') refuseOwnerConsentAction('capture enable');
+      const svc = createService();
       let stats = svc.captureStats(workspaceDir);
       let extra: Record<string, unknown> = {};
-      if (action === 'enable') stats = svc.setCapture(workspaceDir, true, getFlag(args, '--grant'));
-      else if (action === 'disable') stats = svc.setCapture(workspaceDir, false);
+      if (action === 'disable') stats = svc.setCapture(workspaceDir, false);
       else if (action === 'flush') {
         extra = svc.flushCapture(workspaceDir);
         stats = svc.captureStats(workspaceDir);
-      } else if (action !== 'status') throw new CliError('FORGE_INVALID_REQUEST', 'Usage: forge capture status | enable [--grant id] | disable | flush');
+      } else if (action !== 'status') throw new CliError('FORGE_INVALID_REQUEST', 'Usage: forge capture status | disable | flush');
       out(
         { ok: true, ...stats, ...extra },
         asJson,

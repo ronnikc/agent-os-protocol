@@ -22,13 +22,13 @@
  */
 
 import { readFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join, resolve } from 'node:path';
 import { loadVerifiedForgeDataset } from './dataset-store.js';
 import type { ForgeDatasetFormat } from './dataset-compiler.js';
 import { ForgeError } from './forge-errors.js';
 import { atomicWriteFile, readFileCapped, resolveForgePath, sha256Hex } from './forge-paths.js';
 import { detectForgeSecrets, forgeRedactText } from './forge-redaction.js';
+import { defaultForgeWorkerScriptPath } from './uv-worker-runner.js';
 import type { ForgePermissionStore } from './permissions-and-lineage.js';
 
 export const FORGE_EXPORT_PERMISSION_REQUIRED_CODE = 'FORGE_EXPORT_PERMISSION_REQUIRED' as const;
@@ -78,6 +78,11 @@ export interface ForgeNotebookInput {
   grantId?: string;
   maxRows?: number;
   nowMs?: number;
+  /**
+   * The Forge worker whose `forge-portable-verifiers` block GRPO notebooks embed. Pass the path the
+   * host resolved for training (the desktop sidecar bundles it outside the package layout).
+   */
+  workerScriptPath?: string;
 }
 
 export interface ForgeNotebookCell {
@@ -464,17 +469,22 @@ function trainingSkeleton(recipe: ForgeNotebookRecipe): string {
   return lines.join('\n');
 }
 
-let portableVerifierSource: string | undefined;
+const portableVerifierSourceCache = new Map<string, string>();
 
 /**
  * The stdlib-only verifier block of the local worker (`packages/forge/worker/forge_worker.py`,
  * between the `forge-portable-verifiers` markers), copied verbatim into GRPO notebooks so the
  * notebook reward is the worker's own code.
+ *
+ * `workerScriptPath` is the worker the Panel already resolved for training (the copy bundled with
+ * the desktop sidecar, else the package source). Without it, the module-relative package path is
+ * tried, then the bundled sidecar layout (`dist/sidecar/forge-worker/forge_worker.py`). A missing or
+ * marker-less worker fails closed with `FORGE_NOTEBOOK_VERIFIER_SOURCE_UNAVAILABLE`.
  */
-export function forgePortableVerifierSource(): string {
-  if (portableVerifierSource !== undefined) return portableVerifierSource;
-  const here = dirname(fileURLToPath(import.meta.url));
-  const workerPath = resolve(here, '..', 'worker', 'forge_worker.py');
+export function forgePortableVerifierSource(workerScriptPath?: string): string {
+  const workerPath = resolve(workerScriptPath ?? defaultForgeWorkerScriptPath());
+  const cached = portableVerifierSourceCache.get(workerPath);
+  if (cached !== undefined) return cached;
   let text: string;
   try {
     text = readFileSync(workerPath, 'utf8');
@@ -491,11 +501,12 @@ export function forgePortableVerifierSource(): string {
   if (begin < 0 || end <= begin) {
     throw new ForgeError(FORGE_NOTEBOOK_VERIFIER_SOURCE_UNAVAILABLE_CODE, 'The Forge worker has no forge-portable-verifiers block.', 500);
   }
-  portableVerifierSource = text.slice(begin, end).trimEnd();
-  return portableVerifierSource;
+  const block = text.slice(begin, end).trimEnd();
+  portableVerifierSourceCache.set(workerPath, block);
+  return block;
 }
 
-function grpoRewardCode(): string {
+function grpoRewardCode(workerScriptPath?: string): string {
   const refused = Object.entries(FORGE_NOTEBOOK_REFUSED_GRPO_VERIFIERS)
     .map(([id, why]) => `    ${pyStr(id)}: ${pyStr(why)},`)
     .join('\n');
@@ -509,7 +520,7 @@ function grpoRewardCode(): string {
     'import re',
     'from typing import Any, Dict, List, Optional',
     '',
-    forgePortableVerifierSource(),
+    forgePortableVerifierSource(workerScriptPath),
     '',
     '',
     'NOTEBOOK_VERIFIERS = {',
@@ -823,7 +834,7 @@ export function generateForgeNotebook(input: ForgeNotebookInput): ForgeNotebookA
             metadata: {},
             execution_count: null,
             outputs: [],
-            source: toLines(`${grpoRewardCode()}\n`),
+            source: toLines(`${grpoRewardCode(input.workerScriptPath)}\n`),
           },
         ]
       : []),
