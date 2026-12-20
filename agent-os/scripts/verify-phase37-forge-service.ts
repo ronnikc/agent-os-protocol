@@ -1181,6 +1181,44 @@ async function main(): Promise<void> {
         await other.shutdown();
       }
     });
+
+    await check('37.6.0 HTTP: /api/forge/hardware diagnostics & /api/forge/models operator-gated import/download/list', async () => {
+      const hw = await api(port, 'GET', '/api/forge/hardware');
+      assert.equal(hw.status, 200, hw.text);
+      assert.equal(typeof hw.json.acceleratorDiagnostics?.available, 'boolean');
+      assert.equal(typeof hw.json.acceleratorDiagnostics?.summary, 'string');
+
+      const emptyModels = await api(port, 'GET', '/api/forge/models?page=1&page_size=20');
+      assert.equal(emptyModels.status, 200, emptyModels.text);
+      assert.equal(emptyModels.json.total, 0);
+      assert.ok(Array.isArray(emptyModels.json.curatedCatalog) && emptyModels.json.curatedCatalog.length > 0);
+
+      // Unpaired mutations must fail closed with 403 CONTROLLER_OPERATOR_TOKEN_REQUIRED
+      const noOpHeaders = { Origin: `http://127.0.0.1:${port}`, 'X-Agent-OS-Operator-Session': '' };
+      for (const route of ['/api/forge/models/import', '/api/forge/models/download']) {
+        const denied = await api(port, 'POST', route, {}, noOpHeaders);
+        assert.equal(denied.status, 403, `${route} unpaired`);
+        assert.equal(denied.json.code, 'CONTROLLER_OPERATOR_TOKEN_REQUIRED', route);
+      }
+
+      // Paired import of a real GGUF fixture + idempotent replay + listing
+      const gguf = join(scratch, 'http-3760.gguf');
+      writeFileSync(gguf, Buffer.concat([Buffer.from('GGUF', 'ascii'), Buffer.alloc(64, 7)]));
+      const imp1 = await api(port, 'POST', '/api/forge/models/import', { sourcePath: gguf, modelId: 'http-tiny-3760' });
+      assert.equal(imp1.status, 201, imp1.text);
+      assert.equal(imp1.json.alreadyImported, false);
+      assert.equal(imp1.json.model.format, 'gguf');
+
+      const imp2 = await api(port, 'POST', '/api/forge/models/import', { sourcePath: gguf, modelId: 'http-tiny-3760' });
+      assert.equal(imp2.status, 200, imp2.text);
+      assert.equal(imp2.json.alreadyImported, true);
+      assert.equal(imp2.json.model.sha256, imp1.json.model.sha256);
+
+      const listed = await api(port, 'GET', '/api/forge/models?page=1&page_size=20');
+      assert.equal(listed.status, 200);
+      assert.equal(listed.json.total, 1);
+      assert.equal(listed.json.data[0].modelId, 'http-tiny-3760');
+    });
   } finally {
     await host.close();
     await model.close();

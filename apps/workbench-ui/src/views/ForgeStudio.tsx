@@ -25,6 +25,16 @@ interface HardwareInfo {
   hardwareClass: string;
   gpuVendor: string;
   gpuModel: string;
+  driverVersion?: string;
+  dedicatedVramMb?: number;
+  sharedGpuMemoryMb?: number;
+  freeDiskMb?: number;
+  diskSource?: string;
+  acceleratorDiagnostics?: {
+    available: boolean;
+    summary: string;
+    localAlternative?: string;
+  };
   totalRamMb: number;
   recommendedVramBudgetMb: number;
   reservedOsHeadroomMb: number;
@@ -42,6 +52,34 @@ interface HardwareInfo {
   capture: CaptureStats;
   trustedSignerConfigured: boolean;
   workspaceDir: string;
+}
+
+interface LocalModelEntry {
+  modelId: string;
+  source: 'local-import' | 'curated-download';
+  catalogId?: string;
+  license?: string;
+  format: string;
+  sizeBytes: number;
+  sha256: string;
+  modelPath: string;
+  importedAt: string;
+}
+
+interface CuratedModelEntry {
+  catalogId: string;
+  displayName: string;
+  modelFamily: string;
+  source: string;
+  license: string;
+  sizeBytes: number;
+  expectedSha256: string;
+  format: string;
+  paramsBillions: number;
+}
+
+interface LocalModelsResponse extends Page<LocalModelEntry> {
+  curatedCatalog: CuratedModelEntry[];
 }
 
 interface CaptureStats {
@@ -431,10 +469,22 @@ export function ForgeStudio({
   const [freezeOpen, setFreezeOpen] = useState(false);
   const [freezeForm, setFreezeForm] = useState({ baselineModelDir: '', profileModelId: '', suiteJson: '' });
 
+  // Sprint 37.6.0 — Local Model Store (import + explicit download consent)
+  const [localModels, setLocalModels] = useState<Page<LocalModelEntry> | null>(null);
+  const [curatedCatalog, setCuratedCatalog] = useState<CuratedModelEntry[]>([]);
+  const [modelImportPath, setModelImportPath] = useState('');
+  const [modelImportId, setModelImportId] = useState('');
+  const [selectedCatalogId, setSelectedCatalogId] = useState('');
+  const [dlConsent, setDlConsent] = useState(false);
+  const [dlLicenseConsent, setDlLicenseConsent] = useState(false);
+  const [modelBusy, setModelBusy] = useState(false);
+  const [modelAnnouncement, setModelAnnouncement] = useState('');
+  const modelActionInFlight = useRef(false);
+
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [hw, ds, dsAll, gr, tune, quals, rs, sf, srvs] = await Promise.all([
+      const [hw, ds, dsAll, gr, tune, quals, rs, sf, srvs, mods] = await Promise.all([
         fetchJson<HardwareInfo>('/api/forge/hardware'),
         fetchJson<Page<DatasetManifest>>(`/api/forge/datasets?page=${datasetPage}&page_size=${PAGE_SIZE}`),
         fetchJson<Page<DatasetManifest>>('/api/forge/datasets?page=1&page_size=100'),
@@ -444,6 +494,7 @@ export function ForgeStudio({
         fetchJson<Page<TrainRun>>(`/api/forge/runs?page=${runPage}&page_size=${PAGE_SIZE}`),
         fetchJson<SelfForgeSummary & { trustedSignerConfigured: boolean }>('/api/forge/selfforge'),
         fetchJson<ManagedServersInfo>('/api/forge/servers'),
+        fetchJson<LocalModelsResponse>('/api/forge/models?page=1&page_size=20').catch(() => null),
       ]);
       setHardware(hw);
       setDatasets(ds);
@@ -454,6 +505,11 @@ export function ForgeStudio({
       setRuns(rs);
       setSelfForge(sf);
       setServersInfo(srvs);
+      if (mods) {
+        setLocalModels({ data: mods.data ?? [], total: mods.total ?? 0, page: mods.page ?? 1, page_size: mods.page_size ?? 20 });
+        setCuratedCatalog(mods.curatedCatalog ?? []);
+        setSelectedCatalogId((prev) => prev || mods.curatedCatalog?.[0]?.catalogId || '');
+      }
       setTrainBackend((prev) => prev || (hw.trainingSupport.preferredBackend === 'notebook-only' ? '' : hw.trainingSupport.preferredBackend));
     } catch (err) {
       onError(`Forge load failed: ${errorText(err)}`);
@@ -461,6 +517,67 @@ export function ForgeStudio({
       setLoading(false);
     }
   }, [datasetPage, runPage, onError]);
+
+  const handleImportLocalModel = async () => {
+    if (modelActionInFlight.current || !modelImportPath.trim()) return;
+    modelActionInFlight.current = true;
+    setModelBusy(true);
+    setModelAnnouncement('Importing local model artifact…');
+    try {
+      const res = await fetchJson<{ ok: boolean; model: LocalModelEntry; alreadyImported: boolean }>('/api/forge/models/import', {
+        method: 'POST',
+        body: JSON.stringify({
+          sourcePath: modelImportPath.trim(),
+          ...(modelImportId.trim() ? { modelId: modelImportId.trim() } : {}),
+        }),
+      });
+      const msg = res.alreadyImported
+        ? `Model ${res.model.modelId} (${res.model.format}) already registered.`
+        : `Imported ${res.model.modelId} (${res.model.format}, SHA-256 ${res.model.sha256.slice(0, 12)}…).`;
+      setModelAnnouncement(msg);
+      onStatus(msg);
+      setModelImportPath('');
+      setModelImportId('');
+      await loadAll();
+    } catch (err) {
+      const msg = `Model import refused: ${errorText(err)}`;
+      setModelAnnouncement(msg);
+      onError(msg);
+    } finally {
+      setModelBusy(false);
+      modelActionInFlight.current = false;
+    }
+  };
+
+  const handleDownloadCuratedModel = async () => {
+    const entry = curatedCatalog.find((c) => c.catalogId === selectedCatalogId);
+    if (modelActionInFlight.current || !entry || !dlConsent || !dlLicenseConsent) return;
+    modelActionInFlight.current = true;
+    setModelBusy(true);
+    setModelAnnouncement(`Requesting verified download for ${entry.displayName}…`);
+    try {
+      const res = await fetchJson<{ ok: boolean; model: LocalModelEntry; alreadyImported: boolean }>('/api/forge/models/download', {
+        method: 'POST',
+        body: JSON.stringify({
+          catalogId: entry.catalogId,
+          expectedSha256: entry.expectedSha256,
+          consentAccepted: dlConsent,
+          licenseAccepted: dlLicenseConsent,
+        }),
+      });
+      const msg = `Downloaded and verified ${res.model.modelId} (${res.model.sha256.slice(0, 12)}…).`;
+      setModelAnnouncement(msg);
+      onStatus(msg);
+      await loadAll();
+    } catch (err) {
+      const msg = `Model download refused: ${errorText(err)}`;
+      setModelAnnouncement(msg);
+      onError(msg);
+    } finally {
+      setModelBusy(false);
+      modelActionInFlight.current = false;
+    }
+  };
 
   useEffect(() => {
     void loadAll();
@@ -909,16 +1026,22 @@ export function ForgeStudio({
                   <Cpu size={12} aria-hidden="true" /> Profile
                 </div>
                 <div className="mt-1 text-xs font-semibold">{hardware.hardwareClass}</div>
-                <div className="wb-muted mt-0.5 text-[11px]">{hardware.gpuModel}</div>
+                <div className="wb-muted mt-0.5 text-[11px]">
+                  {hardware.gpuModel}
+                  {hardware.driverVersion ? ` · Driver ${hardware.driverVersion}` : ''}
+                </div>
               </div>
               <div className="wb-panel-alt rounded-lg border p-3">
-                <div className="wb-muted text-[11px] uppercase">Safe Memory Budget</div>
+                <div className="wb-muted text-[11px] uppercase">Safe Memory &amp; Disk Budget</div>
                 <div className="mt-1 text-xs font-semibold">
                   {hardware.recommendedVramBudgetMb} / {hardware.totalRamMb} MB
                 </div>
                 <div className="wb-muted mt-0.5 text-[11px]">
                   {hardware.budgetSource === 'estimated' ? 'Estimated (not measured)' : 'Measured'} ·{' '}
                   {hardware.unifiedMemory ? 'unified' : 'discrete'}
+                  {typeof hardware.dedicatedVramMb === 'number' ? ` · VRAM ${hardware.dedicatedVramMb} MB` : ''}
+                  {typeof hardware.sharedGpuMemoryMb === 'number' && hardware.sharedGpuMemoryMb > 0 ? ` · Shared ${hardware.sharedGpuMemoryMb} MB` : ''}
+                  {typeof hardware.freeDiskMb === 'number' ? ` · Free disk ${hardware.freeDiskMb} MB` : ''}
                 </div>
               </div>
               <div className="wb-panel-alt rounded-lg border p-3">
@@ -952,6 +1075,12 @@ export function ForgeStudio({
                 </ul>
               </details>
             )}
+            {hardware.acceleratorDiagnostics && !hardware.acceleratorDiagnostics.available && (
+              <p role="status" className="mt-2 rounded-lg border px-3 py-2 text-xs" style={{ borderColor: 'var(--wb-warn)' }}>
+                {hardware.acceleratorDiagnostics.summary}{' '}
+                {hardware.acceleratorDiagnostics.localAlternative}
+              </p>
+            )}
             {!hardware.trustedSignerConfigured && (
               <p role="status" className="mt-2 rounded border px-2 py-1.5 text-xs" style={{ borderColor: 'var(--wb-warn)' }}>
                 No trusted receipt signer is configured: SelfForge promotion and rollback will be refused. Set{' '}
@@ -959,6 +1088,113 @@ export function ForgeStudio({
               </p>
             )}
           </>
+        )}
+      </section>
+
+      {/* Local Models: Import & Explicit Download Consent (Sprint 37.6.0) ------------------------------ */}
+      <section className="wb-panel rounded-xl border p-5" aria-labelledby="forge-local-models-heading">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 id="forge-local-models-heading" className="text-sm font-semibold">
+            Local Models — Import &amp; Explicit Download ({localModels?.total ?? 0})
+          </h3>
+          <span className="wb-muted text-[11px]">Planning estimates only — runtime weights verified by managed server</span>
+        </div>
+        {modelAnnouncement && (
+          <p role="status" aria-live="polite" className="mt-2 text-xs">
+            {modelAnnouncement}
+          </p>
+        )}
+        <div className="mt-3 grid gap-4 lg:grid-cols-2">
+          <div className="wb-panel-alt space-y-2 rounded-lg border p-3 text-xs">
+            <div className="font-medium">Import local artifact (GGUF, safetensors, MLX)</div>
+            <label className="grid gap-1">
+              <span>Local file or directory path</span>
+              <input
+                className="wb-input"
+                value={modelImportPath}
+                onChange={(e) => setModelImportPath(e.target.value)}
+                placeholder="C:\models\qwen2.5-coder-3b-q4_k_m.gguf"
+              />
+            </label>
+            <label className="grid gap-1">
+              <span>Model ID (optional)</span>
+              <input
+                className="wb-input"
+                value={modelImportId}
+                onChange={(e) => setModelImportId(e.target.value)}
+                placeholder="my-local-model"
+              />
+            </label>
+            <button
+              type="button"
+              className="wb-btn wb-btn-primary"
+              disabled={loading || modelBusy || !modelImportPath.trim()}
+              onClick={() => void handleImportLocalModel()}
+            >
+              {modelBusy ? 'Working…' : 'Import Model'}
+            </button>
+          </div>
+
+          <div className="wb-panel-alt space-y-2 rounded-lg border p-3 text-xs">
+            <div className="font-medium">Curated download (explicit consent &amp; pinned SHA-256)</div>
+            <label className="grid gap-1">
+              <span>Curated model</span>
+              <select
+                className="wb-input"
+                value={selectedCatalogId}
+                onChange={(e) => {
+                  setSelectedCatalogId(e.target.value);
+                  setDlConsent(false);
+                  setDlLicenseConsent(false);
+                }}
+              >
+                {curatedCatalog.length === 0 && <option value="">No catalog entries loaded</option>}
+                {curatedCatalog.map((c) => (
+                  <option key={c.catalogId} value={c.catalogId}>
+                    {c.displayName} ({c.license})
+                  </option>
+                ))}
+              </select>
+            </label>
+            {(() => {
+              const entry = curatedCatalog.find((c) => c.catalogId === selectedCatalogId);
+              if (!entry) return null;
+              return (
+                <div className="wb-muted space-y-1 text-[11px]">
+                  <div>Source: {entry.source} · Format: {entry.format.toUpperCase()} · Size: {Math.round(entry.sizeBytes / (1024 * 1024))} MB</div>
+                  <div className="break-all">SHA-256: <code>{entry.expectedSha256}</code></div>
+                </div>
+              );
+            })()}
+            <label className="flex items-center gap-2">
+              <input type="checkbox" checked={dlConsent} onChange={(e) => setDlConsent(e.target.checked)} />
+              <span>I consent to download this model from its stated source.</span>
+            </label>
+            <label className="flex items-center gap-2">
+              <input type="checkbox" checked={dlLicenseConsent} onChange={(e) => setDlLicenseConsent(e.target.checked)} />
+              <span>I accept the model license terms shown above.</span>
+            </label>
+            <button
+              type="button"
+              className="wb-btn"
+              disabled={loading || modelBusy || !selectedCatalogId || !dlConsent || !dlLicenseConsent}
+              onClick={() => void handleDownloadCuratedModel()}
+            >
+              Download Verified Model
+            </button>
+          </div>
+        </div>
+        {localModels && localModels.data.length > 0 && (
+          <ul className="mt-3 space-y-1.5 text-xs">
+            {localModels.data.map((m) => (
+              <li key={m.modelId} className="wb-panel-alt flex flex-wrap items-center justify-between gap-2 rounded border px-3 py-2">
+                <span>
+                  <strong>{m.modelId}</strong> · {m.format.toUpperCase()} · {m.source}
+                </span>
+                <span className="wb-muted font-mono text-[11px]">sha256:{m.sha256.slice(0, 12)}…</span>
+              </li>
+            ))}
+          </ul>
         )}
       </section>
 

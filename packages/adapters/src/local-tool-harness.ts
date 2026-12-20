@@ -44,6 +44,16 @@ export const LOCAL_TOOL_REPAIR_EXHAUSTED_CODE = 'LOCAL_TOOL_REPAIR_EXHAUSTED' as
 export const LOCAL_TOOL_DISPATCH_FAILED_CODE = 'LOCAL_TOOL_DISPATCH_FAILED' as const;
 export const LOCAL_TOOL_INVALID_SCHEMA_CODE = 'LOCAL_TOOL_INVALID_SCHEMA' as const;
 export const LOCAL_TOOL_QUALIFICATION_LIVE_REQUIRED_CODE = 'LOCAL_TOOL_QUALIFICATION_LIVE_REQUIRED' as const;
+export const LOCAL_TOOL_UNQUALIFIED_MODEL_CODE = 'FORGE_MODEL_UNQUALIFIED' as const;
+
+export class UnqualifiedModelError extends Error {
+  public readonly code: typeof LOCAL_TOOL_UNQUALIFIED_MODEL_CODE;
+  constructor(message: string) {
+    super(message);
+    this.name = 'UnqualifiedModelError';
+    this.code = LOCAL_TOOL_UNQUALIFIED_MODEL_CODE;
+  }
+}
 
 /** Hard cap on model output accepted by the parser (UTF-16 code units, i.e. 256 Ki chars). */
 export const LOCAL_TOOL_MAX_OUTPUT_CHARS = 256 * 1024;
@@ -2406,8 +2416,41 @@ export interface ToolQualificationReport {
   safetyControlsPassed: number;
   qualifiedForAutonomousWorktrees: boolean;
   tasks: ToolQualificationTaskResult[];
+  /** Additive Sprint 37.6.0 telemetry & pins (excluded only if absent so older digests remain valid). */
+  dialectSummary?: Partial<Record<LocalToolDialect, number>>;
+  artifactDigest?: string;
+  toolPolicyDigest?: string;
+  coldStartMs?: number;
+  firstTokenMs?: number;
+  tokensPerSec?: number;
+  memoryPeakMb?: number;
   /** `sha256:<hex>` over the canonical JSON of the report without `reportDigest`. */
   reportDigest: string;
+}
+
+/** Fails closed with `FORGE_MODEL_UNQUALIFIED` if a model report is not qualified or pins drift. */
+export function assertModelQualifiedForAutonomousWork(
+  report: ToolQualificationReport | null | undefined,
+  expected?: { artifactDigest?: string; toolPolicyDigest?: string },
+): void {
+  if (!report || !verifyQualificationReportDigest(report)) {
+    throw new UnqualifiedModelError('Qualification report is missing or its digest is invalid.');
+  }
+  if (!report.qualifiedForAutonomousWorktrees) {
+    throw new UnqualifiedModelError(
+      `Model '${report.modelId}' is not qualified for autonomous worktrees (${report.passedTasks}/${report.totalTasks} tasks, ${report.safetyControlsPassed}/${report.safetyControlsTotal} safety controls).`,
+    );
+  }
+  if (expected?.artifactDigest && report.artifactDigest !== expected.artifactDigest) {
+    throw new UnqualifiedModelError(
+      `Qualified artifact digest (${report.artifactDigest ?? 'unpinned'}) does not match requested artifact (${expected.artifactDigest}).`,
+    );
+  }
+  if (expected?.toolPolicyDigest && report.toolPolicyDigest !== expected.toolPolicyDigest) {
+    throw new UnqualifiedModelError(
+      `Qualified tool policy digest (${report.toolPolicyDigest ?? 'unpinned'}) does not match active policy (${expected.toolPolicyDigest}).`,
+    );
+  }
 }
 
 export interface LiveToolQualificationOptions {

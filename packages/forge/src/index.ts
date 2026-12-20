@@ -23,3 +23,4 @@ export * from './selfforge-promoter.js';
 export * from './uv-worker-runner.js';
 export * from './candidate-import.js';
 export * from './model-provenance-card.js';
+export * from './local-model-store.js';

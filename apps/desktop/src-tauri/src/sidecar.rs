@@ -345,4 +345,29 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&base);
     }
+
+    #[test]
+    fn resolves_node_binary_in_path_with_spaces_and_non_ascii() {
+        let base = std::env::temp_dir().join(format!("Agent OS ÆØÅ App {}", std::process::id()));
+        let exe_dir = base.join("bin dir");
+        let res_dir = base.join("resources dir");
+        let res_bin_dir = res_dir.join("binaries");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&exe_dir).expect("create exe_dir");
+        std::fs::create_dir_all(&res_bin_dir).expect("create res_bin_dir");
+
+        let res_bin = res_bin_dir.join(bundled_node_filename());
+        std::fs::write(&res_bin, b"stub").expect("write res bin");
+        let from_res = resolve_node_binary(None, Some(&exe_dir), Some(&res_dir));
+        assert_eq!(from_res.source, "bundled-resource-dir");
+        assert_eq!(from_res.path, res_bin.to_string_lossy());
+
+        let exe_bin = exe_dir.join(bundled_node_filename());
+        std::fs::write(&exe_bin, b"stub").expect("write exe bin");
+        let from_exe = resolve_node_binary(None, Some(&exe_dir), Some(&res_dir));
+        assert_eq!(from_exe.source, "bundled-exe-dir");
+        assert_eq!(from_exe.path, exe_bin.to_string_lossy());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

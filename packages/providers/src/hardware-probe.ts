@@ -32,7 +32,7 @@
  */
 
 import { execFile as nodeExecFile } from 'node:child_process';
-import { promises as fsp } from 'node:fs';
+import { promises as fsp, statfsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -911,6 +911,20 @@ async function runProbe(options: HardwareProbeOptions): Promise<HardwareProbeRes
 
   const toolFlags = Object.fromEntries(TOOL_NAMES.map((n) => [n, tools[n] !== undefined])) as Record<ProbeToolName, boolean>;
 
+  const diskPath = process.cwd();
+  let freeDiskMb: number | undefined;
+  let diskSource: 'statfs' | 'unavailable' = 'unavailable';
+  try {
+    const sf = statfsSync(diskPath);
+    const bytes = Number(sf.bavail) * Number(sf.bsize);
+    if (Number.isFinite(bytes) && bytes >= 0) {
+      freeDiskMb = Math.floor(bytes / MIB);
+      diskSource = 'statfs';
+    }
+  } catch {
+    diskSource = 'unavailable';
+  }
+
   return {
     platform,
     arch,
@@ -919,6 +933,9 @@ async function runProbe(options: HardwareProbeOptions): Promise<HardwareProbeRes
     gpus,
     installedRuntimes,
     uvAvailable: tools.uv !== undefined,
+    ...(freeDiskMb !== undefined ? { freeDiskMb } : {}),
+    diskPath,
+    diskSource,
     evidence: {
       rocm: { ...rocm },
       vulkan: { ...vulkan },

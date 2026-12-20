@@ -283,6 +283,55 @@ async function main() {
       assert.equal(caps.ptyAllowed, true);
       assert.equal(caps.cliConfigWriteAllowed, true);
     });
+
+    await check('37.6.0-1: non-ASCII + space installed path resolves UI, forgeWorkerDir, bundled assets, and ?legacy=1 fallback', () => {
+      const unicodeApp = join(scratch, 'Agent OS ÆØÅ App');
+      const unicodeData = join(scratch, 'User Data ÆØÅ');
+      const unicodeWs = join(scratch, 'Repo ÆØÅ');
+      const wbDir = join(unicodeApp, 'dist', 'workbench-ui');
+      const workerDir = join(unicodeApp, 'forge-worker');
+      const legacyDir = join(unicodeApp, 'agent-os-panel');
+      mkdirSync(wbDir, { recursive: true });
+      mkdirSync(workerDir, { recursive: true });
+      mkdirSync(legacyDir, { recursive: true });
+      mkdirSync(unicodeWs, { recursive: true });
+      writeFileSync(join(wbDir, 'index.html'), '<html>wb-unicode</html>');
+      writeFileSync(join(legacyDir, 'index.html'), '<html>legacy-unicode</html>');
+
+      const paths = resolveRuntimePaths({
+        defaultRepoRoot: REPO_ROOT,
+        desktopMode: true,
+        env: {
+          AGENT_OS_APP_RESOURCES_DIR: unicodeApp,
+          AGENT_OS_USER_DATA_DIR: unicodeData,
+          AGENT_OS_ACTIVE_WORKSPACE_DIR: unicodeWs,
+        },
+      });
+      assert.equal(paths.mode, 'desktop');
+      assert.equal(paths.workbenchUiDir, wbDir);
+      assert.equal(paths.forgeWorkerDir, workerDir);
+      assert.equal(paths.activeWorkspaceDir, unicodeWs);
+
+      const legacyTarget = resolvePanelAssetTarget({
+        pathname: '/',
+        searchParams: new URLSearchParams('legacy=1'),
+        panelDir: paths.panelDir,
+        workbenchUiDir: paths.workbenchUiDir,
+        env: {},
+      });
+      assert.ok(!('error' in legacyTarget));
+      assert.equal(legacyTarget.surface, 'legacy');
+      assert.equal(legacyTarget.fullPath, join(legacyDir, 'index.html'));
+      const wbTarget = resolvePanelAssetTarget({
+        pathname: '/workbench/',
+        panelDir: paths.panelDir,
+        workbenchUiDir: paths.workbenchUiDir,
+        env: {},
+      });
+      assert.ok(!('error' in wbTarget));
+      assert.equal(wbTarget.surface, 'workbench');
+      assert.equal(wbTarget.fullPath, join(wbDir, 'index.html'));
+    });
   } finally {
     const procToKill = panelProc as ChildProcess | null;
     if (procToKill && procToKill.exitCode === null && !procToKill.killed) {
