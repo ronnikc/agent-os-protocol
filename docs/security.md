@@ -319,6 +319,10 @@ enough to forge them. A Workbench
 thread's `permissionMode` at creation and Forge candidate import are loopback-guarded, not
 operator-gated.
 
+### Brakes stay open; releasing them is owner consent
+
+Anything that stops agents can be done by any local process: wallet `agents/freeze`, `agents/revoke`, background `pause-all`, disabling a background job, loop pause, Take Over. Anything that restarts them needs the paired operator: `agents/freeze` with `unfreeze: true`, background `resume-all`, creating or re-enabling a background job, and `POST /api/loops/resume`. Without the factor these return `403 CONTROLLER_OPERATOR_TOKEN_REQUIRED`, and the brake stays engaged (`verify-phase37-owner-consent`).
+
 ## Legacy Panel content security policy (Sprint 37.4.0)
 
 Agent-controlled text (agent names, message bodies, task and request fields) is shown in the legacy
@@ -356,6 +360,9 @@ block third-party hosts, but CSS-only UI redressing remains possible. The escapi
 views that show agent-controlled data; the CSP is the primary barrier. `verify-phase37-panel-csp-xss`
 drives Chromium through every tab with hostile agent names and content when Playwright is available
 and skips that part, saying why, when it is not.
+
+
+The mobile companion page (`/companion.html`), which is also served on the Panel origin, gets its own strict policy: `script-src 'self'` plus the SHA-256 of its one inline script (computed from the served file), `script-src-attr 'none'`, `connect-src 'self'` and `frame-ancestors 'none'`. The legacy marketplace reads lobby services through `GET /api/marketplace/lobby/services` instead of widening `connect-src`: the Panel fetches one fixed path of the configured lobby (https, or http on loopback), forwards nothing from the caller, refuses redirects, caps the response at 1 MiB and accepts only JSON. The older `live-search?registry=` and `install-from-registry` inputs that named an arbitrary registry URL are ignored.
 
 ## Browser controller (CDP) origin allowlist — what it governs (Sprint 37.4.0)
 

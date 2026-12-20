@@ -117,6 +117,10 @@ Rerunning a release: use "Re-run failed jobs" on the tag's run. Alternatively, d
 `dry_run=true` (the default), the dispatch validates the tag and builds its commit without
 publishing. A dispatch without a tag builds the selected branch.
 
+### Desktop signing keys
+
+The desktop build is called with `secrets: inherit`. Apple signing and notarization (`APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_APP_PASSWORD`, `APPLE_TEAM_ID`), the Tauri updater key (`TAURI_UPDATER_PRIVATE_KEY`) and the `latest.json` key (`AGENT_OS_UPDATER_ED25519_PRIVATE_KEY_PEM`) stay optional: without them macOS builds are ad-hoc signed and `latest.json` is unsigned (as in `v5.0.1`–`v5.3.0`). Each missing key is a `::warning::` and is listed in the run summary under "Desktop release signing". Set the repository variable `AGENT_OS_REQUIRE_RELEASE_SIGNING=true` to make a missing key fail a real (non-dry-run) release.
+
 ## Backfilling images and release assets
 
 Run backfills from `main` after this pipeline has landed there. The dispatched workflow must be
