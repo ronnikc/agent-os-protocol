@@ -146,6 +146,67 @@ async function main(): Promise<void> {
   try {
     const supplierContract = buildSupplierQuoteJobDefinition(false);
     const releaseContract = buildReleaseReadinessJobDefinition();
+    await check('Budget reservations, scoped grants, request identity and terminal reconciliation', async () => {
+      const path = join(tmp, 'accounting.sqlite');
+      let calls = 0;
+      let wait: Promise<void> | undefined;
+      const engine = () => new JobServicesRuntime({
+        dbPath: path,
+        executor: { async execute({ input, channel }) {
+          calls++;
+          if (channel !== 'probe') await wait;
+          return { submission: solveSupplierQuote(input as SupplierQuoteComparisonInput, 'valid'),
+            costSource: 'reconciled', costUsd: channel === 'probe' ? 0 : 0.06 };
+        } },
+      });
+      const a = engine();
+      const b = engine();
+      try {
+        const config = {
+          ownerId: 'owner', workspaceKey: 'ws', sourceTrialId: 'fixture', trialActionable: true,
+          contract: supplierContract, model: { provider: 'offline', model: 'fixture' },
+          runnerBinding: { kind: 'loopback-openai-runner' as const, targetLabel: 'fixture' },
+          dataDestinationLabel: 'fixture', spendCapPerCallUsd: 0.1, spendCapDailyUsd: 0.17,
+        };
+        for (const cap of [{ spendCapPerCallUsd: 0 }, { spendCapDailyUsd: 0 }]) {
+          const { service, revision } = a.createServiceFromTrial({ ...config, ...cap });
+          await assert.rejects(a.validateRevision(service.serviceId, revision.revisionId, 'owner'), { code: 'SERVICE_SPEND_CAP_EXCEEDED' });
+          assert.equal(calls, 0);
+        }
+        const { service: { serviceId }, revision } = a.createServiceFromTrial(config);
+        await a.validateRevision(serviceId, revision.revisionId, 'owner');
+        a.promoteRevision(serviceId, revision.revisionId, 'owner');
+        const { grant } = a.grantCallerAccess({ serviceId, ownerId: 'owner', callerId: 'alice', scopes: ['form'] });
+        const req = { serviceId, callerId: 'alice', grantId: grant.grantId, channel: 'form' as const,
+          input: DEFAULT_SUPPLIER_QUOTE_INPUT, idempotencyKey: 'one' };
+        await assert.rejects(a.invoke({ ...req, channel: 'mcp' }), { code: 'SERVICE_ACCESS_REVOKED' });
+        let release!: () => void;
+        wait = new Promise<void>((resolve) => { release = resolve; });
+        const first = a.invoke(req);
+        await assert.rejects(b.invoke(req), { code: 'RECONCILIATION_REQUIRED' });
+        await assert.rejects(b.invoke({ ...req, idempotencyKey: 'two' }), { code: 'SERVICE_SPEND_CAP_EXCEEDED' });
+        release();
+        const result = await first;
+        await assert.rejects(b.invoke({ ...req, input: { ...req.input, quantity: 101 } }), { code: 'IDEMPOTENCY_CONFLICT' });
+        assert.equal((await b.invoke(req)).idempotentReplay, true);
+        assert.throws(() => b.createComparison({ serviceId, callerId: 'bob', assumptionSummary: '',
+          baselineInvocationId: result.invocation.invocationId, revisedInvocationId: result.invocation.invocationId }),
+          { code: 'INVOCATION_NOT_FOUND' });
+        wait = new Promise<void>((resolve) => { release = resolve; });
+        const second = a.invoke({ ...req, idempotencyKey: 'two' });
+        const row = b.listInvocations(serviceId).find(i => i.idempotencyKey === 'two')!;
+        b.resolveInvocation({ serviceId, ownerId: 'owner', invocationId: row.invocationId, resolution: 'mark_aborted' });
+        release();
+        await assert.rejects(second, { code: 'INVOCATION_ALREADY_RESOLVED' });
+        assert.equal(b.listInvocations(serviceId).find(i => i.invocationId === row.invocationId)?.status, 'failed');
+        assert.equal(b.getServiceMetrics(serviceId, 'owner').dailySpendUsd, 0.12);
+        assert.equal(calls, 5);
+      } finally {
+        a.close();
+        b.close();
+      }
+    });
+
 
     await check('detectMutableModelAlias discloses mutable aliases and recognizes pinned revisions', () => {
       const mutable = detectMutableModelAlias('openai', 'gpt-4.1');

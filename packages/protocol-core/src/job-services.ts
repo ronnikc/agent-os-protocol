@@ -315,7 +315,29 @@ export function validateServiceInputAgainstContract(
       }
     }
   }
-  return { ok: true, value: structuredClone(obj) };
+  const invalid = { ok: false as const, code: 'INVALID_SERVICE_INPUT', error: 'Input does not match the job schema.' };
+  if (Object.keys(obj).some(key => !contract.inputSchema.some(field => field.name === key))) return invalid;
+  const value = structuredClone(obj);
+  const text = (v: unknown) => typeof v === 'string' && v.trim().length > 0;
+  const amount = (v: unknown) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
+  if (contract.comparatorId === SUPPLIER_QUOTE_COMPARISON_JOB_ID) {
+    const { quotes, sku, quantity } = value as SupplierQuoteComparisonInput;
+    if (!text(sku) || !Array.isArray(quotes) || !quotes.length) return invalid;
+    for (const q of quotes) {
+      if (!q || !text(q.name) || !text(q.id) || !amount(q.unitCents) ||
+          (q.freightCents != null && !amount(q.freightCents)) ||
+          !amount(q.unitCents * quantity + (q.freightCents ?? 0))) return invalid;
+      q.freightCents ??= null;
+    }
+    if (new Set(quotes.map(q => q.id)).size !== quotes.length ||
+        new Set(quotes.map(q => q.name)).size !== quotes.length) return invalid;
+  } else if (contract.comparatorId === RELEASE_READINESS_JOB_ID) {
+    const { releaseTag, expectedAssets, presentAssets, containerImages } = value as ReleaseReadinessSnapshotInput;
+    if (!text(releaseTag) || !Array.isArray(expectedAssets) || !expectedAssets.every(text) ||
+        !Array.isArray(presentAssets) || !presentAssets.every(text) || !Array.isArray(containerImages) ||
+        !containerImages.every(i => i && text(i.name) && typeof i.digestVerified === 'boolean')) return invalid;
+  } else return invalid;
+  return { ok: true, value };
 }
 
 function toJsonSchemaProperty(field: JobTrialFieldSchema): Record<string, unknown> {
@@ -372,7 +394,7 @@ export function buildServiceInputFormSchema(contract: JobDefinitionContract): {
       type: 'object',
       properties,
       required,
-      additionalProperties: true,
+      additionalProperties: false,
     },
   };
 }
@@ -448,7 +470,7 @@ export function buildServiceMcpToolSchema(descriptor: JobServicePublicDescriptor
       type: 'object',
       properties,
       required,
-      additionalProperties: true,
+      additionalProperties: false,
     },
     annotations: {
       readOnlyHint: true,
