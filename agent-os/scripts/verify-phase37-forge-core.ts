@@ -1431,6 +1431,95 @@ async function main(): Promise<void> {
       assert.equal(runCancel.workerTerminated, true);
       assert.equal(sup.cancelRun(runCancel.runId)?.status, 'cancelled');
     });
+
+    await check('37.6.1-1/-3/-4: restart-durable capture dedup, workspace isolation, frozen eval rules & redacted rejection preview', () => {
+      const wsA = join(scratch, 'ws-3761-a');
+      const wsB = join(scratch, 'ws-3761-b');
+      mkdirSync(wsA, { recursive: true });
+      mkdirSync(wsB, { recursive: true });
+      const perms = new ForgePermissionStore();
+      perms.issueGrant({ workspaceDir: wsA, purpose: 'background-capture', ownerPrincipal: 'o', eligibleSources: ['*'] });
+
+      // 37.6.1-1: capture off -> zero rows; enable wsA only; flush -> restart queue -> repeat exact event deduplicated; wsB empty
+      const q1 = new ForgeBackgroundCaptureQueue({ maxQueueSize: 5, permissionStore: perms });
+      const evA: ForgeCaptureEvent = {
+        sourceId: 'src/fix.ts',
+        eventId: 'ev_3761_dup',
+        sourceVersion: 'v1',
+        consentRevision: 'c1',
+        kind: 'verified_diff',
+        workspaceDir: wsA,
+        prompt: 'Fix timeout check',
+        chosen: 'if (timeout <= 0) throw new Error("bad");',
+        outcomePassed: true,
+      };
+      assert.equal(q1.enqueue(evA).accepted, false);
+      q1.setEnabled(wsA, true);
+      assert.equal(q1.enqueue(evA).accepted, true);
+      // Workspace B stays completely isolated & disabled
+      assert.equal(q1.enqueue({ ...evA, workspaceDir: wsB }).accepted, false);
+      const flushed1 = q1.flushToDataset(wsA, 'ds_3761_cap');
+      assert.ok(flushed1 && flushed1.manifest.rowCounts.sft === 1);
+      // Restart queue -> same event MUST be deduplicated from capture-dedup.json
+      const q2 = new ForgeBackgroundCaptureQueue({ maxQueueSize: 5, permissionStore: perms });
+      const dupRes = q2.enqueue(evA);
+      assert.equal(dupRes.accepted, false);
+      assert.equal(dupRes.reason, 'duplicate_capture_event');
+      assert.equal(q2.getStats(wsA).duplicateRejectedCount, 1);
+      assert.equal(q2.flushToDataset(wsB), null);
+
+      // 37.6.1-3: frozen eval exclusions & zero secret / held-out answer leaks in rows or rejectedPreview
+      const decoySecret = 'sk-decoy3761SecretMarker99999999';
+      const heldOutAns = 'SECRET_HELD_OUT_ANSWER_3761';
+      const wsC = join(scratch, 'ws-3761-compile');
+      mkdirSync(wsC, { recursive: true });
+      const compiled = compileForgeDataset({
+        workspaceDir: wsC,
+        datasetId: 'ds_3761_filters',
+        formats: ['sft'],
+        frozenEvalRules: {
+          frozenIssueIds: ['ISS-100'],
+          cutoffIso: '2026-12-01T00:00:00Z',
+          frozenSourceFamilies: ['eval-family'],
+          heldOutAnswers: [heldOutAns],
+        },
+        diffPairs: [
+          { sourceId: 'ok-1', prompt: `Clean task ${decoySecret}`, chosen: 'Clean fix', split: 'train' },
+          { sourceId: 'bad-issue', prompt: 'Frozen issue', chosen: 'x', split: 'train', issueId: 'ISS-100' },
+          { sourceId: 'bad-date', prompt: 'After cutoff', chosen: 'x', split: 'train', createdAt: '2026-12-10T00:00:00Z' },
+          { sourceId: 'bad-family', prompt: 'Frozen family', chosen: 'x', split: 'train', sourceFamily: 'eval-family' },
+          { sourceId: 'bad-sol', prompt: 'Solution', chosen: 'x', split: 'train', isSolution: true },
+          { sourceId: 'bad-teacher', prompt: 'Teacher rewrite', chosen: 'x', split: 'train', isTeacherRewrite: true },
+          { sourceId: 'bad-ans', prompt: 'Contains answer', chosen: `result is ${heldOutAns}`, split: 'train' },
+        ],
+      });
+      const trainRows = readFileSync(compiled.splitFiles.sft!.train, 'utf8');
+      const manifestText = JSON.stringify(compiled.manifest);
+      assert.equal(trainRows.includes(decoySecret), false, 'decoy secret must be redacted');
+      assert.equal(trainRows.includes(heldOutAns), false, 'held-out answer must not reach train');
+      assert.equal(manifestText.includes(heldOutAns), false, 'held-out answer must never appear in manifest/preview');
+      assert.equal(manifestText.includes(decoySecret), false, 'decoy secret must never appear in manifest');
+      assert.equal(compiled.manifest.filterCounts?.frozen_issue, 1);
+      assert.equal(compiled.manifest.filterCounts?.after_eval_cutoff, 1);
+      assert.equal(compiled.manifest.filterCounts?.frozen_source_family, 1);
+      assert.equal(compiled.manifest.filterCounts?.solution_excluded, 1);
+      assert.equal(compiled.manifest.filterCounts?.teacher_rewrite_excluded, 1);
+      assert.equal(compiled.manifest.filterCounts?.held_out_answer_excluded, 1);
+      assert.equal(compiled.manifest.filterCounts?.accepted_train_rows, 1);
+      assert.ok((compiled.manifest.rejectedPreview?.length ?? 0) >= 6);
+
+      // 37.6.1-4: queue saturation backpressure + withdraw before flush prevents later consumption
+      const q3 = new ForgeBackgroundCaptureQueue({ maxQueueSize: 2, permissionStore: perms });
+      q3.setEnabled(wsA, true);
+      assert.equal(q3.enqueue({ ...evA, eventId: 'sat-1', chosen: 's1' }).accepted, true);
+      assert.equal(q3.enqueue({ ...evA, eventId: 'sat-2', chosen: 's2' }).accepted, true);
+      assert.equal(q3.enqueue({ ...evA, eventId: 'sat-3', chosen: 's3' }).reason, 'queue_full_dropped');
+      assert.equal(q3.getStats(wsA).droppedCount, 1);
+      assert.equal(q3.purge(wsA), 2);
+      assert.equal(q3.flushToDataset(wsA), null);
+      // Purged un-flushed event can be re-evaluated later only if re-authorized (not permanently stuck in dedup)
+      assert.equal(q3.enqueue({ ...evA, eventId: 'sat-1', chosen: 's1' }).accepted, true);
+    });
   } finally {
     rmSync(scratch, { recursive: true, force: true, maxRetries: 5 });
   }

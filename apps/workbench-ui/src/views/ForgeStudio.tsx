@@ -105,6 +105,8 @@ interface DatasetManifest {
   formats: string[];
   rowCounts: Record<string, number>;
   manifestDigest: string;
+  filterCounts?: Record<string, number>;
+  rejectedPreview?: Array<{ reason: string; count: number; sampleSourceIds: string[] }>;
 }
 
 type GrantPurpose = 'background-capture' | 'local-training' | 'provider-reuse' | 'notebook-export';
@@ -1460,6 +1462,7 @@ export function ForgeStudio({
                 <th scope="col" className="py-1 pr-2">Dataset</th>
                 <th scope="col" className="py-1 pr-2">Created</th>
                 <th scope="col" className="py-1 pr-2">Rows</th>
+                <th scope="col" className="py-1 pr-2">Filtered</th>
                 <th scope="col" className="py-1 pr-2">Digest</th>
                 <th scope="col" className="py-1">Actions</th>
               </tr>
@@ -1467,7 +1470,7 @@ export function ForgeStudio({
             <tbody>
               {datasets.data.length === 0 && (
                 <tr>
-                  <td colSpan={5} className="wb-muted py-2">No datasets compiled yet.</td>
+                  <td colSpan={6} className="wb-muted py-2">No datasets compiled yet.</td>
                 </tr>
               )}
               {datasets.data.map((d) => (
@@ -1478,6 +1481,19 @@ export function ForgeStudio({
                     {Object.entries(d.rowCounts)
                       .map(([k, v]) => `${k} ${v}`)
                       .join(' · ')}
+                  </td>
+                  <td className="py-1.5 pr-2 text-[11px]">
+                    {d.rejectedPreview && d.rejectedPreview.length > 0 ? (
+                      <span
+                        title={d.rejectedPreview
+                          .map((r) => `${r.reason}: ${r.count}`)
+                          .join(', ')}
+                      >
+                        {d.rejectedPreview.map((r) => `${r.reason} (${r.count})`).join(' · ')}
+                      </span>
+                    ) : (
+                      <span className="wb-muted">—</span>
+                    )}
                   </td>
                   <td className="py-1.5 pr-2 font-mono text-[11px]">{shortDigest(d.manifestDigest)}</td>
                   <td className="py-1.5">

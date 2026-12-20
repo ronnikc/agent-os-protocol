@@ -787,6 +787,24 @@ export class ForgeService {
               },
             }
           : {}),
+      ...(isRecord(body.frozenEvalRules)
+        ? {
+            frozenEvalRules: {
+              ...(Array.isArray(body.frozenEvalRules.frozenIssueIds)
+                ? { frozenIssueIds: body.frozenEvalRules.frozenIssueIds.map(String) }
+                : {}),
+              ...(typeof body.frozenEvalRules.cutoffIso === 'string' && body.frozenEvalRules.cutoffIso.trim()
+                ? { cutoffIso: body.frozenEvalRules.cutoffIso.trim() }
+                : {}),
+              ...(Array.isArray(body.frozenEvalRules.frozenSourceFamilies)
+                ? { frozenSourceFamilies: body.frozenEvalRules.frozenSourceFamilies.map(String) }
+                : {}),
+              ...(Array.isArray(body.frozenEvalRules.heldOutAnswers)
+                ? { heldOutAnswers: body.frozenEvalRules.heldOutAnswers.map(String) }
+                : {}),
+            },
+          }
+        : {}),
       onSplitLeakage: body.onSplitLeakage === 'throw' ? 'throw' : 'drop-train',
     };
     const compiled = compileForgeDataset(input);

@@ -144,6 +144,79 @@ async function main() {
       assert.equal(report.variantA.passRate, 0);
       assert.equal(report.variantB.passRate, 100);
     });
+
+    await check('37.6.1-2: independent lesson decisions, fresh-thread recall with unchanged model digest, dismissal & quarantine', () => {
+      const digest = 'sha256:model-baseline-3761';
+      const verified1 = engine.recordLessonProposal({
+        title: 'Parameterize SQL queries',
+        summary: 'Always use prepared statement placeholders for user inputs.',
+        scopePaths: ['packages/memory/src/'],
+        sourceEventId: 'ev_3761_1',
+        triggerKind: 'user_correction',
+        verifiedOutcome: true,
+        modelDigestAtCapture: digest,
+      });
+      const verified2 = engine.recordLessonProposal({
+        title: 'Obsolete lesson',
+        summary: 'Should stay inactive after dismissal.',
+        scopePaths: ['packages/memory/src/'],
+        sourceEventId: 'ev_3761_2',
+        triggerKind: 'user_correction',
+        verifiedOutcome: true,
+        modelDigestAtCapture: digest,
+      });
+      const unverified = engine.recordLessonProposal({
+        title: 'Unverified generated claim',
+        summary: 'No independent verification yet.',
+        scopePaths: ['packages/memory/src/'],
+        sourceEventId: 'ev_3761_3',
+        triggerKind: 'user_correction',
+        verifiedOutcome: false,
+      });
+
+      assert.equal(verified1.status, 'pending_review');
+      assert.equal(verified1.memoryAccepted, false);
+      assert.equal(verified1.skillApproved, false);
+      assert.equal(verified1.trainingAllowed, false);
+      assert.equal(verified1.exportAllowed, false);
+      assert.equal(unverified.status, 'quarantined');
+
+      // Quarantined lessons cannot be activated or trained
+      assert.throws(() => engine.decideLesson(unverified.id, 'accept_lesson'), /quarantined/);
+      assert.throws(() => engine.decideLesson(unverified.id, 'allow_training'), /quarantined/);
+
+      // Accept lesson 1 -> recalled in fresh thread, model digest unchanged, skill/training/export stay false!
+      const accepted = engine.decideLesson(verified1.id, 'accept_lesson');
+      assert.equal(accepted.memoryAccepted, true);
+      assert.equal(accepted.skillApproved, false);
+      assert.equal(accepted.trainingAllowed, false);
+      assert.equal(accepted.exportAllowed, false);
+      assert.equal(accepted.modelDigestAtCapture, digest);
+
+      // Dismiss lesson 2 -> never recalled
+      const dismissed = engine.decideLesson(verified2.id, 'dismiss_lesson');
+      assert.equal(dismissed.status, 'dismissed');
+      assert.throws(() => engine.decideLesson(verified2.id, 'allow_training'), /dismissed/);
+
+      const recalled = engine.recallApprovedLessonsForThread(['packages/memory/src/sqlite-memory-store.ts']);
+      assert.equal(recalled.length, 1);
+      assert.equal(recalled[0].id, verified1.id);
+      assert.equal(recalled[0].modelDigestAtCapture, digest);
+
+      // Independent skill & training approvals + full withdrawal
+      const withSkill = engine.decideLesson(verified1.id, 'approve_skill');
+      assert.equal(withSkill.skillApproved, true);
+      assert.equal(withSkill.trainingAllowed, false);
+      const withTrain = engine.decideLesson(verified1.id, 'allow_training');
+      assert.equal(withTrain.trainingAllowed, true);
+      const withdrawn = engine.decideLesson(verified1.id, 'withdraw');
+      assert.equal(withdrawn.status, 'dismissed');
+      assert.equal(withdrawn.memoryAccepted, false);
+      assert.equal(withdrawn.skillApproved, false);
+      assert.equal(withdrawn.trainingAllowed, false);
+      assert.equal(withdrawn.exportAllowed, false);
+      assert.equal(engine.recallApprovedLessonsForThread(['packages/memory/src/']).length, 0);
+    });
   } finally {
     engine.close();
     tel.close();

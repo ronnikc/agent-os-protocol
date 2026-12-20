@@ -618,6 +618,47 @@ async function main(): Promise<void> {
       const compiled = await api(port, 'POST', '/api/forge/export-repo', { datasetId: 'ds_repo', formats: ['sft'] });
       assert.equal(compiled.status, 201, compiled.text);
       assert.ok(compiled.json.rowCounts.sft > 0);
+      assert.equal(typeof compiled.json.filterCounts, 'object');
+      assert.ok(Array.isArray(compiled.json.rejectedPreview));
+      const heldOutAnswer = 'CANARY_HELD_OUT_ANSWER_3761_SECRET_VALUE';
+      const filtered = await api(port, 'POST', '/api/forge/ingest', {
+        datasetId: 'ds_frozen_3761',
+        formats: ['sft'],
+        includeRepoFiles: false,
+        documents: [
+          {
+            sourceId: 'doc_frozen_ok',
+            sourceType: 'doc',
+            title: 'Eligible note',
+            content: 'Safe training content explaining how to validate schema fields cleanly.',
+            split: 'train',
+          },
+          {
+            sourceId: 'doc_frozen_leak',
+            sourceType: 'doc',
+            title: 'Leaky note',
+            content: `Contains held out ${heldOutAnswer} and should be excluded.`,
+            split: 'train',
+          },
+          {
+            sourceId: 'doc_frozen_issue',
+            sourceType: 'doc',
+            title: 'Frozen issue note',
+            content: 'This document belongs to a frozen evaluation issue.',
+            issueId: 'ISSUE-3761',
+            split: 'train',
+          },
+        ],
+        frozenEvalRules: {
+          frozenIssueIds: ['ISSUE-3761'],
+          heldOutAnswers: [heldOutAnswer],
+        },
+      });
+      assert.equal(filtered.status, 201, filtered.text);
+      assert.equal(filtered.text.includes(heldOutAnswer), false, 'held-out answer leaked in HTTP response');
+      assert.ok(filtered.json.filterCounts?.held_out_answer_excluded >= 1, filtered.text);
+      assert.ok(filtered.json.filterCounts?.frozen_issue >= 1, filtered.text);
+      assert.ok(Array.isArray(filtered.json.rejectedPreview), filtered.text);
       const page1 = await api(port, 'GET', '/api/forge/datasets?page=1&page_size=1');
       assert.equal(page1.json.page_size, 1);
       assert.equal(page1.json.data.length, 1);
