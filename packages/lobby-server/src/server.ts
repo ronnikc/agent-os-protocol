@@ -5821,6 +5821,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         verifyPaymentOnChain: options.verifyX402PaymentOnChain,
         moderationStore,
         alertsStore,
+        jobServicesRuntime,
         readBody,
         json,
       })

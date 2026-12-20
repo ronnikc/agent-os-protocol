@@ -29,6 +29,7 @@ import {
   buildServiceInputFormSchema,
   buildServiceMcpToolSchema,
   type ExecutionSurface,
+  type JobDefinitionContract,
   type JobServiceRunnerBinding,
   type JobServiceSkillRevision,
 } from '@agent-os-protocol/protocol-core';
@@ -156,6 +157,106 @@ export async function handleLocalJobServicesRoutes(
             : runnerBinding.targetLabel,
       });
       sendJson(res, { ok: true, ...created }, 201, req);
+      return true;
+    }
+
+    const revListMatch = matchRoute('/api/job-services/:serviceId/revisions', path);
+    if (revListMatch && method === 'GET') {
+      const serviceId = decodeURIComponent(revListMatch.serviceId);
+      const svc = deps.runtime.getService(serviceId);
+      if (!svc) {
+        sendErr(ctx, 404, 'SERVICE_NOT_FOUND', `Service "${serviceId}" not found.`);
+        return true;
+      }
+      const data = deps.runtime.listRevisions(serviceId);
+      sendJson(res, { ok: true, data, total: data.length, activeRevisionId: svc.activeRevisionId }, 200, req);
+      return true;
+    }
+    if (revListMatch && method === 'POST') {
+      if (refuseWithoutOperator(ctx, deps.operator, 'Staging a Job Service revision')) return true;
+      const serviceId = decodeURIComponent(revListMatch.serviceId);
+      const body = await readJson();
+      const latestContract = deps.runtime.listRevisions(serviceId)[0]?.contract;
+      const contract = (body.contract && typeof body.contract === 'object' ? body.contract : latestContract) as JobDefinitionContract;
+      const revision = deps.runtime.stageRevision({
+        serviceId,
+        ownerId: deps.ownerId,
+        sourceTrialId: typeof body.sourceTrialId === 'string' ? body.sourceTrialId : undefined,
+        contract,
+        runnerBinding: body.runnerBinding as JobServiceRunnerBinding | undefined,
+        model: body.model as { provider: string; model: string; modelRevision?: string },
+        skillRevisions: Array.isArray(body.skillRevisions) ? (body.skillRevisions as JobServiceSkillRevision[]) : undefined,
+        allowedTools: Array.isArray(body.allowedTools) ? (body.allowedTools as string[]) : undefined,
+      });
+      sendJson(res, { ok: true, revision }, 201, req);
+      return true;
+    }
+
+    const revValMatch = matchRoute('/api/job-services/:serviceId/revisions/:revisionId/validate', path);
+    if (revValMatch && method === 'POST') {
+      if (refuseWithoutOperator(ctx, deps.operator, 'Validating a Job Service revision')) return true;
+      await readJson();
+      const serviceId = decodeURIComponent(revValMatch.serviceId);
+      const revisionId = decodeURIComponent(revValMatch.revisionId);
+      const validationReport = await deps.runtime.validateRevision(serviceId, revisionId, deps.ownerId);
+      sendJson(res, { ok: validationReport.infraOk && validationReport.comparatorPassed, revisionId, validationReport }, 200, req);
+      return true;
+    }
+
+    const revPromMatch = matchRoute('/api/job-services/:serviceId/revisions/:revisionId/promote', path);
+    if (revPromMatch && method === 'POST') {
+      if (refuseWithoutOperator(ctx, deps.operator, 'Promoting a Job Service revision')) return true;
+      await readJson();
+      const result = deps.runtime.promoteRevision(
+        decodeURIComponent(revPromMatch.serviceId),
+        decodeURIComponent(revPromMatch.revisionId),
+        deps.ownerId,
+      );
+      sendJson(res, { ok: true, ...result }, 200, req);
+      return true;
+    }
+
+    const rollbackMatch = matchRoute('/api/job-services/:serviceId/rollback', path);
+    if (rollbackMatch && method === 'POST') {
+      if (refuseWithoutOperator(ctx, deps.operator, 'Rolling back a Job Service revision')) return true;
+      const body = await readJson();
+      const targetRevisionId = typeof body.targetRevisionId === 'string' && body.targetRevisionId.trim()
+        ? body.targetRevisionId.trim()
+        : undefined;
+      const result = deps.runtime.rollbackService(decodeURIComponent(rollbackMatch.serviceId), deps.ownerId, targetRevisionId);
+      sendJson(res, { ok: true, ...result }, 200, req);
+      return true;
+    }
+
+    const resumeMatch = matchRoute('/api/job-services/:serviceId/resume', path);
+    if (resumeMatch && method === 'POST') {
+      if (refuseWithoutOperator(ctx, deps.operator, 'Resuming a paused Job Service')) return true;
+      await readJson();
+      const service = deps.runtime.resumeService(decodeURIComponent(resumeMatch.serviceId), deps.ownerId);
+      sendJson(res, { ok: true, service }, 200, req);
+      return true;
+    }
+
+    const metricsMatch = matchRoute('/api/job-services/:serviceId/metrics', path);
+    if (metricsMatch && method === 'GET') {
+      const metrics = deps.runtime.getServiceMetrics(decodeURIComponent(metricsMatch.serviceId), deps.ownerId);
+      sendJson(res, { ok: true, metrics }, 200, req);
+      return true;
+    }
+
+    const resolveInvMatch = matchRoute('/api/job-services/:serviceId/invocations/:invocationId/resolve', path);
+    if (resolveInvMatch && method === 'POST') {
+      if (refuseWithoutOperator(ctx, deps.operator, 'Reconciling an interrupted Job Service invocation')) return true;
+      const body = await readJson();
+      const resolution = body.resolution === 'mark_aborted' ? 'mark_aborted' : 'mark_failed';
+      const invocation = deps.runtime.resolveInvocation({
+        serviceId: decodeURIComponent(resolveInvMatch.serviceId),
+        invocationId: decodeURIComponent(resolveInvMatch.invocationId),
+        ownerId: deps.ownerId,
+        resolution,
+        note: typeof body.note === 'string' ? body.note : undefined,
+      });
+      sendJson(res, { ok: true, invocation }, 200, req);
       return true;
     }
 
