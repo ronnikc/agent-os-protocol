@@ -798,7 +798,7 @@ function WorkbenchApp() {
             )}
 
             {section === 'labor' && (
-              <LaborMarket onStatus={setStatusNote} onError={setErrorMsg} />
+              <LaborMarket />
             )}
 
             {section === 'pty' && (

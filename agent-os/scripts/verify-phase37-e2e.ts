@@ -5,13 +5,13 @@
 /**
  * Integrated Phase 37 End-to-End Verification Gate (`verify-phase37-e2e`).
  *
- * Verifies the complete v5.1.0 -> v6.0.0 journey deterministically offline:
+ * Verifies the complete v5.1.0 -> v5.7.0 journey deterministically offline:
  *   1. Workbench UI & Accessibility hooks (37.1.0 -> 37.5.0).
  *   2. Agent OS Forge + Hybrid Ed25519 + ML-DSA-65 LocalModelProvenanceCard (37.2.0 + 37.5.0).
  *   3. NOCA Zero-Credential env scrubbing (37.3.0).
  *   4. Hybrid Feast + Watercooler live ACL revocation (37.4.0).
  *   5. Continuous flagship journey: v5.5.0 JobDefinitionContract -> v5.6.0 JobServicesRuntime ->
- *      v6.0.0 AgentLaborMarketCoordinator (Spend Control, pre-payment criteriaHash, release,
+ *      v5.7.0 AgentLaborMarketCoordinator (Spend Control, pre-payment criteriaHash, release,
  *      auto-dispute + 2-of-2 arbitration, #3848/#4774 recovery & Hedera observation).
  *   6. Symmetrical 142×142×31 catalog audit & SmartDispatch-142 (smoke + frozen held-out suite
  *      reporting per-family sample sizes, top-1/top-3 accuracy, abstentions, and regressions).
@@ -22,6 +22,7 @@ import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { performance } from 'node:perf_hooks';
 import {
   auditAgentRoster,
@@ -96,19 +97,46 @@ interface HeldOutCase {
 }
 
 async function main(): Promise<void> {
-  console.log('\nverify-phase37-e2e — Integrated Phase 37 (v5.1.0 -> v6.0.0) Gate\n');
+  console.log('\nverify-phase37-e2e — Integrated Phase 37 (v5.1.0 -> v5.7.0) Gate\n');
   const tmp = mkdtempSync(join(tmpdir(), 'aos-p37-e2e-'));
 
   try {
-    await check('1. Workbench UI & WCAG 2.1 AA hooks wired across Phase 37 views (37.1.0 -> 37.5.0)', () => {
+    await check('1. Workbench accessibility hooks and browse-only Labor Market requests', async () => {
       const appTsx = readFileSync(join(REPO_ROOT, 'apps', 'workbench-ui', 'src', 'App.tsx'), 'utf8');
       const lmTsx = readFileSync(join(REPO_ROOT, 'apps', 'workbench-ui', 'src', 'views', 'LaborMarket.tsx'), 'utf8');
       for (const marker of ['JobTrials', 'JobServiceConsole', 'LaborMarket', 'ForgeStudio', 'LiveViewport', 'SwarmFeast']) {
         assert.ok(appTsx.includes(marker), `App.tsx missing ${marker}`);
       }
       assert.ok(lmTsx.includes('aria-live="polite"'), 'LaborMarket.tsx missing aria-live status region');
-      assert.ok(lmTsx.includes('role="dialog"') && lmTsx.includes('aria-modal="true"'), 'LaborMarket.tsx missing accessible dialog');
-      assert.ok(lmTsx.includes('disabled={saving || loading}'), 'LaborMarket.tsx missing saving/loading button guard');
+      // This release supports inspection only. A modal or a loading guard alone
+      // cannot establish that the submitted terms or measurements are genuine.
+      assert.match(lmTsx, /Browse only/);
+      assert.doesNotMatch(lmTsx, /<form|<input|<select|<textarea|role="dialog"|decisionReceipt|gen_local_latest|gen_rocm_sft_v1|evidenceBundleSha256/);
+      assert.match(lmTsx, /disabled=\{loading\}/);
+      assert.match(lmTsx, /pendingDisposition/);
+      assert.match(lmTsx, /autoRetryPaused/);
+      const api = await import(pathToFileURL(join(REPO_ROOT, 'apps', 'workbench-ui', 'src', 'api.ts')).href);
+      const originalFetch = globalThis.fetch;
+      const requests: string[] = [];
+      try {
+        globalThis.fetch = async (url, init) => {
+          assert.equal(init?.method ?? 'GET', 'GET');
+          assert.equal(init?.body, undefined);
+          requests.push(String(url));
+          return Response.json({ ok: true, page: 2, total: 20, page_size: 20, data: [] });
+        };
+        await api.listLaborMarketSpecialists(2);
+        await api.listLaborMarketContracts(2);
+        await api.listModelProvenanceCards(2);
+        assert.deepEqual(requests, [
+          '/api/v1/labor-market/specialists?page=2',
+          '/api/v1/labor-market/contracts?page=2',
+          '/api/forge/provenance/cards?page=2',
+        ]);
+      } finally {
+        globalThis.fetch = originalFetch;
+      }
+      assert.doesNotMatch(lmTsx, /fetch\(|fetchJson|proposeLaborMarketHire|approveLaborMarketHire|verifyAndSettleLaborContract|openLaborContractDispute|(?:sign|preview|publish)ModelProvenanceCard/);
       assert.ok(lmTsx.includes('toast.error'), 'LaborMarket.tsx missing toast.error error reporting');
     });
 
@@ -223,7 +251,7 @@ async function main(): Promise<void> {
       );
     });
 
-    await check('5. Continuous flagship journey: v5.5 JobDefinition -> v5.6 JobService -> v6.0 Labor Market + Escrow + Dispute + Recovery', async () => {
+    await check('5. Continuous flagship journey: v5.5 JobDefinition -> v5.6 JobService -> v5.7 Labor Market + Escrow + Dispute + Recovery', async () => {
       const jobDef = buildSupplierQuoteJobDefinition();
       const jobSvcRuntime = new JobServicesRuntime({ dbPath: join(tmp, 'jsvc-e2e.sqlite') });
       const lm = new AgentLaborMarketCoordinator({ dbPath: join(tmp, 'lm-e2e.sqlite') });
@@ -479,7 +507,7 @@ async function main(): Promise<void> {
       const smokeTop1Pct = (smokeTop1 / roster.agents.length) * 100;
       const smokeTop3Pct = (smokeTop3 / roster.agents.length) * 100;
       console.log(`       smoke (roster-derived, n=${roster.agents.length}): top1=${smokeTop1Pct.toFixed(1)}% (${smokeTop1}/142), top3=${smokeTop3Pct.toFixed(1)}% (${smokeTop3}/142), p95=${p95.toFixed(3)}ms`);
-      assert.ok(smokeTop1Pct >= 95 && smokeTop3Pct >= 99 && p95 < 5, `Smoke precision/latency below threshold`);
+      assert.ok(smokeTop1 === roster.agentCount && smokeTop3 === roster.agentCount && p95 < 5, `Smoke precision/latency below threshold`);
 
       // B) Frozen held-out evaluation (reported separately by task family)
       const fixture = JSON.parse(
