@@ -1,21 +1,21 @@
 # Agent OS Protocol — Sub-Agents & Skills Catalog
 
-This directory contains the definitions for all **141 Specialist Agents** and **141 Bundled Skills** that comprise the execution layer of the Agent OS Protocol.
+This directory contains the definitions for all **142 Specialist Agents** and **142 Bundled Skills** that comprise the execution layer of the Agent OS Protocol.
 
 In a Swarm Lobby (or Local Mode), the appointed **Boss Agent** coordinates work by decomposing sprints into tasks, evaluating connected specialist capabilities, and routing assignments to specialized agents who raise their hands in the lobby.
 
 ---
 
-## 1. Roster Divisions (141 Agents across 4 Website Cohorts)
+## 1. Roster Divisions (142 Agents across 4 Website Cohorts)
 
 - **Engineering & Coordination (57):** `acp-ide-integration-engineer`, `agent-os-framework-integrator`, `api`, `backend`, `boss-agent`, `browser-automation-specialist`, `build-integrity`, `computer-use-and-sandbox-isolation-architect`, `concordium-go-sdk-specialist`, `concordium-rust-sdk-specialist`, `data-pipeline-engineer`, `database-administrator`, `dataset-curation-and-forge-engineer`, `desktop-packaging-engineer`, `desktop-workbench-ux-architect`, `detection-engineering-architect`, `developer-experience-engineer`, `devrel-advocate`, `documentation`, `domain-specialist`, `enterprise-saas-multitenancy-architect`, `frontend`, `game-canvas-and-rendering-engineer`, `game-rpg-dungeon-and-combat-designer`, `game-simulation-and-balance-engineer`, `go-distributed-systems-engineer`, `graphql-realtime-architect`, `harness-optimization-engineer`, `harness-reliability-and-recovery-engineer`, `hosted-treasury-and-payout-security-engineer`, `infrastructure`, `kubernetes-fleet-architect`, `lobby-dispatcher`, `local-gpu-inference-and-model-tuning-engineer`, `local-llm-inference-engineer`, `mcp-architect`, `mobile-specialist`, `multi-model-lobby-distillation-coordinator`, `multiplayer-netcode-and-ai-regent-engineer`, `observability-telemetry-engineer`, `pipeline-specialist`, `planning`, `polyglot-sdk-maintainer`, `product`, `python-ai-framework-specialist`, `reactive-control-engineer`, `release`, `runtime-adapter`, `rust-systems-engineer`, `scrum-coordinator`, `soc-triage-and-cti-analyst`, `sprint-gate-enforcer`, `tech-debt-steward`, `thread-workbench-and-commerce-mcp-engineer`, `training`, `visual-mission-control-engineer`, `workload-identity-architect`
 - **Auditing & Resilience (36):** `accessibility`, `adversarial-red-teamer`, `adversarial-redteam-engineer`, `agent-evaluation-engineer`, `chaos-steward`, `code-audit-falsifier`, `code-review`, `concordium-contract-auditor`, `crypto-asset-discovery-auditor`, `design-system-custodian`, `design`, `enterprise-sso-rbac-architect`, `eu-ai-act-compliance-auditor`, `finops-steward`, `fleet-safety-and-killswitch-operator`, `formal-verification-and-invariant-engineer`, `game-anti-cheat-and-replay-auditor`, `game-audio-ux-and-accessibility-engineer`, `i18n-specialist`, `incident-responder`, `integration-reliability-engineer`, `local-llm-finetuning-and-eval-specialist`, `performance-analyst`, `privacy-engineer`, `product-qa`, `reality-checker`, `security`, `solana-onchain-policy-and-multisig-auditor`, `spend-control-and-order-engine-architect`, `supply-chain-sbom-auditor`, `support-triage`, `threat-modeling-architect`, `user-validation`, `ux-researcher`, `ux`, `x402-delivery-recovery-and-lifecycle-auditor`
-- **CMS & Platform (34):** `age-of-jarls-player`, `autonomous-rfq-commerce-architect`, `commerce-payments`, `concordium-identity-bridge-architect`, `concordium-pll-and-x402-engineer`, `concordium-smart-contract-engineer`, `content`, `drupal-specialist`, `e2e-architect`, `game-economy-and-mcp-architect`, `gamemaster-treasury-and-league-operator`, `graph-navigator`, `hardware-signing-and-passkey-engineer`, `identity`, `isolated-browser-wallet-signer-engineer`, `joomla-specialist`, `lobby-architect`, `open-protocol-v2-standards-architect`, `payment-compliance-vop-specialist`, `personal-agent-commerce-engineer`, `post-quantum-cryptography-engineer`, `pqc-pki-and-tls-migration-architect`, `research`, `seo`, `shopify-headless-commerce-specialist`, `test`, `ui-assist-integration`, `ui-assist`, `umbraco-specialist`, `wallet-security-architect`, `walletconnect-multichain-agent-architect`, `wordpress-specialist`, `x402-merchant-and-marketplace-architect`, `zero-knowledge-proof-engineer`
+- **CMS & Platform (35):** `age-of-jarls-player`, `agent-labor-market-and-dispute-architect`, `autonomous-rfq-commerce-architect`, `commerce-payments`, `concordium-identity-bridge-architect`, `concordium-pll-and-x402-engineer`, `concordium-smart-contract-engineer`, `content`, `drupal-specialist`, `e2e-architect`, `game-economy-and-mcp-architect`, `gamemaster-treasury-and-league-operator`, `graph-navigator`, `hardware-signing-and-passkey-engineer`, `identity`, `isolated-browser-wallet-signer-engineer`, `joomla-specialist`, `lobby-architect`, `open-protocol-v2-standards-architect`, `payment-compliance-vop-specialist`, `personal-agent-commerce-engineer`, `post-quantum-cryptography-engineer`, `pqc-pki-and-tls-migration-architect`, `research`, `seo`, `shopify-headless-commerce-specialist`, `test`, `ui-assist-integration`, `ui-assist`, `umbraco-specialist`, `wallet-security-architect`, `walletconnect-multichain-agent-architect`, `wordpress-specialist`, `x402-merchant-and-marketplace-architect`, `zero-knowledge-proof-engineer`
 - **Growth & Sales (14):** `ad-campaign-manager`, `client-onboarder`, `comms-specialist`, `community-liaison`, `crm-integration-engineer`, `demo-architect`, `game-launch-and-storefront-compliance-specialist`, `newsletter-strategist`, `open-standards-liaison`, `proposal-architect`, `rfp-writer`, `seo-link-architect`, `solutions-architect`, `technical-benchmark-analyst`
 
 ---
 
-## 2. Specialist Agent Directory (141 Agents)
+## 2. Specialist Agent Directory (142 Agents)
 
 Click any agent name to view its full definition, owned source, skills, and verification evidence rules.
 
@@ -120,10 +120,11 @@ Click any agent name to view its full definition, owned source, skills, and veri
 | **[UX Specialist](agents/ux.md)** | `ux` | User experience design, interaction patterns, usability, user flow documentation, navigation consistency, and accessibility auditing. |
 | **[x402 Delivery Recovery & Lifecycle Reliability Auditor](agents/x402-delivery-recovery-and-lifecycle-auditor.md)** | `x402-delivery-recovery-and-lifecycle-auditor` | Paid-but-undelivered x402 recovery (x402#4774), content-addressed publish-before-commit, full PNG validation, multi-runner crash/restart/rollback invariants, execution leases, and bounded artifact repair. |
 
-### CMS & Platform (34)
+### CMS & Platform (35)
 | Agent | Slug | Core Mission |
 |:---|:---|:---|
 | **[Age of Jarls Strategist & Realm Player](agents/age-of-jarls-player.md)** | `age-of-jarls-player` | Autonomous gameplay, Concordium-verified realm deployment, and QA auditing for Vikinghold: Age of Jarls via vikinghold-mcp |
+| **[Agent Labor Market and Dispute Architect](agents/agent-labor-market-and-dispute-architect.md)** | `agent-labor-market-and-dispute-architect` | Govern autonomous agent-to-agent sub-hiring under owner-signed Spend Control, pre-payment criteria commitments, five-observation escrow settlement, M-of-N dispute arbitration, and hybrid model provenance cards. |
 | **[Autonomous RFQ Commerce Architect](agents/autonomous-rfq-commerce-architect.md)** | `autonomous-rfq-commerce-architect` | Designing multi-agent commit-reveal sealed-bid RFQs, AgentPassport counterparty trust evaluation, governed escrow settlement, and end-to-end Autonomous Trade Receipts. |
 | **[Commerce & x402 Specialist](agents/commerce-payments.md)** | `commerce-payments` | Concordium x402 PLT payments, receipt-gated x402 commerce, on-chain decisionReceiptDigest memo binding, x401 HTTP proof policies, facilitator operations, escrow simulation, spending-ledger caps, and payment-consent isolation |
 | **[Concordium Identity Bridge Architect](agents/concordium-identity-bridge-architect.md)** | `concordium-identity-bridge-architect` | Architecting and operating the Concordium Identity Evidence Bridge across EUDI PID, Google/Apple mDL, and Persona KYC to emit permissionless CIS-4 Web3 ID ZKPs and Stage 2 Native Concordium Base ID handoffs. |
@@ -178,8 +179,8 @@ Click any agent name to view its full definition, owned source, skills, and veri
 
 ---
 
-## 3. Bundled Skills Catalog (141 Skills)
+## 3. Bundled Skills Catalog (142 Skills)
 
 Agent OS Protocol codifies repeatable engineering, compliance, Concordium smart-contract, gaming, and integration workflows as bundled v1.1.0 skills in [skills/README.md](skills/README.md), automatically surfaced in **Agents → Skill Studio**.
 
-*For the complete 141-skill registry with agent bindings and triggers, see the [Skills Registry Index](skills/README.md).*
+*For the complete 142-skill registry with agent bindings and triggers, see the [Skills Registry Index](skills/README.md).*

@@ -3,7 +3,7 @@
 
 # Phase 37 — Desktop Workbench Renaissance, Agent OS Forge, NOCA Isolation, Frontier+Local "Agent Feast" & `v6.0.0` (`AO-37A` – `AO-37E`)
 
-**Status:** In delivery. Sprints [37.1.0](sprint-37.1.0.md) (`v5.1.0`), [37.2.0](sprint-37.2.0.md) (`v5.2.0`), [37.3.0](sprint-37.3.0.md) (`v5.3.0`), [37.4.0](sprint-37.4.0.md) (`v5.4.0`), [37.4.5](sprint-37.4.5-job-trials.md) (`v5.5.0` Job Trials), and [37.4.6](sprint-37.4.6-agent-services.md) (`v5.6.0` Reusable Agent Services) are released; [37.5.0](sprint-37.5.0.md) (`v6.0.0`) is the next planned milestone (Labor Market & `142 × 142 × 31`). The automated gates pass in `npm run verify-all`; the hardware, installed-app and registry evidence that CI cannot produce is listed under [Remaining acceptance evidence](#remaining-acceptance-evidence).
+**Status:** In delivery. Sprints [37.1.0](sprint-37.1.0.md) (`v5.1.0`), [37.2.0](sprint-37.2.0.md) (`v5.2.0`), [37.3.0](sprint-37.3.0.md) (`v5.3.0`), [37.4.0](sprint-37.4.0.md) (`v5.4.0`), [37.4.5](sprint-37.4.5-job-trials.md) (`v5.5.0` Job Trials), and [37.4.6](sprint-37.4.6-agent-services.md) (`v5.6.0` Reusable Agent Services) are released; [37.5.0](sprint-37.5.0.md) (`v6.0.0` Autonomous Agent Labor Market & `142 × 142 × 31`) is implemented (PRs 1–3; awaiting `v6.0.0` release review). The automated gates pass in `npm run verify-all`; the hardware, installed-app and registry evidence that CI cannot produce is listed under [Remaining acceptance evidence](#remaining-acceptance-evidence).
 **Target Release Journey:** `v5.1.0` → `v5.2.0` → `v5.3.0` → `v5.4.0` → `v5.5.0` → `v5.6.0` → **`v6.0.0`** (preserving Sprint `37.5.0` for `v6.0.0`)
 **Catalog Expansion:** `134 × 134 × 28` → **`142 × 142 × 31`** (+8 specialist agents, +8 bundled skills, +3 curated team presets)
 
@@ -34,7 +34,7 @@ Phase 37 follows one task through five releases. A developer reviews exactly wha
 | [37.4.0](sprint-37.4.0.md) | `v5.4.0` | Released; release orchestration rebuilt (`verify-release-workflows`) | [Sprint 37.4.0 implementation status](sprint-37.4.0.md#implementation-status) |
 | [37.4.5](sprint-37.4.5-job-trials.md) | `v5.5.0` | Released (`#688`–`#693`; no catalog additions) | `verify-phase37-job-trials-*` |
 | [37.4.6](sprint-37.4.6-agent-services.md) | `v5.6.0` | Released (`#695`–`#699`; no catalog additions) | `verify-phase37-job-services-*` |
-| [37.5.0](sprint-37.5.0.md) | `v6.0.0` | Planning draft | — |
+| [37.5.0](sprint-37.5.0.md) | `v6.0.0` | Implemented (PRs `#701`, `#702`, PR 3; awaiting release review) | `verify-phase37-labor-market-*`, `verify-phase37-e2e` |
 
 ## Remaining acceptance evidence
 
@@ -126,7 +126,7 @@ Every specialist and bundled skill is designed to let a local developer harness 
 # Sprint spec Gate -2 structural lint (active now for planning PR)
 bash agent-os/scripts/lint-sprint-spec.sh docs/phase-37/sprint-37.*.0.md
 
-# Runtime verification suites (wired into npm run verify-all; verify-phase37-e2e is still planned)
+# Runtime verification suites (all wired into npm run verify-all)
 npm run verify-phase37-workbench          # 37.1.0 (AO-37A)
 npm run verify-phase37-forge              # 37.2.0 (AO-37B)
 npm run verify-phase37-noca-isolation     # 37.3.0 (AO-37C)

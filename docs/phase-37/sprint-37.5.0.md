@@ -3,7 +3,7 @@
 
 # Sprint 37.5.0 — Autonomous Agent Labor Market, Verifiable Model Provenance & `v6.0.0` Launch (`v6.0.0` / `AO-37E`)
 
-**Status:** Planning Draft (awaiting Phase 37 approval)
+**Status:** Implemented (PRs `#701`, `#702`, PR 3; awaiting `v6.0.0` release review).
 **Target Release:** **`v6.0.0`**
 **Catalog Milestone:** `141 × 141 × 31` → **`142 × 142 × 31`**
 

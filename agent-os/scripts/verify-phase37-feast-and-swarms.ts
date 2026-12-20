@@ -25,7 +25,7 @@
  *   3. Workstation Bridge topology: `probeFeastTopology` against a fake lobby `/bridges` response.
  *   4. Compiled `dist/workbench-ui/` (built here when missing): SwarmFeast markers, zero CDN links,
  *      zero inline `<script>` tags.
- *   5. Symmetrical `141 × 141 × 31` catalog audit.
+ *   5. Symmetrical `142 × 142 × 31` catalog audit.
  */
 
 import assert from 'node:assert/strict';
@@ -946,11 +946,11 @@ async function main(): Promise<void> {
       }
     });
 
-    await check('Symmetrical 141×141×31 catalog audit passes with zero drift and zero overlap violations', () => {
+    await check('Symmetrical 142×142×31 catalog audit passes with zero drift and zero overlap violations', () => {
       const audit = auditAgentRoster({ rootDir: REPO_ROOT });
       assert.equal(audit.violations.length, 0, `Roster violations: ${JSON.stringify(audit.violations)}`);
-      assert.equal(audit.agentCount, 141, `Expected 141 agents, got ${audit.agentCount}`);
-      assert.equal(audit.skillCount, 141, `Expected 141 skills, got ${audit.skillCount}`);
+      assert.equal(audit.agentCount, 142, `Expected 142 agents, got ${audit.agentCount}`);
+      assert.equal(audit.skillCount, 142, `Expected 142 skills, got ${audit.skillCount}`);
       const presets = JSON.parse(readFileSync(join(REPO_ROOT, 'agent-os-panel', 'presets.json'), 'utf8')) as Record<string, unknown>;
       assert.equal(Object.keys(presets).length, 31, `Expected 31 presets, got ${Object.keys(presets).length}`);
       assert.ok(presets['frontier-local-agent-feast-squad'], 'Missing frontier-local-agent-feast-squad preset');
