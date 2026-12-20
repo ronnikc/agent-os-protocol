@@ -951,22 +951,22 @@ async function realPanel(scratch: string, model: Emulator): Promise<void> {
       const badJson = await api(port, 'POST', '/api/forge/imports', undefined, {}, '{nope');
       assert.equal(badJson.status, 400, badJson.text);
       assert.equal(typeof badJson.json.code, 'string');
+      const unpairedImport = await api(port, 'POST', '/api/forge/imports', { adapterDir: join(scratch, 'x'), datasetId: 'ds_x', baseModel: BASE_MODEL });
+      assert.equal(unpairedImport.status, 403, unpairedImport.text);
+      assert.equal(unpairedImport.json.code, 'CONTROLLER_OPERATOR_TOKEN_REQUIRED');
+      await pairOperator(port, () => panelOut);
       const unknown = await api(port, 'POST', '/api/forge/imports', { adapterDir: join(scratch, 'x'), datasetId: 'ds_x', baseModel: BASE_MODEL, trusted: true });
       assert.equal(unknown.status, 400, unknown.text);
       assert.equal(typeof unknown.json.error, 'string');
       const otherWs = await api(port, 'POST', '/api/forge/imports', { adapterDir: join(scratch, 'x'), datasetId: 'ds_x', baseModel: BASE_MODEL, workspaceDir: join(scratch, 'elsewhere') });
       assert.ok(otherWs.status >= 400 && otherWs.status < 500, otherWs.text);
       assert.equal((await api(port, 'GET', '/api/forge/imports/imp_000000000000000000000000')).status, 404);
-      const unpairedImport = await api(port, 'POST', '/api/forge/imports', { adapterDir: join(scratch, 'x'), datasetId: 'ds_x', baseModel: BASE_MODEL });
-      assert.equal(unpairedImport.status, 403, unpairedImport.text);
-      assert.equal(unpairedImport.json.code, 'CONTROLLER_OPERATOR_TOKEN_REQUIRED');
       const list = await api(port, 'GET', '/api/forge/imports');
       assert.equal(list.status, 200, list.text);
       assert.equal(list.json.total, 0);
     });
 
     await check('Live Panel setup (paired operator): dataset, notebook-export grant, dataset notebook, tuning profile, frozen baseline, qualified baseline', async () => {
-      await pairOperator(port, () => panelOut);
       const compiled = await api(port, 'POST', '/api/forge/export-repo', { datasetId: 'ds_panel', formats: ['sft'] });
       assert.equal(compiled.status, 201, compiled.text);
       const permitted = await api(port, 'POST', '/api/forge/datasets/ds_panel/permit', { manifestDigest: compiled.json.manifestDigest, uses: ['local-training', 'notebook-export'] });
