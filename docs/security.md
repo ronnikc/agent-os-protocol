@@ -556,8 +556,12 @@ succeed. Pairs stored in the old workspace file are ignored, not migrated.
   Live children are recorded one file per server in `<user-data>/forge/model-servers.ledger.d/`, so
   Panels sharing a user-data directory never overwrite each other's entries.
 
-**Limitations.** In `rlimits` mode M has no filesystem isolation and, as the same uid, can kill the
-worker (aborting the run, forging nothing). Unit-test RPC has no callbacks into the test, no
+**Limitations.** In `rlimits` mode M has no filesystem isolation. Under a non-root worker M also
+runs as the operator's own uid: it can kill the worker (aborting the run) and, through
+`/proc/<pid>/fd`, write into the pipes of every other process of that user, including the Panel's
+reader of the worker's event stream, so a hostile completion can corrupt or forge what those
+processes read. Only T and the worker are non-dumpable. Use `rlimits` as root (M then drops to
+uid 65534) or for completions you already trust; `bwrap` gives M its own pid namespace and `/proc`. Unit-test RPC has no callbacks into the test, no
 in-place mutation of passed lists and no `isinstance` against remote classes. A Panel killed with
 `SIGKILL` leaves its model servers running until the next boot reaps them from the ledger. The macOS
 port proof was checked with canned output only (Windows also runs against real listeners in CI);

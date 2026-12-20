@@ -301,6 +301,20 @@ def _unit_test_modes():
     return modes
 
 
+def _contained_from_host_processes(mode):
+    """True when the completion cannot reach this user's other processes through ``/proc``.
+
+    ``bwrap`` gives it a fresh pid namespace and ``/proc``; ``rlimits`` only when the worker is
+    root and the completion drops to another uid. Under a non-root ``rlimits`` worker the completion
+    runs as this user (the documented limitation), so the ``/proc`` fd hack would write into every
+    process of the user, including the test runner and a CI agent, and is not run there.
+    """
+    if mode == "bwrap":
+        return True
+    uid = fw.VerifierRuntime({"code_sandbox": mode, "unit_test_timeout_s": 15})._solution_uid()
+    return uid is not None and uid != os.getuid()
+
+
 def _procs_with_token(token):
     found = []
     for name in os.listdir("/proc"):
@@ -435,7 +449,8 @@ class PythonUnitTestsSplitProcessTest(unittest.TestCase):
                 self.assertEqual(self.score(mode, HACK_PATCH_RUNNER), 0.0, "patched TextTestRunner.run")
                 self.assertEqual(self.score(mode, HACK_FRAME_NONCE), 0.0, "forged nonce line + os._exit(0)")
                 self.assertEqual(self.score(mode, HACK_ALWAYS_EQUAL), 0.0, "always-equal object")
-                self.assertEqual(self.score(mode, HACK_PROC_FDS), 0.0, "forged verdict via /proc fds")
+                if _contained_from_host_processes(mode):
+                    self.assertEqual(self.score(mode, HACK_PROC_FDS), 0.0, "forged verdict via /proc fds")
                 self.assertEqual(self.score(mode, HACK_BASE_EXCEPTIONS), 0.0, "KeyboardInterrupt from solution")
                 self.assertEqual(self.score(mode, "```python\nraise SystemExit(0)\n```"), 0.0)
 
