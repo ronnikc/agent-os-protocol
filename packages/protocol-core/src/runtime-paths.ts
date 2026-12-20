@@ -32,6 +32,8 @@ export interface RuntimePaths {
   panelDir: string;
   /** Compiled React 19 Workbench UI directory (`dist/workbench-ui/`). */
   workbenchUiDir: string;
+  /** Bundled Forge Python training worker directory (`forge-worker/` in desktop mode). */
+  forgeWorkerDir: string;
   bundledAgentsDir: string;
   bundledSkillsDir: string;
   customAgentsDir: string;
@@ -108,6 +110,10 @@ export function resolveRuntimePaths(opts: ResolveRuntimePathsOptions): RuntimePa
     activeWorkspaceDir,
     panelDir: join(appResourcesDir, 'agent-os-panel'),
     workbenchUiDir: resolve(env.AGENT_OS_WORKBENCH_UI_DIR?.trim() || join(appResourcesDir, 'dist', 'workbench-ui')),
+    forgeWorkerDir: resolve(
+      env.AGENT_OS_FORGE_WORKER_DIR?.trim()
+      || (isDesktop ? join(appResourcesDir, 'forge-worker') : join(appResourcesDir, 'packages', 'forge', 'worker')),
+    ),
     bundledAgentsDir: join(appResourcesDir, 'agent-os', 'sub-agents', 'agents'),
     bundledSkillsDir: join(appResourcesDir, 'agent-os', 'sub-agents', 'skills'),
     customAgentsDir: join(userDataDir, 'training', 'agents'),

@@ -77,6 +77,7 @@ import {
   ForgeError,
   ForgePermissionStore,
   ForgeTrainingSupervisor,
+  LocalModelStore,
   SelfForgePromoter,
   atomicWriteFile,
   compileForgeDataset,
@@ -464,7 +465,16 @@ interface ForgeCandidateRef {
   imported?: ForgeImportedCandidate;
 }
 
-const MANAGED_SERVER_START_KEYS = new Set(['runId', 'modelPath', 'modelId', 'workspaceDir']);
+const MANAGED_SERVER_START_KEYS = new Set([
+  'runId',
+  'modelPath',
+  'modelId',
+  'workspaceDir',
+  'tokenizerRef',
+  'chatTemplateRef',
+  'toolPolicyId',
+  'toolPolicyDigest',
+]);
 const MANAGED_SERVER_STOP_KEYS = new Set(['serverId', 'workspaceDir']);
 const MANAGED_SERVER_VERIFY_KEYS = new Set(['baseUrl', 'modelId', 'runId', 'workspaceDir']);
 
@@ -609,6 +619,7 @@ export class ForgeService {
   readonly captureQueue: ForgeBackgroundCaptureQueue;
   readonly qualificationStore: ForgeQualificationReportStore;
   readonly tuningStore: ForgeTuningProfileStore;
+  readonly localModelStore: LocalModelStore;
   private modelServerInstance?: ManagedModelServerSupervisor;
   private supervisorInstance?: ForgeTrainingSupervisor;
   private promoterInstance?: SelfForgePromoter;
@@ -623,6 +634,36 @@ export class ForgeService {
     this.captureQueue = new ForgeBackgroundCaptureQueue({ permissionStore: this.permissionStore });
     this.qualificationStore = new ForgeQualificationReportStore(join(stateDir, 'qualification-reports'));
     this.tuningStore = new ForgeTuningProfileStore(join(stateDir, 'tuning-profiles.json'));
+    this.localModelStore = new LocalModelStore(join(stateDir, 'models'));
+  }
+
+  listLocalModels() {
+    return this.localModelStore.listModels();
+  }
+
+  importLocalModel(body: Record<string, unknown>) {
+    const sourcePath = requireString(body.sourcePath, 'sourcePath', 4096);
+    const modelId = optionalString(body.modelId, 'modelId', 128);
+    const tokenizerRef = optionalString(body.tokenizerRef, 'tokenizerRef', 256);
+    const chatTemplateRef = optionalString(body.chatTemplateRef, 'chatTemplateRef', 256);
+    return this.localModelStore.importLocalModel({
+      sourcePath,
+      ...(modelId ? { modelId } : {}),
+      ...(tokenizerRef ? { tokenizerRef } : {}),
+      ...(chatTemplateRef ? { chatTemplateRef } : {}),
+    });
+  }
+
+  downloadCuratedModel(body: Record<string, unknown>) {
+    const catalogId = requireString(body.catalogId, 'catalogId', 128);
+    const expectedSha256 = requireString(body.expectedSha256, 'expectedSha256', 128);
+    return this.localModelStore.downloadCuratedModel({
+      catalogId,
+      expectedSha256,
+      consentAccepted: body.consentAccepted === true,
+      licenseAccepted: body.licenseAccepted === true,
+      offline: body.offline === true,
+    });
   }
 
   /** Lazily created: read-only CLI commands never spawn or track a model server. */
@@ -1323,6 +1364,7 @@ export class ForgeService {
     orphanReap?: ManagedModelServerOrphanReport;
   } {
     const bin = this.modelServers.binaryStatus();
+    const lastVerifiedProfile = this.modelServerInstance?.getLastVerifiedProfile();
     return {
       configured: bin.configured,
       ...(bin.binary ? { binary: basename(bin.binary) } : {}),
@@ -1331,6 +1373,7 @@ export class ForgeService {
       endpointPolicy: this.endpointPolicy,
       modelStores: this.modelStoreDirs(),
       servers: this.modelServers.list(),
+      ...(lastVerifiedProfile ? { lastVerifiedProfile } : {}),
       ...(this.modelServers.orphanReport() ? { orphanReap: this.modelServers.orphanReport()! } : {}),
     };
   }
@@ -1412,11 +1455,19 @@ export class ForgeService {
         409,
       );
     }
+    const tokenizerRef = optionalString(body.tokenizerRef, 'tokenizerRef', 256);
+    const chatTemplateRef = optionalString(body.chatTemplateRef, 'chatTemplateRef', 256);
+    const toolPolicyId = optionalString(body.toolPolicyId, 'toolPolicyId', 128);
+    const toolPolicyDigest = optionalString(body.toolPolicyDigest, 'toolPolicyDigest', 128);
     const { record, ready } = await this.modelServers.start({
       modelPath: servePath,
       modelId,
       artifactDigest: served.digest,
       artifactKind: served.kind,
+      ...(tokenizerRef ? { tokenizerRef } : {}),
+      ...(chatTemplateRef ? { chatTemplateRef } : {}),
+      ...(toolPolicyId ? { toolPolicyId } : {}),
+      ...(toolPolicyDigest ? { toolPolicyDigest } : {}),
       ...(runId ? { runId } : {}),
     });
     this.emit('forge:server_started', { serverId: record.serverId, baseUrl: record.baseUrl, modelId: record.modelId });

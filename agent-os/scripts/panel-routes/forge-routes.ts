@@ -142,12 +142,24 @@ export async function handleForgeRoutes(ctx: PanelRouteContext, deps: ForgeRoute
     // ----- hardware ---------------------------------------------------------------------------
     if (path === '/api/forge/hardware' && method === 'GET') {
       const profile = await svc.hardware();
+      const gpuAccelerated = profile.inferenceBackends.some((b) => b !== 'cpu');
+      const acceleratorDiagnostics = gpuAccelerated
+        ? {
+            available: true,
+            summary: `Local GPU acceleration detected (${profile.inferenceBackends.join(', ')}).`,
+          }
+        : {
+            available: false,
+            summary: 'No GPU accelerator runtime detected on this machine.',
+            localAlternative: 'Use a smaller quantized GGUF model on CPU or export an authorized notebook package for external compute.',
+          };
       sendJson(
         res,
         {
           ok: true,
           ...profile,
           backends: profile.inferenceBackends,
+          acceleratorDiagnostics,
           capture: svc.captureStats(ws),
           trustedSignerConfigured: deps.getTrustedSignerKeys().length > 0,
           workspaceDir: ws,
@@ -155,6 +167,29 @@ export async function handleForgeRoutes(ctx: PanelRouteContext, deps: ForgeRoute
         200,
         req,
       );
+      return true;
+    }
+
+    // ----- local model store (Sprint 37.6.0) --------------------------------------------------
+    if (path === '/api/forge/models' && method === 'GET') {
+      const { localModels, curatedCatalog } = svc.listLocalModels();
+      sendJson(res, { ok: true, ...paginate(localModels, url), curatedCatalog }, 200, req);
+      return true;
+    }
+
+    if (path === '/api/forge/models/import' && method === 'POST') {
+      const body = await readBody();
+      if (refuseWithoutOperator(ctx, deps.operator, 'Importing a local model artifact')) return true;
+      const result = svc.importLocalModel(body);
+      sendJson(res, { ok: true, ...result }, result.alreadyImported ? 200 : 201, req);
+      return true;
+    }
+
+    if (path === '/api/forge/models/download' && method === 'POST') {
+      const body = await readBody();
+      if (refuseWithoutOperator(ctx, deps.operator, 'Downloading a curated local model')) return true;
+      const result = await svc.downloadCuratedModel(body);
+      sendJson(res, { ok: true, ...result }, result.alreadyImported ? 200 : 201, req);
       return true;
     }
 

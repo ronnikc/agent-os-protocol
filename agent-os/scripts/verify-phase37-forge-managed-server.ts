@@ -1109,6 +1109,57 @@ async function main(): Promise<void> {
         }
       }
     });
+
+    await check('37.6.0-3: pinned binarySha256/tokenizer/toolPolicy, FORGE_ARTIFACT_REPLACED, unverified_external_alias & FORGE_SERVER_NOT_OWNED', async () => {
+      const sup = new ManagedModelServerSupervisor({
+        binaryPath: FAKE_SERVER,
+        kind: 'openai-compatible',
+        startupTimeoutMs: 10_000,
+      });
+      const art = join(tmp, 'replaced-model.gguf');
+      const initialBytes = Buffer.concat([Buffer.from('GGUF', 'ascii'), Buffer.from('original-weights-3760')]);
+      writeFileSync(art, initialBytes);
+      const artDigest = `sha256:${createHash('sha256').update(initialBytes).digest('hex')}`;
+      try {
+        const extCheck = await sup.verifyIdentity('http://127.0.0.1:59999', 'ext');
+        assert.equal(extCheck.ok, false);
+        assert.equal(extCheck.endpointKind, 'unverified_external_alias');
+        assert.equal(extCheck.externalAliasWarning, true);
+        assert.equal(extCheck.loadedWeightsAttested, false);
+
+        await assert.rejects(
+          sup.stop('msrv_unowned_ext', { requireOwnedMessage: true }),
+          (e: unknown) => e instanceof Error && (e as { code?: string }).code === 'FORGE_SERVER_NOT_OWNED',
+        );
+
+        const started = await sup.start({
+          modelPath: art,
+          modelId: 'pinned-3760',
+          artifactDigest: artDigest,
+          artifactKind: 'file',
+          tokenizerRef: 'tok-v1',
+          chatTemplateRef: 'tpl-v1',
+          toolPolicyId: 'pol-v1',
+          toolPolicyDigest: `sha256:${'a'.repeat(64)}`,
+        });
+        const ready = await started.ready;
+        assert.match(ready.binarySha256 ?? '', /^sha256:[0-9a-f]{64}$/);
+        assert.equal(ready.artifactFormat, 'gguf');
+        assert.equal(ready.tokenizerRef, 'tok-v1');
+        assert.equal(ready.toolPolicyId, 'pol-v1');
+        assert.ok(typeof ready.coldStartMs === 'number' && ready.coldStartMs >= 0);
+
+        // Replace model bytes on disk while running -> verifyIdentity MUST fail closed with FORGE_ARTIFACT_REPLACED
+        writeFileSync(art, Buffer.concat([Buffer.from('GGUF', 'ascii'), Buffer.from('tampered-weights-3760')]));
+        const replaced = await sup.verifyIdentity(ready.baseUrl, 'pinned-3760');
+        assert.equal(replaced.ok, false);
+        assert.equal(replaced.code, 'FORGE_ARTIFACT_REPLACED');
+        assert.equal(replaced.loadedWeightsAttested, false);
+        await sup.stop(ready.serverId);
+      } finally {
+        await sup.shutdown();
+      }
+    });
   } finally {
     if (panel) await stopPanel(panel);
     for (const f of foreign) {

@@ -38,7 +38,7 @@
  */
 
 import { execFile, spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   accessSync,
   closeSync,
@@ -56,7 +56,7 @@ import {
   writeSync,
 } from 'node:fs';
 import { createServer } from 'node:net';
-import { basename, dirname, extname, isAbsolute, join } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import {
   proveLoopbackPortOwnership,
   readProcessIdentity,
@@ -65,12 +65,50 @@ import {
   type PortOwnershipProof,
   type ProcessToolDeps,
 } from './managed-process-identity.js';
+import { detectModelArtifactFormat, type ModelArtifactFormat } from './hardware-profiler.js';
 
 export const MODEL_SERVER_UNAVAILABLE_CODE = 'FORGE_MODEL_SERVER_UNAVAILABLE' as const;
 export const MODEL_SERVER_PORT_IN_USE_CODE = 'FORGE_MODEL_SERVER_PORT_IN_USE' as const;
 export const MODEL_SERVER_NOT_FOUND_CODE = 'FORGE_MODEL_SERVER_NOT_FOUND' as const;
+export const MODEL_SERVER_NOT_OWNED_CODE = 'FORGE_SERVER_NOT_OWNED' as const;
+export const MODEL_SERVER_ARTIFACT_REPLACED_CODE = 'FORGE_ARTIFACT_REPLACED' as const;
 export const MODEL_SERVER_LIMIT_CODE = 'FORGE_MODEL_SERVER_LIMIT' as const;
 export const MODEL_SERVER_INVALID_CODE = 'FORGE_MODEL_SERVER_INVALID' as const;
+
+function sha256ArtifactOnDisk(artifactPath: string, kind: 'file' | 'directory'): string {
+  if (kind === 'file') {
+    return `sha256:${createHash('sha256').update(readFileSync(artifactPath)).digest('hex')}`;
+  }
+  const root = resolve(artifactPath);
+  const files: string[] = [];
+  const walk = (abs: string): void => {
+    for (const entry of readdirSync(abs, { withFileTypes: true })) {
+      const p = join(abs, entry.name);
+      if (entry.isSymbolicLink()) throw new Error(`Artifact directory contains a symlink: ${relative(root, p)}`);
+      if (entry.isDirectory()) walk(p);
+      else if (entry.isFile()) files.push(p);
+      else throw new Error(`Artifact directory contains a special file: ${relative(root, p)}`);
+    }
+  };
+  walk(root);
+  if (files.length === 0) throw new Error('Artifact directory is empty.');
+  const rels = files.map((f) => ({ abs: f, rel: relative(root, f).split(sep).join('/') }));
+  rels.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
+  const outer = createHash('sha256');
+  for (const f of rels) {
+    const fileHash = createHash('sha256').update(readFileSync(f.abs)).digest('hex');
+    outer.update(`${f.rel}\0${fileHash}\n`);
+  }
+  return `sha256:${outer.digest('hex')}`;
+}
+
+function sha256FileHex(filePath: string): string | undefined {
+  try {
+    return `sha256:${createHash('sha256').update(readFileSync(filePath)).digest('hex')}`;
+  } catch {
+    return undefined;
+  }
+}
 
 export type ManagedModelServerKind = 'llama-server' | 'openai-compatible';
 export type ManagedModelServerState = 'starting' | 'running' | 'stopping' | 'stopped' | 'exited' | 'failed';
@@ -90,6 +128,7 @@ export interface ManagedModelServerRecord {
   serverId: string;
   kind: ManagedModelServerKind;
   binary: string;
+  binarySha256?: string;
   pid: number;
   host: '127.0.0.1';
   port: number;
@@ -98,6 +137,14 @@ export interface ManagedModelServerRecord {
   modelPath: string;
   artifactDigest: string;
   artifactKind: 'file' | 'directory';
+  artifactFormat?: ModelArtifactFormat;
+  tokenizerRef?: string;
+  tokenizerDigest?: string;
+  chatTemplateRef?: string;
+  chatTemplateDigest?: string;
+  toolPolicyId?: string;
+  toolPolicyDigest?: string;
+  coldStartMs?: number;
   runId?: string;
   state: ManagedModelServerState;
   startedAt: string;
@@ -114,13 +161,24 @@ export interface ManagedModelServerStartInput {
   modelId: string;
   artifactDigest: string;
   artifactKind: 'file' | 'directory';
+  tokenizerRef?: string;
+  tokenizerDigest?: string;
+  chatTemplateRef?: string;
+  chatTemplateDigest?: string;
+  toolPolicyId?: string;
+  toolPolicyDigest?: string;
   runId?: string;
 }
 
 export interface ManagedModelServerIdentity {
   ok: boolean;
+  code?: typeof MODEL_SERVER_ARTIFACT_REPLACED_CODE | typeof MODEL_SERVER_NOT_OWNED_CODE;
+  endpointKind?: 'verified_managed_server' | 'unverified_external_alias';
+  loadedWeightsAttested?: boolean;
+  externalAliasWarning?: boolean;
   reason?: string;
   record?: ManagedModelServerRecord;
+  lastVerifiedProfile?: ManagedModelServerRecord;
   /** How the listening socket was tied to the child (OS-specific proof). */
   portOwnership?: PortOwnershipMethod;
   models?: string[];
@@ -470,6 +528,11 @@ export class ManagedModelServerSupervisor {
   /** Resolves once orphaned ledger entries from earlier owners were reaped (immediately without a ledger). */
   readonly orphanReap: Promise<ManagedModelServerOrphanReport | null>;
   private lastOrphanReport: ManagedModelServerOrphanReport | null = null;
+  private lastVerifiedProfile?: ManagedModelServerRecord;
+
+  getLastVerifiedProfile(): ManagedModelServerRecord | undefined {
+    return this.lastVerifiedProfile ? { ...this.lastVerifiedProfile } : undefined;
+  }
 
   constructor(private readonly options: ManagedModelServerSupervisorOptions = {}) {
     this.fetchImpl = options.fetchImpl ?? fetch;
@@ -714,10 +777,13 @@ export class ManagedModelServerSupervisor {
     }
     this.installExitHandler();
     const serverId = `msrv_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+    const binarySha256 = sha256FileHex(bin.binary);
+    const detectedFormat = detectModelArtifactFormat(input.modelPath).format;
     const record: ManagedModelServerRecord = {
       serverId,
       kind: bin.kind,
       binary: basename(bin.binary),
+      ...(binarySha256 ? { binarySha256 } : {}),
       pid: child.pid,
       host: '127.0.0.1',
       port,
@@ -726,6 +792,13 @@ export class ManagedModelServerSupervisor {
       modelPath: input.modelPath,
       artifactDigest: input.artifactDigest,
       artifactKind: input.artifactKind,
+      ...(detectedFormat !== 'unknown' ? { artifactFormat: detectedFormat } : {}),
+      ...(input.tokenizerRef ? { tokenizerRef: input.tokenizerRef } : {}),
+      ...(input.tokenizerDigest ? { tokenizerDigest: input.tokenizerDigest } : {}),
+      ...(input.chatTemplateRef ? { chatTemplateRef: input.chatTemplateRef } : {}),
+      ...(input.chatTemplateDigest ? { chatTemplateDigest: input.chatTemplateDigest } : {}),
+      ...(input.toolPolicyId ? { toolPolicyId: input.toolPolicyId } : {}),
+      ...(input.toolPolicyDigest ? { toolPolicyDigest: input.toolPolicyDigest } : {}),
       ...(input.runId ? { runId: input.runId } : {}),
       state: 'starting',
       startedAt: new Date().toISOString(),
@@ -820,6 +893,11 @@ export class ManagedModelServerSupervisor {
         }
         t.record.state = 'running';
         t.record.readyAt = new Date().toISOString();
+        const startedMs = Date.parse(t.record.startedAt);
+        const readyMs = Date.parse(t.record.readyAt);
+        if (Number.isFinite(startedMs) && Number.isFinite(readyMs) && readyMs >= startedMs) {
+          t.record.coldStartMs = readyMs - startedMs;
+        }
         return { ...t.record };
       }
       await new Promise((r) => setTimeout(r, 150));
@@ -865,9 +943,18 @@ export class ManagedModelServerSupervisor {
     }
   }
 
-  async stop(serverId: string): Promise<ManagedModelServerRecord> {
+  async stop(serverId: string, opts?: { requireOwnedMessage?: boolean }): Promise<ManagedModelServerRecord> {
     const t = this.servers.get(serverId);
-    if (!t) throw new ManagedModelServerError(MODEL_SERVER_NOT_FOUND_CODE, `Managed server '${serverId}' was not started by this Panel.`, 404);
+    if (!t) {
+      if (opts?.requireOwnedMessage) {
+        throw new ManagedModelServerError(
+          MODEL_SERVER_NOT_OWNED_CODE,
+          `Server '${serverId}' is not owned by this Panel; refusing to stop an unrelated process.`,
+          403,
+        );
+      }
+      throw new ManagedModelServerError(MODEL_SERVER_NOT_FOUND_CODE, `Managed server '${serverId}' was not started by this Panel.`, 404);
+    }
     if (this.childAlive(t)) {
       t.record.state = 'stopping';
       await this.kill(t);
@@ -884,11 +971,51 @@ export class ManagedModelServerSupervisor {
    */
   async verifyIdentity(baseUrl: string, expectedModelId: string): Promise<ManagedModelServerIdentity> {
     const ep = normalizeLoopbackEndpoint(baseUrl);
-    if (!ep) return { ok: false, reason: 'Endpoint is not an http loopback URL on 127.0.0.1/localhost.' };
+    if (!ep) {
+      return {
+        ok: false,
+        endpointKind: 'unverified_external_alias',
+        loadedWeightsAttested: false,
+        externalAliasWarning: true,
+        reason: 'Endpoint is not an http loopback URL on 127.0.0.1/localhost.',
+        ...(this.lastVerifiedProfile ? { lastVerifiedProfile: { ...this.lastVerifiedProfile } } : {}),
+      };
+    }
     const t = [...this.servers.values()].find((s) => s.record.port === ep.port && (s.record.state === 'running' || s.record.state === 'starting'));
-    if (!t) return { ok: false, reason: `No Panel-managed server is running on 127.0.0.1:${ep.port}.` };
-    if (t.record.state !== 'running') return { ok: false, record: { ...t.record }, reason: `Managed server is ${t.record.state}.` };
-    if (!this.childAlive(t)) return { ok: false, record: { ...t.record }, reason: 'Managed server process is not alive.' };
+    if (!t) {
+      return {
+        ok: false,
+        endpointKind: 'unverified_external_alias',
+        loadedWeightsAttested: false,
+        externalAliasWarning: true,
+        reason: `No Panel-managed server is running on 127.0.0.1:${ep.port}. External endpoint weights cannot be attested.`,
+        ...(this.lastVerifiedProfile ? { lastVerifiedProfile: { ...this.lastVerifiedProfile } } : {}),
+      };
+    }
+    if (t.record.state !== 'running') return { ok: false, record: { ...t.record }, loadedWeightsAttested: false, reason: `Managed server is ${t.record.state}.` };
+    if (!this.childAlive(t)) return { ok: false, record: { ...t.record }, loadedWeightsAttested: false, reason: 'Managed server process is not alive.' };
+    // Re-hash on-disk artifact to detect mid-session replacement (Sprint 37.6.0).
+    let currentDigest: string | undefined;
+    try {
+      currentDigest = sha256ArtifactOnDisk(t.record.modelPath, t.record.artifactKind);
+    } catch {
+      currentDigest = undefined;
+    }
+    const normalizedExpected = t.record.artifactDigest.startsWith('sha256:')
+      ? t.record.artifactDigest
+      : `sha256:${t.record.artifactDigest}`;
+    if (!currentDigest || currentDigest !== normalizedExpected) {
+      return {
+        ok: false,
+        code: MODEL_SERVER_ARTIFACT_REPLACED_CODE,
+        endpointKind: 'verified_managed_server',
+        loadedWeightsAttested: false,
+        externalAliasWarning: false,
+        record: { ...t.record },
+        ...(this.lastVerifiedProfile ? { lastVerifiedProfile: { ...this.lastVerifiedProfile } } : {}),
+        reason: `Model artifact changed on disk or disappeared since server start (expected ${normalizedExpected}).`,
+      };
+    }
     const proof = await proveLoopbackPortOwnership(ep.port, t.record.pid, this.options.processTools);
     if (proof.status !== 'owned' || !proof.method) {
       const reason =
@@ -897,16 +1024,26 @@ export class ManagedModelServerSupervisor {
           : proof.status === 'none'
             ? `Nothing listens on 127.0.0.1:${ep.port}.`
             : `Port ownership could not be proven on this host (${proof.reason ?? 'tool unavailable'}).`;
-      return { ok: false, record: { ...t.record }, reason };
+      return { ok: false, record: { ...t.record }, loadedWeightsAttested: false, reason };
     }
     const portOwnership: PortOwnershipMethod = proof.method;
     const models = await this.listModels(ep.port);
-    if (!models) return { ok: false, record: { ...t.record }, portOwnership, reason: '/v1/models did not answer.' };
+    if (!models) return { ok: false, record: { ...t.record }, portOwnership, loadedWeightsAttested: false, reason: '/v1/models did not answer.' };
     if (!models.includes(expectedModelId) || t.record.modelId !== expectedModelId) {
-      return { ok: false, record: { ...t.record }, portOwnership, models, reason: `/v1/models does not list '${expectedModelId}' for this server.` };
+      return { ok: false, record: { ...t.record }, portOwnership, models, loadedWeightsAttested: false, reason: `/v1/models does not list '${expectedModelId}' for this server.` };
     }
-    if (!this.childAlive(t)) return { ok: false, record: { ...t.record }, reason: 'Managed server exited during verification.' };
-    return { ok: true, record: { ...t.record }, portOwnership, models };
+    if (!this.childAlive(t)) return { ok: false, record: { ...t.record }, loadedWeightsAttested: false, reason: 'Managed server exited during verification.' };
+    this.lastVerifiedProfile = { ...t.record };
+    return {
+      ok: true,
+      endpointKind: 'verified_managed_server',
+      loadedWeightsAttested: true,
+      externalAliasWarning: false,
+      record: { ...t.record },
+      lastVerifiedProfile: { ...this.lastVerifiedProfile },
+      portOwnership,
+      models,
+    };
   }
 
   /**

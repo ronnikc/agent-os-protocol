@@ -39,7 +39,9 @@
  * Also enforces strict loopback-only `http://` endpoints for local model runtimes.
  */
 
+import { closeSync, openSync, readdirSync, readSync, statSync } from 'node:fs';
 import os from 'node:os';
+import { join } from 'node:path';
 import {
   assertLoopbackModelUrl,
   LOCAL_MODEL_LOOPBACK_ONLY_CODE,
@@ -49,6 +51,88 @@ import {
 
 /** Refusal code for memory plans with invalid inputs (unknown quant, non-finite or ≤ 0 values). */
 export const LOCAL_MODEL_PLAN_INVALID_CODE = 'LOCAL_MODEL_PLAN_INVALID' as const;
+/** Refusal code when estimated local disk requirement exceeds probed free disk space. */
+export const LOCAL_MODEL_DISK_INSUFFICIENT_CODE = 'LOCAL_MODEL_DISK_INSUFFICIENT' as const;
+
+export type ModelArtifactFormat = 'gguf' | 'safetensors' | 'mlx' | 'unknown';
+
+export interface DetectedModelFormat {
+  format: ModelArtifactFormat;
+  sizeBytes: number;
+  reason?: string;
+}
+
+const SAFETENSORS_MAX_HEADER_BYTES = 64 * 1024 * 1024;
+
+function directorySizeBytes(dirPath: string): number {
+  let total = 0;
+  for (const entry of readdirSync(dirPath, { withFileTypes: true })) {
+    const full = join(dirPath, entry.name);
+    if (entry.isDirectory()) total += directorySizeBytes(full);
+    else if (entry.isFile()) total += statSync(full).size;
+  }
+  return total;
+}
+
+/** Inspects a local model file or directory for GGUF, safetensors, or MLX format markers. */
+export function detectModelArtifactFormat(artifactPath: string): DetectedModelFormat {
+  let st: ReturnType<typeof statSync>;
+  try {
+    st = statSync(artifactPath);
+  } catch (err) {
+    return { format: 'unknown', sizeBytes: 0, reason: `Artifact path not readable: ${err instanceof Error ? err.message : String(err)}` };
+  }
+  if (st.isDirectory()) {
+    const sizeBytes = directorySizeBytes(artifactPath);
+    let entries: string[];
+    try {
+      entries = readdirSync(artifactPath);
+    } catch (err) {
+      return { format: 'unknown', sizeBytes, reason: `Directory not readable: ${err instanceof Error ? err.message : String(err)}` };
+    }
+    const hasConfig = entries.includes('config.json');
+    const hasWeights = entries.some((n) => n.endsWith('.safetensors') || n.endsWith('.npz'));
+    if (hasConfig && hasWeights) return { format: 'mlx', sizeBytes };
+    if (entries.some((n) => n.endsWith('.safetensors'))) return { format: 'safetensors', sizeBytes };
+    return { format: 'unknown', sizeBytes, reason: 'Directory lacks config.json and safetensors/npz weight files.' };
+  }
+  if (!st.isFile()) {
+    return { format: 'unknown', sizeBytes: 0, reason: 'Artifact path is neither a regular file nor a directory.' };
+  }
+  const sizeBytes = st.size;
+  if (sizeBytes < 4) {
+    return { format: 'unknown', sizeBytes, reason: 'File is too small to contain a valid model header.' };
+  }
+  const fd = openSync(artifactPath, 'r');
+  try {
+    const magic = Buffer.alloc(4);
+    readSync(fd, magic, 0, 4, 0);
+    if (magic.toString('ascii') === 'GGUF') {
+      return { format: 'gguf', sizeBytes };
+    }
+    if (sizeBytes >= 10) {
+      const lenBuf = Buffer.alloc(8);
+      readSync(fd, lenBuf, 0, 8, 0);
+      const headerLenBig = lenBuf.readBigUInt64LE(0);
+      if (headerLenBig >= 2n && headerLenBig <= BigInt(SAFETENSORS_MAX_HEADER_BYTES) && headerLenBig + 8n <= BigInt(sizeBytes)) {
+        const headerLen = Number(headerLenBig);
+        const headerBuf = Buffer.alloc(headerLen);
+        readSync(fd, headerBuf, 0, headerLen, 8);
+        try {
+          const parsed = JSON.parse(headerBuf.toString('utf8'));
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            return { format: 'safetensors', sizeBytes };
+          }
+        } catch {
+          // fall through to unknown
+        }
+      }
+    }
+  } finally {
+    closeSync(fd);
+  }
+  return { format: 'unknown', sizeBytes, reason: 'File does not start with GGUF magic or a valid safetensors JSON header.' };
+}
 
 export type GpuVendor = 'amd' | 'nvidia' | 'apple' | 'intel' | 'none';
 
@@ -153,6 +237,12 @@ export interface HardwareProbeInput {
   installedRuntimes?: readonly LocalRuntimeKind[];
   /** `uv` (training worker environment manager) found on PATH. */
   uvAvailable?: boolean;
+  /** Free disk space in MiB on the target model/user-data volume. */
+  freeDiskMb?: number;
+  /** Volume path probed for free disk space. */
+  diskPath?: string;
+  /** Source of `freeDiskMb`. */
+  diskSource?: 'statfs' | 'injected' | 'unavailable';
   evidence?: HardwareRuntimeEvidence;
 }
 
@@ -190,6 +280,12 @@ export interface HardwareProfile {
   dedicatedVramMb: number;
   /** GPU-mappable shared system memory counted into the unified budget (0 when none/unmeasured). */
   sharedGpuMemoryMb: number;
+  /** Free disk space in MiB on the probed model volume (optional). */
+  freeDiskMb?: number;
+  /** Path probed for free disk space (optional). */
+  diskPath?: string;
+  /** Source of `freeDiskMb` (optional). */
+  diskSource?: 'statfs' | 'injected' | 'unavailable';
   unifiedMemory: boolean;
   recommendedVramBudgetMb: number;
   /** Memory withheld from the budget (GPU safety headroom and/or OS reserve), MB. */
@@ -221,7 +317,19 @@ export interface SafeModelMemoryPlan {
   estimatedKvCacheMb: number;
   totalEstimatedMb: number;
   budgetMb: number;
-  code?: typeof LOCAL_MODEL_MEMORY_EXCEEDED_CODE | typeof LOCAL_MODEL_PLAN_INVALID_CODE;
+  /** Separate planning breakdown (Sprint 37.6.0). Planning data only — never runtime weight attestation. */
+  weightsMb?: number;
+  contextActivationMb?: number;
+  kvCacheMb?: number;
+  osHeadroomMb?: number;
+  diskRequiredMb?: number;
+  freeDiskMb?: number;
+  diskFits?: boolean;
+  planningDataOnly?: true;
+  code?:
+    | typeof LOCAL_MODEL_MEMORY_EXCEEDED_CODE
+    | typeof LOCAL_MODEL_PLAN_INVALID_CODE
+    | typeof LOCAL_MODEL_DISK_INSUFFICIENT_CODE;
   reason?: string;
 }
 
@@ -522,6 +630,11 @@ export function detectHardwareProfile(input: Partial<HardwareProbeInput> = {}): 
   const common = (gpu: HardwareGpuProbe | undefined) => ({
     ...(gpu?.driverVersion ? { driverVersion: gpu.driverVersion } : {}),
     ...(gfxTarget ? { gfxTarget } : {}),
+    ...(typeof input.freeDiskMb === 'number' && Number.isFinite(input.freeDiskMb) && input.freeDiskMb >= 0
+      ? { freeDiskMb: Math.floor(input.freeDiskMb) }
+      : {}),
+    ...(input.diskPath ? { diskPath: input.diskPath } : {}),
+    ...(input.diskSource ? { diskSource: input.diskSource } : {}),
     osPlatform,
     totalRamMb,
     detectedRuntimes,
@@ -790,6 +903,14 @@ export function computeSafeModelMemoryPlan(
     estimatedKvCacheMb: 0,
     totalEstimatedMb: 0,
     budgetMb,
+    weightsMb: 0,
+    contextActivationMb: 0,
+    kvCacheMb: 0,
+    osHeadroomMb: Math.max(0, Math.floor(profile?.reservedOsHeadroomMb ?? 0)),
+    diskRequiredMb: 0,
+    ...(typeof profile?.freeDiskMb === 'number' ? { freeDiskMb: profile.freeDiskMb } : {}),
+    diskFits: false,
+    planningDataOnly: true,
     code: LOCAL_MODEL_PLAN_INVALID_CODE,
     reason,
   });
@@ -823,6 +944,8 @@ export function computeSafeModelMemoryPlan(
   const bytesPerParam = BYTES_PER_PARAM_BY_QUANT[quant];
 
   // 1e9 * bytes / (1024*1024) = ~953.674 MB per billion bytes, plus ~10% runtime overhead.
+  const weightsMb = Math.ceil(params * bytesPerParam * 953.674);
+  const contextActivationMb = Math.ceil(weightsMb * 0.1);
   const estimatedModelMb = Math.ceil(params * bytesPerParam * 953.674 * 1.1);
   // Conservative KV-cache estimate (~0.06–0.28 MB/token scaled by parameter size and KV quant).
   // llama.cpp block quants carry a per-block fp16 scale: q8_0 = 8.5 bits/elem, q4_0 = 4.5 bits/elem
@@ -831,10 +954,28 @@ export function computeSafeModelMemoryPlan(
   const kvMbPer1kTokens = Math.max(24, Math.ceil(params * 4.5));
   const estimatedKvCacheMb = Math.ceil((ctx / 1024) * kvMbPer1kTokens * kvMultiplier);
   const totalEstimatedMb = estimatedModelMb + estimatedKvCacheMb;
+  const osHeadroomMb = Math.max(0, Math.floor(profile.reservedOsHeadroomMb ?? 0));
+  // Disk space: model weights plus 20% headroom for temp staging / metadata.
+  const diskRequiredMb = Math.ceil(weightsMb * 1.2);
+  const freeDiskMb = typeof profile.freeDiskMb === 'number' && Number.isFinite(profile.freeDiskMb) && profile.freeDiskMb >= 0
+    ? Math.floor(profile.freeDiskMb)
+    : undefined;
+  const diskFits = freeDiskMb === undefined ? true : diskRequiredMb <= freeDiskMb;
 
   if (!Number.isFinite(totalEstimatedMb)) {
     return invalid('Memory estimate overflowed; refusing to plan.');
   }
+
+  const breakdown = {
+    weightsMb,
+    contextActivationMb,
+    kvCacheMb: estimatedKvCacheMb,
+    osHeadroomMb,
+    diskRequiredMb,
+    ...(freeDiskMb !== undefined ? { freeDiskMb } : {}),
+    diskFits,
+    planningDataOnly: true as const,
+  };
 
   if (totalEstimatedMb > budgetMb) {
     return {
@@ -843,8 +984,22 @@ export function computeSafeModelMemoryPlan(
       estimatedKvCacheMb,
       totalEstimatedMb,
       budgetMb,
+      ...breakdown,
       code: LOCAL_MODEL_MEMORY_EXCEEDED_CODE,
-      reason: `Estimated ${totalEstimatedMb} MB (${estimatedModelMb} MB weights + ${estimatedKvCacheMb} MB KV cache for ${ctx} ctx) exceeds safe budget of ${budgetMb} MB on ${profile.hardwareClass}.`,
+      reason: `Estimated ${totalEstimatedMb} MB (${weightsMb} MB weights + ${contextActivationMb} MB context/runtime + ${estimatedKvCacheMb} MB KV cache for ${ctx} ctx) exceeds safe budget of ${budgetMb} MB on ${profile.hardwareClass}.`,
+    };
+  }
+
+  if (!diskFits) {
+    return {
+      fits: false,
+      estimatedModelMb,
+      estimatedKvCacheMb,
+      totalEstimatedMb,
+      budgetMb,
+      ...breakdown,
+      code: LOCAL_MODEL_DISK_INSUFFICIENT_CODE,
+      reason: `Estimated ${diskRequiredMb} MB disk required (weights + staging headroom) exceeds available free disk space of ${freeDiskMb} MB.`,
     };
   }
 
@@ -854,5 +1009,6 @@ export function computeSafeModelMemoryPlan(
     estimatedKvCacheMb,
     totalEstimatedMb,
     budgetMb,
+    ...breakdown,
   };
 }

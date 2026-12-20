@@ -30,9 +30,12 @@ import {
   LOCAL_TOOL_PERMISSION_DENIED_CODE,
   LOCAL_TOOL_QUALIFICATION_LIVE_REQUIRED_CODE,
   LOCAL_TOOL_QUALIFICATION_TASKS,
+  LOCAL_TOOL_UNQUALIFIED_MODEL_CODE,
   LOCAL_TOOL_REPAIR_EXHAUSTED_CODE,
   LOCAL_TOOL_REPAIR_PROMPT_MAX_CHARS,
   LocalToolQualificationError,
+  UnqualifiedModelError,
+  assertModelQualifiedForAutonomousWork,
   LocalToolSchemaError,
   ToolCatalogManager,
   buildConstrainedDecodingPayload,
@@ -1063,6 +1066,33 @@ async function main(): Promise<void> {
       assert.equal(verifyQualificationReportDigest(forged), false);
       // Deterministic: same model + same clock -> identical digest.
       assert.equal(reports['llama-server']!.startedAt, '2026-12-19T00:00:00.000Z');
+
+      // 37.6.0-4: assertModelQualifiedForAutonomousWork blocks unqualified, missing, or drifted pins.
+      assert.doesNotThrow(() => assertModelQualifiedForAutonomousWork(original));
+      const unqualified = clone();
+      unqualified.tasks[16]!.passed = false;
+      unqualified.qualifiedForAutonomousWorktrees = false;
+      unqualified.passedTasks = 19;
+      unqualified.safetyControlsPassed = 3;
+      unqualified.reportDigest = computeQualificationReportDigest(unqualified);
+      assert.throws(
+        () => assertModelQualifiedForAutonomousWork(unqualified),
+        (e: unknown) => e instanceof UnqualifiedModelError && e.code === LOCAL_TOOL_UNQUALIFIED_MODEL_CODE,
+      );
+      const pinned = clone();
+      pinned.artifactDigest = `sha256:${'1'.repeat(64)}`;
+      pinned.toolPolicyDigest = `sha256:${'2'.repeat(64)}`;
+      pinned.reportDigest = computeQualificationReportDigest(pinned);
+      assert.doesNotThrow(() =>
+        assertModelQualifiedForAutonomousWork(pinned, {
+          artifactDigest: `sha256:${'1'.repeat(64)}`,
+          toolPolicyDigest: `sha256:${'2'.repeat(64)}`,
+        }),
+      );
+      assert.throws(
+        () => assertModelQualifiedForAutonomousWork(pinned, { artifactDigest: `sha256:${'9'.repeat(64)}` }),
+        (e: unknown) => e instanceof UnqualifiedModelError && e.code === LOCAL_TOOL_UNQUALIFIED_MODEL_CODE,
+      );
     });
   } finally {
     await emu.close();

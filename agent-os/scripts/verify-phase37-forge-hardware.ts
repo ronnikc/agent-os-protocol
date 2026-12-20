@@ -15,7 +15,12 @@
  */
 
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
+  LOCAL_MODEL_DISK_INSUFFICIENT_CODE,
   LOCAL_MODEL_MEMORY_EXCEEDED_CODE,
   LOCAL_MODEL_PLAN_INVALID_CODE,
   SUPPORTED_QUANTIZATION_FORMATS,
@@ -24,6 +29,7 @@ import {
   defaultHardwareProbeCache,
   detectHardwareProfile,
   detectHardwareProfileLive,
+  detectModelArtifactFormat,
   isSupportedQuantizationFormat,
   parseNvidiaSmiCsv,
   probeHardware,
@@ -33,6 +39,14 @@ import {
   type ProbeExecOptions,
   type QuantizationFormat,
 } from '@agent-os/providers';
+import {
+  FORGE_DOWNLOAD_CHECKSUM_MISMATCH_CODE,
+  FORGE_DOWNLOAD_CONSENT_REQUIRED_CODE,
+  FORGE_OFFLINE_NETWORK_DISABLED_CODE,
+  FORGE_UNSUPPORTED_MODEL_FORMAT_CODE,
+  ForgeError,
+  LocalModelStore,
+} from '@agent-os/forge';
 import { planAdapterMergeAndQuantize } from '@agent-os/forge';
 
 let passed = 0;
@@ -725,6 +739,138 @@ async function main(): Promise<void> {
       `    (this host: ${live.hardwareClass}, ${live.gpuModel}, budget ${live.recommendedVramBudgetMb} MB ${live.budgetSource}, ` +
         `backends ${live.inferenceBackends.join('+')}, probe ${elapsed} ms, errors ${result.probeErrors.length})`,
     );
+  });
+
+  await check('37.6.0-2: freeDiskMb plan breakdown, low-disk refusal, format detection & LocalModelStore import/download guards', async () => {
+    const lowDiskProfile = detectHardwareProfile({
+      platform: 'win32',
+      arch: 'x64',
+      totalRamMb: 65_536,
+      cpuModel: 'AMD RYZEN AI MAX+ 395',
+      freeDiskMb: 512,
+      diskSource: 'injected',
+      gpus: [{ vendor: 'amd', model: 'Radeon 8060S', unifiedMemory: true, vramMb: 4096, sharedMemoryMb: 32_768, memorySource: 'wddm-registry', sharedMemorySource: 'wddm-shared-policy', vulkanAvailable: true }],
+    });
+    assert.equal(lowDiskProfile.freeDiskMb, 512);
+    assert.equal(lowDiskProfile.diskSource, 'injected');
+    const diskFail = computeSafeModelMemoryPlan(lowDiskProfile, 7, 'Q4_K_M', 4096);
+    assert.equal(diskFail.fits, false);
+    assert.equal(diskFail.diskFits, false);
+    assert.equal(diskFail.code, LOCAL_MODEL_DISK_INSUFFICIENT_CODE);
+    assert.equal(diskFail.planningDataOnly, true);
+    assert.ok((diskFail.weightsMb ?? 0) > 0 && (diskFail.contextActivationMb ?? 0) > 0 && (diskFail.diskRequiredMb ?? 0) > 512);
+
+    const tmp = mkdtempSync(join(tmpdir(), 'aos-3760-models-'));
+    try {
+      // Format detection: GGUF, safetensors, MLX, unknown
+      const ggufBuf = Buffer.concat([Buffer.from('GGUF', 'ascii'), Buffer.alloc(32, 1)]);
+      const ggufFile = join(tmp, 'tiny.gguf');
+      writeFileSync(ggufFile, ggufBuf);
+      assert.equal(detectModelArtifactFormat(ggufFile).format, 'gguf');
+
+      const stHeader = Buffer.from(JSON.stringify({ tensor: { dtype: 'F16', shape: [1], data_offsets: [0, 2] } }), 'utf8');
+      const stLen = Buffer.alloc(8);
+      stLen.writeBigUInt64LE(BigInt(stHeader.length), 0);
+      const stFile = join(tmp, 'tiny.safetensors');
+      writeFileSync(stFile, Buffer.concat([stLen, stHeader, Buffer.from([0, 0])]));
+      assert.equal(detectModelArtifactFormat(stFile).format, 'safetensors');
+
+      const mlxDir = join(tmp, 'mlx-model');
+      mkdirSync(mlxDir, { recursive: true });
+      writeFileSync(join(mlxDir, 'config.json'), '{}');
+      writeFileSync(join(mlxDir, 'weights.npz'), 'npz');
+      assert.equal(detectModelArtifactFormat(mlxDir).format, 'mlx');
+
+      const badFile = join(tmp, 'bad.bin');
+      writeFileSync(badFile, 'NOT_A_MODEL');
+      assert.equal(detectModelArtifactFormat(badFile).format, 'unknown');
+
+      // LocalModelStore import (idempotent + unknown rejected)
+      const store = new LocalModelStore(join(tmp, 'store'));
+      assert.throws(
+        () => store.importLocalModel({ sourcePath: badFile }),
+        (e: unknown) => e instanceof ForgeError && e.code === FORGE_UNSUPPORTED_MODEL_FORMAT_CODE,
+      );
+      const first = store.importLocalModel({ sourcePath: ggufFile, modelId: 'tiny-gguf' });
+      assert.equal(first.alreadyImported, false);
+      assert.equal(first.model.format, 'gguf');
+      const second = store.importLocalModel({ sourcePath: ggufFile, modelId: 'tiny-gguf' });
+      assert.equal(second.alreadyImported, true);
+      assert.equal(second.model.sha256, first.model.sha256);
+
+      // Curated download: offline, consent, checksum mismatch, and verified download
+      const ggufSha = createHash('sha256').update(ggufBuf).digest('hex');
+      const catalog = [
+        {
+          catalogId: 'test-tiny-gguf',
+          displayName: 'Test Tiny GGUF',
+          modelFamily: 'test',
+          source: 'loopback-fixture',
+          license: 'Apache-2.0',
+          sizeBytes: ggufBuf.length,
+          expectedSha256: ggufSha,
+          format: 'gguf' as const,
+          paramsBillions: 0.1,
+          tokenizerRef: 'tok-test',
+          chatTemplateRef: 'tpl-test',
+          downloadUrl: 'https://models.example.invalid/tiny.gguf',
+        },
+      ];
+      let fetchCalls = 0;
+      const fakeFetch: typeof fetch = async () => {
+        fetchCalls += 1;
+        return new Response(ggufBuf, { status: 200 });
+      };
+      await assert.rejects(
+        store.downloadCuratedModel({
+          catalogId: 'test-tiny-gguf',
+          expectedSha256: ggufSha,
+          consentAccepted: true,
+          licenseAccepted: true,
+          offline: true,
+          overrideCatalog: catalog,
+          fetchImpl: fakeFetch,
+        }),
+        (e: unknown) => e instanceof ForgeError && e.code === FORGE_OFFLINE_NETWORK_DISABLED_CODE,
+      );
+      assert.equal(fetchCalls, 0, 'offline refusal must perform zero fetches');
+      await assert.rejects(
+        store.downloadCuratedModel({
+          catalogId: 'test-tiny-gguf',
+          expectedSha256: ggufSha,
+          consentAccepted: false,
+          licenseAccepted: true,
+          overrideCatalog: catalog,
+          fetchImpl: fakeFetch,
+        }),
+        (e: unknown) => e instanceof ForgeError && e.code === FORGE_DOWNLOAD_CONSENT_REQUIRED_CODE,
+      );
+      await assert.rejects(
+        store.downloadCuratedModel({
+          catalogId: 'test-tiny-gguf',
+          expectedSha256: 'f'.repeat(64),
+          consentAccepted: true,
+          licenseAccepted: true,
+          overrideCatalog: catalog,
+          fetchImpl: fakeFetch,
+        }),
+        (e: unknown) => e instanceof ForgeError && e.code === FORGE_DOWNLOAD_CHECKSUM_MISMATCH_CODE,
+      );
+      const dlStore = new LocalModelStore(join(tmp, 'store-dl'));
+      const dl = await dlStore.downloadCuratedModel({
+        catalogId: 'test-tiny-gguf',
+        expectedSha256: ggufSha,
+        consentAccepted: true,
+        licenseAccepted: true,
+        overrideCatalog: catalog,
+        fetchImpl: fakeFetch,
+      });
+      assert.equal(dl.model.source, 'curated-download');
+      assert.equal(dl.model.sha256, ggufSha);
+      assert.equal(fetchCalls, 1);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 
   console.log(`\nverify-phase37-forge-hardware: ${passed} passed, ${failed} failed`);
