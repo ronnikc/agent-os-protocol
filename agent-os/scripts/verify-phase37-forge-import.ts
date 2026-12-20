@@ -28,6 +28,7 @@ import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync
 import { createServer, request as httpRequest, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
+import { performance } from 'node:perf_hooks';
 import { join, resolve } from 'node:path';
 import { buildDecisionReceiptPayload, signDecisionReceiptEd25519, type DecisionReceipt } from '@agent-os-protocol/protocol-core';
 import { LOCAL_TOOL_QUALIFICATION_TASKS } from '@agent-os/adapters';
@@ -47,6 +48,8 @@ import {
   FORGE_IMPORT_TOO_LARGE_CODE,
   FORGE_IMPORT_UNSAFE_FORMAT_CODE,
   ForgeError,
+  verifyForgeImportedArtifact,
+  verifyForgeImportedArtifactSync,
 } from '@agent-os/forge';
 import { ForgeService } from './forge-service.js';
 import { perfectModel, startEmulator, type Emulator } from './forge-test-model.js';
@@ -804,6 +807,41 @@ async function inProcess(scratch: string, model: Emulator): Promise<void> {
         assert.equal(candidate.requalification?.qualified, qualification.report.qualifiedForAutonomousWorktrees);
       } finally {
         await strict.shutdown();
+      }
+    });
+
+    await check('Re-hashing a large artifact never stalls the Panel event loop (async verify yields; same verdict as the sync gate)', async () => {
+      const big = mkdtempSync(join(tmpdir(), 'forge-import-big-'));
+      try {
+        const chunk = Buffer.alloc(8 * 1024 * 1024, 7);
+        const parts: Buffer[] = [];
+        for (let i = 0; i < 24; i += 1) parts.push(chunk); // 192 MiB
+        const data = Buffer.concat(parts);
+        writeFileSync(join(big, 'adapter_model.safetensors'), data);
+        const files = [{ path: 'adapter_model.safetensors', size: data.length, sha256: createHash('sha256').update(data).digest('hex') }];
+        let ticks = 0;
+        let maxGapMs = 0;
+        let last = performance.now();
+        const timer = setInterval(() => {
+          const now = performance.now();
+          maxGapMs = Math.max(maxGapMs, now - last);
+          last = now;
+          ticks += 1;
+        }, 5);
+        const t0 = performance.now();
+        const res = await verifyForgeImportedArtifact(big, files);
+        const elapsed = performance.now() - t0;
+        clearInterval(timer);
+        assert.equal(res.ok, true, res.problems.join('; '));
+        assert.deepEqual(res, verifyForgeImportedArtifactSync(big, files), 'async and sync verification agree');
+        // The timer must keep firing while hashing (it cannot fire at all during a synchronous hash).
+        assert.ok(ticks >= 2 || elapsed < 30, `event loop starved: ${ticks} timer ticks in ${elapsed.toFixed(0)} ms`);
+        assert.ok(maxGapMs < Math.max(250, elapsed / 2), `event loop stalled for ${maxGapMs.toFixed(0)} ms of ${elapsed.toFixed(0)} ms`);
+        writeFileSync(join(big, 'adapter_model.safetensors'), Buffer.concat([data.subarray(0, data.length - 1), Buffer.from([8])]));
+        const tampered = await verifyForgeImportedArtifact(big, files);
+        assert.equal(tampered.ok, false, 'a one-byte change is detected');
+      } finally {
+        rmSync(big, { recursive: true, force: true });
       }
     });
 

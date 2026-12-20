@@ -405,11 +405,11 @@ export async function handleForgeRoutes(ctx: PanelRouteContext, deps: ForgeRoute
     if (promoteMatch && method === 'POST') {
       const body = await readBody();
       if (body.preview === true) {
-        const preview = svc.previewPromotion(promoteMatch.runId, body);
+        const preview = await svc.previewPromotion(promoteMatch.runId, body);
         sendJson(res, { ok: true, verdict: preview.verdict, terms: preview.terms, termsDigest: preview.termsDigest, trustedSignerConfigured: deps.getTrustedSignerKeys().length > 0 }, 200, req);
         return true;
       }
-      const result = svc.promote(promoteMatch.runId, body);
+      const result = await svc.promote(promoteMatch.runId, body);
       sendJson(res, { ok: true, ...result }, 200, req);
       return true;
     }

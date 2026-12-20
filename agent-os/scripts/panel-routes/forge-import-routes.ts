@@ -16,7 +16,7 @@
  * the candidate's `imp_…` id. Unknown body fields are refused (400); errors are `{ error, code }`.
  */
 
-import { ForgeError, verifyForgeImportedArtifactSync, workspacesEqual, type ForgeImportedCandidate } from '@agent-os/forge';
+import { ForgeError, verifyForgeImportedArtifact, workspacesEqual, type ForgeImportedCandidate } from '@agent-os/forge';
 import { resolve } from 'node:path';
 import type { ForgeService } from '../forge-service.js';
 import type { PanelRouteContext } from './types.js';
@@ -75,7 +75,7 @@ export async function handleForgeImportRoutes(ctx: PanelRouteContext, deps: Forg
   const one = matchRoute('/api/forge/imports/:runId', path);
   if (one && method === 'GET') {
     const candidate = inWorkspace(svc.getImport(one.runId), ws);
-    const check = verifyForgeImportedArtifactSync(candidate.artifactDir, candidate.files);
+    const check = await verifyForgeImportedArtifact(candidate.artifactDir, candidate.files);
     sendJson(
       res,
       { ok: true, candidate, integrity: { ok: check.ok && check.artifactDigest === candidate.artifactDigest, problems: check.problems } },

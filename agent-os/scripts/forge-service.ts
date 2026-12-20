@@ -69,7 +69,7 @@ import {
   isForgeImportRunId,
   newForgeImportRunId,
   scanForgeImportSource,
-  verifyForgeImportedArtifactSync,
+  verifyForgeImportedArtifact,
   type ForgeImportLimits,
   type ForgeImportNotebookProvenance,
   type ForgeImportedCandidate,
@@ -1363,7 +1363,7 @@ export class ForgeService {
     let modelId: string;
     if (runId !== undefined) {
       const run = this.resolveCandidate(runId);
-      if (run.imported) this.assertImportIntact(run.imported);
+      if (run.imported) await this.assertImportIntact(run.imported);
       const artifact = run.artifact;
       if (!artifact) {
         throw new ForgeError(FORGE_RUN_NOT_COMPLETED_CODE, `Run '${runId}' is ${run.status}; only a completed run's artifact can be served.`, 409);
@@ -1715,8 +1715,10 @@ export class ForgeService {
    * (changed, added, removed file) invalidates the candidate permanently: every prior
    * requalification and evaluation was of other bytes. Throws `FORGE_IMPORT_ARTIFACT_CHANGED`.
    */
-  private assertImportIntact(rec: ForgeImportedCandidate): void {
-    const check = verifyForgeImportedArtifactSync(rec.artifactDir, rec.files);
+  private async assertImportIntact(rec: ForgeImportedCandidate): Promise<void> {
+    // Asynchronous re-hash: a multi-GB adapter must never stall the Panel's event loop (Take Over and
+    // the kill switch share it), and the import routes are reachable by any loopback process.
+    const check = await verifyForgeImportedArtifact(rec.artifactDir, rec.files);
     if (check.ok && check.artifactDigest === rec.artifactDigest) return;
     const detail = check.problems.slice(0, 5).join('; ') || 'artifact digest differs from the import record';
     this.importStore.update(rec.runId, () => ({ stage: 'invalidated', invalidation: { at: new Date().toISOString(), code: FORGE_IMPORT_ARTIFACT_CHANGED_CODE, detail } }));
@@ -1884,7 +1886,7 @@ export class ForgeService {
     const ref = this.resolveCandidate(runId);
     const rec = ref.imported;
     if (!rec) throw invalidRequest(`'${runId}' is not an imported candidate.`);
-    this.assertImportIntact(rec);
+    await this.assertImportIntact(rec);
     const client = this.chatClient(body.baseUrl, body.backend, body.model);
     const identity = await this.resolveEndpointIdentity(client.endpoint, client.model, rec.artifactDigest);
     if (identity.kind !== 'verified_managed_server' && this.endpointPolicy === 'verified_required') {
@@ -1908,7 +1910,7 @@ export class ForgeService {
         throw new ForgeError(FORGE_ENDPOINT_IDENTITY_CHANGED_CODE, `The endpoint stopped being the verified managed server ${identity.serverId} during requalification.`, 409);
       }
     }
-    this.assertImportIntact(this.importStore.require(runId));
+    await this.assertImportIntact(this.importStore.require(runId));
     const r = stored.report;
     const candidate = this.importStore.update(runId, (cur) => ({
       stage: cur.stage === 'imported' ? 'requalified' : cur.stage,
@@ -2005,7 +2007,7 @@ export class ForgeService {
     if (run.imported) {
       // Imported candidates: the stored copy must still match the import checksums, and the
       // candidate qualification is the post-import requalification (never a report from before).
-      this.assertImportIntact(run.imported);
+      await this.assertImportIntact(run.imported);
       const requal = run.imported.requalification;
       if (!requal || requal.artifactDigest !== run.imported.artifactDigest) {
         throw new ForgeError(
@@ -2147,7 +2149,7 @@ export class ForgeService {
     if (run.imported) {
       // The artifact must not have changed while it was being evaluated; a changed artifact
       // invalidates the candidate and this report can never be promoted.
-      this.assertImportIntact(this.importStore.require(runId));
+      await this.assertImportIntact(this.importStore.require(runId));
       this.importStore.update(runId, (rec) => ({
         stage: rec.stage === 'promoted' ? rec.stage : 'evaluated',
         evaluations: [
@@ -2160,7 +2162,7 @@ export class ForgeService {
     return report;
   }
 
-  private promotionRequest(runId: string, body: Record<string, unknown>) {
+  private async promotionRequest(runId: string, body: Record<string, unknown>) {
     if (body.evalReport !== undefined || body.report !== undefined || body.generationId !== undefined || body.artifactDigest !== undefined) {
       throw new ForgeError(
         'EVAL_CLIENT_REPORT_REFUSED',
@@ -2174,7 +2176,7 @@ export class ForgeService {
     if (run.imported) {
       // Re-hash at promotion time: the files must match the import record, and the evaluation
       // being promoted must be of exactly this artifact.
-      this.assertImportIntact(run.imported);
+      await this.assertImportIntact(run.imported);
       const evaluated = run.imported.evaluations.find((e) => e.evalReportId === evalReportId);
       const report = this.promoter.getReport(evalReportId);
       if (!evaluated || evaluated.artifactDigest !== run.imported.artifactDigest || report.candidate.artifactDigest !== run.imported.artifactDigest || report.candidate.runId !== runId) {
@@ -2201,13 +2203,13 @@ export class ForgeService {
     };
   }
 
-  previewPromotion(runId: string, body: Record<string, unknown>): ReturnType<SelfForgePromoter['previewPromotion']> {
-    return this.promoter.previewPromotion(this.promotionRequest(runId, body));
+  async previewPromotion(runId: string, body: Record<string, unknown>): Promise<ReturnType<SelfForgePromoter['previewPromotion']>> {
+    return this.promoter.previewPromotion(await this.promotionRequest(runId, body));
   }
 
-  promote(runId: string, body: Record<string, unknown>): ReturnType<SelfForgePromoter['promote']> {
+  async promote(runId: string, body: Record<string, unknown>): Promise<ReturnType<SelfForgePromoter['promote']>> {
     const result = this.promoter.promote({
-      ...this.promotionRequest(runId, body),
+      ...(await this.promotionRequest(runId, body)),
       ...(isRecord(body.decisionReceipt) ? { decisionReceipt: body.decisionReceipt as unknown as DecisionReceipt } : {}),
       trustedPublicKeys: this.options.getTrustedSignerKeys(),
     });

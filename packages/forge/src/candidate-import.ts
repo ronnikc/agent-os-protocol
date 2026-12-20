@@ -379,7 +379,7 @@ export async function copyForgeImportFiles(
     }
     const artifactDigest = forgeImportDirectoryDigest(out);
     // The stored copy must hash to what was recorded while writing it.
-    const check = verifyForgeImportedArtifactSync(destDir, out);
+    const check = await verifyForgeImportedArtifact(destDir, out);
     if (!check.ok || (await computeDirectoryDigest(destDir)) !== artifactDigest) {
       throw importError(FORGE_IMPORT_SOURCE_CHANGED_CODE, `The stored copy does not match what was written: ${check.problems.join('; ')}`, 409);
     }
@@ -410,6 +410,38 @@ function hashFileSync(path: string): { sha256: string; size: number } {
   }
 }
 
+async function hashFile(path: string): Promise<{ sha256: string; size: number }> {
+  const fh = await open(path, fsConstants.O_RDONLY | O_NOFOLLOW);
+  try {
+    const st = await fh.stat();
+    if (!st.isFile()) throw new Error('not a regular file');
+    const hash = createHash('sha256');
+    const buf = Buffer.alloc(4 * 1024 * 1024);
+    let size = 0;
+    for (;;) {
+      const { bytesRead } = await fh.read(buf, 0, buf.length, null);
+      if (bytesRead <= 0) break;
+      size += bytesRead;
+      hash.update(buf.subarray(0, bytesRead));
+    }
+    return { sha256: hash.digest('hex'), size };
+  } finally {
+    await fh.close();
+  }
+}
+
+/**
+ * Asynchronous {@link verifyForgeImportedArtifactSync}: same checks, but the file reads yield to the
+ * event loop between chunks, so re-hashing a multi-GB adapter never stalls the Panel (Take Over, the
+ * kill switch and every other route keep answering while it runs). Every Panel path uses this one.
+ */
+export async function verifyForgeImportedArtifact(
+  dir: string,
+  files: readonly ForgeImportedFile[],
+): Promise<{ ok: boolean; problems: string[]; artifactDigest: string | null }> {
+  return verifyForgeImportedArtifactWith(dir, files, hashFile);
+}
+
 /**
  * Re-hashes a stored artifact directory against its import record: the exact same set of files,
  * sizes and SHA-256 digests, no symlinks or special files. Synchronous so promotion (a synchronous
@@ -419,6 +451,29 @@ export function verifyForgeImportedArtifactSync(
   dir: string,
   files: readonly ForgeImportedFile[],
 ): { ok: boolean; problems: string[]; artifactDigest: string | null } {
+  const res = verifyForgeImportedArtifactWith(dir, files, hashFileSync);
+  if (res instanceof Promise) throw new Error('unreachable: synchronous hasher returned a promise');
+  return res;
+}
+
+type ForgeImportVerifyResult = { ok: boolean; problems: string[]; artifactDigest: string | null };
+
+/** Shared verification: synchronous when `hasher` is, otherwise a promise. */
+function verifyForgeImportedArtifactWith(
+  dir: string,
+  files: readonly ForgeImportedFile[],
+  hasher: (path: string) => { sha256: string; size: number },
+): ForgeImportVerifyResult;
+function verifyForgeImportedArtifactWith(
+  dir: string,
+  files: readonly ForgeImportedFile[],
+  hasher: (path: string) => Promise<{ sha256: string; size: number }>,
+): Promise<ForgeImportVerifyResult>;
+function verifyForgeImportedArtifactWith(
+  dir: string,
+  files: readonly ForgeImportedFile[],
+  hasher: (path: string) => { sha256: string; size: number } | Promise<{ sha256: string; size: number }>,
+): ForgeImportVerifyResult | Promise<ForgeImportVerifyResult> {
   const problems: string[] = [];
   const found = new Map<string, string>();
   let root: string;
@@ -447,22 +502,49 @@ export function verifyForgeImportedArtifactSync(
   const expected = new Map(files.map((f) => [f.path, f]));
   for (const rel of found.keys()) if (!expected.has(rel)) problems.push(`${rel} was added`);
   const actual: ForgeImportedFile[] = [];
-  for (const f of files) {
-    const p = found.get(f.path);
-    if (!p) {
-      problems.push(`${f.path} is missing`);
+  const record = (f: ForgeImportedFile, h: { sha256: string; size: number }): void => {
+    if (h.size !== f.size) problems.push(`${f.path} size ${h.size} != recorded ${f.size}`);
+    else if (h.sha256 !== f.sha256) problems.push(`${f.path} sha256 ${h.sha256} != recorded ${f.sha256}`);
+    actual.push({ path: f.path, size: h.size, sha256: h.sha256 });
+  };
+  const unreadable = (f: ForgeImportedFile, err: unknown): void => {
+    problems.push(`${f.path} unreadable (${err instanceof Error ? err.message : String(err)})`);
+  };
+  const finish = (): ForgeImportVerifyResult => ({
+    ok: problems.length === 0,
+    problems,
+    artifactDigest: problems.length === 0 ? forgeImportDirectoryDigest(actual) : null,
+  });
+  const present = files.filter((f) => {
+    if (found.has(f.path)) return true;
+    problems.push(`${f.path} is missing`);
+    return false;
+  });
+  let pending: Promise<void> | null = null;
+  for (const f of present) {
+    const p = found.get(f.path)!;
+    if (pending) {
+      pending = pending.then(async () => {
+        try {
+          record(f, await hasher(p));
+        } catch (err) {
+          unreadable(f, err);
+        }
+      });
       continue;
     }
     try {
-      const h = hashFileSync(p);
-      if (h.size !== f.size) problems.push(`${f.path} size ${h.size} != recorded ${f.size}`);
-      else if (h.sha256 !== f.sha256) problems.push(`${f.path} sha256 ${h.sha256} != recorded ${f.sha256}`);
-      actual.push({ path: f.path, size: h.size, sha256: h.sha256 });
+      const h = hasher(p);
+      if (h instanceof Promise) {
+        pending = h.then((v) => record(f, v), (err) => unreadable(f, err));
+      } else {
+        record(f, h);
+      }
     } catch (err) {
-      problems.push(`${f.path} unreadable (${err instanceof Error ? err.message : String(err)})`);
+      unreadable(f, err);
     }
   }
-  return { ok: problems.length === 0, problems, artifactDigest: problems.length === 0 ? forgeImportDirectoryDigest(actual) : null };
+  return pending ? pending.then(finish) : finish();
 }
 
 // ---------------------------------------------------------------------------------------------

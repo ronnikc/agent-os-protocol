@@ -1115,7 +1115,7 @@ async function main(): Promise<void> {
       // Same state, default policy: an operator-attested evaluation cannot be promoted.
       const strict = new ForgeService({ stateDir, getTrustedSignerKeys: () => [APPROVER.pub] });
       assert.equal(strict.endpointPolicy, 'verified_required');
-      const strictPreview = strict.previewPromotion(state.runId!, promoteBody);
+      const strictPreview = await strict.previewPromotion(state.runId!, promoteBody);
       assert.equal(strictPreview.verdict.eligible, false);
       assert.ok(strictPreview.verdict.reasons.some((r) => r.code === 'ENDPOINT_NOT_VERIFIED'), JSON.stringify(strictPreview.verdict.reasons));
 
