@@ -1178,6 +1178,22 @@ pub fn read_git_index_gitlinks(index: &Path, hash_bytes: usize) -> Option<Vec<St
 }
 
 /// `.git` entries (top level and nested, up to the secret-scan depth, skipping dependency dirs).
+/// Host path of the `.git` entry of a gitlink named `link` in an index whose worktree is
+/// `worktree`. Index paths always use `/`; each component is joined separately so the result uses
+/// the platform separator and compares equal to scanned paths. The index is writable inside the
+/// sandbox, so a name that could leave the worktree (`..`, `.`, empty, a `\`, a drive `:` or NUL)
+/// is refused rather than joined.
+fn gitlink_git_entry(worktree: &Path, link: &str) -> Option<PathBuf> {
+    let mut out = worktree.to_path_buf();
+    for part in link.split('/') {
+        if part.is_empty() || part == "." || part == ".." || part.contains(['\\', ':', '\0']) {
+            return None;
+        }
+        out.push(part);
+    }
+    Some(out.join(".git"))
+}
+
 fn scan_git_entries(canonical_root: &Path, workspace_root: &str) -> Result<Vec<PathBuf>, String> {
     let mut git_entries: Vec<PathBuf> = Vec::new();
     let mut queue: Vec<(PathBuf, usize)> = vec![(PathBuf::new(), 0)];
@@ -1271,7 +1287,7 @@ pub fn collect_workspace_git_protection(workspace_root: &str) -> Result<GitProte
                 let host_wt = canonical_root.join(worktree.strip_prefix(&root).unwrap_or(&worktree));
                 let links = read_git_index_gitlinks(&host_git.join("index"), git_hash_bytes(&host_git)).unwrap_or_default();
                 for l in links.into_iter().take(MAX_GITLINKS_PER_INDEX) {
-                    let entry = host_wt.join(&l).join(".git");
+                    let Some(entry) = gitlink_git_entry(&host_wt, &l) else { continue };
                     if entry.starts_with(&canonical_root) && !queue.contains(&entry) {
                         queue.push(entry);
                         added = true;
@@ -1377,13 +1393,15 @@ pub fn audit_workspace_git_after_run(
         let gd = Path::new(git_dir);
         if let Some(links) = read_git_index_gitlinks(&gd.join("index"), git_hash_bytes(gd)) {
             for l in links.into_iter().take(MAX_GITLINKS_PER_INDEX) {
-                candidates.push(Path::new(worktree).join(l).join(".git"));
+                if let Some(entry) = gitlink_git_entry(Path::new(worktree), &l) {
+                    candidates.push(entry);
+                }
             }
         }
     }
     for c in candidates {
-        let shown = c.to_string_lossy().into_owned();
-        if !plan.git_entries.contains(&shown) && exists(&c) {
+        // Compare as paths, not strings: Windows accepts either separator.
+        if !plan.git_entries.iter().any(|e| Path::new(e) == c) && exists(&c) {
             quarantine(&c);
         }
     }
@@ -2806,6 +2824,21 @@ mod tests {
         assert!(!ws.join("planted/.git").exists() && !ws.join(".git/commondir").exists());
         assert!(ws.join("deep/a/b/c/d/lib/.git").exists() && ws.join("sub/.git").exists());
         assert_eq!(audit_workspace_git_after_run(ws.path(), &plan.git_plan).expect("audit"), Vec::<String>::new());
+
+        // The index is writable in the sandbox: a planted gitlink that climbs out of the worktree
+        // is ignored, so the audit never renames a sibling repository's `.git`.
+        let outside = TempWorkspace::new("git-outside");
+        outside.mkdir(".git");
+        let outside_name = outside.0.file_name().expect("name").to_string_lossy().into_owned();
+        let climb = format!("../{outside_name}");
+        write_git_index(&ws.join(".git/index"), 2, &[(0o160000, "deep/a/b/c/d/lib"), (0o160000, climb.as_str())]);
+        assert_eq!(audit_workspace_git_after_run(ws.path(), &plan.git_plan).expect("audit"), Vec::<String>::new());
+        assert!(outside.join(".git").exists(), "a sibling repository's .git is never touched");
+        let base = Path::new("wt");
+        assert_eq!(gitlink_git_entry(base, "a/b"), Some(base.join("a").join("b").join(".git")));
+        for bad in ["../x", "a/../b", "./a", "a//b", "", "a\\b", "C:/x", "a/b/"] {
+            assert_eq!(gitlink_git_entry(base, bad), None, "{bad:?} is refused");
+        }
 
         // A .git symlink could be swapped: refused. Symlinked metadata: that git dir read-only whole.
         #[cfg(unix)]

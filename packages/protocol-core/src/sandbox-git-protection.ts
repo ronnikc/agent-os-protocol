@@ -531,7 +531,8 @@ export function planWorkspaceGitProtection(
       if (!realGitDir) continue;
       const links = readGitIndexGitlinks(join(realGitDir, 'index'), gitHashBytes(realGitDir)) ?? [];
       for (const l of links.slice(0, MAX_GITLINKS_PER_INDEX)) {
-        const entry = join(repo.worktreeTop, ...l.split('/'), '.git');
+        const entry = gitlinkGitEntry(repo.worktreeTop, l);
+        if (!entry) continue;
         const anc = realAncestor(entry);
         if (!anc || !inRoot(anc) || queued.has(entry)) continue;
         queued.add(entry);
@@ -588,6 +589,18 @@ function gitHashBytes(gitDirReal: string): number {
     if (fmt) return fmt.value.toLowerCase() === 'sha256' ? 32 : 20;
   }
   return 20;
+}
+
+/**
+ * Host path of the `.git` entry of the gitlink `link` (an index path, always `/`-separated) in
+ * the worktree `worktreeTop`. The index is writable inside the sandbox, so a name that could leave
+ * the worktree (`..`, `.`, an empty component, a `\\`, a drive `:` or NUL) gives `null` rather than
+ * a path: `join` would resolve `..` and point the audit at a sibling repository.
+ */
+export function gitlinkGitEntry(worktreeTop: string, link: string): string | null {
+  const parts = link.split('/');
+  if (parts.some((p) => p === '' || p === '.' || p === '..' || /[\\:\0]/.test(p))) return null;
+  return join(worktreeTop, ...parts, '.git');
 }
 
 /**
@@ -725,7 +738,10 @@ export function auditWorkspaceGitAfterRun(
       if (exists(join(repo.gitDir, 'index'))) result.problems.push(`index of ${repo.gitDir} could not be parsed; its gitlinks were not audited`);
       continue;
     }
-    for (const l of links.slice(0, MAX_GITLINKS_PER_INDEX)) candidates.add(join(repo.worktreeTop, ...l.split('/'), '.git'));
+    for (const l of links.slice(0, MAX_GITLINKS_PER_INDEX)) {
+      const entry = gitlinkGitEntry(repo.worktreeTop, l);
+      if (entry) candidates.add(resolve(entry));
+    }
   }
   for (const c of candidates) {
     if (known.has(c) || !exists(c)) continue;

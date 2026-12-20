@@ -76,7 +76,9 @@ import { LocalWorkspaceToolExecutor, buildMacOsSeatbeltProfile, execConfinedProc
 import { CredentialIsolatingProxy, createNocaBackendFromEnv, createOsTerminalSandbox, planToolchainBinds, probeBwrapSandbox } from '@agent-os/local-sandbox';
 import {
   assertNoWindowsSecretFileAccess,
+  auditWorkspaceGitAfterRun,
   findWindowsSecretPathSegment,
+  gitlinkGitEntry,
   planWorkspaceGitProtection,
   readGitIndexGitlinks,
   redactGitConfigCredentials,
@@ -907,6 +909,36 @@ async function main(): Promise<void> {
         assert.match(optOut, /share-ok/, 'the outside-home prefix is still bound');
       });
     }
+
+    await check('Post-run git audit (all platforms): a gitlink planted in the writable index that climbs out of the worktree is ignored, so a sibling repository\'s .git is never renamed', async () => {
+      const base = join(tmpDir, 'gitlink-climb');
+      const root = join(base, 'ws');
+      const sibling = join(base, 'sibling');
+      mkdirSync(join(root, '.git', 'hooks'), { recursive: true });
+      mkdirSync(join(sibling, '.git'), { recursive: true });
+      writeFileSync(join(root, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+      const plan = planWorkspaceGitProtection(root, [], { gitDirMode: 'metadata', globalConfigFiles: [] });
+      assert.equal(plan.refusal, undefined, plan.refusal);
+      // Minimal v2 index: one gitlink entry (mode 160000) named `../sibling`, then a zero trailer.
+      const name = Buffer.from('../sibling');
+      const entry = Buffer.alloc((62 + name.length + 8) & ~7);
+      entry.writeUInt32BE(0o160000, 24);
+      entry.writeUInt16BE(name.length, 60);
+      name.copy(entry, 62);
+      const header = Buffer.alloc(12);
+      header.write('DIRC', 0, 'latin1');
+      header.writeUInt32BE(2, 4);
+      header.writeUInt32BE(1, 8);
+      writeFileSync(join(root, '.git', 'index'), Buffer.concat([header, entry, Buffer.alloc(20)]));
+      assert.deepEqual(readGitIndexGitlinks(join(root, '.git', 'index')), ['../sibling'], 'the planted gitlink is in the index');
+      const audit = auditWorkspaceGitAfterRun(plan, []);
+      assert.deepEqual(audit.quarantined, [], JSON.stringify(audit));
+      assert.ok(existsSync(join(sibling, '.git')), "the sibling repository's .git is untouched");
+      assert.equal(gitlinkGitEntry(root, 'a/b'), join(root, 'a', 'b', '.git'));
+      for (const bad of ['../x', 'a/../b', './a', 'a//b', '', 'a\\b', 'C:/x', 'a/b/']) {
+        assert.equal(gitlinkGitEntry(root, bad), null, `${JSON.stringify(bad)} is refused`);
+      }
+    });
 
     // -------------------------------------------------------------------- agent-runtime sandbox
     // `@agent-os/adapters` os-process-sandbox (LocalWorkspaceTools.run_shell, execConfinedProcess):
