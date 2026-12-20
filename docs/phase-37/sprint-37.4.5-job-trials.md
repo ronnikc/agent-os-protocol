@@ -3,7 +3,7 @@
 
 # Sprint 37.4.5 — Job Trials (`v5.5.0`)
 
-**Status:** In delivery (PRs 1–3). Inserted immediately before Sprint [37.5.0](sprint-37.5.0.md) (`v6.0.0`) without renumbering `37.5.0` or changing catalog counts (`141 × 141 × 31`).
+**Status:** Released (`v5.5.0` / PRs `#688`–`#693`). Inserted immediately before Sprint [37.5.0](sprint-37.5.0.md) (`v6.0.0`) without renumbering `37.5.0` or changing catalog counts (`141 × 141 × 31`).
 **Target Release:** `v5.5.0`
 **Catalog Milestone:** `141 × 141 × 31` (unchanged — no agents, skills, or presets added)
 

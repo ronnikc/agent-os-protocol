@@ -9,6 +9,39 @@
 
 export const NEWS_POSTS = [
   {
+    version: '5.5.0',
+    slug: 'v5.5.0',
+    date: '2026-12-20',
+    phase: 'Sprint 37.4.5 — Job Trials (Test Before Delegating), Governed Single-Dispatch Draft Reports & v5.4.0 Aftermath Hardening',
+    category: 'minor',
+    badge: 'Minor Release',
+    headline: 'Agent OS Protocol v5.5.0: Job Trials, Versioned Job Contracts, Governed Draft Report Delegation & Measured Windows Benchmarks',
+    summary:
+      'v5.5.0 delivers Sprint 37.4.5 of Phase 37 (#688–#693): lets owners test one real job on frozen inputs with deterministic comparators and eligibility-first selection ("Pause for review" whenever required checks fail or top candidates tie), inspect redacted deliverables and cost sources in Workbench Test this job, and prepare paused-by-default draft_report delegations executed once per occurrence through the governance pipeline with UTC scheduling, cumulative spend reservation/reconciliation, killed-worker recovery, and actionable Unified Approvals Inbox exceptions—while folding in v5.4.0 aftermath hardening (operator-gated elevated Workbench permissionMode and Forge imports, fail-closed non-root Forge rlimits, real macOS CI listener checks, and measured Windows 200-iteration Take Over benchmarks).',
+    whyItMatters:
+      'Before delegating recurring work—or publishing a capability as a reusable service in v5.6.0 and hiring specialists in v6.0.0—owners now get a canonically hashed JobDefinitionContract, honest measured evidence bound to exact revisions and budgets, and crash-safe single-dispatch governance.',
+    highlights: [
+      {
+        title: 'Versioned JobDefinitionContract & Eligibility-First Selection (#688, #691)',
+        body: 'Introduces JobDefinitionContract (schemaVersion 1.0) shared across v5.5.0, queued v5.6.0 services, and v6.0.0 hiring agreements, plus deterministic supplier-quote-comparison and release-readiness-snapshot comparators. runEvalReplayMatrix ranks eligible candidates strictly after required checks pass and returns pause_for_review on ties or zero eligible candidates. File replay, mock, example, cancelled, incomplete, and stale trials cannot authorize routing or delegation.',
+      },
+      {
+        title: 'Workbench "Test this job" & Feast-Bound Provider Execution (#689, #692)',
+        body: 'Adds apps/workbench-ui/src/views/JobTrials.tsx and hardened loopback-only /api/job-trials/* routes (hosted 403 before parseBody, workspace pinning, paired-operator consent). Local trials use loopback endpoints; remote trials require the matching Feast provider, registered endpoint, model, job-trial teacher role, redacted-snapshot permission, and available budget. Persists running trial IDs before inference with opt-in async POST, active cancellation, redacted deliverables, and evaluation-only regression cases.',
+      },
+      {
+        title: 'Governed Single-Dispatch Draft Report Delegation (#690, #693)',
+        body: 'Prepares paused-by-default draft_report delegations with explicit owner-selected spendCapUsd, maxToolTurns, and allowedTools (no fallback dollar amount). Each occurrence claims (delegation_id, occurrence_key) in SQLite, reserves cumulative spend before dispatch, invokes the measured winner on the original frozen input via ExecutionGovernancePipeline and BackgroundAgentRunner, reconciles returned cost, dispatches enabled UTC schedules for the active workspace, keeps killed workers in RECONCILIATION_REQUIRED without auto-redispatch, and surfaces actionable redacted exceptions in the Unified Approvals Inbox.',
+      },
+      {
+        title: 'v5.4.0 Aftermath Hardening & Real Multi-OS Verification (#689)',
+        body: 'Gates elevated Workbench permissionMode (!== supervised) and Forge candidate imports behind the paired operator factor, fails closed on non-root Forge rlimits unless AGENT_OS_FORGE_ALLOW_UNSAFE_NONROOT_RLIMITS=1 is set, adds the macos-port-check CI job testing real macOS listeners, and records real Windows 200-iteration Take Over benchmark measurements in docs/benchmarks.md. Catalog stays at 141 × 141 × 31.',
+      },
+    ],
+    verifyCmd: 'npm run verify-phase37-job-trials-replay && npm run verify-phase37-job-trials-panel && npm run verify-phase37-job-trials-delegation',
+    tags: ['v5.5.0', 'Job Trials', 'Evaluation', 'Workbench', 'Governance', 'Delegation', 'Approvals Inbox', 'Security'],
+  },
+  {
     version: '5.4.0',
     slug: 'v5.4.0',
     date: '2026-12-20',
