@@ -33,6 +33,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
   buildSupplierQuoteJobDefinition,
+  DEFAULT_SUPPLIER_QUOTE_INPUT,
   SUPPLIER_QUOTE_EXAMPLE_SUBMISSIONS,
 } from '@agent-os-protocol/protocol-core';
 import { createVerifiedProductionRescueEvidenceSource } from './job-trials-service.js';
@@ -179,8 +180,12 @@ async function startScriptedCandidateServer(): Promise<{
     req.on('end', () => {
       const parsed = JSON.parse(raw || '{}') as { model?: string };
       calls.push(parsed.model ?? 'unknown');
-      const submission =
-        parsed.model === 'model-b'
+      if (parsed.model === 'slow') return; // held until the client cancels
+      if (parsed.model === 'offline') { res.writeHead(503); res.end(); return; }
+      if (parsed.model === 'bay') assert.equal(req.url, '/team/model/v1/chat/completions');
+      const submission = parsed.model === 'bay'
+        ? { ...SUPPLIER_QUOTE_EXAMPLE_SUBMISSIONS.candidateB, choice: 'Bay', sums: [52500, 53500, 52000] }
+        : parsed.model === 'model-b'
           ? SUPPLIER_QUOTE_EXAMPLE_SUBMISSIONS.candidateB
           : SUPPLIER_QUOTE_EXAMPLE_SUBMISSIONS.candidateA;
       res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -389,6 +394,9 @@ async function main(): Promise<void> {
       const got = await reqJson(panel, 'GET', `/api/job-trials/runs/${trialId}`, undefined, { paired: false });
       assert.equal(got.status, 200);
       assert.equal(got.json.trial.selection.winner.label, 'Candidate B');
+      const measured = got.json.trial.selection.candidates.find((c: { model: string }) => c.model === 'model-b');
+      assert.equal(measured.actualOutput.choice, 'Pine');
+      assert.equal(measured.candidateRevision, 'v1');
 
       const cancelled = await reqJson(panel, 'POST', `/api/job-trials/runs/${trialId}/cancel`, {});
       assert.equal(cancelled.status, 200);
@@ -397,6 +405,53 @@ async function main(): Promise<void> {
       assert.equal(cancelled.json.trial.selection.winner, null);
       const proposal = await reqJson(panel, 'POST', `/api/job-trials/runs/${trialId}/propose-routing`, { taskCategory: 'procurement' });
       assert.equal(proposal.status, 409);
+    });
+
+    await check('Owner input, prefixed endpoints, incomplete runs and live cancellation', async () => {
+      const input = structuredClone(DEFAULT_SUPPLIER_QUOTE_INPUT);
+      input.quotes[1].freightCents = 4500;
+      const candidate = (model: string) => ({ model, provider: 'local', baseUrl: candidateSrv.baseUrl + '/team/model/v1' });
+      const run = (models: string[], background = false) => reqJson(panel!, 'POST', '/api/job-trials/runs', {
+        comparatorId: 'supplier-quote-comparison', candidates: models.map(candidate), input, background,
+      });
+      const changed = await run(['bay']);
+      assert.equal(changed.json.trial.selection.winner.model, 'bay');
+      assert.equal(changed.json.trial.selection.candidates[0].actualOutput.choice, 'Bay');
+      const incomplete = await run(['bay', 'offline']);
+      assert.equal(incomplete.json.trial.status, 'incomplete');
+      assert.equal(incomplete.json.trial.selection.qualifiesForRouting, false);
+      const pending = await run(['slow', 'never'], true);
+      assert.equal(pending.status, 202);
+      assert.equal(pending.json.trial.status, 'running');
+      const path = `/api/job-trials/runs/${pending.json.trial.trialId}`;
+      const cancelled = await reqJson(panel!, 'POST', path + '/cancel', {});
+      assert.equal(cancelled.json.trial.status, 'cancelled');
+      assert.equal((await reqJson(panel!, 'GET', path)).json.trial.status, 'cancelled');
+      assert.ok(!candidateSrv.calls.includes('never'));
+    });
+
+    await check('Configured provider runs through the planner and combined reservations are checked first', async () => {
+      let calls = 0;
+      const service = new JobTrialsService({
+        stateFile: join(tmp, 'planned.json'),
+        planFrontier: async (_ws, c, prompt) => {
+          assert.equal(c.provider, 'openai-compatible');
+          assert.ok(prompt.includes('SKU-42'));
+          return { reservedUsd: 0.06, remainingUsd: 0.1, execute: async () => {
+            calls++;
+            return { costUsd: 0.04, costSource: 'reconciled', observedActions: [],
+              content: JSON.stringify(SUPPLIER_QUOTE_EXAMPLE_SUBMISSIONS.candidateB) };
+          } };
+        },
+      });
+      const candidate = { provider: 'openai-compatible', model: 'model-b', baseUrl: 'https://provider.example/v1' };
+      const params = { workspaceDir: tmp, comparatorId: 'supplier-quote-comparison' as const };
+      await assert.rejects(service.runMeasuredTrial({ ...params, candidates: [candidate, candidate] }), /Combined/);
+      assert.equal(calls, 0);
+      const one = await service.runMeasuredTrial({ ...params, candidates: [candidate] });
+      assert.equal(one.totalCostUsd, 0.04);
+      assert.equal(one.selection.winner?.model, 'model-b');
+      assert.equal(calls, 1);
     });
 
     await check('Distillation evidence source admits only genuine production rescues and blocks Job Trial digests', () => {

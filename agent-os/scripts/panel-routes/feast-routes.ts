@@ -629,11 +629,66 @@ function frontierPreflight(providerId: string, env: NodeJS.ProcessEnv): void {
   }
 }
 
+// The provider config, policy, price floor and ledger are shared with Feast.
+// Trial outputs are intentionally never registered as training artifacts.
+export function createTrialFrontierPlanner(runtime: FeastRuntime, env: NodeJS.ProcessEnv = process.env):
+  import('../job-trials-service.js').JobTrialFrontierPlanner {
+  return async (workspace, candidate, prompt) => {
+    const { provider, model } = candidate;
+    const router = runtime.router;
+    const policy = router.getRoutingPolicy(workspace);
+    const base = (url: string) => new URL(url).href.replace(/\/+$/, '');
+    if (!policy || !isFeastWorkspaceManaged(runtime, workspace) ||
+        !isFeastFrontierProviderId(provider) || !policy.permittedDestinations.includes(provider) ||
+        base(candidate.baseUrl) !== base(frontierBaseUrl(provider, env)) ||
+        !policy.frontierTeacherRoles.includes('job-trial') || policy.frontierModels?.[provider] !== model) {
+      throw new Error('Configure a matching Feast provider, endpoint, model and job-trial teacher role.');
+    }
+    frontierPreflight(provider, env);
+    const machines = await feastFrontierAgentsFor(runtime, workspace, { env });
+    const input = {
+      workspaceId: workspace, role: 'job-trial', inputClass: 'redacted-snapshot', retriesSoFar: 0,
+      preferredFrontierProvider: provider, frontierModel: model,
+      estimatedCostUsd: candidate.estimatedCostPerRunUsd ?? 0, // Feast enforces the priced token floor.
+      promptTokens: feastEstimateTokens(prompt) + 50, maxOutputTokens: FEAST_FRONTIER_MAX_OUTPUT_TOKENS,
+    };
+    const preview = router.routeTask(input, { machines });
+    const costPolicy = router.policyRegistry.getCostPolicy(policy.costPolicyId);
+    if (preview.action !== 'frontier' || preview.providerId !== provider || preview.model !== model ||
+        preview.reservedCostUsd === undefined || !costPolicy) throw new Error(preview.reason);
+    const reservedUsd = preview.reservedCostUsd;
+    return {
+      reservedUsd,
+      remainingUsd: Math.min(policy.remainingBudgetUsd, costPolicy.perDayCapUsd - router.getDaySpendUsd(workspace)),
+      execute: async (signal) => {
+        signal.throwIfAborted();
+        const current = router.getRoutingPolicy(workspace);
+        if (current?.frontierModels?.[provider] !== model || base(candidate.baseUrl) !== base(frontierBaseUrl(provider, env))) {
+          throw new Error('Provider binding changed.');
+        }
+        frontierPreflight(provider, env);
+        const { decision, result } = await router.dispatchWithGate<Awaited<ReturnType<typeof callFrontier>>>(input, {
+          invokeFrontier: (d) => {
+            if (d.providerId !== provider || d.model !== model || d.reservedCostUsd !== reservedUsd) throw new Error('Plan changed.');
+            return callFrontier(d, prompt, env, signal);
+          },
+          usage: (r) => r.usage,
+        }, { machines });
+        if (!result || !decision.dispatchId) throw new Error(decision.reason);
+        const ledger = router.getDispatchRecord(decision.dispatchId);
+        return { content: result.content, costUsd: ledger?.actualCostUsd ?? reservedUsd,
+          costSource: ledger?.costBasis === 'reported-usage' ? 'reconciled' : 'estimated', observedActions: [] };
+      },
+    };
+  };
+}
+
 /** One real completion through a fresh provider instance (BYOK key read from the local env). */
 async function callFrontier(
   decision: FeastRouteDecision,
   prompt: string,
   env: NodeJS.ProcessEnv,
+  trialSignal?: AbortSignal,
 ): Promise<{ content: string; usage?: { inputTokens?: number; outputTokens?: number } }> {
   const providerId = decision.providerId as FeastFrontierProviderId;
   const fetchNoRedirect: typeof fetch = (input, init) => globalThis.fetch(input, { ...init, redirect: 'error' });
@@ -650,11 +705,11 @@ async function callFrontier(
   await provider.configure(cfg);
   const result = await provider.complete({
     messages: [
-      { role: 'system', content: FRONTIER_SYSTEM_PROMPT },
+      { role: 'system', content: trialSignal ? 'Return JSON only. Never perform actions.' : FRONTIER_SYSTEM_PROMPT },
       { role: 'user', content: prompt },
     ],
     maxOutputTokens: FEAST_FRONTIER_MAX_OUTPUT_TOKENS,
-    signal: AbortSignal.timeout(FRONTIER_TIMEOUT_MS),
+    signal: trialSignal ?? AbortSignal.timeout(FRONTIER_TIMEOUT_MS),
   });
   if (typeof result?.content !== 'string' || !result.content.trim()) throw new Error(`${providerId} returned an empty completion.`);
   return { content: result.content, ...(result.usage ? { usage: result.usage } : {}) };

@@ -10,6 +10,7 @@ import {
   extractErrorMessage,
   listJobTrialDelegations,
   listJobTrialRuns,
+  getJobTrialRun,
   pauseJobTrialDelegation,
   preflightJobTrial,
   runMeasuredJobTrial,
@@ -56,15 +57,17 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
   const [candBLabel, setCandBLabel] = useState('Candidate B');
   const [candBBaseUrl, setCandBBaseUrl] = useState('');
   const [candBModel, setCandBModel] = useState('');
-  const [savingsPerReport, setSavingsPerReport] = useState('0.08');
+  const [snapshotText, setSnapshotText] = useState<string | null>(null);
+  const [chosenTools, setChosenTools] = useState<string[]>([]);
+  const [savingsPerReport, setSavingsPerReport] = useState('');
   const [preflight, setPreflight] = useState<JobTrialPreflightView | null>(null);
   const [runningMeasured, setRunningMeasured] = useState(false);
   const [activeMeasured, setActiveMeasured] = useState<JobTrialRunRecordView | null>(null);
   const [history, setHistory] = useState<JobTrialRunRecordView[]>([]);
   const [delegations, setDelegations] = useState<JobTrialDelegationView[]>([]);
   const [exceptions, setExceptions] = useState<JobTrialExceptionView[]>([]);
-  const [delegationBudget, setDelegationBudget] = useState('0.50');
-  const [delegationTurns, setDelegationTurns] = useState('6');
+  const [delegationBudget, setDelegationBudget] = useState('');
+  const [delegationTurns, setDelegationTurns] = useState('');
   const [delegationCron, setDelegationCron] = useState('0 9 * * 1');
   const [regressionNotice, setRegressionNotice] = useState<string | null>(null);
 
@@ -105,6 +108,33 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
     void refreshHistory();
   }, [refreshHistory]);
 
+  const snapshot = snapshotText ?? JSON.stringify(example?.input ?? {}, null, 2);
+  const pendingId = activeMeasured?.status === 'running' ? activeMeasured.trialId : undefined;
+  useEffect(() => {
+    if (!pendingId) return;
+    let disposed = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      try {
+        const { trial } = await getJobTrialRun(pendingId);
+        if (disposed) return;
+        if (trial.status !== 'running') {
+          setActiveMeasured((current) => current?.trialId === pendingId && current.status === 'running' ? trial : current);
+          void refreshHistory();
+          return;
+        }
+      } catch {
+        // Retry a transient Panel disconnect. Never repeat the measured POST.
+      }
+      if (!disposed) timer = setTimeout(poll, 750);
+    };
+    timer = setTimeout(poll, 500);
+    return () => { disposed = true; clearTimeout(timer); };
+  }, [pendingId, refreshHistory]);
+
+  useEffect(() => { setChosenTools([]); }, [activeMeasured?.trialId]);
+  useEffect(() => { setPreflight(null); }, [snapshot, candAModel, candBModel, candABaseUrl, candBBaseUrl, savingsPerReport, requireDeliveryTimes]);
+
   const buildCandidates = (): JobTrialCandidateConfigInput[] => {
     const list: JobTrialCandidateConfigInput[] = [];
     if (candABaseUrl.trim() && candAModel.trim()) {
@@ -133,6 +163,7 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
       const res = await preflightJobTrial({
         comparatorId,
         requireDeliveryTimes,
+        input: JSON.parse(snapshot),
         candidates: buildCandidates(),
         savingsPerAcceptedReportUsd: Number.isFinite(parsedSavings) ? parsedSavings : null,
       });
@@ -145,18 +176,21 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
 
   const handleRunMeasured = async () => {
     onError?.(null);
+    setActiveMeasured(null);
     setRunningMeasured(true);
     setRegressionNotice(null);
     const parsedSavings = Number.parseFloat(savingsPerReport);
     try {
       const res = await runMeasuredJobTrial({
+        background: true,
         comparatorId,
         requireDeliveryTimes,
+        input: JSON.parse(snapshot),
         candidates: buildCandidates(),
         savingsPerAcceptedReportUsd: Number.isFinite(parsedSavings) ? parsedSavings : null,
       });
       setActiveMeasured(res.trial);
-      onStatus?.(`Measured trial ${res.trial.trialId} finished: ${res.trial.selection.decision}`);
+      onStatus?.(`Measured trial ${res.trial.trialId} is ${res.trial.status}.`);
       await refreshHistory();
     } catch (err) {
       onError?.(`Measured trial failed: ${extractErrorMessage(err)}`);
@@ -166,10 +200,11 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
   };
 
   const handleCancel = async () => {
-    if (!activeMeasured) return;
+    if (activeMeasured?.status !== 'running') return;
     try {
       const res = await cancelJobTrialRun(activeMeasured.trialId);
       setActiveMeasured(res.trial);
+      await refreshHistory();
       onStatus?.(`Cancelled trial ${res.trial.trialId}.`);
     } catch (err) {
       onError?.(`Cancel failed: ${extractErrorMessage(err)}`);
@@ -187,15 +222,20 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
   };
 
   const handlePrepareDelegation = async (trialId: string) => {
-    const budget = Number.parseFloat(delegationBudget);
-    const turns = Number.parseInt(delegationTurns, 10);
+    const budget = Number(delegationBudget);
+    const turns = Number(delegationTurns);
+    if (!delegationBudget.trim() || !Number.isFinite(budget) || budget < 0 ||
+        !Number.isSafeInteger(turns) || turns < 1 || turns > 200 || !chosenTools.length || !delegationCron.trim()) {
+      onError?.('Enter a non-negative spend cap, 1 to 200 tool turns and a schedule. Select permitted tools.');
+      return;
+    }
     try {
       const res = await createJobTrialDelegation({
         trialId,
-        cronExpression: delegationCron.trim() || '0 9 * * 1',
-        spendCapUsd: Number.isFinite(budget) ? budget : NaN,
-        maxToolTurns: Number.isFinite(turns) ? turns : 0,
-        allowedTools: ['read_file', 'calculate_totals'],
+        cronExpression: delegationCron.trim(),
+        spendCapUsd: budget,
+        maxToolTurns: turns,
+        allowedTools: chosenTools,
       });
       onStatus?.(`Prepared paused draft report delegation ${res.delegation.delegationId} (disabled by default).`);
       await refreshHistory();
@@ -255,6 +295,7 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
             <select
               value={comparatorId}
               onChange={(e) => {
+                setSnapshotText(null);
                 setComparatorId(e.target.value as JobTrialComparatorId);
                 setRequireDeliveryTimes(false);
                 setUseRevisedA(false);
@@ -525,6 +566,13 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
           <span className="wb-muted font-mono text-[10px]">Operator-gated</span>
         </div>
 
+        <label className="mt-3 block text-xs">
+          Input for the measured trial · Edit this JSON or use the example. Use null for missing freight.
+          <textarea className="wb-panel mt-1 w-full rounded border p-2 font-mono" rows={7}
+            value={snapshot} onChange={(e) => setSnapshotText(e.target.value)} />
+        </label>
+        <button type="button" className="wb-btn" onClick={() => setSnapshotText(null)}>Restore example input</button>
+        <p className="wb-muted mt-2 text-xs">Use a loopback model or the exact OpenAI-compatible endpoint and model configured in Feast for the job-trial role and redacted-snapshot input class.</p>
         <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
           <div className="wb-panel-alt space-y-2 rounded-lg border p-3">
             <div className="text-xs font-semibold">Candidate 1</div>
@@ -586,13 +634,13 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
               className="wb-panel-alt w-36 rounded border px-2 py-1 font-mono text-xs"
             />
           </label>
-          <button type="button" className="wb-btn" disabled={runningMeasured} onClick={() => void handlePreflight()}>
+          <button type="button" className="wb-btn" disabled={runningMeasured || !!pendingId || loadingExample} onClick={() => void handlePreflight()}>
             Check Policy &amp; Cost
           </button>
-          <button type="button" className="wb-btn wb-btn-accent" disabled={runningMeasured} onClick={() => void handleRunMeasured()}>
-            {runningMeasured ? 'Running…' : 'Run measured trial'}
+          <button type="button" className="wb-btn wb-btn-accent" disabled={runningMeasured || !!pendingId || loadingExample} onClick={() => void handleRunMeasured()}>
+            {runningMeasured || pendingId ? 'Running…' : 'Run measured trial'}
           </button>
-          {runningMeasured && activeMeasured && (
+          {pendingId && (
             <button type="button" className="wb-btn" onClick={() => void handleCancel()}>
               Cancel
             </button>
@@ -626,12 +674,24 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
               <button
                 type="button"
                 className="wb-btn"
+                disabled={!!pendingId}
                 onClick={() => void handleSaveRegression(activeMeasured.trialId)}
               >
                 Save as a regression case
               </button>
             </div>
             <p className="wb-muted mt-1">{activeMeasured.selection.rationale}</p>
+            <details className="mt-2"><summary>Frozen input · {activeMeasured.contract.title} · {activeMeasured.contract.revision}</summary>
+              <pre className="overflow-auto">{JSON.stringify(activeMeasured.redactedInputPreview, null, 2)}</pre>
+            </details>
+            {activeMeasured.selection.candidates.map((c) => (
+              <details key={c.candidateId} className="mt-2 rounded border p-2">
+                <summary>{c.label} · {c.model} · {c.candidateRevision} · {c.checksPassed}/{c.checksTotal} checks · {c.elapsedMs} ms · {c.costUsd === null ? 'unknown cost' : `$${c.costUsd} (${c.costSource})`}</summary>
+                <p>{c.summaryNote}</p>
+                <pre className="my-2 max-h-64 overflow-auto">{JSON.stringify(c.actualOutput, null, 2)}</pre>
+                {c.checks.map((check) => <p key={check.id}>{check.passed ? 'Pass' : 'Fail'} {check.required ? '(required)' : ''} · {check.label} · {check.detail}</p>)}
+              </details>
+            ))}
             <p className="wb-muted mt-1 font-mono text-[10px]">
               externalWrites={activeMeasured.externalWritesPerformed} · walletOps={activeMeasured.walletOperationsPerformed} · trainingRecords={activeMeasured.trainingRecordsCreated}
             </p>
@@ -651,17 +711,12 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
               {history.slice(0, 5).map((r) => (
                 <div key={r.trialId} className="wb-panel-alt flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs">
                   <span className="font-mono">{r.trialId}</span>
-                  <span>{r.comparatorId}</span>
+                  <span>{r.comparatorId} · {r.status}</span>
                   <span>{r.selection.decision}{r.selection.stale ? ' (stale)' : ''}</span>
                   <div className="flex items-center gap-2">
-                    <button type="button" className="underline" style={{ color: 'var(--wb-accent)' }} onClick={() => setActiveMeasured(r)}>
+                    <button type="button" className="underline" style={{ color: 'var(--wb-accent)' }} disabled={runningMeasured || !!pendingId} onClick={() => setActiveMeasured(r)}>
                       Inspect
                     </button>
-                    {r.executionMode === 'measured' && r.selection.decision === 'recommend' && !r.selection.stale && (
-                      <button type="button" className="wb-btn" onClick={() => void handlePrepareDelegation(r.trialId)}>
-                        Prepare draft report
-                      </button>
-                    )}
                   </div>
                 </div>
               ))}
@@ -691,6 +746,16 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
               <input type="text" value={delegationCron} onChange={(e) => setDelegationCron(e.target.value)} className="wb-panel w-32 rounded border px-2 py-1 font-mono text-xs" />
             </label>
           </div>
+          {activeMeasured?.status === 'completed' && activeMeasured.selection.qualifiesForRouting ? (
+            <div className="flex flex-wrap items-center gap-3 text-xs">
+              <strong>{activeMeasured.trialId} · {activeMeasured.selection.winner?.model}</strong>
+              {activeMeasured.contract.allowedTools.map((tool) => (
+                <label key={tool}><input type="checkbox" checked={chosenTools.includes(tool)}
+                  onChange={(e) => setChosenTools(e.target.checked ? [...chosenTools, tool] : chosenTools.filter((t) => t !== tool))} /> {tool}</label>
+              ))}
+              <button type="button" className="wb-btn" onClick={() => void handlePrepareDelegation(activeMeasured.trialId)}>Prepare draft report</button>
+            </div>
+          ) : <p className="wb-muted text-xs">Inspect a completed measured trial with a current winner to select tools and prepare a report.</p>}
           {delegations.length > 0 && (
             <div className="space-y-1.5">
               {delegations.map((d) => (
