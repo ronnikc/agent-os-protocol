@@ -19,7 +19,7 @@ import type {
   RecoverablePublication,
   WorkbenchThreadSummary,
   WorkspaceInfo,
-} from './api';
+} from './api.js';
 
 export const ACTIVE_WORKSPACE_ID = 'active-workspace';
 
