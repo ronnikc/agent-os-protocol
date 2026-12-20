@@ -3,6 +3,12 @@
 
 # Sprint 37.3.0 — NOCA-Grade Zero-Credential Isolation & 3-Controller Computer-Use (`v5.3.0` / `AO-37C`)
 
+**Phase:** 37
+
+**Created:** 2026-12-20 (follow-up contract)
+
+**Priority:** Preserve shipped behavior
+
 **Status:** Shipped in v5.3.0 (#677, #678, #679, #680 — hardware/driver follow-ups tracked below)
 **Target Release:** `v5.3.0`
 **Catalog Milestone:** `138 × 138 × 29` → `139 × 139 × 30`
@@ -101,3 +107,11 @@ Shipped in PRs #677, #678 and #679 plus the review-fix PR.
 - **Available controls did not match the running backend**: **fixed.** `GET /api/controllers/capabilities` and `GET /api/controllers/session/:id/capabilities` return the `agent-os-controller-capabilities/v1` descriptor (each controller `live`, `simulated`, `recording-only` or `unavailable`, with a reason, and every action `enabled` or disabled with a reason). The Live Viewport shows the kind before the first action and disables what the backend cannot do; unknown capability is treated as disabled. The CDP driver's `type` and `select` are real, and `assert` accepts optional `text` (`BROWSER_ASSERTION_FAILED`).
 - **The Take Over benchmark could time an idle controller**: **fixed.** `benchmark-takeover` sends only valid actions, starts the timer at a driver-entry signal, fails on any unexpected dispatch error, asserts the interruption in every iteration and records local suspension, last permitted dispatch and remote acknowledgement separately. The earlier numbers are withdrawn; a headless Linux container run replaces them, and the named Windows host still has to be re-measured by the maintainer ([Benchmarks](../benchmarks.md#controller-take-over-latency-npm-run-benchmark-takeover)). `npm run verify-phase37-controller-capabilities` runs `benchmark-takeover --validate` in CI.
 - Still open: terminal Take Over under concurrent dispatch load waits behind the synchronous per-command sandbox planning (p95 66 ms, tail up to 635 ms in one run); NOCA has no remote Take Over; the computer row needs a host with a graphical session.
+
+## Work Breakdown for release regression
+
+Repeat controller qualification and the loaded Windows benchmark in 37.6.11. Retest denial, handback and migration during 37.8.0–37.8.2. See the [execution order](execution.md).
+
+## Risk Assessment for follow-up work
+
+A late action can outlive its grant. Disable dispatch on uncertain ownership and require explicit handback.

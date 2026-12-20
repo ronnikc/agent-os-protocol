@@ -3,6 +3,12 @@
 
 # Sprint 37.2.0 — Agent OS Forge: Local LLM Harness, Multi-Source Dataset Forge, Model Tuning & SelfForge Loop (`v5.2.0` / `AO-37B`)
 
+**Phase:** 37
+
+**Created:** 2026-12-20 (follow-up contract)
+
+**Priority:** Preserve shipped behavior
+
 **Status:** Shipped in v5.2.0 (#672, #673, #674, #675 — hardware evidence & listed follow-ups tracked below)
 **Target Release:** `v5.2.0`
 **Catalog Milestone:** `135 × 135 × 28` → `138 × 138 × 29`
@@ -121,6 +127,14 @@ Make local LLMs genuinely reliable as coding and domain specialists on consumer 
 | Item | Classification | Action |
 |---|---|---|
 | Multi-machine Frontier-Teacher → Local-Student Lobby distillation | Deferred improvement | Sub-sprint 37.4.0 (`AO-37D`) |
-| Publishing signed Model Provenance Cards to `/marketplace/` | Deferred improvement | Sub-sprint 37.5.0 (`AO-37E`) |
+| Publishing signed Model Provenance Cards to `/marketplace/` | Deferred improvement | Sub-sprint 37.7.6 (`AO-37G`) after local card support in 37.5.0 |
 | Bundling PyTorch/CUDA/ROCm wheels inside the Tauri binary | Scope boundary | Kept strictly in optional user-side `uv` venv to preserve lean cross-platform Tauri installers |
 | Vendoring AGPL-3.0 Unsloth Studio UI | Scope boundary | Preserves Agent OS Protocol's 100% Apache-2.0 license boundary |
+
+## Work Breakdown for release regression
+
+Run 37.6.0–37.6.4 on approved local inputs, then close the hardware matrix in 37.6.9. Use the exact served generation again in 37.7.6. See the [execution order](execution.md).
+
+## Risk Assessment for follow-up work
+
+A trained model may differ from the served model. Requalify the final bytes and preserve the previous generation for rollback.

@@ -3,6 +3,12 @@
 
 # Sprint 37.1.0 — Desktop Workbench Renaissance & Feature Maturation (`v5.1.0` / `AO-37A`)
 
+**Phase:** 37
+
+**Created:** 2026-12-20 (follow-up contract)
+
+**Priority:** Preserve shipped behavior
+
 **Status:** Delivered in `v5.1.0` (PRs #666–#668, #670; legacy `/` default preserved pending installed offline desktop verification; pipe-backed scoped shell sessions shipped in place of native `xterm.js` PTY — native `xterm.js` PTY & p95 latency evidence tracked as follow-up)
 **Target Release:** `v5.1.0`
 **Catalog Milestone:** `134 × 134 × 28` → `135 × 135 × 28`
@@ -93,3 +99,11 @@ The independent review of `v5.1.0`–`v5.3.0` found three Workbench issues. All 
 Verified by `verify-phase37-workbench-recovery` (9 checks): it boots the real Panel, creates one thread per mode across a hard restart, checks that a change in dedicated thread A is absent from B and from the shared workspace, and SIGKILLs the Panel once after the push and once after remote PR creation, expecting the original branch, one commit and one PR. The routes above follow the C.1 conventions (strict bodies, loopback guard, hosted `403`); see the [Sprint 37.4.0 C.1 trace](sprint-37.4.0.md#c1-api-contract-trace).
 
 Still open from this sprint's release evidence: the installed offline desktop checks on Windows, macOS and Linux and the 500-message UI measurements, so the legacy Panel stays the default (see [Remaining acceptance evidence](README.md#remaining-acceptance-evidence)). The recovery UI is checked through compiled-bundle markers and its pure helpers, not a browser-driven test.
+
+## Work Breakdown for release regression
+
+Repeat the installed offline and publish-once cases in 37.6.0 and 37.6.10. Record the migration and performance results in 37.8.0 and 37.8.2. See the [execution order](execution.md).
+
+## Risk Assessment for follow-up work
+
+An installation can depend on source paths that are absent on a new computer. Keep the legacy recovery interface until the clean build passes.

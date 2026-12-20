@@ -3,7 +3,7 @@
 
 # Phase 37 — Technical Architecture Specification
 
-This specification defines the end-to-end architecture for **Agent OS Protocol `v5.1.0` → `v6.0.0` (`AO-37A` – `AO-37E`)**. All components preserve Agent OS Protocol's core invariants: **Apache-2.0 project code with reviewed dependencies**, **zero custody of user keys**, **fail-closed `DecisionReceipt` governance**, **loopback-only local model SSRF protection**, and **zero proprietary data leakage**.
+This specification defines the end-to-end architecture for **Agent OS Protocol `v5.1.0` → `v6.0.0` (`AO-37A` – `AO-37H`)**. All components preserve Agent OS Protocol's core invariants: **Apache-2.0 project code with reviewed dependencies**, **zero custody of user keys**, **fail-closed `DecisionReceipt` governance**, **loopback-only local model SSRF protection**, and **zero proprietary data leakage**.
 
 ---
 
@@ -149,8 +149,32 @@ Modeled on NVIDIA NOCA's 3-tier isolation architecture:
 
 ---
 
-## 8. Autonomous Agent Labor Market & Model Provenance (`AO-37E` / `v6.0.0`)
+## 8. Autonomous Agent Labor Market & Model Provenance (`AO-37E` / `v5.7.0` foundations)
 
 - **Agent Labor Market Coordinator (`packages/concordium-commerce/src/agent-labor-market.ts`)** checks identity and reputation, applies the current owner-signed Spend Control policy and reserves obligations before hiring. Browse-only stays the default. Hard-limit violations deny. Only eligible in-policy orders can request approval. Separate payment confirmation, fulfillment, independent acceptance and escrow disposition.
-- **Recovery profile** follows the [parallel work boundary](README.md). Keep `#647` independent. Pin the chosen adapter and run the [37.5 acceptance cases](sprint-37.5.0.md) before enabling a rail.
+- **Recovery profile** follows the [parallel work boundary](README.md). Keep `#647` independent. Pin the chosen adapter and run the [37.5 acceptance cases](sprint-37.5.0.md) and [37.7.5 evidence](sprint-37.7.5.md) before enabling a rail.
 - **Local Model Provenance Cards (`packages/forge/src/model-provenance-card.ts`)** derive an opt-in, hybrid-signed (`Ed25519` + `ML-DSA-65`) public summary from the private `5.2` manifest. Include the permitted artifact reference, evaluation scope and results. Keep private paths, source content, prompts and private dataset fingerprints local.
+
+## 9. Learning and job contracts (AO-37F, v5.8.0)
+
+The following are target contracts. Reuse existing stores and migrate additively. Never rewrite a signed record or recompute a historical digest under new semantics.
+
+| Boundary | Immutable binding | On change or failure |
+|---|---|---|
+| Verified task → lesson | Workspace, source revision, observed outcome, correction, reviewer, reuse purpose and grant | Quarantine unverified data. Dismissal leaves the current skill intact. |
+| Lesson → training batch | Rights snapshot, lineage, exclusions, evaluation split, base, recipe, toolchain, destination | Revalidate before use. Withdrawing rights freezes descendants pending review. |
+| Training → serving | Original package, output bytes, tokenizer, runtime profile, actual loaded artifact, blind report | Requalify after conversion. Switch only the selected agent after approval and probe. |
+| Definition → trial | Canonical definition and evaluator revisions, skill, tools, destination, model and frozen cases | Any semantic change invalidates eligibility. Retain v1.0 compatibility. |
+| Trial → service | Authenticated owner, exact measured winner, fresh target probe, revision, allowed tools and budget | Stage immutably, promote atomically, pin admitted work. Rollback affects new calls. |
+
+Agent recall and skill updates have their own version history. Model training is a separate, opt-in path. Use [the four-condition evaluation](windows-learning-acceptance.md#how-to-tell-whether-the-model-learned) to attribute a change. Raw private inputs never leave their authorized environment.
+
+## 10. Two-device operation and settlement (AO-37G, v5.9.0)
+
+Separate the operator Panel, the named caller origin, discovery and listing, and the isolated signer. Keep model connections local. A caller grant permits only the bound service and actions. It conveys no workspace authority, publication, training right or spending grant. Require independent authority at each transition.
+
+Resolve the listing, executable revision, terms and provider fingerprint before admitting an order. Store purchase, invocation, delivery and disposition IDs separately. Use atomic durable claims with payload digests and observed outcomes across processes. Late results belong to the original revision. A lost response triggers lookup. Uncertain payment retains the reservation. Confirmed payment with uncertain delivery pauses fulfillment. No unverified state may authorize payment, automatic replay or escrow release. See [paid invocation](sprint-37.7.3.md) and [recovery](sprint-37.7.5.md).
+
+## 11. Major release boundary (AO-37H, v6.0.0)
+
+Carry forward compatibility fixtures, authority decisions and redacted evidence across the upgrade. Separate local data recovery from reconciliation of external effects. Revalidate the served identity, current grants, open reservations and pending decisions before reopening admission. Use [the execution order](execution.md#v600) to trace installed, upgraded and published artifacts to a single reviewed source tree.
