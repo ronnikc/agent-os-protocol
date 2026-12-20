@@ -3,7 +3,7 @@
 
 # Phase 37 — Desktop Workbench Renaissance, Agent OS Forge, NOCA Isolation, Frontier+Local "Agent Feast" & `v6.0.0` (`AO-37A` – `AO-37E`)
 
-**Status:** In delivery. Sprints [37.1.0](sprint-37.1.0.md) (`v5.1.0`), [37.2.0](sprint-37.2.0.md) (`v5.2.0`) and [37.3.0](sprint-37.3.0.md) (`v5.3.0`) are released; [37.4.0](sprint-37.4.0.md) is implemented, together with the fixes from the independent `v5.1.0`–`v5.3.0` release review, and awaits the `v5.4.0` pre-release review; [37.5.0](sprint-37.5.0.md) (`v6.0.0`) is still a planning draft. The automated gates pass in `npm run verify-all`; the hardware, installed-app and registry evidence that CI cannot produce is listed under [Remaining acceptance evidence](#remaining-acceptance-evidence).
+**Status:** In delivery. Sprints [37.1.0](sprint-37.1.0.md) (`v5.1.0`), [37.2.0](sprint-37.2.0.md) (`v5.2.0`), [37.3.0](sprint-37.3.0.md) (`v5.3.0`) and [37.4.0](sprint-37.4.0.md) (`v5.4.0`) are released; [37.5.0](sprint-37.5.0.md) (`v6.0.0`) is still a planning draft. The automated gates pass in `npm run verify-all`; the hardware, installed-app and registry evidence that CI cannot produce is listed under [Remaining acceptance evidence](#remaining-acceptance-evidence).
 **Target Release Journey:** `v5.1.0` → `v5.2.0` → `v5.3.0` → `v5.4.0` → **`v6.0.0`** (5 focused releases)
 **Catalog Expansion:** `134 × 134 × 28` → **`142 × 142 × 31`** (+8 specialist agents, +8 bundled skills, +3 curated team presets)
 
@@ -29,7 +29,7 @@ Phase 37 follows one task through five releases. A developer reviews exactly wha
 | [37.1.0](sprint-37.1.0.md) | `v5.1.0` | Released; release-review fixes (permission-mode indicator, shared vs dedicated worktree, durable publication recovery) land in `v5.4.0` | [Sprint 37.1.0 status note](sprint-37.1.0.md#status-after-the-v510v530-release-review) · `verify-phase37-workbench`, `-workbench-publish`, `-workbench-recovery` |
 | [37.2.0](sprint-37.2.0.md) | `v5.2.0` | Released; release-review fixes (explicit notebook candidate import, per-completion GRPO reward) land in `v5.4.0` | [Sprint 37.2.0 implementation status](sprint-37.2.0.md#implementation-status-v520-candidate) · `verify-phase37-forge-*`, `-forge-import`, `test-forge-worker` |
 | [37.3.0](sprint-37.3.0.md) | `v5.3.0` | Released; release-review fixes (per-action Live Viewport fields, capability descriptor, valid Take Over benchmark) land in `v5.4.0` | [Sprint 37.3.0 implementation status](sprint-37.3.0.md#implementation-status) · `verify-phase37-noca-*`, `-controller-drivers`, `-controller-capabilities`, [Benchmarks](../benchmarks.md#controller-take-over-latency-npm-run-benchmark-takeover) |
-| [37.4.0](sprint-37.4.0.md) | `v5.4.0` | Implemented; awaiting pre-release review. Release orchestration is rebuilt (`verify-release-workflows`) | [Sprint 37.4.0 implementation status](sprint-37.4.0.md#implementation-status) |
+| [37.4.0](sprint-37.4.0.md) | `v5.4.0` | Released; release orchestration rebuilt (`verify-release-workflows`) | [Sprint 37.4.0 implementation status](sprint-37.4.0.md#implementation-status) |
 | [37.5.0](sprint-37.5.0.md) | `v6.0.0` | Planning draft | — |
 
 ## Remaining acceptance evidence
