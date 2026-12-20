@@ -25,47 +25,168 @@ The CI gate `npm run verify-otel-genai-and-benchmarks` runs `runV4BenchmarkSuite
 
 ## Controller Take Over Latency (`npm run benchmark-takeover`)
 
-`npm run benchmark-takeover` runs two separately labelled measurements and enforces the `< 100 ms` budget on the p95 of every measured row. It exits non-zero when a p95 is over budget. Use `--report-only` (or `BENCH_REPORT_ONLY=1`) to print without failing, `--iterations N` (default 200, or `BENCH_ITERATIONS`) to change the sample size, `--budget-ms N` to change the budget, `--skip-http` to skip the Panel run, and `--json` for machine-readable output. Percentiles are nearest-rank over all samples.
+`npm run benchmark-takeover` times Take Over only while a controller is provably busy.
 
-### End to end through the real Panel HTTP API
+Each measurement uses only valid actions: `browser.navigate`, `terminal.exec node slow.js` inside the workspace, and `computer.inspect_tree` on an allowlisted app. A dispatch the policy rejects would leave the controller idle, so it fails the run.
 
-The benchmark boots the real Panel server and pairs the operator when session start requires it. It then starts a controller session, launches a slow in-flight action, waits until the action is confirmed running, and sends `POST /api/controllers/session/:id/takeover`. The timer starts when the Take Over request is sent.
+The timer starts only after a **driver-entry signal** observed through an existing seam:
 
-- **(a) Suspension acknowledged** is the Take Over HTTP 200 response. Every iteration also checks that a dispatch sent after that response is refused, so no new dispatch is permitted after (a).
-- **(b) In-flight action aborted** is the moment the in-flight action's HTTP request settles with `409 HUMAN_TAKEOVER_ACTIVE` and its late result is discarded.
-  - Browser: the real CDP session driver talks to a loopback CDP WebSocket browser whose navigation never commits. (b′) is the moment that browser receives `Page.stopLoading`.
-  - Terminal: a real `node slow.js` child process in the workspace. Its process group is killed before (b).
-- **Computer** is measured only on a host with a native OS bridge. Otherwise the row reports the honest `501 COMPUTER_DRIVER_UNAVAILABLE` probe reason.
+- the loopback CDP browser received `Page.navigate`;
+- the terminal child wrote its marker file;
+- the fake docker CLI received `run`;
+- the injected simulated driver was called.
 
-Reference run (`2026-12-19T20:19:25Z` · `linux/x64 6.18.44-fc-v3140` · `Intel(R) Xeon(R) Processor @ 2.10GHz` × 4 · `15.7 GB` RAM · Node.js `v22.23.5` · headless container, no `DISPLAY`; 200 iterations per row, `--report-only`). The benchmark paired the operator with the code the Panel printed to its stdout (`POST /api/workbench/operator/pair`) and sent the returned secret in the `X-Agent-OS-Operator-Session` header. Terminal rows ran inside the Linux `bwrap` terminal sandbox (bubblewrap 0.9.0); the benchmark sets `AGENT_OS_CONTROLLER_ALLOW_UNSANDBOXED_TERMINAL=1`, so on a host without a sandbox they run on the host instead.
+Every dispatch outcome is checked, and an unexpected failure fails the run. Every iteration also asserts three things:
 
-| Controller | Metric | n | p50 | p95 | p99 | Max | Budget Gate |
-|---|---|---:|---:|---:|---:|---:|---:|
-| **Computer** | — | — | — | — | — | — | not measurable on this host: `501 COMPUTER_DRIVER_UNAVAILABLE` (no graphical session, `DISPLAY` not set) |
-| **Browser** | (a) request → suspension acknowledged | 200 | **2.488 ms** | **4.246 ms** | **5.822 ms** | 7.443 ms | `< 100 ms` (pass) |
-| **Browser** | (b) request → in-flight action aborted and settled | 200 | **4.251 ms** | **7.117 ms** | **9.945 ms** | 21.607 ms | `< 100 ms` (pass) |
-| **Browser** | (b′) request → CDP target receives `Page.stopLoading` | 200 | **0.884 ms** | **1.650 ms** | **2.514 ms** | 3.684 ms | `< 100 ms` (pass) |
-| **Terminal** | (a) request → suspension acknowledged | 200 | **6.194 ms** | **9.544 ms** | **10.456 ms** | 10.854 ms | `< 100 ms` (pass) |
-| **Terminal** | (b) request → in-flight process killed and settled | 200 | **10.096 ms** | **14.551 ms** | **15.753 ms** | 16.929 ms | `< 100 ms` (pass) |
+- the in-flight action settled with `409 HUMAN_TAKEOVER_ACTIVE` and an aborted outcome;
+- every dispatch sent after the suspension acknowledgement was refused;
+- the remote acknowledgement state is correct.
 
-The browser rows use a loopback fake CDP browser (real WebSocket JSON-RPC frames), not Chromium, so they measure the Panel and driver path, not a browser's own stop latency.
+Exit codes: `3` when a validity check fails, `1` when a gated p95 is over budget (unless report-only), `2` on a crash. Percentiles are nearest-rank over all samples.
 
-### In-process state flip with simulated 15 ms drivers (diagnostic only)
+Three things are recorded separately:
 
-This row calls `manager.takeOver()` directly while a simulated 15 ms driver action is pending. It measures only the in-memory state flip. It includes no HTTP, no real driver and no process kill, so it is not an end-to-end number.
+1. **Local suspension**: Take Over request → local suspension acknowledged. Over HTTP this is the `POST /api/controllers/session/:id/takeover` 200 response. In process it is the return of `takeOver()`. Gated at p95 `< 100 ms`.
+2. **Last permitted dispatch**: a racing dispatcher keeps sending actions while Take Over is requested. This is the send time of the last dispatch the controller still **admitted**, relative to the Take Over request (negative = sent before it). Admitted dispatches are themselves interrupted.
+3. **Remote acknowledgement**: Take Over request → the remote target confirmed the suspension. Local backends have none (`not_applicable`, asserted every iteration).
 
-Same host and run, 200 iterations per controller:
+Driver classes are always labelled, and their numbers are never mixed:
 
-| Controller | Iterations | p50 Latency | p95 Latency | p99 Latency | Max Latency | Budget Gate |
-|---|---:|---:|---:|---:|---:|---:|
-| **Computer** | 200 | **1.359 ms** | **2.533 ms** | **3.662 ms** | 4.013 ms | `< 100 ms` |
-| **Browser** | 200 | **1.282 ms** | **2.544 ms** | **3.714 ms** | 4.562 ms | `< 100 ms` |
-| **Terminal** | 200 | **1.256 ms** | **3.855 ms** | **5.188 ms** | 9.021 ms | `< 100 ms` |
+| Driver class | What it is |
+|---|---|
+| **simulated** | an injected in-process driver that stays in flight until aborted; no HTTP, no real driver |
+| **fake CDP browser** | the real CDP session driver against a loopback CDP WebSocket browser (real JSON-RPC frames, not Chromium) |
+| **real process** | a real `node` child process, inside the Linux `bwrap` / macOS Seatbelt terminal sandbox when the host has one |
+| **fake docker CLI** | the real Docker backend driver (`createDockerBackendFromEnv`) against a scripted docker CLI with no daemon: a simulated remote |
 
-An earlier in-process state-flip run (`2026-12-19T16:09:02Z` · `win32/x64 10.0.26300` · `AMD Ryzen 5 5600H with Radeon Graphics` · Node.js `v24.14.0`) used only 10 iterations, so its p95, p99 and max were the same sample. It measured 1.2–1.6 ms for all three controllers.
+Options:
+
+| Option | Effect |
+|---|---|
+| `--report-only` (or `BENCH_REPORT_ONLY=1`) | print results without failing on the budget |
+| `--iterations N` (or `BENCH_ITERATIONS`) | iterations per row (default 200) |
+| `--budget-ms N` | change the p95 budget |
+| `--skip-http` | skip the Panel section |
+| `--skip-remote` | skip the remote-ack section |
+| `--no-race` | run the Panel rows without the racing dispatcher (Take Over with no concurrent dispatch load) |
+| `--json` | machine-readable output |
+| `--validate` | quick 3-iteration, report-only validity run; `npm run verify-phase37-controller-capabilities` runs it in CI |
+
+### Linux container reference run (2026-12-19)
+
+This is a reference run from a headless Linux container. It is not an installed-app measurement.
+
+**Host:** `linux/x64 6.18.44-fc-v3140` · `Intel(R) Xeon(R) Processor @ 2.10GHz` × 4 · `15.7 GB` RAM · Node.js `v22.23.5` · no `DISPLAY`.
+
+**Run:** `2026-12-19T23:59:45Z`, 200 iterations per row, `--report-only`.
+
+**Setup:**
+- The benchmark paired the operator through `POST /api/workbench/operator/pair`, using the code the Panel printed.
+- Terminal rows ran inside the Linux `bwrap` terminal sandbox.
+- The benchmark sets `AGENT_OS_CONTROLLER_ALLOW_UNSANDBOXED_TERMINAL=1`. On a host without a sandbox, the terminal rows therefore run on the host, and the output labels them as unsandboxed.
+
+**A. Real Panel HTTP, with the racing dispatcher**
+
+| Controller | Driver class | Metric | n | p50 | p95 | p99 | Max | Budget Gate |
+|---|---|---|---:|---:|---:|---:|---:|---:|
+| **Computer** | — | — | — | — | — | — | — | not measurable on this host: `501 COMPUTER_DRIVER_UNAVAILABLE` (no graphical session, `DISPLAY` not set) |
+| **Browser** | fake CDP browser | local suspension (HTTP 200) | 200 | **5.998 ms** | **13.222 ms** | 17.150 ms | 17.931 ms | `< 100 ms` (pass) |
+| **Browser** | fake CDP browser | last permitted dispatch (send time) | 200 | −1.246 ms | −0.168 ms | −0.139 ms | −0.120 ms | reported |
+| **Browser** | fake CDP browser | in-flight action aborted and settled | 200 | **13.411 ms** | **25.937 ms** | 27.964 ms | 31.006 ms | `< 100 ms` (pass) |
+| **Browser** | fake CDP browser | CDP target receives `Page.stopLoading` | 200 | **3.726 ms** | **10.246 ms** | 12.836 ms | 14.250 ms | `< 100 ms` (pass) |
+| **Browser** | fake CDP browser | remote acknowledgement | — | — | — | — | — | `not_applicable` (local backend) |
+| **Terminal** | real process (`bwrap`) | local suspension (HTTP 200) | 200 | **56.828 ms** | **66.376 ms** | 75.357 ms | 81.114 ms | `< 100 ms` (pass; see note) |
+| **Terminal** | real process (`bwrap`) | last permitted dispatch (send time) | 200 | −1.268 ms | −0.158 ms | −0.132 ms | −0.101 ms | reported |
+| **Terminal** | real process (`bwrap`) | in-flight process killed and settled | 200 | **62.555 ms** | **73.164 ms** | 80.248 ms | 81.241 ms | `< 100 ms` (pass; see note) |
+| **Terminal** | real process (`bwrap`) | remote acknowledgement | — | — | — | — | — | `not_applicable` (local backend) |
+
+Validity checks passed for both controllers. Every iteration reached the driver and interrupted the in-flight action, and all 600 post-acknowledgement dispatches were refused.
+
+**Note on the terminal rows.** The suspension itself is a synchronous state flip. The terminal rows are slower because of where the Take Over request waits:
+
+- When terminal dispatches race the Take Over request, the request waits in the Panel's single event loop.
+- It waits behind the synchronous per-exec sandbox planning of the dispatches admitted just before it. That planning is the workspace and toolchain credential scan in `@agent-os-protocol/local-sandbox`.
+- With the same Panel and no concurrent dispatch load (`--no-race`, below), the same row measures p50 6.8 ms / p95 9.0 ms.
+- An earlier 200-iteration run on the same host under the same load had a p99 of 182 ms and a max of 635 ms. The tail under concurrent terminal load can therefore exceed the budget, even though p95 stays within it.
+
+**A′. Real Panel HTTP with `--no-race`** (no concurrent dispatch load · `2026-12-20T00:00:18Z` · same host, 200 iterations)
+
+| Controller | Driver class | Metric | n | p50 | p95 | p99 | Max |
+|---|---|---|---:|---:|---:|---:|---:|
+| **Browser** | fake CDP browser | local suspension (HTTP 200) | 200 | **2.564 ms** | **5.535 ms** | 9.856 ms | 10.828 ms |
+| **Browser** | fake CDP browser | in-flight action aborted and settled | 200 | **4.475 ms** | **8.210 ms** | 11.741 ms | 16.177 ms |
+| **Browser** | fake CDP browser | CDP target receives `Page.stopLoading` | 200 | **0.764 ms** | **1.710 ms** | 2.653 ms | 5.283 ms |
+| **Terminal** | real process (`bwrap`) | local suspension (HTTP 200) | 200 | **6.842 ms** | **9.033 ms** | 12.191 ms | 14.148 ms |
+| **Terminal** | real process (`bwrap`) | in-flight process killed and settled | 200 | **11.184 ms** | **15.110 ms** | 18.702 ms | 19.120 ms |
+
+**B. Remote acknowledgement (simulated remote)**
+
+This section runs an in-process manager with the real Docker backend driver against the fake docker CLI (no daemon). Every iteration asserts that:
+
+- the acknowledgement moves from `pending` to `acknowledged`;
+- exactly one in-flight action was aborted;
+- a dispatch sent after the acknowledgement is refused.
+
+| Controller | Driver class | Metric | n | p50 | p95 | p99 | Max | Budget Gate |
+|---|---|---|---:|---:|---:|---:|---:|---:|
+| **Terminal (docker)** | fake docker CLI | local suspension (`takeOver()` return) | 200 | **5.081 ms** | **7.974 ms** | 10.999 ms | 12.049 ms | `< 100 ms` (pass) |
+| **Terminal (docker)** | fake docker CLI | in-flight exec interrupted and settled (container stopped) | 200 | 52.843 ms | 64.651 ms | 68.988 ms | 200.543 ms | reported |
+| **Terminal (docker)** | fake docker CLI | remote acknowledged (containers confirmed stopped) | 200 | 106.410 ms | 119.875 ms | 129.595 ms | 192.507 ms | reported |
+
+These numbers include spawning the scripted docker CLI (`ps` / `kill` / `rm` / `ps`) as Node.js processes. They show the ordering: local suspension happens long before the remote acknowledgement. They do not measure a real Docker daemon's or NOCA's latency. The NOCA backend has no remote Take Over hook yet, so a NOCA session reports `unknown`.
+
+**C. In-process (simulated drivers; diagnostic only)**
+
+This section calls `manager.takeOver()` directly while a simulated driver is in flight:
+
+- Computer: Notepad `inspect_tree`.
+- Browser: `navigate`.
+- Terminal: a `git --version` exec.
+
+It includes no HTTP, no real driver and no process kill.
+
+| Controller | Driver class | Metric | n | p50 | p95 | p99 | Max | Budget Gate |
+|---|---|---|---:|---:|---:|---:|---:|---:|
+| **Computer** | simulated | local suspension | 200 | **1.291 ms** | **2.555 ms** | 3.658 ms | 4.279 ms | `< 100 ms` (pass) |
+| **Browser** | simulated | local suspension | 200 | **1.394 ms** | **2.658 ms** | 4.175 ms | 8.359 ms | `< 100 ms` (pass) |
+| **Terminal** | simulated | local suspension | 200 | **1.342 ms** | **2.448 ms** | 3.871 ms | 4.394 ms | `< 100 ms` (pass) |
+
+The last admitted dispatch entered the driver about 15 µs before `takeOver()` was called (p50 −0.015 to −0.017 ms). A dispatch sent after the return never re-entered the driver.
+
+### Stale numbers (do not cite)
+
+The Take Over tables previously published here are **stale**. Their workload was flawed:
+
+- **In-process rows from all earlier runs.** This includes the `2026-12-19T16:09:02Z` `win32/x64` run with 10 iterations, in which p95, p99 and max were the same sample.
+  - Those runs sent actions that the controller policy rejected.
+  - The benchmark swallowed the rejection (`.catch(() => undefined)`).
+  - The timer started without any driver-entry signal, so the runs could time an **idle** controller.
+- **HTTP rows from `2026-12-19T20:19:25Z`.**
+  - They did not assert in every iteration that an interruption occurred.
+  - They did not separate the last permitted dispatch from the suspension.
+
+They were removed from this page and should not be cited.
+
+### Windows host re-run (maintainer action required)
+
+The Windows numbers have **not** been re-measured with the fixed benchmark. The maintainer must re-run it on the named Windows reference host:
+
+- `win32/x64 10.0.26300`
+- `AMD Ryzen 5 5600H with Radeon Graphics`
+- Node.js `v24.14.0`
+
+Run it in a graphical session, so that the computer row is measured through the native OS bridge:
+
+```powershell
+npm run benchmark-takeover -- --validate                                 # must report every iteration valid (exit 0)
+npm run benchmark-takeover -- --iterations 200 --report-only             # reference run; paste the tables here
+npm run benchmark-takeover -- --iterations 200 --no-race --report-only   # same, without concurrent dispatch load
+```
+
+Label those rows as an installed Windows host, and keep them separate from the Linux container rows above.
 
 ```bash
-npm run benchmark-takeover                      # 200 iterations, real Panel + in-process, gate p95 < 100 ms
-npm run benchmark-takeover -- --report-only     # print only
-npm run benchmark-takeover -- --iterations 500 --json
+npm run benchmark-takeover                      # 200 iterations, gate p95 < 100 ms on the gated rows
+npm run benchmark-takeover -- --validate        # quick validity run (3 iterations, report only)
+npm run benchmark-takeover -- --report-only --json
 ```

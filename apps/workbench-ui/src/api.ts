@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 R Digital
 
+import type { BackendCapabilityView, ControllerCapabilityView } from './lib/controller-actions';
+
 export interface WorkbenchCapabilities {
   ok: boolean;
   surface: 'desktop' | 'local' | 'hosted';
@@ -475,6 +477,24 @@ export function unwrapPage<T>(res: unknown): Paginated<T> {
 
 export function getIsolationProxyStatus(signal?: AbortSignal): Promise<IsolationProxyStatus> {
   return fetchJson<IsolationProxyStatus>('/api/isolation/proxy/status', { signal });
+}
+
+/** What each backend's controllers can really do on this Panel (live / simulated / recording-only / unavailable). */
+export interface ControllerCapabilitiesResponse {
+  schema: string;
+  generatedAt: string;
+  backends: BackendCapabilityView[];
+}
+
+export function getControllerCapabilities(signal?: AbortSignal): Promise<ControllerCapabilitiesResponse> {
+  return fetchJson<ControllerCapabilitiesResponse>('/api/controllers/capabilities', { signal });
+}
+
+export function getControllerSessionCapabilities(
+  id: string,
+  signal?: AbortSignal,
+): Promise<{ schema: string; sessionId: string; targetBackend: TargetBackend; generatedAt: string; controllers: ControllerCapabilityView[] }> {
+  return fetchJson(sessionPath(id, 'capabilities'), { signal });
 }
 
 export async function listControllerSessions(

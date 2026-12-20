@@ -30,6 +30,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type {
+  ComputerActionKind,
   ComputerDriver,
   ComputerDriverAvailability,
   ComputerDriverRequest,
@@ -1205,6 +1206,19 @@ export function createNativeOsComputerDriver(options: NativeOsComputerDriverOpti
       return state;
     },
     capabilities: () => ({ ...caps }),
+    actionSupport: () => {
+      const all: ComputerActionKind[] = ['inspect_tree', 'screenshot', 'focus', 'click', 'type', 'shortcut', 'submit', 'delete'];
+      const unsupported: Partial<Record<ComputerActionKind, string>> = {};
+      if (!caps.screenshot) unsupported.screenshot = `No window screenshot tool was found on this host (${backend.name}); screenshots are unavailable.`;
+      const notes: string[] = [];
+      if (!caps.elementNames) notes.push('element names are not available (no accessibility bridge): click/type selectors must be "x,y" window coordinates');
+      if (!caps.accessibilityTree) notes.push('inspect_tree returns window-level information only');
+      return {
+        supported: all.filter((a) => !unsupported[a]),
+        unsupported,
+        ...(notes.length ? { note: `Native OS (${backend.name}): ${notes.join('; ')}.` } : {}),
+      };
+    },
     async run(req) {
       if (req.signal.aborted) return { ok: false, aborted: true, code: COMPUTER_ACTION_ABORTED_CODE, summary: 'Computer action aborted before dispatch.' };
       if (!state.available) {

@@ -35,6 +35,10 @@ export interface FakeElementSpec {
   options?: Array<{ value: string; label?: string; disabled?: boolean }>;
   /** Clicking navigates the main frame to this URL (a link / form submit). */
   clickNavigatesTo?: string;
+  /** Rendered text of the element (`innerText` / `textContent`), read by `browser.assert` with a text. */
+  text?: string;
+  /** Pressing Enter while this element is focused navigates the main frame here (a form submit). */
+  enterNavigatesTo?: string;
 }
 
 export class FakeElement {
@@ -48,6 +52,8 @@ export class FakeElement {
   disabled = false;
   box: { x: number; y: number; width: number; height: number } | null;
   clickNavigatesTo?: string;
+  enterNavigatesTo?: string;
+  textContent: string;
   events: string[] = [];
   clicks = 0;
   constructor(spec: FakeElementSpec) {
@@ -60,6 +66,11 @@ export class FakeElement {
     this.options = (spec.options ?? []).map((o) => ({ value: o.value, label: o.label ?? o.value, text: o.label ?? o.value, disabled: o.disabled === true }));
     this.box = spec.box === undefined ? { x: 10, y: 10, width: 100, height: 20 } : spec.box;
     if (spec.clickNavigatesTo) this.clickNavigatesTo = spec.clickNavigatesTo;
+    if (spec.enterNavigatesTo) this.enterNavigatesTo = spec.enterNavigatesTo;
+    this.textContent = spec.text ?? '';
+  }
+  get innerText(): string {
+    return this.textContent;
   }
   getAttr(name: string): string | undefined {
     if (name.startsWith('data-')) {
@@ -443,6 +454,9 @@ export async function startFakeCdpBrowser(options: { pages?: Record<string, Fake
     const t = msg.sessionId ? bySession.get(msg.sessionId) : undefined;
     if (msg.sessionId && !t) throw Object.assign(new Error('Session with given id not found.'), { cdpCode: -32001 });
     switch (msg.method) {
+      case 'Browser.getVersion': {
+        return { protocolVersion: '1.3', product: 'FakeChrome/1.0', revision: 'fake', userAgent: 'FakeChrome', jsVersion: '0' };
+      }
       case 'Target.createBrowserContext': {
         return { browserContextId: `ctx-${++seq}` };
       }
@@ -630,7 +644,10 @@ export async function startFakeCdpBrowser(options: { pages?: Record<string, Fake
         return {};
       }
       case 'Input.dispatchKeyEvent': {
-        if (p.type === 'keyDown' && p.key === 'Enter' && t.doc.activeElement) t.doc.activeElement.events.push('enter');
+        if (p.type === 'keyDown' && p.key === 'Enter' && t.doc.activeElement) {
+          t.doc.activeElement.events.push('enter');
+          if (t.doc.activeElement.enterNavigatesTo) void navigate(t, t.doc.activeElement.enterNavigatesTo);
+        }
         return {};
       }
       case 'Page.captureScreenshot': {
