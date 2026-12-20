@@ -29,12 +29,9 @@ import {
   buildServiceInputFormSchema,
   buildServiceMcpToolSchema,
   type ExecutionSurface,
-  type JobDefinitionContract,
-  type JobServiceRunnerBinding,
-  type JobServiceSkillRevision,
 } from '@agent-os-protocol/protocol-core';
 import { JobServiceError, type JobServicesRuntime } from '@agent-os/lobby-server';
-import { isActionableTrial, normalizeTrialWorkspaceKey, type JobTrialsService } from '../job-trials-service.js';
+import { JobTrialsError, normalizeTrialWorkspaceKey, type JobTrialsService } from '../job-trials-service.js';
 import { refuseWithoutOperator, type OperatorRequestCheck } from './operator-auth.js';
 import type { PanelRouteContext } from './types.js';
 
@@ -47,7 +44,8 @@ export interface LocalJobServicesRouteDeps {
   jobTrials: JobTrialsService;
   runtime: JobServicesRuntime;
   ownerId: string;
-  operator?: OperatorRequestCheck;
+  operator?: OperatorRequestCheck & { hasOperatorSession?: (req: PanelRouteContext['req']) => boolean };
+  callerOrigin?: string;
 }
 
 function sendErr(ctx: PanelRouteContext, status: number, code: string, error: string): void {
@@ -100,7 +98,33 @@ export async function handleLocalJobServicesRoutes(
     return body;
   };
 
+  function binding(body: Record<string, unknown>) {
+    const trialId = typeof body.sourceTrialId === 'string' ? body.sourceTrialId.trim() : '';
+    if (!trialId || ['endpointOrigin', 'runnerBinding', 'contract', 'model', 'modelRevision', 'skillRevisions', 'allowedTools']
+      .some(key => key in body)) {
+      throw new JobServiceError('MEASURED_TRIAL_REQUIRED', 'Supply only a measured trial ID for the execution binding.', 400);
+    }
+    return deps.jobTrials.serviceBinding(trialId, wsDir);
+  }
+
   try {
+    const id = /^\/api\/job-services\/([^/]+)/.exec(path)?.[1];
+    if (id) {
+      const service = deps.runtime.getService(decodeURIComponent(id));
+      if (!service || service.ownerId !== deps.ownerId || service.workspaceKey !== wsKey) {
+        throw new JobServiceError('SERVICE_NOT_FOUND', 'Service unavailable in this workspace.', 404);
+      }
+    }
+    if (method === 'GET') {
+      res.setHeader('Cache-Control', 'no-store');
+      // Browsers can omit Origin on same-origin GET. Keep the paired session and local checks.
+      if (extractBearer(req) || !isAllowedLocalMutation(req) || !deps.operator?.hasOperatorSession?.(req)) {
+        if (!id && path === '/api/job-services' && !extractBearer(req)) {
+          sendJson(res, { ok: true, data: [], total: 0 }, 200, req);
+        } else sendErr(ctx, 403, 'OWNER_AUTH_REQUIRED', 'Use a paired owner session or the separate caller port.');
+        return true;
+      }
+    }
     if (path === '/api/job-services' && method === 'GET') {
       const data = deps.runtime.listServices({ ownerId: deps.ownerId, workspaceKey: wsKey });
       sendJson(res, { ok: true, data, total: data.length }, 200, req);
@@ -110,51 +134,18 @@ export async function handleLocalJobServicesRoutes(
     if (path === '/api/job-services' && method === 'POST') {
       if (refuseWithoutOperator(ctx, deps.operator, 'Sharing a Job Trial as a service')) return true;
       const body = await readJson();
-      const trialId = typeof body.sourceTrialId === 'string' ? body.sourceTrialId.trim() : '';
-      if (!trialId) {
-        throw new JobServiceError('INVALID_TRIAL_ID', 'sourceTrialId is required.', 400);
-      }
-      const trial = deps.jobTrials.getRun(trialId, wsDir);
-      const actionable = isActionableTrial(trial);
-      if (!actionable || !trial.selection.winner) {
-        throw new JobServiceError(
-          'TRIAL_NOT_ACTIONABLE',
-          `Trial "${trialId}" is not eligible to share as a service (must be fresh, completed, measured with a unique winner).`,
-          409,
-        );
-      }
-      const winner = trial.selection.winner;
-      const runnerBinding = (body.runnerBinding && typeof body.runnerBinding === 'object'
-        ? body.runnerBinding
-        : {
-            kind: 'loopback-openai-runner',
-            targetLabel: `Owner Trial Winner (${winner.provider}:${winner.model})`,
-            endpointOrigin: typeof body.endpointOrigin === 'string' ? body.endpointOrigin : undefined,
-          }) as JobServiceRunnerBinding;
-
+      const measured = binding(body);
       const created = deps.runtime.createServiceFromTrial({
         ownerId: deps.ownerId,
         workspaceKey: wsKey,
         slug: typeof body.slug === 'string' ? body.slug : undefined,
         title: typeof body.title === 'string' ? body.title : undefined,
         description: typeof body.description === 'string' ? body.description : undefined,
-        sourceTrialId: trial.trialId,
+        ...measured,
         trialActionable: true,
-        contract: trial.contract,
-        runnerBinding,
-        model: {
-          provider: winner.provider,
-          model: winner.model,
-          ...(typeof body.modelRevision === 'string' && body.modelRevision.trim() ? { modelRevision: body.modelRevision.trim() } : {}),
-        },
-        skillRevisions: Array.isArray(body.skillRevisions) ? (body.skillRevisions as JobServiceSkillRevision[]) : undefined,
-        allowedTools: Array.isArray(body.allowedTools) ? (body.allowedTools as string[]) : undefined,
         spendCapPerCallUsd: body.spendCapPerCallUsd as number,
         spendCapDailyUsd: body.spendCapDailyUsd as number,
-        dataDestinationLabel:
-          typeof body.dataDestinationLabel === 'string' && body.dataDestinationLabel.trim()
-            ? body.dataDestinationLabel.trim()
-            : runnerBinding.targetLabel,
+        dataDestinationLabel: measured.runnerBinding.targetLabel,
       });
       sendJson(res, { ok: true, ...created }, 201, req);
       return true;
@@ -176,18 +167,11 @@ export async function handleLocalJobServicesRoutes(
       if (refuseWithoutOperator(ctx, deps.operator, 'Staging a Job Service revision')) return true;
       const serviceId = decodeURIComponent(revListMatch.serviceId);
       const body = await readJson();
-      const latestContract = deps.runtime.listRevisions(serviceId)[0]?.contract;
-      const contract = (body.contract && typeof body.contract === 'object' ? body.contract : latestContract) as JobDefinitionContract;
-      const revision = deps.runtime.stageRevision({
-        serviceId,
-        ownerId: deps.ownerId,
-        sourceTrialId: typeof body.sourceTrialId === 'string' ? body.sourceTrialId : undefined,
-        contract,
-        runnerBinding: body.runnerBinding as JobServiceRunnerBinding | undefined,
-        model: body.model as { provider: string; model: string; modelRevision?: string },
-        skillRevisions: Array.isArray(body.skillRevisions) ? (body.skillRevisions as JobServiceSkillRevision[]) : undefined,
-        allowedTools: Array.isArray(body.allowedTools) ? (body.allowedTools as string[]) : undefined,
-      });
+      const measured = binding(body);
+      if (deps.runtime.listRevisions(serviceId)[0]?.contract.jobDefinitionId !== measured.contract.jobDefinitionId) {
+        throw new JobServiceError('JOB_MISMATCH', 'Choose a trial for the same job.', 409);
+      }
+      const revision = deps.runtime.stageRevision({ serviceId, ownerId: deps.ownerId, ...measured });
       sendJson(res, { ok: true, revision }, 201, req);
       return true;
     }
@@ -248,7 +232,10 @@ export async function handleLocalJobServicesRoutes(
     if (resolveInvMatch && method === 'POST') {
       if (refuseWithoutOperator(ctx, deps.operator, 'Reconciling an interrupted Job Service invocation')) return true;
       const body = await readJson();
-      const resolution = body.resolution === 'mark_aborted' ? 'mark_aborted' : 'mark_failed';
+      const resolution = body.resolution;
+      if (resolution !== 'mark_aborted' && resolution !== 'mark_failed') {
+        throw new JobServiceError('INVALID_RESOLUTION', 'Choose mark_aborted or mark_failed explicitly.', 400);
+      }
       const invocation = deps.runtime.resolveInvocation({
         serviceId: decodeURIComponent(resolveInvMatch.serviceId),
         invocationId: decodeURIComponent(resolveInvMatch.invocationId),
@@ -388,6 +375,12 @@ export async function handleLocalJobServicesRoutes(
         return true;
       }
       const body = await readJson();
+      if (!token) {
+        const baseline = deps.runtime.listInvocations(decodeURIComponent(cmpMatch.serviceId))
+          .find(row => row.invocationId === body.baselineInvocationId);
+        if (!baseline) throw new JobServiceError('INVOCATION_NOT_FOUND', 'Unknown baseline.', 404);
+        callerId = baseline.callerId;
+      }
       const comparison = deps.runtime.createComparison({
         serviceId: decodeURIComponent(cmpMatch.serviceId),
         callerId,
@@ -415,6 +408,7 @@ export async function handleLocalJobServicesRoutes(
         {
           ok: true,
           service,
+          callerOrigin: deps.callerOrigin,
           paused: service.paused,
           revisions,
           descriptor,
@@ -427,7 +421,7 @@ export async function handleLocalJobServicesRoutes(
       return true;
     }
   } catch (err) {
-    if (err instanceof JobServiceError) {
+    if (err instanceof JobServiceError || err instanceof JobTrialsError) {
       sendErr(ctx, err.status, err.code, err.message);
       return true;
     }

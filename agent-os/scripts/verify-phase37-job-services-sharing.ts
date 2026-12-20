@@ -101,10 +101,18 @@ async function startRunnerServer(): Promise<{ server: Server; origin: string }> 
     req.on('data', (c) => (raw += c.toString('utf8')));
     req.on('end', () => {
       const parsed = JSON.parse(raw || '{}') as { jobDefinitionId?: string; input?: Record<string, unknown> };
+      const request = parsed as { model?: string; messages?: { content: string }[] };
+      if (request.messages && !parsed.input) {
+        const prompt = JSON.parse(request.messages[1].content);
+        parsed.input = prompt.snapshot.inputs;
+        assert.equal(prompt.snapshot.expectedOutcomes, undefined);
+        assert.equal(req.url, '/v1/chat/completions');
+      }
       const submission =
         parsed.jobDefinitionId === 'release-readiness-snapshot'
           ? solveReleaseReadiness(parsed.input as ReleaseReadinessSnapshotInput)
           : solveSupplierQuote(parsed.input as SupplierQuoteComparisonInput);
+      if (request.model === 'wrong') Object.assign(submission, { choice: 'Lotus' });
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(
         JSON.stringify({
@@ -142,6 +150,7 @@ async function bootPanel(userData: string, ws: string): Promise<{ child: ChildPr
     cwd: REPO_ROOT,
     env: {
       ...process.env,
+      AGENT_OS_JOB_SERVICES_PORT: '0',
       AGENT_OS_DATA_DIR: userData,
       AGENT_OS_USER_DATA_DIR: userData,
       AGENT_OS_ACTIVE_WORKSPACE_DIR: ws,
@@ -207,6 +216,13 @@ async function main(): Promise<void> {
     port: 0,
     store: new InMemoryLobbyStore(),
     jobServicesRuntime: runtime,
+    // Server-owned fixtures for the stand-alone lobby. The real measured flow is exercised below.
+    resolveJobServiceTrial: (owner, id) => owner === 'owner-did' && ['jt_measured_ok', 'jt_rel_ok'].includes(id) ? {
+      workspaceKey: 'fixture',
+      contract: id === 'jt_rel_ok' ? buildReleaseReadinessJobDefinition() : buildSupplierQuoteJobDefinition(false),
+      runnerBinding: { kind: 'loopback-openai-runner', targetLabel: 'Owner Runner', endpointOrigin: runner.origin },
+      model: { provider: 'loopback', model: id === 'jt_rel_ok' ? 'valid-release' : 'valid-quote' },
+    } : null,
     resolveJobServiceOwner: (req: IncomingMessage) => (req.headers['x-test-owner'] === 'owner-did' ? 'owner-did' : null),
   });
   const lobbyUrl = `http://127.0.0.1:${lobby.port}`;
@@ -223,6 +239,12 @@ async function main(): Promise<void> {
     let mcpToolName = '';
 
     await check('Owner creates, validates, promotes & issues colleague grant on real lobby-server', async () => {
+      const rejected = await httpJson(lobbyUrl + '/api/v1/job-services', 'POST', ownerHeaders, {
+        trialActionable: true, sourceTrialId: 'missing', contract: buildSupplierQuoteJobDefinition(false),
+        model: { provider: 'loopback', model: 'valid-quote' }, spendCapPerCallUsd: 1, spendCapDailyUsd: 2,
+        runnerBinding: { kind: 'loopback-openai-runner', targetLabel: 'Owner Runner', endpointOrigin: runner.origin },
+      });
+      assert.equal(rejected.status, 409);
       const created = await httpJson(`${lobbyUrl}/api/v1/job-services`, 'POST', ownerHeaders, {
         slug: 'sku-42-shared',
         sourceTrialId: 'jt_measured_ok',
@@ -476,6 +498,55 @@ async function main(): Promise<void> {
       });
       assert.equal(unpaired.status, 403);
       assert.equal(unpaired.json.code, 'CONTROLLER_OPERATOR_TOKEN_REQUIRED');
+
+      // Same measured adapter, real Panel and distinct caller-only HTTP origin. Model replies are simulated.
+      const operator = { Origin: panel.baseUrl, 'X-Agent-OS-Operator-Session': panel.operatorSession };
+      const trial = await httpJson(panel.baseUrl + '/api/job-trials/runs', 'POST', operator, {
+        comparatorId: 'supplier-quote-comparison',
+        candidates: ['wrong', 'correct'].map(model => ({ provider: 'loopback', model, baseUrl: runner.origin + '/v1' })),
+      });
+      assert.equal(trial.status, 201, JSON.stringify(trial.json));
+      assert.equal(trial.json.trial.selection.winner?.model, 'correct');
+      const terms = { sourceTrialId: trial.json.trial.trialId, spendCapPerCallUsd: 0.1, spendCapDailyUsd: 2 };
+      const root = panel.baseUrl + '/api/job-services';
+      assert.equal((await httpJson(root, 'POST', operator, { ...terms, endpointOrigin: runner.origin })).status, 400);
+      const shared = await httpJson(root, 'POST', operator, terms);
+      assert.equal(shared.status, 201, JSON.stringify(shared.json));
+      const service = root + '/' + shared.json.service.serviceId;
+      const revisionId = shared.json.revision.revisionId;
+      assert.equal((await httpJson(service + '/validate', 'POST', operator, { revisionId })).json.ok, true);
+      assert.equal((await httpJson(service + '/promote', 'POST', operator, { revisionId })).status, 200);
+      const issue = await httpJson(service + '/grants', 'POST', operator, { callerId: 'colleague' });
+      assert.equal(issue.status, 201, JSON.stringify(issue.json));
+      const headers = { Authorization: 'Bearer ' + issue.json.bearerToken };
+      const origin = (await httpJson(service, 'GET', operator)).json.callerOrigin;
+      assert.ok(origin && origin !== panel.baseUrl);
+      assert.equal((await httpJson(origin + '/api/job-trials/runs', 'GET', headers)).status, 404);
+      assert.equal((await httpJson(service + '/invocations', 'GET', headers)).status, 403);
+      const caller = origin + '/api/v1/job-services/' + shared.json.service.serviceId;
+      const detail = await httpJson(caller, 'GET', headers);
+      assert.equal(detail.status, 200);
+      assert.equal(detail.json.revisions, undefined);
+      assert.equal(JSON.stringify(detail.json).includes(terms.sourceTrialId), false);
+      assert.equal(JSON.stringify(detail.json).includes(runner.origin), false);
+      const input = structuredClone(DEFAULT_SUPPLIER_QUOTE_INPUT);
+      input.sku = 'NEW-42';
+      input.quotes[1].freightCents = 4500;
+      const form = await httpJson(caller + '/invoke', 'POST', headers, { input, idempotencyKey: 'fresh' });
+      assert.equal(form.status, 201, JSON.stringify(form.json));
+      assert.equal(form.json.invocation.redactedOutput.sku, input.sku);
+      assert.equal(form.json.invocation.redactedOutput.choice, 'Bay');
+      const invoke = (key: string) => httpJson(origin + '/mcp/job-services', 'POST', headers, {
+        jsonrpc: '2.0', id: 7, method: 'tools/call',
+        params: { name: detail.json.mcpTool.name, arguments: { ...input, idempotencyKey: key } },
+      });
+      const mcp = await invoke('fresh-mcp');
+      assert.deepEqual(mcp.json.result.structuredContent.invocation.redactedOutput, form.json.invocation.redactedOutput);
+      input.quotes[1].freightCents = null;
+      assert.equal((await invoke('missing')).json.result.structuredContent.invocation.status, 'paused_for_evidence');
+      await httpJson(service + '/grants/' + issue.json.grant.grantId + '/revoke', 'POST', operator, {});
+      assert.equal((await invoke('revoked')).status, 403);
+      assert.equal((await httpJson(caller + '/invoke', 'POST', headers, { input, idempotencyKey: 'fresh' })).status, 403);
     });
   } finally {
     if (panelChild !== null && (panelChild as ChildProcess).exitCode === null) {

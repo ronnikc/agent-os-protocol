@@ -206,7 +206,7 @@ import {
 } from './routes/marketplace-registry-routes.js';
 import { handleX402ServicesRoutes } from './routes/x402-services-routes.js';
 import { JobServicesRuntime } from './job-services-runtime.js';
-import { handleJobServicesRoutes } from './routes/job-services-routes.js';
+import { handleJobServicesRoutes, type ResolveJobServiceTrial } from './routes/job-services-routes.js';
 import {
   MODERATION_DB_ENV_VAR,
   PUBLIC_MODERATION_UNAVAILABLE_MSG,
@@ -708,6 +708,7 @@ export interface LobbyServerOptions {
   x402ServiceMarketplace?: X402ServiceMarketplaceStore;
   /** Optional SQLite WAL Reusable Agent Services runtime (`v5.6.0` / Sprint `37.4.6`). */
   jobServicesRuntime?: JobServicesRuntime;
+  resolveJobServiceTrial?: ResolveJobServiceTrial;
   /** Optional owner identity resolver for `/api/v1/job-services*` (defaults to verified seller principal). */
   resolveJobServiceOwner?: (req: IncomingMessage) => string | null;
   /** Optional AuthoritativeOrderEngine (tests may inject a shared SQLite engine with a custom clock). */
@@ -5795,6 +5796,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         path,
         url,
         runtime: jobServicesRuntime,
+        resolveTrial: options.resolveJobServiceTrial,
         readBody,
         json,
         resolveOwnerId: (r) => {

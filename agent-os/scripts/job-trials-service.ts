@@ -42,6 +42,7 @@ import {
   stripExpectedOutcomesFromSnapshot,
   SUPPLIER_QUOTE_COMPARISON_JOB_ID,
   type JobDefinitionContract,
+  type JobServiceRevision,
   type JobTrialCandidateEvidence,
   type JobTrialComparatorId,
   type JobTrialExecutionMode,
@@ -665,8 +666,7 @@ export class JobTrialsService {
     };
   }
 
-  /** Reconstruct exactly the measured input, never a submitted answer or a replacement endpoint. */
-  async prepareWinner(trialId: string, workspace: string) {
+  private measuredWinner(trialId: string, workspace: string) {
     const rec = this.getRun(trialId, workspace);
     const candidate = this.winners.get(trialId);
     const winner = rec.selection.winner;
@@ -677,6 +677,55 @@ export class JobTrialsService {
         !rec.selection.candidates.some((c) => c.candidateId === winner.candidateId && c.candidateRevision === candidate.candidateRevision)) {
       throw new JobTrialsError('JOB_TRIAL_STALE', 'Re-run the comparison to bind a current executable winner.', 409);
     }
+    return { rec, candidate, prompt, winner };
+  }
+
+  /** A service can reuse the measured loopback runner, never a caller-provided URL or credential. */
+  serviceBinding(trialId: string, workspace: string) {
+    const { rec, candidate } = this.measuredWinner(trialId, workspace);
+    const url = validateCandidateEndpointUrl(candidate.baseUrl);
+    if (!isLoopbackHost(url.hostname)) {
+      throw new JobTrialsError('SERVICE_LOCAL_RUNNER_REQUIRED', 'Run a measured trial with a loopback winner before sharing.', 409);
+    }
+    return {
+      sourceTrialId: trialId,
+      contract: rec.contract,
+      runnerBinding: {
+        kind: 'loopback-openai-runner' as const,
+        targetLabel: 'Owner loopback runner',
+        endpointOrigin: url.href,
+        candidateRevision: candidate.candidateRevision,
+      },
+      model: { provider: candidate.provider, model: candidate.model },
+      allowedTools: [...rec.contract.allowedTools],
+      skillRevisions: [],
+    };
+  }
+
+  async executeSharedJob(workspace: string, revision: JobServiceRevision, input: Record<string, unknown>,
+    cap: number, signal?: AbortSignal) {
+    const trialId = revision.sourceTrialId ?? '';
+    const binding = this.serviceBinding(trialId, workspace);
+    const { candidate } = this.measuredWinner(trialId, workspace);
+    if (binding.contract.contentSha256 !== revision.jobDefinitionSha256 ||
+        binding.model.provider !== revision.modelSpec.provider || binding.model.model !== revision.modelSpec.model ||
+        binding.runnerBinding.endpointOrigin !== revision.runnerBinding.endpointOrigin ||
+        binding.runnerBinding.candidateRevision !== revision.runnerBinding.candidateRevision ||
+        (candidate.estimatedCostPerRunUsd ?? 0) > cap) {
+      throw new JobTrialsError('SERVICE_BINDING_CHANGED', 'Revalidate this runner against a passing trial.', 409);
+    }
+    // Build a fresh prompt using the measured adapter. No owner preview or answer enters this call.
+    const { prompt } = promptFor(binding.contract, freezeInput(binding.contract.comparatorId, input));
+    const plan = await this.planModel(workspace, candidate, prompt);
+    const timeout = AbortSignal.timeout(this.requestTimeoutMs);
+    const out = await plan.execute(signal ? AbortSignal.any([signal, timeout]) : timeout);
+    return { submission: redactDeep(parseJsonFromAssistantText(out.content)), costUsd: out.costUsd ?? undefined,
+      costSource: out.costSource, observedActions: out.observedActions };
+  }
+
+  /** Reconstruct exactly the measured input, never a submitted answer or a replacement endpoint. */
+  async prepareWinner(trialId: string, workspace: string) {
+    const { rec, candidate, prompt, winner } = this.measuredWinner(trialId, workspace);
     const plan = await this.planModel(workspace, candidate, prompt);
     const measured = rec.selection.candidates.find((c) => c.candidateId === winner.candidateId)?.costUsd;
     if (plan.remainingUsd === undefined && measured != null) {

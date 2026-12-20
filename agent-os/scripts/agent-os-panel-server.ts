@@ -57,7 +57,7 @@ import {
   isFeastWorkspaceManaged,
   recordFeastFrontierArtifact,
 } from './panel-routes/feast-routes.js';
-import { createVerifiedProductionRescueEvidenceSource, JobTrialsService } from './job-trials-service.js';
+import { createVerifiedProductionRescueEvidenceSource, JobTrialsService, normalizeTrialWorkspaceKey } from './job-trials-service.js';
 import { JobTrialDelegationManager } from './job-trials-delegation.js';
 import { handleJobTrialsRoutes } from './panel-routes/job-trials-routes.js';
 import { handleLocalJobServicesRoutes } from './panel-routes/job-services-routes.js';
@@ -83,7 +83,7 @@ import {
 import { ForgeService } from './forge-service.js';
 import { ForgeCaptureHooks, sandboxChangesToDiff } from './forge-capture-hooks.js';
 import { buildLoopDelegatePrompt, createLoopForgeCapture, evaluateLoopCriterion, runLoopDelegateTurn } from './forge-loop-capture.js';
-import { BackgroundAgentRunner, CompanionPairingManager, JobServicesRuntime } from '@agent-os/lobby-server';
+import { BackgroundAgentRunner, CompanionPairingManager, JobServicesRuntime, handleJobServicesRoutes } from '@agent-os/lobby-server';
 import { LocalConcordiumVault } from '@agent-os-protocol/local-wallet';
 import { renderDiaryContext } from '../../packages/relay/src/spawn-prompt-context.js';
 import { MultiplexedAgentHost } from '../../packages/relay/src/agent-host.js';
@@ -572,6 +572,12 @@ const jobTrialsService = new JobTrialsService({
 jobTrialsServiceRef.current = jobTrialsService;
 const jobServicesRuntime = new JobServicesRuntime({
   dbPath: join(USER_DATA_DIR, 'job-services', 'services.sqlite'),
+  executor: {
+    async execute({ service, revision, input, signal }) {
+      if (normalizeTrialWorkspaceKey(activeWorkspaceDir) !== service.workspaceKey) throw new Error('Inactive workspace');
+      return jobTrialsService.executeSharedJob(activeWorkspaceDir, revision, input, service.payerPolicy.spendCapPerCallUsd, signal);
+    },
+  },
 });
 const jobTrialGovernancePipeline = new ExecutionGovernancePipeline({
   organizationId: 'local-workspace',
@@ -3661,6 +3667,7 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
       getActiveWorkspaceDir: () => activeWorkspaceDir,
       jobTrials: jobTrialsService,
       runtime: jobServicesRuntime,
+      callerOrigin,
       ownerId: 'local-owner',
       operator: operatorAuthority,
     })
@@ -6020,6 +6027,124 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
  * (which exits the process: one malformed request from any local process could kill the Panel).
  * It is logged without the request body and answered with a JSON 500 when nothing was sent yet.
  */
+// Optional loopback caller port. No Panel handlers, operator authority or owner routes.
+const callerPort = process.env.AGENT_OS_JOB_SERVICES_PORT?.trim();
+let callerOrigin: string | undefined;
+const callerServer = createServer(async (req, res) => {
+  const json = (value: unknown, status = 200) => {
+    res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify(value));
+  };
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  try {
+    if (!callerOrigin || 'http://' + req.headers.host !== callerOrigin || req.headers['sec-fetch-site'] === 'cross-site' ||
+        (req.headers.origin && req.headers.origin !== callerOrigin)) {
+      return json({ error: 'Local callers only.' }, 403);
+    }
+    const url = new URL(req.url ?? '/', callerOrigin);
+    const path = url.pathname;
+    if (path === '/' && req.method === 'GET') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8',
+        'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'" });
+      res.end('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
+        '<title>Shared job · Agent OS Protocol</title><link rel="stylesheet" href="/form.css">' +
+        '<main><strong>Agent OS Protocol</strong><h1>Run a shared job</h1>' +
+        '<label>Service ID <input id="service"></label> <label>Grant <input id="grant" type="password" autocomplete="off"></label> ' +
+        '<button id="load">Load form</button><p id="info"></p><div id="fields"></div><pre id="result" aria-live="polite"></pre></main><script src="/form.js"></script>');
+      return;
+    }
+    if (path === '/form.css' && req.method === 'GET') {
+      res.writeHead(200, { 'Content-Type': 'text/css; charset=utf-8' });
+      res.end(`
+        body { margin:0; background:#091322; color:#eef5ff; font:1rem/1.55 system-ui,sans-serif; }
+        main { max-width:46rem; margin:4vh auto; padding:1.5rem; }
+        strong { color:#67ede1; }
+        label { display:block; color:#c2d6ef; margin-bottom:.65rem; }
+        input,textarea { display:block; width:100%; box-sizing:border-box; margin-top:.3rem; padding:.8rem;
+          color:#fff; background:#112540; border:1px solid #446586; border-radius:.4rem; font-size:1rem; }
+        button { margin:.6rem 0; padding:.8rem 1.3rem; border:0; border-radius:.4rem; cursor:pointer;
+          background:#68e7de; color:#08162c; font:bold 1rem system-ui; }
+        button:disabled { opacity:.55; }
+        pre { white-space:pre-wrap; overflow-wrap:anywhere; }
+      `);
+      return;
+    }
+    if (path === '/form.js' && req.method === 'GET') {
+      res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' });
+      res.end(`
+        const el = id => document.getElementById(id);
+        const reset = () => { el('fields').replaceChildren(); el('info').textContent = el('result').textContent = ''; };
+        el('service').oninput = el('grant').oninput = reset;
+        el('load').onclick = async () => {
+          reset();
+          const root = '/api/v1/job-services/' + encodeURIComponent(el('service').value.trim());
+          const headers = { Authorization: 'Bearer ' + el('grant').value.trim(), 'Content-Type': 'application/json' };
+          const current = () => headers.Authorization === 'Bearer ' + el('grant').value.trim() &&
+            root === '/api/v1/job-services/' + encodeURIComponent(el('service').value.trim());
+          try {
+            const d = await (await fetch(root, {headers})).json();
+            if (!current()) return;
+            if (!d.ok) throw Error(d.error);
+            el('info').textContent = [d.descriptor.title, d.descriptor.payerDisclosure, d.descriptor.dataDestinationLabel,
+              d.descriptor.aliasDisclosureNote, d.paused ? 'Paused' : ''].join(' ');
+            el('fields').replaceChildren();
+            const values = d.formSchema.fields.map(f => {
+              const label = document.createElement('label');
+              label.textContent = f.label + ' (' + f.type + ') ';
+              const box = document.createElement('textarea');
+              box.cols = 60;
+              box.rows = f.type === 'array' ? 8 : 1;
+              const sample = d.descriptor.publicExampleFixtures[0]?.input[f.name];
+              box.value = typeof sample === 'string' ? sample : JSON.stringify(sample, null, 2) ?? '';
+              label.append(box);
+              el('fields').append(label, document.createElement('br'));
+              return () => [f.name, f.type === 'string' ? box.value : JSON.parse(box.value)];
+            });
+            const run = document.createElement('button');
+            run.textContent = d.paused ? 'Paused' : 'Run job';
+            run.disabled = d.paused;
+            let idempotencyKey = crypto.randomUUID();
+            run.onclick = async () => {
+              run.disabled = true;
+              try {
+                const input = Object.fromEntries(values.map(read => read()));
+                const r = await (await fetch(root + '/invoke', { method: 'POST', headers,
+                  body: JSON.stringify({input, idempotencyKey}) })).json();
+                if (current()) el('result').textContent = JSON.stringify(r, null, 2);
+                if (r.ok) idempotencyKey = crypto.randomUUID();
+              } catch (e) { if (current()) el('result').textContent = e.message; }
+              finally { run.disabled = false; }
+            };
+            el('fields').append(run);
+          } catch (e) { if (current()) el('result').textContent = e.message; }
+        };
+      `);
+      return;
+    }
+    const callerPath = req.method === 'GET' ? /^\/api\/v1\/job-services\/jsvc_[\w-]+$/ :
+      /^\/api\/v1\/job-services\/jsvc_[\w-]+\/invoke$/;
+    if (path !== '/mcp/job-services' && !callerPath.test(path)) return json({ error: 'Unknown caller route.' }, 404);
+    const token = /^Bearer\s+(.+)$/i.exec(req.headers.authorization ?? '')?.[1] ?? '';
+    const auth = jobServicesRuntime.authenticateCallerToken(token, path === '/mcp/job-services' ? 'mcp' : 'form');
+    if (!auth || auth.service.workspaceKey !== normalizeTrialWorkspaceKey(activeWorkspaceDir)) {
+      return json({ error: 'No active grant.', code: 'SERVICE_ACCESS_REVOKED' }, 403);
+    }
+    await handleJobServicesRoutes({ req, res, path, url, json, runtime: jobServicesRuntime,
+      readBody: parseBody, resolveOwnerId: () => null });
+  } catch {
+    if (!res.headersSent) json({ error: 'Invalid caller request.' }, 400);
+    else res.end();
+  }
+});
+if (callerPort && /^\d+$/.test(callerPort) && Number(callerPort) <= 65535) {
+  callerServer.on('error', () => console.warn('Job Services caller port unavailable.'));
+  callerServer.listen(Number(callerPort), '127.0.0.1', () => {
+    const address = callerServer.address();
+    if (address && typeof address !== 'string') callerOrigin = 'http://127.0.0.1:' + address.port;
+  });
+}
+
 const server = createServer((req, res) => {
   handlePanelRequest(req, res).catch((err: unknown) => {
     const message = err instanceof Error ? err.message : String(err);
@@ -6477,6 +6602,7 @@ const shutdown = () => {
   for (const client of wsClients) {
     try { client.close(); } catch { /* ignore */ }
   }
+  callerServer.close();
   server.close();
   // Stop Forge training/merge workers (whole process trees) and flush capture before exiting.
   try { targetControllerManager.dispose(); } catch { /* ignore */ }

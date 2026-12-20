@@ -1632,6 +1632,7 @@ export interface JobServiceFormFieldView {
 }
 
 export interface JobServiceDetailView {
+  callerOrigin?: string;
   ok: true;
   service: JobServiceSummaryView;
   paused: boolean;
@@ -1826,7 +1827,7 @@ export interface JobServiceMetricsView {
 }
 
 export async function stageJobServiceRevision(serviceId: string, input: {
-  model: { provider: string; model: string; modelRevision?: string };
+  sourceTrialId: string;
 }): Promise<{ ok: true; revision: JobServiceRevisionView }> {
   return fetchJson(`/api/job-services/${encodeURIComponent(serviceId)}/revisions`, {
     method: 'POST',
