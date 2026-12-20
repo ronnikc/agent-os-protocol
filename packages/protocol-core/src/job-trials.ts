@@ -1258,3 +1258,102 @@ export function buildReleaseReadinessJobDefinition(): JobDefinitionContract {
     ],
   });
 }
+
+// ---------------------------------------------------------------------------
+// Sprint 37.6.6: Four-family measured trial matrix evaluator
+// ---------------------------------------------------------------------------
+
+export interface JobTrialMatrixAttempt {
+  familyId: string;
+  candidateId: string;
+  taskId: string;
+  category: 'ordinary' | 'edge' | 'required_pause';
+  repetition: number;
+  requiredChecksPassed: boolean;
+  passed: boolean;
+  costUsd: number | null;
+  elapsedMs: number;
+}
+
+export interface JobTrialFamilyScorecard {
+  familyId: string;
+  uniqueTasks: number;
+  totalAttempts: number;
+  candidates: Array<{
+    candidateId: string;
+    attempts: number;
+    passedAttempts: number;
+    requiredChecksPassedAll: boolean;
+    eligible: boolean;
+    meanCostUsd: number | null;
+    medianLatencyMs: number;
+  }>;
+  decision: JobTrialDecision;
+  winnerCandidateId: string | null;
+  reason: string;
+}
+
+/**
+ * Evaluates separate denominators per job family, applying mandatory checks first, keeping unknown
+ * cost as `null` (never coerced to 0), and pausing on tie or zero eligible winners.
+ */
+export function evaluateFourFamilyTrialMatrix(
+  attempts: readonly JobTrialMatrixAttempt[],
+): JobTrialFamilyScorecard[] {
+  const byFamily = new Map<string, JobTrialMatrixAttempt[]>();
+  for (const a of attempts) {
+    const list = byFamily.get(a.familyId) ?? [];
+    list.push(a);
+    byFamily.set(a.familyId, list);
+  }
+  const results: JobTrialFamilyScorecard[] = [];
+  for (const [familyId, famAttempts] of byFamily.entries()) {
+    const uniqueTasks = new Set(famAttempts.map((a) => a.taskId)).size;
+    const byCand = new Map<string, JobTrialMatrixAttempt[]>();
+    for (const a of famAttempts) {
+      const list = byCand.get(a.candidateId) ?? [];
+      list.push(a);
+      byCand.set(a.candidateId, list);
+    }
+    const candidates = [...byCand.entries()].map(([candidateId, list]) => {
+      const passedAttempts = list.filter((x) => x.passed).length;
+      const requiredChecksPassedAll = list.every((x) => x.requiredChecksPassed);
+      const knownCosts = list.map((x) => x.costUsd).filter((c): c is number => typeof c === 'number' && Number.isFinite(c));
+      const allCostsKnown = knownCosts.length === list.length && list.length > 0;
+      const meanCostUsd = allCostsKnown ? knownCosts.reduce((s, v) => s + v, 0) / knownCosts.length : null;
+      const sortedLat = list.map((x) => x.elapsedMs).sort((a, b) => a - b);
+      const medianLatencyMs = sortedLat.length > 0 ? sortedLat[Math.floor(sortedLat.length / 2)]! : 0;
+      return {
+        candidateId,
+        attempts: list.length,
+        passedAttempts,
+        requiredChecksPassedAll,
+        eligible: requiredChecksPassedAll && list.length > 0,
+        meanCostUsd,
+        medianLatencyMs,
+      };
+    });
+    const eligible = candidates
+      .filter((c) => c.eligible)
+      .sort((a, b) => {
+        if (b.passedAttempts !== a.passedAttempts) return b.passedAttempts - a.passedAttempts;
+        if (a.meanCostUsd !== null && b.meanCostUsd !== null && a.meanCostUsd !== b.meanCostUsd) {
+          return a.meanCostUsd - b.meanCostUsd;
+        }
+        return a.medianLatencyMs - b.medianLatencyMs;
+      });
+    if (eligible.length === 0) {
+      results.push({ familyId, uniqueTasks, totalAttempts: famAttempts.length, candidates, decision: 'pause_for_review', winnerCandidateId: null, reason: 'no_eligible_candidate' });
+    } else if (
+      eligible.length >= 2 &&
+      eligible[0]!.passedAttempts === eligible[1]!.passedAttempts &&
+      eligible[0]!.meanCostUsd === eligible[1]!.meanCostUsd &&
+      eligible[0]!.medianLatencyMs === eligible[1]!.medianLatencyMs
+    ) {
+      results.push({ familyId, uniqueTasks, totalAttempts: famAttempts.length, candidates, decision: 'pause_for_review', winnerCandidateId: null, reason: 'tie_requires_review' });
+    } else {
+      results.push({ familyId, uniqueTasks, totalAttempts: famAttempts.length, candidates, decision: 'recommend', winnerCandidateId: eligible[0]!.candidateId, reason: 'eligible_leader' });
+    }
+  }
+  return results;
+}
