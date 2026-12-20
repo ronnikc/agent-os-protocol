@@ -378,6 +378,7 @@ async function run(): Promise<void> {
 
     const matrix = await runEvalReplayMatrix({
       fixture: exportedEval.fixture,
+      executionMode: 'measured',
       candidates: [
         { provider: 'unsloth-local', model: 'qwen2.5-coder:14b' },
         { provider: 'anthropic', model: 'claude-sonnet-4' },
