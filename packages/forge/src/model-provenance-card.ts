@@ -25,7 +25,7 @@ import {
   verify as cryptoVerify,
   type KeyObject,
 } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import {
   PQ_COSIGNATURE_INVALID_CODE,
@@ -45,6 +45,8 @@ export const MODEL_PROVENANCE_CARD_SCHEMA = 'agent-os-model-provenance/v2' as co
 
 export const PROVENANCE_ERROR_CODES = {
   PRIVATE_DATA_LEAK: 'PROVENANCE_PRIVATE_DATA_LEAK',
+  INVALID_SUMMARY: 'PROVENANCE_INVALID_SUMMARY',
+  STORE_UNAVAILABLE: 'PROVENANCE_STORE_UNAVAILABLE',
   SIGN_RECEIPT_INVALID: 'PROVENANCE_SIGN_RECEIPT_INVALID',
   PUBLISH_RECEIPT_INVALID: 'PROVENANCE_PUBLISH_RECEIPT_INVALID',
   CARD_NOT_FOUND: 'PROVENANCE_CARD_NOT_FOUND',
@@ -230,12 +232,59 @@ function sha256Hex(bytes: Buffer | Uint8Array): string {
   return createHash('sha256').update(bytes).digest('hex');
 }
 
+/** A signed record must preserve the exact measured values, never coerced or rounded values. */
+function invalidSummary(message: string): never {
+  throw new ModelProvenanceError(PROVENANCE_ERROR_CODES.INVALID_SUMMARY, message);
+}
+
+function requiredPublicText(value: unknown, name: string): string {
+  if (typeof value !== 'string' || !value.trim()) invalidSummary(`${name} must be a non-empty string.`);
+  return value;
+}
+
+function validateProvenanceFields(input: PreviewModelProvenanceInput): void {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) invalidSummary('A public summary object is required.');
+  for (const key of ['generationId', 'modelFamily', 'baseModelRef', 'recipeKind', 'hardwareTarget', 'licenseSummary'] as const) {
+    requiredPublicText(input[key], key);
+  }
+  if (input.cardId !== undefined) requiredPublicText(input.cardId, 'cardId');
+  if (typeof input.gpuRunVerified !== 'boolean') invalidSummary('gpuRunVerified must be a boolean.');
+  const metrics = input.evalSummary;
+  if (!metrics || typeof metrics !== 'object' || Array.isArray(metrics)) invalidSummary('evalSummary is required.');
+  if (!Number.isFinite(metrics.passRatePct) || metrics.passRatePct < 0 || metrics.passRatePct > 100) {
+    invalidSummary('passRatePct must be a finite number between 0 and 100.');
+  }
+  for (const key of ['criticalRegressions', 'qualificationTasksPassed', 'qualificationTasksTotal'] as const) {
+    if (!Number.isSafeInteger(metrics[key]) || metrics[key] < 0) invalidSummary(`${key} must be a non-negative safe integer.`);
+  }
+  if (metrics.qualificationTasksPassed > metrics.qualificationTasksTotal) {
+    invalidSummary('qualificationTasksPassed cannot exceed qualificationTasksTotal.');
+  }
+  for (const key of ['issuedAt', 'expiresAt'] as const) {
+    if (input[key] !== undefined && (typeof input[key] !== 'string' || !Number.isFinite(Date.parse(input[key]!)))) {
+      invalidSummary(`${key} must be a valid date string.`);
+    }
+  }
+}
+
+function validateSummary(summary: ModelProvenanceSummaryPayload): void {
+  validateProvenanceFields(summary);
+  if (summary.schema !== MODEL_PROVENANCE_CARD_SCHEMA) invalidSummary('Invalid provenance schema.');
+  requiredPublicText(summary.cardId, 'cardId');
+  requiredPublicText(summary.issuedAt, 'issuedAt');
+  requiredPublicText(summary.expiresAt, 'expiresAt');
+  if (Date.parse(summary.expiresAt) <= Date.parse(summary.issuedAt)) {
+    invalidSummary('expiresAt must be later than issuedAt.');
+  }
+}
+
 export function previewModelProvenanceSummary(
   input: PreviewModelProvenanceInput,
 ): PreviewModelProvenanceResult {
   // Scan the raw input first so accidental extra private fields fail closed.
   assertNoPrivateProvenanceLeak(input, 'input');
 
+  validateProvenanceFields(input);
   const nowIso = input.issuedAt ?? new Date().toISOString();
   const expiresAt = input.expiresAt ?? new Date(Date.parse(nowIso) + 90 * 86_400_000).toISOString();
   const summary: ModelProvenanceSummaryPayload = {
@@ -246,18 +295,19 @@ export function previewModelProvenanceSummary(
     baseModelRef: input.baseModelRef.trim(),
     recipeKind: input.recipeKind.trim(),
     hardwareTarget: input.hardwareTarget.trim(),
-    gpuRunVerified: Boolean(input.gpuRunVerified),
+    gpuRunVerified: input.gpuRunVerified,
     evalSummary: {
-      passRatePct: Number(input.evalSummary.passRatePct),
-      criticalRegressions: Math.max(0, Math.floor(Number(input.evalSummary.criticalRegressions))),
-      qualificationTasksPassed: Math.max(0, Math.floor(Number(input.evalSummary.qualificationTasksPassed))),
-      qualificationTasksTotal: Math.max(0, Math.floor(Number(input.evalSummary.qualificationTasksTotal))),
+      passRatePct: input.evalSummary.passRatePct,
+      criticalRegressions: input.evalSummary.criticalRegressions,
+      qualificationTasksPassed: input.evalSummary.qualificationTasksPassed,
+      qualificationTasksTotal: input.evalSummary.qualificationTasksTotal,
     },
     licenseSummary: input.licenseSummary.trim(),
     issuedAt: nowIso,
     expiresAt,
   };
   assertNoPrivateProvenanceLeak(summary, 'summary');
+  validateSummary(summary);
 
   return {
     summary,
@@ -286,6 +336,7 @@ export async function signModelProvenanceCard(input: {
   };
 }): Promise<LocalModelProvenanceCard> {
   assertNoPrivateProvenanceLeak(input.summary, 'summary');
+  validateSummary(input.summary);
   const summaryDigest = computeModelProvenanceSummaryDigest(input.summary);
   const expectedSignTerms = computeProvenanceSignTermsDigest({
     generationId: input.summary.generationId,
@@ -305,6 +356,12 @@ export async function signModelProvenanceCard(input: {
     );
   }
 
+  if (input.issuerPrivateKey.asymmetricKeyType !== 'ed25519' || input.issuerPublicKey.asymmetricKeyType !== 'ed25519') {
+    throw new ModelProvenanceError(PROVENANCE_ERROR_CODES.SIGNATURE_INVALID, 'Ed25519 issuer keys are required.');
+  }
+  if (input.pq.provider.algorithm !== 'ML-DSA-65' || input.pq.provider.nistFips !== 'FIPS-204') {
+    throw new ModelProvenanceError(PROVENANCE_ERROR_CODES.PQ_COSIGNATURE_INVALID, 'ML-DSA-65 (FIPS-204) is required.');
+  }
   const messageBytes = Buffer.from(`${PQ_MODEL_PROVENANCE_V2_DOMAIN_PREFIX}${summaryDigest}`, 'utf8');
   const classicalSig = cryptoSign(null, messageBytes, input.issuerPrivateKey).toString('base64url');
   const pqSigBytes = await input.pq.provider.sign(messageBytes, input.pq.privateKey);
@@ -392,10 +449,16 @@ export async function verifyModelProvenanceCard(
     return { valid: false, code: PROVENANCE_ERROR_CODES.PRIVATE_DATA_LEAK, reason: (err as Error).message, pqVerified: false };
   }
 
+  try {
+    validateSummary(card.summary);
+  } catch (err) {
+    return { valid: false, code: PROVENANCE_ERROR_CODES.INVALID_SUMMARY, reason: (err as Error).message, pqVerified: false };
+  }
+
   const nowMs = Date.parse(options.nowIso ?? new Date().toISOString());
   const expMs = Date.parse(card.summary.expiresAt);
-  if (!Number.isFinite(expMs) || nowMs > expMs) {
-    return { valid: false, code: PROVENANCE_ERROR_CODES.SIGNATURE_INVALID, reason: `Card "${card.summary.cardId}" has expired.`, pqVerified: false };
+  if (!Number.isFinite(nowMs) || nowMs < Date.parse(card.summary.issuedAt) || nowMs >= expMs) {
+    return { valid: false, code: PROVENANCE_ERROR_CODES.SIGNATURE_INVALID, reason: `Card "${card.summary.cardId}" is outside its validity period.`, pqVerified: false };
   }
 
   const recomputedDigest = computeModelProvenanceSummaryDigest(card.summary);
@@ -414,7 +477,7 @@ export async function verifyModelProvenanceCard(
   let classicalOk = false;
   try {
     const pubKey = createPublicKey(card.issuerPublicKeyPem);
-    classicalOk = cryptoVerify(null, messageBytes, pubKey, Buffer.from(card.signatureBase64Url, 'base64url'));
+    classicalOk = pubKey.asymmetricKeyType === 'ed25519' && cryptoVerify(null, messageBytes, pubKey, Buffer.from(card.signatureBase64Url, 'base64url'));
   } catch {
     classicalOk = false;
   }
@@ -427,7 +490,7 @@ export async function verifyModelProvenanceCard(
     return {
       valid: false,
       code: PROVENANCE_ERROR_CODES.PQ_DOWNGRADE_REJECTED,
-      reason: 'ModelProvenanceCard v2 requires hybrid ML-DSA-65/SLH-DSA PQ cosignature; classical-only card rejected.',
+      reason: 'ModelProvenanceCard v2 requires hybrid ML-DSA-65 PQ cosignature; classical-only card rejected.',
       pqVerified: false,
     };
   }
@@ -442,6 +505,14 @@ export async function verifyModelProvenanceCard(
       pqVerified: false,
     };
   }
+  if (
+    card.pqCosignature.algorithm !== 'ML-DSA-65' ||
+    card.pqCosignature.nistFips !== 'FIPS-204' ||
+    typeof card.pqCosignature.publicKeyBase64Url !== 'string' ||
+    typeof card.pqCosignature.signatureBase64Url !== 'string'
+  ) {
+    return { valid: false, code: PROVENANCE_ERROR_CODES.PQ_COSIGNATURE_INVALID, reason: 'Invalid ML-DSA-65 cosignature metadata.', pqVerified: false };
+  }
   const pqPubBytes = Buffer.from(card.pqCosignature.publicKeyBase64Url, 'base64url');
   if (options.trustedPqKeyHashes?.length) {
     const pqHash = sha256Hex(pqPubBytes);
@@ -454,7 +525,7 @@ export async function verifyModelProvenanceCard(
       };
     }
   }
-  if (!options.pqProvider) {
+  if (!options.pqProvider || options.pqProvider.algorithm !== 'ML-DSA-65' || options.pqProvider.nistFips !== 'FIPS-204') {
     return {
       valid: false,
       code: PROVENANCE_ERROR_CODES.PQ_COSIGNATURE_INVALID,
@@ -462,11 +533,16 @@ export async function verifyModelProvenanceCard(
       pqVerified: false,
     };
   }
-  const pqOk = await options.pqProvider.verify(
-    messageBytes,
-    Buffer.from(card.pqCosignature.signatureBase64Url, 'base64url'),
-    pqPubBytes,
-  );
+  let pqOk = false;
+  try {
+    pqOk = await options.pqProvider.verify(
+      messageBytes,
+      Buffer.from(card.pqCosignature.signatureBase64Url, 'base64url'),
+      pqPubBytes,
+    );
+  } catch {
+    pqOk = false;
+  }
   if (!pqOk) {
     return {
       valid: false,
@@ -483,6 +559,7 @@ export async function verifyModelProvenanceCard(
 /** Durable local store for signed draft & published Model Provenance Cards. */
 export class ModelProvenanceStore {
   private readonly cards = new Map<string, LocalModelProvenanceCard>();
+  private loadError: ModelProvenanceError | undefined;
 
   constructor(private readonly filePath?: string) {
     this.load();
@@ -492,29 +569,47 @@ export class ModelProvenanceStore {
     if (!this.filePath || !existsSync(this.filePath)) return;
     try {
       const parsed = JSON.parse(readFileSync(this.filePath, 'utf8')) as { cards?: LocalModelProvenanceCard[] };
-      for (const card of parsed.cards ?? []) {
-        if (card?.summary?.cardId) this.cards.set(card.summary.cardId, card);
+      if (!Array.isArray(parsed?.cards)) throw new Error('Invalid card store');
+      for (const card of parsed.cards) {
+        validateSummary(card?.summary);
+        if (this.cards.has(card.summary.cardId)) throw new Error('Duplicate card ID');
+        this.cards.set(card.summary.cardId, card);
       }
     } catch {
-      // Corrupt store is surfaced on write; start empty only when unreadable.
+      this.cards.clear();
+      this.loadError = new ModelProvenanceError(PROVENANCE_ERROR_CODES.STORE_UNAVAILABLE, 'Provenance card store is unreadable. Restore or repair the existing store before continuing.');
     }
   }
 
-  private persist(): void {
+  private assertAvailable(): void {
+    if (this.loadError) throw this.loadError;
+  }
+
+  private persist(cards: Map<string, LocalModelProvenanceCard>): void {
     if (!this.filePath) return;
     mkdirSync(dirname(this.filePath), { recursive: true });
-    const tmp = `${this.filePath}.tmp`;
-    writeFileSync(tmp, JSON.stringify({ cards: [...this.cards.values()] }, null, 2), 'utf8');
-    renameSync(tmp, this.filePath);
+    const tmp = `${this.filePath}.${randomUUID()}.tmp`;
+    try {
+      writeFileSync(tmp, JSON.stringify({ cards: [...cards.values()] }, null, 2), { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+      renameSync(tmp, this.filePath);
+    } finally {
+      rmSync(tmp, { force: true });
+    }
   }
 
   save(card: LocalModelProvenanceCard): LocalModelProvenanceCard {
-    this.cards.set(card.summary.cardId, structuredClone(card));
-    this.persist();
-    return structuredClone(card);
+    this.assertAvailable();
+    validateSummary(card.summary);
+    const snapshot = new Map(this.cards);
+    const stored = structuredClone(card);
+    snapshot.set(card.summary.cardId, stored);
+    this.persist(snapshot);
+    this.cards.set(card.summary.cardId, stored);
+    return structuredClone(stored);
   }
 
   get(cardId: string): LocalModelProvenanceCard | null {
+    this.assertAvailable();
     const found = this.cards.get(cardId.trim());
     return found ? structuredClone(found) : null;
   }
@@ -525,8 +620,9 @@ export class ModelProvenanceStore {
     page: number;
     page_size: number;
   } {
-    const page = Math.max(1, Math.floor(query.page ?? 1));
-    const pageSize = Math.max(1, Math.min(100, Math.floor(query.pageSize ?? 20)));
+    this.assertAvailable();
+    const page = Number.isFinite(query.page) ? Math.max(1, Math.floor(query.page!)) : 1;
+    const pageSize = Number.isFinite(query.pageSize) ? Math.max(1, Math.min(100, Math.floor(query.pageSize!))) : 20;
     const items = [...this.cards.values()]
       .filter((c) => !query.publicationStatus || c.publicationStatus === query.publicationStatus)
       .sort((a, b) => b.summary.issuedAt.localeCompare(a.summary.issuedAt) || a.summary.cardId.localeCompare(b.summary.cardId));

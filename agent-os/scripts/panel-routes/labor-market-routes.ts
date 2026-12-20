@@ -426,7 +426,9 @@ export async function handleLocalLaborMarketRoutes(
         ? 404
         : err.code === PROVENANCE_ERROR_CODES.ALREADY_PUBLISHED
           ? 409
-          : err.code === PROVENANCE_ERROR_CODES.PRIVATE_DATA_LEAK
+          : err.code === PROVENANCE_ERROR_CODES.STORE_UNAVAILABLE
+            ? 503
+            : err.code === PROVENANCE_ERROR_CODES.PRIVATE_DATA_LEAK || err.code === PROVENANCE_ERROR_CODES.INVALID_SUMMARY
             ? 400
             : 403;
       sendErr(ctx, status, err.code, err.message);
