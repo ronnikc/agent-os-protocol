@@ -1181,6 +1181,36 @@ async function run(): Promise<void> {
         inspectBoot.close();
       }
 
+      // The first writer can finish SQLite before the marker rename becomes visible.
+      // Stage a real, matched pair and let a separate process publish the marker
+      // after the ordinary two-second lock acquisition window. No follower retry.
+      const { renameSync, writeFileSync } = await import('node:fs');
+      const slowPath = join(tmpDir, 'slow-marker.sqlite');
+      const staged = new PublicationAlertsStore({ dbPath: slowPath, destinationUrl: '' });
+      try { assert.ok(staged.isAvailable()); } finally { staged.close(); }
+      const marker = slowPath + '.initialized';
+      const originalMarker = readFileSync(marker, 'utf8');
+      writeFileSync(slowPath + '.init-lock', 'first writer', { flag: 'wx' });
+      renameSync(marker, marker + '.pending');
+      const publisher = spawn(process.execPath, ['--input-type=module', '-e', `
+        import { renameSync, unlinkSync } from 'node:fs';
+        const path = process.env.ALERT_TEST_DB;
+        setTimeout(() => {
+          renameSync(path + '.initialized.pending', path + '.initialized');
+          unlinkSync(path + '.init-lock');
+        }, 2300);
+      `], { env: { ...process.env, ALERT_TEST_DB: slowPath }, stdio: 'ignore', timeout: 15_000 });
+      const done = new Promise<number | null>((resolve, reject) => {
+        publisher.once('error', reject);
+        publisher.once('exit', resolve);
+      });
+      const follower = new PublicationAlertsStore({ dbPath: slowPath, destinationUrl: '' });
+      try {
+        assert.equal(await done, 0, 'the original writer publishes its own marker and releases the lock');
+        assert.ok(follower.isAvailable(), follower.getUnavailableError() ?? 'delayed first boot');
+        assert.equal(readFileSync(marker, 'utf8'), originalMarker);
+      } finally { follower.close(); }
+
       // Normal Open pagination must still load 50 cases on page 1 and append the 51st on Load More.
       const js = readFileSync('apps/website/shared/admin-security-inbox.js', 'utf8');
       const scriptUrl = 'data:text/javascript;base64,' + Buffer.from(js).toString('base64');
