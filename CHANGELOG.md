@@ -7,10 +7,12 @@ All notable changes to **Agent OS Protocol** are documented here. The format fol
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project aims to follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [5.5.0] — 2026-12-20
+
+Minor Release (Phase 37 / Sprint `37.4.5` / `AO-37D.5`): **Job Trials — test one real job on frozen inputs with deterministic comparators, eligibility-first selection (`Pause for review` when required checks fail), Workbench "Test this job" UI, governed single-dispatch `draft_report` delegation with UTC scheduling & restart reconciliation, and actionable Unified Approvals Inbox exceptions**, plus `v5.4.0` aftermath hardening (`macos-port-check` CI listener check, measured Windows 200-iteration Take Over benchmark, operator-gated elevated Workbench `permissionMode` & Forge imports, and fail-closed non-root Forge `rlimits`) (`#688`–`#693`).
 
 ### Added
-- **Job Trials (`v5.5.0` / Sprint `37.4.5` — PRs 1–3):**
+- **Job Trials (`v5.5.0` / Sprint `37.4.5` — PRs `#688`–`#693`):**
   - Canonical versioned `JobDefinitionContract` (`schemaVersion: '1.0'`), deterministic comparators (`supplier-quote-comparison`, `release-readiness-snapshot`), eligibility-first `runEvalReplayMatrix`, fail-closed `proposeEvidenceRoutingUpdate`, honest `eval-replay-cli.ts` (`--mock` vs `--replay-dir`, `agent-os eval trial`).
   - Workbench **Test this job** accepts owner-edited input and shows redacted model results, checks, cost source and revision. Local trials use loopback endpoints. Remote trials require the matching Feast provider, registered endpoint, model, `job-trial` teacher role, `redacted-snapshot` permission and available budget. Saved file replay, cancelled, incomplete or stale trials cannot authorize routing or delegation.
   - Prepare a paused `draft_report` with explicit limits, run it once or separately activate a UTC schedule. The local Panel executes due slots for the active workspace while it is running. Each occurrence calls the measured winner on the original frozen input through the governance pipeline. Repeated triggers reuse the stored report or show the pending status. Interrupted dispatches retain their reservations for review in the Approvals Inbox.

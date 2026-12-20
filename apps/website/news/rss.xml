@@ -8,6 +8,21 @@
     <language>en-us</language>
     <lastBuildDate>Sun, 20 Dec 2026 12:00:00 GMT</lastBuildDate>
     <item>
+      <title>Agent OS Protocol v5.5.0: Job Trials, Versioned Job Contracts, Governed Draft Report Delegation &amp; Measured Windows Benchmarks</title>
+      <link>https://agent-os-protocol.com/news/v5.5.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v5.5.0.html</guid>
+      <pubDate>Sun, 20 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v5.5.0 delivers Sprint 37.4.5 of Phase 37 (#688–#693): lets owners test one real job on frozen inputs with deterministic comparators and eligibility-first selection (&quot;Pause for review&quot; whenever required checks fail or top candidates tie), inspect redacted deliverables and cost sources in Workbench Test this job, and prepare paused-by-default draft_report delegations executed once per occurrence through the governance pipeline with UTC scheduling, cumulative spend reservation/reconciliation, killed-worker recovery, and actionable Unified Approvals Inbox exceptions—while folding in v5.4.0 aftermath hardening (operator-gated elevated Workbench permissionMode and Forge imports, fail-closed non-root Forge rlimits, real macOS CI listener checks, and measured Windows 200-iteration Take Over benchmarks). Before delegating recurring work—or publishing a capability as a reusable service in v5.6.0 and hiring specialists in v6.0.0—owners now get a canonically hashed JobDefinitionContract, honest measured evidence bound to exact revisions and budgets, and crash-safe single-dispatch governance.</description>
+      <category>v5.5.0</category>
+      <category>Job Trials</category>
+      <category>Evaluation</category>
+      <category>Workbench</category>
+      <category>Governance</category>
+      <category>Delegation</category>
+      <category>Approvals Inbox</category>
+      <category>Security</category>
+    </item>
+    <item>
       <title>Agent OS Protocol v5.4.0: Hybrid Agent Feast, xAI Grok, Operator-Paired Owner Consent, Local DPO/ORPO/GRPO Forge &amp; Single-Owner Release Pipeline</title>
       <link>https://agent-os-protocol.com/news/v5.4.0.html</link>
       <guid isPermaLink="true">https://agent-os-protocol.com/news/v5.4.0.html</guid>
