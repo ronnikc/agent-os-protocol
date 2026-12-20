@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 R Digital
 
-import type { BackendCapabilityView, ControllerCapabilityView } from './lib/controller-actions';
+import type { BackendCapabilityView, ControllerCapabilityView } from './lib/controller-actions.js';
 
 export interface WorkbenchCapabilities {
   ok: boolean;
