@@ -488,6 +488,46 @@ export async function handleForgeRoutes(ctx: PanelRouteContext, deps: ForgeRoute
     }
 
     // ----- SelfForge baseline & rollback ------------------------------------------------------
+    if (path === '/api/forge/learning-policy' && method === 'GET') {
+      sendJson(res, { ok: true, ...svc.getLearningPolicy(ws) }, 200, req);
+      return true;
+    }
+
+    if (path === '/api/forge/learning-policy' && method === 'PUT') {
+      const policy = svc.putLearningPolicy(ws, await readBody());
+      sendJson(res, { ok: true, policy }, 200, req);
+      return true;
+    }
+
+    if (path === '/api/forge/learning-batches' && method === 'GET') {
+      const items = svc.listLearningBatches(ws);
+      const page = Math.max(1, Number.parseInt(url.searchParams.get('page') ?? '1', 10) || 1);
+      const pageSize = Math.max(1, Math.min(100, Number.parseInt(url.searchParams.get('page_size') ?? '20', 10) || 20));
+      const start = (page - 1) * pageSize;
+      sendJson(res, { ok: true, data: items.slice(start, start + pageSize), total: items.length, page, page_size: pageSize }, 200, req);
+      return true;
+    }
+
+    if (path === '/api/forge/learning-batches' && method === 'POST') {
+      const { batch, deduplicated } = svc.createLearningBatch(ws, await readBody());
+      sendJson(res, { ok: true, batch, deduplicated }, deduplicated ? 200 : 201, req);
+      return true;
+    }
+
+    const lbStopMatch = matchRoute('/api/forge/learning-batches/:batchId/stop', path);
+    if (lbStopMatch && method === 'POST') {
+      const batch = svc.stopLearningBatch(ws, lbStopMatch.batchId, await readBody());
+      sendJson(res, { ok: true, batch }, 200, req);
+      return true;
+    }
+
+    const lbRejectMatch = matchRoute('/api/forge/learning-batches/:batchId/reject', path);
+    if (lbRejectMatch && method === 'POST') {
+      const batch = svc.rejectLearningBatch(ws, lbRejectMatch.batchId, await readBody());
+      sendJson(res, { ok: true, batch }, 200, req);
+      return true;
+    }
+
     if (path === '/api/forge/selfforge' && method === 'GET') {
       sendJson(res, { ok: true, ...svc.selfForgeSummary(), trustedSignerConfigured: deps.getTrustedSignerKeys().length > 0 }, 200, req);
       return true;

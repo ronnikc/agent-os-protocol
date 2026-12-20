@@ -83,7 +83,10 @@ import {
   ForgeError,
   ForgePermissionStore,
   ForgeTrainingSupervisor,
+  ForgeLearningSchedulerStore,
   LocalModelStore,
+  type ForgeLearningPolicyMode,
+  type ForgeLearningPolicyUpdate,
   SelfForgePromoter,
   atomicWriteFile,
   compileForgeDataset,
@@ -626,6 +629,7 @@ export class ForgeService {
   readonly qualificationStore: ForgeQualificationReportStore;
   readonly tuningStore: ForgeTuningProfileStore;
   readonly localModelStore: LocalModelStore;
+  readonly learningScheduler: ForgeLearningSchedulerStore;
   private modelServerInstance?: ManagedModelServerSupervisor;
   private supervisorInstance?: ForgeTrainingSupervisor;
   private promoterInstance?: SelfForgePromoter;
@@ -641,6 +645,72 @@ export class ForgeService {
     this.qualificationStore = new ForgeQualificationReportStore(join(stateDir, 'qualification-reports'));
     this.tuningStore = new ForgeTuningProfileStore(join(stateDir, 'tuning-profiles.json'));
     this.localModelStore = new LocalModelStore(join(stateDir, 'models'));
+    this.learningScheduler = new ForgeLearningSchedulerStore(join(stateDir, 'learning-scheduler.json'));
+  }
+
+  getLearningPolicy(workspaceDir: string) {
+    return {
+      policy: this.learningScheduler.getPolicy(workspaceDir),
+      highWaterMark: this.learningScheduler.getHighWaterMark(workspaceDir),
+    };
+  }
+
+  putLearningPolicy(workspaceDir: string, body: Record<string, unknown>) {
+    const expectedRevision = finiteNumber(body.expectedRevision, 'expectedRevision', 0, 1_000_000, true);
+    const update: ForgeLearningPolicyUpdate = {
+      ...(typeof body.mode === 'string' ? { mode: body.mode as ForgeLearningPolicyMode } : {}),
+      ...(body.minNewEligibleExamples !== undefined
+        ? { minNewEligibleExamples: finiteNumber(body.minNewEligibleExamples, 'minNewEligibleExamples', 1, 100_000, true) }
+        : {}),
+      ...(body.idleMinutesRequired !== undefined
+        ? { idleMinutesRequired: finiteNumber(body.idleMinutesRequired, 'idleMinutesRequired', 0, 1440, true) }
+        : {}),
+      ...(typeof body.requireAcPower === 'boolean' ? { requireAcPower: body.requireAcPower } : {}),
+      ...(body.minFreeDiskMb !== undefined
+        ? { minFreeDiskMb: finiteNumber(body.minFreeDiskMb, 'minFreeDiskMb', 256, 10_000_000, true) }
+        : {}),
+      ...(body.maxMemoryMb !== undefined
+        ? { maxMemoryMb: finiteNumber(body.maxMemoryMb, 'maxMemoryMb', 512, 10_000_000, true) }
+        : {}),
+      ...(body.maxDailyRuns !== undefined
+        ? { maxDailyRuns: finiteNumber(body.maxDailyRuns, 'maxDailyRuns', 1, 100, true) }
+        : {}),
+    };
+    return this.learningScheduler.putPolicy(workspaceDir, update, expectedRevision);
+  }
+
+  listLearningBatches(workspaceDir: string) {
+    return this.learningScheduler.listBatches(workspaceDir);
+  }
+
+  createLearningBatch(workspaceDir: string, body: Record<string, unknown>) {
+    return this.learningScheduler.createOrGetBatch({
+      workspaceDir,
+      idempotencyKey: requireString(body.idempotencyKey, 'idempotencyKey', 160),
+      snapshotDigest: requireString(body.snapshotDigest, 'snapshotDigest', 128),
+      baseModel: requireString(body.baseModel, 'baseModel', 200),
+      recipe: requireString(body.recipe, 'recipe', 64),
+      eligibleDelta: finiteNumber(body.eligibleDelta, 'eligibleDelta', 0, 1_000_000, true),
+      ...(body.excludedCount !== undefined ? { excludedCount: finiteNumber(body.excludedCount, 'excludedCount', 0, 1_000_000, true) } : {}),
+      ...(typeof body.highWaterMark === 'string' && body.highWaterMark.trim() ? { highWaterMark: body.highWaterMark.trim() } : {}),
+      ...(body.expectedPolicyRevision !== undefined
+        ? { expectedPolicyRevision: finiteNumber(body.expectedPolicyRevision, 'expectedPolicyRevision', 0, 1_000_000, true) }
+        : {}),
+      ...(typeof body.onBattery === 'boolean' ? { onBattery: body.onBattery } : {}),
+      ...(typeof body.interactiveActive === 'boolean' ? { interactiveActive: body.interactiveActive } : {}),
+      ...(body.freeDiskMb !== undefined ? { freeDiskMb: finiteNumber(body.freeDiskMb, 'freeDiskMb', 0, 100_000_000, true) } : {}),
+      ...(typeof body.grantActive === 'boolean' ? { grantActive: body.grantActive } : {}),
+    });
+  }
+
+  stopLearningBatch(workspaceDir: string, batchId: string, body: Record<string, unknown>) {
+    const reason = optionalString(body.reason, 'reason', 200) ?? 'owner_paused';
+    return this.learningScheduler.stopBatch(workspaceDir, batchId, reason);
+  }
+
+  rejectLearningBatch(workspaceDir: string, batchId: string, body: Record<string, unknown>) {
+    const reason = optionalString(body.reason, 'reason', 200) ?? 'candidate_rejected';
+    return this.learningScheduler.rejectBatch(workspaceDir, batchId, reason);
   }
 
   listLocalModels() {

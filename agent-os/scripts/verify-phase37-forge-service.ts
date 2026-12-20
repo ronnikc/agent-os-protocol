@@ -1340,6 +1340,117 @@ async function main(): Promise<void> {
       assert.equal(afterRevoke.status, 403, afterRevoke.text);
       assert.equal(afterRevoke.json.code, 'FORGE_RESUME_SNAPSHOT_MISMATCH');
     });
+
+    await check('37.6.4-1/-2/-3/-4: opt-in learning policy, durable batch claims, battery/disk/consent stops & reject keeps active model', async () => {
+      // 1. Default policy is off -> zero jobs allowed.
+      const initial = await api(port, 'GET', '/api/forge/learning-policy');
+      assert.equal(initial.status, 200, initial.text);
+      assert.equal(initial.json.policy.mode, 'off');
+      assert.equal(initial.json.policy.revision, 0);
+
+      const denied = await api(port, 'POST', '/api/forge/learning-batches', {
+        idempotencyKey: 'idem_off_3764',
+        snapshotDigest: 'a'.repeat(64),
+        baseModel: 'Qwen/Qwen3-8B',
+        recipe: 'sft-lora',
+        eligibleDelta: 20,
+      });
+      assert.equal(denied.status, 409, denied.text);
+      assert.equal(denied.json.code, 'FORGE_LEARNING_POLICY_DISABLED');
+
+      // 2. Optimistic concurrency on PUT /api/forge/learning-policy.
+      const stale = await api(port, 'PUT', '/api/forge/learning-policy', { expectedRevision: 5, mode: 'scheduled_prepare' });
+      assert.equal(stale.status, 409, stale.text);
+      assert.equal(stale.json.code, 'FORGE_POLICY_REVISION_CONFLICT');
+
+      const prepPolicy = await api(port, 'PUT', '/api/forge/learning-policy', {
+        expectedRevision: 0,
+        mode: 'scheduled_prepare',
+        minNewEligibleExamples: 10,
+        requireAcPower: true,
+        minFreeDiskMb: 4096,
+      });
+      assert.equal(prepPolicy.status, 200, prepPolicy.text);
+      assert.equal(prepPolicy.json.policy.revision, 1);
+
+      // scheduled_prepare creates manifest state with zero worker starts.
+      const prepBatch = await api(port, 'POST', '/api/forge/learning-batches', {
+        idempotencyKey: 'idem_prep_3764',
+        snapshotDigest: 'b'.repeat(64),
+        baseModel: 'Qwen/Qwen3-8B',
+        recipe: 'sft-lora',
+        eligibleDelta: 15,
+        excludedCount: 3,
+        highWaterMark: 'hwm_1',
+      });
+      assert.equal(prepBatch.status, 201, prepBatch.text);
+      assert.equal(prepBatch.json.batch.stage, 'preparing');
+      assert.equal(prepBatch.json.batch.workerLaunched, false);
+
+      // Idempotent replay returns same batch; changed intent throws 409 FORGE_BATCH_INTENT_CONFLICT.
+      const replay = await api(port, 'POST', '/api/forge/learning-batches', {
+        idempotencyKey: 'idem_prep_3764',
+        snapshotDigest: 'b'.repeat(64),
+        baseModel: 'Qwen/Qwen3-8B',
+        recipe: 'sft-lora',
+        eligibleDelta: 15,
+      });
+      assert.equal(replay.status, 200, replay.text);
+      assert.equal(replay.json.deduplicated, true);
+      assert.equal(replay.json.batch.batchId, prepBatch.json.batch.batchId);
+
+      const conflict = await api(port, 'POST', '/api/forge/learning-batches', {
+        idempotencyKey: 'idem_prep_3764',
+        snapshotDigest: 'c'.repeat(64),
+        baseModel: 'Qwen/Qwen3-8B',
+        recipe: 'sft-lora',
+        eligibleDelta: 15,
+      });
+      assert.equal(conflict.status, 409, conflict.text);
+      assert.equal(conflict.json.code, 'FORGE_BATCH_INTENT_CONFLICT');
+
+      // 3. Switch to authorized_local_training; verify battery, interactive, disk, and consent stops.
+      const trainPolicy = await api(port, 'PUT', '/api/forge/learning-policy', {
+        expectedRevision: 1,
+        mode: 'authorized_local_training',
+      });
+      assert.equal(trainPolicy.status, 200, trainPolicy.text);
+
+      for (const [label, extra, expectedReason] of [
+        ['battery', { onBattery: true }, 'battery_power'],
+        ['interactive', { interactiveActive: true }, 'interactive_activity'],
+        ['disk', { freeDiskMb: 512 }, 'disk_insufficient'],
+        ['consent', { grantActive: false }, 'consent_withdrawn'],
+      ] as const) {
+        const res = await api(port, 'POST', '/api/forge/learning-batches', {
+          idempotencyKey: `idem_stop_${label}`,
+          snapshotDigest: `${label}`.padEnd(64, '0'),
+          baseModel: 'Qwen/Qwen3-8B',
+          recipe: 'sft-lora',
+          eligibleDelta: 20,
+          highWaterMark: `hwm_should_not_advance_${label}`,
+          ...extra,
+        });
+        assert.equal(res.status, 201, res.text);
+        assert.equal(res.json.batch.stage, 'stopped', label);
+        assert.equal(res.json.batch.stopReason, expectedReason, label);
+        assert.equal(res.json.batch.workerLaunched, false, label);
+      }
+
+      // High-water mark stayed at hwm_1 (never advanced by stopped batches).
+      const afterStops = await api(port, 'GET', '/api/forge/learning-policy');
+      assert.equal(afterStops.json.highWaterMark, 'hwm_1');
+
+      // 4. Rejecting a worse batch keeps the active SelfForge generation untouched.
+      const beforeSf = await api(port, 'GET', '/api/forge/selfforge');
+      const rejected = await api(port, 'POST', `/api/forge/learning-batches/${prepBatch.json.batch.batchId}/reject`, {
+        reason: 'regression_detected',
+      });
+      assert.equal(rejected.status, 200, rejected.text);
+      assert.equal(rejected.json.batch.stage, 'rejected');
+      const afterSf = await api(port, 'GET', '/api/forge/selfforge');
+      assert.equal(afterSf.json.activeGeneration?.generationId, beforeSf.json.activeGeneration?.generationId);
+    });
   } finally {
     await host.close();
     await model.close();

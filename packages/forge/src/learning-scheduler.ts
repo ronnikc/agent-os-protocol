@@ -1,0 +1,389 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 R Digital
+
+/**
+ * Opt-in continuous improvement policy & durable batch claim store
+ * (`@agent-os/forge`, Phase 37 — Sprint 37.6.4 / AO-37F / 8A).
+ *
+ * - Default policy is `mode: 'off'` — zero jobs are ever scheduled unless the owner explicitly
+ *   enables `review_only`, `scheduled_prepare`, or `authorized_local_training`.
+ * - Policy updates require optimistic concurrency (`expectedRevision`); stale writes fail with
+ *   `FORGE_POLICY_REVISION_CONFLICT` (409).
+ * - Batch creation enforces idempotency (`idempotencyKey` + canonical intent hash) and one durable
+ *   claim per `(workspaceDir, snapshotDigest, baseModel, recipe, policyRevision)`.
+ * - Suspends safely with an explicit `stopReason` on battery power, interactive activity, low
+ *   disk, or withdrawn consent — never launching a worker, falling back to a remote/paid model,
+ *   or auto-promoting a candidate.
+ * - `highWaterMark` advances only when a batch manifest is committed.
+ */
+
+import { randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { ForgeError } from './forge-errors.js';
+import { atomicWriteFile, canonicalJson, sha256Hex, workspacesEqual } from './forge-paths.js';
+
+export const FORGE_LEARNING_POLICY_DISABLED_CODE = 'FORGE_LEARNING_POLICY_DISABLED' as const;
+export const FORGE_POLICY_REVISION_CONFLICT_CODE = 'FORGE_POLICY_REVISION_CONFLICT' as const;
+export const FORGE_BATCH_INTENT_CONFLICT_CODE = 'FORGE_BATCH_INTENT_CONFLICT' as const;
+export const FORGE_BATCH_NOT_FOUND_CODE = 'FORGE_BATCH_NOT_FOUND' as const;
+export const FORGE_LEARNING_SCHEDULER_SCHEMA = 'agent-os.forge.learning-scheduler.v1' as const;
+
+export type ForgeLearningPolicyMode =
+  | 'off'
+  | 'review_only'
+  | 'scheduled_prepare'
+  | 'authorized_local_training';
+
+export type ForgeLearningBatchStage =
+  | 'pending'
+  | 'preparing'
+  | 'training'
+  | 'evaluating'
+  | 'awaiting_review'
+  | 'stopped'
+  | 'rejected'
+  | 'completed';
+
+export interface ForgeLearningPolicy {
+  workspaceDir: string;
+  mode: ForgeLearningPolicyMode;
+  revision: number;
+  minNewEligibleExamples: number;
+  idleMinutesRequired: number;
+  requireAcPower: boolean;
+  minFreeDiskMb: number;
+  maxMemoryMb: number;
+  maxDailyRuns: number;
+  updatedAt: string;
+}
+
+export interface ForgeLearningPolicyUpdate {
+  mode?: ForgeLearningPolicyMode;
+  minNewEligibleExamples?: number;
+  idleMinutesRequired?: number;
+  requireAcPower?: boolean;
+  minFreeDiskMb?: number;
+  maxMemoryMb?: number;
+  maxDailyRuns?: number;
+}
+
+export interface ForgeLearningBatch {
+  batchId: string;
+  workspaceDir: string;
+  idempotencyKey: string;
+  intentHash: string;
+  claimKey: string;
+  stage: ForgeLearningBatchStage;
+  policyMode: ForgeLearningPolicyMode;
+  policyRevision: number;
+  snapshotDigest: string;
+  baseModel: string;
+  recipe: string;
+  eligibleDelta: number;
+  excludedCount: number;
+  workerLaunched: boolean;
+  stopReason?: string;
+  highWaterMark?: string;
+  evalReportId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateLearningBatchInput {
+  workspaceDir: string;
+  idempotencyKey: string;
+  snapshotDigest: string;
+  baseModel: string;
+  recipe: string;
+  eligibleDelta: number;
+  excludedCount?: number;
+  highWaterMark?: string;
+  expectedPolicyRevision?: number;
+  onBattery?: boolean;
+  interactiveActive?: boolean;
+  freeDiskMb?: number;
+  grantActive?: boolean;
+}
+
+interface SchedulerState {
+  schema: typeof FORGE_LEARNING_SCHEDULER_SCHEMA;
+  policies: Record<string, ForgeLearningPolicy>;
+  batches: ForgeLearningBatch[];
+  highWaterMarks: Record<string, string>;
+}
+
+const VALID_MODES = new Set<ForgeLearningPolicyMode>([
+  'off',
+  'review_only',
+  'scheduled_prepare',
+  'authorized_local_training',
+]);
+
+function normalizeWsKey(workspaceDir: string): string {
+  const abs = resolve(workspaceDir);
+  return process.platform === 'win32' ? abs.toLowerCase() : abs;
+}
+
+function defaultPolicy(workspaceDir: string): ForgeLearningPolicy {
+  return {
+    workspaceDir: resolve(workspaceDir),
+    mode: 'off',
+    revision: 0,
+    minNewEligibleExamples: 10,
+    idleMinutesRequired: 15,
+    requireAcPower: true,
+    minFreeDiskMb: 4096,
+    maxMemoryMb: 32768,
+    maxDailyRuns: 1,
+    updatedAt: new Date(0).toISOString(),
+  };
+}
+
+function clampInt(val: unknown, fallback: number, min: number, max: number, label: string): number {
+  if (val === undefined) return fallback;
+  if (typeof val !== 'number' || !Number.isSafeInteger(val) || val < min || val > max) {
+    throw new ForgeError('FORGE_INVALID_REQUEST', `${label} must be an integer between ${min} and ${max}.`, 400);
+  }
+  return val;
+}
+
+export class ForgeLearningSchedulerStore {
+  private readonly statePath: string;
+  private state: SchedulerState;
+
+  constructor(statePath: string) {
+    this.statePath = resolve(statePath);
+    this.state = this.load();
+  }
+
+  private load(): SchedulerState {
+    if (!existsSync(this.statePath)) {
+      return { schema: FORGE_LEARNING_SCHEDULER_SCHEMA, policies: {}, batches: [], highWaterMarks: {} };
+    }
+    try {
+      const parsed = JSON.parse(readFileSync(this.statePath, 'utf8')) as Partial<SchedulerState>;
+      if (parsed.schema !== FORGE_LEARNING_SCHEDULER_SCHEMA || !parsed.policies || !Array.isArray(parsed.batches)) {
+        return { schema: FORGE_LEARNING_SCHEDULER_SCHEMA, policies: {}, batches: [], highWaterMarks: {} };
+      }
+      return {
+        schema: FORGE_LEARNING_SCHEDULER_SCHEMA,
+        policies: parsed.policies,
+        batches: parsed.batches,
+        highWaterMarks: parsed.highWaterMarks ?? {},
+      };
+    } catch {
+      return { schema: FORGE_LEARNING_SCHEDULER_SCHEMA, policies: {}, batches: [], highWaterMarks: {} };
+    }
+  }
+
+  private persist(): void {
+    mkdirSync(dirname(this.statePath), { recursive: true, mode: 0o700 });
+    atomicWriteFile(this.statePath, `${JSON.stringify(this.state, null, 2)}\n`);
+  }
+
+  getPolicy(workspaceDir: string): ForgeLearningPolicy {
+    const key = normalizeWsKey(workspaceDir);
+    const stored = this.state.policies[key];
+    return structuredClone(stored ?? defaultPolicy(workspaceDir));
+  }
+
+  getHighWaterMark(workspaceDir: string): string | null {
+    return this.state.highWaterMarks[normalizeWsKey(workspaceDir)] ?? null;
+  }
+
+  putPolicy(
+    workspaceDir: string,
+    update: ForgeLearningPolicyUpdate,
+    expectedRevision: number,
+  ): ForgeLearningPolicy {
+    if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0) {
+      throw new ForgeError('FORGE_INVALID_REQUEST', 'expectedRevision must be a non-negative integer.', 400);
+    }
+    const key = normalizeWsKey(workspaceDir);
+    const current = this.state.policies[key] ?? defaultPolicy(workspaceDir);
+    if (current.revision !== expectedRevision) {
+      throw new ForgeError(
+        FORGE_POLICY_REVISION_CONFLICT_CODE,
+        `Policy revision conflict: expected ${expectedRevision}, current is ${current.revision}.`,
+        409,
+      );
+    }
+    const mode = update.mode ?? current.mode;
+    if (!VALID_MODES.has(mode)) {
+      throw new ForgeError('FORGE_INVALID_REQUEST', `Invalid learning policy mode '${String(mode)}'.`, 400);
+    }
+    const next: ForgeLearningPolicy = {
+      workspaceDir: resolve(workspaceDir),
+      mode,
+      revision: current.revision + 1,
+      minNewEligibleExamples: clampInt(update.minNewEligibleExamples, current.minNewEligibleExamples, 1, 100_000, 'minNewEligibleExamples'),
+      idleMinutesRequired: clampInt(update.idleMinutesRequired, current.idleMinutesRequired, 0, 1440, 'idleMinutesRequired'),
+      requireAcPower: typeof update.requireAcPower === 'boolean' ? update.requireAcPower : current.requireAcPower,
+      minFreeDiskMb: clampInt(update.minFreeDiskMb, current.minFreeDiskMb, 256, 10_000_000, 'minFreeDiskMb'),
+      maxMemoryMb: clampInt(update.maxMemoryMb, current.maxMemoryMb, 512, 10_000_000, 'maxMemoryMb'),
+      maxDailyRuns: clampInt(update.maxDailyRuns, current.maxDailyRuns, 1, 100, 'maxDailyRuns'),
+      updatedAt: new Date().toISOString(),
+    };
+    this.state.policies[key] = next;
+    this.persist();
+    return structuredClone(next);
+  }
+
+  createOrGetBatch(input: CreateLearningBatchInput): { batch: ForgeLearningBatch; deduplicated: boolean } {
+    const idempotencyKey = typeof input.idempotencyKey === 'string' ? input.idempotencyKey.trim() : '';
+    if (!idempotencyKey || idempotencyKey.length > 160) {
+      throw new ForgeError('FORGE_INVALID_REQUEST', 'idempotencyKey is required (max 160 chars).', 400);
+    }
+    const snapshotDigest = typeof input.snapshotDigest === 'string' ? input.snapshotDigest.trim() : '';
+    if (!snapshotDigest || snapshotDigest.length > 128) {
+      throw new ForgeError('FORGE_INVALID_REQUEST', 'snapshotDigest is required.', 400);
+    }
+    const baseModel = typeof input.baseModel === 'string' ? input.baseModel.trim() : '';
+    const recipe = typeof input.recipe === 'string' ? input.recipe.trim() : '';
+    if (!baseModel || !recipe) {
+      throw new ForgeError('FORGE_INVALID_REQUEST', 'baseModel and recipe are required.', 400);
+    }
+    if (!Number.isSafeInteger(input.eligibleDelta) || input.eligibleDelta < 0) {
+      throw new ForgeError('FORGE_INVALID_REQUEST', 'eligibleDelta must be a non-negative integer.', 400);
+    }
+
+    const ws = resolve(input.workspaceDir);
+    const key = normalizeWsKey(ws);
+    const policy = this.state.policies[key] ?? defaultPolicy(ws);
+
+    if (input.expectedPolicyRevision !== undefined && policy.revision !== input.expectedPolicyRevision) {
+      throw new ForgeError(
+        FORGE_POLICY_REVISION_CONFLICT_CODE,
+        `Policy revision mismatch: expected ${input.expectedPolicyRevision}, current is ${policy.revision}.`,
+        409,
+      );
+    }
+
+    if (policy.mode === 'off') {
+      throw new ForgeError(
+        FORGE_LEARNING_POLICY_DISABLED_CODE,
+        'Continuous improvement policy is disabled (mode: off); enable it explicitly before queueing batches.',
+        409,
+      );
+    }
+
+    const intentHash = sha256Hex(
+      canonicalJson({ workspace: key, snapshotDigest, baseModel, recipe, policyRevision: policy.revision }),
+    );
+    const existingByIdem = this.state.batches.find(
+      (b) => workspacesEqual(b.workspaceDir, ws) && b.idempotencyKey === idempotencyKey,
+    );
+    if (existingByIdem) {
+      if (existingByIdem.intentHash !== intentHash) {
+        throw new ForgeError(
+          FORGE_BATCH_INTENT_CONFLICT_CODE,
+          `Idempotency key '${idempotencyKey}' was already used with different batch intent.`,
+          409,
+        );
+      }
+      return { batch: structuredClone(existingByIdem), deduplicated: true };
+    }
+
+    const claimKey = sha256Hex(`${key}|${snapshotDigest}|${baseModel}|${recipe}|${policy.revision}`);
+    const existingByClaim = this.state.batches.find((b) => b.claimKey === claimKey);
+    if (existingByClaim) {
+      return { batch: structuredClone(existingByClaim), deduplicated: true };
+    }
+
+    // Evaluate safety / resource guards before creating or launching anything.
+    let stage: ForgeLearningBatchStage;
+    let workerLaunched = false;
+    let stopReason: string | undefined;
+
+    if (input.grantActive === false) {
+      stage = 'stopped';
+      stopReason = 'consent_withdrawn';
+    } else if (policy.requireAcPower && input.onBattery === true) {
+      stage = 'stopped';
+      stopReason = 'battery_power';
+    } else if (input.interactiveActive === true) {
+      stage = 'stopped';
+      stopReason = 'interactive_activity';
+    } else if (input.freeDiskMb !== undefined && input.freeDiskMb < policy.minFreeDiskMb) {
+      stage = 'stopped';
+      stopReason = 'disk_insufficient';
+    } else if (input.eligibleDelta < policy.minNewEligibleExamples) {
+      stage = 'stopped';
+      stopReason = 'below_min_eligible_examples';
+    } else if (policy.mode === 'review_only') {
+      stage = 'awaiting_review';
+      workerLaunched = false;
+    } else if (policy.mode === 'scheduled_prepare') {
+      stage = 'preparing';
+      workerLaunched = false;
+    } else {
+      stage = 'pending';
+      workerLaunched = true;
+    }
+
+    const now = new Date().toISOString();
+    const batch: ForgeLearningBatch = {
+      batchId: `lb_${randomBytes(8).toString('hex')}`,
+      workspaceDir: ws,
+      idempotencyKey,
+      intentHash,
+      claimKey,
+      stage,
+      policyMode: policy.mode,
+      policyRevision: policy.revision,
+      snapshotDigest,
+      baseModel,
+      recipe,
+      eligibleDelta: input.eligibleDelta,
+      excludedCount: Math.max(0, input.excludedCount ?? 0),
+      workerLaunched,
+      ...(stopReason ? { stopReason } : {}),
+      ...(stage !== 'stopped' && input.highWaterMark ? { highWaterMark: input.highWaterMark } : {}),
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.state.batches.unshift(batch);
+    // Advance high-water mark ONLY when the manifest/batch was committed (never on stopped batches).
+    if (stage !== 'stopped' && input.highWaterMark) {
+      this.state.highWaterMarks[key] = input.highWaterMark;
+    }
+    this.persist();
+    return { batch: structuredClone(batch), deduplicated: false };
+  }
+
+  stopBatch(workspaceDir: string, batchId: string, reason = 'owner_paused'): ForgeLearningBatch {
+    const ws = resolve(workspaceDir);
+    const batch = this.state.batches.find((b) => b.batchId === batchId && workspacesEqual(b.workspaceDir, ws));
+    if (!batch) {
+      throw new ForgeError(FORGE_BATCH_NOT_FOUND_CODE, `Learning batch '${batchId}' not found.`, 404);
+    }
+    batch.stage = 'stopped';
+    batch.stopReason = reason.trim() || 'owner_paused';
+    batch.workerLaunched = false;
+    batch.updatedAt = new Date().toISOString();
+    this.persist();
+    return structuredClone(batch);
+  }
+
+  rejectBatch(workspaceDir: string, batchId: string, reason = 'candidate_rejected'): ForgeLearningBatch {
+    const ws = resolve(workspaceDir);
+    const batch = this.state.batches.find((b) => b.batchId === batchId && workspacesEqual(b.workspaceDir, ws));
+    if (!batch) {
+      throw new ForgeError(FORGE_BATCH_NOT_FOUND_CODE, `Learning batch '${batchId}' not found.`, 404);
+    }
+    batch.stage = 'rejected';
+    batch.stopReason = reason.trim() || 'candidate_rejected';
+    batch.workerLaunched = false;
+    batch.updatedAt = new Date().toISOString();
+    this.persist();
+    return structuredClone(batch);
+  }
+
+  listBatches(workspaceDir: string): ForgeLearningBatch[] {
+    const ws = resolve(workspaceDir);
+    return this.state.batches
+      .filter((b) => workspacesEqual(b.workspaceDir, ws))
+      .map((b) => structuredClone(b));
+  }
+}

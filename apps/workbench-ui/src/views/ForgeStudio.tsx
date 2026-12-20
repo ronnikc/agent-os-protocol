@@ -1461,7 +1461,8 @@ export function ForgeStudio({
         </div>
         <p className="wb-muted mt-1 text-xs">
           Compiled and captured rows start without training rights. <strong>Permit</strong> records your approval for local
-          training and notebook export, re-digests the dataset, and then needs a fresh data-bound grant.
+          training and notebook export, re-digests the dataset, and then needs a fresh data-bound grant. Continuous
+          improvement policies default to <code>off</code> with no preselected export, sharing, or promotion.
         </p>
         <div className="mt-3 overflow-x-auto">
           <table className="w-full text-left text-xs">
