@@ -713,9 +713,11 @@ export interface LobbyServerOptions {
   resolveJobServiceTrial?: ResolveJobServiceTrial;
   /** Optional owner identity resolver for `/api/v1/job-services*` (defaults to verified seller principal). */
   resolveJobServiceOwner?: (req: IncomingMessage) => string | null;
-  /** Optional SQLite WAL Autonomous Agent Labor Market coordinator (`v6.0.0` / Sprint `37.5.0`). */
+  /** Optional SQLite WAL Autonomous Agent Labor Market coordinator (`v5.7.0` / Sprint `37.5.0`). */
   laborMarketCoordinator?: AgentLaborMarketCoordinator;
   resolveLaborMarketOwner?: (req: IncomingMessage) => string | null;
+  /** Only for isolated simulations. Without an explicit resolver the shared Lobby is read-only. */
+  resolveLaborMarketSimulationWorkspace?: (principalDid: string, contractId: string) => string | null;
   /** Optional AuthoritativeOrderEngine (tests may inject a shared SQLite engine with a custom clock). */
   orderEngine?: AuthoritativeOrderEngine;
   /** Optional durable SQLite publisher moderation store (tests may inject a shared instance across processes). */
@@ -5831,6 +5833,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         path,
         url,
         coordinator: laborMarketCoordinator,
+        resolveSimulationWorkspace: options.resolveLaborMarketSimulationWorkspace,
         readBody,
         json,
         resolveOwnerId: (r) => {

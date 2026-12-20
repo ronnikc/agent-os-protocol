@@ -3,7 +3,7 @@
 // Copyright (c) 2026 R Digital
 
 /**
- * Phase 37 / Sprint `37.5.0` (`v6.0.0`) Labor Market — PR 1 Core Verification Gate
+ * Phase 37 / Sprint `37.5.0` (`v5.7.0`) Labor Market — PR 1 Core Verification Gate
  * (`verify-phase37-labor-market-core`).
  *
  * Deterministically verifies offline:
@@ -1320,6 +1320,36 @@ async function main(): Promise<void> {
         }), new RegExp(LABOR_MARKET_ERROR_CODES.RESOLUTION_DIGEST_MISMATCH));
         assert.equal(lm.getContract(contractId)?.status, 'disputed');
       } finally { lm.close(); }
+    });
+
+    await check('19. An open reservation keeps its exact price, fees and pinned USD across UTC rollover', async () => {
+      const { lm, connect, proposal } = await contractFixture();
+      const peer = connect();
+      try {
+        const before = '2026-12-20T23:59:59.000Z';
+        const after = '2026-12-21T00:00:01.000Z';
+        const expiresAt = '2026-12-21T00:15:00.000Z';
+        for (const usd of [false, true]) {
+          const spendPolicy = makeSignedPolicy({
+            issuedAt: '2026-12-20T23:30:00.000Z', expiresAt,
+            limits: {
+              ...proposal.spendPolicy.limits, maxDailyAtomic: usd ? '1500' : '1039',
+              includeSameAssetFeeInCaps: !usd,
+              usdLimits: usd ? { enabled: true, maxDailyUsdMicros: '999', trustedRateSources: ['fixture'], maxRateAgeSec: 600 }
+                : { enabled: false },
+            },
+          });
+          const order = (now: string, amount: string) => ({
+            ...proposal, purchaseId: randomUUID(), spendPolicy, expiresAt, nowIso: now, maxBudgetAtomic: amount,
+            ...(usd ? { pinnedUsdRate: { assetId: 'CCD', source: 'fixture', observedAt: now, usdMicrosPerWholeUnit: '1000000' } } : {}),
+          });
+          const prior = lm.proposeHire(order(before, '500'));
+          assert.equal(prior.status, 'reserved');
+          assert.equal(peer.proposeHire(order(after, '500')).status, 'denied');
+          assert.equal(peer.proposeHire(order(after, '499')).status, 'reserved');
+          assert.equal(peer.getContract(prior.contractId)?.status, 'reserved');
+        }
+      } finally { peer.close(); lm.close(); }
     });
 
     console.log(`\nverify-phase37-labor-market-core: ${passed} passed, 0 failed\n`);

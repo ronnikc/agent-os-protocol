@@ -877,8 +877,8 @@ export class AgentLaborMarketCoordinator {
   }
 
   listSpecialists(query: ListSpecialistsQuery = {}): PaginatedResult<SpecialistListing> {
-    const page = Math.max(1, Math.floor(query.page ?? 1));
-    const pageSize = Math.max(1, Math.min(100, Math.floor(query.pageSize ?? 20)));
+    const page = Number.isSafeInteger(query.page) ? Math.max(1, query.page!) : 1;
+    const pageSize = Number.isSafeInteger(query.pageSize) ? Math.max(1, Math.min(100, query.pageSize!)) : 20;
     const q = query.query?.trim().toLowerCase();
     const cap = query.capability?.trim().toLowerCase();
     const net = query.network?.trim();
@@ -1408,15 +1408,16 @@ export class AgentLaborMarketCoordinator {
     return this.readContract(contractId);
   }
 
-  listContracts(query: { budgetId?: string; status?: LaborContractStatus; page?: number; pageSize?: number } = {}): PaginatedResult<LaborContractRecord> {
-    const page = Math.max(1, Math.floor(query.page ?? 1));
-    const pageSize = Math.max(1, Math.min(100, Math.floor(query.pageSize ?? 20)));
+  listContracts(query: { principalDid?: string; budgetId?: string; status?: LaborContractStatus; page?: number; pageSize?: number } = {}): PaginatedResult<LaborContractRecord> {
+    const page = Number.isSafeInteger(query.page) ? Math.max(1, query.page!) : 1;
+    const pageSize = Number.isSafeInteger(query.pageSize) ? Math.max(1, Math.min(100, query.pageSize!)) : 20;
     const rows = this.db
       .prepare('SELECT payload_json FROM lm_contracts ORDER BY created_at DESC, contract_id ASC')
       .all();
     const filtered = rows
       .map((r) => JSON.parse(String(r.payload_json)) as LaborContractRecord)
       .filter((c) => {
+        if (query.principalDid !== undefined && c.terms.principalDid !== query.principalDid) return false;
         if (query.budgetId && c.budgetId !== query.budgetId) return false;
         if (query.status && c.status !== query.status) return false;
         return true;

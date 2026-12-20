@@ -252,7 +252,11 @@ async function main(): Promise<void> {
     port: 0,
     store: new InMemoryLobbyStore(),
     laborMarketCoordinator: coordinator,
-    resolveLaborMarketOwner: (req) => (req.headers['x-test-owner'] === 'owner-did' ? ownerDid : null),
+    resolveLaborMarketSimulationWorkspace: (did) => did === ownerDid ? wsDir : null,
+    resolveLaborMarketOwner: (req) => {
+      if (req.headers['x-test-owner'] === 'specialist') return specialistDid;
+      return req.headers['x-test-owner'] === 'owner-did' ? ownerDid : null;
+    },
   });
   let panel: { child: ChildProcess; baseUrl: string; operatorSession: string } | null = null;
 
@@ -310,7 +314,8 @@ async function main(): Promise<void> {
       const unauth = await httpJson(`${base}/api/v1/labor-market/specialists`, 'POST', {}, { specialistDid });
       assert.equal(unauth.status, 401);
 
-      const sp = await httpJson(`${base}/api/v1/labor-market/specialists`, 'POST', auth, {
+      const specialistAuth = { 'x-test-owner': 'specialist' };
+      const sp = await httpJson(`${base}/api/v1/labor-market/specialists`, 'POST', specialistAuth, {
         specialistDid,
         displayName: 'HTTP Specialist',
         payeeAddress: '4SpecPayee111111111111111111111111111111111111111',
@@ -362,6 +367,35 @@ async function main(): Promise<void> {
       const contractId = hired.json.contract.contractId;
       const termsDigest = hired.json.contract.termsDigest;
 
+      // The second authenticated principal has no rights over this agreement.
+      const contracts = base + '/api/v1/labor-market/contracts';
+      const detail = contracts + '/' + contractId;
+      const hidden = await httpJson(contracts + '?page=1&page_size=1', 'GET', specialistAuth);
+      assert.equal(hidden.status, 200);
+      assert.deepEqual(hidden.json.data, []);
+      assert.equal(hidden.json.total, 0);
+      assert.equal((await httpJson(detail, 'GET', specialistAuth)).status, 404);
+      for (const action of ['approve', 'fund', 'verify-and-settle', 'dispute', 'resolve-dispute', 'recovery-signal']) {
+        const denied = await httpJson(detail + '/' + action, 'POST', specialistAuth, { operationId: 'wrong-owner' });
+        assert.equal(denied.status, 404, action);
+      }
+      const hire = base + '/api/v1/labor-market/hire';
+      assert.equal((await httpJson(hire, 'POST', specialistAuth, hireBody)).status, 403);
+      assert.equal((await httpJson(hire, 'POST', specialistAuth, {
+        ...hireBody, purchaseId: 'foreign-parent', principalDid: specialistDid, parentContractId: contractId,
+      })).status, 404);
+      assert.equal((await httpJson(hire, 'POST', auth, { ...hireBody, settlementMode: 'verified_live' })).status, 409);
+      assert.equal((await httpJson(base + '/api/v1/labor-market/specialists', 'POST', auth, { specialistDid })).status, 403);
+      assert.equal((await httpJson(base + '/api/v1/labor-market/commitments', 'POST', specialistAuth, { committedBy: ownerDid })).status, 403);
+      assert.equal((await httpJson(base + '/api/v1/labor-market/commitments', 'POST', specialistAuth,
+        { commitmentEvidenceId: 'cmt_http_1', criteriaHash: cHash, verifierContractSha256: vSha })).status, 403);
+      assert.equal((await httpJson(detail, 'GET', auth)).json.contract.status, 'approval_pending');
+      const page = await httpJson(contracts + '?page=bad&page_size=Infinity', 'GET', auth);
+      assert.equal(page.json.total, 1);
+      assert.equal(page.json.page, 1);
+      assert.equal(page.json.page_size, 20);
+      assert.equal(page.json.data[0].contractId, contractId);
+
       // Changed-terms replay -> 409
       const replayMismatch = await httpJson(`${base}/api/v1/labor-market/hire`, 'POST', auth, {
         ...hireBody,
@@ -387,6 +421,10 @@ async function main(): Promise<void> {
 
       const delBytes = Buffer.from('{"status":"ok"}');
       writeFileSync(join(wsDir, 'deliverable.json'), delBytes);
+      const differentWorkspace = await httpJson(detail + '/verify-and-settle', 'POST', auth, {
+        operationId: 'op_h_settle', deliverableWorkspaceDir: join(tmp, 'other'),
+      });
+      assert.equal(differentWorkspace.status, 403);
       const settled = await httpJson(`${base}/api/v1/labor-market/contracts/${contractId}/verify-and-settle`, 'POST', auth, {
         operationId: 'op_h_settle',
         deliverableBase64: delBytes.toString('base64'),
@@ -449,6 +487,20 @@ async function main(): Promise<void> {
       });
       assert.equal(resolved.status, 200);
       assert.equal(resolved.json.contract.status, 'returned');
+
+      // The ordinary Lobby can show existing records, but has no simulation writer.
+      const browse = await startLobbyServer({
+        port: 0, store: new InMemoryLobbyStore(), laborMarketCoordinator: coordinator,
+        resolveLaborMarketOwner: () => ownerDid,
+      });
+      try {
+        const root = 'http://127.0.0.1:' + browse.port + '/api/v1/labor-market';
+        assert.equal((await httpJson(root + '/contracts', 'GET', auth)).json.total, 2);
+        const denied = await httpJson(root + '/hire', 'POST', auth, { ...hireBody, purchaseId: 'browse-only' });
+        assert.equal(denied.status, 403);
+        assert.equal(denied.json.code, 'LABOR_BROWSE_ONLY');
+        assert.equal((await httpJson(root + '/contracts', 'GET', auth)).json.total, 2);
+      } finally { await browse.close(); }
 
       // Ensure computeLaborTermsDigest export stays valid for callers
       assert.equal(computeLaborTermsDigest(hired.json.contract.terms), termsDigest);
