@@ -920,11 +920,15 @@ async function realPanel(scratch: string, model: Emulator): Promise<void> {
   child.stdout?.on('data', (c: Buffer) => {
     panelOut += c.toString('utf8');
   });
-  const cliEnv = { ...env, AGENT_OS_PANEL_URL: `http://127.0.0.1:${port}` };
+  const cliEnv = () => ({
+    ...env,
+    AGENT_OS_PANEL_URL: `http://127.0.0.1:${port}`,
+    ...(defaultHeaders['X-Agent-OS-Operator-Session'] ? { AGENT_OS_OPERATOR_SESSION: defaultHeaders['X-Agent-OS-Operator-Session'] } : {}),
+  });
   // Asynchronous on purpose: the scripted model the Panel calls lives in this process's event loop.
   const cli = (args: string[]): Promise<{ status: number | null; stdout: string; stderr: string }> =>
     new Promise((resolveRun) => {
-      const proc = spawn(process.execPath, [join(REPO_ROOT, 'bin', 'agent-os.mjs'), 'forge', ...args], { cwd: ws, env: cliEnv, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+      const proc = spawn(process.execPath, [join(REPO_ROOT, 'bin', 'agent-os.mjs'), 'forge', ...args], { cwd: ws, env: cliEnv(), windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
       let stdout = '';
       let stderr = '';
       proc.stdout.on('data', (c: Buffer) => (stdout += c.toString('utf8')));
@@ -947,6 +951,10 @@ async function realPanel(scratch: string, model: Emulator): Promise<void> {
       const badJson = await api(port, 'POST', '/api/forge/imports', undefined, {}, '{nope');
       assert.equal(badJson.status, 400, badJson.text);
       assert.equal(typeof badJson.json.code, 'string');
+      const unpairedImport = await api(port, 'POST', '/api/forge/imports', { adapterDir: join(scratch, 'x'), datasetId: 'ds_x', baseModel: BASE_MODEL });
+      assert.equal(unpairedImport.status, 403, unpairedImport.text);
+      assert.equal(unpairedImport.json.code, 'CONTROLLER_OPERATOR_TOKEN_REQUIRED');
+      await pairOperator(port, () => panelOut);
       const unknown = await api(port, 'POST', '/api/forge/imports', { adapterDir: join(scratch, 'x'), datasetId: 'ds_x', baseModel: BASE_MODEL, trusted: true });
       assert.equal(unknown.status, 400, unknown.text);
       assert.equal(typeof unknown.json.error, 'string');
@@ -959,7 +967,6 @@ async function realPanel(scratch: string, model: Emulator): Promise<void> {
     });
 
     await check('Live Panel setup (paired operator): dataset, notebook-export grant, dataset notebook, tuning profile, frozen baseline, qualified baseline', async () => {
-      await pairOperator(port, () => panelOut);
       const compiled = await api(port, 'POST', '/api/forge/export-repo', { datasetId: 'ds_panel', formats: ['sft'] });
       assert.equal(compiled.status, 201, compiled.text);
       const permitted = await api(port, 'POST', '/api/forge/datasets/ds_panel/permit', { manifestDigest: compiled.json.manifestDigest, uses: ['local-training', 'notebook-export'] });

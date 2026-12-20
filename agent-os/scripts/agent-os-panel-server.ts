@@ -56,6 +56,8 @@ import {
   isFeastWorkspaceManaged,
   recordFeastFrontierArtifact,
 } from './panel-routes/feast-routes.js';
+import { createVerifiedProductionRescueEvidenceSource, JobTrialsService } from './job-trials-service.js';
+import { handleJobTrialsRoutes } from './panel-routes/job-trials-routes.js';
 import { createLocalWatercoolerRuntime, handleWatercoolerRoutes } from './panel-routes/watercooler-routes.js';
 import {
   buildWatercoolerTurnContext,
@@ -546,13 +548,56 @@ const targetControllerManager = new UnifiedTargetControllerManager({
 // Sprint 37.4.0 — distillation reuses the Forge capture toggle + background-capture grants (R-43).
 // Explicit routing policies, day spend and provider-terms attestations persist (atomic, 0600) under
 // the Forge state dir and are re-validated on boot.
+const jobTrialsServiceRef: { current?: JobTrialsService } = {};
 const feastRuntime = createDefaultFeastRuntime(activeWorkspaceDir, {
   permissionStore: forgeService.permissionStore,
   captureQueue: forgeService.captureQueue,
   stateFile: feastStateFilePath(join(USER_DATA_DIR, 'forge')),
   // Pairs + lineage ledger live in user-data under a Panel-held HMAC key, never in the workspace.
   distillationStateDir: join(forgeService.stateDir, 'distillation'),
+  // Strictly scoped: never admits Job Trial benchmark inputs, answer keys, or holdouts.
+  verificationEvidence: createVerifiedProductionRescueEvidenceSource({
+    getRecord: () => null,
+    isBlockedJobTrialDigest: (digest) => jobTrialsServiceRef.current?.isTrialOrBenchmarkDigest(digest) ?? false,
+  }),
 });
+const jobTrialsService = new JobTrialsService({
+  stateFile: join(USER_DATA_DIR, 'job-trials', 'runs.json'),
+  policyEvaluator: ({ workspaceDir: wsDir, destination, estimatedCostUsd }) => {
+    try {
+      const host = new URL(destination).hostname.toLowerCase();
+      if (host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]') {
+        return { allowed: true };
+      }
+      const policy = feastRuntime.router.getRoutingPolicy(wsDir);
+      if (!policy) {
+        return {
+          allowed: false,
+          code: 'JOB_TRIAL_NO_ROUTING_POLICY',
+          reason: `No Feast routing policy authorizes remote destination "${destination}".`,
+        };
+      }
+      if (!policy.permittedDestinations.some((d) => d === destination || d === host || d === '*')) {
+        return {
+          allowed: false,
+          code: 'JOB_TRIAL_DESTINATION_DENIED',
+          reason: `Destination "${destination}" is not in the workspace Feast permittedDestinations.`,
+        };
+      }
+      if (typeof policy.remainingBudgetUsd === 'number' && estimatedCostUsd > policy.remainingBudgetUsd) {
+        return {
+          allowed: false,
+          code: 'JOB_TRIAL_BUDGET_EXCEEDED',
+          reason: `Estimated cost $${estimatedCostUsd.toFixed(4)} exceeds remaining Feast budget $${policy.remainingBudgetUsd.toFixed(4)}.`,
+        };
+      }
+      return { allowed: true };
+    } catch {
+      return { allowed: false, code: 'JOB_TRIAL_INVALID_DESTINATION', reason: `Invalid destination "${destination}".` };
+    }
+  },
+});
+jobTrialsServiceRef.current = jobTrialsService;
 forgeService.startBackgroundFlush(() => [activeWorkspaceDir]);
 const forgeCaptureHooks = new ForgeCaptureHooks((event) => forgeService.capture(event));
 /** Workbench PR published from a receipt-approved exact tree → Forge `verified_diff` capture (default OFF). */
@@ -3588,6 +3633,18 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
       // Real rooms of the local lobby (Local Mode); a Swarm lobby's rooms are not listed here.
       listRooms: async () =>
         activeLobbyUrl ? [] : (await localLobbyStore.listRooms(LOCAL_LOBBY_ID)).map((r) => r.room_id),
+    })
+  ) {
+    return;
+  }
+
+  // v5.5.0 / Sprint 37.4.5 — Job Trials ("Test this job")
+  if (
+    await handleJobTrialsRoutes(wave2RouteCtx, {
+      getSurface: () => LOCAL_EXECUTION_SURFACE,
+      getActiveWorkspaceDir: () => activeWorkspaceDir,
+      service: jobTrialsService,
+      operator: operatorAuthority,
     })
   ) {
     return;

@@ -1,0 +1,337 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 R Digital
+
+/**
+ * Local Panel HTTP routes for Job Trials (`v5.5.0` / Sprint `37.4.5`):
+ *   - `GET  /api/job-trials/fixtures`
+ *   - `GET  /api/job-trials/runs`
+ *   - `GET  /api/job-trials/runs/:trialId`
+ *   - `POST /api/job-trials/evaluate-example`
+ *   - `POST /api/job-trials/preflight`
+ *   - `POST /api/job-trials/runs`                    (operator-gated)
+ *   - `POST /api/job-trials/runs/:trialId/cancel`    (operator-gated)
+ *   - `POST /api/job-trials/runs/:trialId/save-regression` (operator-gated)
+ *   - `POST /api/job-trials/runs/:trialId/propose-routing` (operator-gated)
+ *
+ * Security invariants (aligned with `#686`):
+ *   - Loopback Host/Origin guard (`403 JOB_TRIALS_LOOPBACK_REQUIRED`)
+ *   - Hosted surface denied strictly BEFORE `parseBody()` or any state touch (`403 JOB_TRIALS_HOSTED_DENIED`)
+ *   - Strict JSON (`400`), body size (`413`), unknown fields/query params (`400`), workspace pinning (`403`)
+ *   - All mutating/measured/consent actions require the paired operator (`refuseWithoutOperator`)
+ */
+
+import { resolve } from 'node:path';
+import {
+  RELEASE_READINESS_JOB_ID,
+  SUPPLIER_QUOTE_COMPARISON_JOB_ID,
+  type ExecutionSurface,
+  type JobTrialComparatorId,
+  type JobTrialRankingCriterion,
+} from '@agent-os-protocol/protocol-core';
+import {
+  JobTrialsError,
+  normalizeTrialWorkspaceKey,
+  type JobTrialCandidateConfig,
+  type JobTrialsService,
+} from '../job-trials-service.js';
+import { refuseWithoutOperator, type OperatorRequestCheck } from './operator-auth.js';
+import type { PanelRouteContext } from './types.js';
+
+export const JOB_TRIALS_HOSTED_DENIED_CODE = 'JOB_TRIALS_HOSTED_DENIED' as const;
+export const JOB_TRIALS_LOOPBACK_REQUIRED_CODE = 'JOB_TRIALS_LOOPBACK_REQUIRED' as const;
+export const JOB_TRIALS_INVALID_JSON_CODE = 'JOB_TRIALS_INVALID_JSON' as const;
+export const JOB_TRIALS_BODY_TOO_LARGE_CODE = 'JOB_TRIALS_BODY_TOO_LARGE' as const;
+export const JOB_TRIALS_INVALID_REQUEST_CODE = 'JOB_TRIALS_INVALID_REQUEST' as const;
+export const JOB_TRIALS_WORKSPACE_PINNED_CODE = 'JOB_TRIALS_WORKSPACE_PINNED' as const;
+
+export interface JobTrialsRouteDeps {
+  getSurface?: () => ExecutionSurface;
+  getActiveWorkspaceDir: () => string;
+  service: JobTrialsService;
+  operator?: OperatorRequestCheck;
+}
+
+const VALID_COMPARATORS = new Set<string>([
+  SUPPLIER_QUOTE_COMPARISON_JOB_ID,
+  RELEASE_READINESS_JOB_ID,
+]);
+const VALID_RANKING = new Set<string>(['quality', 'cost', 'latency']);
+
+function sendError(ctx: PanelRouteContext, status: number, code: string, error: string): void {
+  ctx.sendJson(ctx.res, { ok: false, code, error }, status, ctx.req);
+}
+
+function assertAllowedKeys(body: Record<string, unknown>, allowed: readonly string[]): void {
+  const allowSet = new Set(allowed);
+  for (const key of Object.keys(body)) {
+    if (!allowSet.has(key)) {
+      throw new JobTrialsError(JOB_TRIALS_INVALID_REQUEST_CODE, `Unknown request field "${key}".`, 400);
+    }
+  }
+}
+
+function assertAllowedQuery(url: URL, allowed: readonly string[]): void {
+  const allowSet = new Set(allowed);
+  for (const key of url.searchParams.keys()) {
+    if (!allowSet.has(key)) {
+      throw new JobTrialsError(JOB_TRIALS_INVALID_REQUEST_CODE, `Unknown query parameter "${key}".`, 400);
+    }
+  }
+}
+
+function parseComparatorId(raw: unknown): JobTrialComparatorId {
+  const id = raw === undefined ? SUPPLIER_QUOTE_COMPARISON_JOB_ID : String(raw);
+  if (!VALID_COMPARATORS.has(id)) {
+    throw new JobTrialsError(
+      JOB_TRIALS_INVALID_REQUEST_CODE,
+      `Unknown comparatorId "${id}". Expected one of: ${Array.from(VALID_COMPARATORS).join(', ')}.`,
+      400,
+    );
+  }
+  return id as JobTrialComparatorId;
+}
+
+function parseRanking(raw: unknown): JobTrialRankingCriterion[] | undefined {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw) || raw.length === 0 || !raw.every((x) => typeof x === 'string' && VALID_RANKING.has(x))) {
+    throw new JobTrialsError(
+      JOB_TRIALS_INVALID_REQUEST_CODE,
+      'rankingOrder must be a non-empty array of "quality" | "cost" | "latency".',
+      400,
+    );
+  }
+  return raw as JobTrialRankingCriterion[];
+}
+
+function parseCandidates(raw: unknown): JobTrialCandidateConfig[] {
+  if (!Array.isArray(raw)) {
+    throw new JobTrialsError(JOB_TRIALS_INVALID_REQUEST_CODE, 'candidates must be an array.', 400);
+  }
+  return raw.map((item, idx) => {
+    if (!item || typeof item !== 'object') {
+      throw new JobTrialsError(JOB_TRIALS_INVALID_REQUEST_CODE, `candidates[${idx}] must be an object.`, 400);
+    }
+    const c = item as Record<string, unknown>;
+    if (typeof c.provider !== 'string' || !c.provider.trim() || typeof c.model !== 'string' || !c.model.trim() || typeof c.baseUrl !== 'string' || !c.baseUrl.trim()) {
+      throw new JobTrialsError(
+        JOB_TRIALS_INVALID_REQUEST_CODE,
+        `candidates[${idx}] requires non-empty string provider, model, and baseUrl.`,
+        400,
+      );
+    }
+    return {
+      ...(typeof c.candidateId === 'string' ? { candidateId: c.candidateId } : {}),
+      ...(typeof c.label === 'string' ? { label: c.label } : {}),
+      provider: c.provider.trim(),
+      model: c.model.trim(),
+      baseUrl: c.baseUrl.trim(),
+      ...(typeof c.apiKeyEnv === 'string' ? { apiKeyEnv: c.apiKeyEnv.trim() } : {}),
+      ...(typeof c.candidateRevision === 'string' ? { candidateRevision: c.candidateRevision.trim() } : {}),
+      ...(typeof c.verifiedManagedArtifactId === 'string' ? { verifiedManagedArtifactId: c.verifiedManagedArtifactId.trim() } : {}),
+      ...(typeof c.estimatedCostPerRunUsd === 'number' || c.estimatedCostPerRunUsd === null
+        ? { estimatedCostPerRunUsd: c.estimatedCostPerRunUsd }
+        : {}),
+    };
+  });
+}
+
+export async function handleJobTrialsRoutes(
+  ctx: PanelRouteContext,
+  deps: JobTrialsRouteDeps,
+): Promise<boolean> {
+  const { req, res, url, path, method, sendJson, parseBody, matchRoute } = ctx;
+  if (path !== '/api/job-trials' && !path.startsWith('/api/job-trials/')) return false;
+
+  // 1) Hosted surface denied strictly BEFORE reading body or touching state.
+  const surface: ExecutionSurface = deps.getSurface?.() ?? 'local';
+  if (surface === 'hosted') {
+    sendError(ctx, 403, JOB_TRIALS_HOSTED_DENIED_CODE, 'Job Trials are disabled on hosted surfaces.');
+    return true;
+  }
+
+  // 2) Loopback Host/Origin guard on all routes (including GET).
+  if (!ctx.isAllowedLocalMutation(req)) {
+    sendError(ctx, 403, JOB_TRIALS_LOOPBACK_REQUIRED_CODE, 'Cross-origin or non-loopback requests are blocked on Job Trials routes.');
+    return true;
+  }
+
+  const activeWs = resolve(deps.getActiveWorkspaceDir());
+
+  const readPinnedBody = async (allowedKeys: readonly string[]): Promise<Record<string, unknown>> => {
+    const body = await parseBody(req);
+    if (body.__invalid_json === true) {
+      throw new JobTrialsError(JOB_TRIALS_INVALID_JSON_CODE, 'Request body is not valid JSON.', 400);
+    }
+    if (body.__body_too_large === true) {
+      throw new JobTrialsError(JOB_TRIALS_BODY_TOO_LARGE_CODE, 'Request body is too large.', 413);
+    }
+    if (
+      body.workspaceDir !== undefined &&
+      (typeof body.workspaceDir !== 'string' ||
+        normalizeTrialWorkspaceKey(body.workspaceDir) !== normalizeTrialWorkspaceKey(activeWs))
+    ) {
+      throw new JobTrialsError(
+        JOB_TRIALS_WORKSPACE_PINNED_CODE,
+        'Job Trials are pinned to the Panel active workspace.',
+        403,
+      );
+    }
+    assertAllowedKeys(body, allowedKeys);
+    return body;
+  };
+
+  try {
+    const queryWs = url.searchParams.get('workspaceDir');
+    if (queryWs !== null && normalizeTrialWorkspaceKey(queryWs) !== normalizeTrialWorkspaceKey(activeWs)) {
+      throw new JobTrialsError(JOB_TRIALS_WORKSPACE_PINNED_CODE, 'Job Trials reads are pinned to the active workspace.', 403);
+    }
+
+    if (path === '/api/job-trials/fixtures' && method === 'GET') {
+      assertAllowedQuery(url, ['workspaceDir']);
+      sendJson(res, { ok: true, workspaceDir: activeWs, fixtures: deps.service.getFixtures() }, 200, req);
+      return true;
+    }
+
+    if (path === '/api/job-trials/runs' && method === 'GET') {
+      assertAllowedQuery(url, ['workspaceDir', 'page', 'page_size']);
+      const all = deps.service.listRuns(activeWs);
+      const page = Math.max(1, Number.parseInt(url.searchParams.get('page') ?? '1', 10) || 1);
+      const pageSize = Math.max(1, Math.min(100, Number.parseInt(url.searchParams.get('page_size') ?? '20', 10) || 20));
+      const start = (page - 1) * pageSize;
+      sendJson(
+        res,
+        { ok: true, data: all.slice(start, start + pageSize), total: all.length, page, page_size: pageSize },
+        200,
+        req,
+      );
+      return true;
+    }
+
+    if (path === '/api/job-trials/evaluate-example' && method === 'POST') {
+      const body = await readPinnedBody(['workspaceDir', 'comparatorId', 'requireDeliveryTimes', 'useRevisedA']);
+      const result = deps.service.evaluateExample({
+        comparatorId: parseComparatorId(body.comparatorId),
+        requireDeliveryTimes: body.requireDeliveryTimes === true,
+        useRevisedA: body.useRevisedA === true,
+      });
+      sendJson(res, { ok: true, ...result }, 200, req);
+      return true;
+    }
+
+    if (path === '/api/job-trials/preflight' && method === 'POST') {
+      const body = await readPinnedBody([
+        'workspaceDir',
+        'comparatorId',
+        'requireDeliveryTimes',
+        'candidates',
+        'savingsPerAcceptedReportUsd',
+        'role',
+        'inputClass',
+      ]);
+      const result = deps.service.preflightMeasuredTrial({
+        workspaceDir: activeWs,
+        comparatorId: parseComparatorId(body.comparatorId),
+        requireDeliveryTimes: body.requireDeliveryTimes === true,
+        candidates: parseCandidates(body.candidates),
+        savingsPerAcceptedReportUsd:
+          typeof body.savingsPerAcceptedReportUsd === 'number' ? body.savingsPerAcceptedReportUsd : null,
+        role: typeof body.role === 'string' ? body.role : undefined,
+        inputClass: typeof body.inputClass === 'string' ? body.inputClass : undefined,
+      });
+      sendJson(res, result, result.ok ? 200 : 400, req);
+      return true;
+    }
+
+    if (path === '/api/job-trials/runs' && method === 'POST') {
+      if (refuseWithoutOperator(ctx, deps.operator, 'Running a measured Job Trial')) return true;
+      const body = await readPinnedBody([
+        'workspaceDir',
+        'comparatorId',
+        'requireDeliveryTimes',
+        'input',
+        'candidates',
+        'rankingOrder',
+        'savingsPerAcceptedReportUsd',
+        'role',
+        'inputClass',
+      ]);
+      const record = await deps.service.runMeasuredTrial({
+        workspaceDir: activeWs,
+        comparatorId: parseComparatorId(body.comparatorId),
+        requireDeliveryTimes: body.requireDeliveryTimes === true,
+        input: body.input && typeof body.input === 'object' ? (body.input as Record<string, unknown>) : undefined,
+        candidates: parseCandidates(body.candidates),
+        rankingOrder: parseRanking(body.rankingOrder),
+        savingsPerAcceptedReportUsd:
+          typeof body.savingsPerAcceptedReportUsd === 'number' ? body.savingsPerAcceptedReportUsd : null,
+        role: typeof body.role === 'string' ? body.role : undefined,
+        inputClass: typeof body.inputClass === 'string' ? body.inputClass : undefined,
+      });
+      sendJson(res, { ok: true, trial: record }, 201, req);
+      return true;
+    }
+
+    const cancelMatch = matchRoute('/api/job-trials/runs/:trialId/cancel', path);
+    if (cancelMatch && method === 'POST') {
+      if (refuseWithoutOperator(ctx, deps.operator, 'Cancelling a Job Trial')) return true;
+      await readPinnedBody(['workspaceDir']);
+      const trial = deps.service.cancelTrial(decodeURIComponent(cancelMatch.trialId), activeWs);
+      sendJson(res, { ok: true, trial }, 200, req);
+      return true;
+    }
+
+    const regMatch = matchRoute('/api/job-trials/runs/:trialId/save-regression', path);
+    if (regMatch && method === 'POST') {
+      if (refuseWithoutOperator(ctx, deps.operator, 'Saving a Job Trial regression case')) return true;
+      const body = await readPinnedBody(['workspaceDir', 'note']);
+      const regression = deps.service.saveRegressionCase({
+        trialId: decodeURIComponent(regMatch.trialId),
+        workspaceDir: activeWs,
+        note: typeof body.note === 'string' ? body.note : undefined,
+      });
+      sendJson(res, { ok: true, regression }, 201, req);
+      return true;
+    }
+
+    const routePropMatch = matchRoute('/api/job-trials/runs/:trialId/propose-routing', path);
+    if (routePropMatch && method === 'POST') {
+      if (refuseWithoutOperator(ctx, deps.operator, 'Proposing a routing update from a Job Trial')) return true;
+      const body = await readPinnedBody(['workspaceDir', 'taskCategory', 'expectedJobDefinitionSha256']);
+      const taskCategory = typeof body.taskCategory === 'string' ? body.taskCategory.trim() : '';
+      if (!taskCategory) {
+        throw new JobTrialsError(JOB_TRIALS_INVALID_REQUEST_CODE, 'taskCategory is required.', 400);
+      }
+      const resProp = deps.service.proposeRoutingFromTrial({
+        trialId: decodeURIComponent(routePropMatch.trialId),
+        workspaceDir: activeWs,
+        taskCategory,
+        expectedJobDefinitionSha256:
+          typeof body.expectedJobDefinitionSha256 === 'string' ? body.expectedJobDefinitionSha256 : undefined,
+      });
+      if (!resProp.ok) {
+        sendError(ctx, 409, resProp.code, resProp.error);
+        return true;
+      }
+      sendJson(res, { ok: true, proposal: resProp.proposal }, 200, req);
+      return true;
+    }
+
+    const runMatch = matchRoute('/api/job-trials/runs/:trialId', path);
+    if (runMatch && method === 'GET') {
+      assertAllowedQuery(url, ['workspaceDir']);
+      const trial = deps.service.getRun(decodeURIComponent(runMatch.trialId), activeWs);
+      sendJson(res, { ok: true, trial }, 200, req);
+      return true;
+    }
+  } catch (err) {
+    if (err instanceof JobTrialsError) {
+      sendError(ctx, err.status, err.code, err.message);
+      return true;
+    }
+    sendError(ctx, 500, 'JOB_TRIALS_INTERNAL_ERROR', err instanceof Error ? err.message : String(err));
+    return true;
+  }
+
+  sendError(ctx, 404, 'JOB_TRIALS_NOT_FOUND', `Unknown Job Trials route: ${method} ${path}`);
+  return true;
+}

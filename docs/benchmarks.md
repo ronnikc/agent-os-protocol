@@ -167,23 +167,46 @@ The Take Over tables previously published here are **stale**. Their workload was
 
 They were removed from this page and should not be cited.
 
-### Windows host re-run (maintainer action required)
+### Windows host re-run (measured 2026-12-20)
 
-The Windows numbers have **not** been re-measured with the fixed benchmark. The maintainer must re-run it on the named Windows reference host:
+Measured directly on the named Windows reference host with `--validate` passing every iteration (200 iterations per row, kept separate from the Linux container rows above):
 
-- `win32/x64 10.0.26300`
-- `AMD Ryzen 5 5600H with Radeon Graphics`
+- `win32/x64 10.0.26300 (Windows 11 Home)`
+- `AMD Ryzen 5 5600H with Radeon Graphics × 12 · 7.3 GB RAM`
 - Node.js `v24.14.0`
 
-Run it in a graphical session, so that the computer row is measured through the native OS bridge:
+**With concurrent racing dispatcher (`npm run benchmark-takeover -- --iterations 200 --report-only`):**
 
-```powershell
-npm run benchmark-takeover -- --validate                                 # must report every iteration valid (exit 0)
-npm run benchmark-takeover -- --iterations 200 --report-only             # reference run; paste the tables here
-npm run benchmark-takeover -- --iterations 200 --no-race --report-only   # same, without concurrent dispatch load
-```
+| Section | Controller | Driver | Metric | n | p50 ms | p95 ms | p99 ms | max ms | Budget |
+|---|---|---|---|---:|---:|---:|---:|---:|---|
+| Real Panel HTTP | computer | native OS bridge | Take Over latency | — | — | — | — | — | available (UI Automation + user32); no safe slow in-flight OS action to time automatically — not measured |
+| Real Panel HTTP | browser | real CDP driver → loopback fake CDP browser (not Chromium) | local suspension ack (HTTP 200) | 200 | 17.1 | 49.208 | 74.037 | 84.356 | pass (< 100) |
+| Real Panel HTTP | browser | real CDP driver → loopback fake CDP browser (not Chromium) | in-flight action aborted (409 HUMAN_TAKEOVER_ACTIVE) | 200 | 34.096 | 94.359 | 138.986 | 260.013 | pass (< 100) |
+| Real Panel HTTP | browser | real CDP driver → loopback fake CDP browser (not Chromium) | CDP target receives `Page.stopLoading` | 200 | 11.498 | 37.779 | 48.085 | 72.847 | pass (< 100) |
+| Real Panel HTTP | terminal | real process (host, unsandboxed opt-in) | local suspension ack (HTTP 200) | 200 | 97.486 | 127.845 | 141.583 | 189.092 | **FAIL (≥ 100)** |
+| Real Panel HTTP | terminal | real process (host, unsandboxed opt-in) | in-flight action aborted (409 HUMAN_TAKEOVER_ACTIVE) | 200 | 117.156 | 165.038 | 190.302 | 241.363 | **FAIL (≥ 100)** |
+| Remote ack (simulated remote) | terminal (docker) | in-process manager · real Docker driver · fake docker CLI | `takeOver()` → local suspension | 200 | 16.512 | 23.36 | 26.733 | 34.855 | pass (< 100) |
+| Remote ack (simulated remote) | terminal (docker) | in-process manager · real Docker driver · fake docker CLI | `takeOver()` → remote acknowledged | 200 | 294.574 | 410.661 | 577.184 | 649.44 | reported |
+| In-process (simulated) | computer | simulated driver | `takeOver()` → local suspension | 200 | 2.887 | 7.125 | 7.922 | 10.826 | pass (< 100) |
+| In-process (simulated) | browser | simulated driver | `takeOver()` → local suspension | 200 | 2.574 | 4.922 | 7.059 | 9.603 | pass (< 100) |
+| In-process (simulated) | terminal | simulated driver | `takeOver()` → local suspension | 200 | 2.974 | 6.577 | 7.858 | 9.496 | pass (< 100) |
 
-Label those rows as an installed Windows host, and keep them separate from the Linux container rows above.
+**Without concurrent dispatch load (`npm run benchmark-takeover -- --iterations 200 --no-race --report-only`):**
+
+| Section | Controller | Driver | Metric | n | p50 ms | p95 ms | p99 ms | max ms | Budget |
+|---|---|---|---|---:|---:|---:|---:|---:|---|
+| Real Panel HTTP | browser | real CDP driver → loopback fake CDP browser (not Chromium) | local suspension ack (HTTP 200) | 200 | 5.903 | 9.895 | 12.735 | 15.482 | pass (< 100) |
+| Real Panel HTTP | browser | real CDP driver → loopback fake CDP browser (not Chromium) | in-flight action aborted (409 HUMAN_TAKEOVER_ACTIVE) | 200 | 9.212 | 20.454 | 21.917 | 29.013 | pass (< 100) |
+| Real Panel HTTP | browser | real CDP driver → loopback fake CDP browser (not Chromium) | CDP target receives `Page.stopLoading` | 200 | 1.901 | 2.923 | 3.369 | 3.553 | pass (< 100) |
+| Real Panel HTTP | terminal | real process (host, unsandboxed opt-in) | local suspension ack (HTTP 200) | 200 | 22.448 | 32.939 | 37.181 | 39.552 | pass (< 100) |
+| Real Panel HTTP | terminal | real process (host, unsandboxed opt-in) | in-flight action aborted (409 HUMAN_TAKEOVER_ACTIVE) | 200 | 35.501 | 52.412 | 61.716 | 69.758 | pass (< 100) |
+| Remote ack (simulated remote) | terminal (docker) | in-process manager · real Docker driver · fake docker CLI | `takeOver()` → local suspension | 200 | 17.327 | 26.575 | 28.543 | 31.725 | pass (< 100) |
+| Remote ack (simulated remote) | terminal (docker) | in-process manager · real Docker driver · fake docker CLI | `takeOver()` → remote acknowledged | 200 | 274.447 | 422.383 | 469.038 | 625.817 | reported |
+| In-process (simulated) | computer | simulated driver | `takeOver()` → local suspension | 200 | 3.135 | 6.193 | 7.516 | 8.302 | pass (< 100) |
+| In-process (simulated) | browser | simulated driver | `takeOver()` → local suspension | 200 | 2.968 | 5.658 | 7.199 | 7.732 | pass (< 100) |
+| In-process (simulated) | terminal | simulated driver | `takeOver()` → local suspension | 200 | 2.467 | 5.341 | 6.364 | 8.421 | pass (< 100) |
+
+> **Honest note:** On Windows, `http/terminal` passes cleanly without concurrent dispatch load (`p95 = 32.9 ms` ack / `52.4 ms` abort), while under heavy racing dispatch load it exceeds the 100 ms budget (`p95 = 127.8 ms` ack / `165.0 ms` abort) due to single-event-loop queuing and process-tree termination overhead.
 
 ```bash
 npm run benchmark-takeover                      # 200 iterations, gate p95 < 100 ms on the gated rows

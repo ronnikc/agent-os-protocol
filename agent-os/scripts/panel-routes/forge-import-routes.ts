@@ -19,6 +19,7 @@
 import { ForgeError, verifyForgeImportedArtifact, workspacesEqual, type ForgeImportedCandidate } from '@agent-os/forge';
 import { resolve } from 'node:path';
 import type { ForgeService } from '../forge-service.js';
+import { refuseWithoutOperator, type OperatorRequestCheck } from './operator-auth.js';
 import type { PanelRouteContext } from './types.js';
 
 export interface ForgeImportRouteDeps {
@@ -27,6 +28,8 @@ export interface ForgeImportRouteDeps {
   workspaceDir: string;
   /** `handleForgeRoutes`' body reader: JSON sentinels (400 / 413) and workspace pinning. */
   readBody: () => Promise<Record<string, unknown>>;
+  /** Paired human operator check (importing external candidate artifacts requires owner consent). */
+  operator?: OperatorRequestCheck;
 }
 
 function inWorkspace(rec: ForgeImportedCandidate, ws: string): ForgeImportedCandidate {
@@ -44,7 +47,9 @@ export async function handleForgeImportRoutes(ctx: PanelRouteContext, deps: Forg
   const ws = deps.workspaceDir;
 
   if (path === '/api/forge/imports' && method === 'POST') {
-    const candidate = await svc.importCandidate(ws, await deps.readBody());
+    const body = await deps.readBody();
+    if (refuseWithoutOperator(ctx, deps.operator, 'Importing an external Forge candidate')) return true;
+    const candidate = await svc.importCandidate(ws, body);
     sendJson(res, { ok: true, candidate }, 201, req);
     return true;
   }

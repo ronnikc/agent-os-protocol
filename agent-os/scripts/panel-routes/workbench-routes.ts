@@ -745,6 +745,12 @@ export async function handleWorkbenchRoutes(
         invalid(`permissionMode must be one of: ${Array.from(VALID_MODES).join(', ')}.`);
       }
       const permissionMode = modeRaw as WorkbenchPermissionMode;
+      if (
+        permissionMode !== 'supervised' &&
+        refuseWithoutOperator(ctx, deps.operator, 'Creating a Workbench thread with an elevated permission mode')
+      ) {
+        return true;
+      }
       const workspaceRaw = optString(body, 'workspaceMode', 20);
       if (workspaceRaw !== undefined && workspaceRaw !== 'dedicated' && workspaceRaw !== 'shared') {
         invalid("workspaceMode must be 'dedicated' or 'shared'.");

@@ -169,7 +169,30 @@ class FakeGitHub {
 
 // ── Real Panel process ──
 
-interface Panel { child: ChildProcess; baseUrl: string; output: () => string }
+interface Panel { child: ChildProcess; baseUrl: string; output: () => string; operatorSession?: string }
+
+async function pairPanel(panel: Panel): Promise<void> {
+  const deadline = Date.now() + 20_000;
+  while (Date.now() < deadline) {
+    const code = /\/workbench\/pair#code=([A-Za-z0-9_~.-]+)/.exec(panel.output())?.[1];
+    if (code) {
+      const r = await fetch(`${panel.baseUrl}/api/workbench/operator/pair`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: panel.baseUrl },
+        body: JSON.stringify({ code }),
+      });
+      if (r.ok) {
+        const json = (await r.json()) as { operatorSession?: string };
+        if (typeof json.operatorSession === 'string') {
+          panel.operatorSession = json.operatorSession;
+          return;
+        }
+      }
+    }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error('Could not pair operator in verify-phase37-workbench-recovery');
+}
 
 async function bootPanel(env: Record<string, string>): Promise<Panel> {
   const base: NodeJS.ProcessEnv = { ...process.env };
@@ -208,7 +231,9 @@ async function bootPanel(env: Record<string, string>): Promise<Panel> {
     }
     await new Promise((r) => setTimeout(r, 100));
   }
-  return { child, baseUrl, output: () => out };
+  const panelObj: Panel = { child, baseUrl, output: () => out };
+  await pairPanel(panelObj);
+  return panelObj;
 }
 
 async function waitExit(child: ChildProcess, ms = 15_000): Promise<void> {
@@ -235,9 +260,15 @@ async function api(
   body?: unknown,
   rawBody?: string,
 ): Promise<{ status: number; body: Record<string, any> }> {
+  const headers: Record<string, string> = {};
+  if (body !== undefined || rawBody !== undefined) headers['Content-Type'] = 'application/json';
+  if (panel.operatorSession) {
+    headers.Origin = panel.baseUrl;
+    headers['X-Agent-OS-Operator-Session'] = panel.operatorSession;
+  }
   const res = await fetch(`${panel.baseUrl}${path}`, {
     method,
-    headers: body !== undefined || rawBody !== undefined ? { 'Content-Type': 'application/json' } : {},
+    headers,
     body: rawBody ?? (body !== undefined ? JSON.stringify(body) : undefined),
   });
   const text = await res.text();
@@ -442,6 +473,13 @@ async function main() {
       assert.deepEqual([unknownField.status, unknownField.body.code], [400, 'WORKBENCH_INVALID_REQUEST']);
       const badMode = await api(p, 'POST', '/api/workbench/threads', { title: 't', provider: 'p', model: 'm', permissionMode: 'yolo' });
       assert.deepEqual([badMode.status, badMode.body.code], [400, 'WORKBENCH_INVALID_REQUEST']);
+      const unpairedElevated = await fetch(`${p.baseUrl}/api/workbench/threads`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: p.baseUrl },
+        body: JSON.stringify({ title: 't', provider: 'p', model: 'm', permissionMode: 'full-access', workspaceMode: 'shared' }),
+      });
+      assert.equal(unpairedElevated.status, 403);
+      assert.equal(((await unpairedElevated.json()) as { code?: string }).code, 'CONTROLLER_OPERATOR_TOKEN_REQUIRED');
       const badJson = await api(p, 'POST', '/api/workbench/threads', undefined, '{"title":');
       assert.deepEqual([badJson.status, badJson.body.code], [400, 'WORKBENCH_INVALID_JSON']);
       const huge = await api(p, 'POST', '/api/workbench/threads', undefined, JSON.stringify({ title: 'x'.repeat(1_200_000) }));

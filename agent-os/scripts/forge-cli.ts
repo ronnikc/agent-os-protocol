@@ -143,6 +143,11 @@ async function panelRequest(
   if (body) headers['Content-Type'] = 'application/json';
   const token = process.env.AGENT_OS_SESSION_TOKEN?.trim();
   if (token) headers.Authorization = `Bearer ${token}`;
+  const operatorSession = process.env.AGENT_OS_OPERATOR_SESSION?.trim();
+  if (operatorSession) {
+    headers['X-Agent-OS-Operator-Session'] = operatorSession;
+    headers.Origin = base;
+  }
   let res: Response;
   try {
     res = await fetch(`${base}${path}`, { method, headers, ...(body ? { body: JSON.stringify(body) } : {}), redirect: 'error' });
@@ -181,6 +186,11 @@ async function watchRun(args: readonly string[], runId: string, asJson: boolean)
   const headers: Record<string, string> = { Accept: 'text/event-stream' };
   const token = process.env.AGENT_OS_SESSION_TOKEN?.trim();
   if (token) headers.Authorization = `Bearer ${token}`;
+  const operatorSession = process.env.AGENT_OS_OPERATOR_SESSION?.trim();
+  if (operatorSession) {
+    headers['X-Agent-OS-Operator-Session'] = operatorSession;
+    headers.Origin = base;
+  }
   const res = await fetch(`${base}/api/forge/runs/${encodeURIComponent(runId)}/stream`, { headers, redirect: 'error' });
   if (!res.ok || !res.body) {
     let msg = `HTTP ${res.status}`;

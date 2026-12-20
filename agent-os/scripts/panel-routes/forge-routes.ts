@@ -137,7 +137,7 @@ export async function handleForgeRoutes(ctx: PanelRouteContext, deps: ForgeRoute
 
   try {
     // ----- imported candidates (notebook round trip): forge-import-routes.ts ------------------
-    if (await handleForgeImportRoutes(ctx, { service: svc, workspaceDir: ws, readBody })) return true;
+    if (await handleForgeImportRoutes(ctx, { service: svc, workspaceDir: ws, readBody, operator: deps.operator })) return true;
 
     // ----- hardware ---------------------------------------------------------------------------
     if (path === '/api/forge/hardware' && method === 'GET') {

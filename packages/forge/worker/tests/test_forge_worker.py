@@ -18,6 +18,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 WORKER_PATH = Path(__file__).resolve().parent.parent / "forge_worker.py"
@@ -224,6 +225,9 @@ class PythonUnitTestsVerifierTest(unittest.TestCase):
     def runtime(self):
         rt = fw.VerifierRuntime({"code_sandbox": "bwrap", "unit_test_timeout_s": 10})
         if rt.unavailable_reason("python-unit-tests"):
+            patcher = mock.patch.dict(os.environ, {"AGENT_OS_FORGE_ALLOW_UNSAFE_NONROOT_RLIMITS": "1"})
+            patcher.start()
+            self.addCleanup(patcher.stop)
             rt = fw.VerifierRuntime({"code_sandbox": "rlimits", "unit_test_timeout_s": 5})
         return rt
 
@@ -296,8 +300,9 @@ def _unit_test_modes():
     if rt.unavailable_reason("python-unit-tests") is None:
         modes.append("bwrap")
     rt = fw.VerifierRuntime({"code_sandbox": "rlimits", "unit_test_timeout_s": 15})
-    if rt.unavailable_reason("python-unit-tests") is None:
-        modes.append("rlimits")
+    with mock.patch.dict(os.environ, {"AGENT_OS_FORGE_ALLOW_UNSAFE_NONROOT_RLIMITS": "1"}):
+        if rt.unavailable_reason("python-unit-tests") is None:
+            modes.append("rlimits")
     return modes
 
 
@@ -431,6 +436,9 @@ class PythonUnitTestsSplitProcessTest(unittest.TestCase):
     def setUp(self):
         if os.name != "posix":
             self.skipTest("POSIX only")
+        patcher = mock.patch.dict(os.environ, {"AGENT_OS_FORGE_ALLOW_UNSAFE_NONROOT_RLIMITS": "1"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.modes = _unit_test_modes()
         if not self.modes:
             self.skipTest("no code-verifier sandbox available")
@@ -1016,20 +1024,21 @@ class GrpoAdditionRegressionTest(unittest.TestCase):
         return modes
 
     def test_correct_add_strictly_outranks_wrong_add_with_assertion_comments(self):
-        for mode in self._modes_or_skip():
-            with self.subTest(mode=mode):
-                rt = fw.VerifierRuntime({"code_sandbox": mode, "unit_test_timeout_s": 15})
-                guard = fw.RewardVarianceGuard(num_generations=3, patience=0)
-                reward = fw.make_grpo_reward(rt, guard)
-                completions = [PY_RIGHT, PY_WRONG_WITH_ASSERTION_COMMENT, PY_RIGHT_WITH_NOISE_COMMENT]
-                scores = reward(
-                    prompts=[REVIEW_PROMPT] * 3,
-                    completions=completions,
-                    verifier_id=["python-unit-tests"] * 3,
-                    expected_assertions=[[ADD_TESTS]] * 3,
-                    reward=[0.0, 1.0, 0.0],
-                )
-                self.assertGreater(scores[0], scores[1], "the correct implementation must outrank the wrong one")
+        with mock.patch.dict(os.environ, {"AGENT_OS_FORGE_ALLOW_UNSAFE_NONROOT_RLIMITS": "1"}):
+            for mode in self._modes_or_skip():
+                with self.subTest(mode=mode):
+                    rt = fw.VerifierRuntime({"code_sandbox": mode, "unit_test_timeout_s": 15})
+                    guard = fw.RewardVarianceGuard(num_generations=3, patience=0)
+                    reward = fw.make_grpo_reward(rt, guard)
+                    completions = [PY_RIGHT, PY_WRONG_WITH_ASSERTION_COMMENT, PY_RIGHT_WITH_NOISE_COMMENT]
+                    scores = reward(
+                        prompts=[REVIEW_PROMPT] * 3,
+                        completions=completions,
+                        verifier_id=["python-unit-tests"] * 3,
+                        expected_assertions=[[ADD_TESTS]] * 3,
+                        reward=[0.0, 1.0, 0.0],
+                    )
+                    self.assertGreater(scores[0], scores[1], "the correct implementation must outrank the wrong one")
                 self.assertEqual(scores, [1.0, 0.0, 1.0], "comments are irrelevant in both directions")
                 self.assertEqual(guard.signal_batches, 1, "one prompt group with a real reward spread")
                 # The JS answers are not Python: neither one can pass the named unit tests.
@@ -1091,6 +1100,18 @@ class GrpoAdditionRegressionTest(unittest.TestCase):
             self.assertFalse(any((out_dir / "checkpoints").iterdir()) if (out_dir / "checkpoints").exists() else False)
         finally:
             shutil.rmtree(work, ignore_errors=True)
+
+    def test_nonroot_rlimits_refused_without_explicit_opt_in(self):
+        rt = fw.VerifierRuntime({"code_sandbox": "rlimits", "unit_test_timeout_s": 5})
+        with mock.patch.object(fw.sys, "platform", "linux"), mock.patch.object(fw.os, "geteuid", return_value=1000, create=True):
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("AGENT_OS_FORGE_ALLOW_UNSAFE_NONROOT_RLIMITS", None)
+                reason = rt.unavailable_reason("python-unit-tests")
+                self.assertIsNotNone(reason)
+                self.assertIn("AGENT_OS_FORGE_ALLOW_UNSAFE_NONROOT_RLIMITS=1", reason)
+                self.assertIn("bwrap", reason)
+            with mock.patch.dict(os.environ, {"AGENT_OS_FORGE_ALLOW_UNSAFE_NONROOT_RLIMITS": "1"}, clear=False):
+                self.assertIsNone(rt.unavailable_reason("python-unit-tests"))
 
 
 if __name__ == "__main__":

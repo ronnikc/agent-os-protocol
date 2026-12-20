@@ -1887,6 +1887,13 @@ class VerifierRuntime:
                     f"{verifier_id} under the 'rlimits' policy needs Linux (child subreaper + non-dumpable "
                     f"verdict channel) to contain detached processes; unavailable on {sys.platform}"
                 )
+            elif os.geteuid() != 0 and os.environ.get("AGENT_OS_FORGE_ALLOW_UNSAFE_NONROOT_RLIMITS") != "1":
+                return (
+                    f"{verifier_id} under the 'rlimits' policy is refused when running as non-root because "
+                    "completions execute as your user and can access open descriptors of other processes you own. "
+                    "Use the default bubblewrap ('bwrap') sandbox, run as root, or explicitly set "
+                    "AGENT_OS_FORGE_ALLOW_UNSAFE_NONROOT_RLIMITS=1 only for trusted completions."
+                )
             elif os.geteuid() == 0 and not self._unprivileged_python_ok():
                 return (
                     f"{verifier_id} under the 'rlimits' policy runs completions as uid {_UT_UNPRIVILEGED_UID} when the "

@@ -315,9 +315,9 @@ example from a sandboxed command or a network-only tool). It does not protect ag
 process running as the same OS user, which can write the Panel's state files directly (the Forge
 grant, capture and dataset stores under `<userData>/forge` and the workspace's `.agent-os/forge`, for
 example) or read the browser profile. The CLI no longer offers those writes, but file write access is
-enough to forge them. A Workbench
-thread's `permissionMode` at creation and Forge candidate import are loopback-guarded, not
-operator-gated.
+enough to forge them. Elevated Workbench thread creation (`permissionMode !== 'supervised'`) and
+Forge candidate import (`POST /api/forge/imports`) now require the paired operator session
+(`403 CONTROLLER_OPERATOR_TOKEN_REQUIRED` without it).
 
 ### Brakes stay open; releasing them is owner consent
 
@@ -556,20 +556,21 @@ succeed. Pairs stored in the old workspace file are ignored, not migrated.
   Live children are recorded one file per server in `<user-data>/forge/model-servers.ledger.d/`, so
   Panels sharing a user-data directory never overwrite each other's entries.
 
-**Limitations.** In `rlimits` mode M has no filesystem isolation. Under a non-root worker M also
-runs as the operator's own uid: it can kill the worker (aborting the run) and, through
-`/proc/<pid>/fd`, write into the pipes of every other process of that user, including the Panel's
-reader of the worker's event stream, so a hostile completion can corrupt or forge what those
-processes read. Only T and the worker are non-dumpable. Use `rlimits` as root (M then drops to
-uid 65534) or for completions you already trust; `bwrap` gives M its own pid namespace and `/proc`. Unit-test RPC has no callbacks into the test, no
+**Limitations.** In `rlimits` mode M has no filesystem isolation. Under a non-root worker,
+`AGENT_OS_FORGE_CODE_VERIFIER_SANDBOX=rlimits` is now **refused fail-closed** unless
+`AGENT_OS_FORGE_ALLOW_UNSAFE_NONROOT_RLIMITS=1` is also set explicitly (because M runs as the
+operator's own uid and can kill the worker or write into `/proc/<pid>/fd` of sibling processes
+owned by that user). Use the default `bwrap` sandbox (which gives M its own pid namespace and
+`/proc`) or run as root (M then drops to uid 65534). Unit-test RPC has no callbacks into the test, no
 in-place mutation of passed lists and no `isinstance` against remote classes. A Panel killed with
-`SIGKILL` leaves its model servers running until the next boot reaps them from the ledger. The macOS
-port proof was checked with canned output only (Windows also runs against real listeners in CI);
+`SIGKILL` leaves its model servers running until the next boot reaps them from the ledger. macOS
+and Windows port-ownership proofs now both run against real listeners in CI (`macos-port-check`
+and `verify (windows-latest)`);
 both check listeners but not accepted
 connections, and `lsof` without root may not see another user's wildcard listener. A co-listener that
 binds and leaves within a single evaluation call (plus up to 250 ms on macOS/Windows) is not seen. In
-`rlimits` mode a non-root solution can kill its scope helper: the run fails closed, but daemons it
-started before that are not reaped.
+`rlimits` mode (with the explicit non-root opt-in) a non-root solution can kill its scope helper:
+the run fails closed, but daemons it started before that are not reaped.
 
 ## Forge imported candidates (Sprint 37.4.0)
 
@@ -601,9 +602,10 @@ A notebook-trained adapter comes back through an explicit import (`agent-os forg
   evaluation needs that requalification, promotion needs the candidate's own evaluation of the current
   digest, and the signed promotion gate is unchanged.
 
-**Limitations.** The import routes are loopback-guarded and refused on hosted surfaces but not
-operator-gated: any local process can import (it only copies files into Forge storage; promotion still
-needs a trusted-signer receipt). The importer is the OS account running the Panel, not an
+**Limitations.** `POST /api/forge/imports` is loopback-guarded, refused on hosted surfaces, and
+requires the paired operator session (`403 CONTROLLER_OPERATOR_TOKEN_REQUIRED` without it;
+`agent-os forge import` forwards `AGENT_OS_OPERATOR_SESSION` when explicitly provided). Promotion
+still needs a trusted-signer receipt. The importer is the OS account running the Panel, not an
 authenticated identity.
 
 ## Formal invariant verifier (Sprint 37.4.0)
