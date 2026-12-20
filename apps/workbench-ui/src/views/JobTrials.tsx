@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   activateJobTrialDelegation,
   cancelJobTrialRun,
+  createJobServiceFromTrial,
   createJobTrialDelegation,
   evaluateJobTrialExample,
   extractErrorMessage,
@@ -78,6 +79,9 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
   const [delegationCron, setDelegationCron] = useState('0 9 * * 1');
   const [reports, setReports] = useState<Record<string, JobTrialReportView[]>>({});
   const [busyReport, setBusyReport] = useState<string | null>(null);
+  const [sharePerCallUsd, setSharePerCallUsd] = useState('0.25');
+  const [shareDailyUsd, setShareDailyUsd] = useState('2.00');
+  const [shareEndpointOrigin, setShareEndpointOrigin] = useState('');
   const [regressionNotice, setRegressionNotice] = useState<string | null>(null);
 
   const loadExample = useCallback(async () => {
@@ -741,14 +745,41 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
                 <span>{activeMeasured.status}</span> ·{' '}
                 <span>decision: {activeMeasured.selection.decision}</span>
               </div>
-              <button
-                type="button"
-                className="wb-btn"
-                disabled={!!pendingId}
-                onClick={() => void handleSaveRegression(activeMeasured.trialId)}
-              >
-                Save as a regression case
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  className="wb-btn"
+                  disabled={!!pendingId}
+                  onClick={() => void handleSaveRegression(activeMeasured.trialId)}
+                >
+                  Save as a regression case
+                </button>
+                {activeMeasured.executionMode === 'measured' && activeMeasured.status === 'completed' && activeMeasured.selection.decision === 'recommend' && !activeMeasured.selection.stale && (
+                  <button
+                    type="button"
+                    className="wb-btn wb-btn-accent"
+                    disabled={!!pendingId}
+                    onClick={() => {
+                      const perCall = Number.parseFloat(sharePerCallUsd);
+                      const daily = Number.parseFloat(shareDailyUsd);
+                      if (!Number.isFinite(perCall) || perCall < 0 || !Number.isFinite(daily) || daily < 0) {
+                        onError?.('Enter explicit non-negative per-call and daily USD spend caps before sharing.');
+                        return;
+                      }
+                      void createJobServiceFromTrial({
+                        sourceTrialId: activeMeasured.trialId,
+                        spendCapPerCallUsd: perCall,
+                        spendCapDailyUsd: daily,
+                        ...(shareEndpointOrigin.trim() ? { endpointOrigin: shareEndpointOrigin.trim() } : {}),
+                      })
+                        .then((r) => onStatus?.(`Created shared service ${r.service.serviceId} (staged). Open Shared Services to validate and promote.`))
+                        .catch((err) => onError?.(extractErrorMessage(err)));
+                    }}
+                  >
+                    Share as a service
+                  </button>
+                )}
+              </div>
             </div>
             <p className="wb-muted mt-1">{activeMeasured.selection.rationale}</p>
             <p className="mt-1">Total cost {activeMeasured.totalCostUsd === null ? 'unknown' : `$${activeMeasured.totalCostUsd}`} · {activeMeasured.payback.available ? activeMeasured.payback.note : activeMeasured.payback.reason}</p>
@@ -766,6 +797,20 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
             <p className="wb-muted mt-1 font-mono text-[10px]">
               externalWrites={activeMeasured.externalWritesPerformed} · walletOps={activeMeasured.walletOperationsPerformed} · trainingRecords={activeMeasured.trainingRecordsCreated}
             </p>
+            <div className="mt-2 flex flex-wrap items-end gap-2 border-t pt-2">
+              <label className="flex flex-col gap-0.5 text-[10px]">
+                <span className="wb-muted">Share cap/call (USD)</span>
+                <input type="text" value={sharePerCallUsd} onChange={(e) => setSharePerCallUsd(e.target.value)} className="wb-panel w-24 rounded border px-1.5 py-0.5 font-mono text-xs" />
+              </label>
+              <label className="flex flex-col gap-0.5 text-[10px]">
+                <span className="wb-muted">Share cap/day (USD)</span>
+                <input type="text" value={shareDailyUsd} onChange={(e) => setShareDailyUsd(e.target.value)} className="wb-panel w-24 rounded border px-1.5 py-0.5 font-mono text-xs" />
+              </label>
+              <label className="flex flex-col gap-0.5 text-[10px]">
+                <span className="wb-muted">Runner origin (optional)</span>
+                <input type="text" value={shareEndpointOrigin} onChange={(e) => setShareEndpointOrigin(e.target.value)} placeholder="http://127.0.0.1:…" className="wb-panel w-48 rounded border px-1.5 py-0.5 font-mono text-xs" />
+              </label>
+            </div>
           </div>
         )}
 

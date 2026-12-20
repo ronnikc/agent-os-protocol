@@ -60,6 +60,7 @@ import {
 import { createVerifiedProductionRescueEvidenceSource, JobTrialsService } from './job-trials-service.js';
 import { JobTrialDelegationManager } from './job-trials-delegation.js';
 import { handleJobTrialsRoutes } from './panel-routes/job-trials-routes.js';
+import { handleLocalJobServicesRoutes } from './panel-routes/job-services-routes.js';
 import { createLocalWatercoolerRuntime, handleWatercoolerRoutes } from './panel-routes/watercooler-routes.js';
 import {
   buildWatercoolerTurnContext,
@@ -82,7 +83,7 @@ import {
 import { ForgeService } from './forge-service.js';
 import { ForgeCaptureHooks, sandboxChangesToDiff } from './forge-capture-hooks.js';
 import { buildLoopDelegatePrompt, createLoopForgeCapture, evaluateLoopCriterion, runLoopDelegateTurn } from './forge-loop-capture.js';
-import { BackgroundAgentRunner, CompanionPairingManager } from '@agent-os/lobby-server';
+import { BackgroundAgentRunner, CompanionPairingManager, JobServicesRuntime } from '@agent-os/lobby-server';
 import { LocalConcordiumVault } from '@agent-os-protocol/local-wallet';
 import { renderDiaryContext } from '../../packages/relay/src/spawn-prompt-context.js';
 import { MultiplexedAgentHost } from '../../packages/relay/src/agent-host.js';
@@ -569,6 +570,9 @@ const jobTrialsService = new JobTrialsService({
   planFrontier: createTrialFrontierPlanner(feastRuntime),
 });
 jobTrialsServiceRef.current = jobTrialsService;
+const jobServicesRuntime = new JobServicesRuntime({
+  dbPath: join(USER_DATA_DIR, 'job-services', 'services.sqlite'),
+});
 const jobTrialGovernancePipeline = new ExecutionGovernancePipeline({
   organizationId: 'local-workspace',
   lobbyId: `local-${PANEL_ID}`,
@@ -3644,6 +3648,20 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
       getActiveWorkspaceDir: () => activeWorkspaceDir,
       service: jobTrialsService,
       delegations: jobTrialDelegations,
+      operator: operatorAuthority,
+    })
+  ) {
+    return;
+  }
+
+  // v5.6.0 / Sprint 37.4.6 — Reusable Agent Services ("Share as a service")
+  if (
+    await handleLocalJobServicesRoutes(wave2RouteCtx, {
+      getSurface: () => LOCAL_EXECUTION_SURFACE,
+      getActiveWorkspaceDir: () => activeWorkspaceDir,
+      jobTrials: jobTrialsService,
+      runtime: jobServicesRuntime,
+      ownerId: 'local-owner',
       operator: operatorAuthority,
     })
   ) {
