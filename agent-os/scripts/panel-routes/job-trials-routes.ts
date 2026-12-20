@@ -152,7 +152,12 @@ export async function handleJobTrialsRoutes(
   deps: JobTrialsRouteDeps,
 ): Promise<boolean> {
   const { req, res, url, path, method, sendJson, parseBody, matchRoute } = ctx;
-  if (path !== '/api/job-trials' && !path.startsWith('/api/job-trials/')) return false;
+  if (
+    path !== '/api/job-trials' &&
+    !path.startsWith('/api/job-trials/') &&
+    path !== '/api/job-definitions' &&
+    !path.startsWith('/api/job-definitions/')
+  ) return false;
 
   // 1) Hosted surface denied strictly BEFORE reading body or touching state.
   const surface: ExecutionSurface = deps.getSurface?.() ?? 'local';
@@ -196,6 +201,54 @@ export async function handleJobTrialsRoutes(
     const queryWs = url.searchParams.get('workspaceDir');
     if (queryWs !== null && normalizeTrialWorkspaceKey(queryWs) !== normalizeTrialWorkspaceKey(activeWs)) {
       throw new JobTrialsError(JOB_TRIALS_WORKSPACE_PINNED_CODE, 'Job Trials reads are pinned to the active workspace.', 403);
+    }
+
+    // -- Sprint 37.6.5: declarative v2.0 job definitions (/api/job-definitions*) --
+    if (path === '/api/job-definitions' && method === 'GET') {
+      assertAllowedQuery(url, ['page', 'page_size', 'workspaceDir']);
+      const items = deps.service.listDeclarativeJobDefinitions(activeWs);
+      const page = Math.max(1, Number.parseInt(url.searchParams.get('page') ?? '1', 10) || 1);
+      const pageSize = Math.max(1, Math.min(100, Number.parseInt(url.searchParams.get('page_size') ?? '20', 10) || 20));
+      const start = (page - 1) * pageSize;
+      sendJson(res, { ok: true, data: items.slice(start, start + pageSize), total: items.length, page, page_size: pageSize }, 200, req);
+      return true;
+    }
+
+    if (path === '/api/job-definitions' && method === 'POST') {
+      const body = await readPinnedBody(['workspaceDir', 'definition']);
+      const result = deps.service.createDeclarativeJobDefinition(activeWs, body.definition);
+      sendJson(res, result, result.ok ? 201 : 400, req);
+      return true;
+    }
+
+    const jdRevMatch = matchRoute('/api/job-definitions/:id/revisions', path);
+    if (jdRevMatch && method === 'GET') {
+      assertAllowedQuery(url, ['workspaceDir']);
+      const revisions = deps.service.listDeclarativeJobRevisions(activeWs, decodeURIComponent(jdRevMatch.id));
+      sendJson(res, { ok: true, data: revisions, total: revisions.length }, 200, req);
+      return true;
+    }
+    if (jdRevMatch && method === 'POST') {
+      const body = await readPinnedBody(['workspaceDir', 'expectedParentRevision', 'definition']);
+      if (typeof body.expectedParentRevision !== 'string' || !body.expectedParentRevision.trim()) {
+        throw new JobTrialsError(JOB_TRIALS_INVALID_REQUEST_CODE, 'expectedParentRevision is required.', 400);
+      }
+      const result = deps.service.addDeclarativeJobRevision(
+        activeWs,
+        decodeURIComponent(jdRevMatch.id),
+        body.definition,
+        body.expectedParentRevision.trim(),
+      );
+      sendJson(res, result, result.ok ? 201 : 400, req);
+      return true;
+    }
+
+    const jdValMatch = matchRoute('/api/job-definitions/:id/validate', path);
+    if (jdValMatch && method === 'POST') {
+      const body = await readPinnedBody(['workspaceDir', 'definition']);
+      const result = deps.service.validateAndPreviewDeclarativeJobDefinition(body.definition);
+      sendJson(res, result, result.ok ? 200 : 400, req);
+      return true;
     }
 
     if (path === '/api/job-trials/fixtures' && method === 'GET') {

@@ -47,13 +47,16 @@ import {
   DEFAULT_RELEASE_READINESS_COMPLETE_CONTROL_INPUT,
   DEFAULT_RELEASE_READINESS_DEFECTIVE_INPUT,
   DEFAULT_SUPPLIER_QUOTE_INPUT,
+  evaluateDeclarativeJobRules,
   evaluateJobTrialSelection,
   evaluateSupplierQuoteExample,
   RELEASE_READINESS_JOB_ID,
+  sanitizeJobDefinitionForExport,
   stripExpectedOutcomesFromSnapshot,
   SUPPLIER_QUOTE_COMPARISON_JOB_ID,
   SUPPLIER_QUOTE_EXAMPLE_SUBMISSIONS,
   toHiringAgreementAcceptanceBinding,
+  validateDeclarativeJobDefinition,
   validateJobDefinitionContract,
   type TaskVerifierContract,
 } from '@agent-os-protocol/protocol-core';
@@ -470,6 +473,150 @@ async function main(): Promise<void> {
       });
       assert.equal(liveFail.status, 1);
       assert.match(liveFail.stderr, /JOB_TRIAL_CANDIDATES_NOT_CONFIGURED/);
+    });
+
+    await check('37.6.5-1/-2/-3/-4: declarative v2.0 invoice-to-PO & release-note review, minor units, sanitized export & v1.0 preserved', () => {
+      // 37.6.5-4: shipped v1.0 definitions round-trip unchanged.
+      const v1Quote = buildSupplierQuoteJobDefinition();
+      const v1Release = buildReleaseReadinessJobDefinition();
+      assert.equal(validateJobDefinitionContract(v1Quote).valid, true);
+      assert.equal(validateJobDefinitionContract(v1Release).valid, true);
+      assert.equal(v1Quote.schemaVersion, '1.0');
+      assert.equal(v1Release.schemaVersion, '1.0');
+
+      // 37.6.5-1/-2: Invoice-to-PO matching (3 × 125 + 25 = 400; 3 × 125 + 0 = 375).
+      const invoiceCheck = validateDeclarativeJobDefinition({
+        schemaVersion: '2.0',
+        jobDefinitionId: 'invoice-to-po-matching',
+        revision: '1.0.0',
+        title: 'Invoice-to-PO Matching',
+        brief: 'Verify invoice line totals, shipping, currency consistency, and unique line IDs.',
+        allowedTools: ['read_file'],
+        destinations: ['local-draft'],
+        pauseReasons: ['missing_shipping', 'duplicate_id', 'incompatible_currencies'],
+        requiredEvidence: ['lineItems'],
+        rules: [
+          { id: 'unique_lines', op: 'unique_field', label: 'Unique line IDs', required: true, field: 'lineItems', secondaryField: 'id', pauseOnMissing: 'duplicate_id' },
+          { id: 'same_currency', op: 'compatible_currency', label: 'Uniform currency', required: true, field: 'lineItems', secondaryField: 'currency', pauseOnMissing: 'incompatible_currencies' },
+          { id: 'sum_total', op: 'sum_minor_units', label: 'Minor-unit total', required: true, field: 'lineItems', secondaryField: 'shippingMinor', quantityField: 'qty', unitAmountField: 'unitMinor', outputField: 'totalMinor', pauseOnMissing: 'missing_shipping' },
+        ],
+        apiKey: 'SHOULD_BE_STRIPPED',
+        ownerExamples: [{ secret: true }],
+      });
+      assert.equal(invoiceCheck.ok, true, JSON.stringify(invoiceCheck.errors));
+      const invDef = invoiceCheck.definition!;
+      assert.equal(invDef.trusted, false);
+      assert.equal(invDef.authorityGranted, false);
+
+      // Sanitized export strips credentials, grants, owner examples, and private history.
+      const exported = sanitizeJobDefinitionForExport({
+        ...invDef,
+        publicExampleFixtures: [
+          { exampleId: 'ex1', title: 'Sample', input: { apiKey: 'LEAK_ME', lineItems: [] }, expectedOutput: { totalMinor: 0 }, expectedDecision: 'pause_for_review' },
+        ],
+      });
+      assert.equal(JSON.stringify(exported).includes('LEAK_ME'), false);
+      assert.equal(JSON.stringify(exported).includes('SHOULD_BE_STRIPPED'), false);
+      assert.equal(exported.trusted, false);
+      assert.equal(exported.authorityGranted, false);
+
+      // 3 × 125 + 25 = 400 -> pass
+      const ok400 = evaluateDeclarativeJobRules(
+        invDef,
+        {
+          lineItems: [
+            { id: 'l1', qty: 1, unitMinor: 125, currency: 'USD' },
+            { id: 'l2', qty: 2, unitMinor: 125, currency: 'USD' },
+          ],
+          shippingMinor: 25,
+        },
+        { totalMinor: 400 },
+      );
+      assert.equal(ok400.passed, true);
+      assert.equal(ok400.decision, 'recommend');
+
+      // 3 × 125 + 0 explicit shipping = 375 -> pass
+      const ok375 = evaluateDeclarativeJobRules(
+        invDef,
+        { lineItems: [{ id: 'l1', qty: 3, unitMinor: 125, currency: 'USD' }], shippingMinor: 0 },
+        { totalMinor: 375 },
+      );
+      assert.equal(ok375.passed, true);
+
+      // Claimed 399 fails independent arithmetic
+      const bad399 = evaluateDeclarativeJobRules(
+        invDef,
+        { lineItems: [{ id: 'l1', qty: 3, unitMinor: 125, currency: 'USD' }], shippingMinor: 25 },
+        { totalMinor: 399 },
+      );
+      assert.equal(bad399.passed, false);
+      assert.ok(bad399.failedRuleIds.includes('sum_total'));
+
+      // Missing shipping, duplicate IDs, incompatible currencies -> pause_for_review
+      const missingShip = evaluateDeclarativeJobRules(invDef, { lineItems: [{ id: 'l1', qty: 3, unitMinor: 125, currency: 'USD' }] }, { totalMinor: 375 });
+      assert.equal(missingShip.decision, 'pause_for_review');
+      assert.ok(missingShip.pauseReasons.includes('missing_shipping'));
+
+      const dupIds = evaluateDeclarativeJobRules(
+        invDef,
+        { lineItems: [{ id: 'dup', qty: 1, unitMinor: 100, currency: 'USD' }, { id: 'dup', qty: 1, unitMinor: 100, currency: 'USD' }], shippingMinor: 0 },
+        { totalMinor: 200 },
+      );
+      assert.equal(dupIds.decision, 'pause_for_review');
+      assert.ok(dupIds.pauseReasons.includes('duplicate_id'));
+
+      const badCurr = evaluateDeclarativeJobRules(
+        invDef,
+        { lineItems: [{ id: 'a', qty: 1, unitMinor: 100, currency: 'USD' }, { id: 'b', qty: 1, unitMinor: 100, currency: 'EUR' }], shippingMinor: 0 },
+        { totalMinor: 200 },
+      );
+      assert.equal(badCurr.decision, 'pause_for_review');
+      assert.ok(badCurr.pauseReasons.includes('incompatible_currencies'));
+
+      // 37.6.5-3: Release-note evidence review.
+      const rnCheck = validateDeclarativeJobDefinition({
+        schemaVersion: '2.0',
+        jobDefinitionId: 'release-note-evidence-review',
+        revision: '1.0.0',
+        title: 'Release-Note Evidence Review',
+        brief: 'Require every release-note claim to cite an actual change and passing evidence.',
+        allowedTools: ['read_file'],
+        destinations: ['local-draft'],
+        pauseReasons: ['missing_source_references'],
+        requiredEvidence: ['changes', 'evidence'],
+        rules: [
+          { id: 'cite_evidence', op: 'reference_exists', label: 'Claims backed by passing evidence', required: true, field: 'changes', secondaryField: 'evidence', outputField: 'claims', pauseOnMissing: 'missing_source_references' },
+        ],
+      });
+      assert.equal(rnCheck.ok, true);
+      const rnDef = rnCheck.definition!;
+      const rnPass = evaluateDeclarativeJobRules(
+        rnDef,
+        { changes: [{ id: 'commit-abc' }], evidence: [{ refId: 'commit-abc', passed: true }] },
+        { claims: [{ refId: 'commit-abc' }] },
+      );
+      assert.equal(rnPass.passed, true);
+      const rnFail = evaluateDeclarativeJobRules(
+        rnDef,
+        { changes: [{ id: 'commit-abc' }], evidence: [{ refId: 'commit-abc', passed: false }] },
+        { claims: [{ refId: 'commit-abc' }] },
+      );
+      assert.equal(rnFail.passed, false);
+      const rnPause = evaluateDeclarativeJobRules(rnDef, { changes: [], evidence: [] }, { claims: [{ refId: 'commit-abc' }] });
+      assert.equal(rnPause.decision, 'pause_for_review');
+
+      // 37.6.5-4: Executable clauses, unsupported operators, unsafe numbers rejected.
+      const badExec = validateDeclarativeJobDefinition({
+        schemaVersion: '2.0',
+        jobDefinitionId: 'bad-exec-job',
+        revision: '1.0.0',
+        title: 'Bad',
+        brief: 'Bad',
+        rules: [{ id: 'r1', op: 'custom_js', label: 'Bad', required: true, code: 'process.exit(1)' }],
+      });
+      assert.equal(badExec.ok, false);
+      assert.ok(badExec.errors.some((e) => e.code === 'EXECUTABLE_CLAUSE_FORBIDDEN'));
+      assert.ok(badExec.errors.some((e) => e.code === 'UNSUPPORTED_OPERATOR'));
     });
   } finally {
     rmSync(tmp, { recursive: true, force: true });
