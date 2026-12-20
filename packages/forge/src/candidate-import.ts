@@ -289,6 +289,8 @@ function readSafetensorsHeader(path: string, size: number): ForgeImportScan['saf
         !s ||
         typeof s.dtype !== 'string' ||
         !Array.isArray(s.shape) ||
+        s.shape.length === 0 ||
+        !s.shape.every((d) => Number.isSafeInteger(d) && (d as number) > 0) ||
         !Array.isArray(offs) ||
         offs.length !== 2 ||
         !offs.every((x) => Number.isSafeInteger(x) && (x as number) >= 0) ||
@@ -612,6 +614,29 @@ export interface ForgeImportedCandidate {
 
 function sealRecord(rec: Omit<ForgeImportedCandidate, 'recordDigest'>): ForgeImportedCandidate {
   return { ...rec, recordDigest: sha256Hex(canonicalJson(rec)) };
+}
+
+/** Verifies a package manifest's SHA-256 `manifestChecksum` over its canonical JSON body. */
+export function verifyForgePackageManifestChecksum(manifest: Record<string, unknown>): boolean {
+  const { manifestChecksum, ...rest } = manifest;
+  if (typeof manifestChecksum !== 'string' || !/^[0-9a-f]{64}$/.test(manifestChecksum)) return false;
+  return sha256Hex(canonicalJson(rest)) === manifestChecksum;
+}
+
+/**
+ * Removes incomplete `<workspace>/.agent-os/forge/imports/<imp_id>` staging directories that have
+ * no committed record in `activeRunIds`. Returns the removed directory names.
+ */
+export function cleanupStaleForgeImportStaging(importsRootDir: string, activeRunIds: ReadonlySet<string>): string[] {
+  if (!existsSync(importsRootDir)) return [];
+  const removed: string[] = [];
+  for (const name of readdirSync(importsRootDir)) {
+    if (!isForgeImportRunId(name)) continue;
+    if (activeRunIds.has(name)) continue;
+    rmSync(join(importsRootDir, name), { recursive: true, force: true });
+    removed.push(name);
+  }
+  return removed;
 }
 
 /** File-backed store: `<dir>/<runId>.json`, sealed with `recordDigest`. */

@@ -48,6 +48,8 @@ import {
   FORGE_IMPORT_SYMLINK_REFUSED_CODE,
   FORGE_IMPORT_TOO_LARGE_CODE,
   FORGE_IMPORT_UNSAFE_FORMAT_CODE,
+  cleanupStaleForgeImportStaging,
+  verifyForgePackageManifestChecksum,
   ForgeError,
   verifyForgeImportedArtifact,
   verifyForgeImportedArtifactSync,
@@ -855,6 +857,65 @@ async function inProcess(scratch: string, model: Emulator): Promise<void> {
       } finally {
         host.surface.value = 'local';
       }
+    });
+
+    await check('37.6.2-2/-3: packageManifest checksum, empty safetensors shape refusal, idempotent return & stale staging cleanup', async () => {
+      // 1. Package manifest embedded in notebook metadata verifies cleanly & keeps holdouts local-only.
+      const nbRes = await api(host.port, 'POST', '/api/forge/notebook', {
+        target: 'colab',
+        mode: 'synthetic',
+        recipe: 'sft-lora',
+        baseModel: BASE_MODEL,
+        seed: 7,
+      });
+      assert.equal(nbRes.status, 201, nbRes.text);
+      const pm = nbRes.json.packageManifest as Record<string, unknown>;
+      assert.equal(pm.schema, 'agent-os-forge-package-manifest/1');
+      assert.equal(pm.seed, 7);
+      assert.equal(pm.holdoutsLocalOnly, true);
+      assert.equal(pm.establishesWindowsGpuSupport, false);
+      assert.equal(verifyForgePackageManifestChecksum(pm), true);
+      assert.equal(verifyForgePackageManifestChecksum({ ...pm, seed: 99 }), false);
+
+      // 2. Empty tensor shape in safetensors is rejected with FORGE_IMPORT_NOT_AN_ADAPTER.
+      const badShapeDir = join(scratch, 'adapter-bad-shape');
+      mkdirSync(badShapeDir, { recursive: true });
+      writeFileSync(
+        join(badShapeDir, 'adapter_config.json'),
+        JSON.stringify({ peft_type: 'LORA', base_model_name_or_path: BASE_MODEL, r: 8 }),
+      );
+      const hdr = Buffer.from(JSON.stringify({ w: { dtype: 'F32', shape: [], data_offsets: [0, 4] } }), 'utf8');
+      const len = Buffer.alloc(8);
+      len.writeBigUInt64LE(BigInt(hdr.length), 0);
+      writeFileSync(join(badShapeDir, 'adapter_model.safetensors'), Buffer.concat([len, hdr, Buffer.alloc(4)]));
+      const badShape = await api(host.port, 'POST', '/api/forge/imports', {
+        adapterDir: badShapeDir,
+        datasetId: st.datasetId,
+        baseModel: BASE_MODEL,
+      });
+      assert.equal(badShape.status, 400, badShape.text);
+      assert.equal(badShape.json.code, FORGE_IMPORT_NOT_AN_ADAPTER_CODE);
+
+      // 3. Re-importing identical bytes returns the existing active candidate (deduplicated: true).
+      const dupDir = join(scratch, 'adapter-dedup-3762');
+      writeAdapterFolder(dupDir, 21);
+      const imp1 = await api(host.port, 'POST', '/api/forge/imports', { adapterDir: dupDir, datasetId: st.datasetId, baseModel: BASE_MODEL });
+      assert.equal(imp1.status, 201, imp1.text);
+      assert.equal(imp1.json.deduplicated, false);
+      const imp2 = await api(host.port, 'POST', '/api/forge/imports', { adapterDir: dupDir, datasetId: st.datasetId, baseModel: BASE_MODEL });
+      assert.equal(imp2.status, 200, imp2.text);
+      assert.equal(imp2.json.deduplicated, true);
+      assert.equal(imp2.json.candidate.runId, imp1.json.candidate.runId);
+
+      // 4. Stale uncommitted staging folder cleanup removes orphans without touching committed candidates.
+      const importsRoot = join(ws, '.agent-os', 'forge', 'imports');
+      const orphanId = 'imp_deadbeefdeadbeefdeadbeef';
+      mkdirSync(join(importsRoot, orphanId), { recursive: true });
+      const activeIds = new Set(service.listImports(ws).map((c) => c.runId));
+      const removed = cleanupStaleForgeImportStaging(importsRoot, activeIds);
+      assert.ok(removed.includes(orphanId), JSON.stringify(removed));
+      assert.equal(existsSync(join(importsRoot, orphanId)), false);
+      assert.equal(existsSync(imp1.json.candidate.artifactDir), true);
     });
   } finally {
     await host.close();

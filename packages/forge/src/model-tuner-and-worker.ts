@@ -273,6 +273,9 @@ interface ForgeJobCommon {
   exitSignal?: string | null;
 }
 
+export const FORGE_RESUME_SNAPSHOT_MISMATCH_CODE = 'FORGE_RESUME_SNAPSHOT_MISMATCH' as const;
+export type ForgeComputeLocation = 'local-cpu' | 'local-gpu' | 'external-colab' | 'external-kaggle';
+
 export interface ForgeTrainRun extends ForgeJobCommon {
   runId: string;
   datasetId: string;
@@ -287,6 +290,10 @@ export interface ForgeTrainRun extends ForgeJobCommon {
   ignoredAfterCancel: number;
   artifactDigest?: string;
   adapterDir?: string;
+  computeLocation?: ForgeComputeLocation;
+  grantId?: string;
+  resumedFromRunId?: string;
+  checkpointPath?: string;
   /** GRPO `formal-invariant` bridge evidence: distinct specs, completions scored, passes. */
   formalBridge?: { specs: number; calls: number; passed: number };
   /** Worker error code of a failed run (e.g. `no_learning_signal` when GRPO rewards never varied). */
@@ -1140,6 +1147,8 @@ export class ForgeTrainingSupervisor {
     hardwareProfile: HardwareProfile;
     permissionStore: ForgePermissionStore;
     grantId?: string;
+    resumedFromRunId?: string;
+    checkpointPath?: string;
     resolveDataset?: ForgeDatasetResolver;
     /** @deprecated Ignored. The license gate inspects the worker's resolved environment. */
     dependencyInventory?: readonly DependencyLicenseEntry[];
@@ -1244,6 +1253,10 @@ export class ForgeTrainingSupervisor {
       eventsDropped: 0,
       rejectedEvents: 0,
       droppedLines: 0,
+      computeLocation: (params.backend as string) === 'cpu' ? 'local-cpu' : 'local-gpu',
+      ...(params.grantId ? { grantId: params.grantId } : {}),
+      ...(params.resumedFromRunId ? { resumedFromRunId: params.resumedFromRunId } : {}),
+      ...(params.checkpointPath ? { checkpointPath: params.checkpointPath } : {}),
     };
     this.runs.set(runId, run);
     const active: ActiveJob = { cancelRequested: false, abort: new AbortController(), done: Promise.resolve() };
@@ -1639,6 +1652,7 @@ export class ForgeTrainingSupervisor {
             return;
           }
           run.evidence.checkpoints++;
+          run.checkpointPath = p;
           this.pushLifecycle(run, { kind: 'checkpoint', step: ev.step, path: p });
           break;
         }
