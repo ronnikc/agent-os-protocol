@@ -72,24 +72,77 @@ export const DEFAULT_PROVIDER_PROXY_ORIGINS: readonly string[] = [
   'https://api.x.ai',
 ];
 
+/** Refusal code when a provider credential is bound to an origin outside that provider's allowlist. */
+export const SANDBOX_PROVIDER_ORIGIN_DENIED_CODE = 'SANDBOX_PROVIDER_ORIGIN_DENIED' as const;
+
+/** Provider credential families the proxy recognises and pins to exact origins. */
+export type ProviderCredentialFamily = 'xai' | 'anthropic' | 'gemini' | 'openai';
+
+/** Exact default origin per provider family (bare `https://host`, port 443). */
+export const PROVIDER_PROXY_ORIGINS_BY_FAMILY: Readonly<Record<ProviderCredentialFamily, readonly string[]>> = {
+  xai: ['https://api.x.ai'],
+  anthropic: ['https://api.anthropic.com'],
+  gemini: ['https://generativelanguage.googleapis.com'],
+  openai: ['https://api.openai.com'],
+};
+
 const DEFAULT_PROVIDER_ORIGIN_SET = new Set(DEFAULT_PROVIDER_PROXY_ORIGINS.map((o) => canonicalOrigin(new URL(o))));
 
-/**
- * Returns true ONLY when `rawUrl` uses `https:` on an exact allowlisted provider host and default
- * port `443` (refuses `http://api.x.ai`, non-443 ports, credentials, and spoofed subdomains).
- */
-export function isAllowedProviderProxyOrigin(rawUrl: string): boolean {
+function parseStrictHttpsOrigin(rawUrl: string): URL | null {
   let parsed: URL;
   try {
     parsed = new URL(String(rawUrl ?? '').trim());
   } catch {
-    return false;
+    return null;
   }
-  if (parsed.protocol !== 'https:') return false;
-  if (parsed.username || parsed.password) return false;
+  if (parsed.protocol !== 'https:') return null;
+  if (parsed.username || parsed.password) return null;
   const port = parsed.port || '443';
-  if (port !== '443') return false;
-  return DEFAULT_PROVIDER_ORIGIN_SET.has(canonicalOrigin(parsed));
+  if (port !== '443') return null;
+  return parsed;
+}
+
+/**
+ * Returns true ONLY when `rawUrl` uses `https:` on an exact allowlisted provider host and default
+ * port `443` (refuses `http://api.x.ai`, non-443 ports, credentials, and spoofed subdomains). With
+ * `family`, only that provider's origin qualifies (an xAI key is never valid for api.openai.com).
+ */
+export function isAllowedProviderProxyOrigin(rawUrl: string, family?: ProviderCredentialFamily): boolean {
+  const parsed = parseStrictHttpsOrigin(rawUrl);
+  if (!parsed) return false;
+  const origin = canonicalOrigin(parsed);
+  if (!family) return DEFAULT_PROVIDER_ORIGIN_SET.has(origin);
+  return PROVIDER_PROXY_ORIGINS_BY_FAMILY[family].some((o) => canonicalOrigin(new URL(o)) === origin);
+}
+
+const XAI_KEY_RE = /(?<![A-Za-z0-9])xai-[A-Za-z0-9]{20}/;
+const ANTHROPIC_KEY_RE = /(?<![A-Za-z0-9_])sk-ant-[A-Za-z0-9_-]{12,}/;
+const GOOGLE_KEY_RE = /(?<![A-Za-z0-9_])AIza[0-9A-Za-z_-]{20,}/;
+
+/**
+ * Classifies injected headers as a recognisable provider credential. `sk-` (non-`ant`) keys are
+ * NOT auto-classified because OpenAI-compatible gateways share that shape; pin them with the
+ * session's explicit `provider`.
+ */
+export function classifyProviderCredential(headers: Record<string, string>): ProviderCredentialFamily | null {
+  for (const [name, value] of Object.entries(headers ?? {})) {
+    if (typeof value !== 'string') continue;
+    if (XAI_KEY_RE.test(value)) return 'xai';
+    if (ANTHROPIC_KEY_RE.test(value)) return 'anthropic';
+    if (name.toLowerCase() === 'x-goog-api-key' || GOOGLE_KEY_RE.test(value)) return 'gemini';
+  }
+  return null;
+}
+
+/** Maps a provider id (`xai-compatible`, `grok`, `openai-compatible`, …) to a credential family. */
+export function providerFamilyForId(providerId: string | undefined): ProviderCredentialFamily | null {
+  const id = String(providerId ?? '').trim().toLowerCase();
+  if (!id) return null;
+  if (id === 'xai' || id === 'grok' || id.startsWith('xai-') || id.startsWith('grok-')) return 'xai';
+  if (id === 'anthropic' || id.startsWith('anthropic-')) return 'anthropic';
+  if (id === 'gemini' || id.startsWith('gemini-') || id === 'google') return 'gemini';
+  if (id === 'openai' || id.startsWith('openai-')) return 'openai';
+  return null;
 }
 
 const LOOPBACK_BIND_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
@@ -288,6 +341,12 @@ export interface CredentialProxySessionSpec {
    * loopback-only `http://127.0.0.1:port`).
    */
   injectedHeadersByHost?: Record<string, Record<string, string>>;
+  /**
+   * Provider whose credential is injected (`xai-compatible`, `openai-compatible`, …). When set,
+   * EVERY injection origin must be one of that provider's allowlisted origins. Recognisable key
+   * shapes (xAI, Anthropic, Google) are pinned to their provider's origins even without it.
+   */
+  provider?: string;
 }
 
 export interface IssuedCredentialProxyToken {
@@ -381,6 +440,12 @@ export interface CredentialIsolatingProxyOptions {
   /** Upper bound for per-turn token TTL (≤ 15 min). */
   maxTtlMs?: number;
   now?: () => number;
+  /**
+   * Operator-approved extra https origins per provider family (e.g. an enterprise xAI gateway).
+   * Must be bare `https://host[:port]` origins. Default none: a recognised provider credential is
+   * only ever injected for that provider's official origin.
+   */
+  additionalProviderOrigins?: Partial<Record<ProviderCredentialFamily, string[]>>;
 }
 
 class UpstreamError extends Error {
@@ -427,6 +492,23 @@ export class CredentialIsolatingProxy implements SandboxCredentialBroker {
       ? options.maxTtlMs
       : MAX_SESSION_TOKEN_TTL_MS;
     this.maxTtlMs = Math.min(requestedMax, MAX_SESSION_TOKEN_TTL_MS);
+  }
+
+  /** True when `origin` (canonical) is allowed to receive a `family` provider credential. */
+  private isProviderOriginAllowed(origin: string, family: ProviderCredentialFamily): boolean {
+    if (isAllowedProviderProxyOrigin(origin, family)) return true;
+    for (const extra of this.options.additionalProviderOrigins?.[family] ?? []) {
+      const parsed = (() => {
+        try {
+          return new URL(String(extra).trim());
+        } catch {
+          return null;
+        }
+      })();
+      if (!parsed || parsed.protocol !== 'https:' || parsed.username || parsed.password) continue;
+      if (canonicalOrigin(parsed) === origin) return true;
+    }
+    return false;
   }
 
   get listenUrl(): string | null {
@@ -600,8 +682,31 @@ export class CredentialIsolatingProxy implements SandboxCredentialBroker {
 
     const injectedHeadersByOrigin: Record<string, Record<string, string>> = {};
     const secrets: string[] = [];
+    const declaredFamily = spec.provider !== undefined ? providerFamilyForId(spec.provider) : null;
+    if (spec.provider !== undefined && !declaredFamily) {
+      throw new SandboxCredentialError(SANDBOX_SCOPE_DENIED_CODE, 'Unknown provider for credential injection.', 400);
+    }
     for (const [key, headers] of Object.entries(spec.injectedHeadersByHost ?? {})) {
       const origin = normalizeInjectionKey(key);
+      // Provider-credential origin pinning: the real enforcement point for "an xAI key is only
+      // ever injected for https://api.x.ai". Refused BEFORE any session/token exists.
+      const family = declaredFamily ?? classifyProviderCredential(headers ?? {});
+      if (family && !this.isProviderOriginAllowed(origin, family)) {
+        this.recordAudit({
+          sessionId: '-',
+          agentId,
+          target,
+          action: 'session_refused',
+          status: 403,
+          code: SANDBOX_PROVIDER_ORIGIN_DENIED_CODE,
+          detail: `Refused ${family} credential injection for non-allowlisted origin.`,
+        });
+        throw new SandboxCredentialError(
+          SANDBOX_PROVIDER_ORIGIN_DENIED_CODE,
+          `A ${family} provider credential may only be injected for its allowlisted https origin.`,
+          403,
+        );
+      }
       injectedHeadersByOrigin[origin] = {};
       for (const [hk, hv] of Object.entries(headers ?? {})) {
         if (typeof hv !== 'string') continue;

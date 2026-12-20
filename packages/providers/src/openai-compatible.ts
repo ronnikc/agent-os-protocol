@@ -11,12 +11,15 @@
 import type {
   ModelProviderAdapter,
   ProviderConfig,
+  ProviderId,
   AgentCompletionRequest,
   AgentCompletionResult,
   AgentCompletionEvent,
   ProviderValidationResult,
   ModelCapabilities,
+  ToolCall,
 } from '@agent-os-protocol/protocol-core';
+import { redactSensitiveText, scrubSecretFromText } from '@agent-os-protocol/protocol-core';
 import { resolveApiKey, hasApiKey } from './byok.js';
 import { readSseData } from './sse.js';
 
@@ -33,27 +36,65 @@ export interface OpenAICompatibleOptions {
   apiKey?: string;
 }
 
+/** Wire identity for an OpenAI-wire provider (subclasses such as xAI reuse the same wire). */
+export interface OpenAIWireIdentity {
+  id: ProviderId;
+  label: string;
+  defaultBaseUrl: string;
+}
+
+const OPENAI_IDENTITY: OpenAIWireIdentity = {
+  id: 'openai-compatible',
+  label: 'OpenAI-compatible API',
+  defaultBaseUrl: DEFAULT_BASE_URL,
+};
+
+/** A streamed `delta.tool_calls[]` fragment, accumulated by `index` until the stream ends. */
+interface PendingToolCall {
+  id: string;
+  name: string;
+  args: string;
+}
+
 export class OpenAICompatibleProvider implements ModelProviderAdapter {
-  readonly id = 'openai-compatible';
-  readonly label = 'OpenAI-compatible API';
+  readonly id: ProviderId;
+  readonly label: string;
 
-  private config?: ProviderConfig;
-  private readonly fetchFn: typeof fetch;
-  private readonly injectedKey?: string;
+  protected config?: ProviderConfig;
+  protected readonly fetchFn: typeof fetch;
+  protected readonly injectedKey?: string;
+  private readonly defaultBaseUrl: string;
 
-  constructor(options: OpenAICompatibleOptions = {}) {
+  constructor(options: OpenAICompatibleOptions = {}, identity: OpenAIWireIdentity = OPENAI_IDENTITY) {
     this.fetchFn = options.fetchFn ?? globalThis.fetch;
     this.injectedKey = options.apiKey;
+    this.id = identity.id;
+    this.label = identity.label;
+    this.defaultBaseUrl = identity.defaultBaseUrl;
   }
 
   async configure(config: ProviderConfig): Promise<void> {
     this.config = config;
   }
 
+  /**
+   * Destination hook run immediately before every request (after key resolution, before fetch).
+   * Returns the base URL to use, or throws to refuse. The OpenAI wire applies no extra policy;
+   * subclasses (xAI) enforce an exact-origin / SSRF guard here.
+   */
+  protected async resolveRequestBaseUrl(base: string): Promise<string> {
+    return base;
+  }
+
+  /** Error text with the provider id prefix and every secret (the resolved key + generic formats) redacted. */
+  protected errorText(detail: string, key?: string): string {
+    return `${this.id}: ${redactSensitiveText(scrubSecretFromText(detail, key)).text}`;
+  }
+
   /** Static, offline validation: model set, baseUrl well-formed, and the BYOK key present locally. */
   async validateConfig(config: ProviderConfig): Promise<ProviderValidationResult> {
     if (!config.model) return { ok: false, message: 'no model configured' };
-    const base = config.baseUrl ?? DEFAULT_BASE_URL;
+    const base = config.baseUrl ?? this.defaultBaseUrl;
     try {
       // eslint-disable-next-line no-new
       new URL(base);
@@ -70,14 +111,15 @@ export class OpenAICompatibleProvider implements ModelProviderAdapter {
     return { toolUse: true, functionCalling: true, streaming: true, jsonMode: true, vision: true };
   }
 
-  private endpoint(): { url: string; headers: Record<string, string> } {
+  private async endpoint(): Promise<{ url: string; headers: Record<string, string>; key: string }> {
     const config = this.requireConfig();
     // Hosted: use the directly-injected key; Local BYOK: resolve from the env var by name.
     const key = this.injectedKey ?? resolveApiKey(config); // resolveApiKey throws when absent
-    const base = (config.baseUrl ?? DEFAULT_BASE_URL).replace(/\/$/, '');
+    const base = (await this.resolveRequestBaseUrl(config.baseUrl ?? this.defaultBaseUrl)).replace(/\/$/, '');
     return {
       url: `${base}/chat/completions`,
       headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
+      key,
     };
   }
 
@@ -113,9 +155,9 @@ export class OpenAICompatibleProvider implements ModelProviderAdapter {
   }
 
   async complete(request: AgentCompletionRequest): Promise<AgentCompletionResult> {
-    const { url, headers } = this.endpoint();
-    const res = await this.fetchFn(url, { method: 'POST', headers, body: this.body(request, false), signal: request.signal });
-    if (!res.ok) throw new Error(`openai-compatible: ${res.status} ${await safeText(res)}`);
+    const { url, headers, key } = await this.endpoint();
+    const res = await this.fetchFn(url, { method: 'POST', headers, body: this.body(request, false), signal: request.signal, redirect: 'error' });
+    if (!res.ok) throw new Error(this.errorText(`${res.status} ${await safeText(res)}`, key));
     const data = (await res.json()) as {
       choices?: Array<{ message?: { content?: string; tool_calls?: any[] } }>;
       usage?: { prompt_tokens?: number; completion_tokens?: number };
@@ -141,30 +183,96 @@ export class OpenAICompatibleProvider implements ModelProviderAdapter {
   }
 
   async *stream(request: AgentCompletionRequest): AsyncIterable<AgentCompletionEvent> {
-    const { url, headers } = this.endpoint();
-    const res = await this.fetchFn(url, { method: 'POST', headers, body: this.body(request, true) });
-    if (!res.ok) {
-      yield { type: 'error', content: `openai-compatible: ${res.status} ${await safeText(res)}` };
+    const signal = request.signal;
+    if (signal?.aborted) {
+      yield { type: 'error', content: `${this.id}: aborted` };
       return;
     }
-    for await (const payload of readSseData(res.body)) {
-      if (payload === '[DONE]') break;
-      let evt: { choices?: Array<{ delta?: { content?: string } }> };
-      try {
-        evt = JSON.parse(payload);
-      } catch {
-        continue;
+    let endpoint: { url: string; headers: Record<string, string>; key: string };
+    try {
+      endpoint = await this.endpoint();
+    } catch (err) {
+      yield { type: 'error', content: this.errorText(err instanceof Error ? err.message : String(err)) };
+      return;
+    }
+    const { url, headers, key } = endpoint;
+    let res: Response;
+    try {
+      res = await this.fetchFn(url, { method: 'POST', headers, body: this.body(request, true), ...(signal ? { signal } : {}), redirect: 'error' });
+    } catch (err) {
+      yield { type: 'error', content: signal?.aborted ? `${this.id}: aborted` : this.errorText(err instanceof Error ? err.message : String(err), key) };
+      return;
+    }
+    if (!res.ok) {
+      yield { type: 'error', content: this.errorText(`${res.status} ${await safeText(res)}`, key) };
+      return;
+    }
+    // Streamed tool calls arrive as `delta.tool_calls[]` fragments keyed by `index`: the first
+    // fragment carries `id` + `function.name`, later ones append to `function.arguments`.
+    const pending = new Map<number, PendingToolCall>();
+    try {
+      for await (const payload of readSseData(res.body, signal)) {
+        if (signal?.aborted) break;
+        if (payload === '[DONE]') break;
+        let evt: {
+          choices?: Array<{
+            delta?: {
+              content?: string;
+              tool_calls?: Array<{ index?: number; id?: string; function?: { name?: string; arguments?: string } }>;
+            };
+          }>;
+        };
+        try {
+          evt = JSON.parse(payload);
+        } catch {
+          continue;
+        }
+        const d = evt.choices?.[0]?.delta;
+        const delta = d?.content;
+        if (delta) yield { type: 'text', content: delta };
+        if (Array.isArray(d?.tool_calls)) {
+          for (const frag of d!.tool_calls!) {
+            const index = typeof frag?.index === 'number' && Number.isInteger(frag.index) ? frag.index : pending.size;
+            const entry = pending.get(index) ?? { id: '', name: '', args: '' };
+            if (typeof frag?.id === 'string' && frag.id) entry.id = frag.id;
+            if (typeof frag?.function?.name === 'string' && frag.function.name) entry.name += frag.function.name;
+            if (typeof frag?.function?.arguments === 'string') entry.args += frag.function.arguments;
+            pending.set(index, entry);
+          }
+        }
       }
-      const delta = evt.choices?.[0]?.delta?.content;
-      if (delta) yield { type: 'text', content: delta };
+    } catch (err) {
+      yield { type: 'error', content: signal?.aborted ? `${this.id}: aborted` : this.errorText(err instanceof Error ? err.message : String(err), key) };
+      return;
+    }
+    if (signal?.aborted) {
+      yield { type: 'error', content: `${this.id}: aborted` };
+      return;
+    }
+    for (const index of [...pending.keys()].sort((a, b) => a - b)) {
+      const tc = pending.get(index)!;
+      if (!tc.name) continue;
+      yield { type: 'tool_call', toolCall: toToolCall(tc, index) };
     }
     yield { type: 'done' };
   }
 
-  private requireConfig(): ProviderConfig {
-    if (!this.config) throw new Error('openai-compatible: configure() not called');
+  protected requireConfig(): ProviderConfig {
+    if (!this.config) throw new Error(`${this.id}: configure() not called`);
     return this.config;
   }
+}
+
+function toToolCall(tc: PendingToolCall, index: number): ToolCall {
+  let args: unknown = {};
+  if (tc.args.trim()) {
+    try {
+      args = JSON.parse(tc.args);
+    } catch {
+      args = {};
+    }
+  }
+  return { id: tc.id || `call_${index}`, name: tc.name, arguments: args };
 }
 
 async function safeText(res: { text(): Promise<string> }): Promise<string> {

@@ -175,7 +175,7 @@ async function main(): Promise<void> {
 
     const indexHtml = readFileSync(join(REPO_ROOT, 'agent-os-panel/index.html'), 'utf8');
     assert.ok(indexHtml.includes('id="btn-open-welcome-wizard"'));
-    assert.ok(indexHtml.includes('./tabs/welcome-blueprints.js'));
+    assert.ok(readFileSync(join(REPO_ROOT, 'agent-os-panel/main.js'), 'utf8').includes('./tabs/welcome-blueprints.js'));
   });
 
   console.log(`\nverify-setup-blueprints: ${passed} passed, ${failed} failed`);

@@ -441,6 +441,57 @@ export function resolvePanelAssetTarget(opts: ResolvePanelAssetTargetOptions): P
     rootDir,
     relativePath: normalizedRel,
     fullPath,
-    strictCsp: surface === 'workbench',
+    // Both surfaces are served from the Panel origin, which holds the operator session secret in
+    // localStorage: every Panel page gets the strict policy (Sprint 37.4.0 fix wave).
+    strictCsp: true,
   };
+}
+
+export interface PanelCspOptions {
+  surface: PanelSurface;
+  /** Port the Panel is bound to (same-origin WebSockets). */
+  panelPort: number;
+  /** Relay port: the legacy Panel's chat / sprint tabs open `ws://<host>:<relayPort>` directly. */
+  relayPort?: number;
+}
+
+/**
+ * Strict Content-Security-Policy for every Panel page (legacy Panel and Workbench UI).
+ *
+ * - `script-src 'self'`: no inline script, no inline event handlers, no `eval`, no third-party
+ *   origin (a third-party script origin would let injected `<iframe srcdoc>` markup load script).
+ * - `connect-src`: the Panel origin and its own WebSocket, plus (legacy only) the local relay's
+ *   WebSocket port. Nothing else, so injected markup cannot exfiltrate to another loopback server.
+ * - `img-src 'self' data: blob:` (no remote image beacons), `object-src 'none'`, `base-uri 'none'`,
+ *   `frame-src 'none'`, `frame-ancestors 'none'`.
+ * - `form-action 'self'` (legacy adds `https://github.com/settings/apps/new` for the GitHub App
+ *   manifest hand-off, which posts from a Panel-opened window).
+ * - `style-src 'self' 'unsafe-inline'`: the legacy Panel renders hundreds of `style="…"` attributes
+ *   and the Workbench uses React inline styles; inline style cannot run script, and remote style /
+ *   image / font fetches stay blocked by `style-src`/`img-src`/`font-src`.
+ */
+export function buildPanelContentSecurityPolicy(opts: PanelCspOptions): string {
+  // No `[::1]`: CSP host-sources cannot be IPv6 literals (Chromium logs "invalid source" and drops
+  // them). A page served from [::1] still reaches its own WebSocket through 'self' (CSP Level 3
+  // matches ws:/wss: for the page's own host and port).
+  const loopbackHosts = ['127.0.0.1', 'localhost'];
+  const ws = loopbackHosts.map((h) => `ws://${h}:${opts.panelPort}`);
+  if (opts.surface === 'legacy' && opts.relayPort && opts.relayPort !== opts.panelPort) {
+    for (const h of loopbackHosts) ws.push(`ws://${h}:${opts.relayPort}`);
+  }
+  return [
+    "default-src 'self'",
+    "script-src 'self'",
+    "script-src-attr 'none'",
+    "style-src 'self' 'unsafe-inline'",
+    "font-src 'self'",
+    "img-src 'self' data: blob:",
+    `connect-src 'self' ${ws.join(' ')}`,
+    "worker-src 'self'",
+    "frame-src 'none'",
+    "object-src 'none'",
+    "base-uri 'none'",
+    opts.surface === 'legacy' ? "form-action 'self' https://github.com/settings/apps/new" : "form-action 'self'",
+    "frame-ancestors 'none'",
+  ].join('; ');
 }

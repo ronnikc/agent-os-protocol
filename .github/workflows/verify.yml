@@ -25,6 +25,11 @@ jobs:
       - run: npm ci
       - run: npx tsc -b
       - run: npm run typecheck-scripts
+      # Forge training-worker unit tests (GRPO verifiers, sandbox, reward regression). Linux only:
+      # the code-executing verifier needs bubblewrap or the Linux rlimits policy; tests that need a
+      # missing prerequisite skip with the reason.
+      - if: runner.os == 'Linux'
+        run: npm run test-forge-worker
       - run: npm run verify-all
         env:
           AGENT_OS_LOBBY_STORE_FILE: ${{ runner.temp }}/agent-os-verification-lobby.json

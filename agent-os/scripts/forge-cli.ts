@@ -6,23 +6,33 @@
  *
  * Local, file-scoped commands run in this process through `ForgeService` (shared state under
  * `<userData>/forge`, datasets under `<workspace>/.agent-os/forge`):
- *   hardware | export-repo | ingest | dataset <list|show|permit> | grant <list|issue|revoke>
- *   capture <status|enable|disable|flush> | notebook | tune <list|save> | quantize | qualify-model
+ *   hardware | export-repo | ingest | dataset <list|show> | grant <list|revoke>
+ *   capture <status|disable|flush> | notebook | tune <list|save> | quantize | qualify-model
+ *
+ * Owner-consent actions are refused here (exit 1, `CONTROLLER_OPERATOR_TOKEN_REQUIRED`): `grant issue`,
+ * `dataset permit`, `capture enable` and `grant revoke --withdraw-data`. They record the owner's consent,
+ * so the Panel accepts them only from the paired human operator (Forge Studio in the paired Workbench);
+ * a terminal process holds no operator session, and writing the stores directly from here would let
+ * any agent with a shell bypass that gate. Narrowing stays available
+ * (`grant revoke` without withdrawal, `capture disable`). Residual: a same-user process with file write
+ * access can still edit the state files directly (docs/security.md).
  *
  * Stateful commands go through the running Panel's loopback API (`--panel <url>`, default
  * `http://127.0.0.1:$AGENT_OS_PANEL_PORT` or :4800; desktop mode reads `AGENT_OS_SESSION_TOKEN`),
  * so one process owns training runs and the SelfForge promotion state:
  *   train | runs | run <id> | watch <id> | cancel <id> | merge <id> | evaluate <id>
- *   freeze | promote <runId> | rollback | grant revoke <id> --withdraw-data
+ *   freeze | promote <runId> | rollback
+ *   import <adapterDir> | imports | requalify <imp_id> | serve <runId>   (notebook round trip)
  *
  * Every command exits non-zero with the Forge error code on failure. Nothing is simulated: training
  * needs a supported local GPU backend and `uv`; qualification and evaluation need a loopback model.
  */
 
+import { createHash } from 'node:crypto';
 import { readFileSync, statSync, writeFileSync } from 'node:fs';
 import { basename, extname, resolve } from 'node:path';
 import { resolveRuntimePaths } from '@agent-os-protocol/protocol-core';
-import { ForgeError, type ForgeSourceDocument } from '@agent-os/forge';
+import { ForgeError, readForgeRunRecordReadOnly, type ForgeSourceDocument, type ForgeTrainRun } from '@agent-os/forge';
 import { ForgeService } from './forge-service.js';
 
 const REPO_ROOT = resolve(import.meta.dirname ?? __dirname, '../..');
@@ -68,6 +78,29 @@ class CliError extends Error {
 
 function out(data: unknown, asJson: boolean, human: string): void {
   console.log(asJson ? JSON.stringify(data, null, 2) : human);
+}
+
+/** Owner-consent actions the Panel gates on the paired operator session (see forge-routes.ts). */
+const OWNER_CONSENT_ACTIONS = {
+  'grant issue': 'Issuing a Forge grant',
+  'dataset permit': "Permitting a dataset's uses",
+  'capture enable': 'Enabling background capture',
+  'grant revoke --withdraw-data': 'Withdrawing captured data',
+} as const;
+
+/**
+ * Refuses an owner-consent action before any state is read or written. The Panel gates the same
+ * actions on the paired operator session (`X-Agent-OS-Operator-Session`), which only a paired browser
+ * holds; there is no terminal operator path, so the CLI must not write these stores itself.
+ */
+function refuseOwnerConsentAction(action: keyof typeof OWNER_CONSENT_ACTIONS): never {
+  throw new CliError(
+    'CONTROLLER_OPERATOR_TOKEN_REQUIRED',
+    `${OWNER_CONSENT_ACTIONS[action]} records the owner's consent and needs the human operator. ` +
+      '`agent-os forge ' + action + '` is not available from a terminal: use Forge Studio in the Workbench served by the Panel, ' +
+      "with the browser paired through the link printed in the Panel's terminal. " +
+      'Narrowing stays available here: `forge grant revoke <id>` (without --withdraw-data) and `forge capture disable`.',
+  );
 }
 
 function userDataForgeDir(): string {
@@ -124,6 +157,14 @@ async function panelRequest(
     json = (await res.json()) as Record<string, unknown>;
   } catch {
     throw new CliError('FORGE_PANEL_BAD_RESPONSE', `The Panel returned HTTP ${res.status} without JSON.`);
+  }
+  if (res.status === 403 && json.code === 'CONTROLLER_OPERATOR_TOKEN_REQUIRED') {
+    // Loopback is not the owner: owner-consent mutations need the paired human operator, which a
+    // terminal process does not hold. Point at the paired Workbench instead of retrying.
+    throw new CliError(
+      'CONTROLLER_OPERATOR_TOKEN_REQUIRED',
+      `${String(json.error ?? 'This action needs the human operator.')} Use the paired Workbench (Forge Studio) for this step.`,
+    );
   }
   if (!res.ok || json.ok === false) {
     const reasons = Array.isArray(json.reasons)
@@ -196,24 +237,42 @@ Local commands
   hardware                                  live hardware profile and training support
   export-repo [--formats sft,dpo,grpo] [--dataset-id id] [--git-history N]
   ingest --file <path> [--file <path> ...] [--formats sft]
-  dataset list | show <id> | permit <id> --digest <manifestDigest> --uses local-training[,notebook-export]
-  grant list | issue --purpose <p> --sources <a,b|*> [--dataset id --digest d] [--base-model m] [--recipe r] [--ttl-hours h]
-  grant revoke <grantId> [--reason r]
-  capture status | enable [--grant <id>] | disable | flush
+  dataset list | show <id>
+  grant list | revoke <grantId> [--reason r]        (revoking without withdrawing data is narrowing)
+  capture status | disable | flush
   notebook --model <hf-id> --recipe <sft-qlora|sft-lora|dpo-lora|grpo-lora> [--target colab|kaggle]
            [--dataset id --digest d --grant g] [--out file.ipynb]
   tune list | save --model <id> [--backend llama-server|ollama|openai-compatible] [--quant Q4_K_M] [--context N] [--params-b B]
   quantize --model <id> --params-b <B> [--quant Q4_K_M] [--context N]
   qualify-model --base-url <http://127.0.0.1:port> --model <name> [--backend llama-server]
+  gpu-evidence [--run <runId>] [--out evidence.json]
+                                            this machine's probe (devices, budget, provenance) and, with --run,
+                                            what that run's worker recorded (Panel API, else the state file read-only);
+                                            secrets (HF_TOKEN, API keys) and the home path are scrubbed
 
 Panel commands (require the running Panel; --panel <url>)
   train --dataset <id> --digest <d> --grant <g> --base-model <hf-id> [--backend b] [--method LoRA] [--hyperparams file.json] [--watch]
   runs | run <runId> | watch <runId> | cancel <runId> | merge <runId> [--quant Q4_K_M]
   evaluate <runId> --backend b --candidate-url u --candidate-model m --candidate-report qr_… --baseline-url u --baseline-model m --baseline-report qr_…
+                                            (imported candidates: --candidate-report defaults to the requalification report)
   freeze --model-dir <abs> --profile <modelId> --suite suite.json [--receipt r.json] [--preview]
   promote <runId> --eval-report ev_… --profile <modelId> [--receipt r.json] [--preview] [--approve-tokenizer-change] [--approve-template-change]
   rollback --target <generationId> [--receipt r.json] [--preview]
-  grant revoke <grantId> --withdraw-data [--reason r]`;
+
+Owner consent (refused here; use Forge Studio in the paired Workbench)
+  grant issue | dataset permit | capture enable | grant revoke <grantId> --withdraw-data
+                                            these record the owner's consent; the Panel accepts them only
+                                            from the paired human operator, which a terminal does not hold
+
+Notebook round trip (Panel commands): bring a Colab / Kaggle adapter back as a promotion candidate
+  import <adapterDir> --dataset <datasetId> --base <hf-id> [--notebook-manifest <exported.ipynb | notebook --json output>] [--digest d]
+                                            copies the PEFT adapter into Forge storage with per-file SHA-256 and provenance;
+                                            prints the candidate id (imp_…)
+  imports                                   imported candidates of this workspace
+  serve <runId|imp_id> [--model-id id]      start a Panel-managed loopback server for the artifact (AGENT_OS_FORGE_MODEL_SERVER_BIN)
+  requalify <imp_id> --base-url <http://127.0.0.1:port> --model <served id> [--backend llama-server]
+                                            live 20-task qualification bound to the imported candidate
+  then: evaluate <imp_id> … (the candidate report is the requalification) and promote <imp_id> …`;
 
 function workspaceBody(workspaceDir: string, extra: Record<string, unknown>): Record<string, unknown> {
   return { workspaceDir, ...extra };
@@ -298,8 +357,9 @@ async function main(): Promise<void> {
     }
 
     case 'dataset': {
-      const svc = createService();
       const action = pos1 ?? 'list';
+      if (action === 'permit') refuseOwnerConsentAction('dataset permit');
+      const svc = createService();
       if (action === 'list') {
         const list = svc.listDatasets(workspaceDir);
         out(
@@ -318,32 +378,13 @@ async function main(): Promise<void> {
         out({ ok: true, ...summary, lineageRows: lineage.length }, asJson, JSON.stringify({ ...summary, lineageRows: lineage.length }, null, 2));
         return;
       }
-      if (action === 'permit' && pos2) {
-        const result = svc.permitDatasetUses(workspaceDir, pos2, {
-          manifestDigest: getFlag(args, '--digest'),
-          uses: listFlag(args, '--uses') ?? [],
-          approvedBy: getFlag(args, '--approved-by') ?? 'local-operator',
-        });
-        out(
-          { ok: true, ...result },
-          asJson,
-          `Permitted ${result.uses.join(', ')} for ${result.rowCount} row(s) of ${result.datasetId}.\n  new manifestDigest ${result.manifestDigest} (grants bound to ${result.previousDigest.slice(0, 16)}… no longer match)`,
-        );
-        return;
-      }
-      throw new CliError('FORGE_INVALID_REQUEST', 'Usage: forge dataset list | show <id> | permit <id> --digest <d> --uses <uses>');
+      throw new CliError('FORGE_INVALID_REQUEST', 'Usage: forge dataset list | show <id>');
     }
 
     case 'grant': {
       const action = pos1 ?? 'list';
-      if (action === 'revoke' && pos2 && hasFlag(args, '--withdraw-data')) {
-        const json = await panelRequest(args, 'POST', `/api/forge/permissions/${encodeURIComponent(pos2)}/revoke`, workspaceBody(workspaceDir, {
-          withdrawData: true,
-          ...(getFlag(args, '--reason') ? { reason: getFlag(args, '--reason') } : {}),
-        }));
-        out(json, asJson, `Revoked ${pos2} and withdrew its data (datasets: ${(json.affectedDatasetIds as string[]).join(', ') || 'none'}; flagged generations: ${(json.flaggedGenerationIds as string[]).join(', ') || 'none'}).`);
-        return;
-      }
+      if (action === 'issue') refuseOwnerConsentAction('grant issue');
+      if (action === 'revoke' && hasFlag(args, '--withdraw-data')) refuseOwnerConsentAction('grant revoke --withdraw-data');
       const svc = createService();
       if (action === 'list') {
         const grants = svc.listGrants(workspaceDir);
@@ -356,43 +397,27 @@ async function main(): Promise<void> {
         );
         return;
       }
-      if (action === 'issue') {
-        const ttlHours = numberFlag(args, '--ttl-hours');
-        const grant = svc.issueGrant(workspaceDir, {
-          purpose: getFlag(args, '--purpose'),
-          eligibleSources: listFlag(args, '--sources'),
-          ownerPrincipal: getFlag(args, '--owner') ?? 'local-operator',
-          ...(getFlag(args, '--dataset') ? { datasetId: getFlag(args, '--dataset') } : {}),
-          ...(getFlag(args, '--digest') ? { manifestDigest: getFlag(args, '--digest') } : {}),
-          ...(getFlag(args, '--base-model') ? { baseModel: getFlag(args, '--base-model') } : {}),
-          ...(getFlag(args, '--recipe') ? { recipe: getFlag(args, '--recipe') } : {}),
-          ...(getFlag(args, '--provider') ? { providerId: getFlag(args, '--provider') } : {}),
-          ...(getFlag(args, '--destination') ? { destination: getFlag(args, '--destination') } : {}),
-          ...(ttlHours !== undefined ? { ttlMs: ttlHours * 3_600_000 } : {}),
-        });
-        out({ ok: true, grant }, asJson, `Issued ${grant.purpose} grant ${grant.grantId} (expires ${grant.expiresAt}).`);
-        return;
-      }
       if (action === 'revoke' && pos2) {
+        // Narrowing: revoking without withdrawing data needs no operator (same as the Panel route).
         const result = svc.revokeGrant(workspaceDir, pos2, { ...(getFlag(args, '--reason') ? { reason: getFlag(args, '--reason') } : {}) });
         if (!result) throw new CliError('FORGE_GRANT_NOT_FOUND', `Grant '${pos2}' not found in this workspace.`);
         out({ ok: true, grant: result.grant }, asJson, `Revoked ${pos2}.`);
         return;
       }
-      throw new CliError('FORGE_INVALID_REQUEST', 'Usage: forge grant list | issue … | revoke <grantId> [--withdraw-data]');
+      throw new CliError('FORGE_INVALID_REQUEST', 'Usage: forge grant list | revoke <grantId>');
     }
 
     case 'capture': {
-      const svc = createService();
       const action = pos1 ?? 'status';
+      if (action === 'enable') refuseOwnerConsentAction('capture enable');
+      const svc = createService();
       let stats = svc.captureStats(workspaceDir);
       let extra: Record<string, unknown> = {};
-      if (action === 'enable') stats = svc.setCapture(workspaceDir, true, getFlag(args, '--grant'));
-      else if (action === 'disable') stats = svc.setCapture(workspaceDir, false);
+      if (action === 'disable') stats = svc.setCapture(workspaceDir, false);
       else if (action === 'flush') {
         extra = svc.flushCapture(workspaceDir);
         stats = svc.captureStats(workspaceDir);
-      } else if (action !== 'status') throw new CliError('FORGE_INVALID_REQUEST', 'Usage: forge capture status | enable [--grant id] | disable | flush');
+      } else if (action !== 'status') throw new CliError('FORGE_INVALID_REQUEST', 'Usage: forge capture status | disable | flush');
       out(
         { ok: true, ...stats, ...extra },
         asJson,
@@ -577,7 +602,7 @@ async function main(): Promise<void> {
         backend: getFlag(args, '--backend') ?? 'llama-server',
         candidateBaseUrl: getFlag(args, '--candidate-url'),
         candidateModel: getFlag(args, '--candidate-model'),
-        candidateQualificationReportId: getFlag(args, '--candidate-report'),
+        ...(getFlag(args, '--candidate-report') ? { candidateQualificationReportId: getFlag(args, '--candidate-report') } : {}),
         baselineBaseUrl: getFlag(args, '--baseline-url'),
         baselineModel: getFlag(args, '--baseline-model'),
         baselineQualificationReportId: getFlag(args, '--baseline-report'),
@@ -610,13 +635,14 @@ async function main(): Promise<void> {
         ...(getFlag(args, '--receipt') ? { decisionReceipt: readJsonFile(getFlag(args, '--receipt')!, 'receipt') } : {}),
       });
       if (hasFlag(args, '--preview')) {
-        const verdict = json.verdict as { allowed: boolean; reasons: Array<{ code: string; detail: string }> };
+        // SelfForgeGateVerdict: `eligible` (there is no `allowed` field; reading it made every preview exit 1).
+        const verdict = json.verdict as { eligible: boolean; reasons: Array<{ code: string; detail: string }> };
         out(
           json,
           asJson,
-          `Gate: ${verdict.allowed ? 'PASS' : 'BLOCKED'}\n${verdict.reasons.map((r) => `  - [${r.code}] ${r.detail}`).join('\n')}\nSign termsDigest ${String(json.termsDigest)}`,
+          `Gate: ${verdict.eligible ? 'PASS' : 'BLOCKED'}\n${verdict.reasons.map((r) => `  - [${r.code}] ${r.detail}`).join('\n')}\nSign termsDigest ${String(json.termsDigest)}`,
         );
-        if (!verdict.allowed) process.exitCode = 1;
+        if (!verdict.eligible) process.exitCode = 1;
         return;
       }
       out(json, asJson, `Promoted ${String((json.generation as { generationId: string }).generationId)} (stateSeq ${String(json.stateSeq)}).`);
@@ -633,17 +659,124 @@ async function main(): Promise<void> {
       return;
     }
 
+    case 'import': {
+      if (!pos1) throw new CliError('FORGE_INVALID_REQUEST', 'Usage: forge import <adapterDir> --dataset <datasetId> --base <hf-id> [--notebook-manifest <file>]');
+      const manifestPath = getFlag(args, '--notebook-manifest');
+      let notebookExport: Record<string, unknown> | undefined;
+      if (manifestPath) {
+        let bytes: Buffer;
+        try {
+          bytes = readFileSync(resolve(manifestPath));
+        } catch (err) {
+          throw new CliError('FORGE_INVALID_REQUEST', `Could not read --notebook-manifest '${manifestPath}': ${err instanceof Error ? err.message : String(err)}`);
+        }
+        let parsed: Record<string, unknown>;
+        try {
+          parsed = JSON.parse(bytes.toString('utf8')) as Record<string, unknown>;
+        } catch {
+          throw new CliError('FORGE_INVALID_REQUEST', `--notebook-manifest '${manifestPath}' is not JSON (pass the exported .ipynb or the output of \`agent-os forge notebook --json\`).`);
+        }
+        if (parsed && typeof parsed === 'object' && 'nbformat' in parsed) {
+          // The exported notebook itself: identified by the SHA-256 of its bytes.
+          notebookExport = { sha256: createHash('sha256').update(bytes).digest('hex') };
+        } else if (parsed && typeof parsed.sha256 === 'string') {
+          notebookExport = { sha256: parsed.sha256, ...(typeof parsed.filename === 'string' ? { filename: parsed.filename } : {}) };
+        } else {
+          throw new CliError('FORGE_INVALID_REQUEST', `--notebook-manifest '${manifestPath}' is neither an exported notebook nor a notebook export manifest ({ filename, sha256 }).`);
+        }
+      }
+      const json = await panelRequest(args, 'POST', '/api/forge/imports', workspaceBody(workspaceDir, {
+        adapterDir: resolve(pos1),
+        datasetId: getFlag(args, '--dataset'),
+        baseModel: getFlag(args, '--base') ?? getFlag(args, '--base-model'),
+        ...(getFlag(args, '--digest') ? { manifestDigest: getFlag(args, '--digest') } : {}),
+        ...(notebookExport ? { notebookExport } : {}),
+        client: 'cli',
+      }));
+      const c = json.candidate as { runId: string; files: unknown[]; artifactDigest: string; source: { excluded: string[] }; notebookExport?: { filename: string } };
+      out(
+        json,
+        asJson,
+        `Imported candidate ${c.runId} (origin: imported): ${c.files.length} file(s), artifact sha256 ${c.artifactDigest}` +
+          (c.notebookExport ? `\n  notebook export: ${c.notebookExport.filename}` : '') +
+          (c.source.excluded.length ? `\n  not imported (trainer bookkeeping / hidden): ${c.source.excluded.join(', ')}` : '') +
+          `\nNext: agent-os forge serve ${c.runId}, then agent-os forge requalify ${c.runId} --base-url <http://127.0.0.1:port> --model <served id>`,
+      );
+      return;
+    }
+
+    case 'imports': {
+      const json = await panelRequest(args, 'GET', '/api/forge/imports?page_size=100');
+      const list = (json.data as Array<{ runId: string; stage: string; baseModel: string; datasetId: string; importedAt: string }>) ?? [];
+      out(json, asJson, list.length ? list.map((c) => `${c.runId}  ${c.stage}  ${c.baseModel}  dataset=${c.datasetId}  ${c.importedAt}`).join('\n') : 'No imported candidates.');
+      return;
+    }
+
+    case 'requalify': {
+      if (!pos1) throw new CliError('FORGE_INVALID_REQUEST', 'Usage: forge requalify <imp_id> --base-url <http://127.0.0.1:port> --model <served id> [--backend llama-server]');
+      const json = await panelRequest(args, 'POST', `/api/forge/imports/${encodeURIComponent(pos1)}/requalify`, {
+        baseUrl: getFlag(args, '--base-url'),
+        backend: getFlag(args, '--backend') ?? 'llama-server',
+        model: getFlag(args, '--model'),
+      });
+      const r = json.report as { passedTasks: number; totalTasks: number; qualifiedForAutonomousWorktrees: boolean };
+      out(
+        json,
+        asJson,
+        `Requalified ${pos1}: report ${String(json.reportId)} · ${r.passedTasks}/${r.totalTasks} passed · ${r.qualifiedForAutonomousWorktrees ? 'QUALIFIED' : 'NOT QUALIFIED'}\n` +
+          `Next: agent-os forge evaluate ${pos1} --candidate-url … --candidate-model … --baseline-url … --baseline-model … --baseline-report qr_…`,
+      );
+      if (!r.qualifiedForAutonomousWorktrees) process.exitCode = 1;
+      return;
+    }
+
+    case 'serve': {
+      if (!pos1) throw new CliError('FORGE_INVALID_REQUEST', 'Usage: forge serve <runId|imp_id> [--model-id id]');
+      const json = await panelRequest(args, 'POST', '/api/forge/servers/start', {
+        runId: pos1,
+        ...(getFlag(args, '--model-id') ? { modelId: getFlag(args, '--model-id') } : {}),
+      });
+      const srv = json.server as { serverId: string; baseUrl: string; modelId: string; state: string };
+      out(json, asJson, `Server ${srv.serverId} ${srv.state}: ${srv.baseUrl} (model id ${srv.modelId})`);
+      return;
+    }
+
     case 'gpu-evidence': {
+      // Never instantiates the training supervisor (it would rewrite the Panel's forge-runs.json):
+      // the run comes from the running Panel's API, else from a read-only read of the state file.
       const runId = getFlag(args, '--run');
-      const evidence = await createService().buildGpuEvidence(runId);
+      let run: ForgeTrainRun | undefined;
+      let runSource: 'panel-api' | 'state-file' | undefined;
+      if (runId) {
+        try {
+          const json = await panelRequest(args, 'GET', `/api/forge/runs/${encodeURIComponent(runId)}`);
+          run = json.run as ForgeTrainRun;
+          runSource = 'panel-api';
+        } catch (err) {
+          if (!(err instanceof CliError) || err.code !== 'FORGE_PANEL_UNREACHABLE') throw err;
+          run = readForgeRunRecordReadOnly(userDataForgeDir(), runId) ?? undefined;
+          runSource = 'state-file';
+          if (!run) throw new CliError('FORGE_RUN_NOT_FOUND', `Run '${runId}' was not found (Panel not running; state file read-only).`);
+        }
+      }
+      const evidence = await createService().buildGpuEvidence(run ? { run, runSource } : {});
       const outPath = getFlag(args, '--out');
       if (outPath) writeFileSync(resolve(outPath), `${JSON.stringify(evidence, null, 2)}\n`, 'utf8');
+      const devices = evidence.probe.detectedDevices
+        .map((d) => `${d.name} (${d.memoryMb.value} MiB, ${d.memoryMb.provenance})`)
+        .join('; ') || 'none';
       out(
         evidence,
         asJson,
-        `GPU evidence (${evidence.hardwareClass}, device=${evidence.executionDevice}, gpuRunVerified=${String(evidence.gpuRunVerified)})\n` +
-          `  usable budget: ${evidence.memoryBudget.usableBudgetMb.value} MiB (${evidence.memoryBudget.usableBudgetMb.provenance})\n` +
-          `  preferred backend: ${evidence.preferredTrainingBackend}` +
+        `GPU evidence: executionDevice=${evidence.executionDevice}, gpuRunVerified=${String(evidence.gpuRunVerified)}\n` +
+          `  this machine (${evidence.probe.source}): ${evidence.probe.hardwareClass}; devices: ${devices}\n` +
+          `  usable budget: ${evidence.probe.memoryBudget.usableBudgetMb.value} MiB (${evidence.probe.memoryBudget.usableBudgetMb.provenance}); ` +
+          `preferred backend: ${evidence.probe.preferredTrainingBackend}` +
+          (evidence.run
+            ? `\n  run ${evidence.run.runId} (${evidence.run.source}): ${evidence.run.backend}/${evidence.run.method} ${evidence.run.status}, ` +
+              `recorded device ${evidence.run.recordedDevice}${evidence.run.recordedDeviceName ? ` (${evidence.run.recordedDeviceName})` : ''}, ` +
+              `peak ${evidence.run.peakMemoryMb.value} MiB (${evidence.run.peakMemoryMb.provenance})`
+            : '') +
           (outPath ? `\n  written: ${resolve(outPath)}` : ''),
       );
       return;

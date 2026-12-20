@@ -6,7 +6,7 @@
  *
  * Enables Agent OS Local Mode & Desktop App to run full agent teams directly against
  * a local LLM (Unsloth Desktop `:8888`, Ollama `:11434`, LM Studio `:1234`) or a BYOK
- * cloud API (Anthropic, OpenAI, Gemini) with ZERO external vendor CLI required.
+ * cloud API (Anthropic, OpenAI, Gemini, xAI) with ZERO external vendor CLI required.
  */
 
 import type {
@@ -64,6 +64,7 @@ const LOCAL_PROVIDER_PRIORITY = [
   'anthropic-compatible',
   'openai-compatible',
   'gemini-compatible',
+  'xai-compatible',
   'ollama-local',
   'lmstudio-local',
 ] as const;
@@ -117,6 +118,13 @@ export function resolveLocalApiProviderFromEnv(
     }
     if (id === 'gemini-compatible') {
       const key = env.GEMINI_API_KEY || '';
+      if (!key) return undefined;
+      return { provider: cfg, apiKey: key, source: 'env' };
+    }
+    if (id === 'xai-compatible') {
+      // XAI_API_KEY (+ optional XAI_BASE_URL / XAI_MODEL). The base URL is guarded by the
+      // provider itself: only https://api.x.ai unless XAI_ALLOW_CUSTOM_BASE_URL=1 (https, public).
+      const key = env.XAI_API_KEY || '';
       if (!key) return undefined;
       return { provider: cfg, apiKey: key, source: 'env' };
     }
@@ -252,6 +260,7 @@ export class LocalApiRuntimeAdapter implements AgentRuntimeAdapter {
       provider: resolved.provider,
       apiKey: resolved.apiKey,
       fetchFn: this.opts.fetchFn,
+      providerEnv: env,
       runtimeMode: 'local',
       ...(harnessProfile ? { harnessProfile } : {}),
       ...(this.opts.maxToolTurns ? { maxToolTurns: this.opts.maxToolTurns } : {}),

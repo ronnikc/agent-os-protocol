@@ -300,10 +300,25 @@ export function buildUvRunArgv(
   return argv;
 }
 
-/** Default worker script path, resolved relative to this module (src/ or dist/). */
-export function defaultForgeWorkerScriptPath(): string {
-  const here = dirname(fileURLToPath(import.meta.url));
-  return resolve(here, '..', 'worker', 'forge_worker.py');
+/**
+ * Candidate locations of `forge_worker.py`, in order, for a module at `moduleDir`:
+ * 1. `<moduleDir>/../worker/forge_worker.py` — the package layout (`src/` under tsx, `dist/` compiled);
+ * 2. `<moduleDir>/forge-worker/forge_worker.py` — the desktop sidecar bundle layout, where this module
+ *    is inlined into `dist/sidecar/agent-os-panel-server.mjs` and `scripts/build-desktop-sidecar.mjs`
+ *    copies the worker to `dist/sidecar/forge-worker/`.
+ */
+export function forgeWorkerScriptCandidates(moduleDir: string = dirname(fileURLToPath(import.meta.url))): string[] {
+  return [resolve(moduleDir, '..', 'worker', 'forge_worker.py'), resolve(moduleDir, 'forge-worker', 'forge_worker.py')];
+}
+
+/**
+ * Default worker script path: the first existing candidate of {@link forgeWorkerScriptCandidates}
+ * (package source/dist, then the bundled desktop sidecar); the package path when none exists, so the
+ * caller's read fails with that path in the message.
+ */
+export function defaultForgeWorkerScriptPath(moduleDir?: string): string {
+  const candidates = forgeWorkerScriptCandidates(moduleDir);
+  return candidates.find((c) => existsSync(c)) ?? candidates[0]!;
 }
 
 function compareVersions(a: string, b: string): number {
@@ -460,6 +475,10 @@ export const FORGE_WORKER_ERROR_CODES = new Set([
   'merge_error',
   'quantize_error',
   'internal_error',
+  /** GRPO: every completion of every prompt got the same reward for too long (zero policy gradient). */
+  'no_learning_signal',
+  /** GRPO: a verifier needed mid-run became unreachable (e.g. the formal reward bridge). */
+  'verifier_unavailable',
 ]);
 
 const MAX_STEP = 1_000_000_000;

@@ -7,6 +7,8 @@
  * AgentRuntimeAdapter. BYOK; keys stay local. See IMPLEMENTATION-PLAN.md §6 / charter §13.
  */
 
+import { isXaiProviderId } from './provider-endpoint-guard.js';
+
 export type ProviderId =
   | 'openai-compatible'
   | 'anthropic-compatible'
@@ -68,7 +70,7 @@ export function resolveModelForTier(tier: ModelTier, providerId: string): string
         ? 'lmstudio-local'
         : providerId.includes('gemini') || providerId.includes('google')
           ? 'gemini-compatible'
-          : providerId.includes('xai') || providerId.includes('grok')
+          : isXaiProviderId(providerId)
             ? 'xai-compatible'
             : (providerId.includes('openai') || providerId === 'gpt' ? 'openai-compatible' : 'anthropic-compatible');
   return TIER_MODELS[key][tier];

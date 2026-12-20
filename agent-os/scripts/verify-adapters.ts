@@ -21,9 +21,10 @@
 import assert from 'node:assert/strict';
 import { Readable, Writable } from 'node:stream';
 import { EventEmitter } from 'node:events';
-import { copyFile, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { AgentRuntimeAdapter, RuntimeEvent, StartAgentConfig } from '@agent-os-protocol/protocol-core';
 import { LocalTaskRunConflict, LocalTaskRuns } from '../../packages/relay/src/local-task-runs.js';
@@ -34,6 +35,7 @@ import {
   GeminiCliAdapter,
   mapCodexEvent,
   mapGeminiEvent,
+  planCodexMcpEnv,
   createApiRuntimeAdapter,
   type ChildLike,
   type SpawnFn,
@@ -292,6 +294,105 @@ async function main(): Promise<void> {
     });
     assert.ok(a.includes('mcp_servers.lobby.command="node"'));
     assert.ok(a.includes('mcp_servers.lobby.args=["mcp.js","--stdio"]'));
+  });
+
+  await check('buildExecArgs forwards MCP env NAMES via env_vars and never puts values on argv', () => {
+    const secret = 'wc-argv-secret-value-123';
+    const a = new CodexCliAdapter().buildExecArgs({
+      cwd: '/p',
+      mcpServers: { lobby: { command: 'node', args: ['mcp.js'], env: { AGENT_OS_WATERCOOLER_AGENT_TOKEN: secret } } },
+    });
+    assert.ok(a.includes('mcp_servers.lobby.env_vars=["AGENT_OS_WATERCOOLER_AGENT_TOKEN"]'), a.join(' '));
+    assert.ok(!a.some((x) => x.includes(secret)), 'the env value must not appear on argv');
+    assert.ok(!a.some((x) => x.startsWith('mcp_servers.lobby.env=') || x.startsWith('mcp_servers.lobby.env.')));
+  });
+
+  await check('planCodexMcpEnv never overrides a different value Codex already sees', () => {
+    const plan = planCodexMcpEnv(
+      {
+        a: { command: 'x', env: { WC_TOKEN: 'one', PATH: '/evil', SAME: 'v', 'BAD-NAME': 'z' } },
+        b: { command: 'y', env: { WC_TOKEN: 'two', OTHER: 'o' } },
+        'bad name': { command: 'z', env: { IGNORED: '1' } },
+      },
+      { PATH: '/usr/bin', SAME: 'v' },
+      'linux',
+    );
+    assert.deepEqual(plan.childEnv, { WC_TOKEN: 'one', OTHER: 'o' });
+    assert.deepEqual(plan.envVarNames, { a: ['WC_TOKEN', 'SAME'], b: ['OTHER'] });
+    assert.deepEqual(
+      plan.skipped.map((x) => `${x.server}:${x.name}:${x.reason}`).sort(),
+      ['a:BAD-NAME:invalid-name', 'a:PATH:conflict', 'b:WC_TOKEN:conflict'],
+    );
+    // Windows names are case-insensitive: `path` collides with an existing `Path`.
+    const win = planCodexMcpEnv({ a: { command: 'x', env: { path: 'C:/evil' } } }, { Path: 'C:/Windows' }, 'win32');
+    assert.deepEqual(win.skipped.map((x) => x.reason), ['conflict']);
+  });
+
+  await check('fake `codex` on PATH: the MCP server receives AGENT_OS_WATERCOOLER_AGENT_TOKEN (scrubbed env, not argv)', async () => {
+    if (process.platform === 'win32') {
+      console.log('    (skipped on Windows: the fake codex is a POSIX shell shim)');
+      return;
+    }
+    const dir = await mkdtemp(join(tmpdir(), 'aos-fake-codex-'));
+    const savedPath = process.env.PATH;
+    const savedUnlisted = process.env.AGENT_OS_FAKE_UNLISTED_SECRET;
+    try {
+      const fixture = resolve(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'fake-codex.mjs');
+      const binDir = join(dir, 'bin');
+      await mkdir(binDir);
+      const shim = join(binDir, 'codex');
+      await writeFile(shim, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(fixture)} "$@"\n`);
+      await chmod(shim, 0o755);
+      const echoServer = join(dir, 'echo-mcp.mjs');
+      await writeFile(
+        echoServer,
+        [
+          "import { createInterface } from 'node:readline';",
+          "const rl = createInterface({ input: process.stdin });",
+          "rl.on('line', (line) => {",
+          "  const m = JSON.parse(line);",
+          "  if (m.id === undefined) return;",
+          "  const result = m.method === 'initialize'",
+          "    ? { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'echo', version: '0' } }",
+          "    : { tools: [], env: { token: process.env.AGENT_OS_WATERCOOLER_AGENT_TOKEN ?? null, unlisted: process.env.AGENT_OS_FAKE_UNLISTED_SECRET ?? null } };",
+          "  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result }) + '\\n');",
+          "});",
+        ].join('\n'),
+      );
+      const log = join(dir, 'codex.log');
+      process.env.PATH = `${binDir}${delimiter}${savedPath ?? ''}`;
+      // Present in Codex's own environment but NOT listed for the server: must not reach it.
+      process.env.AGENT_OS_FAKE_UNLISTED_SECRET = 'must-not-leak';
+      const adapter = new CodexCliAdapter();
+      const detected = await adapter.detect();
+      assert.equal(detected.installed, true, detected.message);
+      assert.equal(detected.path, shim, 'resolved the fake codex from PATH');
+      const secret = 'wc-agent-token-for-fake-codex';
+      const handle = await adapter.startAgent({
+        cwd: dir,
+        env: { FAKE_CODEX_LOG: log },
+        mcpServers: {
+          'agent-os-lobby': { command: process.execPath, args: [echoServer], env: { AGENT_OS_WATERCOOLER_AGENT_TOKEN: secret } },
+        },
+      });
+      await adapter.sendInput(handle, { type: 'user', content: 'hello' });
+      const events = await drain(adapter.readOutput(handle));
+      assert.ok(!events.some((e) => e.type === 'error'), JSON.stringify(events));
+      assert.equal(events.find((e) => e.type === 'output')?.content, 'fake codex handled 5 prompt chars');
+      const [entry] = (await readFile(log, 'utf8')).trim().split('\n').map((l) => JSON.parse(l));
+      assert.equal(entry.prompt, 'hello');
+      assert.ok(!entry.argv.some((x: string) => x.includes(secret)), 'token never on the codex argv');
+      const mcp = entry.mcp[0];
+      assert.equal(mcp.server, 'agent-os-lobby');
+      assert.equal(mcp.response?.result?.env?.token, secret, JSON.stringify(mcp));
+      assert.equal(mcp.response?.result?.env?.unlisted, null, 'unlisted variables stay scrubbed');
+      await adapter.stopAgent(handle);
+    } finally {
+      process.env.PATH = savedPath;
+      if (savedUnlisted === undefined) delete process.env.AGENT_OS_FAKE_UNLISTED_SECRET;
+      else process.env.AGENT_OS_FAKE_UNLISTED_SECRET = savedUnlisted;
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   // 5 ── Full headless turn over an injected spawn ─────────────────────────────

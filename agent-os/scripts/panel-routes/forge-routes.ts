@@ -16,19 +16,29 @@
  * - `POST /api/forge/qualify` (live, loopback model), `GET /api/forge/qualifications`
  * - `POST /api/forge/train`, `GET /api/forge/runs`, `GET /api/forge/runs/:runId`,
  *   `GET /api/forge/runs/:runId/stream` (SSE), `POST /api/forge/runs/:runId/cancel|merge|evaluate|promote`
+ * - `GET  /api/forge/servers`, `POST /api/forge/servers/start|stop|verify` (Panel-spawned loopback model servers)
  * - `GET  /api/forge/selfforge`, `POST /api/forge/baseline/freeze`, `POST /api/forge/rollback`
+ * - `GET|POST /api/forge/imports`, `GET /api/forge/imports/:runId`, `POST /api/forge/imports/:runId/requalify`
+ *   (imported adapter candidates; see forge-import-routes.ts)
  *
  * All routes are loopback-only (Host + Origin guard), refused on hosted surfaces, and pinned to the
  * Panel's active workspace: a request naming a different `workspaceDir` is refused.
+ *
+ * Owner consent (Sprint 37.4.0 fix wave): loopback is not the owner, so issuing a background-capture
+ * grant, permitting a dataset's uses, enabling capture and withdrawing captured data need the paired
+ * operator session (403 `CONTROLLER_OPERATOR_TOKEN_REQUIRED` otherwise). Narrowing (disabling capture,
+ * revoking a grant without withdrawing data) stays open to any local caller.
  */
 
 import { resolve } from 'node:path';
 import type { ExecutionSurface } from '@agent-os-protocol/protocol-core';
-import { LocalModelGuardError } from '@agent-os/providers';
+import { LocalModelGuardError, ManagedModelServerError } from '@agent-os/providers';
 import { LocalToolQualificationError, LocalToolSchemaError } from '@agent-os/adapters';
 import { ForgeError, SelfForgeGateError, workspacesEqual, type ForgeMergeJob, type ForgeTrainRun } from '@agent-os/forge';
 import { isTerminalForgeStatus, type ForgeService } from '../forge-service.js';
+import { handleForgeImportRoutes } from './forge-import-routes.js';
 import type { PanelRouteContext } from './types.js';
+import { refuseWithoutOperator, type OperatorRequestCheck } from './operator-auth.js';
 
 export const FORGE_HOSTED_DENIED_CODE = 'FORGE_HOSTED_DENIED' as const;
 export const FORGE_WORKSPACE_PINNED_CODE = 'FORGE_WORKSPACE_PINNED' as const;
@@ -38,6 +48,8 @@ export interface ForgeRouteDeps {
   getActiveWorkspaceDir: () => string;
   getTrustedSignerKeys: () => string[];
   service: ForgeService;
+  /** Human-operator factor for owner-consent mutations; absent → those routes fail closed (403). */
+  operator?: OperatorRequestCheck;
   /** SSE keep-alive interval (tests). Default 15 s. */
   sseHeartbeatMs?: number;
 }
@@ -55,7 +67,7 @@ function sendForgeError(ctx: PanelRouteContext, err: unknown): void {
     sendJson(res, { ok: false, code: err.code, error: err.message, reasons: err.reasons }, err.status, req);
     return;
   }
-  if (err instanceof ForgeError) {
+  if (err instanceof ForgeError || err instanceof ManagedModelServerError) {
     sendJson(res, { ok: false, code: err.code, error: err.message }, err.status, req);
     return;
   }
@@ -106,6 +118,8 @@ export async function handleForgeRoutes(ctx: PanelRouteContext, deps: ForgeRoute
   /** Reads the JSON body and refuses a `workspaceDir` other than the active workspace. */
   const readBody = async (): Promise<Record<string, unknown>> => {
     const body = await parseBody(req);
+    if (body.__invalid_json === true) throw new ForgeError('FORGE_INVALID_JSON', 'Request body is not valid JSON.', 400);
+    if (body.__body_too_large === true) throw new ForgeError('FORGE_BODY_TOO_LARGE', 'Request body is too large.', 413);
     if (body.workspaceDir !== undefined && (typeof body.workspaceDir !== 'string' || !workspacesEqual(resolve(body.workspaceDir), ws))) {
       throw new ForgeError(
         FORGE_WORKSPACE_PINNED_CODE,
@@ -122,6 +136,9 @@ export async function handleForgeRoutes(ctx: PanelRouteContext, deps: ForgeRoute
   }
 
   try {
+    // ----- imported candidates (notebook round trip): forge-import-routes.ts ------------------
+    if (await handleForgeImportRoutes(ctx, { service: svc, workspaceDir: ws, readBody })) return true;
+
     // ----- hardware ---------------------------------------------------------------------------
     if (path === '/api/forge/hardware' && method === 'GET') {
       const profile = await svc.hardware();
@@ -169,7 +186,9 @@ export async function handleForgeRoutes(ctx: PanelRouteContext, deps: ForgeRoute
 
     const permitMatch = matchRoute('/api/forge/datasets/:datasetId/permit', path);
     if (permitMatch && method === 'POST') {
-      const result = svc.permitDatasetUses(ws, permitMatch.datasetId, await readBody());
+      const body = await readBody();
+      if (refuseWithoutOperator(ctx, deps.operator, 'Permitting a dataset\'s uses')) return true;
+      const result = svc.permitDatasetUses(ws, permitMatch.datasetId, body);
       sendJson(res, { ok: true, ...result }, 200, req);
       return true;
     }
@@ -181,7 +200,9 @@ export async function handleForgeRoutes(ctx: PanelRouteContext, deps: ForgeRoute
     }
 
     if (path === '/api/forge/permissions' && method === 'POST') {
-      const grant = svc.issueGrant(ws, await readBody());
+      const body = await readBody();
+      if (refuseWithoutOperator(ctx, deps.operator, 'Issuing a Forge capture grant')) return true;
+      const grant = svc.issueGrant(ws, body);
       sendJson(res, { ok: true, grant }, 201, req);
       return true;
     }
@@ -189,6 +210,8 @@ export async function handleForgeRoutes(ctx: PanelRouteContext, deps: ForgeRoute
     const permRevokeMatch = matchRoute('/api/forge/permissions/:grantId/revoke', path);
     if (permRevokeMatch && method === 'POST') {
       const body = await readBody();
+      // Revoking is narrowing; withdrawing (deleting) the captured data is the owner's call.
+      if (body.withdrawData === true && refuseWithoutOperator(ctx, deps.operator, 'Withdrawing captured data')) return true;
       const result = svc.revokeGrant(ws, permRevokeMatch.grantId, {
         ...(typeof body.reason === 'string' ? { reason: body.reason } : {}),
         withdrawData: body.withdrawData === true,
@@ -213,6 +236,8 @@ export async function handleForgeRoutes(ctx: PanelRouteContext, deps: ForgeRoute
         sendJson(res, { ok: false, code: 'FORGE_INVALID_REQUEST', error: 'enabled (boolean) is required.' }, 400, req);
         return true;
       }
+      // Turning capture ON records owner consent; turning it off is narrowing.
+      if (body.enabled && refuseWithoutOperator(ctx, deps.operator, 'Enabling background capture')) return true;
       const stats = svc.setCapture(ws, body.enabled, typeof body.grantId === 'string' ? body.grantId : undefined);
       sendJson(res, { ok: true, ...stats }, 200, req);
       return true;
@@ -380,11 +405,11 @@ export async function handleForgeRoutes(ctx: PanelRouteContext, deps: ForgeRoute
     if (promoteMatch && method === 'POST') {
       const body = await readBody();
       if (body.preview === true) {
-        const preview = svc.previewPromotion(promoteMatch.runId, body);
+        const preview = await svc.previewPromotion(promoteMatch.runId, body);
         sendJson(res, { ok: true, verdict: preview.verdict, terms: preview.terms, termsDigest: preview.termsDigest, trustedSignerConfigured: deps.getTrustedSignerKeys().length > 0 }, 200, req);
         return true;
       }
-      const result = svc.promote(promoteMatch.runId, body);
+      const result = await svc.promote(promoteMatch.runId, body);
       sendJson(res, { ok: true, ...result }, 200, req);
       return true;
     }
@@ -395,17 +420,26 @@ export async function handleForgeRoutes(ctx: PanelRouteContext, deps: ForgeRoute
       return true;
     }
 
+    // Body: { runId } | { modelPath, modelId? } (+ optional workspaceDir). The Panel picks the
+    // port, spawns the configured server binary and computes the artifact digest itself; any other
+    // field (e.g. a client `artifactSha256`) is refused. 202: the server is `starting`.
     if (path === '/api/forge/servers/start' && method === 'POST') {
-      const body = await readBody();
-      const result = await svc.startManagedServer(body);
-      sendJson(res, result, result.ok ? 200 : result.code === 'SERVICE_NOT_FOUND' ? 404 : 400, req);
+      const server = await svc.startManagedServer(await readBody());
+      sendJson(res, { ok: true, server }, 202, req);
       return true;
     }
 
+    // Body: { baseUrl, modelId, runId? } -> the endpoint identity evaluation would record.
+    if (path === '/api/forge/servers/verify' && method === 'POST') {
+      const identity = await svc.verifyManagedEndpoint(await readBody());
+      sendJson(res, { ok: true, identity }, 200, req);
+      return true;
+    }
+
+    // Body: { serverId }.
     if (path === '/api/forge/servers/stop' && method === 'POST') {
-      const body = await readBody();
-      const result = await svc.stopManagedServer(body);
-      sendJson(res, result, result.ok ? 200 : result.code === 'SERVICE_NOT_FOUND' ? 404 : 400, req);
+      const server = await svc.stopManagedServer(await readBody());
+      sendJson(res, { ok: true, server }, 200, req);
       return true;
     }
 

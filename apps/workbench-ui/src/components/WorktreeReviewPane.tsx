@@ -7,30 +7,73 @@ import {
   CheckCircle2,
   FileDiff,
   GitBranch,
+  History,
   RefreshCw,
   ShieldCheck,
   X,
 } from 'lucide-react';
 import {
+  abandonPublication,
+  acknowledgeManualPublication,
   createSelectionPlan,
   extractErrorMessage,
   getPublishOperation,
   getWorktreeReview,
+  isApiError,
+  listThreadPublications,
   previewPrPublication,
   publishPrWithReceipt,
+  resumePublication,
+  updateThreadWorkspace,
   type PrPreviewResponse,
   type PublishOperationRecord,
+  type RecoverablePublication,
   type SelectionPlanResponse,
+  type WorkbenchThreadSummary,
   type WorktreeReviewSnapshot,
 } from '../api';
+import {
+  ACTIVE_WORKSPACE_ID,
+  deriveOperationId,
+  describeManualPr,
+  pickRecoverablePublication,
+  recoveryActionForError,
+  restorePublication,
+  selectionLockedBy,
+  type ManualPrDisplay,
+  type RestoredPublication,
+} from '../workbench-state';
 
 interface WorktreeReviewPaneProps {
   threadId: string;
+  /** The selected thread as the server returned it (null for the shared workspace). */
+  thread: WorkbenchThreadSummary | null;
   onStatus: (msg: string) => void;
   onError: (msg: string | null) => void;
+  /** Called with the server's updated record after an explicit workspace recovery. */
+  onThreadUpdated?: (thread: WorkbenchThreadSummary) => void;
+  /** Number of unfinished publications found for this thread (drives the header's next action). */
+  onRecoverableCount?: (count: number) => void;
 }
 
-export function WorktreeReviewPane({ threadId, onStatus, onError }: WorktreeReviewPaneProps) {
+interface WorktreeMissingState {
+  worktreePath: string;
+  branch: string | null;
+  message: string;
+}
+
+/** Approve: a new publication. Resume: a fresh approval for an unfinished operation's own terms. */
+type ApprovalPurpose = 'publish' | 'resume';
+
+function errorBody(err: unknown): Record<string, unknown> {
+  return (isApiError(err) ? (err.response?.data as Record<string, unknown> | undefined) : undefined) ?? {};
+}
+
+function errorCode(err: unknown): string | undefined {
+  return isApiError(err) ? err.code : undefined;
+}
+
+export function WorktreeReviewPane({ threadId, thread, onStatus, onError, onThreadUpdated, onRecoverableCount }: WorktreeReviewPaneProps) {
   const [review, setReview] = useState<WorktreeReviewSnapshot | null>(null);
   const [selectedHunks, setSelectedHunks] = useState<Set<string>>(new Set());
   const [selectedUntracked, setSelectedUntracked] = useState<Set<string>>(new Set());
@@ -39,39 +82,121 @@ export function WorktreeReviewPane({ threadId, onStatus, onError }: WorktreeRevi
   const [plan, setPlan] = useState<SelectionPlanResponse | null>(null);
   const [preview, setPreview] = useState<PrPreviewResponse | null>(null);
   const [previewOpen, setPreviewOpen] = useState(false);
+  const [approvalPurpose, setApprovalPurpose] = useState<ApprovalPurpose>('publish');
   const [baseBranch, setBaseBranch] = useState('main');
   const [destination, setDestination] = useState('origin');
   const [commitMessage, setCommitMessage] = useState('feat(workbench): publish selected hunks');
   const [prTitle, setPrTitle] = useState('');
-  const [operationId, setOperationId] = useState('');
   const [receiptJson, setReceiptJson] = useState('');
   const [operation, setOperation] = useState<PublishOperationRecord | null>(null);
+  const [recovery, setRecovery] = useState<RestoredPublication | null>(null);
+  /** Pushed publications waiting for a manual PR: settled, shown as such, never locking the selection. */
+  const [manualPrs, setManualPrs] = useState<ManualPrDisplay[]>([]);
+  const [worktreeMissing, setWorktreeMissing] = useState<WorktreeMissingState | null>(null);
+  const [confirmShared, setConfirmShared] = useState(false);
   const modalRef = useRef<HTMLDivElement | null>(null);
+
+  /** Restore the original plan, staged selection and approved terms of an unfinished publication. */
+  const applyRecovery = useCallback((rec: RecoverablePublication) => {
+    const restored = restorePublication(rec);
+    setRecovery(restored);
+    setOperation(rec.operation);
+    setSelectedHunks(new Set(restored.hunkIds));
+    setSelectedUntracked(new Set(restored.untrackedPaths));
+    if (restored.plan) {
+      setPlan({
+        ok: true,
+        action: 'stage-for-pr',
+        planId: restored.plan.planId,
+        threadId: restored.plan.threadId,
+        branch: restored.plan.branch,
+        expectedHead: restored.plan.expectedHead,
+        hunkIds: restored.plan.hunkIds,
+        untrackedPaths: restored.plan.untrackedPaths,
+        treeOid: restored.plan.treeOid,
+        filesAffected: restored.plan.filesAffected,
+        createdAt: restored.plan.createdAt,
+      });
+    }
+    if (restored.terms) {
+      setCommitMessage(restored.terms.commitMessage);
+      setBaseBranch(restored.terms.baseBranch);
+      setDestination(restored.terms.destination);
+      setPrTitle(restored.terms.prTitle);
+      setPreview({
+        ok: true,
+        planId: restored.terms.planId,
+        treeOid: restored.terms.treeOid,
+        publishTerms: restored.terms as unknown as Record<string, unknown>,
+        termsDigest: restored.termsDigest,
+      });
+    }
+    return restored;
+  }, []);
+
+  /** Ask the server for unfinished publications of this thread (survives reloads and Panel restarts). */
+  const discoverRecoverable = useCallback(async (): Promise<RestoredPublication | null> => {
+    const { recoverable: list, manualPr } = await listThreadPublications(threadId);
+    setManualPrs(manualPr.map(describeManualPr));
+    onRecoverableCount?.(list.length);
+    const rec = pickRecoverablePublication(list);
+    if (!rec) {
+      setRecovery(null);
+      return null;
+    }
+    return applyRecovery(rec);
+  }, [applyRecovery, onRecoverableCount, threadId]);
 
   const loadReview = useCallback(async () => {
     setLoading(true);
     onError(null);
+    setWorktreeMissing(null);
+    setConfirmShared(false);
+    setReview(null);
+    setSelectedHunks(new Set());
+    setSelectedUntracked(new Set());
+    setPlan(null);
+    setPreview(null);
+    setOperation(null);
+    setRecovery(null);
+    setManualPrs([]);
     try {
       const snap = await getWorktreeReview(threadId);
       setReview(snap);
       setBaseBranch(snap.baseRef || 'main');
-      setSelectedHunks(new Set());
-      setSelectedUntracked(new Set());
-      setPlan(null);
-      setPreview(null);
       onStatus(`Loaded ${snap.files.length} changed file(s) and ${snap.untrackedFiles.length} untracked file(s).`);
     } catch (err) {
-      const msg = extractErrorMessage(err);
-      onError(`Operation failed: ${msg}`);
-      onStatus(`Could not load worktree review: ${msg}`);
+      if (errorCode(err) === 'WORKBENCH_WORKTREE_MISSING') {
+        const body = errorBody(err);
+        setWorktreeMissing({
+          worktreePath: typeof body.worktreePath === 'string' ? body.worktreePath : thread?.worktreePath ?? '',
+          branch: typeof body.branch === 'string' ? body.branch : thread?.branch ?? null,
+          message: extractErrorMessage(err),
+        });
+        onStatus('This thread\'s dedicated worktree is missing. Choose how to recover it.');
+      } else {
+        const msg = extractErrorMessage(err);
+        onError(`Operation failed: ${msg}`);
+        onStatus(`Could not load worktree review: ${msg}`);
+      }
+    }
+    try {
+      const restored = await discoverRecoverable();
+      if (restored) {
+        onStatus(`Found an unfinished publication (${restored.operationId}, stage "${restored.stage}"). Its plan and approved terms were restored.`);
+      }
+    } catch (err) {
+      onError(`Could not check for unfinished publications: ${extractErrorMessage(err)}`);
     } finally {
       setLoading(false);
     }
-  }, [onError, onStatus, threadId]);
+  }, [discoverRecoverable, onError, onStatus, thread?.branch, thread?.worktreePath, threadId]);
 
   useEffect(() => {
     void loadReview();
-  }, [loadReview]);
+    // Reload only when the selected thread changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [threadId]);
 
   useEffect(() => {
     if (!previewOpen) return;
@@ -97,7 +222,10 @@ export function WorktreeReviewPane({ threadId, onStatus, onError }: WorktreeRevi
     return () => window.removeEventListener('keydown', onKey);
   }, [previewOpen]);
 
+  const selectionLocked = selectionLockedBy(recovery);
+
   const toggleHunk = (id: string) => {
+    if (selectionLocked) return;
     setSelectedHunks((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
@@ -109,6 +237,7 @@ export function WorktreeReviewPane({ threadId, onStatus, onError }: WorktreeRevi
   };
 
   const toggleUntracked = (path: string) => {
+    if (selectionLocked) return;
     setSelectedUntracked((prev) => {
       const next = new Set(prev);
       if (next.has(path)) next.delete(path);
@@ -119,8 +248,25 @@ export function WorktreeReviewPane({ threadId, onStatus, onError }: WorktreeRevi
     setPreview(null);
   };
 
+  const handleWorkspaceRecovery = async (action: 'recreate-worktree' | 'convert-to-shared') => {
+    setSaving(true);
+    onError(null);
+    try {
+      const updated = await updateThreadWorkspace(threadId, action);
+      onThreadUpdated?.(updated);
+      onStatus(action === 'recreate-worktree'
+        ? `Recreated the worktree at ${updated.worktreePath} on ${updated.branch ?? 'its branch'}.`
+        : `Thread now edits the shared project directory ${updated.projectDir}.`);
+      await loadReview();
+    } catch (err) {
+      onError(`Operation failed: ${extractErrorMessage(err)}`);
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleStageSelection = async () => {
-    if (!review) return;
+    if (!review || selectionLocked) return;
     setSaving(true);
     onError(null);
     try {
@@ -132,18 +278,17 @@ export function WorktreeReviewPane({ threadId, onStatus, onError }: WorktreeRevi
       });
       setPlan(nextPlan);
       setPreview(null);
-      setOperationId(`op_${crypto.randomUUID().slice(0, 12)}`);
+      setOperation(null);
       onStatus(`Computed immutable exact tree ${nextPlan.treeOid.slice(0, 12)} (${nextPlan.planId}).`);
     } catch (err) {
-      const msg = extractErrorMessage(err);
-      onError(`Operation failed: ${msg}`);
+      onError(`Operation failed: ${extractErrorMessage(err)}`);
     } finally {
       setSaving(false);
     }
   };
 
   const handlePreviewTerms = async () => {
-    if (!plan) return;
+    if (!plan || selectionLocked) return;
     setSaving(true);
     onError(null);
     try {
@@ -155,30 +300,72 @@ export function WorktreeReviewPane({ threadId, onStatus, onError }: WorktreeRevi
         prTitle: prTitle || commitMessage,
       });
       setPreview(nextPreview);
+      setApprovalPurpose('publish');
       setPreviewOpen(true);
       onStatus(`Prepared canonical PR publish terms (${nextPreview.termsDigest.slice(0, 12)}…).`);
     } catch (err) {
-      const msg = extractErrorMessage(err);
-      onError(`Operation failed: ${msg}`);
+      onError(`Operation failed: ${extractErrorMessage(err)}`);
     } finally {
       setSaving(false);
     }
   };
 
+  const parseReceipt = (): unknown => {
+    try {
+      return JSON.parse(receiptJson);
+    } catch {
+      onError('Operation failed: Paste a valid signed DecisionReceipt JSON object.');
+      return undefined;
+    }
+  };
+
+  /** After a resume / publish failure, move the recovery card to the step the server asks for. */
+  const applyResumeFailure = (err: unknown) => {
+    const next = recoveryActionForError(errorCode(err));
+    const body = errorBody(err);
+    if (next && recovery) {
+      setRecovery({
+        ...recovery,
+        action: next,
+        reason: extractErrorMessage(err),
+        termsDigest: typeof body.termsDigest === 'string' ? body.termsDigest : recovery.termsDigest,
+        terms: body.publishTerms && typeof body.publishTerms === 'object'
+          ? (body.publishTerms as RestoredPublication['terms'])
+          : recovery.terms,
+      });
+      if (next === 'approve-again' && typeof body.termsDigest === 'string') {
+        setPreview((prev) => ({
+          ok: true,
+          planId: prev?.planId ?? recovery.plan?.planId ?? '',
+          treeOid: prev?.treeOid ?? recovery.plan?.treeOid ?? '',
+          publishTerms: (body.publishTerms as Record<string, unknown> | undefined) ?? prev?.publishTerms ?? {},
+          termsDigest: body.termsDigest as string,
+        }));
+      }
+    }
+    onError(`Operation failed: ${extractErrorMessage(err)}`);
+  };
+
   const handlePublish = async () => {
     if (!plan || !preview) return;
-    let parsedReceipt: unknown;
-    try {
-      parsedReceipt = JSON.parse(receiptJson);
-    } catch {
-      onError('Operation failed: Paste a valid signed DecisionReceipt JSON object before publishing.');
-      return;
-    }
+    const parsedReceipt = parseReceipt();
+    if (parsedReceipt === undefined) return;
     setSaving(true);
     onError(null);
     try {
+      if (approvalPurpose === 'resume' && recovery) {
+        const op = await resumePublication(threadId, recovery.operationId, parsedReceipt);
+        setOperation(op);
+        setPreviewOpen(false);
+        setReceiptJson('');
+        onStatus(`Resumed ${op.operationId} with a fresh approval: stage "${op.stage}".`);
+        await discoverRecoverable();
+        return;
+      }
+      // Same plan + same terms => same operation id, so a retry after a lost response cannot open a second PR.
+      const operationId = deriveOperationId(plan.planId, preview.termsDigest);
       const op = await publishPrWithReceipt(threadId, {
-        operationId: operationId.trim() || `op_${crypto.randomUUID().slice(0, 12)}`,
+        operationId,
         planId: plan.planId,
         treeOid: plan.treeOid,
         baseBranch,
@@ -189,23 +376,89 @@ export function WorktreeReviewPane({ threadId, onStatus, onError }: WorktreeRevi
       });
       setOperation(op);
       setPreviewOpen(false);
+      setReceiptJson('');
       onStatus(`Publish operation ${op.operationId} reached stage "${op.stage}".`);
+      await discoverRecoverable();
     } catch (err) {
-      const msg = extractErrorMessage(err);
-      onError(`Operation failed: ${msg}`);
+      if (approvalPurpose === 'resume') {
+        applyResumeFailure(err);
+      } else {
+        onError(`Operation failed: ${extractErrorMessage(err)}`);
+        // The request may have reached the server before the response was lost: look for the operation.
+        await discoverRecoverable().catch(() => null);
+      }
     } finally {
       setSaving(false);
     }
   };
 
-  const handleReconcile = async () => {
-    if (!operationId.trim()) return;
+  const handleResume = async () => {
+    if (!recovery) return;
     setSaving(true);
     onError(null);
     try {
-      const op = await getPublishOperation(threadId, operationId.trim());
+      const op = await resumePublication(threadId, recovery.operationId);
       setOperation(op);
-      onStatus(`Reconciled ${op.operationId}: stage=${op.stage} (${op.reconciliationStatus}).`);
+      onStatus(`Resumed ${op.operationId}: stage "${op.stage}" (${op.reconciliationStatus}).`);
+      await discoverRecoverable();
+    } catch (err) {
+      applyResumeFailure(err);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleApproveAgain = () => {
+    if (!recovery || !recovery.terms) return;
+    setApprovalPurpose('resume');
+    setReceiptJson('');
+    setPreviewOpen(true);
+  };
+
+  const handleAbandon = async () => {
+    if (!recovery) return;
+    setSaving(true);
+    onError(null);
+    try {
+      await abandonPublication(threadId, recovery.operationId);
+      onStatus(`Discarded ${recovery.operationId}; nothing had reached the remote. Stage the selection again.`);
+      await loadReview();
+    } catch (err) {
+      onError(`Operation failed: ${extractErrorMessage(err)}`);
+      // The branch turned out to be on the remote: the server moved the operation to "pushed".
+      if (errorBody(err).reconciled === true) await discoverRecoverable().catch(() => null);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  /** The operator opens the PR by hand: settle the pushed operation and dismiss its notice. */
+  const handleAcknowledgeManualPr = async (operationId: string) => {
+    setSaving(true);
+    onError(null);
+    try {
+      await acknowledgeManualPublication(threadId, operationId);
+      onStatus(`Dismissed ${operationId}; its branch stays on the remote for your manual PR.`);
+      if (recovery?.operationId === operationId) {
+        await loadReview();
+      } else {
+        await discoverRecoverable();
+      }
+    } catch (err) {
+      onError(`Operation failed: ${extractErrorMessage(err)}`);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleRefreshOperation = async () => {
+    if (!operation) return;
+    setSaving(true);
+    onError(null);
+    try {
+      const op = await getPublishOperation(threadId, operation.operationId);
+      setOperation(op);
+      onStatus(`Operation ${op.operationId}: stage "${op.stage}" (${op.reconciliationStatus}).`);
     } catch (err) {
       onError(`Operation failed: ${extractErrorMessage(err)}`);
     } finally {
@@ -214,20 +467,31 @@ export function WorktreeReviewPane({ threadId, onStatus, onError }: WorktreeRevi
   };
 
   const totalSelected = selectedHunks.size + selectedUntracked.size;
+  const targetLabel = threadId === ACTIVE_WORKSPACE_ID
+    ? 'Shared workspace'
+    : thread
+      ? `${thread.title} · ${thread.workspaceMode === 'shared' ? 'shared project directory' : 'dedicated worktree'}`
+      : threadId;
+  const approvalTitle = approvalPurpose === 'resume'
+    ? 'Approve the same operation again (receipt required)'
+    : 'Approve exact publish terms (receipt required)';
 
   return (
     <section className="space-y-4" aria-label="Exact-tree worktree review">
       <div className="wb-panel rounded-xl border p-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
+          <div className="min-w-0">
             <div className="flex items-center gap-2">
               <FileDiff size={16} style={{ color: 'var(--wb-accent)' }} aria-hidden="true" />
-              <h3 className="text-sm font-semibold">Exact-Tree Worktree Review ({threadId})</h3>
+              <h3 className="truncate text-sm font-semibold">Review: {targetLabel}</h3>
             </div>
             {review && (
               <p className="wb-muted mt-1 flex flex-wrap items-center gap-2 font-mono text-[11px]">
                 <GitBranch size={12} aria-hidden="true" />
-                <span>{review.branch}</span>
+                <span title="Directory under review">{review.worktreePath}</span>
+                <span>
+                  {review.workspaceMode === 'dedicated' ? 'branch' : 'checked out'} {review.branch}
+                </span>
                 <span>HEAD {review.headSha.slice(0, 10)}</span>
                 <span>base {review.baseRef}</span>
                 {review.stagedPaths.length > 0 && (
@@ -246,16 +510,151 @@ export function WorktreeReviewPane({ threadId, onStatus, onError }: WorktreeRevi
             <button
               type="button"
               className="wb-btn wb-btn-accent"
-              disabled={loading || saving || totalSelected === 0}
+              disabled={loading || saving || totalSelected === 0 || !review || selectionLocked}
               onClick={() => void handleStageSelection()}
             >
               <ShieldCheck size={13} aria-hidden="true" />
-              {saving ? 'Computing Tree…' : `Stage Selected (${totalSelected})`}
+              {saving ? 'Working…' : `Stage Selected (${totalSelected})`}
             </button>
           </div>
         </div>
 
-        {plan && (
+        {worktreeMissing && (
+          <div
+            className="mt-4 rounded-lg border p-3 text-xs"
+            role="alert"
+            data-recovery="worktree-missing"
+            style={{ borderColor: 'var(--wb-warn)', background: 'var(--wb-warn-bg)' }}
+          >
+            <p className="font-semibold">This thread&apos;s dedicated worktree is missing.</p>
+            <p className="wb-muted mt-1">
+              Expected at <code className="font-mono">{worktreeMissing.worktreePath}</code>
+              {worktreeMissing.branch ? <> on branch <code className="font-mono">{worktreeMissing.branch}</code></> : null}.
+              Nothing falls back to the project directory on its own.
+            </p>
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                className="wb-btn wb-btn-accent"
+                disabled={saving}
+                onClick={() => void handleWorkspaceRecovery('recreate-worktree')}
+              >
+                Recreate worktree
+              </button>
+              {!confirmShared ? (
+                <button type="button" className="wb-btn" disabled={saving} onClick={() => setConfirmShared(true)}>
+                  Use the shared project directory…
+                </button>
+              ) : (
+                <>
+                  <span>The thread will then edit the project directory directly, with no branch of its own.</span>
+                  <button
+                    type="button"
+                    className="wb-btn"
+                    disabled={saving}
+                    onClick={() => void handleWorkspaceRecovery('convert-to-shared')}
+                  >
+                    Confirm: switch to shared
+                  </button>
+                  <button type="button" className="wb-btn" disabled={saving} onClick={() => setConfirmShared(false)}>
+                    Cancel
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        )}
+
+        {recovery && (
+          <div
+            className="mt-4 rounded-lg border p-3 text-xs"
+            role="region"
+            aria-label="Unfinished publication"
+            data-recovery="publication"
+            style={{ borderColor: 'var(--wb-warn)', background: 'var(--wb-warn-bg)' }}
+          >
+            <div className="flex flex-wrap items-center gap-2 font-semibold">
+              <History size={14} aria-hidden="true" />
+              <span>
+                Unfinished publication <code className="font-mono">{recovery.operationId}</code> stopped at stage
+                {' '}&quot;{recovery.stage}&quot;
+              </span>
+            </div>
+            <p className="wb-muted mt-1">
+              Publication branch <code className="font-mono">{recovery.publishBranch}</code>
+              {recovery.plan ? <> · {recovery.hunkIds.length} hunk(s), {recovery.untrackedPaths.length} untracked file(s) staged</> : null}
+              {recovery.terms ? <> · &quot;{recovery.terms.commitMessage}&quot; into {recovery.terms.destination}/{recovery.terms.baseBranch}</> : null}
+            </p>
+            <p className="wb-muted mt-1 font-mono text-[11px]">termsDigest {recovery.termsDigest.slice(0, 24)}…</p>
+            {recovery.reason && <p className="mt-1">{recovery.reason}</p>}
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              {recovery.action === 'resume' && (
+                <button type="button" className="wb-btn wb-btn-accent" disabled={saving} onClick={() => void handleResume()}>
+                  <RefreshCw size={12} aria-hidden="true" />
+                  Resume / Reconcile
+                </button>
+              )}
+              {recovery.action === 'approve-again' && (
+                <button type="button" className="wb-btn wb-btn-accent" disabled={saving || !recovery.terms} onClick={handleApproveAgain}>
+                  <ShieldCheck size={12} aria-hidden="true" />
+                  Approve these terms again
+                </button>
+              )}
+              {recovery.action === 'restage' && recovery.abandonable && (
+                <button type="button" className="wb-btn" disabled={saving} onClick={() => void handleAbandon()}>
+                  Discard and stage again
+                </button>
+              )}
+              {recovery.action === 'restage' && !recovery.abandonable && (
+                <>
+                  <span>
+                    The branch was already pushed, so it cannot be discarded here. Open a PR from
+                    {' '}<code className="font-mono">{recovery.publishBranch}</code> manually.
+                  </span>
+                  <button
+                    type="button"
+                    className="wb-btn"
+                    disabled={saving}
+                    onClick={() => void handleAcknowledgeManualPr(recovery.operationId)}
+                  >
+                    I&apos;ll open the PR manually
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        )}
+
+        {manualPrs.map((m) => (
+          <div
+            key={m.operationId}
+            className="mt-4 rounded-lg border p-3 text-xs"
+            role="region"
+            aria-label="Pushed publication waiting for a manual PR"
+            data-publication="manual-pr"
+            style={{ borderColor: 'var(--wb-accent)' }}
+          >
+            <div className="flex flex-wrap items-center gap-2 font-semibold">
+              <GitBranch size={14} aria-hidden="true" />
+              <span>{m.headline}</span>
+            </div>
+            <p className="wb-muted mt-1">
+              Branch <code className="font-mono">{m.publishBranch}</code> is on {m.destination}; target
+              {' '}<code className="font-mono">{m.target}</code> · operation <code className="font-mono">{m.operationId}</code>
+            </p>
+            <p className="mt-1">{m.instruction}</p>
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              {m.compareUrl && (
+                <a className="wb-btn" href={m.compareUrl} target="_blank" rel="noreferrer">Open the PR manually</a>
+              )}
+              <button type="button" className="wb-btn" disabled={saving} onClick={() => void handleAcknowledgeManualPr(m.operationId)}>
+                Dismiss
+              </button>
+            </div>
+          </div>
+        ))}
+
+        {plan && !recovery && (
           <div
             className="mt-4 rounded-lg border p-3 text-xs"
             style={{ borderColor: 'var(--wb-success)', background: 'rgba(52, 211, 153, 0.08)' }}
@@ -343,8 +742,8 @@ export function WorktreeReviewPane({ threadId, onStatus, onError }: WorktreeRevi
                   {operation.stage}
                 </span>
               </span>
-              <button type="button" className="wb-btn px-2 py-1" disabled={saving} onClick={() => void handleReconcile()}>
-                Reconcile Checkpoint
+              <button type="button" className="wb-btn px-2 py-1" disabled={saving} onClick={() => void handleRefreshOperation()}>
+                Refresh status
               </button>
             </div>
             <dl className="mt-2 grid gap-1 font-mono text-[11px] sm:grid-cols-2">
@@ -367,7 +766,7 @@ export function WorktreeReviewPane({ threadId, onStatus, onError }: WorktreeRevi
                 ) : (
                   <>Open a PR from <code className="font-mono">{operation.publishBranch}</code> manually.</>
                 )}{' '}
-                Re-run publish with the same operation ID to retry automatic PR creation.
+                Resume the operation later to retry automatic PR creation.
               </p>
             )}
           </div>
@@ -411,6 +810,7 @@ export function WorktreeReviewPane({ threadId, onStatus, onError }: WorktreeRevi
                       <input
                         type="checkbox"
                         checked={checked}
+                        disabled={selectionLocked}
                         onChange={() => toggleHunk(hunk.hunkId)}
                       />
                       <code className="font-mono text-[11px]">{hunk.header}</code>
@@ -454,6 +854,7 @@ export function WorktreeReviewPane({ threadId, onStatus, onError }: WorktreeRevi
                     <input
                       type="checkbox"
                       checked={selectedUntracked.has(uf.path)}
+                      disabled={selectionLocked}
                       onChange={() => toggleUntracked(uf.path)}
                     />
                     <code className="font-mono">{uf.path}</code>
@@ -487,18 +888,20 @@ export function WorktreeReviewPane({ threadId, onStatus, onError }: WorktreeRevi
             ref={modalRef}
             role="dialog"
             aria-modal="true"
-            aria-label="Exact PR publication terms and DecisionReceipt"
+            aria-label={approvalTitle}
             className="wb-panel w-full max-w-2xl rounded-xl border p-5 shadow-2xl"
           >
             <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold">Approve Exact Publish Terms (Receipt Required)</h3>
+              <h3 className="text-sm font-semibold">{approvalTitle}</h3>
               <button type="button" className="wb-btn px-2 py-1" onClick={() => setPreviewOpen(false)} aria-label="Close modal">
                 <X size={14} aria-hidden="true" />
               </button>
             </div>
             <p className="wb-muted mt-1 text-xs">
-              Server verifies the signed <code>DecisionReceipt</code> cryptographically against this exact{' '}
-              <code>termsDigest</code> before creating any commit, push, or PR.
+              {approvalPurpose === 'resume'
+                ? <>This approves the unfinished operation <code>{recovery?.operationId}</code> on its original branch; nothing is re-staged.</>
+                : <>Server verifies the signed <code>DecisionReceipt</code> cryptographically against this exact{' '}
+                  <code>termsDigest</code> before creating any commit, push, or PR.</>}
             </p>
             {preview.trustedSignerConfigured === false && (
               <p className="mt-2 rounded border px-2 py-1.5 text-xs" role="alert" style={{ borderColor: 'var(--wb-warn)' }}>
@@ -516,17 +919,15 @@ export function WorktreeReviewPane({ threadId, onStatus, onError }: WorktreeRevi
               {JSON.stringify(preview.publishTerms, null, 2)}
             </pre>
 
-            <div className="mt-3 grid gap-2 sm:grid-cols-2">
-              <label className="flex flex-col gap-1 text-xs">
-                <span className="wb-muted text-[11px]">Operation ID (idempotency key)</span>
-                <input
-                  type="text"
-                  value={operationId}
-                  onChange={(e) => setOperationId(e.target.value)}
-                  className="wb-panel-alt rounded border px-2 py-1 font-mono text-xs"
-                />
-              </label>
-            </div>
+            <p className="wb-muted mt-3 text-[11px]">
+              Operation ID:{' '}
+              <code className="font-mono">
+                {approvalPurpose === 'resume' && recovery
+                  ? recovery.operationId
+                  : plan ? deriveOperationId(plan.planId, preview.termsDigest) : '—'}
+              </code>{' '}
+              (fixed for this plan and these terms, so a retry never starts a second publication)
+            </p>
 
             <label className="mt-3 flex flex-col gap-1 text-xs">
               <span className="wb-muted text-[11px]">Signed DecisionReceipt JSON (ed25519 or es256)</span>
@@ -550,7 +951,9 @@ export function WorktreeReviewPane({ threadId, onStatus, onError }: WorktreeRevi
                 onClick={() => void handlePublish()}
               >
                 <ShieldCheck size={13} aria-hidden="true" />
-                {saving ? 'Verifying & Publishing…' : 'Verify Receipt & Publish PR'}
+                {saving
+                  ? 'Verifying…'
+                  : approvalPurpose === 'resume' ? 'Verify Receipt & Resume' : 'Verify Receipt & Publish PR'}
               </button>
             </div>
           </div>

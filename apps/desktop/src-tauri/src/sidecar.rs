@@ -85,6 +85,11 @@ pub struct SidecarReadyInfo {
     pub relay_port: u16,
     pub token: Option<String>,
     pub pid: u32,
+    /// Single-use operator pairing code (human-presence factor for the isolation controllers).
+    /// Read from the private sidecar stdout pipe; never serialized back to any webview
+    /// (`get_sidecar_info` omits it) and handed out once via `take_operator_pair_code`.
+    #[serde(default, skip_serializing)]
+    pub operator_pair_code: Option<String>,
 }
 
 #[derive(Default)]
@@ -92,11 +97,31 @@ pub struct SidecarState {
     pub info: Arc<Mutex<Option<SidecarReadyInfo>>>,
     pub child: Arc<Mutex<Option<Child>>>,
     pub node_runtime: Arc<Mutex<Option<ResolvedNodeBinary>>>,
+    pub operator_pair_code: Arc<Mutex<Option<String>>>,
+}
+
+/// Accept only the Panel's pairing-code shape (`aosop_` + 32..128 lowercase hex).
+pub fn is_valid_operator_pair_code(code: &str) -> bool {
+    match code.strip_prefix("aosop_") {
+        Some(hex) => (32..=128).contains(&hex.len()) && hex.chars().all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)),
+        None => false,
+    }
+}
+
+/// Split the pairing code out of a parsed handshake so the stored info never carries it.
+pub fn split_operator_pair_code(mut info: SidecarReadyInfo) -> (SidecarReadyInfo, Option<String>) {
+    let code = info.operator_pair_code.take().filter(|c| is_valid_operator_pair_code(c));
+    (info, code)
 }
 
 impl SidecarState {
     pub fn get_info(&self) -> Option<SidecarReadyInfo> {
         self.info.lock().ok().and_then(|g| g.clone())
+    }
+
+    /// Hand the pairing code out exactly once (the Panel also consumes it exactly once).
+    pub fn take_operator_pair_code(&self) -> Option<String> {
+        self.operator_pair_code.lock().ok().and_then(|mut g| g.take())
     }
 
     pub fn get_node_runtime(&self) -> Option<ResolvedNodeBinary> {
@@ -188,12 +213,17 @@ pub fn spawn_sidecar(
 
     if let Some(stdout) = child.stdout.take() {
         let info_arc = Arc::clone(&state.info);
+        let pair_arc = Arc::clone(&state.operator_pair_code);
         std::thread::spawn(move || {
             let reader = BufReader::new(stdout);
             for line in reader.lines().map_while(Result::ok) {
                 if let Some(parsed) = parse_ready_line(&line) {
+                    let (info, code) = split_operator_pair_code(parsed);
+                    if let Ok(mut guard) = pair_arc.lock() {
+                        *guard = code;
+                    }
                     if let Ok(mut guard) = info_arc.lock() {
-                        *guard = Some(parsed);
+                        *guard = Some(info);
                     }
                 }
             }
@@ -220,6 +250,39 @@ mod tests {
         assert_eq!(info.relay_port, 4722);
         assert_eq!(info.token.as_deref(), Some("abc123"));
         assert_eq!(info.pid, 999);
+        assert!(info.operator_pair_code.is_none());
+    }
+
+    #[test]
+    fn operator_pair_code_is_split_out_and_never_serialized() {
+        let code = "aosop_0123456789abcdef0123456789abcdef";
+        let line = format!(
+            r#"AGENT_OS_READY:{{"ready":true,"mode":"desktop","panelPort":4812,"relayPort":4722,"token":"abc123","pid":7,"operatorPairCode":"{code}"}}"#
+        );
+        let parsed = parse_ready_line(&line).expect("should parse handshake with pair code");
+        assert_eq!(parsed.operator_pair_code.as_deref(), Some(code));
+        // Serializing (what get_sidecar_info returns to the webview) never includes the code.
+        let json = serde_json::to_string(&parsed).expect("serialize");
+        assert!(!json.contains(code));
+        assert!(!json.contains("operatorPairCode"));
+
+        let (info, taken) = split_operator_pair_code(parsed);
+        assert_eq!(taken.as_deref(), Some(code));
+        assert!(info.operator_pair_code.is_none());
+
+        let state = SidecarState::default();
+        *state.operator_pair_code.lock().unwrap() = taken;
+        assert_eq!(state.take_operator_pair_code().as_deref(), Some(code));
+        assert!(state.take_operator_pair_code().is_none(), "the pair code is handed out once");
+    }
+
+    #[test]
+    fn rejects_malformed_operator_pair_codes() {
+        assert!(is_valid_operator_pair_code("aosop_0123456789abcdef0123456789abcdef"));
+        assert!(!is_valid_operator_pair_code("aosop_short"));
+        assert!(!is_valid_operator_pair_code("aosop_0123456789ABCDEF0123456789ABCDEF"));
+        assert!(!is_valid_operator_pair_code("x_0123456789abcdef0123456789abcdef"));
+        assert!(!is_valid_operator_pair_code("aosop_0123456789abcdef0123456789abcdef&x=1"));
     }
 
     #[test]

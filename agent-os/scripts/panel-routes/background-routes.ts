@@ -13,10 +13,17 @@
  */
 
 import type { BackgroundAgentRunner } from '@agent-os/lobby-server';
+import { refuseWithoutOperator, type OperatorRequestCheck } from './operator-auth.js';
 import type { PanelRouteContext } from './types.js';
 
 export interface BackgroundRouteDeps {
   getRunner: () => BackgroundAgentRunner;
+  /**
+   * The paired human operator. Creating a job, re-enabling one and lifting the kill switch start
+   * unattended, budget-spending agent runs: owner consent, not something any loopback process may do.
+   * Pausing and disabling narrow and stay open. Absent = refused.
+   */
+  operator?: OperatorRequestCheck;
 }
 
 export async function handleBackgroundRoutes(
@@ -48,6 +55,7 @@ export async function handleBackgroundRoutes(
   }
 
   if (method === 'POST' && pathname === '/api/background/jobs') {
+    if (refuseWithoutOperator(ctx, deps.operator, 'Creating a background agent job')) return true;
     try {
       const body = (await ctx.parseBody(req)) as Record<string, any>;
       const triggerKind = String(body.triggerKind ?? body.trigger?.kind ?? 'cron');
@@ -89,6 +97,7 @@ export async function handleBackgroundRoutes(
   }
 
   if (method === 'POST' && pathname === '/api/background/resume-all') {
+    if (refuseWithoutOperator(ctx, deps.operator, 'Lifting the background-agent kill switch')) return true;
     runner.resumeAll();
     ctx.sendJson(res, { ok: true, pausedAll: false });
     return true;
@@ -102,6 +111,7 @@ export async function handleBackgroundRoutes(
       ctx.sendJson(res, { ok: false, error: 'Background job not found' }, 404);
       return true;
     }
+    if (!existing.enabled && refuseWithoutOperator(ctx, deps.operator, 'Re-enabling a background agent job')) return true;
     const updated = runner.setJobEnabled(jobId, !existing.enabled);
     ctx.sendJson(res, { ok: true, job: updated });
     return true;

@@ -266,7 +266,7 @@ function renderLobby() {
         // Also include the agent's current role in case it's not in definitions
         if (a.agent_role) roleSet.add(a.agent_role);
         const roleOptions = [...roleSet].sort().map(r =>
-          `<option value="${r}" ${(a.agent_role || '') === r ? 'selected' : ''}>${r}</option>`
+          `<option value="${escapeHtml(r)}" ${(a.agent_role || '') === r ? 'selected' : ''}>${escapeHtml(r)}</option>`
         ).join('');
         return `
         <div class="card" style="margin-bottom:6px;${isBoss ? 'border-left:3px solid var(--warning);' : ''}${isPanel ? 'opacity:0.7;' : ''}">
@@ -280,24 +280,24 @@ function renderLobby() {
               ` : ''}
               ${isPanel
                 ? `<span class="badge badge-muted" style="margin-left:6px;font-size:10px;" title="Panel is a UI connection only, not a Claude session">panel (UI only)</span>`
-                : `<select data-action="change-role" data-agent-id="${a.agent_id}" style="margin-left:6px;font-size:10px;padding:2px 4px;background:var(--bg-base);color:var(--text-secondary);border:1px solid var(--border);border-radius:3px;">
+                : `<select data-action="change-role" data-agent-id="${escapeHtml(a.agent_id)}" style="margin-left:6px;font-size:10px;padding:2px 4px;background:var(--bg-base);color:var(--text-secondary);border:1px solid var(--border);border-radius:3px;">
                 <option value="" ${!a.agent_role ? 'selected' : ''}>no role</option>
                 ${roleOptions}
               </select>`
               }
             </div>
             <div style="display:flex;align-items:center;gap:8px;">
-              <span style="font-size:11px;color:var(--text-muted)">${a.status || 'idle'}</span>
+              <span style="font-size:11px;color:var(--text-muted)">${escapeHtml(a.status || 'idle')}</span>
               ${isBoss
                 ? '<span class="badge badge-warning">Boss Agent</span>'
                 : (isPanel
                   ? ''
-                  : `<button class="btn btn-sm btn-secondary" data-action="appoint-boss" data-agent-id="${a.agent_id}">Appoint as Boss</button>`)
+                  : `<button class="btn btn-sm btn-secondary" data-action="appoint-boss" data-agent-id="${escapeHtml(a.agent_id)}">Appoint as Boss</button>`)
               }
             </div>
           </div>
           ${a.current_work ? `<div style="font-size:11px;color:var(--text-secondary);margin-top:4px;">${escapeHtml(a.current_work.slice(0, 80))}</div>` : ''}
-          ${a.cwd ? `<div style="font-size:10px;color:var(--text-muted);margin-top:2px;">branch: ${a.branch || '?'} &nbsp; cwd: ${escapeHtml((a.cwd || '').slice(-40))} &nbsp; port: ${a.relay_port || '?'}</div>` : ''}
+          ${a.cwd ? `<div style="font-size:10px;color:var(--text-muted);margin-top:2px;">branch: ${escapeHtml(a.branch || '?')} &nbsp; cwd: ${escapeHtml((a.cwd || '').slice(-40))} &nbsp; port: ${escapeHtml(a.relay_port || '?')}</div>` : ''}
         </div>`;
       }).join('') || '<div class="empty-state" style="padding:20px;">No agents online</div>'}
       ${humanUsers.length ? `
@@ -321,8 +321,8 @@ function renderLobby() {
         <div class="feed">
           ${events.slice(-10).reverse().map(e => `
             <div class="feed-item">
-              <span class="feed-time">${formatTime(e.ts)}</span>
-              <span class="feed-type feed-type-${e.type === 'agent-start' ? 'completion' : 'blocker'}">[${e.type}]</span>
+              <span class="feed-time">${escapeHtml(formatTime(e.ts))}</span>
+              <span class="feed-type feed-type-${e.type === 'agent-start' ? 'completion' : 'blocker'}">[${escapeHtml(e.type)}]</span>
               ${escapeHtml(e.slug || '')}
             </div>
           `).join('')}
@@ -388,7 +388,7 @@ function renderLobby() {
                 <div style="display:flex; justify-content:space-between; align-items:center; padding:6px 8px; border-bottom:1px solid var(--border-light); font-size:11px;">
                   <div style="display:flex; flex-direction:column;">
                     <span style="font-family:monospace; color:var(--text-primary);" title="${escapeHtml(m.identity_ref)}">${escapeHtml(m.identity_ref.slice(0, 15))}...</span>
-                    <span style="color:var(--text-muted); font-size:9px;">Role: ${m.role} (${m.status})</span>
+                    <span style="color:var(--text-muted); font-size:9px;">Role: ${escapeHtml(m.role)} (${escapeHtml(m.status)})</span>
                   </div>
                   ${m.role === 'owner' ? '' : m.status === 'revoked' ? `
                     <span style="color:var(--color-red); font-weight:600; font-size:9px; text-transform:uppercase;">Kicked</span>
@@ -589,18 +589,22 @@ function renderLobby() {
         showAlert('Popup Blocked', 'Please allow popups for this site and try again.');
         return;
       }
-      w.document.open();
-      w.document.write(`<!DOCTYPE html><html><head><title>Redirecting to GitHub...</title></head><body>
-        <p>Redirecting to GitHub to create App...</p>
-        <form id="manifest-form" method="POST" action="https://github.com/settings/apps/new">
-          <input type="hidden" name="manifest" id="manifest-input">
-        </form>
-        <script>
-          document.getElementById('manifest-input').value = ${JSON.stringify(manifestJson)};
-          document.getElementById('manifest-form').submit();
-        </script>
-      </body></html>`);
-      w.document.close();
+      // Build the form with DOM APIs in the popup (it inherits this page's strict CSP, so an inline
+      // <script> there would be refused). The manifest goes in as a property value, never markup.
+      const doc = w.document;
+      doc.title = 'Redirecting to GitHub...';
+      const note = doc.createElement('p');
+      note.textContent = 'Redirecting to GitHub to create App...';
+      const form = doc.createElement('form');
+      form.method = 'POST';
+      form.action = 'https://github.com/settings/apps/new';
+      const input = doc.createElement('input');
+      input.type = 'hidden';
+      input.name = 'manifest';
+      input.value = manifestJson;
+      form.appendChild(input);
+      doc.body.append(note, form);
+      form.submit();
     });
 
     async function executeGithubConnect() {
@@ -851,7 +855,7 @@ function init() {
           <input type="text" id="modal-room-roles" placeholder="Leave blank for open room, or e.g. backend, security" style="width:100%;padding:8px 12px;background:var(--bg-elevated);border:1px solid var(--border);color:var(--text-primary);border-radius:4px;font-size:13px;" />
         </div>
         <div class="form-actions" style="margin:0;display:flex;gap:8px;justify-content:flex-end;">
-          <button class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+          <button class="btn btn-secondary" data-ui-action="close-modal">Cancel</button>
           <button class="btn btn-primary" id="modal-room-submit">Create Room</button>
         </div>
       `, { keyboardDialog: true });

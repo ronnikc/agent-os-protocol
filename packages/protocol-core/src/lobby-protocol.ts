@@ -112,6 +112,74 @@ export interface LobbyAgent {
   rooms?: string[];
   /** Optional fine-grained capability grants for tools, rooms, connectors, and paths. */
   capabilities?: AgentCapabilityGrant;
+  /**
+   * Hybrid Feast capability CLAIMS (Sprint 37.4.0). Self-asserted by the agent at registration and
+   * NOT verified by the lobby (`self_asserted: true`): the Feast router uses them to route Task DAG
+   * nodes (frontier-tier vs local-tier, role capability) and they are shown as claims.
+   */
+  capability_claims?: LobbyAgentCapabilityClaims;
+}
+
+/** Tier an agent claims for Hybrid Feast routing. */
+export type LobbyAgentTier = 'frontier' | 'local';
+
+/** Capability claims an agent may present at registration (all optional, all self-asserted). */
+export interface LobbyAgentCapabilityClaimsInput {
+  /** `frontier`: the agent runs a frontier model on ITS OWN provider key; `local`: a local model. */
+  tier?: LobbyAgentTier;
+  /** Roles the agent claims it can serve (lowercase slugs, max 32). */
+  roles?: string[];
+  /** Provider label (e.g. `anthropic`, `ollama`) — a label only, never a key. */
+  provider?: string;
+  /** Model label (e.g. `claude-sonnet`, `qwen2.5-coder:14b`). */
+  model?: string;
+}
+
+/** Stored claims: the validated input plus an explicit `self_asserted` marker. */
+export interface LobbyAgentCapabilityClaims extends LobbyAgentCapabilityClaimsInput {
+  self_asserted: true;
+}
+
+const CAPABILITY_TIERS = new Set(['frontier', 'local']);
+const CAPABILITY_ROLE_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const CAPABILITY_LABEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$/;
+
+/**
+ * Strict validation of self-asserted capability claims presented at registration. Returns the
+ * stored claims (marked `self_asserted: true`) or an error string. Claims are NOT verified by the
+ * lobby — they are routing hints the owner chose to trust by enabling Feast routing.
+ */
+export function validateLobbyAgentCapabilityClaims(raw: unknown): { ok: true; claims?: LobbyAgentCapabilityClaims } | { ok: false; error: string } {
+  if (raw === undefined || raw === null) return { ok: true };
+  if (typeof raw !== 'object' || Array.isArray(raw)) return { ok: false, error: 'capability_claims must be an object.' };
+  const r = raw as Record<string, unknown>;
+  const unknown = Object.keys(r).filter((k) => !['tier', 'roles', 'provider', 'model'].includes(k));
+  if (unknown.length) return { ok: false, error: `Unknown capability_claims field(s): ${unknown.slice(0, 5).join(', ')}.` };
+  const claims: LobbyAgentCapabilityClaims = { self_asserted: true };
+  if (r.tier !== undefined) {
+    if (typeof r.tier !== 'string' || !CAPABILITY_TIERS.has(r.tier)) return { ok: false, error: "capability_claims.tier must be 'frontier' or 'local'." };
+    claims.tier = r.tier as LobbyAgentTier;
+  }
+  if (r.roles !== undefined) {
+    if (!Array.isArray(r.roles) || r.roles.length > 32 || r.roles.some((x) => typeof x !== 'string' || !CAPABILITY_ROLE_RE.test(x))) {
+      return { ok: false, error: 'capability_claims.roles must be an array of at most 32 lowercase role slugs.' };
+    }
+    claims.roles = [...new Set(r.roles as string[])];
+  }
+  for (const k of ['provider', 'model'] as const) {
+    if (r[k] === undefined) continue;
+    if (typeof r[k] !== 'string' || !CAPABILITY_LABEL_RE.test(r[k] as string)) return { ok: false, error: `capability_claims.${k} must be a short label (no secrets).` };
+    claims[k] = r[k] as string;
+  }
+  return { ok: true, claims };
+}
+
+/** Usage an agent reports with a task update (self-reported; used to reconcile Feast spend). */
+export interface LobbyTaskUsageReport {
+  input_tokens?: number;
+  output_tokens?: number;
+  /** Cost the agent reports for its own provider call (USD). */
+  cost_usd?: number;
 }
 
 // ── Lobby Messages (inter-agent communication) ──
@@ -123,6 +191,24 @@ export type LobbyMessageType =
   | 'handoff' // Work handoff from one agent to another
   | 'coordination' // Sprint/task coordination directive
   | 'system'; // System-generated (join, leave, role change)
+
+/**
+ * Every valid {@link LobbyMessageType}. `message_type` is rendered by every lobby UI (legacy Panel,
+ * hosted /panel/, chat relays), so servers MUST refuse any value outside this list rather than store
+ * client-supplied text verbatim (Sprint 37.4.0 fix wave: stored XSS through `message_type`).
+ */
+export const LOBBY_MESSAGE_TYPES: readonly LobbyMessageType[] = Object.freeze([
+  'chat',
+  'status_update',
+  'handoff',
+  'coordination',
+  'system',
+] as const);
+
+/** True when `value` is exactly one of {@link LOBBY_MESSAGE_TYPES}. */
+export function isLobbyMessageType(value: unknown): value is LobbyMessageType {
+  return typeof value === 'string' && (LOBBY_MESSAGE_TYPES as readonly string[]).includes(value);
+}
 
 /** A message in the lobby message stream. */
 export interface LobbyMessage {
@@ -305,6 +391,8 @@ export type AgentToLobbyMessage =
       room_id?: string;
       /** Optional declared capability grant for this agent session. */
       capabilities?: AgentCapabilityGrant;
+      /** Optional self-asserted Hybrid Feast capability claims (tier / roles / provider & model labels). */
+      capability_claims?: LobbyAgentCapabilityClaimsInput;
     }
   | { type: 'lobby-heartbeat'; current_work: string; status: LobbyAgentStatus }
   | { type: 'lobby-message'; to_agent_id: string; message_type: LobbyMessageType; content: string; room_id?: string }
@@ -329,6 +417,8 @@ export type AgentToLobbyMessage =
       progress_pct?: number;
       result?: string;
       result_files?: string[];
+      /** Self-reported usage of the agent's own provider call (Feast frontier-tier agents). */
+      usage?: LobbyTaskUsageReport;
     }
   | { type: 'lobby-hand-raise'; category: HandRaiseCategory; reason: string }
   | {
@@ -343,6 +433,15 @@ export type AgentToLobbyMessage =
       room_id?: string;
       /** Upstream task IDs that must complete before this task is dispatched. */
       depends_on?: string[];
+      /**
+       * Hybrid Feast routing hints (Sprint 37.4.0). Only used when the lobby is bound to a workspace
+       * with a Feast routing policy: the role the router routes on (default: derived from
+       * `category`), the input class checked against the data policy, and the estimated frontier
+       * cost checked against the cost policy / remaining budget.
+       */
+      feast_role?: string;
+      feast_input_class?: string;
+      feast_estimated_cost_usd?: number;
     }
   | { type: 'lobby-boss-appoint'; agent_id: string }
   | { type: 'lobby-role-change'; agent_id: string; agent_role: string };
@@ -443,8 +542,10 @@ export interface LobbyTask {
   related_tasks?: string[];
   /** Server-enforced DAG prerequisites (all must complete before dispatch). */
   depends_on?: string[];
-  /** Computed DAG execution state. */
-  dag_state?: 'waiting' | 'ready' | 'running' | 'completed' | 'failed';
+  /** Computed DAG execution state (`paused`: held by the Feast router for human review). */
+  dag_state?: 'waiting' | 'ready' | 'running' | 'completed' | 'failed' | 'paused';
+  /** Hybrid Feast routing state (set only in a lobby bound to a Feast routing policy). */
+  feast?: LobbyTaskFeastState;
   /** Additional structured metadata. */
   context?: Record<string, unknown>;
   /** Current lifecycle status. */
@@ -481,6 +582,45 @@ export interface LobbyTask {
   seq: number;
   /** Optional room scope within the lobby (defaults to 'general'). */
   room_id?: string;
+}
+
+/**
+ * Hybrid Feast routing state of a Task DAG node (Sprint 37.4.0 / AO-37D). Every decision is made
+ * by `HybridFeastRouter` before any provider is called; `stalls` counts real local stalls (an
+ * assignee reporting `failed`, or the assignee lost mid-task) and feeds `retriesSoFar`.
+ */
+export interface LobbyTaskFeastState {
+  role: string;
+  input_class: string;
+  estimated_cost_usd: number;
+  workspace_id?: string;
+  stalls: number;
+  action?: 'local' | 'frontier' | 'paused';
+  /** Router code (e.g. `FEAST_PAUSED_NEEDS_REVIEW`, `FEAST_FRONTIER_DISABLED`). */
+  code?: string;
+  reason?: string;
+  status?: 'paused_needs_review';
+  machine_id?: string;
+  provider_id?: string;
+  model?: string;
+  dispatch_id?: string;
+  frontier_called?: boolean;
+  bridge_proposal_id?: string;
+  /**
+   * True when a `frontier` decision was ASSIGNED to a connected frontier-tier lobby agent (Swarm
+   * Mode): the agent spends its own provider key; the lobby never calls a provider.
+   */
+  remote?: boolean;
+  /** Whether the selected agent registered role claims (`false` → treated as role-capable). */
+  role_claimed?: boolean;
+  /** Reported (or reserved) frontier cost of a settled remote dispatch. */
+  actual_cost_usd?: number;
+  cost_basis?: 'reported-usage' | 'reserved-estimate';
+  /** The reported cost exceeded the per-task cap of the cost policy. */
+  cost_cap_exceeded?: boolean;
+  /** Redacted output of the last failed local attempt (lineage for distillation). */
+  last_local_attempt?: string;
+  decided_at?: string;
 }
 
 /** Payload for creating a task. */
@@ -609,7 +749,16 @@ export type LobbyEventType =
   | 'bridge_node_registered'
   | 'bridge_proposal_queued'
   | 'bridge_proposal_blocked'
-  | 'eudi_presentation_verified';
+  | 'eudi_presentation_verified'
+  | 'feast_route_decided' // Hybrid Feast router decision for a Task DAG node (local / frontier / paused)
+  | 'feast_task_stalled' // a local attempt stalled (failed report or assignee lost) — counts toward escalation
+  | 'feast_frontier_completed' // a gated frontier dispatch finished (or failed) for a Task DAG node
+  | 'feast_task_resumed' // a human / the Boss resumed a Feast-paused node after review
+  | 'feast_cost_cap_exceeded' // a remote frontier agent reported usage above the per-task cap
+  | 'feast_policy_updated' // the lobby owner / Boss set or removed the lobby's Feast routing policy
+  | 'bridge_proposal_decided' // the workstation owner approved / rejected a bridge proposal
+  | 'bridge_proposal_completed' // the workstation owner reported a bridge proposal's outcome
+  | 'feast_bridge_outcome'; // a Feast DAG node's bridge proposal changed state (fed back into the DAG)
 
 /** One append-only entry in a lobby's event log. */
 export interface LobbyEvent {

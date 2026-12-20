@@ -26,13 +26,25 @@ const SDK_VERSION = '12.0.2';
 const SDK_URL = `https://esm.sh/@concordium/web-sdk@${SDK_VERSION}`;
 const CONNECTORS_URL = `https://esm.sh/@concordium/wallet-connectors@0.9.0-alpha.0?deps=@concordium/web-sdk@${SDK_VERSION}`;
 
+// The LOCAL Panel origin holds the operator session secret, so it is served with a strict CSP
+// (`script-src 'self'`): it never loads script from a CDN. The browser-wallet mint (which needs the
+// Concordium web SDK from esm.sh) therefore runs on the hosted lobby's /panel/ only; locally, use the
+// Identity & Wallet wizard (embedded signing) or mint from your lobby's /panel/.
+function cdnScriptsAllowed() {
+  return typeof window !== 'undefined' && Boolean(window.AGENT_OS_HOSTED);
+}
+const LOCAL_CSP_MINT_ERROR =
+  "In-browser Agent ID minting loads the Concordium web SDK from esm.sh, which the local Panel's strict Content-Security-Policy refuses (it protects the operator session). Mint from your lobby's hosted /panel/, or use the Identity & Wallet wizard (embedded signing).";
+
 let _sdk = null;
 function loadSdk() {
+  if (!cdnScriptsAllowed()) return Promise.reject(new Error(LOCAL_CSP_MINT_ERROR));
   if (!_sdk) _sdk = import(/* @vite-ignore */ SDK_URL).catch((e) => { _sdk = null; throw new Error(`could not load the Concordium SDK: ${e.message || e}`); });
   return _sdk;
 }
 let _connectors = null;
 function loadConnectors() {
+  if (!cdnScriptsAllowed()) return Promise.reject(new Error(LOCAL_CSP_MINT_ERROR));
   if (!_connectors) _connectors = import(/* @vite-ignore */ CONNECTORS_URL).catch((e) => { _connectors = null; throw new Error(`could not load wallet-connectors: ${e.message || e}`); });
   return _connectors;
 }

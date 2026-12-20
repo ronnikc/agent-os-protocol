@@ -132,6 +132,8 @@ struct ValueTokenPattern {
     prefix: &'static str,
     min_body: usize,
     body: fn(char) -> bool,
+    /// Characters that, when immediately preceding `prefix`, mean it does NOT start a token.
+    blocks_prefix: fn(char) -> bool,
 }
 
 fn is_token_body(c: char) -> bool {
@@ -159,6 +161,22 @@ const fn token(prefix: &'static str, min_body: usize, body: fn(char) -> bool) ->
         prefix,
         min_body,
         body,
+        blocks_prefix: is_word_char,
+    }
+}
+
+/// Like [`token`], but only an alphanumeric character blocks the prefix, so `FOO_xai-…` is still
+/// a token start (TS: `(?<![A-Za-z0-9])`). Used for the xAI key shape.
+const fn alnum_bounded_token(
+    prefix: &'static str,
+    min_body: usize,
+    body: fn(char) -> bool,
+) -> ValueTokenPattern {
+    ValueTokenPattern {
+        prefix,
+        min_body,
+        body,
+        blocks_prefix: is_alnum_body,
     }
 }
 
@@ -173,7 +191,8 @@ const SENSITIVE_VALUE_TOKENS: &[ValueTokenPattern] = &[
     token("glpat-", 20, is_token_body),
     token("hf_", 20, is_alnum_body),
     token("npm_", 30, is_alnum_body),
-    token("xai-", 20, is_token_body),
+    // xAI: `xai-` + >= 20 alphanumerics (identical to guardrails.ts, sandbox-env-secrets.ts, byok.ts).
+    alnum_bounded_token("xai-", 20, is_alnum_body),
     token("xoxa-", 10, is_token_body),
     token("xoxb-", 10, is_token_body),
     token("xoxp-", 10, is_token_body),
@@ -208,12 +227,13 @@ fn is_word_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
 }
 
-/// True when `value[idx..]` starts at a token boundary (start of value or after a non-word char).
-fn at_token_boundary(value: &str, idx: usize) -> bool {
+/// True when `value[idx..]` starts at a token boundary: start of value, or the preceding char is
+/// not one that `blocks_prefix` (word chars for most shapes, alphanumerics for `xai-`).
+fn at_token_boundary(value: &str, idx: usize, blocks_prefix: fn(char) -> bool) -> bool {
     value[..idx]
         .chars()
         .next_back()
-        .is_none_or(|prev| !is_word_char(prev))
+        .is_none_or(|prev| !blocks_prefix(prev))
 }
 
 /// Case-insensitive (ASCII) name classifier.
@@ -237,7 +257,7 @@ pub fn is_sensitive_env_name(key: &str) -> bool {
 fn has_token_pattern(value: &str) -> bool {
     SENSITIVE_VALUE_TOKENS.iter().any(|pattern| {
         value.match_indices(pattern.prefix).any(|(idx, prefix)| {
-            at_token_boundary(value, idx)
+            at_token_boundary(value, idx, pattern.blocks_prefix)
                 && value[idx + prefix.len()..]
                     .chars()
                     .take_while(|c| (pattern.body)(*c))
@@ -260,7 +280,7 @@ fn has_private_key_block(value: &str) -> bool {
 fn has_bearer_token(value: &str) -> bool {
     let lower = value.to_ascii_lowercase();
     lower.match_indices("bearer").any(|(idx, word)| {
-        if !at_token_boundary(value, idx) {
+        if !at_token_boundary(value, idx, is_word_char) {
             return false;
         }
         let after = &value[idx + word.len()..];
@@ -543,6 +563,885 @@ pub fn collect_workspace_secret_masks(workspace_root: &str) -> Result<Vec<Secret
     Ok(masks)
 }
 
+pub const SANDBOX_GIT_PROTECTION_REFUSED: &str = "SANDBOX_GIT_PROTECTION_REFUSED";
+
+/// Git config keys whose value is credential material. Mirrors TS `GIT_CONFIG_SECRET_KEYS`
+/// (packages/protocol-core/src/sandbox-git-protection.ts).
+const GIT_CONFIG_SECRET_KEYS: &[&str] = &[
+    "extraheader",
+    "helper",
+    "smtppass",
+    "password",
+    "passwd",
+    "token",
+    "oauthtoken",
+    "accesstoken",
+    "privatetoken",
+];
+
+fn is_url_scheme_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-')
+}
+
+/// `scheme://userinfo@` anywhere in `line` (case-insensitive scheme). Mirrors the TS regex
+/// `/([a-z][a-z0-9+.-]*:\/\/)[^\s/@"'\\\]]+@/i`.
+fn has_url_userinfo(line: &str) -> bool {
+    let chars: Vec<char> = line.chars().collect();
+    let mut i = 0usize;
+    while i + 3 <= chars.len() {
+        if chars[i] == ':' && chars.get(i + 1) == Some(&'/') && chars.get(i + 2) == Some(&'/') {
+            let mut j = i;
+            let mut has_letter = false;
+            while j > 0 && is_url_scheme_char(chars[j - 1]) {
+                j -= 1;
+                if chars[j].is_ascii_alphabetic() {
+                    has_letter = true;
+                }
+            }
+            if has_letter {
+                let mut k = i + 3;
+                let start = k;
+                while k < chars.len()
+                    && !chars[k].is_whitespace()
+                    && !matches!(chars[k], '/' | '@' | '"' | '\'' | '\\' | ']')
+                {
+                    k += 1;
+                }
+                if k > start && chars.get(k) == Some(&'@') {
+                    return true;
+                }
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+/// True when git config text carries credentials: URL userinfo (`https://user:token@host`) or a
+/// secret key (`extraHeader`, `helper`, `smtpPass`, `password`, `token`, …). Shared vectors
+/// `gitConfigCredentialVectors` pin parity with TS `redactGitConfigCredentials`.
+pub fn git_config_has_credentials(text: &str) -> bool {
+    for line in text.split('\n') {
+        let t = line.trim_start();
+        if !t.starts_with('[') {
+            let key: String = t
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
+                .collect();
+            if key.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) {
+                let rest = t[key.len()..].trim_start();
+                if (rest.is_empty() || rest.starts_with('='))
+                    && GIT_CONFIG_SECRET_KEYS.contains(&key.to_ascii_lowercase().as_str())
+                {
+                    return true;
+                }
+            }
+        }
+        if has_url_userinfo(line) {
+            return true;
+        }
+    }
+    false
+}
+
+struct GitConfigEntry {
+    section: String,
+    key: String,
+    value: String,
+}
+
+fn parse_git_config_value(raw: &str) -> String {
+    let mut out = String::new();
+    let mut quoted = false;
+    let mut it = raw.chars();
+    while let Some(c) = it.next() {
+        match c {
+            '\\' => {
+                if let Some(n) = it.next() {
+                    out.push(match n {
+                        'n' => '\n',
+                        't' => '\t',
+                        other => other,
+                    });
+                }
+            }
+            '"' => quoted = !quoted,
+            '#' | ';' if !quoted => break,
+            other => out.push(other),
+        }
+    }
+    out.trim().to_string()
+}
+
+/// Minimal git-config parser (section name lowercased, subsection dropped). Mirrors TS `parseGitConfig`.
+fn parse_git_config(text: &str) -> Vec<GitConfigEntry> {
+    let mut out = Vec::new();
+    let mut section = String::new();
+    let lines: Vec<&str> = text.lines().collect();
+    let mut i = 0usize;
+    while i < lines.len() {
+        let mut line = lines[i].to_string();
+        while line.ends_with('\\') && i + 1 < lines.len() {
+            line.pop();
+            i += 1;
+            line.push_str(lines[i]);
+        }
+        i += 1;
+        let mut t = line.trim().to_string();
+        if t.is_empty() || t.starts_with('#') || t.starts_with(';') {
+            continue;
+        }
+        if t.starts_with('[') {
+            let Some(end) = t.find(']') else { continue };
+            let head = t[1..end].trim();
+            let name: String = head
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-')
+                .collect();
+            section = name.split('.').next().unwrap_or("").to_ascii_lowercase();
+            t = t[end + 1..].trim().to_string();
+            if t.is_empty() {
+                continue;
+            }
+        }
+        let key: String = t
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
+            .collect();
+        if key.is_empty() || section.is_empty() || !key.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) {
+            continue;
+        }
+        let rest = t[key.len()..].trim_start();
+        let value = if let Some(v) = rest.strip_prefix('=') {
+            parse_git_config_value(v)
+        } else if rest.is_empty() {
+            "true".to_string()
+        } else {
+            continue;
+        };
+        out.push(GitConfigEntry {
+            section: section.clone(),
+            key: key.to_ascii_lowercase(),
+            value,
+        });
+    }
+    out
+}
+
+/// Config keys git runs as a command (first token is a program path). Mirrors TS `isCommandKey`.
+fn is_git_command_key(e: &GitConfigEntry) -> bool {
+    match (e.section.as_str(), e.key.as_str()) {
+        ("core", "fsmonitor" | "sshcommand" | "pager" | "editor" | "askpass") => true,
+        ("sequence", "editor") | ("diff", "external" | "command" | "textconv") => true,
+        ("gpg", "program") | ("uploadpack", "packobjectshook") | ("credential", "helper") => true,
+        ("filter", "clean" | "smudge" | "process") | ("merge", "driver") => true,
+        ("pager", _) => true,
+        ("alias", _) => e.value.starts_with('!'),
+        _ => false,
+    }
+}
+
+fn first_command_token(value: &str) -> Option<String> {
+    let v = value.trim();
+    let v = v.strip_prefix('!').unwrap_or(v).trim();
+    if v.is_empty() {
+        return None;
+    }
+    if let Some(q) = v.chars().next().filter(|c| *c == '"' || *c == '\'') {
+        let rest = &v[1..];
+        return rest.find(q).filter(|&e| e > 0).map(|e| rest[..e].to_string());
+    }
+    v.split_whitespace().next().map(String::from)
+}
+
+/// Git metadata protection inside a writable agent-runtime workspace (mirrors TS
+/// `planWorkspaceGitProtection` in `metadata` mode, as used by `@agent-os/adapters`
+/// `resolveOsSandboxExecution`). Commits keep working — objects, refs, the index, `HEAD`, logs,
+/// `packed-refs`, `COMMIT_EDITMSG`, `ORIG_HEAD` stay writable — while what the HOST executes or is
+/// redirected by is read-only: `config`, `config.worktree`, `commondir`, `gitdir`, `hooks/`,
+/// `info/` of every in-root git dir (top level, nested repos, `.git/modules/**`,
+/// `.git/worktrees/*`), gitfiles, `.husky` / `.githooks`, `core.hooksPath`, in-root programs
+/// config runs (`core.fsmonitor`, `filter.*.clean`, …) and in-root `include.path` configs. Each
+/// git dir, and every dir between a `.git` and a submodule / worktree git dir inside it, is
+/// `pinned` (bound onto itself) so it cannot be renamed and replaced. Submodule gitfiles are found
+/// through the gitlinks of every protected index, at any depth. A git dir whose metadata is
+/// symlinked is read-only as a whole. Credential-bearing configs inside the workspace are MASKED
+/// here (the Rust planner has no redacted-copy file to bind). A `.git` symlink, or a hook/program
+/// path that does not exist yet but would be created inside the workspace, refuses the plan. New
+/// nested repositories (and a gitlink to them in the writable index) or a new `commondir` cannot be
+/// refused by a mount namespace: [`audit_workspace_git_after_run`] quarantines them after the run.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitProtectionPlan {
+    pub read_only: Vec<String>,
+    pub masked_configs: Vec<String>,
+    pub external_git_dirs: Vec<String>,
+    /// Bound read-write onto themselves (before `read_only`, parents first).
+    pub pinned_dirs: Vec<String>,
+    /// Every `.git` entry protected (the post-run audit treats any other as new).
+    pub git_entries: Vec<String>,
+    /// In-root git dirs: (git dir, worktree top when known, read-only as a whole).
+    pub repos: Vec<(String, Option<String>, bool)>,
+}
+
+const GIT_DIR_METADATA_FILES: &[&str] = &["config", "config.worktree", "commondir", "gitdir"];
+const GIT_DIR_METADATA_DIRS: &[&str] = &["hooks", "info"];
+const MAX_GITLINKS_PER_INDEX: usize = 1024;
+/// Suffix given to quarantined git metadata (`.git.agent-os-quarantined-<ms>`).
+pub const SANDBOX_GIT_QUARANTINE_SUFFIX: &str = ".agent-os-quarantined";
+
+struct GitPlanner {
+    canonical_root: PathBuf,
+    root: PathBuf,
+    home: Option<PathBuf>,
+    read_only: Vec<PathBuf>,
+    masked_configs: Vec<PathBuf>,
+    external: Vec<PathBuf>,
+    pinned: Vec<PathBuf>,
+    repos: Vec<(PathBuf, Option<PathBuf>, bool)>,
+    seen_configs: Vec<PathBuf>,
+    seen_git_dirs: Vec<PathBuf>,
+    refusal: Option<String>,
+}
+
+impl GitPlanner {
+    fn in_root(&self, real: &Path) -> bool {
+        real.starts_with(&self.canonical_root)
+    }
+
+    fn to_root_path(&self, real: &Path) -> PathBuf {
+        match real.strip_prefix(&self.canonical_root) {
+            Ok(rel) => self.root.join(rel),
+            Err(_) => real.to_path_buf(),
+        }
+    }
+
+    fn add_read_only(&mut self, p: &Path) -> bool {
+        let Ok(real) = std::fs::canonicalize(p) else {
+            return false;
+        };
+        if !self.in_root(&real) || real == self.canonical_root {
+            return false;
+        }
+        let mapped = self.to_root_path(&real);
+        if !self.read_only.contains(&mapped) {
+            self.read_only.push(mapped);
+        }
+        true
+    }
+
+    fn pin(&mut self, real: &Path) {
+        if !self.in_root(real) || real == self.canonical_root {
+            return;
+        }
+        let mapped = self.to_root_path(real);
+        if !self.pinned.contains(&mapped) {
+            self.pinned.push(mapped);
+        }
+    }
+
+    fn expand_home(&self, p: &str) -> PathBuf {
+        match (p.strip_prefix("~/"), &self.home) {
+            (Some(rest), Some(home)) => home.join(rest),
+            _ => PathBuf::from(p),
+        }
+    }
+
+    fn protect_executed_path(&mut self, p: &Path, what: &str) {
+        if self.add_read_only(p) {
+            return;
+        }
+        if let Ok(real) = std::fs::canonicalize(p) {
+            if real == self.canonical_root && self.refusal.is_none() {
+                self.refusal = Some(format!(
+                    "{what} resolves to the workspace root itself; any sandboxed command could plant it"
+                ));
+            }
+            return;
+        }
+        let mut cur = p.to_path_buf();
+        while let Some(parent) = cur.parent().map(Path::to_path_buf) {
+            if let Ok(real) = std::fs::canonicalize(&parent) {
+                if self.in_root(&real) && self.refusal.is_none() {
+                    self.refusal = Some(format!(
+                        "{what} ({}) does not exist yet but would be created inside the workspace, where a sandboxed command could plant it",
+                        p.display()
+                    ));
+                }
+                return;
+            }
+            cur = parent;
+        }
+    }
+
+    fn protect_config_targets(&mut self, entries: &[GitConfigEntry], worktree_top: &Path) {
+        for e in entries {
+            if e.section == "core" && e.key == "hookspath" {
+                let p = self.expand_home(&e.value);
+                let target = if p.is_absolute() { p } else { worktree_top.join(p) };
+                self.protect_executed_path(&target, "core.hooksPath");
+                continue;
+            }
+            if !is_git_command_key(e) {
+                continue;
+            }
+            let Some(tok) = first_command_token(&e.value) else {
+                continue;
+            };
+            let p = self.expand_home(&tok);
+            if !p.is_absolute() && !tok.contains('/') && !tok.contains('\\') {
+                continue; // bare names are looked up on PATH
+            }
+            let target = if p.is_absolute() { p } else { worktree_top.join(p) };
+            let what = format!("git config {}.{}", e.section, e.key);
+            self.protect_executed_path(&target, &what);
+        }
+    }
+
+    fn visit_config(&mut self, config: &Path, worktree_top: &Path, depth: usize) {
+        if depth > 5 {
+            return;
+        }
+        let Ok(real) = std::fs::canonicalize(config) else {
+            return;
+        };
+        if self.seen_configs.contains(&real) {
+            return;
+        }
+        self.seen_configs.push(real.clone());
+        let Ok(text) = std::fs::read_to_string(&real) else {
+            return;
+        };
+        if self.in_root(&real) {
+            self.add_read_only(&real);
+            if git_config_has_credentials(&text) {
+                let mapped = self.to_root_path(&real);
+                if !self.masked_configs.contains(&mapped) {
+                    self.masked_configs.push(mapped);
+                }
+            }
+        }
+        let entries = parse_git_config(&text);
+        self.protect_config_targets(&entries, worktree_top);
+        for e in &entries {
+            if (e.section == "include" || e.section == "includeif") && e.key == "path" && !e.value.is_empty() {
+                let p = self.expand_home(&e.value);
+                let next = if p.is_absolute() {
+                    p
+                } else {
+                    real.parent().unwrap_or(Path::new("/")).join(p)
+                };
+                self.visit_config(&next, worktree_top, depth + 1);
+            }
+        }
+    }
+
+    fn protect_link_targets(&mut self, dir: &Path, only: Option<&[&str]>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten().take(256) {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if only.is_some_and(|o| !o.contains(&name.as_str())) {
+                continue;
+            }
+            if entry.file_type().map(|t| t.is_symlink()).unwrap_or(false) {
+                self.add_read_only(&entry.path());
+            }
+        }
+    }
+
+    /// One in-root git dir: pin it (and the dirs between its `.git` and itself), bind its
+    /// metadata read-only, create missing `hooks/` / `info/` so they can be bound.
+    fn protect_git_dir_metadata(&mut self, real: &Path, worktree: Option<PathBuf>) {
+        let names: Vec<&str> = GIT_DIR_METADATA_FILES.iter().chain(GIT_DIR_METADATA_DIRS).copied().collect();
+        let is_link = |n: &str| {
+            std::fs::symlink_metadata(real.join(n))
+                .map(|m| m.file_type().is_symlink())
+                .unwrap_or(false)
+        };
+        let mapped = self.to_root_path(real);
+        if names.iter().any(|n| is_link(n)) {
+            // A link inside a writable dir can be replaced: read-only as a whole.
+            self.add_read_only(real);
+            self.repos.push((mapped, worktree, true));
+            self.protect_link_targets(real, Some(&names));
+            return;
+        }
+        if let Ok(rel) = real.strip_prefix(&self.canonical_root) {
+            let segs: Vec<_> = rel.components().map(|c| c.as_os_str().to_os_string()).collect();
+            if let Some(first) = segs.iter().position(|s| s == ".git") {
+                let mut cur = self.canonical_root.clone();
+                for (j, s) in segs.iter().enumerate() {
+                    cur.push(s);
+                    if j >= first && j + 1 < segs.len() {
+                        self.pin(&cur.clone());
+                    }
+                }
+            }
+        }
+        self.pin(real);
+        for d in GIT_DIR_METADATA_DIRS {
+            let p = real.join(d);
+            if std::fs::symlink_metadata(&p).is_err() {
+                let _ = std::fs::create_dir(&p); // else left to the post-run audit
+            }
+            self.add_read_only(&p);
+        }
+        for f in GIT_DIR_METADATA_FILES {
+            self.add_read_only(&real.join(f));
+        }
+        self.repos.push((mapped, worktree, false));
+    }
+
+    fn worktree_top_of(git_dir: &Path) -> Option<PathBuf> {
+        let cfg = std::fs::read_to_string(git_dir.join("config")).unwrap_or_default();
+        if let Some(wt) = parse_git_config(&cfg)
+            .into_iter()
+            .find(|e| e.section == "core" && e.key == "worktree" && !e.value.is_empty())
+        {
+            return std::fs::canonicalize(git_dir.join(wt.value)).ok();
+        }
+        let back = std::fs::read_to_string(git_dir.join("gitdir")).ok()?;
+        let back = back.trim();
+        if back.is_empty() {
+            return None;
+        }
+        std::fs::canonicalize(git_dir.join(back)).ok()?.parent().map(Path::to_path_buf)
+    }
+
+    fn walk_modules(&mut self, dir: &Path, worktree_top: &Path, d: usize) {
+        if d > 4 {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let names: Vec<String> = entries
+            .flatten()
+            .take(256)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        if d > 0 && names.iter().any(|n| n == "HEAD") && names.iter().any(|n| n == "config") {
+            let own = Self::worktree_top_of(dir);
+            self.visit_git_dir(dir, worktree_top, 1, own);
+            self.walk_modules(&dir.join("modules"), worktree_top, d + 1);
+            return;
+        }
+        for n in names {
+            let p = dir.join(&n);
+            if n == "config" || n == "config.worktree" {
+                self.visit_config(&p, worktree_top, 0);
+            } else if p.is_dir() && !["objects", "refs", "logs", "lfs", "hooks", "info"].contains(&n.as_str()) {
+                self.walk_modules(&p, worktree_top, d + 1);
+            }
+        }
+    }
+
+    fn visit_git_dir(&mut self, git_dir: &Path, worktree_top: &Path, depth: usize, own: Option<PathBuf>) {
+        let Ok(real) = std::fs::canonicalize(git_dir) else {
+            return;
+        };
+        if self.seen_git_dirs.contains(&real) {
+            return;
+        }
+        self.seen_git_dirs.push(real.clone());
+        if self.in_root(&real) {
+            let own = own.map(|o| std::fs::canonicalize(&o).unwrap_or(o)).map(|o| self.to_root_path(&o));
+            self.protect_git_dir_metadata(&real, own);
+        } else if !self.external.contains(&real) {
+            self.external.push(real.clone());
+        }
+        for name in ["config", "config.worktree"] {
+            self.visit_config(&real.join(name), worktree_top, 0);
+        }
+        self.protect_link_targets(&real.join("hooks"), None);
+        if depth == 0 {
+            if let Ok(common) = std::fs::read_to_string(real.join("commondir")) {
+                let common = common.trim();
+                if !common.is_empty() {
+                    let p = Path::new(common);
+                    let next = if p.is_absolute() { p.to_path_buf() } else { real.join(p) };
+                    self.visit_git_dir(&next, worktree_top, 1, None);
+                }
+            }
+            if self.in_root(&real) {
+                self.walk_modules(&real.join("modules"), worktree_top, 0);
+                self.walk_modules(&real.join("worktrees"), worktree_top, 0);
+            }
+        }
+    }
+}
+
+/// Object hash width of a repository (`extensions.objectFormat = sha256` → 32 bytes).
+fn git_hash_bytes(git_dir: &Path) -> usize {
+    let mut cfgs = vec![git_dir.join("config")];
+    if let Ok(common) = std::fs::read_to_string(git_dir.join("commondir")) {
+        cfgs.push(git_dir.join(common.trim()).join("config"));
+    }
+    for c in cfgs {
+        let text = std::fs::read_to_string(c).unwrap_or_default();
+        if let Some(e) = parse_git_config(&text)
+            .into_iter()
+            .find(|e| e.section == "extensions" && e.key == "objectformat")
+        {
+            return if e.value.eq_ignore_ascii_case("sha256") { 32 } else { 20 };
+        }
+    }
+    20
+}
+
+fn parse_git_index_gitlinks(buf: &[u8], hb: usize) -> Option<(Vec<String>, Option<String>)> {
+    if buf.len() < 12 + hb || &buf[0..4] != b"DIRC" {
+        return None;
+    }
+    let be32 = |o: usize| -> Option<u32> { buf.get(o..o + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]])) };
+    let version = be32(4)?;
+    if !(2..=4).contains(&version) {
+        return None;
+    }
+    let count = be32(8)? as usize;
+    let end = buf.len() - hb;
+    let mut links = Vec::new();
+    let mut off = 12usize;
+    let mut prev: Vec<u8> = Vec::new();
+    for _ in 0..count {
+        let fixed = 40 + hb + 2;
+        if off + fixed > end {
+            return None;
+        }
+        let mode = be32(off + 24)?;
+        let flags = u16::from_be_bytes([buf[off + 40 + hb], buf[off + 41 + hb]]);
+        let extended = version >= 3 && flags & 0x4000 != 0;
+        let head = fixed + if extended { 2 } else { 0 };
+        let mut name_start = off + head;
+        let name: Vec<u8>;
+        if version == 4 {
+            let mut c = *buf.get(name_start)?;
+            name_start += 1;
+            let mut strip = (c & 127) as usize;
+            while c & 128 != 0 {
+                c = *buf.get(name_start)?;
+                name_start += 1;
+                strip = ((strip + 1) << 7) + (c & 127) as usize;
+            }
+            let nul = name_start + buf.get(name_start..end)?.iter().position(|b| *b == 0)?;
+            if strip > prev.len() {
+                return None;
+            }
+            let mut n = prev[..prev.len() - strip].to_vec();
+            n.extend_from_slice(&buf[name_start..nul]);
+            name = n;
+            off = nul + 1;
+        } else {
+            let nul = name_start + buf.get(name_start..end)?.iter().position(|b| *b == 0)?;
+            name = buf[name_start..nul].to_vec();
+            off += (head + name.len() + 8) & !7;
+        }
+        if mode & 0o170000 == 0o160000 {
+            links.push(String::from_utf8_lossy(&name).into_owned());
+        }
+        prev = name;
+    }
+    let mut shared = None;
+    while off + 8 <= end {
+        let size = be32(off + 4)? as usize;
+        if &buf[off..off + 4] == b"link" && size >= hb {
+            let h = buf.get(off + 8..off + 8 + hb)?;
+            if h.iter().any(|b| *b != 0) {
+                shared = Some(h.iter().map(|b| format!("{b:02x}")).collect::<String>());
+            }
+        }
+        off += 8 + size;
+    }
+    Some((links, shared))
+}
+
+/// Paths of the gitlink (submodule, mode 160000) entries of a git index (versions 2-4, split
+/// index included). `None` when the file is missing or cannot be parsed.
+pub fn read_git_index_gitlinks(index: &Path, hash_bytes: usize) -> Option<Vec<String>> {
+    let meta = std::fs::metadata(index).ok()?;
+    if !meta.is_file() || meta.len() > 256 * 1024 * 1024 {
+        return None;
+    }
+    let buf = std::fs::read(index).ok()?;
+    let (mut links, shared) = parse_git_index_gitlinks(&buf, hash_bytes)?;
+    if let Some(h) = shared {
+        let base = read_git_index_gitlinks(&index.with_file_name(format!("sharedindex.{h}")), hash_bytes)?;
+        for l in base {
+            if !links.contains(&l) {
+                links.push(l);
+            }
+        }
+    }
+    Some(links)
+}
+
+/// `.git` entries (top level and nested, up to the secret-scan depth, skipping dependency dirs).
+/// Host path of the `.git` entry of a gitlink named `link` in an index whose worktree is
+/// `worktree`. Index paths always use `/`; each component is joined separately so the result uses
+/// the platform separator and compares equal to scanned paths. The index is writable inside the
+/// sandbox, so a name that could leave the worktree (`..`, `.`, empty, a `\`, a drive `:` or NUL)
+/// is refused rather than joined.
+fn gitlink_git_entry(worktree: &Path, link: &str) -> Option<PathBuf> {
+    let mut out = worktree.to_path_buf();
+    for part in link.split('/') {
+        if part.is_empty() || part == "." || part == ".." || part.contains(['\\', ':', '\0']) {
+            return None;
+        }
+        out.push(part);
+    }
+    Some(out.join(".git"))
+}
+
+fn scan_git_entries(canonical_root: &Path, workspace_root: &str) -> Result<Vec<PathBuf>, String> {
+    let mut git_entries: Vec<PathBuf> = Vec::new();
+    let mut queue: Vec<(PathBuf, usize)> = vec![(PathBuf::new(), 0)];
+    let mut visited = 0usize;
+    while let Some((rel_dir, depth)) = queue.pop() {
+        visited += 1;
+        if visited > SECRET_MASK_MAX_DIRS {
+            return Err(format!(
+                "{SANDBOX_GIT_PROTECTION_REFUSED}: git metadata scan exceeded {SECRET_MASK_MAX_DIRS} directories under {workspace_root}"
+            ));
+        }
+        let Ok(entries) = std::fs::read_dir(canonical_root.join(&rel_dir)) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if name == ".git" {
+                git_entries.push(rel_dir.join(&name));
+                continue;
+            }
+            if file_type.is_dir()
+                && depth < SECRET_MASK_MAX_DEPTH
+                && !SECRET_MASK_SKIP_DIRS.contains(&name.as_str())
+            {
+                queue.push((rel_dir.join(&name), depth + 1));
+            }
+        }
+    }
+    Ok(git_entries)
+}
+
+/// Plans the protection described on [`GitProtectionPlan`]. Fails closed with
+/// `SANDBOX_GIT_PROTECTION_REFUSED`.
+pub fn collect_workspace_git_protection(workspace_root: &str) -> Result<GitProtectionPlan, String> {
+    let root = PathBuf::from(workspace_root);
+    let canonical_root = std::fs::canonicalize(&root)
+        .map_err(|e| format!("sandbox workspace root {workspace_root} is not readable: {e}"))?;
+    if canonical_root.components().any(|c| c.as_os_str() == ".git") {
+        return Err(format!(
+            "{SANDBOX_GIT_PROTECTION_REFUSED}: the workspace root lies inside a .git directory"
+        ));
+    }
+    let git_entries = scan_git_entries(&canonical_root, workspace_root)?;
+
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let mut planner = GitPlanner {
+        canonical_root: canonical_root.clone(),
+        root: root.clone(),
+        home: home.clone(),
+        read_only: Vec::new(),
+        masked_configs: Vec::new(),
+        external: Vec::new(),
+        pinned: Vec::new(),
+        repos: Vec::new(),
+        seen_configs: Vec::new(),
+        seen_git_dirs: Vec::new(),
+        refusal: None,
+    };
+    let mut global_entries = Vec::new();
+    if let Some(home) = &home {
+        let xdg = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".config"));
+        for g in [home.join(".gitconfig"), xdg.join("git").join("config"), PathBuf::from("/etc/gitconfig")] {
+            if let Ok(text) = std::fs::read_to_string(g) {
+                global_entries.extend(parse_git_config(&text));
+            }
+        }
+    }
+
+    // Host paths (under the canonical root) of the `.git` entries to protect; gitlinks of every
+    // protected index are appended as they are found.
+    let mut queue: Vec<PathBuf> = Vec::new();
+    for rel in std::iter::once(PathBuf::from(".git")).chain(git_entries) {
+        let host = canonical_root.join(rel);
+        if !queue.contains(&host) {
+            queue.push(host);
+        }
+    }
+    let mut protected_entries: Vec<PathBuf> = Vec::new();
+    let mut i = 0usize;
+    loop {
+        if i == queue.len() {
+            let mut added = false;
+            for (git_dir, worktree, _) in planner.repos.clone() {
+                let Some(worktree) = worktree else { continue };
+                let host_git = canonical_root.join(git_dir.strip_prefix(&root).unwrap_or(&git_dir));
+                let host_wt = canonical_root.join(worktree.strip_prefix(&root).unwrap_or(&worktree));
+                let links = read_git_index_gitlinks(&host_git.join("index"), git_hash_bytes(&host_git)).unwrap_or_default();
+                for l in links.into_iter().take(MAX_GITLINKS_PER_INDEX) {
+                    let Some(entry) = gitlink_git_entry(&host_wt, &l) else { continue };
+                    if entry.starts_with(&canonical_root) && !queue.contains(&entry) {
+                        queue.push(entry);
+                        added = true;
+                    }
+                }
+            }
+            if !added {
+                break;
+            }
+        }
+        let host = queue[i].clone();
+        i += 1;
+        let worktree_top = host.parent().unwrap_or(&canonical_root).to_path_buf();
+        let Ok(meta) = std::fs::symlink_metadata(&host) else {
+            continue;
+        };
+        let shown = root.join(host.strip_prefix(&canonical_root).unwrap_or(&host));
+        if meta.file_type().is_symlink() {
+            return Err(format!(
+                "{SANDBOX_GIT_PROTECTION_REFUSED}: '{}' is a symlink that could be swapped for a planted repository",
+                shown.display()
+            ));
+        }
+        if meta.is_dir() {
+            protected_entries.push(shown);
+            planner.visit_git_dir(&host, &worktree_top, 0, Some(worktree_top.clone()));
+        } else if meta.is_file() {
+            protected_entries.push(shown);
+            planner.add_read_only(&host);
+            let text = std::fs::read_to_string(&host).unwrap_or_default();
+            if let Some(line) = text.lines().find_map(|l| l.trim().strip_prefix("gitdir:")) {
+                let p = Path::new(line.trim());
+                let target = if p.is_absolute() { p.to_path_buf() } else { worktree_top.join(p) };
+                planner.visit_git_dir(&target, &worktree_top, 0, Some(worktree_top.clone()));
+            }
+        }
+        for d in [".husky", ".githooks"] {
+            planner.add_read_only(&worktree_top.join(d));
+        }
+        planner.protect_config_targets(&global_entries, &worktree_top);
+    }
+    if let Some(why) = planner.refusal {
+        return Err(format!("{SANDBOX_GIT_PROTECTION_REFUSED}: {why}"));
+    }
+    if planner.read_only.len() + planner.pinned.len() > 512 {
+        return Err(format!(
+            "{SANDBOX_GIT_PROTECTION_REFUSED}: more than 512 git paths need protection; refusing rather than protecting only some"
+        ));
+    }
+    let mut read_only = planner.read_only.clone();
+    read_only.sort_by_key(|p| p.as_os_str().len());
+    let dirs: Vec<PathBuf> = read_only.iter().filter(|p| p.is_dir()).cloned().collect();
+    read_only.retain(|p| !dirs.iter().any(|d| d != p && p.starts_with(d)));
+    let mut pinned = planner.pinned.clone();
+    pinned.sort_by_key(|p| p.as_os_str().len());
+    pinned.retain(|p| !dirs.iter().any(|d| p.starts_with(d)));
+    let s = |v: &[PathBuf]| v.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>();
+    Ok(GitProtectionPlan {
+        read_only: s(&read_only),
+        masked_configs: s(&planner.masked_configs),
+        external_git_dirs: s(&planner.external),
+        pinned_dirs: s(&pinned),
+        git_entries: s(&protected_entries),
+        repos: planner
+            .repos
+            .iter()
+            .map(|(g, w, whole)| (g.to_string_lossy().into_owned(), w.as_ref().map(|w| w.to_string_lossy().into_owned()), *whole))
+            .collect(),
+    })
+}
+
+/// Post-run audit of a [`GitProtectionPlan`] (mirrors TS `auditWorkspaceGitAfterRun`): renames,
+/// out of git's reach, every `.git` the plan did not protect (bounded scan + gitlinks of every
+/// protected index) and any new `commondir` / `config.worktree` / `gitdir` / `hooks` / `info` in a
+/// protected git dir. Returns the quarantined paths; errors name what could not be moved.
+pub fn audit_workspace_git_after_run(
+    workspace_root: &str,
+    plan: &GitProtectionPlan,
+) -> Result<Vec<String>, String> {
+    let root = PathBuf::from(workspace_root);
+    let canonical_root = std::fs::canonicalize(&root).map_err(|e| e.to_string())?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let mut quarantined = Vec::new();
+    let mut problems = Vec::new();
+    let mut quarantine = |p: &Path| {
+        let mut moved = p.as_os_str().to_os_string();
+        moved.push(format!("{SANDBOX_GIT_QUARANTINE_SUFFIX}-{stamp}"));
+        match std::fs::rename(p, &moved) {
+            Ok(()) => quarantined.push(p.to_string_lossy().into_owned()),
+            Err(e) => problems.push(format!("could not quarantine {}: {e}", p.display())),
+        }
+    };
+    let exists = |p: &Path| std::fs::symlink_metadata(p).is_ok();
+    let mut candidates: Vec<PathBuf> = scan_git_entries(&canonical_root, workspace_root)?
+        .into_iter()
+        .map(|rel| root.join(rel))
+        .collect();
+    for (git_dir, worktree, _) in &plan.repos {
+        let Some(worktree) = worktree else { continue };
+        let gd = Path::new(git_dir);
+        if let Some(links) = read_git_index_gitlinks(&gd.join("index"), git_hash_bytes(gd)) {
+            for l in links.into_iter().take(MAX_GITLINKS_PER_INDEX) {
+                if let Some(entry) = gitlink_git_entry(Path::new(worktree), &l) {
+                    candidates.push(entry);
+                }
+            }
+        }
+    }
+    for c in candidates {
+        // Compare as paths, not strings: Windows accepts either separator.
+        if !plan.git_entries.iter().any(|e| Path::new(e) == c) && exists(&c) {
+            quarantine(&c);
+        }
+    }
+    let protected = |p: &Path| {
+        plan.read_only
+            .iter()
+            .any(|r| p == Path::new(r) || (Path::new(r).is_dir() && p.starts_with(r)))
+    };
+    for (git_dir, _, whole) in &plan.repos {
+        if *whole {
+            continue;
+        }
+        for n in GIT_DIR_METADATA_FILES.iter().chain(GIT_DIR_METADATA_DIRS) {
+            let p = Path::new(git_dir).join(n);
+            if !protected(&p) && exists(&p) {
+                quarantine(&p);
+            }
+        }
+    }
+    if problems.is_empty() {
+        Ok(quarantined)
+    } else {
+        Err(problems.join("; "))
+    }
+}
+
+/// Seatbelt `(deny file-write* (regex #"…"))` patterns (same strings as TS
+/// `seatbeltGitMetadataDenyWriteRegexes`): no new / renamed `.git` anywhere, no writes to any git
+/// dir's config, commondir, gitdir, hooks/ or info/, nor under `.husky` / `.githooks`.
+pub fn seatbelt_git_metadata_deny_write_regexes(workspace_root: &str) -> Vec<String> {
+    let r = escape_seatbelt_regex_literal(workspace_root.replace('\\', "/").trim_end_matches('/'));
+    let git_dir = format!("^{r}(/.*)?/\\.git(/(modules|worktrees)/.+)?");
+    vec![
+        format!("^{r}(/.*)?/\\.git$"),
+        format!("{git_dir}/(config|config\\.worktree|commondir|gitdir)$"),
+        format!("{git_dir}/(hooks|info)(/.*)?$"),
+        format!("^{r}(/.*)?/\\.(husky|githooks)(/.*)?$"),
+    ]
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SandboxNetworkMode {
@@ -566,6 +1465,12 @@ pub struct LinuxBwrapPlan {
     /// The child can reach the network without going through the proxy.
     pub unrestricted_egress: bool,
     pub masked_paths: Vec<String>,
+    /// Git metadata re-bound read-only over the writable workspace.
+    pub read_only_paths: Vec<String>,
+    /// Git dirs re-bound read-write onto themselves (cannot be renamed / replaced).
+    pub pinned_dirs: Vec<String>,
+    /// The git plan, for [`audit_workspace_git_after_run`] once the child has exited.
+    pub git_plan: GitProtectionPlan,
 }
 
 #[derive(Debug, Clone)]
@@ -590,6 +1495,270 @@ fn validate_sandbox_abs_path(label: &str, path: &str) -> Result<(), String> {
         .any(|c| matches!(c, std::path::Component::ParentDir))
     {
         return Err(format!("sandbox {label} must not contain '..'"));
+    }
+    Ok(())
+}
+
+pub const SANDBOX_WINDOWS_SECRET_PATH_BLOCKED: &str = "SANDBOX_WINDOWS_SECRET_PATH_BLOCKED";
+
+/// Names the Windows argv/cwd guard treats as secrets. Identical to the TS
+/// `SANDBOX_DENIED_SENSITIVE_NAMES` (packages/protocol-core/src/sandbox-secret-files.ts).
+pub const WINDOWS_GUARD_DENIED_NAMES: &[&str] = &[
+    ".ssh",
+    ".aws",
+    ".gnupg",
+    ".kube",
+    ".docker",
+    ".ccd-wallet",
+    "local-wallet.vault.json",
+    ".vault-device-key",
+    ".npmrc",
+    ".netrc",
+    ".git-credentials",
+    ".pypirc",
+];
+
+/// Argument piece delimiters (`--env-file=.env`, `if=.env`, `@.env`, `HEAD:.env`, `/f:.env`,
+/// `C:.env`, `.env::$DATA`, `a,.env`, `a;.env`). Mirrors TS `WINDOWS_SECRET_ARG_DELIMITERS`.
+pub const WINDOWS_SECRET_ARG_DELIMITERS: &[char] = &['=', '@', ':', ',', ';'];
+
+const WINDOWS_WILDCARD_CHARS: &[char] = &['*', '?', '<', '>', '"'];
+const WINDOWS_ENV_PROBE_NAMES: &[&str] = &[
+    ".env",
+    ".env.local",
+    ".env.production",
+    ".env.development",
+    ".env.test",
+    ".env.x",
+];
+
+fn windows_wildcard_probe_names() -> Vec<String> {
+    WINDOWS_GUARD_DENIED_NAMES
+        .iter()
+        .map(|n| n.to_lowercase())
+        .chain(WINDOWS_ENV_PROBE_NAMES.iter().map(|n| n.to_string()))
+        .collect()
+}
+
+/// 8.3 short-name bases of a secret name (mirrors TS `shortNameBaseVariants`): leading dots
+/// dropped, the base before the LAST dot with inner dots/whitespace removed, plus the
+/// all-dots-removed form; and the first 3 extension characters.
+fn short_name_base_variants(name: &str) -> (Vec<String>, String) {
+    let n = name.trim_start_matches('.');
+    let last_dot = n.rfind('.').filter(|&i| i > 0);
+    let strip = |s: &str| -> String { s.chars().filter(|c| *c != '.' && !c.is_whitespace()).collect() };
+    let base = strip(match last_dot {
+        Some(i) => &n[..i],
+        None => n,
+    });
+    let flat = strip(n);
+    let mut bases: Vec<String> = Vec::new();
+    for b in [base, flat] {
+        if !b.is_empty() && !bases.contains(&b) {
+            bases.push(b);
+        }
+    }
+    let ext = match last_dot {
+        Some(i) => n[i + 1..].chars().take(3).collect(),
+        None => String::new(),
+    };
+    (bases, ext)
+}
+
+fn short_name_secret_bases() -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for probe in windows_wildcard_probe_names() {
+        for b in short_name_base_variants(&probe).0 {
+            if !out.contains(&b) {
+                out.push(b);
+            }
+        }
+    }
+    out
+}
+
+/// Concrete short names (`env~1` … `env~9`, `env~1.loc`) a wildcard segment is matched against.
+fn short_name_wildcard_candidates() -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for probe in windows_wildcard_probe_names() {
+        let (bases, ext) = short_name_base_variants(&probe);
+        for b in bases {
+            let b6: String = b.chars().take(6).collect();
+            for i in 1..=9 {
+                out.push(format!("{b6}~{i}"));
+                if !ext.is_empty() {
+                    out.push(format!("{b6}~{i}.{ext}"));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Exact (wildcard-free) 8.3 short name of a secret: a NON-EMPTY stem equal to the first
+/// `min(7 - digits, len)` base characters, or the 2-char + 4-hex hash form. Mirrors TS
+/// `isSecretShortName` (`@~1`, `HEAD~1`, `local~1`, `e~2` are not secrets).
+fn is_secret_short_name(seg: &str) -> bool {
+    let Some(t) = seg.find('~') else {
+        return false;
+    };
+    let stem_raw = &seg[..t];
+    if stem_raw.is_empty() {
+        return false;
+    }
+    let rest = &seg[t + 1..];
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if digits.is_empty() || digits.len() > 6 {
+        return false;
+    }
+    let after = &rest[digits.len()..];
+    if !(after.is_empty() || (after.starts_with('.') && !after[1..].contains('.'))) {
+        return false;
+    }
+    let stem: String = stem_raw
+        .trim_start_matches('.')
+        .chars()
+        .filter(|c| *c != '.' && !c.is_whitespace())
+        .collect();
+    if stem.is_empty() {
+        return false;
+    }
+    let max_base = 7usize.saturating_sub(digits.len()).max(1);
+    for b in short_name_secret_bases() {
+        let len = b.chars().count();
+        let prefix: String = b.chars().take(max_base.min(len)).collect();
+        if stem == prefix {
+            return true;
+        }
+        let head: String = b.chars().take(2).collect();
+        let head_len = head.chars().count();
+        if stem.chars().count() == head_len + 4
+            && stem.starts_with(&head)
+            && stem
+                .chars()
+                .skip(head_len)
+                .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Wildcard match: `*`, `<`, `"` match any run; `?`, `>` match one char. Mirrors TS
+/// `windowsWildcardMatches`.
+pub fn windows_wildcard_matches(pattern: &str, name: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let n: Vec<char> = name.chars().collect();
+    let is_star = |c: char| c == '*' || c == '<' || c == '"';
+    let (mut pi, mut ni) = (0usize, 0usize);
+    let mut star_p: Option<usize> = None;
+    let mut star_n = 0usize;
+    while ni < n.len() {
+        if pi < p.len()
+            && (p[pi] == '?' || p[pi] == '>' || (!WINDOWS_WILDCARD_CHARS.contains(&p[pi]) && p[pi] == n[ni]))
+        {
+            pi += 1;
+            ni += 1;
+        } else if pi < p.len() && is_star(p[pi]) {
+            star_p = Some(pi);
+            pi += 1;
+            star_n = ni;
+        } else if let Some(sp) = star_p {
+            pi = sp + 1;
+            star_n += 1;
+            ni = star_n;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && is_star(p[pi]) {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+fn normalize_windows_segment(seg: &str) -> String {
+    let mut s = seg.trim();
+    if s.len() >= 2
+        && ((s.starts_with('"') && s.ends_with('"')) || (s.starts_with('\'') && s.ends_with('\'')))
+    {
+        s = &s[1..s.len() - 1];
+    }
+    s.trim_end_matches(['.', ' ']).trim().to_lowercase()
+}
+
+fn is_windows_secret_segment(seg: &str) -> bool {
+    if WINDOWS_GUARD_DENIED_NAMES.iter().any(|n| n.to_lowercase() == seg) {
+        return true;
+    }
+    if is_dotenv_file_name(seg) {
+        return true;
+    }
+    if is_secret_short_name(seg) {
+        return true;
+    }
+    let probes = windows_wildcard_probe_names();
+    if seg.chars().any(|c| WINDOWS_WILDCARD_CHARS.contains(&c)) {
+        if probes.iter().any(|name| windows_wildcard_matches(seg, name)) {
+            return true;
+        }
+        if short_name_wildcard_candidates()
+            .iter()
+            .any(|name| windows_wildcard_matches(seg, name))
+        {
+            return true;
+        }
+        if seg.starts_with(".env.") {
+            return true;
+        }
+    }
+    false
+}
+
+/// Windows secret-path argv/cwd guard, mirroring TS `findWindowsSecretPathSegment`. Returns the
+/// first lowercase segment that names (or can resolve to) a secret file. Defence in depth only:
+/// the real boundary is masking (bwrap / Seatbelt) and the Job Object + restricted token.
+pub fn find_windows_secret_path_segment(candidate: &str) -> Option<String> {
+    let mut s = candidate.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let lower_prefix: String = s.chars().take(8).collect::<String>().to_lowercase();
+    if lower_prefix.starts_with("\\\\?\\unc\\") || lower_prefix.starts_with("\\\\.\\unc\\") {
+        s = &s[8..];
+    } else if s.starts_with("\\\\?\\") || s.starts_with("\\\\.\\") {
+        s = &s[4..];
+    }
+    for piece in s.split(|c: char| WINDOWS_SECRET_ARG_DELIMITERS.contains(&c)) {
+        for seg in piece.split(['\\', '/']) {
+            let n = normalize_windows_segment(seg);
+            if n.is_empty() || n == "." || n == ".." {
+                continue;
+            }
+            if is_windows_secret_segment(&n) {
+                return Some(n);
+            }
+        }
+    }
+    None
+}
+
+/// Refuses an argv/cwd that references a protected secret path (Windows defence in depth).
+pub fn assert_no_windows_secret_file_access(argv: &[&str], cwd: Option<&str>) -> Result<(), String> {
+    if let Some(dir) = cwd {
+        if let Some(hit) = find_windows_secret_path_segment(dir) {
+            return Err(format!(
+                "{SANDBOX_WINDOWS_SECRET_PATH_BLOCKED}: working directory references protected secret path '{hit}'."
+            ));
+        }
+    }
+    for arg in argv {
+        if let Some(hit) = find_windows_secret_path_segment(arg) {
+            return Err(format!(
+                "{SANDBOX_WINDOWS_SECRET_PATH_BLOCKED}: command argument references protected secret path '{hit}'."
+            ));
+        }
     }
     Ok(())
 }
@@ -677,6 +1846,40 @@ pub fn build_macos_seatbelt_profile(
         }
     }
 
+    // Git metadata the HOST executes: no new `.git` anywhere and no writes to any git dir's
+    // config / commondir / hooks / info or to `.husky` / `.githooks` (Seatbelt refuses new paths
+    // too); objects, refs, the index, HEAD and logs stay writable so commits work. Pinned git
+    // dirs cannot be renamed, hooksPath / config-run programs are unwritable, and credential
+    // configs are unreadable (Seatbelt cannot substitute a redacted copy). When the git plan
+    // refuses, the whole workspace becomes unwritable (fail closed).
+    let q = |p: &str| p.replace('\\', "\\\\").replace('"', "\\\"");
+    for r in seatbelt_git_metadata_deny_write_regexes(workspace_root) {
+        lines.push(format!("(deny file-write* (regex #\"{r}\"))"));
+    }
+    match collect_workspace_git_protection(workspace_root) {
+        Ok(git) => {
+            for d in &git.pinned_dirs {
+                lines.push(format!("(deny file-write* (literal \"{}\"))", q(d)));
+            }
+            for p in &git.read_only {
+                let kind = if Path::new(p).is_dir() { "subpath" } else { "literal" };
+                lines.push(format!("(deny file-write* ({kind} \"{}\"))", q(p)));
+            }
+            for c in &git.masked_configs {
+                lines.push(format!("(deny file-read* file-write* (literal \"{}\"))", q(c)));
+            }
+        }
+        Err(why) if why.starts_with(SANDBOX_GIT_PROTECTION_REFUSED) => {
+            lines.push(format!("; {}", why.replace('\n', " ")));
+            lines.push(format!(
+                "(deny file-write* (subpath \"{}\"))",
+                q(workspace_root)
+            ));
+        }
+        // An unreadable / missing root holds no repository to protect.
+        Err(_) => {}
+    }
+
     for sensitive in DENIED_SENSITIVE_PATHS {
         lines.push(format!(
             "(deny file-read* file-write* (regex #\"/{}(/|$)\"))",
@@ -702,6 +1905,7 @@ pub fn build_linux_bwrap_args(request: &LinuxBwrapRequest<'_>) -> Result<LinuxBw
         validate_sandbox_abs_path("proxy socket path", socket)?;
     }
     let masks = collect_workspace_secret_masks(request.workspace_root)?;
+    let git = collect_workspace_git_protection(request.workspace_root)?;
     let workspace = request.workspace_root;
 
     let mut out: Vec<String> = [
@@ -738,6 +1942,21 @@ pub fn build_linux_bwrap_args(request: &LinuxBwrapRequest<'_>) -> Result<LinuxBw
     .map(String::from)
     .collect();
 
+    // Git metadata is executed by the HOST (hooks, core.fsmonitor, ...): git dirs pinned (rw,
+    // so commits work but they cannot be renamed), their metadata read-only over the writable
+    // workspace, credential-bearing configs masked. Secret masks still come last.
+    for path in &git.pinned_dirs {
+        out.extend(["--bind".to_string(), path.clone(), path.clone()]);
+    }
+    for path in &git.read_only {
+        if git.masked_configs.contains(path) {
+            continue;
+        }
+        out.extend(["--ro-bind".to_string(), path.clone(), path.clone()]);
+    }
+    for path in &git.masked_configs {
+        out.extend(["--ro-bind".to_string(), "/dev/null".to_string(), path.clone()]);
+    }
     for mask in &masks {
         match mask {
             SecretMask::File(path) => {
@@ -804,7 +2023,14 @@ pub fn build_linux_bwrap_args(request: &LinuxBwrapRequest<'_>) -> Result<LinuxBw
         network_mode,
         proxy_reachable,
         unrestricted_egress: network_mode == SandboxNetworkMode::Unrestricted,
-        masked_paths: masks.iter().map(|m| m.path().to_string()).collect(),
+        masked_paths: masks
+            .iter()
+            .map(|m| m.path().to_string())
+            .chain(git.masked_configs.iter().cloned())
+            .collect(),
+        read_only_paths: git.read_only.clone(),
+        pinned_dirs: git.pinned_dirs.clone(),
+        git_plan: git,
     })
 }
 
@@ -1120,6 +2346,41 @@ mod tests {
             .collect()
     }
 
+    #[derive(Deserialize)]
+    struct WindowsPathVectorFile {
+        #[serde(rename = "windowsSecretPathVectors")]
+        windows_secret_path_vectors: Vec<WindowsPathVector>,
+    }
+
+    #[derive(Deserialize)]
+    struct WindowsPathVector {
+        input: String,
+        blocked: bool,
+    }
+
+    #[test]
+    fn shared_windows_secret_path_vectors_match_ts_guard() {
+        let file: WindowsPathVectorFile =
+            serde_json::from_str(SHARED_SECRET_ENV_VECTORS).expect("vector file must parse");
+        assert!(file.windows_secret_path_vectors.len() >= 60);
+        let mut mismatches = Vec::new();
+        for v in &file.windows_secret_path_vectors {
+            let hit = find_windows_secret_path_segment(&v.input);
+            if hit.is_some() != v.blocked {
+                mismatches.push(format!("{:?} (expected blocked={}, got {:?})", v.input, v.blocked, hit));
+            }
+            let guard = assert_no_windows_secret_file_access(&["node", v.input.as_str()], None);
+            assert_eq!(guard.is_err(), v.blocked, "guard: {:?}", v.input);
+            if let Err(e) = guard {
+                assert!(e.contains(SANDBOX_WINDOWS_SECRET_PATH_BLOCKED));
+            }
+        }
+        assert!(mismatches.is_empty(), "windows guard mismatches: {mismatches:?}");
+        assert!(assert_no_windows_secret_file_access(&["node"], Some("C:\\repo\\.ssh")).is_err());
+        assert!(windows_wildcard_matches(".e*", ".env"));
+        assert!(!windows_wildcard_matches("*.ts", ".env"));
+    }
+
     #[test]
     fn shared_secret_env_vectors_classify_exactly() {
         let file: SecretEnvVectorFile =
@@ -1216,6 +2477,9 @@ mod tests {
             "-----BEGIN CERTIFICATE-----\nabc\n-----END CERTIFICATE-----",
             "-----BEGIN PUBLIC KEY-----\nabc\n-----END PUBLIC KEY-----",
             "bearer short",
+            "/xai-compatible-gateway-v1",
+            "maxai-abcdefghijklmnopqrstuvwxyz",
+            "xai-abcdefghijklmnopqrs",
         ] {
             assert!(!is_sensitive_env_value(value), "{value}");
         }
@@ -1230,6 +2494,8 @@ mod tests {
             "xoxb-123456789012-abcdefghijkl",
             "npm_abcdefghijklmnopqrstuvwxyz0123456789",
             "xai-abcdefghijklmnopqrstuvwxyz",
+            "xai-abcdefghijklmnopqrst",
+            "FOO_xai-abcdefghijklmnopqrstuvwxyz",
             "aosop_0123456789abcdef0123456789abcdef0123456789abcdef",
             "AKIAABCDEFGHIJKLMNOP",
             "authorization: Bearer abcdefghijklmnopqrstuvwxyz0123",
@@ -1405,6 +2671,248 @@ mod tests {
         );
         assert!(!plan.unrestricted_egress);
         assert_eq!(&args[args.len() - 3..], ["--", "node", "run.mjs"]);
+    }
+
+    #[derive(Deserialize)]
+    struct GitConfigVectorFile {
+        #[serde(rename = "gitConfigCredentialVectors")]
+        git_config_credential_vectors: Vec<GitConfigVector>,
+    }
+
+    #[derive(Deserialize)]
+    struct GitConfigVector {
+        input: String,
+        #[serde(rename = "hasCredentials")]
+        has_credentials: bool,
+    }
+
+    #[test]
+    fn shared_git_config_credential_vectors_match_ts_redactor() {
+        let file: GitConfigVectorFile =
+            serde_json::from_str(SHARED_SECRET_ENV_VECTORS).expect("vector file must parse");
+        assert!(file.git_config_credential_vectors.len() >= 10);
+        for v in &file.git_config_credential_vectors {
+            assert_eq!(
+                git_config_has_credentials(&v.input),
+                v.has_credentials,
+                "{:?}",
+                v.input
+            );
+        }
+    }
+
+    /// A minimal git index (v2 or v4) with the given (mode, path) entries.
+    fn write_git_index(path: &Path, version: u32, entries: &[(u32, &str)]) {
+        let mut buf = b"DIRC".to_vec();
+        buf.extend(version.to_be_bytes());
+        buf.extend((entries.len() as u32).to_be_bytes());
+        let mut prev = String::new();
+        for (mode, name) in entries {
+            let start = buf.len();
+            buf.extend([0u8; 24]);
+            buf.extend(mode.to_be_bytes());
+            buf.extend([0u8; 12]);
+            buf.extend([0x11u8; 20]);
+            buf.extend((name.len().min(0xfff) as u16).to_be_bytes());
+            if version == 4 {
+                let common = prev.bytes().zip(name.bytes()).take_while(|(a, b)| a == b).count();
+                let strip = prev.len() - common;
+                assert!(strip < 128, "test helper: single-byte varint");
+                buf.push(strip as u8);
+                buf.extend(&name.as_bytes()[common..]);
+                buf.push(0);
+            } else {
+                buf.extend(name.as_bytes());
+                let len = buf.len() - start;
+                let padded = (len + 8) & !7;
+                buf.resize(start + padded, 0);
+            }
+            prev = (*name).to_string();
+        }
+        buf.extend([0u8; 20]);
+        std::fs::write(path, buf).expect("index");
+    }
+
+    #[test]
+    fn git_index_gitlinks_parse_v2_and_v4() {
+        let ws = TempWorkspace::new("gitindex");
+        let entries = [(0o100644, "a/file"), (0o160000, "a/lib"), (0o160000, "deep/x/y/sub"), (0o100755, "z")];
+        for version in [2, 3, 4] {
+            let index = ws.join(&format!("index{version}"));
+            write_git_index(&index, version, &entries);
+            assert_eq!(
+                read_git_index_gitlinks(&index, 20),
+                Some(vec!["a/lib".to_string(), "deep/x/y/sub".to_string()]),
+                "version {version}"
+            );
+        }
+        std::fs::write(ws.join("bad"), b"DIRC\0\0\0\x09").expect("bad");
+        assert_eq!(read_git_index_gitlinks(&ws.join("bad"), 20), None);
+        assert_eq!(read_git_index_gitlinks(&ws.join("missing"), 20), None);
+    }
+
+    /// A workspace with credentials in `.git/config`, `core.hooksPath=.husky`, a config-run
+    /// program, a submodule gitfile and a deep submodule only reachable through the index gitlink.
+    fn agent_git_workspace(label: &str) -> TempWorkspace {
+        let ws = TempWorkspace::new(label);
+        for d in [".git/hooks", ".git/objects", ".git/refs/heads", ".git/modules/sub/refs", ".git/modules/lib/refs", ".husky", "tools", "sub", "deep/a/b/c/d/lib"] {
+            ws.mkdir(d);
+        }
+        std::fs::write(ws.join(".git/HEAD"), "ref: refs/heads/main\n").expect("HEAD");
+        std::fs::write(
+            ws.join(".git/config"),
+            "[core]\n\thooksPath = .husky\n\tfsmonitor = tools/fsmon.sh\n[remote \"origin\"]\n\turl = https://u:ghp_abcdefghijklmnop0123@github.com/a/b.git\n",
+        )
+        .expect("config");
+        std::fs::write(ws.join("tools/fsmon.sh"), "#!/bin/sh\n").expect("fsmon");
+        for m in ["sub", "lib"] {
+            std::fs::write(ws.join(&format!(".git/modules/{m}/HEAD")), "ref: refs/heads/main\n").expect("HEAD");
+            std::fs::write(ws.join(&format!(".git/modules/{m}/config")), "[core]\n\tbare = false\n").expect("cfg");
+        }
+        std::fs::write(ws.join("sub/.git"), "gitdir: ../.git/modules/sub\n").expect("gitfile");
+        std::fs::write(ws.join("deep/a/b/c/d/lib/.git"), "gitdir: ../../../../../.git/modules/lib\n").expect("gitfile");
+        write_git_index(&ws.join(".git/index"), 2, &[(0o160000, "deep/a/b/c/d/lib"), (0o100644, "README.md")]);
+        ws
+    }
+
+    #[test]
+    fn linux_bwrap_pins_git_dirs_keeps_commits_writable_and_metadata_read_only() {
+        let ws = agent_git_workspace("git");
+        let env = clean_env();
+        let plan = build_linux_bwrap_args(&request(ws.path(), false, None, &env)).expect("plan");
+        let canonical = std::fs::canonicalize(ws.path()).expect("canonical");
+        let at = |rel: &str| {
+            let real = rel.split('/').fold(canonical.clone(), |acc, p| acc.join(p));
+            Path::new(ws.path())
+                .join(real.strip_prefix(&canonical).expect("inside"))
+                .to_string_lossy()
+                .into_owned()
+        };
+        let ro = flag_triples(&plan.args, "--ro-bind");
+        let rw = flag_triples(&plan.args, "--bind");
+        for rel in [".git/hooks", ".git/info", ".husky", "tools/fsmon.sh", "sub/.git", "deep/a/b/c/d/lib/.git", ".git/modules/sub/config", ".git/modules/lib/hooks", ".git/modules/lib/config"] {
+            let p = at(rel);
+            assert!(ro.contains(&(p.clone(), p.clone())), "{rel} must be re-bound read-only: {:?}", plan.args);
+            assert!(plan.read_only_paths.contains(&p));
+        }
+        assert!(Path::new(&at(".git/info")).is_dir(), "a missing info/ is created so it can be bound");
+        for rel in [".git", ".git/modules", ".git/modules/sub", ".git/modules/lib"] {
+            let p = at(rel);
+            assert!(rw.contains(&(p.clone(), p.clone())), "{rel} pinned: {:?}", plan.args);
+        }
+        for rel in [".git", ".git/objects", ".git/refs", ".git/index", ".git/HEAD"] {
+            assert!(!plan.read_only_paths.contains(&at(rel)), "{rel} stays writable (commits)");
+        }
+        let config = at(".git/config");
+        assert!(ro.contains(&("/dev/null".to_string(), config.clone())), "credential config masked");
+        assert!(!ro.contains(&(config.clone(), config.clone())), "masked, not re-bound");
+        let ws_bind = plan.args.iter().position(|a| a == "--bind").expect("bind");
+        let pin = plan.args.iter().position(|a| *a == at(".git")).expect("pin");
+        let hooks = plan.args.iter().position(|a| *a == at(".git/hooks")).expect("hooks");
+        assert!(ws_bind < pin && pin < hooks, "workspace, then pinned git dirs, then read-only metadata");
+
+        // Post-run audit: a planted nested repo (gitlinked in the writable index) and a new
+        // commondir are renamed out of git's reach; protected entries are left alone.
+        ws.mkdir("planted/.git");
+        std::fs::write(ws.join(".git/commondir"), "../evil\n").expect("commondir");
+        write_git_index(&ws.join(".git/index"), 2, &[(0o160000, "deep/a/b/c/d/lib"), (0o160000, "planted")]);
+        let mut moved = audit_workspace_git_after_run(ws.path(), &plan.git_plan).expect("audit");
+        moved.sort();
+        let mut want = vec![at(".git/commondir"), at("planted/.git")];
+        want.sort();
+        assert_eq!(moved, want);
+        assert!(!ws.join("planted/.git").exists() && !ws.join(".git/commondir").exists());
+        assert!(ws.join("deep/a/b/c/d/lib/.git").exists() && ws.join("sub/.git").exists());
+        assert_eq!(audit_workspace_git_after_run(ws.path(), &plan.git_plan).expect("audit"), Vec::<String>::new());
+
+        // The index is writable in the sandbox: a planted gitlink that climbs out of the worktree
+        // is ignored, so the audit never renames a sibling repository's `.git`.
+        let outside = TempWorkspace::new("git-outside");
+        outside.mkdir(".git");
+        let outside_name = outside.0.file_name().expect("name").to_string_lossy().into_owned();
+        let climb = format!("../{outside_name}");
+        write_git_index(&ws.join(".git/index"), 2, &[(0o160000, "deep/a/b/c/d/lib"), (0o160000, climb.as_str())]);
+        assert_eq!(audit_workspace_git_after_run(ws.path(), &plan.git_plan).expect("audit"), Vec::<String>::new());
+        assert!(outside.join(".git").exists(), "a sibling repository's .git is never touched");
+        let base = Path::new("wt");
+        assert_eq!(gitlink_git_entry(base, "a/b"), Some(base.join("a").join("b").join(".git")));
+        for bad in ["../x", "a/../b", "./a", "a//b", "", "a\\b", "C:/x", "a/b/"] {
+            assert_eq!(gitlink_git_entry(base, bad), None, "{bad:?} is refused");
+        }
+
+        // A .git symlink could be swapped: refused. Symlinked metadata: that git dir read-only whole.
+        #[cfg(unix)]
+        {
+            let linked = TempWorkspace::new("gitlink");
+            let target = linked.mkdir("real-git");
+            std::os::unix::fs::symlink(&target, linked.join(".git")).expect("symlink");
+            let err = build_linux_bwrap_args(&request(linked.path(), false, None, &env))
+                .expect_err(".git symlink must refuse");
+            assert!(err.contains(SANDBOX_GIT_PROTECTION_REFUSED), "{err}");
+
+            let symhooks = TempWorkspace::new("gitsymhooks");
+            symhooks.mkdir(".git");
+            symhooks.mkdir(".githooks");
+            std::os::unix::fs::symlink("../.githooks", symhooks.join(".git/hooks")).expect("symlink");
+            let p = build_linux_bwrap_args(&request(symhooks.path(), false, None, &env)).expect("plan");
+            let git = std::fs::canonicalize(symhooks.join(".git")).expect("canon");
+            let shown = Path::new(symhooks.path())
+                .join(git.strip_prefix(std::fs::canonicalize(symhooks.path()).expect("c")).expect("in"))
+                .to_string_lossy()
+                .into_owned();
+            assert!(p.read_only_paths.contains(&shown), "symlinked metadata: .git read-only whole");
+            assert!(!p.pinned_dirs.contains(&shown));
+        }
+
+        // A workspace root inside a .git directory is refused.
+        let inside = ws.join(".git/hooks");
+        let err = build_linux_bwrap_args(&request(inside.to_str().expect("utf-8"), false, None, &env))
+            .expect_err("root inside .git must refuse");
+        assert!(err.contains(SANDBOX_GIT_PROTECTION_REFUSED), "{err}");
+
+        // A hooksPath that does not exist yet inside the workspace could be planted: refused.
+        let missing = TempWorkspace::new("gitmissing");
+        missing.mkdir(".git");
+        std::fs::write(missing.join(".git/config"), "[core]\n\thooksPath = .githooks-not-there\n").expect("cfg");
+        let err = build_linux_bwrap_args(&request(missing.path(), false, None, &env))
+            .expect_err("missing in-root hooksPath must refuse");
+        assert!(err.contains(SANDBOX_GIT_PROTECTION_REFUSED), "{err}");
+    }
+
+    #[test]
+    fn macos_seatbelt_denies_git_metadata_writes_but_not_commits() {
+        let ws = agent_git_workspace("sbgit");
+        let profile = build_macos_seatbelt_profile(ws.path(), "/tmp/scratch", false, None);
+        for r in seatbelt_git_metadata_deny_write_regexes(ws.path()) {
+            assert!(profile.contains(&format!("(deny file-write* (regex #\"{r}\"))")), "{r}\n{profile}");
+        }
+        let q = |p: PathBuf| p.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
+        assert!(profile.contains(&format!("(deny file-write* (literal \"{}\"))", q(ws.join(".git/modules")))), "{profile}");
+        assert!(profile.contains(&format!("(deny file-write* (subpath \"{}\"))", q(ws.join(".git/hooks")))));
+        assert!(profile.contains(&format!("(deny file-read* file-write* (literal \"{}\"))", q(ws.join(".git/config")))));
+        assert!(!profile.contains(&format!("(subpath \"{}\"))", q(ws.join(".git")))), "the .git dir itself stays writable");
+        let allow_idx = profile.find("(allow file-read* file-write*").expect("allow");
+        let deny_idx = profile.find("(deny file-write* (regex").expect("deny");
+        assert!(deny_idx > allow_idx, "git write deny follows the workspace allow");
+        assert_eq!(
+            seatbelt_git_metadata_deny_write_regexes("/w"),
+            vec![
+                "^/w(/.*)?/\\.git$".to_string(),
+                "^/w(/.*)?/\\.git(/(modules|worktrees)/.+)?/(config|config\\.worktree|commondir|gitdir)$".to_string(),
+                "^/w(/.*)?/\\.git(/(modules|worktrees)/.+)?/(hooks|info)(/.*)?$".to_string(),
+                "^/w(/.*)?/\\.(husky|githooks)(/.*)?$".to_string(),
+            ],
+            "same strings as TS seatbeltGitMetadataDenyWriteRegexes"
+        );
+        // A refused git plan makes the whole workspace unwritable (fail closed).
+        #[cfg(unix)]
+        {
+            let linked = TempWorkspace::new("sbgitlink");
+            let target = linked.mkdir("real-git");
+            std::os::unix::fs::symlink(&target, linked.join(".git")).expect("symlink");
+            let p = build_macos_seatbelt_profile(linked.path(), "/tmp/scratch", false, None);
+            assert!(p.contains(&format!("(deny file-write* (subpath \"{}\"))", linked.path())), "{p}");
+        }
     }
 
     #[test]

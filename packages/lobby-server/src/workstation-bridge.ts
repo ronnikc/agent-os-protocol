@@ -63,7 +63,8 @@ export type BridgeProposalStatus =
   | 'awaiting_local_approval'
   | 'locally_approved'
   | 'locally_rejected'
-  | 'completed';
+  | 'completed'
+  | 'failed';
 
 export interface WorkstationBridgeProposal {
   proposal_id: string;
@@ -83,7 +84,15 @@ export interface WorkstationBridgeProposal {
   local_approved_at?: string;
   local_decision_notes?: string;
   verifier_verdict?: VerificationVerdict;
+  /** Outcome summary the workstation owner reported after running an approved proposal. */
+  result_summary?: string;
+  completed_at?: string;
 }
+
+/** Max bytes of a reported bridge outcome summary. */
+export const BRIDGE_RESULT_SUMMARY_MAX = 32 * 1024;
+
+export type BridgeProposalListener = (proposal: WorkstationBridgeProposal) => void;
 
 function scanBridgePayloadForSecrets(value: unknown, path = 'payload'): string | null {
   if (typeof value === 'string') {
@@ -121,6 +130,26 @@ export class WorkstationBridgeManager {
   private readonly proposalsByLobby = new Map<string, Map<string, WorkstationBridgeProposal>>();
   private readonly leasesByLobby = new Map<string, FileScopeLeaseManager>();
   private readonly blackboardsByLobby = new Map<string, GoalBlackboardStore>();
+  private readonly proposalListeners = new Set<BridgeProposalListener>();
+
+  /**
+   * Subscribes to proposal state changes (local approval / rejection / reported outcome). The
+   * lobby coordinator uses it to feed Workstation Bridge outcomes back into the Task DAG.
+   */
+  onProposalChange(listener: BridgeProposalListener): () => void {
+    this.proposalListeners.add(listener);
+    return () => this.proposalListeners.delete(listener);
+  }
+
+  private notifyProposal(proposal: WorkstationBridgeProposal): void {
+    for (const l of this.proposalListeners) {
+      try {
+        l(structuredClone(proposal));
+      } catch {
+        /* listeners never break the bridge */
+      }
+    }
+  }
 
   private getNodeMap(lobbyId: string): Map<string, WorkstationBridgeNode> {
     let map = this.nodesByLobby.get(lobbyId);
@@ -362,6 +391,57 @@ export class WorkstationBridgeManager {
     if (input.notes?.trim()) proposal.local_decision_notes = input.notes.trim();
     if (input.verifierVerdict) proposal.verifier_verdict = structuredClone(input.verifierVerdict);
 
+    this.notifyProposal(proposal);
+    return { ok: true, proposal: structuredClone(proposal) };
+  }
+
+  /**
+   * The target workstation owner reports the outcome of an APPROVED proposal after running it
+   * locally (`completed` or `failed`, with a secret-free summary). Only the owner may report, only
+   * once, and only for a locally approved proposal.
+   */
+  completeProposalLocally(
+    lobbyId: string,
+    targetNodeId: string,
+    proposalId: string,
+    actorIdentityRef: string,
+    input: { outcome: 'completed' | 'failed'; result?: string; notes?: string },
+  ):
+    | { ok: true; proposal: WorkstationBridgeProposal }
+    | { ok: false; status: number; code: string; error: string } {
+    const proposal = this.getProposalMap(lobbyId).get(proposalId);
+    if (!proposal || proposal.target_node_id !== targetNodeId) {
+      return { ok: false, status: 404, code: 'PROPOSAL_NOT_FOUND', error: `Proposal "${proposalId}" not found.` };
+    }
+    if (proposal.target_owner_ref !== actorIdentityRef) {
+      return { ok: false, status: 403, code: 'NOT_WORKSTATION_OWNER', error: 'Only the target workstation owner may report a proposal outcome.' };
+    }
+    if (input.outcome !== 'completed' && input.outcome !== 'failed') {
+      return { ok: false, status: 400, code: 'INVALID_OUTCOME', error: "outcome must be 'completed' or 'failed'." };
+    }
+    if (proposal.status !== 'locally_approved') {
+      return {
+        ok: false,
+        status: 409,
+        code: 'PROPOSAL_NOT_APPROVED',
+        error: `Only a locally approved proposal can report an outcome (status: ${proposal.status}).`,
+      };
+    }
+    const secretHit = scanBridgePayloadForSecrets({ result: input.result ?? '', notes: input.notes ?? '' }, 'bridge_outcome');
+    if (secretHit) {
+      return { ok: false, status: 400, code: 'SECRET_MATERIAL_FORBIDDEN', error: `Zero-secret isolation violation: ${secretHit}` };
+    }
+    const result = typeof input.result === 'string' ? input.result.trim() : '';
+    if (Buffer.byteLength(result, 'utf8') > BRIDGE_RESULT_SUMMARY_MAX) {
+      return { ok: false, status: 413, code: 'RESULT_TOO_LARGE', error: `result must be at most ${BRIDGE_RESULT_SUMMARY_MAX} bytes.` };
+    }
+    const nowIso = new Date().toISOString();
+    proposal.status = input.outcome;
+    proposal.completed_at = nowIso;
+    proposal.updated_at = nowIso;
+    if (result) proposal.result_summary = result;
+    if (input.notes?.trim()) proposal.local_decision_notes = input.notes.trim().slice(0, 2000);
+    this.notifyProposal(proposal);
     return { ok: true, proposal: structuredClone(proposal) };
   }
 

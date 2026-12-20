@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 R Digital
 
+import type { BackendCapabilityView, ControllerCapabilityView } from './lib/controller-actions.js';
+
 export interface WorkbenchCapabilities {
   ok: boolean;
   surface: 'desktop' | 'local' | 'hosted';
@@ -44,17 +46,38 @@ export interface LobbyStatusSummary {
   roomCount?: number;
 }
 
+export type PermissionModeId = 'supervised' | 'auto-accept-edits' | 'policy-auto' | 'full-access';
+export type WorkspaceModeId = 'dedicated' | 'shared';
+
 export interface WorkbenchThreadSummary {
   threadId: string;
   title: string;
   projectDir: string;
   provider: string;
   model: string;
-  permissionMode: 'supervised' | 'auto-accept-edits' | 'policy-auto' | 'full-access';
-  branch: string;
+  /** As stored by the server; the UI shows a neutral state for any value it does not know. */
+  permissionMode: PermissionModeId | string;
+  /** `dedicated`: own worktree + branch. `shared`: the project directory itself (no branch of its own). */
+  workspaceMode: WorkspaceModeId;
+  branch: string | null;
   worktreePath: string;
+  /** Whether the thread's worktree (dedicated) or project directory (shared) exists right now. */
+  worktreeAvailable?: boolean;
+  publicationOperationIds?: string[];
   status: string;
   updatedAt: string;
+}
+
+/** The Panel's active workspace (`GET /api/workbench/workspace`). */
+export interface WorkspaceInfo {
+  ok: true;
+  workspaceDir: string;
+  name: string;
+  isGitRepo: boolean;
+  hasCommits: boolean;
+  branch: string | null;
+  headSha: string | null;
+  defaultWorkspaceMode: WorkspaceModeId;
 }
 
 export interface WorktreeHunkReview {
@@ -90,6 +113,7 @@ export interface WorktreeUntrackedReview {
 export interface WorktreeReviewSnapshot {
   ok: true;
   threadId: string;
+  workspaceMode?: WorkspaceModeId;
   worktreePath: string;
   branch: string;
   headSha: string;
@@ -147,7 +171,48 @@ export interface PublishOperationRecord {
   /** `manual_required` means the branch is pushed but no PR provider could open the PR. */
   prStatus?: 'not_started' | 'manual_required' | 'created' | 'reconciled';
   compareUrl?: string | null;
+  /** The exact terms the approval covered (persisted server-side). */
+  publishTerms?: Record<string, unknown>;
+  /** True when the server holds a verified approval for these terms. */
+  approvalOnFile?: boolean;
+  abandonedAt?: string;
+  /** Set once the operator dismissed the "open the PR manually" notice. */
+  manualPrAcknowledgedAt?: string;
   updatedAt: string;
+}
+
+/** An unfinished publication the server can restore (`GET /api/workbench/threads/:id/publications`). */
+export interface RecoverablePublication {
+  operation: PublishOperationRecord;
+  plan: {
+    planId: string;
+    threadId: string;
+    branch: string;
+    expectedHead: string;
+    hunkIds: string[];
+    untrackedPaths: string[];
+    treeOid: string;
+    filesAffected: string[];
+    createdAt: string;
+  } | null;
+  publishTerms: {
+    planId: string;
+    threadId: string;
+    sourceBranch: string;
+    sourceHeadSha: string;
+    baseBranch: string;
+    baseSha: string;
+    treeOid: string;
+    commitMessage: string;
+    prTitle: string;
+    destination: string;
+  } | null;
+  termsDigest: string;
+  resumable: boolean;
+  /** `approval`: sign the same terms again; `drift` / `plan-missing`: stage the selection again. */
+  blocker: 'none' | 'approval' | 'drift' | 'plan-missing';
+  abandonable: boolean;
+  blockedReason: string | null;
 }
 
 export function extractErrorMessage(err: unknown): string {
@@ -200,6 +265,70 @@ export function isNetworkFailure(err: unknown): boolean {
   return false;
 }
 
+// ---------------------------------------------------------------------------
+// Operator session (human-presence factor). The secret comes ONLY from the response to the single-use
+// pairing POST and is kept in this origin's localStorage (the origin includes the port, so pages served
+// from other loopback ports cannot read it). It is attached as a request header to same-origin requests
+// only, never to any other origin. There is no cookie: cookies are not port-isolated.
+// ---------------------------------------------------------------------------
+
+export const OPERATOR_SESSION_HEADER = 'X-Agent-OS-Operator-Session';
+export const OPERATOR_SESSION_STORAGE_KEY = 'agent-os:operator-session:v1';
+const OPERATOR_SESSION_RE = /^aosop_[0-9a-f]{64}$/;
+
+function operatorStorage(): Storage | null {
+  try {
+    return typeof window !== 'undefined' && window.localStorage ? window.localStorage : null;
+  } catch {
+    return null; // storage disabled (privacy mode / sandboxed frame)
+  }
+}
+
+export function readOperatorSession(): string | null {
+  try {
+    const v = operatorStorage()?.getItem(OPERATOR_SESSION_STORAGE_KEY) ?? null;
+    return v && OPERATOR_SESSION_RE.test(v) ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+function storeOperatorSession(secret: string): boolean {
+  if (!OPERATOR_SESSION_RE.test(secret)) return false;
+  try {
+    operatorStorage()?.setItem(OPERATOR_SESSION_STORAGE_KEY, secret);
+    return readOperatorSession() === secret;
+  } catch {
+    return false;
+  }
+}
+
+/** Forget a stale secret (the Panel rotates it on every boot). */
+export function clearOperatorSession(): void {
+  try {
+    operatorStorage()?.removeItem(OPERATOR_SESSION_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+/** True only when `url` resolves to this page's own origin (scheme + host + port). */
+function isSameOriginUrl(url: string): boolean {
+  if (typeof window === 'undefined' || !window.location) return false;
+  try {
+    return new URL(url, window.location.href).origin === window.location.origin;
+  } catch {
+    return false;
+  }
+}
+
+/** The operator-session header for a same-origin URL (empty for cross-origin URLs or when unpaired). */
+export function operatorHeaders(url: string): Record<string, string> {
+  if (!isSameOriginUrl(url)) return {};
+  const secret = readOperatorSession();
+  return secret ? { [OPERATOR_SESSION_HEADER]: secret } : {};
+}
+
 export async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     credentials: 'same-origin',
@@ -207,6 +336,7 @@ export async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> 
     headers: {
       Accept: 'application/json',
       ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+      ...operatorHeaders(url),
       ...(init?.headers ?? {}),
     },
   });
@@ -351,6 +481,24 @@ export function getIsolationProxyStatus(signal?: AbortSignal): Promise<Isolation
   return fetchJson<IsolationProxyStatus>('/api/isolation/proxy/status', { signal });
 }
 
+/** What each backend's controllers can really do on this Panel (live / simulated / recording-only / unavailable). */
+export interface ControllerCapabilitiesResponse {
+  schema: string;
+  generatedAt: string;
+  backends: BackendCapabilityView[];
+}
+
+export function getControllerCapabilities(signal?: AbortSignal): Promise<ControllerCapabilitiesResponse> {
+  return fetchJson<ControllerCapabilitiesResponse>('/api/controllers/capabilities', { signal });
+}
+
+export function getControllerSessionCapabilities(
+  id: string,
+  signal?: AbortSignal,
+): Promise<{ schema: string; sessionId: string; targetBackend: TargetBackend; generatedAt: string; controllers: ControllerCapabilityView[] }> {
+  return fetchJson(sessionPath(id, 'capabilities'), { signal });
+}
+
 export async function listControllerSessions(
   page: number,
   pageSize: number,
@@ -392,23 +540,48 @@ export function killControllerSession(id: string, signal?: AbortSignal): Promise
   return fetchJson(sessionPath(id, 'kill'), { method: 'POST', body: '{}', signal });
 }
 
-function readOperatorToken(): string | null {
-  if (typeof document === 'undefined') return null;
-  const meta = document.querySelector('meta[name="agent-os-operator-token"]');
-  const content = meta?.getAttribute('content')?.trim();
-  return content || null;
+// ---------------------------------------------------------------------------
+// Operator pairing (human-presence factor). The Panel never serves the secret to a page load: the
+// human opens the single-use pairing link printed in the Panel's terminal (`/workbench/pair#code=…`),
+// the pair page POSTs the code once, the Panel answers with the per-boot operator session secret, and
+// it is stored in this origin's localStorage. `fetchJson` then sends it as the
+// `X-Agent-OS-Operator-Session` header on same-origin requests only.
+// ---------------------------------------------------------------------------
+
+/** Server error code when a human-only mutation lacks the operator factor. */
+export const OPERATOR_REQUIRED_CODE = 'CONTROLLER_OPERATOR_TOKEN_REQUIRED';
+export const OPERATOR_PAIR_PATH = '/workbench/pair';
+
+export interface OperatorStatus {
+  paired: boolean;
+  pairPath: string;
 }
 
-function operatorHeaders(): Record<string, string> {
-  const tok = readOperatorToken();
-  return tok ? { 'X-Agent-OS-Operator-Token': tok } : {};
+/** Ask the Panel whether the stored secret is current; a stale one (Panel restarted) is cleared. */
+export async function getOperatorStatus(signal?: AbortSignal): Promise<OperatorStatus> {
+  const st = await fetchJson<OperatorStatus>('/api/workbench/operator/status', { signal });
+  if (!st.paired && readOperatorSession()) clearOperatorSession();
+  return st;
+}
+
+/** POST the single-use code; store the returned secret (never returned to the caller or rendered). */
+export async function pairOperator(code: string, signal?: AbortSignal): Promise<{ paired: true }> {
+  const res = await fetchJson<{ paired?: unknown; operatorSession?: unknown }>('/api/workbench/operator/pair', {
+    method: 'POST',
+    body: JSON.stringify({ code }),
+    signal,
+  });
+  if (res.paired !== true || typeof res.operatorSession !== 'string' || !storeOperatorSession(res.operatorSession)) {
+    throw new Error('Pairing succeeded on the Panel, but this browser could not store the operator session (is site storage disabled?).');
+  }
+  return { paired: true };
 }
 
 export function handBackControllerSession(
   id: string,
   signal?: AbortSignal,
 ): Promise<{ session: TargetSessionView; grantId: string }> {
-  return fetchJson(sessionPath(id, 'handback'), { method: 'POST', body: '{}', headers: operatorHeaders(), signal });
+  return fetchJson(sessionPath(id, 'handback'), { method: 'POST', body: '{}', signal });
 }
 
 export function updateControllerAllowlist(
@@ -435,7 +608,6 @@ export function confirmControllerAction(
   return fetchJson(sessionPath(id, 'confirm'), {
     method: 'POST',
     body: JSON.stringify({ confirmationId }),
-    headers: operatorHeaders(),
     signal,
   });
 }
@@ -467,14 +639,16 @@ export async function loadWorkbenchSnapshot(signal?: AbortSignal): Promise<{
   tasks: TaskSummary[];
   lobby: LobbyStatusSummary | null;
   threads: WorkbenchThreadSummary[];
+  workspace: WorkspaceInfo | null;
 }> {
   const capabilities = await fetchJson<WorkbenchCapabilities>('/api/workbench/capabilities', { signal });
 
-  const [agentsRes, tasksRes, lobbyRes, threadsRes] = await Promise.allSettled([
+  const [agentsRes, tasksRes, lobbyRes, threadsRes, workspaceRes] = await Promise.allSettled([
     fetchJson<unknown>('/api/agents?summary=1', { signal }),
     fetchJson<unknown>('/api/tasks', { signal }),
     fetchJson<LobbyStatusSummary>('/api/lobby/status', { signal }),
-    fetchJson<unknown>('/api/workbench/threads', { signal }),
+    fetchJson<unknown>('/api/workbench/threads?page_size=200', { signal }),
+    fetchJson<WorkspaceInfo>('/api/workbench/workspace', { signal }),
   ]);
 
   const rawAgents = agentsRes.status === 'fulfilled' ? unwrapArray<Record<string, unknown>>(agentsRes.value) : [];
@@ -497,16 +671,95 @@ export async function loadWorkbenchSnapshot(signal?: AbortSignal): Promise<{
 
   const lobby = lobbyRes.status === 'fulfilled' ? lobbyRes.value : null;
   const threads = threadsRes.status === 'fulfilled' ? unwrapArray<WorkbenchThreadSummary>(threadsRes.value) : [];
+  const workspace = workspaceRes.status === 'fulfilled' ? workspaceRes.value : null;
 
-  return { capabilities, agents, tasks, lobby, threads };
+  return { capabilities, agents, tasks, lobby, threads, workspace };
+}
+
+export async function getWorkspaceInfo(signal?: AbortSignal): Promise<WorkspaceInfo> {
+  return fetchJson<WorkspaceInfo>('/api/workbench/workspace', { signal });
+}
+
+export async function getWorkbenchThread(threadId: string, signal?: AbortSignal): Promise<WorkbenchThreadSummary> {
+  const res = await fetchJson<{ ok: true; thread: WorkbenchThreadSummary }>(
+    `/api/workbench/threads/${encodeURIComponent(threadId)}`,
+    { signal },
+  );
+  return res.thread;
+}
+
+/** Explicit recovery for a dedicated thread whose worktree is missing. */
+export async function updateThreadWorkspace(
+  threadId: string,
+  action: 'recreate-worktree' | 'convert-to-shared',
+): Promise<WorkbenchThreadSummary> {
+  const res = await fetchJson<{ ok: true; thread: WorkbenchThreadSummary }>(
+    `/api/workbench/threads/${encodeURIComponent(threadId)}/workspace`,
+    { method: 'POST', body: JSON.stringify({ action }) },
+  );
+  return res.thread;
+}
+
+/**
+ * A thread's publications that still need the operator: `recoverable` ones the server can resume
+ * (these lock the staged selection), and `manualPr` ones that are pushed and settled, waiting for the
+ * operator to open the PR by hand (these never lock anything).
+ */
+export async function listThreadPublications(
+  threadId: string,
+  signal?: AbortSignal,
+): Promise<{ recoverable: RecoverablePublication[]; manualPr: PublishOperationRecord[] }> {
+  const res = await fetchJson<{ ok: true; data: RecoverablePublication[]; manualPr?: PublishOperationRecord[] }>(
+    `/api/workbench/threads/${encodeURIComponent(threadId)}/publications`,
+    { signal },
+  );
+  return {
+    recoverable: Array.isArray(res.data) ? res.data : [],
+    manualPr: Array.isArray(res.manualPr) ? res.manualPr : [],
+  };
+}
+
+export async function listRecoverablePublications(threadId: string, signal?: AbortSignal): Promise<RecoverablePublication[]> {
+  return (await listThreadPublications(threadId, signal)).recoverable;
+}
+
+/** Dismiss the "open the PR manually" notice of a pushed publication (the operator owns the PR). */
+export async function acknowledgeManualPublication(threadId: string, operationId: string): Promise<PublishOperationRecord> {
+  const res = await fetchJson<{ ok: true; operation: PublishOperationRecord }>(
+    `/api/workbench/threads/${encodeURIComponent(threadId)}/operations/${encodeURIComponent(operationId)}/acknowledge`,
+    { method: 'POST', body: JSON.stringify({}) },
+  );
+  return res.operation;
+}
+
+/** Resume an interrupted publication from its checkpoint (optionally with a fresh receipt over the same terms). */
+export async function resumePublication(
+  threadId: string,
+  operationId: string,
+  decisionReceipt?: unknown,
+): Promise<PublishOperationRecord> {
+  const res = await fetchJson<{ ok: true; operation: PublishOperationRecord }>(
+    `/api/workbench/threads/${encodeURIComponent(threadId)}/operations/${encodeURIComponent(operationId)}/resume`,
+    { method: 'POST', body: JSON.stringify(decisionReceipt === undefined ? {} : { decisionReceipt }) },
+  );
+  return res.operation;
+}
+
+/** Discard an operation that never reached the remote. */
+export async function abandonPublication(threadId: string, operationId: string): Promise<PublishOperationRecord> {
+  const res = await fetchJson<{ ok: true; operation: PublishOperationRecord }>(
+    `/api/workbench/threads/${encodeURIComponent(threadId)}/operations/${encodeURIComponent(operationId)}/abandon`,
+    { method: 'POST', body: JSON.stringify({}) },
+  );
+  return res.operation;
 }
 
 export async function createWorkbenchThread(input: {
   title: string;
   provider: string;
   model: string;
-  permissionMode: 'supervised' | 'auto-accept-edits' | 'policy-auto' | 'full-access';
-  createWorktree?: boolean;
+  permissionMode: PermissionModeId;
+  workspaceMode: WorkspaceModeId;
 }): Promise<WorkbenchThreadSummary> {
   const res = await fetchJson<{ ok: true; thread: WorkbenchThreadSummary }>('/api/workbench/threads', {
     method: 'POST',
@@ -588,13 +841,50 @@ export interface FeastMachineNodeView {
   model: string;
   roles: string[];
   online: boolean;
+  workspaceIds?: string[];
+  source?: 'this-machine' | 'workstation-bridge' | 'frontier-provider' | 'manual';
+  hostMachineId?: string;
 }
 
+export interface FeastTopologyMachineView {
+  machineId: string;
+  label: string;
+  kind: 'this-machine' | 'workstation-bridge';
+  platform: string;
+  online: boolean;
+  hardware?: { hardwareClass: string; gpuVendor: string; gpuModel: string; totalRamMb: number; budgetSource: string };
+  localModels: string[];
+  lastSeenAt: string;
+}
+
+export interface FeastLocalRuntimeView {
+  runtime: 'ollama' | 'lmstudio' | 'unsloth' | 'llamacpp';
+  providerId: string;
+  reachable: boolean;
+  baseUrl: string;
+  models: string[];
+}
+
+export interface FeastFrontierProviderView {
+  providerId: string;
+  keyConfigured: true;
+  online: boolean;
+  status: 'online' | 'auth_failed' | 'unreachable' | 'insecure_base_url' | 'error';
+  model: string;
+}
+
+/** R-23 page of agents (`data`) plus the live machine / runtime / provider snapshot. */
 export interface FeastTopologyResponse {
   ok: true;
-  machines: FeastMachineNodeView[];
+  workspaceId: string;
+  machines: FeastTopologyMachineView[];
   frontierAgents: FeastMachineNodeView[];
   localAgents: FeastMachineNodeView[];
+  localRuntimes: FeastLocalRuntimeView[];
+  frontierProviders: FeastFrontierProviderView[];
+  lobby: { mode: 'local-only' | 'swarm'; connected: boolean; nodeCount: number; error?: string };
+  probedAt: string;
+  cached: boolean;
   distillationPairsCaptured: number;
   rooms: string[];
   data: FeastMachineNodeView[];
@@ -616,18 +906,309 @@ export interface FeastRoutingPolicyView {
   allowFrontierReview: boolean;
   allowFrontierTrainingReuse: boolean;
   allowFrontierExport: boolean;
+  /** Owner-picked model per frontier provider (e.g. the Grok picker). */
+  frontierModels?: Record<string, string>;
+}
+
+export interface FeastDataPolicyView {
+  id: string;
+  label: string;
+  allowFrontier: boolean;
+  redactionRequired: boolean;
+  frontierInputClasses: string[] | null;
+  allowTrainingReuse: boolean;
+  allowExport: boolean;
+}
+
+export interface FeastCostPolicyView {
+  id: string;
+  label: string;
+  perTaskCapUsd: number;
+  perDayCapUsd: number;
+}
+
+export type FeastPermissionView = boolean | 'unknown';
+
+export interface FeastRoutingPolicyResponse {
+  ok: true;
+  workspaceId: string;
+  policy: FeastRoutingPolicyView;
+  dataPolicy: FeastDataPolicyView | null;
+  costPolicy: FeastCostPolicyView | null;
+  daySpendUsd: number;
+  permissions: { trainingReuse: FeastPermissionView; export: FeastPermissionView };
 }
 
 export interface FeastRouteDecisionView {
   action: 'local' | 'frontier' | 'paused';
+  status?: 'paused_needs_review';
   frontierCalled: boolean;
   selectedMachineId?: string;
   providerId?: string;
   model?: string;
+  tier?: string;
   code?: string;
   reason: string;
+  redactionRequired?: boolean;
   trainingReusePermitted: boolean;
   exportPermitted: boolean;
+  dispatchId?: string;
+}
+
+export interface FeastEscalationResponse {
+  ok: true;
+  executed: boolean;
+  decision: FeastRouteDecisionView;
+  /** Task reference + the retry count the decision used (`server` = counted server-side). */
+  taskRef?: string;
+  retriesSoFar?: number;
+  retriesSource?: 'server' | 'client-preview';
+  /** Set when a decision was not executed for a stated reason (e.g. bridge approval required). */
+  code?: string;
+  reason?: string;
+  dispatch?: {
+    dispatchId: string;
+    /** true = executed on a local runtime of this machine (no frontier call, nothing to capture). */
+    local?: boolean;
+    providerId: string;
+    model: string;
+    response: string;
+    usage?: { inputTokens?: number; outputTokens?: number };
+    reservedCostUsd?: number;
+    actualCostUsd?: number;
+    costBasis?: 'reported-usage' | 'reserved-estimate';
+    promptRedacted?: boolean;
+  };
+}
+
+/** Owner review of a real local execution: `solved: false` records one server-side stall. */
+export async function reportFeastLocalOutcome(input: {
+  dispatchId: string;
+  solved: boolean;
+}): Promise<{ ok: true; taskRef: string; solved: boolean; stalls: number }> {
+  return fetchJson('/api/feast/local-outcome', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+/** Re-checks distillation pairs for training and compiles the eligible ones into a Forge dataset. */
+export async function materializeFeastDistillationDataset(input: { datasetId?: string } = {}): Promise<{
+  ok: true;
+  datasetId: string;
+  included: string[];
+  excluded: Array<{ pairId: string; reasons: string[] }>;
+}> {
+  return fetchJson('/api/feast/distillation/materialize', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export interface FeastEligibilityView {
+  eligible: boolean;
+  reasons: string[];
+}
+
+export interface FeastDistillationPairView {
+  pairId: string;
+  providerId: string;
+  modelId: string;
+  sourceLineageId: string;
+  format: 'dpo' | 'sft';
+  status: 'active' | 'quarantined';
+  quarantineReason?: string;
+  verification: { method: 'human-review' | 'tests-passed' | 'verifier'; verifiedBy: string; evidence?: { verifierId: string; resultDigest: string } };
+  createdAt: string;
+  promptPreview: string;
+  training: FeastEligibilityView;
+  export: FeastEligibilityView;
+}
+
+export type RedBlueCheckKindView = 'cbom-inventory' | 'soc-policy' | 'regression-suite';
+
+export interface RedBlueFindingView {
+  findingId: string;
+  sweepId: string;
+  checkId: string;
+  kind: RedBlueCheckKindView;
+  severity: 'low' | 'medium' | 'high' | 'critical';
+  summary: string;
+  location?: string;
+  ruleId?: string;
+  proposedPatch?: string;
+  humanReviewRequired: true;
+  autoApplied: false;
+  reviewState: 'pending_review' | 'approved' | 'rejected';
+  reviewedBy?: string;
+  reviewedAt?: string;
+  reviewNote?: string;
+  eligibleForTrainingReuse: boolean;
+  trainingEligibilityReasons?: string[];
+}
+
+export interface RedBlueCheckReportView {
+  checkId: string;
+  kind: RedBlueCheckKindView;
+  target: string;
+  status: 'completed' | 'skipped' | 'unavailable' | 'budget_exhausted';
+  detail: string;
+  spendUsd: number;
+  itemsChecked: number;
+  findingsCount: number;
+  tool: string;
+}
+
+export interface RedBlueSweepView {
+  sweepId: string;
+  workspaceDir: string;
+  budgetCapUsd: number;
+  spendUsd: number;
+  estimatedSpendUsd: number;
+  checks: RedBlueCheckReportView[];
+  skippedTargets: Array<{ checkId: string; target: string; reason: string }>;
+  loopStatus: string;
+  startedAt: string;
+  finishedAt: string;
+}
+
+export interface RedBlueTargetOptionView {
+  kind: RedBlueCheckKindView;
+  target: string;
+  label: string;
+}
+
+export interface XaiModelsResponse {
+  ok: true;
+  provider: 'xai-compatible';
+  models: string[];
+  source: 'live' | 'fallback';
+  warning?: string;
+}
+
+export async function getFeastTopology(
+  page = 1,
+  pageSize = 50,
+  opts: { refresh?: boolean; signal?: AbortSignal } = {},
+): Promise<FeastTopologyResponse> {
+  const params = new URLSearchParams({ page: String(page), page_size: String(pageSize) });
+  if (opts.refresh) params.set('refresh', '1');
+  return fetchJson<FeastTopologyResponse>(`/api/feast/topology?${params.toString()}`, { signal: opts.signal });
+}
+
+export async function getFeastPolicies(
+  signal?: AbortSignal,
+): Promise<{ ok: true; dataPolicies: FeastDataPolicyView[]; costPolicies: FeastCostPolicyView[]; frontierProviders: string[] }> {
+  return fetchJson('/api/feast/policies', { signal });
+}
+
+/** The routing policy of the active Panel workspace (the server pins the workspace). */
+export async function getFeastRoutingPolicy(signal?: AbortSignal): Promise<FeastRoutingPolicyResponse> {
+  return fetchJson<FeastRoutingPolicyResponse>('/api/feast/routing-policy', { signal });
+}
+
+export async function saveFeastRoutingPolicy(
+  policy: FeastRoutingPolicyView,
+): Promise<{ ok: true; policy: FeastRoutingPolicyView; permissions: FeastRoutingPolicyResponse['permissions']; purgedPairs: number }> {
+  return fetchJson('/api/feast/routing-policy', {
+    method: 'POST',
+    body: JSON.stringify(policy),
+  });
+}
+
+export async function requestFeastEscalation(input: {
+  workspaceId: string;
+  role: string;
+  /**
+   * Plan-only what-if preview. Executions must omit it: the server counts stalls itself
+   * (failed / unsolved local dispatches of the same `taskRef`) and refuses a client count.
+   */
+  retriesSoFar?: number;
+  /** Stable task reference the server counts stalls under (defaults to a hash of `task`). */
+  taskRef?: string;
+  inputClass: string;
+  estimatedCostUsd: number;
+  preferredFrontierProvider?: string;
+  /** Grok (or other) model picked for the preferred provider. */
+  frontierModel?: string;
+  /** false/omitted = plan only (no provider call); true = dispatch through the gate. */
+  execute?: boolean;
+  task?: string;
+  localAttempt?: string;
+}): Promise<FeastEscalationResponse> {
+  return fetchJson('/api/feast/escalate', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function listFeastDistillationPairs(
+  page = 1,
+  pageSize = 20,
+  opts: { includeQuarantined?: boolean; signal?: AbortSignal } = {},
+): Promise<{ ok: true; data: FeastDistillationPairView[]; total: number; page: number; page_size: number }> {
+  const params = new URLSearchParams({ page: String(page), page_size: String(pageSize) });
+  if (opts.includeQuarantined) params.set('includeQuarantined', '1');
+  return fetchJson(`/api/feast/distillation/pairs?${params.toString()}`, { signal: opts.signal });
+}
+
+export async function captureFeastDistillationPair(input: {
+  dispatchId: string;
+  format: 'dpo' | 'sft';
+  /** `tests-passed` / `verifier` need `evidence` the Panel can resolve to a recorded passing result. */
+  verification: { verified: boolean; method: 'human-review' | 'tests-passed' | 'verifier'; verifiedBy: string; evidence?: { verifierId: string; resultDigest: string } };
+}): Promise<{ ok: true; captured: true; pairsCaptured: number }> {
+  return fetchJson('/api/feast/distillation/capture', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function listRedBlueFindings(
+  page = 1,
+  pageSize = 20,
+  signal?: AbortSignal,
+): Promise<{ ok: true; data: RedBlueFindingView[]; total: number; page: number; page_size: number; sweeps: RedBlueSweepView[] }> {
+  return fetchJson(`/api/loop/red-blue/findings?page=${page}&page_size=${pageSize}`, { signal });
+}
+
+export async function listRedBlueTargets(
+  signal?: AbortSignal,
+): Promise<{ ok: true; workspaceDir: string; kinds: Array<{ kind: RedBlueCheckKindView; label: string }>; targets: RedBlueTargetOptionView[] }> {
+  return fetchJson('/api/loop/red-blue/targets', { signal });
+}
+
+export async function startRedBlueSweep(input: {
+  workspaceDir: string;
+  targets: Array<{ id: string; kind: RedBlueCheckKindView; target: string }>;
+  budgetCapUsd: number;
+}): Promise<{ ok: true; sweep: RedBlueSweepView; findings: RedBlueFindingView[]; skippedTargets: RedBlueSweepView['skippedTargets'] }> {
+  return fetchJson('/api/loop/red-blue/start', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function reviewRedBlueFinding(
+  findingId: string,
+  input: { decision: 'approve' | 'reject'; reviewer: string; note?: string },
+): Promise<{ ok: true; finding: RedBlueFindingView }> {
+  return fetchJson(`/api/loop/red-blue/findings/${encodeURIComponent(findingId)}/review`, {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function getXaiModels(signal?: AbortSignal): Promise<XaiModelsResponse> {
+  return fetchJson<XaiModelsResponse>('/api/providers/xai/models', { signal });
+}
+
+// ── Sprint 37.4.0 (AO-37D): Agentic Watercooler (Local Panel bus or Swarm-Mode lobby proxy) ──
+
+export interface InsightBeaconSignerView {
+  scheme: 'ed25519';
+  keyId: string;
+  publicKey: string;
 }
 
 export interface InsightBeaconView {
@@ -639,57 +1220,48 @@ export interface InsightBeaconView {
   tags: string[];
   informationalOnly: true;
   createdAt: string;
+  signer: InsightBeaconSignerView;
   signature: string;
 }
 
-export interface RedBlueFindingView {
-  findingId: string;
-  checkId: string;
-  kind: 'cbom-inventory' | 'soc-policy' | 'regression-suite';
-  severity: 'low' | 'medium' | 'high' | 'critical';
-  summary: string;
-  proposedPatch?: string;
-  humanReviewRequired: true;
-  autoApplied: false;
-  eligibleForTrainingReuse: boolean;
-}
-
-export interface XaiModelsResponse {
+export interface WatercoolerContextView {
   ok: true;
-  provider: 'xai-compatible';
-  models: string[];
-  source: 'live' | 'fallback';
-  warning?: string;
+  mode: 'local' | 'swarm';
+  lobbyId: string | null;
+  memberId: string | null;
+  /** Swarm Mode: whether the Panel holds its own lobby session (the browser never holds a token). */
+  panelSession?: boolean;
 }
 
-export async function getFeastTopology(page = 1, pageSize = 50): Promise<FeastTopologyResponse> {
-  return fetchJson<FeastTopologyResponse>(`/api/feast/topology?page=${page}&page_size=${pageSize}`);
+export interface WatercoolerRoomView {
+  roomId: string;
+  name: string;
+  canPublish: boolean;
 }
 
-export async function getFeastRoutingPolicy(workspaceId?: string): Promise<{ ok: true; workspaceId: string; policy: FeastRoutingPolicyView | null }> {
-  const qs = workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : '';
-  return fetchJson(`/api/feast/routing-policy${qs}`);
+export interface WatercoolerPageView<T> {
+  ok?: boolean;
+  data: T[];
+  total: number;
+  page: number;
+  page_size: number;
 }
 
-export async function saveFeastRoutingPolicy(policy: FeastRoutingPolicyView): Promise<{ ok: true; policy: FeastRoutingPolicyView }> {
-  return fetchJson('/api/feast/routing-policy', {
-    method: 'POST',
-    body: JSON.stringify(policy),
-  });
+/** R-23 unwrap: `(res as any).data ?? []`. */
+export function unwrapWatercoolerPage<T>(res: unknown): T[] {
+  const data = (res as { data?: unknown } | null | undefined)?.data;
+  return Array.isArray(data) ? (data as T[]) : [];
 }
 
-export async function requestFeastEscalation(input: {
-  workspaceId: string;
-  role: string;
-  retriesSoFar: number;
-  inputClass: string;
-  estimatedCostUsd: number;
-  preferredFrontierProvider?: string;
-}): Promise<{ ok: true; decision: FeastRouteDecisionView }> {
-  return fetchJson('/api/feast/escalate', {
-    method: 'POST',
-    body: JSON.stringify(input),
-  });
+export async function getWatercoolerContext(signal?: AbortSignal): Promise<WatercoolerContextView> {
+  return fetchJson<WatercoolerContextView>('/api/watercooler/context', { signal });
+}
+
+export async function listWatercoolerRooms(
+  lobbyId: string,
+  signal?: AbortSignal,
+): Promise<WatercoolerPageView<WatercoolerRoomView>> {
+  return fetchJson(`/api/v1/agent-lobby/lobbies/${encodeURIComponent(lobbyId)}/watercooler/rooms?page=1&page_size=200`, { signal });
 }
 
 export async function listWatercoolerBeacons(
@@ -698,14 +1270,15 @@ export async function listWatercoolerBeacons(
   query = '',
   page = 1,
   pageSize = 20,
-): Promise<{ ok: true; data: InsightBeaconView[]; total: number; page: number; page_size: number }> {
+  signal?: AbortSignal,
+): Promise<WatercoolerPageView<InsightBeaconView>> {
   const params = new URLSearchParams({
     roomId,
     page: String(page),
     page_size: String(pageSize),
   });
   if (query.trim()) params.set('query', query.trim());
-  return fetchJson(`/api/v1/agent-lobby/lobbies/${encodeURIComponent(lobbyId)}/watercooler?${params.toString()}`);
+  return fetchJson(`/api/v1/agent-lobby/lobbies/${encodeURIComponent(lobbyId)}/watercooler?${params.toString()}`, { signal });
 }
 
 export async function pinWatercoolerBeacon(
@@ -716,26 +1289,4 @@ export async function pinWatercoolerBeacon(
     method: 'POST',
     body: JSON.stringify(input),
   });
-}
-
-export async function listRedBlueFindings(
-  page = 1,
-  pageSize = 20,
-): Promise<{ ok: true; data: RedBlueFindingView[]; total: number; page: number; page_size: number }> {
-  return fetchJson(`/api/loop/red-blue/findings?page=${page}&page_size=${pageSize}`);
-}
-
-export async function startRedBlueSweep(input: {
-  workspaceDir: string;
-  targets: Array<{ id: string; kind: 'cbom-inventory' | 'soc-policy' | 'regression-suite'; target: string }>;
-  budgetCapUsd: number;
-}): Promise<{ ok: true; sweep: { sweepId: string; estimatedSpendUsd: number; budgetCapUsd: number }; findings: RedBlueFindingView[] }> {
-  return fetchJson('/api/loop/red-blue/start', {
-    method: 'POST',
-    body: JSON.stringify(input),
-  });
-}
-
-export async function getXaiModels(): Promise<XaiModelsResponse> {
-  return fetchJson<XaiModelsResponse>('/api/providers/xai/models');
 }

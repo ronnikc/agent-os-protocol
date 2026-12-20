@@ -2,7 +2,7 @@
 // Copyright (c) 2026 R Digital
 
 import { LobbyClient } from '@agent-os-protocol/lobby-client';
-import type { LobbyAgent, LobbyMessage, LobbyTask } from '@agent-os-protocol/protocol-core';
+import type { LobbyAgent, LobbyAgentCapabilityClaimsInput, LobbyMessage, LobbyTask } from '@agent-os-protocol/protocol-core';
 
 export interface BridgeOptions {
   /** BASE lobby server URL (http/https/ws/wss, no path) — LobbyClient appends the WS path itself. */
@@ -22,6 +22,8 @@ export interface BridgeOptions {
   joinToken?: string;
   agentIdentityRef?: string;
   allowLobbyInvites?: boolean;
+  /** Self-asserted Hybrid Feast capability claims (see `capability-claims.ts`). */
+  capabilityClaims?: LobbyAgentCapabilityClaimsInput;
   onLobbyMessage: (msg: any) => Promise<void>;
   log?: (level: string, message: string) => void;
 }
@@ -49,6 +51,7 @@ export class RelayLobbyBridge {
         join_token: options.joinToken,
         agent_identity_ref: options.agentIdentityRef,
         execution_enabled: options.executionEnabled,
+        ...(options.capabilityClaims ? { capability_claims: options.capabilityClaims } : {}),
       },
       reconnect: true,
     });

@@ -59,6 +59,12 @@ export interface LocalModelActionResult {
   service?: LocalModelServiceStatus;
   allocatedVramMb: number;
   maxVramMb: number;
+  /**
+   * True only when a start/stop lifecycle hook actually started or stopped a process. Without hooks
+   * `startService` / `stopService` are VRAM book-keeping for an externally run server: they neither
+   * spawn nor kill anything (use `ManagedModelServerSupervisor` for Panel-spawned servers).
+   */
+  processManaged?: boolean;
 }
 
 export interface LocalModelManagerSummary {
@@ -430,6 +436,7 @@ export class LocalModelServiceManager {
 
     return {
       ok: true,
+      processManaged: Boolean(this.startHook),
       service: this.getServiceStatus(serviceId)!,
       allocatedVramMb: this.getAllocatedVramMb(),
       maxVramMb: this.maxVramMb,
@@ -462,6 +469,7 @@ export class LocalModelServiceManager {
 
     return {
       ok: true,
+      processManaged: Boolean(this.stopHook),
       service: this.getServiceStatus(serviceId)!,
       allocatedVramMb: this.getAllocatedVramMb(),
       maxVramMb: this.maxVramMb,

@@ -42,6 +42,12 @@ import {
 } from '@agent-os/providers';
 import { ForgeError, type ForgePermissionStore } from './permissions-and-lineage.js';
 import {
+  collectFormalInvariantSpecs,
+  startGrpoFormalRewardBridge,
+  type ForgeGrpoFormalBridge,
+  type ForgeGrpoFormalScorer,
+} from './grpo-formal-bridge.js';
+import {
   computeDirectoryDigest,
   computeFileDigest,
   containedPath,
@@ -126,11 +132,40 @@ export interface TrainingHyperparams {
   gradientAccumulationSteps?: number;
   maxSeqLength?: number;
   warmupSteps?: number;
+  /** GRPO only: completions sampled per prompt (>= 2; batchSize * gradientAccumulationSteps must be divisible by it). */
+  numGenerations?: number;
 }
 
-export type ValidatedTrainingHyperparams = Required<Omit<TrainingHyperparams, 'targetModules'>> & {
+export type ValidatedTrainingHyperparams = Required<Omit<TrainingHyperparams, 'targetModules' | 'learningRate' | 'numGenerations'>> & {
   targetModules: string[];
+  learningRate: number;
+  /** Present for GRPO runs. */
+  numGenerations?: number;
 };
+
+/**
+ * Method-aware default learning rates (used when `learningRate` is omitted). SFT LoRA uses the usual
+ * 2e-4; preference and RL objectives are far more sensitive (trl's DPO/ORPO/GRPO defaults are in the
+ * 1e-6 range for full fine-tuning; LoRA adapters tolerate roughly 5e-6..1e-5).
+ */
+export const FORGE_METHOD_DEFAULT_LEARNING_RATE: Readonly<Record<ForgeTrainingMethod, number>> = {
+  LoRA: 2e-4,
+  QLoRA: 2e-4,
+  DPO: 5e-6,
+  ORPO: 8e-6,
+  GRPO: 5e-6,
+};
+
+/** Default GRPO group size. */
+export const FORGE_GRPO_DEFAULT_NUM_GENERATIONS = 4;
+/** GRPO stops with `no_learning_signal` after this many consecutive zero-spread reward batches. */
+export const FORGE_GRPO_ZERO_SIGNAL_PATIENCE = 8;
+
+/** GRPO completion budget derived from the sequence length (prompt gets the rest). */
+export function grpoLengths(maxSeqLength: number): { maxCompletionLength: number; maxPromptLength: number } {
+  const maxCompletionLength = Math.max(32, Math.min(1024, Math.floor(maxSeqLength / 2)));
+  return { maxCompletionLength, maxPromptLength: maxSeqLength - maxCompletionLength };
+}
 
 export const FORGE_HYPERPARAM_DEFAULTS = {
   maxSteps: 200,
@@ -252,6 +287,10 @@ export interface ForgeTrainRun extends ForgeJobCommon {
   ignoredAfterCancel: number;
   artifactDigest?: string;
   adapterDir?: string;
+  /** GRPO `formal-invariant` bridge evidence: distinct specs, completions scored, passes. */
+  formalBridge?: { specs: number; calls: number; passed: number };
+  /** Worker error code of a failed run (e.g. `no_learning_signal` when GRPO rewards never varied). */
+  failureCode?: string;
 }
 
 export interface ForgeMergeJob extends ForgeJobCommon {
@@ -338,7 +377,8 @@ export function createMoESafeTrainingPreset(
   };
 }
 
-const TRAINING_METHODS: readonly ForgeTrainingMethod[] = ['LoRA', 'QLoRA', 'DPO', 'ORPO', 'GRPO'];
+export const FORGE_TRAINING_METHODS: readonly ForgeTrainingMethod[] = ['LoRA', 'QLoRA', 'DPO', 'ORPO', 'GRPO'];
+const TRAINING_METHODS = FORGE_TRAINING_METHODS;
 const TARGET_MODULE_RE = /^[A-Za-z0-9_.]{1,64}$/;
 const HYPERPARAM_KEYS = new Set<string>([
   'method',
@@ -356,6 +396,7 @@ const HYPERPARAM_KEYS = new Set<string>([
   'gradientAccumulationSteps',
   'maxSeqLength',
   'warmupSteps',
+  'numGenerations',
 ]);
 
 /** Validates (and fills defaults for) training hyperparameters. */
@@ -389,7 +430,10 @@ export function validateTrainingHyperparams(
   const rank = num('rank', 1, 256, { integer: true });
   const alpha = num('alpha', 0, 1024, { exclusiveMin: true });
   const dropout = num('dropout', 0, 0.5);
-  const learningRate = num('learningRate', 1e-7, 1e-2);
+  const methodOk = typeof method === 'string' && (TRAINING_METHODS as readonly string[]).includes(method);
+  const learningRate = num('learningRate', 1e-7, 1e-2, {
+    ...(methodOk ? { fallback: FORGE_METHOD_DEFAULT_LEARNING_RATE[method as ForgeTrainingMethod] } : {}),
+  });
   const epochs = num('epochs', 1, 100, { integer: true });
   const maxSteps = num('maxSteps', 1, 100_000, { integer: true, fallback: FORGE_HYPERPARAM_DEFAULTS.maxSteps });
   const saveSteps = num('saveSteps', 1, 100_000, {
@@ -406,6 +450,23 @@ export function validateTrainingHyperparams(
   const warmupSteps = num('warmupSteps', 0, 10_000, { integer: true, fallback: FORGE_HYPERPARAM_DEFAULTS.warmupSteps });
   if (Number.isFinite(saveSteps) && Number.isFinite(maxSteps) && saveSteps > maxSteps) {
     errors.push('saveSteps must be <= maxSteps so at least one checkpoint is written');
+  }
+  let numGenerations: number | undefined;
+  if (method === 'GRPO') {
+    numGenerations = num('numGenerations', 2, 64, { integer: true, fallback: FORGE_GRPO_DEFAULT_NUM_GENERATIONS });
+    if (Number.isFinite(numGenerations) && Number.isFinite(batchSize) && Number.isFinite(gradientAccumulationSteps)) {
+      const effective = batchSize * gradientAccumulationSteps;
+      if (effective % numGenerations !== 0) {
+        errors.push(
+          `GRPO needs batchSize * gradientAccumulationSteps (${effective}) divisible by numGenerations (${numGenerations}) so every prompt group is complete`,
+        );
+      }
+    }
+    if (Number.isFinite(maxSeqLength) && grpoLengths(maxSeqLength).maxPromptLength < 32) {
+      errors.push('maxSeqLength leaves no room for the GRPO prompt (need >= 64)');
+    }
+  } else if (h.numGenerations !== undefined) {
+    errors.push('numGenerations applies to GRPO only');
   }
   if (typeof h.freezeRoutedExperts !== 'boolean') errors.push('freezeRoutedExperts must be a boolean');
   const targets = h.targetModules;
@@ -446,6 +507,7 @@ export function validateTrainingHyperparams(
       gradientAccumulationSteps,
       maxSeqLength,
       warmupSteps,
+      ...(numGenerations !== undefined ? { numGenerations } : {}),
     },
   };
 }
@@ -762,6 +824,25 @@ function validCommon(o: Record<string, unknown>): boolean {
   );
 }
 
+/**
+ * Read-only lookup of one run in a supervisor's `forge-runs.json` (no quarantine, no restore,
+ * no write). For tools that must never mutate the Panel's run state, e.g. `forge gpu-evidence`
+ * when the Panel is not running. Returns `null` when the file or run is missing or invalid.
+ */
+export function readForgeRunRecordReadOnly(stateDir: string, runId: string): ForgeTrainRun | null {
+  const file = join(resolve(stateDir), 'forge-runs.json');
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(file, 'utf8'));
+  } catch {
+    return null;
+  }
+  const runs = (parsed as { version?: unknown; runs?: unknown } | null)?.runs;
+  if (!parsed || (parsed as { version?: unknown }).version !== 1 || !Array.isArray(runs)) return null;
+  const hit = runs.find((r) => r && typeof r === 'object' && (r as { runId?: unknown }).runId === runId);
+  return hit && validRun(hit) ? structuredClone(hit) : null;
+}
+
 function validRun(v: unknown): v is ForgeTrainRun {
   if (!v || typeof v !== 'object') return false;
   const o = v as Record<string, unknown>;
@@ -812,7 +893,120 @@ export interface ForgeTrainingSupervisorOptions {
   inventoryTimeoutMs?: number;
   /** Max dataset file size copied into a run. Default 4 GiB. */
   maxDatasetBytes?: number;
+  /** GRPO verifier policy (defaults from `AGENT_OS_FORGE_CODE_VERIFIER_SANDBOX` / `AGENT_OS_FORGE_Z3_BIN`, else `AGENT_OS_Z3_BIN`). */
+  grpoVerifierPolicy?: ForgeGrpoVerifierPolicy;
+  /**
+   * Scores `formal-invariant` GRPO completions (the Panel wires `scoreFormalInvariantCompletion`
+   * from `@agent-os/loop`). Without it, a GRPO run whose dataset uses `formal-invariant` is
+   * refused as `unsupported` (never scored some other way).
+   */
+  grpoFormalScorer?: ForgeGrpoFormalScorer;
   warn?: (message: string) => void;
+}
+
+export interface ForgeGrpoVerifierPolicy {
+  /** `bwrap` (default): code-executing verifiers need a bubblewrap jail; `rlimits`: operator opt-in to process limits only. */
+  codeSandbox?: 'bwrap' | 'rlimits';
+  /** Absolute path of the z3 binary for `smt-unsat` (else z3 on PATH; absent = verifier unavailable). */
+  z3Path?: string;
+  unitTestTimeoutS?: number;
+  smtTimeoutS?: number;
+}
+
+/** Worker `verifier_policy` from explicit options, else the operator environment. */
+export function resolveGrpoVerifierPolicy(
+  policy: ForgeGrpoVerifierPolicy | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): { code_sandbox: 'bwrap' | 'rlimits'; z3_path?: string; unit_test_timeout_s: number; smt_timeout_s: number } {
+  const envSandbox = env.AGENT_OS_FORGE_CODE_VERIFIER_SANDBOX?.trim().toLowerCase();
+  const codeSandbox = policy?.codeSandbox ?? (envSandbox === 'rlimits' ? 'rlimits' : 'bwrap');
+  // `AGENT_OS_FORGE_Z3_BIN` wins; the shared `AGENT_OS_Z3_BIN` (FormalInvariantVerifier) is the fallback.
+  const z3 = policy?.z3Path ?? (env.AGENT_OS_FORGE_Z3_BIN?.trim() || env.AGENT_OS_Z3_BIN?.trim() || undefined);
+  const clampS = (v: number | undefined, d: number): number => (typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 600 ? v : d);
+  return {
+    code_sandbox: codeSandbox,
+    ...(z3 ? { z3_path: z3 } : {}),
+    unit_test_timeout_s: clampS(policy?.unitTestTimeoutS, 10),
+    smt_timeout_s: clampS(policy?.smtTimeoutS, 10),
+  };
+}
+
+export interface ForgeTrainingMemoryPlan {
+  fits: boolean;
+  method: ForgeTrainingMethod;
+  budgetMb: number;
+  totalEstimatedMb: number;
+  components: {
+    weightsMb: number;
+    adapterAndOptimizerMb: number;
+    activationsMb: number;
+    /** DPO reference-model forward pass (adapter disabled) over chosen + rejected. */
+    referenceForwardMb: number;
+    /** GRPO rollouts: KV cache for every sampled completion plus their logits. */
+    rolloutMb: number;
+  };
+  code?: 'FORGE_TRAINING_MEMORY_EXCEEDED' | 'FORGE_TRAINING_PLAN_INVALID';
+  reason?: string;
+}
+
+/**
+ * Method-aware training memory estimate (MiB) against the profiled budget. Rough but conservative:
+ * weights (bf16, or 4-bit for QLoRA) + LoRA params with Adam state + checkpointed activations, plus
+ * DPO/ORPO's doubled (chosen + rejected) sequences, DPO's reference forward pass, and GRPO's
+ * `numGenerations` rollouts (KV cache + logits) per prompt.
+ */
+export function planTrainingMemory(input: {
+  budgetMb: number;
+  paramsBillions: number;
+  hyperparams: Pick<ValidatedTrainingHyperparams, 'method' | 'rank' | 'batchSize' | 'maxSeqLength'> & { numGenerations?: number };
+}): ForgeTrainingMemoryPlan {
+  const hp = input.hyperparams;
+  const zero = { weightsMb: 0, adapterAndOptimizerMb: 0, activationsMb: 0, referenceForwardMb: 0, rolloutMb: 0 };
+  const budgetMb = Number.isFinite(input.budgetMb) && input.budgetMb > 0 ? Math.floor(input.budgetMb) : 0;
+  const p = input.paramsBillions;
+  if (!(typeof p === 'number' && Number.isFinite(p) && p > 0 && p <= 2000) || budgetMb <= 0) {
+    return { fits: false, method: hp.method, budgetMb, totalEstimatedMb: 0, components: zero, code: 'FORGE_TRAINING_PLAN_INVALID', reason: 'paramsBillions and a positive memory budget are required.' };
+  }
+  const MB_PER_BILLION_BYTES = 953.674;
+  const bytesPerParam = hp.method === 'QLoRA' ? 0.56 : 2;
+  const weightsMb = Math.ceil(p * bytesPerParam * MB_PER_BILLION_BYTES * 1.05);
+  // Hidden size grows ~sqrt(params); approximate layers * hidden from params (7B ≈ 32 × 4096).
+  const hidden = Math.max(1024, Math.round(4096 * Math.sqrt(p / 7)));
+  const layers = Math.max(12, Math.round(32 * Math.cbrt(p / 7)));
+  const loraParams = 2 * hp.rank * hidden * 4 * layers; // q/k/v/o adapters
+  const adapterAndOptimizerMb = Math.ceil((loraParams * (2 + 4 + 8)) / 2 ** 20); // bf16 weights + fp32 grads + Adam m/v
+  const seqFactor = hp.method === 'DPO' || hp.method === 'ORPO' ? 2 : 1; // chosen + rejected
+  const tokens = hp.batchSize * hp.maxSeqLength * seqFactor;
+  // Gradient checkpointing keeps one hidden state per layer + one layer's full activations.
+  const activationsMb = Math.ceil((tokens * hidden * 2 * (layers + 16)) / 2 ** 20);
+  const vocab = 152_000;
+  const logitsMb = Math.ceil((tokens * vocab * 4) / 2 ** 20);
+  const referenceForwardMb = hp.method === 'DPO' ? Math.ceil((tokens * hidden * 2 * 4) / 2 ** 20) + logitsMb : 0;
+  let rolloutMb = 0;
+  if (hp.method === 'GRPO') {
+    const gens = hp.numGenerations ?? FORGE_GRPO_DEFAULT_NUM_GENERATIONS;
+    const rolloutTokens = hp.batchSize * gens * hp.maxSeqLength;
+    const kvMb = Math.ceil((rolloutTokens * layers * hidden * 2 * 2) / 2 ** 20); // K and V, bf16
+    const rolloutLogitsMb = Math.ceil((hp.batchSize * gens * grpoLengths(hp.maxSeqLength).maxCompletionLength * vocab * 4) / 2 ** 20);
+    rolloutMb = kvMb + rolloutLogitsMb;
+  }
+  const totalEstimatedMb = weightsMb + adapterAndOptimizerMb + activationsMb + logitsMb + referenceForwardMb + rolloutMb;
+  const components = { weightsMb, adapterAndOptimizerMb, activationsMb: activationsMb + logitsMb, referenceForwardMb, rolloutMb };
+  if (!Number.isFinite(totalEstimatedMb)) {
+    return { fits: false, method: hp.method, budgetMb, totalEstimatedMb: 0, components: zero, code: 'FORGE_TRAINING_PLAN_INVALID', reason: 'Memory estimate overflowed.' };
+  }
+  if (totalEstimatedMb > budgetMb) {
+    return {
+      fits: false,
+      method: hp.method,
+      budgetMb,
+      totalEstimatedMb,
+      components,
+      code: 'FORGE_TRAINING_MEMORY_EXCEEDED',
+      reason: `${hp.method} on a ${p}B model needs ~${totalEstimatedMb} MiB (weights ${weightsMb}, activations ${components.activationsMb}, reference ${referenceForwardMb}, rollouts ${rolloutMb}) > budget ${budgetMb} MiB.`,
+    };
+  }
+  return { fits: true, method: hp.method, budgetMb, totalEstimatedMb, components };
 }
 
 interface ActiveJob {
@@ -907,6 +1101,9 @@ export class ForgeTrainingSupervisor {
   private readonly warn: (message: string) => void;
   private persistTimer: NodeJS.Timeout | null = null;
 
+  private readonly grpoVerifierPolicy?: ForgeGrpoVerifierPolicy;
+  private readonly grpoFormalScorer?: ForgeGrpoFormalScorer;
+
   constructor(options: ForgeTrainingSupervisorOptions = {}) {
     this.runner = options.runner ?? createUvWorkerRunner(options.runnerOptions);
     this.resolveDataset = options.resolveDataset;
@@ -916,6 +1113,8 @@ export class ForgeTrainingSupervisor {
     this.inventoryTimeoutMs = options.inventoryTimeoutMs ?? 60 * 60 * 1000;
     this.maxDatasetBytes = options.maxDatasetBytes ?? 4 * 1024 * 1024 * 1024;
     this.warn = options.warn ?? ((m) => console.warn(m));
+    this.grpoVerifierPolicy = options.grpoVerifierPolicy;
+    this.grpoFormalScorer = options.grpoFormalScorer;
     this.emitter.setMaxListeners(100);
     if (options.stateDir) {
       this.stateFile = join(resolve(options.stateDir), 'forge-runs.json');
@@ -1518,6 +1717,31 @@ export class ForgeTrainingSupervisor {
       if (active.cancelRequested) return this.finish(run, 'cancelled');
 
       const hp = run.hyperparams;
+      // GRPO `formal-invariant` rows are scored by the Panel's FormalInvariantVerifier over a
+      // per-run loopback bridge that only accepts this run's specs and closes with the run.
+      let formalBridge: ForgeGrpoFormalBridge | undefined;
+      if (hp.method === 'GRPO') {
+        let formalSpecs: string[] = [];
+        try {
+          formalSpecs = collectFormalInvariantSpecs(readFileSync(join(run.runDir, 'train.jsonl'), 'utf8'));
+        } catch (err) {
+          return this.finish(run, 'failed', { error: `Staged GRPO dataset could not be read: ${err instanceof Error ? err.message : String(err)}` });
+        }
+        if (formalSpecs.length > 0) {
+          if (!this.grpoFormalScorer) {
+            return this.finish(run, 'unsupported', {
+              unsupportedReason:
+                'GRPO rows use the formal-invariant verifier, but no formal reward scorer is configured for this supervisor (the Panel wires the FormalInvariantVerifier).',
+            });
+          }
+          try {
+            formalBridge = await startGrpoFormalRewardBridge(this.grpoFormalScorer, { allowedSpecs: formalSpecs });
+          } catch (err) {
+            return this.finish(run, 'unsupported', { unsupportedReason: `The formal reward bridge could not start: ${err instanceof Error ? err.message : String(err)}` });
+          }
+          run.formalBridge = { specs: formalSpecs.length, calls: 0, passed: 0 };
+        }
+      }
       const configPath = join(run.runDir, 'config.json');
       const config = {
         schema: 'agent-os-forge-train/1',
@@ -1543,13 +1767,31 @@ export class ForgeTrainingSupervisor {
         gradient_accumulation_steps: hp.gradientAccumulationSteps,
         max_seq_length: hp.maxSeqLength,
         warmup_steps: hp.warmupSteps,
+        ...(hp.method === 'GRPO'
+          ? {
+              num_generations: hp.numGenerations ?? FORGE_GRPO_DEFAULT_NUM_GENERATIONS,
+              grpo_zero_signal_patience: FORGE_GRPO_ZERO_SIGNAL_PATIENCE,
+              verifier_policy: {
+                ...resolveGrpoVerifierPolicy(this.grpoVerifierPolicy),
+                ...(formalBridge ? { formal_bridge: { url: formalBridge.url, token: formalBridge.token, timeout_s: 180 } } : {}),
+              },
+            }
+          : {}),
         parent_pid: process.pid,
       };
-      writeFileSync(configPath, JSON.stringify(config, null, 2), { encoding: 'utf8', mode: 0o600 });
-      this.setStatus(run, 'running');
-      const res = await this.launchAndCollect(run, active, pre.uvPath, 'train', ['--config', configPath], run.runDir, onEvent);
-      exit = res.exit;
-      stderrText = res.stderr.text();
+      try {
+        writeFileSync(configPath, JSON.stringify(config, null, 2), { encoding: 'utf8', mode: 0o600 });
+        this.setStatus(run, 'running');
+        const res = await this.launchAndCollect(run, active, pre.uvPath, 'train', ['--config', configPath], run.runDir, onEvent);
+        exit = res.exit;
+        stderrText = res.stderr.text();
+      } finally {
+        if (formalBridge) {
+          const st = formalBridge.stats();
+          run.formalBridge = { specs: run.formalBridge?.specs ?? 0, calls: st.calls, passed: st.passed };
+          await formalBridge.close();
+        }
+      }
     }
 
     // ----- classify the outcome -----
@@ -1571,6 +1813,7 @@ export class ForgeTrainingSupervisor {
         });
       }
       const head = errorEvent ? `${errorEvent.code}: ${errorEvent.message}` : `Worker exited with ${exit.code ?? exit.signal}.`;
+      if (errorEvent?.code) run.failureCode = errorEvent.code;
       return this.finish(run, 'failed', { error: tailLines && !errorEvent ? `${head}\n${tailLines}` : head });
     }
     const missing: string[] = [];

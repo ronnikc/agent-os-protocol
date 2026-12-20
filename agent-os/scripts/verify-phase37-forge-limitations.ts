@@ -7,41 +7,79 @@
  *      (steps + checkpoint + reload_ok + done + SelfForge eval); incomplete runs fail cleanly.
  *   2. Preference datasets keep explicit `permit` + data-bound grant rules; held-out exclusion
  *      blocks leakage through the `rejected` field (raw and redacted) in BOTH compiler and capture.
- *   3. `verified_managed_server` evaluation identity is assigned ONLY when this Panel started
- *      and owns the server, its bound artifact SHA-256 matches, AND live `/v1/models` confirms the
- *      model ID; external servers stay `operator_attested`, and `reportDigest` protects it.
- *   4. Retried-task resolution (`streamWithMidAnswerRecovery` `onRetryResolved`) and verifier-backed
- *      loop task (`LoopOrchestrator` `onVerifiedTask`) capture producers obey off-by-default and
- *      grant gating.
- *   5. `gpu-evidence` labels metrics `measured` or `estimated` and NEVER claims `gpuRunVerified`
- *      on a CPU fallback or probe-only report.
+ *   3. `verified_managed_server` identity ONLY for a live child this service spawned (real process:
+ *      the fixture model server), on its assigned port, listing the alias, serving the file whose
+ *      digest the service computed; a pre-bound port is refused; the promotion gate requires
+ *      verified endpoints unless the operator policy allows attested ones, and the terms bind it.
+ *   4. Loop capture through the real LoopOrchestrator + real API runtime (fake provider at the
+ *      fetch seam): verifier ids/assertions from real criteria, the delegate task and output as
+ *      prompt/chosen, retry pairs only from a failed attempt's real output.
+ *   5. `gpu-evidence` separates this machine's probe from a run's record, never claims a GPU
+ *      execution from a probe or a test-seam run, labels AdapterRAM as estimated, scrubs secrets.
+ *   6. The worker's Python unit tests (GRPO verifiers, sandbox, row classification) pass.
  */
 
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer as createNetServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { LocalModelServiceManager } from '@agent-os/providers';
-import { streamWithMidAnswerRecovery } from '@agent-os/adapters';
+import { join, resolve } from 'node:path';
+import { ManagedModelServerError, ManagedModelServerSupervisor } from '@agent-os/providers';
+import { LocalWorkspaceToolExecutor, createApiRuntimeAdapter } from '@agent-os/adapters';
 import { LoopOrchestrator } from '@agent-os/loop';
 import {
   FORGE_PINNED_DEPENDENCY_SETS,
-  ForgeBackgroundCaptureQueue,
   ForgeError,
   ForgePermissionStore,
   ForgeTrainingSupervisor,
+  SELFFORGE_TERMS_DOMAIN,
   compileForgeDataset,
   computeSelfForgeReportDigest,
+  computeSelfForgeTermsDigest,
   createMoESafeTrainingPreset,
+  evaluateSelfForgePromotionGate,
   forgeContentHash,
   freezeSelfForgeSuite,
   loadVerifiedForgeDataset,
   permitForgeDatasetUses,
   runSelfForgeEvaluation,
+  type ForgeTrainRun,
   type ForgeWorkerRunner,
+  type SelfForgeEndpointIdentity,
 } from '@agent-os/forge';
-import { ForgeService } from './forge-service.js';
+import { ForgeService, scrubEvidenceText } from './forge-service.js';
+import { buildLoopDelegatePrompt, createLoopForgeCapture, evaluateLoopCriterion, loopShellInvocation, runLoopDelegateTurn } from './forge-loop-capture.js';
+
+const REPO_ROOT = resolve(import.meta.dirname, '..', '..');
+const FAKE_SERVER = join(REPO_ROOT, 'agent-os', 'scripts', 'fixtures', 'forge-fake-model-server.mjs');
+
+function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+async function waitUntil(pred: () => boolean, ms: number): Promise<boolean> {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) {
+    if (pred()) return true;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  return pred();
+}
+
+function findPython(): string | null {
+  for (const cand of process.platform === 'win32' ? ['python', 'py', 'python3'] : ['python3', 'python']) {
+    const r = spawnSync(cand, ['-c', 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)'], { encoding: 'utf8', timeout: 20_000 });
+    if (r.status === 0) return cand;
+  }
+  return null;
+}
 
 let passed = 0;
 let failed = 0;
@@ -333,63 +371,76 @@ async function main(): Promise<void> {
       }
     });
 
-    // 3. Managed server lifecycle & strict verified_managed_server identity
-    await check('verified_managed_server requires Panel ownership + digest match + live /v1/models confirmation', async () => {
-      const artifactSha = createHash('sha256').update('artifact-v1').digest('hex');
-      const otherSha = createHash('sha256').update('artifact-v2').digest('hex');
-      const fakeFetch: typeof fetch = async (url) => {
-        const u = String(url);
-        if (u.endsWith('/v1/models')) {
-          return new Response(JSON.stringify({ data: [{ id: 'my-local-model' }] }), {
-            status: 200,
-            headers: { 'content-type': 'application/json' },
-          });
-        }
-        return new Response('not found', { status: 404 });
-      };
-      const manager = new LocalModelServiceManager({
-        probeFn: async () => ({ healthy: true, latencyMs: 5, models: ['my-local-model'] }),
-        startHook: async () => {},
-        stopHook: async () => {},
-      });
+    // 3. Managed server lifecycle (real child process) & strict verified_managed_server identity
+    await check('Managed server: Panel-spawned child verified; pre-bound port refused; foreign / stopped / changed artifact attested', async () => {
+      const store = join(root, 'model-store');
+      mkdirSync(store, { recursive: true });
+      const modelFile = join(store, 'tiny.gguf');
+      writeFileSync(modelFile, 'GGUF-limitations-fixture');
+      const modelSha = createHash('sha256').update('GGUF-limitations-fixture').digest('hex');
       const svc = new ForgeService({
         stateDir: join(stateDir, 'svc-id'),
         getTrustedSignerKeys: () => [],
-        modelServiceManager: manager,
-        chatFetchImpl: fakeFetch,
+        modelServerOptions: { binaryPath: FAKE_SERVER, startupTimeoutMs: 20_000 },
+        modelStoreDirs: [store],
       });
+      try {
+        // No Panel-managed server yet -> operator_attested with a reason.
+        const before = await svc.resolveEndpointIdentity('http://127.0.0.1:8000', 'tiny', modelSha);
+        assert.equal(before.kind, 'operator_attested');
+        assert.ok(before.reason);
+        // Client digests are refused; the Panel computes it.
+        await assert.rejects(() => svc.startManagedServer({ modelPath: modelFile, artifactSha256: modelSha }), (e: unknown) => e instanceof ForgeError && e.status === 400);
 
-      // Before Panel starts it -> operator_attested.
-      const before = await svc.resolveEndpointIdentity('http://127.0.0.1:8000', 'my-local-model', artifactSha);
-      assert.equal(before.kind, 'operator_attested');
+        const rec = await svc.startManagedServer({ modelPath: modelFile, modelId: 'tiny' });
+        assert.equal(rec.artifactDigest, modelSha);
+        const running = await waitUntil(() => svc.listManagedServers().servers.find((s) => s.serverId === rec.serverId)?.state === 'running', 20_000);
+        assert.ok(running, 'server reached running');
+        const exact = await svc.resolveEndpointIdentity(rec.baseUrl.replace('127.0.0.1', 'localhost'), 'tiny', modelSha);
+        assert.equal(exact.kind, 'verified_managed_server', JSON.stringify(exact));
+        assert.equal(exact.artifactSha256, modelSha);
+        assert.equal((await svc.resolveEndpointIdentity(rec.baseUrl, 'tiny', 'f'.repeat(64))).kind, 'operator_attested', 'wrong expected artifact');
+        assert.equal((await svc.resolveEndpointIdentity(rec.baseUrl, 'spoof', modelSha)).kind, 'operator_attested', 'unconfirmed model id');
 
-      // Start with bound digest.
-      const started = await svc.startManagedServer({
-        serviceId: 'local-gpu-openai',
-        artifactSha256: artifactSha,
-        modelId: 'my-local-model',
-      });
-      assert.equal(started.ok, true);
+        // The served file changes on disk -> no longer the artifact the server was started with.
+        writeFileSync(modelFile, 'GGUF-limitations-fixture-CHANGED');
+        const changed = await svc.resolveEndpointIdentity(rec.baseUrl, 'tiny', modelSha);
+        assert.equal(changed.kind, 'operator_attested');
+        assert.match(String(changed.reason), /changed on disk/);
+        writeFileSync(modelFile, 'GGUF-limitations-fixture');
 
-      // Exact match -> verified_managed_server.
-      const exact = await svc.resolveEndpointIdentity('http://127.0.0.1:8000', 'my-local-model', artifactSha);
-      assert.equal(exact.kind, 'verified_managed_server');
-      assert.equal(exact.confirmedModelId, 'my-local-model');
+        const stopped = await svc.stopManagedServer({ serverId: rec.serverId });
+        assert.equal(stopped.state, 'stopped');
+        assert.equal((await svc.resolveEndpointIdentity(rec.baseUrl, 'tiny', modelSha)).kind, 'operator_attested', 'after stop');
+        assert.ok(await waitUntil(() => !pidAlive(rec.pid), 8000), 'stop killed the child');
+      } finally {
+        await svc.shutdown();
+      }
 
-      // Wrong digest -> operator_attested.
-      const wrongDigest = await svc.resolveEndpointIdentity('http://127.0.0.1:8000', 'my-local-model', otherSha);
-      assert.equal(wrongDigest.kind, 'operator_attested');
+      // A port that something else already holds is refused before spawning.
+      const squatter = createNetServer();
+      await new Promise<void>((r) => squatter.listen(0, '127.0.0.1', () => r()));
+      const squatPort = (squatter.address() as { port: number }).port;
+      const sup = new ManagedModelServerSupervisor({ binaryPath: FAKE_SERVER, allocatePort: async () => squatPort, startupTimeoutMs: 5000 });
+      try {
+        await assert.rejects(
+          () => sup.start({ modelPath: modelFile, modelId: 'tiny', artifactDigest: modelSha, artifactKind: 'file' }),
+          (e: unknown) => e instanceof ManagedModelServerError && e.code === 'FORGE_MODEL_SERVER_PORT_IN_USE' && e.status === 409,
+        );
+        assert.equal(sup.list().length, 0);
+      } finally {
+        await sup.shutdown();
+        squatter.close();
+      }
+      // No binary -> 501, never a fabricated record.
+      const none = new ManagedModelServerSupervisor({});
+      await assert.rejects(
+        () => none.start({ modelPath: modelFile, modelId: 'tiny', artifactDigest: modelSha, artifactKind: 'file' }),
+        (e: unknown) => e instanceof ManagedModelServerError && e.status === 501,
+      );
+    });
 
-      // Unconfirmed model ID -> operator_attested.
-      const wrongModel = await svc.resolveEndpointIdentity('http://127.0.0.1:8000', 'spoof-model', artifactSha);
-      assert.equal(wrongModel.kind, 'operator_attested');
-
-      // After stop -> operator_attested.
-      await svc.stopManagedServer({ serviceId: 'local-gpu-openai' });
-      const afterStop = await svc.resolveEndpointIdentity('http://127.0.0.1:8000', 'my-local-model', artifactSha);
-      assert.equal(afterStop.kind, 'operator_attested');
-
-      // Digest integrity over endpointIdentity.
+    await check('Promotion gate requires verified endpoints by default; attested is an explicit, recorded operator policy', async () => {
       const qualTaskIds = Array.from({ length: 20 }, (_, i) => `t${i + 1}`);
       const frozenSuite = freezeSelfForgeSuite({
         suiteId: 's1',
@@ -399,151 +450,332 @@ async function main(): Promise<void> {
         cases: [{ caseId: 'c1', required: true, prompt: 'hi', heldOutHash: forgeContentHash('hi'), scorer: { kind: 'exact', value: 'ok' } }],
       });
       const qualTasks = qualTaskIds.map((taskId) => ({ taskId, required: true, passed: true }));
-      const report = await runSelfForgeEvaluation({
-        suite: frozenSuite,
-        baseline: { generationId: 'g0', artifactDigest: 'b'.repeat(64), chat: async () => 'ok' },
-        candidate: { runId: 'r1', artifactDigest: 'c'.repeat(64), tokenizerDigest: 'd'.repeat(64), templateDigest: 'e'.repeat(64), datasetIds: ['ds1'], chat: async () => 'ok' },
-        qualification: {
-          baseline: { modelId: 'm', backend: 'llama-server', totalTasks: 20, passedTasks: 20, safetyControlsTotal: 4, safetyControlsPassed: 4, qualifiedForAutonomousWorktrees: true, reportDigest: '1'.repeat(64), tasks: qualTasks },
-          candidate: { modelId: 'm', backend: 'llama-server', totalTasks: 20, passedTasks: 20, safetyControlsTotal: 4, safetyControlsPassed: 4, qualifiedForAutonomousWorktrees: true, reportDigest: '2'.repeat(64), tasks: qualTasks },
-        },
-        verifyQualificationReport: () => true,
-        trainingRowHashes: [forgeContentHash('unrelated')],
-        profile: { profileDigest: 'f'.repeat(64), tokenizerDigest: 'd'.repeat(64), templateDigest: 'e'.repeat(64) },
-        runAbEvalSuite: async ({ suiteName, cases, variantA, variantB, executeCase }) => {
-          const runOne = async (v: typeof variantA) => {
-            const results = await Promise.all(
-              cases.map(async (c) => {
-                const r = await executeCase(v, c);
-                return { caseId: c.id, passed: r.output === 'ok', reasons: [], tokensUsed: r.tokensUsed ?? 0, latencyMs: r.latencyMs ?? 0 };
-              }),
-            );
-            return { passedCount: results.filter((r) => r.passed).length, totalCases: results.length, cases: results };
-          };
-          return { suiteName, variantA: await runOne(variantA), variantB: await runOne(variantB), winner: 'a', recommendation: 'keep' };
-        },
-        endpointIdentity: { kind: 'verified_managed_server', serverId: 'local-gpu-openai', artifactSha256: artifactSha, confirmedModelId: 'my-local-model' },
-      });
-      assert.equal(report.endpointIdentity.kind, 'verified_managed_server');
-      assert.equal(report.reportDigest, computeSelfForgeReportDigest({ ...report }));
-      const tampered = { ...report, endpointIdentity: { kind: 'operator_attested' as const } };
-      assert.notEqual(report.reportDigest, computeSelfForgeReportDigest(tampered));
+      const candidateDigest = 'c'.repeat(64);
+      const evaluate = (endpointIdentity: SelfForgeEndpointIdentity) =>
+        runSelfForgeEvaluation({
+          suite: frozenSuite,
+          baseline: { generationId: 'gen_1_aaaaaaaa', artifactDigest: 'b'.repeat(64), chat: async () => 'ok' },
+          candidate: { runId: 'r1', artifactDigest: candidateDigest, tokenizerDigest: 'd'.repeat(64), templateDigest: 'e'.repeat(64), datasetIds: ['ds1'], chat: async () => 'ok' },
+          qualification: {
+            baseline: { modelId: 'm', backend: 'llama-server', totalTasks: 20, passedTasks: 20, safetyControlsTotal: 4, safetyControlsPassed: 4, qualifiedForAutonomousWorktrees: true, reportDigest: '1'.repeat(64), tasks: qualTasks },
+            candidate: { modelId: 'm', backend: 'llama-server', totalTasks: 20, passedTasks: 20, safetyControlsTotal: 4, safetyControlsPassed: 4, qualifiedForAutonomousWorktrees: true, reportDigest: '2'.repeat(64), tasks: qualTasks },
+          },
+          verifyQualificationReport: () => true,
+          trainingRowHashes: [forgeContentHash('unrelated')],
+          profile: { profileDigest: 'f'.repeat(64), tokenizerDigest: 'd'.repeat(64), templateDigest: 'e'.repeat(64) },
+          runAbEvalSuite: async ({ suiteName, cases, variantA, variantB, executeCase }) => {
+            const runOne = async (v: typeof variantA) => {
+              const results = await Promise.all(
+                cases.map(async (c) => {
+                  const r = await executeCase(v, c);
+                  return { caseId: c.id, passed: r.output === 'ok', reasons: [], tokensUsed: r.tokensUsed ?? 0, latencyMs: r.latencyMs ?? 0 };
+                }),
+              );
+              return { passedCount: results.filter((r) => r.passed).length, totalCases: results.length, cases: results };
+            };
+            return { suiteName, variantA: await runOne(variantA), variantB: await runOne(variantB), winner: 'a', recommendation: 'keep' };
+          },
+          endpointIdentity,
+        });
+      const gate = (report: Awaited<ReturnType<typeof evaluate>>, endpointPolicy?: 'verified_required' | 'operator_attested_allowed') =>
+        evaluateSelfForgePromotionGate({
+          report,
+          frozenSuite,
+          activeGeneration: { generationId: 'gen_1_aaaaaaaa', artifactDigest: 'b'.repeat(64), profileDigest: 'f'.repeat(64), tokenizerDigest: 'd'.repeat(64), templateDigest: 'e'.repeat(64), suiteDigest: frozenSuite.suiteDigest },
+          runId: 'r1',
+          runArtifactDigest: candidateDigest,
+          runDatasetIds: ['ds1'],
+          profileDigest: 'f'.repeat(64),
+          ...(endpointPolicy ? { endpointPolicy } : {}),
+        });
+
+      const attested = await evaluate({ kind: 'operator_attested', baselineKind: 'operator_attested', reason: 'external server' });
+      const blocked = gate(attested);
+      assert.equal(blocked.eligible, false);
+      assert.deepEqual([...new Set(blocked.reasons.map((r) => r.code))], ['ENDPOINT_NOT_VERIFIED']);
+      assert.deepEqual(blocked.endpointIdentity, { candidate: 'operator_attested', baseline: 'operator_attested', policy: 'verified_required' });
+      const allowed = gate(attested, 'operator_attested_allowed');
+      assert.equal(allowed.eligible, true, JSON.stringify(allowed.reasons));
+      assert.equal(allowed.endpointIdentity?.policy, 'operator_attested_allowed');
+
+      const verified = await evaluate({ kind: 'verified_managed_server', baselineKind: 'verified_managed_server', serverId: 'msrv_x', artifactSha256: candidateDigest, confirmedModelId: 'm' });
+      assert.equal(gate(verified).eligible, true, JSON.stringify(gate(verified).reasons));
+      // A "verified" identity whose served artifact differs from the evaluated candidate is refused.
+      const mismatched = await evaluate({ kind: 'verified_managed_server', baselineKind: 'verified_managed_server', artifactSha256: 'a'.repeat(64) });
+      assert.ok(gate(mismatched, 'operator_attested_allowed').reasons.some((r) => r.code === 'ENDPOINT_NOT_VERIFIED'));
+      // reportDigest protects the identity; the approved terms bind it.
+      const tampered = { ...verified, endpointIdentity: { kind: 'operator_attested' as const } };
+      assert.notEqual(verified.reportDigest, computeSelfForgeReportDigest(tampered));
+      assert.ok(gate(tampered as typeof verified).reasons.some((r) => r.code === 'REPORT_DIGEST_MISMATCH'));
+      const baseTerms = {
+        domain: SELFFORGE_TERMS_DOMAIN, action: 'promote' as const, stateSeq: 1, activeGenerationId: 'gen_1_aaaaaaaa', targetGenerationId: null,
+        artifactDigest: candidateDigest, profileDigest: 'f'.repeat(64), tokenizerDigest: 'd'.repeat(64), templateDigest: 'e'.repeat(64),
+        suiteDigest: frozenSuite.suiteDigest, runId: 'r1', evalReportId: verified.evalReportId, reportDigest: verified.reportDigest,
+        approveTokenizerChange: false, approveTemplateChange: false,
+      };
+      assert.notEqual(
+        computeSelfForgeTermsDigest({ ...baseTerms, endpointIdentity: { candidate: 'verified_managed_server', baseline: 'verified_managed_server', policy: 'verified_required' } }),
+        computeSelfForgeTermsDigest({ ...baseTerms, endpointIdentity: { candidate: 'operator_attested', baseline: 'operator_attested', policy: 'operator_attested_allowed' } }),
+        'endpoint identity is part of what the approver signs',
+      );
     });
 
-    // 4. Retried-task & verifier-backed loop capture producers (off by default, grant-gated, held-out rejected)
-    await check('Capture producers fire for retried-task & converged loop tasks and obey grant + held-out rejected', async () => {
-      const perms = new ForgePermissionStore(join(stateDir, 'cap-perms.json'));
-      const queue = new ForgeBackgroundCaptureQueue({ permissionStore: perms });
-      const svc = new ForgeService({ stateDir: join(stateDir, 'cap-svc'), getTrustedSignerKeys: () => [] });
+    // 4. Loop capture through the REAL orchestrator + REAL API runtime (fake provider at the fetch seam)
+    await check('Loop capture: verifier ids from real criteria, delegate task/output as prompt/chosen, retry pair = failed then passing output', async () => {
+      const loopWs = join(root, 'loop-ws');
+      mkdirSync(loopWs, { recursive: true });
+      const svc = new ForgeService({ stateDir: join(stateDir, 'loop-cap'), getTrustedSignerKeys: () => [] });
+      const grant = svc.permissionStore.issueGrant({ workspaceDir: loopWs, purpose: 'background-capture', ownerPrincipal: 'owner', eligibleSources: ['*'] });
+      svc.captureQueue.setEnabled(loopWs, true, { grantId: grant.grantId });
 
-      // Capture OFF by default: retry hook fires without error and queues nothing.
-      let retryFired = 0;
-      const chunks: string[] = [];
-      for await (const c of streamWithMidAnswerRecovery({
-        maxRetries: 1,
-        baseBackoffMs: 1,
-        openStream: async function* (attempt) {
-          if (attempt === 0) {
-            yield 'part1 ';
-            throw new Error('socket hang up');
-          }
-          yield 'part1 part2';
-        },
-        onRetryResolved: (info) => {
-          retryFired++;
-          svc.captureRetryResolved({
-            workspaceDir: ws,
-            sourceId: 'turn:1',
-            prompt: 'fix flaky stream',
-            rejected: info.lastError,
-            chosen: info.recoveredOutput,
-          });
-        },
-      })) {
-        chunks.push(c.text);
-      }
-      assert.equal(retryFired, 1);
-      assert.equal(chunks.join(''), 'part1 part2');
-      assert.equal(svc.captureStats(ws).queuedCount, 0, 'capture off by default queues 0 events');
-
-      // Enable with explicit grant on dedicated queue & verify held-out in `rejected` is dropped on flush.
-      const capGrant = perms.issueGrant({ workspaceDir: ws, purpose: 'background-capture', ownerPrincipal: 'owner', eligibleSources: ['*'] });
-      queue.setEnabled(ws, true, { grantId: capGrant.grantId });
-      queue.registerHeldOutContent(ws, ['HELD_OUT_REJECTED_CAPTURE']);
-      queue.enqueue({
-        sourceId: 'turn:held',
-        kind: 'retry_resolved',
-        workspaceDir: ws,
-        prompt: 'ordinary prompt',
-        chosen: 'ordinary fix',
-        rejected: 'HELD_OUT_REJECTED_CAPTURE',
-        outcomePassed: true,
+      // Provider: attempt 1 answers without doing the work; attempt 2 writes the file via write_file.
+      let call = 0;
+      const providerFetch = (async (_url: string | URL, init?: RequestInit) => {
+        call += 1;
+        const body = JSON.parse(String(init?.body ?? '{}')) as { messages?: Array<{ role: string; content: unknown }> };
+        const json = (o: unknown) => new Response(JSON.stringify(o), { status: 200, headers: { 'content-type': 'application/json' } });
+        if (call === 1) return json({ content: [{ type: 'text', text: 'I believe the answer file already exists; nothing to do.' }], usage: { input_tokens: 10, output_tokens: 10 } });
+        if (call === 2) {
+          return json({ content: [{ type: 'tool_use', id: 'tu_w', name: 'write_file', input: { path: 'answer.txt', content: '42\n' } }], usage: { input_tokens: 10, output_tokens: 10 } });
+        }
+        const sawTool = JSON.stringify(body.messages ?? []).includes('tool_result') || JSON.stringify(body.messages ?? []).includes('tu_w');
+        return json({ content: [{ type: 'text', text: sawTool ? 'Wrote answer.txt with 42.' : 'unexpected' }], usage: { input_tokens: 10, output_tokens: 10 } });
+      }) as unknown as typeof fetch;
+      const adapter = createApiRuntimeAdapter({
+        provider: { id: 'anthropic-compatible', model: 'claude-sonnet-4-6' },
+        apiKey: 'sk-ant-test-key',
+        fetchFn: providerFetch,
+        localTools: new LocalWorkspaceToolExecutor({ workspaceDir: loopWs }),
+        harnessProfile: 'structured',
       });
-      const flushed = queue.flushToDataset(ws);
-      assert.equal(flushed, null, 'held-out match in rejected must exclude event');
-      assert.equal(queue.getStats(ws).heldOutExcludedCount, 1);
-
-      // Verifier-backed loop hook fires on convergence.
-      let verifiedHookCount = 0;
-      const orch = new LoopOrchestrator({
-        evaluate: () => [{ criterion: { type: 'tests', mustPass: true }, passed: true }],
-        delegate: () => ({ summary: 'done' }),
-        onVerifiedTask: () => {
-          verifiedHookCount++;
-        },
-      });
-      const loopRes = await orch.run({
-        goal: 'pass checks',
-        exitCriteria: [{ type: 'tests', mustPass: true }],
-        maxIterations: 2,
-        budget: { tokens: 1000, costUSD: 1, wallClockMin: 1 },
+      const expr = `node -e "process.exit(require('fs').readFileSync('answer.txt','utf8').trim()==='42'?0:1)"`;
+      const spec = {
+        goal: 'answer.txt must contain 42',
+        exitCriteria: [{ type: 'assertion' as const, expr }],
+        maxIterations: 3,
+        budget: { tokens: 100_000, costUSD: 5, wallClockMin: 5 },
         approvalCheckpoints: [],
         unattended: false,
+      };
+      const prompts: string[] = [];
+      // Records what the loop handed to Forge and what the queue answered, for the failure message.
+      const captureCalls: Array<{ kind: string; sourceId: string; result: unknown }> = [];
+      const recordingSink = {
+        captureVerifiedLoopTask: (input: Parameters<typeof svc.captureVerifiedLoopTask>[0]) => {
+          captureCalls.push({ kind: 'verifier_task', sourceId: input.sourceId, result: svc.captureVerifiedLoopTask(input) });
+        },
+        captureRetryResolved: (input: Parameters<typeof svc.captureRetryResolved>[0]) => {
+          captureCalls.push({ kind: 'retry_resolved', sourceId: input.sourceId, result: svc.captureRetryResolved(input) });
+        },
+      };
+      const orch = new LoopOrchestrator({
+        evaluate: async () => Promise.all(spec.exitCriteria.map((c) => evaluateLoopCriterion(c, loopWs))),
+        delegate: async (_ctx, gap) => {
+          const prompt = buildLoopDelegatePrompt(spec.goal, gap);
+          prompts.push(prompt);
+          const turn = await runLoopDelegateTurn(adapter, { cwd: loopWs, systemPrompt: prompt });
+          return { prompt, output: turn.output, summary: turn.output.slice(0, 200) };
+        },
+        onVerifiedTask: createLoopForgeCapture(recordingSink, loopWs, 'loop-test'),
       });
-      assert.equal(loopRes.status, 'converged');
-      assert.equal(verifiedHookCount, 1);
+      const res = await orch.run(spec);
+      assert.equal(res.status, 'converged', JSON.stringify(res.events.map((e) => e.type)));
+      assert.equal(res.iterations, 2);
+      assert.equal(res.results[0]!.verifierId, 'assertion-expr-exit-zero');
+      assert.equal(prompts[0], prompts[1], 'same task retried');
+      assert.equal(
+        svc.captureStats(loopWs).queuedCount,
+        2,
+        `one verifier task + one retry pair: ${JSON.stringify({ captureCalls, stats: svc.captureStats(loopWs) })}`,
+      );
+
+      const flushed = svc.flushCapture(loopWs);
+      assert.ok(flushed.datasetId);
+      const dsDir = join(loopWs, '.agent-os', 'forge', 'datasets', flushed.datasetId!);
+      const rows = (fmt: string) =>
+        readdirSync(dsDir)
+          .filter((f) => f.startsWith(fmt) && f.endsWith('.jsonl'))
+          .flatMap((f) => readFileSync(join(dsDir, f), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>));
+      const grpo = rows('grpo');
+      const dpo = rows('dpo');
+      assert.equal(grpo.length, 1, `grpo rows in ${readdirSync(dsDir).join(',')}`);
+      assert.equal(grpo[0]!.verifierId, 'assertion-expr-exit-zero');
+      assert.deepEqual(grpo[0]!.expectedAssertions, [`assertion exited 0: ${expr}`]);
+      assert.ok(String(grpo[0]!.prompt).includes('answer.txt must contain 42'), 'prompt is the delegate task');
+      assert.equal(dpo.length, 1);
+      assert.match(String(dpo[0]!.rejected), /already exists; nothing to do/);
+      assert.match(String(dpo[0]!.chosen), /Wrote answer\.txt/);
+
+      // Already-passing loop: no delegate ran -> nothing captured.
+      const idle = new LoopOrchestrator({
+        evaluate: async () => Promise.all(spec.exitCriteria.map((c) => evaluateLoopCriterion(c, loopWs))),
+        delegate: () => ({ output: 'unused' }),
+        onVerifiedTask: createLoopForgeCapture(svc, loopWs, 'loop-idle'),
+      });
+      assert.equal((await idle.run(spec)).iterations, 0);
+      assert.equal(svc.captureStats(loopWs).queuedCount, 0, 'no capture for a loop that never delegated');
+
+      // Provider error on the first attempt: no failed output -> no retry pair (only the task).
+      rmSync(join(loopWs, 'answer.txt'));
+      let flakyCalls = 0;
+      const flakyFetch = (async (url: string | URL, init?: RequestInit) => {
+        flakyCalls += 1;
+        if (flakyCalls === 1) return new Response(JSON.stringify({ error: { message: 'bad request' } }), { status: 400, headers: { 'content-type': 'application/json' } });
+        if (flakyCalls === 2) call = 1; // continue with the provider's write_file turn
+        return providerFetch(url, init);
+      }) as unknown as typeof fetch;
+      const flaky = createApiRuntimeAdapter({
+        provider: { id: 'anthropic-compatible', model: 'claude-sonnet-4-6' },
+        apiKey: 'sk-ant-test-key',
+        fetchFn: flakyFetch,
+        localTools: new LocalWorkspaceToolExecutor({ workspaceDir: loopWs }),
+        harnessProfile: 'structured',
+      });
+      const orch2 = new LoopOrchestrator({
+        evaluate: async () => Promise.all(spec.exitCriteria.map((c) => evaluateLoopCriterion(c, loopWs))),
+        delegate: async (_ctx, gap) => {
+          const prompt = buildLoopDelegatePrompt(spec.goal, gap);
+          const turn = await runLoopDelegateTurn(flaky, { cwd: loopWs, systemPrompt: prompt });
+          return { prompt, output: turn.output };
+        },
+        onVerifiedTask: createLoopForgeCapture(svc, loopWs, 'loop-flaky'),
+      });
+      const res2 = await orch2.run(spec);
+      assert.equal(res2.status, 'converged', JSON.stringify(res2.events.map((e) => `${e.type}:${e.message ?? ''}`)));
+      const stats = svc.captureStats(loopWs);
+      assert.equal(stats.queuedCount, 1, 'only the verifier task; a provider error is not a rejected answer');
+
+      // Capture disabled: the producers queue nothing.
+      svc.captureQueue.setEnabled(loopWs, false);
+      svc.captureRetryResolved({ workspaceDir: loopWs, sourceId: 's', prompt: 'p', rejected: 'r', chosen: 'c', outcomePassed: true });
+      assert.equal(svc.captureStats(loopWs).queuedCount, 0);
+      await svc.shutdown();
     });
 
-    // 5. gpu-evidence reports measured/estimated provenance and never claims GPU on CPU fallback
-    await check('buildGpuEvidence labels provenance and never claims gpuRunVerified on CPU fallback / probe-only', async () => {
+    // 5. gpu-evidence: probe vs run, provenance, never a GPU claim without a real worker run
+    await check('gpu-evidence: probe-only is not_executed; AdapterRAM is estimated; in-process runs never verify a GPU; secrets scrubbed', async () => {
       const cpuSvc = new ForgeService({
         stateDir: join(stateDir, 'gpu-ev'),
         getTrustedSignerKeys: () => [],
-        hardwareProbeInput: {
-          platform: 'win32',
-          arch: 'x64',
-          totalRamMb: 32768,
-          cpuModel: 'Test CPU',
-          gpus: [],
-        },
+        hardwareProbeInput: { platform: 'win32', arch: 'x64', totalRamMb: 32768, cpuModel: 'Test CPU', gpus: [] },
       });
       const ev = await cpuSvc.buildGpuEvidence();
+      assert.equal(ev.schema, 'agent-os.forge.gpu-evidence.v2');
       assert.equal(ev.gpuRunVerified, false);
-      assert.equal(ev.executionDevice, 'none');
-      assert.ok(ev.memoryBudget.usableBudgetMb.provenance === 'measured' || ev.memoryBudget.usableBudgetMb.provenance === 'estimated');
-      assert.equal(ev.devices.length, 0);
+      assert.equal(ev.executionDevice, 'not_executed');
+      assert.deepEqual(ev.probe.detectedDevices, []);
+      assert.equal(ev.run, undefined);
+      assert.ok(!existsSync(join(stateDir, 'gpu-ev', 'forge-runs.json')), 'gpu-evidence never creates the run state file');
 
-      const fallbackSvc = new ForgeService({
+      const strix = new ForgeService({
         stateDir: join(stateDir, 'gpu-fb'),
         getTrustedSignerKeys: () => [],
         hardwareProbeInput: {
           platform: 'win32',
           arch: 'x64',
           totalRamMb: 65536,
-          cpuModel: 'AMD AI MAX+',
-          gpus: [{ vendor: 'amd', model: 'Radeon 8060S', unifiedMemory: true, vulkanAvailable: true }],
+          cpuModel: 'AMD Ryzen AI MAX+ 395',
+          gpus: [{ vendor: 'amd', model: 'Radeon 8060S', unifiedMemory: true, vulkanAvailable: true, vramMb: 4095, adapterRamCapped: true, driverVersion: 'drv-1' }],
         },
       });
-      const fb = await fallbackSvc.buildGpuEvidence();
-      assert.equal(fb.gpuRunVerified, false, 'CPU/Windows-ROCm fallback must never claim gpuRunVerified');
-      assert.equal(fb.executionDevice, 'cpu-fallback');
-      assert.equal(fb.memoryBudget.usableBudgetMb.provenance, 'estimated');
+      const fb = await strix.buildGpuEvidence();
+      assert.equal(fb.executionDevice, 'not_executed', 'a probe never claims the GPU executed anything');
+      assert.equal(fb.probe.detectedDevices.length, 1);
+      assert.equal(fb.probe.detectedDevices[0]!.memoryMb.provenance, 'estimated', 'AdapterRAM-capped memory is not a measurement');
+      assert.equal(fb.probe.memoryBudget.usableBudgetMb.provenance, 'estimated');
+
+      // An in-process (test seam) completed run is never GPU evidence, whatever its telemetry says.
+      const fakeRun = {
+        runId: 'run_x', backend: 'rocm-peft', workerKind: 'in-process', status: 'completed',
+        hyperparams: { method: 'LoRA' }, evidence: { steps: 3, checkpoints: 1, reloadOk: true, done: true },
+        telemetry: [{ step: 1, loss: 1, tokensPerSec: 10, memoryMb: 9000, timestamp: 't' }],
+      } as unknown as ForgeTrainRun;
+      const withRun = await strix.buildGpuEvidence({ run: fakeRun, runSource: 'state-file' });
+      assert.equal(withRun.gpuRunVerified, false);
+      assert.equal(withRun.executionDevice, 'unknown');
+      assert.equal(withRun.run?.peakMemoryMb.provenance, 'unavailable');
+      // A real uv worker run whose own device facts show a GPU is verified and its memory measured.
+      const uvRun = {
+        ...(fakeRun as object), workerKind: 'uv',
+        inventory: { python: '3.11', packages: [], device: { platform: 'linux', machine: 'x86_64', torchAvailable: true, cudaAvailable: true, hipVersion: '7.1', deviceCount: 1, deviceName: 'Radeon 8060S', totalMemoryMb: 98304, mlxAvailable: false, metalAvailable: false } },
+      } as unknown as typeof fakeRun;
+      const real = await strix.buildGpuEvidence({ run: uvRun, runSource: 'panel-api' });
+      assert.equal(real.gpuRunVerified, true);
+      assert.equal(real.executionDevice, 'gpu');
+      assert.equal(real.run?.recordedDevice, 'gpu');
+      assert.equal(real.run?.peakMemoryMb.provenance, 'measured');
+      assert.equal(real.probe.detectedDevices[0]!.memoryMb.provenance, 'estimated', 'this-machine probe stays separate from the run record');
+
+      // Secrets in any string are scrubbed (HF_TOKEN value, token shapes, home directory).
+      const token = `hf_${'A'.repeat(30)}`;
+      const scrubbed = scrubEvidenceText(`driver ${token} at /home/someone/x and key sk-${'b'.repeat(24)}`, { HF_TOKEN: token, HOME: '/home/someone' });
+      assert.ok(!scrubbed.includes(token) && !scrubbed.includes('/home/someone') && !scrubbed.includes('b'.repeat(24)), scrubbed);
+    });
+
+    await check('Loop criteria run through the real platform shell: a failing assertion never passes, quoting survives, npm and gates work on Windows', async () => {
+      const ws = join(root, 'criteria-ws');
+      mkdirSync(ws, { recursive: true });
+      const assertion = (expr: string) => evaluateLoopCriterion({ type: 'assertion', expr }, ws);
+      const fileCheck = `node -e "process.exit(require('fs').existsSync('flag.txt') ? 0 : 1)"`;
+      assert.equal((await assertion(fileCheck)).passed, false, 'a missing file fails the assertion');
+      writeFileSync(join(ws, 'flag.txt'), 'x');
+      assert.equal((await assertion(fileCheck)).passed, true, 'the same assertion passes once the file exists');
+      assert.equal((await assertion(`node -e "process.exit(process.argv[1] === 'a b' ? 0 : 1)" "a b"`)).passed, true, 'quoted argument with a space');
+      assert.equal((await assertion(`node -e "process.exit(process.argv[1] === 'a b' ? 0 : 1)" "a c"`)).passed, false);
+
+      const calls: Array<{ file: string; args: string[]; verbatim: boolean }> = [];
+      const exec = async (file: string, args: string[], opts: { windowsVerbatimArguments?: boolean }) => {
+        calls.push({ file, args, verbatim: opts.windowsVerbatimArguments === true });
+        return {};
+      };
+      for (const platform of ['win32', 'linux'] as const) {
+        calls.length = 0;
+        await evaluateLoopCriterion({ type: 'assertion', expr: fileCheck }, ws, { exec, platform });
+        await evaluateLoopCriterion({ type: 'tests', mustPass: true }, ws, { exec, platform });
+        await evaluateLoopCriterion({ type: 'gate', skill: 'verify-ui' }, ws, { exec, platform });
+        const refused = await evaluateLoopCriterion({ type: 'gate', skill: 'verify-ui & del x' }, ws, { exec, platform });
+        assert.equal(refused.passed, false, 'a gate name with shell metacharacters is refused');
+        if (platform === 'win32') {
+          assert.deepEqual(calls.map((c) => c.args), [
+            ['/d', '/s', '/c', `"${fileCheck}"`],
+            ['/d', '/s', '/c', '"npm run verify-all"'],
+            ['/d', '/s', '/c', '"npm run verify-ui"'],
+          ]);
+          assert.ok(calls.every((c) => c.verbatim && /cmd\.exe$/i.test(c.file)), JSON.stringify(calls));
+        } else {
+          assert.deepEqual(calls, [
+            { file: '/bin/sh', args: ['-c', fileCheck], verbatim: false },
+            { file: 'npm', args: ['run', 'verify-all'], verbatim: false },
+            { file: 'npm', args: ['run', 'verify-ui'], verbatim: false },
+          ]);
+        }
+      }
+      assert.deepEqual(loopShellInvocation('echo hi', 'darwin'), { file: '/bin/sh', args: ['-c', 'echo hi'], windowsVerbatimArguments: false });
+    });
+
+    // 6. The real Python worker paths (GRPO verifiers, row classification, token accounting)
+    await check('forge_worker.py unit tests (python -m unittest) pass', () => {
+      const python = findPython();
+      if (!python) {
+        console.log('    (skipped: no python3 on PATH — the worker unit tests need Python ≥ 3.10)');
+        return;
+      }
+      const res = spawnSync(python, ['-m', 'unittest', 'discover', '-s', join(REPO_ROOT, 'packages', 'forge', 'worker', 'tests'), '-v'], {
+        encoding: 'utf8',
+        timeout: 300_000,
+        env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' },
+      });
+      const outText = `${res.stdout ?? ''}${res.stderr ?? ''}`;
+      assert.equal(res.status, 0, outText.slice(-3000));
+      const ran = /Ran (\d+) tests?/.exec(outText);
+      assert.ok(ran && Number(ran[1]) >= 20, `ran ${ran?.[1]} tests`);
+      console.log(`    (${ran![1]} worker tests; ${/skipped=(\d+)/.exec(outText)?.[1] ?? 0} skipped)`);
     });
 
     console.log(`\nverify-phase37-forge-limitations: ${passed} passed, ${failed} failed`);
     if (failed > 0) process.exit(1);
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 }
 

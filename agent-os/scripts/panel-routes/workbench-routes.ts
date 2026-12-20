@@ -4,14 +4,27 @@
 /**
  * Local Panel HTTP routes for Sprint 37.1.0 (PRs 2 & 3 of 3):
  * - Worktree Threads, Read-Only Review, Exact Hunk Selection, Receipt-Bound PRs
+ *   (threads persist; each is either a `dedicated` Git worktree or the `shared` project
+ *   directory, chosen explicitly; a dedicated thread whose worktree is gone answers
+ *   `409 WORKBENCH_WORKTREE_MISSING` instead of falling back to the project directory)
+ * - Durable publication recovery: `GET /api/workbench/threads/:id/publications` lists unfinished
+ *   operations with their plan and approved terms; `POST .../operations/:opId/resume` continues one
+ *   from its checkpoint (fresh approval only over the same termsDigest); `.../acknowledge` hands a
+ *   pushed one to the operator for a manual PR; `.../abandon` discards one
+ *   that never reached the remote.
+ * - Thread and publication routes: loopback Host/Origin guard, `403 WORKBENCH_HOSTED_DENIED` on
+ *   hosted surfaces, `400 WORKBENCH_INVALID_JSON` / `413 WORKBENCH_BODY_TOO_LARGE`, unknown fields
+ *   `400 WORKBENCH_INVALID_REQUEST`; errors are JSON `{ ok: false, error, code }`.
  * - Shared Execution Policy Grants (`/api/workbench/execution-grants`)
  * - Unified Local MCP & CLI Gateway (`/api/mcp-gateway/*`)
  * - Scoped Loopback PTY Sessions (`/api/pty/sessions`)
  * - Revocable Per-Thread Companion Grants (`/api/workbench/threads/:id/companion-*`)
  */
 
-import { existsSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { execFile } from 'node:child_process';
+import { existsSync, statSync } from 'node:fs';
+import { basename, join, resolve } from 'node:path';
+import { promisify } from 'node:util';
 import {
   CompanionThreadGrantStore,
   ExecutionPolicyError,
@@ -22,6 +35,8 @@ import {
   type ExecutionAction,
   type ExecutionSurface,
   type WorkbenchPermissionMode,
+  type WorkbenchThread,
+  type WorkbenchWorkspaceMode,
 } from '@agent-os-protocol/protocol-core';
 import {
   McpGatewayError,
@@ -34,15 +49,24 @@ import {
   type McpGatewayLocationOptions,
   type McpGatewayServerSpec,
 } from '@agent-os/adapters';
-import { createTaskWorktree } from '../../../packages/relay/src/worktree-manager.js';
+import {
+  createTaskWorktree,
+  inspectTaskWorktree,
+  removeTaskWorktree,
+  resolveTaskWorktreePath,
+  WorktreeSafetyError,
+  WORKTREE_ERROR_CODES,
+} from '../../../packages/relay/src/worktree-manager.js';
 import {
   WorkbenchPublicationCoordinator,
   WorkbenchPublishError,
   inspectWorktreeForSelection,
+  toPublicOperation,
   type WorkbenchPrProvider,
 } from '../../../packages/relay/src/workbench-publisher.js';
 import { ScopedPtyManager } from '../../../packages/relay/src/scoped-pty-manager.js';
 import type { PanelRouteContext } from './types.js';
+import { refuseWithoutOperator, type OperatorRequestCheck } from './operator-auth.js';
 
 export interface WorkbenchRouteDeps {
   manager: ThreadWorkbenchManager;
@@ -59,6 +83,12 @@ export interface WorkbenchRouteDeps {
   mcpGatewayLocations?: McpGatewayLocationOptions;
   prProvider?: WorkbenchPrProvider;
   onEvent?: (type: string, payload: Record<string, unknown>) => void;
+  /**
+   * Human-operator factor (Sprint 37.4.0 fix wave): issuing an execution grant (PTY write, CLI config
+   * apply, companion steer) raises permissions, so it needs the paired operator session; absent →
+   * fails closed (403). Revoking a grant stays open (narrowing).
+   */
+  operator?: OperatorRequestCheck;
 }
 
 const VALID_MODES = new Set<WorkbenchPermissionMode>([
@@ -91,36 +121,238 @@ function pinnedWorkspace(requested: unknown, active: string): string {
   return active;
 }
 
-function resolveThreadWorktreePath(
-  threadId: string,
-  manager: ThreadWorkbenchManager,
-  getActiveWorkspaceDir: () => string,
-): string {
-  if (threadId === 'active-workspace') {
-    return getActiveWorkspaceDir();
+export const WORKBENCH_ROUTE_ERROR_CODES = {
+  HOSTED_DENIED: 'WORKBENCH_HOSTED_DENIED',
+  INVALID_JSON: 'WORKBENCH_INVALID_JSON',
+  BODY_TOO_LARGE: 'WORKBENCH_BODY_TOO_LARGE',
+  INVALID_REQUEST: 'WORKBENCH_INVALID_REQUEST',
+  THREAD_NOT_FOUND: 'THREAD_NOT_FOUND',
+  /** A dedicated thread's worktree directory is gone; recreate it or convert the thread to shared. */
+  WORKTREE_MISSING: 'WORKBENCH_WORKTREE_MISSING',
+  WORKTREE_PRESENT: 'WORKBENCH_WORKTREE_PRESENT',
+  WORKTREE_CREATE_FAILED: 'WORKBENCH_WORKTREE_CREATE_FAILED',
+  /** The worktree folder exists with content that is not this repository's worktree; nothing is touched. */
+  WORKTREE_PATH_OCCUPIED: 'WORKBENCH_WORKTREE_PATH_OCCUPIED',
+  NOT_A_GIT_REPO: 'WORKBENCH_NOT_A_GIT_REPO',
+  PROJECT_MISSING: 'WORKBENCH_PROJECT_MISSING',
+} as const;
+
+/** The pseudo-thread for the Panel's active workspace (always the shared project directory). */
+export const ACTIVE_WORKSPACE_THREAD_ID = 'active-workspace';
+
+class WorkbenchHttpError extends Error {
+  constructor(
+    public readonly status: number,
+    public readonly code: string,
+    message: string,
+    public readonly details: Record<string, unknown> = {},
+  ) {
+    super(message);
   }
+}
+
+function invalid(message: string): never {
+  throw new WorkbenchHttpError(400, WORKBENCH_ROUTE_ERROR_CODES.INVALID_REQUEST, message);
+}
+
+const execFileAsync = promisify(execFile);
+
+interface GitRepoProbe {
+  isRepo: boolean;
+  hasHead: boolean;
+  branch: string | null;
+  headSha: string | null;
+}
+
+async function gitOut(cwd: string, args: string[]): Promise<string | null> {
+  try {
+    const { stdout } = await execFileAsync('git', args, {
+      cwd,
+      windowsHide: true,
+      timeout: 15_000,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+    });
+    return stdout.trim();
+  } catch {
+    return null;
+  }
+}
+
+function isDirectory(p: string): boolean {
+  try {
+    return statSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/** Is `dir` inside a Git work tree, and does it have a commit a worktree can branch from? */
+async function probeGitRepo(dir: string): Promise<GitRepoProbe> {
+  if (!isDirectory(dir)) return { isRepo: false, hasHead: false, branch: null, headSha: null };
+  const inside = await gitOut(dir, ['rev-parse', '--is-inside-work-tree']);
+  if (inside !== 'true') return { isRepo: false, hasHead: false, branch: null, headSha: null };
+  const headSha = await gitOut(dir, ['rev-parse', '--verify', '--quiet', 'HEAD']);
+  const branch = headSha
+    ? await gitOut(dir, ['rev-parse', '--abbrev-ref', 'HEAD'])
+    : await gitOut(dir, ['symbolic-ref', '--short', 'HEAD']);
+  return { isRepo: true, hasHead: Boolean(headSha), branch: branch || null, headSha: headSha || null };
+}
+
+/** A dedicated worktree is present when its directory still carries the `.git` link file. */
+function dedicatedWorktreePresent(thread: WorkbenchThread): boolean {
+  return thread.workspaceMode === 'dedicated' && existsSync(join(thread.worktreePath, '.git'));
+}
+
+/** Thread as served over HTTP: the stored record plus whether its workspace exists right now. */
+function threadView(thread: WorkbenchThread): WorkbenchThread & { worktreeAvailable: boolean } {
+  return {
+    ...thread,
+    worktreeAvailable: thread.workspaceMode === 'shared' ? isDirectory(thread.projectDir) : dedicatedWorktreePresent(thread),
+  };
+}
+
+function worktreeMissing(thread: WorkbenchThread): WorkbenchHttpError {
+  return new WorkbenchHttpError(
+    409,
+    WORKBENCH_ROUTE_ERROR_CODES.WORKTREE_MISSING,
+    `The dedicated worktree for thread "${thread.title}" is missing (${thread.worktreePath}). Recreate it, or convert the thread to the shared project directory.`,
+    {
+      threadId: thread.threadId,
+      worktreePath: thread.worktreePath,
+      branch: thread.branch,
+      recovery: ['recreate-worktree', 'convert-to-shared'],
+    },
+  );
+}
+
+/**
+ * The directory a thread reviews and publishes from. Never falls back: an unknown thread is a 404,
+ * a dedicated thread without its worktree is a 409 with recovery choices.
+ */
+function resolveThreadWorkspace(threadId: string, manager: ThreadWorkbenchManager, activeWorkspaceDir: string): string {
+  if (threadId === ACTIVE_WORKSPACE_THREAD_ID) return activeWorkspaceDir;
   const thread = manager.getThread(threadId);
-  if (thread && existsSync(thread.worktreePath)) {
-    return thread.worktreePath;
+  if (!thread) {
+    throw new WorkbenchHttpError(404, WORKBENCH_ROUTE_ERROR_CODES.THREAD_NOT_FOUND, `Unknown thread "${threadId}".`);
   }
-  if (thread && existsSync(thread.projectDir)) {
+  if (thread.workspaceMode === 'shared') {
+    if (!isDirectory(thread.projectDir)) {
+      throw new WorkbenchHttpError(409, WORKBENCH_ROUTE_ERROR_CODES.PROJECT_MISSING, `The project directory of thread "${thread.title}" is missing.`, { threadId });
+    }
     return thread.projectDir;
   }
-  return getActiveWorkspaceDir();
+  if (!dedicatedWorktreePresent(thread)) throw worktreeMissing(thread);
+  return thread.worktreePath;
+}
+
+function requireThread(manager: ThreadWorkbenchManager, threadId: string): WorkbenchThread {
+  const thread = manager.getThread(threadId);
+  if (!thread) throw new WorkbenchHttpError(404, WORKBENCH_ROUTE_ERROR_CODES.THREAD_NOT_FOUND, `Unknown thread "${threadId}".`);
+  return thread;
+}
+
+/** Parse a JSON object body, honouring the parseBody sentinels and refusing unknown fields. */
+async function readStrictBody(ctx: PanelRouteContext, allowed: readonly string[]): Promise<Record<string, unknown>> {
+  const body = (await ctx.parseBody(ctx.req)) as unknown;
+  if (!body || typeof body !== 'object' || Array.isArray(body)) invalid('Request body must be a JSON object.');
+  const rec = body as Record<string, unknown>;
+  if (rec.__invalid_json === true) throw new WorkbenchHttpError(400, WORKBENCH_ROUTE_ERROR_CODES.INVALID_JSON, 'Request body is not valid JSON.');
+  if (rec.__body_too_large === true) throw new WorkbenchHttpError(413, WORKBENCH_ROUTE_ERROR_CODES.BODY_TOO_LARGE, 'Request body is too large.');
+  if (rec.__read_error === true) throw new WorkbenchHttpError(400, WORKBENCH_ROUTE_ERROR_CODES.INVALID_JSON, 'Request body could not be read.');
+  const unknown = Object.keys(rec).filter((k) => !allowed.includes(k));
+  if (unknown.length > 0) invalid(`Unknown field(s): ${unknown.slice(0, 5).join(', ')}.`);
+  return rec;
+}
+
+function optString(body: Record<string, unknown>, field: string, max = 500): string | undefined {
+  const v = body[field];
+  if (v === undefined) return undefined;
+  if (typeof v !== 'string' || v.length > max) invalid(`${field} must be a string of at most ${max} characters.`);
+  return v.trim();
+}
+
+function reqString(body: Record<string, unknown>, field: string, max = 500): string {
+  const v = optString(body, field, max);
+  if (!v) invalid(`Missing required field: ${field}.`);
+  return v;
+}
+
+function optStringArray(body: Record<string, unknown>, field: string, maxItems = 2_000): string[] {
+  const v = body[field];
+  if (v === undefined) return [];
+  if (!Array.isArray(v) || v.length > maxItems || v.some((x) => typeof x !== 'string' || x.length > 4_096)) {
+    invalid(`${field} must be an array of strings.`);
+  }
+  return v as string[];
+}
+
+function optBoolean(body: Record<string, unknown>, field: string): boolean | undefined {
+  const v = body[field];
+  if (v === undefined) return undefined;
+  if (typeof v !== 'boolean') invalid(`${field} must be a boolean.`);
+  return v;
+}
+
+function optReceipt(body: Record<string, unknown>, field = 'decisionReceipt'): DecisionReceipt | undefined {
+  const v = body[field];
+  if (v === undefined || v === null) return undefined;
+  if (typeof v !== 'object' || Array.isArray(v)) invalid(`${field} must be a signed DecisionReceipt object.`);
+  return v as DecisionReceipt;
 }
 
 function sendRouteError(ctx: PanelRouteContext, err: unknown): void {
-  if (err instanceof WorkbenchPublishError || err instanceof ExecutionPolicyError || err instanceof McpGatewayError) {
+  if (err instanceof WorkbenchHttpError || err instanceof WorkbenchPublishError) {
+    ctx.sendJson(ctx.res, { ok: false, ...err.details, code: err.code, error: err.message }, err.status, ctx.req);
+    return;
+  }
+  if (err instanceof ExecutionPolicyError || err instanceof McpGatewayError) {
     ctx.sendJson(ctx.res, { ok: false, code: err.code, error: err.message }, err.status, ctx.req);
     return;
   }
   const msg = err instanceof Error ? err.message : String(err);
+  const codeMatch = msg.match(/^([A-Z][A-Z0-9_]{2,}):/);
   const status = msg.includes('THREAD_NOT_FOUND') ? 404
     : msg.includes('CONFLICT') ? 409
     : msg.includes('GOVERNANCE_RECEIPT') || msg.includes('FORBIDDEN') || msg.includes('DENIED') ? 403
     : 400;
-  ctx.sendJson(ctx.res, { ok: false, error: msg }, status, ctx.req);
+  ctx.sendJson(ctx.res, { ok: false, error: msg, ...(codeMatch ? { code: codeMatch[1] } : {}) }, status, ctx.req);
 }
+
+/**
+ * Create (or re-attach) the dedicated worktree for `threadId`. For a new thread a failure leaves
+ * nothing behind (worktree, branch); when recreating, the thread's branch and its commits are kept.
+ * A folder that already exists at the worktree path and is not this repository's worktree is refused
+ * with a 409 and never modified. Cleanup after a failure only touches what this call created, and
+ * only through `removeTaskWorktree` (registered, clean worktrees; never a recursive delete).
+ */
+async function createDedicatedWorktree(
+  projectDir: string,
+  threadId: string,
+  opts: { newThread: boolean },
+): Promise<{ branch: string; worktreePath: string }> {
+  const wtPath = resolveTaskWorktreePath(projectDir, threadId);
+  const existedBefore = existsSync(wtPath);
+  try {
+    const wt = await createTaskWorktree(projectDir, threadId, 'workbench');
+    return { branch: wt.branch, worktreePath: wt.worktreePath };
+  } catch (err) {
+    if (err instanceof WorktreeSafetyError && err.code === WORKTREE_ERROR_CODES.PATH_OCCUPIED) {
+      throw new WorkbenchHttpError(409, WORKBENCH_ROUTE_ERROR_CODES.WORKTREE_PATH_OCCUPIED, err.message, {
+        threadId,
+        worktreePath: err.worktreePath,
+        recovery: opts.newThread ? [] : ['convert-to-shared'],
+      });
+    }
+    if (!existedBefore) {
+      await removeTaskWorktree(projectDir, threadId, { deleteBranch: opts.newThread }).catch(() => undefined);
+    }
+    if (opts.newThread) await gitOut(projectDir, ['branch', '-D', `agent/workbench/${threadId}`]);
+    const detail = err instanceof Error ? err.message.split('\n')[0].slice(0, 300) : String(err);
+    throw new WorkbenchHttpError(500, WORKBENCH_ROUTE_ERROR_CODES.WORKTREE_CREATE_FAILED, `Could not create the dedicated worktree: ${detail}`);
+  }
+}
+
+const THREAD_CREATE_FIELDS = ['title', 'projectDir', 'provider', 'model', 'permissionMode', 'workspaceMode', 'createWorktree'] as const;
 
 export async function handleWorkbenchRoutes(
   ctx: PanelRouteContext,
@@ -139,7 +371,15 @@ export async function handleWorkbenchRoutes(
   // Reads here expose diffs, session ids and grant ids, so they get the same loopback Host /
   // Origin check as mutations (blocks DNS-rebinding pages from reading them).
   if (!isAllowedLocalMutation(req)) {
-    sendJson(res, { error: 'Cross-origin requests are blocked on the local Panel.' }, 403, req);
+    sendJson(res, { error: 'Cross-origin requests are blocked on the local Panel.', code: 'WORKBENCH_LOOPBACK_REQUIRED' }, 403, req);
+    return true;
+  }
+
+  // Threads, worktrees and publication touch the local filesystem and Git remotes.
+  const isThreadRoute = path === '/api/workbench/workspace'
+    || ((path === '/api/workbench/threads' || path.startsWith('/api/workbench/threads/')) && !/\/companion-[a-z]+(?:\/|$)/.test(path));
+  if (isThreadRoute && surface === 'hosted') {
+    sendJson(res, { ok: false, error: 'Workbench threads and publication are local-only and disabled on hosted surfaces.', code: WORKBENCH_ROUTE_ERROR_CODES.HOSTED_DENIED }, 403, req);
     return true;
   }
 
@@ -158,6 +398,7 @@ export async function handleWorkbenchRoutes(
       sendJson(res, { ok: false, error: 'ExecutionPolicyStore unavailable.' }, 503, req);
       return true;
     }
+    if (refuseWithoutOperator(ctx, deps.operator, 'Issuing an execution grant')) return true;
     try {
       const body = await parseBody(req);
       const target = String(body.target ?? '').trim();
@@ -330,7 +571,7 @@ export async function handleWorkbenchRoutes(
       const threadId = String(body.threadId ?? 'active-workspace').trim();
       const workspaceDir = pinnedWorkspace(body.workspaceDir, deps.getActiveWorkspaceDir());
       const grantId = typeof body.grantId === 'string' ? body.grantId.trim() : undefined;
-      const worktreePath = resolveThreadWorktreePath(threadId, deps.manager, () => workspaceDir);
+      const worktreePath = resolveThreadWorkspace(threadId, deps.manager, workspaceDir);
       const session = deps.ptyManager.createSession({
         threadId,
         workspaceDir,
@@ -443,61 +684,151 @@ export async function handleWorkbenchRoutes(
   }
 
   // ── Worktree Threads & Exact-Tree PR Publication ──
-  if (path === '/api/workbench/threads' && method === 'GET') {
-    const page = Math.max(1, Number(url.searchParams.get('page') ?? 1) || 1);
-    const pageSize = Math.min(200, Math.max(1, Number(url.searchParams.get('page_size') ?? 50) || 50));
-    const all = deps.manager.listThreads();
-    const start = (page - 1) * pageSize;
-    sendJson(
-      res,
-      {
+  if (path === '/api/workbench/workspace' && method === 'GET') {
+    try {
+      const workspaceDir = deps.getActiveWorkspaceDir();
+      const probe = await probeGitRepo(workspaceDir);
+      sendJson(res, {
         ok: true,
-        data: all.slice(start, start + pageSize),
-        total: all.length,
-        page,
-        page_size: pageSize,
-      },
-      200,
-      req,
-    );
+        workspaceDir,
+        name: basename(resolve(workspaceDir)) || workspaceDir,
+        isGitRepo: probe.isRepo,
+        hasCommits: probe.hasHead,
+        branch: probe.branch,
+        headSha: probe.headSha,
+        // A dedicated worktree needs a commit to branch from.
+        defaultWorkspaceMode: probe.isRepo && probe.hasHead ? 'dedicated' : 'shared',
+      }, 200, req);
+    } catch (err) {
+      sendRouteError(ctx, err);
+    }
+    return true;
+  }
+
+  if (path === '/api/workbench/threads' && method === 'GET') {
+    try {
+      const pageRaw = url.searchParams.get('page');
+      const sizeRaw = url.searchParams.get('page_size');
+      if (pageRaw !== null && !/^\d{1,9}$/.test(pageRaw)) invalid('page must be a positive integer.');
+      if (sizeRaw !== null && !/^\d{1,9}$/.test(sizeRaw)) invalid('page_size must be a positive integer.');
+      const page = Math.max(1, Number(pageRaw ?? 1) || 1);
+      const pageSize = Math.min(200, Math.max(1, Number(sizeRaw ?? 50) || 50));
+      const all = deps.manager.listThreads();
+      const start = (page - 1) * pageSize;
+      sendJson(
+        res,
+        {
+          ok: true,
+          data: all.slice(start, start + pageSize).map(threadView),
+          total: all.length,
+          page,
+          page_size: pageSize,
+        },
+        200,
+        req,
+      );
+    } catch (err) {
+      sendRouteError(ctx, err);
+    }
     return true;
   }
 
   if (path === '/api/workbench/threads' && method === 'POST') {
-    if (!isAllowedLocalMutation(req)) {
-      sendJson(res, { error: 'Cross-origin mutations are blocked on the local Panel.' }, 403, req);
-      return true;
-    }
     try {
-      const body = await parseBody(req);
-      const title = String(body.title ?? '').trim();
-      const projectDir = String(body.projectDir ?? deps.getActiveWorkspaceDir()).trim();
-      const provider = String(body.provider ?? '').trim();
-      const model = String(body.model ?? '').trim();
-      const modeRaw = String(body.permissionMode ?? 'supervised') as WorkbenchPermissionMode;
-      if (!title || !projectDir || !provider || !model) {
-        sendJson(res, { ok: false, error: 'Missing required fields: title, projectDir, provider, model.' }, 400, req);
-        return true;
+      const body = await readStrictBody(ctx, THREAD_CREATE_FIELDS);
+      const title = reqString(body, 'title', 200);
+      const provider = reqString(body, 'provider', 100);
+      const model = reqString(body, 'model', 200);
+      const projectDir = pinnedWorkspace(optString(body, 'projectDir', 4_096), deps.getActiveWorkspaceDir());
+      const modeRaw = optString(body, 'permissionMode', 40) ?? 'supervised';
+      if (!VALID_MODES.has(modeRaw as WorkbenchPermissionMode)) {
+        invalid(`permissionMode must be one of: ${Array.from(VALID_MODES).join(', ')}.`);
       }
-      const permissionMode: WorkbenchPermissionMode = VALID_MODES.has(modeRaw) ? modeRaw : 'supervised';
-      const thread = deps.manager.createThread({ title, projectDir, provider, model, permissionMode });
-      if (body.createWorktree === true) {
+      const permissionMode = modeRaw as WorkbenchPermissionMode;
+      const workspaceRaw = optString(body, 'workspaceMode', 20);
+      if (workspaceRaw !== undefined && workspaceRaw !== 'dedicated' && workspaceRaw !== 'shared') {
+        invalid("workspaceMode must be 'dedicated' or 'shared'.");
+      }
+      // `createWorktree` is the older spelling of the same choice; both must agree when both are sent.
+      const legacyCreate = optBoolean(body, 'createWorktree');
+      const legacyMode: WorkbenchWorkspaceMode | undefined = legacyCreate === undefined ? undefined : legacyCreate ? 'dedicated' : 'shared';
+      if (workspaceRaw && legacyMode && workspaceRaw !== legacyMode) invalid('workspaceMode and createWorktree disagree.');
+      if (!isDirectory(projectDir)) {
+        throw new WorkbenchHttpError(409, WORKBENCH_ROUTE_ERROR_CODES.PROJECT_MISSING, 'The project directory does not exist.');
+      }
+      const probe = await probeGitRepo(projectDir);
+      const workspaceMode: WorkbenchWorkspaceMode = (workspaceRaw as WorkbenchWorkspaceMode | undefined)
+        ?? legacyMode
+        ?? (probe.isRepo && probe.hasHead ? 'dedicated' : 'shared');
+      if (workspaceMode === 'dedicated' && !probe.isRepo) {
+        throw new WorkbenchHttpError(400, WORKBENCH_ROUTE_ERROR_CODES.NOT_A_GIT_REPO, 'A dedicated worktree needs the project to be a Git repository. Choose the shared workspace instead.');
+      }
+
+      let thread: WorkbenchThread;
+      if (workspaceMode === 'dedicated') {
+        // Create the worktree first: if that fails no thread is recorded at all.
+        const threadId = deps.manager.allocateThreadId();
+        const wt = await createDedicatedWorktree(projectDir, threadId, { newThread: true });
         try {
-          const wt = await createTaskWorktree(projectDir, thread.threadId, 'workbench');
-          thread.branch = wt.branch;
-          thread.worktreePath = wt.worktreePath;
-        } catch (wtErr) {
-          sendJson(
-            res,
-            { ok: false, error: `Thread worktree creation failed: ${wtErr instanceof Error ? wtErr.message : String(wtErr)}` },
-            400,
-            req,
-          );
-          return true;
+          thread = deps.manager.createThread({
+            threadId, title, projectDir, provider, model, permissionMode,
+            workspaceMode: 'dedicated', branch: wt.branch, worktreePath: wt.worktreePath,
+          });
+        } catch (err) {
+          await removeTaskWorktree(projectDir, threadId, { deleteBranch: true }).catch(() => undefined);
+          throw err;
+        }
+      } else {
+        thread = deps.manager.createThread({ title, projectDir, provider, model, permissionMode, workspaceMode: 'shared' });
+      }
+      deps.onEvent?.('workbench_thread_created', { threadId: thread.threadId, workspaceMode: thread.workspaceMode });
+      sendJson(res, { ok: true, thread: threadView(thread) }, 201, req);
+    } catch (err) {
+      sendRouteError(ctx, err);
+    }
+    return true;
+  }
+
+  const threadMatch = matchRoute('/api/workbench/threads/:id', path);
+  if (threadMatch && method === 'GET') {
+    try {
+      sendJson(res, { ok: true, thread: threadView(requireThread(deps.manager, threadMatch.id)) }, 200, req);
+    } catch (err) {
+      sendRouteError(ctx, err);
+    }
+    return true;
+  }
+
+  const workspaceMatch = matchRoute('/api/workbench/threads/:id/workspace', path);
+  if (workspaceMatch && method === 'POST') {
+    try {
+      const body = await readStrictBody(ctx, ['action']);
+      const action = reqString(body, 'action', 40);
+      if (action !== 'recreate-worktree' && action !== 'convert-to-shared') {
+        invalid("action must be 'recreate-worktree' or 'convert-to-shared'.");
+      }
+      const thread = requireThread(deps.manager, workspaceMatch.id);
+      if (thread.workspaceMode !== 'dedicated') {
+        invalid('This thread already uses the shared project directory.');
+      }
+      if (dedicatedWorktreePresent(thread)) {
+        // Present means a registered worktree of this repository; anything else at the path is
+        // reported (and left alone) instead of being treated as healthy.
+        const st = await inspectTaskWorktree(thread.projectDir, thread.threadId).catch(() => null);
+        if (!st || st.state === 'valid') {
+          throw new WorkbenchHttpError(409, WORKBENCH_ROUTE_ERROR_CODES.WORKTREE_PRESENT, 'The dedicated worktree is present; nothing to recover.', { threadId: thread.threadId });
         }
       }
-      deps.onEvent?.('workbench_thread_created', { threadId: thread.threadId });
-      sendJson(res, { ok: true, thread }, 201, req);
+      let updated: WorkbenchThread;
+      if (action === 'recreate-worktree') {
+        // Re-attaches the thread's branch when it still exists, so committed work is kept.
+        const wt = await createDedicatedWorktree(thread.projectDir, thread.threadId, { newThread: false });
+        updated = deps.manager.setWorkspace(thread.threadId, { workspaceMode: 'dedicated', branch: wt.branch, worktreePath: wt.worktreePath });
+      } else {
+        updated = deps.manager.setWorkspace(thread.threadId, { workspaceMode: 'shared' });
+      }
+      deps.onEvent?.('workbench_thread_workspace_changed', { threadId: updated.threadId, action });
+      sendJson(res, { ok: true, action, thread: threadView(updated) }, 200, req);
     } catch (err) {
       sendRouteError(ctx, err);
     }
@@ -506,20 +837,12 @@ export async function handleWorkbenchRoutes(
 
   const handoffMatch = matchRoute('/api/workbench/threads/:id/handoff', path);
   if (handoffMatch && method === 'POST') {
-    if (!isAllowedLocalMutation(req)) {
-      sendJson(res, { error: 'Cross-origin mutations are blocked on the local Panel.' }, 403, req);
-      return true;
-    }
     try {
-      const body = await parseBody(req);
-      const toProvider = String(body.toProvider ?? '').trim();
-      const toModel = String(body.toModel ?? '').trim();
-      if (!toProvider || !toModel) {
-        sendJson(res, { ok: false, error: 'Missing required fields: toProvider, toModel.' }, 400, req);
-        return true;
-      }
+      const body = await readStrictBody(ctx, ['toProvider', 'toModel']);
+      const toProvider = reqString(body, 'toProvider', 100);
+      const toModel = reqString(body, 'toModel', 200);
       const thread = deps.manager.switchThreadModel(handoffMatch.id, { provider: toProvider, model: toModel });
-      sendJson(res, { ok: true, thread }, 200, req);
+      sendJson(res, { ok: true, thread: threadView(thread) }, 200, req);
     } catch (err) {
       sendRouteError(ctx, err);
     }
@@ -528,22 +851,38 @@ export async function handleWorkbenchRoutes(
 
   const compareMatch = matchRoute('/api/workbench/threads/:id/compare', path);
   if (compareMatch && method === 'POST') {
-    if (!isAllowedLocalMutation(req)) {
-      sendJson(res, { error: 'Cross-origin mutations are blocked on the local Panel.' }, 403, req);
-      return true;
-    }
     try {
-      const body = await parseBody(req);
+      const body = await readStrictBody(ctx, ['variants', 'prompt', 'projectDir']);
+      if (body.variants !== undefined && !Array.isArray(body.variants)) invalid('variants must be an array.');
       const variants = Array.isArray(body.variants)
         ? body.variants.map((v) => {
             const rec = (v && typeof v === 'object' ? v : {}) as Record<string, unknown>;
             return { provider: String(rec.provider ?? '').trim(), model: String(rec.model ?? '').trim() };
           })
         : [];
-      const prompt = String(body.prompt ?? '').trim();
-      const projectDir = String(body.projectDir ?? deps.getActiveWorkspaceDir()).trim();
+      const prompt = optString(body, 'prompt', 20_000) ?? '';
+      const projectDir = pinnedWorkspace(optString(body, 'projectDir', 4_096), deps.getActiveWorkspaceDir());
+      const probe = await probeGitRepo(projectDir);
       const resCompare = deps.manager.spawnParallelModelCompare({ prompt, projectDir, variants });
-      sendJson(res, { ok: true, ...resCompare }, 201, req);
+      // Each variant gets its own real worktree (or, outside Git, the shared directory, stated as such).
+      const created: string[] = [];
+      try {
+        for (const t of resCompare.threads) {
+          if (probe.isRepo && probe.hasHead) {
+            const wt = await createDedicatedWorktree(projectDir, t.threadId, { newThread: true });
+            created.push(t.threadId);
+            deps.manager.setWorkspace(t.threadId, { workspaceMode: 'dedicated', branch: wt.branch, worktreePath: wt.worktreePath });
+          } else {
+            deps.manager.setWorkspace(t.threadId, { workspaceMode: 'shared' });
+          }
+        }
+      } catch (err) {
+        for (const id of created) await removeTaskWorktree(projectDir, id, { deleteBranch: true }).catch(() => undefined);
+        for (const t of resCompare.threads) deps.manager.removeThread(t.threadId);
+        throw err;
+      }
+      const threads = resCompare.threads.map((t) => threadView(deps.manager.getThread(t.threadId) ?? t));
+      sendJson(res, { ok: true, compareGroupId: resCompare.compareGroupId, threads }, 201, req);
     } catch (err) {
       sendRouteError(ctx, err);
     }
@@ -553,10 +892,16 @@ export async function handleWorkbenchRoutes(
   const reviewMatch = matchRoute('/api/workbench/threads/:id/review', path);
   if (reviewMatch && method === 'GET') {
     try {
-      const worktreePath = resolveThreadWorktreePath(reviewMatch.id, deps.manager, deps.getActiveWorkspaceDir);
+      const worktreePath = resolveThreadWorkspace(reviewMatch.id, deps.manager, deps.getActiveWorkspaceDir());
       const baseRef = url.searchParams.get('baseRef') ?? undefined;
       const review = await inspectWorktreeForSelection({ worktreePath, baseRef });
-      sendJson(res, { ok: true, threadId: reviewMatch.id, ...review }, 200, req);
+      const thread = deps.manager.getThread(reviewMatch.id);
+      sendJson(res, {
+        ok: true,
+        threadId: reviewMatch.id,
+        workspaceMode: thread ? thread.workspaceMode : 'shared',
+        ...review,
+      }, 200, req);
     } catch (err) {
       sendRouteError(ctx, err);
     }
@@ -565,29 +910,22 @@ export async function handleWorkbenchRoutes(
 
   const selectionMatch = matchRoute('/api/workbench/threads/:id/selection', path);
   if (selectionMatch && method === 'POST') {
-    if (!isAllowedLocalMutation(req)) {
-      sendJson(res, { error: 'Cross-origin mutations are blocked on the local Panel.' }, 403, req);
-      return true;
-    }
     try {
-      const body = await parseBody(req);
-      const expectedHead = String(body.expectedHead ?? '').trim();
-      const action = body.action === 'discard' ? 'discard' : 'stage-for-pr';
-      const hunkIds = Array.isArray(body.hunkIds) ? body.hunkIds.map(String) : [];
-      const untrackedPaths = Array.isArray(body.untrackedPaths) ? body.untrackedPaths.map(String) : [];
-      const confirmDestructiveDiscard = body.confirmDestructiveDiscard === true;
-      if (!expectedHead) {
-        sendJson(res, { ok: false, error: 'Missing required field: expectedHead.' }, 400, req);
-        return true;
-      }
-      const worktreePath = resolveThreadWorktreePath(selectionMatch.id, deps.manager, deps.getActiveWorkspaceDir);
+      const body = await readStrictBody(ctx, ['expectedHead', 'action', 'hunkIds', 'untrackedPaths', 'confirmDestructiveDiscard']);
+      const expectedHead = reqString(body, 'expectedHead', 100);
+      const actionRaw = optString(body, 'action', 40) ?? 'stage-for-pr';
+      if (actionRaw !== 'stage-for-pr' && actionRaw !== 'discard') invalid("action must be 'stage-for-pr' or 'discard'.");
+      const hunkIds = optStringArray(body, 'hunkIds');
+      const untrackedPaths = optStringArray(body, 'untrackedPaths');
+      const confirmDestructiveDiscard = optBoolean(body, 'confirmDestructiveDiscard') === true;
+      const worktreePath = resolveThreadWorkspace(selectionMatch.id, deps.manager, deps.getActiveWorkspaceDir());
       const result = await deps.publisher.createSelectionPlan({
         threadId: selectionMatch.id,
         worktreePath,
         expectedHead,
         hunkIds,
         untrackedPaths,
-        action,
+        action: actionRaw,
         confirmDestructiveDiscard,
       });
       sendJson(res, result, 200, req);
@@ -599,21 +937,13 @@ export async function handleWorkbenchRoutes(
 
   const previewMatch = matchRoute('/api/workbench/threads/:id/pr-preview', path);
   if (previewMatch && method === 'POST') {
-    if (!isAllowedLocalMutation(req)) {
-      sendJson(res, { error: 'Cross-origin mutations are blocked on the local Panel.' }, 403, req);
-      return true;
-    }
     try {
-      const body = await parseBody(req);
-      const planId = String(body.planId ?? '').trim();
-      const destination = String(body.destination ?? '').trim();
-      const baseBranch = String(body.baseBranch ?? 'main').trim();
-      const commitMessage = String(body.commitMessage ?? '').trim();
-      const prTitle = typeof body.prTitle === 'string' ? body.prTitle.trim() : undefined;
-      if (!planId || !destination || !commitMessage) {
-        sendJson(res, { ok: false, error: 'Missing required fields: planId, destination, commitMessage.' }, 400, req);
-        return true;
-      }
+      const body = await readStrictBody(ctx, ['planId', 'destination', 'baseBranch', 'commitMessage', 'prTitle']);
+      const planId = reqString(body, 'planId', 200);
+      const destination = reqString(body, 'destination', 200);
+      const baseBranch = optString(body, 'baseBranch', 250) || 'main';
+      const commitMessage = reqString(body, 'commitMessage', 10_000);
+      const prTitle = optString(body, 'prTitle', 500);
       const preview = await deps.publisher.previewPrPublication({
         threadId: previewMatch.id,
         planId,
@@ -631,32 +961,16 @@ export async function handleWorkbenchRoutes(
 
   const prMatch = matchRoute('/api/workbench/threads/:id/pr', path);
   if (prMatch && method === 'POST') {
-    if (!isAllowedLocalMutation(req)) {
-      sendJson(res, { error: 'Cross-origin mutations are blocked on the local Panel.' }, 403, req);
-      return true;
-    }
     try {
-      const body = await parseBody(req);
-      const operationId = String(body.operationId ?? '').trim();
-      const planId = String(body.planId ?? '').trim();
-      const treeOid = String(body.treeOid ?? '').trim();
-      const baseBranch = String(body.baseBranch ?? 'main').trim();
-      const commitMessage = String(body.commitMessage ?? '').trim();
-      const prTitle = typeof body.prTitle === 'string' ? body.prTitle.trim() : undefined;
-      const destination = String(body.destination ?? '').trim();
-      const decisionReceipt = (body.decisionReceipt && typeof body.decisionReceipt === 'object'
-        ? body.decisionReceipt
-        : undefined) as DecisionReceipt | undefined;
-
-      if (!operationId || !planId || !treeOid || !commitMessage || !destination) {
-        sendJson(
-          res,
-          { ok: false, error: 'Missing required fields: operationId, planId, treeOid, commitMessage, destination.' },
-          400,
-          req,
-        );
-        return true;
-      }
+      const body = await readStrictBody(ctx, ['operationId', 'planId', 'treeOid', 'baseBranch', 'commitMessage', 'prTitle', 'destination', 'decisionReceipt']);
+      const operationId = reqString(body, 'operationId', 128);
+      const planId = reqString(body, 'planId', 200);
+      const treeOid = reqString(body, 'treeOid', 100);
+      const baseBranch = optString(body, 'baseBranch', 250) || 'main';
+      const commitMessage = reqString(body, 'commitMessage', 10_000);
+      const prTitle = optString(body, 'prTitle', 500);
+      const destination = reqString(body, 'destination', 200);
+      const decisionReceipt = optReceipt(body);
       const op = await deps.publisher.publishSelectedTreeAsPr({
         operationId,
         threadId: prMatch.id,
@@ -670,7 +984,66 @@ export async function handleWorkbenchRoutes(
         prProvider: deps.prProvider,
       });
       deps.onEvent?.('workbench_pr_published', { threadId: prMatch.id, operationId: op.operationId, stage: op.stage });
-      sendJson(res, { ok: true, operation: op }, 200, req);
+      sendJson(res, { ok: true, operation: toPublicOperation(op) }, 200, req);
+    } catch (err) {
+      sendRouteError(ctx, err);
+    }
+    return true;
+  }
+
+  // Unfinished publications of a thread, with the original plan and approved terms (UI recovery).
+  const publicationsMatch = matchRoute('/api/workbench/threads/:id/publications', path);
+  if (publicationsMatch && method === 'GET') {
+    try {
+      if (publicationsMatch.id !== ACTIVE_WORKSPACE_THREAD_ID) requireThread(deps.manager, publicationsMatch.id);
+      for (const key of url.searchParams.keys()) invalid(`Unknown query parameter: ${key}.`);
+      const data = await deps.publisher.listRecoverableOperations(publicationsMatch.id);
+      // Pushed publications whose PR the operator opens by hand: settled, listed apart, never recoverable.
+      const manualPr = deps.publisher.listManualPrOperations(publicationsMatch.id);
+      sendJson(res, { ok: true, threadId: publicationsMatch.id, data, total: data.length, manualPr }, 200, req);
+    } catch (err) {
+      sendRouteError(ctx, err);
+    }
+    return true;
+  }
+
+  const resumeMatch = matchRoute('/api/workbench/threads/:id/operations/:operationId/resume', path);
+  if (resumeMatch && method === 'POST') {
+    try {
+      const body = await readStrictBody(ctx, ['decisionReceipt']);
+      const op = await deps.publisher.resumeOperation({
+        threadId: resumeMatch.id,
+        operationId: resumeMatch.operationId,
+        decisionReceipt: optReceipt(body),
+        prProvider: deps.prProvider,
+      });
+      deps.onEvent?.('workbench_pr_published', { threadId: resumeMatch.id, operationId: op.operationId, stage: op.stage, resumed: true });
+      sendJson(res, { ok: true, operation: toPublicOperation(op) }, 200, req);
+    } catch (err) {
+      sendRouteError(ctx, err);
+    }
+    return true;
+  }
+
+  const abandonMatch = matchRoute('/api/workbench/threads/:id/operations/:operationId/abandon', path);
+  if (abandonMatch && method === 'POST') {
+    try {
+      await readStrictBody(ctx, []);
+      const op = await deps.publisher.abandonOperation(abandonMatch.id, abandonMatch.operationId);
+      sendJson(res, { ok: true, operation: toPublicOperation(op) }, 200, req);
+    } catch (err) {
+      sendRouteError(ctx, err);
+    }
+    return true;
+  }
+
+  // The operator opens the PR of a pushed publication by hand (dismisses the manual-PR notice).
+  const acknowledgeMatch = matchRoute('/api/workbench/threads/:id/operations/:operationId/acknowledge', path);
+  if (acknowledgeMatch && method === 'POST') {
+    try {
+      await readStrictBody(ctx, []);
+      const op = deps.publisher.acknowledgeManualPr(acknowledgeMatch.id, acknowledgeMatch.operationId);
+      sendJson(res, { ok: true, operation: toPublicOperation(op) }, 200, req);
     } catch (err) {
       sendRouteError(ctx, err);
     }
@@ -681,10 +1054,10 @@ export async function handleWorkbenchRoutes(
   if (opMatch && method === 'GET') {
     const op = deps.publisher.getOperation(opMatch.id, opMatch.operationId);
     if (!op) {
-      sendJson(res, { ok: false, error: `Operation "${opMatch.operationId}" not found for thread "${opMatch.id}".` }, 404, req);
+      sendJson(res, { ok: false, code: 'OPERATION_NOT_FOUND', error: `Operation "${opMatch.operationId}" not found for thread "${opMatch.id}".` }, 404, req);
       return true;
     }
-    sendJson(res, { ok: true, operation: op }, 200, req);
+    sendJson(res, { ok: true, operation: toPublicOperation(op) }, 200, req);
     return true;
   }
 

@@ -54,6 +54,7 @@ interface ApiResponse {
   status: number;
   text: string;
   json: Record<string, unknown>;
+  headersSetCookie?: string;
 }
 
 function api(port: number, method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<ApiResponse> {
@@ -81,7 +82,8 @@ function api(port: number, method: string, path: string, body?: unknown, headers
           } catch {
             // non-JSON body
           }
-          resolveReq({ status: res.statusCode ?? 0, text, json });
+          const sc = res.headers['set-cookie'];
+          resolveReq({ status: res.statusCode ?? 0, text, json, ...(sc ? { headersSetCookie: sc.join('\n') } : {}) });
         });
       },
     );
@@ -135,14 +137,31 @@ function readPid(file: string): number {
   }
 }
 
-function bootPanel(port: number, env: Record<string, string>): ChildProcess {
-  const tsxCli = join(REPO_ROOT, 'node_modules', 'tsx', 'dist', 'cli.mjs');
-  return spawn(NODE, [tsxCli, join(REPO_ROOT, 'agent-os', 'scripts', 'agent-os-panel-server.ts'), '--no-relay', '--port', String(port)], {
+/** Panel child plus everything it printed to its own stdout (the only place the pairing link goes). */
+type PanelChild = ChildProcess & { stdoutText: () => string };
+
+function bootPanel(port: number, env: Record<string, string>): PanelChild {
+  // `--import tsx`: the Panel runs in this child, so stopping it ends the process that holds its files.
+  const child = spawn(NODE, ['--import', 'tsx', join(REPO_ROOT, 'agent-os', 'scripts', 'agent-os-panel-server.ts'), '--no-relay', '--port', String(port)], {
     cwd: REPO_ROOT,
     env: { ...process.env, AGENT_OS_PANEL_NO_OPEN: '1', ...env },
-    stdio: 'ignore',
+    stdio: ['ignore', 'pipe', 'ignore'],
     windowsHide: true,
+  }) as PanelChild;
+  let out = '';
+  child.stdout?.setEncoding('utf8');
+  child.stdout?.on('data', (c: string) => {
+    out += c;
   });
+  child.stdoutText = () => out;
+  return child;
+}
+
+/** Wait for the pairing link the Panel prints to its stdout and return the single-use code. */
+async function readPairCode(child: PanelChild): Promise<string> {
+  const re = /\/workbench\/pair#code=(aosop_[0-9a-f]{32})/;
+  assert.ok(await waitFor(() => re.test(child.stdoutText()), 20_000), 'Panel prints an operator pairing link to its stdout');
+  return re.exec(child.stdoutText())![1];
 }
 
 async function waitForPanel(port: number, child: ChildProcess): Promise<void> {
@@ -238,10 +257,13 @@ async function main(): Promise<void> {
     AGENT_OS_USER_DATA_DIR: userDataDir,
     AGENT_OS_ACTIVE_WORKSPACE_DIR: wsDir,
     AGENT_OS_WORKBENCH_TRUSTED_SIGNERS: pubPem,
+    // This suite inspects the proxy over TCP and the host pids of terminal children, so it runs the
+    // EXPLICIT unsandboxed opt-in; the OS sandbox itself is covered by verify-phase37-isolation-sandbox.
+    AGENT_OS_CONTROLLER_ALLOW_UNSANDBOXED_TERMINAL: 'force',
     ...FAKE_SECRETS,
   };
   const strayPids: number[] = [];
-  let panel: ChildProcess | null = null;
+  let panel: PanelChild | null = null;
   const sign = (termsDigest: string, requestId: string) =>
     signDecisionReceiptEd25519(
       { version: 1, request_id: requestId, lobby_id: 'local', decision: 'approved', agent_id: 'agent-1', terms_digest: termsDigest, decided_by: 'operator', decided_at: new Date().toISOString() },
@@ -252,18 +274,27 @@ async function main(): Promise<void> {
     await check('Real Panel: /api/isolation/* & /api/controllers/* contract over HTTP (AC1 zero-credential spawn, guards, validation, 501s, receipts, Lite, takeover/handback/kill/audit, restart durability)', async () => {
       panel = bootPanel(port, panelEnv);
       await waitForPanel(port, panel);
-      const fetchOpToken = async (): Promise<string> => {
-        const res = await fetch(`http://127.0.0.1:${port}/workbench/`);
-        assert.equal(res.status, 200, 'workbench HTML served');
-        const html = await res.text();
-        const m = /name="agent-os-operator-token"\s+content="(aosop_[0-9a-f]{48})"/.exec(html);
-        assert.ok(m, 'HTML document carries in-memory operator token meta tag');
-        assert.ok(res.headers.get('set-cookie')?.includes('HttpOnly'), 'operator cookie is HttpOnly');
-        assert.ok(res.headers.get('set-cookie')?.includes('SameSite=Strict'), 'operator cookie is SameSite=Strict');
-        return m[1];
+      // Operator factor: pages never carry it; pair with the code from the Panel's own stdout.
+      const pairOperatorSession = async (child: PanelChild): Promise<string> => {
+        for (const page of ['/', '/workbench/']) {
+          const res = await fetch(`http://127.0.0.1:${port}${page}`);
+          assert.equal(res.status, 200, `${page} served`);
+          const html = await res.text();
+          assert.equal(/aosop_[0-9a-f]{24,}/.test(html), false, `${page} carries no operator secret`);
+          assert.equal((res.headers.get('set-cookie') ?? '').includes('agent_os_op'), false, `${page} sets no operator cookie`);
+        }
+        const code = await readPairCode(child);
+        const paired = await api(port, 'POST', '/api/workbench/operator/pair', { code }, { Origin: `http://127.0.0.1:${port}` });
+        assert.equal(paired.status, 200, paired.text);
+        assert.equal((paired.headersSetCookie ?? '').includes('agent_os_op'), false, 'pairing sets no operator cookie (cookies leak across loopback ports)');
+        const secret = typeof paired.json.operatorSession === 'string' ? paired.json.operatorSession : '';
+        assert.match(secret, /^aosop_[0-9a-f]{64}$/, `pairing returns the operator session secret once: ${paired.text.slice(0, 200)}`);
+        assert.notEqual(secret, code, 'session secret is distinct from the pairing code');
+        assert.equal(paired.text.includes(code), false, 'pairing response never echoes the code');
+        return secret;
       };
-      let opToken = await fetchOpToken();
-      let opHeaders = (): Record<string, string> => ({ 'X-Agent-OS-Operator-Token': opToken });
+      let opToken = await pairOperatorSession(panel);
+      let opHeaders = (): Record<string, string> => ({ 'X-Agent-OS-Operator-Session': opToken, Origin: `http://127.0.0.1:${port}` });
       const statusLeakCheck = await api(port, 'GET', '/api/isolation/proxy/status');
       assert.equal(statusLeakCheck.text.includes(opToken), false, 'operator token must NEVER appear in /api/isolation/proxy/status');
       const sessLeakCheck = await api(port, 'GET', '/api/controllers/sessions');
@@ -280,7 +311,9 @@ async function main(): Promise<void> {
         }
       };
       scanDirForToken(userDataDir);
-      const post = (path: string, body?: unknown, headers?: Record<string, string>) => api(port, 'POST', path, body ?? {}, headers);
+      // Human-side requests carry the paired operator session header + same Origin by default; pass explicit
+      // headers (e.g. `{}`) to act as a non-operator local process.
+      const post = (path: string, body?: unknown, headers?: Record<string, string>) => api(port, 'POST', path, body ?? {}, headers ?? opHeaders());
       const get = (path: string, headers?: Record<string, string>) => api(port, 'GET', path, undefined, headers);
 
       // --- Loopback guard (Host + Origin) and unknown routes ---
@@ -300,7 +333,11 @@ async function main(): Promise<void> {
       // --- Proxy status before any spawn: running, but nothing verified yet ---
       const st0 = await get('/api/isolation/proxy/status');
       assert.equal(st0.status, 200);
-      assert.deepEqual(Object.keys(st0.json).sort(), ['active', 'activeSessions', 'blockedCredentialLeaks', 'lastVerification', 'zeroSecretEnvVerified']);
+      assert.deepEqual(Object.keys(st0.json).sort(), ['active', 'activeSessions', 'blockedCredentialLeaks', 'lastVerification', 'proxyScopesAllowlist', 'terminalSandbox', 'zeroSecretEnvVerified']);
+      const tsb0 = st0.json.terminalSandbox as { driver: string; filesystemConfined: boolean };
+      assert.equal(tsb0.driver, 'unsandboxed-host', 'explicit opt-in is reported honestly as unsandboxed');
+      assert.equal(tsb0.filesystemConfined, false);
+      assert.deepEqual(st0.json.proxyScopesAllowlist, [], 'no operator proxy scopes by default');
       assert.equal(st0.json.active, true, 'the Panel starts its credential-isolating proxy at boot');
       assert.equal(st0.json.zeroSecretEnvVerified, false, 'not verified before any real spawn');
       assert.equal(st0.json.lastVerification, null);
@@ -380,7 +417,8 @@ async function main(): Promise<void> {
       assertView((list.json.data as unknown[])[0], 'list');
       assert.equal(list.text.includes(grant) || list.text.includes(grant2), false, 'lists never contain grant ids');
 
-      const action = (sid: string, body: Record<string, unknown>) => post(`/api/controllers/session/${sid}/action`, body);
+      // Agent-side dispatch never carries the operator factor.
+      const action = (sid: string, body: Record<string, unknown>) => post(`/api/controllers/session/${sid}/action`, body, {});
 
       // --- AC1: zero-credential terminal spawn with a per-action proxy token ---
       const envFile = join(wsDir, 'env-out.json');
@@ -388,6 +426,8 @@ async function main(): Promise<void> {
       assert.equal(dump.status, 200, dump.text);
       assert.equal((dump.json.result as { outcome: string }).outcome, 'ok', dump.text);
       const seen = JSON.parse(readFileSync(envFile, 'utf8')) as { env: Record<string, string>; inTurnProxy: { status: number; text: string } };
+      assert.equal(JSON.stringify(seen.env).includes(opToken), false, 'operator session secret never reaches the terminal child env');
+      assert.equal(/aosop_[0-9a-f]{24,}/.test(JSON.stringify(seen.env)), false, 'no operator code or secret in the terminal child env');
       const childToken = seen.env.AGENT_OS_SESSION_TOKEN;
       assert.match(childToken ?? '', /^[0-9a-f]{64}$/, 'child received a per-action session token');
       assert.match(seen.env.AGENT_OS_PROXY_URL ?? '', /^http:\/\/127\.0\.0\.1:\d+$/, 'child received the loopback proxy URL');
@@ -483,7 +523,7 @@ async function main(): Promise<void> {
       expectErr(await action(id, { controller: 'browser', action: 'navigate', url: 'https://evil.example/', grantId: grant }), 403, 'BROWSER_TAKEOVER_ORIGIN_BLOCKED', 'origin');
 
       // --- Take Over with an in-flight command, handback, grant reuse ---
-      expectErr(await post(`/api/controllers/session/${id}/handback`, {}), 403, 'CONTROLLER_OPERATOR_TOKEN_REQUIRED', 'handback without operator token refused');
+      expectErr(await post(`/api/controllers/session/${id}/handback`, {}, {}), 403, 'CONTROLLER_OPERATOR_TOKEN_REQUIRED', 'handback without operator token refused');
       expectErr(await post(`/api/controllers/session/${id}/handback`, {}, opHeaders()), 409, 'CONTROLLER_HANDBACK_INVALID_STATE', 'handback while active');
       const pidFile = join(wsDir, 'sub', 'tree.pid');
       const inFlight = action(id, { controller: 'terminal', action: 'exec', command: NODE, args: ['tree.cjs', pidFile], grantId: grant, timeoutMs: 60_000 });
@@ -540,7 +580,7 @@ async function main(): Promise<void> {
       expectErr(ch, 409, 'CONTROLLER_LITE_APPROVAL_REQUIRED', 'lite challenge');
       const conf = ch.json.confirmation as { confirmationId: string; actionSummary: string; expiresAt: string };
       assert.deepEqual(Object.keys(conf).sort(), ['actionSummary', 'confirmationId', 'expiresAt']);
-      expectErr(await post(`/api/controllers/session/${liteId}/confirm`, { confirmationId: 'tcc_nope' }), 403, 'CONTROLLER_OPERATOR_TOKEN_REQUIRED', 'confirm without operator token refused');
+      expectErr(await post(`/api/controllers/session/${liteId}/confirm`, { confirmationId: 'tcc_nope' }, {}), 403, 'CONTROLLER_OPERATOR_TOKEN_REQUIRED', 'confirm without operator token refused');
       expectErr(await post(`/api/controllers/session/${liteId}/confirm`, { confirmationId: 'tcc_nope' }, opHeaders()), 404, 'CONTROLLER_CONFIRMATION_NOT_FOUND', 'unknown confirmation');
       expectErr(await post(`/api/controllers/session/${liteId}/confirm`, {}, opHeaders()), 400, 'ISOLATION_INVALID_REQUEST', 'missing confirmationId');
       const cf = await post(`/api/controllers/session/${liteId}/confirm`, { confirmationId: conf.confirmationId }, opHeaders());
@@ -606,7 +646,8 @@ async function main(): Promise<void> {
       const pushAudit = await get(`/api/controllers/session/${id2}/audit?page=1&page_size=200`);
       assert.ok((pushAudit.json.data as Array<{ receiptDigest?: string }>).some((s) => s.receiptDigest === receipt.payload_digest), 'receiptDigest = payload_digest');
       assert.equal(pushAudit.text.includes('sk-ant-api03-abc'), false);
-      const del = await api(port, 'DELETE', `/api/controllers/session/${id}/audit`);
+      expectErr(await api(port, 'DELETE', `/api/controllers/session/${id}/audit`), 403, 'CONTROLLER_OPERATOR_TOKEN_REQUIRED', 'audit delete without operator');
+      const del = await api(port, 'DELETE', `/api/controllers/session/${id}/audit`, undefined, opHeaders());
       assert.equal(del.status, 200);
       assert.deepEqual(Object.keys(del.json), ['deleted']);
       assert.equal(del.json.deleted, total);
@@ -619,9 +660,9 @@ async function main(): Promise<void> {
       panel = bootPanel(port, panelEnv);
       await waitForPanel(port, panel);
       const oldOpHeaders = opHeaders();
-      opToken = await fetchOpToken();
-      opHeaders = () => ({ 'X-Agent-OS-Operator-Token': opToken });
-      assert.notEqual(opHeaders()['X-Agent-OS-Operator-Token'], oldOpHeaders['X-Agent-OS-Operator-Token'], 'operator token rotates on Panel restart');
+      opToken = await pairOperatorSession(panel);
+      opHeaders = () => ({ 'X-Agent-OS-Operator-Session': opToken, Origin: `http://127.0.0.1:${port}` });
+      assert.notEqual(opHeaders()['X-Agent-OS-Operator-Session'], oldOpHeaders['X-Agent-OS-Operator-Session'], 'operator session secret rotates on Panel restart');
       expectErr(await post(`/api/controllers/session/${id2}/handback`, {}, oldOpHeaders), 403, 'CONTROLLER_OPERATOR_TOKEN_REQUIRED', 'pre-restart operator token rejected');
       const after = await get('/api/controllers/sessions?page=1&page_size=50');
       const byId = new Map((after.json.data as Array<{ sessionId: string; status: string; grantActive: boolean }>).map((s) => [s.sessionId, s]));
@@ -717,7 +758,7 @@ async function main(): Promise<void> {
         // already gone
       }
     }
-    rmSync(tmpDir, { recursive: true, force: true });
+    rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 
   console.log(`\nverify-phase37-noca-isolation: ${passed} passed, ${failed} failed`);

@@ -14,6 +14,7 @@
  */
 
 import type { LoopSpec } from '@agent-os-protocol/protocol-core';
+import { CONTINUOUS_RED_BLUE_PRESET_ID, continuousRedBlueDefenseLoop } from './defensive-red-blue-preset.js';
 
 /**
  * The continuous-quality loop: build green + tests pass + coverage threshold + a Product-QA review,
@@ -50,6 +51,11 @@ export interface LoopPreset {
   build: (over?: Partial<LoopSpec>) => LoopSpec;
   /** Actions safe to auto-approve when this preset runs unattended. */
   unattendedAllowlist: readonly ('commit' | 'merge' | 'deploy' | 'scope-change')[];
+  /**
+   * `generic` (default): the Panel's gate/test/assertion seams. `red-blue-sweep`: the preset has
+   * its own checks and must be started through `runDefensiveRedBlueSweep` (`/api/loop/red-blue/start`).
+   */
+  runner?: 'generic' | 'red-blue-sweep';
 }
 
 /** The shipped preset registry. */
@@ -59,5 +65,13 @@ export const LOOP_PRESETS: Record<string, LoopPreset> = {
     description: 'Keep the codebase green and production-ready (the Scheduled-QA workload as a loop)',
     build: continuousQualityLoop,
     unattendedAllowlist: CONTINUOUS_QUALITY_ALLOWLIST,
+  },
+  [CONTINUOUS_RED_BLUE_PRESET_ID]: {
+    name: CONTINUOUS_RED_BLUE_PRESET_ID,
+    description: 'Authorized CBOM inventory, SOC detection-as-code and sandboxed regression checks; human-reviewed proposals only',
+    build: (over = {}) => continuousRedBlueDefenseLoop(over),
+    // Never auto-approves anything: every proposal waits for a human reviewer.
+    unattendedAllowlist: [],
+    runner: 'red-blue-sweep',
   },
 };

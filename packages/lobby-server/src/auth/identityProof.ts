@@ -139,8 +139,12 @@ export async function verifyProofAndIssueToken(
  * lobby. HMAC over the payload with the server secret prevents forgery. Call ONLY after ownership
  * is proven (nonce/challenge signature verified) — this function does no verification itself.
  */
-export function issueSessionToken(identityRef: string, lobbyId: string): string {
-  const ttlMs = identityRef === TEST_ADMIN_IDENTITY ? TEST_ADMIN_SESSION_TTL_MS : SESSION_EXPIRY_MS;
+export function issueSessionToken(identityRef: string, lobbyId: string, options: { ttlMs?: number } = {}): string {
+  const defaultTtl = identityRef === TEST_ADMIN_IDENTITY ? TEST_ADMIN_SESSION_TTL_MS : SESSION_EXPIRY_MS;
+  // `ttlMs` may only SHORTEN a session (e.g. short-lived stream credentials); it never extends one.
+  const ttlMs = typeof options.ttlMs === 'number' && Number.isFinite(options.ttlMs) && options.ttlMs > 0
+    ? Math.min(options.ttlMs, defaultTtl)
+    : defaultTtl;
   const liveAdmin = identityRef === TEST_ADMIN_IDENTITY ? liveTestAdminConfig() : undefined;
   const expiresAt = Math.min(Date.now() + ttlMs, liveAdmin?.expiresAt ?? Infinity);
   const payload: SessionTokenPayload = { identityRef, lobbyId, expiresAt };

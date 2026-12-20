@@ -15,19 +15,36 @@
  *    install instructions.
  *  - Host secret environment variables (API keys, seeds, mnemonics, tokens, vault passphrases)
  *    are stripped before spawning sandboxed child processes.
+ *  - Git metadata the HOST executes stays read-only while commits keep working (bwrap, Seatbelt,
+ *    container): `config`, `config.worktree`, `commondir`, `hooks/`, `info/` of every in-root git
+ *    dir (nested repos, submodule and worktree git dirs included), gitfiles, `.husky`,
+ *    `.githooks`, the configured `core.hooksPath`, in-root config-run programs and include files.
+ *    Objects, refs, the index, `HEAD`, logs, `packed-refs`, `COMMIT_EDITMSG`, `ORIG_HEAD` stay
+ *    writable. Credential-bearing configs are bound as a redacted copy (Seatbelt: unreadable):
+ *    agent runtimes never push from inside the sandbox — publishing (`git push`) runs on the host
+ *    through `@agent-os/relay` `workbench-publisher`, with the host's own credentials — and the
+ *    sandbox has no HOME credential helpers and, by default, no network. New nested repositories
+ *    (or a new `commondir`) that a mount namespace cannot stop are quarantined after the run
+ *    (`afterRun`). See `@agent-os-protocol/protocol-core` `sandbox-git-protection`.
  */
 
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { isAbsolute, normalize, posix, resolve, win32 } from 'node:path';
+import { isAbsolute, join, normalize, posix, resolve, win32 } from 'node:path';
 import {
+  SANDBOX_GIT_PROTECTION_REFUSED_CODE,
   SANDBOX_PROXY_SOCKET_IN_SANDBOX,
+  auditWorkspaceGitAfterRun,
   buildZeroCredentialChildEnv,
   describeSandboxNetworkMode,
-  listWorkspaceSecretPaths,
+  planWorkspaceGitProtection,
   redactSensitiveText,
+  scanWorkspaceForSandbox,
+  seatbeltGitMetadataDenyWriteRegexes,
+  type WorkspaceGitAuditResult,
+  type WorkspaceGitProtectionPlan,
   type CapabilityRefusalRecord,
   type SandboxCredentialBroker,
   type SandboxEnvVerificationRecord,
@@ -108,16 +125,40 @@ export type OsSandboxExecutionPlan =
       maskedSecretPaths: string[];
       /** Verification of THIS env immediately after building it (always leakCount 0 on ok plans). */
       zeroCredentialVerification: SandboxEnvVerificationRecord;
+      /** Git metadata protection the backend enforces (absent when it cannot confine files). */
+      gitProtection?: AgentGitProtectionReport;
+      /**
+       * Call once the child has exited (idempotent, cached): removes the redacted-config temp files
+       * and quarantines git metadata the run created that the backend could not refuse.
+       */
+      afterRun?: () => WorkspaceGitAuditResult;
     }
   | {
       ok: false;
-      errorCode: 'OS_SANDBOX_BACKEND_UNAVAILABLE' | 'INVALID_WORKSPACE_ROOT' | 'SANDBOX_CREDENTIAL_LEAK_BLOCKED';
+      errorCode: 'OS_SANDBOX_BACKEND_UNAVAILABLE' | 'INVALID_WORKSPACE_ROOT' | 'SANDBOX_CREDENTIAL_LEAK_BLOCKED' | typeof SANDBOX_GIT_PROTECTION_REFUSED_CODE;
       error: string;
       effectiveTier: SandboxTier;
       installGuidance: string[];
       /** Number of offending env entries when `errorCode === 'SANDBOX_CREDENTIAL_LEAK_BLOCKED'`. */
       leakCount?: number;
     };
+
+/** What an ok plan does to the workspace's git metadata (agent-runtime `metadata` mode). */
+export interface AgentGitProtectionReport {
+  mode: 'metadata';
+  /** Re-bound read-only (Seatbelt: write-denied). */
+  readOnlyPaths: string[];
+  /** Re-bound read-write onto themselves so they cannot be renamed or replaced. */
+  pinnedDirs: string[];
+  /** Credential-bearing configs bound as a redacted copy. */
+  redactedConfigPaths: string[];
+  /** Credential-bearing configs made unreadable (Seatbelt cannot substitute a copy). */
+  unreadableConfigPaths: string[];
+  /** Git dirs bound read-only as a whole (symlinked metadata): commits there fail. */
+  wholeGitDirs: string[];
+  /** The backend refuses new git metadata itself (Seatbelt) instead of the post-run audit. */
+  refusesNewMetadata: boolean;
+}
 
 export const DEFAULT_DENIED_SENSITIVE_PATHS: readonly string[] = [
   '.ssh',
@@ -288,6 +329,8 @@ export function buildMacOsSeatbeltProfile(options: {
   maskedSecretPaths?: readonly WorkspaceSecretPath[];
   /** With `allowNetwork: false`, only this loopback port (the credential proxy) is reachable. */
   proxyPort?: number;
+  /** Git metadata protection (agent-runtime `metadata` mode); appended after the workspace allow. */
+  gitProtection?: { readOnly: ReadonlyArray<{ path: string; kind: 'file' | 'dir' }>; pinnedDirs: readonly string[]; unreadableConfigs: readonly string[] };
 }): string {
   const ws = escapeSeatbeltString(options.workspaceRoot);
   const tmp = escapeSeatbeltString(options.tempDir);
@@ -330,6 +373,20 @@ export function buildMacOsSeatbeltProfile(options: {
     lines.push(p.kind === 'dir' ? `(deny file-read* file-write* (subpath "${escaped}"))` : `(deny file-read* file-write* (literal "${escaped}"))`);
   }
 
+  if (options.gitProtection) {
+    // The host executes git metadata: no new `.git` anywhere, no writes to any git dir's config,
+    // commondir, hooks/ or info/, nor to .husky / .githooks; pinned dirs cannot be renamed.
+    const gp = options.gitProtection;
+    lines.push('; Git metadata executed by the host (objects, refs, index, HEAD, logs stay writable)');
+    for (const r of seatbeltGitMetadataDenyWriteRegexes(options.workspaceRoot)) lines.push(`(deny file-write* (regex #"${r}"))`);
+    for (const d of gp.pinnedDirs) lines.push(`(deny file-write* (literal "${escapeSeatbeltString(d)}"))`);
+    for (const r of gp.readOnly) {
+      const e = escapeSeatbeltString(r.path);
+      lines.push(r.kind === 'dir' ? `(deny file-write* (subpath "${e}"))` : `(deny file-write* (literal "${e}"))`);
+    }
+    for (const c of gp.unreadableConfigs) lines.push(`(deny file-read* file-write* (literal "${escapeSeatbeltString(c)}"))`);
+  }
+
   return `${lines.join('\n')}\n`;
 }
 
@@ -346,6 +403,12 @@ export function buildLinuxBubblewrapArgs(options: {
   maskedSecretPaths?: readonly WorkspaceSecretPath[];
   /** Host proxy unix socket, bound at `/run/agent-os/proxy.sock` when the network is isolated. */
   proxySocketPath?: string;
+  /** Dirs re-bound read-write onto themselves (cannot be renamed / replaced), parents first. */
+  pinnedDirs?: readonly string[];
+  /** Paths re-bound read-only over the writable workspace, parents first. */
+  readOnlyPaths?: readonly string[];
+  /** Files bound read-only from `source` over `path` (redacted git configs). */
+  fileOverlays?: ReadonlyArray<{ source: string; path: string }>;
 }): string[] {
   const argv: string[] = [
     '--unshare-pid',
@@ -362,6 +425,11 @@ export function buildLinuxBubblewrapArgs(options: {
     '--tmpfs', '/tmp',
     '--bind', options.workspaceRoot, options.workspaceRoot,
   ];
+  // Git metadata: pinned git dirs (rw), then read-only metadata, then redacted configs.
+  const overlaid = new Set((options.fileOverlays ?? []).map((o) => o.path));
+  for (const d of options.pinnedDirs ?? []) argv.push('--bind', d, d);
+  for (const p of options.readOnlyPaths ?? []) if (!overlaid.has(p)) argv.push('--ro-bind', p, p);
+  for (const o of options.fileOverlays ?? []) argv.push('--ro-bind', o.source, o.path);
   // Masks come AFTER the writable workspace bind so they win.
   for (const p of options.maskedSecretPaths ?? []) {
     if (p.kind === 'dir') argv.push('--tmpfs', p.path);
@@ -404,6 +472,58 @@ export function buildWindowsJobSandboxSpec(options: {
     workspaceRoot: options.workspaceRoot,
     deniedSensitivePaths: [...(options.deniedSensitivePaths ?? DEFAULT_DENIED_SENSITIVE_PATHS)],
   };
+}
+
+interface PreparedAgentGitProtection {
+  plan: WorkspaceGitProtectionPlan;
+  overlays: Array<{ source: string; path: string }>;
+  report: AgentGitProtectionReport;
+  afterRun: () => WorkspaceGitAuditResult;
+}
+
+/**
+ * Plans `metadata`-mode git protection for an agent-runtime sandbox. With `materialize`, redacted
+ * configs are written (0600, in a private 0700 temp dir) for bind backends; Seatbelt makes them
+ * unreadable instead. `afterRun` removes the temp dir and, unless the backend refuses new metadata
+ * itself, audits the workspace and quarantines what the run created.
+ */
+function prepareAgentGitProtection(
+  workspaceRoot: string,
+  gitEntries: readonly string[],
+  backend: 'bind' | 'seatbelt',
+): { ok: true; value: PreparedAgentGitProtection } | { ok: false; error: string } {
+  const plan = planWorkspaceGitProtection(workspaceRoot, gitEntries, { gitDirMode: 'metadata' });
+  if (plan.refusal) return { ok: false, error: `Fail-closed: ${plan.refusal}` };
+  const overlays: Array<{ source: string; path: string }> = [];
+  let tempDir: string | null = null;
+  if (backend === 'bind' && plan.redactedConfigs.length > 0) {
+    tempDir = mkdtempSync(join(tmpdir(), 'aos-agent-git-'));
+    plan.redactedConfigs.forEach((c, i) => {
+      const source = join(tempDir!, `git-config-${i}`);
+      writeFileSync(source, c.content, { encoding: 'utf8', mode: 0o600 });
+      overlays.push({ source, path: c.path });
+    });
+  }
+  let audit: WorkspaceGitAuditResult | null = null;
+  const afterRun = (): WorkspaceGitAuditResult => {
+    if (audit) return audit;
+    if (tempDir) rmSync(tempDir, { recursive: true, force: true });
+    audit =
+      backend === 'seatbelt'
+        ? { quarantined: [], problems: [] }
+        : auditWorkspaceGitAfterRun(plan, scanWorkspaceForSandbox(workspaceRoot).gitEntries);
+    return audit;
+  };
+  const report: AgentGitProtectionReport = {
+    mode: 'metadata',
+    readOnlyPaths: plan.readOnly.map((r) => r.path),
+    pinnedDirs: [...plan.pinnedDirs],
+    redactedConfigPaths: backend === 'bind' ? plan.redactedConfigs.map((c) => c.path) : [],
+    unreadableConfigPaths: backend === 'seatbelt' ? plan.redactedConfigs.map((c) => c.path) : [],
+    wholeGitDirs: [...plan.wholeGitDirs],
+    refusesNewMetadata: backend === 'seatbelt',
+  };
+  return { ok: true, value: { plan, overlays, report, afterRun } };
 }
 
 /**
@@ -478,8 +598,17 @@ export function resolveOsSandboxExecution(req: OsSandboxRequest): OsSandboxExecu
     };
   }
 
-  const secretPaths: WorkspaceSecretPath[] =
-    platform === process.platform && existsSync(workspaceRoot) ? listWorkspaceSecretPaths(workspaceRoot) : [];
+  // Workspace files are only scanned when the plan targets the host platform.
+  const scan = platform === process.platform && existsSync(workspaceRoot) ? scanWorkspaceForSandbox(workspaceRoot) : null;
+  const secretPaths: WorkspaceSecretPath[] = scan?.secrets ?? [];
+  const gitRefused = (error: string): OsSandboxExecutionPlan => ({
+    ok: false,
+    errorCode: SANDBOX_GIT_PROTECTION_REFUSED_CODE,
+    error,
+    effectiveTier: requestedTier,
+    installGuidance: [],
+  });
+  const gitFor = (backend: 'bind' | 'seatbelt') => (scan ? prepareAgentGitProtection(workspaceRoot, scan.gitEntries, backend) : null);
   const unconfinedNetwork = describeSandboxNetworkMode('unrestricted');
   const common = { env, cwd: workspaceRoot, deniedPaths: [...DEFAULT_DENIED_SENSITIVE_PATHS], zeroCredentialVerification: verification };
 
@@ -501,11 +630,19 @@ export function resolveOsSandboxExecution(req: OsSandboxRequest): OsSandboxExecu
   }
 
   if (requestedTier === 'container') {
+    const git = gitFor('bind');
+    if (git && !git.ok) return gitRefused(git.error);
     const mounts: string[] = [];
+    const toContainer = (p: string) => `/workspace/${(platform === 'win32' ? win32 : posix).relative(workspaceRoot, p).split(/[\\/]/).join('/')}`;
+    if (git?.ok) {
+      const overlaid = new Set(git.value.overlays.map((o) => o.path));
+      for (const d of git.value.plan.pinnedDirs) mounts.push('-v', `${d}:${toContainer(d)}`);
+      for (const r of git.value.plan.readOnly) if (!overlaid.has(r.path)) mounts.push('-v', `${r.path}:${toContainer(r.path)}:ro`);
+      for (const o of git.value.overlays) mounts.push('-v', `${o.source}:${toContainer(o.path)}:ro`);
+    }
     for (const p of secretPaths) {
-      const rel = (platform === 'win32' ? win32 : posix).relative(workspaceRoot, p.path).split(/[\\/]/).join('/');
-      if (p.kind === 'dir') mounts.push('--tmpfs', `/workspace/${rel}`);
-      else mounts.push('-v', `/dev/null:/workspace/${rel}:ro`);
+      if (p.kind === 'dir') mounts.push('--tmpfs', toContainer(p.path));
+      else mounts.push('-v', `/dev/null:${toContainer(p.path)}:ro`);
     }
     return {
       ok: true,
@@ -530,7 +667,8 @@ export function resolveOsSandboxExecution(req: OsSandboxRequest): OsSandboxExecu
       ...common,
       network: describeSandboxNetworkMode(allowNetwork ? 'unrestricted' : 'isolated'),
       maskedSecretPaths: secretPaths.map((p) => p.path),
-      diagnostics: [`Container isolation tier selected (network=${allowNetwork ? 'allow' : 'none'}).`],
+      ...(git?.ok ? { gitProtection: git.value.report, afterRun: git.value.afterRun } : {}),
+      diagnostics: [`Container isolation tier selected (network=${allowNetwork ? 'allow' : 'none'}${git?.ok ? `, gitReadOnlyPaths=${git.value.report.readOnlyPaths.length}` : ''}).`],
     };
   }
 
@@ -563,6 +701,8 @@ export function resolveOsSandboxExecution(req: OsSandboxRequest): OsSandboxExecu
   }
 
   if (platform === 'darwin') {
+    const git = gitFor('seatbelt');
+    if (git && !git.ok) return gitRefused(git.error);
     const proxyPort = req.proxySession ? Number(safeUrlPort(req.proxySession.proxyUrl)) : 0;
     const seatbeltProfile = buildMacOsSeatbeltProfile({
       workspaceRoot,
@@ -570,6 +710,11 @@ export function resolveOsSandboxExecution(req: OsSandboxRequest): OsSandboxExecu
       allowNetwork,
       maskedSecretPaths: secretPaths,
       ...(proxyPort > 0 ? { proxyPort } : {}),
+      // Without a workspace scan (foreign-platform plan) the regex rules still refuse every write
+      // to git metadata; only the per-path rules need the scan.
+      gitProtection: git?.ok
+        ? { readOnly: git.value.plan.readOnly, pinnedDirs: git.value.plan.pinnedDirs, unreadableConfigs: git.value.report.unreadableConfigPaths }
+        : { readOnly: [], pinnedDirs: [], unreadableConfigs: [] },
     });
     const mode: SandboxNetworkMode = allowNetwork ? 'unrestricted' : proxyPort > 0 ? 'proxy-socket-only' : 'isolated';
     return {
@@ -583,6 +728,7 @@ export function resolveOsSandboxExecution(req: OsSandboxRequest): OsSandboxExecu
       network: describeSandboxNetworkMode(mode),
       maskedSecretPaths: secretPaths.map((p) => p.path),
       seatbeltProfile,
+      ...(git?.ok ? { gitProtection: git.value.report, afterRun: git.value.afterRun } : {}),
       diagnostics: [
         `macOS Seatbelt (sandbox-exec) rootless confinement active (network=${mode}, strippedEnvKeys=${strippedKeys.length}).`,
       ],
@@ -590,6 +736,8 @@ export function resolveOsSandboxExecution(req: OsSandboxRequest): OsSandboxExecu
   }
 
   if (platform === 'linux') {
+    const git = gitFor('bind');
+    if (git && !git.ok) return gitRefused(git.error);
     const bwrapArgs = buildLinuxBubblewrapArgs({
       workspaceRoot,
       command: req.command,
@@ -597,6 +745,9 @@ export function resolveOsSandboxExecution(req: OsSandboxRequest): OsSandboxExecu
       allowNetwork,
       maskedSecretPaths: secretPaths,
       ...(bwrapProxySocket ? { proxySocketPath: bwrapProxySocket } : {}),
+      ...(git?.ok
+        ? { pinnedDirs: git.value.plan.pinnedDirs, readOnlyPaths: git.value.plan.readOnly.map((r) => r.path), fileOverlays: git.value.overlays }
+        : {}),
     });
     const mode: SandboxNetworkMode = allowNetwork ? 'unrestricted' : bwrapProxySocket ? 'proxy-socket-only' : 'isolated';
     return {
@@ -609,8 +760,9 @@ export function resolveOsSandboxExecution(req: OsSandboxRequest): OsSandboxExecu
       ...common,
       network: describeSandboxNetworkMode(mode),
       maskedSecretPaths: secretPaths.map((p) => p.path),
+      ...(git?.ok ? { gitProtection: git.value.report, afterRun: git.value.afterRun } : {}),
       diagnostics: [
-        `Linux rootless bubblewrap (bwrap) confinement active (network=${mode}, maskedSecretPaths=${secretPaths.length}, strippedEnvKeys=${strippedKeys.length}).`,
+        `Linux rootless bubblewrap (bwrap) confinement active (network=${mode}, maskedSecretPaths=${secretPaths.length}, gitReadOnlyPaths=${git?.ok ? git.value.report.readOnlyPaths.length : 0}, strippedEnvKeys=${strippedKeys.length}).`,
       ],
     };
   }
@@ -668,6 +820,8 @@ export interface LiveConfinedExecResult {
   network?: SandboxNetworkReport;
   /** Per-turn proxy session id (never the token) when a credential broker was used. */
   proxySessionId?: string;
+  /** Post-run git audit (new nested repos / commondir quarantined) when the backend protects git. */
+  gitAudit?: WorkspaceGitAuditResult;
 }
 
 /** Per-turn credential scope requested from a {@link SandboxCredentialBroker}. */
@@ -713,10 +867,12 @@ export function spawnConfinedProcess(
     issued = broker.issueSessionToken(req.credentialScope);
   }
   let turnEnded = false;
+  let afterRun: (() => WorkspaceGitAuditResult) | undefined;
   const endTurn = () => {
     if (turnEnded) return;
     turnEnded = true;
     if (broker && issued) broker.revokeSessionToken(issued.sessionId, 'turn_ended');
+    afterRun?.();
   };
 
   const plan = resolveOsSandboxExecution({
@@ -739,7 +895,7 @@ export function spawnConfinedProcess(
       agentId: req.agentId ?? 'local-agent',
       action: 'run_shell',
       resource: req.command,
-      reasonCode: plan.errorCode === 'SANDBOX_CREDENTIAL_LEAK_BLOCKED' ? 'POLICY_DENIED' : 'SANDBOX_BACKEND_UNAVAILABLE',
+      reasonCode: plan.errorCode === 'SANDBOX_CREDENTIAL_LEAK_BLOCKED' || plan.errorCode === SANDBOX_GIT_PROTECTION_REFUSED_CODE ? 'POLICY_DENIED' : 'SANDBOX_BACKEND_UNAVAILABLE',
       reason: plan.error,
       ...(req.mandateGrantId ? { mandateGrantId: req.mandateGrantId } : {}),
       recordedAt: new Date().toISOString(),
@@ -748,6 +904,7 @@ export function spawnConfinedProcess(
   }
 
   broker?.recordSandboxEnvVerification({ ...plan.zeroCredentialVerification, source: 'adapters:spawnConfinedProcess' });
+  afterRun = plan.afterRun;
   const child = spawn(plan.executable, plan.args, {
     cwd: plan.cwd,
     env: plan.env,
@@ -813,6 +970,7 @@ export async function execConfinedProcess(
       settled = true;
       clearTimeout(timer);
       spawned.endTurn();
+      const gitAudit = plan.afterRun?.();
       resolvePromise({
         ok: false,
         exitCode: null,
@@ -823,6 +981,7 @@ export async function execConfinedProcess(
         backend: plan.backend,
         error: redact(err.message),
         ...extra,
+        ...(gitAudit ? { gitAudit } : {}),
       });
     });
 
@@ -831,6 +990,7 @@ export async function execConfinedProcess(
       settled = true;
       clearTimeout(timer);
       spawned.endTurn();
+      const gitAudit = plan.afterRun?.();
       resolvePromise({
         ok: !timedOut && code === 0,
         exitCode: code,
@@ -840,6 +1000,7 @@ export async function execConfinedProcess(
         effectiveTier: plan.effectiveTier,
         backend: plan.backend,
         ...extra,
+        ...(gitAudit ? { gitAudit } : {}),
       });
     });
   });

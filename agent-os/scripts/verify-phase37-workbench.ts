@@ -389,10 +389,37 @@ async function main() {
           stdio: ['ignore', 'pipe', 'pipe'],
         },
       );
+      let panelOut = '';
+      panelProc.stdout?.on('data', (c: Buffer) => {
+        panelOut += c.toString('utf8');
+      });
       const baseUrl = await waitForPanelUrl(panelProc);
       const wsBase = baseUrl.replace(/^http/, 'ws');
+      // Issuing an execution grant is the operator's call: pair with the printed one-time code first.
+      let operatorSession = '';
+      for (const deadline = Date.now() + 20_000; !operatorSession && Date.now() < deadline; ) {
+        const code = /\/workbench\/pair#code=([A-Za-z0-9_~.-]+)/.exec(panelOut)?.[1];
+        if (code) {
+          const pr = await fetch(`${baseUrl}/api/workbench/operator/pair`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: baseUrl }, body: JSON.stringify({ code }) });
+          const pj = (await pr.json().catch(() => ({}))) as { operatorSession?: string };
+          if (pr.status === 200 && typeof pj.operatorSession === 'string') operatorSession = pj.operatorSession;
+        }
+        if (!operatorSession) await sleep(200);
+      }
+      assert.ok(operatorSession, 'operator pairs with the printed code');
+      const agentGrant = await fetch(`${baseUrl}/api/workbench/execution-grants`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: baseUrl },
+        body: JSON.stringify({ threadId: 'active-workspace', target: 'pty', actions: ['pty:attach', 'pty:write'] }),
+      });
+      assert.equal(agentGrant.status, 403, 'an unpaired loopback client cannot issue itself an execution grant');
+      assert.equal(((await agentGrant.json()) as { code?: string }).code, 'CONTROLLER_OPERATOR_TOKEN_REQUIRED');
       const post = (path: string, body: unknown) =>
-        fetch(`${baseUrl}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+        fetch(`${baseUrl}${path}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: baseUrl, 'X-Agent-OS-Operator-Session': operatorSession },
+          body: JSON.stringify(body),
+        });
       const issuePtyGrant = async () => {
         const res = await post('/api/workbench/execution-grants', {
           principal: 'local-operator',

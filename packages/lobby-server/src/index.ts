@@ -47,4 +47,7 @@ export * from './saas-multitenancy.js';
 export * from './saas-billing.js';
 export * from './enterprise-analytics.js';
 export * from './hybrid-feast-router.js';
+export * from './feast-dag-dispatcher.js';
+export * from './lobby-feast-routing.js';
 export * from './watercooler-bus.js';
+export * from './watercooler-lobby-acl.js';

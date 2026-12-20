@@ -10,17 +10,16 @@
  *   unknown fields / invalid values → `400 ISOLATION_INVALID_REQUEST` (never silently dropped or defaulted).
  * - Responses expose only the contract shapes: no grant ids (except from start / handback),
  *   confirmation ids (except in a Lite challenge), tokens or raw typed text.
+ * - Human-only mutations (`/session/start`, `/confirm`, `/handback`, allowlist widening and
+ *   `DELETE /audit`) need the operator factor from `./operator-auth.ts`: the paired operator session
+ *   header (`X-Agent-OS-Operator-Session`) on a same-origin request, or a trusted-signer DecisionReceipt
+ *   bound to a fresh single-use server nonce (`POST /api/controllers/operator/nonce`, rate limited).
+ *   Take Over and Kill stay available without it; factor-less allowlist narrowing is rate limited.
  */
 
-import { createHash, timingSafeEqual } from 'node:crypto';
 import { realpathSync, statSync } from 'node:fs';
 import { isAbsolute, resolve as resolvePath } from 'node:path';
-import {
-  canonicalDecisionJson,
-  verifyDecisionReceipt,
-  type DecisionReceipt,
-  type ExecutionSurface,
-} from '@agent-os-protocol/protocol-core';
+import { type DecisionReceipt, type ExecutionSurface } from '@agent-os-protocol/protocol-core';
 import { inspectEnvForCredentialLeaks, type CredentialIsolatingProxy } from '@agent-os/local-sandbox';
 import {
   CONTROLLER_INVALID_REQUEST_CODE,
@@ -34,6 +33,15 @@ import {
   type UnifiedTargetControllerManager,
 } from '@agent-os/browser-tools';
 import type { PanelRouteContext } from './types.js';
+import {
+  CONTROLLER_OPERATOR_TOKEN_REQUIRED_CODE,
+  OPERATOR_NONCE_RATE_LIMITED_CODE,
+  OperatorAuthError,
+  operatorNonceClientKey,
+  operatorRequestDigest,
+  type OperatorAuthBinding,
+  type OperatorAuthority,
+} from './operator-auth.js';
 
 export const ISOLATION_HOSTED_DENIED_CODE = 'ISOLATION_HOSTED_DENIED' as const;
 export const ISOLATION_LOOPBACK_REQUIRED_CODE = 'ISOLATION_LOOPBACK_REQUIRED' as const;
@@ -41,63 +49,70 @@ export const ISOLATION_INVALID_JSON_CODE = 'ISOLATION_INVALID_JSON' as const;
 export const ISOLATION_BODY_TOO_LARGE_CODE = 'ISOLATION_BODY_TOO_LARGE' as const;
 export const ISOLATION_INVALID_REQUEST_CODE = 'ISOLATION_INVALID_REQUEST' as const;
 export const ISOLATION_ROUTE_NOT_FOUND_CODE = 'ISOLATION_ROUTE_NOT_FOUND' as const;
-export const CONTROLLER_OPERATOR_TOKEN_REQUIRED_CODE = 'CONTROLLER_OPERATOR_TOKEN_REQUIRED' as const;
-export const ISOLATION_OPERATOR_HEADER = 'x-agent-os-operator-token' as const;
+export const CONTROLLER_ALLOWLIST_RATE_LIMITED_CODE = 'CONTROLLER_ALLOWLIST_RATE_LIMITED' as const;
+export { CONTROLLER_OPERATOR_TOKEN_REQUIRED_CODE, OPERATOR_NONCE_RATE_LIMITED_CODE };
 
 export interface IsolationRouteDeps {
   getSurface?: () => ExecutionSurface;
   getActiveWorkspaceDir: () => string;
-  /** Strictly in-memory per-Panel-boot operator mutation token (never disk, env, child env, or JSON status). */
-  getOperatorToken?: () => string;
-  /** Trusted signer public keys allowed to authorize /confirm or /handback via signed DecisionReceipt instead of operator token. */
+  /**
+   * Strictly in-memory per-Panel-boot human-presence factor (paired operator session header or a nonce-bound,
+   * single-use trusted-signer DecisionReceipt). Required: without it every human-only mutation is refused.
+   */
+  operator?: OperatorAuthority;
+  /** Trusted signer public keys allowed to authorize human-only mutations via a nonce-bound DecisionReceipt. */
   getTrustedSignerKeys?: () => string[];
   proxy: CredentialIsolatingProxy;
   controllers: UnifiedTargetControllerManager;
 }
 
-function timingSafeTokenMatch(expected: string, provided: string): boolean {
-  const a = Buffer.from(expected, 'utf8');
-  const b = Buffer.from(provided, 'utf8');
-  if (a.length === 0 || a.length !== b.length) return false;
-  return timingSafeEqual(a, b);
+/**
+ * Human-only mutations: /confirm, /handback, allowlist widening, DELETE /audit and /session/start.
+ * Take Over and Kill only reduce agent privilege and stay available without the factor.
+ */
+function requireOperator(ctx: PanelRouteContext, deps: IsolationRouteDeps, binding: OperatorAuthBinding, decisionReceipt: unknown): void {
+  if (!deps.operator) {
+    throw new IsolationHttpError(403, CONTROLLER_OPERATOR_TOKEN_REQUIRED_CODE, 'No operator authority is configured; human-only controller mutations are refused.');
+  }
+  try {
+    deps.operator.requireOperator(ctx.req, binding, decisionReceipt, deps.getTrustedSignerKeys?.() ?? []);
+  } catch (err) {
+    if (err instanceof OperatorAuthError) throw new IsolationHttpError(err.status, err.code, err.message);
+    throw err;
+  }
 }
 
-function verifyOperatorAuth(
-  ctx: PanelRouteContext,
-  deps: IsolationRouteDeps,
-  action: 'confirm' | 'handback',
-  sessionId: string,
-  decisionReceipt?: unknown,
-): void {
-  const expected = deps.getOperatorToken?.();
-  if (!expected) return;
-  const headerRaw = ctx.req.headers[ISOLATION_OPERATOR_HEADER];
-  const provided = Array.isArray(headerRaw) ? headerRaw[0] : headerRaw;
-  if (typeof provided === 'string' && timingSafeTokenMatch(expected, provided.trim())) {
-    return;
+/** Factor-less allowlist narrowing: per-session token bucket (burst, then one update per interval). */
+export const ALLOWLIST_NARROWING_BURST = 10;
+export const ALLOWLIST_NARROWING_REFILL_MS = 5_000;
+const narrowingBuckets = new WeakMap<object, Map<string, { tokens: number; atMs: number }>>();
+
+/** Take one narrowing token for `sessionId`; returns 0 when allowed, else the wait in ms. */
+function takeNarrowingToken(owner: object, sessionId: string, nowMs = Date.now()): number {
+  let perOwner = narrowingBuckets.get(owner);
+  if (!perOwner) {
+    perOwner = new Map();
+    narrowingBuckets.set(owner, perOwner);
   }
-  if (decisionReceipt && typeof decisionReceipt === 'object' && !Array.isArray(decisionReceipt)) {
-    const trusted = deps.getTrustedSignerKeys?.() ?? [];
-    if (trusted.length > 0) {
-      const dr = decisionReceipt as DecisionReceipt;
-      const expectedTermsDigest = createHash('sha256')
-        .update(`agent-os-controller-operator-auth-v1:${canonicalDecisionJson({ action, sessionId })}`)
-        .digest('hex');
-      const check = verifyDecisionReceipt(dr, {
-        trustedPublicKeys: trusted,
-        requireTrustedSigner: true,
-        expectedTermsDigest,
-      });
-      if (check.valid && dr.payload?.decision === 'approved') {
-        return;
-      }
-    }
+  const b = perOwner.get(sessionId) ?? { tokens: ALLOWLIST_NARROWING_BURST, atMs: nowMs };
+  b.tokens = Math.min(ALLOWLIST_NARROWING_BURST, b.tokens + (nowMs - b.atMs) / ALLOWLIST_NARROWING_REFILL_MS);
+  b.atMs = nowMs;
+  perOwner.set(sessionId, b);
+  if (perOwner.size > 1024) {
+    for (const [k, v] of perOwner) if (v.tokens + (nowMs - v.atMs) / ALLOWLIST_NARROWING_REFILL_MS >= ALLOWLIST_NARROWING_BURST) perOwner.delete(k);
   }
-  throw new IsolationHttpError(
-    403,
-    CONTROLLER_OPERATOR_TOKEN_REQUIRED_CODE,
-    `Operator mutation token (${ISOLATION_OPERATOR_HEADER}) or trusted DecisionReceipt is required for controller ${action}.`,
-  );
+  if (b.tokens < 1) return Math.ceil((1 - b.tokens) * ALLOWLIST_NARROWING_REFILL_MS);
+  b.tokens -= 1;
+  return 0;
+}
+
+/** True when every requested entry is already in the current list (a narrowing or no-op change). */
+function isSubsetOf(requested: unknown, current: readonly string[], caseInsensitive: boolean): boolean {
+  if (requested === undefined) return true;
+  if (!Array.isArray(requested)) return false;
+  const norm = (v: string) => (caseInsensitive ? v.trim().toLowerCase() : v.trim());
+  const have = new Set(current.map(norm));
+  return requested.every((v) => typeof v === 'string' && have.has(norm(v)));
 }
 
 class IsolationHttpError extends Error {
@@ -123,6 +138,9 @@ function sendError(ctx: PanelRouteContext, err: unknown): void {
   }
   if (err instanceof TargetControllerError) {
     const code = err.code === CONTROLLER_INVALID_REQUEST_CODE ? ISOLATION_INVALID_REQUEST_CODE : err.code;
+    if (err.statusCode === 429 && typeof err.extra.retryAfterMs === 'number') {
+      res.setHeader('Retry-After', String(Math.max(1, Math.ceil(err.extra.retryAfterMs / 1000))));
+    }
     sendJson(res, { error: err.message, code, ...err.extra }, err.statusCode, req);
     return;
   }
@@ -155,6 +173,12 @@ function parsePaging(url: URL): { page: number; pageSize: number } {
     return n;
   };
   return { page: parseInt10('page', 1, 1, 1_000_000), pageSize: parseInt10('page_size', 50, 1, 200) };
+}
+
+/** GET routes without parameters: any query string is an unknown field (400), never ignored. */
+function rejectQuery(url: URL): void {
+  const names = [...new Set([...url.searchParams.keys()])];
+  if (names.length > 0) bad(`Unknown query parameter(s): ${names.map((n) => n.slice(0, 32)).join(', ')}.`);
 }
 
 function optionalInputSource(raw: unknown, required: boolean): ControllerInputSource | undefined {
@@ -233,7 +257,9 @@ function resolveTerminalRoot(raw: unknown, activeWorkspaceDir: string): string {
   return real;
 }
 
-const START_FIELDS = ['controllers', 'mode', 'targetBackend', 'appAllowlist', 'allowedOrigins', 'terminalRoot', 'optInScreenshots', 'auditRetentionMs'] as const;
+const START_FIELDS = [
+  'controllers', 'mode', 'targetBackend', 'appAllowlist', 'allowedOrigins', 'terminalRoot', 'proxyScopes', 'optInScreenshots', 'auditRetentionMs', 'decisionReceipt',
+] as const;
 const ACTION_FIELDS = [
   'controller', 'action', 'grantId', 'target', 'targetApp', 'selector', 'text', 'shortcut', 'url', 'command', 'args', 'cwd',
   'timeoutMs', 'decisionReceipt', 'confirmationId', 'screenshot',
@@ -275,6 +301,9 @@ export async function handleIsolationRoutes(ctx: PanelRouteContext, deps: Isolat
           // True ONLY when a real terminal child env was verified clean immediately before spawn.
           zeroSecretEnvVerified: lv ? lv.leakCount === 0 : false,
           lastVerification: lv ? { verifiedAt: lv.verifiedAt, leakCount: lv.leakCount, source: lv.source } : null,
+          // What local terminal commands actually run inside (never claims more than is enforced).
+          terminalSandbox: deps.controllers.getTerminalSandboxStatus(),
+          proxyScopesAllowlist: deps.controllers.getOperatorProxyScopes(),
         },
         200,
         req,
@@ -313,19 +342,56 @@ export async function handleIsolationRoutes(ctx: PanelRouteContext, deps: Isolat
       return true;
     }
 
+    // What each backend's controllers can really do (driver probes refreshed when stale), shown by
+    // the Workbench before any session or action: live / simulated / recording-only / unavailable.
+    if (path === '/api/controllers/capabilities' && method === 'GET') {
+      rejectQuery(url);
+      await deps.controllers.refreshCapabilityProbes();
+      sendJson(res, deps.controllers.describeCapabilities(), 200, req);
+      return true;
+    }
+
+    // Anti-replay nonce for the DecisionReceipt alternative to the operator session. Readable by anyone
+    // on loopback: it authorizes nothing by itself (the receipt must be signed by a trusted key).
+    if (path === '/api/controllers/operator/nonce' && method === 'POST') {
+      await readBody(ctx, []);
+      if (!deps.operator) throw new IsolationHttpError(403, CONTROLLER_OPERATOR_TOKEN_REQUIRED_CODE, 'No operator authority is configured.');
+      // Per-client (all of loopback = one client) + global token buckets; live nonces are never
+      // evicted to make room (429 instead). A paired operator request bypasses the buckets and has
+      // reserved slots, so a local flood can never lock the human out.
+      const issued = deps.operator.issueNonce(operatorNonceClientKey(req.socket?.remoteAddress), {
+        operator: deps.operator.isOperatorBrowserRequest(req),
+      });
+      if (!issued.ok) {
+        res.setHeader('Retry-After', String(Math.max(1, Math.ceil(issued.retryAfterMs / 1000))));
+        throw new IsolationHttpError(
+          429,
+          OPERATOR_NONCE_RATE_LIMITED_CODE,
+          issued.reason === 'store_full'
+            ? 'Too many outstanding operator nonces; retry once some expire.'
+            : 'Operator nonce requests are rate limited; retry shortly.',
+          { retryAfterMs: issued.retryAfterMs },
+        );
+      }
+      sendJson(res, { nonce: issued.nonce, expiresAt: issued.expiresAt, termsVersion: 'agent-os-controller-operator-auth-v2' }, 200, req);
+      return true;
+    }
+
     if (path === '/api/controllers/session/start' && method === 'POST') {
       const body = await readBody(ctx, START_FIELDS);
+      requireOperator(ctx, deps, { action: 'session_start', sessionId: null, requestDigest: operatorRequestDigest(body) }, body.decisionReceipt);
       if (body.controllers === undefined) bad('controllers is required.');
       if (body.mode === undefined) bad('mode is required.');
       if (body.targetBackend === undefined) bad('targetBackend is required.');
       const controllers = body.controllers;
       const wantsTerminal = Array.isArray(controllers) && controllers.includes('terminal');
       if (body.terminalRoot !== undefined && !wantsTerminal) bad('terminalRoot is only valid with the terminal controller.');
-      // Only the local backend runs on this host: its root defaults to, and must stay inside, the
-      // active workspace. A remote backend's root is a path inside that backend, passed through as given.
+      // The local sandbox and the Docker bind mount use a HOST directory: it defaults to, and must
+      // stay inside, the active workspace (realpath). Only a remote backend (NOCA) takes a path
+      // inside that backend, passed through as given.
       const terminalRoot = !wantsTerminal
         ? undefined
-        : body.targetBackend === 'local-os-sandbox'
+        : body.targetBackend === 'local-os-sandbox' || (body.targetBackend === 'docker' && deps.controllers.hasBackend('docker'))
           ? resolveTerminalRoot(body.terminalRoot, deps.getActiveWorkspaceDir())
           : body.terminalRoot;
       const started = deps.controllers.startSession({
@@ -335,6 +401,7 @@ export async function handleIsolationRoutes(ctx: PanelRouteContext, deps: Isolat
         ...(body.appAllowlist !== undefined ? { appAllowlist: body.appAllowlist } : {}),
         ...(body.allowedOrigins !== undefined ? { allowedOrigins: body.allowedOrigins } : {}),
         ...(terminalRoot !== undefined ? { terminalRoot } : {}),
+        ...(body.proxyScopes !== undefined ? { proxyScopes: body.proxyScopes } : {}),
         ...(body.optInScreenshots !== undefined ? { optInScreenshots: body.optInScreenshots } : {}),
         ...(body.auditRetentionMs !== undefined ? { auditRetentionMs: body.auditRetentionMs } : {}),
       });
@@ -354,6 +421,15 @@ export async function handleIsolationRoutes(ctx: PanelRouteContext, deps: Isolat
       if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) bad('Malformed session id.');
       return id;
     };
+
+    const capsId = sessionRoute('capabilities');
+    if (capsId && method === 'GET') {
+      rejectQuery(url);
+      deps.controllers.getSession(capsId); // 404 before probing for an unknown session
+      await deps.controllers.refreshCapabilityProbes();
+      sendJson(res, deps.controllers.describeSessionCapabilities(capsId), 200, req);
+      return true;
+    }
 
     const actionId = sessionRoute('action');
     if (actionId && method === 'POST') {
@@ -409,7 +485,8 @@ export async function handleIsolationRoutes(ctx: PanelRouteContext, deps: Isolat
     const confirmId = sessionRoute('confirm');
     if (confirmId && method === 'POST') {
       const body = await readBody(ctx, ['confirmationId', 'decisionReceipt']);
-      verifyOperatorAuth(ctx, deps, 'confirm', confirmId, body.decisionReceipt);
+      if (typeof body.confirmationId !== 'string' || !body.confirmationId || body.confirmationId.length > 128) bad('confirmationId is required.');
+      requireOperator(ctx, deps, { action: 'confirm', sessionId: confirmId, confirmationId: body.confirmationId as string }, body.decisionReceipt);
       const out = deps.controllers.confirmAction(confirmId, body.confirmationId);
       sendJson(res, { confirmationId: out.confirmationId, confirmed: true, expiresAt: out.expiresAt }, 200, req);
       return true;
@@ -433,7 +510,7 @@ export async function handleIsolationRoutes(ctx: PanelRouteContext, deps: Isolat
     const handbackId = sessionRoute('handback');
     if (handbackId && method === 'POST') {
       const body = await readBody(ctx, ['operatorId', 'decisionReceipt']);
-      verifyOperatorAuth(ctx, deps, 'handback', handbackId, body.decisionReceipt);
+      requireOperator(ctx, deps, { action: 'handback', sessionId: handbackId }, body.decisionReceipt);
       const operatorId = optionalShortString(body.operatorId, 'operatorId');
       const out = deps.controllers.handBack(handbackId, operatorId ? { operatorId } : {});
       sendJson(res, { session: exactView(out.session), grantId: out.grantId }, 200, req);
@@ -467,7 +544,25 @@ export async function handleIsolationRoutes(ctx: PanelRouteContext, deps: Isolat
 
     const allowlistId = sessionRoute('allowlist');
     if (allowlistId && method === 'POST') {
-      const body = await readBody(ctx, ['appAllowlist', 'allowedOrigins']);
+      const body = await readBody(ctx, ['appAllowlist', 'allowedOrigins', 'decisionReceipt']);
+      // Narrowing (every requested entry already allowed) only reduces privilege; anything that could
+      // add an app or origin needs the human factor.
+      const current = deps.controllers.getSession(allowlistId);
+      const narrowing = isSubsetOf(body.appAllowlist, current.appAllowlist, true) && isSubsetOf(body.allowedOrigins, current.allowedOrigins, false);
+      if (!narrowing || body.decisionReceipt !== undefined) {
+        requireOperator(ctx, deps, { action: 'allowlist', sessionId: allowlistId, requestDigest: operatorRequestDigest(body) }, body.decisionReceipt);
+      } else if (!deps.operator?.isOperatorBrowserRequest(req)) {
+        // Factor-less narrowing (anyone on loopback, including an agent) is rate limited per session so
+        // it cannot be used to flood the audit ring or keep cancelling pending Lite confirmations.
+        // No-op updates change nothing at all (see UnifiedTargetControllerManager.updateAllowlist).
+        const wait = takeNarrowingToken(deps.controllers, allowlistId);
+        if (wait > 0) {
+          res.setHeader('Retry-After', String(Math.max(1, Math.ceil(wait / 1000))));
+          throw new IsolationHttpError(429, CONTROLLER_ALLOWLIST_RATE_LIMITED_CODE, 'Allowlist updates without the operator factor are rate limited for this session; retry shortly.', {
+            retryAfterMs: wait,
+          });
+        }
+      }
       const session = deps.controllers.updateAllowlist(allowlistId, {
         ...(body.appAllowlist !== undefined ? { appAllowlist: body.appAllowlist } : {}),
         ...(body.allowedOrigins !== undefined ? { allowedOrigins: body.allowedOrigins } : {}),
@@ -483,6 +578,8 @@ export async function handleIsolationRoutes(ctx: PanelRouteContext, deps: Isolat
       return true;
     }
     if (auditId && method === 'DELETE') {
+      const body = await readBody(ctx, ['decisionReceipt']);
+      requireOperator(ctx, deps, { action: 'audit_delete', sessionId: auditId }, body.decisionReceipt);
       const out = deps.controllers.deleteAudit(auditId);
       sendJson(res, { deleted: out.deleted }, 200, req);
       return true;

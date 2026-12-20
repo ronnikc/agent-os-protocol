@@ -819,6 +819,8 @@ async function main() {
           provider: 'claude-cli',
           model: 'claude-sonnet-4',
           permissionMode: 'supervised',
+          // The edits under review are in the project directory itself.
+          workspaceMode: 'shared',
         }),
       });
       assert.equal(thrRes.status, 201);

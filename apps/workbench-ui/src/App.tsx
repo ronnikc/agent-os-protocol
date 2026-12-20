@@ -23,14 +23,27 @@ import {
 import {
   createWorkbenchThread,
   extractErrorMessage,
+  getWorkbenchThread,
   loadWorkbenchSnapshot,
   type AgentSummary,
   type LobbyStatusSummary,
+  type PermissionModeId,
   type TaskSummary,
   type WorkbenchCapabilities,
   type WorkbenchThreadSummary,
+  type WorkspaceInfo,
+  type WorkspaceModeId,
 } from './api';
+import {
+  ACTIVE_WORKSPACE_ID,
+  PERMISSION_MODES,
+  describePermissionMode,
+  describeWorkspace,
+  nextAction,
+  threadOptionLabel,
+} from './workbench-state';
 import { CommandPalette, type CommandItem } from './components/CommandPalette';
+import { Toaster } from './components/Toast';
 import { WorktreeReviewPane } from './components/WorktreeReviewPane';
 import { McpGatewayPane } from './components/McpGatewayPane';
 import { PtyAndCompanionPane } from './components/PtyAndCompanionPane';
@@ -46,15 +59,7 @@ import {
 } from './isolation/IsolationControl';
 
 type ThemeMode = 'dark' | 'light';
-type PermissionModeId = 'supervised' | 'auto-accept-edits' | 'policy-auto' | 'full-access';
 type WorkbenchSection = 'threads' | 'forge' | 'isolation' | 'feast' | 'gateway' | 'pty' | 'roster' | 'tasks';
-
-const PERMISSION_MODES: ReadonlyArray<{ id: PermissionModeId; label: string; hint: string }> = [
-  { id: 'supervised', label: 'Supervised', hint: 'Ask before edits and commands' },
-  { id: 'auto-accept-edits', label: 'Auto-Edits', hint: 'Auto-apply worktree edits; gate shell and PRs' },
-  { id: 'policy-auto', label: 'Policy-Auto', hint: 'Policy-gated edits and checks; receipt required to publish' },
-  { id: 'full-access', label: 'Full Access', hint: 'Worktree autonomy; DecisionReceipts remain enforced' },
-];
 
 const LEGACY_SHORTCUTS: ReadonlyArray<{ id: string; label: string; tab: string }> = [
   { id: 'agents', label: 'Agents & Skill Studio', tab: 'agents' },
@@ -69,6 +74,8 @@ export function App() {
   return (
     <IsolationControlProvider>
       <WorkbenchApp />
+      {/* Outside the (possibly inert) shell so `toast.error` notices stay reachable and announced. */}
+      <Toaster />
     </IsolationControlProvider>
   );
 }
@@ -95,12 +102,16 @@ function WorkbenchApp() {
   const [agents, setAgents] = useState<AgentSummary[]>([]);
   const [tasks, setTasks] = useState<TaskSummary[]>([]);
   const [threads, setThreads] = useState<WorkbenchThreadSummary[]>([]);
-  const [activeThreadId, setActiveThreadId] = useState<string>('active-workspace');
+  const [activeThreadId, setActiveThreadId] = useState<string>(ACTIVE_WORKSPACE_ID);
+  const [workspace, setWorkspace] = useState<WorkspaceInfo | null>(null);
+  const [recoverableCount, setRecoverableCount] = useState(0);
   const [creatingThread, setCreatingThread] = useState(false);
   const [newThreadTitle, setNewThreadTitle] = useState('');
   const [newThreadProvider, setNewThreadProvider] = useState('claude-cli');
   const [newThreadModel, setNewThreadModel] = useState('claude-sonnet-4');
   const [newThreadMode, setNewThreadMode] = useState<PermissionModeId>('supervised');
+  // null = follow the server's default for this project (dedicated when it is a Git repo with commits).
+  const [newThreadWorkspace, setNewThreadWorkspace] = useState<WorkspaceModeId | null>(null);
   const [lobby, setLobby] = useState<LobbyStatusSummary | null>(null);
   const [lastRefreshed, setLastRefreshed] = useState<string | null>(null);
   const activeAbortRef = useRef<AbortController | null>(null);
@@ -127,6 +138,7 @@ function WorkbenchApp() {
       setAgents(snap.agents);
       setTasks(snap.tasks);
       setThreads(snap.threads);
+      setWorkspace(snap.workspace);
       setLobby(snap.lobby);
       setLastRefreshed(new Date().toLocaleTimeString());
       setStatusNote(
@@ -189,17 +201,62 @@ function WorkbenchApp() {
         provider: newThreadProvider,
         model: newThreadModel,
         permissionMode: newThreadMode,
+        workspaceMode: newThreadWorkspace ?? workspace?.defaultWorkspaceMode ?? 'shared',
       });
-      setThreads((prev) => [created, ...prev]);
+      setThreads((prev) => [created, ...prev.filter((t) => t.threadId !== created.threadId)]);
       setActiveThreadId(created.threadId);
       setNewThreadTitle('');
-      setStatusNote(`Created thread ${created.title} (${created.threadId}).`);
+      setStatusNote(
+        created.workspaceMode === 'dedicated'
+          ? `Created thread ${created.title} in its own worktree ${created.worktreePath} on ${created.branch}.`
+          : `Created thread ${created.title} in the shared project directory ${created.projectDir}.`,
+      );
     } catch (err) {
       setErrorMsg(`Operation failed: ${extractErrorMessage(err)}`);
     } finally {
       setCreatingThread(false);
     }
-  }, [newThreadModel, newThreadMode, newThreadProvider, newThreadTitle]);
+  }, [newThreadModel, newThreadMode, newThreadProvider, newThreadTitle, newThreadWorkspace, workspace?.defaultWorkspaceMode]);
+
+  const upsertThread = useCallback((thread: WorkbenchThreadSummary) => {
+    setThreads((prev) => {
+      const idx = prev.findIndex((t) => t.threadId === thread.threadId);
+      if (idx < 0) return [thread, ...prev];
+      const next = prev.slice();
+      next[idx] = thread;
+      return next;
+    });
+  }, []);
+
+  // Always show what the SERVER says about the selected thread (mode, workspace, branch).
+  useEffect(() => {
+    setRecoverableCount(0);
+    if (activeThreadId === ACTIVE_WORKSPACE_ID) return;
+    const controller = new AbortController();
+    getWorkbenchThread(activeThreadId, controller.signal)
+      .then(upsertThread)
+      .catch((err: unknown) => {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        setErrorMsg(`Operation failed: ${extractErrorMessage(err)}`);
+      });
+    return () => controller.abort();
+  }, [activeThreadId, upsertThread]);
+
+  const activeThread = activeThreadId === ACTIVE_WORKSPACE_ID
+    ? null
+    : threads.find((t) => t.threadId === activeThreadId) ?? null;
+  const permissionDisplay = describePermissionMode(activeThreadId, activeThread);
+  const workspaceDisplay = describeWorkspace(activeThreadId, activeThread, workspace);
+  const projectName = workspace?.name ?? 'Workspace';
+  const nextStep = nextAction({
+    threadId: activeThreadId,
+    thread: activeThread,
+    threadCount: threads.length,
+    recoverable: recoverableCount,
+  });
+  const defaultWorkspaceMode = workspace?.defaultWorkspaceMode ?? 'shared';
+  const effectiveNewWorkspace = newThreadWorkspace ?? defaultWorkspaceMode;
+  const canUseDedicated = Boolean(workspace?.isGitRepo && workspace?.hasCommits);
 
   const legacyHref = capabilities?.legacyFallbackPath ?? '/?legacy=1';
 
@@ -275,39 +332,42 @@ function WorkbenchApp() {
                   border: '1px solid var(--wb-border)',
                 }}
               >
-                {surfaceBadge} · PR 1
+                {surfaceBadge}
               </span>
             </div>
-            <p className="wb-muted truncate text-[11px]">
-              Zero-CDN offline build · strict script CSP · legacy default preserved
+            <p className="wb-muted truncate text-[11px]" data-testid="workbench-header-target" title={workspaceDisplay.path ?? undefined}>
+              <span className="font-medium" style={{ color: 'var(--wb-text)' }}>{projectName}</span>
+              {' · '}
+              {activeThread ? `${activeThread.title} · ` : ''}
+              {workspaceDisplay.kindLabel}
+              {' · '}
+              <span className="font-mono">{workspaceDisplay.branchLabel}</span>
             </p>
           </div>
         </div>
 
-        {/* Permission mode preview bar (enforced/wired to publication in PR 2) */}
+        {/* Read-only indicator: the permission mode the server returned for the selected thread. */}
         <div
-          className="hidden items-center gap-1 rounded-lg border p-0.5 xl:flex"
-          role="group"
-          aria-label="Permission modes preview (wired to publication in Sprint 37.1.0 PR 2)"
-          style={{ borderColor: 'var(--wb-border)', background: 'var(--wb-surface-2)' }}
+          className="wb-status-indicator hidden min-w-0 items-center gap-1.5 text-[11px] lg:flex"
+          role="status"
+          aria-live="polite"
+          aria-label={
+            permissionDisplay.state === 'known'
+              ? `Permission mode for the selected thread: ${permissionDisplay.label} (read-only)`
+              : `Permission mode: ${permissionDisplay.label}. ${permissionDisplay.hint}`
+          }
+          data-permission-state={permissionDisplay.state}
+          data-permission-mode={permissionDisplay.state === 'known' ? permissionDisplay.modeId : ''}
+          title={permissionDisplay.hint}
         >
-          {PERMISSION_MODES.map((mode) => {
-            const active = mode.id === 'supervised';
-            return (
-              <span
-                key={mode.id}
-                title={mode.hint}
-                className="rounded-md px-2 py-1 text-[11px] font-medium"
-                style={{
-                  background: active ? 'var(--wb-surface)' : 'transparent',
-                  color: active ? 'var(--wb-text)' : 'var(--wb-text-muted)',
-                  border: active ? '1px solid var(--wb-border-strong)' : '1px solid transparent',
-                }}
-              >
-                {mode.label}
-              </span>
-            );
-          })}
+          <Lock size={11} aria-hidden="true" />
+          <span className="wb-muted">Permission</span>
+          <span
+            className="font-medium"
+            style={{ color: permissionDisplay.state === 'known' ? 'var(--wb-text)' : 'var(--wb-text-muted)', fontStyle: permissionDisplay.state === 'known' ? 'normal' : 'italic' }}
+          >
+            {permissionDisplay.label}
+          </span>
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
@@ -499,13 +559,20 @@ function WorkbenchApp() {
             <section className="wb-panel rounded-xl border p-5">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
-                  <h2 className="text-lg font-semibold tracking-tight">
-                    Sprint 37.1.0 Foundation — Packaged Workbench Shell
-                  </h2>
-                  <p className="wb-muted mt-1 max-w-2xl text-sm leading-relaxed">
-                    Compiled offline React 19 UI with bundled Inter &amp; JetBrains Mono fonts, strict{' '}
-                    <code className="font-mono text-xs">script-src &apos;self&apos;</code> CSP, and server-resolved
-                    capabilities.
+                  <h2 className="text-lg font-semibold tracking-tight">{projectName}</h2>
+                  <dl className="mt-1 grid max-w-2xl gap-0.5 text-xs">
+                    <div className="flex flex-wrap gap-1.5">
+                      <dt className="wb-muted">{workspaceDisplay.kindLabel}:</dt>
+                      <dd className="break-all font-mono">{workspaceDisplay.path ?? 'loading…'}</dd>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      <dt className="wb-muted">Branch:</dt>
+                      <dd className="font-mono">{workspaceDisplay.branchLabel}</dd>
+                    </div>
+                  </dl>
+                  <p className="mt-2 text-sm" data-testid="workbench-next-action">
+                    <span className="wb-muted">Next: </span>
+                    {nextStep}
                   </p>
                 </div>
                 <button
@@ -595,6 +662,20 @@ function WorkbenchApp() {
                         ))}
                       </select>
                     </label>
+                    <label className="flex flex-col gap-1 text-xs">
+                      <span className="wb-muted text-[11px]">Workspace</span>
+                      <select
+                        value={effectiveNewWorkspace}
+                        onChange={(e) => setNewThreadWorkspace(e.target.value as WorkspaceModeId)}
+                        className="wb-panel-alt rounded-lg border px-2 py-1.5 text-xs"
+                        aria-describedby="new-thread-workspace-hint"
+                      >
+                        <option value="dedicated" disabled={!canUseDedicated}>
+                          Dedicated worktree (own branch)
+                        </option>
+                        <option value="shared">Shared project directory</option>
+                      </select>
+                    </label>
                     <button
                       type="submit"
                       className="wb-btn wb-btn-accent"
@@ -603,26 +684,40 @@ function WorkbenchApp() {
                       {creatingThread ? 'Creating…' : 'New Thread'}
                     </button>
                   </form>
+                  <p id="new-thread-workspace-hint" className="wb-muted mt-1.5 text-[11px]">
+                    {effectiveNewWorkspace === 'dedicated'
+                      ? 'The thread gets its own Git worktree and branch; its edits never appear in other threads.'
+                      : canUseDedicated
+                        ? 'The thread edits the project directory directly, alongside you and every other shared thread.'
+                        : 'This project is not a Git repository with commits, so threads share the project directory.'}
+                  </p>
 
-                  <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
+                  <div className="mt-3 flex flex-wrap items-center gap-2 text-xs" role="group" aria-label="Review target">
                     <span className="wb-muted text-[11px]">Review target:</span>
                     <button
                       type="button"
                       className="wb-btn px-2 py-1"
-                      style={activeThreadId === 'active-workspace' ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
-                      onClick={() => setActiveThreadId('active-workspace')}
+                      aria-pressed={activeThreadId === ACTIVE_WORKSPACE_ID}
+                      title={workspace?.workspaceDir}
+                      style={activeThreadId === ACTIVE_WORKSPACE_ID ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
+                      onClick={() => setActiveThreadId(ACTIVE_WORKSPACE_ID)}
                     >
-                      active-workspace
+                      Shared workspace
                     </button>
                     {threads.map((t) => (
                       <button
                         key={t.threadId}
                         type="button"
                         className="wb-btn px-2 py-1"
+                        aria-pressed={activeThreadId === t.threadId}
+                        title={t.workspaceMode === 'shared' ? `${t.projectDir} (shared, no branch of its own)` : `${t.worktreePath} (${t.branch ?? 'branch unknown'})`}
                         style={activeThreadId === t.threadId ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
                         onClick={() => setActiveThreadId(t.threadId)}
                       >
-                        {t.title}
+                        {threadOptionLabel(t)}
+                        {t.workspaceMode === 'dedicated' && t.worktreeAvailable === false && (
+                          <span style={{ color: 'var(--wb-warn)' }}> (worktree missing)</span>
+                        )}
                       </button>
                     ))}
                   </div>
@@ -630,8 +725,11 @@ function WorkbenchApp() {
 
                 <WorktreeReviewPane
                   threadId={activeThreadId}
+                  thread={activeThread}
                   onStatus={setStatusNote}
                   onError={setErrorMsg}
+                  onThreadUpdated={upsertThread}
+                  onRecoverableCount={setRecoverableCount}
                 />
               </div>
             )}
@@ -760,11 +858,11 @@ function WorkbenchApp() {
                 </dd>
               </div>
               <div className="flex items-center justify-between">
-                <dt className="wb-muted">PTY Access (PR 3)</dt>
+                <dt className="wb-muted">PTY Access</dt>
                 <dd className="font-mono">{capabilities?.ptyAllowed ? 'enabled' : 'gated'}</dd>
               </div>
               <div className="flex items-center justify-between">
-                <dt className="wb-muted">CLI Config Writes (PR 3)</dt>
+                <dt className="wb-muted">CLI Config Writes</dt>
                 <dd className="font-mono">{capabilities?.cliConfigWriteAllowed ? 'enabled' : 'gated'}</dd>
               </div>
               <div className="flex items-center justify-between">

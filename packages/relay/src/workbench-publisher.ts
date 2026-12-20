@@ -65,17 +65,36 @@ export const WORKBENCH_PUBLISH_ERROR_CODES = {
   INVALID_BASE_BRANCH: 'INVALID_BASE_BRANCH',
   UNTRACKED_PATH_NOT_ELIGIBLE: 'UNTRACKED_PATH_NOT_ELIGIBLE',
   OPERATION_IN_PROGRESS: 'OPERATION_IN_PROGRESS',
+  OPERATION_NOT_FOUND: 'OPERATION_NOT_FOUND',
+  /** The operation's plan is gone (pruned or unreadable state); it cannot be resumed. */
+  PUBLICATION_PLAN_MISSING: 'PUBLICATION_PLAN_MISSING',
+  /** The stored approved terms no longer describe this operation/plan: fresh approval is needed. */
+  PUBLICATION_TERMS_DRIFT: 'PUBLICATION_TERMS_DRIFT',
+  /** The stored approval no longer verifies (or none is on file): sign the same terms again. */
+  PUBLICATION_APPROVAL_REQUIRED: 'PUBLICATION_APPROVAL_REQUIRED',
+  /** Something already reached the remote; the operation can only be resumed, not abandoned. */
+  PUBLICATION_NOT_ABANDONABLE: 'PUBLICATION_NOT_ABANDONABLE',
+  /**
+   * The destination could not be queried, so it is unknown whether the publication branch reached
+   * it. Nothing was discarded; retry once the remote is reachable.
+   */
+  PUBLICATION_REMOTE_UNVERIFIED: 'PUBLICATION_REMOTE_UNVERIFIED',
+  /** Only a pushed publication can be handed off to the operator for a manual PR. */
+  PUBLICATION_NOT_ACKNOWLEDGEABLE: 'PUBLICATION_NOT_ACKNOWLEDGEABLE',
 } as const;
 
 export class WorkbenchPublishError extends Error {
   public readonly status: number;
   public readonly code: string;
+  /** Extra JSON-safe fields for the HTTP error body (e.g. the operation to resume). */
+  public readonly details: Record<string, unknown>;
 
-  constructor(status: number, code: string, message: string) {
+  constructor(status: number, code: string, message: string, details: Record<string, unknown> = {}) {
     super(`${code}: ${message}`);
     this.name = 'WorkbenchPublishError';
     this.status = status;
     this.code = code;
+    this.details = details;
   }
 }
 
@@ -199,7 +218,9 @@ export interface WorkbenchPrProvider {
 /**
  * `completed` is reached only once a PR exists (created or reconciled). When no PR
  * provider can serve the remote, the operation stays at `pushed` with
- * `prStatus: 'manual_required'` and a `compareUrl` when one can be derived.
+ * `prStatus: 'manual_required'` and a `compareUrl` when one can be derived. That is a
+ * terminal outcome (see `isSettledOperation`): the branch is on the remote and the operator
+ * opens the PR; it is never listed as recoverable and never blocks a new publication.
  */
 export type PublishOperationStage = 'pending' | 'committed' | 'pushed' | 'completed';
 
@@ -224,10 +245,46 @@ export interface PublishOperationRecord {
   reconciliationStatus: 'none' | 'reconciled_existing_push' | 'reconciled_existing_pr';
   prStatus?: PublishPrStatus;
   compareUrl?: string | null;
+  /** The exact terms the receipt approved (persisted so a restart can resume without the client). */
+  publishTerms?: PrPublishTerms;
+  /** The verified approval on file for `termsDigest` (a signed, non-secret artifact). */
+  decisionReceipt?: DecisionReceipt;
+  /** Set when the operator discarded an operation that never reached the remote. */
+  abandonedAt?: string;
+  /** Set when the operator dismissed the "open the PR manually" notice of a pushed operation. */
+  manualPrAcknowledgedAt?: string;
+  /** Worktree the operation publishes from (lets abandon check the remote even without its plan). */
+  worktreePath?: string;
   createdAt: string;
   updatedAt: string;
 }
 
+/** Operation as served over HTTP: the stored receipt is summarised, never echoed. */
+export type PublicPublishOperation = Omit<PublishOperationRecord, 'decisionReceipt'> & { approvalOnFile: boolean };
+
+export function toPublicOperation(op: PublishOperationRecord): PublicPublishOperation {
+  const { decisionReceipt, ...rest } = op;
+  return { ...rest, approvalOnFile: Boolean(decisionReceipt) };
+}
+
+/** An interrupted or unfinished publication, with everything the UI needs to restore it. */
+export interface RecoverablePublication {
+  operation: PublicPublishOperation;
+  /** The original staged selection, or null when the plan is no longer on file. */
+  plan: Pick<SelectionPlan, 'planId' | 'threadId' | 'branch' | 'expectedHead' | 'hunkIds' | 'untrackedPaths' | 'treeOid' | 'filesAffected' | 'createdAt'> | null;
+  publishTerms: PrPublishTerms | null;
+  termsDigest: string;
+  /** True when the coordinator can try to resume it now with the approval on file. */
+  resumable: boolean;
+  /**
+   * What stands in the way: `none`; `approval` (none on file, or it no longer verifies: sign the SAME
+   * terms again); `drift` (stored terms no longer describe the plan) or `plan-missing` (re-stage).
+   */
+  blocker: 'none' | 'approval' | 'drift' | 'plan-missing';
+  /** True when nothing reached the remote yet, so the operator may discard it instead. */
+  abandonable: boolean;
+  blockedReason: string | null;
+}
 export interface WorkbenchPublicationOptions {
   /**
    * Trusted DecisionReceipt signer public keys (Ed25519 / ES256 as SPKI PEM, JWK or hex).
@@ -239,6 +296,8 @@ export interface WorkbenchPublicationOptions {
   prProvider?: WorkbenchPrProvider;
   /** Plans older than this with no open operation are pruned on load (default 7 days). */
   planRetentionMs?: number;
+  /** Called after every persisted checkpoint of an operation (e.g. to bind it to its thread). */
+  onOperationCheckpoint?: (op: PublishOperationRecord) => void;
 }
 
 interface ParsedHunkInternal extends WorktreeHunkReview {
@@ -760,12 +819,40 @@ export function parseTrustedSignerKeys(raw: string | undefined | null): string[]
 
 const DEFAULT_PLAN_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 
+/**
+ * True when an operation needs nothing more from the coordinator: it completed, was discarded, or
+ * rests at `pushed` with the PR left to the operator (`manual_required`). Settled operations are not
+ * recoverable, keep no plan alive, and never block a new publication.
+ */
+export function isSettledOperation(op: Pick<PublishOperationRecord, 'stage' | 'abandonedAt' | 'prStatus'>): boolean {
+  return op.stage === 'completed' || Boolean(op.abandonedAt) || (op.stage === 'pushed' && op.prStatus === 'manual_required');
+}
+
+/**
+ * SHA of `refs/heads/<branch>` on the destination's PUSH url (where publication pushes; it can
+ * differ from the fetch url), or null when the branch is absent there. Throws when the remote cannot
+ * be queried, so a caller never mistakes "unreachable" for "absent".
+ */
+async function remoteBranchSha(worktreePath: string, destination: string, branch: string): Promise<string | null> {
+  const pushUrl = (await runGit(worktreePath, ['remote', 'get-url', '--push', destination])).trim();
+  if (!pushUrl) throw new Error(`remote "${destination}" has no URL`);
+  const ref = `refs/heads/${branch}`;
+  const out = await runGit(worktreePath, ['ls-remote', '--', pushUrl, ref], { timeoutMs: GIT_NETWORK_TIMEOUT_MS });
+  for (const line of out.split(/\r?\n/)) {
+    const [sha, name] = line.trim().split(/\s+/);
+    if (name === ref && sha) return sha;
+  }
+  return null;
+}
+
 export class WorkbenchPublicationCoordinator {
   private readonly stateFile: string;
   private state: PersistedState;
   private readonly options: WorkbenchPublicationOptions;
   /** Single-flight guard: one publish pipeline per operationId at a time. */
   private readonly inflight = new Map<string, Promise<PublishOperationRecord>>();
+  /** Operations whose abandon is checking the remote right now (no resume/publish may start). */
+  private readonly abandoning = new Set<string>();
 
   constructor(stateDir: string, options: WorkbenchPublicationOptions = {}) {
     mkdirSync(stateDir, { recursive: true });
@@ -810,7 +897,7 @@ export class WorkbenchPublicationCoordinator {
     const retention = this.options.planRetentionMs ?? DEFAULT_PLAN_RETENTION_MS;
     const referenced = new Set(
       Object.values(this.state.operations)
-        .filter((op) => op.stage !== 'completed')
+        .filter((op) => !isSettledOperation(op))
         .map((op) => op.planId),
     );
     let changed = false;
@@ -1136,6 +1223,39 @@ export class WorkbenchPublicationCoordinator {
       if (existing.stage === 'completed') {
         return { ...existing };
       }
+      if (existing.abandonedAt) {
+        throw new WorkbenchPublishError(
+          409,
+          WORKBENCH_PUBLISH_ERROR_CODES.OPERATION_ID_CONFLICT,
+          `operationId "${operationId}" was discarded; stage the selection again.`,
+        );
+      }
+    } else {
+      // An interrupted operation on the same plan must be resumed, not replaced: a new
+      // operationId would publish to a different branch and could open a second PR.
+      const open = this.findUnfinishedOperationForPlan(plan.planId);
+      if (open) {
+        throw new WorkbenchPublishError(
+          409,
+          WORKBENCH_PUBLISH_ERROR_CODES.OPERATION_IN_PROGRESS,
+          `Selection plan "${plan.planId}" already has an unfinished publication (${open.operationId}, stage "${open.stage}"). Resume or reconcile it instead of starting another.`,
+          { operationId: open.operationId, stage: open.stage },
+        );
+      }
+      // Re-staging gives a new plan (and a new branch), so the same check per thread keeps a
+      // re-staged selection from publishing a second branch/PR next to an unfinished one.
+      const openInThread = this.findUnfinishedOperationForThread(plan.threadId);
+      if (openInThread) {
+        throw new WorkbenchPublishError(
+          409,
+          WORKBENCH_PUBLISH_ERROR_CODES.OPERATION_IN_PROGRESS,
+          `Thread "${plan.threadId}" already has an unfinished publication (${openInThread.operationId}, stage "${openInThread.stage}"). Resume, reconcile or discard it before publishing another selection.`,
+          { operationId: openInThread.operationId, stage: openInThread.stage },
+        );
+      }
+    }
+    if (this.abandoning.has(operationId)) {
+      throw new WorkbenchPublishError(409, WORKBENCH_PUBLISH_ERROR_CODES.OPERATION_IN_PROGRESS, `Operation "${operationId}" is being discarded.`);
     }
 
     // 3. Single flight: a concurrent retry of the same operation joins the running pipeline.
@@ -1158,6 +1278,419 @@ export class WorkbenchPublicationCoordinator {
       return { ...(await pipeline) };
     } finally {
       this.inflight.delete(operationId);
+    }
+  }
+
+  /**
+   * An operation on `planId` that started but neither completed nor rests at `pushed` with a
+   * manual PR (where no PR was opened), and was not discarded.
+   */
+  private findUnfinishedOperationForPlan(planId: string): PublishOperationRecord | null {
+    for (const op of Object.values(this.state.operations)) {
+      if (op.planId !== planId || isSettledOperation(op)) continue;
+      return op;
+    }
+    return null;
+  }
+
+  /** Same as above, across every plan of a thread. */
+  private findUnfinishedOperationForThread(threadId: string): PublishOperationRecord | null {
+    for (const op of Object.values(this.state.operations)) {
+      if (op.threadId !== threadId || isSettledOperation(op)) continue;
+      return op;
+    }
+    return null;
+  }
+
+  /** Terms for an operation: the persisted ones, or (older records) rebuilt from the op and plan. */
+  private storedTermsFor(op: PublishOperationRecord, plan: SelectionPlan): PrPublishTerms | null {
+    if (op.publishTerms) return op.publishTerms;
+    if (!plan.lastPreview || plan.lastPreview.baseBranch !== op.baseBranch) return null;
+    return {
+      planId: plan.planId,
+      threadId: plan.threadId,
+      sourceBranch: plan.branch,
+      sourceHeadSha: plan.expectedHead,
+      baseBranch: op.baseBranch,
+      baseSha: plan.lastPreview.baseSha,
+      treeOid: plan.treeOid,
+      commitMessage: op.commitMessage,
+      prTitle: op.prTitle,
+      destination: op.destination,
+    };
+  }
+
+  /** Why stored terms cannot be resumed as-is, or null when they still describe the operation. */
+  private termsDriftReason(op: PublishOperationRecord, plan: SelectionPlan, terms: PrPublishTerms | null): string | null {
+    if (!terms) return 'The approved terms for this operation are not on file.';
+    const mismatch = (
+      terms.planId !== plan.planId
+      || terms.threadId !== op.threadId
+      || plan.threadId !== op.threadId
+      || terms.treeOid !== plan.treeOid
+      || terms.treeOid !== op.treeOid
+      || terms.sourceHeadSha !== plan.expectedHead
+      || terms.sourceBranch !== plan.branch
+      || terms.destination !== op.destination
+      || terms.baseBranch !== op.baseBranch
+      || terms.commitMessage !== op.commitMessage
+      || terms.prTitle !== op.prTitle
+    );
+    if (mismatch) return 'The stored terms no longer match the operation and its staged plan.';
+    const digest = computeRequestTermsDigest({
+      title: terms.prTitle,
+      category: 'workbench_git_pr',
+      terms: terms as unknown as Record<string, unknown>,
+    });
+    if (digest !== op.termsDigest) return 'The stored terms no longer hash to the approved termsDigest.';
+    return null;
+  }
+
+  /**
+   * Terms a fresh approval would cover when the stored ones drifted: rebuilt from the operation
+   * itself (same plan, tree, destination, base branch, message and title), so the operation keeps
+   * its id and publication branch. Null when they cannot be rebuilt (e.g. the remote is gone).
+   */
+  private async rebuildTermsFor(op: PublishOperationRecord, plan: SelectionPlan): Promise<{ publishTerms: PrPublishTerms; termsDigest: string; remoteUrl: string } | null> {
+    if (plan.treeOid !== op.treeOid || plan.threadId !== op.threadId) return null;
+    try {
+      return await this.buildPublishTerms(
+        plan,
+        { destination: op.destination, baseBranch: op.baseBranch, commitMessage: op.commitMessage, prTitle: op.prTitle },
+        { reusePreviewBaseSha: true },
+      );
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Pushed publications whose PR the operator must open by hand (no PR provider served the remote),
+   * newest first, until the operator dismisses the notice. These are settled, not recoverable.
+   */
+  listManualPrOperations(threadId: string): PublicPublishOperation[] {
+    return Object.values(this.state.operations)
+      .filter((op) => op.threadId === threadId && !op.abandonedAt && op.stage === 'pushed' && op.prStatus === 'manual_required' && !op.manualPrAcknowledgedAt)
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      .map(toPublicOperation);
+  }
+
+  /**
+   * The operator takes over the PR of a pushed operation: it becomes (or stays) `manual_required`,
+   * which is terminal, and the notice is dismissed. Only `pushed` operations qualify: one that never
+   * reached the remote is discarded with `abandonOperation`, a completed one has its PR already.
+   */
+  acknowledgeManualPr(threadId: string, operationId: string): PublishOperationRecord {
+    const op = this.state.operations[operationId];
+    if (!op || op.threadId !== threadId) {
+      throw new WorkbenchPublishError(404, WORKBENCH_PUBLISH_ERROR_CODES.OPERATION_NOT_FOUND, `Operation "${operationId}" not found for thread "${threadId}".`);
+    }
+    if (this.inflight.has(operationId) || this.abandoning.has(operationId)) {
+      throw new WorkbenchPublishError(409, WORKBENCH_PUBLISH_ERROR_CODES.OPERATION_IN_PROGRESS, `Operation "${operationId}" is running.`);
+    }
+    if (op.stage !== 'pushed' || op.abandonedAt) {
+      throw new WorkbenchPublishError(
+        409,
+        WORKBENCH_PUBLISH_ERROR_CODES.PUBLICATION_NOT_ACKNOWLEDGEABLE,
+        op.stage === 'completed'
+          ? `Operation "${operationId}" already has its PR; nothing to hand off.`
+          : `Operation "${operationId}" has not pushed its branch (stage "${op.stage}"); resume or discard it instead.`,
+        { operationId, stage: op.stage },
+      );
+    }
+    if (op.manualPrAcknowledgedAt) return { ...op };
+    op.prStatus = 'manual_required';
+    op.manualPrAcknowledgedAt = new Date().toISOString();
+    op.updatedAt = op.manualPrAcknowledgedAt;
+    this.checkpoint(op);
+    return { ...op };
+  }
+
+  /** Unsettled operations of a thread (newest first) with their plan and approved terms. */
+  async listRecoverableOperations(threadId: string): Promise<RecoverablePublication[]> {
+    const ops = Object.values(this.state.operations)
+      .filter((op) => op.threadId === threadId && !isSettledOperation(op))
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    const out: RecoverablePublication[] = [];
+    for (const op of ops) {
+      const plan = this.state.plans[op.planId];
+      let terms = plan ? this.storedTermsFor(op, plan) : op.publishTerms ?? null;
+      let termsDigest = op.termsDigest;
+      let blocker: RecoverablePublication['blocker'] = 'none';
+      let blockedReason: string | null = null;
+      if (!plan) {
+        blocker = 'plan-missing';
+        blockedReason = 'The staged plan for this operation is no longer on file; stage the selection again.';
+      } else {
+        const drift = this.termsDriftReason(op, plan, terms);
+        if (drift) {
+          // Offer the terms a fresh approval would cover for this same operation.
+          const rebuilt = await this.rebuildTermsFor(op, plan);
+          if (rebuilt && rebuilt.termsDigest === op.termsDigest && op.decisionReceipt) {
+            terms = rebuilt.publishTerms; // stored copy was stale, the approved digest still holds
+          } else {
+            blocker = rebuilt ? 'drift' : 'plan-missing';
+            blockedReason = rebuilt
+              ? `${drift} Approve the current terms for this same operation to resume it.`
+              : `${drift} The terms cannot be rebuilt (destination or base branch no longer valid); stage the selection again.`;
+            terms = rebuilt?.publishTerms ?? terms;
+            termsDigest = rebuilt?.termsDigest ?? termsDigest;
+          }
+        }
+        if (blocker === 'none') {
+          if (!op.decisionReceipt) {
+            blocker = 'approval';
+            blockedReason = 'No approval is on file for these terms; sign them again to resume.';
+          } else {
+            try {
+              this.verifyReceipt(op.decisionReceipt, plan, op.termsDigest);
+            } catch (err) {
+              blocker = 'approval';
+              blockedReason = `The approval on file no longer verifies (${err instanceof WorkbenchPublishError ? err.code : 'invalid'}); sign the same terms again to resume.`;
+            }
+          }
+        }
+      }
+      out.push({
+        operation: toPublicOperation(op),
+        plan: plan
+          ? {
+              planId: plan.planId,
+              threadId: plan.threadId,
+              branch: plan.branch,
+              expectedHead: plan.expectedHead,
+              hunkIds: [...plan.hunkIds],
+              untrackedPaths: [...plan.untrackedPaths],
+              treeOid: plan.treeOid,
+              filesAffected: [...plan.filesAffected],
+              createdAt: plan.createdAt,
+            }
+          : null,
+        publishTerms: terms,
+        termsDigest,
+        resumable: blocker === 'none',
+        blocker,
+        abandonable: op.stage === 'pending' || op.stage === 'committed',
+        blockedReason,
+      });
+    }
+    return out;
+  }
+
+  /**
+   * Resume an interrupted publication from its persisted checkpoint, using the approved terms and
+   * receipt on file, or a fresh receipt. A fresh receipt must cover the operation's own terms (the
+   * stored ones, or, after drift, the ones rebuilt from the operation itself). It never re-stages and
+   * never picks a new operation id, so it can only ever target the operation's original branch.
+   */
+  async resumeOperation(input: {
+    threadId: string;
+    operationId: string;
+    decisionReceipt?: DecisionReceipt | null;
+    prProvider?: WorkbenchPrProvider;
+  }): Promise<PublishOperationRecord> {
+    const op = this.state.operations[input.operationId];
+    if (!op || op.threadId !== input.threadId) {
+      throw new WorkbenchPublishError(404, WORKBENCH_PUBLISH_ERROR_CODES.OPERATION_NOT_FOUND, `Operation "${input.operationId}" not found for thread "${input.threadId}".`);
+    }
+    if (op.stage === 'completed') return { ...op };
+    if (op.abandonedAt) {
+      throw new WorkbenchPublishError(409, WORKBENCH_PUBLISH_ERROR_CODES.OPERATION_ID_CONFLICT, `Operation "${op.operationId}" was discarded.`);
+    }
+    const plan = this.state.plans[op.planId];
+    if (!plan) {
+      throw new WorkbenchPublishError(
+        409,
+        WORKBENCH_PUBLISH_ERROR_CODES.PUBLICATION_PLAN_MISSING,
+        `The staged plan "${op.planId}" for operation "${op.operationId}" is no longer on file; it cannot be resumed.`,
+        { operationId: op.operationId, stage: op.stage, publishBranch: op.publishBranch },
+      );
+    }
+    const fresh = input.decisionReceipt ?? null;
+    let terms = this.storedTermsFor(op, plan);
+    let termsDigest = op.termsDigest;
+    let remoteUrl: string | null = null;
+    const drift = this.termsDriftReason(op, plan, terms);
+    if (drift) {
+      const rebuilt = await this.rebuildTermsFor(op, plan);
+      if (!rebuilt) {
+        throw new WorkbenchPublishError(
+          409,
+          WORKBENCH_PUBLISH_ERROR_CODES.PUBLICATION_PLAN_MISSING,
+          `${drift} The terms cannot be rebuilt (destination or base branch no longer valid); stage the selection again.`,
+          { operationId: op.operationId, stage: op.stage, publishBranch: op.publishBranch },
+        );
+      }
+      const sameDigest = rebuilt.termsDigest === op.termsDigest;
+      if (!sameDigest && (!fresh || fresh.payload?.terms_digest !== rebuilt.termsDigest)) {
+        throw new WorkbenchPublishError(
+          409,
+          WORKBENCH_PUBLISH_ERROR_CODES.PUBLICATION_TERMS_DRIFT,
+          `${drift} Approve the current terms for this same operation (termsDigest ${rebuilt.termsDigest.slice(0, 12)}…) to resume it.`,
+          {
+            operationId: op.operationId,
+            stage: op.stage,
+            publishBranch: op.publishBranch,
+            approvalRequired: true,
+            termsDigest: rebuilt.termsDigest,
+            publishTerms: rebuilt.publishTerms,
+          },
+        );
+      }
+      terms = rebuilt.publishTerms;
+      termsDigest = rebuilt.termsDigest;
+      remoteUrl = rebuilt.remoteUrl;
+    }
+    if (!terms) throw new WorkbenchPublishError(409, WORKBENCH_PUBLISH_ERROR_CODES.PUBLICATION_TERMS_DRIFT, 'Terms unavailable.');
+    if (remoteUrl === null) {
+      try {
+        remoteUrl = (await resolveDestinationRemote(plan.worktreePath, terms.destination)).url;
+      } catch (err) {
+        throw new WorkbenchPublishError(
+          409,
+          WORKBENCH_PUBLISH_ERROR_CODES.PUBLICATION_PLAN_MISSING,
+          `The approved destination "${terms.destination}" is no longer usable (${err instanceof Error ? err.message : String(err)}).`,
+          { operationId: op.operationId, stage: op.stage, publishBranch: op.publishBranch },
+        );
+      }
+    }
+    const candidate = fresh ?? (termsDigest === op.termsDigest ? op.decisionReceipt ?? null : null);
+    if (!candidate) {
+      throw new WorkbenchPublishError(
+        409,
+        WORKBENCH_PUBLISH_ERROR_CODES.PUBLICATION_APPROVAL_REQUIRED,
+        'No approval is on file for this operation. Sign the same terms again to resume it.',
+        { operationId: op.operationId, stage: op.stage, termsDigest, publishTerms: terms },
+      );
+    }
+    let receipt: DecisionReceipt;
+    try {
+      receipt = this.verifyReceipt(candidate, plan, termsDigest);
+    } catch (err) {
+      if (fresh || !(err instanceof WorkbenchPublishError)) throw err;
+      // The approval on file no longer verifies (e.g. the trusted signer was rotated).
+      throw new WorkbenchPublishError(
+        409,
+        WORKBENCH_PUBLISH_ERROR_CODES.PUBLICATION_APPROVAL_REQUIRED,
+        `The approval on file no longer verifies (${err.code}). Sign the same terms again to resume.`,
+        { operationId: op.operationId, stage: op.stage, termsDigest, publishTerms: terms },
+      );
+    }
+
+    const running = this.inflight.get(op.operationId);
+    if (running) return { ...(await running) };
+    // State may have changed while the checks above awaited git.
+    if (this.abandoning.has(op.operationId)) {
+      throw new WorkbenchPublishError(409, WORKBENCH_PUBLISH_ERROR_CODES.OPERATION_IN_PROGRESS, `Operation "${op.operationId}" is being discarded.`);
+    }
+    if (op.abandonedAt) {
+      throw new WorkbenchPublishError(409, WORKBENCH_PUBLISH_ERROR_CODES.OPERATION_ID_CONFLICT, `Operation "${op.operationId}" was discarded.`);
+    }
+    const pipeline = this.runPublishPipeline({
+      operationId: op.operationId,
+      plan,
+      publishTerms: terms,
+      termsDigest,
+      remoteUrl,
+      receipt,
+      existing: op,
+      prProvider: input.prProvider ?? this.options.prProvider,
+    });
+    this.inflight.set(op.operationId, pipeline);
+    try {
+      return { ...(await pipeline) };
+    } finally {
+      this.inflight.delete(op.operationId);
+    }
+  }
+
+  /**
+   * Discard an operation that never reached the remote (stage `pending` or `committed`).
+   *
+   * A `committed` operation may have pushed right before a crash (the `pushed` checkpoint is
+   * written after `git push` returns), so its branch is looked up on the destination first:
+   * - present at this operation's commit: the operation is reconciled to `pushed` (resume it to
+   *   open the PR) and the discard is refused with `PUBLICATION_NOT_ABANDONABLE`, `reconciled: true`;
+   * - present at another commit: refused, nothing changes;
+   * - the remote cannot be queried: refused with `PUBLICATION_REMOTE_UNVERIFIED` (retry later).
+   */
+  async abandonOperation(threadId: string, operationId: string): Promise<PublishOperationRecord> {
+    const op = this.state.operations[operationId];
+    if (!op || op.threadId !== threadId) {
+      throw new WorkbenchPublishError(404, WORKBENCH_PUBLISH_ERROR_CODES.OPERATION_NOT_FOUND, `Operation "${operationId}" not found for thread "${threadId}".`);
+    }
+    if (op.abandonedAt) return { ...op };
+    if (this.inflight.has(operationId) || this.abandoning.has(operationId)) {
+      throw new WorkbenchPublishError(409, WORKBENCH_PUBLISH_ERROR_CODES.OPERATION_IN_PROGRESS, `Operation "${operationId}" is running.`);
+    }
+    const notAbandonable = (stage: string) => new WorkbenchPublishError(
+      409,
+      WORKBENCH_PUBLISH_ERROR_CODES.PUBLICATION_NOT_ABANDONABLE,
+      `Operation "${operationId}" already pushed ${op.publishBranch}; resume or reconcile it instead.`,
+      { operationId, stage },
+    );
+    if (op.stage !== 'pending' && op.stage !== 'committed') throw notAbandonable(op.stage);
+    if (op.stage === 'committed') {
+      this.abandoning.add(operationId);
+      try {
+        const worktreePath = this.state.plans[op.planId]?.worktreePath ?? op.worktreePath;
+        let remoteSha: string | null;
+        try {
+          if (!worktreePath) throw new Error('the worktree this operation published from is not on file');
+          await resolveDestinationRemote(worktreePath, op.destination);
+          remoteSha = await remoteBranchSha(worktreePath, op.destination, op.publishBranch);
+        } catch (err) {
+          throw new WorkbenchPublishError(
+            503,
+            WORKBENCH_PUBLISH_ERROR_CODES.PUBLICATION_REMOTE_UNVERIFIED,
+            `Could not check whether ${op.publishBranch} reached "${op.destination}" (${redactGitText(err instanceof Error ? err.message : String(err)).slice(0, 300)}). `
+              + (worktreePath
+                ? 'Nothing was discarded. Make sure the remote is reachable and try again.'
+                : `Nothing was discarded. Check "${op.destination}" for that branch yourself.`),
+            { operationId, stage: op.stage, publishBranch: op.publishBranch, retryable: Boolean(worktreePath) },
+          );
+        }
+        // Re-read: a resume may have run while the remote was queried.
+        if (op.abandonedAt) return { ...op };
+        if (this.inflight.has(operationId) || op.stage !== 'committed') {
+          throw new WorkbenchPublishError(409, WORKBENCH_PUBLISH_ERROR_CODES.OPERATION_IN_PROGRESS, `Operation "${operationId}" changed while it was being discarded (stage "${op.stage}").`);
+        }
+        if (remoteSha !== null && remoteSha === op.commitSha) {
+          op.stage = 'pushed';
+          op.reconciliationStatus = 'reconciled_existing_push';
+          op.updatedAt = new Date().toISOString();
+          this.checkpoint(op);
+          throw new WorkbenchPublishError(
+            409,
+            WORKBENCH_PUBLISH_ERROR_CODES.PUBLICATION_NOT_ABANDONABLE,
+            `${op.publishBranch} is already on "${op.destination}" (the push finished before it was recorded). The operation was moved to "pushed"; resume it to open the PR, nothing was discarded.`,
+            { operationId, stage: op.stage, publishBranch: op.publishBranch, reconciled: true },
+          );
+        }
+        if (remoteSha !== null) {
+          throw new WorkbenchPublishError(
+            409,
+            WORKBENCH_PUBLISH_ERROR_CODES.PUBLICATION_NOT_ABANDONABLE,
+            `${op.publishBranch} exists on "${op.destination}" at ${remoteSha.slice(0, 12)}, which is not this operation's commit. Nothing was discarded; inspect or delete that remote branch, then try again.`,
+            { operationId, stage: op.stage, publishBranch: op.publishBranch, remoteSha },
+          );
+        }
+      } finally {
+        this.abandoning.delete(operationId);
+      }
+    }
+    op.abandonedAt = new Date().toISOString();
+    op.updatedAt = op.abandonedAt;
+    this.checkpoint(op);
+    return { ...op };
+  }
+
+  private checkpoint(op: PublishOperationRecord): void {
+    this.persist();
+    try {
+      this.options.onOperationCheckpoint?.(op);
+    } catch (err) {
+      console.warn(`[workbench-publisher] checkpoint hook failed: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
@@ -1197,12 +1730,23 @@ export class WorkbenchPublicationCoordinator {
       reconciliationStatus: 'none',
       prStatus: 'not_started',
       compareUrl: null,
+      publishTerms,
+      decisionReceipt: receipt,
+      worktreePath: plan.worktreePath,
       createdAt: now,
       updatedAt: now,
     };
+    if (ctx.existing) {
+      // The caller verified `receipt` against `termsDigest` for this operation: record the terms and
+      // approval it now runs under (unchanged, or re-approved after drift).
+      op.publishTerms = publishTerms;
+      op.termsDigest = termsDigest;
+      op.decisionReceipt = receipt;
+      op.receiptDigest = receipt.payload_digest;
+    }
     const publishBranch = op.publishBranch;
     this.state.operations[op.operationId] = op;
-    this.persist();
+    this.checkpoint(op);
 
     // 4. Commit the exact tree via plumbing (worktree HEAD/index untouched).
     if (!op.commitSha) {
@@ -1214,17 +1758,13 @@ export class WorkbenchPublicationCoordinator {
       op.commitSha = commitSha;
       op.stage = 'committed';
       op.updatedAt = new Date().toISOString();
-      this.persist();
+      this.checkpoint(op);
     }
 
     // 5. Reconcile the remote branch, then push only if it is absent.
     if (op.stage === 'committed') {
-      const lsOut = (await runGitOptional(
-        plan.worktreePath,
-        ['ls-remote', '--', destination, `refs/heads/${publishBranch}`],
-        { timeoutMs: GIT_NETWORK_TIMEOUT_MS },
-      )) ?? '';
-      const remoteSha = lsOut.trim().split(/\s+/)[0] || '';
+      // Unreachable is treated as absent here: the push below then fails loudly or succeeds.
+      const remoteSha = await remoteBranchSha(plan.worktreePath, destination, publishBranch).catch(() => null);
       if (remoteSha === op.commitSha) {
         op.reconciliationStatus = 'reconciled_existing_push';
       } else {
@@ -1236,7 +1776,7 @@ export class WorkbenchPublicationCoordinator {
       }
       op.stage = 'pushed';
       op.updatedAt = new Date().toISOString();
-      this.persist();
+      this.checkpoint(op);
     }
 
     // 6. Reconcile an existing PR before creating one. Without a provider that serves
@@ -1254,7 +1794,7 @@ export class WorkbenchPublicationCoordinator {
       if (!provider || !(await provider.supports({ remoteUrl: ctx.remoteUrl }))) {
         op.prStatus = 'manual_required';
         op.updatedAt = new Date().toISOString();
-        this.persist();
+        this.checkpoint(op);
         return op;
       }
       const found = await provider.findExistingPr(target);
@@ -1283,7 +1823,7 @@ export class WorkbenchPublicationCoordinator {
       }
       op.stage = 'completed';
       op.updatedAt = new Date().toISOString();
-      this.persist();
+      this.checkpoint(op);
     }
 
     return op;

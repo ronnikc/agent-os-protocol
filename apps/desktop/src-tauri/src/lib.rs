@@ -29,6 +29,12 @@ fn get_sidecar_info(state: State<'_, SidecarState>) -> Option<SidecarReadyInfo> 
     state.get_info()
 }
 
+/// One-shot hand-off of the Panel's single-use operator pairing code to the bundled bootstrap page.
+#[tauri::command]
+fn take_operator_pair_code(state: State<'_, SidecarState>) -> Option<String> {
+    state.take_operator_pair_code()
+}
+
 #[tauri::command]
 fn get_node_runtime_info(state: State<'_, SidecarState>) -> Option<ResolvedNodeBinary> {
     state.get_node_runtime()
@@ -144,6 +150,7 @@ pub fn run() {
         .manage(tray_state)
         .invoke_handler(tauri::generate_handler![
             get_sidecar_info,
+            take_operator_pair_code,
             get_node_runtime_info,
             get_os_sandbox_status,
             keychain_set_secret,

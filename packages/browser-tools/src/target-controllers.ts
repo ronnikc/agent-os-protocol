@@ -44,6 +44,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { BlockList, isIP } from 'node:net';
 import { homedir } from 'node:os';
 import { isAbsolute, join, parse as parsePath, posix as posixPath, resolve as resolvePath, sep } from 'node:path';
 import {
@@ -60,7 +61,9 @@ import {
   type SandboxEnvLeak,
 } from '@agent-os-protocol/protocol-core';
 import { BROWSER_TAKEOVER_ORIGIN_BLOCKED_CODE, BrowserTakeoverSession } from './takeover-and-recorder.js';
-import { CdpBrowserTransport, discoverCdpWebSocketUrl, validateCdpEndpointUrl } from './cdp-transport.js';
+import { CdpBrowserTransport } from './cdp-transport.js';
+import { checkCdpEndpointConfig, createCdpSessionBrowserDriver } from './cdp-session-driver.js';
+import { createNativeOsComputerDriver } from './native-os-computer-driver.js';
 
 // ---------------------------------------------------------------------------
 // Codes
@@ -90,6 +93,8 @@ export const COMPUTER_APP_NOT_ALLOWLISTED_CODE = 'COMPUTER_APP_NOT_ALLOWLISTED' 
 export const BROWSER_ORIGIN_BLOCKED_CODE = BROWSER_TAKEOVER_ORIGIN_BLOCKED_CODE;
 export const CONTROLLER_NOT_ENABLED_CODE = 'CONTROLLER_NOT_ENABLED' as const;
 export const CONTROLLER_GRANT_REVOKED_CODE = 'CONTROLLER_GRANT_REVOKED' as const;
+/** 429: too many denied dispatches for one session (grant-less noise or refused grant-holder steps). */
+export const CONTROLLER_DISPATCH_RATE_LIMITED_CODE = 'CONTROLLER_DISPATCH_RATE_LIMITED' as const;
 export const CONTROLLER_LITE_APPROVAL_REQUIRED_CODE = 'CONTROLLER_LITE_APPROVAL_REQUIRED' as const;
 export const CONTROLLER_CONFIRMATION_NOT_FOUND_CODE = 'CONTROLLER_CONFIRMATION_NOT_FOUND' as const;
 export const CONTROLLER_CONFIRMATION_EXPIRED_CODE = 'CONTROLLER_CONFIRMATION_EXPIRED' as const;
@@ -98,6 +103,10 @@ export const CONTROLLER_INVALID_REQUEST_CODE = 'CONTROLLER_INVALID_REQUEST' as c
 export const CONTROLLER_SCREENSHOT_REFUSED_CODE = 'CONTROLLER_SCREENSHOT_REFUSED' as const;
 export const NO_TRUSTED_SIGNERS_CONFIGURED_CODE = 'NO_TRUSTED_SIGNERS_CONFIGURED' as const;
 export const CONTROLLER_KILL_SWITCH_ACTIVE_CODE = KILL_SWITCH_ACTIVE_CODE;
+/** No OS sandbox is available for local terminal commands (and no explicit unsandboxed opt-in). */
+export const TERMINAL_SANDBOX_UNAVAILABLE_CODE = 'SANDBOX_UNAVAILABLE' as const;
+/** Action name the per-action proxy token authorises when a session has `proxyScopes`. */
+export const CONTROLLER_TERMINAL_PROXY_ACTION = 'terminal.http' as const;
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -156,6 +165,8 @@ export interface TargetSessionView {
 export interface TargetSessionDetail extends TargetSessionView {
   grantSeq: number;
   terminalRoot: string | null;
+  terminalHostRoot: string | null;
+  proxyScopes: string[];
   optInScreenshots: boolean;
   auditRetentionMs: number;
   takeoverLatencyMs: number | null;
@@ -191,7 +202,11 @@ export type ControllerAuditOutcome =
 export interface ControllerAuditStep {
   id: string;
   at: string;
-  controller: TargetControllerKind | 'system';
+  /**
+   * `system` = session lifecycle (start, takeover, hand back, kill, Lite confirm, connectivity,
+   * allowlist). `unknown` = a refused dispatch that named no valid controller (never `system`).
+   */
+  controller: TargetControllerKind | 'system' | 'unknown';
   action: string;
   outcome: ControllerAuditOutcome;
   /** Redacted + truncated. Never contains typed text, grant ids or tokens. */
@@ -247,7 +262,22 @@ export interface ComputerDriverRequest {
   /** Raw text — redaction applies only to audit/summary, never to what the driver types. */
   text?: string;
   shortcut?: string;
+  /**
+   * The session's app/window allowlist. Real OS drivers enforce it against the window the OS
+   * reports as focused (never the caller-supplied name). Missing → fail closed.
+   */
+  appAllowlist?: readonly string[];
   signal: AbortSignal;
+}
+
+/** Honest capability probe result for a computer driver (`available: false` → 501 at session start). */
+export interface ComputerDriverAvailability {
+  available: boolean;
+  state: 'available' | 'unavailable' | 'probing';
+  reason: string;
+  platform?: string;
+  backend?: string;
+  probedAt?: string;
 }
 
 export interface ControllerScreenshotInput {
@@ -262,6 +292,8 @@ export interface ComputerDriverResult {
   summary: string;
   /** Set when the driver observed the abort and did not complete the action. */
   aborted?: boolean;
+  /** Machine-readable failure code (e.g. `COMPUTER_FOCUS_MISMATCH`). */
+  code?: string;
   accessibilityTree?: string;
   screenshot?: ControllerScreenshotInput;
 }
@@ -270,6 +302,17 @@ export interface ComputerDriver {
   /** `simulated` drivers are a test seam only: their results are never audited as `ok`. */
   readonly kind: 'os' | 'simulated';
   run(req: ComputerDriverRequest): Promise<ComputerDriverResult>;
+  /** Cached capability probe. When present and not available, `computer` sessions are refused with 501. */
+  availability?(): ComputerDriverAvailability;
+  /** Re-run the capability probe now (the capability route awaits it when the cached result is stale). */
+  probe?(): Promise<ComputerDriverAvailability>;
+  /**
+   * Actions this driver really performs on this host right now (from its probe). Without it every
+   * vocabulary action counts as supported once the driver is available.
+   */
+  actionSupport?(): DriverActionSupport<ComputerActionKind>;
+  /** Release per-session OS resources (called on kill / host dispose). */
+  endSession?(sessionId: string): Promise<void> | void;
 }
 
 export interface BrowserDriverRequest {
@@ -278,6 +321,8 @@ export interface BrowserDriverRequest {
   url: string;
   selector?: string;
   text?: string;
+  /** The session's https origin allowlist; enforced on the requested AND the final (post-redirect) URL. Missing → fail closed. */
+  allowedOrigins?: readonly string[];
   signal: AbortSignal;
 }
 
@@ -285,22 +330,59 @@ export interface BrowserDriverResult {
   ok: boolean;
   summary: string;
   aborted?: boolean;
+  /** Machine-readable failure code (e.g. `BROWSER_REDIRECT_BLOCKED`). */
+  code?: string;
   screenshot?: ControllerScreenshotInput;
+  /** Number of sensitive elements masked in-page before a screenshot was captured. */
+  maskedElementsCount?: number;
+}
+
+/** Verified per-action support reported by a driver: `unsupported[action]` explains every action it cannot perform. */
+export interface DriverActionSupport<A extends string> {
+  supported: readonly A[];
+  unsupported?: Partial<Record<A, string>>;
+  /** Optional caveat shown with the capability (e.g. "element names need AT-SPI"). */
+  note?: string;
+}
+
+/** Cached reachability of a driver's backing service (e.g. the CDP browser endpoint). */
+export interface DriverAvailability {
+  available: boolean;
+  state: 'available' | 'unavailable' | 'probing';
+  reason: string;
+  probedAt?: string;
 }
 
 export interface BrowserDriver {
   readonly kind: 'cdp' | 'simulated';
   run(req: BrowserDriverRequest): Promise<BrowserDriverResult>;
+  /** Cached reachability of the browser. When present and not available, browser actions are reported unavailable. */
+  availability?(): DriverAvailability;
+  /** Re-probe the browser now (bounded; never throws). */
+  probe?(): Promise<DriverAvailability>;
+  /** Actions this driver really performs. Without it every vocabulary action counts as supported. */
+  actionSupport?(): DriverActionSupport<BrowserActionKind>;
+  /** Close the session-owned target (called on kill / host dispose). */
+  endSession?(sessionId: string): Promise<void> | void;
 }
+
+export type TerminalNetworkMode = 'isolated' | 'proxy-socket-only';
 
 export interface TerminalExecRequest {
   sessionId: string;
   command: string;
   args: string[];
+  /** Local: host path. Backends: path inside the backend (e.g. `/workspace/sub`). */
   cwd: string;
   env: Record<string, string>;
   timeoutMs: number;
   signal: AbortSignal;
+  /** Session terminal root (same coordinate space as `cwd`). */
+  root?: string;
+  /** Validated host directory a host-mounting backend (Docker) binds at its container root. */
+  hostRoot?: string;
+  /** Network the command may use: `isolated` unless the session has proxy scopes. */
+  network?: { mode: TerminalNetworkMode; proxySocketPath?: string; proxyUrl?: string };
 }
 
 export interface TerminalExecResult {
@@ -312,14 +394,56 @@ export interface TerminalExecResult {
   stderr: string;
   /** Process-group id the executor killed/reaped (diagnostic). */
   pid?: number;
+  /** The remote backend lost connectivity / paused itself: the session must pause (fresh grant on hand back). */
+  backendPaused?: boolean;
 }
 
-export type TerminalExecutorFn = (req: TerminalExecRequest) => Promise<TerminalExecResult>;
+/** What the local terminal sandbox enforces (reported honestly in the Panel status). */
+export interface TerminalSandboxStatus {
+  driver: 'linux-bwrap' | 'macos-seatbelt' | 'windows-argv-guard' | 'unsandboxed-host' | 'unavailable' | 'custom';
+  available: boolean;
+  filesystemConfined: boolean;
+  secretMasking: boolean;
+  networkConfined: boolean;
+  detail: string;
+}
+
+/** A launch plan produced by an OS sandbox (`createOsTerminalSandbox` in `@agent-os/local-sandbox`). */
+export interface TerminalSandboxLaunch {
+  command: string;
+  args: string[];
+  cwd: string;
+  env: Record<string, string>;
+  networkMode: 'isolated' | 'proxy-socket-only' | 'unrestricted';
+  cleanup?: () => void;
+}
+
+export interface TerminalSandbox {
+  readonly status: TerminalSandboxStatus;
+  /** Throws (refusing the launch) when the command cannot be confined. */
+  prepare(req: { command: string; args: string[]; cwd: string; env: Record<string, string>; root?: string; network?: TerminalExecRequest['network'] }): TerminalSandboxLaunch;
+}
+
+export type TerminalExecutorFn = ((req: TerminalExecRequest) => Promise<TerminalExecResult>) & {
+  /** Set by {@link createLocalTerminalExecutor}; custom executors are reported as `custom`. */
+  sandboxStatus?: TerminalSandboxStatus;
+};
 
 /** A configured non-host target. Without one, `docker` / `noca-openshell` sessions are refused (501). */
 export interface TargetBackendDriver {
   /** Runs commands INSIDE the backend — never on the host. */
   terminalExecutor?: TerminalExecutorFn;
+  /**
+   * The backend binds a validated HOST directory (the session `terminalRoot`, which must be inside
+   * the workspace) at `containerRoot`; commands, cwd and policy then use the container path.
+   */
+  hostWorkspaceMount?: { containerRoot: string };
+  /** The backend runs a local process (e.g. the docker CLI): build + verify the zero-credential env and issue the per-action token. */
+  runsLocalProcess?: boolean;
+  /** The backend can carry the credential proxy into its isolated network (session `proxyScopes`). */
+  supportsProxyScopes?: boolean;
+  /** Called after hand back minted a fresh grant (remote backends resume only then). */
+  onFreshGrant?: (sessionId: string) => void;
   computerDriver?: ComputerDriver;
   browserDriver?: BrowserDriver;
   remoteKill?: (sessionId: string, localSuspendedAt: string) => Promise<boolean>;
@@ -397,6 +521,57 @@ export interface ControllerActionPreview {
   confirmationRequired: boolean;
 }
 
+/**
+ * What a controller can really do on this Panel, before any action is sent:
+ * - `live`: a real driver / executor is configured and its probe (when it has one) succeeded;
+ * - `simulated`: a test driver; nothing is executed and results are reported `simulated`;
+ * - `recording-only`: browser without a CDP transport; steps are recorded for Teach-a-Skill, nothing runs;
+ * - `unavailable`: no driver, an unconfigured backend, or a failed probe (`reason` says which).
+ */
+export type ControllerCapabilityKind = 'live' | 'simulated' | 'recording-only' | 'unavailable';
+
+export interface ControllerActionCapability {
+  action: string;
+  enabled: boolean;
+  /** Why the action is disabled (always set when `enabled` is false), or a caveat for an enabled one. */
+  reason: string | null;
+}
+
+export interface ControllerCapability {
+  controller: TargetControllerKind;
+  kind: ControllerCapabilityKind;
+  /** The driver / executor behind it: `cdp`, `native-os/linux-x11`, `linux-bwrap`, `docker`, `noca-openshell`, `simulated`, `none`, … */
+  driver: string;
+  /** Always set unless `kind` is `live`; for live controllers an optional caveat. */
+  reason: string | null;
+  actions: ControllerActionCapability[];
+}
+
+export interface BackendCapabilityDescriptor {
+  targetBackend: TargetBackendKind;
+  /** `local-os-sandbox` is always configured; `docker` / `noca-openshell` only with their opt-in env. */
+  configured: boolean;
+  reason: string | null;
+  controllers: ControllerCapability[];
+}
+
+export const CONTROLLER_CAPABILITIES_SCHEMA = 'agent-os-controller-capabilities/v1' as const;
+
+export interface ControllerCapabilityDescriptor {
+  schema: typeof CONTROLLER_CAPABILITIES_SCHEMA;
+  generatedAt: string;
+  backends: BackendCapabilityDescriptor[];
+}
+
+export interface SessionCapabilityDescriptor {
+  schema: typeof CONTROLLER_CAPABILITIES_SCHEMA;
+  sessionId: string;
+  targetBackend: TargetBackendKind;
+  generatedAt: string;
+  /** Only the controllers enabled in the session. */
+  controllers: ControllerCapability[];
+}
+
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
@@ -418,7 +593,101 @@ const MAX_FIELD_CHARS = 2_048;
 const MAX_ARGS = 128;
 const MAX_RESULT_SUMMARY_CHARS = 4_000;
 const MAX_AUDIT_SUMMARY_CHARS = 240;
+/**
+ * Bounded audit ring, by eviction class (oldest first within a class):
+ *
+ * 1. `allowlist`: allowlist updates can be made without the operator factor (narrowing), so they are
+ *    noise as far as eviction goes.
+ * 2. `unauthenticated`: refused dispatches that carried no valid grant (missing / unknown / revoked)
+ *    or named no valid controller. Anyone on loopback can produce these, so they are NEVER recorded
+ *    as `system` lifecycle entries.
+ * 3. `denied`: refused / confirmation-pending steps of the grant holder.
+ * 4. `step`: real controller steps (executed, failed, interrupted, recorded).
+ * 5. `lifecycle`: `controller: 'system'` session lifecycle (start, takeover, hand back, kill, Lite
+ *    confirm, connectivity), evicted only after every other entry.
+ *
+ * Classes 1-3 each live in their own bounded share of the ring and are always evicted before any
+ * real step or lifecycle entry, so no flood of refused requests can push evidence out.
+ */
+const ALLOWLIST_AUDIT_ACTION = 'allowlist_updated';
+const MAX_ALLOWLIST_AUDIT_ENTRIES = 100;
+const MAX_UNAUTHENTICATED_AUDIT_ENTRIES = 100;
+/** Per-session token bucket for grant-less (factor-less) denied dispatches: past it the request answers 429 and is not audited. */
+const DENIED_DISPATCH_BURST = 30;
+const DENIED_DISPATCH_REFILL_PER_SEC = 2;
+
+type AuditEvictionClass = 'allowlist' | 'unauthenticated' | 'denied' | 'step' | 'lifecycle';
+const AUDIT_EVICTION_ORDER: readonly AuditEvictionClass[] = ['allowlist', 'unauthenticated', 'denied', 'step', 'lifecycle'];
+
+interface AuditRingEntry {
+  controller: string;
+  action: string;
+  outcome: string;
+  noise?: 'unauthenticated';
+}
+
+function auditEvictionClass(step: AuditRingEntry): AuditEvictionClass {
+  if (step.action === ALLOWLIST_AUDIT_ACTION && step.controller === 'system') return 'allowlist';
+  if (step.noise === 'unauthenticated') return 'unauthenticated';
+  if (step.controller === 'system') return 'lifecycle';
+  if (step.outcome === 'denied' || step.outcome === 'confirmation_required') return 'denied';
+  return 'step';
+}
+
+/** Same entries regardless of order (lists are already normalized and de-duplicated). */
+function sameEntries(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  const have = new Set(b);
+  return a.every((v) => have.has(v));
+}
+
+/** Bounded audit ring: evict noise shares first, then refused steps, then real steps, lifecycle last. */
+export function trimAuditRing(audit: AuditRingEntry[], maxEntries: number): void {
+  const caps: Partial<Record<AuditEvictionClass, number>> = {
+    allowlist: Math.max(1, Math.min(MAX_ALLOWLIST_AUDIT_ENTRIES, Math.floor(maxEntries / 4))),
+    unauthenticated: Math.max(1, Math.min(MAX_UNAUTHENTICATED_AUDIT_ENTRIES, Math.floor(maxEntries / 4))),
+    denied: Math.max(1, Math.floor(maxEntries / 4)),
+  };
+  const counts: Record<AuditEvictionClass, number> = { allowlist: 0, unauthenticated: 0, denied: 0, step: 0, lifecycle: 0 };
+  const classes = audit.map(auditEvictionClass);
+  for (const c of classes) counts[c] += 1;
+  // Decide how many to drop per class: first everything above each share's cap, then (in eviction
+  // order) whatever is still needed to fit maxEntries.
+  const drop: Record<AuditEvictionClass, number> = { allowlist: 0, unauthenticated: 0, denied: 0, step: 0, lifecycle: 0 };
+  let total = audit.length;
+  for (const c of AUDIT_EVICTION_ORDER) {
+    const cap = caps[c];
+    if (cap !== undefined && counts[c] > cap) {
+      drop[c] = counts[c] - cap;
+      total -= drop[c];
+    }
+  }
+  for (const c of AUDIT_EVICTION_ORDER) {
+    if (total <= maxEntries) break;
+    const available = counts[c] - drop[c];
+    const n = Math.min(available, total - maxEntries);
+    drop[c] += n;
+    total -= n;
+  }
+  if (AUDIT_EVICTION_ORDER.every((c) => drop[c] === 0)) return;
+  // Oldest first within each class: one stable pass.
+  const kept: AuditRingEntry[] = [];
+  for (let i = 0; i < audit.length; i++) {
+    const c = classes[i];
+    if (drop[c] > 0) {
+      drop[c] -= 1;
+      continue;
+    }
+    kept.push(audit[i]);
+  }
+  audit.splice(0, audit.length, ...kept);
+}
 const REVOKED_GRANT_MEMORY = 64;
+
+/** Audit controller for a refused request: a known controller kind, else `unknown` (never `system`). */
+function auditControllerOf(raw: unknown): TargetControllerKind | 'unknown' {
+  return typeof raw === 'string' && TARGET_CONTROLLER_KINDS.includes(raw as TargetControllerKind) ? (raw as TargetControllerKind) : 'unknown';
+}
 const SCREENSHOT_MIME_TYPES = new Set<ScreenshotMimeType>(['image/png', 'image/jpeg', 'image/webp']);
 
 const COMPUTER_ACTIONS = new Set<string>(COMPUTER_ACTION_KINDS);
@@ -917,11 +1186,28 @@ function killProcessTree(child: ChildProcess, sig: NodeJS.Signals): void {
  * so timeout/abort/kill signal every descendant; Windows: `taskkill /T /F`.
  * Resolves promptly on timeout/abort (does not wait for inherited pipes).
  */
-export function createLocalTerminalExecutor(): TerminalExecutorFn {
-  return (req) =>
+export const UNSANDBOXED_HOST_TERMINAL_STATUS: TerminalSandboxStatus = {
+  driver: 'unsandboxed-host',
+  available: true,
+  filesystemConfined: false,
+  secretMasking: false,
+  networkConfined: false,
+  detail: 'UNSANDBOXED: commands run directly on the host (explicit operator opt-in). Only the allowlist, zero-credential env and process-group kill apply.',
+};
+
+/**
+ * Local terminal executor. With `sandbox` (see `createOsTerminalSandbox` in
+ * `@agent-os/local-sandbox`) every command is launched through the OS sandbox plan; a plan that
+ * cannot be built refuses the launch (`spawn_error`) — it never falls back to the host. Without
+ * `sandbox` the command runs directly on the host: use only behind an explicit opt-in.
+ */
+export function createLocalTerminalExecutor(options: { sandbox?: TerminalSandbox } = {}): TerminalExecutorFn {
+  const sandbox = options.sandbox;
+  const fn: TerminalExecutorFn = (req) =>
     new Promise<TerminalExecResult>((resolveExec) => {
       const isWin = process.platform === 'win32';
       let child: ChildProcess;
+      let cleanup: (() => void) | undefined;
       let stdout = '';
       let stderr = '';
       let settled = false;
@@ -933,8 +1219,44 @@ export function createLocalTerminalExecutor(): TerminalExecutorFn {
         settled = true;
         for (const t of timers) clearTimeout(t);
         req.signal.removeEventListener('abort', onAbort);
+        try {
+          cleanup?.();
+        } catch {
+          // best effort
+        }
         resolveExec({ ...res, stdout, stderr, ...(child?.pid ? { pid: child.pid } : {}) });
       };
+
+      let launch: { command: string; args: string[]; cwd: string; env: Record<string, string> } = {
+        command: req.command,
+        args: req.args,
+        cwd: req.cwd,
+        env: req.env,
+      };
+      if (sandbox) {
+        try {
+          const plan = sandbox.prepare({
+            command: req.command,
+            args: req.args,
+            cwd: req.cwd,
+            env: req.env,
+            ...(req.root ? { root: req.root } : {}),
+            ...(req.network ? { network: req.network } : {}),
+          });
+          launch = plan;
+          cleanup = plan.cleanup;
+        } catch (err) {
+          resolveExec({
+            exitCode: null,
+            signal: null,
+            exitStatus: 'spawn_error',
+            timedOut: false,
+            stdout: '',
+            stderr: err instanceof Error ? err.message : String(err),
+          });
+          return;
+        }
+      }
 
       if (isWin) {
         try {
@@ -953,15 +1275,20 @@ export function createLocalTerminalExecutor(): TerminalExecutorFn {
       }
 
       try {
-        child = spawn(req.command, req.args, {
-          cwd: req.cwd,
-          env: req.env,
+        child = spawn(launch.command, launch.args, {
+          cwd: launch.cwd,
+          env: launch.env,
           shell: false,
           windowsHide: true,
           detached: !isWin,
           stdio: ['ignore', 'pipe', 'pipe'],
         });
       } catch (err) {
+        try {
+          cleanup?.();
+        } catch {
+          // best effort
+        }
         resolveExec({
           exitCode: null,
           signal: null,
@@ -1045,9 +1372,9 @@ export function createLocalTerminalExecutor(): TerminalExecutorFn {
       timer.unref?.();
       timers.push(timer);
     });
+  fn.sandboxStatus = sandbox ? { ...sandbox.status } : { ...UNSANDBOXED_HOST_TERMINAL_STATUS };
+  return fn;
 }
-
-const defaultTerminalExecutor = createLocalTerminalExecutor();
 
 // ---------------------------------------------------------------------------
 // Manager internals
@@ -1059,6 +1386,8 @@ interface PreparedTerminalEnv {
   env: Record<string, string>;
   token: string | null;
   tokenSessionId: string | null;
+  proxyUrl: string | null;
+  proxySocketPath: string | null;
 }
 
 /** Removes a per-action proxy token from captured child output (broker redaction + literal scrub). */
@@ -1091,6 +1420,8 @@ interface PendingConfirmation {
 
 interface StoredAuditStep extends ControllerAuditStep {
   expiresAt: string;
+  /** Internal eviction class marker (never exposed over the API). */
+  noise?: 'unauthenticated';
 }
 
 interface StoredScreenshot {
@@ -1110,6 +1441,10 @@ interface InternalTargetSession {
   appAllowlist: string[];
   allowedOrigins: string[];
   terminalRoot: string | null;
+  /** Host directory a host-mounting backend binds at `terminalRoot` (Docker); null otherwise. */
+  terminalHostRoot: string | null;
+  /** Session proxy scopes (normalised https origins, subset of the operator allowlist). */
+  proxyScopes: string[];
   status: ControllerSessionStatus;
   connected: boolean;
   grantSeq: number;
@@ -1128,6 +1463,10 @@ interface InternalTargetSession {
   confirmations: Map<string, PendingConfirmation>;
   audit: StoredAuditStep[];
   lastInFlightOutcomes: Array<{ actionId: string; outcome: InFlightKillOutcome }>;
+  /** In-memory only: per-session bucket for denied dispatches (see CONTROLLER_DISPATCH_RATE_LIMITED_CODE). */
+  deniedDispatchBucket?: { tokens: number; atMs: number };
+  /** In-memory only: denied dispatches answered 429 (not audited) since the last audited denial. */
+  suppressedDeniedDispatches?: number;
 }
 
 interface NormalizedAction {
@@ -1156,8 +1495,17 @@ export interface UnifiedTargetControllerManagerOptions {
   computerDriver?: ComputerDriver;
   /** CDP driver. Without one, browser actions are recorded only (`recorded_only`). */
   browserDriver?: BrowserDriver;
-  /** Local terminal executor (defaults to the argv-only process-group executor). */
+  /**
+   * Local terminal executor. There is NO default: without one, `local-os-sandbox` terminal
+   * sessions are refused with `501 SANDBOX_UNAVAILABLE` (never an unsandboxed host spawn). Pass
+   * `createLocalTerminalExecutor({ sandbox: createOsTerminalSandbox() })` for the OS sandbox, or
+   * `createLocalTerminalExecutor()` only behind an explicit unsandboxed opt-in.
+   */
   terminalExecutor?: TerminalExecutorFn;
+  /** Status reported when no executor is configured (e.g. why the OS sandbox is unavailable). */
+  terminalSandboxStatus?: TerminalSandboxStatus;
+  /** Active workspace: local and host-mounted (Docker) terminal roots must resolve inside it. */
+  getWorkspaceRoot?: () => string;
   /** Non-host backends. Missing entries make `docker` / `noca-openshell` sessions fail with 501. */
   backends?: Partial<Record<Exclude<TargetBackendKind, 'local-os-sandbox'>, TargetBackendDriver>>;
   /** Terminal binary allowlist (bare basenames). Defaults to {@link DEFAULT_TERMINAL_ALLOWLIST}. */
@@ -1173,10 +1521,17 @@ export interface UnifiedTargetControllerManagerOptions {
    * command settles, redacted from output/audit, and each spawn's env verification is recorded.
    */
   credentialBroker?: SandboxCredentialBroker & { endTurn?: (sessionIdOrToken: string) => boolean };
-  /** Proxy scope for per-action terminal tokens. Default: no hosts / no actions (the token authorises nothing). */
-  /** Explicit opt-in proxy scopes (defaults strictly to `[]`; wildcard `'*'` is refused). */
+  /**
+   * Operator allowlist of proxy scopes (exact https origins, see {@link normalizeProxyScope}).
+   * Default `[]`. A session opts into a subset with `startSession({ proxyScopes })`; a session with
+   * scopes gets `proxy-socket-only` network and a per-action token whose `allowedHosts` are the
+   * scope hosts. Scopes are hosts for the credential proxy, never actions.
+   */
   proxyScopes?: readonly string[];
-  terminalProxyScope?: { allowedHosts?: readonly string[]; allowedActions?: readonly string[] };
+  /** Permit loopback / private IP-literal scopes (default false). */
+  allowPrivateProxyScopes?: boolean;
+  /** Overrides the actions a scoped token authorises (default `[CONTROLLER_TERMINAL_PROXY_ACTION]`). */
+  terminalProxyScope?: { allowedActions?: readonly string[] };
   /** Host env the zero-credential terminal env is built from (allowlist + value checks). Default `process.env`. */
   hostEnv?: () => Record<string, string | undefined>;
   now?: () => number;
@@ -1217,6 +1572,61 @@ export function normalizeAllowedOrigin(raw: unknown): string {
   if (u.username || u.password) invalid(`Origin '${s}' must not contain credentials.`);
   if ((u.pathname && u.pathname !== '/') || u.search || u.hash) invalid(`'${s}' must be an origin (scheme://host[:port]) without a path.`);
   return u.origin;
+}
+
+const PRIVATE_SCOPE_BLOCKLIST = (() => {
+  const b = new BlockList();
+  for (const [net, prefix] of [
+    ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12],
+    ['192.0.0.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15], ['224.0.0.0', 4], ['240.0.0.0', 4],
+  ] as const) b.addSubnet(net, prefix, 'ipv4');
+  for (const [net, prefix] of [['::', 128], ['::1', 128], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8], ['::ffff:0:0', 96]] as const) b.addSubnet(net, prefix, 'ipv6');
+  return b;
+})();
+const METADATA_SCOPE_HOSTS = new Set(['metadata.google.internal', 'metadata', 'instance-data', 'metadata.azure.com']);
+
+/**
+ * Normalise one credential-proxy scope: an EXACT https origin (`https://api.example.com[:port]`).
+ * Refused: other schemes, userinfo, any path/query/fragment, wildcards, `localhost` /
+ * `*.localhost`, cloud metadata names and — unless `allowPrivate` — loopback / private /
+ * link-local / CGNAT / multicast IP literals. Returns the canonical origin (lowercase host,
+ * default port dropped).
+ */
+export function normalizeProxyScope(raw: unknown, options: { allowPrivate?: boolean } = {}): string {
+  if (typeof raw !== 'string' || !raw.trim()) invalid('proxyScopes entries must be non-empty strings.');
+  const s = (raw as string).trim();
+  if (s.length > 255) invalid('proxyScopes entries must be at most 255 characters.');
+  if (/[*?#@\s\\]/.test(s)) invalid(`proxyScope '${s.slice(0, 64)}' must be an exact https origin (no wildcard, userinfo, query or fragment).`);
+  let u: URL;
+  try {
+    u = new URL(s);
+  } catch {
+    invalid(`proxyScope '${s.slice(0, 64)}' is not a valid URL.`);
+  }
+  if (u.protocol !== 'https:') invalid(`proxyScope '${s.slice(0, 64)}' must use https.`);
+  if (u.username || u.password) invalid(`proxyScope '${s.slice(0, 64)}' must not contain credentials.`);
+  if (u.pathname !== '/' || u.search || u.hash || /^https:\/\/[^/]+\/./i.test(s)) {
+    invalid(`proxyScope '${s.slice(0, 64)}' must be an origin (https://host[:port]) without a path.`);
+  }
+  const host = u.hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '').toLowerCase();
+  if (!host) invalid('proxyScope host is empty.');
+  if (METADATA_SCOPE_HOSTS.has(host)) invalid(`proxyScope host '${host}' is a cloud metadata address.`);
+  const family = isIP(host);
+  if (family) {
+    if (host === '169.254.169.254' || host === 'fd00:ec2::254') invalid(`proxyScope host '${host}' is a cloud metadata address.`);
+    if (!options.allowPrivate && PRIVATE_SCOPE_BLOCKLIST.check(host, family === 6 ? 'ipv6' : 'ipv4')) {
+      invalid(`proxyScope '${host}' is a loopback/private/link-local address (explicit allowPrivate required).`);
+    }
+  } else {
+    if (!options.allowPrivate && (host === 'localhost' || host.endsWith('.localhost'))) invalid(`proxyScope '${host}' is loopback (explicit allowPrivate required).`);
+    if (!/^[a-z0-9.-]+$/.test(host) || (!host.includes('.') && !options.allowPrivate)) invalid(`proxyScope host '${host.slice(0, 64)}' must be a fully-qualified DNS name.`);
+  }
+  return u.origin;
+}
+
+/** Hostname of a normalised scope origin, as the credential proxy's `allowedHosts` expects it. */
+export function proxyScopeHost(origin: string): string {
+  return new URL(origin).hostname.replace(/^\[|\]$/g, '').toLowerCase();
 }
 
 function normalizeAppAllowlist(raw: unknown): string[] {
@@ -1261,147 +1671,107 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<{ timedOut: true } |
   });
 }
 
+/** One controller's capability: every vocabulary action, enabled only when supported (disabled ones carry a reason). */
+function capabilityOf(
+  controller: TargetControllerKind,
+  kind: ControllerCapabilityKind,
+  driver: string,
+  reason: string | null,
+  supported: readonly string[],
+  unsupported: Partial<Record<string, string>> = {},
+): ControllerCapability {
+  const vocab: readonly string[] = controller === 'computer' ? COMPUTER_ACTION_KINDS : controller === 'browser' ? BROWSER_ACTION_KINDS : TERMINAL_ACTION_KINDS;
+  const fallback = reason ?? `${controller} controller is not available.`;
+  return {
+    controller,
+    kind,
+    driver,
+    reason,
+    actions: vocab.map((action) => {
+      const enabled = kind !== 'unavailable' && supported.includes(action);
+      return {
+        action,
+        enabled,
+        reason: enabled ? null : (unsupported[action] ?? (kind === 'unavailable' ? fallback : `This ${driver} driver does not support ${controller}.${action}.`)),
+      };
+    }),
+  };
+}
+
+/** Honest capability gate: a driver whose probe says unavailable (or still probing) refuses the session with 501. */
+function assertComputerDriverAvailable(driver: ComputerDriver): void {
+  const av = driver.availability?.();
+  if (av && !av.available) {
+    throw new TargetControllerError(
+      COMPUTER_DRIVER_UNAVAILABLE_CODE,
+      `OS computer driver unavailable on this host: ${av.reason}`,
+      501,
+      { driverState: av.state, ...(av.backend ? { driverBackend: av.backend } : {}) },
+    );
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Manager
 // ---------------------------------------------------------------------------
 
 /**
- * Opt-in CDP browser driver from `AGENT_OS_BROWSER_CDP_URL` (strictly loopback-validated).
- * Returns `undefined` when unset so browser actions stay honestly `recorded_only`.
+ * Opt-in CDP browser driver from `AGENT_OS_BROWSER_CDP_URL` (`http://<loopback>:<port>` or
+ * `ws://<loopback>:<port>/devtools/browser/<id>`). Each controller session owns a dedicated target in
+ * an isolated browser context; the user's tabs are never touched. Returns `undefined` when unset so
+ * browser actions stay honestly `recorded_only`. A non-loopback / page endpoint is refused: the
+ * returned driver then fails every action with `BROWSER_CDP_ENDPOINT_REJECTED` (never a fallback).
+ *
+ * Optional: `AGENT_OS_BROWSER_CDP_NAV_TIMEOUT_MS` (default 30000), `AGENT_OS_BROWSER_MASK_SELECTORS`
+ * (comma-separated extra CSS selectors masked before every screenshot).
  */
 export function createCdpBrowserDriverFromEnv(env: NodeJS.ProcessEnv = process.env): BrowserDriver | undefined {
   const raw = env.AGENT_OS_BROWSER_CDP_URL?.trim();
   if (!raw) return undefined;
-  return {
-    kind: 'cdp',
-    async run(req) {
-      if (req.signal.aborted) return { ok: false, aborted: true, summary: 'Browser action aborted before CDP dispatch.' };
-      let wsUrl = raw;
-      if (raw.startsWith('http://') || raw.startsWith('https://')) {
-        const discovered = await discoverCdpWebSocketUrl(raw);
-        if (!discovered.ok) return { ok: false, summary: `CDP discovery failed: ${discovered.error}` };
-        wsUrl = discovered.wsUrl;
-      }
-      const checked = validateCdpEndpointUrl(wsUrl, { allowRemoteWss: false });
-      if (!checked.ok || !checked.wsUrl) {
-        return { ok: false, summary: `CDP endpoint rejected: ${checked.error ?? 'invalid URL'}` };
-      }
-      const transport = new CdpBrowserTransport({ wsUrl: checked.wsUrl });
-      try {
-        await transport.connect();
-        if (req.action === 'navigate') {
-          await transport.navigate(req.url);
-          return { ok: true, summary: `CDP navigated to ${req.url}.` };
-        }
-        if (req.action === 'screenshot') {
-          const shot = await transport.captureRedactedScreenshot();
-          return {
-            ok: true,
-            summary: `CDP captured redacted screenshot (${shot.maskedElementsCount} masked).`,
-            screenshot: {
-              mimeType: 'image/png',
-              imageBase64: shot.pngBase64,
-              alreadyMasked: shot.maskedElementsCount >= 0,
-            },
-          };
-        }
-        if (req.action === 'click' && req.selector) {
-          await transport.click({ url: req.url, selector: req.selector });
-          return { ok: true, summary: `CDP clicked ${req.selector}.` };
-        }
-        return { ok: false, summary: `CDP action '${req.action}' requires valid parameters or is unsupported by transport.` };
-      } catch (err) {
-        return { ok: false, summary: `CDP error: ${err instanceof Error ? err.message : String(err)}` };
-      } finally {
-        await transport.close().catch(() => undefined);
-      }
-    },
-  };
+  const check = checkCdpEndpointConfig(raw);
+  if (!check.ok) console.warn(`Browser controller: AGENT_OS_BROWSER_CDP_URL refused (${check.error}); browser actions will fail closed.`);
+  const navTimeout = Number(env.AGENT_OS_BROWSER_CDP_NAV_TIMEOUT_MS);
+  const masks = (env.AGENT_OS_BROWSER_MASK_SELECTORS ?? '')
+    .split(',')
+    .map((m) => m.trim())
+    .filter(Boolean);
+  return createCdpSessionBrowserDriver({
+    endpoint: raw,
+    ...(Number.isInteger(navTimeout) && navTimeout >= 250 && navTimeout <= 300_000 ? { navigationTimeoutMs: navTimeout } : {}),
+    ...(masks.length ? { extraMaskSelectors: masks } : {}),
+  });
 }
 
-/**
- * Opt-in Docker target backend from `AGENT_OS_CONTROLLER_DOCKER_ENABLED=1` and
- * `AGENT_OS_CONTROLLER_DOCKER_IMAGE`. Returns `undefined` when disabled/unconfigured so
- * `docker` sessions honestly refuse with `501 CONTROLLER_BACKEND_UNAVAILABLE` (zero host fallback).
- */
-export function createDockerBackendFromEnv(env: NodeJS.ProcessEnv = process.env): TargetBackendDriver | undefined {
-  if (env.AGENT_OS_CONTROLLER_DOCKER_ENABLED?.trim() !== '1') return undefined;
-  const image = env.AGENT_OS_CONTROLLER_DOCKER_IMAGE?.trim();
-  if (!image || /[\s;&|`$]/.test(image)) return undefined;
-  return {
-    terminalExecutor: (req) =>
-      new Promise<TerminalExecResult>((resolveExec) => {
-        const dockerArgs = [
-          'run', '--rm', '--network=none', '--read-only',
-          '--cap-drop=ALL', '--security-opt=no-new-privileges',
-          '-v', `${req.cwd}:/workspace:rw`, '-w', '/workspace',
-          image, req.command, ...req.args,
-        ];
-        const child = spawn('docker', dockerArgs, {
-          env: req.env,
-          shell: false,
-          windowsHide: true,
-          stdio: ['ignore', 'pipe', 'pipe'],
-        });
-        let stdout = '';
-        let stderr = '';
-        let settled = false;
-        const finish = (r: Omit<TerminalExecResult, 'stdout' | 'stderr'>) => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          resolveExec({ ...r, stdout, stderr });
-        };
-        const timer = setTimeout(() => {
-          child.kill('SIGKILL');
-          finish({ exitCode: null, signal: 'SIGKILL', exitStatus: 'timed_out', timedOut: true });
-        }, req.timeoutMs);
-        req.signal.addEventListener('abort', () => {
-          child.kill('SIGKILL');
-          finish({ exitCode: null, signal: 'SIGKILL', exitStatus: 'aborted', timedOut: false });
-        }, { once: true });
-        child.stdout?.on('data', (c: Buffer) => { if (stdout.length < MAX_CAPTURE_BYTES) stdout += c.toString('utf8'); });
-        child.stderr?.on('data', (c: Buffer) => { if (stderr.length < MAX_CAPTURE_BYTES) stderr += c.toString('utf8'); });
-        child.on('error', () => finish({ exitCode: null, signal: null, exitStatus: 'spawn_error', timedOut: false }));
-        child.on('exit', (code, signal) =>
-          finish({ exitCode: code, signal: signal ?? null, exitStatus: signal ? 'signalled' : 'exited', timedOut: false }),
-        );
-      }),
-  };
-}
+// Docker target backend: hardened `docker run` (see docker-target-backend.ts).
+export { createDockerBackendFromEnv, validateDockerImageRef, DOCKER_CONTAINER_WORKSPACE } from './docker-target-backend.js';
 
 /**
  * Opt-in OS Computer Controller driver (`AGENT_OS_COMPUTER_DRIVER`).
- * Returns `undefined` when disabled/unconfigured so `computer` sessions honestly refuse with
- * `501 COMPUTER_DRIVER_UNAVAILABLE` (zero host fallback).
+ *  - `native-os`: real per-platform bridge (X11 xdotool/xprop/AT-SPI, macOS JXA, Windows UIAutomation)
+ *    with an up-front capability probe; when a tool or OS permission is missing the manager refuses
+ *    `computer` sessions with `501 COMPUTER_DRIVER_UNAVAILABLE`.
+ *  - `mock-verified`: simulated test driver, ONLY with `AGENT_OS_CONTROLLER_ALLOW_MOCK_DRIVERS=1`;
+ *    its results are always reported `simulated` (never `ok`).
+ * Returns `undefined` when disabled/unconfigured so `computer` sessions honestly refuse with 501.
  */
 export function createComputerDriverFromEnv(env: NodeJS.ProcessEnv = process.env): ComputerDriver | undefined {
   const mode = env.AGENT_OS_COMPUTER_DRIVER?.trim().toLowerCase();
   if (!mode || mode === 'disabled' || mode === 'off') return undefined;
   if (mode === 'mock-verified') {
+    if (env.AGENT_OS_CONTROLLER_ALLOW_MOCK_DRIVERS?.trim() !== '1') {
+      console.warn('Computer controller: AGENT_OS_COMPUTER_DRIVER=mock-verified ignored (requires AGENT_OS_CONTROLLER_ALLOW_MOCK_DRIVERS=1, tests only).');
+      return undefined;
+    }
     return {
       kind: 'simulated',
       async run(req) {
         if (req.signal.aborted) return { ok: false, aborted: true, summary: 'Computer action aborted.' };
-        return { ok: true, summary: `mock-verified ${req.action} on ${req.targetApp}` };
+        return { ok: false, summary: `simulated ${req.action} on ${req.targetApp} (mock driver; nothing executed)` };
       },
     };
   }
   if (mode !== 'native-os') return undefined;
-  return {
-    kind: 'os',
-    async run(req) {
-      if (req.signal.aborted) return { ok: false, aborted: true, summary: 'Computer action aborted.' };
-      if (!req.targetApp || /[\0\r\n]/.test(req.targetApp)) {
-        return { ok: false, summary: 'Invalid target application name.' };
-      }
-      // Platform-specific accessibility inspection only — mutations fail closed unless driver returns verified success.
-      return {
-        ok: false,
-        summary: `native-os accessibility bridge configured for '${req.targetApp}', awaiting platform accessibility permission (${process.platform}).`,
-      };
-    },
-  };
+  return createNativeOsComputerDriver({ env });
 }
 
 export { CdpBrowserTransport };
@@ -1413,13 +1783,17 @@ export class UnifiedTargetControllerManager {
   private readonly getTrustedSignerKeys: () => string[];
   private readonly computerDriver?: ComputerDriver;
   private readonly browserDriver?: BrowserDriver;
-  private readonly terminalExecutor: TerminalExecutorFn;
+  private readonly terminalExecutor: TerminalExecutorFn | null;
+  private readonly terminalSandboxStatus: TerminalSandboxStatus;
+  private readonly getWorkspaceRoot?: () => string;
+  private readonly operatorProxyScopes: readonly string[];
   private readonly backends: Partial<Record<Exclude<TargetBackendKind, 'local-os-sandbox'>, TargetBackendDriver>>;
   private readonly terminalAllowlist: ReadonlySet<string>;
   private readonly trustedExecutables: readonly string[];
   private readonly killSwitch?: KillSwitchController;
   private readonly credentialBroker?: SandboxCredentialBroker & { endTurn?: (sessionIdOrToken: string) => boolean };
-  private readonly terminalProxyScope: { allowedHosts: string[]; allowedActions: string[] };
+  private readonly terminalProxyActions: string[];
+  private readonly allowPrivateProxyScopes: boolean;
   private readonly hostEnv: () => Record<string, string | undefined>;
   private readonly unsubscribeKillSwitch?: () => void;
   private readonly now: () => number;
@@ -1439,46 +1813,35 @@ export class UnifiedTargetControllerManager {
     this.getTrustedSignerKeys = options.getTrustedSignerKeys;
     this.computerDriver = options.computerDriver;
     this.browserDriver = options.browserDriver;
-    this.terminalExecutor = options.terminalExecutor ?? defaultTerminalExecutor;
+    this.terminalExecutor = options.terminalExecutor ?? null;
+    this.terminalSandboxStatus = options.terminalExecutor
+      ? { ...(options.terminalExecutor.sandboxStatus ?? { driver: 'custom', available: true, filesystemConfined: false, secretMasking: false, networkConfined: false, detail: 'Custom terminal executor.' }) }
+      : { ...(options.terminalSandboxStatus ?? { driver: 'unavailable', available: false, filesystemConfined: false, secretMasking: false, networkConfined: false, detail: 'No sandboxed terminal executor is configured.' }), available: false };
+    this.getWorkspaceRoot = options.getWorkspaceRoot;
     this.backends = { ...(options.backends ?? {}) };
     this.terminalAllowlist = new Set((options.terminalAllowlist ?? DEFAULT_TERMINAL_ALLOWLIST).map((b) => normalizeTerminalBinary(b)).filter(Boolean));
     this.trustedExecutables = options.trustedExecutables ?? [process.execPath];
     this.killSwitch = options.killSwitch;
     this.credentialBroker = options.credentialBroker;
-    const rawProxyScopes = options.proxyScopes ?? [];
-    for (const sc of rawProxyScopes) {
-      if (typeof sc !== 'string' || !sc.trim() || sc.trim() === '*' || sc.includes('*')) {
+    const allowPrivate = options.allowPrivateProxyScopes === true;
+    this.allowPrivateProxyScopes = allowPrivate;
+    const scopes: string[] = [];
+    for (const sc of options.proxyScopes ?? []) {
+      const n = normalizeProxyScope(sc, { allowPrivate });
+      if (!scopes.includes(n)) scopes.push(n);
+    }
+    this.operatorProxyScopes = scopes;
+    const actions = options.terminalProxyScope?.allowedActions ?? [CONTROLLER_TERMINAL_PROXY_ACTION];
+    for (const a of actions) {
+      if (typeof a !== 'string' || !a.trim() || a.includes('*')) {
         throw new TargetControllerError(
           CONTROLLER_INVALID_REQUEST_CODE,
-          `Invalid proxyScope '${String(sc).slice(0, 64)}': wildcard scopes are forbidden; defaults strictly to empty [].`,
+          `Invalid terminalProxyScope.allowedActions entry '${String(a).slice(0, 64)}': wildcard / empty actions are forbidden.`,
           400,
         );
       }
     }
-    const rawAllowedHosts = options.terminalProxyScope?.allowedHosts ?? [];
-    const rawAllowedActions = options.terminalProxyScope?.allowedActions ?? rawProxyScopes;
-    for (const h of rawAllowedHosts) {
-      if (typeof h === 'string' && h.includes('*')) {
-        throw new TargetControllerError(
-          CONTROLLER_INVALID_REQUEST_CODE,
-          `Invalid terminalProxyScope.allowedHosts entry '${h}': wildcard hosts are forbidden.`,
-          400,
-        );
-      }
-    }
-    for (const a of rawAllowedActions) {
-      if (typeof a === 'string' && a.includes('*')) {
-        throw new TargetControllerError(
-          CONTROLLER_INVALID_REQUEST_CODE,
-          `Invalid terminalProxyScope.allowedActions entry '${a}': wildcard actions are forbidden.`,
-          400,
-        );
-      }
-    }
-    this.terminalProxyScope = {
-      allowedHosts: [...rawAllowedHosts],
-      allowedActions: [...rawAllowedActions],
-    };
+    this.terminalProxyActions = [...actions];
     this.hostEnv = options.hostEnv ?? (() => process.env);
     this.now = options.now ?? (() => Date.now());
     this.maxAuditEntries = options.maxAuditEntries ?? DEFAULT_MAX_AUDIT_ENTRIES;
@@ -1507,6 +1870,7 @@ export class UnifiedTargetControllerManager {
   dispose(): void {
     this.unsubscribeKillSwitch?.();
     for (const s of this.sessions.values()) {
+      this.endDriverSessions(s);
       for (const entry of s.inFlight.values()) {
         if (!entry.interruptedBy) entry.interruptedBy = 'disconnect';
         try {
@@ -1560,9 +1924,15 @@ export class UnifiedTargetControllerManager {
           : targetBackend === 'local-os-sandbox'
             ? 'not_applicable'
             : 'unknown';
-      const audit = (Array.isArray(raw.audit) ? raw.audit : []).filter(
-        (s): s is StoredAuditStep => !!s && typeof (s as StoredAuditStep).id === 'string' && typeof (s as StoredAuditStep).expiresAt === 'string',
-      );
+      const audit = (Array.isArray(raw.audit) ? raw.audit : [])
+        .filter(
+          (s): s is StoredAuditStep => !!s && typeof (s as StoredAuditStep).id === 'string' && typeof (s as StoredAuditStep).expiresAt === 'string',
+        )
+        .map((step) => {
+          // Only the known marker survives a restart; anything else is dropped (never trusted).
+          const { noise, ...rest } = step;
+          return noise === 'unauthenticated' ? { ...rest, noise } : rest;
+        });
       const session: InternalTargetSession = {
         sessionId: raw.sessionId,
         controllers,
@@ -1571,6 +1941,11 @@ export class UnifiedTargetControllerManager {
         appAllowlist: Array.isArray(raw.appAllowlist) ? (raw.appAllowlist as unknown[]).filter((a): a is string => typeof a === 'string') : [],
         allowedOrigins,
         terminalRoot: typeof raw.terminalRoot === 'string' ? raw.terminalRoot : null,
+        terminalHostRoot: typeof raw.terminalHostRoot === 'string' ? raw.terminalHostRoot : null,
+        // Re-checked against the CURRENT operator allowlist: a narrowed allowlist narrows restored sessions.
+        proxyScopes: (Array.isArray(raw.proxyScopes) ? (raw.proxyScopes as unknown[]) : []).filter(
+          (o): o is string => typeof o === 'string' && this.operatorProxyScopes.includes(o),
+        ),
         status,
         connected: true,
         grantSeq: typeof raw.grantSeq === 'number' ? raw.grantSeq : 1,
@@ -1618,6 +1993,8 @@ export class UnifiedTargetControllerManager {
         appAllowlist: s.appAllowlist,
         allowedOrigins: s.allowedOrigins,
         terminalRoot: s.terminalRoot,
+        terminalHostRoot: s.terminalHostRoot,
+        proxyScopes: s.proxyScopes,
         status: s.status,
         grantSeq: s.grantSeq,
         optInScreenshots: s.optInScreenshots,
@@ -1704,9 +2081,41 @@ export class UnifiedTargetControllerManager {
     s.updatedAt = nowIso(this.now());
   }
 
+  /**
+   * Per-session token bucket for grant-less denied dispatches (anyone on loopback). When it is empty the request is answered 429
+   * WITHOUT an audit entry (counted, and the count is folded into the next audited denial), so a
+   * flood of refused posts costs neither audit space nor a state write per request.
+   */
+  private takeDeniedDispatchToken(s: InternalTargetSession): void {
+    const nowMs = this.now();
+    const b = s.deniedDispatchBucket ?? { tokens: DENIED_DISPATCH_BURST, atMs: nowMs };
+    b.tokens = Math.min(DENIED_DISPATCH_BURST, b.tokens + ((nowMs - b.atMs) / 1000) * DENIED_DISPATCH_REFILL_PER_SEC);
+    b.atMs = nowMs;
+    s.deniedDispatchBucket = b;
+    if (b.tokens < 1) {
+      s.suppressedDeniedDispatches = (s.suppressedDeniedDispatches ?? 0) + 1;
+      const retryAfterMs = Math.ceil(((1 - b.tokens) / DENIED_DISPATCH_REFILL_PER_SEC) * 1000);
+      throw new TargetControllerError(
+        CONTROLLER_DISPATCH_RATE_LIMITED_CODE,
+        'Too many refused controller dispatches for this session; retry shortly.',
+        429,
+        { retryAfterMs },
+      );
+    }
+    b.tokens -= 1;
+  }
+
+  /** `; N earlier refusals rate limited` once, then reset. */
+  private suppressedSuffix(s: InternalTargetSession): string {
+    const n = s.suppressedDeniedDispatches ?? 0;
+    if (n === 0) return '';
+    s.suppressedDeniedDispatches = 0;
+    return `; ${n} earlier refusal(s) rate limited (not individually audited)`;
+  }
+
   private pushAudit(
     s: InternalTargetSession,
-    entry: { controller: TargetControllerKind | 'system'; action: string; outcome: ControllerAuditOutcome; summary: string; inputSource?: ControllerInputSource; receiptDigest?: string; screenshotRef?: string },
+    entry: { controller: TargetControllerKind | 'system' | 'unknown'; action: string; outcome: ControllerAuditOutcome; summary: string; inputSource?: ControllerInputSource; receiptDigest?: string; screenshotRef?: string; noise?: 'unauthenticated' },
   ): StoredAuditStep {
     const nowMs = this.now();
     const step: StoredAuditStep = {
@@ -1720,9 +2129,10 @@ export class UnifiedTargetControllerManager {
       ...(entry.receiptDigest ? { receiptDigest: entry.receiptDigest } : {}),
       ...(entry.screenshotRef ? { screenshotRef: entry.screenshotRef } : {}),
       expiresAt: nowIso(nowMs + s.auditRetentionMs),
+      ...(entry.noise ? { noise: entry.noise } : {}),
     };
     s.audit.push(step);
-    if (s.audit.length > this.maxAuditEntries) s.audit.splice(0, s.audit.length - this.maxAuditEntries);
+    trimAuditRing(s.audit, this.maxAuditEntries);
     this.touch(s);
     return step;
   }
@@ -1779,6 +2189,21 @@ export class UnifiedTargetControllerManager {
     return n;
   }
 
+  /** Close session-owned driver resources (CDP target, OS helpers). Never throws, never blocks. */
+  private endDriverSessions(s: InternalTargetSession): void {
+    const backend = this.backendFor(s);
+    const browser = backend ? backend.browserDriver : this.browserDriver;
+    const computer = backend ? backend.computerDriver : this.computerDriver;
+    for (const d of [s.controllers.includes('browser') ? browser : undefined, s.controllers.includes('computer') ? computer : undefined]) {
+      if (!d?.endSession) continue;
+      try {
+        void Promise.resolve(d.endSession(s.sessionId)).catch(() => undefined);
+      } catch {
+        // ignore
+      }
+    }
+  }
+
   private backendFor(s: InternalTargetSession): TargetBackendDriver | null {
     if (s.targetBackend === 'local-os-sandbox') return null;
     return this.backends[s.targetBackend] ?? null;
@@ -1802,6 +2227,7 @@ export class UnifiedTargetControllerManager {
     appAllowlist?: unknown;
     allowedOrigins?: unknown;
     terminalRoot?: unknown;
+    proxyScopes?: unknown;
     optInScreenshots?: unknown;
     auditRetentionMs?: unknown;
   }): { session: TargetSessionView; grantId: string } {
@@ -1849,28 +2275,46 @@ export class UnifiedTargetControllerManager {
         501,
       );
     }
+    const backendDriver = local ? null : this.backends[targetBackend as Exclude<TargetBackendKind, 'local-os-sandbox'>] ?? null;
+    const hostMount = backendDriver?.hostWorkspaceMount ?? null;
     let terminalRoot: string | null = null;
+    let terminalHostRoot: string | null = null;
     if (input.terminalRoot !== undefined && input.terminalRoot !== null) {
       if (!controllers.includes('terminal')) invalid('terminalRoot is only valid with the terminal controller.');
       if (typeof input.terminalRoot !== 'string' || !input.terminalRoot.trim()) invalid('terminalRoot must be a non-empty path.');
       const rawRoot = (input.terminalRoot as string).trim();
-      if (local) {
-        if (!isAbsolute(rawRoot)) invalid('terminalRoot must be an absolute path.');
-        let real: string;
-        try {
-          real = realpathSync.native(rawRoot);
-        } catch {
-          invalid('terminalRoot does not exist.');
+      if (local || hostMount) {
+        // Host directory: the local sandbox root, or the directory a backend bind-mounts.
+        const real = this.validateHostTerminalRoot(rawRoot);
+        if (local) {
+          terminalRoot = real;
+        } else {
+          terminalHostRoot = real;
+          terminalRoot = posixPath.normalize(hostMount!.containerRoot);
         }
-        if (!statSync(real).isDirectory()) invalid('terminalRoot must be a directory.');
-        if (real === parsePath(real).root) invalid('terminalRoot must not be a filesystem root.');
-        terminalRoot = real;
       } else {
         if (!posixPath.isAbsolute(rawRoot)) invalid('terminalRoot must be an absolute path inside the backend.');
         terminalRoot = posixPath.normalize(rawRoot);
       }
     } else if (controllers.includes('terminal')) {
       invalid('The terminal controller requires a terminalRoot.');
+    }
+
+    let proxyScopes: string[] = [];
+    if (input.proxyScopes !== undefined && input.proxyScopes !== null) {
+      if (!Array.isArray(input.proxyScopes)) invalid('proxyScopes must be an array of https origins.');
+      if ((input.proxyScopes as unknown[]).length > 32) invalid('proxyScopes supports at most 32 entries.');
+      for (const raw of input.proxyScopes as unknown[]) {
+        const n = normalizeProxyScope(raw, { allowPrivate: this.allowPrivateProxyScopes });
+        if (!this.operatorProxyScopes.includes(n)) {
+          invalid(`proxyScope '${n}' is not in the operator allowlist (AGENT_OS_CONTROLLER_PROXY_SCOPES).`);
+        }
+        if (!proxyScopes.includes(n)) proxyScopes.push(n);
+      }
+      if (proxyScopes.length > 0 && !controllers.includes('terminal')) invalid('proxyScopes are only valid with the terminal controller.');
+      if (proxyScopes.length > 0 && !local && !backendDriver?.supportsProxyScopes) {
+        invalid(`Backend '${targetBackend}' cannot carry the credential proxy; proxyScopes are not supported there.`);
+      }
     }
 
     // Capability checks AFTER validation: never fall back to the host.
@@ -1889,10 +2333,20 @@ export class UnifiedTargetControllerManager {
       if (controllers.includes('computer') && !backend.computerDriver) {
         throw new TargetControllerError(COMPUTER_DRIVER_UNAVAILABLE_CODE, `Backend '${targetBackend}' has no computer driver.`, 501);
       }
+      if (controllers.includes('computer')) assertComputerDriverAvailable(backend.computerDriver!);
     } else if (controllers.includes('computer') && !this.computerDriver) {
       throw new TargetControllerError(
         COMPUTER_DRIVER_UNAVAILABLE_CODE,
         'No OS accessibility driver is configured for the computer controller.',
+        501,
+      );
+    } else if (controllers.includes('computer')) {
+      assertComputerDriverAvailable(this.computerDriver!);
+    }
+    if (local && controllers.includes('terminal') && !this.terminalExecutor) {
+      throw new TargetControllerError(
+        TERMINAL_SANDBOX_UNAVAILABLE_CODE,
+        `No OS sandbox is available for local terminal commands; refusing to run on the host unsandboxed (${this.terminalSandboxStatus.detail})`,
         501,
       );
     }
@@ -1908,6 +2362,8 @@ export class UnifiedTargetControllerManager {
       appAllowlist,
       allowedOrigins,
       terminalRoot,
+      terminalHostRoot,
+      proxyScopes,
       status: 'active',
       connected: true,
       grantSeq: 1,
@@ -1940,6 +2396,185 @@ export class UnifiedTargetControllerManager {
     return { session: this.toView(session), grantId };
   }
 
+  /** What local terminal commands run inside (Panel status; never claims more than is enforced). */
+  getTerminalSandboxStatus(): TerminalSandboxStatus {
+    return { ...this.terminalSandboxStatus };
+  }
+
+  /** True when a non-host backend of this kind is configured (unconfigured ones refuse with 501). */
+  hasBackend(kind: Exclude<TargetBackendKind, 'local-os-sandbox'>): boolean {
+    return Boolean(this.backends[kind]);
+  }
+
+  /** Operator proxy-scope allowlist (normalised origins). */
+  getOperatorProxyScopes(): string[] {
+    return [...this.operatorProxyScopes];
+  }
+
+  // ----- capabilities ----------------------------------------------------------
+
+  /**
+   * Re-run driver probes whose cached result is missing or stale, bounded by `timeoutMs` (a probe
+   * that does not answer in time leaves the driver `probing`, which is reported as unavailable).
+   */
+  async refreshCapabilityProbes(options: { timeoutMs?: number; maxAgeMs?: number } = {}): Promise<void> {
+    const timeoutMs = options.timeoutMs ?? 3_000;
+    const maxAgeMs = options.maxAgeMs ?? 30_000;
+    const nowMs = this.now();
+    const stale = (av: { state: string; probedAt?: string } | undefined): boolean =>
+      !av || av.state === 'probing' || !av.probedAt || nowMs - Date.parse(av.probedAt) > maxAgeMs;
+    const probes: Array<Promise<unknown>> = [];
+    const drivers: Array<BrowserDriver | ComputerDriver | undefined> = [this.browserDriver, this.computerDriver];
+    for (const b of Object.values(this.backends)) drivers.push(b?.browserDriver, b?.computerDriver);
+    for (const d of new Set(drivers)) {
+      if (!d?.probe) continue;
+      if (!stale(d.availability?.())) continue;
+      probes.push(Promise.resolve().then(() => d.probe!()).catch(() => undefined));
+    }
+    if (probes.length === 0) return;
+    await withTimeout(Promise.all(probes), timeoutMs);
+  }
+
+  /** Capability descriptor for every target backend (what the launcher shows before a session exists). */
+  describeCapabilities(): ControllerCapabilityDescriptor {
+    return {
+      schema: CONTROLLER_CAPABILITIES_SCHEMA,
+      generatedAt: nowIso(this.now()),
+      backends: TARGET_BACKEND_KINDS.map((b) => this.describeBackend(b)),
+    };
+  }
+
+  /** Capability descriptor for one session: its backend, restricted to the controllers it enabled. */
+  describeSessionCapabilities(sessionId: string): SessionCapabilityDescriptor {
+    const s = this.requireSession(sessionId);
+    const backend = this.describeBackend(s.targetBackend);
+    return {
+      schema: CONTROLLER_CAPABILITIES_SCHEMA,
+      sessionId: s.sessionId,
+      targetBackend: s.targetBackend,
+      generatedAt: nowIso(this.now()),
+      controllers: backend.controllers.filter((c) => s.controllers.includes(c.controller)),
+    };
+  }
+
+  private describeBackend(targetBackend: TargetBackendKind): BackendCapabilityDescriptor {
+    if (targetBackend !== 'local-os-sandbox' && !this.backends[targetBackend]) {
+      const reason =
+        targetBackend === 'docker'
+          ? "Target backend 'docker' is not configured on this Panel (AGENT_OS_CONTROLLER_DOCKER_ENABLED=1 and a digest-pinned AGENT_OS_CONTROLLER_DOCKER_IMAGE); sessions are refused with 501."
+          : "Target backend 'noca-openshell' is not configured on this Panel (AGENT_OS_CONTROLLER_NOCA_ENDPOINT); sessions are refused with 501.";
+      return {
+        targetBackend,
+        configured: false,
+        reason,
+        controllers: TARGET_CONTROLLER_KINDS.map((c) => capabilityOf(c, 'unavailable', 'none', reason, [])),
+      };
+    }
+    const backend = targetBackend === 'local-os-sandbox' ? null : this.backends[targetBackend]!;
+    return {
+      targetBackend,
+      configured: true,
+      reason: null,
+      controllers: [
+        this.describeComputer(backend, targetBackend),
+        this.describeBrowser(backend),
+        this.describeTerminal(backend, targetBackend),
+      ],
+    };
+  }
+
+  private describeComputer(backend: TargetBackendDriver | null, targetBackend: TargetBackendKind): ControllerCapability {
+    const driver = backend ? backend.computerDriver : this.computerDriver;
+    if (!driver) {
+      const reason = backend
+        ? `Backend '${targetBackend}' has no computer driver; computer sessions are refused with 501.`
+        : 'No OS accessibility driver is configured (AGENT_OS_COMPUTER_DRIVER=native-os); computer sessions are refused with 501.';
+      return capabilityOf('computer', 'unavailable', 'none', reason, []);
+    }
+    if (driver.kind === 'simulated') {
+      return capabilityOf('computer', 'simulated', 'simulated', 'Simulated test driver: nothing is executed and every result is reported as simulated.', COMPUTER_ACTION_KINDS);
+    }
+    const av = driver.availability?.();
+    const name = `native-os${av?.backend ? `/${av.backend}` : ''}`;
+    if (av && !av.available) {
+      return capabilityOf('computer', 'unavailable', name, `OS computer driver unavailable on this host: ${av.reason}`, []);
+    }
+    const support = driver.actionSupport?.();
+    return capabilityOf('computer', 'live', name, support?.note ?? null, support ? support.supported : COMPUTER_ACTION_KINDS, support?.unsupported);
+  }
+
+  private describeBrowser(backend: TargetBackendDriver | null): ControllerCapability {
+    const driver = backend ? backend.browserDriver : this.browserDriver;
+    if (!driver) {
+      return capabilityOf(
+        'browser',
+        'recording-only',
+        'none',
+        'No browser (CDP) transport is attached: actions are recorded as Teach-a-Skill steps and nothing is executed.',
+        ['navigate', 'click', 'type', 'select', 'assert'],
+        { screenshot: 'No browser is attached, so there is nothing to capture (recording only).' },
+      );
+    }
+    if (driver.kind === 'simulated') {
+      return capabilityOf('browser', 'simulated', 'simulated', 'Simulated test driver: nothing is executed and every result is reported as simulated.', BROWSER_ACTION_KINDS);
+    }
+    const av = driver.availability?.();
+    if (av && !av.available) {
+      return capabilityOf('browser', 'unavailable', driver.kind, `CDP browser unavailable: ${av.reason}`, []);
+    }
+    const support = driver.actionSupport?.();
+    return capabilityOf('browser', 'live', driver.kind, support?.note ?? null, support ? support.supported : BROWSER_ACTION_KINDS, support?.unsupported);
+  }
+
+  private describeTerminal(backend: TargetBackendDriver | null, targetBackend: TargetBackendKind): ControllerCapability {
+    if (backend) {
+      if (!backend.terminalExecutor) {
+        return capabilityOf('terminal', 'unavailable', 'none', `Backend '${targetBackend}' has no terminal executor; terminal sessions are refused with 501.`, []);
+      }
+      return capabilityOf('terminal', 'live', targetBackend, `Commands run inside the '${targetBackend}' backend, never on the host.`, TERMINAL_ACTION_KINDS);
+    }
+    const st = this.terminalSandboxStatus;
+    if (!this.terminalExecutor) {
+      return capabilityOf('terminal', 'unavailable', st.driver, `No OS sandbox is available for local terminal commands: ${st.detail}`, []);
+    }
+    return capabilityOf(
+      'terminal',
+      'live',
+      st.driver,
+      st.driver === 'unsandboxed-host' ? `UNSANDBOXED host execution (explicit opt-in): ${st.detail}` : st.detail || null,
+      TERMINAL_ACTION_KINDS,
+    );
+  }
+
+  /**
+   * A host directory a terminal may use: absolute, existing, a directory (realpath), not a
+   * filesystem root, not the home directory or any ancestor of it, and inside the active
+   * workspace when one is configured.
+   */
+  private validateHostTerminalRoot(rawRoot: string): string {
+    if (!isAbsolute(rawRoot)) invalid('terminalRoot must be an absolute path.');
+    let real: string;
+    try {
+      real = realpathSync.native(rawRoot);
+    } catch {
+      invalid('terminalRoot does not exist.');
+    }
+    if (!statSync(real).isDirectory()) invalid('terminalRoot must be a directory.');
+    if (real === parsePath(real).root) invalid('terminalRoot must not be a filesystem root.');
+    const home = realpathNearest(homedir());
+    if (isPathInside(real, home)) invalid('terminalRoot must not be the home directory or an ancestor of it.');
+    if (this.getWorkspaceRoot) {
+      let ws: string;
+      try {
+        ws = realpathSync.native(this.getWorkspaceRoot());
+      } catch {
+        invalid('The active workspace directory is not available.');
+      }
+      if (!isPathInside(ws, real)) invalid('terminalRoot must resolve inside the active workspace.');
+    }
+    return real;
+  }
+
   getSession(sessionId: string): TargetSessionView {
     return this.toView(this.requireSession(sessionId));
   }
@@ -1950,6 +2585,8 @@ export class UnifiedTargetControllerManager {
       ...this.toView(s),
       grantSeq: s.grantSeq,
       terminalRoot: s.terminalRoot,
+      terminalHostRoot: s.terminalHostRoot,
+      proxyScopes: [...s.proxyScopes],
       optInScreenshots: s.optInScreenshots,
       auditRetentionMs: s.auditRetentionMs,
       takeoverLatencyMs: s.takeoverLatencyMs,
@@ -1980,6 +2617,9 @@ export class UnifiedTargetControllerManager {
       throw new TargetControllerError(COMPUTER_APP_NOT_ALLOWLISTED_CODE, 'appAllowlist cannot be empty while the computer controller is enabled.', 400);
     }
     if (s.controllers.includes('browser') && nextOrigins.length === 0) invalid('allowedOrigins cannot be empty while the browser controller is enabled.');
+    // A no-op update (same entries) changes nothing: no audit entry, no cancelled confirmations, no
+    // persistence write. Otherwise a factor-less caller could flood the audit ring with no-ops.
+    if (sameEntries(nextApps, s.appAllowlist) && sameEntries(nextOrigins, s.allowedOrigins)) return this.toView(s);
     s.appAllowlist = nextApps;
     s.allowedOrigins = nextOrigins;
     if (s.browserSession) {
@@ -2089,13 +2729,15 @@ export class UnifiedTargetControllerManager {
       normUrl = parsed.toString();
       if ((action === 'click' || action === 'type' || action === 'select') && !selector) invalid(`selector is required for browser.${action}.`);
       if ((action === 'type' || action === 'select') && text === null) invalid(`text (value) is required for browser.${action}.`);
-      if (action !== 'type' && action !== 'select' && text !== null) invalid(`text is not valid for browser.${action}.`);
+      // browser.assert takes an optional expected text (substring of the element's / page's text).
+      if (action !== 'type' && action !== 'select' && action !== 'assert' && text !== null) invalid(`text is not valid for browser.${action}.`);
+      if (action === 'assert' && text === '') invalid('text for browser.assert must not be empty (omit it to assert only the URL / selector).');
       mutating = BROWSER_MUTATING.has(action);
       if ((action === 'click' || action === 'select') && (isDestructiveLabel(selector) || (action === 'select' && isDestructiveLabel(text)))) {
         receiptReasons.push('target element / option is destructive/irreversible/financial');
       }
       if (action === 'type' && text !== null && /[\r\n]/.test(text)) receiptReasons.push('typed text contains Enter (form submit)');
-      summary = `browser.${action} ${parsed.origin}${parsed.pathname}${selector ? ` selector ${selector}` : ''}${action === 'type' && text !== null ? ` (${text.length} chars typed)` : ''}`;
+      summary = `browser.${action} ${parsed.origin}${parsed.pathname}${selector ? ` selector ${selector}` : ''}${action === 'type' && text !== null ? ` (${text.length} chars typed)` : ''}${action === 'assert' && text !== null ? ` (expects ${text.length} chars of text)` : ''}`;
     } else {
       foreign('target', targetRaw);
       foreign('url', url);
@@ -2358,12 +3000,17 @@ export class UnifiedTargetControllerManager {
     }
     const grantOk = typeof input.grantId === 'string' && s.activeGrantId !== null && safeEqual(input.grantId, s.activeGrantId);
     if (!grantOk) {
+      // Anyone on loopback can post here: the refusal is audited only within the per-session denied
+      // bucket, as `unauthenticated` noise (its own bounded share, evicted first), and NEVER as a
+      // `system` lifecycle entry.
+      this.takeDeniedDispatchToken(s);
       const revoked = typeof input.grantId === 'string' && s.recentlyRevokedGrantIds.includes(input.grantId);
       this.pushAudit(s, {
-        controller: typeof input.controller === 'string' && TARGET_CONTROLLER_KINDS.includes(input.controller as TargetControllerKind) ? (input.controller as TargetControllerKind) : 'system',
+        controller: auditControllerOf(input.controller),
         action: typeof input.action === 'string' ? input.action.slice(0, 32) : 'unknown',
         outcome: 'denied',
-        summary: `${CONTROLLER_GRANT_REVOKED_CODE}: ${revoked ? 'revoked grant' : 'missing or unknown grant'}`,
+        summary: `${CONTROLLER_GRANT_REVOKED_CODE}: ${revoked ? 'revoked grant' : 'missing or unknown grant'}${this.suppressedSuffix(s)}`,
+        noise: 'unauthenticated',
       });
       this.persistState();
       throw new TargetControllerError(CONTROLLER_GRANT_REVOKED_CODE, 'An active, server-issued grant is required for controller dispatch.', 403);
@@ -2412,14 +3059,21 @@ export class UnifiedTargetControllerManager {
       }
       // Local terminal: build + verify the zero-credential child env (and issue the per-action proxy
       // token) LAST, so refused actions never mint tokens. A leak refuses the spawn (403).
-      if (a.controller === 'terminal' && !this.backendFor(s)) terminalEnv = this.prepareTerminalEnv(s);
+      if (a.controller === 'terminal' && (!this.backendFor(s) || this.backendFor(s)?.runsLocalProcess)) terminalEnv = this.prepareTerminalEnv(s);
     } catch (err) {
       const e = err instanceof TargetControllerError ? err : new TargetControllerError(CONTROLLER_INVALID_REQUEST_CODE, err instanceof Error ? err.message : String(err), 400);
+      const pendingConfirmation = e.code === CONTROLLER_LITE_APPROVAL_REQUIRED_CODE;
+      // Grant-bearing refusals (policy denials, Lite confirmations) come from the session's own agent:
+      // they are not rate limited (the agent must see the real refusal code) and are held to the
+      // grant-bearing `denied` share of the ring, so they can never evict lifecycle entries or steps.
+      const controller = a?.controller ?? auditControllerOf(typeof input.controller === 'string' ? input.controller.toLowerCase() : input.controller);
       this.pushAudit(s, {
-        controller: a?.controller ?? (TARGET_CONTROLLER_KINDS.includes(String(input.controller).toLowerCase() as TargetControllerKind) ? (String(input.controller).toLowerCase() as TargetControllerKind) : 'system'),
+        controller,
         action: a?.action ?? String(input.action ?? '').slice(0, 32),
-        outcome: e.code === CONTROLLER_LITE_APPROVAL_REQUIRED_CODE ? 'confirmation_required' : 'denied',
-        summary: `${e.code}: ${a ? a.actionSummary : e.message}`,
+        outcome: pendingConfirmation ? 'confirmation_required' : 'denied',
+        summary: `${e.code}: ${a ? a.actionSummary : e.message}${pendingConfirmation ? '' : this.suppressedSuffix(s)}`,
+        // A request that named no valid controller is noise, never a lifecycle entry.
+        ...(controller === 'unknown' ? { noise: 'unauthenticated' as const } : {}),
       });
       this.persistState();
       throw e;
@@ -2465,6 +3119,7 @@ export class UnifiedTargetControllerManager {
           ...(a.selector !== null ? { selector: a.selector } : {}),
           ...(a.text !== null ? { text: a.text } : {}),
           ...(a.shortcut !== null ? { shortcut: a.shortcut } : {}),
+          appAllowlist: [...s.appAllowlist],
           signal: entry.abort.signal,
         });
         driverAborted = r.aborted === true;
@@ -2499,6 +3154,7 @@ export class UnifiedTargetControllerManager {
             url: a.url!,
             ...(a.selector !== null ? { selector: a.selector } : {}),
             ...(a.text !== null ? { text: a.text } : {}),
+            allowedOrigins: [...s.allowedOrigins],
             signal: entry.abort.signal,
           });
           driverAborted = r.aborted === true;
@@ -2523,6 +3179,13 @@ export class UnifiedTargetControllerManager {
             env: terminalEnv ? terminalEnv.env : this.buildTerminalChildEnv(),
             timeoutMs: a.timeoutMs,
             signal: entry.abort.signal,
+            ...(s.terminalRoot ? { root: s.terminalRoot } : {}),
+            ...(s.terminalHostRoot ? { hostRoot: s.terminalHostRoot } : {}),
+            network: {
+              mode: s.proxyScopes.length > 0 ? 'proxy-socket-only' : 'isolated',
+              ...(terminalEnv?.proxySocketPath ? { proxySocketPath: terminalEnv.proxySocketPath } : {}),
+              ...(terminalEnv?.proxyUrl ? { proxyUrl: terminalEnv.proxyUrl } : {}),
+            },
           });
         } finally {
           // The per-action token dies the moment the command settles (exit, timeout, kill, error).
@@ -2533,6 +3196,12 @@ export class UnifiedTargetControllerManager {
           r = { ...r, stdout: scrubToken(r.stdout, tok, this.credentialBroker), stderr: scrubToken(r.stderr, tok, this.credentialBroker) };
         }
         terminalExit = r.exitStatus;
+        if (r.backendPaused && s.status === 'active') {
+          // The remote target paused itself (connectivity / transport policy): pause the session
+          // too. Only an explicit hand back (fresh grant, `onFreshGrant`) resumes it.
+          this.reportDisconnect(s.sessionId);
+          this.reportReconnect(s.sessionId);
+        }
         const outcome: ControllerActionOutcome =
           r.exitStatus === 'exited'
             ? r.exitCode === 0
@@ -2648,8 +3317,9 @@ export class UnifiedTargetControllerManager {
           principalId: 'agent-os-local-operator',
           agentId: s.sessionId,
           target: `controller-session:${s.sessionId}`,
-          allowedHosts: [...this.terminalProxyScope.allowedHosts],
-          allowedActions: [...this.terminalProxyScope.allowedActions],
+          // Scopes are HOSTS for the proxy; with no scopes the token authorises nothing.
+          allowedHosts: s.proxyScopes.map((o) => proxyScopeHost(o)),
+          allowedActions: s.proxyScopes.length > 0 ? [...this.terminalProxyActions] : [],
           ttlMs: 15 * 60 * 1000,
         });
       } catch (err) {
@@ -2669,7 +3339,13 @@ export class UnifiedTargetControllerManager {
     const leaks: SandboxEnvLeak[] = inspection.clean && built.verification.clean ? [] : [...inspection.leaks, ...built.verification.leaks];
     const leakNames = [...new Set(leaks.map((l) => l.name))];
     broker?.recordSandboxEnvVerification({ verifiedAt: new Date(this.now()).toISOString(), leakCount: leakNames.length, source: CONTROLLER_TERMINAL_ENV_SOURCE });
-    const prepared: PreparedTerminalEnv = { env: built.env, token: issued?.token ?? null, tokenSessionId: issued?.sessionId ?? null };
+    const prepared: PreparedTerminalEnv = {
+      env: built.env,
+      token: issued?.token ?? null,
+      tokenSessionId: issued?.sessionId ?? null,
+      proxyUrl: issued?.proxyUrl ?? null,
+      proxySocketPath: issued?.proxySocketPath ?? null,
+    };
     if (leakNames.length > 0) {
       this.endTerminalToken(prepared);
       throw new TargetControllerError(
@@ -2780,6 +3456,11 @@ export class UnifiedTargetControllerManager {
     s.remoteAcknowledged = 'not_applicable';
     this.invalidatePending(s);
     if (s.browserSession && s.browserSession.getMode() === 'human_takeover') s.browserSession.handBackToAgent(options.operatorId ?? 'operator');
+    try {
+      this.backendFor(s)?.onFreshGrant?.(s.sessionId);
+    } catch {
+      // A backend that cannot resume reports failures on the next action.
+    }
     this.pushAudit(s, { controller: 'system', action: 'handback', outcome: 'handback', summary: `fresh grant issued (epoch ${s.grantSeq})` });
     this.persistState();
     return { session: this.toView(s), grantId };
@@ -2808,6 +3489,7 @@ export class UnifiedTargetControllerManager {
     this.interruptInFlight(s, 'kill');
     s.lastInFlightOutcomes = inFlight.map((i) => ({ actionId: i.actionId, outcome: 'unknown' as InFlightKillOutcome }));
     s.browserSession?.close();
+    this.endDriverSessions(s);
     const localSuspendedAt = nowIso(this.now());
     s.localSuspendedAt = localSuspendedAt;
     s.ackEpoch += 1;
@@ -2886,7 +3568,7 @@ export class UnifiedTargetControllerManager {
     if (!Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 200) invalid('page_size must be an integer between 1 and 200.');
     const start = (page - 1) * pageSize;
     return {
-      data: s.audit.slice(start, start + pageSize).map(({ expiresAt: _e, ...step }) => ({ ...step })),
+      data: s.audit.slice(start, start + pageSize).map(({ expiresAt: _e, noise: _n, ...step }) => ({ ...step })),
       total: s.audit.length,
       page,
       page_size: pageSize,

@@ -543,6 +543,8 @@ async function main(): Promise<void> {
 
     let stderrBuf = '';
     child.stderr?.on('data', (d) => { stderrBuf += d.toString(); });
+    let stdoutBuf = '';
+    child.stdout?.on('data', (d) => { stdoutBuf += d.toString(); });
 
     try {
       // Wait for AGENT_OS_READY payload (emitted only after HTTP server is bound)
@@ -569,6 +571,26 @@ async function main(): Promise<void> {
       });
 
       const base = `http://127.0.0.1:${boundPanelPort}`;
+
+      // Pair as the human operator would (one-time code printed in the terminal). Approval decisions
+      // sign a DecisionReceipt: loopback alone is not the owner, so they need this paired factor.
+      const pairDeadline = Date.now() + 20_000;
+      let operatorSession = '';
+      while (!operatorSession && Date.now() < pairDeadline) {
+        const code = /\/workbench\/pair#code=([A-Za-z0-9_~.-]+)/.exec(stdoutBuf)?.[1];
+        if (code) {
+          const pr = await fetch(`${base}/api/workbench/operator/pair`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Origin: base },
+            body: JSON.stringify({ code }),
+          });
+          const pj = (await pr.json().catch(() => ({}))) as { operatorSession?: string };
+          if (pr.status === 200 && typeof pj.operatorSession === 'string') operatorSession = pj.operatorSession;
+        }
+        if (!operatorSession) await new Promise((r) => setTimeout(r, 200));
+      }
+      assert.ok(operatorSession, 'the Panel prints a pairing code the operator can redeem');
+      const operatorHeaders = { 'Content-Type': 'application/json', Origin: base, 'X-Agent-OS-Operator-Session': operatorSession };
 
       // 1) Create two requests with structured terms + mandate_ref
       const create1 = await fetch(`${base}/api/v1/agent-lobby/lobbies/local/requests`, {
@@ -621,10 +643,26 @@ async function main(): Promise<void> {
       });
       assert.equal(csrfRes.status, 403);
 
+      // 2b) A same-user agent (loopback, forged same-origin Origin, no operator session) cannot decide.
+      const agentRes = await fetch(`${base}/api/v1/agent-lobby/lobbies/local/requests/${r1.request_id}/decide`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: base },
+        body: JSON.stringify({ decision: 'approved', expected_terms_digest: r1.terms_digest }),
+      });
+      assert.equal(agentRes.status, 403);
+      assert.equal(((await agentRes.json()) as { code?: string }).code, 'CONTROLLER_OPERATOR_TOKEN_REQUIRED');
+      const agentUnified = await fetch(`${base}/api/approvals/unified/decide`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: base },
+        body: JSON.stringify({ source: 'lobby', sourceId: r2.request_id, decision: 'approved', expected_terms_digest: r2.terms_digest }),
+      });
+      assert.equal(agentUnified.status, 403);
+      assert.equal(signer.received.length, 0, 'no receipt is signed for an agent-originated decision');
+
       // 3) Stale terms_digest returns 409 Conflict
       const staleRes = await fetch(`${base}/api/v1/agent-lobby/lobbies/local/requests/${r1.request_id}/decide`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: operatorHeaders,
         body: JSON.stringify({ decision: 'approved', expected_terms_digest: r2.terms_digest }),
       });
       assert.equal(staleRes.status, 409);
@@ -632,7 +670,7 @@ async function main(): Promise<void> {
       // 4) Decide r1 via Requests card endpoint -> signed receipt returned & persisted
       const decide1 = await fetch(`${base}/api/v1/agent-lobby/lobbies/local/requests/${r1.request_id}/decide`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: operatorHeaders,
         body: JSON.stringify({ decision: 'approved', expected_terms_digest: r1.terms_digest, decision_notes: 'Approved refundable' }),
       });
       assert.equal(decide1.status, 200);
@@ -649,7 +687,7 @@ async function main(): Promise<void> {
       // 5) Decide r2 via Unified Approvals Inbox -> ALSO invokes the same hook & signs receipt
       const decide2 = await fetch(`${base}/api/approvals/unified/decide`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: operatorHeaders,
         body: JSON.stringify({
           source: 'lobby',
           sourceId: r2.request_id,

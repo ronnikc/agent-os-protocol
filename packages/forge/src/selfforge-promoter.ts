@@ -44,6 +44,7 @@ import {
   isEvalReportId,
   isSha256Hex,
   runSelfForgeEvaluation,
+  selfForgeEndpointIdentityTerms,
   verifyFrozenSelfForgeSuite,
   writeFileAtomicSync,
   type SelfForgeAbEvalRunner,
@@ -53,6 +54,8 @@ import {
   type SelfForgeGateVerdict,
   type SelfForgeQualificationReportLike,
   type SelfForgeSuiteDefinition,
+  type SelfForgeEndpointIdentityTerms,
+  type SelfForgeEndpointPolicy,
 } from './selfforge-evaluator.js';
 
 export const NO_TRUSTED_SIGNERS_CONFIGURED_CODE = 'NO_TRUSTED_SIGNERS_CONFIGURED' as const;
@@ -73,7 +76,7 @@ export const FORGE_INVALID_DIGEST_CODE = 'FORGE_INVALID_DIGEST' as const;
 export const FORGE_STATE_CONFLICT_CODE = 'FORGE_STATE_CONFLICT' as const;
 
 export const SELFFORGE_STATE_SCHEMA = 'agent-os.forge.selfforge-state.v2' as const;
-export const SELFFORGE_TERMS_DOMAIN = 'agent-os-forge-selfforge-terms/v2' as const;
+export const SELFFORGE_TERMS_DOMAIN = 'agent-os-forge-selfforge-terms/v3' as const;
 
 const GENERATION_ID_RE = /^gen_\d+_[a-f0-9]{8}$/;
 const RECEIPT_FUTURE_SKEW_MS = 5 * 60_000;
@@ -108,6 +111,8 @@ export interface ForgeModelGeneration {
   authorization: ForgeGenerationAuthorization;
   reviewStatus: 'ok' | 'review_required';
   reviewReasons: string[];
+  /** Endpoint identity the promotion was evaluated and approved under (promotions only). */
+  endpointIdentity?: SelfForgeEndpointIdentityTerms;
 }
 
 export interface SelfForgeActivationEvent {
@@ -157,10 +162,15 @@ export interface SelfForgeApprovalTerms {
   reportDigest: string | null;
   approveTokenizerChange: boolean;
   approveTemplateChange: boolean;
+  /**
+   * Endpoint identity of the evaluation (candidate/baseline kind + policy in force). `null` for a
+   * baseline freeze; a rollback carries the target generation's recorded identity.
+   */
+  endpointIdentity: SelfForgeEndpointIdentityTerms | null;
 }
 
 export function computeSelfForgeTermsDigest(terms: SelfForgeApprovalTerms): string {
-  return sha256Hex(`agent-os-forge-selfforge-terms-v2:${canonicalDecisionJson(terms)}`);
+  return sha256Hex(`agent-os-forge-selfforge-terms-v3:${canonicalDecisionJson(terms)}`);
 }
 
 export interface SelfForgeActivationResult {
@@ -199,6 +209,8 @@ export interface SelfForgeEvaluateCandidateInput {
   runAbEvalSuite: SelfForgeAbEvalRunner;
   /** Identity attestation for the evaluated candidate/baseline endpoint (defaults to `'operator_attested'`). */
   endpointIdentity?: import('./selfforge-evaluator.js').SelfForgeEndpointIdentity;
+  /** Re-proves verified endpoint identities after the suite, before the report is sealed. */
+  reverifyEndpointIdentity?: () => Promise<void>;
   caseTimeoutMs?: number;
 }
 
@@ -232,6 +244,11 @@ export interface SelfForgePromoterOptions {
   reportStore?: SelfForgeReportStore;
   /** Reject receipts whose `decided_at` is older than this (the receipt format has no expiry field). */
   maxReceiptAgeMs?: number;
+  /**
+   * Endpoint identity policy for promotion. Default `verified_required`: only reports whose candidate
+   * and baseline endpoints were verified Panel-managed servers can be promoted.
+   */
+  endpointPolicy?: SelfForgeEndpointPolicy;
   now?: () => Date;
   logger?: (message: string) => void;
   /** Atomic writer (injectable for fault tests). Defaults to temp + fsync + rename, mode 0600. */
@@ -261,6 +278,14 @@ const isNullableStr = (v: unknown): v is string | null => v === null || typeof v
 const isNonNegInt = (v: unknown): v is number => Number.isInteger(v) && (v as number) >= 0;
 const ACTIONS = new Set<string>(['promote', 'rollback', 'freeze']);
 
+const ENDPOINT_KINDS = new Set(['verified_managed_server', 'operator_attested']);
+function isEndpointIdentityTerms(v: unknown): v is SelfForgeEndpointIdentityTerms {
+  return (
+    isRecord(v) && ENDPOINT_KINDS.has(String(v.candidate)) && ENDPOINT_KINDS.has(String(v.baseline)) &&
+    (v.policy === 'verified_required' || v.policy === 'operator_attested_allowed')
+  );
+}
+
 function isGeneration(g: unknown): g is ForgeModelGeneration {
   if (!isRecord(g)) return false;
   const a = g.authorization;
@@ -279,7 +304,8 @@ function isGeneration(g: unknown): g is ForgeModelGeneration {
     (a.kind === 'bootstrap' || (isSha256Hex(a.termsDigest) && isSha256Hex(a.receiptPayloadDigest))) &&
     (g.reviewStatus === 'ok' || g.reviewStatus === 'review_required') &&
     Array.isArray(g.reviewReasons) && g.reviewReasons.every(isStr) &&
-    (g.source === 'baseline' || (isStr(g.runId) && g.evalReportId !== null && g.reportDigest !== null))
+    (g.source === 'baseline' || (isStr(g.runId) && g.evalReportId !== null && g.reportDigest !== null)) &&
+    (g.endpointIdentity === undefined || isEndpointIdentityTerms(g.endpointIdentity))
   );
 }
 
@@ -399,6 +425,11 @@ export class SelfForgePromoter {
   }
 
   // -- read API --------------------------------------------------------------
+
+  /** Effective endpoint policy (fail-closed default). */
+  get endpointPolicy(): SelfForgeEndpointPolicy {
+    return this.options.endpointPolicy === 'operator_attested_allowed' ? 'operator_attested_allowed' : 'verified_required';
+  }
 
   getActiveGeneration(): ForgeModelGeneration | null {
     const id = this.state.activeGenerationId;
@@ -552,6 +583,7 @@ export class SelfForgePromoter {
       reportDigest: null,
       approveTokenizerChange: false,
       approveTemplateChange: false,
+      endpointIdentity: null,
     };
     return { frozenSuite, terms, termsDigest: computeSelfForgeTermsDigest(terms) };
   }
@@ -626,6 +658,7 @@ export class SelfForgePromoter {
       },
       runAbEvalSuite: input.runAbEvalSuite,
       ...(input.endpointIdentity ? { endpointIdentity: input.endpointIdentity } : {}),
+      ...(input.reverifyEndpointIdentity ? { reverifyEndpointIdentity: input.reverifyEndpointIdentity } : {}),
       caseTimeoutMs: input.caseTimeoutMs,
       now: this.now,
     });
@@ -673,6 +706,7 @@ export class SelfForgePromoter {
       approveTokenizerChange: request.approveTokenizerChange === true,
       approveTemplateChange: request.approveTemplateChange === true,
       withdrawnDatasetIds: this.state.withdrawnDatasets.map((w) => w.datasetId),
+      endpointPolicy: this.endpointPolicy,
     });
     const terms: SelfForgeApprovalTerms = {
       domain: SELFFORGE_TERMS_DOMAIN,
@@ -690,6 +724,7 @@ export class SelfForgePromoter {
       reportDigest: report.reportDigest,
       approveTokenizerChange: request.approveTokenizerChange === true,
       approveTemplateChange: request.approveTemplateChange === true,
+      endpointIdentity: selfForgeEndpointIdentityTerms(report.endpointIdentity, this.endpointPolicy),
     };
     return { verdict, report, terms, termsDigest: computeSelfForgeTermsDigest(terms) };
   }
@@ -731,6 +766,7 @@ export class SelfForgePromoter {
       },
       reviewStatus: 'ok',
       reviewReasons: [],
+      ...(terms.endpointIdentity ? { endpointIdentity: terms.endpointIdentity } : {}),
     };
     next.generations.push(gen);
     this.activate(next, gen, 'promote', approval.receiptPayloadDigest);
@@ -800,6 +836,7 @@ export class SelfForgePromoter {
       reportDigest: target.reportDigest,
       approveTokenizerChange: false,
       approveTemplateChange: false,
+      endpointIdentity: target.endpointIdentity ?? null,
     };
     return { target, terms, termsDigest: computeSelfForgeTermsDigest(terms) };
   }

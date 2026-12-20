@@ -290,7 +290,7 @@ function drawProgressModal(stepStates) {
         @keyframes mint-spin { to { transform: rotate(360deg); } }
       </style>
       <div class="form-actions" style="margin:0; justify-content:flex-end;">
-        <button class="btn btn-secondary" onclick="closeModal()" id="btn-mint-modal-close" ${Object.values(stepStates).includes('error') ? '' : 'disabled'}>Close</button>
+        <button class="btn btn-secondary" data-ui-action="close-modal" id="btn-mint-modal-close" ${Object.values(stepStates).includes('error') ? '' : 'disabled'}>Close</button>
       </div>
     </div>
   `;
@@ -359,7 +359,7 @@ async function handleMintIdentityInner() {
           <strong>Recommended:</strong> Switch to the <strong>Lobby</strong> tab, ${appConnectedNoRepo ? 'pick your repository in the GitHub Swarm Connection card and save' : 'configure the GitHub App, select your repository'}, and then return here to mint.
         </div>
         <div class="form-actions" style="margin:0; display:flex; gap:8px; justify-content:flex-end;">
-          <button class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+          <button class="btn btn-secondary" data-ui-action="close-modal">Cancel</button>
           <button class="btn btn-primary" id="btn-mint-go-lobby">Go to Lobby Tab</button>
           <button class="btn btn-danger" id="btn-mint-skip-github" style="background:#dc2626; border-color:#dc2626;">Skip & Mint Anyway</button>
         </div>

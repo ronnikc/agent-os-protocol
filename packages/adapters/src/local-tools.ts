@@ -17,6 +17,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { dirname, join } from 'node:path';
 import {
   ExecutionGovernancePipeline,
+  SANDBOX_GIT_PROTECTION_REFUSED_CODE,
   isBlockedWorkspacePath,
   redactSensitiveText,
   resolveWorkspaceSafePath,
@@ -25,6 +26,7 @@ import {
   type DecisionReceipt,
   type OrgMemberRole,
   type TaskVerifierContract,
+  type WorkspaceGitAuditResult,
 } from '@agent-os-protocol/protocol-core';
 import {
   PolicyScopedBrowserSession,
@@ -859,6 +861,7 @@ export class LocalWorkspaceToolExecutor {
     let spawnArgs = this.shell.argsFor(command);
     let env = buildSanitizedToolEnv(process.env, this.extraEnv);
     let endTurn: (() => void) | null = null;
+    let gitAfterRun: (() => WorkspaceGitAuditResult) | undefined;
     let brokerRedact: ((text: string) => string) | null = null;
 
     if (this.sandboxTier && this.sandboxTier !== 'snapshot') {
@@ -899,7 +902,7 @@ export class LocalWorkspaceToolExecutor {
           agentId: 'local-workspace-tools',
           action: 'run_shell',
           resource: command.slice(0, 120),
-          reasonCode: plan.errorCode === 'SANDBOX_CREDENTIAL_LEAK_BLOCKED' ? 'POLICY_DENIED' : 'SANDBOX_BACKEND_UNAVAILABLE',
+          reasonCode: plan.errorCode === 'SANDBOX_CREDENTIAL_LEAK_BLOCKED' || plan.errorCode === SANDBOX_GIT_PROTECTION_REFUSED_CODE ? 'POLICY_DENIED' : 'SANDBOX_BACKEND_UNAVAILABLE',
           reason: plan.error,
           recordedAt: new Date().toISOString(),
         });
@@ -908,6 +911,7 @@ export class LocalWorkspaceToolExecutor {
       spawnCmd = plan.executable;
       spawnArgs = plan.args;
       env = plan.env;
+      gitAfterRun = plan.afterRun;
     }
 
     const proc = spawn(spawnCmd, spawnArgs, {
@@ -919,6 +923,12 @@ export class LocalWorkspaceToolExecutor {
     if (endTurn) {
       proc.once('close', endTurn);
       proc.once('error', endTurn);
+    }
+    if (gitAfterRun) {
+      // Temp files removed and new git metadata quarantined once the child is gone (idempotent).
+      const run = gitAfterRun;
+      proc.once('close', () => run());
+      proc.once('error', () => run());
     }
 
     const appendCapped = (cur: string, chunk: Buffer) => {
@@ -1058,6 +1068,7 @@ export class LocalWorkspaceToolExecutor {
           return;
         }
         const elapsedMs = Date.now() - startedAt;
+        const gitAudit = gitAfterRun?.();
         const exitStatus: ShellExitStatus = timedOut
           ? 'timed_out'
           : code !== null
@@ -1069,6 +1080,12 @@ export class LocalWorkspaceToolExecutor {
         const bodyRaw = [
           stdout.trim() ? `--- stdout ---\n${stdout.trim()}` : '',
           stderr.trim() ? `--- stderr ---\n${stderr.trim()}` : '',
+          gitAudit && (gitAudit.quarantined.length > 0 || gitAudit.problems.length > 0)
+            ? `--- sandbox git audit ---\n${[
+                ...gitAudit.quarantined.map((q) => `quarantined ${q.path} -> ${q.movedTo} (${q.reason})`),
+                ...gitAudit.problems,
+              ].join('\n')}`
+            : '',
         ]
           .filter(Boolean)
           .join('\n');
@@ -1083,6 +1100,7 @@ export class LocalWorkspaceToolExecutor {
           `output_truncated=${bodyDet.truncated}`,
           bodyDet.truncated ? `bytes_over_limit=${bodyDet.bytesOverLimit}` : '',
           `shell=${this.shell.id}`,
+          gitAudit?.quarantined.length ? `git_quarantined=${gitAudit.quarantined.length}` : '',
         ]
           .filter(Boolean)
           .join(' ');

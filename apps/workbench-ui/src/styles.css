@@ -113,6 +113,16 @@ pre,
   cursor: not-allowed;
 }
 
+/* Read-only status text (e.g. the selected thread's permission mode): no border, fill or pointer,
+   so it never reads as a button or segmented control. */
+.wb-status-indicator {
+  cursor: default;
+  user-select: text;
+  background: transparent;
+  border: 0;
+  padding: 0;
+}
+
 .wb-input {
   background: var(--wb-surface-2);
   border: 1px solid var(--wb-border);
@@ -180,6 +190,12 @@ pre,
   border-color: var(--wb-warn);
   background: var(--wb-warn-bg);
   color: var(--wb-warn);
+}
+
+.wb-alert-success {
+  border-color: var(--wb-success);
+  background: var(--wb-success-bg);
+  color: var(--wb-success);
 }
 
 .wb-text-danger {

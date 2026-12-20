@@ -127,7 +127,7 @@ async function main(): Promise<void> {
         (e: unknown) => e instanceof TargetControllerError && e.code === CONTROLLER_INVALID_REQUEST_CODE && e.statusCode === 400,
       );
       assert.throws(
-        () => new UnifiedTargetControllerManager({ stateDir: join(root, 'sc2'), getTrustedSignerKeys: () => [], terminalProxyScope: { allowedHosts: ['*'] } }),
+        () => new UnifiedTargetControllerManager({ stateDir: join(root, 'sc2'), getTrustedSignerKeys: () => [], terminalProxyScope: { allowedActions: ['*'] } }),
         (e: unknown) => e instanceof TargetControllerError && e.code === CONTROLLER_INVALID_REQUEST_CODE && e.statusCode === 400,
       );
     });
@@ -189,7 +189,7 @@ async function main(): Promise<void> {
     console.log(`\nverify-phase37-isolation-drivers: ${passed} passed, ${failed} failed`);
     if (failed > 0) process.exit(1);
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 }
 

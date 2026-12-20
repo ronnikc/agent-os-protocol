@@ -228,7 +228,7 @@ async function renderTree(path, container) {
         <div style="margin-top:12px;">
           To connect your repository:
           <ol style="margin:6px 0 0 16px;padding:0;list-style-type:decimal;">
-            <li style="margin-bottom:8px;">Go to the <strong style="color:var(--color-text);cursor:pointer;text-decoration:underline;" onclick="document.querySelector('button[data-tab=\\'lobby\\']').click()">Lobby</strong> tab</li>
+            <li style="margin-bottom:8px;">Go to the <strong style="color:var(--color-text);cursor:pointer;text-decoration:underline;" data-ui-action="goto-tab" data-ui-tab="lobby">Lobby</strong> tab</li>
             <li style="margin-bottom:8px;">Scroll down to <strong>GitHub Integration</strong></li>
             <li style="margin-bottom:8px;">Click Connect and select your repository</li>
           </ol>
@@ -309,7 +309,7 @@ function renderEditor() {
           <p style="color:var(--color-text-soft); max-width:400px; margin:8px auto 24px; font-size:13px; line-height:1.5;">
             To browse, view, and run agent scripts server-side, you need to connect your GitHub repository to this lobby.
           </p>
-          <button class="btn btn-primary" onclick="document.querySelector('button[data-tab=\\'lobby\\']').click()" style="padding:8px 16px; font-size:12px; height:auto; line-height:1.2; border:none; cursor:pointer;">
+          <button class="btn btn-primary" data-ui-action="goto-tab" data-ui-tab="lobby" style="padding:8px 16px; font-size:12px; height:auto; line-height:1.2; border:none; cursor:pointer;">
             Go to Lobby Integration
           </button>
         </div>

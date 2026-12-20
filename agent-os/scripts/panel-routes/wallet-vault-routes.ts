@@ -51,6 +51,35 @@ import {
 } from '@agent-os-protocol/local-wallet';
 import { assertNotVoiceSigned } from '@agent-os/adapters';
 import type { PanelRouteContext } from './types.js';
+import { refuseWithoutOperator, type OperatorRequestCheck } from './operator-auth.js';
+
+/** POST wallet routes that need the paired human operator, with the action named in the refusal. */
+export const OPERATOR_GATED_WALLET_ROUTES: ReadonlyMap<string, string> = new Map([
+  ['/api/wallet/create', 'Creating (or replacing) the wallet vault'],
+  ['/api/wallet/import', 'Importing a wallet backup over the current vault'],
+  ['/api/wallet/recover', 'Recovering the wallet vault'],
+  ['/api/wallet/unlock', 'Unlocking the wallet'],
+  ['/api/wallet/unlock-with-key', 'Unlocking the wallet with a key'],
+  ['/api/wallet/export-backup', 'Exporting the encrypted wallet backup'],
+  ['/api/wallet/network', 'Switching the wallet network'],
+  ['/api/wallet/signer-preference', 'Changing the wallet signer'],
+  ['/api/wallet/accounts/derive', 'Deriving a new wallet account'],
+  ['/api/wallet/accounts/select', 'Switching the active wallet account'],
+  ['/api/wallet/walletconnect/pair', 'Pairing an external wallet'],
+  ['/api/wallet/walletconnect/connect', 'Connecting an external wallet'],
+  ['/api/wallet/identity/start', 'Starting a Concordium identity ceremony'],
+  ['/api/wallet/identity/complete', 'Completing a Concordium identity ceremony'],
+  ['/api/wallet/account/deploy', 'Deploying a wallet account on-chain'],
+  ['/api/wallet/faucet', 'Requesting faucet funds into the wallet'],
+  ['/api/wallet/passkey/bind', 'Binding a passkey to the wallet'],
+  ['/api/wallet/passkey/export-recovery', 'Exporting the passkey recovery envelope'],
+  ['/api/wallet/passkey/recover', 'Recovering the wallet with a passkey'],
+  ['/api/wallet/passkey/rotate', 'Rotating the wallet passkey'],
+  ['/api/wallet/cwp/link', 'Linking a wallet provider'],
+  ['/api/wallet/linked-wallets/add', 'Adding a linked wallet'],
+  ['/api/wallet/agents/lock', 'Granting an agent a wallet session'],
+  ['/api/wallet/agents/mint-batch', 'Minting agent IDs from the wallet'],
+]);
 
 export interface WalletVaultRouteDeps {
   getVault: () => LocalConcordiumVault;
@@ -68,6 +97,12 @@ export interface WalletVaultRouteDeps {
   buildRecoveryRequest?: Parameters<typeof recoverIdentitiesAndAccounts>[1]['buildRecoveryRequest'];
   submitCredentialDeployment?: Parameters<typeof deployConcordiumAccount>[1]['submitCredentialDeployment'];
   submitSponsoredMint?: Parameters<typeof mintAgentIdsWithEmbeddedWallet>[1]['submitSponsoredMint'];
+  /**
+   * Paired-operator check (Sprint 37.4.0). Loopback is not the owner: minting a signing confirmation
+   * token, approving an agent spend ticket and exporting the vault's unlock key need the paired
+   * human operator. Absent → those routes fail closed (403).
+   */
+  operator?: OperatorRequestCheck;
 }
 
 const inMemorySignerPreferences = new WeakMap<LocalConcordiumVault, SigningProviderPreference>();
@@ -348,7 +383,16 @@ export async function handleWalletVaultRoutes(
     }
   }
 
+  // The body stream can be read once: the operator gate below and the route handler share one parse.
+  let parsedBodyOnce: Promise<any> | undefined;
   const parseBody = async (incomingReq: typeof req) => {
+    if (incomingReq === req) {
+      parsedBodyOnce ??= parseBodyUncached(incomingReq);
+      return parsedBodyOnce;
+    }
+    return parseBodyUncached(incomingReq);
+  };
+  const parseBodyUncached = async (incomingReq: typeof req) => {
     const parsed = await rawParseBody(incomingReq);
     if (isVoiceRestrictedWalletPath) {
       const bodyGuard = assertNotVoiceSigned({
@@ -367,6 +411,17 @@ export async function handleWalletVaultRoutes(
   };
 
   try {
+    // Owner-consent gate (Sprint 37.4.0). Loopback access is not owner consent: any local process (an
+    // agent included) can reach these routes. Everything that replaces, recovers, unlocks or exports the
+    // vault, re-points where value goes or which signer is used, or grants an agent wallet authority needs
+    // the paired human operator. Narrowing actions (lock, freeze, revoke, disconnect, remove a linked
+    // wallet, drain to the owner) and read-only status stay open so a compromised session can always be
+    // stopped. The body is parsed first so the voice guard keeps answering VOICE_CANNOT_SIGN.
+    if (method === 'POST' && OPERATOR_GATED_WALLET_ROUTES.has(path)) {
+      await parseBody(req);
+      if (refuseWithoutOperator(ctx, deps.operator, OPERATOR_GATED_WALLET_ROUTES.get(path)!)) return true;
+    }
+
     if (path === '/api/wallet/signer-preference' && method === 'POST') {
       const body = await parseBody(req);
       const pref = body.preference;
@@ -418,6 +473,9 @@ export async function handleWalletVaultRoutes(
         sendJson(res, { ok: false, error: 'OS Keychain sealing is strictly restricted to Desktop IPC.' }, 403, req);
         return true;
       }
+      // The desktop header is forgeable by any local process: the unlock key leaves only to the
+      // paired operator.
+      if (refuseWithoutOperator(ctx, deps.operator, 'Exporting the wallet unlock key')) return true;
       const keyBuf = vault.getMasterKeyCopy();
       const unlockKeyHex = keyBuf.toString('hex');
       keyBuf.fill(0);
@@ -510,6 +568,9 @@ export async function handleWalletVaultRoutes(
 
     if (path === '/api/wallet/sign/prepare' && method === 'POST') {
       const body = await parseBody(req);
+      // The confirmation token minted here IS the human's consent for every vault signature (messages,
+      // decision receipts, agent mints, spend-ticket approvals): only the paired operator gets one.
+      if (refuseWithoutOperator(ctx, deps.operator, 'Preparing a wallet signature')) return true;
       const actionRaw = String(body.action ?? 'sign_message');
       const action =
         actionRaw === 'decision_receipt' || actionRaw === 'account_transaction' || actionRaw === 'agent_mint'
@@ -872,6 +933,8 @@ export async function handleWalletVaultRoutes(
         sendJson(res, { ok: false, code: 'INVALID_DECISION', error: 'Explicit decision ("approve" or "reject") is required.' }, 400, req);
         return true;
       }
+      // Approving an agent's spend ticket is the owner's call (rejecting is narrowing and stays open).
+      if (body.decision === 'approve' && refuseWithoutOperator(ctx, deps.operator, 'Approving an agent spend ticket')) return true;
       const confirmationToken = typeof body.confirmationToken === 'string' ? body.confirmationToken.trim() : '';
       if (body.decision === 'approve' && !confirmationToken) {
         sendJson(res, { ok: false, code: 'CONFIRMATION_TOKEN_REQUIRED', error: 'Explicit human-issued confirmationToken is required to approve a spend ticket.' }, 400, req);
@@ -890,6 +953,9 @@ export async function handleWalletVaultRoutes(
     if (path === '/api/wallet/agents/freeze' && method === 'POST') {
       const body = await parseBody(req);
       const sessionId = String(body.sessionId ?? '');
+      // Freezing narrows and stays open; lifting a freeze restores an agent's spending authority and
+      // is owner consent.
+      if (body.unfreeze && refuseWithoutOperator(ctx, deps.operator, 'Unfreezing an agent wallet session')) return true;
       const session = body.unfreeze
         ? lockManager.store.unfreezeSession(sessionId)
         : lockManager.store.freezeSession(sessionId, typeof body.reason === 'string' ? body.reason : undefined);
@@ -909,6 +975,14 @@ export async function handleWalletVaultRoutes(
 
     if (path === '/api/wallet/agents/drain' && method === 'POST') {
       const body = await parseBody(req);
+      // Draining to the session owner's own address is a narrowing action; any other destination
+      // re-points funds and needs the paired operator.
+      const requestedDestination = typeof body.destinationAddress === 'string' ? body.destinationAddress.trim() : '';
+      if (requestedDestination) {
+        const owner = lockManager.store.getSession?.(String(body.sessionId ?? ''))?.ownerAddress;
+        if (requestedDestination !== owner
+          && refuseWithoutOperator(ctx, deps.operator, 'Draining an agent wallet to a destination other than its owner')) return true;
+      }
       const drained = lockManager.store.drainAndRevokeSession(
         String(body.sessionId ?? ''),
         typeof body.destinationAddress === 'string' ? body.destinationAddress : undefined,
