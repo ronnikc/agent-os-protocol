@@ -7,6 +7,15 @@ All notable changes to **Agent OS Protocol** are documented here. The format fol
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project aims to follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Reusable Agent Services (`v5.6.0` / Sprint `37.4.6` — PRs 1–3):**
+  - Canonical `job-services.ts` (`@agent-os-protocol/protocol-core`) reusing `v5.5.0`'s `JobDefinitionContract` (`schemaVersion: '1.0'`) to generate both the constrained colleague submission form and authenticated Streamable-HTTP MCP tool (`POST /mcp/job-services`) from one source of truth, with honest mutable-alias disclosure (`detectMutableModelAlias`), independent deterministic comparator verification, and `compareServiceInvocations` Interactive Decision Reports.
+  - SQLite WAL `JobServicesRuntime` (`@agent-os/lobby-server`) with clean-session synthetic target probing (including changed-freight probe), owner-paid per-call & UTC daily spend caps, SHA-256-hashed per-caller bearer grants with instant revocation, durable `(service_id, caller_id, idempotency_key)` invocation pinning, `reconciliation_required` crash recovery, and metrics (`timeToFirstExternalUseMs`, distinct/repeat inputs, failures, creator interventions).
+  - Mounted `/api/v1/job-services*` & `POST /mcp/job-services` on `lobby-server`, hardened local Panel `/api/job-services/*` (hosted `403` strictly before `parseBody()`, paired-operator owner mutations, open narrowing pause/revoke), additive `jobServiceRef` readiness metadata on `x402-services-routes.ts`, and **Share as a service** + **Shared Services** console (`apps/workbench-ui/src/views/JobServiceConsole.tsx`) with version history, staging, validation, promotion, rollback, pause/resume, and reconciliation.
+  - Sharing grants zero buyer payment, public listing, reputation credit, or training permission; catalog remains `141 × 141 × 31`.
+
 ## [5.5.0] — 2026-12-20
 
 Minor Release (Phase 37 / Sprint `37.4.5` / `AO-37D.5`): **Job Trials — test one real job on frozen inputs with deterministic comparators, eligibility-first selection (`Pause for review` when required checks fail), Workbench "Test this job" UI, governed single-dispatch `draft_report` delegation with UTC scheduling & restart reconciliation, and actionable Unified Approvals Inbox exceptions**, plus `v5.4.0` aftermath hardening (`macos-port-check` CI listener check, measured Windows 200-iteration Take Over benchmark, operator-gated elevated Workbench `permissionMode` & Forge imports, and fail-closed non-root Forge `rlimits`) (`#688`–`#693`).

@@ -244,6 +244,124 @@ export async function handleJobServicesRoutes(deps: JobServicesRouteDeps): Promi
       return true;
     }
 
+    const revListMatch = matchPath('/api/v1/job-services/:serviceId/revisions', path);
+    if (revListMatch && method === 'GET') {
+      const ownerId = resolveOwnerId(req);
+      const svc = runtime.getService(revListMatch.serviceId);
+      if (!ownerId || !svc || svc.ownerId !== ownerId) {
+        sendErr(json, 403, 'SERVICE_FORBIDDEN', 'Only the service owner may view revision history.');
+        return true;
+      }
+      const data = runtime.listRevisions(revListMatch.serviceId);
+      json({ ok: true, data, total: data.length, activeRevisionId: svc.activeRevisionId }, 200);
+      return true;
+    }
+
+    if (revListMatch && method === 'POST') {
+      const ownerId = resolveOwnerId(req);
+      if (!ownerId) {
+        sendErr(json, 401, 'OWNER_AUTH_REQUIRED', 'Authenticated service owner required.');
+        return true;
+      }
+      const body = await readBody(req);
+      const revision = runtime.stageRevision({
+        serviceId: revListMatch.serviceId,
+        ownerId,
+        sourceTrialId: typeof body.sourceTrialId === 'string' ? body.sourceTrialId : undefined,
+        contract: body.contract as JobDefinitionContract,
+        runnerBinding: body.runnerBinding as JobServiceRunnerBinding | undefined,
+        model: body.model as { provider: string; model: string; modelRevision?: string },
+        skillRevisions: Array.isArray(body.skillRevisions) ? (body.skillRevisions as JobServiceSkillRevision[]) : undefined,
+        allowedTools: Array.isArray(body.allowedTools) ? (body.allowedTools as string[]) : undefined,
+      });
+      json({ ok: true, revision }, 201);
+      return true;
+    }
+
+    const revValMatch = matchPath('/api/v1/job-services/:serviceId/revisions/:revisionId/validate', path);
+    if (revValMatch && method === 'POST') {
+      const ownerId = resolveOwnerId(req);
+      if (!ownerId) {
+        sendErr(json, 401, 'OWNER_AUTH_REQUIRED', 'Authenticated service owner required.');
+        return true;
+      }
+      const report = await runtime.validateRevision(revValMatch.serviceId, revValMatch.revisionId, ownerId);
+      json({ ok: report.infraOk && report.comparatorPassed, revisionId: revValMatch.revisionId, validationReport: report }, 200);
+      return true;
+    }
+
+    const revPromMatch = matchPath('/api/v1/job-services/:serviceId/revisions/:revisionId/promote', path);
+    if (revPromMatch && method === 'POST') {
+      const ownerId = resolveOwnerId(req);
+      if (!ownerId) {
+        sendErr(json, 401, 'OWNER_AUTH_REQUIRED', 'Authenticated service owner required.');
+        return true;
+      }
+      const result = runtime.promoteRevision(revPromMatch.serviceId, revPromMatch.revisionId, ownerId);
+      json({ ok: true, ...result }, 200);
+      return true;
+    }
+
+    const rollbackMatch = matchPath('/api/v1/job-services/:serviceId/rollback', path);
+    if (rollbackMatch && method === 'POST') {
+      const ownerId = resolveOwnerId(req);
+      if (!ownerId) {
+        sendErr(json, 401, 'OWNER_AUTH_REQUIRED', 'Authenticated service owner required.');
+        return true;
+      }
+      const body = await readBody(req);
+      const targetRevisionId = typeof body.targetRevisionId === 'string' && body.targetRevisionId.trim()
+        ? body.targetRevisionId.trim()
+        : undefined;
+      const result = runtime.rollbackService(rollbackMatch.serviceId, ownerId, targetRevisionId);
+      json({ ok: true, ...result }, 200);
+      return true;
+    }
+
+    const resumeMatch = matchPath('/api/v1/job-services/:serviceId/resume', path);
+    if (resumeMatch && method === 'POST') {
+      const ownerId = resolveOwnerId(req);
+      if (!ownerId) {
+        sendErr(json, 401, 'OWNER_AUTH_REQUIRED', 'Authenticated service owner required.');
+        return true;
+      }
+      const service = runtime.resumeService(resumeMatch.serviceId, ownerId);
+      json({ ok: true, service }, 200);
+      return true;
+    }
+
+    const metricsMatch = matchPath('/api/v1/job-services/:serviceId/metrics', path);
+    if (metricsMatch && method === 'GET') {
+      const ownerId = resolveOwnerId(req);
+      if (!ownerId) {
+        sendErr(json, 401, 'OWNER_AUTH_REQUIRED', 'Authenticated service owner required.');
+        return true;
+      }
+      const metrics = runtime.getServiceMetrics(metricsMatch.serviceId, ownerId);
+      json({ ok: true, metrics }, 200);
+      return true;
+    }
+
+    const resolveInvMatch = matchPath('/api/v1/job-services/:serviceId/invocations/:invocationId/resolve', path);
+    if (resolveInvMatch && method === 'POST') {
+      const ownerId = resolveOwnerId(req);
+      if (!ownerId) {
+        sendErr(json, 401, 'OWNER_AUTH_REQUIRED', 'Authenticated service owner required.');
+        return true;
+      }
+      const body = await readBody(req);
+      const resolution = body.resolution === 'mark_aborted' ? 'mark_aborted' : 'mark_failed';
+      const invocation = runtime.resolveInvocation({
+        serviceId: resolveInvMatch.serviceId,
+        invocationId: resolveInvMatch.invocationId,
+        ownerId,
+        resolution,
+        note: typeof body.note === 'string' ? body.note : undefined,
+      });
+      json({ ok: true, invocation }, 200);
+      return true;
+    }
+
     const validateMatch = matchPath('/api/v1/job-services/:serviceId/validate', path);
     if (validateMatch && method === 'POST') {
       const ownerId = resolveOwnerId(req);

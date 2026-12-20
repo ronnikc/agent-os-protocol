@@ -69,6 +69,7 @@ import { verifyAccountSignatureFresh, type AccountInfoSource } from '../auth/con
 import type { LobbyStore } from '../store.js';
 import type { PublisherModerationStore } from '../moderation/publisher-moderation-store.js';
 import type { PublicationAlertsStore } from '../moderation/publication-alerts-store.js';
+import type { JobServicesRuntime } from '../job-services-runtime.js';
 
 const CONCORDIUM_BASE58_RE = /^[1-9A-HJ-NP-Za-km-z]{40,60}$/;
 const DANGEROUS_SVG_RE = /<script\b|<foreignObject\b|<iframe\b|<object\b|<embed\b|\bon[a-z]+\s*=|javascript:|data\s*:\s*text\/html/i;
@@ -174,6 +175,8 @@ export interface X402ServicesRouteContext {
   moderationStore?: PublisherModerationStore;
   /** Optional durable SQLite publication alerts & admin security inbox store (PR B). */
   alertsStore?: PublicationAlertsStore;
+  /** Optional `v5.6.0` Reusable Agent Services runtime for additive `jobServiceRef` readiness metadata. */
+  jobServicesRuntime?: JobServicesRuntime;
   readBody: (req: IncomingMessage) => Promise<Record<string, unknown>>;
   json: (data: unknown, status?: number) => void;
 }
@@ -1771,10 +1774,37 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         paymentRails: pricedRails,
         backendReady,
       });
+      const rawJobServiceId =
+        typeof (body as Record<string, unknown>).jobServiceId === 'string'
+          ? String((body as Record<string, unknown>).jobServiceId).trim()
+          : '';
+      let jobServiceRef: {
+        serviceId: string;
+        activeRevisionId: string | null;
+        jobDefinitionSha256: string | null;
+        targetValidated: boolean;
+        lastValidatedAt: string | null;
+      } | null = null;
+      if (rawJobServiceId && ctx.jobServicesRuntime) {
+        const linkedSvc = ctx.jobServicesRuntime.getService(rawJobServiceId);
+        if (linkedSvc && linkedSvc.ownerId === auth.principal.canonicalDid) {
+          const linkedRev = linkedSvc.activeRevisionId
+            ? ctx.jobServicesRuntime.listRevisions(rawJobServiceId).find((r) => r.revisionId === linkedSvc.activeRevisionId)
+            : undefined;
+          jobServiceRef = {
+            serviceId: linkedSvc.serviceId,
+            activeRevisionId: linkedSvc.activeRevisionId,
+            jobDefinitionSha256: linkedRev?.jobDefinitionSha256 ?? null,
+            targetValidated: Boolean(linkedRev?.validationReport?.infraOk && linkedRev?.validationReport?.comparatorPassed),
+            lastValidatedAt: linkedRev?.validationReport?.validatedAt ?? null,
+          };
+        }
+      }
       json(
         {
           ok: true,
           backendReady: published.backendReady,
+          ...(jobServiceRef ? { jobServiceRef } : {}),
           revision: published.revision ?? 1,
           notice: published.backendReady
             ? 'Service is LIVE and ready to accept real x402 payments!'

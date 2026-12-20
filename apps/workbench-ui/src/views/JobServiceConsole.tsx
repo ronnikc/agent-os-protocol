@@ -7,6 +7,7 @@ import {
   createJobServiceGrant,
   extractErrorMessage,
   getJobServiceDetail,
+  getJobServiceMetrics,
   invokeJobService,
   listJobServiceComparisons,
   listJobServiceGrants,
@@ -14,13 +15,20 @@ import {
   listJobServices,
   pauseJobService,
   promoteJobService,
+  promoteJobServiceRevision,
+  resolveJobServiceInvocation,
+  resumeJobService,
   revokeJobServiceGrant,
+  rollbackJobService,
+  stageJobServiceRevision,
   validateJobService,
+  validateJobServiceRevision,
   type JobServiceComparisonView,
   type JobServiceDetailView,
   type JobServiceFormFieldView,
   type JobServiceGrantView,
   type JobServiceInvocationView,
+  type JobServiceMetricsView,
   type JobServiceSummaryView,
 } from '../api';
 
@@ -64,6 +72,9 @@ export function JobServiceConsole({ onStatus, onError }: JobServiceConsoleProps)
   const [grants, setGrants] = useState<JobServiceGrantView[]>([]);
   const [invocations, setInvocations] = useState<JobServiceInvocationView[]>([]);
   const [comparisons, setComparisons] = useState<JobServiceComparisonView[]>([]);
+  const [metrics, setMetrics] = useState<JobServiceMetricsView | null>(null);
+  const [stageModel, setStageModel] = useState('');
+  const [stageRevisionPin, setStageRevisionPin] = useState('');
   const [busy, setBusy] = useState(false);
 
   // Grant form state
@@ -100,16 +111,18 @@ export function JobServiceConsole({ onStatus, onError }: JobServiceConsoleProps)
       return;
     }
     try {
-      const [d, g, inv, cmp] = await Promise.all([
+      const [d, g, inv, cmp, m] = await Promise.all([
         getJobServiceDetail(id),
         listJobServiceGrants(id),
         listJobServiceInvocations(id),
         listJobServiceComparisons(id),
+        getJobServiceMetrics(id),
       ]);
       setDetail(d);
       setGrants(g.data ?? []);
       setInvocations(inv.data ?? []);
       setComparisons(cmp.data ?? []);
+      setMetrics(m.metrics ?? null);
       const exampleInput = d.descriptor?.publicExampleFixtures?.[0]?.input;
       if (d.formSchema?.fields && exampleInput) {
         const nextVals: Record<string, string> = {};
@@ -171,6 +184,76 @@ export function JobServiceConsole({ onStatus, onError }: JobServiceConsoleProps)
       await pauseJobService(selectedId);
       onStatus?.('Service paused. New invocations are blocked immediately.');
       await loadServices();
+      await loadDetail(selectedId);
+    } catch (err) {
+      onError?.(extractErrorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleResume = async () => {
+    if (!selectedId) return;
+    setBusy(true);
+    try {
+      await resumeJobService(selectedId);
+      onStatus?.('Service resumed.');
+      await loadServices();
+      await loadDetail(selectedId);
+    } catch (err) {
+      onError?.(extractErrorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRollback = async (targetRevisionId?: string) => {
+    if (!selectedId) return;
+    setBusy(true);
+    try {
+      const res = await rollbackJobService(selectedId, targetRevisionId);
+      onStatus?.(`Rolled back new requests to ${res.activeRevision.revisionId}. In-flight requests stay pinned.`);
+      await loadServices();
+      await loadDetail(selectedId);
+    } catch (err) {
+      onError?.(extractErrorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleStageUpdate = async () => {
+    if (!selectedId || !stageModel.trim()) return;
+    setBusy(true);
+    try {
+      const provider = detail?.revisions[0]?.modelSpec.provider ?? 'loopback';
+      const res = await stageJobServiceRevision(selectedId, {
+        model: {
+          provider,
+          model: stageModel.trim(),
+          ...(stageRevisionPin.trim() ? { modelRevision: stageRevisionPin.trim() } : {}),
+        },
+      });
+      setStageModel('');
+      setStageRevisionPin('');
+      onStatus?.(`Staged candidate revision ${res.revision.revisionId} (active revision unchanged).`);
+      await loadDetail(selectedId);
+    } catch (err) {
+      onError?.(extractErrorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleResolveInv = async (invocationId: string) => {
+    if (!selectedId) return;
+    setBusy(true);
+    try {
+      await resolveJobServiceInvocation(selectedId, invocationId, {
+        resolution: 'mark_failed',
+        note: 'Reconciled from Workbench Shared Services console',
+      });
+      onStatus?.(`Resolved interrupted invocation ${invocationId}.`);
       await loadDetail(selectedId);
     } catch (err) {
       onError?.(extractErrorMessage(err));
@@ -335,11 +418,106 @@ export function JobServiceConsole({ onStatus, onError }: JobServiceConsoleProps)
                     Promote validated
                   </button>
                 )}
-                <button type="button" className="wb-btn" disabled={busy || detail.paused} onClick={() => void handlePause()}>
-                  Pause service
+                {detail.paused ? (
+                  <button type="button" className="wb-btn wb-btn-accent" disabled={busy} onClick={() => void handleResume()}>
+                    Resume service
+                  </button>
+                ) : (
+                  <button type="button" className="wb-btn" disabled={busy} onClick={() => void handlePause()}>
+                    Pause service
+                  </button>
+                )}
+                <button type="button" className="wb-btn" disabled={busy} onClick={() => void handleRollback()}>
+                  Rollback
                 </button>
               </div>
             </div>
+
+            {metrics && (
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                <div className="wb-panel-alt rounded-lg border p-2">
+                  <div className="wb-muted text-[10px]">External uses</div>
+                  <div className="font-mono text-xs font-semibold">{metrics.totalExternalInvocations} ({metrics.distinctInputCount} distinct)</div>
+                </div>
+                <div className="wb-panel-alt rounded-lg border p-2">
+                  <div className="wb-muted text-[10px]">Repeat uses / Fails</div>
+                  <div className="font-mono text-xs font-semibold">{metrics.repeatUseCount} / {metrics.failedCount}</div>
+                </div>
+                <div className="wb-panel-alt rounded-lg border p-2">
+                  <div className="wb-muted text-[10px]">Reconcile / Interventions</div>
+                  <div className="font-mono text-xs font-semibold">{metrics.reconciliationRequiredCount} / {metrics.creatorInterventions}</div>
+                </div>
+                <div className="wb-panel-alt rounded-lg border p-2">
+                  <div className="wb-muted text-[10px]">Today spend</div>
+                  <div className="font-mono text-xs font-semibold">${metrics.dailySpendUsd.toFixed(4)}</div>
+                </div>
+              </div>
+            )}
+
+            {/* Version History & Controlled Updates */}
+            <div className="wb-panel-alt rounded-lg border p-3 space-y-2">
+              <div className="font-semibold">Version History &amp; Staged Updates</div>
+              <div className="flex flex-wrap items-end gap-2">
+                <input
+                  type="text"
+                  value={stageModel}
+                  onChange={(e) => setStageModel(e.target.value)}
+                  placeholder="Candidate model ID"
+                  className="wb-panel rounded border px-2 py-1 font-mono text-xs"
+                />
+                <input
+                  type="text"
+                  value={stageRevisionPin}
+                  onChange={(e) => setStageRevisionPin(e.target.value)}
+                  placeholder="Revision pin (sha256:… optional)"
+                  className="wb-panel rounded border px-2 py-1 font-mono text-xs"
+                />
+                <button type="button" className="wb-btn" disabled={busy || !stageModel.trim()} onClick={() => void handleStageUpdate()}>
+                  Stage update
+                </button>
+              </div>
+              <div className="space-y-1">
+                {detail.revisions.map((r) => (
+                  <div key={r.revisionId} className="wb-panel flex flex-wrap items-center justify-between gap-2 rounded border px-2.5 py-1.5">
+                    <div>
+                      <span className="font-mono font-semibold">v{r.revisionNumber}</span> ({r.status}) ·{' '}
+                      <span className="wb-muted font-mono text-[10px]">{r.modelSpec.provider}:{r.modelSpec.model} · {r.revisionId}</span>
+                      {r.validationReport && (
+                        <div className="wb-muted text-[10px]">
+                          probe: {r.validationReport.infraOk && r.validationReport.comparatorPassed ? 'PASS' : `FAIL (${r.validationReport.failureCode})`} · {r.validationReport.checksPassed}/{r.validationReport.checksTotal} checks
+                        </div>
+                      )}
+                    </div>
+                    <div className="flex gap-1.5">
+                      <button type="button" className="wb-btn px-2 py-0.5 text-[11px]" disabled={busy} onClick={() => void validateJobServiceRevision(selectedId, r.revisionId).then(() => loadDetail(selectedId)).catch((e) => onError?.(extractErrorMessage(e)))}>
+                        Validate
+                      </button>
+                      {(r.status === 'validated' || r.status === 'rolled_back') && (
+                        <button type="button" className="wb-btn px-2 py-0.5 text-[11px]" disabled={busy} onClick={() => void promoteJobServiceRevision(selectedId, r.revisionId).then(() => loadDetail(selectedId)).catch((e) => onError?.(extractErrorMessage(e)))}>
+                          {r.status === 'rolled_back' ? 'Roll back here' : 'Promote'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {invocations.some((i) => i.status === 'reconciliation_required' || i.status === 'in_flight') && (
+              <div className="rounded-lg border p-2.5 space-y-1.5" style={{ borderColor: 'var(--wb-warn)', background: 'var(--wb-warn-bg)' }}>
+                <div className="font-semibold" style={{ color: 'var(--wb-warn)' }}>Interrupted invocations needing reconciliation</div>
+                {invocations
+                  .filter((i) => i.status === 'reconciliation_required' || i.status === 'in_flight')
+                  .map((i) => (
+                    <div key={i.invocationId} className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="font-mono">{i.invocationId} ({i.status}) · {i.failureCode ?? 'pending'}</span>
+                      <button type="button" className="wb-btn px-2 py-0.5 text-[11px]" disabled={busy} onClick={() => void handleResolveInv(i.invocationId)}>
+                        Mark failed
+                      </button>
+                    </div>
+                  ))}
+              </div>
+            )}
 
             {detail.mcpTool && (
               <div className="wb-panel-alt rounded-lg border p-3">

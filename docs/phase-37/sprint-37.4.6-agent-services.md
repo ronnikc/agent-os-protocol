@@ -30,3 +30,8 @@ Before expanding service UX, prove with two identities on one supported deployme
 - **No autonomous payment/listing/reputation:** Sharing grants no spending authority, public listing, reputation credit, or training permission. Seller Studio commercialization, funded agreements, dispute resolution, and escrow remain in Sprint [37.5.0](sprint-37.5.0.md) (`v6.0.0`).
 - **Draft PR `#647`** (`258fd99`) remains untouched and independent.
 - **Install and Retest** (portable signed job definitions executed on a recipient's own infrastructure) is deferred past `v6.0.0`.
+
+## Known Limitations
+- Automated PR 1–3 suites exercise real `lobby-server`, real local Panel HTTP, and real loopback OpenAI-compatible runner servers; live remote provider execution and external multi-user hosted deployments remain maintainer verification steps before cutting `v5.6.0`.
+- Mutable model aliases (without an immutable `sha256:` or dated snapshot pin) are disclosed on descriptors and validation reports because provider weights may drift after validation.
+- Service execution uses owner-paid per-call/daily spend caps (`buyerPaymentEnabled: false`); autonomous buyer payment, marketplace escrow, and disputes remain in Sprint [37.5.0](sprint-37.5.0.md) (`v6.0.0`).

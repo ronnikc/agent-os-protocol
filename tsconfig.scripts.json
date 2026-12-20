@@ -160,6 +160,7 @@
     "agent-os/scripts/verify-phase37-job-trials-delegation.ts",
     "agent-os/scripts/verify-phase37-job-services-execution.ts",
     "agent-os/scripts/verify-phase37-job-services-sharing.ts",
+    "agent-os/scripts/verify-phase37-job-services-lifecycle.ts",
     "examples/verifiable-approvals/**/*.ts"
   ]
 }

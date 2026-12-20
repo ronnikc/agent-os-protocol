@@ -1809,3 +1809,69 @@ export async function createJobServiceComparison(serviceId: string, input: {
     body: JSON.stringify(input),
   });
 }
+
+export interface JobServiceMetricsView {
+  serviceId: string;
+  totalExternalInvocations: number;
+  committedCount: number;
+  pausedForEvidenceCount: number;
+  failedCount: number;
+  reconciliationRequiredCount: number;
+  distinctInputCount: number;
+  repeatUseCount: number;
+  firstExternalUseAt: string | null;
+  timeToFirstExternalUseMs: number | null;
+  creatorInterventions: number;
+  dailySpendUsd: number;
+}
+
+export async function stageJobServiceRevision(serviceId: string, input: {
+  model: { provider: string; model: string; modelRevision?: string };
+}): Promise<{ ok: true; revision: JobServiceRevisionView }> {
+  return fetchJson(`/api/job-services/${encodeURIComponent(serviceId)}/revisions`, {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function validateJobServiceRevision(serviceId: string, revisionId: string): Promise<{ ok: boolean; revisionId: string; validationReport: NonNullable<JobServiceRevisionView['validationReport']> }> {
+  return fetchJson(`/api/job-services/${encodeURIComponent(serviceId)}/revisions/${encodeURIComponent(revisionId)}/validate`, {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+}
+
+export async function promoteJobServiceRevision(serviceId: string, revisionId: string): Promise<{ ok: true; service: JobServiceSummaryView }> {
+  return fetchJson(`/api/job-services/${encodeURIComponent(serviceId)}/revisions/${encodeURIComponent(revisionId)}/promote`, {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+}
+
+export async function rollbackJobService(serviceId: string, targetRevisionId?: string): Promise<{ ok: true; service: JobServiceSummaryView; activeRevision: JobServiceRevisionView }> {
+  return fetchJson(`/api/job-services/${encodeURIComponent(serviceId)}/rollback`, {
+    method: 'POST',
+    body: JSON.stringify(targetRevisionId ? { targetRevisionId } : {}),
+  });
+}
+
+export async function resumeJobService(serviceId: string): Promise<{ ok: true; service: JobServiceSummaryView }> {
+  return fetchJson(`/api/job-services/${encodeURIComponent(serviceId)}/resume`, {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+}
+
+export async function getJobServiceMetrics(serviceId: string): Promise<{ ok: true; metrics: JobServiceMetricsView }> {
+  return fetchJson(`/api/job-services/${encodeURIComponent(serviceId)}/metrics`);
+}
+
+export async function resolveJobServiceInvocation(serviceId: string, invocationId: string, input: {
+  resolution: 'mark_failed' | 'mark_aborted';
+  note?: string;
+}): Promise<{ ok: true; invocation: JobServiceInvocationView }> {
+  return fetchJson(`/api/job-services/${encodeURIComponent(serviceId)}/invocations/${encodeURIComponent(invocationId)}/resolve`, {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
