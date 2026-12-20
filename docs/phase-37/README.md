@@ -5,7 +5,7 @@
 
 **Start here** · [Implementation order and acceptance gates](execution.md) · [Windows laptop test W01–W15](windows-learning-acceptance.md) · [Architecture](architecture-spec.md)
 
-**Released through v5.6.0.** The existing 37.5.0 implementation and its two independent fixes target **v5.7.0**. The major release follows two more minor releases. New sprint documents describe requirements. They do not certify device, cloud, network or payment support.
+**Released through v5.7.0.** Sprint `37.5.0` (`#701`–`#711`) ships as **v5.7.0** (browse-only Labor Market inspection, offline coordination, `local_simulation` provenance, and `142 × 142 × 31` catalog). The major release follows two more minor releases (`v5.8.0` → `v5.9.0` → `v6.0.0`). New sprint documents describe requirements. They do not certify device, cloud, network or payment support.
 
 | Release | Sprint range | Deliverable | Exit |
 |---|---|---|---|
@@ -42,7 +42,7 @@
 | [37.4.0](sprint-37.4.0.md) | `v5.4.0` | Released; release orchestration rebuilt (`verify-release-workflows`) | [Sprint 37.4.0 implementation status](sprint-37.4.0.md#implementation-status) |
 | [37.4.5](sprint-37.4.5-job-trials.md) | `v5.5.0` | Released (`#688`–`#693`; no catalog additions) | `verify-phase37-job-trials-*` |
 | [37.4.6](sprint-37.4.6-agent-services.md) | `v5.6.0` | Released (`#695`–`#699`; no catalog additions) | `verify-phase37-job-services-*` |
-| [37.5.0](sprint-37.5.0.md) | `v5.7.0` | Implementation #701–#703 and fixes #704–#705 merged, release review required | [7A release checks](execution.md#v570) |
+| [37.5.0](sprint-37.5.0.md) | `v5.7.0` | Released (`#701`–`#711`; `142 × 142 × 31` catalog) | `verify-phase37-labor-market-*`, `verify-phase37-e2e` |
 | [37.6–37.8](execution.md) | `v5.8.0` → `v6.0.0` | Planned | [Evidence record](execution.md#evidence-record) |
 
 ## Remaining acceptance evidence

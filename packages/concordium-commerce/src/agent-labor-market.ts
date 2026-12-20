@@ -3,7 +3,7 @@
 
 /**
  * Autonomous Agent Labor Market Coordinator (`@agent-os-protocol/concordium-commerce`,
- * Phase 37 / Sprint `37.5.0` / `v6.0.0`).
+ * Phase 37 / Sprint `37.5.0` / `v5.7.0`).
  *
  * Connects verified specialists (`AgentPassport` v2 + proof-backed anti-Sybil reputation +
  * optional `v5.5.0` `JobDefinitionContract` / `v5.6.0` `jobServiceRef`) to owner-signed

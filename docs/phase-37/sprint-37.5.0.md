@@ -5,7 +5,7 @@
 
 **Phase:** 37 / AO-37E
 
-**Status:** Implementation #701–#703 and review fixes #704–#705 merged. Release acceptance pending.
+**Status:** Released in `v5.7.0` (`#701`–`#711` merged, 7A browse-only Workbench rehearsal verified, release PR cutting `v5.7.0`).
 
 **Target Release:** `v5.7.0`
 
