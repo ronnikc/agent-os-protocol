@@ -50,7 +50,7 @@ import {
   type SelfForgeEndpointIdentity,
 } from '@agent-os/forge';
 import { ForgeService, scrubEvidenceText } from './forge-service.js';
-import { buildLoopDelegatePrompt, createLoopForgeCapture, evaluateLoopCriterion, runLoopDelegateTurn } from './forge-loop-capture.js';
+import { buildLoopDelegatePrompt, createLoopForgeCapture, evaluateLoopCriterion, loopShellInvocation, runLoopDelegateTurn } from './forge-loop-capture.js';
 
 const REPO_ROOT = resolve(import.meta.dirname, '..', '..');
 const FAKE_SERVER = join(REPO_ROOT, 'agent-os', 'scripts', 'fixtures', 'forge-fake-model-server.mjs');
@@ -710,6 +710,47 @@ async function main(): Promise<void> {
       const token = `hf_${'A'.repeat(30)}`;
       const scrubbed = scrubEvidenceText(`driver ${token} at /home/someone/x and key sk-${'b'.repeat(24)}`, { HF_TOKEN: token, HOME: '/home/someone' });
       assert.ok(!scrubbed.includes(token) && !scrubbed.includes('/home/someone') && !scrubbed.includes('b'.repeat(24)), scrubbed);
+    });
+
+    await check('Loop criteria run through the real platform shell: a failing assertion never passes, quoting survives, npm and gates work on Windows', async () => {
+      const ws = join(root, 'criteria-ws');
+      mkdirSync(ws, { recursive: true });
+      const assertion = (expr: string) => evaluateLoopCriterion({ type: 'assertion', expr }, ws);
+      const fileCheck = `node -e "process.exit(require('fs').existsSync('flag.txt') ? 0 : 1)"`;
+      assert.equal((await assertion(fileCheck)).passed, false, 'a missing file fails the assertion');
+      writeFileSync(join(ws, 'flag.txt'), 'x');
+      assert.equal((await assertion(fileCheck)).passed, true, 'the same assertion passes once the file exists');
+      assert.equal((await assertion(`node -e "process.exit(process.argv[1] === 'a b' ? 0 : 1)" "a b"`)).passed, true, 'quoted argument with a space');
+      assert.equal((await assertion(`node -e "process.exit(process.argv[1] === 'a b' ? 0 : 1)" "a c"`)).passed, false);
+
+      const calls: Array<{ file: string; args: string[]; verbatim: boolean }> = [];
+      const exec = async (file: string, args: string[], opts: { windowsVerbatimArguments?: boolean }) => {
+        calls.push({ file, args, verbatim: opts.windowsVerbatimArguments === true });
+        return {};
+      };
+      for (const platform of ['win32', 'linux'] as const) {
+        calls.length = 0;
+        await evaluateLoopCriterion({ type: 'assertion', expr: fileCheck }, ws, { exec, platform });
+        await evaluateLoopCriterion({ type: 'tests', mustPass: true }, ws, { exec, platform });
+        await evaluateLoopCriterion({ type: 'gate', skill: 'verify-ui' }, ws, { exec, platform });
+        const refused = await evaluateLoopCriterion({ type: 'gate', skill: 'verify-ui & del x' }, ws, { exec, platform });
+        assert.equal(refused.passed, false, 'a gate name with shell metacharacters is refused');
+        if (platform === 'win32') {
+          assert.deepEqual(calls.map((c) => c.args), [
+            ['/d', '/s', '/c', `"${fileCheck}"`],
+            ['/d', '/s', '/c', '"npm run verify-all"'],
+            ['/d', '/s', '/c', '"npm run verify-ui"'],
+          ]);
+          assert.ok(calls.every((c) => c.verbatim && /cmd\.exe$/i.test(c.file)), JSON.stringify(calls));
+        } else {
+          assert.deepEqual(calls, [
+            { file: '/bin/sh', args: ['-c', fileCheck], verbatim: false },
+            { file: 'npm', args: ['run', 'verify-all'], verbatim: false },
+            { file: 'npm', args: ['run', 'verify-ui'], verbatim: false },
+          ]);
+        }
+      }
+      assert.deepEqual(loopShellInvocation('echo hi', 'darwin'), { file: '/bin/sh', args: ['-c', 'echo hi'], windowsVerbatimArguments: false });
     });
 
     // 6. The real Python worker paths (GRPO verifiers, row classification, token accounting)

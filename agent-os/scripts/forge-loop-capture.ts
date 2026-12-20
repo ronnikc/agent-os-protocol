@@ -31,14 +31,36 @@ const execFileAsync = promisify(execFile);
 export const LOOP_CAPTURE_MAX_OUTPUT_CHARS = 48 * 1024;
 
 export interface LoopCriterionExec {
-  (file: string, args: string[], opts: { cwd: string; timeout: number; maxBuffer: number }): Promise<unknown>;
+  (file: string, args: string[], opts: { cwd: string; timeout: number; maxBuffer: number; windowsVerbatimArguments?: boolean }): Promise<unknown>;
+}
+
+/** npm script names a `gate` criterion may run (they reach `cmd.exe` on Windows). */
+const LOOP_GATE_SKILL_RE = /^[A-Za-z0-9][A-Za-z0-9:._-]{0,127}$/;
+
+/**
+ * `file` + `args` that run `command` through the platform shell. Windows uses `cmd.exe /d /s /c
+ * "<command>"` with verbatim arguments, as Node's own `shell: true` does: passing the command as a
+ * normal argument makes Node escape its inner quotes as `\"`, which cmd.exe does not understand,
+ * so `node -e "…"` received mangled code and could exit 0 without evaluating anything.
+ */
+export function loopShellInvocation(command: string, platform: NodeJS.Platform = process.platform): {
+  file: string;
+  args: string[];
+  windowsVerbatimArguments: boolean;
+} {
+  if (platform === 'win32') {
+    return { file: process.env.ComSpec || 'cmd.exe', args: ['/d', '/s', '/c', `"${command}"`], windowsVerbatimArguments: true };
+  }
+  return { file: '/bin/sh', args: ['-c', command], windowsVerbatimArguments: false };
 }
 
 export interface EvaluateLoopCriterionOptions {
-  /** Override process execution (tests); defaults to `execFile` without a shell. */
+  /** Override process execution (tests); defaults to `execFile`. */
   exec?: LoopCriterionExec;
   testsTimeoutMs?: number;
   assertionTimeoutMs?: number;
+  /** Platform whose shell rules apply (tests); defaults to `process.platform`. */
+  platform?: NodeJS.Platform;
 }
 
 /** Runs one exit criterion in `cwd` (the loop's workspace). */
@@ -48,22 +70,36 @@ export async function evaluateLoopCriterion(
   options: EvaluateLoopCriterionOptions = {},
 ): Promise<CriterionResult> {
   const exec: LoopCriterionExec = options.exec ?? ((file, args, opts) => execFileAsync(file, args, opts));
-  const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+  const platform = options.platform ?? process.platform;
   const testsTimeout = options.testsTimeoutMs ?? 10 * 60_000;
   const assertionTimeout = options.assertionTimeoutMs ?? 5 * 60_000;
+  // npm is a .cmd shim on Windows, which execFile refuses without a shell (Node >= 20.12), so
+  // Windows runs it through cmd.exe; POSIX runs npm directly.
+  const runNpm = (script: string, timeout: number) => {
+    if (platform !== 'win32') return exec('npm', ['run', script], { cwd, timeout, maxBuffer: 4 * 1024 * 1024 });
+    const sh = loopShellInvocation(`npm run ${script}`, platform);
+    return exec(sh.file, sh.args, { cwd, timeout, maxBuffer: 4 * 1024 * 1024, windowsVerbatimArguments: true });
+  };
   try {
     if (c.type === 'tests') {
-      await exec(npmBin, ['run', 'verify-all'], { cwd, timeout: testsTimeout, maxBuffer: 4 * 1024 * 1024 });
+      await runNpm('verify-all', testsTimeout);
       return { criterion: c, passed: true, verifierId: 'command-exit-zero', evidence: 'command exited 0: npm run verify-all' };
     }
     if (c.type === 'gate' && c.skill) {
-      await exec(npmBin, ['run', c.skill], { cwd, timeout: testsTimeout, maxBuffer: 4 * 1024 * 1024 });
+      if (!LOOP_GATE_SKILL_RE.test(c.skill)) {
+        return { criterion: c, passed: false, detail: 'Gate skill must be a plain npm script name.' };
+      }
+      await runNpm(c.skill, testsTimeout);
       return { criterion: c, passed: true, verifierId: 'gate-skill-pass', evidence: `gate ${c.skill} exited 0: npm run ${c.skill}` };
     }
     if (c.type === 'assertion' && c.expr) {
-      const shell = process.platform === 'win32' ? 'cmd.exe' : '/bin/sh';
-      const shellArgs = process.platform === 'win32' ? ['/c', c.expr] : ['-c', c.expr];
-      await exec(shell, shellArgs, { cwd, timeout: assertionTimeout, maxBuffer: 2 * 1024 * 1024 });
+      const sh = loopShellInvocation(c.expr, platform);
+      await exec(sh.file, sh.args, {
+        cwd,
+        timeout: assertionTimeout,
+        maxBuffer: 2 * 1024 * 1024,
+        ...(sh.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+      });
       return { criterion: c, passed: true, verifierId: 'assertion-expr-exit-zero', evidence: `assertion exited 0: ${c.expr}` };
     }
     if (c.type === 'review') {
