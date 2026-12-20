@@ -1260,6 +1260,86 @@ async function main(): Promise<void> {
       assert.equal(listed.json.total, 1);
       assert.equal(listed.json.data[0].modelId, 'http-tiny-3760');
     });
+
+    await check('37.6.2-4: POST /api/forge/runs/:runId/resume enforces exact snapshot match & grant, returns computeLocation', async () => {
+      const nb = await api(port, 'POST', '/api/forge/notebook', { target: 'kaggle', recipe: 'sft-lora', baseModel: 'Qwen/Qwen3-8B', seed: 123 });
+      assert.equal(nb.status, 201, nb.text);
+      assert.equal(nb.json.packageManifest.computeLocation, 'external-kaggle');
+      assert.equal(nb.json.packageManifest.seed, 123);
+      assert.equal(nb.json.packageManifest.establishesWindowsGpuSupport, false);
+      assert.equal(nb.json.packageManifest.holdoutsLocalOnly, true);
+
+      // Fresh dataset & grant (prior test already revoked state.trainGrantId and withdrew state.datasetId).
+      const compiled = await api(port, 'POST', '/api/forge/export-repo', { datasetId: 'ds_resume_3762', formats: ['sft'] });
+      assert.equal(compiled.status, 201, compiled.text);
+      const permitted = await api(port, 'POST', '/api/forge/datasets/ds_resume_3762/permit', {
+        manifestDigest: compiled.json.manifestDigest,
+        uses: ['local-training'],
+      });
+      assert.equal(permitted.status, 200, permitted.text);
+      const grantRes = await api(port, 'POST', '/api/forge/permissions', {
+        purpose: 'local-training',
+        eligibleSources: ['*'],
+        datasetId: 'ds_resume_3762',
+        manifestDigest: permitted.json.manifestDigest,
+        baseModel: 'Qwen/Qwen3-8B',
+        recipe: 'sft-lora',
+      });
+      assert.equal(grantRes.status, 201, grantRes.text);
+      const freshGrantId = grantRes.json.grant.grantId as string;
+
+      const started = await api(port, 'POST', '/api/forge/train', {
+        datasetId: 'ds_resume_3762',
+        manifestDigest: permitted.json.manifestDigest,
+        grantId: freshGrantId,
+        baseModel: 'Qwen/Qwen3-8B',
+        backend: 'unsloth-cuda',
+        hyperparams: { method: 'LoRA', epochs: 1, maxSteps: 10 },
+      });
+      assert.equal(started.status, 202, started.text);
+      const runId = started.json.run.runId as string;
+      const cancelled = await api(port, 'POST', `/api/forge/runs/${runId}/cancel`, {});
+      assert.equal(cancelled.status, 200, cancelled.text);
+      for (let i = 0; i < 40; i++) {
+        const cur = await api(port, 'GET', `/api/forge/runs/${runId}`);
+        if (['cancelled', 'completed', 'failed', 'interrupted'].includes(cur.json.run.status)) break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+
+      // Mismatched snapshot must be refused with FORGE_RESUME_SNAPSHOT_MISMATCH
+      const mismatch = await api(port, 'POST', `/api/forge/runs/${runId}/resume`, {
+        baseModel: 'Qwen/Other-Model',
+      });
+      assert.equal(mismatch.status, 409, mismatch.text);
+      assert.equal(mismatch.json.code, 'FORGE_RESUME_SNAPSHOT_MISMATCH');
+
+      // Method change on resume must also be refused
+      const methodChange = await api(port, 'POST', `/api/forge/runs/${runId}/resume`, {
+        hyperparams: { method: 'QLoRA' },
+      });
+      assert.equal(methodChange.status, 409, methodChange.text);
+      assert.equal(methodChange.json.code, 'FORGE_RESUME_SNAPSHOT_MISMATCH');
+
+      // Exact snapshot resumes cleanly and preserves lineage pointer + computeLocation
+      const resumed = await api(port, 'POST', `/api/forge/runs/${runId}/resume`, {});
+      assert.equal(resumed.status, 201, resumed.text);
+      assert.equal(resumed.json.run.resumedFromRunId, runId);
+      assert.ok(resumed.json.run.computeLocation === 'local-gpu' || resumed.json.run.computeLocation === 'local-cpu');
+      const resumedId = resumed.json.run.runId as string;
+      await api(port, 'POST', `/api/forge/runs/${resumedId}/cancel`, {});
+      for (let i = 0; i < 40; i++) {
+        const cur = await api(port, 'GET', `/api/forge/runs/${resumedId}`);
+        if (['cancelled', 'completed', 'failed', 'interrupted'].includes(cur.json.run.status)) break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+
+      // Revoking the grant refuses resume with 403 FORGE_RESUME_SNAPSHOT_MISMATCH
+      const rev = await api(port, 'POST', `/api/forge/permissions/${freshGrantId}/revoke`, { reason: 'test_revoke' });
+      assert.equal(rev.status, 200, rev.text);
+      const afterRevoke = await api(port, 'POST', `/api/forge/runs/${runId}/resume`, {});
+      assert.equal(afterRevoke.status, 403, afterRevoke.text);
+      assert.equal(afterRevoke.json.code, 'FORGE_RESUME_SNAPSHOT_MISMATCH');
+    });
   } finally {
     await host.close();
     await model.close();

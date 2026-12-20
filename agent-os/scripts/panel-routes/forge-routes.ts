@@ -423,6 +423,13 @@ export async function handleForgeRoutes(ctx: PanelRouteContext, deps: ForgeRoute
       return true;
     }
 
+    const resumeMatch = matchRoute('/api/forge/runs/:runId/resume', path);
+    if (resumeMatch && method === 'POST') {
+      const resumed = await svc.resumeTrainingRun(ws, resumeMatch.runId, await readBody());
+      sendJson(res, { ok: true, run: resumed }, 201, req);
+      return true;
+    }
+
     const mergeMatch = matchRoute('/api/forge/runs/:runId/merge', path);
     if (mergeMatch && method === 'POST') {
       const job = svc.startMerge(mergeMatch.runId, await readBody());

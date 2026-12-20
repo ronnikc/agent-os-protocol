@@ -61,18 +61,24 @@ import {
   FORGE_IMPORT_NOTEBOOK_NOT_FOUND_CODE,
   FORGE_IMPORT_PROVENANCE_MISMATCH_CODE,
   FORGE_IMPORT_REQUALIFICATION_REQUIRED_CODE,
+  FORGE_RESUME_SNAPSHOT_MISMATCH_CODE,
   ForgeImportStore,
   assertValidBaseModelId,
   assertValidDatasetId,
+  canonicalJson,
+  cleanupStaleForgeImportStaging,
   copyForgeImportFiles,
   forgeImportLimitsFromEnv,
   isForgeImportRunId,
   newForgeImportRunId,
   scanForgeImportSource,
+  trainingRecipeFor,
   verifyForgeImportedArtifact,
+  verifyForgePackageManifestChecksum,
   type ForgeImportLimits,
   type ForgeImportNotebookProvenance,
   type ForgeImportedCandidate,
+  type ForgePackageManifest,
   ForgeBackgroundCaptureQueue,
   ForgeError,
   ForgePermissionStore,
@@ -1063,7 +1069,18 @@ export class ForgeService {
 
   // ----- notebooks ----------------------------------------------------------------------------
 
-  exportNotebook(workspaceDir: string, body: Record<string, unknown>): { filename: string; sha256: string; target: string; mode: string; rowCount: number; downloadPath: string } {
+  exportNotebook(
+    workspaceDir: string,
+    body: Record<string, unknown>,
+  ): {
+    filename: string;
+    sha256: string;
+    target: string;
+    mode: string;
+    rowCount: number;
+    downloadPath: string;
+    packageManifest: ForgePackageManifest;
+  } {
     const mode = body.mode === 'dataset' ? 'dataset' : 'synthetic';
     // GRPO notebooks embed the worker's verifier block: read it from the worker the host resolved for
     // training (the desktop sidecar bundles it at dist/sidecar/forge-worker/, outside the package).
@@ -1074,6 +1091,10 @@ export class ForgeService {
       baseModel: requireString(body.baseModel, 'baseModel', 200),
       recipe: requireString(body.recipe, 'recipe', 32) as ForgeNotebookRecipe,
       mode,
+      ...(typeof body.baseRevision === 'string' && body.baseRevision.trim() ? { baseRevision: body.baseRevision.trim() } : {}),
+      ...(typeof body.tokenizerRevision === 'string' && body.tokenizerRevision.trim() ? { tokenizerRevision: body.tokenizerRevision.trim() } : {}),
+      ...(body.seed !== undefined ? { seed: finiteNumber(body.seed, 'seed', 0, 2_147_483_647, true) } : {}),
+      ...(isRecord(body.memoryPlan) ? { memoryPlan: body.memoryPlan } : {}),
       ...(mode === 'dataset'
         ? {
             datasetId: requireString(body.datasetId, 'datasetId', 128),
@@ -1087,7 +1108,7 @@ export class ForgeService {
         : {}),
     });
     const written = writeForgeNotebook(workspaceDir, artifact);
-    this.emit('forge:notebook_exported', { filename: written.filename, mode });
+    this.emit('forge:notebook_exported', { filename: written.filename, mode, packageId: artifact.packageManifest.packageId });
     return {
       filename: written.filename,
       sha256: written.sha256,
@@ -1095,6 +1116,7 @@ export class ForgeService {
       mode: artifact.mode,
       rowCount: artifact.rowCount,
       downloadPath: `/api/forge/notebooks/${encodeURIComponent(written.filename)}`,
+      packageManifest: artifact.packageManifest,
     };
   }
 
@@ -1302,6 +1324,75 @@ export class ForgeService {
       grantId: requireString(body.grantId, 'grantId', 128),
       ...(this.options.trainingWorkerRunner ? { runner: this.options.trainingWorkerRunner } : {}),
     });
+  }
+
+  /**
+   * Resumes a prior stopped/cancelled/failed training run on the exact input snapshot
+   * (`datasetId`, `manifestDigest`, `baseModel`, `recipe`, active `local-training` grant).
+   * Retains diagnostics and the last complete checkpoint from the prior run; never falls back to a paid model.
+   */
+  async resumeTrainingRun(workspaceDir: string, runId: string, body: Record<string, unknown>): Promise<ForgeTrainRun> {
+    const prior = this.requireRun(runId);
+    if (resolve(prior.workspaceDir) !== resolve(workspaceDir)) {
+      throw new ForgeError(FORGE_RUN_NOT_FOUND_CODE, `Run '${runId}' not found in the active workspace.`, 404);
+    }
+    if (prior.status === 'queued' || prior.status === 'running' || prior.status === 'cancelling') {
+      throw new ForgeError(FORGE_RESUME_SNAPSHOT_MISMATCH_CODE, `Run '${runId}' is still active (${prior.status}). Cancel it first before resuming.`, 409);
+    }
+    const datasetId = optionalString(body.datasetId, 'datasetId', 128) ?? prior.datasetId;
+    const manifestDigest = optionalString(body.manifestDigest, 'manifestDigest', 64) ?? prior.manifestDigest;
+    const baseModel = optionalString(body.baseModel, 'baseModel', 200) ?? prior.baseModel;
+    const grantId = optionalString(body.grantId, 'grantId', 128) ?? prior.grantId;
+    if (datasetId !== prior.datasetId || manifestDigest !== prior.manifestDigest || baseModel !== prior.baseModel) {
+      throw new ForgeError(
+        FORGE_RESUME_SNAPSHOT_MISMATCH_CODE,
+        `Resume snapshot mismatch: run '${runId}' was bound to dataset '${prior.datasetId}' (${prior.manifestDigest.slice(0, 12)}) and base '${prior.baseModel}'.`,
+        409,
+      );
+    }
+    if (!grantId) {
+      throw new ForgeError(FORGE_RESUME_SNAPSHOT_MISMATCH_CODE, 'A valid active local-training grantId is required to resume training.', 403);
+    }
+    const grantCheck = this.permissionStore.checkGrant({
+      grantId,
+      workspaceDir,
+      purpose: 'local-training',
+      datasetId: prior.datasetId,
+      manifestDigest: prior.manifestDigest,
+      baseModel: prior.baseModel,
+      recipe: trainingRecipeFor(prior.hyperparams.method),
+    });
+    if (!grantCheck.allowed) {
+      throw new ForgeError(
+        FORGE_RESUME_SNAPSHOT_MISMATCH_CODE,
+        grantCheck.reason ?? 'The original local-training grant is no longer active for resuming this run.',
+        403,
+      );
+    }
+    if (isRecord(body.hyperparams) && body.hyperparams.method !== undefined && body.hyperparams.method !== prior.hyperparams.method) {
+      throw new ForgeError(
+        FORGE_RESUME_SNAPSHOT_MISMATCH_CODE,
+        `Cannot change training method on resume (${prior.hyperparams.method} -> ${String(body.hyperparams.method)}).`,
+        409,
+      );
+    }
+    const hardware = await this.hardware();
+    const resumed = this.supervisor.startRun({
+      workspaceDir,
+      datasetId: prior.datasetId,
+      manifestDigest: prior.manifestDigest,
+      baseModel: prior.baseModel,
+      backend: prior.backend,
+      hyperparams: prior.hyperparams,
+      hardwareProfile: hardware,
+      permissionStore: this.permissionStore,
+      grantId,
+      resumedFromRunId: prior.runId,
+      ...(prior.checkpointPath ? { checkpointPath: prior.checkpointPath } : {}),
+      ...(this.options.trainingWorkerRunner ? { runner: this.options.trainingWorkerRunner } : {}),
+    });
+    this.emit('forge:training_resumed', { runId: resumed.runId, resumedFromRunId: prior.runId, checkpointPath: prior.checkpointPath ?? null });
+    return resumed;
   }
 
   requireRun(runId: string): ForgeTrainRun {
@@ -1839,6 +1930,30 @@ export class ForgeService {
       if (sha !== undefined && nb.sha256 !== sha) continue;
       const meta = (JSON.parse(nb.notebookJson) as { metadata?: { agent_os_forge?: Record<string, unknown> } }).metadata?.agent_os_forge;
       if (!isRecord(meta)) continue;
+      if (isRecord(meta.package_manifest)) {
+        const pm = meta.package_manifest;
+        if (!verifyForgePackageManifestChecksum(pm)) {
+          throw new ForgeError(
+            FORGE_IMPORT_PROVENANCE_MISMATCH_CODE,
+            `Notebook export '${nb.filename}' package manifest checksum verification failed.`,
+            409,
+          );
+        }
+        if (pm.holdoutsLocalOnly !== true) {
+          throw new ForgeError(
+            FORGE_IMPORT_PROVENANCE_MISMATCH_CODE,
+            `Notebook export '${nb.filename}' must keep holdouts local-only.`,
+            409,
+          );
+        }
+        if (typeof pm.baseModel === 'string' && typeof meta.base_model === 'string' && pm.baseModel !== meta.base_model) {
+          throw new ForgeError(
+            FORGE_IMPORT_PROVENANCE_MISMATCH_CODE,
+            `Notebook export '${nb.filename}' package manifest baseModel does not match notebook metadata.`,
+            409,
+          );
+        }
+      }
       const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
       return {
         filename: nb.filename,
@@ -1866,6 +1981,18 @@ export class ForgeService {
    * SHA-256, and records the provenance. The candidate must be requalified before evaluation.
    */
   async importCandidate(workspaceDir: string, body: Record<string, unknown>): Promise<ForgeImportedCandidate> {
+    return (await this.importCandidateWithDedup(workspaceDir, body)).candidate;
+  }
+
+  /**
+   * Same as `importCandidate`, but also reports `deduplicated: true` when identical artifact bytes
+   * with the same `(baseModel, datasetId, manifestDigest, notebookExport?.sha256)` are already
+   * registered as a non-invalidated candidate in this workspace.
+   */
+  async importCandidateWithDedup(
+    workspaceDir: string,
+    body: Record<string, unknown>,
+  ): Promise<{ candidate: ForgeImportedCandidate; deduplicated: boolean }> {
     refuseUnknownKeys(body, IMPORT_KEYS, 'imports');
     const adapterDir = requireString(body.adapterDir, 'adapterDir', 4096);
     const datasetId = requireString(body.datasetId, 'datasetId', 64);
@@ -1903,6 +2030,15 @@ export class ForgeService {
       throw mismatch(`adapter_config.json declares base_model_name_or_path '${declaredBase.slice(0, 120)}', not '${baseModel}'.`);
     }
 
+    // Reclaim incomplete staging folders left by a crashed mid-import attempt.
+    try {
+      const importsRoot = resolveForgePath(workspaceDir, ['imports']);
+      const activeIds = new Set(this.importStore.list(workspaceDir).map((c) => c.runId));
+      cleanupStaleForgeImportStaging(importsRoot, activeIds);
+    } catch {
+      // non-fatal cleanup
+    }
+
     const runId = newForgeImportRunId();
     const importDir = resolveForgePath(workspaceDir, ['imports', runId], { createDir: true });
     const artifactDir = join(importDir, 'artifact');
@@ -1913,6 +2049,23 @@ export class ForgeService {
       rmSync(importDir, { recursive: true, force: true });
       throw err;
     }
+
+    const existing = this.importStore
+      .list(workspaceDir)
+      .find(
+        (c) =>
+          c.stage !== 'invalidated' &&
+          c.artifactDigest === copied.artifactDigest &&
+          c.baseModel === baseModel &&
+          c.datasetId === datasetId &&
+          c.manifestDigest === manifestDigest &&
+          (c.notebookExport?.sha256 ?? null) === (notebook?.sha256 ?? null),
+      );
+    if (existing) {
+      rmSync(importDir, { recursive: true, force: true });
+      return { candidate: existing, deduplicated: true };
+    }
+
     let user = 'unknown';
     try {
       user = userInfo().username || 'unknown';
@@ -1943,7 +2096,7 @@ export class ForgeService {
       evaluations: [],
     });
     this.emit('forge:candidate_imported', { runId, artifactDigest: record.artifactDigest, datasetId, baseModel });
-    return record;
+    return { candidate: record, deduplicated: false };
   }
 
   listImports(workspaceDir: string): ForgeImportedCandidate[] {

@@ -7,7 +7,7 @@
 
 **Target Release:** v5.8.0
 
-**Status:** Planned
+**Status:** Implemented (PR pending CI / independent review; physical Windows laptop W07–W09 evidence remains hardware-gated)
 
 **Created:** 2026-12-20
 

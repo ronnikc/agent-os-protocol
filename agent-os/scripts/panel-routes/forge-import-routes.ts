@@ -49,8 +49,8 @@ export async function handleForgeImportRoutes(ctx: PanelRouteContext, deps: Forg
   if (path === '/api/forge/imports' && method === 'POST') {
     const body = await deps.readBody();
     if (refuseWithoutOperator(ctx, deps.operator, 'Importing an external Forge candidate')) return true;
-    const candidate = await svc.importCandidate(ws, body);
-    sendJson(res, { ok: true, candidate }, 201, req);
+    const { candidate, deduplicated } = await svc.importCandidateWithDedup(ws, body);
+    sendJson(res, { ok: true, candidate, deduplicated }, deduplicated ? 200 : 201, req);
     return true;
   }
 

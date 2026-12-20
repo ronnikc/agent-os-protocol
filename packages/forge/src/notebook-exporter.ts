@@ -26,7 +26,7 @@ import { join, resolve } from 'node:path';
 import { loadVerifiedForgeDataset } from './dataset-store.js';
 import type { ForgeDatasetFormat } from './dataset-compiler.js';
 import { ForgeError } from './forge-errors.js';
-import { atomicWriteFile, readFileCapped, resolveForgePath, sha256Hex } from './forge-paths.js';
+import { atomicWriteFile, canonicalJson, readFileCapped, resolveForgePath, sha256Hex } from './forge-paths.js';
 import { detectForgeSecrets, forgeRedactText } from './forge-redaction.js';
 import { defaultForgeWorkerScriptPath } from './uv-worker-runner.js';
 import type { ForgePermissionStore } from './permissions-and-lineage.js';
@@ -59,6 +59,30 @@ const MAX_NOTEBOOK_ROWS = 20_000;
 const MAX_NOTEBOOK_PAYLOAD_BYTES = 24 * 1024 * 1024;
 const MAX_NOTEBOOK_FILE_BYTES = 64 * 1024 * 1024;
 
+export const FORGE_PACKAGE_MANIFEST_SCHEMA = 'agent-os-forge-package-manifest/1' as const;
+
+export interface ForgePackageManifest {
+  schema: typeof FORGE_PACKAGE_MANIFEST_SCHEMA;
+  packageId: string;
+  baseModel: string;
+  baseRevision: string;
+  tokenizerRevision: string;
+  recipe: ForgeNotebookRecipe;
+  seed: number;
+  approvedEnvLock: string;
+  rights: string;
+  permittedPurpose: 'synthetic-rehearsal' | 'notebook-export';
+  destination: NotebookTarget;
+  computeLocation: 'external-colab' | 'external-kaggle';
+  trainSplitDigest: string | null;
+  memoryPlan: Record<string, unknown> | null;
+  expectedOutputPaths: readonly string[];
+  importSteps: readonly string[];
+  holdoutsLocalOnly: true;
+  establishesWindowsGpuSupport: false;
+  manifestChecksum: string;
+}
+
 export interface ForgeNotebookInput {
   target: NotebookTarget;
   baseModel: string;
@@ -66,6 +90,14 @@ export interface ForgeNotebookInput {
   mode?: 'synthetic' | 'dataset';
   datasetId?: string;
   manifestDigest?: string;
+  /** Optional revision pin for the base model weights (default `main`). */
+  baseRevision?: string;
+  /** Optional revision pin for the tokenizer (default `main`). */
+  tokenizerRevision?: string;
+  /** Deterministic training seed (default `42`). */
+  seed?: number;
+  /** Optional serialized memory plan summary embedded in the package manifest. */
+  memoryPlan?: Record<string, unknown>;
   /** Exported split (never `held_out`). Default `train`. */
   split?: 'train' | 'validation';
   /**
@@ -100,6 +132,7 @@ export interface ForgeNotebookArtifact {
   filename: string;
   notebookJson: string;
   rowCount: number;
+  packageManifest: ForgePackageManifest;
   notebook: {
     nbformat: 4;
     nbformat_minor: 5;
@@ -852,6 +885,54 @@ export function generateForgeNotebook(input: ForgeNotebookInput): ForgeNotebookA
     },
   ];
 
+  const baseRevision =
+    typeof input.baseRevision === 'string' && input.baseRevision.trim()
+      ? input.baseRevision.trim()
+      : 'main';
+  if (!/^[A-Za-z0-9._-]{1,64}$/.test(baseRevision)) {
+    throw invalidNotebookInput('baseRevision must match [A-Za-z0-9._-]{1,64}.');
+  }
+  const tokenizerRevision =
+    typeof input.tokenizerRevision === 'string' && input.tokenizerRevision.trim()
+      ? input.tokenizerRevision.trim()
+      : baseRevision;
+  if (!/^[A-Za-z0-9._-]{1,64}$/.test(tokenizerRevision)) {
+    throw invalidNotebookInput('tokenizerRevision must match [A-Za-z0-9._-]{1,64}.');
+  }
+  const seed = input.seed === undefined ? 42 : input.seed;
+  if (!Number.isSafeInteger(seed) || seed < 0 || seed > 2_147_483_647) {
+    throw invalidNotebookInput('seed must be a non-negative integer.');
+  }
+  const trainSplitDigest = mode === 'dataset' ? sha256Hex(payload) : null;
+  const manifestWithoutChecksum: Omit<ForgePackageManifest, 'manifestChecksum'> = {
+    schema: FORGE_PACKAGE_MANIFEST_SCHEMA,
+    packageId: `pkg_${sha256Hex(`${target}:${mode}:${recipe}:${baseModel}:${baseRevision}:${seed}:${trainSplitDigest ?? 'synthetic'}`).slice(0, 16)}`,
+    baseModel,
+    baseRevision,
+    tokenizerRevision,
+    recipe,
+    seed,
+    approvedEnvLock: 'agent-os-forge-notebook-lock/1 (Apache-2.0 / MIT / BSD)',
+    rights: mode === 'dataset' ? 'owner-granted-notebook-export' : 'synthetic-sample-only',
+    permittedPurpose: mode === 'dataset' ? 'notebook-export' : 'synthetic-rehearsal',
+    destination: target,
+    computeLocation: target === 'kaggle' ? 'external-kaggle' : 'external-colab',
+    trainSplitDigest,
+    memoryPlan: input.memoryPlan ?? null,
+    expectedOutputPaths: ['adapter_config.json', 'adapter_model.safetensors', 'tokenizer.json'],
+    importSteps: [
+      'Download the adapter folder (adapter_config.json, adapter_model.safetensors, tokenizer files).',
+      'Import the adapter folder in Forge Studio (or agent-os forge import) paired with this notebook manifest.',
+      'Requalify locally via Forge Studio (or agent-os forge requalify) before evaluation or promotion.',
+    ],
+    holdoutsLocalOnly: true,
+    establishesWindowsGpuSupport: false,
+  };
+  const packageManifest: ForgePackageManifest = {
+    ...manifestWithoutChecksum,
+    manifestChecksum: sha256Hex(canonicalJson(manifestWithoutChecksum)),
+  };
+
   const notebook: ForgeNotebookArtifact['notebook'] = {
     nbformat: 4,
     nbformat_minor: 5,
@@ -867,6 +948,7 @@ export function generateForgeNotebook(input: ForgeNotebookInput): ForgeNotebookA
         license_boundary: 'Apache-2.0 / MIT / BSD approved dependencies only',
         row_count: rows.length,
         ...(mode === 'dataset' ? { dataset_id: input.datasetId, manifest_digest: input.manifestDigest, split } : {}),
+        package_manifest: packageManifest,
       },
     },
     cells: cells.map((c, i) => ({ id: `forge-cell-${i + 1}`, ...c })),
@@ -892,6 +974,7 @@ export function generateForgeNotebook(input: ForgeNotebookInput): ForgeNotebookA
     filename: `agent-os-forge-${target}-${recipe}-${mode}.ipynb`,
     notebookJson,
     rowCount: rows.length,
+    packageManifest,
     notebook,
   };
 }

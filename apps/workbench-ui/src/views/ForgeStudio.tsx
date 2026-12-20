@@ -862,6 +862,15 @@ export function ForgeStudio({
       return `Run ${run.runId} is ${result.run.status}.`;
     });
 
+  const resumeRun = (run: TrainRun) =>
+    act(async () => {
+      const { run: resumed } = await post<{ run: TrainRun }>(`/api/forge/runs/${encodeURIComponent(run.runId)}/resume`, {});
+      setRunPage(1);
+      await loadAll();
+      watchRun(resumed.runId);
+      return `Resumed ${run.runId} as ${resumed.runId}.`;
+    });
+
   const mergeRun = (run: TrainRun) =>
     act(async () => {
       const { job } = await post<{ job: { jobId: string } }>(`/api/forge/runs/${encodeURIComponent(run.runId)}/merge`, {
@@ -1568,6 +1577,15 @@ export function ForgeStudio({
             </>
           )}
         </div>
+        <p className="wb-muted mt-2 rounded border px-3 py-2 text-[11px]" style={{ borderColor: 'var(--wb-border)' }}>
+          <strong>Package summary:</strong>{' '}
+          destination <code>{nbTarget}</code> · recipe <code>{nbRecipe}</code> · model <code>{nbModel || '—'}</code> ·{' '}
+          {nbMode === 'dataset'
+            ? `rows ${Object.values(datasetById(nbDatasetId)?.rowCounts ?? {}).reduce((a, b) => a + b, 0) || '—'}`
+            : 'synthetic sample (1–2 rows)'}{' '}
+          · seed <code>42</code> · license Apache-2.0 / MIT / BSD · holdouts stay local · external runs do not establish Windows GPU support.
+          Outputs: <code>adapter_config.json</code>, <code>adapter_model.safetensors</code>, <code>tokenizer.json</code>.
+        </p>
         <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
           {nbDownload && (
             <a className="wb-btn" href={nbDownload.href} download={nbDownload.filename} title={`sha256 ${nbDownload.sha256}`}>
@@ -1724,6 +1742,15 @@ export function ForgeStudio({
             </select>
           </Field>
         </div>
+        <p className="wb-muted mt-2 rounded border px-3 py-2 text-[11px]" style={{ borderColor: 'var(--wb-border)' }}>
+          <strong>Package summary:</strong>{' '}
+          destination <code>{nbTarget}</code> · recipe <code>{nbRecipe}</code> · model <code>{nbModel || '—'}</code> ·{' '}
+          {nbMode === 'dataset'
+            ? `rows ${Object.values(datasetById(nbDatasetId)?.rowCounts ?? {}).reduce((a, b) => a + b, 0) || '—'}`
+            : 'synthetic sample (1–2 rows)'}{' '}
+          · seed <code>42</code> · license Apache-2.0 / MIT / BSD · holdouts stay local · external runs do not establish Windows GPU support.
+          Outputs: <code>adapter_config.json</code>, <code>adapter_model.safetensors</code>, <code>tokenizer.json</code>.
+        </p>
         <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
           {qualResult && (
             <span className="text-xs" role="status">
@@ -1865,6 +1892,11 @@ export function ForgeStudio({
                         {!terminal && run.status !== 'cancelling' && (
                           <button type="button" className="wb-btn px-2 py-0.5" disabled={busy} onClick={() => void cancelRun(run)}>
                             <Square size={11} aria-hidden="true" /> Cancel
+                          </button>
+                        )}
+                        {(run.status === 'cancelled' || run.status === 'failed' || run.status === 'interrupted' || run.status === 'memory_exhausted') && (
+                          <button type="button" className="wb-btn px-2 py-0.5" disabled={busy} onClick={() => void resumeRun(run)}>
+                            Resume
                           </button>
                         )}
                         {run.status === 'completed' && (
