@@ -471,7 +471,10 @@ export interface PanelCspOptions {
  *   image / font fetches stay blocked by `style-src`/`img-src`/`font-src`.
  */
 export function buildPanelContentSecurityPolicy(opts: PanelCspOptions): string {
-  const loopbackHosts = ['127.0.0.1', 'localhost', '[::1]'];
+  // No `[::1]`: CSP host-sources cannot be IPv6 literals (Chromium logs "invalid source" and drops
+  // them). A page served from [::1] still reaches its own WebSocket through 'self' (CSP Level 3
+  // matches ws:/wss: for the page's own host and port).
+  const loopbackHosts = ['127.0.0.1', 'localhost'];
   const ws = loopbackHosts.map((h) => `ws://${h}:${opts.panelPort}`);
   if (opts.surface === 'legacy' && opts.relayPort && opts.relayPort !== opts.panelPort) {
     for (const h of loopbackHosts) ws.push(`ws://${h}:${opts.relayPort}`);

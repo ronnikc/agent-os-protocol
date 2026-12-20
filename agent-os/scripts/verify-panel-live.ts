@@ -125,7 +125,17 @@ async function main(): Promise<void> {
       ['Unified Approvals Inbox (/api/approvals/unified)', '/api/approvals/unified'],
       ['Unified Approval Receipts (/api/approvals/unified/receipts)', '/api/approvals/unified/receipts'],
       ['Local Lobby Requests (/api/v1/agent-lobby/lobbies/local/requests)', '/api/v1/agent-lobby/lobbies/local/requests'],
+      ['Workbench lobby mode (/api/lobby/status)', '/api/lobby/status'],
     ];
+
+    await check('Workbench lobby status reports local mode and no lobby URL', async () => {
+      const res = await fetch(`${base}/api/lobby/status`);
+      assert.equal(res.status, 200);
+      const json = (await res.json()) as { mode?: string; connected?: boolean; lobbyUrl?: string | null };
+      assert.equal(json.mode, 'local');
+      assert.equal(json.connected, true);
+      assert.equal(json.lobbyUrl, null);
+    });
 
     for (const [label, route] of getRoutes) {
       await check(`Live GET ${label}`, async () => {

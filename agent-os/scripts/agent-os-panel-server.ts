@@ -4198,6 +4198,20 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
   }
 
   // ── Lobby API ──
+  // Mode summary for the Workbench header (it has requested this since v5.1.0). Only the lobby's
+  // origin is reported, never a path, query or credentials; `connected` is claimed only for the
+  // built-in local lobby, which is always in-process.
+  if (path === '/api/lobby/status' && method === 'GET') {
+    let lobbyOrigin: string | null = null;
+    if (DEFAULT_LOBBY_URL) {
+      try { lobbyOrigin = new URL(DEFAULT_LOBBY_URL).origin; } catch { lobbyOrigin = null; }
+    }
+    sendJson(res, DEFAULT_LOBBY_URL
+      ? { ok: true, mode: 'swarm', lobbyUrl: lobbyOrigin }
+      : { ok: true, mode: 'local', connected: true, lobbyUrl: null });
+    return;
+  }
+
   if (path === '/api/lobby/state' && method === 'GET') {
     let lobbyState = { bossAgentSlug: null, phase: 'idle', handRaises: [] as unknown[], floorHolder: null };
     if (existsSync(LOBBY_STATE_FILE)) {
