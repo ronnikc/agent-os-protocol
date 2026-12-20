@@ -8,6 +8,11 @@
  *   GET  /api/marketplace/catalog
  *   POST /api/marketplace/verify
  *   POST /api/marketplace/install
+ *   GET  /api/marketplace/lobby/services   (read-only lobby proxy, see marketplace-lobby-routes.ts)
+ *
+ * Registry fetches always go to the operator-configured registry (`getRegistryUrl`,
+ * `AGENT_OS_MARKETPLACE_REGISTRY_URL`, `AGENT_OS_LOBBY_URL`, else the public lobby): a caller-supplied
+ * registry URL is ignored, so these routes cannot be pointed at an arbitrary host.
  */
 
 import {
@@ -20,6 +25,7 @@ import {
 import { BUILTIN_FACILITATOR_PRESETS } from '@agent-os-protocol/concordium-commerce';
 import { assertNotVoiceSigned } from '@agent-os/adapters';
 import type { PanelRouteContext } from './types.js';
+import { handleMarketplaceLobbyRoutes, MARKETPLACE_LOBBY_ROUTE_PREFIX } from './marketplace-lobby-routes.js';
 
 export interface MarketplaceCatalogListing {
   manifest: SignedMarketplaceManifest;
@@ -41,12 +47,16 @@ export async function handleMarketplaceRoutes(
 ): Promise<boolean> {
   const { req, res, url, path, method, parseBody, sendJson, isAllowedLocalMutation } = ctx;
   if (!path.startsWith('/api/marketplace/')) return false;
+  if (path.startsWith(MARKETPLACE_LOBBY_ROUTE_PREFIX)) {
+    return handleMarketplaceLobbyRoutes(ctx, deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {});
+  }
   const fetchFn = deps.fetchImpl ?? fetch;
-  const resolveRegistryUrl = (override?: string): string =>
-    (override || deps.getRegistryUrl?.() || process.env.AGENT_OS_MARKETPLACE_REGISTRY_URL || process.env.AGENT_OS_LOBBY_URL || 'https://lobby.agent-os-protocol.com').replace(/\/+$/, '');
+  // Operator configuration only: a caller-supplied registry (query/body) is never fetched.
+  const resolveRegistryUrl = (): string =>
+    (deps.getRegistryUrl?.() || process.env.AGENT_OS_MARKETPLACE_REGISTRY_URL || process.env.AGENT_OS_LOBBY_URL || 'https://lobby.agent-os-protocol.com').replace(/\/+$/, '');
 
   if (path === '/api/marketplace/live-search' && method === 'GET') {
-    const registryUrl = resolveRegistryUrl(url.searchParams.get('registry') || undefined);
+    const registryUrl = resolveRegistryUrl();
     const qs = new URLSearchParams();
     if (url.searchParams.get('q')) qs.set('q', url.searchParams.get('q')!);
     if (url.searchParams.get('kind')) qs.set('kind', url.searchParams.get('kind')!);
@@ -112,7 +122,7 @@ export async function handleMarketplaceRoutes(
       sendJson(res, { ok: false, error: 'slug is required.' }, 400, req);
       return true;
     }
-    const registryUrl = resolveRegistryUrl(typeof body.registryUrl === 'string' ? body.registryUrl : undefined);
+    const registryUrl = resolveRegistryUrl();
     try {
       const [pkgResp, revResp] = await Promise.all([
         fetchFn(`${registryUrl}/api/v1/marketplace/packages/${encodeURIComponent(slug)}`),
