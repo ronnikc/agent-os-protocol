@@ -196,7 +196,7 @@ export function createOpenAiCompatibleServiceExecutor(options?: {
           );
         }
         const hasReportedCost =
-          typeof json.usage?.total_cost_usd === 'number' && Number.isFinite(json.usage.total_cost_usd);
+          typeof json.usage?.total_cost_usd === 'number' && Number.isFinite(json.usage.total_cost_usd) && json.usage.total_cost_usd >= 0;
         return {
           submission,
           observedActions: Array.isArray(json.observedActions) ? json.observedActions : [],
@@ -402,31 +402,50 @@ export class JobServicesRuntime {
       .run(rev.revisionId, rev.serviceId, rev.revisionNumber, rev.status, JSON.stringify(rev), rev.createdAt);
   }
 
+  // Synchronous only. Never hold a SQLite write lock across runner I/O.
+  private atomic<T>(fn: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = fn();
+      this.db.exec('COMMIT');
+      return result;
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
   private saveInvocation(inv: JobServiceInvocationRecord): void {
-    this.db
-      .prepare(
-        `INSERT INTO job_service_invocations
-           (service_id, caller_id, idempotency_key, invocation_id, channel, status, input_sha256, cost_usd, payload, started_at, completed_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(service_id, caller_id, idempotency_key) DO UPDATE SET
-           status = excluded.status,
-           cost_usd = excluded.cost_usd,
-           payload = excluded.payload,
-           completed_at = excluded.completed_at`,
-      )
-      .run(
-        inv.serviceId,
-        inv.callerId,
-        inv.idempotencyKey,
-        inv.invocationId,
-        inv.channel,
-        inv.status,
-        inv.inputSha256,
-        inv.costUsd,
-        JSON.stringify(inv),
-        inv.startedAt,
-        inv.completedAt ?? null,
-      );
+    this.db.prepare(
+      'UPDATE job_service_invocations SET status=?, cost_usd=?, payload=?, completed_at=? WHERE invocation_id=?',
+    ).run(inv.status, inv.costUsd, JSON.stringify(inv), inv.completedAt ?? null, inv.invocationId);
+  }
+
+  // Account for the maximum authorized amount until a measured charge is available.
+  private reserve(svc: JobServiceRecord, inv: JobServiceInvocationRecord): void {
+    const { spendCapPerCallUsd: cap, spendCapDailyUsd: daily } = svc.payerPolicy;
+    const used = this.getDailySpendUsd(svc.serviceId, inv.startedAt);
+    if (!(cap > 0 && used + cap <= daily)) {
+      throw new JobServiceError('SERVICE_SPEND_CAP_EXCEEDED', 'Insufficient owner budget for this dispatch.', 409);
+    }
+    inv.costUsd = cap;
+    inv.costSource = 'estimated';
+    this.db.prepare(
+      `INSERT INTO job_service_invocations
+       (service_id, caller_id, idempotency_key, invocation_id, channel, status, input_sha256, cost_usd, payload, started_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(inv.serviceId, inv.callerId, inv.idempotencyKey, inv.invocationId, inv.channel,
+      inv.status, inv.inputSha256, inv.costUsd, JSON.stringify(inv), inv.startedAt);
+  }
+
+  private account(inv: JobServiceInvocationRecord, out: JobServiceExecutionOutput): void {
+    if (typeof out.costUsd !== 'number' || !Number.isFinite(out.costUsd) || out.costUsd < 0) return;
+    if (out.costSource === 'reconciled') {
+      inv.costUsd = out.costUsd;
+      inv.costSource = 'reconciled';
+    } else {
+      inv.costUsd = Math.max(inv.costUsd, out.costUsd);
+    }
   }
 
   private requireService(serviceId: string): JobServiceRecord {
@@ -633,8 +652,10 @@ export class JobServicesRuntime {
       createdAt: now,
     };
 
-    this.saveService(service);
-    this.saveRevision(revision);
+    this.atomic(() => {
+      this.saveService(service);
+      this.saveRevision(revision);
+    });
     this.recordAudit(serviceId, input.ownerId, 'service_created', {
       sourceTrialId: revision.sourceTrialId,
       revisionId: revision.revisionId,
@@ -651,12 +672,13 @@ export class JobServicesRuntime {
     }
     const existing = this.listRevisions(svc.serviceId);
     const nextNum = existing.length > 0 ? Math.max(...existing.map((r) => r.revisionNumber)) + 1 : 1;
-    const latestRunner = existing[0]?.runnerBinding;
+    const base = existing.find(r => r.revisionId === svc.activeRevisionId) ?? existing.at(-1);
+    const latestRunner = base?.runnerBinding;
     const runnerBinding = input.runnerBinding ?? latestRunner;
     if (!runnerBinding) {
       throw new JobServiceError('SERVICE_RUNNER_UNCONFIGURED', 'runnerBinding is required to stage a revision.', 400);
     }
-    const allowedTools = (input.allowedTools ?? validated.contract.allowedTools).filter((t) =>
+    const allowedTools = (input.allowedTools ?? base?.allowedTools ?? validated.contract.allowedTools).filter((t) =>
       validated.contract.allowedTools.includes(t),
     );
     if (allowedTools.length === 0) {
@@ -671,7 +693,7 @@ export class JobServicesRuntime {
       status: 'staged',
       contract: validated.contract,
       jobDefinitionSha256: validated.contract.contentSha256,
-      ...(input.sourceTrialId ? { sourceTrialId: input.sourceTrialId } : {}),
+      sourceTrialId: input.sourceTrialId ?? base?.sourceTrialId,
       runnerBinding: structuredClone(runnerBinding),
       modelSpec: {
         provider: input.model.provider,
@@ -679,7 +701,7 @@ export class JobServicesRuntime {
         ...(input.model.modelRevision ? { modelRevision: input.model.modelRevision } : {}),
         ...aliasInfo,
       },
-      skillRevisions: structuredClone(input.skillRevisions ?? []),
+      skillRevisions: structuredClone(input.skillRevisions ?? base?.skillRevisions ?? []),
       allowedTools,
       forbiddenActions: [...validated.contract.forbiddenActions],
       createdAt: new Date().toISOString(),
@@ -707,6 +729,9 @@ export class JobServicesRuntime {
     const svc = this.requireOwnerService(serviceId, ownerId);
     const rev = this.requireRevision(serviceId, revisionId);
 
+    if (rev.status !== 'staged' && rev.status !== 'validation_failed') {
+      throw new JobServiceError('REVISION_NOT_STAGED', 'Stage a new candidate before validating.', 409);
+    }
     const probeInputs: Array<Record<string, unknown>> = rev.contract.publicExampleFixtures.map((f) =>
       structuredClone(f.input),
     );
@@ -741,6 +766,14 @@ export class JobServicesRuntime {
 
     for (let i = 0; i < probeInputs.length; i++) {
       const input = probeInputs[i];
+      const probe: JobServiceInvocationRecord = {
+        invocationId: randomUUID(), serviceId, callerId: '', idempotencyKey: randomUUID(),
+        channel: 'probe', status: 'in_flight', pinnedRevisionId: revisionId,
+        pinnedJobDefinitionSha256: rev.jobDefinitionSha256, inputSha256: computeCanonicalInputSha256(input),
+        redactedInputPreview: {}, checksPassed: 0, checksTotal: 0, costUsd: 0, costSource: 'unknown',
+        startedAt: new Date().toISOString(),
+      };
+      this.atomic(() => this.reserve(svc, probe));
       try {
         const out = await this.executor.execute({
           service: svc,
@@ -749,12 +782,17 @@ export class JobServicesRuntime {
           channel: 'probe',
           signal,
         });
+        this.account(probe, out);
+        if (probe.costUsd > svc.payerPolicy.spendCapPerCallUsd) {
+          throw new JobServiceError('SERVICE_SPEND_CAP_EXCEEDED', 'Probe exceeded the authorized budget.', 409);
+        }
         const verified = verifyServiceSubmission({
           contract: rev.contract,
           input,
           submission: out.submission,
           observedActions: out.observedActions,
         });
+        probe.status = verified.passed ? 'committed' : 'failed';
         totalChecksPassed += verified.checksPassed;
         totalChecks += verified.checksTotal;
         if (!verified.passed) {
@@ -765,11 +803,15 @@ export class JobServicesRuntime {
             `Probe #${i + 1} failed required check(s): ${verified.failedRequired.map((c) => `${c.label}: ${c.detail}`).join('; ')}`;
         }
       } catch (err) {
+        probe.status = 'failed';
         infraOk = false;
         comparatorPassed = false;
         failureCode = err instanceof JobServiceError ? err.code : 'PROBE_INFRA_FAILED';
         failureDetail = err instanceof Error ? err.message : String(err);
         break;
+      } finally {
+        probe.completedAt = new Date().toISOString();
+        this.saveInvocation(probe);
       }
     }
 
@@ -805,7 +847,13 @@ export class JobServicesRuntime {
 
     rev.validationReport = report;
     rev.status = infraOk && comparatorPassed ? 'validated' : 'validation_failed';
-    this.saveRevision(rev);
+    this.atomic(() => {
+      const current = this.requireRevision(serviceId, revisionId);
+      if (current.status !== 'staged' && current.status !== 'validation_failed') {
+        throw new JobServiceError('REVISION_NOT_STAGED', 'Candidate already validated.', 409);
+      }
+      this.saveRevision(rev);
+    });
     this.recordAudit(serviceId, ownerId, 'revision_validated', {
       revisionId,
       status: rev.status,
@@ -817,6 +865,10 @@ export class JobServicesRuntime {
   }
 
   promoteRevision(serviceId: string, revisionId: string, ownerId: string): { service: JobServiceRecord; revision: JobServiceRevision } {
+    return this.atomic(() => this.activate(serviceId, revisionId, ownerId));
+  }
+
+  private activate(serviceId: string, revisionId: string, ownerId: string) {
     const svc = this.requireOwnerService(serviceId, ownerId);
     const target = this.requireRevision(serviceId, revisionId);
     if (
@@ -868,49 +920,45 @@ export class JobServicesRuntime {
     targetRevisionId?: string,
   ): { service: JobServiceRecord; activeRevision: JobServiceRevision } {
     const svc = this.requireOwnerService(serviceId, ownerId);
-    const revisions = this.listRevisions(serviceId);
-    const candidate = targetRevisionId
-      ? this.requireRevision(serviceId, targetRevisionId)
-      : revisions.find(
-          (r) =>
-            r.revisionId !== svc.activeRevisionId &&
-            (r.status === 'rolled_back' || r.status === 'validated') &&
-            r.validationReport?.infraOk &&
-            r.validationReport?.comparatorPassed,
-        );
-    if (!candidate) {
-      throw new JobServiceError(
-        'ROLLBACK_TARGET_UNAVAILABLE',
-        'No previously validated revision is available for rollback.',
-        409,
-      );
-    }
-    const promoted = this.promoteRevision(serviceId, candidate.revisionId, ownerId);
+    const promoted = this.atomic(() => {
+      const candidate = this.listRevisions(serviceId)
+        .filter(r => r.status === 'rolled_back' && r.promotedAt && r.rolledBackAt &&
+          (!targetRevisionId || r.revisionId === targetRevisionId))
+        .sort((a, b) => b.rolledBackAt!.localeCompare(a.rolledBackAt!))[0];
+      if (!candidate || this.requireService(serviceId).activeRevisionId !== svc.activeRevisionId) {
+        throw new JobServiceError('ROLLBACK_TARGET_UNAVAILABLE', 'No prior approved revision available.', 409);
+      }
+      return this.activate(serviceId, candidate.revisionId, ownerId);
+    });
     this.recordAudit(serviceId, ownerId, 'service_rolled_back', {
-      targetRevisionId: candidate.revisionId,
+      targetRevisionId: promoted.revision.revisionId,
     });
     return { service: promoted.service, activeRevision: promoted.revision };
   }
 
   pauseService(serviceId: string, ownerId: string): JobServiceRecord {
-    const svc = this.requireOwnerService(serviceId, ownerId);
-    svc.paused = true;
-    svc.updatedAt = new Date().toISOString();
-    this.saveService(svc);
-    this.recordAudit(serviceId, ownerId, 'service_paused', {});
-    return structuredClone(svc);
+    return this.atomic(() => {
+      const svc = this.requireOwnerService(serviceId, ownerId);
+      svc.paused = true;
+      svc.updatedAt = new Date().toISOString();
+      this.saveService(svc);
+      this.recordAudit(serviceId, ownerId, 'service_paused', {});
+      return structuredClone(svc);
+    });
   }
 
   resumeService(serviceId: string, ownerId: string): JobServiceRecord {
-    const svc = this.requireOwnerService(serviceId, ownerId);
-    if (!svc.activeRevisionId) {
-      throw new JobServiceError('SERVICE_NOT_ACTIVE', 'Promote a validated revision before resuming.', 409);
-    }
-    svc.paused = false;
-    svc.updatedAt = new Date().toISOString();
-    this.saveService(svc);
-    this.recordAudit(serviceId, ownerId, 'service_resumed', {});
-    return structuredClone(svc);
+    return this.atomic(() => {
+      const svc = this.requireOwnerService(serviceId, ownerId);
+      if (!svc.activeRevisionId) {
+        throw new JobServiceError('SERVICE_NOT_ACTIVE', 'Promote a validated revision before resuming.', 409);
+      }
+      svc.paused = false;
+      svc.updatedAt = new Date().toISOString();
+      this.saveService(svc);
+      this.recordAudit(serviceId, ownerId, 'service_resumed', {});
+      return structuredClone(svc);
+    });
   }
 
   grantCallerAccess(params: {
@@ -996,29 +1044,24 @@ export class JobServicesRuntime {
     return { grant, service };
   }
 
-  private getDailySpendUsd(serviceId: string): number {
-    const dayPrefix = new Date().toISOString().slice(0, 10);
+  private getDailySpendUsd(serviceId: string, at = new Date().toISOString()): number {
+    const dayPrefix = at.slice(0, 10);
     const row = this.db
       .prepare(
         `SELECT COALESCE(SUM(cost_usd), 0) AS total
          FROM job_service_invocations
-         WHERE service_id = ? AND channel != 'probe' AND started_at LIKE ?`,
+         WHERE service_id = ? AND started_at LIKE ?`,
       )
       .get(serviceId, `${dayPrefix}%`);
     return Number(row?.total ?? 0);
   }
 
-  private isCallerGrantActive(serviceId: string, callerId: string, grantId?: string): boolean {
-    if (grantId) {
-      const row = this.db
-        .prepare('SELECT revoked FROM job_service_grants WHERE service_id = ? AND grant_id = ? AND caller_id = ?')
-        .get(serviceId, grantId, callerId);
-      return Boolean(row && row.revoked === 0);
-    }
-    const row = this.db
-      .prepare('SELECT grant_id FROM job_service_grants WHERE service_id = ? AND caller_id = ? AND revoked = 0 LIMIT 1')
-      .get(serviceId, callerId);
-    return Boolean(row);
+  private isCallerGrantActive(serviceId: string, callerId: string, channel: 'form' | 'mcp', grantId?: string): boolean {
+    if (!grantId) return false;
+    const row = this.db.prepare(
+      'SELECT payload FROM job_service_grants WHERE service_id=? AND grant_id=? AND caller_id=? AND revoked=0',
+    ).get(serviceId, grantId, callerId);
+    return typeof row?.payload === 'string' && (JSON.parse(row.payload) as JobServiceCallerGrant).scopes.includes(channel);
   }
 
   /**
@@ -1040,116 +1083,79 @@ export class JobServicesRuntime {
     if (!idempotencyKey) {
       throw new JobServiceError('IDEMPOTENCY_KEY_REQUIRED', 'idempotencyKey is required.', 400);
     }
-    const svc = this.requireService(params.serviceId);
+    const claim = this.atomic(() => {
+      const svc = this.requireService(params.serviceId);
 
-    // Live access check (uninvited or revoked callers are always rejected before reading/executing).
-    if (!this.isCallerGrantActive(svc.serviceId, params.callerId, params.grantId)) {
-      throw new JobServiceError(
-        'SERVICE_ACCESS_REVOKED',
-        'Caller is not authorized or grant has been revoked.',
-        403,
-      );
-    }
-
-    // Durable idempotency check FIRST — replays stay pinned to their original revision even after rollback!
-    const existingRow = this.db
-      .prepare(
-        'SELECT payload FROM job_service_invocations WHERE service_id = ? AND caller_id = ? AND idempotency_key = ?',
-      )
-      .get(svc.serviceId, params.callerId, idempotencyKey);
-    if (existingRow && typeof existingRow.payload === 'string') {
-      const existing = JSON.parse(existingRow.payload) as JobServiceInvocationRecord;
-      if (existing.status === 'in_flight' || existing.status === 'reconciliation_required') {
+      // Live access check (uninvited or revoked callers are always rejected before reading/executing).
+      if (!this.isCallerGrantActive(svc.serviceId, params.callerId, params.channel, params.grantId)) {
         throw new JobServiceError(
-          'RECONCILIATION_REQUIRED',
-          `Invocation "${existing.invocationId}" is ${existing.status}; refusing automatic double-dispatch.`,
-          409,
+          'SERVICE_ACCESS_REVOKED',
+          'Caller is not authorized or grant has been revoked.',
+          403,
         );
       }
-      return { ok: true, idempotentReplay: true, invocation: existing };
-    }
 
-    if (svc.paused) {
-      throw new JobServiceError('SERVICE_PAUSED', 'Service is paused by its owner.', 409);
-    }
-    if (!svc.sharingEnabled || !svc.activeRevisionId) {
-      throw new JobServiceError('SERVICE_NOT_ACTIVE', 'Service has no promoted active revision.', 409);
-    }
-
-    const rev = this.requireRevision(svc.serviceId, svc.activeRevisionId);
-    const validatedInput = validateServiceInputAgainstContract(rev.contract, params.input);
-    if (!validatedInput.ok) {
-      throw new JobServiceError(validatedInput.code, validatedInput.error, 400);
-    }
-
-    // Owner daily spend check before dispatch (zero hidden fallback).
-    const dailyUsed = this.getDailySpendUsd(svc.serviceId);
-    if (dailyUsed >= svc.payerPolicy.spendCapDailyUsd && svc.payerPolicy.spendCapDailyUsd > 0) {
-      throw new JobServiceError(
-        'SERVICE_SPEND_CAP_EXCEEDED',
-        `Owner daily spend cap ($${svc.payerPolicy.spendCapDailyUsd.toFixed(2)}) has been reached.`,
-        409,
-      );
-    }
-
-    // Atomically claim (serviceId, callerId, idempotencyKey) pinned to this exact revision BEFORE calling runner.
-    const now = new Date().toISOString();
-    const inv: JobServiceInvocationRecord = {
-      invocationId: `jsinv_${randomUUID().slice(0, 12)}`,
-      serviceId: svc.serviceId,
-      callerId: params.callerId,
-      idempotencyKey,
-      channel: params.channel,
-      pinnedRevisionId: rev.revisionId,
-      pinnedJobDefinitionSha256: rev.jobDefinitionSha256,
-      status: 'in_flight',
-      inputSha256: computeCanonicalInputSha256(validatedInput.value),
-      redactedInputPreview: redactJsonValue(validatedInput.value),
-      checksPassed: 0,
-      checksTotal: rev.contract.checks.length,
-      costUsd: 0,
-      costSource: 'unknown',
-      startedAt: now,
-    };
-
-    const claimed = this.db
-      .prepare(
-        `INSERT OR IGNORE INTO job_service_invocations
-           (service_id, caller_id, idempotency_key, invocation_id, channel, status, input_sha256, cost_usd, payload, started_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        inv.serviceId,
-        inv.callerId,
-        inv.idempotencyKey,
-        inv.invocationId,
-        inv.channel,
-        inv.status,
-        inv.inputSha256,
-        0,
-        JSON.stringify(inv),
-        inv.startedAt,
-      ) as { changes?: number };
-
-    if (!claimed || claimed.changes === 0) {
-      const winnerRow = this.db
+      // Durable idempotency check FIRST — replays stay pinned to their original revision even after rollback!
+      const existingRow = this.db
         .prepare(
           'SELECT payload FROM job_service_invocations WHERE service_id = ? AND caller_id = ? AND idempotency_key = ?',
         )
         .get(svc.serviceId, params.callerId, idempotencyKey);
-      if (winnerRow && typeof winnerRow.payload === 'string') {
-        const winner = JSON.parse(winnerRow.payload) as JobServiceInvocationRecord;
-        if (winner.status === 'in_flight' || winner.status === 'reconciliation_required') {
+      if (existingRow && typeof existingRow.payload === 'string') {
+        const existing = JSON.parse(existingRow.payload) as JobServiceInvocationRecord;
+        if (existing.status === 'in_flight' || existing.status === 'reconciliation_required') {
           throw new JobServiceError(
             'RECONCILIATION_REQUIRED',
-            `Invocation "${winner.invocationId}" is already ${winner.status}.`,
+            `Invocation "${existing.invocationId}" is ${existing.status}; refusing automatic double-dispatch.`,
             409,
           );
         }
-        return { ok: true, idempotentReplay: true, invocation: winner };
+        const previous = this.requireRevision(svc.serviceId, existing.pinnedRevisionId);
+        const replay = validateServiceInputAgainstContract(previous.contract, params.input);
+        if (!replay.ok || computeCanonicalInputSha256(replay.value) !== existing.inputSha256) {
+          throw new JobServiceError('IDEMPOTENCY_CONFLICT', 'Request key already used with different input.', 409);
+        }
+        return { replay: existing } as const;
       }
-      throw new JobServiceError('RECONCILIATION_REQUIRED', 'Concurrent invocation claim conflict.', 409);
-    }
+
+      if (svc.paused) {
+        throw new JobServiceError('SERVICE_PAUSED', 'Service is paused by its owner.', 409);
+      }
+      if (!svc.sharingEnabled || !svc.activeRevisionId) {
+        throw new JobServiceError('SERVICE_NOT_ACTIVE', 'Service has no promoted active revision.', 409);
+      }
+
+      const rev = this.requireRevision(svc.serviceId, svc.activeRevisionId);
+      const validatedInput = validateServiceInputAgainstContract(rev.contract, params.input);
+      if (!validatedInput.ok) {
+        throw new JobServiceError(validatedInput.code, validatedInput.error, 400);
+      }
+
+      // Atomically claim (serviceId, callerId, idempotencyKey) pinned to this exact revision BEFORE calling runner.
+      const now = new Date().toISOString();
+      const inv: JobServiceInvocationRecord = {
+        invocationId: `jsinv_${randomUUID().slice(0, 12)}`,
+        serviceId: svc.serviceId,
+        callerId: params.callerId,
+        idempotencyKey,
+        channel: params.channel,
+        pinnedRevisionId: rev.revisionId,
+        pinnedJobDefinitionSha256: rev.jobDefinitionSha256,
+        status: 'in_flight',
+        inputSha256: computeCanonicalInputSha256(validatedInput.value),
+        redactedInputPreview: redactJsonValue(validatedInput.value),
+        checksPassed: 0,
+        checksTotal: rev.contract.checks.length,
+        costUsd: 0,
+        costSource: 'unknown',
+        startedAt: now,
+      };
+
+      this.reserve(svc, inv);
+      return { svc, inv, rev, validatedInput } as const;
+    });
+    if (claim.replay !== undefined) return { ok: true, idempotentReplay: true, invocation: claim.replay };
+    const { svc, inv, rev, validatedInput } = claim;
 
     let execOut: JobServiceExecutionOutput;
     try {
@@ -1163,9 +1169,11 @@ export class JobServicesRuntime {
     } catch (err) {
       inv.status = 'reconciliation_required';
       inv.failureCode = err instanceof JobServiceError ? err.code : 'RUNNER_EXECUTION_INTERRUPTED';
-      inv.failureReason = redactSensitiveText(err instanceof Error ? err.message : String(err)).text.slice(0, 300);
+      inv.failureReason = 'Runner interrupted. Owner reconciliation required.';
       inv.completedAt = new Date().toISOString();
-      this.saveInvocation(inv);
+      this.atomic(() => {
+        if (this.pending(inv)) this.saveInvocation(inv);
+      });
       throw new JobServiceError(
         'RECONCILIATION_REQUIRED',
         `Execution interrupted (${inv.failureCode}); review before retrying to avoid duplicate dispatch.`,
@@ -1173,53 +1181,77 @@ export class JobServicesRuntime {
       );
     }
 
-    // Re-check live revocation/pause before committing the result.
-    const latestSvc = this.requireService(svc.serviceId);
-    if (latestSvc.paused || !this.isCallerGrantActive(svc.serviceId, params.callerId, params.grantId)) {
-      inv.status = 'failed';
-      inv.failureCode = latestSvc.paused ? 'SERVICE_PAUSED' : 'SERVICE_ACCESS_REVOKED';
-      inv.failureReason = latestSvc.paused
-        ? 'Service was paused before result commit.'
-        : 'Caller access was revoked before result commit.';
-      inv.completedAt = new Date().toISOString();
+    this.account(inv, execOut);
+    const failure = this.atomic(() => {
+      if (!this.pending(inv)) {
+        // A concurrent owner decision is terminal. Only reconcile its cost.
+        const row = this.db.prepare('SELECT payload FROM job_service_invocations WHERE invocation_id=?').get(inv.invocationId);
+        const terminal = JSON.parse(String(row?.payload)) as JobServiceInvocationRecord;
+        this.account(terminal, execOut);
+        this.saveInvocation(terminal);
+        return new JobServiceError('INVOCATION_ALREADY_RESOLVED', 'Owner resolved this invocation.', 409);
+      }
+      // Re-check live revocation/pause before committing the result.
+      const latestSvc = this.requireService(svc.serviceId);
+      if (latestSvc.paused || !this.isCallerGrantActive(svc.serviceId, params.callerId, params.channel, params.grantId)) {
+        inv.status = 'failed';
+        inv.failureCode = latestSvc.paused ? 'SERVICE_PAUSED' : 'SERVICE_ACCESS_REVOKED';
+        inv.failureReason = latestSvc.paused
+          ? 'Service was paused before result commit.'
+          : 'Caller access was revoked before result commit.';
+        inv.completedAt = new Date().toISOString();
+        this.saveInvocation(inv);
+        return new JobServiceError(inv.failureCode, inv.failureReason, latestSvc.paused ? 409 : 403);
+      }
+
+      try {
+        const verified = verifyServiceSubmission({
+          contract: rev.contract,
+          input: validatedInput.value,
+          submission: execOut.submission,
+          observedActions: execOut.observedActions,
+        });
+
+        const costUsd = inv.costUsd;
+        const report = redactJsonValue(execOut.submission);
+        inv.redactedOutput = Object.fromEntries(rev.contract.outputSchema
+          .filter(field => Object.hasOwn(report, field.name))
+          .map(field => [field.name, report[field.name]]));
+        inv.checks = verified.checks;
+        inv.checksPassed = verified.checksPassed;
+        inv.checksTotal = verified.checksTotal;
+        inv.completedAt = new Date().toISOString();
+
+        if (costUsd > svc.payerPolicy.spendCapPerCallUsd) {
+          inv.status = 'failed';
+          inv.failureCode = 'SERVICE_SPEND_CAP_EXCEEDED';
+          inv.failureReason = `Reported call cost ($${costUsd.toFixed(4)}) exceeded per-call cap ($${svc.payerPolicy.spendCapPerCallUsd.toFixed(2)}).`;
+        } else if (!verified.passed) {
+          inv.status = 'failed';
+          inv.failureCode = 'VERIFICATION_FAILED';
+          inv.failureReason = verified.failedRequired.map((c) => `${c.label}: ${c.detail}`).join('; ').slice(0, 300);
+        } else if (verified.mustPause) {
+          inv.status = 'paused_for_evidence';
+        } else {
+          inv.status = 'committed';
+        }
+
+      } catch {
+        inv.status = 'failed';
+        inv.failureCode = 'VERIFICATION_FAILED';
+        inv.completedAt = new Date().toISOString();
+      }
+      if (inv.status === 'failed') delete inv.redactedOutput;
       this.saveInvocation(inv);
-      throw new JobServiceError(inv.failureCode, inv.failureReason, latestSvc.paused ? 409 : 403);
-    }
-
-    const verified = verifyServiceSubmission({
-      contract: rev.contract,
-      input: validatedInput.value,
-      submission: execOut.submission,
-      observedActions: execOut.observedActions,
+      return null;
     });
-
-    const costUsd = typeof execOut.costUsd === 'number' && Number.isFinite(execOut.costUsd)
-      ? Math.max(0, Number(execOut.costUsd))
-      : 0;
-    inv.costUsd = costUsd;
-    inv.costSource = execOut.costSource ?? 'unknown';
-    inv.redactedOutput = JSON.parse(redactSensitiveText(JSON.stringify(execOut.submission ?? null)).text);
-    inv.checks = verified.checks;
-    inv.checksPassed = verified.checksPassed;
-    inv.checksTotal = verified.checksTotal;
-    inv.completedAt = new Date().toISOString();
-
-    if (costUsd > svc.payerPolicy.spendCapPerCallUsd && svc.payerPolicy.spendCapPerCallUsd >= 0 && costUsd > 0) {
-      inv.status = 'failed';
-      inv.failureCode = 'SERVICE_SPEND_CAP_EXCEEDED';
-      inv.failureReason = `Reported call cost ($${costUsd.toFixed(4)}) exceeded per-call cap ($${svc.payerPolicy.spendCapPerCallUsd.toFixed(2)}).`;
-    } else if (!verified.passed) {
-      inv.status = 'failed';
-      inv.failureCode = 'VERIFICATION_FAILED';
-      inv.failureReason = verified.failedRequired.map((c) => `${c.label}: ${c.detail}`).join('; ').slice(0, 300);
-    } else if (verified.mustPause) {
-      inv.status = 'paused_for_evidence';
-    } else {
-      inv.status = 'committed';
-    }
-
-    this.saveInvocation(inv);
+    if (failure) throw failure;
     return { ok: true, idempotentReplay: false, invocation: structuredClone(inv) };
+  }
+
+  private pending(inv: JobServiceInvocationRecord): boolean {
+    return this.db.prepare('SELECT status FROM job_service_invocations WHERE invocation_id=?')
+      .get(inv.invocationId)?.status === 'in_flight';
   }
 
   resolveInvocation(params: {
@@ -1229,27 +1261,30 @@ export class JobServicesRuntime {
     resolution: 'mark_failed' | 'mark_aborted';
     note?: string;
   }): JobServiceInvocationRecord {
-    this.requireOwnerService(params.serviceId, params.ownerId);
-    const row = this.db
-      .prepare('SELECT payload FROM job_service_invocations WHERE service_id = ? AND invocation_id = ?')
-      .get(params.serviceId, params.invocationId);
-    if (!row || typeof row.payload !== 'string') {
-      throw new JobServiceError('INVOCATION_NOT_FOUND', `Invocation "${params.invocationId}" not found.`, 404);
-    }
-    const inv = JSON.parse(row.payload) as JobServiceInvocationRecord;
-    if (inv.status !== 'in_flight' && inv.status !== 'reconciliation_required') {
-      throw new JobServiceError('INVOCATION_ALREADY_RESOLVED', `Invocation is already ${inv.status}.`, 409);
-    }
-    inv.status = 'failed';
-    inv.failureCode = params.resolution === 'mark_aborted' ? 'RECONCILED_ABORTED' : 'RECONCILED_FAILED';
-    inv.failureReason = params.note?.trim() || 'Resolved by service owner after interruption.';
-    inv.completedAt = new Date().toISOString();
-    this.saveInvocation(inv);
-    this.recordAudit(params.serviceId, params.ownerId, 'invocation_reconciled', {
-      invocationId: inv.invocationId,
-      resolution: params.resolution,
+    return this.atomic(() => {
+      this.requireOwnerService(params.serviceId, params.ownerId);
+      const row = this.db
+        .prepare('SELECT payload FROM job_service_invocations WHERE service_id = ? AND invocation_id = ?')
+        .get(params.serviceId, params.invocationId);
+      if (!row || typeof row.payload !== 'string') {
+        throw new JobServiceError('INVOCATION_NOT_FOUND', `Invocation "${params.invocationId}" not found.`, 404);
+      }
+      const inv = JSON.parse(row.payload) as JobServiceInvocationRecord;
+      if (inv.status !== 'in_flight' && inv.status !== 'reconciliation_required') {
+        throw new JobServiceError('INVOCATION_ALREADY_RESOLVED', `Invocation is already ${inv.status}.`, 409);
+      }
+      inv.status = 'failed';
+      inv.failureCode = params.resolution === 'mark_aborted' ? 'RECONCILED_ABORTED' : 'RECONCILED_FAILED';
+      inv.failureReason = 'Resolved by service owner after interruption.';
+      inv.completedAt = new Date().toISOString();
+      this.saveInvocation(inv);
+      this.recordAudit(params.serviceId, params.ownerId, 'invocation_reconciled', {
+        invocationId: inv.invocationId,
+        resolution: params.resolution,
+        note: redactSensitiveText(params.note ?? '').text.slice(0, 300),
+      });
+      return structuredClone(inv);
     });
-    return structuredClone(inv);
   }
 
   createComparison(params: {
@@ -1262,7 +1297,9 @@ export class JobServicesRuntime {
     const invocations = this.listInvocations(params.serviceId);
     const baseline = invocations.find((i) => i.invocationId === params.baselineInvocationId);
     const revised = invocations.find((i) => i.invocationId === params.revisedInvocationId);
-    if (!baseline || !revised) {
+    if (!baseline || !revised || baseline.callerId !== revised.callerId ||
+        baseline.callerId !== params.callerId ||
+        ![baseline, revised].every(row => row.status === 'committed' || row.status === 'paused_for_evidence')) {
       throw new JobServiceError('INVOCATION_NOT_FOUND', 'Both baseline and revised invocation IDs must exist.', 404);
     }
     const comparison = compareServiceInvocations({
