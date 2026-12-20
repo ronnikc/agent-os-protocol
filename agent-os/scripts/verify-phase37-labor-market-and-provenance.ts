@@ -25,7 +25,7 @@
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -49,6 +49,7 @@ import {
   PROVENANCE_ERROR_CODES,
   computeProvenancePublishTermsDigest,
   computeProvenanceSignTermsDigest,
+  previewModelProvenanceSummary,
 } from '@agent-os/forge';
 import { InMemoryLobbyStore, startLobbyServer } from '@agent-os/lobby-server';
 import {
@@ -567,6 +568,57 @@ async function main(): Promise<void> {
       });
       assert.equal(downgradeCheck.status, 400);
       assert.equal(downgradeCheck.json.code, PROVENANCE_ERROR_CODES.PQ_DOWNGRADE_REJECTED);
+    });
+
+    await check('5. Provenance summaries preserve exact evaluation evidence and reject invalid measurements', async () => {
+      const operator = { Origin: panel!.baseUrl, 'X-Agent-OS-Operator-Session': panel!.operatorSession };
+      const normal = {
+        generationId: 'gen_validation',
+        modelFamily: 'qwen-coder',
+        baseModelRef: 'pinned-base-model',
+        recipeKind: 'sft-lora',
+        hardwareTarget: 'rocm-8060s',
+        gpuRunVerified: false,
+        evalSummary: { passRatePct: 92.5, criticalRegressions: 0, qualificationTasksPassed: 19, qualificationTasksTotal: 20 },
+        licenseSummary: 'Apache-2.0',
+      };
+      const preview = previewModelProvenanceSummary(normal);
+      assert.deepEqual(preview.summary.evalSummary, normal.evalSummary);
+      assert.equal(preview.summary.gpuRunVerified, false);
+      const zero = previewModelProvenanceSummary({ ...normal, evalSummary: {
+        passRatePct: 0, criticalRegressions: 0, qualificationTasksPassed: 0, qualificationTasksTotal: 0,
+      } });
+      assert.equal(zero.summary.evalSummary.qualificationTasksTotal, 0);
+      for (const invalid of [
+        { ...normal, evalSummary: { ...normal.evalSummary, passRatePct: 101 } },
+        { ...normal, evalSummary: { ...normal.evalSummary, criticalRegressions: -1 } },
+        { ...normal, evalSummary: { ...normal.evalSummary, qualificationTasksPassed: 20.5 } },
+        { ...normal, evalSummary: { ...normal.evalSummary, qualificationTasksTotal: 18 } },
+        { ...normal, gpuRunVerified: 'false' },
+        { ...normal, licenseSummary: '' },
+        { ...normal, issuedAt: 'not-a-date' },
+        { ...normal, issuedAt: '2026-01-02T00:00:00.000Z', expiresAt: '2026-01-01T00:00:00.000Z' },
+      ]) {
+        const result = await httpJson(`${panel!.baseUrl}/api/forge/provenance/preview`, 'POST', operator, invalid);
+        assert.equal(result.status, 400, JSON.stringify(result.json));
+        assert.equal(result.json.code, PROVENANCE_ERROR_CODES.INVALID_SUMMARY);
+      }
+
+      const valid = await httpJson(`${panel!.baseUrl}/api/forge/provenance/preview`, 'POST', operator, normal);
+      assert.equal(valid.status, 200, JSON.stringify(valid.json));
+      assert.deepEqual(valid.json.summary.evalSummary, normal.evalSummary);
+    });
+
+    await check('6. Existing provenance store remains untouched if unreadable; pagination is finite', () => {
+      const file = join(tmp, 'provenance-damaged.json');
+      const original = '{"cards":';
+      writeFileSync(file, original);
+      const damaged = new ModelProvenanceStore(file);
+      assert.throws(() => damaged.list(), new RegExp(PROVENANCE_ERROR_CODES.STORE_UNAVAILABLE));
+      assert.equal(readFileSync(file, 'utf8'), original);
+
+      const empty = new ModelProvenanceStore(join(tmp, 'provenance-empty.json'));
+      assert.deepEqual(empty.list({ page: NaN, pageSize: NaN }), { data: [], total: 0, page: 1, page_size: 20 });
     });
 
     console.log(`\nverify-phase37-labor-market-and-provenance: ${passed} passed, 0 failed\n`);
