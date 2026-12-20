@@ -323,8 +323,8 @@ interface PanelProc {
 }
 
 function bootPanel(port: number, env: Record<string, string>): PanelProc {
-  const tsxCli = join(REPO_ROOT, 'node_modules', 'tsx', 'dist', 'cli.mjs');
-  const child = spawn(NODE, [tsxCli, join(REPO_ROOT, 'agent-os', 'scripts', 'agent-os-panel-server.ts'), '--no-relay', '--port', String(port)], {
+  // `--import tsx`: the Panel runs in this child, so stopping it ends the process that holds its files.
+  const child = spawn(NODE, ['--import', 'tsx', join(REPO_ROOT, 'agent-os', 'scripts', 'agent-os-panel-server.ts'), '--no-relay', '--port', String(port)], {
     cwd: REPO_ROOT,
     env: {
       ...process.env,
@@ -660,7 +660,7 @@ async function partA(): Promise<void> {
       assert.equal(t?.feast?.role, 'implementation');
       (reopened as unknown as { close?: () => void }).close?.();
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     }
   });
 
@@ -1019,7 +1019,7 @@ async function partB(): Promise<void> {
   } finally {
     await stopPanel(panel);
     await new Promise<void>((r) => fake.server.close(() => r()));
-    rmSync(tmpDir, { recursive: true, force: true });
+    rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 }
 

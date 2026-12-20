@@ -287,7 +287,7 @@ async function disabledByDefault(): Promise<void> {
     });
   } finally {
     await server.close();
-    rmSync(tmp, { recursive: true, force: true });
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 }
 
@@ -700,7 +700,7 @@ async function enabled(): Promise<void> {
     for (const a of agents) await a.close().catch(() => undefined);
     if (server) await server.close();
     setFeastEnv({});
-    rmSync(tmp, { recursive: true, force: true });
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 }
 

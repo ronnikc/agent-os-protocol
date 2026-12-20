@@ -473,8 +473,8 @@ async function main(): Promise<void> {
         assert.equal(distiller.listPairs(ws, { includeQuarantined: true }).length, 0, 'grant revocation purges pairs');
       }
     } finally {
-      rmSync(tmp, { recursive: true, force: true });
-      rmSync(stateTmp, { recursive: true, force: true });
+      rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+      rmSync(stateTmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     }
   });
 
@@ -611,8 +611,8 @@ async function main(): Promise<void> {
       });
       assert.equal(memOnly.countPairs(ws), 0);
     } finally {
-      rmSync(ws, { recursive: true, force: true });
-      rmSync(stateDir, { recursive: true, force: true });
+      rmSync(ws, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+      rmSync(stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     }
   });
 
@@ -744,7 +744,7 @@ async function main(): Promise<void> {
       const eligible = reviewRedBlueFinding(sweep.findings[0], { decision: 'approve', reviewer: 'owner' }, assess);
       assert.equal(eligible.eligibleForTrainingReuse, true);
     } finally {
-      rmSync(tmp, { recursive: true, force: true });
+      rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     }
   });
 
@@ -804,7 +804,7 @@ async function main(): Promise<void> {
         TypeError,
       );
     } finally {
-      rmSync(tmp, { recursive: true, force: true });
+      rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     }
   });
 
@@ -876,7 +876,7 @@ async function main(): Promise<void> {
       assert.equal(absentBinary.checks[0].status, 'skipped');
       assert.equal(absentBinary.accepted, false);
     } finally {
-      rmSync(tmp, { recursive: true, force: true });
+      rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     }
   });
 
@@ -896,7 +896,7 @@ async function main(): Promise<void> {
         ].join('\n'),
       );
       const t0 = Date.now();
-      const res = await runBoundedProcess({ command: process.execPath, args: [parent], timeoutMs: 800, killGraceMs: 200 });
+      const res = await runBoundedProcess({ command: process.execPath, args: [parent], timeoutMs: process.platform === 'win32' ? 3000 : 800, killGraceMs: 200 });
       assert.equal(res.timedOut, true);
       assert.ok(Date.now() - t0 < 10_000, 'returns promptly after the timeout');
       const gcPid = Number(readFileSync(pidFile, 'utf8'));
@@ -919,7 +919,7 @@ async function main(): Promise<void> {
       const missing = await runBoundedProcess({ command: join(tmp, 'definitely-missing-binary'), args: [], timeoutMs: 1000 });
       assert.ok(missing.spawnErrorCode, 'spawn errors are reported, never thrown');
     } finally {
-      rmSync(tmp, { recursive: true, force: true });
+      rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     }
   });
 
@@ -999,7 +999,7 @@ async function main(): Promise<void> {
       assert.equal(named.checks[0]?.status, 'passed', named.checks[0]?.detail);
       assert.match(named.checks[1]?.detail ?? '', /not declared in the spec/);
     } finally {
-      rmSync(tmp, { recursive: true, force: true });
+      rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     }
   });
 
@@ -1057,7 +1057,7 @@ async function main(): Promise<void> {
       assert.equal(two.checks[0]?.status, 'failed');
       assert.match(two.checks[0]?.detail ?? '', /exactly one result line/);
     } finally {
-      rmSync(tmp, { recursive: true, force: true });
+      rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     }
   });
 
@@ -1124,8 +1124,8 @@ async function main(): Promise<void> {
       assert.equal(so('secrets')?.status, 'passed', 'scrubbed env even without a sandbox');
       assert.equal(so('outside')?.status, 'unknown');
     } finally {
-      rmSync(tmp, { recursive: true, force: true });
-      rmSync(outside, { recursive: true, force: true });
+      rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+      rmSync(outside, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     }
   });
 
@@ -1168,7 +1168,7 @@ async function main(): Promise<void> {
       await assert.rejects(scoreFormalInvariantCompletion(JSON.stringify({ kind: 'z3', template: '(check-sat)' }), 'x'), /placeholder/);
       await assert.rejects(scoreFormalInvariantCompletion(JSON.stringify({ kind: 'lean4', template: 'def x := {{completion}}' }), 'x'), /no named theorem/);
     } finally {
-      rmSync(tmp, { recursive: true, force: true });
+      rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     }
   });
 

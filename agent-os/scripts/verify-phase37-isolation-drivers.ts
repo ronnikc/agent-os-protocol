@@ -189,7 +189,7 @@ async function main(): Promise<void> {
     console.log(`\nverify-phase37-isolation-drivers: ${passed} passed, ${failed} failed`);
     if (failed > 0) process.exit(1);
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 }
 

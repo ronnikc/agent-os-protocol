@@ -880,15 +880,18 @@ function panelHttp(port: number, method: string, path: string, body: unknown, he
 }
 
 export async function bootControllerPanel(options: { port?: number; env: Record<string, string> }): Promise<ControllerPanel> {
-  const port = options.port ?? 4900 + Math.floor(Math.random() * 600);
-  const tsxCli = join(REPO_ROOT, 'node_modules', 'tsx', 'dist', 'cli.mjs');
+  // 5357 is reserved by Windows (WSDAPI); the Panel exits when an explicit --port is taken.
+  let port = options.port ?? 4900 + Math.floor(Math.random() * 600);
+  if (options.port === undefined && port === 5357) port = 5358;
   // The Panel keeps the wallet vault and the background-agent database under AGENT_OS_DATA_DIR, which
   // defaults to the repository's agent-os/ folder: a suite must never write (or replace) a developer's
   // real vault there. Default it next to the suite's user-data dir, else to a fresh temp dir.
   const dataDir = options.env.AGENT_OS_DATA_DIR
     ?? (options.env.AGENT_OS_USER_DATA_DIR ? join(options.env.AGENT_OS_USER_DATA_DIR, 'panel-data') : mkdtempSync(join(tmpdir(), 'aos-panel-data-')));
   mkdirSync(dataDir, { recursive: true });
-  const child = spawn(process.execPath, [tsxCli, join(REPO_ROOT, 'agent-os', 'scripts', 'agent-os-panel-server.ts'), '--no-relay', '--port', String(port)], {
+  // `--import tsx` runs the Panel in this child (no tsx supervisor process), so stop() kills the Panel
+  // itself and its SQLite handles are closed by the time 'exit' fires (Windows cannot delete open files).
+  const child = spawn(process.execPath, ['--import', 'tsx', join(REPO_ROOT, 'agent-os', 'scripts', 'agent-os-panel-server.ts'), '--no-relay', '--port', String(port)], {
     cwd: REPO_ROOT,
     env: { ...process.env, AGENT_OS_PANEL_NO_OPEN: '1', ...options.env, AGENT_OS_DATA_DIR: dataDir },
     stdio: ['ignore', 'pipe', 'pipe'],

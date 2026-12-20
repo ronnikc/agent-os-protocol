@@ -35,6 +35,7 @@ import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { tsImport } from 'tsx/esm/api';
@@ -637,7 +638,7 @@ async function main(): Promise<void> {
     });
 
     // ---------------------------------------------------------------- 5. UI disabled states + toast
-    const controlsMod = (await tsImport(join(REPO_ROOT, 'apps', 'workbench-ui', 'src', 'views', 'ControllerActionControls.tsx'), {
+    const controlsMod = (await tsImport(pathToFileURL(join(REPO_ROOT, 'apps', 'workbench-ui', 'src', 'views', 'ControllerActionControls.tsx')).href, {
       parentURL: import.meta.url,
       tsconfig: WORKBENCH_TSCONFIG,
     })) as { ControllerActionControls: (p: Record<string, unknown>) => unknown };
@@ -718,7 +719,7 @@ async function main(): Promise<void> {
     });
 
     await check('UI: errors use the Workbench toast — toast.error renders in the role="alert" region; LiveViewport has no inline error banner', async () => {
-      const toastMod = (await tsImport(join(REPO_ROOT, 'apps', 'workbench-ui', 'src', 'components', 'Toast.tsx'), {
+      const toastMod = (await tsImport(pathToFileURL(join(REPO_ROOT, 'apps', 'workbench-ui', 'src', 'components', 'Toast.tsx')).href, {
         parentURL: import.meta.url,
         tsconfig: WORKBENCH_TSCONFIG,
       })) as { toast: { error: (m: unknown) => number; dismiss: (id: number) => void }; Toaster: () => unknown };
@@ -779,7 +780,7 @@ async function main(): Promise<void> {
     for (const p of panels) await p.stop();
     await cdp.close();
     await new Promise<void>((r) => noca.server.close(() => r()));
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 
   console.log(`\n${passed} passed, ${failed} failed\n`);

@@ -355,7 +355,7 @@ async function main(): Promise<void> {
     });
   } finally {
     await panel?.stop();
-    rmSync(tmp, { recursive: true, force: true });
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 
   console.log(`\n${passed} passed, ${failed} failed`);

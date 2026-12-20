@@ -476,7 +476,7 @@ async function main(): Promise<void> {
   } finally {
     await panel?.stop();
     await new Promise<void>((r) => (evil ? evil.close(() => r()) : r()));
-    rmSync(tmp, { recursive: true, force: true });
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 
   console.log(`\n${passed} passed, ${failed} failed${skipped.length ? `, skipped: ${skipped.join('; ')}` : ''}`);

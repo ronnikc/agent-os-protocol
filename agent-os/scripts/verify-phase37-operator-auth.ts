@@ -119,8 +119,8 @@ async function waitFor(pred: () => boolean, ms: number): Promise<boolean> {
 type PanelChild = ChildProcess & { stdoutText: () => string };
 
 function bootPanel(args: string[], env: Record<string, string>): PanelChild {
-  const tsxCli = join(REPO_ROOT, 'node_modules', 'tsx', 'dist', 'cli.mjs');
-  const child = spawn(NODE, [tsxCli, join(REPO_ROOT, 'agent-os', 'scripts', 'agent-os-panel-server.ts'), '--no-relay', ...args], {
+  // `--import tsx`: the Panel runs in this child, so stopPanel() ends the process that holds its files.
+  const child = spawn(NODE, ['--import', 'tsx', join(REPO_ROOT, 'agent-os', 'scripts', 'agent-os-panel-server.ts'), '--no-relay', ...args], {
     cwd: REPO_ROOT,
     // Terminal sessions here exercise the operator factor, not the OS sandbox: fall back to the host
     // only where no sandbox exists (e.g. CI without bwrap); see verify-phase37-isolation-sandbox.
@@ -768,7 +768,7 @@ async function main(): Promise<void> {
     });
   } finally {
     for (const p of panels) await stopPanel(p);
-    rmSync(tmpDir, { recursive: true, force: true });
+    rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 
   console.log(`\n${passed} passed, ${failed} failed`);

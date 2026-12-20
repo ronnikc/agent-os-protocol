@@ -515,7 +515,7 @@ async function main(): Promise<void> {
       assert.equal(cliRefused, true, 'q4_0 KV cache with --no-flash-attention must be refused by the CLI');
     });
   } finally {
-    rmSync(tmpDir, { recursive: true, force: true });
+    rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 
   console.log(`\nverify-phase37-noca-proxy: ${passed} passed, ${failed} failed`);

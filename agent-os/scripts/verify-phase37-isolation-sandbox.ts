@@ -290,8 +290,8 @@ function api(port: number, method: string, path: string, body?: unknown, headers
 type PanelChild = ChildProcess & { stdoutText: () => string };
 
 function bootPanel(port: number, env: Record<string, string>): PanelChild {
-  const tsxCli = join(REPO_ROOT, 'node_modules', 'tsx', 'dist', 'cli.mjs');
-  const child = spawn(NODE, [tsxCli, join(REPO_ROOT, 'agent-os', 'scripts', 'agent-os-panel-server.ts'), '--no-relay', '--port', String(port)], {
+  // `--import tsx`: the Panel runs in this child, so stopping it ends the process that holds its files.
+  const child = spawn(NODE, ['--import', 'tsx', join(REPO_ROOT, 'agent-os', 'scripts', 'agent-os-panel-server.ts'), '--no-relay', '--port', String(port)], {
     cwd: REPO_ROOT,
     env: { ...process.env, AGENT_OS_PANEL_NO_OPEN: '1', AGENT_OS_CONTROLLER_ALLOW_UNSANDBOXED_TERMINAL: '', ...env },
     stdio: ['ignore', 'pipe', 'ignore'],
@@ -416,7 +416,7 @@ function makeAgentGitFixture(base: string): GitFixture {
   writeFileSync(join(libSrc, 'lib.txt'), 'lib\n');
   git(libSrc, 'add', 'lib.txt');
   git(libSrc, '-c', 'user.email=dev@example.com', '-c', 'user.name=Dev', 'commit', '-q', '-m', 'lib');
-  git(fx.root, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', libSrc, AGENT_DEEP_SUB);
+  git(fx.root, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', libSrc.replace(/\\/g, '/'), AGENT_DEEP_SUB);
   git(fx.root, 'commit', '-q', '--no-verify', '-m', 'deep submodule');
   return { ...fx, configBefore: readFileSync(join(fx.root, '.git', 'config'), 'utf8'), huskyBefore: readFileSync(join(fx.root, '.husky', 'pre-commit'), 'utf8') };
 }
@@ -751,7 +751,7 @@ async function main(): Promise<void> {
           assert.equal(upstreamCalls.length, 1);
         } finally {
           await proxy.stop();
-          rmSync(sockDir, { recursive: true, force: true });
+          rmSync(sockDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
         }
       });
 
@@ -1596,7 +1596,7 @@ async function main(): Promise<void> {
       }
     });
   } finally {
-    rmSync(tmpDir, { recursive: true, force: true });
+    rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 
   console.log(`\nverify-phase37-isolation-sandbox: ${passed} passed, ${failed} failed${skipped ? `, ${skipped} skipped` : ''}`);

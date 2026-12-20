@@ -881,7 +881,7 @@ async function main(): Promise<void> {
     });
   } finally {
     await cdp.close();
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
   console.log(`\nverify-phase37-controller-drivers: ${passed} passed, ${failed} failed`);
   process.exit(failed > 0 ? 1 : 0);

@@ -190,10 +190,10 @@ async function startFakeProvider(): Promise<FakeProvider> {
 }
 
 function bootPanel(port: number, env: Record<string, string>): ChildProcess {
-  const tsxCli = join(REPO_ROOT, 'node_modules', 'tsx', 'dist', 'cli.mjs');
+  // `--import tsx`: the Panel runs in this child, so stopping it ends the process that holds its files.
   const child = spawn(
     NODE,
-    [tsxCli, join(REPO_ROOT, 'agent-os', 'scripts', 'agent-os-panel-server.ts'), '--no-relay', '--port', String(port)],
+    ['--import', 'tsx', join(REPO_ROOT, 'agent-os', 'scripts', 'agent-os-panel-server.ts'), '--no-relay', '--port', String(port)],
     {
       cwd: REPO_ROOT,
       env: {
@@ -964,7 +964,7 @@ async function main(): Promise<void> {
   } finally {
     if (panel) await stopPanel(panel);
     await new Promise<void>((r) => fake.server.close(() => r()));
-    rmSync(tmpDir, { recursive: true, force: true });
+    rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 
   console.log(`\nverify-phase37-feast-and-swarms: ${passed} passed, ${failed} failed`);

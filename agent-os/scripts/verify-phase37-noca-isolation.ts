@@ -141,8 +141,8 @@ function readPid(file: string): number {
 type PanelChild = ChildProcess & { stdoutText: () => string };
 
 function bootPanel(port: number, env: Record<string, string>): PanelChild {
-  const tsxCli = join(REPO_ROOT, 'node_modules', 'tsx', 'dist', 'cli.mjs');
-  const child = spawn(NODE, [tsxCli, join(REPO_ROOT, 'agent-os', 'scripts', 'agent-os-panel-server.ts'), '--no-relay', '--port', String(port)], {
+  // `--import tsx`: the Panel runs in this child, so stopping it ends the process that holds its files.
+  const child = spawn(NODE, ['--import', 'tsx', join(REPO_ROOT, 'agent-os', 'scripts', 'agent-os-panel-server.ts'), '--no-relay', '--port', String(port)], {
     cwd: REPO_ROOT,
     env: { ...process.env, AGENT_OS_PANEL_NO_OPEN: '1', ...env },
     stdio: ['ignore', 'pipe', 'ignore'],
@@ -758,7 +758,7 @@ async function main(): Promise<void> {
         // already gone
       }
     }
-    rmSync(tmpDir, { recursive: true, force: true });
+    rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 
   console.log(`\nverify-phase37-noca-isolation: ${passed} passed, ${failed} failed`);

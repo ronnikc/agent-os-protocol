@@ -875,7 +875,7 @@ async function main(): Promise<void> {
       assert.equal(a.verifyAuditChain(), true);
     });
   } finally {
-    rmSync(tmp, { recursive: true, force: true });
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 
   console.log(`\nverify-phase37-noca-hardening: ${passed} passed, ${failed} failed, ${skipped} skipped`);

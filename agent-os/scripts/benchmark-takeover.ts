@@ -372,7 +372,7 @@ async function runHttp(iterations: number, rows: BenchRow[], validities: Validit
   } finally {
     if (panel) await panel.stop();
     await cdp.close();
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 }
 
@@ -478,7 +478,7 @@ async function runRemote(iterations: number, rows: BenchRow[], validities: Valid
     }
   } finally {
     manager.dispose();
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
   validities.push(v);
   const driverClass = 'in-process manager · real Docker backend driver · fake docker CLI (simulated remote, no daemon)';
@@ -609,7 +609,7 @@ export async function measureInProcessTakeover(opts: InProcessOptions): Promise<
     }
   } finally {
     manager.dispose();
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
   return { suspension, lastPermitted, validity: v };
 }

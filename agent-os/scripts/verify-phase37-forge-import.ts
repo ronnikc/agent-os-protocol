@@ -841,7 +841,7 @@ async function inProcess(scratch: string, model: Emulator): Promise<void> {
         const tampered = await verifyForgeImportedArtifact(big, files);
         assert.equal(tampered.ok, false, 'a one-byte change is detected');
       } finally {
-        rmSync(big, { recursive: true, force: true });
+        rmSync(big, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
       }
     });
 

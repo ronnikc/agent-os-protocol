@@ -106,7 +106,9 @@ async function main(): Promise<void> {
 
   try {
     panel = await bootControllerPanel({
-      env: { AGENT_OS_USER_DATA_DIR: join(tmp, 'ud'), AGENT_OS_ACTIVE_WORKSPACE_DIR: ws, AGENT_OS_LOBBY_URL: '' },
+      // The audit checks need a terminal session, not the OS sandbox: fall back to the host where no
+      // sandbox exists (Windows, or Linux without bwrap); see verify-phase37-isolation-sandbox.
+      env: { AGENT_OS_USER_DATA_DIR: join(tmp, 'ud'), AGENT_OS_ACTIVE_WORKSPACE_DIR: ws, AGENT_OS_LOBBY_URL: '', AGENT_OS_CONTROLLER_ALLOW_UNSANDBOXED_TERMINAL: '1' },
     });
     const p = panel;
     const port = p.port;
@@ -279,7 +281,7 @@ async function main(): Promise<void> {
     });
   } finally {
     await panel?.stop();
-    rmSync(tmp, { recursive: true, force: true });
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 
   console.log(`\n${passed} passed, ${failed} failed${skipped ? `, ${skipped} skipped` : ''}`);

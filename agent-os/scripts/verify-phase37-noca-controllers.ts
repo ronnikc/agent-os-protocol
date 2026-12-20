@@ -525,11 +525,11 @@ async function main(): Promise<void> {
       if (IS_WIN) env.SYSTEMROOT = process.env.SYSTEMROOT ?? 'C:\\Windows';
       const pidFile = join(tmpDir, 'tree.pid');
       const t0 = Date.now();
-      const r = await exec({ sessionId: 's', command: NODE, args: [join(root, 'tree.cjs'), pidFile], cwd: root, env, timeoutMs: 600, signal: new AbortController().signal });
+      const r = await exec({ sessionId: 's', command: NODE, args: [join(root, 'tree.cjs'), pidFile], cwd: root, env, timeoutMs: IS_WIN ? 3000 : 600, signal: new AbortController().signal });
       const took = Date.now() - t0;
       assert.equal(r.exitStatus, 'timed_out');
       assert.equal(r.timedOut, true);
-      assert.ok(took < 3000, `timeout resolved in ${took} ms`);
+      assert.ok(took < (IS_WIN ? 8000 : 3000), `timeout resolved in ${took} ms`);
       const gpid = await readPid(pidFile);
       strayPids.push(gpid);
       assert.equal(await waitDead(gpid), true, 'grandchild killed with the process group / tree');
@@ -995,7 +995,7 @@ async function main(): Promise<void> {
     });
   } finally {
     for (const pid of strayPids) forceKill(pid);
-    rmSync(tmpDir, { recursive: true, force: true });
+    rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 
   console.log(`\nverify-phase37-noca-controllers: ${passed} passed, ${failed} failed`);

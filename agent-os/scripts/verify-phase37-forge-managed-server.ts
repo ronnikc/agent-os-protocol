@@ -1118,7 +1118,7 @@ async function main(): Promise<void> {
         // gone
       }
     }
-    rmSync(tmp, { recursive: true, force: true });
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 
   console.log(`\nverify-phase37-forge-managed-server: ${passed} passed, ${failed} failed`);

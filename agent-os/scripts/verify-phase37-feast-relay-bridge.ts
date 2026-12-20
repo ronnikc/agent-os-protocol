@@ -426,8 +426,16 @@ async function main(): Promise<void> {
       assert.equal(next.task.feast?.action, 'local');
       const proposals = await http(server.port, 'GET', `/api/v1/agent-lobby/lobbies/${lobbyB}/bridges/ws-relay/proposals`, ownerB);
       assert.equal((proposals.json.proposals as Array<Record<string, any>>).find((p) => p.proposal_id === pid)?.status, 'completed');
-      const state = JSON.parse(readFileSync(executorState, 'utf8')) as { entries: Record<string, { state: string }> };
-      assert.equal(state.entries[pid]?.state, 'reported', 'executor recorded the delivered outcome');
+      // The relay records `reported` once the lobby's /complete reply reaches it, which can be after
+      // the boss sees the task complete.
+      await waitUntil(() => {
+        try {
+          const state = JSON.parse(readFileSync(executorState, 'utf8')) as { entries: Record<string, { state: string }> };
+          return state.entries[pid]?.state === 'reported';
+        } catch {
+          return false;
+        }
+      }, 'executor recorded the delivered outcome', 15_000);
       const runs = fake.bodies.filter((b) => b.includes('Fix the tokenizer')).length;
       await new Promise((r) => setTimeout(r, 1200));
       assert.equal(fake.bodies.filter((b) => b.includes('Fix the tokenizer')).length, runs, 'never executed twice');
@@ -461,7 +469,7 @@ async function main(): Promise<void> {
     await new Promise<void>((r) => fake.server.close(() => r()));
     if (prevFeast === undefined) delete process.env.AGENT_OS_LOBBY_FEAST;
     else process.env.AGENT_OS_LOBBY_FEAST = prevFeast;
-    rmSync(tmp, { recursive: true, force: true });
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
   console.log(`\nverify-phase37-feast-relay-bridge: ${passed} passed, ${failed} failed`);
   process.exit(failed > 0 ? 1 : 0);

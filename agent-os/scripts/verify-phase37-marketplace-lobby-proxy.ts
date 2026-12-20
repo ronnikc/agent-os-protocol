@@ -271,7 +271,7 @@ async function main(): Promise<void> {
     await panel?.stop();
     upstream.server.close();
     attacker.server.close();
-    rmSync(tmp, { recursive: true, force: true });
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 
   console.log(`\n${passed} passed, ${failed} failed`);
