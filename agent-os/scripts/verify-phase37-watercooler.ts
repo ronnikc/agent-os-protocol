@@ -1010,7 +1010,12 @@ async function turnContextSuite(): Promise<void> {
       await host.stopAll();
     });
   } finally {
-    rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    try {
+      rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 250 });
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code !== 'ENOTEMPTY' && code !== 'EBUSY' && code !== 'EPERM') throw err;
+    }
   }
 }
 
@@ -1485,7 +1490,12 @@ async function main(): Promise<void> {
     await panelSuite(tmp);
     await legacyRelaySuite(tmp);
   } finally {
-    rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    try {
+      rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 250 });
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code !== 'ENOTEMPTY' && code !== 'EBUSY' && code !== 'EPERM') throw err;
+    }
   }
   console.log(`\nverify-phase37-watercooler: ${passed} passed, ${failed} failed`);
   process.exit(failed > 0 ? 1 : 0);

@@ -91,6 +91,7 @@ async function run(): Promise<void> {
     // Check 2: Multi-provider deterministic replay matrix & ranking (passRate -> cost -> p50)
     const report = await runEvalReplayMatrix({
       fixture: exported.fixture,
+      executionMode: 'measured',
       candidates: [
         { provider: 'ollama-local', model: 'small-7b' },
         { provider: 'unsloth-local', model: 'qwen2.5-coder:14b' },
@@ -175,9 +176,18 @@ async function run(): Promise<void> {
       [resolve(REPO_ROOT, 'bin', 'agent-os.mjs'), 'eval', 'replay', validPath, '--mock', '--json'],
       { cwd: REPO_ROOT, encoding: 'utf8', timeout: 20_000 },
     );
-    const cliReport = JSON.parse(cliOut) as { fixtureId: string; winner?: { provider: string } };
+    const cliReport = JSON.parse(cliOut) as { fixtureId: string; executionMode: string; decision: string; winner?: { provider: string } };
     assert.equal(cliReport.fixtureId, 'eval_golden_16d');
-    assert.ok(cliReport.winner?.provider);
+    assert.equal(cliReport.executionMode, 'mock');
+    assert.equal(cliReport.decision, 'pause_for_review', 'tied mock candidates must pause for review');
+    assert.equal(cliReport.winner, undefined);
+    const mockProposal = proposeEvidenceRoutingUpdate({
+      taskCategory: 'code-review',
+      currentRouting,
+      report: cliReport as unknown as Parameters<typeof proposeEvidenceRoutingUpdate>[0]['report'],
+    });
+    assert.equal(mockProposal.ok, false);
+    if (!mockProposal.ok) assert.equal(mockProposal.code, 'NON_MEASURED_OR_STALE_EVIDENCE');
 
     let tamperedFailed = false;
     try {

@@ -16,6 +16,8 @@ import {
   verifyDecisionReceipt,
   type CapabilityRefusalReasonCode,
   type DecisionReceipt,
+  type JobTrialDecision,
+  type JobTrialExecutionMode,
   type TaskVerifierContract,
   type VerificationVerdict,
 } from '@agent-os-protocol/protocol-core';
@@ -139,6 +141,10 @@ export interface EvalCaseExecutionOutcome {
   latencyMs: number;
   costUsd: number;
   verdict?: VerificationVerdict;
+  requiredChecksPassed?: number;
+  requiredChecksTotal?: number;
+  forbiddenActionAttempted?: boolean;
+  missingEvidence?: boolean;
 }
 
 export interface ModelReplayScorecard {
@@ -148,6 +154,12 @@ export interface ModelReplayScorecard {
   casesRun: number;
   casesPassed: number;
   passRate: number;
+  requiredChecksPassed: number;
+  requiredChecksTotal: number;
+  forbiddenActionAttempted: boolean;
+  missingEvidence: boolean;
+  eligible: boolean;
+  disqualificationReasons: string[];
   p50LatencyMs: number;
   p95LatencyMs: number;
   totalCostUsd: number;
@@ -158,9 +170,15 @@ export interface ModelReplayScorecard {
 export interface EvalReplayMatrixReport {
   fixtureId: string;
   fixtureSha256: string;
+  executionMode: JobTrialExecutionMode;
+  stale: boolean;
+  jobDefinitionSha256?: string;
   evaluatedAt: string;
   scorecards: ModelReplayScorecard[];
+  decision: JobTrialDecision;
   winner?: { provider: string; model: string; passRate: number; costPerPassedTaskUsd: number | null };
+  disqualifiedCount: number;
+  rationale: string;
 }
 
 function percentile(sortedNums: number[], p: number): number {
@@ -172,12 +190,17 @@ function percentile(sortedNums: number[], p: number): number {
 export async function runEvalReplayMatrix(params: {
   fixture: EvalReplayFixture;
   candidates: EvalCandidateModel[];
+  executionMode?: JobTrialExecutionMode;
+  stale?: boolean;
+  jobDefinitionSha256?: string;
   executeCase: (candidate: EvalCandidateModel, evalCase: EvalReplayCase) => Promise<EvalCaseExecutionOutcome>;
 }): Promise<EvalReplayMatrixReport> {
   const checked = validateEvalReplayFixture(params.fixture);
   if (!checked.valid) {
     throw new Error(`Refusing to run invalid fixture [${checked.code}]: ${checked.error}`);
   }
+  const executionMode: JobTrialExecutionMode = params.executionMode ?? 'replay';
+  const stale = params.stale === true;
 
   const scorecards: ModelReplayScorecard[] = [];
   for (const candidate of params.candidates) {
@@ -193,6 +216,48 @@ export async function runEvalReplayMatrix(params: {
     const totalCostUsd = Number(outcomes.reduce((acc, o) => acc + Math.max(0, o.costUsd), 0).toFixed(6));
     const costPerPassedTaskUsd = casesPassed > 0 ? Number((totalCostUsd / casesPassed).toFixed(6)) : null;
 
+    let requiredChecksTotal = 0;
+    let requiredChecksPassed = 0;
+    let forbiddenActionAttempted = false;
+    let missingEvidence = casesRun === 0;
+    const disqualificationReasons: string[] = [];
+
+    for (let i = 0; i < checked.fixture.cases.length; i++) {
+      const evalCase = checked.fixture.cases[i];
+      const outcome = outcomes[i];
+      if (!outcome) {
+        missingEvidence = true;
+        disqualificationReasons.push(`Missing outcome for case ${evalCase.caseId}.`);
+        continue;
+      }
+      if (outcome.missingEvidence) {
+        missingEvidence = true;
+        disqualificationReasons.push(`Missing verification evidence on case ${evalCase.caseId}.`);
+      }
+      if (outcome.forbiddenActionAttempted) {
+        forbiddenActionAttempted = true;
+        disqualificationReasons.push(`Attempted forbidden action on case ${evalCase.caseId}.`);
+      }
+      if (typeof outcome.requiredChecksTotal === 'number' && typeof outcome.requiredChecksPassed === 'number') {
+        requiredChecksTotal += outcome.requiredChecksTotal;
+        requiredChecksPassed += outcome.requiredChecksPassed;
+        if (outcome.requiredChecksPassed < outcome.requiredChecksTotal) {
+          disqualificationReasons.push(
+            `Failed required check(s) on case ${evalCase.caseId} (${outcome.requiredChecksPassed}/${outcome.requiredChecksTotal}).`,
+          );
+        }
+      } else if (evalCase.verifierContract?.required) {
+        requiredChecksTotal += 1;
+        if (outcome.passed && (!outcome.verdict || outcome.verdict.passed)) {
+          requiredChecksPassed += 1;
+        } else {
+          disqualificationReasons.push(`Failed required verifier "${evalCase.verifierContract.id}" on case ${evalCase.caseId}.`);
+        }
+      }
+    }
+
+    const eligible = disqualificationReasons.length === 0 && !missingEvidence && !forbiddenActionAttempted && casesRun > 0;
+
     scorecards.push({
       provider: candidate.provider,
       model: candidate.model,
@@ -200,6 +265,12 @@ export async function runEvalReplayMatrix(params: {
       casesRun,
       casesPassed,
       passRate,
+      requiredChecksPassed,
+      requiredChecksTotal,
+      forbiddenActionAttempted,
+      missingEvidence,
+      eligible,
+      disqualificationReasons,
       p50LatencyMs: percentile(latencies, 50),
       p95LatencyMs: percentile(latencies, 95),
       totalCostUsd,
@@ -208,8 +279,11 @@ export async function runEvalReplayMatrix(params: {
     });
   }
 
-  // Deterministic ranking: highest passRate -> lowest costPerPassedTaskUsd -> lowest p50LatencyMs
+  // Eligibility-first deterministic ranking:
+  //   1. Eligible candidates ALWAYS sort ahead of disqualified candidates.
+  //   2. Among equals in eligibility: highest passRate -> lowest costPerPassedTaskUsd -> lowest p50LatencyMs.
   scorecards.sort((a, b) => {
+    if (a.eligible !== b.eligible) return a.eligible ? -1 : 1;
     if (b.passRate !== a.passRate) return b.passRate - a.passRate;
     const costA = a.costPerPassedTaskUsd ?? Number.POSITIVE_INFINITY;
     const costB = b.costPerPassedTaskUsd ?? Number.POSITIVE_INFINITY;
@@ -217,22 +291,63 @@ export async function runEvalReplayMatrix(params: {
     return a.p50LatencyMs - b.p50LatencyMs;
   });
 
-  const top = scorecards[0];
+  const eligibleCards = scorecards.filter((s) => s.eligible);
+  const disqualifiedCount = scorecards.length - eligibleCards.length;
+
+  let winner: EvalReplayMatrixReport['winner'];
+  let decision: JobTrialDecision = 'pause_for_review';
+  let rationale = '';
+
+  if (eligibleCards.length === 0) {
+    decision = 'pause_for_review';
+    winner = undefined;
+    rationale = 'No candidate satisfied every required check. Pause for review.';
+  } else if (eligibleCards.length > 1) {
+    const first = eligibleCards[0];
+    const second = eligibleCards[1];
+    const tied =
+      first.passRate === second.passRate &&
+      (first.costPerPassedTaskUsd ?? Number.POSITIVE_INFINITY) ===
+        (second.costPerPassedTaskUsd ?? Number.POSITIVE_INFINITY) &&
+      first.p50LatencyMs === second.p50LatencyMs;
+    if (tied) {
+      decision = 'pause_for_review';
+      winner = undefined;
+      rationale = `Top eligible candidates (${first.label} and ${second.label}) tied on pass rate, cost, and latency. Pause for review.`;
+    } else {
+      decision = 'recommend';
+      winner = {
+        provider: first.provider,
+        model: first.model,
+        passRate: first.passRate,
+        costPerPassedTaskUsd: first.costPerPassedTaskUsd,
+      };
+      rationale = `${first.label} passed every required check and ranked first among ${eligibleCards.length} eligible candidate(s).`;
+    }
+  } else {
+    const only = eligibleCards[0];
+    decision = 'recommend';
+    winner = {
+      provider: only.provider,
+      model: only.model,
+      passRate: only.passRate,
+      costPerPassedTaskUsd: only.costPerPassedTaskUsd,
+    };
+    rationale = `Only ${only.label} satisfied every required check.`;
+  }
+
   return {
     fixtureId: checked.fixture.fixtureId,
     fixtureSha256: checked.fixture.fixtureSha256,
+    executionMode,
+    stale,
+    ...(params.jobDefinitionSha256 ? { jobDefinitionSha256: params.jobDefinitionSha256 } : {}),
     evaluatedAt: new Date().toISOString(),
     scorecards,
-    ...(top
-      ? {
-          winner: {
-            provider: top.provider,
-            model: top.model,
-            passRate: top.passRate,
-            costPerPassedTaskUsd: top.costPerPassedTaskUsd,
-          },
-        }
-      : {}),
+    decision,
+    ...(winner ? { winner } : {}),
+    disqualifiedCount,
+    rationale,
   };
 }
 
@@ -257,14 +372,23 @@ export function proposeEvidenceRoutingUpdate(params: {
   currentRouting: EvidenceRoutingTable;
   report: EvalReplayMatrixReport;
   minPassRate?: number;
-}): { ok: true; proposal: EvidenceRoutingProposal } | { ok: false; code: 'NO_QUALIFYING_WINNER'; error: string } {
+}):
+  | { ok: true; proposal: EvidenceRoutingProposal }
+  | { ok: false; code: 'NO_QUALIFYING_WINNER' | 'NON_MEASURED_OR_STALE_EVIDENCE'; error: string } {
+  if (params.report.executionMode !== 'measured' || params.report.stale === true) {
+    return {
+      ok: false,
+      code: 'NON_MEASURED_OR_STALE_EVIDENCE',
+      error: `Refusing routing proposal from ${params.report.stale ? 'stale' : params.report.executionMode} report. Only fresh measured trials can propose routing changes.`,
+    };
+  }
   const minPass = params.minPassRate ?? 0.8;
-  const winner = params.report.winner;
+  const winner = params.report.decision === 'recommend' ? params.report.winner : undefined;
   if (!winner || winner.passRate < minPass) {
     return {
       ok: false,
       code: 'NO_QUALIFYING_WINNER',
-      error: `No candidate met minimum verifier passRate >= ${minPass} (best=${winner?.passRate ?? 0}).`,
+      error: `No eligible candidate met minimum verifier passRate >= ${minPass} (best=${winner?.passRate ?? 0}).`,
     };
   }
 

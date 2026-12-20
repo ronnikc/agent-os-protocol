@@ -175,6 +175,8 @@ switch (cmd) {
       delegateTsx('agent-os/scripts/eval-replay-cli.ts', ['ablate', ...rest.slice(1)]);
     } else if (rest[0] === 'security-recall') {
       delegateTsx('agent-os/scripts/eval-replay-cli.ts', ['security-recall', ...rest.slice(1)]);
+    } else if (rest[0] === 'trial') {
+      delegateTsx('agent-os/scripts/eval-replay-cli.ts', ['trial', ...rest.slice(1)]);
     } else {
       delegateTsx('agent-os/scripts/eval-runner.ts', rest);
     }

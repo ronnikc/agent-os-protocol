@@ -1,0 +1,32 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright (c) 2026 R Digital -->
+
+# Sprint 37.4.6 — Reusable Agent Services (`v5.6.0`, Queued Planning Draft)
+
+**Status:** Queued planning draft (begins after `v5.5.0` Job Trials is reviewed and released). Inserted immediately before Sprint [37.5.0](sprint-37.5.0.md) (`v6.0.0`) without renumbering `37.5.0`.
+**Target Release:** `v5.6.0`
+**Catalog Milestone:** `141 × 141 × 31` (unchanged — no catalog additions)
+
+## Goal
+Give the owner of a passing `v5.5.0` Job Trial one action — **Share as a service** — so a named colleague gets a constrained form and their authorized agent gets an authenticated MCP tool, both invoking the exact approved job revision and returning a deterministically verified result.
+
+## Shared Foundation from `v5.5.0`
+Directly reuses the versioned **`JobDefinitionContract`** (`schemaVersion: '1.0'`, `@agent-os-protocol/protocol-core`):
+- Typed `inputSchema` / `outputSchema` generate the colleague form and MCP tool contract from one source of truth.
+- `jobDefinitionId`, `revision`, and `contentSha256` bind every service revision, validation probe, and caller request to the exact job contract that passed Job Trials.
+- `comparatorId`, `verifierVersion`, and `requiredCheckIds` verify fresh submissions (including changed freight and incomplete/missing-freight must-pause cases) without trusting self-reported totals.
+- `publicExampleFixtures` accompany the service strictly as synthetic public examples; private owner examples, credentials, memory, run history, and training permissions remain with the owner.
+
+## Feasibility Gate (PR 1 Go/No-Go)
+Before expanding service UX, prove with two identities on one supported deployment that a second authorized caller can invoke the approved trial runner on fresh inputs without exposing the owner's desktop control panel, copying credentials, or building a new hosting platform. If that cannot be done cleanly without displacing `v6.0.0` settlement/recovery work, defer the standalone minor release.
+
+## Planned Three-PR Structure
+1. **PR 1 · Preserve and validate the tested execution environment:** Bind a measured passing job to one supported runner, `JobDefinitionContract` revision, model/skill revisions, permitted tools, and verifier; run a fresh synthetic probe from a clean second session; disclose mutable provider aliases honestly.
+2. **PR 2 · Private service sharing, generated form & MCP invocation:** Add **Share as a service** in Workbench, a constrained submission form (plus one focused Interactive Decision Report comparison view), and one authenticated MCP tool backed by the same handler. Enforce per-caller access and owner grant checks on every request, return only the agreed report and evidence, show who pays for inference, and start read-only with no buyer payment.
+3. **PR 3 · Controlled updates, deployment validation, rollback & recovery:** Stage candidate revisions, probe and verify before promotion, pause, roll back new requests to the prior approved revision, pin in-flight requests to their original revision, and recover retries without silent revision drift.
+
+## Boundaries Before `v6.0.0`
+- **Apache-2.0 only:** Zero TensorFlow Serving, TFX, OpenBot platform, or CopilotKit Intelligence runtime dependencies.
+- **No autonomous payment/listing/reputation:** Sharing grants no spending authority, public listing, reputation credit, or training permission. Seller Studio commercialization, funded agreements, dispute resolution, and escrow remain in Sprint [37.5.0](sprint-37.5.0.md) (`v6.0.0`).
+- **Draft PR `#647`** (`258fd99`) remains untouched and independent.
+- **Install and Retest** (portable signed job definitions executed on a recipient's own infrastructure) is deferred past `v6.0.0`.
