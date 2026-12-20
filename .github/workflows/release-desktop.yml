@@ -214,6 +214,39 @@ jobs:
           path: collected-artifacts
           merge-multiple: true
 
+      # Signing keys are optional drop-ins (ad-hoc macOS signing and an unsigned latest.json are used
+      # without them), so their absence is reported loudly instead of passing silently. Set the
+      # repository variable AGENT_OS_REQUIRE_RELEASE_SIGNING=true to make a missing key fail a real
+      # (non-dry-run) release.
+      - name: Report release signing status
+        env:
+          HAS_APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE != '' }}
+          HAS_TAURI_UPDATER_KEY: ${{ secrets.TAURI_UPDATER_PRIVATE_KEY != '' }}
+          HAS_LATEST_JSON_KEY: ${{ secrets.AGENT_OS_UPDATER_ED25519_PRIVATE_KEY_PEM != '' }}
+          REQUIRE_SIGNING: ${{ vars.AGENT_OS_REQUIRE_RELEASE_SIGNING }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          missing=()
+          [ "$HAS_APPLE_CERTIFICATE" = "true" ] || missing+=("APPLE_CERTIFICATE (macOS builds are ad-hoc signed, not notarized)")
+          [ "$HAS_TAURI_UPDATER_KEY" = "true" ] || missing+=("TAURI_UPDATER_PRIVATE_KEY (no Tauri updater signatures)")
+          [ "$HAS_LATEST_JSON_KEY" = "true" ] || missing+=("AGENT_OS_UPDATER_ED25519_PRIVATE_KEY_PEM (latest.json is unsigned)")
+          {
+            echo "### Desktop release signing"
+            if [ ${#missing[@]} -eq 0 ]; then
+              echo "All signing keys are configured."
+            else
+              echo "Missing signing keys:"
+              for m in "${missing[@]}"; do echo "- $m"; done
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ ${#missing[@]} -gt 0 ]; then
+            for m in "${missing[@]}"; do echo "::warning title=Unsigned desktop release::$m"; done
+            if [ "$REQUIRE_SIGNING" = "true" ] && [ "$DRY_RUN" != "true" ]; then
+              echo "::error::AGENT_OS_REQUIRE_RELEASE_SIGNING=true and signing keys are missing; refusing to publish."
+              exit 1
+            fi
+          fi
+
       - name: Generate SHA256SUMS, Homebrew Cask, Winget, Scoop & signed latest.json
         env:
           AGENT_OS_UPDATER_ED25519_PRIVATE_KEY_PEM: ${{ secrets.AGENT_OS_UPDATER_ED25519_PRIVATE_KEY_PEM }}

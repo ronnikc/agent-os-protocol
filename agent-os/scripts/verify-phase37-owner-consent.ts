@@ -65,6 +65,7 @@ async function main(): Promise<void> {
     panel = await bootControllerPanel({
       env: {
         AGENT_OS_USER_DATA_DIR: join(tmp, 'ud'),
+        AGENT_OS_DATA_DIR: join(tmp, 'data'),
         AGENT_OS_ACTIVE_WORKSPACE_DIR: ws,
         AGENT_OS_LOBBY_URL: '',
         OPENAI_API_KEY: '',
@@ -246,6 +247,10 @@ async function main(): Promise<void> {
         await p.unpaired('POST', '/api/wallet/agents/drain', { sessionId: 'aws_missing', destinationAddress: 'agent-controlled-address' }),
         'drain to a non-owner destination',
       );
+      expectOperatorRefusal(
+        await p.unpaired('POST', '/api/wallet/agents/freeze', { sessionId: 'aws_missing', unfreeze: true }),
+        'lifting an owner freeze',
+      );
       for (const [path, body] of [
         ['/api/wallet/lock', {}],
         ['/api/wallet/agents/freeze', { sessionId: 'aws_missing' }],
@@ -259,6 +264,30 @@ async function main(): Promise<void> {
       const unlocked = await pairedRequest(p, { label: 'unlock', method: 'POST', path: '/api/wallet/unlock', body: { passphrase: 'operator passphrase 1!' } });
       assert.equal(unlocked.status, 200, `the paired operator unlocks: ${unlocked.text.slice(0, 200)}`);
     });
+    await check('Brakes stay open, releasing them is owner consent: background kill switch, job create/re-enable, loop resume', async () => {
+      const jobBody = { name: 'agent-made job', targetAgent: 'developer', promptTemplate: 'x', triggerKind: 'cron', triggerValue: '0 * * * *', allowedTools: ['shell'], spendCapUsd: 50 };
+      expectOperatorRefusal(await p.unpaired('POST', '/api/background/jobs', jobBody), 'create a background job');
+      expectOperatorRefusal(await p.unpaired('POST', '/api/background/jobs', jobBody, { Origin: '' }), 'create a background job without Origin');
+      const before = await p.unpaired('GET', '/api/background/jobs');
+      assert.equal(((before.json as { jobs?: unknown[] }).jobs ?? []).length, 0, 'no job was created');
+      const paused = await p.unpaired('POST', '/api/background/pause-all', {});
+      assert.equal(paused.status, 200, `the kill switch stays open: ${paused.text.slice(0, 200)}`);
+      expectOperatorRefusal(await p.unpaired('POST', '/api/background/resume-all', {}), 'lift the kill switch');
+      const still = await p.unpaired('GET', '/api/background/jobs');
+      assert.equal((still.json as { pausedAll?: boolean }).pausedAll, true, 'the kill switch is still engaged');
+      const created = await pairedRequest(p, { label: 'job', method: 'POST', path: '/api/background/jobs', body: { ...jobBody, allowedTools: ['read_file'] } });
+      assert.equal(created.status, 201, created.text.slice(0, 200));
+      const jobId = String(((created.json as { job?: { jobId?: string } }).job ?? {}).jobId);
+      const off = await p.unpaired('POST', `/api/background/jobs/${encodeURIComponent(jobId)}/toggle`, {});
+      assert.equal(off.status, 200, `disabling a job is a narrowing action: ${off.text.slice(0, 200)}`);
+      expectOperatorRefusal(await p.unpaired('POST', `/api/background/jobs/${encodeURIComponent(jobId)}/toggle`, {}), 're-enable a job');
+      const resumed = await pairedRequest(p, { label: 'resume', method: 'POST', path: '/api/background/resume-all', body: {} });
+      assert.equal(resumed.status, 200, resumed.text.slice(0, 200));
+      expectOperatorRefusal(await p.unpaired('POST', '/api/loops/resume', { id: 'loop_any' }), 'resume a paused loop');
+      const pauseLoop = await p.unpaired('POST', '/api/loops/pause', { id: 'loop_any' });
+      assert.notEqual(pauseLoop.json.code, OPERATOR_CODE, 'pausing a loop stays open');
+    });
+
   } finally {
     await panel?.stop();
     rmSync(tmp, { recursive: true, force: true });

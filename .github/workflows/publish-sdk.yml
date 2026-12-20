@@ -280,6 +280,9 @@ jobs:
       id-token: write
       attestations: write
     uses: ./.github/workflows/release-desktop.yml
+    # A called workflow sees no caller secrets unless they are passed: without this the Apple
+    # signing/notarization and updater keys would be silently absent on every tag release.
+    secrets: inherit
     with:
       ref: ${{ needs.plan.outputs.sha }}
       version: ${{ needs.plan.outputs.version }}

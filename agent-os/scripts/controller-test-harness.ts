@@ -14,6 +14,8 @@
  */
 
 import { spawn, type ChildProcess } from 'node:child_process';
+import { mkdirSync, mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { createServer, request as httpRequest, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join, resolve } from 'node:path';
@@ -880,9 +882,15 @@ function panelHttp(port: number, method: string, path: string, body: unknown, he
 export async function bootControllerPanel(options: { port?: number; env: Record<string, string> }): Promise<ControllerPanel> {
   const port = options.port ?? 4900 + Math.floor(Math.random() * 600);
   const tsxCli = join(REPO_ROOT, 'node_modules', 'tsx', 'dist', 'cli.mjs');
+  // The Panel keeps the wallet vault and the background-agent database under AGENT_OS_DATA_DIR, which
+  // defaults to the repository's agent-os/ folder: a suite must never write (or replace) a developer's
+  // real vault there. Default it next to the suite's user-data dir, else to a fresh temp dir.
+  const dataDir = options.env.AGENT_OS_DATA_DIR
+    ?? (options.env.AGENT_OS_USER_DATA_DIR ? join(options.env.AGENT_OS_USER_DATA_DIR, 'panel-data') : mkdtempSync(join(tmpdir(), 'aos-panel-data-')));
+  mkdirSync(dataDir, { recursive: true });
   const child = spawn(process.execPath, [tsxCli, join(REPO_ROOT, 'agent-os', 'scripts', 'agent-os-panel-server.ts'), '--no-relay', '--port', String(port)], {
     cwd: REPO_ROOT,
-    env: { ...process.env, AGENT_OS_PANEL_NO_OPEN: '1', ...options.env },
+    env: { ...process.env, AGENT_OS_PANEL_NO_OPEN: '1', ...options.env, AGENT_OS_DATA_DIR: dataDir },
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
   });

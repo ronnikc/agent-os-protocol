@@ -746,6 +746,22 @@ async function main() {
       assert.ok(raw['publish-sdk.yml'].includes('CARGO_REGISTRY_TOKEN') && raw['publish-sdk.yml'].includes('crates/agent-os-protocol-bridge/'));
     });
 
+    await check('the release passes its secrets to the desktop build and reports missing signing keys', () => {
+      const job = rel.jobs.desktop as Dict;
+      assert.equal(job.secrets, 'inherit', 'without secrets: inherit the called desktop workflow signs nothing');
+      const steps = desktop.jobs['publish-manifests'].steps ?? [];
+      const status = steps.find((s) => s.name === 'Report release signing status');
+      assert.ok(status, 'publish-manifests must report the signing status');
+      const env = (status.env ?? {}) as Record<string, string>;
+      for (const k of ['APPLE_CERTIFICATE', 'TAURI_UPDATER_PRIVATE_KEY', 'AGENT_OS_UPDATER_ED25519_PRIVATE_KEY_PEM']) {
+        assert.ok(Object.values(env).some((v) => String(v).includes(`secrets.${k}`)), `signing status checks ${k}`);
+      }
+      assert.ok(String(env.REQUIRE_SIGNING).includes('vars.AGENT_OS_REQUIRE_RELEASE_SIGNING'));
+      assert.ok(/exit 1/.test(String(status.run)) && /DRY_RUN/.test(String(status.run)), 'a required-but-missing key fails a real release');
+      const gen = steps.findIndex((s) => String(s.name).startsWith('Generate SHA256SUMS'));
+      assert.ok(steps.indexOf(status) < gen, 'reported before the manifests are generated');
+    });
+
     await check('desktop is reusable, never creates the release, and only collects its own installers', () => {
       const on = desktop.on as Dict;
       assert.ok(!('push' in on), 'release-desktop.yml must not run on its own tag trigger');

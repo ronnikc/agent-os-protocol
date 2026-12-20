@@ -3427,6 +3427,7 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
         }
         return backgroundAgentRunner;
       },
+      operator: operatorAuthority,
     })
   ) {
     return;
@@ -3770,6 +3771,9 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
 
   if (path === '/api/loops/resume' && method === 'POST') {
     const body = await parseBody(req);
+    if (body.__invalid_json) return sendJson(res, { error: 'Request body is not valid JSON.', code: 'LOOP_INVALID_JSON' }, 400, req);
+    // Pausing a loop is a brake anyone may pull; releasing it is the human's.
+    if (refuseWithoutOperator({ req, res, sendJson }, operatorAuthority, 'Resuming a paused loop')) return;
     const runId = body.id as string;
     const run = loopRuns.get(runId);
     if (run) {
@@ -4254,14 +4258,16 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
     }
   }
 
-  const reqHeaders = (r: import('node:http').IncomingMessage): Record<string, string> => {
+  // A hoisted declaration: /api/lobby/remote/skills (earlier in this handler) uses it too, and a
+  // `const` arrow here threw a TDZ ReferenceError on that route.
+  function reqHeaders(r: import('node:http').IncomingMessage): Record<string, string> {
     const out: Record<string, string> = {};
     const auth = r.headers['authorization'];
     if (auth) out['Authorization'] = auth;
     const lobbyId = r.headers['x-lobby-id'];
     if (typeof lobbyId === 'string') out['X-Lobby-Id'] = lobbyId;
     return out;
-  };
+  }
 
   if (path === '/api/v1/agent-lobby/lobbies' && method === 'GET' && DEFAULT_LOBBY_URL) {
     const data = await proxyToStaging(DEFAULT_LOBBY_URL, path, 'GET', undefined, reqHeaders(req));

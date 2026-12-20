@@ -203,6 +203,24 @@ async function main(): Promise<void> {
       assert.equal(/fonts\.googleapis|cdn\.|unpkg|jsdelivr/i.test(index.text), false, 'no third-party resources on the operator origin');
     });
 
+    await check('The companion PWA on the Panel origin is strict too: its one inline script by hash, nothing else', async () => {
+      const r = await p.unpaired('GET', '/companion.html', undefined, { Origin: '' });
+      if (r.status === 404) return; // apps/lobby-web not present in this checkout
+      assert.equal(r.status, 200);
+      const csp = String(r.headers?.['content-security-policy'] ?? '');
+      const d = directives(csp);
+      const scriptSrc = d.get('script-src') ?? [];
+      assert.ok(scriptSrc.includes("'self'"), csp);
+      const inline = [...r.text.matchAll(/<script>([\s\S]*?)<\/script>/g)];
+      const hashes = scriptSrc.filter((v) => v.startsWith("'sha256-"));
+      assert.equal(hashes.length, inline.length, 'one hash per inline script');
+      assert.equal(scriptSrc.some((v) => v === "'unsafe-inline'" || v === "'unsafe-eval'"), false, csp);
+      assert.deepEqual(d.get('script-src-attr'), ["'none'"]);
+      assert.deepEqual(d.get('connect-src'), ["'self'"]);
+      assert.deepEqual(d.get('frame-ancestors'), ["'none'"]);
+      assert.equal(r.headers?.['x-content-type-options'], 'nosniff');
+    });
+
     await check('The Workbench (when built) is strict; /workbench/pair falls back to legacy pairing otherwise', async () => {
       const built = existsSync(join(REPO_ROOT, 'dist', 'workbench-ui', 'index.html'));
       const r = await p.unpaired('GET', '/workbench/pair', undefined, { Origin: '' });

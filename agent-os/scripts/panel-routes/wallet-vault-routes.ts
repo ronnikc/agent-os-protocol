@@ -953,6 +953,9 @@ export async function handleWalletVaultRoutes(
     if (path === '/api/wallet/agents/freeze' && method === 'POST') {
       const body = await parseBody(req);
       const sessionId = String(body.sessionId ?? '');
+      // Freezing narrows and stays open; lifting a freeze restores an agent's spending authority and
+      // is owner consent.
+      if (body.unfreeze && refuseWithoutOperator(ctx, deps.operator, 'Unfreezing an agent wallet session')) return true;
       const session = body.unfreeze
         ? lockManager.store.unfreezeSession(sessionId)
         : lockManager.store.freezeSession(sessionId, typeof body.reason === 'string' ? body.reason : undefined);

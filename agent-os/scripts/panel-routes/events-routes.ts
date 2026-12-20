@@ -297,6 +297,33 @@ export class PanelLiveEventBus {
   }
 }
 
+/**
+ * Strict CSP for the companion PWA served on the Panel origin. Its one inline script is allowed by
+ * its SHA-256 hash (computed from the served file, so the policy follows the page); no other inline
+ * script, inline handler, plugin, frame or cross-origin connection is allowed.
+ */
+export function companionContentSecurityPolicy(html: string): string {
+  const hashes = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(
+    (m) => `'sha256-${createHash('sha256').update(m[1] ?? '', 'utf8').digest('base64')}'`,
+  );
+  return [
+    "default-src 'self'",
+    `script-src 'self' ${hashes.join(' ')}`.trim(),
+    "script-src-attr 'none'",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data:",
+    "font-src 'self'",
+    "connect-src 'self'",
+    "worker-src 'self'",
+    "manifest-src 'self'",
+    "frame-src 'none'",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+  ].join('; ');
+}
+
 export interface PanelEventsRouteDeps {
   eventBus: PanelLiveEventBus;
   companionManager: CompanionPairingManager;
@@ -315,8 +342,15 @@ export async function handlePanelEventsAndCompanionRoutes(
   if (path === '/companion.html' && method === 'GET') {
     const companionFile = join(deps.repoRoot, 'apps', 'lobby-web', 'companion.html');
     if (existsSync(companionFile)) {
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
-      res.end(readFileSync(companionFile, 'utf8'));
+      const html = readFileSync(companionFile, 'utf8');
+      res.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-cache',
+        'Content-Security-Policy': companionContentSecurityPolicy(html),
+        'X-Content-Type-Options': 'nosniff',
+        'Referrer-Policy': 'no-referrer',
+      });
+      res.end(html);
       return true;
     }
   }
