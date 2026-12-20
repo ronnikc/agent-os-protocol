@@ -143,6 +143,10 @@ export async function handleBackgroundRoutes(
         return true;
       }
     }
+    if (jobId.startsWith('bg_jtd_')) {
+      ctx.sendJson(res, { ok: false, code: 'MANAGED_DELEGATION', error: 'Use Job Trials to activate or revoke this report.' }, 409);
+      return true;
+    }
     const updated = runner.setJobEnabled(jobId, !existing.enabled);
     ctx.sendJson(res, { ok: true, job: updated });
     return true;

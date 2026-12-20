@@ -295,6 +295,7 @@ export async function handleJobTrialsRoutes(
       if (refuseWithoutOperator(ctx, deps.operator, 'Cancelling a Job Trial')) return true;
       await readPinnedBody(['workspaceDir']);
       const trial = deps.service.cancelTrial(decodeURIComponent(cancelMatch.trialId), activeWs);
+      deps.delegations?.revokeTrial(trial.trialId, activeWs);
       sendJson(res, { ok: true, trial }, 200, req);
       return true;
     }
@@ -416,28 +417,20 @@ export async function handleJobTrialsRoutes(
         sendError(ctx, 501, 'DELEGATION_UNAVAILABLE', 'Job Trial delegations are not configured.');
         return true;
       }
-      const body = await readPinnedBody([
-        'workspaceDir',
-        'occurrenceKey',
-        'triggerKind',
-        'submission',
-        'observedActions',
-        'simulateIncomplete',
-        'costUsd',
-      ]);
-      const triggerKind = body.triggerKind === 'scheduled' ? 'scheduled' : 'manual';
+      const body = await readPinnedBody(['workspaceDir', 'occurrenceKey']);
+      if (typeof body.occurrenceKey !== 'string' || !body.occurrenceKey.trim() ||
+          body.occurrenceKey.length > 160 || body.occurrenceKey.trim().startsWith('cron:')) {
+        throw new JobTrialsError(JOB_TRIALS_INVALID_REQUEST_CODE, 'Supply a stable manual occurrence key.', 400);
+      }
       const result = await deps.delegations.runOccurrence({
         delegationId: decodeURIComponent(delRunMatch.delegationId),
         workspaceDir: activeWs,
-        occurrenceKey: typeof body.occurrenceKey === 'string' ? body.occurrenceKey : undefined,
-        triggerKind,
-        submission: body.submission && typeof body.submission === 'object' ? (body.submission as Record<string, unknown>) : undefined,
-        observedActions: Array.isArray(body.observedActions) ? (body.observedActions as any) : undefined,
-        simulateIncomplete: body.simulateIncomplete === true,
-        costUsd: typeof body.costUsd === 'number' ? body.costUsd : undefined,
+        occurrenceKey: body.occurrenceKey.trim(),
+        triggerKind: 'manual',
       });
       if (!result.ok) {
-        const status = result.code === 'DELEGATION_REVOKED' || result.code === 'DELEGATION_PAUSED' || result.code === 'JOB_TRIAL_STALE' ? 409 : 422;
+        const status = ['DELEGATION_REVOKED', 'DELEGATION_PAUSED', 'JOB_TRIAL_STALE',
+          'OCCURRENCE_IN_PROGRESS', 'RECONCILIATION_REQUIRED'].includes(result.code) ? 409 : 422;
         sendJson(res, result, status, req);
         return true;
       }

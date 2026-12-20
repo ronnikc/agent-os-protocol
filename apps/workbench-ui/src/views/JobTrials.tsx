@@ -11,6 +11,9 @@ import {
   listJobTrialDelegations,
   listJobTrialRuns,
   getJobTrialRun,
+  inspectJobTrialReports,
+  runJobTrialReport,
+  type JobTrialReportView,
   pauseJobTrialDelegation,
   preflightJobTrial,
   runMeasuredJobTrial,
@@ -53,9 +56,13 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
   // Separate "Run with my models" measured panel state
   const [candALabel, setCandALabel] = useState('Local candidate A');
   const [candABaseUrl, setCandABaseUrl] = useState('');
+  const [candARevision, setCandARevision] = useState('');
+  const [candAPrice, setCandAPrice] = useState('');
   const [candAModel, setCandAModel] = useState('');
   const [candBLabel, setCandBLabel] = useState('Candidate B');
   const [candBBaseUrl, setCandBBaseUrl] = useState('');
+  const [candBRevision, setCandBRevision] = useState('');
+  const [candBPrice, setCandBPrice] = useState('');
   const [candBModel, setCandBModel] = useState('');
   const [snapshotText, setSnapshotText] = useState<string | null>(null);
   const [chosenTools, setChosenTools] = useState<string[]>([]);
@@ -69,6 +76,8 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
   const [delegationBudget, setDelegationBudget] = useState('');
   const [delegationTurns, setDelegationTurns] = useState('');
   const [delegationCron, setDelegationCron] = useState('0 9 * * 1');
+  const [reports, setReports] = useState<Record<string, JobTrialReportView[]>>({});
+  const [busyReport, setBusyReport] = useState<string | null>(null);
   const [regressionNotice, setRegressionNotice] = useState<string | null>(null);
 
   const loadExample = useCallback(async () => {
@@ -133,7 +142,15 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
   }, [pendingId, refreshHistory]);
 
   useEffect(() => { setChosenTools([]); }, [activeMeasured?.trialId]);
-  useEffect(() => { setPreflight(null); }, [snapshot, candAModel, candBModel, candABaseUrl, candBBaseUrl, savingsPerReport, requireDeliveryTimes]);
+  useEffect(() => { setPreflight(null); }, [snapshot, candAModel, candBModel, candABaseUrl, candBBaseUrl,
+    candAPrice, candBPrice, candARevision, candBRevision, savingsPerReport, requireDeliveryTimes]);
+
+  const parsePrice = (value: string) => {
+    if (!value.trim()) return null;
+    const price = Number(value);
+    if (!Number.isFinite(price) || price < 0) throw new Error('Use a non-negative cost estimate or leave it blank.');
+    return price;
+  };
 
   const buildCandidates = (): JobTrialCandidateConfigInput[] => {
     const list: JobTrialCandidateConfigInput[] = [];
@@ -142,6 +159,8 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
         label: candALabel.trim() || candAModel.trim(),
         provider: 'openai-compatible',
         model: candAModel.trim(),
+        candidateRevision: candARevision.trim() || undefined,
+        estimatedCostPerRunUsd: parsePrice(candAPrice),
         baseUrl: candABaseUrl.trim(),
       });
     }
@@ -150,6 +169,8 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
         label: candBLabel.trim() || candBModel.trim(),
         provider: 'openai-compatible',
         model: candBModel.trim(),
+        candidateRevision: candBRevision.trim() || undefined,
+        estimatedCostPerRunUsd: parsePrice(candBPrice),
         baseUrl: candBBaseUrl.trim(),
       });
     }
@@ -244,9 +265,32 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
     }
   };
 
-  const handleToggleDelegation = async (d: JobTrialDelegationView) => {
+  const handleReport = async (d: JobTrialDelegationView, run: boolean) => {
+    const id = d.delegationId;
+    const key = `job-trial-pending-${id}`;
+    setBusyReport(id);
     try {
-      if (d.enabled) {
+      if (run) {
+        const occurrence = sessionStorage.getItem(key) ?? crypto.randomUUID();
+        sessionStorage.setItem(key, occurrence);
+        await runJobTrialReport(id, occurrence);
+        sessionStorage.removeItem(key);
+      }
+      const response = await inspectJobTrialReports(id);
+      setReports((previous) => ({ ...previous, [id]: response.reports }));
+    } catch (error) {
+      const status = (error as { status?: number }).status;
+      if (status === 422 || status === 400) sessionStorage.removeItem(key);
+      onError?.(`Draft report · ${extractErrorMessage(error)}`);
+    } finally {
+      setBusyReport(null);
+      await refreshHistory();
+    }
+  };
+
+  const handleToggleDelegation = async (d: JobTrialDelegationView, revoke = d.enabled) => {
+    try {
+      if (revoke) {
         await pauseJobTrialDelegation(d.delegationId);
         onStatus?.(`Paused and revoked delegation ${d.delegationId}.`);
       } else {
@@ -592,6 +636,19 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
             />
             <input
               type="text"
+              aria-label="Candidate A revision"
+              value={candARevision}
+              onChange={(e) => setCandARevision(e.target.value)}
+              placeholder="Model revision (optional)"
+              className="wb-panel w-full rounded border px-2 py-1 font-mono text-xs"
+            />
+            <input type="number" min="0" step="any" aria-label="Candidate A estimated per-run cost in USD"
+              value={candAPrice}
+              onChange={(e) => setCandAPrice(e.target.value)}
+              placeholder="Estimated USD per run (blank if unknown)"
+              className="wb-panel w-full rounded border px-2 py-1 font-mono text-xs"
+            />
+            <input type="text"
               value={candAModel}
               onChange={(e) => setCandAModel(e.target.value)}
               placeholder="Model ID"
@@ -616,6 +673,19 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
             />
             <input
               type="text"
+              aria-label="Candidate B revision"
+              value={candBRevision}
+              onChange={(e) => setCandBRevision(e.target.value)}
+              placeholder="Model revision (optional)"
+              className="wb-panel w-full rounded border px-2 py-1 font-mono text-xs"
+            />
+            <input type="number" min="0" step="any" aria-label="Candidate B estimated per-run cost in USD"
+              value={candBPrice}
+              onChange={(e) => setCandBPrice(e.target.value)}
+              placeholder="Estimated USD per run (blank if unknown)"
+              className="wb-panel w-full rounded border px-2 py-1 font-mono text-xs"
+            />
+            <input type="text"
               value={candBModel}
               onChange={(e) => setCandBModel(e.target.value)}
               placeholder="Model ID"
@@ -681,6 +751,7 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
               </button>
             </div>
             <p className="wb-muted mt-1">{activeMeasured.selection.rationale}</p>
+            <p className="mt-1">Total cost {activeMeasured.totalCostUsd === null ? 'unknown' : `$${activeMeasured.totalCostUsd}`} · {activeMeasured.payback.available ? activeMeasured.payback.note : activeMeasured.payback.reason}</p>
             <details className="mt-2"><summary>Frozen input · {activeMeasured.contract.title} · {activeMeasured.contract.revision}</summary>
               <pre className="overflow-auto">{JSON.stringify(activeMeasured.redactedInputPreview, null, 2)}</pre>
             </details>
@@ -742,7 +813,7 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
               <input type="text" value={delegationTurns} onChange={(e) => setDelegationTurns(e.target.value)} className="wb-panel w-20 rounded border px-2 py-1 font-mono text-xs" />
             </label>
             <label className="flex flex-col gap-1">
-              <span className="wb-muted text-[10px]">Cron schedule</span>
+              <span className="wb-muted text-[10px]">Cron schedule (UTC)</span>
               <input type="text" value={delegationCron} onChange={(e) => setDelegationCron(e.target.value)} className="wb-panel w-32 rounded border px-2 py-1 font-mono text-xs" />
             </label>
           </div>
@@ -767,6 +838,15 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
                       cap ${d.spendCapUsd.toFixed(2)} · {d.maxToolTurns} turns · {d.enabled ? 'active' : d.revoked ? 'revoked' : 'paused (draft)'}
                     </div>
                   </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button type="button" className="wb-btn" disabled={d.revoked || !!busyReport}
+                      onClick={() => void handleReport(d, true)}>{busyReport === d.delegationId ? 'Working…' : 'Run now'}</button>
+                    <button type="button" className="wb-btn" disabled={!!busyReport}
+                      onClick={() => void handleReport(d, false)}>View reports</button>
+                    {!d.enabled && !d.revoked && (
+                      <button type="button" className="wb-btn" onClick={() => void handleToggleDelegation(d, true)}>Revoke</button>
+                    )}
+                  </div>
                   <button
                     type="button"
                     className={d.enabled ? 'wb-btn' : 'wb-btn wb-btn-accent'}
@@ -775,6 +855,13 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
                   >
                     {d.enabled ? 'Pause / Revoke' : d.revoked ? 'Revoked' : 'Enable recurring draft report'}
                   </button>
+                  {reports[d.delegationId]?.length === 0 && <p>No committed reports yet.</p>}
+                  {reports[d.delegationId]?.map((report) => (
+                    <details key={report.reportId} className="w-full" open>
+                      <summary>{report.triggerKind} · {report.committedAt} · {report.checksPassed}/{report.checksTotal} checks · {report.costUsd == null ? 'Unknown cost' : `$${report.costUsd} (${report.costSource})`}</summary>
+                      <pre className="max-h-60 overflow-auto">{JSON.stringify(report.redactedOutput, null, 2)}</pre>
+                    </details>
+                  ))}
                 </div>
               ))}
             </div>

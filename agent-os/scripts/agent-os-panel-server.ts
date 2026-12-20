@@ -587,6 +587,12 @@ const jobTrialDelegations = new JobTrialDelegationManager({
     return backgroundAgentRunner;
   },
 });
+// Only the active local workspace consumes due draft reports. The durable UTC minute
+// key is shared across ticks and Panel restarts, including restarts within one minute.
+const runDueReports = () => {
+  void jobTrialDelegations.tick(activeWorkspaceDir).catch(() => console.warn('Unable to evaluate due Job Trial reports.'));
+};
+setInterval(runDueReports, 10_000).unref();
 forgeService.startBackgroundFlush(() => [activeWorkspaceDir]);
 const forgeCaptureHooks = new ForgeCaptureHooks((event) => forgeService.capture(event));
 /** Workbench PR published from a receipt-approved exact tree → Forge `verified_diff` capture (default OFF). */

@@ -68,7 +68,7 @@ export interface JobTrialCandidateConfig {
   model: string;
   /** OpenAI-compatible base URL (must be https:// or loopback http://; redirect: 'error'). */
   baseUrl: string;
-  /** Optional API key env var name — never stored in persisted evidence. */
+  /** Legacy caller-selected key names are rejected. The Panel supplies registered Feast credentials. */
   apiKeyEnv?: string;
   candidateRevision?: string;
   verifiedManagedArtifactId?: string;
@@ -678,6 +678,10 @@ export class JobTrialsService {
       throw new JobTrialsError('JOB_TRIAL_STALE', 'Re-run the comparison to bind a current executable winner.', 409);
     }
     const plan = await this.planModel(workspace, candidate, prompt);
+    const measured = rec.selection.candidates.find((c) => c.candidateId === winner.candidateId)?.costUsd;
+    if (plan.remainingUsd === undefined && measured != null) {
+      plan.reservedUsd = Math.max(measured, plan.reservedUsd ?? 0);
+    }
     return {
       reservedUsd: plan.reservedUsd,
       execute: async (signal: AbortSignal) => {
