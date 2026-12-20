@@ -3,16 +3,22 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import {
+  activateJobTrialDelegation,
   cancelJobTrialRun,
+  createJobTrialDelegation,
   evaluateJobTrialExample,
   extractErrorMessage,
+  listJobTrialDelegations,
   listJobTrialRuns,
+  pauseJobTrialDelegation,
   preflightJobTrial,
   runMeasuredJobTrial,
   saveJobTrialRegressionCase,
   type JobTrialCandidateConfigInput,
   type JobTrialComparatorId,
+  type JobTrialDelegationView,
   type JobTrialExampleResponse,
+  type JobTrialExceptionView,
   type JobTrialPreflightView,
   type JobTrialRunRecordView,
 } from '../api';
@@ -55,6 +61,11 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
   const [runningMeasured, setRunningMeasured] = useState(false);
   const [activeMeasured, setActiveMeasured] = useState<JobTrialRunRecordView | null>(null);
   const [history, setHistory] = useState<JobTrialRunRecordView[]>([]);
+  const [delegations, setDelegations] = useState<JobTrialDelegationView[]>([]);
+  const [exceptions, setExceptions] = useState<JobTrialExceptionView[]>([]);
+  const [delegationBudget, setDelegationBudget] = useState('0.50');
+  const [delegationTurns, setDelegationTurns] = useState('6');
+  const [delegationCron, setDelegationCron] = useState('0 9 * * 1');
   const [regressionNotice, setRegressionNotice] = useState<string | null>(null);
 
   const loadExample = useCallback(async () => {
@@ -78,6 +89,9 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
       const res = await listJobTrialRuns();
       const rows = (res as { data?: JobTrialRunRecordView[] }).data ?? [];
       setHistory(rows);
+      const del = await listJobTrialDelegations();
+      setDelegations((del as { data?: JobTrialDelegationView[] }).data ?? []);
+      setExceptions((del as { exceptions?: JobTrialExceptionView[] }).exceptions ?? []);
     } catch {
       // History stays empty if panel is unreachable; example still works offline.
     }
@@ -169,6 +183,39 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
       onStatus?.(`Saved regression case ${res.regression.regressionId}.`);
     } catch (err) {
       onError?.(`Save regression failed: ${extractErrorMessage(err)}`);
+    }
+  };
+
+  const handlePrepareDelegation = async (trialId: string) => {
+    const budget = Number.parseFloat(delegationBudget);
+    const turns = Number.parseInt(delegationTurns, 10);
+    try {
+      const res = await createJobTrialDelegation({
+        trialId,
+        cronExpression: delegationCron.trim() || '0 9 * * 1',
+        spendCapUsd: Number.isFinite(budget) ? budget : NaN,
+        maxToolTurns: Number.isFinite(turns) ? turns : 0,
+        allowedTools: ['read_file', 'calculate_totals'],
+      });
+      onStatus?.(`Prepared paused draft report delegation ${res.delegation.delegationId} (disabled by default).`);
+      await refreshHistory();
+    } catch (err) {
+      onError?.(`Prepare draft report failed: ${extractErrorMessage(err)}`);
+    }
+  };
+
+  const handleToggleDelegation = async (d: JobTrialDelegationView) => {
+    try {
+      if (d.enabled) {
+        await pauseJobTrialDelegation(d.delegationId);
+        onStatus?.(`Paused and revoked delegation ${d.delegationId}.`);
+      } else {
+        await activateJobTrialDelegation(d.delegationId);
+        onStatus?.(`Enabled recurring draft report ${d.delegationId}.`);
+      }
+      await refreshHistory();
+    } catch (err) {
+      onError?.(`Delegation update failed: ${extractErrorMessage(err)}`);
     }
   };
 
@@ -606,14 +653,81 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
                   <span className="font-mono">{r.trialId}</span>
                   <span>{r.comparatorId}</span>
                   <span>{r.selection.decision}{r.selection.stale ? ' (stale)' : ''}</span>
-                  <button type="button" className="underline" style={{ color: 'var(--wb-accent)' }} onClick={() => setActiveMeasured(r)}>
-                    Inspect
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button type="button" className="underline" style={{ color: 'var(--wb-accent)' }} onClick={() => setActiveMeasured(r)}>
+                      Inspect
+                    </button>
+                    {r.executionMode === 'measured' && r.selection.decision === 'recommend' && !r.selection.stale && (
+                      <button type="button" className="wb-btn" onClick={() => void handlePrepareDelegation(r.trialId)}>
+                        Prepare draft report
+                      </button>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>
           </div>
         )}
+
+        {/* Paused-by-default Delegation & Approvals Inbox Exceptions */}
+        <div className="wb-panel-alt mt-4 space-y-3 rounded-xl border p-4">
+          <div>
+            <h4 className="text-xs font-semibold">Draft report delegation (paused by default)</h4>
+            <p className="wb-muted mt-0.5 text-[11px]">
+              Prepared delegations save disabled with your explicit budget and tool limits (no fallback dollar amount). Recurring schedules require separate paired-operator activation and route through the governed pipeline.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-end gap-2 text-xs">
+            <label className="flex flex-col gap-1">
+              <span className="wb-muted text-[10px]">Spend cap (USD)</span>
+              <input type="text" value={delegationBudget} onChange={(e) => setDelegationBudget(e.target.value)} className="wb-panel w-24 rounded border px-2 py-1 font-mono text-xs" />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="wb-muted text-[10px]">Max tool turns</span>
+              <input type="text" value={delegationTurns} onChange={(e) => setDelegationTurns(e.target.value)} className="wb-panel w-20 rounded border px-2 py-1 font-mono text-xs" />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="wb-muted text-[10px]">Cron schedule</span>
+              <input type="text" value={delegationCron} onChange={(e) => setDelegationCron(e.target.value)} className="wb-panel w-32 rounded border px-2 py-1 font-mono text-xs" />
+            </label>
+          </div>
+          {delegations.length > 0 && (
+            <div className="space-y-1.5">
+              {delegations.map((d) => (
+                <div key={d.delegationId} className="wb-panel flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs">
+                  <div>
+                    <span className="font-semibold">{d.name}</span>{' '}
+                    <span className="wb-muted font-mono text-[10px]">{d.delegationId}</span>
+                    <div className="wb-muted text-[11px]">
+                      cap ${d.spendCapUsd.toFixed(2)} · {d.maxToolTurns} turns · {d.enabled ? 'active' : d.revoked ? 'revoked' : 'paused (draft)'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className={d.enabled ? 'wb-btn' : 'wb-btn wb-btn-accent'}
+                    disabled={d.revoked}
+                    onClick={() => void handleToggleDelegation(d)}
+                  >
+                    {d.enabled ? 'Pause / Revoke' : d.revoked ? 'Revoked' : 'Enable recurring draft report'}
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+          {exceptions.length > 0 && (
+            <div className="rounded-lg border p-2.5 text-xs" style={{ borderColor: 'var(--wb-warn)', background: 'var(--wb-warn-bg)' }}>
+              <div className="font-semibold" style={{ color: 'var(--wb-warn)' }}>
+                {exceptions.length} exception{exceptions.length === 1 ? '' : 's'} surfaced in Approvals Inbox
+              </div>
+              <p className="wb-muted mt-0.5 text-[11px]">
+                {exceptions[0].title}: {exceptions[0].reason}{' '}
+                <a href="/?legacy=1#requests" className="underline" style={{ color: 'var(--wb-accent)' }}>
+                  Open Approvals Inbox
+                </a>
+              </p>
+            </div>
+          )}
+        </div>
       </section>
     </div>
   );

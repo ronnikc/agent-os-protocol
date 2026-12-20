@@ -10,9 +10,10 @@ All notable changes to **Agent OS Protocol** are documented here. The format fol
 ## [Unreleased]
 
 ### Added
-- **Job Trials (`v5.5.0` / Sprint `37.4.5` — PRs 1–2):**
+- **Job Trials (`v5.5.0` / Sprint `37.4.5` — PRs 1–3):**
   - Canonical versioned `JobDefinitionContract` (`schemaVersion: '1.0'`), deterministic comparators (`supplier-quote-comparison`, `release-readiness-snapshot`), eligibility-first `runEvalReplayMatrix`, fail-closed `proposeEvidenceRoutingUpdate`, honest `eval-replay-cli.ts` (`--mock` vs `--replay-dir`, `agent-os eval trial`).
   - Shared `job-trials-service.ts`, hardened real-Panel `/api/job-trials/*` routes (loopback + hosted `403` before `parseBody()` + workspace pinning + paired-operator consent), Workbench **Test this job** UI (`apps/workbench-ui/src/views/JobTrials.tsx`), isolated scratch measured trials with live Feast policy enforcement, `saveRegressionCase`, strictly scoped production-rescue distillation evidence source, and `verify-phase37-job-trials-panel.ts`.
+  - Paused-by-default `draft_report` delegation (`job-trials-delegation.ts`, `/api/job-trials/delegations*`), explicit owner-selected budgets/turns/tools (no fallback dollar amount), real `ExecutionGovernancePipeline` + `BackgroundAgentRunner.executeGovernedStep()` execution with clean `completeRun` lifecycle, durable `(delegation_id, occurrence_key)` idempotency across repeated triggers and hard Panel restarts, narrowing pause/revocation enforced on both delegation and background-job toggle routes, deduplicated redacted actionable `job_trial` exceptions in the Unified Approvals Inbox (`GET /api/approvals/unified`, `POST /api/approvals/unified/decide`), and `verify-phase37-job-trials-delegation.ts`.
 - **CI:** Added `macos-port-check` job (`runs-on: macos-latest`) running `verify-phase37-forge-managed-server` against real macOS listeners.
 - **Benchmarks:** Measured and recorded Windows reference host (`win32/x64 10.0.26300`, Ryzen 5 5600H, Node.js `v24.14.0`) 200-iteration Take Over results (with-race & `--no-race`) in `docs/benchmarks.md`.
 

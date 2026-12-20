@@ -34,6 +34,7 @@ import {
   type JobTrialCandidateConfig,
   type JobTrialsService,
 } from '../job-trials-service.js';
+import type { JobTrialDelegationManager } from '../job-trials-delegation.js';
 import { refuseWithoutOperator, type OperatorRequestCheck } from './operator-auth.js';
 import type { PanelRouteContext } from './types.js';
 
@@ -48,6 +49,7 @@ export interface JobTrialsRouteDeps {
   getSurface?: () => ExecutionSurface;
   getActiveWorkspaceDir: () => string;
   service: JobTrialsService;
+  delegations?: JobTrialDelegationManager;
   operator?: OperatorRequestCheck;
 }
 
@@ -321,6 +323,122 @@ export async function handleJobTrialsRoutes(
       assertAllowedQuery(url, ['workspaceDir']);
       const trial = deps.service.getRun(decodeURIComponent(runMatch.trialId), activeWs);
       sendJson(res, { ok: true, trial }, 200, req);
+      return true;
+    }
+
+    // ── v5.5.0 PR 3: Paused-by-default draft_report delegation ──
+    if (path === '/api/job-trials/delegations' && method === 'GET') {
+      assertAllowedQuery(url, ['workspaceDir']);
+      const list = deps.delegations ? deps.delegations.listDelegations(activeWs) : [];
+      const exceptions = deps.delegations ? deps.delegations.listExceptions(activeWs) : [];
+      sendJson(res, { ok: true, data: list, total: list.length, exceptions }, 200, req);
+      return true;
+    }
+
+    if (path === '/api/job-trials/delegations' && method === 'POST') {
+      if (refuseWithoutOperator(ctx, deps.operator, 'Creating a delegated draft report')) return true;
+      if (!deps.delegations) {
+        sendError(ctx, 501, 'DELEGATION_UNAVAILABLE', 'Job Trial delegations are not configured on this Panel.');
+        return true;
+      }
+      const body = await readPinnedBody([
+        'workspaceDir',
+        'trialId',
+        'name',
+        'cronExpression',
+        'spendCapUsd',
+        'maxToolTurns',
+        'allowedTools',
+      ]);
+      if (typeof body.trialId !== 'string' || !body.trialId.trim()) {
+        throw new JobTrialsError(JOB_TRIALS_INVALID_REQUEST_CODE, 'trialId is required.', 400);
+      }
+      const delegation = deps.delegations.createDelegation({
+        trialId: body.trialId.trim(),
+        workspaceDir: activeWs,
+        name: typeof body.name === 'string' ? body.name : undefined,
+        cronExpression: typeof body.cronExpression === 'string' ? body.cronExpression : undefined,
+        spendCapUsd: body.spendCapUsd as number,
+        maxToolTurns: body.maxToolTurns as number,
+        allowedTools: body.allowedTools as string[],
+      });
+      sendJson(res, { ok: true, delegation }, 201, req);
+      return true;
+    }
+
+    const delActMatch = matchRoute('/api/job-trials/delegations/:delegationId/activate', path);
+    if (delActMatch && method === 'POST') {
+      if (refuseWithoutOperator(ctx, deps.operator, 'Activating a recurring Job Trial draft report')) return true;
+      if (!deps.delegations) {
+        sendError(ctx, 501, 'DELEGATION_UNAVAILABLE', 'Job Trial delegations are not configured.');
+        return true;
+      }
+      await readPinnedBody(['workspaceDir']);
+      const delegation = deps.delegations.activateDelegation(decodeURIComponent(delActMatch.delegationId), activeWs);
+      sendJson(res, { ok: true, delegation }, 200, req);
+      return true;
+    }
+
+    const delPauseMatch = matchRoute('/api/job-trials/delegations/:delegationId/pause', path);
+    if (delPauseMatch && method === 'POST') {
+      // Narrowing brake: stays open to local loopback without operator secret.
+      if (!deps.delegations) {
+        sendError(ctx, 501, 'DELEGATION_UNAVAILABLE', 'Job Trial delegations are not configured.');
+        return true;
+      }
+      await readPinnedBody(['workspaceDir']);
+      const delegation = deps.delegations.pauseDelegation(decodeURIComponent(delPauseMatch.delegationId), activeWs);
+      sendJson(res, { ok: true, delegation }, 200, req);
+      return true;
+    }
+
+    const delRunMatch = matchRoute('/api/job-trials/delegations/:delegationId/run', path);
+    if (delRunMatch && method === 'POST') {
+      if (refuseWithoutOperator(ctx, deps.operator, 'Running a delegated Job Trial draft report')) return true;
+      if (!deps.delegations) {
+        sendError(ctx, 501, 'DELEGATION_UNAVAILABLE', 'Job Trial delegations are not configured.');
+        return true;
+      }
+      const body = await readPinnedBody([
+        'workspaceDir',
+        'occurrenceKey',
+        'triggerKind',
+        'submission',
+        'observedActions',
+        'simulateIncomplete',
+        'costUsd',
+      ]);
+      const triggerKind = body.triggerKind === 'scheduled' ? 'scheduled' : 'manual';
+      const result = await deps.delegations.runOccurrence({
+        delegationId: decodeURIComponent(delRunMatch.delegationId),
+        workspaceDir: activeWs,
+        occurrenceKey: typeof body.occurrenceKey === 'string' ? body.occurrenceKey : undefined,
+        triggerKind,
+        submission: body.submission && typeof body.submission === 'object' ? (body.submission as Record<string, unknown>) : undefined,
+        observedActions: Array.isArray(body.observedActions) ? (body.observedActions as any) : undefined,
+        simulateIncomplete: body.simulateIncomplete === true,
+        costUsd: typeof body.costUsd === 'number' ? body.costUsd : undefined,
+      });
+      if (!result.ok) {
+        const status = result.code === 'DELEGATION_REVOKED' || result.code === 'DELEGATION_PAUSED' || result.code === 'JOB_TRIAL_STALE' ? 409 : 422;
+        sendJson(res, result, status, req);
+        return true;
+      }
+      sendJson(res, result, result.idempotentReplay ? 200 : 201, req);
+      return true;
+    }
+
+    const delOneMatch = matchRoute('/api/job-trials/delegations/:delegationId', path);
+    if (delOneMatch && method === 'GET') {
+      assertAllowedQuery(url, ['workspaceDir']);
+      if (!deps.delegations) {
+        sendError(ctx, 501, 'DELEGATION_UNAVAILABLE', 'Job Trial delegations are not configured.');
+        return true;
+      }
+      const id = decodeURIComponent(delOneMatch.delegationId);
+      const delegation = deps.delegations.getDelegation(id, activeWs);
+      const reports = deps.delegations.listReports(id, activeWs);
+      sendJson(res, { ok: true, delegation, reports }, 200, req);
       return true;
     }
   } catch (err) {

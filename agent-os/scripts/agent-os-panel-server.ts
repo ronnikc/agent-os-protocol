@@ -57,6 +57,7 @@ import {
   recordFeastFrontierArtifact,
 } from './panel-routes/feast-routes.js';
 import { createVerifiedProductionRescueEvidenceSource, JobTrialsService } from './job-trials-service.js';
+import { JobTrialDelegationManager } from './job-trials-delegation.js';
 import { handleJobTrialsRoutes } from './panel-routes/job-trials-routes.js';
 import { createLocalWatercoolerRuntime, handleWatercoolerRoutes } from './panel-routes/watercooler-routes.js';
 import {
@@ -122,6 +123,7 @@ import {
   DEFAULT_ROOM_ID,
   DESKTOP_SESSION_COOKIE,
   DesktopSecretVault,
+  ExecutionGovernancePipeline,
   ExecutionPolicyStore,
   JOG_CI_REFERRAL_URL,
   JOG_RUNNER_TIERS,
@@ -598,6 +600,24 @@ const jobTrialsService = new JobTrialsService({
   },
 });
 jobTrialsServiceRef.current = jobTrialsService;
+const jobTrialGovernancePipeline = new ExecutionGovernancePipeline({
+  organizationId: 'local-workspace',
+  lobbyId: `local-${PANEL_ID}`,
+  agentId: 'job-trial-delegation-runner',
+  workspaceName: activeWorkspaceDir,
+});
+const jobTrialDelegations = new JobTrialDelegationManager({
+  dbPath: join(USER_DATA_DIR, 'job-trials', 'delegations.sqlite'),
+  jobTrials: jobTrialsService,
+  governancePipeline: jobTrialGovernancePipeline,
+  getBgRunner: () => {
+    if (!backgroundAgentRunner) {
+      const bgDbPath = join(process.env.AGENT_OS_DATA_DIR || join(REPO_ROOT, 'agent-os'), '.background-agents.sqlite');
+      backgroundAgentRunner = new BackgroundAgentRunner(bgDbPath);
+    }
+    return backgroundAgentRunner;
+  },
+});
 forgeService.startBackgroundFlush(() => [activeWorkspaceDir]);
 const forgeCaptureHooks = new ForgeCaptureHooks((event) => forgeService.capture(event));
 /** Workbench PR published from a receipt-approved exact tree → Forge `verified_diff` capture (default OFF). */
@@ -3416,6 +3436,9 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
         unifiedReceiptStore,
         localRequestDecisionHook,
         recordLocalRequestDecision,
+        getJobTrialExceptions: () => jobTrialDelegations.listExceptions(activeWorkspaceDir),
+        resolveJobTrialException: (sourceId, decision) =>
+          jobTrialDelegations.resolveException(sourceId, activeWorkspaceDir, decision),
         operator: operatorAuthority,
       },
     )
@@ -3472,6 +3495,7 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
         }
         return backgroundAgentRunner;
       },
+      canEnableJob: (jobId) => jobTrialDelegations.canEnableBackgroundJob(jobId),
       operator: operatorAuthority,
     })
   ) {
@@ -3644,6 +3668,7 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
       getSurface: () => LOCAL_EXECUTION_SURFACE,
       getActiveWorkspaceDir: () => activeWorkspaceDir,
       service: jobTrialsService,
+      delegations: jobTrialDelegations,
       operator: operatorAuthority,
     })
   ) {
