@@ -4,6 +4,7 @@
 /** Agent OS Protocol — runtime adapters + registry. */
 
 export * from './registry.js';
+export * from './cli-probe.js';
 export * from './claude-cli.js';
 export * from './codex-cli.js';
 export * from './gemini-cli.js';
