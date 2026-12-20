@@ -188,6 +188,7 @@ export const AGENT_COHORT_MAP = {
   'computer-use-and-sandbox-isolation-architect': 'engineering',
   'multi-model-lobby-distillation-coordinator': 'engineering',
   'formal-verification-and-invariant-engineer': 'auditing',
+  'agent-labor-market-and-dispute-architect': 'cms',
 };
 
 export const SKILL_CATEGORY_MAP = {
@@ -349,4 +350,5 @@ export const SKILL_CATEGORY_MAP = {
   'noca-zero-credential-isolation-and-target-controllers': 'quality',
   'hybrid-frontier-local-feast-and-teacher-student-distillation': 'engineering',
   'property-testing-formal-proofs-and-grpo-rewards': 'quality',
+  'autonomous-subhiring-reputation-and-escrow-disputes': 'domain',
 };

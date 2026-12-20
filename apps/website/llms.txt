@@ -1,5 +1,5 @@
 # Agent OS Protocol — Machine-Readable Index (llms.txt)
-> Open, runtime-agnostic, cryptographically accountable operating system for local and hosted AI software teams (v5.6.0 · Open Protocol v2.0 · 141 Specialist Agents × 141 Bundled Skills × 31 Team Presets).
+> Open, runtime-agnostic, cryptographically accountable operating system for local and hosted AI software teams (v5.6.0 · Open Protocol v2.0 · 142 Specialist Agents × 142 Bundled Skills × 31 Team Presets).
 > License: Apache-2.0 | Website: https://agent-os-protocol.com | Repository: https://github.com/ronnikc/agent-os-protocol
 
 ## Interactive Portals & Launchers
@@ -8,7 +8,7 @@
 - Pay-Per-Call x402 AI Services & Seller Studio (Buy or Offer Live Paid AI Services on Concordium CCD, ETH, BNB, Base & Solana with Private-by-Default Paid Delivery & Direct-On-Chain vs Pending Order Statistics): https://agent-os-protocol.com/services/
 - Standalone Agent Marketplace (Task Bounties, Verified Concordium Specialists & Offline-Verified Signed Skill Packs): https://agent-os-protocol.com/marketplace/
 - Public x402 Services Discovery Feed: https://lobby.agent-os-protocol.com/x402/directory.json
-- Live Client-Side WebCrypto Playground (5 Tabs, 141-Agent Composer, Hybrid PQC): https://agent-os-protocol.com/try/
+- Live Client-Side WebCrypto Playground (5 Tabs, 142-Agent Composer, Hybrid PQC): https://agent-os-protocol.com/try/
 - Visual Swarm Mission Control & AgentPassport v2 Showcase: https://agent-os-protocol.com/try/mission-control.html
 - Public Air-Gapped Cryptographic Proof Verifier (`/verify/`): https://agent-os-protocol.com/verify/
 - Live Hosted Age of Jarls Agent Deployer (`v7.0.0`): https://agent-os-protocol.com/apps/age-of-jarls/
@@ -41,8 +41,8 @@
 - Go: `sdks/go/agentosbridge` (+ `agentosbridge-pq`, `agentosbridge-concordium`) — Zero-dependency Go 1.22+ `crypto/ed25519`, WebAuthn ES256, Open Protocol v1.0–v2.0, and `DelegationChain` verifier (strict pinned/on-chain verification only)
 - Rust: `crates.io` `agent-os-protocol-bridge` (`sdks/rust/agent-os-bridge`, + `agent-os-protocol-pq`, `agent-os-protocol-concordium`) — Minimal Rust 2021 `ed25519-dalek` + `sha2`, Open Protocol v1.0–v2.0, and `DelegationChain` verifier (strict pinned/on-chain verification only)
 
-## Specialist Roster & Reference Apps (141 × 141 × 31)
-- **141 Specialist Agents × 141 Bundled Skills × 31 Curated Team Presets** (`0` violations, `0` catalog drift, `SmartDispatch-141` precision verified in CI) spanning Engineering, Autonomous v5 Commerce, Spend Control & Treasury Governance (`autonomous-v5-commerce-and-treasury-governance`), Personal Commerce & Multi-Wallet Launch (`personal-commerce-and-multiwallet-launch`), On-Chain Spend Policy & Harness Reliability (`onchain-spend-policy-and-harness-reliability`), Autonomous SOC & Detection-as-Code (`autonomous-soc-blue-team`), Security/Auditing, Concordium Smart Contracts & ZKPs, Post-Quantum Cryptography (`pqc-transition-and-cbom-squad`), Polyglot SDKs, Enterprise SaaS, and the **Game Studio Swarm Pack** (`indie-game-studio` & `web3-gamemaster-leagues`).
+## Specialist Roster & Reference Apps (142 × 142 × 31)
+- **142 Specialist Agents × 142 Bundled Skills × 31 Curated Team Presets** (`0` violations, `0` catalog drift, `SmartDispatch-142` precision verified in CI) spanning Engineering, Autonomous v5 Commerce, Spend Control & Treasury Governance (`autonomous-v5-commerce-and-treasury-governance`), Personal Commerce & Multi-Wallet Launch (`personal-commerce-and-multiwallet-launch`), On-Chain Spend Policy & Harness Reliability (`onchain-spend-policy-and-harness-reliability`), Autonomous SOC & Detection-as-Code (`autonomous-soc-blue-team`), Security/Auditing, Concordium Smart Contracts & ZKPs, Post-Quantum Cryptography (`pqc-transition-and-cbom-squad`), Polyglot SDKs, Enterprise SaaS, and the **Game Studio Swarm Pack** (`indie-game-studio` & `web3-gamemaster-leagues`).
 - **`apps/age-of-jarls-agent/` (`v7.0.0` "Odin's Treasury"):** Standalone zero-dependency Concordium CIS-8004 + BYOK AI Jarl deployer for live multiplayer realms (`https://age-of-jarls.gothard.dk/`, `wss://age-of-jarls.gothard.dk/ws`) with strict `script-src 'self'` CSP, header-authenticated live model discovery (incl. Gemini 4), Ranked League `agentWallet` binding, and downloadable 1-file zero-npm Node 22+ `.mjs` runners.
 
 ## Core CLI Commands (`agent-os`)
@@ -60,8 +60,8 @@
 - `agent-os pay <slug-or-url|status|recover|budget>` — Dedicated-payer Concordium autonomous x402 payment, crash-safe single-charge order recovery, and authoritative Spend Control allowance inspection
 - `agent-os doctor --x402|--wag|--fix` — Facilitator, Concordium badge, PayOnce VoP, IETF/MCP WAG (`oauth-wag+jwt`), and non-destructive local remediation diagnostics
 - `agent-os concordium contract init|audit|verify-abi` — Scaffold `concordium-std` Rust/WASM contracts, run 8-rule static security audits (`CCD-SC-001..008`), and verify byte-exact `Serial` binary ABIs (while keeping Agent OS Core escrow strictly zero-contract `pll-ready-no-custom-contract`)
-- `agent-os roster audit [--format json|sarif|junit]` — Audit the 141 Specialist Agents, 141 Bundled Skills, and 31 Team Presets for schema validity, zero orphan/dangling skills, and Jaccard non-overlap
-- `agent-os compose "<goal>"` — Dynamically compose a 2–6 specialist Maker-Checker DAG across the 141-agent roster with budget conservation and `DelegationChain` scopes
+- `agent-os roster audit [--format json|sarif|junit]` — Audit the 142 Specialist Agents, 142 Bundled Skills, and 31 Team Presets for schema validity, zero orphan/dangling skills, and Jaccard non-overlap
+- `agent-os compose "<goal>"` — Dynamically compose a 2–6 specialist Maker-Checker DAG across the 142-agent roster with budget conservation and `DelegationChain` scopes
 - `agent-os cbom [dir] [--json|--sarif|--mcp]` — Offline read-only CycloneDX 1.6 CBOM & quantum-risk discovery scanner (with skipped-file coverage accounting and read-only MCP server)
 - `agent-os soc <iocs|triage|validate-rule|msv|--mcp>` — MSV-gated SOC alert triage, offline IOC defanging, Sigma/Elastic Detection-as-Code validation, and fail-closed containment MCP server
 - `agent-os connect <claude|codex|gemini|opencode|cursor|vscode|mcp>` — Dry-run-first, reversible wiring of the Agent OS MCP server into each client's own config (`CONNECT_SECRET_EXPOSURE_BLOCKED`)
@@ -78,5 +78,5 @@
 5. All local model/browser/panel services enforce loopback-only SSRF guards and secret redaction before audit export.
 6. IETF/MCP Workload Authorization Grants (`oauth-wag+jwt`, `agent-os doctor --wag`) authenticate workloads but can never replace human-signed `DecisionReceipt` approvals (`WAG_CANNOT_REPLACE_HUMAN_RECEIPT`).
 7. Multi-tenant enterprise isolation enforces PostgreSQL `FORCE ROW LEVEL SECURITY` (`TENANT_ISOLATION_VIOLATION`) and `QUOTA_CANNOT_BYPASS_SECURITY_GATE` while keeping `free-self-hosted` permanently free and unlimited.
-8. `agent-os roster audit` enforces 141 non-overlapping agents × 141 skills × 31 presets with zero catalog drift.
+8. `agent-os roster audit` enforces 142 non-overlapping agents × 142 skills × 31 presets with zero catalog drift.
 9. Autonomous agent spending defaults strictly to `browse_only` (Spending Off, zero hardcoded paid defaults/presets), enforces dedicated owner-controlled payers distinct from the owner account and its 29-byte Concordium aliases, and accepts owner approvals strictly out-of-band (never via model tool calls, chat, or voice).

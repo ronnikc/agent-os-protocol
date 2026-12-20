@@ -213,3 +213,26 @@ npm run benchmark-takeover                      # 200 iterations, gate p95 < 100
 npm run benchmark-takeover -- --validate        # quick validity run (3 iterations, report only)
 npm run benchmark-takeover -- --report-only --json
 ```
+
+---
+
+## SmartDispatch-142 (`npm run verify-phase37-e2e`)
+
+Measured on `2026-12-20` against the symmetrical **`142 agents × 142 skills × 31 presets`** catalog (`0` violations, `0` drift). Smoke prompts are roster-derived; the frozen held-out fixture (`agent-os/scripts/fixtures/smart-dispatch-142-heldout.json`) was **not** used to tune agent keywords.
+
+- **Roster-derived smoke suite (`n = 142`):** `top1 = 100.0% (142/142)` · `top3 = 100.0% (142/142)` · `p95 = 1.009 ms`
+- **Frozen held-out in-scope paraphrases (`n = 18`):** `top1 = 72.2% (13/18)` · `top3 = 94.4% (17/18)`
+- **Frozen held-out out-of-scope abstentions (`n = 3`, threshold `score < 2`):** `2/3`
+
+| Task Family | Kind | `n` | Top-1 | Top-3 | Abstained (`score < 2`) |
+|---|---|---|---|---|---|
+| `labor-market` | in-scope | 3 | 2 | 3 | 0 |
+| `local-llm-forge` | in-scope | 3 | 2 | 3 | 0 |
+| `isolation-sandbox` | in-scope | 3 | 1 | 2 | 0 |
+| `hybrid-feast` | in-scope | 3 | 3 | 3 | 0 |
+| `security-audit` | in-scope | 3 | 2 | 3 | 0 |
+| `workbench-ux` | in-scope | 3 | 3 | 3 | 0 |
+| `ambiguous` | ambiguous | 3 | 0 | 0 | 0 |
+| `out_of_scope` | out-of-scope | 3 | 0 | 0 | 2 |
+
+> Re-run anytime with `npm run verify-phase37-e2e`. Note: held-out `top1` (`72.2%`) and `out_of_scope` abstention (`2/3`) are reported honestly without keyword tuning.

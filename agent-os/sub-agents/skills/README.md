@@ -10,7 +10,7 @@ Scan this index to find the right skill for a task. Each skill has a summary lin
 
 ## Skill Format (v1.1.0)
 
-All 141 bundled skills follow the unified v1.1.0 layered format with these mandatory sections:
+All 142 bundled skills follow the unified v1.1.0 layered format with these mandatory sections:
 
 | Section | Purpose |
 |---------|---------|
@@ -24,7 +24,7 @@ All 141 bundled skills follow the unified v1.1.0 layered format with these manda
 
 ---
 
-## Skill Registry (141 Skills)
+## Skill Registry (142 Skills)
 
 ### Engineering & Integrations (39)
 
@@ -70,7 +70,7 @@ All 141 bundled skills follow the unified v1.1.0 layered format with these manda
 | `thread-workbench-and-commerce-mcp-apps` | `thread-workbench-and-commerce-mcp-apps/SKILL.md` | Build or verify T3 worktree Thread Workbench, hosted Commerce MCP (/mcp/commerce), Claude/ChatGPT/Codex apps, Dual-Rail checkout, and x402-list discovery. | `thread-workbench-and-commerce-mcp-engineer`, `x402-merchant-and-marketplace-architect`, `personal-agent-commerce-engineer`, `frontend` |
 | `x402-concordium-commerce` | `x402-concordium-commerce/SKILL.md` | Implement and audit Concordium x402 CCD/PLT payments, receipt-gated authorizations, on-chain memo bindings, spending caps, and facilitator flows. | `backend`, `commerce-payments`, `concordium-pll-and-x402-engineer`, `finops-steward`, `payment-compliance-vop-specialist`, `personal-agent-commerce-engineer` |
 
-### Domain, Identity & Privacy (38)
+### Domain, Identity & Privacy (39)
 
 | Skill | File | Summary | Used by agents |
 |---|---|---|---|
@@ -83,6 +83,7 @@ All 141 bundled skills follow the unified v1.1.0 layered format with these manda
 | `age-of-jarls-realm-deployment` | `age-of-jarls-realm-deployment/SKILL.md` | Onboard owners with Concordium ID and Passkeys, mint a CIS-8004 Agent ID, configure a BYOK model, and deploy an agent to a live Age of Jarls realm. | `age-of-jarls-player`, `game-economy-and-mcp-architect`, `identity`, `lobby-architect`, `runtime-adapter` |
 | `agent-passport-and-open-protocol-v2` | `agent-passport-and-open-protocol-v2/SKILL.md` | Issue and verify Hybrid PQ AgentPassport v2 credentials, run Open Protocol v2.0 conformance checks, and publish verifiable public trust badges. | `autonomous-rfq-commerce-architect`, `identity`, `open-protocol-v2-standards-architect`, `polyglot-sdk-maintainer`, `post-quantum-cryptography-engineer`, `visual-mission-control-engineer` |
 | `audit-trail-verification` | `audit-trail-verification/SKILL.md` | Verify state-changing audit logs, export and validate tamper-evident Governance Audit Bundles, and check OpenTelemetry receipt span attribution. | `eu-ai-act-compliance-auditor`, `finops-steward`, `game-anti-cheat-and-replay-auditor`, `performance-analyst`, `ux-researcher`, `compliance` |
+| `autonomous-subhiring-reputation-and-escrow-disputes` | `autonomous-subhiring-reputation-and-escrow-disputes/SKILL.md` | Coordinate proof-backed specialist sub-hiring, Spend Control reservations, five-observation escrow settlement, M-of-N dispute arbitration, and hybrid model provenance cards. | `agent-labor-market-and-dispute-architect` |
 | `brand-guidelines-alignment` | `brand-guidelines-alignment/SKILL.md` | Verify that page copy, UI components, SVGs, imagery, and landing layouts adhere consistently to official brand typography and visual standards. | `comms-specialist`, `design-system-custodian`, `design`, `ux` |
 | `cms-plugin-integration` | `cms-plugin-integration/SKILL.md` | Audit and build custom CMS hooks, actions, filters, and configuration overrides with clean isolation and backward-compatible plugin boundaries. | `drupal-specialist`, `joomla-specialist`, `shopify-headless-commerce-specialist`, `umbraco-specialist`, `wordpress-specialist` |
 | `concordium-identity-bridge-and-cis4-zkp` | `concordium-identity-bridge-and-cis4-zkp/SKILL.md` | Bridge Persona KYC, EUDI PID, and Google or Apple mDL credentials into zero-PII Concordium CIS-4 Web3 ID ZKPs and Stage 2 Native Concordium IdP handoffs. | `concordium-identity-bridge-architect`, `identity`, `wallet-security-architect`, `privacy-engineer` |

@@ -163,6 +163,7 @@
     "agent-os/scripts/verify-phase37-job-services-lifecycle.ts",
     "agent-os/scripts/verify-phase37-labor-market-core.ts",
     "agent-os/scripts/verify-phase37-labor-market-and-provenance.ts",
+    "agent-os/scripts/verify-phase37-e2e.ts",
     "examples/verifiable-approvals/**/*.ts"
   ]
 }
