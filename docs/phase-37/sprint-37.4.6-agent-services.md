@@ -1,9 +1,9 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <!-- Copyright (c) 2026 R Digital -->
 
-# Sprint 37.4.6 — Reusable Agent Services (`v5.6.0`, Queued Planning Draft)
+# Sprint 37.4.6 — Reusable Agent Services (`v5.6.0`)
 
-**Status:** In delivery (PRs 1–3). Inserted immediately before Sprint [37.5.0](sprint-37.5.0.md) (`v6.0.0`) without renumbering `37.5.0`.
+**Status:** Released (`v5.6.0` / PRs `#695`–`#699`). Inserted immediately before Sprint [37.5.0](sprint-37.5.0.md) (`v6.0.0`) without renumbering `37.5.0`.
 **Target Release:** `v5.6.0`
 **Catalog Milestone:** `141 × 141 × 31` (unchanged — no catalog additions)
 

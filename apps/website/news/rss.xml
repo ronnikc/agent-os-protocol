@@ -8,6 +8,21 @@
     <language>en-us</language>
     <lastBuildDate>Sun, 20 Dec 2026 12:00:00 GMT</lastBuildDate>
     <item>
+      <title>Agent OS Protocol v5.6.0: Reusable Agent Services, Contract-Generated Form &amp; Authenticated MCP Tool, Serialized Owner Budgets &amp; Controlled Rollback</title>
+      <link>https://agent-os-protocol.com/news/v5.6.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v5.6.0.html</guid>
+      <pubDate>Sun, 20 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v5.6.0 delivers Sprint 37.4.6 of Phase 37 (#695–#699): turns a passing v5.5.0 Job Trial into a privately shared, versioned service via Share as a service—generating both a constrained colleague submission form and an authenticated Streamable-HTTP MCP tool (POST /mcp/job-services) from one JobDefinitionContract on an opt-in 127.0.0.1 caller port (AGENT_OS_JOB_SERVICES_PORT=0), with server-side trial evidence binding to the measured loopback winner, serialized cross-connection SQLite owner-paid budget reservations, caller-scoped Interactive Decision Report comparison, and controlled staging, validation, promotion, rollback, and crash recovery. Sharing grants zero buyer payment, public listing, reputation credit, or training permission; catalog remains 141 × 141 × 31. Between proving an agent can do a job (v5.5.0) and opening the autonomous Agent Labor Market (v6.0.0), owners can now let colleagues and authorized agents invoke a tested job revision with fresh inputs—without sharing Panel controls, copying credentials, or silently drifting model revisions or owner spend.</description>
+      <category>v5.6.0</category>
+      <category>Reusable Agent Services</category>
+      <category>MCP</category>
+      <category>Job Trials</category>
+      <category>Workbench</category>
+      <category>Budget Control</category>
+      <category>Rollback</category>
+      <category>Security</category>
+    </item>
+    <item>
       <title>Agent OS Protocol v5.5.0: Job Trials, Versioned Job Contracts, Governed Draft Report Delegation &amp; Measured Windows Benchmarks</title>
       <link>https://agent-os-protocol.com/news/v5.5.0.html</link>
       <guid isPermaLink="true">https://agent-os-protocol.com/news/v5.5.0.html</guid>

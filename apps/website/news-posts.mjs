@@ -9,6 +9,39 @@
 
 export const NEWS_POSTS = [
   {
+    version: '5.6.0',
+    slug: 'v5.6.0',
+    date: '2026-12-20',
+    phase: 'Sprint 37.4.6 — Reusable Agent Services (Share as a Service, Private Form & MCP Port, Serialized Spend Reservations & Lifecycle Rollback)',
+    category: 'minor',
+    badge: 'Minor Release',
+    headline: 'Agent OS Protocol v5.6.0: Reusable Agent Services, Contract-Generated Form & Authenticated MCP Tool, Serialized Owner Budgets & Controlled Rollback',
+    summary:
+      'v5.6.0 delivers Sprint 37.4.6 of Phase 37 (#695–#699): turns a passing v5.5.0 Job Trial into a privately shared, versioned service via Share as a service—generating both a constrained colleague submission form and an authenticated Streamable-HTTP MCP tool (POST /mcp/job-services) from one JobDefinitionContract on an opt-in 127.0.0.1 caller port (AGENT_OS_JOB_SERVICES_PORT=0), with server-side trial evidence binding to the measured loopback winner, serialized cross-connection SQLite owner-paid budget reservations, caller-scoped Interactive Decision Report comparison, and controlled staging, validation, promotion, rollback, and crash recovery. Sharing grants zero buyer payment, public listing, reputation credit, or training permission; catalog remains 141 × 141 × 31.',
+    whyItMatters:
+      'Between proving an agent can do a job (v5.5.0) and opening the autonomous Agent Labor Market (v6.0.0), owners can now let colleagues and authorized agents invoke a tested job revision with fresh inputs—without sharing Panel controls, copying credentials, or silently drifting model revisions or owner spend.',
+    highlights: [
+      {
+        title: 'One Contract → Constrained Form & Authenticated MCP Tool (#695, #696)',
+        body: 'Adds job-services.ts (@agent-os-protocol/protocol-core) reusing v5.5.0 JobDefinitionContract (schemaVersion 1.0) to generate the colleague submission form and POST /mcp/job-services tool schema from one source of truth, with honest mutable-alias disclosure (detectMutableModelAlias), independent deterministic comparator verification, normalized missing-freight checks, and caller-scoped compareServiceInvocations Interactive Decision Reports.',
+      },
+      {
+        title: 'Serialized Owner Budgets & Terminal Invocation Integrity (#695, #698)',
+        body: 'SQLite WAL JobServicesRuntime (@agent-os/lobby-server) serializes claims, reservations, and final decisions across connections, reserves per-call capacity against explicit UTC daily budgets before dispatch (including concurrent requests and synthetic probes), retains conservative estimates on unknown cost, preserves actual reported cost even after revocation or manual resolution, enforces grant scope and input identity, and restricts rollback strictly to previously promoted revisions.',
+      },
+      {
+        title: 'Measured Loopback Trial Binding & Isolated Caller Port (#696, #699)',
+        body: 'Resolves trial evidence server-side for creation and staging, binding execution to the measured loopback trial winner and original prompt adapter while rejecting endpoint overrides and unverified claims. Isolates caller traffic onto an opt-in 127.0.0.1 ephemeral port (AGENT_OS_JOB_SERVICES_PORT=0; off by default; reassigned on restart) serving the form and MCP tool against the same ledger without exposing Panel controls. Owner reads and mutations stay scoped to the paired active workspace.',
+      },
+      {
+        title: 'Lifecycle Controls, Readiness & Scope Boundaries (#697, #699)',
+        body: 'Ships Share as a service in JobTrials.tsx and the Shared Services console (JobServiceConsole.tsx) with version history, staging, clean-session synthetic probing (including changed-freight probe), promotion, rollback, pause/resume, revocation, cancellation-during-dispatch handling, reconciliation_required crash recovery, and additive jobServiceRef metadata on x402-services-routes.ts. Known boundaries: loopback-only Panel path (remote providers and multi-user hosted deployment unverified); standalone lobby requires resolveJobServiceTrial; buyerPaymentEnabled is false until v6.0.0.',
+      },
+    ],
+    verifyCmd: 'npm run verify-phase37-job-services-execution && npm run verify-phase37-job-services-sharing && npm run verify-phase37-job-services-lifecycle',
+    tags: ['v5.6.0', 'Reusable Agent Services', 'MCP', 'Job Trials', 'Workbench', 'Budget Control', 'Rollback', 'Security'],
+  },
+  {
     version: '5.5.0',
     slug: 'v5.5.0',
     date: '2026-12-20',
