@@ -435,17 +435,8 @@ GRPO_PROVENANCE_VERIFIERS = (
 CODE_EXECUTING_VERIFIERS = ("python-unit-tests",)
 SMT_PLACEHOLDER = "{{completion}}"
 MAX_VERIFIER_ASSERTION_CHARS = 64 * 1024
-MAX_SCORED_COMPLETION_CHARS = 64 * 1024
 DEFAULT_UNIT_TEST_TIMEOUT_S = 10
 DEFAULT_SMT_TIMEOUT_S = 10
-_JSON_SCHEMA_TYPES = ("string", "number", "integer", "boolean", "object", "array", "null")
-_JSON_SCHEMA_ANNOTATIONS = ("$schema", "$id", "title", "description", "default", "examples", "$comment")
-_JSON_SCHEMA_KEYWORDS = (
-    "type", "enum", "const", "properties", "required", "additionalProperties", "items", "minItems",
-    "maxItems", "uniqueItems", "minLength", "maxLength", "pattern", "minimum", "maximum",
-    "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "minProperties", "maxProperties",
-    "anyOf", "allOf", "oneOf", "not",
-)
 
 
 def validate_verifier_row(verifier_id: str, assertions: List[str], lineno: int) -> None:
@@ -495,6 +486,22 @@ def validate_verifier_row(verifier_id: str, assertions: List[str], lineno: int) 
             raise WorkerError("dataset_error", f"line {lineno}: smt-unsat template needs exactly one (check-sat)")
 
 
+# >>> forge-portable-verifiers >>>
+# Pure, stdlib-only per-completion verifiers (exact-answer, regex-full-match, json-schema). The
+# Colab / Kaggle notebook exporter (packages/forge/src/notebook-exporter.ts) copies this block
+# VERBATIM into exported GRPO notebooks, so the notebook reward is the same code as this worker's.
+# Keep it self-contained: only ``json``, ``math``, ``re`` and ``typing`` names, no worker-only names.
+MAX_SCORED_COMPLETION_CHARS = 64 * 1024
+_JSON_SCHEMA_TYPES = ("string", "number", "integer", "boolean", "object", "array", "null")
+_JSON_SCHEMA_ANNOTATIONS = ("$schema", "$id", "title", "description", "default", "examples", "$comment")
+_JSON_SCHEMA_KEYWORDS = (
+    "type", "enum", "const", "properties", "required", "additionalProperties", "items", "minItems",
+    "maxItems", "uniqueItems", "minLength", "maxLength", "pattern", "minimum", "maximum",
+    "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "minProperties", "maxProperties",
+    "anyOf", "allOf", "oneOf", "not",
+)
+
+
 def completion_text(completion: Any) -> str:
     """Text of one trl completion: a string, or a conversational list of message dicts."""
     if isinstance(completion, str):
@@ -508,18 +515,6 @@ def completion_text(completion: Any) -> str:
     else:
         text = "" if completion is None else str(completion)
     return text[:MAX_SCORED_COMPLETION_CHARS]
-
-
-def extract_code_block(text: str, languages: "tuple[str, ...]" = ()) -> str:
-    """The last fenced code block (optionally of the given languages), else the whole text."""
-    blocks = re.findall(r"```([A-Za-z0-9_+-]*)[ \t]*\n(.*?)```", text, flags=re.DOTALL)
-    if languages:
-        tagged = [b for lang, b in blocks if lang.lower() in languages]
-        if tagged:
-            return tagged[-1]
-    if blocks:
-        return blocks[-1][1]
-    return text
 
 
 def _balanced_braces(text: str, start: int) -> Optional[str]:
@@ -754,6 +749,21 @@ def verify_json_schema(completion: str, schema_text: str) -> float:
     if json_schema_definition_error(schema):
         return 0.0
     return 1.0 if json_schema_validate(instance, schema) else 0.0
+
+
+# <<< forge-portable-verifiers <<<
+
+
+def extract_code_block(text: str, languages: "tuple[str, ...]" = ()) -> str:
+    """The last fenced code block (optionally of the given languages), else the whole text."""
+    blocks = re.findall(r"```([A-Za-z0-9_+-]*)[ \t]*\n(.*?)```", text, flags=re.DOTALL)
+    if languages:
+        tagged = [b for lang, b in blocks if lang.lower() in languages]
+        if tagged:
+            return tagged[-1]
+    if blocks:
+        return blocks[-1][1]
+    return text
 
 
 def is_single_smt_term(term: str) -> bool:
@@ -2505,6 +2515,15 @@ def train_torch(cfg: Dict[str, Any]) -> None:
     adapter_dir = out_dir / "adapter"
     ckpt_dir.mkdir(parents=True, exist_ok=True)
 
+    method = hp["method"]
+    check_rows_for_method(method, rows)
+    verifier_runtime: Optional[VerifierRuntime] = None
+    if method == "GRPO":
+        # Every verifier the dataset names must be runnable here before torch is imported or any
+        # model is loaded: an unavailable verifier stops the run (``unsupported``) with the reason.
+        verifier_runtime = VerifierRuntime(hp["verifier_policy"])
+        verifier_runtime.preflight({r["verifier_id"] for r in rows})
+
     try:
         import torch  # noqa: PLC0415
     except Exception as exc:
@@ -2514,14 +2533,6 @@ def train_torch(cfg: Dict[str, Any]) -> None:
     from datasets import Dataset  # noqa: PLC0415
     from peft import LoraConfig, PeftModel  # noqa: PLC0415
     from transformers import AutoModelForCausalLM, AutoTokenizer, TrainerCallback  # noqa: PLC0415
-
-    method = hp["method"]
-    check_rows_for_method(method, rows)
-    verifier_runtime: Optional[VerifierRuntime] = None
-    if method == "GRPO":
-        # Every verifier the dataset names must be runnable here before any model is loaded.
-        verifier_runtime = VerifierRuntime(hp["verifier_policy"])
-        verifier_runtime.preflight({r["verifier_id"] for r in rows})
 
     torch.manual_seed(hp["seed"])
     tokenizer = AutoTokenizer.from_pretrained(base)

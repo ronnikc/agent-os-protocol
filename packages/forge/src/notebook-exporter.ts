@@ -21,7 +21,9 @@
  *   `<workspaceDir>/.agent-os/forge/notebooks/`.
  */
 
-import { join } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { loadVerifiedForgeDataset } from './dataset-store.js';
 import type { ForgeDatasetFormat } from './dataset-compiler.js';
 import { ForgeError } from './forge-errors.js';
@@ -33,6 +35,17 @@ export const FORGE_EXPORT_PERMISSION_REQUIRED_CODE = 'FORGE_EXPORT_PERMISSION_RE
 export const FORGE_NOTEBOOK_POLICY_VIOLATION_CODE = 'FORGE_NOTEBOOK_POLICY_VIOLATION' as const;
 export const FORGE_INVALID_NOTEBOOK_INPUT_CODE = 'FORGE_INVALID_NOTEBOOK_INPUT' as const;
 export const FORGE_NOTEBOOK_NOT_FOUND_CODE = 'FORGE_NOTEBOOK_NOT_FOUND' as const;
+export const FORGE_NOTEBOOK_VERIFIER_SOURCE_UNAVAILABLE_CODE = 'FORGE_NOTEBOOK_VERIFIER_SOURCE_UNAVAILABLE' as const;
+
+/** GRPO verifiers an exported notebook scores itself: pure, deterministic, stdlib-only. */
+export const FORGE_NOTEBOOK_GRPO_VERIFIERS = ['exact-answer', 'regex-full-match', 'json-schema'] as const;
+/** GRPO verifiers a notebook refuses to train with (and why): code execution, solver, Panel bridge. */
+export const FORGE_NOTEBOOK_REFUSED_GRPO_VERIFIERS: Readonly<Record<string, string>> = {
+  'python-unit-tests':
+    'executes each completion as code; the Forge sandbox (bubblewrap jail / Linux process limits) does not exist in a Colab or Kaggle runtime',
+  'smt-unsat': 'needs the z3 solver and the local worker single-term guard',
+  'formal-invariant': "is scored by the Agent OS Panel's FormalInvariantVerifier over a per-run loopback bridge",
+};
 
 export type NotebookTarget = 'colab' | 'kaggle';
 export const FORGE_NOTEBOOK_TARGETS: readonly NotebookTarget[] = ['colab', 'kaggle'];
@@ -119,11 +132,22 @@ const SYNTHETIC_SAMPLES: Record<ForgeDatasetFormat, readonly Record<string, unkn
       rejected: 'for (let i = 0; i <= items.length; i++) { visit(items[i]); }',
     },
   ],
+  // Each row names an approved completion verifier the notebook can run (see the GRPO reward cell).
   grpo: [
     {
-      prompt: 'Write a function add(a, b) that returns the sum and passes the unit tests.',
-      verifierId: 'unit-test-exit-zero',
-      expectedAssertions: ['add(2, 3) === 5', 'add(-1, 1) === 0'],
+      prompt: 'What does add(2, 3) return? End with a line "Answer: <number>".',
+      verifierId: 'exact-answer',
+      expectedAssertions: ['5'],
+    },
+    {
+      prompt: 'Write a JavaScript function add(a, b) that returns the sum of a and b. Reply with the one line of code only.',
+      verifierId: 'regex-full-match',
+      expectedAssertions: ['function add\\(a, ?b\\) ?\\{ ?return a ?\\+ ?b;? ?\\}'],
+    },
+    {
+      prompt: 'Return the sum of 2 and 3 as JSON of the form {"sum": <number>}.',
+      verifierId: 'json-schema',
+      expectedAssertions: ['{"type":"object","required":["sum"],"properties":{"sum":{"const":5}},"additionalProperties":false}'],
     },
   ],
 };
@@ -131,7 +155,10 @@ const SYNTHETIC_SAMPLES: Record<ForgeDatasetFormat, readonly Record<string, unkn
 const SCHEMA_DOC: Record<ForgeDatasetFormat, string> = {
   sft: '`{"messages": [{"role": "system"|"user"|"assistant", "content": string}, ...]}` (ChatML / ShareGPT-style)',
   dpo: '`{"prompt": string, "chosen": string, "rejected": string}` (preference pairs)',
-  grpo: '`{"prompt": string, "verifierId": string, "expectedAssertions": string[]}` (verifier resolved from the local approved registry)',
+  grpo:
+    '`{"prompt": string, "verifierId": string, "expectedAssertions": [string]}`. The reward scores **each sampled completion** with the row\'s approved verifier: ' +
+    '`exact-answer`, `regex-full-match` and `json-schema` run in this notebook (the same code as the local Forge worker); ' +
+    'rows that need `python-unit-tests`, `smt-unsat` or `formal-invariant` cannot be scored safely here, so training refuses them until you supply a per-completion reward function',
 };
 
 export function recipeFormat(recipe: ForgeNotebookRecipe): ForgeDatasetFormat {
@@ -175,9 +202,12 @@ const RE_HOME_TILDE = /(?:^|[\s"'(=:,;[{<>|`])~[A-Za-z0-9._-]*\//;
 const RE_URL = /\b[a-z][a-z0-9+.-]{1,20}:\/\/[^\s"'<>`]*/gi;
 const RE_URL_USERINFO = /\b[a-z][a-z0-9+.-]{1,20}:\/\/[^\s/?#@"'<>`]+@/i;
 const RE_KNOWN_ROOT = new RegExp(`(?:^|[^A-Za-z0-9._~/-])/(?:${KNOWN_ROOTS})(?=/|$|[^A-Za-z0-9._-])`);
-/** Well-known, non-identifying system paths (shebangs, /dev/null) that are not workspace leaks. */
+/**
+ * Well-known, non-identifying paths that are not workspace leaks: shebangs, /dev/null, and the
+ * local Panel's own `/api/forge/...` route names quoted in the re-import instructions.
+ */
 const RE_BENIGN_SYSTEM_PATHS =
-  /(?:\/usr)?\/bin\/(?:env|sh|bash|zsh|node|python[0-9.]*|deno|bun)(?![A-Za-z0-9._\/-])|\/dev\/(?:null|zero|stdin|stdout|stderr|urandom|random|tty)(?![A-Za-z0-9._\/-])/g;
+  /(?:\/usr)?\/bin\/(?:env|sh|bash|zsh|node|python[0-9.]*|deno|bun)(?![A-Za-z0-9._\/-])|\/dev\/(?:null|zero|stdin|stdout|stderr|urandom|random|tty)(?![A-Za-z0-9._\/-])|\/api\/forge(?:\/(?:[a-z-]+|<imp_id>))+(?![A-Za-z0-9._\/-])/g;
 const RE_GENERIC_ABS = /(?:^|[\s"'(=,;[{<>|`:])\/([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)(.?)/g;
 
 function hasGenericAbsolutePath(s: string): boolean {
@@ -368,6 +398,23 @@ function trainingSkeleton(recipe: ForgeNotebookRecipe): string {
     'RUN_TRAINING = False',
     '',
     'if RUN_TRAINING:',
+  ];
+  if (format === 'grpo') {
+    lines.push(
+      '    # GRPO only trains with a reward that scores each completion (see the GRPO reward cell).',
+      '    if REWARD_BLOCKERS and USER_REWARD_FUNCTION is None:',
+      '        raise RuntimeError(',
+      '            "GRPO training refused: this notebook cannot score these rows with their verifier:\\n  - "',
+      '            + "\\n  - ".join(REWARD_BLOCKERS)',
+      '            + "\\nSet USER_REWARD_FUNCTION in the GRPO reward cell to a function that scores EACH completion, "',
+      '            + "or train these rows locally where the sandboxed verifiers run: agent-os forge train --method GRPO"',
+      '        )',
+      '    if USER_REWARD_FUNCTION is not None and not callable(USER_REWARD_FUNCTION):',
+      '        raise TypeError("USER_REWARD_FUNCTION must be a function (prompts, completions, **columns) -> list of floats")',
+      '    reward_function = USER_REWARD_FUNCTION if USER_REWARD_FUNCTION is not None else forge_verifier_reward',
+    );
+  }
+  lines.push(
     '    import torch',
     '    from datasets import Dataset',
     '    from peft import LoraConfig',
@@ -376,7 +423,7 @@ function trainingSkeleton(recipe: ForgeNotebookRecipe): string {
     '',
     '    dataset = Dataset.from_list(SAMPLES)',
     '    tok = AutoTokenizer.from_pretrained(BASE_MODEL)',
-  ];
+  );
   if (quant) {
     lines.push(
       '    from transformers import BitsAndBytesConfig',
@@ -397,12 +444,9 @@ function trainingSkeleton(recipe: ForgeNotebookRecipe): string {
     );
   } else if (format === 'grpo') {
     lines.push(
-      '    def verifier_reward(completions, **kwargs):',
-      '        # Replace with the approved local verifier named in each row (never execute imported text).',
-      '        return [0.0 for _ in completions]',
-      '',
-      '    cfg = GRPOConfig(output_dir=out_dir, num_train_epochs=1, per_device_train_batch_size=1, learning_rate=1e-6)',
-      '    trainer = GRPOTrainer(model=model, reward_funcs=[verifier_reward], args=cfg, train_dataset=dataset, processing_class=tok, peft_config=lora)',
+      '    # num_generations completions per prompt: GRPO learns from the reward spread within each group.',
+      '    cfg = GRPOConfig(output_dir=out_dir, num_train_epochs=1, per_device_train_batch_size=2, num_generations=2, learning_rate=1e-6)',
+      '    trainer = GRPOTrainer(model=model, reward_funcs=[reward_function], args=cfg, train_dataset=dataset, processing_class=tok, peft_config=lora)',
     );
   } else {
     lines.push(
@@ -418,6 +462,210 @@ function trainingSkeleton(recipe: ForgeNotebookRecipe): string {
     '    print("Dry run: set RUN_TRAINING = True on a GPU runtime to train", RECIPE, "on", BASE_MODEL)',
   );
   return lines.join('\n');
+}
+
+let portableVerifierSource: string | undefined;
+
+/**
+ * The stdlib-only verifier block of the local worker (`packages/forge/worker/forge_worker.py`,
+ * between the `forge-portable-verifiers` markers), copied verbatim into GRPO notebooks so the
+ * notebook reward is the worker's own code.
+ */
+export function forgePortableVerifierSource(): string {
+  if (portableVerifierSource !== undefined) return portableVerifierSource;
+  const here = dirname(fileURLToPath(import.meta.url));
+  const workerPath = resolve(here, '..', 'worker', 'forge_worker.py');
+  let text: string;
+  try {
+    text = readFileSync(workerPath, 'utf8');
+  } catch (err) {
+    throw new ForgeError(
+      FORGE_NOTEBOOK_VERIFIER_SOURCE_UNAVAILABLE_CODE,
+      `The Forge worker verifier source is unavailable (${err instanceof Error ? err.message : String(err)}); GRPO notebooks cannot be generated without it.`,
+      500,
+    );
+  }
+  text = text.replace(/\r\n/g, '\n');
+  const begin = text.indexOf('# >>> forge-portable-verifiers >>>');
+  const end = text.indexOf('# <<< forge-portable-verifiers <<<');
+  if (begin < 0 || end <= begin) {
+    throw new ForgeError(FORGE_NOTEBOOK_VERIFIER_SOURCE_UNAVAILABLE_CODE, 'The Forge worker has no forge-portable-verifiers block.', 500);
+  }
+  portableVerifierSource = text.slice(begin, end).trimEnd();
+  return portableVerifierSource;
+}
+
+function grpoRewardCode(): string {
+  const refused = Object.entries(FORGE_NOTEBOOK_REFUSED_GRPO_VERIFIERS)
+    .map(([id, why]) => `    ${pyStr(id)}: ${pyStr(why)},`)
+    .join('\n');
+  return [
+    "# GRPO reward: scores EACH sampled completion with its dataset row's approved verifier.",
+    '# exact-answer, regex-full-match and json-schema are pure, deterministic checks; the block below is',
+    '# copied verbatim from the local Agent OS Forge worker, so this notebook scores exactly like a local run.',
+    '# Verifiers that execute completions, need a solver or the Panel bridge are refused (REWARD_BLOCKERS).',
+    'import json',
+    'import math',
+    'import re',
+    'from typing import Any, Dict, List, Optional',
+    '',
+    forgePortableVerifierSource(),
+    '',
+    '',
+    'NOTEBOOK_VERIFIERS = {',
+    '    "exact-answer": verify_exact_answer,',
+    '    "regex-full-match": verify_regex_full_match,',
+    '    "json-schema": verify_json_schema,',
+    '}',
+    'REFUSED_VERIFIERS = {',
+    refused,
+    '}',
+    '',
+    '# To train rows this notebook cannot score, set USER_REWARD_FUNCTION to your own reward function:',
+    '#     def my_reward(prompts, completions, **columns): return [score_in_0_to_1 for each completion]',
+    '# It must judge EACH completion on its own; a constant or per-row score gives GRPO no learning signal.',
+    'USER_REWARD_FUNCTION = None',
+    '',
+    '',
+    'def reward_blockers(rows):',
+    '    problems = []',
+    '    for index, row in enumerate(rows):',
+    '        verifier = row.get("verifierId")',
+    '        args = row.get("expectedAssertions")',
+    '        if verifier in REFUSED_VERIFIERS:',
+    '            problems.append("row " + str(index) + ": " + verifier + " " + REFUSED_VERIFIERS[verifier])',
+    '        elif verifier not in NOTEBOOK_VERIFIERS:',
+    '            problems.append("row " + str(index) + ": " + repr(verifier) + " is not an approved completion verifier "',
+    '                            "(provenance-only or unknown ids record how an outcome was checked; they cannot score a new completion)")',
+    '        elif not isinstance(args, list) or len(args) != 1 or not isinstance(args[0], str) or not args[0].strip():',
+    '            problems.append("row " + str(index) + ": " + verifier + " needs exactly one non-empty expectedAssertions entry")',
+    '    return problems',
+    '',
+    '',
+    'REWARD_BLOCKERS = reward_blockers(SAMPLES)',
+    'FLAT_BATCH_PATIENCE = 8',
+    '_flat_batches = [0]',
+    '',
+    '',
+    'def forge_verifier_reward(prompts=None, completions=None, verifierId=None, expectedAssertions=None, **columns):',
+    "    # One score per completion from its row's verifier; other dataset columns never affect it.",
+    '    completions = list(completions or [])',
+    '    if verifierId is None or expectedAssertions is None or len(verifierId) != len(completions) or len(expectedAssertions) != len(completions):',
+    '        raise RuntimeError("GRPO reward needs the verifierId and expectedAssertions columns for every completion")',
+    '    scores = []',
+    '    for completion, verifier, args in zip(completions, verifierId, expectedAssertions):',
+    '        check = NOTEBOOK_VERIFIERS.get(verifier)',
+    '        if check is None or not isinstance(args, list) or len(args) != 1:',
+    '            raise RuntimeError("GRPO reward cannot score verifier " + repr(verifier) + " in this notebook")',
+    '        scores.append(float(check(completion_text(completion), args[0])))',
+    '    groups = {}',
+    '    keys = prompts if prompts is not None and len(prompts) == len(scores) else ["batch"] * len(scores)',
+    '    for key, score in zip(keys, scores):',
+    '        groups.setdefault(json.dumps(key, sort_keys=True, default=str), []).append(score)',
+    '    if any(len(g) >= 2 and max(g) - min(g) > 1e-12 for g in groups.values()):',
+    '        _flat_batches[0] = 0',
+    '    else:',
+    '        _flat_batches[0] += 1',
+    '        if _flat_batches[0] >= FLAT_BATCH_PATIENCE:',
+    '            raise RuntimeError(',
+    '                "GRPO rewards were identical within every prompt group for " + str(_flat_batches[0]) + " batches "',
+    '                "(zero advantage, zero policy gradient): check the verifier arguments or raise num_generations"',
+    '            )',
+    '    return scores',
+    '',
+    '',
+    '# Self-test: the reward separates right from wrong answers, and text in comments earns nothing.',
+    '_ADD_PATTERN = r"function add\\(a, ?b\\) ?\\{ ?return a ?\\+ ?b;? ?\\}"',
+    '_SUM_SCHEMA = \'{"type":"object","required":["sum"],"properties":{"sum":{"const":5}}}\'',
+    '_SELF_TEST = [',
+    '    ("exact-answer", "add(2, 3) = 2 + 3\\nAnswer: 5", "5", 1.0),',
+    '    ("exact-answer", "Answer: -1  # add(2, 3) === 5", "5", 0.0),',
+    '    ("regex-full-match", "function add(a,b){return a + b;}", _ADD_PATTERN, 1.0),',
+    '    ("regex-full-match", "function add(a,b){return a - b;} // add(2, 3) === 5 && add(-1, 1) === 0", _ADD_PATTERN, 0.0),',
+    '    ("json-schema", \'{"sum": 5}\', _SUM_SCHEMA, 1.0),',
+    '    ("json-schema", \'{"sum": -1, "note": "sum is 5"}\', _SUM_SCHEMA, 0.0),',
+    ']',
+    'for _verifier, _completion, _arg, _expected in _SELF_TEST:',
+    '    _got = NOTEBOOK_VERIFIERS[_verifier](completion_text(_completion), _arg)',
+    '    if _got != _expected:',
+    '        raise AssertionError("GRPO reward self-test failed for " + _verifier + ": " + repr(_completion) + " scored " + str(_got))',
+    '_pair = forge_verifier_reward(',
+    '    prompts=["self-test", "self-test"],',
+    '    completions=["function add(a,b){return a + b;}", "function add(a,b){return a - b;} // add(2, 3) === 5"],',
+    '    verifierId=["regex-full-match", "regex-full-match"],',
+    '    expectedAssertions=[[_ADD_PATTERN], [_ADD_PATTERN]],',
+    ')',
+    'if not _pair[0] > _pair[1]:',
+    '    raise AssertionError("GRPO reward self-test: the correct answer must outrank the incorrect one")',
+    '_flat_batches[0] = 0',
+    '',
+    'if REWARD_BLOCKERS and USER_REWARD_FUNCTION is None:',
+    '    print("GRPO training is BLOCKED (the dry run is fine): these rows cannot be scored in this notebook")',
+    '    for _problem in REWARD_BLOCKERS:',
+    '        print("  -", _problem)',
+    '    print("Set USER_REWARD_FUNCTION above, or train them locally: agent-os forge train --method GRPO")',
+    'else:',
+    '    print("GRPO reward ready: per-completion verifiers", sorted({row["verifierId"] for row in SAMPLES}), "(self-test passed)")',
+  ].join('\n');
+}
+
+/** The final markdown cell: exactly what the Agent OS CLI and Panel do with the trained adapter. */
+function reimportInstructions(mode: 'synthetic' | 'dataset', baseModel: string, datasetId: string | undefined): string {
+  const dataset = mode === 'dataset' && datasetId ? datasetId : '<datasetId>';
+  const lines = [
+    '## Bring the trained adapter back into Agent OS',
+    '',
+    'Agent OS does not trust a copied folder. The adapter becomes a promotion candidate only through an explicit import, ' +
+      'a fresh qualification and an evaluation against the frozen SelfForge suite; promotion still needs a trusted-signer receipt.',
+    '',
+  ];
+  if (mode === 'synthetic') {
+    lines.push(
+      '> **This notebook trained on the synthetic sample.** Its adapter is a smoke test, not a candidate: Agent OS refuses to import it ' +
+        'against a workspace dataset when this notebook is passed as the manifest. To train a promotable candidate, export a dataset notebook: ' +
+        '`agent-os forge notebook --model ' +
+        baseModel +
+        ' --recipe <recipe> --dataset <datasetId> --digest <manifestDigest> --grant <notebook-export grant>`.',
+      '',
+    );
+  }
+  lines.push(
+    '1. Download the `agent-os-forge-output` folder (`trainer.save_model` wrote `adapter_config.json`, `adapter_model.safetensors` and the tokenizer files there). ' +
+      'Keep the `.ipynb` Agent OS exported (under `.agent-os/forge/notebooks` in your workspace): a copy saved from the notebook service has different bytes.',
+    '2. With the Agent OS Panel running, import the folder as a candidate (Panel API: `POST /api/forge/imports`):',
+    '',
+    '   ```',
+    `   agent-os forge import ./agent-os-forge-output --dataset ${dataset} --base ${baseModel} --notebook-manifest <exported notebook>.ipynb`,
+    '   ```',
+    '',
+    '   Agent OS copies the files into Forge storage, records the SHA-256 of every file, this notebook export, the base model, the dataset lineage, ' +
+      'who imported it and when, and prints the candidate id (`imp_…`). Symlinks, paths that leave the folder, pickle weight files and oversized folders are refused; ' +
+      '`checkpoint-*` folders and `training_args.bin` are left behind.',
+    '3. Serve the candidate on a Panel-managed loopback server and requalify it with the live 20-task tool-call qualification ' +
+      '(`POST /api/forge/servers/start`, then `POST /api/forge/imports/<imp_id>/requalify`):',
+    '',
+    '   ```',
+    '   agent-os forge serve <imp_id>',
+    '   agent-os forge requalify <imp_id> --base-url http://127.0.0.1:<port> --model <served model id>',
+    '   ```',
+    '',
+    '4. Evaluate it against the frozen suite; the requalification is its candidate qualification (`POST /api/forge/runs/<imp_id>/evaluate`):',
+    '',
+    '   ```',
+    '   agent-os forge evaluate <imp_id> --backend llama-server --candidate-url http://127.0.0.1:<port> --candidate-model <served model id> --baseline-url <baseline url> --baseline-model <baseline id> --baseline-report <qr_ id>',
+    '   ```',
+    '',
+    '5. Preview the gate, have a trusted signer sign the printed `termsDigest`, then promote (`POST /api/forge/runs/<imp_id>/promote`):',
+    '',
+    '   ```',
+    '   agent-os forge promote <imp_id> --eval-report <ev_ id> --profile <tuning profile model id> --preview',
+    '   agent-os forge promote <imp_id> --eval-report <ev_ id> --profile <tuning profile model id> --receipt receipt.json',
+    '   ```',
+    '',
+    'Evaluation and promotion re-hash every imported file. If any file changed after the import, the candidate is invalidated ' +
+      '(`FORGE_IMPORT_ARTIFACT_CHANGED`) and its earlier qualification and evaluation no longer count: import the adapter again.',
+  );
+  return lines.join('\n') + '\n';
 }
 
 function schemaCheckCode(format: ForgeDatasetFormat): string {
@@ -568,6 +816,17 @@ export function generateForgeNotebook(input: ForgeNotebookInput): ForgeNotebookA
       outputs: [],
       source: toLines(`BASE_MODEL = ${pyStr(baseModel)}\nRECIPE = ${pyStr(recipe)}\n${schemaCheckCode(format)}\n`),
     },
+    ...(format === 'grpo'
+      ? [
+          {
+            cell_type: 'code' as const,
+            metadata: {},
+            execution_count: null,
+            outputs: [],
+            source: toLines(`${grpoRewardCode()}\n`),
+          },
+        ]
+      : []),
     {
       cell_type: 'code',
       metadata: {},
@@ -578,12 +837,7 @@ export function generateForgeNotebook(input: ForgeNotebookInput): ForgeNotebookA
     {
       cell_type: 'markdown',
       metadata: {},
-      source: toLines(
-        '## Re-import into Agent OS\n\n' +
-          '1. Download the trained adapter folder and record its SHA-256 checksums.\n' +
-          '2. Copy it into the workspace Forge directory on your machine.\n' +
-          '3. Run the local SelfForge evaluation, then `agent-os forge promote` with a trusted-signer approval receipt.\n',
-      ),
+      source: toLines(reimportInstructions(mode, baseModel, input.datasetId)),
     },
   ];
 
