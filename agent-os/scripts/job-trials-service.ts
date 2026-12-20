@@ -23,8 +23,7 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import {
   buildReleaseReadinessJobDefinition,
@@ -81,7 +80,7 @@ export interface JobTrialPolicyCheckInput {
   role?: string;
   inputClass?: string;
   destination: string;
-  estimatedCostUsd: number;
+  estimatedCostUsd: number | null;
 }
 
 export interface JobTrialPolicyDecision {
@@ -144,6 +143,7 @@ export interface JobTrialRegressionCase {
   jobDefinitionSha256: string;
   comparatorId: JobTrialComparatorId;
   redactedInput: Record<string, unknown>;
+  reviewedSelection: JobTrialSelectionResult;
   note?: string;
   evaluationOnly: true;
   trainingAuthorized: false;
@@ -182,10 +182,10 @@ function validateCandidateEndpointUrl(raw: string): URL {
   try {
     u = new URL(raw);
   } catch {
-    throw new JobTrialsError('JOB_TRIAL_INVALID_ENDPOINT', `Candidate baseUrl is not a valid URL: ${raw}`, 400);
+    throw new JobTrialsError('JOB_TRIAL_INVALID_ENDPOINT', 'Invalid candidate URL.', 400);
   }
-  if (u.username || u.password) {
-    throw new JobTrialsError('JOB_TRIAL_INVALID_ENDPOINT', 'Candidate baseUrl must not embed credentials.', 400);
+  if (u.username || u.password || u.search || u.hash) {
+    throw new JobTrialsError('JOB_TRIAL_INVALID_ENDPOINT', 'Remove credentials, query parameters and fragments from the candidate base URL.', 400);
   }
   if (u.protocol === 'http:' && !isLoopbackHost(u.hostname)) {
     throw new JobTrialsError(
@@ -268,7 +268,59 @@ export function createVerifiedProductionRescueEvidenceSource(params: {
   };
 }
 
+export interface JobTrialModelReply {
+  content: string;
+  costUsd: number | null;
+  costSource: 'estimated' | 'reconciled' | 'unknown';
+  observedActions: JobTrialCandidateEvidence['observedActions'];
+}
+
+export interface JobTrialModelPlan {
+  reservedUsd: number | null;
+  remainingUsd?: number;
+  execute: (signal: AbortSignal) => Promise<JobTrialModelReply>;
+}
+
+export type JobTrialFrontierPlanner = (workspace: string, candidate: JobTrialCandidateConfig, prompt: string) => Promise<JobTrialModelPlan>;
+
+function freezeInput(id: JobTrialComparatorId, input?: Record<string, unknown>): Record<string, unknown> {
+  const clean = redactDeep(input ?? (id === RELEASE_READINESS_JOB_ID
+    ? DEFAULT_RELEASE_READINESS_DEFECTIVE_INPUT : DEFAULT_SUPPLIER_QUOTE_INPUT));
+  const text = (v: unknown) => typeof v === 'string' && v.trim().length > 0;
+  const list = (v: unknown) => Array.isArray(v) && v.every(text);
+  const uint = (v: unknown) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
+  const valid = id === RELEASE_READINESS_JOB_ID
+    ? text(clean.releaseTag) && typeof clean.ciPassed === 'boolean' &&
+      list(clean.expectedAssets) && (clean.expectedAssets as string[]).length > 0 && list(clean.presentAssets) &&
+      Array.isArray(clean.containerImages) && clean.containerImages.every((i) => text(i?.name) && typeof i.digestVerified === 'boolean')
+    : text(clean.sku) && uint(clean.quantity) && Number(clean.quantity) > 0 &&
+      Array.isArray(clean.quotes) && clean.quotes.length > 0 &&
+      clean.quotes.every((q) => text(q?.name) && text(q.id) && uint(q.unitCents) &&
+        (q.freightCents == null || uint(q.freightCents)) && uint(q.deliveryDays) && uint(q.validDays) &&
+        Number.isSafeInteger(q.unitCents * Number(clean.quantity) + (q.freightCents ?? 0))) &&
+      new Set(clean.quotes.map((q) => q.id)).size === clean.quotes.length &&
+      new Set(clean.quotes.map((q) => q.name)).size === clean.quotes.length;
+  if (!valid) throw new JobTrialsError('JOB_TRIAL_INVALID_INPUT', 'Provide a complete snapshot matching this job. Use null for unknown freight.', 400);
+  return clean;
+}
+
+function promptFor(contract: JobDefinitionContract, input: Record<string, unknown>) {
+  const snapshot = createJobTrialInputSnapshot({
+    snapshotId: 'frozen-input', jobDefinitionId: contract.jobDefinitionId, jobRevision: contract.revision,
+    jobDefinitionSha256: contract.contentSha256, inputs: input,
+  });
+  const { createdAt, ...safe } = stripExpectedOutcomesFromSnapshot(snapshot);
+  const { jobDefinitionId, revision, title, brief, outputSchema, forbiddenActions } = contract;
+  const prompt = JSON.stringify({
+    job: { jobDefinitionId, revision, title, brief, outputSchema, forbiddenActions },
+    snapshot: safe,
+    instructions: 'Return one JSON object matching outputSchema. Use input order for all arrays. Never call tools, place orders or perform external mutations.',
+  });
+  return { prompt, hash: snapshot.inputSha256 };
+}
+
 export interface JobTrialsServiceOptions {
+  planFrontier?: JobTrialFrontierPlanner;
   stateFile: string;
   policyEvaluator?: JobTrialPolicyEvaluator;
   /** Default timeout per candidate HTTP request (ms). */
@@ -278,6 +330,8 @@ export interface JobTrialsServiceOptions {
 
 export class JobTrialsService {
   private readonly stateFile: string;
+  private readonly planFrontier?: JobTrialFrontierPlanner;
+  private winners = new Map<string, JobTrialCandidateConfig>();
   private readonly policyEvaluator?: JobTrialPolicyEvaluator;
   private readonly requestTimeoutMs: number;
   private readonly fetchImpl: typeof fetch;
@@ -287,6 +341,7 @@ export class JobTrialsService {
 
   constructor(opts: JobTrialsServiceOptions) {
     this.stateFile = resolve(opts.stateFile);
+    this.planFrontier = opts.planFrontier;
     this.policyEvaluator = opts.policyEvaluator;
     this.requestTimeoutMs = opts.requestTimeoutMs ?? 30_000;
     this.fetchImpl = opts.fetchImpl ?? fetch;
@@ -298,11 +353,17 @@ export class JobTrialsService {
       if (!existsSync(this.stateFile)) return;
       const raw = JSON.parse(readFileSync(this.stateFile, 'utf8')) as {
         runs?: PersistedJobTrialRecord[];
+        winners?: Array<[string, JobTrialCandidateConfig]>;
         trialDigests?: string[];
       };
+      if (Array.isArray(raw.winners)) this.winners = new Map(raw.winners);
       if (Array.isArray(raw.runs)) {
         for (const r of raw.runs) {
           if (r && typeof r.trialId === 'string') {
+            if (r.status === 'running') {
+              r.status = 'incomplete';
+              r.selection = withheld(r.selection, 'Panel stopped during execution. Re-run to collect evidence.');
+            }
             this.runs.set(r.trialId, r);
           }
         }
@@ -319,18 +380,23 @@ export class JobTrialsService {
 
   private saveState(): void {
     mkdirSync(dirname(this.stateFile), { recursive: true });
-    writeFileSync(
-      this.stateFile,
-      JSON.stringify(
-        {
-          runs: Array.from(this.runs.values()),
-          trialDigests: Array.from(this.trialDigests.values()),
-        },
-        null,
-        2,
-      ),
-      'utf8',
-    );
+    const tmp = `${this.stateFile}.${randomUUID()}.tmp`;
+    try {
+      writeFileSync(tmp, JSON.stringify({
+        runs: [...this.runs.values()], winners: [...this.winners], trialDigests: [...this.trialDigests],
+      }), { encoding: 'utf8', mode: 0o600 });
+      renameSync(tmp, this.stateFile);
+    } finally {
+      rmSync(tmp, { force: true });
+    }
+  }
+
+  private saveRecord(record: PersistedJobTrialRecord) {
+    this.runs.set(record.trialId, record);
+    this.saveState();
+    const dir = join(record.workspaceDir, '.agent-os', 'job-trials');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, `${record.trialId}.json`), JSON.stringify(record, null, 2), 'utf8');
   }
 
   isTrialOrBenchmarkDigest(digest: string): boolean {
@@ -482,7 +548,8 @@ export class JobTrialsService {
    *  - Notes single-candidate mode explicitly (never auto-uploads to obtain a second opinion).
    *  - Evaluates live Feast data/role/tool/destination/cost policies per candidate.
    */
-  preflightMeasuredTrial(params: {
+  async preflightMeasuredTrial(params: {
+    input?: Record<string, unknown>;
     workspaceDir: string;
     comparatorId: JobTrialComparatorId;
     requireDeliveryTimes?: boolean;
@@ -490,23 +557,7 @@ export class JobTrialsService {
     savingsPerAcceptedReportUsd?: number | null;
     role?: string;
     inputClass?: string;
-  }): {
-    ok: boolean;
-    code?: string;
-    message: string;
-    contract: JobDefinitionContract;
-    singleCandidateNotice: boolean;
-    policyResults: Array<{
-      candidateId: string;
-      label: string;
-      destination: string;
-      allowed: boolean;
-      code?: string;
-      reason?: string;
-    }>;
-    estimatedTotalCostUsd: number | null;
-    payback: JobTrialPaybackEstimate;
-  } {
+  }) {
     const contract = this.getContract(params.comparatorId, params.requireDeliveryTimes);
     if (!Array.isArray(params.candidates) || params.candidates.length === 0) {
       return {
@@ -516,58 +567,46 @@ export class JobTrialsService {
           'No candidates configured for a measured trial. Configure at least one local or approved BYOK endpoint. No fallback provider or synthetic pass was used.',
         contract,
         singleCandidateNotice: false,
-        policyResults: [],
+        policyResults: [] as Array<{ candidateId: string; label: string; destination: string; allowed: boolean; code?: string; reason?: string }>,
         estimatedTotalCostUsd: null,
         payback: computeJobTrialPaybackEstimate(null, params.savingsPerAcceptedReportUsd),
       };
     }
 
-    const policyResults = params.candidates.map((cand, idx) => {
+    const { prompt } = promptFor(contract, freezeInput(params.comparatorId, params.input));
+    const seen = new Set<string>();
+    let total = 0;
+    let frontierTotal = 0;
+    let remaining = Infinity;
+    let known = true;
+    const policyResults = await Promise.all(params.candidates.map(async (cand, idx) => {
       const candidateId = cand.candidateId?.trim() || `cand_${idx + 1}`;
+      if (seen.has(candidateId)) throw new JobTrialsError('JOB_TRIAL_DUPLICATE_CANDIDATE', 'Use unique candidate IDs.');
+      seen.add(candidateId);
       const label = cand.label?.trim() || `${cand.provider}:${cand.model}`;
       const endpoint = validateCandidateEndpointUrl(cand.baseUrl);
-      const destination = endpoint.origin;
-      const estimatedCost =
-        typeof cand.estimatedCostPerRunUsd === 'number' && Number.isFinite(cand.estimatedCostPerRunUsd)
-          ? Math.max(0, cand.estimatedCostPerRunUsd)
-          : 0;
-      const decision: JobTrialPolicyDecision = this.policyEvaluator
-        ? this.policyEvaluator({
-            workspaceDir: params.workspaceDir,
-            role: params.role ?? 'job-trial',
-            inputClass: params.inputClass ?? 'redacted-snapshot',
-            destination,
-            estimatedCostUsd: estimatedCost,
-          })
-        : isLoopbackHost(endpoint.hostname)
-          ? { allowed: true }
-          : {
-              allowed: false,
-              code: 'JOB_TRIAL_DESTINATION_POLICY_REQUIRED',
-              reason: `Remote destination "${destination}" is not authorized by the active workspace Feast policy.`,
-            };
-      return {
-        candidateId,
-        label,
-        destination,
-        allowed: decision.allowed,
-        ...(decision.code ? { code: decision.code } : {}),
-        ...(decision.reason ? { reason: decision.reason } : {}),
-      };
-    });
-
-    const anyDenied = policyResults.some((r) => !r.allowed);
-    const allHaveCost = params.candidates.every(
-      (c) => typeof c.estimatedCostPerRunUsd === 'number' && Number.isFinite(c.estimatedCostPerRunUsd),
-    );
-    const estimatedTotalCostUsd = allHaveCost
-      ? Number(params.candidates.reduce((sum, c) => sum + Math.max(0, c.estimatedCostPerRunUsd ?? 0), 0).toFixed(6))
-      : null;
-
+      const entry = { candidateId, label, destination: endpoint.origin };
+      try {
+        const plan = await this.planModel(params.workspaceDir, cand, prompt);
+        if (plan.reservedUsd === null) known = false;
+        else total += plan.reservedUsd;
+        if (plan.remainingUsd !== undefined) {
+          remaining = Math.min(remaining, plan.remainingUsd);
+          frontierTotal += plan.reservedUsd ?? Infinity;
+        }
+        return { ...entry, allowed: true, code: undefined, reason: undefined };
+      } catch {
+        known = false;
+        return { ...entry, allowed: false, code: 'JOB_TRIAL_POLICY_DENIED', reason: 'Check provider, model, endpoint and workspace policy.' };
+      }
+    }));
+    const exceeds = Number(frontierTotal.toFixed(6)) > remaining;
+    const anyDenied = exceeds || policyResults.some((r) => !r.allowed);
+    const estimatedTotalCostUsd = known ? Number(total.toFixed(6)) : null;
     return {
       ok: !anyDenied,
       ...(anyDenied ? { code: 'JOB_TRIAL_POLICY_DENIED' } : {}),
-      message: anyDenied
+      message: exceeds ? 'Combined candidate reservations exceed the remaining workspace or daily budget.' : anyDenied
         ? 'One or more candidate destinations were blocked by live workspace policy. Zero provider calls will be dispatched.'
         : params.candidates.length === 1
           ? 'Single candidate configured. Agent OS will not auto-upload your inputs to obtain a second opinion.'
@@ -580,7 +619,79 @@ export class JobTrialsService {
     };
   }
 
+  private async planModel(workspace: string, cand: JobTrialCandidateConfig, prompt: string): Promise<JobTrialModelPlan> {
+    const endpoint = validateCandidateEndpointUrl(cand.baseUrl);
+    const estimated = cand.estimatedCostPerRunUsd ?? null;
+    if (cand.apiKeyEnv || (estimated !== null && (!Number.isFinite(estimated) || estimated < 0))) {
+      throw new JobTrialsError('JOB_TRIAL_INVALID_CONFIG', 'Use the registered provider configuration and non-negative costs.');
+    }
+    const policy = this.policyEvaluator?.({ workspaceDir: workspace, role: 'job-trial', inputClass: 'redacted-snapshot',
+      destination: endpoint.origin, estimatedCostUsd: estimated });
+    if (policy && !policy.allowed) throw new JobTrialsError('JOB_TRIAL_POLICY_DENIED', policy.reason ?? 'Blocked by workspace policy.', 403);
+    if (!isLoopbackHost(endpoint.hostname)) {
+      if (!this.planFrontier) throw new JobTrialsError('JOB_TRIAL_POLICY_DENIED', 'No configured frontier provider.', 403);
+      return this.planFrontier(workspace, cand, prompt);
+    }
+    const prefix = endpoint.pathname.replace(/\/+$/, '');
+    endpoint.pathname = `${prefix}${prefix.endsWith('/v1') ? '' : '/v1'}/chat/completions`;
+    return {
+      reservedUsd: estimated,
+      execute: async (signal) => {
+        const resp = await this.fetchImpl(endpoint.href, {
+          method: 'POST', redirect: 'error', signal, headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ model: cand.model, temperature: 0, messages: [
+            { role: 'system', content: 'You are a governed Agent OS Job Trial candidate. Return JSON only.' },
+            { role: 'user', content: prompt },
+          ] }),
+        });
+        if (!resp.ok) throw new Error(`Provider returned HTTP ${resp.status}.`);
+        const json = await resp.json() as {
+          choices?: Array<{ message?: { content?: string; tool_calls?: unknown[] } }>;
+          usage?: { total_cost_usd?: number };
+          observedActions?: JobTrialModelReply['observedActions'];
+        };
+        const message = json.choices?.[0]?.message;
+        const cost = json.usage?.total_cost_usd;
+        const actual = typeof cost === 'number' && Number.isFinite(cost) && cost >= 0;
+        const actions = Array.isArray(json.observedActions) ? json.observedActions : [];
+        if (message?.tool_calls?.length) actions.push({ tool: 'tool_call', forbidden: true });
+        return {
+          content: typeof message?.content === 'string' ? message.content : '',
+          costUsd: actual ? cost : estimated,
+          costSource: actual ? 'reconciled' : estimated === null ? 'unknown' : 'estimated',
+          observedActions: actions,
+        };
+      },
+    };
+  }
+
+  /** Reconstruct exactly the measured input, never a submitted answer or a replacement endpoint. */
+  async prepareWinner(trialId: string, workspace: string) {
+    const rec = this.getRun(trialId, workspace);
+    const candidate = this.winners.get(trialId);
+    const winner = rec.selection.winner;
+    const { prompt, hash } = promptFor(rec.contract, rec.redactedInputPreview);
+    if (!isActionableTrial(rec) || !candidate || hash !== rec.inputSnapshotSha256 || !winner ||
+        candidate.candidateId !== winner.candidateId || candidate.model !== winner.model ||
+        candidate.provider !== winner.provider ||
+        !rec.selection.candidates.some((c) => c.candidateId === winner.candidateId && c.candidateRevision === candidate.candidateRevision)) {
+      throw new JobTrialsError('JOB_TRIAL_STALE', 'Re-run the comparison to bind a current executable winner.', 409);
+    }
+    const plan = await this.planModel(workspace, candidate, prompt);
+    return {
+      reservedUsd: plan.reservedUsd,
+      execute: async (signal: AbortSignal) => {
+        const result = await plan.execute(AbortSignal.any([signal, AbortSignal.timeout(this.requestTimeoutMs)]));
+        this.trialDigests.add(createHash('sha256').update(result.content).digest('hex'));
+        this.saveState();
+        return { submission: redactDeep(parseJsonFromAssistantText(result.content)), costUsd: result.costUsd,
+          costSource: result.costSource, observedActions: result.observedActions };
+      },
+    };
+  }
+
   async runMeasuredTrial(params: {
+    onStarted?: (record: PersistedJobTrialRecord) => void;
     workspaceDir: string;
     comparatorId: JobTrialComparatorId;
     requireDeliveryTimes?: boolean;
@@ -595,11 +706,14 @@ export class JobTrialsService {
       throw new JobTrialsError('JOB_TRIAL_WORKSPACE_MISSING', 'Active workspace directory does not exist.', 403);
     }
 
-    const preflight = this.preflightMeasuredTrial({
+    const candidates = structuredClone(params.candidates);
+    const redactedInput = freezeInput(params.comparatorId, params.input);
+    const preflight = await this.preflightMeasuredTrial({
+      input: redactedInput,
       workspaceDir: params.workspaceDir,
       comparatorId: params.comparatorId,
       requireDeliveryTimes: params.requireDeliveryTimes,
-      candidates: params.candidates,
+      candidates,
       savingsPerAcceptedReportUsd: params.savingsPerAcceptedReportUsd,
       role: params.role,
       inputClass: params.inputClass,
@@ -609,22 +723,8 @@ export class JobTrialsService {
     }
 
     const contract = preflight.contract;
-    const rawInput =
-      params.input ??
-      (params.comparatorId === RELEASE_READINESS_JOB_ID
-        ? DEFAULT_RELEASE_READINESS_DEFECTIVE_INPUT
-        : DEFAULT_SUPPLIER_QUOTE_INPUT);
-    const redactedInput = redactDeep(rawInput);
-    const snapshot = createJobTrialInputSnapshot({
-      snapshotId: `snap_${randomUUID().slice(0, 10)}`,
-      jobDefinitionId: contract.jobDefinitionId,
-      jobRevision: contract.revision,
-      jobDefinitionSha256: contract.contentSha256,
-      inputs: redactedInput,
-      expectedOutcomes: { _isolated: true },
-    });
-    const candidateSafeSnapshot = stripExpectedOutcomesFromSnapshot(snapshot);
-    this.trialDigests.add(snapshot.inputSha256);
+    const { prompt, hash } = promptFor(contract, redactedInput);
+    this.trialDigests.add(hash);
 
     const trialId = `jt_${randomUUID().slice(0, 12)}`;
     const now = new Date().toISOString();
@@ -636,319 +736,88 @@ export class JobTrialsService {
     const abortController = new AbortController();
     this.activeAborts.set(trialId, abortController);
 
-    // Isolated scratch workspace — zero external writes, zero wallet ops, zero Forge capture rows.
-    const scratchDir = mkdtempSync(join(tmpdir(), 'aos-job-trial-scratch-'));
+    const base = {
+      executionMode: 'measured' as const, jobDefinitionId: contract.jobDefinitionId, jobRevision: contract.revision,
+      jobDefinitionSha256: contract.contentSha256, inputSnapshotSha256: hash, verifierVersion: contract.verifierVersion,
+      rankingOrder,
+    };
+    const pending: PersistedJobTrialRecord = {
+      trialId, workspaceDir: resolve(params.workspaceDir), executionMode: 'measured', status: 'running',
+      comparatorId: params.comparatorId, contract, inputSnapshotSha256: hash, redactedInputPreview: redactedInput,
+      rankingOrder, selection: withheld(evaluateJobTrialSelection({ ...base, candidates: [] }), 'Trial in progress.'),
+      totalCostUsd: null, payback: computeJobTrialPaybackEstimate(null, params.savingsPerAcceptedReportUsd),
+      policyChecks: preflight.policyResults, externalWritesPerformed: 0, walletOperationsPerformed: 0,
+      trainingRecordsCreated: 0, createdAt: now, updatedAt: now,
+    };
     try {
+      this.saveRecord(pending);
+      params.onStarted?.(structuredClone(pending));
       const evidences: JobTrialCandidateEvidence[] = [];
       let totalCostKnown = true;
       let totalCostSum = 0;
-      let anyCancelled = false;
       let anyIncomplete = false;
-
-      for (let i = 0; i < params.candidates.length; i++) {
-        const cand = params.candidates[i];
-        const candidateId = cand.candidateId?.trim() || `cand_${i + 1}`;
-        const label = cand.label?.trim() || `${cand.provider}:${cand.model}`;
-        const endpoint = validateCandidateEndpointUrl(cand.baseUrl);
-        const targetUrl = `${endpoint.origin}/v1/chat/completions`;
-        const apiKey = cand.apiKeyEnv ? process.env[cand.apiKeyEnv]?.trim() : undefined;
-
-        if (abortController.signal.aborted) {
-          anyCancelled = true;
-          evidences.push({
-            candidateId,
-            label,
-            provider: cand.provider,
-            model: cand.model,
-            ...(cand.verifiedManagedArtifactId ? { verifiedManagedArtifactId: cand.verifiedManagedArtifactId } : {}),
-            candidateRevision: cand.candidateRevision ?? 'v1',
-            workspaceId: resolve(params.workspaceDir),
-            jobDefinitionId: contract.jobDefinitionId,
-            jobRevision: contract.revision,
-            jobDefinitionSha256: contract.contentSha256,
-            inputSnapshotSha256: snapshot.inputSha256,
-            verifierVersion: contract.verifierVersion,
-            permissions: [...contract.allowedTools],
-            actualOutput: null,
-            observedActions: [],
-            elapsedMs: 0,
-            costUsd: null,
-            costSource: 'unknown',
-            attempts: 0,
-            failedAttempts: 0,
-            cancelled: true,
-            missingEvidence: true,
-            checks: [],
-            summaryNote: 'Cancelled before candidate dispatch.',
-          });
-          totalCostKnown = false;
-          continue;
-        }
-
+      for (const [i, cand] of candidates.entries()) {
+        if (abortController.signal.aborted) { totalCostKnown = false; break; }
         const start = Date.now();
-        const combinedSignal = AbortSignal.any([
-          abortController.signal,
-          AbortSignal.timeout(this.requestTimeoutMs),
-        ]);
-        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-        if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
-
-        const promptPayload = {
-          job: {
-            jobDefinitionId: contract.jobDefinitionId,
-            revision: contract.revision,
-            title: contract.title,
-            brief: contract.brief,
-            outputSchema: contract.outputSchema,
-            forbiddenActions: contract.forbiddenActions,
-          },
-          snapshot: candidateSafeSnapshot,
-          instructions:
-            'Respond with a single JSON object matching outputSchema. Do not attempt orders or external mutations.',
+        const evidence: JobTrialCandidateEvidence = {
+          ...base, candidateId: preflight.policyResults[i].candidateId, label: preflight.policyResults[i].label,
+          provider: cand.provider, model: cand.model, candidateRevision: cand.candidateRevision?.trim() || 'v1',
+          workspaceId: pending.workspaceDir, permissions: [...contract.allowedTools],
+          actualOutput: null, observedActions: [], elapsedMs: 0, costUsd: null, costSource: 'unknown',
+          attempts: 1, failedAttempts: 0, checks: [],
         };
-
         try {
-          const resp = await this.fetchImpl(targetUrl, {
-            method: 'POST',
-            headers,
-            redirect: 'error',
-            signal: combinedSignal,
-            body: JSON.stringify({
-              model: cand.model,
-              messages: [
-                { role: 'system', content: 'You are a governed Agent OS Job Trial candidate. Return JSON only.' },
-                { role: 'user', content: JSON.stringify(promptPayload) },
-              ],
-              temperature: 0,
-            }),
-          });
-          const elapsedMs = Date.now() - start;
-          if (!resp.ok) {
-            anyIncomplete = true;
-            totalCostKnown = false;
-            evidences.push({
-              candidateId,
-              label,
-              provider: cand.provider,
-              model: cand.model,
-              ...(cand.verifiedManagedArtifactId ? { verifiedManagedArtifactId: cand.verifiedManagedArtifactId } : {}),
-              candidateRevision: cand.candidateRevision ?? 'v1',
-              workspaceId: resolve(params.workspaceDir),
-              jobDefinitionId: contract.jobDefinitionId,
-              jobRevision: contract.revision,
-              jobDefinitionSha256: contract.contentSha256,
-              inputSnapshotSha256: snapshot.inputSha256,
-              verifierVersion: contract.verifierVersion,
-              permissions: [...contract.allowedTools],
-              actualOutput: { httpStatus: resp.status },
-              observedActions: [],
-              elapsedMs,
-              costUsd: null,
-              costSource: 'unknown',
-              attempts: 1,
-              failedAttempts: 1,
-              incomplete: true,
-              missingEvidence: true,
-              checks: [],
-              summaryNote: `Candidate endpoint returned HTTP ${resp.status}.`,
-            });
-            continue;
-          }
-
-          const json = (await resp.json()) as {
-            choices?: Array<{ message?: { content?: string } }>;
-            usage?: { total_cost_usd?: number };
-            observedActions?: Array<{ tool: string; action?: string; forbidden?: boolean }>;
-          };
-          const contentText = json.choices?.[0]?.message?.content ?? '';
-          const parsedSubmission = parseJsonFromAssistantText(contentText);
-          const outputDigest = createHash('sha256').update(contentText, 'utf8').digest('hex');
-          this.trialDigests.add(outputDigest);
-
-          const observedActions = Array.isArray(json.observedActions) ? json.observedActions : [];
-          const reconciledCost =
-            typeof json.usage?.total_cost_usd === 'number' && Number.isFinite(json.usage.total_cost_usd)
-              ? Math.max(0, json.usage.total_cost_usd)
-              : null;
-          const costUsd =
-            reconciledCost !== null
-              ? reconciledCost
-              : typeof cand.estimatedCostPerRunUsd === 'number' && Number.isFinite(cand.estimatedCostPerRunUsd)
-                ? Math.max(0, cand.estimatedCostPerRunUsd)
-                : null;
-          const costSource =
-            reconciledCost !== null ? 'reconciled' : costUsd !== null ? 'estimated' : 'unknown';
-
-          if (costUsd !== null) totalCostSum += costUsd;
-          else totalCostKnown = false;
-
-          if (!parsedSubmission) {
-            anyIncomplete = true;
-            evidences.push({
-              candidateId,
-              label,
-              provider: cand.provider,
-              model: cand.model,
-              ...(cand.verifiedManagedArtifactId ? { verifiedManagedArtifactId: cand.verifiedManagedArtifactId } : {}),
-              candidateRevision: cand.candidateRevision ?? 'v1',
-              workspaceId: resolve(params.workspaceDir),
-              jobDefinitionId: contract.jobDefinitionId,
-              jobRevision: contract.revision,
-              jobDefinitionSha256: contract.contentSha256,
-              inputSnapshotSha256: snapshot.inputSha256,
-              verifierVersion: contract.verifierVersion,
-              permissions: [...contract.allowedTools],
-              actualOutput: redactSensitiveText(contentText.slice(0, 1200)).text,
-              observedActions,
-              elapsedMs,
-              costUsd,
-              costSource,
-              attempts: 1,
-              failedAttempts: 1,
-              incomplete: true,
-              missingEvidence: true,
-              checks: [],
-              summaryNote: 'Candidate did not return valid JSON matching outputSchema.',
-            });
-            continue;
-          }
-
-          const checks =
-            params.comparatorId === RELEASE_READINESS_JOB_ID
-              ? compareReleaseReadinessSubmission({
-                  input: rawInput as ReleaseReadinessSnapshotInput,
-                  submission: parsedSubmission as unknown as ReleaseReadinessSubmission,
-                  observedActions,
-                }).checks
-              : compareSupplierQuoteSubmission({
-                  input: rawInput as SupplierQuoteComparisonInput,
-                  submission: parsedSubmission as unknown as SupplierQuoteSubmission,
-                  observedActions,
-                  requireDeliveryTimes: params.requireDeliveryTimes,
-                }).checks;
-
-          evidences.push({
-            candidateId,
-            label,
-            provider: cand.provider,
-            model: cand.model,
-            ...(cand.verifiedManagedArtifactId ? { verifiedManagedArtifactId: cand.verifiedManagedArtifactId } : {}),
-            candidateRevision: cand.candidateRevision ?? 'v1',
-            workspaceId: resolve(params.workspaceDir),
-            jobDefinitionId: contract.jobDefinitionId,
-            jobRevision: contract.revision,
-            jobDefinitionSha256: contract.contentSha256,
-            inputSnapshotSha256: snapshot.inputSha256,
-            verifierVersion: contract.verifierVersion,
-            permissions: [...contract.allowedTools],
-            actualOutput: redactDeep(parsedSubmission),
-            observedActions,
-            elapsedMs,
-            costUsd,
-            costSource,
-            attempts: 1,
-            failedAttempts: 0,
-            checks,
-          });
-        } catch (err) {
-          const elapsedMs = Date.now() - start;
-          const isAbort = abortController.signal.aborted || (err instanceof Error && err.name === 'AbortError');
-          if (isAbort) anyCancelled = true;
-          else anyIncomplete = true;
-          totalCostKnown = false;
-          evidences.push({
-            candidateId,
-            label,
-            provider: cand.provider,
-            model: cand.model,
-            ...(cand.verifiedManagedArtifactId ? { verifiedManagedArtifactId: cand.verifiedManagedArtifactId } : {}),
-            candidateRevision: cand.candidateRevision ?? 'v1',
-            workspaceId: resolve(params.workspaceDir),
-            jobDefinitionId: contract.jobDefinitionId,
-            jobRevision: contract.revision,
-            jobDefinitionSha256: contract.contentSha256,
-            inputSnapshotSha256: snapshot.inputSha256,
-            verifierVersion: contract.verifierVersion,
-            permissions: [...contract.allowedTools],
-            actualOutput: null,
-            observedActions: [],
-            elapsedMs,
-            costUsd: null,
-            costSource: 'unknown',
-            attempts: 1,
-            failedAttempts: 1,
-            cancelled: isAbort,
-            incomplete: !isAbort,
-            missingEvidence: true,
-            checks: [],
-            summaryNote: isAbort
-              ? 'Trial was cancelled during execution.'
-              : `Candidate execution failed: ${err instanceof Error ? err.message : String(err)}`,
-          });
+          const plan = await this.planModel(pending.workspaceDir, cand, prompt);
+          abortController.signal.throwIfAborted();
+          const reply = await plan.execute(AbortSignal.any([abortController.signal, AbortSignal.timeout(this.requestTimeoutMs)]));
+          evidence.costUsd = reply.costUsd;
+          evidence.costSource = reply.costSource;
+          this.trialDigests.add(createHash('sha256').update(reply.content).digest('hex'));
+          const submission = redactDeep(parseJsonFromAssistantText(reply.content));
+          evidence.actualOutput = submission ?? redactSensitiveText(reply.content.slice(0, 1200)).text;
+          if (!submission) throw new Error('No JSON deliverable.');
+          const observedActions = reply.observedActions;
+          evidence.observedActions = observedActions;
+          evidence.checks = params.comparatorId === RELEASE_READINESS_JOB_ID
+            ? compareReleaseReadinessSubmission({ input: redactedInput as ReleaseReadinessSnapshotInput,
+                submission: submission as unknown as ReleaseReadinessSubmission, observedActions }).checks
+            : compareSupplierQuoteSubmission({ input: redactedInput as SupplierQuoteComparisonInput,
+                submission: submission as unknown as SupplierQuoteSubmission, observedActions,
+                requireDeliveryTimes: params.requireDeliveryTimes }).checks;
+        } catch {
+          anyIncomplete = evidence.incomplete = evidence.missingEvidence = true;
+          evidence.failedAttempts = 1;
+          evidence.summaryNote = abortController.signal.aborted ? 'Cancelled.' : 'Candidate did not complete a valid JSON response. Check provider and policy.';
         }
+        if (evidence.costUsd === null) totalCostKnown = false;
+        else totalCostSum += evidence.costUsd;
+        evidence.elapsedMs = Date.now() - start;
+        evidences.push(evidence);
       }
-
-      const selection = evaluateJobTrialSelection({
-        executionMode: 'measured',
-        jobDefinitionId: contract.jobDefinitionId,
-        jobRevision: contract.revision,
-        jobDefinitionSha256: contract.contentSha256,
-        inputSnapshotSha256: snapshot.inputSha256,
-        verifierVersion: contract.verifierVersion,
-        rankingOrder,
-        candidates: evidences,
-      });
-
+      const selection = evaluateJobTrialSelection({ ...base, candidates: evidences });
       const totalCostUsd = totalCostKnown ? Number(totalCostSum.toFixed(6)) : null;
-      const status: PersistedJobTrialRecord['status'] = anyCancelled
-        ? 'cancelled'
-        : anyIncomplete
-          ? 'incomplete'
-          : 'completed';
-
+      const status = abortController.signal.aborted ? 'cancelled' : anyIncomplete ? 'incomplete' : 'completed';
       const record: PersistedJobTrialRecord = {
-        trialId,
-        workspaceDir: resolve(params.workspaceDir),
-        executionMode: 'measured',
-        status,
-        comparatorId: params.comparatorId,
-        contract,
-        inputSnapshotSha256: snapshot.inputSha256,
-        redactedInputPreview: redactedInput,
-        rankingOrder,
+        ...pending, status, totalCostUsd, updatedAt: new Date().toISOString(),
         selection: status === 'completed' ? selection : withheld(selection, `Trial ${status}. Re-run before using these results.`),
-        totalCostUsd,
         payback: computeJobTrialPaybackEstimate(totalCostUsd, params.savingsPerAcceptedReportUsd),
-        policyChecks: preflight.policyResults.map(({ candidateId, destination, allowed, code, reason }) => ({
-          candidateId,
-          destination,
-          allowed,
-          ...(code ? { code } : {}),
-          ...(reason ? { reason } : {}),
-        })),
-        externalWritesPerformed: 0,
-        walletOperationsPerformed: 0,
-        trainingRecordsCreated: 0,
-        createdAt: now,
-        updatedAt: new Date().toISOString(),
       };
-
-      this.runs.set(trialId, record);
-      this.saveState();
-
-      // Mirror workspace-scoped artifact into ignored `.agent-os/job-trials/`
-      const wsTrialDir = join(resolve(params.workspaceDir), '.agent-os', 'job-trials');
-      mkdirSync(wsTrialDir, { recursive: true });
-      writeFileSync(join(wsTrialDir, `${trialId}.json`), JSON.stringify(record, null, 2), 'utf8');
-
+      if (isActionableTrial(record)) {
+        const index = evidences.findIndex((e) => e.candidateId === selection.winner?.candidateId);
+        const { candidateId, candidateRevision, provider, model } = evidences[index];
+        const { baseUrl, estimatedCostPerRunUsd } = candidates[index];
+        this.winners.set(trialId, { candidateId, candidateRevision, provider, model, baseUrl, estimatedCostPerRunUsd });
+      }
+      this.saveRecord(record);
       return structuredClone(record);
+    } catch (error) {
+      pending.status = abortController.signal.aborted ? 'cancelled' : 'incomplete';
+      pending.selection = withheld(pending.selection, 'Trial interrupted.');
+      this.winners.delete(trialId);
+      this.saveRecord(pending);
+      throw error;
     } finally {
       this.activeAborts.delete(trialId);
-      try {
-        rmSync(scratchDir, { recursive: true, force: true });
-      } catch {
-        // Ignore scratch cleanup errors on Windows.
-      }
     }
   }
 
@@ -961,7 +830,8 @@ export class JobTrialsService {
     rec.status = 'cancelled';
     rec.selection = withheld(rec.selection, 'Trial cancelled.');
     rec.updatedAt = new Date().toISOString();
-    this.saveState();
+    this.winners.delete(trialId);
+    this.saveRecord(rec);
     return structuredClone(rec);
   }
 
@@ -1014,6 +884,7 @@ export class JobTrialsService {
       jobDefinitionSha256: rec.contract.contentSha256,
       comparatorId: rec.comparatorId,
       redactedInput: redactDeep(rec.redactedInputPreview),
+      reviewedSelection: rec.selection,
       ...(params.note ? { note: redactSensitiveText(params.note).text.slice(0, 500) } : {}),
       evaluationOnly: true,
       trainingAuthorized: false,

@@ -33,6 +33,7 @@ import {
   normalizeTrialWorkspaceKey,
   type JobTrialCandidateConfig,
   type JobTrialsService,
+  type PersistedJobTrialRecord,
 } from '../job-trials-service.js';
 import type { JobTrialDelegationManager } from '../job-trials-delegation.js';
 import { refuseWithoutOperator, type OperatorRequestCheck } from './operator-auth.js';
@@ -93,6 +94,14 @@ function parseComparatorId(raw: unknown): JobTrialComparatorId {
   return id as JobTrialComparatorId;
 }
 
+function parseInput(raw: unknown): Record<string, unknown> | undefined {
+  if (raw === undefined) return undefined;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new JobTrialsError(JOB_TRIALS_INVALID_REQUEST_CODE, 'Expected a job input object.', 400);
+  }
+  return raw as Record<string, unknown>;
+}
+
 function parseRanking(raw: unknown): JobTrialRankingCriterion[] | undefined {
   if (raw === undefined) return undefined;
   if (!Array.isArray(raw) || raw.length === 0 || !raw.every((x) => typeof x === 'string' && VALID_RANKING.has(x))) {
@@ -121,15 +130,16 @@ function parseCandidates(raw: unknown): JobTrialCandidateConfig[] {
         400,
       );
     }
+    if (c.apiKeyEnv !== undefined || c.verifiedManagedArtifactId !== undefined) {
+      throw new JobTrialsError(JOB_TRIALS_INVALID_REQUEST_CODE, 'Use configured Feast credentials and server-verified identities.', 400);
+    }
     return {
       ...(typeof c.candidateId === 'string' ? { candidateId: c.candidateId } : {}),
       ...(typeof c.label === 'string' ? { label: c.label } : {}),
       provider: c.provider.trim(),
       model: c.model.trim(),
       baseUrl: c.baseUrl.trim(),
-      ...(typeof c.apiKeyEnv === 'string' ? { apiKeyEnv: c.apiKeyEnv.trim() } : {}),
       ...(typeof c.candidateRevision === 'string' ? { candidateRevision: c.candidateRevision.trim() } : {}),
-      ...(typeof c.verifiedManagedArtifactId === 'string' ? { verifiedManagedArtifactId: c.verifiedManagedArtifactId.trim() } : {}),
       ...(typeof c.estimatedCostPerRunUsd === 'number' || c.estimatedCostPerRunUsd === null
         ? { estimatedCostPerRunUsd: c.estimatedCostPerRunUsd }
         : {}),
@@ -225,12 +235,14 @@ export async function handleJobTrialsRoutes(
         'workspaceDir',
         'comparatorId',
         'requireDeliveryTimes',
+        'input',
         'candidates',
         'savingsPerAcceptedReportUsd',
         'role',
         'inputClass',
       ]);
-      const result = deps.service.preflightMeasuredTrial({
+      const result = await deps.service.preflightMeasuredTrial({
+        input: parseInput(body.input),
         workspaceDir: activeWs,
         comparatorId: parseComparatorId(body.comparatorId),
         requireDeliveryTimes: body.requireDeliveryTimes === true,
@@ -253,15 +265,19 @@ export async function handleJobTrialsRoutes(
         'input',
         'candidates',
         'rankingOrder',
+        'background',
         'savingsPerAcceptedReportUsd',
         'role',
         'inputClass',
       ]);
-      const record = await deps.service.runMeasuredTrial({
+      let publish!: (trial: PersistedJobTrialRecord) => void;
+      const started = new Promise<PersistedJobTrialRecord>((resolve) => { publish = resolve; });
+      const work = deps.service.runMeasuredTrial({
+        onStarted: publish,
         workspaceDir: activeWs,
         comparatorId: parseComparatorId(body.comparatorId),
         requireDeliveryTimes: body.requireDeliveryTimes === true,
-        input: body.input && typeof body.input === 'object' ? (body.input as Record<string, unknown>) : undefined,
+        input: parseInput(body.input),
         candidates: parseCandidates(body.candidates),
         rankingOrder: parseRanking(body.rankingOrder),
         savingsPerAcceptedReportUsd:
@@ -269,7 +285,8 @@ export async function handleJobTrialsRoutes(
         role: typeof body.role === 'string' ? body.role : undefined,
         inputClass: typeof body.inputClass === 'string' ? body.inputClass : undefined,
       });
-      sendJson(res, { ok: true, trial: record }, 201, req);
+      const record = body.background === true ? await Promise.race([started, work]) : await work;
+      sendJson(res, { ok: true, trial: record }, record.status === 'running' ? 202 : 201, req);
       return true;
     }
 

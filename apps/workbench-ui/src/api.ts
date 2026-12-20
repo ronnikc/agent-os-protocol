@@ -1304,6 +1304,8 @@ export interface JobTrialCheckView {
 }
 
 export interface JobTrialCandidateView {
+  actualOutput?: unknown;
+  candidateRevision?: string;
   candidateId: string;
   label: string;
   provider: string;
@@ -1379,6 +1381,7 @@ export interface JobTrialPaybackView {
 }
 
 export interface JobTrialRunRecordView {
+  redactedInputPreview: Record<string, unknown>;
   trialId: string;
   workspaceDir: string;
   executionMode: 'example' | 'mock' | 'replay' | 'measured';
@@ -1433,6 +1436,7 @@ export async function evaluateJobTrialExample(params: {
 }
 
 export async function preflightJobTrial(params: {
+  input?: Record<string, unknown>;
   comparatorId: JobTrialComparatorId;
   requireDeliveryTimes?: boolean;
   candidates: JobTrialCandidateConfigInput[];
@@ -1444,7 +1448,13 @@ export async function preflightJobTrial(params: {
   });
 }
 
+export async function getJobTrialRun(trialId: string): Promise<{ trial: JobTrialRunRecordView }> {
+  return fetchJson(`/api/job-trials/runs/${encodeURIComponent(trialId)}`);
+}
+
 export async function runMeasuredJobTrial(params: {
+  input?: Record<string, unknown>;
+  background?: boolean;
   comparatorId: JobTrialComparatorId;
   requireDeliveryTimes?: boolean;
   candidates: JobTrialCandidateConfigInput[];

@@ -48,6 +48,7 @@ import { handleIsolationRoutes } from './panel-routes/isolation-routes.js';
 import { OPERATOR_PAIR_PATH, OperatorAuthority, handleOperatorRoutes, refuseWithoutOperator } from './panel-routes/operator-auth.js';
 import {
   createDefaultFeastRuntime,
+  createTrialFrontierPlanner,
   createFeastFrontierTaskExecutor,
   feastFrontierAgentsFor,
   feastRedact,
@@ -565,39 +566,7 @@ const feastRuntime = createDefaultFeastRuntime(activeWorkspaceDir, {
 });
 const jobTrialsService = new JobTrialsService({
   stateFile: join(USER_DATA_DIR, 'job-trials', 'runs.json'),
-  policyEvaluator: ({ workspaceDir: wsDir, destination, estimatedCostUsd }) => {
-    try {
-      const host = new URL(destination).hostname.toLowerCase();
-      if (host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]') {
-        return { allowed: true };
-      }
-      const policy = feastRuntime.router.getRoutingPolicy(wsDir);
-      if (!policy) {
-        return {
-          allowed: false,
-          code: 'JOB_TRIAL_NO_ROUTING_POLICY',
-          reason: `No Feast routing policy authorizes remote destination "${destination}".`,
-        };
-      }
-      if (!policy.permittedDestinations.some((d) => d === destination || d === host || d === '*')) {
-        return {
-          allowed: false,
-          code: 'JOB_TRIAL_DESTINATION_DENIED',
-          reason: `Destination "${destination}" is not in the workspace Feast permittedDestinations.`,
-        };
-      }
-      if (typeof policy.remainingBudgetUsd === 'number' && estimatedCostUsd > policy.remainingBudgetUsd) {
-        return {
-          allowed: false,
-          code: 'JOB_TRIAL_BUDGET_EXCEEDED',
-          reason: `Estimated cost $${estimatedCostUsd.toFixed(4)} exceeds remaining Feast budget $${policy.remainingBudgetUsd.toFixed(4)}.`,
-        };
-      }
-      return { allowed: true };
-    } catch {
-      return { allowed: false, code: 'JOB_TRIAL_INVALID_DESTINATION', reason: `Invalid destination "${destination}".` };
-    }
-  },
+  planFrontier: createTrialFrontierPlanner(feastRuntime),
 });
 jobTrialsServiceRef.current = jobTrialsService;
 const jobTrialGovernancePipeline = new ExecutionGovernancePipeline({

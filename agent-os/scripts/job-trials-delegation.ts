@@ -227,8 +227,8 @@ export class JobTrialDelegationManager {
         400,
       );
     }
-    if (typeof input.maxToolTurns !== 'number' || !Number.isFinite(input.maxToolTurns) || input.maxToolTurns < 1) {
-      throw new JobTrialsError('EXPLICIT_TURNS_REQUIRED', 'Explicit maxToolTurns >= 1 is required.', 400);
+    if (typeof input.maxToolTurns !== 'number' || !Number.isSafeInteger(input.maxToolTurns) || input.maxToolTurns < 1 || input.maxToolTurns > 200) {
+      throw new JobTrialsError('EXPLICIT_TURNS_REQUIRED', 'Select an integer turn limit from 1 to 200.', 400);
     }
     if (!Array.isArray(input.allowedTools) || input.allowedTools.length === 0 || !input.allowedTools.every((t) => typeof t === 'string' && t.trim())) {
       throw new JobTrialsError('EXPLICIT_TOOLS_REQUIRED', 'Explicit non-empty allowedTools array is required.', 400);
@@ -243,6 +243,9 @@ export class JobTrialDelegationManager {
       );
     }
 
+    if (input.allowedTools.some((t) => !trial.contract.allowedTools.includes(t.trim()))) {
+      throw new JobTrialsError('JOB_TRIAL_TOOL_SCOPE', 'Select only tools allowed by the measured job.', 400);
+    }
     const cronExpr = input.cronExpression?.trim() || '0 9 * * 1';
     if (cronExpr.split(/\s+/).length !== 5) {
       throw new JobTrialsError('JOB_TRIAL_INVALID_REQUEST', `Invalid 5-field cron expression: "${cronExpr}".`, 400);
