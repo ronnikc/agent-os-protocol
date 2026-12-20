@@ -1473,3 +1473,64 @@ export async function cancelJobTrialRun(trialId: string): Promise<{ ok: true; tr
     body: JSON.stringify({}),
   });
 }
+
+export interface JobTrialDelegationView {
+  delegationId: string;
+  trialId: string;
+  jobDefinitionId: string;
+  jobRevision: string;
+  outputKind: 'draft_report';
+  name: string;
+  winnerProvider: string;
+  winnerModel: string;
+  cronExpression?: string;
+  enabled: boolean;
+  revoked: boolean;
+  spendCapUsd: number;
+  maxToolTurns: number;
+  allowedTools: string[];
+  createdAt: string;
+}
+
+export interface JobTrialExceptionView {
+  delegationId: string;
+  occurrenceKey: string;
+  trialId: string;
+  title: string;
+  reason: string;
+  actualOutputSummary: string;
+  proposedNextStep: string;
+  createdAt: string;
+}
+
+export async function listJobTrialDelegations(signal?: AbortSignal): Promise<{ data: JobTrialDelegationView[]; total: number; exceptions: JobTrialExceptionView[] }> {
+  return fetchJson('/api/job-trials/delegations', { signal });
+}
+
+export async function createJobTrialDelegation(input: {
+  trialId: string;
+  name?: string;
+  cronExpression?: string;
+  spendCapUsd: number;
+  maxToolTurns: number;
+  allowedTools: string[];
+}): Promise<{ ok: true; delegation: JobTrialDelegationView }> {
+  return fetchJson('/api/job-trials/delegations', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function activateJobTrialDelegation(delegationId: string): Promise<{ ok: true; delegation: JobTrialDelegationView }> {
+  return fetchJson(`/api/job-trials/delegations/${encodeURIComponent(delegationId)}/activate`, {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+}
+
+export async function pauseJobTrialDelegation(delegationId: string): Promise<{ ok: true; delegation: JobTrialDelegationView }> {
+  return fetchJson(`/api/job-trials/delegations/${encodeURIComponent(delegationId)}/pause`, {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+}
