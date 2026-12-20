@@ -158,6 +158,7 @@
     "agent-os/scripts/job-trials-delegation.ts",
     "agent-os/scripts/verify-phase37-job-trials-panel.ts",
     "agent-os/scripts/verify-phase37-job-trials-delegation.ts",
+    "agent-os/scripts/verify-phase37-job-services-execution.ts",
     "examples/verifiable-approvals/**/*.ts"
   ]
 }
