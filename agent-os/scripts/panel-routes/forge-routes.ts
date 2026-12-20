@@ -212,6 +212,8 @@ export async function handleForgeRoutes(ctx: PanelRouteContext, deps: ForgeRoute
           splitCounts: compiled.manifest.splitCounts,
           skipped: compiled.manifest.skipped ?? [],
           redactedCategories: compiled.manifest.redactedCategories,
+          filterCounts: compiled.manifest.filterCounts ?? {},
+          rejectedPreview: compiled.manifest.rejectedPreview ?? [],
         },
         201,
         req,

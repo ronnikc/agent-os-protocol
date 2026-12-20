@@ -90,6 +90,12 @@ export interface ForgeSourceDocument {
   revision?: string;
   split?: ForgeDatasetSplit;
   expiresAt?: string;
+  /** Optional Sprint 37.6.1 frozen-eval exclusion metadata. */
+  issueId?: string;
+  createdAt?: string;
+  sourceFamily?: string;
+  isSolution?: boolean;
+  isTeacherRewrite?: boolean;
 }
 
 export interface ForgeDiffPair {
@@ -100,6 +106,11 @@ export interface ForgeDiffPair {
   revision?: string;
   split?: ForgeDatasetSplit;
   expiresAt?: string;
+  issueId?: string;
+  createdAt?: string;
+  sourceFamily?: string;
+  isSolution?: boolean;
+  isTeacherRewrite?: boolean;
 }
 
 export interface ForgeGrpoItem {
@@ -112,6 +123,18 @@ export interface ForgeGrpoItem {
   revision?: string;
   split?: ForgeDatasetSplit;
   expiresAt?: string;
+  issueId?: string;
+  createdAt?: string;
+  sourceFamily?: string;
+  isSolution?: boolean;
+  isTeacherRewrite?: boolean;
+}
+
+export interface ForgeFrozenEvalRules {
+  frozenIssueIds?: readonly string[];
+  cutoffIso?: string;
+  frozenSourceFamilies?: readonly string[];
+  heldOutAnswers?: readonly string[];
 }
 
 export interface CompileForgeDatasetInput {
@@ -148,6 +171,8 @@ export interface CompileForgeDatasetInput {
   origin?: 'compile' | 'background-capture';
   /** Cross-split near-duplicates: drop the training copy (default) or fail closed. */
   onSplitLeakage?: 'drop-train' | 'throw';
+  /** Optional Sprint 37.6.1 frozen evaluation split & held-out answer exclusion rules. */
+  frozenEvalRules?: ForgeFrozenEvalRules;
 }
 
 export interface CompiledForgeDataset {
@@ -393,6 +418,61 @@ export function compileForgeDataset(input: CompileForgeDatasetInput): CompiledFo
     results.some((r) => r.redacted) ? [...base, 'redact-secrets'] : base;
 
   const candidates: Candidate[] = [];
+  const filterCounts: Record<string, number> = {};
+  const rejectedSamples = new Map<string, string[]>();
+  const bumpFilter = (reason: string, sampleSourceId?: string): void => {
+    filterCounts[reason] = (filterCounts[reason] ?? 0) + 1;
+    if (sampleSourceId) {
+      const list = rejectedSamples.get(reason) ?? [];
+      if (list.length < 5 && !list.includes(sampleSourceId)) list.push(sampleSourceId);
+      rejectedSamples.set(reason, list);
+    }
+  };
+  const evalRules = input.frozenEvalRules;
+  const frozenIssues = new Set((evalRules?.frozenIssueIds ?? []).map((s) => s.trim().toLowerCase()).filter(Boolean));
+  const frozenFamilies = new Set((evalRules?.frozenSourceFamilies ?? []).map((s) => s.trim().toLowerCase()).filter(Boolean));
+  const cutoffMs = evalRules?.cutoffIso ? Date.parse(evalRules.cutoffIso) : Number.NaN;
+  const heldOutAnswers = (evalRules?.heldOutAnswers ?? []).map((a) => a.trim().toLowerCase()).filter((a) => a.length > 0);
+  const checkFrozenTrainExclusion = (
+    item: { issueId?: string; createdAt?: string; sourceFamily?: string; isSolution?: boolean; isTeacherRewrite?: boolean },
+    split: ForgeDatasetSplit,
+    safeSourceId: string,
+    rawTexts: string[],
+  ): boolean => {
+    if (split !== 'train') return false;
+    if (item.isSolution === true) {
+      bumpFilter('solution_excluded', safeSourceId);
+      return true;
+    }
+    if (item.isTeacherRewrite === true) {
+      bumpFilter('teacher_rewrite_excluded', safeSourceId);
+      return true;
+    }
+    if (item.issueId && frozenIssues.has(item.issueId.trim().toLowerCase())) {
+      bumpFilter('frozen_issue', safeSourceId);
+      return true;
+    }
+    if (item.sourceFamily && frozenFamilies.has(item.sourceFamily.trim().toLowerCase())) {
+      bumpFilter('frozen_source_family', safeSourceId);
+      return true;
+    }
+    if (Number.isFinite(cutoffMs) && item.createdAt) {
+      const t = Date.parse(item.createdAt);
+      if (Number.isFinite(t) && t >= cutoffMs) {
+        bumpFilter('after_eval_cutoff', safeSourceId);
+        return true;
+      }
+    }
+    if (heldOutAnswers.length > 0) {
+      const combined = rawTexts.join('\n').toLowerCase();
+      if (heldOutAnswers.some((ans) => combined.includes(ans))) {
+        // Never echo the held-out answer string into diagnostics or manifest.
+        bumpFilter('held_out_answer_excluded', safeSourceId);
+        return true;
+      }
+    }
+    return false;
+  };
   const baseMeta = {
     workspaceDir,
     permittedUses: [...permittedUses],
@@ -561,6 +641,7 @@ export function compileForgeDataset(input: CompileForgeDatasetInput): CompiledFo
       const expiresAt = resolveExpiry(doc.expiresAt, defaultExpiry, nowMs, `documents[${i}].expiresAt`);
       const sourceId = scrub(sourceIdRaw);
       let text: string;
+      let rawContent = '';
       const transforms: string[] = [];
       if (mediaType === 'pdf') {
         const b64 = requireString(doc.contentBase64, `documents[${i}].contentBase64`, Math.ceil((maxDocumentBytes * 4) / 3) + 8);
@@ -572,14 +653,14 @@ export function compileForgeDataset(input: CompileForgeDatasetInput): CompiledFo
         text = pdf.text;
         transforms.push('pdf-text-extract');
       } else {
-        const raw = requireString(doc.content, `documents[${i}].content`, maxDocumentBytes, true);
+        rawContent = requireString(doc.content, `documents[${i}].content`, maxDocumentBytes, true);
         if (mediaType === 'html') {
-          text = htmlToText(raw);
+          text = htmlToText(rawContent);
           transforms.push('html-to-text');
         } else if (mediaType === 'markdown') {
-          text = markdownToText(raw);
+          text = markdownToText(rawContent);
         } else {
-          text = raw;
+          text = rawContent;
         }
       }
       if (!text.trim()) {
@@ -587,6 +668,10 @@ export function compileForgeDataset(input: CompileForgeDatasetInput): CompiledFo
         continue;
       }
       const title = scrub(titleRaw);
+      if (checkFrozenTrainExclusion(doc, split ?? deterministicSplit(`doc:${sourceIdRaw}`), sourceId.text, [titleRaw, rawContent, text])) {
+        skipped.push({ sourceId: sourceId.text, reason: 'frozen_eval_excluded' });
+        continue;
+      }
       const sections = splitTextSections(text, maxChunkChars);
       sections.forEach((section, k) => {
         const body = scrub(section);
@@ -615,6 +700,10 @@ export function compileForgeDataset(input: CompileForgeDatasetInput): CompiledFo
     const sourceId = scrub(sourceIdRaw);
     const p = scrub(promptRaw);
     const chosen = scrub(chosenRaw);
+    if (checkFrozenTrainExclusion(pair, split, sourceId.text, [promptRaw, chosenRaw, ...(rejectedRaw ? [rejectedRaw] : [])])) {
+      skipped.push({ sourceId: sourceId.text, reason: 'frozen_eval_excluded' });
+      continue;
+    }
     const meta = {
       ...baseMeta,
       sourceId: sourceId.text,
@@ -671,6 +760,10 @@ export function compileForgeDataset(input: CompileForgeDatasetInput): CompiledFo
       const expiresAt = resolveExpiry(item.expiresAt, defaultExpiry, nowMs, `grpoItems[${i}].expiresAt`);
       const sourceId = scrub(sourceIdRaw);
       const p = scrub(promptRaw);
+      if (checkFrozenTrainExclusion(item, split, sourceId.text, [promptRaw, ...(item.referenceCompletion ? [item.referenceCompletion] : [])])) {
+        skipped.push({ sourceId: sourceId.text, reason: 'frozen_eval_excluded' });
+        continue;
+      }
       const rawAssertions = item.expectedAssertions.map((a, k) => requireString(a, `grpoItems[${i}].expectedAssertions[${k}]`, 64 * 1024, true));
       const argsError = grpoVerifierArgsError(item.verifierId, rawAssertions);
       if (argsError) throw new ForgeError(FORGE_UNKNOWN_VERIFIER_CODE, `grpoItems[${i}]: ${argsError}.`, 400);
@@ -820,6 +913,19 @@ export function compileForgeDataset(input: CompileForgeDatasetInput): CompiledFo
     leakage: { mode: leakageMode, droppedCount: dropped.length, dropped },
     files: fileEntries,
     skipped,
+    filterCounts: {
+      ...filterCounts,
+      ignored_or_denied_files: skipped.filter((s) => s.reason !== 'frozen_eval_excluded').length,
+      within_split_duplicates: deduplicatedCount,
+      cross_split_near_duplicates: dropped.length,
+      accepted_train_rows: finalRows.filter((c) => c.split === 'train').length,
+      accepted_eval_rows: finalRows.filter((c) => c.split !== 'train').length,
+    },
+    rejectedPreview: [...rejectedSamples.entries()].map(([reason, sampleSourceIds]) => ({
+      reason,
+      count: filterCounts[reason] ?? 0,
+      sampleSourceIds,
+    })),
     ...(grantId ? { grantId } : {}),
     policyRevision,
     withdrawals: [],

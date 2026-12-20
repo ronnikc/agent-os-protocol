@@ -170,6 +170,9 @@ export interface ForgeDatasetManifest {
   /** Row files keyed by filename (e.g. `sft.train.jsonl`). */
   files?: Record<string, ForgeDatasetFileEntry>;
   skipped?: Array<{ sourceId: string; reason: string }>;
+  /** Additive Sprint 37.6.1 filter summary & redacted rejection preview (no secrets or held-out answers). */
+  filterCounts?: Record<string, number>;
+  rejectedPreview?: Array<{ reason: string; count: number; sampleSourceIds: string[] }>;
   grantId?: string;
   policyRevision?: string;
   withdrawals?: Array<{ at: string; reason: string; grantId?: string; sourceId?: string; rowIds: string[] }>;

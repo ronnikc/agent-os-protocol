@@ -23,7 +23,7 @@
  *   (`appendCaptureInboxEvent`, e.g. the git post-merge hook) under the same checks.
  */
 
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, renameSync, rmSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
@@ -63,6 +63,8 @@ export type ForgeCaptureEventKind = (typeof FORGE_CAPTURE_EVENT_KINDS)[number];
 
 export const FORGE_CAPTURE_STATE_FILENAME = 'capture.json';
 export const FORGE_CAPTURE_INBOX_FILENAME = 'capture-inbox.jsonl';
+export const FORGE_CAPTURE_DEDUP_FILENAME = 'capture-dedup.json';
+export const FORGE_CAPTURE_DEDUP_MAX_KEYS = 50_000;
 export const FORGE_CAPTURE_DEFAULT_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 export const FORGE_CAPTURE_DEFAULT_MAX_EVENT_BYTES = 64 * 1024;
 const MAX_INBOX_BYTES = 16 * 1024 * 1024;
@@ -92,6 +94,10 @@ export interface ForgeCaptureEvent {
   providerReuseGrantId?: string;
   /** Optional explicit background-capture grant (otherwise the workspace's active grant is used). */
   captureGrantId?: string;
+  /** Optional binding fields for restart-durable queue identity (Sprint 37.6.1). */
+  eventId?: string;
+  sourceVersion?: string;
+  consentRevision?: string;
 }
 
 export interface ForgeCaptureEnqueueResult {
@@ -111,6 +117,7 @@ export interface ForgeCaptureStats {
   purgedCount: number;
   expiredCount: number;
   heldOutExcludedCount: number;
+  duplicateRejectedCount?: number;
   maxQueueSize: number;
   maxEventBytes: number;
   retentionMs: number;
@@ -150,7 +157,10 @@ interface WorkspaceEntry {
   autoGrantId?: string;
   queue: QueuedCaptureEvent[];
   heldOut: Set<string>;
-  stats: { dropped: number; rejected: number; accepted: number; oversize: number; purged: number; expired: number; heldOut: number };
+  dedupLoaded: boolean;
+  seenIdentities: Set<string>;
+  pendingIdentities: Map<QueuedCaptureEvent, string>;
+  stats: { dropped: number; rejected: number; accepted: number; oversize: number; purged: number; expired: number; heldOut: number; duplicates: number };
 }
 
 const KIND_SET = new Set<string>(FORGE_CAPTURE_EVENT_KINDS);
@@ -320,7 +330,10 @@ export class ForgeBackgroundCaptureQueue {
         enabled: false,
         queue: [],
         heldOut: new Set(),
-        stats: { dropped: 0, rejected: 0, accepted: 0, oversize: 0, purged: 0, expired: 0, heldOut: 0 },
+        dedupLoaded: false,
+        seenIdentities: new Set(),
+        pendingIdentities: new Map(),
+        stats: { dropped: 0, rejected: 0, accepted: 0, oversize: 0, purged: 0, expired: 0, heldOut: 0, duplicates: 0 },
       };
       this.workspaces.set(key, e);
     }
@@ -355,9 +368,53 @@ export class ForgeBackgroundCaptureQueue {
     e.stateGrantId = state.grantId;
   }
 
+  private loadDedup(e: WorkspaceEntry): void {
+    if (e.dedupLoaded) return;
+    e.dedupLoaded = true;
+    try {
+      const p = resolveForgePath(e.dir, [FORGE_CAPTURE_DEDUP_FILENAME]);
+      const res = readFileCapped(p, 8 * 1024 * 1024);
+      if (!res.ok) return;
+      const parsed = JSON.parse(res.data.toString('utf8')) as { identities?: unknown };
+      if (Array.isArray(parsed?.identities)) {
+        for (const id of parsed.identities) {
+          if (typeof id === 'string' && id.length <= 128) e.seenIdentities.add(id);
+        }
+      }
+    } catch {
+      // Unreadable dedup cache degrades safely to empty without blocking capture.
+    }
+  }
+
+  private persistDedup(e: WorkspaceEntry, newIds: string[]): void {
+    if (newIds.length === 0) return;
+    for (const id of newIds) e.seenIdentities.add(id);
+    const trimmed = [...e.seenIdentities].slice(-FORGE_CAPTURE_DEDUP_MAX_KEYS);
+    e.seenIdentities = new Set(trimmed);
+    try {
+      const p = resolveForgePath(e.dir, [FORGE_CAPTURE_DEDUP_FILENAME], { create: true });
+      atomicWriteFile(p, JSON.stringify({ schemaVersion: '1.0', identities: trimmed }));
+    } catch {
+      // Best effort: in-memory set still prevents duplicates in this process.
+    }
+  }
+
+  private computeQueueIdentity(e: WorkspaceEntry, ev: ForgeCaptureEvent): string {
+    const contentKey = `${ev.kind}\0${ev.prompt}\0${ev.chosen}\0${ev.rejected ?? ''}`;
+    const basis = `${e.key}\0${ev.sourceVersion ?? ''}\0${ev.eventId ?? ev.sourceId}\0${ev.kind}\0background-capture\0${ev.consentRevision ?? ev.captureGrantId ?? e.stateGrantId ?? ''}\0${contentKey}`;
+    return createHash('sha256').update(basis).digest('hex');
+  }
+
   private purgeEntry(e: WorkspaceEntry, _reason: string): void {
     if (e.queue.length) {
       e.stats.purged += e.queue.length;
+      for (const q of e.queue) {
+        const id = e.pendingIdentities.get(q);
+        if (id) {
+          e.seenIdentities.delete(id);
+          e.pendingIdentities.delete(q);
+        }
+      }
       e.queue.length = 0;
     }
   }
@@ -488,8 +545,14 @@ export class ForgeBackgroundCaptureQueue {
         e.stats.dropped++;
         return { accepted: false, reason: 'queue_full_dropped' };
       }
+      this.loadDedup(e);
+      const queueId = this.computeQueueIdentity(e, ev);
+      if (e.seenIdentities.has(queueId)) {
+        e.stats.duplicates++;
+        return this.reject(e, 'duplicate_capture_event');
+      }
       const nowMs = this.now();
-      e.queue.push({
+      const item: QueuedCaptureEvent = {
         event: {
           sourceId: ev.sourceId,
           kind: ev.kind,
@@ -501,10 +564,16 @@ export class ForgeBackgroundCaptureQueue {
           ...(ev.expectedAssertions !== undefined ? { expectedAssertions: [...ev.expectedAssertions] } : {}),
           outcomePassed: true,
           ...(ev.captureGrantId ? { captureGrantId: ev.captureGrantId } : {}),
+          ...(ev.eventId ? { eventId: ev.eventId } : {}),
+          ...(ev.sourceVersion ? { sourceVersion: ev.sourceVersion } : {}),
+          ...(ev.consentRevision ? { consentRevision: ev.consentRevision } : {}),
         },
         enqueuedAtMs: nowMs,
         expiresAtMs: nowMs + this.retentionMs,
-      });
+      };
+      e.queue.push(item);
+      e.seenIdentities.add(queueId);
+      e.pendingIdentities.set(item, queueId);
       e.stats.accepted++;
       return { accepted: true };
     } catch {
@@ -689,6 +758,13 @@ export class ForgeBackgroundCaptureQueue {
         nowMs,
       });
     }
+    const flushedIds: string[] = [];
+    for (const q of batch) {
+      const id = e.pendingIdentities.get(q);
+      if (id) flushedIds.push(id);
+    }
+    if (result && flushedIds.length > 0) this.persistDedup(e, flushedIds);
+    for (const q of processed) e.pendingIdentities.delete(q);
     e.queue = e.queue.filter((q) => !processed.has(q));
     e.stats.expired += expired;
     e.stats.heldOut += heldOutDropped;
@@ -714,6 +790,7 @@ export class ForgeBackgroundCaptureQueue {
       purgedCount: e.stats.purged,
       expiredCount: e.stats.expired,
       heldOutExcludedCount: e.stats.heldOut,
+      duplicateRejectedCount: e.stats.duplicates,
       maxQueueSize: this.maxQueueSize,
       maxEventBytes: this.maxEventBytes,
       retentionMs: this.retentionMs,
