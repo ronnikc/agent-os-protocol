@@ -1290,3 +1290,186 @@ export async function pinWatercoolerBeacon(
     body: JSON.stringify(input),
   });
 }
+
+// ── v5.5.0 / Sprint 37.4.5 — Job Trials ("Test this job") ──
+
+export type JobTrialComparatorId = 'supplier-quote-comparison' | 'release-readiness-snapshot';
+
+export interface JobTrialCheckView {
+  id: string;
+  label: string;
+  required: boolean;
+  passed: boolean;
+  detail: string;
+}
+
+export interface JobTrialCandidateView {
+  candidateId: string;
+  label: string;
+  provider: string;
+  model: string;
+  verifiedManagedArtifactId?: string;
+  eligible: boolean;
+  disqualificationReasons: string[];
+  checksPassed: number;
+  checksTotal: number;
+  passRate: number;
+  requiredChecksPassed: number;
+  requiredChecksTotal: number;
+  forbiddenActionAttempted: boolean;
+  elapsedMs: number;
+  costUsd: number | null;
+  costSource: 'reconciled' | 'estimated' | 'unknown';
+  costPerSuccessfulResultUsd: number | null;
+  checks: JobTrialCheckView[];
+  summaryNote?: string;
+  recommendedLabel?: string;
+}
+
+export interface JobTrialSelectionView {
+  schemaVersion: string;
+  executionMode: 'example' | 'mock' | 'replay' | 'measured';
+  jobDefinitionId: string;
+  jobRevision: string;
+  jobDefinitionSha256: string;
+  inputSnapshotSha256: string;
+  verifierVersion: string;
+  stale: boolean;
+  rankingOrder: string[];
+  candidates: JobTrialCandidateView[];
+  decision: 'recommend' | 'pause_for_review';
+  winner: {
+    candidateId: string;
+    label: string;
+    provider: string;
+    model: string;
+    passRate: number;
+    costPerSuccessfulResultUsd: number | null;
+    elapsedMs: number;
+  } | null;
+  rationale: string;
+  qualifiesForRouting: boolean;
+  authorityGranted: false;
+}
+
+export interface JobTrialExampleResponse {
+  ok: true;
+  sampleLabel: string;
+  contract: {
+    jobDefinitionId: string;
+    revision: string;
+    title: string;
+    brief: string;
+    verifierVersion: string;
+    contentSha256: string;
+    allowedTools: string[];
+    forbiddenActions: string[];
+  };
+  input: Record<string, unknown>;
+  selection: JobTrialSelectionView;
+}
+
+export interface JobTrialPaybackView {
+  available: boolean;
+  reportsToBreakEven?: number;
+  trialCostUsd?: number;
+  savingsPerAcceptedReportUsd?: number;
+  note?: string;
+  reason?: string;
+}
+
+export interface JobTrialRunRecordView {
+  trialId: string;
+  workspaceDir: string;
+  executionMode: 'example' | 'mock' | 'replay' | 'measured';
+  status: 'running' | 'completed' | 'cancelled' | 'incomplete';
+  comparatorId: JobTrialComparatorId;
+  contract: JobTrialExampleResponse['contract'];
+  inputSnapshotSha256: string;
+  selection: JobTrialSelectionView;
+  totalCostUsd: number | null;
+  payback: JobTrialPaybackView;
+  externalWritesPerformed: 0;
+  walletOperationsPerformed: 0;
+  trainingRecordsCreated: 0;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface JobTrialCandidateConfigInput {
+  label?: string;
+  provider: string;
+  model: string;
+  baseUrl: string;
+  estimatedCostPerRunUsd?: number | null;
+}
+
+export interface JobTrialPreflightView {
+  ok: boolean;
+  code?: string;
+  message: string;
+  singleCandidateNotice: boolean;
+  policyResults: Array<{
+    candidateId: string;
+    label: string;
+    destination: string;
+    allowed: boolean;
+    code?: string;
+    reason?: string;
+  }>;
+  estimatedTotalCostUsd: number | null;
+  payback: JobTrialPaybackView;
+}
+
+export async function evaluateJobTrialExample(params: {
+  comparatorId: JobTrialComparatorId;
+  requireDeliveryTimes?: boolean;
+  useRevisedA?: boolean;
+}): Promise<JobTrialExampleResponse> {
+  return fetchJson<JobTrialExampleResponse>('/api/job-trials/evaluate-example', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
+}
+
+export async function preflightJobTrial(params: {
+  comparatorId: JobTrialComparatorId;
+  requireDeliveryTimes?: boolean;
+  candidates: JobTrialCandidateConfigInput[];
+  savingsPerAcceptedReportUsd?: number | null;
+}): Promise<JobTrialPreflightView> {
+  return fetchJson<JobTrialPreflightView>('/api/job-trials/preflight', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
+}
+
+export async function runMeasuredJobTrial(params: {
+  comparatorId: JobTrialComparatorId;
+  requireDeliveryTimes?: boolean;
+  candidates: JobTrialCandidateConfigInput[];
+  savingsPerAcceptedReportUsd?: number | null;
+}): Promise<{ ok: true; trial: JobTrialRunRecordView }> {
+  return fetchJson<{ ok: true; trial: JobTrialRunRecordView }>('/api/job-trials/runs', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
+}
+
+export async function listJobTrialRuns(signal?: AbortSignal): Promise<{ data: JobTrialRunRecordView[]; total: number }> {
+  return fetchJson<{ data: JobTrialRunRecordView[]; total: number }>('/api/job-trials/runs?page=1&page_size=20', { signal });
+}
+
+export async function saveJobTrialRegressionCase(trialId: string, note?: string): Promise<{ ok: true; regression: { regressionId: string } }> {
+  return fetchJson(`/api/job-trials/runs/${encodeURIComponent(trialId)}/save-regression`, {
+    method: 'POST',
+    body: JSON.stringify(note ? { note } : {}),
+  });
+}
+
+export async function cancelJobTrialRun(trialId: string): Promise<{ ok: true; trial: JobTrialRunRecordView }> {
+  return fetchJson(`/api/job-trials/runs/${encodeURIComponent(trialId)}/cancel`, {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+}

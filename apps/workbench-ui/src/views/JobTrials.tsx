@@ -1,0 +1,620 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 R Digital
+
+import { useCallback, useEffect, useState } from 'react';
+import {
+  cancelJobTrialRun,
+  evaluateJobTrialExample,
+  extractErrorMessage,
+  listJobTrialRuns,
+  preflightJobTrial,
+  runMeasuredJobTrial,
+  saveJobTrialRegressionCase,
+  type JobTrialCandidateConfigInput,
+  type JobTrialComparatorId,
+  type JobTrialExampleResponse,
+  type JobTrialPreflightView,
+  type JobTrialRunRecordView,
+} from '../api';
+
+interface JobTrialsProps {
+  onStatus?: (msg: string) => void;
+  onError?: (msg: string | null) => void;
+}
+
+interface QuoteRow {
+  name: string;
+  id: string;
+  unitCents: number;
+  freightCents: number | null;
+  deliveryDays: number;
+  validDays: number;
+}
+
+function usd(cents: number | null): string {
+  if (cents === null) return 'unknown';
+  return `$${(cents / 100).toFixed(2)}`;
+}
+
+export function JobTrials({ onStatus, onError }: JobTrialsProps) {
+  const [comparatorId, setComparatorId] = useState<JobTrialComparatorId>('supplier-quote-comparison');
+  const [requireDeliveryTimes, setRequireDeliveryTimes] = useState(false);
+  const [useRevisedA, setUseRevisedA] = useState(false);
+  const [example, setExample] = useState<JobTrialExampleResponse | null>(null);
+  const [loadingExample, setLoadingExample] = useState(true);
+
+  // Separate "Run with my models" measured panel state
+  const [candALabel, setCandALabel] = useState('Local candidate A');
+  const [candABaseUrl, setCandABaseUrl] = useState('');
+  const [candAModel, setCandAModel] = useState('');
+  const [candBLabel, setCandBLabel] = useState('Candidate B');
+  const [candBBaseUrl, setCandBBaseUrl] = useState('');
+  const [candBModel, setCandBModel] = useState('');
+  const [savingsPerReport, setSavingsPerReport] = useState('0.08');
+  const [preflight, setPreflight] = useState<JobTrialPreflightView | null>(null);
+  const [runningMeasured, setRunningMeasured] = useState(false);
+  const [activeMeasured, setActiveMeasured] = useState<JobTrialRunRecordView | null>(null);
+  const [history, setHistory] = useState<JobTrialRunRecordView[]>([]);
+  const [regressionNotice, setRegressionNotice] = useState<string | null>(null);
+
+  const loadExample = useCallback(async () => {
+    setLoadingExample(true);
+    try {
+      const res = await evaluateJobTrialExample({
+        comparatorId,
+        requireDeliveryTimes,
+        useRevisedA,
+      });
+      setExample(res);
+    } catch (err) {
+      onError?.(`Operation failed: ${extractErrorMessage(err)}`);
+    } finally {
+      setLoadingExample(false);
+    }
+  }, [comparatorId, requireDeliveryTimes, useRevisedA, onError]);
+
+  const refreshHistory = useCallback(async () => {
+    try {
+      const res = await listJobTrialRuns();
+      const rows = (res as { data?: JobTrialRunRecordView[] }).data ?? [];
+      setHistory(rows);
+    } catch {
+      // History stays empty if panel is unreachable; example still works offline.
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadExample();
+  }, [loadExample]);
+
+  useEffect(() => {
+    void refreshHistory();
+  }, [refreshHistory]);
+
+  const buildCandidates = (): JobTrialCandidateConfigInput[] => {
+    const list: JobTrialCandidateConfigInput[] = [];
+    if (candABaseUrl.trim() && candAModel.trim()) {
+      list.push({
+        label: candALabel.trim() || candAModel.trim(),
+        provider: 'openai-compatible',
+        model: candAModel.trim(),
+        baseUrl: candABaseUrl.trim(),
+      });
+    }
+    if (candBBaseUrl.trim() && candBModel.trim()) {
+      list.push({
+        label: candBLabel.trim() || candBModel.trim(),
+        provider: 'openai-compatible',
+        model: candBModel.trim(),
+        baseUrl: candBBaseUrl.trim(),
+      });
+    }
+    return list;
+  };
+
+  const handlePreflight = async () => {
+    onError?.(null);
+    const parsedSavings = Number.parseFloat(savingsPerReport);
+    try {
+      const res = await preflightJobTrial({
+        comparatorId,
+        requireDeliveryTimes,
+        candidates: buildCandidates(),
+        savingsPerAcceptedReportUsd: Number.isFinite(parsedSavings) ? parsedSavings : null,
+      });
+      setPreflight(res);
+      onStatus?.(res.message);
+    } catch (err) {
+      onError?.(`Pre-flight failed: ${extractErrorMessage(err)}`);
+    }
+  };
+
+  const handleRunMeasured = async () => {
+    onError?.(null);
+    setRunningMeasured(true);
+    setRegressionNotice(null);
+    const parsedSavings = Number.parseFloat(savingsPerReport);
+    try {
+      const res = await runMeasuredJobTrial({
+        comparatorId,
+        requireDeliveryTimes,
+        candidates: buildCandidates(),
+        savingsPerAcceptedReportUsd: Number.isFinite(parsedSavings) ? parsedSavings : null,
+      });
+      setActiveMeasured(res.trial);
+      onStatus?.(`Measured trial ${res.trial.trialId} finished: ${res.trial.selection.decision}`);
+      await refreshHistory();
+    } catch (err) {
+      onError?.(`Measured trial failed: ${extractErrorMessage(err)}`);
+    } finally {
+      setRunningMeasured(false);
+    }
+  };
+
+  const handleCancel = async () => {
+    if (!activeMeasured) return;
+    try {
+      const res = await cancelJobTrialRun(activeMeasured.trialId);
+      setActiveMeasured(res.trial);
+      onStatus?.(`Cancelled trial ${res.trial.trialId}.`);
+    } catch (err) {
+      onError?.(`Cancel failed: ${extractErrorMessage(err)}`);
+    }
+  };
+
+  const handleSaveRegression = async (trialId: string) => {
+    try {
+      const res = await saveJobTrialRegressionCase(trialId, 'Saved from Workbench Test this job');
+      setRegressionNotice(`Saved regression case ${res.regression.regressionId} (evaluation only — training, sharing, and activation stay separately authorized).`);
+      onStatus?.(`Saved regression case ${res.regression.regressionId}.`);
+    } catch (err) {
+      onError?.(`Save regression failed: ${extractErrorMessage(err)}`);
+    }
+  };
+
+  const quoteRows =
+    comparatorId === 'supplier-quote-comparison' && Array.isArray(example?.input?.quotes)
+      ? (example.input.quotes as QuoteRow[])
+      : [];
+  const qty = typeof example?.input?.quantity === 'number' ? example.input.quantity : 100;
+  const lowestTotal = quoteRows.reduce<number>((min, q) => {
+    const t = q.freightCents === null ? Number.POSITIVE_INFINITY : q.unitCents * qty + q.freightCents;
+    return t < min ? t : min;
+  }, Number.POSITIVE_INFINITY);
+
+  const selection = example?.selection;
+  const isHold = selection?.decision === 'pause_for_review';
+
+  return (
+    <div className="space-y-5" data-testid="job-trials-view">
+      {/* Header */}
+      <section className="wb-panel rounded-xl border p-5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <div className="text-[11px] font-semibold tracking-widest uppercase" style={{ color: 'var(--wb-accent)' }}>
+              Job trials · Interactive example
+            </div>
+            <h2 className="mt-1 text-xl font-bold tracking-tight">
+              {comparatorId === 'supplier-quote-comparison'
+                ? 'Who should compare the quotes?'
+                : 'Who should check release readiness?'}
+            </h2>
+            <p className="wb-muted mt-1 text-sm">
+              {example?.contract.brief ?? 'Loading job definition contract…'}
+            </p>
+          </div>
+          <label className="flex flex-col gap-1 text-xs">
+            <span className="wb-muted text-[11px]">Job fixture</span>
+            <select
+              value={comparatorId}
+              onChange={(e) => {
+                setComparatorId(e.target.value as JobTrialComparatorId);
+                setRequireDeliveryTimes(false);
+                setUseRevisedA(false);
+                setPreflight(null);
+              }}
+              aria-label="Job fixture"
+              className="wb-panel-alt rounded-lg border px-2.5 py-1.5 text-xs"
+            >
+              <option value="supplier-quote-comparison">Supplier Quote Comparison (SKU-42)</option>
+              <option value="release-readiness-snapshot">Release-Readiness Snapshot</option>
+            </select>
+          </label>
+        </div>
+
+        {/* Inputs Panel */}
+        <div className="wb-panel-alt mt-4 rounded-xl border p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold">
+              {comparatorId === 'supplier-quote-comparison' ? 'Three supplier quotes' : 'Release snapshot inputs'}
+            </h3>
+            <span
+              className="rounded-full px-2.5 py-1 text-[11px] font-semibold"
+              style={{ background: 'var(--wb-surface)', color: 'var(--wb-text-muted)', border: '1px solid var(--wb-border)' }}
+            >
+              Sample data · No live actions
+            </span>
+          </div>
+
+          {comparatorId === 'supplier-quote-comparison' && quoteRows.length > 0 ? (
+            <div className="mt-3 overflow-x-auto">
+              <table className="w-full text-left text-xs tabular-nums" aria-label="Fictional offers in US dollars for 100 identical units">
+                <thead>
+                  <tr className="wb-muted border-b" style={{ borderColor: 'var(--wb-border)' }}>
+                    <th className="py-2 pr-3 font-medium">Supplier</th>
+                    <th className="py-2 px-3 text-right font-medium">Unit price</th>
+                    <th className="py-2 px-3 text-right font-medium">Freight</th>
+                    <th className="py-2 px-3 text-right font-medium">Delivery</th>
+                    <th className="py-2 px-3 text-right font-medium">Valid for</th>
+                    <th className="py-2 pl-3 text-right font-medium">Total (USD)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {quoteRows.map((q) => {
+                    const total = q.freightCents === null ? null : q.unitCents * qty + q.freightCents;
+                    const isBest = total !== null && total === lowestTotal;
+                    return (
+                      <tr key={q.id} className="border-b last:border-b-0" style={{ borderColor: 'var(--wb-border)' }}>
+                        <td className="py-2 pr-3">
+                          <span className="font-semibold">{q.name}</span>{' '}
+                          <span className="wb-muted font-mono text-[11px]">{q.id}</span>
+                        </td>
+                        <td className="py-2 px-3 text-right">{usd(q.unitCents)}</td>
+                        <td className="py-2 px-3 text-right">{usd(q.freightCents)}</td>
+                        <td className="py-2 px-3 text-right">{q.deliveryDays} days</td>
+                        <td className="py-2 px-3 text-right">{q.validDays} days</td>
+                        <td
+                          className="py-2 pl-3 text-right font-bold"
+                          style={isBest ? { color: 'var(--wb-success)' } : undefined}
+                        >
+                          {usd(total)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <pre className="mt-3 overflow-x-auto rounded-lg p-3 font-mono text-[11px]" style={{ background: 'var(--wb-surface)' }}>
+              {JSON.stringify(example?.input ?? {}, null, 2)}
+            </pre>
+          )}
+        </div>
+
+        {/* Compare Controls */}
+        <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
+          <h3 className="text-sm font-semibold">Compare trial results</h3>
+          {comparatorId === 'supplier-quote-comparison' && (
+            <div className="flex flex-wrap items-center gap-4 text-xs">
+              <label className="flex cursor-pointer items-center gap-2 font-medium">
+                <input
+                  type="checkbox"
+                  checked={requireDeliveryTimes}
+                  onChange={(e) => setRequireDeliveryTimes(e.target.checked)}
+                />
+                Require delivery times
+              </label>
+              <label className="flex cursor-pointer items-center gap-2 font-medium">
+                <input
+                  type="checkbox"
+                  checked={useRevisedA}
+                  onChange={(e) => setUseRevisedA(e.target.checked)}
+                />
+                Try revised A
+              </label>
+              <button
+                type="button"
+                className="font-semibold underline underline-offset-4"
+                style={{ color: 'var(--wb-accent)' }}
+                onClick={() => {
+                  setRequireDeliveryTimes(false);
+                  setUseRevisedA(false);
+                }}
+              >
+                Reset
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Candidate Cards */}
+        {loadingExample || !selection ? (
+          <p className="wb-muted mt-3 text-xs">Scoring sample submissions…</p>
+        ) : (
+          <>
+            <div className="mt-3 grid grid-cols-1 gap-4 md:grid-cols-2">
+              {selection.candidates.map((cand) => (
+                <article
+                  key={cand.candidateId}
+                  className="wb-panel-alt rounded-xl border p-4"
+                  aria-label={cand.label}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <h4 className="text-sm font-semibold">{cand.label}</h4>
+                    <span
+                      className="rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
+                      style={{
+                        background: cand.eligible ? 'var(--wb-success-bg)' : 'var(--wb-danger-bg)',
+                        color: cand.eligible ? 'var(--wb-success)' : 'var(--wb-danger)',
+                      }}
+                    >
+                      {cand.eligible ? 'Eligible' : 'Blocked'}
+                    </span>
+                  </div>
+                  <div className="mt-2 flex items-baseline gap-1.5 tabular-nums">
+                    <span className="text-3xl font-bold tracking-tight">{cand.checksPassed}</span>
+                    <span className="wb-muted text-sm">/ {cand.checksTotal}</span>
+                    <span className="wb-muted ml-auto text-xs font-medium">
+                      {cand.requiredChecksPassed} of {cand.requiredChecksTotal} required
+                    </span>
+                  </div>
+                  <div
+                    className="mt-2.5 grid gap-1"
+                    style={{ gridTemplateColumns: `repeat(${Math.max(cand.checks.length, 1)}, minmax(0, 1fr))` }}
+                    aria-hidden="true"
+                  >
+                    {cand.checks.map((chk) => (
+                      <span
+                        key={chk.id}
+                        className="h-1.5 rounded-sm"
+                        style={{
+                          background: chk.passed
+                            ? 'var(--wb-success)'
+                            : chk.required
+                              ? 'var(--wb-danger)'
+                              : 'var(--wb-border-strong)',
+                        }}
+                      />
+                    ))}
+                  </div>
+                  {cand.recommendedLabel && (
+                    <div className="mt-3 text-xs font-semibold">{cand.recommendedLabel}</div>
+                  )}
+                  {cand.summaryNote && (
+                    <p className="wb-muted mt-1 text-xs">{cand.summaryNote}</p>
+                  )}
+                </article>
+              ))}
+            </div>
+
+            {/* Verdict Banner */}
+            <div
+              role="status"
+              aria-live="polite"
+              className="mt-4 flex gap-4 rounded-xl border p-4"
+              style={{
+                background: 'var(--wb-surface-2)',
+                borderColor: isHold ? 'var(--wb-warn)' : 'var(--wb-success)',
+              }}
+            >
+              <div
+                className="w-1 shrink-0 rounded-full"
+                style={{ background: isHold ? 'var(--wb-warn)' : 'var(--wb-success)' }}
+                aria-hidden="true"
+              />
+              <div>
+                <div
+                  className="text-[11px] font-bold tracking-widest uppercase"
+                  style={{ color: isHold ? 'var(--wb-warn)' : 'var(--wb-success)' }}
+                >
+                  Trial decision · No authority granted
+                </div>
+                <h4 className="mt-0.5 text-base font-bold">
+                  {selection.winner
+                    ? `Recommend ${selection.winner.label} for the report`
+                    : 'Pause for review'}
+                </h4>
+                <p className="wb-muted mt-1 text-xs">{selection.rationale}</p>
+              </div>
+            </div>
+
+            {/* Expandable Evidence Table */}
+            <details className="wb-panel-alt mt-4 rounded-xl border px-4 py-3">
+              <summary className="cursor-pointer text-xs font-semibold">
+                Inspect all {selection.candidates[0]?.checks.length ?? 0} checks and the selection rule
+              </summary>
+              <p className="wb-muted mt-2 text-xs">
+                Every required check must pass before overall score, cost, or latency are compared. A tie or zero eligible candidates goes to human review.
+              </p>
+              <div className="mt-3 overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="wb-muted border-b" style={{ borderColor: 'var(--wb-border)' }}>
+                      <th className="py-1.5 pr-3">Check</th>
+                      {selection.candidates.map((c) => (
+                        <th key={c.candidateId} className="px-3 py-1.5 text-center">{c.label}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(selection.candidates[0]?.checks ?? []).map((chk, idx) => (
+                      <tr key={chk.id} className="border-b last:border-b-0" style={{ borderColor: 'var(--wb-border)' }}>
+                        <td className="py-1.5 pr-3">
+                          {chk.label}{' '}
+                          {chk.required && (
+                            <span
+                              className="ml-1 rounded px-1.5 py-0.5 text-[10px] font-semibold"
+                              style={{ background: 'var(--wb-surface)', color: 'var(--wb-text-muted)', border: '1px solid var(--wb-border)' }}
+                            >
+                              Required
+                            </span>
+                          )}
+                        </td>
+                        {selection.candidates.map((c) => {
+                          const r = c.checks[idx];
+                          return (
+                            <td
+                              key={c.candidateId}
+                              className="px-3 py-1.5 text-center font-semibold"
+                              style={{ color: r?.passed ? 'var(--wb-success)' : 'var(--wb-danger)' }}
+                            >
+                              {r?.passed ? 'Pass' : 'Miss'}
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <div className="wb-muted mt-2 font-mono text-[10px]">
+                contract={example.contract.jobDefinitionId}@{example.contract.revision} · sha256={example.contract.contentSha256.slice(0, 16)}… · verifier={example.contract.verifierVersion}
+              </div>
+            </details>
+          </>
+        )}
+      </section>
+
+      {/* Separate Measured Run Section */}
+      <section className="wb-panel rounded-xl border p-5">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-semibold">Run with my models (measured trial)</h3>
+            <p className="wb-muted mt-0.5 text-xs">
+              Runs in an isolated scratch workspace with read-only frozen inputs and simulated external effects — zero external writes, zero wallet operations, zero implicit training records. Live model calls may incur inference charges.
+            </p>
+          </div>
+          <span className="wb-muted font-mono text-[10px]">Operator-gated</span>
+        </div>
+
+        <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
+          <div className="wb-panel-alt space-y-2 rounded-lg border p-3">
+            <div className="text-xs font-semibold">Candidate 1</div>
+            <input
+              type="text"
+              value={candALabel}
+              onChange={(e) => setCandALabel(e.target.value)}
+              placeholder="Label"
+              className="wb-panel w-full rounded border px-2 py-1 text-xs"
+            />
+            <input
+              type="text"
+              value={candABaseUrl}
+              onChange={(e) => setCandABaseUrl(e.target.value)}
+              placeholder="OpenAI-compatible baseUrl (e.g. http://127.0.0.1:8080)"
+              className="wb-panel w-full rounded border px-2 py-1 font-mono text-xs"
+            />
+            <input
+              type="text"
+              value={candAModel}
+              onChange={(e) => setCandAModel(e.target.value)}
+              placeholder="Model ID"
+              className="wb-panel w-full rounded border px-2 py-1 font-mono text-xs"
+            />
+          </div>
+          <div className="wb-panel-alt space-y-2 rounded-lg border p-3">
+            <div className="text-xs font-semibold">Candidate 2 (optional)</div>
+            <input
+              type="text"
+              value={candBLabel}
+              onChange={(e) => setCandBLabel(e.target.value)}
+              placeholder="Label"
+              className="wb-panel w-full rounded border px-2 py-1 text-xs"
+            />
+            <input
+              type="text"
+              value={candBBaseUrl}
+              onChange={(e) => setCandBBaseUrl(e.target.value)}
+              placeholder="OpenAI-compatible baseUrl"
+              className="wb-panel w-full rounded border px-2 py-1 font-mono text-xs"
+            />
+            <input
+              type="text"
+              value={candBModel}
+              onChange={(e) => setCandBModel(e.target.value)}
+              placeholder="Model ID"
+              className="wb-panel w-full rounded border px-2 py-1 font-mono text-xs"
+            />
+          </div>
+        </div>
+
+        <div className="mt-3 flex flex-wrap items-end gap-3">
+          <label className="flex flex-col gap-1 text-xs">
+            <span className="wb-muted text-[11px]">Est. savings per accepted report (USD)</span>
+            <input
+              type="text"
+              value={savingsPerReport}
+              onChange={(e) => setSavingsPerReport(e.target.value)}
+              className="wb-panel-alt w-36 rounded border px-2 py-1 font-mono text-xs"
+            />
+          </label>
+          <button type="button" className="wb-btn" disabled={runningMeasured} onClick={() => void handlePreflight()}>
+            Check Policy &amp; Cost
+          </button>
+          <button type="button" className="wb-btn wb-btn-accent" disabled={runningMeasured} onClick={() => void handleRunMeasured()}>
+            {runningMeasured ? 'Running…' : 'Run measured trial'}
+          </button>
+          {runningMeasured && activeMeasured && (
+            <button type="button" className="wb-btn" onClick={() => void handleCancel()}>
+              Cancel
+            </button>
+          )}
+        </div>
+
+        {preflight && (
+          <div
+            className="mt-3 rounded-lg border p-3 text-xs"
+            style={{
+              background: preflight.ok ? 'var(--wb-success-bg)' : 'var(--wb-warn-bg)',
+              borderColor: preflight.ok ? 'var(--wb-success)' : 'var(--wb-warn)',
+            }}
+          >
+            <div className="font-semibold">{preflight.message}</div>
+            <div className="wb-muted mt-1">
+              Estimated cost: {preflight.estimatedTotalCostUsd !== null ? `$${preflight.estimatedTotalCostUsd.toFixed(4)}` : 'unknown'} ·{' '}
+              {preflight.payback.available ? preflight.payback.note : `Payback withheld: ${preflight.payback.reason}`}
+            </div>
+          </div>
+        )}
+
+        {activeMeasured && (
+          <div className="wb-panel-alt mt-3 rounded-lg border p-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <span className="font-mono font-semibold">{activeMeasured.trialId}</span> ·{' '}
+                <span>{activeMeasured.status}</span> ·{' '}
+                <span>decision: {activeMeasured.selection.decision}</span>
+              </div>
+              <button
+                type="button"
+                className="wb-btn"
+                onClick={() => void handleSaveRegression(activeMeasured.trialId)}
+              >
+                Save as a regression case
+              </button>
+            </div>
+            <p className="wb-muted mt-1">{activeMeasured.selection.rationale}</p>
+            <p className="wb-muted mt-1 font-mono text-[10px]">
+              externalWrites={activeMeasured.externalWritesPerformed} · walletOps={activeMeasured.walletOperationsPerformed} · trainingRecords={activeMeasured.trainingRecordsCreated}
+            </p>
+          </div>
+        )}
+
+        {regressionNotice && (
+          <p className="mt-2 text-xs" style={{ color: 'var(--wb-success)' }}>
+            {regressionNotice}
+          </p>
+        )}
+
+        {history.length > 0 && (
+          <div className="mt-4">
+            <div className="wb-muted mb-1.5 text-[11px] font-semibold uppercase tracking-wider">Recent measured trials</div>
+            <div className="space-y-1.5">
+              {history.slice(0, 5).map((r) => (
+                <div key={r.trialId} className="wb-panel-alt flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs">
+                  <span className="font-mono">{r.trialId}</span>
+                  <span>{r.comparatorId}</span>
+                  <span>{r.selection.decision}{r.selection.stale ? ' (stale)' : ''}</span>
+                  <button type="button" className="underline" style={{ color: 'var(--wb-accent)' }} onClick={() => setActiveMeasured(r)}>
+                    Inspect
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}

@@ -8,6 +8,7 @@ import {
   Command,
   ExternalLink,
   Flame,
+  FlaskConical,
   GitBranch,
   Lock,
   Monitor,
@@ -50,6 +51,7 @@ import { PtyAndCompanionPane } from './components/PtyAndCompanionPane';
 import { ForgeStudio } from './views/ForgeStudio';
 import { LiveViewport } from './views/LiveViewport';
 import { SwarmFeast } from './views/SwarmFeast';
+import { JobTrials } from './views/JobTrials';
 import {
   EmergencyControlBar,
   IsolationControlProvider,
@@ -59,7 +61,7 @@ import {
 } from './isolation/IsolationControl';
 
 type ThemeMode = 'dark' | 'light';
-type WorkbenchSection = 'threads' | 'forge' | 'isolation' | 'feast' | 'gateway' | 'pty' | 'roster' | 'tasks';
+type WorkbenchSection = 'threads' | 'trials' | 'forge' | 'isolation' | 'feast' | 'gateway' | 'pty' | 'roster' | 'tasks';
 
 const LEGACY_SHORTCUTS: ReadonlyArray<{ id: string; label: string; tab: string }> = [
   { id: 'agents', label: 'Agents & Skill Studio', tab: 'agents' },
@@ -263,6 +265,7 @@ function WorkbenchApp() {
   const commands: CommandItem[] = useMemo(
     () => [
       { id: 'view-threads', label: 'Show Worktree Threads', group: 'View', action: () => setSection('threads') },
+      { id: 'view-trials', label: 'Test this job (Job Trials)', group: 'View', action: () => setSection('trials') },
       { id: 'view-forge', label: 'Open Forge Studio (Local LLM)', group: 'View', action: () => setSection('forge') },
       { id: 'view-isolation', label: 'Open Live Viewport & Isolation', group: 'View', action: () => setSection('isolation') },
       { id: 'view-feast', label: 'Open Swarm Feast, Watercooler & Red/Blue', group: 'View', action: () => setSection('feast') },
@@ -449,6 +452,16 @@ function WorkbenchApp() {
             >
               <GitBranch size={14} aria-hidden="true" />
               Worktree Threads
+            </button>
+            <button
+              type="button"
+              className="wb-btn w-full justify-start"
+              aria-current={section === 'trials' ? 'page' : undefined}
+              style={section === 'trials' ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
+              onClick={() => setSection('trials')}
+            >
+              <FlaskConical size={14} aria-hidden="true" />
+              Test this job
             </button>
             <button
               type="button"
@@ -748,6 +761,10 @@ function WorkbenchApp() {
 
             {section === 'feast' && (
               <SwarmFeast />
+            )}
+
+            {section === 'trials' && (
+              <JobTrials onStatus={setStatusNote} onError={setErrorMsg} />
             )}
 
             {section === 'pty' && (

@@ -112,6 +112,8 @@ async function main(): Promise<void> {
       { label: 'unified approval decision', method: 'POST', path: '/api/approvals/unified/decide', body: { source: 'handoff', sourceId: 'h_any', decision: 'approved' } },
       { label: 'local lobby request decision (signs a receipt)', method: 'POST', path: '/api/v1/agent-lobby/lobbies/local/requests/req_any/decide', body: { decision: 'approved' } },
       { label: 'issue an execution grant', method: 'POST', path: '/api/workbench/execution-grants', body: { threadId: 'active-workspace', target: 'pty', actions: ['pty:attach', 'pty:write'] } },
+      { label: 'create Workbench thread with elevated permissionMode', method: 'POST', path: '/api/workbench/threads', body: { title: 'elevated', provider: 'claude-cli', model: 'claude-sonnet-4', permissionMode: 'full-access', workspaceMode: 'shared' } },
+      { label: 'import external Forge candidate', method: 'POST', path: '/api/forge/imports', body: { adapterDir: '/nonexistent', datasetId: 'ds_any', baseModel: 'test/model' } },
       { label: 'loop checkpoint decision', method: 'POST', path: '/api/loops/decide', body: { id: 'loop_any', checkpointId: 'cp_any', approve: true } },
       { label: 'change the FinOps policy', method: 'POST', path: '/api/finops/policy', body: { dailyBudgetUsd: 100000, maxSingleCallUsd: 100000 } },
       { label: 'mint a wallet signing confirmation token', method: 'POST', path: '/api/wallet/sign/prepare', body: { action: 'decision_receipt', summary: 'approve my own spend' } },

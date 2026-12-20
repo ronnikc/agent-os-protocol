@@ -7,6 +7,19 @@ All notable changes to **Agent OS Protocol** are documented here. The format fol
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project aims to follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Job Trials (`v5.5.0` / Sprint `37.4.5` — PRs 1–2):**
+  - Canonical versioned `JobDefinitionContract` (`schemaVersion: '1.0'`), deterministic comparators (`supplier-quote-comparison`, `release-readiness-snapshot`), eligibility-first `runEvalReplayMatrix`, fail-closed `proposeEvidenceRoutingUpdate`, honest `eval-replay-cli.ts` (`--mock` vs `--replay-dir`, `agent-os eval trial`).
+  - Shared `job-trials-service.ts`, hardened real-Panel `/api/job-trials/*` routes (loopback + hosted `403` before `parseBody()` + workspace pinning + paired-operator consent), Workbench **Test this job** UI (`apps/workbench-ui/src/views/JobTrials.tsx`), isolated scratch measured trials with live Feast policy enforcement, `saveRegressionCase`, strictly scoped production-rescue distillation evidence source, and `verify-phase37-job-trials-panel.ts`.
+- **CI:** Added `macos-port-check` job (`runs-on: macos-latest`) running `verify-phase37-forge-managed-server` against real macOS listeners.
+- **Benchmarks:** Measured and recorded Windows reference host (`win32/x64 10.0.26300`, Ryzen 5 5600H, Node.js `v24.14.0`) 200-iteration Take Over results (with-race & `--no-race`) in `docs/benchmarks.md`.
+
+### Security
+- **Operator-gated Workbench elevated `permissionMode` & Forge candidate import:** `POST /api/workbench/threads` (when `permissionMode !== 'supervised'`) and `POST /api/forge/imports` now enforce `refuseWithoutOperator` (`403 CONTROLLER_OPERATOR_TOKEN_REQUIRED`); `agent-os forge import` forwards `AGENT_OS_OPERATOR_SESSION` when explicitly set.
+- **Fail-closed non-root Forge `rlimits` verifier:** `packages/forge/worker/forge_worker.py` now refuses `AGENT_OS_FORGE_CODE_VERIFIER_SANDBOX=rlimits` under non-root users unless `AGENT_OS_FORGE_ALLOW_UNSAFE_NONROOT_RLIMITS=1` is explicitly set (directing users to default `bwrap` or root).
+
 ## [5.4.0] — 2026-12-20
 
 Minor Release (Phase 37 / Sprint `37.4.0` / `AO-37D`): **Hybrid Frontier+Local "Agent Feast" routing on the Panel and the Swarm lobby Task DAG, xAI / Grok provider support, local DPO/ORPO/GRPO Forge training with Panel-managed model servers, an OS-sandboxed terminal and paired-operator factor for the isolation controllers, opt-in CDP / native-OS / Docker / NOCA drivers, the Agentic Watercooler with live ACL revocation and per-turn recall, verified teacher-student distillation, Defensive Red/Blue sweeps, formal GRPO invariant rewards, the `SwarmFeast` Workbench UI, and the `141 × 141 × 31` catalog**, plus the fixes from the independent `v5.1.0`–`v5.3.0` release review (release orchestration, Workbench thread modes and publication recovery, Forge candidate import and GRPO rewards, Live Viewport capabilities and the Take Over benchmark) (`#682`, `#683`, `#684`, `#685`, `#686`).

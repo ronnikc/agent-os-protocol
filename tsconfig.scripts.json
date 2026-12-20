@@ -154,6 +154,8 @@
     "agent-os/scripts/verify-phase37-controller-drivers.ts",
     "agent-os/scripts/verify-phase37-controller-capabilities.ts",
     "agent-os/scripts/verify-phase37-job-trials-replay.ts",
+    "agent-os/scripts/job-trials-service.ts",
+    "agent-os/scripts/verify-phase37-job-trials-panel.ts",
     "examples/verifiable-approvals/**/*.ts"
   ]
 }

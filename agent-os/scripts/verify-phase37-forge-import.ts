@@ -920,11 +920,15 @@ async function realPanel(scratch: string, model: Emulator): Promise<void> {
   child.stdout?.on('data', (c: Buffer) => {
     panelOut += c.toString('utf8');
   });
-  const cliEnv = { ...env, AGENT_OS_PANEL_URL: `http://127.0.0.1:${port}` };
+  const cliEnv = () => ({
+    ...env,
+    AGENT_OS_PANEL_URL: `http://127.0.0.1:${port}`,
+    ...(defaultHeaders['X-Agent-OS-Operator-Session'] ? { AGENT_OS_OPERATOR_SESSION: defaultHeaders['X-Agent-OS-Operator-Session'] } : {}),
+  });
   // Asynchronous on purpose: the scripted model the Panel calls lives in this process's event loop.
   const cli = (args: string[]): Promise<{ status: number | null; stdout: string; stderr: string }> =>
     new Promise((resolveRun) => {
-      const proc = spawn(process.execPath, [join(REPO_ROOT, 'bin', 'agent-os.mjs'), 'forge', ...args], { cwd: ws, env: cliEnv, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+      const proc = spawn(process.execPath, [join(REPO_ROOT, 'bin', 'agent-os.mjs'), 'forge', ...args], { cwd: ws, env: cliEnv(), windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
       let stdout = '';
       let stderr = '';
       proc.stdout.on('data', (c: Buffer) => (stdout += c.toString('utf8')));
@@ -953,6 +957,9 @@ async function realPanel(scratch: string, model: Emulator): Promise<void> {
       const otherWs = await api(port, 'POST', '/api/forge/imports', { adapterDir: join(scratch, 'x'), datasetId: 'ds_x', baseModel: BASE_MODEL, workspaceDir: join(scratch, 'elsewhere') });
       assert.ok(otherWs.status >= 400 && otherWs.status < 500, otherWs.text);
       assert.equal((await api(port, 'GET', '/api/forge/imports/imp_000000000000000000000000')).status, 404);
+      const unpairedImport = await api(port, 'POST', '/api/forge/imports', { adapterDir: join(scratch, 'x'), datasetId: 'ds_x', baseModel: BASE_MODEL });
+      assert.equal(unpairedImport.status, 403, unpairedImport.text);
+      assert.equal(unpairedImport.json.code, 'CONTROLLER_OPERATOR_TOKEN_REQUIRED');
       const list = await api(port, 'GET', '/api/forge/imports');
       assert.equal(list.status, 200, list.text);
       assert.equal(list.json.total, 0);
