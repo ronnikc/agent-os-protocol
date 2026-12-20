@@ -79,3 +79,7 @@ Thumbs.db
 .vscode/
 .idea/
 *.swp
+
+# Rust SDK bridge: a library crate, so its lockfile and build output stay local
+sdks/rust/agent-os-bridge/Cargo.lock
+sdks/rust/agent-os-bridge/target/
