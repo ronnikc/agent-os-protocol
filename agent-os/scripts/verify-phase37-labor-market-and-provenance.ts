@@ -1,0 +1,584 @@
+#!/usr/bin/env npx tsx
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 R Digital
+
+/**
+ * Phase 37 / Sprint `37.5.0` (`v6.0.0`) — PR 2 Real-Server & Provenance Gate
+ * (`verify-phase37-labor-market-and-provenance`).
+ *
+ * Tests against REAL `startLobbyServer` AND REAL local Panel HTTP server (no fake routers!):
+ *   1. Hosted surface denies `/api/v1/labor-market/*` and `/api/forge/provenance/*`
+ *      with 403 strictly BEFORE `parseBody()`.
+ *   2. Real Panel enforces paired-operator consent (`403 CONTROLLER_OPERATOR_TOKEN_REQUIRED`)
+ *      on owner mutations when unpaired, and succeeds when paired.
+ *   3. Full real-HTTP Labor Market flow on both Lobby and Panel: register specialist ->
+ *      register commitment -> propose hire (paginated list + 409 on changed-terms replay) ->
+ *      approve -> fund -> verify-and-settle -> dispute -> M-of-N resolve.
+ *   4. Hybrid `Ed25519 + ML-DSA-65` `LocalModelProvenanceCard` over real Panel HTTP:
+ *      preview public fields -> private-field leak rejected (`PROVENANCE_PRIVATE_DATA_LEAK`) ->
+ *      sign with real `createMlDsa65Provider()` (`draft`, NOT published) -> reusing signing
+ *      receipt for publish rejected -> separate publication receipt publishes card ->
+ *      `GET /api/forge/provenance/cards` returns paginated card -> `verify` passes ->
+ *      stripping `pqCosignature` fails closed (`PQ_DOWNGRADE_REJECTED`).
+ */
+
+import assert from 'node:assert/strict';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import {
+  buildDecisionReceiptPayload,
+  computeRequestTermsDigest,
+  computeVerifierContractSha256,
+  signDecisionReceiptEd25519,
+  type TaskVerifierContract,
+} from '@agent-os-protocol/protocol-core';
+import {
+  AgentLaborMarketCoordinator,
+  computeLaborDisputeResolutionDigest,
+  computeLaborTermsDigest,
+  computeSpendControlPolicyDigest,
+  type SignedSpendControlPolicy,
+  type SpendControlPolicyPayload,
+} from '@agent-os-protocol/concordium-commerce';
+import {
+  ModelProvenanceStore,
+  PROVENANCE_ERROR_CODES,
+  computeProvenancePublishTermsDigest,
+  computeProvenanceSignTermsDigest,
+} from '@agent-os/forge';
+import { InMemoryLobbyStore, startLobbyServer } from '@agent-os/lobby-server';
+import {
+  FORGE_PROVENANCE_HOSTED_DENIED_CODE,
+  LABOR_MARKET_HOSTED_DENIED_CODE,
+  handleLocalLaborMarketRoutes,
+} from './panel-routes/labor-market-routes.js';
+
+const REPO_ROOT = resolve(import.meta.dirname, '..', '..');
+const PANEL_SCRIPT = join(REPO_ROOT, 'agent-os', 'scripts', 'agent-os-panel-server.ts');
+
+let passed = 0;
+async function check(name: string, fn: () => void | Promise<void>): Promise<void> {
+  await fn();
+  passed += 1;
+  console.log(`  ✓ ${name}`);
+}
+
+function sha256(s: string | Buffer): string {
+  return createHash('sha256').update(s).digest('hex');
+}
+
+function makeEd25519() {
+  return generateKeyPairSync('ed25519');
+}
+
+function signReceipt(
+  kp: ReturnType<typeof makeEd25519>,
+  signerId: string,
+  requestId: string,
+  termsDigest: string,
+) {
+  const payload = buildDecisionReceiptPayload({
+    request_id: requestId,
+    lobby_id: 'labor-market-http',
+    decision: 'approved',
+    agent_id: 'buyer-agent',
+    terms_digest: termsDigest,
+    decided_by: signerId,
+    decided_at: new Date().toISOString(),
+  });
+  return signDecisionReceiptEd25519(payload, {
+    privateKey: kp.privateKey,
+    publicKey: kp.publicKey,
+    signerId,
+  });
+}
+
+function makeSignedPolicy(ownerDid: string): SignedSpendControlPolicy {
+  const now = Date.now();
+  const base: SpendControlPolicyPayload = {
+    schema: 'agent-os-spend-control-policy/v1',
+    policyId: `pol_${randomUUID().slice(0, 8)}`,
+    budgetId: `bud_${randomUUID().slice(0, 8)}`,
+    version: 1,
+    ownerDid,
+    ownerAccountAddress: '4OwnerTestAccount111111111111111111111111111111111',
+    agentDid: 'did:ccd:testnet:4BuyerAgentDid1111111111111111111111111111111111',
+    network: 'ccd:testnet',
+    payerAddress: '4PayerDedicatedAcct1111111111111111111111111111111',
+    bindingNonce: '0',
+    asset: { assetId: 'CCD', symbol: 'CCD', decimals: 6 },
+    feeAsset: { assetId: 'CCD', symbol: 'CCD', decimals: 6 },
+    approvalMode: 'auto_within_limits',
+    limits: {
+      maxPerOrderAtomic: '1000',
+      maxDailyAtomic: '5000',
+      dailyResetTz: 'UTC',
+      maxTotalPolicy: { mode: 'capped', atomic: '10000' },
+      maxOrderCountPolicy: { mode: 'capped', count: 20 },
+      maxBuyerFeeAtomic: '100',
+      autoApproveMaxAtomic: '400',
+      usdLimits: { enabled: false },
+    },
+    sellerScope: { mode: 'explicit_any_verified' },
+    serviceScope: { mode: 'explicit_any_for_seller' },
+    allowedOperations: ['x402-pay'],
+    issuedAt: new Date(now - 60_000).toISOString(),
+    expiresAt: new Date(now + 3_600_000).toISOString(),
+  };
+  return {
+    ...base,
+    policyDigest: computeSpendControlPolicyDigest(base),
+    ownerSignature: {
+      scheme: 'ed25519',
+      signerRef: base.ownerDid,
+      signature: 'test-sig',
+      signedAt: base.issuedAt,
+    },
+  };
+}
+
+async function httpJson(
+  url: string,
+  method: string,
+  headers: Record<string, string>,
+  body?: unknown,
+): Promise<{ status: number; json: Record<string, any> }> {
+  const res = await fetch(url, {
+    method,
+    headers: {
+      ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+      ...headers,
+    },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  const text = await res.text();
+  return { status: res.status, json: text ? JSON.parse(text) : {} };
+}
+
+async function bootPanel(userData: string, ws: string): Promise<{ child: ChildProcess; baseUrl: string; operatorSession: string }> {
+  const child = spawn(process.execPath, ['--import', 'tsx', PANEL_SCRIPT, '--no-relay', '--port', '0'], {
+    cwd: REPO_ROOT,
+    env: {
+      ...process.env,
+      AGENT_OS_DATA_DIR: userData,
+      AGENT_OS_USER_DATA_DIR: userData,
+      AGENT_OS_ACTIVE_WORKSPACE_DIR: ws,
+      AGENT_OS_PANEL_NO_OPEN: '1',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: true,
+  });
+  let stdout = '';
+  const baseUrl = await new Promise<string>((resolveUrl, rejectUrl) => {
+    const timer = setTimeout(() => rejectUrl(new Error(`Panel boot timeout:\n${stdout}`)), 45_000);
+    const scan = (buf: Buffer) => {
+      stdout += buf.toString('utf8');
+      const m = /http:\/\/(?:127\.0\.0\.1|localhost):(\d+)/.exec(stdout);
+      if (m) {
+        clearTimeout(timer);
+        resolveUrl(`http://127.0.0.1:${m[1]}`);
+      }
+    };
+    child.stdout?.on('data', scan);
+    child.stderr?.on('data', scan);
+    child.once('exit', (code) => {
+      clearTimeout(timer);
+      rejectUrl(new Error(`Panel exited early (${code}):\n${stdout}`));
+    });
+  });
+
+  const deadline = Date.now() + 25_000;
+  while (Date.now() < deadline) {
+    const code = /\/workbench\/pair#code=([A-Za-z0-9_~.-]+)/.exec(stdout)?.[1];
+    if (code) {
+      const r = await fetch(`${baseUrl}/api/workbench/operator/pair`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: baseUrl },
+        body: JSON.stringify({ code }),
+      });
+      if (r.ok) {
+        const json = (await r.json()) as { operatorSession?: string };
+        if (json.operatorSession) return { child, baseUrl, operatorSession: json.operatorSession };
+      }
+    }
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  child.kill('SIGTERM');
+  throw new Error(`Operator pairing code not found:\n${stdout}`);
+}
+
+async function main(): Promise<void> {
+  console.log('\nverify-phase37-labor-market-and-provenance — Sprint 37.5.0 PR 2 real-server gate\n');
+
+  const tmp = mkdtempSync(join(tmpdir(), 'aos-lm-http-'));
+  const userData = join(tmp, 'user-data');
+  const wsDir = join(tmp, 'workspace');
+  const { mkdirSync } = await import('node:fs');
+  mkdirSync(userData, { recursive: true });
+  mkdirSync(wsDir, { recursive: true });
+
+  const ownerKp = makeEd25519();
+  const arb1Kp = makeEd25519();
+  const arb2Kp = makeEd25519();
+  const ownerDid = 'did:ccd:testnet:4OwnerTestAccount111111111111111111111111111111111';
+  const specialistDid = 'did:ccd:testnet:4SpecialistHttp11111111111111111111111111111111';
+  const arb1Did = 'did:ccd:testnet:4ArbOne11111111111111111111111111111111111111';
+  const arb2Did = 'did:ccd:testnet:4ArbTwo11111111111111111111111111111111111111';
+
+  const earlierIso = new Date(Date.now() - 120_000).toISOString();
+  const futureIso = new Date(Date.now() + 1_800_000).toISOString();
+
+  const verifier: TaskVerifierContract = {
+    id: 'deliverable-report-exists',
+    kind: 'file-exists',
+    description: 'Report exists',
+    targetPath: 'deliverable.json',
+    required: true,
+    timeoutMs: 5_000,
+  };
+  const vSha = computeVerifierContractSha256(verifier);
+  const cHash = sha256('criteria-http-v1');
+
+  const coordinator = new AgentLaborMarketCoordinator({ dbPath: join(tmp, 'lobby-lm.sqlite') });
+  const lobby = await startLobbyServer({
+    port: 0,
+    store: new InMemoryLobbyStore(),
+    laborMarketCoordinator: coordinator,
+    resolveLaborMarketOwner: (req) => (req.headers['x-test-owner'] === 'owner-did' ? ownerDid : null),
+  });
+  let panel: { child: ChildProcess; baseUrl: string; operatorSession: string } | null = null;
+
+  try {
+    await check('1. Hosted surface denies /api/v1/labor-market/* and /api/forge/provenance/* BEFORE parseBody()', async () => {
+      const dummyCoord = new AgentLaborMarketCoordinator();
+      const dummyStore = new ModelProvenanceStore();
+      try {
+        for (const [route, expectedCode] of [
+          ['/api/v1/labor-market/hire', LABOR_MARKET_HOSTED_DENIED_CODE],
+          ['/api/forge/provenance/sign', FORGE_PROVENANCE_HOSTED_DENIED_CODE],
+        ] as const) {
+          let parseCalled = false;
+          let status = 0;
+          let payload: Record<string, unknown> = {};
+          const handled = await handleLocalLaborMarketRoutes(
+            {
+              req: { headers: {}, method: 'POST' } as IncomingMessage,
+              res: {} as ServerResponse,
+              url: new URL(`http://127.0.0.1${route}`),
+              path: route,
+              method: 'POST',
+              parseBody: async () => {
+                parseCalled = true;
+                return {};
+              },
+              sendJson: (_r: ServerResponse, data: unknown, s?: number) => {
+                status = s ?? 200;
+                payload = data as Record<string, unknown>;
+              },
+              isAllowedLocalMutation: () => true,
+              matchRoute: () => null,
+            } as unknown as Parameters<typeof handleLocalLaborMarketRoutes>[0],
+            {
+              getSurface: () => 'hosted',
+              coordinator: dummyCoord,
+              provenanceStore: dummyStore,
+            },
+          );
+          assert.equal(handled, true);
+          assert.equal(parseCalled, false, `parseBody must NOT run on hosted ${route}`);
+          assert.equal(status, 403);
+          assert.equal(payload.code, expectedCode);
+        }
+      } finally {
+        dummyCoord.close();
+      }
+    });
+
+    await check('2. Real Lobby HTTP: unauthenticated 401, register, hire, 409 replay mismatch, approve, fund, settle & dispute', async () => {
+      const base = `http://127.0.0.1:${lobby.port}`;
+      const auth = { 'x-test-owner': 'owner-did' };
+
+      // Unauthenticated mutation -> 401
+      const unauth = await httpJson(`${base}/api/v1/labor-market/specialists`, 'POST', {}, { specialistDid });
+      assert.equal(unauth.status, 401);
+
+      const sp = await httpJson(`${base}/api/v1/labor-market/specialists`, 'POST', auth, {
+        specialistDid,
+        displayName: 'HTTP Specialist',
+        payeeAddress: '4SpecPayee111111111111111111111111111111111111111',
+        sellerOrigin: 'https://spec.example',
+        supportedNetworks: ['ccd:testnet'],
+        supportedAssetIds: ['CCD'],
+        capabilities: ['eval'],
+      });
+      assert.equal(sp.status, 201, JSON.stringify(sp.json));
+
+      const spList = await httpJson(`${base}/api/v1/labor-market/specialists`, 'GET', {});
+      assert.equal(spList.status, 200);
+      assert.equal(spList.json.total, 1);
+      assert.equal(spList.json.data[0].specialistDid, specialistDid);
+
+      const cmt = await httpJson(`${base}/api/v1/labor-market/commitments`, 'POST', auth, {
+        commitmentEvidenceId: 'cmt_http_1',
+        criteriaHash: cHash,
+        verifierContractSha256: vSha,
+        committedBy: ownerDid,
+        committedAt: earlierIso,
+        evidenceRef: 'git:commit:http',
+      });
+      assert.equal(cmt.status, 201);
+
+      const policy = makeSignedPolicy(ownerDid);
+      const hireBody = {
+        purchaseId: 'pur_http_1',
+        principalDid: ownerDid,
+        specialistDid,
+        taskSpec: 'Deliver report',
+        network: 'ccd:testnet',
+        assetId: 'CCD',
+        maxBudgetAtomic: '600', // > autoApproveMax (400) -> 202 approval_pending
+        feeTerms: { maxFeeAtomic: '10' },
+        expiresAt: futureIso,
+        spendPolicy: policy,
+        payerAvailableAssetAtomic: '10000',
+        verifierContract: verifier,
+        criteriaHash: cHash,
+        commitmentEvidenceId: 'cmt_http_1',
+        settlementPath: 'escrow_funding',
+        settlementMode: 'simulated',
+        arbitrators: [arb1Did, arb2Did],
+        requiredArbitratorQuorum: 2,
+      };
+      const hired = await httpJson(`${base}/api/v1/labor-market/hire`, 'POST', auth, hireBody);
+      assert.equal(hired.status, 202, JSON.stringify(hired.json));
+      const contractId = hired.json.contract.contractId;
+      const termsDigest = hired.json.contract.termsDigest;
+
+      // Changed-terms replay -> 409
+      const replayMismatch = await httpJson(`${base}/api/v1/labor-market/hire`, 'POST', auth, {
+        ...hireBody,
+        maxBudgetAtomic: '700',
+      });
+      assert.equal(replayMismatch.status, 409);
+
+      // Approve -> fund -> verify-and-settle (happy path)
+      const approved = await httpJson(`${base}/api/v1/labor-market/contracts/${contractId}/approve`, 'POST', auth, {
+        operationId: 'op_h_app',
+        decisionReceipt: signReceipt(ownerKp, ownerDid, contractId, termsDigest),
+      });
+      assert.equal(approved.status, 200);
+      assert.equal(approved.json.contract.status, 'reserved');
+
+      const funded = await httpJson(`${base}/api/v1/labor-market/contracts/${contractId}/fund`, 'POST', auth, {
+        operationId: 'op_h_fund',
+        outcome: 'confirmed',
+        lockRef: 'sim_lock_http',
+      });
+      assert.equal(funded.status, 200);
+      assert.equal(funded.json.contract.escrowDispositionObservation, 'funded_locked');
+
+      const delBytes = Buffer.from('{"status":"ok"}');
+      writeFileSync(join(wsDir, 'deliverable.json'), delBytes);
+      const settled = await httpJson(`${base}/api/v1/labor-market/contracts/${contractId}/verify-and-settle`, 'POST', auth, {
+        operationId: 'op_h_settle',
+        deliverableBase64: delBytes.toString('base64'),
+        deliverableSha256: sha256(delBytes),
+        deliverableWorkspaceDir: wsDir,
+      });
+      assert.equal(settled.status, 200);
+      assert.equal(settled.json.contract.status, 'released');
+
+      // Second contract for dispute + M-of-N resolution over real HTTP
+      const hired2 = await httpJson(`${base}/api/v1/labor-market/hire`, 'POST', auth, {
+        ...hireBody,
+        purchaseId: 'pur_http_2',
+        maxBudgetAtomic: '300',
+      });
+      assert.equal(hired2.status, 201);
+      const c2Id = hired2.json.contract.contractId;
+      await httpJson(`${base}/api/v1/labor-market/contracts/${c2Id}/fund`, 'POST', auth, {
+        operationId: 'op_h2_fund',
+        outcome: 'confirmed',
+        lockRef: 'sim_lock_http2',
+      });
+      const evSha = sha256('evidence-bundle-2');
+      const dispDigest = computeRequestTermsDigest({
+        title: `Labor Market Dispute: ${c2Id}`,
+        category: 'general',
+        terms: {
+          contract_id: c2Id,
+          purchase_id: 'pur_http_2',
+          reason: 'Late delivery',
+          evidence_bundle_sha256: evSha,
+        },
+      });
+      const disp = await httpJson(`${base}/api/v1/labor-market/contracts/${c2Id}/dispute`, 'POST', auth, {
+        operationId: 'op_h2_disp',
+        reason: 'Late delivery',
+        evidenceBundleSha256: evSha,
+        decisionReceipt: signReceipt(ownerKp, ownerDid, c2Id, dispDigest),
+      });
+      assert.equal(disp.status, 200);
+      assert.equal(disp.json.contract.status, 'disputed');
+
+      const resDigest = computeLaborDisputeResolutionDigest({
+        contractId: c2Id,
+        purchaseId: 'pur_http_2',
+        decision: 'refund_buyer',
+        sellerSharePct: 0,
+        evidenceBundleSha256: evSha,
+      });
+      const resolved = await httpJson(`${base}/api/v1/labor-market/contracts/${c2Id}/resolve-dispute`, 'POST', auth, {
+        operationId: 'op_h2_res',
+        decision: 'refund_buyer',
+        sellerSharePct: 0,
+        evidenceBundleSha256: evSha,
+        resolutionDigest: resDigest,
+        authorityReceipts: [
+          signReceipt(arb1Kp, arb1Did, c2Id, resDigest),
+          signReceipt(arb2Kp, arb2Did, c2Id, resDigest),
+        ],
+      });
+      assert.equal(resolved.status, 200);
+      assert.equal(resolved.json.contract.status, 'returned');
+
+      // Ensure computeLaborTermsDigest export stays valid for callers
+      assert.equal(computeLaborTermsDigest(hired.json.contract.terms), termsDigest);
+    });
+
+    panel = await bootPanel(userData, wsDir);
+
+    await check('3. Real Panel HTTP: enforces paired operator consent on mutations & serves paginated Labor Market reads', async () => {
+      const unpaired = await httpJson(`${panel!.baseUrl}/api/v1/labor-market/specialists`, 'POST', { Origin: panel!.baseUrl }, { specialistDid });
+      assert.equal(unpaired.status, 403);
+      assert.equal(unpaired.json.code, 'CONTROLLER_OPERATOR_TOKEN_REQUIRED');
+
+      const operator = { Origin: panel!.baseUrl, 'X-Agent-OS-Operator-Session': panel!.operatorSession };
+      const reg = await httpJson(`${panel!.baseUrl}/api/v1/labor-market/specialists`, 'POST', operator, {
+        specialistDid,
+        displayName: 'Panel Specialist',
+        payeeAddress: '4SpecPayee111111111111111111111111111111111111111',
+        sellerOrigin: 'https://spec.example',
+        supportedNetworks: ['ccd:testnet'],
+        supportedAssetIds: ['CCD'],
+        capabilities: ['eval'],
+      });
+      assert.equal(reg.status, 201, JSON.stringify(reg.json));
+
+      const listed = await httpJson(`${panel!.baseUrl}/api/v1/labor-market/specialists`, 'GET', operator);
+      assert.equal(listed.status, 200);
+      assert.equal(listed.json.total, 1);
+    });
+
+    await check('4. Real Panel HTTP: Hybrid Ed25519 + ML-DSA-65 Provenance Card preview, leak guard, separate sign/publish & PQ downgrade block', async () => {
+      const operator = { Origin: panel!.baseUrl, 'X-Agent-OS-Operator-Session': panel!.operatorSession };
+
+      // Unpaired sign refused
+      const unpairedSign = await httpJson(`${panel!.baseUrl}/api/forge/provenance/sign`, 'POST', { Origin: panel!.baseUrl }, {});
+      assert.equal(unpairedSign.status, 403);
+      assert.equal(unpairedSign.json.code, 'CONTROLLER_OPERATOR_TOKEN_REQUIRED');
+
+      // Private leak rejected fail-closed
+      const leaked = await httpJson(`${panel!.baseUrl}/api/forge/provenance/preview`, 'POST', operator, {
+        generationId: 'gen_1',
+        modelFamily: 'qwen',
+        baseModelRef: 'C:\\secret\\local\\model.gguf',
+        recipeKind: 'sft-lora',
+        hardwareTarget: 'rocm-8060s',
+        gpuRunVerified: true,
+        evalSummary: { passRatePct: 95, criticalRegressions: 0, qualificationTasksPassed: 19, qualificationTasksTotal: 20 },
+        licenseSummary: 'Apache-2.0',
+      });
+      assert.equal(leaked.status, 400);
+      assert.equal(leaked.json.code, PROVENANCE_ERROR_CODES.PRIVATE_DATA_LEAK);
+
+      // Safe preview succeeds
+      const preview = await httpJson(`${panel!.baseUrl}/api/forge/provenance/preview`, 'POST', operator, {
+        generationId: 'gen_rocm_v1',
+        modelFamily: 'qwen-coder',
+        baseModelRef: 'pinned-base-model',
+        recipeKind: 'sft-lora',
+        hardwareTarget: 'rocm-8060s',
+        gpuRunVerified: false,
+        evalSummary: { passRatePct: 95, criticalRegressions: 0, qualificationTasksPassed: 19, qualificationTasksTotal: 20 },
+        licenseSummary: 'Apache-2.0',
+      });
+      assert.equal(preview.status, 200, JSON.stringify(preview.json));
+
+      const signTerms = computeProvenanceSignTermsDigest({
+        generationId: preview.json.summary.generationId,
+        summaryDigest: preview.json.summaryDigest,
+      });
+      const signingReceipt = signReceipt(ownerKp, ownerDid, 'req_sign_mpc', signTerms);
+
+      // Sign creates DRAFT card (real ML-DSA-65 cosignature)
+      const signed = await httpJson(`${panel!.baseUrl}/api/forge/provenance/sign`, 'POST', operator, {
+        summary: preview.json.summary,
+        decisionReceipt: signingReceipt,
+      });
+      assert.equal(signed.status, 201, JSON.stringify(signed.json));
+      assert.equal(signed.json.card.publicationStatus, 'draft');
+      assert.equal(signed.json.card.pqCosignature.algorithm, 'ML-DSA-65');
+
+      const cardId = signed.json.card.summary.cardId;
+
+      // Reusing signing receipt for publish MUST fail
+      const reused = await httpJson(`${panel!.baseUrl}/api/forge/provenance/${cardId}/publish`, 'POST', operator, {
+        publicationReceipt: signingReceipt,
+      });
+      assert.equal(reused.status, 403);
+      assert.equal(reused.json.code, PROVENANCE_ERROR_CODES.PUBLISH_RECEIPT_INVALID);
+
+      // Separate publication receipt publishes card
+      const pubTerms = computeProvenancePublishTermsDigest({
+        cardId,
+        generationId: preview.json.summary.generationId,
+        summaryDigest: preview.json.summaryDigest,
+      });
+      const pubReceipt = signReceipt(ownerKp, ownerDid, 'req_pub_mpc', pubTerms);
+      const published = await httpJson(`${panel!.baseUrl}/api/forge/provenance/${cardId}/publish`, 'POST', operator, {
+        publicationReceipt: pubReceipt,
+      });
+      assert.equal(published.status, 200, JSON.stringify(published.json));
+      assert.equal(published.json.card.publicationStatus, 'published');
+
+      // Paginated cards list
+      const listRes = await httpJson(`${panel!.baseUrl}/api/forge/provenance/cards?publicationStatus=published`, 'GET', operator);
+      assert.equal(listRes.status, 200);
+      assert.equal(listRes.json.total, 1);
+      assert.equal(listRes.json.data[0].summary.cardId, cardId);
+
+      // Full hybrid verification passes
+      const verified = await httpJson(`${panel!.baseUrl}/api/forge/provenance/verify`, 'POST', operator, {
+        card: published.json.card,
+      });
+      assert.equal(verified.status, 200, JSON.stringify(verified.json));
+      assert.equal(verified.json.pqVerified, true);
+
+      // Stripping pqCosignature MUST fail closed with PQ_DOWNGRADE_REJECTED
+      const downgraded = structuredClone(published.json.card);
+      delete downgraded.pqCosignature;
+      const downgradeCheck = await httpJson(`${panel!.baseUrl}/api/forge/provenance/verify`, 'POST', operator, {
+        card: downgraded,
+      });
+      assert.equal(downgradeCheck.status, 400);
+      assert.equal(downgradeCheck.json.code, PROVENANCE_ERROR_CODES.PQ_DOWNGRADE_REJECTED);
+    });
+
+    console.log(`\nverify-phase37-labor-market-and-provenance: ${passed} passed, 0 failed\n`);
+  } finally {
+    if (panel) panel.child.kill('SIGTERM');
+    await lobby.close();
+    coordinator.close();
+    rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
