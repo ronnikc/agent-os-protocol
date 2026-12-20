@@ -249,6 +249,22 @@ async function main() {
       assert.ok(existsSync(join(sidecarUserData, 'workspaces.json')), 'workspaces.json written to USER_DATA_DIR');
     });
 
+    await check('Sprint 37.4.0 R4-E: compiled desktop sidecar exports a GRPO notebook with the bundled worker verifier block', async () => {
+      assert.ok(existsSync(join(REPO_ROOT, 'dist', 'sidecar', 'forge-worker', 'forge_worker.py')), 'sidecar build copies the Forge worker');
+      const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${sessionToken}`, Origin: 'tauri://localhost' };
+      const exportRes = await fetch(`${baseUrl}/api/forge/notebook`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ target: 'colab', baseModel: 'Qwen/Qwen3-0.6B', recipe: 'grpo-lora' }),
+      });
+      const exported = await exportRes.json() as { ok?: boolean; code?: string; error?: string; downloadPath?: string };
+      assert.equal(exportRes.status, 201, `GRPO export from the bundled sidecar: ${JSON.stringify(exported)}`);
+      const nbRes = await fetch(`${baseUrl}${exported.downloadPath}`, { headers });
+      assert.equal(nbRes.status, 200);
+      const nb = await nbRes.text();
+      assert.ok(nb.includes('def verify_exact_answer') && nb.includes('forge-portable-verifiers'), 'notebook embeds the worker verifier block');
+    });
+
     await check('Desktop sidecar exits cleanly when parent stdin closes (--watch-parent)', async () => {
       const exitCode = await new Promise<number | null>((resolveExit) => {
         const timer = setTimeout(() => {
