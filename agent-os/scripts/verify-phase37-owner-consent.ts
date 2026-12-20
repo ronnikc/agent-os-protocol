@@ -19,15 +19,22 @@
  *   3. the deliberately open (narrowing or agent-facing) routes are not gated: escalate, local-outcome,
  *      provider-terms revoke, capture off, grant revoke without data withdrawal, FinOps evaluate,
  *      spend-ticket reject, Feast/Forge reads;
- *   4. the paired operator (one-time code → session header) performs the same chain successfully.
+ *   4. the paired operator (one-time code → session header) performs the same chain successfully;
+ *   5. the Forge CLI (`agent-os forge`, a terminal tool with no operator session) refuses the same
+ *      owner-consent actions (`grant issue`, `dataset permit`, `capture enable`, `grant revoke
+ *      --withdraw-data`) before touching state, while its narrowing commands still work.
  */
 
 import { OPERATOR_GATED_WALLET_ROUTES } from './panel-routes/wallet-vault-routes.js';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { bootControllerPanel, type ControllerPanel, type PanelResponse } from './controller-test-harness.js';
+import { ForgeService } from './forge-service.js';
+
+const REPO_ROOT = resolve(import.meta.dirname, '..', '..');
 
 const OPERATOR_CODE = 'CONTROLLER_OPERATOR_TOKEN_REQUIRED';
 
@@ -258,6 +265,64 @@ async function main(): Promise<void> {
       }
       const unlocked = await pairedRequest(p, { label: 'unlock', method: 'POST', path: '/api/wallet/unlock', body: { passphrase: 'operator passphrase 1!' } });
       assert.equal(unlocked.status, 200, `the paired operator unlocks: ${unlocked.text.slice(0, 200)}`);
+    });
+
+    await check('Forge CLI refuses owner-consent actions (no terminal operator path) and keeps narrowing commands', async () => {
+      // The documented entry point, against its own user-data dir: nothing the Panel holds in memory.
+      const cliUserData = join(tmp, 'ud-cli');
+      const forgeCli = (args: string[]): { status: number | null; json: Record<string, unknown>; stderr: string } => {
+        const r = spawnSync(process.execPath, [join(REPO_ROOT, 'bin', 'agent-os.mjs'), 'forge', ...args, '--workspace', ws, '--json'], {
+          cwd: tmp,
+          encoding: 'utf8',
+          env: { ...process.env, AGENT_OS_USER_DATA_DIR: cliUserData, AGENT_OS_PANEL_PORT: String(p.port) },
+          timeout: 60_000,
+        });
+        let json: Record<string, unknown> = {};
+        try {
+          json = JSON.parse(r.stdout) as Record<string, unknown>;
+        } catch {
+          // asserted below
+        }
+        return { status: r.status, json, stderr: r.stderr };
+      };
+      const refusals: Array<[string, string[]]> = [
+        ['grant issue', ['grant', 'issue', '--purpose', 'background-capture', '--sources', '*']],
+        ['capture enable', ['capture', 'enable']],
+        ['dataset permit', ['dataset', 'permit', 'ds_any', '--digest', 'f'.repeat(64), '--uses', 'local-training']],
+        ['grant revoke --withdraw-data', ['grant', 'revoke', 'grant_any', '--withdraw-data']],
+      ];
+      for (const [label, args] of refusals) {
+        const r = forgeCli(args);
+        assert.equal(r.status, 1, `forge ${label} must exit 1: ${JSON.stringify(r.json)} ${r.stderr.slice(0, 300)}`);
+        assert.equal(r.json.ok, false, `forge ${label}`);
+        assert.equal(r.json.code, OPERATOR_CODE, `forge ${label}: ${JSON.stringify(r.json)}`);
+        assert.match(String(r.json.error), /Forge Studio/, `forge ${label} points to Forge Studio`);
+        assert.ok(String(r.json.error).includes(`agent-os forge ${label}`), `forge ${label} names the command: ${String(r.json.error)}`);
+      }
+      // Refused before any state was written: no grant store, no capture state in the CLI's user data.
+      const forgeState = join(cliUserData, 'forge');
+      const written = existsSync(forgeState) ? readdirSync(forgeState, { recursive: true }).map(String) : [];
+      assert.ok(!written.some((f) => /permission|grant|capture/i.test(f)), `no consent state written by refused commands: ${written.join(', ')}`);
+      const grants = forgeCli(['grant', 'list']);
+      assert.equal(grants.status, 0, grants.stderr);
+      assert.deepEqual(grants.json.grants, [], 'no grant was issued from the terminal');
+      const status = forgeCli(['capture', 'status']);
+      assert.equal(status.status, 0, status.stderr);
+      assert.equal(status.json.enabled, false, 'capture stays off');
+
+      // Narrowing from the terminal: a grant issued through the service API (as the paired Panel would)
+      // can be revoked without withdrawing data, and capture can be turned off.
+      const svc = new ForgeService({ stateDir: forgeState, getTrustedSignerKeys: () => [] });
+      const grant = svc.issueGrant(ws, { purpose: 'background-capture', eligibleSources: ['*'], ownerPrincipal: 'workspace owner' });
+      svc.setCapture(ws, true, grant.grantId);
+      await svc.shutdown();
+      assert.equal(forgeCli(['capture', 'status']).json.enabled, true, 'capture enabled through the service API');
+      const off = forgeCli(['capture', 'disable']);
+      assert.equal(off.status, 0, `capture disable: ${JSON.stringify(off.json)} ${off.stderr.slice(0, 300)}`);
+      assert.equal(off.json.enabled, false);
+      const revoked = forgeCli(['grant', 'revoke', grant.grantId, '--reason', 'owner_revoked']);
+      assert.equal(revoked.status, 0, `grant revoke: ${JSON.stringify(revoked.json)} ${revoked.stderr.slice(0, 300)}`);
+      assert.ok((revoked.json.grant as { revokedAt?: string }).revokedAt, 'the grant is revoked');
     });
   } finally {
     await panel?.stop();

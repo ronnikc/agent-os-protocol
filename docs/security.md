@@ -305,12 +305,17 @@ invalid-JSON / body-too-large sentinels and the cross-origin guard run before it
   DecisionReceipt.
 - **Clients.** The legacy Panel's `fetchJson` / `postJson` and the Workbench send the header on
   relative same-origin requests only and turn a `403` into "open the pairing link". Terminal tools have
-  no operator session: `agent-os forge grant revoke --withdraw-data` points to Forge Studio.
+  no operator session, so the Forge CLI refuses the owner-consent actions itself, before reading or
+  writing any state (exit 1, `CONTROLLER_OPERATOR_TOKEN_REQUIRED`, pointing to Forge Studio):
+  `agent-os forge grant issue`, `dataset permit`, `capture enable` and `grant revoke --withdraw-data`.
+  Narrowing (`grant revoke` without withdrawal, `capture disable`) still works from the terminal.
 
 **Limitations.** This closes the HTTP and browser paths an agent can reach without file access (for
 example from a sandboxed command or a network-only tool). It does not protect against an unsandboxed
-process running as the same OS user, which can edit the Panel's state files, run `forge-cli dataset
-permit` / `grant issue` (they write the stores directly) or read the browser profile. A Workbench
+process running as the same OS user, which can write the Panel's state files directly (the Forge
+grant, capture and dataset stores under `<userData>/forge` and the workspace's `.agent-os/forge`, for
+example) or read the browser profile. The CLI no longer offers those writes, but file write access is
+enough to forge them. A Workbench
 thread's `permissionMode` at creation and Forge candidate import are loopback-guarded, not
 operator-gated.
 
