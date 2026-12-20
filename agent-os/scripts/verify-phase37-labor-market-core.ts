@@ -702,6 +702,7 @@ async function main(): Promise<void> {
           commitmentEvidenceId: 'cmt_ok',
           settlementPath: 'escrow_funding',
           settlementMode: 'verified_live',
+          verifyOwnerSignature: () => true, // Offline policy verifier fixture
         });
         await assert.rejects(
           () => lm.recordFundingObservation({ contractId: liveContract.contractId, operationId: 'op_sim', outcome: 'confirmed', lockRef: 'sim_fake' }),
@@ -791,7 +792,7 @@ async function main(): Promise<void> {
             return { outcome: 'confirmed', settlementRef: `0x${sha256(inp.operationId)}`, settledAt: nowIso };
           },
         };
-        const lmLive = new AgentLaborMarketCoordinator({ liveTransport: mockLive });
+        const lmLive = new AgentLaborMarketCoordinator({ liveTransport: mockLive, dbPath: join(tmp, 'adapter.sqlite') });
         try {
           await lmLive.registerSpecialist({
             specialistDid,
@@ -827,6 +828,7 @@ async function main(): Promise<void> {
             commitmentEvidenceId: 'cmt_live',
             settlementPath: 'escrow_funding',
             settlementMode: 'verified_live',
+            verifyOwnerSignature: () => true, // Offline policy verifier fixture
           });
           await lmLive.recordFundingObservation({ contractId: lc.contractId, operationId: 'op_lf', outcome: 'confirmed', lockRef: 'ccd_lock_99' });
           const lr = await lmLive.verifyAndSettle({ contractId: lc.contractId, operationId: 'op_lr', deliverableBytes: bytes, deliverableSha256: sha256(bytes), deliverableWorkspaceDir: wsDir });
@@ -1097,6 +1099,227 @@ async function main(): Promise<void> {
       } finally {
         lm.close();
       }
+    });
+
+    // Offline only. The adapter below records calls and never broadcasts.
+    const contractFixture = async (transport?: LiveSettlementTransportVerifier) => {
+      const dbPath = join(tmp, randomUUID() + '.sqlite');
+      const connect = () => new AgentLaborMarketCoordinator({ dbPath, liveTransport: transport });
+      const lm = connect();
+      const listing = {
+        specialistDid, displayName: 'Offline reviewer', payeeAddress: '4SpecialistPayee11111111111111111111111111111111111',
+        sellerOrigin: 'https://specialist.example', supportedNetworks: ['ccd:testnet'], supportedAssetIds: ['CCD'], capabilities: ['eval'],
+      };
+      await lm.registerSpecialist(listing);
+      const verifierContract = makeVerifier();
+      const commitment = {
+        commitmentEvidenceId: 'original', criteriaHash: sha256('frozen criteria'),
+        verifierContractSha256: computeVerifierContractSha256(verifierContract),
+        committedBy: principalDid, committedAt: earlierIso, evidenceRef: 'offline:fixture',
+      };
+      lm.registerCriteriaCommitment(commitment);
+      const proposal: Parameters<typeof lm.proposeHire>[0] = {
+        purchaseId: randomUUID(), principalDid, specialistDid, taskSpec: 'Verify report',
+        network: 'ccd:testnet', assetId: 'CCD', maxBudgetAtomic: '500', feeTerms: { maxFeeAtomic: '20' },
+        expiresAt: futureIso, spendPolicy: makeSignedPolicy(), payerAvailableAssetAtomic: 10_000n,
+        verifierContract, criteriaHash: commitment.criteriaHash, commitmentEvidenceId: commitment.commitmentEvidenceId,
+        settlementPath: 'escrow_funding', settlementMode: transport ? 'verified_live' : 'simulated',
+        ...(transport ? { verifyOwnerSignature: () => true } : {}),
+      };
+      const fund = (contractId: string) => lm.recordFundingObservation({
+        contractId, operationId: 'fund', outcome: 'confirmed', lockRef: transport ? 'offline_lock' : 'sim_lock_fixture',
+      });
+      const bytes = Buffer.from('{"total":125}');
+      writeFileSync(join(tmp, 'report.json'), bytes);
+      const verify = (contractId: string) => ({
+        contractId, operationId: 'verify', deliverableBytes: bytes,
+        deliverableSha256: sha256(bytes), deliverableWorkspaceDir: tmp,
+      });
+      return { lm, connect, listing, commitment, proposal, fund, verify };
+    };
+
+    await check('9. Prior USD holds count across connections even when the token cap has room', async () => {
+      const { lm, connect, proposal } = await contractFixture();
+      const peer = connect();
+      try {
+        const spendPolicy = makeSignedPolicy({ limits: {
+          ...proposal.spendPolicy.limits,
+          usdLimits: { enabled: true, maxDailyUsdMicros: '900', trustedRateSources: ['fixture'], maxRateAgeSec: 600 },
+        } });
+        const order = { ...proposal, spendPolicy, pinnedUsdRate: {
+          assetId: 'CCD', source: 'fixture', observedAt: nowIso, usdMicrosPerWholeUnit: '1000000',
+        } };
+        assert.equal(lm.proposeHire(order).status, 'reserved');
+        assert.equal(peer.proposeHire({ ...order, purchaseId: 'over' }).status, 'denied');
+        assert.equal(peer.proposeHire({ ...order, purchaseId: 'exact', maxBudgetAtomic: '400' }).status, 'reserved');
+      } finally { peer.close(); lm.close(); }
+    });
+
+    await check('10. Same-asset fees stay in committed usage after release', async () => {
+      const { lm, proposal, fund, verify } = await contractFixture();
+      try {
+        const spendPolicy = makeSignedPolicy({ limits: {
+          ...proposal.spendPolicy.limits, maxDailyAtomic: '1030', includeSameAssetFeeInCaps: true,
+        } });
+        const c = lm.proposeHire({ ...proposal, spendPolicy });
+        await fund(c.contractId);
+        assert.equal((await lm.verifyAndSettle(verify(c.contractId))).status, 'released');
+        assert.equal(lm.proposeHire({ ...proposal, spendPolicy, purchaseId: 'over' }).status, 'denied');
+      } finally { lm.close(); }
+    });
+
+    await check('11. A late commitment with an earlier timestamp cannot authorize release', async () => {
+      const { lm, proposal, commitment, fund, verify } = await contractFixture();
+      try {
+        const { contractId } = lm.proposeHire({ ...proposal, commitmentEvidenceId: 'late' });
+        await fund(contractId);
+        lm.registerCriteriaCommitment({ ...commitment, commitmentEvidenceId: 'late' });
+        const result = await lm.verifyAndSettle(verify(contractId));
+        assert.equal(result.criteriaTimingStatus, 'criteria_timing_unproven');
+        assert.equal(result.status, 'on_hold');
+        assert.deepEqual(lm.registerCriteriaCommitment({ ...commitment, committedAt: futureIso }), commitment);
+      } finally { lm.close(); }
+    });
+
+    await check('12. A successful file check on different bytes cannot release a delivery', async () => {
+      const { lm, proposal, fund, verify } = await contractFixture();
+      try {
+        const { contractId } = lm.proposeHire(proposal);
+        await fund(contractId);
+        writeFileSync(join(tmp, 'report.json'), '{"total":999}');
+        const result = await lm.verifyAndSettle(verify(contractId));
+        assert.equal(result.status, 'disputed');
+        assert.equal(result.artifactAvailabilityObservation, 'digest_mismatch');
+        assert.ok(result.disputeEvidenceBundle);
+        assert.equal(result.finalDisposition, undefined);
+      } finally { lm.close(); }
+    });
+
+    await check('13. Bytes without independent verification stay on hold and terminal releases stay immutable', async () => {
+      const { lm, proposal, fund, verify } = await contractFixture();
+      try {
+        const { contractId } = lm.proposeHire(proposal);
+        await fund(contractId);
+        const request = verify(contractId);
+        const held = await lm.verifyAndSettle({ ...request, operationId: 'bytes', deliverableWorkspaceDir: undefined });
+        assert.equal(held.status, 'on_hold');
+        const released = await lm.verifyAndSettle(request);
+        assert.equal(released.status, 'released');
+        assert.deepEqual(await lm.verifyAndSettle(request), lm.getContract(contractId));
+        await assert.rejects(lm.verifyAndSettle({ ...request, operationId: 'again' }));
+        await assert.rejects(lm.verifyAndSettle({ ...request, deliverableSha256: sha256('changed') }));
+        assert.throws(() => lm.applyX402RecoverySignal({ contractId, httpStatus: 503, errorCode: 'payment_unresolved' }));
+        assert.equal(lm.getContract(contractId)?.settlementRef, released.settlementRef);
+      } finally { lm.close(); }
+    });
+
+    await check('14. Unapproved hires and unresolved payments cannot return funds or open disputes', async () => {
+      const { lm, proposal, verify } = await contractFixture();
+      try {
+        for (const amount of ['9999', '700', '500']) {
+          const { contractId, status } = lm.proposeHire({ ...proposal, purchaseId: amount, maxBudgetAtomic: amount });
+          assert.throws(() => lm.requestReturnOrRefund({ contractId, operationId: 'return' }));
+          if (status !== 'reserved') await assert.rejects(lm.verifyAndSettle(verify(contractId)));
+          assert.equal(lm.getContract(contractId)?.status, status);
+        }
+      } finally { lm.close(); }
+    });
+
+    await check('15. Immediate payments never invoke a second escrow disposition (offline adapter)', async () => {
+      let calls = 0;
+      const { lm, proposal, fund, verify } = await contractFixture({
+        async verifyFinalizedFunding() { return { outcome: 'confirmed', txHash: 'offline_tx', finalizedAt: nowIso }; },
+        async executeFinalDisposition() { calls++; throw Error('Unexpected escrow action'); },
+      });
+      try {
+        const { contractId } = lm.proposeHire({ ...proposal, settlementPath: 'immediate_x402' });
+        await fund(contractId);
+        const result = await lm.verifyAndSettle(verify(contractId));
+        assert.equal(result.buyerAcceptanceObservation, 'accepted');
+        assert.equal(result.escrowDispositionObservation, 'not_applicable');
+        assert.equal(result.settlementRef, 'offline_tx');
+        assert.equal(calls, 0);
+      } finally { lm.close(); }
+    });
+
+    await check('16. Two workers, lost response and restart use one dispatch and lookup only (offline adapter)', async () => {
+      let calls = 0;
+      let lookups = 0;
+      const { lm, proposal, fund, verify, connect } = await contractFixture({
+        async verifyFinalizedFunding() { return { outcome: 'confirmed', txHash: 'offline_tx', finalizedAt: nowIso }; },
+        async executeFinalDisposition() { calls++; throw Error('lost response'); },
+        async lookupFinalDisposition(input) {
+          lookups++;
+          assert.equal(input.operationId, 'verify');
+          return { outcome: 'confirmed', settlementRef: 'offline_final', settledAt: nowIso };
+        },
+      });
+      const peer = connect();
+      const { contractId } = lm.proposeHire(proposal);
+      await fund(contractId);
+      const request = verify(contractId);
+      try {
+        await Promise.allSettled([
+          lm.verifyAndSettle(request), peer.verifyAndSettle({ ...request, operationId: 'second' }),
+        ]);
+        assert.equal(calls, 1);
+        assert.throws(() => peer.requestReturnOrRefund({ contractId, operationId: 'return' }));
+        assert.equal(peer.getContract(contractId)?.finalDisposition, undefined);
+      } finally { lm.close(); peer.close(); }
+      const restarted = connect();
+      try {
+        const result = await restarted.reconcileDisposition(contractId);
+        assert.equal(result.status, 'released');
+        assert.equal(result.settlementRef, 'offline_final');
+        assert.equal((await restarted.verifyAndSettle(request)).settlementRef, 'offline_final');
+        assert.equal(calls, 1);
+        assert.equal(lookups, 1);
+      } finally { restarted.close(); }
+    });
+
+    await check('17. Funding retains the approved beneficiary across relisting, and refuses synthetic live returns', async () => {
+      let beneficiary = '';
+      const { lm, proposal, listing, fund } = await contractFixture({
+        async verifyFinalizedFunding(input) {
+          beneficiary = input.beneficiary;
+          return { outcome: 'confirmed', txHash: 'offline_pinned', finalizedAt: nowIso };
+        },
+        async executeFinalDisposition() { throw Error('Unexpected disposition'); },
+      });
+      try {
+        assert.throws(() => lm.proposeHire({ ...proposal, verifyOwnerSignature: undefined }));
+        const { contractId } = lm.proposeHire(proposal);
+        await lm.registerSpecialist({ ...listing, payeeAddress: '4ChangedPayee111111111111111111111111111111111111' });
+        assert.throws(() => lm.proposeHire(proposal), new RegExp(LABOR_MARKET_ERROR_CODES.PURCHASE_TERMS_MISMATCH));
+        await fund(contractId);
+        assert.equal(beneficiary, listing.payeeAddress);
+        assert.throws(() => lm.requestReturnOrRefund({ contractId, operationId: 'return' }));
+        assert.equal(lm.getContract(contractId)?.status, 'funded');
+      } finally { lm.close(); }
+    });
+
+    await check('18. Sibling fee grants and dispute evidence remain bound', async () => {
+      const { lm, proposal, fund, verify } = await contractFixture();
+      try {
+        const { contractId } = lm.proposeHire({ ...proposal, arbitrators: [arb1Did], requiredArbitratorQuorum: 1 });
+        const child = { ...proposal, purchaseId: 'first-child', parentContractId: contractId, maxBudgetAtomic: '100' };
+        assert.equal(lm.proposeHire(child).status, 'reserved');
+        assert.throws(() => lm.proposeHire({ ...child, purchaseId: 'second-child' }),
+          new RegExp(LABOR_MARKET_ERROR_CODES.DELEGATION_ATTENUATION_VIOLATION));
+        await fund(contractId);
+        const result = await lm.verifyAndSettle({ ...verify(contractId), deliverableSha256: sha256('different') });
+        assert.equal(result.status, 'disputed');
+        const alternate = {
+          contractId, purchaseId: proposal.purchaseId, decision: 'refund_buyer' as const,
+          sellerSharePct: 0, evidenceBundleSha256: sha256('unrelated'),
+        };
+        const resolutionDigest = computeLaborDisputeResolutionDigest(alternate);
+        await assert.rejects(lm.resolveDispute({
+          ...alternate, operationId: 'resolve', resolutionDigest, trustedArbitratorKeys: [arb1Kp.publicKey],
+          authorityReceipts: [signReceipt(arb1Kp, arb1Did, contractId, resolutionDigest)],
+        }), new RegExp(LABOR_MARKET_ERROR_CODES.RESOLUTION_DIGEST_MISMATCH));
+        assert.equal(lm.getContract(contractId)?.status, 'disputed');
+      } finally { lm.close(); }
     });
 
     console.log(`\nverify-phase37-labor-market-core: ${passed} passed, 0 failed\n`);

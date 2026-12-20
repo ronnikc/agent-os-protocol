@@ -261,6 +261,9 @@ export interface LaborContractTerms {
   maxBudgetAtomic: string;
   maxFeeAtomic: string;
   expiresAt: string;
+  payeeAddress?: string;
+  sellerOrigin?: string;
+  serviceSlug?: string;
   spendPolicyId: string;
   spendPolicyVersion: number;
   spendPolicyDigest: string;
@@ -321,6 +324,16 @@ export interface LaborContractRecord {
   terms: LaborContractTerms;
   termsDigest: string;
   verifierContract: TaskVerifierContract;
+  computedUsdMicros?: string;
+  commitmentAtProposalSha256?: string;
+  disputeEvidenceSha256?: string;
+  pendingDisposition?: {
+    operationId: string;
+    kind: 'verify_and_release' | 'resolve_dispute';
+    fingerprint: string;
+    disposition: NonNullable<LaborContractRecord['finalDisposition']>;
+    sellerSharePct: number;
+  };
   spendDecisionCode?: string;
   spendDecisionReason?: string;
   delegationDepth: number;
@@ -370,6 +383,8 @@ export interface LiveSettlementTransportVerifier {
     finalizedAt?: string;
     reason?: string;
   }>;
+  /** Read-only reconciliation by the original operation identity. Never broadcast here. */
+  lookupFinalDisposition?: LiveSettlementTransportVerifier['executeFinalDisposition'];
   executeFinalDisposition(input: {
     contractId: string;
     purchaseId: string;
@@ -609,6 +624,10 @@ export class AgentLaborMarketCoordinator {
 
   constructor(options: AgentLaborMarketCoordinatorOptions = {}) {
     this.db = openLaborMarketDb(options.dbPath ?? ':memory:');
+    if (options.liveTransport && (!options.dbPath?.trim() || options.dbPath === ':memory:')) {
+      this.db.close();
+      throw new LaborMarketError(LABOR_MARKET_ERROR_CODES.INVALID_INPUT, 'A transport requires a durable database.');
+    }
     this.liveTransport = options.liveTransport;
     this.defaultTrustedApproverKeys = options.defaultTrustedApproverKeys ?? [];
     this.initSchema();
@@ -698,10 +717,7 @@ export class AgentLaborMarketCoordinator {
   }
 
   private saveContract(record: LaborContractRecord): void {
-    const existing = this.db
-      .prepare('SELECT day_key FROM lm_contracts WHERE contract_id = ?')
-      .get(record.contractId);
-    const dayKey = existing ? String(existing.day_key) : utcDayKey(record.createdAt);
+    const dayKey = utcDayKey(record.settledAt ?? record.createdAt);
     this.db
       .prepare(
         `INSERT INTO lm_contracts (
@@ -711,6 +727,7 @@ export class AgentLaborMarketCoordinator {
          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(contract_id) DO UPDATE SET
            status = excluded.status,
+           day_key = excluded.day_key,
            payload_json = excluded.payload_json,
            updated_at = excluded.updated_at`,
       )
@@ -734,6 +751,7 @@ export class AgentLaborMarketCoordinator {
   }
 
   private getOperation(contractId: string, operationId: string): { kind: string; fingerprint: string; result: LaborContractRecord } | null {
+    if (!operationId?.trim()) throw new LaborMarketError(LABOR_MARKET_ERROR_CODES.INVALID_INPUT, 'operationId is required.');
     const row = this.db
       .prepare('SELECT kind, fingerprint, result_json FROM lm_operations WHERE contract_id = ? AND operation_id = ?')
       .get(contractId, operationId);
@@ -753,8 +771,22 @@ export class AgentLaborMarketCoordinator {
       .run(contractId, operationId, kind, fingerprint, JSON.stringify(result), nowIso);
   }
 
+  private assertUnchanged(snapshot: LaborContractRecord): LaborContractRecord {
+    const current = this.readContract(snapshot.contractId);
+    if (!current || JSON.stringify(current) !== JSON.stringify(snapshot)) {
+      throw new LaborMarketError(LABOR_MARKET_ERROR_CODES.INVALID_STATE, 'Contract changed. Read the current state before retrying.');
+    }
+    return current;
+  }
+
+  private assertActive(record: LaborContractRecord): void {
+    if (record.pendingDisposition || !ACTIVE_HOLD_STATUSES.has(record.status) || record.status === 'approval_pending' || record.status === 'disputed') {
+      throw new LaborMarketError(LABOR_MARKET_ERROR_CODES.INVALID_STATE, 'This action requires an authorized, open contract without a pending disposition.');
+    }
+  }
+
   private assertNotFinalizedConflict(record: LaborContractRecord, desired: 'released' | 'returned' | 'settled_by_arbitration'): void {
-    if (FINALIZED_DISPOSITIONS.has(record.status) && record.finalDisposition !== desired) {
+    if (FINALIZED_DISPOSITIONS.has(record.status) || record.finalDisposition) {
       throw new LaborMarketError(
         LABOR_MARKET_ERROR_CODES.DISPOSITION_ALREADY_FINALIZED,
         `Contract "${record.contractId}" already finalized with disposition "${record.finalDisposition}"; cannot apply "${desired}".`,
@@ -894,6 +926,9 @@ export class AgentLaborMarketCoordinator {
         'commitmentEvidenceId, 64-hex criteriaHash, and 64-hex verifierContractSha256 are required.',
       );
     }
+    if (!input.committedBy?.trim() || !input.evidenceRef?.trim() || !Number.isFinite(Date.parse(input.committedAt))) {
+      throw new LaborMarketError(LABOR_MARKET_ERROR_CODES.INVALID_INPUT, 'Commitment author, time and evidence reference are required.');
+    }
     const record: CriteriaCommitmentRecord = {
       commitmentEvidenceId: id,
       criteriaHash,
@@ -934,7 +969,7 @@ export class AgentLaborMarketCoordinator {
           record.evidenceRef,
         );
     });
-    return record;
+    return this.getCriteriaCommitment(id)!;
   }
 
   getCriteriaCommitment(commitmentEvidenceId: string): CriteriaCommitmentRecord | null {
@@ -973,6 +1008,18 @@ export class AgentLaborMarketCoordinator {
       );
     }
 
+    if (!input.spendPolicy?.feeAsset || !input.spendPolicy.limits || typeof input.feeTerms?.maxFeeAtomic !== 'string' || !input.feeTerms.maxFeeAtomic.trim() ||
+        !input.network?.trim() || !input.assetId?.trim() || !input.verifierContract?.id || !input.commitmentEvidenceId?.trim() ||
+        !['simulated', 'verified_live'].includes(input.settlementMode) ||
+        !['immediate_x402', 'escrow_funding'].includes(input.settlementPath) ||
+        !Number.isFinite(nowMs) || !Number.isFinite(Date.parse(input.expiresAt)) ||
+        ![input.spendPolicy.agentDid, input.spendPolicy.ownerDid].includes(input.principalDid.trim())) {
+      throw new LaborMarketError(LABOR_MARKET_ERROR_CODES.INVALID_INPUT, 'A complete policy, matching principal, verifier and explicit settlement terms are required.');
+    }
+    if (input.settlementMode === 'verified_live' && typeof input.verifyOwnerSignature !== 'function') {
+      throw new LaborMarketError(LABOR_MARKET_ERROR_CODES.INVALID_INPUT, 'Verified settlement requires an owner policy verifier.');
+    }
+
     const verifierContractSha256 = computeVerifierContractSha256(input.verifierContract);
     if (
       input.verifierContractSha256 &&
@@ -993,6 +1040,11 @@ export class AgentLaborMarketCoordinator {
     }
 
     const arbitrators = [...new Set((input.arbitrators ?? []).map((a) => a.trim()).filter(Boolean))];
+    if (input.requiredArbitratorQuorum !== undefined &&
+        (!Number.isSafeInteger(input.requiredArbitratorQuorum) || input.requiredArbitratorQuorum < 1 ||
+          input.requiredArbitratorQuorum > arbitrators.length)) {
+      throw new LaborMarketError(LABOR_MARKET_ERROR_CODES.INVALID_INPUT, 'Arbitration requires an attainable quorum.');
+    }
     const requiredArbitratorQuorum = Math.max(
       1,
       Math.floor(input.requiredArbitratorQuorum ?? Math.min(2, Math.max(1, arbitrators.length))),
@@ -1009,6 +1061,9 @@ export class AgentLaborMarketCoordinator {
       maxBudgetAtomic: maxBudgetAtomic.toString(),
       maxFeeAtomic: maxFeeAtomic.toString(),
       expiresAt: input.expiresAt,
+      payeeAddress: specialist.payeeAddress,
+      sellerOrigin: specialist.sellerOrigin,
+      serviceSlug: specialist.serviceSlug,
       spendPolicyId: input.spendPolicy.policyId,
       spendPolicyVersion: input.spendPolicy.version,
       spendPolicyDigest: input.spendPolicy.policyDigest,
@@ -1058,10 +1113,12 @@ export class AgentLaborMarketCoordinator {
             `Parent contract "${input.parentContractId}" not found.`,
           );
         }
-        if (parent.terms.network !== terms.network || parent.terms.assetId !== terms.assetId) {
+        if (!['reserved', 'funded'].includes(parent.status) || parent.pendingDisposition ||
+            parent.terms.settlementMode !== terms.settlementMode || parent.terms.feeAssetId !== terms.feeAssetId ||
+            parent.terms.network !== terms.network || parent.terms.assetId !== terms.assetId) {
           throw new LaborMarketError(
             LABOR_MARKET_ERROR_CODES.DELEGATION_ATTENUATION_VIOLATION,
-            'Child hire network and assetId must match parent contract.',
+            'Child hire requires an active parent with matching network, settlement mode and assets.',
           );
         }
         if (Date.parse(terms.expiresAt) > Date.parse(parent.terms.expiresAt)) {
@@ -1071,14 +1128,19 @@ export class AgentLaborMarketCoordinator {
           );
         }
         const siblingRows = this.db
-          .prepare('SELECT max_budget_atomic, status FROM lm_contracts WHERE parent_contract_id = ?')
+          .prepare('SELECT max_budget_atomic, max_fee_atomic, status FROM lm_contracts WHERE parent_contract_id = ?')
           .all(parent.contractId);
         let usedByChildren = 0n;
+        let feesByChildren = 0n;
         for (const r of siblingRows) {
           const st = String(r.status) as LaborContractStatus;
           if (ACTIVE_HOLD_STATUSES.has(st) || SETTLED_COMMITTED_STATUSES.has(st)) {
             usedByChildren += BigInt(String(r.max_budget_atomic));
+            feesByChildren += BigInt(String(r.max_fee_atomic));
           }
+        }
+        if (feesByChildren + maxFeeAtomic > BigInt(parent.terms.maxFeeAtomic)) {
+          throw new LaborMarketError(LABOR_MARKET_ERROR_CODES.DELEGATION_ATTENUATION_VIOLATION, 'Child fees exceed the parent fee grant.');
         }
         const parentTotal = BigInt(parent.terms.maxBudgetAtomic);
         if (usedByChildren + maxBudgetAtomic > parentTotal) {
@@ -1130,14 +1192,15 @@ export class AgentLaborMarketCoordinator {
       const todayKey = utcDayKey(nowIso);
       const usageRows = this.db
         .prepare(
-          'SELECT asset_id, fee_asset_id, max_budget_atomic, max_fee_atomic, status, day_key FROM lm_contracts WHERE budget_id = ? AND network = ?',
+          'SELECT asset_id, fee_asset_id, max_budget_atomic, max_fee_atomic, status, day_key, payload_json FROM lm_contracts WHERE budget_id = ? AND network = ?',
         )
         .all(input.spendPolicy.budgetId, terms.network);
 
       let dailyCommittedAtomic = 0n;
       let openHoldPurchaseAtomic = 0n;
       let totalCommittedAtomic = 0n;
-      let openHoldFeeAtomic = 0n;
+      const held = new Map<string, bigint>();
+      let dailyCommittedAndHeldUsdMicros = 0n;
       let distinctOrderCount = 0;
 
       const sameAssetFee = terms.assetId === terms.feeAssetId;
@@ -1150,30 +1213,34 @@ export class AgentLaborMarketCoordinator {
         const rowFee = BigInt(String(row.max_fee_atomic));
         const rowDay = String(row.day_key);
 
-        if (ACTIVE_HOLD_STATUSES.has(st)) {
-          distinctOrderCount += 1;
-          if (rowAsset === terms.assetId) {
-            openHoldPurchaseAtomic += rowAmount;
-            if (input.spendPolicy.limits.includeSameAssetFeeInCaps && rowFeeAsset === terms.assetId) {
-              openHoldPurchaseAtomic += rowFee;
-            }
+        const active = ACTIVE_HOLD_STATUSES.has(st);
+        if (!active && !SETTLED_COMMITTED_STATUSES.has(st)) continue;
+        distinctOrderCount += 1;
+        if (active) {
+          // Funds held for fees on one order may be the purchase asset on another.
+          held.set(rowAsset, (held.get(rowAsset) ?? 0n) + rowAmount);
+          held.set(rowFeeAsset, (held.get(rowFeeAsset) ?? 0n) + rowFee);
+        }
+        if (rowAsset === terms.assetId) {
+          const debit = rowAmount + (input.spendPolicy.limits.includeSameAssetFeeInCaps && rowAsset === rowFeeAsset ? rowFee : 0n);
+          if (active) openHoldPurchaseAtomic += debit;
+          else {
+            totalCommittedAtomic += debit;
+            if (rowDay === todayKey) dailyCommittedAtomic += debit;
           }
-          if (rowFeeAsset === terms.feeAssetId) {
-            openHoldFeeAtomic += rowFee;
+        }
+        const limits = input.spendPolicy.limits.usdLimits;
+        if (limits?.enabled && limits.maxDailyUsdMicros !== undefined && (active || rowDay === todayKey)) {
+          const prior = JSON.parse(String(row.payload_json)) as LaborContractRecord;
+          // Do not silently price older, unvalued obligations at zero.
+          if (prior.computedUsdMicros === undefined) {
+            throw new LaborMarketError(LABOR_MARKET_ERROR_CODES.INVALID_STATE, 'Prior budget usage lacks a pinned USD valuation.');
           }
-        } else if (SETTLED_COMMITTED_STATUSES.has(st)) {
-          distinctOrderCount += 1;
-          if (rowAsset === terms.assetId) {
-            totalCommittedAtomic += rowAmount;
-            if (rowDay === todayKey) dailyCommittedAtomic += rowAmount;
-          }
+          dailyCommittedAndHeldUsdMicros += BigInt(prior.computedUsdMicros);
         }
       }
 
-      // Adjust payer available balances for existing holds (strict BigInt separation per asset)
-      const deductedAsset = sameAssetFee
-        ? openHoldPurchaseAtomic + (input.spendPolicy.limits.includeSameAssetFeeInCaps ? 0n : openHoldFeeAtomic)
-        : openHoldPurchaseAtomic;
+      const deductedAsset = held.get(terms.assetId) ?? 0n;
       const availableAsset = input.payerAvailableAssetAtomic === null
         ? null
         : input.payerAvailableAssetAtomic - deductedAsset;
@@ -1181,7 +1248,7 @@ export class AgentLaborMarketCoordinator {
         ? (sameAssetFee ? availableAsset : null)
         : input.payerAvailableFeeAtomic === null
           ? null
-          : input.payerAvailableFeeAtomic - (sameAssetFee ? deductedAsset : openHoldFeeAtomic);
+          : input.payerAvailableFeeAtomic - (held.get(terms.feeAssetId) ?? 0n);
 
       const usage: SpendBudgetUsageSnapshot = {
         dailyWindowKey: todayKey,
@@ -1189,7 +1256,7 @@ export class AgentLaborMarketCoordinator {
         openHoldPurchaseAtomic,
         totalCommittedAtomic,
         distinctOrderCount,
-        dailyCommittedAndHeldUsdMicros: 0n,
+        dailyCommittedAndHeldUsdMicros,
         payerAvailableAssetAtomic: availableAsset,
         payerAvailableFeeAtomic: availableFee,
       };
@@ -1245,6 +1312,7 @@ export class AgentLaborMarketCoordinator {
         spendDecisionReason = decision.reason;
       }
 
+      const commitment = this.getCriteriaCommitment(terms.commitmentEvidenceId);
       const record: LaborContractRecord = {
         contractId,
         purchaseId,
@@ -1253,6 +1321,8 @@ export class AgentLaborMarketCoordinator {
         terms,
         termsDigest: computedDigest,
         verifierContract: structuredClone(input.verifierContract),
+        computedUsdMicros: decision.decision === 'deny' ? undefined : decision.computedUsdMicros,
+        commitmentAtProposalSha256: commitment ? sha256Hex(canonicalDecisionJson(commitment)) : undefined,
         spendDecisionCode,
         spendDecisionReason,
         delegationDepth,
@@ -1288,7 +1358,12 @@ export class AgentLaborMarketCoordinator {
         throw new LaborMarketError(LABOR_MARKET_ERROR_CODES.CONTRACT_NOT_FOUND, `Contract "${input.contractId}" not found.`);
       }
       const existingOp = this.getOperation(record.contractId, input.operationId);
-      if (existingOp) return existingOp.result;
+      if (existingOp) {
+        if (existingOp.kind !== 'approve_hire' || existingOp.fingerprint !== input.decisionReceipt?.payload_digest) {
+          throw new LaborMarketError(LABOR_MARKET_ERROR_CODES.PURCHASE_TERMS_MISMATCH, 'Approval operation changed.');
+        }
+        return existingOp.result;
+      }
 
       if (record.status === 'denied') {
         throw new LaborMarketError(
@@ -1313,7 +1388,7 @@ export class AgentLaborMarketCoordinator {
         requireTrustedSigner: trustedKeys.length > 0,
         expectedTermsDigest: record.termsDigest,
       });
-      if (!check.valid || input.decisionReceipt.payload.decision !== 'approved') {
+      if ((record.terms.settlementMode === 'verified_live' && !trustedKeys.length) || !check.valid || input.decisionReceipt.payload.decision !== 'approved') {
         throw new LaborMarketError(
           LABOR_MARKET_ERROR_CODES.RECEIPT_INVALID,
           `Owner approval receipt invalid: ${check.reason || `decision=${input.decisionReceipt.payload.decision}`}`,
@@ -1363,11 +1438,19 @@ export class AgentLaborMarketCoordinator {
     if (!snapshot) {
       throw new LaborMarketError(LABOR_MARKET_ERROR_CODES.CONTRACT_NOT_FOUND, `Contract "${input.contractId}" not found.`);
     }
-    if (snapshot.status === 'denied' || snapshot.status === 'approval_pending') {
-      throw new LaborMarketError(
-        LABOR_MARKET_ERROR_CODES.INVALID_STATE,
-        `Cannot record funding for contract in status "${snapshot.status}".`,
-      );
+    const fingerprint = sha256Hex(canonicalDecisionJson({
+      lock: input.lockRef?.trim(), outcome: input.outcome, hash: input.txHash, finalizedAt: input.finalizedAt,
+    }));
+    const prior = this.getOperation(snapshot.contractId, input.operationId);
+    if (prior) {
+      if (prior.kind !== 'funding_observation' || prior.fingerprint !== fingerprint) {
+        throw new LaborMarketError(LABOR_MARKET_ERROR_CODES.PURCHASE_TERMS_MISMATCH, 'Funding operation changed.');
+      }
+      return prior.result;
+    }
+    this.assertActive(snapshot);
+    if (snapshot.paymentObservation === 'confirmed' || (snapshot.lockRef && snapshot.lockRef !== input.lockRef?.trim())) {
+      throw new LaborMarketError(LABOR_MARKET_ERROR_CODES.INVALID_STATE, 'Cannot replace a funding reference or confirmed observation.');
     }
 
     let resolvedOutcome = input.outcome;
@@ -1404,7 +1487,9 @@ export class AgentLaborMarketCoordinator {
       if (!input.lockRef?.trim()) {
         throw new LaborMarketError(LABOR_MARKET_ERROR_CODES.INVALID_INPUT, 'lockRef is required for verified_live funding observation.');
       }
-      const specialist = this.getSpecialist(snapshot.terms.specialistDid);
+      if (!snapshot.terms.payeeAddress) {
+        throw new LaborMarketError(LABOR_MARKET_ERROR_CODES.INVALID_STATE, 'Missing original funding beneficiary.');
+      }
       const liveCheck = await this.liveTransport.verifyFinalizedFunding({
         contractId: snapshot.contractId,
         purchaseId: snapshot.purchaseId,
@@ -1412,18 +1497,22 @@ export class AgentLaborMarketCoordinator {
         assetId: snapshot.terms.assetId,
         amountAtomic: snapshot.terms.maxBudgetAtomic,
         lockRef: input.lockRef.trim(),
-        beneficiary: specialist?.payeeAddress ?? snapshot.terms.specialistDid,
+        beneficiary: snapshot.terms.payeeAddress,
       });
       resolvedOutcome = liveCheck.outcome;
-      resolvedTxHash = liveCheck.txHash ?? resolvedTxHash;
-      resolvedFinalizedAt = liveCheck.finalizedAt ?? resolvedFinalizedAt;
+      resolvedTxHash = liveCheck.txHash?.trim();
+      resolvedFinalizedAt = liveCheck.finalizedAt;
+      if (resolvedOutcome === 'confirmed' && (!resolvedTxHash || resolvedTxHash.startsWith('sim_') ||
+          !resolvedFinalizedAt || !Number.isFinite(Date.parse(resolvedFinalizedAt)))) {
+        throw new LaborMarketError(LABOR_MARKET_ERROR_CODES.INVALID_STATE, 'Verified funding requires independent transaction and finality evidence.');
+      }
     }
 
     return this.withImmediateTx(() => {
-      const record = this.readContract(input.contractId)!;
-      const existingOp = this.getOperation(record.contractId, input.operationId);
-      if (existingOp) return existingOp.result;
-
+      const record = this.assertUnchanged(snapshot);
+      if (!['pending_finality', 'confirmed', 'uncertain', 'confirmed_absent', 'failed'].includes(resolvedOutcome)) {
+        throw new LaborMarketError(LABOR_MARKET_ERROR_CODES.INVALID_INPUT, 'Invalid payment observation.');
+      }
       record.paymentObservation = resolvedOutcome;
       if (input.lockRef?.trim()) record.lockRef = input.lockRef.trim();
       if (resolvedTxHash) record.fundingTxHash = resolvedTxHash;
@@ -1446,7 +1535,7 @@ export class AgentLaborMarketCoordinator {
 
       record.updatedAt = nowIso;
       this.saveContract(record);
-      this.recordOperation(record.contractId, input.operationId, 'funding_observation', sha256Hex(`${resolvedOutcome}:${input.lockRef ?? ''}`), record, nowIso);
+      this.recordOperation(record.contractId, input.operationId, 'funding_observation', fingerprint, record, nowIso);
       return record;
     });
   }
@@ -1465,9 +1554,18 @@ export class AgentLaborMarketCoordinator {
       throw new LaborMarketError(LABOR_MARKET_ERROR_CODES.CONTRACT_NOT_FOUND, `Contract "${input.contractId}" not found.`);
     }
 
-    const opFingerprint = sha256Hex(`${input.deliverableSha256 ?? ''}:${input.evidenceBundleId ?? ''}`);
+    const opFingerprint = sha256Hex(canonicalDecisionJson({
+      claimed: input.deliverableSha256, bytes: input.deliverableBytes && sha256Hex(input.deliverableBytes),
+      workspace: input.deliverableWorkspaceDir, bundle: input.evidenceBundleId,
+      attestation: input.verifierAttestation, deliveredAt: input.deliveredAt,
+    }));
     const priorOp = this.getOperation(existing.contractId, input.operationId);
-    if (priorOp) return priorOp.result;
+    if (priorOp) {
+      if (!priorOp.kind.startsWith('verify_') || priorOp.fingerprint !== opFingerprint) {
+        throw new LaborMarketError(LABOR_MARKET_ERROR_CODES.PURCHASE_TERMS_MISMATCH, 'Verification operation changed.');
+      }
+      return priorOp.result;
+    }
 
     if (existing.escrowDispositionObservation === 'dispute_held' || existing.status === 'disputed') {
       throw new LaborMarketError(
@@ -1476,10 +1574,11 @@ export class AgentLaborMarketCoordinator {
       );
     }
     this.assertNotFinalizedConflict(existing, 'released');
+    this.assertActive(existing);
 
     // Step A: Verify deliverable bytes digest (digest match ALONE never releases funds)
     let deliverableSha = input.deliverableSha256?.trim().toLowerCase();
-    let artifactObs: ArtifactAvailabilityObservation = existing.artifactAvailabilityObservation;
+    let artifactObs: ArtifactAvailabilityObservation = 'unavailable';
     if (input.deliverableBytes !== undefined) {
       const actualSha = sha256Hex(input.deliverableBytes);
       if (deliverableSha && deliverableSha !== actualSha) {
@@ -1495,10 +1594,9 @@ export class AgentLaborMarketCoordinator {
     const deliveredAt = input.deliveredAt ?? existing.deliveredAt ?? nowIso;
 
     // Step B: Missing evidence leaves settlement on hold
-    const hasBytesOrWorkspace = input.deliverableBytes !== undefined || Boolean(input.deliverableWorkspaceDir);
-    if (!hasBytesOrWorkspace && !input.verifierAttestation) {
+    if (artifactObs !== 'digest_mismatch' && !input.deliverableWorkspaceDir?.trim() && !input.verifierAttestation) {
       return this.withImmediateTx(() => {
-        const record = this.readContract(input.contractId)!;
+        const record = this.assertUnchanged(existing);
         record.artifactAvailabilityObservation = artifactObs;
         record.buyerAcceptanceObservation = 'on_hold';
         if (record.terms.settlementPath === 'escrow_funding' && record.paymentObservation === 'confirmed') {
@@ -1513,12 +1611,15 @@ export class AgentLaborMarketCoordinator {
     }
 
     if (artifactObs === 'digest_mismatch') {
+      if (existing.paymentObservation !== 'confirmed') {
+        throw new LaborMarketError(LABOR_MARKET_ERROR_CODES.INVALID_STATE, 'A dispute requires confirmed funding.');
+      }
       return this.withImmediateTx(() => {
-        const record = this.readContract(input.contractId)!;
+        const record = this.assertUnchanged(existing);
         record.artifactAvailabilityObservation = 'digest_mismatch';
         record.fulfillmentObservation = 'failed';
         record.buyerAcceptanceObservation = 'rejected';
-        record.escrowDispositionObservation = 'dispute_held';
+        record.escrowDispositionObservation = record.terms.settlementPath === 'immediate_x402' ? 'not_applicable' : 'dispute_held';
         record.status = 'disputed';
         record.disputeReason = 'Delivered artifact bytes did not match expected deliverableSha256.';
         record.disputeEvidenceBundle = exportGovernanceAuditBundle({
@@ -1546,7 +1647,8 @@ export class AgentLaborMarketCoordinator {
     // Step C: Check pre-payment criteriaHash timing commitment
     const commitment = this.getCriteriaCommitment(existing.terms.commitmentEvidenceId);
     const commitmentMatches =
-      commitment &&
+      commitment && existing.commitmentAtProposalSha256 === sha256Hex(canonicalDecisionJson(commitment)) &&
+      commitment.committedBy === existing.terms.principalDid && Boolean(commitment.evidenceRef) &&
       commitment.criteriaHash === existing.terms.criteriaHash &&
       commitment.verifierContractSha256 === existing.terms.verifierContractSha256;
     const referenceFundingTime = existing.fundedAt ? Date.parse(existing.fundedAt) : Date.parse(existing.createdAt);
@@ -1555,12 +1657,12 @@ export class AgentLaborMarketCoordinator {
     const timingProven =
       Boolean(commitmentMatches) &&
       Number.isFinite(committedMs) &&
-      committedMs <= referenceFundingTime &&
+      committedMs < referenceFundingTime &&
       committedMs <= deliveredMs;
 
     if (!timingProven) {
       return this.withImmediateTx(() => {
-        const record = this.readContract(input.contractId)!;
+        const record = this.assertUnchanged(existing);
         record.artifactAvailabilityObservation = artifactObs;
         record.deliverableSha256 = deliverableSha;
         record.deliveredAt = deliveredAt;
@@ -1581,7 +1683,7 @@ export class AgentLaborMarketCoordinator {
     // Step D: Require finalized funding before releasing
     if (existing.paymentObservation !== 'confirmed') {
       return this.withImmediateTx(() => {
-        const record = this.readContract(input.contractId)!;
+        const record = this.assertUnchanged(existing);
         record.artifactAvailabilityObservation = artifactObs;
         record.deliverableSha256 = deliverableSha;
         record.deliveredAt = deliveredAt;
@@ -1600,7 +1702,7 @@ export class AgentLaborMarketCoordinator {
     if (input.verifierAttestation) {
       const att = input.verifierAttestation;
       if (
-        att.verifierContractSha256.toLowerCase() !== existing.terms.verifierContractSha256 ||
+        !deliverableSha || !SHA256_RE.test(deliverableSha) || att.verifierContractSha256.toLowerCase() !== existing.terms.verifierContractSha256 ||
         (deliverableSha && att.deliverableSha256.toLowerCase() !== deliverableSha)
       ) {
         throw new LaborMarketError(
@@ -1624,7 +1726,7 @@ export class AgentLaborMarketCoordinator {
         requireTrustedSigner: trustedKeys.length > 0,
         expectedTermsDigest: expectedTerms,
       });
-      if (!check.valid) {
+      if (!trustedKeys.length || !check.valid || att.receipt.payload.decision !== 'approved') {
         throw new LaborMarketError(
           LABOR_MARKET_ERROR_CODES.RECEIPT_INVALID,
           `Verifier attestation receipt invalid: ${check.reason || 'invalid signature'}`,
@@ -1648,10 +1750,32 @@ export class AgentLaborMarketCoordinator {
       });
     }
 
+    if (verdict.passed) {
+      if (!deliverableSha || !SHA256_RE.test(deliverableSha) ||
+          (!input.verifierAttestation && !['file-exists', 'json-schema'].includes(verdict.kind))) {
+        // A successful process check alone does not identify the requested artifact.
+        return this.withImmediateTx(() => {
+          const record = this.assertUnchanged(existing);
+          record.status = 'on_hold';
+          record.buyerAcceptanceObservation = 'on_hold';
+          record.updatedAt = nowIso;
+          this.saveContract(record);
+          this.recordOperation(record.contractId, input.operationId, 'verify_hold_unbound', opFingerprint, record, nowIso);
+          return record;
+        });
+      }
+      if (verdict.artifactSha256 !== deliverableSha) {
+        artifactObs = 'digest_mismatch';
+        verdict = { ...verdict, passed: false, summary: 'Verified file differs from the delivered artifact.' };
+      } else {
+        artifactObs = 'available_digest_verified';
+      }
+    }
+
     // Step F: Failed verification automatically opens a dispute with tamper-evident audit bundle
     if (!verdict.passed) {
       return this.withImmediateTx(() => {
-        const record = this.readContract(input.contractId)!;
+        const record = this.assertUnchanged(existing);
         this.assertNotFinalizedConflict(record, 'returned');
         record.artifactAvailabilityObservation = artifactObs;
         record.deliverableSha256 = deliverableSha;
@@ -1661,7 +1785,7 @@ export class AgentLaborMarketCoordinator {
         record.verificationVerdict = verdict;
         record.fulfillmentObservation = 'delivered';
         record.buyerAcceptanceObservation = 'rejected';
-        record.escrowDispositionObservation = 'dispute_held';
+        record.escrowDispositionObservation = record.terms.settlementPath === 'immediate_x402' ? 'not_applicable' : 'dispute_held';
         record.status = 'disputed';
         record.disputeReason = `Independent verification failed: ${verdict.summary}`;
         record.disputeEvidenceBundle = exportGovernanceAuditBundle({
@@ -1676,79 +1800,100 @@ export class AgentLaborMarketCoordinator {
       });
     }
 
-    // Step G: Execute settlement (simulated vs verified_live)
-    let settlementRef: string;
-    let settledAt = nowIso;
-    if (existing.terms.settlementMode === 'simulated') {
-      settlementRef = `sim_release_${sha256Hex(`${existing.contractId}:${input.operationId}`).slice(0, 16)}`;
-    } else {
-      if (!this.liveTransport) {
-        throw new LaborMarketError(
-          LABOR_MARKET_ERROR_CODES.LIVE_TRANSPORT_UNAVAILABLE,
-          'verified_live release requires an injected LiveSettlementTransportVerifier.',
-        );
-      }
-      const res = await this.liveTransport.executeFinalDisposition({
-        contractId: existing.contractId,
-        purchaseId: existing.purchaseId,
-        operationId: input.operationId,
-        disposition: 'released',
-        lockRef: existing.lockRef ?? '',
-        network: existing.terms.network,
-        assetId: existing.terms.assetId,
-        amountAtomic: existing.terms.maxBudgetAtomic,
-        sellerSharePct: 100,
-        buyerRefundPct: 0,
-      });
-      if (res.outcome !== 'confirmed' || !res.settlementRef) {
-        return this.withImmediateTx(() => {
-          const record = this.readContract(input.contractId)!;
-          record.verificationVerdict = verdict;
-          record.criteriaTimingStatus = 'proven_pre_payment';
-          record.artifactAvailabilityObservation = artifactObs;
-          record.deliverableSha256 = deliverableSha;
-          record.deliveredAt = deliveredAt;
-          record.status = 'on_hold';
-          record.updatedAt = nowIso;
-          this.saveContract(record);
-          return record;
-        });
-      }
-      settlementRef = res.settlementRef;
-      settledAt = res.settledAt ?? nowIso;
+    const verified: LaborContractRecord = {
+      ...existing, artifactAvailabilityObservation: artifactObs, deliverableSha256: deliverableSha,
+      deliveredAt, evidenceBundleId: input.evidenceBundleId, criteriaTimingStatus: 'proven_pre_payment',
+      verificationVerdict: verdict, fulfillmentObservation: 'delivered', buyerAcceptanceObservation: 'accepted',
+    };
+    return this.applyDisposition(existing, verified, {
+      kind: 'verify_and_release', operationId: input.operationId, fingerprint: opFingerprint,
+      disposition: 'released', sellerSharePct: 100,
+    }, nowIso);
+  }
+
+  // Claim under the same write lock as the state check. After an interrupted
+  // broadcast only a read-only lookup may advance the original operation.
+  private async applyDisposition(
+    snapshot: LaborContractRecord, next: LaborContractRecord,
+    claim: NonNullable<LaborContractRecord['pendingDisposition']>, nowIso: string,
+  ): Promise<LaborContractRecord> {
+    const immediate = snapshot.terms.settlementPath === 'immediate_x402';
+    const simulated = snapshot.terms.settlementMode === 'simulated';
+    if (snapshot.paymentObservation !== 'confirmed' || snapshot.pendingDisposition ||
+        (immediate && claim.kind === 'resolve_dispute' && !simulated)) {
+      throw new LaborMarketError(LABOR_MARKET_ERROR_CODES.INVALID_STATE, 'Disposition requires confirmed funding and an available settlement path.');
     }
-
-    return this.withImmediateTx(() => {
-      const record = this.readContract(input.contractId)!;
-      if (record.escrowDispositionObservation === 'dispute_held' || record.status === 'disputed') {
-        throw new LaborMarketError(
-          LABOR_MARKET_ERROR_CODES.ESCROW_DISPUTE_HELD,
-          `Contract "${record.contractId}" entered dispute hold before release completed.`,
-        );
+    if (!simulated && !immediate && (!this.liveTransport || !snapshot.lockRef)) {
+      throw new LaborMarketError(LABOR_MARKET_ERROR_CODES.LIVE_TRANSPORT_UNAVAILABLE, 'Verified escrow settlement requires a transport and lock.');
+    }
+    const record = this.withImmediateTx(() => {
+      this.assertUnchanged(snapshot);
+      if (simulated || immediate) {
+        const prefix = claim.kind === 'resolve_dispute' ? 'arb' : 'release';
+        const ref = immediate && claim.kind === 'verify_and_release'
+          ? snapshot.fundingTxHash ?? snapshot.lockRef
+          : `sim_${prefix}_${sha256Hex(`${snapshot.contractId}:${claim.operationId}`).slice(0, 16)}`;
+        if (!ref) throw new LaborMarketError(LABOR_MARKET_ERROR_CODES.INVALID_STATE, 'Missing payment reference.');
+        return this.finishDisposition(next, claim, ref, nowIso);
       }
-      this.assertNotFinalizedConflict(record, 'released');
-
-      record.artifactAvailabilityObservation = artifactObs;
-      record.deliverableSha256 = deliverableSha;
-      record.deliveredAt = deliveredAt;
-      record.evidenceBundleId = input.evidenceBundleId;
-      record.criteriaTimingStatus = 'proven_pre_payment';
-      record.verificationVerdict = verdict;
-      record.fulfillmentObservation = 'delivered';
-      record.buyerAcceptanceObservation = 'accepted';
-      record.escrowDispositionObservation = 'released';
-      record.status = 'released';
-      record.finalDisposition = 'released';
-      record.sellerSharePct = 100;
-      record.buyerRefundPct = 0;
-      record.settlementRef = settlementRef;
-      record.settlementOperationId = input.operationId;
-      record.settledAt = settledAt;
-      record.updatedAt = nowIso;
-      this.saveContract(record);
-      this.recordOperation(record.contractId, input.operationId, 'verify_and_release', opFingerprint, record, nowIso);
-      return record;
+      next.pendingDisposition = claim;
+      if (claim.kind === 'verify_and_release') {
+        next.status = 'on_hold';
+        next.escrowDispositionObservation = 'on_hold';
+      }
+      next.updatedAt = nowIso;
+      this.saveContract(next);
+      return next;
     });
+    if (!record.pendingDisposition) return record;
+    return this.observeDisposition(record, false);
+  }
+
+  async reconcileDisposition(contractId: string): Promise<LaborContractRecord> {
+    const record = this.readContract(contractId);
+    if (!record) throw new LaborMarketError(LABOR_MARKET_ERROR_CODES.CONTRACT_NOT_FOUND, 'Contract not found.');
+    if (!record.pendingDisposition) return record;
+    return this.observeDisposition(record, true);
+  }
+
+  private async observeDisposition(record: LaborContractRecord, lookup: boolean): Promise<LaborContractRecord> {
+    const claim = record.pendingDisposition!;
+    const transport = this.liveTransport;
+    const action = lookup ? transport?.lookupFinalDisposition : transport?.executeFinalDisposition;
+    if (!action) throw new LaborMarketError(LABOR_MARKET_ERROR_CODES.LIVE_TRANSPORT_UNAVAILABLE, 'No disposition adapter available. Reservation retained.');
+    const result = await action.call(transport, {
+      contractId: record.contractId, purchaseId: record.purchaseId, operationId: claim.operationId,
+      disposition: claim.disposition, lockRef: record.lockRef!, network: record.terms.network,
+      assetId: record.terms.assetId, amountAtomic: record.terms.maxBudgetAtomic,
+      sellerSharePct: claim.sellerSharePct, buyerRefundPct: 100 - claim.sellerSharePct,
+    });
+    return this.withImmediateTx(() => {
+      const prior = this.getOperation(record.contractId, claim.operationId);
+      if (prior && prior.kind === claim.kind && prior.fingerprint === claim.fingerprint) return prior.result;
+      const current = this.assertUnchanged(record);
+      if (result.outcome !== 'confirmed') return current;
+      const ref = result.settlementRef?.trim();
+      if (!ref || ref.startsWith('sim_') || !result.settledAt || !Number.isFinite(Date.parse(result.settledAt))) {
+        throw new LaborMarketError(LABOR_MARKET_ERROR_CODES.INVALID_STATE, 'Missing verified disposition evidence. Reservation retained.');
+      }
+      return this.finishDisposition(current, claim, ref, result.settledAt);
+    });
+  }
+
+  private finishDisposition(record: LaborContractRecord, claim: NonNullable<LaborContractRecord['pendingDisposition']>, ref: string, settledAt: string): LaborContractRecord {
+    delete record.pendingDisposition;
+    record.status = claim.disposition;
+    record.finalDisposition = claim.disposition;
+    record.escrowDispositionObservation = record.terms.settlementPath === 'immediate_x402' ? 'not_applicable' : claim.disposition;
+    record.sellerSharePct = claim.sellerSharePct;
+    record.buyerRefundPct = 100 - claim.sellerSharePct;
+    record.settlementRef = ref;
+    record.settlementOperationId = claim.operationId;
+    record.settledAt = settledAt;
+    record.updatedAt = settledAt;
+    this.saveContract(record);
+    this.recordOperation(record.contractId, claim.operationId, claim.kind, claim.fingerprint, record, settledAt);
+    return record;
   }
 
   // ── 5. Disputes & M-of-N Arbitration ──
@@ -1769,7 +1914,13 @@ export class AgentLaborMarketCoordinator {
         throw new LaborMarketError(LABOR_MARKET_ERROR_CODES.CONTRACT_NOT_FOUND, `Contract "${input.contractId}" not found.`);
       }
       const existingOp = this.getOperation(record.contractId, input.operationId);
-      if (existingOp) return existingOp.result;
+      const fingerprint = sha256Hex(canonicalDecisionJson({ reason: input.reason, evidence: input.evidenceBundleSha256, receipt: input.decisionReceipt?.payload_digest }));
+      if (existingOp) {
+        if (existingOp.kind !== 'open_dispute' || existingOp.fingerprint !== fingerprint) {
+          throw new LaborMarketError(LABOR_MARKET_ERROR_CODES.PURCHASE_TERMS_MISMATCH, 'Dispute operation changed.');
+        }
+        return existingOp.result;
+      }
 
       if (FINALIZED_DISPOSITIONS.has(record.status)) {
         throw new LaborMarketError(
@@ -1778,6 +1929,11 @@ export class AgentLaborMarketCoordinator {
         );
       }
 
+      this.assertActive(record);
+      if (record.paymentObservation !== 'confirmed' || !input.reason?.trim() || !SHA256_RE.test(input.evidenceBundleSha256?.trim().toLowerCase()) ||
+          /^0{64}$/.test(input.evidenceBundleSha256.trim())) {
+        throw new LaborMarketError(LABOR_MARKET_ERROR_CODES.INVALID_STATE, 'Disputes require confirmed payment, a reason and an evidence digest.');
+      }
       const expectedTerms = computeRequestTermsDigest({
         title: `Labor Market Dispute: ${record.contractId}`,
         category: 'general',
@@ -1794,7 +1950,7 @@ export class AgentLaborMarketCoordinator {
         requireTrustedSigner: trustedKeys.length > 0,
         expectedTermsDigest: expectedTerms,
       });
-      if (!check.valid) {
+      if ((record.terms.settlementMode === 'verified_live' && !trustedKeys.length) || !check.valid || input.decisionReceipt.payload.decision !== 'approved') {
         throw new LaborMarketError(
           LABOR_MARKET_ERROR_CODES.RECEIPT_INVALID,
           `Dispute receipt invalid: ${check.reason || 'invalid signature'}`,
@@ -1802,9 +1958,10 @@ export class AgentLaborMarketCoordinator {
       }
 
       record.status = 'disputed';
-      record.escrowDispositionObservation = 'dispute_held';
+      record.escrowDispositionObservation = record.terms.settlementPath === 'immediate_x402' ? 'not_applicable' : 'dispute_held';
       record.buyerAcceptanceObservation = 'rejected';
       record.disputeReason = input.reason.trim();
+      record.disputeEvidenceSha256 = input.evidenceBundleSha256.trim().toLowerCase();
       record.disputeEvidenceBundle =
         record.disputeEvidenceBundle ??
         exportGovernanceAuditBundle({
@@ -1813,7 +1970,7 @@ export class AgentLaborMarketCoordinator {
         });
       record.updatedAt = nowIso;
       this.saveContract(record);
-      this.recordOperation(record.contractId, input.operationId, 'open_dispute', input.evidenceBundleSha256, record, nowIso);
+      this.recordOperation(record.contractId, input.operationId, 'open_dispute', fingerprint, record, nowIso);
       return record;
     });
   }
@@ -1843,7 +2000,13 @@ export class AgentLaborMarketCoordinator {
           : 'settled_by_arbitration';
 
     const priorOp = this.getOperation(record.contractId, input.operationId);
-    if (priorOp) return priorOp.result;
+    if (priorOp) {
+      if (priorOp.kind !== 'resolve_dispute' || priorOp.fingerprint !== input.resolutionDigest ||
+          computeLaborDisputeResolutionDigest({ ...input, purchaseId: record.purchaseId }) !== priorOp.fingerprint) {
+        throw new LaborMarketError(LABOR_MARKET_ERROR_CODES.PURCHASE_TERMS_MISMATCH, 'Resolution operation changed.');
+      }
+      return priorOp.result;
+    }
 
     this.assertNotFinalizedConflict(record, desiredDisposition);
 
@@ -1854,7 +2017,16 @@ export class AgentLaborMarketCoordinator {
       );
     }
 
-    const normalizedPct = Math.max(0, Math.min(100, Math.round(input.sellerSharePct)));
+    const evidence = record.disputeEvidenceSha256 ??
+      (record.disputeEvidenceBundle && sha256Hex(JSON.stringify(record.disputeEvidenceBundle)));
+    if (!evidence || evidence !== input.evidenceBundleSha256.trim().toLowerCase() ||
+        !['release_seller', 'refund_buyer', 'partial_settlement'].includes(input.decision) ||
+        !Number.isInteger(input.sellerSharePct) || input.sellerSharePct < 0 || input.sellerSharePct > 100 ||
+        (input.decision === 'release_seller' && input.sellerSharePct !== 100) ||
+        (input.decision === 'refund_buyer' && input.sellerSharePct !== 0)) {
+      throw new LaborMarketError(LABOR_MARKET_ERROR_CODES.RESOLUTION_DIGEST_MISMATCH, 'Resolution must match the held evidence and disposition.');
+    }
+    const normalizedPct = input.sellerSharePct;
     const expectedDigest = computeLaborDisputeResolutionDigest({
       contractId: record.contractId,
       purchaseId: record.purchaseId,
@@ -1872,6 +2044,9 @@ export class AgentLaborMarketCoordinator {
     const allowedArbitrators = new Set(record.terms.arbitrators);
     const seenArbitrators = new Set<string>();
     const trustedKeys = input.trustedArbitratorKeys ?? [];
+    if (record.terms.settlementMode === 'verified_live' && !trustedKeys.length) {
+      throw new LaborMarketError(LABOR_MARKET_ERROR_CODES.ARBITRATOR_UNAUTHORIZED, 'Verified settlement requires trusted arbitration keys.');
+    }
 
     for (const receipt of input.authorityReceipts) {
       const signerId = receipt.payload.decided_by?.trim();
@@ -1906,55 +2081,10 @@ export class AgentLaborMarketCoordinator {
       );
     }
 
-    const sellerPct = input.decision === 'release_seller' ? 100 : input.decision === 'refund_buyer' ? 0 : normalizedPct;
-    const buyerPct = 100 - sellerPct;
-
-    let settlementRef: string;
-    let settledAt = nowIso;
-    if (record.terms.settlementMode === 'simulated') {
-      settlementRef = `sim_arb_${sha256Hex(`${record.contractId}:${input.operationId}:${desiredDisposition}`).slice(0, 16)}`;
-    } else {
-      if (!this.liveTransport) {
-        throw new LaborMarketError(
-          LABOR_MARKET_ERROR_CODES.LIVE_TRANSPORT_UNAVAILABLE,
-          'verified_live dispute resolution requires an injected LiveSettlementTransportVerifier.',
-        );
-      }
-      const liveRes = await this.liveTransport.executeFinalDisposition({
-        contractId: record.contractId,
-        purchaseId: record.purchaseId,
-        operationId: input.operationId,
-        disposition: desiredDisposition,
-        lockRef: record.lockRef ?? '',
-        network: record.terms.network,
-        assetId: record.terms.assetId,
-        amountAtomic: record.terms.maxBudgetAtomic,
-        sellerSharePct: sellerPct,
-        buyerRefundPct: buyerPct,
-      });
-      if (liveRes.outcome !== 'confirmed' || !liveRes.settlementRef) {
-        throw new LaborMarketError(LABOR_MARKET_ERROR_CODES.INVALID_STATE, 'Live dispute disposition is still pending finality.');
-      }
-      settlementRef = liveRes.settlementRef;
-      settledAt = liveRes.settledAt ?? nowIso;
-    }
-
-    return this.withImmediateTx(() => {
-      const current = this.readContract(record.contractId)!;
-      this.assertNotFinalizedConflict(current, desiredDisposition);
-      current.status = desiredDisposition;
-      current.finalDisposition = desiredDisposition;
-      current.escrowDispositionObservation = desiredDisposition;
-      current.sellerSharePct = sellerPct;
-      current.buyerRefundPct = buyerPct;
-      current.settlementRef = settlementRef;
-      current.settlementOperationId = input.operationId;
-      current.settledAt = settledAt;
-      current.updatedAt = nowIso;
-      this.saveContract(current);
-      this.recordOperation(current.contractId, input.operationId, 'resolve_dispute', expectedDigest, current, nowIso);
-      return current;
-    });
+    return this.applyDisposition(record, { ...record }, {
+      operationId: input.operationId, kind: 'resolve_dispute', fingerprint: expectedDigest,
+      disposition: desiredDisposition, sellerSharePct: normalizedPct,
+    }, nowIso);
   }
 
   /** Rejects conflicting late dispositions (e.g. attempting a return after release). */
@@ -1965,6 +2095,9 @@ export class AgentLaborMarketCoordinator {
       if (!record) {
         throw new LaborMarketError(LABOR_MARKET_ERROR_CODES.CONTRACT_NOT_FOUND, `Contract "${input.contractId}" not found.`);
       }
+      const prior = this.getOperation(record.contractId, input.operationId);
+      if (prior?.kind === 'return_refund') return prior.result;
+      if (prior) throw new LaborMarketError(LABOR_MARKET_ERROR_CODES.PURCHASE_TERMS_MISMATCH, 'Operation already used.');
       this.assertNotFinalizedConflict(record, 'returned');
       if (record.escrowDispositionObservation === 'dispute_held' || record.status === 'disputed') {
         throw new LaborMarketError(
@@ -1972,7 +2105,11 @@ export class AgentLaborMarketCoordinator {
           `Contract "${record.contractId}" is under dispute hold; use M-of-N resolveDispute.`,
         );
       }
-      if (record.paymentObservation === 'uncertain' || record.paymentObservation === 'pending_finality') {
+      this.assertActive(record);
+      if (record.terms.settlementMode !== 'simulated') {
+        throw new LaborMarketError(LABOR_MARKET_ERROR_CODES.INVALID_STATE, 'This synchronous return path is simulation only.');
+      }
+      if (record.paymentObservation !== 'confirmed') {
         throw new LaborMarketError(
           LABOR_MARKET_ERROR_CODES.INVALID_STATE,
           `Cannot refund while payment observation is "${record.paymentObservation}".`,
@@ -1980,7 +2117,7 @@ export class AgentLaborMarketCoordinator {
       }
       record.status = 'returned';
       record.finalDisposition = 'returned';
-      record.escrowDispositionObservation = 'returned';
+      record.escrowDispositionObservation = record.terms.settlementPath === 'immediate_x402' ? 'not_applicable' : 'returned';
       record.sellerSharePct = 0;
       record.buyerRefundPct = 100;
       record.settlementRef = `sim_return_${sha256Hex(`${record.contractId}:${input.operationId}`).slice(0, 16)}`;
@@ -2001,6 +2138,11 @@ export class AgentLaborMarketCoordinator {
       const record = this.readContract(signal.contractId);
       if (!record) {
         throw new LaborMarketError(LABOR_MARKET_ERROR_CODES.CONTRACT_NOT_FOUND, `Contract "${signal.contractId}" not found.`);
+      }
+
+      this.assertActive(record);
+      if (record.paymentObservation === 'confirmed' && signal.httpStatus !== 202) {
+        throw new LaborMarketError(LABOR_MARKET_ERROR_CODES.INVALID_STATE, 'Recovery cannot downgrade confirmed payment.');
       }
 
       if (signal.httpStatus === 409 && signal.errorCode === 'operation_in_flight') {
