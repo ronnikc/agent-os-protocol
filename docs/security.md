@@ -544,7 +544,9 @@ succeed. Pairs stored in the old workspace file are ignored, not migrated.
   missing solver fails the run as `verifier_unavailable`, never a zero reward.
 - **Managed model servers.** `verified_managed_server` is granted only to a child the Panel spawned
   (argv only, a loopback port it allocated, scrubbed env) whose listening socket the OS attributes to
-  that child (procfs on Linux, `lsof` on macOS, `Get-NetTCPConnection` / `netstat` on Windows) and
+  that child (procfs on Linux, `lsof` on macOS, `Get-NetTCPConnection` / `netstat` on Windows; only
+  sockets that can accept a connection to `127.0.0.1` count: that address, a wildcard or its
+  v4-mapped form, never `[::1]` or another specific address) and
   whose served artifact re-digests to the candidate run. Evaluation calls the canonical
   `http://127.0.0.1:<port>`, proves listener ownership again before and after every evaluation call
   (on Linux every accepted server-side socket on the port must be the child's too, over `tcp` and
@@ -558,7 +560,8 @@ succeed. Pairs stored in the old workspace file are ignored, not migrated.
 worker (aborting the run, forging nothing). Unit-test RPC has no callbacks into the test, no
 in-place mutation of passed lists and no `isinstance` against remote classes. A Panel killed with
 `SIGKILL` leaves its model servers running until the next boot reaps them from the ledger. The macOS
-and Windows port proofs were checked with canned output only, check listeners but not accepted
+port proof was checked with canned output only (Windows also runs against real listeners in CI);
+both check listeners but not accepted
 connections, and `lsof` without root may not see another user's wildcard listener. A co-listener that
 binds and leaves within a single evaluation call (plus up to 250 ms on macOS/Windows) is not seen. In
 `rlimits` mode a non-root solution can kill its scope helper: the run fails closed, but daemons it

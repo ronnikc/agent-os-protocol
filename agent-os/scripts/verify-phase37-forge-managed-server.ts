@@ -44,6 +44,7 @@ import {
   WINDOWS_PROCESS_IDENTITY_SCRIPT,
   managedModelServerLedgerDir,
   parseDarwinPsIdentity,
+  listenerAcceptsLoopbackV4,
   parseNetstatListeners,
   parseProcNetTcpListeners,
   parseWindowsProcessIdentity,
@@ -322,7 +323,7 @@ async function main(): Promise<void> {
       assert.deepEqual({ status: r.status, method: r.method }, { status: 'owned', method: 'lsof' });
       assert.equal(c.calls.length, 1);
       assert.match(c.calls[0]!.file, /lsof$/);
-      assert.deepEqual(c.calls[0]!.args, ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-Fpg']);
+      assert.deepEqual(c.calls[0]!.args, ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-Fpgn']);
       assert.equal(c.calls[0]!.env.LC_ALL, 'C');
       // A wrapper's server grandchild in the child's process group counts as the child.
       c = darwin(ok('p777\ng501\n'));
@@ -331,6 +332,14 @@ async function main(): Promise<void> {
       r = await proveLoopbackPortOwnership(port, 501, { platform: 'darwin', runner: c.runner });
       assert.equal(r.status, 'foreign');
       assert.deepEqual(r.listenerPids, [501, 900]);
+      // Only sockets that can accept 127.0.0.1 count: a [::1] listener is not a rival, a wildcard is.
+      c = darwin(ok(`p501\ng501\nf10\nn127.0.0.1:${port}\np900\ng900\nf11\nn[::1]:${port}\n`));
+      r = await proveLoopbackPortOwnership(port, 501, { platform: 'darwin', runner: c.runner });
+      assert.deepEqual({ status: r.status, listenerPids: r.listenerPids }, { status: 'owned', listenerPids: [501] });
+      c = darwin(ok(`p501\ng501\nf10\nn127.0.0.1:${port}\np900\ng900\nf11\nn*:${port}\n`));
+      assert.equal((await proveLoopbackPortOwnership(port, 501, { platform: 'darwin', runner: c.runner })).status, 'foreign');
+      c = darwin(ok(`p900\ng900\nf11\nn[::1]:${port}\n`));
+      assert.equal((await proveLoopbackPortOwnership(port, 501, { platform: 'darwin', runner: c.runner })).status, 'none', 'only a [::1] listener: nothing serves 127.0.0.1');
       c = darwin({ exitCode: 1, stdout: '', stderr: '' });
       assert.equal((await proveLoopbackPortOwnership(port, 501, { platform: 'darwin', runner: c.runner })).status, 'none');
       c = darwin({ exitCode: 1, stdout: '', stderr: 'lsof: WARNING: can\'t stat()' });
@@ -372,6 +381,14 @@ async function main(): Promise<void> {
       assert.deepEqual(r.listenerPids, [4242, 6000]);
       r = await proveLoopbackPortOwnership(port, 4242, { platform: 'win32', runner: cannedRunner(() => ok('OK\n')).runner });
       assert.equal(r.status, 'none');
+      // A listener on ::1 cannot take a connection to 127.0.0.1 (same rule as Linux procfs); :: can.
+      r = await proveLoopbackPortOwnership(port, 4242, { platform: 'win32', runner: cannedRunner(() => ok('L 127.0.0.1 4242:0\r\nL ::1 6000:5 4:1\r\nOK\r\n')).runner });
+      assert.deepEqual({ status: r.status, listenerPids: r.listenerPids }, { status: 'owned', listenerPids: [4242] });
+      r = await proveLoopbackPortOwnership(port, 4242, { platform: 'win32', runner: cannedRunner(() => ok('L 127.0.0.1 4242:0\r\nL :: 6000:5 4:1\r\nOK\r\n')).runner });
+      assert.equal(r.status, 'foreign');
+      for (const [addr, accepts] of [['127.0.0.1', true], ['0.0.0.0', true], ['::', true], ['[::]', true], ['*', true], ['::ffff:127.0.0.1', true], ['::1', false], ['[::1]', false], ['192.168.1.5', false], ['fe80::1%12', false]] as const) {
+        assert.equal(listenerAcceptsLoopbackV4(addr), accepts, addr);
+      }
       // Truncated output (no OK sentinel) is not trusted: falls back to netstat.
       const netstat = [
         '',
@@ -382,6 +399,7 @@ async function main(): Promise<void> {
         `  TCP    127.0.0.1:${port}        127.0.0.1:51000        ESTABLISHED     4242`,
         `  TCP    127.0.0.1:51000        127.0.0.1:${port}        ESTABLISHED     999`,
         `  TCP    0.0.0.0:${port + 1}         0.0.0.0:0              ABHÖREN         888`,
+        `  TCP    [::1]:${port}            [::]:0                 LISTENING       999`,
       ].join('\r\n');
       const seen: Array<{ file: string; args: readonly string[] }> = [];
       r = await proveLoopbackPortOwnership(port, 4242, {

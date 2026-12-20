@@ -298,6 +298,17 @@ const LOOPBACK_V4_ADDRS = ['0100007F', '7F000001', '00000000'];
 const LOOPBACK_V6_ADDRS = ['00000000000000000000000000000000', '0000000000000000FFFF00000100007F', '00000000000000000000FFFF7F000001'];
 
 /**
+ * True when a listener bound to `address` (as `Get-NetTCPConnection`, `netstat` or `lsof` print it)
+ * can accept a connection to 127.0.0.1: the address itself, a wildcard, or its v4-mapped form.
+ * A listener on `::1` or another specific address cannot, so it never decides who owns the managed
+ * endpoint (the same rule as {@link parseProcNetTcpListeners} on Linux).
+ */
+export function listenerAcceptsLoopbackV4(address: string): boolean {
+  const a = address.trim().replace(/^\[|\]$/g, '').replace(/%.*$/, '').toLowerCase();
+  return ['127.0.0.1', '0.0.0.0', '*', '::', '0:0:0:0:0:0:0:0', '::ffff:127.0.0.1', '::ffff:7f00:1'].includes(a);
+}
+
+/**
  * Linux: inodes of LISTEN sockets on `port` that can accept a connection to 127.0.0.1, from
  * `/proc/net/tcp` (and `/proc/net/tcp6` text when given). With `includeAccepted`, also the inodes
  * of server-side sockets on that port that are still held by a process (state other than LISTEN
@@ -412,25 +423,35 @@ async function proveLinux(port: number, pid: number, includeAccepted: boolean): 
   return { status: 'owned', method: 'procfs-inode' };
 }
 
-/** Parses `lsof -Fpg` output into listener `{pid, pgid}` pairs. */
-export function parseLsofListeners(stdout: string): Array<{ pid: number; pgid: number | null }> {
-  const out: Array<{ pid: number; pgid: number | null }> = [];
+/**
+ * Parses `lsof -Fpgn` output into listener `{pid, pgid, addresses}` entries; `addresses` are the
+ * hosts of the process's listening sockets (`127.0.0.1`, `*`, `[::1]`, …).
+ */
+export function parseLsofListeners(stdout: string): Array<{ pid: number; pgid: number | null; addresses: string[] }> {
+  const out: Array<{ pid: number; pgid: number | null; addresses: string[] }> = [];
   for (const raw of stdout.split('\n')) {
     const line = raw.trim();
-    if (line.startsWith('p') && /^p\d+$/.test(line)) out.push({ pid: Number(line.slice(1)), pgid: null });
-    else if (line.startsWith('g') && /^g\d+$/.test(line) && out.length > 0) out[out.length - 1]!.pgid = Number(line.slice(1));
+    const last = out[out.length - 1];
+    if (/^p\d+$/.test(line)) out.push({ pid: Number(line.slice(1)), pgid: null, addresses: [] });
+    else if (/^g\d+$/.test(line) && last) last.pgid = Number(line.slice(1));
+    else if (line.startsWith('n') && last) {
+      const name = line.slice(1);
+      const idx = name.lastIndexOf(':');
+      last.addresses.push(idx > 0 ? name.slice(0, idx) : name);
+    }
   }
   return out;
 }
 
 /** macOS: `lsof -nP -iTCP:<port> -sTCP:LISTEN -Fpg`; owned when every listener is `pid` or in its process group. */
 async function proveDarwin(port: number, pid: number, platform: NodeJS.Platform, runner: ProcessCommandRunner): Promise<PortOwnershipProof> {
-  const r = await runner(toolPath(platform, 'lsof'), ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-Fpg'], {
+  const r = await runner(toolPath(platform, 'lsof'), ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-Fpgn'], {
     timeoutMs: 8000,
     env: { LC_ALL: 'C', LANG: 'C' },
   });
   if (r.error || r.exitCode === null) return { status: 'unavailable', reason: `lsof unavailable: ${r.error ?? 'no exit code'}` };
-  const listeners = parseLsofListeners(r.stdout);
+  // A process whose socket names were not reported still counts (fail closed).
+  const listeners = parseLsofListeners(r.stdout).filter((l) => l.addresses.length === 0 || l.addresses.some(listenerAcceptsLoopbackV4));
   if (listeners.length === 0) {
     // lsof exits 1 with no output when nothing matched; anything on stderr is a failure.
     if (r.exitCode === 1 && !r.stderr.trim()) return { status: 'none', method: 'lsof', reason: `Nothing listens on 127.0.0.1:${port}.` };
@@ -506,7 +527,8 @@ export function parseNetstatListeners(stdout: string, port: number): Array<{ add
 async function proveWindows(port: number, pid: number, platform: NodeJS.Platform, runner: ProcessCommandRunner): Promise<PortOwnershipProof> {
   const env = { AGENT_OS_QUERY_PORT: String(port), AGENT_OS_QUERY_PID: String(pid) };
   const ps = await runner(toolPath(platform, 'powershell'), powershellArgs(WINDOWS_PORT_OWNER_SCRIPT), { timeoutMs: 30_000, env });
-  const owners = ps.exitCode === 0 ? parseWindowsPortOwners(ps.stdout) : null;
+  const parsedOwners = ps.exitCode === 0 ? parseWindowsPortOwners(ps.stdout) : null;
+  const owners = parsedOwners?.filter((o) => listenerAcceptsLoopbackV4(o.address)) ?? null;
   if (owners) {
     if (owners.length === 0) return { status: 'none', method: 'get-nettcpconnection', reason: `Nothing listens on 127.0.0.1:${port}.` };
     const pids = owners.map((o) => o.chain[0]!.pid);
@@ -529,7 +551,7 @@ async function proveWindows(port: number, pid: number, platform: NodeJS.Platform
       reason: `Get-NetTCPConnection failed (${ps.error ?? `exit ${ps.exitCode}`}) and netstat failed (${ns.error ?? `exit ${ns.exitCode}`}).`,
     };
   }
-  const listeners = parseNetstatListeners(ns.stdout, port);
+  const listeners = parseNetstatListeners(ns.stdout, port).filter((l) => listenerAcceptsLoopbackV4(l.address));
   if (listeners.length === 0) return { status: 'none', method: 'netstat', reason: `Nothing listens on 127.0.0.1:${port}.` };
   const pids = listeners.map((l) => l.pid);
   const foreign = listeners.filter((l) => l.pid !== pid);
