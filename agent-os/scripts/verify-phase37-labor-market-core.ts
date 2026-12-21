@@ -1596,23 +1596,59 @@ async function main(): Promise<void> {
           'confirmed_absent',
         );
 
-        // Concordium PLL rail & asset validation
-        assert.equal(validateConcordiumPllRailSupport({
+        // Concordium PLL rail & asset validation (PLT only; mainnet guarded until Jan 27, 2027 activation)
+        const pllTestnetPlt = validateConcordiumPllRailSupport({
           network: 'ccd:testnet',
           assetKind: 'PLT',
           adapterKind: 'in-memory-pll-simulator',
-        }).ok, true);
-        assert.equal(validateConcordiumPllRailSupport({
+        });
+        assert.equal(pllTestnetPlt.ok, true);
+        if (pllTestnetPlt.ok) {
+          assert.equal(pllTestnetPlt.rail.assetKind, 'PLT');
+        }
+        const pllCcdRejected = validateConcordiumPllRailSupport({
           network: 'ccd:testnet',
           assetKind: 'CCD',
           adapterKind: 'in-memory-pll-simulator',
-          requireLiveAdapter: true,
-        }).ok, false);
-        assert.equal(validateConcordiumPllRailSupport({
-          network: 'eth:mainnet',
-          assetKind: 'CCD',
+        });
+        assert.equal(pllCcdRejected.ok, false);
+        if (!pllCcdRejected.ok) {
+          assert.equal(pllCcdRejected.code, 'UNSUPPORTED_ESCROW_ASSET');
+        }
+        const pllMainnetInactive = validateConcordiumPllRailSupport({
+          network: 'ccd:mainnet',
+          assetKind: 'PLT',
           adapterKind: 'concordium-pll-node',
-        }).ok, false);
+        });
+        assert.equal(pllMainnetInactive.ok, false);
+        if (!pllMainnetInactive.ok) {
+          assert.equal(pllMainnetInactive.code, 'PLL_MAINNET_NOT_YET_ACTIVE');
+        }
+        assert.equal(validateConcordiumPllRailSupport({
+          network: 'ccd:mainnet',
+          assetKind: 'PLT',
+          adapterKind: 'concordium-pll-node',
+          mainnetPllActivated: true,
+        }).ok, true);
+        const pllSimLiveRejected = validateConcordiumPllRailSupport({
+          network: 'ccd:testnet',
+          assetKind: 'PLT',
+          adapterKind: 'in-memory-pll-simulator',
+          requireLiveAdapter: true,
+        });
+        assert.equal(pllSimLiveRejected.ok, false);
+        if (!pllSimLiveRejected.ok) {
+          assert.equal(pllSimLiveRejected.code, 'SIMULATOR_NOT_PERMITTED_FOR_LIVE');
+        }
+        const pllUnsupportedNet = validateConcordiumPllRailSupport({
+          network: 'eth:mainnet',
+          assetKind: 'PLT',
+          adapterKind: 'concordium-pll-node',
+        });
+        assert.equal(pllUnsupportedNet.ok, false);
+        if (!pllUnsupportedNet.ok) {
+          assert.equal(pllUnsupportedNet.code, 'UNSUPPORTED_ESCROW_RAIL');
+        }
       } finally {
         lm.close();
       }
