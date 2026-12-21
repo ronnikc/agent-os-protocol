@@ -1397,7 +1397,7 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         })
         .filter((s) => {
           if (allowQuarantined) return true;
-          if (s.status === 'quarantined' || s.status === 'retired') return false;
+          if (s.status === 'quarantined' || s.status === 'retired' || !x402Store.isPromotionCurrent(s)) return false;
           if (moderationStore) {
             const mod = moderationStore.checkPublisher(s.publisherDid);
             if (mod.unavailable) throw new Error(X402_MERCHANT_ERROR_CODES.MODERATION_STORE_UNAVAILABLE);
@@ -2116,8 +2116,8 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
       json({ ok: false, error: `${X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND}: Unknown service "${slug}".` }, 404);
       return true;
     }
-    if (svc.status === 'retired') {
-      json({ ok: false, error: 'Listing retired.', code: X402_MERCHANT_ERROR_CODES.SERVICE_RETIRED }, 410);
+    if (svc.status === 'retired' || !x402Store.isPromotionCurrent(svc)) {
+      json({ ok: false, error: 'Listing unavailable.', code: X402_MERCHANT_ERROR_CODES.SERVICE_RETIRED }, 410);
       return true;
     }
     if (svc.status === 'quarantined') {
@@ -3223,7 +3223,7 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         const expectedDisclosureDigest = typeof expDigestRaw === 'string' ? expDigestRaw.trim() : undefined;
         if ((expRevRaw !== undefined && (!Number.isSafeInteger(expectedRevision) || !expectedRevision)) ||
             (expDigestRaw !== undefined && !expectedDisclosureDigest) ||
-            (svc.promotedJob && (!expectedRevision || !expectedDisclosureDigest))) {
+            (svc.promotedJob && parsedPayment.settlementKind !== 'hosted_allowance_payable' && (!expectedRevision || !expectedDisclosureDigest))) {
           json({ ok: false, code: 'QUOTE_REVISION_MISMATCH', error: 'Supply the exact listing revision and disclosure digest.' }, 409);
           return true;
         }
@@ -3251,7 +3251,7 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           )
           : { allowed: true, unavailable: false };
       const payModBlocked = payPubMod.suspended || payPubMod.unavailable || payOfferMod.unavailable || !payOfferMod.allowed;
-      if (!svc || svc.status === 'quarantined' || svc.status === 'retired' || svc.lifecycleState === 'retired' || payModBlocked) {
+      if (!svc || svc.status !== 'active' || svc.lifecycleState === 'retired' || !x402Store.isPromotionCurrent(svc) || payModBlocked) {
         if (isExplicitRecoveryReq) {
           const effPayId = parsedPayment.paymentIdentifier || headerPaymentIdentifier || undefined;
           const isHostedMod = parsedPayment.settlementKind === 'hosted_allowance_payable';
@@ -3644,6 +3644,14 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           return true;
         }
         const verifiedOrd = ord!;
+        // A hosted debit already has a server-pinned order. Do not rely on client-supplied fields for it.
+        if (!isHostedRecoveryReq && svc.promotedJob &&
+            (verifiedOrd.quote.serviceListingId !== svc.listingId ||
+             verifiedOrd.quote.serviceTermsDigest !== computeX402ServiceTermsDigest(svc) || !x402Store.isPromotionCurrent(svc))) {
+          json({ ok: false, reconciliationRequired: true, code: 'QUOTE_REVISION_MISMATCH',
+            error: 'The accepted job changed. Reconcile the original order without dispatching a replacement.' }, 202);
+          return true;
+        }
         paidOwnerDid = verifiedOrd.ownerDid;
         paidOrderId = verifiedOrd.orderId;
         const matchedRail = svc.paymentRails.find(

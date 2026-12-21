@@ -1865,6 +1865,7 @@ export async function revokeJobServiceInvitation(serviceId: string, invitationId
 }
 
 export async function invokeJobService(serviceId: string, bearerToken: string, input: {
+  audience?: string;
   idempotencyKey: string;
   input: Record<string, unknown>;
 }): Promise<{ ok: true; idempotentReplay: boolean; invocation: JobServiceInvocationView }> {
@@ -1873,8 +1874,9 @@ export async function invokeJobService(serviceId: string, bearerToken: string, i
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${bearerToken}`,
+      ...(input.audience ? { 'X-Agent-OS-Audience': input.audience } : {}),
     },
-    body: JSON.stringify(input),
+    body: JSON.stringify({ idempotencyKey: input.idempotencyKey, input: input.input }),
   });
   const json = (await res.json()) as Record<string, unknown>;
   if (!res.ok) throw new Error(String(json.error || `Invoke failed (${res.status})`));

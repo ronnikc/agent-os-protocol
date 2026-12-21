@@ -882,6 +882,18 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
   if (alertsStore.isAvailable()) {
     alertsStore.startBackgroundLoops();
   }
+  const priorPromotionValidator = x402ServiceMarketplace.setPromotionValidator(listing => {
+    const pin = listing.promotedJob;
+    if (!pin) return true;
+    const service = jobServicesRuntime.getService(pin.serviceId);
+    if (!service || service.ownerId !== listing.publisherDid || service.paused || service.activeRevisionId !== pin.revisionId) return false;
+    const rev = jobServicesRuntime.listRevisions(pin.serviceId).find(r => r.revisionId === pin.revisionId);
+    return !!rev && rev.status === 'active' && rev.validationReport?.infraOk === true && rev.validationReport.comparatorPassed &&
+      rev.modelSpec.provider === listing.provider && rev.modelSpec.model === listing.modelId &&
+      rev.runnerBinding.kind === 'lobby-provider-runner' && rev.runnerBinding.lobbyId === listing.lobbyId &&
+      pin.fingerprint === createHash('sha256').update(JSON.stringify([rev.revisionId, rev.jobDefinitionSha256,
+        rev.modelSpec, rev.runnerBinding, rev.skillRevisions])).digest('hex');
+  });
   const prevX402ModerationPolicy = x402ServiceMarketplace.getPublisherModerationPolicy();
   const prevRegistryModerationPolicy = marketplaceRegistry.getModerationPolicy();
   x402ServiceMarketplace.setPublisherModerationPolicy(moderationStore);
@@ -1104,7 +1116,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         error: `X402_SERVICE_NOT_FOUND: Service "${serviceSlug}" is unavailable or removed; no hosted funds or Spend Control allowance were consumed.`,
       };
     }
-    if (svc.status === 'quarantined' || svc.status === 'paused') {
+    if (svc.status !== 'active' || !x402ServiceMarketplace.isPromotionCurrent(svc)) {
       const isQuarantined = svc.status === 'quarantined';
       return {
         ok: false,
@@ -1411,7 +1423,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           };
         }
         const liveSvc = x402ServiceMarketplace.getService(liveOrd.quote.serviceSlug);
-        if (!liveSvc || liveSvc.status !== 'active' || liveSvc.publisherDid !== liveOrd.quote.sellerDid) {
+        if (!liveSvc || liveSvc.status !== 'active' || !x402ServiceMarketplace.isPromotionCurrent(liveSvc) || liveSvc.publisherDid !== liveOrd.quote.sellerDid) {
           return {
             ok: false as const,
             status: 202,
@@ -4028,7 +4040,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             if (authMod.unavailable) {
               return json({ ok: false, code: 'MODERATION_STORE_UNAVAILABLE', error: authMod.error }, 503);
             }
-            if (authMod.suspended) {
+            if (authMod.suspended || authoritativeSvc.status !== 'active' || !x402ServiceMarketplace.isPromotionCurrent(authoritativeSvc)) {
               return json(
                 {
                   ok: false,
@@ -4184,7 +4196,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
                   if (sMod.unavailable) {
                     return json({ ok: false, code: 'MODERATION_STORE_UNAVAILABLE', error: PUBLIC_MODERATION_UNAVAILABLE_MSG }, 503);
                   }
-                  if (sMod.suspended) {
+                  if (sMod.suspended || authSvc.status !== 'active' || !x402ServiceMarketplace.isPromotionCurrent(authSvc)) {
                     return json(
                       { ok: false, code: 'SERVICE_UNAVAILABLE', error: `Service "${authSvc.slug}" is currently unavailable for new submission.` },
                       410,
@@ -10423,6 +10435,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             hostedTreasuryWorker.close();
             if (x402ServiceMarketplace.getPublisherModerationPolicy() === moderationStore) {
               x402ServiceMarketplace.setPublisherModerationPolicy(prevX402ModerationPolicy);
+              x402ServiceMarketplace.setPromotionValidator(priorPromotionValidator);
             }
             if (marketplaceRegistry.getModerationPolicy() === moderationStore) {
               marketplaceRegistry.setModerationPolicy(prevRegistryModerationPolicy);

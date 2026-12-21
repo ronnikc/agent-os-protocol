@@ -427,7 +427,8 @@ export async function handleLocalJobServicesRoutes(
         sendErr(ctx, 401, 'CALLER_AUTH_REQUIRED', 'Bearer service grant token required.');
         return true;
       }
-      const auth = deps.runtime.authenticateCallerToken(token, 'form');
+      const audience = String(req.headers['x-agent-os-audience'] ?? '').trim();
+      const auth = deps.runtime.authenticateCallerToken(token, 'form', audience);
       if (!auth || auth.service.serviceId !== serviceId) {
         sendErr(ctx, 403, 'SERVICE_ACCESS_REVOKED', 'Caller is not authorized or grant has been revoked.');
         return true;
@@ -438,6 +439,7 @@ export async function handleLocalJobServicesRoutes(
         callerId: auth.grant.callerId,
         grantId: auth.grant.grantId,
         channel: 'form',
+        audience,
         idempotencyKey: typeof body.idempotencyKey === 'string' ? body.idempotencyKey : '',
         input: body.input,
       });
@@ -462,7 +464,7 @@ export async function handleLocalJobServicesRoutes(
       const token = extractBearer(req);
       let callerId = deps.ownerId;
       if (token) {
-        const auth = deps.runtime.authenticateCallerToken(token, 'form');
+        const auth = deps.runtime.authenticateCallerToken(token, 'compare', String(req.headers['x-agent-os-audience'] ?? '').trim());
         if (!auth || auth.service.serviceId !== decodeURIComponent(cmpMatch.serviceId)) {
           sendErr(ctx, 403, 'SERVICE_ACCESS_REVOKED', 'Caller is not authorized or grant has been revoked.');
           return true;

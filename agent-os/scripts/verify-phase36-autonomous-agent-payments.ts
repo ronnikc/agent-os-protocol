@@ -1071,6 +1071,25 @@ async function main(): Promise<void> {
       defaultLobbyOrigin: 'https://lobby.agent-os-protocol.com',
     });
 
+    let lookups = 0;
+    const changedMerchant = new ConcordiumAutonomousPayer({
+      orderEngine: autoEngine, transport: mockTransport, defaultLobbyOrigin: 'https://lobby.agent-os-protocol.com',
+      fetchImpl: (async (url: string | URL, init?: RequestInit) => {
+        const response = await mockMerchantFetch(url, init);
+        const quote = await response.json();
+        return Response.json({ ...quote, listingRevision: ++lookups, disclosureDigest: 'a'.repeat(64) }, { status: 402 });
+      }) as typeof fetch,
+    });
+    const changed = await changedMerchant.executePurchase({
+      budgetId: 'bdg_auto_testnet', serviceSlugOrUrl: 'my-avatar-studio', selectedNetwork: 'ccd:testnet',
+      selectedAsset: 'CCD', input: { prompt: 'changed quote' }, connectorId: 'verify-phase36',
+    });
+    assert.equal(changed.ok, false);
+    assert.equal(changed.code, 'QUOTE_REVISION_MISMATCH');
+    assert.equal(chainSubmitCount, 0);
+    assert.equal(lookups, 2);
+    if (changed.order) await autoEngine.markFailedBeforeSubmit(changed.order.orderId, 'Fixture cleanup');
+
     // (a) Autonomous under-cap purchase succeeds end-to-end with 1 chain transfer!
     const okAutoBuy = await autoPayer.executePurchase({
       budgetId: 'bdg_auto_testnet',

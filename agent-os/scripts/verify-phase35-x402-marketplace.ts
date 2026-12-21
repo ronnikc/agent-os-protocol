@@ -267,6 +267,15 @@ async function main(): Promise<void> {
     const draftPub = (await draftPubRes.json()) as { backendReady: boolean };
     assert.equal(draftPub.backendReady, false);
 
+    const publicCatalog = await (await fetch(baseUrl + '/api/v1/marketplace/services?page=1&pageSize=1&q=ronni-draft-avatars')).json();
+    assert.equal(publicCatalog.services.length, 1);
+    assert.ok(publicCatalog.total >= 1);
+    for (const visible of [publicCatalog.services[0], (await (await fetch(baseUrl + '/api/v1/marketplace/services/ronni-draft-avatars')).json()).service]) {
+      assert.equal('instructionPrompt' in visible, false);
+      assert.equal('promotedJob' in visible, false);
+      assert.match(visible.descriptor.disclosureDigest, /^[a-f0-9]{64}$/);
+    }
+
     // Unpaid POST -> 402
     const unpaidRes = await fetch(`${baseUrl}/x402/services/ronni-draft-avatars/invoke`, {
       method: 'POST',

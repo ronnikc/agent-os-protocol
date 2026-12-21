@@ -2426,6 +2426,7 @@ export function computeX402ServiceTermsDigest(svc: X402ServiceListing): string {
     provider: svc.provider,
     modelId: svc.modelId,
     lobbyId: svc.lobbyId ?? '',
+    ...(svc.promotedJob ? { testedFingerprint: svc.promotedJob.fingerprint } : {}),
     mcpConnectors: (svc.mcpConnectors || []).map((c) => ({ url: c.url, toolName: c.toolName ?? '' })),
     paymentRails: (svc.paymentRails || [])
       .map((r) => ({
@@ -2472,6 +2473,17 @@ export class X402ServiceMarketplaceStore {
   private readonly persistPath?: string;
   private readonly seedDefaults: boolean;
   private publisherModerationPolicy?: PublisherModerationPolicy;
+  private validatePromotion?: (listing: X402ServiceListing) => boolean;
+
+  setPromotionValidator(validator?: (listing: X402ServiceListing) => boolean) {
+    const prior = this.validatePromotion;
+    this.validatePromotion = validator;
+    return prior;
+  }
+
+  isPromotionCurrent(listing: X402ServiceListing): boolean {
+    return !listing.promotedJob || this.validatePromotion?.(listing) === true;
+  }
   private lockDepth = 0;
   private storeNeedsRecovery = false;
   private hasObservedPersistedSnapshot = false;
@@ -2545,6 +2557,10 @@ export class X402ServiceMarketplaceStore {
     prechecked?: PublisherSuspensionPolicyResult,
     svc?: X402ServiceListing,
   ): void {
+    const listing = svc ?? this.getService(slug);
+    if (listing && !this.isPromotionCurrent(listing)) {
+      throw new Error(X402_MERCHANT_ERROR_CODES.QUOTE_REVISION_MISMATCH + ': Refresh the tested revision.');
+    }
     const check = prechecked ?? this.checkPublisherModeration(publisherDid);
     if (check.unavailable) {
       throw new Error(
@@ -3464,6 +3480,7 @@ export class X402ServiceMarketplaceStore {
       };
 
       // Validate the public projection before committing the listing or audit entry.
+      if (!this.isPromotionCurrent(listing)) throw new Error(X402_MERCHANT_ERROR_CODES.QUOTE_REVISION_MISMATCH);
       buildTestedRevisionDescriptor(listing);
       assertNoPrivateListingData([listing.title, listing.description, listing.agentName, listing.attachedSkills]);
       this.services.set(slug, listing);
@@ -3698,7 +3715,7 @@ export class X402ServiceMarketplaceStore {
       : null;
 
     const list = [...this.services.values()].filter((s) => {
-      if (activeOnly && s.status !== 'active') return false;
+      if (activeOnly && (s.status !== 'active' || !this.isPromotionCurrent(s))) return false;
       if (activeOnly && this.publisherModerationPolicy) {
         const modCheck = this.publisherModerationPolicy.checkPublisher(s.publisherDid);
         if (modCheck.unavailable) {
@@ -4640,7 +4657,7 @@ export class X402ServiceMarketplaceStore {
         // if the publisher is suspended, listing is quarantined/removed, or moderation store is unavailable,
         // NEVER transition the paid pending job to `in_flight` or issue a new provider dispatch claim!
         const liveSvc = this.getService(existing.slug);
-        if (!liveSvc || liveSvc.status !== 'active' || liveSvc.lifecycleState === 'retired') {
+        if (!liveSvc || liveSvc.status !== 'active' || liveSvc.lifecycleState === 'retired' || !this.isPromotionCurrent(liveSvc)) {
           return { outcome: 'reconciliation_required', pending: structuredClone(existing) };
         }
         const liveMod = modCheck ?? this.checkPublisherModeration(liveSvc.publisherDid);
