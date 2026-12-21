@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 R Digital
 
+__version__ = "6.0.0"
+
 from .client import (
     AgentOsGovernanceClient,
     BridgeResponse,
@@ -55,6 +57,7 @@ from .byoa_harnesses import (
 )
 
 __all__ = [
+    "__version__",
     "AgentOsGovernanceClient",
     "BridgeResponse",
     "CONCORDIUM_MAINNET_GRPC_ENDPOINT",

@@ -213,6 +213,7 @@ npm run verify-v6-distribution-rehearsal
 - **Read-only guarantee:** `rehearsal` outputs the deterministic 20-asset manifest, GHCR image tags, PyPI/crates.io/Go coordinates, and `publishingEndpointCalled: false`. It never tags, pushes, or calls a publish API.
 - **Checksums & signatures:** After authorized publication, download `SHA256SUMS.txt` from the GitHub Release, verify every installer/SDK tarball/crate with `sha256sum -c SHA256SUMS.txt` (or `Get-FileHash -Algorithm SHA256` on Windows), and verify `latest.json` updater signatures and GHCR image digests via `release-plan.mjs verify-images`.
 - **Channel rollback:** Registry versions on npm, PyPI, and crates.io are immutable — fix forward with a new patch version. For GitHub Releases, Desktop updater metadata, and hosted sites, hold announcements, restore the prior supported release tag (`v5.9.0`) as the recommended download/image digest, and document the affected version before issuing the corrective release.
+- **Go nested modules:** `sdks/go/agentosbridge`, `sdks/go/agentosbridge-concordium`, and `sdks/go/agentosbridge-pq` use unsuffixed `go.mod` paths; a root `v6.0.0` tag does not publish Go `v6` submodules. Consume them via a validated commit or pseudo-version pending an explicit reviewed Go `/v6` module-path and prefixed-tag decision.
 
 ## Deferred (infra-gated — not part of the tag yet)
 

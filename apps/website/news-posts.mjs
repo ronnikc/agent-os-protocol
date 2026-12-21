@@ -9,6 +9,39 @@
 
 export const NEWS_POSTS = [
   {
+    version: '6.0.0',
+    slug: 'v6.0.0',
+    date: '2026-12-22',
+    phase: 'Sprints 37.8.0–37.8.5 — Release Candidate Preparation (Train Agents, Reusable Services, Agent IDs, Testing, Access Governance & Verified Delivery)',
+    category: 'major',
+    badge: 'Major Release (Preparing)',
+    headline: 'Agent OS Protocol v6.0.0: Train Local Agents, Build Reusable Services, Assign Verifiable IDs & Govern Paid Delivery',
+    summary:
+      'v6.0.0 brings together Phase 37 (Sprints 37.8.0–37.8.5 and final review #748) so users can train local agents with their own models, create and test reusable services (four example job families), assign verifiable Concordium & EUDI agent IDs, govern access with Browse-Only $0 Spend Control, and charge for verified delivery. Native and sponsored CCD payments stay separate from Simple PLL v1 (PLTs only; Mainnet PLL stays closed pending confirmed activation expected no earlier than January 27, 2027). The macOS Intel and Apple Silicon builds use ad-hoc signatures with no Apple Developer ID signature or notarization, so macOS Gatekeeper may block first launch — verify the published checksum and provenance before use. Under the optional signing policy, Windows EXE/MSI may be unsigned and verified auto-updates stay closed until updater signing keys are configured. Go nested modules use unsuffixed go.mod paths (root v6.0.0 tag does not publish Go v6 submodules). W01–W13 only are deferred post-publication by the owner (#727); W14/W15 installed checks, live escrow, mobile 10 CCD purchase verification, human AT/INP checks, physical GPU runs, optional Concordium verifier RUSTSEC-2026-0620 (7 allowed Rust warnings), and independent Draft #647 remain separate gates. v5.9.0 remains the latest published release until the v6.0.0 tag is pushed.',
+    whyItMatters:
+      'Combining local-first agent training, user-authored testable services, cryptographic identity, strict Spend Control, recoverable upgrades, and honest signing/evidence boundaries turns Agent OS Protocol into a transparent open-source platform for verifiable AI work.',
+    highlights: [
+      {
+        title: 'Recoverable Upgrades & Simple PLL v1 Guard (#742, #748)',
+        body: 'Ships ProfileMigrationJournal, restoreWithAdmissionClosed(), compatibility inventory (v5.0 to v6.0), and preserved ?legacy=1 recovery. Simple PLL v1 accepts PLTs only (CCD fails closed with UNSUPPORTED_ESCROW_ASSET) and blocks live mainnet until activation is independently confirmed (expected no earlier than January 27, 2027).',
+      },
+      {
+        title: 'Redacted Journey Correlation & Concordium Mobile WalletConnect (#743, #747, #748)',
+        body: 'Links workspace, model, trial, service, grant, and settlement references locally with private-leak rejection and interrupted-call replay checks. Wires shared WalletConnect v2 deep link and QR pairing into /services/ and /marketplace/ alongside iOS safe-area header clearance.',
+      },
+      {
+        title: 'Accessibility Inventory, 500-Message Benchmark & Blind Routing Gate (#744, #745, #748)',
+        body: 'Documents role-by-role keyboard/ARIA behavior honestly (distinct from human AT sign-off), benchmarks pure Node.js state derivation, and adds evaluateDispatchDecision() with 0/4 unsafe automatic routes on ambiguous/out-of-scope prompts (4/12 exact decisions reported honestly without tuning).',
+      },
+      {
+        title: 'Release Rehearsal, Signing Policy Check & Evidence Ledger (#746, #747, #748)',
+        body: 'Adds read-only release-plan.mjs rehearsal --version 6.0.0, verify-v6-distribution-rehearsal, verify-v6-review, pre-publication signing-policy checks in publish-sdk.yml, and v6-release-evidence-ledger.md separating prepare, publish, and announce gates.',
+      },
+    ],
+    verifyCmd: 'npm run verify-v6-distribution-rehearsal && npm run verify-v6-review && npm run verify-phase37-e2e && npm run verify-release-workflows',
+    tags: ['v6.0.0', 'Major Release', 'Local Agents', 'Reusable Services', 'Agent IDs', 'Spend Control', 'WalletConnect', 'Phase 37'],
+  },
+  {
     version: '5.9.0',
     slug: 'v5.9.0',
     date: '2026-12-21',
