@@ -2667,7 +2667,8 @@ export class ForgeService {
     }
   }
 
-  private async promotionRequest(runId: string, body: Record<string, unknown>) {
+  /** Reject client-supplied results before looking up a candidate, including for previews. */
+  assertPromotionInput(body: Record<string, unknown>): void {
     if (body.evalReport !== undefined || body.report !== undefined || body.generationId !== undefined || body.artifactDigest !== undefined) {
       throw new ForgeError(
         'EVAL_CLIENT_REPORT_REFUSED',
@@ -2675,6 +2676,10 @@ export class ForgeService {
         400,
       );
     }
+  }
+
+  private async promotionRequest(runId: string, body: Record<string, unknown>) {
+    this.assertPromotionInput(body);
     const run = this.resolveCandidate(runId);
     const artifact = run.artifact;
     const evalReportId = requireString(body.evalReportId, 'evalReportId', 64);

@@ -448,8 +448,9 @@ export async function handleForgeRoutes(ctx: PanelRouteContext, deps: ForgeRoute
     // Body: { evalReportId, profileModelId, decisionReceipt?, approveTokenizerChange?, approveTemplateChange?, preview? }.
     const promoteMatch = matchRoute('/api/forge/runs/:runId/promote', path);
     if (promoteMatch && method === 'POST') {
-      svc.requireCandidateWorkspace(ws, promoteMatch.runId);
       const body = await readBody();
+      svc.assertPromotionInput(body);
+      svc.requireCandidateWorkspace(ws, promoteMatch.runId);
       if (body.preview === true) {
         const preview = await svc.previewPromotion(promoteMatch.runId, body);
         sendJson(res, { ok: true, verdict: preview.verdict, terms: preview.terms, termsDigest: preview.termsDigest, trustedSignerConfigured: deps.getTrustedSignerKeys().length > 0 }, 200, req);
