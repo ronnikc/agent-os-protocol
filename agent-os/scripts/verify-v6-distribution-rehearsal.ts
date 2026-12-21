@@ -9,10 +9,10 @@
  * publishing endpoint:
  *   37.8.4-1: Reconciles exact 20-asset inventory from `release-plan.mjs rehearsal --version 6.0.0`
  *             across Windows, macOS Intel/Apple Silicon, Linux, SDK tarballs, .crate, and manifests.
- *   37.8.4-2: Exercises offline consumer smoke operations across TS, Python, Rust, and Go SDKs.
+ *   37.8.4-2: Exercises built TS exports and verifies the Python, Rust and Go manifests.
  *   37.8.4-3: Verifies fail-closed mismatched-version and unavailable-dependency refusal, plus
  *             Apache-2.0 LICENSE and SPDX headers.
- *   37.8.4-4: Confirms root `package.json` stays `5.9.0` (no premature bump/cut) and RELEASING.md
+ *   37.8.4-4: Confirms the root manifests stay byte-identical and RELEASING.md
  *             documents rehearsal, checksum/signature verification, and rollback.
  */
 
@@ -46,6 +46,9 @@ function readJson(relPath: string): Record<string, unknown> {
 
 async function main(): Promise<void> {
   console.log('\nverify-v6-distribution-rehearsal — Sprint 37.8.4 offline read-only rehearsal\n');
+  const manifests = ['package.json', 'package-lock.json'].map(path => ({
+    path, contents: readFileSync(join(REPO_ROOT, path)),
+  }));
   const planMod = (await import(pathToFileURL(PLAN_SCRIPT).href)) as { diffAssets: DiffAssetsFn };
   const diffAssets = planMod.diffAssets;
 
@@ -106,7 +109,7 @@ async function main(): Promise<void> {
     }
   });
 
-  await check('37.8.4-2: offline consumer smoke operations across TS, Python, Rust, and Go SDKs', () => {
+  await check('37.8.4-2: built TS smoke and Python, Rust, and Go manifest checks', () => {
     // TypeScript SDK exports
     const payload = buildDecisionReceiptPayload({
       request_id: 'req_rehearsal',
@@ -167,7 +170,9 @@ async function main(): Promise<void> {
 
   await check('37.8.4-4: no premature version bump and RELEASING.md documents v6.0.0 rehearsal & rollback', () => {
     const rootPkg = readJson('package.json');
-    assert.equal(rootPkg.version, '5.9.0', 'Do not bump package.json to 6.0.0 during Sprint 37.8.4 rehearsal');
+    for (const { path, contents } of manifests) {
+      assert.ok(readFileSync(join(REPO_ROOT, path)).equals(contents), 'Rehearsal changed ' + path);
+    }
     assert.equal(rootPkg.license, 'Apache-2.0');
 
     const releasing = readFileSync(join(REPO_ROOT, 'RELEASING.md'), 'utf8');

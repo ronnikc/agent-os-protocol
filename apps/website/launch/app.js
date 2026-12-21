@@ -6,7 +6,8 @@ import {
   generatePersonalAgentRunnerSource,
   sanitizeAgentSlug,
 } from './runner-template.js?v=5.0.0-rc1';
-import { executeLivePaidX402Service, sendConcordiumDepositWithMemo } from '/shared/x402-wallet-pay.js?v=5.0.0-d1';
+import { bindConcordiumSession } from '/shared/concordium-mobile-wc.js?v=6.0.0-wc2';
+import { executeLivePaidX402Service, sendConcordiumDepositWithMemo } from '/shared/x402-wallet-pay.js?v=6.0.0-wc2';
 import {
   bindGlobalDevicePasskey,
   clearSellerSessionToken,
@@ -19,7 +20,7 @@ import {
   saveGlobalWalletSession,
   silentReconnectWallets,
   unlockGlobalDevicePasskey,
-} from '/shared/wallet-session.js?v=5.0.0-ux2';
+} from '/shared/wallet-session.js?v=6.0.0-wc2';
 
 const $ = (id) => document.getElementById(id);
 
@@ -928,30 +929,8 @@ async function startConcordiumWalletConnectPairing() {
       if (statusEl) statusEl.textContent = '✓ QR code & deep link ready! Scan with Concordium Mobile / CryptoX or tap "Open Concordium Mobile App".';
     }
     const session = await approval();
-    const rawAccount = session?.namespaces?.ccd?.accounts?.[0] || '';
-    const addr = normalizeConcordiumAddress(rawAccount.includes(':') ? rawAccount.split(':').pop() : rawAccount);
-    if (!addr) throw new Error('No Concordium Mainnet account returned by mobile wallet');
-
-    // Wrap session in official @concordium/wallet-connectors WalletConnectConnection for Step 1 & Step 2 (<10082,0>) signing
-    const connectors = await loadConcordiumConnectors();
-    const WalletConnectConnection = connectors.WalletConnectConnection;
-    if (WalletConnectConnection) {
-      const shimConnector = {
-        client: signClient,
-        chainId: 'ccd:mainnet',
-        onDisconnect: () => { launcherState.activeWcConnector = null; },
-      };
-      launcherState.activeWcConnector = new WalletConnectConnection(shimConnector, session);
-    } else {
-      launcherState.activeWcConnector = {
-        signMessage: (_acc, msg) => signClient.request({
-          topic: session.topic,
-          chainId: 'ccd:mainnet',
-          request: { method: 'sign_message', params: { message: typeof msg === 'string' ? msg : (msg?.data || '') } },
-        }),
-      };
-    }
-
+    const { account: addr, connector } = await bindConcordiumSession(signClient, session, 'ccd:mainnet');
+    launcherState.activeWcConnector = connector;
     bindConcordiumMobileAccount(addr, 'Concordium Mobile (WalletConnect)', true);
     if (uriContainer) uriContainer.hidden = true;
     if (statusEl) statusEl.textContent = `✓ Connected Concordium Mobile account ${addr.slice(0, 8)}…${addr.slice(-6)} via WalletConnect v2!`;
@@ -2626,9 +2605,7 @@ function initLauncher() {
         setMintFeedback('Step 1 of 2: Approve the Agent Card signature in your Concordium Mobile Wallet…', false);
         try {
           const signPayload = `Agent OS Agent Card\nDID: ${cfg.agentDid}\nName: ${cfg.agentName}\nRole: ${cfg.template}\nOwner: ${cfg.ownerDid}`;
-          const wcConnectors = await loadConcordiumConnectors().catch(() => null);
-          const msgArg = wcConnectors?.stringMessage ? wcConnectors.stringMessage(signPayload) : { data: signPayload, schema: undefined };
-          ownerSignature = normalizeConcordiumSignature(await launcherState.activeWcConnector.signMessage(cfg.ownerAddress, msgArg));
+          ownerSignature = normalizeConcordiumSignature(await launcherState.activeWcConnector.signMessage(cfg.ownerAddress, signPayload));
           signatureType = 'concordium-wallet';
         } catch (err) {
           const msg = `Step 1/2 declined in Concordium Mobile Wallet (${err instanceof Error ? err.message : String(err)}).`;

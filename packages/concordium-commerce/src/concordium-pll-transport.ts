@@ -15,6 +15,7 @@
 
 import { createHash } from 'node:crypto';
 import {
+  computeRequestTermsDigest,
   verifyDecisionReceipt,
   type DecisionReceipt,
 } from '@agent-os-protocol/protocol-core';
@@ -26,6 +27,7 @@ import {
   PROTOCOL_LEVEL_ESCROW_MODE,
   type ConcordiumEscrowCallPayload,
 } from './escrow-contract-spec.js';
+import { validateConcordiumPllRailSupport } from './pll-escrow-transport.js';
 import type {
   PllArbitrationInput,
   PllEscrowTransport,
@@ -61,12 +63,12 @@ export interface ConcordiumPllRpcAdapter {
     commitmentHex: string;
     payload: ConcordiumEscrowCallPayload;
     deliveryRoot?: string;
-  }): Promise<{ txHash: string }>;
+  }): Promise<{ txHash: string; finalized?: boolean; commitmentHex?: string }>;
   submitPllArbitration(params: {
     escrowId: string;
     commitmentHex: string;
     payload: ConcordiumEscrowCallPayload;
-  }): Promise<{ txHash: string }>;
+  }): Promise<{ txHash: string; finalized?: boolean; commitmentHex?: string }>;
 }
 
 const ALLOWED_FIZZL_DELIVERY_HOSTS = new Set([
@@ -187,34 +189,60 @@ export class ConcordiumPllEscrowTransport implements PllEscrowTransport {
       memoHex: string;
       lockTxHash: string;
       verifierContractSha256: string;
-      arbitratorPublicKeys?: string[];
+      arbitrators: readonly string[];
       quorumThreshold: number;
       state: 'prepared' | 'finalized' | 'released' | 'settled_by_arbitration';
     }
   >();
 
+  // Reserve synchronously before a submission. An ambiguous RPC outcome must
+  // be reconciled by the operator, never retried as a fresh submission.
+  private readonly submittedLocks = new Set<string>();
+  private readonly submittedSettlements = new Set<string>();
+
   constructor(
     private readonly rpc: ConcordiumPllRpcAdapter,
-    private readonly options: { quorumThreshold?: number } = {},
+    private readonly options: {
+      quorumThreshold?: number;
+      /** Pinned operator configuration, keyed by the arbitrator addresses in the lock. */
+      arbitratorKeys?: Readonly<Record<string, string>>;
+    } = {},
   ) {}
 
   async prepareLock(input: PllPrepareLockInput): Promise<PllPreparedLock> {
-    const commitment = computeEscrowOnChainCommitment(input.commitmentInput);
-    const lockPayload = encodeEscrowLockParams(input.commitmentInput);
-    const escrowId = input.commitmentInput.escrowId;
+    const terms = structuredClone(input.commitmentInput);
+    const support = validateConcordiumPllRailSupport({
+      network: terms.network, assetKind: terms.assetKind, adapterKind: this.transportKind, requireLiveAdapter: true,
+    });
+    if (!support.ok) throw new Error(support.code + ': ' + support.reason);
+    if (terms.tokenId?.trim().toUpperCase() === 'CCD') throw new Error('UNSUPPORTED_ESCROW_ASSET');
+    const commitment = computeEscrowOnChainCommitment(terms);
+    const lockPayload = encodeEscrowLockParams(terms);
+    const escrowId = terms.escrowId.trim();
+    if (terms.escrowId !== escrowId || terms.tokenId !== terms.tokenId?.trim()) {
+      throw new Error('PLL_NON_CANONICAL_LOCK');
+    }
+    if (this.submittedLocks.has(escrowId)) throw new Error('PLL_LOCK_ALREADY_SUBMITTED');
+    if (this.options.quorumThreshold !== undefined && this.options.quorumThreshold !== terms.arbitratorQuorumM) {
+      throw new Error('PLL_QUORUM_MISMATCH');
+    }
+    this.submittedLocks.add(escrowId);
     const submitted = await this.rpc.submitPllLock({
       escrowId,
       commitmentHex: commitment.commitmentHex,
       payload: lockPayload,
     });
-    const state = submitted.finalized ? 'finalized' : 'prepared';
+    if (!/^[a-f0-9]{64}$/i.test(submitted.txHash)) throw new Error('PLL_SUBMISSION_UNCERTAIN');
+    // An acknowledgement cannot attest to the on-chain commitment. Require a read-back.
+    const state = 'prepared' as const;
     this.locks.set(escrowId, {
       escrowId,
       commitmentHex: commitment.commitmentHex,
       memoHex: commitment.memoHex,
       lockTxHash: submitted.txHash,
-      verifierContractSha256: input.commitmentInput.verifierContractSha256,
-      quorumThreshold: this.options.quorumThreshold ?? 2,
+      verifierContractSha256: terms.verifierContractSha256,
+      arbitrators: [...terms.arbitrators],
+      quorumThreshold: terms.arbitratorQuorumM,
       state,
     });
     return {
@@ -232,8 +260,9 @@ export class ConcordiumPllEscrowTransport implements PllEscrowTransport {
     const rec = this.locks.get(escrowId);
     if (!rec) return { finalized: false, escrowId, reason: 'LOCK_NOT_FOUND' };
     const status = await this.rpc.queryPllLockFinality({ escrowId, txHash: rec.lockTxHash });
-    const observedCommitment = status.commitmentHex ?? rec.commitmentHex;
-    if (expectedCommitmentHex && observedCommitment.toLowerCase() !== expectedCommitmentHex.toLowerCase()) {
+    const observedCommitment = status.commitmentHex;
+    if (!observedCommitment || observedCommitment.toLowerCase() !== rec.commitmentHex.toLowerCase() ||
+        (expectedCommitmentHex && observedCommitment.toLowerCase() !== expectedCommitmentHex.toLowerCase())) {
       return {
         finalized: false,
         escrowId,
@@ -242,7 +271,10 @@ export class ConcordiumPllEscrowTransport implements PllEscrowTransport {
         reason: 'COMMITMENT_HASH_MISMATCH',
       };
     }
-    if (status.finalized && rec.state === 'prepared') {
+    if (status.finalized !== true) {
+      return { finalized: false, escrowId, state: rec.state, reason: 'LOCK_NOT_FINALIZED' };
+    }
+    if (rec.state === 'prepared') {
       rec.state = 'finalized';
     }
     return {
@@ -267,7 +299,11 @@ export class ConcordiumPllEscrowTransport implements PllEscrowTransport {
     if (rec.commitmentHex.toLowerCase() !== input.commitmentHex.toLowerCase()) {
       return { ok: false, mode: this.mode, escrowId: input.escrowId, state: rec.state, code: 'COMMITMENT_HASH_MISMATCH', error: 'Escrow commitment mismatch.' };
     }
-    if (!input.verdict.passed) {
+    if (rec.verifierContractSha256 !== input.verifierContractSha256 ||
+        !/^[a-f0-9]{64}$/i.test(input.verdict.artifactSha256) || /^0+$/.test(input.verdict.artifactSha256)) {
+      return { ok: false, mode: this.mode, escrowId: input.escrowId, state: rec.state, code: 'VERIFIER_BINDING_MISMATCH' };
+    }
+    if (input.verdict.passed !== true) {
       return { ok: false, mode: this.mode, escrowId: input.escrowId, state: rec.state, code: 'VERIFIER_VERDICT_FAILED', error: 'Cannot release PLL escrow without passing verdict.' };
     }
 
@@ -277,14 +313,23 @@ export class ConcordiumPllEscrowTransport implements PllEscrowTransport {
       verdictId: input.verdict.verdictId,
       verdictPassed: input.verdict.passed,
       verifierContractSha256: input.verifierContractSha256,
-      artifactSha256: input.verdict.artifactSha256 || '0'.repeat(64),
+      artifactSha256: input.verdict.artifactSha256,
       executedAtUnix: Math.floor(Date.parse(input.verdict.executedAt || new Date().toISOString()) / 1000),
     });
+    if (this.submittedSettlements.has(input.escrowId)) {
+      return { ok: false, mode: this.mode, escrowId: input.escrowId, state: rec.state, code: 'PLL_SETTLEMENT_ALREADY_SUBMITTED' };
+    }
+    this.submittedSettlements.add(input.escrowId);
     const res = await this.rpc.submitPllRelease({
       escrowId: input.escrowId,
       commitmentHex: input.commitmentHex,
       payload: encodedCall,
     });
+    if (res.finalized !== true || res.commitmentHex !== rec.commitmentHex || !/^[a-f0-9]{64}$/i.test(res.txHash)) {
+      return { ok: false, mode: this.mode, escrowId: rec.escrowId, state: rec.state,
+        code: 'PLL_SETTLEMENT_UNCONFIRMED', settlementTxHash: res.txHash,
+        error: 'Reconcile the submitted transaction before further action.' };
+    }
     rec.state = 'released';
     return {
       ok: true,
@@ -384,15 +429,33 @@ export class ConcordiumPllEscrowTransport implements PllEscrowTransport {
     if (!rec) {
       return { ok: false, mode: this.mode, escrowId: input.escrowId, state: 'prepared', code: 'LOCK_NOT_FOUND', error: 'Unknown PLL escrow lock.' };
     }
-    if (input.sellerShareBps + input.buyerRefundBps !== 10000 || input.sellerShareBps < 0 || input.buyerRefundBps < 0) {
+    if (rec.state !== 'finalized' || rec.commitmentHex !== input.commitmentHex) {
+      return { ok: false, mode: this.mode, escrowId: input.escrowId, state: rec.state, code: 'PLL_LOCK_NOT_ELIGIBLE' };
+    }
+    if (!Number.isInteger(input.sellerShareBps) || !Number.isInteger(input.buyerRefundBps) || input.sellerShareBps + input.buyerRefundBps !== 10000 || input.sellerShareBps < 0 || input.buyerRefundBps < 0) {
       return { ok: false, mode: this.mode, escrowId: input.escrowId, state: rec.state, code: 'INVALID_BPS_SPLIT', error: 'BPS split must sum to 10000.' };
     }
 
+    const digest = computeRequestTermsDigest({
+      title: 'PLL escrow arbitration', category: 'escrow-arbitration',
+      terms: { escrowId: input.escrowId, commitmentHex: rec.commitmentHex, disputeAuditSha256: input.disputeAuditSha256,
+        sellerShareBps: input.sellerShareBps, buyerRefundBps: input.buyerRefundBps },
+    });
+    if (input.expectedTermsDigest !== digest) {
+      return { ok: false, mode: this.mode, escrowId: input.escrowId, state: rec.state, code: 'PLL_ARBITRATION_TERMS_MISMATCH' };
+    }
     const verifiedSigners = new Set<string>();
+    const verifiedKeys = new Set<string>();
+    const digests: string[] = [];
     for (const receipt of input.arbitratorReceipts as DecisionReceipt[]) {
-      const check = verifyDecisionReceipt(receipt, { expectedTermsDigest: input.expectedTermsDigest });
+      const address = receipt?.payload?.decided_by;
+      const key = this.options.arbitratorKeys?.[address];
+      if (!key || !rec.arbitrators.includes(address) || verifiedSigners.has(address) || verifiedKeys.has(key)) continue;
+      const check = verifyDecisionReceipt(receipt, { expectedTermsDigest: digest, expectedPublicKey: key });
       if (check.valid && receipt.payload.decision === 'approved') {
-        verifiedSigners.add(receipt.payload.decided_by);
+        verifiedSigners.add(address);
+        verifiedKeys.add(key);
+        digests.push(receipt.payload_digest);
       }
     }
     if (verifiedSigners.size < rec.quorumThreshold) {
@@ -414,14 +477,23 @@ export class ConcordiumPllEscrowTransport implements PllEscrowTransport {
       buyerRefundBps: input.buyerRefundBps,
       arbitratorQuorumM: rec.quorumThreshold,
       arbitratorAddresses: [...verifiedSigners],
-      arbitratorReceiptDigests: input.arbitratorReceipts.map((r) => r.payload_digest),
+      arbitratorReceiptDigests: digests,
       settledAtUnix: Math.floor(Date.now() / 1000),
     });
+    if (this.submittedSettlements.has(input.escrowId)) {
+      return { ok: false, mode: this.mode, escrowId: input.escrowId, state: rec.state, code: 'PLL_SETTLEMENT_ALREADY_SUBMITTED' };
+    }
+    this.submittedSettlements.add(input.escrowId);
     const res = await this.rpc.submitPllArbitration({
       escrowId: input.escrowId,
       commitmentHex: input.commitmentHex,
       payload: encodedCall,
     });
+    if (res.finalized !== true || res.commitmentHex !== rec.commitmentHex || !/^[a-f0-9]{64}$/i.test(res.txHash)) {
+      return { ok: false, mode: this.mode, escrowId: rec.escrowId, state: rec.state,
+        code: 'PLL_SETTLEMENT_UNCONFIRMED', settlementTxHash: res.txHash,
+        error: 'Reconcile the submitted transaction before further action.' };
+    }
     rec.state = 'settled_by_arbitration';
     return {
       ok: true,

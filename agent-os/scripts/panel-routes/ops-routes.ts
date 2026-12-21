@@ -12,6 +12,7 @@ import { isAbsolute, join, resolve, sep } from 'node:path';
 import { getRuntimeVersion } from '../runtime-version.js';
 import {
   auditAgentRoster,
+  evaluateDispatchDecision,
   auditHarnessWorkspace,
   compileNaturalLanguagePolicy,
   composeTeamPlan,
@@ -869,7 +870,10 @@ export async function handleOpsRoutes(
         maxBudgetMicroCcd: body.maxBudgetMicroCcd,
         riskOverride: body.riskOverride,
       });
-      sendJson(res, { ok: true, plan }, 200, req);
+      // Planning is side-effect free. Include the same uncertainty signal exercised by the
+      // blind suite. Neither the plan nor the recommendation grants execution authority.
+      const dispatchAdvice = evaluateDispatchDecision(body.goal, rosterReport.agents);
+      sendJson(res, { ok: true, plan, dispatchAdvice }, 200, req);
     } catch (err) {
       if (err instanceof TeamComposerError) {
         sendJson(res, { ok: false, code: err.code, error: err.message, details: err.details }, 403, req);
