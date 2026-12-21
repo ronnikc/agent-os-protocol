@@ -9,6 +9,45 @@ All notable changes to **Agent OS Protocol** are documented here. The format fol
 
 ## [Unreleased]
 
+## [5.8.0] — 2026-12-21
+
+Minor Release (Phase 37 / Sprints `37.6.0`–`37.6.11` / `AO-37F`): **Windows Learning Setup, Verified Local Model Store & Pinned Inference, Continuous Improvement Scheduler, Owner-Created Declarative v2.0 Job Definitions & No-JSON Builder, 4-Family Trial Matrix, Private Specialist Revisions & Offline Byte-Mode QR Companion, CLI `execSync` Security Fix, Hardware Matrix & Stop-Timing Separation** (`#713`–`#725`, `#727`).
+
+### Added
+- **Local Installation, Model Store & Pinned Inference (`37.6.0`, `#713`, `#725`):**
+  - Windows-safe `forgeWorkerDir`, non-ASCII/space Rust test coverage, `freeDiskMb` telemetry, `LocalModelStore` with exact Apache-2.0 Qwen 1.5B and 7B LFS catalog pins (replacing conflicting zero/floating pins), bounded redirects, streamed downloads & on-disk checksum verification (size, digest, format, duplicate bytes, and ID collisions), pinned managed-server digests, and `/api/forge/models*` routes.
+- **Verified Learning Decisions, Capture Dedup & Frozen Eval Filters (`37.6.1`, `#714`, `#725`):**
+  - Adds SQLite `learning_lessons` table with independent lesson decisions, preserved original verification boundary after dismissal/withdrawal, path-narrowed MCP memory recall, restart-durable separate pending/committed `capture-dedup.json`, grant-bound capture, `ForgeFrozenEvalRules`, and redacted `filterCounts`/`rejectedPreview` diagnostics omitting blind source names.
+- **Runnable Trainer Packages, Resume & Paired Return (`37.6.2`, `#715`, `#725`):**
+  - Adds `ForgePackageManifest` with `manifestChecksum`, tokenizer-bound package identity, seed and revision application to real training cells, validation-free training notebooks, `POST /api/forge/runs/:runId/resume`, `computeLocation`, safetensors shape validation, sealed Torch checkpoint restore (explicitly labelling fresh restarts and refusing changed snapshots or completed runs), idempotent import tied to the exact generated notebook, stale staging cleanup, and Forge Studio package/row feedback.
+- **Four-Condition Attribution, CAS Agent Binding & Inference Receipts (`37.6.3`, `#716`, `#725`):**
+  - Adds `attributeModelGain()` requiring repeatable gains at both fixed-skill comparisons across two disjoint 30-task sets, `computePerCaseChanges()`, optimistic CAS agent bindings (`FORGE_CAS_CONFLICT`), in-flight pins, binding preconditions, and inference receipts requiring observed generation, artifact, and profile evidence.
+- **Opt-In Continuous Improvement Scheduler & Cross-Process Safety (`37.6.4`, `#717`, `#725`):**
+  - Adds `ForgeLearningSchedulerStore` (default `mode: 'off'`, optimistic revision, owner-paired policy/batch mutations, idempotent claims, battery/interactive/disk/consent stop guards, corrupt-store refusal, and verified-manifest-only cursor advancement), OS-released SQLite serialization for JSON updates across processes, and grant-file loss/withdrawal interruption withholding late worker outputs.
+- **Declarative v2.0 Job Definitions & Owner-Created Service Builder (`37.6.5`, `#718`, `#725`):**
+  - Adds `declarative-job-definitions.ts` (bounded integer-minor-unit rule evaluator, strict operand/shape/contradiction/join/collection validation, sanitized export, workspace-isolated immutable revision histories) and `/api/job-definitions*` while keeping `v1.0` contracts unchanged.
+  - Adds `apps/workbench-ui/src/views/JobDefinitionEditor.tsx` (empty no-JSON owner-created job builder) and `docs/phase-37/owner-created-services.md`, wired end-to-end through the shared tool-free declarative adapter for validation, trials, delegation, and private services with revision-change evidence invalidation.
+- **Balanced 4-Family Trial Matrix & Delegation Checks (`37.6.6`, `#719`, `#725`):**
+  - Adds `evaluateFourFamilyTrialMatrix()` requiring balanced comparisons per family (12 unique tasks, 3 repetitions, 2 candidates, mandatory checks first, failed attempts included in cost per success, null unknown cost, tie/incomplete pauses) and cross-delegation `occurrenceKey` checks.
+- **Private Specialist Revisions & Independent Distillation Review (`37.6.7`–`37.6.8`, `#720`, `#721`, `#725`):**
+  - Adds private specialist revision staging (`#720`), managed-server binding & private inference checks, `assertIndependentDistillationReviewer()`, and live participant identity rechecks before accepting teacher feedback.
+- **Hardware Matrix, Companion QR & Stop-Timing Separation (`37.6.9`–`37.6.11`, `#722`–`#725`):**
+  - Adds `hardware-matrix.ts` (non-extrapolation across devices, independent completion reward blocking on timeout/skip/malformed certs, applied-tuning drift checks), offline byte-mode QR encoding (`packages/lobby-server/src/companion-qr.ts`), `CompanionPairingManager.revokeSession()` (manager/self revocation, scoped pending reads, disconnect/reconnect refusal, `COMPANION_DECISION_ALREADY_COMPLETED` `409` replay guard, separate inspection vs signed decisions), `buildControllerStopTimingRecord()` on the real controller (`pending_unknown` until observed), and `computeTakeoverBenchmarkStats()` (warm-up vs measured 200-iteration `p50`/`p95`/`max` gate).
+  - Adds explicit local preparation steps in `agent-os/scripts/forge-learning-resources.ts` and revises the Phase 37 owner installation plan (post-`v6.0.0` public Windows asset check on AMD Ryzen AI Max+ / Radeon 8060S / 64 GB RAM).
+
+### Security & Fixed
+- **CLI `execSync` Command Injection Fix (`37.6.7`, `#720`):** Replaces dynamically interpolated shell calls in `packages/adapters/src/claude-cli.ts`, `codex-cli.ts`, and `gemini-cli.ts` with argument-array probing via `packages/adapters/src/cli-probe.ts`, moving double-quote (`"`) rejection into `UNSAFE_PATH_CHARS_RE` across all platforms.
+- **Oversized Spend Control POST `413` Fix (`#725`):** Fixes the Windows `Deploy sites` failure seen on `91b5a245` by discarding bounded overruns before closing and preserving the response socket on stream overflow (declared and chunked `413` tests added; Spend Control policies and thresholds unchanged).
+- **Watercooler Windows Keep-Alive Restart Fix (`37.6.8`, `#721`):** Uses `agent: false` on test HTTP requests across server restarts (`35/35` green on Windows).
+
+### Known Limitations
+- **Windows Acceptance Schedule (`#727`):** Records the owner scheduling decision superseding `#725`'s engineering-substitute requirement — all `W01–W13` checks are deferred to the owner's AMD Ryzen AI Max+ / Radeon 8060S (64 GB RAM) laptop after `v6.0.0` publication and public Windows installer verification (earning no passing result, model-gain claim, or hardware certification). `W14` remains in `v5.9.0`; `W15` clean-install and upgrade checks remain in `v6.0.0`.
+- Physical multi-GPU matrix runs (Radeon 8060S Windows/Linux, CUDA, Apple Silicon MLX) and the 200-iteration Windows reference-host Take Over benchmark re-run on busy terminal remain open engineering/review items; no synthetic device, GPU, or real-funds evidence is claimed in `v5.8.0`.
+- Live escrow settlement, external two-device commercial execution (`W14`), and the `v6.0.0` launch remain in `v5.9.0`–`v6.0.0`. Draft PR `#647` (`258fd99`) remains untouched and independent.
+- Rust dependency audit retains the existing optional Concordium verifier exception for `RUSTSEC-2026-0620` and seven unmaintained dependency warnings.
+- On Windows hosts without admin rights or Developer Mode, the two symlink checks inside `verify-phase37-forge-core` return `EPERM` (both run and pass on GitHub `windows-latest` CI).
+- Prior open Phase 37 limitations remain documented under `v5.4.0`–`v5.7.0`.
+
 ## [5.7.0] — 2026-12-21
 
 Minor Release (Phase 37 / Sprint `37.5.0` / `AO-37E`): **Agent Labor Market & Model Provenance Foundations — browse-only paginated Workbench inspection, offline SQLite WAL coordinator with multi-asset budget reservations & uncertain-disposition reconciliation, `local_simulation` hybrid `Ed25519 + ML-DSA-65` model provenance cards with damaged-store preservation, symmetrical `142 × 142 × 31` catalog & `SmartDispatch-142`, and Phase 37 retargeting (`5.7.0 → 5.8.0 → 5.9.0 → 6.0.0`)** (`#701`–`#711`).

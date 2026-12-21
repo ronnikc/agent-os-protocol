@@ -25,7 +25,7 @@ import type { WalletConnectPairingBridge } from './walletconnect-bridge.js';
 
 export const AGENT_OS_CWP_PROVIDER_INFO: CwpProviderInfoPayload = {
   name: 'agent-os',
-  version: '5.7.0',
+  version: '5.8.0',
   rdns: 'com.agent-os-protocol.wallet',
   capabilities: [
     'info',
