@@ -1019,6 +1019,36 @@ export function LaborMarket() {
           {provVerifyResult && <p role="status" aria-live="polite" className="font-mono text-xs">{provVerifyResult}</p>}
         </fieldset>
       </section>
+
+      <section aria-label="Journey Evidence Timeline" className="wb-card space-y-2 p-4 text-sm [overflow-wrap:anywhere]">
+        <h3 className="font-semibold">Journey Evidence Timeline (local, redacted)</h3>
+        <p className="text-xs">
+          Displays redacted local correlation references with evidence level and permission mode per step.
+          Private source snippets, prompts, and training lineage remain on this device and are never exposed through a public endpoint.
+        </p>
+        <ul className="space-y-1 text-xs">
+          <li>
+            <strong>Governance mode:</strong>{' '}
+            {paired === true ? 'paired_operator (writes authorized per signed receipt)' : 'read_only (writes disabled until operator pairs)'}
+          </li>
+          <li>
+            <strong>Model provenance card:</strong>{' '}
+            {selectedCardId
+              ? `${selectedCardId} · evidence=${provCards.find((c) => c.summary.cardId === selectedCardId)?.summary.evidenceLevel ?? 'unverified'} · status=${provCards.find((c) => c.summary.cardId === selectedCardId)?.publicationStatus ?? 'unknown'}`
+              : 'No card selected yet'}
+          </li>
+          <li>
+            <strong>Contract settlement:</strong>{' '}
+            {selectedContract
+              ? `${selectedContract.contractId} · evidence=${selectedContract.terms.settlementMode === 'simulated' ? 'simulated' : 'testnet_verified'} · payment=${selectedContract.paymentObservation} · delivery=${selectedContract.fulfillmentObservation}`
+              : 'No contract selected yet'}
+          </li>
+          <li>
+            <strong>Owner learning run (W01–W13):</strong>{' '}
+            deferred_owner_run (collected separately after v6.0.0 publication; does not block engineering W15 checks)
+          </li>
+        </ul>
+      </section>
     </section>
   );
 }
