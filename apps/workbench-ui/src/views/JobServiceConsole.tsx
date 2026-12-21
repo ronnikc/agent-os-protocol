@@ -89,6 +89,7 @@ export function JobServiceConsole({ onStatus, onError }: JobServiceConsoleProps)
   const [newCallerLabel, setNewCallerLabel] = useState('');
   const [issuedToken, setIssuedToken] = useState<string | null>(null);
   const [callerConfig, setCallerConfig] = useState<JobServiceCallerOriginConfigView | null>(null);
+  const [tlsConfirmed, setTlsConfirmed] = useState(false);
   const [callerOriginDraft, setCallerOriginDraft] = useState('');
   const [invitations, setInvitations] = useState<JobServiceInvitationView[]>([]);
   const [invTotal, setInvTotal] = useState(0);
@@ -101,6 +102,7 @@ export function JobServiceConsole({ onStatus, onError }: JobServiceConsoleProps)
   const [liveMsg, setLiveMsg] = useState('');
 
   // Generic schema-driven submission form state (no job-specific branching)
+  const [callerAudience, setCallerAudience] = useState('');
   const [callerToken, setCallerToken] = useState('');
   const [idempotencyKey, setIdempotencyKey] = useState(`form-${crypto.randomUUID()}`);
   const [formValues, setFormValues] = useState<Record<string, string>>({});
@@ -167,7 +169,9 @@ export function JobServiceConsole({ onStatus, onError }: JobServiceConsoleProps)
 
   useEffect(() => {
     setIssuedToken(null);
+    setIssuedInviteCode(null);
     setCallerToken('');
+    setCallerAudience('');
     setLastResult(null);
     setDetail(null);
     setBaselineInvId('');
@@ -297,6 +301,7 @@ export function JobServiceConsole({ onStatus, onError }: JobServiceConsoleProps)
       if (selected.current !== selectedId) return;
       setIssuedToken(issued.bearerToken);
       setCallerToken(issued.bearerToken);
+      setCallerAudience('');
       setNewCallerId('');
       setNewCallerLabel('');
       onStatus?.(`Granted access to ${issued.grant.callerId}. Copy the bearer token now (shown once).`);
@@ -329,7 +334,10 @@ export function JobServiceConsole({ onStatus, onError }: JobServiceConsoleProps)
     setBusy(true);
     try {
       const rotated = await rotateJobServiceGrant(selectedId, grantId);
+      if (selected.current !== selectedId) return;
       setIssuedToken(rotated.bearerToken);
+      setCallerToken(rotated.bearerToken);
+      setCallerAudience(rotated.grant.audience ?? '');
       setLiveMsg(`Rotated grant ${grantId} to ${rotated.grant.grantId}. Prior token revoked immediately.`);
       onStatus?.(`Rotated grant ${grantId}. Copy the new bearer token now (shown once).`);
       await loadDetail(selectedId);
@@ -346,7 +354,7 @@ export function JobServiceConsole({ onStatus, onError }: JobServiceConsoleProps)
     try {
       const saved = await saveJobServiceCallerConfig({
         callerOrigin: callerOriginDraft.trim(),
-        tlsVerified: callerOriginDraft.trim().startsWith('https://'),
+        tlsVerified: tlsConfirmed && callerOriginDraft.trim().startsWith('https://'),
       });
       setCallerConfig(saved.config);
       setLiveMsg(`Saved caller origin ${saved.config.callerOrigin}.`);
@@ -362,8 +370,10 @@ export function JobServiceConsole({ onStatus, onError }: JobServiceConsoleProps)
     if (!selectedId || !newCallerId.trim() || !invAudience.trim()) return;
     setBusy(true);
     try {
-      const hours = Math.max(1, Number(invHours) || 24);
-      const maxInv = Math.max(1, Math.floor(Number(invMaxCalls) || 25));
+      const hours = Number(invHours);
+      const maxInv = Number(invMaxCalls);
+      if (!Number.isSafeInteger(hours) || hours < 1 || !Number.isInteger(maxInv) || maxInv < 1 || maxInv > 10_000)
+        throw new Error('Enter whole hours above zero and a call quota between 1 and 10000.');
       const expiresAt = new Date(Date.now() + hours * 3600_000).toISOString();
       const created = await createJobServiceInvitation(selectedId, {
         callerId: newCallerId.trim(),
@@ -373,6 +383,7 @@ export function JobServiceConsole({ onStatus, onError }: JobServiceConsoleProps)
         maxInvocations: maxInv,
         actions: ['form', 'mcp', 'read', 'compare'],
       });
+      if (selected.current !== selectedId) return;
       setIssuedInviteCode(created.invitationCode);
       setLiveMsg(`Created scoped invitation for ${created.invitation.callerId}. Share code out-of-band (never in URLs).`);
       onStatus?.(`Created invitation ${created.invitation.invitationId}.`);
@@ -408,6 +419,7 @@ export function JobServiceConsole({ onStatus, onError }: JobServiceConsoleProps)
         payload[f.name] = parseFieldValue(f, formValues[f.name] ?? '');
       }
       const res = await invokeJobService(selectedId, callerToken.trim(), {
+        audience: callerAudience.trim(),
         idempotencyKey: idempotencyKey.trim(),
         input: payload,
       });
@@ -618,7 +630,7 @@ export function JobServiceConsole({ onStatus, onError }: JobServiceConsoleProps)
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="font-semibold">Authenticated MCP Tool &amp; Second-Machine Caller Origin</div>
                   <span className="wb-muted font-mono text-[10px]">
-                    {callerConfig?.tlsVerified ? 'TLS verified' : detail.callerOrigin ? 'Loopback only' : 'Caller port off'}
+                    {callerConfig?.tlsVerified ? 'HTTPS confirmed by operator' : detail.callerOrigin ? 'Loopback only' : 'Caller port off'}
                     {' · '}in-flight: {invocations.filter((i) => i.status === 'in_flight' || i.status === 'reconciliation_required').length}
                   </span>
                 </div>
@@ -633,10 +645,14 @@ export function JobServiceConsole({ onStatus, onError }: JobServiceConsoleProps)
                     id="jsvc-caller-origin"
                     type="url"
                     value={callerOriginDraft}
-                    onChange={(e) => setCallerOriginDraft(e.target.value)}
+                    onChange={(e) => { setCallerOriginDraft(e.target.value); setTlsConfirmed(false); }}
                     placeholder="https://services.example.internal"
                     className="wb-panel min-w-[220px] flex-1 rounded border px-2 py-1 font-mono text-xs"
                   />
+                  {callerOriginDraft.trim().startsWith('https://') && <label>
+                    <input type="checkbox" checked={tlsConfirmed} onChange={e => setTlsConfirmed(e.target.checked)} />
+                    I verified the certificate and caller-only proxy. Enable HTTPS access.
+                  </label>}
                   <button type="button" className="wb-btn px-2 py-1 text-[11px]" disabled={busy || !callerOriginDraft.trim()} onClick={() => void handleSaveCallerOrigin()}>
                     Save caller origin
                   </button>
@@ -826,6 +842,11 @@ export function JobServiceConsole({ onStatus, onError }: JobServiceConsoleProps)
                     placeholder="jsvt_…"
                     className="wb-panel-alt rounded border px-2 py-1 font-mono text-xs"
                   />
+                </label>
+                <label className="flex flex-col gap-1">
+                  <span className="wb-muted text-[10px]">Grant audience (if scoped)</span>
+                  <input value={callerAudience} onChange={e => setCallerAudience(e.target.value)}
+                    className="wb-panel-alt rounded border px-2 py-1 font-mono text-xs" />
                 </label>
                 <label className="flex flex-col gap-1">
                   <span className="wb-muted text-[10px]">Idempotency key</span>

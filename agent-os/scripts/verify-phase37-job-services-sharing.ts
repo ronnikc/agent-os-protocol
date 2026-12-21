@@ -694,6 +694,10 @@ async function main(): Promise<void> {
         audience: 'device-b',
       });
       assert.equal(exRes.status, 201, JSON.stringify(exRes.json));
+      assert.ok(!('tenantId' in exRes.json.grant) && !('tokenSha256' in exRes.json.grant));
+      assert.equal((await httpJson(svcBase + '/invitations', 'POST', ownerHeaders, {
+        callerId: 'empty', actions: [], audience: 'device-b', expiresAt, maxInvocations: 2,
+      })).status, 400);
       const devBToken = exRes.json.bearerToken as string;
       const devBGrantId = exRes.json.grant.grantId as string;
 
@@ -763,8 +767,14 @@ async function main(): Promise<void> {
         200,
       );
 
-      // Revoke rotated grant: result access withheld immediately
-      await httpJson(`${svcBase}/grants/${rotated.json.grant.grantId}/revoke`, 'POST', ownerHeaders, {});
+      // Revoking the invitation must also invalidate the latest descendant.
+      const second = await httpJson(svcBase + '/grants/' + rotated.json.grant.grantId + '/rotate', 'POST', ownerHeaders, {});
+      assert.equal(second.status, 200);
+      assert.equal((await httpJson(svcBase + '/invitations/' + invRes.json.invitation.invitationId + '/revoke',
+        'POST', ownerHeaders, {})).status, 200);
+      assert.equal((await httpJson(svcBase, 'GET', {
+        Authorization: 'Bearer ' + second.json.bearerToken, 'x-agent-os-audience': 'device-b',
+      })).status, 403);
       assert.equal(
         (await httpJson(`${svcBase}/invocations/${firstInvId}`, 'GET', {
           Authorization: `Bearer ${rotated.json.bearerToken}`,

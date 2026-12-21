@@ -1071,6 +1071,25 @@ async function main(): Promise<void> {
       defaultLobbyOrigin: 'https://lobby.agent-os-protocol.com',
     });
 
+    let lookups = 0;
+    const changedMerchant = new ConcordiumAutonomousPayer({
+      orderEngine: autoEngine, transport: mockTransport, defaultLobbyOrigin: 'https://lobby.agent-os-protocol.com',
+      fetchImpl: (async (url: string | URL, init?: RequestInit) => {
+        const response = await mockMerchantFetch(url, init);
+        const quote = await response.json();
+        return Response.json({ ...quote, listingRevision: ++lookups, disclosureDigest: 'a'.repeat(64) }, { status: 402 });
+      }) as typeof fetch,
+    });
+    const changed = await changedMerchant.executePurchase({
+      budgetId: 'bdg_auto_testnet', serviceSlugOrUrl: 'my-avatar-studio', selectedNetwork: 'ccd:testnet',
+      selectedAsset: 'CCD', input: { prompt: 'changed quote' }, connectorId: 'verify-phase36',
+    });
+    assert.equal(changed.ok, false);
+    assert.equal(changed.code, 'QUOTE_REVISION_MISMATCH');
+    assert.equal(chainSubmitCount, 0);
+    assert.equal(lookups, 2);
+    if (changed.order) await autoEngine.markFailedBeforeSubmit(changed.order.orderId, 'Fixture cleanup');
+
     // (a) Autonomous under-cap purchase succeeds end-to-end with 1 chain transfer!
     const okAutoBuy = await autoPayer.executePurchase({
       budgetId: 'bdg_auto_testnet',
@@ -1623,6 +1642,24 @@ async function main(): Promise<void> {
     });
     assert.equal(feeOrd2.ok, false);
     assert.equal(feeOrd2.code, SPEND_CONTROL_ERROR_CODES.INSUFFICIENT_AVAILABLE_FUNDS);
+    await feeCheckEngine.registerOrUpdatePolicy(makeSignedPolicy({ budgetId: 'fee_caps_inclusive' }, {
+      includeSameAssetFeeInCaps: true, maxPerOrderAtomic: '2000000', maxDailyAtomic: '2000000',
+      autoApproveMaxAtomic: '2000000', maxBuyerFeeAtomic: '500000',
+    }));
+    const withFee = (key: string, amount: string) => feeCheckEngine.requestOrderReservation({
+      budgetId: 'fee_caps_inclusive', idempotencyKey: key, requestDigest: key, buyerAgentDid: AGENT_DID,
+      connectorId: 'fee-test', quote: { ...quoteBase, purchaseAtomic: amount, buyerFeeAtomic: '300000' },
+      payerAvailableAssetAtomic: 8_000_000n, payerAvailableFeeAtomic: 8_000_000n,
+    });
+    const firstFee = await withFee('fee-first', '1000000');
+    assert.ok(firstFee.ok && firstFee.order);
+    assert.equal((await withFee('fee-over-held', '400001')).ok, false);
+    await feeCheckEngine.markSettled(firstFee.order.orderId, {
+      kind: 'direct_onchain', verifiedOnChain: true, txHash: 'a'.repeat(64),
+      actualPurchaseAtomic: '1000000', actualBuyerFeeAtomic: '300000', settledAt: new Date(nowMs).toISOString(),
+    });
+    assert.equal((await withFee('fee-over-settled', '400001')).ok, false);
+    assert.equal((await withFee('fee-exact', '400000')).ok, true);
     feeCheckEngine.close();
 
     // Mandatory cryptographic verification fails closed when no verifier is supplied!

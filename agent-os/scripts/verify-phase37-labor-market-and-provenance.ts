@@ -543,6 +543,40 @@ async function main(): Promise<void> {
       });
       assert.equal(zeroCmt.status, 400);
 
+      // Exercise the full Workbench path. An implicit author would strand an
+      // otherwise valid delivery on criteria_timing_unproven after funding.
+      const local = panel!.baseUrl + '/api/v1/labor-market';
+      const cmt = { commitmentEvidenceId: 'cmt_desktop', criteriaHash: cHash, verifierContractSha256: vSha, evidenceRef: 'git:desktop' };
+      assert.equal((await httpJson(local + '/commitments', 'POST', operator, cmt)).status, 400);
+      const registered = await httpJson(local + '/commitments', 'POST', operator, { ...cmt, committedBy: ownerDid, committedAt: earlierIso });
+      assert.equal(registered.status, 201);
+      assert.equal(registered.json.commitment.committedBy, ownerDid);
+      assert.notEqual(registered.json.commitment.committedAt, earlierIso);
+      const proposal = {
+        purchaseId: 'pur_desktop', principalDid: ownerDid, specialistDid, taskSpec: 'Deliver report',
+        network: 'ccd:testnet', assetId: 'CCD', maxBudgetAtomic: '300', feeTerms: { maxFeeAtomic: '10' },
+        expiresAt: futureIso, spendPolicy: makeSignedPolicy(ownerDid), payerAvailableAssetAtomic: '10000',
+        verifierContract: verifier, criteriaHash: cHash, commitmentEvidenceId: cmt.commitmentEvidenceId,
+        settlementPath: 'escrow_funding', settlementMode: 'simulated', arbitrators: [arb1Did], requiredArbitratorQuorum: 1,
+      };
+      for (const mismatch of [{ principalDid: arb1Did }, { criteriaHash: sha256('changed') }, { verifierContract: { ...verifier, id: 'changed' } }]) {
+        assert.equal((await httpJson(local + '/hire', 'POST', operator, { ...proposal, ...mismatch })).status, 400);
+      }
+      const reserved = await httpJson(local + '/hire', 'POST', operator, proposal);
+      assert.equal(reserved.status, 201, JSON.stringify(reserved.json));
+      const target = local + '/contracts/' + reserved.json.contract.contractId;
+      // Some Windows clocks can tick more slowly than the local requests.
+      await new Promise(r => setTimeout(r, 30));
+      assert.equal((await httpJson(target + '/fund', 'POST', operator, {
+        operationId: 'op_desktop_fund', outcome: 'confirmed', lockRef: 'sim_desktop',
+      })).status, 200);
+      const artifact = Buffer.from('{"status":"verified"}');
+      writeFileSync(join(wsDir, 'deliverable.json'), artifact);
+      const settled = await httpJson(target + '/verify-and-settle', 'POST', operator, {
+        operationId: 'op_desktop_verify', deliverableSha256: sha256(artifact), verifyActiveWorkspace: true,
+      });
+      assert.equal(settled.json.contract?.status, 'released', JSON.stringify(settled.json));
+
       // Page-2 pagination metadata check
       const page2 = await httpJson(`${panel!.baseUrl}/api/v1/labor-market/specialists?page=2&page_size=1`, 'GET', operator);
       assert.equal(page2.status, 200);
@@ -807,7 +841,7 @@ async function main(): Promise<void> {
 
     await check('7. Sprint 37.7.6: workspace-derived provenance, destination-bound publish, withdrawal history & publisher suspension cache invalidation', async () => {
       const operator = { Origin: panel!.baseUrl, 'X-Agent-OS-Operator-Session': panel!.operatorSession };
-      const wsPreview = await httpJson(`${panel!.baseUrl}/api/forge/provenance/preview`, 'POST', operator, {
+      const injected = await httpJson(`${panel!.baseUrl}/api/forge/provenance/preview`, 'POST', operator, {
         workspaceRecord: {
           generationId: 'gen_ws_verified_1',
           generationCompleted: true,
@@ -823,10 +857,29 @@ async function main(): Promise<void> {
           licenseSummary: 'Apache-2.0',
         },
       });
-      assert.equal(wsPreview.status, 200, JSON.stringify(wsPreview.json));
-      assert.equal(wsPreview.json.summary.evidenceLevel, 'workspace_verified');
-      assert.match(wsPreview.json.summary.publicRef, /^pubref_[a-f0-9]{24}$/);
-      assert.equal(wsPreview.json.summary.evalSummary.passRatePct, 95);
+      assert.equal(injected.status, 400);
+      const unknown = await httpJson(panel!.baseUrl + '/api/forge/provenance/preview', 'POST', operator,
+        { workspaceAgentId: 'missing-agent' });
+      assert.equal(unknown.status, 400);
+      // Exercise the serializer independently. Its inputs are never accepted by the Panel.
+      const projected = deriveWorkspaceModelProvenanceSummary({
+        generationId: 'gen_private_marker', generationCompleted: true, servingArtifactSha256: sha256('artifact'),
+        modelFamily: 'fixture', baseModelRef: 'fixture', recipeKind: 'sft-lora', hardwareTarget: 'cpu',
+        gpuEvidenceVerified: false, qualificationPassed: 19, qualificationTotal: 20, criticalRegressions: 0,
+        licenseSummary: 'test fixture',
+      });
+      assert.equal(projected.summary.evalSummary.passRatePct, 95);
+      assert.equal(JSON.stringify(projected).includes('gen_private_marker'), false);
+      const fakeReceipt = signReceipt(ownerKp, ownerDid, 'fake_ws', computeProvenanceSignTermsDigest({
+        generationId: projected.summary.generationId, summaryDigest: projected.summaryDigest,
+      }));
+      assert.equal((await httpJson(panel!.baseUrl + '/api/forge/provenance/sign', 'POST', operator,
+        { summary: projected.summary, decisionReceipt: fakeReceipt, workspaceAgentId: 'missing-agent' })).status, 400);
+      const wsPreview = await httpJson(panel!.baseUrl + '/api/forge/provenance/preview', 'POST', operator, {
+        generationId: 'fixture', modelFamily: 'fixture', baseModelRef: 'local', recipeKind: 'sft', hardwareTarget: 'cpu',
+        gpuRunVerified: false, evalSummary: projected.summary.evalSummary, licenseSummary: 'test fixture',
+      });
+      assert.equal(wsPreview.json.summary.evidenceLevel, 'local_simulation');
 
       // Zero denominator & incomplete generation rejected
       assert.throws(() => deriveWorkspaceModelProvenanceSummary({
@@ -894,6 +947,12 @@ async function main(): Promise<void> {
       assert.equal(withdrawn.json.card.publicationStatus, 'withdrawn');
       assert.equal(withdrawn.json.card.signatureBase64Url, signed.json.card.signatureBase64Url);
       assert.ok(withdrawn.json.storeCacheVersion > cacheBefore);
+
+      const stale = await httpJson(panel!.baseUrl + '/api/forge/provenance/verify', 'POST', operator, {
+        card: pubOk.json.card,
+      });
+      assert.equal(stale.status, 400);
+      assert.equal(stale.json.code, PROVENANCE_ERROR_CODES.ALREADY_WITHDRAWN);
 
       // Verify with rejectWithdrawn: true fails closed
       const verWithdrawn = await httpJson(`${panel!.baseUrl}/api/forge/provenance/verify`, 'POST', operator, {

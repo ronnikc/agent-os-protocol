@@ -235,7 +235,7 @@ export interface JobServiceInvocationRecord {
   serviceId: string;
   callerId: string;
   idempotencyKey: string;
-  channel: 'form' | 'mcp' | 'probe';
+  channel: 'form' | 'mcp' | 'probe' | 'x402';
   pinnedRevisionId: string;
   pinnedJobDefinitionSha256: string;
   status: JobServiceInvocationStatus;

@@ -167,6 +167,7 @@ const FORBIDDEN_VALUE_PATTERNS: ReadonlyArray<{ label: string; re: RegExp }> = [
   { label: 'windows_local_path', re: /[A-Za-z]:\\/ },
   { label: 'posix_user_path', re: /\/(?:Users|home)\// },
   { label: 'private_forge_dir', re: /\.agent-os\/forge/i },
+  { label: 'local_credential', re: /(?:jsvt_|jsinv_code_|aosdev_|Bearer\s+)\S+/i },
   { label: 'private_ssh_repo', re: /(?:^|\s)(?:git@|ssh:\/\/)/i },
   { label: 'openai_or_api_secret', re: /\bsk-[A-Za-z0-9_-]{8,}/ },
   { label: 'github_token', re: /\bghp_[A-Za-z0-9]{10,}/ },
@@ -314,6 +315,11 @@ function validateSummary(summary: ModelProvenanceSummaryPayload): void {
   if (summary.publicRef !== undefined && (typeof summary.publicRef !== 'string' || !/^pubref_[a-f0-9]{16,64}$/.test(summary.publicRef))) {
     invalidSummary('publicRef must be an opaque pubref_<hex> identifier unrelated to private paths or IDs.');
   }
+  if (summary.evidenceLevel === 'workspace_verified') {
+    const { qualificationTasksTotal: total, qualificationTasksPassed: passed, passRatePct } = summary.evalSummary;
+    if (!summary.publicRef || summary.generationId !== summary.publicRef || !total ||
+        passRatePct !== Math.round(10_000 * (passed / total)) / 100) invalidSummary('Invalid workspace evidence.');
+  }
   if (summary.schema !== MODEL_PROVENANCE_CARD_SCHEMA) invalidSummary('Invalid provenance schema.');
   requiredPublicText(summary.cardId, 'cardId');
   requiredPublicText(summary.issuedAt, 'issuedAt');
@@ -350,7 +356,7 @@ export function deriveWorkspaceModelProvenanceSummary(
   input: WorkspaceModelProvenanceInput,
 ): PreviewModelProvenanceResult {
   assertNoPrivateProvenanceLeak(input, 'input');
-  if (!input.generationCompleted) {
+  if (!input.generationId?.trim() || input.generationCompleted !== true) {
     invalidSummary('Only completed generations can produce a workspace-verified provenance card.');
   }
   if (!/^[a-f0-9]{64}$/i.test(input.servingArtifactSha256?.trim() ?? '') || /^0{64}$/.test(input.servingArtifactSha256.trim())) {
@@ -376,7 +382,8 @@ export function deriveWorkspaceModelProvenanceSummary(
   const nowIso = input.issuedAt ?? new Date().toISOString();
   const expiresAt = input.expiresAt ?? new Date(Date.parse(nowIso) + 90 * 86_400_000).toISOString();
   const publicRef = `pubref_${createHash('sha256')
-    .update(`aos-pubref-v1:${input.servingArtifactSha256.trim().toLowerCase()}:${input.modelFamily.trim()}:${nowIso}`, 'utf8')
+    .update(canonicalDecisionJson(['aos-pubref-v2', input.generationId, input.servingArtifactSha256.trim().toLowerCase(),
+      input.modelFamily.trim(), nowIso]), 'utf8')
     .digest('hex')
     .slice(0, 24)}`;
 
@@ -385,7 +392,7 @@ export function deriveWorkspaceModelProvenanceSummary(
     publicRef,
     schema: MODEL_PROVENANCE_CARD_SCHEMA,
     cardId: input.cardId?.trim() || `mpc_${randomUUID().slice(0, 12)}`,
-    generationId: input.generationId.trim(),
+    generationId: publicRef,
     modelFamily: input.modelFamily.trim(),
     baseModelRef: input.baseModelRef.trim(),
     recipeKind: input.recipeKind.trim(),
@@ -466,7 +473,7 @@ export function previewModelProvenanceSummary(
   };
 }
 
-function requireSimulationSummary(summary: ModelProvenanceSummaryPayload): void {
+function requirePublicSummary(summary: ModelProvenanceSummaryPayload): void {
   validateSummary(summary);
   if (summary.evidenceLevel !== 'local_simulation' && summary.evidenceLevel !== 'workspace_verified') {
     invalidSummary('Only explicitly labelled local_simulation or workspace_verified summaries are supported.');
@@ -498,7 +505,7 @@ export async function signModelProvenanceCard(input: {
 }): Promise<LocalModelProvenanceCard> {
   const summary = structuredClone(input.summary);
   assertNoPrivateProvenanceLeak(summary, 'summary');
-  requireSimulationSummary(summary);
+  requirePublicSummary(summary);
   const summaryDigest = computeModelProvenanceSummaryDigest(summary);
   const expectedSignTerms = computeProvenanceSignTermsDigest({
     generationId: summary.generationId,
@@ -567,7 +574,7 @@ export function publishModelProvenanceCard(input: {
       `Model provenance card "${input.card.summary.cardId}" is already published.`,
     );
   }
-  requireSimulationSummary(input.card.summary);
+  requirePublicSummary(input.card.summary);
   if (computeModelProvenanceSummaryDigest(input.card.summary) !== input.card.summaryDigest) {
     invalidSummary('Stored summary differs from its signed digest.');
   }
@@ -579,6 +586,16 @@ export function publishModelProvenanceCard(input: {
   }
 
   const destination = input.destination?.trim();
+  if (destination) {
+    assertNoPrivateProvenanceLeak(destination, 'destination');
+    let url: URL;
+    try { url = new URL(destination); } catch { invalidSummary('An HTTPS publication URL is required.'); }
+    if (url.protocol !== 'https:' || url.username || url.password || url.hash || url.search) {
+      invalidSummary('Use an HTTPS publication URL without credentials, query or fragment.');
+    }
+  } else if (input.card.summary.evidenceLevel === 'workspace_verified') {
+    invalidSummary('Workspace publication requires an explicit destination.');
+  }
   const expectedPubTerms = computeProvenancePublishTermsDigest({
     cardId: input.card.summary.cardId,
     generationId: input.card.summary.generationId,
@@ -627,6 +644,7 @@ export function withdrawModelProvenanceCard(input: {
     );
   }
   const reason = input.reason?.trim();
+  assertNoPrivateProvenanceLeak(reason, 'withdrawalReason');
   if (!reason) {
     throw new ModelProvenanceError(
       PROVENANCE_ERROR_CODES.WITHDRAW_RECEIPT_INVALID,
@@ -815,7 +833,11 @@ export class ModelProvenanceStore {
     if (!this.filePath || !existsSync(this.filePath)) return;
     try {
       this.loadedBytes = readFileSync(this.filePath, 'utf8');
-      const parsed = JSON.parse(this.loadedBytes) as { cards?: LocalModelProvenanceCard[] };
+      const parsed = JSON.parse(this.loadedBytes) as { cards?: LocalModelProvenanceCard[]; cacheVersion?: number };
+      if (parsed.cacheVersion !== undefined && (!Number.isSafeInteger(parsed.cacheVersion) || parsed.cacheVersion < 0)) {
+        throw new Error('Invalid card store revision');
+      }
+      this.cacheVersion = parsed.cacheVersion ?? 0;
       if (!Array.isArray(parsed?.cards)) throw new Error('Invalid card store');
       for (const card of parsed.cards) {
         validateSummary(card?.summary);
@@ -838,7 +860,7 @@ export class ModelProvenanceStore {
     if (!this.filePath) return;
     mkdirSync(dirname(this.filePath), { recursive: true });
     const tmp = `${this.filePath}.${randomUUID()}.tmp`;
-    const bytes = JSON.stringify({ cards: [...cards.values()] }, null, 2);
+    const bytes = JSON.stringify({ cards: [...cards.values()], cacheVersion: this.cacheVersion + 1 }, null, 2);
     // Never break a writer's lock automatically. After an interrupted write,
     // stop all writers and inspect the store before removing an abandoned lock.
     const lock = this.filePath + '.lock';

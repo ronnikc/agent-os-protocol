@@ -16,7 +16,7 @@ This guide covers deploying a stable, self-hosted TLS caller origin so a named c
 ## Setup (Operator)
 
 1. Point a stable DNS record (e.g., `services.example.internal`) to the reverse proxy host with TLS 1.3 and automatic certificate renewal.
-2. Proxy ONLY these caller routes to the loopback caller listener:
+2. Set a stable loopback port, for example `AGENT_OS_JOB_SERVICES_PORT=8136`, and restart Panel. Preserve the public `Host` and `Origin`. Overwrite `X-Forwarded-Proto` with `https` at the TLS proxy. Disable request body and authorization logging. Proxy ONLY these caller routes to the loopback caller listener:
    - `GET /health`
    - `GET /` `/form.css` `/form.js`
    - `GET /api/v1/job-services/:serviceId`
@@ -25,10 +25,10 @@ This guide covers deploying a stable, self-hosted TLS caller origin so a named c
    - `GET /api/v1/job-services/:serviceId/invocations/:invocationId`
    - `POST /api/v1/job-services/:serviceId/invitations/exchange`
    - `POST /mcp/job-services`
-3. Record the verified TLS caller origin in the runtime config:
+3. Check the public certificate and proxy target before enabling the caller origin. The confirmation is an operator attestation, not an automatic certificate check. Record the verified TLS caller origin in the runtime config:
    - `POST /api/job-services/caller-config` with `{ "callerOrigin": "https://services.example.internal", "tlsVerified": true, "renewalNote": "Caddy ACME 90d" }`.
 4. Issue a scoped invitation (`tenantId`, `callerId`, `audience`, `actions`, `expiresAt`, `maxInvocations`). Share the one-time invitation code out of band — **never** embed bearer tokens or invitation codes in URL query strings (`?token=` is rejected with `403 TOKEN_QUERY_FORBIDDEN`).
-5. The colleague exchanges the code via `POST /api/v1/job-services/:serviceId/invitations/exchange` with `{ "invitationCode": "...", "callerId": "...", "audience": "..." }` to receive a single revocable SHA-256-hashed bearer token (`jsvt_...`).
+5. Open the caller origin, enter service ID and audience, then redeem the code with the caller ID and select **Load form**. Save the returned grant securely. For MCP send `Authorization: Bearer <grant>` and `X-Agent-OS-Audience: <audience>` on every call. Alternatively the colleague exchanges the code via `POST /api/v1/job-services/:serviceId/invitations/exchange` with `{ "invitationCode": "...", "callerId": "...", "audience": "..." }` to receive a single revocable SHA-256-hashed bearer token (`jsvt_...`).
 
 ## Backup, Recovery & Rotation
 

@@ -139,6 +139,9 @@ export function validateConcordiumPllRailSupport(input: {
       reason: `Asset "${asset}" is not supported for Concordium PLL escrow.`,
     };
   }
+  if (!['in-memory-pll-simulator', 'concordium-pll-node'].includes(input.adapterKind)) {
+    return { ok: false, code: 'UNSUPPORTED_ESCROW_ADAPTER', reason: 'Unknown PLL adapter.' };
+  }
   if (input.requireLiveAdapter && input.adapterKind !== 'concordium-pll-node') {
     return {
       ok: false,

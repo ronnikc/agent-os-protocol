@@ -477,7 +477,7 @@ export interface HederaObservationInput {
   authoritativeLookupCoveredFullWindow: boolean;
   /** Optional consensus node identity providing the observation. */
   nodeId?: string;
-  /** When true, confirmed_absent requires non-empty nodeId in addition to expiry + full window. */
+  /** Deprecated. Node identity is always required to establish absence. */
   requireNodeSpecificEvidence?: boolean;
   freshTransactionId?: string;
   explicitNewPurchaseDecisionId?: string;
@@ -602,8 +602,9 @@ export function evaluateHederaObservation(input: HederaObservationInput): Hedera
     };
   }
   const expired = input.observedAtMs > input.validUntilMs;
-  const nodeMissing = input.requireNodeSpecificEvidence === true && !input.nodeId?.trim();
-  if (!expired || !input.authoritativeLookupCoveredFullWindow || nodeMissing) {
+  const nodeMissing = !/^\d+\.\d+\.\d+$/.test(input.nodeId?.trim() ?? '');
+  if (input.evidenceStatus !== 'absent_candidate' || !Number.isSafeInteger(input.validUntilMs) ||
+      !Number.isSafeInteger(input.observedAtMs) || !expired || input.authoritativeLookupCoveredFullWindow !== true || nodeMissing) {
     return {
       status: 'unknown',
       mayRetryWithFreshTx: false,
@@ -1163,6 +1164,9 @@ export class AgentLaborMarketCoordinator {
         );
       }
     }
+    if ((input.jobDefinitionRef && !specialist.jobDefinitionRef) || (input.jobServiceRef && !specialist.jobServiceRef)) {
+      throw new LaborMarketError(LABOR_MARKET_ERROR_CODES.PURCHASE_TERMS_MISMATCH, 'Job reference is absent from the listing.');
+    }
     if (input.jobDefinitionRef && specialist.jobDefinitionRef) {
       if (
         input.jobDefinitionRef.jobDefinitionId !== specialist.jobDefinitionRef.jobDefinitionId ||
@@ -1223,8 +1227,8 @@ export class AgentLaborMarketCoordinator {
       arbitrators,
       requiredArbitratorQuorum,
       ...(input.parentContractId ? { parentContractId: input.parentContractId.trim() } : {}),
-      ...(input.jobDefinitionRef ? { jobDefinitionRef: structuredClone(input.jobDefinitionRef) } : {}),
-      ...(input.jobServiceRef ? { jobServiceRef: structuredClone(input.jobServiceRef) } : {}),
+      ...(specialist.jobDefinitionRef ? { jobDefinitionRef: structuredClone(specialist.jobDefinitionRef) } : {}),
+      ...(specialist.jobServiceRef ? { jobServiceRef: structuredClone(specialist.jobServiceRef) } : {}),
     };
 
     const computedDigest = computeLaborTermsDigest(terms);
@@ -1662,11 +1666,16 @@ export class AgentLaborMarketCoordinator {
       if (!['pending_finality', 'confirmed', 'uncertain', 'confirmed_absent', 'failed'].includes(resolvedOutcome)) {
         throw new LaborMarketError(LABOR_MARKET_ERROR_CODES.INVALID_INPUT, 'Invalid payment observation.');
       }
+      if (snapshot.fundingTxHash && resolvedTxHash && snapshot.fundingTxHash !== resolvedTxHash) {
+        throw new LaborMarketError(LABOR_MARKET_ERROR_CODES.PURCHASE_TERMS_MISMATCH, 'Funding transaction changed.');
+      }
       record.paymentObservation = resolvedOutcome;
       if (input.lockRef?.trim()) record.lockRef = input.lockRef.trim();
       if (resolvedTxHash) record.fundingTxHash = resolvedTxHash;
 
       if (resolvedOutcome === 'confirmed') {
+        record.retryAfterSec = undefined;
+        if (record.status === 'on_hold' && record.lastRecoverySignal === '503:payment_unresolved') record.status = 'funded';
         record.fundedAt = record.fundedAt ?? resolvedFinalizedAt ?? nowIso;
         if (record.terms.settlementPath === 'escrow_funding') {
           if (record.escrowDispositionObservation === 'awaiting_funding') {
@@ -2055,6 +2064,8 @@ export class AgentLaborMarketCoordinator {
 
   private finishDisposition(record: LaborContractRecord, claim: NonNullable<LaborContractRecord['pendingDisposition']>, ref: string, settledAt: string): LaborContractRecord {
     delete record.pendingDisposition;
+    record.autoRetryPaused = false;
+    record.retryAfterSec = undefined;
     record.status = claim.disposition;
     record.finalDisposition = claim.disposition;
     record.escrowDispositionObservation = record.terms.settlementPath === 'immediate_x402' ? 'not_applicable' : claim.disposition;
@@ -2212,7 +2223,8 @@ export class AgentLaborMarketCoordinator {
         !['release_seller', 'refund_buyer', 'partial_settlement'].includes(input.decision) ||
         !Number.isInteger(input.sellerSharePct) || input.sellerSharePct < 0 || input.sellerSharePct > 100 ||
         (input.decision === 'release_seller' && input.sellerSharePct !== 100) ||
-        (input.decision === 'refund_buyer' && input.sellerSharePct !== 0)) {
+        (input.decision === 'refund_buyer' && input.sellerSharePct !== 0) ||
+        (input.decision === 'partial_settlement' && (input.sellerSharePct === 0 || input.sellerSharePct === 100))) {
       throw new LaborMarketError(LABOR_MARKET_ERROR_CODES.RESOLUTION_DIGEST_MISMATCH, 'Resolution must match the held evidence and disposition.');
     }
     const normalizedPct = input.sellerSharePct;
@@ -2232,6 +2244,7 @@ export class AgentLaborMarketCoordinator {
 
     const allowedArbitrators = new Set(record.terms.arbitrators);
     const seenArbitrators = new Set<string>();
+    const seenKeys = new Set<string>();
     const trustedKeys = input.trustedArbitratorKeys ?? [];
     if (record.terms.settlementMode === 'verified_live' && !trustedKeys.length) {
       throw new LaborMarketError(LABOR_MARKET_ERROR_CODES.ARBITRATOR_UNAUTHORIZED, 'Verified settlement requires trusted arbitration keys.');
@@ -2280,6 +2293,12 @@ export class AgentLaborMarketCoordinator {
           `Arbitrator "${signerId}" receipt invalid: ${check.reason || `decision=${receipt.payload.decision}`}`,
         );
       }
+      // A single trusted key cannot cast multiple votes by changing the displayed name.
+      const publicKey = receipt.signer.public_key?.trim();
+      if (!publicKey || seenKeys.has(publicKey) || receipt.signer.id.trim() !== signerId) {
+        throw new LaborMarketError(LABOR_MARKET_ERROR_CODES.ARBITRATOR_UNAUTHORIZED, 'Quorum requires distinct verified signers.');
+      }
+      seenKeys.add(publicKey);
       seenArbitrators.add(signerId);
     }
 
@@ -2356,7 +2375,12 @@ export class AgentLaborMarketCoordinator {
         );
       }
 
+      if (!Number.isFinite(Date.parse(nowIso)) || (signal.retryAfterSec !== undefined &&
+          (signal.httpStatus !== 409 || !Number.isSafeInteger(signal.retryAfterSec) || signal.retryAfterSec < 0))) {
+        throw new LaborMarketError(LABOR_MARKET_ERROR_CODES.INVALID_INPUT, 'Invalid observation time or Retry-After.');
+      }
       const opFingerprint = sha256Hex(canonicalDecisionJson({
+        retryAfterSec: signal.retryAfterSec ?? null,
         httpStatus: signal.httpStatus,
         errorCode: signal.errorCode ?? null,
         reconciliationRequired: signal.reconciliationRequired ?? false,
@@ -2364,7 +2388,7 @@ export class AgentLaborMarketCoordinator {
         providerRef: signal.providerRef ?? null,
       }));
       if (signal.operationId?.trim()) {
-        const priorOp = this.getOperation(record.contractId, signal.operationId);
+        const priorOp = this.getOperation(record.contractId, signal.operationId.trim());
         if (priorOp) {
           if (priorOp.kind !== 'recovery_signal' || priorOp.fingerprint !== opFingerprint) {
             throw new LaborMarketError(
@@ -2372,11 +2396,14 @@ export class AgentLaborMarketCoordinator {
               'Recovery signal operationId already used with different kind or terms.',
             );
           }
-          return priorOp.result;
+          return record;
         }
       }
 
       this.assertActive(record);
+      if (record.paymentObservation === 'uncertain' && signal.httpStatus === 409) {
+        throw new LaborMarketError(LABOR_MARKET_ERROR_CODES.INVALID_STATE, 'An unresolved payment requires independent reconciliation.');
+      }
       if (record.paymentObservation === 'confirmed' && signal.httpStatus !== 202) {
         throw new LaborMarketError(LABOR_MARKET_ERROR_CODES.INVALID_STATE, 'Recovery cannot downgrade confirmed payment.');
       }
@@ -2430,7 +2457,7 @@ export class AgentLaborMarketCoordinator {
       record.updatedAt = nowIso;
       this.saveContract(record);
       if (signal.operationId?.trim()) {
-        this.recordOperation(record.contractId, signal.operationId, 'recovery_signal', opFingerprint, record, nowIso);
+        this.recordOperation(record.contractId, signal.operationId.trim(), 'recovery_signal', opFingerprint, record, nowIso);
       }
       this.appendObservationJournal({
         contractId: record.contractId,

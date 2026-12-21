@@ -129,6 +129,8 @@ import {
   type ForgeResolvedDataset,
   type ForgeTrainRun,
   type ForgeTrainingMethod,
+  deriveWorkspaceModelProvenanceSummary,
+  type ModelProvenanceSummaryPayload,
   type ForgeTrainingSupervisorOptions,
   type ForgeWorkerRunner,
   type SelfForgeAbEvalRunner,
@@ -2791,6 +2793,52 @@ export class ForgeService {
       throw new ForgeError('FORGE_AGENT_NOT_READY', 'The model server identity could not be verified.', 409);
     }
     return { profile, server, proof };
+  }
+
+  /** Rebuild the public projection from the current named agent, signed promotion and serving bytes. */
+  async workspaceProvenance(workspace: string, agentId: string, prior?: ModelProvenanceSummaryPayload) {
+    const unavailable = () => new ForgeError('FORGE_PROVENANCE_UNAVAILABLE',
+      'Select an approved, running agent in this workspace with a completed evaluation and inference receipt.', 409);
+    const binding = this.selfForgeSummary().agentBindings[agentId];
+    if (!binding || !workspacesEqual(workspace, binding.workspaceDir)) throw unavailable();
+    const generation = this.promoter.getHistory().find(g => g.generationId === binding.generationId);
+    if (!generation?.runId || generation.source !== 'promotion' || generation.reviewStatus !== 'ok' ||
+        generation.authorization.kind !== 'receipt' || !generation.authorization.receiptPayloadDigest ||
+        generation.artifactDigest !== binding.artifactDigest || generation.profileDigest !== binding.profileDigest ||
+        !generation.evalReportId || generation.evalReportId !== binding.evalReportId) throw unavailable();
+    const candidate = this.resolveCandidate(generation.runId);
+    if (!workspacesEqual(workspace, candidate.workspaceDir) || candidate.status !== 'completed' ||
+        candidate.artifact?.artifactDigest !== generation.artifactDigest) throw unavailable();
+    const report = this.promoter.getReport(generation.evalReportId);
+    const q = report.qualification.candidate;
+    if (report.reportDigest !== generation.reportDigest || report.candidate.runId !== generation.runId ||
+        report.candidate.artifactDigest !== generation.artifactDigest || report.profile.profileDigest !== generation.profileDigest ||
+        report.suiteDigest !== generation.suiteDigest || !q.digestVerified || !q.tasks.length ||
+        q.totalTasks !== q.tasks.length || q.passedTasks !== q.tasks.filter(t => t.passed).length) throw unavailable();
+    const receipt = this.listInferenceReceipts().find(r => r.agentId === agentId && r.generationId === generation.generationId &&
+      r.artifactDigest === generation.artifactDigest && r.profileDigest === generation.profileDigest && r.pinnedInFlight);
+    if (!receipt) throw unavailable();
+    if (candidate.imported) await this.assertImportIntact(candidate.imported);
+    const run = candidate.imported ? undefined : this.requireRun(generation.runId);
+    const gpu = run && await this.buildGpuEvidence({ run });
+    await this.readyAgentServer(generation);
+    const current = this.promoter.getAgentBindings()[agentId];
+    if (current?.stateSeq !== binding.stateSeq || current.generationId !== generation.generationId ||
+        this.promoter.getHistory().find(g => g.generationId === generation.generationId)?.reviewStatus !== 'ok') throw unavailable();
+    const base = run?.baseModel ?? candidate.imported?.baseModel ?? '';
+    // Never publish a local path, a custom model alias, a private dataset ID or the internal generation ID.
+    const publicModel = /^(Qwen|google|meta-llama|mistralai|microsoft|HuggingFaceTB)\/[\w.-]+$/.test(base) ? base : 'owner-supplied';
+    const baseline = report.qualification.baseline.tasks;
+    return deriveWorkspaceModelProvenanceSummary({
+      generationId: generation.generationId, generationCompleted: true, servingArtifactSha256: generation.artifactDigest,
+      modelFamily: publicModel.split('/')[0], baseModelRef: publicModel,
+      recipeKind: run ? trainingRecipeFor(run.hyperparams.method) : 'imported-adapter',
+      hardwareTarget: run?.backend ?? 'external-unverified', gpuEvidenceVerified: gpu?.gpuRunVerified === true,
+      qualificationPassed: q.passedTasks, qualificationTotal: q.totalTasks,
+      criticalRegressions: q.tasks.filter(t => t.required && !t.passed && baseline.some(b => b.taskId === t.taskId && b.passed)).length,
+      licenseSummary: 'Owner-supplied model. Check upstream terms separately.',
+      ...(prior ? { cardId: prior.cardId, issuedAt: prior.issuedAt } : {}),
+    });
   }
 
   async bindReadyAgent(workspaceDir: string, body: Record<string, unknown>) {

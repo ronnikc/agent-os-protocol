@@ -327,6 +327,7 @@ export async function handleLaborMarketRoutes(deps: LaborMarketRouteDeps): Promi
     if (method === 'POST' && recoveryMatch) {
       const contract = coordinator.applyX402RecoverySignal({
         ...(body as unknown as Omit<X402RecoverySignal, 'contractId'>),
+        nowIso: undefined, observedAt: undefined,
         contractId: recoveryMatch.id,
       });
       json({ ok: true, contract });

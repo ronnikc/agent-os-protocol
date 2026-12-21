@@ -3590,6 +3590,8 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
       getSurface: () => LOCAL_EXECUTION_SURFACE,
       coordinator: laborMarketCoordinator,
       provenanceStore: modelProvenanceStore,
+      workspaceProvenance: (id, prior) => forgeService.workspaceProvenance(activeWorkspaceDir, id, prior),
+      activeWorkspace: activeWorkspaceDir,
       getTrustedApprovers: loadWorkbenchTrustedSignerKeys,
       getProvenanceApprovers: loadWorkbenchTrustedSignerKeys,
       operator: operatorAuthority,
@@ -6066,11 +6068,19 @@ const callerServer = createServer(async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   try {
-    if (!callerOrigin || 'http://' + req.headers.host !== callerOrigin || req.headers['sec-fetch-site'] === 'cross-site' ||
-        (req.headers.origin && req.headers.origin !== callerOrigin)) {
-      return json({ error: 'Local callers only.' }, 403);
+    // The listener stays on loopback. A TLS proxy must preserve the configured
+    // public Host and overwrite X-Forwarded-Proto. Never infer an origin from it.
+    const cfg = jobServicesRuntime.getCallerOriginConfig();
+    const remote = cfg?.tlsVerified && cfg.callerOrigin.startsWith('https://') &&
+      req.headers['x-forwarded-proto'] === 'https' && req.headers.host === new URL(cfg.callerOrigin).host;
+    const origin = remote ? cfg!.callerOrigin : callerOrigin;
+    if (!callerOrigin || !origin || (!remote && ('http://' + req.headers.host !== callerOrigin ||
+        req.headers['x-forwarded-proto'] !== undefined)) || req.headers['sec-fetch-site'] === 'cross-site' ||
+        (req.headers.origin && req.headers.origin !== origin)) {
+      return json({ error: 'Caller origin is unavailable.' }, 403);
     }
-    const url = new URL(req.url ?? '/', callerOrigin);
+    const url = new URL(req.url ?? '/', origin);
+    if (url.origin !== origin) return json({ error: 'Invalid origin.' }, 403);
     const path = url.pathname;
     for (const k of url.searchParams.keys()) {
       if (['token', 'grant', 'bearer', 'invitationcode', 'code', 'access_token'].includes(k.toLowerCase())) {
@@ -6092,7 +6102,10 @@ const callerServer = createServer(async (req, res) => {
       res.end('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
         '<title>Shared job · Agent OS Protocol</title><link rel="stylesheet" href="/form.css">' +
         '<main><strong>Agent OS Protocol</strong><h1>Run a shared job</h1>' +
-        '<label>Service ID <input id="service"></label> <label>Grant <input id="grant" type="password" autocomplete="off"></label> ' +
+        '<label>Service ID <input id="service"></label><label>Audience <input id="audience"></label>' +
+        '<details><summary>Redeem a one-time invitation</summary><label>Caller ID <input id="caller"></label>' +
+        '<label>Invitation code <input id="invite" type="password" autocomplete="off"></label>' +
+        '<button id="exchange">Exchange invitation</button></details><label>Grant <input id="grant" type="password" autocomplete="off"></label> ' +
         '<button id="load">Load form</button><p id="info"></p><div id="fields"></div><pre id="result" aria-live="polite"></pre></main><script src="/form.js"></script>');
       return;
     }
@@ -6117,12 +6130,28 @@ const callerServer = createServer(async (req, res) => {
       res.end(`
         const el = id => document.getElementById(id);
         const reset = () => { el('fields').replaceChildren(); el('info').textContent = el('result').textContent = ''; };
-        el('service').oninput = el('grant').oninput = reset;
+        el('service').oninput = el('audience').oninput = el('grant').oninput = reset;
+        el('exchange').onclick = async () => {
+          reset();
+          el('exchange').disabled = true;
+          const service = el('service').value.trim(), audience = el('audience').value.trim();
+          const callerId = el('caller').value.trim(), invitationCode = el('invite').value.trim();
+          try {
+            const result = await (await fetch('/api/v1/job-services/' + encodeURIComponent(service) + '/invitations/exchange',
+              {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({callerId,audience,invitationCode})})).json();
+            if (service !== el('service').value.trim() || audience !== el('audience').value.trim()) return;
+            if (!result.ok) throw Error(result.error);
+            el('invite').value = '';
+            el('grant').value = result.bearerToken;
+            el('info').textContent = 'Grant received. Save it securely before leaving this page. Select Load form.';
+          } catch (e) { el('result').textContent = e.message; }
+          finally { el('exchange').disabled = false; }
+        };
         el('load').onclick = async () => {
           reset();
           const root = '/api/v1/job-services/' + encodeURIComponent(el('service').value.trim());
-          const headers = { Authorization: 'Bearer ' + el('grant').value.trim(), 'Content-Type': 'application/json' };
-          const current = () => headers.Authorization === 'Bearer ' + el('grant').value.trim() &&
+          const headers = { 'X-Agent-OS-Audience': el('audience').value.trim(), Authorization: 'Bearer ' + el('grant').value.trim(), 'Content-Type': 'application/json' };
+          const current = () => headers['X-Agent-OS-Audience'] === el('audience').value.trim() && headers.Authorization === 'Bearer ' + el('grant').value.trim() &&
             root === '/api/v1/job-services/' + encodeURIComponent(el('service').value.trim());
           try {
             const d = await (await fetch(root, {headers})).json();

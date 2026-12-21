@@ -334,7 +334,16 @@
           </label>
         </div>
         <div class="mkt-row">
-          <label class="mkt-field">Dedicated Agent Role (128-Agent Catalog)
+          <label class="mkt-field">Validated job service ID (optional)
+            <input id="seller-job-service" class="mkt-input" autocomplete="off" />
+          </label>
+          <label class="mkt-field">Promoted revision ID
+            <input id="seller-job-revision" class="mkt-input" autocomplete="off" aria-describedby="job-evidence-note" />
+          </label>
+          <p id="job-evidence-note">Use the same lobby, provider and model as the validated job. Only a fingerprint and validation details appear on the public listing. A job test does not verify a paid delivery.</p>
+        </div>
+        <div class="mkt-row">
+          <label class="mkt-field">Dedicated Agent Role
             <select id="seller-agent-role" class="mkt-select">
               <option value="game-ui-and-2d-asset-designer">Game UI &amp; 2D Asset Designer (Avatars &amp; Visuals)</option>
               <option value="personal-agent-commerce-engineer">Personal Agent Commerce Engineer</option>

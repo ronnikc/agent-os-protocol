@@ -20,7 +20,7 @@
 
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import type { LobbyMessage, LobbySession, LobbyTask } from '@agent-os-protocol/protocol-core';
+import { validateServiceInputAgainstContract, type JobTrialFieldSchema, type LobbyMessage, type LobbySession, type LobbyTask } from '@agent-os-protocol/protocol-core';
 import {
   SUPPORTED_X402_MERCHANT_CHAINS,
   X402_MERCHANT_ERROR_CODES,
@@ -45,6 +45,7 @@ import {
   type DevicePairingStore,
   type PublishX402ServiceInput,
   type X402DeliveryReceipt,
+  type X402ExecutionResult,
   type X402OnChainVerifier,
   type X402OnChainVerifyResult,
   type X402ParsedPaymentHeader,
@@ -181,6 +182,25 @@ export interface X402ServicesRouteContext {
   jobServicesRuntime?: JobServicesRuntime;
   readBody: (req: IncomingMessage) => Promise<Record<string, unknown>>;
   json: (data: unknown, status?: number) => void;
+}
+
+function publicListing(service: NonNullable<ReturnType<X402ServiceMarketplaceStore['getService']>>) {
+  const { instructionPrompt, mcpConnectors, quarantineReason, quarantinedBy, retiredReason, promotedJob, ...visible } = service;
+  const descriptor = buildTestedRevisionDescriptor(service);
+  return { ...visible, mcpConnectors: [], descriptor };
+}
+
+// Project structural fields only. Never copy runner instructions or trial examples.
+function publicJobSchema(fields: JobTrialFieldSchema[]): Record<string, unknown> {
+  return {
+    type: 'object', additionalProperties: false,
+    required: fields.filter(f => f.required).map(f => f.name),
+    properties: Object.fromEntries(fields.map(f => [f.name, {
+      type: f.nullable ? [f.type, 'null'] : f.type,
+      ...(f.enumValues?.length ? { enum: f.nullable ? [...f.enumValues, null] : f.enumValues } : {}),
+      ...(f.min !== undefined ? { minimum: f.min } : {}), ...(f.max !== undefined ? { maximum: f.max } : {}),
+    }])),
+  };
 }
 
 const X402_IN_FLIGHT_BY_STORE = new WeakMap<X402ServiceMarketplaceStore, Set<string>>();
@@ -1373,11 +1393,13 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
     const allowQuarantined = Boolean(wantQuarantined && maybeAdminAuth?.ok && maybeAdminAuth.principal.isPlatformAdmin);
     let services;
     let allActive;
+    let total = 0;
+    const page = Math.max(1, Math.trunc(Number(url.searchParams.get('page')) || 1));
     try {
       const includePaused = url.searchParams.get('includePaused') === '1';
-      const limitParam = Math.max(1, Math.min(200, Number(url.searchParams.get('limit') ?? 50)));
+      const limitParam = Math.max(1, Math.min(100, Math.trunc(Number(url.searchParams.get('pageSize') ?? url.searchParams.get('limit') ?? 50) || 50)));
       const rawServices = x402Store
-        .listServices({
+        .matchingServices({
           query: url.searchParams.get('q') ?? url.searchParams.get('query') ?? undefined,
           category: url.searchParams.get('category') ?? undefined,
           chain: url.searchParams.get('chain') ?? undefined,
@@ -1389,7 +1411,7 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         })
         .filter((s) => {
           if (allowQuarantined) return true;
-          if (s.status === 'quarantined') return false;
+          if (s.status === 'quarantined' || s.status === 'retired' || !x402Store.isPromotionCurrent(s)) return false;
           if (moderationStore) {
             const mod = moderationStore.checkPublisher(s.publisherDid);
             if (mod.unavailable) throw new Error(X402_MERCHANT_ERROR_CODES.MODERATION_STORE_UNAVAILABLE);
@@ -1407,8 +1429,9 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           }
           return true;
         });
-      services = rawServices.slice(0, limitParam);
-      allActive = x402Store.listServices({ activeOnly: true, limit: 100 });
+      total = rawServices.length;
+      services = rawServices.slice((page - 1) * limitParam, page * limitParam);
+      allActive = x402Store.matchingServices({ activeOnly: true });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       json(
@@ -1427,7 +1450,7 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
     const concordiumCount = liveReady.filter((s) => s.paymentRails.some((r) => r.chain.startsWith('ccd:'))).length;
     json({
       ok: true,
-      count: enrichedServices.length,
+      count: enrichedServices.length, total, page,
       spotPrices: spot,
       stats: {
         totalActiveServices: allActive.length,
@@ -1437,7 +1460,7 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
       },
       directoryUrl: `${publicOrigin}/x402/directory.json`,
       services: enrichedServices.map((s) => ({
-        ...s,
+        ...(allowQuarantined ? s : publicListing(s)),
         quoteUrl: `${publicOrigin}/x402/services/${encodeURIComponent(s.slug)}`,
         invokeUrl: `${publicOrigin}/x402/services/${encodeURIComponent(s.slug)}/invoke`,
       })),
@@ -1760,8 +1783,38 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         );
         return;
       }
+      // Only the authenticated seller's promoted revision can supply validation evidence.
+      const rawJobServiceId = typeof body.jobServiceId === 'string' ? body.jobServiceId.trim() : '';
+      const linked = rawJobServiceId ? ctx.jobServicesRuntime?.getService(rawJobServiceId) : undefined;
+      const revision = linked && !linked.paused && linked.ownerId === auth.principal.canonicalDid
+        ? ctx.jobServicesRuntime?.listRevisions(rawJobServiceId).find(r => r.revisionId === linked.activeRevisionId)
+        : undefined;
+      const report = revision?.validationReport;
+      if ((rawJobServiceId || existingSvc?.promotedJob || body.jobServiceRevisionId) &&
+          (!revision || revision.status !== 'active' || !report?.infraOk || !report.comparatorPassed ||
+           revision.revisionId !== body.jobServiceRevisionId || revision.modelSpec.provider !== input.provider ||
+           revision.modelSpec.model !== input.modelId || execMode !== 'lobby-api' ||
+           revision.runnerBinding.kind !== 'lobby-provider-runner' || revision.runnerBinding.lobbyId !== effectiveLobbyId)) {
+        json({ ok: false, code: 'TESTED_REVISION_MISMATCH',
+          error: 'Select the active validated job revision and its original lobby, provider and model.' }, 409);
+        return;
+      }
+      const promotedJob = revision && report ? {
+        serviceId: rawJobServiceId, revisionId: revision.revisionId, revision: revision.revisionNumber,
+        definitionRevision: String(revision.contract.revision), validatedAt: report.validatedAt,
+        verifier: revision.contract.verifierVersion, outputSchema: publicJobSchema(revision.contract.outputSchema),
+        fingerprint: createHash('sha256').update(JSON.stringify([revision.revisionId, revision.jobDefinitionSha256,
+          revision.modelSpec, revision.runnerBinding, revision.skillRevisions])).digest('hex'),
+      } : undefined;
+      const jobServiceRef = promotedJob && { serviceId: promotedJob.serviceId, activeRevisionId: promotedJob.revisionId,
+        targetValidated: true, lastValidatedAt: promotedJob.validatedAt };
       const published = x402Store.publishService({
         ...input,
+        promotedJob,
+        ...(promotedJob && revision ? {
+          inputSchema: publicJobSchema(revision.contract.inputSchema), sampleInput: {},
+          outputType: 'application/json' as const, mcpConnectors: [], attachedSkills: revision.skillRevisions.map(skill => skill.skillSlug),
+        } : {}),
         slug: canonicalSlug,
         publisherDid: auth.principal.canonicalDid,
         mode: opts.mode,
@@ -1776,32 +1829,6 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         paymentRails: pricedRails,
         backendReady,
       });
-      const rawJobServiceId =
-        typeof (body as Record<string, unknown>).jobServiceId === 'string'
-          ? String((body as Record<string, unknown>).jobServiceId).trim()
-          : '';
-      let jobServiceRef: {
-        serviceId: string;
-        activeRevisionId: string | null;
-        jobDefinitionSha256: string | null;
-        targetValidated: boolean;
-        lastValidatedAt: string | null;
-      } | null = null;
-      if (rawJobServiceId && ctx.jobServicesRuntime) {
-        const linkedSvc = ctx.jobServicesRuntime.getService(rawJobServiceId);
-        if (linkedSvc && linkedSvc.ownerId === auth.principal.canonicalDid) {
-          const linkedRev = linkedSvc.activeRevisionId
-            ? ctx.jobServicesRuntime.listRevisions(rawJobServiceId).find((r) => r.revisionId === linkedSvc.activeRevisionId)
-            : undefined;
-          jobServiceRef = {
-            serviceId: linkedSvc.serviceId,
-            activeRevisionId: linkedSvc.activeRevisionId,
-            jobDefinitionSha256: linkedRev?.jobDefinitionSha256 ?? null,
-            targetValidated: Boolean(linkedRev?.validationReport?.infraOk && linkedRev?.validationReport?.comparatorPassed),
-            lastValidatedAt: linkedRev?.validationReport?.validatedAt ?? null,
-          };
-        }
-      }
       json(
         {
           ok: true,
@@ -2107,6 +2134,10 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
       json({ ok: false, error: `${X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND}: Unknown service "${slug}".` }, 404);
       return true;
     }
+    if (svc.status === 'retired' || !x402Store.isPromotionCurrent(svc)) {
+      json({ ok: false, error: 'Listing unavailable.', code: X402_MERCHANT_ERROR_CODES.SERVICE_RETIRED }, 410);
+      return true;
+    }
     if (svc.status === 'quarantined') {
       const maybeAdmin = requireVerifiedSellerPrincipal(req);
       if (!maybeAdmin.ok || !maybeAdmin.principal.isPlatformAdmin) {
@@ -2179,7 +2210,7 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
       {
         ok: true,
         service: {
-          ...svc,
+          ...publicListing(svc),
           quoteUrl: `${publicOrigin}/x402/services/${encodeURIComponent(svc.slug)}`,
           invokeUrl: `${publicOrigin}/x402/services/${encodeURIComponent(svc.slug)}/invoke`,
         },
@@ -2199,9 +2230,18 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
       json({ ok: false, code: X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND, error: `Unknown service "${slug}".` }, 404);
       return true;
     }
-    const descriptor = buildTestedRevisionDescriptor(svcObj);
-    assertNoPrivateListingData(descriptor);
-    json({ ok: true, descriptor }, 200);
+    try {
+      const check = x402Store.verifyQuoteMatchesListingRevision(slug, {});
+      if (!check.ok) {
+        json({ ok: false, code: check.code, error: 'Listing unavailable.' }, 410);
+      } else {
+        assertNoPrivateListingData(check.descriptor);
+        json({ ok: true, descriptor: check.descriptor }, 200);
+      }
+    } catch (error) {
+      const unavailable = String(error).includes(X402_MERCHANT_ERROR_CODES.MODERATION_STORE_UNAVAILABLE);
+      json({ ok: false, error: 'Listing unavailable.' }, unavailable ? 503 : 404);
+    }
     return true;
   }
 
@@ -3199,6 +3239,12 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
               ? Number(expRevRaw.trim())
               : undefined;
         const expectedDisclosureDigest = typeof expDigestRaw === 'string' ? expDigestRaw.trim() : undefined;
+        if ((expRevRaw !== undefined && (!Number.isSafeInteger(expectedRevision) || !expectedRevision)) ||
+            (expDigestRaw !== undefined && !expectedDisclosureDigest) ||
+            (svc.promotedJob && parsedPayment.settlementKind !== 'hosted_allowance_payable' && (!expectedRevision || !expectedDisclosureDigest))) {
+          json({ ok: false, code: 'QUOTE_REVISION_MISMATCH', error: 'Supply the exact listing revision and disclosure digest.' }, 409);
+          return true;
+        }
         if (expectedRevision !== undefined || expectedDisclosureDigest) {
           const check = x402Store.verifyQuoteMatchesListingRevision(svc.slug, {
             expectedRevision,
@@ -3223,7 +3269,7 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           )
           : { allowed: true, unavailable: false };
       const payModBlocked = payPubMod.suspended || payPubMod.unavailable || payOfferMod.unavailable || !payOfferMod.allowed;
-      if (!svc || svc.status === 'quarantined' || svc.status === 'retired' || svc.lifecycleState === 'retired' || payModBlocked) {
+      if (!svc || svc.status !== 'active' || svc.lifecycleState === 'retired' || !x402Store.isPromotionCurrent(svc) || payModBlocked) {
         if (isExplicitRecoveryReq) {
           const effPayId = parsedPayment.paymentIdentifier || headerPaymentIdentifier || undefined;
           const isHostedMod = parsedPayment.settlementKind === 'hosted_allowance_payable';
@@ -3462,6 +3508,14 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
       const hasLiveExecutionBackend =
         (svc.executionMode === 'mcp-tool' && Array.isArray(svc.mcpConnectors) && svc.mcpConnectors.length > 0) ||
         Boolean(resolvedKey?.apiKey);
+      if (svc.promotedJob && !isExplicitRecoveryReq) {
+        const pin = svc.promotedJob;
+        const rev = ctx.jobServicesRuntime?.listRevisions(pin.serviceId).find(r => r.revisionId === pin.revisionId);
+        if (!rev || !validateServiceInputAgainstContract(rev.contract, input).ok) {
+          json({ ok: false, code: 'JOB_INPUT_INVALID', error: 'Input does not match the tested job contract.' }, 400);
+          return true;
+        }
+      }
       const replyProviderKeyMissing = (): true => {
         json(
           {
@@ -3616,6 +3670,14 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           return true;
         }
         const verifiedOrd = ord!;
+        // A hosted debit already has a server-pinned order. Do not rely on client-supplied fields for it.
+        if (!isHostedRecoveryReq && svc.promotedJob &&
+            (verifiedOrd.quote.serviceListingId !== svc.listingId ||
+             verifiedOrd.quote.serviceTermsDigest !== computeX402ServiceTermsDigest(svc) || !x402Store.isPromotionCurrent(svc))) {
+          json({ ok: false, reconciliationRequired: true, code: 'QUOTE_REVISION_MISMATCH',
+            error: 'The accepted job changed. Reconcile the original order without dispatching a replacement.' }, 202);
+          return true;
+        }
         paidOwnerDid = verifiedOrd.ownerDid;
         paidOrderId = verifiedOrd.orderId;
         const matchedRail = svc.paymentRails.find(
@@ -3771,6 +3833,13 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
             return replyRequestTermsMismatch(hostedFulfilledDigestCheck);
           }
           return replyFulfilledRecovery(existingHostedFulfilled);
+        }
+        if (isHostedRecoveryReq && svc.promotedJob &&
+            (verifiedOrd.quote.serviceListingId !== svc.listingId ||
+              verifiedOrd.quote.serviceTermsDigest !== computeX402ServiceTermsDigest(svc) || !existingHostedPending)) {
+          json({ ok: false, reconciliationRequired: true, code: 'ORIGINAL_JOB_REQUIRED',
+            error: 'Reconcile the original paid job before any new dispatch.' }, 202);
+          return true;
         }
         if (existingHostedPending && (isHostedRecoveryReq || existingHostedPending.attemptCount === 0)) {
           const storedOwner = existingHostedPending.ownerDid || verifiedOrd.ownerDid;
@@ -4121,6 +4190,12 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         }
 
         if (!resumedDirectPending) {
+          if (isExplicitRecoveryReq && svc.promotedJob) {
+            // Without a persisted pin, a lookup cannot identify the paid revision.
+            json({ ok: false, reconciliationRequired: true, code: 'ORIGINAL_JOB_REQUIRED',
+              error: 'Reconcile the original paid job before any new dispatch.' }, 202);
+            return true;
+          }
           if (strictDirectAuth && !parsedPayment.txHash) {
             return replyOpaqueRecoveryNotFound();
           }
@@ -4397,7 +4472,9 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           fallbackOperationKey,
           serviceSupportsIdempotency: svc.providerSupportsIdempotency,
           multiStageExecution: isMultiStageHybrid,
-          providerScopeFingerprint: resolvedExecTarget.providerScopeFingerprint,
+          providerScopeFingerprint: svc.promotedJob ? 'pscope_' + createHash('sha256')
+            .update(JSON.stringify([resolvedExecTarget.providerScopeFingerprint, svc.promotedJob.fingerprint])).digest('hex')
+            : resolvedExecTarget.providerScopeFingerprint,
           requestedProviderJobId: headerProviderJobId || undefined,
         });
         if (claimRes.outcome === 'already_fulfilled') {
@@ -4448,7 +4525,28 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           req.socket?.once('close', onReqAborted);
         }
 
-        const execResult = await executeX402Service({
+        const runPinnedJob = async (): Promise<X402ExecutionResult> => {
+          const pin = svc.promotedJob!;
+          if (!ctx.jobServicesRuntime) throw new Error('Tested job runtime unavailable.');
+          const { invocation } = await ctx.jobServicesRuntime.invokePaidRevision({
+            serviceId: pin.serviceId, revisionId: pin.revisionId, publisherDid: svc.publisherDid,
+            operationKey: stableProviderOpKey, input: executionInput,
+            signal: cancelOnClose ? providerAbortController.signal : undefined,
+            isOrderCurrent: () => {
+              x402Store.syncFromDisk({ strict: true });
+              const current = x402Store.getService(svc.slug);
+              return !!current && current.listingId === svc.listingId && current.promotedJob?.fingerprint === pin.fingerprint &&
+                x402Store.verifyQuoteMatchesListingRevision(svc.slug, { expectedRevision: svc.revision }).ok;
+            },
+          });
+          const meta = { ok: true, contentType: 'application/json', providerUsed: svc.provider,
+            modelUsed: svc.modelId, liveModelExecuted: true } as const;
+          if (invocation.status !== 'committed' || !invocation.redactedOutput) {
+            return { ...meta, pending: true, detail: 'Job delivery requires owner reconciliation.' };
+          }
+          return { ...meta, text: JSON.stringify(invocation.redactedOutput) };
+        };
+        const execResult = await (svc.promotedJob ? runPinnedJob() : executeX402Service({
           service: svc,
           input: executionInput,
           resolvedKey,
@@ -4465,7 +4563,7 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
               { expectedAttemptClaimId: activeAttemptClaimId },
             );
           },
-        }).finally(() => {
+        })).finally(() => {
           if (cancelOnClose) {
             req.off('aborted', onReqAborted);
             res.off('close', onReqAborted);
@@ -4508,6 +4606,7 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
             JSON.stringify({
               ok: true,
               status: 'delivery_pending',
+              ...(svc.promotedJob ? { reconciliationRequired: true } : {}),
               ...(acceptedJobId ? { jobId: acceptedJobId, providerJobId: acceptedJobId } : {}),
               orderRef: lobbyTask?.task_id || paidOrderId || consumed.paymentId,
               detail: execResult.detail || 'Upstream provider accepted async job; delivery still pending.',
@@ -4714,12 +4813,13 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           {
             ok: false,
             status: 'paid_delivery_pending',
+            ...(svc.promotedJob ? { reconciliationRequired: true } : {}),
             paymentPreserved: true,
             txHash: consumed!.txHash,
-            error: errMsg,
+            error: svc.promotedJob ? 'The original paid job requires reconciliation.' : errMsg,
             lobbyTaskId: lobbyTask?.task_id,
           },
-          502,
+          svc.promotedJob ? 202 : 502,
         );
       } finally {
         if (pendingRecoveryLockKey) {

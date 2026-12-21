@@ -1718,7 +1718,7 @@ export interface JobServiceInvocationView {
   invocationId: string;
   callerId: string;
   idempotencyKey: string;
-  channel: 'form' | 'mcp' | 'probe';
+  channel: 'form' | 'mcp' | 'probe' | 'x402';
   pinnedRevisionId: string;
   pinnedJobDefinitionSha256: string;
   status: 'in_flight' | 'committed' | 'failed' | 'paused_for_evidence' | 'reconciliation_required';
@@ -1865,6 +1865,7 @@ export async function revokeJobServiceInvitation(serviceId: string, invitationId
 }
 
 export async function invokeJobService(serviceId: string, bearerToken: string, input: {
+  audience?: string;
   idempotencyKey: string;
   input: Record<string, unknown>;
 }): Promise<{ ok: true; idempotentReplay: boolean; invocation: JobServiceInvocationView }> {
@@ -1873,8 +1874,9 @@ export async function invokeJobService(serviceId: string, bearerToken: string, i
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${bearerToken}`,
+      ...(input.audience ? { 'X-Agent-OS-Audience': input.audience } : {}),
     },
-    body: JSON.stringify(input),
+    body: JSON.stringify({ idempotencyKey: input.idempotencyKey, input: input.input }),
   });
   const json = (await res.json()) as Record<string, unknown>;
   if (!res.ok) throw new Error(String(json.error || `Invoke failed (${res.status})`));
@@ -2093,8 +2095,7 @@ export function registerLaborMarketCommitment(input: {
   commitmentEvidenceId: string;
   criteriaHash: string;
   verifierContractSha256: string;
-  committedBy?: string;
-  committedAt?: string;
+  committedBy: string;
   evidenceRef: string;
 }): Promise<{ ok: true; commitment: Record<string, unknown> }> {
   return fetchJson('/api/v1/labor-market/commitments', {
@@ -2142,6 +2143,7 @@ export function verifyAndSettleLaborContract(
     operationId: string;
     deliverableSha256?: string;
     deliverableWorkspaceDir?: string;
+    verifyActiveWorkspace?: boolean;
     deliverableBase64?: string;
     evidenceBundleId?: string;
     verifierAttestation?: unknown;
@@ -2209,14 +2211,14 @@ export function previewModelProvenanceCard(input: Record<string, unknown>): Prom
   });
 }
 
-export function signModelProvenanceCardApi(input: { summary: ModelProvenanceCardView['summary']; decisionReceipt: unknown }): Promise<{ ok: true; card: ModelProvenanceCardView }> {
+export function signModelProvenanceCardApi(input: { workspaceAgentId?: string; summary: ModelProvenanceCardView['summary']; decisionReceipt: unknown }): Promise<{ ok: true; card: ModelProvenanceCardView }> {
   return fetchJson('/api/forge/provenance/sign', {
     method: 'POST',
     body: JSON.stringify(input),
   });
 }
 
-export function publishModelProvenanceCardApi(cardId: string, input: { publicationReceipt: unknown; destination?: string }): Promise<{ ok: true; card: ModelProvenanceCardView; storeCacheVersion?: number }> {
+export function publishModelProvenanceCardApi(cardId: string, input: { publicationReceipt: unknown; destination?: string; workspaceAgentId?: string }): Promise<{ ok: true; card: ModelProvenanceCardView; storeCacheVersion?: number }> {
   return fetchJson(`/api/forge/provenance/${encodeURIComponent(cardId)}/publish`, {
     method: 'POST',
     body: JSON.stringify(input),
@@ -2234,6 +2236,7 @@ export function verifyModelProvenanceCardApi(input: { card: ModelProvenanceCardV
   ok: boolean;
   valid: boolean;
   pqVerified: boolean;
+  issuerPinned?: boolean;
   evidenceLevel?: string;
   publicationStatus?: string;
   issuerPublicKeyPem?: string;

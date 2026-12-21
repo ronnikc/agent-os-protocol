@@ -1069,8 +1069,12 @@ async function main(): Promise<void> {
           }).status,
           'unknown',
         );
+        assert.equal(evaluateHederaObservation({
+          evidenceStatus: 'absent_candidate', validUntilMs: 1000, observedAtMs: 2000,
+          authoritativeLookupCoveredFullWindow: true, requireNodeSpecificEvidence: false,
+        }).status, 'unknown');
         const absent = evaluateHederaObservation({
-          evidenceStatus: 'absent_candidate',
+          evidenceStatus: 'absent_candidate', nodeId: '0.0.3',
           validUntilMs: 1000,
           observedAtMs: 2000,
           authoritativeLookupCoveredFullWindow: true,
@@ -1080,7 +1084,7 @@ async function main(): Promise<void> {
         assert.throws(
           () =>
             evaluateHederaObservation({
-              evidenceStatus: 'absent_candidate',
+              evidenceStatus: 'absent_candidate', nodeId: '0.0.3',
               validUntilMs: 1000,
               observedAtMs: 2000,
               authoritativeLookupCoveredFullWindow: true,
@@ -1089,7 +1093,7 @@ async function main(): Promise<void> {
           new RegExp(LABOR_MARKET_ERROR_CODES.HEDERA_FRESH_TX_REQUIRES_DECISION),
         );
         const freshOk = evaluateHederaObservation({
-          evidenceStatus: 'absent_candidate',
+          evidenceStatus: 'absent_candidate', nodeId: '0.0.3',
           validUntilMs: 1000,
           observedAtMs: 2000,
           authoritativeLookupCoveredFullWindow: true,
@@ -1528,6 +1532,14 @@ async function main(): Promise<void> {
         assert.equal(r503.retryAfterSec, undefined);
         assert.equal(r503.unresolvedAmountAtomic, c.terms.maxBudgetAtomic);
         assert.equal(r503.additionalProviderCalls, 0);
+        assert.throws(() => lm.applyX402RecoverySignal({
+          contractId: c.contractId, operationId: 'op_rec_503', httpStatus: 503,
+          errorCode: 'payment_unresolved', retryAfterSec: 5,
+        }));
+        assert.equal(lm.applyX402RecoverySignal({
+          contractId: c.contractId, operationId: ' op_rec_409 ', httpStatus: 409, errorCode: 'operation_in_flight',
+          providerRef: 'prov_ref_409', retryAfterSec: 606,
+        }).paymentObservation, 'uncertain');
 
         // Confirm payment, then #4774 202 pauses retries with 0 extra provider calls across restart
         await fund(c.contractId);
