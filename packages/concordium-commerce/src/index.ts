@@ -169,6 +169,7 @@ export {
 } from './facilitator-router.js';
 export {
   InMemoryPllEscrowTransport,
+  validateConcordiumPllRailSupport,
   type PllArbitrationInput,
   type PllEscrowTransport,
   type PllFinalityStatus,
@@ -177,6 +178,7 @@ export {
   type PllPreparedLock,
   type PllReleaseInput,
   type PllSettlementReceipt,
+  type SupportedEscrowRailSpec,
 } from './pll-escrow-transport.js';
 export {
   CONCORDIUM_OFFICIAL_BADGE_BASE_URL,
@@ -846,6 +848,7 @@ export {
   type LaborDisputeDecision,
   type ListSpecialistsQuery,
   type LiveSettlementTransportVerifier,
+  type ObservationJournalEntry,
   type PaginatedResult,
   type ParentDelegationCeiling,
   type PaymentObservation,

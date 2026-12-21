@@ -51,6 +51,7 @@ import {
   computeLaborDisputeResolutionDigest,
   computeSpendControlPolicyDigest,
   evaluateHederaObservation,
+  validateConcordiumPllRailSupport,
   type LiveSettlementTransportVerifier,
   type SignedSpendControlPolicy,
   type SpendControlPolicyPayload,
@@ -1480,6 +1481,126 @@ async function main(): Promise<void> {
           }),
           new RegExp(LABOR_MARKET_ERROR_CODES.RESOLUTION_DIGEST_MISMATCH),
         );
+      } finally {
+        lm.close();
+      }
+    });
+
+    await check('21. Sprint 37.7.5: observation journal, #3848 606s non-threshold, #4774 restart replay, Hedera node evidence & Concordium PLL rail guard', async () => {
+      const { lm, connect, proposal, fund } = await contractFixture();
+      try {
+        const c = lm.proposeHire({ ...proposal, purchaseId: 'pur_3775_rec' });
+        // #3848: 409 operation_in_flight retains Retry-After (606s sets NO threshold)
+        const r409 = lm.applyX402RecoverySignal({
+          contractId: c.contractId,
+          operationId: 'op_rec_409',
+          expectedAmountAtomic: c.terms.maxBudgetAtomic,
+          providerRef: 'prov_ref_409',
+          httpStatus: 409,
+          errorCode: 'operation_in_flight',
+          retryAfterSec: 606,
+        });
+        assert.equal(r409.paymentObservation, 'pending_finality');
+        assert.equal(r409.retryAfterSec, 606);
+        assert.equal(r409.unresolvedAmountAtomic, c.terms.maxBudgetAtomic);
+        assert.equal(r409.nextPermittedAction, 'reconcile_payment_read_only');
+
+        // Replaying same operationId with different amount MUST fail closed
+        assert.throws(
+          () => lm.applyX402RecoverySignal({
+            contractId: c.contractId,
+            operationId: 'op_rec_409',
+            expectedAmountAtomic: '999',
+            httpStatus: 409,
+            errorCode: 'operation_in_flight',
+          }),
+          new RegExp(LABOR_MARKET_ERROR_CODES.PURCHASE_TERMS_MISMATCH),
+        );
+
+        // #3848: 503 payment_unresolved clears Retry-After and keeps reservation
+        const r503 = lm.applyX402RecoverySignal({
+          contractId: c.contractId,
+          operationId: 'op_rec_503',
+          httpStatus: 503,
+          errorCode: 'payment_unresolved',
+        });
+        assert.equal(r503.paymentObservation, 'uncertain');
+        assert.equal(r503.retryAfterSec, undefined);
+        assert.equal(r503.unresolvedAmountAtomic, c.terms.maxBudgetAtomic);
+        assert.equal(r503.additionalProviderCalls, 0);
+
+        // Confirm payment, then #4774 202 pauses retries with 0 extra provider calls across restart
+        await fund(c.contractId);
+        const r202 = lm.applyX402RecoverySignal({
+          contractId: c.contractId,
+          operationId: 'op_rec_202',
+          httpStatus: 202,
+          reconciliationRequired: true,
+        });
+        assert.equal(r202.fulfillmentObservation, 'reconciliation_required');
+        assert.equal(r202.autoRetryPaused, true);
+        assert.equal(r202.retryAfterSec, undefined);
+        assert.equal(r202.additionalProviderCalls, 0);
+        assert.equal(r202.nextPermittedAction, 'reconcile_delivery_read_only');
+
+        // Restart check: observation journal & paused state persist cleanly
+        const peer = connect();
+        try {
+          const replay = peer.applyX402RecoverySignal({
+            contractId: c.contractId,
+            operationId: 'op_rec_202',
+            httpStatus: 202,
+            reconciliationRequired: true,
+          });
+          assert.equal(replay.additionalProviderCalls, 0);
+          assert.equal(replay.autoRetryPaused, true);
+          const journal = peer.listObservationJournal(c.contractId);
+          assert.ok(journal.length >= 4, `Expected >= 4 journal entries, got ${journal.length}`);
+          assert.equal(journal[0].kind, 'recovery_signal');
+        } finally {
+          peer.close();
+        }
+
+        // Hedera node-specific evidence rule
+        assert.equal(
+          evaluateHederaObservation({
+            evidenceStatus: 'absent_candidate',
+            validUntilMs: 1000,
+            observedAtMs: 2000,
+            authoritativeLookupCoveredFullWindow: true,
+            requireNodeSpecificEvidence: true,
+          }).status,
+          'unknown',
+        );
+        assert.equal(
+          evaluateHederaObservation({
+            evidenceStatus: 'absent_candidate',
+            validUntilMs: 1000,
+            observedAtMs: 2000,
+            authoritativeLookupCoveredFullWindow: true,
+            requireNodeSpecificEvidence: true,
+            nodeId: '0.0.3',
+          }).status,
+          'confirmed_absent',
+        );
+
+        // Concordium PLL rail & asset validation
+        assert.equal(validateConcordiumPllRailSupport({
+          network: 'ccd:testnet',
+          assetKind: 'PLT',
+          adapterKind: 'in-memory-pll-simulator',
+        }).ok, true);
+        assert.equal(validateConcordiumPllRailSupport({
+          network: 'ccd:testnet',
+          assetKind: 'CCD',
+          adapterKind: 'in-memory-pll-simulator',
+          requireLiveAdapter: true,
+        }).ok, false);
+        assert.equal(validateConcordiumPllRailSupport({
+          network: 'eth:mainnet',
+          assetKind: 'CCD',
+          adapterKind: 'concordium-pll-node',
+        }).ok, false);
       } finally {
         lm.close();
       }
