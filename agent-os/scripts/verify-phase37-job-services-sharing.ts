@@ -614,7 +614,164 @@ async function main(): Promise<void> {
         assert.equal((await httpJson(trials + '/runs', 'POST', operator, config)).status, 409);
         await httpJson(ownerPath + '/grants/' + issued.json.grant.grantId + '/revoke', 'POST', operator, {});
         assert.equal((await httpJson(path + '/invoke', 'POST', access, { input: fresh, idempotencyKey: 'retry' })).status, 403);
+
+        // Sprint 37.7.0: verify real booted Panel caller port boundary
+        const callerHealth = await httpJson(origin + '/health', 'GET', {});
+        assert.equal(callerHealth.status, 200, JSON.stringify(callerHealth.json));
+        assert.equal(callerHealth.json.ok, true);
+        const callerQs = await httpJson(origin + '/health?token=leak', 'GET', {});
+        assert.equal(callerQs.status, 403);
+        assert.equal(callerQs.json.code, 'TOKEN_QUERY_FORBIDDEN');
+        const ownerOnlyOnCaller = await httpJson(origin + '/api/v1/job-services/' + id + '/invitations', 'GET', access);
+        assert.equal(ownerOnlyOnCaller.status, 404);
       }
+    });
+
+    await check('37.7.0-1..4: TLS caller origin config, scoped invitation exchange, query-token refusal, audience/quota/rotation, cross-caller isolation & caller-port separation', async () => {
+      // Minimal health check on lobby (zero secrets)
+      const healthRes = await httpJson(`${lobbyUrl}/api/v1/job-services/health`, 'GET', {});
+      assert.equal(healthRes.status, 200);
+      assert.equal(healthRes.json.ok, true);
+
+      // Remote http:// callerOrigin MUST be rejected (TLS required)
+      const badOrigin = await httpJson(`${lobbyUrl}/api/v1/job-services/caller-config`, 'POST', ownerHeaders, {
+        callerOrigin: 'http://services.example.internal',
+        tlsVerified: true,
+      });
+      assert.equal(badOrigin.status, 400);
+      assert.equal(badOrigin.json.code, 'CALLER_ORIGIN_TLS_REQUIRED');
+
+      const goodOrigin = await httpJson(`${lobbyUrl}/api/v1/job-services/caller-config`, 'POST', ownerHeaders, {
+        callerOrigin: 'https://services.example.internal',
+        tlsVerified: true,
+        renewalNote: 'Caddy ACME 90d',
+      });
+      assert.equal(goodOrigin.status, 200);
+      assert.equal(goodOrigin.json.config.callerOrigin, 'https://services.example.internal');
+      assert.equal(goodOrigin.json.config.tlsVerified, true);
+
+      // Query-string bearer tokens / codes are ALWAYS refused
+      const qsBlocked = await httpJson(`${lobbyUrl}/api/v1/job-services/health?token=secret`, 'GET', {});
+      assert.equal(qsBlocked.status, 403);
+      assert.equal(qsBlocked.json.code, 'TOKEN_QUERY_FORBIDDEN');
+
+      const quoteSvc = runtime.listServices({ ownerId: 'owner-did' })[0];
+      assert.ok(quoteSvc, 'expected an existing shared service from owner-did');
+      const svcBase = `${lobbyUrl}/api/v1/job-services/${quoteSvc.serviceId}`;
+
+      // Issue scoped invitation (maxInvocations: 1, audience: 'device-b')
+      const expiresAt = new Date(Date.now() + 3600_000).toISOString();
+      const invRes = await httpJson(`${svcBase}/invitations`, 'POST', ownerHeaders, {
+        callerId: 'device-b-user',
+        callerLabel: 'Device B Colleague',
+        audience: 'device-b',
+        actions: ['form', 'read', 'compare'],
+        expiresAt,
+        maxInvocations: 1,
+      });
+      assert.equal(invRes.status, 201, JSON.stringify(invRes.json));
+      const invCode = invRes.json.invitationCode as string;
+
+      // Server pagination check
+      const listInvt = await httpJson(`${svcBase}/invitations?page=1&pageSize=1`, 'GET', ownerHeaders);
+      assert.equal(listInvt.status, 200);
+      assert.equal(listInvt.json.total >= 1, true);
+      assert.equal(listInvt.json.data.length, 1);
+
+      // Wrong audience / wrong caller exchange fails closed
+      const badAudEx = await httpJson(`${svcBase}/invitations/exchange`, 'POST', {}, {
+        invitationCode: invCode,
+        callerId: 'device-b-user',
+        audience: 'wrong-audience',
+      });
+      assert.equal(badAudEx.status, 403);
+      assert.equal(badAudEx.json.code, 'INVITATION_AUDIENCE_MISMATCH');
+
+      // Valid single-use exchange
+      const exRes = await httpJson(`${svcBase}/invitations/exchange`, 'POST', {}, {
+        invitationCode: invCode,
+        callerId: 'device-b-user',
+        audience: 'device-b',
+      });
+      assert.equal(exRes.status, 201, JSON.stringify(exRes.json));
+      const devBToken = exRes.json.bearerToken as string;
+      const devBGrantId = exRes.json.grant.grantId as string;
+
+      // Single-use replay rejected
+      const replayEx = await httpJson(`${svcBase}/invitations/exchange`, 'POST', {}, {
+        invitationCode: invCode,
+        callerId: 'device-b-user',
+        audience: 'device-b',
+      });
+      assert.equal(replayEx.status, 409);
+
+      // Wrong audience header refused on descriptor read
+      assert.equal(
+        (await httpJson(svcBase, 'GET', { Authorization: `Bearer ${devBToken}`, 'x-agent-os-audience': 'wrong' })).status,
+        403,
+      );
+
+      // Valid invoke consumes quota (1/1)
+      const devBHeaders = { Authorization: `Bearer ${devBToken}`, 'x-agent-os-audience': 'device-b' };
+      const sampleInput = runtime.getPublicDescriptor(quoteSvc.serviceId).publicExampleFixtures[0].input;
+      const firstRun = await httpJson(`${svcBase}/invoke`, 'POST', devBHeaders, {
+        idempotencyKey: 'devb-1',
+        input: sampleInput,
+      });
+      assert.equal(firstRun.status, 201, JSON.stringify(firstRun.json));
+      const firstInvId = firstRun.json.invocation.invocationId as string;
+
+      // Same-key retry recovers authorized result even at quota limit
+      const sameKey = await httpJson(`${svcBase}/invoke`, 'POST', devBHeaders, {
+        idempotencyKey: 'devb-1',
+        input: sampleInput,
+      });
+      assert.equal(sameKey.status, 200);
+      assert.equal(sameKey.json.idempotentReplay, true);
+
+      // Second DISTINCT key fails with 429 SERVICE_QUOTA_EXCEEDED
+      const overQuota = await httpJson(`${svcBase}/invoke`, 'POST', devBHeaders, {
+        idempotencyKey: 'devb-2',
+        input: sampleInput,
+      });
+      assert.equal(overQuota.status, 429);
+      assert.equal(overQuota.json.code, 'SERVICE_QUOTA_EXCEEDED');
+
+      // Cross-caller result isolation: another caller cannot read Device B's invocation
+      const otherGrant = runtime.grantCallerAccess({
+        serviceId: quoteSvc.serviceId,
+        ownerId: 'owner-did',
+        callerId: 'other-caller',
+        audience: 'other-aud',
+        actions: ['read'],
+      });
+      const crossRead = await httpJson(`${svcBase}/invocations/${firstInvId}`, 'GET', {
+        Authorization: `Bearer ${otherGrant.bearerToken}`,
+        'x-agent-os-audience': 'other-aud',
+      });
+      assert.equal(crossRead.status, 404);
+
+      // Rotate grant: old token immediately revoked (even for cached result reads!)
+      const rotated = await httpJson(`${svcBase}/grants/${devBGrantId}/rotate`, 'POST', ownerHeaders, {});
+      assert.equal(rotated.status, 200);
+      assert.equal((await httpJson(`${svcBase}/invocations/${firstInvId}`, 'GET', devBHeaders)).status, 403);
+      assert.equal(
+        (await httpJson(`${svcBase}/invocations/${firstInvId}`, 'GET', {
+          Authorization: `Bearer ${rotated.json.bearerToken}`,
+          'x-agent-os-audience': 'device-b',
+        })).status,
+        200,
+      );
+
+      // Revoke rotated grant: result access withheld immediately
+      await httpJson(`${svcBase}/grants/${rotated.json.grant.grantId}/revoke`, 'POST', ownerHeaders, {});
+      assert.equal(
+        (await httpJson(`${svcBase}/invocations/${firstInvId}`, 'GET', {
+          Authorization: `Bearer ${rotated.json.bearerToken}`,
+          'x-agent-os-audience': 'device-b',
+        })).status,
+        403,
+      );
     });
   } finally {
     if (panelChild !== null && (panelChild as ChildProcess).exitCode === null) {

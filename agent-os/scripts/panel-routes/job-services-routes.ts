@@ -59,6 +59,16 @@ function extractBearer(req: PanelRouteContext['req']): string {
   return m ? m[1].trim() : '';
 }
 
+const FORBIDDEN_TOKEN_QUERY_KEYS = ['token', 'grant', 'bearer', 'invitationcode', 'code', 'access_token'];
+function hasForbiddenTokenQuery(reqUrl?: string): boolean {
+  if (!reqUrl || !reqUrl.includes('?')) return false;
+  const u = new URL(reqUrl, 'http://127.0.0.1');
+  for (const key of u.searchParams.keys()) {
+    if (FORBIDDEN_TOKEN_QUERY_KEYS.includes(key.toLowerCase())) return true;
+  }
+  return false;
+}
+
 export async function handleLocalJobServicesRoutes(
   ctx: PanelRouteContext,
   deps: LocalJobServicesRouteDeps,
@@ -76,6 +86,11 @@ export async function handleLocalJobServicesRoutes(
   // Loopback Origin / Host guard on every mutation.
   if (method !== 'GET' && !isAllowedLocalMutation(req)) {
     sendErr(ctx, 403, JOB_SERVICES_LOOPBACK_REQUIRED_CODE, 'Cross-origin or non-loopback requests are blocked on Job Services routes.');
+    return true;
+  }
+
+  if (hasForbiddenTokenQuery(req.url)) {
+    sendErr(ctx, 403, 'TOKEN_QUERY_FORBIDDEN', 'Pass bearer tokens and invitation codes in headers or POST body, never in URL query strings.');
     return true;
   }
 
@@ -108,6 +123,30 @@ export async function handleLocalJobServicesRoutes(
   }
 
   try {
+    if (path === '/api/job-services/caller-config') {
+      res.setHeader('Cache-Control', 'no-store');
+      if (method === 'GET') {
+        if (!isAllowedLocalMutation(req) || !deps.operator?.hasOperatorSession?.(req)) {
+          sendErr(ctx, 403, 'OWNER_AUTH_REQUIRED', 'Use a paired owner session.');
+          return true;
+        }
+        sendJson(res, { ok: true, config: deps.runtime.getCallerOriginConfig(), loopbackCallerOrigin: deps.callerOrigin ?? null }, 200, req);
+        return true;
+      }
+      if (method === 'POST') {
+        if (refuseWithoutOperator(ctx, deps.operator, 'Configuring self-hosted Job Service caller origin')) return true;
+        const body = await readJson();
+        const config = deps.runtime.configureCallerOrigin({
+          ownerId: deps.ownerId,
+          callerOrigin: typeof body.callerOrigin === 'string' ? body.callerOrigin : '',
+          tlsVerified: body.tlsVerified === true,
+          renewalNote: typeof body.renewalNote === 'string' ? body.renewalNote : undefined,
+        });
+        sendJson(res, { ok: true, config }, 200, req);
+        return true;
+      }
+    }
+
     const id = /^\/api\/job-services\/([^/]+)/.exec(path)?.[1];
     if (id) {
       const service = deps.runtime.getService(decodeURIComponent(id));
@@ -301,11 +340,69 @@ export async function handleLocalJobServicesRoutes(
       const issued = deps.runtime.grantCallerAccess({
         serviceId: decodeURIComponent(grantsMatch.serviceId),
         ownerId: deps.ownerId,
+        tenantId: typeof body.tenantId === 'string' ? body.tenantId : undefined,
         callerId: typeof body.callerId === 'string' ? body.callerId : '',
         callerLabel: typeof body.callerLabel === 'string' ? body.callerLabel : undefined,
         scopes: Array.isArray(body.scopes) ? (body.scopes as Array<'form' | 'mcp'>) : undefined,
+        actions: Array.isArray(body.actions) ? (body.actions as Array<'form' | 'mcp' | 'read' | 'compare'>) : undefined,
+        audience: typeof body.audience === 'string' ? body.audience : undefined,
+        expiresAt: typeof body.expiresAt === 'string' ? body.expiresAt : undefined,
+        maxInvocations: typeof body.maxInvocations === 'number' ? body.maxInvocations : undefined,
       });
       sendJson(res, { ok: true, ...issued }, 201, req);
+      return true;
+    }
+
+    const rotateMatch = matchRoute('/api/job-services/:serviceId/grants/:grantId/rotate', path);
+    if (rotateMatch && method === 'POST') {
+      if (refuseWithoutOperator(ctx, deps.operator, 'Rotating a Job Service caller grant')) return true;
+      await readJson();
+      const rotated = deps.runtime.rotateCallerGrant(
+        decodeURIComponent(rotateMatch.serviceId),
+        decodeURIComponent(rotateMatch.grantId),
+        deps.ownerId,
+      );
+      sendJson(res, { ok: true, ...rotated }, 200, req);
+      return true;
+    }
+
+    const invtMatch = matchRoute('/api/job-services/:serviceId/invitations', path);
+    if (invtMatch && method === 'GET') {
+      const u = new URL(req.url ?? '/', 'http://127.0.0.1');
+      const page = Number(u.searchParams.get('page') ?? '1');
+      const pageSize = Number(u.searchParams.get('pageSize') ?? '20');
+      const paged = deps.runtime.listInvitations(decodeURIComponent(invtMatch.serviceId), deps.ownerId, page, pageSize);
+      sendJson(res, { ok: true, ...paged }, 200, req);
+      return true;
+    }
+    if (invtMatch && method === 'POST') {
+      if (refuseWithoutOperator(ctx, deps.operator, 'Creating a scoped Job Service invitation')) return true;
+      const body = await readJson();
+      const issued = deps.runtime.createInvitation({
+        serviceId: decodeURIComponent(invtMatch.serviceId),
+        ownerId: deps.ownerId,
+        tenantId: typeof body.tenantId === 'string' ? body.tenantId : undefined,
+        callerId: typeof body.callerId === 'string' ? body.callerId : '',
+        callerLabel: typeof body.callerLabel === 'string' ? body.callerLabel : undefined,
+        actions: Array.isArray(body.actions) ? (body.actions as Array<'form' | 'mcp' | 'read' | 'compare'>) : undefined,
+        audience: typeof body.audience === 'string' ? body.audience : '',
+        expiresAt: typeof body.expiresAt === 'string' ? body.expiresAt : '',
+        maxInvocations: typeof body.maxInvocations === 'number' ? body.maxInvocations : 0,
+      });
+      sendJson(res, { ok: true, ...issued }, 201, req);
+      return true;
+    }
+
+    const invtRevokeMatch = matchRoute('/api/job-services/:serviceId/invitations/:invitationId/revoke', path);
+    if (invtRevokeMatch && method === 'POST') {
+      // Narrowing brake: stays open on loopback without paired operator.
+      await readJson();
+      const invitation = deps.runtime.revokeInvitation(
+        decodeURIComponent(invtRevokeMatch.serviceId),
+        decodeURIComponent(invtRevokeMatch.invitationId),
+        deps.ownerId,
+      );
+      sendJson(res, { ok: true, invitation }, 200, req);
       return true;
     }
 

@@ -5,12 +5,15 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   createJobServiceComparison,
   createJobServiceGrant,
+  createJobServiceInvitation,
   extractErrorMessage,
+  getJobServiceCallerConfig,
   getJobServiceDetail,
   getJobServiceMetrics,
   invokeJobService,
   listJobServiceComparisons,
   listJobServiceGrants,
+  listJobServiceInvitations,
   listJobServiceInvocations,
   listJobServices,
   pauseJobService,
@@ -19,14 +22,19 @@ import {
   resolveJobServiceInvocation,
   resumeJobService,
   revokeJobServiceGrant,
+  revokeJobServiceInvitation,
   rollbackJobService,
+  rotateJobServiceGrant,
+  saveJobServiceCallerConfig,
   stageJobServiceRevision,
   validateJobService,
   validateJobServiceRevision,
+  type JobServiceCallerOriginConfigView,
   type JobServiceComparisonView,
   type JobServiceDetailView,
   type JobServiceFormFieldView,
   type JobServiceGrantView,
+  type JobServiceInvitationView,
   type JobServiceInvocationView,
   type JobServiceMetricsView,
   type JobServiceSummaryView,
@@ -76,10 +84,21 @@ export function JobServiceConsole({ onStatus, onError }: JobServiceConsoleProps)
   const [stageTrialId, setStageTrialId] = useState('');
   const [busy, setBusy] = useState(false);
 
-  // Grant form state
+  // Grant & scoped invitation state (37.7.0)
   const [newCallerId, setNewCallerId] = useState('');
   const [newCallerLabel, setNewCallerLabel] = useState('');
   const [issuedToken, setIssuedToken] = useState<string | null>(null);
+  const [callerConfig, setCallerConfig] = useState<JobServiceCallerOriginConfigView | null>(null);
+  const [callerOriginDraft, setCallerOriginDraft] = useState('');
+  const [invitations, setInvitations] = useState<JobServiceInvitationView[]>([]);
+  const [invTotal, setInvTotal] = useState(0);
+  const [invPage, setInvPage] = useState(1);
+  const [invAudience, setInvAudience] = useState('second-machine');
+  const [invMaxCalls, setInvMaxCalls] = useState('25');
+  const [invHours, setInvHours] = useState('24');
+  const [issuedInviteCode, setIssuedInviteCode] = useState<string | null>(null);
+  const [confirmRevokeGrantId, setConfirmRevokeGrantId] = useState<string | null>(null);
+  const [liveMsg, setLiveMsg] = useState('');
 
   // Generic schema-driven submission form state (no job-specific branching)
   const [callerToken, setCallerToken] = useState('');
@@ -110,12 +129,14 @@ export function JobServiceConsole({ onStatus, onError }: JobServiceConsoleProps)
       return;
     }
     try {
-      const [d, g, inv, cmp, m] = await Promise.all([
+      const [d, g, inv, cmp, m, ivs, cfg] = await Promise.all([
         getJobServiceDetail(id),
         listJobServiceGrants(id),
         listJobServiceInvocations(id),
         listJobServiceComparisons(id),
         getJobServiceMetrics(id),
+        listJobServiceInvitations(id, invPage, 10),
+        getJobServiceCallerConfig().catch(() => ({ ok: true as const, config: null, loopbackCallerOrigin: null })),
       ]);
       if (selected.current !== id) return;
       setDetail(d);
@@ -123,6 +144,10 @@ export function JobServiceConsole({ onStatus, onError }: JobServiceConsoleProps)
       setInvocations(inv.data ?? []);
       setComparisons(cmp.data ?? []);
       setMetrics(m.metrics ?? null);
+      setInvitations(ivs.data ?? []);
+      setInvTotal(ivs.total ?? 0);
+      setCallerConfig(cfg.config);
+      if (cfg.config?.callerOrigin) setCallerOriginDraft((prev) => prev || cfg.config!.callerOrigin);
       const exampleInput = d.descriptor?.publicExampleFixtures?.[0]?.input;
       if (d.formSchema?.fields && exampleInput) {
         const nextVals: Record<string, string> = {};
@@ -134,7 +159,7 @@ export function JobServiceConsole({ onStatus, onError }: JobServiceConsoleProps)
     } catch (err) {
       onError?.(`Failed to load service detail: ${extractErrorMessage(err)}`);
     }
-  }, [onError]);
+  }, [onError, invPage]);
 
   useEffect(() => {
     void loadServices();
@@ -288,7 +313,83 @@ export function JobServiceConsole({ onStatus, onError }: JobServiceConsoleProps)
     setBusy(true);
     try {
       await revokeJobServiceGrant(selectedId, grantId);
+      setConfirmRevokeGrantId(null);
+      setLiveMsg(`Revoked grant ${grantId}. Cached result reads are now blocked.`);
       onStatus?.(`Revoked grant ${grantId}.`);
+      await loadDetail(selectedId);
+    } catch (err) {
+      onError?.(extractErrorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRotateGrant = async (grantId: string) => {
+    if (!selectedId) return;
+    setBusy(true);
+    try {
+      const rotated = await rotateJobServiceGrant(selectedId, grantId);
+      setIssuedToken(rotated.bearerToken);
+      setLiveMsg(`Rotated grant ${grantId} to ${rotated.grant.grantId}. Prior token revoked immediately.`);
+      onStatus?.(`Rotated grant ${grantId}. Copy the new bearer token now (shown once).`);
+      await loadDetail(selectedId);
+    } catch (err) {
+      onError?.(extractErrorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveCallerOrigin = async () => {
+    if (!callerOriginDraft.trim()) return;
+    setBusy(true);
+    try {
+      const saved = await saveJobServiceCallerConfig({
+        callerOrigin: callerOriginDraft.trim(),
+        tlsVerified: callerOriginDraft.trim().startsWith('https://'),
+      });
+      setCallerConfig(saved.config);
+      setLiveMsg(`Saved caller origin ${saved.config.callerOrigin}.`);
+      onStatus?.(`Saved caller origin ${saved.config.callerOrigin}.`);
+    } catch (err) {
+      onError?.(extractErrorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCreateInvitation = async () => {
+    if (!selectedId || !newCallerId.trim() || !invAudience.trim()) return;
+    setBusy(true);
+    try {
+      const hours = Math.max(1, Number(invHours) || 24);
+      const maxInv = Math.max(1, Math.floor(Number(invMaxCalls) || 25));
+      const expiresAt = new Date(Date.now() + hours * 3600_000).toISOString();
+      const created = await createJobServiceInvitation(selectedId, {
+        callerId: newCallerId.trim(),
+        callerLabel: newCallerLabel.trim() || undefined,
+        audience: invAudience.trim(),
+        expiresAt,
+        maxInvocations: maxInv,
+        actions: ['form', 'mcp', 'read', 'compare'],
+      });
+      setIssuedInviteCode(created.invitationCode);
+      setLiveMsg(`Created scoped invitation for ${created.invitation.callerId}. Share code out-of-band (never in URLs).`);
+      onStatus?.(`Created invitation ${created.invitation.invitationId}.`);
+      await loadDetail(selectedId);
+    } catch (err) {
+      onError?.(extractErrorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRevokeInvitation = async (invitationId: string) => {
+    if (!selectedId) return;
+    setBusy(true);
+    try {
+      await revokeJobServiceInvitation(selectedId, invitationId);
+      setLiveMsg(`Revoked invitation ${invitationId} and any exchanged grant.`);
       await loadDetail(selectedId);
     } catch (err) {
       onError?.(extractErrorMessage(err));
@@ -513,58 +614,171 @@ export function JobServiceConsole({ onStatus, onError }: JobServiceConsoleProps)
             )}
 
             {detail.mcpTool && (
-              <div className="wb-panel-alt rounded-lg border p-3">
-                <div className="font-semibold">Authenticated MCP Tool</div>
-                <div className="wb-muted mt-0.5 font-mono text-[11px]">
-                  {detail.callerOrigin
-                    ? `Caller form: ${detail.callerOrigin}/ · MCP: ${detail.callerOrigin}/mcp/job-services`
-                    : 'Caller port off. Set AGENT_OS_JOB_SERVICES_PORT=0 and restart for private loopback access.'} · tool: <strong>{detail.mcpTool.name}</strong> · Auth: Bearer &lt;grant-token&gt;
+              <div className="wb-panel-alt rounded-lg border p-3 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-semibold">Authenticated MCP Tool &amp; Second-Machine Caller Origin</div>
+                  <span className="wb-muted font-mono text-[10px]">
+                    {callerConfig?.tlsVerified ? 'TLS verified' : detail.callerOrigin ? 'Loopback only' : 'Caller port off'}
+                    {' · '}in-flight: {invocations.filter((i) => i.status === 'in_flight' || i.status === 'reconciliation_required').length}
+                  </span>
                 </div>
+                <div className="wb-muted font-mono text-[11px]">
+                  {callerConfig?.callerOrigin || detail.callerOrigin
+                    ? `Caller form: ${callerConfig?.callerOrigin || detail.callerOrigin}/ · MCP: ${callerConfig?.callerOrigin || detail.callerOrigin}/mcp/job-services`
+                    : 'Caller port off. Set AGENT_OS_JOB_SERVICES_PORT=0 and restart for private loopback access.'} · tool: <strong>{detail.mcpTool.name}</strong> · Auth: Bearer &lt;grant-token&gt; (never in URLs)
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="sr-only" htmlFor="jsvc-caller-origin">Self-hosted caller origin URL</label>
+                  <input
+                    id="jsvc-caller-origin"
+                    type="url"
+                    value={callerOriginDraft}
+                    onChange={(e) => setCallerOriginDraft(e.target.value)}
+                    placeholder="https://services.example.internal"
+                    className="wb-panel min-w-[220px] flex-1 rounded border px-2 py-1 font-mono text-xs"
+                  />
+                  <button type="button" className="wb-btn px-2 py-1 text-[11px]" disabled={busy || !callerOriginDraft.trim()} onClick={() => void handleSaveCallerOrigin()}>
+                    Save caller origin
+                  </button>
+                </div>
+                <p className="sr-only" role="status" aria-live="polite">{liveMsg}</p>
               </div>
             )}
 
-            {/* Caller Grants */}
+            {/* Caller Grants & Scoped Invitations */}
             <div className="wb-panel-alt rounded-lg border p-3 space-y-2">
-              <div className="font-semibold">Private Caller Grants</div>
+              <div className="font-semibold">Private Caller Grants &amp; Scoped Invitations</div>
               <div className="flex flex-wrap items-end gap-2">
-                <input
-                  type="text"
-                  value={newCallerId}
-                  onChange={(e) => setNewCallerId(e.target.value)}
-                  placeholder="caller-id (e.g. colleague-did)"
-                  className="wb-panel rounded border px-2 py-1 font-mono text-xs"
-                />
-                <input
-                  type="text"
-                  value={newCallerLabel}
-                  onChange={(e) => setNewCallerLabel(e.target.value)}
-                  placeholder="Display label (optional)"
-                  className="wb-panel rounded border px-2 py-1 text-xs"
-                />
+                <label className="flex flex-col gap-0.5">
+                  <span className="wb-muted text-[10px]">Recipient caller ID</span>
+                  <input
+                    type="text"
+                    value={newCallerId}
+                    onChange={(e) => setNewCallerId(e.target.value)}
+                    placeholder="colleague-did"
+                    className="wb-panel rounded border px-2 py-1 font-mono text-xs"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5">
+                  <span className="wb-muted text-[10px]">Display label</span>
+                  <input
+                    type="text"
+                    value={newCallerLabel}
+                    onChange={(e) => setNewCallerLabel(e.target.value)}
+                    placeholder="Optional label"
+                    className="wb-panel rounded border px-2 py-1 text-xs"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5">
+                  <span className="wb-muted text-[10px]">Audience</span>
+                  <input
+                    type="text"
+                    value={invAudience}
+                    onChange={(e) => setInvAudience(e.target.value)}
+                    className="wb-panel w-32 rounded border px-2 py-1 font-mono text-xs"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5">
+                  <span className="wb-muted text-[10px]">Max calls</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={10000}
+                    value={invMaxCalls}
+                    onChange={(e) => setInvMaxCalls(e.target.value)}
+                    className="wb-panel w-20 rounded border px-2 py-1 font-mono text-xs"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5">
+                  <span className="wb-muted text-[10px]">Expiry (hrs)</span>
+                  <input
+                    type="number"
+                    min={1}
+                    value={invHours}
+                    onChange={(e) => setInvHours(e.target.value)}
+                    className="wb-panel w-20 rounded border px-2 py-1 font-mono text-xs"
+                  />
+                </label>
                 <button type="button" className="wb-btn" disabled={busy || !newCallerId.trim()} onClick={() => void handleCreateGrant()}>
                   Issue grant
+                </button>
+                <button type="button" className="wb-btn" disabled={busy || !newCallerId.trim() || !invAudience.trim()} onClick={() => void handleCreateInvitation()}>
+                  Create invitation
                 </button>
               </div>
               {issuedToken && (
                 <div className="rounded border p-2 font-mono text-[11px]" style={{ borderColor: 'var(--wb-success)', background: 'var(--wb-success-bg)' }}>
-                  Grant bearer token (shown once): {issuedToken}
+                  Grant bearer token (shown once — never put in URLs): {issuedToken}
+                </div>
+              )}
+              {issuedInviteCode && (
+                <div className="rounded border p-2 font-mono text-[11px]" style={{ borderColor: 'var(--wb-accent)', background: 'var(--wb-panel)' }}>
+                  One-time invitation code (exchange via POST body, never query string): {issuedInviteCode}
+                </div>
+              )}
+              {invitations.length > 0 && (
+                <div className="space-y-1">
+                  <div className="wb-muted flex items-center justify-between text-[10px]">
+                    <span>Scoped Invitations ({invTotal} total · page {invPage})</span>
+                    <span className="flex gap-1">
+                      <button type="button" className="wb-btn px-1.5 py-0.5 text-[10px]" disabled={busy || invPage <= 1} onClick={() => setInvPage((p) => Math.max(1, p - 1))}>Prev</button>
+                      <button type="button" className="wb-btn px-1.5 py-0.5 text-[10px]" disabled={busy || invPage * 10 >= invTotal} onClick={() => setInvPage((p) => p + 1)}>Next</button>
+                    </span>
+                  </div>
+                  {invitations.map((iv) => (
+                    <div key={iv.invitationId} className="wb-panel flex flex-wrap items-center justify-between gap-2 rounded border px-2.5 py-1.5">
+                      <span>
+                        <strong>{iv.callerLabel}</strong>{' '}
+                        <span className="wb-muted font-mono text-[10px]">
+                          ({iv.callerId} · aud:{iv.audience} · {iv.actions.join(',')} · max:{iv.maxInvocations} · {iv.status} · exp:{iv.expiresAt.slice(0, 10)})
+                        </span>
+                      </span>
+                      <button type="button" className="wb-btn px-2 py-0.5 text-[11px]" disabled={busy || iv.status === 'revoked'} onClick={() => void handleRevokeInvitation(iv.invitationId)}>
+                        {iv.status === 'revoked' ? 'Revoked' : 'Revoke'}
+                      </button>
+                    </div>
+                  ))}
                 </div>
               )}
               {grants.length > 0 && (
                 <div className="space-y-1">
                   {grants.map((g) => (
-                    <div key={g.grantId} className="wb-panel flex items-center justify-between gap-2 rounded border px-2.5 py-1.5">
+                    <div key={g.grantId} className="wb-panel flex flex-wrap items-center justify-between gap-2 rounded border px-2.5 py-1.5">
                       <span>
-                        <strong>{g.callerLabel}</strong> <span className="wb-muted font-mono text-[10px]">({g.callerId} · {g.scopes.join(', ')})</span>
+                        <strong>{g.callerLabel}</strong>{' '}
+                        <span className="wb-muted font-mono text-[10px]">
+                          ({g.callerId} · {(g.actions ?? g.scopes).join(', ')}
+                          {g.audience ? ` · aud:${g.audience}` : ''}
+                          {typeof g.maxInvocations === 'number' ? ` · ${g.invocationsUsed ?? 0}/${g.maxInvocations}` : ''}
+                          {g.expiresAt ? ` · exp:${g.expiresAt.slice(0, 10)}` : ''})
+                        </span>
                       </span>
-                      <button
-                        type="button"
-                        className="wb-btn px-2 py-0.5 text-[11px]"
-                        disabled={busy || g.revoked}
-                        onClick={() => void handleRevokeGrant(g.grantId)}
-                      >
-                        {g.revoked ? 'Revoked' : 'Revoke'}
-                      </button>
+                      <span className="flex gap-1.5">
+                        {!g.revoked && (
+                          <button type="button" className="wb-btn px-2 py-0.5 text-[11px]" disabled={busy} onClick={() => void handleRotateGrant(g.grantId)}>
+                            Rotate
+                          </button>
+                        )}
+                        {confirmRevokeGrantId === g.grantId && !g.revoked ? (
+                          <>
+                            <button type="button" className="wb-btn px-2 py-0.5 text-[11px]" disabled={busy} onClick={() => void handleRevokeGrant(g.grantId)}>
+                              Confirm revoke
+                            </button>
+                            <button type="button" className="wb-btn px-2 py-0.5 text-[11px]" disabled={busy} onClick={() => setConfirmRevokeGrantId(null)}>
+                              Cancel
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            className="wb-btn px-2 py-0.5 text-[11px]"
+                            disabled={busy || g.revoked}
+                            onClick={() => setConfirmRevokeGrantId(g.grantId)}
+                          >
+                            {g.revoked ? 'Revoked' : 'Revoke'}
+                          </button>
+                        )}
+                      </span>
                     </div>
                   ))}
                 </div>
