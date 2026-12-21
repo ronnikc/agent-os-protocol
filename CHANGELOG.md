@@ -9,6 +9,41 @@ All notable changes to **Agent OS Protocol** are documented here. The format fol
 
 ## [Unreleased]
 
+## [6.0.0] — 2026-12-22
+
+Major Release (Phase 37 / Sprints `37.8.0`–`37.8.5` / `AO-37H` + final review `#748`): **Train local agents, build and test your own reusable services, assign verifiable agent IDs, govern access with Browse-Only `$0` Spend Control, and charge for verified delivery** (`#742`–`#748`).
+
+### Added
+- **Clean Install, Upgrade Migration Journal & Safe Recovery (`37.8.0`, `#742`, `#748`):**
+  - Adds `COMPATIBILITY_INVENTORY_V5_TO_V6`, `SUPPORTED_UPGRADE_PATHS_V6`, `ProfileMigrationJournal`, `verifyNoAuthorityOrBalanceRegression()`, `restoreWithAdmissionClosed()`, and `checkLegacyJobDefinitionCompatibility()` (`packages/protocol-core/src/upgrade-migration.ts`), plus [`docs/phase-37/v6-upgrade-and-compatibility.md`](docs/phase-37/v6-upgrade-and-compatibility.md).
+  - Refuses newer incompatible schemas (`MIGRATION_SCHEMA_NEWER_UNSUPPORTED`), prevents authority widening / revoked-grant resurrection / spent-balance rollback, keeps admission closed until unresolved orders reconcile, and preserves the `?legacy=1` Panel fallback.
+- **Installed Journey Correlation & W15 Continuity (`37.8.1`, `#743`, `#748`):**
+  - Adds `RedactedJourneyCorrelationRecord`, `validateNoPrivateLeakInPublicCorrelation()`, `validateJourneyContinuity()`, and `reconcileInterruptedRevisionCall()` (`packages/protocol-core/src/journey-correlation.ts`), plus the read-only local **Journey Evidence Timeline** card in `apps/workbench-ui/src/views/LaborMarket.tsx`.
+  - Binds every correlation link to its exact reference, digest, permission mode, and evidence tier (`engineering_verified`, `simulated`, `testnet_verified`, `deferred_owner_run`), keeping private source/training lineage off public endpoints.
+- **Usability, Accessibility & Workbench UI Benchmark (`37.8.2`, `#744`):**
+  - Adds [`docs/phase-37/accessibility-and-ux-inventory.md`](docs/phase-37/accessibility-and-ux-inventory.md) separating automated markup/ARIA checks from human assistive-technology sign-off, hardens `CommandPalette.tsx` (`role="combobox"`, `aria-controls`) and `WorktreeReviewPane.tsx` (`aria-describedby`), and adds zero-PII 500-message `npm run benchmark-workbench-ui` recorded in [`docs/benchmarks.md`](docs/benchmarks.md) (pure Node.js state derivation, not browser paint/AT latency).
+- **Catalog Integrity & Blind Routing Decision Gate (`37.8.3`, `#745`, `#748`):**
+  - Adds `evaluateDispatchDecision()` (`packages/protocol-core/src/roster-auditor.ts`) requiring distinct non-stopword content tokens, minimum confidence, and top-1/top-2 margin before permitting `privilegedDispatchAllowed: true`.
+  - Freezes `agent-os/scripts/fixtures/smart-dispatch-142-blind-v6.json` (`0/4` unsafe automatic routes on ambiguous/out-of-scope prompts; `4/12` exact decision agreement reported honestly without keyword tuning — a routing recommendation never grants authority).
+- **Read-Only Release Rehearsal & Signing Policy Gate (`37.8.4`, `#746`, `#748`):**
+  - Adds `release-plan.mjs rehearsal --version 6.0.0`, `npm run verify-v6-distribution-rehearsal`, `npm run verify-v6-review`, and pre-publication signing-policy presence checks in `.github/workflows/publish-sdk.yml` when `AGENT_OS_REQUIRE_RELEASE_SIGNING=true` (`RELEASING.md`).
+- **Release Evidence Ledger & Concordium Mobile WalletConnect (`37.8.5`, `#747`, `#748`):**
+  - Adds [`docs/phase-37/v6-release-evidence-ledger.md`](docs/phase-37/v6-release-evidence-ledger.md) reconciling all Phase 37 sprints (`37.1.0`–`37.8.5`) and `W01–W15` with three separate release gates.
+  - Wires shared `apps/website/shared/concordium-mobile-wc.js` (WalletConnect v2 deep link + QR + Copy URI) into `/services/`, `/marketplace/`, `x402-wallet-pay.js`, and `wallet-session.js` alongside iOS `safe-area-inset-top` clearance on `/services/`.
+- **Weekly Dependency Updates (`#728`–`#730`, `#732`):** Updates `vite` (`8.4.4`), `@vitejs/plugin-react` (`6.3.1`), `lucide-react`, and minor/patch dependencies. TypeScript 7 (`#731`) remains deferred post-`v6.0.0`.
+
+### Security & Fixed
+- **Concordium Simple PLL v1 Guard (`#742`, `#748`):** Native & sponsored CCD payments remain separate from Simple PLL v1. Simple PLL accepts **PLTs only** (`CCD` fails closed with `UNSUPPORTED_ESCROW_ASSET`). Mainnet PLL remains closed (`PLL_MAINNET_NOT_YET_ACTIVE`) pending confirmed protocol activation (expected no earlier than January 27, 2027; a date alone never enables it). Node PLL locks verify finality before settlement and reject duplicate lock submissions.
+- **Final Review Hardening (`#748`):** Tightened migration/restore authority guards, journey correlation validation, replay binding, WalletConnect pairing/message signing, verified updater pinned-key checks (refusing unsigned automatic updates), and `package.json` / `package-lock.json` consistency.
+
+### Known Limitations & Disclosures
+- **Models & job families:** Models are user-supplied; the four shipped job families are examples, not closed limits.
+- **macOS builds (ad-hoc):** The macOS Intel and Apple Silicon builds use ad-hoc signatures. They have no Apple Developer ID signature or notarization. macOS Gatekeeper may block first launch. Verify the published checksum and provenance before use.
+- **Windows builds & updaters:** Under the project's optional signing policy (`AGENT_OS_REQUIRE_RELEASE_SIGNING` unset), Windows EXE/MSI installers may be unsigned (check `Get-AuthenticodeSignature` / `signtool verify /pa /v` and `SHA256SUMS.txt`). Without `TAURI_UPDATER_PRIVATE_KEY` and `AGENT_OS_UPDATER_ED25519_PRIVATE_KEY_PEM` / `_PUBLIC_KEY_PEM`, verified automatic updates remain closed and users download manually.
+- **Go nested modules:** `sdks/go/agentosbridge`, `sdks/go/agentosbridge-concordium`, and `sdks/go/agentosbridge-pq` use unsuffixed `go.mod` paths; a root `v6.0.0` tag does not publish Go v6 submodules. Consume them via a validated commit or pseudo-version pending an explicit reviewed Go `/v6` module-path decision.
+- **Rust advisories & warnings:** The optional Concordium Rust verifier (`sdks/rust/agent-os-protocol-concordium`) retains its documented `RUSTSEC-2026-0620` exception (separate from the core bridge, which uses no ignore), plus 7 allowed Rust warnings (3 desktop, 4 optional verifier). Do not claim zero advisories.
+- **Acceptance & external gates:** `W01–W13` only are deferred by the owner until after public `v6.0.0` Windows installer publication (`#727`). `W14` (live second-device form & MCP access/revocation), `W15` (installed clean + `5.6.0`/`5.9.0` upgrade journeys), human assistive-technology checks, browser input-to-paint measurements, loaded Windows busy-terminal Take Over tail (`p95 = 127.8 ms` ack / `165.0 ms` abort under race vs `32.9 ms` / `52.4 ms` `--no-race`), physical GPU training matrix, live escrow settlement, end-to-end mobile `10 CCD` Mainnet purchase (`my-avatar-studio`), and independent Draft PR `#647` (`258fd999`) remain separate gates.
+
 ## [5.9.0] — 2026-12-21
 
 Minor Release (Phase 37 / Sprints `37.7.0`–`37.7.6` / `AO-37G`): **Cross-Device Private Access, Tested-Revision Seller Studio Listings, Unified Spend Control Parity, Pre-Charge PayOnce Binding, Sub-Hiring & Evidence-Based Disputes, Escrow Recovery Journal, and Workspace-Derived Model Provenance** (`#733`–`#740`).

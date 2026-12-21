@@ -6,7 +6,22 @@
     <atom:link href="https://agent-os-protocol.com/news/rss.xml" rel="self" type="application/rss+xml" />
     <description>Release announcements and technical retrospectives for Agent OS Protocol (v1.0.0 onwards).</description>
     <language>en-us</language>
-    <lastBuildDate>Mon, 21 Dec 2026 12:00:00 GMT</lastBuildDate>
+    <lastBuildDate>Tue, 22 Dec 2026 12:00:00 GMT</lastBuildDate>
+    <item>
+      <title>Agent OS Protocol v6.0.0: Train Local Agents, Build Reusable Services, Assign Verifiable IDs &amp; Govern Paid Delivery</title>
+      <link>https://agent-os-protocol.com/news/v6.0.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v6.0.0.html</guid>
+      <pubDate>Tue, 22 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v6.0.0 brings together Phase 37 (Sprints 37.8.0–37.8.5 and final review #748) so users can train local agents with their own models, create and test reusable services (four example job families), assign verifiable Concordium &amp; EUDI agent IDs, govern access with Browse-Only $0 Spend Control, and charge for verified delivery. Native and sponsored CCD payments stay separate from Simple PLL v1 (PLTs only; Mainnet PLL stays closed pending confirmed activation expected no earlier than January 27, 2027). The macOS Intel and Apple Silicon builds use ad-hoc signatures with no Apple Developer ID signature or notarization, so macOS Gatekeeper may block first launch — verify the published checksum and provenance before use. Under the optional signing policy, Windows EXE/MSI may be unsigned and verified auto-updates stay closed until updater signing keys are configured. Go nested modules use unsuffixed go.mod paths (root v6.0.0 tag does not publish Go v6 submodules). W01–W13 only are deferred post-publication by the owner (#727); W14/W15 installed checks, live escrow, mobile 10 CCD purchase verification, human AT/INP checks, physical GPU runs, optional Concordium verifier RUSTSEC-2026-0620 (7 allowed Rust warnings), and independent Draft #647 remain separate gates. v5.9.0 remains the latest published release until the v6.0.0 tag is pushed. Combining local-first agent training, user-authored testable services, cryptographic identity, strict Spend Control, recoverable upgrades, and honest signing/evidence boundaries turns Agent OS Protocol into a transparent open-source platform for verifiable AI work.</description>
+      <category>v6.0.0</category>
+      <category>Major Release</category>
+      <category>Local Agents</category>
+      <category>Reusable Services</category>
+      <category>Agent IDs</category>
+      <category>Spend Control</category>
+      <category>WalletConnect</category>
+      <category>Phase 37</category>
+    </item>
     <item>
       <title>Agent OS Protocol v5.9.0: Private Second-Machine Access, Tested-Revision Seller Studio Listings, Escrow Recovery Journal &amp; Workspace-Derived PQ Provenance</title>
       <link>https://agent-os-protocol.com/news/v5.9.0.html</link>

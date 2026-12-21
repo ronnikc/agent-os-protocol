@@ -4,7 +4,7 @@
 # v6.0.0 Release Evidence Ledger & Acceptance Gate (Sprint 37.8.5)
 
 **Phase:** 37 / AO-37H  
-**Current Repository Version:** `5.9.0` (no version bump, tag, or release cut yet)  
+**Current Repository Version:** `6.0.0` (release PR preparing; `v5.9.0` remains latest published tag until Gate 2 authorization)
 **Target Major Release:** `v6.0.0` (awaiting review, fix PR, and separate owner authorizations)  
 **License:** Apache-2.0  
 **[Draft PR #647](https://github.com/ronnikc/agent-os-protocol/pull/647)** remains independent (`x402-foundation/x402#4774`).
