@@ -48,10 +48,12 @@ import {
   PROVENANCE_ERROR_CODES,
   computeProvenancePublishTermsDigest,
   computeProvenanceSignTermsDigest,
+  computeProvenanceWithdrawTermsDigest,
   previewModelProvenanceSummary,
   publishModelProvenanceCard,
   signModelProvenanceCard,
   verifyModelProvenanceCard,
+  withdrawModelProvenanceCard,
 } from '@agent-os/forge';
 import { createMlDsa65Provider, generateMlDsa65KeyPair } from '@agent-os-protocol/pq-crypto';
 import { JobServicesRuntime, WatercoolerBus } from '@agent-os/lobby-server';
@@ -232,6 +234,27 @@ async function main(): Promise<void> {
       const downgrade = await verifyModelProvenanceCard(stripped as typeof published, { pqProvider });
       assert.equal(downgrade.valid, false);
       assert.equal(downgrade.code, PROVENANCE_ERROR_CODES.PQ_DOWNGRADE_REJECTED);
+
+      // Withdrawal preserves signed history (Sprint 37.7.6)
+      const wRec = signReceipt(
+        ownerKp,
+        'did:ccd:testnet:owner',
+        'req_withdraw_e2e',
+        computeProvenanceWithdrawTermsDigest({
+          cardId: published.summary.cardId,
+          generationId: published.summary.generationId,
+          summaryDigest: published.summaryDigest,
+          reason: 'e2e withdrawal check',
+        }),
+      );
+      const withdrawn = withdrawModelProvenanceCard({
+        card: published,
+        withdrawalReceipt: wRec,
+        trustedApproverKeys: [ownerKp.publicKey],
+        reason: 'e2e withdrawal check',
+      });
+      assert.equal(withdrawn.publicationStatus, 'withdrawn');
+      assert.equal(withdrawn.signatureBase64Url, published.signatureBase64Url);
     });
 
     await check('3. NOCA Zero-Credential env scrubbing blocks leaked secrets (37.3.0)', () => {

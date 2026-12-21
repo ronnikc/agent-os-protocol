@@ -37,15 +37,18 @@ import {
 import {
   ModelProvenanceError,
   PROVENANCE_ERROR_CODES,
+  deriveWorkspaceModelProvenanceSummary,
   previewModelProvenanceSummary,
   publishModelProvenanceCard,
   signModelProvenanceCard,
   verifyModelProvenanceCard,
+  withdrawModelProvenanceCard,
   type LocalModelProvenanceCard,
   type ModelProvenanceStore,
   type ModelProvenanceSummaryPayload,
   type PreviewModelProvenanceInput,
   type ProvenancePublicationStatus,
+  type WorkspaceModelProvenanceInput,
 } from '@agent-os/forge';
 import { createMlDsa65Provider, generateMlDsa65KeyPair, type PqKeyPairBytes } from '@agent-os-protocol/pq-crypto';
 import { refuseWithoutOperator, type OperatorRequestCheck } from './operator-auth.js';
@@ -169,17 +172,19 @@ export async function handleLocalLaborMarketRoutes(
         const pageSize = Number(url.searchParams.get('pageSize') ?? url.searchParams.get('page_size') ?? '20');
         const statusParam = url.searchParams.get('publicationStatus') as ProvenancePublicationStatus | null;
         const result = deps.provenanceStore.list({
-          publicationStatus: statusParam === 'draft' || statusParam === 'published' ? statusParam : undefined,
+          publicationStatus: statusParam === 'draft' || statusParam === 'published' || statusParam === 'withdrawn' ? statusParam : undefined,
           page,
           pageSize,
         });
-        sendJson(res, { ok: true, ...result }, 200, req);
+        sendJson(res, { ok: true, storeCacheVersion: deps.provenanceStore.getCacheVersion(), ...result }, 200, req);
         return true;
       }
 
       if (method === 'POST' && path === '/api/forge/provenance/preview') {
         const body = await readJson();
-        const preview = previewModelProvenanceSummary(body as unknown as PreviewModelProvenanceInput);
+        const preview = body.workspaceRecord && typeof body.workspaceRecord === 'object'
+          ? deriveWorkspaceModelProvenanceSummary(body.workspaceRecord as WorkspaceModelProvenanceInput)
+          : previewModelProvenanceSummary(body as unknown as PreviewModelProvenanceInput);
         sendJson(res, { ok: true, ...preview }, 200, req);
         return true;
       }
@@ -196,9 +201,22 @@ export async function handleLocalLaborMarketRoutes(
             ? body.trustedPqKeyHashes.map(String)
             : undefined,
         });
+        const withdrawnRejected = body.rejectWithdrawn === true && card?.publicationStatus === 'withdrawn';
+        const effectiveValid = result.valid && !withdrawnRejected;
         // Signature integrity does not establish generation or publication evidence.
-        const evidenceLevel = result.valid ? card.summary.evidenceLevel ?? 'unverified' : 'unverified';
-        sendJson(res, { ok: result.valid, ...result, evidenceLevel }, result.valid ? 200 : 400, req);
+        const evidenceLevel = effectiveValid ? card.summary.evidenceLevel ?? 'unverified' : 'unverified';
+        sendJson(res, {
+          ok: effectiveValid,
+          ...result,
+          valid: effectiveValid,
+          ...(withdrawnRejected ? { code: PROVENANCE_ERROR_CODES.ALREADY_WITHDRAWN, reason: 'Card has been withdrawn.' } : {}),
+          evidenceLevel,
+          issuerPublicKeyPem: card?.issuerPublicKeyPem,
+          publicationStatus: card?.publicationStatus,
+          expiresAt: card?.summary?.expiresAt,
+          withdrawnAt: card?.withdrawnAt,
+          storeCacheVersion: deps.provenanceStore.getCacheVersion(),
+        }, effectiveValid ? 200 : 400, req);
         return true;
       }
 
@@ -257,9 +275,42 @@ export async function handleLocalLaborMarketRoutes(
           card: existing,
           publicationReceipt: body.publicationReceipt as Parameters<typeof publishModelProvenanceCard>[0]['publicationReceipt'],
           trustedApproverKeys,
+          ...(typeof body.destination === 'string' && body.destination.trim() ? { destination: body.destination } : {}),
         });
         deps.provenanceStore.save(published);
-        sendJson(res, { ok: true, card: published }, 200, req);
+        sendJson(res, { ok: true, card: published, storeCacheVersion: deps.provenanceStore.getCacheVersion() }, 200, req);
+        return true;
+      }
+
+      const withdrawMatch = matchRoute('/api/forge/provenance/:id/withdraw', path);
+      if (method === 'POST' && withdrawMatch) {
+        if (deps.operator && (await refuseWithoutOperator(ctx, deps.operator, 'forge-provenance-withdraw'))) {
+          return true;
+        }
+        const existing = deps.provenanceStore.get(withdrawMatch.id);
+        if (!existing) {
+          sendErr(ctx, 404, PROVENANCE_ERROR_CODES.CARD_NOT_FOUND, `Provenance card "${withdrawMatch.id}" not found.`);
+          return true;
+        }
+        const body = await readJson();
+        const integrity = await verifyModelProvenanceCard(existing, { pqProvider });
+        if (!integrity.valid) {
+          sendErr(ctx, 409, integrity.code ?? PROVENANCE_ERROR_CODES.SIGNATURE_INVALID, 'The stored card could not be verified.');
+          return true;
+        }
+        const trustedApproverKeys = deps.getProvenanceApprovers?.() ?? deps.trustedApproverKeys;
+        if (!trustedApproverKeys?.length) {
+          sendErr(ctx, 403, PROVENANCE_ERROR_CODES.WITHDRAW_RECEIPT_INVALID, 'Configure a trusted local approver before withdrawing.');
+          return true;
+        }
+        const withdrawn = withdrawModelProvenanceCard({
+          card: existing,
+          withdrawalReceipt: body.withdrawalReceipt as Parameters<typeof withdrawModelProvenanceCard>[0]['withdrawalReceipt'],
+          trustedApproverKeys,
+          reason: String(body.reason ?? ''),
+        });
+        deps.provenanceStore.save(withdrawn);
+        sendJson(res, { ok: true, card: withdrawn, storeCacheVersion: deps.provenanceStore.getCacheVersion() }, 200, req);
         return true;
       }
 
@@ -447,7 +498,9 @@ export async function handleLocalLaborMarketRoutes(
     if (err instanceof ModelProvenanceError) {
       const status = err.code === PROVENANCE_ERROR_CODES.CARD_NOT_FOUND
         ? 404
-        : err.code === PROVENANCE_ERROR_CODES.ALREADY_PUBLISHED || err.code === PROVENANCE_ERROR_CODES.CARD_CONFLICT
+        : err.code === PROVENANCE_ERROR_CODES.ALREADY_PUBLISHED ||
+            err.code === PROVENANCE_ERROR_CODES.ALREADY_WITHDRAWN ||
+            err.code === PROVENANCE_ERROR_CODES.CARD_CONFLICT
           ? 409
           : err.code === PROVENANCE_ERROR_CODES.STORE_UNAVAILABLE
             ? 503

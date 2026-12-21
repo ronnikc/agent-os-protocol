@@ -13,13 +13,19 @@ import {
   listLaborMarketSpecialists,
   listModelProvenanceCards,
   openLaborContractDispute,
+  previewModelProvenanceCard,
   proposeLaborMarketHire,
+  publishModelProvenanceCardApi,
   recordLaborMarketFunding,
   registerLaborMarketCommitment,
   resolveLaborContractDispute,
   sendLaborContractRecoverySignal,
+  signModelProvenanceCardApi,
   verifyAndSettleLaborContract,
+  verifyModelProvenanceCardApi,
+  withdrawModelProvenanceCardApi,
   type LaborContractView,
+  type ModelProvenanceCardView,
   type PaginatedResponse,
   type SpecialistListingView,
 } from '../api';
@@ -179,6 +185,23 @@ export function LaborMarket() {
   const [resolveReceiptsJson, setResolveReceiptsJson] = useState('[]');
   const [recoveryHttpStatus, setRecoveryHttpStatus] = useState<'409' | '503' | '202'>('409');
   const [recoveryRetryAfter, setRecoveryRetryAfter] = useState('');
+
+  // Model provenance lifecycle state
+  const [provCards, setProvCards] = useState<ModelProvenanceCardView[]>([]);
+  const [selectedCardId, setSelectedCardId] = useState('');
+  const [provPreviewJson, setProvPreviewJson] = useState('');
+  const [provPreviewDigest, setProvPreviewDigest] = useState('');
+  const [provSignReceiptJson, setProvSignReceiptJson] = useState('');
+  const [provPubDest, setProvPubDest] = useState('');
+  const [provPubReceiptJson, setProvPubReceiptJson] = useState('');
+  const [provWithdrawReason, setProvWithdrawReason] = useState('');
+  const [provWithdrawReceiptJson, setProvWithdrawReceiptJson] = useState('');
+  const [provVerifyResult, setProvVerifyResult] = useState('');
+
+  const onProvenanceLoaded = useCallback((page: PaginatedResponse<ModelProvenanceCardView>) => {
+    setProvCards(page.data);
+    setSelectedCardId((prev) => prev || page.data[0]?.summary.cardId || '');
+  }, []);
 
   useEffect(() => {
     const ac = new AbortController();
@@ -801,16 +824,150 @@ export function LaborMarket() {
         )}
       </section>
 
-      <Records title="Model provenance cards" read={listModelProvenanceCards} refreshKey={refreshTick}>
-        {({ summary, publicationStatus }) => (
-          <li key={summary.cardId} className="space-y-1 border-t border-[var(--wb-border)] pt-3">
-            <p><strong>{summary.modelFamily}</strong> · Local status {publicationStatus}</p>
-            <p className="text-xs">{summary.cardId} · Generation {summary.generationId}</p>
-            <p className="text-xs">Recorded expiry {summary.expiresAt}</p>
-            <p className="text-xs">Use preview, sign, publish, withdraw and verify endpoints to manage card lifecycle.</p>
+      <Records title="Model provenance cards" read={listModelProvenanceCards} refreshKey={refreshTick} onPageLoaded={onProvenanceLoaded}>
+        {(card) => (
+          <li key={card.summary.cardId} className="space-y-2 border-t border-[var(--wb-border)] pt-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p>
+                <strong>{card.summary.modelFamily}</strong> · Publication status: {card.publicationStatus}
+                {card.summary.publicRef ? ` · ${card.summary.publicRef}` : ''}
+              </p>
+              <button
+                type="button"
+                className="wb-btn text-xs focus-visible:outline focus-visible:outline-2"
+                aria-pressed={selectedCardId === card.summary.cardId}
+                onClick={() => setSelectedCardId(card.summary.cardId)}
+              >
+                {selectedCardId === card.summary.cardId ? 'Selected' : 'Select card'}
+              </button>
+            </div>
+            <dl className="grid gap-2 text-xs sm:grid-cols-2 lg:grid-cols-3">
+              <div><dt className="font-medium">Card ID</dt><dd>{card.summary.cardId}</dd></div>
+              <div><dt className="font-medium">Evidence level</dt><dd>{card.summary.evidenceLevel ?? 'unverified'}</dd></div>
+              <div><dt className="font-medium">Issuer key</dt><dd className="font-mono">{card.issuerPublicKeyPem ? `${card.issuerPublicKeyPem.slice(0, 32)}…` : 'Unverified'}</dd></div>
+              <div><dt className="font-medium">Recorded expiry</dt><dd>{card.summary.expiresAt}</dd></div>
+              <div><dt className="font-medium">Evaluation</dt><dd>{card.summary.evalSummary.qualificationTasksPassed}/{card.summary.evalSummary.qualificationTasksTotal} ({card.summary.evalSummary.passRatePct}%)</dd></div>
+              <div><dt className="font-medium">GPU verified</dt><dd>{card.summary.gpuRunVerified ? 'Yes' : 'No'}</dd></div>
+              {card.publishedDestination && <div><dt className="font-medium">Destination</dt><dd>{card.publishedDestination}</dd></div>}
+              {card.withdrawnAt && <div><dt className="font-medium">Withdrawn</dt><dd>{card.withdrawnAt} · {card.withdrawalReason ?? 'Withdrawn'}</dd></div>}
+            </dl>
+            <p className="text-xs">
+              Moderation, external publication, signature validity, and withdrawal are tracked separately.
+              Never rely on a sample score in a production decision.
+            </p>
           </li>
         )}
       </Records>
+
+      <section aria-label="Model Provenance Actions" className="wb-card space-y-3 p-4 text-sm">
+        <h3 className="font-semibold">Model Provenance Lifecycle</h3>
+        <p className="text-xs">
+          Preview the exact public payload before signing. Signing, publication, and withdrawal each require separate signed receipts.
+        </p>
+        <div className="space-y-2">
+          <label htmlFor="prov-preview-json" className="block space-y-1 text-xs">
+            <span>Public Summary / Workspace Record Input (JSON)</span>
+            <textarea id="prov-preview-json" rows={3} className="wb-input w-full font-mono" value={provPreviewJson} onChange={(e) => setProvPreviewJson(e.target.value)} />
+          </label>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={saving || !provPreviewJson.trim()}
+              className="wb-btn text-xs focus-visible:outline focus-visible:outline-2"
+              onClick={() => void runAction('Preview provenance summary', async () => {
+                const payload = JSON.parse(provPreviewJson) as Record<string, unknown>;
+                const res = await previewModelProvenanceCard(payload);
+                setProvPreviewJson(JSON.stringify(res.summary, null, 2));
+                setProvPreviewDigest(res.summaryDigest);
+              })}
+            >
+              Preview Payload
+            </button>
+            <button
+              type="button"
+              disabled={saving || !provPreviewJson.trim() || !provSignReceiptJson.trim()}
+              className="wb-btn text-xs focus-visible:outline focus-visible:outline-2"
+              onClick={() => void runAction('Sign provenance card', async () => {
+                const summary = JSON.parse(provPreviewJson) as ModelProvenanceCardView['summary'];
+                const decisionReceipt = JSON.parse(provSignReceiptJson) as unknown;
+                const res = await signModelProvenanceCardApi({ summary, decisionReceipt });
+                setSelectedCardId(res.card.summary.cardId);
+              })}
+            >
+              Sign Draft Card
+            </button>
+          </div>
+          {provPreviewDigest && <p className="font-mono text-xs">Preview digest: {provPreviewDigest}</p>}
+          <label htmlFor="prov-sign-receipt" className="block space-y-1 text-xs">
+            <span>Signing DecisionReceipt (JSON)</span>
+            <textarea id="prov-sign-receipt" rows={2} className="wb-input w-full font-mono" value={provSignReceiptJson} onChange={(e) => setProvSignReceiptJson(e.target.value)} />
+          </label>
+        </div>
+
+        <fieldset disabled={saving || !selectedCardId} className="space-y-2 border-t border-[var(--wb-border)] pt-3">
+          <legend className="text-xs font-medium">Selected Card: {selectedCardId || 'None'}</legend>
+          <div className="grid gap-2 sm:grid-cols-2">
+            <label htmlFor="prov-pub-dest" className="space-y-1 text-xs">
+              <span>Publish Destination (optional)</span>
+              <input id="prov-pub-dest" className="wb-input w-full" value={provPubDest} onChange={(e) => setProvPubDest(e.target.value)} />
+            </label>
+            <label htmlFor="prov-withdraw-reason" className="space-y-1 text-xs">
+              <span>Withdrawal Reason</span>
+              <input id="prov-withdraw-reason" className="wb-input w-full" value={provWithdrawReason} onChange={(e) => setProvWithdrawReason(e.target.value)} />
+            </label>
+          </div>
+          <label htmlFor="prov-pub-receipt" className="block space-y-1 text-xs">
+            <span>Separate Publication DecisionReceipt (JSON)</span>
+            <textarea id="prov-pub-receipt" rows={2} className="wb-input w-full font-mono" value={provPubReceiptJson} onChange={(e) => setProvPubReceiptJson(e.target.value)} />
+          </label>
+          <label htmlFor="prov-withdraw-receipt" className="block space-y-1 text-xs">
+            <span>Separate Withdrawal DecisionReceipt (JSON)</span>
+            <textarea id="prov-withdraw-receipt" rows={2} className="wb-input w-full font-mono" value={provWithdrawReceiptJson} onChange={(e) => setProvWithdrawReceiptJson(e.target.value)} />
+          </label>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={saving || !selectedCardId || !provPubReceiptJson.trim()}
+              className="wb-btn text-xs focus-visible:outline focus-visible:outline-2"
+              onClick={() => void runAction('Publish provenance card', async () => {
+                await publishModelProvenanceCardApi(selectedCardId, {
+                  publicationReceipt: JSON.parse(provPubReceiptJson) as unknown,
+                  ...(provPubDest.trim() ? { destination: provPubDest.trim() } : {}),
+                });
+              })}
+            >
+              Publish Card
+            </button>
+            <button
+              type="button"
+              disabled={saving || !selectedCardId || !provWithdrawReason.trim() || !provWithdrawReceiptJson.trim()}
+              className="wb-btn text-xs focus-visible:outline focus-visible:outline-2"
+              onClick={() => void runAction('Withdraw provenance card', async () => {
+                await withdrawModelProvenanceCardApi(selectedCardId, {
+                  withdrawalReceipt: JSON.parse(provWithdrawReceiptJson) as unknown,
+                  reason: provWithdrawReason.trim(),
+                });
+              })}
+            >
+              Withdraw Card
+            </button>
+            <button
+              type="button"
+              disabled={saving || !selectedCardId}
+              className="wb-btn text-xs focus-visible:outline focus-visible:outline-2"
+              onClick={() => void runAction('Verify provenance card', async () => {
+                const selected = provCards.find((c) => c.summary.cardId === selectedCardId);
+                if (!selected) throw new Error('Selected card not loaded.');
+                const res = await verifyModelProvenanceCardApi({ card: selected, rejectWithdrawn: true });
+                setProvVerifyResult(`valid=${res.valid} · pqVerified=${res.pqVerified} · status=${res.publicationStatus ?? 'unknown'} · evidence=${res.evidenceLevel ?? 'unverified'}`);
+              })}
+            >
+              Verify Card
+            </button>
+          </div>
+          {provVerifyResult && <p role="status" aria-live="polite" className="font-mono text-xs">{provVerifyResult}</p>}
+        </fieldset>
+      </section>
     </section>
   );
 }

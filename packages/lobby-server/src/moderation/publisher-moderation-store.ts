@@ -794,6 +794,44 @@ export class PublisherModerationStore {
   }
 
   /**
+   * Authoritatively verifies that a cached publisher authorization claim has not been invalidated
+   * by a suspension or revision bump. Suspended publishers and stale cached revisions fail closed.
+   */
+  assertPublisherClaimFresh(
+    publisherDid: string,
+    cachedRevision?: number,
+  ): { allowed: boolean; code?: string; reason?: string; currentRevision?: number } {
+    const check = this.checkPublisher(publisherDid);
+    if (check.unavailable) {
+      return {
+        allowed: false,
+        code: 'MODERATION_STORE_UNAVAILABLE',
+        reason: check.error ?? PUBLIC_MODERATION_UNAVAILABLE_MSG,
+      };
+    }
+    const currentRevision = Number(check.revision ?? 0);
+    if (check.suspended) {
+      return {
+        allowed: false,
+        code: 'PUBLISHER_SUSPENDED',
+        reason: check.reasonCode
+          ? `Publisher is suspended (${check.reasonCode}).`
+          : 'Publisher is suspended and cannot authorize new work.',
+        currentRevision,
+      };
+    }
+    if (cachedRevision !== undefined && cachedRevision !== currentRevision) {
+      return {
+        allowed: false,
+        code: 'STALE_PUBLISHER_CLAIM_CACHE',
+        reason: `Cached publisher claim revision (${cachedRevision}) does not match authoritative revision (${currentRevision}).`,
+        currentRevision,
+      };
+    }
+    return { allowed: true, currentRevision };
+  }
+
+  /**
    * Checks whether a specific offer revision is eligible for public discovery and new sales.
    * For a reinstated publisher (`requires_offer_review = 1`), affected offers remain hidden/non-sellable
    * until the fixed platform admin explicitly approves that exact `(kind, slug, revision)`!

@@ -50,8 +50,10 @@ export const PROVENANCE_ERROR_CODES = {
   STORE_UNAVAILABLE: 'PROVENANCE_STORE_UNAVAILABLE',
   SIGN_RECEIPT_INVALID: 'PROVENANCE_SIGN_RECEIPT_INVALID',
   PUBLISH_RECEIPT_INVALID: 'PROVENANCE_PUBLISH_RECEIPT_INVALID',
+  WITHDRAW_RECEIPT_INVALID: 'PROVENANCE_WITHDRAW_RECEIPT_INVALID',
   CARD_NOT_FOUND: 'PROVENANCE_CARD_NOT_FOUND',
   ALREADY_PUBLISHED: 'PROVENANCE_ALREADY_PUBLISHED',
+  ALREADY_WITHDRAWN: 'PROVENANCE_ALREADY_WITHDRAWN',
   SIGNATURE_INVALID: 'PROVENANCE_SIGNATURE_INVALID',
   PQ_DOWNGRADE_REJECTED: PQ_DOWNGRADE_REJECTED_CODE,
   PQ_COSIGNATURE_INVALID: PQ_COSIGNATURE_INVALID_CODE,
@@ -76,9 +78,13 @@ export interface ModelProvenanceEvalSummary {
   qualificationTasksTotal: number;
 }
 
+export type ProvenanceEvidenceLevel = 'local_simulation' | 'workspace_verified';
+
 export interface ModelProvenanceSummaryPayload {
   /** Absent only on historical cards. An unlabelled card cannot be issued or published. */
-  evidenceLevel?: 'local_simulation';
+  evidenceLevel?: ProvenanceEvidenceLevel;
+  /** Optional opaque public reference unrelated to private workspace or dataset identifiers. */
+  publicRef?: string;
   schema: typeof MODEL_PROVENANCE_CARD_SCHEMA;
   cardId: string;
   generationId: string;
@@ -113,7 +119,7 @@ export interface PreviewModelProvenanceResult {
   privateFieldsExcluded: readonly string[];
 }
 
-export type ProvenancePublicationStatus = 'draft' | 'published';
+export type ProvenancePublicationStatus = 'draft' | 'published' | 'withdrawn';
 
 export interface LocalModelProvenanceCard {
   summary: ModelProvenanceSummaryPayload;
@@ -124,7 +130,11 @@ export interface LocalModelProvenanceCard {
   signingReceiptDigest: string;
   publicationStatus: ProvenancePublicationStatus;
   publishedAt?: string;
+  publishedDestination?: string;
   publicationReceiptDigest?: string;
+  withdrawnAt?: string;
+  withdrawalReceiptDigest?: string;
+  withdrawalReason?: string;
 }
 
 export interface VerifyModelProvenanceResult {
@@ -218,7 +228,9 @@ export function computeProvenancePublishTermsDigest(input: {
   cardId: string;
   generationId: string;
   summaryDigest: string;
+  destination?: string;
 }): string {
+  const dest = input.destination?.trim();
   return computeRequestTermsDigest({
     title: `Publish Model Provenance Card: ${input.cardId}`,
     category: 'general',
@@ -227,6 +239,26 @@ export function computeProvenancePublishTermsDigest(input: {
       card_id: input.cardId.trim(),
       generation_id: input.generationId.trim(),
       summary_digest: input.summaryDigest.trim().toLowerCase(),
+      ...(dest ? { destination: dest } : {}),
+    },
+  });
+}
+
+export function computeProvenanceWithdrawTermsDigest(input: {
+  cardId: string;
+  generationId: string;
+  summaryDigest: string;
+  reason: string;
+}): string {
+  return computeRequestTermsDigest({
+    title: `Withdraw Model Provenance Card: ${input.cardId}`,
+    category: 'general',
+    terms: {
+      action: 'withdraw_model_provenance_card',
+      card_id: input.cardId.trim(),
+      generation_id: input.generationId.trim(),
+      summary_digest: input.summaryDigest.trim().toLowerCase(),
+      reason: input.reason.trim(),
     },
   });
 }
@@ -272,8 +304,15 @@ function validateProvenanceFields(input: PreviewModelProvenanceInput): void {
 
 function validateSummary(summary: ModelProvenanceSummaryPayload): void {
   validateProvenanceFields(summary);
-  if (summary.evidenceLevel !== undefined && summary.evidenceLevel !== 'local_simulation') {
+  if (
+    summary.evidenceLevel !== undefined &&
+    summary.evidenceLevel !== 'local_simulation' &&
+    summary.evidenceLevel !== 'workspace_verified'
+  ) {
     invalidSummary('Unrecognized evidence level.');
+  }
+  if (summary.publicRef !== undefined && (typeof summary.publicRef !== 'string' || !/^pubref_[a-f0-9]{16,64}$/.test(summary.publicRef))) {
+    invalidSummary('publicRef must be an opaque pubref_<hex> identifier unrelated to private paths or IDs.');
   }
   if (summary.schema !== MODEL_PROVENANCE_CARD_SCHEMA) invalidSummary('Invalid provenance schema.');
   requiredPublicText(summary.cardId, 'cardId');
@@ -282,6 +321,101 @@ function validateSummary(summary: ModelProvenanceSummaryPayload): void {
   if (Date.parse(summary.expiresAt) <= Date.parse(summary.issuedAt)) {
     invalidSummary('expiresAt must be later than issuedAt.');
   }
+}
+
+export interface WorkspaceModelProvenanceInput {
+  cardId?: string;
+  generationId: string;
+  generationCompleted: boolean;
+  servingArtifactSha256: string;
+  modelFamily: string;
+  baseModelRef: string;
+  recipeKind: string;
+  hardwareTarget: string;
+  gpuEvidenceVerified: boolean;
+  qualificationPassed: number;
+  qualificationTotal: number;
+  criticalRegressions: number;
+  licenseSummary: string;
+  issuedAt?: string;
+  expiresAt?: string;
+}
+
+/**
+ * Derives a `workspace_verified` public provenance summary strictly from workspace records
+ * (completed generation + serving artifact digest + exact evaluation denominators) with an
+ * opaque `pubref_<hex>` public identifier unrelated to private workspace/dataset IDs.
+ */
+export function deriveWorkspaceModelProvenanceSummary(
+  input: WorkspaceModelProvenanceInput,
+): PreviewModelProvenanceResult {
+  assertNoPrivateProvenanceLeak(input, 'input');
+  if (!input.generationCompleted) {
+    invalidSummary('Only completed generations can produce a workspace-verified provenance card.');
+  }
+  if (!/^[a-f0-9]{64}$/i.test(input.servingArtifactSha256?.trim() ?? '') || /^0{64}$/.test(input.servingArtifactSha256.trim())) {
+    invalidSummary('A valid non-placeholder 64-hex servingArtifactSha256 is required.');
+  }
+  if (
+    !Number.isSafeInteger(input.qualificationTotal) ||
+    input.qualificationTotal <= 0 ||
+    !Number.isSafeInteger(input.qualificationPassed) ||
+    input.qualificationPassed < 0 ||
+    input.qualificationPassed > input.qualificationTotal
+  ) {
+    invalidSummary('qualificationTotal must be > 0 and qualificationPassed must be an integer within [0, qualificationTotal].');
+  }
+  if (!Number.isSafeInteger(input.criticalRegressions) || input.criticalRegressions < 0) {
+    invalidSummary('criticalRegressions must be a non-negative safe integer.');
+  }
+  if (typeof input.gpuEvidenceVerified !== 'boolean') {
+    invalidSummary('gpuEvidenceVerified must be a boolean.');
+  }
+
+  const exactPassRatePct = Math.round((input.qualificationPassed / input.qualificationTotal) * 10_000) / 100;
+  const nowIso = input.issuedAt ?? new Date().toISOString();
+  const expiresAt = input.expiresAt ?? new Date(Date.parse(nowIso) + 90 * 86_400_000).toISOString();
+  const publicRef = `pubref_${createHash('sha256')
+    .update(`aos-pubref-v1:${input.servingArtifactSha256.trim().toLowerCase()}:${input.modelFamily.trim()}:${nowIso}`, 'utf8')
+    .digest('hex')
+    .slice(0, 24)}`;
+
+  const summary: ModelProvenanceSummaryPayload = {
+    evidenceLevel: 'workspace_verified',
+    publicRef,
+    schema: MODEL_PROVENANCE_CARD_SCHEMA,
+    cardId: input.cardId?.trim() || `mpc_${randomUUID().slice(0, 12)}`,
+    generationId: input.generationId.trim(),
+    modelFamily: input.modelFamily.trim(),
+    baseModelRef: input.baseModelRef.trim(),
+    recipeKind: input.recipeKind.trim(),
+    hardwareTarget: input.hardwareTarget.trim(),
+    gpuRunVerified: input.gpuEvidenceVerified,
+    evalSummary: {
+      passRatePct: exactPassRatePct,
+      criticalRegressions: input.criticalRegressions,
+      qualificationTasksPassed: input.qualificationPassed,
+      qualificationTasksTotal: input.qualificationTotal,
+    },
+    licenseSummary: input.licenseSummary.trim(),
+    issuedAt: nowIso,
+    expiresAt,
+  };
+  assertNoPrivateProvenanceLeak(summary, 'summary');
+  validateSummary(summary);
+
+  return {
+    summary,
+    summaryDigest: computeModelProvenanceSummaryDigest(summary),
+    privateFieldsExcluded: [
+      'datasetSha256',
+      'datasetFingerprint',
+      'rawPrompts',
+      'localPaths',
+      'workspaceIds',
+      'privateRepoUrls',
+    ],
+  };
 }
 
 export function previewModelProvenanceSummary(
@@ -334,8 +468,10 @@ export function previewModelProvenanceSummary(
 
 function requireSimulationSummary(summary: ModelProvenanceSummaryPayload): void {
   validateSummary(summary);
-  if (summary.evidenceLevel !== 'local_simulation') invalidSummary('Only explicitly labelled local simulations are supported.');
-  const publicKeys = ['schema', 'evidenceLevel', 'cardId', 'generationId', 'modelFamily', 'baseModelRef',
+  if (summary.evidenceLevel !== 'local_simulation' && summary.evidenceLevel !== 'workspace_verified') {
+    invalidSummary('Only explicitly labelled local_simulation or workspace_verified summaries are supported.');
+  }
+  const publicKeys = ['schema', 'evidenceLevel', 'publicRef', 'cardId', 'generationId', 'modelFamily', 'baseModelRef',
     'recipeKind', 'hardwareTarget', 'gpuRunVerified', 'evalSummary', 'licenseSummary', 'issuedAt', 'expiresAt'];
   const metrics = ['passRatePct', 'criticalRegressions', 'qualificationTasksPassed', 'qualificationTasksTotal'];
   if (Object.keys(summary).some((key) => !publicKeys.includes(key)) ||
@@ -416,8 +552,15 @@ export function publishModelProvenanceCard(input: {
   card: LocalModelProvenanceCard;
   publicationReceipt: DecisionReceipt;
   trustedApproverKeys?: ReadonlyArray<KeyObject | string>;
+  destination?: string;
   publishedAt?: string;
 }): LocalModelProvenanceCard {
+  if (input.card.publicationStatus === 'withdrawn') {
+    throw new ModelProvenanceError(
+      PROVENANCE_ERROR_CODES.ALREADY_WITHDRAWN,
+      `Model provenance card "${input.card.summary.cardId}" has been withdrawn and cannot be republished.`,
+    );
+  }
   if (input.card.publicationStatus === 'published') {
     throw new ModelProvenanceError(
       PROVENANCE_ERROR_CODES.ALREADY_PUBLISHED,
@@ -435,10 +578,12 @@ export function publishModelProvenanceCard(input: {
     );
   }
 
+  const destination = input.destination?.trim();
   const expectedPubTerms = computeProvenancePublishTermsDigest({
     cardId: input.card.summary.cardId,
     generationId: input.card.summary.generationId,
     summaryDigest: input.card.summaryDigest,
+    ...(destination ? { destination } : {}),
   });
   const trusted = input.trustedApproverKeys ?? [];
   const check = verifyDecisionReceipt(input.publicationReceipt, {
@@ -457,7 +602,72 @@ export function publishModelProvenanceCard(input: {
     ...structuredClone(input.card),
     publicationStatus: 'published',
     publishedAt: input.publishedAt ?? new Date().toISOString(),
+    ...(destination ? { publishedDestination: destination } : {}),
     publicationReceiptDigest: input.publicationReceipt.payload_digest,
+  };
+}
+
+export function withdrawModelProvenanceCard(input: {
+  card: LocalModelProvenanceCard;
+  withdrawalReceipt: DecisionReceipt;
+  trustedApproverKeys?: ReadonlyArray<KeyObject | string>;
+  reason: string;
+  withdrawnAt?: string;
+}): LocalModelProvenanceCard {
+  if (input.card.publicationStatus === 'withdrawn') {
+    throw new ModelProvenanceError(
+      PROVENANCE_ERROR_CODES.ALREADY_WITHDRAWN,
+      `Model provenance card "${input.card.summary.cardId}" is already withdrawn.`,
+    );
+  }
+  if (input.card.publicationStatus !== 'published') {
+    throw new ModelProvenanceError(
+      PROVENANCE_ERROR_CODES.WITHDRAW_RECEIPT_INVALID,
+      `Only published provenance cards can be withdrawn (current status: "${input.card.publicationStatus}").`,
+    );
+  }
+  const reason = input.reason?.trim();
+  if (!reason) {
+    throw new ModelProvenanceError(
+      PROVENANCE_ERROR_CODES.WITHDRAW_RECEIPT_INVALID,
+      'A non-empty withdrawal reason is required.',
+    );
+  }
+  if (
+    !input.withdrawalReceipt ||
+    input.withdrawalReceipt.payload_digest === input.card.signingReceiptDigest ||
+    input.withdrawalReceipt.payload_digest === input.card.publicationReceiptDigest
+  ) {
+    throw new ModelProvenanceError(
+      PROVENANCE_ERROR_CODES.WITHDRAW_RECEIPT_INVALID,
+      'Withdrawal requires a separate DecisionReceipt.',
+    );
+  }
+  const expectedTerms = computeProvenanceWithdrawTermsDigest({
+    cardId: input.card.summary.cardId,
+    generationId: input.card.summary.generationId,
+    summaryDigest: input.card.summaryDigest,
+    reason,
+  });
+  const trusted = input.trustedApproverKeys ?? [];
+  const check = verifyDecisionReceipt(input.withdrawalReceipt, {
+    trustedPublicKeys: trusted,
+    requireTrustedSigner: true,
+    expectedTermsDigest: expectedTerms,
+  });
+  if (!trusted.length || !check.valid || input.withdrawalReceipt?.payload?.decision !== 'approved') {
+    throw new ModelProvenanceError(
+      PROVENANCE_ERROR_CODES.WITHDRAW_RECEIPT_INVALID,
+      `Withdrawal DecisionReceipt invalid: ${check.reason || `decision=${input.withdrawalReceipt?.payload?.decision}`}`,
+    );
+  }
+  // Preserve full signed history while marking publication status withdrawn.
+  return {
+    ...structuredClone(input.card),
+    publicationStatus: 'withdrawn',
+    withdrawnAt: input.withdrawnAt ?? new Date().toISOString(),
+    withdrawalReceiptDigest: input.withdrawalReceipt.payload_digest,
+    withdrawalReason: reason,
   };
 }
 
@@ -591,9 +801,14 @@ export class ModelProvenanceStore {
   private readonly cards = new Map<string, LocalModelProvenanceCard>();
   private loadError: ModelProvenanceError | undefined;
   private loadedBytes?: string;
+  private cacheVersion = 0;
 
   constructor(private readonly filePath?: string) {
     this.load();
+  }
+
+  getCacheVersion(): number {
+    return this.cacheVersion;
   }
 
   private load(): void {
@@ -605,7 +820,7 @@ export class ModelProvenanceStore {
       for (const card of parsed.cards) {
         validateSummary(card?.summary);
         if (card.summaryDigest !== computeModelProvenanceSummaryDigest(card.summary) ||
-            !['draft', 'published'].includes(card.publicationStatus)) throw new Error('Invalid stored card');
+            !['draft', 'published', 'withdrawn'].includes(card.publicationStatus)) throw new Error('Invalid stored card');
         if (this.cards.has(card.summary.cardId)) throw new Error('Duplicate card ID');
         this.cards.set(card.summary.cardId, card);
       }
@@ -649,12 +864,19 @@ export class ModelProvenanceStore {
     this.assertAvailable();
     validateSummary(card.summary);
     const prior = this.cards.get(card.summary.cardId);
-    // The only update is draft -> published for the exact signed card. An old
-    // signing request must never erase publication or replace another summary.
-    if (prior && (prior.publicationStatus !== 'draft' || card.publicationStatus !== 'published' ||
-        prior.summaryDigest !== card.summaryDigest || prior.signingReceiptDigest !== card.signingReceiptDigest ||
-        prior.signatureBase64Url !== card.signatureBase64Url ||
-        prior.pqCosignature?.signatureBase64Url !== card.pqCosignature?.signatureBase64Url)) {
+    // Allowed transitions for the exact signed card: draft -> published, or published -> withdrawn.
+    const sameSignedHistory = prior &&
+      prior.summaryDigest === card.summaryDigest &&
+      prior.signingReceiptDigest === card.signingReceiptDigest &&
+      prior.signatureBase64Url === card.signatureBase64Url &&
+      prior.pqCosignature?.signatureBase64Url === card.pqCosignature?.signatureBase64Url;
+    const validTransition = !prior || (
+      sameSignedHistory && (
+        (prior.publicationStatus === 'draft' && card.publicationStatus === 'published') ||
+        (prior.publicationStatus === 'published' && card.publicationStatus === 'withdrawn')
+      )
+    );
+    if (!validTransition) {
       throw new ModelProvenanceError(PROVENANCE_ERROR_CODES.CARD_CONFLICT, 'A signed card with this ID already exists.');
     }
     if (computeModelProvenanceSummaryDigest(card.summary) !== card.summaryDigest) invalidSummary('Card digest mismatch.');
@@ -663,6 +885,7 @@ export class ModelProvenanceStore {
     snapshot.set(card.summary.cardId, stored);
     this.persist(snapshot);
     this.cards.set(card.summary.cardId, stored);
+    this.cacheVersion += 1;
     return structuredClone(stored);
   }
 
