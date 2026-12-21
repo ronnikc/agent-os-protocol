@@ -46,6 +46,8 @@ import {
   CONTROLLER_CAPABILITIES_SCHEMA,
   TargetControllerError,
   UnifiedTargetControllerManager,
+  buildControllerStopTimingRecord,
+  computeTakeoverBenchmarkStats,
   createCdpSessionBrowserDriver,
   createNativeOsComputerDriver,
   type BrowserDriver,
@@ -775,6 +777,42 @@ async function main(): Promise<void> {
       }
       assert.ok(out.rows.filter((row) => row.section === 'in-process').every((row) => /simulated/.test(row.driverClass)), 'simulated drivers labelled');
       assert.ok(out.rows.some((row) => row.section === 'remote' && /fake docker CLI/.test(row.driverClass)), 'simulated remote labelled');
+    });
+
+    await check('37.6.11-1/-2: stop timing keeps unknown remote completion pending & benchmark stats separate warmup vs measured p50/p95/max', () => {
+      const pending = buildControllerStopTimingRecord({
+        sessionId: 'ts_37611',
+        dispatchEpoch: 4,
+        requestedAt: '2026-12-21T01:00:00.000Z',
+        acknowledgedAt: '2026-12-21T01:00:00.012Z',
+        lastDispatchedAt: '2026-12-21T00:59:59.950Z',
+        localAbortedAt: '2026-12-21T01:00:00.018Z',
+        remoteCompletedAt: null,
+      });
+      assert.equal(pending.remoteCompletionStatus, 'pending_unknown');
+      assert.equal(pending.remoteCompletedAt, null);
+      assert.equal(pending.handbackRequired, true);
+
+      const confirmed = buildControllerStopTimingRecord({
+        ...pending,
+        remoteCompletedAt: '2026-12-21T01:00:00.240Z',
+      });
+      assert.equal(confirmed.remoteCompletionStatus, 'confirmed');
+      assert.equal(confirmed.remoteCompletedAt, '2026-12-21T01:00:00.240Z');
+
+      // 200 measured iterations + 5 warm-up spikes: warm-up must not distort measured p95/max
+      const samplesOk = [500, 450, 400, 350, 300, ...Array.from({ length: 200 }, (_, i) => 10 + (i % 60))];
+      const statsOk = computeTakeoverBenchmarkStats(samplesOk, 5);
+      assert.equal(statsOk.warmupCount, 5);
+      assert.equal(statsOk.measuredCount, 200);
+      assert.equal(statsOk.meetsSub100msP95, true);
+      assert.ok(statsOk.maxMs < 100);
+
+      // Historical 127.8 / 165.0 ms busy terminal misses fail the <100 ms p95 gate
+      const samplesMiss = Array.from({ length: 200 }, (_, i) => (i >= 180 ? 165.0 : i >= 160 ? 127.8 : 40));
+      const statsMiss = computeTakeoverBenchmarkStats(samplesMiss, 0);
+      assert.equal(statsMiss.meetsSub100msP95, false);
+      assert.ok(statsMiss.p95Ms >= 127.8);
     });
   } finally {
     for (const p of panels) await p.stop();

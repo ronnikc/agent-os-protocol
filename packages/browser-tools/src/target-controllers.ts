@@ -3592,3 +3592,84 @@ export class UnifiedTargetControllerManager {
     return { deleted };
   }
 }
+
+// ---------------------------------------------------------------------------
+// Sprint 37.6.11: Separate stop-timing records & Take Over benchmark stats
+// ---------------------------------------------------------------------------
+
+export interface ControllerStopTimingRecord {
+  sessionId: string;
+  dispatchEpoch: number;
+  requestedAt: string;
+  acknowledgedAt: string;
+  lastDispatchedAt: string | null;
+  localAbortedAt: string;
+  remoteCompletedAt: string | null;
+  remoteCompletionStatus: 'confirmed' | 'pending_unknown';
+  handbackRequired: true;
+}
+
+/**
+ * Records request, acknowledgement, last dispatch, local abort, and observed remote completion
+ * separately. Never claims remote cancellation from local acknowledgement alone.
+ */
+export function buildControllerStopTimingRecord(input: {
+  sessionId: string;
+  dispatchEpoch: number;
+  requestedAt: string;
+  acknowledgedAt: string;
+  lastDispatchedAt: string | null;
+  localAbortedAt: string;
+  remoteCompletedAt?: string | null;
+}): ControllerStopTimingRecord {
+  const remoteCompletedAt = input.remoteCompletedAt ?? null;
+  return {
+    sessionId: input.sessionId,
+    dispatchEpoch: input.dispatchEpoch,
+    requestedAt: input.requestedAt,
+    acknowledgedAt: input.acknowledgedAt,
+    lastDispatchedAt: input.lastDispatchedAt,
+    localAbortedAt: input.localAbortedAt,
+    remoteCompletedAt,
+    remoteCompletionStatus: remoteCompletedAt ? 'confirmed' : 'pending_unknown',
+    handbackRequired: true,
+  };
+}
+
+export interface TakeoverBenchmarkStats {
+  warmupCount: number;
+  measuredCount: number;
+  p50Ms: number;
+  p95Ms: number;
+  maxMs: number;
+  meetsSub100msP95: boolean;
+}
+
+function percentile(sorted: readonly number[], p: number): number {
+  if (sorted.length === 0) return 0;
+  const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1));
+  return sorted[idx]!;
+}
+
+/**
+ * Separates warm-up iterations from measured Take Over latency samples and reports p50, p95, max,
+ * and whether p95 stays strictly below 100 ms.
+ */
+export function computeTakeoverBenchmarkStats(
+  samplesMs: readonly number[],
+  warmupCount = 0,
+): TakeoverBenchmarkStats {
+  const warm = Math.max(0, Math.min(warmupCount, samplesMs.length));
+  const measured = samplesMs.slice(warm).filter((x) => Number.isFinite(x) && x >= 0).sort((a, b) => a - b);
+  const p50Ms = percentile(measured, 50);
+  const p95Ms = percentile(measured, 95);
+  const maxMs = measured.length > 0 ? measured[measured.length - 1]! : 0;
+  return {
+    warmupCount: warm,
+    measuredCount: measured.length,
+    p50Ms,
+    p95Ms,
+    maxMs,
+    meetsSub100msP95: measured.length > 0 && p95Ms < 100,
+  };
+}
