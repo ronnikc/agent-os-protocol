@@ -170,6 +170,32 @@ async function run(): Promise<void> {
   });
   assert.equal(coSignOk.ok, true);
 
+  // Sprint 37.6.10-4: replay of completed decision refused (409); revoked session blocked (401)
+  const replayBlocked = await manager.verifyCoSignSubmission({
+    sessionToken: claimed.session.sessionToken,
+    requestId: 'req_mobile_16e',
+    expectedTermsDigest: termsDigest,
+    decisionReceipt: phoneReceipt,
+  });
+  assert.equal(replayBlocked.ok, false);
+  if (!replayBlocked.ok) {
+    assert.equal(replayBlocked.status, 409);
+    assert.equal(replayBlocked.code, 'COMPANION_DECISION_ALREADY_COMPLETED');
+  }
+  assert.equal(manager.revokeSession(claimed.session.sessionToken), true);
+  assert.equal(manager.getSession(claimed.session.sessionToken), undefined);
+  const afterRevoke = await manager.verifyCoSignSubmission({
+    sessionToken: claimed.session.sessionToken,
+    requestId: 'req_mobile_16e_next',
+    expectedTermsDigest: termsDigest,
+    decisionReceipt: phoneReceipt,
+  });
+  assert.equal(afterRevoke.ok, false);
+  if (!afterRevoke.ok) {
+    assert.equal(afterRevoke.status, 401);
+    assert.equal(afterRevoke.code, 'INVALID_COMPANION_SESSION');
+  }
+
   const policy = { enabled: true, requiredSignatures: 2 };
   const step1 = await evaluateQuorumCoSignature({
     policy,
