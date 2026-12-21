@@ -396,6 +396,27 @@ export function distillationHumanReviewDigest(params: {
   );
 }
 
+/**
+ * Sprint 37.6.8: refuses self-approval where the claiming participant and reviewer are the same identity.
+ */
+export function assertIndependentDistillationReviewer(params: {
+  participantId: string;
+  reviewerId: string;
+}): void {
+  const participant = params.participantId.trim().toLowerCase();
+  const reviewer = params.reviewerId.trim().toLowerCase();
+  if (!participant || !reviewer) {
+    throw new ForgeError('DISTILLATION_REVIEWER_REQUIRED', 'Both participantId and reviewerId are required.', 400);
+  }
+  if (participant === reviewer) {
+    throw new ForgeError(
+      'DISTILLATION_SELF_APPROVAL_REFUSED',
+      `Participant '${params.participantId}' cannot approve its own claimed success.`,
+      403,
+    );
+  }
+}
+
 /** Integrity of a stored pair against its ledger entry: [] when it verifies. */
 function pairIntegrityReasons(pair: StoredDistillationPair, entry: DistillationLedgerEntry | undefined): string[] {
   if (!entry) return [DISTILLATION_LINEAGE_UNVERIFIABLE];
