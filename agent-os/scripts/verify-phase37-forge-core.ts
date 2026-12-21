@@ -1125,6 +1125,8 @@ async function main(): Promise<void> {
         FORGE_INVALID_NOTEBOOK_INPUT_CODE,
       );
 
+      assert.throws(() => generateForgeNotebook({ ...base, datasetId: 'ds_a', manifestDigest: a.manifest.manifestDigest,
+        grantId: grantA.grantId, split: 'validation' }), /train split/);
       const nb = generateForgeNotebook({ ...base, datasetId: 'ds_a', manifestDigest: a.manifest.manifestDigest, grantId: grantA.grantId });
       assert.equal(nb.mode, 'dataset');
       assert.equal(nb.rowCount, 2);
@@ -1147,6 +1149,19 @@ async function main(): Promise<void> {
       // Withdrawal changes the digest -> the old grant can no longer export.
       perms.withdrawByGrantOrSource({ sourceId: 'src/env.md', workspaceDir: ws, reason: 'withdrawn' });
       expectForgeError(() => generateForgeNotebook({ ...base, datasetId: 'ds_a', manifestDigest: a.manifest.manifestDigest, grantId: grantA.grantId }), FORGE_MANIFEST_DIGEST_MISMATCH_CODE);
+    });
+
+    await check('Training code binds both revisions and seed to the package, including tokenizer-only changes', () => {
+      const spec = { target: 'kaggle', baseModel: 'Qwen/Qwen3-8B', recipe: 'sft-lora',
+        baseRevision: 'base1', tokenizerRevision: 'tok1', seed: 123 } as const;
+      const nb = generateForgeNotebook(spec);
+      const other = generateForgeNotebook({ ...spec, tokenizerRevision: 'tok2' });
+      assert.notEqual(nb.packageManifest.packageId, other.packageManifest.packageId);
+      const code = JSON.parse(nb.notebookJson).cells.flatMap((cell: { source: string[] }) => cell.source).join('');
+      for (const part of ['BASE_REVISION = "base1"', 'TOKENIZER_REVISION = "tok1"', 'SEED = 123', 'set_seed(SEED)',
+        'AutoTokenizer.from_pretrained(BASE_MODEL, revision=TOKENIZER_REVISION)',
+        'AutoModelForCausalLM.from_pretrained(BASE_MODEL, revision=BASE_REVISION,',
+        'seed=SEED, data_seed=SEED', 'tok.save_pretrained(out_dir)']) assert.ok(code.includes(part), part);
     });
 
     await check('Notebook dry runs: all 8 synthetic notebooks (Colab/Kaggle x SFT LoRA/QLoRA/DPO/GRPO) execute offline; the GRPO reward scores each completion with the worker verifiers and training refuses rows it cannot score', () => {
@@ -1468,6 +1483,18 @@ async function main(): Promise<void> {
       assert.equal(q2.getStats(wsA).duplicateRejectedCount, 1);
       assert.equal(q2.flushToDataset(wsB), null);
 
+      const wsGrant = join(scratch, 'ws-rotation');
+      mkdirSync(wsGrant, { recursive: true });
+      const oldGrant = perms.issueGrant({ workspaceDir: wsGrant, purpose: 'background-capture', ownerPrincipal: 'o', eligibleSources: ['*'] });
+      const rotated = { ...evA, workspaceDir: wsGrant, consentRevision: undefined };
+      q2.setEnabled(wsGrant, true);
+      assert.equal(q2.enqueue(rotated).accepted, true);
+      perms.revokeGrant(oldGrant.grantId, 'owner_revoked');
+      perms.issueGrant({ workspaceDir: wsGrant, purpose: 'background-capture', ownerPrincipal: 'o', eligibleSources: ['*'] });
+      assert.equal(q2.flushToDataset(wsGrant), null, 'a new grant cannot publish previously queued data');
+      assert.equal(q2.enqueue(rotated).accepted, true);
+      assert.equal(q2.flushToDataset(wsGrant, 'ds_rotated_capture')?.manifest.rowCounts.sft, 1);
+
       // 37.6.1-3: frozen eval exclusions & zero secret / held-out answer leaks in rows or rejectedPreview
       const decoySecret = 'sk-decoy3761SecretMarker99999999';
       const heldOutAns = 'SECRET_HELD_OUT_ANSWER_3761';
@@ -1490,7 +1517,7 @@ async function main(): Promise<void> {
           { sourceId: 'bad-family', prompt: 'Frozen family', chosen: 'x', split: 'train', sourceFamily: 'eval-family' },
           { sourceId: 'bad-sol', prompt: 'Solution', chosen: 'x', split: 'train', isSolution: true },
           { sourceId: 'bad-teacher', prompt: 'Teacher rewrite', chosen: 'x', split: 'train', isTeacherRewrite: true },
-          { sourceId: 'bad-ans', prompt: 'Contains answer', chosen: `result is ${heldOutAns}`, split: 'train' },
+          { sourceId: heldOutAns, prompt: 'Contains answer', chosen: `result is ${heldOutAns}`, split: 'train' },
         ],
       });
       const trainRows = readFileSync(compiled.splitFiles.sft!.train, 'utf8');

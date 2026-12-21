@@ -36,7 +36,7 @@ import {
   type DecisionReceipt,
 } from '@agent-os-protocol/protocol-core';
 import { LOCAL_TOOL_QUALIFICATION_TASKS } from '@agent-os/adapters';
-import type { ForgeWorkerRunner, SelfForgeAbEvalRunner } from '@agent-os/forge';
+import { ForgeLearningSchedulerStore, type ForgeWorkerRunner, type SelfForgeAbEvalRunner } from '@agent-os/forge';
 import { runAbEvalSuite } from '../../packages/relay/src/eval-harness.js';
 import { ForgeService } from './forge-service.js';
 import { ForgeCaptureHooks } from './forge-capture-hooks.js';
@@ -1320,6 +1320,11 @@ async function main(): Promise<void> {
       assert.equal(methodChange.status, 409, methodChange.text);
       assert.equal(methodChange.json.code, 'FORGE_RESUME_SNAPSHOT_MISMATCH');
 
+      for (const override of [{ hyperparams: { epochs: 99 } }, { backend: 'other' }, { checkpointPath: 'other' }]) {
+        const changed = await api(port, 'POST', '/api/forge/runs/' + runId + '/resume', override);
+        assert.equal(changed.status, 409);
+      }
+
       // Exact snapshot resumes cleanly and preserves lineage pointer + computeLocation
       const resumed = await api(port, 'POST', `/api/forge/runs/${runId}/resume`, {});
       assert.equal(resumed.status, 201, resumed.text);
@@ -1339,6 +1344,27 @@ async function main(): Promise<void> {
       const afterRevoke = await api(port, 'POST', `/api/forge/runs/${runId}/resume`, {});
       assert.equal(afterRevoke.status, 403, afterRevoke.text);
       assert.equal(afterRevoke.json.code, 'FORGE_RESUME_SNAPSHOT_MISMATCH');
+    });
+
+    await check('Learning claims survive competing instances and never imply execution or erase corrupt state', () => {
+      const path = join(scratch, 'claim-test.json');
+      const a = new ForgeLearningSchedulerStore(path);
+      const b = new ForgeLearningSchedulerStore(path);
+      a.putPolicy(scratch, { mode: 'authorized_local_training' }, 0);
+      assert.throws(() => b.putPolicy(scratch, { mode: 'review_only' }, 0), /revision conflict/);
+      const intent = { workspaceDir: scratch, snapshotDigest: 'a'.repeat(64), baseModel: 'local',
+        recipe: 'sft-lora', eligibleDelta: 12, idempotencyKey: 'one', highWaterMark: 'unverified' };
+      const first = a.createOrGetBatch(intent);
+      const second = b.createOrGetBatch({ ...intent, idempotencyKey: 'two' });
+      assert.equal(second.batch.batchId, first.batch.batchId);
+      assert.equal(second.deduplicated, true);
+      assert.equal(first.batch.workerLaunched, false);
+      assert.equal(b.getHighWaterMark(scratch), null);
+      b.putPolicy(scratch, { mode: 'off' }, 1);
+      assert.equal(a.listBatches(scratch)[0]!.stopReason, 'policy_changed');
+      writeFileSync(path, '{bad');
+      assert.throws(() => a.putPolicy(scratch, { mode: 'review_only' }, 0), /unreadable/);
+      assert.equal(readFileSync(path, 'utf8'), '{bad');
     });
 
     await check('37.6.4-1/-2/-3/-4: opt-in learning policy, durable batch claims, battery/disk/consent stops & reject keeps active model', async () => {
@@ -1437,9 +1463,28 @@ async function main(): Promise<void> {
         assert.equal(res.json.batch.workerLaunched, false, label);
       }
 
-      // High-water mark stayed at hwm_1 (never advanced by stopped batches).
+      // Neither a queued intent nor a stopped batch can acknowledge uncommitted examples.
       const afterStops = await api(port, 'GET', '/api/forge/learning-policy');
-      assert.equal(afterStops.json.highWaterMark, 'hwm_1');
+      assert.equal(afterStops.json.highWaterMark, null);
+
+      // A verified training manifest gives the scheduler a trusted cursor.
+      const prepared = await api(port, 'POST', '/api/forge/export-repo', { datasetId: 'ds_learning_cursor', formats: ['sft'] });
+      assert.equal(prepared.status, 201, prepared.text);
+      const allowed = await api(port, 'POST', '/api/forge/datasets/ds_learning_cursor/permit', {
+        manifestDigest: prepared.json.manifestDigest, uses: ['local-training'],
+      });
+      assert.equal(allowed.status, 200, allowed.text);
+      const policy = await api(port, 'PUT', '/api/forge/learning-policy', {
+        expectedRevision: 2, mode: 'scheduled_prepare', minNewEligibleExamples: 1,
+      });
+      assert.equal(policy.status, 200);
+      const verified = await api(port, 'POST', '/api/forge/learning-batches', {
+        idempotencyKey: 'verified_snapshot', datasetId: 'ds_learning_cursor', snapshotDigest: allowed.json.manifestDigest,
+        highWaterMark: 'do_not_trust', baseModel: 'Qwen/Qwen3-8B', recipe: 'sft-lora', eligibleDelta: 1,
+      });
+      assert.equal(verified.status, 201, verified.text);
+      assert.equal(verified.json.batch.workerLaunched, false);
+      assert.equal((await api(port, 'GET', '/api/forge/learning-policy')).json.highWaterMark, allowed.json.manifestDigest);
 
       // 4. Rejecting a worse batch keeps the active SelfForge generation untouched.
       const beforeSf = await api(port, 'GET', '/api/forge/selfforge');

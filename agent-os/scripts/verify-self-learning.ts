@@ -185,6 +185,11 @@ async function main() {
       assert.throws(() => engine.decideLesson(unverified.id, 'accept_lesson'), /quarantined/);
       assert.throws(() => engine.decideLesson(unverified.id, 'allow_training'), /quarantined/);
 
+      engine.decideLesson(unverified.id, 'dismiss_lesson');
+      assert.throws(() => engine.decideLesson(unverified.id, 'accept_lesson'), /quarantined/);
+      engine.decideLesson(unverified.id, 'withdraw');
+      assert.throws(() => engine.decideLesson(unverified.id, 'approve_skill'), /quarantined/);
+
       // Accept lesson 1 -> recalled in fresh thread, model digest unchanged, skill/training/export stay false!
       const accepted = engine.decideLesson(verified1.id, 'accept_lesson');
       assert.equal(accepted.memoryAccepted, true);
@@ -198,6 +203,10 @@ async function main() {
       assert.equal(dismissed.status, 'dismissed');
       assert.throws(() => engine.decideLesson(verified2.id, 'allow_training'), /dismissed/);
 
+      for (const paths of [[], ['packages/memory'], ['packages/memory/src-old']]) {
+        assert.equal(engine.recallApprovedLessonsForThread(paths).length, 0);
+      }
+      assert.equal(engine.recallApprovedLessonsForThread(['packages/memory/src'], 0).length, 0);
       const recalled = engine.recallApprovedLessonsForThread(['packages/memory/src/sqlite-memory-store.ts']);
       assert.equal(recalled.length, 1);
       assert.equal(recalled[0].id, verified1.id);

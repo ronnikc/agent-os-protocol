@@ -606,6 +606,21 @@ async function main(): Promise<void> {
       const rnPause = evaluateDeclarativeJobRules(rnDef, { changes: [], evidence: [] }, { claims: [{ refId: 'commit-abc' }] });
       assert.equal(rnPause.decision, 'pause_for_review');
 
+      for (const evidence of [['commit-abc'], [{ refId: 'commit-abc', passed: true }, { refId: 'commit-abc', passed: false }]]) {
+        assert.equal(evaluateDeclarativeJobRules(rnDef, { changes: ['commit-abc'], evidence },
+          { claims: ['commit-abc'] }).passed, false);
+      }
+      assert.equal(validateDeclarativeJobDefinition({ ...rnDef, publicExampleFixtures: [null] }).ok, false);
+      for (const rule of [{ op: 'field_equals', field: 'missing' }, { op: 'range_check', field: 'x', min: 2, max: 1 }]) {
+        assert.equal(validateDeclarativeJobDefinition({ ...rnDef, rules: [{ id: 'test', ...rule }] }).ok, false);
+      }
+      const joinDef = validateDeclarativeJobDefinition({ ...rnDef, requiredEvidence: [],
+        rules: [{ id: 'join', op: 'join_match', field: 'a', secondaryField: 'b' }] }).definition!;
+      for (const a of [[], [{}], [''], ['abc', 'abc'], Array(501).fill('abc')]) {
+        assert.equal(evaluateDeclarativeJobRules(joinDef, { a, b: a }, {}).passed, false);
+      }
+      assert.equal(evaluateDeclarativeJobRules(joinDef, { a: ['abc'], b: ['abc'] }, {}).passed, true);
+
       // 37.6.5-4: Executable clauses, unsupported operators, unsafe numbers rejected.
       const badExec = validateDeclarativeJobDefinition({
         schemaVersion: '2.0',
@@ -640,7 +655,7 @@ async function main(): Promise<void> {
                   category,
                   repetition: rep,
                   requiredChecksPassed: candidateId === 'cand-reliable' ? true : !(category === 'required_pause' && t === 4),
-                  passed: candidateId === 'cand-reliable' ? true : true,
+                  passed: true,
                   costUsd: candidateId === 'cand-cheap-broken' ? 0.01 : familyId === 'invoice-to-po-matching' ? null : 0.05,
                   elapsedMs: 120,
                 });
@@ -661,11 +676,21 @@ async function main(): Promise<void> {
           assert.equal(reliable.meanCostUsd, null, 'unknown cost must stay null');
         }
       }
-      // Tie pauses for review
-      const tied = evaluateFourFamilyTrialMatrix([
-        { familyId: 'tie-fam', candidateId: 'a', taskId: 't1', category: 'ordinary', repetition: 1, requiredChecksPassed: true, passed: true, costUsd: 0.02, elapsedMs: 100 },
-        { familyId: 'tie-fam', candidateId: 'b', taskId: 't1', category: 'ordinary', repetition: 1, requiredChecksPassed: true, passed: true, costUsd: 0.02, elapsedMs: 100 },
-      ]);
+      const complete = attempts.slice(0, 72).map(a => ({ ...a, requiredChecksPassed: true, costUsd: 0.02 }));
+      for (const broken of [complete.slice(0, 1), complete.slice(1), [...complete, complete[0]!],
+        [complete[1]!, ...complete.slice(1)], [{ ...complete[0]!, elapsedMs: NaN }, ...complete.slice(1)],
+        [{ ...complete[0]!, costUsd: -1 }, ...complete.slice(1)],
+        [{ ...complete[0]!, category: 'edge' as const }, ...complete.slice(1)]]) {
+        const row = evaluateFourFamilyTrialMatrix(broken)[0]!;
+        assert.equal(row.decision, 'pause_for_review');
+        assert.equal(row.winnerCandidateId, null);
+        assert.ok(row.candidates.every(c => !c.eligible));
+      }
+      const missedPause = complete.map((a, i) => i === 35 ? { ...a, passed: false } : a);
+      assert.equal(evaluateFourFamilyTrialMatrix(missedPause)[0]!.candidates[0]!.eligible, false);
+      const unknown = evaluateFourFamilyTrialMatrix([{ ...complete[0]!, costUsd: null }, ...complete.slice(1)]);
+      assert.equal(unknown[0]!.winnerCandidateId, null);
+      const tied = evaluateFourFamilyTrialMatrix(complete);
       assert.equal(tied[0]!.decision, 'pause_for_review');
       assert.equal(tied[0]!.winnerCandidateId, null);
       assert.equal(tied[0]!.reason, 'tie_requires_review');

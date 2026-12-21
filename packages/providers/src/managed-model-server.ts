@@ -65,7 +65,7 @@ import {
   type PortOwnershipProof,
   type ProcessToolDeps,
 } from './managed-process-identity.js';
-import { detectModelArtifactFormat, type ModelArtifactFormat } from './hardware-profiler.js';
+import { detectModelArtifactFormat, modelFileSha256, type ModelArtifactFormat } from './hardware-profiler.js';
 
 export const MODEL_SERVER_UNAVAILABLE_CODE = 'FORGE_MODEL_SERVER_UNAVAILABLE' as const;
 export const MODEL_SERVER_PORT_IN_USE_CODE = 'FORGE_MODEL_SERVER_PORT_IN_USE' as const;
@@ -77,7 +77,7 @@ export const MODEL_SERVER_INVALID_CODE = 'FORGE_MODEL_SERVER_INVALID' as const;
 
 function sha256ArtifactOnDisk(artifactPath: string, kind: 'file' | 'directory'): string {
   if (kind === 'file') {
-    return `sha256:${createHash('sha256').update(readFileSync(artifactPath)).digest('hex')}`;
+    return `sha256:${modelFileSha256(artifactPath)}`;
   }
   const root = resolve(artifactPath);
   const files: string[] = [];
@@ -96,7 +96,7 @@ function sha256ArtifactOnDisk(artifactPath: string, kind: 'file' | 'directory'):
   rels.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
   const outer = createHash('sha256');
   for (const f of rels) {
-    const fileHash = createHash('sha256').update(readFileSync(f.abs)).digest('hex');
+    const fileHash = modelFileSha256(f.abs);
     outer.update(`${f.rel}\0${fileHash}\n`);
   }
   return `sha256:${outer.digest('hex')}`;
@@ -104,7 +104,7 @@ function sha256ArtifactOnDisk(artifactPath: string, kind: 'file' | 'directory'):
 
 function sha256FileHex(filePath: string): string | undefined {
   try {
-    return `sha256:${createHash('sha256').update(readFileSync(filePath)).digest('hex')}`;
+    return `sha256:${modelFileSha256(filePath)}`;
   } catch {
     return undefined;
   }

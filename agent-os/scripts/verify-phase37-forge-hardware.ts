@@ -802,6 +802,14 @@ async function main(): Promise<void> {
       assert.equal(second.alreadyImported, true);
       assert.equal(second.model.sha256, first.model.sha256);
 
+      for (const entry of store.listModels().curatedCatalog) {
+        assert.match(entry.expectedSha256, /^(?!0+$)[a-f0-9]{64}$/);
+        assert.match(entry.downloadUrl, /\/resolve\/[a-f0-9]{40}\//);
+        assert.equal(entry.license, 'Apache-2.0');
+      }
+      assert.throws(() => store.importLocalModel({ sourcePath: stFile, modelId: 'tiny-gguf' }), /already in use/);
+      assert.equal(store.importLocalModel({ sourcePath: ggufFile }).alreadyImported, true);
+
       // Curated download: offline, consent, checksum mismatch, and verified download
       const ggufSha = createHash('sha256').update(ggufBuf).digest('hex');
       const catalog = [
@@ -872,6 +880,35 @@ async function main(): Promise<void> {
       assert.equal(dl.model.source, 'curated-download');
       assert.equal(dl.model.sha256, ggufSha);
       assert.equal(fetchCalls, 1);
+      const opts = { catalogId: catalog[0]!.catalogId, expectedSha256: ggufSha, consentAccepted: true, licenseAccepted: true,
+        overrideCatalog: [{ ...catalog[0]!, downloadUrl: 'https://huggingface.co/test/model' }] };
+      const streamed = new LocalModelStore(join(tmp, 'store-stream'));
+      await assert.rejects(streamed.downloadCuratedModel({ ...opts, fetchImpl: async () =>
+        Response.redirect('https://other.example.invalid/file') }), /redirect/);
+      await assert.rejects(streamed.downloadCuratedModel({ ...opts, fetchImpl: async () =>
+        new Response(ggufBuf.subarray(1)) }), /size/);
+      await assert.rejects(streamed.downloadCuratedModel({ ...opts, fetchImpl: async () =>
+        new Response(Buffer.concat([ggufBuf, ggufBuf])) }), /size/);
+      assert.deepEqual(streamed.listModels().localModels, []);
+      let hops = 0;
+      const installed = await streamed.downloadCuratedModel({ ...opts, fetchImpl: async (_, init) => {
+        assert.equal(init?.redirect, 'manual');
+        if (++hops === 1) return Response.redirect('https://cas-bridge.xethub.hf.co/weights');
+        const response = new Response(new ReadableStream({
+          start(controller) {
+            controller.enqueue(ggufBuf.subarray(0, 2));
+            controller.enqueue(ggufBuf.subarray(2));
+            controller.close();
+          },
+        }));
+        response.arrayBuffer = async () => { throw new Error('must stream model weights'); };
+        return response;
+      } });
+      assert.equal(hops, 2);
+      assert.equal(installed.model.sha256, ggufSha);
+      writeFileSync(installed.model.modelPath, 'changed');
+      await assert.rejects(streamed.downloadCuratedModel({ ...opts, fetchImpl: fakeFetch }), /on disk/);
+
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
@@ -890,6 +927,10 @@ async function main(): Promise<void> {
       oomRecoveryOk: true,
       dependencyLockDigest: 'a'.repeat(64),
     };
+    for (const partial of [{ measuredSteps: 0 }, { checkpointReloadOk: false }, { oomRecoveryOk: false }, { dependencyLockDigest: null }]) {
+      assert.throws(() => assertNoCrossDeviceExtrapolation({ ...linuxRow, ...partial }, linuxRow), /Incomplete/);
+    }
+    assert.equal(evaluateIndependentCompletionReward({ completionId: 'c', checkerId: 'z3', checkerVersion: '4.13', checksPassed: true }).reward, 0);
     // Same exact tuple passes
     assert.doesNotThrow(() =>
       assertNoCrossDeviceExtrapolation(linuxRow, {

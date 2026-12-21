@@ -278,6 +278,19 @@ async function main(): Promise<void> {
       assert.equal(unpairedRun.json.code, 'CONTROLLER_OPERATOR_TOKEN_REQUIRED');
     });
 
+    await check('Same job ID in separate workspaces keeps independent immutable revision histories', () => {
+      const svc = new JobTrialsService({ stateFile: join(tmp, 'revision-test', 'state.json') });
+      const other = join(tmp, 'other');
+      const def = { schemaVersion: '2.0', jobDefinitionId: 'match-invoices', revision: 'v1', title: 'Match',
+        brief: 'Compare source rows', rules: [{ id: 'join', op: 'join_match', field: 'a', secondaryField: 'b' }] };
+      assert.equal(svc.createDeclarativeJobDefinition(ws, def).ok, true);
+      assert.equal(svc.createDeclarativeJobDefinition(other, def).ok, true);
+      assert.throws(() => svc.addDeclarativeJobRevision(ws, def.jobDefinitionId, def, 'v1'), /already exists/);
+      assert.equal(svc.addDeclarativeJobRevision(ws, def.jobDefinitionId, { ...def, revision: 'v2' }, 'v1').ok, true);
+      assert.equal(svc.listDeclarativeJobRevisions(ws, def.jobDefinitionId).length, 2);
+      assert.equal(svc.listDeclarativeJobRevisions(other, def.jobDefinitionId).length, 1);
+    });
+
     await check('Hosted surface denies 403 JOB_TRIALS_HOSTED_DENIED strictly BEFORE parseBody (even on invalid JSON)', async () => {
       let parseCalled = false;
       const svc = new JobTrialsService({ stateFile: join(tmp, 'hosted-check.json') });

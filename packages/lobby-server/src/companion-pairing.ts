@@ -63,6 +63,7 @@ export type CompanionCoSignResult =
         | 'VOICE_CANNOT_SIGN'
         | 'REMOTE_EXECUTION_DISABLED'
         | 'ROLE_CANNOT_SIGN'
+        | 'REQUEST_ID_MISMATCH'
         | 'TERMS_DIGEST_MISMATCH'
         | 'COMPANION_DECISION_ALREADY_COMPLETED'
         | 'INVALID_DECISION_RECEIPT';
@@ -269,16 +270,10 @@ export class CompanionPairingManager {
       };
     }
 
-    const decisionKey = `${req.requestId}:${req.decisionReceipt.payload_digest}`;
-    if (this.completedDecisionDigests.has(decisionKey)) {
-      return {
-        ok: false,
-        status: 409,
-        code: 'COMPANION_DECISION_ALREADY_COMPLETED',
-        error: 'This companion decision receipt has already been completed and cannot be replayed.',
-      };
+    if (!req.requestId || req.decisionReceipt.payload.request_id !== req.requestId) {
+      return { ok: false, status: 409, code: 'REQUEST_ID_MISMATCH', error: 'Decision does not match this approval.' };
     }
-
+    const decisionKey = JSON.stringify([req.requestId, req.expectedTermsDigest, req.decisionReceipt.payload.decided_by]);
     const receiptCheck = await verifyDecisionReceipt(req.decisionReceipt);
     if (!receiptCheck.valid) {
       return {
@@ -286,6 +281,20 @@ export class CompanionPairingManager {
         status: 403,
         code: 'INVALID_DECISION_RECEIPT',
         error: `DecisionReceipt signature invalid: ${receiptCheck.reason || 'verification failed'}`,
+      };
+    }
+
+    // A revoke or a competing confirmation may have completed during verification.
+    // Consume once per signer so different quorum members can still confirm.
+    if (this.sessions.get(req.sessionToken) !== session) {
+      return { ok: false, status: 401, code: 'INVALID_COMPANION_SESSION', error: 'Companion session was revoked.' };
+    }
+    if (this.completedDecisionDigests.has(decisionKey)) {
+      return {
+        ok: false,
+        status: 409,
+        code: 'COMPANION_DECISION_ALREADY_COMPLETED',
+        error: 'This companion decision receipt has already been completed and cannot be replayed.',
       };
     }
 

@@ -18,8 +18,9 @@
  */
 
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, unlinkSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { loadVerifiedForgeDataset } from './dataset-store.js';
 import { ForgeError } from './forge-errors.js';
 import { atomicWriteFile, canonicalJson, sha256Hex, workspacesEqual } from './forge-paths.js';
 
@@ -98,7 +99,8 @@ export interface CreateLearningBatchInput {
   recipe: string;
   eligibleDelta: number;
   excludedCount?: number;
-  highWaterMark?: string;
+  /** Only a verified committed dataset may advance the cursor. */
+  datasetId?: string;
   expectedPolicyRevision?: number;
   onBattery?: boolean;
   interactiveActive?: boolean;
@@ -163,17 +165,37 @@ export class ForgeLearningSchedulerStore {
     }
     try {
       const parsed = JSON.parse(readFileSync(this.statePath, 'utf8')) as Partial<SchedulerState>;
-      if (parsed.schema !== FORGE_LEARNING_SCHEDULER_SCHEMA || !parsed.policies || !Array.isArray(parsed.batches)) {
-        return { schema: FORGE_LEARNING_SCHEDULER_SCHEMA, policies: {}, batches: [], highWaterMarks: {} };
+      const dictionary = (v: unknown) => v !== null && typeof v === 'object' && !Array.isArray(v);
+      if (parsed.schema !== FORGE_LEARNING_SCHEDULER_SCHEMA || !parsed.policies || !dictionary(parsed.policies) ||
+          !Array.isArray(parsed.batches) || !dictionary(parsed.highWaterMarks) ||
+          !Object.values(parsed.policies).every(p => VALID_MODES.has(p.mode) && Number.isSafeInteger(p.revision)) ||
+          !parsed.batches.every(b => typeof b.batchId === 'string' && typeof b.workspaceDir === 'string' &&
+            typeof b.intentHash === 'string' && typeof b.idempotencyKey === 'string')) {
+        throw new Error('Invalid scheduler state');
       }
-      return {
-        schema: FORGE_LEARNING_SCHEDULER_SCHEMA,
-        policies: parsed.policies,
-        batches: parsed.batches,
-        highWaterMarks: parsed.highWaterMarks ?? {},
-      };
+      return parsed as SchedulerState;
     } catch {
-      return { schema: FORGE_LEARNING_SCHEDULER_SCHEMA, policies: {}, batches: [], highWaterMarks: {} };
+      throw new ForgeError('FORGE_SCHEDULER_STATE_INVALID', 'Learning state is unreadable. Restore it before retrying.', 503);
+    }
+  }
+
+  /** Hold the file claim across reload, revision/intent checks and atomic replacement. */
+  private mutate<T>(fn: () => T): T {
+    mkdirSync(dirname(this.statePath), { recursive: true, mode: 0o700 });
+    const lock = this.statePath + '.lock';
+    let fd: number;
+    try {
+      fd = openSync(lock, 'wx', 0o600);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+      throw new ForgeError('FORGE_SCHEDULER_BUSY', 'Learning state is locked. Retry after the current update.', 409);
+    }
+    try {
+      this.state = this.load();
+      return fn();
+    } finally {
+      closeSync(fd);
+      unlinkSync(lock);
     }
   }
 
@@ -183,16 +205,26 @@ export class ForgeLearningSchedulerStore {
   }
 
   getPolicy(workspaceDir: string): ForgeLearningPolicy {
+    this.state = this.load();
     const key = normalizeWsKey(workspaceDir);
     const stored = this.state.policies[key];
     return structuredClone(stored ?? defaultPolicy(workspaceDir));
   }
 
   getHighWaterMark(workspaceDir: string): string | null {
+    this.state = this.load();
     return this.state.highWaterMarks[normalizeWsKey(workspaceDir)] ?? null;
   }
 
   putPolicy(
+    workspaceDir: string,
+    update: ForgeLearningPolicyUpdate,
+    expectedRevision: number,
+  ): ForgeLearningPolicy {
+    return this.mutate(() => this.putPolicyLocked(workspaceDir, update, expectedRevision));
+  }
+
+  private putPolicyLocked(
     workspaceDir: string,
     update: ForgeLearningPolicyUpdate,
     expectedRevision: number,
@@ -225,12 +257,24 @@ export class ForgeLearningSchedulerStore {
       maxDailyRuns: clampInt(update.maxDailyRuns, current.maxDailyRuns, 1, 100, 'maxDailyRuns'),
       updatedAt: new Date().toISOString(),
     };
+    for (const batch of this.state.batches) {
+      if (workspacesEqual(batch.workspaceDir, workspaceDir) && !batch.workerLaunched &&
+          ['pending', 'preparing', 'awaiting_review'].includes(batch.stage)) {
+        batch.stage = 'stopped';
+        batch.stopReason = 'policy_changed';
+        batch.updatedAt = next.updatedAt;
+      }
+    }
     this.state.policies[key] = next;
     this.persist();
     return structuredClone(next);
   }
 
   createOrGetBatch(input: CreateLearningBatchInput): { batch: ForgeLearningBatch; deduplicated: boolean } {
+    return this.mutate(() => this.createOrGetBatchLocked(input));
+  }
+
+  private createOrGetBatchLocked(input: CreateLearningBatchInput): { batch: ForgeLearningBatch; deduplicated: boolean } {
     const idempotencyKey = typeof input.idempotencyKey === 'string' ? input.idempotencyKey.trim() : '';
     if (!idempotencyKey || idempotencyKey.length > 160) {
       throw new ForgeError('FORGE_INVALID_REQUEST', 'idempotencyKey is required (max 160 chars).', 400);
@@ -285,15 +329,14 @@ export class ForgeLearningSchedulerStore {
       return { batch: structuredClone(existingByIdem), deduplicated: true };
     }
 
-    const claimKey = sha256Hex(`${key}|${snapshotDigest}|${baseModel}|${recipe}|${policy.revision}`);
-    const existingByClaim = this.state.batches.find((b) => b.claimKey === claimKey);
+    const claimKey = intentHash;
+    const existingByClaim = this.state.batches.find((b) => b.intentHash === intentHash && workspacesEqual(b.workspaceDir, ws));
     if (existingByClaim) {
       return { batch: structuredClone(existingByClaim), deduplicated: true };
     }
 
     // Evaluate safety / resource guards before creating or launching anything.
     let stage: ForgeLearningBatchStage;
-    let workerLaunched = false;
     let stopReason: string | undefined;
 
     if (input.grantActive === false) {
@@ -313,15 +356,25 @@ export class ForgeLearningSchedulerStore {
       stopReason = 'below_min_eligible_examples';
     } else if (policy.mode === 'review_only') {
       stage = 'awaiting_review';
-      workerLaunched = false;
     } else if (policy.mode === 'scheduled_prepare') {
       stage = 'preparing';
-      workerLaunched = false;
     } else {
       stage = 'pending';
-      workerLaunched = true;
     }
 
+    // An API request alone is not a manifest commit. Verify the stored, workspace-bound
+    // training split before accepting its digest as the cursor. Never trust a client cursor.
+    let committed: string | undefined;
+    if (input.datasetId && stage !== 'stopped') {
+      const verified = loadVerifiedForgeDataset({
+        workspaceDir: ws, datasetId: input.datasetId, manifestDigest: snapshotDigest,
+        split: 'train', purpose: 'local-training',
+      });
+      if (verified.rows.length < input.eligibleDelta || verified.rows.length === 0) {
+        throw new ForgeError('FORGE_INVALID_REQUEST', 'Eligible delta exceeds the verified training rows.', 409);
+      }
+      committed = verified.manifest.manifestDigest;
+    }
     const now = new Date().toISOString();
     const batch: ForgeLearningBatch = {
       batchId: `lb_${randomBytes(8).toString('hex')}`,
@@ -337,22 +390,24 @@ export class ForgeLearningSchedulerStore {
       recipe,
       eligibleDelta: input.eligibleDelta,
       excludedCount: Math.max(0, input.excludedCount ?? 0),
-      workerLaunched,
+      workerLaunched: false,
       ...(stopReason ? { stopReason } : {}),
-      ...(stage !== 'stopped' && input.highWaterMark ? { highWaterMark: input.highWaterMark } : {}),
+      ...(committed ? { highWaterMark: committed } : {}),
       createdAt: now,
       updatedAt: now,
     };
     this.state.batches.unshift(batch);
     // Advance high-water mark ONLY when the manifest/batch was committed (never on stopped batches).
-    if (stage !== 'stopped' && input.highWaterMark) {
-      this.state.highWaterMarks[key] = input.highWaterMark;
-    }
+    if (committed) this.state.highWaterMarks[key] = committed;
     this.persist();
     return { batch: structuredClone(batch), deduplicated: false };
   }
 
   stopBatch(workspaceDir: string, batchId: string, reason = 'owner_paused'): ForgeLearningBatch {
+    return this.mutate(() => this.stopBatchLocked(workspaceDir, batchId, reason));
+  }
+
+  private stopBatchLocked(workspaceDir: string, batchId: string, reason = 'owner_paused'): ForgeLearningBatch {
     const ws = resolve(workspaceDir);
     const batch = this.state.batches.find((b) => b.batchId === batchId && workspacesEqual(b.workspaceDir, ws));
     if (!batch) {
@@ -367,6 +422,10 @@ export class ForgeLearningSchedulerStore {
   }
 
   rejectBatch(workspaceDir: string, batchId: string, reason = 'candidate_rejected'): ForgeLearningBatch {
+    return this.mutate(() => this.rejectBatchLocked(workspaceDir, batchId, reason));
+  }
+
+  private rejectBatchLocked(workspaceDir: string, batchId: string, reason = 'candidate_rejected'): ForgeLearningBatch {
     const ws = resolve(workspaceDir);
     const batch = this.state.batches.find((b) => b.batchId === batchId && workspacesEqual(b.workspaceDir, ws));
     if (!batch) {
@@ -381,6 +440,7 @@ export class ForgeLearningSchedulerStore {
   }
 
   listBatches(workspaceDir: string): ForgeLearningBatch[] {
+    this.state = this.load();
     const ws = resolve(workspaceDir);
     return this.state.batches
       .filter((b) => workspacesEqual(b.workspaceDir, ws))

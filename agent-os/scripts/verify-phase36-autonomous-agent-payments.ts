@@ -4358,6 +4358,20 @@ async function main(): Promise<void> {
         assert.equal(oversizedJson.ok, false);
         assert.equal(oversizedJson.code, 'PAYLOAD_TOO_LARGE');
 
+        const chunked = await fetch('http://127.0.0.1:' + d5Lobby.port + '/api/v1/spend-control/orders/reserve', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          duplex: 'half',
+          body: new ReadableStream<Uint8Array>({
+            start(controller) {
+              for (let n = 0; n < 18; n++) controller.enqueue(new Uint8Array(65536));
+              controller.close();
+            },
+          }),
+        } as RequestInit & { duplex: 'half' });
+        assert.equal(chunked.status, 413);
+        assert.equal((await chunked.json() as { code?: string }).code, 'PAYLOAD_TOO_LARGE');
+
         // Reserve dedicated order
         const dedResvRes = await fetch(`http://127.0.0.1:${d5Lobby.port}/api/v1/spend-control/orders/reserve`, {
           method: 'POST',

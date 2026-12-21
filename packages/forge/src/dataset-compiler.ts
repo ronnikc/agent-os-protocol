@@ -420,11 +420,14 @@ export function compileForgeDataset(input: CompileForgeDatasetInput): CompiledFo
   const candidates: Candidate[] = [];
   const filterCounts: Record<string, number> = {};
   const rejectedSamples = new Map<string, string[]>();
+  const rejectedId = (id: string) => 'source-' + sha256Hex(id).slice(0, 16);
   const bumpFilter = (reason: string, sampleSourceId?: string): void => {
     filterCounts[reason] = (filterCounts[reason] ?? 0) + 1;
     if (sampleSourceId) {
       const list = rejectedSamples.get(reason) ?? [];
-      if (list.length < 5 && !list.includes(sampleSourceId)) list.push(sampleSourceId);
+      // Even a redacted source name can contain part of a blind answer.
+      const opaque = rejectedId(sampleSourceId);
+      if (list.length < 5 && !list.includes(opaque)) list.push(opaque);
       rejectedSamples.set(reason, list);
     }
   };
@@ -432,6 +435,9 @@ export function compileForgeDataset(input: CompileForgeDatasetInput): CompiledFo
   const frozenIssues = new Set((evalRules?.frozenIssueIds ?? []).map((s) => s.trim().toLowerCase()).filter(Boolean));
   const frozenFamilies = new Set((evalRules?.frozenSourceFamilies ?? []).map((s) => s.trim().toLowerCase()).filter(Boolean));
   const cutoffMs = evalRules?.cutoffIso ? Date.parse(evalRules.cutoffIso) : Number.NaN;
+  if (evalRules?.cutoffIso !== undefined && !Number.isFinite(cutoffMs)) {
+    throw invalidInput('Invalid evaluation cutoff.');
+  }
   const heldOutAnswers = (evalRules?.heldOutAnswers ?? []).map((a) => a.trim().toLowerCase()).filter((a) => a.length > 0);
   const checkFrozenTrainExclusion = (
     item: { issueId?: string; createdAt?: string; sourceFamily?: string; isSolution?: boolean; isTeacherRewrite?: boolean },
@@ -458,13 +464,13 @@ export function compileForgeDataset(input: CompileForgeDatasetInput): CompiledFo
     }
     if (Number.isFinite(cutoffMs) && item.createdAt) {
       const t = Date.parse(item.createdAt);
-      if (Number.isFinite(t) && t >= cutoffMs) {
+      if (!Number.isFinite(t) || t >= cutoffMs) {
         bumpFilter('after_eval_cutoff', safeSourceId);
         return true;
       }
     }
     if (heldOutAnswers.length > 0) {
-      const combined = rawTexts.join('\n').toLowerCase();
+      const combined = [safeSourceId, ...rawTexts].join('\n').toLowerCase();
       if (heldOutAnswers.some((ans) => combined.includes(ans))) {
         // Never echo the held-out answer string into diagnostics or manifest.
         bumpFilter('held_out_answer_excluded', safeSourceId);
@@ -669,7 +675,7 @@ export function compileForgeDataset(input: CompileForgeDatasetInput): CompiledFo
       }
       const title = scrub(titleRaw);
       if (checkFrozenTrainExclusion(doc, split ?? deterministicSplit(`doc:${sourceIdRaw}`), sourceId.text, [titleRaw, rawContent, text])) {
-        skipped.push({ sourceId: sourceId.text, reason: 'frozen_eval_excluded' });
+        skipped.push({ sourceId: rejectedId(sourceId.text), reason: 'frozen_eval_excluded' });
         continue;
       }
       const sections = splitTextSections(text, maxChunkChars);
@@ -701,7 +707,7 @@ export function compileForgeDataset(input: CompileForgeDatasetInput): CompiledFo
     const p = scrub(promptRaw);
     const chosen = scrub(chosenRaw);
     if (checkFrozenTrainExclusion(pair, split, sourceId.text, [promptRaw, chosenRaw, ...(rejectedRaw ? [rejectedRaw] : [])])) {
-      skipped.push({ sourceId: sourceId.text, reason: 'frozen_eval_excluded' });
+      skipped.push({ sourceId: rejectedId(sourceId.text), reason: 'frozen_eval_excluded' });
       continue;
     }
     const meta = {
@@ -761,7 +767,7 @@ export function compileForgeDataset(input: CompileForgeDatasetInput): CompiledFo
       const sourceId = scrub(sourceIdRaw);
       const p = scrub(promptRaw);
       if (checkFrozenTrainExclusion(item, split, sourceId.text, [promptRaw, ...(item.referenceCompletion ? [item.referenceCompletion] : [])])) {
-        skipped.push({ sourceId: sourceId.text, reason: 'frozen_eval_excluded' });
+        skipped.push({ sourceId: rejectedId(sourceId.text), reason: 'frozen_eval_excluded' });
         continue;
       }
       const rawAssertions = item.expectedAssertions.map((a, k) => requireString(a, `grpoItems[${i}].expectedAssertions[${k}]`, 64 * 1024, true));

@@ -33,9 +33,7 @@ export interface HardwareMatrixRow {
 }
 
 export function matrixRowKey(row: Pick<HardwareMatrixRow, 'device' | 'os' | 'driver' | 'backend' | 'recipe'>): string {
-  return [row.device, row.os, row.driver, row.backend, row.recipe]
-    .map((s) => s.trim().toLowerCase())
-    .join('|');
+  return JSON.stringify([row.device, row.os, row.driver, row.backend, row.recipe].map(s => s.trim().toLowerCase()));
 }
 
 /**
@@ -52,6 +50,12 @@ export function assertNoCrossDeviceExtrapolation(
       `Source row '${matrixRowKey(measuredRow)}' is '${measuredRow.status}', not 'measured'.`,
       409,
     );
+  }
+  if (![measuredRow.device, measuredRow.os, measuredRow.driver, measuredRow.backend, measuredRow.recipe].every(s => s?.trim()) ||
+      !Number.isSafeInteger(measuredRow.measuredSteps) || measuredRow.measuredSteps < 1 ||
+      measuredRow.checkpointReloadOk !== true || measuredRow.oomRecoveryOk !== true ||
+      !/^(?!0+$)[a-f0-9]{64}$/i.test(measuredRow.dependencyLockDigest ?? '')) {
+    throw new ForgeError(FORGE_CROSS_DEVICE_EXTRAPOLATION_CODE, 'Incomplete hardware qualification evidence.', 409);
   }
   const sourceKey = matrixRowKey(measuredRow);
   const targetKey = matrixRowKey(target);
@@ -129,7 +133,12 @@ export function evaluateIndependentCompletionReward(
       reason: 'malformed_certificate',
     };
   }
-  if (!input.checksPassed) {
+  if (input.checksPassed === true && ![input.proofRef, input.completionId, input.checkerId, input.checkerVersion]
+      .every(s => typeof s === 'string' && s.trim())) {
+    return { completionId: input.completionId, checkerId: input.checkerId, checkerVersion: input.checkerVersion,
+      status: 'blocked', passed: false, reward: 0, proofRef: null, reason: 'missing_verification_evidence' };
+  }
+  if (input.checksPassed !== true) {
     return {
       completionId: input.completionId,
       checkerId: input.checkerId,

@@ -692,7 +692,7 @@ export class ForgeService {
       recipe: requireString(body.recipe, 'recipe', 64),
       eligibleDelta: finiteNumber(body.eligibleDelta, 'eligibleDelta', 0, 1_000_000, true),
       ...(body.excludedCount !== undefined ? { excludedCount: finiteNumber(body.excludedCount, 'excludedCount', 0, 1_000_000, true) } : {}),
-      ...(typeof body.highWaterMark === 'string' && body.highWaterMark.trim() ? { highWaterMark: body.highWaterMark.trim() } : {}),
+      ...(body.datasetId !== undefined ? { datasetId: requireString(body.datasetId, 'datasetId', 128) } : {}),
       ...(body.expectedPolicyRevision !== undefined
         ? { expectedPolicyRevision: finiteNumber(body.expectedPolicyRevision, 'expectedPolicyRevision', 0, 1_000_000, true) }
         : {}),
@@ -1406,8 +1406,8 @@ export class ForgeService {
     if (resolve(prior.workspaceDir) !== resolve(workspaceDir)) {
       throw new ForgeError(FORGE_RUN_NOT_FOUND_CODE, `Run '${runId}' not found in the active workspace.`, 404);
     }
-    if (prior.status === 'queued' || prior.status === 'running' || prior.status === 'cancelling') {
-      throw new ForgeError(FORGE_RESUME_SNAPSHOT_MISMATCH_CODE, `Run '${runId}' is still active (${prior.status}). Cancel it first before resuming.`, 409);
+    if (!['cancelled', 'failed', 'interrupted', 'memory_exhausted'].includes(prior.status)) {
+      throw new ForgeError(FORGE_RESUME_SNAPSHOT_MISMATCH_CODE, `Run '${runId}' cannot restart from status ${prior.status}.`, 409);
     }
     const datasetId = optionalString(body.datasetId, 'datasetId', 128) ?? prior.datasetId;
     const manifestDigest = optionalString(body.manifestDigest, 'manifestDigest', 64) ?? prior.manifestDigest;
@@ -1439,12 +1439,13 @@ export class ForgeService {
         403,
       );
     }
-    if (isRecord(body.hyperparams) && body.hyperparams.method !== undefined && body.hyperparams.method !== prior.hyperparams.method) {
-      throw new ForgeError(
-        FORGE_RESUME_SNAPSHOT_MISMATCH_CODE,
-        `Cannot change training method on resume (${prior.hyperparams.method} -> ${String(body.hyperparams.method)}).`,
-        409,
-      );
+    const overrides = body.hyperparams;
+    if ((body.backend !== undefined && body.backend !== prior.backend) ||
+        (body.recipe !== undefined && body.recipe !== trainingRecipeFor(prior.hyperparams.method)) ||
+        body.checkpointPath !== undefined ||
+        (overrides !== undefined && (!isRecord(overrides) || Object.entries(overrides).some(([k, value]) =>
+          !Object.hasOwn(prior.hyperparams, k) || value !== prior.hyperparams[k as keyof typeof prior.hyperparams])))) {
+      throw new ForgeError(FORGE_RESUME_SNAPSHOT_MISMATCH_CODE, 'Training configuration must match the original run.', 409);
     }
     const hardware = await this.hardware();
     const resumed = this.supervisor.startRun({
@@ -1458,10 +1459,9 @@ export class ForgeService {
       permissionStore: this.permissionStore,
       grantId,
       resumedFromRunId: prior.runId,
-      ...(prior.checkpointPath ? { checkpointPath: prior.checkpointPath } : {}),
       ...(this.options.trainingWorkerRunner ? { runner: this.options.trainingWorkerRunner } : {}),
     });
-    this.emit('forge:training_resumed', { runId: resumed.runId, resumedFromRunId: prior.runId, checkpointPath: prior.checkpointPath ?? null });
+    this.emit('forge:training_resumed', { runId: resumed.runId, resumedFromRunId: prior.runId, restartMode: 'from_start' });
     return resumed;
   }
 

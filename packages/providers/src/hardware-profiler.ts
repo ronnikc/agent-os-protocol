@@ -39,6 +39,7 @@
  * Also enforces strict loopback-only `http://` endpoints for local model runtimes.
  */
 
+import { createHash, type Hash } from 'node:crypto';
 import { closeSync, openSync, readdirSync, readSync, statSync } from 'node:fs';
 import os from 'node:os';
 import { join } from 'node:path';
@@ -48,6 +49,23 @@ import {
   LOCAL_MODEL_MEMORY_EXCEEDED_CODE,
   LocalModelGuardError,
 } from './local-model-service-manager.js';
+
+/** Bound peak memory even when weights exceed the Node single-buffer limit. */
+export function updateModelFileHash(hash: Hash, path: string): Hash {
+  const buffer = Buffer.allocUnsafe(1024 * 1024);
+  const fd = openSync(path, 'r');
+  try {
+    let n: number;
+    while ((n = readSync(fd, buffer, 0, buffer.length, null)) > 0) hash.update(buffer.subarray(0, n));
+    return hash;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+export function modelFileSha256(path: string): string {
+  return updateModelFileHash(createHash('sha256'), path).digest('hex');
+}
 
 /** Refusal code for memory plans with invalid inputs (unknown quant, non-finite or ≤ 0 values). */
 export const LOCAL_MODEL_PLAN_INVALID_CODE = 'LOCAL_MODEL_PLAN_INVALID' as const;

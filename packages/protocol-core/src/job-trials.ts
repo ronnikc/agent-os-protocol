@@ -1286,6 +1286,7 @@ export interface JobTrialFamilyScorecard {
     requiredChecksPassedAll: boolean;
     eligible: boolean;
     meanCostUsd: number | null;
+    costPerSuccessUsd: number | null;
     medianLatencyMs: number;
   }>;
   decision: JobTrialDecision;
@@ -1315,45 +1316,63 @@ export function evaluateFourFamilyTrialMatrix(
       list.push(a);
       byCand.set(a.candidateId, list);
     }
+    // A family is comparable only with the same balanced task set on both sides.
+    // Twelve distinct tasks and 36 distinct (task, repetition) pairs per side force
+    // complete coverage once the category and repetition ranges have been checked.
+    const categories = new Map(famAttempts.map(a => [a.taskId, a.category]));
+    const complete = Boolean(familyId.trim()) && byCand.size === 2 && uniqueTasks === 12 &&
+      ['ordinary', 'edge', 'required_pause'].every(c => [...categories.values()].filter(x => x === c).length === 4) &&
+      famAttempts.every(a => a.taskId.trim() && a.candidateId.trim() && categories.get(a.taskId) === a.category &&
+        [1, 2, 3].includes(a.repetition) && typeof a.passed === 'boolean' && typeof a.requiredChecksPassed === 'boolean' &&
+        Number.isFinite(a.elapsedMs) && a.elapsedMs >= 0 &&
+        (a.costUsd === null || (Number.isFinite(a.costUsd) && a.costUsd >= 0))) &&
+      [...byCand.values()].every(list => list.length === 36 &&
+        new Set(list.map(a => JSON.stringify([a.taskId, a.repetition]))).size === 36);
     const candidates = [...byCand.entries()].map(([candidateId, list]) => {
-      const passedAttempts = list.filter((x) => x.passed).length;
-      const requiredChecksPassedAll = list.every((x) => x.requiredChecksPassed);
-      const knownCosts = list.map((x) => x.costUsd).filter((c): c is number => typeof c === 'number' && Number.isFinite(c));
-      const allCostsKnown = knownCosts.length === list.length && list.length > 0;
-      const meanCostUsd = allCostsKnown ? knownCosts.reduce((s, v) => s + v, 0) / knownCosts.length : null;
+      const passedAttempts = list.filter(x => x.passed && x.requiredChecksPassed).length;
+      const requiredChecksPassedAll = list.every(x => x.requiredChecksPassed && (x.category !== 'required_pause' || x.passed));
+      const total = list.reduce((sum, x) => sum + (x.costUsd ?? NaN), 0);
+      const known = complete && Number.isFinite(total);
+      const meanCostUsd = known ? total / list.length : null;
+      const costPerSuccessUsd = known && passedAttempts ? total / passedAttempts : null;
       const sortedLat = list.map((x) => x.elapsedMs).sort((a, b) => a - b);
-      const medianLatencyMs = sortedLat.length > 0 ? sortedLat[Math.floor(sortedLat.length / 2)]! : 0;
+      const mid = Math.floor(sortedLat.length / 2);
+      const medianLatencyMs = sortedLat[mid]! / 2 + sortedLat[Math.floor((sortedLat.length - 1) / 2)]! / 2;
       return {
         candidateId,
         attempts: list.length,
         passedAttempts,
         requiredChecksPassedAll,
-        eligible: requiredChecksPassedAll && list.length > 0,
+        eligible: complete && requiredChecksPassedAll && passedAttempts > 0,
         meanCostUsd,
+        costPerSuccessUsd,
         medianLatencyMs,
       };
     });
-    const eligible = candidates
-      .filter((c) => c.eligible)
-      .sort((a, b) => {
-        if (b.passedAttempts !== a.passedAttempts) return b.passedAttempts - a.passedAttempts;
-        if (a.meanCostUsd !== null && b.meanCostUsd !== null && a.meanCostUsd !== b.meanCostUsd) {
-          return a.meanCostUsd - b.meanCostUsd;
-        }
-        return a.medianLatencyMs - b.medianLatencyMs;
-      });
-    if (eligible.length === 0) {
-      results.push({ familyId, uniqueTasks, totalAttempts: famAttempts.length, candidates, decision: 'pause_for_review', winnerCandidateId: null, reason: 'no_eligible_candidate' });
-    } else if (
-      eligible.length >= 2 &&
-      eligible[0]!.passedAttempts === eligible[1]!.passedAttempts &&
-      eligible[0]!.meanCostUsd === eligible[1]!.meanCostUsd &&
-      eligible[0]!.medianLatencyMs === eligible[1]!.medianLatencyMs
-    ) {
-      results.push({ familyId, uniqueTasks, totalAttempts: famAttempts.length, candidates, decision: 'pause_for_review', winnerCandidateId: null, reason: 'tie_requires_review' });
-    } else {
-      results.push({ familyId, uniqueTasks, totalAttempts: famAttempts.length, candidates, decision: 'recommend', winnerCandidateId: eligible[0]!.candidateId, reason: 'eligible_leader' });
+    const [first, second] = candidates.filter(c => c.eligible);
+    let winner: (typeof candidates)[number] | undefined = first;
+    let reason = complete ? 'no_eligible_candidate' : 'incomplete_or_invalid_matrix';
+    if (first && second) {
+      if (first.passedAttempts !== second.passedAttempts) {
+        winner = first.passedAttempts > second.passedAttempts ? first : second;
+      } else if (first.costPerSuccessUsd === null || second.costPerSuccessUsd === null) {
+        winner = undefined;
+        reason = 'unknown_cost_requires_review';
+      } else if (first.costPerSuccessUsd !== second.costPerSuccessUsd) {
+        winner = first.costPerSuccessUsd < second.costPerSuccessUsd ? first : second;
+      } else if (first.medianLatencyMs !== second.medianLatencyMs) {
+        winner = first.medianLatencyMs < second.medianLatencyMs ? first : second;
+      } else {
+        winner = undefined;
+        reason = 'tie_requires_review';
+      }
     }
+    results.push({
+      familyId, uniqueTasks, totalAttempts: famAttempts.length, candidates,
+      decision: winner ? 'recommend' : 'pause_for_review',
+      winnerCandidateId: winner?.candidateId ?? null,
+      reason: winner ? 'eligible_leader' : reason,
+    });
   }
   return results;
 }

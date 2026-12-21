@@ -162,12 +162,18 @@ async function run(): Promise<void> {
   }
 
   // Authentic ES256 Passkey co-sign succeeds & completes 2-of-2 M-of-N quorum!
-  const coSignOk = await manager.verifyCoSignSubmission({
+  const submission = {
     sessionToken: claimed.session.sessionToken,
     requestId: 'req_mobile_16e',
     expectedTermsDigest: termsDigest,
     decisionReceipt: phoneReceipt,
-  });
+  };
+  const mismatch = await manager.verifyCoSignSubmission({ ...submission, requestId: 'different_request' });
+  assert.ok(!mismatch.ok && mismatch.code === 'REQUEST_ID_MISMATCH');
+  const [coSignOk, concurrent] = await Promise.all([
+    manager.verifyCoSignSubmission(submission), manager.verifyCoSignSubmission(submission),
+  ]);
+  assert.ok(!concurrent.ok && concurrent.code === 'COMPANION_DECISION_ALREADY_COMPLETED');
   assert.equal(coSignOk.ok, true);
 
   // Sprint 37.6.10-4: replay of completed decision refused (409); revoked session blocked (401)
@@ -182,7 +188,10 @@ async function run(): Promise<void> {
     assert.equal(replayBlocked.status, 409);
     assert.equal(replayBlocked.code, 'COMPANION_DECISION_ALREADY_COMPLETED');
   }
+  const duringRevoke = manager.verifyCoSignSubmission(submission);
   assert.equal(manager.revokeSession(claimed.session.sessionToken), true);
+  const revoked = await duringRevoke;
+  assert.ok(!revoked.ok && revoked.code === 'INVALID_COMPANION_SESSION');
   assert.equal(manager.getSession(claimed.session.sessionToken), undefined);
   const afterRevoke = await manager.verifyCoSignSubmission({
     sessionToken: claimed.session.sessionToken,

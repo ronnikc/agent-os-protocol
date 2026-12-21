@@ -66,6 +66,24 @@ interface LocalModelEntry {
   importedAt: string;
 }
 
+interface NotebookExport {
+  filename: string;
+  sha256: string;
+  downloadPath: string;
+  rowCount: number;
+  packageManifest: {
+    packageId: string;
+    destination: string;
+    baseModel: string;
+    baseRevision: string;
+    tokenizerRevision: string;
+    recipe: string;
+    seed: number;
+    approvedEnvLock: string;
+    expectedOutputPaths: string[];
+  };
+}
+
 interface CuratedModelEntry {
   catalogId: string;
   displayName: string;
@@ -407,7 +425,11 @@ export function ForgeStudio({
   const [nbMode, setNbMode] = useState<'synthetic' | 'dataset'>('synthetic');
   const [nbDatasetId, setNbDatasetId] = useState('');
   const [nbGrantId, setNbGrantId] = useState('');
-  const [nbDownload, setNbDownload] = useState<{ href: string; filename: string; sha256: string } | null>(null);
+  const [nbDownload, setNbDownload] = useState<(NotebookExport & { datasetId?: string; manifestDigest?: string }) | null>(null);
+  const [adapterDir, setAdapterDir] = useState('');
+  const [nbRevision, setNbRevision] = useState('');
+  const [nbTokenizer, setNbTokenizer] = useState('');
+  const [nbSeed, setNbSeed] = useState('42');
 
   // Tune / quantize
   const [tuneModel, setTuneModel] = useState('Qwen/Qwen3-8B');
@@ -760,18 +782,34 @@ export function ForgeStudio({
     act(async () => {
       const ds = nbMode === 'dataset' ? datasetById(nbDatasetId) : undefined;
       if (nbMode === 'dataset' && (!ds || !nbGrantId)) throw new Error('Select a dataset and its notebook-export grant.');
-      const result = await post<{ filename: string; sha256: string; downloadPath: string; rowCount: number }>(
+      const result = await post<NotebookExport>(
         '/api/forge/notebook',
         {
           target: nbTarget,
+          seed: Number(nbSeed),
+          baseRevision: nbRevision.trim() || 'main',
+          tokenizerRevision: nbTokenizer.trim() || nbRevision.trim() || 'main',
           recipe: nbRecipe,
           baseModel: nbModel,
           mode: nbMode,
           ...(ds ? { datasetId: ds.datasetId, manifestDigest: ds.manifestDigest, grantId: nbGrantId } : {}),
         },
       );
-      setNbDownload({ href: result.downloadPath, filename: result.filename, sha256: result.sha256 });
+      setAdapterDir('');
+      setNbDownload({ ...result, datasetId: ds?.datasetId, manifestDigest: ds?.manifestDigest });
       return `Notebook ${result.filename} ready (${result.rowCount} embedded rows).`;
+    });
+
+  const importAdapter = () =>
+    act(async () => {
+      if (!nbDownload?.datasetId || !adapterDir.trim()) throw new Error('Select a dataset notebook and the returned adapter folder.');
+      const { candidate } = await post<{ candidate: { runId: string } }>('/api/forge/imports', {
+        adapterDir: adapterDir.trim(), datasetId: nbDownload.datasetId, manifestDigest: nbDownload.manifestDigest,
+        baseModel: nbDownload.packageManifest.baseModel,
+        notebookExport: { filename: nbDownload.filename, sha256: nbDownload.sha256 },
+      });
+      await loadAll();
+      return 'Imported candidate ' + candidate.runId + '. Requalify locally before evaluating or promoting it.';
     });
 
   // ----- tune / quantize ------------------------------------------------------------------------
@@ -868,7 +906,7 @@ export function ForgeStudio({
       setRunPage(1);
       await loadAll();
       watchRun(resumed.runId);
-      return `Resumed ${run.runId} as ${resumed.runId}.`;
+      return `Restarted from the beginning ${run.runId} as ${resumed.runId}.`;
     });
 
   const mergeRun = (run: TrainRun) =>
@@ -1172,7 +1210,7 @@ export function ForgeStudio({
               if (!entry) return null;
               return (
                 <div className="wb-muted space-y-1 text-[11px]">
-                  <div>Source: {entry.source} · Format: {entry.format.toUpperCase()} · Size: {Math.round(entry.sizeBytes / (1024 * 1024))} MB</div>
+                  <div>Source: {entry.source} · License: {entry.license} · Format: {entry.format.toUpperCase()} · Size: {Math.round(entry.sizeBytes / (1024 * 1024))} MB</div>
                   <div className="break-all">SHA-256: <code>{entry.expectedSha256}</code></div>
                 </div>
               );
@@ -1578,22 +1616,47 @@ export function ForgeStudio({
             </>
           )}
         </div>
-        <p className="wb-muted mt-2 rounded border px-3 py-2 text-[11px]" style={{ borderColor: 'var(--wb-border)' }}>
-          <strong>Package summary:</strong>{' '}
-          destination <code>{nbTarget}</code> · recipe <code>{nbRecipe}</code> · model <code>{nbModel || '—'}</code> ·{' '}
-          {nbMode === 'dataset'
-            ? `rows ${Object.values(datasetById(nbDatasetId)?.rowCounts ?? {}).reduce((a, b) => a + b, 0) || '—'}`
-            : 'synthetic sample (1–2 rows)'}{' '}
-          · seed <code>42</code> · license Apache-2.0 / MIT / BSD · holdouts stay local · external runs do not establish Windows GPU support.
-          Outputs: <code>adapter_config.json</code>, <code>adapter_model.safetensors</code>, <code>tokenizer.json</code>.
+        <div className="mt-2 grid gap-2 sm:grid-cols-3">
+          <Field label="Model revision">
+            <input className={inputClass} placeholder="main" value={nbRevision} onChange={e => setNbRevision(e.target.value)} />
+          </Field>
+          <Field label="Tokenizer revision">
+            <input className={inputClass} placeholder="Same as model" value={nbTokenizer} onChange={e => setNbTokenizer(e.target.value)} />
+          </Field>
+          <Field label="Training seed">
+            <input className={inputClass} type="number" min="0" max="2147483647" step="1" value={nbSeed} onChange={e => setNbSeed(e.target.value)} />
+          </Field>
+        </div>
+        <p className="wb-muted mt-2 text-[11px]">
+          Use commit IDs for reproducible revisions. Only training rows go into dataset notebooks.
+          Keep holdouts local. External runs cannot establish Windows GPU support.
         </p>
+        {nbDownload && (
+          <div className="wb-muted mt-2 space-y-2 break-words rounded border p-3 text-xs" style={{ borderColor: 'var(--wb-border)' }}>
+            <strong>Last generated package</strong> {nbDownload.packageManifest.packageId} · {nbDownload.packageManifest.destination}
+            {' · '}{nbDownload.packageManifest.recipe} · {nbDownload.datasetId || 'synthetic'} · {nbDownload.rowCount} rows
+            <p>{nbDownload.packageManifest.baseModel} at {nbDownload.packageManifest.baseRevision} · tokenizer {nbDownload.packageManifest.tokenizerRevision}
+              {' · '}seed {nbDownload.packageManifest.seed} · dependencies {nbDownload.packageManifest.approvedEnvLock}</p>
+            <p>Expected files include {nbDownload.packageManifest.expectedOutputPaths.join(', ')}.</p>
+            {nbDownload.datasetId && (
+              <>
+                <Field label="Returned adapter folder on this computer">
+                  <input className={inputClass} value={adapterDir} onChange={e => setAdapterDir(e.target.value)} />
+                </Field>
+                <button type="button" className="wb-btn" disabled={busy || !adapterDir.trim()} onClick={() => void importAdapter()}>
+                  Import candidate for this package
+                </button>
+              </>
+            )}
+          </div>
+        )}
         <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
           {nbDownload && (
-            <a className="wb-btn" href={nbDownload.href} download={nbDownload.filename} title={`sha256 ${nbDownload.sha256}`}>
+            <a className="wb-btn" href={nbDownload.downloadPath} download={nbDownload.filename} title={`sha256 ${nbDownload.sha256}`}>
               <Download size={13} aria-hidden="true" /> {nbDownload.filename}
             </a>
           )}
-          <button type="button" className="wb-btn wb-btn-accent" disabled={busy} onClick={() => void exportNotebook()}>
+          <button type="button" className="wb-btn wb-btn-accent" disabled={busy || !nbSeed || !Number.isInteger(Number(nbSeed)) || Number(nbSeed) < 0 || Number(nbSeed) > 2147483647} onClick={() => void exportNotebook()}>
             Generate notebook
           </button>
         </div>
@@ -1743,15 +1806,6 @@ export function ForgeStudio({
             </select>
           </Field>
         </div>
-        <p className="wb-muted mt-2 rounded border px-3 py-2 text-[11px]" style={{ borderColor: 'var(--wb-border)' }}>
-          <strong>Package summary:</strong>{' '}
-          destination <code>{nbTarget}</code> · recipe <code>{nbRecipe}</code> · model <code>{nbModel || '—'}</code> ·{' '}
-          {nbMode === 'dataset'
-            ? `rows ${Object.values(datasetById(nbDatasetId)?.rowCounts ?? {}).reduce((a, b) => a + b, 0) || '—'}`
-            : 'synthetic sample (1–2 rows)'}{' '}
-          · seed <code>42</code> · license Apache-2.0 / MIT / BSD · holdouts stay local · external runs do not establish Windows GPU support.
-          Outputs: <code>adapter_config.json</code>, <code>adapter_model.safetensors</code>, <code>tokenizer.json</code>.
-        </p>
         <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
           {qualResult && (
             <span className="text-xs" role="status">
@@ -1897,7 +1951,7 @@ export function ForgeStudio({
                         )}
                         {(run.status === 'cancelled' || run.status === 'failed' || run.status === 'interrupted' || run.status === 'memory_exhausted') && (
                           <button type="button" className="wb-btn px-2 py-0.5" disabled={busy} onClick={() => void resumeRun(run)}>
-                            Resume
+                            Restart from beginning
                           </button>
                         )}
                         {run.status === 'completed' && (
@@ -2078,8 +2132,7 @@ export function ForgeStudio({
             </label>
           </div>
           <p className="wb-muted mt-2 text-[11px]">
-            Promotion binds to the active baseline, evaluation digest, and runtime profile. Already running in-flight tasks remain
-            pinned to their starting generation; new tasks use the promoted or restored generation.
+            Promotion binds to the active baseline, evaluation digest, and runtime profile. Verify which model served each task before attributing results to this generation.
           </p>
           <div className="mt-4 flex justify-end gap-2">
             <button type="button" className="wb-btn" onClick={() => setPromoteRun(null)}>

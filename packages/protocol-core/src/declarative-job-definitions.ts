@@ -247,6 +247,21 @@ export function validateDeclarativeJobDefinition(raw: unknown): {
         errors.push({ code: 'UNSAFE_NUMBER', field: `rules[${i}].max`, message: 'max must be a finite number.', ruleId });
         continue;
       }
+      const hasField = typeof r.field === 'string' && r.field.trim();
+      const hasOutput = typeof r.outputField === 'string' && r.outputField.trim();
+      const hasSecondary = typeof r.secondaryField === 'string' && r.secondaryField.trim();
+      if ((r.required !== undefined && typeof r.required !== 'boolean') ||
+          (['unique_field', 'compatible_currency', 'sum_minor_units', 'reference_exists', 'join_match'].includes(op) && !hasField) ||
+          (['field_equals', 'range_check'].includes(op) && !hasField && !hasOutput) ||
+          (op === 'field_equals' && !['string', 'boolean', 'number'].includes(typeof r.expectedValue)) ||
+          (typeof r.expectedValue === 'number' && !Number.isFinite(r.expectedValue)) ||
+          (op === 'range_check' && ((r.min === undefined && r.max === undefined) ||
+            (typeof r.min === 'number' && typeof r.max === 'number' && r.min > r.max))) ||
+          (op === 'join_match' && !hasSecondary) ||
+          (op === 'reference_exists' && (!hasOutput || !hasSecondary))) {
+        errors.push({ code: 'INVALID_RULE', field: 'rules[' + i + ']', message: 'Missing or invalid rule operands.', ruleId });
+        continue;
+      }
       normalizedRules.push({
         id: ruleId,
         op,
@@ -267,6 +282,26 @@ export function validateDeclarativeJobDefinition(raw: unknown): {
     }
   }
 
+  const examples: DeclarativeJobExample[] = [];
+  const seenExamples = new Set<string>();
+  if (raw.publicExampleFixtures !== undefined) {
+    if (!Array.isArray(raw.publicExampleFixtures) || raw.publicExampleFixtures.length > 50) {
+      errors.push({ code: 'INVALID_FIXTURES', field: 'publicExampleFixtures', message: 'Supply an array of at most 50 examples.' });
+    } else {
+      for (const [index, ex] of raw.publicExampleFixtures.entries()) {
+        if (!isPlainObject(ex) || typeof ex.exampleId !== 'string' || !ex.exampleId.trim() ||
+            seenExamples.has(ex.exampleId.trim()) || typeof ex.title !== 'string' || !ex.title.trim() ||
+            !isPlainObject(ex.input) || !isPlainObject(ex.expectedOutput) ||
+            (ex.expectedDecision !== 'recommend' && ex.expectedDecision !== 'pause_for_review')) {
+          errors.push({ code: 'INVALID_FIXTURE', field: 'publicExampleFixtures[' + index + ']', message: 'Invalid or duplicate example.' });
+          continue;
+        }
+        seenExamples.add(ex.exampleId.trim());
+        examples.push({ exampleId: ex.exampleId.trim(), title: ex.title.trim(), input: ex.input,
+          expectedOutput: ex.expectedOutput, expectedDecision: ex.expectedDecision });
+      }
+    }
+  }
   if (errors.length > 0) return { ok: false, errors };
 
   const stringList = (v: unknown): string[] =>
@@ -284,9 +319,7 @@ export function validateDeclarativeJobDefinition(raw: unknown): {
     pauseReasons: stringList(raw.pauseReasons),
     requiredEvidence: stringList(raw.requiredEvidence),
     rules: normalizedRules,
-    publicExampleFixtures: Array.isArray(raw.publicExampleFixtures)
-      ? (raw.publicExampleFixtures as DeclarativeJobExample[]).slice(0, 50)
-      : [],
+    publicExampleFixtures: examples,
     // Imported or newly validated definitions never inherit trust or execution authority.
     trusted: false,
     authorityGranted: false,
@@ -351,6 +384,21 @@ export function evaluateDeclarativeJobRules(
   const pauseReasons: string[] = [];
   const failedRuleIds: string[] = [];
 
+  const identifier = (v: unknown): string =>
+    typeof v === 'string' ? v.trim() : Number.isSafeInteger(v) ? String(v) : '';
+  const uniqueIds = (values: unknown[]): Set<string> | null => {
+    const ids = new Set(values.map(v => identifier(isPlainObject(v) ? v.id : v)));
+    return ids.size === values.length && ids.size > 0 && !ids.has('') ? ids : null;
+  };
+  for (const name of def.requiredEvidence) {
+    const value = input[name];
+    if (!Object.hasOwn(input, name) || value == null || (Array.isArray(value) && !value.length) ||
+        (typeof value === 'string' && !value.trim())) pauseReasons.push('missing_' + name);
+  }
+  if (Object.values(input).concat(Object.values(candidateOutput)).some(v =>
+    Array.isArray(v) && v.length > DECLARATIVE_JOB_MAX_COLLECTION_LEN)) {
+    return { passed: false, decision: 'pause_for_review', pauseReasons: ['collection_too_large'], failedRuleIds, outcomes };
+  }
   for (const rule of def.rules) {
     const missingPause = (reason: string): void => {
       pauseReasons.push(reason);
@@ -372,7 +420,7 @@ export function evaluateDeclarativeJobRules(
       case 'unique_field': {
         const coll = rule.field ? input[rule.field] : undefined;
         const keyField = rule.secondaryField ?? 'id';
-        if (!Array.isArray(coll)) {
+        if (!Array.isArray(coll) || coll.length === 0) {
           missingPause(rule.pauseOnMissing ?? `missing_${rule.field ?? 'collection'}`);
           break;
         }
@@ -384,11 +432,11 @@ export function evaluateDeclarativeJobRules(
         const seen = new Set<string>();
         let dup: string | null = null;
         for (const item of coll) {
-          if (!isPlainObject(item) || item[keyField] === undefined) {
+          if (!isPlainObject(item) || !identifier(item[keyField])) {
             dup = '<missing>';
             break;
           }
-          const k = String(item[keyField]);
+          const k = identifier(item[keyField]);
           if (seen.has(k)) {
             dup = k;
             break;
@@ -550,22 +598,27 @@ export function evaluateDeclarativeJobRules(
           missingPause(rule.pauseOnMissing ?? 'missing_claims');
           break;
         }
-        const refSet = new Set(refs.map((x) => (isPlainObject(x) ? String(x.id ?? '') : String(x))));
-        const passingEvidence = new Set(
-          Array.isArray(evidence)
-            ? evidence
-                .filter((e) => (isPlainObject(e) ? e.passed === true : true))
-                .map((e) => (isPlainObject(e) ? String(e.refId ?? e.id ?? '') : String(e)))
-            : [],
-        );
+        const refSet = uniqueIds(refs);
+        if (!refSet || !Array.isArray(evidence) || !evidence.length) {
+          missingPause(rule.pauseOnMissing ?? 'missing_source_references');
+          break;
+        }
+        const passingEvidence = new Set<string>();
+        const rejected = new Set<string>();
+        for (const e of evidence) {
+          if (!isPlainObject(e)) continue;
+          const key = identifier(e.refId ?? e.id);
+          if (e.passed === true) passingEvidence.add(key);
+          else rejected.add(key);
+        }
         let unsupported: string | null = null;
         for (const c of claims) {
-          const refId = isPlainObject(c) ? String(c.refId ?? '') : String(c);
+          const refId = identifier(isPlainObject(c) ? c.refId : c);
           if (!refSet.has(refId)) {
             unsupported = `unknown ref ${refId}`;
             break;
           }
-          if (rule.secondaryField && !passingEvidence.has(refId)) {
+          if (!passingEvidence.has(refId) || rejected.has(refId)) {
             unsupported = `missing passing evidence for ${refId}`;
             break;
           }
@@ -586,8 +639,13 @@ export function evaluateDeclarativeJobRules(
           missingPause(rule.pauseOnMissing ?? 'missing_join_collections');
           break;
         }
-        const rightIds = new Set(right.map((x) => (isPlainObject(x) ? String(x.id ?? '') : String(x))));
-        const unmatched = left.filter((x) => !rightIds.has(isPlainObject(x) ? String(x.id ?? '') : String(x)));
+        const rightIds = uniqueIds(right);
+        const leftIds = uniqueIds(left);
+        if (!leftIds || !rightIds) {
+          missingPause(rule.pauseOnMissing ?? 'ambiguous_join_collections');
+          break;
+        }
+        const unmatched = [...leftIds].filter(id => !rightIds.has(id));
         if (unmatched.length > 0) {
           failedRuleIds.push(rule.id);
           outcomes.push({ ruleId: rule.id, op: rule.op, status: 'fail', detail: `${unmatched.length} unmatched item(s).` });

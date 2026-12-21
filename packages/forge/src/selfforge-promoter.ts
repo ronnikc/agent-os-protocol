@@ -33,7 +33,7 @@ import {
   type DecisionReceipt,
 } from '@agent-os-protocol/protocol-core';
 import { ForgeError } from './permissions-and-lineage.js';
-import { sha256Hex } from './forge-paths.js';
+import { sha256Hex, workspacesEqual } from './forge-paths.js';
 import {
   EVAL_REPORT_INCOMPLETE_CODE,
   EVAL_REPORT_TAMPERED_CODE,
@@ -950,7 +950,7 @@ export class SelfForgePromoter {
     expectedStateSeq?: number;
   }): AgentGenerationBinding {
     const agentId = typeof input.agentId === 'string' ? input.agentId.trim() : '';
-    if (!agentId || agentId.length > 128) {
+    if (!agentId || agentId.length > 128 || Object.hasOwn(Object.prototype, agentId)) {
       throw new ForgeError('FORGE_INVALID_AGENT_ID', 'agentId is required (max 128 chars).', 400);
     }
     const workspaceDir = typeof input.workspaceDir === 'string' ? input.workspaceDir.trim() : '';
@@ -969,6 +969,12 @@ export class SelfForgePromoter {
       );
     }
     const current = this.state.agentBindings?.[agentId] ?? null;
+    if (current && !workspacesEqual(current.workspaceDir, workspaceDir)) {
+      throw new ForgeError('FORGE_INVALID_WORKSPACE', 'This agent is bound in another workspace.', 409);
+    }
+    if (input.expectedStateSeq === undefined && input.expectedGenerationId === undefined) {
+      throw new ForgeError(FORGE_CAS_CONFLICT_CODE, 'Supply the expected generation or state sequence.', 409);
+    }
     if (input.expectedStateSeq !== undefined && input.expectedStateSeq !== this.state.stateSeq) {
       throw new ForgeError(
         FORGE_CAS_CONFLICT_CODE,
@@ -1012,7 +1018,11 @@ export class SelfForgePromoter {
     const binding = this.state.agentBindings?.[agentId];
     if (binding) {
       const g = this.state.generations.find((x) => x.generationId === binding.generationId);
-      if (g) return structuredClone(g);
+      if (!g || g.reviewStatus === 'review_required' || g.artifactDigest !== binding.artifactDigest ||
+          g.profileDigest !== binding.profileDigest) {
+        throw new ForgeError(FORGE_GENERATION_REVIEW_REQUIRED_CODE, 'Recheck the agent binding before use.', 409);
+      }
+      return structuredClone(g);
     }
     return structuredClone(this.requireActive().active);
   }
@@ -1020,8 +1030,11 @@ export class SelfForgePromoter {
   /** Pins an in-flight task to the generation resolved at start time (unaffected by later switches). */
   pinInFlightTask(taskId: string, agentId: string): InFlightTaskPin {
     const cleanTaskId = typeof taskId === 'string' ? taskId.trim() : '';
-    if (!cleanTaskId) throw new ForgeError('FORGE_INVALID_TASK_ID', 'taskId is required.', 400);
+    if (!cleanTaskId || Object.hasOwn(Object.prototype, cleanTaskId)) throw new ForgeError('FORGE_INVALID_TASK_ID', 'taskId is required.', 400);
     const existing = this.state.inFlightPins?.[cleanTaskId];
+    if (existing && existing.agentId !== agentId) {
+      throw new ForgeError('FORGE_INVALID_AGENT_ID', 'Task is pinned to another agent.', 409);
+    }
     if (existing) return structuredClone(existing);
     const gen = this.resolveAgentGeneration(agentId);
     const next = cloneState(this.state);
@@ -1040,16 +1053,26 @@ export class SelfForgePromoter {
   }
 
   /** Records an inference receipt with the actual observed generation/artifact/profile digest. */
-  recordInferenceReceipt(input: { taskId: string; agentId: string; completeTask?: boolean }): InferenceGenerationReceipt {
+  recordInferenceReceipt(input: {
+    taskId: string;
+    agentId: string;
+    observed: Pick<InferenceGenerationReceipt, 'generationId' | 'artifactDigest' | 'profileDigest'>;
+    completeTask?: boolean;
+  }): InferenceGenerationReceipt {
     const pin = this.state.inFlightPins?.[input.taskId];
-    const gen = pin ? null : this.resolveAgentGeneration(input.agentId);
+    const expected = pin ?? this.resolveAgentGeneration(input.agentId);
+    if (!input.taskId.trim() || !input.agentId.trim() || (pin && pin.agentId !== input.agentId) || !input.observed ||
+        input.observed.generationId !== expected.generationId || input.observed.artifactDigest !== expected.artifactDigest ||
+        input.observed.profileDigest !== expected.profileDigest) {
+      throw new ForgeError('FORGE_INFERENCE_MISMATCH', 'Observed serving identity does not match the task.', 409);
+    }
     const receipt: InferenceGenerationReceipt = {
       receiptId: `ir_${randomBytes(8).toString('hex')}`,
       agentId: input.agentId,
       taskId: input.taskId,
-      generationId: pin ? pin.generationId : gen!.generationId,
-      artifactDigest: pin ? pin.artifactDigest : gen!.artifactDigest,
-      profileDigest: pin ? pin.profileDigest : gen!.profileDigest,
+      generationId: input.observed.generationId,
+      artifactDigest: input.observed.artifactDigest,
+      profileDigest: input.observed.profileDigest,
       pinnedInFlight: Boolean(pin),
       observedAt: this.now().toISOString(),
     };

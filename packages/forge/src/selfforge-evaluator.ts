@@ -1373,48 +1373,81 @@ export interface SelfForgeAttributionScores {
   new_approved_skills: number;
 }
 
+export interface SelfForgeDailyCase {
+  /** Stable hidden task identity, shared by all four conditions. */
+  taskId: string;
+  outcomes: Record<keyof SelfForgeAttributionScores, {
+    firstPass: boolean;
+    mandatoryPassed: boolean;
+    correctionMs: number;
+  }>;
+}
+
 export interface SelfForgeAttributionSummary {
   scores: SelfForgeAttributionScores;
   weightOnlyDelta: number;
   skillOnlyDelta: number;
   combinedDelta: number;
-  /** True only when new weights beat baseline weights at fixed skills (never on skill-only gain). */
+  approvedSkillWeightDelta: number;
   earnsModelClaim: boolean;
-  reason: 'weight_gain_verified' | 'skill_only_improvement' | 'no_weight_gain' | 'weight_regression';
+  reason: 'weight_gain_verified' | 'skill_only_improvement' | 'no_weight_gain' | 'weight_regression' | 'insufficient_evidence';
 }
 
-export function attributeModelGain(scores: SelfForgeAttributionScores): SelfForgeAttributionSummary {
+type Condition = keyof SelfForgeAttributionScores;
+const CONDITIONS: Condition[] = ['base_base_skills', 'base_approved_skills', 'new_base_skills', 'new_approved_skills'];
+
+/** Numerical gate only. The independent review still verifies blindness, fixed settings and lineage. */
+export function attributeModelGain(scores: SelfForgeAttributionScores, evidence?: {
+  metric: 'first_pass' | 'correction_time';
+  initial: readonly SelfForgeDailyCase[];
+  freshBlind: readonly SelfForgeDailyCase[];
+}): SelfForgeAttributionSummary {
   const weightOnlyDelta = scores.new_base_skills - scores.base_base_skills;
   const skillOnlyDelta = scores.base_approved_skills - scores.base_base_skills;
   const combinedDelta = scores.new_approved_skills - scores.base_base_skills;
-  if (weightOnlyDelta > 0) {
-    return {
-      scores: { ...scores },
-      weightOnlyDelta,
-      skillOnlyDelta,
-      combinedDelta,
-      earnsModelClaim: true,
-      reason: 'weight_gain_verified',
-    };
+  const approvedSkillWeightDelta = scores.new_approved_skills - scores.base_approved_skills;
+  const result = (reason: SelfForgeAttributionSummary['reason']): SelfForgeAttributionSummary => ({
+    scores: { ...scores }, weightOnlyDelta, skillOnlyDelta, combinedDelta, approvedSkillWeightDelta,
+    earnsModelClaim: reason === 'weight_gain_verified', reason,
+  });
+  if (!CONDITIONS.every(k => Number.isInteger(scores[k]) && scores[k] >= 0 && scores[k] <= 30)) {
+    return result('insufficient_evidence');
   }
-  if (weightOnlyDelta < 0) {
-    return {
-      scores: { ...scores },
-      weightOnlyDelta,
-      skillOnlyDelta,
-      combinedDelta,
-      earnsModelClaim: false,
-      reason: 'weight_regression',
-    };
+  if (weightOnlyDelta < 0 || approvedSkillWeightDelta < 0) return result('weight_regression');
+  if (!evidence) {
+    if (weightOnlyDelta === 0 && approvedSkillWeightDelta === 0) {
+      return result(skillOnlyDelta > 0 ? 'skill_only_improvement' : 'no_weight_gain');
+    }
+    return result('insufficient_evidence');
   }
-  return {
-    scores: { ...scores },
-    weightOnlyDelta,
-    skillOnlyDelta,
-    combinedDelta,
-    earnsModelClaim: false,
-    reason: skillOnlyDelta > 0 ? 'skill_only_improvement' : 'no_weight_gain',
-  };
+  const seen = new Set<string>();
+  for (const batch of [evidence.initial, evidence.freshBlind]) {
+    if (batch.length !== 30) return result('insufficient_evidence');
+    for (const row of batch) {
+      const id = row?.taskId?.trim();
+      if (!id || seen.has(id)) return result('insufficient_evidence');
+      seen.add(id);
+      for (const key of CONDITIONS) {
+        const o = row.outcomes?.[key];
+        if (o?.mandatoryPassed !== true || typeof o.firstPass !== 'boolean' ||
+            !Number.isFinite(o.correctionMs) || o.correctionMs < 0) return result('insufficient_evidence');
+      }
+    }
+    const count = (key: Condition) => batch.filter(row => row.outcomes[key].firstPass).length;
+    if (batch === evidence.initial && CONDITIONS.some(k => count(k) !== scores[k])) return result('insufficient_evidence');
+    const median = (key: Condition) => {
+      const times = batch.map(row => row.outcomes[key].correctionMs).sort((a, b) => a - b);
+      return times[14]! / 2 + times[15]! / 2;
+    };
+    for (const [base, candidate] of [['base_base_skills', 'new_base_skills'], ['base_approved_skills', 'new_approved_skills']] as const) {
+      const gain = count(candidate) - count(base);
+      if (gain < 0) return result('weight_regression');
+      const passed = evidence.metric === 'first_pass' ? gain >= 3 :
+        evidence.metric === 'correction_time' && median(base) > 0 && median(candidate) <= 0.8 * median(base);
+      if (!passed) return result('no_weight_gain');
+    }
+  }
+  return result('weight_gain_verified');
 }
 
 export interface SelfForgePerCaseChanges {

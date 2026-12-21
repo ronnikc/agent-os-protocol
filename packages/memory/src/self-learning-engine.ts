@@ -455,7 +455,7 @@ export class SelfLearningEngine {
     const row = this.db.prepare('SELECT * FROM learning_lessons WHERE id = ?').get(lessonId);
     if (!row) throw new Error(`Lesson '${lessonId}' not found.`);
     const current = this.rowToLesson(row);
-    if (current.status === 'quarantined' && (action === 'accept_lesson' || action === 'approve_skill' || action === 'allow_training')) {
+    if ((!current.verifiedOutcome || current.status === 'quarantined') && (action === 'accept_lesson' || action === 'approve_skill' || action === 'allow_training')) {
       const err = new Error(`Lesson '${lessonId}' is quarantined (unverified outcome) and cannot be activated.`) as Error & { code: string };
       err.code = LESSON_QUARANTINED_CODE;
       throw err;
@@ -511,16 +511,18 @@ export class SelfLearningEngine {
 
   /** Recalls ONLY explicitly accepted, memory-enabled lessons matching the requested scope paths. */
   public recallApprovedLessonsForThread(scopePaths?: string[], limit = 10): LessonRecord[] {
+    if (!Number.isSafeInteger(limit) || limit <= 0) return [];
     const rows = this.db
-      .prepare(`SELECT * FROM learning_lessons WHERE status = 'accepted' AND memory_accepted = 1 ORDER BY decided_at DESC, created_at DESC`)
+      .prepare(`SELECT * FROM learning_lessons WHERE status = 'accepted' AND verified_outcome = 1 AND memory_accepted = 1 ORDER BY decided_at DESC, created_at DESC`)
       .all();
-    const normalizedFilter = (scopePaths ?? []).map((p) => p.replace(/\\/g, '/').trim()).filter(Boolean);
+    const scope = (path: string) => path.replace(/\\/g, '/').trim().replace(/\/+$/, '');
+    const normalizedFilter = (scopePaths ?? []).map(scope).filter(Boolean);
     const matches: LessonRecord[] = [];
     for (const r of rows) {
       const lesson = this.rowToLesson(r);
-      if (normalizedFilter.length === 0 || lesson.scopePaths.length === 0) {
+      if (lesson.scopePaths.length === 0) {
         matches.push(lesson);
-      } else if (lesson.scopePaths.some((sp) => normalizedFilter.some((fp) => fp === sp || fp.startsWith(sp) || sp.startsWith(fp)))) {
+      } else if (lesson.scopePaths.map(scope).some(sp => sp && normalizedFilter.some(fp => fp === sp || fp.startsWith(sp + '/')))) {
         matches.push(lesson);
       }
       if (matches.length >= limit) break;

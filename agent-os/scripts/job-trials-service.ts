@@ -1026,12 +1026,17 @@ export class JobTrialsService {
 
   private loadDeclarativeDefs(): Record<string, Array<DeclarativeJobDefinition & { qualificationInvalidated: boolean; workspaceDir: string; createdAt: string }>> {
     const p = this.declarativeDefsPath();
-    if (!existsSync(p)) return {};
+    if (!existsSync(p)) return Object.create(null);
     try {
       const parsed = JSON.parse(readFileSync(p, 'utf8'));
-      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) ||
+          Object.entries(parsed).some(([id, records]) => !Array.isArray(records) ||
+            records.some(r => r?.jobDefinitionId !== id || typeof r.workspaceDir !== 'string' || typeof r.revision !== 'string'))) {
+        throw new Error('Invalid job definition history');
+      }
+      return Object.assign(Object.create(null), parsed);
     } catch {
-      return {};
+      throw new JobTrialsError('JOB_DEFINITION_STORE_INVALID', 'Cannot read definition history. Restore the file before retrying.', 503);
     }
   }
 
@@ -1066,7 +1071,8 @@ export class JobTrialsService {
     }
     const map = this.loadDeclarativeDefs();
     const id = check.definition.jobDefinitionId;
-    if ((map[id] ?? []).length > 0) {
+    const key = normalizeTrialWorkspaceKey(workspaceDir);
+    if ((map[id] ?? []).some(r => normalizeTrialWorkspaceKey(r.workspaceDir) === key)) {
       throw new JobTrialsError(
         'JOB_DEFINITION_ALREADY_EXISTS',
         `Job definition "${id}" already exists; submit a revision instead.`,
@@ -1079,7 +1085,7 @@ export class JobTrialsService {
       workspaceDir: resolve(workspaceDir),
       createdAt: new Date().toISOString(),
     };
-    map[id] = [record];
+    map[id] = [...(map[id] ?? []), record];
     this.saveDeclarativeDefs(map);
     return { ok: true as const, definition: record, errors: [] };
   }
@@ -1111,6 +1117,10 @@ export class JobTrialsService {
     });
     if (!check.ok || !check.definition) {
       return { ok: false as const, errors: check.errors };
+    }
+    const revision = check.definition.revision;
+    if (revs.some(r => r.revision === revision)) {
+      throw new JobTrialsError('JOB_DEFINITION_REVISION_EXISTS', 'Revision already exists in this workspace.', 409);
     }
     const semanticChanged = check.definition.contentSha256 !== latest.contentSha256;
     const record = {

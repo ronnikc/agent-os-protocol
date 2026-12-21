@@ -98,7 +98,7 @@ export interface ForgeNotebookInput {
   seed?: number;
   /** Optional serialized memory plan summary embedded in the package manifest. */
   memoryPlan?: Record<string, unknown>;
-  /** Exported split (never `held_out`). Default `train`. */
+  /** Only the training split can be used for training. */
   split?: 'train' | 'validation';
   /**
    * @deprecated Refused when non-empty: dataset rows are always loaded from the verified
@@ -456,20 +456,21 @@ function trainingSkeleton(recipe: ForgeNotebookRecipe): string {
     '    import torch',
     '    from datasets import Dataset',
     '    from peft import LoraConfig',
-    '    from transformers import AutoModelForCausalLM, AutoTokenizer',
+    '    from transformers import AutoModelForCausalLM, AutoTokenizer, set_seed',
+    '    set_seed(SEED)',
     format === 'dpo' ? '    from trl import DPOConfig, DPOTrainer' : format === 'grpo' ? '    from trl import GRPOConfig, GRPOTrainer' : '    from trl import SFTConfig, SFTTrainer',
     '',
     '    dataset = Dataset.from_list(SAMPLES)',
-    '    tok = AutoTokenizer.from_pretrained(BASE_MODEL)',
+    '    tok = AutoTokenizer.from_pretrained(BASE_MODEL, revision=TOKENIZER_REVISION)',
   );
   if (quant) {
     lines.push(
       '    from transformers import BitsAndBytesConfig',
       '    quant_cfg = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_compute_dtype=torch.bfloat16)',
-      '    model = AutoModelForCausalLM.from_pretrained(BASE_MODEL, quantization_config=quant_cfg, device_map="auto")',
+      '    model = AutoModelForCausalLM.from_pretrained(BASE_MODEL, revision=BASE_REVISION, quantization_config=quant_cfg, device_map="auto")',
     );
   } else {
-    lines.push('    model = AutoModelForCausalLM.from_pretrained(BASE_MODEL, torch_dtype=torch.bfloat16, device_map="auto")');
+    lines.push('    model = AutoModelForCausalLM.from_pretrained(BASE_MODEL, revision=BASE_REVISION, torch_dtype=torch.bfloat16, device_map="auto")');
   }
   lines.push(
     '    lora = LoraConfig(r=16, lora_alpha=32, lora_dropout=0.05, target_modules="all-linear", task_type="CAUSAL_LM")',
@@ -477,24 +478,25 @@ function trainingSkeleton(recipe: ForgeNotebookRecipe): string {
   );
   if (format === 'dpo') {
     lines.push(
-      '    cfg = DPOConfig(output_dir=out_dir, num_train_epochs=1, per_device_train_batch_size=1, learning_rate=5e-6)',
+      '    cfg = DPOConfig(output_dir=out_dir, seed=SEED, data_seed=SEED, num_train_epochs=1, per_device_train_batch_size=1, learning_rate=5e-6)',
       '    trainer = DPOTrainer(model=model, args=cfg, train_dataset=dataset, processing_class=tok, peft_config=lora)',
     );
   } else if (format === 'grpo') {
     lines.push(
       '    # num_generations completions per prompt: GRPO learns from the reward spread within each group.',
-      '    cfg = GRPOConfig(output_dir=out_dir, num_train_epochs=1, per_device_train_batch_size=2, num_generations=2, learning_rate=1e-6)',
+      '    cfg = GRPOConfig(output_dir=out_dir, seed=SEED, data_seed=SEED, num_train_epochs=1, per_device_train_batch_size=2, num_generations=2, learning_rate=1e-6)',
       '    trainer = GRPOTrainer(model=model, reward_funcs=[reward_function], args=cfg, train_dataset=dataset, processing_class=tok, peft_config=lora)',
     );
   } else {
     lines.push(
-      '    cfg = SFTConfig(output_dir=out_dir, num_train_epochs=1, per_device_train_batch_size=1, learning_rate=2e-4)',
+      '    cfg = SFTConfig(output_dir=out_dir, seed=SEED, data_seed=SEED, num_train_epochs=1, per_device_train_batch_size=1, learning_rate=2e-4)',
       '    trainer = SFTTrainer(model=model, args=cfg, train_dataset=dataset, processing_class=tok, peft_config=lora)',
     );
   }
   lines.push(
     '    trainer.train()',
     '    trainer.save_model(out_dir)',
+    '    tok.save_pretrained(out_dir)',
     '    print("Saved adapter to", out_dir)',
     'else:',
     '    print("Dry run: set RUN_TRAINING = True on a GPU runtime to train", RECIPE, "on", BASE_MODEL)',
@@ -759,7 +761,7 @@ export function generateForgeNotebook(input: ForgeNotebookInput): ForgeNotebookA
       );
     }
     split = input.split ?? 'train';
-    if (split !== 'train' && split !== 'validation') throw invalidNotebookInput('Only the train or validation split can be exported.');
+    if (split !== 'train') throw invalidNotebookInput('Training notebooks only accept the train split.');
     const grantCheck = input.permissionStore.checkGrant({
       grantId: input.grantId,
       workspaceDir: input.workspaceDir,
@@ -818,6 +820,24 @@ export function generateForgeNotebook(input: ForgeNotebookInput): ForgeNotebookA
     (recipe === 'sft-qlora' ? ' "bitsandbytes>=0.45,<1"' : '');
   const targetName = target === 'colab' ? 'Google Colab' : 'Kaggle';
 
+  const baseRevision =
+    typeof input.baseRevision === 'string' && input.baseRevision.trim()
+      ? input.baseRevision.trim()
+      : 'main';
+  if (!/^[A-Za-z0-9._-]{1,64}$/.test(baseRevision)) {
+    throw invalidNotebookInput('baseRevision must match [A-Za-z0-9._-]{1,64}.');
+  }
+  const tokenizerRevision =
+    typeof input.tokenizerRevision === 'string' && input.tokenizerRevision.trim()
+      ? input.tokenizerRevision.trim()
+      : baseRevision;
+  if (!/^[A-Za-z0-9._-]{1,64}$/.test(tokenizerRevision)) {
+    throw invalidNotebookInput('tokenizerRevision must match [A-Za-z0-9._-]{1,64}.');
+  }
+  const seed = input.seed === undefined ? 42 : input.seed;
+  if (!Number.isSafeInteger(seed) || seed < 0 || seed > 2_147_483_647) {
+    throw invalidNotebookInput('seed must be a non-negative integer.');
+  }
   const cells: Array<Omit<ForgeNotebookCell, 'id'>> = [
     {
       cell_type: 'markdown',
@@ -858,7 +878,7 @@ export function generateForgeNotebook(input: ForgeNotebookInput): ForgeNotebookA
       metadata: {},
       execution_count: null,
       outputs: [],
-      source: toLines(`BASE_MODEL = ${pyStr(baseModel)}\nRECIPE = ${pyStr(recipe)}\n${schemaCheckCode(format)}\n`),
+      source: toLines(`BASE_MODEL = ${pyStr(baseModel)}\nBASE_REVISION = ${pyStr(baseRevision)}\nTOKENIZER_REVISION = ${pyStr(tokenizerRevision)}\nSEED = ${seed}\nRECIPE = ${pyStr(recipe)}\n${schemaCheckCode(format)}\n`),
     },
     ...(format === 'grpo'
       ? [
@@ -885,34 +905,16 @@ export function generateForgeNotebook(input: ForgeNotebookInput): ForgeNotebookA
     },
   ];
 
-  const baseRevision =
-    typeof input.baseRevision === 'string' && input.baseRevision.trim()
-      ? input.baseRevision.trim()
-      : 'main';
-  if (!/^[A-Za-z0-9._-]{1,64}$/.test(baseRevision)) {
-    throw invalidNotebookInput('baseRevision must match [A-Za-z0-9._-]{1,64}.');
-  }
-  const tokenizerRevision =
-    typeof input.tokenizerRevision === 'string' && input.tokenizerRevision.trim()
-      ? input.tokenizerRevision.trim()
-      : baseRevision;
-  if (!/^[A-Za-z0-9._-]{1,64}$/.test(tokenizerRevision)) {
-    throw invalidNotebookInput('tokenizerRevision must match [A-Za-z0-9._-]{1,64}.');
-  }
-  const seed = input.seed === undefined ? 42 : input.seed;
-  if (!Number.isSafeInteger(seed) || seed < 0 || seed > 2_147_483_647) {
-    throw invalidNotebookInput('seed must be a non-negative integer.');
-  }
   const trainSplitDigest = mode === 'dataset' ? sha256Hex(payload) : null;
   const manifestWithoutChecksum: Omit<ForgePackageManifest, 'manifestChecksum'> = {
     schema: FORGE_PACKAGE_MANIFEST_SCHEMA,
-    packageId: `pkg_${sha256Hex(`${target}:${mode}:${recipe}:${baseModel}:${baseRevision}:${seed}:${trainSplitDigest ?? 'synthetic'}`).slice(0, 16)}`,
+    packageId: `pkg_${sha256Hex(`${target}:${mode}:${recipe}:${baseModel}:${baseRevision}:${tokenizerRevision}:${seed}:${trainSplitDigest ?? 'synthetic'}`).slice(0, 16)}`,
     baseModel,
     baseRevision,
     tokenizerRevision,
     recipe,
     seed,
-    approvedEnvLock: 'agent-os-forge-notebook-lock/1 (Apache-2.0 / MIT / BSD)',
+    approvedEnvLock: 'unlocked (version ranges)',
     rights: mode === 'dataset' ? 'owner-granted-notebook-export' : 'synthetic-sample-only',
     permittedPurpose: mode === 'dataset' ? 'notebook-export' : 'synthetic-rehearsal',
     destination: target,

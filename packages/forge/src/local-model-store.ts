@@ -10,11 +10,14 @@
  *  - Idempotent SHA-256 verification and atomic staging/install
  *  - Free disk space checks (`LOCAL_MODEL_DISK_INSUFFICIENT`)
  *  - Explicit download consent, license acceptance, checksum pinning, HTTPS-only,
- *    `redirect: 'error'`, and offline fail-closed refusal (`FORGE_OFFLINE_NETWORK_DISABLED`).
+ *    `redirect: 'manual'`, and offline fail-closed refusal (`FORGE_OFFLINE_NETWORK_DISABLED`).
  */
 
 import { createHash, randomUUID } from 'node:crypto';
 import {
+  closeSync,
+  openSync,
+  writeSync,
   copyFileSync,
   cpSync,
   existsSync,
@@ -31,6 +34,8 @@ import {
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import {
   detectModelArtifactFormat,
+  modelFileSha256,
+  updateModelFileHash,
   LOCAL_MODEL_DISK_INSUFFICIENT_CODE,
   type ModelArtifactFormat,
 } from '@agent-os/providers';
@@ -78,18 +83,18 @@ export interface LocalModelIndex {
 
 export const DEFAULT_CURATED_LOCAL_MODELS: readonly CuratedLocalModelEntry[] = [
   {
-    catalogId: 'qwen2.5-coder-3b-instruct-q4_k_m',
-    displayName: 'Qwen2.5-Coder 3B Instruct (Q4_K_M GGUF)',
+    catalogId: 'qwen2.5-coder-1.5b-instruct-q4_k_m',
+    displayName: 'Qwen2.5-Coder 1.5B Instruct (Q4_K_M GGUF)',
     modelFamily: 'qwen2.5-coder',
     source: 'HuggingFace (Qwen / Apache-2.0)',
     license: 'Apache-2.0',
-    sizeBytes: 2_100_000_000,
-    expectedSha256: '0000000000000000000000000000000000000000000000000000000000000000',
+    sizeBytes: 1_117_320_768,
+    expectedSha256: 'cc324af070c2ecbfd324a30884d2f951a7ff756aba85cb811a6ec436933bb046',
     format: 'gguf',
-    paramsBillions: 3.1,
-    tokenizerRef: 'qwen2.5-coder-3b-instruct',
+    paramsBillions: 1.5,
+    tokenizerRef: 'qwen2.5-coder-1.5b-instruct',
     chatTemplateRef: 'qwen-xml-tools-v1',
-    downloadUrl: 'https://huggingface.co/Qwen/Qwen2.5-Coder-3B-Instruct-GGUF/resolve/main/qwen2.5-coder-3b-instruct-q4_k_m.gguf',
+    downloadUrl: 'https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF/resolve/f86cb2c1fa58255f8052cc32aeede1b7482d4361/qwen2.5-coder-1.5b-instruct-q4_k_m.gguf',
   },
   {
     catalogId: 'qwen2.5-coder-7b-instruct-q4_k_m',
@@ -97,15 +102,69 @@ export const DEFAULT_CURATED_LOCAL_MODELS: readonly CuratedLocalModelEntry[] = [
     modelFamily: 'qwen2.5-coder',
     source: 'HuggingFace (Qwen / Apache-2.0)',
     license: 'Apache-2.0',
-    sizeBytes: 4_700_000_000,
-    expectedSha256: '0000000000000000000000000000000000000000000000000000000000000000',
+    sizeBytes: 4_683_073_536,
+    expectedSha256: '509287f78cb4d4cf6b3843734733b914b2c158e43e22a7f4bf5e963800894d3c',
     format: 'gguf',
     paramsBillions: 7.6,
     tokenizerRef: 'qwen2.5-coder-7b-instruct',
     chatTemplateRef: 'qwen-xml-tools-v1',
-    downloadUrl: 'https://huggingface.co/Qwen/Qwen2.5-Coder-7B-Instruct-GGUF/resolve/main/qwen2.5-coder-7b-instruct-q4_k_m.gguf',
+    downloadUrl: 'https://huggingface.co/Qwen/Qwen2.5-Coder-7B-Instruct-GGUF/resolve/13fb94bfda8c8cf22497dc57b78f391a9acb426a/qwen2.5-coder-7b-instruct-q4_k_m.gguf',
   },
 ];
+
+async function openDownload(start: URL, fetchFn: typeof fetch): Promise<Response> {
+  let url = start;
+  const hosts = new Set(['huggingface.co', 'cdn-lfs.huggingface.co', 'cdn-lfs.hf.co',
+    'cdn-lfs-us-1.hf.co', 'cdn-lfs-eu-1.hf.co', 'cas-bridge.xethub.hf.co',
+    'us.aws.cdn.hf.co', 'eu.aws.cdn.hf.co']);
+  for (let hop = 0; hop <= 4; hop++) {
+    const res = await fetchFn(url.href, { method: 'GET', redirect: 'manual', credentials: 'omit' });
+    if (res.status === 200 && res.body) return res;
+    await res.body?.cancel();
+    const location = res.headers.get('location');
+    if (![301, 302, 303, 307, 308].includes(res.status) || !location) {
+      throw new ForgeError('FORGE_MODEL_DOWNLOAD_FAILED', 'Model download failed with HTTP ' + res.status, 502);
+    }
+    url = new URL(location, url);
+    if (start.origin !== 'https://huggingface.co' || url.protocol !== 'https:' || url.username ||
+        url.password || url.port || !hosts.has(url.hostname)) break;
+  }
+  throw new ForgeError('FORGE_MODEL_DOWNLOAD_FAILED', 'Model download redirect refused.', 502);
+}
+
+async function stageDownload(entry: CuratedLocalModelEntry, path: string, url: URL, fetchFn: typeof fetch): Promise<string> {
+  const hash = createHash('sha256');
+  const fd = openSync(path, 'wx', 0o600);
+  let size = 0;
+  try {
+    const response = await openDownload(url, fetchFn);
+    const reader = response.body!.getReader();
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > entry.sizeBytes) throw new ForgeError('FORGE_MODEL_DOWNLOAD_FAILED', 'Model exceeds pinned size.', 400);
+        hash.update(value);
+        for (let offset = 0; offset < value.length;) {
+          const n = writeSync(fd, value, offset, value.length - offset);
+          if (n === 0) throw new ForgeError('FORGE_MODEL_DOWNLOAD_FAILED', 'Unable to write model.', 500);
+          offset += n;
+        }
+      }
+    } finally {
+      await reader.cancel().catch(() => {});
+    }
+  } finally {
+    closeSync(fd);
+  }
+  if (size !== entry.sizeBytes) throw new ForgeError('FORGE_MODEL_DOWNLOAD_FAILED', 'Model size mismatch.', 400);
+  const digest = hash.digest('hex');
+  if (digest !== entry.expectedSha256.toLowerCase()) {
+    throw new ForgeError(FORGE_DOWNLOAD_CHECKSUM_MISMATCH_CODE, 'Downloaded checksum does not match the catalog.', 400);
+  }
+  return digest;
+}
 
 function sanitizeModelId(raw: string): string {
   const cleaned = raw.trim().replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 96);
@@ -115,7 +174,7 @@ function sanitizeModelId(raw: string): string {
 function sha256FileOrDir(targetPath: string): string {
   const st = lstatSync(targetPath);
   if (st.isFile()) {
-    return createHash('sha256').update(readFileSync(targetPath)).digest('hex');
+    return modelFileSha256(targetPath);
   }
   const h = createHash('sha256');
   const walk = (dir: string, prefix: string): void => {
@@ -126,7 +185,7 @@ function sha256FileOrDir(targetPath: string): string {
       if (e.isDirectory()) walk(full, rel);
       else if (e.isFile()) {
         h.update(`file:${rel}\n`);
-        h.update(readFileSync(full));
+        updateModelFileHash(h, full);
         h.update('\n');
       }
     }
@@ -211,6 +270,20 @@ export class LocalModelStore {
     renameSync(tmp, this.indexPath);
   }
 
+  private existingModel(index: LocalModelIndex, digest: string): LocalModelRecord | undefined {
+    const model = index.models.find((m) => m.sha256 === digest);
+    if (model && (!existsSync(model.modelPath) || sha256FileOrDir(model.modelPath) !== digest)) {
+      throw new ForgeError(FORGE_DOWNLOAD_CHECKSUM_MISMATCH_CODE, 'Indexed model missing or changed on disk.', 409);
+    }
+    return model;
+  }
+
+  private requireVacant(index: LocalModelIndex, id: string, dest: string): void {
+    if (dest === this.indexPath || existsSync(dest) || index.models.some(m => m.modelId === id || m.modelPath === dest)) {
+      throw new ForgeError('FORGE_INVALID_REQUEST', 'Model name is already in use. Choose a different ID.', 409);
+    }
+  }
+
   listModels(): { localModels: LocalModelRecord[]; curatedCatalog: readonly CuratedLocalModelEntry[] } {
     return {
       localModels: this.readIndex().models,
@@ -236,7 +309,7 @@ export class LocalModelStore {
     }
     const sha256 = sha256FileOrDir(safeSource);
     const index = this.readIndex();
-    const existing = index.models.find((m) => m.sha256 === sha256);
+    const existing = this.existingModel(index, sha256);
     if (existing) {
       return { model: existing, alreadyImported: true };
     }
@@ -251,10 +324,13 @@ export class LocalModelStore {
     }
     const tmpPath = `${destPath}.${randomUUID()}.tmp`;
     try {
+      this.requireVacant(index, baseName, destPath);
       const st = lstatSync(safeSource);
       if (st.isDirectory()) cpSync(safeSource, tmpPath, { recursive: true });
       else copyFileSync(safeSource, tmpPath);
-      if (existsSync(destPath)) rmSync(destPath, { recursive: true, force: true });
+      if (sha256FileOrDir(tmpPath) !== sha256) {
+        throw new ForgeError(FORGE_DOWNLOAD_CHECKSUM_MISMATCH_CODE, 'Source changed during import.', 409);
+      }
       renameSync(tmpPath, destPath);
     } finally {
       if (existsSync(tmpPath)) rmSync(tmpPath, { recursive: true, force: true });
@@ -316,8 +392,7 @@ export class LocalModelStore {
       );
     }
 
-    const index = this.readIndex();
-    const existing = index.models.find((m) => m.sha256 === pinned);
+    const existing = this.existingModel(this.readIndex(), pinned);
     if (existing) {
       return { model: existing, alreadyImported: true };
     }
@@ -335,24 +410,6 @@ export class LocalModelStore {
 
     checkFreeDisk(this.modelsDir, entry.sizeBytes, input.freeDiskBytesOverride);
 
-    const fetchFn = input.fetchImpl ?? fetch;
-    const res = await fetchFn(parsedUrl.toString(), { method: 'GET', redirect: 'error' });
-    if (!res.ok) {
-      throw new ForgeError('FORGE_MODEL_DOWNLOAD_FAILED', `Model download failed with HTTP ${res.status}.`, 502);
-    }
-    const rawBuf = Buffer.from(await res.arrayBuffer());
-    if (rawBuf.length > entry.sizeBytes) {
-      throw new ForgeError('FORGE_MODEL_DOWNLOAD_FAILED', `Downloaded payload (${rawBuf.length} bytes) exceeds declared size cap (${entry.sizeBytes} bytes).`, 400);
-    }
-    const actualSha = createHash('sha256').update(rawBuf).digest('hex');
-    if (actualSha !== pinned) {
-      throw new ForgeError(
-        FORGE_DOWNLOAD_CHECKSUM_MISMATCH_CODE,
-        `Downloaded checksum ${actualSha} does not match expected ${pinned}.`,
-        400,
-      );
-    }
-
     mkdirSync(this.modelsDir, { recursive: true });
     const ext = entry.format === 'gguf' ? '.gguf' : entry.format === 'safetensors' ? '.safetensors' : '';
     const safeId = sanitizeModelId(entry.catalogId);
@@ -362,16 +419,20 @@ export class LocalModelStore {
     }
     const tmpPath = `${destPath}.${randomUUID()}.tmp`;
     try {
-      writeFileSync(tmpPath, rawBuf, { mode: 0o600 });
+      const actualSha = await stageDownload(entry, tmpPath, parsedUrl, input.fetchImpl ?? fetch);
       const detected = detectModelArtifactFormat(tmpPath);
-      if (detected.format === 'unknown') {
+      if (detected.format !== entry.format) {
         throw new ForgeError(
           FORGE_UNSUPPORTED_MODEL_FORMAT_CODE,
           `Downloaded artifact has unrecognized format: ${detected.reason ?? 'unknown'}`,
           400,
         );
       }
-      if (existsSync(destPath)) rmSync(destPath, { force: true });
+      // Other installs can complete during the network transfer.
+      const index = this.readIndex();
+      const duplicate = this.existingModel(index, actualSha);
+      if (duplicate) return { model: duplicate, alreadyImported: true };
+      this.requireVacant(index, safeId, destPath);
       renameSync(tmpPath, destPath);
 
       const record: LocalModelRecord = {
@@ -380,7 +441,7 @@ export class LocalModelStore {
         catalogId: entry.catalogId,
         license: entry.license,
         format: detected.format,
-        sizeBytes: rawBuf.length,
+        sizeBytes: detected.sizeBytes,
         sha256: actualSha,
         modelPath: destPath,
         tokenizerRef: entry.tokenizerRef,

@@ -3659,7 +3659,10 @@ export function computeTakeoverBenchmarkStats(
   samplesMs: readonly number[],
   warmupCount = 0,
 ): TakeoverBenchmarkStats {
-  const warm = Math.max(0, Math.min(warmupCount, samplesMs.length));
+  if (!Number.isSafeInteger(warmupCount) || warmupCount < 0 || warmupCount > samplesMs.length) {
+    throw new RangeError('Warm-up count must be a whole number within the supplied samples.');
+  }
+  const warm = warmupCount;
   const measured = samplesMs.slice(warm).filter((x) => Number.isFinite(x) && x >= 0).sort((a, b) => a - b);
   const p50Ms = percentile(measured, 50);
   const p95Ms = percentile(measured, 95);
@@ -3670,6 +3673,6 @@ export function computeTakeoverBenchmarkStats(
     p50Ms,
     p95Ms,
     maxMs,
-    meetsSub100msP95: measured.length > 0 && p95Ms < 100,
+    meetsSub100msP95: measured.length >= 200 && measured.length + warm === samplesMs.length && p95Ms < 100,
   };
 }
