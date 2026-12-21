@@ -197,6 +197,19 @@ Then confirm each release is complete:
 `GH_REPO=ronnikc/agent-os-protocol node scripts/release/release-plan.mjs verify-release --tag v5.1.0 --version 5.1.0`.
 Repeat for 5.2.0 and 5.3.0.
 
+## v6.0.0 Offline Release Rehearsal & Channel Rollback
+
+Before cutting or tagging `v6.0.0` (only after explicit owner authorization), run the read-only offline rehearsal and verify checksums:
+
+```bash
+node scripts/release/release-plan.mjs rehearsal --version 6.0.0
+npm run verify-v6-distribution-rehearsal
+```
+
+- **Read-only guarantee:** `rehearsal` outputs the deterministic 20-asset manifest, GHCR image tags, PyPI/crates.io/Go coordinates, and `publishingEndpointCalled: false`. It never tags, pushes, or calls a publish API.
+- **Checksums & signatures:** After authorized publication, download `SHA256SUMS.txt` from the GitHub Release, verify every installer/SDK tarball/crate with `sha256sum -c SHA256SUMS.txt` (or `Get-FileHash -Algorithm SHA256` on Windows), and verify `latest.json` updater signatures and GHCR image digests via `release-plan.mjs verify-images`.
+- **Channel rollback:** Registry versions on npm, PyPI, and crates.io are immutable — fix forward with a new patch version. For GitHub Releases, Desktop updater metadata, and hosted sites, hold announcements, restore the prior supported release tag (`v5.9.0`) as the recommended download/image digest, and document the affected version before issuing the corrective release.
+
 ## Deferred (infra-gated — not part of the tag yet)
 
 These need external infrastructure that cannot be booted or verified in CI, and are tracked in

@@ -39,6 +39,7 @@
     "agent-os/scripts/verify-voice-interface.ts",
     "agent-os/scripts/verify-phase14-e2e.ts",
     "agent-os/scripts/verify-release-workflows.ts",
+    "agent-os/scripts/verify-v6-distribution-rehearsal.ts",
     "agent-os/scripts/verify-federated-a2a.ts",
     "agent-os/scripts/verify-signed-marketplace.ts",
     "agent-os/scripts/verify-escrow-settlement.ts",
