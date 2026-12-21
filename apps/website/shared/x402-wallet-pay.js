@@ -11,6 +11,7 @@
  */
 
 const CCD_SDK_URL = 'https://esm.sh/@concordium/web-sdk@12.0.2';
+import { resolveConcordiumProvider } from './concordium-mobile-wc.js?v=6.0.0-wc1';
 const SOLANA_WEB3_URL = 'https://esm.sh/@solana/web3.js@1.98.0';
 const CCD_WALLET_PROXY_MAINNET = 'https://wallet-proxy.mainnet.concordium.software';
 const CCD_WALLET_PROXY_TESTNET = 'https://wallet-proxy.testnet.concordium.com';
@@ -216,13 +217,13 @@ export async function sendConcordiumDepositWithMemo({
   if (!cleanTo || !cleanMemo || !cleanAmt) {
     throw new Error('Treasury address, deposit amount, and personal memo reference are all required.');
   }
-  const ccd = window.concordium;
-  if (!ccd) {
-    throw new Error('Concordium Browser Wallet extension not detected. Connect Concordium Wallet to deposit directly.');
-  }
-  onStatus?.('Connecting Concordium Wallet for deposit…');
-  const rawConn = typeof ccd.connect === 'function' ? await ccd.connect() : (await ccd.requestAccounts?.())?.[0];
-  const account = typeof rawConn === 'string' ? rawConn : rawConn?.address || expectedPayer;
+  const provider = await resolveConcordiumProvider({
+    network,
+    preferredAccount: expectedPayer,
+    interactive: true,
+    onStatus,
+  });
+  const account = provider.account;
   if (!account) throw new Error('Concordium Wallet connection was cancelled.');
   if (expectedPayer && account !== expectedPayer) {
     throw new Error(
@@ -237,7 +238,7 @@ export async function sendConcordiumDepositWithMemo({
   const cborMemo = CborMemo.fromString(cleanMemo);
   const memoBlob = new DataBlob(cborMemo.content);
 
-  const txHashRaw = await ccd.sendTransaction(account, AccountTransactionType.TransferWithMemo, {
+  const txHashRaw = await provider.sendTransaction(account, AccountTransactionType.TransferWithMemo, {
     amount: CcdAmount.fromMicroCcd(microCcd),
     toAddress: AccountAddress.fromBase58(cleanTo),
     memo: memoBlob,
@@ -274,13 +275,13 @@ export async function payX402RailWithWallet({ rail, paymentId, preferredAccount 
     if (asset !== 'CCD') {
       throw new Error(`Browser direct settlement currently supports native CCD on Concordium (selected asset: ${asset}). Switch to CCD or an EVM rail.`);
     }
-    const ccd = window.concordium;
-    if (!ccd) {
-      throw new Error('Concordium Browser Wallet extension not detected. Install/unlock Concordium Wallet to pay in CCD.');
-    }
-    onStatus?.('Connecting Concordium Browser Wallet…');
-    const rawConn = typeof ccd.connect === 'function' ? await ccd.connect() : (await ccd.requestAccounts?.())?.[0];
-    const account = typeof rawConn === 'string' ? rawConn : rawConn?.address || preferredAccount;
+    const provider = await resolveConcordiumProvider({
+      network,
+      preferredAccount,
+      interactive: true,
+      onStatus,
+    });
+    const account = provider.account;
     if (!account) throw new Error('Concordium Wallet connection was cancelled.');
     if (requiredPayer && account !== requiredPayer) {
       throw new Error(`PAYER_MISMATCH: Connected Concordium account (${account}) does not match expected payer (${requiredPayer}). Switch account in Concordium Wallet and retry.`);
@@ -289,7 +290,7 @@ export async function payX402RailWithWallet({ rail, paymentId, preferredAccount 
     onStatus?.(`Loading Concordium SDK & opening wallet approval for ${amountDisplay} CCD → ${payTo.slice(0, 8)}…`);
     const { AccountAddress, AccountTransactionType, CcdAmount } = await loadConcordiumWebSdk();
     const microCcd = decimalToAtomicBigInt(amountDisplay, 6);
-    const txHashRaw = await ccd.sendTransaction(account, AccountTransactionType.Transfer, {
+    const txHashRaw = await provider.sendTransaction(account, AccountTransactionType.Transfer, {
       amount: CcdAmount.fromMicroCcd(microCcd),
       toAddress: AccountAddress.fromBase58(payTo),
     });

@@ -869,6 +869,78 @@ async function main(): Promise<void> {
       assert.ok(p95 < 10, `Blind dispatch p95 too high: ${p95.toFixed(3)}ms`);
     });
 
+    await check('37.8.5-1: v6 release evidence ledger reconciles all Phase 37 sprints and W01-W15', () => {
+      const ledger = readFileSync(join(REPO_ROOT, 'docs', 'phase-37', 'v6-release-evidence-ledger.md'), 'utf8');
+      for (const sprint of [
+        '37.1.0', '37.2.0', '37.3.0', '37.4.0', '37.4.5', '37.4.6', '37.5.0',
+        '37.6.x', '37.7.x', '37.8.0', '37.8.1', '37.8.2', '37.8.3', '37.8.4', '37.8.5',
+      ]) {
+        assert.ok(ledger.includes(`\`${sprint}\``), `Ledger missing sprint ${sprint}`);
+      }
+      for (let i = 1; i <= 15; i += 1) {
+        const w = `W${String(i).padStart(2, '0')}`;
+        assert.ok(ledger.includes(`\`${w}\``), `Ledger missing ${w}`);
+      }
+      assert.ok(ledger.includes('Rollback Owner'));
+      assert.ok(ledger.includes('PLL_MAINNET_NOT_YET_ACTIVE'));
+    });
+
+    await check('37.8.5-2: W01-W13 remain deferred_owner_post_v6 and separated from W14/W15', () => {
+      const ledger = readFileSync(join(REPO_ROOT, 'docs', 'phase-37', 'v6-release-evidence-ledger.md'), 'utf8');
+      for (let i = 1; i <= 13; i += 1) {
+        const w = `W${String(i).padStart(2, '0')}`;
+        const rowMatch = ledger.match(new RegExp(`\\|\\s*\`${w}\`\\s*\\|[^\\n]+`));
+        assert.ok(rowMatch, `Missing table row for ${w}`);
+        assert.ok(rowMatch[0].includes('`deferred_owner_post_v6`'), `${w} must remain deferred_owner_post_v6`);
+        assert.equal(/\b(?:passed|completed)\b/i.test(rowMatch[0]), false, `${w} must not be marked passed/completed`);
+      }
+      const w14 = ledger.match(/\|\s*`W14`\s*\|[^\n]+/);
+      const w15 = ledger.match(/\|\s*`W15`\s*\|[^\n]+/);
+      assert.ok(w14 && w14[0].includes('`separate_external_gate`'));
+      assert.ok(w15 && w15[0].includes('`ci_verified`'));
+    });
+
+    await check('37.8.5-3: three release gates stay pending_owner_authorization, #647 independent, version stays 5.9.0', () => {
+      const ledger = readFileSync(join(REPO_ROOT, 'docs', 'phase-37', 'v6-release-evidence-ledger.md'), 'utf8');
+      const gateMatches = ledger.match(/`pending_owner_authorization`/g) ?? [];
+      assert.equal(gateMatches.length, 3, 'Expected exactly 3 separate pending_owner_authorization release gates');
+      assert.ok(ledger.includes('Draft PR #647') && ledger.includes('258fd999'));
+      const rootPkg = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8')) as { version: string };
+      assert.equal(rootPkg.version, '5.9.0', 'Do not bump package.json version during Sprint 37.8.5');
+    });
+
+    await check('37.8.5-4: Phase 37 README links v6 docs AND Concordium Mobile WalletConnect is wired in /services/ and /marketplace/', () => {
+      const readme = readFileSync(join(REPO_ROOT, 'docs', 'phase-37', 'README.md'), 'utf8');
+      assert.ok(readme.includes('Released through v5.9.0.'), 'README must preserve Released through v5.9.0.');
+      assert.ok(readme.includes('v6-upgrade-and-compatibility.md'));
+      assert.ok(readme.includes('accessibility-and-ux-inventory.md'));
+      assert.ok(readme.includes('v6-release-evidence-ledger.md'));
+
+      const wcHelper = readFileSync(join(REPO_ROOT, 'apps', 'website', 'shared', 'concordium-mobile-wc.js'), 'utf8');
+      assert.ok(wcHelper.includes('concordiumwallet://wc?uri='));
+      assert.ok(wcHelper.includes('resolveConcordiumProvider'));
+      assert.ok(wcHelper.includes('DOMParser'));
+      assert.equal(/\.innerHTML\s*=/.test(wcHelper), false, 'concordium-mobile-wc.js must never assign innerHTML');
+
+      const x402Pay = readFileSync(join(REPO_ROOT, 'apps', 'website', 'shared', 'x402-wallet-pay.js'), 'utf8');
+      assert.ok(x402Pay.includes('resolveConcordiumProvider'));
+      assert.equal(x402Pay.includes('Concordium Browser Wallet extension not detected'), false);
+
+      const walletSess = readFileSync(join(REPO_ROOT, 'apps', 'website', 'shared', 'wallet-session.js'), 'utf8');
+      assert.ok(walletSess.includes('getActiveConcordiumMobileConnector'));
+
+      const svcApp = readFileSync(join(REPO_ROOT, 'apps', 'website', 'services', 'app.js'), 'utf8');
+      assert.ok(svcApp.includes('resolveConcordiumProvider') && svcApp.includes('hasConcordiumSigner'));
+      assert.equal(svcApp.includes('Concordium Browser Wallet extension not detected'), false);
+
+      const mktApp = readFileSync(join(REPO_ROOT, 'apps', 'website', 'marketplace', 'app.js'), 'utf8');
+      assert.ok(mktApp.includes('resolveConcordiumProvider') && mktApp.includes('hasConcordiumSigner'));
+      assert.equal(mktApp.includes('Concordium Browser Wallet extension not detected'), false);
+
+      const svcHtml = readFileSync(join(REPO_ROOT, 'apps', 'website', 'services', 'index.html'), 'utf8');
+      assert.ok(svcHtml.includes('env(safe-area-inset-top'), 'services/index.html must include iOS safe-area-inset-top clearance');
+    });
+
     console.log(`\nverify-phase37-e2e: ${passed} passed, 0 failed\n`);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
