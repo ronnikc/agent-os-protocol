@@ -111,6 +111,7 @@
     "agent-os/scripts/verify-phase36-autonomous-agent-payments.ts",
     "agent-os/scripts/x402-recovery-observations.ts",
     "agent-os/scripts/x402-recovery-profile.ts",
+    "agent-os/scripts/x402-concordium-recovery.ts",
     "agent-os/scripts/verify-x402-delivery-recovery-vectors.ts",
     "agent-os/scripts/verify-publisher-moderation.ts",
     "agent-os/scripts/verify-publication-alerts.ts",

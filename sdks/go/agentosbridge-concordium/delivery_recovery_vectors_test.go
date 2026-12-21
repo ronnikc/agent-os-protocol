@@ -753,7 +753,24 @@ func TestSharedX402PR4774DeliveryRecoveryVectors(t *testing.T) {
 				Expected        json.RawMessage `json:"expected"`
 			} `json:"vectors"`
 		} `json:"recoveryBindingAndConflict"`
+		ConcordiumRecovery struct {
+			Network, Asset, Payer, Source, ExecutionStatus, RequestUtf8, RequestDigest string
+			Profiles                                                                   []struct {
+				Mode, FeePayer, TxHash, PaidID, BytesUtf8, ResponseDigest string
+			}
+			Controls []coverageRow
+		}
+		FizzlEvidence struct {
+			Credit  string
+			Vectors []coverageRow
+		}
 		PlannedInteroperabilityRuns struct {
+			Concordium struct {
+				Network, ExecutionStatus, FixtureRevision string
+				AdapterVersion                            any
+				ExpectedRows                              []struct{ ID, SourceCase string }
+				ActualResults                             []json.RawMessage
+			}
 			Hedera struct {
 				ExecutionStatus       string `json:"executionStatus"`
 				FixtureRevision       string `json:"fixtureRevision"`
@@ -805,7 +822,7 @@ func TestSharedX402PR4774DeliveryRecoveryVectors(t *testing.T) {
 	if err := json.Unmarshal(raw, &pack); err != nil {
 		t.Fatalf("failed to parse x402#4774 fixture pack: %v", err)
 	}
-	if pack.Schema != "agent-os-x402-delivery-recovery-4774-vectors/v3" {
+	if pack.Schema != "agent-os-x402-delivery-recovery-4774-vectors/v4" {
 		t.Fatalf("unexpected schema: %s", pack.Schema)
 	}
 	if len(pack.ProtocolSpecification.EvaluationOrder) < 5 || len(pack.ProtocolSpecification.ErrorCodeTable) < 8 {
@@ -1068,6 +1085,56 @@ func TestSharedX402PR4774DeliveryRecoveryVectors(t *testing.T) {
 		proposedAdapterCount++
 	}
 
+	// Independently bind each CCD purchase to its canonical event and original bytes.
+	// Only TypeScript executes the transitions and verifies the Fizzl cosignature.
+	ccd := pack.ConcordiumRecovery
+	digest := func(s string) string { return fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(s))) }
+	if ccd.Network != "ccd:4221332d34e1694168c2a0c0b3fd0f27" || ccd.Asset != "CCD" || ccd.ExecutionStatus != "proposed-adapter" ||
+		ccd.RequestDigest != digest(ccd.RequestUtf8) || ccd.Source != "settlementRecoveryBoundary3848.vectors" ||
+		len(ccd.Profiles) != 2 || len(ccd.Controls) != 12 || len(pack.SettlementRecoveryBoundary3848.Vectors) != 22 {
+		t.Fatal("incomplete CCD recovery matrix")
+	}
+	for i, profile := range ccd.Profiles {
+		tx, err := hex.DecodeString(profile.TxHash)
+		if err != nil || len(tx) != 32 || hex.EncodeToString(tx) != profile.TxHash ||
+			profile.Mode != []string{"direct", "sponsored"}[i] || profile.FeePayer == "" || (profile.FeePayer == ccd.Payer) != (i == 0) ||
+			profile.PaidID != "tx:"+ccd.Network+":"+profile.TxHash+"#0" || digest(profile.BytesUtf8) != profile.ResponseDigest {
+			t.Fatalf("bad CCD payment or response binding for %s", profile.Mode)
+		}
+		for _, row := range pack.SettlementRecoveryBoundary3848.Vectors {
+			recordID("ccd-" + profile.Mode + "/" + row.ID)
+			proposedAdapterCount++
+		}
+	}
+	for _, row := range ccd.Controls {
+		recordID(row.ID)
+		if row.ExecutionStatus != "proposed-adapter" {
+			t.Fatalf("invalid CCD control %s", row.ID)
+		}
+		proposedAdapterCount++
+	}
+	plannedCCD := pack.PlannedInteroperabilityRuns.Concordium
+	if plannedCCD.ExecutionStatus != "planned" || plannedCCD.Network != ccd.Network || plannedCCD.FixtureRevision != pack.Schema ||
+		plannedCCD.AdapterVersion != nil || len(plannedCCD.ExpectedRows) != 7 || plannedCCD.ActualResults == nil || len(plannedCCD.ActualResults) != 0 {
+		t.Fatal("invalid independent CCD plan")
+	}
+	for _, row := range plannedCCD.ExpectedRows {
+		if !seenIDs[row.SourceCase] || !strings.HasPrefix(row.SourceCase, "ccd-") {
+			t.Fatal("missing source for " + row.ID)
+		}
+		recordID(row.ID)
+	}
+	if pack.FizzlEvidence.Credit != "Fizzl (fizzl.eu)" || len(pack.FizzlEvidence.Vectors) != 3 {
+		t.Fatal("missing Fizzl evidence")
+	}
+	for _, row := range pack.FizzlEvidence.Vectors {
+		recordID(row.ID)
+		if row.ExecutionStatus != "executable-ts" {
+			t.Fatal("unexpected Fizzl execution tier")
+		}
+		tsOnlySkippedCount++
+	}
+
 	if pack.PortableDeliveryEvidence.WitnessPublicKeyHex != orderWitnessKey {
 		t.Fatal("untrusted order witness key")
 	}
@@ -1283,7 +1350,7 @@ func TestSharedX402PR4774DeliveryRecoveryVectors(t *testing.T) {
 		t.Fatalf("missing partition verdict coverage: %v", requiredVerdicts)
 	}
 	t.Logf(
-		"Go #4774 conformance summary: executable-all passed=%d (canonical/I-JSON + partitions + RFC9530/criteriaHash), digest-recomputed=%d, ed25519-signatures-verified=%d, proposed-adapter=%d, executable-ts-out-of-scope=%d, planned(hedera+agentkoin)=%d",
-		len(executed), digestVerifiedCount, signatureVerifiedCount, proposedAdapterCount, tsOnlySkippedCount, len(hedera.ExpectedRows)+len(agentkoin.ExpectedRows),
+		"Go #4774 conformance summary: executable-all passed=%d (canonical/I-JSON + partitions + RFC9530/criteriaHash), digest-recomputed=%d, ed25519-signatures-verified=%d, proposed-adapter=%d, executable-ts-out-of-scope=%d, planned(concordium+hedera+agentkoin)=%d",
+		len(executed), digestVerifiedCount, signatureVerifiedCount, proposedAdapterCount, tsOnlySkippedCount, len(plannedCCD.ExpectedRows)+len(hedera.ExpectedRows)+len(agentkoin.ExpectedRows),
 	)
 }

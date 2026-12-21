@@ -23,7 +23,7 @@ type Fixture = {
 };
 type Row = {
   id: string; executionStatus: string; lookup: string[];
-  steps: Array<'inFlight' | 'stuck' | 'lookup' | 'restore'>;
+  steps: Array<'inFlight' | 'stuck' | 'lookup' | 'restore' | 'confirm'>;
   storedResponse?: null; responseBindingOverride?: Partial<Binding>; responseBytesOverride?: string;
   entitlement?: Partial<Binding> | null;
   expected: { statuses: number[]; originalBytesReplayed: boolean; paidIdsCount: number;
@@ -62,7 +62,7 @@ class OfflineJournal {
 
   readonly fixture: Fixture;
 
-  constructor(fixture: Fixture, row: Row) {
+  constructor(fixture: Fixture, row: Partial<Row>) {
     this.fixture = fixture;
     this.attempt = Object.freeze({ ...fixture.attempt });
     this.entitlement = row.entitlement === undefined ? fixture.entitlement : row.entitlement;
@@ -140,18 +140,18 @@ function runRow(f: Fixture, row: Row) {
     .map(key => [key, events.filter(event => event === key).length]));
   let replayed = false;
   for (const step of row.steps) {
-    assert.ok(['inFlight', 'stuck', 'lookup', 'restore'].includes(step));
+    assert.ok(['inFlight', 'stuck', 'lookup', 'restore', 'confirm'].includes(step));
     if (step === 'restore') {
       assert.ok(journal.repairRequired);
       assert.deepEqual([...journal.paid], [f.receipt.paidId]);
       journal.entitlement = structuredClone(f.entitlement);
     }
     const retry = () => step === 'inFlight' || step === 'stuck' ?
-      unresolved(journal.attempt, step === 'stuck') : journal.reconcile(records);
+      unresolved(journal.attempt, step === 'stuck') : journal.reconcile(step === 'confirm' ? [f.lookup.paid] : records);
     const r = retry();
     assert.deepEqual(retry(), r, 'repeated lookup must be idempotent');
     statuses.push(r.status);
-    if (r.status === 404) assert.ok(journal.repairRequired);
+    if (r.status === 404) assert.ok(journal.repairRequired || f.authenticatedCaller.payer !== f.attempt.payer);
     if (r.status === 200) replayed = true;
     if ('retrievalToken' in r.body) events.push('tokens');
     const restored = JSON.parse(JSON.stringify(observe(f, r)));
@@ -218,6 +218,226 @@ export function verifySettlement(pack: SettlementPack, report?: (line: object) =
   const foreign = structuredClone(f);
   foreign.authenticatedCaller.budgetId = 'foreign';
   assert.deepEqual(new OfflineJournal(foreign, pack.vectors[0]).reconcile([f.lookup.paid]), opaque());
+}
+
+// CCD evidence is deliberately separate from the purchase binding. Only the
+// sender owns the purchase. A sponsor pays the transaction fee.
+type Mode = 'direct' | 'sponsored';
+type Profile = {
+  mode: Mode; operationId: string; paymentIdentifier: string; feePayer: string;
+  txHash: string; paidId: string; bytesUtf8: string; responseDigest: string;
+};
+type Transfer = {
+  kind: 'simple_transfer'; status: string; outcome: string; network: string; asset: string; sender: string;
+  recipient: string; amountMicroCcd: string; feePayer: string; feeMicroCcd: string;
+  txHash: string; eventIndex: number;
+};
+export type ConcordiumPack = {
+  source: string; executionStatus: string; network: string; asset: string;
+  payer: string; recipient: string; amountMicroCcd: string; budgetId: string;
+  merchantScope: string; requestUtf8: string; requestDigest: string; profiles: Profile[];
+  controls: Array<{ id: string; executionStatus: string; mode: Mode;
+    change: Partial<Transfer> & { caller?: string }; expected: Row['expected'] }>;
+};
+export type ConcordiumPlan = {
+  executionStatus: string; rail: string; network: string; fixtureRevision: string;
+  adapterVersion: string | null; actualResults: unknown[];
+  runRecordRequirements: { requiredPreExecutionFields: string[]; publishPerPaymentResultsIncludingDiscrepancies: boolean;
+    useTestIdentifiersOnly: boolean; excludeCredentials: boolean };
+  expectedRows: Array<{ id: string; sourceCase: string; expected: Row['expected'] }>;
+};
+export function transferFor(c: ConcordiumPack, p: Profile): Transfer {
+  return { kind: 'simple_transfer', status: 'finalized', outcome: 'success', network: c.network, asset: c.asset,
+    sender: c.payer, recipient: c.recipient, amountMicroCcd: c.amountMicroCcd, feePayer: p.feePayer,
+    feeMicroCcd: '5000', txHash: p.txHash, eventIndex: 0 };
+}
+
+function transferLookup(c: ConcordiumPack, p: Profile,
+  t: Transfer | { kind: 'register_data'; txHash: string }): Result | undefined {
+  if (t.kind !== 'simple_transfer' || t.status !== 'finalized' || t.outcome !== 'success' || t.network !== c.network ||
+      t.asset !== c.asset || t.sender !== c.payer || t.recipient !== c.recipient ||
+      t.amountMicroCcd !== c.amountMicroCcd || t.txHash !== p.txHash || t.eventIndex !== 0 ||
+      t.feePayer !== p.feePayer || !/^[1-9][0-9]*$/.test(t.feeMicroCcd)) return;
+  return { network: t.network, asset: t.asset, operationId: p.operationId, outcome: 'confirmed',
+    paidId: 'tx:' + t.network + ':' + t.txHash + '#' + t.eventIndex };
+}
+
+function purchase(attempt: Scope, requestUtf8: string, paid: Result, bytesUtf8: string): Fixture {
+  const { payer, budgetId } = attempt;
+  const paidId = paid.paidId!;
+  const binding = { ...attempt, paidId };
+  return { attempt, requestUtf8, authenticatedCaller: { payer, budgetId },
+    receipt: { paidId, responseDigest: hexDigest(bytesUtf8) },
+    storedResponse: { binding, bytesUtf8 }, entitlement: { ...binding }, lookup: { paid } };
+}
+
+function ccdFixture(c: ConcordiumPack, p: Profile): Fixture {
+  const { network, asset, payer, budgetId, merchantScope, requestDigest, requestUtf8 } = c;
+  const { operationId, paymentIdentifier } = p;
+  const paid = transferLookup(c, p, transferFor(c, p))!;
+  assert.equal(paid.paidId, p.paidId);
+  const f = purchase({ operationId, paymentIdentifier, network, asset, payer, budgetId, merchantScope, requestDigest },
+    requestUtf8, paid, p.bytesUtf8);
+  assert.equal(f.receipt.responseDigest, p.responseDigest);
+  const other = JSON.parse(requestUtf8).subjectNetwork;
+  // "unused" represents explicit authoritative evidence, never an empty lookup or a rejected transaction.
+  const unused: Result = { operationId, network, asset, outcome: 'expired_unused' };
+  f.lookup = { paid, unused, otherUnused: { ...unused, network: other },
+    otherPaid: { ...paid, network: other, paidId: 'tx:' + other + ':' + p.txHash + '#0' },
+    wrongAsset: { ...paid, asset: 'USDC' } };
+  return f;
+}
+
+// Drop the reply after the server persists the bytes. Reopen from serialized
+// state for each retry. Count simulated financial and provider actions at source.
+function checkInterruptedDelivery(f: Fixture) {
+  let charges = 0, calls = 0;
+  const settle = () => { charges++; return f.lookup.paid; };
+  const provide = () => { calls++; return f.storedResponse; };
+  const payment = settle();
+  const result = provide();
+  const saved = JSON.stringify({ payment, result, entitlement: f.entitlement });
+  for (let retry = 0; retry < 2; retry++) {
+    const state = JSON.parse(saved);
+    const journal = new OfflineJournal({ ...f, storedResponse: state.result, entitlement: state.entitlement }, {});
+    const reply = journal.reconcile([state.payment]);
+    observe(f, reply);
+    assert.equal(reply.status, 200);
+    assert.equal(reply.body.bytesUtf8, result.bytesUtf8);
+    assert.deepEqual([...journal.paid], [payment.paidId]);
+  }
+  assert.deepEqual({ charges, calls }, { charges: 1, calls: 1 });
+}
+
+export function verifyConcordium(c: ConcordiumPack, base: SettlementPack, plan: ConcordiumPlan,
+  schema: string, report?: (line: {id: string}) => void) {
+  assert.equal(c.source, 'settlementRecoveryBoundary3848.vectors');
+  assert.equal(c.executionStatus, 'proposed-adapter');
+  assert.equal(c.network, 'ccd:4221332d34e1694168c2a0c0b3fd0f27');
+  assert.equal(JSON.parse(c.requestUtf8).subjectNetwork, 'ccd:9dd9ca4d19e9393877d2c44b70f89acb');
+  assert.equal(c.requestDigest, hexDigest(c.requestUtf8));
+  assert.equal(c.asset, 'CCD');
+  assert.equal(c.amountMicroCcd, '5000000');
+  assert.ok(c.budgetId && c.merchantScope);
+  assert.deepEqual(c.profiles.map(p => p.mode), ['direct', 'sponsored']);
+  assert.equal(c.profiles[0].feePayer, c.payer);
+  assert.equal(new Set([c.payer, c.recipient, c.profiles[1].feePayer]).size, 3);
+  for (const key of ['operationId', 'paymentIdentifier', 'txHash'] as const) {
+    assert.ok(c.profiles.every(p => p[key]));
+    assert.notEqual(c.profiles[0][key], c.profiles[1][key]);
+  }
+  const observations = new Map<string, Row['expected']>();
+  const record = (id: string, result: Row['expected']) => {
+    assert.ok(!observations.has(id), id);
+    observations.set(id, result);
+    report?.({ id, ...result });
+  };
+  assert.equal(base.vectors.length, 22);
+  for (const profile of c.profiles) {
+    assert.match(profile.txHash, /^[a-f0-9]{64}$/);
+    assert.equal(JSON.parse(profile.bytesUtf8).order, profile.paymentIdentifier);
+    const f = ccdFixture(c, profile);
+    checkInterruptedDelivery(f);
+    for (const source of base.vectors) {
+      const row = { ...source, id: 'ccd-' + profile.mode + '/' + source.id };
+      // Preserve omissions and differing values in partial journal rows, rebasing
+      // only fields that matched the original fixture. Never copy its USDC identity.
+      if (source.entitlement) {
+        row.entitlement = {};
+        for (const field of Object.keys(source.entitlement) as Array<keyof Binding>) {
+          const value = source.entitlement[field];
+          row.entitlement[field] = value === base.fixture.entitlement[field] ? f.entitlement[field] : value;
+        }
+        if (source.id === 'journal-entitlement-incomplete')
+          assert.deepEqual(Object.keys(f.entitlement).filter(k => !(k in row.entitlement!)), ['budgetId']);
+        if (source.id === 'journal-entitlement-foreign-budget')
+          assert.deepEqual(row.entitlement, { ...f.entitlement, budgetId: 'budget-B' });
+      }
+      record(row.id, runRow(f, row));
+    }
+  }
+  const controls = new Set(['pending-then-finalized', 'finalized-reject', 'wrong-transaction', 'wrong-event',
+    'wrong-recipient', 'wrong-amount', 'wrong-sender', 'sponsored-pending', 'sponsored-wrong-fee-payer',
+    'sponsored-zero-fee', 'sponsor-as-buyer', 'sponsor-as-caller'].map(s => 'ccd-' + s));
+  for (const row of c.controls) {
+    assert.ok(controls.delete(row.id), row.id);
+    assert.equal(row.executionStatus, 'proposed-adapter');
+    assert.equal(row.mode, row.id.startsWith('ccd-sponsor') ? 'sponsored' : 'direct');
+    const profile = c.profiles.find(p => p.mode === row.mode)!;
+    const f = ccdFixture(c, profile);
+    const { caller, ...change } = row.change;
+    if (row.id === 'ccd-pending-then-finalized') assert.equal(change.status, 'committed');
+    if (row.id === 'ccd-sponsored-pending') assert.equal(change.status, 'received');
+    if (row.id === 'ccd-finalized-reject') assert.equal(change.outcome, 'reject');
+    if (row.id === 'ccd-sponsor-as-buyer') assert.equal(change.sender, profile.feePayer);
+    if (row.id === 'ccd-sponsor-as-caller') assert.equal(caller, profile.feePayer);
+    assert.equal(Object.keys(row.change).length, 1);
+    if (caller) {
+      assert.equal(caller, profile.feePayer);
+      f.authenticatedCaller.payer = caller;
+    }
+    const evidence = transferLookup(c, profile, { ...transferFor(c, profile), ...change });
+    if (evidence) f.lookup.observed = evidence;
+    const later = row.id === 'ccd-pending-then-finalized';
+    const sequence: Row = { ...row, lookup: evidence ? ['observed'] : [], steps: later ? ['lookup','confirm'] : ['lookup'] };
+    record(row.id, runRow(f, sequence));
+  }
+  assert.equal(controls.size, 0);
+  assert.equal(observations.size, 56);
+  assert.equal(plan.executionStatus, 'planned');
+  assert.equal(plan.rail, 'concordium');
+  assert.equal(plan.network, c.network);
+  assert.equal(plan.fixtureRevision, schema);
+  assert.equal(plan.adapterVersion, null);
+  assert.deepEqual(plan.actualResults, []);
+  assert.deepEqual(plan.runRecordRequirements, {
+    requiredPreExecutionFields: ['fixtureCommitSha','adapterVersion','scheme','network','expectedOutcomes'],
+    publishPerPaymentResultsIncludingDiscrepancies: true, useTestIdentifiersOnly: true, excludeCredentials: true,
+  });
+  const expectedSources = new Set(['direct/boundary-3848-bound-replay', 'sponsored/boundary-3848-bound-replay',
+    'sponsored-pending', 'direct/other-network-cannot-confirm',
+    'sponsored/boundary-3848-reconciled-confirmed-settlement-enters-4774-reconciliation',
+    'sponsor-as-caller', 'direct/journal-entitlement-restored'].map(s => 'ccd-' + s));
+  assert.equal(new Set(plan.expectedRows.map(r => r.id)).size, 7);
+  for (const row of plan.expectedRows) {
+    assert.ok(row.id.startsWith('concordium-'));
+    assert.ok(expectedSources.delete(row.sourceCase));
+    assert.deepEqual(row.expected, observations.get(row.sourceCase), row.id);
+  }
+  assert.equal(expectedSources.size, 0);
+}
+
+export type RecoveryObservation = Row['expected'];
+
+export function trustAnchorOnly(c: ConcordiumPack, txHash: string) {
+  const p = c.profiles[0];
+  const f = ccdFixture(c, p);
+  const journal = new OfflineJournal(f, {});
+  const record = transferLookup(c, p, { kind: 'register_data', txHash });
+  assert.equal(transferLookup(c, p, { kind: 'register_data', txHash: p.txHash }), undefined);
+  const reply = journal.reconcile(record ? [record] : []);
+  assert.deepEqual(reply, unresolved(f.attempt, true));
+  return { settlementConfirmed: journal.paid.size > 0, recoveryGranted: reply.status === 200 };
+}
+
+// A valid delivery proof can identify bytes. It cannot mint a payment or
+// establish the caller's entitlement. "tx3" belongs only to the FZDL simulation.
+export function replayDeliveryEvidence(network: string, tx: string, bytes: string,
+  cases: Record<string, Row['expected']>) {
+  const requestUtf8 = '{"service":"offline-delivery"}';
+  const attempt = { network, operationId: 'op_fzdl', paymentIdentifier: 'pi_fzdl',
+    merchantScope: 'https://merchant.invalid/fzdl', requestDigest: hexDigest(requestUtf8),
+    asset: 'CCD', payer: 'fixture-buyer', budgetId: 'fixture-budget' };
+  const paid: Result = { network, operationId: attempt.operationId, asset: 'CCD', outcome: 'confirmed',
+    paidId: 'tx:' + network + ':' + tx + '#0' };
+  const f = purchase(attempt, requestUtf8, paid, bytes);
+  const run = (name: string, change: Partial<Row>) => runRow(f, { id: name, executionStatus: 'executable-ts',
+    steps: ['lookup'], lookup: ['paid'], expected: cases[name], ...change });
+  run('proofOnly', { lookup: [] });
+  run('missingEntitlement', { entitlement: null });
+  run('missingBytes', { storedResponse: null });
+  run('corruptBytes', { responseBytesOverride: bytes + '!' });
+  run('boundReplay', { steps: ['lookup', 'lookup'] });
 }
 
 // The test ledger attests the order of events for one purchase, independently
@@ -338,10 +558,12 @@ export function checkEmptyLookups(row: WindowControls) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const path = new URL('../../spec/conformance/x402-delivery-recovery-4774-vectors.json', import.meta.url);
   const pack = JSON.parse(readFileSync(path, 'utf8'));
-  assert.equal(pack.schema, 'agent-os-x402-delivery-recovery-4774-vectors/v3');
+  assert.equal(pack.schema, 'agent-os-x402-delivery-recovery-4774-vectors/v4');
   assert.equal(pack.portableDeliveryEvidence.witnessPublicKeyHex, witnessKey);
   const report = (row: object) => console.log(JSON.stringify(row));
   verifySettlement(pack.settlementRecoveryBoundary3848, report);
+  verifyConcordium(pack.concordiumRecovery, pack.settlementRecoveryBoundary3848,
+    pack.plannedInteroperabilityRuns.concordium, pack.schema, report);
   verifyAgentKoin(pack.agentkoinEvidence, report);
   checkEmptyLookups(pack.plannedInteroperabilityRuns.hedera.expectedRows.find((r: WindowControls) => r.lookupControls));
   report({ schema: pack.schema, node: process.version, mode: 'synthetic-offline', independentRuns: 0 });

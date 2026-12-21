@@ -53,9 +53,12 @@ import {
 } from './x402-recovery-observations.js';
 
 import {
+  verifyConcordium, type ConcordiumPack, type ConcordiumPlan,
   checkEmptyLookups, criteriaTiming, verifyAgentKoin, verifySettlement, witnessKey,
   type AgentKoinPack, type SettlementPack, type WindowControls, type Witness,
 } from './x402-recovery-profile.js';
+
+import { verifyCcdTransfers, verifyFizzlAnchor, verifyFizzlCases, type FizzlEvidence } from './x402-concordium-recovery.js';
 
 type ExecutionStatus = 'executable-all' | 'executable-ts' | 'proposed-adapter' | 'planned';
 
@@ -183,6 +186,8 @@ interface DeliveryRecoveryVectorPack {
       expected: Record<string, unknown>;
     }>;
   };
+  concordiumRecovery: ConcordiumPack;
+  fizzlEvidence: FizzlEvidence;
   settlementRecoveryBoundary3848: SettlementPack;
   agentkoinEvidence: AgentKoinPack;
   portableDeliveryEvidence: {
@@ -209,6 +214,7 @@ interface DeliveryRecoveryVectorPack {
     }>;
   };
   plannedInteroperabilityRuns: {
+    concordium: ConcordiumPlan;
     hedera: {
       executionStatus: ExecutionStatus;
       collaborator: string;
@@ -738,7 +744,7 @@ function assertPackAgainstObservations(
   pack: DeliveryRecoveryVectorPack,
   obs: ObservedConformanceResults,
 ): ConformanceEvaluationSummary {
-  assert.equal(pack.schema, 'agent-os-x402-delivery-recovery-4774-vectors/v3');
+  assert.equal(pack.schema, 'agent-os-x402-delivery-recovery-4774-vectors/v4');
   assert.deepEqual(pack.protocolSpecification.evaluationOrder, [
     'wire_size_and_syntax',
     'authenticate_caller',
@@ -1167,6 +1173,20 @@ function assertPackAgainstObservations(
 
   // 6b. Re-run isolated adapters for each mutation, independently of live HTTP observations.
   verifySettlement(pack.settlementRecoveryBoundary3848);
+  const ccdPlan = pack.plannedInteroperabilityRuns.concordium;
+  verifyConcordium(pack.concordiumRecovery, pack.settlementRecoveryBoundary3848, ccdPlan, pack.schema, row => {
+    registerId(row.id);
+    proposedAdapterIds.push(row.id);
+  });
+  for (const row of ccdPlan.expectedRows) {
+    registerId(row.id);
+    plannedIds.push(row.id);
+  }
+  verifyFizzlCases(pack.fizzlEvidence, pack.concordiumRecovery);
+  for (const row of pack.fizzlEvidence.vectors) {
+    registerId(row.id);
+    executableTsIds.push(row.id);
+  }
   verifyAgentKoin(pack.agentkoinEvidence);
   for (const row of [...pack.settlementRecoveryBoundary3848.vectors, ...pack.agentkoinEvidence.vectors]) {
     registerId(row.id);
@@ -1392,6 +1412,8 @@ async function main(): Promise<void> {
   const packPath = resolve('spec/conformance/x402-delivery-recovery-4774-vectors.json');
   const pack = JSON.parse(readFileSync(packPath, 'utf8')) as DeliveryRecoveryVectorPack;
 
+  await verifyCcdTransfers(pack.concordiumRecovery);
+  await verifyFizzlAnchor();
   // 0. Execute portable paid-ID partition controls + negative decoder/partition controls
   verifyPartitionVectors(pack.clientObservations);
   const partitionObs = new Map<string, string>();
@@ -3706,7 +3728,7 @@ async function main(): Promise<void> {
       console.log(
         `  [PASS] executable-all=${summary.executableAllIds.length}, executable-ts(HTTP/runtime)=${summary.executableTsIds.length}, ` +
           `proposed-adapter=${summary.proposedAdapterIds.length} (${summary.proposedAdapterIds.join(', ')}), ` +
-          `planned(hedera+agentkoin)=${summary.plannedIds.length} [not executed]`,
+          `planned(concordium+hedera+agentkoin)=${summary.plannedIds.length} [not executed]`,
       );
       console.log(
         `  [INFO] credential and original portable evidence breakdown: digest-recomputed=${summary.digestRecomputedCount}, ed25519-signatures-verified=${summary.ed25519SignaturesVerifiedCount} (with tamper negative controls)`,
@@ -3745,6 +3767,18 @@ async function main(): Promise<void> {
         ['boundary3848.unboundReplay', p => { p.settlementRecoveryBoundary3848.vectors.find(v => v.id === 'stored-response-unbound-payer')!.expected.statuses = [200]; }],
         ['boundary3848.missingEntitlement', p => { p.settlementRecoveryBoundary3848.vectors.find(v => v.id === 'journal-entitlement-missing')!.expected.statuses = [202]; }],
         ['boundary3848.refundOnRepair', p => { p.settlementRecoveryBoundary3848.vectors.find(v => v.id === 'journal-entitlement-restored')!.expected.refunds = 1; }],
+        ['ccd.noSponsor', p => { p.concordiumRecovery.profiles[1].feePayer = p.concordiumRecovery.payer; }],
+        ['ccd.substituteEvent', p => { p.concordiumRecovery.profiles[0].paidId += '1'; }],
+        ['ccd.missingCase', p => { p.concordiumRecovery.controls.pop(); }],
+        ['ccd.sponsoredBytes', p => { p.concordiumRecovery.profiles[1].bytesUtf8 += ' '; }],
+        ['ccd.pendingSuccess', p => { p.concordiumRecovery.controls[0].change.status = 'finalized'; }],
+        ['ccd.sponsorReads', p => { p.concordiumRecovery.controls.at(-1)!.expected.statuses = [200]; }],
+        ['ccd.claimedRun', p => { p.plannedInteroperabilityRuns.concordium.actualResults.push({}); }],
+        ['ccd.plannedCharge', p => { p.plannedInteroperabilityRuns.concordium.expectedRows[0].expected.extraCharges++; }],
+        ['fizzl.trustAsDelivery', p => { p.fizzlEvidence.vectors[0].expected.deliveryProven = true; }],
+        ['fizzl.deliveryAsPayment', p => { p.fizzlEvidence.vectors[1].expected.proofOnly = { statuses: [200] }; }],
+        ['fizzl.wrongBody', p => { p.fizzlEvidence.vectors[1].expected.bodySha256 = '0'.repeat(64); }],
+        ['fizzl.verifierAsSettlement', p => { p.fizzlEvidence.vectors[2].expected.error = 'payment_unresolved'; }],
         ['agentkoin.changedBytes', p => { p.agentkoinEvidence.bundle.delivery.bytesUtf8 += ' '; }],
         ['agentkoin.forgedWitness', p => { p.agentkoinEvidence.vectors[2].orderWitness!.message += ' '; }],
         ['agentkoin.late', p => { p.agentkoinEvidence.vectors[1].expected.timing = 'verified_pre_payment'; }],

@@ -1,5 +1,5 @@
 {
-  "schema": "agent-os-x402-delivery-recovery-4774-vectors/v3",
+  "schema": "agent-os-x402-delivery-recovery-4774-vectors/v4",
   "status": "Portable cross-language conformance fixtures for the proposed x402 asynchronous delivery-recovery profile (x402-foundation/x402#4774). Held in draft pending upstream community alignment.",
   "source": "https://github.com/x402-foundation/x402/issues/4774",
   "referenceImplementation": "https://agent-os-protocol.com",
@@ -156,9 +156,9 @@
     ]
   },
   "runnerCoverageDeclaration": {
-    "typescript": "Executes all `executable-all` RFC 8785 / RFC 7493 I-JSON, paid-ID partition, and RFC 9530 Content-Digest / pre-payment criteriaHash vectors; executes all `executable-ts` live HTTP/wire-refusal/OrderEngine/HostedTaskRunner runtime vectors (including 202 reconciliationRequired Retry-After omission, recovery-after-refusal, and post-delivery artifact repair) with mutation-negative controls; runs `proposed-adapter` vectors (credential/settlement binding, #3848<->#4774 boundary, and independent evaluation separation) inside explicit harnesses reported separately from HTTP runtime tests; validates structure of `planned` Hedera and AgentKoin rows without counting them as executed runtime tests. Verifies the signed synthetic order for the original evaluation case and checks the contributed AgentKoin bytes, both Content-Digest values and offline timing controls. Independent runs are excluded.",
-    "go": "Independently executes all `executable-all` RFC 8785 canonicalization, RFC 7493 I-JSON rejection, RFC 9530 Content-Digest & criteriaHash verification, scheme credential preimage digest recomputation, Ed25519 signature verification (reported separately from digest recomputation), and paid-ID partition vectors in pure Go stdlib; validates `proposed-adapter` #3848 boundary and `planned` Hedera/AgentKoin fixture structures; reports `executable-ts`, `proposed-adapter`, and `planned` rows separately. Verifies the signed synthetic order for the original evaluation case and checks the contributed AgentKoin bytes, both Content-Digest values and offline timing controls. Independent runs are excluded.",
-    "rust": "Independently executes all `executable-all` RFC 8785 canonicalization, RFC 7493 I-JSON rejection, RFC 9530 Content-Digest & criteriaHash verification, scheme credential preimage digest recomputation, Ed25519 signature verification (reported separately from digest recomputation), and paid-ID partition vectors in Rust; validates `proposed-adapter` #3848 boundary and `planned` Hedera/AgentKoin fixture structures; reports `executable-ts`, `proposed-adapter`, and `planned` rows separately. Verifies the signed synthetic order for the original evaluation case and checks the contributed AgentKoin bytes, both Content-Digest values and offline timing controls. Independent runs are excluded."
+    "typescript": "Executes all `executable-all` RFC 8785 / RFC 7493 I-JSON, paid-ID partition, and RFC 9530 Content-Digest / pre-payment criteriaHash vectors; executes all `executable-ts` live HTTP/wire-refusal/OrderEngine/HostedTaskRunner runtime vectors (including 202 reconciliationRequired Retry-After omission, recovery-after-refusal, and post-delivery artifact repair) with mutation-negative controls; runs `proposed-adapter` vectors (credential/settlement binding, #3848<->#4774 boundary, and independent evaluation separation) inside explicit harnesses reported separately from HTTP runtime tests; validates structure of `planned` Concordium, Hedera and AgentKoin rows without counting them as executed runtime tests. Verifies the signed synthetic order for the original evaluation case and checks the contributed AgentKoin bytes, both Content-Digest values and offline timing controls. Independent runs are excluded. Runs both CCD matrices, finality and fee sponsorship controls, and separate Fizzl trust and delivery replays offline.",
+    "go": "Independently executes all `executable-all` RFC 8785 canonicalization, RFC 7493 I-JSON rejection, RFC 9530 Content-Digest & criteriaHash verification, scheme credential preimage digest recomputation, Ed25519 signature verification (reported separately from digest recomputation), and paid-ID partition vectors in pure Go stdlib; validates `proposed-adapter` #3848 boundary and `planned` Concordium/Hedera/AgentKoin fixture structures; reports `executable-ts`, `proposed-adapter`, and `planned` rows separately. Verifies the signed synthetic order for the original evaluation case and checks the contributed AgentKoin bytes, both Content-Digest values and offline timing controls. Independent runs are excluded. Checks the CCD matrix definitions, identifiers, commitments and planned rows. TypeScript runs the CCD transitions and Fizzl replays.",
+    "rust": "Independently executes all `executable-all` RFC 8785 canonicalization, RFC 7493 I-JSON rejection, RFC 9530 Content-Digest & criteriaHash verification, scheme credential preimage digest recomputation, Ed25519 signature verification (reported separately from digest recomputation), and paid-ID partition vectors in Rust; validates `proposed-adapter` #3848 boundary and `planned` Concordium/Hedera/AgentKoin fixture structures; reports `executable-ts`, `proposed-adapter`, and `planned` rows separately. Verifies the signed synthetic order for the original evaluation case and checks the contributed AgentKoin bytes, both Content-Digest values and offline timing controls. Independent runs are excluded. Checks the CCD matrix definitions, identifiers, commitments and planned rows. TypeScript runs the CCD transitions and Fizzl replays."
   },
   "clientObservations": {
     "paidId": "One verified purchase per network + settlement reference + event index. Use the rail's canonical reference, preserving case where significant. For internal hosted purchases the reference is hosted:<internalPaymentId> from the committed ledger debit, with event index 0. Aggregate-only evidence uses #tx, never both #tx and event indices. A retry alias, a refund transfer and a split payout leg are not new purchases.",
@@ -1892,12 +1892,507 @@
     "witnessFormat": "Offline synthetic ledger only. Verify Ed25519 with the independently pinned fixture public key over the exact UTF-8 message array [domain,purchase,criteriaHash,deliveryHash,firstCommitSequence,paymentSequence,deliverySequence]. Require a strictly earlier criteria commitment for this purchase. No claim of a real timestamp, settlement or escrow event.",
     "witnessPublicKeyHex": "3a36465d300663f6dfe0445f59edc0fb7d40e06abe2ed25bac9b0e797f0255c4"
   },
+  "concordiumRecovery": {
+    "source": "settlementRecoveryBoundary3848.vectors",
+    "executionStatus": "proposed-adapter",
+    "instructions": "Run every source row once per mode as ccd-<mode>/<id>. Replace the purchase binding throughout, preserving only the named omissions and overrides. Exercise expiry only with explicit authoritative evidence of an unused expired authorization. All transfers are synthetic.",
+    "network": "ccd:4221332d34e1694168c2a0c0b3fd0f27",
+    "asset": "CCD",
+    "payer": "3EYeEQYUDtSZBmsR2L5GaCXTTUrDqyccP8DrvRgxL78eiDocEq",
+    "recipient": "3EzHaFKWh3vMckdvoGaPAAPSknxXWMBno9q98Hf7RiPXH1kSsD",
+    "amountMicroCcd": "5000000",
+    "budgetId": "budget-ccd",
+    "merchantScope": "https://merchant.invalid/ccd",
+    "requestUtf8": "{\"subjectNetwork\":\"ccd:9dd9ca4d19e9393877d2c44b70f89acb\"}",
+    "requestDigest": "sha256:b4834e92b550e4f3fef9e65e42a669edbfc2ccfdd5a6d29facbf071d2de2e0ba",
+    "profiles": [
+      {
+        "mode": "direct",
+        "operationId": "op_ccd_direct",
+        "paymentIdentifier": "pi_ccd_direct",
+        "feePayer": "3EYeEQYUDtSZBmsR2L5GaCXTTUrDqyccP8DrvRgxL78eiDocEq",
+        "txHash": "375be7f5573794635222a8e45eb06113e19f5e2a4227606837e8e5dff1632be3",
+        "paidId": "tx:ccd:4221332d34e1694168c2a0c0b3fd0f27:375be7f5573794635222a8e45eb06113e19f5e2a4227606837e8e5dff1632be3#0",
+        "bytesUtf8": "{\"result\":\"original CCD response\",\"order\":\"pi_ccd_direct\"}",
+        "responseDigest": "sha256:8e56512b66414f30366210d09b59c45534c72c13ead085c7fd5d371bef8106ee"
+      },
+      {
+        "mode": "sponsored",
+        "operationId": "op_ccd_sponsored",
+        "paymentIdentifier": "pi_ccd_sponsored",
+        "feePayer": "3E6ztZmRkixkko6uFPa9zEfUAAjvBc3Ry6caiZioEVsn8QjMLn",
+        "txHash": "dbc3f901f0077c3143db63ea2b032d7236d0deb6dd859db6c4528000ea2ddf46",
+        "paidId": "tx:ccd:4221332d34e1694168c2a0c0b3fd0f27:dbc3f901f0077c3143db63ea2b032d7236d0deb6dd859db6c4528000ea2ddf46#0",
+        "bytesUtf8": "{\"result\":\"original CCD response\",\"order\":\"pi_ccd_sponsored\"}",
+        "responseDigest": "sha256:5693b9db8b1f4f56bb7114f031f7091c950e92d8fbba1a25dd5a0c263cd8c004"
+      }
+    ],
+    "controls": [
+      {
+        "id": "ccd-pending-then-finalized",
+        "executionStatus": "proposed-adapter",
+        "mode": "direct",
+        "change": {
+          "status": "committed"
+        },
+        "expected": {
+          "statuses": [
+            503,
+            200
+          ],
+          "originalBytesReplayed": true,
+          "paidIdsCount": 1,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "ccd-finalized-reject",
+        "executionStatus": "proposed-adapter",
+        "mode": "direct",
+        "change": {
+          "outcome": "reject"
+        },
+        "expected": {
+          "statuses": [
+            503
+          ],
+          "originalBytesReplayed": false,
+          "paidIdsCount": 0,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "ccd-wrong-transaction",
+        "executionStatus": "proposed-adapter",
+        "mode": "direct",
+        "change": {
+          "txHash": "d9298a10d1b0735837dc4bd85dac641b0f3cef27a47e5d53a54f2f3f5b2fcffa"
+        },
+        "expected": {
+          "statuses": [
+            503
+          ],
+          "originalBytesReplayed": false,
+          "paidIdsCount": 0,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "ccd-wrong-event",
+        "executionStatus": "proposed-adapter",
+        "mode": "direct",
+        "change": {
+          "eventIndex": 1
+        },
+        "expected": {
+          "statuses": [
+            503
+          ],
+          "originalBytesReplayed": false,
+          "paidIdsCount": 0,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "ccd-wrong-recipient",
+        "executionStatus": "proposed-adapter",
+        "mode": "direct",
+        "change": {
+          "recipient": "3E6ztZmRkixkko6uFPa9zEfUAAjvBc3Ry6caiZioEVsn8QjMLn"
+        },
+        "expected": {
+          "statuses": [
+            503
+          ],
+          "originalBytesReplayed": false,
+          "paidIdsCount": 0,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "ccd-wrong-amount",
+        "executionStatus": "proposed-adapter",
+        "mode": "direct",
+        "change": {
+          "amountMicroCcd": "4999999"
+        },
+        "expected": {
+          "statuses": [
+            503
+          ],
+          "originalBytesReplayed": false,
+          "paidIdsCount": 0,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "ccd-wrong-sender",
+        "executionStatus": "proposed-adapter",
+        "mode": "direct",
+        "change": {
+          "sender": "3E6ztZmRkixkko6uFPa9zEfUAAjvBc3Ry6caiZioEVsn8QjMLn"
+        },
+        "expected": {
+          "statuses": [
+            503
+          ],
+          "originalBytesReplayed": false,
+          "paidIdsCount": 0,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "ccd-sponsored-pending",
+        "executionStatus": "proposed-adapter",
+        "mode": "sponsored",
+        "change": {
+          "status": "received"
+        },
+        "expected": {
+          "statuses": [
+            503
+          ],
+          "originalBytesReplayed": false,
+          "paidIdsCount": 0,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "ccd-sponsored-wrong-fee-payer",
+        "executionStatus": "proposed-adapter",
+        "mode": "sponsored",
+        "change": {
+          "feePayer": "3EYeEQYUDtSZBmsR2L5GaCXTTUrDqyccP8DrvRgxL78eiDocEq"
+        },
+        "expected": {
+          "statuses": [
+            503
+          ],
+          "originalBytesReplayed": false,
+          "paidIdsCount": 0,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "ccd-sponsored-zero-fee",
+        "executionStatus": "proposed-adapter",
+        "mode": "sponsored",
+        "change": {
+          "feeMicroCcd": "0"
+        },
+        "expected": {
+          "statuses": [
+            503
+          ],
+          "originalBytesReplayed": false,
+          "paidIdsCount": 0,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "ccd-sponsor-as-buyer",
+        "executionStatus": "proposed-adapter",
+        "mode": "sponsored",
+        "change": {
+          "sender": "3E6ztZmRkixkko6uFPa9zEfUAAjvBc3Ry6caiZioEVsn8QjMLn"
+        },
+        "expected": {
+          "statuses": [
+            503
+          ],
+          "originalBytesReplayed": false,
+          "paidIdsCount": 0,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "ccd-sponsor-as-caller",
+        "executionStatus": "proposed-adapter",
+        "mode": "sponsored",
+        "change": {
+          "caller": "3E6ztZmRkixkko6uFPa9zEfUAAjvBc3Ry6caiZioEVsn8QjMLn"
+        },
+        "expected": {
+          "statuses": [
+            404
+          ],
+          "originalBytesReplayed": false,
+          "paidIdsCount": 1,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      }
+    ]
+  },
+  "fizzlEvidence": {
+    "credit": "Fizzl (fizzl.eu)",
+    "github": "@Fizzl13",
+    "source": "https://github.com/x402-foundation/x402/pull/4767#issuecomment-7843499029",
+    "notes": "The historical Trust Index record and the independent synthetic delivery fixture describe different events. The recovery scenarios are Agent OS tests. No Fizzl service is contacted.",
+    "vectors": [
+      {
+        "id": "fizzl-fzti-v4-trust-only",
+        "executionStatus": "executable-ts",
+        "fixture": "spec/v1.2/vectors/fizzl-fzti-v4-2026-12-19.json",
+        "expected": {
+          "trustAnchorVerified": true,
+          "settlementConfirmed": false,
+          "deliveryProven": false,
+          "recoveryGranted": false
+        }
+      },
+      {
+        "id": "fizzl-fzdl-v1-delivery-recovery",
+        "executionStatus": "executable-ts",
+        "fixture": "spec/v1.2/vectors/fizzl-live-delivery-replay.json",
+        "expected": {
+          "deliveryProofVerified": true,
+          "bodySha256": "c55ff159f576dee35e5dee061e73418cc7f3e2ab003524e08ff9901fb316f733",
+          "proofOnly": {
+            "statuses": [
+              503
+            ],
+            "originalBytesReplayed": false,
+            "paidIdsCount": 0,
+            "extraCharges": 0,
+            "providerCalls": 0,
+            "refunds": 0,
+            "tokens": 0
+          },
+          "missingEntitlement": {
+            "statuses": [
+              404
+            ],
+            "originalBytesReplayed": false,
+            "paidIdsCount": 1,
+            "extraCharges": 0,
+            "providerCalls": 0,
+            "refunds": 0,
+            "tokens": 0
+          },
+          "missingBytes": {
+            "statuses": [
+              202
+            ],
+            "originalBytesReplayed": false,
+            "paidIdsCount": 1,
+            "extraCharges": 0,
+            "providerCalls": 0,
+            "refunds": 0,
+            "tokens": 0
+          },
+          "corruptBytes": {
+            "statuses": [
+              202
+            ],
+            "originalBytesReplayed": false,
+            "paidIdsCount": 1,
+            "extraCharges": 0,
+            "providerCalls": 0,
+            "refunds": 0,
+            "tokens": 0
+          },
+          "boundReplay": {
+            "statuses": [
+              200,
+              200
+            ],
+            "originalBytesReplayed": true,
+            "paidIdsCount": 1,
+            "extraCharges": 0,
+            "providerCalls": 0,
+            "refunds": 0,
+            "tokens": 0
+          }
+        }
+      },
+      {
+        "id": "fizzl-4767-verifier-unavailable",
+        "executionStatus": "executable-ts",
+        "expected": {
+          "status": 503,
+          "error": "buyer_proof_verifier_unavailable",
+          "action": "retry_later_preserving_proof",
+          "retryAfterSeconds": 30,
+          "preserveProof": true
+        }
+      }
+    ]
+  },
   "plannedInteroperabilityRuns": {
+    "concordium": {
+      "executionStatus": "planned",
+      "rail": "concordium",
+      "network": "ccd:4221332d34e1694168c2a0c0b3fd0f27",
+      "fixtureRevision": "agent-os-x402-delivery-recovery-4774-vectors/v4",
+      "adapterVersion": null,
+      "runRecordRequirements": {
+        "requiredPreExecutionFields": [
+          "fixtureCommitSha",
+          "adapterVersion",
+          "scheme",
+          "network",
+          "expectedOutcomes"
+        ],
+        "publishPerPaymentResultsIncludingDiscrepancies": true,
+        "useTestIdentifiersOnly": true,
+        "excludeCredentials": true
+      },
+      "notes": "Independent testnet reproduction requested. No independent operator or run is confirmed. Retain the original operation and payment identifier after a lost response. Publish anonymized per-case observations, including differences and actual extra charges, provider invocations, tokens and refunds.",
+      "expectedRows": [
+        {
+          "id": "concordium-direct-lost-response",
+          "sourceCase": "ccd-direct/boundary-3848-bound-replay",
+          "expected": {
+            "statuses": [
+              409,
+              200
+            ],
+            "originalBytesReplayed": true,
+            "paidIdsCount": 1,
+            "extraCharges": 0,
+            "providerCalls": 0,
+            "refunds": 0,
+            "tokens": 0
+          }
+        },
+        {
+          "id": "concordium-sponsored-lost-response",
+          "sourceCase": "ccd-sponsored/boundary-3848-bound-replay",
+          "expected": {
+            "statuses": [
+              409,
+              200
+            ],
+            "originalBytesReplayed": true,
+            "paidIdsCount": 1,
+            "extraCharges": 0,
+            "providerCalls": 0,
+            "refunds": 0,
+            "tokens": 0
+          }
+        },
+        {
+          "id": "concordium-unresolved",
+          "sourceCase": "ccd-sponsored-pending",
+          "expected": {
+            "statuses": [
+              503
+            ],
+            "originalBytesReplayed": false,
+            "paidIdsCount": 0,
+            "extraCharges": 0,
+            "providerCalls": 0,
+            "refunds": 0,
+            "tokens": 0
+          }
+        },
+        {
+          "id": "concordium-wrong-network",
+          "sourceCase": "ccd-direct/other-network-cannot-confirm",
+          "expected": {
+            "statuses": [
+              503,
+              503
+            ],
+            "originalBytesReplayed": false,
+            "paidIdsCount": 0,
+            "extraCharges": 0,
+            "providerCalls": 0,
+            "refunds": 0,
+            "tokens": 0
+          }
+        },
+        {
+          "id": "concordium-missing-artifact",
+          "sourceCase": "ccd-sponsored/boundary-3848-reconciled-confirmed-settlement-enters-4774-reconciliation",
+          "expected": {
+            "statuses": [
+              503,
+              202
+            ],
+            "originalBytesReplayed": false,
+            "paidIdsCount": 1,
+            "extraCharges": 0,
+            "providerCalls": 0,
+            "refunds": 0,
+            "tokens": 0
+          }
+        },
+        {
+          "id": "concordium-foreign-caller",
+          "sourceCase": "ccd-sponsor-as-caller",
+          "expected": {
+            "statuses": [
+              404
+            ],
+            "originalBytesReplayed": false,
+            "paidIdsCount": 1,
+            "extraCharges": 0,
+            "providerCalls": 0,
+            "refunds": 0,
+            "tokens": 0
+          }
+        },
+        {
+          "id": "concordium-restored-entitlement",
+          "sourceCase": "ccd-direct/journal-entitlement-restored",
+          "expected": {
+            "statuses": [
+              404,
+              200
+            ],
+            "originalBytesReplayed": true,
+            "paidIdsCount": 1,
+            "extraCharges": 0,
+            "providerCalls": 0,
+            "refunds": 0,
+            "tokens": 0
+          }
+        }
+      ],
+      "actualResults": []
+    },
     "hedera": {
       "executionStatus": "planned",
       "collaborator": "@VoiceScapee",
       "rail": "hedera",
-      "fixtureRevision": "agent-os-x402-delivery-recovery-4774-vectors/v3",
+      "fixtureRevision": "agent-os-x402-delivery-recovery-4774-vectors/v4",
       "adapterVersion": null,
       "runRecordRequirements": {
         "requiredPreExecutionFields": [
@@ -2123,7 +2618,7 @@
       "executionStatus": "planned",
       "collaborator": "@kemppelinvestments-del",
       "rail": "escrow-independent-evaluation",
-      "fixtureRevision": "agent-os-x402-delivery-recovery-4774-vectors/v3",
+      "fixtureRevision": "agent-os-x402-delivery-recovery-4774-vectors/v4",
       "adapterVersion": null,
       "runRecordRequirements": {
         "requiredPreExecutionFields": [

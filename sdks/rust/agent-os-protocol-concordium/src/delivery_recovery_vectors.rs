@@ -578,7 +578,7 @@ fn verifies_shared_x402_pr4774_delivery_recovery_vectors() {
     let pack: Value = serde_json::from_str(&raw).expect("valid fixture JSON");
     assert_eq!(
         pack["schema"].as_str(),
-        Some("agent-os-x402-delivery-recovery-4774-vectors/v3")
+        Some("agent-os-x402-delivery-recovery-4774-vectors/v4")
     );
     assert!(
         pack["protocolSpecification"]["evaluationOrder"]
@@ -825,6 +825,65 @@ fn verifies_shared_x402_pr4774_delivery_recovery_vectors() {
         proposed_adapter_count += 1;
     }
 
+    // Check both CCD commitments independently. TypeScript exercises the transitions.
+    let ccd = &pack["concordiumRecovery"];
+    let network = "ccd:4221332d34e1694168c2a0c0b3fd0f27";
+    let digest = |s: &Value| format!("sha256:{}", hex::encode(Sha256::digest(s.as_str().unwrap().as_bytes())));
+    assert_eq!(ccd["network"], network);
+    assert_eq!(ccd["asset"], "CCD");
+    assert_eq!(ccd["source"], "settlementRecoveryBoundary3848.vectors");
+    assert_eq!(ccd["executionStatus"], "proposed-adapter");
+    assert_eq!(ccd["requestDigest"], digest(&ccd["requestUtf8"]));
+    let profiles = ccd["profiles"].as_array().unwrap();
+    assert_eq!(profiles.len(), 2);
+    assert_eq!(b3848_vecs.len(), 22);
+    for (index, mode) in ["direct", "sponsored"].iter().enumerate() {
+        let profile = &profiles[index];
+        assert_eq!(profile["mode"], *mode);
+        let fee_payer = profile["feePayer"].as_str().unwrap();
+        assert!(!fee_payer.is_empty());
+        assert_eq!(ccd["payer"] == fee_payer, index == 0);
+        let tx = profile["txHash"].as_str().unwrap();
+        assert_eq!(tx.len(), 64);
+        assert_eq!(hex::encode(hex::decode(tx).unwrap()), tx);
+        assert_eq!(profile["paidId"], format!("tx:{network}:{tx}#0"));
+        assert_eq!(profile["responseDigest"], digest(&profile["bytesUtf8"]));
+        for row in b3848_vecs {
+            let id = row["id"].as_str().unwrap();
+            assert!(seen_ids.insert(format!("ccd-{mode}/{id}")));
+            proposed_adapter_count += 1;
+        }
+    }
+    let controls = ccd["controls"].as_array().unwrap();
+    assert_eq!(controls.len(), 12);
+    for row in controls {
+        assert!(seen_ids.insert(row["id"].as_str().unwrap().to_string()));
+        assert_eq!(row["executionStatus"], "proposed-adapter");
+        proposed_adapter_count += 1;
+    }
+    let planned_ccd = &pack["plannedInteroperabilityRuns"]["concordium"];
+    assert_eq!(planned_ccd["executionStatus"], "planned");
+    assert_eq!(planned_ccd["network"], network);
+    assert_eq!(planned_ccd["fixtureRevision"], pack["schema"]);
+    assert!(planned_ccd["adapterVersion"].is_null());
+    assert!(planned_ccd["actualResults"].as_array().unwrap().is_empty());
+    let planned_ccd_rows = planned_ccd["expectedRows"].as_array().unwrap();
+    assert_eq!(planned_ccd_rows.len(), 7);
+    for row in planned_ccd_rows {
+        let source = row["sourceCase"].as_str().unwrap();
+        assert!(source.starts_with("ccd-") && seen_ids.contains(source));
+        assert!(seen_ids.insert(row["id"].as_str().unwrap().to_string()));
+    }
+    let fizzl = &pack["fizzlEvidence"];
+    assert_eq!(fizzl["credit"], "Fizzl (fizzl.eu)");
+    let evidence = fizzl["vectors"].as_array().unwrap();
+    assert_eq!(evidence.len(), 3);
+    for row in evidence {
+        assert!(seen_ids.insert(row["id"].as_str().unwrap().to_string()));
+        assert_eq!(row["executionStatus"], "executable-ts");
+        ts_only += 1;
+    }
+
     assert_eq!(pack["portableDeliveryEvidence"]["witnessPublicKeyHex"], ORDER_WITNESS_KEY);
     proposed_adapter_count += verify_agentkoin_evidence(&pack["agentkoinEvidence"], &mut seen_ids);
 
@@ -1026,12 +1085,12 @@ fn verifies_shared_x402_pr4774_delivery_recovery_vectors() {
         required_verdicts
     );
     println!(
-        "Rust #4774: executable-all={}, digest-recomputed={}, ed25519-signatures-verified={}, proposed-adapter={}, executable-ts-out-of-scope={}, planned(hedera+agentkoin)={}",
+        "Rust #4774: executable-all={}, digest-recomputed={}, ed25519-signatures-verified={}, proposed-adapter={}, executable-ts-out-of-scope={}, planned(concordium+hedera+agentkoin)={}",
         valid.len() + invalid.len() + partitions.len() + portable_evidence_executed,
         digest_recomputed,
         signatures_verified,
         proposed_adapter_count,
         ts_only,
-        hedera["expectedRows"].as_array().unwrap().len() + agentkoin["expectedRows"].as_array().unwrap().len(),
+        planned_ccd_rows.len() + hedera["expectedRows"].as_array().unwrap().len() + agentkoin["expectedRows"].as_array().unwrap().len(),
     );
 }

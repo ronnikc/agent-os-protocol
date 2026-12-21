@@ -1,8 +1,8 @@
-# Reproducing delivery recovery v3
+# Reproducing delivery recovery v4
 
 This test pack covers the proposed [delivery recovery profile](https://github.com/x402-foundation/x402/issues/4774)
 and its boundary with [settlement recovery v0.11](https://github.com/a32116150-ctrl/x402/blob/c0f70afcafbe954291078f2173b871ab0c2888a7/specs/extensions/extension-recovery.md#L253-L295).
-The public test data describes synthetic purchases. No funds, credentials or access to a deployment are needed.
+All purchases are simulated. The Fizzl Trust Index test replays a public historical snapshot. No funds, credentials or access to a deployment are needed.
 
 ## Independent offline check
 
@@ -13,8 +13,8 @@ git rev-parse HEAD
 node --experimental-strip-types agent-os/scripts/x402-recovery-profile.ts
 ```
 
-The command reads [the shared fixture](./x402-delivery-recovery-4774-vectors.json), runs 22 settlement and recovery cases plus four AgentKoin cases, and checks the planned Hedera lookup examples for consistency.
-It prints a JSON line for each local case and fails on the first disagreement.
+The command reads [the shared fixture](./x402-delivery-recovery-4774-vectors.json), runs **82 local cases** and checks the planned Concordium and Hedera examples for consistency. The cases comprise 22 Base Sepolia USDC scenarios, the same 22 scenarios for each of two CCD payment modes, 12 additional Concordium controls and four AgentKoin cases.
+It prints a JSON line per case and a final summary. It fails on the first disagreement. The production verifier and Fizzl checks run in the full suite below.
 An independent implementation should consume the same inputs with its own adapter. Publish the commit, adapter version, case ID, observed status sequence, identity count, side effects and any differences. Use synthetic IDs only. A local rerun is separate from independent interoperability results.
 
 ## Recovery rules
@@ -34,6 +34,39 @@ The 202 examples concern stored data during reconciliation. Caller-supplied conf
 
 For [TAT Risk's partial journal case](https://github.com/x402-foundation/x402/issues/4774#issuecomment-7917960707), retain the payment and original bytes while changing only the durable entitlement. Compare the response with unknown-record behavior. Restore the verified entitlement and repeat the same request. The status sequence must be 404 then 200 with one paid ID, the original bytes, and zero extra charges, provider invocations, automatic refunds or retrieval tokens.
 
+## Concordium reference implementation
+
+Agent OS Protocol provides an offline reference for recovery on Concordium. The [CCD adapter](../../agent-os/scripts/x402-recovery-profile.ts) and [production verifier checks](../../agent-os/scripts/x402-concordium-recovery.ts) use the same `concordiumRecovery` fixtures. No transaction is broadcast.
+
+Both examples charge 5 CCD (5,000,000 microCCD) on testnet. The request concerns mainnet. Resolve settlement on the recorded testnet network, even if a mainnet lookup returns a result first. The portable identifier is `tx:<network>:<transaction hash>#0` for a native simple transfer. The direct verifier uses the SDK-facing `ccd:testnet` label for the testnet genesis identifier in the fixture.
+
+| Payment mode | Fee payer | Buyer entitled to recover |
+| --- | --- | --- |
+| Direct CCD | Sender | Authenticated sender with the original budget |
+| Sponsored CCD | Separate fee sponsor | Authenticated sender with the original budget |
+
+For each profile, copy the 22 rows from `settlementRecoveryBoundary3848.vectors`. Prefix the ID with `ccd-direct/` or `ccd-sponsored/`. Use the profile's operation, payment identifier, transaction and response. Rebuild the full entitlement and stored binding with those values, preserving any missing or changed fields in the source row. Carry the same expected statuses and side-effect counts. The restart check drops the first reply after saving the result, reloads the serialized state twice and compares the returned bytes and paid ID.
+
+The additional controls require finality, success, the expected transfer details and event zero. A pending transfer followed by a successful finalization yields `503 → 200` on the same payment. A rejected transfer or conflicting evidence cannot open recovery. Only separate affirmative evidence of an unused expired authorization permits a fresh purchase decision. The sponsor alone receives the same opaque `404` as other callers without entitlement.
+
+The full suite exercises the direct payment verifier with an injected local wallet proxy and the sponsored transfer matcher with SDK summaries. The latter consumes already-finalized summaries. The adapter checks finality separately. The simulations measure local behavior only.
+
+### Fizzl evidence
+
+Credit to **[Fizzl (fizzl.eu)](https://fizzl.eu)** and [@Fizzl13](https://github.com/Fizzl13). The recovery checks below are Agent OS tests. They use three distinct sources of evidence.
+
+| Input | What the full suite checks |
+| --- | --- |
+| [FZTI v4 Trust Index](../v1.2/vectors/fizzl-fzti-v4-2026-12-19.json) | Reuse the [pinned replay](../v1.2/concordium-pq-interoperability.md) of the December 19 Concordium mainnet registration and ML-DSA-65 cosignature. Reject the trust record as a payment or delivery proof. |
+| [FZDL v1 synthetic delivery](../v1.2/vectors/fizzl-live-delivery-replay.json) | Check the delivery record, Merkle path, daily memo and exact response bytes. Proof alone leaves settlement unresolved (`503`). With a separate simulated settlement, missing entitlement yields `404`, missing or corrupt stored bytes yield `202`, and an entitled buyer can replay the original bytes twice with one paid ID (`200 → 200`). |
+| [#4767 buyer requirements](https://github.com/x402-foundation/x402/pull/4767) | A pre-payment `buyer_proof_verifier_unavailable` response preserves the proof and allows a delayed retry. Keep this separate from a `503 payment_unresolved` after dispatch. |
+
+The historical trust registration and the synthetic delivery are unrelated. No FZDL v2 evidence, independent Fizzl run, live settlement or buyer acceptance is claimed.
+
+### Independent testnet reproduction
+
+Use the seven `plannedInteroperabilityRuns.concordium.expectedRows` and their `sourceCase` identifiers. Before running, record the exact fixture commit, adapter version, scheme, network and expected outcomes. In a separate run record, publish each observed status sequence, number of paid IDs, replay result, additional charges, provider calls, refunds, tokens and discrepancies. Use synthetic identifiers and omit credentials. Leave `actualResults` empty until independent evidence is available.
+
 ## Evidence and timing
 
 The [AgentKoin contribution](https://github.com/x402-foundation/x402/issues/4774#issuecomment-7868670150) is preserved under `agentkoinEvidence.bundle`. Hash the exact UTF-8 strings, without reserializing the delivery JSON. The evaluator reports rejection because the delivered status is `error` and the required status is `ok`. The external escrow outcome creates no refund authority for delivery recovery. Buyer acknowledgement remains unrecorded.
@@ -44,11 +77,11 @@ The Hedera examples distinguish `confirmed_absent` from `unknown`. A definitive 
 
 ## Full verification
 
-After the repository's normal dependency installation and TypeScript build, run `npm run verify-x402-delivery-recovery-vectors`. The TypeScript suite includes loopback HTTP tests. Go and Rust independently check the portable data, signed order records and AgentKoin byte and timing controls. They validate the structure of the settlement matrix. The TypeScript adapter executes its transitions.
+After the repository's normal dependency installation and TypeScript build, run `npm run verify-x402-delivery-recovery-vectors`. The TypeScript suite includes loopback HTTP tests. Go and Rust independently check the portable data, signed order records and AgentKoin byte and timing controls. They also recompute the CCD request and response digests, check the payment identifiers and validate the matrix structure. The TypeScript adapter executes its transitions.
 
 ```sh
 (cd sdks/go/agentosbridge-concordium && go test -v delivery_recovery_vectors_test.go)
 (cd sdks/rust/agent-os-protocol-concordium && cargo test --lib verifies_shared_x402_pr4774 -- --nocapture)
 ```
 
-Report the 29 portable cases, 24 TypeScript runtime cases and 29 proposed adapter cases separately. Six Hedera and two AgentKoin partner cases are planned and excluded from all executed totals.
+Report the 29 portable cases, 27 TypeScript cases (24 HTTP/runtime and three Fizzl checks) and 85 proposed adapter cases separately. The 82 standalone cases are a subset of the adapter cases. Seven Concordium, six Hedera and two AgentKoin independent cases are planned and excluded from executed totals.
