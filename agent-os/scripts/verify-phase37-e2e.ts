@@ -31,8 +31,15 @@ import {
   buildZeroCredentialChildEnv,
   computeVerifierContractSha256,
   inspectSandboxEnv,
+  reconcileInterruptedRevisionCall,
+  REQUIRED_JOURNEY_STEP_ORDER,
   routeTaskAcrossRoster,
   signDecisionReceiptEd25519,
+  validateJourneyContinuity,
+  validateNoPrivateLeakInPublicCorrelation,
+  type JourneyEvidenceLevel,
+  type RedactedJourneyCorrelationRecord,
+  type RevisionPromotionState,
   type TaskVerifierContract,
 } from '@agent-os-protocol/protocol-core';
 import {
@@ -589,6 +596,207 @@ async function main(): Promise<void> {
         console.log(`         family=${family}: n=${stats.n}, top1=${stats.top1}, top3=${stats.top3}, abstained=${stats.abstained}`);
       }
       assert.ok(inScopeTop3 / inScopeN >= 0.85, `Held-out top-3 too low: ${inScopeTop3}/${inScopeN}`);
+    });
+
+    function buildSampleJourney(
+      profileKind: 'clean' | 'upgraded_from_5_6_0',
+      settlementEvidenceKind: 'simulated' | 'testnet_verified',
+    ): RedactedJourneyCorrelationRecord {
+      let prev: string | undefined;
+      const transitions = REQUIRED_JOURNEY_STEP_ORDER.map((step, idx) => {
+        const digestSha256 = sha256(`${profileKind}:${step}:${idx}:${settlementEvidenceKind}`);
+        const evidenceLevel: JourneyEvidenceLevel =
+          step === 'disposition' || step === 'purchase'
+            ? settlementEvidenceKind
+            : 'engineering_verified';
+        const link = {
+          step,
+          refId: `${step}_${idx + 1}`,
+          digestSha256,
+          ...(prev ? { previousDigestSha256: prev } : {}),
+          evidenceLevel,
+          permissionMode: step === 'purchase' ? 'capped_approval' : 'local_only',
+          recordedAt: new Date().toISOString(),
+        };
+        prev = digestSha256;
+        return link;
+      });
+      return {
+        correlationId: `corr_${profileKind}`,
+        profileKind,
+        w15EngineeringIndependent: true,
+        workspaceRef: 'ws_redacted_1',
+        sourceRef: 'src_redacted_1',
+        lessonRef: 'les_redacted_1',
+        datasetRef: 'ds_redacted_1',
+        trainerPackageRef: 'trn_redacted_1',
+        adapterRef: 'adp_redacted_1',
+        activeGenerationRef: 'gen_eng_1',
+        observedRequestRef: 'req_obs_1',
+        jobDigest: sha256('job-def-v1'),
+        trialRef: 'trial_1',
+        serviceRef: 'svc_1',
+        grantRef: 'grant_1',
+        listingRef: 'lst_1',
+        purchaseRef: 'pur_1',
+        acceptanceRef: 'acc_1',
+        dispositionRef: 'disp_1',
+        transitions,
+        settlementEvidenceKind,
+      };
+    }
+
+    await check('37.8.1-1: W15 journey continuity on clean and upgraded-from-5.6.0 profiles (independent of W01-W13)', () => {
+      const lmTsx = readFileSync(join(REPO_ROOT, 'apps', 'workbench-ui', 'src', 'views', 'LaborMarket.tsx'), 'utf8');
+      assert.ok(lmTsx.includes('Journey Evidence Timeline (local, redacted)'), 'LaborMarket.tsx missing Journey Evidence Timeline card');
+      assert.ok(lmTsx.includes('deferred_owner_run'), 'LaborMarket.tsx missing deferred_owner_run honesty label');
+
+      const clean = buildSampleJourney('clean', 'simulated');
+      const upgraded = buildSampleJourney('upgraded_from_5_6_0', 'testnet_verified');
+      const cleanRes = validateJourneyContinuity(clean, { requireSettlementEvidenceKind: 'simulated' });
+      assert.equal(cleanRes.ok, true);
+      if (cleanRes.ok) {
+        assert.equal(cleanRes.value.stepsVerified, REQUIRED_JOURNEY_STEP_ORDER.length);
+        assert.equal(cleanRes.value.evidenceCounts.deferred_owner_run, 0);
+      }
+      const upgRes = validateJourneyContinuity(upgraded, { requireSettlementEvidenceKind: 'testnet_verified' });
+      assert.equal(upgRes.ok, true);
+      if (upgRes.ok) {
+        assert.equal(upgRes.value.stepsVerified, REQUIRED_JOURNEY_STEP_ORDER.length);
+        assert.equal(upgRes.value.evidenceCounts.testnet_verified, 2);
+      }
+
+      // Reject incomplete/hard-coded reply with missing correlation steps
+      const truncated: RedactedJourneyCorrelationRecord = {
+        ...clean,
+        transitions: clean.transitions.slice(0, 4),
+      };
+      const truncRes = validateJourneyContinuity(truncated, { lastEligibleRevisionRef: 'rev_A' });
+      assert.equal(truncRes.ok, false);
+      if (!truncRes.ok) {
+        assert.equal(truncRes.code, 'JOURNEY_CONTINUITY_BROKEN');
+        assert.ok(truncRes.recoveryInstruction?.includes('rev_A'));
+      }
+    });
+
+    await check('37.8.1-2: refusal paths (team review refused, withheld source, failed model, missing evidence)', () => {
+      // Broken digest chain simulating substituted model/output or missing evidence
+      const tampered = buildSampleJourney('clean', 'simulated');
+      const badTransitions = tampered.transitions.map((t, i) =>
+        i === 7 ? { ...t, previousDigestSha256: 'f'.repeat(64) } : t,
+      );
+      const chainBreak = validateJourneyContinuity(
+        { ...tampered, transitions: badTransitions },
+        { lastEligibleRevisionRef: 'rev_baseline' },
+      );
+      assert.equal(chainBreak.ok, false);
+      if (!chainBreak.ok) {
+        assert.equal(chainBreak.code, 'JOURNEY_CONTINUITY_BROKEN');
+        assert.equal(chainBreak.brokenStep, 'observedRequest');
+        assert.ok(chainBreak.recoveryInstruction?.includes('rev_baseline'));
+      }
+
+      // Placeholder zero digest fails closed (missing evidence / failed model artifact)
+      const zeroDigest = tampered.transitions.map((t, i) =>
+        i === 5 ? { ...t, digestSha256: '0'.repeat(64) } : t,
+      );
+      const zeroRes = validateJourneyContinuity({ ...tampered, transitions: zeroDigest });
+      assert.equal(zeroRes.ok, false);
+      if (!zeroRes.ok) {
+        assert.equal(zeroRes.code, 'JOURNEY_CONTINUITY_BROKEN');
+        assert.equal(zeroRes.brokenStep, 'adapter');
+      }
+    });
+
+    await check('37.8.1-3: interrupt call on revision A -> promote B -> restart -> resume A -> restore A with 0 duplicate effects', () => {
+      const origDigest = sha256('input-payload-rev-A');
+      const resultDigest = sha256('output-payload-rev-A');
+      const state: RevisionPromotionState = {
+        activeRevisionId: 'rev_A',
+        executedEffectCount: 0,
+        calls: new Map([
+          ['call_A_1', {
+            callId: 'call_A_1',
+            originalRevisionId: 'rev_A',
+            originalInputDigest: origDigest,
+            status: 'interrupted',
+            activeRevisionAtStart: 'rev_A',
+            effectIds: [],
+          }],
+        ]),
+      };
+
+      // Promote revision B while call_A_1 is interrupted
+      state.activeRevisionId = 'rev_B';
+
+      // Restart simulation: clone state
+      const afterRestart: RevisionPromotionState = {
+        activeRevisionId: state.activeRevisionId,
+        executedEffectCount: state.executedEffectCount,
+        calls: new Map([...state.calls.entries()].map(([k, v]) => [k, { ...v, effectIds: [...v.effectIds] }])),
+      };
+
+      // Mismatched digest is refused (prevents substituted result)
+      const badDigest = reconcileInterruptedRevisionCall({
+        state: afterRestart,
+        callId: 'call_A_1',
+        expectedOriginalDigest: sha256('wrong-input'),
+        resultDigest,
+        effectId: 'fx_A_1',
+      });
+      assert.equal(badDigest.ok, false);
+      if (!badDigest.ok) assert.equal(badDigest.code, 'JOURNEY_DIGEST_MISMATCH');
+
+      // Resume A against original digest and restore A active for new work
+      const resumed = reconcileInterruptedRevisionCall({
+        state: afterRestart,
+        callId: 'call_A_1',
+        expectedOriginalDigest: origDigest,
+        resultDigest,
+        effectId: 'fx_A_1',
+        restoreOriginalRevisionActive: true,
+      });
+      assert.equal(resumed.ok, true);
+      if (!resumed.ok) throw new Error('expected resume ok');
+      assert.equal(resumed.value.activeRevisionId, 'rev_A');
+      assert.equal(resumed.value.duplicateEffectCount, 0);
+      assert.equal(resumed.value.executedEffectCount, 1);
+
+      // Replaying resume produces zero duplicate effects
+      const replayed = reconcileInterruptedRevisionCall({
+        state: afterRestart,
+        callId: 'call_A_1',
+        expectedOriginalDigest: origDigest,
+        resultDigest,
+        effectId: 'fx_A_1',
+        restoreOriginalRevisionActive: true,
+      });
+      assert.equal(replayed.ok, true);
+      if (replayed.ok) {
+        assert.equal(replayed.value.duplicateEffectCount, 0);
+        assert.equal(replayed.value.executedEffectCount, 1);
+      }
+    });
+
+    await check('37.8.1-4: private leak rejection and strict simulated vs testnet evidence separation', () => {
+      const leakPath = validateNoPrivateLeakInPublicCorrelation({ ref: '/Users/alice/private/repo' });
+      assert.equal(leakPath.ok, false);
+      if (!leakPath.ok) assert.equal(leakPath.code, 'JOURNEY_PRIVATE_DATA_LEAK');
+
+      const leakSecret = validateNoPrivateLeakInPublicCorrelation({ ref: 'xai-1234567890abcdefghij' });
+      assert.equal(leakSecret.ok, false);
+      if (!leakSecret.ok) assert.equal(leakSecret.code, 'JOURNEY_PRIVATE_DATA_LEAK');
+
+      const leakEmail = validateNoPrivateLeakInPublicCorrelation({ owner: 'alice@example.org' });
+      assert.equal(leakEmail.ok, false);
+      if (!leakEmail.ok) assert.equal(leakEmail.code, 'JOURNEY_PRIVATE_DATA_LEAK');
+
+      const simRecord = buildSampleJourney('clean', 'simulated');
+      const mislabeled = validateJourneyContinuity(simRecord, {
+        requireSettlementEvidenceKind: 'testnet_verified',
+      });
+      assert.equal(mislabeled.ok, false);
+      if (!mislabeled.ok) assert.equal(mislabeled.code, 'JOURNEY_EVIDENCE_KIND_MISMATCH');
     });
 
     console.log(`\nverify-phase37-e2e: ${passed} passed, 0 failed\n`);
