@@ -7,9 +7,9 @@
  * Extracted from the relay so the relay/lobby never hardwire to a single runtime.
  */
 
-import { execSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { query, type Options } from '@anthropic-ai/claude-agent-sdk';
+import { probeCliVersion, resolveCliBinary } from './cli-probe.js';
 import type {
   AgentRuntimeAdapter,
   RuntimeDetectionResult,
@@ -22,12 +22,7 @@ import type {
 
 /** Resolve the `claude` executable (or fall back to the bare command on PATH). */
 export function resolveClaudePath(): string {
-  const command = process.platform === 'win32' ? 'where claude' : 'which claude';
-  try {
-    return execSync(command, { encoding: 'utf8' }).trim().split(/\r?\n/)[0].trim();
-  } catch {
-    return 'claude';
-  }
+  return resolveCliBinary('claude', 'claude.exe');
 }
 
 interface Session {
@@ -56,7 +51,7 @@ export class ClaudeCliAdapter implements AgentRuntimeAdapter {
   async detect(): Promise<RuntimeDetectionResult> {
     const path = resolveClaudePath();
     try {
-      const version = execSync(`${path} --version`, { encoding: 'utf8', stdio: 'pipe' }).trim();
+      const version = probeCliVersion(path);
       return { installed: true, version, path };
     } catch {
       return {

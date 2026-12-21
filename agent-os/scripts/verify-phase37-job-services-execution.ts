@@ -24,10 +24,11 @@
  */
 
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { probeCliVersion, resolveCliBinary } from '@agent-os/adapters';
 import {
   buildReleaseReadinessJobDefinition,
   buildServiceInputFormSchema,
@@ -459,6 +460,30 @@ async function main(): Promise<void> {
       });
       assert.equal(complete.invocation.status, 'committed');
       assert.equal((complete.invocation.redactedOutput as { verdict: string }).verdict, 'ready');
+    });
+
+    await check('Security regression: shell-free CLI probe refuses injection payloads and zero execSync remains in CLI adapters', () => {
+      const nodeVer = probeCliVersion(process.execPath);
+      assert.match(nodeVer, /^v\d+\.\d+\.\d+/);
+
+      for (const badPath of [
+        'claude & calc.exe',
+        'claude;echo pwned',
+        '$(id)',
+        '`id`',
+        'claude\nwhoami',
+        'C:\\bin\\claude.cmd & dir',
+        'claude|cat /etc/passwd',
+        'C:\\bin\\foo"bar.cmd',
+      ]) {
+        assert.throws(() => probeCliVersion(badPath), /CLI_PROBE_UNSAFE_PATH/, `expected refusal for ${JSON.stringify(badPath)}`);
+      }
+      assert.throws(() => resolveCliBinary('claude;whoami', 'claude.exe'), /CLI_PROBE_UNSAFE_BINARY_NAME/);
+
+      for (const adapterFile of ['claude-cli.ts', 'codex-cli.ts', 'gemini-cli.ts']) {
+        const src = readFileSync(resolve('packages', 'adapters', 'src', adapterFile), 'utf8');
+        assert.equal(/\bexecSync\s*\(/.test(src), false, `${adapterFile} must not call execSync()`);
+      }
     });
   } finally {
     runtime.close();

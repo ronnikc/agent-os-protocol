@@ -15,10 +15,11 @@
  * discovery spike.
  */
 
-import { execSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
+import { probeCliVersion, resolveCliBinary } from './cli-probe.js';
 import type {
   AgentRuntimeAdapter,
   RuntimeDetectionResult,
@@ -31,12 +32,7 @@ import type {
 
 /** Resolve the `codex` executable (or fall back to the bare command on PATH). */
 export function resolveCodexPath(): string {
-  const command = process.platform === 'win32' ? 'where codex' : 'which codex';
-  try {
-    return execSync(command, { encoding: 'utf8' }).trim().split(/\r?\n/)[0].trim();
-  } catch {
-    return process.platform === 'win32' ? 'codex.exe' : 'codex';
-  }
+  return resolveCliBinary('codex', 'codex.exe');
 }
 
 // ── Codex `exec --experimental-json` event schema (subset we map) ──
@@ -271,7 +267,7 @@ export class CodexCliAdapter implements AgentRuntimeAdapter {
   async detect(): Promise<RuntimeDetectionResult> {
     const path = this.options.binPath ?? resolveCodexPath();
     try {
-      const version = execSync(`${path} --version`, { encoding: 'utf8', stdio: 'pipe' }).trim();
+      const version = probeCliVersion(path);
       return { installed: true, version, path };
     } catch {
       return {

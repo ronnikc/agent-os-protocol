@@ -8,9 +8,10 @@
  * MultiplexedAgentHost drive Gemini alongside Claude CLI and Codex CLI through one interface.
  */
 
-import { execSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
+import { probeCliVersion, resolveCliBinary } from './cli-probe.js';
 import type {
   AgentRuntimeAdapter,
   RuntimeDetectionResult,
@@ -24,12 +25,7 @@ import type { ChildLike, SpawnFn } from './codex-cli.js';
 
 /** Resolve the `gemini` executable (or fall back to the bare command on PATH). */
 export function resolveGeminiPath(): string {
-  const command = process.platform === 'win32' ? 'where gemini' : 'which gemini';
-  try {
-    return execSync(command, { encoding: 'utf8', stdio: 'pipe' }).trim().split(/\r?\n/)[0].trim();
-  } catch {
-    return process.platform === 'win32' ? 'gemini.cmd' : 'gemini';
-  }
+  return resolveCliBinary('gemini', 'gemini.cmd');
 }
 
 /** A top-level Gemini CLI `--output-format stream-json` NDJSON event. */
@@ -150,7 +146,7 @@ export class GeminiCliAdapter implements AgentRuntimeAdapter {
   async detect(): Promise<RuntimeDetectionResult> {
     const path = this.options.binPath ?? resolveGeminiPath();
     try {
-      const version = execSync(`${path} --version`, { encoding: 'utf8', stdio: 'pipe' }).trim();
+      const version = probeCliVersion(path);
       return { installed: true, version, path };
     } catch {
       return {
