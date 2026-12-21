@@ -6,7 +6,8 @@
  * Zero CDN dependencies, zero secret storage, works independently without Lobby or Panel redirects.
  */
 
-import { buildExplorerTxUrl, executeLivePaidX402Service } from '/shared/x402-wallet-pay.js?v=5.0.0-rc1';
+import { buildExplorerTxUrl, executeLivePaidX402Service } from '/shared/x402-wallet-pay.js?v=6.0.0-wc1';
+import { hasConcordiumSigner, resolveConcordiumProvider } from '/shared/concordium-mobile-wc.js?v=6.0.0-wc1';
 import { createAdminSecurityInboxController } from '/shared/admin-security-inbox.js?v=5.0.0-alerts1';
 import {
   bindGlobalDevicePasskey,
@@ -216,7 +217,7 @@ async function sellerAuthorizedFetch(url, options = {}, statusEl = null, interac
       // Evict stale/rotated server session token immediately so subsequent attempts re-sign cleanly.
       clearSellerSessionToken();
     }
-    if (isAuthErr && interactive && account && window.concordium) {
+    if (isAuthErr && interactive && account && hasConcordiumSigner()) {
       token = await ensureSellerAuthToken({
         lobbyOrigin: LOBBY_ORIGIN,
         account,
@@ -756,7 +757,7 @@ function openServiceDrawer(slug, mode) {
       $('drawer-status').textContent = 'Customize your Agent Name & Prompt above, pick a Payment Rail, and click "Pay & Run Live" to send a real on-chain wallet payment and generate your live AI result.';
     }
     if ($('drawer-output-pre')) {
-      $('drawer-output-pre').textContent = 'Ready for live paid x402 execution. Enter your instructions above and click the Pay button — your browser wallet will ask you to approve the exact on-chain transfer, and the server verifies finality on-chain before running the AI agent.';
+      $('drawer-output-pre').textContent = 'Ready for live paid x402 execution. Enter your instructions above and click the Pay button — your Concordium browser or mobile wallet (WalletConnect) will ask you to approve the exact on-chain transfer, and the server verifies finality on-chain before running the AI agent.';
     }
     $('drawer-input-prompt')?.focus();
   } else {
@@ -1817,14 +1818,15 @@ async function submitBindKeyModal() {
 
 async function connectSellerConcordium() {
   const statusEl = $('seller-wallet-status');
-  const ccd = window.concordium;
-  if (!ccd) {
-    if (statusEl) statusEl.textContent = 'Concordium Browser Wallet extension not detected. Install it or click "Fill Demo Seller Identity" to test.';
-    return;
-  }
   try {
-    const raw = typeof ccd.connect === 'function' ? await ccd.connect() : (await ccd.requestAccounts?.())?.[0];
-    const addr = typeof raw === 'string' ? raw : raw?.address || '';
+    const provider = await resolveConcordiumProvider({
+      network: 'ccd:mainnet',
+      interactive: true,
+      onStatus: (msg) => {
+        if (statusEl) statusEl.textContent = msg;
+      },
+    });
+    const addr = provider?.account || '';
     if (!addr) throw new Error('Wallet prompt closed');
     if ($('seller-publisher-did')) $('seller-publisher-did').value = `did:ccd:mainnet:${addr}`;
     if ($('rail-ccd-payto')) $('rail-ccd-payto').value = addr;
@@ -1832,14 +1834,15 @@ async function connectSellerConcordium() {
     saveGlobalWalletSession({ concordiumAddress: addr, concordiumDid: `did:ccd:mainnet:${addr}` });
     if ($('btn-seller-connect-ccd')) $('btn-seller-connect-ccd').textContent = `✓ Concordium: ${addr.slice(0, 6)}…${addr.slice(-4)}`;
     refreshGlobalIdentityBar();
-    if (statusEl) statusEl.textContent = `✓ Connected Concordium Mainnet wallet ${addr.slice(0, 8)}…${addr.slice(-6)} — requesting free wallet session sign-in…`;
+    const label = provider.transport === 'walletconnect' ? 'Concordium Mobile Wallet' : 'Concordium Mainnet wallet';
+    if (statusEl) statusEl.textContent = `✓ Connected ${label} ${addr.slice(0, 8)}…${addr.slice(-6)} — requesting free wallet session sign-in…`;
     const isAdmin = await refreshAdminSessionRole(true);
     await Promise.all([loadSellerLobbies('', true), renderMyPublishedServices(true)]);
     if (statusEl) {
       const signedIn = Boolean(readSellerSessionToken(addr));
       statusEl.textContent = signedIn
-        ? `✓ Signed in with Concordium Mainnet wallet ${addr.slice(0, 8)}…${addr.slice(-6)}${isAdmin ? ' (★ Platform Admin)' : ''}.`
-        : `Connected Concordium Mainnet wallet ${addr.slice(0, 8)}…${addr.slice(-6)} — click "Refresh Lobbies" to approve the free 1-time wallet session signature.`;
+        ? `✓ Signed in with ${label} ${addr.slice(0, 8)}…${addr.slice(-6)}${isAdmin ? ' (★ Platform Admin)' : ''}.`
+        : `Connected ${label} ${addr.slice(0, 8)}…${addr.slice(-6)} — click "Refresh Lobbies" to approve the free 1-time wallet session signature.`;
     }
   } catch (err) {
     if (statusEl) statusEl.textContent = `Concordium connect failed: ${err instanceof Error ? err.message : String(err)}`;

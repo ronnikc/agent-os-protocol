@@ -24,6 +24,7 @@ import {
   unlockGlobalDevicePasskey,
 } from '/shared/wallet-session.js?v=5.0.0-ux2';
 import { createAdminSecurityInboxController } from '/shared/admin-security-inbox.js?v=5.0.0-alerts1';
+import { hasConcordiumSigner, resolveConcordiumProvider } from '/shared/concordium-mobile-wc.js?v=6.0.0-wc1';
 
 const CUSTOM_LOBBY_PARAM = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('lobby') : null;
 const LOBBY_ORIGIN = (() => {
@@ -173,7 +174,7 @@ async function marketplaceAuthorizedFetch(url, options = {}, statusEl = null, in
     const errData = await res.clone().json().catch(() => ({}));
     const isAuthErr = errData?.code === 'SELLER_AUTH_REQUIRED' || errData?.code === 'SELLER_AUTH_INVALID';
     if (isAuthErr && token) clearSellerSessionToken();
-    if (isAuthErr && interactive && account && window.concordium) {
+    if (isAuthErr && interactive && account && hasConcordiumSigner()) {
       token = await ensureSellerAuthToken({
         lobbyOrigin: LOBBY_ORIGIN,
         account,
@@ -215,20 +216,22 @@ async function refreshAdminRole(interactive = false) {
 
 async function connectConcordiumWallet() {
   const statusEl = $('mkt-workspace-status');
-  const ccd = window.concordium;
-  if (!ccd) {
-    if (statusEl) statusEl.textContent = 'Concordium Browser Wallet extension not detected. Install it in Chrome/Brave or use Passkey unlock if previously bound.';
-    return;
-  }
   try {
-    const raw = typeof ccd.connect === 'function' ? await ccd.connect() : (await ccd.requestAccounts?.())?.[0];
-    const addr = typeof raw === 'string' ? raw : raw?.address || '';
+    const provider = await resolveConcordiumProvider({
+      network: 'ccd:mainnet',
+      interactive: true,
+      onStatus: (msg) => {
+        if (statusEl) statusEl.textContent = msg;
+      },
+    });
+    const addr = provider?.account || '';
     if (!addr) throw new Error('Wallet prompt closed');
     state.concordiumAddress = addr;
     state.concordiumDid = `did:ccd:mainnet:${addr}`;
     saveGlobalWalletSession({ concordiumAddress: addr, concordiumDid: state.concordiumDid });
     refreshIdentityBar();
-    if (statusEl) statusEl.textContent = `✓ Connected Concordium wallet ${addr.slice(0, 8)}…${addr.slice(-6)} — verifying session…`;
+    const label = provider.transport === 'walletconnect' ? 'Concordium Mobile Wallet' : 'Concordium wallet';
+    if (statusEl) statusEl.textContent = `✓ Connected ${label} ${addr.slice(0, 8)}…${addr.slice(-6)} — verifying session…`;
     await refreshAdminRole(true);
     await loadUserWorkspaces('', true);
   } catch (err) {

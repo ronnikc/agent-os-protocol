@@ -140,6 +140,9 @@ Every specialist and bundled skill is designed to let a local developer harness 
 - [All 25 follow-on sprint specifications](execution.md) with dependency order, contract checks, acceptance and rollback
 - [Windows learning acceptance](windows-learning-acceptance.md) for daily work and services
 - [Create a private service with your own agent](owner-created-services.md)
+- [v5.0 to v6.0 upgrade and compatibility inventory](v6-upgrade-and-compatibility.md)
+- [Accessibility and UX control inventory](accessibility-and-ux-inventory.md)
+- [v6.0.0 release evidence ledger and acceptance gate](v6-release-evidence-ledger.md)
 
 ---
 
