@@ -27,6 +27,7 @@ export type DeclarativeRuleOp =
   | 'sum_minor_units'
   | 'range_check'
   | 'matches_input'
+  | 'extract_labelled_value'
   | 'field_equals'
   | 'compatible_currency'
   | 'reference_exists'
@@ -38,6 +39,7 @@ const VALID_RULE_OPS = new Set<DeclarativeRuleOp>([
   'sum_minor_units',
   'range_check',
   'matches_input',
+  'extract_labelled_value',
   'field_equals',
   'compatible_currency',
   'reference_exists',
@@ -260,6 +262,8 @@ export function validateDeclarativeJobDefinition(raw: unknown): {
           (op === 'range_check' && ((r.min === undefined && r.max === undefined) ||
             (typeof r.min === 'number' && typeof r.max === 'number' && r.min > r.max))) ||
           (op === 'matches_input' && (!hasField || !hasOutput)) ||
+          (op === 'extract_labelled_value' && (!hasField || !hasOutput || !hasSecondary ||
+            typeof r.secondaryField !== 'string' || r.secondaryField.length > 80 || /[:\r\n]/.test(r.secondaryField))) ||
           (op === 'join_match' && !hasSecondary) ||
           (op === 'reference_exists' && (!hasOutput || !hasSecondary))) {
         errors.push({ code: 'INVALID_RULE', field: 'rules[' + i + ']', message: 'Missing or invalid rule operands.', ruleId });
@@ -570,6 +574,30 @@ export function evaluateDeclarativeJobRules(
         } else {
           outcomes.push({ ruleId: rule.id, op: rule.op, status: 'pass', detail: `Value ${val} within range.` });
         }
+        break;
+      }
+
+      case 'extract_labelled_value': {
+        // Static label, one value per line. Never interpret owner text as a pattern.
+        const document = input[rule.field!];
+        const label = rule.secondaryField!.toLowerCase();
+        let found: string | undefined;
+        if (Object.hasOwn(input, rule.field!) && typeof document === 'string' && document.length <= 65536) {
+          for (const line of document.split(/\r\n?|\n/)) {
+            const colon = line.indexOf(':');
+            if (colon <= 0 || line.slice(0, colon).trim().toLowerCase() !== label) continue;
+            if (found !== undefined) { found = undefined; break; }
+            found = line.slice(colon + 1).trim();
+          }
+        }
+        if (!found) {
+          missingPause(rule.pauseOnMissing ?? 'missing_or_ambiguous_label');
+          break;
+        }
+        const matches = Object.hasOwn(candidateOutput, rule.outputField!) && candidateOutput[rule.outputField!] === found;
+        if (!matches) failedRuleIds.push(rule.id);
+        outcomes.push({ ruleId: rule.id, op: rule.op, status: matches ? 'pass' : 'fail',
+          detail: matches ? 'Labelled value confirmed.' : 'Draft differs from the labelled value.' });
         break;
       }
 

@@ -388,6 +388,109 @@ function Modal({ label, onClose, children }: { label: string; onClose: () => voi
   );
 }
 
+interface LocalPreparation {
+  batchId: string;
+  datasetId?: string;
+  snapshotDigest: string;
+  preparedGrantId?: string;
+  baseModel: string;
+  recipe: string;
+  eligibleDelta: number;
+  excludedCount: number;
+  stage: string;
+  stopReason?: string;
+  workerLaunched: boolean;
+}
+
+interface PreparationPolicy {
+  revision: number;
+  mode: string;
+  minNewEligibleExamples: number;
+  maxDailyRuns: number;
+  prepareEveryMinutes?: number;
+  nextPreparationAt?: string;
+}
+
+function PreparationSchedule({ select }: { select: (b: LocalPreparation) => void }) {
+  const [policy, setPolicy] = useState<PreparationPolicy>();
+  const [batches, setBatches] = useState<Page<LocalPreparation>>();
+  const [interval, setIntervalMinutes] = useState(60);
+  const [minimum, setMinimum] = useState(10);
+  const [daily, setDaily] = useState(1);
+  const [pending, setPending] = useState(false);
+  const [notice, setNotice] = useState('');
+  const read = async (page = 1, reset = true) => {
+    const [{ policy: saved }, rows] = await Promise.all([
+      fetchJson<{ policy: PreparationPolicy }>('/api/forge/learning-policy'),
+      fetchJson<Page<LocalPreparation>>('/api/forge/learning-batches?page=' + page + '&page_size=' + PAGE_SIZE),
+    ]);
+    setBatches(rows);
+    if (reset) {
+      setPolicy(saved);
+      setIntervalMinutes(saved.prepareEveryMinutes ?? 60);
+      setDaily(saved.maxDailyRuns);
+      setMinimum(saved.minNewEligibleExamples);
+    }
+  };
+  const act = async (fn: () => Promise<void>) => {
+    if (pending) return;
+    setPending(true);
+    setNotice('');
+    try { await fn(); }
+    catch (err) { setNotice(errorText(err)); }
+    finally { setPending(false); }
+  };
+  const save = (enable: boolean) => act(async () => {
+    if (!policy) return;
+    await fetchJson('/api/forge/learning-policy', {
+      method: 'PUT',
+      body: JSON.stringify({ expectedRevision: policy.revision, mode: enable ? 'scheduled_prepare' : 'off',
+        ...(enable ? { prepareEveryMinutes: interval, minNewEligibleExamples: minimum, maxDailyRuns: daily } : {}) }),
+    });
+    await read();
+    setNotice(enable ? 'Preparation scheduled locally. Training requires a separate start.' : 'Schedule off. Grants and separately started training are unchanged.');
+  });
+  return <details className="wb-panel rounded-xl border p-5" onToggle={e => {
+    if (e.currentTarget.open && !policy) void act(() => read());
+  }}>
+    <summary className="cursor-pointer text-sm font-semibold">Prepare learning batches on a schedule</summary>
+    <p className="mt-2 text-sm">While Panel is open, check new local training grants that name a dataset, model and recipe.
+      Review the whole approved split before training. The minimum counts only new examples. This schedule never starts training, sends data or switches a model.</p>
+    <p className="my-2 text-xs" role="status">{policy && <>Current mode · {policy.mode} · revision {policy.revision}.
+      {policy.nextPreparationAt && ' Next check after ' + new Date(policy.nextPreparationAt).toLocaleString() + '.'}</>} {notice}</p>
+    <fieldset className="grid gap-3 sm:grid-cols-3" disabled={pending || !policy}>
+      <Field label="Minutes between checks"><input className={inputClass} type="number" min={1} max={10080} value={interval}
+        onChange={e => setIntervalMinutes(Number(e.target.value))}/></Field>
+      <Field label="Minimum new examples"><input className={inputClass} type="number" min={1} max={100000} value={minimum}
+        onChange={e => setMinimum(Number(e.target.value))}/></Field>
+      <Field label="Maximum batches per UTC day"><input className={inputClass} type="number" min={1} max={100} value={daily}
+        onChange={e => setDaily(Number(e.target.value))}/></Field>
+    </fieldset>
+    <p className="wb-muted my-2 text-xs">Changing this policy stops pending preparations. Issue new grants after saving.
+      Use Permissions to withdraw consent. Cancel active runs under Local Training.</p>
+    <div className="flex flex-wrap gap-2">
+      <button className="wb-btn" disabled={!policy || pending} onClick={() => void save(true)}>Schedule preparation only</button>
+      <button className="wb-btn" disabled={!policy || policy.mode === 'off' || pending} onClick={() => void save(false)}>Turn schedule off</button>
+      <button className="wb-btn" disabled={pending} onClick={() => void act(() => read())}>Refresh batches</button>
+    </div>
+    {batches?.data.map(b => <div key={b.batchId} className="mt-3 space-y-1 border-t pt-2 text-xs">
+      <p className="break-all">{b.datasetId ?? 'Uncommitted request'} · {b.baseModel} · {b.recipe} · {b.stage} {b.stopReason}</p>
+      <p>{b.eligibleDelta} new · {b.excludedCount} excluded or repeated · {b.workerLaunched ? 'Worker launched' : 'No launch by scheduler'}</p>
+      {b.preparedGrantId && b.stage === 'awaiting_review' && <div className="flex flex-wrap gap-2">
+        <button className="wb-btn" disabled={pending} onClick={() => void act(async () => {
+          select(b);
+          setNotice('Review the selected dataset, grant and settings under Local Training.');
+        })}>Review for local training</button>
+        <button className="wb-btn" disabled={pending} onClick={() => void act(async () => {
+          await fetchJson('/api/forge/learning-batches/' + encodeURIComponent(b.batchId) + '/reject', { method: 'POST', body: '{}' });
+          await read(batches.page, false);
+        })}>Reject preparation</button>
+      </div>}
+    </div>)}
+    {batches && <Pager page={batches.page} total={batches.total} label="Learning batches" onPage={p => void act(() => read(p, false))}/>}
+  </details>;
+}
+
 export function ForgeStudio({
   onStatus,
   onError,
@@ -1846,6 +1949,21 @@ export function ForgeStudio({
           </ul>
         )}
       </section>
+
+      <PreparationSchedule select={batch => {
+        const grant = activeGrants.find(g => g.grantId === batch.preparedGrantId && g.purpose === 'local-training');
+        const methods = { 'sft-lora': 'LoRA', 'sft-qlora': 'QLoRA', 'dpo-lora': 'DPO', 'orpo-lora': 'ORPO', 'grpo-lora': 'GRPO' } as const;
+        const method = methods[batch.recipe as keyof typeof methods];
+        if (!method || !grant || !batch.datasetId || grant.datasetId !== batch.datasetId ||
+            grant.manifestDigest !== batch.snapshotDigest || datasetById(batch.datasetId)?.manifestDigest !== batch.snapshotDigest ||
+            grant.baseModel !== batch.baseModel || grant.recipe !== batch.recipe) {
+          throw new Error('Matching grant or dataset unavailable. Refresh Forge Studio and review permissions.');
+        }
+        setTrainDatasetId(batch.datasetId);
+        setTrainGrantId(grant.grantId);
+        setTrainModel(batch.baseModel);
+        setTrainMethod(method);
+      }} />
 
       {/* Training ------------------------------------------------------------------------------ */}
       <section className="wb-panel rounded-xl border p-5" aria-labelledby="forge-train-heading">

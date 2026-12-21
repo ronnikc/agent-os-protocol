@@ -345,6 +345,8 @@ export function trainingRecipeFor(method: unknown): string {
 export interface ForgeResolvedDataset {
   trainPath: string;
   rowCount: number;
+  /** Content selected by the verified, grant-scoped resolver, before the asynchronous copy. */
+  expectedSha256?: string;
 }
 
 export type ForgeDatasetResolver = (
@@ -352,6 +354,7 @@ export type ForgeDatasetResolver = (
   datasetId: string,
   manifestDigest: string,
   method?: ForgeTrainingMethod,
+  eligibleSources?: readonly string[],
 ) => ForgeResolvedDataset | Promise<ForgeResolvedDataset>;
 
 /**
@@ -1176,16 +1179,17 @@ export class ForgeTrainingSupervisor {
 
     // 1. Verify active local-training grant tied to workspace, dataset & manifest digest
     // `baseModel` and `recipe` are always sent so a grant that pins either is enforced exactly.
-    const grantCheck = params.permissionStore.checkGrant({
+    const grantRequest = {
       grantId: params.grantId,
       workspaceDir: params.workspaceDir,
-      purpose: 'local-training',
+      purpose: 'local-training' as const,
       datasetId,
       manifestDigest,
       baseModel: typeof params.baseModel === 'string' ? params.baseModel.trim() : '',
       recipe: trainingRecipeFor(params.hyperparams?.method),
-    });
-    if (!grantCheck.allowed) {
+    };
+    const grantCheck = params.permissionStore.checkGrant(grantRequest);
+    if (!grantCheck.allowed || !grantCheck.grant) {
       throw new ForgeError(
         FORGE_TRAINING_GRANT_REQUIRED_CODE,
         grantCheck.reason ?? 'Valid local-training grant required.',
@@ -1225,11 +1229,13 @@ export class ForgeTrainingSupervisor {
         400,
       );
     }
-    const resolver = params.resolveDataset ?? this.resolveDataset;
-    if (!resolver) {
+    const resolveRows = params.resolveDataset ?? this.resolveDataset;
+    if (!resolveRows) {
       throw new ForgeError(FORGE_INVALID_TRAINING_INPUT_CODE, 'No dataset resolver is configured for local training.', 400);
     }
 
+    const eligibleSources = [...grantCheck.grant.eligibleSources];
+    const resolver: ForgeDatasetResolver = (ws, id, digest, method) => resolveRows(ws, id, digest, method, eligibleSources);
     this.assertCapacity();
 
     const runId = `ftr_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
@@ -1277,13 +1283,32 @@ export class ForgeTrainingSupervisor {
     this.runs.set(runId, run);
     const active: ActiveJob = { cancelRequested: false, abort: new AbortController(), done: Promise.resolve() };
     this.active.set(runId, active);
+    // The original grant must still be current at dispatch and before publishing output.
+    // Poll during long worker steps as a second Panel can withdraw it without notifying us.
+    const authorized = () => {
+      if (active.cancelRequested) return false;
+      try {
+        const current = params.permissionStore.checkGrant(grantRequest);
+        if (current.allowed && current.grant && canonicalJson(current.grant.eligibleSources) === canonicalJson(eligibleSources)) return true;
+      } catch { /* A missing or unreadable grant cannot authorize further work. */ }
+      run.failureCode = FORGE_TRAINING_GRANT_REQUIRED_CODE;
+      this.requestCancel(runId, run);
+      return false;
+    };
+    const unsubscribeGrant = params.permissionStore.onRevoke(grant => {
+      if (grant.grantId === grantRequest.grantId) this.requestCancel(runId, run);
+    });
+    const grantTimer = setInterval(authorized, 1000);
+    grantTimer.unref();
     active.done = new Promise<void>((r) => setImmediate(r))
-      .then(() => this.executeTrain(run, active, resolver, params.runner))
+      .then(() => this.executeTrain(run, active, resolver, authorized, params.runner))
       .catch(async (err: unknown) => {
         await active.proc?.terminate();
         this.finish(run, 'failed', { error: `Internal supervisor error: ${err instanceof Error ? err.message : String(err)}` });
       })
       .finally(() => {
+        clearInterval(grantTimer);
+        unsubscribeGrant();
         this.active.delete(runId);
       });
     this.persistNow();
@@ -1612,6 +1637,7 @@ export class ForgeTrainingSupervisor {
     mkdirSync(run.runDir, { recursive: true, mode: 0o700 });
     const dest = join(run.runDir, 'train.jsonl');
     const { sha256, rows } = await sha256Copy(ds.trainPath, dest);
+    if (ds.expectedSha256 && sha256 !== ds.expectedSha256) return 'The staged training split changed. Recheck the dataset.';
     if (rows !== ds.rowCount) {
       return `Dataset row count mismatch: resolver reported ${ds.rowCount}, train split has ${rows} rows.`;
     }
@@ -1648,21 +1674,23 @@ export class ForgeTrainingSupervisor {
     run: ForgeTrainRun,
     active: ActiveJob,
     resolver: ForgeDatasetResolver,
+    authorized: () => boolean,
     custom?: ForgeWorkerRunner,
   ): Promise<void> {
+    if (!authorized()) return this.finish(run, 'cancelled');
     this.setStatus(run, 'checking');
     const dsError = await this.prepareDataset(run, resolver);
-    if (active.cancelRequested) return this.finish(run, 'cancelled');
+    if (!authorized()) return this.finish(run, 'cancelled');
     if (dsError) return this.finish(run, 'failed', { error: dsError });
 
     const resumePath = await this.stageCheckpoint(run);
-    if (active.cancelRequested) return this.finish(run, 'cancelled');
+    if (!authorized()) return this.finish(run, 'cancelled');
     let saving = Promise.resolve();
     let errorEvent: { code: string; message: string } | undefined;
     let unsupportedReason: string | undefined;
     let adapterCandidate: string | undefined;
     const onEvent = (ev: ForgeWorkerEvent): void => {
-      if (active.cancelRequested || run.status === 'cancelling') {
+      if (active.cancelRequested || run.status === 'cancelling' || (ev.event !== 'step' && !authorized())) {
         if (ev.event === 'step') run.ignoredAfterCancel++;
         return;
       }
@@ -1706,6 +1734,7 @@ export class ForgeTrainingSupervisor {
               if (!files.every(file => existsSync(join(p, file)) && lstatSync(join(p, file)).isFile())) return;
               if (JSON.parse(readFileSync(join(p, 'trainer_state.json'), 'utf8')).global_step !== ev.step) return;
               const digest = await computeDirectoryDigest(p);
+              if (!authorized()) return;
               run.checkpoint = { step: ev.step, digest };
               run.checkpointPath = p;
               this.persistNow();
@@ -1757,6 +1786,7 @@ export class ForgeTrainingSupervisor {
       this.setStatus(run, 'running');
       run.workerTerminated = false;
       try {
+        if (!authorized()) return this.finish(run, 'cancelled');
         await custom({
           runId: run.runId,
           runDir: run.runDir,
@@ -1780,13 +1810,13 @@ export class ForgeTrainingSupervisor {
     } else {
       const pre = this.preflight(run);
       if (!pre.ok) return this.finish(run, 'unsupported', { unsupportedReason: pre.reason });
-      if (active.cancelRequested) return this.finish(run, 'cancelled');
+      if (!authorized()) return this.finish(run, 'cancelled');
 
       const inv = await this.runInventory(run, active, pre.uvPath, run.runDir);
       if (inv.kind === 'cancelled') return this.finish(run, 'cancelled');
       if (inv.kind === 'unsupported') return this.finish(run, 'unsupported', { unsupportedReason: inv.reason });
       if (inv.kind === 'failed') return this.finish(run, 'failed', { error: inv.reason });
-      if (active.cancelRequested) return this.finish(run, 'cancelled');
+      if (!authorized()) return this.finish(run, 'cancelled');
 
       const hp = run.hyperparams;
       // GRPO `formal-invariant` rows are scored by the Panel's FormalInvariantVerifier over a
@@ -1855,6 +1885,7 @@ export class ForgeTrainingSupervisor {
       try {
         writeFileSync(configPath, JSON.stringify(config, null, 2), { encoding: 'utf8', mode: 0o600 });
         this.setStatus(run, 'running');
+        if (!authorized()) return this.finish(run, 'cancelled');
         const res = await this.launchAndCollect(run, active, pre.uvPath, 'train', ['--config', configPath], run.runDir, onEvent);
         exit = res.exit;
         stderrText = res.stderr.text();
@@ -1869,7 +1900,7 @@ export class ForgeTrainingSupervisor {
 
     await saving;
     // ----- classify the outcome -----
-    if (active.cancelRequested) return this.finish(run, 'cancelled');
+    if (!authorized()) return this.finish(run, 'cancelled');
     if (exit.spawnError) return this.finish(run, 'failed', { error: `Worker could not be started: ${exit.spawnError}` });
     if (errorEvent?.code === 'memory_exhausted') {
       return this.finish(run, 'memory_exhausted', { error: `Out of memory: ${errorEvent.message}` });
@@ -1899,7 +1930,9 @@ export class ForgeTrainingSupervisor {
       return this.finish(run, 'failed', { error: `incomplete training evidence (missing: ${missing.join(', ')})` });
     }
     try {
-      run.artifactDigest = await computeDirectoryDigest(adapterCandidate!);
+      const digest = await computeDirectoryDigest(adapterCandidate!);
+      if (!authorized()) return this.finish(run, 'cancelled');
+      run.artifactDigest = digest;
       run.adapterDir = adapterCandidate;
     } catch (err) {
       return this.finish(run, 'failed', { error: `incomplete training evidence (adapter unreadable: ${err instanceof Error ? err.message : String(err)})` });

@@ -660,6 +660,9 @@ export class ForgeService {
   putLearningPolicy(workspaceDir: string, body: Record<string, unknown>) {
     const expectedRevision = finiteNumber(body.expectedRevision, 'expectedRevision', 0, 1_000_000, true);
     const update: ForgeLearningPolicyUpdate = {
+      ...(body.prepareEveryMinutes !== undefined
+        ? { prepareEveryMinutes: finiteNumber(body.prepareEveryMinutes, 'prepareEveryMinutes', 1, 10080, true) }
+        : {}),
       ...(typeof body.mode === 'string' ? { mode: body.mode as ForgeLearningPolicyMode } : {}),
       ...(body.minNewEligibleExamples !== undefined
         ? { minNewEligibleExamples: finiteNumber(body.minNewEligibleExamples, 'minNewEligibleExamples', 1, 100_000, true) }
@@ -783,7 +786,7 @@ export class ForgeService {
         grpoFormalScorer: (spec, completion) => scoreFormalInvariantCompletion(spec, completion),
         ...(this.options.supervisorOptions ?? {}),
         stateDir: this.stateDir,
-        resolveDataset: (ws, datasetId, manifestDigest, method) => this.stageTrainingDataset(ws, datasetId, manifestDigest, method),
+        resolveDataset: (ws, datasetId, manifestDigest, method, sources) => this.stageTrainingDataset(ws, datasetId, manifestDigest, method, sources),
       });
       this.supervisorInstance.onUpdate((kind, record) => {
         this.emit(kind === 'run' ? 'forge:run_update' : 'forge:merge_update', {
@@ -917,6 +920,7 @@ export class ForgeService {
     datasetId: string,
     manifestDigest: string,
     method: ForgeTrainingMethod = 'LoRA',
+    eligibleSources: readonly string[] = [],
   ): ForgeResolvedDataset {
     const format: ForgeDatasetFormat =
       method === 'DPO' || method === 'ORPO' ? 'dpo' : method === 'GRPO' ? 'grpo' : 'sft';
@@ -926,13 +930,14 @@ export class ForgeService {
       manifestDigest,
       split: 'train',
       format,
+      eligibleSources,
       purpose: 'local-training',
     });
     if (verified.rows.length === 0) {
       throw new ForgeError(
         'FORGE_DATASET_EMPTY',
         `Dataset '${datasetId}' has no train-split ${format.toUpperCase()} rows permitted for local training` +
-          ` (excluded: ${verified.excluded.purpose} purpose, ${verified.excluded.expired} expired, ${verified.excluded.withdrawn} withdrawn).`,
+          ` (excluded: ${verified.excluded.purpose} purpose, ${verified.excluded.expired} expired, ${verified.excluded.withdrawn} withdrawn, ${verified.excluded.ineligible} ineligible).`,
         409,
       );
     }
@@ -958,11 +963,12 @@ export class ForgeService {
     }
     const lines = verified.rows.map((r) => JSON.stringify(r.row));
     const content = `${lines.join('\n')}\n`;
-    const name = `${datasetId}-${manifestDigest.slice(0, 16)}.${format}.train.jsonl`;
+    const expectedSha256 = sha256Hex(content);
+    const name = `${datasetId}-${expectedSha256.slice(0, 16)}.${format}.train.jsonl`;
     resolveForgePath(workspaceDir, ['staging'], { createDir: true });
     const trainPath = resolveForgePath(workspaceDir, ['staging', name]);
     atomicWriteFile(trainPath, content);
-    return { trainPath, rowCount: lines.length };
+    return { trainPath, rowCount: lines.length, expectedSha256 };
   }
 
   /**
@@ -1042,6 +1048,15 @@ export class ForgeService {
       }
     } else {
       this.permissionStore.revokeGrant(grantId, reason);
+    }
+    // The supervisor stops workers on grant revocation. Also stop jobs that use a
+    // different training grant if their source dataset has just been withdrawn.
+    if (this.supervisorInstance && affectedDatasetIds.length) {
+      for (const run of this.listRuns(workspaceDir)) {
+        if (affectedDatasetIds.includes(run.datasetId)) {
+          this.supervisorInstance.cancelRun(run.runId);
+        }
+      }
     }
     const grant = this.permissionStore.getGrant(grantId)!;
     this.emit('forge:grant_revoked', { grantId, withdrawData: Boolean(opts.withdrawData), affectedDatasetIds });
@@ -1131,6 +1146,8 @@ export class ForgeService {
       for (const ws of all) {
         try {
           if (this.captureQueue.isEnabled(ws)) this.flushCapture(ws);
+          const prepared = this.learningScheduler.prepareDue(ws, this.permissionStore);
+          if (prepared) this.emit('forge:batch_prepared', { batchId: prepared.batchId, datasetId: prepared.datasetId });
         } catch {
           // keep flushing other workspaces
         }

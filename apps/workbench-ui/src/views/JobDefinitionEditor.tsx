@@ -64,7 +64,7 @@ function NewJob({ onCreate }: { onCreate: (text: string) => void }) {
   const [name, setName] = useState('');
   const [id, setId] = useState('');
   const [brief, setBrief] = useState('');
-  const [fields, setFields] = useState([{ input: '', output: '', example: '', type: 'text' }]);
+  const [fields, setFields] = useState([{ input: '', output: '', example: '', type: 'text', marker: '' }]);
   const [notice, setNotice] = useState('');
   const control = 'wb-panel-alt mt-1 block w-full rounded border p-2 text-sm';
   const build = () => {
@@ -73,22 +73,37 @@ function NewJob({ onCreate }: { onCreate: (text: string) => void }) {
       setNotice('Give your job a name, a brief and an ID of 3 to 64 lowercase letters, digits or hyphens.');
       return;
     }
-    if (names('input').size !== fields.length || names('output').size !== fields.length || fields.some(f =>
+    for (const source of names('input')) {
+      const group = fields.filter(f => f.input === source);
+      const labels = new Set(group.map(f => f.marker.trim().toLowerCase()));
+      if (group.length > 1 && (group.some(f => f.type !== 'extract') || labels.size !== group.length)) {
+        setNotice('To reuse a source field, choose labelled text for every value and give each a distinct label.');
+        return;
+      }
+    }
+    if (names('output').size !== fields.length || fields.some(f =>
+      (f.type === 'extract' && (!f.marker.trim() || f.marker.includes(':'))) ||
       [f.input, f.output].some(k => !/^[a-zA-Z][a-zA-Z0-9_]{0,63}$/.test(k) || Object.hasOwn(Object.prototype, k)) ||
       !f.example.trim() || (f.type === 'integer' && (!/^-?[0-9]+$/.test(f.example) || !Number.isSafeInteger(Number(f.example)))) ||
       (f.type === 'boolean' && !['true','false'].includes(f.example)))) {
-      setNotice('Use distinct field names with letters, numbers or underscores. Start with a letter. Include a value of the selected type for every field.');
+      setNotice('Use distinct output names. Start field names with a letter and use letters, numbers or underscores. Include a value of the selected type and any source label without its colon.');
       return;
     }
-    const sample = (key: 'input' | 'output') => Object.fromEntries(fields.map(f => [f[key],
-      f.type === 'integer' ? Number(f.example) : f.type === 'boolean' ? f.example === 'true' : f.example.trim()]));
+    const input = new Map<string, string | number | boolean>();
+    const expectedOutput = Object.fromEntries(fields.map(f => {
+      const value = f.type === 'integer' ? Number(f.example) : f.type === 'boolean' ? f.example === 'true' : f.example.trim();
+      const line = f.marker.trim() + ': ' + f.example.trim();
+      input.set(f.input, f.type !== 'extract' ? value : input.has(f.input) ? input.get(f.input) + '\n' + line : line);
+      return [f.output, value];
+    }));
     onCreate(format({
       schemaVersion: '2.0', jobDefinitionId: id, title: name.trim(), brief: brief.trim(), revision: '1',
       allowedTools: [], destinations: ['local-draft'], pauseReasons: ['missing_source_value'], requiredEvidence: [...names('input')],
-      rules: fields.map((f,i) => ({ id: 'source_' + (i+1), op: 'matches_input', label: 'Verify ' + f.output,
+      rules: fields.map((f,i) => ({ id: 'source_' + (i+1), ...(f.type === 'extract' ? { op: 'extract_labelled_value', secondaryField: f.marker.trim() } : { op: 'matches_input' }),
+        label: 'Verify ' + f.output,
         field: f.input, outputField: f.output, required: true, pauseOnMissing: 'missing_source_value' })),
-      publicExampleFixtures: [{ exampleId: 'sample', title: 'Synthetic input', input: sample('input'),
-        expectedOutput: sample('output'), expectedDecision: 'recommend' }],
+      publicExampleFixtures: [{ exampleId: 'sample', title: 'Synthetic input', input: Object.fromEntries(input),
+        expectedOutput, expectedDecision: 'recommend' }],
     }));
     setNotice('Your job is in the editor below. Check the preview before saving.');
   };
@@ -100,20 +115,22 @@ function NewJob({ onCreate }: { onCreate: (text: string) => void }) {
       <label>Job ID<input className={control} value={id} maxLength={64} onChange={e => setId(e.target.value)} placeholder="your-job-id"/></label>
     </div>
     <label className="block">What should the agent do?<textarea className={control} value={brief} maxLength={1000} onChange={e => setBrief(e.target.value)}/></label>
+    {fields.some(f => f.type === 'extract') && <p>For a line such as “Order number: A17”, use “Order number” as the label and “A17” as the synthetic value. Reuse the source field for other labels in that document. Missing or repeated labels pause for review.</p>}
     {fields.map((f,i) => {
       const update = (key: keyof typeof f, value: string) => setFields(fields.map((v,j) => i === j ? {...v, [key]: value} : v));
       return <div className="grid gap-2 md:grid-cols-5" key={i}>
         <label>Source field {i+1}<input className={control} value={f.input} onChange={e => update('input',e.target.value)}/></label>
         <label>Output field {i+1}<input className={control} value={f.output} onChange={e => update('output',e.target.value)}/></label>
         <label>Value type {i+1}<select className={control} value={f.type} onChange={e => update('type',e.target.value)}>
-          <option value="text">Text</option><option value="integer">Integer</option><option value="boolean">true / false</option>
+          <option value="text">Text</option><option value="extract">Labelled text</option><option value="integer">Integer</option><option value="boolean">true / false</option>
         </select></label>
+        {f.type === 'extract' && <label>Source label {i+1}<input className={control} value={f.marker} maxLength={80} placeholder="Order number" onChange={e => update('marker',e.target.value)}/></label>}
         <label>Synthetic value {i+1}<input className={control} value={f.example} onChange={e => update('example',e.target.value)}/></label>
         <button className={button} disabled={fields.length === 1} onClick={() => setFields(fields.filter((_,j) => i !== j))}>Remove field {i+1}</button>
       </div>;
     })}
     <div className="flex flex-wrap gap-2">
-      <button className={button} disabled={fields.length >= 64} onClick={() => setFields([...fields,{input:'',output:'',example:'',type:'text'}])}>Add field</button>
+      <button className={button} disabled={fields.length >= 64} onClick={() => setFields([...fields,{input:'',output:'',example:'',type:'text',marker:''}])}>Add field</button>
       <button className={button} onClick={build}>Build my draft</button>
     </div>
     <p role="status">{notice}</p>

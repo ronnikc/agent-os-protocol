@@ -520,6 +520,7 @@ export async function handleForgeRoutes(ctx: PanelRouteContext, deps: ForgeRoute
 
     const lbStopMatch = matchRoute('/api/forge/learning-batches/:batchId/stop', path);
     if (lbStopMatch && method === 'POST') {
+      if (refuseWithoutOperator(ctx, deps.operator, 'Stopping a learning batch')) return true;
       const batch = svc.stopLearningBatch(ws, lbStopMatch.batchId, await readBody());
       sendJson(res, { ok: true, batch }, 200, req);
       return true;
@@ -527,6 +528,7 @@ export async function handleForgeRoutes(ctx: PanelRouteContext, deps: ForgeRoute
 
     const lbRejectMatch = matchRoute('/api/forge/learning-batches/:batchId/reject', path);
     if (lbRejectMatch && method === 'POST') {
+      if (refuseWithoutOperator(ctx, deps.operator, 'Rejecting a learning batch')) return true;
       const batch = svc.rejectLearningBatch(ws, lbRejectMatch.batchId, await readBody());
       sendJson(res, { ok: true, batch }, 200, req);
       return true;

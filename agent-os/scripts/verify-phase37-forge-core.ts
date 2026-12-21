@@ -295,6 +295,26 @@ async function main(): Promise<void> {
       assert.equal(store.checkGrant({ grantId: p.grantId, workspaceDir: ws, purpose: 'provider-reuse', datasetId: 'dsA', manifestDigest: DIGEST_A, providerId: 'p2' }).allowed, false);
     });
 
+    await check('Missing or unreadable stored grants cannot authorize work from cache', () => {
+      const file = join(scratch, 'live-grants.json');
+      const store = new ForgePermissionStore(file);
+      const request = { workspaceDir: scratch, purpose: 'background-capture' as const };
+      const grant = store.issueGrant({ ...request, ownerPrincipal: 'owner', eligibleSources: ['*'] });
+      const check = () => store.checkGrant({ ...request, grantId: grant.grantId }).allowed;
+      assert.equal(check(), true);
+      const saved = readFileSync(file);
+      writeFileSync(file, '{');
+      assert.equal(check(), false);
+      assert.equal(store.findActiveGrant(scratch, request.purpose), null);
+      assert.equal(store.getGrant(grant.grantId), null);
+      assert.throws(() => store.issueGrant({ ...request, ownerPrincipal: 'owner', eligibleSources: ['*'] }));
+      assert.equal(readFileSync(file, 'utf8'), '{');
+      rmSync(file);
+      assert.equal(check(), false);
+      writeFileSync(file, saved);
+      assert.equal(check(), true);
+    });
+
     await check('Grant source eligibility: empty list allows nothing, segment-aware prefixes, explicit wildcard; invalid TTL/expiry throws; stored NaN expiry denies; workspace case per platform', () => {
       const ws = join(scratch, 'ws-elig');
       mkdirSync(ws, { recursive: true });

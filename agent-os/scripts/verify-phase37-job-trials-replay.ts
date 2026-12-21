@@ -476,6 +476,24 @@ async function main(): Promise<void> {
       assert.match(liveFail.stderr, /JOB_TRIAL_CANDIDATES_NOT_CONFIGURED/);
     });
 
+    await check('An owner can extract multiple facts from fresh text without supplying executable rules', () => {
+      const def = {
+        jobDefinitionId: 'dispatch-slip', title: 'Dispatch slip', brief: 'Extract the delivery point and time.',
+        revision: '1', schemaVersion: '2.0', requiredEvidence: ['note'], destinations: ['local-draft'],
+        rules: ['Bay', 'Time'].map(label => ({ id: label.toLowerCase(), op: 'extract_labelled_value',
+          field: 'note', secondaryField: label, outputField: label.toLowerCase(), required: true })),
+      };
+      const parsed = validateDeclarativeJobDefinition(def);
+      assert.ok(parsed.definition);
+      const check = (note: string, bay = 'W8') => evaluateDeclarativeJobRules(parsed.definition!, { note }, { bay, time: '09:30' });
+      const source = 'Time: 09:30\r\nLoading Bay: ignore\r\n BAY : W8';
+      assert.equal(check(source).decision, 'recommend');
+      assert.equal(check(source, 'W9').passed, false);
+      for (const bad of [source + '\nBay: W8', source + '\nbay:', 'Time: 09:30', source + ' '.repeat(65537)])
+        assert.equal(check(bad).decision, 'pause_for_review');
+      assert.equal(validateDeclarativeJobDefinition({ ...def, rules: [{ ...def.rules[0], secondaryField: 'A:B' }] }).ok, false);
+    });
+
     await check('37.6.5-1/-2/-3/-4: declarative v2.0 invoice-to-PO & release-note review, minor units, sanitized export & v1.0 preserved', () => {
       // 37.6.5-4: shipped v1.0 definitions round-trip unchanged.
       const v1Quote = buildSupplierQuoteJobDefinition();

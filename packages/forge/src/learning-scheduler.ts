@@ -22,6 +22,7 @@ import { createRequire } from 'node:module';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { loadVerifiedForgeDataset } from './dataset-store.js';
+import type { ForgePermissionStore } from './permissions-and-lineage.js';
 import { ForgeError } from './forge-errors.js';
 import { atomicWriteFile, canonicalJson, sha256Hex, workspacesEqual } from './forge-paths.js';
 
@@ -58,10 +59,14 @@ export interface ForgeLearningPolicy {
   maxMemoryMb: number;
   maxDailyRuns: number;
   updatedAt: string;
+  /** Explicit cadence for local preparation. An older policy never opts in by migration. */
+  prepareEveryMinutes?: number;
+  nextPreparationAt?: string;
 }
 
 export interface ForgeLearningPolicyUpdate {
   mode?: ForgeLearningPolicyMode;
+  prepareEveryMinutes?: number;
   minNewEligibleExamples?: number;
   idleMinutesRequired?: number;
   requireAcPower?: boolean;
@@ -89,6 +94,7 @@ export interface ForgeLearningBatch {
   stopReason?: string;
   highWaterMark?: string;
   evalReportId?: string;
+  preparedGrantId?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -115,6 +121,7 @@ interface SchedulerState {
   policies: Record<string, ForgeLearningPolicy>;
   batches: ForgeLearningBatch[];
   highWaterMarks: Record<string, string>;
+  preparedRows?: Record<string, string[]>;
 }
 
 const VALID_MODES = new Set<ForgeLearningPolicyMode>([
@@ -261,6 +268,10 @@ export class ForgeLearningSchedulerStore {
       maxDailyRuns: clampInt(update.maxDailyRuns, current.maxDailyRuns, 1, 100, 'maxDailyRuns'),
       updatedAt: new Date().toISOString(),
     };
+    if (mode === 'scheduled_prepare' && update.prepareEveryMinutes !== undefined) {
+      next.prepareEveryMinutes = clampInt(update.prepareEveryMinutes, 60, 1, 10080, 'prepareEveryMinutes');
+      next.nextPreparationAt = new Date(Date.parse(next.updatedAt) + next.prepareEveryMinutes * 60_000).toISOString();
+    }
     for (const batch of this.state.batches) {
       if (workspacesEqual(batch.workspaceDir, workspaceDir) && !batch.workerLaunched &&
           ['pending', 'preparing', 'awaiting_review'].includes(batch.stage)) {
@@ -272,6 +283,76 @@ export class ForgeLearningSchedulerStore {
     this.state.policies[key] = next;
     this.persist();
     return structuredClone(next);
+  }
+
+  /**
+   * The Panel calls this during its local maintenance tick. Only new, explicitly
+   * model- and recipe-bound local grants are considered. No worker or remote call.
+   * Read the verified split and persist the claim and next tick under the same guard.
+   */
+  prepareDue(workspaceDir: string, grants: ForgePermissionStore, nowMs = Date.now()): ForgeLearningBatch | null {
+    const ws = resolve(workspaceDir);
+    const key = normalizeWsKey(ws);
+    const policy = this.getPolicy(ws);
+    if (policy.mode !== 'scheduled_prepare' || !policy.nextPreparationAt || Date.parse(policy.nextPreparationAt) > nowMs) return null;
+    return this.mutate(() => {
+      const current = this.state.policies[key];
+      if (current?.revision !== policy.revision || current.mode !== 'scheduled_prepare' ||
+          !current.prepareEveryMinutes || !current.nextPreparationAt || !(Date.parse(current.nextPreparationAt) <= nowMs)) return null;
+      const now = new Date(nowMs).toISOString();
+      const prepared = this.state.batches.filter(b => b.preparedGrantId && workspacesEqual(ws, b.workspaceDir));
+      const seen = new Set(this.state.preparedRows?.[key] ?? []);
+      const candidates = grants.listGrants(ws).filter(g => g.purpose === 'local-training' && !g.revokedAt &&
+        Date.parse(g.issuedAt) >= Date.parse(current.updatedAt) && Date.parse(g.expiresAt) > nowMs)
+        .sort((a, b) => a.issuedAt.localeCompare(b.issuedAt));
+      for (const b of prepared) {
+        if (b.stage === 'awaiting_review' && !candidates.some(g => g.grantId === b.preparedGrantId)) {
+          b.stage = 'stopped';
+          b.stopReason = 'grant_unavailable';
+          b.updatedAt = now;
+        }
+      }
+      current.nextPreparationAt = new Date(nowMs + current.prepareEveryMinutes * 60_000).toISOString();
+      let result: ForgeLearningBatch | null = null;
+      if (prepared.filter(b => b.createdAt.slice(0, 10) === now.slice(0, 10)).length < current.maxDailyRuns) {
+        for (const g of candidates) {
+          const { baseModel, recipe, datasetId, manifestDigest, grantId } = g;
+          if (!baseModel || !recipe || !datasetId || !manifestDigest ||
+              !['sft-lora','sft-qlora','dpo-lora','orpo-lora','grpo-lora'].includes(recipe) ||
+              prepared.some(b => b.snapshotDigest === manifestDigest)) continue;
+          const format = recipe.startsWith('sft-') ? 'sft' : recipe === 'grpo-lora' ? 'grpo' : 'dpo';
+          let verified;
+          try {
+            verified = loadVerifiedForgeDataset({ workspaceDir: ws, datasetId, manifestDigest,
+              split: 'train', format, purpose: 'local-training', eligibleSources: g.eligibleSources, nowMs });
+          } catch { continue; } // stale grant or withdrawn manifest
+          if (verified.manifest.reviewRequired) continue;
+          const hashes = new Set(verified.rows.map(r => r.lineage.normalizedSha256 ?? r.lineage.contentSha256));
+          const fresh = [...hashes].filter(h => !seen.has(h));
+          if (fresh.length < current.minNewEligibleExamples) continue;
+          if (!grants.checkGrant({ workspaceDir: ws, grantId, purpose: 'local-training',
+            datasetId, manifestDigest, baseModel, recipe, nowMs: Math.max(nowMs, Date.now()) }).allowed) continue;
+          const intentHash = sha256Hex(canonicalJson({ workspace: key, snapshotDigest: manifestDigest,
+            baseModel, recipe, policyRevision: current.revision }));
+          if (this.state.batches.some(b => b.claimKey === intentHash)) continue;
+          result = {
+            batchId: 'lb_' + randomBytes(8).toString('hex'), workspaceDir: ws,
+            idempotencyKey: 'schedule-' + intentHash, claimKey: intentHash, intentHash,
+            stage: 'awaiting_review', policyMode: current.mode, policyRevision: current.revision,
+            snapshotDigest: manifestDigest, datasetId, baseModel, recipe, eligibleDelta: fresh.length,
+            excludedCount: Object.values(verified.excluded).reduce((n, count) => n + count, 0) + verified.rows.length - fresh.length,
+            workerLaunched: false, preparedGrantId: grantId, highWaterMark: manifestDigest,
+            createdAt: now, updatedAt: now,
+          };
+          (this.state.preparedRows ??= {})[key] = [...seen, ...fresh];
+          this.state.batches.unshift(result);
+          this.state.highWaterMarks[key] = manifestDigest;
+          break;
+        }
+      }
+      this.persist();
+      return structuredClone(result);
+    });
   }
 
   createOrGetBatch(input: CreateLearningBatchInput): { batch: ForgeLearningBatch; deduplicated: boolean } {

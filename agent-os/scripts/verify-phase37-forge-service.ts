@@ -403,12 +403,16 @@ async function main(): Promise<void> {
 
   /** In-process worker: telemetry, checkpoint, reload probe, done (with tokenizer + template saved). */
   let blockNextRun = false;
+  let beforeWorkerStep: (() => void) | undefined;
   const workerRunner: ForgeWorkerRunner = async ({ emit, emitLine, outputDir, signal }) => {
     if (blockNextRun) {
       blockNextRun = false;
       await new Promise((r) => signal.addEventListener('abort', () => r(undefined), { once: true }));
       return;
     }
+    const hook = beforeWorkerStep;
+    beforeWorkerStep = undefined;
+    hook?.();
     await new Promise((r) => setTimeout(r, 80));
     emit({ step: 1, loss: 1.25, tokensPerSec: 900, memoryMb: 12_000 });
     const ckpt = join(outputDir, 'checkpoints', 'checkpoint-1');
@@ -472,6 +476,8 @@ async function main(): Promise<void> {
       ['/api/forge/capture-toggle', { enabled: true }],
       ['/api/forge/datasets/ds_any/permit', { manifestDigest: 'f'.repeat(64), uses: ['local-training'] }],
       ['/api/forge/permissions/grant-any/revoke', { withdrawData: true }],
+      ['/api/forge/learning-batches/lb_1/stop', {}],
+      ['/api/forge/learning-batches/lb_1/reject', {}],
     ] as const) {
       const r = await api(port, 'POST', path, body, agent);
       assert.equal(r.status, 403, `${path} without the operator factor`);
@@ -911,6 +917,46 @@ async function main(): Promise<void> {
       assert.equal(after.json.run.status, 'cancelled');
       assert.equal(after.json.run.workerTerminated, true);
       assert.equal((await api(port, 'POST', '/api/forge/runs/run-unknown/cancel', {})).status, 404);
+    });
+
+    await check('Training respects the selected grant source list before dispatch', async () => {
+      const scope = { datasetId: state.datasetId, manifestDigest: state.digest, baseModel: 'Qwen/Qwen3-8B' };
+      const grant = service.issueGrant(ws, { ...scope, purpose: 'local-training', eligibleSources: ['unrelated/'] });
+      const run = await service.startTraining(ws, {
+        ...scope, grantId: grant.grantId, backend: 'unsloth-cuda', hyperparams: { method: 'LoRA', epochs: 1 },
+      });
+      await service.supervisor.waitForRun(run.runId);
+      const final = service.requireRun(run.runId);
+      assert.equal(final.status, 'failed');
+      assert.match(final.error ?? '', /ineligible/);
+      assert.equal(final.dataset, undefined);
+      assert.equal(final.evidence.steps, 0);
+      assert.equal(final.artifactDigest, undefined);
+    });
+
+    await check('Withdraw a training grant while a worker runs, stop it and never accept late output', async () => {
+      const other = new ForgeService({ stateDir, getTrustedSignerKeys: () => [] });
+      try {
+        for (const issuer of [service, other]) {
+          const scope = { datasetId: state.datasetId, manifestDigest: state.digest, baseModel: 'Qwen/Qwen3-8B' };
+          const grant = service.issueGrant(ws, { ...scope, purpose: 'local-training', eligibleSources: ['*'], recipe: 'sft-lora' });
+          let revoked = false;
+          beforeWorkerStep = () => { revoked = !!issuer.revokeGrant(ws, grant.grantId); };
+          const run = await service.startTraining(ws, {
+            ...scope, grantId: grant.grantId, backend: 'unsloth-cuda', hyperparams: { method: 'LoRA', epochs: 1 },
+          });
+          await service.supervisor.waitForRun(run.runId);
+          const final = service.requireRun(run.runId);
+          assert.ok(revoked);
+          assert.equal(final.status, 'cancelled');
+          assert.equal(final.workerTerminated, true);
+          assert.equal(final.artifactDigest, undefined);
+          assert.equal(final.adapterDir, undefined);
+        }
+      } finally {
+        beforeWorkerStep = undefined;
+        await other.shutdown();
+      }
     });
 
     await check('SelfForge: freeze baseline (first freeze needs no receipt; held-out prompts excluded from capture)', async () => {
@@ -1589,6 +1635,50 @@ async function main(): Promise<void> {
       assert.equal(rejected.json.batch.stage, 'rejected');
       const afterSf = await api(port, 'GET', '/api/forge/selfforge');
       assert.equal(afterSf.json.activeGeneration?.generationId, beforeSf.json.activeGeneration?.generationId);
+    });
+
+    await check('Scheduled preparation uses fresh pinned grants, counts new verified work once across restarts and launches no worker', async () => {
+      const initialRuns = service.listRuns(ws).length;
+      const store = service.learningScheduler;
+      const policy = service.putLearningPolicy(ws, {
+        mode: 'scheduled_prepare', expectedRevision: store.getPolicy(ws).revision, prepareEveryMinutes: 1,
+        minNewEligibleExamples: 1, maxDailyRuns: 2,
+      });
+      const firstAt = Date.parse(policy.nextPreparationAt!);
+      assert.equal(store.prepareDue(ws, service.permissionStore, firstAt - 1), null);
+      const add = async (id: string, body: string) => {
+        const ds = await api(port, 'POST', '/api/forge/ingest', {
+          datasetId: id, includeRepoFiles: false, formats: ['sft'], documents: [
+            { sourceId: id, sourceType: 'doc', title: 'Scheduled example', content: body, split: 'train' },
+          ],
+        });
+        assert.equal(ds.status, 201, ds.text);
+        const approved = service.permitDatasetUses(ws, id, { uses: ['local-training'], manifestDigest: ds.json.manifestDigest });
+        return service.issueGrant(ws, { datasetId: id, manifestDigest: approved.manifestDigest,
+          purpose: 'local-training', eligibleSources: ['*'], baseModel: 'Qwen/Qwen3-8B', recipe: 'sft-lora' });
+      };
+      const note = 'First independently reviewed note explaining how to check an accessible table.';
+      const one = await add('cycle_one', note);
+      const first = store.prepareDue(ws, service.permissionStore, firstAt);
+      assert.equal(first?.preparedGrantId, one.grantId);
+      assert.equal(first?.workerLaunched, false);
+      assert.equal(first?.stage, 'awaiting_review');
+      assert.equal(first?.eligibleDelta, 1);
+      const restarted = new ForgeLearningSchedulerStore(join(stateDir, 'learning-scheduler.json'));
+      assert.equal(restarted.prepareDue(ws, service.permissionStore, firstAt), null);
+      await add('cycle_duplicate', note);
+      assert.equal(restarted.prepareDue(ws, service.permissionStore, firstAt + 60_000), null);
+      const two = await add('cycle_two', 'Follow-up review of the deterministic rounding policy for fractional quantities.');
+      const second = restarted.prepareDue(ws, service.permissionStore, firstAt + 120_000);
+      assert.equal(second?.preparedGrantId, two.grantId);
+      assert.notEqual(first?.snapshotDigest, second?.snapshotDigest);
+      assert.equal(store.getHighWaterMark(ws), two.manifestDigest);
+      service.revokeGrant(ws, two.grantId);
+      assert.equal(store.prepareDue(ws, service.permissionStore, firstAt + 180_000), null);
+      assert.equal(store.listBatches(ws).find(b => b.batchId === second!.batchId)?.stage, 'stopped');
+      service.putLearningPolicy(ws, { mode: 'off', expectedRevision: policy.revision });
+      assert.equal(restarted.prepareDue(ws, service.permissionStore, firstAt + 240_000), null);
+      assert.equal(service.listRuns(ws).length, initialRuns);
     });
   } finally {
     await host.close();

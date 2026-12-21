@@ -135,6 +135,7 @@ Every specialist and bundled skill is designed to let a local developer harness 
 - [Sprint 37.5.0](sprint-37.5.0.md) for v5.7.0
 - [All 25 follow-on sprint specifications](execution.md) with dependency order, contract checks, acceptance and rollback
 - [Windows learning acceptance](windows-learning-acceptance.md) for daily work and services
+- [Create a private service with your own agent](owner-created-services.md)
 
 ---
 
