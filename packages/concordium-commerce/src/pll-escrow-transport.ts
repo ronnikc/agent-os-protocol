@@ -109,6 +109,55 @@ export interface PllEscrowTransport {
   settleArbitration(input: PllArbitrationInput): Promise<PllSettlementReceipt>;
 }
 
+export interface SupportedEscrowRailSpec {
+  network: 'ccd:testnet' | 'ccd:mainnet';
+  assetKind: 'CCD' | 'PLT';
+  adapterKind: 'in-memory-pll-simulator' | 'concordium-pll-node';
+  verifierBinding: 'verifierContractSha256';
+  finalityRule: 'concordium-finalized-block';
+}
+
+export function validateConcordiumPllRailSupport(input: {
+  network: string;
+  assetKind: string;
+  adapterKind: PllEscrowTransport['transportKind'];
+  requireLiveAdapter?: boolean;
+}): { ok: true; rail: SupportedEscrowRailSpec } | { ok: false; code: string; reason: string } {
+  const net = input.network.trim();
+  const asset = input.assetKind.trim().toUpperCase();
+  if (net !== 'ccd:testnet' && net !== 'ccd:mainnet') {
+    return {
+      ok: false,
+      code: 'UNSUPPORTED_ESCROW_RAIL',
+      reason: `Network "${net}" is not a supported Concordium PLL escrow rail.`,
+    };
+  }
+  if (asset !== 'CCD' && asset !== 'PLT') {
+    return {
+      ok: false,
+      code: 'UNSUPPORTED_ESCROW_ASSET',
+      reason: `Asset "${asset}" is not supported for Concordium PLL escrow.`,
+    };
+  }
+  if (input.requireLiveAdapter && input.adapterKind !== 'concordium-pll-node') {
+    return {
+      ok: false,
+      code: 'SIMULATOR_NOT_PERMITTED_FOR_LIVE',
+      reason: 'In-memory PLL simulator cannot satisfy a live escrow adapter requirement.',
+    };
+  }
+  return {
+    ok: true,
+    rail: {
+      network: net,
+      assetKind: asset,
+      adapterKind: input.adapterKind,
+      verifierBinding: 'verifierContractSha256',
+      finalityRule: 'concordium-finalized-block',
+    },
+  };
+}
+
 interface StoredPllLockRecord {
   escrowId: string;
   commitmentInput: ConcordiumEscrowCommitmentInput;

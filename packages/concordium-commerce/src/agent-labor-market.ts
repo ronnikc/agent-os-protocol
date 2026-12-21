@@ -366,8 +366,26 @@ export interface LaborContractRecord {
   recoveryProfileId: string;
   lastRecoverySignal?: string;
   retryAfterSec?: number;
+  lastObservedRef?: string;
+  lastObservedAt?: string;
+  lastObservationReason?: string;
+  nextPermittedAction?: string;
+  unresolvedAmountAtomic?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface ObservationJournalEntry {
+  journalId: number;
+  contractId: string;
+  operationId: string;
+  kind: string;
+  amountAtomic: string;
+  providerRef?: string;
+  observedAt: string;
+  reason: string;
+  nextPermittedAction: string;
+  payloadJson: string;
 }
 
 export interface LiveSettlementTransportVerifier {
@@ -441,6 +459,10 @@ export interface RecordFundingObservationInput {
 
 export interface X402RecoverySignal {
   contractId: string;
+  operationId?: string;
+  expectedAmountAtomic?: string;
+  providerRef?: string;
+  observedAt?: string;
   httpStatus: 409 | 503 | 202;
   errorCode?: 'operation_in_flight' | 'payment_unresolved';
   reconciliationRequired?: boolean;
@@ -453,6 +475,10 @@ export interface HederaObservationInput {
   validUntilMs: number;
   observedAtMs: number;
   authoritativeLookupCoveredFullWindow: boolean;
+  /** Optional consensus node identity providing the observation. */
+  nodeId?: string;
+  /** When true, confirmed_absent requires non-empty nodeId in addition to expiry + full window. */
+  requireNodeSpecificEvidence?: boolean;
   freshTransactionId?: string;
   explicitNewPurchaseDecisionId?: string;
 }
@@ -576,11 +602,14 @@ export function evaluateHederaObservation(input: HederaObservationInput): Hedera
     };
   }
   const expired = input.observedAtMs > input.validUntilMs;
-  if (!expired || !input.authoritativeLookupCoveredFullWindow) {
+  const nodeMissing = input.requireNodeSpecificEvidence === true && !input.nodeId?.trim();
+  if (!expired || !input.authoritativeLookupCoveredFullWindow || nodeMissing) {
     return {
       status: 'unknown',
       mayRetryWithFreshTx: false,
-      reason: 'confirmed_absent requires expired validity window AND authoritative lookup covering the full window.',
+      reason: nodeMissing
+        ? 'confirmed_absent requires node-specific evidence in addition to expired validity and full-window lookup.'
+        : 'confirmed_absent requires expired validity window AND authoritative lookup covering the full window.',
     };
   }
   return {
@@ -692,7 +721,61 @@ export class AgentLaborMarketCoordinator {
         created_at TEXT NOT NULL,
         PRIMARY KEY (contract_id, operation_id)
       );
+
+      CREATE TABLE IF NOT EXISTS lm_observation_journal (
+        journal_id INTEGER PRIMARY KEY AUTOINCREMENT,
+        contract_id TEXT NOT NULL,
+        operation_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        amount_atomic TEXT NOT NULL,
+        provider_ref TEXT,
+        observed_at TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        next_permitted_action TEXT NOT NULL,
+        payload_json TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_lm_obs_journal_contract ON lm_observation_journal(contract_id, journal_id);
     `);
+  }
+
+  private appendObservationJournal(entry: Omit<ObservationJournalEntry, 'journalId'>): void {
+    this.db
+      .prepare(
+        `INSERT INTO lm_observation_journal (
+           contract_id, operation_id, kind, amount_atomic, provider_ref,
+           observed_at, reason, next_permitted_action, payload_json
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        entry.contractId,
+        entry.operationId,
+        entry.kind,
+        entry.amountAtomic,
+        entry.providerRef ?? null,
+        entry.observedAt,
+        entry.reason,
+        entry.nextPermittedAction,
+        entry.payloadJson,
+      );
+  }
+
+  listObservationJournal(contractId: string): ObservationJournalEntry[] {
+    const rows = this.db
+      .prepare('SELECT * FROM lm_observation_journal WHERE contract_id = ? ORDER BY journal_id ASC')
+      .all(contractId);
+    return rows.map((row) => ({
+      journalId: Number(row.journal_id),
+      contractId: String(row.contract_id),
+      operationId: String(row.operation_id),
+      kind: String(row.kind),
+      amountAtomic: String(row.amount_atomic),
+      ...(row.provider_ref !== null && row.provider_ref !== undefined ? { providerRef: String(row.provider_ref) } : {}),
+      observedAt: String(row.observed_at),
+      reason: String(row.reason),
+      nextPermittedAction: String(row.next_permitted_action),
+      payloadJson: String(row.payload_json),
+    }));
   }
 
   private withImmediateTx<T>(fn: () => T): T {
@@ -1599,9 +1682,27 @@ export class AgentLaborMarketCoordinator {
         }
       }
 
+      record.lastObservedRef = resolvedTxHash ?? input.lockRef?.trim() ?? record.lastObservedRef;
+      record.lastObservedAt = resolvedFinalizedAt ?? nowIso;
+      record.lastObservationReason = `funding:${resolvedOutcome}`;
+      record.unresolvedAmountAtomic = resolvedOutcome === 'confirmed' ? '0' : record.terms.maxBudgetAtomic;
+      record.nextPermittedAction = resolvedOutcome === 'confirmed'
+        ? 'verify_deliverable_or_reconcile'
+        : 'reconcile_payment_read_only';
       record.updatedAt = nowIso;
       this.saveContract(record);
       this.recordOperation(record.contractId, input.operationId, 'funding_observation', fingerprint, record, nowIso);
+      this.appendObservationJournal({
+        contractId: record.contractId,
+        operationId: input.operationId,
+        kind: 'funding_observation',
+        amountAtomic: record.terms.maxBudgetAtomic,
+        providerRef: record.lastObservedRef,
+        observedAt: record.lastObservedAt,
+        reason: record.lastObservationReason,
+        nextPermittedAction: record.nextPermittedAction,
+        payloadJson: canonicalDecisionJson({ outcome: resolvedOutcome, lockRef: record.lockRef, txHash: resolvedTxHash }),
+      });
       return record;
     });
   }
@@ -1962,9 +2063,25 @@ export class AgentLaborMarketCoordinator {
     record.settlementRef = ref;
     record.settlementOperationId = claim.operationId;
     record.settledAt = settledAt;
+    record.lastObservedRef = ref;
+    record.lastObservedAt = settledAt;
+    record.lastObservationReason = `disposition:${claim.disposition}`;
+    record.unresolvedAmountAtomic = '0';
+    record.nextPermittedAction = 'none_finalized';
     record.updatedAt = settledAt;
     this.saveContract(record);
     this.recordOperation(record.contractId, claim.operationId, claim.kind, claim.fingerprint, record, settledAt);
+    this.appendObservationJournal({
+      contractId: record.contractId,
+      operationId: claim.operationId,
+      kind: `disposition:${claim.kind}`,
+      amountAtomic: record.terms.maxBudgetAtomic,
+      providerRef: ref,
+      observedAt: settledAt,
+      reason: record.lastObservationReason,
+      nextPermittedAction: record.nextPermittedAction,
+      payloadJson: canonicalDecisionJson({ disposition: claim.disposition, sellerSharePct: claim.sellerSharePct }),
+    });
     return record;
   }
 
@@ -2225,11 +2342,38 @@ export class AgentLaborMarketCoordinator {
   // ── 6. Pinned Versioned x402 Recovery Adapter (#3848 & #4774 local profile) ──
 
   applyX402RecoverySignal(signal: X402RecoverySignal): LaborContractRecord {
-    const nowIso = signal.nowIso ?? new Date().toISOString();
+    const nowIso = signal.observedAt ?? signal.nowIso ?? new Date().toISOString();
     return this.withImmediateTx(() => {
       const record = this.readContract(signal.contractId);
       if (!record) {
         throw new LaborMarketError(LABOR_MARKET_ERROR_CODES.CONTRACT_NOT_FOUND, `Contract "${signal.contractId}" not found.`);
+      }
+
+      if (signal.expectedAmountAtomic !== undefined && signal.expectedAmountAtomic.trim() !== record.terms.maxBudgetAtomic) {
+        throw new LaborMarketError(
+          LABOR_MARKET_ERROR_CODES.PURCHASE_TERMS_MISMATCH,
+          `Recovery signal amount "${signal.expectedAmountAtomic}" does not match contract budget "${record.terms.maxBudgetAtomic}".`,
+        );
+      }
+
+      const opFingerprint = sha256Hex(canonicalDecisionJson({
+        httpStatus: signal.httpStatus,
+        errorCode: signal.errorCode ?? null,
+        reconciliationRequired: signal.reconciliationRequired ?? false,
+        expectedAmountAtomic: signal.expectedAmountAtomic ?? record.terms.maxBudgetAtomic,
+        providerRef: signal.providerRef ?? null,
+      }));
+      if (signal.operationId?.trim()) {
+        const priorOp = this.getOperation(record.contractId, signal.operationId);
+        if (priorOp) {
+          if (priorOp.kind !== 'recovery_signal' || priorOp.fingerprint !== opFingerprint) {
+            throw new LaborMarketError(
+              LABOR_MARKET_ERROR_CODES.PURCHASE_TERMS_MISMATCH,
+              'Recovery signal operationId already used with different kind or terms.',
+            );
+          }
+          return priorOp.result;
+        }
       }
 
       this.assertActive(record);
@@ -2241,11 +2385,17 @@ export class AgentLaborMarketCoordinator {
         record.paymentObservation = 'pending_finality';
         record.retryAfterSec = signal.retryAfterSec;
         record.lastRecoverySignal = '409:operation_in_flight';
+        record.lastObservationReason = 'Payment operation still in flight; retain reservation and poll read-only.';
+        record.nextPermittedAction = 'reconcile_payment_read_only';
+        record.unresolvedAmountAtomic = record.terms.maxBudgetAtomic;
         if (record.status === 'reserved') record.status = 'funding_pending';
       } else if (signal.httpStatus === 503 && signal.errorCode === 'payment_unresolved') {
         record.paymentObservation = 'uncertain';
         record.retryAfterSec = undefined;
         record.lastRecoverySignal = '503:payment_unresolved';
+        record.lastObservationReason = 'Payment finality unresolved; hold reservation with no new charge or refund.';
+        record.nextPermittedAction = 'reconcile_payment_read_only';
+        record.unresolvedAmountAtomic = record.terms.maxBudgetAtomic;
         if (record.status === 'reserved' || record.status === 'funding_pending') {
           record.status = 'on_hold';
         }
@@ -2261,6 +2411,9 @@ export class AgentLaborMarketCoordinator {
         record.autoRetryPaused = true;
         record.retryAfterSec = undefined;
         record.lastRecoverySignal = '202:reconciliation_required';
+        record.lastObservationReason = 'Payment confirmed; delivery requires read-only reconciliation (automatic fulfillment paused).';
+        record.nextPermittedAction = 'reconcile_delivery_read_only';
+        record.unresolvedAmountAtomic = '0';
         if (!FINALIZED_DISPOSITIONS.has(record.status) && record.status !== 'disputed') {
           record.status = 'on_hold';
         }
@@ -2271,9 +2424,32 @@ export class AgentLaborMarketCoordinator {
         );
       }
 
+      record.lastObservedRef = signal.providerRef?.trim() || record.lastObservedRef || record.purchaseId;
+      record.lastObservedAt = nowIso;
       record.recoveryProfileId = X402_RECOVERY_PROFILE.profileId;
       record.updatedAt = nowIso;
       this.saveContract(record);
+      if (signal.operationId?.trim()) {
+        this.recordOperation(record.contractId, signal.operationId, 'recovery_signal', opFingerprint, record, nowIso);
+      }
+      this.appendObservationJournal({
+        contractId: record.contractId,
+        operationId: signal.operationId?.trim() || `obs_${randomUUID().slice(0, 8)}`,
+        kind: 'recovery_signal',
+        amountAtomic: record.terms.maxBudgetAtomic,
+        providerRef: record.lastObservedRef,
+        observedAt: nowIso,
+        reason: record.lastObservationReason ?? record.lastRecoverySignal ?? 'recovery_signal',
+        nextPermittedAction: record.nextPermittedAction ?? 'reconcile_read_only',
+        payloadJson: canonicalDecisionJson({
+          httpStatus: signal.httpStatus,
+          errorCode: signal.errorCode ?? null,
+          retryAfterSec: record.retryAfterSec ?? null,
+          paymentObservation: record.paymentObservation,
+          fulfillmentObservation: record.fulfillmentObservation,
+          autoRetryPaused: record.autoRetryPaused,
+        }),
+      });
       return record;
     });
   }

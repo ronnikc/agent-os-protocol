@@ -2034,6 +2034,13 @@ export interface LaborContractView {
   settlementRef?: string;
   autoRetryPaused: boolean;
   recoveryProfileId: string;
+  lastRecoverySignal?: string;
+  retryAfterSec?: number;
+  lastObservedRef?: string;
+  lastObservedAt?: string;
+  lastObservationReason?: string;
+  nextPermittedAction?: string;
+  unresolvedAmountAtomic?: string;
   disputeReason?: string;
   updatedAt: string;
 }

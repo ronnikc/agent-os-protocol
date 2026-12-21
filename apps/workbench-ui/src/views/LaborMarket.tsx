@@ -482,12 +482,21 @@ export function LaborMarket() {
             <p>{c.terms.settlementMode === 'simulated' ? 'Simulation · No funds moved' : 'Recorded agreement · Live execution unavailable'}</p>
             <p className="text-xs">{c.terms.specialistDid} · {c.terms.network} · Budget {c.terms.maxBudgetAtomic} {c.terms.assetId} (atomic units)</p>
             {c.pendingDisposition && <p className="text-xs font-medium text-amber-300">Disposition pending reconciliation · conflicting actions disabled</p>}
-            {c.autoRetryPaused && <p className="text-xs font-medium text-amber-300">Automatic retries paused</p>}
+            {c.autoRetryPaused && <p className="text-xs font-medium text-amber-300">Delivery reconciliation required · automatic fulfillment paused</p>}
+            {(c.paymentObservation === 'pending_finality' || c.paymentObservation === 'uncertain') && (
+              <p className="text-xs font-medium text-amber-300">
+                Settlement uncertainty ({c.paymentObservation}) — separate from delivery reconciliation
+                {c.retryAfterSec ? ` · Retry-After: ${c.retryAfterSec}s` : ' · No Retry-After'}
+              </p>
+            )}
             <dl className="grid gap-2 text-xs sm:grid-cols-2 lg:grid-cols-3">
               {[
                 ['Payment', c.paymentObservation], ['Fulfillment', c.fulfillmentObservation],
                 ['Acceptance', c.buyerAcceptanceObservation], ['Artifact', c.artifactAvailabilityObservation],
                 ['Escrow', c.escrowDispositionObservation], ['Criteria timing', c.criteriaTimingStatus],
+                ['Last observed ref', c.lastObservedRef ?? c.settlementRef], ['Observed at', c.lastObservedAt ?? c.updatedAt],
+                ['Reason', c.lastObservationReason], ['Next permitted action', c.nextPermittedAction],
+                ['Unresolved amount', c.unresolvedAmountAtomic !== undefined ? `${c.unresolvedAmountAtomic} ${c.terms.assetId}` : undefined],
               ].map(([label, value]) => (
                 <div key={label}><dt className="font-medium">{label}</dt><dd>{value ?? 'Unknown'}</dd></div>
               ))}
