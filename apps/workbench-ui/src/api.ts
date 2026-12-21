@@ -1718,7 +1718,7 @@ export interface JobServiceInvocationView {
   invocationId: string;
   callerId: string;
   idempotencyKey: string;
-  channel: 'form' | 'mcp' | 'probe';
+  channel: 'form' | 'mcp' | 'probe' | 'x402';
   pinnedRevisionId: string;
   pinnedJobDefinitionSha256: string;
   status: 'in_flight' | 'committed' | 'failed' | 'paused_for_evidence' | 'reconciliation_required';

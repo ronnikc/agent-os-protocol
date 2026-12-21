@@ -99,7 +99,7 @@ export interface JobServiceRunnerExecutor {
     service: JobServiceRecord;
     revision: JobServiceRevision;
     input: Record<string, unknown>;
-    channel: 'form' | 'mcp' | 'probe';
+    channel: 'form' | 'mcp' | 'probe' | 'x402';
     signal?: AbortSignal;
   }): Promise<JobServiceExecutionOutput>;
 }
@@ -1053,6 +1053,7 @@ export class JobServicesRuntime {
   // Invocation history and idempotency keys use (service, caller). Never reuse
   // that identity for another tenant, even after expiry or revocation.
   private checkCallerTenant(serviceId: string, callerId: string, tenantId: string, workspace: string): void {
+    if (callerId.startsWith('x402-order:')) throw new JobServiceError('CALLER_ID_RESERVED', 'Choose a caller identity outside the paid order namespace.', 400);
     for (const row of this.db.prepare(
       'SELECT payload FROM job_service_grants WHERE service_id=? AND caller_id=? UNION ALL ' +
       'SELECT payload FROM job_service_invitations WHERE service_id=? AND caller_id=?',
@@ -1530,6 +1531,44 @@ export class JobServicesRuntime {
     input: unknown;
     signal?: AbortSignal;
   }): Promise<{ ok: true; idempotentReplay: boolean; invocation: JobServiceInvocationRecord }> {
+    return this.runInvocation(params);
+  }
+
+  /** Internal merchant entry point, called only after a durable paid-order claim.
+   * The merchant retains buyer authority. No private caller grant is minted. */
+  async invokePaidRevision(params: {
+    serviceId: string;
+    revisionId: string;
+    publisherDid: string;
+    operationKey: string;
+    input: unknown;
+    isOrderCurrent: () => boolean;
+    signal?: AbortSignal;
+  }) {
+    if (!params.operationKey?.trim()) throw new JobServiceError('IDEMPOTENCY_KEY_REQUIRED', 'Missing order operation.', 400);
+    const order = sha256Hex(params.operationKey);
+    return this.runInvocation({
+      serviceId: params.serviceId, callerId: 'x402-order:' + order, channel: 'x402',
+      idempotencyKey: order, input: params.input, signal: params.signal,
+    }, service => service.ownerId === params.publisherDid && service.activeRevisionId === params.revisionId &&
+      service.sharingEnabled && !service.paused && params.isOrderCurrent());
+  }
+
+  private async runInvocation(params: {
+    serviceId: string;
+    callerId: string;
+    grantId?: string;
+    audience?: string;
+    channel: 'form' | 'mcp' | 'x402';
+    idempotencyKey: string;
+    input: unknown;
+    signal?: AbortSignal;
+  }, paidAccess?: (service: JobServiceRecord) => boolean): Promise<{ ok: true; idempotentReplay: boolean; invocation: JobServiceInvocationRecord }> {
+    const authorized = (service: JobServiceRecord): boolean => {
+      if (params.channel !== 'x402') return !params.callerId.startsWith('x402-order:') &&
+        this.isCallerGrantActive(service.serviceId, params.callerId, params.channel, params.grantId, params.audience);
+      try { return paidAccess?.(service) === true; } catch { return false; }
+    };
     const idempotencyKey = params.idempotencyKey?.trim();
     if (!idempotencyKey) {
       throw new JobServiceError('IDEMPOTENCY_KEY_REQUIRED', 'idempotencyKey is required.', 400);
@@ -1538,7 +1577,7 @@ export class JobServicesRuntime {
       const svc = this.requireService(params.serviceId);
 
       // Live access check (uninvited, expired, wrong-audience, or revoked callers are always rejected before reading/executing).
-      if (!this.isCallerGrantActive(svc.serviceId, params.callerId, params.channel, params.grantId, params.audience)) {
+      if (!authorized(svc)) {
         throw new JobServiceError(
           'SERVICE_ACCESS_REVOKED',
           'Caller is not authorized or grant has been revoked.',
@@ -1560,6 +1599,9 @@ export class JobServicesRuntime {
             `Invocation "${existing.invocationId}" is ${existing.status}; refusing automatic double-dispatch.`,
             409,
           );
+        }
+        if (params.channel === 'x402' && (existing.channel !== 'x402' || existing.pinnedRevisionId !== svc.activeRevisionId)) {
+          throw new JobServiceError('IDEMPOTENCY_CONFLICT', 'Order already belongs to another revision.', 409);
         }
         const previous = this.requireRevision(svc.serviceId, existing.pinnedRevisionId);
         const replay = validateServiceInputAgainstContract(previous.contract, params.input);
@@ -1664,7 +1706,7 @@ export class JobServicesRuntime {
       }
       // Re-check live revocation/pause before committing the result.
       const latestSvc = this.requireService(svc.serviceId);
-      if (latestSvc.paused || !this.isCallerGrantActive(svc.serviceId, params.callerId, params.channel, params.grantId, params.audience)) {
+      if (latestSvc.paused || !authorized(latestSvc)) {
         inv.status = 'failed';
         inv.failureCode = latestSvc.paused ? 'SERVICE_PAUSED' : 'SERVICE_ACCESS_REVOKED';
         inv.failureReason = latestSvc.paused

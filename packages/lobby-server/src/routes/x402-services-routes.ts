@@ -20,7 +20,7 @@
 
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import type { LobbyMessage, LobbySession, LobbyTask } from '@agent-os-protocol/protocol-core';
+import { validateServiceInputAgainstContract, type JobTrialFieldSchema, type LobbyMessage, type LobbySession, type LobbyTask } from '@agent-os-protocol/protocol-core';
 import {
   SUPPORTED_X402_MERCHANT_CHAINS,
   X402_MERCHANT_ERROR_CODES,
@@ -45,6 +45,7 @@ import {
   type DevicePairingStore,
   type PublishX402ServiceInput,
   type X402DeliveryReceipt,
+  type X402ExecutionResult,
   type X402OnChainVerifier,
   type X402OnChainVerifyResult,
   type X402ParsedPaymentHeader,
@@ -187,6 +188,19 @@ function publicListing(service: NonNullable<ReturnType<X402ServiceMarketplaceSto
   const { instructionPrompt, mcpConnectors, quarantineReason, quarantinedBy, retiredReason, promotedJob, ...visible } = service;
   const descriptor = buildTestedRevisionDescriptor(service);
   return { ...visible, mcpConnectors: [], descriptor };
+}
+
+// Project structural fields only. Never copy runner instructions or trial examples.
+function publicJobSchema(fields: JobTrialFieldSchema[]): Record<string, unknown> {
+  return {
+    type: 'object', additionalProperties: false,
+    required: fields.filter(f => f.required).map(f => f.name),
+    properties: Object.fromEntries(fields.map(f => [f.name, {
+      type: f.nullable ? [f.type, 'null'] : f.type,
+      ...(f.enumValues?.length ? { enum: f.nullable ? [...f.enumValues, null] : f.enumValues } : {}),
+      ...(f.min !== undefined ? { minimum: f.min } : {}), ...(f.max !== undefined ? { maximum: f.max } : {}),
+    }])),
+  };
 }
 
 const X402_IN_FLIGHT_BY_STORE = new WeakMap<X402ServiceMarketplaceStore, Set<string>>();
@@ -1788,7 +1802,7 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
       const promotedJob = revision && report ? {
         serviceId: rawJobServiceId, revisionId: revision.revisionId, revision: revision.revisionNumber,
         definitionRevision: String(revision.contract.revision), validatedAt: report.validatedAt,
-        verifier: revision.contract.verifierVersion,
+        verifier: revision.contract.verifierVersion, outputSchema: publicJobSchema(revision.contract.outputSchema),
         fingerprint: createHash('sha256').update(JSON.stringify([revision.revisionId, revision.jobDefinitionSha256,
           revision.modelSpec, revision.runnerBinding, revision.skillRevisions])).digest('hex'),
       } : undefined;
@@ -1797,6 +1811,10 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
       const published = x402Store.publishService({
         ...input,
         promotedJob,
+        ...(promotedJob && revision ? {
+          inputSchema: publicJobSchema(revision.contract.inputSchema), sampleInput: {},
+          outputType: 'application/json' as const, mcpConnectors: [], attachedSkills: revision.skillRevisions.map(skill => skill.skillSlug),
+        } : {}),
         slug: canonicalSlug,
         publisherDid: auth.principal.canonicalDid,
         mode: opts.mode,
@@ -3490,6 +3508,14 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
       const hasLiveExecutionBackend =
         (svc.executionMode === 'mcp-tool' && Array.isArray(svc.mcpConnectors) && svc.mcpConnectors.length > 0) ||
         Boolean(resolvedKey?.apiKey);
+      if (svc.promotedJob && !isExplicitRecoveryReq) {
+        const pin = svc.promotedJob;
+        const rev = ctx.jobServicesRuntime?.listRevisions(pin.serviceId).find(r => r.revisionId === pin.revisionId);
+        if (!rev || !validateServiceInputAgainstContract(rev.contract, input).ok) {
+          json({ ok: false, code: 'JOB_INPUT_INVALID', error: 'Input does not match the tested job contract.' }, 400);
+          return true;
+        }
+      }
       const replyProviderKeyMissing = (): true => {
         json(
           {
@@ -3807,6 +3833,13 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
             return replyRequestTermsMismatch(hostedFulfilledDigestCheck);
           }
           return replyFulfilledRecovery(existingHostedFulfilled);
+        }
+        if (isHostedRecoveryReq && svc.promotedJob &&
+            (verifiedOrd.quote.serviceListingId !== svc.listingId ||
+              verifiedOrd.quote.serviceTermsDigest !== computeX402ServiceTermsDigest(svc) || !existingHostedPending)) {
+          json({ ok: false, reconciliationRequired: true, code: 'ORIGINAL_JOB_REQUIRED',
+            error: 'Reconcile the original paid job before any new dispatch.' }, 202);
+          return true;
         }
         if (existingHostedPending && (isHostedRecoveryReq || existingHostedPending.attemptCount === 0)) {
           const storedOwner = existingHostedPending.ownerDid || verifiedOrd.ownerDid;
@@ -4157,6 +4190,12 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         }
 
         if (!resumedDirectPending) {
+          if (isExplicitRecoveryReq && svc.promotedJob) {
+            // Without a persisted pin, a lookup cannot identify the paid revision.
+            json({ ok: false, reconciliationRequired: true, code: 'ORIGINAL_JOB_REQUIRED',
+              error: 'Reconcile the original paid job before any new dispatch.' }, 202);
+            return true;
+          }
           if (strictDirectAuth && !parsedPayment.txHash) {
             return replyOpaqueRecoveryNotFound();
           }
@@ -4433,7 +4472,9 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           fallbackOperationKey,
           serviceSupportsIdempotency: svc.providerSupportsIdempotency,
           multiStageExecution: isMultiStageHybrid,
-          providerScopeFingerprint: resolvedExecTarget.providerScopeFingerprint,
+          providerScopeFingerprint: svc.promotedJob ? 'pscope_' + createHash('sha256')
+            .update(JSON.stringify([resolvedExecTarget.providerScopeFingerprint, svc.promotedJob.fingerprint])).digest('hex')
+            : resolvedExecTarget.providerScopeFingerprint,
           requestedProviderJobId: headerProviderJobId || undefined,
         });
         if (claimRes.outcome === 'already_fulfilled') {
@@ -4484,7 +4525,28 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           req.socket?.once('close', onReqAborted);
         }
 
-        const execResult = await executeX402Service({
+        const runPinnedJob = async (): Promise<X402ExecutionResult> => {
+          const pin = svc.promotedJob!;
+          if (!ctx.jobServicesRuntime) throw new Error('Tested job runtime unavailable.');
+          const { invocation } = await ctx.jobServicesRuntime.invokePaidRevision({
+            serviceId: pin.serviceId, revisionId: pin.revisionId, publisherDid: svc.publisherDid,
+            operationKey: stableProviderOpKey, input: executionInput,
+            signal: cancelOnClose ? providerAbortController.signal : undefined,
+            isOrderCurrent: () => {
+              x402Store.syncFromDisk({ strict: true });
+              const current = x402Store.getService(svc.slug);
+              return !!current && current.listingId === svc.listingId && current.promotedJob?.fingerprint === pin.fingerprint &&
+                x402Store.verifyQuoteMatchesListingRevision(svc.slug, { expectedRevision: svc.revision }).ok;
+            },
+          });
+          const meta = { ok: true, contentType: 'application/json', providerUsed: svc.provider,
+            modelUsed: svc.modelId, liveModelExecuted: true } as const;
+          if (invocation.status !== 'committed' || !invocation.redactedOutput) {
+            return { ...meta, pending: true, detail: 'Job delivery requires owner reconciliation.' };
+          }
+          return { ...meta, text: JSON.stringify(invocation.redactedOutput) };
+        };
+        const execResult = await (svc.promotedJob ? runPinnedJob() : executeX402Service({
           service: svc,
           input: executionInput,
           resolvedKey,
@@ -4501,7 +4563,7 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
               { expectedAttemptClaimId: activeAttemptClaimId },
             );
           },
-        }).finally(() => {
+        })).finally(() => {
           if (cancelOnClose) {
             req.off('aborted', onReqAborted);
             res.off('close', onReqAborted);
@@ -4544,6 +4606,7 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
             JSON.stringify({
               ok: true,
               status: 'delivery_pending',
+              ...(svc.promotedJob ? { reconciliationRequired: true } : {}),
               ...(acceptedJobId ? { jobId: acceptedJobId, providerJobId: acceptedJobId } : {}),
               orderRef: lobbyTask?.task_id || paidOrderId || consumed.paymentId,
               detail: execResult.detail || 'Upstream provider accepted async job; delivery still pending.',
@@ -4750,12 +4813,13 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           {
             ok: false,
             status: 'paid_delivery_pending',
+            ...(svc.promotedJob ? { reconciliationRequired: true } : {}),
             paymentPreserved: true,
             txHash: consumed!.txHash,
-            error: errMsg,
+            error: svc.promotedJob ? 'The original paid job requires reconciliation.' : errMsg,
             lobbyTaskId: lobbyTask?.task_id,
           },
-          502,
+          svc.promotedJob ? 202 : 502,
         );
       } finally {
         if (pendingRecoveryLockKey) {

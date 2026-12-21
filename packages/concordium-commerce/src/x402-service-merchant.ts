@@ -182,6 +182,7 @@ export interface X402TestedRevisionDescriptor {
   serviceRevision: number;
   definitionRevision: string;
   testedRevision?: { revision: number; fingerprint: string; validatedAt: string };
+  outputSchema?: Record<string, unknown>;
   outputType: string;
   executionFingerprint: string;
   lifecycleState: X402ListingLifecycleState;
@@ -289,6 +290,7 @@ export function buildTestedRevisionDescriptor(
     executionFingerprint,
     lifecycleState,
     inputSchema: svc.inputSchema,
+    ...(svc.promotedJob ? { outputSchema: svc.promotedJob.outputSchema } : {}),
     sampleInput: svc.sampleInput,
     evidencePolicy: opts?.evidencePolicy ?? 'receipt_bound_sha256_artifact',
     settlementMode: svc.settlementMode,
@@ -332,7 +334,7 @@ export interface X402ServiceListing {
   /** Explicit distinct lifecycle state (`v5.9.0` / Sprint `37.7.1`). */
   lifecycleState?: X402ListingLifecycleState;
   promotedJob?: { serviceId: string; revisionId: string; definitionRevision: string; revision: number;
-    fingerprint: string; validatedAt: string; verifier: string };
+    fingerprint: string; validatedAt: string; verifier: string; outputSchema: Record<string, unknown> };
   retiredReason?: string;
   retiredAt?: string;
   /** Monotonic optimistic-concurrency revision incremented on every service create/edit/status mutation. */
@@ -1061,6 +1063,12 @@ export async function executeX402Service(params: {
 }): Promise<X402ExecutionResult> {
   const { service, input, resolvedKey, dryRun = false, idempotencyKey, providerJobId, signal, onProviderAccepted } = params;
   const fetcher = params.fetchImpl ?? fetch;
+  if (service.promotedJob) {
+    if (!dryRun) throw new Error('A paid job must use the original validated service runner.');
+    const json = { preview: true, schema: service.promotedJob.outputSchema };
+    return { ok: true, contentType: 'application/json', json, text: JSON.stringify(json),
+      providerUsed: service.provider, modelUsed: service.modelId, liveModelExecuted: false };
+  }
   const target = params.resolvedTarget ?? resolveX402ExecutionTarget(service, resolvedKey);
 
   const parseRetryAfter = (hdr: string | null): number | undefined => {

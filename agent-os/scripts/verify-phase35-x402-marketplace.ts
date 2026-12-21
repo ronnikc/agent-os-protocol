@@ -18,7 +18,9 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { signMarketplaceManifest } from '@agent-os-protocol/protocol-core';
+import { JobServicesRuntime } from '@agent-os/lobby-server';
+import { buildReleaseReadinessJobDefinition, DEFAULT_RELEASE_READINESS_COMPLETE_CONTROL_INPUT,
+  type ReleaseReadinessSnapshotInput, signMarketplaceManifest } from '@agent-os-protocol/protocol-core';
 import {
   X402_MERCHANT_ERROR_CODES,
   X402_ONCHAIN_VERIFY_ERROR_CODES,
@@ -507,6 +509,101 @@ async function main(): Promise<void> {
     assert.equal(liveBound.service.publisherVerified, true);
     assert.equal(liveBound.service.independentlyReviewed, false);
     assert.equal(liveBound.service.verified, false, 'verified must reflect independent review, never silently conflated with backendReady');
+
+    // A promoted listing must use its pinned job and independent comparator,
+    // even when the Seller Studio request contains an unrelated template.
+    const jobDir = mkdtempSync(join(tmpdir(), 'p35-pinned-'));
+    let dispatches = 0;
+    let lookups = 0;
+    const jobs = new JobServicesRuntime({ dbPath: join(jobDir, 'jobs.sqlite'), executor: {
+      async execute({ input, channel }) {
+        if (channel === 'x402') dispatches++;
+        const snapshot = input as ReleaseReadinessSnapshotInput;
+        if (channel === 'x402' && snapshot.releaseTag === 'v8.8.8') throw new Error('simulated lost response');
+        const missingAssets = snapshot.expectedAssets.filter(a => !snapshot.presentAssets.includes(a));
+        const unverifiedContainers = snapshot.containerImages.filter(c => !c.digestVerified).map(c => c.name);
+        const verdict = snapshot.ciPassed && !missingAssets.length && !unverifiedContainers.length ? 'ready' : 'not_ready';
+        return { submission: { verdict, missingAssets, unverifiedContainers, mutationsAttempted: 0 }, costUsd: 0.01, costSource: 'reconciled' };
+      },
+    } });
+    const paid = await startLobbyServer({ port: 0, store, jobServicesRuntime: jobs,
+      verifyX402PaymentOnChain: async ({ payment }) => {
+        lookups++;
+        return { ok: true, network: payment.network, asset: payment.asset, txHash: payment.txHash!,
+          sender: payment.payer!, recipient: payment.payTo, amountAtomic: '5000000', verifiedEventIndex: 0,
+          blockHash: 'e2'.repeat(32), verifiedAt: new Date().toISOString() };
+      },
+    });
+    try {
+      const root = `http://127.0.0.1:${paid.port}`;
+      const lobbyId = createdLobby.lobby.lobbyId;
+      const job = jobs.createServiceFromTrial({
+        ownerId: ownerDid, workspaceKey: 'fixture', sourceTrialId: 'trial-1', trialActionable: true,
+        contract: buildReleaseReadinessJobDefinition(), model: { provider: 'openai', model: 'fixture-1' },
+        runnerBinding: { kind: 'lobby-provider-runner', targetLabel: 'fixture', lobbyId },
+        spendCapPerCallUsd: 0.1, spendCapDailyUsd: 1, dataDestinationLabel: 'isolated test runner',
+      });
+      const { serviceId } = job.service;
+      const { revisionId } = job.revision;
+      await jobs.validateRevision(serviceId, revisionId, ownerDid);
+      jobs.promoteRevision(serviceId, revisionId, ownerDid);
+      const slug = 'revision-probe';
+      const publish = (id: string) => fetch(root + '/api/v1/marketplace/services', {
+        method: 'POST', headers: ownerAuthHeaders, body: JSON.stringify({
+          slug, title: 'Revision probe', publisherDid: ownerDid, lobbyId, provider: 'openai', modelId: 'fixture-1',
+          executionMode: 'lobby-api', jobServiceId: serviceId, jobServiceRevisionId: id, templateId: 'avatar-studio',
+          sampleInput: { canary: 'unrelated template data' },
+          paymentRails: [{ chain: 'ccd:mainnet', asset: 'CCD', amountDisplay: '5', amountUsdEstimate: 0.05, payTo: SAMPLE_CCD_ADDR }],
+        }),
+      });
+      assert.equal((await publish('not-the-promoted-revision')).status, 409);
+      const published = await publish(revisionId);
+      assert.equal(published.status, 201, await published.text());
+      const url = root + '/x402/services/' + slug;
+      const quote = await (await fetch(url)).json() as { paymentId: string; disclosureDigest: string; listingRevision: number };
+      const details = await (await fetch(root + '/api/v1/marketplace/services/' + slug)).text();
+      assert.ok(details.includes('expectedAssets') && details.includes('verdict') && !details.includes('unrelated template data'));
+      const send = (input: unknown, expectedDisclosureDigest = quote.disclosureDigest, tx = 'ad', paymentId = quote.paymentId) => fetch(url + '/invoke', {
+        method: 'POST', headers: { 'content-type': 'application/json', 'payment-signature': JSON.stringify({
+          paymentId, network: 'ccd:mainnet', asset: 'CCD', payTo: SAMPLE_CCD_ADDR,
+          amountDisplay: '5', payer: SAMPLE_CCD_ADDR, txHash: tx.repeat(32),
+        }) },
+        body: JSON.stringify({ input, expectedRevision: quote.listingRevision, expectedDisclosureDigest }),
+      });
+      const sample = DEFAULT_RELEASE_READINESS_COMPLETE_CONTROL_INPUT;
+      assert.equal((await send(sample, 'changed')).status, 409);
+      assert.equal((await send({ unrelated: 1 })).status, 400);
+      assert.equal(dispatches, 0);
+      assert.equal(lookups, 0);
+      const result = await send(sample);
+      const payload = await result.json() as { output: { text: string }; deliveryReceipt: { outputSha256: string } };
+      assert.equal(result.status, 200, JSON.stringify(payload));
+      assert.equal(JSON.parse(payload.output.text).verdict, 'ready');
+      assert.equal(payload.deliveryReceipt.outputSha256, createHash('sha256').update(payload.output.text).digest('hex'));
+      assert.equal(dispatches, 1);
+      await send(sample);
+      assert.equal(dispatches, 1);
+      const orders = jobs.listInvocations(serviceId).filter(i => i.channel === 'x402');
+      assert.equal(orders.length, 1);
+      assert.equal(orders[0].pinnedRevisionId, revisionId);
+      assert.equal(orders[0].costUsd, 0.01);
+      assert.equal(orders[0].status, 'committed');
+      const next = await (await fetch(url)).json() as typeof quote;
+      const lost = () => send({ ...sample, releaseTag: 'v8.8.8' }, next.disclosureDigest, 'ae', next.paymentId);
+      const held = await lost();
+      const pending = await held.json() as { reconciliationRequired?: boolean };
+      assert.equal(held.status, 202, JSON.stringify(pending));
+      assert.equal(pending.reconciliationRequired, true);
+      assert.equal(held.headers.has('retry-after'), false);
+      await lost();
+      assert.equal(dispatches, 2);
+      assert.equal(jobs.listInvocations(serviceId).filter(i => i.status === 'reconciliation_required').length, 1);
+      console.log('  [PASS] Pinned job dispatch, one owner cost, comparator and no repeated calls after lost delivery');
+    } finally {
+      await paid.close();
+      jobs.close();
+      rmSync(jobDir, { recursive: true, force: true });
+    }
 
     // Creating a second Lobby without a key, publishing a Draft service, then binding a key auto-promotes it!
     const emptyLobby = (await fetch(`${baseUrl}/api/v1/marketplace/seller-lobbies`, {
