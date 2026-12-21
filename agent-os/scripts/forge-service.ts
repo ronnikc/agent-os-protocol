@@ -21,6 +21,7 @@
  */
 
 import { randomBytes } from 'node:crypto';
+import { sampleLearningResources, suspensionReason, type LearningResources } from './forge-learning-resources.js';
 import { MemoryStore, OutcomeTelemetryStore, SelfLearningEngine, type LessonRecord } from '@agent-os/memory';
 import { userInfo } from 'node:os';
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
@@ -85,6 +86,8 @@ import {
   ForgePermissionStore,
   ForgeTrainingSupervisor,
   ForgeLearningSchedulerStore,
+  FORGE_TERMINAL_RUN_STATUSES,
+  type ForgeLearningBatch,
   LocalModelStore,
   type ForgeLearningPolicyMode,
   type ForgeLearningPolicyUpdate,
@@ -435,6 +438,8 @@ export interface ForgeServiceOptions {
    * backend, license/dependency set) still runs; only the uv worker process is replaced.
    */
   trainingWorkerRunner?: ForgeWorkerRunner;
+  /** Trusted host probe for integration tests. HTTP request fields never supply these readings. */
+  sampleLearningResources?: (workspaceDir: string) => Promise<LearningResources>;
   /** llama.cpp checkout used for GGUF conversion (`AGENT_OS_LLAMA_CPP_DIR`). */
   llamaCppDir?: string;
   /** Per-model-call timeout for qualification and evaluation. Default 120 s. */
@@ -627,7 +632,19 @@ export function isTerminalForgeStatus(status: string): boolean {
   return TERMINAL_RUN_STATUSES.has(status);
 }
 
+interface ScheduledRun {
+  batch: ForgeLearningBatch;
+  body: Record<string, unknown>;
+  approvedAt: number;
+  sampledAt: number;
+  startedAt?: number;
+  runId?: string;
+  checking?: boolean;
+  timer?: NodeJS.Timeout;
+}
+
 export class ForgeService {
+  private readonly scheduled = new Map<string, ScheduledRun>();
   readonly permissionStore: ForgePermissionStore;
   readonly captureQueue: ForgeBackgroundCaptureQueue;
   readonly qualificationStore: ForgeQualificationReportStore;
@@ -654,6 +671,7 @@ export class ForgeService {
 
   getLearningPolicy(workspaceDir: string) {
     return {
+      canScheduleTraining: !!this.options.sampleLearningResources || process.platform === 'win32',
       policy: this.learningScheduler.getPolicy(workspaceDir),
       highWaterMark: this.learningScheduler.getHighWaterMark(workspaceDir),
     };
@@ -679,15 +697,130 @@ export class ForgeService {
       ...(body.maxMemoryMb !== undefined
         ? { maxMemoryMb: finiteNumber(body.maxMemoryMb, 'maxMemoryMb', 512, 10_000_000, true) }
         : {}),
+      ...(body.maxRunMinutes !== undefined
+        ? { maxRunMinutes: finiteNumber(body.maxRunMinutes, 'maxRunMinutes', 1, 1440, true) } : {}),
       ...(body.maxDailyRuns !== undefined
         ? { maxDailyRuns: finiteNumber(body.maxDailyRuns, 'maxDailyRuns', 1, 100, true) }
         : {}),
     };
-    return this.learningScheduler.putPolicy(workspaceDir, update, expectedRevision);
+    const current = this.learningScheduler.getPolicy(workspaceDir);
+    if ((update.mode ?? current.mode) === 'authorized_local_training' &&
+        ((update.idleMinutesRequired ?? current.idleMinutesRequired) < 1 || !(update.requireAcPower ?? current.requireAcPower))) {
+      throw invalidRequest('Scheduled local runs require AC power and at least one idle minute.');
+    }
+    const saved = this.learningScheduler.putPolicy(workspaceDir, update, expectedRevision);
+    for (const item of this.scheduled.values()) {
+      if (workspacesEqual(item.batch.workspaceDir, workspaceDir)) void this.checkScheduledTraining(item.batch.batchId);
+    }
+    return saved;
   }
 
   listLearningBatches(workspaceDir: string) {
-    return this.learningScheduler.listBatches(workspaceDir);
+    const batches = this.learningScheduler.listBatches(workspaceDir);
+    let changed = false;
+    for (const b of batches) {
+      if (b.stage !== 'training' || !b.trainingRunId || !b.supervisorPid || !Number.isSafeInteger(b.supervisorPid) ||
+          b.supervisorPid <= 0 || b.supervisorPid === process.pid) continue;
+      // Probe only this batch's recorded supervisor. A concurrent Panel must not take over a live run.
+      try { process.kill(b.supervisorPid, 0); continue; }
+      catch (err) { if ((err as NodeJS.ErrnoException).code !== 'ESRCH') continue; }
+      const prior = this.supervisor.getRun(b.trainingRunId);
+      this.learningScheduler.recordRun(workspaceDir, b.trainingRunId, prior?.status === 'completed' ? 'trained' : 'stopped', 'interrupted');
+      changed = true;
+    }
+    return (changed ? this.learningScheduler.listBatches(workspaceDir) : batches).map(b => ({
+      ...b, waitingForIdle: this.scheduled.has(b.batchId) && !b.trainingRunId,
+    }));
+  }
+
+  /** An explicit one-shot decision. A saved policy, an old grant or a restart never arms a worker. */
+  async queueLocalTraining(ws: string, batchId: string, body: Record<string, unknown>) {
+    const policy = this.learningScheduler.getPolicy(ws);
+    const batch = this.listLearningBatches(ws).find(b => b.batchId === batchId);
+    if (body.confirmLocalTraining !== true || !batch || !batch.preparedGrantId || batch.trainingRunId ||
+        batch.stage !== 'awaiting_review' || policy.mode !== 'authorized_local_training' ||
+        policy.revision !== batch.policyRevision || body.policyRevision !== policy.revision ||
+        batch.policyMode !== policy.mode || body.grantId !== batch.preparedGrantId ||
+        body.datasetId !== batch.datasetId || body.manifestDigest !== batch.snapshotDigest ||
+        body.baseModel !== batch.baseModel || !isRecord(body.hyperparams) ||
+        trainingRecipeFor(body.hyperparams.method) !== batch.recipe ||
+        !TRAINING_BACKENDS.includes(body.backend as typeof TRAINING_BACKENDS[number])) {
+      throw new ForgeError('FORGE_BATCH_INTENT_CONFLICT', 'Review an eligible local batch and confirm its exact settings.', 409);
+    }
+    if (!this.options.sampleLearningResources && process.platform !== 'win32') {
+      throw new ForgeError('FORGE_RESOURCE_CHECK_UNAVAILABLE', 'Automatic local training requires a supported Windows desktop.', 409);
+    }
+    if (this.scheduled.has(batchId) || this.listRuns(ws).some(r => r.grantId === batch.preparedGrantId)) throw new ForgeError('FORGE_BATCH_INTENT_CONFLICT', 'This batch is already scheduled.', 409);
+    const item: ScheduledRun = { batch, body: structuredClone(body), approvedAt: Date.now(), sampledAt: 0 };
+    this.scheduled.set(batchId, item);
+    item.timer = setInterval(() => { void this.checkScheduledTraining(batchId); }, 5000);
+    item.timer.unref();
+    await this.checkScheduledTraining(batchId);
+    return this.listLearningBatches(ws).find(b => b.batchId === batchId);
+  }
+
+  private forgetSchedule(item: ScheduledRun): void {
+    if (item.timer) clearInterval(item.timer);
+    if (this.scheduled.get(item.batch.batchId) === item) this.scheduled.delete(item.batch.batchId);
+  }
+
+  private scheduledAllowed(item: ScheduledRun): boolean {
+    const { batchId, workspaceDir: ws, policyRevision } = item.batch;
+    if (this.scheduled.get(batchId) !== item || Date.now() - item.sampledAt > 15_000) return false;
+    const policy = this.learningScheduler.getPolicy(ws);
+    const b = this.learningScheduler.listBatches(ws).find(row => row.batchId === batchId);
+    return policy.mode === 'authorized_local_training' && policy.revision === policyRevision &&
+      b?.stage === 'training' && b.trainingRunId === item.runId && item.startedAt !== undefined &&
+      Date.now() - item.startedAt < (policy.maxRunMinutes ?? 60) * 60_000;
+  }
+
+  async checkScheduledTraining(batchId: string): Promise<void> {
+    const item = this.scheduled.get(batchId);
+    if (!item || item.checking) return;
+    item.checking = true;
+    const { workspaceDir: ws, policyRevision, preparedGrantId, datasetId, snapshotDigest, baseModel, recipe } = item.batch;
+    const stop = (reason: string) => {
+      this.forgetSchedule(item);
+      if (item.runId) this.supervisor.cancelRun(item.runId);
+      const live = this.learningScheduler.listBatches(ws).find(b => b.batchId === batchId);
+      if (live && live.trainingRunId === item.runId && (live.stage === 'training' || live.stage === 'awaiting_review')) {
+        this.learningScheduler.stopBatch(ws, batchId, reason);
+      }
+    };
+    try {
+      const policy = this.learningScheduler.getPolicy(ws);
+      const current = this.learningScheduler.listBatches(ws).find(b => b.batchId === batchId);
+      if (policy.revision !== policyRevision || policy.mode !== 'authorized_local_training' ||
+          !current || current.trainingRunId !== item.runId || current.stage !== (item.runId ? 'training' : 'awaiting_review')) {
+        return stop('policy_or_claim_changed');
+      }
+      if (!this.permissionStore.checkGrant({ workspaceDir: ws, grantId: preparedGrantId,
+          purpose: 'local-training', datasetId, manifestDigest: snapshotDigest, baseModel, recipe }).allowed) {
+        return stop('consent_withdrawn');
+      }
+      const now = Date.now();
+      if (now - (item.startedAt ?? item.approvedAt) >= (policy.maxRunMinutes ?? 60) * 60_000) return stop('time_limit');
+      const sample = await (this.options.sampleLearningResources ?? sampleLearningResources)(ws);
+      if (this.scheduled.get(batchId) !== item) return;
+      const reason = suspensionReason(policy, sample);
+      if (!item.runId && reason === 'interactive_activity') return;
+      if (reason) return stop(reason);
+      item.sampledAt = now;
+      if (!item.runId) {
+        await this.startTraining(ws, item.body, {
+          reserve: run => {
+            if (this.scheduled.get(batchId) !== item || Date.now() - now > 15_000) throw invalidRequest('Check resources again.');
+            this.learningScheduler.reserveRun(ws, batchId, { ...run, recipe: trainingRecipeFor(run.hyperparams.method) });
+            item.runId = run.runId;
+            item.startedAt = Date.now();
+          },
+          allowed: () => this.scheduledAllowed(item),
+        });
+      }
+    } catch (err) {
+      try { stop(err instanceof ForgeError ? err.code : 'resource_check_unavailable'); }
+      catch { this.forgetSchedule(item); }
+    } finally { item.checking = false; }
   }
 
   createLearningBatch(workspaceDir: string, body: Record<string, unknown>) {
@@ -712,12 +845,24 @@ export class ForgeService {
 
   stopLearningBatch(workspaceDir: string, batchId: string, body: Record<string, unknown>) {
     const reason = optionalString(body.reason, 'reason', 200) ?? 'owner_paused';
-    return this.learningScheduler.stopBatch(workspaceDir, batchId, reason);
+    const b = this.learningScheduler.stopBatch(workspaceDir, batchId, reason);
+    const item = this.scheduled.get(batchId);
+    if (item) {
+      if (item.runId) this.supervisor.cancelRun(item.runId);
+      this.forgetSchedule(item);
+    }
+    return b;
   }
 
   rejectLearningBatch(workspaceDir: string, batchId: string, body: Record<string, unknown>) {
     const reason = optionalString(body.reason, 'reason', 200) ?? 'candidate_rejected';
-    return this.learningScheduler.rejectBatch(workspaceDir, batchId, reason);
+    const b = this.learningScheduler.rejectBatch(workspaceDir, batchId, reason);
+    const item = this.scheduled.get(batchId);
+    if (item) {
+      if (item.runId) this.supervisor.cancelRun(item.runId);
+      this.forgetSchedule(item);
+    }
+    return b;
   }
 
   listLocalModels() {
@@ -791,6 +936,18 @@ export class ForgeService {
         resolveDataset: (ws, datasetId, manifestDigest, method, sources) => this.stageTrainingDataset(ws, datasetId, manifestDigest, method, sources),
       });
       this.supervisorInstance.onUpdate((kind, record) => {
+        if (kind === 'run') {
+          const run = record as ForgeTrainRun;
+          const item = [...this.scheduled.values()].find(i => i.runId === run.runId);
+          if (item && FORGE_TERMINAL_RUN_STATUSES.has(run.status)) {
+            this.forgetSchedule(item);
+            this.learningScheduler.recordRun(run.workspaceDir, run.runId,
+              run.status === 'completed' ? 'trained' : 'stopped', run.failureCode ?? run.status);
+          } else if (item && run.status === 'running' && !item.batch.workerLaunched) {
+            this.learningScheduler.recordRun(run.workspaceDir, run.runId, 'running');
+            item.batch.workerLaunched = true;
+          }
+        }
         this.emit(kind === 'run' ? 'forge:run_update' : 'forge:merge_update', {
           id: kind === 'run' ? (record as ForgeTrainRun).runId : (record as ForgeMergeJob).jobId,
           status: record.status,
@@ -1373,8 +1530,13 @@ export class ForgeService {
 
   // ----- training -----------------------------------------------------------------------------
 
-  async startTraining(workspaceDir: string, body: Record<string, unknown>): Promise<ForgeTrainRun> {
+  async startTraining(workspaceDir: string, body: Record<string, unknown>,
+    scheduled?: Parameters<ForgeTrainingSupervisor['startRun']>[0]['scheduled']): Promise<ForgeTrainRun> {
     const hardware = await this.hardware();
+    if (!scheduled && typeof body.grantId === 'string' && this.learningScheduler.listBatches(workspaceDir).some(b =>
+        b.preparedGrantId === body.grantId && b.policyMode === 'authorized_local_training')) {
+      throw new ForgeError('FORGE_BATCH_INTENT_CONFLICT', 'This grant is reserved for a reviewed scheduled batch. Issue a new grant for a manual run.', 409);
+    }
     const backendRaw = body.backend ?? hardware.trainingSupport.preferredBackend;
     if (typeof backendRaw !== 'string' || !(TRAINING_BACKENDS as readonly string[]).includes(backendRaw)) {
       throw new ForgeError(
@@ -1404,6 +1566,7 @@ export class ForgeService {
       }
     }
     return this.supervisor.startRun({
+      scheduled,
       workspaceDir,
       datasetId: requireString(body.datasetId, 'datasetId', 128),
       manifestDigest: requireString(body.manifestDigest, 'manifestDigest', 64),
@@ -1434,6 +1597,10 @@ export class ForgeService {
     const manifestDigest = optionalString(body.manifestDigest, 'manifestDigest', 64) ?? prior.manifestDigest;
     const baseModel = optionalString(body.baseModel, 'baseModel', 200) ?? prior.baseModel;
     const grantId = optionalString(body.grantId, 'grantId', 128) ?? prior.grantId;
+    if (grantId && this.learningScheduler.listBatches(workspaceDir).some(b =>
+        b.preparedGrantId === grantId && b.policyMode === 'authorized_local_training')) {
+      throw new ForgeError('FORGE_BATCH_INTENT_CONFLICT', 'Use a fresh local grant for an explicit checkpoint restart.', 409);
+    }
     if (datasetId !== prior.datasetId || manifestDigest !== prior.manifestDigest || baseModel !== prior.baseModel) {
       throw new ForgeError(
         FORGE_RESUME_SNAPSHOT_MISMATCH_CODE,
@@ -2487,6 +2654,9 @@ export class ForgeService {
         ].slice(-50),
       }));
     }
+    if (this.learningScheduler.listBatches(run.workspaceDir).some(b => b.trainingRunId === runId)) {
+      this.learningScheduler.recordRun(run.workspaceDir, runId, 'evaluated', report.evalReportId);
+    }
     this.emit('forge:evaluation_completed', { runId, evalReportId: report.evalReportId });
     return report;
   }
@@ -2508,6 +2678,10 @@ export class ForgeService {
     const run = this.resolveCandidate(runId);
     const artifact = run.artifact;
     const evalReportId = requireString(body.evalReportId, 'evalReportId', 64);
+    const batch = this.learningScheduler.listBatches(run.workspaceDir).find(b => b.trainingRunId === runId);
+    if (batch && (batch.stage !== 'awaiting_review' || batch.evalReportId !== evalReportId || !body.gainEvidence)) {
+      throw new ForgeError('FORGE_BATCH_REVIEW_REQUIRED', 'Require an active candidate, its latest evaluation and independent gain evidence.', 409);
+    }
     if (run.imported) {
       // Re-hash at promotion time: the files must match the import record, and the evaluation
       // being promoted must be of exactly this artifact.
@@ -2554,6 +2728,10 @@ export class ForgeService {
     });
     if (isForgeImportRunId(runId)) {
       this.importStore.update(runId, () => ({ stage: 'promoted', promotedGenerationId: result.generation.generationId }));
+    }
+    const ws = this.resolveCandidate(runId).workspaceDir;
+    if (this.learningScheduler.listBatches(ws).some(b => b.trainingRunId === runId)) {
+      this.learningScheduler.recordRun(ws, runId, 'promoted', result.generation.generationId);
     }
     this.emit('forge:generation_promoted', { runId, generationId: result.generation.generationId, stateSeq: result.stateSeq });
     return result;
@@ -2778,6 +2956,10 @@ export class ForgeService {
   }
 
   async shutdown(): Promise<void> {
+    for (const item of this.scheduled.values()) {
+      if (item.runId) this.supervisor.cancelRun(item.runId);
+      else this.forgetSchedule(item);
+    }
     if (this.flushTimer) clearInterval(this.flushTimer);
     this.flushTimer = undefined;
     for (const ws of this.captureWorkspaces) {

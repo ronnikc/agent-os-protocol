@@ -5,7 +5,7 @@
  * Offline Colab / Kaggle `.ipynb` Notebook Exporter
  * (`@agent-os/forge`, Phase 37 — Sprint 37.2.0 / AO-37B).
  *
- * - Defaults to `mode: 'synthetic'` (safe synthetic sample, schema, approved Apache-2.0/MIT/BSD recipe).
+ * - Defaults to `mode: 'synthetic'` (synthetic samples, schema and the reviewed direct recipe).
  * - `recipe`, `target` and `baseModel` are validated against strict allowlists; values are
  *   only ever emitted into Python source as JSON-encoded string literals (valid Python `str`
  *   literals), never inside f-strings or raw interpolation.
@@ -428,11 +428,44 @@ function redactDeep(value: unknown, depth = 0): unknown {
   return value;
 }
 
-function trainingSkeleton(recipe: ForgeNotebookRecipe): string {
+function trainingSkeleton(recipe: ForgeNotebookRecipe, pins: string): string {
   const format = recipeFormat(recipe);
   const quant = recipe === 'sft-qlora';
   const lines = [
-    '# Training skeleton (Apache-2.0 / MIT / BSD stack only). Attach a GPU runtime, then set RUN_TRAINING = True.',
+    '# Attach a GPU runtime. Check model terms and review the resolved environment before training.',
+    'def forge_environment():',
+    '    import importlib.metadata as metadata, platform, re',
+    '    packages = []',
+    '    for dist in metadata.distributions():',
+    '        data = dist.metadata',
+    '        license_id = data.get("License-Expression") or data.get("License") or "unknown"',
+    '        if not re.fullmatch(r"[A-Za-z0-9 ()+.\\-]{1,96}", license_id):',
+    '            license_id = "review-required"',
+    '        classifiers = [v for v in data.get_all("Classifier", []) if v.startswith("License :: ") and len(v) <= 160]',
+    '        packages.append(dict(name=dist.name, version=dist.version, license=license_id, classifiers=sorted(classifiers)))',
+    '    return dict(python=platform.python_version(), packages=sorted(packages, key=lambda p: (p["name"].lower(), p["version"])))',
+    '',
+    'def forge_file_digest(path):',
+    '    import hashlib',
+    '    digest = hashlib.sha256()',
+    '    with open(path, "rb") as handle:',
+    '        for block in iter(lambda: handle.read(1048576), b""):',
+    '            digest.update(block)',
+    '    return digest.hexdigest()',
+    '',
+    'def forge_commit(model, ref):',
+    '    import re',
+    '    if re.fullmatch("[a-f0-9]{40}", ref):',
+    '        return ref',
+    '    from huggingface_hub import model_info',
+    '    resolved = model_info(model, revision=ref).sha',
+    '    if not resolved or not re.fullmatch("[a-f0-9]{40}", resolved):',
+    '        raise RuntimeError("No immutable revision available for the selected model")',
+    '    return resolved',
+    '',
+    '# Run forge_environment() to review package metadata before training. A missing license requires review.',
+    '# Set the reviewed digest to reproduce an earlier environment. Leave blank for the initial inventory.',
+    'REVIEWED_ENVIRONMENT_SHA256 = ""',
     'RUN_TRAINING = False',
     '',
     'if RUN_TRAINING:',
@@ -453,6 +486,20 @@ function trainingSkeleton(recipe: ForgeNotebookRecipe): string {
     );
   }
   lines.push(
+    '    import json, hashlib, pathlib, importlib.metadata as metadata',
+    '    environment = forge_environment()',
+    '    env_hash = hashlib.sha256(json.dumps(environment, sort_keys=True).encode()).hexdigest()',
+    '    print("Resolved environment SHA-256", env_hash)',
+    '    if REVIEWED_ENVIRONMENT_SHA256 and REVIEWED_ENVIRONMENT_SHA256 != env_hash:',
+    '        raise RuntimeError("Environment changed. Review the current packages before retrying.")',
+    '    for pin in ' + pyStr(pins) + '.split():',
+    '        name, expected = pin.split("==")',
+    '        if metadata.version(name).split("+")[0] != expected:',
+    '            raise RuntimeError("Direct dependency differs from the exported recipe: " + name)',
+    '    pathlib.Path("agent-os-forge-environment.json").write_text(json.dumps(environment, sort_keys=True), encoding="utf-8")',
+    '    same_revision = BASE_REVISION == VOCAB_REVISION',
+    '    BASE_REVISION = forge_commit(BASE_MODEL, BASE_REVISION)',
+    '    VOCAB_REVISION = BASE_REVISION if same_revision else forge_commit(BASE_MODEL, VOCAB_REVISION)',
     '    import torch',
     '    from datasets import Dataset',
     '    from peft import LoraConfig',
@@ -461,7 +508,7 @@ function trainingSkeleton(recipe: ForgeNotebookRecipe): string {
     format === 'dpo' ? '    from trl import DPOConfig, DPOTrainer' : format === 'grpo' ? '    from trl import GRPOConfig, GRPOTrainer' : '    from trl import SFTConfig, SFTTrainer',
     '',
     '    dataset = Dataset.from_list(SAMPLES)',
-    '    tok = AutoTokenizer.from_pretrained(BASE_MODEL, revision=TOKENIZER_REVISION)',
+    '    tok = AutoTokenizer.from_pretrained(BASE_MODEL, revision=VOCAB_REVISION)',
   );
   if (quant) {
     lines.push(
@@ -477,7 +524,7 @@ function trainingSkeleton(recipe: ForgeNotebookRecipe): string {
     '    out_dir = "agent-os-forge-output"',
     '    # Full optimizer checkpoints remain local to the runtime. Only export the final adapter.',
     '    import hashlib, json',
-    '    run_key = hashlib.sha256(json.dumps([BASE_MODEL, BASE_REVISION, TOKENIZER_REVISION, SEED, RECIPE, SAMPLES], sort_keys=True).encode()).hexdigest()',
+    '    run_key = hashlib.sha256(json.dumps([BASE_MODEL, BASE_REVISION, VOCAB_REVISION, SEED, RECIPE, SAMPLES, env_hash], sort_keys=True).encode()).hexdigest()',
     '    checkpoint_dir = "forge-local-checkpoints/" + run_key',
   );
   if (format === 'dpo') {
@@ -510,7 +557,11 @@ function trainingSkeleton(recipe: ForgeNotebookRecipe): string {
     '        trainer.train()',
     '    trainer.save_model(out_dir)',
     '    tok.save_pretrained(out_dir)',
-    '    print("Saved adapter to", out_dir)',
+    '    outputs = {f.name: forge_file_digest(f) for f in pathlib.Path(out_dir).iterdir() if f.is_file() and not f.is_symlink()}',
+    '    evidence = dict(manifest_sha256=FORGE_MANIFEST_SHA256, base_revision=BASE_REVISION, tokenizer_revision=VOCAB_REVISION,',
+    '                    environment=environment, environment_sha256=env_hash, output_sha256=outputs, seed=SEED, recipe=RECIPE)',
+    '    pathlib.Path("agent-os-forge-evidence.json").write_text(json.dumps(evidence, sort_keys=True, indent=2), encoding="utf-8")',
+    '    print("Saved adapter to", out_dir, "and a separate runtime inventory to agent-os-forge-evidence.json")',
     'else:',
     '    print("Dry run: set RUN_TRAINING = True on a GPU runtime to train", RECIPE, "on", BASE_MODEL)',
   );
@@ -863,7 +914,7 @@ export function generateForgeNotebook(input: ForgeNotebookInput): ForgeNotebookA
           `- **Base model:** \`${baseModel}\`\n` +
           `- **Recipe:** \`${recipe}\` (${format.toUpperCase()})\n` +
           `- **Mode:** \`${mode}\`${mode === 'synthetic' ? ' (safe synthetic sample default)' : ` (split \`${split}\`, ${rows.length} verified row(s))`}\n` +
-          '- **License boundary:** Apache-2.0 / MIT / BSD training dependencies only.\n',
+          '- **Model choice:** You supply the model. Check its terms separately from the Agent OS code license. Direct dependencies are pinned. Review the resolved notebook environment before claiming support.\n',
       ),
     },
     {
@@ -876,7 +927,7 @@ export function generateForgeNotebook(input: ForgeNotebookInput): ForgeNotebookA
       metadata: {},
       execution_count: null,
       outputs: [],
-      source: toLines(`# Approved permissive-license training stack\n!${installCmd}\n`),
+      source: toLines(`# Pinned direct dependencies. The notebook host resolves additional packages.\n!${installCmd}\n`),
     },
     {
       cell_type: 'code',
@@ -894,7 +945,7 @@ export function generateForgeNotebook(input: ForgeNotebookInput): ForgeNotebookA
       metadata: {},
       execution_count: null,
       outputs: [],
-      source: toLines(`BASE_MODEL = ${pyStr(baseModel)}\nBASE_REVISION = ${pyStr(baseRevision)}\nTOKENIZER_REVISION = ${pyStr(tokenizerRevision)}\nSEED = ${seed}\nRECIPE = ${pyStr(recipe)}\n${schemaCheckCode(format)}\n`),
+      source: toLines(`BASE_MODEL = ${pyStr(baseModel)}\nBASE_REVISION = ${pyStr(baseRevision)}\nVOCAB_REVISION = ${pyStr(tokenizerRevision)}\nSEED = ${seed}\nRECIPE = ${pyStr(recipe)}\n${schemaCheckCode(format)}\n`),
     },
     ...(format === 'grpo'
       ? [
@@ -912,7 +963,7 @@ export function generateForgeNotebook(input: ForgeNotebookInput): ForgeNotebookA
       metadata: {},
       execution_count: null,
       outputs: [],
-      source: toLines(`${trainingSkeleton(recipe)}\n`),
+      source: toLines(`${trainingSkeleton(recipe, pins)}\n`),
     },
     {
       cell_type: 'markdown',
@@ -939,6 +990,7 @@ export function generateForgeNotebook(input: ForgeNotebookInput): ForgeNotebookA
     memoryPlan: input.memoryPlan ?? null,
     expectedOutputPaths: ['adapter_config.json', 'adapter_model.safetensors', 'tokenizer.json'],
     importSteps: [
+      'Keep agent-os-forge-evidence.json outside the adapter folder. Review the package inventory and compare file digests before import.',
       'Download the adapter folder (adapter_config.json, adapter_model.safetensors, tokenizer files).',
       'Import the adapter folder in Forge Studio (or agent-os forge import) paired with this notebook manifest.',
       'Requalify locally via Forge Studio (or agent-os forge requalify) before evaluation or promotion.',
@@ -951,6 +1003,9 @@ export function generateForgeNotebook(input: ForgeNotebookInput): ForgeNotebookA
     manifestChecksum: sha256Hex(canonicalJson(manifestWithoutChecksum)),
   };
 
+  const trainingCell = cells.find(c => c.cell_type === 'code' && c.source.some(line => line.startsWith('def forge_environment(')));
+  if (!trainingCell) throw invalidNotebookInput('Missing runtime evidence cell.');
+  trainingCell.source.unshift('FORGE_MANIFEST_SHA256 = ' + pyStr(packageManifest.manifestChecksum) + '\n');
   const notebook: ForgeNotebookArtifact['notebook'] = {
     nbformat: 4,
     nbformat_minor: 5,
@@ -963,7 +1018,7 @@ export function generateForgeNotebook(input: ForgeNotebookInput): ForgeNotebookA
         recipe,
         format,
         base_model: baseModel,
-        license_boundary: 'Apache-2.0 / MIT / BSD approved dependencies only',
+        license_boundary: 'Model terms and resolved runtime dependencies require separate review',
         row_count: rows.length,
         ...(mode === 'dataset' ? { dataset_id: input.datasetId, manifest_digest: input.manifestDigest, split } : {}),
         package_manifest: packageManifest,

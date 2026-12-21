@@ -1176,10 +1176,25 @@ async function main(): Promise<void> {
         baseRevision: 'base1', tokenizerRevision: 'tok1', seed: 123 } as const;
       const nb = generateForgeNotebook(spec);
       const other = generateForgeNotebook({ ...spec, tokenizerRevision: 'tok2' });
+      const frozen = generateForgeNotebook({ ...spec, baseRevision: 'f'.repeat(40), tokenizerRevision: 'b'.repeat(40) });
+      assert.equal(frozen.packageManifest.tokenizerRevision, 'b'.repeat(40));
       assert.notEqual(nb.packageManifest.packageId, other.packageManifest.packageId);
+      const runtime = pythonRunNotebook(nb.notebookJson, { epilogue: [
+        'assert FORGE_MANIFEST_SHA256 == "' + nb.packageManifest.manifestChecksum + '"',
+        'assert forge_commit("offline-fixture", "b" * 40) == "b" * 40',
+        'inventory = forge_environment()',
+        'assert inventory["python"] and isinstance(inventory["packages"], list)',
+        'assert all(set(p) == {"name", "version", "license", "classifiers"} for p in inventory["packages"])',
+        'import tempfile, pathlib, hashlib',
+        'with tempfile.TemporaryDirectory() as test_dir:',
+        '    fixture = pathlib.Path(test_dir) / "fixture"',
+        '    fixture.write_bytes(b"weights fixture")',
+        '    assert forge_file_digest(fixture) == hashlib.sha256(fixture.read_bytes()).hexdigest()',
+      ].join('\n') });
+      if (runtime) assert.equal(runtime.status, 0, runtime.stderr);
       const code = JSON.parse(nb.notebookJson).cells.flatMap((cell: { source: string[] }) => cell.source).join('');
-      for (const part of ['BASE_REVISION = "base1"', 'TOKENIZER_REVISION = "tok1"', 'SEED = 123', 'set_seed(SEED)',
-        'AutoTokenizer.from_pretrained(BASE_MODEL, revision=TOKENIZER_REVISION)',
+      for (const part of ['BASE_REVISION = "base1"', 'VOCAB_REVISION = "tok1"', 'SEED = 123', 'set_seed(SEED)',
+        'AutoTokenizer.from_pretrained(BASE_MODEL, revision=VOCAB_REVISION)',
         'AutoModelForCausalLM.from_pretrained(BASE_MODEL, revision=BASE_REVISION,',
         'seed=SEED, data_seed=SEED', 'tok.save_pretrained(out_dir)']) assert.ok(code.includes(part), part);
     });
@@ -1290,14 +1305,17 @@ async function main(): Promise<void> {
       assert.match(refused.stderr, /agent-os forge train --method GRPO/);
       assert.equal(/No module named/.test(refused.stderr), false, 'refused before importing any training library');
       // A user-supplied per-completion reward lifts the block (training then proceeds to the GPU stack,
-      // absent here, so it stops at the first training-library import instead).
+      // absent here, so it stops at the direct dependency check before resolving any model).
       const withUserReward = pythonRunNotebook(
         grpo.notebookJson.replace('USER_REWARD_FUNCTION = None', 'USER_REWARD_FUNCTION = lambda prompts, completions, **kw: [float(len(c) % 2) for c in completions]'),
         { afterSamples: unscorable, runTraining: true },
       )!;
       assert.equal(/GRPO training refused/.test(withUserReward.stderr), false, withUserReward.stderr);
       assert.notEqual(withUserReward.status, 0);
-      assert.match(withUserReward.stderr, /No module named '(torch|datasets|peft|trl|transformers)'/, withUserReward.stderr);
+      assert.match(withUserReward.stderr,
+        /(?:PackageNotFoundError: No package metadata was found for|RuntimeError: Direct dependency differs from the exported recipe:) (torch|datasets|peft|trl|transformers|accelerate)/,
+        withUserReward.stderr);
+      assert.ok(!withUserReward.stderr.includes('model_info('), 'dependency refusal precedes model resolution');
     });
 
     await check('Notebook artifacts round-trip: valid nbformat 4.5 JSON, written atomically under .agent-os/forge/notebooks with sha256, safe download by filename, code cells compile in Python', () => {

@@ -428,7 +428,9 @@ async function main(): Promise<void> {
   const chatCalls: string[] = [];
   const afterAbSuite: { fn?: () => Promise<void> } = {};
   const beforeChatFetch: { fn?: (url: string) => Promise<void> } = {};
+  const sample = { idleSeconds: 900, onAc: true, freeDiskMb: 30000, systemMemoryUsedMb: 8000 };
   const service = new ForgeService({
+    sampleLearningResources: async () => ({ ...sample }),
     stateDir,
     getTrustedSignerKeys: () => [APPROVER.pub],
     hardwareProbeInput: {
@@ -1721,6 +1723,88 @@ async function main(): Promise<void> {
       service.putLearningPolicy(ws, { mode: 'off', expectedRevision: policy.revision });
       assert.equal(restarted.prepareDue(ws, service.permissionStore, firstAt + 240_000), null);
       assert.equal(service.listRuns(ws).length, initialRuns);
+    });
+    await check('A reviewed local batch starts once, observes live resources and keeps the previous winner', async () => {
+      const scheduler = service.learningScheduler;
+      const policy = service.putLearningPolicy(ws, {
+        mode: 'authorized_local_training', expectedRevision: scheduler.getPolicy(ws).revision,
+        prepareEveryMinutes: 1, minNewEligibleExamples: 1, maxDailyRuns: 10, idleMinutesRequired: 5,
+      });
+      const previous = service.selfForgeSummary().activeGeneration?.generationId;
+      let tick = Date.parse(policy.nextPreparationAt!);
+      const prepare = async (datasetId: string, content: string) => {
+        const compiled = service.compileDataset(ws, { datasetId, includeRepoFiles: false, formats: ['sft'],
+          documents: [{ sourceId: datasetId, sourceType: 'doc', title: datasetId, content, split: 'train' }] }, 'ingest');
+        const allowed = service.permitDatasetUses(ws, datasetId, { uses: ['local-training'], manifestDigest: compiled.manifest.manifestDigest });
+        const grant = service.issueGrant(ws, { datasetId, manifestDigest: allowed.manifestDigest, baseModel: 'Qwen/Qwen3-8B',
+          recipe: 'sft-lora', eligibleSources: [datasetId], purpose: 'local-training' });
+        const b = scheduler.prepareDue(ws, service.permissionStore, tick);
+        tick += 60_000;
+        assert.equal(b?.preparedGrantId, grant.grantId);
+        assert.ok(b && !b.workerLaunched && !b.trainingRunId);
+        const body = { policyRevision: policy.revision, confirmLocalTraining: true, grantId: grant.grantId, datasetId,
+          manifestDigest: b.snapshotDigest, baseModel: b.baseModel, backend: 'unsloth-cuda', hyperparams: { method: 'LoRA', epochs: 1 } };
+        const endpoint = '/api/forge/learning-batches/' + b.batchId + '/authorize';
+        const latest = () => service.listLearningBatches(ws).find(r => r.batchId === b.batchId)!;
+        return { body, endpoint, latest, batchId: b.batchId };
+      };
+      const first = await prepare('schedule_idle', 'Keep the item serial number visible in the transfer note.');
+      const priorCount = service.listRuns(ws).length;
+      assert.equal((await api(port, 'POST', '/api/forge/train', first.body)).status, 409);
+      sample.idleSeconds = 5;
+      assert.equal((await api(port, 'POST', first.endpoint, first.body, { 'X-Agent-OS-Operator-Session': '' })).status, 403);
+      assert.equal((await api(port, 'POST', first.endpoint, { ...first.body, confirmLocalTraining: false })).status, 409);
+      assert.equal((await api(port, 'POST', first.endpoint, { ...first.body, baseModel: 'other' })).status, 409);
+      const queued = await api(port, 'POST', first.endpoint, { ...first.body, interactiveActive: false });
+      assert.equal(queued.status, 200, queued.text);
+      assert.equal(queued.json.batch.waitingForIdle, true);
+      assert.equal(service.listRuns(ws).length, priorCount);
+      sample.idleSeconds = 900;
+      await Promise.all([service.checkScheduledTraining(first.batchId), service.checkScheduledTraining(first.batchId)]);
+      const runId = first.latest().trainingRunId;
+      assert.ok(runId, JSON.stringify(first.latest()));
+      await service.supervisor.waitForRun(runId);
+      assert.equal(service.listRuns(ws).length, priorCount + 1);
+      assert.equal(service.requireRun(runId).status, 'completed', JSON.stringify(first.latest()));
+      assert.equal(first.latest().stage, 'awaiting_review');
+      assert.equal((await api(port, 'POST', first.endpoint, first.body)).status, 409);
+      const reopened = new ForgeLearningSchedulerStore(join(stateDir, 'learning-scheduler.json'));
+      assert.equal(reopened.listBatches(ws).find(r => r.batchId === first.batchId)?.trainingRunId, runId);
+      assert.throws(() => reopened.reserveRun(ws, first.batchId, { ...first.body, recipe: 'sft-lora', runId: 'other' }), /no longer/);
+      assert.equal((await api(port, 'POST', '/api/forge/runs/' + runId + '/promote', {
+        evalReportId: 'unreviewed', preview: true,
+      })).json.code, 'FORGE_BATCH_REVIEW_REQUIRED');
+      for (const [key, value, reason, text] of [
+        ['onAc', false, 'battery_power', 'Escalate a missing purchase order for independent review.'],
+        ['freeDiskMb', 0, 'disk_insufficient', 'Preserve the original customer reference on a cancelled booking.'],
+        ['systemMemoryUsedMb', 40000, 'memory_limit', 'Count each supplier once when consolidating a report.'],
+        ['idleSeconds', 0, 'interactive_activity', 'Never infer ownership from a shared department address.'],
+      ] as const) {
+        const next = await prepare('schedule_' + key.toLowerCase(), text);
+        blockNextRun = true;
+        const res = await api(port, 'POST', next.endpoint, next.body);
+        assert.equal(res.status, 200, res.text);
+        const id = next.latest().trainingRunId;
+        assert.ok(id, JSON.stringify(next.latest()));
+        for (let i = 0; i < 200 && blockNextRun; i++) await new Promise(resolve => setTimeout(resolve, 10));
+        assert.equal(blockNextRun, false);
+        const previousValue = sample[key];
+        Object.assign(sample, { [key]: value });
+        await service.checkScheduledTraining(next.batchId);
+        await service.supervisor.waitForRun(id);
+        Object.assign(sample, { [key]: previousValue });
+        assert.equal(next.latest().stopReason, reason);
+        assert.equal(service.requireRun(id).status, 'cancelled');
+      }
+      const last = await prepare('schedule_withdraw', 'Resolve the timezone before approving a travel reservation.');
+      sample.idleSeconds = 1;
+      await api(port, 'POST', last.endpoint, last.body);
+      service.revokeGrant(ws, last.body.grantId);
+      await service.checkScheduledTraining(last.batchId);
+      assert.equal(last.latest().stopReason, 'consent_withdrawn');
+      assert.equal(last.latest().workerLaunched, false);
+      assert.equal(service.selfForgeSummary().activeGeneration?.generationId, previous);
+      service.putLearningPolicy(ws, { mode: 'off', expectedRevision: policy.revision });
     });
   } finally {
     await host.close();

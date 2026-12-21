@@ -1161,6 +1161,8 @@ export class ForgeTrainingSupervisor {
     resolveDataset?: ForgeDatasetResolver;
     /** @deprecated Ignored. The license gate inspects the worker's resolved environment. */
     dependencyInventory?: readonly DependencyLicenseEntry[];
+    /** Optional host-owned one-shot admission and live guard. Never deserialized from a request. */
+    scheduled?: { reserve: (run: ForgeTrainRun) => void; allowed: () => boolean };
     /** In-process worker seam for integration tests (skips the uv inventory phase). */
     runner?: ForgeWorkerRunner;
   }): ForgeTrainRun {
@@ -1280,6 +1282,7 @@ export class ForgeTrainingSupervisor {
       }
       if (prior.checkpoint && !params.runner) run.resumedAtStep = prior.checkpoint.step;
     }
+    params.scheduled?.reserve(run);
     this.runs.set(runId, run);
     const active: ActiveJob = { cancelRequested: false, abort: new AbortController(), done: Promise.resolve() };
     this.active.set(runId, active);
@@ -1288,6 +1291,11 @@ export class ForgeTrainingSupervisor {
     const authorized = () => {
       if (active.cancelRequested) return false;
       try {
+        if (params.scheduled && !params.scheduled.allowed()) {
+          run.failureCode = 'FORGE_SCHEDULE_SUSPENDED';
+          this.requestCancel(runId, run);
+          return false;
+        }
         const current = params.permissionStore.checkGrant(grantRequest);
         if (current.allowed && current.grant && canonicalJson(current.grant.eligibleSources) === canonicalJson(eligibleSources)) return true;
       } catch { /* A missing or unreadable grant cannot authorize further work. */ }

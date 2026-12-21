@@ -520,6 +520,14 @@ export async function handleForgeRoutes(ctx: PanelRouteContext, deps: ForgeRoute
       return true;
     }
 
+    const queueMatch = matchRoute('/api/forge/learning-batches/:batchId/authorize', path);
+    if (queueMatch && method === 'POST') {
+      if (refuseWithoutOperator(ctx, deps.operator, 'Scheduling one local training run')) return true;
+      const batch = await svc.queueLocalTraining(ws, queueMatch.batchId, await readBody());
+      sendJson(res, { ok: true, batch }, 200, req);
+      return true;
+    }
+
     const lbStopMatch = matchRoute('/api/forge/learning-batches/:batchId/stop', path);
     if (lbStopMatch && method === 'POST') {
       if (refuseWithoutOperator(ctx, deps.operator, 'Stopping a learning batch')) return true;

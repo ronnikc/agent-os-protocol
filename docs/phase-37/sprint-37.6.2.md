@@ -41,6 +41,8 @@ Use the accepted outputs of [37.6.1](sprint-37.6.1.md) in the v5.8.0 candidate. 
 
 POST /api/forge/notebook or /api/forge/train → GET /api/forge/runs/:runId and stream. Paired POST /api/forge/imports → GET /api/forge/imports/:runId → POST /api/forge/imports/:runId/requalify. Persist source package, output digest and actual served identity. Repeated return of identical bytes resolves one candidate.
 
+The generated notebook pins its direct dependencies. Inspect the host inventory with forge_environment() and review unresolved licenses, wheel versions and model terms separately. Training checks the direct pins, resolves model and tokenizer references to immutable commits, and writes agent-os-forge-environment.json in the notebook runtime. Use its SHA-256 as REVIEWED_ENVIRONMENT_SHA256 to require the same resolved inventory on a repeat. A completed run also writes agent-os-forge-evidence.json next to the output directory. Retain both files locally with the reviewed notebook. Verify the package manifest checksum, runtime digest, exact revisions and individual output hashes independently before import. Do not put these files in the adapter folder or treat host-supplied metadata as proof of rights. A dry run provides no environment qualification.
+
 ## C.2 Form Completeness Gate and accessibility
 
 Show row count, exclusions, license, destination, disk, model, recipe, seed and artifact summary before creation. Distinguish Download, Train, Cancel, Resume, Import and Requalify. Keep activation separate.

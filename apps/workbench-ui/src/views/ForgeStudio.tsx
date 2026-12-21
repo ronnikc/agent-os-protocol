@@ -391,6 +391,11 @@ function Modal({ label, onClose, children }: { label: string; onClose: () => voi
 
 interface LocalPreparation {
   batchId: string;
+  policyMode: string;
+  policyRevision: number;
+  waitingForIdle?: boolean;
+  trainingRunId?: string;
+  evalReportId?: string;
   datasetId?: string;
   snapshotDigest: string;
   preparedGrantId?: string;
@@ -524,6 +529,10 @@ function PrivateAgentTask({ agentId, generationId }: { agentId: string; generati
 
 interface PreparationPolicy {
   revision: number;
+  idleMinutesRequired: number;
+  maxMemoryMb: number;
+  minFreeDiskMb: number;
+  maxRunMinutes?: number;
   mode: string;
   minNewEligibleExamples: number;
   maxDailyRuns: number;
@@ -533,22 +542,27 @@ interface PreparationPolicy {
 
 function PreparationSchedule({ select }: { select: (b: LocalPreparation) => void }) {
   const [policy, setPolicy] = useState<PreparationPolicy>();
+  const [canSchedule, setCanSchedule] = useState(false);
   const [batches, setBatches] = useState<Page<LocalPreparation>>();
   const [interval, setIntervalMinutes] = useState(60);
   const [minimum, setMinimum] = useState(10);
   const [daily, setDaily] = useState(1);
+  const [limits, setLimits] = useState({ idleMinutesRequired: 15, maxMemoryMb: 32768, minFreeDiskMb: 4096, maxRunMinutes: 60 });
   const [pending, setPending] = useState(false);
   const [notice, setNotice] = useState('');
   const read = async (page = 1, reset = true) => {
-    const [{ policy: saved }, rows] = await Promise.all([
-      fetchJson<{ policy: PreparationPolicy }>('/api/forge/learning-policy'),
+    const [{ policy: saved, canScheduleTraining }, rows] = await Promise.all([
+      fetchJson<{ policy: PreparationPolicy; canScheduleTraining: boolean }>('/api/forge/learning-policy'),
       fetchJson<Page<LocalPreparation>>('/api/forge/learning-batches?page=' + page + '&page_size=' + PAGE_SIZE),
     ]);
+    setCanSchedule(canScheduleTraining);
     setBatches(rows);
     if (reset) {
       setPolicy(saved);
       setIntervalMinutes(saved.prepareEveryMinutes ?? 60);
       setDaily(saved.maxDailyRuns);
+      setLimits({ idleMinutesRequired: saved.idleMinutesRequired, maxMemoryMb: saved.maxMemoryMb,
+        minFreeDiskMb: saved.minFreeDiskMb, maxRunMinutes: saved.maxRunMinutes ?? 60 });
       setMinimum(saved.minNewEligibleExamples);
     }
   };
@@ -560,22 +574,26 @@ function PreparationSchedule({ select }: { select: (b: LocalPreparation) => void
     catch (err) { setNotice(errorText(err)); }
     finally { setPending(false); }
   };
-  const save = (enable: boolean) => act(async () => {
+  const save = (enable: boolean, allowQueue = false) => act(async () => {
     if (!policy) return;
     await fetchJson('/api/forge/learning-policy', {
       method: 'PUT',
-      body: JSON.stringify({ expectedRevision: policy.revision, mode: enable ? 'scheduled_prepare' : 'off',
+      body: JSON.stringify({ expectedRevision: policy.revision, mode: allowQueue ? 'authorized_local_training' : enable ? 'scheduled_prepare' : 'off',
+        ...(allowQueue && { ...limits, requireAcPower: true }),
         ...(enable ? { prepareEveryMinutes: interval, minNewEligibleExamples: minimum, maxDailyRuns: daily } : {}) }),
     });
     await read();
-    setNotice(enable ? 'Preparation scheduled locally. Training requires a separate start.' : 'Schedule off. Grants and separately started training are unchanged.');
+    setNotice(allowQueue ? 'Queue enabled. Review a prepared batch to authorize a single run.' :
+      enable ? 'Preparation scheduled locally. Training requires a separate start.' : 'Schedule off. Manual runs and grants are unchanged.');
   });
   return <details className="wb-panel rounded-xl border p-5" onToggle={e => {
     if (e.currentTarget.open && !policy) void act(() => read());
   }}>
     <summary className="cursor-pointer text-sm font-semibold">Prepare learning batches on a schedule</summary>
     <p className="mt-2 text-sm">While Panel is open, check new local training grants that name a dataset, model and recipe.
-      Review the whole approved split before training. The minimum counts only new examples. This schedule never starts training, sends data or switches a model.</p>
+      Review the whole approved split before training. The minimum counts only new examples. Preparation never starts training. On Windows you can enable a separate queue, then explicitly authorize one reviewed run.
+      Keep Panel open. Restarting discards pending authorization. A run stops on battery, renewed activity, resource pressure or withdrawal.
+      The waiting time and running time each use the time limit below. Training may download dependencies and the selected base model.</p>
     <p className="my-2 text-xs" role="status">{policy && <>Current mode · {policy.mode} · revision {policy.revision}.
       {policy.nextPreparationAt && ' Next check after ' + new Date(policy.nextPreparationAt).toLocaleString() + '.'}</>} {notice}</p>
     <fieldset className="grid gap-3 sm:grid-cols-3" disabled={pending || !policy}>
@@ -585,18 +603,41 @@ function PreparationSchedule({ select }: { select: (b: LocalPreparation) => void
         onChange={e => setMinimum(Number(e.target.value))}/></Field>
       <Field label="Maximum batches per UTC day"><input className={inputClass} type="number" min={1} max={100} value={daily}
         onChange={e => setDaily(Number(e.target.value))}/></Field>
+      {([
+        ['idleMinutesRequired', 'Idle minutes before starting', 1, 1440],
+        ['maxMemoryMb', 'Maximum system memory in use (MiB)', 512, 10000000],
+        ['minFreeDiskMb', 'Minimum disk space free (MiB)', 256, 10000000],
+        ['maxRunMinutes', 'Time limit in minutes', 1, 1440],
+      ] as const).map(([key, label, min, max]) => <Field key={key} label={label}>
+        <input className={inputClass} type="number" min={min} max={max} value={limits[key]}
+          onChange={e => setLimits({ ...limits, [key]: Number(e.target.value) })} />
+      </Field>)}
     </fieldset>
     <p className="wb-muted my-2 text-xs">Changing this policy stops pending preparations. Issue new grants after saving.
       Use Permissions to withdraw consent. Cancel active runs under Local Training.</p>
     <div className="flex flex-wrap gap-2">
       <button className="wb-btn" disabled={!policy || pending} onClick={() => void save(true)}>Schedule preparation only</button>
+      <button className="wb-btn" disabled={!canSchedule || !policy || pending || limits.idleMinutesRequired < 1}
+        onClick={() => void save(true, true)}>Enable one-run approvals on Windows</button>
       <button className="wb-btn" disabled={!policy || policy.mode === 'off' || pending} onClick={() => void save(false)}>Turn schedule off</button>
       <button className="wb-btn" disabled={pending} onClick={() => void act(() => read())}>Refresh batches</button>
     </div>
     {batches?.data.map(b => <div key={b.batchId} className="mt-3 space-y-1 border-t pt-2 text-xs">
       <p className="break-all">{b.datasetId ?? 'Uncommitted request'} · {b.baseModel} · {b.recipe} · {b.stage} {b.stopReason}</p>
       <p>{b.eligibleDelta} new · {b.excludedCount} excluded or repeated · {b.workerLaunched ? 'Worker launched' : 'No launch by scheduler'}</p>
-      {b.preparedGrantId && b.stage === 'awaiting_review' && <div className="flex flex-wrap gap-2">
+      {b.trainingRunId && <p className="break-all">Run {b.trainingRunId} · {b.evalReportId ?? 'No evaluation recorded'}</p>}
+      {b.waitingForIdle && <p>Waiting for idle time on AC power</p>}
+      {(b.waitingForIdle || b.stage === 'training') && <button className="wb-btn" disabled={pending} onClick={() => void act(async () => {
+        await fetchJson('/api/forge/learning-batches/' + encodeURIComponent(b.batchId) + '/stop', { method: 'POST', body: '{}' });
+        await read(batches.page, false);
+        setNotice('Stop requested. Check the run status before starting another.');
+      })}>Stop scheduled training</button>}
+      {b.trainingRunId && b.stage === 'awaiting_review' && <button className="wb-btn" disabled={pending}
+        onClick={() => void act(async () => {
+          await fetchJson('/api/forge/learning-batches/' + encodeURIComponent(b.batchId) + '/reject', { method: 'POST', body: '{}' });
+          await read(batches.page, false);
+        })}>Reject candidate</button>}
+      {b.preparedGrantId && !b.trainingRunId && !b.waitingForIdle && b.stage === 'awaiting_review' && <div className="flex flex-wrap gap-2">
         <button className="wb-btn" disabled={pending} onClick={() => void act(async () => {
           select(b);
           setNotice('Review the selected dataset, grant and settings under Local Training.');
@@ -692,6 +733,7 @@ export function ForgeStudio({
   const [trainGrantId, setTrainGrantId] = useState('');
   const [trainModel, setTrainModel] = useState('Qwen/Qwen3-8B');
   const [trainBackend, setTrainBackend] = useState('');
+  const [scheduledBatch, setScheduledBatch] = useState<LocalPreparation>();
   const [trainMethod, setTrainMethod] = useState<'LoRA' | 'QLoRA' | 'DPO' | 'ORPO' | 'GRPO'>('LoRA');
   const [trainEpochs, setTrainEpochs] = useState(1);
   const [trainRank, setTrainRank] = useState(16);
@@ -1104,20 +1146,28 @@ export function ForgeStudio({
 
   // ----- training -------------------------------------------------------------------------------
 
-  const startTraining = () =>
+  const startTraining = (scheduled?: LocalPreparation) =>
     act(async () => {
       const ds = datasetById(trainDatasetId);
       if (!ds) throw new Error('Select a dataset.');
       if (!trainGrantId) throw new Error('Select a local-training grant bound to this dataset.');
       const lr = Number.parseFloat(trainLr);
-      const { run } = await post<{ run: TrainRun }>('/api/forge/train', {
+      const settings = {
         datasetId: ds.datasetId,
         manifestDigest: ds.manifestDigest,
         grantId: trainGrantId,
         baseModel: trainModel.trim(),
         backend: trainBackend,
         hyperparams: { method: trainMethod, epochs: trainEpochs, rank: trainRank, learningRate: lr },
-      });
+      };
+      if (scheduled) {
+        const { batch } = await post<{ batch: LocalPreparation }>('/api/forge/learning-batches/' +
+          encodeURIComponent(scheduled.batchId) + '/authorize', { ...settings, confirmLocalTraining: true, policyRevision: scheduled.policyRevision });
+        setScheduledBatch(undefined);
+        await loadAll();
+        return batch.stopReason ? 'Batch stopped. ' + batch.stopReason : 'Approved once. Refresh learning batches to check the run.';
+      }
+      const { run } = await post<{ run: TrainRun }>('/api/forge/train', settings);
       setRunPage(1);
       await loadAll();
       watchRun(run.runId);
@@ -2093,6 +2143,7 @@ export function ForgeStudio({
             grant.baseModel !== batch.baseModel || grant.recipe !== batch.recipe) {
           throw new Error('Matching grant or dataset unavailable. Refresh Forge Studio and review permissions.');
         }
+        setScheduledBatch(batch.policyMode === 'authorized_local_training' ? batch : undefined);
         setTrainDatasetId(batch.datasetId);
         setTrainGrantId(grant.grantId);
         setTrainModel(batch.baseModel);
@@ -2167,11 +2218,18 @@ export function ForgeStudio({
             <input className={inputClass} value={trainLr} onChange={(e) => setTrainLr(e.target.value)} />
           </Field>
         </fieldset>
-        <div className="mt-2 flex justify-end">
+        {scheduledBatch ? <div className="mt-2 space-y-2 text-xs">
+          <p className="break-all">Authorize one local run on AC power when idle for {scheduledBatch.datasetId} · {scheduledBatch.baseModel}
+            {' · '}{scheduledBatch.recipe} · grant {scheduledBatch.preparedGrantId} · manifest {scheduledBatch.snapshotDigest}.
+            Check the settings above. The candidate requires independent review before promotion.</p>
+          <button type="button" className="wb-btn" disabled={busy} onClick={() => setScheduledBatch(undefined)}>Clear selection</button>
+          <button type="button" className="wb-btn wb-btn-accent" disabled={!localSupported || busy || trainGrantId !== scheduledBatch.preparedGrantId}
+            onClick={() => void startTraining(scheduledBatch)}>Authorize this run when idle</button>
+        </div> : <div className="mt-2 flex justify-end">
           <button type="button" className="wb-btn wb-btn-accent" disabled={!localSupported || busy} onClick={() => void startTraining()}>
             <Play size={13} aria-hidden="true" /> Start training
           </button>
-        </div>
+        </div>}
 
         <div className="mt-4 overflow-x-auto">
           <table className="w-full text-left text-xs">

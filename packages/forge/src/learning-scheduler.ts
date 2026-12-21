@@ -58,6 +58,7 @@ export interface ForgeLearningPolicy {
   minFreeDiskMb: number;
   maxMemoryMb: number;
   maxDailyRuns: number;
+  maxRunMinutes?: number;
   updatedAt: string;
   /** Explicit cadence for local preparation. An older policy never opts in by migration. */
   prepareEveryMinutes?: number;
@@ -73,6 +74,7 @@ export interface ForgeLearningPolicyUpdate {
   minFreeDiskMb?: number;
   maxMemoryMb?: number;
   maxDailyRuns?: number;
+  maxRunMinutes?: number;
 }
 
 export interface ForgeLearningBatch {
@@ -95,6 +97,10 @@ export interface ForgeLearningBatch {
   highWaterMark?: string;
   evalReportId?: string;
   preparedGrantId?: string;
+  trainingRunId?: string;
+  runStartedAt?: string;
+  supervisorPid?: number;
+  promotedGenerationId?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -265,10 +271,11 @@ export class ForgeLearningSchedulerStore {
       requireAcPower: typeof update.requireAcPower === 'boolean' ? update.requireAcPower : current.requireAcPower,
       minFreeDiskMb: clampInt(update.minFreeDiskMb, current.minFreeDiskMb, 256, 10_000_000, 'minFreeDiskMb'),
       maxMemoryMb: clampInt(update.maxMemoryMb, current.maxMemoryMb, 512, 10_000_000, 'maxMemoryMb'),
+      maxRunMinutes: clampInt(update.maxRunMinutes, current.maxRunMinutes ?? 60, 1, 1440, 'maxRunMinutes'),
       maxDailyRuns: clampInt(update.maxDailyRuns, current.maxDailyRuns, 1, 100, 'maxDailyRuns'),
       updatedAt: new Date().toISOString(),
     };
-    if (mode === 'scheduled_prepare' && update.prepareEveryMinutes !== undefined) {
+    if ((mode === 'scheduled_prepare' || mode === 'authorized_local_training') && update.prepareEveryMinutes !== undefined) {
       next.prepareEveryMinutes = clampInt(update.prepareEveryMinutes, 60, 1, 10080, 'prepareEveryMinutes');
       next.nextPreparationAt = new Date(Date.parse(next.updatedAt) + next.prepareEveryMinutes * 60_000).toISOString();
     }
@@ -294,10 +301,10 @@ export class ForgeLearningSchedulerStore {
     const ws = resolve(workspaceDir);
     const key = normalizeWsKey(ws);
     const policy = this.getPolicy(ws);
-    if (policy.mode !== 'scheduled_prepare' || !policy.nextPreparationAt || Date.parse(policy.nextPreparationAt) > nowMs) return null;
+    if (!['scheduled_prepare', 'authorized_local_training'].includes(policy.mode) || !policy.nextPreparationAt || Date.parse(policy.nextPreparationAt) > nowMs) return null;
     return this.mutate(() => {
       const current = this.state.policies[key];
-      if (current?.revision !== policy.revision || current.mode !== 'scheduled_prepare' ||
+      if (current?.revision !== policy.revision || current.mode !== policy.mode ||
           !current.prepareEveryMinutes || !current.nextPreparationAt || !(Date.parse(current.nextPreparationAt) <= nowMs)) return null;
       const now = new Date(nowMs).toISOString();
       const prepared = this.state.batches.filter(b => b.preparedGrantId && workspacesEqual(ws, b.workspaceDir));
@@ -306,7 +313,7 @@ export class ForgeLearningSchedulerStore {
         Date.parse(g.issuedAt) >= Date.parse(current.updatedAt) && Date.parse(g.expiresAt) > nowMs)
         .sort((a, b) => a.issuedAt.localeCompare(b.issuedAt));
       for (const b of prepared) {
-        if (b.stage === 'awaiting_review' && !candidates.some(g => g.grantId === b.preparedGrantId)) {
+        if (!b.trainingRunId && b.stage === 'awaiting_review' && !candidates.some(g => g.grantId === b.preparedGrantId)) {
           b.stage = 'stopped';
           b.stopReason = 'grant_unavailable';
           b.updatedAt = now;
@@ -493,6 +500,53 @@ export class ForgeLearningSchedulerStore {
     return { batch: structuredClone(batch), deduplicated: false };
   }
 
+  /** Commit the one-shot reservation before the supervisor can dispatch a worker. */
+  reserveRun(workspaceDir: string, batchId: string, run: {
+    runId: string; grantId?: string; datasetId: string; manifestDigest: string; baseModel: string; recipe: string;
+  }): void {
+    this.mutate(() => {
+      const policy = this.state.policies[normalizeWsKey(workspaceDir)];
+      const items = this.state.batches.filter(b => workspacesEqual(b.workspaceDir, workspaceDir));
+      const b = items.find(item => item.batchId === batchId);
+      const now = new Date().toISOString();
+      if (!b || !policy || policy.mode !== 'authorized_local_training' || b.policyMode !== policy.mode ||
+          policy.revision !== b.policyRevision || b.stage !== 'awaiting_review' || b.trainingRunId ||
+          !b.preparedGrantId || b.preparedGrantId !== run.grantId || b.datasetId !== run.datasetId ||
+          b.snapshotDigest !== run.manifestDigest || b.baseModel !== run.baseModel || b.recipe !== run.recipe ||
+          items.some(item => item.stage === 'training' || (item.trainingRunId && item.preparedGrantId === run.grantId)) ||
+          items.filter(item => item.runStartedAt?.slice(0, 10) === now.slice(0, 10)).length >= policy.maxDailyRuns) {
+        throw new ForgeError('FORGE_BATCH_INTENT_CONFLICT', 'The reviewed batch, daily allowance or local training slot is no longer available.', 409);
+      }
+      b.trainingRunId = run.runId;
+      b.supervisorPid = process.pid;
+      b.stage = 'training';
+      b.runStartedAt = b.updatedAt = now;
+      this.persist();
+    });
+  }
+
+  recordRun(workspaceDir: string, runId: string, event: 'running' | 'trained' | 'stopped' | 'evaluated' | 'promoted', detail?: string): void {
+    this.mutate(() => {
+      const b = this.state.batches.find(item => item.trainingRunId === runId && workspacesEqual(item.workspaceDir, workspaceDir));
+      if (!b || b.stage === 'rejected' || b.stage === 'stopped' || b.stage === 'completed') return;
+      if (event === 'running' && b.stage === 'training') b.workerLaunched = true;
+      else if (event === 'stopped' && b.stage === 'training') {
+        b.stage = 'stopped';
+        b.stopReason = detail ?? 'interrupted';
+      } else if (event === 'trained' && b.stage === 'training') {
+        b.workerLaunched = true;
+        b.stage = 'awaiting_review';
+      } else if (event === 'evaluated' && b.stage === 'awaiting_review' && detail) {
+        b.evalReportId = detail;
+      } else if (event === 'promoted' && detail && b.evalReportId) {
+        b.stage = 'completed';
+        b.promotedGenerationId = detail;
+      } else return;
+      b.updatedAt = new Date().toISOString();
+      this.persist();
+    });
+  }
+
   stopBatch(workspaceDir: string, batchId: string, reason = 'owner_paused'): ForgeLearningBatch {
     return this.mutate(() => this.stopBatchLocked(workspaceDir, batchId, reason));
   }
@@ -503,9 +557,12 @@ export class ForgeLearningSchedulerStore {
     if (!batch) {
       throw new ForgeError(FORGE_BATCH_NOT_FOUND_CODE, `Learning batch '${batchId}' not found.`, 404);
     }
+    if (batch.stage === 'completed' || batch.stage === 'rejected') {
+      throw new ForgeError('FORGE_BATCH_INTENT_CONFLICT', 'This decision is final. Use signed rollback for an active model.', 409);
+    }
     batch.stage = 'stopped';
     batch.stopReason = reason.trim() || 'owner_paused';
-    batch.workerLaunched = false;
+    // Keep the observed launch history when the owner stops or rejects a candidate.
     batch.updatedAt = new Date().toISOString();
     this.persist();
     return structuredClone(batch);
@@ -521,9 +578,12 @@ export class ForgeLearningSchedulerStore {
     if (!batch) {
       throw new ForgeError(FORGE_BATCH_NOT_FOUND_CODE, `Learning batch '${batchId}' not found.`, 404);
     }
+    if (batch.stage === 'completed') {
+      throw new ForgeError('FORGE_BATCH_INTENT_CONFLICT', 'A promoted generation requires signed rollback.', 409);
+    }
     batch.stage = 'rejected';
     batch.stopReason = reason.trim() || 'candidate_rejected';
-    batch.workerLaunched = false;
+    // Keep the observed launch history when the owner stops or rejects a candidate.
     batch.updatedAt = new Date().toISOString();
     this.persist();
     return structuredClone(batch);
