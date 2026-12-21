@@ -24,6 +24,8 @@ import {
   X402_ONCHAIN_VERIFY_ERROR_CODES,
   X402ServiceMarketplaceStore,
   applySpotPricesToRails,
+  assertNoPrivateListingData,
+  buildTestedRevisionDescriptor,
   computeCanonicalX402RequestDigest,
   computeFactualUsdEstimate,
   decimalToBaseUnits,
@@ -2883,6 +2885,80 @@ async function main(): Promise<void> {
 
     assert.deepEqual(boundaryFailures, [], 'AO-35L RFC 7493 noncharacters and HTTP 413 boundary');
     console.log('  [PASS] AO-35L RFC 7493 I-JSON Noncharacters (Literal/Escaped/Neighbours) & Raw-TCP HTTP 413 (Exact 1 MiB, Fixed, Chunked, Zero Side Effects)');
+  }
+
+  // Sprint 37.7.1 — Tested-revision descriptor, private leak guard, stale quote rejection & retire lifecycle
+  {
+    const revStore = new X402ServiceMarketplaceStore({ seedDefaults: false });
+    const pubDid = `did:ccd:mainnet:${SAMPLE_CCD_ADDR}`;
+    const published = revStore.publishService({
+      slug: 'tested-quote-listing',
+      title: 'Tested Quote Listing',
+      description: 'Public revision-bound service listing.',
+      publisherDid: pubDid,
+      instructionPrompt: 'PRIVATE_OWNER_PROMPT_DO_NOT_LEAK',
+      provider: 'gemini',
+      modelId: 'gemini-2.5-flash',
+      paymentRails: [{ chain: 'ccd:mainnet', asset: 'CCD', amountDisplay: '2', amountUsdEstimate: 0.02, payTo: SAMPLE_CCD_ADDR }],
+      backendReady: true,
+    });
+    const desc1 = buildTestedRevisionDescriptor(published);
+    assert.equal(desc1.walletAccessEnabled, false);
+    assert.equal(desc1.trainingAuthorized, false);
+    assert.equal(JSON.stringify(desc1).includes('PRIVATE_OWNER_PROMPT_DO_NOT_LEAK'), false);
+    assert.throws(
+      () => assertNoPrivateListingData({ nested: { instructionPrompt: 'leak' } }),
+      new RegExp(X402_MERCHANT_ERROR_CODES.LISTING_PRIVATE_DATA_LEAK),
+    );
+    assert.throws(
+      () => assertNoPrivateListingData({ sample: 'C:\\Users\\owner\\secret.txt' }),
+      new RegExp(X402_MERCHANT_ERROR_CODES.LISTING_PRIVATE_DATA_LEAK),
+    );
+
+    const q1 = revStore.buildHttp402Quote(published.slug, 'https://lobby.example.com');
+    assert.equal(q1.listingRevision, desc1.serviceRevision);
+    assert.equal(q1.disclosureDigest, desc1.disclosureDigest);
+    assert.equal(revStore.verifyQuoteMatchesListingRevision(published.slug, {
+      expectedRevision: q1.listingRevision,
+      expectedDisclosureDigest: q1.disclosureDigest,
+    }).ok, true);
+
+    // Changing price invalidates old quote before charge
+    revStore.publishService({
+      slug: 'tested-quote-listing',
+      mode: 'edit',
+      expectedRevision: q1.listingRevision,
+      title: 'Tested Quote Listing',
+      description: 'Public revision-bound service listing.',
+      publisherDid: pubDid,
+      provider: 'gemini',
+      modelId: 'gemini-2.5-flash',
+      paymentRails: [{ chain: 'ccd:mainnet', asset: 'CCD', amountDisplay: '5', amountUsdEstimate: 0.05, payTo: SAMPLE_CCD_ADDR }],
+      backendReady: true,
+    });
+    const staleCheck = revStore.verifyQuoteMatchesListingRevision(published.slug, {
+      expectedRevision: q1.listingRevision,
+      expectedDisclosureDigest: q1.disclosureDigest,
+    });
+    assert.equal(staleCheck.ok, false);
+    if (!staleCheck.ok) {
+      assert.equal(staleCheck.code, X402_MERCHANT_ERROR_CODES.QUOTE_REVISION_MISMATCH);
+    }
+
+    // Wrong publisher cannot retire; owning publisher retires and blocks new quotes
+    assert.throws(
+      () => revStore.retireService(published.slug, 'did:ccd:mainnet:other', 'unauthorized'),
+      new RegExp(X402_MERCHANT_ERROR_CODES.PUBLISHER_DID_REQUIRED),
+    );
+    const retired = revStore.retireService(published.slug, pubDid, 'Superseded revision');
+    assert.equal(retired.lifecycleState, 'retired');
+    assert.equal(retired.status, 'retired');
+    assert.throws(
+      () => revStore.buildHttp402Quote(published.slug, 'https://lobby.example.com'),
+      new RegExp(X402_MERCHANT_ERROR_CODES.SERVICE_RETIRED),
+    );
+    assert.equal(revStore.listServices({ activeOnly: true }).some((s) => s.slug === published.slug), false);
+    console.log('  [PASS] Sprint 37.7.1 Tested-Revision Descriptor, Private Leak Guard, Stale Quote Mismatch & Retire Lifecycle');
   }
 
   console.log('\nPhase 35 verification passed cleanly.\n');

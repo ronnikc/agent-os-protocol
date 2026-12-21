@@ -63,6 +63,9 @@ export const X402_MERCHANT_ERROR_CODES = {
   SERVICE_NOT_FOUND: 'X402_SERVICE_NOT_FOUND',
   SERVICE_PAUSED: 'X402_SERVICE_PAUSED',
   SERVICE_QUARANTINED: 'X402_SERVICE_QUARANTINED',
+  SERVICE_RETIRED: 'X402_SERVICE_RETIRED',
+  LISTING_PRIVATE_DATA_LEAK: 'X402_LISTING_PRIVATE_DATA_LEAK',
+  QUOTE_REVISION_MISMATCH: 'X402_QUOTE_REVISION_MISMATCH',
   SERVICE_SLUG_CONFLICT: 'X402_SERVICE_SLUG_CONFLICT',
   SERVICE_REVISION_REQUIRED: 'X402_SERVICE_REVISION_REQUIRED',
   SERVICE_REVISION_CONFLICT: 'X402_SERVICE_REVISION_CONFLICT',
@@ -162,6 +165,133 @@ export interface X402BuyerZkpRequirements {
   sanctionsCleared?: boolean;
 }
 
+export type X402ListingLifecycleState =
+  | 'draft'
+  | 'preview'
+  | 'authorized'
+  | 'moderated'
+  | 'visible'
+  | 'accepting_payment'
+  | 'suspended'
+  | 'retired';
+
+export interface X402TestedRevisionDescriptor {
+  schemaVersion: '1.0';
+  slug: string;
+  sellerDid: string;
+  serviceRevision: number;
+  definitionRevision: string;
+  executionFingerprint: string;
+  lifecycleState: X402ListingLifecycleState;
+  inputSchema: Record<string, unknown>;
+  sampleInput: Record<string, unknown>;
+  evidencePolicy: string;
+  settlementMode: 'x402-instant' | 'pll-escrow';
+  verifier: string;
+  priceTerms: Array<{
+    network: string;
+    asset: string;
+    amountDisplay: string;
+    feeAsset: string;
+    payTo: string;
+  }>;
+  refundRecoveryTerms: string;
+  disclosureDigest: string;
+  walletAccessEnabled: false;
+  trainingAuthorized: false;
+}
+
+const PRIVATE_LISTING_KEY_RE = /^(instructionPrompt|privateExamples|sourceTrialId|workspaceDir|apiKey|secret|token|privateKey|password|operatorSession|rawPrompt)$/i;
+const PRIVATE_LISTING_VAL_RE = /(?:sk-[a-zA-Z0-9_-]{16,}|xai-[a-zA-Z0-9_-]{16,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|C:\\Users\\|\/Users\/|\/home\/)/;
+
+export function assertNoPrivateListingData(payload: unknown): void {
+  const visit = (node: unknown, path: string): void => {
+    if (typeof node === 'string') {
+      if (PRIVATE_LISTING_VAL_RE.test(node)) {
+        throw new Error(
+          `${X402_MERCHANT_ERROR_CODES.LISTING_PRIVATE_DATA_LEAK}: Public listing payload contains private or secret value at "${path}".`,
+        );
+      }
+      return;
+    }
+    if (!node || typeof node !== 'object') return;
+    if (Array.isArray(node)) {
+      node.forEach((item, idx) => visit(item, `${path}[${idx}]`));
+      return;
+    }
+    for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
+      if (PRIVATE_LISTING_KEY_RE.test(k)) {
+        throw new Error(
+          `${X402_MERCHANT_ERROR_CODES.LISTING_PRIVATE_DATA_LEAK}: Public listing payload must not expose private field "${path}.${k}".`,
+        );
+      }
+      visit(v, `${path}.${k}`);
+    }
+  };
+  visit(payload, '$');
+}
+
+export function buildTestedRevisionDescriptor(
+  svc: X402ServiceListing,
+  opts?: {
+    definitionRevision?: string;
+    evidencePolicy?: string;
+    verifier?: string;
+    lifecycleState?: X402ListingLifecycleState;
+  },
+): X402TestedRevisionDescriptor {
+  const serviceRevision = typeof svc.revision === 'number' && svc.revision >= 1 ? svc.revision : 1;
+  const executionFingerprint = createHash('sha256')
+    .update(
+      JSON.stringify({
+        provider: svc.provider,
+        modelId: svc.modelId,
+        executionMode: svc.executionMode,
+        mcpConnectors: svc.mcpConnectors.map((c) => ({ url: c.url, toolName: c.toolName ?? '' })),
+      }),
+      'utf8',
+    )
+    .digest('hex');
+  const lifecycleState: X402ListingLifecycleState =
+    opts?.lifecycleState ??
+    svc.lifecycleState ??
+    (svc.status === 'quarantined'
+      ? 'suspended'
+      : svc.status === 'paused'
+        ? 'draft'
+        : svc.backendReady
+          ? 'accepting_payment'
+          : 'preview');
+  const priceTerms = svc.paymentRails.map((r) => ({
+    network: r.chain,
+    asset: r.asset,
+    amountDisplay: r.amountDisplay,
+    feeAsset: r.asset,
+    payTo: r.payTo,
+  }));
+  const core = {
+    schemaVersion: '1.0' as const,
+    slug: svc.slug,
+    sellerDid: svc.publisherDid,
+    serviceRevision,
+    definitionRevision: opts?.definitionRevision ?? String(serviceRevision),
+    executionFingerprint,
+    lifecycleState,
+    inputSchema: svc.inputSchema,
+    sampleInput: svc.sampleInput,
+    evidencePolicy: opts?.evidencePolicy ?? 'receipt_bound_sha256_artifact',
+    settlementMode: svc.settlementMode,
+    verifier: opts?.verifier ?? 'agent-os-x402-verifier/v1',
+    priceTerms,
+    refundRecoveryTerms: 'Pinned accepted orders remain recoverable; stale quotes fail closed before charge.',
+    walletAccessEnabled: false as const,
+    trainingAuthorized: false as const,
+  };
+  assertNoPrivateListingData(core);
+  const disclosureDigest = createHash('sha256').update(JSON.stringify(core), 'utf8').digest('hex');
+  return { ...core, disclosureDigest };
+}
+
 export interface X402ServiceListing {
   /** Durable per-incarnation UUID allocated on create (prevents delete+recreate inheriting prior approvals). */
   listingId?: string;
@@ -187,7 +317,11 @@ export interface X402ServiceListing {
   buyerRequirements?: X402BuyerZkpRequirements;
   inputSchema: Record<string, unknown>;
   sampleInput: Record<string, unknown>;
-  status: 'active' | 'paused' | 'quarantined';
+  status: 'active' | 'paused' | 'quarantined' | 'retired';
+  /** Explicit distinct lifecycle state (`v5.9.0` / Sprint `37.7.1`). */
+  lifecycleState?: X402ListingLifecycleState;
+  retiredReason?: string;
+  retiredAt?: string;
   /** Monotonic optimistic-concurrency revision incremented on every service create/edit/status mutation. */
   revision?: number;
   /** True ONLY when independently reviewed by platform governance (never conflated with backendReady or publisher auth). */
@@ -263,7 +397,7 @@ export interface PublishX402ServiceInput {
   buyerRequirements?: X402BuyerZkpRequirements;
   inputSchema?: Record<string, unknown>;
   sampleInput?: Record<string, unknown>;
-  status?: 'active' | 'paused' | 'quarantined';
+  status?: 'active' | 'paused' | 'quarantined' | 'retired';
   backendReady?: boolean;
   providerSupportsIdempotency?: boolean;
 }
@@ -303,6 +437,9 @@ export interface X402QuoteResponse {
   paymentId: string;
   expiresAt: string;
   invokeUrl: string;
+  listingRevision?: number;
+  disclosureDigest?: string;
+  lifecycleState?: X402ListingLifecycleState;
   accepts: Array<{
     scheme: string;
     network: string;
@@ -3593,6 +3730,9 @@ export class X402ServiceMarketplaceStore {
     if (!svc) {
       throw new Error(`${X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND}: Unknown x402 service "${slug}".`);
     }
+    if (svc.status === 'retired' || svc.lifecycleState === 'retired') {
+      throw new Error(`${X402_MERCHANT_ERROR_CODES.SERVICE_RETIRED}: Service "${slug}" is retired and unavailable for new quotes.`);
+    }
     if (svc.status === 'quarantined') {
       throw new Error(`${X402_MERCHANT_ERROR_CODES.SERVICE_QUARANTINED}: Service "${slug}" is quarantined and unavailable for new quotes.`);
     }
@@ -3605,6 +3745,7 @@ export class X402ServiceMarketplaceStore {
     const expiresAt = new Date(Date.now() + 5 * 60 * 1000).toISOString();
     const invokeUrl = `${cleanOrigin}/x402/services/${encodeURIComponent(svc.slug)}/invoke`;
     const minUsd = Math.min(...svc.paymentRails.map((r) => r.amountUsdEstimate));
+    const desc = buildTestedRevisionDescriptor(svc);
 
     return {
       x402Version: 2,
@@ -3630,6 +3771,9 @@ export class X402ServiceMarketplaceStore {
       paymentId,
       expiresAt,
       invokeUrl,
+      listingRevision: desc.serviceRevision,
+      disclosureDigest: desc.disclosureDigest,
+      lifecycleState: desc.lifecycleState,
       accepts: svc.paymentRails.map((r) => {
         const dec = decimalsForX402Asset(r.asset, r.chain);
         let maxAmountRequired: string | undefined;
@@ -3670,6 +3814,68 @@ export class X402ServiceMarketplaceStore {
     };
   }
 
+  verifyQuoteMatchesListingRevision(
+    slug: string,
+    opts: { expectedRevision?: number; expectedDisclosureDigest?: string },
+  ): { ok: true; descriptor: X402TestedRevisionDescriptor } | { ok: false; code: string; error: string } {
+    const svc = this.getService(slug);
+    if (!svc) {
+      return { ok: false, code: X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND, error: `Unknown service "${slug}".` };
+    }
+    if (svc.status === 'retired' || svc.lifecycleState === 'retired') {
+      return { ok: false, code: X402_MERCHANT_ERROR_CODES.SERVICE_RETIRED, error: `Service "${slug}" is retired.` };
+    }
+    if (svc.status === 'quarantined') {
+      return { ok: false, code: X402_MERCHANT_ERROR_CODES.SERVICE_QUARANTINED, error: `Service "${slug}" is quarantined.` };
+    }
+    const descriptor = buildTestedRevisionDescriptor(svc);
+    if (
+      typeof opts.expectedRevision === 'number' &&
+      opts.expectedRevision !== descriptor.serviceRevision
+    ) {
+      return {
+        ok: false,
+        code: X402_MERCHANT_ERROR_CODES.QUOTE_REVISION_MISMATCH,
+        error: `Stale quote revision ${opts.expectedRevision}; current revision is ${descriptor.serviceRevision}.`,
+      };
+    }
+    if (
+      typeof opts.expectedDisclosureDigest === 'string' &&
+      opts.expectedDisclosureDigest.trim() &&
+      opts.expectedDisclosureDigest.trim() !== descriptor.disclosureDigest
+    ) {
+      return {
+        ok: false,
+        code: X402_MERCHANT_ERROR_CODES.QUOTE_REVISION_MISMATCH,
+        error: 'Quote disclosureDigest does not match the current listing revision.',
+      };
+    }
+    return { ok: true, descriptor };
+  }
+
+  retireService(slug: string, publisherDid: string, reason = 'Retired by publisher'): X402ServiceListing {
+    return this.withStoreLock(() => {
+      this.loadFromDisk({ throwOnError: true, authoritative: true });
+      const svc = this.services.get(slug);
+      if (!svc) {
+        throw new Error(`${X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND}: Unknown service "${slug}".`);
+      }
+      if (svc.publisherDid !== publisherDid) {
+        throw new Error(`${X402_MERCHANT_ERROR_CODES.PUBLISHER_DID_REQUIRED}: Only the owning publisher may retire "${slug}".`);
+      }
+      const prevRev = svc.revision ?? 1;
+      const now = new Date().toISOString();
+      svc.status = 'retired';
+      svc.lifecycleState = 'retired';
+      svc.retiredReason = reason.slice(0, 300);
+      svc.retiredAt = now;
+      svc.revision = prevRev + 1;
+      svc.updatedAt = now;
+      this.saveToDisk({ skipPreSync: true });
+      return structuredClone(svc);
+    });
+  }
+
   /**
    * Pure read-only validation of the payment header against the service's rails and Pay-Once
    * replay ledger. Call BEFORE on-chain settlement verification so failed or pending txs do not
@@ -3686,6 +3892,7 @@ export class X402ServiceMarketplaceStore {
   ): { rail: X402PaymentRail; paymentId: string; txHash: string; payer: string; replayKeys: string[] } {
     const svc = this.getService(slug);
     if (!svc) throw new Error(`${X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND}: Unknown x402 service "${slug}".`);
+    if (svc.status === 'retired' || svc.lifecycleState === 'retired') throw new Error(`${X402_MERCHANT_ERROR_CODES.SERVICE_RETIRED}: Service "${slug}" is retired.`);
     if (svc.status === 'quarantined') throw new Error(`${X402_MERCHANT_ERROR_CODES.SERVICE_QUARANTINED}: Service "${slug}" is quarantined.`);
     if (svc.status !== 'active') throw new Error(`${X402_MERCHANT_ERROR_CODES.SERVICE_PAUSED}: Service "${slug}" is paused.`);
     this.assertPublisherPermittedForNewOrder(svc.publisherDid, slug, svc.revision);
