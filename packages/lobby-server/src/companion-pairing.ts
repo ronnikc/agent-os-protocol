@@ -64,6 +64,7 @@ export type CompanionCoSignResult =
         | 'REMOTE_EXECUTION_DISABLED'
         | 'ROLE_CANNOT_SIGN'
         | 'TERMS_DIGEST_MISMATCH'
+        | 'COMPANION_DECISION_ALREADY_COMPLETED'
         | 'INVALID_DECISION_RECEIPT';
       error: string;
     };
@@ -82,6 +83,7 @@ export class CompanionPairingManager {
     }
   >();
   private readonly sessions = new Map<string, CompanionSession>();
+  private readonly completedDecisionDigests = new Set<string>();
 
   constructor(signingSecret?: string) {
     this.signingSecret = signingSecret?.trim() || randomBytes(32).toString('hex');
@@ -195,6 +197,18 @@ export class CompanionPairingManager {
     return this.sessions.get(sessionToken);
   }
 
+  /** Sprint 37.6.10: revoke an active companion session by token or sessionId (blocks reconnects). */
+  revokeSession(sessionTokenOrId: string): boolean {
+    if (this.sessions.delete(sessionTokenOrId)) return true;
+    for (const [tok, sess] of this.sessions.entries()) {
+      if (sess.sessionId === sessionTokenOrId) {
+        this.sessions.delete(tok);
+        return true;
+      }
+    }
+    return false;
+  }
+
   listSessions(lobbyId?: string): Array<Omit<CompanionSession, 'sessionToken'>> {
     const out: Array<Omit<CompanionSession, 'sessionToken'>> = [];
     for (const s of this.sessions.values()) {
@@ -255,6 +269,16 @@ export class CompanionPairingManager {
       };
     }
 
+    const decisionKey = `${req.requestId}:${req.decisionReceipt.payload_digest}`;
+    if (this.completedDecisionDigests.has(decisionKey)) {
+      return {
+        ok: false,
+        status: 409,
+        code: 'COMPANION_DECISION_ALREADY_COMPLETED',
+        error: 'This companion decision receipt has already been completed and cannot be replayed.',
+      };
+    }
+
     const receiptCheck = await verifyDecisionReceipt(req.decisionReceipt);
     if (!receiptCheck.valid) {
       return {
@@ -265,6 +289,7 @@ export class CompanionPairingManager {
       };
     }
 
+    this.completedDecisionDigests.add(decisionKey);
     return {
       ok: true,
       session,
