@@ -54,7 +54,18 @@ import { createServer, request as httpRequest, type IncomingMessage, type Server
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
-import { buildDecisionReceiptPayload, signDecisionReceiptEd25519 } from '@agent-os-protocol/protocol-core';
+import {
+  buildDecisionReceiptPayload,
+  checkLegacyJobDefinitionCompatibility,
+  COMPATIBILITY_INVENTORY_V5_TO_V6,
+  computeSnapshotDigest,
+  ProfileMigrationJournal,
+  restoreWithAdmissionClosed,
+  signDecisionReceiptEd25519,
+  SUPPORTED_UPGRADE_PATHS_V6,
+  verifyNoAuthorityOrBalanceRegression,
+  type ProfileSnapshotState,
+} from '@agent-os-protocol/protocol-core';
 import {
   describeManualPr,
   describePermissionMode,
@@ -1008,6 +1019,221 @@ async function main() {
       assert.ok(pane.includes('listThreadPublications'), 'the pane rediscovers unfinished publications on load');
       assert.ok(pane.includes('selectionLockedBy(recovery)') && !/selectionLocked\s*=\s*recovery\s*!==\s*null/.test(pane), 'the lock follows the shared settled-state helper');
       assert.ok(pane.includes('handleAcknowledgeManualPr'), 'a manual-PR publication can be dismissed from the pane');
+    });
+
+    await check('37.8.0-1: compatibility inventory and supported upgrade matrix cover v5.0 -> v6.0', () => {
+      assert.ok(COMPATIBILITY_INVENTORY_V5_TO_V6.length >= 10);
+      assert.ok(SUPPORTED_UPGRADE_PATHS_V6.includes('5.6.0->6.0.0'));
+      assert.ok(SUPPORTED_UPGRADE_PATHS_V6.includes('5.7.0->6.0.0'));
+      assert.ok(SUPPORTED_UPGRADE_PATHS_V6.includes('5.9.0->6.0.0'));
+      assert.ok(SUPPORTED_UPGRADE_PATHS_V6.includes('5.6.0->5.8.0->5.9.0->6.0.0'));
+      const pllEntry = COMPATIBILITY_INVENTORY_V5_TO_V6.find((e) => e.id === 'compat-concordium-pll-asset');
+      assert.ok(pllEntry && pllEntry.status === 'migrated' && pllEntry.replacement.includes('PLT'));
+      const legacyUiEntry = COMPATIBILITY_INVENTORY_V5_TO_V6.find((e) => e.id === 'compat-panel-legacy-ui');
+      assert.ok(legacyUiEntry && legacyUiEntry.status === 'deprecated' && legacyUiEntry.name.includes('?legacy=1'));
+      assert.ok(existsSync(join(REPO_ROOT, 'docs', 'phase-37', 'v6-upgrade-and-compatibility.md')));
+    });
+
+    await check('37.8.0-2: interrupted backup/write/commit + double restart + disk exhaustion + admission-closed restore', () => {
+      const baseSource: ProfileSnapshotState = {
+        schemaVersion: 5,
+        appVersion: '5.6.0',
+        profileId: 'prof_upgrade_test',
+        counts: {
+          models: 3,
+          projects: 2,
+          approvedSkills: 8,
+          policies: 4,
+          grants: 2,
+          revocations: 1,
+          serviceVersions: 2,
+          pendingPurchases: 1,
+          auditEntries: 25,
+        },
+        authority: {
+          spendControlMode: 'browse_only',
+          hardLimitAtomic: '500000',
+          spentTotalAtomic: '120000',
+          activeGrantIds: ['grant_keep', 'grant_revoked_later'],
+          revokedGrantIds: ['grant_old_revoked'],
+          unresolvedOrderIds: ['order_pending_1'],
+          confirmedEffectIds: ['fx_paid_1'],
+          jobDefinitionVersions: ['1.0.0'],
+          uncommittedWorkDigests: ['a'.repeat(64)],
+        },
+        legacySettingsPreserved: true,
+      };
+
+      const journal = new ProfileMigrationJournal({ migrationId: 'mig_37_8_0_1', source: baseSource });
+      assert.equal(journal.runPreflight(baseSource).ok, true);
+
+      // Disk exhaustion before backup fails recoverably without mutating state
+      const diskFail = journal.createBackup({ source: baseSource, destination: '/tmp/bkp', availableBytes: 10 });
+      assert.equal(diskFail.ok, false);
+      if (!diskFail.ok) assert.equal(diskFail.code, 'MIGRATION_DISK_EXHAUSTED');
+      assert.equal(journal.record.terminalStatus, 'failed_recoverable');
+
+      // Retry backup with enough space
+      const backupRes = journal.createBackup({ source: baseSource, destination: '/tmp/bkp', availableBytes: 10_000_000 });
+      assert.equal(backupRes.ok, true);
+      if (!backupRes.ok) throw new Error('expected backup ok');
+
+      // Interrupt write step and simulate double restart by reloading journal snapshot twice
+      const interrupted = journal.writeMigratedState({ source: baseSource, availableBytes: 10_000_000, simulateInterrupt: true });
+      assert.equal(interrupted.ok, false);
+      if (!interrupted.ok) assert.equal(interrupted.code, 'MIGRATION_INTERRUPTED_WRITE');
+
+      const restart1 = ProfileMigrationJournal.fromSnapshot(journal.snapshot());
+      const restart2 = ProfileMigrationJournal.fromSnapshot(restart1.snapshot());
+      assert.equal(restart2.runPreflight(baseSource).ok, true);
+      const retryBackup = restart2.createBackup({ source: baseSource, destination: '/tmp/bkp', availableBytes: 10 });
+      assert.equal(retryBackup.ok, true, 'completed backup step is idempotent across restarts');
+
+      const written = restart2.writeMigratedState({ source: baseSource, availableBytes: 10_000_000 });
+      assert.equal(written.ok, true);
+      if (!written.ok) throw new Error('expected write ok');
+      assert.equal(written.value.schemaVersion, 6);
+      assert.equal(written.value.appVersion, '6.0.0');
+      assert.deepEqual(written.value.counts, baseSource.counts);
+
+      // Commit before verify is refused
+      const prematureCommit = restart2.commit();
+      assert.equal(prematureCommit.ok, false);
+      if (!prematureCommit.ok) assert.equal(prematureCommit.code, 'MIGRATION_VERIFY_REQUIRED_BEFORE_COMMIT');
+
+      assert.equal(restart2.verifyMigratedState({ durableBefore: baseSource.authority, candidate: written.value }).ok, true);
+      const committed = restart2.commit({ durableResolvedOrderIds: ['order_pending_1'], unresolvedOrderIds: [] });
+      assert.equal(committed.ok, true);
+      assert.equal(restart2.record.terminalStatus, 'completed');
+      assert.equal(restart2.record.admissionClosed, false);
+
+      // Restore old snapshot with admission closed while a newer grant was revoked & balance grew
+      const restored = restoreWithAdmissionClosed({
+        backup: baseSource,
+        backupManifest: backupRes.value,
+        durableCurrent: {
+          ...baseSource.authority,
+          spentTotalAtomic: '190000',
+          activeGrantIds: ['grant_keep'],
+          revokedGrantIds: ['grant_old_revoked', 'grant_revoked_later'],
+          unresolvedOrderIds: ['order_pending_1', 'order_pending_2'],
+          confirmedEffectIds: ['fx_paid_1', 'fx_paid_2'],
+        },
+        durableResolvedOrderIds: ['order_pending_1'],
+      });
+      assert.equal(restored.ok, true);
+      if (!restored.ok) throw new Error('expected restore ok');
+      assert.equal(restored.value.admissionClosed, true, 'admission stays closed while order_pending_2 is unresolved');
+      assert.deepEqual(restored.value.replayedRevocationIds, ['grant_revoked_later']);
+      assert.deepEqual(restored.value.restoredProfile.authority.activeGrantIds, ['grant_keep']);
+      assert.equal(restored.value.restoredProfile.authority.spentTotalAtomic, '190000');
+      assert.deepEqual(restored.value.restoredProfile.authority.confirmedEffectIds, ['fx_paid_1', 'fx_paid_2']);
+      assert.equal(restored.value.duplicateEffectCount, 0);
+      assert.equal(restored.value.restoredProfile.legacySettingsPreserved, true);
+      restart2.recordRestore(restored.value);
+      assert.equal(restart2.record.terminalStatus, 'restored');
+    });
+
+    await check('37.8.0-3: newer incompatible schema refusal and anti-widening / anti-rollback guards', () => {
+      const newer: ProfileSnapshotState = {
+        schemaVersion: 7,
+        appVersion: '7.0.0',
+        profileId: 'prof_future',
+        counts: {
+          models: 1, projects: 1, approvedSkills: 1, policies: 1,
+          grants: 0, revocations: 0, serviceVersions: 0, pendingPurchases: 0, auditEntries: 1,
+        },
+        authority: {
+          spendControlMode: 'browse_only',
+          hardLimitAtomic: '0',
+          spentTotalAtomic: '0',
+          activeGrantIds: [],
+          revokedGrantIds: [],
+          unresolvedOrderIds: [],
+          confirmedEffectIds: [],
+        },
+        legacySettingsPreserved: true,
+      };
+      const futureJournal = new ProfileMigrationJournal({ migrationId: 'mig_future', source: newer });
+      const refused = futureJournal.runPreflight(newer);
+      assert.equal(refused.ok, false);
+      if (!refused.ok) {
+        assert.equal(refused.code, 'MIGRATION_SCHEMA_NEWER_UNSUPPORTED');
+        assert.ok(refused.recoveryInstruction.includes('v7'));
+      }
+      assert.equal(futureJournal.record.terminalStatus, 'refused');
+
+      const baseAuthority = {
+        spendControlMode: 'browse_only' as const,
+        hardLimitAtomic: '1000',
+        spentTotalAtomic: '500',
+        activeGrantIds: ['g1'],
+        revokedGrantIds: ['g_revoked'],
+        unresolvedOrderIds: [],
+        confirmedEffectIds: ['fx_1'],
+      };
+      const widenMode = verifyNoAuthorityOrBalanceRegression({
+        durableCurrent: baseAuthority,
+        candidate: { ...baseAuthority, spendControlMode: 'autonomous_capped' },
+      });
+      assert.equal(widenMode.ok, false);
+      if (!widenMode.ok) assert.equal(widenMode.code, 'MIGRATION_AUTHORITY_WIDENING_BLOCKED');
+
+      const resurrect = verifyNoAuthorityOrBalanceRegression({
+        durableCurrent: baseAuthority,
+        candidate: { ...baseAuthority, activeGrantIds: ['g1', 'g_revoked'] },
+      });
+      assert.equal(resurrect.ok, false);
+      if (!resurrect.ok) assert.equal(resurrect.code, 'MIGRATION_AUTHORITY_WIDENING_BLOCKED');
+
+      const rollbackSpent = verifyNoAuthorityOrBalanceRegression({
+        durableCurrent: baseAuthority,
+        candidate: { ...baseAuthority, spentTotalAtomic: '200' },
+      });
+      assert.equal(rollbackSpent.ok, false);
+      if (!rollbackSpent.ok) assert.equal(rollbackSpent.code, 'MIGRATION_SPENT_BALANCE_ROLLBACK_BLOCKED');
+
+      const tamperCheck = computeSnapshotDigest(newer);
+      const badManifest = {
+        backupId: 'bkp_bad',
+        migrationId: 'mig_bad',
+        createdAt: new Date().toISOString(),
+        destination: '/tmp/bkp',
+        sourceSchemaVersion: 7,
+        sourceAppVersion: '7.0.0',
+        byteLength: tamperCheck.byteLength,
+        sha256: '0'.repeat(64),
+      };
+      const badRestore = restoreWithAdmissionClosed({
+        backup: newer,
+        backupManifest: badManifest,
+        durableCurrent: baseAuthority,
+        durableResolvedOrderIds: [],
+      });
+      assert.equal(badRestore.ok, false);
+      if (!badRestore.ok) assert.equal(badRestore.code, 'MIGRATION_BACKUP_CHECKSUM_MISMATCH');
+    });
+
+    await check('37.8.0-4: legacy job definition compatibility verification', () => {
+      const okDef = checkLegacyJobDefinitionCompatibility({
+        definitionVersion: '1.2.0',
+        schemaDigest: 'b'.repeat(64),
+      });
+      assert.equal(okDef.ok, true);
+
+      const futureDef = checkLegacyJobDefinitionCompatibility({
+        definitionVersion: '2.0.0',
+        schemaDigest: 'b'.repeat(64),
+      });
+      assert.equal(futureDef.ok, false);
+      if (!futureDef.ok) assert.equal(futureDef.code, 'LEGACY_JOB_VERSION_INCOMPATIBLE');
+
+      const badDigest = checkLegacyJobDefinitionCompatibility({
+        definitionVersion: '1.0.0',
+        schemaDigest: 'not-a-sha256',
+      });
+      assert.equal(badDigest.ok, false);
+      if (!badDigest.ok) assert.equal(badDigest.code, 'LEGACY_JOB_DIGEST_INVALID');
     });
   } finally {
     await hardKill(panel);
