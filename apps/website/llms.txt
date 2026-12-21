@@ -1,5 +1,5 @@
 # Agent OS Protocol — Machine-Readable Index (llms.txt)
-> Open, runtime-agnostic, cryptographically accountable operating system for local and hosted AI software teams (v6.0.0 preparing · Open Protocol v2.0 · 142 Specialist Agents × 142 Bundled Skills × 31 Team Presets).
+> Open, runtime-agnostic, cryptographically accountable operating system for local and hosted AI software teams (v6.0.0 · Open Protocol v2.0 · 142 Specialist Agents × 142 Bundled Skills × 31 Team Presets).
 > License: Apache-2.0 | Website: https://agent-os-protocol.com | Repository: https://github.com/ronnikc/agent-os-protocol
 
 ## Interactive Portals & Launchers
