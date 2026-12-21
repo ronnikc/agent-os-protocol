@@ -2048,6 +2048,8 @@ export interface LaborContractView {
 export interface ModelProvenanceCardView {
   summary: {
     schema: string;
+    evidenceLevel?: 'local_simulation' | 'workspace_verified';
+    publicRef?: string;
     cardId: string;
     generationId: string;
     modelFamily: string;
@@ -2066,9 +2068,13 @@ export interface ModelProvenanceCardView {
     expiresAt: string;
   };
   summaryDigest: string;
+  issuerPublicKeyPem?: string;
   pqCosignature?: { algorithm: string; nistFips: string; signedAt: string };
-  publicationStatus: 'draft' | 'published';
+  publicationStatus: 'draft' | 'published' | 'withdrawn';
   publishedAt?: string;
+  publishedDestination?: string;
+  withdrawnAt?: string;
+  withdrawalReason?: string;
 }
 
 export function listLaborMarketSpecialists(page: number, signal?: AbortSignal): Promise<PaginatedResponse<SpecialistListingView>> {
@@ -2191,6 +2197,52 @@ export function sendLaborContractRecoverySignal(
   },
 ): Promise<{ ok: true; contract: LaborContractView }> {
   return fetchJson(`/api/v1/labor-market/contracts/${encodeURIComponent(contractId)}/recovery-signal`, {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export function previewModelProvenanceCard(input: Record<string, unknown>): Promise<{ ok: true; summary: ModelProvenanceCardView['summary']; summaryDigest: string; privateFieldsExcluded: string[] }> {
+  return fetchJson('/api/forge/provenance/preview', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export function signModelProvenanceCardApi(input: { summary: ModelProvenanceCardView['summary']; decisionReceipt: unknown }): Promise<{ ok: true; card: ModelProvenanceCardView }> {
+  return fetchJson('/api/forge/provenance/sign', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export function publishModelProvenanceCardApi(cardId: string, input: { publicationReceipt: unknown; destination?: string }): Promise<{ ok: true; card: ModelProvenanceCardView; storeCacheVersion?: number }> {
+  return fetchJson(`/api/forge/provenance/${encodeURIComponent(cardId)}/publish`, {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export function withdrawModelProvenanceCardApi(cardId: string, input: { withdrawalReceipt: unknown; reason: string }): Promise<{ ok: true; card: ModelProvenanceCardView; storeCacheVersion?: number }> {
+  return fetchJson(`/api/forge/provenance/${encodeURIComponent(cardId)}/withdraw`, {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export function verifyModelProvenanceCardApi(input: { card: ModelProvenanceCardView; rejectWithdrawn?: boolean }): Promise<{
+  ok: boolean;
+  valid: boolean;
+  pqVerified: boolean;
+  evidenceLevel?: string;
+  publicationStatus?: string;
+  issuerPublicKeyPem?: string;
+  expiresAt?: string;
+  withdrawnAt?: string;
+  code?: string;
+  reason?: string;
+}> {
+  return fetchJson('/api/forge/provenance/verify', {
     method: 'POST',
     body: JSON.stringify(input),
   });

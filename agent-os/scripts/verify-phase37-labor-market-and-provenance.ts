@@ -49,9 +49,13 @@ import {
   PROVENANCE_ERROR_CODES,
   computeProvenancePublishTermsDigest,
   computeProvenanceSignTermsDigest,
+  computeProvenanceWithdrawTermsDigest,
+  deriveWorkspaceModelProvenanceSummary,
   previewModelProvenanceSummary,
 } from '@agent-os/forge';
-import { InMemoryLobbyStore, startLobbyServer } from '@agent-os/lobby-server';
+import { InMemoryLobbyStore, PublisherModerationStore, startLobbyServer } from '@agent-os/lobby-server';
+import { FIXED_PLATFORM_ADMIN_MAINNET_DID } from '../../packages/lobby-server/src/auth/platform-admin.js';
+import { AccountAddress } from '@concordium/web-sdk';
 import {
   FORGE_PROVENANCE_HOSTED_DENIED_CODE,
   LABOR_MARKET_HOSTED_DENIED_CODE,
@@ -799,6 +803,129 @@ async function main(): Promise<void> {
 
       const empty = new ModelProvenanceStore(join(tmp, 'provenance-empty.json'));
       assert.deepEqual(empty.list({ page: NaN, pageSize: NaN }), { data: [], total: 0, page: 1, page_size: 20 });
+    });
+
+    await check('7. Sprint 37.7.6: workspace-derived provenance, destination-bound publish, withdrawal history & publisher suspension cache invalidation', async () => {
+      const operator = { Origin: panel!.baseUrl, 'X-Agent-OS-Operator-Session': panel!.operatorSession };
+      const wsPreview = await httpJson(`${panel!.baseUrl}/api/forge/provenance/preview`, 'POST', operator, {
+        workspaceRecord: {
+          generationId: 'gen_ws_verified_1',
+          generationCompleted: true,
+          servingArtifactSha256: sha256('serving-artifact-bytes'),
+          modelFamily: 'qwen-coder',
+          baseModelRef: 'pinned-base-model',
+          recipeKind: 'sft-lora',
+          hardwareTarget: 'rocm-8060s',
+          gpuEvidenceVerified: false,
+          qualificationPassed: 19,
+          qualificationTotal: 20,
+          criticalRegressions: 0,
+          licenseSummary: 'Apache-2.0',
+        },
+      });
+      assert.equal(wsPreview.status, 200, JSON.stringify(wsPreview.json));
+      assert.equal(wsPreview.json.summary.evidenceLevel, 'workspace_verified');
+      assert.match(wsPreview.json.summary.publicRef, /^pubref_[a-f0-9]{24}$/);
+      assert.equal(wsPreview.json.summary.evalSummary.passRatePct, 95);
+
+      // Zero denominator & incomplete generation rejected
+      assert.throws(() => deriveWorkspaceModelProvenanceSummary({
+        generationId: 'gen_incomplete',
+        generationCompleted: false,
+        servingArtifactSha256: sha256('a'),
+        modelFamily: 'qwen',
+        baseModelRef: 'base',
+        recipeKind: 'sft',
+        hardwareTarget: 'cpu',
+        gpuEvidenceVerified: false,
+        qualificationPassed: 0,
+        qualificationTotal: 1,
+        criticalRegressions: 0,
+        licenseSummary: 'Apache-2.0',
+      }), new RegExp(PROVENANCE_ERROR_CODES.INVALID_SUMMARY));
+
+      // Sign draft
+      const signTerms = computeProvenanceSignTermsDigest({
+        generationId: wsPreview.json.summary.generationId,
+        summaryDigest: wsPreview.json.summaryDigest,
+      });
+      const signed = await httpJson(`${panel!.baseUrl}/api/forge/provenance/sign`, 'POST', operator, {
+        summary: wsPreview.json.summary,
+        decisionReceipt: signReceipt(ownerKp, ownerDid, 'req_ws_sign', signTerms),
+      });
+      assert.equal(signed.status, 201, JSON.stringify(signed.json));
+      const cid = signed.json.card.summary.cardId;
+
+      // Destination-bound publish: receipt for destination A MUST fail for destination B
+      const destATerms = computeProvenancePublishTermsDigest({
+        cardId: cid,
+        generationId: wsPreview.json.summary.generationId,
+        summaryDigest: wsPreview.json.summaryDigest,
+        destination: 'https://registry-a.example',
+      });
+      const destAReceipt = signReceipt(ownerKp, ownerDid, 'req_pub_a', destATerms);
+      const wrongDest = await httpJson(`${panel!.baseUrl}/api/forge/provenance/${cid}/publish`, 'POST', operator, {
+        destination: 'https://registry-b.example',
+        publicationReceipt: destAReceipt,
+      });
+      assert.equal(wrongDest.status, 403);
+      assert.equal(wrongDest.json.code, PROVENANCE_ERROR_CODES.PUBLISH_RECEIPT_INVALID);
+
+      const pubOk = await httpJson(`${panel!.baseUrl}/api/forge/provenance/${cid}/publish`, 'POST', operator, {
+        destination: 'https://registry-a.example',
+        publicationReceipt: destAReceipt,
+      });
+      assert.equal(pubOk.status, 200, JSON.stringify(pubOk.json));
+      const cacheBefore = pubOk.json.storeCacheVersion;
+      assert.equal(pubOk.json.card.publishedDestination, 'https://registry-a.example');
+
+      // Withdraw card with separate receipt; verify signed history preserved & cache version bumped
+      const wTerms = computeProvenanceWithdrawTermsDigest({
+        cardId: cid,
+        generationId: wsPreview.json.summary.generationId,
+        summaryDigest: wsPreview.json.summaryDigest,
+        reason: 'Superseded by newer qualification run',
+      });
+      const withdrawn = await httpJson(`${panel!.baseUrl}/api/forge/provenance/${cid}/withdraw`, 'POST', operator, {
+        reason: 'Superseded by newer qualification run',
+        withdrawalReceipt: signReceipt(ownerKp, ownerDid, 'req_withdraw_1', wTerms),
+      });
+      assert.equal(withdrawn.status, 200, JSON.stringify(withdrawn.json));
+      assert.equal(withdrawn.json.card.publicationStatus, 'withdrawn');
+      assert.equal(withdrawn.json.card.signatureBase64Url, signed.json.card.signatureBase64Url);
+      assert.ok(withdrawn.json.storeCacheVersion > cacheBefore);
+
+      // Verify with rejectWithdrawn: true fails closed
+      const verWithdrawn = await httpJson(`${panel!.baseUrl}/api/forge/provenance/verify`, 'POST', operator, {
+        card: withdrawn.json.card,
+        rejectWithdrawn: true,
+      });
+      assert.equal(verWithdrawn.status, 400);
+      assert.equal(verWithdrawn.json.code, PROVENANCE_ERROR_CODES.ALREADY_WITHDRAWN);
+
+      // Publisher moderation: suspended publisher invalidates cached claims
+      const modStore = new PublisherModerationStore({ dbPath: join(tmp, 'mod-3776.sqlite') });
+      try {
+        const pubAddr = AccountAddress.fromBuffer(Uint8Array.from({ length: 32 }, (_, i) => (i + 77) & 0xff).buffer).address;
+        const pubDid = `did:ccd:mainnet:${pubAddr}`;
+        const initial = modStore.assertPublisherClaimFresh(pubDid, 0);
+        assert.equal(initial.allowed, true);
+        const suspended = modStore.suspendPublisher({
+          actorDid: FIXED_PLATFORM_ADMIN_MAINNET_DID,
+          targetDid: pubDid,
+          confirmTargetDid: pubDid,
+          expectedRevision: 0,
+          idempotencyKey: 'mod_susp_3776',
+          reasonCode: 'policy_review',
+          caseRef: 'CASE-3776',
+        });
+        assert.equal(suspended.ok, true);
+        const after = modStore.assertPublisherClaimFresh(pubDid, 0);
+        assert.equal(after.allowed, false);
+        assert.equal(after.code, 'PUBLISHER_SUSPENDED');
+      } finally {
+        modStore.close();
+      }
     });
 
     console.log(`\nverify-phase37-labor-market-and-provenance: ${passed} passed, 0 failed\n`);
