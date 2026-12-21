@@ -25,3 +25,4 @@ export * from './candidate-import.js';
 export * from './model-provenance-card.js';
 export * from './local-model-store.js';
 export * from './learning-scheduler.js';
+export * from './hardware-matrix.js';

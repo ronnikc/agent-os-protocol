@@ -7,7 +7,7 @@
 
 **Target Release:** v5.8.0
 
-**Status:** Planned
+**Status:** Implemented (PR pending CI / independent review; physical hardware matrix rows remain hardware-gated)
 
 **Created:** 2026-12-20
 
