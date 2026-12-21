@@ -61,6 +61,27 @@ function extractBearer(req: IncomingMessage): string {
   return m ? m[1].trim() : '';
 }
 
+function extractAudience(req: IncomingMessage): string {
+  const h = req.headers['x-agent-os-audience'];
+  return typeof h === 'string' ? h.trim() : '';
+}
+
+const FORBIDDEN_TOKEN_QUERY_KEYS = ['token', 'grant', 'bearer', 'invitationcode', 'code', 'access_token'];
+function hasForbiddenTokenQuery(url: URL): boolean {
+  for (const key of url.searchParams.keys()) {
+    if (FORBIDDEN_TOKEN_QUERY_KEYS.includes(key.toLowerCase())) return true;
+  }
+  return false;
+}
+
+function parsePagination(url: URL): { page: number; pageSize: number } {
+  const rawPage = Number(url.searchParams.get('page') ?? '1');
+  const rawSize = Number(url.searchParams.get('pageSize') ?? '50');
+  const page = Number.isFinite(rawPage) && rawPage >= 1 ? Math.floor(rawPage) : 1;
+  const pageSize = Number.isFinite(rawSize) && rawSize >= 1 ? Math.min(100, Math.floor(rawSize)) : 50;
+  return { page, pageSize };
+}
+
 function matchPath(pattern: string, path: string): Record<string, string> | null {
   const pParts = pattern.split('/');
   const aParts = path.split('/');
@@ -94,7 +115,52 @@ export async function handleJobServicesRoutes(deps: JobServicesRouteDeps): Promi
     return false;
   }
 
+  // Never allow bearer tokens or invitation codes in URL query strings, history, or logs.
+  if (hasForbiddenTokenQuery(deps.url)) {
+    sendErr(json, 403, 'TOKEN_QUERY_FORBIDDEN', 'Pass bearer tokens and invitation codes in headers or POST body, never in URL query strings.');
+    return true;
+  }
+
+  const audience = extractAudience(req);
+
   try {
+    // ── Minimal health check for caller origin (zero owner/workspace secrets) ──
+    if (path === '/api/v1/job-services/health' && method === 'GET') {
+      const cfg = runtime.getCallerOriginConfig();
+      json({
+        ok: true,
+        service: 'job-services',
+        callerOrigin: cfg?.callerOrigin ?? null,
+        tlsVerified: cfg?.tlsVerified ?? false,
+        healthPath: cfg?.healthPath ?? '/health',
+      }, 200);
+      return true;
+    }
+
+    // ── Persistent self-hosted TLS caller origin config (owner-only) ──
+    if (path === '/api/v1/job-services/caller-config') {
+      const ownerId = resolveOwnerId(req);
+      if (!ownerId) {
+        sendErr(json, 401, 'OWNER_AUTH_REQUIRED', 'Authenticated service owner required.');
+        return true;
+      }
+      if (method === 'GET') {
+        json({ ok: true, config: runtime.getCallerOriginConfig() }, 200);
+        return true;
+      }
+      if (method === 'POST') {
+        const body = await readBody(req);
+        const config = runtime.configureCallerOrigin({
+          ownerId,
+          callerOrigin: typeof body.callerOrigin === 'string' ? body.callerOrigin : '',
+          tlsVerified: body.tlsVerified === true,
+          renewalNote: typeof body.renewalNote === 'string' ? body.renewalNote : undefined,
+        });
+        json({ ok: true, config }, 200);
+        return true;
+      }
+    }
+
     // ── Authenticated Streamable-HTTP MCP Endpoint (backed by exact same runtime.invoke) ──
     if (path === '/mcp/job-services') {
       if (method !== 'POST') {
@@ -106,7 +172,7 @@ export async function handleJobServicesRoutes(deps: JobServicesRouteDeps): Promi
         sendErr(json, 401, 'MCP_AUTH_REQUIRED', 'Bearer service grant token required.');
         return true;
       }
-      const auth = runtime.authenticateCallerToken(token, 'mcp');
+      const auth = runtime.authenticateCallerToken(token, 'mcp', audience);
       if (!auth) {
         sendErr(json, 403, 'SERVICE_ACCESS_REVOKED', 'Service grant token is invalid, revoked, or lacks mcp scope.');
         return true;
@@ -187,6 +253,7 @@ export async function handleJobServicesRoutes(deps: JobServicesRouteDeps): Promi
           serviceId: auth.service.serviceId,
           callerId: auth.grant.callerId,
           grantId: auth.grant.grantId,
+          audience,
           channel: 'mcp',
           idempotencyKey,
           input: args,
@@ -423,8 +490,10 @@ export async function handleJobServicesRoutes(deps: JobServicesRouteDeps): Promi
         sendErr(json, 401, 'OWNER_AUTH_REQUIRED', 'Authenticated service owner required.');
         return true;
       }
-      const grants = runtime.listGrants(grantsMatch.serviceId, ownerId);
-      json({ ok: true, data: grants, total: grants.length }, 200);
+      const all = runtime.listGrants(grantsMatch.serviceId, ownerId);
+      const { page, pageSize } = parsePagination(deps.url);
+      const data = all.slice((page - 1) * pageSize, page * pageSize);
+      json({ ok: true, data, total: all.length, page, pageSize }, 200);
       return true;
     }
 
@@ -438,11 +507,87 @@ export async function handleJobServicesRoutes(deps: JobServicesRouteDeps): Promi
       const issued = runtime.grantCallerAccess({
         serviceId: grantsMatch.serviceId,
         ownerId,
+        tenantId: typeof body.tenantId === 'string' ? body.tenantId : undefined,
         callerId: typeof body.callerId === 'string' ? body.callerId : '',
         callerLabel: typeof body.callerLabel === 'string' ? body.callerLabel : undefined,
         scopes: Array.isArray(body.scopes) ? (body.scopes as Array<'form' | 'mcp'>) : undefined,
+        actions: Array.isArray(body.actions) ? (body.actions as Array<'form' | 'mcp' | 'read' | 'compare'>) : undefined,
+        audience: typeof body.audience === 'string' ? body.audience : undefined,
+        expiresAt: typeof body.expiresAt === 'string' ? body.expiresAt : undefined,
+        maxInvocations: typeof body.maxInvocations === 'number' ? body.maxInvocations : undefined,
       });
       json({ ok: true, ...issued }, 201);
+      return true;
+    }
+
+    const rotateMatch = matchPath('/api/v1/job-services/:serviceId/grants/:grantId/rotate', path);
+    if (rotateMatch && method === 'POST') {
+      const ownerId = resolveOwnerId(req);
+      if (!ownerId) {
+        sendErr(json, 401, 'OWNER_AUTH_REQUIRED', 'Authenticated service owner required.');
+        return true;
+      }
+      const rotated = runtime.rotateCallerGrant(rotateMatch.serviceId, rotateMatch.grantId, ownerId);
+      json({ ok: true, ...rotated }, 200);
+      return true;
+    }
+
+    const invtListMatch = matchPath('/api/v1/job-services/:serviceId/invitations', path);
+    if (invtListMatch && method === 'GET') {
+      const ownerId = resolveOwnerId(req);
+      if (!ownerId) {
+        sendErr(json, 401, 'OWNER_AUTH_REQUIRED', 'Authenticated service owner required.');
+        return true;
+      }
+      const { page, pageSize } = parsePagination(deps.url);
+      const paged = runtime.listInvitations(invtListMatch.serviceId, ownerId, page, pageSize);
+      json({ ok: true, ...paged }, 200);
+      return true;
+    }
+    if (invtListMatch && method === 'POST') {
+      const ownerId = resolveOwnerId(req);
+      if (!ownerId) {
+        sendErr(json, 401, 'OWNER_AUTH_REQUIRED', 'Authenticated service owner required.');
+        return true;
+      }
+      const body = await readBody(req);
+      const issued = runtime.createInvitation({
+        serviceId: invtListMatch.serviceId,
+        ownerId,
+        tenantId: typeof body.tenantId === 'string' ? body.tenantId : undefined,
+        callerId: typeof body.callerId === 'string' ? body.callerId : '',
+        callerLabel: typeof body.callerLabel === 'string' ? body.callerLabel : undefined,
+        actions: Array.isArray(body.actions) ? (body.actions as Array<'form' | 'mcp' | 'read' | 'compare'>) : undefined,
+        audience: typeof body.audience === 'string' ? body.audience : '',
+        expiresAt: typeof body.expiresAt === 'string' ? body.expiresAt : '',
+        maxInvocations: typeof body.maxInvocations === 'number' ? body.maxInvocations : 0,
+      });
+      json({ ok: true, ...issued }, 201);
+      return true;
+    }
+
+    const invtExchangeMatch = matchPath('/api/v1/job-services/:serviceId/invitations/exchange', path);
+    if (invtExchangeMatch && method === 'POST') {
+      const body = await readBody(req);
+      const exchanged = runtime.exchangeInvitation({
+        serviceId: invtExchangeMatch.serviceId,
+        invitationCode: typeof body.invitationCode === 'string' ? body.invitationCode : '',
+        callerId: typeof body.callerId === 'string' ? body.callerId : '',
+        audience: typeof body.audience === 'string' ? body.audience : audience,
+      });
+      json({ ok: true, ...exchanged }, 201);
+      return true;
+    }
+
+    const invtRevokeMatch = matchPath('/api/v1/job-services/:serviceId/invitations/:invitationId/revoke', path);
+    if (invtRevokeMatch && method === 'POST') {
+      const ownerId = resolveOwnerId(req);
+      if (!ownerId) {
+        sendErr(json, 401, 'OWNER_AUTH_REQUIRED', 'Authenticated service owner required.');
+        return true;
+      }
+      const invitation = runtime.revokeInvitation(invtRevokeMatch.serviceId, invtRevokeMatch.invitationId, ownerId);
+      json({ ok: true, invitation }, 200);
       return true;
     }
 
@@ -465,7 +610,7 @@ export async function handleJobServicesRoutes(deps: JobServicesRouteDeps): Promi
         sendErr(json, 401, 'CALLER_AUTH_REQUIRED', 'Bearer service grant token required.');
         return true;
       }
-      const auth = runtime.authenticateCallerToken(token, 'form');
+      const auth = runtime.authenticateCallerToken(token, 'form', audience);
       if (!auth || auth.service.serviceId !== invokeMatch.serviceId) {
         sendErr(json, 403, 'SERVICE_ACCESS_REVOKED', 'Caller is not authorized or grant has been revoked.');
         return true;
@@ -475,6 +620,7 @@ export async function handleJobServicesRoutes(deps: JobServicesRouteDeps): Promi
         serviceId: invokeMatch.serviceId,
         callerId: auth.grant.callerId,
         grantId: auth.grant.grantId,
+        audience,
         channel: 'form',
         idempotencyKey: typeof body.idempotencyKey === 'string' ? body.idempotencyKey : '',
         input: body.input,
@@ -483,23 +629,52 @@ export async function handleJobServicesRoutes(deps: JobServicesRouteDeps): Promi
       return true;
     }
 
+    const invOneMatch = matchPath('/api/v1/job-services/:serviceId/invocations/:invocationId', path);
+    if (invOneMatch && method === 'GET') {
+      const ownerId = resolveOwnerId(req);
+      const svc = runtime.getService(invOneMatch.serviceId);
+      if (ownerId && svc?.ownerId === ownerId) {
+        const inv = runtime.getInvocation(invOneMatch.serviceId, invOneMatch.invocationId);
+        if (!inv) {
+          sendErr(json, 404, 'INVOCATION_NOT_FOUND', 'Invocation not found.');
+          return true;
+        }
+        json({ ok: true, invocation: inv }, 200);
+        return true;
+      }
+      const token = extractBearer(req);
+      const auth = token ? runtime.authenticateCallerToken(token, 'read', audience) : null;
+      if (!auth || auth.service.serviceId !== invOneMatch.serviceId) {
+        sendErr(json, 403, 'SERVICE_ACCESS_REVOKED', 'Not authorized to inspect this invocation.');
+        return true;
+      }
+      const inv = runtime.getInvocation(invOneMatch.serviceId, invOneMatch.invocationId, auth.grant.callerId);
+      if (!inv) {
+        sendErr(json, 404, 'INVOCATION_NOT_FOUND', 'Invocation not found for this caller.');
+        return true;
+      }
+      json({ ok: true, invocation: inv }, 200);
+      return true;
+    }
+
     const invListMatch = matchPath('/api/v1/job-services/:serviceId/invocations', path);
     if (invListMatch && method === 'GET') {
       const ownerId = resolveOwnerId(req);
       const svc = runtime.getService(invListMatch.serviceId);
+      const { page, pageSize } = parsePagination(deps.url);
       if (ownerId && svc?.ownerId === ownerId) {
-        const data = runtime.listInvocations(invListMatch.serviceId);
-        json({ ok: true, data, total: data.length }, 200);
+        const all = runtime.listInvocations(invListMatch.serviceId);
+        json({ ok: true, data: all.slice((page - 1) * pageSize, page * pageSize), total: all.length, page, pageSize }, 200);
         return true;
       }
       const token = extractBearer(req);
-      const auth = token ? runtime.authenticateCallerToken(token, 'form') : null;
+      const auth = token ? runtime.authenticateCallerToken(token, 'read', audience) : null;
       if (!auth || auth.service.serviceId !== invListMatch.serviceId) {
         sendErr(json, 403, 'SERVICE_ACCESS_REVOKED', 'Not authorized to inspect invocations for this service.');
         return true;
       }
-      const data = runtime.listInvocations(invListMatch.serviceId, auth.grant.callerId);
-      json({ ok: true, data, total: data.length }, 200);
+      const all = runtime.listInvocations(invListMatch.serviceId, auth.grant.callerId);
+      json({ ok: true, data: all.slice((page - 1) * pageSize, page * pageSize), total: all.length, page, pageSize }, 200);
       return true;
     }
 
@@ -511,7 +686,7 @@ export async function handleJobServicesRoutes(deps: JobServicesRouteDeps): Promi
       if (ownerId && svc?.ownerId === ownerId) {
         actorId = ownerId;
       } else {
-        const auth = runtime.authenticateCallerToken(extractBearer(req), 'form');
+        const auth = runtime.authenticateCallerToken(extractBearer(req), 'compare', audience);
         if (!auth || auth.service.serviceId !== cmpMatch.serviceId) {
           sendErr(json, 403, 'SERVICE_ACCESS_REVOKED', 'Not authorized to compare invocations.');
           return true;
@@ -538,18 +713,19 @@ export async function handleJobServicesRoutes(deps: JobServicesRouteDeps): Promi
     if (cmpMatch && method === 'GET') {
       const ownerId = resolveOwnerId(req);
       const svc = runtime.getService(cmpMatch.serviceId);
+      const { page, pageSize } = parsePagination(deps.url);
       if (ownerId && svc?.ownerId === ownerId) {
-        const data = runtime.listComparisons(cmpMatch.serviceId);
-        json({ ok: true, data, total: data.length }, 200);
+        const all = runtime.listComparisons(cmpMatch.serviceId);
+        json({ ok: true, data: all.slice((page - 1) * pageSize, page * pageSize), total: all.length, page, pageSize }, 200);
         return true;
       }
-      const auth = runtime.authenticateCallerToken(extractBearer(req), 'form');
+      const auth = runtime.authenticateCallerToken(extractBearer(req), 'read', audience);
       if (!auth || auth.service.serviceId !== cmpMatch.serviceId) {
         sendErr(json, 403, 'SERVICE_ACCESS_REVOKED', 'Not authorized to view comparisons.');
         return true;
       }
-      const data = runtime.listComparisons(cmpMatch.serviceId, auth.grant.callerId);
-      json({ ok: true, data, total: data.length }, 200);
+      const all = runtime.listComparisons(cmpMatch.serviceId, auth.grant.callerId);
+      json({ ok: true, data: all.slice((page - 1) * pageSize, page * pageSize), total: all.length, page, pageSize }, 200);
       return true;
     }
 
@@ -579,7 +755,7 @@ export async function handleJobServicesRoutes(deps: JobServicesRouteDeps): Promi
         );
         return true;
       }
-      const auth = runtime.authenticateCallerToken(extractBearer(req), 'form');
+      const auth = runtime.authenticateCallerToken(extractBearer(req), 'read', audience);
       if (!auth || auth.service.serviceId !== svc.serviceId) {
         sendErr(json, 403, 'SERVICE_ACCESS_REVOKED', 'Not authorized to view this service.');
         return true;

@@ -1673,12 +1673,45 @@ export interface JobServiceDetailView {
 export interface JobServiceGrantView {
   grantId: string;
   serviceId: string;
+  tenantId?: string;
   callerId: string;
   callerLabel: string;
   scopes: Array<'form' | 'mcp'>;
+  actions?: Array<'form' | 'mcp' | 'read' | 'compare'>;
+  audience?: string;
+  expiresAt?: string;
+  maxInvocations?: number;
+  invocationsUsed?: number;
+  rotatedFromGrantId?: string;
   revoked: boolean;
   createdAt: string;
   revokedAt?: string;
+}
+
+export interface JobServiceInvitationView {
+  invitationId: string;
+  serviceId: string;
+  tenantId: string;
+  callerId: string;
+  callerLabel: string;
+  actions: Array<'form' | 'mcp' | 'read' | 'compare'>;
+  audience: string;
+  expiresAt: string;
+  maxInvocations: number;
+  status: 'pending' | 'exchanged' | 'revoked' | 'expired';
+  exchangedGrantId?: string;
+  createdAt: string;
+  exchangedAt?: string;
+  revokedAt?: string;
+}
+
+export interface JobServiceCallerOriginConfigView {
+  callerOrigin: string;
+  tlsVerified: boolean;
+  healthPath: string;
+  renewalNote?: string;
+  updatedBy: string;
+  updatedAt: string;
 }
 
 export interface JobServiceInvocationView {
@@ -1773,6 +1806,59 @@ export async function createJobServiceGrant(serviceId: string, input: {
 
 export async function revokeJobServiceGrant(serviceId: string, grantId: string): Promise<{ ok: true; grant: JobServiceGrantView }> {
   return fetchJson(`/api/job-services/${encodeURIComponent(serviceId)}/grants/${encodeURIComponent(grantId)}/revoke`, {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+}
+
+export async function rotateJobServiceGrant(serviceId: string, grantId: string): Promise<{ ok: true; grant: JobServiceGrantView; bearerToken: string }> {
+  return fetchJson(`/api/job-services/${encodeURIComponent(serviceId)}/grants/${encodeURIComponent(grantId)}/rotate`, {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+}
+
+export async function getJobServiceCallerConfig(): Promise<{ ok: true; config: JobServiceCallerOriginConfigView | null; loopbackCallerOrigin: string | null }> {
+  return fetchJson('/api/job-services/caller-config');
+}
+
+export async function saveJobServiceCallerConfig(input: {
+  callerOrigin: string;
+  tlsVerified?: boolean;
+  renewalNote?: string;
+}): Promise<{ ok: true; config: JobServiceCallerOriginConfigView }> {
+  return fetchJson('/api/job-services/caller-config', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function listJobServiceInvitations(serviceId: string, page = 1, pageSize = 10): Promise<{
+  ok: true;
+  data: JobServiceInvitationView[];
+  total: number;
+  page: number;
+  pageSize: number;
+}> {
+  return fetchJson(`/api/job-services/${encodeURIComponent(serviceId)}/invitations?page=${page}&pageSize=${pageSize}`);
+}
+
+export async function createJobServiceInvitation(serviceId: string, input: {
+  callerId: string;
+  callerLabel?: string;
+  audience: string;
+  expiresAt: string;
+  maxInvocations: number;
+  actions: Array<'form' | 'mcp' | 'read' | 'compare'>;
+}): Promise<{ ok: true; invitation: JobServiceInvitationView; invitationCode: string }> {
+  return fetchJson(`/api/job-services/${encodeURIComponent(serviceId)}/invitations`, {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function revokeJobServiceInvitation(serviceId: string, invitationId: string): Promise<{ ok: true; invitation: JobServiceInvitationView }> {
+  return fetchJson(`/api/job-services/${encodeURIComponent(serviceId)}/invitations/${encodeURIComponent(invitationId)}/revoke`, {
     method: 'POST',
     body: JSON.stringify({}),
   });

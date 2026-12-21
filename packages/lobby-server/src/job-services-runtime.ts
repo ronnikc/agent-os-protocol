@@ -40,8 +40,11 @@ import {
   validateServiceInputAgainstContract,
   verifyServiceSubmission,
   type JobDefinitionContract,
+  type JobServiceAction,
   type JobServiceCallerGrant,
+  type JobServiceCallerOriginConfig,
   type JobServiceDecisionComparison,
+  type JobServiceInvitation,
   type JobServiceInvocationRecord,
   type JobServiceModelSpec,
   type JobServicePublicDescriptor,
@@ -354,6 +357,21 @@ export class JobServicesRuntime {
         event_kind TEXT NOT NULL,
         detail TEXT NOT NULL,
         created_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS job_service_invitations (
+        invitation_id TEXT PRIMARY KEY,
+        service_id TEXT NOT NULL,
+        tenant_id TEXT NOT NULL,
+        caller_id TEXT NOT NULL,
+        invite_code_sha256 TEXT UNIQUE NOT NULL,
+        status TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS job_service_caller_config (
+        config_key TEXT PRIMARY KEY,
+        payload TEXT NOT NULL,
+        updated_at TEXT NOT NULL
       );
     `);
   }
@@ -980,12 +998,362 @@ export class JobServicesRuntime {
     });
   }
 
+  configureCallerOrigin(params: {
+    ownerId: string;
+    callerOrigin: string;
+    tlsVerified?: boolean;
+    renewalNote?: string;
+  }): JobServiceCallerOriginConfig {
+    const raw = params.callerOrigin?.trim() ?? '';
+    let parsed: URL;
+    try {
+      parsed = new URL(raw);
+    } catch {
+      throw new JobServiceError('INVALID_CALLER_ORIGIN', 'callerOrigin must be a valid URL.', 400);
+    }
+    const isLoopback =
+      parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost' || parsed.hostname === '::1';
+    if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLoopback)) {
+      throw new JobServiceError(
+        'CALLER_ORIGIN_TLS_REQUIRED',
+        'Remote callerOrigin must use https:// (loopback http:// allowed for local testing only).',
+        400,
+      );
+    }
+    if (parsed.search || parsed.hash || parsed.username || parsed.password) {
+      throw new JobServiceError('INVALID_CALLER_ORIGIN', 'callerOrigin must not contain credentials, query, or hash.', 400);
+    }
+    const config: JobServiceCallerOriginConfig = {
+      callerOrigin: parsed.origin,
+      tlsVerified: parsed.protocol === 'https:' && params.tlsVerified === true,
+      healthPath: '/health',
+      ...(params.renewalNote?.trim() ? { renewalNote: redactSensitiveText(params.renewalNote.trim()).text.slice(0, 200) } : {}),
+      updatedBy: params.ownerId,
+      updatedAt: new Date().toISOString(),
+    };
+    this.db
+      .prepare(
+        `INSERT INTO job_service_caller_config (config_key, payload, updated_at)
+         VALUES ('default', ?, ?)
+         ON CONFLICT(config_key) DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at`,
+      )
+      .run(JSON.stringify(config), config.updatedAt);
+    return structuredClone(config);
+  }
+
+  getCallerOriginConfig(): JobServiceCallerOriginConfig | null {
+    const row = this.db
+      .prepare("SELECT payload FROM job_service_caller_config WHERE config_key = 'default'")
+      .get();
+    return row && typeof row.payload === 'string'
+      ? (JSON.parse(row.payload) as JobServiceCallerOriginConfig)
+      : null;
+  }
+
+  createInvitation(params: {
+    serviceId: string;
+    ownerId: string;
+    tenantId?: string;
+    callerId: string;
+    callerLabel?: string;
+    actions?: JobServiceAction[];
+    audience: string;
+    expiresAt: string;
+    maxInvocations: number;
+  }): { invitation: JobServiceInvitation; invitationCode: string } {
+    const svc = this.requireOwnerService(params.serviceId, params.ownerId);
+    const callerId = params.callerId?.trim() ?? '';
+    const audience = params.audience?.trim() ?? '';
+    const tenantId = params.tenantId?.trim() || svc.workspaceKey;
+    if (!callerId) {
+      throw new JobServiceError('INVALID_CALLER_ID', 'callerId is required.', 400);
+    }
+    if (!audience) {
+      throw new JobServiceError('INVALID_AUDIENCE', 'audience is required for scoped invitations.', 400);
+    }
+    const expMs = Date.parse(params.expiresAt);
+    if (!Number.isFinite(expMs) || expMs <= Date.now()) {
+      throw new JobServiceError('INVALID_EXPIRY', 'expiresAt must be a future ISO-8601 timestamp.', 400);
+    }
+    if (!Number.isInteger(params.maxInvocations) || params.maxInvocations < 1 || params.maxInvocations > 10_000) {
+      throw new JobServiceError('INVALID_QUOTA', 'maxInvocations must be an integer between 1 and 10000.', 400);
+    }
+    const validActions: JobServiceAction[] = ['form', 'mcp', 'read', 'compare'];
+    const actions = Array.isArray(params.actions) && params.actions.length > 0
+      ? [...new Set(params.actions.filter((a): a is JobServiceAction => validActions.includes(a)))]
+      : (['form', 'read'] as JobServiceAction[]);
+    if (actions.length === 0) {
+      throw new JobServiceError('INVALID_SCOPES', 'At least one valid action is required.', 400);
+    }
+    const invitationCode = `jsinv_code_${randomBytes(24).toString('base64url')}`;
+    const invitation: JobServiceInvitation = {
+      invitationId: `jsin_${randomUUID().slice(0, 12)}`,
+      serviceId: svc.serviceId,
+      tenantId,
+      callerId,
+      callerLabel: params.callerLabel?.trim() || callerId,
+      actions,
+      audience,
+      expiresAt: new Date(expMs).toISOString(),
+      maxInvocations: params.maxInvocations,
+      inviteCodeSha256: sha256Hex(invitationCode),
+      status: 'pending',
+      createdAt: new Date().toISOString(),
+    };
+    this.db
+      .prepare(
+        `INSERT INTO job_service_invitations (invitation_id, service_id, tenant_id, caller_id, invite_code_sha256, status, payload, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        invitation.invitationId,
+        invitation.serviceId,
+        invitation.tenantId,
+        invitation.callerId,
+        invitation.inviteCodeSha256,
+        invitation.status,
+        JSON.stringify(invitation),
+        invitation.createdAt,
+      );
+    this.recordAudit(svc.serviceId, params.ownerId, 'invitation_created', {
+      invitationId: invitation.invitationId,
+      callerId: invitation.callerId,
+      tenantId: invitation.tenantId,
+      audience: invitation.audience,
+      actions: invitation.actions,
+      expiresAt: invitation.expiresAt,
+      maxInvocations: invitation.maxInvocations,
+    });
+    return { invitation: structuredClone(invitation), invitationCode };
+  }
+
+  listInvitations(
+    serviceId: string,
+    ownerId: string,
+    page = 1,
+    pageSize = 20,
+  ): { data: JobServiceInvitation[]; total: number; page: number; pageSize: number } {
+    this.requireOwnerService(serviceId, ownerId);
+    const safePage = Math.max(1, Math.floor(page) || 1);
+    const safeSize = Math.min(100, Math.max(1, Math.floor(pageSize) || 20));
+    const totalRow = this.db
+      .prepare('SELECT COUNT(*) AS cnt FROM job_service_invitations WHERE service_id = ?')
+      .get(serviceId);
+    const total = Number(totalRow?.cnt ?? 0);
+    const rows = this.db
+      .prepare('SELECT payload FROM job_service_invitations WHERE service_id = ? ORDER BY created_at DESC LIMIT ? OFFSET ?')
+      .all(serviceId, safeSize, (safePage - 1) * safeSize);
+    const nowMs = Date.now();
+    const data = rows
+      .filter((r) => typeof r.payload === 'string')
+      .map((r) => {
+        const inv = JSON.parse(r.payload as string) as JobServiceInvitation;
+        if (inv.status === 'pending' && Date.parse(inv.expiresAt) <= nowMs) {
+          inv.status = 'expired';
+        }
+        return inv;
+      });
+    return { data, total, page: safePage, pageSize: safeSize };
+  }
+
+  revokeInvitation(serviceId: string, invitationId: string, ownerId: string): JobServiceInvitation {
+    return this.atomic(() => {
+      this.requireOwnerService(serviceId, ownerId);
+      const row = this.db
+        .prepare('SELECT payload FROM job_service_invitations WHERE service_id = ? AND invitation_id = ?')
+        .get(serviceId, invitationId);
+      if (!row || typeof row.payload !== 'string') {
+        throw new JobServiceError('INVITATION_NOT_FOUND', `Invitation "${invitationId}" not found.`, 404);
+      }
+      const inv = JSON.parse(row.payload) as JobServiceInvitation;
+      inv.status = 'revoked';
+      inv.revokedAt = new Date().toISOString();
+      this.db
+        .prepare('UPDATE job_service_invitations SET status = ?, payload = ? WHERE invitation_id = ?')
+        .run('revoked', JSON.stringify(inv), invitationId);
+      if (inv.exchangedGrantId) {
+        const gRow = this.db
+          .prepare('SELECT payload FROM job_service_grants WHERE service_id = ? AND grant_id = ?')
+          .get(serviceId, inv.exchangedGrantId);
+        if (gRow && typeof gRow.payload === 'string') {
+          const g = JSON.parse(gRow.payload) as JobServiceCallerGrant;
+          if (!g.revoked) {
+            g.revoked = true;
+            g.revokedAt = inv.revokedAt;
+            this.db
+              .prepare('UPDATE job_service_grants SET revoked = 1, revoked_at = ?, payload = ? WHERE grant_id = ?')
+              .run(g.revokedAt, JSON.stringify(g), g.grantId);
+          }
+        }
+      }
+      this.recordAudit(serviceId, ownerId, 'invitation_revoked', { invitationId, callerId: inv.callerId });
+      return structuredClone(inv);
+    });
+  }
+
+  exchangeInvitation(params: {
+    serviceId: string;
+    invitationCode: string;
+    callerId: string;
+    audience: string;
+  }): { grant: JobServiceCallerGrant; bearerToken: string } {
+    return this.atomic(() => {
+      const code = params.invitationCode?.trim() ?? '';
+      if (!code) {
+        throw new JobServiceError('INVITATION_CODE_REQUIRED', 'invitationCode is required in POST body.', 400);
+      }
+      const digest = sha256Hex(code);
+      const row = this.db
+        .prepare('SELECT payload FROM job_service_invitations WHERE service_id = ? AND invite_code_sha256 = ?')
+        .get(params.serviceId, digest);
+      if (!row || typeof row.payload !== 'string') {
+        throw new JobServiceError('INVITATION_INVALID', 'Invitation code is invalid.', 403);
+      }
+      const inv = JSON.parse(row.payload) as JobServiceInvitation;
+      const a = Buffer.from(inv.inviteCodeSha256, 'hex');
+      const b = Buffer.from(digest, 'hex');
+      if (a.length !== b.length || !timingSafeEqual(a, b)) {
+        throw new JobServiceError('INVITATION_INVALID', 'Invitation code is invalid.', 403);
+      }
+      if (inv.status !== 'pending') {
+        throw new JobServiceError('INVITATION_UNUSABLE', `Invitation is already ${inv.status}.`, 409);
+      }
+      if (Date.parse(inv.expiresAt) <= Date.now()) {
+        inv.status = 'expired';
+        this.db
+          .prepare('UPDATE job_service_invitations SET status = ?, payload = ? WHERE invitation_id = ?')
+          .run('expired', JSON.stringify(inv), inv.invitationId);
+        throw new JobServiceError('INVITATION_EXPIRED', 'Invitation has expired.', 403);
+      }
+      if (params.callerId?.trim() !== inv.callerId) {
+        throw new JobServiceError('INVITATION_CALLER_MISMATCH', 'Invitation callerId does not match.', 403);
+      }
+      if (params.audience?.trim() !== inv.audience) {
+        throw new JobServiceError('INVITATION_AUDIENCE_MISMATCH', 'Invitation audience does not match.', 403);
+      }
+      const scopes = inv.actions.filter((act): act is 'form' | 'mcp' => act === 'form' || act === 'mcp');
+      const bearerToken = `jsvt_${randomBytes(24).toString('base64url')}`;
+      const grant: JobServiceCallerGrant = {
+        grantId: `jsgr_${randomUUID().slice(0, 12)}`,
+        serviceId: inv.serviceId,
+        tenantId: inv.tenantId,
+        callerId: inv.callerId,
+        callerLabel: inv.callerLabel,
+        tokenSha256: sha256Hex(bearerToken),
+        scopes: scopes.length > 0 ? scopes : ['form'],
+        actions: [...inv.actions],
+        audience: inv.audience,
+        expiresAt: inv.expiresAt,
+        maxInvocations: inv.maxInvocations,
+        invocationsUsed: 0,
+        revoked: false,
+        createdAt: new Date().toISOString(),
+      };
+      this.db
+        .prepare(
+          `INSERT INTO job_service_grants (grant_id, service_id, caller_id, token_sha256, revoked, payload, created_at)
+           VALUES (?, ?, ?, ?, 0, ?, ?)`,
+        )
+        .run(grant.grantId, grant.serviceId, grant.callerId, grant.tokenSha256, JSON.stringify(grant), grant.createdAt);
+      inv.status = 'exchanged';
+      inv.exchangedGrantId = grant.grantId;
+      inv.exchangedAt = grant.createdAt;
+      this.db
+        .prepare('UPDATE job_service_invitations SET status = ?, payload = ? WHERE invitation_id = ?')
+        .run('exchanged', JSON.stringify(inv), inv.invitationId);
+      this.recordAudit(inv.serviceId, inv.callerId, 'invitation_exchanged', {
+        invitationId: inv.invitationId,
+        grantId: grant.grantId,
+        audience: inv.audience,
+      });
+      return { grant: structuredClone(grant), bearerToken };
+    });
+  }
+
+  rotateCallerGrant(serviceId: string, grantId: string, ownerId: string): {
+    revokedGrant: JobServiceCallerGrant;
+    grant: JobServiceCallerGrant;
+    bearerToken: string;
+  } {
+    return this.atomic(() => {
+      this.requireOwnerService(serviceId, ownerId);
+      const row = this.db
+        .prepare('SELECT payload FROM job_service_grants WHERE service_id = ? AND grant_id = ?')
+        .get(serviceId, grantId);
+      if (!row || typeof row.payload !== 'string') {
+        throw new JobServiceError('GRANT_NOT_FOUND', `Grant "${grantId}" not found.`, 404);
+      }
+      const oldGrant = JSON.parse(row.payload) as JobServiceCallerGrant;
+      if (oldGrant.revoked) {
+        throw new JobServiceError('GRANT_ALREADY_REVOKED', 'Cannot rotate an already revoked grant.', 409);
+      }
+      const now = new Date().toISOString();
+      oldGrant.revoked = true;
+      oldGrant.revokedAt = now;
+      this.db
+        .prepare('UPDATE job_service_grants SET revoked = 1, revoked_at = ?, payload = ? WHERE grant_id = ?')
+        .run(now, JSON.stringify(oldGrant), grantId);
+      const bearerToken = `jsvt_${randomBytes(24).toString('base64url')}`;
+      const nextGrant: JobServiceCallerGrant = {
+        grantId: `jsgr_${randomUUID().slice(0, 12)}`,
+        serviceId: oldGrant.serviceId,
+        ...(oldGrant.tenantId ? { tenantId: oldGrant.tenantId } : {}),
+        callerId: oldGrant.callerId,
+        callerLabel: oldGrant.callerLabel,
+        tokenSha256: sha256Hex(bearerToken),
+        scopes: [...oldGrant.scopes],
+        ...(oldGrant.actions ? { actions: [...oldGrant.actions] } : {}),
+        ...(oldGrant.audience ? { audience: oldGrant.audience } : {}),
+        ...(oldGrant.expiresAt ? { expiresAt: oldGrant.expiresAt } : {}),
+        ...(typeof oldGrant.maxInvocations === 'number' ? { maxInvocations: oldGrant.maxInvocations } : {}),
+        invocationsUsed: oldGrant.invocationsUsed ?? 0,
+        rotatedFromGrantId: oldGrant.grantId,
+        revoked: false,
+        createdAt: now,
+      };
+      this.db
+        .prepare(
+          `INSERT INTO job_service_grants (grant_id, service_id, caller_id, token_sha256, revoked, payload, created_at)
+           VALUES (?, ?, ?, ?, 0, ?, ?)`,
+        )
+        .run(nextGrant.grantId, nextGrant.serviceId, nextGrant.callerId, nextGrant.tokenSha256, JSON.stringify(nextGrant), now);
+      this.recordAudit(serviceId, ownerId, 'caller_grant_rotated', {
+        revokedGrantId: oldGrant.grantId,
+        newGrantId: nextGrant.grantId,
+        callerId: oldGrant.callerId,
+      });
+      return {
+        revokedGrant: structuredClone(oldGrant),
+        grant: structuredClone(nextGrant),
+        bearerToken,
+      };
+    });
+  }
+
+  getInvocation(serviceId: string, invocationId: string, callerId?: string): JobServiceInvocationRecord | undefined {
+    const row = callerId
+      ? this.db
+          .prepare('SELECT payload FROM job_service_invocations WHERE service_id = ? AND invocation_id = ? AND caller_id = ?')
+          .get(serviceId, invocationId, callerId)
+      : this.db
+          .prepare('SELECT payload FROM job_service_invocations WHERE service_id = ? AND invocation_id = ? AND channel != ?')
+          .get(serviceId, invocationId, 'probe');
+    return row && typeof row.payload === 'string'
+      ? (JSON.parse(row.payload) as JobServiceInvocationRecord)
+      : undefined;
+  }
+
   grantCallerAccess(params: {
     serviceId: string;
     ownerId: string;
+    tenantId?: string;
     callerId: string;
     callerLabel?: string;
     scopes?: Array<'form' | 'mcp'>;
+    actions?: JobServiceAction[];
+    audience?: string;
+    expiresAt?: string;
+    maxInvocations?: number;
   }): { grant: JobServiceCallerGrant; bearerToken: string } {
     const svc = this.requireOwnerService(params.serviceId, params.ownerId);
     if (!params.callerId?.trim()) {
@@ -998,14 +1366,31 @@ export class JobServicesRuntime {
     if (scopes.length === 0) {
       throw new JobServiceError('INVALID_SCOPES', 'At least one scope ("form" or "mcp") is required.', 400);
     }
+    if (params.expiresAt !== undefined) {
+      const expMs = Date.parse(params.expiresAt);
+      if (!Number.isFinite(expMs) || expMs <= Date.now()) {
+        throw new JobServiceError('INVALID_EXPIRY', 'expiresAt must be a future ISO-8601 timestamp.', 400);
+      }
+    }
+    if (
+      params.maxInvocations !== undefined &&
+      (!Number.isInteger(params.maxInvocations) || params.maxInvocations < 1 || params.maxInvocations > 10_000)
+    ) {
+      throw new JobServiceError('INVALID_QUOTA', 'maxInvocations must be an integer between 1 and 10000.', 400);
+    }
     const bearerToken = `jsvt_${randomBytes(24).toString('base64url')}`;
     const grant: JobServiceCallerGrant = {
       grantId: `jsgr_${randomUUID().slice(0, 12)}`,
       serviceId: svc.serviceId,
+      ...(params.tenantId?.trim() ? { tenantId: params.tenantId.trim() } : {}),
       callerId: params.callerId.trim(),
       callerLabel: params.callerLabel?.trim() || params.callerId.trim(),
       tokenSha256: sha256Hex(bearerToken),
       scopes,
+      ...(Array.isArray(params.actions) && params.actions.length > 0 ? { actions: [...new Set(params.actions)] } : {}),
+      ...(params.audience?.trim() ? { audience: params.audience.trim() } : {}),
+      ...(params.expiresAt ? { expiresAt: new Date(Date.parse(params.expiresAt)).toISOString() } : {}),
+      ...(params.maxInvocations !== undefined ? { maxInvocations: params.maxInvocations, invocationsUsed: 0 } : {}),
       revoked: false,
       createdAt: new Date().toISOString(),
     };
@@ -1043,7 +1428,8 @@ export class JobServicesRuntime {
 
   authenticateCallerToken(
     bearerToken: string,
-    requiredScope?: 'form' | 'mcp',
+    requiredAction?: JobServiceAction,
+    audience?: string,
   ): { grant: JobServiceCallerGrant; service: JobServiceRecord } | null {
     const token = bearerToken.trim();
     if (!token) return null;
@@ -1057,7 +1443,15 @@ export class JobServicesRuntime {
     const b = Buffer.from(digest, 'hex');
     if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
     if (grant.revoked || row.revoked === 1) return null;
-    if (requiredScope && !grant.scopes.includes(requiredScope)) return null;
+    if (grant.expiresAt && Date.parse(grant.expiresAt) <= Date.now()) return null;
+    if (grant.audience && grant.audience !== (audience?.trim() ?? '')) return null;
+    if (requiredAction) {
+      if (grant.actions && grant.actions.length > 0) {
+        if (!grant.actions.includes(requiredAction)) return null;
+      } else if (requiredAction === 'form' || requiredAction === 'mcp') {
+        if (!grant.scopes.includes(requiredAction)) return null;
+      }
+    }
     const service = this.getService(grant.serviceId);
     if (!service) return null;
     return { grant, service };
@@ -1075,12 +1469,24 @@ export class JobServicesRuntime {
     return Number(row?.total ?? 0);
   }
 
-  private isCallerGrantActive(serviceId: string, callerId: string, channel: 'form' | 'mcp', grantId?: string): boolean {
+  private isCallerGrantActive(
+    serviceId: string,
+    callerId: string,
+    channel: 'form' | 'mcp',
+    grantId?: string,
+    audience?: string,
+  ): boolean {
     if (!grantId) return false;
     const row = this.db.prepare(
       'SELECT payload FROM job_service_grants WHERE service_id=? AND grant_id=? AND caller_id=? AND revoked=0',
     ).get(serviceId, grantId, callerId);
-    return typeof row?.payload === 'string' && (JSON.parse(row.payload) as JobServiceCallerGrant).scopes.includes(channel);
+    if (typeof row?.payload !== 'string') return false;
+    const grant = JSON.parse(row.payload) as JobServiceCallerGrant;
+    if (grant.revoked) return false;
+    if (grant.expiresAt && Date.parse(grant.expiresAt) <= Date.now()) return false;
+    if (grant.audience && grant.audience !== (audience?.trim() ?? '')) return false;
+    if (grant.actions && grant.actions.length > 0) return grant.actions.includes(channel);
+    return grant.scopes.includes(channel);
   }
 
   /**
@@ -1093,6 +1499,7 @@ export class JobServicesRuntime {
     serviceId: string;
     callerId: string;
     grantId?: string;
+    audience?: string;
     channel: 'form' | 'mcp';
     idempotencyKey: string;
     input: unknown;
@@ -1105,8 +1512,8 @@ export class JobServicesRuntime {
     const claim = this.atomic(() => {
       const svc = this.requireService(params.serviceId);
 
-      // Live access check (uninvited or revoked callers are always rejected before reading/executing).
-      if (!this.isCallerGrantActive(svc.serviceId, params.callerId, params.channel, params.grantId)) {
+      // Live access check (uninvited, expired, wrong-audience, or revoked callers are always rejected before reading/executing).
+      if (!this.isCallerGrantActive(svc.serviceId, params.callerId, params.channel, params.grantId, params.audience)) {
         throw new JobServiceError(
           'SERVICE_ACCESS_REVOKED',
           'Caller is not authorized or grant has been revoked.',
@@ -1142,6 +1549,26 @@ export class JobServicesRuntime {
       }
       if (!svc.sharingEnabled || !svc.activeRevisionId) {
         throw new JobServiceError('SERVICE_NOT_ACTIVE', 'Service has no promoted active revision.', 409);
+      }
+
+      // Bounded per-grant invocation quota (checked only for new dispatches; replays recover existing outcome).
+      if (params.grantId) {
+        const gRow = this.db
+          .prepare('SELECT payload FROM job_service_grants WHERE service_id = ? AND grant_id = ?')
+          .get(svc.serviceId, params.grantId);
+        if (typeof gRow?.payload === 'string') {
+          const g = JSON.parse(gRow.payload) as JobServiceCallerGrant;
+          if (typeof g.maxInvocations === 'number') {
+            const used = g.invocationsUsed ?? 0;
+            if (used >= g.maxInvocations) {
+              throw new JobServiceError('SERVICE_QUOTA_EXCEEDED', 'Caller grant invocation quota reached.', 429);
+            }
+            g.invocationsUsed = used + 1;
+            this.db
+              .prepare('UPDATE job_service_grants SET payload = ? WHERE grant_id = ?')
+              .run(JSON.stringify(g), g.grantId);
+          }
+        }
       }
 
       const rev = this.requireRevision(svc.serviceId, svc.activeRevisionId);
@@ -1212,7 +1639,7 @@ export class JobServicesRuntime {
       }
       // Re-check live revocation/pause before committing the result.
       const latestSvc = this.requireService(svc.serviceId);
-      if (latestSvc.paused || !this.isCallerGrantActive(svc.serviceId, params.callerId, params.channel, params.grantId)) {
+      if (latestSvc.paused || !this.isCallerGrantActive(svc.serviceId, params.callerId, params.channel, params.grantId, params.audience)) {
         inv.status = 'failed';
         inv.failureCode = latestSvc.paused ? 'SERVICE_PAUSED' : 'SERVICE_ACCESS_REVOKED';
         inv.failureReason = latestSvc.paused

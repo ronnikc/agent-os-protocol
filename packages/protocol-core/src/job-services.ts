@@ -175,16 +175,52 @@ export interface JobServiceRecord {
   updatedAt: string;
 }
 
+export type JobServiceAction = 'form' | 'mcp' | 'read' | 'compare';
+
 export interface JobServiceCallerGrant {
   grantId: string;
   serviceId: string;
+  tenantId?: string;
   callerId: string;
   callerLabel: string;
   tokenSha256: string;
   scopes: Array<'form' | 'mcp'>;
+  actions?: JobServiceAction[];
+  audience?: string;
+  expiresAt?: string;
+  maxInvocations?: number;
+  invocationsUsed?: number;
+  rotatedFromGrantId?: string;
   revoked: boolean;
   createdAt: string;
   revokedAt?: string;
+}
+
+export interface JobServiceInvitation {
+  invitationId: string;
+  serviceId: string;
+  tenantId: string;
+  callerId: string;
+  callerLabel: string;
+  actions: JobServiceAction[];
+  audience: string;
+  expiresAt: string;
+  maxInvocations: number;
+  inviteCodeSha256: string;
+  status: 'pending' | 'exchanged' | 'revoked' | 'expired';
+  exchangedGrantId?: string;
+  createdAt: string;
+  exchangedAt?: string;
+  revokedAt?: string;
+}
+
+export interface JobServiceCallerOriginConfig {
+  callerOrigin: string;
+  tlsVerified: boolean;
+  healthPath: string;
+  renewalNote?: string;
+  updatedBy: string;
+  updatedAt: string;
 }
 
 export type JobServiceInvocationStatus =

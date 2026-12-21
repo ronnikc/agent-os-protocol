@@ -6071,6 +6071,20 @@ const callerServer = createServer(async (req, res) => {
     }
     const url = new URL(req.url ?? '/', callerOrigin);
     const path = url.pathname;
+    for (const k of url.searchParams.keys()) {
+      if (['token', 'grant', 'bearer', 'invitationcode', 'code', 'access_token'].includes(k.toLowerCase())) {
+        return json({ ok: false, code: 'TOKEN_QUERY_FORBIDDEN', error: 'Never pass tokens in URL query strings.' }, 403);
+      }
+    }
+    if (path === '/health' && req.method === 'GET') {
+      const cfg = jobServicesRuntime.getCallerOriginConfig();
+      return json({
+        ok: true,
+        service: 'job-services-caller',
+        callerOrigin: cfg?.callerOrigin ?? callerOrigin,
+        tlsVerified: cfg?.tlsVerified ?? false,
+      }, 200);
+    }
     if (path === '/' && req.method === 'GET') {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8',
         'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'" });
@@ -6149,11 +6163,26 @@ const callerServer = createServer(async (req, res) => {
       `);
       return;
     }
-    const callerPath = req.method === 'GET' ? /^\/api\/v1\/job-services\/jsvc_[\w-]+$/ :
-      /^\/api\/v1\/job-services\/jsvc_[\w-]+\/invoke$/;
-    if (path !== '/mcp/job-services' && !callerPath.test(path)) return json({ error: 'Unknown caller route.' }, 404);
+    const isExchange = req.method === 'POST' && /^\/api\/v1\/job-services\/jsvc_[\w-]+\/invitations\/exchange$/.test(path);
+    const isCallerGet = req.method === 'GET' && /^\/api\/v1\/job-services\/jsvc_[\w-]+(?:\/invocations(?:\/jsinv_[\w-]+)?|\/comparisons)?$/.test(path);
+    const isCallerInvoke = req.method === 'POST' && /^\/api\/v1\/job-services\/jsvc_[\w-]+\/(?:invoke|comparisons)$/.test(path);
+    if (path !== '/mcp/job-services' && !isExchange && !isCallerGet && !isCallerInvoke) {
+      return json({ error: 'Unknown caller route.' }, 404);
+    }
+    if (isExchange) {
+      const svcIdMatch = /^\/api\/v1\/job-services\/(jsvc_[\w-]+)\/invitations\/exchange$/.exec(path);
+      const targetSvc = svcIdMatch ? jobServicesRuntime.getService(svcIdMatch[1]) : undefined;
+      if (!targetSvc || targetSvc.workspaceKey !== normalizeTrialWorkspaceKey(activeWorkspaceDir)) {
+        return json({ error: 'No active invitation for this workspace.', code: 'SERVICE_ACCESS_REVOKED' }, 403);
+      }
+      await handleJobServicesRoutes({ req, res, path, url, json, runtime: jobServicesRuntime,
+        readBody: parseBody, resolveOwnerId: () => null });
+      return;
+    }
     const token = /^Bearer\s+(.+)$/i.exec(req.headers.authorization ?? '')?.[1] ?? '';
-    const auth = jobServicesRuntime.authenticateCallerToken(token, path === '/mcp/job-services' ? 'mcp' : 'form');
+    const audience = typeof req.headers['x-agent-os-audience'] === 'string' ? req.headers['x-agent-os-audience'].trim() : '';
+    const requiredAction = path === '/mcp/job-services' ? 'mcp' : req.method === 'GET' ? 'read' : path.endsWith('/comparisons') ? 'compare' : 'form';
+    const auth = jobServicesRuntime.authenticateCallerToken(token, requiredAction, audience);
     if (!auth || auth.service.workspaceKey !== normalizeTrialWorkspaceKey(activeWorkspaceDir)) {
       return json({ error: 'No active grant.', code: 'SERVICE_ACCESS_REVOKED' }, 403);
     }
