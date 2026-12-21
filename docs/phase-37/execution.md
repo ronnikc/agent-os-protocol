@@ -21,15 +21,28 @@
 
 > Prepare v5.7.0 only. Read Sprint 37.5.0 and the 7A checks above on current main. Check existing PRs, tags and published releases first. Verify the two review fixes and every enabled control. If a release blocker appears, stop the cut and return the exact reproduction and affected build. Otherwise prepare the release PR, verify its exact head and merged tree and follow the approved release procedure. Confirm the published version, asset and registry inventory, deployment, install and rollback evidence. Report the release URL, commit and checks. Stop before v5.8.0.
 
-The earlier planning labels 7B–7H identify unfinished installed and learning work. They move into 5.8.0 with 8A–8G. They carry no implication that a Windows training cycle has passed in 5.7.0. Start booking the hardware at 37.6.0. Use measured learning gains on ordinary tasks with services off as a first-class release criterion. A second user-defined specialist must also work privately.
+The earlier planning labels 7B–7H identify unfinished installed and learning work. They move into 5.8.0 with 8A–8G. They carry no implication that a Windows training cycle has passed in 5.7.0. Arrange an engineering Windows test host at 37.6.0. Follow the [owner installation schedule](#owner-installation-after-publication) for the Radeon 8060S machine. Use measured learning gains on ordinary tasks with services off as a first-class release criterion. A second user-defined specialist must also work privately.
 
 ## How to execute the next releases
 
 1. Choose the single authorized release below. Each row links to its complete sprint contract. Work top to bottom. Split work into focused PRs as needed and keep changes to shared contracts compatible until their consumers migrate. Never treat an existing green test as proof of a new user journey.
 2. Read the linked modules and existing checks. First reproduce the missing behavior on the unchanged base. Add regression coverage and retain the original negative cases. Record observed results against all four numbered criteria for each sprint.
-3. Submit the release's implementation for independent review before a version bump. Pause if a required observation depends on an unavailable device, consent or deployment. The reviewer tests the combined tree, fixes confirmed defects on separate branches and follows them through CI and merge.
+3. Submit the release's implementation for independent review before a version bump. Pause a release if a required engineering observation depends on an unavailable device, consent or deployment. Distinguish these observations from the separate owner installation after publication. The reviewer tests the combined tree, fixes confirmed defects on separate branches and follows them through CI and merge.
 4. After a release decision, the release operator owns versioning and publication. Verify post-publication results before beginning the next release. Do not roll unresolved requirements into a later version without an explicit scope decision.
 
+
+## Owner installation after publication
+
+**Decision recorded 21 December 2026.** The owner will install the published **v6.0.0** Windows build on the AMD Ryzen AI Max+ machine with Radeon 8060S and 64 GB RAM. Do not schedule that machine for a preview, a release candidate or a 5.x installation. This owner run is a follow-up after publication and cannot block merging fixes, cutting or publishing any of the three releases.
+
+| When | Who and where | Required record |
+|---|---|---|
+| Before 5.8.0 | Engineering on available supported Windows hardware | W01–W13, controller measurements and the 5.8.0 sprint evidence. Record the actual hardware and any unverified combinations. |
+| Before 5.9.0 | Engineering and an independent caller on separate devices | W14 and the commercial and recovery tests. |
+| Before 6.0.0 | Independent reviewers on clean and upgrade test profiles | W15, integrated checks and distribution rehearsal. Keep the owner's machine clean for the published installer. |
+| After 6.0.0 is published and the Windows asset is verified | Owner on the 64 GB Radeon 8060S machine | [First installation and feedback](windows-learning-acceptance.md#owner-check-after-600-publication). Record the actual setup, results and any follow-up defects. |
+
+Only the owner's installation is deferred. A measurement on another host qualifies only the observed configuration. Keep unmeasured Radeon paths explicitly unverified. Review code, security and privacy issues before merging a fix. Passing CI with only tests outstanding can support a fix merge. Neon still waits for the separate release decision before versioning or publishing.
 
 ## v5.8.0
 
@@ -46,7 +59,7 @@ The earlier planning labels 7B–7H identify unfinished installed and learning w
 | 9 | [37.6.8](sprint-37.6.8.md) | Team review, private recall and learning rights (8F) | Team feedback |
 | 10 | [37.6.9](sprint-37.6.9.md) | Hardware qualification and independently scored rewards (8G) | Device evidence |
 | 11 | [37.6.10](sprint-37.6.10.md) | Workbench publication, gateway and companion (7F) | Desktop recovery |
-| 12 | [37.6.11](sprint-37.6.11.md) | Controller reliability and installed release evidence (7G+7H) | Windows release gate |
+| 12 | [37.6.11](sprint-37.6.11.md) | Controller reliability and installed release evidence (7G+7H) | Engineering Windows checks |
 
 ## v5.9.0
 

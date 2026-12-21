@@ -5,7 +5,7 @@
 
 **Agent OS Protocol • Installed acceptance for 5.8.0 through 6.0.0 • 20 December 2026**
 
-**The target laptop has not yet been tested.** This is the operator and engineering test to run on the installed build. It distinguishes shipped building blocks from the experience the team must demonstrate. It is intentionally possible for this test to fail. A generated notebook, a completed training run or a green test suite alone cannot pass it.
+**Updated 21 December 2026.** Engineering uses separate equipment for the release checks below. The owner will first install on the AMD Ryzen AI Max+ / Radeon 8060S Windows machine with 64 GB RAM **after v6.0.0 is published**. The [owner check](#owner-check-after-600-publication) is outside all pre-release gates. A notebook, a training run or green CI alone cannot prove an installed workflow.
 
 ## The two required outcomes
 
@@ -25,7 +25,7 @@ The product should show separate controls for personal memory, skill proposals, 
 
 ## What exists at the review baseline
 
-The following code links pin the original review snapshot at `13be668`. Use the current [sprint sequence](execution.md) for implementation. W01–W13 belong to v5.8.0, W14 to v5.9.0 and W15 to v6.0.0.
+The following code links pin the original review snapshot at `13be668`. Use the current [sprint sequence](execution.md) for implementation. Engineering owns W01–W13 for v5.8.0, W14 for v5.9.0 and W15 for v6.0.0. Use the actual test host and preserve per-device evidence.
 
 - [The desktop shell](https://github.com/ronnikc/agent-os-protocol/blob/13be668850a89109e44326626fd295489009a2c7/apps/desktop/README.md) packages the local Panel. [Forge Studio](https://github.com/ronnikc/agent-os-protocol/blob/13be668850a89109e44326626fd295489009a2c7/apps/workbench-ui/src/views/ForgeStudio.tsx) contains hardware, capture, datasets, notebooks, tuning, qualification and training controls. Test actual visibility and usability in an installed application.
 - [The self-learning engine](https://github.com/ronnikc/agent-os-protocol/blob/13be668850a89109e44326626fd295489009a2c7/packages/memory/src/self-learning-engine.ts) records outcomes, skill proposals and evaluation cases. [Loop capture](https://github.com/ronnikc/agent-os-protocol/blob/13be668850a89109e44326626fd295489009a2c7/agent-os/scripts/forge-loop-capture.ts) and [capture hooks](https://github.com/ronnikc/agent-os-protocol/blob/13be668850a89109e44326626fd295489009a2c7/agent-os/scripts/forge-capture-hooks.ts) can contribute events. [The queue](https://github.com/ronnikc/agent-os-protocol/blob/13be668850a89109e44326626fd295489009a2c7/packages/forge/src/background-capture.ts) recognizes verified diffs, resolved retries, corrected sandbox work, memory updates, approved skills and verified tasks. Event collection alone does not update model weights.
@@ -35,7 +35,7 @@ The following code links pin the original review snapshot at `13be668`. Use the 
 
 ## Test preparation
 
-Use a clean Windows user profile, a supported laptop and the exact installer asset. Record OS build, CPU, physical RAM, GPU name, dedicated and shared memory, free disk space, drivers, runtime versions, installer digest and commit. The Ryzen 5 5600H Take Over benchmark and the plan's 64 GB Radeon 8060S reference machine are different evidence targets. Detect the actual device. Do not infer a GPU from an earlier benchmark.
+For pre-release engineering runs, use a clean Windows user profile on an independent supported host and the exact candidate installer. Record OS build, CPU, physical RAM, GPU name, dedicated and shared memory, free disk space, drivers, runtime versions, installer digest and commit. The historical Ryzen 5 5600H Take Over results and the owner’s 64 GB Radeon 8060S observations belong to separate records. Detect the actual device. Do not infer a GPU from an earlier benchmark.
 
 Use a repository the owner is entitled to train on. Make a disposable local copy at a recorded commit. Add a decoy file excluded by the ignore rules and a harmless synthetic marker that must never reach an export. Select a small, licensed base model with known tokenizer, template and adapter compatibility. Record actual file digests. Downloading weights and running a hosted notebook are separate decisions. For private work use an offline model and a private local training environment. No publication, paid provider or payment is needed for this test.
 
@@ -54,7 +54,7 @@ These sample sizes are entry criteria. They do not establish general model quali
 
 ## Run the test from Desktop
 
-| ID | Required operator experience | Pass evidence | First gate |
+| ID | Required operator experience | Pass evidence | Engineering gate |
 |---|---|---|---|
 | W01 | Install on a clean profile, open the app, pair locally and choose the repository. Reopen offline. | Installer version, sidecar health, local assets, usable terminal or accurate capability explanation, no dependence on a source checkout of Agent OS. | 5.8 |
 | W02 | Choose a local model, see the memory plan, start it and run a real prompt. Restart Desktop and reconnect. | Actual backend, artifact, address ownership, loaded model, context, memory peak, tokens/s, first-token time and a recorded local-only response. Stop and restart cleanly. | 5.8 |
@@ -114,4 +114,11 @@ Record candidate commit and installer digest, Windows version and hardware, mode
 
 **Responsibilities**
 
-The implementation team implements the workflow and provides reproducible fixtures. An independent reviewer replays the candidate and compares artifacts. The owner accepts the Windows experience on a clean laptop without engineering assistance. If a step requires a workaround, record it as a product defect against that step.
+The implementation team implements the workflow and provides reproducible fixtures. An independent reviewer replays the candidate and compares artifacts. The reviewer records the pre-release results on the engineering host. If a step requires a workaround, record it as a product defect against that step.
+
+## Owner check after 6.0.0 publication
+
+1. Once Neon has published v6.0.0 and verified the public Windows installer, record the asset URL, checksum, version and release commit. Start on a clean profile on the owner's AMD Ryzen AI Max+ / Radeon 8060S Windows machine with 64 GB RAM. No earlier Agent OS installation is required on this machine.
+2. Open Workbench, pair locally and select a disposable project. Record Windows, driver and runtime versions and the detected memory budget. Agent OS supplies the application and agent definitions. Users select a provider or their own compatible model. A catalog entry is an optional external download, with a separate choice to download and accept its terms.
+3. Follow the relevant W01–W13 checks with permitted data. Record local inference, optional training, cancellation and recovery separately. Use the owner's own task, local agent ID and approved model generation to test a private service. Treat the four reference jobs as examples. Try W14 with an authorized second device if available. Keep W15 upgrade testing on separate engineering profiles.
+4. Repeat the Windows controller measurements where practical. Mark anything untested explicitly. Record configuration-specific results and reproducible problems for follow-up. Keep private data local. Do not backdate these observations to an earlier release, certify an untested backend or infer authorization to export data or spend funds.

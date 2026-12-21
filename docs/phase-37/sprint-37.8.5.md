@@ -52,7 +52,7 @@ Test WCAG 2.1 AA keyboard navigation, visible focus and announced results. For p
 1. Require a passing result or an explicit owner-approved scope decision on every original criterion. A mandatory safety, privacy or accounting failure blocks release regardless of an aggregate score.
 2. Check the full workspace, scripts, installed UI, catalog, platform checks, dependency audits and post-merge verification. No unresolved release-blocking issue, unexplained skip, stale head or unsupported public claim may remain.
 3. Repeat the local-only, team, two-device and governed delivery paths with independent witnesses. Demonstrate refusal, interruption, recovery and rollback. Keep private evidence out of public logs.
-4. Issue a decision naming the exact commit and tree, release scope, supporting records, known limitations and rollback owner. After authorization and publication, verify all channels before marking the announcement ready.
+4. Issue a decision naming the exact commit and tree, release scope, supporting records, known limitations and rollback owner. After authorization and publication, verify all channels before marking the announcement ready. Provide the verified Windows installer and its checksum for the [owner check](windows-learning-acceptance.md#owner-check-after-600-publication). Record that check as post-publication feedback outside the release decision.
 
 ## Verification
 

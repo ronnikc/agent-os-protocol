@@ -7,7 +7,7 @@
 
 **Target Release:** v5.8.0
 
-**Status:** Implemented (PR pending CI / independent review; physical Windows laptop W13 evidence remains hardware-gated)
+**Status** · Implementation under independent review. W13 evidence belongs to engineering on separate hardware. [Owner installation follows 6.0.0 publication](execution.md#owner-installation-after-publication).
 
 **Created:** 2026-12-20
 

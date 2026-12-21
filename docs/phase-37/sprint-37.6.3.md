@@ -7,7 +7,7 @@
 
 **Target Release:** v5.8.0
 
-**Status:** Implemented (PR pending CI / independent review; physical Windows laptop W10–W11 evidence remains hardware-gated)
+**Status** · Implementation under independent review. W10–W11 evidence belongs to engineering on separate hardware. [Owner installation follows 6.0.0 publication](execution.md#owner-installation-after-publication).
 
 **Created:** 2026-12-20
 
