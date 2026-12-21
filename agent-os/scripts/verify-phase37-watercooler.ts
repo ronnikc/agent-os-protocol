@@ -144,6 +144,7 @@ function api(port: number, method: string, path: string, body?: unknown, headers
         port,
         method,
         path,
+        agent: false,
         headers: {
           ...(payload !== undefined ? { 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(payload)) } : {}),
           ...headers,

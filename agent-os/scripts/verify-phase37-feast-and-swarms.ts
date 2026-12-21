@@ -36,6 +36,7 @@ import { createServer as createNetServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { auditAgentRoster } from '@agent-os-protocol/protocol-core';
+import { assertIndependentDistillationReviewer } from '@agent-os/forge';
 import {
   FEAST_HOSTED_DENIED_CODE,
   FEAST_LOOPBACK_REQUIRED_CODE,
@@ -960,6 +961,16 @@ async function main(): Promise<void> {
         windowsHide: true,
       });
       assert.ok(syncOut.includes('0 drift'), `Catalog drift detected: ${syncOut}`);
+    });
+
+    await check('37.6.8-2: participants cannot approve their own claimed success; independent reviewer allowed', () => {
+      assert.throws(
+        () => assertIndependentDistillationReviewer({ participantId: 'Node-Alpha', reviewerId: ' node-alpha ' }),
+        /cannot approve its own claimed success/,
+      );
+      assert.doesNotThrow(() =>
+        assertIndependentDistillationReviewer({ participantId: 'Node-Alpha', reviewerId: 'Reviewer-Beta' }),
+      );
     });
   } finally {
     if (panel) await stopPanel(panel);
