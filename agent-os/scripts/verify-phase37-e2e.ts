@@ -101,42 +101,61 @@ async function main(): Promise<void> {
   const tmp = mkdtempSync(join(tmpdir(), 'aos-p37-e2e-'));
 
   try {
-    await check('1. Workbench accessibility hooks and browse-only Labor Market requests', async () => {
+    await check('1. Workbench accessibility hooks and server-backed Labor Market actions (37.7.4)', async () => {
       const appTsx = readFileSync(join(REPO_ROOT, 'apps', 'workbench-ui', 'src', 'App.tsx'), 'utf8');
       const lmTsx = readFileSync(join(REPO_ROOT, 'apps', 'workbench-ui', 'src', 'views', 'LaborMarket.tsx'), 'utf8');
       for (const marker of ['JobTrials', 'JobServiceConsole', 'LaborMarket', 'ForgeStudio', 'LiveViewport', 'SwarmFeast']) {
         assert.ok(appTsx.includes(marker), `App.tsx missing ${marker}`);
       }
       assert.ok(lmTsx.includes('aria-live="polite"'), 'LaborMarket.tsx missing aria-live status region');
-      // This release supports inspection only. A modal or a loading guard alone
-      // cannot establish that the submitted terms or measurements are genuine.
-      assert.match(lmTsx, /Browse only/);
-      assert.doesNotMatch(lmTsx, /<form|<input|<select|<textarea|role="dialog"|decisionReceipt|gen_local_latest|gen_rocm_sft_v1|evidenceBundleSha256/);
+      assert.match(lmTsx, /Simulation mode · Live payments disabled/);
       assert.match(lmTsx, /disabled=\{loading\}/);
+      assert.match(lmTsx, /disabled=\{saving/);
+      assert.match(lmTsx, /describeApiError/);
+      assert.match(lmTsx, /ALL_ZERO_SHA256_RE/);
       assert.match(lmTsx, /pendingDisposition/);
       assert.match(lmTsx, /autoRetryPaused/);
+      assert.match(lmTsx, /role="alert"/);
+      assert.doesNotMatch(lmTsx, /gen_local_latest|gen_rocm_sft_v1/);
+      assert.doesNotMatch(lmTsx, /fetch\(|fetchJson/);
       const api = await import(pathToFileURL(join(REPO_ROOT, 'apps', 'workbench-ui', 'src', 'api.ts')).href);
       const originalFetch = globalThis.fetch;
-      const requests: string[] = [];
+      const requests: Array<{ url: string; method: string }> = [];
       try {
         globalThis.fetch = async (url, init) => {
-          assert.equal(init?.method ?? 'GET', 'GET');
-          assert.equal(init?.body, undefined);
-          requests.push(String(url));
-          return Response.json({ ok: true, page: 2, total: 20, page_size: 20, data: [] });
+          requests.push({ url: String(url), method: init?.method ?? 'GET' });
+          return Response.json({ ok: true, page: 2, total: 20, page_size: 20, data: [], contract: { contractId: 'lmc_1' }, commitment: {} });
         };
         await api.listLaborMarketSpecialists(2);
         await api.listLaborMarketContracts(2);
         await api.listModelProvenanceCards(2);
+        await api.registerLaborMarketCommitment({
+          commitmentEvidenceId: 'cmt_ui',
+          criteriaHash: 'a'.repeat(64),
+          verifierContractSha256: 'b'.repeat(64),
+          evidenceRef: 'git:ui',
+        });
+        await api.approveLaborMarketHire('lmc_1', { operationId: 'op_a', decisionReceipt: {} });
+        await api.recordLaborMarketFunding('lmc_1', { operationId: 'op_f', outcome: 'confirmed', lockRef: 'sim_1' });
+        await api.verifyAndSettleLaborContract('lmc_1', { operationId: 'op_v', deliverableSha256: 'c'.repeat(64) });
+        await api.openLaborContractDispute('lmc_1', { operationId: 'op_d', reason: 'r', evidenceBundleSha256: 'd'.repeat(64), decisionReceipt: {} });
+        await api.resolveLaborContractDispute('lmc_1', { operationId: 'op_r', decision: 'refund_buyer', sellerSharePct: 0, evidenceBundleSha256: 'd'.repeat(64), resolutionDigest: 'e'.repeat(64), authorityReceipts: [] });
+        await api.sendLaborContractRecoverySignal('lmc_1', { operationId: 'op_rec', httpStatus: 409, errorCode: 'operation_in_flight', retryAfterSec: 10 });
         assert.deepEqual(requests, [
-          '/api/v1/labor-market/specialists?page=2',
-          '/api/v1/labor-market/contracts?page=2',
-          '/api/forge/provenance/cards?page=2',
+          { url: '/api/v1/labor-market/specialists?page=2', method: 'GET' },
+          { url: '/api/v1/labor-market/contracts?page=2', method: 'GET' },
+          { url: '/api/forge/provenance/cards?page=2', method: 'GET' },
+          { url: '/api/v1/labor-market/commitments', method: 'POST' },
+          { url: '/api/v1/labor-market/contracts/lmc_1/approve', method: 'POST' },
+          { url: '/api/v1/labor-market/contracts/lmc_1/fund', method: 'POST' },
+          { url: '/api/v1/labor-market/contracts/lmc_1/verify-and-settle', method: 'POST' },
+          { url: '/api/v1/labor-market/contracts/lmc_1/dispute', method: 'POST' },
+          { url: '/api/v1/labor-market/contracts/lmc_1/resolve-dispute', method: 'POST' },
+          { url: '/api/v1/labor-market/contracts/lmc_1/recovery-signal', method: 'POST' },
         ]);
       } finally {
         globalThis.fetch = originalFetch;
       }
-      assert.doesNotMatch(lmTsx, /fetch\(|fetchJson|proposeLaborMarketHire|approveLaborMarketHire|verifyAndSettleLaborContract|openLaborContractDispute|(?:sign|preview|publish)ModelProvenanceCard/);
       assert.ok(lmTsx.includes('toast.error'), 'LaborMarket.tsx missing toast.error error reporting');
     });
 

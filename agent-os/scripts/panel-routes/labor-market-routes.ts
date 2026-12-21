@@ -61,6 +61,7 @@ export interface LocalLaborMarketRouteDeps {
   provenanceStore: ModelProvenanceStore;
   operator?: OperatorRequestCheck;
   trustedApproverKeys?: ReadonlyArray<KeyObject | string>;
+  getTrustedApprovers?: () => ReadonlyArray<KeyObject | string>;
   getProvenanceApprovers?: () => ReadonlyArray<KeyObject | string>;
   /** Optional issuer signing keys; generated once per Panel process when unset. */
   issuerKeyPair?: { privateKey: KeyObject; publicKey: KeyObject };
@@ -350,11 +351,12 @@ export async function handleLocalLaborMarketRoutes(
 
     const approveMatch = matchRoute('/api/v1/labor-market/contracts/:id/approve', path);
     if (method === 'POST' && approveMatch) {
+      const trustedApproverKeys = deps.getTrustedApprovers?.() ?? deps.trustedApproverKeys;
       const contract = deps.coordinator.approveHire({
         contractId: approveMatch.id,
         operationId: String(body.operationId ?? ''),
         decisionReceipt: body.decisionReceipt as Parameters<AgentLaborMarketCoordinator['approveHire']>[0]['decisionReceipt'],
-        trustedApproverKeys: deps.trustedApproverKeys,
+        trustedApproverKeys,
       });
       sendJson(res, { ok: true, contract }, 200, req);
       return true;
@@ -394,13 +396,14 @@ export async function handleLocalLaborMarketRoutes(
 
     const disputeMatch = matchRoute('/api/v1/labor-market/contracts/:id/dispute', path);
     if (method === 'POST' && disputeMatch) {
+      const trustedSigners = deps.getTrustedApprovers?.() ?? deps.trustedApproverKeys;
       const contract = deps.coordinator.openDispute({
         contractId: disputeMatch.id,
         operationId: String(body.operationId ?? ''),
         reason: String(body.reason ?? ''),
         evidenceBundleSha256: String(body.evidenceBundleSha256 ?? ''),
         decisionReceipt: body.decisionReceipt as Parameters<AgentLaborMarketCoordinator['openDispute']>[0]['decisionReceipt'],
-        trustedSigners: deps.trustedApproverKeys,
+        trustedSigners,
       });
       sendJson(res, { ok: true, contract }, 200, req);
       return true;
@@ -408,6 +411,8 @@ export async function handleLocalLaborMarketRoutes(
 
     const resolveMatch = matchRoute('/api/v1/labor-market/contracts/:id/resolve-dispute', path);
     if (method === 'POST' && resolveMatch) {
+      // Never allow a caller payload to override or clear server-configured trusted arbitrator keys.
+      const trustedArbitratorKeys = deps.getTrustedApprovers?.() ?? deps.trustedApproverKeys;
       const contract = await deps.coordinator.resolveDispute({
         contractId: resolveMatch.id,
         operationId: String(body.operationId ?? ''),
@@ -416,7 +421,7 @@ export async function handleLocalLaborMarketRoutes(
         evidenceBundleSha256: String(body.evidenceBundleSha256 ?? ''),
         resolutionDigest: String(body.resolutionDigest ?? ''),
         authorityReceipts: Array.isArray(body.authorityReceipts) ? body.authorityReceipts : [],
-        trustedArbitratorKeys: Array.isArray(body.trustedArbitratorKeys) ? undefined : deps.trustedApproverKeys,
+        trustedArbitratorKeys,
       });
       sendJson(res, { ok: true, contract }, 200, req);
       return true;

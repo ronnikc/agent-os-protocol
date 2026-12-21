@@ -2064,7 +2064,6 @@ export interface ModelProvenanceCardView {
   publishedAt?: string;
 }
 
-// The Workbench can inspect records only. Keep the three calls explicit and GET-only.
 export function listLaborMarketSpecialists(page: number, signal?: AbortSignal): Promise<PaginatedResponse<SpecialistListingView>> {
   return fetchJson('/api/v1/labor-market/specialists?page=' + page, { signal });
 }
@@ -2075,4 +2074,117 @@ export function listLaborMarketContracts(page: number, signal?: AbortSignal): Pr
 
 export function listModelProvenanceCards(page: number, signal?: AbortSignal): Promise<PaginatedResponse<ModelProvenanceCardView>> {
   return fetchJson('/api/forge/provenance/cards?page=' + page, { signal });
+}
+
+export function registerLaborMarketCommitment(input: {
+  commitmentEvidenceId: string;
+  criteriaHash: string;
+  verifierContractSha256: string;
+  committedBy?: string;
+  committedAt?: string;
+  evidenceRef: string;
+}): Promise<{ ok: true; commitment: Record<string, unknown> }> {
+  return fetchJson('/api/v1/labor-market/commitments', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export function proposeLaborMarketHire(input: Record<string, unknown>): Promise<{ ok: boolean; contract: LaborContractView }> {
+  return fetchJson('/api/v1/labor-market/hire', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export function approveLaborMarketHire(
+  contractId: string,
+  input: { operationId: string; decisionReceipt: unknown },
+): Promise<{ ok: true; contract: LaborContractView }> {
+  return fetchJson(`/api/v1/labor-market/contracts/${encodeURIComponent(contractId)}/approve`, {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export function recordLaborMarketFunding(
+  contractId: string,
+  input: {
+    operationId: string;
+    outcome: 'pending_finality' | 'confirmed' | 'uncertain' | 'confirmed_absent' | 'failed';
+    lockRef?: string;
+    txHash?: string;
+    finalizedAt?: string;
+  },
+): Promise<{ ok: true; contract: LaborContractView }> {
+  return fetchJson(`/api/v1/labor-market/contracts/${encodeURIComponent(contractId)}/fund`, {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export function verifyAndSettleLaborContract(
+  contractId: string,
+  input: {
+    operationId: string;
+    deliverableSha256?: string;
+    deliverableWorkspaceDir?: string;
+    deliverableBase64?: string;
+    evidenceBundleId?: string;
+    verifierAttestation?: unknown;
+    deliveredAt?: string;
+  },
+): Promise<{ ok: true; contract: LaborContractView }> {
+  return fetchJson(`/api/v1/labor-market/contracts/${encodeURIComponent(contractId)}/verify-and-settle`, {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export function openLaborContractDispute(
+  contractId: string,
+  input: {
+    operationId: string;
+    reason: string;
+    evidenceBundleSha256: string;
+    decisionReceipt: unknown;
+  },
+): Promise<{ ok: true; contract: LaborContractView }> {
+  return fetchJson(`/api/v1/labor-market/contracts/${encodeURIComponent(contractId)}/dispute`, {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export function resolveLaborContractDispute(
+  contractId: string,
+  input: {
+    operationId: string;
+    decision: 'refund_buyer' | 'release_seller' | 'partial_settlement';
+    sellerSharePct: number;
+    evidenceBundleSha256: string;
+    resolutionDigest: string;
+    authorityReceipts: unknown[];
+  },
+): Promise<{ ok: true; contract: LaborContractView }> {
+  return fetchJson(`/api/v1/labor-market/contracts/${encodeURIComponent(contractId)}/resolve-dispute`, {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export function sendLaborContractRecoverySignal(
+  contractId: string,
+  input: {
+    operationId?: string;
+    httpStatus: 409 | 503 | 202;
+    errorCode?: 'operation_in_flight' | 'payment_unresolved';
+    reconciliationRequired?: boolean;
+    retryAfterSec?: number;
+  },
+): Promise<{ ok: true; contract: LaborContractView }> {
+  return fetchJson(`/api/v1/labor-market/contracts/${encodeURIComponent(contractId)}/recovery-signal`, {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
 }

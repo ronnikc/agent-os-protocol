@@ -311,6 +311,8 @@ export interface ProposeHireInput {
   requiredArbitratorQuorum?: number;
   parentContractId?: string;
   parentDelegation?: ParentDelegationCeiling;
+  /** Optional freshness bound for specialist reputation records (ms). Fails closed if stale. */
+  maxReputationAgeMs?: number;
   jobDefinitionRef?: JobDefinitionRef;
   jobServiceRef?: JobServiceRef;
   nowIso?: string;
@@ -489,6 +491,7 @@ function openLaborMarketDb(dbPath: string): DatabaseSyncLike {
 // ── Helpers ──
 
 const SHA256_RE = /^[a-f0-9]{64}$/;
+const ALL_ZERO_SHA256_RE = /^0{64}$/;
 const NON_NEGATIVE_INT_RE = /^(0|[1-9]\d*)$/;
 
 function sha256Hex(value: string | Uint8Array): string {
@@ -920,10 +923,16 @@ export class AgentLaborMarketCoordinator {
     const id = input.commitmentEvidenceId?.trim();
     const criteriaHash = input.criteriaHash?.trim().toLowerCase();
     const verifierSha = input.verifierContractSha256?.trim().toLowerCase();
-    if (!id || !SHA256_RE.test(criteriaHash) || !SHA256_RE.test(verifierSha)) {
+    if (
+      !id ||
+      !SHA256_RE.test(criteriaHash) ||
+      ALL_ZERO_SHA256_RE.test(criteriaHash) ||
+      !SHA256_RE.test(verifierSha) ||
+      ALL_ZERO_SHA256_RE.test(verifierSha)
+    ) {
       throw new LaborMarketError(
         LABOR_MARKET_ERROR_CODES.INVALID_INPUT,
-        'commitmentEvidenceId, 64-hex criteriaHash, and 64-hex verifierContractSha256 are required.',
+        'commitmentEvidenceId, non-placeholder 64-hex criteriaHash, and non-placeholder 64-hex verifierContractSha256 are required.',
       );
     }
     if (!input.committedBy?.trim() || !input.evidenceRef?.trim() || !Number.isFinite(Date.parse(input.committedAt))) {
@@ -1035,8 +1044,64 @@ export class AgentLaborMarketCoordinator {
     const maxBudgetAtomic = parseAtomic(input.maxBudgetAtomic, 'maxBudgetAtomic');
     const maxFeeAtomic = parseAtomic(input.feeTerms?.maxFeeAtomic ?? '0', 'feeTerms.maxFeeAtomic');
     const criteriaHash = input.criteriaHash?.trim().toLowerCase();
-    if (!SHA256_RE.test(criteriaHash)) {
-      throw new LaborMarketError(LABOR_MARKET_ERROR_CODES.INVALID_INPUT, 'criteriaHash must be a 64-hex SHA-256 digest.');
+    if (!SHA256_RE.test(criteriaHash) || ALL_ZERO_SHA256_RE.test(criteriaHash)) {
+      throw new LaborMarketError(
+        LABOR_MARKET_ERROR_CODES.INVALID_INPUT,
+        'criteriaHash must be a non-placeholder 64-hex SHA-256 digest.',
+      );
+    }
+
+    const reqNetwork = input.network.trim();
+    const reqAssetId = input.assetId.trim();
+    if (specialist.supportedNetworks.length > 0 && !specialist.supportedNetworks.includes(reqNetwork)) {
+      throw new LaborMarketError(
+        LABOR_MARKET_ERROR_CODES.PURCHASE_TERMS_MISMATCH,
+        `Specialist "${specialist.specialistDid}" does not support network "${reqNetwork}".`,
+      );
+    }
+    if (specialist.supportedAssetIds.length > 0 && !specialist.supportedAssetIds.includes(reqAssetId)) {
+      throw new LaborMarketError(
+        LABOR_MARKET_ERROR_CODES.PURCHASE_TERMS_MISMATCH,
+        `Specialist "${specialist.specialistDid}" does not support asset "${reqAssetId}".`,
+      );
+    }
+    if (input.maxReputationAgeMs !== undefined) {
+      if (!Number.isFinite(input.maxReputationAgeMs) || input.maxReputationAgeMs < 0) {
+        throw new LaborMarketError(
+          LABOR_MARKET_ERROR_CODES.INVALID_INPUT,
+          'maxReputationAgeMs must be a non-negative finite number.',
+        );
+      }
+      const repUpdatedMs = Date.parse(specialist.updatedAt);
+      if (!Number.isFinite(repUpdatedMs) || nowMs - repUpdatedMs > input.maxReputationAgeMs) {
+        throw new LaborMarketError(
+          LABOR_MARKET_ERROR_CODES.INVALID_STATE,
+          `Specialist "${specialist.specialistDid}" reputation record is stale and must be refreshed before hiring.`,
+        );
+      }
+    }
+    if (input.jobDefinitionRef && specialist.jobDefinitionRef) {
+      if (
+        input.jobDefinitionRef.jobDefinitionId !== specialist.jobDefinitionRef.jobDefinitionId ||
+        input.jobDefinitionRef.revision !== specialist.jobDefinitionRef.revision ||
+        input.jobDefinitionRef.contentSha256.toLowerCase() !== specialist.jobDefinitionRef.contentSha256.toLowerCase()
+      ) {
+        throw new LaborMarketError(
+          LABOR_MARKET_ERROR_CODES.PURCHASE_TERMS_MISMATCH,
+          'Proposed jobDefinitionRef does not match the specialist listing binding.',
+        );
+      }
+    }
+    if (input.jobServiceRef && specialist.jobServiceRef) {
+      if (
+        input.jobServiceRef.serviceId !== specialist.jobServiceRef.serviceId ||
+        input.jobServiceRef.activeRevision !== specialist.jobServiceRef.activeRevision
+      ) {
+        throw new LaborMarketError(
+          LABOR_MARKET_ERROR_CODES.PURCHASE_TERMS_MISMATCH,
+          'Proposed jobServiceRef does not match the specialist listing binding.',
+        );
+      }
     }
 
     const arbitrators = [...new Set((input.arbitrators ?? []).map((a) => a.trim()).filter(Boolean))];
@@ -1579,6 +1644,12 @@ export class AgentLaborMarketCoordinator {
 
     // Step A: Verify deliverable bytes digest (digest match ALONE never releases funds)
     let deliverableSha = input.deliverableSha256?.trim().toLowerCase();
+    if (deliverableSha !== undefined && deliverableSha.length > 0 && ALL_ZERO_SHA256_RE.test(deliverableSha)) {
+      throw new LaborMarketError(
+        LABOR_MARKET_ERROR_CODES.INVALID_INPUT,
+        'deliverableSha256 cannot be an all-zero placeholder digest.',
+      );
+    }
     let artifactObs: ArtifactAvailabilityObservation = 'unavailable';
     if (input.deliverableBytes !== undefined) {
       const actualSha = sha256Hex(input.deliverableBytes);
@@ -2050,8 +2121,13 @@ export class AgentLaborMarketCoordinator {
     }
 
     for (const receipt of input.authorityReceipts) {
-      const signerId = receipt.payload.decided_by?.trim();
-      if (!signerId) continue;
+      const signerId = receipt?.payload?.decided_by?.trim();
+      if (!signerId) {
+        throw new LaborMarketError(
+          LABOR_MARKET_ERROR_CODES.ARBITRATOR_UNAUTHORIZED,
+          'Arbitrator receipt is missing decided_by signer identity.',
+        );
+      }
       if (signerId === record.terms.principalDid || signerId === record.terms.specialistDid) {
         throw new LaborMarketError(
           LABOR_MARKET_ERROR_CODES.ARBITRATOR_UNAUTHORIZED,
@@ -2064,13 +2140,28 @@ export class AgentLaborMarketCoordinator {
           `Signer "${signerId}" is not in the contract's designated arbitrators list.`,
         );
       }
+      if (seenArbitrators.has(signerId)) {
+        throw new LaborMarketError(
+          LABOR_MARKET_ERROR_CODES.ARBITRATOR_UNAUTHORIZED,
+          `Duplicate arbitrator vote from "${signerId}" rejected.`,
+        );
+      }
+      if (receipt.payload.terms_digest?.trim().toLowerCase() !== expectedDigest) {
+        throw new LaborMarketError(
+          LABOR_MARKET_ERROR_CODES.RESOLUTION_DIGEST_MISMATCH,
+          `Arbitrator "${signerId}" receipt targets different resolution terms.`,
+        );
+      }
       const check = verifyDecisionReceipt(receipt, {
         trustedPublicKeys: trustedKeys.length > 0 ? trustedKeys : undefined,
         requireTrustedSigner: trustedKeys.length > 0,
         expectedTermsDigest: expectedDigest,
       });
       if (!check.valid || receipt.payload.decision !== 'approved') {
-        continue;
+        throw new LaborMarketError(
+          LABOR_MARKET_ERROR_CODES.ARBITRATOR_UNAUTHORIZED,
+          `Arbitrator "${signerId}" receipt invalid: ${check.reason || `decision=${receipt.payload.decision}`}`,
+        );
       }
       seenArbitrators.add(signerId);
     }

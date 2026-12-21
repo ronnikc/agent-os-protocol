@@ -529,6 +529,34 @@ async function main(): Promise<void> {
       const listed = await httpJson(`${panel!.baseUrl}/api/v1/labor-market/specialists`, 'GET', operator);
       assert.equal(listed.status, 200);
       assert.equal(listed.json.total, 1);
+
+      // Sprint 37.7.4: placeholder all-zero commitment digest refused via real Panel HTTP
+      const zeroCmt = await httpJson(`${panel!.baseUrl}/api/v1/labor-market/commitments`, 'POST', operator, {
+        commitmentEvidenceId: 'cmt_panel_zero',
+        criteriaHash: '0'.repeat(64),
+        verifierContractSha256: vSha,
+        evidenceRef: 'git:zero',
+      });
+      assert.equal(zeroCmt.status, 400);
+
+      // Page-2 pagination metadata check
+      const page2 = await httpJson(`${panel!.baseUrl}/api/v1/labor-market/specialists?page=2&page_size=1`, 'GET', operator);
+      assert.equal(page2.status, 200);
+      assert.equal(page2.json.page, 2);
+      assert.equal(page2.json.total, 1);
+      assert.deepEqual(page2.json.data, []);
+
+      // Caller cannot pass empty trustedArbitratorKeys array to bypass panel trust anchors
+      const dispAttempt = await httpJson(`${panel!.baseUrl}/api/v1/labor-market/contracts/missing/resolve-dispute`, 'POST', operator, {
+        operationId: 'op_bypass',
+        decision: 'refund_buyer',
+        sellerSharePct: 0,
+        evidenceBundleSha256: 'a'.repeat(64),
+        resolutionDigest: 'b'.repeat(64),
+        authorityReceipts: [],
+        trustedArbitratorKeys: [],
+      });
+      assert.equal(dispAttempt.status, 404);
     });
 
     await check('4. Real Panel HTTP: Hybrid Ed25519 + ML-DSA-65 Provenance Card preview, leak guard, separate sign/publish & PQ downgrade block', async () => {

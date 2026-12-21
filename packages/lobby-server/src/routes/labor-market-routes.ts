@@ -20,6 +20,7 @@
  *   POST /api/v1/labor-market/contracts/:id/recovery-signal
  */
 
+import type { KeyObject } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   LABOR_MARKET_ERROR_CODES,
@@ -44,6 +45,8 @@ export interface LaborMarketRouteDeps {
   json: (data: unknown, status?: number) => void;
   resolveOwnerId: (req: IncomingMessage) => string | null;
   resolveSimulationWorkspace?: (principalDid: string, contractId: string) => string | null;
+  trustedApproverKeys?: ReadonlyArray<KeyObject | string>;
+  trustedArbitratorKeys?: ReadonlyArray<KeyObject | string>;
 }
 
 function matchPath(pattern: string, path: string): Record<string, string> | null {
@@ -247,6 +250,7 @@ export async function handleLaborMarketRoutes(deps: LaborMarketRouteDeps): Promi
         contractId: approveMatch.id,
         operationId: String(body.operationId ?? ''),
         decisionReceipt: body.decisionReceipt as Parameters<AgentLaborMarketCoordinator['approveHire']>[0]['decisionReceipt'],
+        ...(deps.trustedApproverKeys ? { trustedApproverKeys: deps.trustedApproverKeys } : {}),
       });
       json({ ok: true, contract });
       return true;
@@ -297,6 +301,7 @@ export async function handleLaborMarketRoutes(deps: LaborMarketRouteDeps): Promi
         reason: String(body.reason ?? ''),
         evidenceBundleSha256: String(body.evidenceBundleSha256 ?? ''),
         decisionReceipt: body.decisionReceipt as Parameters<AgentLaborMarketCoordinator['openDispute']>[0]['decisionReceipt'],
+        ...(deps.trustedApproverKeys ? { trustedSigners: deps.trustedApproverKeys } : {}),
       });
       json({ ok: true, contract });
       return true;
@@ -312,6 +317,7 @@ export async function handleLaborMarketRoutes(deps: LaborMarketRouteDeps): Promi
         evidenceBundleSha256: String(body.evidenceBundleSha256 ?? ''),
         resolutionDigest: String(body.resolutionDigest ?? ''),
         authorityReceipts: Array.isArray(body.authorityReceipts) ? body.authorityReceipts : [],
+        ...(deps.trustedArbitratorKeys ? { trustedArbitratorKeys: deps.trustedArbitratorKeys } : {}),
       });
       json({ ok: true, contract });
       return true;
