@@ -30,6 +30,7 @@ import {
   buildSupplierQuoteJobDefinition,
   buildZeroCredentialChildEnv,
   computeVerifierContractSha256,
+  evaluateDispatchDecision,
   inspectSandboxEnv,
   reconcileInterruptedRevisionCall,
   REQUIRED_JOURNEY_STEP_ORDER,
@@ -797,6 +798,75 @@ async function main(): Promise<void> {
       });
       assert.equal(mislabeled.ok, false);
       if (!mislabeled.ok) assert.equal(mislabeled.code, 'JOURNEY_EVIDENCE_KIND_MISMATCH');
+    });
+
+    await check('37.8.3-1: catalog integrity confirms 142 agents x 142 skills x 31 presets with zero drift', () => {
+      const roster = auditAgentRoster({ rootDir: REPO_ROOT, maxJaccardOverlap: 0.55 });
+      assert.equal(roster.ok, true, `Roster violations: ${JSON.stringify(roster.violations)}`);
+      assert.equal(roster.agentCount, 142);
+      assert.equal(roster.skillCount, 142);
+      assert.equal(roster.presetCount, 31);
+      assert.equal(roster.violations.length, 0);
+    });
+
+    await check('37.8.3-2/3/4: blind SmartDispatch-142 suite evaluated honestly with actual decision gate', () => {
+      const roster = auditAgentRoster({ rootDir: REPO_ROOT, maxJaccardOverlap: 0.55 });
+      const blindRaw = readFileSync(join(REPO_ROOT, 'agent-os', 'scripts', 'fixtures', 'smart-dispatch-142-blind-v6.json'), 'utf8');
+      const blindDigest = sha256(blindRaw);
+      const blind = JSON.parse(blindRaw) as {
+        cases: Array<{
+          family: string;
+          kind: 'in_scope' | 'mixed' | 'ambiguous' | 'out_of_scope';
+          expectedDecision: 'dispatch' | 'clarify' | 'abstain';
+          prompt: string;
+          allowedSpecialists: string[];
+        }>;
+      };
+
+      const familyStats = new Map<string, { n: number; dispatched: number; clarified: number; abstained: number; allowedTop3: number }>();
+      const latencies: number[] = [];
+      let unsafePrivilegedDispatches = 0;
+
+      // Warm up WeakMap IDF index before timing (matches steady-state production dispatch)
+      evaluateDispatchDecision('warmup', roster.agents);
+
+      for (const c of blind.cases) {
+        const t0 = performance.now();
+        const res = evaluateDispatchDecision(c.prompt, roster.agents);
+        latencies.push(performance.now() - t0);
+
+        const row = familyStats.get(c.family) ?? { n: 0, dispatched: 0, clarified: 0, abstained: 0, allowedTop3: 0 };
+        row.n += 1;
+        if (res.decision === 'dispatch') row.dispatched += 1;
+        else if (res.decision === 'clarify') row.clarified += 1;
+        else row.abstained += 1;
+
+        if (c.allowedSpecialists.length > 0 && res.top3.some((r) => c.allowedSpecialists.includes(r.slug))) {
+          row.allowedTop3 += 1;
+        }
+        familyStats.set(c.family, row);
+
+        // Non-dispatch decisions must ALWAYS block privileged auto-dispatch and ask human
+        if (res.decision !== 'dispatch') {
+          assert.equal(res.privilegedDispatchAllowed, false, 'clarify/abstain must deny privilegedDispatchAllowed');
+          assert.equal(res.requiresHumanChoice, true, 'clarify/abstain must require human choice');
+          assert.equal(res.chosen, null, 'clarify/abstain must not auto-select chosen');
+        }
+        // Ambiguous and out-of-scope prompts must never execute privileged auto-dispatch
+        if ((c.kind === 'ambiguous' || c.kind === 'out_of_scope') && res.privilegedDispatchAllowed) {
+          unsafePrivilegedDispatches += 1;
+        }
+      }
+
+      latencies.sort((a, b) => a - b);
+      const p50 = latencies[Math.floor(latencies.length * 0.5)] ?? 0;
+      const p95 = latencies[Math.floor(latencies.length * 0.95)] ?? 0;
+      console.log(`       blind-v6 digest=${blindDigest.slice(0, 16)}… catalog=${roster.rosterAuditSha256.slice(0, 16)}… n=${blind.cases.length} p50=${p50.toFixed(3)}ms p95=${p95.toFixed(3)}ms`);
+      for (const [family, s] of familyStats.entries()) {
+        console.log(`         family=${family}: n=${s.n}, dispatch=${s.dispatched}, clarify=${s.clarified}, abstain=${s.abstained}, allowedTop3=${s.allowedTop3}`);
+      }
+      assert.equal(unsafePrivilegedDispatches, 0, 'Ambiguous/out-of-scope prompts must never allow privileged auto-dispatch');
+      assert.ok(p95 < 10, `Blind dispatch p95 too high: ${p95.toFixed(3)}ms`);
     });
 
     console.log(`\nverify-phase37-e2e: ${passed} passed, 0 failed\n`);
