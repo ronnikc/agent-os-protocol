@@ -28,7 +28,14 @@ import { fileURLToPath } from 'node:url';
 import {
   attachBuyerProofToPaymentPayload,
   buildConcordiumBuyerProofStatements,
+  buildNonResurrectingConfigRestore,
   buildX402BuyerProofVerifierUnavailable503,
+  computeSpendControlPolicyDigest,
+  evaluateUnifiedBuyerAuthority,
+  SPEND_CONTROL_POLICY_SCHEMA,
+  type SignedSpendControlPolicy,
+  type SpendControlPolicyPayload,
+  type UnifiedBuyerAuthorityClient,
   BUYER_PROOF_CHAIN_VERIFIER_REQUIRED_CODE,
   BUYER_PROOF_CHALLENGE_UNSAFE_URL_CODE,
   BUYER_PROOF_INVALID_CODE,
@@ -1664,6 +1671,188 @@ async function run(): Promise<void> {
     );
   } finally {
     await new Promise<void>((r) => wireServer.close(() => r()));
+  }
+
+  // Sprint 37.7.2 — Unified Launch / CLI / MCP buyer-authority parity (x401 + x402 separated), atomic boundaries & non-resurrecting restore
+  {
+    const now = Date.parse('2026-12-21T12:00:00Z');
+    const makePolicy = (overrides?: Partial<SpendControlPolicyPayload>): SignedSpendControlPolicy => {
+      const payload: SpendControlPolicyPayload = {
+        schema: SPEND_CONTROL_POLICY_SCHEMA,
+        policyId: 'pol_3772',
+        budgetId: 'bud_3772',
+        version: 3,
+        ownerDid: 'did:ccd:mainnet:4DCywKkv7jegSt2oJoYuhwm7nJHJYN4zh4vzRdfcFKHSpFxq3H',
+        ownerAccountAddress: '4DCywKkv7jegSt2oJoYuhwm7nJHJYN4zh4vzRdfcFKHSpFxq3H',
+        agentDid: 'did:ccd:mainnet:agent-3772',
+        network: 'ccd:mainnet',
+        payerAddress: '3JzqJH2FqYk9J8HjX3rJ6cH2xw6sQJ5dXfLw2v7Uo5W8x9Qk2s',
+        bindingNonce: '7',
+        asset: { assetId: 'CCD', symbol: 'CCD', decimals: 6 },
+        feeAsset: { assetId: 'CCD', symbol: 'CCD', decimals: 6 },
+        approvalMode: 'auto_within_limits',
+        allowedOperations: ['x402_service_pay'],
+        sellerScope: { mode: 'allowlist', allowedSellers: ['did:ccd:mainnet:seller-ok'] },
+        serviceScope: { mode: 'allowlist', allowedServices: ['quote-svc'] },
+        limits: {
+          maxPerOrderAtomic: '100',
+          maxDailyAtomic: '150',
+          dailyResetTz: 'UTC',
+          maxTotalPolicy: { mode: 'capped', atomic: '500' },
+          maxOrderCountPolicy: { mode: 'capped', count: 10 },
+          maxBuyerFeeAtomic: '10',
+          autoApproveMaxAtomic: '50',
+          usdLimits: { enabled: false },
+        },
+        expiresAt: '2027-01-01T00:00:00Z',
+        issuedAt: '2026-12-01T00:00:00Z',
+        ...overrides,
+      };
+      return {
+        ...payload,
+        policyDigest: computeSpendControlPolicyDigest(payload),
+        ownerSignature: {
+          scheme: 'ed25519',
+          signerRef: payload.ownerDid,
+          signature: 'sig_ok',
+          signedAt: '2026-12-01T00:00:00Z',
+        },
+      };
+    };
+    const baseQuote = {
+      orderId: 'ord_3772_1',
+      sellerDid: 'did:ccd:mainnet:seller-ok',
+      sellerOrigin: 'https://seller.example.com',
+      payeeAddress: '4SellerAddr',
+      serviceSlug: 'quote-svc',
+      network: 'ccd:mainnet',
+      assetId: 'CCD',
+      feeAssetId: 'CCD',
+      operation: 'x402_service_pay' as const,
+      purchaseAtomic: '50',
+      buyerFeeAtomic: '5',
+      quoteExpiresAt: '2026-12-21T13:00:00Z',
+    };
+    const baseUsage = {
+      dailyWindowKey: '2026-12-21',
+      dailyCommittedAtomic: 0n,
+      openHoldPurchaseAtomic: 0n,
+      totalCommittedAtomic: 0n,
+      distinctOrderCount: 0,
+      dailyCommittedAndHeldUsdMicros: 0n,
+      payerAvailableAssetAtomic: 1000n,
+      payerAvailableFeeAtomic: 1000n,
+    };
+    const clients: UnifiedBuyerAuthorityClient[] = ['launch', 'cli', 'mcp'];
+    const pol = makePolicy();
+    const outcomes = clients.map((client) =>
+      evaluateUnifiedBuyerAuthority({
+        client,
+        proofRequired: true,
+        proofStatus: 'verified',
+        paymentContext: { policy: pol, quote: baseQuote, usage: baseUsage, nowMs: now, policyFrozen: false, policyRevoked: false },
+      }),
+    );
+    assert.ok(outcomes.every((o) => o.decision === 'execute' && o.signaturePermitted && o.chargePermitted && o.proofDecision === 'passed'));
+
+    // Failed x401 proof blocks ALL clients without touching payment approval
+    for (const client of clients) {
+      const res = evaluateUnifiedBuyerAuthority({
+        client,
+        proofRequired: true,
+        proofStatus: 'invalid',
+        paymentContext: { policy: pol, quote: baseQuote, usage: baseUsage, nowMs: now, policyFrozen: false, policyRevoked: false },
+      });
+      assert.equal(res.decision, 'deny');
+      assert.equal(res.proofDecision, 'blocked');
+      assert.equal(res.signaturePermitted, false);
+      assert.equal(res.chargePermitted, false);
+    }
+
+    // Browse-only mode returns browse (never sign/charge)
+    const browsePol = makePolicy({
+      approvalMode: 'browse_only',
+      limits: {
+        maxPerOrderAtomic: '0',
+        maxDailyAtomic: '0',
+        dailyResetTz: 'UTC',
+        maxTotalPolicy: { mode: 'capped', atomic: '0' },
+        maxOrderCountPolicy: { mode: 'capped', count: 0 },
+        maxBuyerFeeAtomic: '0',
+        autoApproveMaxAtomic: null,
+        usdLimits: { enabled: false },
+      },
+    });
+    const browseRes = evaluateUnifiedBuyerAuthority({
+      client: 'launch',
+      proofRequired: false,
+      proofStatus: 'not_required',
+      paymentContext: { policy: browsePol, quote: baseQuote, usage: baseUsage, nowMs: now, policyFrozen: false, policyRevoked: false },
+    });
+    assert.equal(browseRes.decision, 'browse');
+    assert.equal(browseRes.signaturePermitted, false);
+
+    // Exact atomic-unit boundaries: autoMax=50 (50 -> execute, 51 -> ask, 100 -> ask, 101 -> deny)
+    const atAuto = evaluateUnifiedBuyerAuthority({
+      client: 'cli',
+      proofRequired: false,
+      proofStatus: 'not_required',
+      paymentContext: { policy: pol, quote: { ...baseQuote, purchaseAtomic: '50' }, usage: baseUsage, nowMs: now, policyFrozen: false, policyRevoked: false },
+    });
+    assert.equal(atAuto.decision, 'execute');
+    const aboveAuto = evaluateUnifiedBuyerAuthority({
+      client: 'cli',
+      proofRequired: false,
+      proofStatus: 'not_required',
+      paymentContext: { policy: pol, quote: { ...baseQuote, purchaseAtomic: '51' }, usage: baseUsage, nowMs: now, policyFrozen: false, policyRevoked: false },
+    });
+    assert.equal(aboveAuto.decision, 'ask');
+    const atHard = evaluateUnifiedBuyerAuthority({
+      client: 'mcp',
+      proofRequired: false,
+      proofStatus: 'not_required',
+      paymentContext: { policy: pol, quote: { ...baseQuote, purchaseAtomic: '100' }, usage: baseUsage, nowMs: now, policyFrozen: false, policyRevoked: false },
+    });
+    assert.equal(atHard.decision, 'ask');
+    const aboveHard = evaluateUnifiedBuyerAuthority({
+      client: 'mcp',
+      proofRequired: false,
+      proofStatus: 'not_required',
+      paymentContext: { policy: pol, quote: { ...baseQuote, purchaseAtomic: '101' }, usage: baseUsage, nowMs: now, policyFrozen: false, policyRevoked: false },
+    });
+    assert.equal(aboveHard.decision, 'deny');
+    assert.equal(aboveHard.signaturePermitted, false);
+
+    // Non-resurrecting config restore: revoked policy or rotated bindingNonce rejected; revoked grant stripped
+    const badRestoreRevoked = buildNonResurrectingConfigRestore({
+      snapshot: pol,
+      revokedPolicyDigests: new Set([pol.policyDigest]),
+      revokedGrantIds: new Set(),
+      snapshotGrantIds: ['g1'],
+      currentBindingNonce: '7',
+      snapshotBindingNonce: '7',
+    });
+    assert.equal(badRestoreRevoked.ok, false);
+    const badRestoreRotated = buildNonResurrectingConfigRestore({
+      snapshot: pol,
+      revokedPolicyDigests: new Set(),
+      revokedGrantIds: new Set(),
+      snapshotGrantIds: ['g1'],
+      currentBindingNonce: '8',
+      snapshotBindingNonce: '7',
+    });
+    assert.equal(badRestoreRotated.ok, false);
+    const safeRestore = buildNonResurrectingConfigRestore({
+      snapshot: pol,
+      revokedPolicyDigests: new Set(),
+      revokedGrantIds: new Set(['g1']),
+      snapshotGrantIds: ['g1', 'g2'],
+      currentBindingNonce: '7',
+      snapshotBindingNonce: '7',
+    });
+    assert.equal(safeRestore.ok, true);
+    if (safeRestore.ok) assert.deepEqual(safeRestore.activeGrantIds, ['g2']);
+    console.log('  [PASS] Sprint 37.7.2 Unified Launch/CLI/MCP Buyer Authority Parity, Atomic Boundaries & Non-Resurrecting Restore');
   }
 
   console.log('\n=== x402 buyer-requirements & concordium-buyer-proof Verification (x402#4182 / #4767) ===');

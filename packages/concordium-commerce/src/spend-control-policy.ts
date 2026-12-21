@@ -990,3 +990,156 @@ export function evaluateSpendControlDecision(ctx: SpendControlDecisionContext): 
     ...(computedUsdMicros !== undefined ? { computedUsdMicros: computedUsdMicros.toString() } : {}),
   };
 }
+
+export type UnifiedBuyerAuthorityClient = 'launch' | 'cli' | 'mcp';
+export type UnifiedBuyerProofStatus = 'not_required' | 'verified' | 'missing' | 'invalid' | 'unavailable';
+
+export interface UnifiedBuyerAuthorityInput {
+  client: UnifiedBuyerAuthorityClient;
+  proofRequired: boolean;
+  proofStatus: UnifiedBuyerProofStatus;
+  paymentContext: SpendControlDecisionContext;
+}
+
+export interface UnifiedBuyerAuthorityResult {
+  client: UnifiedBuyerAuthorityClient;
+  decision: 'browse' | 'deny' | 'ask' | 'execute';
+  code: string;
+  reason: string;
+  policyRevision: number | null;
+  policyDigest?: string;
+  proofDecision: 'not_required' | 'passed' | 'blocked';
+  paymentDecision: 'browse_only' | 'deny' | 'approval_required' | 'authorized_auto';
+  signaturePermitted: boolean;
+  chargePermitted: boolean;
+}
+
+const REDACT_SECRET_RE = /(?:sk-[a-zA-Z0-9_-]{8,}|xai-[a-zA-Z0-9_-]{8,}|aosdev_[a-zA-Z0-9_-]{8,}|jsvt_[a-zA-Z0-9_-]{8,}|Bearer\s+\S+|-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----)/gi;
+
+function redactAuthorityReason(text: string): string {
+  return text.replace(REDACT_SECRET_RE, '[REDACTED]').slice(0, 400);
+}
+
+/**
+ * Unified buyer-authority evaluator shared across `/launch/`, `agent-os pay` CLI, and Commerce MCP.
+ * Strictly separates `x401` identity proof status from `x402` payment Spend Control authority so
+ * neither can ever bypass or conflate the other.
+ */
+export function evaluateUnifiedBuyerAuthority(input: UnifiedBuyerAuthorityInput): UnifiedBuyerAuthorityResult {
+  const policy = input.paymentContext.policy;
+  const policyRevision = policy ? policy.version : null;
+
+  // 1. Evaluate x401 identity proof requirement independently first.
+  if (input.proofRequired && input.proofStatus !== 'verified') {
+    const code =
+      input.proofStatus === 'unavailable'
+        ? 'BUYER_PROOF_VERIFIER_UNAVAILABLE'
+        : input.proofStatus === 'invalid'
+          ? 'BUYER_PROOF_INVALID'
+          : 'BUYER_PROOF_REQUIRED';
+    return {
+      client: input.client,
+      decision: 'deny',
+      code,
+      reason: redactAuthorityReason(
+        `x401 buyer proof check blocked execution (status=${input.proofStatus}). Payment authority was not invoked.`,
+      ),
+      policyRevision,
+      policyDigest: policy?.policyDigest,
+      proofDecision: 'blocked',
+      paymentDecision: policy?.approvalMode === 'browse_only' ? 'browse_only' : 'deny',
+      signaturePermitted: false,
+      chargePermitted: false,
+    };
+  }
+
+  const proofDecision: UnifiedBuyerAuthorityResult['proofDecision'] = input.proofRequired ? 'passed' : 'not_required';
+
+  // 2. Evaluate Spend Control payment policy independently.
+  if (policy?.approvalMode === 'browse_only' && !input.paymentContext.policyFrozen && !input.paymentContext.policyRevoked) {
+    return {
+      client: input.client,
+      decision: 'browse',
+      code: SPEND_CONTROL_ERROR_CODES.BROWSE_ONLY,
+      reason: 'Browse Only mode is active (spending off). No signature or charge permitted.',
+      policyRevision,
+      policyDigest: policy.policyDigest,
+      proofDecision,
+      paymentDecision: 'browse_only',
+      signaturePermitted: false,
+      chargePermitted: false,
+    };
+  }
+
+  const payOutcome = evaluateSpendControlDecision(input.paymentContext);
+  if (payOutcome.decision === 'deny') {
+    return {
+      client: input.client,
+      decision: 'deny',
+      code: payOutcome.code || SPEND_CONTROL_ERROR_CODES.POLICY_INVALID,
+      reason: redactAuthorityReason(payOutcome.reason),
+      policyRevision,
+      policyDigest: payOutcome.policyDigest,
+      proofDecision,
+      paymentDecision: 'deny',
+      signaturePermitted: false,
+      chargePermitted: false,
+    };
+  }
+  if (payOutcome.decision === 'approval_required') {
+    return {
+      client: input.client,
+      decision: 'ask',
+      code: payOutcome.code || SPEND_CONTROL_ERROR_CODES.APPROVAL_REQUIRED,
+      reason: redactAuthorityReason(payOutcome.reason),
+      policyRevision,
+      policyDigest: payOutcome.policyDigest,
+      proofDecision,
+      paymentDecision: 'approval_required',
+      signaturePermitted: false,
+      chargePermitted: false,
+    };
+  }
+  return {
+    client: input.client,
+    decision: 'execute',
+    code: 'AUTHORIZED_AUTO',
+    reason: redactAuthorityReason(payOutcome.reason),
+    policyRevision,
+    policyDigest: payOutcome.policyDigest,
+    proofDecision,
+    paymentDecision: 'authorized_auto',
+    signaturePermitted: true,
+    chargePermitted: true,
+  };
+}
+
+/**
+ * Restores a prior configuration snapshot WITHOUT resurrecting revoked policies,
+ * revoked device grants, or superseded wallet bindings.
+ */
+export function buildNonResurrectingConfigRestore<T extends { version: number; policyDigest: string }>(params: {
+  snapshot: T;
+  revokedPolicyDigests: ReadonlySet<string>;
+  revokedGrantIds: ReadonlySet<string>;
+  snapshotGrantIds: readonly string[];
+  currentBindingNonce: string;
+  snapshotBindingNonce: string;
+}): { ok: true; restored: T; activeGrantIds: string[] } | { ok: false; code: string; reason: string } {
+  if (params.revokedPolicyDigests.has(params.snapshot.policyDigest)) {
+    return {
+      ok: false,
+      code: SPEND_CONTROL_ERROR_CODES.POLICY_REVOKED,
+      reason: 'Cannot restore a configuration whose policyDigest has been revoked.',
+    };
+  }
+  if (params.snapshotBindingNonce !== params.currentBindingNonce) {
+    return {
+      ok: false,
+      code: SPEND_CONTROL_ERROR_CODES.PAYER_BINDING_MISMATCH,
+      reason: 'Cannot restore a configuration bound to a rotated wallet bindingNonce.',
+    };
+  }
+  const activeGrantIds = params.snapshotGrantIds.filter((id) => !params.revokedGrantIds.has(id));
+  return { ok: true, restored: structuredClone(params.snapshot), activeGrantIds };
+}
