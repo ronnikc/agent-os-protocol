@@ -1,4 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
+export {
+  PaidServiceBindingLedger,
+  PAID_SERVICE_ERROR_CODES,
+  type CapacityReservationInput,
+  type CapacityReservationResult,
+  type PaidServiceBindingInput,
+  type PaidServiceBindingRecord,
+  type PaidServiceBindingState,
+} from './paid-service-binding.js';
 export { requestCommerceResource, type CommerceAuthorization, type CommercePolicy, type CommerceResult, type PaymentSubmission } from './request.js';
 export { SpendingLedger, requestWithSpendingLimit, spendingScope, type BudgetedResult, type SpendingReceipt } from './spending-ledger.js';
 export { preflightMainnetWalletBinding, readMainnetWalletBinding, type AgentWalletBinding, type PreparedWalletBinding } from './wallet-binding.js';
