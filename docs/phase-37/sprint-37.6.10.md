@@ -41,6 +41,8 @@ Use the accepted outputs of [37.6.9](sprint-37.6.9.md) in the v5.8.0 candidate. 
 
 Trace the Workbench route to publisher, review receipt, Git adapter and durable publication record. Feed MCP and CLI through the same capability decision. Pairing grants identify thread, allowed actions, expiry and revocation state. A QR code grants no ambient shell permission.
 
+For a remote lobby, the manager supplies the selected pending `requestId` when calling `POST /api/v1/agent-lobby/:id/companion/pair`. The server binds the agent, thread when present, and current terms. A missing or changed selection requires a fresh pairing. The QR and session share one expiry. Sessions end on restart or revocation. Only a digest recording the signer’s completed confirmation persists, so re-pairing cannot repeat it. Custom lobby stores must implement `recordCompanionDecision` before they can acknowledge co-signs. The local Panel remains inspection-only.
+
 ## C.2 Form Completeness Gate and accessibility
 
 Show branch, workspace and mode, selected diff, destination and result. Present the exact co-sign terms, expiry and revocation. Preserve focus on hunk changes, failure and recovery.

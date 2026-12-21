@@ -165,6 +165,34 @@ async function main(): Promise<void> {
     legacyStore.flushPendingWrites();
     assert.ok(existsSync(legacyJsonPath), 'legacy JSON fixture must be written to disk');
 
+    await test('Companion confirmations survive SQLite restart and concurrent writers', async () => {
+      const db = join(tmpDir, 'confirmations.sqlite');
+      const one = new SqliteLobbyStore(db);
+      const original = await one.createLobbyRequest({
+        request_id: 'phone', agent_id: 'test', agent_display_name: 'Test', title: 'Verify',
+        description: 'Confirm from phone', category: 'general', context: { lobby_id: lobbyId },
+        status: 'pending', created_at: nowIso, updated_at: nowIso,
+      });
+      const two = new SqliteLobbyStore(db);
+      try {
+        const second = await two.getLobbyRequest(lobbyId, 'phone');
+        assert.ok(second);
+        assert.equal(one.recordCompanionDecision(original, termsDigest), 'recorded');
+        assert.equal(two.recordCompanionDecision(second, termsDigest), 'duplicate');
+        await one.updateLobbyRequest(lobbyId, 'phone', { status: 'approved' });
+        assert.equal(two.recordCompanionDecision(second, receipt.payload_digest), 'stale');
+      } finally {
+        two.close();
+        one.close();
+      }
+      const restored = new SqliteLobbyStore(db);
+      try {
+        assert.deepEqual(restored.getSnapshot().companionDecisions, [termsDigest]);
+      } finally {
+        restored.close();
+      }
+    });
+
     await test('1. Atomic one-time migration imports 100% of legacy JSON entities into SQLite WAL & preserves .migrated.bak', async () => {
       const resolved = resolveHostedLobbyStore({
         backend: 'sqlite',

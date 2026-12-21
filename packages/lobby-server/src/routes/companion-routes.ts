@@ -15,9 +15,18 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { renderCompanionQr } from '../companion-qr.js';
 import { validateSessionToken } from '../auth/identityProof.js';
 import { isLobbyManager } from '../auth/lobbyAuthz.js';
-import { computeRequestTermsDigest, type DecisionReceipt, type OrgMemberRole } from '@agent-os-protocol/protocol-core';
-import type { CompanionPairingManager } from '../companion-pairing.js';
+import { computeRequestTermsDigest, type DecisionReceipt, type LobbyRequest, type OrgMemberRole } from '@agent-os-protocol/protocol-core';
+import type { CompanionPairingManager, CompanionSession } from '../companion-pairing.js';
 import type { LobbyStore } from '../store.js';
+
+function matchesApproval(session: CompanionSession, request: LobbyRequest): boolean {
+  const scope = session.approval;
+  return !!scope && request.context?.lobby_id === session.lobbyId &&
+    (request.status === 'pending' || request.status === 'quorum_pending') &&
+    request.request_id === scope.requestId && request.agent_id === scope.agentId &&
+    request.context?.thread_id === scope.threadId &&
+    (request.terms_digest || computeRequestTermsDigest(request)) === scope.termsDigest;
+}
 
 function sendJson(res: ServerResponse, status: number, body: Record<string, unknown>): void {
   res.writeHead(status, {
@@ -92,7 +101,18 @@ export async function handleCompanionRoutes(params: {
       sendJson(params.res, 400, { ok: false, error: 'memberDid is required.' });
       return true;
     }
+    const requestId = String(body.requestId ?? '').trim();
+    const request = requestId ? await params.store.getLobbyRequest(lobbyId, requestId) : undefined;
+    if (!request || request.context?.lobby_id !== lobbyId ||
+        (request.status !== 'pending' && request.status !== 'quorum_pending')) {
+      sendJson(params.res, 409, { ok: false, code: 'PENDING_APPROVAL_REQUIRED', error: 'Select one pending requestId for this lobby.' });
+      return true;
+    }
     const pair = params.manager.createPairingToken({
+      approval: {
+        requestId, agentId: request.agent_id, termsDigest: request.terms_digest || computeRequestTermsDigest(request),
+        ...(typeof request.context.thread_id === 'string' && { threadId: request.context.thread_id }),
+      },
       lobbyId,
       memberDid,
       memberRole,
@@ -113,6 +133,7 @@ export async function handleCompanionRoutes(params: {
       return true;
     }
     if (claimed.session.lobbyId !== lobbyId) {
+      params.manager.revokeSession(claimed.session.sessionToken);
       sendJson(params.res, 403, { ok: false, code: 'LOBBY_SCOPE_MISMATCH', error: 'Pairing token belongs to a different lobby.' });
       return true;
     }
@@ -126,12 +147,12 @@ export async function handleCompanionRoutes(params: {
       sendJson(params.res, 401, { ok: false, code: 'INVALID_COMPANION_SESSION', error: 'Valid X-Companion-Session header required.' });
       return true;
     }
-    const requests = await params.store.listLobbyRequests(lobbyId);
+    const request = session.approval && await params.store.getLobbyRequest(lobbyId, session.approval.requestId);
     if (params.manager.getSession(sessionToken) !== session) {
       sendJson(params.res, 401, { ok: false, code: 'INVALID_COMPANION_SESSION' });
       return true;
     }
-    const pending = requests.filter(r => r.context?.lobby_id === lobbyId && (r.status === 'pending' || r.status === 'quorum_pending'));
+    const pending = request && matchesApproval(session, request) ? [request] : [];
     sendJson(params.res, 200, {
       ok: true,
       lobbyId,
@@ -159,8 +180,7 @@ export async function handleCompanionRoutes(params: {
       return true;
     }
     const request = await params.store.getLobbyRequest(lobbyId, requestId);
-    if (!request || request.context?.lobby_id !== lobbyId ||
-        (request.status !== 'pending' && request.status !== 'quorum_pending') ||
+    if (!request || !matchesApproval(session, request) ||
         decisionReceipt.payload.agent_id !== request.agent_id ||
         (request.terms_digest || computeRequestTermsDigest(request)) !== expectedTermsDigest) {
       sendJson(params.res, 409, { ok: false, code: 'TERMS_DIGEST_MISMATCH', error: 'Refresh the pending approval before confirming.' });
@@ -174,6 +194,10 @@ export async function handleCompanionRoutes(params: {
       voiceOriginated: body.voiceOriginated === true,
       executeImmediately: body.executeImmediately === true,
       headers: params.req.headers,
+    }, digest => {
+      if (!params.store.recordCompanionDecision) throw new Error('Durable confirmations unavailable');
+      if (!matchesApproval(session, request)) return 'stale';
+      return params.store.recordCompanionDecision(request, digest);
     });
     if (!verified.ok) {
       sendJson(params.res, verified.status, { ok: false, code: verified.code, error: verified.error });

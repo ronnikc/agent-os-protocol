@@ -113,6 +113,12 @@
         };
         statusEl.textContent = 'Paired as ' + claimData.session.memberRole + ' (' + claimData.session.memberDid + ').';
 
+        const expires = Date.parse(claimData.session.expiresAt);
+        const expiry = Number.isFinite(expires) ? ' Expires at ' + new Date(expires).toLocaleTimeString() + '.' : '';
+        statusEl.textContent += expiry;
+        if (Number.isFinite(expires)) {
+          setTimeout(clear, Math.max(0, expires - Date.now()));
+        }
         const refresh = async () => {
         const appRes = await fetch('/api/v1/agent-lobby/' + encodeURIComponent(lobbyId) + '/companion/approvals', {
           headers: { 'X-Companion-Session': sessionToken },
@@ -124,11 +130,11 @@
         if (previewEl) {
           const count = Array.isArray(appData.approvals) ? appData.approvals.length : 0;
           previewEl.textContent = count > 0
-            ? 'Pending approvals (' + count + '): ' + appData.approvals.map((a) => a.title || a.id).join(', ')
+            ? 'Pending approvals (' + count + '): ' + appData.approvals.map((a) => (a.title || a.id) + (a.termsDigest ? ' · ' + a.termsDigest : '')).join(', ')
             : 'No pending approvals in lobby ' + lobbyId + '.';
         }
         if (claimData.session.canSign && btnPasskey && btnWc2) {
-          statusEl.textContent = 'Paired for inspection. Complete signed decisions in the authorized signing client.';
+          statusEl.textContent = 'Paired for inspection. Complete signed decisions in the authorized signing client.' + expiry;
           btnPasskey.dataset.cosignEndpoint = '/api/v1/agent-lobby/' + encodeURIComponent(lobbyId) + '/companion/cosign';
         }
         };

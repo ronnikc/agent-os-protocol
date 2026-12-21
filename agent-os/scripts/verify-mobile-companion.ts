@@ -159,6 +159,7 @@ async function run(): Promise<void> {
     });
     assert.equal(viewerBlocked.ok, false);
     if (!viewerBlocked.ok) assert.equal(viewerBlocked.code, 'ROLE_CANNOT_SIGN');
+    assert.equal(manager.getSession(viewerSession.session.sessionToken, Date.parse(viewerPair.expiresAt)), undefined);
   }
 
   // Authentic ES256 Passkey co-sign succeeds & completes 2-of-2 M-of-N quorum!
@@ -170,6 +171,10 @@ async function run(): Promise<void> {
   };
   const mismatch = await manager.verifyCoSignSubmission({ ...submission, requestId: 'different_request' });
   assert.ok(!mismatch.ok && mismatch.code === 'REQUEST_ID_MISMATCH');
+  const unsaved = await manager.verifyCoSignSubmission(submission, () => { throw new Error('Store offline'); });
+  assert.ok(!unsaved.ok && unsaved.status === 503);
+  const changed = await manager.verifyCoSignSubmission(submission, () => 'stale');
+  assert.ok(!changed.ok && changed.code === 'TERMS_DIGEST_MISMATCH');
   const [coSignOk, concurrent] = await Promise.all([
     manager.verifyCoSignSubmission(submission), manager.verifyCoSignSubmission(submission),
   ]);
