@@ -105,11 +105,18 @@ async function startRunnerServer(): Promise<{ server: Server; origin: string }> 
       if (request.messages && !parsed.input) {
         const prompt = JSON.parse(request.messages[1].content);
         parsed.input = prompt.snapshot.inputs;
+        parsed.jobDefinitionId = prompt.job.jobDefinitionId;
+        assert.equal(prompt.job.publicExampleFixtures, undefined);
+        assert.equal(prompt.job.expectedOutput, undefined);
         assert.equal(prompt.snapshot.expectedOutcomes, undefined);
         assert.equal(req.url, '/v1/chat/completions');
       }
       const submission =
-        parsed.jobDefinitionId === 'release-readiness-snapshot'
+        parsed.jobDefinitionId === 'invoice-local'
+          ? { total: request.model === 'wrong' ? 399 : 375 + Number(parsed.input?.shipping) }
+          : parsed.jobDefinitionId === 'notes-local'
+          ? { claims: [{ refId: request.model === 'wrong' ? 'unverified' : (parsed.input?.changes as {id:string}[])[0].id }] }
+          : parsed.jobDefinitionId === 'release-readiness-snapshot'
           ? solveReleaseReadiness(parsed.input as ReleaseReadinessSnapshotInput)
           : solveSupplierQuote(parsed.input as SupplierQuoteComparisonInput);
       if (request.model === 'wrong') Object.assign(submission, { choice: 'Lotus' });
@@ -547,6 +554,64 @@ async function main(): Promise<void> {
       await httpJson(service + '/grants/' + issue.json.grant.grantId + '/revoke', 'POST', operator, {});
       assert.equal((await invoke('revoked')).status, 403);
       assert.equal((await httpJson(caller + '/invoke', 'POST', headers, { input, idempotencyKey: 'fresh' })).status, 403);
+
+      for (const invoice of [true, false]) {
+        const jobDefinitionId = invoice ? 'invoice-local' : 'notes-local';
+        const example = invoice ? { items: [{ qty: 3, price: 125 }], shipping: 25 } :
+          { changes: [{ id: 'before' }], evidence: [{ refId: 'before', passed: true }] };
+        const definition = {
+          schemaVersion: '2.0', jobDefinitionId, revision: '1', title: jobDefinitionId, brief: 'Check the draft.',
+          allowedTools: [], destinations: ['local-draft'], requiredEvidence: invoice ? ['items'] : ['changes','evidence'],
+          rules: [invoice ? { id: 'sum', op: 'sum_minor_units', field: 'items', label: 'Total', required: true,
+            secondaryField: 'shipping', quantityField: 'qty', unitAmountField: 'price', outputField: 'total' } :
+            { id: 'source', op: 'reference_exists', field: 'changes', secondaryField: 'evidence', required: true,
+              outputField: 'claims', label: 'Cite evidence' }],
+          publicExampleFixtures: [{ exampleId: 'public', title: 'Public input', input: example,
+            expectedOutput: invoice ? { total: 400 } : { claims: [{ refId: 'before' }] }, expectedDecision: 'recommend' }],
+        };
+        const defs = panel.baseUrl + '/api/job-definitions';
+        const saved = await httpJson(defs, 'POST', operator, { definition });
+        assert.equal(saved.status, 201, JSON.stringify(saved.json));
+        const config = { comparatorId: 'declarative-v2', definitionSha256: saved.json.definition.contentSha256, input: example,
+          candidates: ['wrong', 'correct'].map(model => ({ provider: 'loopback', model, baseUrl: runner.origin + '/v1', candidateRevision: 'r1' })) };
+        const trials = panel.baseUrl + '/api/job-trials';
+        assert.equal((await httpJson(trials + '/preflight', 'POST', operator, config)).status, 200);
+        const measured = await httpJson(trials + '/runs', 'POST', operator, config);
+        assert.equal(measured.status, 201, JSON.stringify(measured.json));
+        assert.equal(measured.json.trial.selection.winner?.model, 'correct', JSON.stringify(measured.json.trial.selection));
+        const sourceTrialId = measured.json.trial.trialId;
+        const specialist = await httpJson(root, 'POST', operator, { ...terms, sourceTrialId });
+        assert.equal(specialist.status, 201, JSON.stringify(specialist.json));
+        const id = specialist.json.service.serviceId;
+        const ownerPath = root + '/' + id;
+        const rev = { revisionId: specialist.json.revision.revisionId };
+        const validation = await httpJson(ownerPath + '/validate', 'POST', operator, rev);
+        assert.equal(validation.json.ok, true, JSON.stringify(validation.json));
+        assert.equal((await httpJson(ownerPath + '/promote', 'POST', operator, rev)).status, 200);
+        const issued = await httpJson(ownerPath + '/grants', 'POST', operator, { callerId: 'colleague' });
+        const access = { Authorization: 'Bearer ' + issued.json.bearerToken };
+        const path = origin + '/api/v1/job-services/' + id;
+        const descriptor = await httpJson(path, 'GET', access);
+        assert.equal(descriptor.status, 200);
+        assert.equal(JSON.stringify(descriptor.json).includes(sourceTrialId), false);
+        const fresh = invoice ? { items: [{ qty: 3, price: 125 }], shipping: 0 } :
+          { changes: [{ id: 'after' }], evidence: [{ refId: 'after', passed: true }] };
+        const result = await httpJson(path + '/invoke', 'POST', access, { input: fresh, idempotencyKey: 'new-form' });
+        assert.equal(result.status, 201, JSON.stringify(result.json));
+        assert.deepEqual(result.json.invocation.redactedOutput, invoice ? { total: 375 } : { claims: [{ refId: 'after' }] });
+        const agent = await httpJson(origin + '/mcp/job-services', 'POST', access, {
+          jsonrpc: '2.0', id: 10, method: 'tools/call',
+          params: { name: descriptor.json.mcpTool.name, arguments: { ...fresh, idempotencyKey: 'new-agent' } },
+        });
+        assert.deepEqual(agent.json.result.structuredContent.invocation.redactedOutput, result.json.invocation.redactedOutput);
+        assert.equal((await httpJson(defs + '/' + jobDefinitionId + '/revisions', 'POST', operator, {
+          definition: { ...definition, revision: '2', brief: 'Changed task.' }, expectedParentRevision: '1',
+        })).status, 201);
+        assert.equal((await httpJson(trials + '/runs/' + sourceTrialId, 'GET', operator)).json.trial.selection.stale, true);
+        assert.equal((await httpJson(trials + '/runs', 'POST', operator, config)).status, 409);
+        await httpJson(ownerPath + '/grants/' + issued.json.grant.grantId + '/revoke', 'POST', operator, {});
+        assert.equal((await httpJson(path + '/invoke', 'POST', access, { input: fresh, idempotencyKey: 'retry' })).status, 403);
+      }
     });
   } finally {
     if (panelChild !== null && (panelChild as ChildProcess).exitCode === null) {

@@ -28,6 +28,8 @@ import {
   type JobTrialRunRecordView,
 } from '../api';
 
+import { JobDefinitionEditor, type TrialDraft } from './JobDefinitionEditor';
+
 interface JobTrialsProps {
   onStatus?: (msg: string) => void;
   onError?: (msg: string | null) => void;
@@ -65,6 +67,7 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
   const [candBRevision, setCandBRevision] = useState('');
   const [candBPrice, setCandBPrice] = useState('');
   const [candBModel, setCandBModel] = useState('');
+  const [draft, setDraft] = useState<TrialDraft>();
   const [snapshotText, setSnapshotText] = useState<string | null>(null);
   const [chosenTools, setChosenTools] = useState<string[]>([]);
   const [savingsPerReport, setSavingsPerReport] = useState('');
@@ -120,7 +123,15 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
     void refreshHistory();
   }, [refreshHistory]);
 
-  const snapshot = snapshotText ?? JSON.stringify(example?.input ?? {}, null, 2);
+  const snapshot = snapshotText ?? JSON.stringify((draft
+    ? draft.publicExampleFixtures.find(ex => ex.expectedDecision === 'recommend')?.input
+    : example?.input) ?? {}, null, 2);
+  function selectDraft(selected?: TrialDraft) {
+    setDraft(selected);
+    setSnapshotText(null);
+    setPreflight(null);
+    setActiveMeasured(null);
+  }
   const pendingId = activeMeasured?.status === 'running' ? activeMeasured.trialId : undefined;
   useEffect(() => {
     if (!pendingId) return;
@@ -185,7 +196,8 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
     const parsedSavings = Number.parseFloat(savingsPerReport);
     try {
       const res = await preflightJobTrial({
-        comparatorId,
+        comparatorId: draft ? 'declarative-v2' : comparatorId,
+        definitionSha256: draft?.contentSha256,
         requireDeliveryTimes,
         input: JSON.parse(snapshot),
         candidates: buildCandidates(),
@@ -207,7 +219,8 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
     try {
       const res = await runMeasuredJobTrial({
         background: true,
-        comparatorId,
+        comparatorId: draft ? 'declarative-v2' : comparatorId,
+        definitionSha256: draft?.contentSha256,
         requireDeliveryTimes,
         input: JSON.parse(snapshot),
         candidates: buildCandidates(),
@@ -246,10 +259,11 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
   };
 
   const handlePrepareDelegation = async (trialId: string) => {
+    if (!activeMeasured || activeMeasured.trialId !== trialId) return;
     const budget = Number(delegationBudget);
     const turns = Number(delegationTurns);
     if (!delegationBudget.trim() || !Number.isFinite(budget) || budget < 0 ||
-        !Number.isSafeInteger(turns) || turns < 1 || turns > 200 || !chosenTools.length || !delegationCron.trim()) {
+        !Number.isSafeInteger(turns) || turns < 1 || turns > 200 || (activeMeasured.contract.allowedTools.length > 0 && !chosenTools.length) || !delegationCron.trim()) {
       onError?.('Enter a non-negative spend cap, 1 to 200 tool turns and a schedule. Select permitted tools.');
       return;
     }
@@ -259,7 +273,7 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
         cronExpression: delegationCron.trim(),
         spendCapUsd: budget,
         maxToolTurns: turns,
-        allowedTools: chosenTools,
+        allowedTools: activeMeasured.contract.allowedTools.length ? chosenTools : [],
       });
       onStatus?.(`Prepared paused draft report delegation ${res.delegation.delegationId} (disabled by default).`);
       await refreshHistory();
@@ -321,6 +335,7 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
 
   return (
     <div className="space-y-5" data-testid="job-trials-view">
+      <JobDefinitionEditor onSelect={selectDraft} />
       {/* Header */}
       <section className="wb-panel rounded-xl border p-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
@@ -342,7 +357,7 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
             <select
               value={comparatorId}
               onChange={(e) => {
-                setSnapshotText(null);
+                selectDraft();
                 setComparatorId(e.target.value as JobTrialComparatorId);
                 setRequireDeliveryTimes(false);
                 setUseRevisedA(false);
@@ -614,12 +629,16 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
         </div>
 
         <label className="mt-3 block text-xs">
-          Input for the measured trial · Edit this JSON or use the example. Use null for missing freight.
+          {draft ? 'Measured job · ' + draft.title + ' · revision ' + draft.revision + ' · Edit the public input below.' :
+            'Input for the measured trial · Edit this JSON or use the example. Use null for missing freight.'}
           <textarea className="wb-panel mt-1 w-full rounded border p-2 font-mono" rows={7}
             value={snapshot} onChange={(e) => setSnapshotText(e.target.value)} />
         </label>
         <button type="button" className="wb-btn" onClick={() => setSnapshotText(null)}>Restore example input</button>
-        <p className="wb-muted mt-2 text-xs">Use a loopback model or the exact OpenAI-compatible endpoint and model configured in Feast for the job-trial role and redacted-snapshot input class.</p>
+        {draft ? <>
+          <button type="button" className="wb-btn" onClick={() => selectDraft()}>Return to built-in job</button>
+          <p className="wb-muted mt-2 text-xs">Use loopback models with explicit revisions. Only tool-free local drafts can be tested.</p>
+        </> : <p className="wb-muted mt-2 text-xs">Use a loopback model or the exact OpenAI-compatible endpoint and model configured in Feast for the job-trial role and redacted-snapshot input class.</p>}
         <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
           <div className="wb-panel-alt space-y-2 rounded-lg border p-3">
             <div className="text-xs font-semibold">Candidate 1</div>
@@ -860,6 +879,7 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
           {activeMeasured?.status === 'completed' && activeMeasured.selection.qualifiesForRouting ? (
             <div className="flex flex-wrap items-center gap-3 text-xs">
               <strong>{activeMeasured.trialId} · {activeMeasured.selection.winner?.model}</strong>
+              {!activeMeasured.contract.allowedTools.length && <span>Tool-free draft. No tool calls permitted.</span>}
               {activeMeasured.contract.allowedTools.map((tool) => (
                 <label key={tool}><input type="checkbox" checked={chosenTools.includes(tool)}
                   onChange={(e) => setChosenTools(e.target.checked ? [...chosenTools, tool] : chosenTools.filter((t) => t !== tool))} /> {tool}</label>

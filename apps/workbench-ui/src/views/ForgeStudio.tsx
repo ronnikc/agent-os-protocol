@@ -181,6 +181,8 @@ interface TelemetryEvent {
 }
 
 interface TrainRun {
+  checkpoint?: { step: number };
+  resumedAtStep?: number;
   runId: string;
   datasetId: string;
   manifestDigest: string;
@@ -906,6 +908,7 @@ export function ForgeStudio({
       setRunPage(1);
       await loadAll();
       watchRun(resumed.runId);
+      if (resumed.resumedAtStep) return 'Restoring step ' + resumed.resumedAtStep + ' for ' + resumed.runId;
       return `Restarted from the beginning ${run.runId} as ${resumed.runId}.`;
     });
 
@@ -1951,7 +1954,7 @@ export function ForgeStudio({
                         )}
                         {(run.status === 'cancelled' || run.status === 'failed' || run.status === 'interrupted' || run.status === 'memory_exhausted') && (
                           <button type="button" className="wb-btn px-2 py-0.5" disabled={busy} onClick={() => void resumeRun(run)}>
-                            Restart from beginning
+                            {run.checkpoint ? 'Resume from step ' + run.checkpoint.step : 'Restart from beginning'}
                           </button>
                         )}
                         {run.status === 'completed' && (

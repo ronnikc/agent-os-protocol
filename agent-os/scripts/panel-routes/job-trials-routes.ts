@@ -203,8 +203,14 @@ export async function handleJobTrialsRoutes(
       throw new JobTrialsError(JOB_TRIALS_WORKSPACE_PINNED_CODE, 'Job Trials reads are pinned to the active workspace.', 403);
     }
 
+    if ((path === '/api/job-definitions' || path.startsWith('/api/job-definitions/')) &&
+        refuseWithoutOperator(ctx, deps.operator, 'Managing local job definitions')) return true;
+
     // -- Sprint 37.6.5: declarative v2.0 job definitions (/api/job-definitions*) --
-    if (path === '/api/job-definitions' && method === 'GET') {
+    if ((path === '/api/job-definitions' && method === 'GET') ||
+        (path === '/api/job-definitions/list' && method === 'POST')) {
+      // Same-origin browser GETs can omit Origin. The UI uses POST to retain the full operator check.
+      if (method === 'POST') await readPinnedBody(['workspaceDir']);
       assertAllowedQuery(url, ['page', 'page_size', 'workspaceDir']);
       const items = deps.service.listDeclarativeJobDefinitions(activeWs);
       const page = Math.max(1, Number.parseInt(url.searchParams.get('page') ?? '1', 10) || 1);
@@ -287,6 +293,7 @@ export async function handleJobTrialsRoutes(
       const body = await readPinnedBody([
         'workspaceDir',
         'comparatorId',
+        'definitionSha256',
         'requireDeliveryTimes',
         'input',
         'candidates',
@@ -294,10 +301,12 @@ export async function handleJobTrialsRoutes(
         'role',
         'inputClass',
       ]);
+      if (body.comparatorId === 'declarative-v2' && refuseWithoutOperator(ctx, deps.operator, 'Checking a saved definition')) return true;
       const result = await deps.service.preflightMeasuredTrial({
         input: parseInput(body.input),
         workspaceDir: activeWs,
-        comparatorId: parseComparatorId(body.comparatorId),
+        comparatorId: body.comparatorId === 'declarative-v2' ? 'declarative-v2' : parseComparatorId(body.comparatorId),
+        definitionSha256: typeof body.definitionSha256 === 'string' ? body.definitionSha256 : undefined,
         requireDeliveryTimes: body.requireDeliveryTimes === true,
         candidates: parseCandidates(body.candidates),
         savingsPerAcceptedReportUsd:
@@ -314,6 +323,7 @@ export async function handleJobTrialsRoutes(
       const body = await readPinnedBody([
         'workspaceDir',
         'comparatorId',
+        'definitionSha256',
         'requireDeliveryTimes',
         'input',
         'candidates',
@@ -328,7 +338,8 @@ export async function handleJobTrialsRoutes(
       const work = deps.service.runMeasuredTrial({
         onStarted: publish,
         workspaceDir: activeWs,
-        comparatorId: parseComparatorId(body.comparatorId),
+        comparatorId: body.comparatorId === 'declarative-v2' ? 'declarative-v2' : parseComparatorId(body.comparatorId),
+        definitionSha256: typeof body.definitionSha256 === 'string' ? body.definitionSha256 : undefined,
         requireDeliveryTimes: body.requireDeliveryTimes === true,
         input: parseInput(body.input),
         candidates: parseCandidates(body.candidates),

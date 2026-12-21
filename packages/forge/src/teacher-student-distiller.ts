@@ -69,6 +69,7 @@ export const LOCAL_DETERMINISTIC_PROVIDER_ID = 'agent-os-local' as const;
 export type DistillationPermission = boolean | 'unknown';
 
 export interface DistillationLineageRecord {
+  participantIds?: readonly string[];
   lineageId: string;
   workspaceId: string;
   providerId: string;
@@ -701,6 +702,13 @@ export class TeacherStudentDistiller {
     if (typeof input.lineageId !== 'string' || !input.lineageId.trim()) return deny('lineage_required');
     const lin = this.opts.lineage.getLineage(input.lineageId.trim());
     if (!lin || lin.lineageId !== input.lineageId.trim()) return deny('lineage_not_found');
+    for (const participantId of lin.participantIds ?? []) {
+      try {
+        assertIndependentDistillationReviewer({ participantId, reviewerId: v.verifiedBy });
+      } catch {
+        return deny('independent_reviewer_required');
+      }
+    }
     if (lin.status !== 'completed') return deny(`lineage_${lin.status}`);
     if (!lin.promptSha256 || !lin.responseSha256) return deny('lineage_unverifiable');
     if (sha256(input.prompt) !== lin.promptSha256) return deny('lineage_prompt_mismatch');

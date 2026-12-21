@@ -31,7 +31,8 @@
 
     <section id="companion-pairing-card" class="companion-card" aria-live="polite">
       <h2 style="margin: 0 0 8px; font-size: 16px;">Device Pairing</h2>
-      <p id="companion-status" style="margin: 0; font-size: 14px; color: #b7c8e6;">
+      <button id="companion-disconnect" disabled type="button">Disconnect this device</button>
+      <p role="status" id="companion-status" style="margin: 0; font-size: 14px; color: #b7c8e6;">
         Scan the short-lived QR code from your Agent OS Desktop Panel or Remote Lobby to pair this phone.
       </p>
     </section>
@@ -39,7 +40,7 @@
     <section id="companion-approvals" class="companion-card">
       <h2 style="margin: 0 0 8px; font-size: 16px;">Pending M-of-N Approvals</h2>
       <p style="margin: 0 0 8px; font-size: 13px; color: #9eb0d0;">
-        No private keys ever leave your device. Voice signing and direct remote workstation execution remain blocked fail-closed.
+        Review pending requests here. Use your authorized signing client to approve. Voice signing and remote execution are disabled.
       </p>
       <div id="companion-approval-list">
         <div class="digest-box" id="companion-terms-preview">Waiting for paired lobby session…</div>
@@ -87,12 +88,39 @@
           return;
         }
         const sessionToken = claimData.session.sessionToken;
+        history.replaceState(null, '', location.pathname + location.search);
+        const disconnect = document.getElementById('companion-disconnect');
+        let closed = false;
+        const clear = () => {
+          closed = true;
+          disconnect.disabled = true;
+          if (btnPasskey) btnPasskey.disabled = true;
+          if (btnWc2) btnWc2.disabled = true;
+          if (previewEl) previewEl.textContent = '';
+          statusEl.textContent = 'Disconnected. Pair again to view approvals.';
+        };
+        disconnect.disabled = false;
+        disconnect.onclick = async () => {
+          disconnect.disabled = true;
+          try {
+            const res = await fetch('/api/v1/agent-lobby/' + encodeURIComponent(lobbyId) + '/companion/revoke', {
+              method: 'POST', headers: { 'X-Companion-Session': sessionToken },
+            });
+            if (res.ok || res.status === 401) return clear();
+          } catch {}
+          statusEl.textContent = 'Could not confirm disconnection. Retry or revoke from the paired desktop.';
+          disconnect.disabled = false;
+        };
         statusEl.textContent = 'Paired as ' + claimData.session.memberRole + ' (' + claimData.session.memberDid + ').';
 
+        const refresh = async () => {
         const appRes = await fetch('/api/v1/agent-lobby/' + encodeURIComponent(lobbyId) + '/companion/approvals', {
           headers: { 'X-Companion-Session': sessionToken },
         });
+        if (closed || appRes.status === 401 || appRes.status === 403) return clear();
+        if (!appRes.ok) throw new Error('Could not load pending approvals');
         const appData = await appRes.json();
+        if (closed) return;
         if (previewEl) {
           const count = Array.isArray(appData.approvals) ? appData.approvals.length : 0;
           previewEl.textContent = count > 0
@@ -100,10 +128,17 @@
             : 'No pending approvals in lobby ' + lobbyId + '.';
         }
         if (claimData.session.canSign && btnPasskey && btnWc2) {
-          btnPasskey.disabled = false;
-          btnWc2.disabled = false;
+          statusEl.textContent = 'Paired for inspection. Complete signed decisions in the authorized signing client.';
           btnPasskey.dataset.cosignEndpoint = '/api/v1/agent-lobby/' + encodeURIComponent(lobbyId) + '/companion/cosign';
         }
+        };
+        const poll = async () => {
+          if (closed) return;
+          try { await refresh(); }
+          catch { if (!closed && previewEl) previewEl.textContent = 'Offline. Retrying…'; }
+          if (!closed) setTimeout(poll, 10000);
+        };
+        await poll();
       } catch (err) {
         statusEl.textContent = 'Companion pairing offline: ' + String(err);
       }

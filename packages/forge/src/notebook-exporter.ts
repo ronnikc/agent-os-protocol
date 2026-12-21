@@ -28,7 +28,7 @@ import type { ForgeDatasetFormat } from './dataset-compiler.js';
 import { ForgeError } from './forge-errors.js';
 import { atomicWriteFile, canonicalJson, readFileCapped, resolveForgePath, sha256Hex } from './forge-paths.js';
 import { detectForgeSecrets, forgeRedactText } from './forge-redaction.js';
-import { defaultForgeWorkerScriptPath } from './uv-worker-runner.js';
+import { defaultForgeWorkerScriptPath, FORGE_PINNED_DEPENDENCY_SETS } from './uv-worker-runner.js';
 import type { ForgePermissionStore } from './permissions-and-lineage.js';
 
 export const FORGE_EXPORT_PERMISSION_REQUIRED_CODE = 'FORGE_EXPORT_PERMISSION_REQUIRED' as const;
@@ -475,26 +475,39 @@ function trainingSkeleton(recipe: ForgeNotebookRecipe): string {
   lines.push(
     '    lora = LoraConfig(r=16, lora_alpha=32, lora_dropout=0.05, target_modules="all-linear", task_type="CAUSAL_LM")',
     '    out_dir = "agent-os-forge-output"',
+    '    # Full optimizer checkpoints remain local to the runtime. Only export the final adapter.',
+    '    import hashlib, json',
+    '    run_key = hashlib.sha256(json.dumps([BASE_MODEL, BASE_REVISION, TOKENIZER_REVISION, SEED, RECIPE, SAMPLES], sort_keys=True).encode()).hexdigest()',
+    '    checkpoint_dir = "forge-local-checkpoints/" + run_key',
   );
   if (format === 'dpo') {
     lines.push(
-      '    cfg = DPOConfig(output_dir=out_dir, seed=SEED, data_seed=SEED, num_train_epochs=1, per_device_train_batch_size=1, learning_rate=5e-6)',
+      '    cfg = DPOConfig(output_dir=checkpoint_dir, save_strategy="steps", save_steps=10, save_total_limit=2, save_only_model=False, report_to="none", seed=SEED, data_seed=SEED, num_train_epochs=1, per_device_train_batch_size=1, learning_rate=5e-6)',
       '    trainer = DPOTrainer(model=model, args=cfg, train_dataset=dataset, processing_class=tok, peft_config=lora)',
     );
   } else if (format === 'grpo') {
     lines.push(
       '    # num_generations completions per prompt: GRPO learns from the reward spread within each group.',
-      '    cfg = GRPOConfig(output_dir=out_dir, seed=SEED, data_seed=SEED, num_train_epochs=1, per_device_train_batch_size=2, num_generations=2, learning_rate=1e-6)',
+      '    cfg = GRPOConfig(output_dir=checkpoint_dir, save_strategy="steps", save_steps=10, save_total_limit=2, save_only_model=False, report_to="none", seed=SEED, data_seed=SEED, num_train_epochs=1, per_device_train_batch_size=2, num_generations=2, learning_rate=1e-6)',
       '    trainer = GRPOTrainer(model=model, reward_funcs=[reward_function], args=cfg, train_dataset=dataset, processing_class=tok, peft_config=lora)',
     );
   } else {
     lines.push(
-      '    cfg = SFTConfig(output_dir=out_dir, seed=SEED, data_seed=SEED, num_train_epochs=1, per_device_train_batch_size=1, learning_rate=2e-4)',
+      '    cfg = SFTConfig(output_dir=checkpoint_dir, save_strategy="steps", save_steps=10, save_total_limit=2, save_only_model=False, report_to="none", seed=SEED, data_seed=SEED, num_train_epochs=1, per_device_train_batch_size=1, learning_rate=2e-4)',
       '    trainer = SFTTrainer(model=model, args=cfg, train_dataset=dataset, processing_class=tok, peft_config=lora)',
     );
   }
   lines.push(
-    '    trainer.train()',
+    '    # Opt in only to resume your own checkpoints from this same private runtime.',
+    '    resume_own_run = False',
+    '    if resume_own_run:',
+    '        from transformers.trainer_utils import get_last_checkpoint',
+    '        checkpoint = get_last_checkpoint(checkpoint_dir)',
+    '        if not checkpoint:',
+    '            raise RuntimeError("No saved step for this exact training run")',
+    '        trainer.train(resume_from_checkpoint=checkpoint)',
+    '    else:',
+    '        trainer.train()',
     '    trainer.save_model(out_dir)',
     '    tok.save_pretrained(out_dir)',
     '    print("Saved adapter to", out_dir)',
@@ -815,9 +828,12 @@ export function generateForgeNotebook(input: ForgeNotebookInput): ForgeNotebookA
     );
   }
 
-  const installCmd =
-    'pip install -q "transformers>=4.49,<5" "peft>=0.14,<1" "trl>=0.15,<1" "datasets>=3.2,<4" "accelerate>=1.3,<2"' +
-    (recipe === 'sft-qlora' ? ' "bitsandbytes>=0.45,<1"' : '');
+  // Match the reviewed worker's direct dependencies. Hosted runtimes resolve their own
+  // platform wheels and transitive dependencies. Record this separately from a full lock.
+  const pins = FORGE_PINNED_DEPENDENCY_SETS['unsloth-cuda'].packages
+    .filter(pkg => pkg.name !== 'bitsandbytes' || recipe === 'sft-qlora')
+    .map(pkg => pkg.name + '==' + pkg.version.split('+')[0]).join(' ');
+  const installCmd = 'pip install -q ' + pins;
   const targetName = target === 'colab' ? 'Google Colab' : 'Kaggle';
 
   const baseRevision =
@@ -908,13 +924,13 @@ export function generateForgeNotebook(input: ForgeNotebookInput): ForgeNotebookA
   const trainSplitDigest = mode === 'dataset' ? sha256Hex(payload) : null;
   const manifestWithoutChecksum: Omit<ForgePackageManifest, 'manifestChecksum'> = {
     schema: FORGE_PACKAGE_MANIFEST_SCHEMA,
-    packageId: `pkg_${sha256Hex(`${target}:${mode}:${recipe}:${baseModel}:${baseRevision}:${tokenizerRevision}:${seed}:${trainSplitDigest ?? 'synthetic'}`).slice(0, 16)}`,
+    packageId: `pkg_${sha256Hex(`${target}:${mode}:${recipe}:${baseModel}:${baseRevision}:${tokenizerRevision}:${seed}:${trainSplitDigest ?? 'synthetic'}:${pins}`).slice(0, 16)}`,
     baseModel,
     baseRevision,
     tokenizerRevision,
     recipe,
     seed,
-    approvedEnvLock: 'unlocked (version ranges)',
+    approvedEnvLock: 'direct pins only · ' + pins,
     rights: mode === 'dataset' ? 'owner-granted-notebook-export' : 'synthetic-sample-only',
     permittedPurpose: mode === 'dataset' ? 'notebook-export' : 'synthetic-rehearsal',
     destination: target,

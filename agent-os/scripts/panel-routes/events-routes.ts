@@ -24,7 +24,7 @@ import {
   redactSensitiveText,
   type CapabilityRefusalRecord,
 } from '@agent-os-protocol/protocol-core';
-import type { CompanionPairingManager } from '@agent-os/lobby-server';
+import { renderCompanionQr, type CompanionPairingManager } from '@agent-os/lobby-server';
 import type { PanelRouteContext } from './types.js';
 
 export type PanelLiveEventType =
@@ -81,74 +81,7 @@ export function isLoopbackRemoteAddress(req: IncomingMessage): boolean {
   );
 }
 
-/**
- * Zero-dependency deterministic inline SVG QR-style matrix generator for Mobile Companion
- * pairing URLs (renders standard 3-corner finder patterns + deterministic payload modules
- * without any external CDN or npm dependency).
- */
-export function renderInlineQrSvg(text: string, sizePx = 196): string {
-  const grid = 25;
-  const cells: boolean[][] = Array.from({ length: grid }, () => Array.from({ length: grid }, () => false));
-  const reserved: boolean[][] = Array.from({ length: grid }, () => Array.from({ length: grid }, () => false));
-
-  const placeFinder = (row0: number, col0: number) => {
-    for (let r = -1; r <= 7; r++) {
-      for (let c = -1; c <= 7; c++) {
-        const rr = row0 + r;
-        const cc = col0 + c;
-        if (rr < 0 || rr >= grid || cc < 0 || cc >= grid) continue;
-        reserved[rr][cc] = true;
-        const inBox = r >= 0 && r <= 6 && c >= 0 && c <= 6;
-        const onOuter = r === 0 || r === 6 || c === 0 || c === 6;
-        const inCore = r >= 2 && r <= 4 && c >= 2 && c <= 4;
-        cells[rr][cc] = inBox && (onOuter || inCore);
-      }
-    }
-  };
-
-  placeFinder(0, 0);
-  placeFinder(0, grid - 7);
-  placeFinder(grid - 7, 0);
-
-  // Timing strips
-  for (let i = 8; i < grid - 8; i++) {
-    reserved[6][i] = true;
-    reserved[i][6] = true;
-    cells[6][i] = i % 2 === 0;
-    cells[i][6] = i % 2 === 0;
-  }
-
-  // Deterministic bit stream derived from UTF-8 payload + SHA-256 expansion
-  const bytes = Buffer.concat([
-    Buffer.from(text, 'utf8'),
-    createHash('sha256').update(text, 'utf8').digest(),
-    createHash('sha256').update(`agent-os-qr:${text}`, 'utf8').digest(),
-    createHash('sha256').update(`agent-os-qr-2:${text}`, 'utf8').digest(),
-  ]);
-  let bitIdx = 0;
-  for (let r = 0; r < grid; r++) {
-    for (let c = 0; c < grid; c++) {
-      if (reserved[r][c]) continue;
-      const byte = bytes[Math.floor(bitIdx / 8) % bytes.length];
-      const bit = (byte >> (7 - (bitIdx % 8))) & 1;
-      cells[r][c] = bit === 1;
-      bitIdx += 1;
-    }
-  }
-
-  const quiet = 2;
-  const total = grid + quiet * 2;
-  const rects: string[] = [];
-  for (let r = 0; r < grid; r++) {
-    for (let c = 0; c < grid; c++) {
-      if (cells[r][c]) {
-        rects.push(`<rect x="${c + quiet}" y="${r + quiet}" width="1" height="1" fill="#0b1326"/>`);
-      }
-    }
-  }
-
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${total} ${total}" width="${sizePx}" height="${sizePx}" role="img" aria-label="Mobile Companion Pairing QR"><rect width="${total}" height="${total}" fill="#ffffff" rx="2"/>${rects.join('')}</svg>`;
-}
+export const renderInlineQrSvg = renderCompanionQr;
 
 export class PanelLiveEventBus {
   private readonly maxEvents: number;
@@ -328,6 +261,7 @@ export interface PanelEventsRouteDeps {
   eventBus: PanelLiveEventBus;
   companionManager: CompanionPairingManager;
   localLobbyId: string;
+  listPendingApprovals?: () => Promise<Array<{ id: string; title: string }>>;
   repoRoot: string;
   getActiveWorkspaceDir: () => string;
 }
@@ -443,6 +377,40 @@ export async function handlePanelEventsAndCompanionRoutes(
     return true;
   }
 
+  // Local inspection uses this Panel's own pairing registry. A local device
+  // session confers neither signing authority nor general access to lobby data.
+  const mobile = '/api/v1/agent-lobby/' + encodeURIComponent(deps.localLobbyId) + '/companion/';
+  if (path.startsWith(mobile)) {
+    const action = path.slice(mobile.length);
+    if (!isLoopbackRemoteAddress(req) || !isAllowedLocalMutation(req)) {
+      sendJson(res, { ok: false, error: 'Use the local Panel origin.' }, 403, req);
+      return true;
+    }
+    if (action === 'claim' && method === 'POST') {
+      const body = await parseBody(req);
+      const result = deps.companionManager.claimPairingToken(String(body.token ?? ''), String(body.deviceLabel ?? ''));
+      if (!result.ok) sendJson(res, result, result.status, req);
+      else if (result.session.lobbyId !== deps.localLobbyId) {
+        deps.companionManager.revokeSession(result.session.sessionToken);
+        sendJson(res, { ok: false, error: 'Wrong lobby.' }, 403, req);
+      } else sendJson(res, { ok: true, session: { ...result.session, canSign: false } }, 200, req);
+      return true;
+    }
+    const token = String(req.headers['x-companion-session'] ?? '');
+    const session = deps.companionManager.getSession(token);
+    if (!session || session.lobbyId !== deps.localLobbyId) {
+      sendJson(res, { ok: false, code: 'INVALID_COMPANION_SESSION' }, 401, req);
+    } else if (action === 'revoke' && method === 'POST') {
+      sendJson(res, { ok: deps.companionManager.revokeSession(token) }, 200, req);
+    } else if (action === 'approvals' && method === 'GET' && deps.listPendingApprovals) {
+      const approvals = await deps.listPendingApprovals();
+      if (deps.companionManager.getSession(token) !== session) {
+        sendJson(res, { ok: false, code: 'INVALID_COMPANION_SESSION' }, 401, req);
+      } else sendJson(res, { ok: true, canSign: false, approvals }, 200, req);
+    } else sendJson(res, { ok: false, error: 'Unavailable on the local companion.' }, 403, req);
+    return true;
+  }
+
   if ((path === '/api/companion/pair' || path === '/companion/pair') && method === 'POST') {
     if (!isAllowedLocalMutation(req)) {
       sendJson(res, { ok: false, error: 'Cross-origin companion pairing blocked.' }, 403, req);
@@ -471,7 +439,7 @@ export async function handlePanelEventsAndCompanionRoutes(
       lobbyOrigin,
       ttlMs,
     });
-    const qrSvg = renderInlineQrSvg(tokenRec.qrUrl, 196);
+    const qrSvg = renderInlineQrSvg(tokenRec.qrUrl);
 
     sendJson(
       res,
@@ -490,6 +458,18 @@ export async function handlePanelEventsAndCompanionRoutes(
       200,
       req,
     );
+    return true;
+  }
+
+  if (path === '/api/companion/revoke' && method === 'POST') {
+    if (!isAllowedLocalMutation(req)) {
+      sendJson(res, { ok: false, error: 'Local operator required.' }, 403, req);
+      return true;
+    }
+    const body = await parseBody(req);
+    const session = deps.companionManager.listSessions(deps.localLobbyId).find(s => s.sessionId === body.sessionId);
+    const ok = !!session && deps.companionManager.revokeSession(session.sessionId);
+    sendJson(res, { ok }, ok ? 200 : 404, req);
     return true;
   }
 

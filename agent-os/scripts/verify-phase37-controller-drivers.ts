@@ -612,7 +612,13 @@ async function main(): Promise<void> {
         const stops = cdp.count('Page.stopLoading');
         const inflight = mgr.dispatchAction(session.sessionId, { controller: 'browser', action: 'navigate', url: `${ORIGIN}/slow`, grantId });
         await new Promise((r) => setTimeout(r, 80));
-        mgr.takeOver(session.sessionId, { inputSource: 'keyboard' });
+        const takeover = mgr.takeOver(session.sessionId, { inputSource: 'keyboard' });
+        const timing = takeover.session.stopTiming;
+        assert.ok(timing?.lastDispatchedAt);
+        assert.ok(timing.lastDispatchedAt <= timing.requestedAt && timing.requestedAt <= timing.acknowledgedAt);
+        assert.ok(timing.localAbortedAt >= timing.acknowledgedAt);
+        assert.equal(timing.remoteCompletionStatus, 'pending_unknown');
+        assert.deepEqual(mgr.takeOver(session.sessionId).session.stopTiming, timing);
         await assert.rejects(inflight, (e: unknown) => e instanceof TargetControllerError && e.code === HUMAN_TAKEOVER_ACTIVE_CODE);
         await new Promise((r) => setTimeout(r, 50));
         assert.ok(cdp.count('Page.stopLoading') > stops, 'in-flight navigation stopped in the browser');

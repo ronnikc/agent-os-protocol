@@ -1461,7 +1461,7 @@ export class ForgeService {
       resumedFromRunId: prior.runId,
       ...(this.options.trainingWorkerRunner ? { runner: this.options.trainingWorkerRunner } : {}),
     });
-    this.emit('forge:training_resumed', { runId: resumed.runId, resumedFromRunId: prior.runId, restartMode: 'from_start' });
+    this.emit('forge:training_resumed', { runId: resumed.runId, resumedFromRunId: prior.runId, restartMode: resumed.resumedAtStep ? 'checkpoint' : 'from_start', step: resumed.resumedAtStep });
     return resumed;
   }
 

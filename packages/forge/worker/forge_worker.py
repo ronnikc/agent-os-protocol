@@ -2512,6 +2512,30 @@ def enable_cached_generation(model: Any) -> None:
     model.generate = generate_with_cache
 
 
+def _train_or_resume(trainer: Any, cfg: Dict[str, Any]) -> None:
+    """Restore only full trainer state staged by the supervisor for this run."""
+    if "resume_from_checkpoint" not in cfg:
+        trainer.train()
+        return
+    step = cfg.get("resume_step")
+    if type(step) is not int or step <= 0:
+        raise ValueError("Invalid resume step")
+    run_dir = _abs_path(cfg, "output_dir").parent.resolve()
+    expected = run_dir / "resume" / f"checkpoint-{step}"
+    path = _abs_path(cfg, "resume_from_checkpoint")
+    if path.resolve() != expected or not path.is_dir():
+        raise ValueError("Checkpoint must be staged in the current run")
+    for name in ("trainer_state.json", "adapter_config.json", "adapter_model.safetensors",
+                 "optimizer.pt", "scheduler.pt", "rng_state.pth"):
+        item = path / name
+        if item.is_symlink() or not item.is_file() or not item.stat().st_size:
+            raise ValueError("Incomplete training checkpoint")
+    with (path / "trainer_state.json").open(encoding="utf-8") as stream:
+        if json.load(stream).get("global_step") != step:
+            raise ValueError("Checkpoint step mismatch")
+    trainer.train(resume_from_checkpoint=str(path))
+
+
 def train_torch(cfg: Dict[str, Any]) -> None:
     backend = cfg["backend"]
     hp = _train_hparams(cfg)
@@ -2604,7 +2628,7 @@ def train_torch(cfg: Dict[str, Any]) -> None:
         "save_strategy": "steps",
         "save_steps": hp["save_steps"],
         "save_total_limit": 2,
-        "save_only_model": True,
+        "save_only_model": False,
         "logging_steps": 1,
         "per_device_train_batch_size": hp["batch_size"],
         "gradient_accumulation_steps": hp["grad_accum"],
@@ -2681,7 +2705,7 @@ def train_torch(cfg: Dict[str, Any]) -> None:
         )
     if method in ("DPO", "ORPO"):
         batch_tokens.wrap_training_step(trainer)
-    trainer.train()
+    _train_or_resume(trainer, cfg)
     if method == "GRPO":
         guard.assert_learning_signal()
     trainer.save_model(str(adapter_dir))

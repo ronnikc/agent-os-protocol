@@ -23,6 +23,9 @@ import { EventEmitter } from 'node:events';
 import {
   createReadStream,
   createWriteStream,
+  cpSync,
+  realpathSync,
+  rmSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -40,6 +43,7 @@ import {
   type SafeModelMemoryPlan,
   type TrainingBackend,
 } from '@agent-os/providers';
+import { canonicalJson } from './forge-paths.js';
 import { ForgeError, type ForgePermissionStore } from './permissions-and-lineage.js';
 import {
   collectFormalInvariantSpecs,
@@ -294,6 +298,9 @@ export interface ForgeTrainRun extends ForgeJobCommon {
   grantId?: string;
   resumedFromRunId?: string;
   checkpointPath?: string;
+  /** Only supervisor-observed full trainer state from a local run may be restored. */
+  checkpoint?: { step: number; digest: string };
+  resumedAtStep?: number;
   /** GRPO `formal-invariant` bridge evidence: distinct specs, completions scored, passes. */
   formalBridge?: { specs: number; calls: number; passed: number };
   /** Worker error code of a failed run (e.g. `no_learning_signal` when GRPO rewards never varied). */
@@ -1148,7 +1155,6 @@ export class ForgeTrainingSupervisor {
     permissionStore: ForgePermissionStore;
     grantId?: string;
     resumedFromRunId?: string;
-    checkpointPath?: string;
     resolveDataset?: ForgeDatasetResolver;
     /** @deprecated Ignored. The license gate inspects the worker's resolved environment. */
     dependencyInventory?: readonly DependencyLicenseEntry[];
@@ -1256,8 +1262,18 @@ export class ForgeTrainingSupervisor {
       computeLocation: (params.backend as string) === 'cpu' ? 'local-cpu' : 'local-gpu',
       ...(params.grantId ? { grantId: params.grantId } : {}),
       ...(params.resumedFromRunId ? { resumedFromRunId: params.resumedFromRunId } : {}),
-      ...(params.checkpointPath ? { checkpointPath: params.checkpointPath } : {}),
     };
+    if (params.resumedFromRunId) {
+      const prior = this.runs.get(params.resumedFromRunId);
+      if (!prior || !['failed', 'interrupted', 'memory_exhausted', 'cancelled'].includes(prior.status) ||
+          prior.workspaceDir !== run.workspaceDir || prior.datasetId !== run.datasetId ||
+          prior.manifestDigest !== run.manifestDigest || prior.baseModel !== run.baseModel || prior.backend !== run.backend ||
+          canonicalJson(prior.hyperparams) !== canonicalJson(run.hyperparams) ||
+          canonicalJson(prior.dependencySet) !== canonicalJson(run.dependencySet)) {
+        throw new ForgeError(FORGE_RESUME_SNAPSHOT_MISMATCH_CODE, 'Original training snapshot is unavailable or changed.', 409);
+      }
+      if (prior.checkpoint && !params.runner) run.resumedAtStep = prior.checkpoint.step;
+    }
     this.runs.set(runId, run);
     const active: ActiveJob = { cancelRequested: false, abort: new AbortController(), done: Promise.resolve() };
     this.active.set(runId, active);
@@ -1603,6 +1619,31 @@ export class ForgeTrainingSupervisor {
     return null;
   }
 
+  private async stageCheckpoint(run: ForgeTrainRun): Promise<string | undefined> {
+    if (!run.resumedFromRunId) return undefined;
+    const prior = this.runs.get(run.resumedFromRunId);
+    if (!prior || (prior.dataset && prior.dataset.sha256 !== run.dataset?.sha256)) {
+      throw new Error('Training split changed since the original run.');
+    }
+    if (!prior.checkpoint || run.resumedAtStep === undefined) return undefined;
+    const { step, digest } = prior.checkpoint;
+    if (!Number.isSafeInteger(step) || step < 1 || !/^ftr_[a-f0-9]{12}$/.test(prior.runId)) throw new Error('Invalid checkpoint record.');
+    const name = 'checkpoint-' + step;
+    const source = join(run.workspaceDir, '.agent-os', 'forge', 'runs', prior.runId, 'output', 'checkpoints', name);
+    if (prior.checkpointPath !== source || realpathSync(source) !== join(realpathSync(run.workspaceDir), '.agent-os', 'forge', 'runs', prior.runId, 'output', 'checkpoints', name) ||
+        await computeDirectoryDigest(source) !== digest) throw new Error('Original checkpoint has changed.');
+    // Do not let rotation in the new run remove the last known-good state.
+    const dest = join(run.runDir, 'resume', name);
+    try {
+      cpSync(source, dest, { recursive: true, force: false, errorOnExist: true });
+      if (await computeDirectoryDigest(dest) !== digest) throw new Error('Staged checkpoint has changed.');
+      return dest;
+    } catch (error) {
+      rmSync(dest, { recursive: true, force: true });
+      throw error;
+    }
+  }
+
   private async executeTrain(
     run: ForgeTrainRun,
     active: ActiveJob,
@@ -1614,6 +1655,9 @@ export class ForgeTrainingSupervisor {
     if (active.cancelRequested) return this.finish(run, 'cancelled');
     if (dsError) return this.finish(run, 'failed', { error: dsError });
 
+    const resumePath = await this.stageCheckpoint(run);
+    if (active.cancelRequested) return this.finish(run, 'cancelled');
+    let saving = Promise.resolve();
     let errorEvent: { code: string; message: string } | undefined;
     let unsupportedReason: string | undefined;
     let adapterCandidate: string | undefined;
@@ -1652,7 +1696,21 @@ export class ForgeTrainingSupervisor {
             return;
           }
           run.evidence.checkpoints++;
-          run.checkpointPath = p;
+          if (!custom && run.backend !== 'mlx-lora' && ev.step > 0 &&
+              p === join(run.outputDir, 'checkpoints', 'checkpoint-' + ev.step)) {
+            // Sealing is ordered and non-blocking. Keep the last complete checkpoint if
+            // a later save was interrupted, rotated away or lacks optimizer state.
+            saving = saving.then(async () => {
+              const files = ['adapter_model.safetensors', 'adapter_config.json', 'trainer_state.json',
+                'optimizer.pt', 'scheduler.pt', 'rng_state.pth'];
+              if (!files.every(file => existsSync(join(p, file)) && lstatSync(join(p, file)).isFile())) return;
+              if (JSON.parse(readFileSync(join(p, 'trainer_state.json'), 'utf8')).global_step !== ev.step) return;
+              const digest = await computeDirectoryDigest(p);
+              run.checkpoint = { step: ev.step, digest };
+              run.checkpointPath = p;
+              this.persistNow();
+            }).catch(() => { run.rejectedEvents++; });
+          }
           this.pushLifecycle(run, { kind: 'checkpoint', step: ev.step, path: p });
           break;
         }
@@ -1762,6 +1820,7 @@ export class ForgeTrainingSupervisor {
         run_id: run.runId,
         backend: run.backend,
         base_model: run.baseModel,
+        ...(resumePath ? { resume_from_checkpoint: resumePath, resume_step: run.resumedAtStep } : {}),
         dataset_train_path: join(run.runDir, 'train.jsonl'),
         output_dir: run.outputDir,
         method: hp.method,
@@ -1808,6 +1867,7 @@ export class ForgeTrainingSupervisor {
       }
     }
 
+    await saving;
     // ----- classify the outcome -----
     if (active.cancelRequested) return this.finish(run, 'cancelled');
     if (exit.spawnError) return this.finish(run, 'failed', { error: `Worker could not be started: ${exit.spawnError}` });

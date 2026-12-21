@@ -19,6 +19,7 @@
  * Apache-2.0 only. Zero external runtime dependencies.
  */
 
+import type { DeclarativeJobDefinition } from './declarative-job-definitions.js';
 import { createHash } from 'node:crypto';
 
 export const JOB_DEFINITION_SCHEMA_VERSION = '1.0' as const;
@@ -30,6 +31,7 @@ export const RELEASE_READINESS_VERIFIER_VERSION = '1.0.0' as const;
 
 export type JobTrialExecutionMode = 'example' | 'mock' | 'replay' | 'measured';
 export type JobTrialComparatorId =
+  | 'declarative-v2'
   | typeof SUPPLIER_QUOTE_COMPARISON_JOB_ID
   | typeof RELEASE_READINESS_JOB_ID;
 export type JobTrialDecision = 'recommend' | 'pause_for_review';
@@ -66,6 +68,7 @@ export interface JobDefinitionPublicExample {
 }
 
 export interface JobDefinitionContract {
+  declarative?: DeclarativeJobDefinition;
   schemaVersion: typeof JOB_DEFINITION_SCHEMA_VERSION;
   jobDefinitionId: string;
   revision: string;
@@ -126,6 +129,7 @@ export function computeJobDefinitionSha256(
 ): string {
   return sha256Hex(
     canonicalJsonStringify({
+      ...(contract.declarative ? { declarative: contract.declarative } : {}),
       schemaVersion: contract.schemaVersion,
       jobDefinitionId: contract.jobDefinitionId,
       revision: contract.revision,
@@ -150,6 +154,7 @@ export function buildJobDefinitionContract(input: JobDefinitionContractInput): J
   const outputSchemaDigest = computeOutputSchemaDigest(outputSchema);
   const body: Omit<JobDefinitionContract, 'contentSha256'> = {
     schemaVersion: JOB_DEFINITION_SCHEMA_VERSION,
+    ...(input.declarative ? { declarative: structuredClone(input.declarative) } : {}),
     jobDefinitionId: input.jobDefinitionId.trim(),
     revision: input.revision.trim(),
     title: input.title.trim(),
@@ -170,6 +175,7 @@ export function buildJobDefinitionContract(input: JobDefinitionContractInput): J
 }
 
 const VALID_COMPARATORS = new Set<string>([
+  'declarative-v2',
   SUPPLIER_QUOTE_COMPARISON_JOB_ID,
   RELEASE_READINESS_JOB_ID,
 ]);
@@ -208,7 +214,8 @@ export function validateJobDefinitionContract(
   if (c.outputKind !== 'draft_report') {
     return { valid: false, code: 'UNSUPPORTED_OUTPUT_KIND', error: 'Only outputKind "draft_report" is supported.' };
   }
-  if (!c.comparatorId || !VALID_COMPARATORS.has(c.comparatorId)) {
+  if (!c.comparatorId || !VALID_COMPARATORS.has(c.comparatorId) ||
+      (c.comparatorId === 'declarative-v2') !== !!c.declarative) {
     return {
       valid: false,
       code: 'UNSUPPORTED_COMPARATOR',

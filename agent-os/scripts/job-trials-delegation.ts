@@ -24,6 +24,7 @@ import { mkdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
 import {
+  verifyServiceSubmission,
   compareReleaseReadinessSubmission,
   compareSupplierQuoteSubmission,
   redactSensitiveText,
@@ -284,11 +285,12 @@ export class JobTrialDelegationManager {
     if (typeof input.maxToolTurns !== 'number' || !Number.isSafeInteger(input.maxToolTurns) || input.maxToolTurns < 1 || input.maxToolTurns > 200) {
       throw new JobTrialsError('EXPLICIT_TURNS_REQUIRED', 'Select an integer turn limit from 1 to 200.', 400);
     }
-    if (!Array.isArray(input.allowedTools) || input.allowedTools.length === 0 || !input.allowedTools.every((t) => typeof t === 'string' && t.trim())) {
+    const trial = this.jobTrials.getRun(input.trialId, input.workspaceDir);
+    const noTools = trial.contract.comparatorId === 'declarative-v2' && trial.contract.allowedTools.length === 0;
+    if (!Array.isArray(input.allowedTools) || (!noTools && input.allowedTools.length === 0) || !input.allowedTools.every((t) => typeof t === 'string' && t.trim())) {
       throw new JobTrialsError('EXPLICIT_TOOLS_REQUIRED', 'Explicit non-empty allowedTools array is required.', 400);
     }
 
-    const trial = this.jobTrials.getRun(input.trialId, input.workspaceDir);
     if (!isActionableTrial(trial) || !trial.selection.winner) {
       throw new JobTrialsError(
         'JOB_TRIAL_NOT_ELIGIBLE_FOR_DELEGATION',
@@ -674,7 +676,9 @@ export class JobTrialDelegationManager {
       const withdrawn = currentPermission();
       if (withdrawn) return fail(withdrawn, 'Permission withdrawn during execution.');
       if (!submission) return fail('JOB_TRIAL_RUN_INCOMPLETE', 'No JSON deliverable returned.');
-      const checks = rec.comparatorId === RELEASE_READINESS_JOB_ID
+      const checks = rec.comparatorId === 'declarative-v2'
+        ? verifyServiceSubmission({ contract: trial.contract, input: trial.redactedInputPreview, submission, observedActions }).checks
+        : rec.comparatorId === RELEASE_READINESS_JOB_ID
         ? compareReleaseReadinessSubmission({ input: trial.redactedInputPreview as ReleaseReadinessSnapshotInput,
             submission: submission as unknown as ReleaseReadinessSubmission, observedActions }).checks
         : compareSupplierQuoteSubmission({ input: trial.redactedInputPreview as SupplierQuoteComparisonInput,

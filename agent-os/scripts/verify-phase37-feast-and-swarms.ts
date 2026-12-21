@@ -640,6 +640,12 @@ async function main(): Promise<void> {
         verification: { verified: true, method: 'verifier', verifiedBy: 'operator', evidence: { verifierId: 'unit-tests', resultDigest: 'nope' } },
       });
       assert.equal(badEvidence.status, 400, badEvidence.text);
+      const self = await api(port, 'POST', '/api/feast/distillation/capture', {
+        dispatchId: firstDispatchId, format: 'dpo',
+        verification: { verified: true, method: 'human-review', verifiedBy: ' OpenAI-Compatible ' },
+      });
+      assert.equal(self.status, 403, self.text);
+      assert.match(self.text, /independent_reviewer_required/);
       const cap = await api(port, 'POST', '/api/feast/distillation/capture', {
         dispatchId: firstDispatchId,
         format: 'dpo',

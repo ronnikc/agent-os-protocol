@@ -35,6 +35,7 @@ import {
   redactSensitiveText,
   RELEASE_READINESS_JOB_ID,
   SUPPLIER_QUOTE_COMPARISON_JOB_ID,
+  buildDeclarativeTrialContract,
   validateJobDefinitionContract,
   validateServiceInputAgainstContract,
   verifyServiceSubmission,
@@ -589,7 +590,16 @@ export class JobServicesRuntime {
     const allowedTools = (input.allowedTools ?? validated.contract.allowedTools).filter((t) =>
       validated.contract.allowedTools.includes(t),
     );
-    if (allowedTools.length === 0) {
+    if (validated.contract.comparatorId === 'declarative-v2') {
+      // An explicit no-tools draft cannot acquire tools at staging or promotion.
+      const def = validated.contract.declarative;
+      let matches = false;
+      try { matches = !!def && buildDeclarativeTrialContract(def).contentSha256 === validated.contract.contentSha256; }
+      catch { /* fail closed */ }
+      if (!matches || input.allowedTools?.length || validated.contract.allowedTools.length) {
+        throw new JobServiceError('JOB_TRIAL_TOOL_SCOPE', 'Select a verified tool-free draft.', 400);
+      }
+    } else if (allowedTools.length === 0) {
       throw new JobServiceError(
         'EXPLICIT_TOOLS_REQUIRED',
         'At least one permitted tool from the JobDefinitionContract is required.',
@@ -681,7 +691,16 @@ export class JobServicesRuntime {
     const allowedTools = (input.allowedTools ?? base?.allowedTools ?? validated.contract.allowedTools).filter((t) =>
       validated.contract.allowedTools.includes(t),
     );
-    if (allowedTools.length === 0) {
+    if (validated.contract.comparatorId === 'declarative-v2') {
+      // An explicit no-tools draft cannot acquire tools at staging or promotion.
+      const def = validated.contract.declarative;
+      let matches = false;
+      try { matches = !!def && buildDeclarativeTrialContract(def).contentSha256 === validated.contract.contentSha256; }
+      catch { /* fail closed */ }
+      if (!matches || input.allowedTools?.length || validated.contract.allowedTools.length) {
+        throw new JobServiceError('JOB_TRIAL_TOOL_SCOPE', 'Select a verified tool-free draft.', 400);
+      }
+    } else if (allowedTools.length === 0) {
       throw new JobServiceError('EXPLICIT_TOOLS_REQUIRED', 'At least one permitted tool is required.', 400);
     }
 

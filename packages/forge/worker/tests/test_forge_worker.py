@@ -53,6 +53,32 @@ class ImportHygieneTest(unittest.TestCase):
             self.assertNotIn(mod, sys.modules, f"{mod} must not be imported by the pure worker module")
 
 
+class TrainingContinuationTest(unittest.TestCase):
+    def test_only_complete_staged_checkpoint_is_restored(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            trainer = mock.Mock()
+            checkpoint = Path(tmp) / "resume" / "checkpoint-4"
+            checkpoint.mkdir(parents=True)
+            cfg = dict(output_dir=str(Path(tmp) / "output"), resume_step=4,
+                       resume_from_checkpoint=str(checkpoint))
+            with self.assertRaisesRegex(ValueError, "Incomplete"):
+                fw._train_or_resume(trainer, cfg)
+            trainer.train.assert_not_called()
+            for name in ("adapter_config.json", "adapter_model.safetensors", "optimizer.pt",
+                         "scheduler.pt", "rng_state.pth"):
+                (checkpoint / name).write_bytes(b"fixture")
+            state = checkpoint / "trainer_state.json"
+            state.write_text('{"global_step": 3}', encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "step mismatch"):
+                fw._train_or_resume(trainer, cfg)
+            state.write_text('{"global_step": 4}', encoding="utf-8")
+            fw._train_or_resume(trainer, cfg)
+            trainer.train.assert_called_once_with(resume_from_checkpoint=str(checkpoint))
+            trainer.reset_mock()
+            fw._train_or_resume(trainer, {})
+            trainer.train.assert_called_once_with()
+
+
 class LoadRowsTest(unittest.TestCase):
     def kind_of(self, row):
         return fw.classify_row(row, 1)[0]

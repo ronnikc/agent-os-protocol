@@ -1438,7 +1438,8 @@ export async function evaluateJobTrialExample(params: {
 
 export async function preflightJobTrial(params: {
   input?: Record<string, unknown>;
-  comparatorId: JobTrialComparatorId;
+  comparatorId: JobTrialComparatorId | 'declarative-v2';
+  definitionSha256?: string;
   requireDeliveryTimes?: boolean;
   candidates: JobTrialCandidateConfigInput[];
   savingsPerAcceptedReportUsd?: number | null;
@@ -1456,7 +1457,8 @@ export async function getJobTrialRun(trialId: string): Promise<{ trial: JobTrial
 export async function runMeasuredJobTrial(params: {
   input?: Record<string, unknown>;
   background?: boolean;
-  comparatorId: JobTrialComparatorId;
+  comparatorId: JobTrialComparatorId | 'declarative-v2';
+  definitionSha256?: string;
   requireDeliveryTimes?: boolean;
   candidates: JobTrialCandidateConfigInput[];
   savingsPerAcceptedReportUsd?: number | null;

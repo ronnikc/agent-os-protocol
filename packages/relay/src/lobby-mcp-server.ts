@@ -45,7 +45,7 @@ import {
   type LobbyTaskStatus,
   type SkillRecord,
 } from '@agent-os-protocol/protocol-core';
-import { renderDiaryContext } from './spawn-prompt-context.js';
+import { renderDiaryContext, renderApprovedLessonContext } from './spawn-prompt-context.js';
 import { localTrainingContext } from './local-training.js';
 import {
   buildWatercoolerTurnContext,
@@ -234,6 +234,7 @@ export const LOBBY_MCP_TOOLS: McpToolDefinition[] = [
       type: 'object',
       properties: {
         role: { type: 'string', description: 'Agent role slug (defaults to calling agent role).' },
+        files: { type: 'array', items: { type: 'string' }, description: 'Workspace-relative task paths for scoped lessons.' },
         max_chars: { type: 'number', description: 'Max characters to return (default 4000, max 12000).' },
       },
     },
@@ -563,9 +564,11 @@ export class LobbyMcpServer {
     if (name === 'memory_recall') {
       const role = (typeof args.role === 'string' && args.role.trim()) ? args.role.trim() : (agentRole || agentId);
       const maxChars = Math.min(12000, Math.max(500, Number(args.max_chars) || 4000));
-      const diary = renderDiaryContext(workspace, role, Math.floor(maxChars * 0.7));
+      const files = Array.isArray(args.files) ? args.files.filter((p): p is string => typeof p === 'string').slice(0, 50) : [];
+      const lessons = renderApprovedLessonContext(workspace, files, Math.floor(maxChars * 0.4));
+      const diary = renderDiaryContext(workspace, role, Math.floor(maxChars * 0.7) - lessons.length);
       const training = (await localTrainingContext(workspace, role)).slice(0, Math.floor(maxChars * 0.3));
-      const combined = [diary, training].filter(Boolean).join('\n\n').slice(0, maxChars);
+      const combined = [lessons, diary, training].filter(Boolean).join('\n\n').slice(0, maxChars);
       return this.toolResult({ role, content: combined || '(no diary or training entries found)' });
     }
 

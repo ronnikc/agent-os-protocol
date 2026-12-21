@@ -3511,6 +3511,9 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
     await handlePanelEventsAndCompanionRoutes(wave2RouteCtx, {
       eventBus: panelEventBus,
       companionManager: panelCompanionManager,
+      listPendingApprovals: async () => (await localLobbyStore.listLobbyRequests(LOCAL_LOBBY_ID))
+        .filter(r => r.context?.lobby_id === LOCAL_LOBBY_ID && (r.status === 'pending' || r.status === 'quorum_pending'))
+        .map(r => ({ id: r.request_id, title: r.title })),
       localLobbyId: LOCAL_LOBBY_ID,
       repoRoot: REPO_ROOT,
       getActiveWorkspaceDir: () => activeWorkspaceDir,

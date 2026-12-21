@@ -246,6 +246,23 @@ const checkpoint = (step) => {
 };
 `;
   const workers: Record<string, string> = {
+    continuation: `${workerHeader()}
+if (!cfg.resume_from_checkpoint) {
+  const p = join(out, 'checkpoints', 'checkpoint-1');
+  mkdirSync(p, { recursive: true });
+  for (const file of ['optimizer.pt','rng_state.pth','scheduler.pt','adapter_config.json','adapter_model.safetensors']) writeFileSync(join(p, file), 'fixture');
+  writeFileSync(join(p, 'trainer_state.json'), JSON.stringify({global_step:1}));
+  emit({event:'checkpoint', step:1, path:p});
+  emit({event:'error', code:'memory_exhausted', message:'out of memory'});
+  process.exit(3);
+}
+if (cfg.resume_step !== 1 || readFileSync(join(cfg.resume_from_checkpoint,'optimizer.pt'),'utf8') !== 'fixture') process.exit(6);
+emit({event:'step',step:2,loss:1,tokens_per_sec:123,memory_mb:456});
+checkpoint(2);
+writeAdapter();
+emit({event:'reload_ok',sample:'reloaded'});
+emit({event:'done',adapter_dir:join(out,'adapter')});
+`,
     happy: `${workerHeader()}
 emit({ event: 'step', step: 1, loss: 2.5, learning_rate: 0.0001, tokens_per_sec: 812.5, memory_mb: 30500 });
 emit({ event: 'step', step: 2, loss: 2.1, learning_rate: 0.0001, tokens_per_sec: 840, memory_mb: 30600 });
@@ -1001,6 +1018,24 @@ emit({ event: 'done', adapter_dir: join(out, 'adapter') });
     });
 
     // ------------------------------------------------------------------------------------------
+    await check('Interrupted Torch training restores a complete, verified checkpoint and rejects changed bytes', async () => {
+      const stateDir = join(scratch, 'state-continuation');
+      const sup = makeSupervisor('continuation', { stateDir });
+      const stopped = await finished(sup, start(sup).runId);
+      assert.equal(stopped.status, 'memory_exhausted');
+      assert.equal(stopped.checkpoint?.step, 1);
+      const fresh = makeSupervisor('continuation', { stateDir });
+      const params = { resumedFromRunId: stopped.runId };
+      const resumed = await finished(fresh, start(fresh, params).runId);
+      assert.equal(resumed.status, 'completed', resumed.error);
+      assert.equal(resumed.resumedAtStep, 1);
+      writeFileSync(join(stopped.checkpointPath!, 'optimizer.pt'), 'changed');
+      const bad = await finished(fresh, start(fresh, params).runId);
+      assert.equal(bad.status, 'failed');
+      assert.match(bad.error ?? '', /checkpoint has changed/);
+      assert.equal(bad.evidence.steps, 0);
+    });
+
     await check('Happy path: inventory gate → train → completed with telemetry, evidence, deterministic artifactDigest, scrubbed env', async () => {
       resetUvLog();
       const stateDir = join(scratch, 'state-happy');

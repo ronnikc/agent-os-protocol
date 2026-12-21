@@ -273,7 +273,10 @@ export class CompanionPairingManager {
     if (!req.requestId || req.decisionReceipt.payload.request_id !== req.requestId) {
       return { ok: false, status: 409, code: 'REQUEST_ID_MISMATCH', error: 'Decision does not match this approval.' };
     }
-    const decisionKey = JSON.stringify([req.requestId, req.expectedTermsDigest, req.decisionReceipt.payload.decided_by]);
+    if (req.decisionReceipt.payload.lobby_id !== session.lobbyId || req.decisionReceipt.payload.decided_by !== session.memberDid) {
+      return { ok: false, status: 403, code: 'INVALID_DECISION_RECEIPT', error: 'Decision must match the paired lobby and member.' };
+    }
+    const decisionKey = JSON.stringify([session.lobbyId, req.requestId, req.expectedTermsDigest, req.decisionReceipt.payload.decided_by]);
     const receiptCheck = await verifyDecisionReceipt(req.decisionReceipt);
     if (!receiptCheck.valid) {
       return {

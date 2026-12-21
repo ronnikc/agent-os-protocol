@@ -17,6 +17,7 @@ import {
   resolveOwnersForPath,
   SelfLearningEngine,
 } from '@agent-os/memory';
+import { renderApprovedLessonContext } from '../../packages/relay/src/spawn-prompt-context.js';
 import { runAbEvalSuite } from '../../packages/relay/src/eval-harness.js';
 
 const REPO_ROOT = resolve(import.meta.dirname ?? __dirname, '../..');
@@ -39,7 +40,7 @@ async function check(name: string, fn: () => void | Promise<void>) {
 async function main() {
   console.log('verify-self-learning — Phase 6 Sprint 6.3.0 closed-loop learning & A/B eval checks\n');
   const scratch = mkdtempSync(join(tmpdir(), 'agent-os-s630-'));
-  const dbPath = join(scratch, 'learning.sqlite');
+  const dbPath = join(scratch, '.agent-os', 'memory.sqlite');
   const mem = new MemoryStore(dbPath);
   const tel = new OutcomeTelemetryStore(dbPath);
   const engine = new SelfLearningEngine(dbPath, mem, tel);
@@ -212,6 +213,13 @@ async function main() {
       assert.equal(recalled[0].id, verified1.id);
       assert.equal(recalled[0].modelDigestAtCapture, digest);
 
+      const scoped = () => renderApprovedLessonContext(scratch, ['packages/memory/src/client.ts'], 1500);
+      assert.ok(scoped().includes(verified1.title));
+      assert.ok(!scoped().includes(verified2.title));
+      assert.ok(!scoped().includes('unverified'));
+      assert.equal(renderApprovedLessonContext(scratch, ['packages/memory/src/../unrelated'], 1500), '');
+      assert.equal(renderApprovedLessonContext(scratch, [], 1500), '');
+
       // Independent skill & training approvals + full withdrawal
       const withSkill = engine.decideLesson(verified1.id, 'approve_skill');
       assert.equal(withSkill.skillApproved, true);
@@ -220,6 +228,7 @@ async function main() {
       assert.equal(withTrain.trainingAllowed, true);
       const withdrawn = engine.decideLesson(verified1.id, 'withdraw');
       assert.equal(withdrawn.status, 'dismissed');
+      assert.equal(scoped(), '');
       assert.equal(withdrawn.memoryAccepted, false);
       assert.equal(withdrawn.skillApproved, false);
       assert.equal(withdrawn.trainingAllowed, false);
