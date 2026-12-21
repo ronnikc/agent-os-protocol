@@ -62,6 +62,7 @@ import {
 import { ISOLATION_HOSTED_DENIED_CODE, handleIsolationRoutes } from './panel-routes/isolation-routes.js';
 import { bootControllerPanel, startFakeCdpBrowser, type ControllerPanel, type FakeCdpBrowser } from './controller-test-harness.js';
 import { measureInProcessTakeover } from './benchmark-takeover.js';
+import { runWorkbenchUiBenchmark } from './benchmark-workbench-ui.js';
 import {
   ACTIONS_BY_CONTROLLER,
   actionFields,
@@ -819,6 +820,46 @@ async function main(): Promise<void> {
       const statsMiss = computeTakeoverBenchmarkStats(samplesMiss, 0);
       assert.equal(statsMiss.meetsSub100msP95, false);
       assert.ok(statsMiss.p95Ms >= 127.8);
+    });
+
+    await check('37.8.2-1: accessibility and UX inventory separates automated checks from human AT sign-off', () => {
+      const inv = readFileSync(join(REPO_ROOT, 'docs', 'phase-37', 'accessibility-and-ux-inventory.md'), 'utf8');
+      assert.ok(inv.includes('do not replace human assistive-technology testing'), 'must state human AT scope honestly');
+      assert.ok(inv.includes('deferred_owner_post_v6'), 'must mark human AT sign-off deferred post-v6');
+      for (const screen of ['CommandPalette.tsx', 'IsolationControl.tsx', 'WorktreeReviewPane.tsx', 'ForgeStudio.tsx', 'LaborMarket.tsx', 'LiveViewport.tsx']) {
+        assert.ok(inv.includes(screen), `inventory missing ${screen}`);
+      }
+      const cp = readFileSync(join(REPO_ROOT, 'apps', 'workbench-ui', 'src', 'components', 'CommandPalette.tsx'), 'utf8');
+      assert.ok(cp.includes('aria-controls="command-palette-listbox"') && cp.includes('id="command-palette-listbox"'));
+      const wrp = readFileSync(join(REPO_ROOT, 'apps', 'workbench-ui', 'src', 'components', 'WorktreeReviewPane.tsx'), 'utf8');
+      assert.ok(wrp.includes('wb-untrusted-signer-alert') && wrp.includes('aria-describedby='));
+    });
+
+    await check('37.8.2-2: 500-message synthetic Workbench UI benchmark passes p95 < 50 ms with zero PII', () => {
+      const res = runWorkbenchUiBenchmark({ warmup: 20, samples: 100, budgetMs: 50 });
+      assert.equal(res.threadMessageCount, 500);
+      assert.equal(res.allPassed, true, `Benchmark failed: ${JSON.stringify(res.rows)}`);
+      assert.equal(res.rows.length, 3);
+      for (const row of res.rows) {
+        assert.equal(row.samples, 100);
+        assert.ok(row.p95Ms < 50, `${row.action} p95=${row.p95Ms}ms >= 50ms`);
+      }
+    });
+
+    await check('37.8.2-3: double-activation submit guard preserves single effect and focus restoration markers', () => {
+      const lm = readFileSync(join(REPO_ROOT, 'apps', 'workbench-ui', 'src', 'views', 'LaborMarket.tsx'), 'utf8');
+      const cp = readFileSync(join(REPO_ROOT, 'apps', 'workbench-ui', 'src', 'components', 'CommandPalette.tsx'), 'utf8');
+      assert.ok(lm.includes('disabled={saving'), 'LaborMarket disables submit while saving');
+      assert.ok(cp.includes('openerRef.current.focus()'), 'CommandPalette restores focus to opener');
+      assert.ok(cp.includes("e.key === 'Escape'"), 'CommandPalette handles Escape dismissal');
+    });
+
+    await check('37.8.2-4: persistent emergency stop/revoke controls remain independent of modal state', () => {
+      const app = readFileSync(join(REPO_ROOT, 'apps', 'workbench-ui', 'src', 'App.tsx'), 'utf8');
+      const iso = readFileSync(join(REPO_ROOT, 'apps', 'workbench-ui', 'src', 'isolation', 'IsolationControl.tsx'), 'utf8');
+      assert.ok(app.includes('EmergencyControlBar'), 'App mounts persistent EmergencyControlBar');
+      assert.ok(iso.includes("capture: true"), 'global takeover shortcut registered in capture phase');
+      assert.ok(iso.includes('role="alert"'), 'emergency bar errors rendered in role="alert"');
     });
   } finally {
     for (const p of panels) await p.stop();

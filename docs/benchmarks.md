@@ -236,3 +236,19 @@ Measured on `2026-12-20` against the symmetrical **`142 agents × 142 skills × 
 | `out_of_scope` | out-of-scope | 3 | 0 | 0 | 2 |
 
 > Re-run anytime with `npm run verify-phase37-e2e`. Note: held-out `top1` (`72.2%`) and `out_of_scope` abstention (`2/3`) are reported honestly without keyword tuning.
+
+---
+
+## Workbench UI Interaction Benchmark (`npm run benchmark-workbench-ui`)
+
+Measured on `2026-12-21` against a synthetic **500-message thread** (zero message content or personal identifiers emitted) with `warmup = 20` and `samples = 100` per action.
+
+**Host:** `win32/x64 10.0.26300` · Node.js `v24.14.0` · 12 CPUs · 7.3 GB RAM.
+
+| Action | Warm-up | Samples | p50 ms | p95 ms | Max ms | Budget |
+|---|---:|---:|---:|---:|---:|---|
+| `command_palette_open_and_filter` | 20 | 100 | **0.0058 ms** | **0.0137 ms** | 0.0453 ms | `< 50 ms` (pass) |
+| `thread_select_500_messages` | 20 | 100 | **0.0005 ms** | **0.0023 ms** | 0.5170 ms | `< 50 ms` (pass) |
+| `diff_hunk_expand_toggle` | 20 | 100 | **0.0021 ms** | **0.0044 ms** | 0.0199 ms | `< 50 ms` (pass) |
+
+> **Honest scope note:** These numbers measure the pure JavaScript state-filtering, selection, and hunk-toggle logic executed inside Node.js — they do **not** include browser layout/paint or screen-reader virtual buffer latency. Human assistive-technology and installed-app INP sign-off remain separate post-`v6.0.0` checks documented in [`docs/phase-37/accessibility-and-ux-inventory.md`](phase-37/accessibility-and-ux-inventory.md).

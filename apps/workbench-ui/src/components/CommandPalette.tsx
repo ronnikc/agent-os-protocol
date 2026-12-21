@@ -123,6 +123,9 @@ export function CommandPalette({ open, items, onClose }: CommandPaletteProps) {
           <input
             ref={inputRef}
             type="text"
+            role="combobox"
+            aria-expanded={open}
+            aria-controls="command-palette-listbox"
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);
@@ -138,7 +141,7 @@ export function CommandPalette({ open, items, onClose }: CommandPaletteProps) {
           </button>
         </div>
 
-        <ul role="listbox" aria-label="Available commands" className="max-h-72 overflow-y-auto p-1.5">
+        <ul id="command-palette-listbox" role="listbox" aria-label="Available commands" className="max-h-72 overflow-y-auto p-1.5">
           {filtered.length === 0 ? (
             <li className="wb-muted px-3 py-6 text-center text-xs">No matching commands.</li>
           ) : (

@@ -904,7 +904,7 @@ export function WorktreeReviewPane({ threadId, thread, onStatus, onError, onThre
                   <code>termsDigest</code> before creating any commit, push, or PR.</>}
             </p>
             {preview.trustedSignerConfigured === false && (
-              <p className="mt-2 rounded border px-2 py-1.5 text-xs" role="alert" style={{ borderColor: 'var(--wb-warn)' }}>
+              <p id="wb-untrusted-signer-alert" className="mt-2 rounded border px-2 py-1.5 text-xs" role="alert" style={{ borderColor: 'var(--wb-warn)' }}>
                 No trusted receipt signer is configured, so publishing will be refused. Set{' '}
                 <code>AGENT_OS_WORKBENCH_TRUSTED_SIGNERS</code> to the approver&apos;s public key and restart the Panel.
               </p>
@@ -935,6 +935,7 @@ export function WorktreeReviewPane({ threadId, thread, onStatus, onError, onThre
                 rows={4}
                 value={receiptJson}
                 onChange={(e) => setReceiptJson(e.target.value)}
+                aria-describedby={preview.trustedSignerConfigured === false ? 'wb-untrusted-signer-alert' : undefined}
                 placeholder='{"payload":{"version":1,...},"payload_digest":"...","signer":{...},"signature":"..."}'
                 className="wb-panel-alt rounded border p-2 font-mono text-[11px]"
               />
