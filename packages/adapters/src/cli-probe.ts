@@ -13,7 +13,7 @@
 import { execFileSync } from 'node:child_process';
 
 const SAFE_BINARY_NAME_RE = /^[A-Za-z0-9._-]{1,64}$/;
-const UNSAFE_PATH_CHARS_RE = /[\r\n\0&|<>^%!`$();]/;
+const UNSAFE_PATH_CHARS_RE = /[\r\n\0&|<>^%!`$();"]/;
 
 /**
  * Resolves a CLI binary on `PATH` using `execFileSync` (zero shell).
@@ -65,9 +65,6 @@ export function probeCliVersion(resolvedPath: string): string {
   }
   const target = resolvedPath.trim();
   if (process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(target)) {
-    if (target.includes('"')) {
-      throw new Error('CLI_PROBE_UNSAFE_PATH');
-    }
     const comspec = process.env.ComSpec || 'cmd.exe';
     return execFileSync(comspec, ['/d', '/c', target, '--version'], {
       encoding: 'utf8',
