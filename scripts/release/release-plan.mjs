@@ -340,6 +340,37 @@ export function expectedAssetNames(version) {
   return expectedReleaseAssets(version).map((a) => a.name).sort();
 }
 
+/**
+ * Pure read-only release rehearsal inventory for a candidate version.
+ * Never tags, pushes, mutates GitHub Releases, or invokes any publishing endpoint.
+ */
+export function buildRehearsalInventory(version) {
+  const assets = expectedReleaseAssets(version);
+  return {
+    schema: 'agent-os-release-rehearsal/v1',
+    version,
+    tag: `v${version}`,
+    rehearsal: true,
+    publishingEndpointCalled: false,
+    expectedAssetCount: assets.length,
+    assets: assets.sort((a, b) => a.name.localeCompare(b.name)),
+    channels: {
+      npm: SDK_PACKAGES.map((pkg) => `${NPM_SCOPE}/${pkg}@${version}`),
+      pypi: [`agent-os-bridge==${version}`],
+      cratesIo: [`${RUST_CRATE}==${version}`],
+      go: [
+        `github.com/ronnikc/agent-os-protocol/sdks/go/agentosbridge@v${version}`,
+        `github.com/ronnikc/agent-os-protocol/sdks/go/agentosbridge-concordium@v${version}`,
+        `github.com/ronnikc/agent-os-protocol/sdks/go/agentosbridge-pq@v${version}`,
+      ],
+      ghcr: RELEASE_IMAGES.map((img) => `${img}:v${version}`),
+      desktopTargets: [...new Set(DESKTOP_INSTALLERS.map((d) => d.target))],
+    },
+    manifests: [...DESKTOP_MANIFESTS],
+    license: 'Apache-2.0',
+  };
+}
+
 export function diffAssets(expected, actual) {
   const have = new Set(actual);
   const want = new Set(expected);
@@ -595,6 +626,7 @@ const USAGE = `usage: release-plan.mjs <command> [options]
                  (no --tag: build-only plan of --sha)
   latest         --tag vX.Y.Z [--fetch] [--repo dir]          exit 0 = latest, 1 = not latest
   manifest       --version X.Y.Z
+  rehearsal      --version X.Y.Z                              read-only JSON channel inventory (never publishes)
   check-staged   --version X.Y.Z --dir <staging dir>
   publish        --tag vX.Y.Z --dir <staging dir> --latest true|false [--title text]
   verify-release --tag vX.Y.Z --version X.Y.Z
@@ -632,6 +664,10 @@ export function main(argv = process.argv.slice(2)) {
     }
     case 'manifest': {
       for (const a of expectedReleaseAssets(args.version)) console.log(`${a.producer}\t${a.name}`);
+      return 0;
+    }
+    case 'rehearsal': {
+      console.log(JSON.stringify(buildRehearsalInventory(args.version), null, 2));
       return 0;
     }
     case 'check-staged': {

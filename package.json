@@ -124,6 +124,7 @@
     "verify-desktop-shell": "tsx agent-os/scripts/verify-desktop-shell.ts",
     "verify-desktop-packaging": "tsx agent-os/scripts/verify-desktop-packaging.ts",
     "verify-release-workflows": "tsx agent-os/scripts/verify-release-workflows.ts",
+    "verify-v6-distribution-rehearsal": "tsx agent-os/scripts/verify-v6-distribution-rehearsal.ts",
     "verify-local-sandbox-security": "tsx agent-os/scripts/verify-local-sandbox-security.ts",
     "verify-memory-v3": "tsx agent-os/scripts/verify-memory-v3.ts",
     "verify-loop-live": "tsx agent-os/scripts/verify-loop-live.ts",
