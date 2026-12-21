@@ -86,6 +86,9 @@ const server = createServer((req, res) => {
           return;
         }
         const prompt = request.messages.at(-1)?.content;
+        if (prompt?.includes('Review the new request.') && prompt.includes('Check the order reference first.')) {
+          content = 'owner correction present';
+        }
         if (prompt?.startsWith('{')) {
           const task = JSON.parse(prompt);
           content = JSON.stringify({ asset: task.snapshot.inputs.tag });

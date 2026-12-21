@@ -439,6 +439,7 @@ export async function handleForgeRoutes(ctx: PanelRouteContext, deps: ForgeRoute
 
     const evaluateMatch = matchRoute('/api/forge/runs/:runId/evaluate', path);
     if (evaluateMatch && method === 'POST') {
+      svc.requireCandidateWorkspace(ws, evaluateMatch.runId);
       const report = await svc.evaluate(evaluateMatch.runId, await readBody());
       sendJson(res, { ok: true, evalReportId: report.evalReportId, report }, 200, req);
       return true;
@@ -447,6 +448,7 @@ export async function handleForgeRoutes(ctx: PanelRouteContext, deps: ForgeRoute
     // Body: { evalReportId, profileModelId, decisionReceipt?, approveTokenizerChange?, approveTemplateChange?, preview? }.
     const promoteMatch = matchRoute('/api/forge/runs/:runId/promote', path);
     if (promoteMatch && method === 'POST') {
+      svc.requireCandidateWorkspace(ws, promoteMatch.runId);
       const body = await readBody();
       if (body.preview === true) {
         const preview = await svc.previewPromotion(promoteMatch.runId, body);
@@ -548,6 +550,12 @@ export async function handleForgeRoutes(ctx: PanelRouteContext, deps: ForgeRoute
       return true;
     }
 
+    if (path === '/api/forge/selfforge/lessons' && method === 'POST') {
+      if (refuseWithoutOperator(ctx, deps.operator, 'Reviewing private corrections')) return true;
+      sendJson(res, { ok: true, ...svc.privateLessons(ws, await readBody()) }, 200, req);
+      return true;
+    }
+
     if ((path === '/api/forge/selfforge/agent' || path === '/api/forge/selfforge/agent-task') && method === 'POST') {
       if (refuseWithoutOperator(ctx, deps.operator, 'Using a local agent')) return true;
       const body = await readBody();
@@ -557,7 +565,7 @@ export async function handleForgeRoutes(ctx: PanelRouteContext, deps: ForgeRoute
             !body.prompt.trim() || body.prompt.length > 32768) {
           throw new ForgeError('FORGE_INVALID_REQUEST', 'Select the current generation and enter a task up to 32,768 characters.', 400);
         }
-        const reply = await runner.execute(body.prompt, AbortSignal.timeout(120_000), false);
+        const reply = await runner.execute(body.prompt, AbortSignal.timeout(120_000), false, body.lessonIds, body.skillIds);
         sendJson(res, { ok: true, ...reply }, 200, req);
       } else sendJson(res, { ok: true, candidate: runner.candidate }, 200, req);
       return true;

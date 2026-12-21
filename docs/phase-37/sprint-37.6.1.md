@@ -43,6 +43,10 @@ Use the accepted outputs of [37.6.0](sprint-37.6.0.md) in the v5.8.0 candidate. 
 
 Panel /api/forge/capture-toggle, /capture/flush, /export-repo, /ingest, /datasets and /permissions under /api/forge. Proposed queue identity binds workspace, source version, event, purpose and consent revision. Recheck at compilation and consumption. Store rows locally under the ignored Forge directory.
 
+For a private task in Forge Studio, bind the agent and run it on the managed local server. After checking the result, enter an owner correction against its receipt, save it for review and accept or dismiss it. A separate approval makes a correction available as a skill note. In a fresh session choose Review corrections for the same workspace and agent. Select up to five notes for one task. Compare the receipt’s artifact, profile, context digest and applied IDs with an unaided task. Withdraw a note and verify it can no longer be selected or used. These are private reference notes. The owner confirmation does not certify an independent evaluation or change an executable skill.
+
+The paired operator uses POST /api/forge/selfforge/lessons. Actions are list, propose, accept_lesson, approve_skill, dismiss_lesson and withdraw. A proposal requires the private receipt ID, agent ID, title, summary and owner verification. Each page holds ten items. The agent-task route resolves selected lessonIds and skillIds at dispatch. Job calls, capture, training and export receive no new permission. The per-agent database is outside the project tree. Preserve it when backing up the local Panel state.
+
 ## C.2 Form Completeness Gate and accessibility
 
 Show capture off by default, scoped expiry, retention, preview counts and individual Accept lesson, Approve skill, Allow training, Dismiss and Withdraw controls. Keep hidden answers out of examples and screen-reader labels.

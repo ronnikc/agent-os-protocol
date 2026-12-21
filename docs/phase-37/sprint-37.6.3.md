@@ -41,6 +41,20 @@ Use the accepted outputs of [37.6.2](sprint-37.6.2.md) in the v5.8.0 candidate. 
 
 POST /api/forge/baseline/freeze → /api/forge/runs/:runId/evaluate → /promote for that run. GET /api/forge/selfforge reports the generation chain. POST /api/forge/rollback checks the active parent. Extend the inference receipt with observed artifact and profile references. Reject stale approvals.
 
+### Recording a measured gain
+
+Ordinary promotion continues to require the existing stored evaluation and owner receipt. It carries no weight-improvement claim and cannot satisfy the release evidence requirement. To record a measured improvement, supply gainEvidence on both the preview and the promotion request. Forge Studio accepts this object in the promotion dialog. Keep a copy in the independent review record. Do not include private task text.
+
+| Field | Source |
+|---|---|
+| agentId, metric | The selected agent and predeclared first_pass or correction_time measure |
+| protocolDigest, trialLogDigest | SHA-256 of the protocol frozen before training and the independently checked execution record |
+| baselineSkillsDigest, approvedSkillsDigest | SHA-256 of the baseline and approved context snapshots, including the exact applied skill and memory versions |
+| scores | Initial first-pass counts keyed by base_base_skills, base_approved_skills, new_base_skills and new_approved_skills |
+| initial, freshBlind | Two arrays of 30 cases with unique taskId values. Each outcomes object holds the same four keys. Each condition contains boolean firstPass, boolean mandatoryPassed and nonnegative correctionMs. |
+
+Require verified managed endpoints. Compare the evidence with the local trial logs and verify the actual baseline, candidate, profile, frozen context, isolation of the blind set, mandatory outcomes and costs. The server recomputes the numeric gate and binds a digest of every outcome, the run manifest, workspace, agent and reviewed evidence to the exact promotion terms. A digest alone cannot prove that the external observations occurred. Two independent trusted people sign the same termsDigest. The reviewer sets agent_id to the selected agent and mandate_ref to forge:independent-gain-review. Submit the reviewer’s reviewReceipt alongside the owner’s decisionReceipt using distinct identities and keys with embedded PEM public keys. Keep both originals for audit. Only the reviewed agent in the same workspace may bind this generation. Pause or roll back through the existing signed flow if evidence is withdrawn.
+
 ## C.2 Form Completeness Gate and accessibility
 
 Show per-case changes, unknown cost, selected agent, served artifact and affected jobs. Keep promotion unavailable until the report matches the active baseline. Offer one-action restoration and explain which in-flight calls remain pinned.

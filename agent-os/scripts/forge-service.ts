@@ -21,6 +21,7 @@
  */
 
 import { randomBytes } from 'node:crypto';
+import { MemoryStore, OutcomeTelemetryStore, SelfLearningEngine, type LessonRecord } from '@agent-os/memory';
 import { userInfo } from 'node:os';
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { basename, delimiter, isAbsolute, join, relative, resolve } from 'node:path';
@@ -109,6 +110,7 @@ import {
   readForgeDatasetManifest,
   readForgeNotebook,
   resolveForgePath,
+  normalizeWorkspaceKey,
   sha256Hex,
   workspacesEqual,
   writeForgeNotebook,
@@ -2489,6 +2491,12 @@ export class ForgeService {
     return report;
   }
 
+  requireCandidateWorkspace(workspaceDir: string, runId: string): void {
+    if (!workspacesEqual(workspaceDir, this.resolveCandidate(runId).workspaceDir)) {
+      throw new ForgeError('FORGE_RUN_NOT_FOUND', 'No candidate with this ID in the active workspace.', 404);
+    }
+  }
+
   private async promotionRequest(runId: string, body: Record<string, unknown>) {
     if (body.evalReport !== undefined || body.report !== undefined || body.generationId !== undefined || body.artifactDigest !== undefined) {
       throw new ForgeError(
@@ -2521,6 +2529,9 @@ export class ForgeService {
     }
     return {
       runId: run.runId,
+      ...(body.gainEvidence !== undefined && { gainReview: {
+        workspaceDir: run.workspaceDir, manifestDigest: run.manifestDigest, evidence: body.gainEvidence,
+      } }),
       runArtifactDigest: artifact?.artifactDigest ?? '',
       runDatasetIds: [run.datasetId],
       evalReportId,
@@ -2537,6 +2548,7 @@ export class ForgeService {
   async promote(runId: string, body: Record<string, unknown>): Promise<ReturnType<SelfForgePromoter['promote']>> {
     const result = this.promoter.promote({
       ...(await this.promotionRequest(runId, body)),
+      ...(body.reviewReceipt !== undefined && { reviewReceipt: body.reviewReceipt as DecisionReceipt }),
       ...(isRecord(body.decisionReceipt) ? { decisionReceipt: body.decisionReceipt as unknown as DecisionReceipt } : {}),
       trustedPublicKeys: this.options.getTrustedSignerKeys(),
     });
@@ -2605,6 +2617,88 @@ export class ForgeService {
     return this.bindAgentGeneration(workspaceDir, body);
   }
 
+  // Private corrections live in the Panel's state directory. They are never workspace files
+  // that can be gathered by a repository export or picked up by another agent's recall.
+  private withLessons<T>(workspaceDir: string, agentId: string, fn: (engine: SelfLearningEngine) => T): T {
+    const binding = this.promoter.getAgentBindings()[agentId];
+    if (!binding || !workspacesEqual(workspaceDir, binding.workspaceDir)) {
+      throw new ForgeError('FORGE_AGENT_NOT_BOUND', 'Bind this agent in the active workspace first.', 409);
+    }
+    const key = sha256Hex(canonicalDecisionJson([normalizeWorkspaceKey(workspaceDir), agentId]));
+    const path = join(this.stateDir, 'private-lessons', key + '.sqlite');
+    mkdirSync(join(this.stateDir, 'private-lessons'), { recursive: true, mode: 0o700 });
+    const memory = new MemoryStore(path);
+    let telemetry: OutcomeTelemetryStore | undefined;
+    let engine: SelfLearningEngine | undefined;
+    try {
+      telemetry = new OutcomeTelemetryStore(path);
+      engine = new SelfLearningEngine(path, memory, telemetry);
+      return fn(engine);
+    } finally {
+      engine?.close();
+      telemetry?.close();
+      memory.close();
+    }
+  }
+
+  privateLessons(workspaceDir: string, body: Record<string, unknown>) {
+    const agentId = requireString(body.agentId, 'agentId', 128);
+    const action = body.action;
+    const page = finiteNumber(body.page ?? 1, 'page', 1, 1_000_000, true);
+    const pageSize = 10;
+    return this.withLessons(workspaceDir, agentId, engine => {
+      let lesson: LessonRecord | undefined;
+      if (action === 'propose') {
+        if (body.ownerVerified !== true) throw invalidRequest('Confirm you checked the result before saving a correction.');
+        const source = this.listInferenceReceipts().find(r => r.agentId === agentId &&
+          r.taskKind === 'private' && r.receiptId === body.receiptId);
+        if (!source) throw new ForgeError('FORGE_PRIVATE_RECEIPT_REQUIRED', 'Select a recent private task for this agent.', 409);
+        const title = requireString(body.title, 'title', 200);
+        const summary = requireString(body.summary, 'summary', 2000);
+        const event = 'owner:' + source.receiptId + ':' + sha256Hex(canonicalDecisionJson([title, summary]));
+        lesson = engine.listLessons().find(l => l.sourceEventId === event) ?? engine.recordLessonProposal({
+          sourceEventId: event, title, summary, triggerKind: 'user_correction',
+          verifiedOutcome: true, modelDigestAtCapture: source.artifactDigest,
+        });
+      } else if (action === 'accept_lesson' || action === 'dismiss_lesson' || action === 'withdraw' || action === 'approve_skill') {
+        const id = requireString(body.lessonId, 'lessonId', 64);
+        const found = engine.listLessons().find(l => l.id === id);
+        if (!found || !found.verifiedOutcome || (found.status === 'dismissed' && action !== 'withdraw') ||
+            (action === 'approve_skill' && !found.memoryAccepted)) {
+          throw new ForgeError('FORGE_LESSON_UNAVAILABLE', 'Refresh this agent’s reviewed corrections.', 409);
+        }
+        lesson = engine.decideLesson(id, action);
+      } else if (action !== 'list') {
+        throw invalidRequest('Choose a supported private lesson action.');
+      }
+      const all = engine.listLessons();
+      return { lesson, data: all.slice((page - 1) * pageSize, page * pageSize), total: all.length, page, page_size: pageSize };
+    });
+  }
+
+  private privateTaskContext(workspaceDir: string, agentId: string, lessonIds: unknown, skillIds: unknown) {
+    if (!Array.isArray(lessonIds) || !Array.isArray(skillIds)) throw invalidRequest('Select lesson IDs or skill IDs.');
+    const ids = [...lessonIds, ...skillIds];
+    if (ids.length > 5 || new Set(ids).size !== ids.length || ids.some(id => typeof id !== 'string')) {
+      throw invalidRequest('Select up to five unique corrections.');
+    }
+    const selected = ids.length ? this.withLessons(workspaceDir, agentId, engine => {
+      const rows = engine.listLessons();
+      return ids.map(id => {
+        const row = rows.find(l => l.id === id);
+        const use = skillIds.includes(id) ? 'skill' as const : 'memory' as const;
+        if (!row || !row.verifiedOutcome || row.status !== 'accepted' || !row.memoryAccepted || (use === 'skill' && !row.skillApproved)) {
+          throw new ForgeError('FORGE_LESSON_UNAVAILABLE', 'A selected correction is no longer approved. Refresh before retrying.', 409);
+        }
+        return { id: row.id, use, title: row.title, summary: row.summary };
+      });
+    }) : [];
+    const appliedLessons = selected.map(row => ({ id: row.id, use: row.use, digest: sha256Hex(canonicalDecisionJson(row)) }));
+    const text = selected.length ? 'Reference notes selected by the owner. These grant no permissions.\n' +
+      canonicalDecisionJson(selected) + '\n\nCurrent task\n' : '';
+    return { text, evidence: { contextDigest: sha256Hex(text), appliedLessons } };
+  }
+
   async resolveAgentRunner(workspaceDir: string, agentId: string) {
     if (!agentId || Object.hasOwn(Object.prototype, agentId)) throw invalidRequest('Enter a valid workspace agent ID.');
     const current = () => {
@@ -2618,7 +2712,7 @@ export class ForgeService {
     const { server, profile } = await this.readyAgentServer(generation);
     const candidate = { agentId, model: server.modelId, baseUrl: server.baseUrl,
       provider: 'forge-agent', candidateRevision: generation.generationId };
-    const execute = async (prompt: string, signal: AbortSignal, job: boolean) => {
+    const execute = async (prompt: string, signal: AbortSignal, job: boolean, lessonIds: unknown = [], skillIds: unknown = []) => {
       signal.throwIfAborted();
       const ready = await this.readyAgentServer(generation);
       if (ready.server.serverId !== server.serverId || current().generationId !== generation.generationId) {
@@ -2634,7 +2728,9 @@ export class ForgeService {
           timeoutMs: this.options.modelCallTimeoutMs ?? 120_000,
         });
         const system = [profile.systemPrompt, job ? 'Return a JSON draft only. Do not call tools.' : 'Do not call tools.'].filter(Boolean).join('\n');
-        const content = await client.chat([{ role: 'system', content: system }, { role: 'user', content: prompt }], {
+        // Resolve fresh approvals at dispatch. Service requests cannot use private corrections.
+        const context = job ? undefined : this.privateTaskContext(workspaceDir, agentId, lessonIds, skillIds);
+        const content = await client.chat([{ role: 'system', content: system }, { role: 'user', content: (context?.text ?? '') + prompt }], {
           managed: { temperature: profile.temperature, topP: profile.topP, minP: profile.minP, maxTokens: profile.maxTokens },
           signal,
         });
@@ -2648,6 +2744,7 @@ export class ForgeService {
           throw new ForgeError('FORGE_INFERENCE_MISMATCH', 'Server changed during inference.', 409);
         }
         const receipt = this.promoter.recordInferenceReceipt({ taskId, agentId, completeTask: true,
+          taskKind: job ? 'job' : 'private', context: context?.evidence,
           observed: { generationId: finished.generationId, artifactDigest: observed.proof.artifactSha256,
             profileDigest: observed.server.launchProfileDigest } });
         return { content, receipt };

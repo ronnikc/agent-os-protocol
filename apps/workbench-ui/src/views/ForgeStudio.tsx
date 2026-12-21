@@ -269,7 +269,8 @@ interface ReceiptRequest {
   termsDigest: string | null;
   verdict?: { eligible: boolean; reasons: GateReason[]; endpointIdentity?: EndpointIdentityTerms };
   confirmLabel: string;
-  submit: (decisionReceipt: unknown) => Promise<void>;
+  needsReview?: boolean;
+  submit: (decisionReceipt: unknown, reviewReceipt?: unknown) => Promise<void>;
 }
 
 const TERMINAL_STATUSES = new Set(['completed', 'failed', 'memory_exhausted', 'cancelled', 'unsupported', 'interrupted']);
@@ -402,6 +403,125 @@ interface LocalPreparation {
   workerLaunched: boolean;
 }
 
+interface PrivateCorrection {
+  id: string;
+  title: string;
+  summary: string;
+  status: string;
+  memoryAccepted: boolean;
+  skillApproved: boolean;
+}
+
+interface PrivateReply {
+  content: string;
+  receipt: {
+    receiptId: string; artifactDigest: string; profileDigest: string;
+    contextDigest: string; appliedLessons: { id: string; use: string }[];
+  };
+}
+
+function PrivateAgentTask({ agentId, generationId }: { agentId: string; generationId: string }) {
+  const [prompt, setPrompt] = useState('');
+  const [reply, setReply] = useState<PrivateReply>();
+  const [rows, setRows] = useState<Page<PrivateCorrection>>();
+  const [selection, select] = useState<Record<string, string>>({});
+  const [title, setTitle] = useState('');
+  const [summary, setSummary] = useState('');
+  const [verified, setVerified] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [notice, setNotice] = useState('');
+  const busy = useRef(false);
+  const act = async (fn: () => Promise<void>) => {
+    if (busy.current) return;
+    busy.current = true;
+    setPending(true);
+    setNotice('');
+    try { await fn(); }
+    catch (err) { setNotice(errorText(err)); }
+    finally { busy.current = false; setPending(false); }
+  };
+  const review = (action: string, lessonId?: string, page = rows?.page ?? 1) => act(async () => {
+    const result = await fetchJson<Page<PrivateCorrection>>('/api/forge/selfforge/lessons', {
+      method: 'POST', body: JSON.stringify({ agentId, action, lessonId, page,
+        ...(action === 'propose' && { title, summary, receiptId: reply?.receipt.receiptId, ownerVerified: verified }),
+      }),
+    });
+    setRows(result);
+    select({});
+    if (action === 'propose') {
+      setTitle('');
+      setSummary('');
+      setVerified(false);
+      setNotice('Correction saved for review. Accept it before using it on another task.');
+    } else if (action !== 'list') setNotice('Review saved. Choose what to use on the next task.');
+  });
+  const run = () => act(async () => {
+    const ids = (use: string) => Object.keys(selection).filter(id => selection[id] === use);
+    const next = await fetchJson<PrivateReply>('/api/forge/selfforge/agent-task', {
+      method: 'POST', body: JSON.stringify({ agentId, generationId, prompt, lessonIds: ids('memory'), skillIds: ids('skill') }),
+    });
+    setReply(next);
+    select({});
+    setTitle('');
+    setSummary('');
+    setVerified(false);
+    setNotice('Local task completed.');
+  });
+  return <fieldset disabled={pending} className="mt-2 space-y-2">
+    <legend className="text-sm font-medium">Private task</legend>
+    <p>Corrections stay with this agent in this workspace. Each task starts with no corrections selected.
+      Service requests, training and exports do not receive them.</p>
+    <button type="button" className="wb-btn" onClick={() => void review('list', undefined, 1)}>Review corrections</button>
+    {rows && <>
+      {!rows.total && <p>No saved corrections for this agent.</p>}
+      {rows.data.map(row => <div key={row.id} className="wb-panel-alt space-y-1 rounded border p-2">
+        <strong>{row.title}</strong>
+        <p className="break-words">{row.summary}</p>
+        {row.status === 'pending_review' && <>
+          <button type="button" className="wb-btn" onClick={() => void review('accept_lesson', row.id)}>Accept lesson</button>
+          <button type="button" className="wb-btn" onClick={() => void review('dismiss_lesson', row.id)}>Dismiss</button>
+        </>}
+        {row.memoryAccepted && <>
+          <label>Use on next task
+            <select className={inputClass} value={selection[row.id] ?? ''} onChange={e => select({ ...selection, [row.id]: e.target.value })}>
+              <option value="">Leave out</option>
+              <option value="memory">Include as a memory</option>
+              {row.skillApproved && <option value="skill">Include as a skill note</option>}
+            </select>
+          </label>
+          {!row.skillApproved && <button type="button" className="wb-btn" onClick={() => void review('approve_skill', row.id)}>Approve as a skill note</button>}
+          <button type="button" className="wb-btn" onClick={() => void review('withdraw', row.id)}>Withdraw</button>
+        </>}
+        {row.status === 'dismissed' && <span>Inactive</span>}
+      </div>)}
+      <p>Select up to five notes on this page. Changing pages clears your selections.</p>
+      <Pager page={rows.page} total={rows.total} label="Private corrections" onPage={p => void review('list', undefined, p)} />
+    </>}
+    <label className="block">Task for {agentId}
+      <textarea className={inputClass} rows={3} value={prompt} maxLength={32768} onChange={e => setPrompt(e.target.value)}/>
+    </label>
+    <button type="button" className="wb-btn" disabled={!prompt.trim() || Object.values(selection).filter(Boolean).length > 5}
+      onClick={() => void run()}>Run local task</button>
+    <p role="status">{pending ? 'Working…' : notice}</p>
+    {reply && <>
+      <pre className="whitespace-pre-wrap break-all">{reply.content}</pre>
+      <details className="break-all">
+        <summary>Inference receipt · {reply.receipt.appliedLessons.length} corrections used</summary>
+        <p>Receipt {reply.receipt.receiptId}</p>
+        <p>Artifact {reply.receipt.artifactDigest}</p>
+        <p>Profile {reply.receipt.profileDigest}</p>
+        <p>Context {reply.receipt.contextDigest}</p>
+        {reply.receipt.appliedLessons.map(l => <p key={l.id}>{l.use} · {l.id}</p>)}
+      </details>
+      <Field label="Correction title"><input className={inputClass} value={title} maxLength={200} onChange={e => setTitle(e.target.value)} /></Field>
+      <Field label="What should this agent remember?"><input className={inputClass} value={summary} maxLength={2000} onChange={e => setSummary(e.target.value)} /></Field>
+      <label className="block"><input type="checkbox" checked={verified} onChange={e => setVerified(e.target.checked)} /> I checked this result and verified my correction.</label>
+      <button type="button" className="wb-btn" disabled={!title.trim() || !summary.trim() || !verified}
+        onClick={() => void review('propose', undefined, 1)}>Save correction for review</button>
+    </>}
+  </fieldset>;
+}
+
 interface PreparationPolicy {
   revision: number;
   mode: string;
@@ -511,8 +631,6 @@ export function ForgeStudio({
   const [launchProfile, setLaunchProfile] = useState('');
   const [agentId, setAgentId] = useState('');
   const [chosenGeneration, setChosenGeneration] = useState('');
-  const [agentTask, setAgentTask] = useState('');
-  const [agentReply, setAgentReply] = useState('');
   const [serveForm, setServeForm] = useState({ modelPath: '', modelId: '' });
   const [datasetPage, setDatasetPage] = useState(1);
   const [runPage, setRunPage] = useState(1);
@@ -584,6 +702,8 @@ export function ForgeStudio({
   // Dialogs
   const [receipt, setReceipt] = useState<ReceiptRequest | null>(null);
   const [receiptJson, setReceiptJson] = useState('');
+  const [gainEvidence, setGainEvidence] = useState('');
+  const [reviewJson, setReviewJson] = useState('');
   const [evalRun, setEvalRun] = useState<TrainRun | null>(null);
   const [evalForm, setEvalForm] = useState({
     candidateBaseUrl: 'http://127.0.0.1:8081',
@@ -1056,6 +1176,7 @@ export function ForgeStudio({
 
   const openReceipt = (req: ReceiptRequest) => {
     setReceiptJson('');
+    setReviewJson('');
     setReceipt(req);
   };
 
@@ -1063,7 +1184,12 @@ export function ForgeStudio({
     act(async () => {
       if (!promoteRun) return;
       const run = promoteRun;
-      const body = { ...promoteForm };
+      let evidence: unknown;
+      if (gainEvidence.trim()) {
+        try { evidence = JSON.parse(gainEvidence); }
+        catch { throw new Error('Enter valid comparison JSON or clear the comparison field.'); }
+      }
+      const body = { ...promoteForm, ...(evidence !== undefined && { gainEvidence: evidence }) };
       const preview = await post<{ verdict: { eligible: boolean; reasons: GateReason[]; endpointIdentity?: EndpointIdentityTerms }; terms: unknown; termsDigest: string }>(
         `/api/forge/runs/${encodeURIComponent(run.runId)}/promote`,
         { ...body, preview: true },
@@ -1075,11 +1201,14 @@ export function ForgeStudio({
         termsDigest: preview.termsDigest,
         verdict: preview.verdict,
         confirmLabel: 'Verify Receipt & Promote',
-        submit: async (decisionReceipt) => {
+        needsReview: evidence !== undefined,
+        submit: async (decisionReceipt, reviewReceipt) => {
           const result = await post<{ generation: Generation }>(`/api/forge/runs/${encodeURIComponent(run.runId)}/promote`, {
             ...body,
             decisionReceipt,
+            reviewReceipt,
           });
+          setGainEvidence('');
           onStatus(`Promoted ${run.runId} to generation ${result.generation.generationId}.`);
         },
       });
@@ -1151,7 +1280,12 @@ export function ForgeStudio({
       } catch {
         throw new Error('Paste a valid signed DecisionReceipt JSON object.');
       }
-      await receipt.submit(parsed);
+      let reviewer: unknown;
+      if (receipt.needsReview) {
+        try { reviewer = JSON.parse(reviewJson); }
+        catch { throw new Error('Paste the independent reviewer’s signed receipt as JSON.'); }
+      }
+      await receipt.submit(parsed, reviewer);
       setReceipt(null);
       await loadAll();
     });
@@ -2120,6 +2254,7 @@ export function ForgeStudio({
                               disabled={busy || !selfForge?.baselineFrozen}
                               onClick={() => {
                                 setPromoteForm((f) => ({ ...f, evalReportId: lastEvalReportId[run.runId] ?? f.evalReportId }));
+                                setGainEvidence('');
                                 setPromoteRun(run);
                               }}
                             >
@@ -2157,7 +2292,7 @@ export function ForgeStudio({
           <p>Give your agent a local ID, start its server with the approved profile and select its generation. This grants no spending, signing or sharing rights.</p>
           <label className="block">Local agent ID
             <input className={inputClass} value={agentId} maxLength={128} placeholder="my-specialist"
-              onChange={e => { setAgentId(e.target.value); setAgentReply(''); }}/>
+              onChange={e => setAgentId(e.target.value)}/>
           </label>
           <label className="block">Approved generation
             <select className={inputClass} value={chosenGeneration} onChange={e => setChosenGeneration(e.target.value)}>
@@ -2169,26 +2304,13 @@ export function ForgeStudio({
           <button className="wb-btn" disabled={!agentId.trim() || !chosenGeneration || !selfForge} onClick={() => void act(async () => {
             await post('/api/forge/selfforge/bind-agent', { agentId: agentId.trim(), targetGenerationId: chosenGeneration,
               expectedStateSeq: selfForge?.stateSeq });
-            setAgentReply('');
             await loadAll();
             return 'Agent saved. Enter the same ID in Job Trials to test your own service.';
           })}>Verify and bind agent</button>
           {selfForge?.agentBindings?.[agentId.trim()]?.generationId && <>
             <p className="break-all">Current generation · {selfForge.agentBindings[agentId.trim()].generationId}</p>
-            <label className="block">Private task
-              <textarea className={inputClass} rows={3} value={agentTask} maxLength={32768} onChange={e => setAgentTask(e.target.value)}/>
-            </label>
-            <button className="wb-btn" disabled={!agentTask.trim()} onClick={() => void act(async () => {
-              setAgentReply('');
-              const reply = await post<{ content: string; receipt: { receiptId: string; artifactDigest: string; profileDigest: string } }>(
-                '/api/forge/selfforge/agent-task', { agentId: agentId.trim(), prompt: agentTask,
-                  generationId: selfForge.agentBindings?.[agentId.trim()]?.generationId });
-              setAgentReply([reply.content, 'Receipt ' + reply.receipt.receiptId, 'Artifact ' + reply.receipt.artifactDigest,
-                'Profile ' + reply.receipt.profileDigest].join('\\n'));
-              await loadAll();
-              return 'Local task completed.';
-            })}>Run local task</button>
-            <pre role="status" className="whitespace-pre-wrap break-all">{agentReply}</pre>
+            <PrivateAgentTask agentId={agentId.trim()} generationId={selfForge.agentBindings[agentId.trim()].generationId}
+              key={JSON.stringify([agentId.trim(), selfForge.agentBindings[agentId.trim()].generationId])} />
           </>}
         </fieldset>
         {selfForge?.activeGeneration ? (
@@ -2307,8 +2429,13 @@ export function ForgeStudio({
               Approve chat-template change
             </label>
           </div>
-          <p className="wb-muted mt-2 text-[11px]">
-            Promotion binds to the active baseline, evaluation digest, and runtime profile. Verify which model served each task before attributing results to this generation.
+          <Field label="Measured gain evidence (JSON, optional for ordinary promotion)">
+            <textarea className={inputClass} rows={4} maxLength={120000} value={gainEvidence} onChange={e => setGainEvidence(e.target.value)} />
+          </Field>
+          <p className="wb-muted mt-2 text-xs">
+            {gainEvidence.trim()
+              ? 'Use two disjoint 30-task batches. A separate trusted reviewer must verify the trial log, fixed skills and predeclared metric, then sign the same terms.'
+              : 'Ordinary promotion checks the stored evaluation. It records no claim of improved model weights.'}
           </p>
           <div className="mt-4 flex justify-end gap-2">
             <button type="button" className="wb-btn" onClick={() => setPromoteRun(null)}>
@@ -2402,6 +2529,13 @@ export function ForgeStudio({
           <pre className="mt-2 max-h-44 overflow-auto rounded-lg border p-2.5 font-mono text-[11px]" style={{ background: 'var(--wb-bg)', borderColor: 'var(--wb-border)' }}>
             {JSON.stringify(receipt.terms, null, 2)}
           </pre>
+          {receipt.needsReview && <>
+            <p>Have the reviewer sign these terms for the named agent with mandate <code>forge:independent-gain-review</code>.
+              Use different trusted keys for the reviewer and the owner.</p>
+            <Field label="Independent reviewer DecisionReceipt JSON">
+              <textarea className={inputClass} rows={4} value={reviewJson} onChange={e => setReviewJson(e.target.value)} />
+            </Field>
+          </>}
           <Field label="Signed DecisionReceipt JSON (ed25519 or es256)">
             <textarea
               rows={4}
@@ -2418,7 +2552,7 @@ export function ForgeStudio({
             <button
               type="button"
               className="wb-btn wb-btn-accent"
-              disabled={busy || !receiptJson.trim() || receipt.verdict?.eligible === false}
+              disabled={busy || !receiptJson.trim() || (receipt.needsReview && !reviewJson.trim()) || receipt.verdict?.eligible === false}
               onClick={() => void submitReceipt()}
             >
               <ShieldCheck size={13} aria-hidden="true" />

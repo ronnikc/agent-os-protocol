@@ -250,6 +250,7 @@ async function evaluate(
   ctx: Ctx,
   opts: {
     runId?: string;
+    managedFixture?: boolean;
     baseline?: SelfForgeChatFn;
     candidate?: SelfForgeChatFn;
     artifactDigest?: string;
@@ -263,6 +264,11 @@ async function evaluate(
 ): Promise<SelfForgeEvaluationReport> {
   return ctx.promoter.evaluateCandidate({
     runId: opts.runId ?? 'run_candidate_1',
+    ...(opts.managedFixture ? {
+      endpointIdentity: { kind: 'verified_managed_server' as const, baselineKind: 'verified_managed_server' as const,
+        serverId: 'fixture', artifactSha256: CANDIDATE_ARTIFACT, confirmedModelId: 'candidate', baselineServerId: 'fixture-baseline' },
+      reverifyEndpointIdentity: async () => {},
+    } : {}),
     candidate: {
       artifactDigest: opts.artifactDigest ?? CANDIDATE_ARTIFACT,
       tokenizerDigest: opts.tokenizerDigest ?? TOKENIZER,
@@ -829,6 +835,42 @@ async function main(): Promise<void> {
       const changes = computePerCaseChanges(report);
       assert.equal(changes.costKnown, false);
       assert.equal(changes.improved.length + changes.regressed.length + changes.unchanged.length, report.cases.length);
+
+      // Fixture only. Both people sign the same frozen terms and retain different roles.
+      const gainReview = { workspaceDir: scratch, manifestDigest: d('training-manifest'), evidence: {
+        ...proof, scores, agentId: 'daily-coder', protocolDigest: d('predeclared-protocol'), trialLogDigest: d('review-log'),
+        baselineSkillsDigest: d('frozen-context'), approvedSkillsDigest: d('approved-context'),
+      } };
+      expectForgeError(() => ctx.promoter.previewPromotion(request(report, { gainReview })), 'FORGE_GAIN_EVIDENCE_INVALID');
+      const measured = setup();
+      const managed = await evaluate(measured, { managedFixture: true });
+      const gainRequest = request(managed, { gainReview });
+      const preview = measured.promoter.previewPromotion(gainRequest);
+      assert.equal(preview.terms.gain?.agentId, 'daily-coder');
+      const ownerReceipt = sign(preview.termsDigest);
+      const reviewer = keyPair();
+      const review = (key: typeof reviewer) => signDecisionReceiptEd25519(
+        buildDecisionReceiptPayload({
+          request_id: 'review-37-6-3', lobby_id: 'local', agent_id: 'daily-coder', decision: 'approved',
+          mandate_ref: 'forge:independent-gain-review', terms_digest: preview.termsDigest,
+          decided_by: 'operator:reviewer', decided_at: new Date().toISOString(),
+        }), { signerId: 'operator:reviewer', privateKey: key.priv, publicKey: key.pub });
+      const attempt = { ...gainRequest, decisionReceipt: ownerReceipt, trustedPublicKeys: [...TRUSTED, reviewer.pub] };
+      expectForgeError(() => measured.promoter.promote(attempt), 'DECISION_RECEIPT_REQUIRED');
+      expectForgeError(() => measured.promoter.promote({ ...attempt, reviewReceipt: review(approver) }), 'FORGE_GAIN_REVIEW_REQUIRED');
+      expectForgeError(() => measured.promoter.promote({ ...attempt, reviewReceipt: review(reviewer), gainReview: {
+        ...gainReview, evidence: { ...gainReview.evidence, approvedSkillsDigest: d('changed') },
+      } }), 'DECISION_RECEIPT_INVALID');
+      expectForgeError(() => measured.promoter.previewPromotion({ ...gainRequest, gainReview: {
+        ...gainReview, evidence: { ...gainReview.evidence, freshBlind: proof.initial },
+      } }), 'FORGE_GAIN_EVIDENCE_INVALID');
+      const independent = review(reviewer);
+      const winner = measured.promoter.promote({ ...attempt, reviewReceipt: independent }).generation;
+      const recorded = new SelfForgePromoter(measured.stateFile).getHistory().find(g => g.generationId === winner.generationId);
+      assert.equal(recorded?.gainReview?.receiptPayloadDigest, independent.payload_digest);
+      assert.deepEqual(recorded?.gainReview?.terms, preview.terms.gain);
+      expectForgeError(() => measured.promoter.bindAgentGeneration({ agentId: 'another', workspaceDir: scratch,
+        expectedGenerationId: null, targetGenerationId: winner.generationId }), 'FORGE_GAIN_SCOPE_MISMATCH');
 
       // 3. Promote a winning generation and bind agent 'daily-coder' via compare-and-swap.
       const promoted = promoteSigned(ctx, request(report));

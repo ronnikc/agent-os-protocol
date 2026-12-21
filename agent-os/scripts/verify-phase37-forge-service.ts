@@ -1274,6 +1274,48 @@ async function main(): Promise<void> {
         assert.equal(reply.json.receipt.artifactDigest, started.json.server.artifactDigest);
         assert.equal(reply.json.receipt.profileDigest, started.json.server.launchProfileDigest);
         assert.equal(reply.json.receipt.pinnedInFlight, true);
+        const lessons = base + '/lessons';
+        const proposed = { agentId, action: 'propose', receiptId: reply.json.receipt.receiptId,
+          title: 'Review checklist', summary: 'Check the order reference first.', ownerVerified: true };
+        const read = { agentId, action: 'list', page: 1 };
+        assert.equal((await api(port, 'POST', lessons, read, { 'X-Agent-OS-Operator-Session': '' })).status, 403);
+        assert.equal((await api(port, 'POST', lessons, { ...proposed, ownerVerified: false })).status, 400);
+        assert.equal((await api(port, 'POST', lessons, { ...proposed, receiptId: 'unknown' })).status, 409);
+        const proposal = await api(port, 'POST', lessons, proposed);
+        assert.equal(proposal.status, 200, proposal.text);
+        const lesson = proposal.json.lesson;
+        assert.equal(lesson.status, 'pending_review');
+        assert.equal(lesson.trainingAllowed, false);
+        assert.equal((await api(port, 'POST', lessons, proposed)).json.lesson.id, lesson.id);
+        const lookup = { agentId, lessonId: lesson.id };
+        const recall = { ...request, lessonIds: [lesson.id] };
+        assert.equal((await api(port, 'POST', base + '/agent-task', recall)).status, 409);
+        const approved = await api(port, 'POST', lessons, { ...lookup, action: 'accept_lesson' });
+        assert.equal(approved.json.lesson.skillApproved, false);
+        assert.equal(approved.json.lesson.trainingAllowed, false);
+        const reopened = new ForgeService({ stateDir, getTrustedSignerKeys: () => [APPROVER.pub] });
+        try {
+          assert.equal(reopened.privateLessons(ws, read).data[0]?.id, lesson.id);
+          assert.throws(() => reopened.privateLessons(join(ws, 'another'), read), /workspace/i);
+        } finally { await reopened.shutdown(); }
+        const assisted = await api(port, 'POST', base + '/agent-task', recall);
+        assert.equal(assisted.status, 200, assisted.text);
+        assert.equal(assisted.json.content, 'owner correction present');
+        assert.equal(assisted.json.receipt.artifactDigest, reply.json.receipt.artifactDigest);
+        assert.equal(assisted.json.receipt.profileDigest, reply.json.receipt.profileDigest);
+        assert.match(assisted.json.receipt.contextDigest, /^[a-f0-9]{64}$/);
+        assert.ok(!JSON.stringify(assisted.json.receipt).includes(proposed.summary));
+        assert.equal((await api(port, 'POST', base + '/agent-task', request)).json.content, 'ok from owner-model');
+        const withSkill = { ...request, skillIds: [lesson.id] };
+        assert.equal((await api(port, 'POST', base + '/agent-task', withSkill)).status, 409);
+        const skill = await api(port, 'POST', lessons, { ...lookup, action: 'approve_skill' });
+        assert.equal(skill.json.lesson.trainingAllowed, false);
+        const applied = await api(port, 'POST', base + '/agent-task', withSkill);
+        assert.equal(applied.json.receipt.appliedLessons[0].use, 'skill');
+        assert.notEqual(assisted.json.receipt.contextDigest, applied.json.receipt.contextDigest);
+        const withdrawn = await api(port, 'POST', lessons, { ...lookup, action: 'withdraw' });
+        assert.equal(withdrawn.json.lesson.memoryAccepted, false);
+        assert.equal((await api(port, 'POST', base + '/agent-task', recall)).status, 409);
         const options = { stateFile: join(scratch, 'owner-jobs', 'trials.json'),
           resolveAgent: service.resolveAgentRunner.bind(service) };
         const jobs = new JobTrialsService(options);
@@ -1316,7 +1358,7 @@ async function main(): Promise<void> {
         assert.equal((await api(port, 'POST', '/api/forge/servers/stop', { serverId })).status, 200);
       }
       assert.equal((await api(port, 'POST', base + '/agent-task', request)).status, 409);
-      assert.equal((await api(port, 'GET', base + '/receipts')).json.total, 5);
+      assert.equal((await api(port, 'GET', base + '/receipts')).json.total, 8);
     });
 
     await check('Grants: revoke + withdraw data removes rows and flags generations trained on the dataset; foreign grant id 404', async () => {
