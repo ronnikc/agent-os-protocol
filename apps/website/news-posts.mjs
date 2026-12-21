@@ -9,6 +9,39 @@
 
 export const NEWS_POSTS = [
   {
+    version: '5.9.0',
+    slug: 'v5.9.0',
+    date: '2026-12-21',
+    phase: 'Sprints 37.7.0–37.7.6 — Cross-Device Private Access, Tested-Revision Listings, Escrow Recovery & Model Provenance (Scoped Invitations, PayOnce Ledger, Strict Disputes & PQ Withdrawal)',
+    category: 'minor',
+    badge: 'Minor Release',
+    headline: 'Agent OS Protocol v5.9.0: Private Second-Machine Access, Tested-Revision Seller Studio Listings, Escrow Recovery Journal & Workspace-Derived PQ Provenance',
+    summary:
+      'v5.9.0 delivers Sprints 37.7.0–37.7.6 and independent review fixes (#733–#740): adds scoped second-machine caller invitations with tenant isolation, quota bounds, and descendant revocation; Seller Studio listings tied to tested job revisions with pinned single-execution service recovery; unified Launch/CLI/MCP Spend Control parity and non-resurrecting config restore; pre-charge SQLite WAL PaidServiceBindingLedger carrying unresolved holds across UTC rollover; server-backed simulated Workbench Labor Market actions with strict M-of-N dispute arbitration; durable lm_observation_journal with #3848/#4774 recovery guards, Hedera node-specific full-window absence checks, and Concordium PLL rail validation; workspace-derived hybrid Ed25519 + ML-DSA-65 model provenance cards with destination-bound publish receipts and history-preserving withdrawal; and PublisherModerationStore.assertPublisherClaimFresh(). Physical W14, independent seller/buyer observations, and live external settlement evidence remain separate release gates; no real funds moved; W01–W13 remain deferred by the owner until after public v6.0.0 (#727).',
+    whyItMatters:
+      'Connecting private cross-device job sharing, tested-revision merchant listings, crash-safe PayOnce capacity accounting, disjoint recovery observations, and withdrawable post-quantum model provenance brings Agent OS Protocol to the doorstep of v6.0.0 with every boundary and open gate explicitly stated.',
+    highlights: [
+      {
+        title: 'Private Second-Machine Access & Tested-Revision Listings (#733, #734, #740)',
+        body: 'Ships scoped caller invitations with browser exchange, proxy origin/audience checks, tenant isolation, quota bounds, and descendant revocation. Seller Studio derives public schemas from active linked jobs, guards stale quotes before charge, protects retired listings, and executes once through the pinned service and comparator.',
+      },
+      {
+        title: 'Unified Spend Control Parity & Pre-Charge PayOnce Ledger (#735, #736, #740)',
+        body: 'Adds evaluateUnifiedBuyerAuthority() across Launch, CLI, and MCP alongside non-resurrecting config restore and the Wallet/Provider/Chain/Asset Support Matrix. PaidServiceBindingLedger enforces cross-connection SQLite WAL pre-charge binding, exact BigInt atomic caps across UTC midnight rollover, zero-cap refusal, and corrupt-store preservation.',
+      },
+      {
+        title: 'Evidence-Based Disputes & Escrow Recovery Journal (#737, #738, #740)',
+        body: 'Upgrades LaborMarket.tsx with accessible server-backed simulated actions, commitment-author binding, placeholder digest refusal, strict duplicate/wrong-terms arbitration rejection, and separate uncertainty vs delivery reconciliation displays backed by lm_observation_journal, #3848/#4774 recovery guards, Hedera node-specific absence checks, and Concordium PLL rail validation.',
+      },
+      {
+        title: 'Workspace-Derived PQ Provenance & Moderation Freshness (#739, #740)',
+        body: 'Adds deriveWorkspaceModelProvenanceSummary() with opaque pubref_<hex> identifiers and exact denominators, destination-bound publish receipts, history-preserving withdrawal with cache-version invalidation, and PublisherModerationStore.assertPublisherClaimFresh() blocking suspended publishers and stale cached claims.',
+      },
+    ],
+    verifyCmd: 'npm run verify-phase37-job-services-sharing && npm run verify-governed-x402-pipeline && npm run verify-phase37-labor-market-core && npm run verify-phase37-labor-market-and-provenance && npm run verify-phase37-e2e',
+    tags: ['v5.9.0', 'Private Access', 'Seller Studio', 'PayOnce', 'Escrow Recovery', 'Model Provenance', 'ML-DSA-65', 'Phase 37'],
+  },
+  {
     version: '5.8.0',
     slug: 'v5.8.0',
     date: '2026-12-21',
