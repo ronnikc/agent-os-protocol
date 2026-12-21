@@ -150,6 +150,7 @@
     "agent-os/scripts/verify-phase37-watercooler.ts",
     "agent-os/scripts/verify-phase37-feast-relay-bridge.ts",
     "agent-os/scripts/benchmark-takeover.ts",
+    "agent-os/scripts/benchmark-workbench-ui.ts",
     "agent-os/scripts/controller-test-harness.ts",
     "agent-os/scripts/verify-phase37-controller-drivers.ts",
     "agent-os/scripts/verify-phase37-controller-capabilities.ts",
