@@ -394,7 +394,7 @@ export class SelfLearningEngine {
     return rows.map((r) => this.rowToEvalCase(r));
   }
 
-  private rowToLesson(r: Record<string, unknown>): LessonRecord {
+  private static rowToLesson(r: Record<string, unknown>): LessonRecord {
     return {
       id: String(r.id),
       title: String(r.title),
@@ -444,7 +444,7 @@ export class SelfLearningEngine {
         input.modelDigestAtCapture ?? null,
         now,
       );
-    return this.rowToLesson(this.db.prepare('SELECT * FROM learning_lessons WHERE id = ?').get(id)!);
+    return SelfLearningEngine.rowToLesson(this.db.prepare('SELECT * FROM learning_lessons WHERE id = ?').get(id)!);
   }
 
   /**
@@ -454,8 +454,8 @@ export class SelfLearningEngine {
   public decideLesson(lessonId: string, action: LessonDecisionAction): LessonRecord {
     const row = this.db.prepare('SELECT * FROM learning_lessons WHERE id = ?').get(lessonId);
     if (!row) throw new Error(`Lesson '${lessonId}' not found.`);
-    const current = this.rowToLesson(row);
-    if (current.status === 'quarantined' && (action === 'accept_lesson' || action === 'approve_skill' || action === 'allow_training')) {
+    const current = SelfLearningEngine.rowToLesson(row);
+    if ((!current.verifiedOutcome || current.status === 'quarantined') && (action === 'accept_lesson' || action === 'approve_skill' || action === 'allow_training')) {
       const err = new Error(`Lesson '${lessonId}' is quarantined (unverified outcome) and cannot be activated.`) as Error & { code: string };
       err.code = LESSON_QUARANTINED_CODE;
       throw err;
@@ -499,28 +499,46 @@ export class SelfLearningEngine {
          WHERE id = ?`,
       )
       .run(status, memoryAccepted ? 1 : 0, skillApproved ? 1 : 0, trainingAllowed ? 1 : 0, exportAllowed ? 1 : 0, now, lessonId);
-    return this.rowToLesson(this.db.prepare('SELECT * FROM learning_lessons WHERE id = ?').get(lessonId)!);
+    return SelfLearningEngine.rowToLesson(this.db.prepare('SELECT * FROM learning_lessons WHERE id = ?').get(lessonId)!);
   }
 
   public listLessons(status?: LessonStatus): LessonRecord[] {
     const rows = status
       ? this.db.prepare('SELECT * FROM learning_lessons WHERE status = ? ORDER BY created_at DESC').all(status)
       : this.db.prepare('SELECT * FROM learning_lessons ORDER BY created_at DESC').all();
-    return rows.map((r) => this.rowToLesson(r));
+    return rows.map((r) => SelfLearningEngine.rowToLesson(r));
   }
 
   /** Recalls ONLY explicitly accepted, memory-enabled lessons matching the requested scope paths. */
   public recallApprovedLessonsForThread(scopePaths?: string[], limit = 10): LessonRecord[] {
-    const rows = this.db
-      .prepare(`SELECT * FROM learning_lessons WHERE status = 'accepted' AND memory_accepted = 1 ORDER BY decided_at DESC, created_at DESC`)
+    return SelfLearningEngine.readApprovedLessons(this.db, scopePaths, limit);
+  }
+
+  /** Read-only relay access. Never initialize a missing workspace DB or migrate an older one. */
+  static readThreadLessons(dbPath: string, scopePaths: string[], limit: number): LessonRecord[] {
+    const { DatabaseSync } = require('node:sqlite') as {
+      DatabaseSync: new (path: string, options: { readOnly: boolean }) => DatabaseSyncLike;
+    };
+    const db = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='learning_lessons'").get()) return [];
+      return SelfLearningEngine.readApprovedLessons(db, scopePaths, limit);
+    } finally { db.close(); }
+  }
+
+  private static readApprovedLessons(db: DatabaseSyncLike, scopePaths?: string[], limit = 10): LessonRecord[] {
+    if (!Number.isSafeInteger(limit) || limit <= 0) return [];
+    const rows = db
+      .prepare(`SELECT * FROM learning_lessons WHERE status = 'accepted' AND verified_outcome = 1 AND memory_accepted = 1 ORDER BY decided_at DESC, created_at DESC`)
       .all();
-    const normalizedFilter = (scopePaths ?? []).map((p) => p.replace(/\\/g, '/').trim()).filter(Boolean);
+    const scope = (path: string) => path.replace(/\\/g, '/').trim().replace(/\/+$/, '');
+    const normalizedFilter = (scopePaths ?? []).map(scope).filter(Boolean);
     const matches: LessonRecord[] = [];
     for (const r of rows) {
-      const lesson = this.rowToLesson(r);
-      if (normalizedFilter.length === 0 || lesson.scopePaths.length === 0) {
+      const lesson = SelfLearningEngine.rowToLesson(r);
+      if (lesson.scopePaths.length === 0) {
         matches.push(lesson);
-      } else if (lesson.scopePaths.some((sp) => normalizedFilter.some((fp) => fp === sp || fp.startsWith(sp) || sp.startsWith(fp)))) {
+      } else if (lesson.scopePaths.map(scope).some(sp => sp && normalizedFilter.some(fp => fp === sp || fp.startsWith(sp + '/')))) {
         matches.push(lesson);
       }
       if (matches.length >= limit) break;

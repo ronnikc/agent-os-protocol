@@ -271,6 +271,7 @@ export function createDefaultFeastRuntime(defaultWorkspaceDir: string, opts: Fea
         if (!r || r.action !== 'frontier') return null;
         return {
           lineageId: r.dispatchId,
+          participantIds: [r.role, r.machineId, r.providerId, r.model].filter(Boolean),
           workspaceId: r.workspaceId,
           providerId: r.providerId,
           modelId: r.model,

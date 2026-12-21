@@ -9,6 +9,7 @@ import {
   createJobTrialDelegation,
   evaluateJobTrialExample,
   extractErrorMessage,
+  fetchJson,
   listJobTrialDelegations,
   listJobTrialRuns,
   getJobTrialRun,
@@ -27,6 +28,8 @@ import {
   type JobTrialPreflightView,
   type JobTrialRunRecordView,
 } from '../api';
+
+import { JobDefinitionEditor, type TrialDraft } from './JobDefinitionEditor';
 
 interface JobTrialsProps {
   onStatus?: (msg: string) => void;
@@ -55,6 +58,11 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
   const [loadingExample, setLoadingExample] = useState(true);
 
   // Separate "Run with my models" measured panel state
+  const [serviceSlug, setServiceSlug] = useState('');
+  const [sharing, setSharing] = useState(false);
+  const [agentId, setAgentId] = useState('');
+  const [agentCandidate, setAgentCandidate] = useState<JobTrialCandidateConfigInput>();
+  const [resolving, setResolving] = useState(false);
   const [candALabel, setCandALabel] = useState('Local candidate A');
   const [candABaseUrl, setCandABaseUrl] = useState('');
   const [candARevision, setCandARevision] = useState('');
@@ -65,6 +73,7 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
   const [candBRevision, setCandBRevision] = useState('');
   const [candBPrice, setCandBPrice] = useState('');
   const [candBModel, setCandBModel] = useState('');
+  const [draft, setDraft] = useState<TrialDraft>();
   const [snapshotText, setSnapshotText] = useState<string | null>(null);
   const [chosenTools, setChosenTools] = useState<string[]>([]);
   const [savingsPerReport, setSavingsPerReport] = useState('');
@@ -120,7 +129,15 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
     void refreshHistory();
   }, [refreshHistory]);
 
-  const snapshot = snapshotText ?? JSON.stringify(example?.input ?? {}, null, 2);
+  const snapshot = snapshotText ?? JSON.stringify((draft
+    ? draft.publicExampleFixtures.find(ex => ex.expectedDecision === 'recommend')?.input
+    : example?.input) ?? {}, null, 2);
+  function selectDraft(selected?: TrialDraft) {
+    setDraft(selected);
+    setSnapshotText(null);
+    setPreflight(null);
+    setActiveMeasured(null);
+  }
   const pendingId = activeMeasured?.status === 'running' ? activeMeasured.trialId : undefined;
   useEffect(() => {
     if (!pendingId) return;
@@ -157,7 +174,11 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
 
   const buildCandidates = (): JobTrialCandidateConfigInput[] => {
     const list: JobTrialCandidateConfigInput[] = [];
-    if (candABaseUrl.trim() && candAModel.trim()) {
+    if (agentCandidate) {
+      list.push({ ...agentCandidate, label: agentCandidate.agentId, estimatedCostPerRunUsd: parsePrice(candAPrice) });
+    } else if (agentId.trim()) {
+      throw new Error('Verify the agent ID or clear it before using a model URL.');
+    } else if (candABaseUrl.trim() && candAModel.trim()) {
       list.push({
         label: candALabel.trim() || candAModel.trim(),
         provider: 'openai-compatible',
@@ -185,7 +206,8 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
     const parsedSavings = Number.parseFloat(savingsPerReport);
     try {
       const res = await preflightJobTrial({
-        comparatorId,
+        comparatorId: draft ? 'declarative-v2' : comparatorId,
+        definitionSha256: draft?.contentSha256,
         requireDeliveryTimes,
         input: JSON.parse(snapshot),
         candidates: buildCandidates(),
@@ -207,7 +229,8 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
     try {
       const res = await runMeasuredJobTrial({
         background: true,
-        comparatorId,
+        comparatorId: draft ? 'declarative-v2' : comparatorId,
+        definitionSha256: draft?.contentSha256,
         requireDeliveryTimes,
         input: JSON.parse(snapshot),
         candidates: buildCandidates(),
@@ -246,10 +269,11 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
   };
 
   const handlePrepareDelegation = async (trialId: string) => {
+    if (!activeMeasured || activeMeasured.trialId !== trialId) return;
     const budget = Number(delegationBudget);
     const turns = Number(delegationTurns);
     if (!delegationBudget.trim() || !Number.isFinite(budget) || budget < 0 ||
-        !Number.isSafeInteger(turns) || turns < 1 || turns > 200 || !chosenTools.length || !delegationCron.trim()) {
+        !Number.isSafeInteger(turns) || turns < 1 || turns > 200 || (activeMeasured.contract.allowedTools.length > 0 && !chosenTools.length) || !delegationCron.trim()) {
       onError?.('Enter a non-negative spend cap, 1 to 200 tool turns and a schedule. Select permitted tools.');
       return;
     }
@@ -259,7 +283,7 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
         cronExpression: delegationCron.trim(),
         spendCapUsd: budget,
         maxToolTurns: turns,
-        allowedTools: chosenTools,
+        allowedTools: activeMeasured.contract.allowedTools.length ? chosenTools : [],
       });
       onStatus?.(`Prepared paused draft report delegation ${res.delegation.delegationId} (disabled by default).`);
       await refreshHistory();
@@ -321,6 +345,7 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
 
   return (
     <div className="space-y-5" data-testid="job-trials-view">
+      <JobDefinitionEditor onSelect={selectDraft} />
       {/* Header */}
       <section className="wb-panel rounded-xl border p-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
@@ -342,7 +367,7 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
             <select
               value={comparatorId}
               onChange={(e) => {
-                setSnapshotText(null);
+                selectDraft();
                 setComparatorId(e.target.value as JobTrialComparatorId);
                 setRequireDeliveryTimes(false);
                 setUseRevisedA(false);
@@ -614,15 +639,43 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
         </div>
 
         <label className="mt-3 block text-xs">
-          Input for the measured trial · Edit this JSON or use the example. Use null for missing freight.
+          {draft ? 'Measured job · ' + draft.title + ' · revision ' + draft.revision + ' · Edit the public input below.' :
+            'Input for the measured trial · Edit this JSON or use the example. Use null for missing freight.'}
           <textarea className="wb-panel mt-1 w-full rounded border p-2 font-mono" rows={7}
             value={snapshot} onChange={(e) => setSnapshotText(e.target.value)} />
         </label>
         <button type="button" className="wb-btn" onClick={() => setSnapshotText(null)}>Restore example input</button>
-        <p className="wb-muted mt-2 text-xs">Use a loopback model or the exact OpenAI-compatible endpoint and model configured in Feast for the job-trial role and redacted-snapshot input class.</p>
+        {draft ? <>
+          <button type="button" className="wb-btn" onClick={() => selectDraft()}>Return to built-in job</button>
+          <p className="wb-muted mt-2 text-xs">Use loopback models with explicit revisions. Only tool-free local drafts can be tested.</p>
+        </> : <p className="wb-muted mt-2 text-xs">Use a loopback model or the exact OpenAI-compatible endpoint and model configured in Feast for the job-trial role and redacted-snapshot input class.</p>}
         <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
           <div className="wb-panel-alt space-y-2 rounded-lg border p-3">
             <div className="text-xs font-semibold">Candidate 1</div>
+            <label className="block text-xs">Use my trained agent
+              <input className="wb-panel mt-1 w-full rounded border p-2" value={agentId} disabled={resolving}
+                maxLength={128} placeholder="Local agent ID from Forge Studio" onChange={e => {
+                  setAgentId(e.target.value); setAgentCandidate(undefined); setPreflight(null);
+                }}/>
+            </label>
+            <button className="wb-btn" disabled={!agentId.trim() || resolving || runningMeasured} onClick={async () => {
+              setResolving(true);
+              setAgentCandidate(undefined);
+              setPreflight(null);
+              onError?.(null);
+              try {
+                const r = await fetchJson<{ candidate: JobTrialCandidateConfigInput }>('/api/forge/selfforge/agent', {
+                  method: 'POST', body: JSON.stringify({ agentId: agentId.trim() }),
+                });
+                setAgentCandidate(r.candidate);
+              } catch (err) { onError?.(extractErrorMessage(err)); }
+              finally { setResolving(false); }
+            }}>Verify agent</button>
+            {agentCandidate && <p role="status" className="text-sm break-all">
+              {agentCandidate.agentId} · {agentCandidate.model} · {agentCandidate.candidateRevision}
+            </p>}
+            {!agentId.trim() && <div className="space-y-2">
+            <p className="text-xs">Or configure a model endpoint</p>
             <input
               type="text"
               value={candALabel}
@@ -645,16 +698,17 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
               placeholder="Model revision (optional)"
               className="wb-panel w-full rounded border px-2 py-1 font-mono text-xs"
             />
-            <input type="number" min="0" step="any" aria-label="Candidate A estimated per-run cost in USD"
-              value={candAPrice}
-              onChange={(e) => setCandAPrice(e.target.value)}
-              placeholder="Estimated USD per run (blank if unknown)"
-              className="wb-panel w-full rounded border px-2 py-1 font-mono text-xs"
-            />
             <input type="text"
               value={candAModel}
               onChange={(e) => setCandAModel(e.target.value)}
               placeholder="Model ID"
+              className="wb-panel w-full rounded border px-2 py-1 font-mono text-xs"
+            />
+            </div>}
+            <input type="number" min="0" step="any" aria-label="Candidate A estimated per-run cost in USD"
+              value={candAPrice}
+              onChange={(e) => setCandAPrice(e.target.value)}
+              placeholder="Estimated USD per run (blank if unknown)"
               className="wb-panel w-full rounded border px-2 py-1 font-mono text-xs"
             />
           </div>
@@ -754,10 +808,15 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
                   Save as a regression case
                 </button>
                 {activeMeasured.executionMode === 'measured' && activeMeasured.status === 'completed' && activeMeasured.selection.decision === 'recommend' && !activeMeasured.selection.stale && (
+                  <>
+                  <label className="text-xs">Service slug (optional)
+                    <input className="wb-panel ml-1 rounded border p-2" value={serviceSlug} disabled={sharing}
+                      placeholder="my-private-service" onChange={e => setServiceSlug(e.target.value)} />
+                  </label>
                   <button
                     type="button"
                     className="wb-btn wb-btn-accent"
-                    disabled={!!pendingId}
+                    disabled={!!pendingId || sharing}
                     onClick={() => {
                       const perCall = Number(sharePerCallUsd);
                       const daily = Number(shareDailyUsd);
@@ -765,17 +824,21 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
                         onError?.('Enter explicit non-negative per-call and daily USD spend caps before sharing.');
                         return;
                       }
+                      setSharing(true);
                       void createJobServiceFromTrial({
+                        ...(serviceSlug.trim() ? { slug: serviceSlug.trim() } : {}),
                         sourceTrialId: activeMeasured.trialId,
                         spendCapPerCallUsd: perCall,
                         spendCapDailyUsd: daily,
                       })
                         .then((r) => onStatus?.(`Created shared service ${r.service.serviceId} (staged). Open Shared Services to validate and promote.`))
-                        .catch((err) => onError?.(extractErrorMessage(err)));
+                        .catch((err) => onError?.(extractErrorMessage(err)))
+                        .finally(() => setSharing(false));
                     }}
                   >
                     Share as a service
                   </button>
+                  </>
                 )}
               </div>
             </div>
@@ -860,6 +923,7 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
           {activeMeasured?.status === 'completed' && activeMeasured.selection.qualifiesForRouting ? (
             <div className="flex flex-wrap items-center gap-3 text-xs">
               <strong>{activeMeasured.trialId} · {activeMeasured.selection.winner?.model}</strong>
+              {!activeMeasured.contract.allowedTools.length && <span>Tool-free draft. No tool calls permitted.</span>}
               {activeMeasured.contract.allowedTools.map((tool) => (
                 <label key={tool}><input type="checkbox" checked={chosenTools.includes(tool)}
                   onChange={(e) => setChosenTools(e.target.checked ? [...chosenTools, tool] : chosenTools.filter((t) => t !== tool))} /> {tool}</label>

@@ -7,7 +7,7 @@
 
 **Target Release:** v5.8.0
 
-**Status:** Implemented (PR pending CI / independent review; physical Windows laptop W01–W03 evidence remains hardware-gated)
+**Status** · Implementation under independent review. W01–W03 evidence belongs to engineering on separate hardware. [Owner installation follows 6.0.0 publication](execution.md#owner-installation-after-publication).
 
 **Created:** 2026-12-20
 
@@ -51,7 +51,7 @@ Test WCAG 2.1 AA keyboard navigation, visible focus and announced results. For p
 1. Install, disconnect networking, open a permitted repository and complete one real local edit with a test. Reopen after reboot. Prove zero external provider requests and record the actual inference digest both times.
 2. Run all 20 tool tasks. Cover Hermes, Qwen, Llama, Mistral and JSON formats where supported. Reject invalid, ambiguous or disallowed calls before dispatch. Keep unqualified models out of autonomous work.
 3. Exercise low memory, a busy port, a missing binary and a replaced artifact. The last valid profile stays usable and diagnostics show the failed prerequisite. No silent download or provider switch.
-4. Record installer digest, cold start, first token, tokens per second, memory peak, qualification by case and backend. Repeat on the target laptop and a clean reference profile.
+4. Record installer digest, cold start, first token, tokens per second, memory peak, qualification by case and backend. Repeat on an engineering Windows host and a clean comparison profile. Record the tested configuration.
 
 ## Verification
 

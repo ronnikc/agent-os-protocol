@@ -250,6 +250,7 @@ async function evaluate(
   ctx: Ctx,
   opts: {
     runId?: string;
+    managedFixture?: boolean;
     baseline?: SelfForgeChatFn;
     candidate?: SelfForgeChatFn;
     artifactDigest?: string;
@@ -263,6 +264,11 @@ async function evaluate(
 ): Promise<SelfForgeEvaluationReport> {
   return ctx.promoter.evaluateCandidate({
     runId: opts.runId ?? 'run_candidate_1',
+    ...(opts.managedFixture ? {
+      endpointIdentity: { kind: 'verified_managed_server' as const, baselineKind: 'verified_managed_server' as const,
+        serverId: 'fixture', artifactSha256: CANDIDATE_ARTIFACT, confirmedModelId: 'candidate', baselineServerId: 'fixture-baseline' },
+      reverifyEndpointIdentity: async () => {},
+    } : {}),
     candidate: {
       artifactDigest: opts.artifactDigest ?? CANDIDATE_ARTIFACT,
       tokenizerDigest: opts.tokenizerDigest ?? TOKENIZER,
@@ -778,7 +784,7 @@ async function main(): Promise<void> {
     });
 
     await check('37.6.3-1/-2/-3/-4: 4-condition attribution, per-case changes, CAS agent binding, in-flight pin across restart & rollback receipt', async () => {
-      // 1. Attribution: skill-only improvement earns zero model claim; positive weight delta earns model claim.
+      // 1. Attribution: skill-only improvement earns zero model claim; both fixed-skill contrasts must repeat on fresh cases.
       const skillOnly = attributeModelGain({
         base_base_skills: 18,
         base_approved_skills: 22,
@@ -790,12 +796,26 @@ async function main(): Promise<void> {
       assert.equal(skillOnly.skillOnlyDelta, 4);
       assert.equal(skillOnly.weightOnlyDelta, 0);
 
-      const weightGain = attributeModelGain({
-        base_base_skills: 18,
-        base_approved_skills: 20,
-        new_base_skills: 22,
-        new_approved_skills: 24,
+      const scores = { base_base_skills: 18, base_approved_skills: 20, new_base_skills: 22, new_approved_skills: 24 };
+      const batch = (label: string) => Array.from({ length: 30 }, (_, i) => {
+        const outcome = (n: number, correctionMs: number) => ({ firstPass: i < n, mandatoryPassed: true, correctionMs });
+        return { taskId: label + i, outcomes: {
+          base_base_skills: outcome(18, 100), base_approved_skills: outcome(20, 100),
+          new_base_skills: outcome(22, 80), new_approved_skills: outcome(24, 80),
+        } };
       });
+      const proof = { metric: 'first_pass', initial: batch('a'), freshBlind: batch('b') } as const;
+      assert.equal(attributeModelGain(scores).earnsModelClaim, false);
+      assert.equal(attributeModelGain({ ...scores, new_approved_skills: 19 }).reason, 'weight_regression');
+      assert.equal(attributeModelGain(scores, { ...proof, freshBlind: proof.initial }).earnsModelClaim, false);
+      assert.equal(attributeModelGain(scores, { ...proof, metric: 'correction_time' }).earnsModelClaim, true);
+      const weak = batch('b');
+      weak[0]!.outcomes.new_approved_skills.firstPass = false;
+      weak[1]!.outcomes.new_approved_skills.firstPass = false;
+      assert.equal(attributeModelGain(scores, { ...proof, freshBlind: weak }).earnsModelClaim, false);
+      weak[0]!.outcomes.new_approved_skills.mandatoryPassed = false;
+      assert.equal(attributeModelGain(scores, { ...proof, metric: 'correction_time', freshBlind: weak }).earnsModelClaim, false);
+      const weightGain = attributeModelGain(scores, proof);
       assert.equal(weightGain.earnsModelClaim, true);
       assert.equal(weightGain.reason, 'weight_gain_verified');
       assert.equal(weightGain.weightOnlyDelta, 4);
@@ -815,6 +835,42 @@ async function main(): Promise<void> {
       const changes = computePerCaseChanges(report);
       assert.equal(changes.costKnown, false);
       assert.equal(changes.improved.length + changes.regressed.length + changes.unchanged.length, report.cases.length);
+
+      // Fixture only. Both people sign the same frozen terms and retain different roles.
+      const gainReview = { workspaceDir: scratch, manifestDigest: d('training-manifest'), evidence: {
+        ...proof, scores, agentId: 'daily-coder', protocolDigest: d('predeclared-protocol'), trialLogDigest: d('review-log'),
+        baselineSkillsDigest: d('frozen-context'), approvedSkillsDigest: d('approved-context'),
+      } };
+      expectForgeError(() => ctx.promoter.previewPromotion(request(report, { gainReview })), 'FORGE_GAIN_EVIDENCE_INVALID');
+      const measured = setup();
+      const managed = await evaluate(measured, { managedFixture: true });
+      const gainRequest = request(managed, { gainReview });
+      const preview = measured.promoter.previewPromotion(gainRequest);
+      assert.equal(preview.terms.gain?.agentId, 'daily-coder');
+      const ownerReceipt = sign(preview.termsDigest);
+      const reviewer = keyPair();
+      const review = (key: typeof reviewer) => signDecisionReceiptEd25519(
+        buildDecisionReceiptPayload({
+          request_id: 'review-37-6-3', lobby_id: 'local', agent_id: 'daily-coder', decision: 'approved',
+          mandate_ref: 'forge:independent-gain-review', terms_digest: preview.termsDigest,
+          decided_by: 'operator:reviewer', decided_at: new Date().toISOString(),
+        }), { signerId: 'operator:reviewer', privateKey: key.priv, publicKey: key.pub });
+      const attempt = { ...gainRequest, decisionReceipt: ownerReceipt, trustedPublicKeys: [...TRUSTED, reviewer.pub] };
+      expectForgeError(() => measured.promoter.promote(attempt), 'DECISION_RECEIPT_REQUIRED');
+      expectForgeError(() => measured.promoter.promote({ ...attempt, reviewReceipt: review(approver) }), 'FORGE_GAIN_REVIEW_REQUIRED');
+      expectForgeError(() => measured.promoter.promote({ ...attempt, reviewReceipt: review(reviewer), gainReview: {
+        ...gainReview, evidence: { ...gainReview.evidence, approvedSkillsDigest: d('changed') },
+      } }), 'DECISION_RECEIPT_INVALID');
+      expectForgeError(() => measured.promoter.previewPromotion({ ...gainRequest, gainReview: {
+        ...gainReview, evidence: { ...gainReview.evidence, freshBlind: proof.initial },
+      } }), 'FORGE_GAIN_EVIDENCE_INVALID');
+      const independent = review(reviewer);
+      const winner = measured.promoter.promote({ ...attempt, reviewReceipt: independent }).generation;
+      const recorded = new SelfForgePromoter(measured.stateFile).getHistory().find(g => g.generationId === winner.generationId);
+      assert.equal(recorded?.gainReview?.receiptPayloadDigest, independent.payload_digest);
+      assert.deepEqual(recorded?.gainReview?.terms, preview.terms.gain);
+      expectForgeError(() => measured.promoter.bindAgentGeneration({ agentId: 'another', workspaceDir: scratch,
+        expectedGenerationId: null, targetGenerationId: winner.generationId }), 'FORGE_GAIN_SCOPE_MISMATCH');
 
       // 3. Promote a winning generation and bind agent 'daily-coder' via compare-and-swap.
       const promoted = promoteSigned(ctx, request(report));
@@ -859,10 +915,13 @@ async function main(): Promise<void> {
       assert.equal(reloaded.resolveAgentGeneration('daily-coder').generationId, genB);
 
       // In-flight task keeps genA artifact digest; new task resolves genB.
-      const inflightReceipt = reloaded.recordInferenceReceipt({ taskId: 'task_inflight_3763', agentId: 'daily-coder', completeTask: true });
+      assert.throws(() => reloaded.pinInFlightTask('task_inflight_3763', 'different-agent'), /another agent/);
+      assert.throws(() => reloaded.recordInferenceReceipt({ taskId: 'task_inflight_3763', agentId: 'daily-coder', observed: boundB }), /identity/);
+      assert.throws(() => reloaded.bindAgentGeneration({ agentId: 'daily-coder', workspaceDir: scratch, targetGenerationId: genA }), /expected generation/);
+      const inflightReceipt = reloaded.recordInferenceReceipt({ taskId: 'task_inflight_3763', agentId: 'daily-coder', observed: boundA, completeTask: true });
       assert.equal(inflightReceipt.generationId, genA);
       assert.equal(inflightReceipt.pinnedInFlight, true);
-      const nextReceipt = reloaded.recordInferenceReceipt({ taskId: 'task_fresh_3763', agentId: 'daily-coder' });
+      const nextReceipt = reloaded.recordInferenceReceipt({ taskId: 'task_fresh_3763', agentId: 'daily-coder', observed: boundB });
       assert.equal(nextReceipt.generationId, genB);
       assert.equal(nextReceipt.pinnedInFlight, false);
 
@@ -870,7 +929,7 @@ async function main(): Promise<void> {
       const rb = reloaded.previewRollback(genA);
       reloaded.rollback({ targetGenerationId: genA, decisionReceipt: sign(rb.termsDigest), trustedPublicKeys: TRUSTED });
       reloaded.bindAgentGeneration({ agentId: 'daily-coder', workspaceDir: scratch, targetGenerationId: genA, expectedGenerationId: genB });
-      const restoredReceipt = reloaded.recordInferenceReceipt({ taskId: 'task_restored_3763', agentId: 'daily-coder' });
+      const restoredReceipt = reloaded.recordInferenceReceipt({ taskId: 'task_restored_3763', agentId: 'daily-coder', observed: boundA });
       assert.equal(restoredReceipt.generationId, genA);
       assert.equal(restoredReceipt.artifactDigest, boundA.artifactDigest);
     });

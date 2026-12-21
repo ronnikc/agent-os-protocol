@@ -23,6 +23,9 @@ import { EventEmitter } from 'node:events';
 import {
   createReadStream,
   createWriteStream,
+  cpSync,
+  realpathSync,
+  rmSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -40,6 +43,7 @@ import {
   type SafeModelMemoryPlan,
   type TrainingBackend,
 } from '@agent-os/providers';
+import { canonicalJson } from './forge-paths.js';
 import { ForgeError, type ForgePermissionStore } from './permissions-and-lineage.js';
 import {
   collectFormalInvariantSpecs,
@@ -294,6 +298,9 @@ export interface ForgeTrainRun extends ForgeJobCommon {
   grantId?: string;
   resumedFromRunId?: string;
   checkpointPath?: string;
+  /** Only supervisor-observed full trainer state from a local run may be restored. */
+  checkpoint?: { step: number; digest: string };
+  resumedAtStep?: number;
   /** GRPO `formal-invariant` bridge evidence: distinct specs, completions scored, passes. */
   formalBridge?: { specs: number; calls: number; passed: number };
   /** Worker error code of a failed run (e.g. `no_learning_signal` when GRPO rewards never varied). */
@@ -338,6 +345,8 @@ export function trainingRecipeFor(method: unknown): string {
 export interface ForgeResolvedDataset {
   trainPath: string;
   rowCount: number;
+  /** Content selected by the verified, grant-scoped resolver, before the asynchronous copy. */
+  expectedSha256?: string;
 }
 
 export type ForgeDatasetResolver = (
@@ -345,6 +354,7 @@ export type ForgeDatasetResolver = (
   datasetId: string,
   manifestDigest: string,
   method?: ForgeTrainingMethod,
+  eligibleSources?: readonly string[],
 ) => ForgeResolvedDataset | Promise<ForgeResolvedDataset>;
 
 /**
@@ -1148,10 +1158,11 @@ export class ForgeTrainingSupervisor {
     permissionStore: ForgePermissionStore;
     grantId?: string;
     resumedFromRunId?: string;
-    checkpointPath?: string;
     resolveDataset?: ForgeDatasetResolver;
     /** @deprecated Ignored. The license gate inspects the worker's resolved environment. */
     dependencyInventory?: readonly DependencyLicenseEntry[];
+    /** Optional host-owned one-shot admission and live guard. Never deserialized from a request. */
+    scheduled?: { reserve: (run: ForgeTrainRun) => void; allowed: () => boolean };
     /** In-process worker seam for integration tests (skips the uv inventory phase). */
     runner?: ForgeWorkerRunner;
   }): ForgeTrainRun {
@@ -1170,16 +1181,17 @@ export class ForgeTrainingSupervisor {
 
     // 1. Verify active local-training grant tied to workspace, dataset & manifest digest
     // `baseModel` and `recipe` are always sent so a grant that pins either is enforced exactly.
-    const grantCheck = params.permissionStore.checkGrant({
+    const grantRequest = {
       grantId: params.grantId,
       workspaceDir: params.workspaceDir,
-      purpose: 'local-training',
+      purpose: 'local-training' as const,
       datasetId,
       manifestDigest,
       baseModel: typeof params.baseModel === 'string' ? params.baseModel.trim() : '',
       recipe: trainingRecipeFor(params.hyperparams?.method),
-    });
-    if (!grantCheck.allowed) {
+    };
+    const grantCheck = params.permissionStore.checkGrant(grantRequest);
+    if (!grantCheck.allowed || !grantCheck.grant) {
       throw new ForgeError(
         FORGE_TRAINING_GRANT_REQUIRED_CODE,
         grantCheck.reason ?? 'Valid local-training grant required.',
@@ -1219,11 +1231,13 @@ export class ForgeTrainingSupervisor {
         400,
       );
     }
-    const resolver = params.resolveDataset ?? this.resolveDataset;
-    if (!resolver) {
+    const resolveRows = params.resolveDataset ?? this.resolveDataset;
+    if (!resolveRows) {
       throw new ForgeError(FORGE_INVALID_TRAINING_INPUT_CODE, 'No dataset resolver is configured for local training.', 400);
     }
 
+    const eligibleSources = [...grantCheck.grant.eligibleSources];
+    const resolver: ForgeDatasetResolver = (ws, id, digest, method) => resolveRows(ws, id, digest, method, eligibleSources);
     this.assertCapacity();
 
     const runId = `ftr_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
@@ -1256,18 +1270,53 @@ export class ForgeTrainingSupervisor {
       computeLocation: (params.backend as string) === 'cpu' ? 'local-cpu' : 'local-gpu',
       ...(params.grantId ? { grantId: params.grantId } : {}),
       ...(params.resumedFromRunId ? { resumedFromRunId: params.resumedFromRunId } : {}),
-      ...(params.checkpointPath ? { checkpointPath: params.checkpointPath } : {}),
     };
+    if (params.resumedFromRunId) {
+      const prior = this.runs.get(params.resumedFromRunId);
+      if (!prior || !['failed', 'interrupted', 'memory_exhausted', 'cancelled'].includes(prior.status) ||
+          prior.workspaceDir !== run.workspaceDir || prior.datasetId !== run.datasetId ||
+          prior.manifestDigest !== run.manifestDigest || prior.baseModel !== run.baseModel || prior.backend !== run.backend ||
+          canonicalJson(prior.hyperparams) !== canonicalJson(run.hyperparams) ||
+          canonicalJson(prior.dependencySet) !== canonicalJson(run.dependencySet)) {
+        throw new ForgeError(FORGE_RESUME_SNAPSHOT_MISMATCH_CODE, 'Original training snapshot is unavailable or changed.', 409);
+      }
+      if (prior.checkpoint && !params.runner) run.resumedAtStep = prior.checkpoint.step;
+    }
+    params.scheduled?.reserve(run);
     this.runs.set(runId, run);
     const active: ActiveJob = { cancelRequested: false, abort: new AbortController(), done: Promise.resolve() };
     this.active.set(runId, active);
+    // The original grant must still be current at dispatch and before publishing output.
+    // Poll during long worker steps as a second Panel can withdraw it without notifying us.
+    const authorized = () => {
+      if (active.cancelRequested) return false;
+      try {
+        if (params.scheduled && !params.scheduled.allowed()) {
+          run.failureCode = 'FORGE_SCHEDULE_SUSPENDED';
+          this.requestCancel(runId, run);
+          return false;
+        }
+        const current = params.permissionStore.checkGrant(grantRequest);
+        if (current.allowed && current.grant && canonicalJson(current.grant.eligibleSources) === canonicalJson(eligibleSources)) return true;
+      } catch { /* A missing or unreadable grant cannot authorize further work. */ }
+      run.failureCode = FORGE_TRAINING_GRANT_REQUIRED_CODE;
+      this.requestCancel(runId, run);
+      return false;
+    };
+    const unsubscribeGrant = params.permissionStore.onRevoke(grant => {
+      if (grant.grantId === grantRequest.grantId) this.requestCancel(runId, run);
+    });
+    const grantTimer = setInterval(authorized, 1000);
+    grantTimer.unref();
     active.done = new Promise<void>((r) => setImmediate(r))
-      .then(() => this.executeTrain(run, active, resolver, params.runner))
+      .then(() => this.executeTrain(run, active, resolver, authorized, params.runner))
       .catch(async (err: unknown) => {
         await active.proc?.terminate();
         this.finish(run, 'failed', { error: `Internal supervisor error: ${err instanceof Error ? err.message : String(err)}` });
       })
       .finally(() => {
+        clearInterval(grantTimer);
+        unsubscribeGrant();
         this.active.delete(runId);
       });
     this.persistNow();
@@ -1596,6 +1645,7 @@ export class ForgeTrainingSupervisor {
     mkdirSync(run.runDir, { recursive: true, mode: 0o700 });
     const dest = join(run.runDir, 'train.jsonl');
     const { sha256, rows } = await sha256Copy(ds.trainPath, dest);
+    if (ds.expectedSha256 && sha256 !== ds.expectedSha256) return 'The staged training split changed. Recheck the dataset.';
     if (rows !== ds.rowCount) {
       return `Dataset row count mismatch: resolver reported ${ds.rowCount}, train split has ${rows} rows.`;
     }
@@ -1603,22 +1653,52 @@ export class ForgeTrainingSupervisor {
     return null;
   }
 
+  private async stageCheckpoint(run: ForgeTrainRun): Promise<string | undefined> {
+    if (!run.resumedFromRunId) return undefined;
+    const prior = this.runs.get(run.resumedFromRunId);
+    if (!prior || (prior.dataset && prior.dataset.sha256 !== run.dataset?.sha256)) {
+      throw new Error('Training split changed since the original run.');
+    }
+    if (!prior.checkpoint || run.resumedAtStep === undefined) return undefined;
+    const { step, digest } = prior.checkpoint;
+    if (!Number.isSafeInteger(step) || step < 1 || !/^ftr_[a-f0-9]{12}$/.test(prior.runId)) throw new Error('Invalid checkpoint record.');
+    const name = 'checkpoint-' + step;
+    const source = join(run.workspaceDir, '.agent-os', 'forge', 'runs', prior.runId, 'output', 'checkpoints', name);
+    if (prior.checkpointPath !== source || realpathSync(source) !== join(realpathSync(run.workspaceDir), '.agent-os', 'forge', 'runs', prior.runId, 'output', 'checkpoints', name) ||
+        await computeDirectoryDigest(source) !== digest) throw new Error('Original checkpoint has changed.');
+    // Do not let rotation in the new run remove the last known-good state.
+    const dest = join(run.runDir, 'resume', name);
+    try {
+      cpSync(source, dest, { recursive: true, force: false, errorOnExist: true });
+      if (await computeDirectoryDigest(dest) !== digest) throw new Error('Staged checkpoint has changed.');
+      return dest;
+    } catch (error) {
+      rmSync(dest, { recursive: true, force: true });
+      throw error;
+    }
+  }
+
   private async executeTrain(
     run: ForgeTrainRun,
     active: ActiveJob,
     resolver: ForgeDatasetResolver,
+    authorized: () => boolean,
     custom?: ForgeWorkerRunner,
   ): Promise<void> {
+    if (!authorized()) return this.finish(run, 'cancelled');
     this.setStatus(run, 'checking');
     const dsError = await this.prepareDataset(run, resolver);
-    if (active.cancelRequested) return this.finish(run, 'cancelled');
+    if (!authorized()) return this.finish(run, 'cancelled');
     if (dsError) return this.finish(run, 'failed', { error: dsError });
 
+    const resumePath = await this.stageCheckpoint(run);
+    if (!authorized()) return this.finish(run, 'cancelled');
+    let saving = Promise.resolve();
     let errorEvent: { code: string; message: string } | undefined;
     let unsupportedReason: string | undefined;
     let adapterCandidate: string | undefined;
     const onEvent = (ev: ForgeWorkerEvent): void => {
-      if (active.cancelRequested || run.status === 'cancelling') {
+      if (active.cancelRequested || run.status === 'cancelling' || (ev.event !== 'step' && !authorized())) {
         if (ev.event === 'step') run.ignoredAfterCancel++;
         return;
       }
@@ -1652,7 +1732,22 @@ export class ForgeTrainingSupervisor {
             return;
           }
           run.evidence.checkpoints++;
-          run.checkpointPath = p;
+          if (!custom && run.backend !== 'mlx-lora' && ev.step > 0 &&
+              p === join(run.outputDir, 'checkpoints', 'checkpoint-' + ev.step)) {
+            // Sealing is ordered and non-blocking. Keep the last complete checkpoint if
+            // a later save was interrupted, rotated away or lacks optimizer state.
+            saving = saving.then(async () => {
+              const files = ['adapter_model.safetensors', 'adapter_config.json', 'trainer_state.json',
+                'optimizer.pt', 'scheduler.pt', 'rng_state.pth'];
+              if (!files.every(file => existsSync(join(p, file)) && lstatSync(join(p, file)).isFile())) return;
+              if (JSON.parse(readFileSync(join(p, 'trainer_state.json'), 'utf8')).global_step !== ev.step) return;
+              const digest = await computeDirectoryDigest(p);
+              if (!authorized()) return;
+              run.checkpoint = { step: ev.step, digest };
+              run.checkpointPath = p;
+              this.persistNow();
+            }).catch(() => { run.rejectedEvents++; });
+          }
           this.pushLifecycle(run, { kind: 'checkpoint', step: ev.step, path: p });
           break;
         }
@@ -1699,6 +1794,7 @@ export class ForgeTrainingSupervisor {
       this.setStatus(run, 'running');
       run.workerTerminated = false;
       try {
+        if (!authorized()) return this.finish(run, 'cancelled');
         await custom({
           runId: run.runId,
           runDir: run.runDir,
@@ -1722,13 +1818,13 @@ export class ForgeTrainingSupervisor {
     } else {
       const pre = this.preflight(run);
       if (!pre.ok) return this.finish(run, 'unsupported', { unsupportedReason: pre.reason });
-      if (active.cancelRequested) return this.finish(run, 'cancelled');
+      if (!authorized()) return this.finish(run, 'cancelled');
 
       const inv = await this.runInventory(run, active, pre.uvPath, run.runDir);
       if (inv.kind === 'cancelled') return this.finish(run, 'cancelled');
       if (inv.kind === 'unsupported') return this.finish(run, 'unsupported', { unsupportedReason: inv.reason });
       if (inv.kind === 'failed') return this.finish(run, 'failed', { error: inv.reason });
-      if (active.cancelRequested) return this.finish(run, 'cancelled');
+      if (!authorized()) return this.finish(run, 'cancelled');
 
       const hp = run.hyperparams;
       // GRPO `formal-invariant` rows are scored by the Panel's FormalInvariantVerifier over a
@@ -1762,6 +1858,7 @@ export class ForgeTrainingSupervisor {
         run_id: run.runId,
         backend: run.backend,
         base_model: run.baseModel,
+        ...(resumePath ? { resume_from_checkpoint: resumePath, resume_step: run.resumedAtStep } : {}),
         dataset_train_path: join(run.runDir, 'train.jsonl'),
         output_dir: run.outputDir,
         method: hp.method,
@@ -1796,6 +1893,7 @@ export class ForgeTrainingSupervisor {
       try {
         writeFileSync(configPath, JSON.stringify(config, null, 2), { encoding: 'utf8', mode: 0o600 });
         this.setStatus(run, 'running');
+        if (!authorized()) return this.finish(run, 'cancelled');
         const res = await this.launchAndCollect(run, active, pre.uvPath, 'train', ['--config', configPath], run.runDir, onEvent);
         exit = res.exit;
         stderrText = res.stderr.text();
@@ -1808,8 +1906,9 @@ export class ForgeTrainingSupervisor {
       }
     }
 
+    await saving;
     // ----- classify the outcome -----
-    if (active.cancelRequested) return this.finish(run, 'cancelled');
+    if (!authorized()) return this.finish(run, 'cancelled');
     if (exit.spawnError) return this.finish(run, 'failed', { error: `Worker could not be started: ${exit.spawnError}` });
     if (errorEvent?.code === 'memory_exhausted') {
       return this.finish(run, 'memory_exhausted', { error: `Out of memory: ${errorEvent.message}` });
@@ -1839,7 +1938,9 @@ export class ForgeTrainingSupervisor {
       return this.finish(run, 'failed', { error: `incomplete training evidence (missing: ${missing.join(', ')})` });
     }
     try {
-      run.artifactDigest = await computeDirectoryDigest(adapterCandidate!);
+      const digest = await computeDirectoryDigest(adapterCandidate!);
+      if (!authorized()) return this.finish(run, 'cancelled');
+      run.artifactDigest = digest;
       run.adapterDir = adapterCandidate;
     } catch (err) {
       return this.finish(run, 'failed', { error: `incomplete training evidence (adapter unreadable: ${err instanceof Error ? err.message : String(err)})` });

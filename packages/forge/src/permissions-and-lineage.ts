@@ -303,26 +303,22 @@ export class ForgePermissionStore {
   /**
    * Re-reads the state file when another process (the Panel, the CLI) changed it, so grants issued
    * or revoked elsewhere take effect here without a restart. Grants revoked on disk fire the
-   * revocation listeners (e.g. the capture queue purges). An unreadable file keeps the last state.
+   * revocation listeners. Keep tombstones for recovery, but grant no access from stale state.
    */
-  private syncFromDisk(): void {
-    if (!this.stateFilePath) return;
-    let st: { mtimeMs: number; size: number } | undefined;
+  private syncFromDisk(): boolean {
+    if (!this.stateFilePath) return true;
+    let parsed: { grants: unknown[] };
     try {
-      st = statSync(this.stateFilePath, { throwIfNoEntry: false }) ?? undefined;
+      const st = statSync(this.stateFilePath, { throwIfNoEntry: false });
+      if (!st) return this.diskMtimeMs === -1 && this.grants.size === 0;
+      if (st.mtimeMs === this.diskMtimeMs && st.size === this.diskSize) return true;
+      parsed = JSON.parse(readFileSync(this.stateFilePath, 'utf8'));
+      if (!Array.isArray(parsed?.grants) || !parsed.grants.every(isValidStoredGrant)) return false;
+      this.diskMtimeMs = st.mtimeMs;
+      this.diskSize = st.size;
     } catch {
-      return;
+      return false;
     }
-    if (!st) return;
-    if (st.mtimeMs === this.diskMtimeMs && st.size === this.diskSize) return;
-    let parsed: { grants?: unknown[] };
-    try {
-      parsed = JSON.parse(readFileSync(this.stateFilePath, 'utf8')) as { grants?: unknown[] };
-    } catch {
-      return;
-    }
-    this.diskMtimeMs = st.mtimeMs;
-    this.diskSize = st.size;
     const newlyRevoked: ForgePermissionGrant[] = [];
     const next = new Map<string, ForgePermissionGrant>();
     for (const g of parsed.grants ?? []) {
@@ -339,6 +335,7 @@ export class ForgePermissionStore {
     this.grants.clear();
     for (const [id, g] of next) this.grants.set(id, g);
     for (const g of newlyRevoked) this.notifyRevoked(g);
+    return true;
   }
 
   private notifyRevoked(grant: ForgePermissionGrant): void {
@@ -389,7 +386,7 @@ export class ForgePermissionStore {
     expiresAt?: string;
     nowMs?: number;
   }): ForgePermissionGrant {
-    this.syncFromDisk();
+    if (!this.syncFromDisk()) throw invalid('Restore the grant store before issuing another grant.');
     if (!FORGE_PERMISSION_PURPOSES.includes(params.purpose)) {
       throw invalid(`Invalid Forge permission purpose '${String(params.purpose)}'.`);
     }
@@ -447,19 +444,19 @@ export class ForgePermissionStore {
       expiresAt: new Date(expiresMs).toISOString(),
     };
     this.grants.set(grant.grantId, grant);
-    this.persist();
+    try { this.persist(); } catch (err) { this.grants.delete(grant.grantId); throw err; }
     return copyGrant(grant);
   }
 
   getGrant(grantId: string): ForgePermissionGrant | null {
-    this.syncFromDisk();
+    if (!this.syncFromDisk()) return null;
     const g = this.grants.get(grantId);
     return g ? copyGrant(g) : null;
   }
 
   checkGrant(req: ForgePermissionCheckRequest): ForgePermissionCheckResult {
-    this.syncFromDisk();
     const deny = (reason: string): ForgePermissionCheckResult => ({ allowed: false, code: FORGE_PERMISSION_DENIED_CODE, reason });
+    if (!this.syncFromDisk()) return deny('The grant store is unavailable.');
     if (!req.grantId) {
       return deny(`Missing required grantId for Forge purpose '${req.purpose}'.`);
     }
@@ -523,7 +520,7 @@ export class ForgePermissionStore {
   }
 
   revokeGrant(grantId: string, reason = 'owner_revoked', nowMs = Date.now()): ForgePermissionGrant | null {
-    this.syncFromDisk();
+    if (!this.syncFromDisk()) throw invalid('Restore the grant store before changing a grant.');
     const grant = this.grants.get(grantId);
     if (!grant) return null;
     if (!grant.revokedAt) {
@@ -536,7 +533,7 @@ export class ForgePermissionStore {
   }
 
   listGrants(workspaceDir?: string): ForgePermissionGrant[] {
-    this.syncFromDisk();
+    if (!this.syncFromDisk()) return [];
     const list = [...this.grants.values()];
     const filtered = workspaceDir
       ? list.filter((g) => workspacesEqual(g.workspaceDir, workspaceDir))
@@ -546,7 +543,7 @@ export class ForgePermissionStore {
 
   /** Returns the first active (non-revoked, unexpired) grant for `purpose` in `workspaceDir`. */
   findActiveGrant(workspaceDir: string, purpose: ForgePermissionPurpose, nowMs = Date.now()): ForgePermissionGrant | null {
-    this.syncFromDisk();
+    if (!this.syncFromDisk()) return null;
     for (const g of this.grants.values()) {
       if (g.purpose !== purpose || g.revokedAt) continue;
       const exp = Date.parse(g.expiresAt);

@@ -278,6 +278,19 @@ async function main(): Promise<void> {
       assert.equal(unpairedRun.json.code, 'CONTROLLER_OPERATOR_TOKEN_REQUIRED');
     });
 
+    await check('Same job ID in separate workspaces keeps independent immutable revision histories', () => {
+      const svc = new JobTrialsService({ stateFile: join(tmp, 'revision-test', 'state.json') });
+      const other = join(tmp, 'other');
+      const def = { schemaVersion: '2.0', jobDefinitionId: 'match-invoices', revision: 'v1', title: 'Match',
+        brief: 'Compare source rows', rules: [{ id: 'join', op: 'join_match', field: 'a', secondaryField: 'b' }] };
+      assert.equal(svc.createDeclarativeJobDefinition(ws, def).ok, true);
+      assert.equal(svc.createDeclarativeJobDefinition(other, def).ok, true);
+      assert.throws(() => svc.addDeclarativeJobRevision(ws, def.jobDefinitionId, def, 'v1'), /already exists/);
+      assert.equal(svc.addDeclarativeJobRevision(ws, def.jobDefinitionId, { ...def, revision: 'v2' }, 'v1').ok, true);
+      assert.equal(svc.listDeclarativeJobRevisions(ws, def.jobDefinitionId).length, 2);
+      assert.equal(svc.listDeclarativeJobRevisions(other, def.jobDefinitionId).length, 1);
+    });
+
     await check('Hosted surface denies 403 JOB_TRIALS_HOSTED_DENIED strictly BEFORE parseBody (even on invalid JSON)', async () => {
       let parseCalled = false;
       const svc = new JobTrialsService({ stateFile: join(tmp, 'hosted-check.json') });
@@ -310,6 +323,40 @@ async function main(): Promise<void> {
     });
 
     await pairPanel(panel);
+
+    await check('37.6.5 paired definition preview, export, import, immutable revisions and parent checks', async () => {
+      const api = '/api/job-definitions';
+      const def = {
+        schemaVersion: '2.0', jobDefinitionId: 'order-totals', title: 'Order totals', revision: '1',
+        brief: 'Verify purchase totals from line items and shipping.', allowedTools: [], destinations: ['local-draft'],
+        pauseReasons: ['missing_shipping'], requiredEvidence: ['items'], trusted: true, authorityGranted: true,
+        ownerExamples: [{ test: 'private' }],
+        rules: [{ id: 'sum', op: 'sum_minor_units', label: 'Total', required: true,
+          field: 'items', secondaryField: 'shipping', quantityField: 'qty', unitAmountField: 'price', outputField: 'total' }],
+        publicExampleFixtures: [{ exampleId: 'order', title: 'Small order', input: { items: [{ qty: 3, price: 125 }], shipping: 25 },
+          expectedOutput: { total: 400 }, expectedDecision: 'recommend' }],
+      };
+      assert.equal((await reqJson(panel!, 'POST', api, { definition: def }, { paired: false })).status, 403);
+      assert.equal((await reqJson(panel!, 'GET', api, undefined, { paired: false })).status, 403);
+      const preview = await reqJson(panel!, 'POST', api + '/draft/validate', { definition: def });
+      assert.equal(preview.status, 200, JSON.stringify(preview.json));
+      assert.equal(preview.json.exampleOutcomes[0].matched, true);
+      const definition = preview.json.sanitizedExport;
+      assert.equal(definition.authorityGranted, false);
+      assert.equal(definition.trusted, false);
+      assert.equal(definition.ownerExamples, undefined);
+      const saved = await reqJson(panel!, 'POST', api, { definition });
+      assert.equal(saved.status, 201);
+      assert.equal(saved.json.definition.contentSha256, preview.json.contentSha256);
+      const revision = { definition: { ...definition, revision: '2', title: 'Updated order' }, expectedParentRevision: '1' };
+      const revisions = api + '/order-totals/revisions';
+      assert.equal((await reqJson(panel!, 'POST', revisions, revision, { paired: false })).status, 403);
+      assert.equal((await reqJson(panel!, 'POST', revisions, revision)).json.qualificationInvalidated, true);
+      assert.equal((await reqJson(panel!, 'POST', revisions, revision)).status, 409);
+      assert.equal((await reqJson(panel!, 'GET', revisions)).json.total, 2);
+      assert.equal((await reqJson(panel!, 'GET', api + '?page=1&page_size=1')).json.data[0].revision, '2');
+    });
+
 
     await check('Pre-flight: 0 candidates → setup guidance, 1 candidate → no auto-upload, denied remote → 0 provider calls', async () => {
       const zero = await reqJson(panel!, 'POST', '/api/job-trials/preflight', {

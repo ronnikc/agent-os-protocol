@@ -23,7 +23,7 @@
  *   state file that fails schema validation is quarantined as `.corrupt-<ts>`.
  */
 
-import { randomBytes, type KeyObject } from 'node:crypto';
+import { createPublicKey, randomBytes, type KeyObject } from 'node:crypto';
 import { existsSync, readFileSync, renameSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import {
@@ -33,13 +33,16 @@ import {
   type DecisionReceipt,
 } from '@agent-os-protocol/protocol-core';
 import { ForgeError } from './permissions-and-lineage.js';
-import { sha256Hex } from './forge-paths.js';
+import { normalizeWorkspaceKey, sha256Hex, workspacesEqual } from './forge-paths.js';
 import {
   EVAL_REPORT_INCOMPLETE_CODE,
   EVAL_REPORT_TAMPERED_CODE,
   SelfForgeGateError,
   SelfForgeReportStore,
   evaluateSelfForgePromotionGate,
+  attributeModelGain,
+  type SelfForgeDailyCase,
+  type SelfForgeAttributionScores,
   freezeSelfForgeSuite,
   isEvalReportId,
   isSha256Hex,
@@ -95,6 +98,26 @@ export interface ForgeGenerationAuthorization {
   decidedBy: string | null;
 }
 
+export interface ModelGainTerms {
+  workspaceDigest: string;
+  agentId: string;
+  baselineArtifactDigest: string;
+  manifestDigest: string;
+  metric: 'first_pass' | 'correction_time';
+  baselineSkillsDigest: string;
+  approvedSkillsDigest: string;
+  protocolDigest: string;
+  trialLogDigest: string;
+  outcomesDigest: string;
+}
+
+interface GainReview {
+  /** Resolved by ForgeService from the training or imported run. */
+  workspaceDir: string;
+  manifestDigest: string;
+  evidence: unknown;
+}
+
 export interface ForgeModelGeneration {
   generationId: string;
   source: 'baseline' | 'promotion';
@@ -112,6 +135,8 @@ export interface ForgeModelGeneration {
   authorization: ForgeGenerationAuthorization;
   reviewStatus: 'ok' | 'review_required';
   reviewReasons: string[];
+  /** Only present when an independent trusted reviewer co-signed the measured comparison. */
+  gainReview?: { terms: ModelGainTerms; receiptPayloadDigest: string; reviewer: string };
   /** Endpoint identity the promotion was evaluated and approved under (promotions only). */
   endpointIdentity?: SelfForgeEndpointIdentityTerms;
 }
@@ -153,6 +178,10 @@ export interface InFlightTaskPin {
 
 export interface InferenceGenerationReceipt {
   receiptId: string;
+  /** Absent on older receipts, which cannot initiate a new private lesson. */
+  taskKind?: 'private' | 'job';
+  contextDigest?: string;
+  appliedLessons?: Array<{ id: string; use: 'memory' | 'skill'; digest: string }>;
   agentId: string;
   taskId: string;
   generationId: string;
@@ -186,6 +215,7 @@ export interface SelfForgePromoterState {
 export interface SelfForgeApprovalTerms {
   domain: typeof SELFFORGE_TERMS_DOMAIN;
   action: SelfForgeAction;
+  gain?: ModelGainTerms;
   stateSeq: number;
   activeGenerationId: string | null;
   /** Rollback target; null for promote/freeze (the new generation id is server-generated). */
@@ -253,6 +283,7 @@ export interface SelfForgeEvaluateCandidateInput {
 }
 
 export interface SelfForgePromotionRequest {
+  gainReview?: GainReview;
   /** The route's `:runId`. */
   runId: string;
   /** Resolved server-side from the run record: the final (merged/quantized) artifact digest. */
@@ -266,6 +297,7 @@ export interface SelfForgePromotionRequest {
 }
 
 export interface SelfForgePromoteInput extends SelfForgePromotionRequest {
+  reviewReceipt?: DecisionReceipt;
   decisionReceipt?: DecisionReceipt;
   trustedPublicKeys: ReadonlyArray<KeyObject | string>;
 }
@@ -324,6 +356,50 @@ function isEndpointIdentityTerms(v: unknown): v is SelfForgeEndpointIdentityTerm
   );
 }
 
+function isGainTerms(t: unknown): t is ModelGainTerms {
+  return isRecord(t) && isStr(t.agentId) && !!t.agentId.trim() && t.agentId.length <= 128 &&
+    (t.metric === 'first_pass' || t.metric === 'correction_time') &&
+    [t.workspaceDigest, t.baselineArtifactDigest, t.manifestDigest, t.protocolDigest, t.trialLogDigest,
+      t.baselineSkillsDigest, t.approvedSkillsDigest, t.outcomesDigest].every(d => isSha256Hex(d) && !/^0+$/.test(d));
+}
+
+function reviewedGain(review: GainReview, report: SelfForgeEvaluationReport): ModelGainTerms {
+  const raw = review.evidence;
+  const invalid = () => new ForgeError('FORGE_GAIN_EVIDENCE_INVALID', 'Require two independent 30-task comparisons with verified servers, fixed skills and repeatable gains.', 409);
+  if (!isRecord(raw) || !isStr(raw.agentId) || raw.agentId !== raw.agentId.trim() ||
+      Object.hasOwn(Object.prototype, raw.agentId) || !isRecord(raw.scores) ||
+      !Array.isArray(raw.initial) || !Array.isArray(raw.freshBlind) ||
+      raw.initial.length !== 30 || raw.freshBlind.length !== 30 ||
+      (raw.metric !== 'first_pass' && raw.metric !== 'correction_time') ||
+      report.endpointIdentity.kind !== 'verified_managed_server' ||
+      report.endpointIdentity.baselineKind !== 'verified_managed_server' ||
+      report.baseline.artifactDigest === report.candidate.artifactDigest ||
+      ![...raw.initial, ...raw.freshBlind].every(r => isRecord(r) && isStr(r.taskId) && r.taskId.length <= 128)) throw invalid();
+  const batches = { metric: raw.metric, initial: raw.initial, freshBlind: raw.freshBlind } as {
+    metric: ModelGainTerms['metric']; initial: SelfForgeDailyCase[]; freshBlind: SelfForgeDailyCase[];
+  };
+  const result = attributeModelGain(raw.scores as unknown as SelfForgeAttributionScores, batches);
+  if (!result.earnsModelClaim) throw invalid();
+  const terms = {
+    workspaceDigest: sha256Hex(normalizeWorkspaceKey(review.workspaceDir)),
+    agentId: raw.agentId, baselineArtifactDigest: report.baseline.artifactDigest,
+    manifestDigest: review.manifestDigest, metric: raw.metric,
+    baselineSkillsDigest: raw.baselineSkillsDigest, approvedSkillsDigest: raw.approvedSkillsDigest,
+    protocolDigest: raw.protocolDigest, trialLogDigest: raw.trialLogDigest,
+    outcomesDigest: sha256Hex(canonicalDecisionJson(batches)),
+  };
+  if (!isGainTerms(terms)) throw invalid();
+  return terms;
+}
+
+function receiptKey(receipt: DecisionReceipt): string {
+  try {
+    return createPublicKey(receipt.signer.public_key!).export({ format: 'der', type: 'spki' }).toString('hex');
+  } catch {
+    throw new ForgeError('FORGE_GAIN_REVIEW_REQUIRED', 'Both review receipts must include the trusted signer’s public key in PEM format.', 403);
+  }
+}
+
 function isGeneration(g: unknown): g is ForgeModelGeneration {
   if (!isRecord(g)) return false;
   const a = g.authorization;
@@ -343,6 +419,8 @@ function isGeneration(g: unknown): g is ForgeModelGeneration {
     (g.reviewStatus === 'ok' || g.reviewStatus === 'review_required') &&
     Array.isArray(g.reviewReasons) && g.reviewReasons.every(isStr) &&
     (g.source === 'baseline' || (isStr(g.runId) && g.evalReportId !== null && g.reportDigest !== null)) &&
+    (g.gainReview === undefined || (isRecord(g.gainReview) && isGainTerms(g.gainReview.terms) &&
+      isSha256Hex(g.gainReview.receiptPayloadDigest) && isStr(g.gainReview.reviewer) && g.source === 'promotion')) &&
     (g.endpointIdentity === undefined || isEndpointIdentityTerms(g.endpointIdentity))
   );
 }
@@ -749,6 +827,7 @@ export class SelfForgePromoter {
     const terms: SelfForgeApprovalTerms = {
       domain: SELFFORGE_TERMS_DOMAIN,
       action: 'promote',
+      ...(request.gainReview && { gain: reviewedGain(request.gainReview, report) }),
       stateSeq: this.state.stateSeq,
       activeGenerationId: active.generationId,
       targetGenerationId: null,
@@ -776,8 +855,23 @@ export class SelfForgePromoter {
     const { verdict, report, terms } = this.previewPromotion(input);
     if (!verdict.eligible) throw new SelfForgeGateError(verdict);
     const approval = this.verifyApproval('promote', terms, input.decisionReceipt, input.trustedPublicKeys);
+    let gainReview: ForgeModelGeneration['gainReview'];
+    if (terms.gain) {
+      const reviewer = this.verifyApproval('promote', terms, input.reviewReceipt, input.trustedPublicKeys);
+      if (!reviewer.decidedBy || reviewer.decidedBy === approval.decidedBy ||
+          reviewer.signerId === approval.signerId || receiptKey(input.reviewReceipt!) === receiptKey(input.decisionReceipt!) ||
+          input.reviewReceipt!.payload.agent_id !== terms.gain.agentId ||
+          input.reviewReceipt!.payload.mandate_ref !== 'forge:independent-gain-review' ||
+          input.decisionReceipt!.payload.mandate_ref === 'forge:independent-gain-review') {
+        throw new ForgeError('FORGE_GAIN_REVIEW_REQUIRED', 'Require an independent reviewer and a separate owner approval for this agent.', 403);
+      }
+      gainReview = { terms: terms.gain, receiptPayloadDigest: reviewer.receiptPayloadDigest, reviewer: reviewer.decidedBy };
+    } else if (input.reviewReceipt !== undefined) {
+      throw new ForgeError('FORGE_GAIN_EVIDENCE_INVALID', 'Review receipt supplied without a measured comparison.', 409);
+    }
 
     const next = cloneState(this.state);
+    if (gainReview) next.usedReceiptDigests.push(gainReview.receiptPayloadDigest);
     const previous = next.activeGenerationId;
     const gen: ForgeModelGeneration = {
       generationId: this.newGenerationId(next),
@@ -804,6 +898,7 @@ export class SelfForgePromoter {
       },
       reviewStatus: 'ok',
       reviewReasons: [],
+      ...(gainReview && { gainReview }),
       ...(terms.endpointIdentity ? { endpointIdentity: terms.endpointIdentity } : {}),
     };
     next.generations.push(gen);
@@ -950,7 +1045,7 @@ export class SelfForgePromoter {
     expectedStateSeq?: number;
   }): AgentGenerationBinding {
     const agentId = typeof input.agentId === 'string' ? input.agentId.trim() : '';
-    if (!agentId || agentId.length > 128) {
+    if (!agentId || agentId.length > 128 || Object.hasOwn(Object.prototype, agentId)) {
       throw new ForgeError('FORGE_INVALID_AGENT_ID', 'agentId is required (max 128 chars).', 400);
     }
     const workspaceDir = typeof input.workspaceDir === 'string' ? input.workspaceDir.trim() : '';
@@ -968,7 +1063,17 @@ export class SelfForgePromoter {
         409,
       );
     }
+    if (target.gainReview && (target.gainReview.terms.agentId !== agentId ||
+        target.gainReview.terms.workspaceDigest !== sha256Hex(normalizeWorkspaceKey(workspaceDir)))) {
+      throw new ForgeError('FORGE_GAIN_SCOPE_MISMATCH', 'The reviewed generation belongs to another agent or workspace.', 409);
+    }
     const current = this.state.agentBindings?.[agentId] ?? null;
+    if (current && !workspacesEqual(current.workspaceDir, workspaceDir)) {
+      throw new ForgeError('FORGE_INVALID_WORKSPACE', 'This agent is bound in another workspace.', 409);
+    }
+    if (input.expectedStateSeq === undefined && input.expectedGenerationId === undefined) {
+      throw new ForgeError(FORGE_CAS_CONFLICT_CODE, 'Supply the expected generation or state sequence.', 409);
+    }
     if (input.expectedStateSeq !== undefined && input.expectedStateSeq !== this.state.stateSeq) {
       throw new ForgeError(
         FORGE_CAS_CONFLICT_CODE,
@@ -1012,7 +1117,11 @@ export class SelfForgePromoter {
     const binding = this.state.agentBindings?.[agentId];
     if (binding) {
       const g = this.state.generations.find((x) => x.generationId === binding.generationId);
-      if (g) return structuredClone(g);
+      if (!g || g.reviewStatus === 'review_required' || g.artifactDigest !== binding.artifactDigest ||
+          g.profileDigest !== binding.profileDigest) {
+        throw new ForgeError(FORGE_GENERATION_REVIEW_REQUIRED_CODE, 'Recheck the agent binding before use.', 409);
+      }
+      return structuredClone(g);
     }
     return structuredClone(this.requireActive().active);
   }
@@ -1020,8 +1129,11 @@ export class SelfForgePromoter {
   /** Pins an in-flight task to the generation resolved at start time (unaffected by later switches). */
   pinInFlightTask(taskId: string, agentId: string): InFlightTaskPin {
     const cleanTaskId = typeof taskId === 'string' ? taskId.trim() : '';
-    if (!cleanTaskId) throw new ForgeError('FORGE_INVALID_TASK_ID', 'taskId is required.', 400);
+    if (!cleanTaskId || Object.hasOwn(Object.prototype, cleanTaskId)) throw new ForgeError('FORGE_INVALID_TASK_ID', 'taskId is required.', 400);
     const existing = this.state.inFlightPins?.[cleanTaskId];
+    if (existing && existing.agentId !== agentId) {
+      throw new ForgeError('FORGE_INVALID_AGENT_ID', 'Task is pinned to another agent.', 409);
+    }
     if (existing) return structuredClone(existing);
     const gen = this.resolveAgentGeneration(agentId);
     const next = cloneState(this.state);
@@ -1039,17 +1151,42 @@ export class SelfForgePromoter {
     return structuredClone(pin);
   }
 
+  /** A cancelled or failed dispatch releases only its own pin, without an inference receipt. */
+  abandonTask(taskId: string, agentId: string): void {
+    if (this.state.inFlightPins?.[taskId]?.agentId !== agentId) return;
+    const next = cloneState(this.state);
+    if (next.inFlightPins) delete next.inFlightPins[taskId];
+    this.commit(next);
+  }
+
   /** Records an inference receipt with the actual observed generation/artifact/profile digest. */
-  recordInferenceReceipt(input: { taskId: string; agentId: string; completeTask?: boolean }): InferenceGenerationReceipt {
+  recordInferenceReceipt(input: {
+    taskId: string;
+    agentId: string;
+    observed: Pick<InferenceGenerationReceipt, 'generationId' | 'artifactDigest' | 'profileDigest'>;
+    completeTask?: boolean;
+    taskKind?: InferenceGenerationReceipt['taskKind'];
+    context?: Pick<InferenceGenerationReceipt, 'contextDigest' | 'appliedLessons'>;
+  }): InferenceGenerationReceipt {
     const pin = this.state.inFlightPins?.[input.taskId];
-    const gen = pin ? null : this.resolveAgentGeneration(input.agentId);
+    const expected = pin ?? this.resolveAgentGeneration(input.agentId);
+    if (!input.taskId.trim() || !input.agentId.trim() || (pin && pin.agentId !== input.agentId) || !input.observed ||
+        input.observed.generationId !== expected.generationId || input.observed.artifactDigest !== expected.artifactDigest ||
+        input.observed.profileDigest !== expected.profileDigest) {
+      throw new ForgeError('FORGE_INFERENCE_MISMATCH', 'Observed serving identity does not match the task.', 409);
+    }
     const receipt: InferenceGenerationReceipt = {
       receiptId: `ir_${randomBytes(8).toString('hex')}`,
       agentId: input.agentId,
       taskId: input.taskId,
-      generationId: pin ? pin.generationId : gen!.generationId,
-      artifactDigest: pin ? pin.artifactDigest : gen!.artifactDigest,
-      profileDigest: pin ? pin.profileDigest : gen!.profileDigest,
+      generationId: input.observed.generationId,
+      artifactDigest: input.observed.artifactDigest,
+      profileDigest: input.observed.profileDigest,
+      ...(input.taskKind && { taskKind: input.taskKind }),
+      ...(input.context && {
+        contextDigest: input.context.contextDigest,
+        appliedLessons: structuredClone(input.context.appliedLessons),
+      }),
       pinnedInFlight: Boolean(pin),
       observedAt: this.now().toISOString(),
     };

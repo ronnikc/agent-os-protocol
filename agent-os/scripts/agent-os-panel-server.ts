@@ -571,6 +571,7 @@ const feastRuntime = createDefaultFeastRuntime(activeWorkspaceDir, {
 const jobTrialsService = new JobTrialsService({
   stateFile: join(USER_DATA_DIR, 'job-trials', 'runs.json'),
   planFrontier: createTrialFrontierPlanner(feastRuntime),
+  resolveAgent: (workspace, id) => forgeService.resolveAgentRunner(workspace, id),
 });
 jobTrialsServiceRef.current = jobTrialsService;
 const jobServicesRuntime = new JobServicesRuntime({
@@ -3511,6 +3512,9 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
     await handlePanelEventsAndCompanionRoutes(wave2RouteCtx, {
       eventBus: panelEventBus,
       companionManager: panelCompanionManager,
+      listPendingApprovals: async () => (await localLobbyStore.listLobbyRequests(LOCAL_LOBBY_ID))
+        .filter(r => r.context?.lobby_id === LOCAL_LOBBY_ID && (r.status === 'pending' || r.status === 'quorum_pending'))
+        .map(r => ({ id: r.request_id, title: r.title })),
       localLobbyId: LOCAL_LOBBY_ID,
       repoRoot: REPO_ROOT,
       getActiveWorkspaceDir: () => activeWorkspaceDir,

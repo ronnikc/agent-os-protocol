@@ -16,6 +16,8 @@
 
 **One release at a time.** Complete the implementation, conduct an independent review, land fixes and verify the merged candidate before preparing each release. Keep the current version until its release PR. A passing automation check cannot substitute for a required installed-product observation.
 
+**Owner installation after 6.0.0 publication.** The owner will install the verified public Windows asset on the AMD Ryzen AI Max+ / Radeon 8060S machine with 64 GB RAM after the major release ships. The table above assigns W01–W15 to engineering and independent review on other equipment. The owner's [post-publication check](windows-learning-acceptance.md#owner-check-after-600-publication) is separate from every merge and publication decision. See the [schedule](execution.md#owner-installation-after-publication).
+
 ## Roadmap and scope
 
 | Sprint | Target Release | Workstream | Headline Theme | Core Outcome |
@@ -69,7 +71,7 @@ These items need real hardware, an installed build or access to the release regi
 2. **Workspace data remains private**
    - Keep proprietary sources, derived rows, logs and adapters in the target workspace's ignored `.agent-os/forge/` directory. Exclude it from commits, sync and support bundles. Disable capture by default. Treat frontier routing, training reuse and cloud export as separate permissions. Generate notebooks locally with synthetic data by default. Never package private workspace material for a cloud notebook.
 3. **Hardware qualification targets**
-   - **AMD Ryzen AI MAX+ / Strix Halo (64 GB, Radeon 8060S)** is the first reference machine. Test Vulkan and ROCm inference separately from ROCm PyTorch training on Windows and Linux. Derive context and model limits from measured available memory including KV cache, peak allocation and OS headroom. Label each combination verified, experimental or unsupported.
+   - **AMD Ryzen AI MAX+ / Strix Halo (64 GB, Radeon 8060S)** is the owner’s post-publication Windows configuration. Arrange independent hardware for any earlier support claim. Test Vulkan and ROCm inference separately from ROCm PyTorch training on Windows and Linux. Derive context and model limits from measured available memory including KV cache, peak allocation and OS headroom. Label each combination verified, experimental or unsupported.
    - **NVIDIA CUDA** targets `llama-server` inference and approved LoRA/QLoRA/DPO/GRPO recipes. Apply the same dependency and device checks to optional Unsloth support.
    - **Apple Silicon:** Native `mlx` / `mlx-lm` inference & LoRA training + `llama-server` Metal.
    - **CPU-only laptops** support Node dataset compilation and one-click Colab/Kaggle notebook generation. External compute, accelerator type and free quota depend on the provider.
@@ -135,6 +137,7 @@ Every specialist and bundled skill is designed to let a local developer harness 
 - [Sprint 37.5.0](sprint-37.5.0.md) for v5.7.0
 - [All 25 follow-on sprint specifications](execution.md) with dependency order, contract checks, acceptance and rollback
 - [Windows learning acceptance](windows-learning-acceptance.md) for daily work and services
+- [Create a private service with your own agent](owner-created-services.md)
 
 ---
 

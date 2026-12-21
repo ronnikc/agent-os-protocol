@@ -1870,6 +1870,9 @@ export async function executeLocalToolTurn(options: ExecuteLocalToolTurnOptions)
 // ---------------------------------------------------------------------------
 
 export interface LocalChatRequestOptions {
+  /** Owner-selected managed runtime. Require the exact alias and a text-only completion. */
+  managed?: { temperature: number; topP: number; minP?: number; maxTokens: number };
+  signal?: AbortSignal;
   /** Backend-native constrained decoding fragment from `buildConstrainedDecodingPayload`. */
   constrained?: Record<string, unknown>;
 }
@@ -1996,6 +1999,14 @@ export function createLoopbackChatClient(options: LoopbackChatClientOptions): Lo
     const body: Record<string, unknown> = { model, messages: toWireMessages(messages), stream: false };
     if (backend === 'ollama') body.options = { temperature: 0 };
     else body.temperature = 0;
+    const managed = requestOptions.managed;
+    if (managed) {
+      if (backend !== 'llama-server' || requestOptions.constrained) throw new TypeError('Expected a managed llama-server request.');
+      body.temperature = managed.temperature;
+      body.top_p = managed.topP;
+      body.max_tokens = managed.maxTokens;
+      if (managed.minP !== undefined) body.min_p = managed.minP;
+    }
     const constrained = requestOptions.constrained;
     if (constrained !== undefined) {
       if (!isPlainRecord(constrained)) throw new TypeError('Constrained payload must be an object.');
@@ -2018,7 +2029,7 @@ export function createLoopbackChatClient(options: LoopbackChatClientOptions): Lo
       body: JSON.stringify(body),
       redirect: 'manual',
       credentials: 'omit',
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: requestOptions.signal ? AbortSignal.any([requestOptions.signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
     });
     if (resp.type === 'opaqueredirect' || resp.status === 0 || (resp.status >= 300 && resp.status < 400)) {
       await resp.body?.cancel().catch(() => undefined);
@@ -2047,6 +2058,10 @@ export function createLoopbackChatClient(options: LoopbackChatClientOptions): Lo
       message = Array.isArray(choices) && choices.length > 0 && isPlainRecord(choices[0]) ? choices[0].message : undefined;
     }
     if (!isPlainRecord(message)) throw new Error('Local model endpoint response has no assistant message.');
+    if (managed && (json.model !== model || !Array.isArray(json.choices) || json.choices.length !== 1 ||
+        json.choices[0]?.finish_reason !== 'stop' || (Array.isArray(message.tool_calls) && message.tool_calls.length))) {
+      throw new Error('The managed server did not return a complete text reply from the selected model.');
+    }
     const content = contentToText(message.content);
     if (Array.isArray(message.tool_calls) && message.tool_calls.length > 0) {
       return serializeNativeToolCalls(message.tool_calls, content);

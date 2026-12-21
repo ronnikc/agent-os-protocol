@@ -160,6 +160,7 @@ interface WorkspaceEntry {
   dedupLoaded: boolean;
   seenIdentities: Set<string>;
   pendingIdentities: Map<QueuedCaptureEvent, string>;
+  pendingKeys: Set<string>;
   stats: { dropped: number; rejected: number; accepted: number; oversize: number; purged: number; expired: number; heldOut: number; duplicates: number };
 }
 
@@ -333,6 +334,7 @@ export class ForgeBackgroundCaptureQueue {
         dedupLoaded: false,
         seenIdentities: new Set(),
         pendingIdentities: new Map(),
+        pendingKeys: new Set(),
         stats: { dropped: 0, rejected: 0, accepted: 0, oversize: 0, purged: 0, expired: 0, heldOut: 0, duplicates: 0 },
       };
       this.workspaces.set(key, e);
@@ -411,7 +413,7 @@ export class ForgeBackgroundCaptureQueue {
       for (const q of e.queue) {
         const id = e.pendingIdentities.get(q);
         if (id) {
-          e.seenIdentities.delete(id);
+          e.pendingKeys.delete(id);
           e.pendingIdentities.delete(q);
         }
       }
@@ -534,7 +536,7 @@ export class ForgeBackgroundCaptureQueue {
         return this.reject(e, 'event_too_large');
       }
       const grant = this.checkCaptureGrant(e, ev.sourceId, ev.captureGrantId);
-      if (!grant.allowed) {
+      if (!grant.allowed || !grant.grant) {
         if (grant.code === FORGE_GRANT_REVOKED_CODE) {
           this.purgeEntry(e, 'grant_revoked');
           return this.reject(e, 'capture_grant_revoked');
@@ -546,8 +548,8 @@ export class ForgeBackgroundCaptureQueue {
         return { accepted: false, reason: 'queue_full_dropped' };
       }
       this.loadDedup(e);
-      const queueId = this.computeQueueIdentity(e, ev);
-      if (e.seenIdentities.has(queueId)) {
+      const queueId = this.computeQueueIdentity(e, { ...ev, captureGrantId: grant.grant.grantId });
+      if (e.pendingKeys.has(queueId) || e.seenIdentities.has(queueId)) {
         e.stats.duplicates++;
         return this.reject(e, 'duplicate_capture_event');
       }
@@ -563,7 +565,7 @@ export class ForgeBackgroundCaptureQueue {
           ...(ev.verifierId !== undefined ? { verifierId: ev.verifierId } : {}),
           ...(ev.expectedAssertions !== undefined ? { expectedAssertions: [...ev.expectedAssertions] } : {}),
           outcomePassed: true,
-          ...(ev.captureGrantId ? { captureGrantId: ev.captureGrantId } : {}),
+          captureGrantId: grant.grant.grantId,
           ...(ev.eventId ? { eventId: ev.eventId } : {}),
           ...(ev.sourceVersion ? { sourceVersion: ev.sourceVersion } : {}),
           ...(ev.consentRevision ? { consentRevision: ev.consentRevision } : {}),
@@ -572,7 +574,7 @@ export class ForgeBackgroundCaptureQueue {
         expiresAtMs: nowMs + this.retentionMs,
       };
       e.queue.push(item);
-      e.seenIdentities.add(queueId);
+      e.pendingKeys.add(queueId);
       e.pendingIdentities.set(item, queueId);
       e.stats.accepted++;
       return { accepted: true };
@@ -689,7 +691,11 @@ export class ForgeBackgroundCaptureQueue {
         continue;
       }
       const ev = q.event;
-      if (!store.isSourceEligible(grant.grant, ev.sourceId)) continue;
+      // A replacement grant does not authorize queued data from the previous one.
+      if (ev.captureGrantId !== grant.grant.grantId || !store.isSourceEligible(grant.grant, ev.sourceId)) {
+        e.stats.rejected++;
+        continue;
+      }
       const red = (s: string): string => forgeRedactText(s).text;
       const isDoc = ev.kind === 'memory_update' || ev.kind === 'skill_approved';
       const leakRaw = ev.kind === 'verifier_task' ? ev.prompt : isDoc ? ev.chosen : `${ev.prompt}\n${ev.chosen}`;
@@ -764,7 +770,11 @@ export class ForgeBackgroundCaptureQueue {
       if (id) flushedIds.push(id);
     }
     if (result && flushedIds.length > 0) this.persistDedup(e, flushedIds);
-    for (const q of processed) e.pendingIdentities.delete(q);
+    for (const q of processed) {
+      const key = e.pendingIdentities.get(q);
+      if (key) e.pendingKeys.delete(key);
+      e.pendingIdentities.delete(q);
+    }
     e.queue = e.queue.filter((q) => !processed.has(q));
     e.stats.expired += expired;
     e.stats.heldOut += heldOutDropped;

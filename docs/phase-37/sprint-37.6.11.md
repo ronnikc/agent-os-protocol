@@ -7,7 +7,7 @@
 
 **Target Release:** v5.8.0
 
-**Status:** Implemented (PR pending CI / independent review; physical Windows reference host W01–W13 & 200-iteration benchmark evidence remains hardware-gated)
+**Status** · Implementation under independent review. W01–W13 and 200-iteration benchmark evidence belongs to engineering on separate hardware. [Owner installation follows 6.0.0 publication](execution.md#owner-installation-after-publication).
 
 **Created:** 2026-12-20
 
@@ -35,7 +35,7 @@ Use the accepted outputs of [37.6.10](sprint-37.6.10.md) in the v5.8.0 candidate
 
 1. Separate immediate revocation of local dispatch from longer termination and acknowledgement. Persist the epoch of the active grant. Revalidate before every action and require explicit handback after stop.
 2. Apply identical credential isolation, scoped session expiry and authority checks to Computer, Browser and Terminal in Native, Codex and Lite modes. Test actual NOCA or OpenShell drivers where advertised. Refuse unsupported isolation without silent fallback.
-3. Book devices and external dependencies at release entry. Maintain a named owner, build and result for every missing item including independent commerce evidence due in 5.9. At exit repeat W01–W13 against integrated Desktop.
+3. Book independent engineering devices and external dependencies at release entry. Exclude the owner's post-publication machine. Maintain a named owner, build and result for every missing item including independent commerce evidence due in 5.9. At exit repeat W01–W13 against integrated Desktop.
 
 ## C.1 API Contract Trace
 
@@ -49,7 +49,7 @@ Test WCAG 2.1 AA keyboard navigation, visible focus and announced results. For p
 
 ## Acceptance Criteria
 
-1. Repeat 200 measured iterations per busy and idle row on the named Windows reference host. Report p50, p95, maximum and warm-up separately. Require p95 acknowledgement and local abort below 100 ms. Compare to the 127.8 and 165.0 ms busy terminal misses.
+1. Repeat 200 measured iterations per busy and idle row on a named engineering Windows host. Report p50, p95, maximum and warm-up separately. Require p95 acknowledgement and local abort below 100 ms. Compare to the 127.8 and 165.0 ms busy terminal misses.
 2. Stop during a pending action, expire the grant and reconnect. Assert zero new dispatch before explicit handback. Confirm unknown remote completion is visible. Use a safe instrumented target for manual Computer evidence.
 3. Verify absence of long-lived credentials from child processes, logs and replay. Mandatory isolation unavailable must prevent the protected action. Repeat on each advertised driver.
 4. Review all 5.8.0 sprint records. Confirm a second cycle, two author-defined job types, active local inference and private form and MCP results on the same candidate. No skipped required test passes this gate.

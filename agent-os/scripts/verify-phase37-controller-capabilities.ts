@@ -758,11 +758,13 @@ async function main(): Promise<void> {
       assert.equal(r.code, 0, `exit ${r.code}: ${r.stderr.slice(-2000)}`);
       const out = JSON.parse(r.stdout) as {
         validate: boolean;
+        budgetPassed: boolean;
         validityProblems: string[];
         validities: Array<{ section: string; controller: string; iterations: number; driverEntries: number; interruptions: number; remoteAckChecked: number }>;
         rows: Array<{ section: string; metric: string; driverClass: string }>;
       };
       assert.equal(out.validate, true);
+      assert.equal(out.budgetPassed, false, 'A validation smoke run is not a measured budget pass');
       assert.deepEqual(out.validityProblems, []);
       const ids = out.validities.map((v) => `${v.section}/${v.controller}`).sort();
       assert.deepEqual(ids, ['http/browser', 'http/terminal', 'in-process/browser', 'in-process/computer', 'in-process/terminal', 'remote/terminal']);
@@ -807,6 +809,10 @@ async function main(): Promise<void> {
       assert.equal(statsOk.measuredCount, 200);
       assert.equal(statsOk.meetsSub100msP95, true);
       assert.ok(statsOk.maxMs < 100);
+      assert.equal(computeTakeoverBenchmarkStats(samplesOk.slice(1), 5).meetsSub100msP95, false);
+      assert.equal(computeTakeoverBenchmarkStats([...samplesOk, NaN], 5).meetsSub100msP95, false);
+      assert.equal(computeTakeoverBenchmarkStats(Array(200).fill(100)).meetsSub100msP95, false);
+      assert.throws(() => computeTakeoverBenchmarkStats(samplesOk, 0.5), RangeError);
 
       // Historical 127.8 / 165.0 ms busy terminal misses fail the <100 ms p95 gate
       const samplesMiss = Array.from({ length: 200 }, (_, i) => (i >= 180 ? 165.0 : i >= 160 ? 127.8 : 40));

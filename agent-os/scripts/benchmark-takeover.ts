@@ -109,7 +109,8 @@ function percentile(sorted: number[], p: number): number {
   return sorted[idx]!;
 }
 
-export function stats(samples: number[]): Stats {
+export function stats(samples: number[], signedOffset = false): Stats {
+  if (!samples.every(x => Number.isFinite(x) && (signedOffset || x >= 0))) throw new Error('Invalid Take Over timing sample');
   const s = [...samples].sort((a, b) => a - b);
   const r = (v: number) => Number(v.toFixed(3));
   return {
@@ -362,7 +363,7 @@ async function runHttp(iterations: number, rows: BenchRow[], validities: Validit
         label: race
           ? 'Take Over request → send time of the last dispatch still admitted (racing dispatcher; ≤ ack)'
           : 'Take Over request → send time of the in-flight dispatch (--no-race: no racing dispatcher)',
-        stats: stats(r.lastPermitted),
+        stats: stats(r.lastPermitted, true),
         gated: false,
       });
       rows.push({ section: 'http', controller, driverClass, metric: 'in-flight-abort', label: 'Take Over request → in-flight action aborted & settled (409 HUMAN_TAKEOVER_ACTIVE)', stats: stats(r.abort), gated: true });
@@ -620,7 +621,7 @@ async function runInProcess(iterations: number, rows: BenchRow[], validities: Va
     validities.push(r.validity);
     const driverClass = 'simulated driver (in-process, in flight until aborted)';
     rows.push({ section: 'in-process', controller, driverClass, metric: 'local-suspension', label: 'takeOver() → local suspension (state flip, no HTTP)', stats: stats(r.suspension), gated: true });
-    rows.push({ section: 'in-process', controller, driverClass, metric: 'last-permitted-dispatch', label: 'takeOver() → driver entry of the last admitted dispatch (≤ 0)', stats: stats(r.lastPermitted), gated: false });
+    rows.push({ section: 'in-process', controller, driverClass, metric: 'last-permitted-dispatch', label: 'takeOver() → driver entry of the last admitted dispatch (≤ 0)', stats: stats(r.lastPermitted, true), gated: false });
   }
 }
 
@@ -665,9 +666,12 @@ async function main(): Promise<void> {
 
   const problems = validityProblems(validities);
   const failures = rows.filter((r) => r.gated && r.stats && !(r.stats.p95 < budgetMs));
+  const gated = rows.filter(r => r.gated);
+  const budgetPassed = iterations >= 200 && gated.length > 0 && problems.length === 0 &&
+    gated.every(r => r.stats?.n === iterations && r.stats.p95 < Math.min(100, budgetMs));
   const measuredAt = new Date().toISOString();
   if (flag('--json')) {
-    console.log(JSON.stringify({ measuredAt, host, iterations, budgetMs, validate, rows, validities, validityProblems: problems, budgetPassed: failures.length === 0 }, null, 2));
+    console.log(JSON.stringify({ measuredAt, host, iterations, budgetMs, validate, rows, validities, validityProblems: problems, budgetPassed }, null, 2));
   } else {
     console.log(`\nController Take Over latency — ${measuredAt}${validate ? ' (VALIDATION RUN — not a measurement)' : ''}`);
     console.log(`Host: ${host.os} (${host.osVersion}) · ${host.cpu} × ${host.cores} · ${host.ramGb} GB RAM · Node.js ${host.node}${host.container ? ' · container' : ''}${host.display ? '' : ' · no display'}`);

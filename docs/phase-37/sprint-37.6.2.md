@@ -7,7 +7,7 @@
 
 **Target Release:** v5.8.0
 
-**Status:** Implemented (PR pending CI / independent review; physical Windows laptop W07–W09 evidence remains hardware-gated)
+**Status** · Implementation under independent review. W07–W09 evidence belongs to engineering on separate hardware. [Owner installation follows 6.0.0 publication](execution.md#owner-installation-after-publication).
 
 **Created:** 2026-12-20
 
@@ -40,6 +40,8 @@ Use the accepted outputs of [37.6.1](sprint-37.6.1.md) in the v5.8.0 candidate. 
 ## C.1 API Contract Trace
 
 POST /api/forge/notebook or /api/forge/train → GET /api/forge/runs/:runId and stream. Paired POST /api/forge/imports → GET /api/forge/imports/:runId → POST /api/forge/imports/:runId/requalify. Persist source package, output digest and actual served identity. Repeated return of identical bytes resolves one candidate.
+
+The generated notebook pins its direct dependencies. Inspect the host inventory with forge_environment() and review unresolved licenses, wheel versions and model terms separately. Training checks the direct pins, resolves model and tokenizer references to immutable commits, and writes agent-os-forge-environment.json in the notebook runtime. Use its SHA-256 as REVIEWED_ENVIRONMENT_SHA256 to require the same resolved inventory on a repeat. A completed run also writes agent-os-forge-evidence.json next to the output directory. Retain both files locally with the reviewed notebook. Verify the package manifest checksum, runtime digest, exact revisions and individual output hashes independently before import. Do not put these files in the adapter folder or treat host-supplied metadata as proof of rights. A dry run provides no environment qualification.
 
 ## C.2 Form Completeness Gate and accessibility
 

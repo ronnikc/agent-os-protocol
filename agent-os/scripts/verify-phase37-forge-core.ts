@@ -295,6 +295,26 @@ async function main(): Promise<void> {
       assert.equal(store.checkGrant({ grantId: p.grantId, workspaceDir: ws, purpose: 'provider-reuse', datasetId: 'dsA', manifestDigest: DIGEST_A, providerId: 'p2' }).allowed, false);
     });
 
+    await check('Missing or unreadable stored grants cannot authorize work from cache', () => {
+      const file = join(scratch, 'live-grants.json');
+      const store = new ForgePermissionStore(file);
+      const request = { workspaceDir: scratch, purpose: 'background-capture' as const };
+      const grant = store.issueGrant({ ...request, ownerPrincipal: 'owner', eligibleSources: ['*'] });
+      const check = () => store.checkGrant({ ...request, grantId: grant.grantId }).allowed;
+      assert.equal(check(), true);
+      const saved = readFileSync(file);
+      writeFileSync(file, '{');
+      assert.equal(check(), false);
+      assert.equal(store.findActiveGrant(scratch, request.purpose), null);
+      assert.equal(store.getGrant(grant.grantId), null);
+      assert.throws(() => store.issueGrant({ ...request, ownerPrincipal: 'owner', eligibleSources: ['*'] }));
+      assert.equal(readFileSync(file, 'utf8'), '{');
+      rmSync(file);
+      assert.equal(check(), false);
+      writeFileSync(file, saved);
+      assert.equal(check(), true);
+    });
+
     await check('Grant source eligibility: empty list allows nothing, segment-aware prefixes, explicit wildcard; invalid TTL/expiry throws; stored NaN expiry denies; workspace case per platform', () => {
       const ws = join(scratch, 'ws-elig');
       mkdirSync(ws, { recursive: true });
@@ -1125,6 +1145,8 @@ async function main(): Promise<void> {
         FORGE_INVALID_NOTEBOOK_INPUT_CODE,
       );
 
+      assert.throws(() => generateForgeNotebook({ ...base, datasetId: 'ds_a', manifestDigest: a.manifest.manifestDigest,
+        grantId: grantA.grantId, split: 'validation' }), /train split/);
       const nb = generateForgeNotebook({ ...base, datasetId: 'ds_a', manifestDigest: a.manifest.manifestDigest, grantId: grantA.grantId });
       assert.equal(nb.mode, 'dataset');
       assert.equal(nb.rowCount, 2);
@@ -1147,6 +1169,34 @@ async function main(): Promise<void> {
       // Withdrawal changes the digest -> the old grant can no longer export.
       perms.withdrawByGrantOrSource({ sourceId: 'src/env.md', workspaceDir: ws, reason: 'withdrawn' });
       expectForgeError(() => generateForgeNotebook({ ...base, datasetId: 'ds_a', manifestDigest: a.manifest.manifestDigest, grantId: grantA.grantId }), FORGE_MANIFEST_DIGEST_MISMATCH_CODE);
+    });
+
+    await check('Training code binds both revisions and seed to the package, including tokenizer-only changes', () => {
+      const spec = { target: 'kaggle', baseModel: 'Qwen/Qwen3-8B', recipe: 'sft-lora',
+        baseRevision: 'base1', tokenizerRevision: 'tok1', seed: 123 } as const;
+      const nb = generateForgeNotebook(spec);
+      const other = generateForgeNotebook({ ...spec, tokenizerRevision: 'tok2' });
+      const frozen = generateForgeNotebook({ ...spec, baseRevision: 'f'.repeat(40), tokenizerRevision: 'b'.repeat(40) });
+      assert.equal(frozen.packageManifest.tokenizerRevision, 'b'.repeat(40));
+      assert.notEqual(nb.packageManifest.packageId, other.packageManifest.packageId);
+      const runtime = pythonRunNotebook(nb.notebookJson, { epilogue: [
+        'assert FORGE_MANIFEST_SHA256 == "' + nb.packageManifest.manifestChecksum + '"',
+        'assert forge_commit("offline-fixture", "b" * 40) == "b" * 40',
+        'inventory = forge_environment()',
+        'assert inventory["python"] and isinstance(inventory["packages"], list)',
+        'assert all(set(p) == {"name", "version", "license", "classifiers"} for p in inventory["packages"])',
+        'import tempfile, pathlib, hashlib',
+        'with tempfile.TemporaryDirectory() as test_dir:',
+        '    fixture = pathlib.Path(test_dir) / "fixture"',
+        '    fixture.write_bytes(b"weights fixture")',
+        '    assert forge_file_digest(fixture) == hashlib.sha256(fixture.read_bytes()).hexdigest()',
+      ].join('\n') });
+      if (runtime) assert.equal(runtime.status, 0, runtime.stderr);
+      const code = JSON.parse(nb.notebookJson).cells.flatMap((cell: { source: string[] }) => cell.source).join('');
+      for (const part of ['BASE_REVISION = "base1"', 'VOCAB_REVISION = "tok1"', 'SEED = 123', 'set_seed(SEED)',
+        'AutoTokenizer.from_pretrained(BASE_MODEL, revision=VOCAB_REVISION)',
+        'AutoModelForCausalLM.from_pretrained(BASE_MODEL, revision=BASE_REVISION,',
+        'seed=SEED, data_seed=SEED', 'tok.save_pretrained(out_dir)']) assert.ok(code.includes(part), part);
     });
 
     await check('Notebook dry runs: all 8 synthetic notebooks (Colab/Kaggle x SFT LoRA/QLoRA/DPO/GRPO) execute offline; the GRPO reward scores each completion with the worker verifiers and training refuses rows it cannot score', () => {
@@ -1255,14 +1305,17 @@ async function main(): Promise<void> {
       assert.match(refused.stderr, /agent-os forge train --method GRPO/);
       assert.equal(/No module named/.test(refused.stderr), false, 'refused before importing any training library');
       // A user-supplied per-completion reward lifts the block (training then proceeds to the GPU stack,
-      // absent here, so it stops at the first training-library import instead).
+      // absent here, so it stops at the direct dependency check before resolving any model).
       const withUserReward = pythonRunNotebook(
         grpo.notebookJson.replace('USER_REWARD_FUNCTION = None', 'USER_REWARD_FUNCTION = lambda prompts, completions, **kw: [float(len(c) % 2) for c in completions]'),
         { afterSamples: unscorable, runTraining: true },
       )!;
       assert.equal(/GRPO training refused/.test(withUserReward.stderr), false, withUserReward.stderr);
       assert.notEqual(withUserReward.status, 0);
-      assert.match(withUserReward.stderr, /No module named '(torch|datasets|peft|trl|transformers)'/, withUserReward.stderr);
+      assert.match(withUserReward.stderr,
+        /(?:PackageNotFoundError: No package metadata was found for|RuntimeError: Direct dependency differs from the exported recipe:) (torch|datasets|peft|trl|transformers|accelerate)/,
+        withUserReward.stderr);
+      assert.ok(!withUserReward.stderr.includes('model_info('), 'dependency refusal precedes model resolution');
     });
 
     await check('Notebook artifacts round-trip: valid nbformat 4.5 JSON, written atomically under .agent-os/forge/notebooks with sha256, safe download by filename, code cells compile in Python', () => {
@@ -1468,6 +1521,18 @@ async function main(): Promise<void> {
       assert.equal(q2.getStats(wsA).duplicateRejectedCount, 1);
       assert.equal(q2.flushToDataset(wsB), null);
 
+      const wsGrant = join(scratch, 'ws-rotation');
+      mkdirSync(wsGrant, { recursive: true });
+      const oldGrant = perms.issueGrant({ workspaceDir: wsGrant, purpose: 'background-capture', ownerPrincipal: 'o', eligibleSources: ['*'] });
+      const rotated = { ...evA, workspaceDir: wsGrant, consentRevision: undefined };
+      q2.setEnabled(wsGrant, true);
+      assert.equal(q2.enqueue(rotated).accepted, true);
+      perms.revokeGrant(oldGrant.grantId, 'owner_revoked');
+      perms.issueGrant({ workspaceDir: wsGrant, purpose: 'background-capture', ownerPrincipal: 'o', eligibleSources: ['*'] });
+      assert.equal(q2.flushToDataset(wsGrant), null, 'a new grant cannot publish previously queued data');
+      assert.equal(q2.enqueue(rotated).accepted, true);
+      assert.equal(q2.flushToDataset(wsGrant, 'ds_rotated_capture')?.manifest.rowCounts.sft, 1);
+
       // 37.6.1-3: frozen eval exclusions & zero secret / held-out answer leaks in rows or rejectedPreview
       const decoySecret = 'sk-decoy3761SecretMarker99999999';
       const heldOutAns = 'SECRET_HELD_OUT_ANSWER_3761';
@@ -1490,7 +1555,7 @@ async function main(): Promise<void> {
           { sourceId: 'bad-family', prompt: 'Frozen family', chosen: 'x', split: 'train', sourceFamily: 'eval-family' },
           { sourceId: 'bad-sol', prompt: 'Solution', chosen: 'x', split: 'train', isSolution: true },
           { sourceId: 'bad-teacher', prompt: 'Teacher rewrite', chosen: 'x', split: 'train', isTeacherRewrite: true },
-          { sourceId: 'bad-ans', prompt: 'Contains answer', chosen: `result is ${heldOutAns}`, split: 'train' },
+          { sourceId: heldOutAns, prompt: 'Contains answer', chosen: `result is ${heldOutAns}`, split: 'train' },
         ],
       });
       const trainRows = readFileSync(compiled.splitFiles.sft!.train, 'utf8');

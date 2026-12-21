@@ -439,6 +439,7 @@ export async function handleForgeRoutes(ctx: PanelRouteContext, deps: ForgeRoute
 
     const evaluateMatch = matchRoute('/api/forge/runs/:runId/evaluate', path);
     if (evaluateMatch && method === 'POST') {
+      svc.requireCandidateWorkspace(ws, evaluateMatch.runId);
       const report = await svc.evaluate(evaluateMatch.runId, await readBody());
       sendJson(res, { ok: true, evalReportId: report.evalReportId, report }, 200, req);
       return true;
@@ -448,6 +449,8 @@ export async function handleForgeRoutes(ctx: PanelRouteContext, deps: ForgeRoute
     const promoteMatch = matchRoute('/api/forge/runs/:runId/promote', path);
     if (promoteMatch && method === 'POST') {
       const body = await readBody();
+      svc.assertPromotionInput(body);
+      svc.requireCandidateWorkspace(ws, promoteMatch.runId);
       if (body.preview === true) {
         const preview = await svc.previewPromotion(promoteMatch.runId, body);
         sendJson(res, { ok: true, verdict: preview.verdict, terms: preview.terms, termsDigest: preview.termsDigest, trustedSignerConfigured: deps.getTrustedSignerKeys().length > 0 }, 200, req);
@@ -468,7 +471,9 @@ export async function handleForgeRoutes(ctx: PanelRouteContext, deps: ForgeRoute
     // port, spawns the configured server binary and computes the artifact digest itself; any other
     // field (e.g. a client `artifactSha256`) is refused. 202: the server is `starting`.
     if (path === '/api/forge/servers/start' && method === 'POST') {
-      const server = await svc.startManagedServer(await readBody());
+      const body = await readBody();
+      if (body.profileModelId !== undefined && refuseWithoutOperator(ctx, deps.operator, 'Starting a tuned server')) return true;
+      const server = await svc.startManagedServer(body);
       sendJson(res, { ok: true, server }, 202, req);
       return true;
     }
@@ -494,6 +499,7 @@ export async function handleForgeRoutes(ctx: PanelRouteContext, deps: ForgeRoute
     }
 
     if (path === '/api/forge/learning-policy' && method === 'PUT') {
+      if (refuseWithoutOperator(ctx, deps.operator, 'Changing a learning policy')) return true;
       const policy = svc.putLearningPolicy(ws, await readBody());
       sendJson(res, { ok: true, policy }, 200, req);
       return true;
@@ -509,13 +515,23 @@ export async function handleForgeRoutes(ctx: PanelRouteContext, deps: ForgeRoute
     }
 
     if (path === '/api/forge/learning-batches' && method === 'POST') {
+      if (refuseWithoutOperator(ctx, deps.operator, 'Preparing a learning batch')) return true;
       const { batch, deduplicated } = svc.createLearningBatch(ws, await readBody());
       sendJson(res, { ok: true, batch, deduplicated }, deduplicated ? 200 : 201, req);
       return true;
     }
 
+    const queueMatch = matchRoute('/api/forge/learning-batches/:batchId/authorize', path);
+    if (queueMatch && method === 'POST') {
+      if (refuseWithoutOperator(ctx, deps.operator, 'Scheduling one local training run')) return true;
+      const batch = await svc.queueLocalTraining(ws, queueMatch.batchId, await readBody());
+      sendJson(res, { ok: true, batch }, 200, req);
+      return true;
+    }
+
     const lbStopMatch = matchRoute('/api/forge/learning-batches/:batchId/stop', path);
     if (lbStopMatch && method === 'POST') {
+      if (refuseWithoutOperator(ctx, deps.operator, 'Stopping a learning batch')) return true;
       const batch = svc.stopLearningBatch(ws, lbStopMatch.batchId, await readBody());
       sendJson(res, { ok: true, batch }, 200, req);
       return true;
@@ -523,24 +539,50 @@ export async function handleForgeRoutes(ctx: PanelRouteContext, deps: ForgeRoute
 
     const lbRejectMatch = matchRoute('/api/forge/learning-batches/:batchId/reject', path);
     if (lbRejectMatch && method === 'POST') {
+      if (refuseWithoutOperator(ctx, deps.operator, 'Rejecting a learning batch')) return true;
       const batch = svc.rejectLearningBatch(ws, lbRejectMatch.batchId, await readBody());
       sendJson(res, { ok: true, batch }, 200, req);
       return true;
     }
 
     if (path === '/api/forge/selfforge' && method === 'GET') {
-      sendJson(res, { ok: true, ...svc.selfForgeSummary(), trustedSignerConfigured: deps.getTrustedSignerKeys().length > 0 }, 200, req);
+      const summary = svc.selfForgeSummary();
+      const agentBindings = Object.fromEntries(Object.entries(summary.agentBindings).filter(([, b]) => workspacesEqual(ws, b.workspaceDir)));
+      sendJson(res, { ok: true, ...summary, agentBindings, trustedSignerConfigured: deps.getTrustedSignerKeys().length > 0 }, 200, req);
       return true;
     }
 
     if (path === '/api/forge/selfforge/bind-agent' && method === 'POST') {
-      const binding = svc.bindAgentGeneration(ws, await readBody());
+      if (refuseWithoutOperator(ctx, deps.operator, 'Binding a trained agent')) return true;
+      const binding = await svc.bindReadyAgent(ws, await readBody());
       sendJson(res, { ok: true, binding }, 200, req);
       return true;
     }
 
+    if (path === '/api/forge/selfforge/lessons' && method === 'POST') {
+      if (refuseWithoutOperator(ctx, deps.operator, 'Reviewing private corrections')) return true;
+      sendJson(res, { ok: true, ...svc.privateLessons(ws, await readBody()) }, 200, req);
+      return true;
+    }
+
+    if ((path === '/api/forge/selfforge/agent' || path === '/api/forge/selfforge/agent-task') && method === 'POST') {
+      if (refuseWithoutOperator(ctx, deps.operator, 'Using a local agent')) return true;
+      const body = await readBody();
+      const runner = await svc.resolveAgentRunner(ws, typeof body.agentId === 'string' ? body.agentId.trim() : '');
+      if (path.endsWith('/agent-task')) {
+        if (body.generationId !== runner.candidate.candidateRevision || typeof body.prompt !== 'string' ||
+            !body.prompt.trim() || body.prompt.length > 32768) {
+          throw new ForgeError('FORGE_INVALID_REQUEST', 'Select the current generation and enter a task up to 32,768 characters.', 400);
+        }
+        const reply = await runner.execute(body.prompt, AbortSignal.timeout(120_000), false, body.lessonIds, body.skillIds);
+        sendJson(res, { ok: true, ...reply }, 200, req);
+      } else sendJson(res, { ok: true, candidate: runner.candidate }, 200, req);
+      return true;
+    }
+
     if (path === '/api/forge/selfforge/receipts' && method === 'GET') {
-      const receipts = svc.listInferenceReceipts();
+      const bindings = svc.selfForgeSummary().agentBindings;
+      const receipts = svc.listInferenceReceipts().filter(r => bindings[r.agentId] && workspacesEqual(ws, bindings[r.agentId]!.workspaceDir));
       const page = Math.max(1, Number.parseInt(url.searchParams.get('page') ?? '1', 10) || 1);
       const pageSize = Math.max(1, Math.min(100, Number.parseInt(url.searchParams.get('page_size') ?? '20', 10) || 20));
       const start = (page - 1) * pageSize;

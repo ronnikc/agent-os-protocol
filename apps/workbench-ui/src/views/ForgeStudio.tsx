@@ -66,6 +66,24 @@ interface LocalModelEntry {
   importedAt: string;
 }
 
+interface NotebookExport {
+  filename: string;
+  sha256: string;
+  downloadPath: string;
+  rowCount: number;
+  packageManifest: {
+    packageId: string;
+    destination: string;
+    baseModel: string;
+    baseRevision: string;
+    tokenizerRevision: string;
+    recipe: string;
+    seed: number;
+    approvedEnvLock: string;
+    expectedOutputPaths: string[];
+  };
+}
+
 interface CuratedModelEntry {
   catalogId: string;
   displayName: string;
@@ -163,6 +181,8 @@ interface TelemetryEvent {
 }
 
 interface TrainRun {
+  checkpoint?: { step: number };
+  resumedAtStep?: number;
   runId: string;
   datasetId: string;
   manifestDigest: string;
@@ -187,6 +207,7 @@ interface Generation {
 }
 
 interface SelfForgeSummary {
+  agentBindings?: Record<string, { generationId: string; agentId: string; artifactDigest: string }>;
   activeGeneration: Generation | null;
   generationHistory: Generation[];
   stateSeq: number;
@@ -248,7 +269,8 @@ interface ReceiptRequest {
   termsDigest: string | null;
   verdict?: { eligible: boolean; reasons: GateReason[]; endpointIdentity?: EndpointIdentityTerms };
   confirmLabel: string;
-  submit: (decisionReceipt: unknown) => Promise<void>;
+  needsReview?: boolean;
+  submit: (decisionReceipt: unknown, reviewReceipt?: unknown) => Promise<void>;
 }
 
 const TERMINAL_STATUSES = new Set(['completed', 'failed', 'memory_exhausted', 'cancelled', 'unsupported', 'interrupted']);
@@ -367,6 +389,269 @@ function Modal({ label, onClose, children }: { label: string; onClose: () => voi
   );
 }
 
+interface LocalPreparation {
+  batchId: string;
+  policyMode: string;
+  policyRevision: number;
+  waitingForIdle?: boolean;
+  trainingRunId?: string;
+  evalReportId?: string;
+  datasetId?: string;
+  snapshotDigest: string;
+  preparedGrantId?: string;
+  baseModel: string;
+  recipe: string;
+  eligibleDelta: number;
+  excludedCount: number;
+  stage: string;
+  stopReason?: string;
+  workerLaunched: boolean;
+}
+
+interface PrivateCorrection {
+  id: string;
+  title: string;
+  summary: string;
+  status: string;
+  memoryAccepted: boolean;
+  skillApproved: boolean;
+}
+
+interface PrivateReply {
+  content: string;
+  receipt: {
+    receiptId: string; artifactDigest: string; profileDigest: string;
+    contextDigest: string; appliedLessons: { id: string; use: string }[];
+  };
+}
+
+function PrivateAgentTask({ agentId, generationId }: { agentId: string; generationId: string }) {
+  const [prompt, setPrompt] = useState('');
+  const [reply, setReply] = useState<PrivateReply>();
+  const [rows, setRows] = useState<Page<PrivateCorrection>>();
+  const [selection, select] = useState<Record<string, string>>({});
+  const [title, setTitle] = useState('');
+  const [summary, setSummary] = useState('');
+  const [verified, setVerified] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [notice, setNotice] = useState('');
+  const busy = useRef(false);
+  const act = async (fn: () => Promise<void>) => {
+    if (busy.current) return;
+    busy.current = true;
+    setPending(true);
+    setNotice('');
+    try { await fn(); }
+    catch (err) { setNotice(errorText(err)); }
+    finally { busy.current = false; setPending(false); }
+  };
+  const review = (action: string, lessonId?: string, page = rows?.page ?? 1) => act(async () => {
+    const result = await fetchJson<Page<PrivateCorrection>>('/api/forge/selfforge/lessons', {
+      method: 'POST', body: JSON.stringify({ agentId, action, lessonId, page,
+        ...(action === 'propose' && { title, summary, receiptId: reply?.receipt.receiptId, ownerVerified: verified }),
+      }),
+    });
+    setRows(result);
+    select({});
+    if (action === 'propose') {
+      setTitle('');
+      setSummary('');
+      setVerified(false);
+      setNotice('Correction saved for review. Accept it before using it on another task.');
+    } else if (action !== 'list') setNotice('Review saved. Choose what to use on the next task.');
+  });
+  const run = () => act(async () => {
+    const ids = (use: string) => Object.keys(selection).filter(id => selection[id] === use);
+    const next = await fetchJson<PrivateReply>('/api/forge/selfforge/agent-task', {
+      method: 'POST', body: JSON.stringify({ agentId, generationId, prompt, lessonIds: ids('memory'), skillIds: ids('skill') }),
+    });
+    setReply(next);
+    select({});
+    setTitle('');
+    setSummary('');
+    setVerified(false);
+    setNotice('Local task completed.');
+  });
+  return <fieldset disabled={pending} className="mt-2 space-y-2">
+    <legend className="text-sm font-medium">Private task</legend>
+    <p>Corrections stay with this agent in this workspace. Each task starts with no corrections selected.
+      Service requests, training and exports do not receive them.</p>
+    <button type="button" className="wb-btn" onClick={() => void review('list', undefined, 1)}>Review corrections</button>
+    {rows && <>
+      {!rows.total && <p>No saved corrections for this agent.</p>}
+      {rows.data.map(row => <div key={row.id} className="wb-panel-alt space-y-1 rounded border p-2">
+        <strong>{row.title}</strong>
+        <p className="break-words">{row.summary}</p>
+        {row.status === 'pending_review' && <>
+          <button type="button" className="wb-btn" onClick={() => void review('accept_lesson', row.id)}>Accept lesson</button>
+          <button type="button" className="wb-btn" onClick={() => void review('dismiss_lesson', row.id)}>Dismiss</button>
+        </>}
+        {row.memoryAccepted && <>
+          <label>Use on next task
+            <select className={inputClass} value={selection[row.id] ?? ''} onChange={e => select({ ...selection, [row.id]: e.target.value })}>
+              <option value="">Leave out</option>
+              <option value="memory">Include as a memory</option>
+              {row.skillApproved && <option value="skill">Include as a skill note</option>}
+            </select>
+          </label>
+          {!row.skillApproved && <button type="button" className="wb-btn" onClick={() => void review('approve_skill', row.id)}>Approve as a skill note</button>}
+          <button type="button" className="wb-btn" onClick={() => void review('withdraw', row.id)}>Withdraw</button>
+        </>}
+        {row.status === 'dismissed' && <span>Inactive</span>}
+      </div>)}
+      <p>Select up to five notes on this page. Changing pages clears your selections.</p>
+      <Pager page={rows.page} total={rows.total} label="Private corrections" onPage={p => void review('list', undefined, p)} />
+    </>}
+    <label className="block">Task for {agentId}
+      <textarea className={inputClass} rows={3} value={prompt} maxLength={32768} onChange={e => setPrompt(e.target.value)}/>
+    </label>
+    <button type="button" className="wb-btn" disabled={!prompt.trim() || Object.values(selection).filter(Boolean).length > 5}
+      onClick={() => void run()}>Run local task</button>
+    <p role="status">{pending ? 'Working…' : notice}</p>
+    {reply && <>
+      <pre className="whitespace-pre-wrap break-all">{reply.content}</pre>
+      <details className="break-all">
+        <summary>Inference receipt · {reply.receipt.appliedLessons.length} corrections used</summary>
+        <p>Receipt {reply.receipt.receiptId}</p>
+        <p>Artifact {reply.receipt.artifactDigest}</p>
+        <p>Profile {reply.receipt.profileDigest}</p>
+        <p>Context {reply.receipt.contextDigest}</p>
+        {reply.receipt.appliedLessons.map(l => <p key={l.id}>{l.use} · {l.id}</p>)}
+      </details>
+      <Field label="Correction title"><input className={inputClass} value={title} maxLength={200} onChange={e => setTitle(e.target.value)} /></Field>
+      <Field label="What should this agent remember?"><input className={inputClass} value={summary} maxLength={2000} onChange={e => setSummary(e.target.value)} /></Field>
+      <label className="block"><input type="checkbox" checked={verified} onChange={e => setVerified(e.target.checked)} /> I checked this result and verified my correction.</label>
+      <button type="button" className="wb-btn" disabled={!title.trim() || !summary.trim() || !verified}
+        onClick={() => void review('propose', undefined, 1)}>Save correction for review</button>
+    </>}
+  </fieldset>;
+}
+
+interface PreparationPolicy {
+  revision: number;
+  idleMinutesRequired: number;
+  maxMemoryMb: number;
+  minFreeDiskMb: number;
+  maxRunMinutes?: number;
+  mode: string;
+  minNewEligibleExamples: number;
+  maxDailyRuns: number;
+  prepareEveryMinutes?: number;
+  nextPreparationAt?: string;
+}
+
+function PreparationSchedule({ select }: { select: (b: LocalPreparation) => void }) {
+  const [policy, setPolicy] = useState<PreparationPolicy>();
+  const [canSchedule, setCanSchedule] = useState(false);
+  const [batches, setBatches] = useState<Page<LocalPreparation>>();
+  const [interval, setIntervalMinutes] = useState(60);
+  const [minimum, setMinimum] = useState(10);
+  const [daily, setDaily] = useState(1);
+  const [limits, setLimits] = useState({ idleMinutesRequired: 15, maxMemoryMb: 32768, minFreeDiskMb: 4096, maxRunMinutes: 60 });
+  const [pending, setPending] = useState(false);
+  const [notice, setNotice] = useState('');
+  const read = async (page = 1, reset = true) => {
+    const [{ policy: saved, canScheduleTraining }, rows] = await Promise.all([
+      fetchJson<{ policy: PreparationPolicy; canScheduleTraining: boolean }>('/api/forge/learning-policy'),
+      fetchJson<Page<LocalPreparation>>('/api/forge/learning-batches?page=' + page + '&page_size=' + PAGE_SIZE),
+    ]);
+    setCanSchedule(canScheduleTraining);
+    setBatches(rows);
+    if (reset) {
+      setPolicy(saved);
+      setIntervalMinutes(saved.prepareEveryMinutes ?? 60);
+      setDaily(saved.maxDailyRuns);
+      setLimits({ idleMinutesRequired: saved.idleMinutesRequired, maxMemoryMb: saved.maxMemoryMb,
+        minFreeDiskMb: saved.minFreeDiskMb, maxRunMinutes: saved.maxRunMinutes ?? 60 });
+      setMinimum(saved.minNewEligibleExamples);
+    }
+  };
+  const act = async (fn: () => Promise<void>) => {
+    if (pending) return;
+    setPending(true);
+    setNotice('');
+    try { await fn(); }
+    catch (err) { setNotice(errorText(err)); }
+    finally { setPending(false); }
+  };
+  const save = (enable: boolean, allowQueue = false) => act(async () => {
+    if (!policy) return;
+    await fetchJson('/api/forge/learning-policy', {
+      method: 'PUT',
+      body: JSON.stringify({ expectedRevision: policy.revision, mode: allowQueue ? 'authorized_local_training' : enable ? 'scheduled_prepare' : 'off',
+        ...(allowQueue && { ...limits, requireAcPower: true }),
+        ...(enable ? { prepareEveryMinutes: interval, minNewEligibleExamples: minimum, maxDailyRuns: daily } : {}) }),
+    });
+    await read();
+    setNotice(allowQueue ? 'Queue enabled. Review a prepared batch to authorize a single run.' :
+      enable ? 'Preparation scheduled locally. Training requires a separate start.' : 'Schedule off. Manual runs and grants are unchanged.');
+  });
+  return <details className="wb-panel rounded-xl border p-5" onToggle={e => {
+    if (e.currentTarget.open && !policy) void act(() => read());
+  }}>
+    <summary className="cursor-pointer text-sm font-semibold">Prepare learning batches on a schedule</summary>
+    <p className="mt-2 text-sm">While Panel is open, check new local training grants that name a dataset, model and recipe.
+      Review the whole approved split before training. The minimum counts only new examples. Preparation never starts training. On Windows you can enable a separate queue, then explicitly authorize one reviewed run.
+      Keep Panel open. Restarting discards pending authorization. A run stops on battery, renewed activity, resource pressure or withdrawal.
+      The waiting time and running time each use the time limit below. Training may download dependencies and the selected base model.</p>
+    <p className="my-2 text-xs" role="status">{policy && <>Current mode · {policy.mode} · revision {policy.revision}.
+      {policy.nextPreparationAt && ' Next check after ' + new Date(policy.nextPreparationAt).toLocaleString() + '.'}</>} {notice}</p>
+    <fieldset className="grid gap-3 sm:grid-cols-3" disabled={pending || !policy}>
+      <Field label="Minutes between checks"><input className={inputClass} type="number" min={1} max={10080} value={interval}
+        onChange={e => setIntervalMinutes(Number(e.target.value))}/></Field>
+      <Field label="Minimum new examples"><input className={inputClass} type="number" min={1} max={100000} value={minimum}
+        onChange={e => setMinimum(Number(e.target.value))}/></Field>
+      <Field label="Maximum batches per UTC day"><input className={inputClass} type="number" min={1} max={100} value={daily}
+        onChange={e => setDaily(Number(e.target.value))}/></Field>
+      {([
+        ['idleMinutesRequired', 'Idle minutes before starting', 1, 1440],
+        ['maxMemoryMb', 'Maximum system memory in use (MiB)', 512, 10000000],
+        ['minFreeDiskMb', 'Minimum disk space free (MiB)', 256, 10000000],
+        ['maxRunMinutes', 'Time limit in minutes', 1, 1440],
+      ] as const).map(([key, label, min, max]) => <Field key={key} label={label}>
+        <input className={inputClass} type="number" min={min} max={max} value={limits[key]}
+          onChange={e => setLimits({ ...limits, [key]: Number(e.target.value) })} />
+      </Field>)}
+    </fieldset>
+    <p className="wb-muted my-2 text-xs">Changing this policy stops pending preparations. Issue new grants after saving.
+      Use Permissions to withdraw consent. Cancel active runs under Local Training.</p>
+    <div className="flex flex-wrap gap-2">
+      <button className="wb-btn" disabled={!policy || pending} onClick={() => void save(true)}>Schedule preparation only</button>
+      <button className="wb-btn" disabled={!canSchedule || !policy || pending || limits.idleMinutesRequired < 1}
+        onClick={() => void save(true, true)}>Enable one-run approvals on Windows</button>
+      <button className="wb-btn" disabled={!policy || policy.mode === 'off' || pending} onClick={() => void save(false)}>Turn schedule off</button>
+      <button className="wb-btn" disabled={pending} onClick={() => void act(() => read())}>Refresh batches</button>
+    </div>
+    {batches?.data.map(b => <div key={b.batchId} className="mt-3 space-y-1 border-t pt-2 text-xs">
+      <p className="break-all">{b.datasetId ?? 'Uncommitted request'} · {b.baseModel} · {b.recipe} · {b.stage} {b.stopReason}</p>
+      <p>{b.eligibleDelta} new · {b.excludedCount} excluded or repeated · {b.workerLaunched ? 'Worker launched' : 'No launch by scheduler'}</p>
+      {b.trainingRunId && <p className="break-all">Run {b.trainingRunId} · {b.evalReportId ?? 'No evaluation recorded'}</p>}
+      {b.waitingForIdle && <p>Waiting for idle time on AC power</p>}
+      {(b.waitingForIdle || b.stage === 'training') && <button className="wb-btn" disabled={pending} onClick={() => void act(async () => {
+        await fetchJson('/api/forge/learning-batches/' + encodeURIComponent(b.batchId) + '/stop', { method: 'POST', body: '{}' });
+        await read(batches.page, false);
+        setNotice('Stop requested. Check the run status before starting another.');
+      })}>Stop scheduled training</button>}
+      {b.trainingRunId && b.stage === 'awaiting_review' && <button className="wb-btn" disabled={pending}
+        onClick={() => void act(async () => {
+          await fetchJson('/api/forge/learning-batches/' + encodeURIComponent(b.batchId) + '/reject', { method: 'POST', body: '{}' });
+          await read(batches.page, false);
+        })}>Reject candidate</button>}
+      {b.preparedGrantId && !b.trainingRunId && !b.waitingForIdle && b.stage === 'awaiting_review' && <div className="flex flex-wrap gap-2">
+        <button className="wb-btn" disabled={pending} onClick={() => void act(async () => {
+          select(b);
+          setNotice('Review the selected dataset, grant and settings under Local Training.');
+        })}>Review for local training</button>
+        <button className="wb-btn" disabled={pending} onClick={() => void act(async () => {
+          await fetchJson('/api/forge/learning-batches/' + encodeURIComponent(b.batchId) + '/reject', { method: 'POST', body: '{}' });
+          await read(batches.page, false);
+        })}>Reject preparation</button>
+      </div>}
+    </div>)}
+    {batches && <Pager page={batches.page} total={batches.total} label="Learning batches" onPage={p => void act(() => read(p, false))}/>}
+  </details>;
+}
+
 export function ForgeStudio({
   onStatus,
   onError,
@@ -384,6 +669,9 @@ export function ForgeStudio({
   const [selfForge, setSelfForge] = useState<SelfForgeSummary | null>(null);
   const [serversInfo, setServersInfo] = useState<ManagedServersInfo | null>(null);
   const [serverIdentity, setServerIdentity] = useState<Record<string, EndpointIdentity>>({});
+  const [launchProfile, setLaunchProfile] = useState('');
+  const [agentId, setAgentId] = useState('');
+  const [chosenGeneration, setChosenGeneration] = useState('');
   const [serveForm, setServeForm] = useState({ modelPath: '', modelId: '' });
   const [datasetPage, setDatasetPage] = useState(1);
   const [runPage, setRunPage] = useState(1);
@@ -407,7 +695,11 @@ export function ForgeStudio({
   const [nbMode, setNbMode] = useState<'synthetic' | 'dataset'>('synthetic');
   const [nbDatasetId, setNbDatasetId] = useState('');
   const [nbGrantId, setNbGrantId] = useState('');
-  const [nbDownload, setNbDownload] = useState<{ href: string; filename: string; sha256: string } | null>(null);
+  const [nbDownload, setNbDownload] = useState<(NotebookExport & { datasetId?: string; manifestDigest?: string }) | null>(null);
+  const [adapterDir, setAdapterDir] = useState('');
+  const [nbRevision, setNbRevision] = useState('');
+  const [nbTokenizer, setNbTokenizer] = useState('');
+  const [nbSeed, setNbSeed] = useState('42');
 
   // Tune / quantize
   const [tuneModel, setTuneModel] = useState('Qwen/Qwen3-8B');
@@ -441,6 +733,7 @@ export function ForgeStudio({
   const [trainGrantId, setTrainGrantId] = useState('');
   const [trainModel, setTrainModel] = useState('Qwen/Qwen3-8B');
   const [trainBackend, setTrainBackend] = useState('');
+  const [scheduledBatch, setScheduledBatch] = useState<LocalPreparation>();
   const [trainMethod, setTrainMethod] = useState<'LoRA' | 'QLoRA' | 'DPO' | 'ORPO' | 'GRPO'>('LoRA');
   const [trainEpochs, setTrainEpochs] = useState(1);
   const [trainRank, setTrainRank] = useState(16);
@@ -451,6 +744,8 @@ export function ForgeStudio({
   // Dialogs
   const [receipt, setReceipt] = useState<ReceiptRequest | null>(null);
   const [receiptJson, setReceiptJson] = useState('');
+  const [gainEvidence, setGainEvidence] = useState('');
+  const [reviewJson, setReviewJson] = useState('');
   const [evalRun, setEvalRun] = useState<TrainRun | null>(null);
   const [evalForm, setEvalForm] = useState({
     candidateBaseUrl: 'http://127.0.0.1:8081',
@@ -760,18 +1055,34 @@ export function ForgeStudio({
     act(async () => {
       const ds = nbMode === 'dataset' ? datasetById(nbDatasetId) : undefined;
       if (nbMode === 'dataset' && (!ds || !nbGrantId)) throw new Error('Select a dataset and its notebook-export grant.');
-      const result = await post<{ filename: string; sha256: string; downloadPath: string; rowCount: number }>(
+      const result = await post<NotebookExport>(
         '/api/forge/notebook',
         {
           target: nbTarget,
+          seed: Number(nbSeed),
+          baseRevision: nbRevision.trim() || 'main',
+          tokenizerRevision: nbTokenizer.trim() || nbRevision.trim() || 'main',
           recipe: nbRecipe,
           baseModel: nbModel,
           mode: nbMode,
           ...(ds ? { datasetId: ds.datasetId, manifestDigest: ds.manifestDigest, grantId: nbGrantId } : {}),
         },
       );
-      setNbDownload({ href: result.downloadPath, filename: result.filename, sha256: result.sha256 });
+      setAdapterDir('');
+      setNbDownload({ ...result, datasetId: ds?.datasetId, manifestDigest: ds?.manifestDigest });
       return `Notebook ${result.filename} ready (${result.rowCount} embedded rows).`;
+    });
+
+  const importAdapter = () =>
+    act(async () => {
+      if (!nbDownload?.datasetId || !adapterDir.trim()) throw new Error('Select a dataset notebook and the returned adapter folder.');
+      const { candidate } = await post<{ candidate: { runId: string } }>('/api/forge/imports', {
+        adapterDir: adapterDir.trim(), datasetId: nbDownload.datasetId, manifestDigest: nbDownload.manifestDigest,
+        baseModel: nbDownload.packageManifest.baseModel,
+        notebookExport: { filename: nbDownload.filename, sha256: nbDownload.sha256 },
+      });
+      await loadAll();
+      return 'Imported candidate ' + candidate.runId + '. Requalify locally before evaluating or promoting it.';
     });
 
   // ----- tune / quantize ------------------------------------------------------------------------
@@ -835,20 +1146,28 @@ export function ForgeStudio({
 
   // ----- training -------------------------------------------------------------------------------
 
-  const startTraining = () =>
+  const startTraining = (scheduled?: LocalPreparation) =>
     act(async () => {
       const ds = datasetById(trainDatasetId);
       if (!ds) throw new Error('Select a dataset.');
       if (!trainGrantId) throw new Error('Select a local-training grant bound to this dataset.');
       const lr = Number.parseFloat(trainLr);
-      const { run } = await post<{ run: TrainRun }>('/api/forge/train', {
+      const settings = {
         datasetId: ds.datasetId,
         manifestDigest: ds.manifestDigest,
         grantId: trainGrantId,
         baseModel: trainModel.trim(),
         backend: trainBackend,
         hyperparams: { method: trainMethod, epochs: trainEpochs, rank: trainRank, learningRate: lr },
-      });
+      };
+      if (scheduled) {
+        const { batch } = await post<{ batch: LocalPreparation }>('/api/forge/learning-batches/' +
+          encodeURIComponent(scheduled.batchId) + '/authorize', { ...settings, confirmLocalTraining: true, policyRevision: scheduled.policyRevision });
+        setScheduledBatch(undefined);
+        await loadAll();
+        return batch.stopReason ? 'Batch stopped. ' + batch.stopReason : 'Approved once. Refresh learning batches to check the run.';
+      }
+      const { run } = await post<{ run: TrainRun }>('/api/forge/train', settings);
       setRunPage(1);
       await loadAll();
       watchRun(run.runId);
@@ -868,7 +1187,8 @@ export function ForgeStudio({
       setRunPage(1);
       await loadAll();
       watchRun(resumed.runId);
-      return `Resumed ${run.runId} as ${resumed.runId}.`;
+      if (resumed.resumedAtStep) return 'Restoring step ' + resumed.resumedAtStep + ' for ' + resumed.runId;
+      return `Restarted from the beginning ${run.runId} as ${resumed.runId}.`;
     });
 
   const mergeRun = (run: TrainRun) =>
@@ -881,7 +1201,9 @@ export function ForgeStudio({
 
   const startServer = (body: { runId: string } | { modelPath: string; modelId?: string }) =>
     act(async () => {
-      const r = await post<{ server: ManagedServer }>('/api/forge/servers/start', body);
+      const r = await post<{ server: ManagedServer }>('/api/forge/servers/start', {
+        ...body, ...(launchProfile ? { profileModelId: launchProfile } : {}),
+      });
       await loadAll();
       return `Starting ${r.server.modelId} on ${r.server.baseUrl} (pid ${r.server.pid}).`;
     });
@@ -904,6 +1226,7 @@ export function ForgeStudio({
 
   const openReceipt = (req: ReceiptRequest) => {
     setReceiptJson('');
+    setReviewJson('');
     setReceipt(req);
   };
 
@@ -911,7 +1234,12 @@ export function ForgeStudio({
     act(async () => {
       if (!promoteRun) return;
       const run = promoteRun;
-      const body = { ...promoteForm };
+      let evidence: unknown;
+      if (gainEvidence.trim()) {
+        try { evidence = JSON.parse(gainEvidence); }
+        catch { throw new Error('Enter valid comparison JSON or clear the comparison field.'); }
+      }
+      const body = { ...promoteForm, ...(evidence !== undefined && { gainEvidence: evidence }) };
       const preview = await post<{ verdict: { eligible: boolean; reasons: GateReason[]; endpointIdentity?: EndpointIdentityTerms }; terms: unknown; termsDigest: string }>(
         `/api/forge/runs/${encodeURIComponent(run.runId)}/promote`,
         { ...body, preview: true },
@@ -923,11 +1251,14 @@ export function ForgeStudio({
         termsDigest: preview.termsDigest,
         verdict: preview.verdict,
         confirmLabel: 'Verify Receipt & Promote',
-        submit: async (decisionReceipt) => {
+        needsReview: evidence !== undefined,
+        submit: async (decisionReceipt, reviewReceipt) => {
           const result = await post<{ generation: Generation }>(`/api/forge/runs/${encodeURIComponent(run.runId)}/promote`, {
             ...body,
             decisionReceipt,
+            reviewReceipt,
           });
+          setGainEvidence('');
           onStatus(`Promoted ${run.runId} to generation ${result.generation.generationId}.`);
         },
       });
@@ -999,7 +1330,12 @@ export function ForgeStudio({
       } catch {
         throw new Error('Paste a valid signed DecisionReceipt JSON object.');
       }
-      await receipt.submit(parsed);
+      let reviewer: unknown;
+      if (receipt.needsReview) {
+        try { reviewer = JSON.parse(reviewJson); }
+        catch { throw new Error('Paste the independent reviewer’s signed receipt as JSON.'); }
+      }
+      await receipt.submit(parsed, reviewer);
       setReceipt(null);
       await loadAll();
     });
@@ -1172,7 +1508,7 @@ export function ForgeStudio({
               if (!entry) return null;
               return (
                 <div className="wb-muted space-y-1 text-[11px]">
-                  <div>Source: {entry.source} · Format: {entry.format.toUpperCase()} · Size: {Math.round(entry.sizeBytes / (1024 * 1024))} MB</div>
+                  <div>Source: {entry.source} · License: {entry.license} · Format: {entry.format.toUpperCase()} · Size: {Math.round(entry.sizeBytes / (1024 * 1024))} MB</div>
                   <div className="break-all">SHA-256: <code>{entry.expectedSha256}</code></div>
                 </div>
               );
@@ -1228,6 +1564,14 @@ export function ForgeStudio({
           </p>
         )}
         {serversInfo?.configured && (
+          <><label className="mt-3 block text-xs">Server profile for local agents
+            <select className={inputClass} value={launchProfile} onChange={e => setLaunchProfile(e.target.value)}>
+              <option value="">Standard launch without agent binding</option>
+              {profiles.filter(p => p.backend === 'llama-server' && !p.chatTemplateOverride).map(p =>
+                <option key={p.profileDigest} value={p.modelId}>{p.modelId} · {shortDigest(p.profileDigest)}</option>)}
+            </select>
+          </label>
+          <p className="wb-muted text-xs">Select the generation’s saved profile before starting its model or training run.</p>
           <form
             className="mt-3 flex flex-wrap items-end gap-2 text-xs"
             onSubmit={(e) => {
@@ -1246,7 +1590,7 @@ export function ForgeStudio({
             <button type="submit" className="wb-btn wb-btn-accent px-2 py-1" disabled={busy || !serveForm.modelPath.trim()}>
               Start server
             </button>
-          </form>
+          </form></>
         )}
         <div className="mt-3 overflow-x-auto">
           <table className="w-full text-left text-xs">
@@ -1578,22 +1922,47 @@ export function ForgeStudio({
             </>
           )}
         </div>
-        <p className="wb-muted mt-2 rounded border px-3 py-2 text-[11px]" style={{ borderColor: 'var(--wb-border)' }}>
-          <strong>Package summary:</strong>{' '}
-          destination <code>{nbTarget}</code> · recipe <code>{nbRecipe}</code> · model <code>{nbModel || '—'}</code> ·{' '}
-          {nbMode === 'dataset'
-            ? `rows ${Object.values(datasetById(nbDatasetId)?.rowCounts ?? {}).reduce((a, b) => a + b, 0) || '—'}`
-            : 'synthetic sample (1–2 rows)'}{' '}
-          · seed <code>42</code> · license Apache-2.0 / MIT / BSD · holdouts stay local · external runs do not establish Windows GPU support.
-          Outputs: <code>adapter_config.json</code>, <code>adapter_model.safetensors</code>, <code>tokenizer.json</code>.
+        <div className="mt-2 grid gap-2 sm:grid-cols-3">
+          <Field label="Model revision">
+            <input className={inputClass} placeholder="main" value={nbRevision} onChange={e => setNbRevision(e.target.value)} />
+          </Field>
+          <Field label="Tokenizer revision">
+            <input className={inputClass} placeholder="Same as model" value={nbTokenizer} onChange={e => setNbTokenizer(e.target.value)} />
+          </Field>
+          <Field label="Training seed">
+            <input className={inputClass} type="number" min="0" max="2147483647" step="1" value={nbSeed} onChange={e => setNbSeed(e.target.value)} />
+          </Field>
+        </div>
+        <p className="wb-muted mt-2 text-[11px]">
+          Use commit IDs for reproducible revisions. Only training rows go into dataset notebooks.
+          Keep holdouts local. External runs cannot establish Windows GPU support.
         </p>
+        {nbDownload && (
+          <div className="wb-muted mt-2 space-y-2 break-words rounded border p-3 text-xs" style={{ borderColor: 'var(--wb-border)' }}>
+            <strong>Last generated package</strong> {nbDownload.packageManifest.packageId} · {nbDownload.packageManifest.destination}
+            {' · '}{nbDownload.packageManifest.recipe} · {nbDownload.datasetId || 'synthetic'} · {nbDownload.rowCount} rows
+            <p>{nbDownload.packageManifest.baseModel} at {nbDownload.packageManifest.baseRevision} · tokenizer {nbDownload.packageManifest.tokenizerRevision}
+              {' · '}seed {nbDownload.packageManifest.seed} · dependencies {nbDownload.packageManifest.approvedEnvLock}</p>
+            <p>Expected files include {nbDownload.packageManifest.expectedOutputPaths.join(', ')}.</p>
+            {nbDownload.datasetId && (
+              <>
+                <Field label="Returned adapter folder on this computer">
+                  <input className={inputClass} value={adapterDir} onChange={e => setAdapterDir(e.target.value)} />
+                </Field>
+                <button type="button" className="wb-btn" disabled={busy || !adapterDir.trim()} onClick={() => void importAdapter()}>
+                  Import candidate for this package
+                </button>
+              </>
+            )}
+          </div>
+        )}
         <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
           {nbDownload && (
-            <a className="wb-btn" href={nbDownload.href} download={nbDownload.filename} title={`sha256 ${nbDownload.sha256}`}>
+            <a className="wb-btn" href={nbDownload.downloadPath} download={nbDownload.filename} title={`sha256 ${nbDownload.sha256}`}>
               <Download size={13} aria-hidden="true" /> {nbDownload.filename}
             </a>
           )}
-          <button type="button" className="wb-btn wb-btn-accent" disabled={busy} onClick={() => void exportNotebook()}>
+          <button type="button" className="wb-btn wb-btn-accent" disabled={busy || !nbSeed || !Number.isInteger(Number(nbSeed)) || Number(nbSeed) < 0 || Number(nbSeed) > 2147483647} onClick={() => void exportNotebook()}>
             Generate notebook
           </button>
         </div>
@@ -1743,15 +2112,6 @@ export function ForgeStudio({
             </select>
           </Field>
         </div>
-        <p className="wb-muted mt-2 rounded border px-3 py-2 text-[11px]" style={{ borderColor: 'var(--wb-border)' }}>
-          <strong>Package summary:</strong>{' '}
-          destination <code>{nbTarget}</code> · recipe <code>{nbRecipe}</code> · model <code>{nbModel || '—'}</code> ·{' '}
-          {nbMode === 'dataset'
-            ? `rows ${Object.values(datasetById(nbDatasetId)?.rowCounts ?? {}).reduce((a, b) => a + b, 0) || '—'}`
-            : 'synthetic sample (1–2 rows)'}{' '}
-          · seed <code>42</code> · license Apache-2.0 / MIT / BSD · holdouts stay local · external runs do not establish Windows GPU support.
-          Outputs: <code>adapter_config.json</code>, <code>adapter_model.safetensors</code>, <code>tokenizer.json</code>.
-        </p>
         <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
           {qualResult && (
             <span className="text-xs" role="status">
@@ -1773,6 +2133,22 @@ export function ForgeStudio({
           </ul>
         )}
       </section>
+
+      <PreparationSchedule select={batch => {
+        const grant = activeGrants.find(g => g.grantId === batch.preparedGrantId && g.purpose === 'local-training');
+        const methods = { 'sft-lora': 'LoRA', 'sft-qlora': 'QLoRA', 'dpo-lora': 'DPO', 'orpo-lora': 'ORPO', 'grpo-lora': 'GRPO' } as const;
+        const method = methods[batch.recipe as keyof typeof methods];
+        if (!method || !grant || !batch.datasetId || grant.datasetId !== batch.datasetId ||
+            grant.manifestDigest !== batch.snapshotDigest || datasetById(batch.datasetId)?.manifestDigest !== batch.snapshotDigest ||
+            grant.baseModel !== batch.baseModel || grant.recipe !== batch.recipe) {
+          throw new Error('Matching grant or dataset unavailable. Refresh Forge Studio and review permissions.');
+        }
+        setScheduledBatch(batch.policyMode === 'authorized_local_training' ? batch : undefined);
+        setTrainDatasetId(batch.datasetId);
+        setTrainGrantId(grant.grantId);
+        setTrainModel(batch.baseModel);
+        setTrainMethod(method);
+      }} />
 
       {/* Training ------------------------------------------------------------------------------ */}
       <section className="wb-panel rounded-xl border p-5" aria-labelledby="forge-train-heading">
@@ -1842,11 +2218,18 @@ export function ForgeStudio({
             <input className={inputClass} value={trainLr} onChange={(e) => setTrainLr(e.target.value)} />
           </Field>
         </fieldset>
-        <div className="mt-2 flex justify-end">
+        {scheduledBatch ? <div className="mt-2 space-y-2 text-xs">
+          <p className="break-all">Authorize one local run on AC power when idle for {scheduledBatch.datasetId} · {scheduledBatch.baseModel}
+            {' · '}{scheduledBatch.recipe} · grant {scheduledBatch.preparedGrantId} · manifest {scheduledBatch.snapshotDigest}.
+            Check the settings above. The candidate requires independent review before promotion.</p>
+          <button type="button" className="wb-btn" disabled={busy} onClick={() => setScheduledBatch(undefined)}>Clear selection</button>
+          <button type="button" className="wb-btn wb-btn-accent" disabled={!localSupported || busy || trainGrantId !== scheduledBatch.preparedGrantId}
+            onClick={() => void startTraining(scheduledBatch)}>Authorize this run when idle</button>
+        </div> : <div className="mt-2 flex justify-end">
           <button type="button" className="wb-btn wb-btn-accent" disabled={!localSupported || busy} onClick={() => void startTraining()}>
             <Play size={13} aria-hidden="true" /> Start training
           </button>
-        </div>
+        </div>}
 
         <div className="mt-4 overflow-x-auto">
           <table className="w-full text-left text-xs">
@@ -1897,7 +2280,7 @@ export function ForgeStudio({
                         )}
                         {(run.status === 'cancelled' || run.status === 'failed' || run.status === 'interrupted' || run.status === 'memory_exhausted') && (
                           <button type="button" className="wb-btn px-2 py-0.5" disabled={busy} onClick={() => void resumeRun(run)}>
-                            Resume
+                            {run.checkpoint ? 'Resume from step ' + run.checkpoint.step : 'Restart from beginning'}
                           </button>
                         )}
                         {run.status === 'completed' && (
@@ -1929,6 +2312,7 @@ export function ForgeStudio({
                               disabled={busy || !selfForge?.baselineFrozen}
                               onClick={() => {
                                 setPromoteForm((f) => ({ ...f, evalReportId: lastEvalReportId[run.runId] ?? f.evalReportId }));
+                                setGainEvidence('');
                                 setPromoteRun(run);
                               }}
                             >
@@ -1961,6 +2345,32 @@ export function ForgeStudio({
           Promotion and rollback are gated by the frozen held-out suite, both qualification reports and a signed
           DecisionReceipt over the exact server-computed terms.
         </p>
+        <fieldset className="mt-4 space-y-2 rounded-lg border p-3 text-sm" disabled={busy}>
+          <legend className="font-semibold">Set up my local agent</legend>
+          <p>Give your agent a local ID, start its server with the approved profile and select its generation. This grants no spending, signing or sharing rights.</p>
+          <label className="block">Local agent ID
+            <input className={inputClass} value={agentId} maxLength={128} placeholder="my-specialist"
+              onChange={e => setAgentId(e.target.value)}/>
+          </label>
+          <label className="block">Approved generation
+            <select className={inputClass} value={chosenGeneration} onChange={e => setChosenGeneration(e.target.value)}>
+              <option value="">Choose a generation</option>
+              {selfForge?.generationHistory.filter(g => g.reviewStatus === 'ok').map(g =>
+                <option key={g.generationId} value={g.generationId}>{g.source} · {g.generationId} · {shortDigest(g.artifactDigest)}</option>)}
+            </select>
+          </label>
+          <button className="wb-btn" disabled={!agentId.trim() || !chosenGeneration || !selfForge} onClick={() => void act(async () => {
+            await post('/api/forge/selfforge/bind-agent', { agentId: agentId.trim(), targetGenerationId: chosenGeneration,
+              expectedStateSeq: selfForge?.stateSeq });
+            await loadAll();
+            return 'Agent saved. Enter the same ID in Job Trials to test your own service.';
+          })}>Verify and bind agent</button>
+          {selfForge?.agentBindings?.[agentId.trim()]?.generationId && <>
+            <p className="break-all">Current generation · {selfForge.agentBindings[agentId.trim()].generationId}</p>
+            <PrivateAgentTask agentId={agentId.trim()} generationId={selfForge.agentBindings[agentId.trim()].generationId}
+              key={JSON.stringify([agentId.trim(), selfForge.agentBindings[agentId.trim()].generationId])} />
+          </>}
+        </fieldset>
         {selfForge?.activeGeneration ? (
           <div className="wb-panel-alt mt-3 rounded-lg border p-3 text-xs">
             Active: <span className="font-mono">{selfForge.activeGeneration.generationId}</span> ({selfForge.activeGeneration.source}) ·
@@ -2077,9 +2487,13 @@ export function ForgeStudio({
               Approve chat-template change
             </label>
           </div>
-          <p className="wb-muted mt-2 text-[11px]">
-            Promotion binds to the active baseline, evaluation digest, and runtime profile. Already running in-flight tasks remain
-            pinned to their starting generation; new tasks use the promoted or restored generation.
+          <Field label="Measured gain evidence (JSON, optional for ordinary promotion)">
+            <textarea className={inputClass} rows={4} maxLength={120000} value={gainEvidence} onChange={e => setGainEvidence(e.target.value)} />
+          </Field>
+          <p className="wb-muted mt-2 text-xs">
+            {gainEvidence.trim()
+              ? 'Use two disjoint 30-task batches. A separate trusted reviewer must verify the trial log, fixed skills and predeclared metric, then sign the same terms.'
+              : 'Ordinary promotion checks the stored evaluation. It records no claim of improved model weights.'}
           </p>
           <div className="mt-4 flex justify-end gap-2">
             <button type="button" className="wb-btn" onClick={() => setPromoteRun(null)}>
@@ -2173,6 +2587,13 @@ export function ForgeStudio({
           <pre className="mt-2 max-h-44 overflow-auto rounded-lg border p-2.5 font-mono text-[11px]" style={{ background: 'var(--wb-bg)', borderColor: 'var(--wb-border)' }}>
             {JSON.stringify(receipt.terms, null, 2)}
           </pre>
+          {receipt.needsReview && <>
+            <p>Have the reviewer sign these terms for the named agent with mandate <code>forge:independent-gain-review</code>.
+              Use different trusted keys for the reviewer and the owner.</p>
+            <Field label="Independent reviewer DecisionReceipt JSON">
+              <textarea className={inputClass} rows={4} value={reviewJson} onChange={e => setReviewJson(e.target.value)} />
+            </Field>
+          </>}
           <Field label="Signed DecisionReceipt JSON (ed25519 or es256)">
             <textarea
               rows={4}
@@ -2189,7 +2610,7 @@ export function ForgeStudio({
             <button
               type="button"
               className="wb-btn wb-btn-accent"
-              disabled={busy || !receiptJson.trim() || receipt.verdict?.eligible === false}
+              disabled={busy || !receiptJson.trim() || (receipt.needsReview && !reviewJson.trim()) || receipt.verdict?.eligible === false}
               onClick={() => void submitReceipt()}
             >
               <ShieldCheck size={13} aria-hidden="true" />

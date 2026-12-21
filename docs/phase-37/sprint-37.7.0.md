@@ -49,7 +49,7 @@ Test WCAG 2.1 AA keyboard navigation, visible focus and announced results. For p
 
 ## Acceptance Criteria
 
-1. Use two OS accounts on physically separate machines with no personal tunnel, owner credential or shared session. Submit fresh inputs by form and MCP and record equivalent verified reports and actual backend identity.
+1. Use two OS accounts on physically separate test machines with no personal tunnel, owner credential or shared session. The [owner’s first installation](execution.md#owner-installation-after-publication) remains scheduled after 6.0.0 publication. Submit fresh inputs by form and MCP and record equivalent verified reports and actual backend identity.
 2. Restart host and client. The same stable URL works. Rotate credentials. Prior grants, wrong audiences, expired access and revoked callers fail without new work or disclosure.
 3. Pause or disconnect during a request. A same-key retry recovers only the authorized outcome. A new caller cannot read the first result. Withhold result access on revocation.
 4. Document installation, backup, recovery and uninstall by a second operator. Show no access from the caller service to operator-only functions. A disabled deployment preserves existing local use.

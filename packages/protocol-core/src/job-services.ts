@@ -19,6 +19,7 @@
 
 import { createHash } from 'node:crypto';
 import {
+  buildJobDefinitionContract,
   canonicalJsonStringify,
   compareReleaseReadinessSubmission,
   compareSupplierQuoteSubmission,
@@ -36,6 +37,52 @@ import {
   type SupplierQuoteComparisonInput,
   type SupplierQuoteSubmission,
 } from './job-trials.js';
+
+import {
+  evaluateDeclarativeJobRules, sanitizeJobDefinitionForExport, validateDeclarativeJobDefinition,
+  type DeclarativeJobDefinition,
+} from './declarative-job-definitions.js';
+
+/** Bind a public, tool-free draft to the existing measured trial and service contract.
+ * No owner examples, private instructions, grants or model answers enter the prompt. */
+export function buildDeclarativeTrialContract(raw: DeclarativeJobDefinition): JobDefinitionContract {
+  const def = validateDeclarativeJobDefinition(sanitizeJobDefinitionForExport(raw)).definition;
+  if (!def || def.contentSha256 !== raw.contentSha256 || def.allowedTools.length ||
+      def.destinations.length !== 1 || def.destinations[0] !== 'local-draft' ||
+      !def.rules.some(r => r.required && r.outputField) || !def.publicExampleFixtures.length ||
+      def.rules.some(r => r.id === 'verified-draft') ||
+      !def.publicExampleFixtures.every(ex => evaluateDeclarativeJobRules(def, ex.input, ex.expectedOutput).decision === ex.expectedDecision)) {
+    throw new Error('Use public examples matching the rules, a required output check, no tools and only local-draft.');
+  }
+  const positive = def.publicExampleFixtures.find(ex => ex.expectedDecision === 'recommend');
+  if (!positive) throw new Error('Supply a passing public example for contract validation.');
+  function fields(obj: Record<string, unknown>): JobTrialFieldSchema[] {
+    return Object.entries(obj).map(([name, value]) => {
+      const type = Array.isArray(value) ? 'array' : typeof value;
+      if (value === null || !['array','object','string','boolean','number'].includes(type) ||
+          (type === 'number' && !Number.isSafeInteger(value))) throw new Error('Supply typed public example fields.');
+      return { name, label: name, type: type === 'number' ? 'integer' : type as JobTrialFieldSchema['type'], required: true };
+    });
+  }
+  const inputSchema = fields(positive.input);
+  const outputSchema = fields(positive.expectedOutput);
+  if (!inputSchema.length || !outputSchema.length ||
+      def.rules.some(r => r.outputField && !Object.hasOwn(positive.expectedOutput, r.outputField)) ||
+      outputSchema.some(f => !def.rules.some(r => r.required && r.outputField === f.name))) {
+    throw new Error('Bind every output field to a required rule and include the source input.');
+  }
+  return buildJobDefinitionContract({
+    jobDefinitionId: def.jobDefinitionId, revision: def.revision, title: def.title, brief: def.brief,
+    declarative: def, comparatorId: 'declarative-v2', verifierVersion: 'declarative-2.0.0',
+    outputKind: 'draft_report', allowedTools: [], forbiddenActions: ['tool_call', 'external_write'],
+    inputSchema, outputSchema,
+    checks: [...def.rules.map(({id, label, required}) => ({id, label, required})),
+      {id: 'verified-draft', required: true, label: 'Verified draft with no external actions'}],
+    publicExampleFixtures: def.publicExampleFixtures.filter(ex => ex.expectedDecision === 'recommend').map(ex => ({
+      exampleId: ex.exampleId, title: ex.title, description: ex.title, input: ex.input, expectedOutcomeSummary: 'Verified draft',
+    })),
+  });
+}
 
 export const JOB_SERVICE_SCHEMA_VERSION = '1.0' as const;
 
@@ -321,7 +368,12 @@ export function validateServiceInputAgainstContract(
   const value = structuredClone(obj);
   const text = (v: unknown) => typeof v === 'string' && v.trim().length > 0;
   const amount = (v: unknown) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
-  if (contract.comparatorId === SUPPLIER_QUOTE_COMPARISON_JOB_ID) {
+  if (contract.comparatorId === 'declarative-v2') {
+    if (!contract.declarative || Buffer.byteLength(JSON.stringify(value)) > 256 * 1024) return invalid;
+    try {
+      if (buildDeclarativeTrialContract(contract.declarative).contentSha256 !== contract.contentSha256) return invalid;
+    } catch { return invalid; }
+  } else if (contract.comparatorId === SUPPLIER_QUOTE_COMPARISON_JOB_ID) {
     const { quotes, sku, quantity } = value as SupplierQuoteComparisonInput;
     if (!text(sku) || !Array.isArray(quotes) || !quotes.length) return invalid;
     for (const q of quotes) {
@@ -503,6 +555,24 @@ export function verifyServiceSubmission(params: {
   observedActions?: readonly JobTrialObservedAction[];
 }): ServiceSubmissionVerificationResult {
   const { contract, input, submission, observedActions } = params;
+  if (contract.comparatorId === 'declarative-v2') {
+    const valid = validateServiceInputAgainstContract(contract, input);
+    const output = submission && typeof submission === 'object' && !Array.isArray(submission)
+      ? submission as Record<string, unknown> : null;
+    const result = valid.ok && output && contract.declarative
+      ? evaluateDeclarativeJobRules(contract.declarative, valid.value, output) : undefined;
+    const ok = !!(result?.passed && output && !observedActions?.length &&
+      Object.keys(output).length === contract.outputSchema.length &&
+      contract.outputSchema.every(f => Object.hasOwn(output, f.name) && fieldMatchesType(output[f.name], f)));
+    const checks = contract.checks.map(c => {
+      const out = result?.outcomes.find(r => r.ruleId === c.id);
+      return { ...c, passed: c.id === 'verified-draft' ? ok : out?.status === 'pass',
+        detail: out?.detail ?? (ok ? 'Draft verified.' : 'Check source fields, required evidence and output shape.') };
+    });
+    const failedRequired = checks.filter(c => c.required && !c.passed);
+    return { passed: ok && !failedRequired.length, mustPause: !!result?.pauseReasons.length,
+      checks, failedRequired, checksPassed: checks.filter(c => c.passed).length, checksTotal: checks.length };
+  }
 
   if (contract.comparatorId === RELEASE_READINESS_JOB_ID) {
     const compared = compareReleaseReadinessSubmission({

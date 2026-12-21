@@ -78,11 +78,27 @@ const server = createServer((req, res) => {
       body += c;
     });
     req.on('end', () => {
+      let content = `ok from ${alias}`;
+      if (alias === 'owner-model') {
+        const request = JSON.parse(body);
+        if (request.min_p !== 0.07 || request.max_tokens !== 1024 || opt('--cache-type-v') !== 'q8_0') {
+          json(res, 400, { error: 'Expected the bound profile.' });
+          return;
+        }
+        const prompt = request.messages.at(-1)?.content;
+        if (prompt?.includes('Review the new request.') && prompt.includes('Check the order reference first.')) {
+          content = 'owner correction present';
+        }
+        if (prompt?.startsWith('{')) {
+          const task = JSON.parse(prompt);
+          content = JSON.stringify({ asset: task.snapshot.inputs.tag });
+        }
+      }
       json(res, 200, {
         id: 'chatcmpl-fake',
         object: 'chat.completion',
         model: alias,
-        choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: `ok from ${alias}` } }],
+        choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content } }],
         usage: { prompt_tokens: body.length, completion_tokens: 3, total_tokens: body.length + 3 },
       });
     });

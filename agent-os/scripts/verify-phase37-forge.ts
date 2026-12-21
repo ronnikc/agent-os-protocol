@@ -259,6 +259,12 @@ async function main(): Promise<void> {
         const clientReport = await rawHttp({ port, path: '/api/forge/runs/run-x/promote', method: 'POST', body: { evalReport: { forged: true }, profileModelId: 'Qwen/Qwen3-8B' } });
         assert.equal(clientReport.status, 400);
         assert.equal(clientReport.json?.code, 'EVAL_CLIENT_REPORT_REFUSED');
+        const clientPreview = await rawHttp({ port, path: '/api/forge/runs/run-x/promote', method: 'POST', body: { preview: true, artifactDigest: 'client-value' } });
+        assert.equal(clientPreview.status, 400);
+        assert.equal(clientPreview.json?.code, 'EVAL_CLIENT_REPORT_REFUSED');
+        const missingCandidate = await rawHttp({ port, path: '/api/forge/runs/run-x/promote', method: 'POST', body: { preview: true, evalReportId: 'unknown' } });
+        assert.equal(missingCandidate.status, 404);
+        assert.equal(missingCandidate.json?.code, 'FORGE_RUN_NOT_FOUND');
         const sf = await rawHttp({ port, path: '/api/forge/selfforge' });
         assert.equal(sf.status, 200);
         assert.equal(typeof sf.json?.trustedSignerConfigured, 'boolean');

@@ -17,6 +17,7 @@ import {
   resolveOwnersForPath,
   SelfLearningEngine,
 } from '@agent-os/memory';
+import { renderApprovedLessonContext } from '../../packages/relay/src/spawn-prompt-context.js';
 import { runAbEvalSuite } from '../../packages/relay/src/eval-harness.js';
 
 const REPO_ROOT = resolve(import.meta.dirname ?? __dirname, '../..');
@@ -39,7 +40,7 @@ async function check(name: string, fn: () => void | Promise<void>) {
 async function main() {
   console.log('verify-self-learning — Phase 6 Sprint 6.3.0 closed-loop learning & A/B eval checks\n');
   const scratch = mkdtempSync(join(tmpdir(), 'agent-os-s630-'));
-  const dbPath = join(scratch, 'learning.sqlite');
+  const dbPath = join(scratch, '.agent-os', 'memory.sqlite');
   const mem = new MemoryStore(dbPath);
   const tel = new OutcomeTelemetryStore(dbPath);
   const engine = new SelfLearningEngine(dbPath, mem, tel);
@@ -185,6 +186,11 @@ async function main() {
       assert.throws(() => engine.decideLesson(unverified.id, 'accept_lesson'), /quarantined/);
       assert.throws(() => engine.decideLesson(unverified.id, 'allow_training'), /quarantined/);
 
+      engine.decideLesson(unverified.id, 'dismiss_lesson');
+      assert.throws(() => engine.decideLesson(unverified.id, 'accept_lesson'), /quarantined/);
+      engine.decideLesson(unverified.id, 'withdraw');
+      assert.throws(() => engine.decideLesson(unverified.id, 'approve_skill'), /quarantined/);
+
       // Accept lesson 1 -> recalled in fresh thread, model digest unchanged, skill/training/export stay false!
       const accepted = engine.decideLesson(verified1.id, 'accept_lesson');
       assert.equal(accepted.memoryAccepted, true);
@@ -198,10 +204,21 @@ async function main() {
       assert.equal(dismissed.status, 'dismissed');
       assert.throws(() => engine.decideLesson(verified2.id, 'allow_training'), /dismissed/);
 
+      for (const paths of [[], ['packages/memory'], ['packages/memory/src-old']]) {
+        assert.equal(engine.recallApprovedLessonsForThread(paths).length, 0);
+      }
+      assert.equal(engine.recallApprovedLessonsForThread(['packages/memory/src'], 0).length, 0);
       const recalled = engine.recallApprovedLessonsForThread(['packages/memory/src/sqlite-memory-store.ts']);
       assert.equal(recalled.length, 1);
       assert.equal(recalled[0].id, verified1.id);
       assert.equal(recalled[0].modelDigestAtCapture, digest);
+
+      const scoped = () => renderApprovedLessonContext(scratch, ['packages/memory/src/client.ts'], 1500);
+      assert.ok(scoped().includes(verified1.title));
+      assert.ok(!scoped().includes(verified2.title));
+      assert.ok(!scoped().includes('unverified'));
+      assert.equal(renderApprovedLessonContext(scratch, ['packages/memory/src/../unrelated'], 1500), '');
+      assert.equal(renderApprovedLessonContext(scratch, [], 1500), '');
 
       // Independent skill & training approvals + full withdrawal
       const withSkill = engine.decideLesson(verified1.id, 'approve_skill');
@@ -211,6 +228,7 @@ async function main() {
       assert.equal(withTrain.trainingAllowed, true);
       const withdrawn = engine.decideLesson(verified1.id, 'withdraw');
       assert.equal(withdrawn.status, 'dismissed');
+      assert.equal(scoped(), '');
       assert.equal(withdrawn.memoryAccepted, false);
       assert.equal(withdrawn.skillApproved, false);
       assert.equal(withdrawn.trainingAllowed, false);

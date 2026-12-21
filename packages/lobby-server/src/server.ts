@@ -10466,21 +10466,27 @@ const MAX_DELIVERY_BODY_BYTES = MAX_UPLOAD_BODY_BYTES;
 
 async function readRawBody(req: IncomingMessage, maxBytes = MAX_BODY_BYTES): Promise<string | null> {
   const declaredLen = Number(req.headers['content-length'] || 0);
-  if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
-    req.pause();
+  // Closing with a partly unread request can reset the Windows connection before the
+  // client sees its 413. Discard a bounded overrun without buffering or parsing it.
+  const drainLimit = maxBytes + 1_048_576;
+  if (declaredLen > drainLimit) {
+    req.resume();
     return null;
   }
   const chunks: Buffer[] = [];
   let total = 0;
-  for await (const c of req) {
+  let rejected = declaredLen > maxBytes;
+  // Breaking a normal async iterator destroys IncomingMessage and its response socket.
+  for await (const c of req.iterator({ destroyOnReturn: false })) {
     total += (c as Buffer).length;
-    if (total > maxBytes) {
-      req.pause();
+    if (total > drainLimit) {
+      req.resume();
       return null;
     }
-    chunks.push(c as Buffer);
+    if (total > maxBytes) rejected = true;
+    if (!rejected) chunks.push(c as Buffer);
   }
-  return Buffer.concat(chunks).toString('utf8');
+  return rejected ? null : Buffer.concat(chunks).toString('utf8');
 }
 
 /** The signing key persisted beside a Watercooler state file (`<state>.signing-key.pem`). */

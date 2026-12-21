@@ -49,7 +49,7 @@ Test WCAG 2.1 AA keyboard navigation, visible focus and announced results. For p
 
 ## Acceptance Criteria
 
-1. Complete W01–W15 with real installed applications and a locally served model. Include a daily-only run without any service or payment permissions. A hard-coded reply fails this demonstration.
+1. Complete W01–W15 on independent engineering profiles with real installed applications and a locally served model. The [owner installation](execution.md#owner-installation-after-publication) follows publication. Include a daily-only run without any service or payment permissions. A hard-coded reply fails this demonstration.
 2. Repeat with team review refused, one withheld training source, a failed model and missing evidence. Observe correct refusal, retained baseline and no export.
 3. Interrupt a call on revision A. Promote B, restart and resume A. Restore A for new work. Verify each result against its original digest and ensure no duplicate effects.
 4. Have an independent reviewer trace one accepted delivery and one dispute to the exact authorized inputs and verifier result. Record test-network versus simulated evidence separately.

@@ -28,6 +28,9 @@ import { dirname, join, resolve } from 'node:path';
 import {
   buildReleaseReadinessJobDefinition,
   buildSupplierQuoteJobDefinition,
+  buildDeclarativeTrialContract,
+  validateServiceInputAgainstContract,
+  verifyServiceSubmission,
   compareReleaseReadinessSubmission,
   compareSupplierQuoteSubmission,
   computeJobTrialPaybackEstimate,
@@ -67,6 +70,7 @@ import {
 } from '@agent-os/providers';
 
 export interface JobTrialCandidateConfig {
+  agentId?: string;
   candidateId?: string;
   label?: string;
   provider: string;
@@ -289,6 +293,10 @@ export interface JobTrialModelPlan {
 export type JobTrialFrontierPlanner = (workspace: string, candidate: JobTrialCandidateConfig, prompt: string) => Promise<JobTrialModelPlan>;
 
 function freezeInput(id: JobTrialComparatorId, input?: Record<string, unknown>): Record<string, unknown> {
+  if (id === 'declarative-v2') {
+    if (!input) throw new JobTrialsError('JOB_TRIAL_INVALID_INPUT', 'Provide an explicit input snapshot.', 400);
+    return redactDeep(input);
+  }
   const clean = redactDeep(input ?? (id === RELEASE_READINESS_JOB_ID
     ? DEFAULT_RELEASE_READINESS_DEFECTIVE_INPUT : DEFAULT_SUPPLIER_QUOTE_INPUT));
   const text = (v: unknown) => typeof v === 'string' && v.trim().length > 0;
@@ -317,7 +325,8 @@ function promptFor(contract: JobDefinitionContract, input: Record<string, unknow
   const { createdAt, ...safe } = stripExpectedOutcomesFromSnapshot(snapshot);
   const { jobDefinitionId, revision, title, brief, outputSchema, forbiddenActions } = contract;
   const prompt = JSON.stringify({
-    job: { jobDefinitionId, revision, title, brief, outputSchema, forbiddenActions },
+    job: { jobDefinitionId, revision, title, brief, outputSchema, forbiddenActions,
+      ...(contract.declarative ? { rules: contract.declarative.rules } : {}) },
     snapshot: safe,
     instructions: 'Return one JSON object matching outputSchema. Use input order for all arrays. Never call tools, place orders or perform external mutations.',
   });
@@ -325,6 +334,7 @@ function promptFor(contract: JobDefinitionContract, input: Record<string, unknow
 }
 
 export interface JobTrialsServiceOptions {
+  resolveAgent?: import('./forge-service.js').ForgeService['resolveAgentRunner'];
   planFrontier?: JobTrialFrontierPlanner;
   stateFile: string;
   policyEvaluator?: JobTrialPolicyEvaluator;
@@ -334,6 +344,7 @@ export interface JobTrialsServiceOptions {
 }
 
 export class JobTrialsService {
+  private readonly resolveAgent?: JobTrialsServiceOptions['resolveAgent'];
   private readonly stateFile: string;
   private readonly planFrontier?: JobTrialFrontierPlanner;
   private winners = new Map<string, JobTrialCandidateConfig>();
@@ -347,6 +358,7 @@ export class JobTrialsService {
   constructor(opts: JobTrialsServiceOptions) {
     this.stateFile = resolve(opts.stateFile);
     this.planFrontier = opts.planFrontier;
+    this.resolveAgent = opts.resolveAgent;
     this.policyEvaluator = opts.policyEvaluator;
     this.requestTimeoutMs = opts.requestTimeoutMs ?? 30_000;
     this.fetchImpl = opts.fetchImpl ?? fetch;
@@ -432,7 +444,17 @@ export class JobTrialsService {
     ];
   }
 
+  private currentDraft(workspace: string, digest: string | undefined) {
+    const def = this.listDeclarativeJobDefinitions(workspace).find(d => d.contentSha256 === digest);
+    if (!def) throw new JobTrialsError('JOB_TRIAL_STALE', 'Select the latest saved job revision.', 409);
+    try { return buildDeclarativeTrialContract(def); }
+    catch (err) {
+      throw new JobTrialsError('JOB_TRIAL_INVALID_DEFINITION', err instanceof Error ? err.message : 'Invalid definition.', 400);
+    }
+  }
+
   getContract(comparatorId: JobTrialComparatorId, requireDeliveryTimes = false): JobDefinitionContract {
+    if (comparatorId === 'declarative-v2') throw new JobTrialsError('JOB_TRIAL_STALE', 'Supply a saved draft digest.', 409);
     return comparatorId === RELEASE_READINESS_JOB_ID
       ? buildReleaseReadinessJobDefinition()
       : buildSupplierQuoteJobDefinition(requireDeliveryTimes);
@@ -554,6 +576,7 @@ export class JobTrialsService {
    *  - Evaluates live Feast data/role/tool/destination/cost policies per candidate.
    */
   async preflightMeasuredTrial(params: {
+    definitionSha256?: string;
     input?: Record<string, unknown>;
     workspaceDir: string;
     comparatorId: JobTrialComparatorId;
@@ -563,7 +586,16 @@ export class JobTrialsService {
     role?: string;
     inputClass?: string;
   }) {
-    const contract = this.getContract(params.comparatorId, params.requireDeliveryTimes);
+    const contract = params.comparatorId === 'declarative-v2'
+      ? this.currentDraft(params.workspaceDir, params.definitionSha256)
+      : this.getContract(params.comparatorId, params.requireDeliveryTimes);
+    if (contract.declarative) {
+      const input = validateServiceInputAgainstContract(contract, freezeInput(params.comparatorId, params.input));
+      if (!input.ok) throw new JobTrialsError(input.code, input.error, 400);
+      if (params.candidates.some(c => !c.candidateRevision?.trim() || !isLoopbackHost(validateCandidateEndpointUrl(c.baseUrl).hostname))) {
+        throw new JobTrialsError('JOB_TRIAL_POLICY_DENIED', 'Use revision-labelled loopback models for authored jobs.', 403);
+      }
+    }
     if (!Array.isArray(params.candidates) || params.candidates.length === 0) {
       return {
         ok: false,
@@ -633,6 +665,30 @@ export class JobTrialsService {
     const policy = this.policyEvaluator?.({ workspaceDir: workspace, role: 'job-trial', inputClass: 'redacted-snapshot',
       destination: endpoint.origin, estimatedCostUsd: estimated });
     if (policy && !policy.allowed) throw new JobTrialsError('JOB_TRIAL_POLICY_DENIED', policy.reason ?? 'Blocked by workspace policy.', 403);
+    if (cand.provider === 'forge-agent' || cand.agentId !== undefined) {
+      if (!this.resolveAgent || !cand.agentId || cand.provider !== 'forge-agent' || !isLoopbackHost(endpoint.hostname)) {
+        throw new JobTrialsError('JOB_TRIAL_AGENT_REQUIRED', 'Select a verified workspace agent.', 409);
+      }
+      const runner = await this.resolveAgent(workspace, cand.agentId);
+      const actual = validateCandidateEndpointUrl(runner.candidate.baseUrl);
+      if (endpoint.origin !== actual.origin && this.policyEvaluator && !this.policyEvaluator({
+        workspaceDir: workspace, role: 'job-trial', inputClass: 'redacted-snapshot',
+        destination: actual.origin, estimatedCostUsd: estimated,
+      }).allowed) throw new JobTrialsError('JOB_TRIAL_POLICY_DENIED', 'The current local endpoint is unavailable.', 403);
+      if (runner.candidate.candidateRevision !== cand.candidateRevision || runner.candidate.model !== cand.model ||
+          runner.candidate.agentId !== cand.agentId) {
+        throw new JobTrialsError('JOB_TRIAL_AGENT_CHANGED', 'The agent or generation changed. Run a new measured trial.', 409);
+      }
+      // A managed child may have a new port after restart. Only the verified
+      // supervisor can supply its address. Never dispatch to the stored URL.
+      return {
+        reservedUsd: estimated,
+        execute: async signal => {
+          const { content } = await runner.execute(prompt, signal, true);
+          return { content, costUsd: estimated, costSource: estimated === null ? 'unknown' : 'estimated', observedActions: [] };
+        },
+      };
+    }
     if (!isLoopbackHost(endpoint.hostname)) {
       if (!this.planFrontier) throw new JobTrialsError('JOB_TRIAL_POLICY_DENIED', 'No configured frontier provider.', 403);
       return this.planFrontier(workspace, cand, prompt);
@@ -696,11 +752,12 @@ export class JobTrialsService {
       contract: rec.contract,
       runnerBinding: {
         kind: 'loopback-openai-runner' as const,
-        targetLabel: 'Owner loopback runner',
+        targetLabel: candidate.agentId ? 'Local agent ' + candidate.agentId : 'Owner loopback runner',
         endpointOrigin: url.href,
         candidateRevision: candidate.candidateRevision,
       },
-      model: { provider: candidate.provider, model: candidate.model },
+      model: { provider: candidate.provider, model: candidate.model,
+        ...(candidate.agentId ? { modelRevision: candidate.candidateRevision } : {}) },
       allowedTools: [...rec.contract.allowedTools],
       skillRevisions: [],
     };
@@ -748,6 +805,7 @@ export class JobTrialsService {
   }
 
   async runMeasuredTrial(params: {
+    definitionSha256?: string;
     onStarted?: (record: PersistedJobTrialRecord) => void;
     workspaceDir: string;
     comparatorId: JobTrialComparatorId;
@@ -767,6 +825,7 @@ export class JobTrialsService {
     const redactedInput = freezeInput(params.comparatorId, params.input);
     const preflight = await this.preflightMeasuredTrial({
       input: redactedInput,
+      definitionSha256: params.definitionSha256,
       workspaceDir: params.workspaceDir,
       comparatorId: params.comparatorId,
       requireDeliveryTimes: params.requireDeliveryTimes,
@@ -835,7 +894,9 @@ export class JobTrialsService {
           if (!submission) throw new Error('No JSON deliverable.');
           const observedActions = reply.observedActions;
           evidence.observedActions = observedActions;
-          evidence.checks = params.comparatorId === RELEASE_READINESS_JOB_ID
+          evidence.checks = contract.declarative
+            ? verifyServiceSubmission({contract, input: redactedInput, submission, observedActions}).checks
+            : params.comparatorId === RELEASE_READINESS_JOB_ID
             ? compareReleaseReadinessSubmission({ input: redactedInput as ReleaseReadinessSnapshotInput,
                 submission: submission as unknown as ReleaseReadinessSubmission, observedActions }).checks
             : compareSupplierQuoteSubmission({ input: redactedInput as SupplierQuoteComparisonInput,
@@ -862,8 +923,8 @@ export class JobTrialsService {
       if (isActionableTrial(record)) {
         const index = evidences.findIndex((e) => e.candidateId === selection.winner?.candidateId);
         const { candidateId, candidateRevision, provider, model } = evidences[index];
-        const { baseUrl, estimatedCostPerRunUsd } = candidates[index];
-        this.winners.set(trialId, { candidateId, candidateRevision, provider, model, baseUrl, estimatedCostPerRunUsd });
+        const { baseUrl, estimatedCostPerRunUsd, agentId } = candidates[index];
+        this.winners.set(trialId, { candidateId, candidateRevision, provider, model, baseUrl, estimatedCostPerRunUsd, ...(agentId ? { agentId } : {}) });
       }
       this.saveRecord(record);
       return structuredClone(record);
@@ -894,9 +955,16 @@ export class JobTrialsService {
 
   /** Re-evaluates staleness against the current contract definition revision. */
   withFreshness(rec: PersistedJobTrialRecord): PersistedJobTrialRecord {
-    const currentContract = this.getContract(rec.comparatorId, rec.contract.revision === '1.1.0');
+    let currentContract: JobDefinitionContract | undefined;
+    try {
+      currentContract = rec.comparatorId === 'declarative-v2'
+        ? this.currentDraft(rec.workspaceDir, rec.contract.declarative?.contentSha256)
+        : this.getContract(rec.comparatorId, rec.contract.revision === '1.1.0');
+    } catch (err) {
+      if (!(err instanceof JobTrialsError) || err.code !== 'JOB_TRIAL_STALE') throw err;
+    }
     const isStale =
-      rec.selection.stale ||
+      !currentContract || rec.selection.stale ||
       rec.contract.contentSha256 !== currentContract.contentSha256 ||
       rec.selection.verifierVersion !== currentContract.verifierVersion;
     if (!isStale) return structuredClone(rec);
@@ -1026,12 +1094,17 @@ export class JobTrialsService {
 
   private loadDeclarativeDefs(): Record<string, Array<DeclarativeJobDefinition & { qualificationInvalidated: boolean; workspaceDir: string; createdAt: string }>> {
     const p = this.declarativeDefsPath();
-    if (!existsSync(p)) return {};
+    if (!existsSync(p)) return Object.create(null);
     try {
       const parsed = JSON.parse(readFileSync(p, 'utf8'));
-      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) ||
+          Object.entries(parsed).some(([id, records]) => !Array.isArray(records) ||
+            records.some(r => r?.jobDefinitionId !== id || typeof r.workspaceDir !== 'string' || typeof r.revision !== 'string'))) {
+        throw new Error('Invalid job definition history');
+      }
+      return Object.assign(Object.create(null), parsed);
     } catch {
-      return {};
+      throw new JobTrialsError('JOB_DEFINITION_STORE_INVALID', 'Cannot read definition history. Restore the file before retrying.', 503);
     }
   }
 
@@ -1066,7 +1139,8 @@ export class JobTrialsService {
     }
     const map = this.loadDeclarativeDefs();
     const id = check.definition.jobDefinitionId;
-    if ((map[id] ?? []).length > 0) {
+    const key = normalizeTrialWorkspaceKey(workspaceDir);
+    if ((map[id] ?? []).some(r => normalizeTrialWorkspaceKey(r.workspaceDir) === key)) {
       throw new JobTrialsError(
         'JOB_DEFINITION_ALREADY_EXISTS',
         `Job definition "${id}" already exists; submit a revision instead.`,
@@ -1079,7 +1153,7 @@ export class JobTrialsService {
       workspaceDir: resolve(workspaceDir),
       createdAt: new Date().toISOString(),
     };
-    map[id] = [record];
+    map[id] = [...(map[id] ?? []), record];
     this.saveDeclarativeDefs(map);
     return { ok: true as const, definition: record, errors: [] };
   }
@@ -1111,6 +1185,10 @@ export class JobTrialsService {
     });
     if (!check.ok || !check.definition) {
       return { ok: false as const, errors: check.errors };
+    }
+    const revision = check.definition.revision;
+    if (revs.some(r => r.revision === revision)) {
+      throw new JobTrialsError('JOB_DEFINITION_REVISION_EXISTS', 'Revision already exists in this workspace.', 409);
     }
     const semanticChanged = check.definition.contentSha256 !== latest.contentSha256;
     const record = {

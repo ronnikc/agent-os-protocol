@@ -7,7 +7,7 @@
 
 **Target Release:** v5.8.0
 
-**Status:** Implemented (PR pending CI / independent review; physical hardware matrix rows remain hardware-gated)
+**Status** · Implementation under independent review. Hardware matrix evidence belongs to engineering on separate hardware. [Owner installation follows 6.0.0 publication](execution.md#owner-installation-after-publication).
 
 **Created:** 2026-12-20
 
@@ -33,7 +33,7 @@ Use the accepted outputs of [37.6.8](sprint-37.6.8.md) in the v5.8.0 candidate. 
 
 ## Work Breakdown
 
-1. Record separate rows for Windows and Linux Radeon 8060S Vulkan inference, ROCm inference and training, CUDA, Apple MLX training, Metal inference and CPU notebook preparation. Record actual device, OS, driver, runtime and reviewed dependency lock.
+1. Record separate rows for Windows and Linux Radeon 8060S Vulkan inference, ROCm inference and training, CUDA, Apple MLX training, Metal inference and CPU notebook preparation. Record actual device, OS, driver, runtime and reviewed dependency lock. Only report results for measured configurations. An unmeasured 8060S row stays unverified until tested independently or during the later owner run.
 2. Exercise LoRA, QLoRA, SFT, DPO, ORPO and GRPO where specified. Show sparse model presets, actual context, offload, attention, KV cache, sampling and template settings. Treat a plan estimate separately from applied settings.
 3. Run bounded property checks and approved Lean and Z3 cases per completion. Record tool versions, exit status, score and proof reference. Independently requalify merged and quantized GGUF or MLX output under the exact serving backend.
 

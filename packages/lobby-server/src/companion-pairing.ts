@@ -13,13 +13,20 @@
  *    and non-approver roles (`403 ROLE_CANNOT_SIGN`) fail closed.
  */
 
-import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import {
   redactSensitiveText,
   verifyDecisionReceipt,
   type DecisionReceipt,
   type OrgMemberRole,
 } from '@agent-os-protocol/protocol-core';
+
+interface CompanionApprovalScope {
+  requestId: string;
+  termsDigest: string;
+  agentId: string;
+  threadId?: string;
+}
 
 export interface CompanionPairingTokenRecord {
   pairingId: string;
@@ -41,6 +48,8 @@ export interface CompanionSession {
   canSign: boolean;
   allowRemoteExecution: false;
   pairedAt: string;
+  expiresAt: string;
+  approval?: CompanionApprovalScope;
 }
 
 export interface CompanionCoSignRequest {
@@ -57,13 +66,15 @@ export type CompanionCoSignResult =
   | { ok: true; session: CompanionSession; signerDid: string; receiptDigest: string }
   | {
       ok: false;
-      status: 401 | 403 | 409;
+      status: 401 | 403 | 409 | 503;
       code:
         | 'INVALID_COMPANION_SESSION'
         | 'VOICE_CANNOT_SIGN'
         | 'REMOTE_EXECUTION_DISABLED'
         | 'ROLE_CANNOT_SIGN'
+        | 'REQUEST_ID_MISMATCH'
         | 'TERMS_DIGEST_MISMATCH'
+        | 'COMPANION_STORE_UNAVAILABLE'
         | 'COMPANION_DECISION_ALREADY_COMPLETED'
         | 'INVALID_DECISION_RECEIPT';
       error: string;
@@ -80,6 +91,7 @@ export class CompanionPairingManager {
       memberRole: OrgMemberRole;
       expiresAtMs: number;
       claimed: boolean;
+      approval?: CompanionApprovalScope;
     }
   >();
   private readonly sessions = new Map<string, CompanionSession>();
@@ -98,6 +110,7 @@ export class CompanionPairingManager {
     memberDid: string;
     memberRole: OrgMemberRole;
     lobbyOrigin: string;
+    approval?: CompanionApprovalScope;
     ttlMs?: number;
     nowMs?: number;
   }): CompanionPairingTokenRecord {
@@ -125,6 +138,7 @@ export class CompanionPairingManager {
       memberRole: params.memberRole,
       expiresAtMs,
       claimed: false,
+      ...(params.approval && { approval: { ...params.approval } }),
     });
 
     const cleanOrigin = params.lobbyOrigin.replace(/\/+$/, '');
@@ -172,7 +186,7 @@ export class CompanionPairingManager {
     if (record.claimed) {
       return { ok: false, status: 409, code: 'PAIRING_TOKEN_REPLAYED', error: 'Pairing token has already been claimed (single-use).' };
     }
-    if (nowMs > record.expiresAtMs) {
+    if (nowMs >= record.expiresAtMs) {
       return { ok: false, status: 410, code: 'PAIRING_TOKEN_EXPIRED', error: 'Pairing QR token expired; generate a fresh QR code.' };
     }
 
@@ -188,13 +202,20 @@ export class CompanionPairingManager {
       canSign: record.memberRole === 'owner' || record.memberRole === 'approver',
       allowRemoteExecution: false,
       pairedAt: new Date(nowMs).toISOString(),
+      expiresAt: new Date(record.expiresAtMs).toISOString(),
+      ...(record.approval && { approval: record.approval }),
     };
     this.sessions.set(sessionToken, session);
     return { ok: true, session };
   }
 
-  getSession(sessionToken: string): CompanionSession | undefined {
-    return this.sessions.get(sessionToken);
+  getSession(sessionToken: string, nowMs = Date.now()): CompanionSession | undefined {
+    const session = this.sessions.get(sessionToken);
+    if (session && nowMs >= Date.parse(session.expiresAt)) {
+      this.sessions.delete(sessionToken);
+      return undefined;
+    }
+    return session;
   }
 
   /** Sprint 37.6.10: revoke an active companion session by token or sessionId (blocks reconnects). */
@@ -211,7 +232,9 @@ export class CompanionPairingManager {
 
   listSessions(lobbyId?: string): Array<Omit<CompanionSession, 'sessionToken'>> {
     const out: Array<Omit<CompanionSession, 'sessionToken'>> = [];
-    for (const s of this.sessions.values()) {
+    for (const token of this.sessions.keys()) {
+      const s = this.getSession(token);
+      if (!s) continue;
       if (lobbyId && s.lobbyId !== lobbyId) continue;
       const { sessionToken: _secret, ...safe } = s;
       out.push(safe);
@@ -219,8 +242,11 @@ export class CompanionPairingManager {
     return out;
   }
 
-  async verifyCoSignSubmission(req: CompanionCoSignRequest): Promise<CompanionCoSignResult> {
-    const session = this.sessions.get(req.sessionToken);
+  async verifyCoSignSubmission(
+    req: CompanionCoSignRequest,
+    record?: (digest: string) => 'recorded' | 'duplicate' | 'stale',
+  ): Promise<CompanionCoSignResult> {
+    const session = this.getSession(req.sessionToken);
     if (!session) {
       return {
         ok: false,
@@ -269,16 +295,20 @@ export class CompanionPairingManager {
       };
     }
 
-    const decisionKey = `${req.requestId}:${req.decisionReceipt.payload_digest}`;
-    if (this.completedDecisionDigests.has(decisionKey)) {
-      return {
-        ok: false,
-        status: 409,
-        code: 'COMPANION_DECISION_ALREADY_COMPLETED',
-        error: 'This companion decision receipt has already been completed and cannot be replayed.',
-      };
+    if (!req.requestId || req.decisionReceipt.payload.request_id !== req.requestId) {
+      return { ok: false, status: 409, code: 'REQUEST_ID_MISMATCH', error: 'Decision does not match this approval.' };
     }
-
+    if (req.decisionReceipt.payload.lobby_id !== session.lobbyId || req.decisionReceipt.payload.decided_by !== session.memberDid) {
+      return { ok: false, status: 403, code: 'INVALID_DECISION_RECEIPT', error: 'Decision must match the paired lobby and member.' };
+    }
+    if (session.approval && (session.approval.requestId !== req.requestId ||
+        session.approval.termsDigest !== req.expectedTermsDigest ||
+        session.approval.agentId !== req.decisionReceipt.payload.agent_id)) {
+      return { ok: false, status: 409, code: 'TERMS_DIGEST_MISMATCH', error: 'Pair again for the new decision.' };
+    }
+    const decisionKey = createHash('sha256').update(JSON.stringify([
+      session.lobbyId, req.requestId, req.expectedTermsDigest, session.memberDid,
+    ])).digest('hex');
     const receiptCheck = await verifyDecisionReceipt(req.decisionReceipt);
     if (!receiptCheck.valid) {
       return {
@@ -286,6 +316,29 @@ export class CompanionPairingManager {
         status: 403,
         code: 'INVALID_DECISION_RECEIPT',
         error: `DecisionReceipt signature invalid: ${receiptCheck.reason || 'verification failed'}`,
+      };
+    }
+
+    // A revoke or a competing confirmation may have completed during verification.
+    // Consume once per signer so different quorum members can still confirm.
+    if (this.getSession(req.sessionToken) !== session) {
+      return { ok: false, status: 401, code: 'INVALID_COMPANION_SESSION', error: 'Companion session was revoked.' };
+    }
+    let result: 'recorded' | 'duplicate' | 'stale';
+    try {
+      result = this.completedDecisionDigests.has(decisionKey) ? 'duplicate' : record ? record(decisionKey) : 'recorded';
+    } catch {
+      return { ok: false, status: 503, code: 'COMPANION_STORE_UNAVAILABLE', error: 'Could not save this confirmation.' };
+    }
+    if (result === 'stale') {
+      return { ok: false, status: 409, code: 'TERMS_DIGEST_MISMATCH', error: 'Refresh the pending approval.' };
+    }
+    if (result === 'duplicate') {
+      return {
+        ok: false,
+        status: 409,
+        code: 'COMPANION_DECISION_ALREADY_COMPLETED',
+        error: 'This companion decision receipt has already been completed and cannot be replayed.',
       };
     }
 

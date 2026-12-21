@@ -7,7 +7,7 @@
 
 **Target Release:** v5.8.0
 
-**Status:** Implemented (PR pending CI / independent review; physical Windows laptop W12 evidence remains hardware-gated)
+**Status** · Implementation under independent review. W12 evidence belongs to engineering on separate hardware. [Owner installation follows 6.0.0 publication](execution.md#owner-installation-after-publication).
 
 **Created:** 2026-12-20
 
@@ -40,6 +40,14 @@ Use the accepted outputs of [37.6.3](sprint-37.6.3.md) in the v5.8.0 candidate. 
 ## C.1 API Contract Trace
 
 Proposed paired /api/forge/learning-policy GET and PUT use expected revision. POST /api/forge/learning-batches accepts a policy reference and idempotency key. Return the stored run or a typed conflict on changed intent. Resolve sources server-side. Revoking the grant prevents all further training.
+
+### One approved run on Windows
+
+The default is off. Scheduled preparation permits no training. To queue a run, the owner enables one-run approvals with a cadence, minimum new examples, maximum batches and runs per UTC day, idle time, minimum free workspace disk, maximum total system memory in use and separate waiting and execution time limits of the same length. AC power is required. Create a new local grant for the exact reviewed dataset, digest, model and recipe after saving the policy. Select the prepared batch and review the actual backend and training parameters. The paired operator then confirms this single run using POST /api/forge/learning-batches/:batchId/authorize. This authorization is held only by the running Panel. No caller-supplied resource readings authorize execution.
+
+The desktop samples elapsed idle time and AC status through Windows, disk space on the workspace volume and system memory use. Unsupported or stale readings prevent a start or stop a run. A durable reservation binds the run before dispatch. Refresh the batch list to see the run, stop reason or latest evaluation ID. Closing the Panel cancels the queue. After interruption check the last complete checkpoint and issue a fresh grant before an explicit manual restart. A stopped batch never re-arms itself. No remote trainer, service publication or deployment is selected by this queue.
+
+Evaluation still needs the operator to select and qualify the served artifact and run the frozen evaluation. Record the evaluation ID against its originating batch. Reject a losing candidate, or use the independent measured-gain and owner receipts in [37.6.3](sprint-37.6.3.md) for the selected winner. On rollback turn scheduling off, cancel outstanding runs, reconcile each run and restore the last approved generation.
 
 ## C.2 Form Completeness Gate and accessibility
 

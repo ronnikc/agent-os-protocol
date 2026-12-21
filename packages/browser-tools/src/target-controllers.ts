@@ -155,6 +155,7 @@ export interface TargetSessionView {
   connected: boolean;
   pausedOnDisconnect: boolean;
   localSuspendedAt: string | null;
+  stopTiming?: ControllerStopTimingRecord;
   remoteAcknowledged: RemoteAckState;
   inFlightCount: number;
   createdAt: string;
@@ -1455,8 +1456,10 @@ interface InternalTargetSession {
   createdAt: string;
   updatedAt: string;
   localSuspendedAt: string | null;
+  stopTiming?: ControllerStopTimingRecord;
   remoteAcknowledged: RemoteAckState;
   ackEpoch: number;
+  lastDispatchedAt?: string;
   takeoverLatencyMs: number | null;
   browserSession: BrowserTakeoverSession | null;
   inFlight: Map<string, InFlightAction>;
@@ -2150,6 +2153,7 @@ export class UnifiedTargetControllerManager {
       connected: s.connected,
       pausedOnDisconnect: s.status === 'paused_disconnected',
       localSuspendedAt: s.localSuspendedAt,
+      ...(s.stopTiming ? { stopTiming: { ...s.stopTiming } } : {}),
       remoteAcknowledged: s.remoteAcknowledged,
       inFlightCount: s.inFlight.size,
       createdAt: s.createdAt,
@@ -3100,6 +3104,7 @@ export class UnifiedTargetControllerManager {
       markSettled,
       finalOutcome: null,
     };
+    s.lastDispatchedAt = nowIso(nowMs);
     s.inFlight.set(actionId, entry);
     this.persistState();
 
@@ -3387,10 +3392,18 @@ export class UnifiedTargetControllerManager {
     }
     // Suspend local dispatch first (synchronously), then do the bookkeeping.
     const wasPaused = s.status === 'paused_disconnected';
+    const requestedAt = nowIso(this.now());
     s.status = 'human_takeover';
     this.revokeGrant(s);
     const invalidatedPendingCount = this.invalidatePending(s);
+    const acknowledgedAt = nowIso(this.now());
     const abortedInFlightCount = this.interruptInFlight(s, 'takeover');
+    // This is when local AbortSignals fired. Neither that signal nor a remote
+    // takeover acknowledgement proves the remote operation actually stopped.
+    s.stopTiming = buildControllerStopTimingRecord({
+      sessionId: s.sessionId, dispatchEpoch: s.grantSeq, requestedAt, acknowledgedAt,
+      lastDispatchedAt: s.lastDispatchedAt ?? null, localAbortedAt: nowIso(this.now()),
+    });
     s.browserSession?.requestHumanTakeover(options.operatorId ?? 'operator', options.reason ?? 'Operator takeover');
     if (!wasPaused || !s.localSuspendedAt) s.localSuspendedAt = nowIso(this.now());
     const takeoverLatencyMs = Number((performance.now() - t0).toFixed(3));
@@ -3451,6 +3464,8 @@ export class UnifiedTargetControllerManager {
     s.activeGrantId = grantId;
     s.status = 'active';
     s.localSuspendedAt = null;
+    delete s.lastDispatchedAt;
+    delete s.stopTiming;
     // The suspension is over; late takeover acknowledgements are ignored (epoch bump).
     s.ackEpoch += 1;
     s.remoteAcknowledged = 'not_applicable';
@@ -3659,7 +3674,10 @@ export function computeTakeoverBenchmarkStats(
   samplesMs: readonly number[],
   warmupCount = 0,
 ): TakeoverBenchmarkStats {
-  const warm = Math.max(0, Math.min(warmupCount, samplesMs.length));
+  if (!Number.isSafeInteger(warmupCount) || warmupCount < 0 || warmupCount > samplesMs.length) {
+    throw new RangeError('Warm-up count must be a whole number within the supplied samples.');
+  }
+  const warm = warmupCount;
   const measured = samplesMs.slice(warm).filter((x) => Number.isFinite(x) && x >= 0).sort((a, b) => a - b);
   const p50Ms = percentile(measured, 50);
   const p95Ms = percentile(measured, 95);
@@ -3670,6 +3688,6 @@ export function computeTakeoverBenchmarkStats(
     p50Ms,
     p95Ms,
     maxMs,
-    meetsSub100msP95: measured.length > 0 && p95Ms < 100,
+    meetsSub100msP95: measured.length >= 200 && measured.length + warm === samplesMs.length && p95Ms < 100,
   };
 }
