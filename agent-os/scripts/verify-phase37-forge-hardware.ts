@@ -40,7 +40,11 @@ import {
   type QuantizationFormat,
 } from '@agent-os/providers';
 import {
+  FORGE_CROSS_DEVICE_EXTRAPOLATION_CODE,
   FORGE_DOWNLOAD_CHECKSUM_MISMATCH_CODE,
+  assertNoCrossDeviceExtrapolation,
+  evaluateIndependentCompletionReward,
+  verifyAppliedTuningParameters,
   FORGE_DOWNLOAD_CONSENT_REQUIRED_CODE,
   FORGE_OFFLINE_NETWORK_DISABLED_CODE,
   FORGE_UNSUPPORTED_MODEL_FORMAT_CODE,
@@ -871,6 +875,72 @@ async function main(): Promise<void> {
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
+  });
+
+  await check('37.6.9-1/-2/-3/-4: hardware matrix non-extrapolation, independent completion reward blocking & applied-tuning check', () => {
+    const linuxRow = {
+      device: 'Radeon 8060S',
+      os: 'linux',
+      driver: 'rocm-6.3',
+      backend: 'rocm-peft',
+      recipe: 'sft-qlora',
+      status: 'measured' as const,
+      measuredSteps: 20,
+      checkpointReloadOk: true,
+      oomRecoveryOk: true,
+      dependencyLockDigest: 'a'.repeat(64),
+    };
+    // Same exact tuple passes
+    assert.doesNotThrow(() =>
+      assertNoCrossDeviceExtrapolation(linuxRow, {
+        device: 'Radeon 8060S',
+        os: 'linux',
+        driver: 'rocm-6.3',
+        backend: 'rocm-peft',
+        recipe: 'sft-qlora',
+      }),
+    );
+    // Extrapolating Linux ROCm to Windows Vulkan/ROCm is refused
+    assert.throws(
+      () =>
+        assertNoCrossDeviceExtrapolation(linuxRow, {
+          device: 'Radeon 8060S',
+          os: 'win32',
+          driver: 'adrenalin',
+          backend: 'rocm-peft',
+          recipe: 'sft-qlora',
+        }),
+      (e: unknown) => e instanceof ForgeError && e.code === FORGE_CROSS_DEVICE_EXTRAPOLATION_CODE,
+    );
+    // Estimated row cannot be treated as measured
+    assert.throws(
+      () =>
+        assertNoCrossDeviceExtrapolation(
+          { ...linuxRow, status: 'estimated' },
+          { device: linuxRow.device, os: linuxRow.os, driver: linuxRow.driver, backend: linuxRow.backend, recipe: linuxRow.recipe },
+        ),
+      (e: unknown) => e instanceof ForgeError && e.code === FORGE_CROSS_DEVICE_EXTRAPOLATION_CODE,
+    );
+
+    // 37.6.9-2: Two completions scored independently; timeout/skipped/malformed cert -> blocked, reward 0
+    const good = evaluateIndependentCompletionReward({ completionId: 'c1', checkerId: 'z3', checkerVersion: '4.13', checksPassed: true, proofRef: 'proof-1' });
+    const timedOut = evaluateIndependentCompletionReward({ completionId: 'c2', checkerId: 'z3', checkerVersion: '4.13', checksPassed: true, timedOut: true });
+    const skipped = evaluateIndependentCompletionReward({ completionId: 'c3', checkerId: 'lean', checkerVersion: '4.12', checksPassed: true, toolSkipped: true });
+    const badCert = evaluateIndependentCompletionReward({ completionId: 'c4', checkerId: 'lean', checkerVersion: '4.12', checksPassed: true, certificateMalformed: true });
+    assert.equal(good.status, 'passed');
+    assert.equal(good.reward, 1);
+    for (const blocked of [timedOut, skipped, badCert]) {
+      assert.equal(blocked.status, 'blocked');
+      assert.equal(blocked.passed, false);
+      assert.equal(blocked.reward, 0);
+    }
+
+    // 37.6.9-3: Applied tuning parameter verification
+    assert.equal(verifyAppliedTuningParameters({ contextTokens: 8192, kvCacheQuant: 'q8_0' }, { contextTokens: 8192, kvCacheQuant: 'q8_0' }).ok, true);
+    const drift = verifyAppliedTuningParameters({ contextTokens: 8192, kvCacheQuant: 'q8_0' }, { contextTokens: 4096, kvCacheQuant: 'q8_0' });
+    assert.equal(drift.ok, false);
+    assert.equal(drift.mismatches.length, 1);
+    assert.equal(drift.mismatches[0]!.parameter, 'contextTokens');
   });
 
   console.log(`\nverify-phase37-forge-hardware: ${passed} passed, ${failed} failed`);
