@@ -5,7 +5,7 @@
 
 **Start here** · [Implementation order and acceptance gates](execution.md) · [Windows laptop test W01–W15](windows-learning-acceptance.md) · [Architecture](architecture-spec.md)
 
-**Released through v5.7.0.** Sprint `37.5.0` (`#701`–`#711`) ships as **v5.7.0** (browse-only Labor Market inspection, offline coordination, `local_simulation` provenance, and `142 × 142 × 31` catalog). The major release follows two more minor releases (`v5.8.0` → `v5.9.0` → `v6.0.0`). New sprint documents describe requirements. They do not certify device, cloud, network or payment support.
+**Released through v5.8.0.** Sprints `37.6.0`–`37.6.11` (`#713`–`#725`) ship as **v5.8.0** (Windows learning setup, exact Apache-2.0 Qwen catalog pins, verified learning decisions, trainer packages, repeatable attribution, opt-in continuous improvement scheduler, owner-created declarative `v2.0` job builder, balanced 4-family trial matrix, CLI `execSync` fix, offline byte-mode QR companion, hardware matrix, and stop-timing separation). Hardware-gated `W01–W13` and physical GPU matrix evidence remain open engineering items. The major release follows one more minor release (`v5.9.0` → `v6.0.0`). New sprint documents describe requirements. They do not certify device, cloud, network or payment support.
 
 | Release | Sprint range | Deliverable | Exit |
 |---|---|---|---|
@@ -45,7 +45,8 @@
 | [37.4.5](sprint-37.4.5-job-trials.md) | `v5.5.0` | Released (`#688`–`#693`; no catalog additions) | `verify-phase37-job-trials-*` |
 | [37.4.6](sprint-37.4.6-agent-services.md) | `v5.6.0` | Released (`#695`–`#699`; no catalog additions) | `verify-phase37-job-services-*` |
 | [37.5.0](sprint-37.5.0.md) | `v5.7.0` | Released (`#701`–`#711`; `142 × 142 × 31` catalog) | `verify-phase37-labor-market-*`, `verify-phase37-e2e` |
-| [37.6–37.8](execution.md) | `v5.8.0` → `v6.0.0` | Planned | [Evidence record](execution.md#evidence-record) |
+| [37.6](execution.md#v580) | `v5.8.0` | Released (`#713`–`#725`; `W01–W13` & physical GPU matrix open; `142 × 142 × 31` catalog) | `verify-phase37-forge-*`, `verify-phase37-job-trials-*`, `verify-phase37-job-services-*`, `verify-mobile-companion`, `verify-phase37-controller-*` |
+| [37.7–37.8](execution.md) | `v5.9.0` → `v6.0.0` | Planned | [Evidence record](execution.md#evidence-record) |
 
 ## Remaining acceptance evidence
 

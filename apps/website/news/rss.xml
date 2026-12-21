@@ -8,6 +8,21 @@
     <language>en-us</language>
     <lastBuildDate>Mon, 21 Dec 2026 12:00:00 GMT</lastBuildDate>
     <item>
+      <title>Agent OS Protocol v5.8.0: Local Learning Hardening, No-JSON Owner-Created Services, Offline Byte-Mode QR Companion &amp; CLI Security Fix</title>
+      <link>https://agent-os-protocol.com/news/v5.8.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v5.8.0.html</guid>
+      <pubDate>Mon, 21 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v5.8.0 delivers Sprints 37.6.0–37.6.11 of Phase 37 (#713–#725): adds Windows-safe forgeWorkerDir and exact Apache-2.0 Qwen 1.5B/7B LFS catalog pins with streamed checksum verification, SQLite learning_lessons with independent decisions and path-narrowed MCP memory recall, tokenizer-bound trainer packages with sealed Torch checkpoint restore and exact-notebook import, two-disjoint-30-task attributeModelGain() and CAS agent bindings, SQLite-serialized opt-in continuous improvement scheduling, an empty no-JSON owner-created declarative v2.0 job builder (JobDefinitionEditor.tsx) wired through trials, delegation, and private services, balanced 4-family trial matrices, offline byte-mode QR companion pairing with revocation and replay guards, the CLI execSync security fix across Claude/Codex/Gemini probes, the oversized Spend Control POST 413 fix, hardware matrix validation, and real-controller stop-timing separation. Hardware-gated W01–W13 and physical GPU matrix evidence remain open engineering items; the owner AMD Ryzen AI Max+ / Radeon 8060S check follows v6.0.0 publication. Hardening local learning provenance, giving owners a zero-JSON path to author and test reusable job definitions, locking down companion revocation and CLI process spawning, and keeping every hardware and escrow boundary explicitly scoped ensures v5.8.0 is verifiable before v5.9.0 two-device commercial execution and v6.0.0 launch.</description>
+      <category>v5.8.0</category>
+      <category>Local Learning</category>
+      <category>Forge</category>
+      <category>Declarative Jobs</category>
+      <category>QR Companion</category>
+      <category>Security Fix</category>
+      <category>Qwen</category>
+      <category>Phase 37</category>
+    </item>
+    <item>
       <title>Agent OS Protocol v5.7.0: Labor Market &amp; Model Provenance Foundations, Browse-Only Workbench Inspection &amp; 142×142×31 Catalog</title>
       <link>https://agent-os-protocol.com/news/v5.7.0.html</link>
       <guid isPermaLink="true">https://agent-os-protocol.com/news/v5.7.0.html</guid>

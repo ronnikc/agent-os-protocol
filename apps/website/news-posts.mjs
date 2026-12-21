@@ -9,6 +9,39 @@
 
 export const NEWS_POSTS = [
   {
+    version: '5.8.0',
+    slug: 'v5.8.0',
+    date: '2026-12-21',
+    phase: 'Sprints 37.6.0–37.6.11 — Local Learning, Owner-Created Services & Companion Hardening (Exact Qwen Pins, No-JSON Job Builder, Offline QR & CLI Security Fix)',
+    category: 'minor',
+    badge: 'Minor Release',
+    headline: 'Agent OS Protocol v5.8.0: Local Learning Hardening, No-JSON Owner-Created Services, Offline Byte-Mode QR Companion & CLI Security Fix',
+    summary:
+      'v5.8.0 delivers Sprints 37.6.0–37.6.11 of Phase 37 (#713–#725): adds Windows-safe forgeWorkerDir and exact Apache-2.0 Qwen 1.5B/7B LFS catalog pins with streamed checksum verification, SQLite learning_lessons with independent decisions and path-narrowed MCP memory recall, tokenizer-bound trainer packages with sealed Torch checkpoint restore and exact-notebook import, two-disjoint-30-task attributeModelGain() and CAS agent bindings, SQLite-serialized opt-in continuous improvement scheduling, an empty no-JSON owner-created declarative v2.0 job builder (JobDefinitionEditor.tsx) wired through trials, delegation, and private services, balanced 4-family trial matrices, offline byte-mode QR companion pairing with revocation and replay guards, the CLI execSync security fix across Claude/Codex/Gemini probes, the oversized Spend Control POST 413 fix, hardware matrix validation, and real-controller stop-timing separation. Hardware-gated W01–W13 and physical GPU matrix evidence remain open engineering items; the owner AMD Ryzen AI Max+ / Radeon 8060S check follows v6.0.0 publication.',
+    whyItMatters:
+      'Hardening local learning provenance, giving owners a zero-JSON path to author and test reusable job definitions, locking down companion revocation and CLI process spawning, and keeping every hardware and escrow boundary explicitly scoped ensures v5.8.0 is verifiable before v5.9.0 two-device commercial execution and v6.0.0 launch.',
+    highlights: [
+      {
+        title: 'Verified Local Models, Learning Decisions & Trainer Packages (#713–#717, #725)',
+        body: 'Ships exact Apache-2.0 Qwen 1.5B and 7B LFS pins with streamed checksum verification, SQLite learning_lessons preserving verification boundaries after dismissal/withdrawal, separate pending/committed capture-dedup.json, tokenizer-bound trainer packages with sealed Torch checkpoint restore and exact-notebook import, two-disjoint-30-task attributeModelGain() with CAS agent bindings, and a SQLite-serialized opt-in ForgeLearningSchedulerStore (default mode: off) with owner-paired mutations and grant-loss interruption.',
+      },
+      {
+        title: 'No-JSON Owner-Created Declarative v2.0 Services (#718, #719, #725)',
+        body: 'Introduces declarative-job-definitions.ts with bounded integer-minor-unit rule evaluation, workspace-isolated immutable revisions, and JobDefinitionEditor.tsx wired end-to-end through the shared tool-free adapter for validation, trials, delegation, and private services while leaving v1.0 contracts unchanged. Balanced 4-family trial matrices enforce 12 unique tasks, 3 repetitions, and 2 candidates per family.',
+      },
+      {
+        title: 'Offline Byte-Mode QR Companion, Hardware Matrix & Stop Timing (#721–#725)',
+        body: 'Replaces the QR placeholder with offline byte-mode QR encoding (companion-qr.ts), adds manager and self revocation, disconnect/reconnect refusal, and 409 completed-decision replay guards, enforces independent completion proof in hardware-matrix.ts, and records stop timing on the real controller (pending_unknown until observed) alongside warm-up vs measured 200-iteration Take Over statistics.',
+      },
+      {
+        title: 'Security Fixes & Honest Scope Boundaries (#720, #721, #725)',
+        body: 'Replaces interpolated execSync probes in claude-cli.ts, codex-cli.ts, and gemini-cli.ts with argument-array cli-probe.ts across all platforms (#720), fixes the Windows oversized Spend Control POST 413 handling (#725), stabilizes Watercooler restart tests on Windows (#721), and explicitly keeps W01–W13, physical multi-GPU runs, live escrow, W14, and Draft #647 scoped separately.',
+      },
+    ],
+    verifyCmd: 'npm run verify-phase37-forge-service && npm run verify-phase37-job-services-sharing && npm run verify-mobile-companion && npm run verify-phase37-e2e',
+    tags: ['v5.8.0', 'Local Learning', 'Forge', 'Declarative Jobs', 'QR Companion', 'Security Fix', 'Qwen', 'Phase 37'],
+  },
+  {
     version: '5.7.0',
     slug: 'v5.7.0',
     date: '2026-12-21',
