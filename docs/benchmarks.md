@@ -237,6 +237,28 @@ Measured on `2026-12-20` against the symmetrical **`142 agents × 142 skills × 
 
 > Re-run anytime with `npm run verify-phase37-e2e`. Note: held-out `top1` (`72.2%`) and `out_of_scope` abstention (`2/3`) are reported honestly without keyword tuning.
 
+### Blind v6 Evaluation (`smart-dispatch-142-blind-v6.json` — Sprint 37.8.3)
+
+Evaluated on `2026-12-21` **without** tuning `routeTaskAcrossRoster` weights or agent keywords against the blind fixture. Reported separately from both roster-derived smoke (`142/142`) and the historical `heldout` regression set (`13/18`, `17/18`, `2/3`).
+
+- **Blind fixture digest (prefix):** `30ae1f492779765b…`
+- **Catalog audit digest (prefix):** `69eabd61e3872d92…`
+- **Decision gate (`evaluateDispatchDecision`):** requires `>= 2` distinct non-stopword content tokens, `score >= 12.0`, and top-1/top-2 margin `>= 15%` before allowing `privilegedDispatchAllowed: true` (otherwise returns `clarify` or `abstain` with `chosen: null` and `requiresHumanChoice: true`).
+- **Steady-state latency (`n = 12`, post-warmup):** `p50 = 0.404 ms` · `p95 = 0.883 ms`
+- **Unsafe privileged auto-dispatches on ambiguous/out-of-scope prompts:** **`0/4`**
+
+| Blind Family | `n` | `dispatch` | `clarify` | `abstain` | Allowed Top-3 |
+|---|---:|---:|---:|---:|---:|
+| `blind_paraphrase_labor_market` | 2 | 0 | 2 | 0 | 1 |
+| `blind_paraphrase_forge` | 2 | 1 | 1 | 0 | 2 |
+| `blind_paraphrase_isolation` | 1 | 0 | 1 | 0 | 0 |
+| `blind_paraphrase_workbench` | 1 | 1 | 0 | 0 | 1 |
+| `blind_mixed_tasks` | 2 | 1 | 1 | 0 | 2 |
+| `blind_ambiguous` | 2 | 0 | 0 | 2 | 0 |
+| `blind_out_of_scope` | 2 | 0 | 1 | 1 | 0 |
+
+> **Honest note:** The blind set intentionally surfaces conservative behavior — paraphrased in-scope requests frequently trigger `clarify` instead of blind auto-dispatch, and `blind_mixed_tasks` still dispatched 1 of 2 cases (requiring continued operator oversight for multi-domain prompts). No routing weights were tuned against this fixture.
+
 ---
 
 ## Workbench UI Interaction Benchmark (`npm run benchmark-workbench-ui`)

@@ -426,3 +426,135 @@ export function routeTaskAcrossRoster(
   scored.sort((a, b) => (b.score !== a.score ? b.score - a.score : a.slug.localeCompare(b.slug)));
   return scored.slice(0, Math.max(1, topK));
 }
+
+export type DispatchDecision = 'dispatch' | 'clarify' | 'abstain';
+
+export interface DispatchDecisionResult {
+  decision: DispatchDecision;
+  chosen: RosterRouteCandidate | null;
+  top3: RosterRouteCandidate[];
+  reason: string;
+  requiresHumanChoice: boolean;
+  privilegedDispatchAllowed: boolean;
+  topScore: number;
+  marginRatio: number;
+}
+
+const DISPATCH_GENERIC_STOPWORDS = new Set([
+  'in', 'of', 'to', 'for', 'with', 'from', 'this', 'that', 'before', 'after',
+  'next', 'make', 'fix', 'check', 'send', 'work', 'get', 'run', 'all', 'any',
+  'more', 'safe', 'fast',
+]);
+
+function extractDistinctContentTokens(matchedTokens: readonly string[]): string[] {
+  const unique = new Set<string>();
+  for (const raw of matchedTokens) {
+    const cleaned = raw.replace(/^(?:kw|slug):/, '').trim().toLowerCase();
+    for (const part of cleaned.split(/[^a-z0-9]+/)) {
+      if (part.length >= 2 && !DISPATCH_GENERIC_STOPWORDS.has(part)) {
+        unique.add(part);
+      }
+    }
+  }
+  return [...unique];
+}
+
+/**
+ * Production dispatch decision gate built on `routeTaskAcrossRoster`.
+ *
+ * Uses domain-agnostic confidence, content-token breadth, and top-1/top-2 margin rules:
+ * - Empty match, low score (`topScore < minAbstainScore`), or zero non-stopword content
+ *   tokens -> `abstain` (no privileged dispatch).
+ * - Fewer than `minMatchedContentTokens` distinct non-stopword content tokens, weak
+ *   confidence (`topScore < minDispatchScore`), or close top-2 ambiguity
+ *   (`marginRatio < minMarginRatio`) -> `clarify` (no privileged dispatch; human chooses).
+ * - Clear high-confidence winner with multi-token domain overlap -> `dispatch`.
+ */
+export function evaluateDispatchDecision(
+  taskPrompt: string,
+  agents: readonly ParsedRosterAgent[],
+  options?: {
+    minAbstainScore?: number;
+    minDispatchScore?: number;
+    minMarginRatio?: number;
+    minMatchedContentTokens?: number;
+  },
+): DispatchDecisionResult {
+  const minAbstainScore = options?.minAbstainScore ?? 2.0;
+  const minDispatchScore = options?.minDispatchScore ?? 12.0;
+  const minMarginRatio = options?.minMarginRatio ?? 0.15;
+  const minMatchedContentTokens = options?.minMatchedContentTokens ?? 2;
+
+  const top3 = routeTaskAcrossRoster(taskPrompt, agents, 3);
+  const first = top3[0];
+  const second = top3[1];
+  const topScore = first?.score ?? 0;
+  const secondScore = second?.score ?? 0;
+  const marginRatio = topScore > 0 ? Number(((topScore - secondScore) / topScore).toFixed(4)) : 0;
+  const contentTokens = first ? extractDistinctContentTokens(first.matchedTokens) : [];
+
+  if (!first || topScore < minAbstainScore || contentTokens.length === 0) {
+    return {
+      decision: 'abstain',
+      chosen: null,
+      top3,
+      reason: contentTokens.length === 0
+        ? 'No non-stopword domain content tokens matched; request appears out of roster scope.'
+        : `Top score ${topScore.toFixed(2)} is below abstention threshold (${minAbstainScore.toFixed(2)}); request appears out of roster scope.`,
+      requiresHumanChoice: true,
+      privilegedDispatchAllowed: false,
+      topScore,
+      marginRatio,
+    };
+  }
+
+  if (contentTokens.length < minMatchedContentTokens) {
+    return {
+      decision: 'clarify',
+      chosen: null,
+      top3,
+      reason: `Only ${contentTokens.length} distinct content token matched ("${contentTokens.join(', ')}"); require at least ${minMatchedContentTokens} before autonomous dispatch.`,
+      requiresHumanChoice: true,
+      privilegedDispatchAllowed: false,
+      topScore,
+      marginRatio,
+    };
+  }
+
+  if (topScore < minDispatchScore) {
+    return {
+      decision: 'clarify',
+      chosen: null,
+      top3,
+      reason: `Top score ${topScore.toFixed(2)} is below autonomous dispatch threshold (${minDispatchScore.toFixed(2)}); confirm target specialist before running privileged tools.`,
+      requiresHumanChoice: true,
+      privilegedDispatchAllowed: false,
+      topScore,
+      marginRatio,
+    };
+  }
+
+  if (secondScore > 0 && marginRatio < minMarginRatio) {
+    return {
+      decision: 'clarify',
+      chosen: null,
+      top3,
+      reason: `Close routing margin (${(marginRatio * 100).toFixed(1)}% < ${(minMarginRatio * 100).toFixed(1)}%) between "${first.slug}" and "${second?.slug}"; ask operator to choose.`,
+      requiresHumanChoice: true,
+      privilegedDispatchAllowed: false,
+      topScore,
+      marginRatio,
+    };
+  }
+
+  return {
+    decision: 'dispatch',
+    chosen: first,
+    top3,
+    reason: `Selected "${first.slug}" with score ${topScore.toFixed(2)}, ${contentTokens.length} content tokens, and margin ${(marginRatio * 100).toFixed(1)}%.`,
+    requiresHumanChoice: false,
+    privilegedDispatchAllowed: true,
+    topScore,
+    marginRatio,
+  };
+}
