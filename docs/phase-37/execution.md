@@ -21,41 +21,43 @@
 
 > Prepare v5.7.0 only. Read Sprint 37.5.0 and the 7A checks above on current main. Check existing PRs, tags and published releases first. Verify the two review fixes and every enabled control. If a release blocker appears, stop the cut and return the exact reproduction and affected build. Otherwise prepare the release PR, verify its exact head and merged tree and follow the approved release procedure. Confirm the published version, asset and registry inventory, deployment, install and rollback evidence. Report the release URL, commit and checks. Stop before v5.8.0.
 
-The earlier planning labels 7B–7H identify unfinished installed and learning work. They move into 5.8.0 with 8A–8G. They carry no implication that a Windows training cycle has passed in 5.7.0. Arrange an engineering Windows test host at 37.6.0. Follow the [owner installation schedule](#owner-installation-after-publication) for the Radeon 8060S machine. Use measured learning gains on ordinary tasks with services off as a first-class release criterion. A second user-defined specialist must also work privately.
+The earlier planning labels 7B–7H move into 5.8.0 with 8A–8G. The feature work stays in those sprints. Follow the [owner installation schedule](#owner-installation-after-publication) for the installed Windows learning run. Report measured gains only after independent review of the actual results.
 
 ## How to execute the next releases
 
 1. Choose the single authorized release below. Each row links to its complete sprint contract. Work top to bottom. Split work into focused PRs as needed and keep changes to shared contracts compatible until their consumers migrate. Never treat an existing green test as proof of a new user journey.
 2. Read the linked modules and existing checks. First reproduce the missing behavior on the unchanged base. Add regression coverage and retain the original negative cases. Record observed results against all four numbered criteria for each sprint.
-3. Submit the release's implementation for independent review before a version bump. Pause a release if a required engineering observation depends on an unavailable device, consent or deployment. Distinguish these observations from the separate owner installation after publication. The reviewer tests the combined tree, fixes confirmed defects on separate branches and follows them through CI and merge.
+3. Submit the release's implementation for independent review before a version bump. Pause a release if a required engineering observation depends on an unavailable device, consent or deployment. Apply the [W01–W13 deferral](#owner-installation-after-publication) before deciding which observations are due. The reviewer tests the combined tree, fixes confirmed defects on separate branches and follows them through CI and merge.
 4. After a release decision, the release operator owns versioning and publication. Verify post-publication results before beginning the next release. Do not roll unresolved requirements into a later version without an explicit scope decision.
 
 
 ## Owner installation after publication
 
-**Decision recorded 21 December 2026.** The owner will install the published **v6.0.0** Windows build on the AMD Ryzen AI Max+ machine with Radeon 8060S and 64 GB RAM. Do not schedule that machine for a preview, a release candidate or a 5.x installation. This owner run is a follow-up after publication and cannot block merging fixes, cutting or publishing any of the three releases.
+**Owner decision, 21 December 2026.** Defer the entire W01–W13 Windows acceptance run until **after v6.0.0 is published and the public Windows installer is verified**. The owner will run it on the AMD Ryzen AI Max+ laptop with Radeon 8060S and 64 GB RAM. No substitute engineering run of W01–W13 is due before 5.8.0, 5.9.0 or 6.0.0. Keep the owner's laptop clean for the published installer.
 
 | When | Who and where | Required record |
 |---|---|---|
-| Before 5.8.0 | Engineering on available supported Windows hardware | W01–W13, controller measurements and the 5.8.0 sprint evidence. Record the actual hardware and any unverified combinations. |
-| Before 5.9.0 | Engineering and an independent caller on separate devices | W14 and the commercial and recovery tests. |
-| Before 6.0.0 | Independent reviewers on clean and upgrade test profiles | W15, integrated checks and distribution rehearsal. Keep the owner's machine clean for the published installer. |
-| After 6.0.0 is published and the Windows asset is verified | Owner on the 64 GB Radeon 8060S machine | [First installation and feedback](windows-learning-acceptance.md#owner-check-after-600-publication). Record the actual setup, results and any follow-up defects. |
+| Before 5.8.0 | Engineering and independent reviewer | Implementation, regression checks and remaining sprint evidence, including the separate controller benchmark. Mark the installed W01–W13 observations deferred. |
+| Before 5.9.0 | Engineering and an independent caller on separate devices | W14 with a separately prepared private service, commercial checks and recovery. No owner test record is required. |
+| Before 6.0.0 | Independent reviewers on clean and upgraded engineering profiles | W15 migration, compatibility, W14 regression and distribution rehearsal. Defer the W01–W13 portion of the repeat until after publication. |
+| After verified public 6.0.0 | Owner on the Windows laptop | [Run W01–W13](windows-learning-acceptance.md#owner-check-after-600-publication) in order. Capture outcomes, skipped prerequisites, evidence and follow-up defects against the installed build. |
 
-Only the owner's installation is deferred. A measurement on another host qualifies only the observed configuration. Keep unmeasured Radeon paths explicitly unverified. Review code, security and privacy issues before merging a fix. Passing CI with only tests outstanding can support a fix merge. Neon still waits for the separate release decision before versioning or publishing.
+This timing applies wherever a sprint, dependency or exit checklist calls for the same installed observations, including daily work, real training, blind comparisons, two cycles and the owner's private service. Record each as **Deferred by owner until after 6.0.0 publication**. A deferred observation neither blocks a release nor counts as a pass. Keep the original procedures and thresholds for the later run. Do not claim measured learning gains or support for an untested hardware configuration.
+
+All other requirements retain their scope. Continue the independent review and fix sprint, exact-head CI, security, privacy, permission, spending and rollback checks for each release. Fix known defects before release. Neon owns versioning and publication after separate approval.
 
 ## v5.8.0
 
-| Order | Sprint | Scope | Required demonstration |
+| Order | Sprint | Scope | Demonstration and timing |
 |---|---|---|---|
-| 1 | [37.6.0](sprint-37.6.0.md) | Windows installation and local inference (7B) | W01–W03 |
-| 2 | [37.6.1](sprint-37.6.1.md) | From verified work to a private training dataset (7C) | W04–W06 |
-| 3 | [37.6.2](sprint-37.6.2.md) | Runnable trainer packages and paired return (7D) | W07–W09 |
-| 4 | [37.6.3](sprint-37.6.3.md) | Prove model gains and switch a daily agent (7E) | W10–W11 |
-| 5 | [37.6.4](sprint-37.6.4.md) | Opt-in continuous improvement (8A) | W12 |
+| 1 | [37.6.0](sprint-37.6.0.md) | Windows installation and local inference (7B) | W01–W03 after 6.0.0 publication |
+| 2 | [37.6.1](sprint-37.6.1.md) | From verified work to a private training dataset (7C) | W04–W06 after 6.0.0 publication |
+| 3 | [37.6.2](sprint-37.6.2.md) | Runnable trainer packages and paired return (7D) | W07–W09 after 6.0.0 publication |
+| 4 | [37.6.3](sprint-37.6.3.md) | Prove model gains and switch a daily agent (7E) | W10–W11 after 6.0.0 publication |
+| 5 | [37.6.4](sprint-37.6.4.md) | Opt-in continuous improvement (8A) | W12 after 6.0.0 publication |
 | 6 | [37.6.5](sprint-37.6.5.md) | Author jobs and verify unfamiliar inputs (8B+8C) | Custom definitions |
 | 7 | [37.6.6](sprint-37.6.6.md) | Measured Job Trials and delegated daily work (8D) | Four job families |
-| 8 | [37.6.7](sprint-37.6.7.md) | Private specialist revisions from measured trials (8E) | W13 |
+| 8 | [37.6.7](sprint-37.6.7.md) | Private specialist revisions from measured trials (8E) | W13 after 6.0.0 publication |
 | 9 | [37.6.8](sprint-37.6.8.md) | Team review, private recall and learning rights (8F) | Team feedback |
 | 10 | [37.6.9](sprint-37.6.9.md) | Hardware qualification and independently scored rewards (8G) | Device evidence |
 | 11 | [37.6.10](sprint-37.6.10.md) | Workbench publication, gateway and companion (7F) | Desktop recovery |
@@ -78,7 +80,7 @@ Only the owner's installation is deferred. A measurement on another host qualifi
 | Order | Sprint | Scope | Required demonstration |
 |---|---|---|---|
 | 1 | [37.8.0](sprint-37.8.0.md) | Clean installation, upgrade and safe recovery (6A) | Upgrade matrix |
-| 2 | [37.8.1](sprint-37.8.1.md) | One installed journey from repository to verified delivery (6B) | W15 |
+| 2 | [37.8.1](sprint-37.8.1.md) | Installed migration and verified delivery (6B) | W15 on engineering profiles |
 | 3 | [37.8.2](sprint-37.8.2.md) | Usability, accessibility and performance (6C) | Installed product review |
 | 4 | [37.8.3](sprint-37.8.3.md) | Catalog integrity and genuine routing quality (6D) | Held-out benchmark |
 | 5 | [37.8.4](sprint-37.8.4.md) | Distribution, migration notes and release rehearsal (6E) | Clean consumers |
