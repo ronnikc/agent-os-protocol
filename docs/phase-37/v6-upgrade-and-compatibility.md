@@ -54,3 +54,9 @@ Every profile migration executed through `ProfileMigrationJournal` follows five 
 4. **No spent-balance rollback or effect loss**: Rejects `spentTotalAtomic` decreases (`MIGRATION_SPENT_BALANCE_ROLLBACK_BLOCKED`) and dropped `confirmedEffectIds` (`MIGRATION_EFFECT_HISTORY_TRUNCATED`).
 5. **Admission-closed restore**: `restoreWithAdmissionClosed()` validates the backup manifest SHA-256, keeps `admissionClosed = true` while any order remains unresolved, replays durable revocations, preserves monotonic spent totals, and ensures zero duplicate external effects.
 6. **Legacy fallback**: Starting the Panel with `?legacy=1` continues to render the legacy ESM UI while inspecting or recovering a Workbench profile.
+
+### Node PLL adapter migration for the major candidate
+
+A lock submission returns `prepared`. Call `verifyLockFinality` and supply an observed commitment through the adapter before attempting settlement. A release or arbitration adapter must confirm finality and return the exact `commitmentHex` with the transaction hash. A submission alone yields `PLL_SETTLEMENT_UNCONFIRMED`. Reconcile the original transaction with the node. Never resubmit on an unknown outcome. Duplicate protection in this transport is process-local. Use a durable operation journal in the host across restarts.
+
+Configure `arbitratorKeys` from trusted operator records keyed by the addresses in the lock. The signed arbitration terms include the original commitment, escrow ID, dispute audit digest and exact split. For RFQs, supply the named PLT, the buyer's pinned `trustedBuyerPublicKeyPem`, matching payee and network, and a fresh approval over `computeRfqAwardTermsDigest`. Legacy price-only approvals cannot authorize a lock. Ordinary native CCD transfers and sponsored payments remain separate from PLL escrow.

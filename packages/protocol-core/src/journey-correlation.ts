@@ -119,6 +119,9 @@ export const REQUIRED_JOURNEY_STEP_ORDER: readonly JourneyStepKind[] = [
 export function validateNoPrivateLeakInPublicCorrelation(
   payload: unknown,
 ): JourneyCheckResult<{ clean: true }> {
+  if (!payload || (typeof payload !== 'object' && typeof payload !== 'string')) {
+    return { ok: false, code: 'JOURNEY_PRIVATE_DATA_LEAK', reason: 'Expected a redacted record.' };
+  }
   const serialized = typeof payload === 'string' ? payload : JSON.stringify(payload);
   for (const rule of PRIVATE_LEAK_PATTERNS) {
     if (rule.pattern.test(serialized)) {
@@ -154,6 +157,18 @@ export function validateJourneyContinuity(
     return leakCheck;
   }
 
+  const refKeys = REQUIRED_JOURNEY_STEP_ORDER.map(step => step === 'jobDigest' ? step : step + 'Ref');
+  const allowedFields = new Set(['correlationId', 'profileKind', 'w15EngineeringIndependent',
+    'settlementEvidenceKind', 'transitions', ...refKeys]);
+  const isRef = (ref: unknown) => typeof ref === 'string' && /^[a-zA-Z0-9_:-][a-zA-Z0-9_.:-]{0,127}$/.test(ref);
+  if (!isRef(record.correlationId) || !['clean', 'upgraded_from_5_6_0'].includes(record.profileKind) ||
+      record.w15EngineeringIndependent !== true || !Array.isArray(record.transitions) ||
+      Object.keys(record).some(k => !allowedFields.has(k))) {
+    return { ok: false, code: 'JOURNEY_CONTINUITY_BROKEN', reason: 'Expected a redacted engineering profile and known fields.' };
+  }
+  if (!['simulated', 'testnet_verified'].includes(record.settlementEvidenceKind)) {
+    return { ok: false, code: 'JOURNEY_EVIDENCE_KIND_MISMATCH', reason: 'Unknown settlement evidence kind.' };
+  }
   if (options?.requireSettlementEvidenceKind && record.settlementEvidenceKind !== options.requireSettlementEvidenceKind) {
     return {
       ok: false,
@@ -163,7 +178,7 @@ export function validateJourneyContinuity(
     };
   }
 
-  if (record.transitions.length < REQUIRED_JOURNEY_STEP_ORDER.length) {
+  if (record.transitions.length !== REQUIRED_JOURNEY_STEP_ORDER.length) {
     const missing = REQUIRED_JOURNEY_STEP_ORDER.find(
       (s) => !record.transitions.some((t) => t.step === s),
     );
@@ -183,10 +198,12 @@ export function validateJourneyContinuity(
     deferred_owner_run: 0,
   };
 
+  const linkKeys = new Set(['step', 'refId', 'digestSha256', 'previousDigestSha256', 'evidenceLevel', 'permissionMode', 'recordedAt']);
+  let lastTime = -Infinity;
   let prevDigest: string | undefined;
   for (let i = 0; i < REQUIRED_JOURNEY_STEP_ORDER.length; i += 1) {
     const expectedStep = REQUIRED_JOURNEY_STEP_ORDER[i];
-    const link = record.transitions[i];
+    const link: JourneyTransitionLink = record.transitions[i];
     if (!link || link.step !== expectedStep) {
       return {
         ok: false,
@@ -196,16 +213,28 @@ export function validateJourneyContinuity(
         recoveryInstruction: `Halt and restore ${options?.lastEligibleRevisionRef ?? 'the last eligible revision'}.`,
       };
     }
-    if (!link.refId.trim()) {
+    const ref = record[refKeys[i] as keyof RedactedJourneyCorrelationRecord];
+    const time = Date.parse(link.recordedAt);
+    if (!isRef(link.refId) || ref !== link.refId || !isRef(link.permissionMode) ||
+        !Number.isFinite(time) || time < lastTime || typeof link.recordedAt !== 'string' ||
+        !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(link.recordedAt) ||
+        Object.keys(link).some(k => !linkKeys.has(k)) ||
+        (expectedStep === 'jobDigest' && link.digestSha256 !== record.jobDigest)) {
       return {
         ok: false,
         code: 'JOURNEY_CONTINUITY_BROKEN',
         brokenStep: expectedStep,
-        reason: `Step "${expectedStep}" is missing a redacted reference ID.`,
+        reason: `Step "${expectedStep}" has an inconsistent reference, permission, time or shape.`,
         recoveryInstruction: `Re-record step "${expectedStep}" from the authoritative local API before continuing.`,
       };
     }
-    if (!SHA256_RE.test(link.digestSha256) || ALL_ZERO_SHA256_RE.test(link.digestSha256)) {
+    lastTime = time;
+    if (!Object.hasOwn(evidenceCounts, link.evidenceLevel) ||
+        (['purchase', 'disposition'].includes(expectedStep) && link.evidenceLevel !== record.settlementEvidenceKind)) {
+      return { ok: false, code: 'JOURNEY_EVIDENCE_KIND_MISMATCH', brokenStep: expectedStep,
+        reason: 'Evidence must be known and settlement steps must match the declared evidence kind.' };
+    }
+    if (typeof link.digestSha256 !== 'string' || !SHA256_RE.test(link.digestSha256) || ALL_ZERO_SHA256_RE.test(link.digestSha256)) {
       return {
         ok: false,
         code: 'JOURNEY_CONTINUITY_BROKEN',
@@ -214,7 +243,7 @@ export function validateJourneyContinuity(
         recoveryInstruction: `Halt at "${expectedStep}", restore ${options?.lastEligibleRevisionRef ?? 'the last eligible revision'}, and recompute the digest from verified bytes.`,
       };
     }
-    if (i > 0 && link.previousDigestSha256 !== prevDigest) {
+    if (link.previousDigestSha256 !== prevDigest) {
       return {
         ok: false,
         code: 'JOURNEY_CONTINUITY_BROKEN',
@@ -279,7 +308,15 @@ export function reconcileInterruptedRevisionCall(input: {
       reason: `Interrupted call "${input.callId}" not found.`,
     };
   }
-  if (call.originalInputDigest !== input.expectedOriginalDigest) {
+  if (call.callId !== input.callId || !call.originalRevisionId || call.activeRevisionAtStart !== call.originalRevisionId ||
+      !['interrupted', 'completed'].includes(call.status) || !input.effectId?.trim() ||
+      (call.status === 'completed' && !call.effectIds.includes(input.effectId)) ||
+      (call.effectIds.length > 0 && !call.effectIds.includes(input.effectId)) ||
+      [...input.state.calls.values()].some(other => other !== call && other.effectIds.includes(input.effectId))) {
+    return { ok: false, code: 'JOURNEY_EFFECT_MISMATCH', reason: 'Interrupted call, revision or recorded effect does not match.' };
+  }
+  if (!SHA256_RE.test(call.originalInputDigest) || ALL_ZERO_SHA256_RE.test(call.originalInputDigest) ||
+      call.originalInputDigest !== input.expectedOriginalDigest) {
     return {
       ok: false,
       code: 'JOURNEY_DIGEST_MISMATCH',
@@ -304,9 +341,7 @@ export function reconcileInterruptedRevisionCall(input: {
         reason: `Completed call "${input.callId}" cannot be overwritten with a different result digest.`,
       };
     }
-    if (input.restoreOriginalRevisionActive) {
-      input.state.activeRevisionId = call.originalRevisionId;
-    }
+    // A replay must not undo a subsequent promotion.
     return {
       ok: true,
       value: {

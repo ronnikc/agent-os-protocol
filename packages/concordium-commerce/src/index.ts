@@ -464,6 +464,7 @@ export {
   RFQ_QUOTE_COMMITMENT_MISMATCH_CODE,
   awardAndSettleRfq,
   computeSealedQuoteCommitment,
+  computeRfqAwardTermsDigest,
   createGovernedRfq,
   submitSealedRfqQuote,
   verifyRevealedRfqQuote,

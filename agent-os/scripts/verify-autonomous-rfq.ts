@@ -14,7 +14,6 @@ import {
   AGENT_PASSPORT_SCHEMA,
   attachPqCosignature,
   buildDecisionReceiptPayload,
-  computeRequestTermsDigest,
   issueAgentPassport,
   signDecisionReceiptEd25519,
 } from '@agent-os-protocol/protocol-core';
@@ -24,6 +23,7 @@ import {
   RFQ_BUDGET_EXCEEDED_CODE,
   RFQ_QUOTE_COMMITMENT_MISMATCH_CODE,
   awardAndSettleRfq,
+  computeRfqAwardTermsDigest,
   createGovernedRfq,
   submitSealedRfqQuote,
   verifyRevealedRfqQuote,
@@ -95,7 +95,8 @@ async function main() {
     taskSpecSha256: 'c'.repeat(64),
     verifierContractSha256: verifierContractSha,
     maxBudgetAtomic: '5000000',
-    assetKind: 'CCD',
+    assetKind: 'PLT',
+    tokenId: 'EURR',
     network: 'ccd:testnet',
     minDeliveryScorePct: 95,
     expiresAtUnix: 1_800_000_000,
@@ -159,11 +160,7 @@ async function main() {
   if (!overCheck.ok) assert.equal(overCheck.code, RFQ_BUDGET_EXCEEDED_CODE);
 
   // End-to-end governed RFQ award + VoP + Hybrid PQ Receipt + PLL Escrow + Fizzl Delivery
-  const termsDigest = computeRequestTermsDigest({
-    title: 'Award RFQ rfq-2026-12-001',
-    category: 'payment',
-    terms: { rfqId: rfq.rfqId, priceAtomic: '3200000' },
-  });
+  const termsDigest = computeRfqAwardTermsDigest(rfq, commit, [arb1Addr, arb2Addr]);
   const classicalReceipt = signDecisionReceiptEd25519(
     buildDecisionReceiptPayload({
       request_id: 'req-rfq-award-1',
@@ -179,22 +176,24 @@ async function main() {
     publicKeyBase64Url: pqKp.publicKeyBase64Url,
   });
 
+  let commitmentHex: string | undefined;
   const transport = new ConcordiumPllEscrowTransport({
     async submitPllLock(p) {
+      commitmentHex = p.commitmentHex;
       return { txHash: createHash('sha256').update(`lock:${p.escrowId}`).digest('hex'), blockHeight: 16_000_000, finalized: true };
     },
     async queryPllLockFinality() {
-      return { finalized: true, blockHeight: 16_000_001 };
+      return { finalized: true, blockHeight: 16_000_001, commitmentHex };
     },
     async submitPllRelease(p) {
-      return { txHash: createHash('sha256').update(`rel:${p.escrowId}`).digest('hex') };
+      return { finalized: true, commitmentHex: p.commitmentHex, txHash: createHash('sha256').update(`rel:${p.escrowId}`).digest('hex') };
     },
     async submitPllArbitration(p) {
       return { txHash: createHash('sha256').update(`arb:${p.escrowId}`).digest('hex') };
     },
   });
 
-  const settled = await awardAndSettleRfq({
+  const award: Parameters<typeof awardAndSettleRfq>[0] = {
     rfq,
     winningCommit: commit,
     winningReveal: {
@@ -210,7 +209,7 @@ async function main() {
     vopInput: {
       request: {
         expectedLegalName: 'Nordic Compute ApS',
-        payeeAddress: sellerAddr,
+        payTo: sellerAddr, network: rfq.network,
       },
       provider: {
         name: 'payonce-vop-test',
@@ -228,6 +227,7 @@ async function main() {
     },
     buyerApprovalReceipt: hybridReceipt,
     expectedApprovalTermsDigest: termsDigest,
+    trustedBuyerPublicKeyPem: buyerEd.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
     pqProvider: mlProvider,
     requirePq: true,
     escrowTransport: transport,
@@ -237,7 +237,12 @@ async function main() {
     expectedDeliveryBody: fixture.responseBody,
     dailyAnchorMemoJson: fixture.dailyAnchorMemoJson,
     requireJevDelivered: false,
-  });
+  };
+  assert.equal((await awardAndSettleRfq({ ...award, trustedBuyerPublicKeyPem: undefined })).ok, false);
+  assert.equal((await awardAndSettleRfq({ ...award, arbitrators: [arb1Addr] })).ok, false);
+  assert.equal((await awardAndSettleRfq({ ...award, rfq: { ...rfq, tokenId: 'other' } })).ok, false);
+  assert.equal(commitmentHex, undefined);
+  const settled = await awardAndSettleRfq(award);
   assert.equal(settled.ok, true);
   if (settled.ok) {
     assert.equal(settled.tradeReceipt.schema, 'agent-os-autonomous-trade-receipt/v2');

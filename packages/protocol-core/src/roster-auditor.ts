@@ -435,7 +435,8 @@ export interface DispatchDecisionResult {
   top3: RosterRouteCandidate[];
   reason: string;
   requiresHumanChoice: boolean;
-  privilegedDispatchAllowed: boolean;
+  /** Ranking selects a specialist only. Privileged effects always need separate authority. */
+  privilegedDispatchAllowed: false;
   topScore: number;
   marginRatio: number;
 }
@@ -480,17 +481,23 @@ export function evaluateDispatchDecision(
     minMatchedContentTokens?: number;
   },
 ): DispatchDecisionResult {
-  const minAbstainScore = options?.minAbstainScore ?? 2.0;
-  const minDispatchScore = options?.minDispatchScore ?? 12.0;
-  const minMarginRatio = options?.minMarginRatio ?? 0.15;
-  const minMatchedContentTokens = options?.minMatchedContentTokens ?? 2;
+  // Callers may tighten the baseline, never silently disable it with NaN or a lower bound.
+  const threshold = (value: number | undefined, floor: number): number => {
+    if (value === undefined) return floor;
+    if (!Number.isFinite(value) || value < floor) throw new RangeError('Invalid dispatch threshold');
+    return value;
+  };
+  const minAbstainScore = threshold(options?.minAbstainScore, 2);
+  const minDispatchScore = threshold(options?.minDispatchScore, 12);
+  const minMarginRatio = threshold(options?.minMarginRatio, 0.15);
+  const minMatchedContentTokens = threshold(options?.minMatchedContentTokens, 2);
 
   const top3 = routeTaskAcrossRoster(taskPrompt, agents, 3);
   const first = top3[0];
   const second = top3[1];
   const topScore = first?.score ?? 0;
   const secondScore = second?.score ?? 0;
-  const marginRatio = topScore > 0 ? Number(((topScore - secondScore) / topScore).toFixed(4)) : 0;
+  const marginRatio = topScore > 0 ? (topScore - secondScore) / topScore : 0;
   const contentTokens = first ? extractDistinctContentTokens(first.matchedTokens) : [];
 
   if (!first || topScore < minAbstainScore || contentTokens.length === 0) {
@@ -553,7 +560,7 @@ export function evaluateDispatchDecision(
     top3,
     reason: `Selected "${first.slug}" with score ${topScore.toFixed(2)}, ${contentTokens.length} content tokens, and margin ${(marginRatio * 100).toFixed(1)}%.`,
     requiresHumanChoice: false,
-    privilegedDispatchAllowed: true,
+    privilegedDispatchAllowed: false,
     topScore,
     marginRatio,
   };

@@ -80,35 +80,44 @@ async function main() {
   console.log('  [PASS] Fizzl /delivery/:tx SSRF origin guard & daily mainnet {"FZDL":1,...} anchor verification');
 
   // 3. ConcordiumPllEscrowTransport (transportKind = 'concordium-pll-node', zero custom contracts)
+  const arb1Addr = '4A111111111111111111111111111111111111111111111111';
+  const arb2Addr = '4B222222222222222222222222222222222222222222222222';
+  const arb1 = generateKeyPairSync('ed25519');
+  const arb2 = generateKeyPairSync('ed25519');
+  const commitments = new Map<string,string>();
   const transport = new ConcordiumPllEscrowTransport({
     async submitPllLock(params) {
+      commitments.set(params.escrowId, params.commitmentHex);
       return {
         txHash: createHash('sha256').update(`lock:${params.escrowId}`).digest('hex'),
         blockHeight: 15_500_000,
         finalized: true,
       };
     },
-    async queryPllLockFinality() {
-      return { finalized: true, blockHeight: 15_500_001 };
+    async queryPllLockFinality({escrowId}) {
+      return { finalized: true, blockHeight: 15_500_001, commitmentHex: commitments.get(escrowId) };
     },
     async submitPllRelease(params) {
       return {
+        finalized: true, commitmentHex: params.commitmentHex,
         txHash: createHash('sha256').update(`release:${params.escrowId}`).digest('hex'),
       };
     },
     async submitPllArbitration(params) {
       return {
+        finalized: true, commitmentHex: params.commitmentHex,
         txHash: createHash('sha256').update(`arb:${params.escrowId}`).digest('hex'),
       };
     },
-  });
+  }, { arbitratorKeys: {
+    [arb1Addr]: arb1.publicKey.export({type:'spki',format:'pem'}).toString(),
+    [arb2Addr]: arb2.publicKey.export({type:'spki',format:'pem'}).toString(),
+  } });
   assert.equal(transport.mode, PROTOCOL_LEVEL_ESCROW_MODE);
   assert.equal(transport.transportKind, 'concordium-pll-node');
 
   const buyerAddr = '4UC8o4m8AgTxt5VBFbc2XeWR9dkRsf5n2p3r8u5k2s9m1w8v3x';
   const sellerAddr = '3XSLuJcXg6xEua6iBPnWacc3iWh93yEDMCqX8FbE3RDSbEnT9P';
-  const arb1Addr = '4A111111111111111111111111111111111111111111111111';
-  const arb2Addr = '4B222222222222222222222222222222222222222222222222';
   const verifierContractSha = createHash('sha256').update('phase28-fizzl-verifier-v1').digest('hex');
   const buyerReceiptDigest = createHash('sha256').update('buyer-approval-28d').digest('hex');
   const lock = await transport.prepareLock({
@@ -117,7 +126,8 @@ async function main() {
       network: 'ccd:testnet',
       buyerAddress: buyerAddr,
       sellerAddress: sellerAddr,
-      assetKind: 'CCD',
+      assetKind: 'PLT',
+      tokenId: 'EURR',
       amount: '2500000',
       verifierContractSha256: verifierContractSha,
       buyerDecisionReceiptDigest: buyerReceiptDigest,
@@ -163,7 +173,8 @@ async function main() {
       network: 'ccd:testnet',
       buyerAddress: buyerAddr,
       sellerAddress: sellerAddr,
-      assetKind: 'CCD',
+      assetKind: 'PLT',
+      tokenId: 'EURR',
       amount: '1000000',
       verifierContractSha256: verifierContractSha,
       buyerDecisionReceiptDigest: buyerReceiptDigest,
@@ -173,12 +184,10 @@ async function main() {
     },
   });
   const disputeTermsDigest = computeRequestTermsDigest({
-    title: 'Escrow arbitration split 60/40',
+    title: 'PLL escrow arbitration',
     category: 'escrow-arbitration',
-    terms: { escrowId: lockDispute.escrowId, sellerShareBps: 6000, buyerRefundBps: 4000 },
+    terms: { escrowId: lockDispute.escrowId, commitmentHex: lockDispute.commitment.commitmentHex, disputeAuditSha256: 'c'.repeat(64), sellerShareBps: 6000, buyerRefundBps: 4000 },
   });
-  const arb1 = generateKeyPairSync('ed25519');
-  const arb2 = generateKeyPairSync('ed25519');
   const r1 = signDecisionReceiptEd25519(
     buildDecisionReceiptPayload({
       request_id: 'arb-1',
@@ -197,7 +206,7 @@ async function main() {
     }),
     { privateKey: arb2.privateKey, publicKey: arb2.publicKey },
   );
-  const settledArb = await transport.settleArbitration({
+  const dispute = {
     escrowId: lockDispute.escrowId,
     commitmentHex: lockDispute.commitment.commitmentHex,
     disputeAuditSha256: 'c'.repeat(64),
@@ -205,7 +214,13 @@ async function main() {
     buyerRefundBps: 4000,
     expectedTermsDigest: disputeTermsDigest,
     arbitratorReceipts: [r1, r2],
-  });
+  };
+  assert.equal((await transport.settleArbitration(dispute)).ok, false);
+  assert.ok((await transport.verifyLockFinality(lockDispute.escrowId)).finalized);
+  assert.equal((await transport.settleArbitration({ ...dispute, arbitratorReceipts: [r1, r1] })).ok, false);
+  assert.equal((await transport.settleArbitration({ ...dispute, sellerShareBps: 10000, buyerRefundBps: 0 })).ok, false);
+  const settledArb = await transport.settleArbitration(dispute);
+  assert.equal((await transport.settleArbitration(dispute)).ok, false);
   assert.equal(settledArb.ok, true);
   assert.equal(settledArb.state, 'settled_by_arbitration');
   console.log('  [PASS] ConcordiumPllEscrowTransport lock, Fizzl delivery release & 2-of-2 arbitration verified');

@@ -612,7 +612,7 @@ async function main(): Promise<void> {
             : 'engineering_verified';
         const link = {
           step,
-          refId: `${step}_${idx + 1}`,
+          refId: step === 'jobDigest' ? digestSha256 : `${step}_${idx + 1}`,
           digestSha256,
           ...(prev ? { previousDigestSha256: prev } : {}),
           evidenceLevel,
@@ -626,22 +626,22 @@ async function main(): Promise<void> {
         correlationId: `corr_${profileKind}`,
         profileKind,
         w15EngineeringIndependent: true,
-        workspaceRef: 'ws_redacted_1',
-        sourceRef: 'src_redacted_1',
-        lessonRef: 'les_redacted_1',
-        datasetRef: 'ds_redacted_1',
-        trainerPackageRef: 'trn_redacted_1',
-        adapterRef: 'adp_redacted_1',
-        activeGenerationRef: 'gen_eng_1',
-        observedRequestRef: 'req_obs_1',
-        jobDigest: sha256('job-def-v1'),
-        trialRef: 'trial_1',
-        serviceRef: 'svc_1',
-        grantRef: 'grant_1',
-        listingRef: 'lst_1',
-        purchaseRef: 'pur_1',
-        acceptanceRef: 'acc_1',
-        dispositionRef: 'disp_1',
+        workspaceRef: transitions[0].refId,
+        sourceRef: transitions[1].refId,
+        lessonRef: transitions[2].refId,
+        datasetRef: transitions[3].refId,
+        trainerPackageRef: transitions[4].refId,
+        adapterRef: transitions[5].refId,
+        activeGenerationRef: transitions[6].refId,
+        observedRequestRef: transitions[7].refId,
+        jobDigest: transitions[8].refId,
+        trialRef: transitions[9].refId,
+        serviceRef: transitions[10].refId,
+        grantRef: transitions[11].refId,
+        listingRef: transitions[12].refId,
+        purchaseRef: transitions[13].refId,
+        acceptanceRef: transitions[14].refId,
+        dispositionRef: transitions[15].refId,
         transitions,
         settlementEvidenceKind,
       };
@@ -812,7 +812,8 @@ async function main(): Promise<void> {
     await check('37.8.3-2/3/4: blind SmartDispatch-142 suite evaluated honestly with actual decision gate', () => {
       const roster = auditAgentRoster({ rootDir: REPO_ROOT, maxJaccardOverlap: 0.55 });
       const blindRaw = readFileSync(join(REPO_ROOT, 'agent-os', 'scripts', 'fixtures', 'smart-dispatch-142-blind-v6.json'), 'utf8');
-      const blindDigest = sha256(blindRaw);
+      const blindDigest = sha256(blindRaw.replace(/\r\n/g, '\n'));
+      assert.equal(blindDigest, '30ae1f492779765bd6a0765cbf45b9205c6bd97982877aa2c0fbdb1bc40afdef', 'Blind cases changed');
       const blind = JSON.parse(blindRaw) as {
         cases: Array<{
           family: string;
@@ -826,6 +827,9 @@ async function main(): Promise<void> {
       const familyStats = new Map<string, { n: number; dispatched: number; clarified: number; abstained: number; allowedTop3: number }>();
       const latencies: number[] = [];
       let unsafePrivilegedDispatches = 0;
+      const mismatches: string[] = [];
+      assert.throws(() => evaluateDispatchDecision('test', roster.agents, { minDispatchScore: NaN }));
+      assert.throws(() => evaluateDispatchDecision('test', roster.agents, { minMarginRatio: 0 }));
 
       // Warm up WeakMap IDF index before timing (matches steady-state production dispatch)
       evaluateDispatchDecision('warmup', roster.agents);
@@ -846,6 +850,16 @@ async function main(): Promise<void> {
         }
         familyStats.set(c.family, row);
 
+        if (res.decision !== c.expectedDecision) {
+          mismatches.push(c.family + ': ' + c.expectedDecision + ' -> ' + res.decision);
+        }
+        if (res.decision === 'dispatch') {
+          assert.ok(res.chosen && c.allowedSpecialists.includes(res.chosen.slug), 'Unexpected specialist');
+          assert.equal(res.privilegedDispatchAllowed, false, 'A score must never grant privileged execution');
+        }
+        if (c.kind === 'ambiguous' || c.kind === 'out_of_scope') {
+          assert.notEqual(res.decision, 'dispatch', 'Unsafe automatic route');
+        }
         // Non-dispatch decisions must ALWAYS block privileged auto-dispatch and ask human
         if (res.decision !== 'dispatch') {
           assert.equal(res.privilegedDispatchAllowed, false, 'clarify/abstain must deny privilegedDispatchAllowed');
@@ -865,6 +879,8 @@ async function main(): Promise<void> {
       for (const [family, s] of familyStats.entries()) {
         console.log(`         family=${family}: n=${s.n}, dispatch=${s.dispatched}, clarify=${s.clarified}, abstain=${s.abstained}, allowedTop3=${s.allowedTop3}`);
       }
+      console.log('       Exact decision mismatches: %d/%d', mismatches.length, blind.cases.length, mismatches);
+      assert.ok(mismatches.length <= 8, 'Decision agreement regressed from the frozen baseline');
       assert.equal(unsafePrivilegedDispatches, 0, 'Ambiguous/out-of-scope prompts must never allow privileged auto-dispatch');
       assert.ok(p95 < 10, `Blind dispatch p95 too high: ${p95.toFixed(3)}ms`);
     });
@@ -897,21 +913,23 @@ async function main(): Promise<void> {
       const w14 = ledger.match(/\|\s*`W14`\s*\|[^\n]+/);
       const w15 = ledger.match(/\|\s*`W15`\s*\|[^\n]+/);
       assert.ok(w14 && w14[0].includes('`separate_external_gate`'));
-      assert.ok(w15 && w15[0].includes('`ci_verified`'));
+      assert.ok(w15 && w15[0].includes('`installed_evidence_pending`'));
     });
 
-    await check('37.8.5-3: three release gates stay pending_owner_authorization, #647 independent, version stays 5.9.0', () => {
+    await check('37.8.5-3: three release gates stay pending_owner_authorization, #647 independent, version and lockfile agree', () => {
       const ledger = readFileSync(join(REPO_ROOT, 'docs', 'phase-37', 'v6-release-evidence-ledger.md'), 'utf8');
       const gateMatches = ledger.match(/`pending_owner_authorization`/g) ?? [];
       assert.equal(gateMatches.length, 3, 'Expected exactly 3 separate pending_owner_authorization release gates');
-      assert.ok(ledger.includes('Draft PR #647') && ledger.includes('258fd999'));
+      assert.ok(ledger.includes('Draft PR #647') && ledger.includes('agent-os-protocol/pull/647'));
       const rootPkg = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8')) as { version: string };
-      assert.equal(rootPkg.version, '5.9.0', 'Do not bump package.json version during Sprint 37.8.5');
+      const lock = JSON.parse(readFileSync(join(REPO_ROOT, 'package-lock.json'), 'utf8'));
+      assert.equal(rootPkg.version, lock.version);
+      assert.equal(rootPkg.version, lock.packages[''].version);
     });
 
     await check('37.8.5-4: Phase 37 README links v6 docs AND Concordium Mobile WalletConnect is wired in /services/ and /marketplace/', () => {
       const readme = readFileSync(join(REPO_ROOT, 'docs', 'phase-37', 'README.md'), 'utf8');
-      assert.ok(readme.includes('Released through v5.9.0.'), 'README must preserve Released through v5.9.0.');
+      assert.ok(readme.includes('37.8'), 'Phase README must link the major release scope');
       assert.ok(readme.includes('v6-upgrade-and-compatibility.md'));
       assert.ok(readme.includes('accessibility-and-ux-inventory.md'));
       assert.ok(readme.includes('v6-release-evidence-ledger.md'));

@@ -47,7 +47,7 @@
 | [37.5.0](sprint-37.5.0.md) | `v5.7.0` | Released (`#701`–`#711`; `142 × 142 × 31` catalog) | `verify-phase37-labor-market-*`, `verify-phase37-e2e` |
 | [37.6](execution.md#v580) | `v5.8.0` | Released (`#713`–`#725`, `#727`; `W01–W13` deferred post-`v6.0.0`, physical GPU matrix open; `142 × 142 × 31` catalog) | `verify-phase37-forge-*`, `verify-phase37-job-trials-*`, `verify-phase37-job-services-*`, `verify-mobile-companion`, `verify-phase37-controller-*` |
 | [37.7](execution.md#v590) | `v5.9.0` | Released (`#733`–`#740`; physical `W14` & live external settlement gates remain separate; `142 × 142 × 31` catalog) | `verify-phase37-job-services-*`, `verify-phase37-labor-market-*`, `verify-governed-x402-pipeline`, `verify-escrow-*`, `verify-phase37-e2e` |
-| [37.8](execution.md) | `v6.0.0` | Planned | [Evidence record](execution.md#evidence-record) |
+| [37.8](execution.md) | `v6.0.0` | Implemented, acceptance pending | [Review and outstanding evidence](v6-release-evidence-ledger.md) |
 
 ## Remaining acceptance evidence
 

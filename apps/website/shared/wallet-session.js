@@ -13,7 +13,7 @@
 
 const GLOBAL_WALLET_STORAGE_KEY = 'agent_os_global_wallet_session_v1';
 const SELLER_SESSION_STORAGE_KEY = 'agent_os_seller_session_v1';
-import { getActiveConcordiumMobileConnector } from './concordium-mobile-wc.js?v=6.0.0-wc1';
+import { concordiumChainId, getActiveConcordiumMobileConnector, restoreConcordiumMobileSession } from './concordium-mobile-wc.js?v=6.0.0-wc2';
 
 export function readGlobalWalletSession() {
   try {
@@ -106,6 +106,10 @@ export async function silentReconnectWallets() {
   const probeCcd = async () => {
     try {
       const ccd = window.concordium;
+      if (!ccd && result.concordiumAddress) {
+        const mobile = await withTimeout(restoreConcordiumMobileSession('ccd:mainnet', result.concordiumAddress), 2500);
+        if (mobile) result.autoDetected.push('concordium');
+      }
       if (ccd && typeof ccd.getMostRecentlySelectedAccount === 'function') {
         const acc = await withTimeout(ccd.getMostRecentlySelectedAccount(), 1500);
         const addr = typeof acc === 'string' ? acc.trim() : String(acc?.address || '').trim();
@@ -464,7 +468,7 @@ export async function ensureSellerAuthToken({
 }) {
   const cleanAccount = String(account || '').replace(/^did:ccd:(?:mainnet|testnet):/, '').trim();
   if (!cleanAccount) throw new Error('Connect your Concordium Wallet first.');
-  const cleanNetwork = network === 'testnet' || network === 'ccd:testnet' ? 'testnet' : 'mainnet';
+  const cleanNetwork = concordiumChainId(network).slice(4);
 
   if (forceRefresh) {
     clearSellerSessionToken();
@@ -473,7 +477,9 @@ export async function ensureSellerAuthToken({
     if (cached) return cached;
   }
 
-  const ccd = (typeof window !== 'undefined' && window.concordium) || getActiveConcordiumMobileConnector();
+  const ccd = (typeof window !== 'undefined' && window.concordium) ||
+    getActiveConcordiumMobileConnector(cleanNetwork, cleanAccount) ||
+    (await restoreConcordiumMobileSession(cleanNetwork, cleanAccount))?.connector;
   if (!ccd || typeof ccd.signMessage !== 'function') {
     return '';
   }
@@ -595,9 +601,10 @@ export async function ensureLobbySessionToken({ lobbyOrigin, lobbyId, account, o
   }
 
   const run = (async () => {
-    const ccd = window.concordium;
+    const ccd = window.concordium || getActiveConcordiumMobileConnector('mainnet', cleanAccount) ||
+      (await restoreConcordiumMobileSession('mainnet', cleanAccount))?.connector;
     if (!ccd || typeof ccd.signMessage !== 'function') {
-      throw new Error('Concordium Browser Wallet is required to sign the free Lobby Marketplace login challenge.');
+      throw new Error('Connect a Concordium wallet to sign the free Lobby Marketplace login challenge.');
     }
     // Wake the Concordium browser extension channel cleanly before signMessage,
     // and respect explicit user rejection/cancellation instead of proceeding into a second prompt!
@@ -610,7 +617,7 @@ export async function ensureLobbySessionToken({ lobbyOrigin, lobbyId, account, o
         err.code = 'WALLET_CONNECT_CANCELLED';
         throw err;
       }
-      if (conn === null || conn === false) {
+      if (!conn || (typeof conn === 'string' ? conn : conn.address) !== cleanAccount) {
         const err = new Error('Concordium wallet connection was cancelled.');
         err.code = 'WALLET_CONNECT_CANCELLED';
         throw err;

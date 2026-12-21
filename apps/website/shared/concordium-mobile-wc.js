@@ -27,10 +27,24 @@ let _qrModulePromise = null;
 
 let _wcClient = null;
 let _wcProjectId = '';
-let _activeConnector = null;
-let _activeAccount = '';
-let _activeSession = null;
-let _activeChain = 'ccd:mainnet';
+let active = null;
+let pairing = null;
+let initializing = null;
+const monitored = new WeakSet();
+const retired = new Set();
+
+const networks = {
+  'ccd:mainnet': '9dd9ca4d19e9393877d2c44b70f89acbfc0883c2243e5eeaecc0d1cd0503f478',
+  'ccd:testnet': '4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796',
+};
+
+export function concordiumChainId(network) {
+  const name = String(network).toLowerCase();
+  for (const [chain, hash] of Object.entries(networks)) {
+    if ([chain, chain.slice(4), hash, 'ccd:' + hash.slice(0, 32)].includes(name)) return chain;
+  }
+  throw new Error('Unsupported Concordium network.');
+}
 
 function normalizeCcdAccount(raw) {
   const s = typeof raw === 'string' ? raw.trim() : String(raw?.address || '').trim();
@@ -41,8 +55,12 @@ function normalizeCcdAccount(raw) {
 function loadPublicConfig() {
   if (!_publicConfigPromise) {
     _publicConfigPromise = fetch('/api/public-config.json', { cache: 'no-store' })
-      .then((res) => (res.ok ? res.json() : {}))
-      .catch(() => ({}));
+      .then(async (res) => {
+        const config = res.ok ? await res.json() : {};
+        if (!config.walletConnectProjectId) _publicConfigPromise = null;
+        return config;
+      })
+      .catch(() => { _publicConfigPromise = null; return {}; });
   }
   return _publicConfigPromise;
 }
@@ -81,7 +99,7 @@ async function getOrInitWcSignClient(projectId) {
     throw new Error('SignClient.init not available in @walletconnect/sign-client');
   }
   if (!_wcClient || _wcProjectId !== projectId) {
-    _wcClient = await SignClient.init({
+    initializing ??= SignClient.init({
       projectId,
       metadata: {
         name: 'Agent OS Protocol',
@@ -90,61 +108,80 @@ async function getOrInitWcSignClient(projectId) {
         icons: ['https://agent-os-protocol.com/favicon.svg'],
       },
     });
-    _wcProjectId = projectId;
+    try {
+      _wcClient = await initializing;
+      _wcProjectId = projectId;
+    } finally {
+      initializing = null;
+    }
   }
   return _wcClient;
 }
 
-function buildConnectorAdapter(signClient, session, chainId, WalletConnectConnection) {
-  const rawFallback = {
-    signMessage: (acc, message) => signClient.request({
-      topic: session.topic,
-      chainId,
-      request: {
-        method: 'sign_message',
-        params: {
-          message: typeof message === 'string' ? message : (message?.data || ''),
-          account: acc,
-        },
-      },
-    }),
-    signAndSendTransaction: (acc, type, payload) => signClient.request({
-      topic: session.topic,
-      chainId,
-      request: {
-        method: 'sign_and_send_transaction',
-        params: { type, sender: acc, payload },
-      },
-    }),
-  };
+function sessionAccount(session, chain, preferred = '') {
+  if (!session?.topic || retired.has(session.topic) || !Number.isFinite(session.expiry) ||
+      session.expiry * 1000 <= Date.now()) return '';
+  const accounts = session.namespaces?.ccd?.accounts;
+  if (!Array.isArray(accounts)) return '';
+  const prefix = chain + ':';
+  const match = accounts.find(a => typeof a === 'string' && a.startsWith(prefix) &&
+    /^[1-9A-HJ-NP-Za-km-z]{50}$/.test(a.slice(prefix.length)) && (!preferred || a === prefix + preferred));
+  return match ? match.slice(prefix.length) : '';
+}
 
-  if (WalletConnectConnection) {
-    try {
-      const shimConnector = {
-        client: signClient,
-        chainId,
-        onDisconnect: () => {
-          _activeConnector = null;
-          _activeSession = null;
-          _activeAccount = '';
-        },
-      };
-      const wrapped = new WalletConnectConnection(shimConnector, session);
-      return {
-        signMessage: (acc, msg) =>
-          typeof wrapped.signMessage === 'function'
-            ? wrapped.signMessage(acc, msg)
-            : rawFallback.signMessage(acc, msg),
-        signAndSendTransaction: (acc, type, payload) =>
-          typeof wrapped.signAndSendTransaction === 'function'
-            ? wrapped.signAndSendTransaction(acc, type, payload)
-            : rawFallback.signAndSendTransaction(acc, type, payload),
-      };
-    } catch {
-      return rawFallback;
+function retire(topic) {
+  if (!topic) return;
+  retired.add(topic);
+  if (active?.session.topic === topic) active = null;
+}
+
+function watchSessions(client) {
+  if (monitored.has(client)) return;
+  monitored.add(client);
+  for (const event of ['session_delete', 'session_expire', 'session_update', 'session_event']) {
+    client.on(event, ({ topic }) => retire(topic));
+  }
+}
+
+// The pinned connector signs with accounts[0]. Scope its view to the selected chain and
+// re-check the live session before every request, even if a caller retained the adapter.
+export async function bindConcordiumSession(client, session, chain, preferred = '') {
+  watchSessions(client);
+  const account = sessionAccount(session, chain, preferred);
+  if (!account) throw new Error('No active Concordium account for ' + chain + '.');
+  const { WalletConnectConnection, stringMessage } = await loadConcordiumConnectors();
+  const scoped = { ...session, namespaces: {
+    ccd: { ...session.namespaces.ccd, accounts: [chain + ':' + account] },
+  }};
+  const wrapped = new WalletConnectConnection({
+    client, chainId: chain, onDisconnect: () => retire(session.topic),
+  }, chain, scoped);
+  const current = () => client.session.getAll().find(s => s.topic === session.topic);
+  function check(sender, method) {
+    const live = current();
+    const methods = live?.namespaces?.ccd?.methods;
+    if (sender !== account || !sessionAccount(live, chain, account) ||
+        !Array.isArray(methods) || !methods.includes(method)) {
+      throw new Error('Wallet session, account or signing permission changed. Reconnect your wallet.');
     }
   }
-  return rawFallback;
+  const connector = {
+    async signMessage(sender, message) {
+      check(sender, 'sign_message');
+      return wrapped.signMessage(sender, typeof message === 'string' ? stringMessage(message) : message);
+    },
+    async signAndSendTransaction(sender, ...args) {
+      check(sender, 'sign_and_send_transaction');
+      return wrapped.signAndSendTransaction(sender, ...args);
+    },
+    async signAndSendSponsoredTransaction(sender, ...args) {
+      check(sender?.address, 'sign_and_send_sponsored_transaction');
+      return wrapped.signAndSendSponsoredTransaction(sender, ...args);
+    },
+  };
+  if (!sessionAccount(current(), chain, account)) throw new Error('Wallet session is no longer active.');
+  active = { account, connector, session, chain, transport: 'walletconnect' };
+  return active;
 }
 
 async function renderQrSvgSafe(container, uri) {
@@ -202,7 +239,7 @@ function openPairingModal({ uri, network, onCancel }) {
     'background:#0b1222',
     'border:1px solid rgba(0,229,212,0.5)',
     'border-radius:16px',
-    'padding:20px',
+    'padding:20px', 'overflow-y:auto', 'max-height:100%', 'box-sizing:border-box',
     'color:#e2e8f0',
     'box-shadow:0 24px 64px rgba(0,0,0,0.6)',
     'display:flex',
@@ -219,8 +256,10 @@ function openPairingModal({ uri, network, onCancel }) {
   desc.style.cssText = 'margin:0;font-size:13px;line-height:1.45;color:#cbd5e1;';
 
   const deepLink = document.createElement('a');
-  deepLink.href = `concordiumwallet://wc?uri=${encodeURIComponent(uri)}`;
-  deepLink.textContent = 'Open Concordium Mobile / CryptoX ↗';
+  const testnet = network === 'ccd:testnet';
+  const encoded = encodeURIComponent(uri);
+  deepLink.href = (testnet ? 'concordiumwallettest://wc?uri=' : 'concordiumwallet://wc?uri=') + encoded;
+  deepLink.textContent = 'Open Concordium Mobile';
   deepLink.style.cssText = [
     'display:inline-flex',
     'align-items:center',
@@ -233,6 +272,10 @@ function openPairingModal({ uri, network, onCancel }) {
     'font-size:14px',
     'text-decoration:none',
   ].join(';');
+
+  const cryptoX = deepLink.cloneNode(false);
+  cryptoX.href = (testnet ? 'cryptoxtestnet://wc?uri=' : 'cryptox://wc?uri=') + encoded;
+  cryptoX.textContent = 'Open CryptoX';
 
   const qrBox = document.createElement('div');
   qrBox.style.cssText = [
@@ -257,13 +300,12 @@ function openPairingModal({ uri, network, onCancel }) {
   copyBtn.type = 'button';
   copyBtn.textContent = 'Copy WalletConnect URI';
   copyBtn.style.cssText = 'flex:1;padding:9px 12px;border-radius:8px;border:1px solid #334155;background:#1e293b;color:#f1f5f9;cursor:pointer;font-size:13px;';
-  copyBtn.addEventListener('click', () => {
-    if (navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(uri).then(() => {
-        copyBtn.textContent = '✓ Copied URI';
-      }).catch(() => {
-        copyBtn.textContent = 'Copy failed';
-      });
+  copyBtn.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(uri);
+      copyBtn.textContent = 'Copied URI';
+    } catch {
+      window.prompt('Copy this private pairing URI into your wallet only', uri);
     }
   });
 
@@ -273,23 +315,29 @@ function openPairingModal({ uri, network, onCancel }) {
   cancelBtn.style.cssText = 'padding:9px 14px;border-radius:8px;border:1px solid #334155;background:transparent;color:#cbd5e1;cursor:pointer;font-size:13px;';
 
   const cleanup = () => {
+    clearTimeout(timer);
     window.removeEventListener('keydown', onKeyDown);
     backdrop.remove();
     if (opener instanceof HTMLElement) opener.focus();
   };
 
   const handleCancel = () => {
-    cleanup();
     onCancel?.();
   };
 
   const onKeyDown = (e) => {
+    if (e.key === 'Tab' && ((e.shiftKey && document.activeElement === deepLink) ||
+        (!e.shiftKey && document.activeElement === cancelBtn))) {
+      e.preventDefault();
+      (e.shiftKey ? cancelBtn : deepLink).focus();
+    }
     if (e.key === 'Escape') {
       e.preventDefault();
       handleCancel();
     }
   };
 
+  const timer = setTimeout(handleCancel, 300000);
   cancelBtn.addEventListener('click', handleCancel);
   backdrop.addEventListener('mousedown', (e) => {
     if (e.target === backdrop) handleCancel();
@@ -297,7 +345,7 @@ function openPairingModal({ uri, network, onCancel }) {
   window.addEventListener('keydown', onKeyDown);
 
   actions.append(copyBtn, cancelBtn);
-  dialog.append(heading, desc, deepLink, qrBox, actions);
+  dialog.append(heading, desc, deepLink, cryptoX, qrBox, actions);
   backdrop.appendChild(dialog);
   document.body.appendChild(backdrop);
   deepLink.focus();
@@ -305,58 +353,42 @@ function openPairingModal({ uri, network, onCancel }) {
   return cleanup;
 }
 
-export function getActiveConcordiumMobileConnector() {
-  return _activeConnector;
+export function getActiveConcordiumMobileConnector(network = 'ccd:mainnet', account = '') {
+  return active && active.chain === concordiumChainId(network) &&
+    sessionAccount(active.session, active.chain, active.account) && (!account || account === active.account)
+    ? active.connector : null;
 }
 
 export function hasConcordiumSigner() {
-  return Boolean((typeof window !== 'undefined' && window.concordium) || _activeConnector);
+  return Boolean((typeof window !== 'undefined' && window.concordium) || getActiveConcordiumMobileConnector());
 }
 
-/**
- * Restores an existing Concordium WalletConnect v2 session for the requested network if present.
- */
-export async function restoreConcordiumMobileSession(network = 'ccd:mainnet') {
-  const targetChain = String(network || 'ccd:mainnet').toLowerCase() === 'ccd:testnet' ? 'ccd:testnet' : 'ccd:mainnet';
-  if (_activeConnector && _activeAccount && _activeChain === targetChain) {
-    return {
-      account: _activeAccount,
-      connector: _activeConnector,
-      session: _activeSession,
-      transport: 'walletconnect',
-    };
-  }
+export async function restoreConcordiumMobileSession(network = 'ccd:mainnet', preferred = '') {
+  const chain = concordiumChainId(network);
+  if (getActiveConcordiumMobileConnector(chain, preferred)) return active;
   const cfg = await loadPublicConfig();
   const projectId = String(cfg?.walletConnectProjectId || '').trim();
   if (!projectId) return null;
+  const client = await getOrInitWcSignClient(projectId);
+  const match = client.session.getAll().find(s => sessionAccount(s, chain, preferred));
+  return match ? bindConcordiumSession(client, match, chain, preferred) : null;
+}
+
+export async function connectConcordiumMobileWallet({ network = 'ccd:mainnet', onStatus } = {}) {
+  const chain = concordiumChainId(network);
+  if (pairing) {
+    if (pairing.chain !== chain) throw new Error('Finish the current wallet pairing first.');
+    return pairing.request;
+  }
+  pairing = { chain, request: pair(chain, onStatus) };
   try {
-    const signClient = await getOrInitWcSignClient(projectId);
-    const sessions = signClient.session?.getAll?.() || [];
-    const match = sessions.find((s) =>
-      Array.isArray(s?.namespaces?.ccd?.accounts) &&
-      s.namespaces.ccd.accounts.some((a) => String(a).startsWith(`${targetChain}:`)),
-    );
-    if (!match) return null;
-    const rawAcc = match.namespaces.ccd.accounts.find((a) => String(a).startsWith(`${targetChain}:`)) || '';
-    const account = normalizeCcdAccount(rawAcc);
-    if (!account) return null;
-    const connectors = await loadConcordiumConnectors().catch(() => ({}));
-    const adapter = buildConnectorAdapter(signClient, match, targetChain, connectors.WalletConnectConnection);
-    _activeConnector = adapter;
-    _activeAccount = account;
-    _activeSession = match;
-    _activeChain = targetChain;
-    return { account, connector: adapter, session: match, transport: 'walletconnect' };
-  } catch {
-    return null;
+    return await pairing.request;
+  } finally {
+    pairing = null;
   }
 }
 
-/**
- * Pairs a Concordium Mobile / CryptoX wallet via WalletConnect v2 (deep link + QR modal).
- */
-export async function connectConcordiumMobileWallet({ network = 'ccd:mainnet', onStatus } = {}) {
-  const targetChain = String(network || 'ccd:mainnet').toLowerCase() === 'ccd:testnet' ? 'ccd:testnet' : 'ccd:mainnet';
+async function pair(targetChain, onStatus) {
   const existing = await restoreConcordiumMobileSession(targetChain);
   if (existing) {
     onStatus?.(`Restored Concordium Mobile Wallet session (${existing.account.slice(0, 8)}…${existing.account.slice(-6)}).`);
@@ -379,9 +411,7 @@ export async function connectConcordiumMobileWallet({ network = 'ccd:mainnet', o
         chains: [targetChain],
         methods: [
           'sign_and_send_transaction',
-          'sign_and_send_sponsored_transaction',
           'sign_message',
-          'request_verifiable_presentation',
         ],
         events: ['chain_changed', 'accounts_changed'],
       },
@@ -392,48 +422,33 @@ export async function connectConcordiumMobileWallet({ network = 'ccd:mainnet', o
     throw new Error('WalletConnect v2 did not return a pairing URI.');
   }
 
-  let closeModal = () => {};
-  const session = await new Promise((resolve, reject) => {
-    let settled = false;
-    closeModal = openPairingModal({
-      uri,
-      network: targetChain,
-      onCancel: () => {
-        if (settled) return;
-        settled = true;
-        reject(new Error('Concordium Mobile Wallet pairing cancelled.'));
-      },
-    });
-    onStatus?.('Open Concordium Mobile / CryptoX or scan the QR code to approve connection…');
-    approval()
-      .then((approvedSession) => {
-        if (settled) return;
-        settled = true;
-        closeModal();
-        resolve(approvedSession);
-      })
-      .catch((err) => {
-        if (settled) return;
-        settled = true;
-        closeModal();
-        reject(err);
-      });
+  let cancel;
+  const cancelled = new Promise((_, reject) => { cancel = reject; });
+  let abandoned = false;
+  const close = openPairingModal({
+    uri, network: targetChain,
+    onCancel() {
+      abandoned = true;
+      cancel(new Error('Concordium Mobile Wallet pairing cancelled or expired.'));
+    },
   });
-
-  const rawAccount = session?.namespaces?.ccd?.accounts?.[0] || '';
-  const account = normalizeCcdAccount(rawAccount);
-  if (!account) {
-    throw new Error('No Concordium account was returned by your mobile wallet.');
+  try {
+    onStatus?.('Open your wallet or scan the QR code to approve the connection…');
+    const approved = approval().then(session => {
+      if (abandoned || !sessionAccount(session, targetChain)) {
+        retire(session?.topic);
+        if (session?.topic) void signClient.disconnect({
+          topic: session.topic, reason: { code: 6000, message: 'Pairing cancelled or wrong network' },
+        }).catch(() => {});
+        throw new Error('No approved wallet account for ' + targetChain + '.');
+      }
+      return session;
+    });
+    const session = await Promise.race([approved, cancelled]);
+    return bindConcordiumSession(signClient, session, targetChain);
+  } finally {
+    close();
   }
-
-  const connectors = await loadConcordiumConnectors().catch(() => ({}));
-  const adapter = buildConnectorAdapter(signClient, session, targetChain, connectors.WalletConnectConnection);
-  _activeConnector = adapter;
-  _activeAccount = account;
-  _activeSession = session;
-  _activeChain = targetChain;
-  onStatus?.(`✓ Connected Concordium Mobile Wallet (${account.slice(0, 8)}…${account.slice(-6)}) via WalletConnect v2.`);
-  return { account, connector: adapter, session, transport: 'walletconnect' };
 }
 
 /**
@@ -447,21 +462,38 @@ export async function resolveConcordiumProvider({
   interactive = true,
   onStatus,
 } = {}) {
+  const chain = concordiumChainId(network);
   const ccd = typeof window !== 'undefined' ? window.concordium : null;
   if (ccd) {
     onStatus?.('Connecting Concordium Browser Wallet…');
-    const rawConn = typeof ccd.connect === 'function' ? await ccd.connect() : (await ccd.requestAccounts?.())?.[0];
-    const account = normalizeCcdAccount(rawConn) || preferredAccount;
+    const rawConn = interactive
+      ? (typeof ccd.connect === 'function' ? await ccd.connect() : (await ccd.requestAccounts?.())?.[0])
+      : await ccd.getMostRecentlySelectedAccount?.();
+    const account = normalizeCcdAccount(rawConn);
+    if (!account && !interactive) return null;
     if (!account) throw new Error('Concordium Wallet connection was cancelled.');
+    async function check(sender) {
+      if (sender !== account) throw new Error('Concordium account changed.');
+      if (typeof ccd.getSelectedChain === 'function' && concordiumChainId(await ccd.getSelectedChain()) !== chain) {
+        throw new Error('Select ' + chain + ' in your Concordium wallet.');
+      }
+    }
+    await check(account);
     return {
       account,
       transport: 'browser-extension',
-      sendTransaction: (acc, type, payload) => ccd.sendTransaction(acc, type, payload),
-      signMessage: (acc, message) => ccd.signMessage(acc, message),
+      async sendTransaction(acc, type, payload) {
+        await check(acc);
+        return ccd.sendTransaction(acc, type, payload);
+      },
+      async signMessage(acc, message) {
+        await check(acc);
+        return ccd.signMessage(acc, message);
+      },
     };
   }
 
-  const restored = await restoreConcordiumMobileSession(network);
+  const restored = await restoreConcordiumMobileSession(chain, preferredAccount);
   const mobile = restored || (interactive ? await connectConcordiumMobileWallet({ network, onStatus }) : null);
   if (!mobile) return null;
 

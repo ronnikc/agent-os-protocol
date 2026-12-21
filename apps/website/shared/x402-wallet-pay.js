@@ -11,7 +11,7 @@
  */
 
 const CCD_SDK_URL = 'https://esm.sh/@concordium/web-sdk@12.0.2';
-import { resolveConcordiumProvider } from './concordium-mobile-wc.js?v=6.0.0-wc1';
+import { concordiumChainId, resolveConcordiumProvider } from './concordium-mobile-wc.js?v=6.0.0-wc2';
 const SOLANA_WEB3_URL = 'https://esm.sh/@solana/web3.js@1.98.0';
 const CCD_WALLET_PROXY_MAINNET = 'https://wallet-proxy.mainnet.concordium.software';
 const CCD_WALLET_PROXY_TESTNET = 'https://wallet-proxy.testnet.concordium.com';
@@ -123,13 +123,17 @@ export function decimalToAtomicBigInt(amountDisplay, decimals) {
     throw new Error(`Invalid payment amount "${amountDisplay}".`);
   }
   const [intPart, fracRaw = ''] = cleaned.split('.');
+  if (!Number.isSafeInteger(decimals) || decimals < 0 || decimals > 255 || /[1-9]/.test(fracRaw.slice(decimals))) {
+    throw new Error('Amount exceeds payment asset precision.');
+  }
   const fracPadded = fracRaw.slice(0, decimals).padEnd(decimals, '0');
   return BigInt(intPart + fracPadded);
 }
 
 export function buildExplorerTxUrl(network, txHash) {
   if (!txHash) return '';
-  const net = String(network || '').toLowerCase();
+  let net = String(network || '').toLowerCase();
+  if (net.startsWith('ccd:')) net = concordiumChainId(net);
   if (net === 'ccd:mainnet') return `https://ccdexplorer.io/mainnet/transaction/${encodeURIComponent(txHash)}`;
   if (net === 'ccd:testnet') return `https://ccdexplorer.io/testnet/transaction/${encodeURIComponent(txHash)}`;
   if (net === 'eip155:1') return `https://etherscan.io/tx/${encodeURIComponent(txHash)}`;
@@ -147,7 +151,7 @@ function sleep(ms) {
 }
 
 async function waitForConcordiumFinality(network, txHash, onStatus) {
-  const proxy = network === 'ccd:testnet' ? CCD_WALLET_PROXY_TESTNET : CCD_WALLET_PROXY_MAINNET;
+  const proxy = concordiumChainId(network) === 'ccd:testnet' ? CCD_WALLET_PROXY_TESTNET : CCD_WALLET_PROXY_MAINNET;
   const maxAttempts = 40;
   for (let i = 1; i <= maxAttempts; i++) {
     try {
@@ -167,7 +171,7 @@ async function waitForConcordiumFinality(network, txHash, onStatus) {
     }
     await sleep(1500);
   }
-  throw new Error(`Timed out waiting for Concordium finality on tx ${txHash}. Check CCDExplorer and retry if finalized.`);
+  throw new Error(`Timed out waiting for Concordium finality on tx ${txHash}. Check the original transfer in CCDExplorer before taking further action. Do not pay again.`);
 }
 
 async function waitForEvmReceipt(eth, txHash, onStatus) {
@@ -290,6 +294,7 @@ export async function payX402RailWithWallet({ rail, paymentId, preferredAccount 
     onStatus?.(`Loading Concordium SDK & opening wallet approval for ${amountDisplay} CCD → ${payTo.slice(0, 8)}…`);
     const { AccountAddress, AccountTransactionType, CcdAmount } = await loadConcordiumWebSdk();
     const microCcd = decimalToAtomicBigInt(amountDisplay, 6);
+    if (microCcd <= 0n) throw new Error('Payment must be greater than 0 CCD.');
     const txHashRaw = await provider.sendTransaction(account, AccountTransactionType.Transfer, {
       amount: CcdAmount.fromMicroCcd(microCcd),
       toAddress: AccountAddress.fromBase58(payTo),
