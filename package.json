@@ -308,7 +308,7 @@
     "@types/node": "^22.20.8",
     "@types/ws": "^8.18.2",
     "tsx": "^4.23.15",
-    "typescript": "^5.9.3"
+    "typescript": "^7.1.2"
   },
   "workspaces": [
     "packages/protocol-core",
