@@ -614,6 +614,10 @@ export {
   type X402ServiceTemplate,
   type X402ServiceTemplateId,
   type X402StoredArtifact,
+  assertNoPrivateListingData,
+  buildTestedRevisionDescriptor,
+  type X402ListingLifecycleState,
+  type X402TestedRevisionDescriptor,
 } from './x402-service-merchant.js';
 export {
   X402_ONCHAIN_VERIFY_ERROR_CODES,

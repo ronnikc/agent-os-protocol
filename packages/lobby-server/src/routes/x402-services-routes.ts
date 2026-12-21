@@ -27,6 +27,8 @@ import {
   X402_SERVICE_TEMPLATES,
   applySpotPricesToListing,
   applySpotPricesToRails,
+  assertNoPrivateListingData,
+  buildTestedRevisionDescriptor,
   buildX402PaymentRecoveryKey,
   computeCanonicalX402RequestDigest,
   computeX402ServiceTermsDigest,
@@ -2188,6 +2190,45 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
     return true;
   }
 
+  // 4.5. Sprint 37.7.1 — Public tested-revision descriptor & owner retire endpoint
+  const descMatch = path.match(/^\/api\/v1\/x402\/services\/([^/]+)\/descriptor$/);
+  if (descMatch && req.method === 'GET') {
+    const slug = decodeURIComponent(descMatch[1]);
+    const svcObj = x402Store.getService(slug);
+    if (!svcObj) {
+      json({ ok: false, code: X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND, error: `Unknown service "${slug}".` }, 404);
+      return true;
+    }
+    const descriptor = buildTestedRevisionDescriptor(svcObj);
+    assertNoPrivateListingData(descriptor);
+    json({ ok: true, descriptor }, 200);
+    return true;
+  }
+
+  const retireMatch = path.match(/^\/api\/v1\/x402\/services\/([^/]+)\/retire$/);
+  if (retireMatch && req.method === 'POST') {
+    const auth = requireVerifiedSellerPrincipal(req);
+    if (!auth.ok) {
+      json({ ok: false, code: auth.code, error: auth.error }, auth.status);
+      return true;
+    }
+    const slug = decodeURIComponent(retireMatch[1]);
+    const body = (await readBody(req).catch(() => ({}))) as Record<string, unknown>;
+    try {
+      const retired = x402Store.retireService(
+        slug,
+        auth.principal.canonicalDid,
+        typeof body.reason === 'string' ? body.reason : 'Retired by publisher',
+      );
+      json({ ok: true, service: retired, lifecycleState: retired.lifecycleState }, 200);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const status = msg.includes(X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND) ? 404 : 403;
+      json({ ok: false, error: msg }, status);
+    }
+    return true;
+  }
+
   // 5. Standard x402 HTTP 402 quote & invocation (/x402/services/:slug[/invoke])
   const x402Match = path.match(/^\/x402\/services\/([^/]+)(?:\/(invoke))?$/);
   if (x402Match) {
@@ -2225,9 +2266,11 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           json({ ok: false, code: 'SERVICE_UNAVAILABLE', error: `Service "${slug}" is currently unavailable.` }, 410);
           return true;
         }
-        const status = msg.includes(X402_MERCHANT_ERROR_CODES.SERVICE_QUARANTINED)
-          ? 410
-          : msg.includes(X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND)
+        const status =
+          msg.includes(X402_MERCHANT_ERROR_CODES.SERVICE_QUARANTINED) ||
+          msg.includes(X402_MERCHANT_ERROR_CODES.SERVICE_RETIRED)
+            ? 410
+            : msg.includes(X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND)
             ? 404
             : 400;
         json({ ok: false, error: msg }, status);
@@ -2384,7 +2427,11 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
             json({ ok: false, code: 'SERVICE_UNAVAILABLE', error: `Service "${svc.slug}" is currently unavailable.` }, 410);
             return true;
           }
-          const status = msg.includes(X402_MERCHANT_ERROR_CODES.SERVICE_QUARANTINED) ? 410 : 400;
+          const status =
+            msg.includes(X402_MERCHANT_ERROR_CODES.SERVICE_QUARANTINED) ||
+            msg.includes(X402_MERCHANT_ERROR_CODES.SERVICE_RETIRED)
+              ? 410
+              : 400;
           json({ ok: false, error: msg }, status);
           return true;
         }
@@ -3070,7 +3117,11 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
             json({ ok: false, code: 'SERVICE_UNAVAILABLE', error: `Service "${svc.slug}" is currently unavailable.` }, 410);
             return true;
           }
-          const status = msg.includes(X402_MERCHANT_ERROR_CODES.SERVICE_QUARANTINED) ? 410 : 400;
+          const status =
+            msg.includes(X402_MERCHANT_ERROR_CODES.SERVICE_QUARANTINED) ||
+            msg.includes(X402_MERCHANT_ERROR_CODES.SERVICE_RETIRED)
+              ? 410
+              : 400;
           json({ ok: false, error: msg }, status);
           return true;
         }
@@ -3137,6 +3188,28 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
       //    digest against durable purchase evidence, and either reissue private artifact access (200) or pause for
       //    reconciliation (202). NEVER fall through to payment admission, key resolution, or provider dispatch!
       // 2. For all non-recovery invocations on moderated/unavailable services, fail closed with 404/410/503.
+      // Sprint 37.7.1: Fail closed before charge if buyer's quoted revision or disclosureDigest is stale.
+      if (!isExplicitRecoveryReq && svc) {
+        const expRevRaw = body.expectedRevision ?? req.headers['x-agent-os-expected-revision'];
+        const expDigestRaw = body.expectedDisclosureDigest ?? req.headers['x-agent-os-expected-digest'];
+        const expectedRevision =
+          typeof expRevRaw === 'number' && Number.isInteger(expRevRaw)
+            ? expRevRaw
+            : typeof expRevRaw === 'string' && /^\d+$/.test(expRevRaw.trim())
+              ? Number(expRevRaw.trim())
+              : undefined;
+        const expectedDisclosureDigest = typeof expDigestRaw === 'string' ? expDigestRaw.trim() : undefined;
+        if (expectedRevision !== undefined || expectedDisclosureDigest) {
+          const check = x402Store.verifyQuoteMatchesListingRevision(svc.slug, {
+            expectedRevision,
+            expectedDisclosureDigest,
+          });
+          if (!check.ok) {
+            json({ ok: false, code: check.code, error: check.error }, check.code === X402_MERCHANT_ERROR_CODES.QUOTE_REVISION_MISMATCH ? 409 : 410);
+            return true;
+          }
+        }
+      }
       const payPubMod = svc && moderationStore ? moderationStore.checkPublisher(svc.publisherDid) : { suspended: false, unavailable: false };
       const payOfferMod =
         svc && moderationStore && !payPubMod.suspended && !payPubMod.unavailable
@@ -3150,7 +3223,7 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
           )
           : { allowed: true, unavailable: false };
       const payModBlocked = payPubMod.suspended || payPubMod.unavailable || payOfferMod.unavailable || !payOfferMod.allowed;
-      if (!svc || svc.status === 'quarantined' || payModBlocked) {
+      if (!svc || svc.status === 'quarantined' || svc.status === 'retired' || svc.lifecycleState === 'retired' || payModBlocked) {
         if (isExplicitRecoveryReq) {
           const effPayId = parsedPayment.paymentIdentifier || headerPaymentIdentifier || undefined;
           const isHostedMod = parsedPayment.settlementKind === 'hosted_allowance_payable';
