@@ -7,7 +7,7 @@
 
 **Target Release:** v5.8.0
 
-**Status** · Implementation under independent review. W10–W11 evidence belongs to engineering on separate hardware. [Owner installation follows 6.0.0 publication](execution.md#owner-installation-after-publication).
+**Acceptance timing** · The owner will run W10–W11 [after 6.0.0 publication](execution.md#owner-installation-after-publication). Retain the criteria below for the installed run. Verify implementation, regression and safety checks during this sprint.
 
 **Created:** 2026-12-20
 
@@ -21,7 +21,7 @@ Make the next ordinary task use the approved model generation. Show which gains 
 
 ## Dependencies
 
-Use the accepted outputs of [37.6.2](sprint-37.6.2.md) in the v5.8.0 candidate. Resolve missing evidence before declaring the release ready. Apply the [shared security and evidence requirements](execution.md#review-and-release-gates).
+Use the accepted outputs of [37.6.2](sprint-37.6.2.md) in the v5.8.0 candidate. Resolve missing evidence due for this release. Carry deferred Windows observations forward explicitly. Apply the [shared security and evidence requirements](execution.md#review-and-release-gates).
 
 ## Affected Modules and reuse
 
