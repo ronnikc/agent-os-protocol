@@ -1352,6 +1352,139 @@ async function main(): Promise<void> {
       } finally { peer.close(); lm.close(); }
     });
 
+    await check('20. Sprint 37.7.4: parent + 2 children, reputation freshness, unsupported network/asset, placeholder digest & strict arbitrator rejection', async () => {
+      const { lm, proposal, fund, verify } = await contractFixture();
+      try {
+        // Placeholder all-zero digests rejected fail-closed
+        assert.throws(
+          () => lm.registerCriteriaCommitment({
+            commitmentEvidenceId: 'cmt_zero',
+            criteriaHash: '0'.repeat(64),
+            verifierContractSha256: computeVerifierContractSha256(proposal.verifierContract),
+            committedBy: principalDid,
+            committedAt: earlierIso,
+            evidenceRef: 'git:zero',
+          }),
+          new RegExp(LABOR_MARKET_ERROR_CODES.INVALID_INPUT),
+        );
+
+        // Unsupported network / asset rejected
+        assert.throws(
+          () => lm.proposeHire({ ...proposal, purchaseId: 'bad_net', network: 'eth:mainnet' }),
+          new RegExp(LABOR_MARKET_ERROR_CODES.PURCHASE_TERMS_MISMATCH),
+        );
+        assert.throws(
+          () => lm.proposeHire({ ...proposal, purchaseId: 'bad_asset', assetId: 'UNKNOWN' }),
+          new RegExp(LABOR_MARKET_ERROR_CODES.PURCHASE_TERMS_MISMATCH),
+        );
+
+        // Stale reputation rejected when maxReputationAgeMs exceeded
+        assert.throws(
+          () => lm.proposeHire({
+            ...proposal,
+            purchaseId: 'stale_rep',
+            maxReputationAgeMs: 1_000,
+            nowIso: new Date(Date.now() + 60_000).toISOString(),
+          }),
+          new RegExp(LABOR_MARKET_ERROR_CODES.INVALID_STATE),
+        );
+
+        // Parent with 2 valid children fits within fee/budget grant; 3rd exceeds
+        const parent = lm.proposeHire({
+          ...proposal,
+          purchaseId: 'parent_2c',
+          maxBudgetAtomic: '500',
+          feeTerms: { maxFeeAtomic: '20' },
+          arbitrators: [arb1Did, arb2Did],
+          requiredArbitratorQuorum: 2,
+        });
+        assert.equal(parent.status, 'reserved');
+        const c1 = lm.proposeHire({
+          ...proposal,
+          purchaseId: 'child_1',
+          parentContractId: parent.contractId,
+          maxBudgetAtomic: '200',
+          feeTerms: { maxFeeAtomic: '10' },
+        });
+        const c2 = lm.proposeHire({
+          ...proposal,
+          purchaseId: 'child_2',
+          parentContractId: parent.contractId,
+          maxBudgetAtomic: '200',
+          feeTerms: { maxFeeAtomic: '10' },
+        });
+        assert.equal(c1.status, 'reserved');
+        assert.equal(c2.status, 'reserved');
+        assert.throws(
+          () => lm.proposeHire({
+            ...proposal,
+            purchaseId: 'child_3_over',
+            parentContractId: parent.contractId,
+            maxBudgetAtomic: '50',
+            feeTerms: { maxFeeAtomic: '1' },
+          }),
+          new RegExp(LABOR_MARKET_ERROR_CODES.DELEGATION_ATTENUATION_VIOLATION),
+        );
+
+        // Placeholder all-zero deliverableSha256 rejected on verifyAndSettle
+        await fund(parent.contractId);
+        await assert.rejects(
+          () => lm.verifyAndSettle({
+            contractId: parent.contractId,
+            operationId: 'op_zero_sha',
+            deliverableSha256: '0'.repeat(64),
+          }),
+          new RegExp(LABOR_MARKET_ERROR_CODES.INVALID_INPUT),
+        );
+
+        // Duplicate vote & vote for different terms explicitly rejected (not silently skipped)
+        const disp = await lm.verifyAndSettle({
+          ...verify(parent.contractId),
+          operationId: 'op_disp_3774',
+          deliverableSha256: sha256('tampered'),
+        });
+        assert.equal(disp.status, 'disputed');
+        const evSha = sha256(JSON.stringify(disp.disputeEvidenceBundle));
+        const resDigest = computeLaborDisputeResolutionDigest({
+          contractId: parent.contractId,
+          purchaseId: parent.purchaseId,
+          decision: 'refund_buyer',
+          sellerSharePct: 0,
+          evidenceBundleSha256: evSha,
+        });
+        const arb1Receipt = signReceipt(arb1Kp, arb1Did, parent.contractId, resDigest);
+        await assert.rejects(
+          () => lm.resolveDispute({
+            contractId: parent.contractId,
+            operationId: 'op_dup_vote',
+            decision: 'refund_buyer',
+            sellerSharePct: 0,
+            evidenceBundleSha256: evSha,
+            resolutionDigest: resDigest,
+            authorityReceipts: [arb1Receipt, arb1Receipt],
+            trustedArbitratorKeys: [arb1Kp.publicKey, arb2Kp.publicKey],
+          }),
+          new RegExp(LABOR_MARKET_ERROR_CODES.ARBITRATOR_UNAUTHORIZED),
+        );
+        const wrongTermsReceipt = signReceipt(arb2Kp, arb2Did, parent.contractId, sha256('other-terms'));
+        await assert.rejects(
+          () => lm.resolveDispute({
+            contractId: parent.contractId,
+            operationId: 'op_wrong_terms_vote',
+            decision: 'refund_buyer',
+            sellerSharePct: 0,
+            evidenceBundleSha256: evSha,
+            resolutionDigest: resDigest,
+            authorityReceipts: [arb1Receipt, wrongTermsReceipt],
+            trustedArbitratorKeys: [arb1Kp.publicKey, arb2Kp.publicKey],
+          }),
+          new RegExp(LABOR_MARKET_ERROR_CODES.RESOLUTION_DIGEST_MISMATCH),
+        );
+      } finally {
+        lm.close();
+      }
+    });
+
     console.log(`\nverify-phase37-labor-market-core: ${passed} passed, 0 failed\n`);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
