@@ -11,7 +11,7 @@ All notable changes to **Agent OS Protocol** are documented here. The format fol
 
 ## [5.8.0] — 2026-12-21
 
-Minor Release (Phase 37 / Sprints `37.6.0`–`37.6.11` / `AO-37F`): **Windows Learning Setup, Verified Local Model Store & Pinned Inference, Continuous Improvement Scheduler, Owner-Created Declarative v2.0 Job Definitions & No-JSON Builder, 4-Family Trial Matrix, Private Specialist Revisions & Offline Byte-Mode QR Companion, CLI `execSync` Security Fix, Hardware Matrix & Stop-Timing Separation** (`#713`–`#725`).
+Minor Release (Phase 37 / Sprints `37.6.0`–`37.6.11` / `AO-37F`): **Windows Learning Setup, Verified Local Model Store & Pinned Inference, Continuous Improvement Scheduler, Owner-Created Declarative v2.0 Job Definitions & No-JSON Builder, 4-Family Trial Matrix, Private Specialist Revisions & Offline Byte-Mode QR Companion, CLI `execSync` Security Fix, Hardware Matrix & Stop-Timing Separation** (`#713`–`#725`, `#727`).
 
 ### Added
 - **Local Installation, Model Store & Pinned Inference (`37.6.0`, `#713`, `#725`):**
@@ -41,8 +41,8 @@ Minor Release (Phase 37 / Sprints `37.6.0`–`37.6.11` / `AO-37F`): **Windows Le
 - **Watercooler Windows Keep-Alive Restart Fix (`37.6.8`, `#721`):** Uses `agent: false` on test HTTP requests across server restarts (`35/35` green on Windows).
 
 ### Known Limitations
-- Hardware-gated acceptance evidence (`W01–W13`), physical multi-GPU matrix runs (Radeon 8060S Windows/Linux, CUDA, Apple Silicon MLX), and the 200-iteration Windows reference-host Take Over benchmark re-run on busy terminal remain open engineering/review items; no synthetic device, GPU, or real-funds evidence is claimed in `v5.8.0`.
-- Per the revised Phase 37 plan (`#725`), the owner's AMD Ryzen AI Max+ / Radeon 8060S (64 GB RAM) installation check takes place after `v6.0.0` publication.
+- **Windows Acceptance Schedule (`#727`):** Records the owner scheduling decision superseding `#725`'s engineering-substitute requirement — all `W01–W13` checks are deferred to the owner's AMD Ryzen AI Max+ / Radeon 8060S (64 GB RAM) laptop after `v6.0.0` publication and public Windows installer verification (earning no passing result, model-gain claim, or hardware certification). `W14` remains in `v5.9.0`; `W15` clean-install and upgrade checks remain in `v6.0.0`.
+- Physical multi-GPU matrix runs (Radeon 8060S Windows/Linux, CUDA, Apple Silicon MLX) and the 200-iteration Windows reference-host Take Over benchmark re-run on busy terminal remain open engineering/review items; no synthetic device, GPU, or real-funds evidence is claimed in `v5.8.0`.
 - Live escrow settlement, external two-device commercial execution (`W14`), and the `v6.0.0` launch remain in `v5.9.0`–`v6.0.0`. Draft PR `#647` (`258fd99`) remains untouched and independent.
 - Rust dependency audit retains the existing optional Concordium verifier exception for `RUSTSEC-2026-0620` and seven unmaintained dependency warnings.
 - On Windows hosts without admin rights or Developer Mode, the two symlink checks inside `verify-phase37-forge-core` return `EPERM` (both run and pass on GitHub `windows-latest` CI).
