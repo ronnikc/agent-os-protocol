@@ -18,7 +18,8 @@
  */
 
 import { randomBytes } from 'node:crypto';
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, unlinkSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { loadVerifiedForgeDataset } from './dataset-store.js';
 import { ForgeError } from './forge-errors.js';
@@ -79,6 +80,7 @@ export interface ForgeLearningBatch {
   policyMode: ForgeLearningPolicyMode;
   policyRevision: number;
   snapshotDigest: string;
+  datasetId?: string;
   baseModel: string;
   recipe: string;
   eligibleDelta: number;
@@ -182,20 +184,22 @@ export class ForgeLearningSchedulerStore {
   /** Hold the file claim across reload, revision/intent checks and atomic replacement. */
   private mutate<T>(fn: () => T): T {
     mkdirSync(dirname(this.statePath), { recursive: true, mode: 0o700 });
-    const lock = this.statePath + '.lock';
-    let fd: number;
+    // Kernel-managed lock for the JSON read/modify/write. Unlike a sentinel
+    // file it is automatically released if the Panel exits mid-transaction.
+    const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as {
+      DatabaseSync: new (path: string) => { exec(sql: string): void; close(): void };
+    };
+    const guard = new DatabaseSync(this.statePath + '.guard.sqlite');
     try {
-      fd = openSync(lock, 'wx', 0o600);
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
-      throw new ForgeError('FORGE_SCHEDULER_BUSY', 'Learning state is locked. Retry after the current update.', 409);
-    }
-    try {
+      try { guard.exec('BEGIN IMMEDIATE'); }
+      catch (err) {
+        if (!/busy|locked/i.test(String(err))) throw err;
+        throw new ForgeError('FORGE_SCHEDULER_BUSY', 'Learning state is locked. Retry after the current update.', 409);
+      }
       this.state = this.load();
       return fn();
     } finally {
-      closeSync(fd);
-      unlinkSync(lock);
+      guard.close();
     }
   }
 
@@ -319,7 +323,8 @@ export class ForgeLearningSchedulerStore {
       (b) => workspacesEqual(b.workspaceDir, ws) && b.idempotencyKey === idempotencyKey,
     );
     if (existingByIdem) {
-      if (existingByIdem.intentHash !== intentHash) {
+      if (existingByIdem.intentHash !== intentHash || existingByIdem.datasetId !== input.datasetId ||
+          existingByIdem.eligibleDelta !== input.eligibleDelta) {
         throw new ForgeError(
           FORGE_BATCH_INTENT_CONFLICT_CODE,
           `Idempotency key '${idempotencyKey}' was already used with different batch intent.`,
@@ -332,6 +337,9 @@ export class ForgeLearningSchedulerStore {
     const claimKey = intentHash;
     const existingByClaim = this.state.batches.find((b) => b.intentHash === intentHash && workspacesEqual(b.workspaceDir, ws));
     if (existingByClaim) {
+      if (existingByClaim.datasetId !== input.datasetId || existingByClaim.eligibleDelta !== input.eligibleDelta) {
+        throw new ForgeError(FORGE_BATCH_INTENT_CONFLICT_CODE, 'This snapshot already has a different claim.', 409);
+      }
       return { batch: structuredClone(existingByClaim), deduplicated: true };
     }
 
@@ -382,6 +390,7 @@ export class ForgeLearningSchedulerStore {
       idempotencyKey,
       intentHash,
       claimKey,
+      ...(input.datasetId ? { datasetId: input.datasetId } : {}),
       stage,
       policyMode: policy.mode,
       policyRevision: policy.revision,

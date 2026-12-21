@@ -1052,6 +1052,14 @@ export class SelfForgePromoter {
     return structuredClone(pin);
   }
 
+  /** A cancelled or failed dispatch releases only its own pin, without an inference receipt. */
+  abandonTask(taskId: string, agentId: string): void {
+    if (this.state.inFlightPins?.[taskId]?.agentId !== agentId) return;
+    const next = cloneState(this.state);
+    if (next.inFlightPins) delete next.inFlightPins[taskId];
+    this.commit(next);
+  }
+
   /** Records an inference receipt with the actual observed generation/artifact/profile digest. */
   recordInferenceReceipt(input: {
     taskId: string;

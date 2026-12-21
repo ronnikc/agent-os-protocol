@@ -60,8 +60,68 @@ const endpoint = '/api/job-definitions';
 const button = 'wb-panel-alt rounded-lg border px-3 py-2 text-sm disabled:opacity-50 focus-visible:outline';
 const pageSize = 10;
 
+function NewJob({ onCreate }: { onCreate: (text: string) => void }) {
+  const [name, setName] = useState('');
+  const [id, setId] = useState('');
+  const [brief, setBrief] = useState('');
+  const [fields, setFields] = useState([{ input: '', output: '', example: '', type: 'text' }]);
+  const [notice, setNotice] = useState('');
+  const control = 'wb-panel-alt mt-1 block w-full rounded border p-2 text-sm';
+  const build = () => {
+    const names = (key: 'input' | 'output') => new Set(fields.map(f => f[key].trim()));
+    if (!name.trim() || !brief.trim() || !/^[a-z0-9][a-z0-9-]{2,63}$/.test(id)) {
+      setNotice('Give your job a name, a brief and an ID of 3 to 64 lowercase letters, digits or hyphens.');
+      return;
+    }
+    if (names('input').size !== fields.length || names('output').size !== fields.length || fields.some(f =>
+      [f.input, f.output].some(k => !/^[a-zA-Z][a-zA-Z0-9_]{0,63}$/.test(k) || Object.hasOwn(Object.prototype, k)) ||
+      !f.example.trim() || (f.type === 'integer' && (!/^-?[0-9]+$/.test(f.example) || !Number.isSafeInteger(Number(f.example)))) ||
+      (f.type === 'boolean' && !['true','false'].includes(f.example)))) {
+      setNotice('Use distinct field names with letters, numbers or underscores. Start with a letter. Include a value of the selected type for every field.');
+      return;
+    }
+    const sample = (key: 'input' | 'output') => Object.fromEntries(fields.map(f => [f[key],
+      f.type === 'integer' ? Number(f.example) : f.type === 'boolean' ? f.example === 'true' : f.example.trim()]));
+    onCreate(format({
+      schemaVersion: '2.0', jobDefinitionId: id, title: name.trim(), brief: brief.trim(), revision: '1',
+      allowedTools: [], destinations: ['local-draft'], pauseReasons: ['missing_source_value'], requiredEvidence: [...names('input')],
+      rules: fields.map((f,i) => ({ id: 'source_' + (i+1), op: 'matches_input', label: 'Verify ' + f.output,
+        field: f.input, outputField: f.output, required: true, pauseOnMissing: 'missing_source_value' })),
+      publicExampleFixtures: [{ exampleId: 'sample', title: 'Synthetic input', input: sample('input'),
+        expectedOutput: sample('output'), expectedDecision: 'recommend' }],
+    }));
+    setNotice('Your job is in the editor below. Check the preview before saving.');
+  };
+  return <div className="space-y-2 rounded-lg border p-3 text-sm">
+    <h4 className="font-semibold">Create your own job</h4>
+    <p>Describe your agent’s task. Define which facts the draft must reproduce from a source. You can add other checks in the rule editor.</p>
+    <div className="grid gap-2 md:grid-cols-2">
+      <label>Job name<input className={control} value={name} maxLength={160} onChange={e => setName(e.target.value)}/></label>
+      <label>Job ID<input className={control} value={id} maxLength={64} onChange={e => setId(e.target.value)} placeholder="your-job-id"/></label>
+    </div>
+    <label className="block">What should the agent do?<textarea className={control} value={brief} maxLength={1000} onChange={e => setBrief(e.target.value)}/></label>
+    {fields.map((f,i) => {
+      const update = (key: keyof typeof f, value: string) => setFields(fields.map((v,j) => i === j ? {...v, [key]: value} : v));
+      return <div className="grid gap-2 md:grid-cols-5" key={i}>
+        <label>Source field {i+1}<input className={control} value={f.input} onChange={e => update('input',e.target.value)}/></label>
+        <label>Output field {i+1}<input className={control} value={f.output} onChange={e => update('output',e.target.value)}/></label>
+        <label>Value type {i+1}<select className={control} value={f.type} onChange={e => update('type',e.target.value)}>
+          <option value="text">Text</option><option value="integer">Integer</option><option value="boolean">true / false</option>
+        </select></label>
+        <label>Synthetic value {i+1}<input className={control} value={f.example} onChange={e => update('example',e.target.value)}/></label>
+        <button className={button} disabled={fields.length === 1} onClick={() => setFields(fields.filter((_,j) => i !== j))}>Remove field {i+1}</button>
+      </div>;
+    })}
+    <div className="flex flex-wrap gap-2">
+      <button className={button} disabled={fields.length >= 64} onClick={() => setFields([...fields,{input:'',output:'',example:'',type:'text'}])}>Add field</button>
+      <button className={button} onClick={build}>Build my draft</button>
+    </div>
+    <p role="status">{notice}</p>
+  </div>;
+}
+
 export function JobDefinitionEditor({ onSelect }: { onSelect: (draft: Draft) => void }) {
-  const [source, setSource] = useState(format(templates[0]));
+  const [source, setSource] = useState('');
   const [parent, setParent] = useState<Draft>();
   const [list, setList] = useState<{ data: Draft[]; total: number; page: number }>();
   const [preview, setPreview] = useState<Preview>();
@@ -121,7 +181,9 @@ export function JobDefinitionEditor({ onSelect }: { onSelect: (draft: Draft) => 
       <summary className="cursor-pointer text-base font-semibold">Author a job</summary>
       <p className="wb-muted mt-2 text-sm">Use synthetic examples only. Preview checks the rules locally. A new revision needs new trial evidence and grants. Saving or importing gives no execution authority.</p>
       <fieldset disabled={busy} className="mt-3 min-w-0 space-y-3">
-        <div className="flex flex-wrap gap-2">
+        <NewJob onCreate={edit} />
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-sm">Start from an example</span>
           {templates.map(t => <button className={button} key={t.jobDefinitionId} onClick={() => edit(format(t))}>{t.title}</button>)}
           <button className={button} onClick={() => load(1)}>Open saved draft</button>
           <label className="text-xs">Import draft
@@ -153,7 +215,7 @@ export function JobDefinitionEditor({ onSelect }: { onSelect: (draft: Draft) => 
         {parent && <p>Editing {parent.jobDefinitionId} from {parent.revision}. Change the revision to save a new draft.</p>}
         <div className="grid gap-3 lg:grid-cols-2">
           <label className="text-sm">Definition, evidence, rules and public examples
-            <textarea rows={16} className="wb-panel-alt mt-2 w-full rounded-lg border p-2 font-mono text-xs"
+            <textarea placeholder="Build a draft above, use an example or import a definition." rows={16} className="wb-panel-alt mt-2 w-full rounded-lg border p-2 font-mono text-xs"
               value={source} spellCheck={false} onChange={e => edit(e.target.value, parent)}/>
           </label>
           <div className="min-w-0 text-sm" aria-live="polite">
@@ -168,7 +230,7 @@ export function JobDefinitionEditor({ onSelect }: { onSelect: (draft: Draft) => 
           </div>
         </div>
         <div className="flex flex-wrap gap-2">
-          <button className={button} onClick={() => void act(async () => setPreview(await validate(source)))}>Validate and preview</button>
+          <button className={button} disabled={!source.trim()} onClick={() => void act(async () => setPreview(await validate(source)))}>Validate and preview</button>
           <button className={button} disabled={!preview || preview.exampleOutcomes.some(ex => !ex.matched)} onClick={save}>
             {parent ? 'Save new revision' : 'Save draft'}
           </button>

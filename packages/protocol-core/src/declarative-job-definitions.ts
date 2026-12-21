@@ -26,6 +26,7 @@ export type DeclarativeRuleOp =
   | 'unique_field'
   | 'sum_minor_units'
   | 'range_check'
+  | 'matches_input'
   | 'field_equals'
   | 'compatible_currency'
   | 'reference_exists'
@@ -36,6 +37,7 @@ const VALID_RULE_OPS = new Set<DeclarativeRuleOp>([
   'unique_field',
   'sum_minor_units',
   'range_check',
+  'matches_input',
   'field_equals',
   'compatible_currency',
   'reference_exists',
@@ -257,6 +259,7 @@ export function validateDeclarativeJobDefinition(raw: unknown): {
           (typeof r.expectedValue === 'number' && !Number.isFinite(r.expectedValue)) ||
           (op === 'range_check' && ((r.min === undefined && r.max === undefined) ||
             (typeof r.min === 'number' && typeof r.max === 'number' && r.min > r.max))) ||
+          (op === 'matches_input' && (!hasField || !hasOutput)) ||
           (op === 'join_match' && !hasSecondary) ||
           (op === 'reference_exists' && (!hasOutput || !hasSecondary))) {
         errors.push({ code: 'INVALID_RULE', field: 'rules[' + i + ']', message: 'Missing or invalid rule operands.', ruleId });
@@ -567,6 +570,20 @@ export function evaluateDeclarativeJobRules(
         } else {
           outcomes.push({ ruleId: rule.id, op: rule.op, status: 'pass', detail: `Value ${val} within range.` });
         }
+        break;
+      }
+
+      case 'matches_input': {
+        const source = input[rule.field!];
+        if (!Object.hasOwn(input, rule.field!) ||
+            !(typeof source === 'boolean' || (typeof source === 'string' && source.trim()) || Number.isSafeInteger(source))) {
+          missingPause(rule.pauseOnMissing ?? 'missing_source_value');
+          break;
+        }
+        const matches = Object.hasOwn(candidateOutput, rule.outputField!) && candidateOutput[rule.outputField!] === source;
+        if (!matches) failedRuleIds.push(rule.id);
+        outcomes.push({ ruleId: rule.id, op: rule.op, status: matches ? 'pass' : 'fail',
+          detail: matches ? 'Source field matches.' : 'Draft differs from the source field.' });
         break;
       }
 

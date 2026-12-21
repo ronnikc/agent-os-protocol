@@ -110,6 +110,7 @@ import {
   readForgeNotebook,
   resolveForgePath,
   sha256Hex,
+  workspacesEqual,
   writeForgeNotebook,
   type CompileForgeDatasetInput,
   type ForgeCaptureEnqueueResult,
@@ -475,6 +476,7 @@ interface ForgeCandidateRef {
 }
 
 const MANAGED_SERVER_START_KEYS = new Set([
+  'profileModelId',
   'runId',
   'modelPath',
   'modelId',
@@ -1638,7 +1640,13 @@ export class ForgeService {
     const chatTemplateRef = optionalString(body.chatTemplateRef, 'chatTemplateRef', 256);
     const toolPolicyId = optionalString(body.toolPolicyId, 'toolPolicyId', 128);
     const toolPolicyDigest = optionalString(body.toolPolicyDigest, 'toolPolicyDigest', 128);
+    const profileId = optionalString(body.profileModelId, 'profileModelId', 256);
+    const launchProfile = profileId ? this.tuningStore.get(profileId) : undefined;
+    if (profileId && (!launchProfile || launchProfile.backend !== 'llama-server' || launchProfile.chatTemplateOverride)) {
+      throw invalidRequest('Select a saved llama-server profile with the native model template.');
+    }
     const { record, ready } = await this.modelServers.start({
+      ...(launchProfile ? { launchProfile } : {}),
       modelPath: servePath,
       modelId,
       artifactDigest: served.digest,
@@ -2554,6 +2562,84 @@ export class ForgeService {
       baselineFrozen: this.promoter.getFrozenSuite() !== null,
       agentBindings: this.promoter.getAgentBindings(),
     };
+  }
+
+  /** Resolve by the workspace and local ID. No client URL, model name or digest is trusted. */
+  private async readyAgentServer(generation: NonNullable<ReturnType<SelfForgePromoter['getActiveGeneration']>>) {
+    const profile = this.tuningStore.list().find(p => p.profileDigest === generation.profileDigest);
+    const matches = this.modelServerInstance?.list().filter(s => s.state === 'running' &&
+      s.launchProfileDigest === generation.profileDigest && s.artifactDigest === generation.artifactDigest &&
+      (!generation.runId || generation.runId === s.runId)) ?? [];
+    if (generation.reviewStatus !== 'ok' || !profile || matches.length !== 1) {
+      throw new ForgeError('FORGE_AGENT_NOT_READY', 'Start exactly one managed server with this artifact and the approved tuning profile.', 409);
+    }
+    const server = matches[0]!;
+    const proof = await this.resolveEndpointIdentity(server.baseUrl, server.modelId, generation.artifactDigest);
+    if (proof.kind !== 'verified_managed_server' || proof.serverId !== server.serverId) {
+      throw new ForgeError('FORGE_AGENT_NOT_READY', 'The model server identity could not be verified.', 409);
+    }
+    return { profile, server, proof };
+  }
+
+  async bindReadyAgent(workspaceDir: string, body: Record<string, unknown>) {
+    const target = this.promoter.getHistory().find(g => g.generationId === body.targetGenerationId);
+    if (!target) throw new ForgeError('GENERATION_NOT_FOUND', 'Select a saved generation.', 404);
+    await this.readyAgentServer(target);
+    return this.bindAgentGeneration(workspaceDir, body);
+  }
+
+  async resolveAgentRunner(workspaceDir: string, agentId: string) {
+    if (!agentId || Object.hasOwn(Object.prototype, agentId)) throw invalidRequest('Enter a valid workspace agent ID.');
+    const current = () => {
+      const binding = this.promoter.getAgentBindings()[agentId];
+      if (!binding || !workspacesEqual(workspaceDir, binding.workspaceDir)) {
+        throw new ForgeError('FORGE_AGENT_NOT_BOUND', 'Bind this agent ID in the active workspace first.', 409);
+      }
+      return this.promoter.resolveAgentGeneration(agentId);
+    };
+    const generation = current();
+    const { server, profile } = await this.readyAgentServer(generation);
+    const candidate = { agentId, model: server.modelId, baseUrl: server.baseUrl,
+      provider: 'forge-agent', candidateRevision: generation.generationId };
+    const execute = async (prompt: string, signal: AbortSignal, job: boolean) => {
+      signal.throwIfAborted();
+      const ready = await this.readyAgentServer(generation);
+      if (ready.server.serverId !== server.serverId || current().generationId !== generation.generationId) {
+        throw new ForgeError('FORGE_AGENT_CHANGED', 'The agent changed. Re-run the trial.', 409);
+      }
+      signal.throwIfAborted();
+      const taskId = 'local_' + randomBytes(16).toString('hex');
+      const pin = this.promoter.pinInFlightTask(taskId, agentId);
+      try {
+        if (pin.generationId !== generation.generationId) throw new ForgeError('FORGE_AGENT_CHANGED', 'Agent changed before dispatch.', 409);
+        const client = createLoopbackChatClient({
+          baseUrl: server.baseUrl, model: server.modelId, backend: 'llama-server',
+          timeoutMs: this.options.modelCallTimeoutMs ?? 120_000,
+        });
+        const system = [profile.systemPrompt, job ? 'Return a JSON draft only. Do not call tools.' : 'Do not call tools.'].filter(Boolean).join('\n');
+        const content = await client.chat([{ role: 'system', content: system }, { role: 'user', content: prompt }], {
+          managed: { temperature: profile.temperature, topP: profile.topP, minP: profile.minP, maxTokens: profile.maxTokens },
+          signal,
+        });
+        signal.throwIfAborted();
+        const finished = this.promoter.getHistory().find(g => g.generationId === pin.generationId);
+        if (!finished || !content.trim()) throw new ForgeError('FORGE_INFERENCE_MISMATCH', 'No verified local reply.', 409);
+        const observed = await this.readyAgentServer(finished);
+        signal.throwIfAborted();
+        if (observed.server.serverId !== server.serverId || observed.server.launchProfileDigest !== profile.profileDigest ||
+            observed.proof.artifactSha256 !== pin.artifactDigest) {
+          throw new ForgeError('FORGE_INFERENCE_MISMATCH', 'Server changed during inference.', 409);
+        }
+        const receipt = this.promoter.recordInferenceReceipt({ taskId, agentId, completeTask: true,
+          observed: { generationId: finished.generationId, artifactDigest: observed.proof.artifactSha256,
+            profileDigest: observed.server.launchProfileDigest } });
+        return { content, receipt };
+      } catch (err) {
+        this.promoter.abandonTask(taskId, agentId);
+        throw err;
+      }
+    };
+    return { candidate, execute };
   }
 
   bindAgentGeneration(workspaceDir: string, body: Record<string, unknown>): ReturnType<SelfForgePromoter['bindAgentGeneration']> {

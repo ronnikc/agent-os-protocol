@@ -571,6 +571,7 @@ const feastRuntime = createDefaultFeastRuntime(activeWorkspaceDir, {
 const jobTrialsService = new JobTrialsService({
   stateFile: join(USER_DATA_DIR, 'job-trials', 'runs.json'),
   planFrontier: createTrialFrontierPlanner(feastRuntime),
+  resolveAgent: (workspace, id) => forgeService.resolveAgentRunner(workspace, id),
 });
 jobTrialsServiceRef.current = jobTrialsService;
 const jobServicesRuntime = new JobServicesRuntime({

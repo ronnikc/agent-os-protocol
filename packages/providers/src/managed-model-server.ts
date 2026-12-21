@@ -125,6 +125,8 @@ export class ManagedModelServerError extends Error {
 }
 
 export interface ManagedModelServerRecord {
+  /** Present only if these settings were passed to this child at launch. */
+  launchProfileDigest?: string;
   serverId: string;
   kind: ManagedModelServerKind;
   binary: string;
@@ -157,6 +159,13 @@ export interface ManagedModelServerRecord {
 }
 
 export interface ManagedModelServerStartInput {
+  launchProfile?: {
+    profileDigest: string;
+    contextTokens: number;
+    gpuLayers?: number | 'auto';
+    kvCacheQuant?: 'f16' | 'q8_0' | 'q4_0';
+    flashAttention?: boolean;
+  };
   modelPath: string;
   modelId: string;
   artifactDigest: string;
@@ -755,6 +764,13 @@ export class ManagedModelServerSupervisor {
       );
     }
     const args = ['--model', input.modelPath, '--host', '127.0.0.1', '--port', String(port), '--alias', input.modelId];
+    const profile = input.launchProfile;
+    if (profile) {
+      const kv = profile.kvCacheQuant ?? 'f16';
+      args.push('--ctx-size', String(profile.contextTokens), '--cache-type-k', kv, '--cache-type-v', kv,
+        '--flash-attn', profile.flashAttention === false ? 'off' : 'on');
+      if (typeof profile.gpuLayers === 'number') args.push('--n-gpu-layers', String(profile.gpuLayers));
+    }
     const argv0 = this.isScript(bin.binary) ? process.execPath : bin.binary;
     const argv = this.isScript(bin.binary) ? [bin.binary, ...args] : args;
     const child = spawn(argv0, argv, {
@@ -788,6 +804,7 @@ export class ManagedModelServerSupervisor {
       host: '127.0.0.1',
       port,
       baseUrl: `http://127.0.0.1:${port}`,
+      ...(profile ? { launchProfileDigest: profile.profileDigest } : {}),
       modelId: input.modelId,
       modelPath: input.modelPath,
       artifactDigest: input.artifactDigest,

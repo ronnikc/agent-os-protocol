@@ -1400,6 +1400,7 @@ export interface JobTrialRunRecordView {
 }
 
 export interface JobTrialCandidateConfigInput {
+  agentId?: string;
   candidateRevision?: string;
   label?: string;
   provider: string;

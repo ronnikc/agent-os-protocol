@@ -130,10 +130,14 @@ function parseCandidates(raw: unknown): JobTrialCandidateConfig[] {
         400,
       );
     }
+    if (c.agentId !== undefined && (typeof c.agentId !== 'string' || !c.agentId.trim() || c.agentId.length > 128)) {
+      throw new JobTrialsError(JOB_TRIALS_INVALID_REQUEST_CODE, 'Invalid agent ID.', 400);
+    }
     if (c.apiKeyEnv !== undefined || c.verifiedManagedArtifactId !== undefined) {
       throw new JobTrialsError(JOB_TRIALS_INVALID_REQUEST_CODE, 'Use configured Feast credentials and server-verified identities.', 400);
     }
     return {
+      ...(typeof c.agentId === 'string' ? { agentId: c.agentId.trim() } : {}),
       ...(typeof c.candidateId === 'string' ? { candidateId: c.candidateId } : {}),
       ...(typeof c.label === 'string' ? { label: c.label } : {}),
       provider: c.provider.trim(),
@@ -301,7 +305,7 @@ export async function handleJobTrialsRoutes(
         'role',
         'inputClass',
       ]);
-      if (body.comparatorId === 'declarative-v2' && refuseWithoutOperator(ctx, deps.operator, 'Checking a saved definition')) return true;
+      if ((body.comparatorId === 'declarative-v2' || parseCandidates(body.candidates).some(c => c.agentId)) && refuseWithoutOperator(ctx, deps.operator, 'Checking a saved definition')) return true;
       const result = await deps.service.preflightMeasuredTrial({
         input: parseInput(body.input),
         workspaceDir: activeWs,

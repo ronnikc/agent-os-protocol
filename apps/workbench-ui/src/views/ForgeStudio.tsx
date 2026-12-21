@@ -207,6 +207,7 @@ interface Generation {
 }
 
 interface SelfForgeSummary {
+  agentBindings?: Record<string, { generationId: string; agentId: string; artifactDigest: string }>;
   activeGeneration: Generation | null;
   generationHistory: Generation[];
   stateSeq: number;
@@ -404,6 +405,11 @@ export function ForgeStudio({
   const [selfForge, setSelfForge] = useState<SelfForgeSummary | null>(null);
   const [serversInfo, setServersInfo] = useState<ManagedServersInfo | null>(null);
   const [serverIdentity, setServerIdentity] = useState<Record<string, EndpointIdentity>>({});
+  const [launchProfile, setLaunchProfile] = useState('');
+  const [agentId, setAgentId] = useState('');
+  const [chosenGeneration, setChosenGeneration] = useState('');
+  const [agentTask, setAgentTask] = useState('');
+  const [agentReply, setAgentReply] = useState('');
   const [serveForm, setServeForm] = useState({ modelPath: '', modelId: '' });
   const [datasetPage, setDatasetPage] = useState(1);
   const [runPage, setRunPage] = useState(1);
@@ -922,7 +928,9 @@ export function ForgeStudio({
 
   const startServer = (body: { runId: string } | { modelPath: string; modelId?: string }) =>
     act(async () => {
-      const r = await post<{ server: ManagedServer }>('/api/forge/servers/start', body);
+      const r = await post<{ server: ManagedServer }>('/api/forge/servers/start', {
+        ...body, ...(launchProfile ? { profileModelId: launchProfile } : {}),
+      });
       await loadAll();
       return `Starting ${r.server.modelId} on ${r.server.baseUrl} (pid ${r.server.pid}).`;
     });
@@ -1269,6 +1277,14 @@ export function ForgeStudio({
           </p>
         )}
         {serversInfo?.configured && (
+          <><label className="mt-3 block text-xs">Server profile for local agents
+            <select className={inputClass} value={launchProfile} onChange={e => setLaunchProfile(e.target.value)}>
+              <option value="">Standard launch without agent binding</option>
+              {profiles.filter(p => p.backend === 'llama-server' && !p.chatTemplateOverride).map(p =>
+                <option key={p.profileDigest} value={p.modelId}>{p.modelId} · {shortDigest(p.profileDigest)}</option>)}
+            </select>
+          </label>
+          <p className="wb-muted text-xs">Select the generation’s saved profile before starting its model or training run.</p>
           <form
             className="mt-3 flex flex-wrap items-end gap-2 text-xs"
             onSubmit={(e) => {
@@ -1287,7 +1303,7 @@ export function ForgeStudio({
             <button type="submit" className="wb-btn wb-btn-accent px-2 py-1" disabled={busy || !serveForm.modelPath.trim()}>
               Start server
             </button>
-          </form>
+          </form></>
         )}
         <div className="mt-3 overflow-x-auto">
           <table className="w-full text-left text-xs">
@@ -2018,6 +2034,45 @@ export function ForgeStudio({
           Promotion and rollback are gated by the frozen held-out suite, both qualification reports and a signed
           DecisionReceipt over the exact server-computed terms.
         </p>
+        <fieldset className="mt-4 space-y-2 rounded-lg border p-3 text-sm" disabled={busy}>
+          <legend className="font-semibold">Set up my local agent</legend>
+          <p>Give your agent a local ID, start its server with the approved profile and select its generation. This grants no spending, signing or sharing rights.</p>
+          <label className="block">Local agent ID
+            <input className={inputClass} value={agentId} maxLength={128} placeholder="my-specialist"
+              onChange={e => { setAgentId(e.target.value); setAgentReply(''); }}/>
+          </label>
+          <label className="block">Approved generation
+            <select className={inputClass} value={chosenGeneration} onChange={e => setChosenGeneration(e.target.value)}>
+              <option value="">Choose a generation</option>
+              {selfForge?.generationHistory.filter(g => g.reviewStatus === 'ok').map(g =>
+                <option key={g.generationId} value={g.generationId}>{g.source} · {g.generationId} · {shortDigest(g.artifactDigest)}</option>)}
+            </select>
+          </label>
+          <button className="wb-btn" disabled={!agentId.trim() || !chosenGeneration || !selfForge} onClick={() => void act(async () => {
+            await post('/api/forge/selfforge/bind-agent', { agentId: agentId.trim(), targetGenerationId: chosenGeneration,
+              expectedStateSeq: selfForge?.stateSeq });
+            setAgentReply('');
+            await loadAll();
+            return 'Agent saved. Enter the same ID in Job Trials to test your own service.';
+          })}>Verify and bind agent</button>
+          {selfForge?.agentBindings?.[agentId.trim()]?.generationId && <>
+            <p className="break-all">Current generation · {selfForge.agentBindings[agentId.trim()].generationId}</p>
+            <label className="block">Private task
+              <textarea className={inputClass} rows={3} value={agentTask} maxLength={32768} onChange={e => setAgentTask(e.target.value)}/>
+            </label>
+            <button className="wb-btn" disabled={!agentTask.trim()} onClick={() => void act(async () => {
+              setAgentReply('');
+              const reply = await post<{ content: string; receipt: { receiptId: string; artifactDigest: string; profileDigest: string } }>(
+                '/api/forge/selfforge/agent-task', { agentId: agentId.trim(), prompt: agentTask,
+                  generationId: selfForge.agentBindings?.[agentId.trim()]?.generationId });
+              setAgentReply([reply.content, 'Receipt ' + reply.receipt.receiptId, 'Artifact ' + reply.receipt.artifactDigest,
+                'Profile ' + reply.receipt.profileDigest].join('\\n'));
+              await loadAll();
+              return 'Local task completed.';
+            })}>Run local task</button>
+            <pre role="status" className="whitespace-pre-wrap break-all">{agentReply}</pre>
+          </>}
+        </fieldset>
         {selfForge?.activeGeneration ? (
           <div className="wb-panel-alt mt-3 rounded-lg border p-3 text-xs">
             Active: <span className="font-mono">{selfForge.activeGeneration.generationId}</span> ({selfForge.activeGeneration.source}) ·

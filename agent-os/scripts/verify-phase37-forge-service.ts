@@ -38,6 +38,8 @@ import {
 import { LOCAL_TOOL_QUALIFICATION_TASKS } from '@agent-os/adapters';
 import { ForgeLearningSchedulerStore, type ForgeWorkerRunner, type SelfForgeAbEvalRunner } from '@agent-os/forge';
 import { runAbEvalSuite } from '../../packages/relay/src/eval-harness.js';
+import { JobTrialsService } from './job-trials-service.js';
+import { JobServicesRuntime } from '@agent-os/lobby-server';
 import { ForgeService } from './forge-service.js';
 import { ForgeCaptureHooks } from './forge-capture-hooks.js';
 // @ts-expect-error — plain ESM hook script without type declarations
@@ -796,6 +798,12 @@ async function main(): Promise<void> {
       assert.equal(tunedFull.json.profile.kvCacheQuant, 'q8_0');
       assert.equal(tunedFull.json.profile.flashAttention, true);
       assert.equal(tunedFull.json.profile.minP, 0.07);
+      // A tuned agent requires the server's native chat template. Refuse to claim
+      // an override was applied and select a compatible profile before freezing.
+      assert.equal((await api(port, 'POST', '/api/forge/tune', {
+        modelId: 'Qwen/Qwen3-8B', backend: 'llama-server', quant: 'Q4_K_M', kvCacheQuant: 'q8_0',
+        minP: 0.07, contextTokens: 8192, paramsBillions: 8, systemPrompt: 'Follow repository conventions.',
+      })).status, 200);
       const badKv = await api(port, 'POST', '/api/forge/tune', { modelId: 'Qwen/Qwen3-8B', kvCacheQuant: 'q2_nope' });
       assert.equal(badKv.status, 400);
       // llama.cpp needs flash attention for a quantized V cache: q8_0 / q4_0 + flashAttention:false is refused.
@@ -1189,6 +1197,82 @@ async function main(): Promise<void> {
       assert.ok(events.some((e) => e.type === 'forge:generation_rolled_back'));
     });
 
+    await check('Named local agent binds the approved run, handles a fresh task and refuses a stopped server', async () => {
+      const base = '/api/forge/selfforge';
+      const agentId = 'owner-specialist';
+      const binding = { agentId, targetGenerationId: state.promotedGenerationId, expectedGenerationId: null };
+      const request = { agentId, generationId: state.promotedGenerationId, prompt: 'Review the new request.' };
+      assert.equal((await api(port, 'POST', base + '/bind-agent', binding, { 'X-Agent-OS-Operator-Session': '' })).status, 403);
+      assert.equal((await api(port, 'POST', base + '/bind-agent', binding)).status, 409);
+      const started = await api(port, 'POST', '/api/forge/servers/start', {
+        runId: state.runId, modelId: 'owner-model', profileModelId: 'Qwen/Qwen3-8B',
+      });
+      assert.equal(started.status, 202, started.text);
+      const serverId = started.json.server.serverId;
+      try {
+        for (let i = 0; i < 200; i++) {
+          const list = (await api(port, 'GET', '/api/forge/servers')).json.servers;
+          if (list.some((r: {serverId: string; state: string}) => r.serverId === serverId && r.state === 'running')) break;
+          await new Promise(resolve => setTimeout(resolve, 100));
+        }
+        const bound = await api(port, 'POST', base + '/bind-agent', binding);
+        assert.equal(bound.status, 200, bound.text);
+        const runner = await api(port, 'POST', base + '/agent', { agentId });
+        assert.equal(runner.json.candidate.candidateRevision, state.promotedGenerationId);
+        assert.equal((await api(port, 'POST', base + '/agent-task', { ...request, generationId: 'other' })).status, 400);
+        const reply = await api(port, 'POST', base + '/agent-task', request);
+        assert.equal(reply.status, 200, reply.text);
+        assert.equal(reply.json.content, 'ok from owner-model');
+        assert.equal(reply.json.receipt.agentId, agentId);
+        assert.equal(reply.json.receipt.generationId, state.promotedGenerationId);
+        assert.equal(reply.json.receipt.artifactDigest, started.json.server.artifactDigest);
+        assert.equal(reply.json.receipt.profileDigest, started.json.server.launchProfileDigest);
+        assert.equal(reply.json.receipt.pinnedInFlight, true);
+        const options = { stateFile: join(scratch, 'owner-jobs', 'trials.json'),
+          resolveAgent: service.resolveAgentRunner.bind(service) };
+        const jobs = new JobTrialsService(options);
+        const created = jobs.createDeclarativeJobDefinition(ws, {
+          schemaVersion: '2.0', jobDefinitionId: 'owner-record', revision: 'r1', title: 'Equipment receipt',
+          brief: 'Record the public equipment tag.', allowedTools: [], destinations: ['local-draft'],
+          requiredEvidence: ['tag'], rules: [{ id: 'verified_tag', op: 'matches_input', field: 'tag',
+            outputField: 'asset', label: 'Correct equipment tag', required: true }],
+          publicExampleFixtures: [{ exampleId: 'one', title: 'Synthetic example', input: { tag: 'SAMPLE' },
+            expectedOutput: { asset: 'SAMPLE' }, expectedDecision: 'recommend' }],
+        });
+        assert.ok(created.ok);
+        const candidate = { ...runner.json.candidate, estimatedCostPerRunUsd: 0 };
+        const trial = await jobs.runMeasuredTrial({ comparatorId: 'declarative-v2', workspaceDir: ws,
+          definitionSha256: created.definition.contentSha256, input: { tag: 'ITEM-2' }, candidates: [candidate] });
+        assert.equal(trial.selection.winner?.model, 'owner-model', JSON.stringify(trial.selection));
+        const restored = new JobTrialsService(options);
+        const pinned = restored.serviceBinding(trial.trialId, ws);
+        assert.equal(pinned.runnerBinding.candidateRevision, state.promotedGenerationId);
+        assert.equal(pinned.runnerBinding.targetLabel, 'Local agent ' + agentId);
+        const services = new JobServicesRuntime({ dbPath: join(scratch, 'owner-jobs', 'services.sqlite'),
+          executor: { execute: ({ revision, input, signal }) => restored.executeSharedJob(ws, revision, input, 1, signal) } });
+        try {
+          const staged = services.createServiceFromTrial({ ...pinned, ownerId: 'owner', workspaceKey: ws,
+            dataDestinationLabel: 'Local agent', trialActionable: true, spendCapPerCallUsd: 1, spendCapDailyUsd: 8 });
+          const id = staged.service.serviceId;
+          const rev = staged.revision.revisionId;
+          await services.validateRevision(id, rev, 'owner');
+          services.promoteRevision(id, rev, 'owner');
+          const { grant } = services.grantCallerAccess({ serviceId: id, ownerId: 'owner', callerId: 'colleague', scopes: ['form', 'mcp'] });
+          for (const channel of ['form','mcp'] as const) {
+            const result = await services.invoke({ serviceId: id, callerId: 'colleague', channel, grantId: grant.grantId,
+              input: { tag: 'NEW-3' }, idempotencyKey: 'fresh-' + channel });
+            assert.deepEqual(result.invocation.redactedOutput, { asset: 'NEW-3' });
+          }
+        } finally { services.close(); }
+        assert.equal((await api(port, 'POST', base + '/agent', { agentId: 'unbound' })).status, 409);
+        assert.equal((await api(port, 'POST', base + '/bind-agent', binding)).status, 409);
+      } finally {
+        assert.equal((await api(port, 'POST', '/api/forge/servers/stop', { serverId })).status, 200);
+      }
+      assert.equal((await api(port, 'POST', base + '/agent-task', request)).status, 409);
+      assert.equal((await api(port, 'GET', base + '/receipts')).json.total, 5);
+    });
+
     await check('Grants: revoke + withdraw data removes rows and flags generations trained on the dataset; foreign grant id 404', async () => {
       assert.equal((await api(port, 'POST', '/api/forge/permissions/grant-nope/revoke', {})).status, 404);
       const revoked = await api(port, 'POST', `/api/forge/permissions/${state.trainGrantId}/revoke`, { reason: 'owner_withdrew', withdrawData: true });
@@ -1385,6 +1469,10 @@ async function main(): Promise<void> {
       assert.equal(denied.json.code, 'FORGE_LEARNING_POLICY_DISABLED');
 
       // 2. Optimistic concurrency on PUT /api/forge/learning-policy.
+      for (const [method, route] of [['PUT', 'learning-policy'], ['POST', 'learning-batches']]) {
+        const unpaired = await api(port, method!, '/api/forge/' + route, {}, { 'X-Agent-OS-Operator-Session': '' });
+        assert.equal(unpaired.status, 403, unpaired.text);
+      }
       const stale = await api(port, 'PUT', '/api/forge/learning-policy', { expectedRevision: 5, mode: 'scheduled_prepare' });
       assert.equal(stale.status, 409, stale.text);
       assert.equal(stale.json.code, 'FORGE_POLICY_REVISION_CONFLICT');
@@ -1424,6 +1512,12 @@ async function main(): Promise<void> {
       assert.equal(replay.status, 200, replay.text);
       assert.equal(replay.json.deduplicated, true);
       assert.equal(replay.json.batch.batchId, prepBatch.json.batch.batchId);
+      const changedCount = await api(port, 'POST', '/api/forge/learning-batches', {
+        idempotencyKey: 'idem_prep_3764', snapshotDigest: 'b'.repeat(64), baseModel: 'Qwen/Qwen3-8B',
+        recipe: 'sft-lora', eligibleDelta: 16,
+      });
+      assert.equal(changedCount.status, 409);
+
 
       const conflict = await api(port, 'POST', '/api/forge/learning-batches', {
         idempotencyKey: 'idem_prep_3764',

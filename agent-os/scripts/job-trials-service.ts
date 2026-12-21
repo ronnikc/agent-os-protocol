@@ -70,6 +70,7 @@ import {
 } from '@agent-os/providers';
 
 export interface JobTrialCandidateConfig {
+  agentId?: string;
   candidateId?: string;
   label?: string;
   provider: string;
@@ -333,6 +334,7 @@ function promptFor(contract: JobDefinitionContract, input: Record<string, unknow
 }
 
 export interface JobTrialsServiceOptions {
+  resolveAgent?: import('./forge-service.js').ForgeService['resolveAgentRunner'];
   planFrontier?: JobTrialFrontierPlanner;
   stateFile: string;
   policyEvaluator?: JobTrialPolicyEvaluator;
@@ -342,6 +344,7 @@ export interface JobTrialsServiceOptions {
 }
 
 export class JobTrialsService {
+  private readonly resolveAgent?: JobTrialsServiceOptions['resolveAgent'];
   private readonly stateFile: string;
   private readonly planFrontier?: JobTrialFrontierPlanner;
   private winners = new Map<string, JobTrialCandidateConfig>();
@@ -355,6 +358,7 @@ export class JobTrialsService {
   constructor(opts: JobTrialsServiceOptions) {
     this.stateFile = resolve(opts.stateFile);
     this.planFrontier = opts.planFrontier;
+    this.resolveAgent = opts.resolveAgent;
     this.policyEvaluator = opts.policyEvaluator;
     this.requestTimeoutMs = opts.requestTimeoutMs ?? 30_000;
     this.fetchImpl = opts.fetchImpl ?? fetch;
@@ -661,6 +665,30 @@ export class JobTrialsService {
     const policy = this.policyEvaluator?.({ workspaceDir: workspace, role: 'job-trial', inputClass: 'redacted-snapshot',
       destination: endpoint.origin, estimatedCostUsd: estimated });
     if (policy && !policy.allowed) throw new JobTrialsError('JOB_TRIAL_POLICY_DENIED', policy.reason ?? 'Blocked by workspace policy.', 403);
+    if (cand.provider === 'forge-agent' || cand.agentId !== undefined) {
+      if (!this.resolveAgent || !cand.agentId || cand.provider !== 'forge-agent' || !isLoopbackHost(endpoint.hostname)) {
+        throw new JobTrialsError('JOB_TRIAL_AGENT_REQUIRED', 'Select a verified workspace agent.', 409);
+      }
+      const runner = await this.resolveAgent(workspace, cand.agentId);
+      const actual = validateCandidateEndpointUrl(runner.candidate.baseUrl);
+      if (endpoint.origin !== actual.origin && this.policyEvaluator && !this.policyEvaluator({
+        workspaceDir: workspace, role: 'job-trial', inputClass: 'redacted-snapshot',
+        destination: actual.origin, estimatedCostUsd: estimated,
+      }).allowed) throw new JobTrialsError('JOB_TRIAL_POLICY_DENIED', 'The current local endpoint is unavailable.', 403);
+      if (runner.candidate.candidateRevision !== cand.candidateRevision || runner.candidate.model !== cand.model ||
+          runner.candidate.agentId !== cand.agentId) {
+        throw new JobTrialsError('JOB_TRIAL_AGENT_CHANGED', 'The agent or generation changed. Run a new measured trial.', 409);
+      }
+      // A managed child may have a new port after restart. Only the verified
+      // supervisor can supply its address. Never dispatch to the stored URL.
+      return {
+        reservedUsd: estimated,
+        execute: async signal => {
+          const { content } = await runner.execute(prompt, signal, true);
+          return { content, costUsd: estimated, costSource: estimated === null ? 'unknown' : 'estimated', observedActions: [] };
+        },
+      };
+    }
     if (!isLoopbackHost(endpoint.hostname)) {
       if (!this.planFrontier) throw new JobTrialsError('JOB_TRIAL_POLICY_DENIED', 'No configured frontier provider.', 403);
       return this.planFrontier(workspace, cand, prompt);
@@ -724,11 +752,12 @@ export class JobTrialsService {
       contract: rec.contract,
       runnerBinding: {
         kind: 'loopback-openai-runner' as const,
-        targetLabel: 'Owner loopback runner',
+        targetLabel: candidate.agentId ? 'Local agent ' + candidate.agentId : 'Owner loopback runner',
         endpointOrigin: url.href,
         candidateRevision: candidate.candidateRevision,
       },
-      model: { provider: candidate.provider, model: candidate.model },
+      model: { provider: candidate.provider, model: candidate.model,
+        ...(candidate.agentId ? { modelRevision: candidate.candidateRevision } : {}) },
       allowedTools: [...rec.contract.allowedTools],
       skillRevisions: [],
     };
@@ -894,8 +923,8 @@ export class JobTrialsService {
       if (isActionableTrial(record)) {
         const index = evidences.findIndex((e) => e.candidateId === selection.winner?.candidateId);
         const { candidateId, candidateRevision, provider, model } = evidences[index];
-        const { baseUrl, estimatedCostPerRunUsd } = candidates[index];
-        this.winners.set(trialId, { candidateId, candidateRevision, provider, model, baseUrl, estimatedCostPerRunUsd });
+        const { baseUrl, estimatedCostPerRunUsd, agentId } = candidates[index];
+        this.winners.set(trialId, { candidateId, candidateRevision, provider, model, baseUrl, estimatedCostPerRunUsd, ...(agentId ? { agentId } : {}) });
       }
       this.saveRecord(record);
       return structuredClone(record);

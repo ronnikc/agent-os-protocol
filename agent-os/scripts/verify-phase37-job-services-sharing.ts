@@ -112,7 +112,9 @@ async function startRunnerServer(): Promise<{ server: Server; origin: string }> 
         assert.equal(req.url, '/v1/chat/completions');
       }
       const submission =
-        parsed.jobDefinitionId === 'invoice-local'
+        parsed.jobDefinitionId === 'asset-handover'
+          ? { asset: request.model === 'wrong' ? 'wrong serial' : parsed.input?.serial }
+          : parsed.jobDefinitionId === 'invoice-local'
           ? { total: request.model === 'wrong' ? 399 : 375 + Number(parsed.input?.shipping) }
           : parsed.jobDefinitionId === 'notes-local'
           ? { claims: [{ refId: request.model === 'wrong' ? 'unverified' : (parsed.input?.changes as {id:string}[])[0].id }] }
@@ -555,19 +557,20 @@ async function main(): Promise<void> {
       assert.equal((await invoke('revoked')).status, 403);
       assert.equal((await httpJson(caller + '/invoke', 'POST', headers, { input, idempotencyKey: 'fresh' })).status, 403);
 
-      for (const invoice of [true, false]) {
-        const jobDefinitionId = invoice ? 'invoice-local' : 'notes-local';
-        const example = invoice ? { items: [{ qty: 3, price: 125 }], shipping: 25 } :
+      for (const jobDefinitionId of ['invoice-local', 'notes-local', 'asset-handover']) {
+        const invoice = jobDefinitionId === 'invoice-local';
+        const custom = jobDefinitionId === 'asset-handover';
+        const example = custom ? { serial: 'EXAMPLE' } : invoice ? { items: [{ qty: 3, price: 125 }], shipping: 25 } :
           { changes: [{ id: 'before' }], evidence: [{ refId: 'before', passed: true }] };
         const definition = {
           schemaVersion: '2.0', jobDefinitionId, revision: '1', title: jobDefinitionId, brief: 'Check the draft.',
-          allowedTools: [], destinations: ['local-draft'], requiredEvidence: invoice ? ['items'] : ['changes','evidence'],
-          rules: [invoice ? { id: 'sum', op: 'sum_minor_units', field: 'items', label: 'Total', required: true,
+          allowedTools: [], destinations: ['local-draft'], requiredEvidence: custom ? ['serial'] : invoice ? ['items'] : ['changes','evidence'],
+          rules: [custom ? { id: 'tag', op: 'matches_input', field: 'serial', outputField: 'asset', label: 'Asset tag', required: true } : invoice ? { id: 'sum', op: 'sum_minor_units', field: 'items', label: 'Total', required: true,
             secondaryField: 'shipping', quantityField: 'qty', unitAmountField: 'price', outputField: 'total' } :
             { id: 'source', op: 'reference_exists', field: 'changes', secondaryField: 'evidence', required: true,
               outputField: 'claims', label: 'Cite evidence' }],
           publicExampleFixtures: [{ exampleId: 'public', title: 'Public input', input: example,
-            expectedOutput: invoice ? { total: 400 } : { claims: [{ refId: 'before' }] }, expectedDecision: 'recommend' }],
+            expectedOutput: custom ? { asset: 'EXAMPLE' } : invoice ? { total: 400 } : { claims: [{ refId: 'before' }] }, expectedDecision: 'recommend' }],
         };
         const defs = panel.baseUrl + '/api/job-definitions';
         const saved = await httpJson(defs, 'POST', operator, { definition });
@@ -594,11 +597,11 @@ async function main(): Promise<void> {
         const descriptor = await httpJson(path, 'GET', access);
         assert.equal(descriptor.status, 200);
         assert.equal(JSON.stringify(descriptor.json).includes(sourceTrialId), false);
-        const fresh = invoice ? { items: [{ qty: 3, price: 125 }], shipping: 0 } :
+        const fresh = custom ? { serial: 'RACK-017' } : invoice ? { items: [{ qty: 3, price: 125 }], shipping: 0 } :
           { changes: [{ id: 'after' }], evidence: [{ refId: 'after', passed: true }] };
         const result = await httpJson(path + '/invoke', 'POST', access, { input: fresh, idempotencyKey: 'new-form' });
         assert.equal(result.status, 201, JSON.stringify(result.json));
-        assert.deepEqual(result.json.invocation.redactedOutput, invoice ? { total: 375 } : { claims: [{ refId: 'after' }] });
+        assert.deepEqual(result.json.invocation.redactedOutput, custom ? { asset: 'RACK-017' } : invoice ? { total: 375 } : { claims: [{ refId: 'after' }] });
         const agent = await httpJson(origin + '/mcp/job-services', 'POST', access, {
           jsonrpc: '2.0', id: 10, method: 'tools/call',
           params: { name: descriptor.json.mcpTool.name, arguments: { ...fresh, idempotencyKey: 'new-agent' } },
