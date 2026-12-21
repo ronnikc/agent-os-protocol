@@ -8,6 +8,21 @@
     <language>en-us</language>
     <lastBuildDate>Mon, 21 Dec 2026 12:00:00 GMT</lastBuildDate>
     <item>
+      <title>Agent OS Protocol v5.9.0: Private Second-Machine Access, Tested-Revision Seller Studio Listings, Escrow Recovery Journal &amp; Workspace-Derived PQ Provenance</title>
+      <link>https://agent-os-protocol.com/news/v5.9.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v5.9.0.html</guid>
+      <pubDate>Mon, 21 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v5.9.0 delivers Sprints 37.7.0–37.7.6 and independent review fixes (#733–#740): adds scoped second-machine caller invitations with tenant isolation, quota bounds, and descendant revocation; Seller Studio listings tied to tested job revisions with pinned single-execution service recovery; unified Launch/CLI/MCP Spend Control parity and non-resurrecting config restore; pre-charge SQLite WAL PaidServiceBindingLedger carrying unresolved holds across UTC rollover; server-backed simulated Workbench Labor Market actions with strict M-of-N dispute arbitration; durable lm_observation_journal with #3848/#4774 recovery guards, Hedera node-specific full-window absence checks, and Concordium PLL rail validation; workspace-derived hybrid Ed25519 + ML-DSA-65 model provenance cards with destination-bound publish receipts and history-preserving withdrawal; and PublisherModerationStore.assertPublisherClaimFresh(). Physical W14, independent seller/buyer observations, and live external settlement evidence remain separate release gates; no real funds moved; W01–W13 remain deferred by the owner until after public v6.0.0 (#727). Connecting private cross-device job sharing, tested-revision merchant listings, crash-safe PayOnce capacity accounting, disjoint recovery observations, and withdrawable post-quantum model provenance brings Agent OS Protocol to the doorstep of v6.0.0 with every boundary and open gate explicitly stated.</description>
+      <category>v5.9.0</category>
+      <category>Private Access</category>
+      <category>Seller Studio</category>
+      <category>PayOnce</category>
+      <category>Escrow Recovery</category>
+      <category>Model Provenance</category>
+      <category>ML-DSA-65</category>
+      <category>Phase 37</category>
+    </item>
+    <item>
       <title>Agent OS Protocol v5.8.0: Local Learning Hardening, No-JSON Owner-Created Services, Offline Byte-Mode QR Companion &amp; CLI Security Fix</title>
       <link>https://agent-os-protocol.com/news/v5.8.0.html</link>
       <guid isPermaLink="true">https://agent-os-protocol.com/news/v5.8.0.html</guid>

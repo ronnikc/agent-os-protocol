@@ -9,6 +9,37 @@ All notable changes to **Agent OS Protocol** are documented here. The format fol
 
 ## [Unreleased]
 
+## [5.9.0] — 2026-12-21
+
+Minor Release (Phase 37 / Sprints `37.7.0`–`37.7.6` / `AO-37G`): **Cross-Device Private Access, Tested-Revision Seller Studio Listings, Unified Spend Control Parity, Pre-Charge PayOnce Binding, Sub-Hiring & Evidence-Based Disputes, Escrow Recovery Journal, and Workspace-Derived Model Provenance** (`#733`–`#740`).
+
+### Added
+- **Private Second-Machine Access & Scoped Invitations (`37.7.0`, `#733`, `#740`):**
+  - Extends `JobServiceAction`, `JobServiceCallerGrant`, `JobServiceInvitation`, and `JobServiceCallerOriginConfig` (`packages/protocol-core/src/job-services.ts`), `job_service_invitations` and `job_service_caller_config` tables (`packages/lobby-server/src/job-services-runtime.ts`), caller origin verification, single-use invitation exchange in the browser, tenant isolation, quota bounds, grant rotation and descendant revocation, query-token refusal (`403 TOKEN_QUERY_FORBIDDEN`) checked before `/health`, and `docs/phase-37/second-machine-private-access.md`.
+- **Seller Studio Listings from Tested Revisions (`37.7.1`, `#734`, `#740`):**
+  - Adds `X402ListingLifecycleState`, `X402TestedRevisionDescriptor`, `SERVICE_RETIRED`, `LISTING_PRIVATE_DATA_LEAK`, `QUOTE_REVISION_MISMATCH`, `assertNoPrivateListingData()`, `buildTestedRevisionDescriptor()`, `verifyQuoteMatchesListingRevision()`, and `retireService()` (`packages/concordium-commerce/src/x402-service-merchant.ts`).
+  - Derives public input/output schemas from the active linked job, rechecks the original binding before discovery/quote/new work, protects retired listings while preserving accepted-order recovery, executes through the pinned service & comparator after the merchant's durable claim, and surfaces accessible revision/fee/recovery disclosures on `/services/` and `/marketplace/`.
+- **Launch, Agent Wallet & Spend Control Parity (`37.7.2`, `#735`, `#740`):**
+  - Adds `evaluateUnifiedBuyerAuthority()` (shared Launch/CLI/MCP evaluator separating `x401` proof from `x402` payment) and `buildNonResurrectingConfigRestore()` (blocks revoked `policyDigest` or rotated `bindingNonce`) in `packages/concordium-commerce/src/spend-control-policy.ts`, plus the Wallet / Provider / Chain / Asset Support Matrix in `docs/client-qualification-matrix.md`.
+- **Pre-Charge PayOnce Binding & Atomic Capacity Ledger (`37.7.3`, `#736`, `#740`):**
+  - Adds SQLite WAL (`BEGIN IMMEDIATE`) `PaidServiceBindingLedger` (`packages/concordium-commerce/src/paid-service-binding.ts`) with cross-connection PayOnce replay, `PAID_SERVICE_INTENT_CONFLICT`, `resolveForRetry()` revision pinning, exact `BigInt` atomic caps carrying unresolved `held` reservations across UTC midnight rollover, zero-cap refusal, nested parent caps, corrupt-store preservation (`PRAGMA quick_check` with safe handle cleanup), and direct quote revalidation before submission.
+- **Sub-Hiring Authority, Evidence-Based Disputes & Workbench Actions (`37.7.4`, `#737`, `#740`):**
+  - Rejects all-zero placeholder SHA-256 digests (`/^0{64}$/`), enforces specialist network/asset support, optional reputation freshness (`maxReputationAgeMs`), and `jobDefinitionRef` / `jobServiceRef` binding in `AgentLaborMarketCoordinator`.
+  - Binds Workbench commitment author to the hire principal, rejects missing/mismatched criteria before reservation, rejects duplicate or wrong-terms arbitrator votes explicitly, wires server-side `getTrustedApprovers` / `trustedArbitratorKeys` (never allowing caller payloads to override trusted keys), and upgrades `apps/workbench-ui/src/views/LaborMarket.tsx` with accessible server-backed simulation forms, paired-operator status banner, stable `operationId`s, `disabled={saving}`, preserved selection on error, and `describeApiError` alerts.
+- **Disjoint Settlement State Machines, Observation Journal & Recovery (`37.7.5`, `#738`, `#740`):**
+  - Adds durable SQLite `lm_observation_journal` and `listObservationJournal(contractId)` plus `lastObservedRef`, `lastObservedAt`, `lastObservationReason`, `nextPermittedAction`, and `unresolvedAmountAtomic` on `LaborContractRecord`.
+  - Hardens `applyX402RecoverySignal()` (`operationId`, `expectedAmountAtomic`, `providerRef`, `observedAt`; no hardcoded `606s` threshold; `409 operation_in_flight` retains `Retry-After`; `503 payment_unresolved` clears `Retry-After`; `202 reconciliationRequired` requires confirmed payment and pauses automatic fulfillment with 0 extra provider calls across restarts), extends `evaluateHederaObservation()` with node-specific full-window absence checks (`requireNodeSpecificEvidence`), adds `SupportedEscrowRailSpec` / `validateConcordiumPllRailSupport()`, updates `docs/escrow-lifecycle.md`, and displays settlement uncertainty separately from delivery reconciliation in `LaborMarket.tsx`.
+- **Workspace-Derived Model Provenance, Destination Binding, Withdrawal & Moderation Cache (`37.7.6`, `#739`, `#740`):**
+  - Adds `deriveWorkspaceModelProvenanceSummary()` (`evidenceLevel: 'workspace_verified'`, opaque `pubref_<hex>` public reference, exact denominators, completed generation & serving artifact checks), optional `destination` binding on `publishModelProvenanceCard()`, `withdrawModelProvenanceCard()` (separate withdrawal receipt, preserves full signed history, bumps `ModelProvenanceStore.getCacheVersion()`), operator-gated `POST /api/forge/provenance/:id/withdraw`, `PublisherModerationStore.assertPublisherClaimFresh()`, and interactive **Model Provenance Lifecycle** controls in `LaborMarket.tsx`.
+
+### Security & Fixed
+- **Independent Review Fixes (`#740`):** Closed cross-sprint review findings across scoped caller invitations & TLS proxy recovery, linked-listing schema derivation & single-execution durable claims, direct-quote revalidation & same-asset fee accounting, Workbench commitment author binding, server-selected workspaces, workspace provenance revalidation & redaction, and stale withdrawn-copy rejection. Verified in automated real-HTTP, SQLite restart/concurrency, Chromium sidecar, TLS 1.3 local proxy, and isolated marketplace tests.
+
+### Known Limitations
+- **External & Hardware Gates:** Physical `W14` (two-device access), independent seller/buyer observations, and live external settlement evidence remain separate release gates; no real funds moved in `v5.9.0`. Live Labor Market execution rails remain disabled (simulation mode only in the Workbench).
+- **Windows Acceptance Schedule (`#727`):** All `W01–W13` checks remain deferred by the owner to the AMD Ryzen AI Max+ / Radeon 8060S (64 GB RAM) laptop after public `v6.0.0` release and installer verification. `W15` clean-install and upgrade checks remain in `v6.0.0`.
+- **Upstream / Audit Status:** Draft PR `#647` (`258fd99`) remains untouched and independent. Rust dependency audit retains the existing optional Concordium verifier exception for `RUSTSEC-2026-0620` and seven unmaintained dependency warnings. Prior open Phase 37 limitations remain documented under `v5.4.0`–`v5.8.0`.
+
 ## [5.8.0] — 2026-12-21
 
 Minor Release (Phase 37 / Sprints `37.6.0`–`37.6.11` / `AO-37F`): **Windows Learning Setup, Verified Local Model Store & Pinned Inference, Continuous Improvement Scheduler, Owner-Created Declarative v2.0 Job Definitions & No-JSON Builder, 4-Family Trial Matrix, Private Specialist Revisions & Offline Byte-Mode QR Companion, CLI `execSync` Security Fix, Hardware Matrix & Stop-Timing Separation** (`#713`–`#725`, `#727`).

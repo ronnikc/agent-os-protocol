@@ -5,7 +5,7 @@
 
 **Start here** · [Implementation order and acceptance gates](execution.md) · [Windows laptop test W01–W15](windows-learning-acceptance.md) · [Architecture](architecture-spec.md)
 
-**Released through v5.8.0.** Sprints `37.6.0`–`37.6.11` (`#713`–`#725`, `#727`) ship as **v5.8.0** (Windows learning setup, exact Apache-2.0 Qwen catalog pins, verified learning decisions, trainer packages, repeatable attribution, opt-in continuous improvement scheduler, owner-created declarative `v2.0` job builder, balanced 4-family trial matrix, CLI `execSync` fix, offline byte-mode QR companion, hardware matrix, and stop-timing separation). Per `#727`, all `W01–W13` checks are deferred to the owner's AMD Ryzen AI Max+ / Radeon 8060S (64 GB RAM) laptop after `v6.0.0` publication; physical GPU matrix evidence remains open. The major release follows one more minor release (`v5.9.0` → `v6.0.0`). New sprint documents describe requirements. They do not certify device, cloud, network or payment support.
+**Released through v5.9.0.** Sprints `37.7.0`–`37.7.6` and review fixes (`#733`–`#740`) ship as **v5.9.0** (private second-machine access, tested-revision Seller Studio listings, unified Spend Control parity, pre-charge `PaidServiceBindingLedger`, sub-hiring & evidence-based disputes, observation journal & escrow recovery guards, and workspace-derived hybrid PQ model provenance with withdrawal). Physical `W14`, independent seller/buyer observations, and live external settlement evidence remain separate release gates; `W01–W13` remain deferred by the owner until after public `v6.0.0` (`#727`). The major release follows next (`v6.0.0`). New sprint documents describe requirements. They do not certify device, cloud, network or payment support.
 
 | Release | Sprint range | Deliverable | Exit |
 |---|---|---|---|
@@ -46,7 +46,8 @@
 | [37.4.6](sprint-37.4.6-agent-services.md) | `v5.6.0` | Released (`#695`–`#699`; no catalog additions) | `verify-phase37-job-services-*` |
 | [37.5.0](sprint-37.5.0.md) | `v5.7.0` | Released (`#701`–`#711`; `142 × 142 × 31` catalog) | `verify-phase37-labor-market-*`, `verify-phase37-e2e` |
 | [37.6](execution.md#v580) | `v5.8.0` | Released (`#713`–`#725`, `#727`; `W01–W13` deferred post-`v6.0.0`, physical GPU matrix open; `142 × 142 × 31` catalog) | `verify-phase37-forge-*`, `verify-phase37-job-trials-*`, `verify-phase37-job-services-*`, `verify-mobile-companion`, `verify-phase37-controller-*` |
-| [37.7–37.8](execution.md) | `v5.9.0` → `v6.0.0` | Planned | [Evidence record](execution.md#evidence-record) |
+| [37.7](execution.md#v590) | `v5.9.0` | Released (`#733`–`#740`; physical `W14` & live external settlement gates remain separate; `142 × 142 × 31` catalog) | `verify-phase37-job-services-*`, `verify-phase37-labor-market-*`, `verify-governed-x402-pipeline`, `verify-escrow-*`, `verify-phase37-e2e` |
+| [37.8](execution.md) | `v6.0.0` | Planned | [Evidence record](execution.md#evidence-record) |
 
 ## Remaining acceptance evidence
 
