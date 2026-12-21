@@ -257,8 +257,8 @@ export function LaborMarket() {
 
   async function submitCommitment(e: FormEvent) {
     e.preventDefault();
-    if (!cmtId.trim() || !cmtEvidenceRef.trim()) {
-      setActionError('Commitment evidence ID and reference are required.');
+    if (!hirePrincipalDid.trim() || !cmtId.trim() || !cmtEvidenceRef.trim()) {
+      setActionError('Principal DID, commitment evidence ID and reference are required.');
       return;
     }
     if (!isValidNonPlaceholderSha256(cmtCriteriaHash) || !isValidNonPlaceholderSha256(cmtVerifierSha)) {
@@ -268,6 +268,7 @@ export function LaborMarket() {
     await runAction('Register criteria commitment', async () => {
       await registerLaborMarketCommitment({
         commitmentEvidenceId: cmtId.trim(),
+        committedBy: hirePrincipalDid.trim(),
         criteriaHash: cmtCriteriaHash.trim().toLowerCase(),
         verifierContractSha256: cmtVerifierSha.trim().toLowerCase(),
         evidenceRef: cmtEvidenceRef.trim(),
@@ -555,6 +556,10 @@ export function LaborMarket() {
         <fieldset disabled={paired !== true || saving} className="space-y-3">
           <legend className="font-semibold">Register Criteria Commitment</legend>
           <div className="grid gap-2 sm:grid-cols-2">
+            <label htmlFor="lm-cmt-principal" className="space-y-1 text-xs">
+              <span>Committing principal DID (shared with the hire)</span>
+              <input id="lm-cmt-principal" className="wb-input w-full" value={hirePrincipalDid} onChange={(e) => setHirePrincipalDid(e.target.value)} required />
+            </label>
             <label htmlFor="lm-cmt-id" className="space-y-1 text-xs">
               <span>Commitment Evidence ID</span>
               <input id="lm-cmt-id" className="wb-input w-full" value={cmtId} onChange={(e) => setCmtId(e.target.value)} required />

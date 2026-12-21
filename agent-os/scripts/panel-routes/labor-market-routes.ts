@@ -21,7 +21,7 @@
  */
 
 import { generateKeyPairSync, type KeyObject } from 'node:crypto';
-import type { ExecutionSurface } from '@agent-os-protocol/protocol-core';
+import { computeVerifierContractSha256, type ExecutionSurface } from '@agent-os-protocol/protocol-core';
 import {
   LABOR_MARKET_ERROR_CODES,
   LaborMarketError,
@@ -422,8 +422,8 @@ export async function handleLocalLaborMarketRoutes(
         commitmentEvidenceId: String(body.commitmentEvidenceId ?? ''),
         criteriaHash: String(body.criteriaHash ?? ''),
         verifierContractSha256: String(body.verifierContractSha256 ?? ''),
-        committedBy: typeof body.committedBy === 'string' ? body.committedBy : 'local-owner',
-        committedAt: typeof body.committedAt === 'string' ? body.committedAt : new Date().toISOString(),
+        committedBy: typeof body.committedBy === 'string' ? body.committedBy : '',
+        committedAt: new Date().toISOString(),
         evidenceRef: String(body.evidenceRef ?? ''),
       });
       sendJson(res, { ok: true, commitment }, 201, req);
@@ -437,6 +437,16 @@ export async function handleLocalLaborMarketRoutes(
         payerAvailableFeeAtomic:
           body.payerAvailableFeeAtomic !== undefined ? parseBigIntOpt(body.payerAvailableFeeAtomic) : undefined,
       };
+      // A mismatched commitment can never satisfy the subsequent timing check.
+      // Reject it before a local operator reserves funds in the simulation.
+      const commitment = typeof body.commitmentEvidenceId === 'string'
+        ? deps.coordinator.getCriteriaCommitment(body.commitmentEvidenceId) : null;
+      if (!commitment || typeof body.principalDid !== 'string' || commitment.committedBy !== body.principalDid.trim() ||
+          typeof body.criteriaHash !== 'string' || commitment.criteriaHash !== body.criteriaHash.trim().toLowerCase() ||
+          !hireInput.verifierContract?.id || commitment.verifierContractSha256 !== computeVerifierContractSha256(hireInput.verifierContract)) {
+        sendErr(ctx, 400, LABOR_MARKET_ERROR_CODES.INVALID_INPUT, 'Register matching criteria for this principal and verifier before proposing a hire.');
+        return true;
+      }
       const contract = deps.coordinator.proposeHire(hireInput);
       const httpStatus = contract.status === 'denied' ? 403 : contract.status === 'approval_pending' ? 202 : 201;
       sendJson(res, { ok: contract.status !== 'denied', contract }, httpStatus, req);

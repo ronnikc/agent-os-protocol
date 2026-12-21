@@ -133,6 +133,7 @@ async function main(): Promise<void> {
         await api.listModelProvenanceCards(2);
         await api.registerLaborMarketCommitment({
           commitmentEvidenceId: 'cmt_ui',
+          committedBy: 'did:example:principal',
           criteriaHash: 'a'.repeat(64),
           verifierContractSha256: 'b'.repeat(64),
           evidenceRef: 'git:ui',

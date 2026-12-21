@@ -2095,8 +2095,7 @@ export function registerLaborMarketCommitment(input: {
   commitmentEvidenceId: string;
   criteriaHash: string;
   verifierContractSha256: string;
-  committedBy?: string;
-  committedAt?: string;
+  committedBy: string;
   evidenceRef: string;
 }): Promise<{ ok: true; commitment: Record<string, unknown> }> {
   return fetchJson('/api/v1/labor-market/commitments', {

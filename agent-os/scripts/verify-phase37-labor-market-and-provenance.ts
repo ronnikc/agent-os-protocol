@@ -543,6 +543,40 @@ async function main(): Promise<void> {
       });
       assert.equal(zeroCmt.status, 400);
 
+      // Exercise the full Workbench path. An implicit author would strand an
+      // otherwise valid delivery on criteria_timing_unproven after funding.
+      const local = panel!.baseUrl + '/api/v1/labor-market';
+      const cmt = { commitmentEvidenceId: 'cmt_desktop', criteriaHash: cHash, verifierContractSha256: vSha, evidenceRef: 'git:desktop' };
+      assert.equal((await httpJson(local + '/commitments', 'POST', operator, cmt)).status, 400);
+      const registered = await httpJson(local + '/commitments', 'POST', operator, { ...cmt, committedBy: ownerDid, committedAt: earlierIso });
+      assert.equal(registered.status, 201);
+      assert.equal(registered.json.commitment.committedBy, ownerDid);
+      assert.notEqual(registered.json.commitment.committedAt, earlierIso);
+      const proposal = {
+        purchaseId: 'pur_desktop', principalDid: ownerDid, specialistDid, taskSpec: 'Deliver report',
+        network: 'ccd:testnet', assetId: 'CCD', maxBudgetAtomic: '300', feeTerms: { maxFeeAtomic: '10' },
+        expiresAt: futureIso, spendPolicy: makeSignedPolicy(ownerDid), payerAvailableAssetAtomic: '10000',
+        verifierContract: verifier, criteriaHash: cHash, commitmentEvidenceId: cmt.commitmentEvidenceId,
+        settlementPath: 'escrow_funding', settlementMode: 'simulated', arbitrators: [arb1Did], requiredArbitratorQuorum: 1,
+      };
+      for (const mismatch of [{ principalDid: arb1Did }, { criteriaHash: sha256('changed') }, { verifierContract: { ...verifier, id: 'changed' } }]) {
+        assert.equal((await httpJson(local + '/hire', 'POST', operator, { ...proposal, ...mismatch })).status, 400);
+      }
+      const reserved = await httpJson(local + '/hire', 'POST', operator, proposal);
+      assert.equal(reserved.status, 201, JSON.stringify(reserved.json));
+      const target = local + '/contracts/' + reserved.json.contract.contractId;
+      // Some Windows clocks can tick more slowly than the local requests.
+      await new Promise(r => setTimeout(r, 30));
+      assert.equal((await httpJson(target + '/fund', 'POST', operator, {
+        operationId: 'op_desktop_fund', outcome: 'confirmed', lockRef: 'sim_desktop',
+      })).status, 200);
+      const artifact = Buffer.from('{"status":"verified"}');
+      writeFileSync(join(wsDir, 'deliverable.json'), artifact);
+      const settled = await httpJson(target + '/verify-and-settle', 'POST', operator, {
+        operationId: 'op_desktop_verify', deliverableSha256: sha256(artifact), verifyActiveWorkspace: true,
+      });
+      assert.equal(settled.json.contract?.status, 'released', JSON.stringify(settled.json));
+
       // Page-2 pagination metadata check
       const page2 = await httpJson(`${panel!.baseUrl}/api/v1/labor-market/specialists?page=2&page_size=1`, 'GET', operator);
       assert.equal(page2.status, 200);
