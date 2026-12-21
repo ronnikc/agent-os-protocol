@@ -18,12 +18,16 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { signMarketplaceManifest } from '@agent-os-protocol/protocol-core';
+import { JobServicesRuntime } from '@agent-os/lobby-server';
+import { buildReleaseReadinessJobDefinition, DEFAULT_RELEASE_READINESS_COMPLETE_CONTROL_INPUT,
+  type ReleaseReadinessSnapshotInput, signMarketplaceManifest } from '@agent-os-protocol/protocol-core';
 import {
   X402_MERCHANT_ERROR_CODES,
   X402_ONCHAIN_VERIFY_ERROR_CODES,
   X402ServiceMarketplaceStore,
   applySpotPricesToRails,
+  assertNoPrivateListingData,
+  buildTestedRevisionDescriptor,
   computeCanonicalX402RequestDigest,
   computeFactualUsdEstimate,
   decimalToBaseUnits,
@@ -265,6 +269,15 @@ async function main(): Promise<void> {
     const draftPub = (await draftPubRes.json()) as { backendReady: boolean };
     assert.equal(draftPub.backendReady, false);
 
+    const publicCatalog = await (await fetch(baseUrl + '/api/v1/marketplace/services?page=1&pageSize=1&q=ronni-draft-avatars')).json();
+    assert.equal(publicCatalog.services.length, 1);
+    assert.ok(publicCatalog.total >= 1);
+    for (const visible of [publicCatalog.services[0], (await (await fetch(baseUrl + '/api/v1/marketplace/services/ronni-draft-avatars')).json()).service]) {
+      assert.equal('instructionPrompt' in visible, false);
+      assert.equal('promotedJob' in visible, false);
+      assert.match(visible.descriptor.disclosureDigest, /^[a-f0-9]{64}$/);
+    }
+
     // Unpaid POST -> 402
     const unpaidRes = await fetch(`${baseUrl}/x402/services/ronni-draft-avatars/invoke`, {
       method: 'POST',
@@ -496,6 +509,101 @@ async function main(): Promise<void> {
     assert.equal(liveBound.service.publisherVerified, true);
     assert.equal(liveBound.service.independentlyReviewed, false);
     assert.equal(liveBound.service.verified, false, 'verified must reflect independent review, never silently conflated with backendReady');
+
+    // A promoted listing must use its pinned job and independent comparator,
+    // even when the Seller Studio request contains an unrelated template.
+    const jobDir = mkdtempSync(join(tmpdir(), 'p35-pinned-'));
+    let dispatches = 0;
+    let lookups = 0;
+    const jobs = new JobServicesRuntime({ dbPath: join(jobDir, 'jobs.sqlite'), executor: {
+      async execute({ input, channel }) {
+        if (channel === 'x402') dispatches++;
+        const snapshot = input as ReleaseReadinessSnapshotInput;
+        if (channel === 'x402' && snapshot.releaseTag === 'v8.8.8') throw new Error('simulated lost response');
+        const missingAssets = snapshot.expectedAssets.filter(a => !snapshot.presentAssets.includes(a));
+        const unverifiedContainers = snapshot.containerImages.filter(c => !c.digestVerified).map(c => c.name);
+        const verdict = snapshot.ciPassed && !missingAssets.length && !unverifiedContainers.length ? 'ready' : 'not_ready';
+        return { submission: { verdict, missingAssets, unverifiedContainers, mutationsAttempted: 0 }, costUsd: 0.01, costSource: 'reconciled' };
+      },
+    } });
+    const paid = await startLobbyServer({ port: 0, store, jobServicesRuntime: jobs,
+      verifyX402PaymentOnChain: async ({ payment }) => {
+        lookups++;
+        return { ok: true, network: payment.network, asset: payment.asset, txHash: payment.txHash!,
+          sender: payment.payer!, recipient: payment.payTo, amountAtomic: '5000000', verifiedEventIndex: 0,
+          blockHash: 'e2'.repeat(32), verifiedAt: new Date().toISOString() };
+      },
+    });
+    try {
+      const root = `http://127.0.0.1:${paid.port}`;
+      const lobbyId = createdLobby.lobby.lobbyId;
+      const job = jobs.createServiceFromTrial({
+        ownerId: ownerDid, workspaceKey: 'fixture', sourceTrialId: 'trial-1', trialActionable: true,
+        contract: buildReleaseReadinessJobDefinition(), model: { provider: 'openai', model: 'fixture-1' },
+        runnerBinding: { kind: 'lobby-provider-runner', targetLabel: 'fixture', lobbyId },
+        spendCapPerCallUsd: 0.1, spendCapDailyUsd: 1, dataDestinationLabel: 'isolated test runner',
+      });
+      const { serviceId } = job.service;
+      const { revisionId } = job.revision;
+      await jobs.validateRevision(serviceId, revisionId, ownerDid);
+      jobs.promoteRevision(serviceId, revisionId, ownerDid);
+      const slug = 'revision-probe';
+      const publish = (id: string) => fetch(root + '/api/v1/marketplace/services', {
+        method: 'POST', headers: ownerAuthHeaders, body: JSON.stringify({
+          slug, title: 'Revision probe', publisherDid: ownerDid, lobbyId, provider: 'openai', modelId: 'fixture-1',
+          executionMode: 'lobby-api', jobServiceId: serviceId, jobServiceRevisionId: id, templateId: 'avatar-studio',
+          sampleInput: { canary: 'unrelated template data' },
+          paymentRails: [{ chain: 'ccd:mainnet', asset: 'CCD', amountDisplay: '5', amountUsdEstimate: 0.05, payTo: SAMPLE_CCD_ADDR }],
+        }),
+      });
+      assert.equal((await publish('not-the-promoted-revision')).status, 409);
+      const published = await publish(revisionId);
+      assert.equal(published.status, 201, await published.text());
+      const url = root + '/x402/services/' + slug;
+      const quote = await (await fetch(url)).json() as { paymentId: string; disclosureDigest: string; listingRevision: number };
+      const details = await (await fetch(root + '/api/v1/marketplace/services/' + slug)).text();
+      assert.ok(details.includes('expectedAssets') && details.includes('verdict') && !details.includes('unrelated template data'));
+      const send = (input: unknown, expectedDisclosureDigest = quote.disclosureDigest, tx = 'ad', paymentId = quote.paymentId) => fetch(url + '/invoke', {
+        method: 'POST', headers: { 'content-type': 'application/json', 'payment-signature': JSON.stringify({
+          paymentId, network: 'ccd:mainnet', asset: 'CCD', payTo: SAMPLE_CCD_ADDR,
+          amountDisplay: '5', payer: SAMPLE_CCD_ADDR, txHash: tx.repeat(32),
+        }) },
+        body: JSON.stringify({ input, expectedRevision: quote.listingRevision, expectedDisclosureDigest }),
+      });
+      const sample = DEFAULT_RELEASE_READINESS_COMPLETE_CONTROL_INPUT;
+      assert.equal((await send(sample, 'changed')).status, 409);
+      assert.equal((await send({ unrelated: 1 })).status, 400);
+      assert.equal(dispatches, 0);
+      assert.equal(lookups, 0);
+      const result = await send(sample);
+      const payload = await result.json() as { output: { text: string }; deliveryReceipt: { outputSha256: string } };
+      assert.equal(result.status, 200, JSON.stringify(payload));
+      assert.equal(JSON.parse(payload.output.text).verdict, 'ready');
+      assert.equal(payload.deliveryReceipt.outputSha256, createHash('sha256').update(payload.output.text).digest('hex'));
+      assert.equal(dispatches, 1);
+      await send(sample);
+      assert.equal(dispatches, 1);
+      const orders = jobs.listInvocations(serviceId).filter(i => i.channel === 'x402');
+      assert.equal(orders.length, 1);
+      assert.equal(orders[0].pinnedRevisionId, revisionId);
+      assert.equal(orders[0].costUsd, 0.01);
+      assert.equal(orders[0].status, 'committed');
+      const next = await (await fetch(url)).json() as typeof quote;
+      const lost = () => send({ ...sample, releaseTag: 'v8.8.8' }, next.disclosureDigest, 'ae', next.paymentId);
+      const held = await lost();
+      const pending = await held.json() as { reconciliationRequired?: boolean };
+      assert.equal(held.status, 202, JSON.stringify(pending));
+      assert.equal(pending.reconciliationRequired, true);
+      assert.equal(held.headers.has('retry-after'), false);
+      await lost();
+      assert.equal(dispatches, 2);
+      assert.equal(jobs.listInvocations(serviceId).filter(i => i.status === 'reconciliation_required').length, 1);
+      console.log('  [PASS] Pinned job dispatch, one owner cost, comparator and no repeated calls after lost delivery');
+    } finally {
+      await paid.close();
+      jobs.close();
+      rmSync(jobDir, { recursive: true, force: true });
+    }
 
     // Creating a second Lobby without a key, publishing a Draft service, then binding a key auto-promotes it!
     const emptyLobby = (await fetch(`${baseUrl}/api/v1/marketplace/seller-lobbies`, {
@@ -2883,6 +2991,83 @@ async function main(): Promise<void> {
 
     assert.deepEqual(boundaryFailures, [], 'AO-35L RFC 7493 noncharacters and HTTP 413 boundary');
     console.log('  [PASS] AO-35L RFC 7493 I-JSON Noncharacters (Literal/Escaped/Neighbours) & Raw-TCP HTTP 413 (Exact 1 MiB, Fixed, Chunked, Zero Side Effects)');
+  }
+
+  // Sprint 37.7.1 — Tested-revision descriptor, private leak guard, stale quote rejection & retire lifecycle
+  {
+    const revStore = new X402ServiceMarketplaceStore({ seedDefaults: false });
+    const pubDid = `did:ccd:mainnet:${SAMPLE_CCD_ADDR}`;
+    const published = revStore.publishService({
+      slug: 'tested-quote-listing',
+      title: 'Tested Quote Listing',
+      description: 'Public revision-bound service listing.',
+      publisherDid: pubDid,
+      instructionPrompt: 'PRIVATE_OWNER_PROMPT_DO_NOT_LEAK',
+      provider: 'gemini',
+      modelId: 'gemini-2.5-flash',
+      paymentRails: [{ chain: 'ccd:mainnet', asset: 'CCD', amountDisplay: '2', amountUsdEstimate: 0.02, payTo: SAMPLE_CCD_ADDR }],
+      backendReady: true,
+    });
+    const desc1 = buildTestedRevisionDescriptor(published);
+    assert.equal(desc1.walletAccessEnabled, false);
+    assert.equal(desc1.trainingAuthorized, false);
+    assert.equal(JSON.stringify(desc1).includes('PRIVATE_OWNER_PROMPT_DO_NOT_LEAK'), false);
+    assert.throws(
+      () => assertNoPrivateListingData({ nested: { instructionPrompt: 'leak' } }),
+      new RegExp(X402_MERCHANT_ERROR_CODES.LISTING_PRIVATE_DATA_LEAK),
+    );
+    assert.throws(
+      () => assertNoPrivateListingData({ sample: 'C:\\Users\\owner\\secret.txt' }),
+      new RegExp(X402_MERCHANT_ERROR_CODES.LISTING_PRIVATE_DATA_LEAK),
+    );
+
+    const q1 = revStore.buildHttp402Quote(published.slug, 'https://lobby.example.com');
+    assert.equal(q1.listingRevision, desc1.serviceRevision);
+    assert.equal(q1.disclosureDigest, desc1.disclosureDigest);
+    assert.equal(revStore.verifyQuoteMatchesListingRevision(published.slug, {
+      expectedRevision: q1.listingRevision,
+      expectedDisclosureDigest: q1.disclosureDigest,
+    }).ok, true);
+
+    // Changing price invalidates old quote before charge
+    revStore.publishService({
+      slug: 'tested-quote-listing',
+      mode: 'edit',
+      expectedRevision: q1.listingRevision,
+      title: 'Tested Quote Listing',
+      description: 'Public revision-bound service listing.',
+      publisherDid: pubDid,
+      provider: 'gemini',
+      modelId: 'gemini-2.5-flash',
+      paymentRails: [{ chain: 'ccd:mainnet', asset: 'CCD', amountDisplay: '5', amountUsdEstimate: 0.05, payTo: SAMPLE_CCD_ADDR }],
+      backendReady: true,
+    });
+    const staleCheck = revStore.verifyQuoteMatchesListingRevision(published.slug, {
+      expectedRevision: q1.listingRevision,
+      expectedDisclosureDigest: q1.disclosureDigest,
+    });
+    assert.equal(staleCheck.ok, false);
+    if (!staleCheck.ok) {
+      assert.equal(staleCheck.code, X402_MERCHANT_ERROR_CODES.QUOTE_REVISION_MISMATCH);
+    }
+
+    // Wrong publisher cannot retire; owning publisher retires and blocks new quotes
+    assert.throws(
+      () => revStore.retireService(published.slug, 'did:ccd:mainnet:other', 'unauthorized'),
+      new RegExp(X402_MERCHANT_ERROR_CODES.PUBLISHER_DID_REQUIRED),
+    );
+    const retired = revStore.retireService(published.slug, pubDid, 'Superseded revision');
+    assert.equal(retired.lifecycleState, 'retired');
+    assert.equal(retired.status, 'retired');
+    assert.equal(revStore.retireService(published.slug, pubDid).revision, retired.revision);
+    assert.throws(() => revStore.updateServiceStatus(published.slug, pubDid, 'active'), /RETIRED/);
+    assert.equal(revStore.listServices({activeOnly: true}).length, 0);
+    assert.throws(
+      () => revStore.buildHttp402Quote(published.slug, 'https://lobby.example.com'),
+      new RegExp(X402_MERCHANT_ERROR_CODES.SERVICE_RETIRED),
+    );
+    assert.equal(revStore.listServices({ activeOnly: true }).some((s) => s.slug === published.slug), false);
+    console.log('  [PASS] Sprint 37.7.1 Tested-Revision Descriptor, Private Leak Guard, Stale Quote Mismatch & Retire Lifecycle');
   }
 
   console.log('\nPhase 35 verification passed cleanly.\n');

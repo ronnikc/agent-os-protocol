@@ -34,6 +34,38 @@ interface DatabaseSyncLike {
 const require = createRequire(import.meta.url);
 
 export type ProposalStatus = 'pending_review' | 'approved' | 'dismissed';
+export type LessonStatus = 'pending_review' | 'accepted' | 'dismissed' | 'quarantined';
+export type LessonDecisionAction = 'accept_lesson' | 'dismiss_lesson' | 'approve_skill' | 'allow_training' | 'withdraw';
+
+export const LESSON_QUARANTINED_CODE = 'LESSON_QUARANTINED' as const;
+
+export interface LessonRecord {
+  id: string;
+  title: string;
+  summary: string;
+  scopePaths: string[];
+  sourceEventId: string;
+  triggerKind: 'task_retry_resolved' | 'sandbox_undo' | 'pr_merge' | 'user_correction';
+  verifiedOutcome: boolean;
+  status: LessonStatus;
+  memoryAccepted: boolean;
+  skillApproved: boolean;
+  trainingAllowed: boolean;
+  exportAllowed: boolean;
+  modelDigestAtCapture?: string;
+  createdAt: string;
+  decidedAt: string | null;
+}
+
+export interface LessonProposalInput {
+  title: string;
+  summary: string;
+  scopePaths?: string[];
+  sourceEventId: string;
+  triggerKind: LessonRecord['triggerKind'];
+  verifiedOutcome: boolean;
+  modelDigestAtCapture?: string;
+}
 
 export interface SkillPatchProposal {
   id: string;
@@ -195,6 +227,25 @@ export class SelfLearningEngine {
         created_at TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_eval_cases_skill ON eval_cases(skill_slug);
+
+      CREATE TABLE IF NOT EXISTS learning_lessons (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        scope_paths_json TEXT NOT NULL DEFAULT '[]',
+        source_event_id TEXT NOT NULL,
+        trigger_kind TEXT NOT NULL,
+        verified_outcome INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'quarantined',
+        memory_accepted INTEGER NOT NULL DEFAULT 0,
+        skill_approved INTEGER NOT NULL DEFAULT 0,
+        training_allowed INTEGER NOT NULL DEFAULT 0,
+        export_allowed INTEGER NOT NULL DEFAULT 0,
+        model_digest_at_capture TEXT,
+        created_at TEXT NOT NULL,
+        decided_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_learning_lessons_status ON learning_lessons(status);
     `);
   }
 
@@ -341,5 +392,157 @@ export class SelfLearningEngine {
       ? this.db.prepare('SELECT * FROM eval_cases WHERE skill_slug = ? ORDER BY created_at DESC').all(skillSlug)
       : this.db.prepare('SELECT * FROM eval_cases ORDER BY created_at DESC').all();
     return rows.map((r) => this.rowToEvalCase(r));
+  }
+
+  private static rowToLesson(r: Record<string, unknown>): LessonRecord {
+    return {
+      id: String(r.id),
+      title: String(r.title),
+      summary: String(r.summary),
+      scopePaths: JSON.parse(String(r.scope_paths_json || '[]')) as string[],
+      sourceEventId: String(r.source_event_id),
+      triggerKind: String(r.trigger_kind) as LessonRecord['triggerKind'],
+      verifiedOutcome: Number(r.verified_outcome) === 1,
+      status: String(r.status) as LessonStatus,
+      memoryAccepted: Number(r.memory_accepted) === 1,
+      skillApproved: Number(r.skill_approved) === 1,
+      trainingAllowed: Number(r.training_allowed) === 1,
+      exportAllowed: Number(r.export_allowed) === 1,
+      ...(r.model_digest_at_capture ? { modelDigestAtCapture: String(r.model_digest_at_capture) } : {}),
+      createdAt: String(r.created_at),
+      decidedAt: r.decided_at ? String(r.decided_at) : null,
+    };
+  }
+
+  /**
+   * Records a proposed lesson with all four decision flags strictly `false`.
+   * Unverified generated material (`verifiedOutcome !== true`) is quarantined and cannot be recalled or trained.
+   */
+  public recordLessonProposal(input: LessonProposalInput): LessonRecord {
+    const now = new Date().toISOString();
+    const id = `lesson_${randomBytes(6).toString('hex')}`;
+    const title = redactSensitiveText(input.title).text.trim().slice(0, 200);
+    const summary = redactSensitiveText(input.summary).text.trim().slice(0, 2000);
+    const scopePaths = (input.scopePaths ?? []).map((p) => p.replace(/\\/g, '/').trim()).filter(Boolean);
+    const verified = input.verifiedOutcome === true;
+    const status: LessonStatus = verified ? 'pending_review' : 'quarantined';
+    this.db
+      .prepare(
+        `INSERT INTO learning_lessons
+         (id, title, summary, scope_paths_json, source_event_id, trigger_kind, verified_outcome, status, memory_accepted, skill_approved, training_allowed, export_allowed, model_digest_at_capture, created_at, decided_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, ?, ?, NULL)`,
+      )
+      .run(
+        id,
+        title,
+        summary,
+        JSON.stringify(scopePaths),
+        String(input.sourceEventId ?? '').trim(),
+        input.triggerKind,
+        verified ? 1 : 0,
+        status,
+        input.modelDigestAtCapture ?? null,
+        now,
+      );
+    return SelfLearningEngine.rowToLesson(this.db.prepare('SELECT * FROM learning_lessons WHERE id = ?').get(id)!);
+  }
+
+  /**
+   * Independent owner decisions: accepting a lesson never grants skill, training, or export rights.
+   * Quarantined lessons cannot be activated without independent verification first.
+   */
+  public decideLesson(lessonId: string, action: LessonDecisionAction): LessonRecord {
+    const row = this.db.prepare('SELECT * FROM learning_lessons WHERE id = ?').get(lessonId);
+    if (!row) throw new Error(`Lesson '${lessonId}' not found.`);
+    const current = SelfLearningEngine.rowToLesson(row);
+    if ((!current.verifiedOutcome || current.status === 'quarantined') && (action === 'accept_lesson' || action === 'approve_skill' || action === 'allow_training')) {
+      const err = new Error(`Lesson '${lessonId}' is quarantined (unverified outcome) and cannot be activated.`) as Error & { code: string };
+      err.code = LESSON_QUARANTINED_CODE;
+      throw err;
+    }
+    if (current.status === 'dismissed' && action === 'allow_training') {
+      throw new Error(`Lesson '${lessonId}' is dismissed and cannot be enabled for training.`);
+    }
+    const now = new Date().toISOString();
+    let status = current.status;
+    let memoryAccepted = current.memoryAccepted;
+    let skillApproved = current.skillApproved;
+    let trainingAllowed = current.trainingAllowed;
+    let exportAllowed = current.exportAllowed;
+    switch (action) {
+      case 'accept_lesson':
+        status = 'accepted';
+        memoryAccepted = true;
+        break;
+      case 'dismiss_lesson':
+        status = 'dismissed';
+        memoryAccepted = false;
+        break;
+      case 'approve_skill':
+        skillApproved = true;
+        break;
+      case 'allow_training':
+        trainingAllowed = true;
+        break;
+      case 'withdraw':
+        status = 'dismissed';
+        memoryAccepted = false;
+        skillApproved = false;
+        trainingAllowed = false;
+        exportAllowed = false;
+        break;
+    }
+    this.db
+      .prepare(
+        `UPDATE learning_lessons
+         SET status = ?, memory_accepted = ?, skill_approved = ?, training_allowed = ?, export_allowed = ?, decided_at = ?
+         WHERE id = ?`,
+      )
+      .run(status, memoryAccepted ? 1 : 0, skillApproved ? 1 : 0, trainingAllowed ? 1 : 0, exportAllowed ? 1 : 0, now, lessonId);
+    return SelfLearningEngine.rowToLesson(this.db.prepare('SELECT * FROM learning_lessons WHERE id = ?').get(lessonId)!);
+  }
+
+  public listLessons(status?: LessonStatus): LessonRecord[] {
+    const rows = status
+      ? this.db.prepare('SELECT * FROM learning_lessons WHERE status = ? ORDER BY created_at DESC').all(status)
+      : this.db.prepare('SELECT * FROM learning_lessons ORDER BY created_at DESC').all();
+    return rows.map((r) => SelfLearningEngine.rowToLesson(r));
+  }
+
+  /** Recalls ONLY explicitly accepted, memory-enabled lessons matching the requested scope paths. */
+  public recallApprovedLessonsForThread(scopePaths?: string[], limit = 10): LessonRecord[] {
+    return SelfLearningEngine.readApprovedLessons(this.db, scopePaths, limit);
+  }
+
+  /** Read-only relay access. Never initialize a missing workspace DB or migrate an older one. */
+  static readThreadLessons(dbPath: string, scopePaths: string[], limit: number): LessonRecord[] {
+    const { DatabaseSync } = require('node:sqlite') as {
+      DatabaseSync: new (path: string, options: { readOnly: boolean }) => DatabaseSyncLike;
+    };
+    const db = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='learning_lessons'").get()) return [];
+      return SelfLearningEngine.readApprovedLessons(db, scopePaths, limit);
+    } finally { db.close(); }
+  }
+
+  private static readApprovedLessons(db: DatabaseSyncLike, scopePaths?: string[], limit = 10): LessonRecord[] {
+    if (!Number.isSafeInteger(limit) || limit <= 0) return [];
+    const rows = db
+      .prepare(`SELECT * FROM learning_lessons WHERE status = 'accepted' AND verified_outcome = 1 AND memory_accepted = 1 ORDER BY decided_at DESC, created_at DESC`)
+      .all();
+    const scope = (path: string) => path.replace(/\\/g, '/').trim().replace(/\/+$/, '');
+    const normalizedFilter = (scopePaths ?? []).map(scope).filter(Boolean);
+    const matches: LessonRecord[] = [];
+    for (const r of rows) {
+      const lesson = SelfLearningEngine.rowToLesson(r);
+      if (lesson.scopePaths.length === 0) {
+        matches.push(lesson);
+      } else if (lesson.scopePaths.map(scope).some(sp => sp && normalizedFilter.some(fp => fp === sp || fp.startsWith(sp + '/')))) {
+        matches.push(lesson);
+      }
+      if (matches.length >= limit) break;
+    }
+    return matches;
   }
 }

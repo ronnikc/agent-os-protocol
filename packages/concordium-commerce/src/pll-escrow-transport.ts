@@ -109,6 +109,77 @@ export interface PllEscrowTransport {
   settleArbitration(input: PllArbitrationInput): Promise<PllSettlementReceipt>;
 }
 
+export interface SupportedEscrowRailSpec {
+  network: 'ccd:testnet' | 'ccd:mainnet';
+  /** Simple PLL locks Protocol-Level Tokens (PLTs) only — native CCD is not supported. */
+  assetKind: 'PLT';
+  adapterKind: 'in-memory-pll-simulator' | 'concordium-pll-node';
+  verifierBinding: 'verifierContractSha256';
+  finalityRule: 'concordium-finalized-block';
+}
+
+/** Target date for Concordium Simple PLL mainnet activation (January 27, 2027). */
+export const CONCORDIUM_PLL_MAINNET_ACTIVATION_DATE = '2027-01-27';
+
+export function validateConcordiumPllRailSupport(input: {
+  network: string;
+  assetKind: string;
+  adapterKind: PllEscrowTransport['transportKind'];
+  requireLiveAdapter?: boolean;
+  /**
+   * Explicitly confirms Concordium Simple PLL has activated on mainnet
+   * (targeted for January 27, 2027). Defaults to `false`.
+   */
+  mainnetPllActivated?: boolean;
+}): { ok: true; rail: SupportedEscrowRailSpec } | { ok: false; code: string; reason: string } {
+  const net = input.network.trim();
+  const asset = input.assetKind.trim().toUpperCase();
+  if (net !== 'ccd:testnet' && net !== 'ccd:mainnet') {
+    return {
+      ok: false,
+      code: 'UNSUPPORTED_ESCROW_RAIL',
+      reason: `Network "${net}" is not a supported Concordium PLL escrow rail.`,
+    };
+  }
+  if (asset !== 'PLT') {
+    return {
+      ok: false,
+      code: 'UNSUPPORTED_ESCROW_ASSET',
+      reason:
+        asset === 'CCD'
+          ? 'Simple PLL locks Protocol-Level Tokens (PLTs) only; native CCD is not supported for Concordium PLL escrow.'
+          : `Asset "${asset}" is not supported for Concordium PLL escrow (only PLT is supported).`,
+    };
+  }
+  if (!['in-memory-pll-simulator', 'concordium-pll-node'].includes(input.adapterKind)) {
+    return { ok: false, code: 'UNSUPPORTED_ESCROW_ADAPTER', reason: 'Unknown PLL adapter.' };
+  }
+  if (input.requireLiveAdapter && input.adapterKind !== 'concordium-pll-node') {
+    return {
+      ok: false,
+      code: 'SIMULATOR_NOT_PERMITTED_FOR_LIVE',
+      reason: 'In-memory PLL simulator cannot satisfy a live escrow adapter requirement.',
+    };
+  }
+  if (net === 'ccd:mainnet' && input.adapterKind === 'concordium-pll-node' && input.mainnetPllActivated !== true) {
+    return {
+      ok: false,
+      code: 'PLL_MAINNET_NOT_YET_ACTIVE',
+      reason: `Concordium Simple PLL is not active on mainnet until ${CONCORDIUM_PLL_MAINNET_ACTIVATION_DATE} (pass mainnetPllActivated: true only after protocol activation is independently confirmed).`,
+    };
+  }
+  return {
+    ok: true,
+    rail: {
+      network: net,
+      assetKind: 'PLT',
+      adapterKind: input.adapterKind,
+      verifierBinding: 'verifierContractSha256',
+      finalityRule: 'concordium-finalized-block',
+    },
+  };
+}
+
 interface StoredPllLockRecord {
   escrowId: string;
   commitmentInput: ConcordiumEscrowCommitmentInput;

@@ -933,8 +933,11 @@ async function runDrawerQuote() {
   try {
     const res = await fetch(`${LOBBY_ORIGIN}/x402/services/${encodeURIComponent(svc.slug)}`);
     const data = await res.json().catch(() => ({}));
+    if (state.activeDrawerService !== svc) return;
     if ($('drawer-status')) {
-      $('drawer-status').textContent = `HTTP ${res.status} (${res.status === 402 ? 'Standard x402 Payment Required' : 'OK'}) · ${Array.isArray(data.accepts) ? data.accepts.length : 0} payment rail(s) ready.`;
+      $('drawer-status').textContent = res.status === 402 && data.disclosureDigest
+        ? `Revision ${data.listingRevision} · ${data.lifecycleState} · ${data.accepts.length} payment rail(s) · expires ${data.expiresAt}`
+        : `Quote unavailable (HTTP ${res.status})`;
     }
     if ($('drawer-output-pre')) $('drawer-output-pre').textContent = JSON.stringify(data, null, 2);
   } catch (err) {
@@ -1076,6 +1079,8 @@ async function loadMarketplaceCatalog({ preferFastSameOrigin = false } = {}) {
 function cancelEditingSellerService() {
   state.editingSlug = '';
   state.editingRevision = null;
+  if ($('seller-job-service')) $('seller-job-service').value = '';
+  if ($('seller-job-revision')) $('seller-job-revision').value = '';
   state.editingPayTos = '';
   if ($('seller-editing-banner')) $('seller-editing-banner').hidden = true;
   if ($('seller-slug')) $('seller-slug').readOnly = false;
@@ -1085,6 +1090,8 @@ function cancelEditingSellerService() {
 async function startEditingSellerService(svc) {
   if (!svc) return;
   state.editingSlug = svc.slug;
+  if ($('seller-job-service')) $('seller-job-service').value = svc.promotedJob?.serviceId || '';
+  if ($('seller-job-revision')) $('seller-job-revision').value = svc.promotedJob?.revisionId || '';
   state.editingRevision = Number(svc.revision || 1);
   state.editingPayTos = (Array.isArray(svc.paymentRails) ? svc.paymentRails : [])
     .map((r) => `${r.chain}:${String(r.asset || '').toUpperCase()}:${String(r.payTo || '').trim()}`)
@@ -2017,6 +2024,8 @@ async function publishSellerService() {
 
   const payload = {
     mode: isEdit ? 'edit' : 'create',
+    jobServiceId: $('seller-job-service')?.value?.trim() || undefined,
+    jobServiceRevisionId: $('seller-job-revision')?.value?.trim() || undefined,
     ...(isEdit ? { expectedRevision: state.editingRevision || 1, confirmPayeeChange } : {}),
     slug: $('seller-slug')?.value?.trim() || undefined,
     title: $('seller-title')?.value?.trim() || 'Custom Specialist Agent Service',

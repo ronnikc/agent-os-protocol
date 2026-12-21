@@ -63,6 +63,9 @@ export const X402_MERCHANT_ERROR_CODES = {
   SERVICE_NOT_FOUND: 'X402_SERVICE_NOT_FOUND',
   SERVICE_PAUSED: 'X402_SERVICE_PAUSED',
   SERVICE_QUARANTINED: 'X402_SERVICE_QUARANTINED',
+  SERVICE_RETIRED: 'X402_SERVICE_RETIRED',
+  LISTING_PRIVATE_DATA_LEAK: 'X402_LISTING_PRIVATE_DATA_LEAK',
+  QUOTE_REVISION_MISMATCH: 'X402_QUOTE_REVISION_MISMATCH',
   SERVICE_SLUG_CONFLICT: 'X402_SERVICE_SLUG_CONFLICT',
   SERVICE_REVISION_REQUIRED: 'X402_SERVICE_REVISION_REQUIRED',
   SERVICE_REVISION_CONFLICT: 'X402_SERVICE_REVISION_CONFLICT',
@@ -162,6 +165,146 @@ export interface X402BuyerZkpRequirements {
   sanctionsCleared?: boolean;
 }
 
+export type X402ListingLifecycleState =
+  | 'draft'
+  | 'preview'
+  | 'authorized'
+  | 'moderated'
+  | 'visible'
+  | 'accepting_payment'
+  | 'suspended'
+  | 'retired';
+
+export interface X402TestedRevisionDescriptor {
+  schemaVersion: '1.0';
+  slug: string;
+  sellerDid: string;
+  serviceRevision: number;
+  definitionRevision: string;
+  testedRevision?: { revision: number; fingerprint: string; validatedAt: string };
+  outputSchema?: Record<string, unknown>;
+  outputType: string;
+  executionFingerprint: string;
+  lifecycleState: X402ListingLifecycleState;
+  inputSchema: Record<string, unknown>;
+  sampleInput: Record<string, unknown>;
+  evidencePolicy: string;
+  settlementMode: 'x402-instant' | 'pll-escrow';
+  verifier: string;
+  priceTerms: Array<{
+    network: string;
+    asset: string;
+    amountDisplay: string;
+    feeAsset: string;
+    payTo: string;
+  }>;
+  refundRecoveryTerms: string;
+  disclosureDigest: string;
+  walletAccessEnabled: false;
+  trainingAuthorized: false;
+}
+
+const PRIVATE_LISTING_KEY_RE = /^(instructionPrompt|privateExamples|sourceTrialId|workspaceKey|workspaceDir|datasetFingerprint|privatePath|inviteCodeSha256|tokenSha256|apiKey|secret|token|privateKey|password|operatorSession|rawPrompt)$/i;
+const PRIVATE_LISTING_VAL_RE = /(?:jsvt_[\w-]+|jsinv_code_[\w-]+|aosdev_[\w-]+|Bearer\s+\S+|sk-[a-zA-Z0-9_-]{16,}|xai-[a-zA-Z0-9_-]{16,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|C:\\Users\\|\/Users\/|\/home\/)/;
+
+export function assertNoPrivateListingData(payload: unknown): void {
+  const visit = (node: unknown, path: string): void => {
+    if (typeof node === 'string') {
+      if (PRIVATE_LISTING_VAL_RE.test(node)) {
+        throw new Error(
+          `${X402_MERCHANT_ERROR_CODES.LISTING_PRIVATE_DATA_LEAK}: Public listing payload contains private or secret value at "${path}".`,
+        );
+      }
+      return;
+    }
+    if (!node || typeof node !== 'object') return;
+    if (Array.isArray(node)) {
+      node.forEach((item, idx) => visit(item, `${path}[${idx}]`));
+      return;
+    }
+    for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
+      if (PRIVATE_LISTING_KEY_RE.test(k)) {
+        throw new Error(
+          `${X402_MERCHANT_ERROR_CODES.LISTING_PRIVATE_DATA_LEAK}: Public listing payload must not expose private field "${path}.${k}".`,
+        );
+      }
+      visit(v, `${path}.${k}`);
+    }
+  };
+  visit(payload, '$');
+}
+
+export function buildTestedRevisionDescriptor(
+  svc: X402ServiceListing,
+  opts?: {
+    definitionRevision?: string;
+    evidencePolicy?: string;
+    verifier?: string;
+    lifecycleState?: X402ListingLifecycleState;
+  },
+): X402TestedRevisionDescriptor {
+  const serviceRevision = typeof svc.revision === 'number' && svc.revision >= 1 ? svc.revision : 1;
+  const executionFingerprint = createHash('sha256')
+    .update(
+      JSON.stringify({
+        terms: computeX402ServiceTermsDigest(svc),
+        promoted: svc.promotedJob?.fingerprint,
+        agentDid: svc.agentDid,
+        buyerRequirements: svc.buyerRequirements,
+        provider: svc.provider,
+        modelId: svc.modelId,
+        executionMode: svc.executionMode,
+        mcpConnectors: svc.mcpConnectors.map((c) => ({ url: c.url, toolName: c.toolName ?? '' })),
+      }),
+      'utf8',
+    )
+    .digest('hex');
+  const lifecycleState: X402ListingLifecycleState =
+    opts?.lifecycleState ??
+    svc.lifecycleState ??
+    (svc.status === 'retired' ? 'retired' : svc.status === 'quarantined'
+      ? 'suspended'
+      : svc.status === 'paused'
+        ? 'draft'
+        : svc.backendReady
+          ? 'accepting_payment'
+          : 'preview');
+  const priceTerms = svc.paymentRails.map((r) => ({
+    network: r.chain,
+    asset: r.asset,
+    amountDisplay: r.amountDisplay,
+    feeAsset: r.chain.startsWith('ccd:') ? 'CCD' : r.chain.startsWith('solana:') ? 'SOL'
+      : r.chain === 'eip155:56' ? 'BNB' : r.chain === 'eip155:137' ? 'POL'
+      : r.chain.startsWith('eip155:') ? 'ETH' : 'unverified',
+    payTo: r.payTo,
+  }));
+  const core = {
+    schemaVersion: '1.0' as const,
+    slug: svc.slug,
+    sellerDid: svc.publisherDid,
+    serviceRevision,
+    definitionRevision: svc.promotedJob?.definitionRevision ?? opts?.definitionRevision ?? String(serviceRevision),
+    ...(svc.promotedJob ? { testedRevision: { revision: svc.promotedJob.revision,
+      fingerprint: svc.promotedJob.fingerprint, validatedAt: svc.promotedJob.validatedAt } } : {}),
+    outputType: svc.outputType,
+    executionFingerprint,
+    lifecycleState,
+    inputSchema: svc.inputSchema,
+    ...(svc.promotedJob ? { outputSchema: svc.promotedJob.outputSchema } : {}),
+    sampleInput: svc.sampleInput,
+    evidencePolicy: opts?.evidencePolicy ?? 'receipt_bound_sha256_artifact',
+    settlementMode: svc.settlementMode,
+    verifier: svc.promotedJob?.verifier ?? opts?.verifier ?? 'agent-os-x402-verifier/v1',
+    priceTerms,
+    refundRecoveryTerms: 'Pinned accepted orders remain recoverable; stale quotes fail closed before charge.',
+    walletAccessEnabled: false as const,
+    trainingAuthorized: false as const,
+  };
+  assertNoPrivateListingData(core);
+  const disclosureDigest = createHash('sha256').update(JSON.stringify(core), 'utf8').digest('hex');
+  return { ...core, disclosureDigest };
+}
+
 export interface X402ServiceListing {
   /** Durable per-incarnation UUID allocated on create (prevents delete+recreate inheriting prior approvals). */
   listingId?: string;
@@ -187,7 +330,13 @@ export interface X402ServiceListing {
   buyerRequirements?: X402BuyerZkpRequirements;
   inputSchema: Record<string, unknown>;
   sampleInput: Record<string, unknown>;
-  status: 'active' | 'paused' | 'quarantined';
+  status: 'active' | 'paused' | 'quarantined' | 'retired';
+  /** Explicit distinct lifecycle state (`v5.9.0` / Sprint `37.7.1`). */
+  lifecycleState?: X402ListingLifecycleState;
+  promotedJob?: { serviceId: string; revisionId: string; definitionRevision: string; revision: number;
+    fingerprint: string; validatedAt: string; verifier: string; outputSchema: Record<string, unknown> };
+  retiredReason?: string;
+  retiredAt?: string;
   /** Monotonic optimistic-concurrency revision incremented on every service create/edit/status mutation. */
   revision?: number;
   /** True ONLY when independently reviewed by platform governance (never conflated with backendReady or publisher auth). */
@@ -263,7 +412,8 @@ export interface PublishX402ServiceInput {
   buyerRequirements?: X402BuyerZkpRequirements;
   inputSchema?: Record<string, unknown>;
   sampleInput?: Record<string, unknown>;
-  status?: 'active' | 'paused' | 'quarantined';
+  status?: 'active' | 'paused' | 'quarantined' | 'retired';
+  promotedJob?: X402ServiceListing['promotedJob'];
   backendReady?: boolean;
   providerSupportsIdempotency?: boolean;
 }
@@ -303,6 +453,9 @@ export interface X402QuoteResponse {
   paymentId: string;
   expiresAt: string;
   invokeUrl: string;
+  listingRevision?: number;
+  disclosureDigest?: string;
+  lifecycleState?: X402ListingLifecycleState;
   accepts: Array<{
     scheme: string;
     network: string;
@@ -910,6 +1063,12 @@ export async function executeX402Service(params: {
 }): Promise<X402ExecutionResult> {
   const { service, input, resolvedKey, dryRun = false, idempotencyKey, providerJobId, signal, onProviderAccepted } = params;
   const fetcher = params.fetchImpl ?? fetch;
+  if (service.promotedJob) {
+    if (!dryRun) throw new Error('A paid job must use the original validated service runner.');
+    const json = { preview: true, schema: service.promotedJob.outputSchema };
+    return { ok: true, contentType: 'application/json', json, text: JSON.stringify(json),
+      providerUsed: service.provider, modelUsed: service.modelId, liveModelExecuted: false };
+  }
   const target = params.resolvedTarget ?? resolveX402ExecutionTarget(service, resolvedKey);
 
   const parseRetryAfter = (hdr: string | null): number | undefined => {
@@ -2275,6 +2434,7 @@ export function computeX402ServiceTermsDigest(svc: X402ServiceListing): string {
     provider: svc.provider,
     modelId: svc.modelId,
     lobbyId: svc.lobbyId ?? '',
+    ...(svc.promotedJob ? { testedFingerprint: svc.promotedJob.fingerprint } : {}),
     mcpConnectors: (svc.mcpConnectors || []).map((c) => ({ url: c.url, toolName: c.toolName ?? '' })),
     paymentRails: (svc.paymentRails || [])
       .map((r) => ({
@@ -2321,6 +2481,17 @@ export class X402ServiceMarketplaceStore {
   private readonly persistPath?: string;
   private readonly seedDefaults: boolean;
   private publisherModerationPolicy?: PublisherModerationPolicy;
+  private validatePromotion?: (listing: X402ServiceListing) => boolean;
+
+  setPromotionValidator(validator?: (listing: X402ServiceListing) => boolean) {
+    const prior = this.validatePromotion;
+    this.validatePromotion = validator;
+    return prior;
+  }
+
+  isPromotionCurrent(listing: X402ServiceListing): boolean {
+    return !listing.promotedJob || this.validatePromotion?.(listing) === true;
+  }
   private lockDepth = 0;
   private storeNeedsRecovery = false;
   private hasObservedPersistedSnapshot = false;
@@ -2394,6 +2565,10 @@ export class X402ServiceMarketplaceStore {
     prechecked?: PublisherSuspensionPolicyResult,
     svc?: X402ServiceListing,
   ): void {
+    const listing = svc ?? this.getService(slug);
+    if (listing && !this.isPromotionCurrent(listing)) {
+      throw new Error(X402_MERCHANT_ERROR_CODES.QUOTE_REVISION_MISMATCH + ': Refresh the tested revision.');
+    }
     const check = prechecked ?? this.checkPublisherModeration(publisherDid);
     if (check.unavailable) {
       throw new Error(
@@ -3177,6 +3352,9 @@ export class X402ServiceMarketplaceStore {
         }
         const template = X402_SERVICE_TEMPLATES.find((t) => t.id === input.templateId) ?? X402_SERVICE_TEMPLATES[3];
         const existing = this.services.get(slug);
+        if (existing?.status === 'retired' || existing?.lifecycleState === 'retired') {
+          throw new Error(X402_MERCHANT_ERROR_CODES.SERVICE_RETIRED);
+        }
         const quarantineLock = this.quarantinedSlugs.get(slug);
         if (quarantineLock && !existing && input.actorRole !== 'platform_admin') {
           throw new Error(
@@ -3287,6 +3465,7 @@ export class X402ServiceMarketplaceStore {
         buyerRequirements: normalizeBuyerRequirementsForQuote(input.buyerRequirements),
         inputSchema: input.inputSchema ?? template.inputSchema,
         sampleInput: input.sampleInput ?? template.sampleInput,
+        ...(input.promotedJob ? { promotedJob: structuredClone(input.promotedJob) } : {}),
         status: nextStatus,
         revision: nextRevision,
         verified: independentlyReviewed,
@@ -3308,6 +3487,10 @@ export class X402ServiceMarketplaceStore {
         updatedAt: now,
       };
 
+      // Validate the public projection before committing the listing or audit entry.
+      if (!this.isPromotionCurrent(listing)) throw new Error(X402_MERCHANT_ERROR_CODES.QUOTE_REVISION_MISMATCH);
+      buildTestedRevisionDescriptor(listing);
+      assertNoPrivateListingData([listing.title, listing.description, listing.agentName, listing.attachedSkills]);
       this.services.set(slug, listing);
       this.appendServiceAudit({
         action: existing ? 'edit' : 'create',
@@ -3356,6 +3539,9 @@ export class X402ServiceMarketplaceStore {
         const isOwner = svc.publisherDid === cleanActor;
         if (!isOwner && !isAdmin) {
           throw new Error(`${X402_MERCHANT_ERROR_CODES.PUBLISHER_DID_REQUIRED}: Only the service publisher (${svc.publisherDid}) or a verified platform admin can modify "${slug}".`);
+        }
+        if (svc.status === 'retired' || svc.lifecycleState === 'retired') {
+          throw new Error(X402_MERCHANT_ERROR_CODES.SERVICE_RETIRED);
         }
         if ((status === 'quarantined' || svc.status === 'quarantined') && !isAdmin) {
           throw new Error(`${X402_MERCHANT_ERROR_CODES.PUBLISHER_DID_REQUIRED}: Only a verified platform admin can quarantine or unquarantine "${slug}".`);
@@ -3516,6 +3702,10 @@ export class X402ServiceMarketplaceStore {
   }
 
   listServices(filter: X402ServiceFilter = {}): X402ServiceListing[] {
+    return this.matchingServices(filter).slice(0, Math.max(1, Math.min(100, Number(filter.limit ?? 50))));
+  }
+
+  matchingServices(filter: X402ServiceFilter = {}): X402ServiceListing[] {
     const q = filter.query?.trim().toLowerCase() || '';
     const cat = filter.category?.trim().toLowerCase() || '';
     const activeOnly = filter.activeOnly !== false;
@@ -3533,7 +3723,7 @@ export class X402ServiceMarketplaceStore {
       : null;
 
     const list = [...this.services.values()].filter((s) => {
-      if (activeOnly && s.status !== 'active') return false;
+      if (activeOnly && (s.status !== 'active' || !this.isPromotionCurrent(s))) return false;
       if (activeOnly && this.publisherModerationPolicy) {
         const modCheck = this.publisherModerationPolicy.checkPublisher(s.publisherDid);
         if (modCheck.unavailable) {
@@ -3584,14 +3774,16 @@ export class X402ServiceMarketplaceStore {
       return b.updatedAt.localeCompare(a.updatedAt);
     });
 
-    const limit = Math.max(1, Math.min(100, Number(filter.limit ?? 50)));
-    return list.slice(0, limit);
+    return list;
   }
 
   buildHttp402Quote(slug: string, origin: string): X402QuoteResponse {
     const svc = this.getService(slug);
     if (!svc) {
       throw new Error(`${X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND}: Unknown x402 service "${slug}".`);
+    }
+    if (svc.status === 'retired' || svc.lifecycleState === 'retired') {
+      throw new Error(`${X402_MERCHANT_ERROR_CODES.SERVICE_RETIRED}: Service "${slug}" is retired and unavailable for new quotes.`);
     }
     if (svc.status === 'quarantined') {
       throw new Error(`${X402_MERCHANT_ERROR_CODES.SERVICE_QUARANTINED}: Service "${slug}" is quarantined and unavailable for new quotes.`);
@@ -3605,6 +3797,7 @@ export class X402ServiceMarketplaceStore {
     const expiresAt = new Date(Date.now() + 5 * 60 * 1000).toISOString();
     const invokeUrl = `${cleanOrigin}/x402/services/${encodeURIComponent(svc.slug)}/invoke`;
     const minUsd = Math.min(...svc.paymentRails.map((r) => r.amountUsdEstimate));
+    const desc = buildTestedRevisionDescriptor(svc);
 
     return {
       x402Version: 2,
@@ -3622,7 +3815,7 @@ export class X402ServiceMarketplaceStore {
         provider: svc.provider,
         modelId: svc.modelId,
         executionMode: svc.executionMode,
-        mcpConnectors: svc.mcpConnectors,
+        mcpConnectors: [],
         settlementMode: svc.settlementMode,
         verified: svc.independentlyReviewed === true,
         backendReady: svc.backendReady,
@@ -3630,6 +3823,9 @@ export class X402ServiceMarketplaceStore {
       paymentId,
       expiresAt,
       invokeUrl,
+      listingRevision: desc.serviceRevision,
+      disclosureDigest: desc.disclosureDigest,
+      lifecycleState: desc.lifecycleState,
       accepts: svc.paymentRails.map((r) => {
         const dec = decimalsForX402Asset(r.asset, r.chain);
         let maxAmountRequired: string | undefined;
@@ -3670,6 +3866,76 @@ export class X402ServiceMarketplaceStore {
     };
   }
 
+  verifyQuoteMatchesListingRevision(
+    slug: string,
+    opts: { expectedRevision?: number; expectedDisclosureDigest?: string },
+  ): { ok: true; descriptor: X402TestedRevisionDescriptor } | { ok: false; code: string; error: string } {
+    const svc = this.getService(slug);
+    if (!svc) {
+      return { ok: false, code: X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND, error: `Unknown service "${slug}".` };
+    }
+    if (svc.status === 'retired' || svc.lifecycleState === 'retired') {
+      return { ok: false, code: X402_MERCHANT_ERROR_CODES.SERVICE_RETIRED, error: `Service "${slug}" is retired.` };
+    }
+    if (svc.status === 'quarantined') {
+      return { ok: false, code: X402_MERCHANT_ERROR_CODES.SERVICE_QUARANTINED, error: `Service "${slug}" is quarantined.` };
+    }
+    if (svc.status !== 'active') return { ok: false, code: X402_MERCHANT_ERROR_CODES.SERVICE_PAUSED, error: 'Unavailable listing.' };
+    this.assertPublisherPermittedForNewOrder(svc.publisherDid, slug, svc.revision);
+    const descriptor = buildTestedRevisionDescriptor(svc);
+    if (
+      typeof opts.expectedRevision === 'number' &&
+      opts.expectedRevision !== descriptor.serviceRevision
+    ) {
+      return {
+        ok: false,
+        code: X402_MERCHANT_ERROR_CODES.QUOTE_REVISION_MISMATCH,
+        error: `Stale quote revision ${opts.expectedRevision}; current revision is ${descriptor.serviceRevision}.`,
+      };
+    }
+    if (
+      typeof opts.expectedDisclosureDigest === 'string' &&
+      opts.expectedDisclosureDigest.trim() &&
+      opts.expectedDisclosureDigest.trim() !== descriptor.disclosureDigest
+    ) {
+      return {
+        ok: false,
+        code: X402_MERCHANT_ERROR_CODES.QUOTE_REVISION_MISMATCH,
+        error: 'Quote disclosureDigest does not match the current listing revision.',
+      };
+    }
+    return { ok: true, descriptor };
+  }
+
+  retireService(slug: string, publisherDid: string, reason = 'Retired by publisher'): X402ServiceListing {
+    return this.withStoreLock(() => {
+      this.loadFromDisk({ throwOnError: true, authoritative: true });
+      const svc = this.services.get(slug);
+      if (!svc) {
+        throw new Error(`${X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND}: Unknown service "${slug}".`);
+      }
+      if (svc.publisherDid !== publisherDid) {
+        throw new Error(`${X402_MERCHANT_ERROR_CODES.PUBLISHER_DID_REQUIRED}: Only the owning publisher may retire "${slug}".`);
+      }
+      if (svc.status === 'retired') return structuredClone(svc);
+      if (svc.status === 'quarantined') throw new Error(X402_MERCHANT_ERROR_CODES.SERVICE_QUARANTINED);
+      const prevStatus = svc.status;
+      const prevRev = svc.revision ?? 1;
+      const now = new Date().toISOString();
+      svc.status = 'retired';
+      svc.lifecycleState = 'retired';
+      svc.retiredReason = reason.slice(0, 300);
+      svc.retiredAt = now;
+      this.slugGenerations.set(slug, prevRev + 1);
+      this.appendServiceAudit({ action: 'status_change', actorRole: 'owner', actorDid: publisherDid,
+        slug, revisionBefore: prevRev, revisionAfter: prevRev + 1, statusBefore: prevStatus, statusAfter: 'retired' });
+      svc.revision = prevRev + 1;
+      svc.updatedAt = now;
+      this.saveToDisk({ skipPreSync: true });
+      return structuredClone(svc);
+    });
+  }
+
   /**
    * Pure read-only validation of the payment header against the service's rails and Pay-Once
    * replay ledger. Call BEFORE on-chain settlement verification so failed or pending txs do not
@@ -3686,6 +3952,7 @@ export class X402ServiceMarketplaceStore {
   ): { rail: X402PaymentRail; paymentId: string; txHash: string; payer: string; replayKeys: string[] } {
     const svc = this.getService(slug);
     if (!svc) throw new Error(`${X402_MERCHANT_ERROR_CODES.SERVICE_NOT_FOUND}: Unknown x402 service "${slug}".`);
+    if (svc.status === 'retired' || svc.lifecycleState === 'retired') throw new Error(`${X402_MERCHANT_ERROR_CODES.SERVICE_RETIRED}: Service "${slug}" is retired.`);
     if (svc.status === 'quarantined') throw new Error(`${X402_MERCHANT_ERROR_CODES.SERVICE_QUARANTINED}: Service "${slug}" is quarantined.`);
     if (svc.status !== 'active') throw new Error(`${X402_MERCHANT_ERROR_CODES.SERVICE_PAUSED}: Service "${slug}" is paused.`);
     this.assertPublisherPermittedForNewOrder(svc.publisherDid, slug, svc.revision);
@@ -4398,7 +4665,7 @@ export class X402ServiceMarketplaceStore {
         // if the publisher is suspended, listing is quarantined/removed, or moderation store is unavailable,
         // NEVER transition the paid pending job to `in_flight` or issue a new provider dispatch claim!
         const liveSvc = this.getService(existing.slug);
-        if (!liveSvc || liveSvc.status === 'quarantined') {
+        if (!liveSvc || liveSvc.status !== 'active' || liveSvc.lifecycleState === 'retired' || !this.isPromotionCurrent(liveSvc)) {
           return { outcome: 'reconciliation_required', pending: structuredClone(existing) };
         }
         const liveMod = modCheck ?? this.checkPublisherModeration(liveSvc.publisherDid);

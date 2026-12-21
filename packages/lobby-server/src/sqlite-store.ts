@@ -96,6 +96,7 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
       );
       CREATE INDEX IF NOT EXISTS idx_events_lobby_type_seq ON events(lobby_id, type, seq);
 
+      CREATE TABLE IF NOT EXISTS companion_decisions (digest TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS lobby_requests (
         request_id TEXT PRIMARY KEY,
         lobby_id TEXT NOT NULL,
@@ -265,6 +266,21 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
     );
   }
 
+  override recordCompanionDecision(request: LobbyRequest, digest: string): 'recorded' | 'duplicate' | 'stale' {
+    if (this.closed) throw new Error('Lobby store closed');
+    if (!this.isCurrentCompanionRequest(request)) return 'stale';
+    // Entries brought over from a JSON store predate the dedicated SQLite table.
+    if (this.companionDecisions.has(digest)) return 'duplicate';
+    // One conditional insert also serializes concurrent confirmations from other processes.
+    const row = this.db.prepare(
+      "INSERT OR IGNORE INTO companion_decisions(digest) SELECT ? FROM lobby_requests " +
+      "WHERE request_id = ? AND lobby_id = ? AND status IN ('pending','quorum_pending') AND payload = ? RETURNING digest",
+    ).get(digest, request.request_id, request.context?.lobby_id, JSON.stringify(request));
+    if (row) return 'recorded';
+    return this.db.prepare('SELECT digest FROM companion_decisions WHERE digest = ?').get(digest)
+      ? 'duplicate' : 'stale';
+  }
+
   override async createLobbyRequest(request: LobbyRequest): Promise<LobbyRequest> {
     const saved = await super.createLobbyRequest(request);
     this.upsertLobbyRequestRow(String(request.context?.lobby_id || 'local'), saved);
@@ -416,7 +432,10 @@ export class SqliteLobbyStore extends InMemoryLobbyStore {
 
   /** Public read-only snapshot export for lossless migration count verification. */
   getSnapshot(): Record<string, unknown> {
-    return this.serializeSnapshot();
+    const records = this.db.prepare('SELECT digest FROM companion_decisions').all();
+    return { ...this.serializeSnapshot(), companionDecisions: [...new Set([
+      ...this.companionDecisions, ...records.map(row => String(row.digest)),
+    ])] };
   }
 
   /** Read the active SQLite journal mode (verified as 'wal' in tests). */

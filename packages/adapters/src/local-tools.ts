@@ -17,6 +17,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { dirname, join } from 'node:path';
 import {
   ExecutionGovernancePipeline,
+  SANDBOX_GIT_PROTECTION_REFUSED_CODE,
   isBlockedWorkspacePath,
   redactSensitiveText,
   resolveWorkspaceSafePath,
@@ -25,6 +26,7 @@ import {
   type DecisionReceipt,
   type OrgMemberRole,
   type TaskVerifierContract,
+  type WorkspaceGitAuditResult,
 } from '@agent-os-protocol/protocol-core';
 import {
   PolicyScopedBrowserSession,
@@ -34,9 +36,11 @@ import {
 } from '@agent-os/browser-tools';
 import {
   resolveOsSandboxExecution,
+  type ConfinedCredentialScope,
   type OsSandboxCapabilities,
   type SandboxTier,
 } from './os-process-sandbox.js';
+import type { SandboxCredentialBroker } from '@agent-os-protocol/protocol-core';
 
 export interface LocalToolDefinition {
   name: string;
@@ -83,6 +87,13 @@ export interface LocalWorkspaceToolOptions {
   sandboxProbeOverride?: Partial<Pick<OsSandboxCapabilities, 'nativeAvailable' | 'binaryPath'>>;
   /** Optional callback receiving structured refusal records when strict sandbox blocks execution. */
   onRefusal?: (refusal: CapabilityRefusalRecord) => void;
+  /**
+   * Zero-credential proxy for OS-sandboxed shell calls (`sandboxTier` other than `snapshot`): each
+   * `run_shell` call gets its own per-turn token for `credentialScope` (revoked when the command
+   * exits; redacted from captured output) instead of any raw key.
+   */
+  credentialBroker?: SandboxCredentialBroker;
+  credentialScope?: ConfinedCredentialScope;
   /** Optional unified ExecutionGovernancePipeline enforcing mandate, policy, firewall, and DecisionReceipt gates. */
   governancePipeline?: ExecutionGovernancePipeline;
   /** When true and `governancePipeline` is set, mutating workspace tools require a verified DecisionReceipt. */
@@ -378,6 +389,8 @@ export class LocalWorkspaceToolExecutor {
   private readonly allowNetwork: boolean;
   private readonly sandboxProbeOverride?: Partial<Pick<OsSandboxCapabilities, 'nativeAvailable' | 'binaryPath'>>;
   private readonly onRefusal?: (refusal: CapabilityRefusalRecord) => void;
+  private readonly credentialBroker?: SandboxCredentialBroker;
+  private readonly credentialScope?: ConfinedCredentialScope;
   private readonly governancePipeline?: ExecutionGovernancePipeline;
   private readonly mutatingToolsRequireApproval: boolean;
   private readonly browserSession?: PolicyScopedBrowserSession;
@@ -397,6 +410,8 @@ export class LocalWorkspaceToolExecutor {
     this.allowNetwork = opts.allowNetwork ?? false;
     this.sandboxProbeOverride = opts.sandboxProbeOverride;
     this.onRefusal = opts.onRefusal;
+    this.credentialBroker = opts.credentialBroker;
+    this.credentialScope = opts.credentialScope;
     this.governancePipeline = opts.governancePipeline;
     this.mutatingToolsRequireApproval = opts.mutatingToolsRequireApproval ?? false;
     if (opts.browserSession) {
@@ -845,8 +860,22 @@ export class LocalWorkspaceToolExecutor {
     let spawnCmd = this.shell.command;
     let spawnArgs = this.shell.argsFor(command);
     let env = buildSanitizedToolEnv(process.env, this.extraEnv);
+    let endTurn: (() => void) | null = null;
+    let gitAfterRun: (() => WorkspaceGitAuditResult) | undefined;
+    let brokerRedact: ((text: string) => string) | null = null;
 
     if (this.sandboxTier && this.sandboxTier !== 'snapshot') {
+      const broker = this.credentialBroker && this.credentialScope ? this.credentialBroker : undefined;
+      const issued = broker ? broker.issueSessionToken(this.credentialScope!) : null;
+      if (broker && issued) {
+        let ended = false;
+        endTurn = () => {
+          if (ended) return;
+          ended = true;
+          broker.revokeSessionToken(issued.sessionId, 'turn_ended');
+        };
+        brokerRedact = (text: string) => broker.redactSensitiveAndSessionTokens(text);
+      }
       const plan = resolveOsSandboxExecution({
         workspaceRoot: this.workspaceDir,
         command: spawnCmd,
@@ -855,14 +884,25 @@ export class LocalWorkspaceToolExecutor {
         allowNetwork: this.allowNetwork,
         env,
         probeOverride: this.sandboxProbeOverride,
+        ...(issued
+          ? { proxySession: { proxyUrl: issued.proxyUrl, sessionToken: issued.token, ...(issued.proxySocketPath ? { proxySocketPath: issued.proxySocketPath } : {}) } }
+          : {}),
       });
+      if (broker) {
+        broker.recordSandboxEnvVerification(
+          plan.ok
+            ? { ...plan.zeroCredentialVerification, source: 'adapters:LocalWorkspaceTools.run_shell' }
+            : { verifiedAt: new Date().toISOString(), leakCount: plan.errorCode === 'SANDBOX_CREDENTIAL_LEAK_BLOCKED' ? Math.max(1, plan.leakCount ?? 1) : 0, source: 'adapters:LocalWorkspaceTools.run_shell' },
+        );
+      }
       if (!plan.ok) {
+        endTurn?.();
         this.onRefusal?.({
           refusalId: `ref_sbx_${randomUUID().slice(0, 8)}`,
           agentId: 'local-workspace-tools',
           action: 'run_shell',
           resource: command.slice(0, 120),
-          reasonCode: 'SANDBOX_BACKEND_UNAVAILABLE',
+          reasonCode: plan.errorCode === 'SANDBOX_CREDENTIAL_LEAK_BLOCKED' || plan.errorCode === SANDBOX_GIT_PROTECTION_REFUSED_CODE ? 'POLICY_DENIED' : 'SANDBOX_BACKEND_UNAVAILABLE',
           reason: plan.error,
           recordedAt: new Date().toISOString(),
         });
@@ -871,6 +911,7 @@ export class LocalWorkspaceToolExecutor {
       spawnCmd = plan.executable;
       spawnArgs = plan.args;
       env = plan.env;
+      gitAfterRun = plan.afterRun;
     }
 
     const proc = spawn(spawnCmd, spawnArgs, {
@@ -879,9 +920,21 @@ export class LocalWorkspaceToolExecutor {
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
     });
+    if (endTurn) {
+      proc.once('close', endTurn);
+      proc.once('error', endTurn);
+    }
+    if (gitAfterRun) {
+      // Temp files removed and new git metadata quarantined once the child is gone (idempotent).
+      const run = gitAfterRun;
+      proc.once('close', () => run());
+      proc.once('error', () => run());
+    }
 
     const appendCapped = (cur: string, chunk: Buffer) => {
-      const next = cur + chunk.toString('utf8');
+      // The per-turn session token is redacted from captured output as it accumulates.
+      const joined = cur + chunk.toString('utf8');
+      const next = brokerRedact ? brokerRedact(joined) : joined;
       return next.length > this.maxOutputBytes * 2 ? next.slice(-this.maxOutputBytes * 2) : next;
     };
 
@@ -1015,6 +1068,7 @@ export class LocalWorkspaceToolExecutor {
           return;
         }
         const elapsedMs = Date.now() - startedAt;
+        const gitAudit = gitAfterRun?.();
         const exitStatus: ShellExitStatus = timedOut
           ? 'timed_out'
           : code !== null
@@ -1026,6 +1080,12 @@ export class LocalWorkspaceToolExecutor {
         const bodyRaw = [
           stdout.trim() ? `--- stdout ---\n${stdout.trim()}` : '',
           stderr.trim() ? `--- stderr ---\n${stderr.trim()}` : '',
+          gitAudit && (gitAudit.quarantined.length > 0 || gitAudit.problems.length > 0)
+            ? `--- sandbox git audit ---\n${[
+                ...gitAudit.quarantined.map((q) => `quarantined ${q.path} -> ${q.movedTo} (${q.reason})`),
+                ...gitAudit.problems,
+              ].join('\n')}`
+            : '',
         ]
           .filter(Boolean)
           .join('\n');
@@ -1040,6 +1100,7 @@ export class LocalWorkspaceToolExecutor {
           `output_truncated=${bodyDet.truncated}`,
           bodyDet.truncated ? `bytes_over_limit=${bodyDet.bytesOverLimit}` : '',
           `shell=${this.shell.id}`,
+          gitAudit?.quarantined.length ? `git_quarantined=${gitAudit.quarantined.length}` : '',
         ]
           .filter(Boolean)
           .join(' ');

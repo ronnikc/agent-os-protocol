@@ -8,14 +8,46 @@ on:
     paths:
       - 'services/concordium-identity-bridge/**'
       - '.github/workflows/publish-identity-bridge-image.yml'
+      - 'scripts/release/release-plan.mjs'
   push:
     branches: [main]
     paths:
       - 'services/concordium-identity-bridge/**'
       - '.github/workflows/publish-identity-bridge-image.yml'
-  release:
-    types: [published]
+      - 'scripts/release/release-plan.mjs'
+  # Release builds: called by the release workflow (publish-sdk.yml) with a validated tag and
+  # the commit it resolves to. There is deliberately no `release: published` trigger: a release
+  # created with GITHUB_TOKEN never emits it, and a release created by hand would start a second
+  # build of the same tag racing the explicit call.
+  workflow_call:
+    inputs:
+      tag:
+        description: 'Release tag vX.Y.Z'
+        required: true
+        type: string
+      sha:
+        description: 'Full commit SHA the tag resolves to'
+        required: true
+        type: string
+    outputs:
+      digest:
+        description: 'Manifest digest of the versioned image'
+        value: ${{ jobs.container.outputs.digest }}
+      latest:
+        description: "'true' when this run moved :latest"
+        value: ${{ jobs.container.outputs.latest }}
+  # Backfill or manual rerun of an existing tag. Run it from main (`gh workflow run ... --ref main`).
   workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing release tag vX.Y.Z to build'
+        required: true
+        type: string
+      sha:
+        description: 'Optional full commit SHA; the tag must resolve to it'
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: read
@@ -26,31 +58,77 @@ jobs:
     permissions:
       contents: read
       packages: write
+    concurrency:
+      group: ghcr-identity-bridge-${{ inputs.tag || github.ref }}
+      cancel-in-progress: false
+    outputs:
+      digest: ${{ steps.publish.outputs.digest }}
+      latest: ${{ steps.latest.outputs.moved }}
+    env:
+      IMAGE: ghcr.io/ronnikc/agent-os-concordium-identity-bridge
     steps:
+      # Release tooling comes from the workflow's own commit; the image is built from the target
+      # commit (checked out into src/), so a backfill of an old tag still uses today's policy.
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Resolve the build target (validated tag -> immutable commit)
+        id: target
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_SHA: ${{ inputs.sha }}
+        run: |
+          set -euo pipefail
+          if [ -n "${INPUT_TAG:-}" ]; then
+            # Strict vX.Y.Z, tag exists, resolves to INPUT_SHA (when given), package.json agrees.
+            node scripts/release/release-plan.mjs plan --scope image --tag "$INPUT_TAG" --sha "${INPUT_SHA:-}" --github-output "$GITHUB_OUTPUT"
+            echo "mode=release" >> "$GITHUB_OUTPUT"
+          else
+            echo "mode=branch" >> "$GITHUB_OUTPUT"
+            echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v7
+        with:
+          # Branch builds keep the event's default ref (e.g. a PR merge ref).
+          ref: ${{ steps.target.outputs.mode == 'release' && steps.target.outputs.sha || '' }}
+          path: src
+
+      - name: Verify the checked-out commit is the resolved target
+        env:
+          WANT: ${{ steps.target.outputs.sha }}
+        run: test "$(git -C src rev-parse HEAD)" = "$WANT"
+
       - uses: actions/setup-node@v7
         with:
           node-version: '22'
+
       - name: Run zero-dependency unit & HTTP tests
-        working-directory: services/concordium-identity-bridge
+        working-directory: src/services/concordium-identity-bridge
         run: node --test test/handoff.test.mjs
-      - name: Build container image
+
+      - name: Build Identity Bridge container image
+        env:
+          REVISION: ${{ steps.target.outputs.sha }}
         run: |
           docker build \
             --label "org.opencontainers.image.source=https://github.com/${{ github.repository }}" \
-            --label "org.opencontainers.image.revision=${{ github.sha }}" \
-            -t ghcr.io/ronnikc/agent-os-concordium-identity-bridge:ci-smoke \
-            services/concordium-identity-bridge
+            --label "org.opencontainers.image.revision=${REVISION}" \
+            -t "${IMAGE}:ci-smoke" \
+            src/services/concordium-identity-bridge
+
       - name: Live container smoke test (/health, /.well-known/jwks.json, /api/v1/profiles)
         run: |
           docker run -d --rm --name id-bridge-smoke -p 127.0.0.1:7022:7022 \
-            ghcr.io/ronnikc/agent-os-concordium-identity-bridge:ci-smoke
+            "${IMAGE}:ci-smoke"
           trap 'docker stop id-bridge-smoke || true' EXIT
           sleep 2
           curl -fsS http://127.0.0.1:7022/health | grep -q '"status":"ok"'
           curl -fsS http://127.0.0.1:7022/.well-known/jwks.json | grep -q '"alg":"EdDSA"'
           curl -fsS http://127.0.0.1:7022/api/v1/profiles | grep -q '"persona-kyc"'
           echo "Container smoke test passed."
+
       - name: Log in to GitHub Container Registry (GHCR)
         if: github.event_name != 'pull_request'
         uses: docker/login-action@v4
@@ -58,17 +136,56 @@ jobs:
           registry: ghcr.io
           username: ${{ github.repository_owner }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Push image to GHCR
-        if: github.event_name != 'pull_request'
+
+      - name: Push the commit tag (branch builds never touch :latest)
+        if: github.event_name != 'pull_request' && steps.target.outputs.mode == 'branch'
+        env:
+          SHA: ${{ steps.target.outputs.sha }}
         run: |
-          IMAGE="ghcr.io/ronnikc/agent-os-concordium-identity-bridge"
-          SHA_TAG="${IMAGE}:sha-${GITHUB_SHA::7}"
-          docker tag "${IMAGE}:ci-smoke" "${IMAGE}:latest"
-          docker tag "${IMAGE}:ci-smoke" "${SHA_TAG}"
-          docker push "${IMAGE}:latest"
-          docker push "${SHA_TAG}"
-          if [[ -n "${{ github.event.release.tag_name }}" ]]; then
-            VER_TAG="${IMAGE}:${{ github.event.release.tag_name }}"
-            docker tag "${IMAGE}:ci-smoke" "${VER_TAG}"
-            docker push "${VER_TAG}"
+          docker tag "${IMAGE}:ci-smoke" "${IMAGE}:sha-${SHA::7}"
+          docker push "${IMAGE}:sha-${SHA::7}"
+
+      - name: Push the versioned tag (never overwrites a tag built from another commit)
+        id: publish
+        if: steps.target.outputs.mode == 'release'
+        env:
+          TAG: ${{ steps.target.outputs.tag }}
+          SHA: ${{ steps.target.outputs.sha }}
+        run: |
+          set -euo pipefail
+          # push: tag absent; reuse: already built from this commit (idempotent rerun);
+          # anything else (exit 3) refuses to overwrite a different build.
+          ACTION=$(node scripts/release/release-plan.mjs image-state --image "$IMAGE" --tag "$TAG" --sha "$SHA")
+          if [ "$ACTION" = "push" ]; then
+            docker tag "${IMAGE}:ci-smoke" "${IMAGE}:${TAG}"
+            docker push "${IMAGE}:${TAG}"
+          else
+            echo "${IMAGE}:${TAG} already holds a build of ${SHA}; keeping it."
+          fi
+          DIGEST=$(node scripts/release/release-plan.mjs image-digest --image "$IMAGE" --tag "$TAG")
+          # The commit tag aliases the exact versioned digest.
+          docker buildx imagetools create --tag "${IMAGE}:sha-${SHA::7}" "${IMAGE}@${DIGEST}"
+          echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
+          echo "${IMAGE}:${TAG} -> ${DIGEST}"
+
+      - name: Move latest (only when this tag is the highest release)
+        id: latest
+        if: steps.target.outputs.mode == 'release'
+        env:
+          TAG: ${{ steps.target.outputs.tag }}
+          DIGEST: ${{ steps.publish.outputs.digest }}
+        run: |
+          set -euo pipefail
+          # Re-read the tags right before moving latest: a newer release may have appeared.
+          # Exit 0 = highest release, 1 = older tag (backfill), anything else = error.
+          rc=0
+          node scripts/release/release-plan.mjs latest --tag "$TAG" --fetch || rc=$?
+          if [ "$rc" -eq 0 ]; then
+            docker buildx imagetools create --tag "${IMAGE}:latest" "${IMAGE}@${DIGEST}"
+            echo "moved=true" >> "$GITHUB_OUTPUT"
+          elif [ "$rc" -eq 1 ]; then
+            echo "Not the highest release: ${IMAGE}:latest is left unchanged."
+            echo "moved=false" >> "$GITHUB_OUTPUT"
+          else
+            exit "$rc"
           fi

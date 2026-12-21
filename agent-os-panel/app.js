@@ -70,6 +70,19 @@ async function loadHostedAgentDefinitionsCached(force = false) {
 }
 
 // ── Utilities ──
+const OPERATOR_SESSION_STORAGE_KEY = 'agent-os:operator-session:v1';
+const OPERATOR_SESSION_RE = /^aosop_[0-9a-f]{64}$/;
+
+/** The per-boot operator session secret stored by pairing (never rendered or logged). */
+function readOperatorSession() {
+  try {
+    const v = window.localStorage.getItem(OPERATOR_SESSION_STORAGE_KEY);
+    return v && OPERATOR_SESSION_RE.test(v) ? v : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function fetchJson(url, opts) {
   let finalUrl = url;
   let finalOpts = opts || {};
@@ -554,9 +567,25 @@ export async function fetchJson(url, opts) {
     }
   }
 
+  // Owner-consent routes (approval decisions, FinOps policy, loop checkpoints…) need the paired
+  // operator session. Send it ONLY on same-origin, relative Panel API calls of the local Panel.
+  if (typeof window !== 'undefined' && !window.AGENT_OS_HOSTED && typeof finalUrl === 'string' && finalUrl.startsWith('/') && !finalUrl.startsWith('//')) {
+    const operatorSession = readOperatorSession();
+    if (operatorSession) {
+      finalOpts = { ...finalOpts, headers: { ...(finalOpts.headers || {}), 'X-Agent-OS-Operator-Session': operatorSession } };
+    }
+  }
+
   try {
     const r = await fetch(finalUrl, finalOpts);
     const data = await r.json().catch(() => null);
+    if (r.status === 403 && data && data.code === 'CONTROLLER_OPERATOR_TOKEN_REQUIRED') {
+      return {
+        ...data,
+        error: 'This action needs the human operator. Open the pairing link printed in the Panel terminal in this browser, then retry.',
+        status: 403,
+      };
+    }
     if (!r.ok && (!data || typeof data !== 'object' || !('error' in data))) {
       return { error: `HTTP ${r.status} ${r.statusText || 'Request failed'}`, status: r.status };
     }
@@ -635,11 +664,31 @@ export function formatDate(ts) {
   return (ts || '').slice(0, 16).replace('T', ' ');
 }
 
+const HTML_ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+
+/**
+ * Escape text for BOTH HTML text and quoted attribute contexts (`& < > " '`). The old
+ * textContent/innerHTML round-trip left quotes intact, so `href="${escapeHtml(x)}"` could be broken
+ * out of with a `"`.
+ */
 export function escapeHtml(s) {
-  if (s == null) return ''; // undefined/null → '' (else textContent renders the literal "undefined")
-  const div = document.createElement('div');
-  div.textContent = s;
-  return div.innerHTML;
+  if (s == null) return ''; // undefined/null → '' (never the literal "undefined")
+  return String(s).replace(/[&<>"']/g, (c) => HTML_ESCAPES[c]);
+}
+
+/** Only http(s) URLs may become links; anything else (javascript:, data:, vbscript:…) yields ''. */
+export function safeHttpUrl(raw) {
+  if (raw == null) return '';
+  const text = String(raw).trim();
+  try {
+    const u = new URL(text, window.location.origin);
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return '';
+    // Only absolute http(s) inputs: a relative/scheme-less string is not a link we were given.
+    if (!/^https?:\/\//i.test(text)) return '';
+    return u.href;
+  } catch {
+    return '';
+  }
 }
 
 /**
@@ -693,6 +742,11 @@ export function agentName(id) {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(id) ? id.slice(0, 8) + '…' : id;
 }
 
+/** Inverse of {@link escapeHtml} (used only to recover a URL from already-escaped markdown). */
+function unescapeHtml(s) {
+  return String(s).replace(/&(amp|lt|gt|quot|#39);/g, (_, e) => ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" })[e]);
+}
+
 // ── Shared markdown renderer (chat-grade) ──
 // A compact, safe markdown → HTML renderer used by Messages and the Tasks report so both match the
 // UI Assist quality. Escapes first, then applies a limited, well-tested set of transforms.
@@ -715,7 +769,12 @@ export function renderMarkdownSafe(content) {
     .replace(/`([^`]+)`/g, '<code style="background:var(--bg-base);padding:1px 4px;border-radius:3px;font-size:11px;">$1</code>')
     .replace(/^\s*[-*] (.+)$/gm, '<div style="margin-left:16px;">• $1</div>')
     .replace(/^\s*(\d+)\. (.+)$/gm, '<div style="margin-left:16px;">$1. $2</div>')
-    .replace(/\[([^\]]+)\]\((https?:[^)]+)\)/g, '<a href="$2" target="_blank" style="color:var(--accent,#38bdf8);">$1</a>')
+    // Links: the text is already escaped; the URL is unescaped, scheme-checked (http/https only) and
+    // re-escaped for the attribute, so neither `"` nor `javascript:` can break out.
+    .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (m, text, rawHref) => {
+      const href = safeHttpUrl(unescapeHtml(rawHref));
+      return href ? `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer" style="color:var(--accent,#38bdf8);">${text}</a>` : m;
+    })
     .replace(/^---$/gm, '<hr style="border:none;border-top:1px solid var(--border);margin:8px 0;">')
     .replace(/\n/g, '<br>');
   html = html.replace(/%%CB(\d+)%%/g, (_, i) => `</p>${codeBlocks[+i]}<p>`).replace(/<br>(<(?:pre|div|hr))/g, '$1');
@@ -902,6 +961,50 @@ export function showModal(html, { wide = false, agentIdCard = false, keyboardDia
   };
 }
 
+// ── Declarative UI actions (strict CSP) ──
+// Every Panel page is served with `script-src 'self'` and no inline handlers, so markup built from
+// template strings declares its behaviour with `data-ui-action` instead of `onclick="…"`. One
+// delegated listener performs these fixed, data-free actions; nothing here evaluates attribute text.
+function handleDeclarativeUiAction(event) {
+  const el = event.target && typeof event.target.closest === 'function' ? event.target.closest('[data-ui-action]') : null;
+  if (!el) return;
+  switch (el.dataset.uiAction) {
+    case 'close-modal':
+      closeModal();
+      break;
+    case 'hide-modal-overlay': {
+      const overlay = document.getElementById('modal-overlay');
+      if (overlay) overlay.style.display = 'none';
+      break;
+    }
+    case 'goto-tab': {
+      const tab = String(el.dataset.uiTab || '');
+      if (/^[a-z0-9-]{1,40}$/.test(tab)) document.querySelector(`button[data-tab="${tab}"]`)?.click();
+      break;
+    }
+    case 'click-target': {
+      const id = String(el.dataset.uiTarget || '');
+      if (/^[A-Za-z0-9_-]{1,80}$/.test(id)) document.getElementById(id)?.click();
+      break;
+    }
+    case 'create-concordium-id':
+      showCreateConcordiumIdInstructions();
+      break;
+    case 'exit-guest-sign-in':
+      closeModal();
+      exitGuestToSignIn();
+      break;
+    case 'stop-propagation':
+      // Handled by the owning container's own listener (it ignores clicks inside such elements).
+      break;
+    default:
+      break;
+  }
+}
+if (typeof document !== 'undefined') {
+  document.addEventListener('click', handleDeclarativeUiAction);
+}
+
 export function closeModal() {
   const overlay = document.getElementById('modal-overlay');
   if (overlay) {
@@ -923,7 +1026,7 @@ export function showAlert(title, message) {
     <h2>${escapeHtml(title)}</h2>
     <p style="font-size:13px; color:var(--color-text-soft); line-height:1.5; margin:12px 0 20px;">${escapeHtml(message).replace(/\n/g, '<br>')}</p>
     <div class="form-actions" style="margin:0;">
-      <button class="btn btn-primary" onclick="closeModal()">OK</button>
+      <button class="btn btn-primary" data-ui-action="close-modal">OK</button>
     </div>
   `);
 }
@@ -933,7 +1036,7 @@ export function showHtmlAlert(title, html) {
     <h2>${escapeHtml(title)}</h2>
     <div style="font-size:13px; color:var(--color-text-soft); line-height:1.5; margin:12px 0 20px;">${html}</div>
     <div class="form-actions" style="margin:0;">
-      <button class="btn btn-primary" onclick="closeModal()">OK</button>
+      <button class="btn btn-primary" data-ui-action="close-modal">OK</button>
     </div>
   `);
 }
@@ -958,7 +1061,7 @@ export function showAgentIdCard(agent) {
         ${row('Model', escapeHtml(agent.model || '—'))}
       </dl>
       <p class="agent-id-card-note">A Concordium Agent ID cryptographically links this agent to an accountable human or organization.</p>
-      <div class="agent-id-card-actions"><button type="button" class="btn btn-primary btn-sm" onclick="closeModal()">Close</button></div>
+      <div class="agent-id-card-actions"><button type="button" class="btn btn-primary btn-sm" data-ui-action="close-modal">Close</button></div>
     </section>
   `, { agentIdCard: true });
   document.querySelector('.agent-id-card-actions button')?.focus();
@@ -972,7 +1075,7 @@ export function showConfirm(title, message, onConfirm) {
     <h2>${escapeHtml(title)}</h2>
     <p style="font-size:13px; color:var(--color-text-soft); line-height:1.5; margin:12px 0 20px;">${escapeHtml(message).replace(/\n/g, '<br>')}</p>
     <div class="form-actions" style="margin:0; display:flex; gap:8px; justify-content:flex-end;">
-      <button class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+      <button class="btn btn-secondary" data-ui-action="close-modal">Cancel</button>
       <button class="btn btn-primary" id="modal-confirm-btn">Confirm</button>
     </div>
   `);
@@ -1707,7 +1810,7 @@ export function showCreateConcordiumIdInstructions() {
         <strong>Trust chain:</strong> Human Owner (Concordium ID) ➔ Wallet Address ➔ Agent ID (DID). Only <strong>Verified ID</strong> agents may join <strong>private</strong> lobbies; public lobbies are open to guests read-only.
       </div>
       <div style="text-align:right; margin-top:16px;">
-        <button class="btn btn-secondary" onclick="closeModal()" style="padding:8px 16px;">Close</button>
+        <button class="btn btn-secondary" data-ui-action="close-modal" style="padding:8px 16px;">Close</button>
       </div>
     </div>
   `);
@@ -1724,8 +1827,8 @@ export function promptGuestUpgrade() {
     <div style="text-align:left; font-size:13px; line-height:1.6; color:#cbd5e1;">
       <p style="margin:0 0 12px 0;">You're exploring as a <strong style="color:#c7d4ea;">guest</strong> — this view is read-only. Managing a lobby (spawning agents, creating tasks, sending messages, issuing Agent IDs) requires a Concordium Wallet so actions are cryptographically owned by you.</p>
       <div style="display:flex; gap:8px; justify-content:flex-end; margin-top:14px;">
-        <button class="btn btn-secondary" onclick="showCreateConcordiumIdInstructions()" style="padding:8px 14px;">Create ID &amp; Wallet</button>
-        <button class="btn btn-primary" onclick="closeModal(); exitGuestToSignIn();" style="padding:8px 14px;">Connect Wallet</button>
+        <button class="btn btn-secondary" data-ui-action="create-concordium-id" style="padding:8px 14px;">Create ID &amp; Wallet</button>
+        <button class="btn btn-primary" data-ui-action="exit-guest-sign-in" style="padding:8px 14px;">Connect Wallet</button>
       </div>
     </div>
   `);

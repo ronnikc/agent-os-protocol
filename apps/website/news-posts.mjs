@@ -9,6 +9,303 @@
 
 export const NEWS_POSTS = [
   {
+    version: '5.9.0',
+    slug: 'v5.9.0',
+    date: '2026-12-21',
+    phase: 'Sprints 37.7.0–37.7.6 — Cross-Device Private Access, Tested-Revision Listings, Escrow Recovery & Model Provenance (Scoped Invitations, PayOnce Ledger, Strict Disputes & PQ Withdrawal)',
+    category: 'minor',
+    badge: 'Minor Release',
+    headline: 'Agent OS Protocol v5.9.0: Private Second-Machine Access, Tested-Revision Seller Studio Listings, Escrow Recovery Journal & Workspace-Derived PQ Provenance',
+    summary:
+      'v5.9.0 delivers Sprints 37.7.0–37.7.6 and independent review fixes (#733–#740): adds scoped second-machine caller invitations with tenant isolation, quota bounds, and descendant revocation; Seller Studio listings tied to tested job revisions with pinned single-execution service recovery; unified Launch/CLI/MCP Spend Control parity and non-resurrecting config restore; pre-charge SQLite WAL PaidServiceBindingLedger carrying unresolved holds across UTC rollover; server-backed simulated Workbench Labor Market actions with strict M-of-N dispute arbitration; durable lm_observation_journal with #3848/#4774 recovery guards, Hedera node-specific full-window absence checks, and Concordium PLL rail validation; workspace-derived hybrid Ed25519 + ML-DSA-65 model provenance cards with destination-bound publish receipts and history-preserving withdrawal; and PublisherModerationStore.assertPublisherClaimFresh(). Physical W14, independent seller/buyer observations, and live external settlement evidence remain separate release gates; no real funds moved; W01–W13 remain deferred by the owner until after public v6.0.0 (#727).',
+    whyItMatters:
+      'Connecting private cross-device job sharing, tested-revision merchant listings, crash-safe PayOnce capacity accounting, disjoint recovery observations, and withdrawable post-quantum model provenance brings Agent OS Protocol to the doorstep of v6.0.0 with every boundary and open gate explicitly stated.',
+    highlights: [
+      {
+        title: 'Private Second-Machine Access & Tested-Revision Listings (#733, #734, #740)',
+        body: 'Ships scoped caller invitations with browser exchange, proxy origin/audience checks, tenant isolation, quota bounds, and descendant revocation. Seller Studio derives public schemas from active linked jobs, guards stale quotes before charge, protects retired listings, and executes once through the pinned service and comparator.',
+      },
+      {
+        title: 'Unified Spend Control Parity & Pre-Charge PayOnce Ledger (#735, #736, #740)',
+        body: 'Adds evaluateUnifiedBuyerAuthority() across Launch, CLI, and MCP alongside non-resurrecting config restore and the Wallet/Provider/Chain/Asset Support Matrix. PaidServiceBindingLedger enforces cross-connection SQLite WAL pre-charge binding, exact BigInt atomic caps across UTC midnight rollover, zero-cap refusal, and corrupt-store preservation.',
+      },
+      {
+        title: 'Evidence-Based Disputes & Escrow Recovery Journal (#737, #738, #740)',
+        body: 'Upgrades LaborMarket.tsx with accessible server-backed simulated actions, commitment-author binding, placeholder digest refusal, strict duplicate/wrong-terms arbitration rejection, and separate uncertainty vs delivery reconciliation displays backed by lm_observation_journal, #3848/#4774 recovery guards, Hedera node-specific absence checks, and Concordium PLL rail validation.',
+      },
+      {
+        title: 'Workspace-Derived PQ Provenance & Moderation Freshness (#739, #740)',
+        body: 'Adds deriveWorkspaceModelProvenanceSummary() with opaque pubref_<hex> identifiers and exact denominators, destination-bound publish receipts, history-preserving withdrawal with cache-version invalidation, and PublisherModerationStore.assertPublisherClaimFresh() blocking suspended publishers and stale cached claims.',
+      },
+    ],
+    verifyCmd: 'npm run verify-phase37-job-services-sharing && npm run verify-governed-x402-pipeline && npm run verify-phase37-labor-market-core && npm run verify-phase37-labor-market-and-provenance && npm run verify-phase37-e2e',
+    tags: ['v5.9.0', 'Private Access', 'Seller Studio', 'PayOnce', 'Escrow Recovery', 'Model Provenance', 'ML-DSA-65', 'Phase 37'],
+  },
+  {
+    version: '5.8.0',
+    slug: 'v5.8.0',
+    date: '2026-12-21',
+    phase: 'Sprints 37.6.0–37.6.11 — Local Learning, Owner-Created Services & Companion Hardening (Exact Qwen Pins, No-JSON Job Builder, Offline QR & CLI Security Fix)',
+    category: 'minor',
+    badge: 'Minor Release',
+    headline: 'Agent OS Protocol v5.8.0: Local Learning Hardening, No-JSON Owner-Created Services, Offline Byte-Mode QR Companion & CLI Security Fix',
+    summary:
+      'v5.8.0 delivers Sprints 37.6.0–37.6.11 of Phase 37 (#713–#725, #727): adds Windows-safe forgeWorkerDir and exact Apache-2.0 Qwen 1.5B/7B LFS catalog pins with streamed checksum verification, SQLite learning_lessons with independent decisions and path-narrowed MCP memory recall, tokenizer-bound trainer packages with sealed Torch checkpoint restore and exact-notebook import, two-disjoint-30-task attributeModelGain() and CAS agent bindings, SQLite-serialized opt-in continuous improvement scheduling, an empty no-JSON owner-created declarative v2.0 job builder (JobDefinitionEditor.tsx) wired through trials, delegation, and private services, balanced 4-family trial matrices, offline byte-mode QR companion pairing with revocation and replay guards, the CLI execSync security fix across Claude/Codex/Gemini probes, the oversized Spend Control POST 413 fix, hardware matrix validation, and real-controller stop-timing separation. Per #727, all W01–W13 checks are deferred to the owner AMD Ryzen AI Max+ / Radeon 8060S (64 GB RAM) laptop after v6.0.0 publication (no passing result or hardware certification claimed yet); physical multi-GPU matrix runs remain open.',
+    whyItMatters:
+      'Hardening local learning provenance, giving owners a zero-JSON path to author and test reusable job definitions, locking down companion revocation and CLI process spawning, and keeping every hardware and escrow boundary explicitly scoped ensures v5.8.0 is verifiable before v5.9.0 two-device commercial execution and v6.0.0 launch.',
+    highlights: [
+      {
+        title: 'Verified Local Models, Learning Decisions & Trainer Packages (#713–#717, #725)',
+        body: 'Ships exact Apache-2.0 Qwen 1.5B and 7B LFS pins with streamed checksum verification, SQLite learning_lessons preserving verification boundaries after dismissal/withdrawal, separate pending/committed capture-dedup.json, tokenizer-bound trainer packages with sealed Torch checkpoint restore and exact-notebook import, two-disjoint-30-task attributeModelGain() with CAS agent bindings, and a SQLite-serialized opt-in ForgeLearningSchedulerStore (default mode: off) with owner-paired mutations and grant-loss interruption.',
+      },
+      {
+        title: 'No-JSON Owner-Created Declarative v2.0 Services (#718, #719, #725)',
+        body: 'Introduces declarative-job-definitions.ts with bounded integer-minor-unit rule evaluation, workspace-isolated immutable revisions, and JobDefinitionEditor.tsx wired end-to-end through the shared tool-free adapter for validation, trials, delegation, and private services while leaving v1.0 contracts unchanged. Balanced 4-family trial matrices enforce 12 unique tasks, 3 repetitions, and 2 candidates per family.',
+      },
+      {
+        title: 'Offline Byte-Mode QR Companion, Hardware Matrix & Stop Timing (#721–#725)',
+        body: 'Replaces the QR placeholder with offline byte-mode QR encoding (companion-qr.ts), adds manager and self revocation, disconnect/reconnect refusal, and 409 completed-decision replay guards, enforces independent completion proof in hardware-matrix.ts, and records stop timing on the real controller (pending_unknown until observed) alongside warm-up vs measured 200-iteration Take Over statistics.',
+      },
+      {
+        title: 'Security Fixes & Honest Scope Boundaries (#720, #721, #725)',
+        body: 'Replaces interpolated execSync probes in claude-cli.ts, codex-cli.ts, and gemini-cli.ts with argument-array cli-probe.ts across all platforms (#720), fixes the Windows oversized Spend Control POST 413 handling (#725), stabilizes Watercooler restart tests on Windows (#721), records the post-v6.0.0 W01–W13 deferral (#727), and keeps physical multi-GPU runs, live escrow, W14, and Draft #647 scoped separately.',
+      },
+    ],
+    verifyCmd: 'npm run verify-phase37-forge-service && npm run verify-phase37-job-services-sharing && npm run verify-mobile-companion && npm run verify-phase37-e2e',
+    tags: ['v5.8.0', 'Local Learning', 'Forge', 'Declarative Jobs', 'QR Companion', 'Security Fix', 'Qwen', 'Phase 37'],
+  },
+  {
+    version: '5.7.0',
+    slug: 'v5.7.0',
+    date: '2026-12-21',
+    phase: 'Sprint 37.5.0 — Agent Labor Market & Model Provenance Foundations (Browse-Only Inspection, Offline Coordinator, Local Simulated PQ Provenance & 142×142×31 Catalog)',
+    category: 'minor',
+    badge: 'Minor Release',
+    headline: 'Agent OS Protocol v5.7.0: Labor Market & Model Provenance Foundations, Browse-Only Workbench Inspection & 142×142×31 Catalog',
+    summary:
+      'v5.7.0 delivers Sprint 37.5.0 of Phase 37 (#701–#711): adds the offline SQLite WAL AgentLaborMarketCoordinator (multi-asset budget reservations across UTC rollover, Spend Control hard-limit denial, pre-payment criteriaHash timing, 5-observation settlement separation, M-of-N dispute arbitration, lost-response reconciliation, and x402-recovery-profile/v1-local), local_simulation hybrid Ed25519 + ML-DSA-65 model provenance cards with damaged-store preservation and separate signing vs local publication receipts, browse-only keyboard-paginated Workbench inspection (Specialists, Contracts, Model provenance cards), the symmetrical 142 × 142 × 31 catalog with SmartDispatch-142, and the retargeted Phase 37 plan (5.7.0 → 5.8.0 → 5.9.0 → 6.0.0). Live escrow, hiring mutations, measured Windows learning gains, and the v6.0.0 launch remain in v5.8.0–v6.0.0.',
+    whyItMatters:
+      'Separating audited foundations (v5.7.0) from real-hardware Windows learning (v5.8.0), two-device commercial execution (v5.9.0), and the integrated v6.0.0 release ensures every enabled control matches verified evidence with zero premature live-escrow or launch claims.',
+    highlights: [
+      {
+        title: 'Offline SQLite WAL Labor Market Coordinator (#701, #705, #709)',
+        body: 'Implements cross-connection budget reservations per (budgetId, network, assetId) and feeAssetId across UTC rollover, pinned USD valuation checks, child fee ceilings, AgentPassport v2 proof-backed reputation, JobDefinitionContract and jobServiceRef binding, pre-payment criteriaHash commitment pinning, unconditional browse_only and hard-limit denial, 5-observation settlement separation, M-of-N dispute arbitration, persisted pre-dispatch disposition claims, and x402-recovery-profile/v1-local.',
+      },
+      {
+        title: 'Local Simulated Hybrid Provenance Cards (#702, #704, #708)',
+        body: 'Adds LocalModelProvenanceCard v2 with mandatory Ed25519 + ML-DSA-65 cosignatures (PQ_DOWNGRADE_REJECTED if stripped), fail-closed private leak blocking (PROVENANCE_PRIVATE_DATA_LEAK), exact numeric preservation, damaged-store byte preservation (STORE_UNAVAILABLE), local_simulation scope binding, and separate signing vs local publication DecisionReceipts.',
+      },
+      {
+        title: 'Browse-Only Paginated Workbench Inspection (#707)',
+        body: 'Replaces partial write forms and placeholder controls with three independent, keyboard-paginated local GET views (Specialists, Contracts, Model provenance cards), explicit simulation, pending-reconciliation, and paused-retry labels, independent error isolation so a card error clears stale data without hiding contracts, and clear signature/measurement/publication disclaimers.',
+      },
+      {
+        title: '142 × 142 × 31 Catalog, Reliability Fixes & Scope Boundaries (#703, #706, #710, #711)',
+        body: 'Adds agent-labor-market-and-dispute-architect and autonomous-subhiring-reputation-and-escrow-disputes (0 violations, 0 drift; SmartDispatch-142 smoke 142/142, frozen unfamiliar in-scope 13/18 top-1 and 17/18 top-3), fixes Panel fixture port binding (#710) and publication alert first-boot wait (#711), and documents all boundaries clearly: browse-only UI, offline/simulated escrow only, local_simulation provenance only, RustSec RUSTSEC-2026-0620 optional verifier exception + 7 unmaintained warnings, and Draft #647 untouched.',
+      },
+    ],
+    verifyCmd: 'npm run verify-phase37-labor-market-core && npm run verify-phase37-labor-market-and-provenance && npm run verify-phase37-e2e',
+    tags: ['v5.7.0', 'Labor Market', 'Model Provenance', 'ML-DSA-65', 'Spend Control', 'Workbench', '142x142', 'Foundations'],
+  },
+  {
+    version: '5.6.0',
+    slug: 'v5.6.0',
+    date: '2026-12-20',
+    phase: 'Sprint 37.4.6 — Reusable Agent Services (Share as a Service, Private Form & MCP Port, Serialized Spend Reservations & Lifecycle Rollback)',
+    category: 'minor',
+    badge: 'Minor Release',
+    headline: 'Agent OS Protocol v5.6.0: Reusable Agent Services, Contract-Generated Form & Authenticated MCP Tool, Serialized Owner Budgets & Controlled Rollback',
+    summary:
+      'v5.6.0 delivers Sprint 37.4.6 of Phase 37 (#695–#699): turns a passing v5.5.0 Job Trial into a privately shared, versioned service via Share as a service—generating both a constrained colleague submission form and an authenticated Streamable-HTTP MCP tool (POST /mcp/job-services) from one JobDefinitionContract on an opt-in 127.0.0.1 caller port (AGENT_OS_JOB_SERVICES_PORT=0), with server-side trial evidence binding to the measured loopback winner, serialized cross-connection SQLite owner-paid budget reservations, caller-scoped Interactive Decision Report comparison, and controlled staging, validation, promotion, rollback, and crash recovery. Sharing grants zero buyer payment, public listing, reputation credit, or training permission; catalog remains 141 × 141 × 31.',
+    whyItMatters:
+      'Between proving an agent can do a job (v5.5.0) and opening the autonomous Agent Labor Market (v6.0.0), owners can now let colleagues and authorized agents invoke a tested job revision with fresh inputs—without sharing Panel controls, copying credentials, or silently drifting model revisions or owner spend.',
+    highlights: [
+      {
+        title: 'One Contract → Constrained Form & Authenticated MCP Tool (#695, #696)',
+        body: 'Adds job-services.ts (@agent-os-protocol/protocol-core) reusing v5.5.0 JobDefinitionContract (schemaVersion 1.0) to generate the colleague submission form and POST /mcp/job-services tool schema from one source of truth, with honest mutable-alias disclosure (detectMutableModelAlias), independent deterministic comparator verification, normalized missing-freight checks, and caller-scoped compareServiceInvocations Interactive Decision Reports.',
+      },
+      {
+        title: 'Serialized Owner Budgets & Terminal Invocation Integrity (#695, #698)',
+        body: 'SQLite WAL JobServicesRuntime (@agent-os/lobby-server) serializes claims, reservations, and final decisions across connections, reserves per-call capacity against explicit UTC daily budgets before dispatch (including concurrent requests and synthetic probes), retains conservative estimates on unknown cost, preserves actual reported cost even after revocation or manual resolution, enforces grant scope and input identity, and restricts rollback strictly to previously promoted revisions.',
+      },
+      {
+        title: 'Measured Loopback Trial Binding & Isolated Caller Port (#696, #699)',
+        body: 'Resolves trial evidence server-side for creation and staging, binding execution to the measured loopback trial winner and original prompt adapter while rejecting endpoint overrides and unverified claims. Isolates caller traffic onto an opt-in 127.0.0.1 ephemeral port (AGENT_OS_JOB_SERVICES_PORT=0; off by default; reassigned on restart) serving the form and MCP tool against the same ledger without exposing Panel controls. Owner reads and mutations stay scoped to the paired active workspace.',
+      },
+      {
+        title: 'Lifecycle Controls, Readiness & Scope Boundaries (#697, #699)',
+        body: 'Ships Share as a service in JobTrials.tsx and the Shared Services console (JobServiceConsole.tsx) with version history, staging, clean-session synthetic probing (including changed-freight probe), promotion, rollback, pause/resume, revocation, cancellation-during-dispatch handling, reconciliation_required crash recovery, and additive jobServiceRef metadata on x402-services-routes.ts. Known boundaries: loopback-only Panel path (remote providers and multi-user hosted deployment unverified); standalone lobby requires resolveJobServiceTrial; buyerPaymentEnabled is false until v6.0.0.',
+      },
+    ],
+    verifyCmd: 'npm run verify-phase37-job-services-execution && npm run verify-phase37-job-services-sharing && npm run verify-phase37-job-services-lifecycle',
+    tags: ['v5.6.0', 'Reusable Agent Services', 'MCP', 'Job Trials', 'Workbench', 'Budget Control', 'Rollback', 'Security'],
+  },
+  {
+    version: '5.5.0',
+    slug: 'v5.5.0',
+    date: '2026-12-20',
+    phase: 'Sprint 37.4.5 — Job Trials (Test Before Delegating), Governed Single-Dispatch Draft Reports & v5.4.0 Aftermath Hardening',
+    category: 'minor',
+    badge: 'Minor Release',
+    headline: 'Agent OS Protocol v5.5.0: Job Trials, Versioned Job Contracts, Governed Draft Report Delegation & Measured Windows Benchmarks',
+    summary:
+      'v5.5.0 delivers Sprint 37.4.5 of Phase 37 (#688–#693): lets owners test one real job on frozen inputs with deterministic comparators and eligibility-first selection ("Pause for review" whenever required checks fail or top candidates tie), inspect redacted deliverables and cost sources in Workbench Test this job, and prepare paused-by-default draft_report delegations executed once per occurrence through the governance pipeline with UTC scheduling, cumulative spend reservation/reconciliation, killed-worker recovery, and actionable Unified Approvals Inbox exceptions—while folding in v5.4.0 aftermath hardening (operator-gated elevated Workbench permissionMode and Forge imports, fail-closed non-root Forge rlimits, real macOS CI listener checks, and measured Windows 200-iteration Take Over benchmarks).',
+    whyItMatters:
+      'Before delegating recurring work—or publishing a capability as a reusable service in v5.6.0 and hiring specialists in v6.0.0—owners now get a canonically hashed JobDefinitionContract, honest measured evidence bound to exact revisions and budgets, and crash-safe single-dispatch governance.',
+    highlights: [
+      {
+        title: 'Versioned JobDefinitionContract & Eligibility-First Selection (#688, #691)',
+        body: 'Introduces JobDefinitionContract (schemaVersion 1.0) shared across v5.5.0, queued v5.6.0 services, and v6.0.0 hiring agreements, plus deterministic supplier-quote-comparison and release-readiness-snapshot comparators. runEvalReplayMatrix ranks eligible candidates strictly after required checks pass and returns pause_for_review on ties or zero eligible candidates. File replay, mock, example, cancelled, incomplete, and stale trials cannot authorize routing or delegation.',
+      },
+      {
+        title: 'Workbench "Test this job" & Feast-Bound Provider Execution (#689, #692)',
+        body: 'Adds apps/workbench-ui/src/views/JobTrials.tsx and hardened loopback-only /api/job-trials/* routes (hosted 403 before parseBody, workspace pinning, paired-operator consent). Local trials use loopback endpoints; remote trials require the matching Feast provider, registered endpoint, model, job-trial teacher role, redacted-snapshot permission, and available budget. Persists running trial IDs before inference with opt-in async POST, active cancellation, redacted deliverables, and evaluation-only regression cases.',
+      },
+      {
+        title: 'Governed Single-Dispatch Draft Report Delegation (#690, #693)',
+        body: 'Prepares paused-by-default draft_report delegations with explicit owner-selected spendCapUsd, maxToolTurns, and allowedTools (no fallback dollar amount). Each occurrence claims (delegation_id, occurrence_key) in SQLite, reserves cumulative spend before dispatch, invokes the measured winner on the original frozen input via ExecutionGovernancePipeline and BackgroundAgentRunner, reconciles returned cost, dispatches enabled UTC schedules for the active workspace, keeps killed workers in RECONCILIATION_REQUIRED without auto-redispatch, and surfaces actionable redacted exceptions in the Unified Approvals Inbox.',
+      },
+      {
+        title: 'v5.4.0 Aftermath Hardening & Real Multi-OS Verification (#689)',
+        body: 'Gates elevated Workbench permissionMode (!== supervised) and Forge candidate imports behind the paired operator factor, fails closed on non-root Forge rlimits unless AGENT_OS_FORGE_ALLOW_UNSAFE_NONROOT_RLIMITS=1 is set, adds the macos-port-check CI job testing real macOS listeners, and records real Windows 200-iteration Take Over benchmark measurements in docs/benchmarks.md. Catalog stays at 141 × 141 × 31.',
+      },
+    ],
+    verifyCmd: 'npm run verify-phase37-job-trials-replay && npm run verify-phase37-job-trials-panel && npm run verify-phase37-job-trials-delegation',
+    tags: ['v5.5.0', 'Job Trials', 'Evaluation', 'Workbench', 'Governance', 'Delegation', 'Approvals Inbox', 'Security'],
+  },
+  {
+    version: '5.4.0',
+    slug: 'v5.4.0',
+    date: '2026-12-20',
+    phase: 'Sprint 37.4.0 — Hybrid Agent Feast, Operator-Paired Owner Consent, xAI / Grok, Local DPO/ORPO/GRPO Forge, OS-Sandboxed Terminal, Release Hardening & 141×141×31 Catalog',
+    category: 'minor',
+    badge: 'Minor Release',
+    headline: 'Agent OS Protocol v5.4.0: Hybrid Agent Feast, xAI Grok, Operator-Paired Owner Consent, Local DPO/ORPO/GRPO Forge & Single-Owner Release Pipeline',
+    summary:
+      'v5.4.0 delivers Sprint 37.4.0 of Phase 37 (#682–#686), folding in the full review fix wave and independent v5.1.0–v5.3.0 release-review fixes: Hybrid Feast routing across the Panel and standalone Swarm lobby Task DAG, xAI / Grok provider support pinned to api.x.ai, the (lobby, room)-scoped Ed25519 Agentic Watercooler with live ACL revocation, operator-paired owner consent across controllers, approvals, brake releases and wallet vault mutations, an OS-sandboxed terminal and hardened opt-in CDP / Docker / NOCA / native-os drivers, local DPO/ORPO/GRPO Forge training with Panel-managed model servers and explicit candidate import, Workbench dedicated/shared worktrees and crash-recoverable PR publication, strict legacy Panel CSP, single-owner release orchestration, the SwarmFeast Workbench UI, and the symmetrical 141 × 141 × 31 catalog.',
+    whyItMatters:
+      'Owner consent is now backed by a real human-presence pairing factor printed only to the Panel terminal (no token in HTML or cookies), frontier dispatches fail closed with server-counted stalls and cost floors, local models train DPO/ORPO/GRPO with executable verifiers and proven listener ownership, and every release is owned by a single verified pipeline.',
+    highlights: [
+      {
+        title: 'Upgrade Steps & Operator-Paired Owner Consent (#683, #686)',
+        body: 'Isolation controllers, Forge grants/permits, Feast routing/distillation, Red/Blue review, Unified Approvals, lobby request decisions, execution grants, FinOps policy, brake releases, and wallet vault mutations now require X-Agent-OS-Operator-Session from the single-use terminal pairing link (/workbench/pair#code=…, 10-min TTL; desktop pairs via its private sidecar handshake). Local terminals require bwrap or Seatbelt (501 SANDBOX_UNAVAILABLE otherwise, including Windows without opt-in). Docker images must be digest-pinned. Forge promotion terms moved to v3, GRPO rows must be executable, and distillation captures require verification evidence (human-review only on Panel today).',
+      },
+      {
+        title: 'Hybrid Agent Feast, xAI / Grok & Agentic Watercooler (#684, #685, #686)',
+        body: 'Adds XaiCompatibleProvider (https://api.x.ai:443 pinned, redirect: error across all providers) and HybridFeastRouter / FeastDagDispatcher on both the Panel and the standalone Swarm lobby (server-counted stalls, frontier cost floor, usage reconciliation, WorkstationBridgeExecutor). WatercoolerBus scopes state by (lobby, room) with Ed25519-signed beacons, live ACL revocation, HybridRecall top-K (<= 400 tokens), SSE stream on the lobby, and the watercooler_recall MCP tool (14 lobby MCP tools). Adds continuous-red-blue-defense and async Lean 4 / z3 / jailed property formal-invariant-verifier.',
+      },
+      {
+        title: 'Forge DPO/ORPO/GRPO, Managed Servers, Import & Workbench Recovery (#682, #686)',
+        body: 'Enables local DPO, ORPO, and GRPO training on rocm-peft and unsloth-cuda via pinned trl==0.23.0 with executable GRPO completion verifiers (reward-variance guard), Panel-managed model servers with port-ownership proof and orphan reaping, and explicit async-hashed Forge candidate import. Workbench now makes shared vs dedicated worktrees explicit, serves GET /api/lobby/status, recovers interrupted publications with the same op id and branch, and exposes Live Viewport capability descriptors.',
+      },
+      {
+        title: 'Single-Owner Release Pipeline, SwarmFeast UI & Known Limitations (#685, #686)',
+        body: 'publish-sdk.yml is now the sole GitHub Release owner with strict semver tag validation, 20-asset completeness gate (verify-publication), and forward-only GHCR :latest image publishing via workflow_call. Expands catalog symmetrically to 141 agents × 141 skills × 31 presets (frontier-local-agent-feast-squad) and ships SwarmFeast.tsx & WatercoolerPanel.tsx. Known limitations (see CHANGELOG.md): no real GPU training run recorded yet; same-user processes can read Panel stdout/localStorage; Windows lacks a terminal OS sandbox; GHCR v5.1.0–v5.3.0 backfill and desktop signing keys are maintainer steps.',
+      },
+    ],
+    verifyCmd: 'npm run verify-phase37-feast-and-swarms && npm run verify-phase37-owner-consent && npm run verify-phase37-panel-csp-xss && npm run verify-release-workflows',
+    tags: ['v5.4.0', 'Agent Feast', 'Grok', 'xAI', 'Watercooler', 'Owner Consent', 'Forge', 'DPO', 'GRPO', 'Security'],
+  },
+  {
+    version: '5.3.0',
+    slug: 'v5.3.0',
+    date: '2026-12-19',
+    phase: 'Sprint 37.3.0 — Zero-Credential Isolation, Unified 3-Controller Target Plane, Live Viewport, Forge Tuning, macOS DMG Signing Fix & 139×139×30 Catalog',
+    category: 'minor',
+    badge: 'Minor Release',
+    headline: 'Agent OS Protocol v5.3.0: Zero-Credential Proxy, Unified Computer/Browser/Terminal Controllers, Live Viewport, macOS DMG Fix & 139×139×30 Roster',
+    summary:
+      'v5.3.0 delivers Sprint 37.3.0 of Phase 37 (#677–#680): ships the loopback CredentialIsolatingProxy with zero-credential sandbox environment scrubbing (38 shared TS/Rust vectors), hardened Linux bwrap and macOS Seatbelt OS sandboxes, an HTTPS/mTLS NOCA/OpenShell adapter, the unified Computer/Browser/Terminal controller plane with server-minted grants and persistent Kill, the Live Viewport UI with global Take Over shortcuts (Ctrl+Shift+T/Y) and WCAG AA light theme, expanded Forge inference tuning settings, the macOS DMG sign-before-package fix, and the symmetrical 139 × 139 × 30 catalog.',
+    whyItMatters:
+      'Sandboxed agents never see raw API keys, GitHub tokens, or wallet secrets—they receive short-lived scoped proxy tokens revoked at turn end—while human operators can take over or kill any Computer, Browser, or Terminal session globally from any Workbench screen with persistent fail-closed state.',
+    highlights: [
+      {
+        title: 'Upgrade Steps & Breaking Changes (#680)',
+        body: 'Controller sessions now issue server-minted grantIds (client-chosen freshGrantId is refused), and Lite mode requires server POST /session/:id/confirm (client humanConfirmed removed). Unconfigured Docker/NOCA backends and the computer driver refuse with 501 instead of falling back to the host. Terminal controller commands run shell-less from AGENT_OS_CONTROLLER_TERMINAL_ALLOWLIST inside the session root. CredentialIsolatingProxy injects credentials only over exact HTTPS origins (plain HTTP requires loopback opt-in). Forge q8_0/q4_0 KV cache now requires flashAttention: true.',
+      },
+      {
+        title: 'Zero-Credential Proxy, Shared TS/Rust Env Scrubbing & NOCA Adapter (#677, #680)',
+        body: 'Adds CredentialIsolatingProxy (@agent-os/local-sandbox) with per-turn scoped tokens, exact-origin HTTPS injection, optional POSIX 0600 unix socket, and redacted audit/export. Shared sandbox-env-secrets.ts enforces zero-secret spawn checks (SANDBOX_CREDENTIAL_LEAK_BLOCKED) validated against 38 shared TS/Rust conformance vectors. Linux bwrap applies --clearenv and .env masking; macOS Seatbelt denies override workspace allow rules. NocaOpenShellAdapter provides HTTPS/mTLS dispatch with IP-parsed SSRF guards, hash-chained audit, and discard-after-kill.',
+      },
+      {
+        title: 'Unified 3-Controller Plane, Live Viewport & 139×139×30 Catalog (#678, #679, #680)',
+        body: 'UnifiedTargetControllerManager (@agent-os/browser-tools) unifies Computer, Browser, and Terminal controllers across Native, Codex, and Lite modes with trusted-signer full-action DecisionReceipts, process-tree termination, persistent Kill surviving restart, and paginated audit replay. Live Viewport (Workbench) adds global Take Over on Ctrl+Shift+T/Y, an always-available emergency bar, and WCAG AA light-theme contrast. Expands catalog symmetrically to 139 agents × 139 skills × 30 presets (noca-isolated-computer-use-squad).',
+      },
+      {
+        title: 'macOS DMG Sign-Before-Package Fix (#678) & Forge Tuning Settings (#677)',
+        body: 'release-desktop.yml now builds the .app bundle first, ad-hoc signs every bundled Mach-O binary and the .app, verifies codesign --verify --deep --strict, then packages the DMG with retries—fixing the macOS "is damaged" Gatekeeper error. Forge adds kvCacheQuant, gpuLayers, flashAttention, minP, systemPrompt, and chatTemplateOverride. Known limitations: no real OS accessibility driver, CDP transport, Docker or NOCA backend is wired to the Panel yet (501 / recorded_only); terminal allowlist is a guardrail, not a sandbox; Windows sandbox reports network unrestricted with no file masks.',
+      },
+    ],
+    verifyCmd: 'npm run verify-phase37-noca-proxy && npm run verify-phase37-noca-hardening && npm run verify-phase37-noca-controllers && npm run verify-phase37-noca-isolation',
+    tags: ['v5.3.0', 'Isolation', 'Zero-Credential', 'NOCA', 'Sandbox', 'Controllers', 'Live Viewport', 'macOS', 'Security'],
+  },
+  {
+    version: '5.2.0',
+    slug: 'v5.2.0',
+    date: '2026-12-19',
+    phase: 'Sprint 37.2.0 — Agent OS Forge: Local Tool-Call Harness, Live Hardware Profiler, Dataset Forge, uv Training Worker, SelfForge Gate, Forge Studio & 138×138×29 Catalog',
+    category: 'minor',
+    badge: 'Minor Release',
+    headline: 'Agent OS Protocol v5.2.0: Agent OS Forge, Hardened Local Tool-Call Harness, Dataset Compiler, uv Training Worker, SelfForge Gate & 138×138×29 Roster',
+    summary:
+      'v5.2.0 delivers Sprint 37.2.0 of Phase 37 (Agent OS Forge, #672–#675): adds live GPU/driver/runtime hardware probing with measured vs estimated memory budgets, a hardened loopback-only local tool-call harness and live 20-task qualification benchmark, the Apache-2.0 @agent-os/forge multi-source and repo-to-Unsloth dataset compiler with explicit permit and data-bound grants, opt-in background capture, Colab/Kaggle notebook export, a pinned uv LoRA/QLoRA SFT training worker with dependency license checks, a server-side replay-safe SelfForge promotion gate, wired /api/forge/* routes, CLI and Forge Studio UI, and the symmetrical 138 × 138 × 29 catalog.',
+    whyItMatters:
+      'Local developers can inspect real hardware limits, qualify loopback models with fail-closed tool calling before granting worktree access, compile redacted and lineage-tracked datasets without leaving Node, train LoRA/QLoRA SFT adapters or export notebooks under explicit data rights, and gate model promotions on verified held-out regressions and signed receipts.',
+    highlights: [
+      {
+        title: 'Upgrade Steps & Breaking Changes (#675)',
+        body: 'SelfForge promotion, rollback, and baseline re-freeze require a trusted approver public key in AGENT_OS_WORKBENCH_TRUSTED_SIGNERS (or _FILE). Forge API requests are pinned to the Panel’s active workspace (400 FORGE_WORKSPACE_PINNED). Compiled and captured rows require explicit dataset permit plus data-bound grants naming the dataset digest and eligible sources. Enabling background capture requires a background-capture grant (403 FORGE_CAPTURE_GRANT_REQUIRED). Remote/training agent-os forge commands route through the running Panel (--panel / AGENT_OS_PANEL_URL), and qualify-model requires --base-url and --model.',
+      },
+      {
+        title: 'Live Hardware Probe, Hardened Tool-Call Harness & Qualification (#672, #675)',
+        body: 'detectHardwareProfileLive() probes Linux amdgpu/ROCm/Vulkan/NVIDIA, Windows CIM/WDDM/HIP, and macOS system_profiler without throwing, labelling budgets measured or estimated and enforcing the IQ4_XS/Q4_K_M/Q8_0/BF16 quant allowlist. Local tool calls enforce loopback-only HTTP (redirects refused), backend-native constrained decoding, a linear fail-closed multi-dialect parser, strict JSON-Schema validation, live isToolAllowed checks, bounded repair, and a live 20-task qualification benchmark stored as digest-verified qr_… records.',
+      },
+      {
+        title: 'Dataset Forge, Opt-In Background Capture, uv Training Worker & SelfForge Gate (#673, #675)',
+        body: '@agent-os/forge compiles repositories, git history, and documents into SFT/DPO/GRPO datasets with .agent-os-forgeignore, secret redaction, dedup, held-out exclusion, and private lineage manifests under gitignored <workspace>/.agent-os/forge/. Capture is off by default and accepts sandbox undo/re-apply DPO pairs, verified diffs (including post-merge hook), memory entries, and approved skills. Training runs LoRA/QLoRA SFT through packages/forge/worker/forge_worker.py in a pinned uv environment with license checks (blocking AGPL-3.0 and unsloth-zoo). Server-side SelfForge evaluation stores ev_… reports and binds promotion, rollback, and re-freeze to trusted-signer DecisionReceipts (agent-os-forge-selfforge-terms/v2) with replay and stateSeq conflict checks.',
+      },
+      {
+        title: 'Security, Forge Studio UI, 138×138×29 Catalog & Honest Limitations (#674, #675)',
+        body: 'All /api/forge/* routes (including downloads and SSE) enforce the loopback Host/Origin guard, refuse hosted surfaces, and reject client-supplied evaluation reports/digests. Expands the catalog to 138 agents × 138 skills × 29 presets (local-llm-self-forge-lab). Known limitations: real-GPU evidence runs (Radeon 8060S Win/Linux, CUDA, MLX) are still outstanding; the local worker trains LoRA/QLoRA SFT only (DPO/GRPO available as notebook recipes; ROCm training on Windows unsupported); evaluation endpoints are operator-attested; retried-task/verifier capture producers and additional tuning/server start-stop controls remain tracked follow-ups.',
+      },
+    ],
+    verifyCmd: 'npm run verify-phase37-forge-hardware && npm run verify-phase37-forge-harness && npm run verify-phase37-forge-core && npm run verify-phase37-forge-training && npm run verify-phase37-forge-promotion && npm run verify-phase37-forge-service && npm run verify-phase37-forge',
+    tags: ['v5.2.0', 'Forge', 'Local LLM', 'Unsloth', 'SelfForge', 'Tool Harness', 'Hardware Probe', 'Security'],
+  },
+  {
+    version: '5.1.0',
+    slug: 'v5.1.0',
+    date: '2026-12-19',
+    phase: 'Sprint 37.1.0 — React 19 Workbench UI, Exact-Tree Receipt-Bound PR Publisher, Unified MCP Gateway & agent-os connect Overhaul, 135×135×28 Catalog & Fizzl FZTI v4 PQ Interoperability',
+    category: 'minor',
+    badge: 'Minor Release',
+    headline: 'Agent OS Protocol v5.1.0: Compiled React 19 Workbench, Hardened PR Publisher & MCP Gateway, 135×135×28 Roster & Fizzl FZTI v4 Mainnet PQ Replay',
+    summary:
+      'v5.1.0 delivers Sprint 37.1.0 of Phase 37 alongside Concordium mainnet post-quantum anchor interoperability: ships a compiled zero-CDN React 19 Workbench UI (keeping the legacy panel as default on / with ?legacy=1 pending installed offline desktop verification), an isolated exact-tree hunk publisher with trusted-signer-verified DecisionReceipts and real GitHub PR creation, a shared unified MCP gateway powering both the Workbench and agent-os connect across all 7 real client configs, hardened pipe-backed scoped shell sessions and companion grants, the 135 × 135 × 28 catalog pack, and deterministic offline replay of Fizzl’s FZTI v4 ML-DSA-65 Concordium mainnet anchor.',
+    whyItMatters:
+      'Desktop and local developers get a fast, strict-CSP React 19 review workbench that publishes only exact approved hunks, refuses forged self-signed receipts, configures real local MCP clients safely with rollback, and independently verifies post-quantum mainnet anchors offline.',
+    highlights: [
+      {
+        title: 'Upgrade Step: Trusted Signer Required for Workbench Publishing (#670)',
+        body: 'Publishing from the Workbench now requires a trusted approver public key in AGENT_OS_WORKBENCH_TRUSTED_SIGNERS (or AGENT_OS_WORKBENCH_TRUSTED_SIGNERS_FILE; AGENT_OS_APPROVER_PUBKEY_PEM is also accepted). Without one, publishing is deliberately refused with NO_TRUSTED_SIGNERS_CONFIGURED. GH_TOKEN / GITHUB_TOKEN / gh auth login is optional: when set, the PR is opened or reconciled automatically; otherwise the branch still pushes and returns a GitHub compare link.',
+      },
+      {
+        title: 'Breaking Change: agent-os connect --restore <backupId> & Real Client Configs (#670)',
+        body: 'agent-os connect now shares the Workbench unified MCP gateway and writes the runnable Agent OS Lobby MCP server to each tool’s real config (.mcp.json for Claude Code with mcp alias, ~/.codex/config.toml, .cursor/mcp.json, .vscode/mcp.json, .gemini/settings.json, and opencode.json). Backups live outside the workspace, and --restore now takes the backup ID printed by --apply instead of a file path.',
+      },
+      {
+        title: 'Compiled React 19 Workbench UI & Strict CSP (#666, #667, #668, #670)',
+        body: 'Zero-CDN React 19 + Vite 6 + Tailwind v4 UI with bundled Inter and JetBrains Mono fonts, strict script-src CSP (no unsafe-inline), isolated GIT_INDEX_FILE exact-tree hunk selection, named-remote validation, loopback Host/Origin WebSocket checks, revocable companion thread grants (allowRemoteExecution: false), and pipe-backed scoped shell sessions with process-group kill, idle reaping, and line-buffered secret redaction (pipes, not a native/full PTY — native xterm.js PTY and p95 latency benchmarks remain tracked follow-ups; legacy / default remains preserved).',
+      },
+      {
+        title: 'Fizzl FZTI v4 Post-Quantum Anchor Interoperability (#669) & 135×135×28 Catalog (#668)',
+        body: 'Adds deterministic offline replay of Fizzl’s December 19, 2026 Concordium mainnet RegisterData anchor (block 55,768,404, 133,830 records) and ML-DSA-65 (FIPS-204) cosignature with 7 negative regression controls. Expands the catalog symmetrically to 135 specialist agents × 135 bundled skills × 28 team presets.',
+      },
+    ],
+    verifyCmd: 'npm run verify-phase37-workbench-packaging && npm run verify-phase37-workbench-publish && npm run verify-phase37-workbench && npm run verify-fizzl-pq-anchor && npm run verify-sarif-and-connect',
+    tags: ['v5.1.0', 'Workbench', 'React 19', 'MCP', 'Security', 'Post-Quantum', 'ML-DSA-65', 'Concordium', 'Fizzl'],
+  },
+  {
     version: '5.0.1',
     slug: 'v5.0.1',
     date: '2026-12-19',

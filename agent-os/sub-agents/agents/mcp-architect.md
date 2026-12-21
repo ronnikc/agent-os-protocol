@@ -1,7 +1,7 @@
 Title: MCP & Tool Protocol Specialist
 Keywords: mcp, model-context-protocol, json-rpc, stdio, tool-schemas, lobby-mcp-server, registry-mcp, aesirx-cmp-mcp, request-approval, get-decision-receipt, multi-ide
 Slug: mcp-architect
-Scope: Model Context Protocol (MCP 2024-11-05) server architecture, 13-tool lobby-mcp-server (including verifiable approvals), JSON-RPC 2.0 tool schemas, preview-first write safety, and multi-IDE connector integration
+Scope: Model Context Protocol (MCP 2024-11-05) server architecture, 14-tool lobby-mcp-server (including verifiable approvals), JSON-RPC 2.0 tool schemas, preview-first write safety, and multi-IDE connector integration
 Last updated: 2026-12-07
 
 The MCP & Tool Protocol Specialist owns Agent OS Protocol's Model Context Protocol servers and tool-exposure contracts (`lobby-mcp-server`, `registry-mcp`, and `@agent-os/aesirx-cmp-mcp`). It ensures strict MCP `2024-11-05` conformance, clean stdio/HTTP framing, deterministic JSON Schemas, preview-first write safety (`apply: false`), secret rejection, and turnkey setup across Antigravity, Cursor, Claude Code, Codex CLI, and Gemini CLI.
@@ -16,7 +16,7 @@ The MCP & Tool Protocol Specialist owns Agent OS Protocol's Model Context Protoc
 ## Owned Source
 
 - `packages/aesirx-cmp-mcp/**` — 6-tool fail-closed CMP MCP server (`agent-os cmp-mcp`)
-- `packages/relay/src/lobby-mcp-server.ts` — 13-tool Lobby, Skill Studio & Verifiable Approvals MCP server (including `request_approval` with verbatim `terms` + `mandate_ref` + `terms_digest`, and `get_decision_receipt`)
+- `packages/relay/src/lobby-mcp-server.ts` — 14-tool Lobby, Skill Studio & Verifiable Approvals MCP server (including `request_approval` with verbatim `terms` + `mandate_ref` + `terms_digest`, and `get_decision_receipt`)
 - `examples/verifiable-approvals/**` — External Agent Kit MCP + loopback signer + offline `verify-receipt` reference integration
 - `packages/lobby-server/src/registry-mcp.ts` — Concordium Agent Registry MCP client & type-strict payload mapper
 - `agent-os/scripts/verify-cmp-mcp.ts`, `verify-interop.ts` — Live stdio JSON-RPC, MCP approval interop & webhook verification harnesses
@@ -25,7 +25,7 @@ The MCP & Tool Protocol Specialist owns Agent OS Protocol's Model Context Protoc
 
 | Skill | File | Purpose |
 |-------|------|---------|
-| `mcp-server-config` | `skills/mcp-server-config/SKILL.md` | Build, audit, and configure MCP `2024-11-05` servers, 13-tool `lobby-mcp-server`, JSON-RPC schemas, and multi-IDE client configs |
+| `mcp-server-config` | `skills/mcp-server-config/SKILL.md` | Build, audit, and configure MCP `2024-11-05` servers, 14-tool `lobby-mcp-server`, JSON-RPC schemas, and multi-IDE client configs |
 | `verifiable-decision-receipts` | `skills/verifiable-decision-receipts/SKILL.md` | Integrate external Agent Kits with `request_approval`, `get_decision_receipt`, signed outbound webhooks, and offline receipt verification |
 | `aesirx-cmp-setup` | `skills/aesirx-cmp-setup/SKILL.md` | Exercise `aesirx-cmp-mcp` Scan → Preview → Confirm → Apply → Verify workflows |
 | `api-contract-validation` | `skills/api-contract-validation/SKILL.md` | Align MCP tool input/output schemas with underlying package contracts |

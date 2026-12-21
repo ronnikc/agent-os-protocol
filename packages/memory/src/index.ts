@@ -24,7 +24,10 @@ export {
 } from './sqlite-memory-store.js';
 
 export {
+  rankByHybridRelevance,
   recallForTask,
+  type HybridRankCandidate,
+  type HybridRankedItem,
   type HybridRecallRequest,
   type HybridRecallResult,
   type ScoredMemory,
@@ -40,10 +43,15 @@ export {
 } from './outcome-telemetry.js';
 
 export {
+  LESSON_QUARANTINED_CODE,
   SelfLearningEngine,
   listBundledAgentSlugs,
   resolveOwnersForPath,
   type LearningEventInput,
+  type LessonDecisionAction,
+  type LessonProposalInput,
+  type LessonRecord,
+  type LessonStatus,
   type ProposalStatus,
   type SkillPatchProposal,
   type StoredEvalCase,

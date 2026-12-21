@@ -6,7 +6,7 @@
  * Sprint 9.3.0 Verification — External Agent Kit Interop (AO-9D).
  *
  * Verifies:
- *   1. LobbyMcpServer exposes `request_approval` and `get_decision_receipt` (13 tools total)
+ *   1. LobbyMcpServer exposes `request_approval`, `get_decision_receipt` and `watercooler_recall` (14 tools total)
  *      with secret redaction and canonical `terms_digest` generation
  *   2. OutboundWebhookDispatcher enforces SSRF guardrails, HMAC-SHA256 + Ed25519 signatures,
  *      transient-500 retries, and live `request.decided` delivery from `startLobbyServer`
@@ -63,9 +63,10 @@ async function getFreePort(): Promise<number> {
 async function main(): Promise<void> {
   console.log('verify-interop — Sprint 9.3.0 External Agent Kit Interop\n');
 
-  await check('LobbyMcpServer exposes 13 tools including request_approval and get_decision_receipt', async () => {
+  await check('LobbyMcpServer exposes 14 tools including request_approval, get_decision_receipt and watercooler_recall', async () => {
     const names = LOBBY_MCP_TOOLS.map((t) => t.name);
-    assert.equal(LOBBY_MCP_TOOLS.length, 13);
+    assert.equal(LOBBY_MCP_TOOLS.length, 14);
+    assert.ok(names.includes('watercooler_recall'));
     assert.ok(names.includes('request_approval'));
     assert.ok(names.includes('get_decision_receipt'));
 

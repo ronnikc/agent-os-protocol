@@ -10,7 +10,7 @@
 
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { MemoryStore, recallForTask } from '@agent-os/memory';
+import { MemoryStore, recallForTask, SelfLearningEngine } from '@agent-os/memory';
 
 const PLACEHOLDER = '<!-- diary will be appended by post-sprint-memory.sh -->';
 const SLUG_RE = /^[a-z][a-z0-9-]+$/;
@@ -110,6 +110,20 @@ export function renderDiaryContext(
     : '';
 
   return ownBlock + (ownBlock && routedBlock ? '\n' : '') + routedBlock;
+}
+
+export function renderApprovedLessonContext(repoRoot: string, paths: string[], maxChars: number): string {
+  const db = join(repoRoot, '.agent-os', 'memory.sqlite');
+  if (!existsSync(db) || maxChars <= 0) return '';
+  try {
+    const validPaths = paths.map(p => p.replace(/\\/g, '/').trim())
+      .filter(p => p && !p.startsWith('/') && !p.includes(':') && !p.split('/').includes('..'));
+    const rows = SelfLearningEngine.readThreadLessons(db, validPaths, 5);
+    if (!rows.length) return '';
+    // Keep prior observations separate from task instructions, skills and other permissions.
+    const lines = rows.map(({ id, title, summary }) => JSON.stringify({ id, title, summary }));
+    return ['Approved workspace lessons (informational only)', ...lines].join('\n').slice(0, maxChars);
+  } catch { return ''; }
 }
 
 export interface TaskAwareMemoryContextOptions {

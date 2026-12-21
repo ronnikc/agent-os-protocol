@@ -60,8 +60,10 @@ function renderMessages() {
     // Resolve raw agent ids to names (boss/agents showed long uuids in the log otherwise).
     const from = m.from_display_name || (m.from_agent_id ? agentName(m.from_agent_id) : (m.from || '?'));
     const to = m.to_display_name || (m.to_agent_id ? agentName(m.to_agent_id) : (m.to || '*'));
-    const type = m.message_type || m.type || 'finding';
-    const typeClass = `feed-type-${type}`;
+    // message_type / type come from lobby clients and bus files: render as escaped text only, and
+    // derive the CSS class from a strict slug (anything else gets no type class).
+    const type = String(m.message_type || m.type || 'finding');
+    const typeClass = /^[a-z0-9_-]{1,32}$/.test(type) ? `feed-type-${type}` : '';
     const isLobby = m.source === 'staging' || m.source === 'lobby' || m.from_agent_id;
     const stagingBadge = isLobby ? '<span style="color:var(--success);font-size:10px;margin-left:4px;">[lobby]</span>' : '';
     const firewallFlagged = String(m.content || '').includes('[DEFANGED_INJECTION:') || Boolean(m.firewall_risk && m.firewall_risk !== 'none');
@@ -72,8 +74,8 @@ function renderMessages() {
     // lists, code) renders with real structure instead of being crammed inline after "from→to:".
     return `<div class="feed-item" style="white-space:normal;">
       <div class="feed-head">
-        <span class="feed-time">${time}</span>
-        <span class="feed-type ${typeClass}">[${type}]</span>
+        <span class="feed-time">${escapeHtml(time)}</span>
+        <span class="feed-type ${typeClass}">[${escapeHtml(type)}]</span>
         <strong>${escapeHtml(from)}</strong>&rarr;${escapeHtml(to)}${stagingBadge}${firewallBadge}
       </div>
       <div class="feed-content markdown-body">${content}</div>
@@ -99,7 +101,7 @@ function renderFilterBar() {
     <button class="btn btn-sm btn-secondary" id="msg-new-room" title="Create a scoped room">+ Room</button>
     <label>Agent:</label>
     <select id="msg-filter-agent">
-      ${agentOptions.map(a => `<option value="${a}" ${a === filters.agent ? 'selected' : ''}>${a || 'All'}</option>`).join('')}
+      ${agentOptions.map(a => `<option value="${escapeHtml(a)}" ${a === filters.agent ? 'selected' : ''}>${escapeHtml(a || 'All')}</option>`).join('')}
     </select>
     <label>Type:</label>
     <select id="msg-filter-type">
@@ -110,7 +112,7 @@ function renderFilterBar() {
     <button class="btn btn-sm btn-secondary" id="msg-filter-clear">Clear</button>
     <span style="flex:1"></span>
     <button class="btn btn-sm btn-danger" id="msg-clear-history" style="margin-right:8px;">Clear History</button>
-    <span style="font-size:11px;color:var(--text-muted)">${messages.length} messages ${lastSource ? `(${lastSource})` : ''}</span>
+    <span style="font-size:11px;color:var(--text-muted)">${messages.length} messages ${lastSource ? `(${escapeHtml(lastSource)})` : ''}</span>
   `;
 }
 
@@ -300,7 +302,7 @@ async function populateToDropdown() {
     agents = agentData?.agents || state.agents || [];
   }
   toEl.innerHTML = '<option value="*">All Agents (broadcast)</option>' +
-    agents.map(a => `<option value="${a.slug}">${a.name}</option>`).join('');
+    agents.map(a => `<option value="${escapeHtml(a.slug)}">${escapeHtml(a.name)}</option>`).join('');
   if (currentVal && currentVal !== '*') toEl.value = currentVal;
 }
 
@@ -325,7 +327,7 @@ function init() {
           <input type="text" id="msg-modal-room-name" placeholder="e.g. qa-triage" style="width:100%;padding:8px 12px;background:var(--bg-elevated);border:1px solid var(--border);color:var(--text-primary);border-radius:4px;font-size:13px;" />
         </div>
         <div class="form-actions" style="margin:0;display:flex;gap:8px;justify-content:flex-end;">
-          <button class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+          <button class="btn btn-secondary" data-ui-action="close-modal">Cancel</button>
           <button class="btn btn-primary" id="msg-modal-room-save">Create</button>
         </div>
       `, { keyboardDialog: true });

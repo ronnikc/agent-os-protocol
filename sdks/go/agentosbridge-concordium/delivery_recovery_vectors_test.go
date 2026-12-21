@@ -540,6 +540,110 @@ func partitionErrorGo(paid []string, outcomes map[string][]string) string {
 	return "missing"
 }
 
+// Signed order is evidence from an isolated synthetic ledger, separate from
+// evaluator claims and never offered as a live settlement receipt.
+type orderWitness struct {
+	Message, SignatureHex string
+}
+
+const orderWitnessKey = "3a36465d300663f6dfe0445f59edc0fb7d40e06abe2ed25bac9b0e797f0255c4"
+
+func witnessTiming(t *testing.T, w *orderWitness, purchase, criteria, digest string) string {
+	t.Helper()
+	if w == nil {
+		return "criteria_timing_unproven"
+	}
+	key, err := hex.DecodeString(orderWitnessKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig, err := hex.DecodeString(w.SignatureHex)
+	if err != nil || !ed25519.Verify(key, []byte(w.Message), sig) {
+		t.Fatal("invalid signed fixture sequence")
+	}
+	var domain, order, hash, artifact string
+	var first, paid, delivered uint64
+	fields := []any{&domain, &order, &hash, &artifact, &first, &paid, &delivered}
+	var raw []json.RawMessage
+	if json.Unmarshal([]byte(w.Message), &raw) != nil || len(raw) != len(fields) {
+		t.Fatal("invalid sequence fields")
+	}
+	for i := range fields {
+		if err := json.Unmarshal(raw[i], fields[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if domain != "x402-4774-offline-order/v1" || order != purchase || artifact != digest || first == 0 || paid == 0 || paid >= delivered {
+		t.Fatal("wrong purchase or invalid event order")
+	}
+	if hash != criteria {
+		return "criteria_hash_mismatch"
+	}
+	if first >= paid {
+		return "criteria_timing_unproven"
+	}
+	return "verified_pre_payment"
+}
+
+func verifyAgentKoinEvidence(t *testing.T, raw json.RawMessage, record func(string)) int {
+	t.Helper()
+	var pack struct {
+		Bundle struct {
+			Payment    struct{ Network, Escrow, JobID, Asset, AmountAtomic, Status string }
+			Commitment struct{ CriteriaUTF8, CriteriaHash, CriteriaContentDigest string }
+			Delivery   struct{ BytesUTF8, SHA256Hex, ContentDigest string }
+			Evaluation struct{ Verdict string }
+		}
+		Vectors []struct {
+			ID, ExecutionStatus string
+			OrderWitness        *orderWitness
+			CriteriaOverride    *string
+			Expected            struct{ Timing string }
+		}
+	}
+	if err := json.Unmarshal(raw, &pack); err != nil {
+		t.Fatal(err)
+	}
+	b := pack.Bundle
+	p, c, d := b.Payment, b.Commitment, b.Delivery
+	order := strings.Join([]string{p.Network, p.Escrow, p.JobID, p.Asset, p.AmountAtomic}, "/")
+	check := func(text, hash, contentDigest string) {
+		sum := sha256.Sum256([]byte(text))
+		if "0x"+hex.EncodeToString(sum[:]) != hash || "sha-256=:"+base64.StdEncoding.EncodeToString(sum[:])+":" != contentDigest {
+			t.Fatal("AgentKoin byte or Content-Digest mismatch")
+		}
+	}
+	check(c.CriteriaUTF8, c.CriteriaHash, c.CriteriaContentDigest)
+	check(d.BytesUTF8, d.SHA256Hex, d.ContentDigest)
+	if p.Status != "confirmed_settled" || b.Evaluation.Verdict != "REJECT" {
+		t.Fatal("expected independent rejection with valid delivery")
+	}
+	want := map[string]string{
+		"agentkoin-offline-unwitnessed":               "criteria_timing_unproven",
+		"agentkoin-offline-first-seen-after-delivery": "criteria_timing_unproven",
+		"agentkoin-offline-pre-payment":               "verified_pre_payment",
+		"agentkoin-offline-modified-criteria":         "criteria_hash_mismatch",
+	}
+	for _, row := range pack.Vectors {
+		record(row.ID)
+		hash := c.CriteriaHash
+		if row.CriteriaOverride != nil {
+			sum := sha256.Sum256([]byte(*row.CriteriaOverride))
+			hash = "0x" + hex.EncodeToString(sum[:])
+		}
+		got := witnessTiming(t, row.OrderWitness, order, hash, d.SHA256Hex)
+		if row.ExecutionStatus != "proposed-adapter" || got != row.Expected.Timing || got != want[row.ID] ||
+			(row.OrderWitness == nil) != (row.ID == "agentkoin-offline-unwitnessed") {
+			t.Fatalf("%s: unexpected witness result %s", row.ID, got)
+		}
+		delete(want, row.ID)
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing AgentKoin cases: %v", want)
+	}
+	return len(pack.Vectors)
+}
+
 func TestSharedX402PR4774DeliveryRecoveryVectors(t *testing.T) {
 	fixturePath := filepath.Join("..", "..", "..", "spec", "conformance", "x402-delivery-recovery-4774-vectors.json")
 	raw, err := os.ReadFile(fixturePath)
@@ -582,10 +686,12 @@ func TestSharedX402PR4774DeliveryRecoveryVectors(t *testing.T) {
 		DeliveryLeaseAndArtifactRace  coverageGroup
 		RefundTwoPhaseAndIdempotency  coverageGroup
 		PostDeliveryArtifactRepair    coverageGroup
+		AgentKoinEvidence json.RawMessage
 		SettlementRecoveryBoundary3848 struct {
 			ReferenceEvidence struct {
+				RecoverySpecVersion string
 				Verify402Commit                         string `json:"verify402Commit"`
-				ObservedBaseSepoliaWindowSeconds        int    `json:"observedBaseSepoliaSettlementWindowSeconds"`
+				ObservedInFlightToUnresolvedSeconds        int    `json:"observedInFlightToUnresolvedSeconds"`
 				Unconditional409To503To202Allowed       bool   `json:"unconditional409To503To202Allowed"`
 				TransitionTo202RequiresConfirmedPayment bool   `json:"transitionTo202RequiresConfirmedSettlement"`
 			} `json:"referenceEvidence"`
@@ -596,6 +702,7 @@ func TestSharedX402PR4774DeliveryRecoveryVectors(t *testing.T) {
 			} `json:"vectors"`
 		} `json:"settlementRecoveryBoundary3848"`
 		PortableDeliveryEvidence struct {
+			WitnessPublicKeyHex string
 			Vectors []struct {
 				ID                         string          `json:"id"`
 				ExecutionStatus            string          `json:"executionStatus"`
@@ -698,7 +805,7 @@ func TestSharedX402PR4774DeliveryRecoveryVectors(t *testing.T) {
 	if err := json.Unmarshal(raw, &pack); err != nil {
 		t.Fatalf("failed to parse x402#4774 fixture pack: %v", err)
 	}
-	if pack.Schema != "agent-os-x402-delivery-recovery-4774-vectors/v2" {
+	if pack.Schema != "agent-os-x402-delivery-recovery-4774-vectors/v3" {
 		t.Fatalf("unexpected schema: %s", pack.Schema)
 	}
 	if len(pack.ProtocolSpecification.EvaluationOrder) < 5 || len(pack.ProtocolSpecification.ErrorCodeTable) < 8 {
@@ -947,11 +1054,11 @@ func TestSharedX402PR4774DeliveryRecoveryVectors(t *testing.T) {
 
 	// Validate #3848 <-> #4774 boundary vectors (proposed-adapter; never unconditional 409->503->202)
 	ref3848 := pack.SettlementRecoveryBoundary3848.ReferenceEvidence
-	if ref3848.Unconditional409To503To202Allowed || !ref3848.TransitionTo202RequiresConfirmedPayment || ref3848.Verify402Commit != "4c527c6" || ref3848.ObservedBaseSepoliaWindowSeconds != 606 {
+	if ref3848.Unconditional409To503To202Allowed || !ref3848.TransitionTo202RequiresConfirmedPayment || ref3848.RecoverySpecVersion != "0.11" || ref3848.Verify402Commit != "4c527c6" || ref3848.ObservedInFlightToUnresolvedSeconds != 606 {
 		t.Fatalf("invalid settlementRecoveryBoundary3848 referenceEvidence: %+v", ref3848)
 	}
-	if len(pack.SettlementRecoveryBoundary3848.Vectors) < 2 {
-		t.Fatalf("expected >=2 #3848 boundary vectors")
+	if len(pack.SettlementRecoveryBoundary3848.Vectors) < 22 {
+		t.Fatalf("expected >=22 #3848 boundary vectors")
 	}
 	for _, bv := range pack.SettlementRecoveryBoundary3848.Vectors {
 		recordID(bv.ID)
@@ -960,6 +1067,11 @@ func TestSharedX402PR4774DeliveryRecoveryVectors(t *testing.T) {
 		}
 		proposedAdapterCount++
 	}
+
+	if pack.PortableDeliveryEvidence.WitnessPublicKeyHex != orderWitnessKey {
+		t.Fatal("untrusted order witness key")
+	}
+	proposedAdapterCount += verifyAgentKoinEvidence(t, pack.AgentKoinEvidence, recordID)
 
 	// Execute portable RFC 9530 Content-Digest + pre-payment criteriaHash vectors in Go
 	if len(pack.PortableDeliveryEvidence.Vectors) < 3 {
@@ -995,7 +1107,6 @@ func TestSharedX402PR4774DeliveryRecoveryVectors(t *testing.T) {
 				RFC9530ContentDigest  string `json:"rfc9530ContentDigest"`
 				CriteriaCanonicalJSON string `json:"criteriaCanonicalJson"`
 				CriteriaHash          string `json:"criteriaHash"`
-				CommittedBefore       bool   `json:"criteriaCommittedBeforePayment"`
 			}
 			if err := json.Unmarshal(pv.Expected, &exp); err != nil {
 				t.Fatalf("%s: unmarshal expected: %v", pv.ID, err)
@@ -1003,7 +1114,7 @@ func TestSharedX402PR4774DeliveryRecoveryVectors(t *testing.T) {
 			sum := sha256.Sum256([]byte(pv.DeliverableUTF8))
 			gotHex := "sha256:" + hex.EncodeToString(sum[:])
 			gotCD := "sha-256=:" + base64.StdEncoding.EncodeToString(sum[:]) + ":"
-			if gotHex != exp.DeliverableHash || gotCD != exp.RFC9530ContentDigest || !exp.CommittedBefore {
+			if gotHex != exp.DeliverableHash || gotCD != exp.RFC9530ContentDigest {
 				t.Fatalf("%s: digest mismatch hex=%s cd=%s", pv.ID, gotHex, gotCD)
 			}
 			digestVerifiedCount++
@@ -1052,7 +1163,7 @@ func TestSharedX402PR4774DeliveryRecoveryVectors(t *testing.T) {
 				DeliverableUTF8       string `json:"deliverableUtf8"`
 				ReceiptDeliverable    string `json:"receiptDeliverableHash"`
 				HTTPContentDigest     string `json:"httpContentDigest"`
-				CriteriaCommittedPrev bool   `json:"criteriaCommittedBeforePayment"`
+				OrderWitness          *orderWitness
 			}
 			if err := json.Unmarshal(pv.EvidenceBundle, &bundle); err != nil {
 				t.Fatalf("%s: unmarshal evidenceBundle: %v", pv.ID, err)
@@ -1062,7 +1173,8 @@ func TestSharedX402PR4774DeliveryRecoveryVectors(t *testing.T) {
 				t.Fatalf("%s: unexpected purchase, commitment or evaluation verdict", pv.ID)
 			}
 			sum := sha256.Sum256([]byte(bundle.DeliverableUTF8))
-			if "sha256:"+hex.EncodeToString(sum[:]) != bundle.ReceiptDeliverable || "sha-256=:"+base64.StdEncoding.EncodeToString(sum[:])+":" != bundle.HTTPContentDigest || !bundle.CriteriaCommittedPrev {
+			if "sha256:"+hex.EncodeToString(sum[:]) != bundle.ReceiptDeliverable || "sha-256=:"+base64.StdEncoding.EncodeToString(sum[:])+":" != bundle.HTTPContentDigest ||
+				witnessTiming(t, bundle.OrderWitness, bundle.PaidID, prePaymentHash, bundle.ReceiptDeliverable) != "verified_pre_payment" {
 				t.Fatalf("%s: bundle digest or pre-payment criteria invariant failed", pv.ID)
 			}
 			digestVerifiedCount++

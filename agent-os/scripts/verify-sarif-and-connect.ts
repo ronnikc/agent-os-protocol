@@ -3,18 +3,19 @@
 // Copyright (c) 2026 R Digital
 
 /**
- * Sprint 25.2.0 (`AO-25C`) Verification Gate â€” Native SARIF 2.1.0, Reusable GitHub Action & Zero-Config IDE Connectors.
+ * Sprint 25.3.0 (`AO-25C`) Verification Gate â€” Native SARIF 2.1.0, Reusable GitHub Action & Zero-Config IDE Connectors.
  */
 
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import { toJunitXml, toSarifLog } from '../../packages/protocol-core/src/sarif-exporter.js';
 import {
   CONNECT_SECRET_EXPOSURE_BLOCKED,
   ConnectConfigError,
+  defaultConnectServer,
   restoreConnectBackup,
   runConnectTarget,
   type ConnectTarget,
@@ -44,13 +45,13 @@ function assertValidSarif(sarif: Record<string, unknown>, minResults = 0): void 
 }
 
 function main(): void {
-  console.log('\nSprint 25.2.0 â€” Native SARIF 2.1.0, Reusable GitHub Action & Zero-Config IDE Connectors (AO-25C)\n');
+  console.log('\nSprint 25.3.0 â€” Native SARIF 2.1.0, Reusable GitHub Action & Zero-Config IDE Connectors (AO-25C)\n');
 
   // 1. Direct exporter secret redaction + SARIF 2.1.0 + JUnit XML
   const fakeToken = 'Bearer ' + 'abc123def456ghi789';
   const sarifDirect = toSarifLog({
     toolName: 'agent-os-test',
-    toolVersion: '5.0.1',
+    toolVersion: '5.9.0',
     findings: [
       {
         ruleId: 'CCD-SC-002',
@@ -156,48 +157,96 @@ fn admin_withdraw(ctx: &ReceiveContext, host: &mut Host<State>) -> ReceiveResult
     assert.ok(existsSync(join(REPO_ROOT, 'actions/agent-os-gate/README.md')));
     console.log('  PASS 3. Reusable composite GitHub Action `actions/agent-os-gate/action.yml` & README verified');
 
-    // 4. `agent-os connect` dry-run, apply + backup + restore across all 5 targets, and secret guard
+    // 4. `agent-os connect` writes each client's real config with a runnable server, previews
+    //    without side effects, restores by backup id, and refuses secrets and unparseable files.
     const connectWs = join(tmp, 'connect-ws');
     mkdirSync(connectWs, { recursive: true });
-    const targets: ConnectTarget[] = ['claude', 'codex', 'cursor', 'vscode', 'mcp'];
+    const connOpts = { workspaceDir: connectWs, stateDir: join(tmp, 'connect-state'), codexHome: join(tmp, 'codex-home') };
+    const expectedFile: Record<ConnectTarget, string> = {
+      claude: join(connectWs, '.mcp.json'),
+      mcp: join(connectWs, '.mcp.json'),
+      codex: join(tmp, 'codex-home', 'config.toml'),
+      gemini: join(connectWs, '.gemini', 'settings.json'),
+      opencode: join(connectWs, 'opencode.json'),
+      cursor: join(connectWs, '.cursor', 'mcp.json'),
+      vscode: join(connectWs, '.vscode', 'mcp.json'),
+    };
+    const targets: ConnectTarget[] = ['claude', 'codex', 'gemini', 'opencode', 'cursor', 'vscode', 'mcp'];
     for (const target of targets) {
       // Dry-run touches 0 files
-      const dry = runConnectTarget({ target, workspaceDir: connectWs, apply: false });
+      const dry = runConnectTarget({ ...connOpts, target, apply: false });
       assert.equal(dry.applied, false);
+      assert.equal(dry.configPath, expectedFile[target], `${target} must target ${expectedFile[target]}`);
       assert.equal(existsSync(dry.configPath), false, `Dry-run must not write ${dry.configPath}`);
 
-      // Pre-seed existing JSON, apply, verify backup & lossless restore
+      // Pre-seed existing config, apply, verify merge & lossless restore by backup id
       mkdirSync(resolve(dry.configPath, '..'), { recursive: true });
-      const originalContent = JSON.stringify({ customKey: `keep-${target}` }, null, 2) + '\n';
+      const originalContent = target === 'codex'
+        ? 'model = "keep-codex"\n'
+        : JSON.stringify({ customKey: `keep-${target}` }, null, 2) + '\n';
       writeFileSync(dry.configPath, originalContent, 'utf8');
 
-      const applied = runConnectTarget({ target, workspaceDir: connectWs, apply: true });
+      const applied = runConnectTarget({ ...connOpts, target, apply: true });
       assert.equal(applied.applied, true);
-      assert.ok(applied.backupPath && existsSync(applied.backupPath), `Expected backup for ${target}`);
-      const writtenObj = JSON.parse(readFileSync(applied.configPath, 'utf8'));
-      assert.equal(writtenObj.customKey, `keep-${target}`);
+      assert.ok(applied.backupId, `Expected backup id for ${target}`);
+      const written = readFileSync(applied.configPath, 'utf8');
+      if (target === 'codex') {
+        assert.ok(written.startsWith('model = "keep-codex"'));
+        assert.ok(written.includes('[mcp_servers.agent-os-governance]'));
+      } else {
+        const obj = JSON.parse(written);
+        assert.equal(obj.customKey, `keep-${target}`);
+        const key = target === 'opencode' ? 'mcp' : target === 'vscode' ? 'servers' : 'mcpServers';
+        const entry = obj[key]['agent-os-governance'];
+        const argv: string[] = target === 'opencode' ? entry.command : [entry.command, ...entry.args];
+        assert.equal(argv[0], process.execPath, 'server runs on node, not a nonexistent npx package');
+        assert.ok(argv.some((a) => a.endsWith('lobby-mcp-server.ts') || a.endsWith('lobby-mcp-server.mjs')));
+        assert.ok(argv.filter((a) => isAbsolute(a)).every((a) => existsSync(a)), `every path in ${target}'s command must exist`);
+      }
+      assert.equal(JSON.stringify(readdirSync(connectWs)).includes('backup'), false, 'backups never land in the workspace');
 
-      restoreConnectBackup(dry.configPath, applied.backupPath!);
+      restoreConnectBackup({ ...connOpts, backupId: applied.backupId! });
       assert.equal(readFileSync(dry.configPath, 'utf8'), originalContent);
+      rmSync(dry.configPath);
     }
+
+    // Unparseable config is refused, not overwritten
+    writeFileSync(expectedFile.claude, '{ // comment\n}\n', 'utf8');
+    assert.throws(
+      () => runConnectTarget({ ...connOpts, target: 'claude', apply: true }),
+      (err: unknown) => err instanceof ConnectConfigError && err.code === 'CONFIG_UNPARSEABLE',
+    );
+    assert.equal(readFileSync(expectedFile.claude, 'utf8'), '{ // comment\n}\n');
+    rmSync(expectedFile.claude);
 
     // Secret exposure fail-closed test
     assert.throws(
       () =>
         runConnectTarget({
+          ...connOpts,
           target: 'mcp',
-          workspaceDir: connectWs,
           apply: false,
-          extraEnv: { ANTHROPIC_API_KEY: 'secret-value-must-never-be-written' },
+          extraEnv: { ANTHROPIC_API_KEY: 'sk-ant-secret-value-must-never-be-written' },
         }),
       (err: unknown) => err instanceof ConnectConfigError && err.code === CONNECT_SECRET_EXPOSURE_BLOCKED,
     );
-    console.log('  PASS 4. `agent-os connect` dry-run, apply/restore round-trip (5/5 targets) & CONNECT_SECRET_EXPOSURE_BLOCKED verified');
+
+    // The generated server really answers MCP over stdio
+    const server = defaultConnectServer('http://127.0.0.1:9');
+    const probe = spawnSync(server.command, server.args, {
+      input: `${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} })}\n`,
+      encoding: 'utf8',
+      timeout: 20_000,
+    });
+    const firstLine = String(probe.stdout).split('\n').find((l) => l.trim().startsWith('{')) ?? '';
+    const reply = JSON.parse(firstLine) as { result?: { tools?: Array<{ name: string }> } };
+    assert.ok(reply.result?.tools?.some((t) => t.name === 'request_approval'), 'connected server exposes Agent OS MCP tools');
+    console.log('  PASS 4. `agent-os connect` correct client files (7/7 targets), runnable server, restore by backup id, unparseable & CONNECT_SECRET_EXPOSURE_BLOCKED refusals verified');
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
 
-  console.log('\nALL 4/4 SPRINT 25.2.0 SARIF, GITHUB ACTION & IDE CONNECT CHECKS PASSED.\n');
+  console.log('\nALL 4/4 SPRINT 25.3.0 SARIF, GITHUB ACTION & IDE CONNECT CHECKS PASSED.\n');
 }
 
 main();

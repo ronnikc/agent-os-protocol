@@ -166,6 +166,8 @@ export interface LobbyStore {
   getIssuer(issuerDid: string): Promise<ConcordiumIssuerRecord | undefined>;
 
   // Human approval request operations
+  /** Synchronously commit one verified co-sign before reporting success. */
+  recordCompanionDecision?(request: LobbyRequest, digest: string): 'recorded' | 'duplicate' | 'stale';
   createLobbyRequest(request: LobbyRequest): Promise<LobbyRequest>;
   getLobbyRequest(lobbyId: string, requestId: string): Promise<LobbyRequest | undefined>;
   listLobbyRequests(lobbyId: string): Promise<LobbyRequest[]>;
@@ -220,6 +222,7 @@ export class InMemoryLobbyStore implements LobbyStore {
   private marketplaceTasks = new Map<string, MarketplaceTask>(); // taskId -> MarketplaceTask
   private bids = new Map<string, TaskBid[]>(); // taskId -> TaskBid[]
   private issuers = new Map<string, ConcordiumIssuerRecord>(); // issuerDid -> ConcordiumIssuerRecord
+  protected companionDecisions = new Set<string>();
   private requests = new Map<string, LobbyRequest>(); // requestId -> LobbyRequest
   private passkeyCredentials = new Map<string, PasskeyCredentialRecord>(); // credentialId -> PasskeyCredentialRecord
 
@@ -314,6 +317,7 @@ export class InMemoryLobbyStore implements LobbyStore {
       bids: Array.from(this.bids.entries()),
       issuers: Array.from(this.issuers.entries()),
       requests: Array.from(this.requests.entries()),
+      companionDecisions: [...this.companionDecisions],
       passkeyCredentials: Array.from(this.passkeyCredentials.entries()),
     };
   }
@@ -352,6 +356,13 @@ export class InMemoryLobbyStore implements LobbyStore {
     if (Array.isArray(data.marketplaceTasks)) this.marketplaceTasks = new Map(data.marketplaceTasks);
     if (Array.isArray(data.bids)) this.bids = new Map(data.bids);
     if (Array.isArray(data.issuers)) this.issuers = new Map(data.issuers);
+    if (data.companionDecisions !== undefined) {
+      if (!Array.isArray(data.companionDecisions) ||
+          !data.companionDecisions.every((d: unknown) => typeof d === 'string' && /^[a-f0-9]{64}$/.test(d))) {
+        throw new Error('Invalid companion decision history');
+      }
+      this.companionDecisions = new Set(data.companionDecisions);
+    }
     if (Array.isArray(data.requests)) this.requests = new Map(data.requests);
     if (Array.isArray(data.passkeyCredentials)) this.passkeyCredentials = new Map(data.passkeyCredentials);
   }
@@ -907,6 +918,25 @@ export class InMemoryLobbyStore implements LobbyStore {
 
   async getIssuer(issuerDid: string): Promise<ConcordiumIssuerRecord | undefined> {
     return this.issuers.get(issuerDid);
+  }
+
+  protected isCurrentCompanionRequest(request: LobbyRequest): boolean {
+    // A status or terms update replaces the request object. Recheck after the asynchronous signature check.
+    return this.requests.get(request.request_id) === request &&
+      (request.status === 'pending' || request.status === 'quorum_pending');
+  }
+
+  recordCompanionDecision(request: LobbyRequest, digest: string): 'recorded' | 'duplicate' | 'stale' {
+    if (!this.isCurrentCompanionRequest(request)) return 'stale';
+    if (this.companionDecisions.has(digest)) return 'duplicate';
+    this.companionDecisions.add(digest);
+    try {
+      this.saveSync(true);
+      return 'recorded';
+    } catch (error) {
+      this.companionDecisions.delete(digest);
+      throw error;
+    }
   }
 
   async createLobbyRequest(request: LobbyRequest): Promise<LobbyRequest> {

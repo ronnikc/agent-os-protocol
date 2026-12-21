@@ -11,7 +11,7 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
@@ -26,6 +26,35 @@ mkdirSync(OUT_DIR, { recursive: true });
 if (!existsSync(join(REPO_ROOT, 'packages', 'protocol-core', 'dist', 'index.js'))) {
   const tscBin = join(REPO_ROOT, 'node_modules', 'typescript', 'bin', 'tsc');
   execFileSync(process.execPath, [tscBin, '-b'], { cwd: REPO_ROOT, stdio: 'inherit' });
+}
+
+// Ensure compiled React 19 Workbench UI bundle (`dist/workbench-ui/`) exists for Desktop packaging.
+const WORKBENCH_OUT_DIR = join(REPO_ROOT, 'dist', 'workbench-ui');
+if (!existsSync(join(WORKBENCH_OUT_DIR, 'index.html'))) {
+  const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+  execFileSync(npmCmd, ['run', 'build-workbench-ui'], {
+    cwd: REPO_ROOT,
+    stdio: 'inherit',
+    shell: process.platform === 'win32',
+  });
+}
+
+function measureDir(dirPath) {
+  let files = 0;
+  let totalBytes = 0;
+  if (!existsSync(dirPath)) return { files, totalBytes };
+  for (const entry of readdirSync(dirPath, { withFileTypes: true })) {
+    const full = join(dirPath, entry.name);
+    if (entry.isDirectory()) {
+      const sub = measureDir(full);
+      files += sub.files;
+      totalBytes += sub.totalBytes;
+    } else if (entry.isFile()) {
+      files += 1;
+      totalBytes += statSync(full).size;
+    }
+  }
+  return { files, totalBytes };
 }
 
 const BANNER = [
@@ -47,6 +76,12 @@ const TARGETS = [
     name: 'aesirx-cmp-mcp',
     entry: join(REPO_ROOT, 'packages', 'aesirx-cmp-mcp', 'src', 'mcp-server.ts'),
     outfile: join(OUT_DIR, 'aesirx-cmp-mcp.mjs'),
+  },
+  {
+    // Registered in CLI configs by the Workbench MCP gateway (`--stdio`).
+    name: 'lobby-mcp-server',
+    entry: join(REPO_ROOT, 'packages', 'relay', 'src', 'lobby-mcp-server.ts'),
+    outfile: join(OUT_DIR, 'lobby-mcp-server.mjs'),
   },
 ];
 
@@ -85,12 +120,29 @@ for (const wasmSrc of wasmCandidates) {
   }
 }
 
+// Copy the Forge uv training worker (launched with `uv run python -I <path>` by the Panel sidecar)
+const forgeWorkerSrc = join(REPO_ROOT, 'packages', 'forge', 'worker', 'forge_worker.py');
+if (!existsSync(forgeWorkerSrc)) {
+  throw new Error(`Forge training worker missing: ${forgeWorkerSrc}`);
+}
+const forgeWorkerDir = join(OUT_DIR, 'forge-worker');
+mkdirSync(forgeWorkerDir, { recursive: true });
+copyFileSync(forgeWorkerSrc, join(forgeWorkerDir, 'forge_worker.py'));
+console.log(`[sidecar] Copied Forge training worker -> ${join(forgeWorkerDir, 'forge_worker.py')}`);
+
+const workbenchStats = measureDir(WORKBENCH_OUT_DIR);
 const manifestPath = join(OUT_DIR, 'sidecar-manifest.json');
 writeFileSync(manifestPath, JSON.stringify({
   builtAt: new Date().toISOString(),
   nodeVersion: process.version,
   requiresTsx: false,
+  forgeWorker: 'forge-worker/forge_worker.py',
   targets: built,
+  workbenchUi: {
+    dir: 'dist/workbench-ui',
+    files: workbenchStats.files,
+    totalBytes: workbenchStats.totalBytes,
+  },
 }, null, 2) + '\n', 'utf8');
 
 console.log(`[sidecar] Manifest written -> ${manifestPath}`);

@@ -67,6 +67,74 @@ const REDACTION_RULES: SecretRule[] = [
     replace: '[REDACTED:api_key]',
   },
   {
+    // Stripe-style secret / restricted keys (publishable `pk_` keys are not secrets).
+    category: 'api_key',
+    pattern: /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b/g,
+    replace: '[REDACTED:api_key]',
+  },
+  {
+    category: 'npm_token',
+    pattern: /\bnpm_[A-Za-z0-9]{36}\b/g,
+    replace: '[REDACTED:npm_token]',
+  },
+  {
+    category: 'xai_api_key',
+    // Same detector as SANDBOX_SECRET_ENV_VALUE_PATTERNS / byok.ts / os_sandbox.rs (xai- + >= 20 alnum,
+    // alphanumeric-only boundary so `FOO_xai-…` is caught); redaction then consumes the whole token.
+    pattern: /(?<![A-Za-z0-9])xai-[A-Za-z0-9]{20}[A-Za-z0-9_-]*/g,
+    replace: '[REDACTED:xai_api_key]',
+  },
+  {
+    category: 'operator_token',
+    pattern: /\baosop_[0-9A-Fa-f]{24,}\b/g,
+    replace: '[REDACTED:operator_token]',
+  },
+  {
+    category: 'google_api_key',
+    pattern: /\bAIza[0-9A-Za-z_-]{30,}/g,
+    replace: '[REDACTED:google_api_key]',
+  },
+  {
+    // Compact JWS/JWT: base64url JSON header `eyJ…` + JSON payload `eyJ…` + signature.
+    category: 'jwt',
+    pattern: /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g,
+    replace: '[REDACTED:jwt]',
+  },
+  {
+    // Password embedded in URL userinfo: scheme://user:password@host
+    category: 'url_credentials',
+    pattern: /\b([a-z][a-z0-9+.-]*:\/\/[^\s:@/]+:)(?!\[REDACTED:)([^\s@/]+)@/gi,
+    replace: (_m, prefix) => `${prefix}[REDACTED:password]@`,
+  },
+  {
+    category: 'basic_auth',
+    pattern: /(\bAuthorization["']?\s*[:=]\s*["']?Basic\s+)(?!\[REDACTED:)[A-Za-z0-9+/]{4,}={0,2}/gi,
+    replace: (_m, prefix) => `${prefix}[REDACTED:token]`,
+  },
+  {
+    // Bare `Basic <base64>` credential (must look like base64: contains a digit, `+`, `/` or `=`).
+    category: 'basic_auth',
+    pattern: /\bBasic\s+(?=[A-Za-z0-9+/]*[0-9+/=])[A-Za-z0-9+/]{12,}={0,2}/g,
+    replace: 'Basic [REDACTED:token]',
+  },
+  {
+    // JSON string values under secret-bearing keys: "apiKey": "…", "password": "…"
+    category: 'json_secret',
+    pattern: /("(?:api[_-]?key|apikey|x-api-key|password|passwd|secret|client[_-]?secret|access[_-]?token|refresh[_-]?token|auth[_-]?token|id[_-]?token|private[_-]?key|session[_-]?token)"\s*:\s*")(?!\[REDACTED:)([^"\\]{4,})"/gi,
+    replace: (_m, prefix) => `${prefix}[REDACTED:secret]"`,
+  },
+  {
+    // .netrc credentials: `machine host login user password secret` (inline or line-oriented).
+    category: 'netrc_password',
+    pattern: /(\bmachine\s+\S+(?:\s+login\s+\S+)?\s+password\s+)(?!\[REDACTED:)(\S+)/gi,
+    replace: (_m, prefix) => `${prefix}[REDACTED:password]`,
+  },
+  {
+    category: 'netrc_password',
+    pattern: /(^|\n)([ \t]*password[ \t]+)(?!\[REDACTED:)(\S+)/gi,
+    replace: (_m, lead, prefix) => `${lead}${prefix}[REDACTED:password]`,
+  },
+  {
     category: 'slack_token',
     pattern: /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g,
     replace: '[REDACTED:slack_token]',

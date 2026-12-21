@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>News &amp; Releases | Agent OS Protocol</title>
-  <meta name="description" content="Release announcements and technical retrospectives for every Agent OS Protocol release from v1.0.0 through v5.0.1.">
+  <meta name="description" content="Release announcements and technical retrospectives for every Agent OS Protocol release from v1.0.0 through v5.9.0.">
   <link rel="canonical" href="https://agent-os-protocol.com/news/">
   <link rel="alternate" type="application/rss+xml" title="Agent OS Protocol — Release News" href="https://agent-os-protocol.com/news/rss.xml">
   <meta property="og:site_name" content="Agent OS Protocol">
@@ -12,7 +12,7 @@
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://agent-os-protocol.com/news/">
   <meta property="og:title" content="News &amp; Releases — Agent OS Protocol">
-  <meta property="og:description" content="Release announcements and technical retrospectives for every Agent OS Protocol release from v1.0.0 through v5.0.1.">
+  <meta property="og:description" content="Release announcements and technical retrospectives for every Agent OS Protocol release from v1.0.0 through v5.9.0.">
   <meta property="og:image" content="https://agent-os-protocol.com/images/og-card.jpg">
   <meta property="og:image:secure_url" content="https://agent-os-protocol.com/images/og-card.jpg">
   <meta property="og:image:type" content="image/jpeg">
@@ -21,7 +21,7 @@
   <meta property="og:image:alt" content="Agent OS Protocol — Accountable AI Agent Orchestration (Open Protocol v2.0, Cryptographic Receipts, Apache-2.0)">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="News &amp; Releases — Agent OS Protocol">
-  <meta name="twitter:description" content="Release announcements and technical retrospectives for every Agent OS Protocol release from v1.0.0 through v5.0.1.">
+  <meta name="twitter:description" content="Release announcements and technical retrospectives for every Agent OS Protocol release from v1.0.0 through v5.9.0.">
   <meta name="twitter:image" content="https://agent-os-protocol.com/images/og-card.jpg">
   <meta name="twitter:image:alt" content="Agent OS Protocol — Accountable AI Agent Orchestration (Open Protocol v2.0, Cryptographic Receipts, Apache-2.0)">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
@@ -98,9 +98,9 @@
       <div class="hero-glow"></div>
       <span class="news-eyebrow">Release News &amp; Engineering Chronicle</span>
       <h1>Agent OS Protocol News</h1>
-      <p class="news-hero-lead">Release announcements and technical retrospectives covering every shipped milestone from <strong>v1.0.0</strong> through <strong>v5.0.1</strong>.</p>
+      <p class="news-hero-lead">Release announcements and technical retrospectives covering every shipped milestone from <strong>v1.0.0</strong> through <strong>v5.9.0</strong>.</p>
       <div class="news-hero-actions">
-        <a href="/news/v5.0.1.html" class="btn-primary">Read Latest: v5.0.1 →</a>
+        <a href="/news/v5.9.0.html" class="btn-primary">Read Latest: v5.9.0 →</a>
         <a href="/news/rss.xml" class="btn-secondary">RSS Feed (XML)</a>
         <a href="https://github.com/ronnikc/agent-os-protocol/releases" class="btn-secondary" target="_blank" rel="noopener noreferrer">GitHub Releases</a>
       </div>
@@ -108,25 +108,25 @@
 
     <section class="news-featured glass-panel" aria-labelledby="featured-release-title">
       <div class="news-card-meta">
-        <span class="news-version-pill featured">Latest · v5.0.1</span>
-        <span class="news-phase-pill">Patch Release — Strict RFC 7493 I-JSON Noncharacter Rejection, Graceful HTTP 413 Wire Flushing, Depegged USDR Removal, Unlaunched EURQ Hiding &amp; Operator Custody Alignment</span>
-        <time datetime="2026-12-19">December 19, 2026</time>
-        <span class="news-read-time">2 min read</span>
+        <span class="news-version-pill featured">Latest · v5.9.0</span>
+        <span class="news-phase-pill">Sprints 37.7.0–37.7.6 — Cross-Device Private Access, Tested-Revision Listings, Escrow Recovery &amp; Model Provenance (Scoped Invitations, PayOnce Ledger, Strict Disputes &amp; PQ Withdrawal)</span>
+        <time datetime="2026-12-21">December 21, 2026</time>
+        <span class="news-read-time">3 min read</span>
       </div>
-      <h2 id="featured-release-title"><a href="/news/v5.0.1.html">Agent OS Protocol v5.0.1: Strict RFC 7493 Noncharacter Rejection, Complete HTTP 413 Wire Flushing, USDR Removal &amp; Clear Non-Custodial / Operator Custody Disclosure</a></h2>
-      <p class="news-featured-summary">v5.0.1 is a targeted security and accuracy patch on top of v5.0.0: rejects all 66 RFC 7493 Unicode noncharacters in x402 invocation payloads before settlement or provider dispatch, flushes complete HTTP 413 BODY_TOO_LARGE JSON responses cleanly with graceful TCP closure across Windows and Linux, removes depegged USDR (including hardcoded $1 par-peg fallbacks) and hides unlaunched EURQ from Concordium mainnet selectors, and aligns public copy around strictly non-custodial public spending vs self-hosted Operator Custody.</p>
+      <h2 id="featured-release-title"><a href="/news/v5.9.0.html">Agent OS Protocol v5.9.0: Private Second-Machine Access, Tested-Revision Seller Studio Listings, Escrow Recovery Journal &amp; Workspace-Derived PQ Provenance</a></h2>
+      <p class="news-featured-summary">v5.9.0 delivers Sprints 37.7.0–37.7.6 and independent review fixes (#733–#740): adds scoped second-machine caller invitations with tenant isolation, quota bounds, and descendant revocation; Seller Studio listings tied to tested job revisions with pinned single-execution service recovery; unified Launch/CLI/MCP Spend Control parity and non-resurrecting config restore; pre-charge SQLite WAL PaidServiceBindingLedger carrying unresolved holds across UTC rollover; server-backed simulated Workbench Labor Market actions with strict M-of-N dispute arbitration; durable lm_observation_journal with #3848/#4774 recovery guards, Hedera node-specific full-window absence checks, and Concordium PLL rail validation; workspace-derived hybrid Ed25519 + ML-DSA-65 model provenance cards with destination-bound publish receipts and history-preserving withdrawal; and PublisherModerationStore.assertPublisherClaimFresh(). Physical W14, independent seller/buyer observations, and live external settlement evidence remain separate release gates; no real funds moved; W01–W13 remain deferred by the owner until after public v6.0.0 (#727).</p>
       <div class="news-card-footer">
-        <div class="skills-tags"><span>v5.0.1</span><span>Patch Release</span><span>x402</span><span>RFC 7493</span><span>HTTP 413</span><span>Security</span><span>Concordium</span></div>
-        <a class="news-read-more" href="/news/v5.0.1.html">Read full announcement →</a>
+        <div class="skills-tags"><span>v5.9.0</span><span>Private Access</span><span>Seller Studio</span><span>PayOnce</span><span>Escrow Recovery</span><span>Model Provenance</span><span>ML-DSA-65</span><span>Phase 37</span></div>
+        <a class="news-read-more" href="/news/v5.9.0.html">Read full announcement →</a>
       </div>
     </section>
 
     <section class="news-archive" aria-labelledby="news-archive-title">
       <div class="news-archive-header">
-        <h2 id="news-archive-title" class="section-title" style="margin-bottom: 12px;">All Releases (v1.0.0 – v5.0.1)</h2>
+        <h2 id="news-archive-title" class="section-title" style="margin-bottom: 12px;">All Releases (v1.0.0 – v5.9.0)</h2>
         <div class="skills-toolbar" style="margin-bottom: 24px;">
           <div class="roster-filters" style="margin-bottom: 0;">
-            <button class="news-filter-btn active" data-category="all" aria-pressed="true">All (43)</button>
+            <button class="news-filter-btn active" data-category="all" aria-pressed="true">All (52)</button>
             <button class="news-filter-btn" data-category="milestones" aria-pressed="false">Major Milestones (9)</button>
             <button class="news-filter-btn" data-category="governance" aria-pressed="false">Governance &amp; Security (15)</button>
             <button class="news-filter-btn" data-category="desktop" aria-pressed="false">Desktop &amp; Local AI (5)</button>
@@ -134,12 +134,129 @@
           </div>
           <div class="skills-search-wrap">
             <input type="search" id="news-search" class="skills-search-input" placeholder="Search releases by version, phase, or feature..." aria-label="Search release posts" />
-            <span id="news-visible-count" class="skills-count-meta" aria-live="polite">Showing 42 archive releases</span>
+            <span id="news-visible-count" class="skills-count-meta" aria-live="polite">Showing 51 archive releases</span>
           </div>
         </div>
       </div>
 
       <div class="news-grid" id="news-grid">
+        <article class="news-card glass-panel" data-category="minor" data-search="5.8.0 sprints 37.6.0–37.6.11 — local learning, owner-created services &amp; companion hardening (exact qwen pins, no-json job builder, offline qr &amp; cli security fix) agent os protocol v5.8.0: local learning hardening, no-json owner-created services, offline byte-mode qr companion &amp; cli security fix v5.8.0 delivers sprints 37.6.0–37.6.11 of phase 37 (#713–#725, #727): adds windows-safe forgeworkerdir and exact apache-2.0 qwen 1.5b/7b lfs catalog pins with streamed checksum verification, sqlite learning_lessons with independent decisions and path-narrowed mcp memory recall, tokenizer-bound trainer packages with sealed torch checkpoint restore and exact-notebook import, two-disjoint-30-task attributemodelgain() and cas agent bindings, sqlite-serialized opt-in continuous improvement scheduling, an empty no-json owner-created declarative v2.0 job builder (jobdefinitioneditor.tsx) wired through trials, delegation, and private services, balanced 4-family trial matrices, offline byte-mode qr companion pairing with revocation and replay guards, the cli execsync security fix across claude/codex/gemini probes, the oversized spend control post 413 fix, hardware matrix validation, and real-controller stop-timing separation. per #727, all w01–w13 checks are deferred to the owner amd ryzen ai max+ / radeon 8060s (64 gb ram) laptop after v6.0.0 publication (no passing result or hardware certification claimed yet); physical multi-gpu matrix runs remain open. v5.8.0 local learning forge declarative jobs qr companion security fix qwen phase 37">
+          <div class="news-card-meta">
+            <span class="news-version-pill">v5.8.0</span>
+            <span class="news-phase-pill">Sprints 37.6.0–37.6.11 — Local Learning, Owner-Created Services &amp; Companion Hardening (Exact Qwen Pins, No-JSON Job Builder, Offline QR &amp; CLI Security Fix)</span>
+            <time datetime="2026-12-21">December 21, 2026</time>
+          </div>
+          <h3><a href="/news/v5.8.0.html">Agent OS Protocol v5.8.0: Local Learning Hardening, No-JSON Owner-Created Services, Offline Byte-Mode QR Companion &amp; CLI Security Fix</a></h3>
+          <p>v5.8.0 delivers Sprints 37.6.0–37.6.11 of Phase 37 (#713–#725, #727): adds Windows-safe forgeWorkerDir and exact Apache-2.0 Qwen 1.5B/7B LFS catalog pins with streamed checksum verification, SQLite learning_lessons with independent decisions and path-narrowed MCP memory recall, tokenizer-bound trainer packages with sealed Torch checkpoint restore and exact-notebook import, two-disjoint-30-task attributeModelGain() and CAS agent bindings, SQLite-serialized opt-in continuous improvement scheduling, an empty no-JSON owner-created declarative v2.0 job builder (JobDefinitionEditor.tsx) wired through trials, delegation, and private services, balanced 4-family trial matrices, offline byte-mode QR companion pairing with revocation and replay guards, the CLI execSync security fix across Claude/Codex/Gemini probes, the oversized Spend Control POST 413 fix, hardware matrix validation, and real-controller stop-timing separation. Per #727, all W01–W13 checks are deferred to the owner AMD Ryzen AI Max+ / Radeon 8060S (64 GB RAM) laptop after v6.0.0 publication (no passing result or hardware certification claimed yet); physical multi-GPU matrix runs remain open.</p>
+          <div class="news-card-footer">
+            <div class="skills-tags"><span>v5.8.0</span><span>Local Learning</span><span>Forge</span><span>Declarative Jobs</span></div>
+            <a class="news-read-more" href="/news/v5.8.0.html">Read release notes →</a>
+          </div>
+        </article>
+        <article class="news-card glass-panel" data-category="minor" data-search="5.7.0 sprint 37.5.0 — agent labor market &amp; model provenance foundations (browse-only inspection, offline coordinator, local simulated pq provenance &amp; 142×142×31 catalog) agent os protocol v5.7.0: labor market &amp; model provenance foundations, browse-only workbench inspection &amp; 142×142×31 catalog v5.7.0 delivers sprint 37.5.0 of phase 37 (#701–#711): adds the offline sqlite wal agentlabormarketcoordinator (multi-asset budget reservations across utc rollover, spend control hard-limit denial, pre-payment criteriahash timing, 5-observation settlement separation, m-of-n dispute arbitration, lost-response reconciliation, and x402-recovery-profile/v1-local), local_simulation hybrid ed25519 + ml-dsa-65 model provenance cards with damaged-store preservation and separate signing vs local publication receipts, browse-only keyboard-paginated workbench inspection (specialists, contracts, model provenance cards), the symmetrical 142 × 142 × 31 catalog with smartdispatch-142, and the retargeted phase 37 plan (5.7.0 → 5.8.0 → 5.9.0 → 6.0.0). live escrow, hiring mutations, measured windows learning gains, and the v6.0.0 launch remain in v5.8.0–v6.0.0. v5.7.0 labor market model provenance ml-dsa-65 spend control workbench 142x142 foundations">
+          <div class="news-card-meta">
+            <span class="news-version-pill">v5.7.0</span>
+            <span class="news-phase-pill">Sprint 37.5.0 — Agent Labor Market &amp; Model Provenance Foundations (Browse-Only Inspection, Offline Coordinator, Local Simulated PQ Provenance &amp; 142×142×31 Catalog)</span>
+            <time datetime="2026-12-21">December 21, 2026</time>
+          </div>
+          <h3><a href="/news/v5.7.0.html">Agent OS Protocol v5.7.0: Labor Market &amp; Model Provenance Foundations, Browse-Only Workbench Inspection &amp; 142×142×31 Catalog</a></h3>
+          <p>v5.7.0 delivers Sprint 37.5.0 of Phase 37 (#701–#711): adds the offline SQLite WAL AgentLaborMarketCoordinator (multi-asset budget reservations across UTC rollover, Spend Control hard-limit denial, pre-payment criteriaHash timing, 5-observation settlement separation, M-of-N dispute arbitration, lost-response reconciliation, and x402-recovery-profile/v1-local), local_simulation hybrid Ed25519 + ML-DSA-65 model provenance cards with damaged-store preservation and separate signing vs local publication receipts, browse-only keyboard-paginated Workbench inspection (Specialists, Contracts, Model provenance cards), the symmetrical 142 × 142 × 31 catalog with SmartDispatch-142, and the retargeted Phase 37 plan (5.7.0 → 5.8.0 → 5.9.0 → 6.0.0). Live escrow, hiring mutations, measured Windows learning gains, and the v6.0.0 launch remain in v5.8.0–v6.0.0.</p>
+          <div class="news-card-footer">
+            <div class="skills-tags"><span>v5.7.0</span><span>Labor Market</span><span>Model Provenance</span><span>ML-DSA-65</span></div>
+            <a class="news-read-more" href="/news/v5.7.0.html">Read release notes →</a>
+          </div>
+        </article>
+        <article class="news-card glass-panel" data-category="minor" data-search="5.6.0 sprint 37.4.6 — reusable agent services (share as a service, private form &amp; mcp port, serialized spend reservations &amp; lifecycle rollback) agent os protocol v5.6.0: reusable agent services, contract-generated form &amp; authenticated mcp tool, serialized owner budgets &amp; controlled rollback v5.6.0 delivers sprint 37.4.6 of phase 37 (#695–#699): turns a passing v5.5.0 job trial into a privately shared, versioned service via share as a service—generating both a constrained colleague submission form and an authenticated streamable-http mcp tool (post /mcp/job-services) from one jobdefinitioncontract on an opt-in 127.0.0.1 caller port (agent_os_job_services_port=0), with server-side trial evidence binding to the measured loopback winner, serialized cross-connection sqlite owner-paid budget reservations, caller-scoped interactive decision report comparison, and controlled staging, validation, promotion, rollback, and crash recovery. sharing grants zero buyer payment, public listing, reputation credit, or training permission; catalog remains 141 × 141 × 31. v5.6.0 reusable agent services mcp job trials workbench budget control rollback security">
+          <div class="news-card-meta">
+            <span class="news-version-pill">v5.6.0</span>
+            <span class="news-phase-pill">Sprint 37.4.6 — Reusable Agent Services (Share as a Service, Private Form &amp; MCP Port, Serialized Spend Reservations &amp; Lifecycle Rollback)</span>
+            <time datetime="2026-12-20">December 20, 2026</time>
+          </div>
+          <h3><a href="/news/v5.6.0.html">Agent OS Protocol v5.6.0: Reusable Agent Services, Contract-Generated Form &amp; Authenticated MCP Tool, Serialized Owner Budgets &amp; Controlled Rollback</a></h3>
+          <p>v5.6.0 delivers Sprint 37.4.6 of Phase 37 (#695–#699): turns a passing v5.5.0 Job Trial into a privately shared, versioned service via Share as a service—generating both a constrained colleague submission form and an authenticated Streamable-HTTP MCP tool (POST /mcp/job-services) from one JobDefinitionContract on an opt-in 127.0.0.1 caller port (AGENT_OS_JOB_SERVICES_PORT=0), with server-side trial evidence binding to the measured loopback winner, serialized cross-connection SQLite owner-paid budget reservations, caller-scoped Interactive Decision Report comparison, and controlled staging, validation, promotion, rollback, and crash recovery. Sharing grants zero buyer payment, public listing, reputation credit, or training permission; catalog remains 141 × 141 × 31.</p>
+          <div class="news-card-footer">
+            <div class="skills-tags"><span>v5.6.0</span><span>Reusable Agent Services</span><span>MCP</span><span>Job Trials</span></div>
+            <a class="news-read-more" href="/news/v5.6.0.html">Read release notes →</a>
+          </div>
+        </article>
+        <article class="news-card glass-panel" data-category="minor" data-search="5.5.0 sprint 37.4.5 — job trials (test before delegating), governed single-dispatch draft reports &amp; v5.4.0 aftermath hardening agent os protocol v5.5.0: job trials, versioned job contracts, governed draft report delegation &amp; measured windows benchmarks v5.5.0 delivers sprint 37.4.5 of phase 37 (#688–#693): lets owners test one real job on frozen inputs with deterministic comparators and eligibility-first selection (&quot;pause for review&quot; whenever required checks fail or top candidates tie), inspect redacted deliverables and cost sources in workbench test this job, and prepare paused-by-default draft_report delegations executed once per occurrence through the governance pipeline with utc scheduling, cumulative spend reservation/reconciliation, killed-worker recovery, and actionable unified approvals inbox exceptions—while folding in v5.4.0 aftermath hardening (operator-gated elevated workbench permissionmode and forge imports, fail-closed non-root forge rlimits, real macos ci listener checks, and measured windows 200-iteration take over benchmarks). v5.5.0 job trials evaluation workbench governance delegation approvals inbox security">
+          <div class="news-card-meta">
+            <span class="news-version-pill">v5.5.0</span>
+            <span class="news-phase-pill">Sprint 37.4.5 — Job Trials (Test Before Delegating), Governed Single-Dispatch Draft Reports &amp; v5.4.0 Aftermath Hardening</span>
+            <time datetime="2026-12-20">December 20, 2026</time>
+          </div>
+          <h3><a href="/news/v5.5.0.html">Agent OS Protocol v5.5.0: Job Trials, Versioned Job Contracts, Governed Draft Report Delegation &amp; Measured Windows Benchmarks</a></h3>
+          <p>v5.5.0 delivers Sprint 37.4.5 of Phase 37 (#688–#693): lets owners test one real job on frozen inputs with deterministic comparators and eligibility-first selection (&quot;Pause for review&quot; whenever required checks fail or top candidates tie), inspect redacted deliverables and cost sources in Workbench Test this job, and prepare paused-by-default draft_report delegations executed once per occurrence through the governance pipeline with UTC scheduling, cumulative spend reservation/reconciliation, killed-worker recovery, and actionable Unified Approvals Inbox exceptions—while folding in v5.4.0 aftermath hardening (operator-gated elevated Workbench permissionMode and Forge imports, fail-closed non-root Forge rlimits, real macOS CI listener checks, and measured Windows 200-iteration Take Over benchmarks).</p>
+          <div class="news-card-footer">
+            <div class="skills-tags"><span>v5.5.0</span><span>Job Trials</span><span>Evaluation</span><span>Workbench</span></div>
+            <a class="news-read-more" href="/news/v5.5.0.html">Read release notes →</a>
+          </div>
+        </article>
+        <article class="news-card glass-panel" data-category="minor" data-search="5.4.0 sprint 37.4.0 — hybrid agent feast, operator-paired owner consent, xai / grok, local dpo/orpo/grpo forge, os-sandboxed terminal, release hardening &amp; 141×141×31 catalog agent os protocol v5.4.0: hybrid agent feast, xai grok, operator-paired owner consent, local dpo/orpo/grpo forge &amp; single-owner release pipeline v5.4.0 delivers sprint 37.4.0 of phase 37 (#682–#686), folding in the full review fix wave and independent v5.1.0–v5.3.0 release-review fixes: hybrid feast routing across the panel and standalone swarm lobby task dag, xai / grok provider support pinned to api.x.ai, the (lobby, room)-scoped ed25519 agentic watercooler with live acl revocation, operator-paired owner consent across controllers, approvals, brake releases and wallet vault mutations, an os-sandboxed terminal and hardened opt-in cdp / docker / noca / native-os drivers, local dpo/orpo/grpo forge training with panel-managed model servers and explicit candidate import, workbench dedicated/shared worktrees and crash-recoverable pr publication, strict legacy panel csp, single-owner release orchestration, the swarmfeast workbench ui, and the symmetrical 141 × 141 × 31 catalog. v5.4.0 agent feast grok xai watercooler owner consent forge dpo grpo security">
+          <div class="news-card-meta">
+            <span class="news-version-pill">v5.4.0</span>
+            <span class="news-phase-pill">Sprint 37.4.0 — Hybrid Agent Feast, Operator-Paired Owner Consent, xAI / Grok, Local DPO/ORPO/GRPO Forge, OS-Sandboxed Terminal, Release Hardening &amp; 141×141×31 Catalog</span>
+            <time datetime="2026-12-20">December 20, 2026</time>
+          </div>
+          <h3><a href="/news/v5.4.0.html">Agent OS Protocol v5.4.0: Hybrid Agent Feast, xAI Grok, Operator-Paired Owner Consent, Local DPO/ORPO/GRPO Forge &amp; Single-Owner Release Pipeline</a></h3>
+          <p>v5.4.0 delivers Sprint 37.4.0 of Phase 37 (#682–#686), folding in the full review fix wave and independent v5.1.0–v5.3.0 release-review fixes: Hybrid Feast routing across the Panel and standalone Swarm lobby Task DAG, xAI / Grok provider support pinned to api.x.ai, the (lobby, room)-scoped Ed25519 Agentic Watercooler with live ACL revocation, operator-paired owner consent across controllers, approvals, brake releases and wallet vault mutations, an OS-sandboxed terminal and hardened opt-in CDP / Docker / NOCA / native-os drivers, local DPO/ORPO/GRPO Forge training with Panel-managed model servers and explicit candidate import, Workbench dedicated/shared worktrees and crash-recoverable PR publication, strict legacy Panel CSP, single-owner release orchestration, the SwarmFeast Workbench UI, and the symmetrical 141 × 141 × 31 catalog.</p>
+          <div class="news-card-footer">
+            <div class="skills-tags"><span>v5.4.0</span><span>Agent Feast</span><span>Grok</span><span>xAI</span></div>
+            <a class="news-read-more" href="/news/v5.4.0.html">Read release notes →</a>
+          </div>
+        </article>
+        <article class="news-card glass-panel" data-category="minor" data-search="5.3.0 sprint 37.3.0 — zero-credential isolation, unified 3-controller target plane, live viewport, forge tuning, macos dmg signing fix &amp; 139×139×30 catalog agent os protocol v5.3.0: zero-credential proxy, unified computer/browser/terminal controllers, live viewport, macos dmg fix &amp; 139×139×30 roster v5.3.0 delivers sprint 37.3.0 of phase 37 (#677–#680): ships the loopback credentialisolatingproxy with zero-credential sandbox environment scrubbing (38 shared ts/rust vectors), hardened linux bwrap and macos seatbelt os sandboxes, an https/mtls noca/openshell adapter, the unified computer/browser/terminal controller plane with server-minted grants and persistent kill, the live viewport ui with global take over shortcuts (ctrl+shift+t/y) and wcag aa light theme, expanded forge inference tuning settings, the macos dmg sign-before-package fix, and the symmetrical 139 × 139 × 30 catalog. v5.3.0 isolation zero-credential noca sandbox controllers live viewport macos security">
+          <div class="news-card-meta">
+            <span class="news-version-pill">v5.3.0</span>
+            <span class="news-phase-pill">Sprint 37.3.0 — Zero-Credential Isolation, Unified 3-Controller Target Plane, Live Viewport, Forge Tuning, macOS DMG Signing Fix &amp; 139×139×30 Catalog</span>
+            <time datetime="2026-12-19">December 19, 2026</time>
+          </div>
+          <h3><a href="/news/v5.3.0.html">Agent OS Protocol v5.3.0: Zero-Credential Proxy, Unified Computer/Browser/Terminal Controllers, Live Viewport, macOS DMG Fix &amp; 139×139×30 Roster</a></h3>
+          <p>v5.3.0 delivers Sprint 37.3.0 of Phase 37 (#677–#680): ships the loopback CredentialIsolatingProxy with zero-credential sandbox environment scrubbing (38 shared TS/Rust vectors), hardened Linux bwrap and macOS Seatbelt OS sandboxes, an HTTPS/mTLS NOCA/OpenShell adapter, the unified Computer/Browser/Terminal controller plane with server-minted grants and persistent Kill, the Live Viewport UI with global Take Over shortcuts (Ctrl+Shift+T/Y) and WCAG AA light theme, expanded Forge inference tuning settings, the macOS DMG sign-before-package fix, and the symmetrical 139 × 139 × 30 catalog.</p>
+          <div class="news-card-footer">
+            <div class="skills-tags"><span>v5.3.0</span><span>Isolation</span><span>Zero-Credential</span><span>NOCA</span></div>
+            <a class="news-read-more" href="/news/v5.3.0.html">Read release notes →</a>
+          </div>
+        </article>
+        <article class="news-card glass-panel" data-category="minor" data-search="5.2.0 sprint 37.2.0 — agent os forge: local tool-call harness, live hardware profiler, dataset forge, uv training worker, selfforge gate, forge studio &amp; 138×138×29 catalog agent os protocol v5.2.0: agent os forge, hardened local tool-call harness, dataset compiler, uv training worker, selfforge gate &amp; 138×138×29 roster v5.2.0 delivers sprint 37.2.0 of phase 37 (agent os forge, #672–#675): adds live gpu/driver/runtime hardware probing with measured vs estimated memory budgets, a hardened loopback-only local tool-call harness and live 20-task qualification benchmark, the apache-2.0 @agent-os/forge multi-source and repo-to-unsloth dataset compiler with explicit permit and data-bound grants, opt-in background capture, colab/kaggle notebook export, a pinned uv lora/qlora sft training worker with dependency license checks, a server-side replay-safe selfforge promotion gate, wired /api/forge/* routes, cli and forge studio ui, and the symmetrical 138 × 138 × 29 catalog. v5.2.0 forge local llm unsloth selfforge tool harness hardware probe security">
+          <div class="news-card-meta">
+            <span class="news-version-pill">v5.2.0</span>
+            <span class="news-phase-pill">Sprint 37.2.0 — Agent OS Forge: Local Tool-Call Harness, Live Hardware Profiler, Dataset Forge, uv Training Worker, SelfForge Gate, Forge Studio &amp; 138×138×29 Catalog</span>
+            <time datetime="2026-12-19">December 19, 2026</time>
+          </div>
+          <h3><a href="/news/v5.2.0.html">Agent OS Protocol v5.2.0: Agent OS Forge, Hardened Local Tool-Call Harness, Dataset Compiler, uv Training Worker, SelfForge Gate &amp; 138×138×29 Roster</a></h3>
+          <p>v5.2.0 delivers Sprint 37.2.0 of Phase 37 (Agent OS Forge, #672–#675): adds live GPU/driver/runtime hardware probing with measured vs estimated memory budgets, a hardened loopback-only local tool-call harness and live 20-task qualification benchmark, the Apache-2.0 @agent-os/forge multi-source and repo-to-Unsloth dataset compiler with explicit permit and data-bound grants, opt-in background capture, Colab/Kaggle notebook export, a pinned uv LoRA/QLoRA SFT training worker with dependency license checks, a server-side replay-safe SelfForge promotion gate, wired /api/forge/* routes, CLI and Forge Studio UI, and the symmetrical 138 × 138 × 29 catalog.</p>
+          <div class="news-card-footer">
+            <div class="skills-tags"><span>v5.2.0</span><span>Forge</span><span>Local LLM</span><span>Unsloth</span></div>
+            <a class="news-read-more" href="/news/v5.2.0.html">Read release notes →</a>
+          </div>
+        </article>
+        <article class="news-card glass-panel" data-category="minor" data-search="5.1.0 sprint 37.1.0 — react 19 workbench ui, exact-tree receipt-bound pr publisher, unified mcp gateway &amp; agent-os connect overhaul, 135×135×28 catalog &amp; fizzl fzti v4 pq interoperability agent os protocol v5.1.0: compiled react 19 workbench, hardened pr publisher &amp; mcp gateway, 135×135×28 roster &amp; fizzl fzti v4 mainnet pq replay v5.1.0 delivers sprint 37.1.0 of phase 37 alongside concordium mainnet post-quantum anchor interoperability: ships a compiled zero-cdn react 19 workbench ui (keeping the legacy panel as default on / with ?legacy=1 pending installed offline desktop verification), an isolated exact-tree hunk publisher with trusted-signer-verified decisionreceipts and real github pr creation, a shared unified mcp gateway powering both the workbench and agent-os connect across all 7 real client configs, hardened pipe-backed scoped shell sessions and companion grants, the 135 × 135 × 28 catalog pack, and deterministic offline replay of fizzl’s fzti v4 ml-dsa-65 concordium mainnet anchor. v5.1.0 workbench react 19 mcp security post-quantum ml-dsa-65 concordium fizzl">
+          <div class="news-card-meta">
+            <span class="news-version-pill">v5.1.0</span>
+            <span class="news-phase-pill">Sprint 37.1.0 — React 19 Workbench UI, Exact-Tree Receipt-Bound PR Publisher, Unified MCP Gateway &amp; agent-os connect Overhaul, 135×135×28 Catalog &amp; Fizzl FZTI v4 PQ Interoperability</span>
+            <time datetime="2026-12-19">December 19, 2026</time>
+          </div>
+          <h3><a href="/news/v5.1.0.html">Agent OS Protocol v5.1.0: Compiled React 19 Workbench, Hardened PR Publisher &amp; MCP Gateway, 135×135×28 Roster &amp; Fizzl FZTI v4 Mainnet PQ Replay</a></h3>
+          <p>v5.1.0 delivers Sprint 37.1.0 of Phase 37 alongside Concordium mainnet post-quantum anchor interoperability: ships a compiled zero-CDN React 19 Workbench UI (keeping the legacy panel as default on / with ?legacy=1 pending installed offline desktop verification), an isolated exact-tree hunk publisher with trusted-signer-verified DecisionReceipts and real GitHub PR creation, a shared unified MCP gateway powering both the Workbench and agent-os connect across all 7 real client configs, hardened pipe-backed scoped shell sessions and companion grants, the 135 × 135 × 28 catalog pack, and deterministic offline replay of Fizzl’s FZTI v4 ML-DSA-65 Concordium mainnet anchor.</p>
+          <div class="news-card-footer">
+            <div class="skills-tags"><span>v5.1.0</span><span>Workbench</span><span>React 19</span><span>MCP</span></div>
+            <a class="news-read-more" href="/news/v5.1.0.html">Read release notes →</a>
+          </div>
+        </article>
+        <article class="news-card glass-panel" data-category="patch" data-search="5.0.1 patch release — strict rfc 7493 i-json noncharacter rejection, graceful http 413 wire flushing, depegged usdr removal, unlaunched eurq hiding &amp; operator custody alignment agent os protocol v5.0.1: strict rfc 7493 noncharacter rejection, complete http 413 wire flushing, usdr removal &amp; clear non-custodial / operator custody disclosure v5.0.1 is a targeted security and accuracy patch on top of v5.0.0: rejects all 66 rfc 7493 unicode noncharacters in x402 invocation payloads before settlement or provider dispatch, flushes complete http 413 body_too_large json responses cleanly with graceful tcp closure across windows and linux, removes depegged usdr (including hardcoded $1 par-peg fallbacks) and hides unlaunched eurq from concordium mainnet selectors, and aligns public copy around strictly non-custodial public spending vs self-hosted operator custody. v5.0.1 patch release x402 rfc 7493 http 413 security concordium">
+          <div class="news-card-meta">
+            <span class="news-version-pill">v5.0.1</span>
+            <span class="news-phase-pill">Patch Release — Strict RFC 7493 I-JSON Noncharacter Rejection, Graceful HTTP 413 Wire Flushing, Depegged USDR Removal, Unlaunched EURQ Hiding &amp; Operator Custody Alignment</span>
+            <time datetime="2026-12-19">December 19, 2026</time>
+          </div>
+          <h3><a href="/news/v5.0.1.html">Agent OS Protocol v5.0.1: Strict RFC 7493 Noncharacter Rejection, Complete HTTP 413 Wire Flushing, USDR Removal &amp; Clear Non-Custodial / Operator Custody Disclosure</a></h3>
+          <p>v5.0.1 is a targeted security and accuracy patch on top of v5.0.0: rejects all 66 RFC 7493 Unicode noncharacters in x402 invocation payloads before settlement or provider dispatch, flushes complete HTTP 413 BODY_TOO_LARGE JSON responses cleanly with graceful TCP closure across Windows and Linux, removes depegged USDR (including hardcoded $1 par-peg fallbacks) and hides unlaunched EURQ from Concordium mainnet selectors, and aligns public copy around strictly non-custodial public spending vs self-hosted Operator Custody.</p>
+          <div class="news-card-footer">
+            <div class="skills-tags"><span>v5.0.1</span><span>Patch Release</span><span>x402</span><span>RFC 7493</span></div>
+            <a class="news-read-more" href="/news/v5.0.1.html">Read release notes →</a>
+          </div>
+        </article>
         <article class="news-card glass-panel" data-category="major" data-search="5.0.0 phases 35–36 — autonomous agent payments, owner-signed spend control, isolated browser wallet (wallet.agent-os-protocol.com), pay-per-call x402 ai services, durable marketplace governance &amp; x402 #4767/#4774 alignment agent os protocol v5.0.0: authoritative spend control, isolated browser agent wallet, live x402 ai services marketplace, durable security governance &amp; x402 #4767/#4774 alignment v5.0.0 is our landmark major release for accountable autonomous agent commerce: introduces owner-signed spend control (browse-only $0 default, zero preset caps, explicit scopes &amp; expiry) backed by a crash-safe sqlite wal authoritativeorderengine and ed25519 paired-device pop (agent-os pay); launches the isolated wallet.agent-os-protocol.com non-custodial browser signer plus an optional self-hosted operator-custody hosted balance + isolated treasury signer daemon (disabled by default on the public host — public spending is strictly non-custodial); ships live pay-per-call x402 ai services (/services/) and standalone /marketplace/ with private sha-256 verified delivery recovery (x402#4774); adds durable sqlite publisher suspension and advisory r1–r4 publication alerts with a shared admin security inbox; aligns fully with x402 foundation #4767 (order-independent wallet capability selection across v1/v2 versions, assurance levels, issuers &amp; networks) and cross-process locked payonceidempotencyledger; and completes the 134 x 134 x 28 specialist roster. v5.0.0 major release spend control agent wallet x402 concordium marketplace security delivery recovery">
           <div class="news-card-meta">
             <span class="news-version-pill">v5.0.0</span>

@@ -16,7 +16,7 @@
 
 import { computeRequestTermsDigest } from './decision-receipts.js';
 
-export type UnifiedApprovalSource = 'lobby' | 'loop' | 'skill' | 'handoff' | 'sandbox' | 'finops';
+export type UnifiedApprovalSource = 'lobby' | 'loop' | 'skill' | 'handoff' | 'sandbox' | 'finops' | 'job_trial';
 
 export interface UnifiedApprovalItem {
   id: string;
@@ -113,17 +113,28 @@ export interface UnifiedApprovalsInput {
     summary: string;
     createdAt?: string;
   }>;
+  /** Deduplicated exceptions from delegated `v5.5.0` Job Trial draft report runs. */
+  jobTrialExceptions?: Array<{
+    delegationId: string;
+    occurrenceKey: string;
+    trialId: string;
+    title: string;
+    reason: string;
+    actualOutputSummary: string;
+    proposedNextStep: string;
+    createdAt?: string;
+  }>;
 }
 
 export interface UnifiedApprovalsInbox {
   items: UnifiedApprovalItem[];
   totalPending: number;
-  countsBySource: Record<UnifiedApprovalSource, number>;
+  countsBySource: Partial<Record<UnifiedApprovalSource, number>> & Record<'lobby' | 'loop' | 'skill' | 'handoff' | 'sandbox' | 'finops', number>;
 }
 
 export function buildUnifiedApprovalsInbox(input: UnifiedApprovalsInput = {}): UnifiedApprovalsInbox {
   const items: UnifiedApprovalItem[] = [];
-  const countsBySource: Record<UnifiedApprovalSource, number> = {
+  const countsBySource: UnifiedApprovalsInbox['countsBySource'] = {
     lobby: 0,
     loop: 0,
     skill: 0,
@@ -310,6 +321,46 @@ export function buildUnifiedApprovalsInbox(input: UnifiedApprovalsInput = {}): U
       metadata: { terms_digest: digest },
     });
     countsBySource.finops += 1;
+  }
+
+  const seenJobTrialKeys = new Set<string>();
+  for (const ex of input.jobTrialExceptions ?? []) {
+    const dedupKey = `${ex.delegationId}:${ex.occurrenceKey}`;
+    if (!ex.delegationId || !ex.occurrenceKey || seenJobTrialKeys.has(dedupKey)) continue;
+    seenJobTrialKeys.add(dedupKey);
+    const title = ex.title || `Job Trial Exception: ${ex.delegationId}`;
+    const summary = `${ex.reason} | Next: ${ex.proposedNextStep}`.slice(0, 400);
+    const metadata = {
+      delegationId: ex.delegationId,
+      occurrenceKey: ex.occurrenceKey,
+      trialId: ex.trialId,
+      reason: ex.reason,
+      actualOutputSummary: ex.actualOutputSummary,
+      proposedNextStep: ex.proposedNextStep,
+    };
+    const digest = computeUnifiedApprovalTermsDigest({
+      source: 'job_trial',
+      sourceId: dedupKey,
+      title,
+      summary,
+      agent: 'job-trial-runner',
+      actionLabel: 'review_exception',
+      metadata,
+    });
+    items.push({
+      id: `job_trial:${dedupKey}`,
+      source: 'job_trial',
+      sourceId: dedupKey,
+      title,
+      summary,
+      agent: 'job-trial-runner',
+      actionLabel: 'review_exception',
+      createdAt: ex.createdAt || new Date().toISOString(),
+      priority: 'high',
+      terms_digest: digest,
+      metadata: { ...metadata, terms_digest: digest },
+    });
+    countsBySource.job_trial = (countsBySource.job_trial ?? 0) + 1;
   }
 
   items.sort((a, b) => {

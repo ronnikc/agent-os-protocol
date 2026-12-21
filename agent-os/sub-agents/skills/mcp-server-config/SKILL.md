@@ -26,7 +26,7 @@ Build, audit, and configure Model Context Protocol (MCP `2024-11-05`) servers, J
 
 ### Step 4 — Verify client configs, approval interop & end-to-end stdio/HTTP invocation
 - Check client configuration snippets for Antigravity, Cursor, Claude Code, Codex CLI, and Gemini CLI (see `docs/cmp-mcp-quickstart.md`).
-- When using `lobby-mcp-server` (13 tools), external agent kits submit verbatim approval terms via `request_approval` (receiving `request_id` and canonical `terms_digest`) and fetch operator-signed `DecisionReceipt` records via `get_decision_receipt` (see `examples/verifiable-approvals/`).
+- When using `lobby-mcp-server` (14 tools), external agent kits submit verbatim approval terms via `request_approval` (receiving `request_id` and canonical `terms_digest`) and fetch operator-signed `DecisionReceipt` records via `get_decision_receipt` (see `examples/verifiable-approvals/`).
 - Execute live `initialize` → `tools/list` → `tools/call` smoke checks (`npm run verify-cmp-mcp`, `npm run verify-interop`, `npm run verify-lobby`).
 
 ---

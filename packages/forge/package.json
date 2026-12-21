@@ -1,0 +1,17 @@
+{
+  "name": "@agent-os/forge",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Agent OS Protocol — Apache-2.0 local LLM Forge: multi-source & repo dataset compiler, lineage & permissions, opt-in background capture, Colab/Kaggle notebook export, model tuning/license-gated uv training supervisor, and SelfForge zero-regression promotion gate (Sprint 37.2.0)",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@agent-os-protocol/protocol-core": "*",
+    "@agent-os/providers": "*",
+    "@agent-os/adapters": "*"
+  }
+}

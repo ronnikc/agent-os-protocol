@@ -83,11 +83,12 @@ and the broadcasts back (`lobby-agent-joined/left/updated`, `lobby-message-recei
 `lobby-task-assigned/updated`, `lobby-error`).
 
 MCP-capable runtimes can also coordinate directly via the native JSON-RPC 2.0 **Lobby MCP Server**
-(`packages/relay/src/lobby-mcp-server.ts`, runnable in-process or over `--stdio`), exposing 13 tools:
+(`packages/relay/src/lobby-mcp-server.ts`, runnable in-process or over `--stdio`), exposing 14 tools:
 `lobby_get_roster`, `lobby_list_rooms`, `lobby_join_room`, `lobby_send_message`, `lobby_raise_hand`,
 `lobby_create_task`, `lobby_update_task`, `memory_recall`, `skill_list`, `skill_read`,
 review-gated `skill_propose_refinement`, `request_approval` (with `mandate_ref` + structured `terms`),
-and `get_decision_receipt`.
+`get_decision_receipt`, and ACL-checked `watercooler_recall` (top-K Watercooler beacons from rooms the
+calling agent can read).
 
 For operator-signed approval receipts, pre-commit decision hooks (`AGENT_OS_DECISION_HOOK_URL`,
 `LobbyServerOptions.onRequestDecision`, client-signed `/decide` + `expected_terms_digest` TOCTOU

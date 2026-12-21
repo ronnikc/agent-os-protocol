@@ -1,9 +1,9 @@
 {
-  "schema": "agent-os-x402-delivery-recovery-4774-vectors/v2",
+  "schema": "agent-os-x402-delivery-recovery-4774-vectors/v3",
   "status": "Portable cross-language conformance fixtures for the proposed x402 asynchronous delivery-recovery profile (x402-foundation/x402#4774). Held in draft pending upstream community alignment.",
   "source": "https://github.com/x402-foundation/x402/issues/4774",
   "referenceImplementation": "https://agent-os-protocol.com",
-  "referenceCommit": "118b97a2f2310d9686e92a8da3c7c1d42f78aab8",
+  "referenceCommit": "8bbde6c1eda8723483791a24b11c3ba1229a833d",
   "protocolSpecification": {
     "evaluationOrder": [
       "wire_size_and_syntax",
@@ -118,7 +118,8 @@
         "expectedClientBehavior": "retry_same_payment_per_retry_after",
         "legacyRuntimeCode": "operation_in_flight",
         "legacyRuntimeHttpStatus": 409,
-        "notes": "Cross-referenced #3848 response while the payment settlement attempt is still in flight and resolvable. The 409 MUST include Retry-After in seconds. The client retries the same payment with zero new charge or fulfillment authorization."
+        "notes": "Cross-referenced #3848 response while the payment settlement attempt is still in flight and resolvable. The 409 MUST include Retry-After in seconds. The client retries the same payment with zero new charge or fulfillment authorization.",
+        "retry": "same_payment"
       },
       {
         "canonicalError": "payment_unresolved",
@@ -128,7 +129,8 @@
         "expectedClientBehavior": "preserve_operation_identity_await_reconciliation_no_timed_retry",
         "legacyRuntimeCode": "payment_unresolved",
         "legacyRuntimeHttpStatus": 503,
-        "notes": "Cross-referenced #3848 v0.10 response once settlement uncertainty requires reconciliation. MUST omit Retry-After, preserve operation identity, pause automatic timed retries, and NEVER independently authorize a second charge, refund, or transition into #4774 fulfillment until settlement is independently confirmed."
+        "notes": "Cross-referenced #3848 v0.11 response once settlement uncertainty requires reconciliation. MUST omit Retry-After, preserve operation identity, pause automatic timed retries, and NEVER independently authorize a second charge, refund, or transition into #4774 fulfillment until settlement is independently confirmed.",
+        "retry": "same_payment"
       },
       {
         "canonicalError": "delivery_pending",
@@ -154,9 +156,9 @@
     ]
   },
   "runnerCoverageDeclaration": {
-    "typescript": "Executes all `executable-all` RFC 8785 / RFC 7493 I-JSON, paid-ID partition, and RFC 9530 Content-Digest / pre-payment criteriaHash vectors; executes all `executable-ts` live HTTP/wire-refusal/OrderEngine/HostedTaskRunner runtime vectors (including 202 reconciliationRequired Retry-After omission, recovery-after-refusal, and post-delivery artifact repair) with mutation-negative controls; runs `proposed-adapter` vectors (credential/settlement binding, #3848<->#4774 boundary, and independent evaluation separation) inside explicit harnesses reported separately from HTTP runtime tests; validates structure of `planned` Hedera and AgentKoin rows without counting them as executed runtime tests.",
-    "go": "Independently executes all `executable-all` RFC 8785 canonicalization, RFC 7493 I-JSON rejection, RFC 9530 Content-Digest & criteriaHash verification, scheme credential preimage digest recomputation, Ed25519 signature verification (reported separately from digest recomputation), and paid-ID partition vectors in pure Go stdlib; validates `proposed-adapter` #3848 boundary and `planned` Hedera/AgentKoin fixture structures; reports `executable-ts`, `proposed-adapter`, and `planned` rows separately.",
-    "rust": "Independently executes all `executable-all` RFC 8785 canonicalization, RFC 7493 I-JSON rejection, RFC 9530 Content-Digest & criteriaHash verification, scheme credential preimage digest recomputation, Ed25519 signature verification (reported separately from digest recomputation), and paid-ID partition vectors in Rust; validates `proposed-adapter` #3848 boundary and `planned` Hedera/AgentKoin fixture structures; reports `executable-ts`, `proposed-adapter`, and `planned` rows separately."
+    "typescript": "Executes all `executable-all` RFC 8785 / RFC 7493 I-JSON, paid-ID partition, and RFC 9530 Content-Digest / pre-payment criteriaHash vectors; executes all `executable-ts` live HTTP/wire-refusal/OrderEngine/HostedTaskRunner runtime vectors (including 202 reconciliationRequired Retry-After omission, recovery-after-refusal, and post-delivery artifact repair) with mutation-negative controls; runs `proposed-adapter` vectors (credential/settlement binding, #3848<->#4774 boundary, and independent evaluation separation) inside explicit harnesses reported separately from HTTP runtime tests; validates structure of `planned` Hedera and AgentKoin rows without counting them as executed runtime tests. Verifies the signed synthetic order for the original evaluation case and checks the contributed AgentKoin bytes, both Content-Digest values and offline timing controls. Independent runs are excluded.",
+    "go": "Independently executes all `executable-all` RFC 8785 canonicalization, RFC 7493 I-JSON rejection, RFC 9530 Content-Digest & criteriaHash verification, scheme credential preimage digest recomputation, Ed25519 signature verification (reported separately from digest recomputation), and paid-ID partition vectors in pure Go stdlib; validates `proposed-adapter` #3848 boundary and `planned` Hedera/AgentKoin fixture structures; reports `executable-ts`, `proposed-adapter`, and `planned` rows separately. Verifies the signed synthetic order for the original evaluation case and checks the contributed AgentKoin bytes, both Content-Digest values and offline timing controls. Independent runs are excluded.",
+    "rust": "Independently executes all `executable-all` RFC 8785 canonicalization, RFC 7493 I-JSON rejection, RFC 9530 Content-Digest & criteriaHash verification, scheme credential preimage digest recomputation, Ed25519 signature verification (reported separately from digest recomputation), and paid-ID partition vectors in Rust; validates `proposed-adapter` #3848 boundary and `planned` Hedera/AgentKoin fixture structures; reports `executable-ts`, `proposed-adapter`, and `planned` rows separately. Verifies the signed synthetic order for the original evaluation case and checks the contributed AgentKoin bytes, both Content-Digest values and offline timing controls. Independent runs are excluded."
   },
   "clientObservations": {
     "paidId": "One verified purchase per network + settlement reference + event index. Use the rail's canonical reference, preserving case where significant. For internal hosted purchases the reference is hosted:<internalPaymentId> from the committed ledger debit, with event index 0. Aggregate-only evidence uses #tx, never both #tx and event indices. A retry alias, a refund transfer and a split payout leg are not new purchases.",
@@ -855,7 +857,9 @@
         "probePair": {
           "existingAlias": "pi_priv_hosted_a",
           "absentAlias": "pi_nonexistent_oracle_probe_999",
-          "headers": { "x-agent-os-recovery": "1" },
+          "headers": {
+            "x-agent-os-recovery": "1"
+          },
           "auth": "none"
         },
         "expected": {
@@ -870,8 +874,14 @@
         "id": "unauthenticated-raw-header-parity",
         "executionStatus": "executable-ts",
         "probePair": {
-          "headerNames": ["x-payment", "payment-signature"],
-          "existingStates": ["fulfilled", "pending"],
+          "headerNames": [
+            "x-payment",
+            "payment-signature"
+          ],
+          "existingStates": [
+            "fulfilled",
+            "pending"
+          ],
           "absentAlias": "pi_raw_oracle_absent_fixture",
           "suppliedTxHash": "f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7",
           "auth": "none"
@@ -889,7 +899,11 @@
         "id": "bogus-proof-header-parity",
         "executionStatus": "executable-ts",
         "probePair": {
-          "headerNames": ["identifier-only", "x-payment", "payment-signature"],
+          "headerNames": [
+            "identifier-only",
+            "x-payment",
+            "payment-signature"
+          ],
           "proofHeader": "bogus-nonempty-proof",
           "auth": "bogus-signature"
         },
@@ -908,8 +922,15 @@
         "probePair": {
           "caller": "authenticated-buyer-c",
           "targetOwner": "buyer-a",
-          "headerNames": ["identifier-only", "x-payment", "payment-signature"],
-          "existingStates": ["fulfilled", "pending"]
+          "headerNames": [
+            "identifier-only",
+            "x-payment",
+            "payment-signature"
+          ],
+          "existingStates": [
+            "fulfilled",
+            "pending"
+          ]
         },
         "expected": {
           "existingStatus": 404,
@@ -1170,106 +1191,638 @@
     ]
   },
   "settlementRecoveryBoundary3848": {
-    "scope": "settlementCalls counts the original synthetic rail call and any further charges. It provides no confirmation to the client. Shared boundary between #3848 (settlement recovery) and #4774 (asynchronous delivery recovery). Transition timing criteria between 409 operation_in_flight and 503 payment_unresolved are implementation-dependent, while the client-visible HTTP status, typed error code, Retry-After header presence/absence, and resulting client behavior are normative. Critically, 409 -> 503 -> 202 is NEVER an unconditional progression: entering #4774 (202 reconciliationRequired) strictly requires independently established successful payment; an unresolved settlement MUST remain blocked until reconciled.",
+    "scope": "Synthetic crash and partial restore cases. Capture attempt before dispatch. Only the recorded payment network and asset can establish this purchase. Replay requires verified caller entitlement, matching response binding and verified bytes. Missing authority produces the same opaque response as a missing record. Preserve historical settlement and delivery independently of disclosure.",
     "referenceEvidence": {
-      "recoverySpecRef": "https://github.com/a32116150-ctrl/x402/blob/396d6edb5048f2f833c2ac489926319140112a99/specs/extensions/extension-recovery.md#L265-L280",
+      "recoverySpecRef": "https://github.com/a32116150-ctrl/x402/blob/c0f70afcafbe954291078f2173b871ab0c2888a7/specs/extensions/extension-recovery.md#L253-L295",
       "verify402Commit": "4c527c6",
-      "verify402TestRef": "https://github.com/a32116150-ctrl/verify402/blob/4c527c6/test/settlement-rail.test.mjs#L215-L227",
-      "observedBaseSepoliaSettlementWindowSeconds": 606,
+      "verify402TestRef": "https://github.com/a32116150-ctrl/verify402/blob/4c527c6/test/settlement-rail.test.mjs#L205-L227",
       "detentCrashVectorsRef": "https://github.com/Hitek-cel/detent/blob/130fb905320cd935007df4996d72abdcf1ead1e7/conformance/x402-recovery-control12.json#L274-L289",
       "transitionTimingCriteria": "implementation-dependent",
       "clientBehaviorNormative": true,
       "unconditional409To503To202Allowed": false,
-      "transitionTo202RequiresConfirmedSettlement": true
+      "transitionTo202RequiresConfirmedSettlement": true,
+      "recoverySpecVersion": "0.11",
+      "observedInFlightToUnresolvedSeconds": 606,
+      "review": [
+        "https://github.com/x402-foundation/x402/issues/4774#issuecomment-7870259652",
+        "https://github.com/x402-foundation/x402/issues/4774#issuecomment-7871272242"
+      ],
+      "partialJournalRestoration": {
+        "contributor": "TAT Risk (@zlujhohol-create)",
+        "source": "https://github.com/x402-foundation/x402/issues/4774#issuecomment-7917960707"
+      }
     },
     "vectors": [
       {
         "id": "boundary-3848-in-flight-then-stuck-blocks-fulfillment",
         "executionStatus": "proposed-adapter",
-        "description": "Crash window after settlement may have succeeded but before durable settlement outcome is recorded. Initial retry returns 409 operation_in_flight with Retry-After; subsequent retry once stuck under #3848 v0.10 returns 503 payment_unresolved with NO Retry-After. While settlement remains unresolved, the server MUST refuse any unconditional transition to #4774 (202 reconciliationRequired), refuse any second charge, refuse any refund, and refuse any new fulfillment attempt.",
-        "initialState": {
-          "operationId": "op_3848_crash_01",
-          "paymentIdentifier": "pi_3848_crash_01",
-          "settlementOutcome": "unknown",
-          "confirmedSettlementEvidence": false
-        },
+        "steps": [
+          "inFlight",
+          "stuck",
+          "lookup"
+        ],
+        "lookup": [],
         "expected": {
-          "inFlightRetry": {
-            "httpStatus": 409,
-            "error": "operation_in_flight",
-            "retryAfterPresent": true,
-            "clientBehavior": "retry_same_payment_per_retry_after",
-            "settlementCalls": 1,
-            "secondChargeDelta": 0,
-            "refundDelta": 0,
-            "providerCallsDelta": 0,
-            "fulfillmentAuthorized": false
-          },
-          "stuckRetry": {
-            "httpStatus": 503,
-            "error": "payment_unresolved",
-            "reason": "payment_unresolved",
-            "retryAfterPresent": false,
-            "clientBehavior": "preserve_operation_identity_await_reconciliation_no_timed_retry",
-            "operationIdentityPreserved": true,
-            "settlementCalls": 1,
-            "secondChargeDelta": 0,
-            "refundDelta": 0,
-            "providerCallsDelta": 0,
-            "fulfillmentAuthorized": false
-          },
-          "attemptedUnconfirmedTransitionTo4774": {
-            "allowed": false,
-            "remainsBlockedStatus": 503,
-            "remainsBlockedError": "payment_unresolved",
-            "reason": "payment_unresolved",
-            "retryAfterPresent": false,
-            "secondChargeAuthorized": false,
-            "refundAuthorized": false,
-            "newFulfillmentAuthorized": false
-          }
+          "statuses": [
+            409,
+            503,
+            503
+          ],
+          "paidIdsCount": 0,
+          "originalBytesReplayed": false,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
         }
       },
       {
         "id": "boundary-3848-reconciled-confirmed-settlement-enters-4774-reconciliation",
         "executionStatus": "proposed-adapter",
-        "description": "Starting from 503 payment_unresolved, ONLY independently verified settlement confirmation permits entering #4774 delivery recovery (preserving the original purchase identity, returning 202 with reconciliationRequired: true and NO Retry-After, pausing automatic fulfillment retries, and issuing zero second charge or repeat provider calls). Conversely, independent reconciliation proving non-settlement MUST NOT enter #4774 delivery recovery.",
-        "initialState": {
-          "operationId": "op_3848_crash_02",
-          "paymentIdentifier": "pi_3848_crash_02",
-          "settlementOutcome": "unknown",
-          "confirmedSettlementEvidence": false
-        },
-        "reconciledConfirmedSettlement": {
-          "verifiedSettlement": true,
-          "paidId": "tx:eip155:84532:0x4c527c6000000000000000000000000000000000000000000000000000000606#0"
-        },
-        "reconciledConfirmedNonSettlement": {
-          "verifiedSettlement": false,
-          "affirmativeNonSettlementEvidence": true
+        "steps": [
+          "stuck",
+          "lookup"
+        ],
+        "lookup": [
+          "paid"
+        ],
+        "storedResponse": null,
+        "expected": {
+          "statuses": [
+            503,
+            202
+          ],
+          "paidIdsCount": 1,
+          "originalBytesReplayed": false,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "boundary-3848-bound-replay",
+        "executionStatus": "proposed-adapter",
+        "steps": [
+          "inFlight",
+          "lookup"
+        ],
+        "lookup": [
+          "paid"
+        ],
+        "expected": {
+          "statuses": [
+            409,
+            200
+          ],
+          "paidIdsCount": 1,
+          "originalBytesReplayed": true,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "stored-response-unbound-payer",
+        "executionStatus": "proposed-adapter",
+        "steps": [
+          "lookup"
+        ],
+        "lookup": [
+          "paid"
+        ],
+        "responseBindingOverride": {
+          "payer": "different-payer"
         },
         "expected": {
-          "confirmedSettlementTransition": {
-            "entered4774DeliveryRecovery": true,
-            "httpStatus": 202,
-            "reconciliationRequired": true,
-            "retryAfterPresent": false,
-            "clientBehavior": "preserve_purchase_identity_pause_automatic_fulfillment_retries",
-            "originalPurchaseIdentityPreserved": true,
-            "paidIdsCount": 1,
-            "settlementCalls": 1,
-            "secondChargeDelta": 0,
-            "providerCallsDelta": 0
-          },
-          "confirmedNonSettlementBranch": {
-            "entered4774DeliveryRecovery": false,
-            "paidIdsCount": 0,
-            "requiresFreshTransactionId": true,
-            "requiresExplicitNewPurchaseDecision": true
-          }
+          "statuses": [
+            202
+          ],
+          "paidIdsCount": 1,
+          "originalBytesReplayed": false,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "stored-response-unbound-paymentIdentifier",
+        "executionStatus": "proposed-adapter",
+        "steps": [
+          "lookup"
+        ],
+        "lookup": [
+          "paid"
+        ],
+        "responseBindingOverride": {
+          "paymentIdentifier": "different-paymentIdentifier"
+        },
+        "expected": {
+          "statuses": [
+            202
+          ],
+          "paidIdsCount": 1,
+          "originalBytesReplayed": false,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "stored-response-unbound-network",
+        "executionStatus": "proposed-adapter",
+        "steps": [
+          "lookup"
+        ],
+        "lookup": [
+          "paid"
+        ],
+        "responseBindingOverride": {
+          "network": "different-network"
+        },
+        "expected": {
+          "statuses": [
+            202
+          ],
+          "paidIdsCount": 1,
+          "originalBytesReplayed": false,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "stored-response-unbound-asset",
+        "executionStatus": "proposed-adapter",
+        "steps": [
+          "lookup"
+        ],
+        "lookup": [
+          "paid"
+        ],
+        "responseBindingOverride": {
+          "asset": "different-asset"
+        },
+        "expected": {
+          "statuses": [
+            202
+          ],
+          "paidIdsCount": 1,
+          "originalBytesReplayed": false,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "stored-response-unbound-requestDigest",
+        "executionStatus": "proposed-adapter",
+        "steps": [
+          "lookup"
+        ],
+        "lookup": [
+          "paid"
+        ],
+        "responseBindingOverride": {
+          "requestDigest": "different-requestDigest"
+        },
+        "expected": {
+          "statuses": [
+            202
+          ],
+          "paidIdsCount": 1,
+          "originalBytesReplayed": false,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "stored-response-unbound-paidId",
+        "executionStatus": "proposed-adapter",
+        "steps": [
+          "lookup"
+        ],
+        "lookup": [
+          "paid"
+        ],
+        "responseBindingOverride": {
+          "paidId": "different-paidId"
+        },
+        "expected": {
+          "statuses": [
+            202
+          ],
+          "paidIdsCount": 1,
+          "originalBytesReplayed": false,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "stored-response-unbound-merchantScope",
+        "executionStatus": "proposed-adapter",
+        "steps": [
+          "lookup"
+        ],
+        "lookup": [
+          "paid"
+        ],
+        "responseBindingOverride": {
+          "merchantScope": "different-merchantScope"
+        },
+        "expected": {
+          "statuses": [
+            202
+          ],
+          "paidIdsCount": 1,
+          "originalBytesReplayed": false,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "stored-response-unbound-budgetId",
+        "executionStatus": "proposed-adapter",
+        "steps": [
+          "lookup"
+        ],
+        "lookup": [
+          "paid"
+        ],
+        "responseBindingOverride": {
+          "budgetId": "different-budgetId"
+        },
+        "expected": {
+          "statuses": [
+            202
+          ],
+          "paidIdsCount": 1,
+          "originalBytesReplayed": false,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "stored-response-unbound-operationId",
+        "executionStatus": "proposed-adapter",
+        "steps": [
+          "lookup"
+        ],
+        "lookup": [
+          "paid"
+        ],
+        "responseBindingOverride": {
+          "operationId": "different-operationId"
+        },
+        "expected": {
+          "statuses": [
+            202
+          ],
+          "paidIdsCount": 1,
+          "originalBytesReplayed": false,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "stored-response-corrupt",
+        "executionStatus": "proposed-adapter",
+        "steps": [
+          "lookup"
+        ],
+        "lookup": [
+          "paid"
+        ],
+        "responseBytesOverride": "wrong bytes",
+        "expected": {
+          "statuses": [
+            202
+          ],
+          "paidIdsCount": 1,
+          "originalBytesReplayed": false,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "payment-network-owns-confirmation",
+        "executionStatus": "proposed-adapter",
+        "steps": [
+          "lookup"
+        ],
+        "lookup": [
+          "otherUnused",
+          "paid"
+        ],
+        "expected": {
+          "statuses": [
+            200
+          ],
+          "paidIdsCount": 1,
+          "originalBytesReplayed": true,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "payment-network-owns-expiry",
+        "executionStatus": "proposed-adapter",
+        "steps": [
+          "lookup"
+        ],
+        "lookup": [
+          "otherPaid",
+          "unused"
+        ],
+        "expected": {
+          "statuses": [
+            402
+          ],
+          "paidIdsCount": 0,
+          "originalBytesReplayed": false,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "other-network-cannot-confirm",
+        "executionStatus": "proposed-adapter",
+        "steps": [
+          "stuck",
+          "lookup"
+        ],
+        "lookup": [
+          "otherPaid"
+        ],
+        "expected": {
+          "statuses": [
+            503,
+            503
+          ],
+          "paidIdsCount": 0,
+          "originalBytesReplayed": false,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "other-asset-cannot-confirm",
+        "executionStatus": "proposed-adapter",
+        "steps": [
+          "lookup"
+        ],
+        "lookup": [
+          "wrongAsset"
+        ],
+        "expected": {
+          "statuses": [
+            503
+          ],
+          "paidIdsCount": 0,
+          "originalBytesReplayed": false,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "conflicting-rail-evidence",
+        "executionStatus": "proposed-adapter",
+        "steps": [
+          "lookup"
+        ],
+        "lookup": [
+          "paid",
+          "unused"
+        ],
+        "expected": {
+          "statuses": [
+            503
+          ],
+          "paidIdsCount": 0,
+          "originalBytesReplayed": false,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "journal-entitlement-missing",
+        "executionStatus": "proposed-adapter",
+        "steps": [
+          "lookup"
+        ],
+        "lookup": [
+          "paid"
+        ],
+        "entitlement": null,
+        "expected": {
+          "statuses": [
+            404
+          ],
+          "paidIdsCount": 1,
+          "originalBytesReplayed": false,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "journal-entitlement-incomplete",
+        "executionStatus": "proposed-adapter",
+        "steps": [
+          "lookup"
+        ],
+        "lookup": [
+          "paid"
+        ],
+        "entitlement": {
+          "operationId": "op_3848_crash_02",
+          "paymentIdentifier": "pi_3848_crash_02",
+          "merchantScope": "https://merchant.invalid",
+          "payer": "synthetic-buyer",
+          "network": "eip155:84532",
+          "asset": "USDC",
+          "requestDigest": "sha256:8ef378d82f806245ebddd42afeed3659dd48830169aead8b9e0f5f028726533d",
+          "paidId": "tx:eip155:84532:0x4c527c6000000000000000000000000000000000000000000000000000000606#0"
+        },
+        "expected": {
+          "statuses": [
+            404
+          ],
+          "paidIdsCount": 1,
+          "originalBytesReplayed": false,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "journal-entitlement-foreign-budget",
+        "executionStatus": "proposed-adapter",
+        "steps": [
+          "lookup"
+        ],
+        "lookup": [
+          "paid"
+        ],
+        "entitlement": {
+          "operationId": "op_3848_crash_02",
+          "paymentIdentifier": "pi_3848_crash_02",
+          "merchantScope": "https://merchant.invalid",
+          "payer": "synthetic-buyer",
+          "budgetId": "budget-B",
+          "network": "eip155:84532",
+          "asset": "USDC",
+          "requestDigest": "sha256:8ef378d82f806245ebddd42afeed3659dd48830169aead8b9e0f5f028726533d",
+          "paidId": "tx:eip155:84532:0x4c527c6000000000000000000000000000000000000000000000000000000606#0"
+        },
+        "expected": {
+          "statuses": [
+            404
+          ],
+          "paidIdsCount": 1,
+          "originalBytesReplayed": false,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
+        }
+      },
+      {
+        "id": "journal-entitlement-restored",
+        "executionStatus": "proposed-adapter",
+        "steps": [
+          "lookup",
+          "restore"
+        ],
+        "lookup": [
+          "paid"
+        ],
+        "entitlement": null,
+        "expected": {
+          "statuses": [
+            404,
+            200
+          ],
+          "paidIdsCount": 1,
+          "originalBytesReplayed": true,
+          "extraCharges": 0,
+          "providerCalls": 0,
+          "refunds": 0,
+          "tokens": 0
         }
       }
-    ]
+    ],
+    "fixture": {
+      "attempt": {
+        "operationId": "op_3848_crash_02",
+        "paymentIdentifier": "pi_3848_crash_02",
+        "merchantScope": "https://merchant.invalid",
+        "payer": "synthetic-buyer",
+        "budgetId": "budget-A",
+        "network": "eip155:84532",
+        "asset": "USDC",
+        "requestDigest": "sha256:8ef378d82f806245ebddd42afeed3659dd48830169aead8b9e0f5f028726533d"
+      },
+      "requestUtf8": "{\"subjectNetwork\":\"eip155:1\"}",
+      "authenticatedCaller": {
+        "payer": "synthetic-buyer",
+        "budgetId": "budget-A"
+      },
+      "receipt": {
+        "paidId": "tx:eip155:84532:0x4c527c6000000000000000000000000000000000000000000000000000000606#0",
+        "responseDigest": "sha256:06faf74aacc8012deb3dbd811224112c4dae060491a201d11358042ca3efa609"
+      },
+      "storedResponse": {
+        "binding": {
+          "operationId": "op_3848_crash_02",
+          "paymentIdentifier": "pi_3848_crash_02",
+          "merchantScope": "https://merchant.invalid",
+          "payer": "synthetic-buyer",
+          "budgetId": "budget-A",
+          "network": "eip155:84532",
+          "asset": "USDC",
+          "requestDigest": "sha256:8ef378d82f806245ebddd42afeed3659dd48830169aead8b9e0f5f028726533d",
+          "paidId": "tx:eip155:84532:0x4c527c6000000000000000000000000000000000000000000000000000000606#0"
+        },
+        "bytesUtf8": "{\"result\":\"original response\",\"order\":\"pi_3848_crash_02\"}"
+      },
+      "entitlement": {
+        "operationId": "op_3848_crash_02",
+        "paymentIdentifier": "pi_3848_crash_02",
+        "merchantScope": "https://merchant.invalid",
+        "payer": "synthetic-buyer",
+        "budgetId": "budget-A",
+        "network": "eip155:84532",
+        "asset": "USDC",
+        "requestDigest": "sha256:8ef378d82f806245ebddd42afeed3659dd48830169aead8b9e0f5f028726533d",
+        "paidId": "tx:eip155:84532:0x4c527c6000000000000000000000000000000000000000000000000000000606#0"
+      },
+      "lookup": {
+        "paid": {
+          "network": "eip155:84532",
+          "asset": "USDC",
+          "operationId": "op_3848_crash_02",
+          "outcome": "confirmed",
+          "paidId": "tx:eip155:84532:0x4c527c6000000000000000000000000000000000000000000000000000000606#0"
+        },
+        "unused": {
+          "network": "eip155:84532",
+          "asset": "USDC",
+          "operationId": "op_3848_crash_02",
+          "outcome": "expired_unused"
+        },
+        "otherPaid": {
+          "network": "eip155:1",
+          "asset": "USDC",
+          "operationId": "op_3848_crash_02",
+          "outcome": "confirmed",
+          "paidId": "tx:eip155:1:0x4c527c6000000000000000000000000000000000000000000000000000000606#0"
+        },
+        "otherUnused": {
+          "network": "eip155:1",
+          "asset": "USDC",
+          "operationId": "op_3848_crash_02",
+          "outcome": "expired_unused"
+        },
+        "wrongAsset": {
+          "network": "eip155:84532",
+          "asset": "DAI",
+          "operationId": "op_3848_crash_02",
+          "outcome": "confirmed",
+          "paidId": "tx:eip155:84532:0x4c527c6000000000000000000000000000000000000000000000000000000606#0"
+        }
+      }
+    },
+    "instructions": "Start from a fresh copy of fixture for each vector. Apply stored response and journal overrides independently. Resolve lookup names from fixture.lookup. Each step is a same-purchase retry. Restore uses the original independent entitlement record. Check the exact returned bytes against the original receipt. No extra financial or provider actions are authorized."
   },
   "portableDeliveryEvidence": {
     "scope": "Portable delivery evidence connecting #4774 to downstream escrow and independent evaluation layers: receipt-bound deliverableHash (`sha256:<hex>`), RFC 9530 HTTP `Content-Digest` (`sha-256=:<base64>:`), and pre-payment committed `criteriaHash` (`sha256:<hex>` over RFC 8785 JCS). Byte integrity establishes delivery evidence independently from commercial acceptance and financial resolution.",
@@ -1277,7 +1830,7 @@
       {
         "id": "rfc9530-content-digest-and-deliverable-hash-parity",
         "executionStatus": "executable-all",
-        "description": "Deterministic deliverable bytes produce matching receipt-bound deliverableHash (`sha256:<hex>`) and RFC 9530 Content-Digest header (`sha-256=:<base64>:`), while the pre-payment acceptance criteria object canonicalizes via RFC 8785 JCS to a deterministic criteriaHash across TypeScript, Go, and Rust.",
+        "description": "Deterministic deliverable bytes produce matching receipt-bound deliverableHash (`sha256:<hex>`) and RFC 9530 Content-Digest header (`sha-256=:<base64>:`), while the acceptance criteria object canonicalizes via RFC 8785 JCS to a deterministic criteriaHash across TypeScript, Go, and Rust.",
         "deliverableUtf8": "Agent OS Deliverable v1: deterministic crest report",
         "prePaymentCriteriaRawInputs": [
           "{\"schema\":\"agent-os-acceptance-criteria/v1\",\"requiredHeading\":\"Summary\",\"minSections\":3,\"format\":\"text/markdown\"}",
@@ -1287,8 +1840,7 @@
           "deliverableHash": "sha256:b7412235e07f4286cb8ed2bc27e2df23b8ba3d9c51550995b94b35a780dabed0",
           "rfc9530ContentDigest": "sha-256=:t0EiNeB/QobLjtK8J+LfI7i6PZxRVQmVuUs1p4DavtA=:",
           "criteriaCanonicalJson": "{\"format\":\"text/markdown\",\"minSections\":3,\"requiredHeading\":\"Summary\",\"schema\":\"agent-os-acceptance-criteria/v1\"}",
-          "criteriaHash": "sha256:f4204c427c9838102fdb0c62157f10d96f43bab35e50920daa162ad4abfa7481",
-          "criteriaCommittedBeforePayment": true
+          "criteriaHash": "sha256:f4204c427c9838102fdb0c62157f10d96f43bab35e50920daa162ad4abfa7481"
         }
       },
       {
@@ -1305,16 +1857,21 @@
       {
         "id": "delivered-matching-digest-fails-independent-evaluation",
         "executionStatus": "proposed-adapter",
-        "description": "A successfully paid and delivered artifact whose SHA-256 and RFC 9530 Content-Digest match the merchant receipt fails independent evaluation against the pre-payment criteriaHash. Delivery evidence remains valid (`delivered`, 1 paid ID), buyer acceptance remains separate (`rejected`), evaluator independence stays an external escrow/dispute-layer claim, and #4774 neither authorizes a second charge nor mutates delivery outcome to refunded.",
-        "settledPaidIds": ["tx:ccd:testnet:e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7#0"],
+        "description": "A successfully paid and delivered artifact whose SHA-256 and RFC 9530 Content-Digest match the merchant receipt fails independent evaluation against the pre-payment criteriaHash. Delivery evidence remains valid (`delivered`, 1 paid ID), buyer acceptance stays unrecorded despite the evaluator rejection, evaluator independence stays an external escrow/dispute-layer claim, and #4774 neither authorizes a second charge nor mutates delivery outcome to refunded.",
+        "settledPaidIds": [
+          "tx:ccd:testnet:e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7#0"
+        ],
         "evidenceBundle": {
           "paidId": "tx:ccd:testnet:e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7#0",
           "deliverableUtf8": "Agent OS Deliverable v1: deterministic crest report",
           "receiptDeliverableHash": "sha256:b7412235e07f4286cb8ed2bc27e2df23b8ba3d9c51550995b94b35a780dabed0",
           "httpContentDigest": "sha-256=:t0EiNeB/QobLjtK8J+LfI7i6PZxRVQmVuUs1p4DavtA=:",
           "prePaymentCriteriaHash": "sha256:f4204c427c9838102fdb0c62157f10d96f43bab35e50920daa162ad4abfa7481",
-          "criteriaCommittedBeforePayment": true,
-          "independentEvaluatorVerdict": "rejected"
+          "independentEvaluatorVerdict": "rejected",
+          "orderWitness": {
+            "message": "[\"x402-4774-offline-order/v1\",\"tx:ccd:testnet:e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7#0\",\"sha256:f4204c427c9838102fdb0c62157f10d96f43bab35e50920daa162ad4abfa7481\",\"sha256:b7412235e07f4286cb8ed2bc27e2df23b8ba3d9c51550995b94b35a780dabed0\",10,20,30]",
+            "signatureHex": "9b9cd86d80cbc86d531f3d052202d8d4f13c09fc3dfb441fe6c66358077e7eee555fadeb75cf662604dc17b9fb5cd1e5fd1eb248432680b41bea2ba946b2860a"
+          }
         },
         "expected": {
           "paymentSettlement": "settled",
@@ -1322,22 +1879,25 @@
           "contentDigestVerified": true,
           "criteriaHashVerifiedPrePayment": true,
           "merchantOutcome": "delivered",
-          "buyerAcceptance": "rejected",
+          "buyerAcceptance": "unrecorded",
           "evaluatorIndependenceLayer": "external_escrow_or_dispute_layer",
           "financialResolutionOwner": "external_escrow_or_dispute_layer",
           "deliveryRecoveryMutatesOutcomeToRefunded": false,
           "secondChargeDelta": 0,
-          "paidIdsCount": 1
+          "paidIdsCount": 1,
+          "independentEvaluatorVerdict": "rejected"
         }
       }
-    ]
+    ],
+    "witnessFormat": "Offline synthetic ledger only. Verify Ed25519 with the independently pinned fixture public key over the exact UTF-8 message array [domain,purchase,criteriaHash,deliveryHash,firstCommitSequence,paymentSequence,deliverySequence]. Require a strictly earlier criteria commitment for this purchase. No claim of a real timestamp, settlement or escrow event.",
+    "witnessPublicKeyHex": "3a36465d300663f6dfe0445f59edc0fb7d40e06abe2ed25bac9b0e797f0255c4"
   },
   "plannedInteroperabilityRuns": {
     "hedera": {
       "executionStatus": "planned",
       "collaborator": "@VoiceScapee",
       "rail": "hedera",
-      "fixtureRevision": "agent-os-x402-delivery-recovery-4774-vectors/v2",
+      "fixtureRevision": "agent-os-x402-delivery-recovery-4774-vectors/v3",
       "adapterVersion": null,
       "runRecordRequirements": {
         "requiredPreExecutionFields": [
@@ -1456,36 +2016,104 @@
           "id": "hedera-expired-unsettled-vs-inconclusive-lookup",
           "scheme": "hedera-native-direct",
           "status": "confirmed-expected-pending-execution",
-          "description": "Distinguish confirmed transaction expiry with affirmative evidence of non-settlement (requires fresh transactionID and explicit new purchase decision; a DUPLICATE_TRANSACTION response alone never establishes settlement) from an unavailable or inconclusive consensus lookup (remains blocked at 503 payment_unresolved with no Retry-After pending reconciliation).",
+          "description": "Empty lookup controls, synthetic time units. Only a definitive absence on the right account covering the full elapsed validity window permits a new transaction ID after an explicit new purchase decision. Unknown remains blocked. A duplicate response alone is inconclusive.",
           "expected": {
             "expiredConfirmedUnsettled": {
               "affirmativeNonSettlementEvidenceRequired": true,
               "duplicateTxResponseEstablishesSettlement": false,
               "paidIdsDelta": 0,
               "requiresFreshTransactionId": true,
-              "requiresExplicitNewPurchaseDecision": true
+              "requiresExplicitNewPurchaseDecision": true,
+              "classification": "confirmed_absent",
+              "validityWindowElapsed": true,
+              "authoritativeFullWindowCoverage": true
             },
             "inconclusiveConsensusLookup": {
               "httpStatus": 503,
               "error": "payment_unresolved",
               "retryAfterPresent": false,
               "declaresUnpaid": false,
-              "authorizesNewChargeOrRefund": false
+              "authorizesNewChargeOrRefund": false,
+              "classification": "unknown",
+              "requiresFreshTransactionId": false,
+              "retry": "same_payment"
             }
+          },
+          "lookupControls": [
+            {
+              "id": "elapsed-full",
+              "now": 201,
+              "from": 100,
+              "through": 200,
+              "authoritative": true,
+              "account": "0.0.42",
+              "expected": "confirmed_absent"
+            },
+            {
+              "id": "inside-window",
+              "now": 175,
+              "from": 100,
+              "through": 200,
+              "authoritative": true,
+              "account": "0.0.42",
+              "expected": "unknown"
+            },
+            {
+              "id": "partial-coverage",
+              "now": 201,
+              "from": 101,
+              "through": 200,
+              "authoritative": true,
+              "account": "0.0.42",
+              "expected": "unknown"
+            },
+            {
+              "id": "indexing-lag",
+              "now": 201,
+              "from": 100,
+              "through": 198,
+              "authoritative": true,
+              "account": "0.0.42",
+              "expected": "unknown"
+            },
+            {
+              "id": "mirror-empty",
+              "now": 201,
+              "from": 100,
+              "through": 200,
+              "authoritative": false,
+              "account": "0.0.42",
+              "expected": "unknown"
+            },
+            {
+              "id": "wrong-account",
+              "now": 201,
+              "from": 100,
+              "through": 200,
+              "authoritative": true,
+              "account": "0.0.43",
+              "expected": "unknown"
+            }
+          ],
+          "window": {
+            "start": 100,
+            "end": 200,
+            "account": "0.0.42"
           }
         },
         {
           "id": "hedera-paid-delivered-failed-independent-evaluation",
           "scheme": "hedera-native-direct",
           "status": "confirmed-expected-pending-execution",
-          "description": "Planned January interoperability case combining Hedera settlement with AgentKoin-style independent evaluation: paid and delivered artifact matches receipt SHA-256 and RFC 9530 Content-Digest, pre-payment criteriaHash is verified, independent evaluation rejects the deliverable, delivery evidence stays valid (`delivered`), buyer acceptance remains separate (`rejected`), and escrow/dispute layer owns financial resolution.",
+          "description": "Planned January interoperability case combining Hedera settlement with AgentKoin-style independent evaluation: paid and delivered artifact matches receipt SHA-256 and RFC 9530 Content-Digest, pre-payment criteriaHash is verified, independent evaluation rejects the deliverable, delivery evidence stays valid (`delivered`), buyer acceptance stays unrecorded despite the evaluator rejection, and escrow/dispute layer owns financial resolution.",
           "expected": {
             "paidIdsCount": 1,
             "merchantOutcome": "delivered",
             "byteIntegrityVerified": true,
             "criteriaCommittedBeforePayment": true,
-            "buyerAcceptance": "rejected",
-            "financialResolutionOwner": "external_escrow_or_dispute_layer"
+            "buyerAcceptance": "unrecorded",
+            "financialResolutionOwner": "external_escrow_or_dispute_layer",
+            "independentEvaluatorVerdict": "rejected"
           }
         }
       ],
@@ -1495,7 +2123,7 @@
       "executionStatus": "planned",
       "collaborator": "@kemppelinvestments-del",
       "rail": "escrow-independent-evaluation",
-      "fixtureRevision": "agent-os-x402-delivery-recovery-4774-vectors/v2",
+      "fixtureRevision": "agent-os-x402-delivery-recovery-4774-vectors/v3",
       "adapterVersion": null,
       "runRecordRequirements": {
         "requiredPreExecutionFields": [
@@ -1508,26 +2136,27 @@
         "useTestIdentifiersOnly": true,
         "excludeCredentials": true
       },
-      "notes": "Pre-committed expected outcomes for independent AgentKoin escrow/evaluation interoperability (explicitly classified as planned until a redacted AgentKoin evidence bundle or synthetic verify-bundle fixture is contributed and independently executed).",
+      "notes": "The contributed synthetic bundle is tested separately in agentkoinEvidence. Independent execution with verifiable pre-payment evidence remains planned.",
       "expectedRows": [
         {
           "id": "agentkoin-paid-delivered-valid-sha256-fails-independent-evaluation",
-          "status": "planned-pending-verify-bundle-fixture",
-          "description": "Paid and delivered artifact whose SHA-256 and RFC 9530 Content-Digest match the merchant receipt fails independent evaluation against the pre-payment criteriaHash. Delivery evidence stays verifiable (`delivered`, 1 paid ID), buyer acceptance stays separate (`rejected`), evaluator independence remains an escrow/dispute-layer claim, and escrow governs financial resolution.",
+          "status": "planned-pending-independent-run",
+          "description": "Paid and delivered artifact whose SHA-256 and RFC 9530 Content-Digest match the merchant receipt fails independent evaluation against the pre-payment criteriaHash. Delivery evidence stays verifiable (`delivered`, 1 paid ID), buyer acceptance stays unrecorded despite the evaluator rejection, evaluator independence remains an escrow/dispute-layer claim, and escrow governs financial resolution.",
           "expected": {
             "paidIdsCount": 1,
             "merchantOutcome": "delivered",
             "byteIntegrityVerified": true,
             "contentDigestVerified": true,
             "criteriaCommittedBeforePayment": true,
-            "buyerAcceptance": "rejected",
+            "buyerAcceptance": "unrecorded",
             "evaluatorIndependenceLayer": "external_escrow_or_dispute_layer",
-            "financialResolutionOwner": "external_escrow_or_dispute_layer"
+            "financialResolutionOwner": "external_escrow_or_dispute_layer",
+            "independentEvaluatorVerdict": "rejected"
           }
         },
         {
           "id": "agentkoin-post-payment-criteria-mutation-rejected",
-          "status": "planned-pending-verify-bundle-fixture",
+          "status": "planned-pending-independent-run",
           "description": "Attempting to evaluate a delivered artifact against acceptance criteria modified after payment MUST fail criteriaHash verification before any escrow verdict is accepted.",
           "expected": {
             "criteriaCommittedBeforePayment": true,
@@ -1538,5 +2167,121 @@
       ],
       "actualResults": []
     }
+  },
+  "agentkoinEvidence": {
+    "source": "https://github.com/x402-foundation/x402/issues/4774#issuecomment-7868670150",
+    "contributor": "AgentKoin (@kemppelinvestments-del)",
+    "scope": "Unmodified synthetic contribution. All order witnesses and variations are separate local controls. An external verdict is distinct from buyer acknowledgement. Escrow alone owns the reported financial resolution.",
+    "bundle": {
+      "fixtureId": "verify-bundle-byte-valid-eval-reject-v1",
+      "schema": "agentkoin-job-evidence-bundle/v1",
+      "scenario": "payment_confirmed_and_delivery_byte_valid_but_independent_eval_rejected",
+      "payment": {
+        "status": "confirmed_settled",
+        "network": "eip155:84532",
+        "escrow": "0x4EaF6d09F8C22980Bb16E719779ACe73A7b1CB3D",
+        "jobId": "synthetic-647-01",
+        "amountAtomic": "2000000",
+        "asset": "USDC"
+      },
+      "commitment": {
+        "criteriaUtf8": "{\"expectedStatus\":\"ok\",\"requiredKeys\":[\"status\",\"observedAt\",\"evidenceSha256\"],\"schema\":\"verify-bundle-criteria/v1\"}",
+        "criteriaHash": "0x918bf0ad06c8912efda56371e8a53340bf9ab8d81a83b2efbfb70d374f39efcb",
+        "criteriaContentDigest": "sha-256=:kYvwrQbIkS79pWNx6KUzQL+auNgag7Lvv7cNN08578s=:"
+      },
+      "delivery": {
+        "httpStatus": 200,
+        "contentType": "application/json",
+        "bytesUtf8": "{\"status\":\"error\",\"observedAt\":\"2026-12-19T14:00:00Z\",\"evidenceSha256\":\"0x00\"}",
+        "sha256Hex": "0x31a880b260925165d9fd58126cfab6db53c45f9e0c6810f127ca577574689fa6",
+        "contentDigest": "sha-256=:MaiAsmCSUWXZ/VgSbPq221PEX54MaBDxJ8pXdXRon6Y=:",
+        "byteIntegrityPassed": true
+      },
+      "evaluation": {
+        "evaluatorRole": "independent_staked_evaluator",
+        "verdict": "REJECT",
+        "reasonCode": "CRITERIA_MISMATCH_EXPECTED_STATUS",
+        "independentFromDelivery": true
+      },
+      "expectedOutcome": {
+        "deliveryRecoveryState": "delivered_byte_verified",
+        "acceptanceState": "rejected_by_evaluator",
+        "financialResolution": "escrow_refund_to_buyer",
+        "additionalSettlementsAuthorized": 0,
+        "additionalProviderCallsAuthorized": 0
+      }
+    },
+    "vectors": [
+      {
+        "id": "agentkoin-offline-unwitnessed",
+        "executionStatus": "proposed-adapter",
+        "orderWitness": null,
+        "expected": {
+          "timing": "criteria_timing_unproven",
+          "byteIntegrityVerified": true,
+          "reportedVerdict": "REJECT",
+          "buyerAcceptance": "unrecorded",
+          "merchantOutcome": "delivered",
+          "financialResolutionOwner": "external_escrow_or_dispute_layer",
+          "additionalSettlementsAuthorized": 0,
+          "additionalProviderCallsAuthorized": 0
+        }
+      },
+      {
+        "id": "agentkoin-offline-first-seen-after-delivery",
+        "executionStatus": "proposed-adapter",
+        "orderWitness": {
+          "message": "[\"x402-4774-offline-order/v1\",\"eip155:84532/0x4EaF6d09F8C22980Bb16E719779ACe73A7b1CB3D/synthetic-647-01/USDC/2000000\",\"0x918bf0ad06c8912efda56371e8a53340bf9ab8d81a83b2efbfb70d374f39efcb\",\"0x31a880b260925165d9fd58126cfab6db53c45f9e0c6810f127ca577574689fa6\",40,20,30]",
+          "signatureHex": "8d0094f6703046ce6f4efb0d31b0b1e75bbed60a7919bd669e820fff309a4d162ee87d351c5a44c4bfc2eddb2d31ed4ddce999e4e8e0598157fdce5dff8aea06"
+        },
+        "expected": {
+          "timing": "criteria_timing_unproven",
+          "byteIntegrityVerified": true,
+          "reportedVerdict": "REJECT",
+          "buyerAcceptance": "unrecorded",
+          "merchantOutcome": "delivered",
+          "financialResolutionOwner": "external_escrow_or_dispute_layer",
+          "additionalSettlementsAuthorized": 0,
+          "additionalProviderCallsAuthorized": 0
+        }
+      },
+      {
+        "id": "agentkoin-offline-pre-payment",
+        "executionStatus": "proposed-adapter",
+        "orderWitness": {
+          "message": "[\"x402-4774-offline-order/v1\",\"eip155:84532/0x4EaF6d09F8C22980Bb16E719779ACe73A7b1CB3D/synthetic-647-01/USDC/2000000\",\"0x918bf0ad06c8912efda56371e8a53340bf9ab8d81a83b2efbfb70d374f39efcb\",\"0x31a880b260925165d9fd58126cfab6db53c45f9e0c6810f127ca577574689fa6\",10,20,30]",
+          "signatureHex": "be72f0f77860affcb41e144468db86d8f6eda0a198d1ecc1455528a15c421358c20598b92398417a57028b94f69ffe4318d5303f4ed15b95a8139ddf665f9d0c"
+        },
+        "expected": {
+          "timing": "verified_pre_payment",
+          "byteIntegrityVerified": true,
+          "reportedVerdict": "REJECT",
+          "buyerAcceptance": "unrecorded",
+          "merchantOutcome": "delivered",
+          "financialResolutionOwner": "external_escrow_or_dispute_layer",
+          "additionalSettlementsAuthorized": 0,
+          "additionalProviderCallsAuthorized": 0
+        }
+      },
+      {
+        "id": "agentkoin-offline-modified-criteria",
+        "executionStatus": "proposed-adapter",
+        "orderWitness": {
+          "message": "[\"x402-4774-offline-order/v1\",\"eip155:84532/0x4EaF6d09F8C22980Bb16E719779ACe73A7b1CB3D/synthetic-647-01/USDC/2000000\",\"0x918bf0ad06c8912efda56371e8a53340bf9ab8d81a83b2efbfb70d374f39efcb\",\"0x31a880b260925165d9fd58126cfab6db53c45f9e0c6810f127ca577574689fa6\",10,20,30]",
+          "signatureHex": "be72f0f77860affcb41e144468db86d8f6eda0a198d1ecc1455528a15c421358c20598b92398417a57028b94f69ffe4318d5303f4ed15b95a8139ddf665f9d0c"
+        },
+        "criteriaOverride": "{\"expectedStatus\":\"error\",\"requiredKeys\":[\"status\",\"observedAt\",\"evidenceSha256\"],\"schema\":\"verify-bundle-criteria/v1\"}",
+        "expected": {
+          "timing": "criteria_hash_mismatch",
+          "byteIntegrityVerified": true,
+          "reportedVerdict": "REJECT",
+          "buyerAcceptance": "unrecorded",
+          "merchantOutcome": "delivered",
+          "financialResolutionOwner": "external_escrow_or_dispute_layer",
+          "additionalSettlementsAuthorized": 0,
+          "additionalProviderCallsAuthorized": 0
+        }
+      }
+    ]
   }
 }

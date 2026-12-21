@@ -8,8 +8,9 @@
  */
 
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -170,6 +171,60 @@ async function main() {
       );
       const rustWf = readFileSync(join(REPO_ROOT, '.github', 'workflows', 'verify-desktop-rust.yml'), 'utf8');
       assert.ok(rustWf.includes('fetch-bundled-node.mjs --stub-for-check'), 'verify-desktop-rust.yml missing --stub-for-check step');
+    });
+
+    await check('Sprint 37.4.0 R4-E: GRPO notebook export works from the bundled sidecar layout (worker at dist/sidecar/forge-worker/)', async () => {
+      // Reproduce the packaged resource layout: the exporter inlined into dist/sidecar/<bundle>.mjs by
+      // esbuild with build-desktop-sidecar.mjs's options, and the worker copied beside it — and NO
+      // packages/forge/worker next to the bundle, as in the installed app.
+      const { build } = await import('esbuild');
+      const app = join(scratch, 'packaged-app');
+      const sidecarDir = join(app, 'dist', 'sidecar');
+      const workerDir = join(sidecarDir, 'forge-worker');
+      mkdirSync(workerDir, { recursive: true });
+      const workerCopy = join(workerDir, 'forge_worker.py');
+      copyFileSync(join(REPO_ROOT, 'packages', 'forge', 'worker', 'forge_worker.py'), workerCopy);
+      const exporterSrc = join(REPO_ROOT, 'packages', 'forge', 'src', 'notebook-exporter.ts').replace(/\\/g, '/');
+      const entry = join(scratch, 'notebook-probe-entry.ts');
+      writeFileSync(entry, [
+        `import { generateForgeNotebook } from ${JSON.stringify(exporterSrc)};`,
+        'const workerScriptPath = process.env.PROBE_WORKER_SCRIPT || undefined;',
+        'try {',
+        "  const nb = generateForgeNotebook({ target: 'colab', baseModel: 'Qwen/Qwen3-0.6B', recipe: 'grpo-lora', ...(workerScriptPath ? { workerScriptPath } : {}) });",
+        "  console.log(JSON.stringify({ ok: true, verifier: nb.notebookJson.includes('def verify_exact_answer') && nb.notebookJson.includes('forge-portable-verifiers') }));",
+        '} catch (err) {',
+        '  console.log(JSON.stringify({ ok: false, code: (err as { code?: string }).code, message: String((err as Error).message) }));',
+        '}',
+      ].join('\n'));
+      const bundle = join(sidecarDir, 'notebook-probe.mjs');
+      await build({
+        entryPoints: [entry],
+        outfile: bundle,
+        bundle: true,
+        platform: 'node',
+        format: 'esm',
+        target: 'node22',
+        banner: { js: "import { createRequire as __c } from 'node:module'; const require = __c(import.meta.url);" },
+        external: ['bufferutil', 'utf-8-validate', 'node:sqlite'],
+        logLevel: 'error',
+        absWorkingDir: REPO_ROOT,
+      });
+      const run = (env: Record<string, string> = {}): Record<string, unknown> => {
+        const r = spawnSync(process.execPath, [bundle], { cwd: app, encoding: 'utf8', env: { ...process.env, ...env }, timeout: 60_000 });
+        assert.equal(r.status, 0, `probe exited ${r.status}: ${r.stderr.slice(0, 500)}`);
+        return JSON.parse(r.stdout.trim().split('\n').pop() ?? '{}') as Record<string, unknown>;
+      };
+      // No path passed: the module-relative default must find the sibling forge-worker/ copy.
+      const byDefault = run();
+      assert.deepEqual(byDefault, { ok: true, verifier: true }, `default resolution in the bundle: ${JSON.stringify(byDefault)}`);
+      // The path the Panel resolves for training (resolveForgeWorkerScriptPath) is honoured.
+      const explicit = run({ PROBE_WORKER_SCRIPT: workerCopy });
+      assert.deepEqual(explicit, { ok: true, verifier: true }, `explicit worker path: ${JSON.stringify(explicit)}`);
+      // Fail closed when the worker is missing: never a notebook without the verifier block.
+      rmSync(workerDir, { recursive: true, force: true });
+      const missing = run();
+      assert.equal(missing.ok, false);
+      assert.equal(missing.code, 'FORGE_NOTEBOOK_VERIFIER_SOURCE_UNAVAILABLE', JSON.stringify(missing));
     });
   } finally {
     rmSync(scratch, { recursive: true, force: true });

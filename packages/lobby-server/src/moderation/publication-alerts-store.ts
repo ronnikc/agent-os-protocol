@@ -538,8 +538,8 @@ export class PublicationAlertsStore {
 
       if (!sentinelExists && !dbExists) {
         mkdirSync(dirname(this.dbPath), { recursive: true });
-        const lockDeadline = Date.now() + 2_000;
-        while (Date.now() < lockDeadline) {
+        const lockDeadline = performance.now() + 2_000;
+        while (performance.now() < lockDeadline) {
           try {
             const fd = openSync(initLockPath, 'wx');
             acquiredInitLock = true;
@@ -553,14 +553,18 @@ export class PublicationAlertsStore {
             if (err?.code !== 'EEXIST') {
               throw err;
             }
-            if (existsSync(this.sentinelPath)) break;
+            if (existsSync(this.sentinelPath) || existsSync(this.dbPath)) break;
             Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
           }
         }
-      } else if (!sentinelExists && existsSync(initLockPath)) {
-        // Another worker is actively running first boot; wait briefly for its sentinel.
-        const waitDeadline = Date.now() + 2_000;
-        while (Date.now() < waitDeadline && existsSync(initLockPath) && !existsSync(this.sentinelPath)) {
+      }
+
+      // Once a peer has opened SQLite under the lock, its schema transaction,
+      // durable commit and atomic marker rename can outlast lock acquisition.
+      // Give publication its own bounded wait. Never take over a peer's lock.
+      if (!acquiredInitLock && !existsSync(this.sentinelPath) && existsSync(this.dbPath)) {
+        const waitDeadline = performance.now() + 8_000;
+        while (performance.now() < waitDeadline && existsSync(initLockPath) && !existsSync(this.sentinelPath)) {
           Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
         }
       }
@@ -575,20 +579,19 @@ export class PublicationAlertsStore {
         return;
       }
 
+      if (!sentinelExists && !acquiredInitLock && (!dbExists || existsSync(initLockPath))) {
+        // Timeout or contention never confers first-boot ownership.
+        this.unavailableError =
+          'ALERTS_STORE_UNAVAILABLE: Alerts store first-boot initialization is owned by another worker; retry shortly.';
+        this.db = null;
+        return;
+      }
+
       if (!sentinelExists && dbExists) {
         // CRITICAL (P1.2): Never certify a pre-existing markerless DB file (zero-byte or
         // partially restored) as a fresh first boot, and NEVER run DDL or write `.initialized`.
         this.unavailableError =
           'ALERTS_STORE_UNAVAILABLE: Pre-existing alerts database is missing its .initialized sentinel; require a matched restore or verified repair.';
-        this.db = null;
-        return;
-      }
-
-      if (!sentinelExists && !dbExists && !acquiredInitLock) {
-        // CRITICAL (P1): Timeout or lock contention never confers first-boot ownership.
-        // Return retryable unavailable without touching the live owner's lock or database path.
-        this.unavailableError =
-          'ALERTS_STORE_UNAVAILABLE: Alerts store first-boot initialization is owned by another worker; retry shortly.';
         this.db = null;
         return;
       }

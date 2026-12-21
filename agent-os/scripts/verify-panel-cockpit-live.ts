@@ -7,6 +7,7 @@
  * Eval Replay & Sandbox Refusal Timeline).
  */
 
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
@@ -101,6 +102,7 @@ async function main(): Promise<void> {
           eventBus,
           companionManager,
           localLobbyId: 'local-panel-18d',
+          listPendingApprovals: async () => [{ id: 'r1', title: 'Pending review' }],
           repoRoot: REPO_ROOT,
           getActiveWorkspaceDir: () => tmpWs,
         })
@@ -274,6 +276,13 @@ async function main(): Promise<void> {
       const svg = renderInlineQrSvg('http://127.0.0.1:4190/companion.html#pair=demo');
       assert.ok(svg.startsWith('<svg ') && svg.includes('</svg>') && !svg.includes('<script'));
 
+      // Independent QR reference, byte mode version 20-L and mask 0, without the quiet zone.
+      const matrix = new Uint8Array(97 * 97);
+      for (const match of svg.matchAll(/M(\d+) (\d+)h/g)) matrix[(Number(match[2])-4)*97 + Number(match[1])-4] = 1;
+      assert.equal(createHash('sha256').update(matrix.join('')).digest('hex'),
+        'fa230a81498183c70da5992dccb427fbd079e8690be4eda44d0c6137a1fabe35');
+      assert.equal(renderInlineQrSvg('z'.repeat(859)), '');
+
       const pairRes = await fetch(`${baseUrl}/api/companion/pair`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -298,6 +307,18 @@ async function main(): Promise<void> {
       const compHtml = await compHtmlRes.text();
       assert.match(compHtml, /Agent OS/i);
 
+      const endpoint = baseUrl + '/api/v1/agent-lobby/local-panel-18d/companion/';
+      const claim = await fetch(endpoint + 'claim', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: pairBody.pairingToken }) });
+      assert.equal(claim.status, 200);
+      const { session } = await claim.json() as { session: { canSign: boolean; sessionToken: string } };
+      assert.equal(session.canSign, false);
+      const headers = { 'X-Companion-Session': session.sessionToken };
+      const pending = await fetch(endpoint + 'approvals', { headers });
+      assert.deepEqual((await pending.json() as { approvals: unknown[] }).approvals, [{ id: 'r1', title: 'Pending review' }]);
+      assert.equal((await fetch(endpoint + 'revoke', { method: 'POST', headers })).status, 200);
+      assert.equal((await fetch(endpoint + 'approvals', { headers })).status, 401);
+
       const cosignRes = await fetch(`${baseUrl}/api/companion/cosign`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -321,7 +342,9 @@ async function main(): Promise<void> {
       assert.ok(existsSync(join(REPO_ROOT, 'agent-os-panel', 'tabs', 'control-plane-live.js')));
       assert.match(indexHtml, /id="btn-pair-phone-qr"/);
       assert.match(indexHtml, /id="sse-live-indicator"/);
-      assert.match(indexHtml, /import '\.\/tabs\/control-plane-live\.js'/);
+      // Tab modules are imported by the external entry module (strict CSP: no inline <script>).
+      assert.match(indexHtml, /<script type="module" src="main\.js"><\/script>/);
+      assert.match(readFileSync(join(REPO_ROOT, 'agent-os-panel', 'main.js'), 'utf8'), /import '\.\/tabs\/control-plane-live\.js'/);
       assert.match(cpJs, /EventSource\('\/api\/events'\)/);
       assert.match(cpJs, /\/api\/companion\/pair/);
       assert.match(cpJs, /\/api\/compliance\/export/);

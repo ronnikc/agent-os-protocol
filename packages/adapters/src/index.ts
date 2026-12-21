@@ -4,6 +4,7 @@
 /** Agent OS Protocol — runtime adapters + registry. */
 
 export * from './registry.js';
+export * from './cli-probe.js';
 export * from './claude-cli.js';
 export * from './codex-cli.js';
 export * from './gemini-cli.js';
@@ -19,3 +20,5 @@ export * from './harness-tool-scheduler.js';
 export * from './harness-context-guard.js';
 export * from './harness-turn-controller.js';
 export * from './soc-mcp-server.js';
+export * from './unified-mcp-gateway.js';
+export * from './local-tool-harness.js';

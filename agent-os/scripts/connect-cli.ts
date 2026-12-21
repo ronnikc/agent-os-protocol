@@ -3,165 +3,176 @@
 // Copyright (c) 2026 R Digital
 
 /**
- * Phase 25 Sprint 25.2.0 (`AO-25C`) — Zero-Config IDE & Agent Connector CLI:
- *   agent-os connect <claude|codex|cursor|vscode|mcp> [--workspace <dir>] [--apply] [--restore <backup>] [--json]
+ * Zero-Config IDE & Agent Connector CLI:
+ *   agent-os connect <claude|codex|gemini|opencode|cursor|vscode|mcp>
+ *     [--workspace <dir>] [--apply] [--restore <backupId>] [--force] [--lobby-url <url>] [--codex-home <dir>] [--json]
  *
- * Defaults to read-only `--dry-run` preview. Writes a timestamped backup before `--apply`,
- * supports lossless `--restore`, and fails closed (`CONNECT_SECRET_EXPOSURE_BLOCKED`) if any
- * secret/token/key literal appears in the generated configuration payload.
+ * A thin front end over the Unified MCP Gateway (`@agent-os/adapters`), so the CLI and the
+ * Workbench write the same, correct config for each client:
+ *   claude / mcp → .mcp.json            codex  → $CODEX_HOME/config.toml (user-wide)
+ *   gemini       → .gemini/settings.json opencode → opencode.json
+ *   cursor       → .cursor/mcp.json      vscode → .vscode/mcp.json
+ * The registered server is the Agent OS Lobby MCP server (stdio), bridged to the local Panel's
+ * lobby. Defaults to a read-only preview. `--apply` writes atomically, keeps a backup outside the
+ * workspace, and prints a backup id for `--restore`. Refuses unparseable or symlinked configs and
+ * fails closed (`CONNECT_SECRET_EXPOSURE_BLOCKED`) on secret material in the generated entry.
  */
 
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { existsSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { ExecutionPolicyStore, resolveRuntimePaths } from '@agent-os-protocol/protocol-core';
+import {
+  McpGatewayError,
+  applyMcpGatewaySync,
+  previewMcpGatewaySync,
+  resolveAgentOsMcpServer,
+  restoreMcpGatewayBackup,
+  type McpGatewayClientId,
+  type McpGatewayServerSpec,
+} from '@agent-os/adapters';
 
-export type ConnectTarget = 'claude' | 'codex' | 'cursor' | 'vscode' | 'mcp';
+export type ConnectTarget = 'claude' | 'codex' | 'gemini' | 'opencode' | 'cursor' | 'vscode' | 'mcp';
 
 export const CONNECT_SECRET_EXPOSURE_BLOCKED = 'CONNECT_SECRET_EXPOSURE_BLOCKED' as const;
 
-export class ConnectConfigError extends Error {
-  readonly code: typeof CONNECT_SECRET_EXPOSURE_BLOCKED;
+const REPO_ROOT = resolve(import.meta.dirname ?? __dirname, '../..');
 
-  constructor(message: string) {
-    super(`${CONNECT_SECRET_EXPOSURE_BLOCKED}: ${message}`);
+const TARGET_CLIENT: Record<ConnectTarget, McpGatewayClientId> = {
+  claude: 'claude',
+  mcp: 'claude', // `.mcp.json` is Claude Code's project-scoped MCP file.
+  codex: 'codex',
+  gemini: 'gemini',
+  opencode: 'opencode',
+  cursor: 'cursor',
+  vscode: 'vscode',
+};
+
+export class ConnectConfigError extends Error {
+  readonly code: string;
+
+  constructor(code: string, message: string) {
+    super(`${code}: ${message}`);
     this.name = 'ConnectConfigError';
-    this.code = CONNECT_SECRET_EXPOSURE_BLOCKED;
+    this.code = code;
   }
 }
 
-const SECRET_GUARD_PATTERNS: RegExp[] = [
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----/i,
-  /\b(?:sk|pk)_(?:live|test)_[A-Za-z0-9]{10,}\b/,
-  /\b(?:ghp|gho|ghu|ghs|github_pat)_[A-Za-z0-9_]{12,}\b/,
-  /\bAIza[0-9A-Za-z\-_]{20,}\b/,
-  /"(?:ANTHROPIC_API_KEY|OPENAI_API_KEY|GEMINI_API_KEY|NPM_TOKEN|CARGO_REGISTRY_TOKEN|PRIVATE_KEY)"\s*:\s*"[^"$][^"]*"/i,
-  /\.vault-device-key/i,
-];
+export interface ConnectOptions {
+  workspaceDir: string;
+  /** Where backups live (outside the workspace). Defaults to the Panel's Workbench state dir. */
+  stateDir?: string;
+  /** Codex home (default `$CODEX_HOME` or `~/.codex`). */
+  codexHome?: string;
+  /** Lobby the MCP server bridges to (default: the local Panel, http://127.0.0.1:$AGENT_OS_PANEL_PORT). */
+  lobbyUrl?: string;
+  /** Override the registered server (tests / custom installs). */
+  server?: McpGatewayServerSpec;
+}
 
 export interface ConnectPlanResult {
   ok: true;
   target: ConnectTarget;
+  clientId: McpGatewayClientId;
   configPath: string;
   applied: boolean;
-  backupPath: string | null;
+  changed: boolean;
   existedBefore: boolean;
-  previewJson: string;
+  /** Present after `apply`: pass to `--restore`. */
+  backupId: string | null;
+  /** Secret-redacted copy of the resulting config. */
+  preview: string;
 }
 
-const TARGET_FILE_MAP: Record<ConnectTarget, string> = {
-  claude: '.claude/settings.local.json',
-  codex: '.codex/mcp.json',
-  cursor: '.cursor/mcp.json',
-  vscode: '.vscode/mcp.json',
-  mcp: '.mcp.json',
-};
-
-export function assertNoSecretsInConnectPayload(serialized: string): void {
-  for (const rx of SECRET_GUARD_PATTERNS) {
-    if (rx.test(serialized)) {
-      throw new ConnectConfigError(
-        `Refused to generate or write IDE config containing secret/key material matching ${rx.source}.`,
-      );
-    }
-  }
+export function defaultConnectStateDir(): string {
+  return join(resolveRuntimePaths({ defaultRepoRoot: REPO_ROOT }).userDataDir, 'workbench');
 }
 
-export function buildConnectConfigObject(
-  target: ConnectTarget,
-  existing: Record<string, unknown>,
-  extraEnv?: Record<string, string>,
-): Record<string, unknown> {
-  const serverEntry = {
-    command: 'npx',
-    args: ['-y', '@agent-os-protocol/governance-bridge', 'mcp-proxy'],
-    ...(extraEnv && Object.keys(extraEnv).length > 0 ? { env: extraEnv } : {}),
-  };
-
-  if (target === 'vscode') {
-    const existingServers =
-      existing.servers && typeof existing.servers === 'object' && !Array.isArray(existing.servers)
-        ? (existing.servers as Record<string, unknown>)
-        : {};
-    return {
-      ...existing,
-      servers: {
-        ...existingServers,
-        'agent-os-governance': {
-          type: 'stdio',
-          ...serverEntry,
-        },
-      },
-    };
-  }
-
-  const existingMcp =
-    existing.mcpServers && typeof existing.mcpServers === 'object' && !Array.isArray(existing.mcpServers)
-      ? (existing.mcpServers as Record<string, unknown>)
-      : {};
-
-  if (target === 'claude') {
-    return {
-      ...existing,
-      mcpServers: {
-        ...existingMcp,
-        'agent-os-governance': serverEntry,
-      },
-    };
-  }
-
-  return {
-    ...existing,
-    mcpServers: {
-      ...existingMcp,
-      'agent-os-governance': serverEntry,
-    },
-  };
+export function defaultConnectServer(lobbyUrl?: string): McpGatewayServerSpec {
+  const port = Number(process.env.AGENT_OS_PANEL_PORT) > 0 ? Number(process.env.AGENT_OS_PANEL_PORT) : 4800;
+  return resolveAgentOsMcpServer({ appRoot: REPO_ROOT, lobbyUrl: lobbyUrl ?? `http://127.0.0.1:${port}` });
 }
 
-export function runConnectTarget(options: {
+function toConnectError(err: unknown): never {
+  if (err instanceof McpGatewayError) throw new ConnectConfigError(err.code, err.message);
+  throw err;
+}
+
+/** The person running the CLI is the local operator; this grant lives only for this call. */
+function localOperatorGrant(workspaceDir: string) {
+  const policyStore = new ExecutionPolicyStore();
+  const grant = policyStore.issueGrant({
+    principal: 'cli-operator',
+    surface: 'local',
+    workspaceDir,
+    target: 'mcp-gateway',
+    actions: ['cli-config:apply', 'cli-config:restore'],
+    ttlMs: 60_000,
+  });
+  return { policyStore, grantId: grant.grantId, surface: 'local' as const };
+}
+
+export function runConnectTarget(options: ConnectOptions & {
   target: ConnectTarget;
-  workspaceDir: string;
   apply?: boolean;
   extraEnv?: Record<string, string>;
 }): ConnectPlanResult {
-  const relFile = TARGET_FILE_MAP[options.target];
-  const configPath = resolve(options.workspaceDir, relFile);
-  const existedBefore = existsSync(configPath);
-  const existingObj: Record<string, unknown> = existedBefore
-    ? (JSON.parse(readFileSync(configPath, 'utf8')) as Record<string, unknown>)
-    : {};
-
-  const merged = buildConnectConfigObject(options.target, existingObj, options.extraEnv);
-  const previewJson = JSON.stringify(merged, null, 2) + '\n';
-  assertNoSecretsInConnectPayload(previewJson);
-
-  let backupPath: string | null = null;
-  if (options.apply) {
-    mkdirSync(dirname(configPath), { recursive: true });
-    if (existedBefore) {
-      backupPath = `${configPath}.agent-os-connect-backup.${Date.now()}.json`;
-      copyFileSync(configPath, backupPath);
+  const clientId = TARGET_CLIENT[options.target];
+  if (!clientId) throw new ConnectConfigError('INVALID_CLIENTS', `Unknown target "${options.target}".`);
+  const workspaceDir = resolve(options.workspaceDir);
+  const server = options.server ?? defaultConnectServer(options.lobbyUrl);
+  const locations = options.codexHome ? { codexHome: options.codexHome } : {};
+  try {
+    const preview = previewMcpGatewaySync({ workspaceDir, clientIds: [clientId], server, extraEnv: options.extraEnv, locations });
+    const diff = preview.clients[0];
+    let backupId: string | null = null;
+    if (options.apply && diff.changed) {
+      const applied = applyMcpGatewaySync({
+        workspaceDir,
+        clientIds: [clientId],
+        server,
+        extraEnv: options.extraEnv,
+        locations,
+        previewDigest: preview.previewDigest,
+        stateDir: options.stateDir ?? defaultConnectStateDir(),
+        ...localOperatorGrant(workspaceDir),
+      });
+      backupId = applied.backupId;
     }
-    writeFileSync(configPath, previewJson, 'utf8');
+    return {
+      ok: true,
+      target: options.target,
+      clientId,
+      configPath: diff.configPath,
+      applied: Boolean(options.apply && diff.changed),
+      changed: diff.changed,
+      existedBefore: diff.existedBefore,
+      backupId,
+      preview: diff.afterJson,
+    };
+  } catch (err) {
+    toConnectError(err);
   }
-
-  return {
-    ok: true,
-    target: options.target,
-    configPath,
-    applied: Boolean(options.apply),
-    backupPath,
-    existedBefore,
-    previewJson,
-  };
 }
 
-export function restoreConnectBackup(targetPath: string, backupPath: string): void {
-  const absBackup = resolve(backupPath);
-  const absTarget = resolve(targetPath);
-  if (!existsSync(absBackup)) {
-    throw new Error(`Backup file not found: ${absBackup}`);
+export function restoreConnectBackup(options: ConnectOptions & {
+  backupId: string;
+  target?: ConnectTarget;
+  force?: boolean;
+}) {
+  const workspaceDir = resolve(options.workspaceDir);
+  try {
+    return restoreMcpGatewayBackup({
+      workspaceDir,
+      backupId: options.backupId,
+      clientId: options.target ? TARGET_CLIENT[options.target] : undefined,
+      force: options.force,
+      stateDir: options.stateDir ?? defaultConnectStateDir(),
+      locations: options.codexHome ? { codexHome: options.codexHome } : {},
+      ...localOperatorGrant(workspaceDir),
+    });
+  } catch (err) {
+    toConnectError(err);
   }
-  copyFileSync(absBackup, absTarget);
 }
 
 function getFlag(args: string[], flag: string): string | undefined {
@@ -170,42 +181,56 @@ function getFlag(args: string[], flag: string): string | undefined {
   return args[idx + 1];
 }
 
+const USAGE =
+  'Usage: agent-os connect <claude|codex|gemini|opencode|cursor|vscode|mcp> [--workspace <dir>] [--apply] ' +
+  '[--restore <backupId>] [--force] [--lobby-url <url>] [--codex-home <dir>] [--json]';
+
 function main(): void {
   const args = process.argv.slice(2);
-  const target = args[0] as ConnectTarget | undefined;
+  const first = args[0];
+  const target = first as ConnectTarget | undefined;
   const asJson = args.includes('--json');
-  const apply = args.includes('--apply');
   const workspaceDir = resolve(getFlag(args, '--workspace') ?? process.cwd());
-  const restoreBackup = getFlag(args, '--restore');
+  const common: ConnectOptions = {
+    workspaceDir,
+    lobbyUrl: getFlag(args, '--lobby-url'),
+    codexHome: getFlag(args, '--codex-home'),
+  };
+  const restoreId = getFlag(args, '--restore');
 
-  if (!target || !(target in TARGET_FILE_MAP)) {
-    console.log('Usage: agent-os connect <claude|codex|cursor|vscode|mcp> [--workspace <dir>] [--apply] [--restore <backup>] [--json]');
-    process.exit(target === '--help' || target === '-h' || !target ? 0 : 1);
+  if (!target || !(target in TARGET_CLIENT)) {
+    console.log(USAGE);
+    process.exit(first === '--help' || first === '-h' || !first ? 0 : 1);
   }
 
   try {
-    if (restoreBackup) {
-      const configPath = resolve(workspaceDir, TARGET_FILE_MAP[target]);
-      restoreConnectBackup(configPath, restoreBackup);
+    if (restoreId) {
+      if (existsSync(resolve(restoreId)) && !/^mcpb_/.test(restoreId)) {
+        throw new ConnectConfigError('BACKUP_NOT_FOUND', '--restore takes the backup id printed by --apply, not a file path.');
+      }
+      const result = restoreConnectBackup({ ...common, backupId: restoreId, target, force: args.includes('--force') });
       if (asJson) {
-        console.log(JSON.stringify({ ok: true, restored: true, target, configPath, backupPath: resolve(restoreBackup) }, null, 2));
+        console.log(JSON.stringify({ ...result, target }, null, 2));
       } else {
-        console.log(`Restored ${configPath} from ${resolve(restoreBackup)}`);
+        for (const r of result.restored) console.log(`${r.action === 'removed' ? 'Removed' : 'Restored'} ${r.configPath}`);
       }
       return;
     }
 
-    const result = runConnectTarget({ target, workspaceDir, apply });
+    const result = runConnectTarget({ ...common, target, apply: args.includes('--apply') });
     if (asJson) {
       console.log(JSON.stringify(result, null, 2));
-    } else {
-      console.log(
-        `Agent OS Connect (${target}) — ${result.applied ? 'APPLIED' : 'DRY-RUN PREVIEW (pass --apply to write)'}`,
-      );
-      console.log(`  Target file: ${result.configPath}`);
-      if (result.backupPath) console.log(`  Backup saved: ${result.backupPath}`);
-      console.log(result.previewJson);
+      return;
     }
+    const mode = !result.changed
+      ? 'ALREADY CONFIGURED'
+      : result.applied
+        ? 'APPLIED'
+        : 'DRY-RUN PREVIEW (pass --apply to write)';
+    console.log(`Agent OS Connect (${target}) — ${mode}`);
+    console.log(`  Target file: ${result.configPath}`);
+    if (result.backupId) console.log(`  Undo with:   agent-os connect ${target} --restore ${result.backupId}`);
+    console.log(result.preview);
   } catch (err) {
     if (err instanceof ConnectConfigError) {
       if (asJson) {

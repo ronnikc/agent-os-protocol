@@ -32,7 +32,16 @@ async function main(): Promise<void> {
     const panelHtmlRes = await fetch(`${baseUrl}/panel/`);
     assert.equal(panelHtmlRes.status, 200);
     const panelHtml = await panelHtmlRes.text();
-    assert.ok(panelHtml.includes('window.AGENT_OS_HOSTED=true'));
+    // Strict CSP (Sprint 37.4.0 fix wave): the hosted flags come from an external same-origin script,
+    // never an inline <script>, and the HTML forbids inline script / handlers.
+    assert.ok(panelHtml.includes('<script src="/panel/__hosted-config.js"></script>'));
+    assert.equal(/<script(?![^>]*\bsrc=)[^>]*>/i.test(panelHtml), false, 'hosted /panel/ must not contain inline <script>');
+    const hostedCsp = panelHtmlRes.headers.get('content-security-policy') ?? '';
+    assert.match(hostedCsp, /script-src 'self'/);
+    assert.equal(/script-src[^;]*'unsafe-inline'/.test(hostedCsp), false, 'hosted /panel/ script-src must not allow unsafe-inline');
+    const cfgRes = await fetch(`${baseUrl}/panel/__hosted-config.js`);
+    assert.equal(cfgRes.status, 200);
+    assert.ok((await cfgRes.text()).includes('window.AGENT_OS_HOSTED=true'));
 
     // Raw HTTP gzip check using Node http.get so fetch doesn't transparently strip content-encoding
     const http = await import('node:http');
@@ -162,9 +171,9 @@ async function main(): Promise<void> {
     assert.ok(appJs.includes('loadHostedAgentDefinitionsCached'));
     assert.ok(appJs.includes('agent-definitions?summary=1'));
     assert.ok(stylesCss.includes('body.hosted-mode #btn-voice-ptt'));
-    assert.ok(panelIdx.includes('Search 134 roles'));
+    assert.ok(panelIdx.includes('Search 142 roles'));
     assert.ok(lobbyIdx.includes('btn-lobby-add-eth') && lobbyIdx.includes('btn-lobby-add-sol'));
-    console.log('  [PASS] Hosted /panel/ & lobby-web UI hygiene, 134-role placeholder & single-flight cache verified');
+    console.log('  [PASS] Hosted /panel/ & lobby-web UI hygiene, 142-role placeholder & single-flight cache verified');
 
     console.log('\nSprint AO-33H hosted lobby & /panel/ speed and parity verification passed.\n');
   } finally {

@@ -134,7 +134,7 @@ function render() {
             <div style="font-size:13px;font-weight:600;">${escapeHtml(t.title)}</div>
             ${t.description ? `<div style="font-size:11px;color:var(--text-secondary);margin-top:2px;">${escapeHtml(t.description.slice(0, 150))}</div>` : ''}
             <div style="margin-top:4px;display:flex;gap:4px;align-items:center;">
-              <span class="badge ${t.priority === 'critical' ? 'badge-danger' : t.priority === 'high' ? 'badge-warning' : 'badge-muted'}">${t.priority || 'normal'}</span>
+              <span class="badge ${t.priority === 'critical' ? 'badge-danger' : t.priority === 'high' ? 'badge-warning' : 'badge-muted'}">${escapeHtml(t.priority || 'normal')}</span>
               ${t.assigned_to ? `<span class="badge badge-info">${escapeHtml(t.assigned_to)}</span>` : ''}
             </div>
           </div>
@@ -185,7 +185,7 @@ function render() {
       </div>
       <div class="form-group"><label>Assign To (agent slug)</label><input type="text" id="st-assign" placeholder="e.g. backend, frontend (optional)" /></div>
       <div class="form-actions">
-        <button class="btn btn-secondary" onclick="document.getElementById('modal-overlay').style.display='none'">Cancel</button>
+        <button class="btn btn-secondary" data-ui-action="hide-modal-overlay">Cancel</button>
         <button class="btn btn-primary" id="st-save">Add</button>
       </div>
     `);
@@ -209,7 +209,7 @@ function render() {
     const tasks = (data?.tasks || []).filter(t => t && t.task_id && t.status !== 'done');
     if (!tasks.length) {
       showModal(`<h2>Import Tasks</h2><p>No pending tasks to import.</p>
-        <div class="form-actions"><button class="btn btn-secondary" onclick="document.getElementById('modal-overlay').style.display='none'">Close</button></div>`);
+        <div class="form-actions"><button class="btn btn-secondary" data-ui-action="hide-modal-overlay">Close</button></div>`);
       return;
     }
     const existingIds = new Set(sprintTasks.map(t => t.id));
@@ -227,7 +227,7 @@ function render() {
         </label>
       `).join('')}
       <div class="form-actions">
-        <button class="btn btn-secondary" onclick="document.getElementById('modal-overlay').style.display='none'">Cancel</button>
+        <button class="btn btn-secondary" data-ui-action="hide-modal-overlay">Cancel</button>
         <button class="btn btn-primary" id="import-confirm">Import Selected</button>
       </div>
     `, { wide: true });

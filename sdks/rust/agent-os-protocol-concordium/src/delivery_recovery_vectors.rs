@@ -464,6 +464,106 @@ fn partition_error(paid: &[String], outcomes: &BTreeMap<String, Vec<String>>) ->
     }
 }
 
+// Verify only the pinned synthetic ledger's signed order, never an evaluator's flag.
+const ORDER_WITNESS_KEY: &str = "3a36465d300663f6dfe0445f59edc0fb7d40e06abe2ed25bac9b0e797f0255c4";
+
+fn witness_timing(w: &Value, order: &str, criteria: &str, digest: &str) -> &'static str {
+    if w.is_null() {
+        return "criteria_timing_unproven";
+    }
+    let raw_key: [u8; 32] = hex::decode(ORDER_WITNESS_KEY).unwrap().try_into().unwrap();
+    let key = VerifyingKey::from_bytes(&raw_key).unwrap();
+    let message = w["message"].as_str().unwrap();
+    let sig: [u8; 64] = hex::decode(w["signatureHex"].as_str().unwrap())
+        .unwrap()
+        .try_into()
+        .unwrap();
+    key.verify(message.as_bytes(), &Signature::from_bytes(&sig))
+        .unwrap();
+    let (domain, purchase, hash, artifact, first, paid, delivered): (
+        String,
+        String,
+        String,
+        String,
+        u64,
+        u64,
+        u64,
+    ) = serde_json::from_str(message).unwrap();
+    assert_eq!(domain, "x402-4774-offline-order/v1");
+    assert_eq!(purchase, order);
+    assert_eq!(artifact, digest);
+    assert!(first > 0 && paid > 0 && paid < delivered);
+    if hash != criteria {
+        "criteria_hash_mismatch"
+    } else if first >= paid {
+        "criteria_timing_unproven"
+    } else {
+        "verified_pre_payment"
+    }
+}
+
+fn verify_agentkoin_evidence(pack: &Value, seen: &mut BTreeSet<String>) -> usize {
+    let b = &pack["bundle"];
+    let p = &b["payment"];
+    let c = &b["commitment"];
+    let d = &b["delivery"];
+    let order = ["network", "escrow", "jobId", "asset", "amountAtomic"]
+        .map(|field| p[field].as_str().unwrap())
+        .join("/");
+    for (text, hash, header) in [
+        (
+            &c["criteriaUtf8"],
+            &c["criteriaHash"],
+            &c["criteriaContentDigest"],
+        ),
+        (&d["bytesUtf8"], &d["sha256Hex"], &d["contentDigest"]),
+    ] {
+        let digest = Sha256::digest(text.as_str().unwrap().as_bytes());
+        assert_eq!(
+            format!("0x{}", hex::encode(&digest)),
+            hash.as_str().unwrap()
+        );
+        assert_eq!(
+            format!("sha-256=:{}:", base64_std_encode(&digest)),
+            header.as_str().unwrap()
+        );
+    }
+    assert_eq!(p["status"], "confirmed_settled");
+    assert_eq!(b["evaluation"]["verdict"], "REJECT");
+    let rows = pack["vectors"].as_array().unwrap();
+    assert_eq!(rows.len(), 4);
+    for row in rows {
+        let id = row["id"].as_str().unwrap();
+        assert!(seen.insert(id.to_string()));
+        assert_eq!(row["executionStatus"], "proposed-adapter");
+        let expected = match id {
+            "agentkoin-offline-unwitnessed" | "agentkoin-offline-first-seen-after-delivery" => {
+                "criteria_timing_unproven"
+            }
+            "agentkoin-offline-pre-payment" => "verified_pre_payment",
+            "agentkoin-offline-modified-criteria" => "criteria_hash_mismatch",
+            _ => panic!("unexpected AgentKoin case {id}"),
+        };
+        assert_eq!(
+            row["orderWitness"].is_null(),
+            id == "agentkoin-offline-unwitnessed"
+        );
+        let hash = match row["criteriaOverride"].as_str() {
+            Some(text) => format!("0x{}", hex::encode(Sha256::digest(text.as_bytes()))),
+            None => c["criteriaHash"].as_str().unwrap().to_owned(),
+        };
+        let timing = witness_timing(
+            &row["orderWitness"],
+            &order,
+            &hash,
+            d["sha256Hex"].as_str().unwrap(),
+        );
+        assert_eq!(timing, expected);
+        assert_eq!(row["expected"]["timing"], timing);
+    }
+    rows.len()
+}
+
 #[test]
 fn verifies_shared_x402_pr4774_delivery_recovery_vectors() {
     let fixture_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -478,7 +578,7 @@ fn verifies_shared_x402_pr4774_delivery_recovery_vectors() {
     let pack: Value = serde_json::from_str(&raw).expect("valid fixture JSON");
     assert_eq!(
         pack["schema"].as_str(),
-        Some("agent-os-x402-delivery-recovery-4774-vectors/v2")
+        Some("agent-os-x402-delivery-recovery-4774-vectors/v3")
     );
     assert!(
         pack["protocolSpecification"]["evaluationOrder"]
@@ -712,17 +812,21 @@ fn verifies_shared_x402_pr4774_delivery_recovery_vectors() {
         Some("4c527c6")
     );
     assert_eq!(
-        b3848["referenceEvidence"]["observedBaseSepoliaSettlementWindowSeconds"].as_u64(),
+        b3848["referenceEvidence"]["observedInFlightToUnresolvedSeconds"].as_u64(),
         Some(606)
     );
     let b3848_vecs = b3848["vectors"].as_array().unwrap();
-    assert!(b3848_vecs.len() >= 2);
+    assert_eq!(b3848["referenceEvidence"]["recoverySpecVersion"], "0.11");
+    assert!(b3848_vecs.len() >= 22);
     for bv in b3848_vecs {
         let id = bv["id"].as_str().unwrap();
         assert!(seen_ids.insert(id.to_string()), "duplicate vector id {}", id);
         assert_eq!(bv["executionStatus"].as_str(), Some("proposed-adapter"));
         proposed_adapter_count += 1;
     }
+
+    assert_eq!(pack["portableDeliveryEvidence"]["witnessPublicKeyHex"], ORDER_WITNESS_KEY);
+    proposed_adapter_count += verify_agentkoin_evidence(&pack["agentkoinEvidence"], &mut seen_ids);
 
     // Execute portable RFC 9530 Content-Digest + pre-payment criteriaHash vectors in Rust
     let pde_vecs = pack["portableDeliveryEvidence"]["vectors"].as_array().unwrap();
@@ -750,7 +854,6 @@ fn verifies_shared_x402_pr4774_delivery_recovery_vectors() {
                 let got_cd = format!("sha-256=:{}:", base64_std_encode(digest_slice));
                 assert_eq!(got_hex, pv["expected"]["deliverableHash"].as_str().unwrap());
                 assert_eq!(got_cd, pv["expected"]["rfc9530ContentDigest"].as_str().unwrap());
-                assert_eq!(pv["expected"]["criteriaCommittedBeforePayment"].as_bool(), Some(true));
                 digest_recomputed += 1;
                 let exp_canon = pv["expected"]["criteriaCanonicalJson"].as_str().unwrap();
                 let exp_crit_hash = pv["expected"]["criteriaHash"].as_str().unwrap();
@@ -794,7 +897,15 @@ fn verifies_shared_x402_pr4774_delivery_recovery_vectors() {
                     format!("sha-256=:{}:", base64_std_encode(digest_slice)),
                     bundle["httpContentDigest"].as_str().unwrap()
                 );
-                assert_eq!(bundle["criteriaCommittedBeforePayment"].as_bool(), Some(true));
+                assert_eq!(
+                    witness_timing(
+                        &bundle["orderWitness"],
+                        paid[0].as_str().unwrap(),
+                        &pre_payment_hash,
+                        bundle["receiptDeliverableHash"].as_str().unwrap()
+                    ),
+                    "verified_pre_payment"
+                );
                 digest_recomputed += 1;
                 proposed_adapter_count += 1;
             }

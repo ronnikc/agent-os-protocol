@@ -256,7 +256,7 @@ export class AnthropicCompatibleProvider implements ModelProviderAdapter {
 
   async complete(request: AgentCompletionRequest): Promise<AgentCompletionResult> {
     const { url, headers } = this.endpoint();
-    const res = await this.fetchFn(url, { method: 'POST', headers, body: this.body(request, false), signal: request.signal });
+    const res = await this.fetchFn(url, { method: 'POST', headers, body: this.body(request, false), signal: request.signal, redirect: 'error' });
     if (!res.ok) throw new Error(`anthropic-compatible: ${res.status} ${await safeText(res)}`);
     const data = (await res.json()) as {
       content?: Array<{ type?: string; text?: string; id?: string; name?: string; input?: any }>;
@@ -288,7 +288,7 @@ export class AnthropicCompatibleProvider implements ModelProviderAdapter {
 
   async *stream(request: AgentCompletionRequest): AsyncIterable<AgentCompletionEvent> {
     const { url, headers } = this.endpoint();
-    const res = await this.fetchFn(url, { method: 'POST', headers, body: this.body(request, true) });
+    const res = await this.fetchFn(url, { method: 'POST', headers, body: this.body(request, true), redirect: 'error' });
     if (!res.ok) {
       yield { type: 'error', content: `anthropic-compatible: ${res.status} ${await safeText(res)}` };
       return;

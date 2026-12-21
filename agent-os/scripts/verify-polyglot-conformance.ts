@@ -17,7 +17,8 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
   canonicalDecisionJson,
@@ -184,7 +185,13 @@ print(json.dumps({"digests": out, "ed25519": ed25519_checks}))
     }
 
     if (hasCommand('cargo', ['--version'])) {
-      execFileSync('cargo', ['test', '--quiet'], { cwd: rustDir, stdio: 'pipe' });
+      // Build into a throwaway target dir so a local verify run leaves no `target/` in the checkout.
+      const cargoTarget = mkdtempSync(join(tmpdir(), 'agent-os-rust-bridge-'));
+      try {
+        execFileSync('cargo', ['test', '--quiet'], { cwd: rustDir, stdio: 'pipe', env: { ...process.env, CARGO_TARGET_DIR: cargoTarget } });
+      } finally {
+        rmSync(cargoTarget, { recursive: true, force: true });
+      }
       console.log('       (executed live `cargo test` — PASS)');
     } else {
       console.log('       (local `cargo` not on PATH — live Rust tests enforced by verify-desktop-rust.yml CI)');

@@ -48,6 +48,8 @@ export interface EscrowSettlementRecord {
   network: string;
   verifierContract: TaskVerifierContract;
   verifierContractSha256: string;
+  settlementMode?: 'simulated' | 'verified_live';
+  observationMode?: 'simulator' | 'live_verified';
   arbitrators: string[];
   requiredArbitratorQuorum: number;
   lockDecisionReceipts: DecisionReceipt[];
@@ -77,6 +79,7 @@ export interface CreateEscrowDraftInput {
   amount: string;
   network: string;
   verifierContract: TaskVerifierContract;
+  settlementMode?: 'simulated' | 'verified_live';
   arbitrators?: string[];
   requiredArbitratorQuorum?: number;
 }
@@ -108,6 +111,10 @@ export class VerifierGatedEscrowEngine {
 
   createDraft(input: CreateEscrowDraftInput, nowIso = new Date().toISOString()): EscrowSettlementRecord {
     const escrowId = input.escrowId?.trim() || `esc_${randomUUID().slice(0, 12)}`;
+    if (this.escrows.has(escrowId)) throw new Error('Escrow ID already exists.');
+    if (input.settlementMode && input.settlementMode !== 'simulated') {
+      throw new Error('This in-memory escrow simulator cannot establish live finality.');
+    }
     const verifierContractSha256 = computeVerifierContractSha256(input.verifierContract);
     const arbitrators = [...new Set((input.arbitrators ?? []).map((a) => a.trim()).filter(Boolean))];
     const requiredArbitratorQuorum = Math.max(1, Math.floor(input.requiredArbitratorQuorum ?? Math.min(2, Math.max(1, arbitrators.length))));
@@ -122,6 +129,8 @@ export class VerifierGatedEscrowEngine {
       network: input.network.trim(),
       verifierContract: structuredClone(input.verifierContract),
       verifierContractSha256,
+      settlementMode: input.settlementMode ?? 'simulated',
+      observationMode: 'simulator',
       arbitrators,
       requiredArbitratorQuorum,
       lockDecisionReceipts: [],
@@ -172,6 +181,14 @@ export class VerifierGatedEscrowEngine {
       }
     }
 
+    if (escrow.settlementMode === 'verified_live' && params.lockTxHash?.trim().startsWith('sim_')) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'SIMULATED_REF_FORBIDDEN_IN_LIVE',
+        error: 'Simulated lockTxHash (sim_*) is strictly forbidden in verified_live escrow mode.',
+      };
+    }
     const receiptDigests = params.buyerDecisionReceipts.map((r) => r.payload_digest).sort().join(',');
     const onChainMemoHash = sha256Hex(
       `agent-os-escrow-lock-v1:${escrow.escrowId}:${escrow.network}:${escrow.asset}:${escrow.amount}:${escrow.verifierContractSha256}:${receiptDigests}`,

@@ -71,20 +71,24 @@ npx agent-os roster audit --format sarif --out roster.sarif
 
 Drop the reusable composite GitHub Action into any repository via `actions/agent-os-gate/action.yml` (see [actions/agent-os-gate/README.md](../actions/agent-os-gate/README.md)).
 
-Wire Agent OS governance into Claude Code, Codex CLI, Cursor, VS Code, or generic `.mcp.json` hosts with safe dry-run previews and reversible backups:
+Wire the Agent OS MCP server into Claude Code, Codex CLI, Gemini CLI, OpenCode, Cursor, or VS Code with safe dry-run previews and reversible backups. Each target writes that client's own config file: `.mcp.json` (Claude Code; `mcp` is an alias), `$CODEX_HOME/config.toml` (Codex, user-wide), `.gemini/settings.json`, `opencode.json`, `.cursor/mcp.json`, or `.vscode/mcp.json`. The registered server is the Agent OS Lobby MCP server, bridged to your local Panel (`--lobby-url` to point elsewhere).
 
 ```bash
-# Preview unified config diff (writes 0 files)
+# Preview the resulting config (writes 0 files)
 npx agent-os connect cursor --workspace .
-
-# Apply with automatic timestamped backup
-npx agent-os connect cursor --workspace . --apply
-
-# Restore previous config losslessly
-npx agent-os connect cursor --workspace . --restore .cursor/mcp.json.agent-os-connect-backup.<ts>.json
 ```
 
-Generated payloads are scanned and rejected if any secret/token literal is present (`CONNECT_SECRET_EXPOSURE_BLOCKED`).
+```bash
+# Apply atomically; prints a backup id (backups are kept outside the workspace)
+npx agent-os connect cursor --workspace . --apply
+```
+
+```bash
+# Restore the previous config (removes the file if apply created it)
+npx agent-os connect cursor --workspace . --restore <backupId>
+```
+
+Unparseable or symlinked config files are refused rather than overwritten, and restore refuses files edited since apply unless you pass `--force`. Generated payloads are scanned and rejected if any secret/token literal is present (`CONNECT_SECRET_EXPOSURE_BLOCKED`).
 
 ---
 
@@ -93,7 +97,7 @@ Generated payloads are scanned and rejected if any secret/token literal is prese
 TypeScript, Python (`agent-os-bridge`), Go (`sdks/go/agentosbridge`), and Rust (`agent-os-protocol-bridge` in `sdks/rust/agent-os-bridge`) all enforce byte-identical Open Protocol `v1.0` (18 vectors), Open Protocol `v1.1` (6 vectors: `vop-close-match`, `workload-identity`, `pq-cosignature` with fail-closed `PQ_VERIFIER_UNAVAILABLE`), and hierarchical `DelegationChain` verification (`DELEGATION_ATTENUATION_VIOLATION`, `DELEGATION_DEPTH_EXCEEDED`, `DELEGATION_CHAIN_REVOKED`).
 
 ### Publishing Setup for Maintainers
-- **Rust (`crates.io` crate `agent-os-protocol-bridge`):** `.github/workflows/publish-sdk.yml` includes `publish-rust` (runs `cargo test`, `cargo package`, attaches `.crate` to GitHub Release, and publishes `agent-os-protocol-bridge` idempotently when `secrets.CARGO_REGISTRY_TOKEN` is configured; skips cleanly if unset).
+- **Rust (`crates.io` crate `agent-os-protocol-bridge`):** `.github/workflows/publish-sdk.yml` includes `publish-rust` (runs `cargo test`, `cargo package`, stages the `.crate` for the `github-release` owner job that attaches it to the GitHub Release, and publishes `agent-os-protocol-bridge` idempotently when `secrets.CARGO_REGISTRY_TOKEN` is configured; skips cleanly if unset).
 - **Go (`proxy.golang.org`):** Push a Go sub-module tag matching the release version: `git tag sdks/go/agentosbridge/v3.5.0 && git push origin sdks/go/agentosbridge/v3.5.0`.
 
 ---

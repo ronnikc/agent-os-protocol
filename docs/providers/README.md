@@ -51,6 +51,7 @@ So a key flows **local env → provider API** directly; it does **not** flow int
 | OpenAI-compatible | `openai-compatible` | `POST {baseUrl}/chat/completions` | `Authorization: Bearer …` | SSE `choices[].delta.content` | OpenAI, OpenRouter, Groq, Together, DeepSeek, Fireworks, vLLM |
 | Anthropic-compatible | `anthropic-compatible` | `POST {baseUrl}/v1/messages` | `x-api-key` + `anthropic-version` | SSE `content_block_delta` | Anthropic API (Claude Opus / Sonnet / Haiku) + compatible gateways |
 | Google Gemini API | `gemini-compatible` | `POST {baseUrl}/models/{model}:generateContent` | `x-goog-api-key` (header only) | SSE `:streamGenerateContent?alt=sse` | Google AI Studio (**Gemini 4** with `thoughtSignature` & `thinkingLevel`, `gemini-2.5-pro`, `gemini-2.5-flash`) + Vertex AI gateways |
+| xAI Grok API | `xai-compatible` | `POST https://api.x.ai/v1/chat/completions` (exact origin) | `Authorization: Bearer …` | SSE `choices[].delta.content` + `delta.tool_calls` | xAI Grok (`grok-4`, `grok-3`, `grok-3-mini`); live discovery via `listXaiModels` |
 | Local / Offline AI Runtimes | `local-offline` (`LocalModelServiceManager`) | Loopback-only (`127.0.0.1` / `::1`) | None (loopback-guarded) | SSE + tool calls | **Ollama**, **LM Studio**, **Unsloth**, **vLLM**, **llama.cpp** via `agent-os models` + automatic **Hybrid Tier Router** (local → frontier) |
 
 Capabilities are declared per provider (`validateConfig().capabilities`): tool use, function
@@ -75,7 +76,12 @@ GEMINI_API_KEY=AIza…
 GEMINI_BASE_URL=https://generativelanguage.googleapis.com/v1beta
 GEMINI_MODEL=gemini-2.5-flash
 
-AGENT_OS_PROVIDER=openai-compatible  # default when an agent doesn't pin one (or anthropic-compatible | gemini-compatible)
+# xAI / Grok (OpenAI wire; key only ever sent to https://api.x.ai)
+XAI_API_KEY=xai-…
+XAI_MODEL=grok-4
+# XAI_BASE_URL=https://gateway.example.com/v1   # refused unless XAI_ALLOW_CUSTOM_BASE_URL=1 (https + public host only)
+
+AGENT_OS_PROVIDER=openai-compatible  # default when an agent doesn't pin one (or anthropic-compatible | gemini-compatible | xai-compatible)
 ```
 
 `loadProviderConfigsFromEnv()` turns these into `ProviderConfig`s; point `*_BASE_URL` at any
@@ -106,3 +112,23 @@ node -e "import('@agent-os/providers').then(async ({OpenAICompatibleProvider})=>
 This layer ships the provider engine, BYOK config, discovery (`/api/providers`), and verification.
 Binding "agent X is fueled by provider Y" into live turn execution rides on the relay driver
 refactor noted in [`agent-os/STATE.md`](../../agent-os/STATE.md) follow-ups and lands next.
+
+## xAI / Grok destination guard
+
+`xai-compatible` reuses the OpenAI wire (`OpenAICompatibleProvider`) with its own identity, so
+errors are prefixed `xai-compatible:`, streamed `delta.tool_calls` are accumulated by `index` and
+emitted as `tool_call` events, and `stream()` honours `request.signal`. The key is fail-closed:
+
+- Only `https://api.x.ai` (port 443, no userinfo, no query/fragment) receives `XAI_API_KEY`.
+- A custom base URL needs `XAI_ALLOW_CUSTOM_BASE_URL=1`, `https:`, and a public host. IP literals
+  (including `::ffff:` mapped and decimal forms) and DNS answers are checked; loopback, private,
+  link-local, CGNAT and metadata destinations are refused with `XAI_BASE_URL_REFUSED`.
+- The guard runs in `configure`, `validateConfig`, before every `complete` / `stream` request, in
+  `listXaiModels`, and in `testProviderConnection` (which no longer defaults unknown providers to a
+  loopback URL).
+- `listXaiModels` has a 5 s timeout covering headers and body, a 1 MiB response cap, a 500-entry
+  cap, schema validation, and a 10-minute in-memory cache keyed by base URL + SHA-256 of the key.
+  Failures return the curated list with `source: 'fallback'` and a stable `code`.
+- The `CredentialIsolatingProxy` pins recognisable provider credentials (xAI, Anthropic, Google)
+  and any session that declares `provider` to that provider's allowlisted origins
+  (`SANDBOX_PROVIDER_ORIGIN_DENIED` otherwise; extra gateways via `additionalProviderOrigins`).

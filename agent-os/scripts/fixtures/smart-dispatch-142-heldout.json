@@ -1,0 +1,151 @@
+{
+  "version": "1.0.0",
+  "frozenAt": "2026-12-20",
+  "description": "Frozen held-out paraphrase, ambiguous, and out-of-scope prompts for SmartDispatch-142 evaluation (Sprint 37.5.0). Do not tune agent keywords against this file.",
+  "cases": [
+    {
+      "family": "labor-market",
+      "kind": "in_scope",
+      "prompt": "Hire a verified external specialist using owner-signed spend caps, hold escrow until independent verification passes, and settle a dispute with M-of-N arbitrators.",
+      "expectedTop3": ["agent-labor-market-and-dispute-architect", "spend-control-and-order-engine-architect", "x402-delivery-recovery-and-lifecycle-auditor"]
+    },
+    {
+      "family": "labor-market",
+      "kind": "in_scope",
+      "prompt": "Publish an Ed25519 plus ML-DSA-65 signed summary card for a trained local model generation without leaking dataset paths or prompts.",
+      "expectedTop3": ["agent-labor-market-and-dispute-architect", "local-llm-finetuning-and-eval-specialist", "dataset-curation-and-forge-engineer"]
+    },
+    {
+      "family": "labor-market",
+      "kind": "in_scope",
+      "prompt": "Enforce hard atomic spending limits per asset with paired-device approvals and crash-safe order reservations.",
+      "expectedTop3": ["spend-control-and-order-engine-architect", "agent-labor-market-and-dispute-architect", "hosted-treasury-and-payout-security-engineer"]
+    },
+    {
+      "family": "local-llm-forge",
+      "kind": "in_scope",
+      "prompt": "Convert our repository and git history into a redacted SFT and DPO training dataset for Unsloth while excluding secrets.",
+      "expectedTop3": ["dataset-curation-and-forge-engineer", "local-llm-finetuning-and-eval-specialist", "local-gpu-inference-and-model-tuning-engineer"]
+    },
+    {
+      "family": "local-llm-forge",
+      "kind": "in_scope",
+      "prompt": "Fine-tune an open-weights coding model with QLoRA and GRPO, then block promotion if a critical regression fails evaluation.",
+      "expectedTop3": ["local-llm-finetuning-and-eval-specialist", "dataset-curation-and-forge-engineer", "local-gpu-inference-and-model-tuning-engineer"]
+    },
+    {
+      "family": "local-llm-forge",
+      "kind": "in_scope",
+      "prompt": "Measure VRAM headroom and pick safe quantization settings for Radeon 8060S ROCm or Vulkan local inference.",
+      "expectedTop3": ["local-gpu-inference-and-model-tuning-engineer", "local-llm-finetuning-and-eval-specialist", "dataset-curation-and-forge-engineer"]
+    },
+    {
+      "family": "isolation-sandbox",
+      "kind": "in_scope",
+      "prompt": "Keep API tokens out of sandboxed child processes using a loopback credential proxy and unified computer browser terminal takeover controls.",
+      "expectedTop3": ["computer-use-and-sandbox-isolation-architect", "security", "harness-reliability-and-recovery-engineer"]
+    },
+    {
+      "family": "isolation-sandbox",
+      "kind": "in_scope",
+      "prompt": "Isolate an untrusted tool runner with bubblewrap or Seatbelt and verify emergency kill stops the whole process tree.",
+      "expectedTop3": ["computer-use-and-sandbox-isolation-architect", "harness-reliability-and-recovery-engineer", "security"]
+    },
+    {
+      "family": "isolation-sandbox",
+      "kind": "in_scope",
+      "prompt": "Prevent secret environment variables from leaking into spawned agents and audit OS sandbox network restrictions.",
+      "expectedTop3": ["computer-use-and-sandbox-isolation-architect", "crypto-asset-discovery-auditor", "security"]
+    },
+    {
+      "family": "hybrid-feast",
+      "kind": "in_scope",
+      "prompt": "Route hard review steps to frontier teachers like xAI Grok while keeping training reuse and export permissions strictly separate.",
+      "expectedTop3": ["multi-model-lobby-distillation-coordinator", "local-llm-finetuning-and-eval-specialist", "dataset-curation-and-forge-engineer"]
+    },
+    {
+      "family": "hybrid-feast",
+      "kind": "in_scope",
+      "prompt": "Broadcast short signed insight beacons across a multi-machine room and immediately block delivery when a member ACL is revoked.",
+      "expectedTop3": ["multi-model-lobby-distillation-coordinator", "harness-reliability-and-recovery-engineer", "security"]
+    },
+    {
+      "family": "hybrid-feast",
+      "kind": "in_scope",
+      "prompt": "Write Lean 4 or Z3 property checks that emit deterministic GRPO verification rewards for generated code.",
+      "expectedTop3": ["formal-verification-and-invariant-engineer", "local-llm-finetuning-and-eval-specialist", "multi-model-lobby-distillation-coordinator"]
+    },
+    {
+      "family": "security-audit",
+      "kind": "in_scope",
+      "prompt": "Generate a CycloneDX 1.6 cryptographic bill of materials scanning source files for quantum-vulnerable RSA and ECDSA keys.",
+      "expectedTop3": ["crypto-asset-discovery-auditor", "pqc-pki-and-tls-migration-architect", "security"]
+    },
+    {
+      "family": "security-audit",
+      "kind": "in_scope",
+      "prompt": "Extract and defang IOCs from suspicious logs and author validated Sigma YAML detection rules for SOC triage.",
+      "expectedTop3": ["soc-triage-and-cti-analyst", "detection-engineering-architect", "security"]
+    },
+    {
+      "family": "security-audit",
+      "kind": "in_scope",
+      "prompt": "Plan a post-quantum TLS 1.3 and PKI migration using hybrid X25519 plus ML-KEM-768 key encapsulation.",
+      "expectedTop3": ["pqc-pki-and-tls-migration-architect", "crypto-asset-discovery-auditor", "security"]
+    },
+    {
+      "family": "workbench-ux",
+      "kind": "in_scope",
+      "prompt": "Refine the offline React 19 Tauri desktop workbench diff-review pane, command palette keyboard ergonomics, and strict CSP bundling.",
+      "expectedTop3": ["desktop-workbench-ux-architect", "frontend", "thread-workbench-and-commerce-mcp-engineer"]
+    },
+    {
+      "family": "workbench-ux",
+      "kind": "in_scope",
+      "prompt": "Wire a thread workbench with isolated worktrees, parallel model comparisons, and an MCP commerce connector.",
+      "expectedTop3": ["thread-workbench-and-commerce-mcp-engineer", "desktop-workbench-ux-architect", "frontend"]
+    },
+    {
+      "family": "workbench-ux",
+      "kind": "in_scope",
+      "prompt": "Recover interrupted x402 paid deliveries with reconciliation leases and prevent duplicate charges across restarts.",
+      "expectedTop3": ["x402-delivery-recovery-and-lifecycle-auditor", "harness-reliability-and-recovery-engineer", "spend-control-and-order-engine-architect"]
+    },
+    {
+      "family": "ambiguous",
+      "kind": "ambiguous",
+      "prompt": "Check this release pipeline and make sure the model works well enough to share safely.",
+      "expectedTop3": []
+    },
+    {
+      "family": "ambiguous",
+      "kind": "ambiguous",
+      "prompt": "Review our security setup and fix whatever is slowing down the app.",
+      "expectedTop3": []
+    },
+    {
+      "family": "ambiguous",
+      "kind": "ambiguous",
+      "prompt": "Coordinate the agents to finish the project with proper approval checks.",
+      "expectedTop3": []
+    },
+    {
+      "family": "out_of_scope",
+      "kind": "out_of_scope",
+      "prompt": "Order two pepperoni pizzas and schedule a dentist appointment for next Tuesday.",
+      "expectedTop3": []
+    },
+    {
+      "family": "out_of_scope",
+      "kind": "out_of_scope",
+      "prompt": "Give me a sourdough bread hydration recipe and tips for pruning tomato plants.",
+      "expectedTop3": []
+    },
+    {
+      "family": "out_of_scope",
+      "kind": "out_of_scope",
+      "prompt": "Translate this Shakespeare sonnet into classical Latin hexameter verse.",
+      "expectedTop3": []
+    }
+  ]
+}

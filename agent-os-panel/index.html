@@ -18,11 +18,7 @@
 <meta name="twitter:image" content="og-image.svg">
 <meta name="theme-color" content="#050b18">
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Outfit:wght@500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="styles.css?v=task-column-scroll">
-<script src="lib/marked.umd.js"></script>
 </head>
 <body>
 
@@ -148,7 +144,7 @@
       <label for="local-runtime-override" style="font-size:11px;color:var(--text-muted);margin-left:6px;">Runtime:</label>
       <select id="local-runtime-override" aria-label="Local agent runtime override" style="padding:4px 8px;background:var(--bg-elevated);border:1px solid var(--border);color:var(--text-primary);border-radius:4px;font-size:12px;">
         <option value="">Auto (role/env)</option>
-        <option value="api">Local / Cloud API (Unsloth / Ollama / BYOK)</option>
+        <option value="api">Local / Cloud API (Unsloth / Ollama / xAI Grok / BYOK)</option>
         <option value="claude-cli">Claude CLI</option>
         <option value="codex-cli">Codex CLI</option>
         <option value="gemini-cli">Gemini CLI</option>
@@ -180,7 +176,7 @@
         <button type="button" class="btn btn-sm btn-secondary" id="filter-cohort-cms" data-roster-filter="cohort:cms" aria-pressed="false">Platform</button>
         <button type="button" class="btn btn-sm btn-secondary" id="filter-cohort-growth" data-roster-filter="cohort:growth" aria-pressed="false">Growth</button>
       </div>
-      <input type="search" id="agent-search-input" placeholder="Search 134 roles by name, slug, keyword, skill, or scope..." aria-label="Filter roles" style="flex:1;max-width:360px;" />
+      <input type="search" id="agent-search-input" placeholder="Search 142 roles by name, slug, keyword, skill, or scope..." aria-label="Filter roles" style="flex:1;max-width:360px;" />
       <span id="roster-count-label" style="font-size:11px;color:var(--text-muted);"></span>
     </div>
     <div id="agents-provider-keys" style="display:none;margin:10px 0 14px 0;"></div>
@@ -347,32 +343,7 @@
 
 </div>
 
-<script type="module">
-import { init } from './app.js';
-import './tabs/agents.js';
-import './tabs/scheduled.js';
-import './tabs/lobby.js';
-import './tabs/apps.js';
-import './tabs/messages.js';
-import './tabs/tasks.js';
-import './tabs/requests.js';
-import './tabs/sprint.js';
-import './tabs/files.js';
-import './tabs/gantt.js';
-import './tabs/kb.js';
-import './tabs/loop.js';
-import './tabs/identity.js';
-import './tabs/uiassist.js';
-import './tabs/memory.js';
-import './tabs/desktop-ux.js';
-import './tabs/ops-cockpit.js';
-import './tabs/control-plane-live.js';
-import './tabs/identity-wallet.js';
-import './tabs/welcome-blueprints.js';
-import './tabs/voice-bar.js';
-import './tabs/marketplace-browser.js';
-
-init();
-</script>
+<!-- Strict CSP (script-src 'self'): no inline script. Entry module + tab imports live in main.js. -->
+<script type="module" src="main.js"></script>
 </body>
 </html>

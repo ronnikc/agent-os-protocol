@@ -14,7 +14,7 @@ const BUILTIN_FEATURED_PACKAGES = [
     manifest: {
       title: 'Research & Writing Starter Pack',
       kind: 'skill-pack',
-      version: '5.0.1',
+      version: '5.9.0',
       safetyScore: 100,
       publisherDid: 'did:ccd:mainnet:agent-os-official',
       description: 'Structured web research, plain-language briefs, documentation sync, and citation-verified summaries for Boss & Research agents.',
@@ -24,7 +24,7 @@ const BUILTIN_FEATURED_PACKAGES = [
     manifest: {
       title: 'Concordium x402 Commerce & Buyer Proof Pack',
       kind: 'skill-pack',
-      version: '5.0.1',
+      version: '5.9.0',
       safetyScore: 100,
       publisherDid: 'did:ccd:mainnet:agent-os-official',
       description: 'Receipt-gated x402 CCD/PLT payments, EU Reg 2024/886 Payee VoP, Solana fizzl-limits v2 Merkle caps, and WalletConnect CAIP-397.',
@@ -34,7 +34,7 @@ const BUILTIN_FEATURED_PACKAGES = [
     manifest: {
       title: 'PQC CBOM & Autonomous SOC Blue-Team Pack',
       kind: 'skill-pack',
-      version: '5.0.1',
+      version: '5.9.0',
       safetyScore: 100,
       publisherDid: 'did:ccd:mainnet:agent-os-official',
       description: 'Offline CycloneDX 1.6 CBOM quantum-risk scanning, MSV-gated SOC triage, IOC defanging, and Sigma/Elastic Detection-as-Code.',
@@ -44,7 +44,7 @@ const BUILTIN_FEATURED_PACKAGES = [
     manifest: {
       title: 'Full-Stack TDD & Security Verification Pack',
       kind: 'skill-pack',
-      version: '5.0.1',
+      version: '5.9.0',
       safetyScore: 100,
       publisherDid: 'did:ccd:mainnet:agent-os-official',
       description: 'Systematic debugging, TDD verification, WCAG 2.1 AA accessibility checks, and verifiable DecisionReceipt approval gates.',
@@ -54,11 +54,14 @@ const BUILTIN_FEATURED_PACKAGES = [
 
 async function openMarketplaceModal() {
   const isHosted = typeof window !== 'undefined' && Boolean(window.AGENT_OS_HOSTED);
-  const lobbyOrigin = isHosted ? '' : 'https://lobby.agent-os-protocol.com';
   const catalogUrl = isHosted ? '/api/v1/marketplace/packages' : '/api/marketplace/catalog';
+  // The local Panel's CSP keeps connect-src to its own origin (the hosted lobby accepts POSTs, so it
+  // must not become an exfiltration channel): the services list comes through the Panel's read-only,
+  // fixed-path lobby proxy. Hosted pages read the lobby same-origin. Any failure keeps the offline view.
+  const servicesUrl = isHosted ? '/api/v1/marketplace/services' : '/api/marketplace/lobby/services';
   const [data, x402Data] = await Promise.all([
     fetchJson(catalogUrl).catch(() => ({ ok: true, listings: [], packages: [] })),
-    fetch(`${lobbyOrigin}/api/v1/marketplace/services`).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+    fetch(servicesUrl, { headers: { Accept: 'application/json' } }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
   ]);
   const remoteItems = data?.listings || data?.packages || [];
   const listings = remoteItems.length > 0 ? remoteItems : BUILTIN_FEATURED_PACKAGES;
@@ -81,8 +84,10 @@ async function openMarketplaceModal() {
           </div>
           <p style="font-size:12px;margin:4px 0 8px 0;">${escapeHtml(svc.description || '')}</p>
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
-            <button type="button" class="btn btn-primary btn-sm mkt-x402-preview-btn" data-x402-slug="${escapeHtml(svc.slug)}">Try Free Preview (?dryRun=1)</button>
-            <a href="https://agent-os-protocol.com/services/?slug=${encodeURIComponent(svc.slug || '')}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm" style="text-decoration:none;">Open in /services/ ↗</a>
+            ${isHosted
+              ? `<button type="button" class="btn btn-primary btn-sm mkt-x402-preview-btn" data-x402-slug="${escapeHtml(svc.slug)}">Try Free Preview (?dryRun=1)</button>`
+              : ''}
+            <a href="https://agent-os-protocol.com/services/?slug=${encodeURIComponent(svc.slug || '')}" target="_blank" rel="noopener noreferrer" class="btn ${isHosted ? 'btn-secondary' : 'btn-primary'} btn-sm" style="text-decoration:none;">${isHosted ? 'Open in /services/ ↗' : 'Try Free Preview in /services/ ↗'}</a>
           </div>
         </div>
       `;
@@ -105,7 +110,7 @@ async function openMarketplaceModal() {
           </div>
         </div>
         <div style="font-size:11px;color:var(--text-muted);margin:4px 0;">
-          Publisher: <code>${escapeHtml(m.publisherDid || item.publisherDid || 'did:ccd:mainnet:agent-os-official')}</code> · v${escapeHtml(m.version || '5.0.1')}
+          Publisher: <code>${escapeHtml(m.publisherDid || item.publisherDid || 'did:ccd:mainnet:agent-os-official')}</code> · v${escapeHtml(m.version || '5.9.0')}
         </div>
         <p style="font-size:12px;margin:4px 0;">${escapeHtml(m.description || '')}</p>
       </div>
@@ -203,7 +208,8 @@ async function openMarketplaceModal() {
       const pBox = document.getElementById('mkt-x402-preview-box');
       if (pStatus) pStatus.textContent = `Running free dry-run preview for ${slug}…`;
       try {
-        const res = await fetch(`${lobbyOrigin}/x402/services/${encodeURIComponent(slug)}/invoke?dryRun=1`, {
+        // Hosted pages only (same-origin lobby): the local Panel links to /services/ for previews.
+        const res = await fetch(`/x402/services/${encodeURIComponent(slug)}/invoke?dryRun=1`, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ dryRun: true, input: { agentName: 'Agent OS Specialist', prompt: 'Futuristic cyan geometric crest', style: 'nordic' } }),

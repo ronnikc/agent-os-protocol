@@ -63,6 +63,7 @@ export function redactProviderConfig(config: ProviderConfig): ProviderConfig {
 /** Heuristics for things that look like real secrets (defensive — config should never hold one). */
 const SECRET_PATTERNS: RegExp[] = [
   /sk-[A-Za-z0-9_-]{16,}/, // OpenAI / Anthropic style
+  /(?<![A-Za-z0-9])xai-[A-Za-z0-9]{20}/, // xAI / Grok API key (same detector as protocol-core / os_sandbox.rs)
   /\bAKIA[0-9A-Z]{16}\b/, // AWS access key id
   /ghp_[A-Za-z0-9]{20,}/, // GitHub token
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/, // PEM private key

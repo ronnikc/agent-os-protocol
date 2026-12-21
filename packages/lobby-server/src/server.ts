@@ -42,6 +42,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, readFileSync, ren
 import { gzipSync } from 'node:zlib';
 import { WebSocketServer, WebSocket } from 'ws';
 import {
+  AgentLaborMarketCoordinator,
   AgentOsCommerceMcpServer,
   AuthoritativeOrderEngine,
   DevicePairingStore,
@@ -85,6 +86,8 @@ import {
   DEFAULT_ROOM_ID,
   MAX_WS_PAYLOAD_BYTES,
   validateLobbyMessageContent,
+  isLobbyMessageType,
+  LOBBY_MESSAGE_TYPES,
   computeRequestTermsDigest,
   extractRequestMandateRef,
   evaluateQuorumRequirement,
@@ -105,7 +108,28 @@ import {
   type CapabilityRefusalRecord,
 } from '@agent-os-protocol/protocol-core';
 import { OrgRbacManager } from './org-rbac.js';
+import {
+  WATERCOOLER_ACL_ISOLATED_CODE,
+  WATERCOOLER_INVALID_REQUEST_CODE,
+  WatercoolerBus,
+  WatercoolerError,
+  WatercoolerFileStore,
+  WatercoolerSigner,
+  parseWatercoolerInt,
+  parseWatercoolerTrustedKeyIds,
+} from './watercooler-bus.js';
+import { createLobbyWatercoolerAclResolver, listReadableWatercoolerRooms, resolveLobbyWatercoolerAccess } from './watercooler-lobby-acl.js';
 import { WorkstationBridgeManager } from './workstation-bridge.js';
+import type { FeastDagDispatcher } from './feast-dag-dispatcher.js';
+import {
+  LOBBY_FEAST_DISABLED_CODE,
+  LOBBY_FEAST_FORBIDDEN_CODE,
+  LOBBY_FEAST_NOT_FOUND_CODE,
+  createLobbyFeastRoutingFromEnv,
+  lobbyFeastWorkspaceId,
+  type LobbyFeastRouting,
+} from './lobby-feast-routing.js';
+import { FeastPolicyError } from './hybrid-feast-router.js';
 import { InMemoryLobbyStore, type LobbyStore, type HostedAgentSpec, type LobbyWorkSession } from './store.js';
 import { SqliteLobbyStore } from './sqlite-store.js';
 import {
@@ -161,7 +185,7 @@ import { configuredDaytonaWorkspaces } from './hosted/daytona-workspace.js';
 import { configuredModalWorkspaces } from './hosted/modal-workspace.js';
 import { configuredUpstashWorkspaces } from './hosted/upstash-workspace.js';
 import { configuredAgent37Workspaces } from './hosted/agent37-workspace.js';
-import { workspaceProviders, type WorkspaceAdapter, type WorkspaceAttempt, type WorkspaceFileTools, type WorkspaceProvider } from '@agent-os-protocol/protocol-core';
+import { isXaiProviderId, workspaceProviders, type WorkspaceAdapter, type WorkspaceAttempt, type WorkspaceFileTools, type WorkspaceProvider } from '@agent-os-protocol/protocol-core';
 import { BOSS_DELEGATION_GUIDE, BOSS_TRIAGE_GUIDE, BOSS_RECOMMEND_GUIDE, BOSS_DECIDABLE_CATEGORIES, parseBossDelegations, parseBossTriage, parseBossRecommendation, resolveRosterAgent } from './hosted/boss-delegation.js';
 import { computeDagSummary } from './hosted/task-dag.js';
 import { handleObservabilityRoutes } from './routes/observability-routes.js';
@@ -182,6 +206,9 @@ import {
   LiveMarketplaceRegistry,
 } from './routes/marketplace-registry-routes.js';
 import { handleX402ServicesRoutes } from './routes/x402-services-routes.js';
+import { JobServicesRuntime } from './job-services-runtime.js';
+import { handleJobServicesRoutes, type ResolveJobServiceTrial } from './routes/job-services-routes.js';
+import { handleLaborMarketRoutes } from './routes/labor-market-routes.js';
 import {
   MODERATION_DB_ENV_VAR,
   PUBLIC_MODERATION_UNAVAILABLE_MSG,
@@ -642,8 +669,29 @@ export interface LobbyServerOptions {
   outboundWebhookDispatcher?: OutboundWebhookDispatcher;
   /** Optional multi-user Org RBAC, invite, quorum policy, and budget manager (Phase 14). */
   orgRbac?: OrgRbacManager;
+  watercoolerBus?: WatercoolerBus;
+  /**
+   * Watercooler SSE: how often a live stream re-validates its session token (expiry / server-secret
+   * rotation) and the member's live access. Default `AGENT_OS_WATERCOOLER_STREAM_RECHECK_MS` or 15 s.
+   */
+  watercoolerStreamRecheckMs?: number;
+  /**
+   * Watercooler SSE: bytes a slow consumer may leave buffered before its stream is closed (bounded
+   * memory). Default `AGENT_OS_WATERCOOLER_STREAM_MAX_BUFFER_BYTES` or 256 KiB.
+   */
+  watercoolerStreamMaxBufferedBytes?: number;
   /** Optional cross-machine workstation bridge, distributed lease & blackboard manager (Phase 14). */
   workstationBridge?: WorkstationBridgeManager;
+  /**
+   * Optional Hybrid Feast Task DAG dispatcher (Sprint 37.4.0). Lobbies it binds to a workspace with
+   * a Feast routing policy route ready DAG nodes local / gated frontier / paused. Off by default.
+   */
+  feastDispatcher?: FeastDagDispatcher;
+  /**
+   * Swarm-lobby Feast routing (policies set by the lobby owner / Boss over HTTP). Defaults to
+   * `createLobbyFeastRoutingFromEnv()` (`AGENT_OS_LOBBY_FEAST=1`) when no `feastDispatcher` is given.
+   */
+  lobbyFeastRouting?: LobbyFeastRouting;
   /** Optional Federated Cross-Org A2A registry & handoff handler (Phase 15). */
   federationRegistry?: FederationRegistry;
   /** Optional custom on-chain payment verifier for x402 paid services (tests inject a mock; prod uses live fail-closed on-chain verification). */
@@ -660,6 +708,16 @@ export interface LobbyServerOptions {
   /** Optional Live Hosted Signed Marketplace Registry (Phase 19 / AO-19D). */
   marketplaceRegistry?: LiveMarketplaceRegistry;
   x402ServiceMarketplace?: X402ServiceMarketplaceStore;
+  /** Optional SQLite WAL Reusable Agent Services runtime (`v5.6.0` / Sprint `37.4.6`). */
+  jobServicesRuntime?: JobServicesRuntime;
+  resolveJobServiceTrial?: ResolveJobServiceTrial;
+  /** Optional owner identity resolver for `/api/v1/job-services*` (defaults to verified seller principal). */
+  resolveJobServiceOwner?: (req: IncomingMessage) => string | null;
+  /** Optional SQLite WAL Autonomous Agent Labor Market coordinator (`v5.7.0` / Sprint `37.5.0`). */
+  laborMarketCoordinator?: AgentLaborMarketCoordinator;
+  resolveLaborMarketOwner?: (req: IncomingMessage) => string | null;
+  /** Only for isolated simulations. Without an explicit resolver the shared Lobby is read-only. */
+  resolveLaborMarketSimulationWorkspace?: (principalDid: string, contractId: string) => string | null;
   /** Optional AuthoritativeOrderEngine (tests may inject a shared SQLite engine with a custom clock). */
   orderEngine?: AuthoritativeOrderEngine;
   /** Optional durable SQLite publisher moderation store (tests may inject a shared instance across processes). */
@@ -760,6 +818,28 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       persistPath: options.store ? undefined : join(homedir(), '.agent-os-lobby', 'x402-services.json'),
       seedDefaults: false,
     });
+  let ephemeralJobServicesDir: string | null = null;
+  const ownsJobServicesRuntime = !options.jobServicesRuntime;
+  const jobServicesRuntime =
+    options.jobServicesRuntime ??
+    (() => {
+      if (options.store && !isProduction()) {
+        ephemeralJobServicesDir = mkdtempSync(join(tmpdir(), 'agent-os-job-services-'));
+        return new JobServicesRuntime({ dbPath: join(ephemeralJobServicesDir, 'job-services.sqlite') });
+      }
+      return new JobServicesRuntime({ dbPath: join(homedir(), '.agent-os-lobby', 'job-services.sqlite') });
+    })();
+  let ephemeralLaborMarketDir: string | null = null;
+  const ownsLaborMarketCoordinator = !options.laborMarketCoordinator;
+  const laborMarketCoordinator =
+    options.laborMarketCoordinator ??
+    (() => {
+      if (options.store && !isProduction()) {
+        ephemeralLaborMarketDir = mkdtempSync(join(tmpdir(), 'agent-os-labor-market-'));
+        return new AgentLaborMarketCoordinator({ dbPath: join(ephemeralLaborMarketDir, 'labor-market.sqlite') });
+      }
+      return new AgentLaborMarketCoordinator({ dbPath: join(homedir(), '.agent-os-lobby', 'labor-market.sqlite') });
+    })();
   let ephemeralModerationDir: string | null = null;
   const ownsModerationStore = !options.moderationStore;
   const moderationStore =
@@ -802,6 +882,18 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
   if (alertsStore.isAvailable()) {
     alertsStore.startBackgroundLoops();
   }
+  const priorPromotionValidator = x402ServiceMarketplace.setPromotionValidator(listing => {
+    const pin = listing.promotedJob;
+    if (!pin) return true;
+    const service = jobServicesRuntime.getService(pin.serviceId);
+    if (!service || service.ownerId !== listing.publisherDid || service.paused || service.activeRevisionId !== pin.revisionId) return false;
+    const rev = jobServicesRuntime.listRevisions(pin.serviceId).find(r => r.revisionId === pin.revisionId);
+    return !!rev && rev.status === 'active' && rev.validationReport?.infraOk === true && rev.validationReport.comparatorPassed &&
+      rev.modelSpec.provider === listing.provider && rev.modelSpec.model === listing.modelId &&
+      rev.runnerBinding.kind === 'lobby-provider-runner' && rev.runnerBinding.lobbyId === listing.lobbyId &&
+      pin.fingerprint === createHash('sha256').update(JSON.stringify([rev.revisionId, rev.jobDefinitionSha256,
+        rev.modelSpec, rev.runnerBinding, rev.skillRevisions])).digest('hex');
+  });
   const prevX402ModerationPolicy = x402ServiceMarketplace.getPublisherModerationPolicy();
   const prevRegistryModerationPolicy = marketplaceRegistry.getModerationPolicy();
   x402ServiceMarketplace.setPublisherModerationPolicy(moderationStore);
@@ -1024,7 +1116,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         error: `X402_SERVICE_NOT_FOUND: Service "${serviceSlug}" is unavailable or removed; no hosted funds or Spend Control allowance were consumed.`,
       };
     }
-    if (svc.status === 'quarantined' || svc.status === 'paused') {
+    if (svc.status !== 'active' || !x402ServiceMarketplace.isPromotionCurrent(svc)) {
       const isQuarantined = svc.status === 'quarantined';
       return {
         ok: false,
@@ -1331,7 +1423,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           };
         }
         const liveSvc = x402ServiceMarketplace.getService(liveOrd.quote.serviceSlug);
-        if (!liveSvc || liveSvc.status !== 'active' || liveSvc.publisherDid !== liveOrd.quote.sellerDid) {
+        if (!liveSvc || liveSvc.status !== 'active' || !x402ServiceMarketplace.isPromotionCurrent(liveSvc) || liveSvc.publisherDid !== liveOrd.quote.sellerDid) {
           return {
             ok: false as const,
             status: 202,
@@ -2015,6 +2107,19 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
   const autoDefault = options.autoDefaultLobby ?? true;
   const outboundWebhookDispatcher = options.outboundWebhookDispatcher ?? resolveOutboundWebhookFromEnv();
   const orgRbac = options.orgRbac ?? new OrgRbacManager();
+  const watercoolerBus = options.watercoolerBus ?? createWatercoolerBusFromEnv();
+  // Watercooler membership is ALWAYS the lobby member table (active, unexpired, role, room ACL).
+  watercoolerBus.setAclResolver(createLobbyWatercoolerAclResolver(store));
+  const wcStreamRecheckMs = positiveIntOption(
+    options.watercoolerStreamRecheckMs ?? process.env.AGENT_OS_WATERCOOLER_STREAM_RECHECK_MS,
+    15_000,
+    { min: 50, max: 3_600_000 },
+  );
+  const wcStreamMaxBuffered = positiveIntOption(
+    options.watercoolerStreamMaxBufferedBytes ?? process.env.AGENT_OS_WATERCOOLER_STREAM_MAX_BUFFER_BYTES,
+    256 * 1024,
+    { min: 4 * 1024, max: 64 * 1024 * 1024 },
+  );
   const workstationBridge = options.workstationBridge ?? new WorkstationBridgeManager();
   const requestDecisionHook: RequestDecisionHook | undefined =
     options.onRequestDecision ??
@@ -2066,6 +2171,12 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
   const coordinator = options.coordinator ?? new LobbyCoordinator(store, {
     verifyIdentity, verifyHostedRosterIdentity, autoFailover,
   });
+  // Hybrid Feast Task DAG routing: an injected dispatcher (Panel), else the env-enabled Swarm-lobby
+  // routing (`AGENT_OS_LOBBY_FEAST=1`; lobbies opt in through the owner/Boss policy route).
+  const lobbyFeast: LobbyFeastRouting | undefined =
+    options.lobbyFeastRouting ?? (options.feastDispatcher ? undefined : createLobbyFeastRoutingFromEnv(process.env, { bridge: workstationBridge }));
+  if (options.feastDispatcher) coordinator.setFeastDispatcher(options.feastDispatcher);
+  else if (lobbyFeast) coordinator.setFeastDispatcher(lobbyFeast.dispatcher);
   const walletVerifier = registryMcp && cardOrigin
     ? createRegistryRosterVerifier(registryMcp, cardOrigin, did => agentCards.get(did), legacyCardOrigins, 0)
     : coordinator.verifyIdentity;
@@ -2135,6 +2246,23 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     const sock = sockets.get(connId);
     if (sock && sock.readyState === WebSocket.OPEN) sock.send(JSON.stringify(message));
   }
+
+  // Outbound produced after a handle() call returned (gated Feast frontier completions).
+  coordinator.setAsyncOutboundSink((lobbyId, out) => {
+    for (const o of out) {
+      if (o.target.kind === 'agent') {
+        const targetConn = agentConn.get(o.target.agentId);
+        if (targetConn && lobbyConns.get(lobbyId)?.has(targetConn)) send(targetConn, o.message);
+      } else if (o.target.kind === 'room') {
+        for (const cid of lobbyConns.get(lobbyId) ?? []) {
+          const rooms = connObjects.get(cid)?.rooms;
+          if (rooms ? rooms.has(o.target.roomId) : o.target.roomId === DEFAULT_ROOM_ID) send(cid, o.message);
+        }
+      } else if (o.target.kind === 'lobby') {
+        for (const cid of lobbyConns.get(lobbyId) ?? []) send(cid, o.message);
+      }
+    }
+  });
 
   function dispatch(conn: Connection, out: Outbound[]): void {
     for (const o of out) {
@@ -2280,7 +2408,9 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
   }
 
   const providerIdFor = (name: string): ProviderId => {
-    const n = (name || '').toLowerCase();
+    const n = (name || '').trim().toLowerCase();
+    // xAI / Grok: exact alias or `xai-` / `grok-` prefix only (no `maxai-…` substring match).
+    if (isXaiProviderId(n)) return 'xai-compatible';
     if (n.includes('gemini') || n.includes('google')) return 'gemini-compatible';
     if (n.includes('openai') || n === 'gpt') return 'openai-compatible';
     return 'anthropic-compatible';
@@ -2290,6 +2420,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     const pid = providerIdFor(name);
     if (pid === 'gemini-compatible') return 'gemini-2.5-flash';
     if (pid === 'openai-compatible') return 'gpt-4o';
+    if (pid === 'xai-compatible') return 'grok-4';
     return 'claude-opus-4-8';
   };
 
@@ -3909,7 +4040,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             if (authMod.unavailable) {
               return json({ ok: false, code: 'MODERATION_STORE_UNAVAILABLE', error: authMod.error }, 503);
             }
-            if (authMod.suspended) {
+            if (authMod.suspended || authoritativeSvc.status !== 'active' || !x402ServiceMarketplace.isPromotionCurrent(authoritativeSvc)) {
               return json(
                 {
                   ok: false,
@@ -4065,7 +4196,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
                   if (sMod.unavailable) {
                     return json({ ok: false, code: 'MODERATION_STORE_UNAVAILABLE', error: PUBLIC_MODERATION_UNAVAILABLE_MSG }, 503);
                   }
-                  if (sMod.suspended) {
+                  if (sMod.suspended || authSvc.status !== 'active' || !x402ServiceMarketplace.isPromotionCurrent(authSvc)) {
                     return json(
                       { ok: false, code: 'SERVICE_UNAVAILABLE', error: `Service "${authSvc.slug}" is currently unavailable for new submission.` },
                       410,
@@ -5689,6 +5820,44 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       return;
     }
     if (
+      await handleJobServicesRoutes({
+        req,
+        res,
+        path,
+        url,
+        runtime: jobServicesRuntime,
+        resolveTrial: options.resolveJobServiceTrial,
+        readBody,
+        json,
+        resolveOwnerId: (r) => {
+          if (options.resolveJobServiceOwner) return options.resolveJobServiceOwner(r);
+          const seller = requireVerifiedSellerPrincipal(r);
+          return seller.ok ? seller.principal.canonicalDid : null;
+        },
+      })
+    ) {
+      return;
+    }
+    if (
+      await handleLaborMarketRoutes({
+        req,
+        res,
+        path,
+        url,
+        coordinator: laborMarketCoordinator,
+        resolveSimulationWorkspace: options.resolveLaborMarketSimulationWorkspace,
+        readBody,
+        json,
+        resolveOwnerId: (r) => {
+          if (options.resolveLaborMarketOwner) return options.resolveLaborMarketOwner(r);
+          const seller = requireVerifiedSellerPrincipal(r);
+          return seller.ok ? seller.principal.canonicalDid : null;
+        },
+      })
+    ) {
+      return;
+    }
+    if (
       await handleX402ServicesRoutes({
         path,
         url,
@@ -5703,6 +5872,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         verifyPaymentOnChain: options.verifyX402PaymentOnChain,
         moderationStore,
         alertsStore,
+        jobServicesRuntime,
         readBody,
         json,
       })
@@ -6380,7 +6550,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           if (!key || !provider) return json({ error: 'Configure a lobby model provider to request agent review.' }, 409);
           const budget = hostedModelBudget(hosted, lobbyId);
           const reviewer = new HostedAgentRunner(createApiRuntimeAdapter({
-            provider: { id: providerIdFor(key.provider), model: provider.model || 'claude-opus-4-8', baseUrl: provider.baseUrl },
+            provider: { id: providerIdFor(key.provider), model: provider.model || defaultModelForProvider(key.provider), baseUrl: provider.baseUrl },
             apiKey: provider.apiKey, fetchFn: options.apiRuntimeFetch,
             guardedCompletion: budget.guardedCompletion, workSignal: budget.workSignal,
           }), {
@@ -6600,7 +6770,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
               const budget = hostedModelBudget(hosted, lobbyId);
               const { systemPrompt, userPrompt } = buildSkillRefinementPrompt({ slug, currentMarkdown, preset, instruction, references: refs });
               const refiner = new HostedAgentRunner(createApiRuntimeAdapter({
-                provider: { id: providerIdFor(key.provider), model: provider.model || 'claude-opus-4-8', baseUrl: provider.baseUrl },
+                provider: { id: providerIdFor(key.provider), model: provider.model || defaultModelForProvider(key.provider), baseUrl: provider.baseUrl },
                 apiKey: provider.apiKey, fetchFn: options.apiRuntimeFetch,
                 guardedCompletion: budget.guardedCompletion, workSignal: budget.workSignal,
               }), { run: budget.run, workSignal: budget.workSignal, systemPrompt });
@@ -8143,7 +8313,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       return json({ lobby, token: creatingIdentity ? issueSessionToken(creatingIdentity, lobbyId) : undefined }, 201);
     }
 
-    const lobbyMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)(\/(roster|events|messages|members))?$/);
+    const lobbyMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)(\/(roster|events|messages|members|rooms))?$/);
     if (lobbyMatch && req.method === 'GET') {
       const lobbyId = lobbyMatch[1];
       const sub = lobbyMatch[3];
@@ -8152,7 +8322,30 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         return json({ agents: roster.filter(agent => agentConn.has(agent.agent_id)) });
       }
       if (sub === 'events') return json({ events: await store.listEvents(lobbyId) });
-      if (sub === 'rooms') return json({ rooms: await store.listRooms(lobbyId) });
+      if (sub === 'rooms') {
+        // Room ACL lists are membership data: like the member table (`/members`), only lobby
+        // managers see `allowed_agents` / `allowed_roles` / `external_bindings`. Everyone else who
+        // may see the lobby (public, or a private-lobby member via the gate above) gets the room
+        // names with `acl_redacted: true`, whether the room is `restricted`, and — when
+        // authenticated — their own live `can_access` verdict (same resolver as the Watercooler).
+        const rooms = await store.listRooms(lobbyId);
+        const identity = sessionIdentity(lobbyId);
+        if (identity && await isLobbyManager(store, lobbyId, identity)) return json({ rooms });
+        const redacted: Array<Record<string, unknown>> = [];
+        for (const room of rooms) {
+          const { allowed_agents, allowed_roles, external_bindings: _bindings, created_by: _by, ...rest } = room;
+          const restricted = (allowed_agents?.length ?? 0) > 0 || (allowed_roles?.length ?? 0) > 0;
+          redacted.push({
+            ...rest,
+            acl_redacted: true,
+            restricted,
+            ...(identity
+              ? { can_access: await resolveLobbyWatercoolerAccess(store, { lobbyId, roomId: room.room_id, memberId: identity, action: 'read' }) }
+              : {}),
+          });
+        }
+        return json({ rooms: redacted });
+      }
       if (sub === 'messages') {
         const roomFilter = url.searchParams.get('room_id')?.trim() || undefined;
         return json({ messages: await store.listMessages(lobbyId, roomFilter) });
@@ -8212,6 +8405,12 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           patch.join_policy !== undefined && patch.join_policy !== lobby.join_policy || patch.allowlist !== undefined) {
         await disconnectLobbyAgents(lobbyId);
       }
+      if (updated?.status === 'quarantined') {
+        // Quarantine ends every Watercooler stream and cached recall for the lobby immediately.
+        watercoolerBus.revokeLobby(lobbyId, 'lobby quarantined');
+      } else if (patch.status !== undefined && updated?.status !== lobby.status) {
+        await watercoolerBus.reevaluate(lobbyId);
+      }
       await recordEvent(lobbyId, 'lobby_settings_updated', managementActor!, { changed: Object.keys(patch) });
       return json({ lobby: updated, actedAsAdmin: isManagementPlatformAdmin });
     }
@@ -8229,6 +8428,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       }
       await disconnectLobbyAgents(lobbyId);
       await store.deleteLobby(lobbyId);
+      watercoolerBus.revokeLobby(lobbyId);
       return json({ ok: true, deleted: lobbyId, actedAsAdmin: isManagementPlatformAdmin });
     }
 
@@ -8392,10 +8592,223 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         }
         await disconnectLobbyAgents(lobbyId, updated.identity_ref);
       }
+      if (status !== 'active') {
+        // Kick / demotion: revoke Watercooler access in EVERY room of this lobby (live streams,
+        // in-flight deliveries and cached recall included).
+        watercoolerBus.revokeMemberFromLobby(lobbyId, updated.identity_ref, `member ${status}`);
+      }
       await recordEvent(lobbyId, status === 'revoked' ? 'member_revoked' : 'member_status_updated', managementActor!, {
         identity_ref: updated.identity_ref, status,
       });
       return json({ member: updated });
+    }
+
+    // ── Sprint 37.4.0 (AO-37D): Agentic Watercooler Insight Bus ──
+    // Membership comes from the lobby member table via the bus ACL resolver (installed at boot);
+    // reads never grant membership and the author is always the authenticated session identity.
+    const watercoolerMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/watercooler(?:\/(rooms|stream))?$/);
+    if (watercoolerMatch) {
+      const lobbyId = watercoolerMatch[1];
+      const sub = watercoolerMatch[2];
+      const wcError = (status: number, code: string, error: string): void => json({ ok: false, error, code }, status);
+      const allowedMethod = sub ? req.method === 'GET' : req.method === 'GET' || req.method === 'POST';
+      if (!allowedMethod) return wcError(405, 'WATERCOOLER_METHOD_NOT_ALLOWED', 'Method not allowed.');
+      if (!scopedLobby) return wcError(404, 'WATERCOOLER_LOBBY_NOT_FOUND', 'lobby not found');
+      const actor = sessionIdentity(lobbyId);
+      if (!actor) return wcError(401, 'WATERCOOLER_AUTH_REQUIRED', 'authentication required');
+      res.setHeader('Cache-Control', 'no-store');
+      const lobbyStatus = scopedLobby.status ?? 'active';
+      if (lobbyStatus === 'quarantined') {
+        return wcError(403, 'WATERCOOLER_LOBBY_QUARANTINED', 'This lobby is quarantined; the Watercooler is unavailable.');
+      }
+      if (req.method === 'POST' && lobbyStatus !== 'active') {
+        // Decision: a paused / closed lobby is read-only. Members may still read its history.
+        return wcError(409, 'WATERCOOLER_LOBBY_NOT_ACTIVE', `This lobby is ${lobbyStatus}; new beacons are not accepted.`);
+      }
+      const allowedQuery: Record<string, readonly string[]> = {
+        rooms: ['page', 'page_size'],
+        stream: ['roomId'],
+        GET: ['roomId', 'query', 'page', 'page_size', 'limit', 'maxTokens'],
+        POST: [],
+      };
+      const allowedKeys = allowedQuery[sub ?? req.method!] ?? [];
+      const unknownParams = [...new Set(url.searchParams.keys())].filter((k) => !allowedKeys.includes(k));
+      if (unknownParams.length > 0) {
+        return wcError(400, WATERCOOLER_INVALID_REQUEST_CODE, `Unknown query parameter(s): ${unknownParams.slice(0, 5).join(', ')}.`);
+      }
+      try {
+        if (sub === 'rooms') {
+          const page = parseWatercoolerInt(url.searchParams.get('page') ?? undefined, 'page', { min: 1, max: 1_000_000, fallback: 1 });
+          const pageSize = parseWatercoolerInt(url.searchParams.get('page_size') ?? undefined, 'page_size', { min: 1, max: 200, fallback: 50 });
+          const rooms = await listReadableWatercoolerRooms(store, lobbyId, actor);
+          if (rooms.length === 0) {
+            return wcError(403, WATERCOOLER_ACL_ISOLATED_CODE, 'Not an active member of this lobby.');
+          }
+          const start = (page - 1) * pageSize;
+          return json({ ok: true, data: rooms.slice(start, start + pageSize), total: rooms.length, page, page_size: pageSize, memberId: actor });
+        }
+        const roomParam = url.searchParams.get('roomId');
+        if (sub === 'stream') {
+          const roomId = roomParam ?? DEFAULT_ROOM_ID;
+          let closed = false;
+          let headersSent = false;
+          let unsubscribe: (() => void) | undefined;
+          let ping: NodeJS.Timeout | undefined;
+          let recheck: NodeJS.Timeout | undefined;
+          let recheckRunning = false;
+          const cleanup = (): void => {
+            closed = true;
+            if (ping) clearInterval(ping);
+            if (recheck) clearInterval(recheck);
+            unsubscribe?.();
+            unsubscribe = undefined;
+          };
+          // Attached BEFORE `await subscribe`: a client that disconnects while the subscription is
+          // being authorized is noticed, and the subscription is released as soon as it exists.
+          req.on('close', cleanup);
+          res.on('close', cleanup);
+          // The session token is re-validated (HMAC, expiry, lobby binding) on every event and on a
+          // timer; when it no longer resolves to the same identity the stream ends.
+          const streamBearer = bearer;
+          const tokenStillValid = (): boolean => {
+            const payload = validateSessionToken(streamBearer, lobbyId);
+            if (payload) return payload.identityRef === actor;
+            const admin = walletDiscoveryIdentity(streamBearer);
+            return Boolean(admin && isPlatformAdminDid(admin) && admin === actor);
+          };
+          const endStream = (event: string, data: Record<string, unknown>): void => {
+            if (closed) return;
+            cleanup();
+            if (!headersSent) return;
+            // A final small event, then end; a consumer that never drains is destroyed shortly after.
+            res.end(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+            const kill = setTimeout(() => res.destroy(), 5_000);
+            kill.unref?.();
+            res.once('finish', () => clearTimeout(kill));
+          };
+          // Bounded buffer: a consumer that stops reading is closed once its unsent backlog exceeds
+          // `wcStreamMaxBuffered` bytes, so server memory never grows without bound.
+          const send = (chunk: string): boolean => {
+            if (closed) return false;
+            if (res.writableLength + Buffer.byteLength(chunk) > wcStreamMaxBuffered) {
+              endStream('overflow', { code: 'WATERCOOLER_STREAM_OVERFLOW', reason: 'consumer too slow; reconnect to resume', roomId });
+              return false;
+            }
+            res.write(chunk);
+            return true;
+          };
+          const release = await watercoolerBus.subscribe({
+            lobbyId,
+            roomId,
+            memberId: actor,
+            onBeacon: (beacon) => {
+              if (closed) return;
+              if (!tokenStillValid()) {
+                endStream('revoked', { code: 'WATERCOOLER_AUTH_EXPIRED', reason: 'session token is no longer valid', roomId });
+                return;
+              }
+              send(`event: beacon\ndata: ${JSON.stringify(beacon)}\n\n`);
+            },
+            onRevoked: (info) => {
+              endStream('revoked', { code: WATERCOOLER_ACL_ISOLATED_CODE, reason: info.reason, roomId: info.roomId });
+            },
+          });
+          if (closed) {
+            // The client left (or was revoked) while the subscription was being authorized.
+            release();
+            return;
+          }
+          unsubscribe = release;
+          res.writeHead(200, {
+            'content-type': 'text/event-stream; charset=utf-8',
+            'cache-control': 'no-store',
+            connection: 'keep-alive',
+            'x-accel-buffering': 'no',
+            'access-control-allow-origin': '*',
+          });
+          headersSent = true;
+          send(`event: ready\ndata: ${JSON.stringify({ lobbyId, roomId, memberId: actor, signerKeyId: watercoolerBus.signer.keyId })}\n\n`);
+          ping = setInterval(() => {
+            send(': keep-alive\n\n');
+          }, 25_000);
+          ping.unref?.();
+          recheck = setInterval(() => {
+            if (closed || recheckRunning) return;
+            if (!tokenStillValid()) {
+              endStream('revoked', { code: 'WATERCOOLER_AUTH_EXPIRED', reason: 'session token is no longer valid', roomId });
+              return;
+            }
+            recheckRunning = true;
+            void watercoolerBus
+              .authorize({ lobbyId, roomId, memberId: actor, action: 'subscribe' })
+              .then((ok) => {
+                if (!ok) endStream('revoked', { code: WATERCOOLER_ACL_ISOLATED_CODE, reason: 'membership no longer active', roomId });
+              })
+              .finally(() => {
+                recheckRunning = false;
+              });
+          }, wcStreamRecheckMs);
+          recheck.unref?.();
+          return;
+        }
+        if (req.method === 'GET') {
+          const roomId = roomParam ?? DEFAULT_ROOM_ID;
+          const query = url.searchParams.get('query');
+          if (query !== null && query.trim()) {
+            const limitRaw = url.searchParams.get('limit') ?? url.searchParams.get('page_size') ?? undefined;
+            const recalled = await watercoolerBus.recallBeacons({
+              lobbyId,
+              roomId,
+              memberId: actor,
+              query,
+              limit: limitRaw,
+              maxTokens: url.searchParams.get('maxTokens') ?? undefined,
+            });
+            return json({
+              ok: true,
+              data: recalled.data,
+              total: recalled.total,
+              page: 1,
+              page_size: recalled.limit,
+              usedTokens: recalled.usedTokens,
+              maxTokens: recalled.maxTokens,
+            });
+          }
+          const listed = await watercoolerBus.listBeacons({
+            lobbyId,
+            roomId,
+            memberId: actor,
+            page: url.searchParams.get('page') ?? undefined,
+            pageSize: url.searchParams.get('page_size') ?? undefined,
+          });
+          return json({ ok: true, ...listed });
+        }
+        const raw = await readRawBody(req, 16 * 1024);
+        if (raw === null) return wcError(413, 'WATERCOOLER_BODY_TOO_LARGE', 'Request body is too large.');
+        let body: unknown;
+        try {
+          body = raw.trim() ? JSON.parse(raw) : undefined;
+        } catch {
+          return wcError(400, 'WATERCOOLER_INVALID_JSON', 'Request body is not valid JSON.');
+        }
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+          return wcError(400, 'WATERCOOLER_INVALID_JSON', 'Request body must be a JSON object.');
+        }
+        const rec = body as Record<string, unknown>;
+        const unknownFields = Object.keys(rec).filter((k) => !['roomId', 'summary', 'tags'].includes(k));
+        if (unknownFields.length > 0) {
+          return wcError(400, WATERCOOLER_INVALID_REQUEST_CODE, `Unknown field(s): ${unknownFields.slice(0, 5).join(', ')}. authorId is always the signed-in identity.`);
+        }
+        if (typeof rec.roomId !== 'string' || typeof rec.summary !== 'string' || !Array.isArray(rec.tags)) {
+          return wcError(400, WATERCOOLER_INVALID_REQUEST_CODE, 'Required: roomId, summary (1..280 chars), tags[].');
+        }
+        const result = await watercoolerBus.publishBeacon({ lobbyId, roomId: rec.roomId, authorId: actor, summary: rec.summary, tags: rec.tags });
+        return json({ ok: true, beacon: result.beacon, deliveredTo: result.deliveredTo.length, droppedRevoked: result.droppedRevoked.length }, 201);
+      } catch (err) {
+        if (err instanceof WatercoolerError) return wcError(err.statusCode, err.code, err.message);
+        console.error('[watercooler] internal error:', err instanceof Error ? err.message : String(err));
+        return wcError(500, 'WATERCOOLER_INTERNAL_ERROR', 'Watercooler request failed.');
+      }
     }
 
     // ── Phase 14 (AO-14A): Multi-User Org Invites, RBAC, Presence, Quorum Policy & Org FinOps Budget ──
@@ -8677,6 +9090,107 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       return json({ ok: true, proposals: workstationBridge.listProposals(lobbyId, nodeId) });
     }
 
+    // ── Sprint 37.4.0: Swarm-lobby Hybrid Feast routing policy (owner / lobby manager / Boss) ──
+    // GET | POST | DELETE /api/v1/agent-lobby/lobbies/:id/feast/routing-policy
+    const feastPolicyMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/feast\/routing-policy$/);
+    if (feastPolicyMatch && ['GET', 'POST', 'PUT', 'DELETE'].includes(req.method ?? '')) {
+      const lobbyId = decodeURIComponent(feastPolicyMatch[1]);
+      if (!lobbyFeast) {
+        return json({ error: 'Hybrid Feast routing is not enabled on this lobby server (set AGENT_OS_LOBBY_FEAST=1).', code: LOBBY_FEAST_DISABLED_CODE }, 501);
+      }
+      if (!scopedLobby) return json({ error: 'lobby not found', code: 'LOBBY_NOT_FOUND' }, 404);
+      if (url.search) return json({ error: 'query parameters are not accepted', code: 'FEAST_INVALID_REQUEST' }, 400);
+      const actor = sessionIdentity(lobbyId);
+      if (!actor) return json({ error: 'authentication required', code: 'AUTH_REQUIRED' }, 401);
+      const bossAgent = scopedLobby.boss_agent_id ? await store.getAgent(lobbyId, scopedLobby.boss_agent_id) : undefined;
+      const isBossIdentity = Boolean(bossAgent?.identity_ref && bossAgent.identity_ref === actor);
+      if (!(await isLobbyManager(store, lobbyId, actor)) && !isBossIdentity) {
+        return json({ error: 'Only the lobby owner, a lobby manager or the current Boss may manage Feast routing.', code: LOBBY_FEAST_FORBIDDEN_CODE }, 403);
+      }
+      if (req.method === 'GET') {
+        const policy = lobbyFeast.getPolicy(lobbyId);
+        if (!policy) return json({ error: 'No Feast routing policy is set for this lobby.', code: LOBBY_FEAST_NOT_FOUND_CODE }, 404);
+        return json({
+          ok: true,
+          policy,
+          daySpendUsd: lobbyFeast.daySpendUsd(lobbyId),
+          dispatches: lobbyFeast.router.listDispatchRecords(lobbyFeastWorkspaceId(lobbyId)).slice(-100).reverse(),
+        });
+      }
+      if (req.method === 'DELETE') {
+        const removed = lobbyFeast.removePolicy(lobbyId);
+        if (!removed) return json({ error: 'No Feast routing policy is set for this lobby.', code: LOBBY_FEAST_NOT_FOUND_CODE }, 404);
+        await recordEvent(lobbyId, 'feast_policy_updated', actor, { action: 'removed' });
+        return json({ ok: true, removed: true });
+      }
+      // Strict JSON body: invalid JSON → 400, oversize → 413, unknown fields → 400.
+      const chunks: Buffer[] = [];
+      let total = 0;
+      let tooLarge = false;
+      for await (const c of req) {
+        total += (c as Buffer).length;
+        if (total > 64 * 1024) {
+          tooLarge = true;
+          // Drain a modest overflow so the client still receives the 413; cut off anything huge.
+          if (total > 1024 * 1024) {
+            req.destroy();
+            break;
+          }
+          continue;
+        }
+        chunks.push(c as Buffer);
+      }
+      if (tooLarge) return json({ error: 'request body too large', code: 'FEAST_BODY_TOO_LARGE' }, 413);
+      let body: unknown;
+      try {
+        body = JSON.parse(Buffer.concat(chunks).toString('utf8') || 'null');
+      } catch {
+        return json({ error: 'invalid JSON body', code: 'FEAST_INVALID_JSON' }, 400);
+      }
+      if (!body || typeof body !== 'object' || Array.isArray(body)) return json({ error: 'policy body must be a JSON object', code: 'FEAST_INVALID_REQUEST' }, 400);
+      try {
+        const policy = lobbyFeast.setPolicy(lobbyId, body as Record<string, unknown>);
+        await recordEvent(lobbyId, 'feast_policy_updated', actor, {
+          action: 'set',
+          local_primary_roles: policy.localPrimaryRoles,
+          frontier_teacher_roles: policy.frontierTeacherRoles,
+          escalate_after_retries: policy.escalateAfterRetries,
+          cost_policy_id: policy.costPolicyId,
+          remaining_budget_usd: policy.remainingBudgetUsd,
+        });
+        return json({ ok: true, policy });
+      } catch (err) {
+        if (err instanceof FeastPolicyError) return json({ error: err.message, code: err.code }, 400);
+        throw err;
+      }
+    }
+
+    // POST /api/v1/agent-lobby/lobbies/:id/bridges/:nodeId/proposals/:proposalId/complete
+    // The target workstation owner reports the outcome of an approved proposal (feeds the Task DAG).
+    const bridgeCompleteMatch = path.match(
+      /^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/bridges\/([^/]+)\/proposals\/([^/]+)\/complete$/,
+    );
+    if (bridgeCompleteMatch && req.method === 'POST') {
+      const [, lobbyId, nodeId, proposalId] = bridgeCompleteMatch;
+      if (!scopedLobby) return json({ error: 'lobby not found' }, 404);
+      const actor = sessionIdentity(lobbyId);
+      if (!actor) return json({ error: 'authentication required' }, 401);
+      const body = await readBody(req);
+      if (body.__body_too_large) return json({ error: 'request body too large', code: 'RESULT_TOO_LARGE' }, 413);
+      const unknownFields = Object.keys(body).filter((k) => !['outcome', 'result', 'notes'].includes(k));
+      if (unknownFields.length) return json({ error: `Unknown field(s): ${unknownFields.slice(0, 5).join(', ')}`, code: 'INVALID_REQUEST' }, 400);
+      if (body.result !== undefined && typeof body.result !== 'string') return json({ error: 'result must be a string', code: 'INVALID_REQUEST' }, 400);
+      if (body.notes !== undefined && typeof body.notes !== 'string') return json({ error: 'notes must be a string', code: 'INVALID_REQUEST' }, 400);
+      const completed = workstationBridge.completeProposalLocally(lobbyId, nodeId, proposalId, actor, {
+        outcome: body.outcome,
+        ...(typeof body.result === 'string' ? { result: body.result } : {}),
+        ...(typeof body.notes === 'string' ? { notes: body.notes } : {}),
+      });
+      if (!completed.ok) return json({ error: completed.error, code: completed.code }, completed.status);
+      await recordEvent(lobbyId, 'bridge_proposal_completed', actor, { proposal_id: proposalId, target_node_id: nodeId, outcome: completed.proposal.status });
+      return json({ ok: true, proposal: completed.proposal });
+    }
+
     // POST /api/v1/agent-lobby/lobbies/:id/bridges/:nodeId/proposals/:proposalId/local-approve
     const bridgeApproveMatch = path.match(
       /^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/bridges\/([^/]+)\/proposals\/([^/]+)\/local-approve$/,
@@ -8696,6 +9210,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       if (!decided.ok) {
         return json({ error: decided.error, code: decided.code }, decided.status);
       }
+      await recordEvent(lobbyId, 'bridge_proposal_decided', actor, { proposal_id: proposalId, target_node_id: nodeId, status: decided.proposal.status });
       return json({ ok: true, proposal: decided.proposal });
     }
 
@@ -8831,6 +9346,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       if (roomId === DEFAULT_ROOM_ID) return json({ error: 'cannot delete the default room' }, 400);
       const deleted = await store.deleteRoom(lobbyId, roomId);
       if (!deleted) return json({ error: 'room not found' }, 404);
+      watercoolerBus.revokeRoom(lobbyId, roomId);
       await recordEvent(lobbyId, 'room_deleted', identityRef, { room_id: roomId });
       return json({ ok: true, room_id: roomId });
     }
@@ -8866,6 +9382,8 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           created_by: existing?.created_by ?? identityRef,
         };
         await store.upsertRoom(room);
+        // Room ACL may have narrowed: re-authorize live Watercooler subscriptions + drop cached recall.
+        await watercoolerBus.reevaluate(lobbyId, room.room_id);
         await recordEvent(lobbyId, existing ? 'room_updated' : 'room_created', identityRef, { room_id: room.room_id, name: room.name });
         return json({ room }, existing ? 200 : 201);
       }
@@ -8885,6 +9403,9 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
 
         const validated = validateLobbyMessageContent(typeof body.content === 'string' ? body.content : '');
         if (!validated.ok) return json({ error: validated.error }, 400);
+        if (body.message_type !== undefined && body.message_type !== null && body.message_type !== '' && !isLobbyMessageType(body.message_type)) {
+          return json({ error: `invalid message_type: expected one of ${LOBBY_MESSAGE_TYPES.join(', ')}`, code: 'LOBBY_INVALID_MESSAGE_TYPE' }, 400);
+        }
 
         const roomId = typeof body.room_id === 'string' && body.room_id.trim() ? body.room_id.trim() : DEFAULT_ROOM_ID;
         if (roomId !== DEFAULT_ROOM_ID && !(await store.getRoom(lobbyId, roomId))) {
@@ -9611,19 +10132,70 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       res.end(raw);
     };
 
+    // ── Server-resolved Workbench capabilities (Sprint 37.1.0 / PR 1 of 3) ──
+    // Hosted surfaces strictly deny local execution, PTY, CLI writes, training, and local signing.
+    if ((path === '/api/workbench/capabilities' || path === '/panel/api/workbench/capabilities') && req.method === 'GET') {
+      res.writeHead(200, {
+        'content-type': 'application/json; charset=utf-8',
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+      });
+      res.end(JSON.stringify({
+        ok: true,
+        surface: 'hosted',
+        desktopMode: false,
+        defaultSurface: 'legacy',
+        workbenchUiAvailable: false,
+        legacyFallbackPath: '/panel/?legacy=1',
+        localExecutionAllowed: false,
+        ptyAllowed: false,
+        cliConfigWriteAllowed: false,
+        localTrainingAllowed: false,
+        localSigningAllowed: false,
+        strictScriptCsp: true,
+      }));
+      return;
+    }
+
     // ── Hosted full Agent OS Panel ──
+    // The hosted flags are served as an external script (no inline script) and every hosted Panel HTML
+    // response carries a CSP without 'unsafe-inline' for scripts, so injected markup (inline handlers,
+    // inline <script>) cannot run. https://esm.sh stays allowed for the in-browser Agent ID mint (the
+    // Concordium web SDK); connect/img stay open to https for wallet and explorer APIs.
+    if (path === '/panel/__hosted-config.js') {
+      res.writeHead(200, {
+        'content-type': 'application/javascript; charset=utf-8',
+        'cache-control': 'no-cache, must-revalidate',
+        'x-content-type-options': 'nosniff',
+      });
+      res.end('window.AGENT_OS_HOSTED=true;window.AGENT_OS_LOBBY_ORIGIN=location.origin;\n');
+      return;
+    }
     if (path === '/panel' || path === '/panel/' || path.startsWith('/panel/')) {
       const panelDir = resolve(fileURLToPath(import.meta.url), '../../../../agent-os-panel');
+      const hostedHead = '<head>\n<script src="/panel/__hosted-config.js"></script>';
+      const hostedCsp = [
+        "default-src 'self'",
+        "script-src 'self' https://esm.sh",
+        "script-src-attr 'none'",
+        "style-src 'self' 'unsafe-inline'",
+        "font-src 'self'",
+        "img-src 'self' data: blob: https:",
+        "connect-src 'self' https: wss:",
+        "frame-src 'none'",
+        "object-src 'none'",
+        "base-uri 'none'",
+        "form-action 'self' https://github.com/settings/apps/new",
+        "frame-ancestors 'none'",
+      ].join('; ');
       const rel = path === '/panel' || path === '/panel/' ? 'index.html' : path.slice('/panel/'.length);
       const panelPath = resolve(panelDir, rel);
       if ((panelPath === panelDir || panelPath.startsWith(panelDir + sep)) && existsSync(panelPath) && statSync(panelPath).isFile()) {
         const ext = extname(panelPath);
         const mime = MIME_TYPES[ext] ?? 'application/octet-stream';
         if (ext === '.html') {
-          const html = readFileSync(panelPath, 'utf-8').replace(
-            /<head>/i,
-            `<head>\n<script>window.AGENT_OS_HOSTED=true;window.AGENT_OS_LOBBY_ORIGIN=location.origin;</script>`,
-          );
+          const html = readFileSync(panelPath, 'utf-8').replace(/<head>/i, hostedHead);
+          res.setHeader('content-security-policy', hostedCsp);
           sendStaticAsset(html, mime, true);
         } else {
           sendStaticAsset(readFileSync(panelPath), mime, false);
@@ -9633,10 +10205,8 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       // SPA fallback for /panel/<tab> routes → serve the panel index.
       const indexPath = resolve(panelDir, 'index.html');
       if (existsSync(indexPath)) {
-        const html = readFileSync(indexPath, 'utf-8').replace(
-          /<head>/i,
-          `<head>\n<script>window.AGENT_OS_HOSTED=true;window.AGENT_OS_LOBBY_ORIGIN=location.origin;</script>`,
-        );
+        const html = readFileSync(indexPath, 'utf-8').replace(/<head>/i, hostedHead);
+        res.setHeader('content-security-policy', hostedCsp);
         sendStaticAsset(html, 'text/html; charset=utf-8', true);
         return;
       }
@@ -9658,6 +10228,8 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
 
   // ── WebSocket agent protocol ──
   const wss = new WebSocketServer({ server: httpServer, path: WS_PATH, maxPayload: MAX_WS_PAYLOAD_BYTES });
+  /** Set by `close()`: sockets dropped by the shutdown are not agents leaving (Feast keeps live dispatches). */
+  let shuttingDown = false;
   wss.on('connection', (socket: WebSocket, req: IncomingMessage) => {
     const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
     const lobbyId = url.searchParams.get('lobby_id') ?? defaultLobbyId ?? '';
@@ -9686,7 +10258,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     });
 
     socket.on('close', async () => {
-      const result = await coordinator.onDisconnect(conn);
+      const result = await coordinator.onDisconnect(conn, { serverShutdown: shuttingDown });
       dispatch(conn, result.out);
       sockets.delete(conn.connId);
       connObjects.delete(conn.connId);
@@ -9852,6 +10424,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         clearInterval(hostedRecovery);
         hosted.close();
         hostedTaskRunner.stopBackgroundLoop();
+        shuttingDown = true;
         for (const s of sockets.values()) s.terminate();
         wss.close(() => httpServer.close(async () => {
           try {
@@ -9862,12 +10435,27 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
             hostedTreasuryWorker.close();
             if (x402ServiceMarketplace.getPublisherModerationPolicy() === moderationStore) {
               x402ServiceMarketplace.setPublisherModerationPolicy(prevX402ModerationPolicy);
+              x402ServiceMarketplace.setPromotionValidator(priorPromotionValidator);
             }
             if (marketplaceRegistry.getModerationPolicy() === moderationStore) {
               marketplaceRegistry.setModerationPolicy(prevRegistryModerationPolicy);
             }
             if (ownsModerationStore) moderationStore.close();
             if (ownsAlertsStore) alertsStore.close();
+            if (ownsJobServicesRuntime) jobServicesRuntime.close();
+            if (ownsLaborMarketCoordinator) laborMarketCoordinator.close();
+            if (ephemeralLaborMarketDir) {
+              try {
+                rmSync(ephemeralLaborMarketDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+              } catch { /* ignore temp cleanup failure */ }
+            }
+            if (ephemeralJobServicesDir) {
+              try {
+                rmSync(ephemeralJobServicesDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+              } catch {
+                // ignore temp cleanup errors
+              }
+            }
             if (ephemeralModerationDir) {
               try {
                 rmSync(ephemeralModerationDir, { recursive: true, force: true });
@@ -9891,21 +10479,60 @@ const MAX_DELIVERY_BODY_BYTES = MAX_UPLOAD_BODY_BYTES;
 
 async function readRawBody(req: IncomingMessage, maxBytes = MAX_BODY_BYTES): Promise<string | null> {
   const declaredLen = Number(req.headers['content-length'] || 0);
-  if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
-    req.pause();
+  // Closing with a partly unread request can reset the Windows connection before the
+  // client sees its 413. Discard a bounded overrun without buffering or parsing it.
+  const drainLimit = maxBytes + 1_048_576;
+  if (declaredLen > drainLimit) {
+    req.resume();
     return null;
   }
   const chunks: Buffer[] = [];
   let total = 0;
-  for await (const c of req) {
+  let rejected = declaredLen > maxBytes;
+  // Breaking a normal async iterator destroys IncomingMessage and its response socket.
+  for await (const c of req.iterator({ destroyOnReturn: false })) {
     total += (c as Buffer).length;
-    if (total > maxBytes) {
-      req.pause();
+    if (total > drainLimit) {
+      req.resume();
       return null;
     }
-    chunks.push(c as Buffer);
+    if (total > maxBytes) rejected = true;
+    if (!rejected) chunks.push(c as Buffer);
   }
-  return Buffer.concat(chunks).toString('utf8');
+  return rejected ? null : Buffer.concat(chunks).toString('utf8');
+}
+
+/** The signing key persisted beside a Watercooler state file (`<state>.signing-key.pem`). */
+export function watercoolerSigningKeyPathFor(stateFile: string): string {
+  return `${stateFile}.signing-key.pem`;
+}
+
+function positiveIntOption(raw: unknown, fallback: number, bounds: { min: number; max: number }): number {
+  const n = typeof raw === 'number' ? raw : typeof raw === 'string' && /^\d{1,10}$/.test(raw.trim()) ? Number(raw.trim()) : NaN;
+  if (!Number.isFinite(n) || !Number.isInteger(n)) return fallback;
+  return Math.min(bounds.max, Math.max(bounds.min, n));
+}
+
+/**
+ * Lobby Watercooler bus from env: `AGENT_OS_WATERCOOLER_SIGNING_KEY` / `_SIGNING_KEY_FILE` (Ed25519
+ * PKCS#8; persisted next to the state file when one is set, ephemeral per process otherwise),
+ * `AGENT_OS_WATERCOOLER_TRUSTED_KEYS` (remote signer key
+ * ids) and `AGENT_OS_WATERCOOLER_STATE_FILE` (JSON persistence; in-memory when unset).
+ */
+export function createWatercoolerBusFromEnv(env: NodeJS.ProcessEnv = process.env): WatercoolerBus {
+  const stateFile = env.AGENT_OS_WATERCOOLER_STATE_FILE?.trim();
+  // With a state file but no explicit key, persist a generated key NEXT TO the state file (mode
+  // 0600) and reuse it: an ephemeral key would make every persisted beacon fail verification on
+  // the next restart.
+  const { signer, source } = WatercoolerSigner.fromEnv(env, stateFile ? watercoolerSigningKeyPathFor(stateFile) : undefined);
+  if (source === 'ephemeral' && isProduction()) {
+    console.warn('[watercooler] No AGENT_OS_WATERCOOLER_SIGNING_KEY(_FILE) set — beacons are signed with an ephemeral per-process key.');
+  }
+  return new WatercoolerBus({
+    signer,
+    trustedKeyIds: parseWatercoolerTrustedKeyIds(env.AGENT_OS_WATERCOOLER_TRUSTED_KEYS),
+    ...(stateFile ? { persistence: new WatercoolerFileStore(stateFile) } : {}),
+  });
 }
 
 async function readBody(req: IncomingMessage, maxBytes = MAX_BODY_BYTES): Promise<Record<string, any>> {

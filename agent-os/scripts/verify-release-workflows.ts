@@ -1,0 +1,967 @@
+#!/usr/bin/env npx tsx
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 R Digital
+
+/**
+ * Release orchestration verification (v5.1.0–v5.3.0 release review, section 1).
+ *
+ * 1. Tag policy against REAL git repositories: rerun of the current tag, backfill of an older
+ *    tag (never moves `latest`), pre-release, invalid tags, tag/SHA mismatch, version mismatch,
+ *    and the `latest` re-check after a newer tag reaches origin.
+ * 2. Asset manifest + release ownership: producers stage in either order (Rust first / Rust
+ *    last) and the single owner publishes through a fake `gh` CLI that models GitHub's release
+ *    store. Reruns, leftover drafts, pre-existing releases and backfills never create a second
+ *    release. The legacy "attach only if the release exists" flow is replayed to show the
+ *    completeness gate catches the missing `.crate`.
+ * 3. Image publication helpers through a fake `docker` CLI: push / reuse / refuse-to-overwrite,
+ *    versioned digests, and `latest` only on the highest release.
+ * 4. Workflow structure (parsed YAML): single release owner, image workflows reachable via
+ *    workflow_call, no `github.event.release.tag_name`, conditional `latest`, the Rust job no
+ *    longer skips silently, the completeness gate, reusable-call inputs and permissions.
+ */
+
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const REPO_ROOT = resolve(import.meta.dirname ?? __dirname, '../..');
+const PLAN_SCRIPT = join(REPO_ROOT, 'scripts', 'release', 'release-plan.mjs');
+const WORKFLOWS = join(REPO_ROOT, '.github', 'workflows');
+
+let passed = 0;
+const failures: string[] = [];
+
+async function check(name: string, fn: () => void | Promise<void>) {
+  try {
+    await fn();
+    console.log(`  ✓ ${name}`);
+    passed++;
+  } catch (err) {
+    console.error(`  ✗ ${name}`);
+    console.error(`    ${err instanceof Error ? err.stack ?? err.message : String(err)}`);
+    failures.push(name);
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Types for the dependency-free release-plan module
+// ---------------------------------------------------------------------------------------------
+
+interface Plan {
+  publish: boolean;
+  scope: string;
+  tag: string;
+  version: string;
+  sha: string;
+  latest: boolean;
+  highest: string | null;
+  assets: string[];
+}
+interface PlanError extends Error {
+  code: string;
+}
+interface ReleasePlanModule {
+  SDK_PACKAGES: readonly string[];
+  RUST_CRATE: string;
+  DESKTOP_INSTALLERS: readonly { target: string; bundle: string; name: (v: string) => string }[];
+  NON_ASSET_BUNDLES: readonly string[];
+  DESKTOP_MANIFESTS: readonly string[];
+  RELEASE_IMAGES: readonly string[];
+  classifyTag(tag: unknown): 'release' | 'prerelease' | 'invalid';
+  parseReleaseTag(tag: string): { version: string };
+  decideLatest(tag: string, tags: string[]): { latest: boolean; highest: string | null };
+  planRelease(o: { tag: string; sha?: string; scope?: string; cwd: string }): Plan;
+  planDryRun(o: { sha: string; cwd: string }): Plan;
+  expectedReleaseAssets(v: string): { name: string; producer: 'sdk' | 'rust' | 'desktop' }[];
+  expectedAssetNames(v: string): string[];
+  checkStaged(o: { dir: string; version: string }): { files: string[] };
+  publishRelease(o: { tag: string; dir: string; latest: boolean; title?: string }): { created: boolean; steps: string[] };
+  verifyRelease(o: { tag: string; version: string }): { ok: boolean; problems: string[]; missing: string[] };
+  imagePublishAction(o: { image: string; tag: string; sha: string }): { action: 'push' | 'reuse' };
+  imageDigest(ref: string): string | null;
+  verifyImages(o: {
+    tag: string;
+    images: { image: string; expectedDigest?: string }[];
+    latest: boolean;
+  }): { ok: boolean; results: { image: string; problems: string[] }[] };
+  checkNeeds(n: unknown): { ok: boolean; failed: string[] };
+}
+
+function expectCode(fn: () => unknown, code: string) {
+  try {
+    fn();
+  } catch (err) {
+    assert.equal((err as PlanError).code, code, `expected ${code}, got ${(err as Error).message}`);
+    return;
+  }
+  assert.fail(`expected ${code}, but nothing was thrown`);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Real git fixtures
+// ---------------------------------------------------------------------------------------------
+
+function git(cwd: string, ...args: string[]): string {
+  const r = spawnSync('git', ['-c', 'user.name=Release Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', ...args], {
+    cwd,
+    encoding: 'utf8',
+  });
+  if (r.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${r.stderr}`);
+  return r.stdout.trim();
+}
+
+function writeVersionFiles(dir: string, mod: ReleasePlanModule, version: string, overrides: Record<string, string> = {}) {
+  const json = (v: string) => `${JSON.stringify({ name: 'fixture', version: v }, null, 2)}\n`;
+  const files: Record<string, string> = {
+    'package.json': json(version),
+    'sdks/rust/agent-os-bridge/Cargo.toml': `[package]\nname = "agent-os-protocol-bridge"\nversion = "${version}"\n\n[dependencies]\nserde = { version = "1" }\n`,
+    'apps/desktop/src-tauri/tauri.conf.json': json(version),
+    'sdks/python/agent_os_bridge/pyproject.toml': `[build-system]\nrequires = ["hatchling"]\n\n[project]\nname = "agent-os-bridge"\nversion = "${version}"\n`,
+  };
+  for (const pkg of mod.SDK_PACKAGES) files[`packages/${pkg}/package.json`] = json(version);
+  Object.assign(files, overrides);
+  for (const [rel, content] of Object.entries(files)) {
+    const abs = join(dir, ...rel.split('/'));
+    mkdirSync(resolve(abs, '..'), { recursive: true });
+    writeFileSync(abs, content, 'utf8');
+  }
+}
+
+function commitVersion(dir: string, mod: ReleasePlanModule, version: string, overrides: Record<string, string> = {}): string {
+  writeVersionFiles(dir, mod, version, overrides);
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-q', '-m', `release ${version}`);
+  return git(dir, 'rev-parse', 'HEAD');
+}
+
+// ---------------------------------------------------------------------------------------------
+// Fake gh / docker CLIs (model GitHub's release store and a registry; used via the
+// RELEASE_PLAN_GH_SCRIPT / RELEASE_PLAN_DOCKER_SCRIPT seams)
+// ---------------------------------------------------------------------------------------------
+
+const FAKE_GH = String.raw`
+const { readFileSync, writeFileSync } = require('node:fs');
+const { createHash } = require('node:crypto');
+const { basename } = require('node:path');
+const file = process.env.FAKE_GH_STATE;
+const s = JSON.parse(readFileSync(file, 'utf8'));
+const args = process.argv.slice(2);
+s.calls.push(args);
+const save = () => writeFileSync(file, JSON.stringify(s, null, 2));
+const fail = (msg) => { save(); process.stderr.write(msg + '\n'); process.exit(1); };
+const find = (tag) => s.releases.find((r) => r.tag === tag);
+const hash = (p) => createHash('sha256').update(readFileSync(p)).digest('hex');
+if (args[0] === 'api') {
+  // gh api --paginate repos/{owner}/{repo}/releases?per_page=100 --jq '.[] | select(.tag_name == "vX.Y.Z") | {...}'
+  if (s.viewError) fail(s.viewError);
+  if (args[1] !== '--paginate' || args[2] !== 'repos/{owner}/{repo}/releases?per_page=100' || args[3] !== '--jq') fail('unexpected gh api call');
+  const m = /^\.\[\] \| select\(\.tag_name == "([^"]+)"\) \| \{tag_name, draft, prerelease, assets: \[\.assets\[\]\.name\]\}$/.exec(args[4]);
+  if (!m) fail('unexpected jq filter: ' + args[4]);
+  const rows = s.releases.filter((r) => r.tag === m[1]).map((r) => JSON.stringify({ tag_name: r.tag, draft: r.draft, prerelease: r.prerelease, assets: Object.keys(r.assets) }));
+  save();
+  process.stdout.write(rows.join('\n') + (rows.length ? '\n' : ''));
+  process.exit(0);
+}
+if (args[0] !== 'release') fail('unsupported');
+const [, sub, tag, ...rest] = args;
+const files = rest.filter((a) => !a.startsWith('--') && !rest[rest.indexOf(a) - 1]?.startsWith('--title'));
+if (sub === 'create') {
+  if (rest.includes('--verify-tag') && !s.tags.includes(tag)) fail('tag ' + tag + " doesn't exist in the repo, aborting due to --verify-tag flag");
+  const existing = find(tag);
+  if (existing && !existing.draft) fail('HTTP 422: Validation Failed (already_exists)');
+  // gh creates a draft, uploads every asset, then publishes it.
+  const r = { tag, draft: true, prerelease: false, latest: false, assets: {} };
+  s.releases.push(r);
+  let n = 0;
+  for (const f of files) {
+    if (s.failUploadsAfter != null && n >= s.failUploadsAfter) { s.failUploadsAfter = null; fail('HTTP 502: upload failed'); }
+    r.assets[basename(f)] = hash(f);
+    n++;
+  }
+  r.draft = false;
+  r.latest = rest.includes('--latest=true');
+  save();
+  process.exit(0);
+}
+if (sub === 'upload') {
+  const r = find(tag);
+  if (!r) fail('release not found');
+  for (const f of files) {
+    if (r.assets[basename(f)] && !rest.includes('--clobber')) fail('asset ' + basename(f) + ' already exists');
+    r.assets[basename(f)] = hash(f);
+  }
+  save();
+  process.exit(0);
+}
+if (sub === 'edit') {
+  const r = find(tag);
+  if (!r) fail('release not found');
+  if (rest.includes('--draft=false')) r.draft = false;
+  if (rest.includes('--prerelease=false')) r.prerelease = false;
+  if (rest.includes('--latest')) r.latest = true;
+  save();
+  process.exit(0);
+}
+fail('unsupported gh call');
+`;
+
+const FAKE_DOCKER = String.raw`
+const { readFileSync } = require('node:fs');
+const s = JSON.parse(readFileSync(process.env.FAKE_DOCKER_STATE, 'utf8'));
+const a = process.argv.slice(2);
+if (s.error) { process.stderr.write(s.error + '\n'); process.exit(1); }
+if (a[0] !== 'buildx' || a[1] !== 'imagetools' || a[2] !== 'inspect') { process.stderr.write('unsupported\n'); process.exit(1); }
+const ref = a[3];
+const fmt = a[a.indexOf('--format') + 1];
+const img = s.images[ref];
+if (!img) { process.stderr.write('ERROR: ' + ref + ': not found\n'); process.exit(1); }
+if (fmt.includes('.Manifest')) {
+  process.stdout.write(JSON.stringify({ schemaVersion: 2, mediaType: 'application/vnd.oci.image.index.v1+json', digest: img.digest, manifests: [] }));
+} else {
+  const cfg = { architecture: 'amd64', os: 'linux', config: { Labels: img.revision ? { 'org.opencontainers.image.revision': img.revision } : {} } };
+  // index form (platform -> config, with an unlabelled attestation entry) or single-config form
+  process.stdout.write(JSON.stringify(img.index ? { 'linux/amd64': cfg, 'unknown/unknown': { architecture: 'unknown', os: 'unknown', config: {} } } : cfg));
+}
+`;
+
+interface FakeRelease {
+  tag: string;
+  draft: boolean;
+  prerelease: boolean;
+  latest: boolean;
+  assets: Record<string, string>;
+}
+interface FakeGhState {
+  tags: string[];
+  releases: FakeRelease[];
+  calls: string[][];
+  failUploadsAfter?: number | null;
+  viewError?: string;
+}
+
+function digestOf(text: string) {
+  return `sha256:${createHash('sha256').update(text).digest('hex')}`;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Minimal typed view of parsed workflow YAML
+// ---------------------------------------------------------------------------------------------
+
+type Dict = Record<string, unknown>;
+interface Step extends Dict {
+  name?: string;
+  id?: string;
+  if?: string;
+  uses?: string;
+  run?: string;
+  with?: Dict;
+  env?: Dict;
+}
+interface Job extends Dict {
+  needs?: string | string[];
+  if?: string;
+  uses?: string;
+  with?: Dict;
+  permissions?: Dict | string;
+  steps?: Step[];
+  strategy?: { matrix?: { include?: Dict[] } };
+}
+interface Workflow extends Dict {
+  on: Dict;
+  permissions?: Dict | string;
+  jobs: Record<string, Job>;
+}
+
+const needsOf = (j: Job): string[] => (j.needs === undefined ? [] : Array.isArray(j.needs) ? j.needs : [j.needs]);
+const LEVEL: Record<string, number> = { none: 0, read: 1, write: 2 };
+
+function effectivePermissions(wf: Workflow, job: Job): Record<string, number> {
+  const p = job.permissions ?? wf.permissions;
+  const out: Record<string, number> = {};
+  if (p === undefined) return out;
+  if (typeof p === 'string') {
+    for (const k of ['contents', 'packages', 'id-token', 'attestations', 'actions', 'pull-requests', 'issues']) {
+      out[k] = p === 'write-all' ? 2 : p === 'read-all' ? 1 : 0;
+    }
+    return out;
+  }
+  for (const [k, v] of Object.entries(p)) out[k] = LEVEL[String(v)] ?? 0;
+  return out;
+}
+
+async function main() {
+  console.log('verify-release-workflows — release owner, tag policy, latest-forward-only, completeness gate\n');
+  const mod = (await import(pathToFileURL(PLAN_SCRIPT).href)) as ReleasePlanModule;
+  let YAML: { parse: (src: string) => unknown };
+  try {
+    YAML = (await import('yaml')) as { parse: (src: string) => unknown };
+  } catch {
+    throw new Error('the `yaml` parser (installed with vite) is required: run npm ci');
+  }
+  const scratch = mkdtempSync(join(tmpdir(), 'agent-os-release-'));
+  const savedEnv = { gh: process.env.RELEASE_PLAN_GH_SCRIPT, docker: process.env.RELEASE_PLAN_DOCKER_SCRIPT };
+
+  try {
+    // ===========================================================================================
+    // 1. Tag policy (real git)
+    // ===========================================================================================
+    const origin = join(scratch, 'origin.git');
+    const repo = join(scratch, 'repo');
+    mkdirSync(repo);
+    git(scratch, 'init', '-q', '--bare', origin);
+    git(repo, 'init', '-q');
+    git(repo, 'remote', 'add', 'origin', origin);
+    const c510 = commitVersion(repo, mod, '5.1.0');
+    git(repo, 'tag', '-a', 'v5.1.0', '-m', 'v5.1.0'); // annotated, like the real tags
+    const c520 = commitVersion(repo, mod, '5.2.0');
+    git(repo, 'tag', '-a', 'v5.2.0', '-m', 'v5.2.0');
+    const c530 = commitVersion(repo, mod, '5.3.0');
+    git(repo, 'tag', 'v5.3.0'); // lightweight
+    const c540 = commitVersion(repo, mod, '5.4.0');
+    git(repo, 'tag', '-a', 'v5.4.0', '-m', 'v5.4.0');
+    git(repo, 'tag', '-a', 'v5.5.0-rc.1', '-m', 'rc'); // pre-release on the same commit
+    const cBad = commitVersion(repo, mod, '5.4.0', { 'sdks/rust/agent-os-bridge/Cargo.toml': '[package]\nname = "x"\nversion = "5.3.9"\n' });
+    git(repo, 'tag', 'not-a-version');
+    git(repo, 'push', '-q', 'origin', 'HEAD:refs/heads/main', '--tags');
+
+    await check('rerun of the current tag: same commit, latest stays true, full 20-asset manifest', () => {
+      const a = mod.planRelease({ tag: 'v5.4.0', sha: c540, cwd: repo });
+      const b = mod.planRelease({ tag: 'v5.4.0', sha: c540, cwd: repo });
+      assert.deepEqual(a, b, 'a rerun must produce the identical plan');
+      assert.equal(a.sha, c540);
+      assert.equal(a.version, '5.4.0');
+      assert.equal(a.latest, true, 'pre-release v5.5.0-rc.1 and non-semver tags do not count');
+      assert.equal(a.assets.length, 20);
+      assert.ok(a.assets.includes('agent-os-protocol-bridge-5.4.0.crate'));
+    });
+
+    await check('backfill of an older tag never moves latest (annotated and lightweight tags peel to the commit)', () => {
+      for (const [tag, sha] of [['v5.1.0', c510], ['v5.2.0', c520], ['v5.3.0', c530]] as const) {
+        const p = mod.planRelease({ tag, sha, scope: 'image', cwd: repo });
+        assert.equal(p.sha, sha, `${tag} must resolve to its commit`);
+        assert.equal(p.latest, false, `${tag} must not move latest`);
+        assert.equal(p.highest, 'v5.4.0');
+      }
+      // sha omitted: resolved from the tag
+      assert.equal(mod.planRelease({ tag: 'v5.2.0', scope: 'image', cwd: repo }).sha, c520);
+    });
+
+    await check('pre-release and build-metadata tags are refused; they never count for latest', () => {
+      expectCode(() => mod.planRelease({ tag: 'v5.5.0-rc.1', cwd: repo }), 'TAG_PRERELEASE');
+      expectCode(() => mod.parseReleaseTag('v5.4.0+build.7'), 'TAG_PRERELEASE');
+      assert.equal(mod.classifyTag('v5.5.0-rc.1'), 'prerelease');
+      assert.equal(mod.decideLatest('v5.4.0', ['v5.5.0-rc.1', 'v6.0.0-beta', 'v5.3.0']).latest, true);
+    });
+
+    await check('invalid tags are refused (TAG_INVALID)', () => {
+      for (const t of ['5.4.0', 'v5.4', 'v05.4.0', 'v5.04.0', 'v5.4.0.1', ' v5.4.0', 'v5.4.0 ', 'latest', '', 'V5.4.0', 'v5.4.0-']) {
+        expectCode(() => mod.parseReleaseTag(t), 'TAG_INVALID');
+      }
+      expectCode(() => mod.planRelease({ tag: 'not-a-version', cwd: repo }), 'TAG_INVALID');
+    });
+
+    await check('tag/SHA mismatch, short SHA and unknown tag fail closed', () => {
+      expectCode(() => mod.planRelease({ tag: 'v5.3.0', sha: c520, cwd: repo }), 'TAG_SHA_MISMATCH');
+      expectCode(() => mod.planRelease({ tag: 'v5.3.0', sha: c530.slice(0, 7), cwd: repo }), 'SHA_INVALID');
+      expectCode(() => mod.planRelease({ tag: 'v9.9.9', cwd: repo }), 'TAG_NOT_FOUND');
+    });
+
+    await check('version files must match the tag (release scope checks SDKs, Cargo, Tauri, pyproject)', () => {
+      git(repo, 'tag', 'v5.4.1', cBad); // root package.json 5.4.0 vs tag 5.4.1
+      try {
+        expectCode(() => mod.planRelease({ tag: 'v5.4.1', sha: cBad, cwd: repo }), 'VERSION_MISMATCH');
+        expectCode(() => mod.planRelease({ tag: 'v5.4.1', scope: 'image', cwd: repo }), 'VERSION_MISMATCH');
+      } finally {
+        git(repo, 'tag', '-d', 'v5.4.1');
+      }
+      // Root version agrees but the Rust crate does not: only the full release scope notices.
+      const side = join(scratch, 'side');
+      mkdirSync(side);
+      git(side, 'init', '-q');
+      const sideSha = commitVersion(side, mod, '5.7.0', { 'sdks/rust/agent-os-bridge/Cargo.toml': '[package]\nname = "x"\nversion = "5.3.9"\n' });
+      git(side, 'tag', 'v5.7.0');
+      assert.equal(mod.planRelease({ tag: 'v5.7.0', sha: sideSha, scope: 'image', cwd: side }).version, '5.7.0');
+      let err: PlanError | undefined;
+      try {
+        mod.planRelease({ tag: 'v5.7.0', sha: sideSha, cwd: side });
+      } catch (e) {
+        err = e as PlanError;
+      }
+      assert.equal(err?.code, 'VERSION_MISMATCH');
+      assert.match(String(err?.message), /Cargo\.toml=5\.3\.9/);
+    });
+
+    await check('semver ordering is numeric (v5.10.0 > v5.9.0), not lexical', () => {
+      assert.equal(mod.decideLatest('v5.10.0', ['v5.9.0', 'v5.2.0']).latest, true);
+      assert.equal(mod.decideLatest('v5.9.0', ['v5.10.0']).latest, false);
+      assert.equal(mod.decideLatest('v10.0.0', ['v9.99.99']).latest, true);
+    });
+
+    await check('CLI plan writes GitHub outputs; exit codes: latest 0/1, policy errors 3', () => {
+      const out = join(scratch, 'gh-output.txt');
+      const r = spawnSync(process.execPath, [PLAN_SCRIPT, 'plan', '--tag', 'v5.2.0', '--sha', c520, '--scope', 'image', '--repo', repo, '--github-output', out], { encoding: 'utf8' });
+      assert.equal(r.status, 0, r.stderr);
+      const kv = Object.fromEntries(readFileSync(out, 'utf8').trim().split('\n').map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]));
+      assert.equal(kv.tag, 'v5.2.0');
+      assert.equal(kv.sha, c520);
+      assert.equal(kv.latest, 'false');
+      assert.equal(kv.publish, 'true');
+      const latest = (tag: string) => spawnSync(process.execPath, [PLAN_SCRIPT, 'latest', '--tag', tag, '--repo', repo], { encoding: 'utf8' }).status;
+      assert.equal(latest('v5.4.0'), 0);
+      assert.equal(latest('v5.1.0'), 1);
+      assert.equal(latest('v5.4'), 3);
+      const mismatch = spawnSync(process.execPath, [PLAN_SCRIPT, 'plan', '--tag', 'v5.3.0', '--sha', c520, '--repo', repo], { encoding: 'utf8' });
+      assert.equal(mismatch.status, 3);
+      assert.match(mismatch.stderr, /TAG_SHA_MISMATCH/);
+      const dry = mod.planDryRun({ sha: c540, cwd: repo });
+      assert.equal(dry.publish, false);
+      assert.equal(dry.version, '5.4.0');
+    });
+
+    await check('latest is re-checked against origin before moving: a newer tag pushed meanwhile wins', () => {
+      const clone = join(scratch, 'clone');
+      git(scratch, 'clone', '-q', origin, clone);
+      const latest = (fetch: boolean) =>
+        spawnSync(process.execPath, [PLAN_SCRIPT, 'latest', '--tag', 'v5.4.0', '--repo', clone, ...(fetch ? ['--fetch'] : [])], { encoding: 'utf8' }).status;
+      assert.equal(latest(false), 0);
+      commitVersion(repo, mod, '5.5.0');
+      git(repo, 'tag', '-a', 'v5.5.0', '-m', 'v5.5.0');
+      git(repo, 'push', '-q', 'origin', 'v5.5.0');
+      assert.equal(latest(false), 0, 'stale local tags still say latest');
+      assert.equal(latest(true), 1, 'after fetching, v5.4.0 must not move latest');
+    });
+
+    // ===========================================================================================
+    // 2. Manifest, staging, single owner, job order (fake gh)
+    // ===========================================================================================
+    await check('manifest: 7 SDK tarballs + named .crate + 6 installers + 6 manifests; equals the published v5.3.0 set plus the missing .crate', () => {
+      const assets = mod.expectedReleaseAssets('5.3.0');
+      assert.equal(assets.filter((a) => a.producer === 'sdk').length, 7);
+      assert.deepEqual(assets.filter((a) => a.producer === 'rust').map((a) => a.name), ['agent-os-protocol-bridge-5.3.0.crate']);
+      assert.equal(assets.filter((a) => a.producer === 'desktop').length, 12);
+      // The 19 asset names on the published v5.3.0 release (GitHub REST API, 2026-12-19).
+      const published = [
+        'agent-os-protocol-concordium-commerce-5.3.0.tgz', 'agent-os-protocol-conformance-5.3.0.tgz',
+        'agent-os-protocol-governance-bridge-5.3.0.tgz', 'agent-os-protocol-lobby-client-5.3.0.tgz',
+        'agent-os-protocol-local-wallet-5.3.0.tgz', 'agent-os-protocol-pq-crypto-5.3.0.tgz',
+        'agent-os-protocol-protocol-core-5.3.0.tgz', 'agent-os-sbom.cdx.json', 'agent-os.json', 'agent-os.rb',
+        'AgentOS_5.3.0_aarch64.dmg', 'AgentOS_5.3.0_amd64.AppImage', 'AgentOS_5.3.0_amd64.deb',
+        'AgentOS_5.3.0_x64-setup.exe', 'AgentOS_5.3.0_x64.dmg', 'AgentOS_5.3.0_x64_en-US.msi', 'latest.json',
+        'RonniKC.AgentOSProtocol.yaml', 'SHA256SUMS.txt',
+      ];
+      assert.deepEqual(mod.expectedAssetNames('5.3.0'), [...published, 'agent-os-protocol-bridge-5.3.0.crate'].sort());
+    });
+
+    const ghState = join(scratch, 'gh-state.json');
+    const ghScript = join(scratch, 'fake-gh.cjs');
+    writeFileSync(ghScript, FAKE_GH, 'utf8');
+    process.env.RELEASE_PLAN_GH_SCRIPT = ghScript;
+    process.env.FAKE_GH_STATE = ghState;
+    const resetGh = (s: Partial<FakeGhState> = {}) =>
+      writeFileSync(ghState, JSON.stringify({ tags: ['v5.1.0', 'v5.2.0', 'v5.3.0', 'v5.4.0'], releases: [], calls: [], ...s }), 'utf8');
+    const readGh = (): FakeGhState => JSON.parse(readFileSync(ghState, 'utf8')) as FakeGhState;
+    const creates = () => readGh().calls.filter((c) => c[1] === 'create').length;
+
+    /** Each producer stages into its own artifact directory, like upload-artifact. */
+    const produce = (root: string, version: string, producer: 'sdk' | 'rust' | 'desktop', build = 'b1') => {
+      const dir = join(root, `release-asset-${producer}`);
+      mkdirSync(dir, { recursive: true });
+      for (const a of mod.expectedReleaseAssets(version).filter((x) => x.producer === producer)) {
+        writeFileSync(join(dir, a.name), `${a.name}:${build}`, 'utf8');
+      }
+      return dir;
+    };
+    /** download-artifact pattern release-asset-* + merge-multiple into one directory. */
+    const collect = (root: string, into: string) => {
+      mkdirSync(into, { recursive: true });
+      for (const d of readdirSync(root).filter((n) => n.startsWith('release-asset-'))) cpSync(join(root, d), into, { recursive: true });
+      return into;
+    };
+    type Producer = 'sdk' | 'rust' | 'desktop';
+    const runRelease = (order: Producer[], tag: string, version: string, build = 'b1') => {
+      const root = mkdtempSync(join(scratch, 'run-'));
+      const artifacts = join(root, 'artifacts');
+      for (const p of order) produce(artifacts, version, p, build);
+      // The owner job runs only after every producer (needs: [...]); it sees the same set
+      // whatever order they finished in.
+      const staged = collect(artifacts, join(root, 'release-upload'));
+      mod.checkStaged({ dir: staged, version });
+      const latest = mod.decideLatest(tag, readGh().tags).latest;
+      return mod.publishRelease({ tag, dir: staged, latest });
+    };
+
+    await check('job order simulation: Rust first and Rust last publish the identical, complete release', () => {
+      const results: Record<string, string>[] = [];
+      for (const order of [['rust', 'sdk', 'desktop'], ['sdk', 'desktop', 'rust']] as Producer[][]) {
+        resetGh();
+        const r = runRelease(order, 'v5.4.0', '5.4.0');
+        assert.equal(r.created, true);
+        const s = readGh();
+        assert.equal(s.releases.length, 1);
+        assert.equal(s.releases[0].draft, false);
+        assert.equal(s.releases[0].latest, true);
+        assert.deepEqual(Object.keys(s.releases[0].assets).sort(), mod.expectedAssetNames('5.4.0'));
+        assert.ok(s.releases[0].assets['agent-os-protocol-bridge-5.4.0.crate']);
+        assert.equal(mod.verifyRelease({ tag: 'v5.4.0', version: '5.4.0' }).ok, true);
+        results.push(s.releases[0].assets);
+      }
+      assert.deepEqual(results[0], results[1], 'both orders must yield byte-identical asset sets');
+    });
+
+    await check('legacy flow replayed: Rust attaching only "if the release exists" loses the .crate when Rust runs first; the gate catches it', () => {
+      resetGh();
+      const root = mkdtempSync(join(scratch, 'legacy-'));
+      const artifacts = join(root, 'artifacts');
+      const runGh = (...args: string[]) => spawnSync(process.execPath, [ghScript, ...args], { encoding: 'utf8', env: process.env });
+      const exists = () => readGh().releases.some((r) => r.tag === 'v5.4.0'); // what `gh release view` answered
+      // publish-rust (old): if gh release view; then upload; fi  -> release absent, silently skipped
+      const crateDir = produce(artifacts, '5.4.0', 'rust');
+      if (exists()) runGh('release', 'upload', 'v5.4.0', join(crateDir, 'agent-os-protocol-bridge-5.4.0.crate'), '--clobber');
+      // publish-sdks / desktop (old): view || create
+      for (const p of ['sdk', 'desktop'] as Producer[]) {
+        const dir = produce(artifacts, '5.4.0', p);
+        const files = readdirSync(dir).map((n) => join(dir, n));
+        if (exists()) runGh('release', 'upload', 'v5.4.0', ...files, '--clobber');
+        else runGh('release', 'create', 'v5.4.0', ...files, '--title', 'Agent OS Protocol v5.4.0', '--generate-notes');
+      }
+      const v = mod.verifyRelease({ tag: 'v5.4.0', version: '5.4.0' });
+      assert.equal(v.ok, false);
+      assert.deepEqual(v.missing, ['agent-os-protocol-bridge-5.4.0.crate']);
+    });
+
+    await check('rerun is idempotent: no second release, every asset clobbered with the rebuilt bytes', () => {
+      resetGh();
+      runRelease(['sdk', 'rust', 'desktop'], 'v5.4.0', '5.4.0', 'b1');
+      const first = readGh().releases[0].assets;
+      const again = runRelease(['desktop', 'rust', 'sdk'], 'v5.4.0', '5.4.0', 'b2');
+      const s = readGh();
+      assert.equal(again.created, false);
+      assert.equal(creates(), 1, 'gh release create must run exactly once across both runs');
+      assert.equal(s.releases.length, 1);
+      assert.ok(s.calls.some((c) => c[1] === 'upload' && c.includes('--clobber')));
+      for (const name of mod.expectedAssetNames('5.4.0')) assert.notEqual(s.releases[0].assets[name], first[name], `${name} not replaced`);
+      assert.equal(Object.keys(s.releases[0].assets).length, 20);
+    });
+
+    await check('a partial create (draft left behind) converges to one published release', () => {
+      resetGh({ failUploadsAfter: 5 });
+      const r = runRelease(['sdk', 'rust', 'desktop'], 'v5.4.0', '5.4.0');
+      const s = readGh();
+      assert.deepEqual(r.steps, ['create-raced', 'uploaded', 'finalized']);
+      assert.equal(s.releases.length, 1);
+      assert.equal(s.releases[0].draft, false);
+      assert.equal(mod.verifyRelease({ tag: 'v5.4.0', version: '5.4.0' }).ok, true);
+    });
+
+    await check('a release created beforehand (e.g. by hand) is updated, never duplicated', () => {
+      resetGh({ releases: [{ tag: 'v5.4.0', draft: false, prerelease: true, latest: false, assets: {} }] });
+      const r = runRelease(['sdk', 'rust', 'desktop'], 'v5.4.0', '5.4.0');
+      const s = readGh();
+      assert.equal(r.created, false);
+      assert.equal(creates(), 0);
+      assert.equal(s.releases.length, 1);
+      assert.equal(s.releases[0].prerelease, false, 'the owner clears the pre-release flag');
+      assert.equal(mod.verifyRelease({ tag: 'v5.4.0', version: '5.4.0' }).ok, true);
+    });
+
+    await check('an older tag is created with --latest=false and never re-marked latest', () => {
+      resetGh();
+      runRelease(['sdk', 'rust', 'desktop'], 'v5.2.0', '5.2.0');
+      const s = readGh();
+      const create = s.calls.find((c) => c[1] === 'create');
+      assert.ok(create?.includes('--latest=false'));
+      assert.ok(create?.includes('--verify-tag'));
+      const edit = s.calls.find((c) => c[1] === 'edit');
+      assert.ok(edit && !edit.includes('--latest'));
+      assert.equal(s.releases[0].latest, false);
+    });
+
+    await check('staging gate: a missing producer or a stray file stops the owner before it touches the release', () => {
+      resetGh();
+      const root = mkdtempSync(join(scratch, 'partial-'));
+      produce(join(root, 'a'), '5.4.0', 'sdk');
+      produce(join(root, 'a'), '5.4.0', 'desktop');
+      const staged = collect(join(root, 'a'), join(root, 'up'));
+      expectCode(() => mod.checkStaged({ dir: staged, version: '5.4.0' }), 'STAGED_ASSETS_MISSING');
+      produce(join(root, 'a'), '5.4.0', 'rust');
+      collect(join(root, 'a'), staged);
+      writeFileSync(join(staged, 'agent-os-bridge-5.4.0.whl'), 'x');
+      expectCode(() => mod.checkStaged({ dir: staged, version: '5.4.0' }), 'STAGED_ASSETS_UNEXPECTED');
+      assert.equal(readGh().calls.length, 0);
+    });
+
+    await check('completeness gate flags drafts, pre-releases and missing releases; gh errors fail closed', () => {
+      resetGh({ releases: [{ tag: 'v5.4.0', draft: true, prerelease: true, latest: false, assets: {} }] });
+      const v = mod.verifyRelease({ tag: 'v5.4.0', version: '5.4.0' });
+      assert.equal(v.ok, false);
+      assert.equal(v.missing.length, 20);
+      assert.ok(v.problems.some((p) => /draft/.test(p)) && v.problems.some((p) => /pre-release/.test(p)));
+      assert.ok(readGh().calls.every((c) => c[0] === 'api'), 'the gate only reads');
+      resetGh();
+      assert.equal(mod.verifyRelease({ tag: 'v5.4.0', version: '5.4.0' }).ok, false);
+      resetGh({ viewError: 'HTTP 401: Bad credentials' });
+      expectCode(() => mod.verifyRelease({ tag: 'v5.4.0', version: '5.4.0' }), 'GH_FAILED');
+      resetGh({ releases: [
+        { tag: 'v5.4.0', draft: false, prerelease: false, latest: true, assets: {} },
+        { tag: 'v5.4.0', draft: true, prerelease: false, latest: false, assets: {} },
+      ] });
+      expectCode(() => mod.verifyRelease({ tag: 'v5.4.0', version: '5.4.0' }), 'RELEASE_DUPLICATE');
+      const dupRoot = mkdtempSync(join(scratch, 'dup-'));
+      for (const p of ['sdk', 'rust', 'desktop'] as Producer[]) produce(join(dupRoot, 'a'), '5.4.0', p);
+      expectCode(() => mod.publishRelease({ tag: 'v5.4.0', dir: collect(join(dupRoot, 'a'), join(dupRoot, 'up')), latest: true }), 'RELEASE_DUPLICATE');
+      assert.ok(!readGh().calls.some((c) => c[0] === 'release'), 'nothing is written while duplicates exist');
+      resetGh({ tags: [] });
+      const root = mkdtempSync(join(scratch, 'notag-'));
+      produce(join(root, 'a'), '5.4.0', 'sdk');
+      const staged = collect(join(root, 'a'), join(root, 'up'));
+      expectCode(() => mod.publishRelease({ tag: 'v5.4.0', dir: staged, latest: true }), 'RELEASE_CREATE_FAILED');
+    });
+
+    await check('check-needs: every release job must report success', () => {
+      assert.equal(mod.checkNeeds({ plan: { result: 'success' }, 'lobby-image': { result: 'success' } }).ok, true);
+      const r = mod.checkNeeds({ plan: { result: 'success' }, 'publish-rust': { result: 'failure' }, 'lobby-image': { result: 'skipped' } });
+      assert.deepEqual(r.failed, ['publish-rust=failure', 'lobby-image=skipped']);
+    });
+
+    // ===========================================================================================
+    // 3. Images (fake docker)
+    // ===========================================================================================
+    const dockerState = join(scratch, 'docker-state.json');
+    const dockerScript = join(scratch, 'fake-docker.cjs');
+    writeFileSync(dockerScript, FAKE_DOCKER, 'utf8');
+    process.env.RELEASE_PLAN_DOCKER_SCRIPT = dockerScript;
+    process.env.FAKE_DOCKER_STATE = dockerState;
+    const setImages = (images: Record<string, { digest: string; revision?: string; index?: boolean }>, error?: string) =>
+      writeFileSync(dockerState, JSON.stringify({ images, error }), 'utf8');
+    const [LOBBY, BRIDGE] = mod.RELEASE_IMAGES;
+
+    await check('image-state: absent -> push, same commit -> reuse, other commit -> refuse to overwrite', () => {
+      setImages({});
+      assert.equal(mod.imagePublishAction({ image: LOBBY, tag: 'v5.1.0', sha: c510 }).action, 'push');
+      setImages({ [`${LOBBY}:v5.1.0`]: { digest: digestOf('a'), revision: c510, index: true } });
+      assert.equal(mod.imagePublishAction({ image: LOBBY, tag: 'v5.1.0', sha: c510 }).action, 'reuse');
+      expectCode(() => mod.imagePublishAction({ image: LOBBY, tag: 'v5.1.0', sha: c520 }), 'IMAGE_TAG_CONFLICT');
+      setImages({ [`${LOBBY}:v5.1.0`]: { digest: digestOf('a') } });
+      expectCode(() => mod.imagePublishAction({ image: LOBBY, tag: 'v5.1.0', sha: c510 }), 'IMAGE_TAG_CONFLICT');
+      setImages({}, 'ERROR: unexpected status from HEAD request: 401 Unauthorized');
+      expectCode(() => mod.imagePublishAction({ image: LOBBY, tag: 'v5.1.0', sha: c510 }), 'IMAGE_INSPECT_FAILED');
+    });
+
+    await check('image gate: both versioned digests must resolve; latest must match only for the highest release', () => {
+      const d4 = digestOf('v5.4.0');
+      const d1 = digestOf('v5.1.0');
+      setImages({
+        [`${LOBBY}:v5.4.0`]: { digest: d4 }, [`${LOBBY}:latest`]: { digest: d4 },
+        [`${BRIDGE}:v5.4.0`]: { digest: d4 }, [`${BRIDGE}:latest`]: { digest: d1 },
+        [`${LOBBY}:v5.1.0`]: { digest: d1 }, [`${BRIDGE}:v5.1.0`]: { digest: d1 },
+      });
+      const both = (tag: string, latest: boolean, lobbyDigest = '') =>
+        mod.verifyImages({ tag, latest, images: [{ image: LOBBY, expectedDigest: lobbyDigest }, { image: BRIDGE }] });
+      const cur = both('v5.4.0', true, d4);
+      assert.equal(cur.ok, false, 'bridge latest still points at an older build');
+      assert.deepEqual(cur.results[0].problems, []);
+      assert.match(cur.results[1].problems[0], /:latest/);
+      assert.equal(both('v5.1.0', false).ok, true, 'a backfill only needs the versioned tags');
+      assert.equal(both('v5.4.0', true, d1).ok, false, 'digest must equal the one the build reported');
+      assert.equal(both('v5.2.0', false).ok, false, 'missing versioned tag');
+      assert.equal(mod.imageDigest(`${LOBBY}:v5.9.9`), null);
+    });
+
+    // ===========================================================================================
+    // 4. Workflow structure
+    // ===========================================================================================
+    const wfFiles = readdirSync(WORKFLOWS).filter((f) => /\.ya?ml$/.test(f));
+    const raw: Record<string, string> = {};
+    const wf: Record<string, Workflow> = {};
+    for (const f of wfFiles) {
+      raw[f] = readFileSync(join(WORKFLOWS, f), 'utf8');
+      wf[f] = YAML.parse(raw[f]) as Workflow;
+    }
+    const rel = wf['publish-sdk.yml'];
+    const desktop = wf['release-desktop.yml'];
+    const IMAGE_WFS = ['publish-lobby-image.yml', 'publish-identity-bridge-image.yml'];
+
+    await check('every workflow parses; deploy.yml, verify.yml and the desktop matrix keep their shape', () => {
+      for (const f of wfFiles) assert.ok(wf[f]?.jobs && wf[f].on, `${f} lacks on/jobs`);
+      assert.ok('workflow_call' in wf['verify.yml'].on && 'pull_request' in wf['verify.yml'].on);
+      assert.ok(wf['deploy.yml'].jobs && (wf['deploy.yml'].on.push as Dict).tags);
+      const include = desktop.jobs['build-installers'].strategy?.matrix?.include ?? [];
+      assert.deepEqual(include.map((m) => m.target), ['x86_64-pc-windows-msvc', 'aarch64-apple-darwin', 'x86_64-apple-darwin', 'x86_64-unknown-linux-gnu']);
+    });
+
+    await check('single release owner: only publish-sdk.yml/github-release writes the GitHub Release', () => {
+      for (const f of wfFiles) assert.ok(!/\bgh release (create|upload|edit|delete)\b/.test(raw[f]), `${f} calls gh release directly`);
+      const owners: string[] = [];
+      for (const f of wfFiles) {
+        for (const [id, job] of Object.entries(wf[f].jobs)) {
+          for (const st of job.steps ?? []) if (st.run && /release-plan\.mjs publish\b/.test(st.run)) owners.push(`${f}/${id}`);
+        }
+      }
+      assert.deepEqual(owners, ['publish-sdk.yml/github-release']);
+      const owner = rel.jobs['github-release'];
+      assert.equal(effectivePermissions(rel, owner).contents, 2);
+      for (const [id, job] of Object.entries(rel.jobs)) {
+        if (id !== 'github-release') assert.ok((effectivePermissions(rel, job).contents ?? 0) < 2, `${id} must not hold contents: write`);
+      }
+      const dl = owner.steps?.find((s) => s.uses?.startsWith('actions/download-artifact'));
+      assert.equal(dl?.with?.pattern, 'release-asset-*');
+      assert.ok(owner.steps?.some((s) => s.run?.includes('release-plan.mjs check-staged')));
+    });
+
+    await check('order independence: the owner needs every job that stages a release-asset-* artifact', () => {
+      const stagers = new Set<string>();
+      for (const [id, job] of Object.entries(rel.jobs)) {
+        if (job.steps?.some((s) => s.uses?.startsWith('actions/upload-artifact') && String(s.with?.name ?? '').startsWith('release-asset-'))) stagers.add(id);
+        if (job.uses === './.github/workflows/release-desktop.yml') {
+          const staged = Object.values(desktop.jobs).some((dj) => dj.steps?.some((s) => String(s.with?.name ?? '') === 'release-asset-desktop'));
+          if (staged) stagers.add(id);
+        }
+      }
+      assert.deepEqual([...stagers].sort(), ['desktop', 'publish-rust', 'publish-sdks']);
+      const needs = needsOf(rel.jobs['github-release']);
+      for (const s of stagers) assert.ok(needs.includes(s), `github-release must need ${s}`);
+      // every staged artifact fails loudly when empty
+      for (const job of [...Object.values(rel.jobs), ...Object.values(desktop.jobs)]) {
+        for (const s of job.steps ?? []) {
+          if (String(s.with?.name ?? '').startsWith('release-asset-')) assert.equal(s.with?.['if-no-files-found'], 'error');
+        }
+      }
+    });
+
+    await check('Rust job stages the named .crate and no longer skips silently when the release is missing', () => {
+      const rust = rel.jobs['publish-rust'];
+      const text = JSON.stringify(rust);
+      assert.ok(!/gh release/.test(text), 'publish-rust must not touch the release');
+      assert.ok(!/release view/.test(text));
+      const up = rust.steps?.find((s) => s.with?.name === 'release-asset-crate');
+      assert.ok(up, 'publish-rust must stage release-asset-crate');
+      assert.ok(String(up.with?.path).endsWith('agent-os-protocol-bridge-${{ needs.plan.outputs.version }}.crate'));
+      assert.equal(up.if, undefined, 'staging the crate must not be conditional');
+      assert.ok(rust.steps?.some((s) => s.run?.includes('test -f "target/package/agent-os-protocol-bridge-${VERSION}.crate"')));
+      // still publishes to crates.io and keeps the polyglot-conformance markers
+      assert.ok(raw['publish-sdk.yml'].includes('CARGO_REGISTRY_TOKEN') && raw['publish-sdk.yml'].includes('crates/agent-os-protocol-bridge/'));
+    });
+
+    await check('the release passes its secrets to the desktop build and reports missing signing keys', () => {
+      const job = rel.jobs.desktop as Dict;
+      assert.equal(job.secrets, 'inherit', 'without secrets: inherit the called desktop workflow signs nothing');
+      const steps = desktop.jobs['publish-manifests'].steps ?? [];
+      const status = steps.find((s) => s.name === 'Report release signing status');
+      assert.ok(status, 'publish-manifests must report the signing status');
+      const env = (status.env ?? {}) as Record<string, string>;
+      for (const k of ['APPLE_CERTIFICATE', 'TAURI_UPDATER_PRIVATE_KEY', 'AGENT_OS_UPDATER_ED25519_PRIVATE_KEY_PEM']) {
+        assert.ok(Object.values(env).some((v) => String(v).includes(`secrets.${k}`)), `signing status checks ${k}`);
+      }
+      assert.ok(String(env.REQUIRE_SIGNING).includes('vars.AGENT_OS_REQUIRE_RELEASE_SIGNING'));
+      assert.ok(/exit 1/.test(String(status.run)) && /DRY_RUN/.test(String(status.run)), 'a required-but-missing key fails a real release');
+      const gen = steps.findIndex((s) => String(s.name).startsWith('Generate SHA256SUMS'));
+      assert.ok(steps.indexOf(status) < gen, 'reported before the manifests are generated');
+    });
+
+    await check('desktop is reusable, never creates the release, and only collects its own installers', () => {
+      const on = desktop.on as Dict;
+      assert.ok(!('push' in on), 'release-desktop.yml must not run on its own tag trigger');
+      const call = on.workflow_call as { inputs: Record<string, { required?: boolean; type: string }> };
+      assert.equal(call.inputs.ref.required, true);
+      assert.equal(call.inputs.version.required, true);
+      assert.equal(call.inputs.dry_run.type, 'boolean');
+      const include = desktop.jobs['build-installers'].strategy?.matrix?.include ?? [];
+      for (const m of include) assert.ok(String(m.artifact_name).startsWith('desktop-installer-'));
+      const dl = desktop.jobs['publish-manifests'].steps?.find((s) => s.uses?.startsWith('actions/download-artifact'));
+      assert.equal(dl?.with?.pattern, 'desktop-installer-*', 'an unpatterned download would pull SDK/crate artifacts into SHA256SUMS');
+      for (const job of Object.values(desktop.jobs)) {
+        for (const s of job.steps ?? []) if (s.uses?.startsWith('actions/checkout')) assert.equal(s.with?.ref, '${{ inputs.ref }}');
+      }
+      const caller = rel.jobs.desktop;
+      assert.equal(caller.with?.ref, '${{ needs.plan.outputs.sha }}');
+      assert.equal(caller.with?.version, '${{ needs.plan.outputs.version }}');
+    });
+
+    await check('desktop matrix and SDK pack loop match the expected asset manifest', () => {
+      const include = desktop.jobs['build-installers'].strategy?.matrix?.include ?? [];
+      const produced = new Set<string>();
+      for (const m of include) {
+        for (const b of String(m.bundles).split(',')) {
+          if (mod.NON_ASSET_BUNDLES.includes(b)) continue;
+          const inst = mod.DESKTOP_INSTALLERS.find((d) => d.target === m.target && d.bundle === b);
+          assert.ok(inst, `matrix bundle ${m.target}/${b} has no entry in the asset manifest`);
+          produced.add(`${inst.target}/${inst.bundle}`);
+        }
+      }
+      for (const d of mod.DESKTOP_INSTALLERS) assert.ok(produced.has(`${d.target}/${d.bundle}`), `${d.target}/${d.bundle} is not built by the matrix`);
+      const pack = rel.jobs['publish-sdks'].steps?.find((s) => s.run?.includes('npm pack'))?.run ?? '';
+      const loop = /for pkg in ([^;]+);/.exec(pack)?.[1].trim().split(/\s+/).map((p) => p.replace(/^packages\//, ''));
+      assert.deepEqual(loop, [...mod.SDK_PACKAGES]);
+      const stage = desktop.jobs['publish-manifests'].steps?.find((s) => s.run?.includes('mkdir -p release-upload'))?.run ?? '';
+      for (const m of mod.DESKTOP_MANIFESTS) assert.ok(stage.includes(`/${m} release-upload/`), `desktop staging misses ${m}`);
+    });
+
+    await check('image workflows are reachable via workflow_call from the owner, with the validated tag + commit', () => {
+      for (const [jobId, file] of [['lobby-image', IMAGE_WFS[0]], ['identity-bridge-image', IMAGE_WFS[1]]]) {
+        const job = rel.jobs[jobId];
+        assert.equal(job.uses, `./.github/workflows/${file}`);
+        assert.equal(job.with?.tag, '${{ needs.plan.outputs.tag }}');
+        assert.equal(job.with?.sha, '${{ needs.plan.outputs.sha }}');
+        assert.deepEqual(needsOf(job), ['plan']);
+        const on = wf[file].on as Dict;
+        const call = on.workflow_call as { inputs: Record<string, { required?: boolean }>; outputs: Dict };
+        assert.equal(call.inputs.tag.required, true);
+        assert.equal(call.inputs.sha.required, true);
+        assert.ok(call.outputs.digest, `${file} must expose the pushed digest`);
+        const dispatch = on.workflow_dispatch as { inputs: Record<string, { required?: boolean }> };
+        assert.equal(dispatch.inputs.tag.required, true, 'backfill dispatch takes a tag');
+        assert.equal(dispatch.inputs.sha.required, false, 'backfill dispatch takes an optional sha');
+      }
+    });
+
+    await check('no image workflow keys off the release event; the target commit is checked out and verified', () => {
+      for (const file of IMAGE_WFS) {
+        const on = wf[file].on as Dict;
+        assert.ok(!('release' in on), `${file} keeps a release trigger (double publication risk)`);
+        assert.ok(!raw[file].includes('github.event.release'), `${file} still reads github.event.release`);
+        const steps = wf[file].jobs.container.steps ?? [];
+        const target = steps.find((s) => s.id === 'target');
+        assert.ok(target?.run?.includes('release-plan.mjs plan --scope image --tag "$INPUT_TAG" --sha'));
+        const src = steps.find((s) => s.uses?.startsWith('actions/checkout') && s.with?.path === 'src');
+        assert.ok(String(src?.with?.ref).includes('steps.target.outputs.sha'));
+        assert.ok(steps.some((s) => s.run?.includes('git -C src rev-parse HEAD')));
+        assert.ok(raw[file].includes('org.opencontainers.image.revision=${REVISION}'));
+      }
+    });
+
+    await check('latest is conditional: one guarded step per image workflow, re-checked after fetching tags', () => {
+      for (const file of IMAGE_WFS) {
+        assert.ok(!/docker push[^\n]*:latest/.test(raw[file]), `${file} pushes :latest directly`);
+        const steps = wf[file].jobs.container.steps ?? [];
+        const touching = steps.filter((s) => /:latest/.test(s.run ?? ''));
+        assert.equal(touching.length, 1, `${file}: exactly one step may touch :latest`);
+        const st = touching[0];
+        assert.match(String(st.if), /steps\.target\.outputs\.mode == 'release'/);
+        const run = st.run ?? '';
+        assert.ok(run.includes('release-plan.mjs latest --tag "$TAG" --fetch'));
+        const guard = run.indexOf('if [ "$rc" -eq 0 ]; then');
+        const move = run.indexOf(':latest');
+        assert.ok(guard >= 0 && guard < move && move < run.indexOf('elif [ "$rc" -eq 1 ]'), 'latest must only move inside the rc==0 branch');
+        // The versioned push refuses to overwrite a different build.
+        const pub = steps.find((s) => s.id === 'publish');
+        assert.ok(pub?.run?.includes('release-plan.mjs image-state'));
+        assert.match(String(pub?.if), /mode == 'release'/);
+      }
+    });
+
+    await check('completeness gate exists, waits for everything, and checks the .crate, installers, SDKs and both image digests', () => {
+      const gate = rel.jobs['verify-publication'];
+      assert.ok(gate, 'verify-publication job missing');
+      const needs = needsOf(gate);
+      for (const j of ['plan', 'publish-sdks', 'publish-python', 'publish-rust', 'desktop', 'github-release', 'lobby-image', 'identity-bridge-image']) {
+        assert.ok(needs.includes(j), `gate must need ${j}`);
+      }
+      assert.match(String(gate.if), /!cancelled\(\)/);
+      const runs = (gate.steps ?? []).map((s) => s.run ?? '').join('\n');
+      assert.ok(runs.includes('release-plan.mjs check-needs'));
+      assert.ok(runs.includes('release-plan.mjs verify-release --tag "$TAG" --version "$VERSION"'));
+      assert.ok(runs.includes('release-plan.mjs verify-images'));
+      for (const image of mod.RELEASE_IMAGES) assert.ok(runs.includes(`--image "${image}=`), `gate must check ${image}`);
+      const env = Object.assign({}, ...(gate.steps ?? []).map((s) => s.env ?? {})) as Dict;
+      assert.equal(env.VERSION, '${{ needs.plan.outputs.version }}');
+      assert.equal(env.LOBBY_DIGEST, '${{ needs.lobby-image.outputs.digest }}');
+      const names = mod.expectedAssetNames('9.8.7');
+      assert.ok(names.includes('agent-os-protocol-bridge-9.8.7.crate'), 'the gate manifest lists the .crate');
+      for (const d of mod.DESKTOP_INSTALLERS) assert.ok(names.includes(d.name('9.8.7')));
+    });
+
+    await check('plan is the only tag-push entry point and publishing is gated on its validated output', () => {
+      const tagTriggered = wfFiles.filter((f) => {
+        const push = (wf[f].on as Dict).push as Dict | undefined;
+        return Boolean(push?.tags);
+      });
+      assert.deepEqual(tagTriggered.sort(), ['deploy.yml', 'publish-sdk.yml']);
+      const planRun = rel.jobs.plan.steps?.find((s) => s.id === 'plan')?.run ?? '';
+      assert.ok(planRun.includes('release-plan.mjs plan --tag "$GITHUB_REF_NAME" --sha "$GITHUB_SHA"'));
+      for (const id of ['github-release', 'lobby-image', 'identity-bridge-image']) {
+        assert.equal(rel.jobs[id].if, "needs.plan.outputs.publish == 'true'");
+      }
+      for (const id of ['publish-sdks', 'publish-python', 'publish-rust']) {
+        const pub = (rel.jobs[id].steps ?? []).filter((s) => /npm publish|cargo publish|pypi-publish/.test(`${s.run ?? ''}${s.uses ?? ''}`));
+        assert.ok(pub.length > 0);
+        for (const s of pub) assert.equal(s.if, "needs.plan.outputs.publish == 'true'", `${id}: ${s.name}`);
+        const co = rel.jobs[id].steps?.find((s) => s.uses?.startsWith('actions/checkout'));
+        assert.equal(co?.with?.ref, '${{ needs.plan.outputs.sha }}');
+      }
+      assert.ok(String((rel as Dict).concurrency && (rel.concurrency as Dict).group).startsWith('release-'));
+    });
+
+    await check('reusable calls: inputs exist and required ones are passed; caller grants the callee permissions', () => {
+      for (const f of wfFiles) {
+        for (const [id, job] of Object.entries(wf[f].jobs)) {
+          if (!job.uses?.startsWith('./.github/workflows/')) continue;
+          const callee = wf[job.uses.slice('./.github/workflows/'.length)];
+          assert.ok(callee, `${f}/${id}: ${job.uses} does not exist`);
+          assert.ok('workflow_call' in (callee.on as Dict), `${job.uses} does not declare workflow_call`);
+          const call = ((callee.on as Dict).workflow_call ?? {}) as { inputs?: Record<string, { required?: boolean }> };
+          const declared = call.inputs ?? {};
+          for (const k of Object.keys(job.with ?? {})) assert.ok(k in declared, `${f}/${id} passes unknown input ${k}`);
+          for (const [k, v] of Object.entries(declared)) if (v.required) assert.ok(job.with && k in job.with, `${f}/${id} misses required input ${k}`);
+          const granted = effectivePermissions(wf[f], job);
+          const wanted: Record<string, number>[] = [effectivePermissions(callee, {} as Job)];
+          for (const cj of Object.values(callee.jobs)) wanted.push(effectivePermissions(callee, cj));
+          for (const w of wanted) {
+            for (const [k, lvl] of Object.entries(w)) assert.ok((granted[k] ?? 0) >= lvl, `${f}/${id} grants ${k}=${granted[k] ?? 0} but ${job.uses} needs ${lvl}`);
+          }
+        }
+      }
+    });
+
+    await check('every needs.<job> reference names a job listed in that job\'s needs', () => {
+      for (const f of wfFiles) {
+        for (const [id, job] of Object.entries(wf[f].jobs)) {
+          const listed = new Set(needsOf(job));
+          for (const m of JSON.stringify(job).matchAll(/needs\.([A-Za-z0-9_-]+)\./g)) {
+            assert.ok(listed.has(m[1]), `${f}/${id} references needs.${m[1]} without needing it`);
+          }
+        }
+      }
+    });
+
+    await check('RELEASING.md documents the pipeline and the v5.1.0–v5.3.0 backfill with exact tags and commits', () => {
+      const doc = readFileSync(join(REPO_ROOT, 'RELEASING.md'), 'utf8');
+      for (const needle of [
+        'release-plan.mjs',
+        'verify-publication',
+        'docker buildx imagetools inspect',
+        'gh workflow run publish-lobby-image.yml --ref main -f tag=v5.1.0 -f sha=397dc287044d37fee1d14698de29533ff964ee53',
+        'gh workflow run publish-identity-bridge-image.yml --ref main -f tag=v5.3.0 -f sha=9bfc7ce763b360408c36950793fe6175327afe79',
+        '8989888e52389ba9987630cc3f04a2fc48b4e71c',
+        'gh release upload "v$v"',
+      ]) {
+        assert.ok(doc.includes(needle), `RELEASING.md missing: ${needle}`);
+      }
+      // When the historical tags are fetched locally, the documented SHAs must be what they resolve to.
+      for (const [tag, sha] of [['v5.1.0', '397dc287044d37fee1d14698de29533ff964ee53'], ['v5.2.0', '8989888e52389ba9987630cc3f04a2fc48b4e71c'], ['v5.3.0', '9bfc7ce763b360408c36950793fe6175327afe79']]) {
+        const r = spawnSync('git', ['rev-parse', '--verify', '--quiet', `refs/tags/${tag}^{commit}`], { cwd: REPO_ROOT, encoding: 'utf8' });
+        if (r.status === 0) assert.equal(r.stdout.trim(), sha, `${tag} resolves to ${r.stdout.trim()}`);
+      }
+    });
+  } finally {
+    if (savedEnv.gh === undefined) delete process.env.RELEASE_PLAN_GH_SCRIPT;
+    else process.env.RELEASE_PLAN_GH_SCRIPT = savedEnv.gh;
+    if (savedEnv.docker === undefined) delete process.env.RELEASE_PLAN_DOCKER_SCRIPT;
+    else process.env.RELEASE_PLAN_DOCKER_SCRIPT = savedEnv.docker;
+    if (existsSync(scratch)) rmSync(scratch, { recursive: true, force: true });
+  }
+
+  console.log(`\n${passed} passed, ${failures.length} failed`);
+  if (failures.length) {
+    for (const f of failures) console.error(`  - ${f}`);
+    process.exit(1);
+  }
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

@@ -269,7 +269,7 @@ export const DEFAULT_LOCAL_MCP_SERVERS: LocalMcpServerEntry[] = [
     args: ['tsx', 'packages/relay/src/lobby-mcp.ts'],
     envVarNames: ['AGENT_OS_LOBBY_URL'],
     enabled: true,
-    description: '11-tool local & swarm lobby coordination MCP server.',
+    description: '14-tool local & swarm lobby coordination MCP server.',
   },
   {
     id: 'aesirx-cmp-mcp',

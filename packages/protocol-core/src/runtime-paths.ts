@@ -30,6 +30,10 @@ export interface RuntimePaths {
   /** Currently selected user project or document folder. */
   activeWorkspaceDir: string;
   panelDir: string;
+  /** Compiled React 19 Workbench UI directory (`dist/workbench-ui/`). */
+  workbenchUiDir: string;
+  /** Bundled Forge Python training worker directory (`forge-worker/` in desktop mode). */
+  forgeWorkerDir: string;
   bundledAgentsDir: string;
   bundledSkillsDir: string;
   customAgentsDir: string;
@@ -105,6 +109,11 @@ export function resolveRuntimePaths(opts: ResolveRuntimePathsOptions): RuntimePa
     userDataDir,
     activeWorkspaceDir,
     panelDir: join(appResourcesDir, 'agent-os-panel'),
+    workbenchUiDir: resolve(env.AGENT_OS_WORKBENCH_UI_DIR?.trim() || join(appResourcesDir, 'dist', 'workbench-ui')),
+    forgeWorkerDir: resolve(
+      env.AGENT_OS_FORGE_WORKER_DIR?.trim()
+      || (isDesktop ? join(appResourcesDir, 'forge-worker') : join(appResourcesDir, 'packages', 'forge', 'worker')),
+    ),
     bundledAgentsDir: join(appResourcesDir, 'agent-os', 'sub-agents', 'agents'),
     bundledSkillsDir: join(appResourcesDir, 'agent-os', 'sub-agents', 'skills'),
     customAgentsDir: join(userDataDir, 'training', 'agents'),
@@ -336,4 +345,159 @@ export function verifyDesktopSessionRequest(params: {
     return { ok: false, status: 401, error: 'Missing or invalid Agent OS desktop session token.' };
   }
   return { ok: true };
+}
+
+// ── Panel vs. Workbench UI Surface Resolution (Sprint 37.1.0 / PR 1 of 3) ──
+
+export type PanelSurface = 'legacy' | 'workbench';
+
+export interface ResolvePanelAssetTargetOptions {
+  pathname: string;
+  searchParams?: URLSearchParams;
+  panelDir: string;
+  workbenchUiDir: string;
+  env?: NodeJS.ProcessEnv;
+}
+
+export type PanelAssetTargetResult =
+  | {
+      surface: PanelSurface;
+      rootDir: string;
+      relativePath: string;
+      fullPath: string;
+      strictCsp: boolean;
+    }
+  | {
+      error: 'FORBIDDEN_PATH';
+      status: 403;
+    };
+
+/**
+ * Pure, fail-closed static asset resolver selecting between the legacy panel
+ * (`agent-os-panel/`) and the compiled React 19 Workbench UI (`dist/workbench-ui/`).
+ *
+ * Invariants:
+ * - Legacy panel remains the default on `/` until installed offline verification passes.
+ * - `?legacy=1` ALWAYS selects the legacy panel, overriding `AGENT_OS_WORKBENCH_UI=1`.
+ * - `/workbench`, `/workbench/*`, and `/?workbench=1` select the Workbench UI when built;
+ *   if `dist/workbench-ui/index.html` is absent, fall back gracefully to legacy.
+ * - Any path escaping the selected root directory fails closed with `FORBIDDEN_PATH`.
+ */
+export function resolvePanelAssetTarget(opts: ResolvePanelAssetTargetOptions): PanelAssetTargetResult {
+  const env = opts.env ?? process.env;
+  const search = opts.searchParams;
+  const rawPathname = opts.pathname || '/';
+  const forceLegacy = search?.get('legacy') === '1';
+  const isWorkbenchPath = rawPathname === '/workbench' || rawPathname.startsWith('/workbench/');
+  const wantsWorkbench = !forceLegacy && (
+    isWorkbenchPath
+    || search?.get('workbench') === '1'
+    || env.AGENT_OS_WORKBENCH_UI === '1'
+  );
+
+  const workbenchRoot = resolve(opts.workbenchUiDir);
+  const legacyRoot = resolve(opts.panelDir);
+  const workbenchBuilt = existsSync(join(workbenchRoot, 'index.html'));
+  const surface: PanelSurface = wantsWorkbench && workbenchBuilt ? 'workbench' : 'legacy';
+  const rootDir = surface === 'workbench' ? workbenchRoot : legacyRoot;
+
+  let rel: string;
+  if (surface === 'workbench') {
+    if (isWorkbenchPath) {
+      const stripped = rawPathname.slice('/workbench'.length);
+      rel = !stripped || stripped === '/' ? '/index.html' : stripped;
+    } else {
+      rel = rawPathname === '/' ? '/index.html' : rawPathname;
+    }
+    if (rel.startsWith('/tab/')) {
+      rel = '/index.html';
+    }
+  } else {
+    rel = rawPathname === '/' ? '/index.html' : rawPathname;
+    if (rel.startsWith('/tab/')) {
+      rel = '/index.html';
+    }
+  }
+
+  let decodedRel: string;
+  try {
+    decodedRel = decodeURIComponent(rel);
+  } catch {
+    return { error: 'FORBIDDEN_PATH', status: 403 };
+  }
+  if (decodedRel.includes('\0')) {
+    return { error: 'FORBIDDEN_PATH', status: 403 };
+  }
+
+  // Strip leading slashes so `resolve(rootDir, ...)` cannot escape on POSIX/Windows.
+  const safeSubpath = decodedRel.replace(/^[\\/]+/, '');
+  const fullPath = resolve(rootDir, safeSubpath);
+  const rootPrefix = rootDir.endsWith('\\') || rootDir.endsWith('/') ? rootDir : `${rootDir}${process.platform === 'win32' ? '\\' : '/'}`;
+  const isInside = process.platform === 'win32'
+    ? fullPath.toLowerCase() === rootDir.toLowerCase() || fullPath.toLowerCase().startsWith(rootPrefix.toLowerCase())
+    : fullPath === rootDir || fullPath.startsWith(rootPrefix);
+
+  if (!isInside) {
+    return { error: 'FORBIDDEN_PATH', status: 403 };
+  }
+
+  const normalizedRel = decodedRel.startsWith('/') ? decodedRel : `/${decodedRel}`;
+  return {
+    surface,
+    rootDir,
+    relativePath: normalizedRel,
+    fullPath,
+    // Both surfaces are served from the Panel origin, which holds the operator session secret in
+    // localStorage: every Panel page gets the strict policy (Sprint 37.4.0 fix wave).
+    strictCsp: true,
+  };
+}
+
+export interface PanelCspOptions {
+  surface: PanelSurface;
+  /** Port the Panel is bound to (same-origin WebSockets). */
+  panelPort: number;
+  /** Relay port: the legacy Panel's chat / sprint tabs open `ws://<host>:<relayPort>` directly. */
+  relayPort?: number;
+}
+
+/**
+ * Strict Content-Security-Policy for every Panel page (legacy Panel and Workbench UI).
+ *
+ * - `script-src 'self'`: no inline script, no inline event handlers, no `eval`, no third-party
+ *   origin (a third-party script origin would let injected `<iframe srcdoc>` markup load script).
+ * - `connect-src`: the Panel origin and its own WebSocket, plus (legacy only) the local relay's
+ *   WebSocket port. Nothing else, so injected markup cannot exfiltrate to another loopback server.
+ * - `img-src 'self' data: blob:` (no remote image beacons), `object-src 'none'`, `base-uri 'none'`,
+ *   `frame-src 'none'`, `frame-ancestors 'none'`.
+ * - `form-action 'self'` (legacy adds `https://github.com/settings/apps/new` for the GitHub App
+ *   manifest hand-off, which posts from a Panel-opened window).
+ * - `style-src 'self' 'unsafe-inline'`: the legacy Panel renders hundreds of `style="…"` attributes
+ *   and the Workbench uses React inline styles; inline style cannot run script, and remote style /
+ *   image / font fetches stay blocked by `style-src`/`img-src`/`font-src`.
+ */
+export function buildPanelContentSecurityPolicy(opts: PanelCspOptions): string {
+  // No `[::1]`: CSP host-sources cannot be IPv6 literals (Chromium logs "invalid source" and drops
+  // them). A page served from [::1] still reaches its own WebSocket through 'self' (CSP Level 3
+  // matches ws:/wss: for the page's own host and port).
+  const loopbackHosts = ['127.0.0.1', 'localhost'];
+  const ws = loopbackHosts.map((h) => `ws://${h}:${opts.panelPort}`);
+  if (opts.surface === 'legacy' && opts.relayPort && opts.relayPort !== opts.panelPort) {
+    for (const h of loopbackHosts) ws.push(`ws://${h}:${opts.relayPort}`);
+  }
+  return [
+    "default-src 'self'",
+    "script-src 'self'",
+    "script-src-attr 'none'",
+    "style-src 'self' 'unsafe-inline'",
+    "font-src 'self'",
+    "img-src 'self' data: blob:",
+    `connect-src 'self' ${ws.join(' ')}`,
+    "worker-src 'self'",
+    "frame-src 'none'",
+    "object-src 'none'",
+    "base-uri 'none'",
+    opts.surface === 'legacy' ? "form-action 'self' https://github.com/settings/apps/new" : "form-action 'self'",
+    "frame-ancestors 'none'",
+  ].join('; ');
 }

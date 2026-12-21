@@ -27,10 +27,12 @@ import {
   AccountAddress,
   buildAccountSigner,
   CcdAmount,
+  SequenceNumber,
   TransactionEventTag,
   TransactionKindString,
   type BlockItemSummary,
 } from '@concordium/web-sdk';
+import { ConcordiumGRPCNodeClient } from '@concordium/web-sdk/nodejs';
 import { TokenAmount, TokenHolder, TokenId } from '@concordium/web-sdk/plt';
 import { CONCORDIUM_TESTNET_CAIP2 } from '@x402/concordium';
 import { encodePaymentRequiredHeader, encodePaymentResponseHeader } from '@x402/core/http';
@@ -282,7 +284,17 @@ async function main(): Promise<void> {
         });
       }) as unknown as typeof fetch;
 
-      const settled = await requestCommerceResource(policy, gatedOk, mockFetch);
+      const originalNonce = ConcordiumGRPCNodeClient.prototype.getNextAccountNonce;
+      ConcordiumGRPCNodeClient.prototype.getNextAccountNonce = async () => ({
+        nonce: SequenceNumber.create(7n),
+        allFinal: true,
+      });
+      let settled;
+      try {
+        settled = await requestCommerceResource(policy, gatedOk, mockFetch);
+      } finally {
+        ConcordiumGRPCNodeClient.prototype.getNextAccountNonce = originalNonce;
+      }
       assert.equal(settled.state, 'settled');
       assert.equal(authCalls, 1);
 

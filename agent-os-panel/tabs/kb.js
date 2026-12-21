@@ -2,7 +2,7 @@
  * Knowledge Base (KB) Tab — manages Git-backed document sync in Swarm/Hosted Mode
  * and falls back to read-only views over Agent OS Memory substrate in Local Mode.
  */
-import { fetchJson, postJson, registerTab, escapeHtml } from '../app.js';
+import { fetchJson, postJson, registerTab, escapeHtml, safeHttpUrl } from '../app.js';
 
 const SUBTABS = ['rag', 'index', 'facts', 'diaries', 'lessons', 'activity'];
 let activeSubtab = 'rag';
@@ -45,7 +45,11 @@ function renderMarkdown(md) {
   html = html.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
   html = html.replace(/\*(.+?)\*/g, '<em>$1</em>');
   html = html.replace(/`([^`]+)`/g, '<code style="background:var(--bg-surface);padding:1px 4px;border-radius:3px;font-size:12px;">$1</code>');
-  html = html.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" style="color:var(--accent);" target="_blank">$1</a>');
+  // Link text is already escaped; the URL must be http(s) (no javascript:/data:) and is re-escaped.
+  html = html.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (m, label, rawHref) => {
+    const href = safeHttpUrl(rawHref.replace(/&(amp|lt|gt|quot|#39);/g, (_, e) => ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" })[e]));
+    return href ? `<a href="${escapeHtml(href)}" style="color:var(--accent);" target="_blank" rel="noopener noreferrer">${label}</a>` : m;
+  });
   html = html.replace(/^[-*] (.+)$/gm, '<li style="margin-left:20px;">$1</li>');
   html = html.replace(/^&gt; (.+)$/gm, '<blockquote style="border-left:3px solid var(--accent);padding-left:12px;color:var(--text-secondary);margin:8px 0;">$1</blockquote>');
   html = html.replace(/^---$/gm, '<hr style="border:none;border-top:1px solid var(--border);margin:16px 0;">');

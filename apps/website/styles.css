@@ -388,6 +388,46 @@ section {
   margin-bottom: 40px;
 }
 
+.hero .hero-release-pill {
+  width: 100%;
+  max-width: 1120px;
+  margin: 0 auto 20px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px 12px;
+  padding: 10px 20px;
+  border-radius: 999px;
+  background: rgba(0, 229, 212, 0.10);
+  border: 1px solid rgba(0, 229, 212, 0.35);
+  font-size: 13.5px;
+  line-height: 1.4;
+  color: var(--color-cyan);
+}
+
+.hero .hero-release-pill strong,
+.hero .hero-release-pill a {
+  white-space: nowrap;
+}
+
+.hero .hero-release-pill a {
+  color: #ffffff;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+@media (max-width: 720px) {
+  .hero .hero-release-pill {
+    border-radius: 16px;
+    padding: 10px 14px;
+  }
+
+  .hero .hero-release-sep {
+    display: none;
+  }
+}
+
 .hero-actions {
   display: flex;
   justify-content: center;
@@ -438,11 +478,17 @@ section {
 /* Quick Start Box */
 .quickstart-box {
   width: 100%;
-  max-width: 600px;
+  max-width: 1120px;
   text-align: left;
   margin: 0 auto;
   padding: 0;
   scroll-margin-top: 96px;
+}
+
+.hero .quickstart-box p {
+  max-width: none;
+  font-size: 15px;
+  margin-bottom: 16px;
 }
 
 .quickstart-box h2,

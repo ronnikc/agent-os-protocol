@@ -138,5 +138,21 @@
     "name": "Autonomous v5 Commerce, Spend Control & Treasury Governance",
     "agents": ["boss-agent", "spend-control-and-order-engine-architect", "hosted-treasury-and-payout-security-engineer", "isolated-browser-wallet-signer-engineer", "x402-delivery-recovery-and-lifecycle-auditor", "x402-merchant-and-marketplace-architect"],
     "description": "Build and audit zero-preset Spend Control policies, SQLite WAL order engines, isolated Unix-socket Ed25519 treasury signers, isolated-origin WebCrypto self-custody web wallets (wallet.agent-os-protocol.com), and crash-safe x402 delivery-recovery (#4774) across multi-runner deployments (6 agents)"
+  },
+  "local-llm-self-forge-lab": {
+    "name": "Local LLM Self-Forge Lab (AMD Strix Halo / CUDA / MLX)",
+    "agents": ["boss-agent", "dataset-curation-and-forge-engineer", "local-llm-finetuning-and-eval-specialist", "local-gpu-inference-and-model-tuning-engineer", "security"],
+    "description": "Profile local GPUs (AMD Ryzen AI MAX+ / Radeon 8060S, CUDA, MLX), compile redacted SFT/DPO/GRPO datasets and synthetic Colab/Kaggle notebooks, harden local tool calls with GBNF and 20-task qualification, and run receipt-gated zero-regression SelfForge promotions (5 agents)"
+  },
+  "noca-isolated-computer-use-squad": {
+    "name": "NOCA-Grade Isolated Computer-Use Squad",
+    "agents": ["boss-agent", "computer-use-and-sandbox-isolation-architect", "security", "infrastructure", "frontend",
+      "accessibility"],
+    "description": "Operate zero-credential loopback model/tool proxies, unified Computer/Browser/Terminal controllers with Ctrl+Shift+T takeover, Rust OS sandbox env-scrubbing, optional HTTPS/mTLS NOCA/OpenShell targets, and privacy-bounded read-only audit replay (6 agents)"
+  },
+  "frontier-local-agent-feast-squad": {
+    "name": "Frontier + Local Agent Feast Squad",
+    "agents": ["boss-agent", "multi-model-lobby-distillation-coordinator", "formal-verification-and-invariant-engineer", "lobby-architect", "dataset-curation-and-forge-engineer", "security", "frontend"],
+    "description": "Coordinate multi-machine lobbies combining frontier teachers (Claude, OpenAI, Gemini, xAI Grok) with local workstation students, separate review/training/export distillation gates, ACL-isolated Watercooler beacons, defensive Red/Blue sweeps, and Lean 4 / Z3 GRPO invariant verifiers (7 agents)"
   }
 }

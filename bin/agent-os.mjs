@@ -30,6 +30,7 @@
  *   agent-os cbom [dir] [--json]    Offline CycloneDX 1.6 CBOM & quantum-risk scanner (or --mcp stdio server)
  *   agent-os soc <iocs|triage|validate-rule|msv|--mcp>  MSV-gated SOC triage & Detection-as-Code engine
  *   agent-os pay <slug-or-url|status|recover|budget>    Governed autonomous x402 payment & recovery CLI
+ *   agent-os forge <hardware|export-repo|ingest|dataset|grant|capture|notebook|tune|quantize|qualify-model|train|runs|run|watch|cancel|merge|evaluate|freeze|promote|rollback>  Local LLM Forge CLI
  */
 
 import { execFileSync, spawn } from 'node:child_process';
@@ -73,6 +74,7 @@ function runDoctor(asJson) {
       ANTHROPIC_API_KEY: Boolean(process.env.ANTHROPIC_API_KEY?.trim()),
       OPENAI_API_KEY: Boolean(process.env.OPENAI_API_KEY?.trim()),
       GEMINI_API_KEY: Boolean(process.env.GEMINI_API_KEY?.trim()),
+      XAI_API_KEY: Boolean(process.env.XAI_API_KEY?.trim()),
     },
   };
 
@@ -110,6 +112,7 @@ function runInit(targetDir) {
   const additions = [
     '.env',
     '.agent-os/worktrees/',
+    '.agent-os/forge/',
     'agent-os/training/skills/',
     'agent-os/training/agents/',
     '*.sqlite',
@@ -172,6 +175,8 @@ switch (cmd) {
       delegateTsx('agent-os/scripts/eval-replay-cli.ts', ['ablate', ...rest.slice(1)]);
     } else if (rest[0] === 'security-recall') {
       delegateTsx('agent-os/scripts/eval-replay-cli.ts', ['security-recall', ...rest.slice(1)]);
+    } else if (rest[0] === 'trial') {
+      delegateTsx('agent-os/scripts/eval-replay-cli.ts', ['trial', ...rest.slice(1)]);
     } else {
       delegateTsx('agent-os/scripts/eval-runner.ts', rest);
     }
@@ -280,7 +285,10 @@ switch (cmd) {
   case 'pay':
     delegateTsx('agent-os/scripts/pay-cli.ts', rest);
     break;
+  case 'forge':
+    delegateTsx('agent-os/scripts/forge-cli.ts', rest);
+    break;
   default:
-    console.log('Usage: agent-os <init|setup|doctor|panel|lobby|relay|eval|facilitator|wallet|commerce|pay|cmp-mcp|mcp-proxy|airgap|acp|run|replay|install|list|remove|models|harness|concordium|roster|policy|compose|connect|memory|cbom|soc|demo-phase4|verify-receipt|audit|marketplace|compliance> [options]');
+    console.log('Usage: agent-os <init|setup|doctor|panel|lobby|relay|eval|facilitator|wallet|commerce|pay|forge|cmp-mcp|mcp-proxy|airgap|acp|run|replay|install|list|remove|models|harness|concordium|roster|policy|compose|connect|memory|cbom|soc|demo-phase4|verify-receipt|audit|marketplace|compliance> [options]');
     process.exit(cmd === '--help' || cmd === '-h' || !cmd ? 0 : 1);
 }

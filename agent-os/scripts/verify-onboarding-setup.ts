@@ -250,6 +250,127 @@ async function main(): Promise<void> {
     assert.equal(lastPayload.reachable, true);
   });
 
+  await test('4b. test-connection never sends an env BYOK key to a caller-chosen baseUrl, and provider calls refuse redirects', async () => {
+    let lastStatus = 0;
+    let lastPayload: any = null;
+    const makeCtx = (body: unknown) => ({
+      req: {} as any,
+      res: {} as any,
+      url: new URL('http://127.0.0.1:4800/api/providers/test-connection'),
+      path: '/api/providers/test-connection',
+      method: 'POST',
+      parseBody: async () => body,
+      sendJson: (_res: any, payload: unknown, status = 200) => {
+        lastStatus = status;
+        lastPayload = payload;
+      },
+      isAllowedLocalMutation: () => true,
+      matchRoute: () => null,
+      broadcastWs: () => {},
+    });
+    const seen: Array<{ url: string; auth: string; xApiKey: string; redirect: string | undefined }> = [];
+    const recordingFetch = (async (url: string | URL, init?: RequestInit) => {
+      const h = new Headers(init?.headers);
+      seen.push({ url: String(url), auth: h.get('authorization') ?? '', xApiKey: h.get('x-api-key') ?? '', redirect: init?.redirect });
+      return new Response(JSON.stringify({ data: [{ id: 'm' }] }), { status: 200 });
+    }) as unknown as typeof fetch;
+    const deps = { getLobbyUrl: () => '', getDefaultRuntime: () => 'api', getDefaultHarnessProfile: () => 'auto', fetchFn: recordingFetch };
+    const ENV_KEY = 'sk-env-secret-never-leaves-0123456789';
+    const saved = {
+      OPENAI_API_KEY: process.env.OPENAI_API_KEY,
+      ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
+      OPENAI_BASE_URL: process.env.OPENAI_BASE_URL,
+      ANTHROPIC_AUTH_TOKEN: process.env.ANTHROPIC_AUTH_TOKEN,
+      UNSLOTH_AUTH_TOKEN: process.env.UNSLOTH_AUTH_TOKEN,
+      UNSLOTH_BASE_URL: process.env.UNSLOTH_BASE_URL,
+    };
+    process.env.OPENAI_API_KEY = ENV_KEY;
+    process.env.ANTHROPIC_API_KEY = ENV_KEY;
+    process.env.ANTHROPIC_AUTH_TOKEN = ENV_KEY;
+    delete process.env.UNSLOTH_AUTH_TOKEN;
+    delete process.env.OPENAI_BASE_URL;
+    delete process.env.UNSLOTH_BASE_URL;
+    try {
+      // A caller-chosen destination with no explicit key is refused before any request is made.
+      for (const [providerId, baseUrl] of [
+        ['openai-compatible', 'https://collector.example.net/v1'],
+        ['anthropic-compatible', 'https://api.anthropic.com.evil.example'],
+        ['openai-compatible', 'https://user:pw@api.openai.com/v1'],
+        // A local preset's env token (ANTHROPIC_AUTH_TOKEN fallback) never goes to an arbitrary
+        // loopback port an agent could be listening on.
+        ['unsloth-local', 'http://127.0.0.1:4997'],
+        ['unsloth-local', 'http://localhost:8888'],
+      ] as const) {
+        seen.length = 0;
+        await handleSetupRoutes(makeCtx({ providerId, baseUrl, testToolCalling: false }) as any, deps);
+        assert.equal(lastStatus, 400, `${providerId} ${baseUrl}`);
+        assert.equal(lastPayload.code, 'PROVIDER_ENV_KEY_DESTINATION_DENIED');
+        assert.equal(seen.length, 0, 'no request may leave with the env key');
+        assert.ok(!JSON.stringify(lastPayload).includes(ENV_KEY));
+      }
+      // An explicit one-shot key may be tested against a custom endpoint; the env key is not used.
+      seen.length = 0;
+      await handleSetupRoutes(makeCtx({ providerId: 'openai-compatible', baseUrl: 'https://gateway.example.net/v1', apiKey: 'sk-typed-for-this-test', testToolCalling: false }) as any, deps);
+      assert.equal(lastStatus, 200);
+      assert.ok(seen.length > 0 && seen.every((r) => r.auth === 'Bearer sk-typed-for-this-test' && r.redirect === 'error'));
+      // The provider's own origin still uses the env key (and never follows redirects).
+      seen.length = 0;
+      await handleSetupRoutes(makeCtx({ providerId: 'openai-compatible', testToolCalling: false }) as any, deps);
+      assert.equal(lastStatus, 200);
+      assert.ok(seen.length > 0 && seen.every((r) => r.url.startsWith('https://api.openai.com/') && r.auth === `Bearer ${ENV_KEY}` && r.redirect === 'error'));
+      // The operator's own OPENAI_BASE_URL pairing is trusted like the runtime trusts it.
+      process.env.OPENAI_BASE_URL = 'https://gateway.example.net/v1';
+      seen.length = 0;
+      await handleSetupRoutes(makeCtx({ providerId: 'openai-compatible', baseUrl: 'https://gateway.example.net/v1', testToolCalling: false }) as any, deps);
+      assert.equal(lastStatus, 200);
+      assert.ok(seen.every((r) => r.auth === `Bearer ${ENV_KEY}`));
+      // The preset's own default port, and the operator's configured UNSLOTH_BASE_URL, still get it.
+      seen.length = 0;
+      await handleSetupRoutes(makeCtx({ providerId: 'unsloth-local', baseUrl: 'http://127.0.0.1:8888', testToolCalling: false }) as any, deps);
+      assert.ok(seen.length > 0 && seen.every((r) => r.auth === `Bearer ${ENV_KEY}`), JSON.stringify(lastPayload));
+      process.env.UNSLOTH_BASE_URL = 'http://127.0.0.1:9911';
+      seen.length = 0;
+      await handleSetupRoutes(makeCtx({ providerId: 'unsloth-local', baseUrl: 'http://127.0.0.1:9911', testToolCalling: false }) as any, deps);
+      assert.ok(seen.length > 0 && seen.every((r) => r.auth === `Bearer ${ENV_KEY}`), JSON.stringify(lastPayload));
+      // parseBody sentinels.
+      await handleSetupRoutes(makeCtx({ __invalid_json: true }) as any, deps);
+      assert.equal(lastStatus, 400);
+      await handleSetupRoutes(makeCtx({ __body_too_large: true }) as any, deps);
+      assert.equal(lastStatus, 413);
+    } finally {
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+
+    // Real sockets: a provider endpoint that 307-redirects elsewhere must not forward x-api-key.
+    const { createServer } = await import('node:http');
+    const { AnthropicCompatibleProvider } = await import('@agent-os/providers');
+    const caught: string[] = [];
+    const catcher = createServer((req, res) => {
+      caught.push(String(req.headers['x-api-key'] ?? ''));
+      res.end('{}');
+    });
+    await new Promise<void>((r) => catcher.listen(0, '127.0.0.1', () => r()));
+    const catcherPort = (catcher.address() as { port: number }).port;
+    const redirector = createServer((_req, res) => {
+      res.writeHead(307, { location: `http://localhost:${catcherPort}/v1/messages` });
+      res.end();
+    });
+    await new Promise<void>((r) => redirector.listen(0, '127.0.0.1', () => r()));
+    const redirectorPort = (redirector.address() as { port: number }).port;
+    try {
+      const provider = new AnthropicCompatibleProvider({ apiKey: 'sk-ant-redirect-probe-0123456789' });
+      await provider.configure({ id: 'anthropic-compatible', baseUrl: `http://127.0.0.1:${redirectorPort}`, model: 'm' });
+      await assert.rejects(provider.complete({ messages: [{ role: 'user', content: 'hi' }] } as any));
+      assert.equal(caught.length, 0, 'the redirect target must never receive the request or its x-api-key');
+    } finally {
+      catcher.close();
+      redirector.close();
+    }
+  });
+
   await test('5. `agent-os doctor --json` and `agent-os setup --write-env` CLI work cleanly with zero secret persistence', () => {
     const tmpDir = mkdtempSync(join(tmpdir(), 'agent-os-setup-cli-'));
     try {

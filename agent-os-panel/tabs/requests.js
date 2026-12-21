@@ -112,9 +112,9 @@ function renderRequests() {
           </div>
           <div style="display:flex;gap:6px;flex-shrink:0;">
             ${item.source === 'sandbox'
-              ? `<button class="btn btn-secondary btn-sm" onclick="document.getElementById('btn-open-sandbox-diff')?.click()">Inspect Diff</button>`
+              ? `<button class="btn btn-secondary btn-sm" data-ui-action="click-target" data-ui-target="btn-open-sandbox-diff">Inspect Diff</button>`
               : item.source === 'finops'
-                ? `<button class="btn btn-secondary btn-sm" onclick="document.getElementById('btn-open-ops-cockpit')?.click()">Open FinOps</button>`
+                ? `<button class="btn btn-secondary btn-sm" data-ui-action="click-target" data-ui-target="btn-open-ops-cockpit">Open FinOps</button>`
                 : `
                   <button class="btn btn-success btn-sm" data-unified-decide="approved" data-source="${escapeHtml(item.source)}" data-source-id="${escapeHtml(item.sourceId)}" data-action-label="${escapeHtml(item.actionLabel || '')}" data-terms-digest="${escapeHtml(item.metadata?.terms_digest || '')}">Approve</button>
                   <button class="btn btn-danger btn-sm" data-unified-decide="rejected" data-source="${escapeHtml(item.source)}" data-source-id="${escapeHtml(item.sourceId)}" data-action-label="${escapeHtml(item.actionLabel || '')}" data-terms-digest="${escapeHtml(item.metadata?.terms_digest || '')}">Reject</button>
@@ -149,12 +149,12 @@ function renderRequests() {
           ${r.context && !r.terms && !(typeof r.context === 'object' && r.context.terms) ? `<div style="font-size:11px;color:var(--text-muted);margin-top:4px;font-family:var(--mono);">${escapeHtml((typeof r.context === 'object' ? Object.entries(r.context).filter(([k]) => k !== 'lobby_id').map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v) : v}`).join(' · ') : String(r.context)))}</div>` : ''}
           ${r.decision_notes ? `<div style="font-size:11px;color:var(--color-cyan,#38bdf8);margin-top:6px;">🧭 ${escapeHtml(r.decision_notes)}</div>` : ''}
           <div style="margin-top:10px;">
-            <input type="text" id="request-notes-${r.request_id || r.id}" placeholder="Decision notes (optional)" style="width:100%;background:var(--bg-base);border:1px solid var(--border);color:var(--text-primary);padding:8px 10px;border-radius:4px;font-size:12px;margin-bottom:8px;" />
+            <input type="text" id="request-notes-${escapeHtml(r.request_id || r.id)}" placeholder="Decision notes (optional)" style="width:100%;background:var(--bg-base);border:1px solid var(--border);color:var(--text-primary);padding:8px 10px;border-radius:4px;font-size:12px;margin-bottom:8px;" />
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
-              <button class="btn btn-success btn-sm" data-action="decide" data-id="${r.request_id || r.id}" data-decision="approved" data-terms-digest="${escapeHtml(r.terms_digest || '')}">Approve</button>
-              <button class="btn btn-primary btn-sm" data-action="wallet-sign-decide" data-id="${r.request_id || r.id}" data-decision="approved" data-terms-digest="${escapeHtml(r.terms_digest || '')}" data-mandate-ref="${escapeHtml(r.mandate_ref || '')}">Sign &amp; Approve (Wallet)</button>
-              <button class="btn btn-danger btn-sm" data-action="decide" data-id="${r.request_id || r.id}" data-decision="rejected" data-terms-digest="${escapeHtml(r.terms_digest || '')}">Reject</button>
-              <button class="btn btn-secondary btn-sm" data-action="decide" data-id="${r.request_id || r.id}" data-decision="deferred" data-terms-digest="${escapeHtml(r.terms_digest || '')}">Defer</button>
+              <button class="btn btn-success btn-sm" data-action="decide" data-id="${escapeHtml(r.request_id || r.id)}" data-decision="approved" data-terms-digest="${escapeHtml(r.terms_digest || '')}">Approve</button>
+              <button class="btn btn-primary btn-sm" data-action="wallet-sign-decide" data-id="${escapeHtml(r.request_id || r.id)}" data-decision="approved" data-terms-digest="${escapeHtml(r.terms_digest || '')}" data-mandate-ref="${escapeHtml(r.mandate_ref || '')}">Sign &amp; Approve (Wallet)</button>
+              <button class="btn btn-danger btn-sm" data-action="decide" data-id="${escapeHtml(r.request_id || r.id)}" data-decision="rejected" data-terms-digest="${escapeHtml(r.terms_digest || '')}">Reject</button>
+              <button class="btn btn-secondary btn-sm" data-action="decide" data-id="${escapeHtml(r.request_id || r.id)}" data-decision="deferred" data-terms-digest="${escapeHtml(r.terms_digest || '')}">Defer</button>
             </div>
           </div>
         </div>
@@ -170,7 +170,7 @@ function renderRequests() {
               <strong style="font-size:13px;">${escapeHtml(r.title || 'Request')}</strong>
               <span style="font-size:11px;color:var(--text-muted);margin-left:8px;">from ${escapeHtml(r.agent_display_name || r.from || '?')}</span>
             </div>
-            <span class="badge ${r.status === 'approved' ? 'badge-success' : r.status === 'rejected' ? 'badge-danger' : 'badge-muted'}">${r.status}${r.decided_by && r.decided_by !== 'panel' ? ` · ${escapeHtml(r.decided_by)}` : ''}</span>
+            <span class="badge ${r.status === 'approved' ? 'badge-success' : r.status === 'rejected' ? 'badge-danger' : 'badge-muted'}">${escapeHtml(r.status)}${r.decided_by && r.decided_by !== 'panel' ? ` · ${escapeHtml(r.decided_by)}` : ''}</span>
           </div>
           ${r.decision_notes ? `<div style="font-size:11px;color:var(--text-muted);margin-top:2px;">Notes: ${escapeHtml(r.decision_notes)}</div>` : ''}
           ${r.terms_digest ? `<div style="font-size:10px;color:var(--text-muted);margin-top:4px;font-family:var(--mono);">${r.mandate_ref ? `mandate:${escapeHtml(r.mandate_ref)} · ` : ''}terms sha256:${escapeHtml(r.terms_digest.slice(0, 12))}…</div>` : ''}

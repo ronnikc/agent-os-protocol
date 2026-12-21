@@ -131,7 +131,7 @@ async function main(): Promise<void> {
     assert.equal(executed, false, 'Forbidden governance ablation must NEVER run fixture cases');
   });
 
-  await check('4. CLI `agent-os eval ablate <fixture> --toggle disablePerStepLlmReviewer --json` succeeds', () => {
+  await check('4. CLI `agent-os eval ablate <fixture> --toggle disablePerStepLlmReviewer --mock --json` labels mock and blocks routing', () => {
     const tempDir = mkdtempSync(join(tmpdir(), 'agent-os-ablate-cli-'));
     try {
       const exported = exportEvalReplayFixture({
@@ -169,13 +169,16 @@ async function main(): Promise<void> {
           fixtureFile,
           '--toggle',
           'disablePerStepLlmReviewer',
+          '--mock',
           '--json',
         ],
         { encoding: 'utf8', cwd: REPO_ROOT },
       );
-      const parsed = JSON.parse(out) as { ok: boolean; schema: string; tokenCostDeltaPct: number };
+      const parsed = JSON.parse(out) as { ok: boolean; schema: string; executionMode: string; qualifiesForRouting: boolean; tokenCostDeltaPct: number };
       assert.equal(parsed.ok, true);
       assert.equal(parsed.schema, HARNESS_ABLATION_REPORT_SCHEMA);
+      assert.equal(parsed.executionMode, 'mock');
+      assert.equal(parsed.qualifiesForRouting, false);
       assert.ok(parsed.tokenCostDeltaPct < 0);
     } finally {
       rmSync(tempDir, { recursive: true, force: true });

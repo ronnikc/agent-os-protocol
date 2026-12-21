@@ -26,6 +26,7 @@ import {
   UnifiedDecisionReceiptStore,
   startLobbyServer,
 } from '@agent-os/lobby-server';
+import { issueSessionToken } from '../../packages/lobby-server/src/auth/identityProof.js';
 import { handleComplianceRoutes } from './panel-routes/compliance-routes.js';
 import { handleEscrowRoutes } from './panel-routes/escrow-routes.js';
 import type { PanelRouteContext } from './panel-routes/types.js';
@@ -220,10 +221,26 @@ async function run(): Promise<void> {
     const server = await startLobbyServer({ port: 0, store, autoDefaultLobby: false });
     const origin = `http://127.0.0.1:${server.port}`;
     try {
-      const pairRes = await fetch(`${origin}/api/v1/agent-lobby/lobby-17a/companion/pair`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ memberDid: 'did:ccd:phone-17a', memberRole: 'approver', lobbyOrigin: origin }),
+      const owner = 'did:ccd:manager-17a';
+      await store.createLobby({ lobby_id: 'lobby-17a', org_id: 'org-test', name: 'Test', status: 'active',
+        connected_agent_ids: [], message_seq: 0, created_at: nowIso, updated_at: nowIso, created_by: owner });
+      const endpoint = origin + '/api/v1/agent-lobby/lobby-17a/companion/';
+      const managerHeaders = { 'Content-Type': 'application/json', Authorization: 'Bearer ' + issueSessionToken(owner, 'lobby-17a') };
+      assert.equal((await fetch(endpoint + 'pair', { method: 'POST' })).status, 401);
+      const termsDigest = computeRequestTermsDigest({ title: 'Co-sign release', category: 'general', terms: { v: '2.5.0' } });
+      await store.createLobbyRequest({ request_id: 'req_17a', agent_id: 'release-agent', agent_display_name: 'Test',
+        title: 'Co-sign release', description: 'Fixture', status: 'pending', category: 'general', terms_digest: termsDigest,
+        terms: { v: '2.5.0' }, context: { lobby_id: 'lobby-17a' }, created_at: nowIso, updated_at: nowIso });
+      const request = await store.getLobbyRequest('lobby-17a', 'req_17a');
+      assert.ok(request);
+      await store.createLobbyRequest({ ...request, request_id: 'other_17a' });
+      const noSelection = await fetch(endpoint + 'pair', { method: 'POST', headers: managerHeaders,
+        body: JSON.stringify({ memberDid: 'did:ccd:phone-17a' }) });
+      assert.equal(noSelection.status, 409);
+      const pairingBody = JSON.stringify({ memberDid: 'did:ccd:phone-17a', memberRole: 'approver', lobbyOrigin: origin, requestId: 'req_17a' });
+      const pairRes = await fetch(endpoint + 'pair', {
+        method: 'POST', headers: managerHeaders,
+        body: pairingBody,
       });
       assert.equal(pairRes.status, 201);
       const pairData = (await pairRes.json()) as { pairing: { token: string; qrUrl: string } };
@@ -249,8 +266,9 @@ async function run(): Promise<void> {
         headers: { 'X-Companion-Session': claimData.session.sessionToken },
       });
       assert.equal(appRes.status, 200);
+      const visible = await appRes.json() as { approvals: Array<{ id: string }> };
+      assert.deepEqual(visible.approvals.map(item => item.id), ['req_17a']);
 
-      const termsDigest = computeRequestTermsDigest({ title: 'Co-sign release', category: 'general', terms: { v: '2.5.0' } });
       const phoneReceipt = signDecisionReceiptEs256(
         buildDecisionReceiptPayload({
           request_id: 'req_17a',
@@ -282,6 +300,42 @@ async function run(): Promise<void> {
       const okData = (await okCosign.json()) as { ok: boolean; signerDid: string };
       assert.equal(okData.ok, true);
       assert.equal(okData.signerDid, 'did:ccd:phone-17a');
+      const list = await fetch(endpoint + 'sessions', { headers: managerHeaders });
+      const sessions = (await list.json() as { sessions: {sessionId: string}[] }).sessions;
+      assert.equal(sessions.length, 1);
+      assert.ok(!JSON.stringify(sessions).includes(claimData.session.sessionToken));
+      const revoke = await fetch(endpoint + 'revoke', {method: 'POST', headers: managerHeaders,
+        body: JSON.stringify({ sessionId: sessions[0]!.sessionId })});
+      assert.equal(revoke.status, 200);
+      const oldHeaders = { 'X-Companion-Session': claimData.session.sessionToken };
+      assert.equal((await fetch(endpoint + 'approvals', { headers: oldHeaders })).status, 401);
+      assert.equal((await fetch(endpoint + 'cosign', { method: 'POST', headers: oldHeaders, body: '{}' })).status, 401);
+      // Reopen the durable store and pair the same approver afresh. The old session
+      // is gone, but the completed co-sign must still be recorded.
+      store.flushPendingWrites();
+      const savedState = readFileSync(join(workDir, 'lobby-17a.json'), 'utf8');
+      assert.ok(!savedState.includes(claimData.session.sessionToken));
+      assert.ok(!savedState.includes(pairData.pairing.token));
+      const restored = new InMemoryLobbyStore(join(workDir, 'lobby-17a.json'));
+      const next = await startLobbyServer({ port: 0, store: restored, autoDefaultLobby: false });
+      try {
+        const url = 'http://127.0.0.1:' + next.port + '/api/v1/agent-lobby/lobby-17a/companion/';
+        assert.equal((await fetch(url + 'approvals', { headers: oldHeaders })).status, 401);
+        const paired = await fetch(url + 'pair', { method: 'POST', headers: managerHeaders, body: pairingBody });
+        assert.equal(paired.status, 201);
+        const { pairing } = await paired.json() as { pairing: { token: string } };
+        const claimed = await fetch(url + 'claim', { method: 'POST', body: JSON.stringify({ token: pairing.token }) });
+        assert.equal(claimed.status, 200);
+        const { session } = await claimed.json() as { session: { sessionToken: string } };
+        const again = await fetch(url + 'cosign', {
+          method: 'POST', headers: { 'X-Companion-Session': session.sessionToken },
+          body: JSON.stringify({ requestId: 'req_17a', expectedTermsDigest: termsDigest, decisionReceipt: phoneReceipt }),
+        });
+        assert.equal(again.status, 409);
+        assert.equal((await again.json() as { code: string }).code, 'COMPANION_DECISION_ALREADY_COMPLETED');
+      } finally {
+        await next.close();
+      }
     } finally {
       await server.close();
     }

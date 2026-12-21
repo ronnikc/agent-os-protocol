@@ -13,12 +13,12 @@
  */
 
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import {
   readFileSync, readdirSync, existsSync, writeFileSync, mkdirSync,
   appendFileSync, statSync, watch,
 } from 'node:fs';
-import { join, resolve, extname } from 'node:path';
+import { join, resolve, extname, isAbsolute } from 'node:path';
 import { spawn, execFile, type ChildProcess } from 'node:child_process';
 import { promisify } from 'node:util';
 import { hostname, platform } from 'node:os';
@@ -42,10 +42,55 @@ import {
   PanelLiveEventBus,
 } from './panel-routes/events-routes.js';
 import { handleWalletVaultRoutes } from './panel-routes/wallet-vault-routes.js';
-import { BackgroundAgentRunner, CompanionPairingManager } from '@agent-os/lobby-server';
+import { handleWorkbenchRoutes } from './panel-routes/workbench-routes.js';
+import { handleForgeRoutes } from './panel-routes/forge-routes.js';
+import { handleIsolationRoutes } from './panel-routes/isolation-routes.js';
+import { OPERATOR_PAIR_PATH, OperatorAuthority, handleOperatorRoutes, refuseWithoutOperator } from './panel-routes/operator-auth.js';
+import {
+  createDefaultFeastRuntime,
+  createTrialFrontierPlanner,
+  createFeastFrontierTaskExecutor,
+  feastFrontierAgentsFor,
+  feastRedact,
+  feastStateFilePath,
+  handleFeastRoutes,
+  isFeastWorkspaceManaged,
+  recordFeastFrontierArtifact,
+} from './panel-routes/feast-routes.js';
+import { createVerifiedProductionRescueEvidenceSource, JobTrialsService, normalizeTrialWorkspaceKey } from './job-trials-service.js';
+import { JobTrialDelegationManager } from './job-trials-delegation.js';
+import { handleJobTrialsRoutes } from './panel-routes/job-trials-routes.js';
+import { handleLocalJobServicesRoutes } from './panel-routes/job-services-routes.js';
+import { handleLocalLaborMarketRoutes } from './panel-routes/labor-market-routes.js';
+import { AgentLaborMarketCoordinator } from '@agent-os-protocol/concordium-commerce';
+import { ModelProvenanceStore } from '@agent-os/forge';
+import { createLocalWatercoolerRuntime, handleWatercoolerRoutes } from './panel-routes/watercooler-routes.js';
+import {
+  buildWatercoolerTurnContext,
+  createBusWatercoolerTurnSource,
+  deriveWatercoolerAgentToken,
+  verifyWatercoolerAgentToken,
+  watercoolerTurnBudgetFromEnv,
+} from '../../packages/relay/src/watercooler-turn-context.js';
+import { CredentialIsolatingProxy, createNocaBackendFromEnv, createOsTerminalSandbox } from '@agent-os/local-sandbox';
+import {
+  UnifiedTargetControllerManager,
+  createCdpBrowserDriverFromEnv,
+  createComputerDriverFromEnv,
+  createDockerBackendFromEnv,
+  createLocalTerminalExecutor,
+  normalizeProxyScope,
+  type TargetBackendDriver,
+  type TerminalExecutorFn,
+} from '@agent-os/browser-tools';
+import { ForgeService } from './forge-service.js';
+import { ForgeCaptureHooks, sandboxChangesToDiff } from './forge-capture-hooks.js';
+import { buildLoopDelegatePrompt, createLoopForgeCapture, evaluateLoopCriterion, runLoopDelegateTurn } from './forge-loop-capture.js';
+import { BackgroundAgentRunner, CompanionPairingManager, JobServicesRuntime, handleJobServicesRoutes } from '@agent-os/lobby-server';
 import { LocalConcordiumVault } from '@agent-os-protocol/local-wallet';
 import { renderDiaryContext } from '../../packages/relay/src/spawn-prompt-context.js';
 import { MultiplexedAgentHost } from '../../packages/relay/src/agent-host.js';
+import { deriveAgentCapabilityClaims } from '../../packages/relay/src/agent-lobby/capability-claims.js';
 import {
   createTaskWorktree,
   getTaskWorktreeDiff,
@@ -53,6 +98,9 @@ import {
   mergeTaskWorktree,
   removeTaskWorktree,
 } from '../../packages/relay/src/worktree-manager.js';
+import { WorkbenchPublicationCoordinator, parseTrustedSignerKeys } from '../../packages/relay/src/workbench-publisher.js';
+import { createGitHubPrProvider, resolveGitHubApiBaseUrl } from '../../packages/relay/src/workbench-github-pr-provider.js';
+import { ScopedPtyManager } from '../../packages/relay/src/scoped-pty-manager.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -65,7 +113,7 @@ function spawnTsx(args: string[], opts: import('node:child_process').SpawnOption
 
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
-import { runtimeRegistry } from '@agent-os/adapters';
+import { resolveAgentOsMcpServer, resolveLocalApiProviderFromEnv, runtimeRegistry } from '@agent-os/adapters';
 import {
   providerRegistry,
   loadProviderConfigsFromEnv,
@@ -76,15 +124,19 @@ import {
 } from '@agent-os/providers';
 import {
   loadEnv,
+  CompanionThreadGrantStore,
   DEFAULT_ROOM_ID,
   DESKTOP_SESSION_COOKIE,
   DesktopSecretVault,
+  ExecutionGovernancePipeline,
+  ExecutionPolicyStore,
   JOG_CI_REFERRAL_URL,
   JOG_RUNNER_TIERS,
   LocalMcpRegistry,
   MAX_PANEL_BODY_BYTES,
   MAX_PANEL_UPLOAD_BYTES,
   MAX_WS_PAYLOAD_BYTES,
+  ThreadWorkbenchManager,
   WalletHandoffManager,
   WorkspaceFinOpsGuard,
   WorkspaceRegistry,
@@ -105,16 +157,21 @@ import {
   isBlockedWorkspacePath,
   isValidJogRunnerTier,
   redactSensitiveText,
+  resolvePanelAssetTarget,
+  buildPanelContentSecurityPolicy,
   resolveRuntimePaths,
   resolveWorkspaceSafePath,
   scanAndSanitizeUntrustedInput,
   searchWorkspaceFiles,
   validateLobbyMessageContent,
+  isLobbyMessageType,
+  LOBBY_MESSAGE_TYPES,
   verifyDesktopSessionRequest,
   computeRequestTermsDigest,
   extractRequestMandateRef,
   extractRequestTerms,
   type AgentToLobbyMessage,
+  type LobbyMessage,
   type DecisionOutcome,
   type DecisionReceipt,
   type JogRunnerTier,
@@ -127,6 +184,7 @@ import {
 } from '@agent-os-protocol/protocol-core';
 import {
   AutomationRuleEngine,
+  FeastDagDispatcher,
   InMemoryLobbyStore,
   LobbyCoordinator,
   SmartDispatcher,
@@ -146,6 +204,9 @@ import {
   type Connection,
   type Outbound,
   type RequestDecisionHook,
+  WatercoolerFileStore,
+  WatercoolerSigner,
+  parseWatercoolerTrustedKeyIds,
 } from '@agent-os/lobby-server';
 import { LobbyClient } from '@agent-os-protocol/lobby-client';
 import { validateAgentCard, hashAgentCard, prepareRegistration } from '@agent-os/identity-concordium';
@@ -307,6 +368,306 @@ const PANEL_ID = `${hostname()}-${PORT}`; // Unique identifier for this panel in
 const AGENTS_DIR = RUNTIME_PATHS.bundledAgentsDir;
 const CUSTOM_AGENTS_DIR = RUNTIME_PATHS.customAgentsDir;
 const PANEL_DIR = RUNTIME_PATHS.panelDir;
+const WORKBENCH_UI_DIR = RUNTIME_PATHS.workbenchUiDir;
+// Threads persist (atomic JSON, 0600) so a Panel restart keeps them and their publication bindings.
+const workbenchManager = new ThreadWorkbenchManager({ stateFile: join(USER_DATA_DIR, 'workbench', 'workbench-threads.json') });
+/**
+ * Trusted DecisionReceipt signers for Workbench PR publication. Read on each publish so a
+ * key file can be rotated without restarting. Empty => publication fails closed.
+ */
+function loadWorkbenchTrustedSignerKeys(): string[] {
+  const keys = [
+    ...parseTrustedSignerKeys(process.env.AGENT_OS_WORKBENCH_TRUSTED_SIGNERS),
+    ...parseTrustedSignerKeys(process.env.AGENT_OS_APPROVER_PUBKEY_PEM),
+  ];
+  const file = process.env.AGENT_OS_WORKBENCH_TRUSTED_SIGNERS_FILE?.trim();
+  if (file) {
+    try {
+      keys.push(...parseTrustedSignerKeys(readFileSync(file, 'utf8')));
+    } catch (err) {
+      console.warn(`[workbench] Could not read AGENT_OS_WORKBENCH_TRUSTED_SIGNERS_FILE: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  return Array.from(new Set(keys));
+}
+const workbenchPublisher = new WorkbenchPublicationCoordinator(join(USER_DATA_DIR, 'workbench'), {
+  getTrustedSignerKeys: loadWorkbenchTrustedSignerKeys,
+  prProvider: createGitHubPrProvider({ apiBaseUrl: resolveGitHubApiBaseUrl(process.env.AGENT_OS_GITHUB_API_URL) }),
+  onOperationCheckpoint: (op) => workbenchManager.bindPublicationOperation(op.threadId, op.operationId),
+});
+/** Forge uv training worker: the copy bundled with the desktop sidecar, else the package source. */
+function resolveForgeWorkerScriptPath(): string | undefined {
+  const bundled = join(APP_RESOURCES_DIR, 'dist', 'sidecar', 'forge-worker', 'forge_worker.py');
+  if (DESKTOP_MODE && existsSync(bundled)) return bundled;
+  const source = join(APP_RESOURCES_DIR, 'packages', 'forge', 'worker', 'forge_worker.py');
+  return existsSync(source) ? source : undefined;
+}
+const forgeWorkerScriptPath = resolveForgeWorkerScriptPath();
+// Sprint 37.2.0 — Local LLM Forge (datasets, capture, training, qualification, SelfForge promotion)
+const forgeService = new ForgeService({
+  stateDir: join(USER_DATA_DIR, 'forge'),
+  getTrustedSignerKeys: loadWorkbenchTrustedSignerKeys,
+  onEvent: (type, payload) => panelEventBus.publish('forge_updated', { event: type, ...payload }),
+  ...(process.env.AGENT_OS_LLAMA_CPP_DIR?.trim() ? { llamaCppDir: process.env.AGENT_OS_LLAMA_CPP_DIR.trim() } : {}),
+  supervisorOptions: forgeWorkerScriptPath ? { runnerOptions: { workerScriptPath: forgeWorkerScriptPath } } : {},
+});
+// Reap managed model servers a previous Panel left running (SIGKILL / crash): only processes whose
+// recorded start time and executable still match are killed, and only when their owner is gone.
+void forgeService.reapOrphanedModelServers().then((report) => {
+  if (!report) return;
+  for (const r of report.reaped) console.log(`[forge] reaped orphaned model server ${r.serverId} (pid ${r.pid}, port ${r.port})`);
+  for (const r of report.skipped) console.log(`[forge] dropped stale model server ledger entry ${r.serverId} (pid ${r.pid}): ${r.reason}`);
+});
+// Sprint 37.3.0 — Zero-Credential Isolation Proxy & Unified 3-Controller Target Plane
+// The proxy listens on loopback TCP (ephemeral port) and, on POSIX, also on a 0600 unix socket
+// under the user-data dir (skipped when the path would exceed the platform's sun_path limit).
+const ISOLATION_STATE_DIR = join(USER_DATA_DIR, 'isolation');
+const isolationProxySocketPath = process.platform !== 'win32' ? join(ISOLATION_STATE_DIR, 'proxy.sock') : '';
+// Strictly in-memory per-Panel-boot human-presence factor for human-only controller mutations
+// (start / confirm / handback / allowlist widening / audit delete). The pairing code goes ONLY to this
+// process's stdout (or, in desktop mode, the private Tauri sidecar pipe); the operator session secret
+// only into the JSON body of the one POST that consumes a valid code (the page keeps it in origin-scoped
+// localStorage and sends it as the X-Agent-OS-Operator-Session header; there is no cookie, because
+// cookies leak to every other 127.0.0.1 port). Neither is ever served in HTML/JS or a GET body, written
+// to disk or the Panel log, placed in process.env or passed to any child env.
+const operatorAuthority = new OperatorAuthority();
+
+function printOperatorPairingLink(port: number, reissue = false): void {
+  let issued: { code: string; expiresAt: string };
+  if (reissue) {
+    // Terminal-only, rate-limited re-issue. Supersedes only the previous UNUSED code; browsers that
+    // already paired keep their session secret.
+    const r = operatorAuthority.reissuePairingCode();
+    if (!r.ok) {
+      console.log(`Operator pairing: re-issue ignored (rate limited; try again in ${Math.ceil(r.retryAfterMs / 1000)}s). The previous link stays valid.`);
+      return;
+    }
+    issued = r;
+  } else {
+    issued = operatorAuthority.issuePairingCode();
+  }
+  const { code, expiresAt } = issued;
+  console.log(
+    `Operator pairing (single use, expires ${expiresAt}; open in the browser you will supervise agents from):\n`
+    + `  http://127.0.0.1:${port}${OPERATOR_PAIR_PATH}#code=${code}\n`
+    + `  Anyone who can read this terminal can pair. Print a new link: restart the Panel${process.platform === 'win32' ? '' : ` or run \`kill -USR2 ${process.pid}\` (at most once per 30 s)`}; already-paired browsers stay paired.`,
+  );
+}
+
+function appendSetCookie(headers: Record<string, string | string[]>, cookie: string): void {
+  const existing = headers['Set-Cookie'];
+  if (!existing) headers['Set-Cookie'] = cookie;
+  else if (Array.isArray(existing)) existing.push(cookie);
+  else headers['Set-Cookie'] = [existing, cookie];
+}
+
+const isolationProxy = new CredentialIsolatingProxy(
+  isolationProxySocketPath && Buffer.byteLength(isolationProxySocketPath) <= 100 ? { socketPath: isolationProxySocketPath } : {},
+);
+const isolationProxyReady: Promise<void> = (async () => {
+  try {
+    if (isolationProxySocketPath) mkdirSync(ISOLATION_STATE_DIR, { recursive: true, mode: 0o700 });
+    await isolationProxy.start();
+  } catch (err) {
+    // The unix socket could not be bound: keep the loopback TCP listener (start() is idempotent for it).
+    console.warn(`Isolation proxy: unix socket unavailable (${err instanceof Error ? err.message : String(err)}); loopback TCP only.`);
+    try {
+      await isolationProxy.start();
+    } catch (err2) {
+      console.error(`Isolation proxy failed to start: ${err2 instanceof Error ? err2.message : String(err2)} — terminal controller spawns are refused (503).`);
+    }
+  }
+})();
+// Every terminal-controller spawn: zero-credential allowlist env, leak check before spawn,
+// per-action proxy token (revoked on exit, redacted from output/audit), verification recorded.
+// Optional CDP, Docker, and OS accessibility drivers are wired strictly when their explicit
+// opt-in env vars are configured; when unset, `computer` and non-host backends refuse with 501
+// and browser actions remain `recorded_only` (zero host fallback).
+const optInBrowserDriver = createCdpBrowserDriverFromEnv(process.env);
+const optInComputerDriver = createComputerDriverFromEnv(process.env);
+const dockerCli = process.env.AGENT_OS_CONTROLLER_DOCKER_CLI?.trim();
+const optInDockerBackend = createDockerBackendFromEnv(process.env, {
+  ...(dockerCli && isAbsolute(dockerCli) ? { dockerCommand: [dockerCli] } : {}),
+  onConfigError: (msg) => console.error(`Docker controller backend refused (sessions get 501): ${msg}`),
+});
+const optInNocaBackend = createNocaBackendFromEnv(process.env, {
+  onConfigError: (msg) => console.error(`NOCA controller backend refused (sessions get 501): ${msg}`),
+});
+const controllerBackends: Partial<Record<'docker' | 'noca-openshell', TargetBackendDriver>> = {
+  ...(optInDockerBackend ? { docker: optInDockerBackend } : {}),
+  ...(optInNocaBackend ? { 'noca-openshell': optInNocaBackend } : {}),
+};
+// Local terminal commands run ONLY inside the OS sandbox (bwrap / Seatbelt). Windows has no
+// confinement (argv guard only) and is treated as unavailable. Without one, terminal sessions get 501 SANDBOX_UNAVAILABLE
+// unless the operator explicitly opts into unsandboxed host execution.
+const terminalSandbox = createOsTerminalSandbox();
+// `1`: if no OS sandbox is available, run unsandboxed instead of refusing. `force`: always run
+// unsandboxed (debugging / contract tests). Either way the status reports `unsandboxed-host`.
+const unsandboxedTerminalOptIn = process.env.AGENT_OS_CONTROLLER_ALLOW_UNSANDBOXED_TERMINAL?.trim().toLowerCase() ?? '';
+const allowUnsandboxedTerminal = unsandboxedTerminalOptIn === '1' || unsandboxedTerminalOptIn === 'force';
+let localTerminalExecutor: TerminalExecutorFn | undefined;
+if (terminalSandbox.status.available && unsandboxedTerminalOptIn !== 'force') {
+  localTerminalExecutor = createLocalTerminalExecutor({ sandbox: terminalSandbox });
+} else if (allowUnsandboxedTerminal) {
+  localTerminalExecutor = createLocalTerminalExecutor();
+  console.warn(`Terminal controller: UNSANDBOXED host execution enabled by AGENT_OS_CONTROLLER_ALLOW_UNSANDBOXED_TERMINAL=${unsandboxedTerminalOptIn} (OS sandbox: ${terminalSandbox.status.detail})`);
+} else {
+  console.warn(`Terminal controller: ${terminalSandbox.status.detail} Local terminal sessions are refused (501 SANDBOX_UNAVAILABLE).`);
+}
+/** Operator proxy-scope allowlist; one invalid entry disables them all (fail closed, default []). */
+function controllerProxyScopesFromEnv(): { scopes: string[]; allowPrivate: boolean } {
+  const allowPrivate = process.env.AGENT_OS_CONTROLLER_PROXY_SCOPES_ALLOW_PRIVATE?.trim() === '1';
+  const raw = process.env.AGENT_OS_CONTROLLER_PROXY_SCOPES?.trim();
+  if (!raw) return { scopes: [], allowPrivate };
+  const scopes: string[] = [];
+  for (const entry of raw.split(',').map((e) => e.trim()).filter(Boolean)) {
+    try {
+      scopes.push(normalizeProxyScope(entry, { allowPrivate }));
+    } catch (err) {
+      console.error(`AGENT_OS_CONTROLLER_PROXY_SCOPES refused (${err instanceof Error ? err.message : String(err)}); no proxy scopes are enabled.`);
+      return { scopes: [], allowPrivate };
+    }
+  }
+  return { scopes, allowPrivate };
+}
+const controllerProxyScopes = controllerProxyScopesFromEnv();
+const targetControllerManager = new UnifiedTargetControllerManager({
+  stateDir: ISOLATION_STATE_DIR,
+  getTrustedSignerKeys: loadWorkbenchTrustedSignerKeys,
+  credentialBroker: isolationProxy,
+  proxyScopes: controllerProxyScopes.scopes,
+  allowPrivateProxyScopes: controllerProxyScopes.allowPrivate,
+  getWorkspaceRoot: () => activeWorkspaceDir,
+  ...(localTerminalExecutor
+    ? { terminalExecutor: localTerminalExecutor }
+    : { terminalSandboxStatus: terminalSandbox.status }),
+  ...(optInBrowserDriver ? { browserDriver: optInBrowserDriver } : {}),
+  ...(optInComputerDriver ? { computerDriver: optInComputerDriver } : {}),
+  backends: controllerBackends,
+  ...(process.env.AGENT_OS_CONTROLLER_TERMINAL_ALLOWLIST?.trim()
+    ? {
+        terminalAllowlist: process.env.AGENT_OS_CONTROLLER_TERMINAL_ALLOWLIST.split(',')
+          .map((b) => b.trim())
+          .filter(Boolean),
+      }
+    : {}),
+});
+// Sprint 37.4.0 — distillation reuses the Forge capture toggle + background-capture grants (R-43).
+// Explicit routing policies, day spend and provider-terms attestations persist (atomic, 0600) under
+// the Forge state dir and are re-validated on boot.
+const jobTrialsServiceRef: { current?: JobTrialsService } = {};
+const feastRuntime = createDefaultFeastRuntime(activeWorkspaceDir, {
+  permissionStore: forgeService.permissionStore,
+  captureQueue: forgeService.captureQueue,
+  stateFile: feastStateFilePath(join(USER_DATA_DIR, 'forge')),
+  // Pairs + lineage ledger live in user-data under a Panel-held HMAC key, never in the workspace.
+  distillationStateDir: join(forgeService.stateDir, 'distillation'),
+  // Strictly scoped: never admits Job Trial benchmark inputs, answer keys, or holdouts.
+  verificationEvidence: createVerifiedProductionRescueEvidenceSource({
+    getRecord: () => null,
+    isBlockedJobTrialDigest: (digest) => jobTrialsServiceRef.current?.isTrialOrBenchmarkDigest(digest) ?? false,
+  }),
+});
+const jobTrialsService = new JobTrialsService({
+  stateFile: join(USER_DATA_DIR, 'job-trials', 'runs.json'),
+  planFrontier: createTrialFrontierPlanner(feastRuntime),
+  resolveAgent: (workspace, id) => forgeService.resolveAgentRunner(workspace, id),
+});
+jobTrialsServiceRef.current = jobTrialsService;
+const jobServicesRuntime = new JobServicesRuntime({
+  dbPath: join(USER_DATA_DIR, 'job-services', 'services.sqlite'),
+  executor: {
+    async execute({ service, revision, input, signal }) {
+      if (normalizeTrialWorkspaceKey(activeWorkspaceDir) !== service.workspaceKey) throw new Error('Inactive workspace');
+      return jobTrialsService.executeSharedJob(activeWorkspaceDir, revision, input, service.payerPolicy.spendCapPerCallUsd, signal);
+    },
+  },
+});
+const laborMarketCoordinator = new AgentLaborMarketCoordinator({
+  dbPath: join(USER_DATA_DIR, 'labor-market', 'labor-market.sqlite'),
+});
+const modelProvenanceStore = new ModelProvenanceStore(
+  join(USER_DATA_DIR, 'labor-market', 'provenance-cards.json'),
+);
+const jobTrialGovernancePipeline = new ExecutionGovernancePipeline({
+  organizationId: 'local-workspace',
+  lobbyId: `local-${PANEL_ID}`,
+  agentId: 'job-trial-delegation-runner',
+  workspaceName: activeWorkspaceDir,
+});
+const jobTrialDelegations = new JobTrialDelegationManager({
+  dbPath: join(USER_DATA_DIR, 'job-trials', 'delegations.sqlite'),
+  jobTrials: jobTrialsService,
+  governancePipeline: jobTrialGovernancePipeline,
+  getBgRunner: () => {
+    if (!backgroundAgentRunner) {
+      const bgDbPath = join(process.env.AGENT_OS_DATA_DIR || join(REPO_ROOT, 'agent-os'), '.background-agents.sqlite');
+      backgroundAgentRunner = new BackgroundAgentRunner(bgDbPath);
+    }
+    return backgroundAgentRunner;
+  },
+});
+// Only the active local workspace consumes due draft reports. The durable UTC minute
+// key is shared across ticks and Panel restarts, including restarts within one minute.
+const runDueReports = () => {
+  void jobTrialDelegations.tick(activeWorkspaceDir).catch(() => console.warn('Unable to evaluate due Job Trial reports.'));
+};
+setInterval(runDueReports, 10_000).unref();
+forgeService.startBackgroundFlush(() => [activeWorkspaceDir]);
+const forgeCaptureHooks = new ForgeCaptureHooks((event) => forgeService.capture(event));
+/** Workbench PR published from a receipt-approved exact tree → Forge `verified_diff` capture (default OFF). */
+function captureWorkbenchPublish(payload: Record<string, unknown>): void {
+  try {
+    const threadId = typeof payload.threadId === 'string' ? payload.threadId : '';
+    const operationId = typeof payload.operationId === 'string' ? payload.operationId : '';
+    const thread = threadId ? workbenchManager.getThread(threadId) : undefined;
+    const op = thread && operationId ? workbenchPublisher.getOperation(threadId, operationId) : null;
+    if (!thread || !op?.commitSha) return;
+    forgeCaptureHooks.prPublished({
+      workspaceDir: thread.projectDir,
+      repoDir: thread.projectDir,
+      commitSha: op.commitSha,
+      operationId: op.operationId,
+      commitMessage: op.prTitle && op.prTitle !== op.commitMessage ? `${op.prTitle}\n\n${op.commitMessage}` : op.commitMessage,
+      isEnabled: () => forgeService.captureQueue.isEnabled(thread.projectDir),
+    });
+  } catch {
+    // capture is best-effort
+  }
+}
+const executionPolicyStore = new ExecutionPolicyStore();
+const LOCAL_EXECUTION_SURFACE = DESKTOP_MODE ? 'desktop' : 'local';
+// Companion grants stay valid only while the desktop-side execution grant behind them does.
+const companionThreadGrants = new CompanionThreadGrantStore({
+  localAuthorizer: (localGrantId, threadId, scope) => {
+    const grant = executionPolicyStore.getGrant(localGrantId);
+    if (!grant) return false;
+    return executionPolicyStore.evaluate({
+      grantId: localGrantId,
+      surface: LOCAL_EXECUTION_SURFACE,
+      workspaceDir: grant.workspaceDir,
+      threadId,
+      target: 'companion',
+      action: scope === 'view_redacted_stream' ? 'companion:view' : 'companion:steer',
+    }).allowed;
+  },
+});
+executionPolicyStore.onRevoke((grantId) => {
+  companionThreadGrants.revokeByLocalAuthorization(grantId);
+});
+const scopedPtyManager = new ScopedPtyManager(executionPolicyStore, {
+  idleReapMs: Number(process.env.AGENT_OS_PTY_IDLE_REAP_MS) > 0 ? Number(process.env.AGENT_OS_PTY_IDLE_REAP_MS) : undefined,
+});
+
+/**
+ * The stdio MCP server the gateway registers in Claude Code, Codex, Gemini, OpenCode and
+ * Cursor: the Agent OS Lobby MCP server (roster, rooms, tasks, request_approval,
+ * get_decision_receipt) pointed at this Panel's local lobby. Absolute paths, so it runs
+ * from any client working directory without a published npm package.
+ */
+function resolveMcpGatewayServer(): { command: string; args: string[] } {
+  return resolveAgentOsMcpServer({ appRoot: APP_RESOURCES_DIR, lobbyUrl: `http://127.0.0.1:${boundPort}` });
+}
 const SHARED_MEM_DIR = RUNTIME_PATHS.sharedMemDir;
 const OBS_FILE = RUNTIME_PATHS.observationsFile;
 const TASKS_FILE = RUNTIME_PATHS.tasksFile;
@@ -331,6 +692,10 @@ const MIME_TYPES: Record<string, string> = {
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+  '.woff': 'font/woff',
+  '.ttf': 'font/ttf',
+  '.wasm': 'application/wasm',
 };
 
 // Ensure directories
@@ -406,46 +771,25 @@ function checkPause(runId: string): Promise<void> {
 function startLoopRun(presetName: string, unattended: boolean): { ok: boolean; id?: string; error?: string } {
   const preset = LOOP_PRESETS[presetName];
   if (!preset) return { ok: false, error: `unknown preset "${presetName}"` };
+  if (preset.runner === 'red-blue-sweep') {
+    return { ok: false, error: `preset "${presetName}" runs its own authorized checks; start it with POST /api/loop/red-blue/start` };
+  }
   const spec = preset.build();
   const total = spec.exitCriteria.length;
   const id = `loop-${Date.now()}-${++loopRunSeq}`;
   const run: PanelLoopRun = { id, preset: presetName, goal: spec.goal, status: 'running', iterations: 0, passing: 0, total, attended: !unattended, killed: false, paused: false };
   loopRuns.set(id, run);
 
+  // Criteria are evaluated, the delegate runs, and capture is recorded in the workspace that was
+  // active when the loop started (a later workspace switch does not move a running loop).
+  const loopWorkspaceDir = activeWorkspaceDir;
+  const captureLoopTask = createLoopForgeCapture(forgeService, loopWorkspaceDir, id);
   const orchestrator = new LoopOrchestrator({
     evaluate: async (ctx): Promise<CriterionResult[]> => {
       await checkPause(id);
       if (run.killed) return [...ctx.results];
       const results: CriterionResult[] = [];
-      const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-      for (const c of spec.exitCriteria) {
-        let passed = false;
-        let detail: string | undefined;
-        try {
-          if (c.type === 'tests') {
-            await execFileAsync(npmBin, ['run', 'verify-all'], { cwd: REPO_ROOT, timeout: 10 * 60_000, maxBuffer: 4 * 1024 * 1024 });
-            passed = true;
-          } else if (c.type === 'gate' && c.skill) {
-            await execFileAsync(npmBin, ['run', c.skill], { cwd: REPO_ROOT, timeout: 10 * 60_000, maxBuffer: 4 * 1024 * 1024 });
-            passed = true;
-          } else if (c.type === 'assertion' && c.expr) {
-            const shell = process.platform === 'win32' ? 'cmd.exe' : '/bin/sh';
-            const shellArgs = process.platform === 'win32' ? ['/c', c.expr] : ['-c', c.expr];
-            await execFileAsync(shell, shellArgs, { cwd: REPO_ROOT, timeout: 5 * 60_000, maxBuffer: 2 * 1024 * 1024 });
-            passed = true;
-          } else if (c.type === 'review') {
-            passed = false; // Evaluated manually via human approval
-            detail = 'Awaiting human review approval';
-          }
-        } catch (err) {
-          passed = false;
-          const execErr = err as { stderr?: string; message?: string; code?: number | string };
-          detail = redactSensitiveText(
-            (execErr.stderr?.trim() || execErr.message || `exit ${execErr.code ?? 'error'}`).slice(0, 400),
-          ).text;
-        }
-        results.push({ criterion: c, passed, ...(detail ? { detail } : {}) });
-      }
+      for (const c of spec.exitCriteria) results.push(await evaluateLoopCriterion(c, loopWorkspaceDir));
       run.criteriaResults = results;
       run.budgetUsed = { ...ctx.budgetUsed };
       return results;
@@ -455,66 +799,42 @@ function startLoopRun(presetName: string, unattended: boolean): { ok: boolean; i
       if (run.killed) return {};
       const runtimeId = (process.env.AGENT_OS_RUNTIME as any) || 'claude-cli';
       const adapter = runtimeRegistry.get(runtimeId) || runtimeRegistry.get('claude-cli')!;
+      const prompt = buildLoopDelegatePrompt(spec.goal, gap);
+      let output = '';
       let summary = '';
       let tokensUsed = 0;
       let costUSD = 0;
       try {
-        const handle = await adapter.startAgent({
-          cwd: REPO_ROOT,
-          systemPrompt: `You are UI Assist in Loop Mode.
-Goal: ${spec.goal}
-
-Please resolve the following exit criteria gaps:
-${gap.map(g => `- Type: ${g.type}, Detail: ${JSON.stringify(g)}`).join('\n')}
-
-Fix the issues in the workspace files directly and exit once resolved.`,
+        const turn = await runLoopDelegateTurn(adapter, {
+          cwd: loopWorkspaceDir,
+          systemPrompt: prompt,
+          isKilled: () => run.killed,
+          beforeEvent: () => checkPause(id),
+          registerStop: (stop) => stopDelegates.set(id, stop),
         });
-
-        let stopping: Promise<void> | undefined;
-        const stop = () => stopping ??= adapter.stopAgent(handle).then(() => {}, () => {});
-        stopDelegates.set(id, stop);
-        try {
-          if (!run.killed) {
-            await adapter.sendInput(handle, { type: 'user', content: '' });
-            for await (const message of adapter.readOutput(handle)) {
-              await checkPause(id);
-              if (run.killed) break;
-              if (message.type === 'output' && message.content) {
-                summary += message.content;
-              }
-              if (message.type === 'status' && message.data && typeof message.data === 'object') {
-                const usage = (message.data as { usage?: { inputTokens?: number; outputTokens?: number; input_tokens?: number; output_tokens?: number; costUSD?: number } }).usage;
-                if (usage) {
-                  const inp = usage.inputTokens ?? usage.input_tokens ?? 0;
-                  const out = usage.outputTokens ?? usage.output_tokens ?? 0;
-                  if (Number.isFinite(inp) && inp > 0) tokensUsed += inp;
-                  if (Number.isFinite(out) && out > 0) tokensUsed += out;
-                  if (typeof usage.costUSD === 'number' && Number.isFinite(usage.costUSD) && usage.costUSD > 0) {
-                    costUSD += usage.costUSD;
-                  }
-                }
-              }
-            }
-          }
-        } finally {
-          await stop();
-          stopDelegates.delete(id);
-        }
+        output = turn.output;
+        summary = output;
+        tokensUsed = turn.tokensUsed;
+        costUSD = turn.costUSD;
       } catch (err: any) {
         summary = `Delegation failed: ${err.message || err}`;
+      } finally {
+        stopDelegates.delete(id);
       }
 
       const work: IterationWork = {
         ...(tokensUsed > 0 ? { tokensUsed } : {}),
         ...(costUSD > 0 ? { costUSD } : {}),
         summary: redactSensitiveText(summary.slice(0, 200) || `delegated to ${adapter.label}`).text,
-        requestedActions: ['commit'] as CheckpointAction[]
+        requestedActions: ['commit'] as CheckpointAction[],
+        prompt,
+        output,
       };
       run.budgetUsed = { ...ctx.budgetUsed };
       return work;
     },
     approveCheckpoint: async (_ctx, action): Promise<boolean> => {
-      const pending = checkpointApprovals.request(id, action, REPO_ROOT);
+      const pending = checkpointApprovals.request(id, action, loopWorkspaceDir);
       run.status = 'awaiting_checkpoint';
       run.pendingCheckpoint = action;
       run.checkpointId = pending.request.id;
@@ -530,6 +850,7 @@ Fix the issues in the workspace files directly and exit once resolved.`,
       return allowed;
     },
     isKilled: () => run.killed,
+    onVerifiedTask: captureLoopTask,
     emit: (e: LoopEvent) => {
       run.iterations = e.iteration;
       if (e.passing != null) { run.passing = e.passing; run.total = e.total ?? total; }
@@ -661,7 +982,11 @@ async function connectLobbyWs(): Promise<void> {
         }
         if (msg.type === 'lobby-message-received') {
           const lobbyMsg = msg.message || msg;
-          broadcastWs('lobby-message', { ...lobbyMsg, lobby_id: lobbyClient?.lobbyId ?? lobbyId });
+          broadcastWs('lobby-message', {
+            ...lobbyMsg,
+            message_type: isLobbyMessageType(lobbyMsg.message_type) ? lobbyMsg.message_type : 'chat',
+            lobby_id: lobbyClient?.lobbyId ?? lobbyId,
+          });
           if (lobbyMsg.content) {
             const fromName = lobbyMsg.from_display_name || stagingAgentNames.get(lobbyMsg.from_agent_id) || lobbyMsg.from_agent_id || '?';
             const toName = lobbyMsg.to_agent_id === 'all' ? '*' : (lobbyMsg.to_display_name || stagingAgentNames.get(lobbyMsg.to_agent_id) || lobbyMsg.to_agent_id || '*');
@@ -674,8 +999,8 @@ async function connectLobbyWs(): Promise<void> {
               to: toName,
               to_agent_id: lobbyMsg.to_agent_id,
               to_display_name: toName,
-              type: lobbyMsg.message_type || 'chat',
-              message_type: lobbyMsg.message_type || 'chat',
+              type: isLobbyMessageType(lobbyMsg.message_type) ? lobbyMsg.message_type : 'chat',
+              message_type: isLobbyMessageType(lobbyMsg.message_type) ? lobbyMsg.message_type : 'chat',
               content: lobbyMsg.content,
               source: 'lobby',
             };
@@ -761,7 +1086,18 @@ const localLobbyStoreHandle = createResilientLocalLobbyStore({
   preferJson: process.env.AGENT_OS_LOBBY_STORE?.trim().toLowerCase() === 'json',
 });
 const localLobbyStore = localLobbyStoreHandle.store;
-const localLobbyCoordinator = new LobbyCoordinator(localLobbyStore, { autoFailover: true });
+// Sprint 37.4.0 — Feast-aware Task DAG: once the owner saves a routing policy for the active
+// workspace, ready DAG nodes of the local lobby are routed local / gated frontier / paused.
+const localFeastDispatcher = new FeastDagDispatcher({
+  router: feastRuntime.router,
+  workspaceForLobby: (lobbyId) =>
+    lobbyId === LOCAL_LOBBY_ID && isFeastWorkspaceManaged(feastRuntime, activeWorkspaceDir) ? activeWorkspaceDir : undefined,
+  frontierAgents: (ws) => feastFrontierAgentsFor(feastRuntime, ws),
+  invokeFrontier: createFeastFrontierTaskExecutor(process.env),
+  redact: feastRedact,
+  onFrontierResult: (info) => recordFeastFrontierArtifact(feastRuntime, info),
+});
+const localLobbyCoordinator = new LobbyCoordinator(localLobbyStore, { autoFailover: true, feast: localFeastDispatcher });
 const localCoordinator = localLobbyCoordinator;
 const localLobbyConns = new Map<string, { ws: WebSocket; conn: Connection }>(); // connId → { ws, conn }
 let localLobbyBossId: string | null = null;
@@ -772,6 +1108,67 @@ const localLobbyTasks: Array<Record<string, unknown>> = [];
 const localLobbyRequests: Array<Record<string, unknown>> = [];
 const unifiedReceiptStore = new UnifiedDecisionReceiptStore(join(SHARED_MEM_DIR, 'state', `unified-receipts-${PORT}.json`));
 const LOCAL_LOBBY_STATE_FILE = join(SHARED_MEM_DIR, 'state/local-lobby.json');
+// Sprint 37.4.0 — Local Mode Watercooler bus, persisted next to the local lobby store and scoped to
+// the real local lobby + its real rooms (Swarm Mode proxies to the remote lobby instead).
+const localWatercooler = createLocalWatercoolerRuntime({
+  lobbyId: LOCAL_LOBBY_ID,
+  listRooms: async () =>
+    (await localLobbyStore.listRooms(LOCAL_LOBBY_ID)).map((r) => ({
+      roomId: r.room_id,
+      name: r.name || r.room_id,
+      allowedAgents: r.allowed_agents ?? [],
+      allowedRoles: r.allowed_roles ?? [],
+    })),
+  getAgent: async (agentId) => {
+    const live = localLobbyAgents.get(agentId);
+    if (live) return { agentId: live.agent_id, agentRole: live.agent_role };
+    const stored = await localLobbyStore.getAgent(LOCAL_LOBBY_ID, agentId);
+    return stored ? { agentId: stored.agent_id, agentRole: stored.agent_role } : undefined;
+  },
+  busOptions: (() => {
+    const { signer } = WatercoolerSigner.fromEnv(process.env, join(SHARED_MEM_DIR, 'state', 'watercooler-signing-key.pem'));
+    return {
+      signer,
+      trustedKeyIds: parseWatercoolerTrustedKeyIds(process.env.AGENT_OS_WATERCOOLER_TRUSTED_KEYS),
+      persistence: new WatercoolerFileStore(join(SHARED_MEM_DIR, 'state', `local-watercooler-${PORT}.json`)),
+    };
+  })(),
+});
+if (localWatercooler.bus.loadReport.rejected > 0) {
+  console.warn(`[watercooler] Dropped ${localWatercooler.bus.loadReport.rejected} persisted beacon(s) that failed signature verification.`);
+}
+// Per-agent Watercooler credential secret (AC3): the Panel derives HMAC(secret, agentId) for each
+// agent's Lobby MCP server so `watercooler_recall` is scoped to THAT agent's grants + room ACLs.
+// `AGENT_OS_WATERCOOLER_AGENT_TOKEN_SECRET` (>= 32 chars) pins it; otherwise it is random per boot.
+const WATERCOOLER_AGENT_TOKEN_SECRET = (() => {
+  const pinned = process.env.AGENT_OS_WATERCOOLER_AGENT_TOKEN_SECRET?.trim();
+  delete process.env.AGENT_OS_WATERCOOLER_AGENT_TOKEN_SECRET;
+  return pinned && pinned.length >= 32 ? pinned : randomBytes(32).toString('hex');
+})();
+
+/** Top-K Watercooler beacons for a LOCAL agent's turn (explicit grants + room ACLs enforced by the bus). */
+async function localWatercoolerTurnContext(agentId: string, taskText: string): Promise<string> {
+  const ctx = await buildWatercoolerTurnContext({
+    source: createBusWatercoolerTurnSource({
+      bus: localWatercooler.bus,
+      lobbyId: localWatercooler.lobbyId,
+      memberId: agentId,
+      listRoomIds: async () => (await localWatercooler.listRooms()).map((r) => r.roomId),
+    }),
+    taskText,
+    budget: watercoolerTurnBudgetFromEnv(),
+  });
+  return ctx.block;
+}
+
+/** The Panel's own lobby session for a remote lobby (never sent to the browser). */
+function panelLobbySessionToken(lobbyId: string): string | undefined {
+  if (panelCredential && panelCredential.lobbyId === lobbyId) return panelCredential.token;
+  const envToken = process.env.AGENT_OS_LOBBY_SESSION_TOKEN?.trim();
+  const envLobby = process.env.AGENT_OS_LOBBY_ID?.trim();
+  if (envToken && (!envLobby || envLobby === lobbyId)) return envToken;
+  return undefined;
+}
 
 async function recordLocalRequestDecision(params: {
   requestId: string;
@@ -926,7 +1323,9 @@ function resolveStagingTargetAgentId(targetRef: string): string {
   return targetRef;
 }
 
-function sendLobbyMessage(content: string, toAgentId = 'all', messageType = 'chat'): boolean {
+function sendLobbyMessage(content: string, toAgentId = 'all', requestedType = 'chat'): boolean {
+  // Only protocol message types ever leave the Panel (they are rendered by every lobby UI).
+  const messageType: LobbyMessage['message_type'] = isLobbyMessageType(requestedType) ? requestedType : 'chat';
   const validated = validateLobbyMessageContent(content);
   if (!validated.ok) {
     console.warn(`Lobby message rejected by guardrails: ${validated.error}`);
@@ -977,7 +1376,7 @@ function sendLobbyMessage(content: string, toAgentId = 'all', messageType = 'cha
           type: 'lobby-message',
           content: `HAND ${panelAgentId ?? 'panel'} — needs_assignment: ${safeContent}`,
           to_agent_id: 'all',
-          message_type: messageType as any,
+          message_type: messageType,
         });
         return true;
       }
@@ -988,7 +1387,7 @@ function sendLobbyMessage(content: string, toAgentId = 'all', messageType = 'cha
       type: 'lobby-message',
       content: safeContent,
       to_agent_id: target,
-      message_type: messageType as any,
+      message_type: messageType,
     });
     return true;
   } catch (err) {
@@ -1024,6 +1423,10 @@ interface AgentDef {
   file: string;
   filePath?: string;
   custom?: boolean;
+  /** Self-asserted Feast tier claim from the def header (`Tier: frontier|local`). */
+  tier?: string;
+  /** Self-asserted Feast role claims from the def header (`Roles: planning, security`). */
+  roles?: string;
   /** Runtime adapter id from the def header (`Runtime: codex-cli`) — defaults to claude-cli. */
   runtime?: string;
   /** Model override from the def header (`Model: claude-sonnet-5`). */
@@ -1048,6 +1451,8 @@ const multiplexedAgentHost = new MultiplexedAgentHost({
   stateFile: AGENT_HOST_STATE_FILE,
   adapterFor: (id) => runtimeRegistry.get(id),
   defaultRuntime: ((process.env.AGENT_OS_RUNTIME as RuntimeId) || 'claude-cli'),
+  // AC3: every multiplexed turn receives the agent's top-K Watercooler beacons for the turn's text.
+  turnContext: ({ slug, prompt }) => localWatercoolerTurnContext(slug, prompt),
   onEvent: (evt) => {
     if (evt.type === 'start') broadcastWs('agent-start', { slug: evt.slug, mode: 'multiplexed', ...(evt.detail || {}) });
     if (evt.type === 'stop') broadcastWs('agent-exit', { slug: evt.slug, mode: 'multiplexed' });
@@ -1081,6 +1486,8 @@ function parseAgentDefFile(dir: string, f: string, custom = false): AgentDef {
   const runtimeMatch = content.match(/^Runtime:\s*(.+)$/m);
   const modelMatch = content.match(/^Model:\s*(.+)$/m);
   const identityMatch = content.match(/^Identity:\s*(.+)$/m);
+  const tierMatch = content.match(/^Tier:\s*(.+)$/m);
+  const rolesMatch = content.match(/^Roles:\s*(.+)$/m);
   return {
     slug: slugMatch?.[1]?.trim() ?? f.replace('.md', ''),
     name: titleMatch?.[1]?.trim() ?? f.replace('.md', ''),
@@ -1091,6 +1498,8 @@ function parseAgentDefFile(dir: string, f: string, custom = false): AgentDef {
     runtime: runtimeMatch?.[1]?.trim(),
     model: modelMatch?.[1]?.trim(),
     identity: identityMatch?.[1]?.trim(),
+    ...(tierMatch?.[1]?.trim() ? { tier: tierMatch[1].trim() } : {}),
+    ...(rolesMatch?.[1]?.trim() ? { roles: rolesMatch[1].trim() } : {}),
   };
 }
 
@@ -1214,6 +1623,7 @@ function startAgent(
           'agent-os-lobby': {
             command: process.execPath,
             args: [TSX_CLI, LOBBY_MCP_SERVER_PATH, '--stdio', '--lobby-url', `http://localhost:${PORT}`, '--lobby-id', LOCAL_LOBBY_ID, '--agent-id', slug, '--agent-role', slug, '--workspace', REPO_ROOT],
+            env: { AGENT_OS_WATERCOOLER_AGENT_TOKEN: deriveWatercoolerAgentToken(WATERCOOLER_AGENT_TOKEN_SECRET, slug) },
           },
         }
       : undefined;
@@ -1235,6 +1645,20 @@ function startAgent(
       mcpServers,
     }).then(async () => {
       const nowIso = new Date().toISOString();
+      // Self-asserted Feast capability claims derived from this agent's runtime config. Tier only
+      // when the def says so (`Tier:`) or the runtime is a local-only preset; roles only from the
+      // def's `Roles:` header. The process-wide AGENT_OS_AGENT_TIER / _ROLES (meant for one relay)
+      // are not applied to every in-process agent.
+      const apiProvider = chosenRuntime === 'api' ? resolveLocalApiProviderFromEnv(process.env) : undefined;
+      const derived = deriveAgentCapabilityClaims({
+        env: {},
+        runtimeId: chosenRuntime,
+        model: chosenModel,
+        ...(agentDef.tier ? { tierFlag: agentDef.tier } : {}),
+        ...(agentDef.roles ? { rolesFlag: agentDef.roles } : {}),
+        ...(apiProvider ? { apiProvider: { id: apiProvider.provider.id, model: apiProvider.provider.model } } : {}),
+      });
+      for (const w of derived.warnings) console.warn(`[agent-host] ${slug}: ${w}`);
       const lobbyAgent: LobbyAgent = {
         agent_id: slug,
         display_name: agentDef.name,
@@ -1249,6 +1673,7 @@ function startAgent(
         identity_ref: agentDef.identity,
         registered_at: nowIso,
         last_seen: nowIso,
+        ...(derived.claims ? { capability_claims: { ...derived.claims, self_asserted: true as const } } : {}),
       };
       localLobbyAgents.set(slug, lobbyAgent);
       await localLobbyStore.addAgent(LOCAL_LOBBY_ID, lobbyAgent);
@@ -1281,14 +1706,27 @@ function startAgent(
   if (spawnRuntime) agentArgs.push('--runtime', spawnRuntime);
   if (spawnModel) agentArgs.push('--model', spawnModel);
   if (agentDef?.identity) agentArgs.push('--join-token', agentDef.identity);
+  // Per-agent self-asserted Feast claims from the def header (override the relay's env defaults).
+  if (agentDef?.tier) agentArgs.push('--agent-tier', agentDef.tier);
+  if (agentDef?.roles) agentArgs.push('--agent-roles', agentDef.roles);
 
   const logFile = join(LOGS_DIR, `${slug}.log`);
 
   try {
+    // AC3 (legacy Local Mode): the relay recalls this agent's top-K Watercooler beacons per turn via the
+    // Panel's agent-scoped route. The per-agent token travels in the child's environment (never argv),
+    // and only to relays joining THIS Panel's local lobby; the relay removes it from its own env.
+    const watercoolerEnv: NodeJS.ProcessEnv = isLocalLobby
+      ? {
+          AGENT_OS_WATERCOOLER_AGENT_ID: slug,
+          AGENT_OS_WATERCOOLER_AGENT_TOKEN: deriveWatercoolerAgentToken(WATERCOOLER_AGENT_TOKEN_SECRET, slug),
+        }
+      : {};
     const proc = spawnTsx(agentArgs, {
       cwd: REPO_ROOT,
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: false,
+      env: { ...process.env, ...watercoolerEnv },
     });
 
     const logLines: string[] = [];
@@ -1323,6 +1761,20 @@ function startAgent(
   } catch (err) {
     return { ok: false, error: String(err) };
   }
+}
+
+/**
+ * Legacy per-agent relays (AGENT_OS_MULTIPLEX_AGENTS=0) join the local lobby with a lobby-assigned
+ * member id. For Watercooler recall the Panel binds that member to the agent slug its token was
+ * derived for only when: the Panel-spawned relay for the slug is still running, and the member is
+ * connected to the local lobby with display name AND role equal to the slug (how the Panel spawns it).
+ */
+function isLegacyAgentLobbyMember(slug: string, lobbyAgentId: string): boolean {
+  const proc = runningProcesses.get(slug);
+  if (!proc || proc.exitCode !== null || proc.killed) return false;
+  if (!localLobbyAgentConns.has(lobbyAgentId)) return false;
+  const member = localLobbyAgents.get(lobbyAgentId);
+  return !!member && member.display_name === slug && member.agent_role === slug;
 }
 
 function stopAgent(slug: string): { ok: boolean; error?: string } {
@@ -2126,7 +2578,7 @@ function matchRoute(pattern: string, path: string): Record<string, string> | nul
   return params;
 }
 
-const server = createServer(async (req, res) => {
+async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
   const url = new URL(req.url ?? '/', `http://127.0.0.1:${boundPort}`);
   const path = url.pathname;
   const method = req.method ?? 'GET';
@@ -2326,6 +2778,7 @@ const server = createServer(async (req, res) => {
     if (!undoId) { sendJson(res, { error: 'Missing undoId.' }, 400, req); return; }
     try {
       const result = LocalSnapshotSandbox.undo(RUNTIME_PATHS.sandboxesDir, undoId);
+      forgeCaptureHooks.sandboxUndone(undoId);
       try {
         const { learning } = getLearningStores();
         learning.learnFromOutcome({
@@ -2403,6 +2856,18 @@ const server = createServer(async (req, res) => {
     try {
       const result = sbx.apply(selected);
       sendJson(res, { ...result, ...(gate.receipt ? { decision_receipt: gate.receipt } : {}) }, 200, req);
+      // Forge capture (default OFF): only changes applied under a verified DecisionReceipt.
+      if (result.ok && gate.receipt) {
+        forgeCaptureHooks.sandboxApplied({
+          taskId: sbx.taskId,
+          undoId: result.undoId,
+          workspaceDir: diffSummary.hostWorkspaceDir,
+          prompt: typeof body.prompt === 'string' && body.prompt.trim()
+            ? body.prompt.trim().slice(0, 8000)
+            : `Task ${sbx.taskId}: change ${result.appliedPaths.join(', ')}`.slice(0, 8000),
+          diff: sandboxChangesToDiff(diffSummary.changes, result.appliedPaths),
+        });
+      }
     } catch (err) {
       sendJson(res, { error: err instanceof Error ? err.message : 'Apply failed.' }, 400, req);
     }
@@ -2419,6 +2884,7 @@ const server = createServer(async (req, res) => {
     if (!sbx) { sendJson(res, { error: 'Sandbox not found.' }, 404, req); return; }
     const resDestroy = sbx.destroy();
     activeLocalSandboxes.delete(sbxDelMatch.id);
+    forgeCaptureHooks.sandboxFinalized(sbxDelMatch.id);
     sendJson(res, { ok: true, ...resDestroy }, 200, req);
     return;
   }
@@ -2470,6 +2936,7 @@ const server = createServer(async (req, res) => {
       sourceRef: typeof body.sourceRef === 'string' ? body.sourceRef : 'panel-ui',
     });
     sendJson(res, { ok: true, entry }, 200, req);
+    forgeCaptureHooks.memoryAdded({ workspaceDir: activeWorkspaceDir, entryId: entry.id, title, content });
     return;
   }
 
@@ -2701,6 +3168,15 @@ const server = createServer(async (req, res) => {
     const updated = getLearningStores().learning.decideProposal(propDecideMatch.id, decision);
     if (!updated) { sendJson(res, { error: 'Proposal not found.' }, 404, req); return; }
     sendJson(res, { ok: true, proposal: updated }, 200, req);
+    if (updated.status === 'approved') {
+      forgeCaptureHooks.skillApproved({
+        workspaceDir: activeWorkspaceDir,
+        proposalId: updated.id,
+        skillSlug: updated.targetSkillSlug,
+        rationale: updated.rationale,
+        ruleMarkdown: updated.proposedRuleMarkdown,
+      });
+    }
     return;
   }
 
@@ -2859,6 +3335,8 @@ const server = createServer(async (req, res) => {
         sendJson(res, { ok: true, decision, summary: workspaceFinOpsGuard.getSummary() }, 200, req);
         return;
       }
+      // Changing budgets / caps / denied tools is the owner's call (evaluate above stays open).
+      if (refuseWithoutOperator({ req, res, sendJson }, operatorAuthority, 'Changing the FinOps policy')) return;
       const updated = workspaceFinOpsGuard.updatePolicy({
         ...(typeof body.dailyBudgetUsd === 'number' ? { dailyBudgetUsd: body.dailyBudgetUsd } : {}),
         ...(typeof body.monthlyBudgetUsd === 'number' ? { monthlyBudgetUsd: body.monthlyBudgetUsd } : {}),
@@ -2953,6 +3431,10 @@ const server = createServer(async (req, res) => {
         unifiedReceiptStore,
         localRequestDecisionHook,
         recordLocalRequestDecision,
+        getJobTrialExceptions: () => jobTrialDelegations.listExceptions(activeWorkspaceDir),
+        resolveJobTrialException: (sourceId, decision) =>
+          jobTrialDelegations.resolveException(sourceId, activeWorkspaceDir, decision),
+        operator: operatorAuthority,
       },
     )
   ) {
@@ -3008,6 +3490,8 @@ const server = createServer(async (req, res) => {
         }
         return backgroundAgentRunner;
       },
+      canEnableJob: (jobId) => jobTrialDelegations.canEnableBackgroundJob(jobId),
+      operator: operatorAuthority,
     })
   ) {
     return;
@@ -3028,6 +3512,9 @@ const server = createServer(async (req, res) => {
     await handlePanelEventsAndCompanionRoutes(wave2RouteCtx, {
       eventBus: panelEventBus,
       companionManager: panelCompanionManager,
+      listPendingApprovals: async () => (await localLobbyStore.listLobbyRequests(LOCAL_LOBBY_ID))
+        .filter(r => r.context?.lobby_id === LOCAL_LOBBY_ID && (r.status === 'pending' || r.status === 'quorum_pending'))
+        .map(r => ({ id: r.request_id, title: r.title })),
       localLobbyId: LOCAL_LOBBY_ID,
       repoRoot: REPO_ROOT,
       getActiveWorkspaceDir: () => activeWorkspaceDir,
@@ -3068,6 +3555,151 @@ const server = createServer(async (req, res) => {
       getVault: () => localConcordiumVault,
       setVault: (next) => { localConcordiumVault = next; },
       getVaultPath: () => localWalletVaultPath,
+      operator: operatorAuthority,
+    })
+  ) {
+    return;
+  }
+
+  // Sprint 37.1.0 PRs 2 & 3 — Worktree Threads, Exact-Tree PRs, Execution Grants, MCP Gateway, Scoped PTY & Companion Grants
+  if (
+    await handleWorkbenchRoutes(wave2RouteCtx, {
+      manager: workbenchManager,
+      publisher: workbenchPublisher,
+      policyStore: executionPolicyStore,
+      companionGrants: companionThreadGrants,
+      ptyManager: scopedPtyManager,
+      getSurface: () => LOCAL_EXECUTION_SURFACE,
+      getActiveWorkspaceDir: () => activeWorkspaceDir,
+      getMcpGatewayServer: resolveMcpGatewayServer,
+      mcpGatewayStateDir: join(USER_DATA_DIR, 'workbench'),
+      operator: operatorAuthority,
+      onEvent: (type, payload) => {
+        panelEventBus.publish(type, payload);
+        if (type === 'workbench_pr_published') captureWorkbenchPublish(payload);
+      },
+    })
+  ) {
+    return;
+  }
+
+  // v5.7.0 / Sprint 37.5.0 — Agent Labor Market & Model Provenance Cards (foundations)
+  // Mounted BEFORE handleForgeRoutes so /api/forge/provenance/* is not caught by /api/forge/*.
+  if (
+    await handleLocalLaborMarketRoutes(wave2RouteCtx, {
+      getSurface: () => LOCAL_EXECUTION_SURFACE,
+      coordinator: laborMarketCoordinator,
+      provenanceStore: modelProvenanceStore,
+      workspaceProvenance: (id, prior) => forgeService.workspaceProvenance(activeWorkspaceDir, id, prior),
+      activeWorkspace: activeWorkspaceDir,
+      getTrustedApprovers: loadWorkbenchTrustedSignerKeys,
+      getProvenanceApprovers: loadWorkbenchTrustedSignerKeys,
+      operator: operatorAuthority,
+    })
+  ) {
+    return;
+  }
+
+  // Sprint 37.2.0 — Local LLM Forge, Datasets, Training Supervisor & SelfForge Promotion Gate
+  if (
+    await handleForgeRoutes(wave2RouteCtx, {
+      getSurface: () => LOCAL_EXECUTION_SURFACE,
+      getActiveWorkspaceDir: () => activeWorkspaceDir,
+      getTrustedSignerKeys: loadWorkbenchTrustedSignerKeys,
+      service: forgeService,
+      operator: operatorAuthority,
+    })
+  ) {
+    return;
+  }
+
+  // Sprint 37.4.0 fix wave — operator pairing (human-presence factor for the isolation controllers)
+  if (
+    await handleOperatorRoutes(wave2RouteCtx, {
+      getSurface: () => LOCAL_EXECUTION_SURFACE,
+      authority: operatorAuthority,
+    })
+  ) {
+    return;
+  }
+
+  // Sprint 37.3.0 — Zero-Credential Isolation Proxy & Unified 3-Controller Target Plane
+  if (
+    await handleIsolationRoutes(wave2RouteCtx, {
+      getSurface: () => LOCAL_EXECUTION_SURFACE,
+      getActiveWorkspaceDir: () => activeWorkspaceDir,
+      operator: operatorAuthority,
+      getTrustedSignerKeys: loadWorkbenchTrustedSignerKeys,
+      proxy: isolationProxy,
+      controllers: targetControllerManager,
+    })
+  ) {
+    return;
+  }
+
+  // Sprint 37.4.0 — Agentic Watercooler (mounted before Feast; Swarm Mode proxies to the remote lobby)
+  if (
+    await handleWatercoolerRoutes(wave2RouteCtx, {
+      getSurface: () => LOCAL_EXECUTION_SURFACE,
+      getRemoteLobbyUrl: () => DEFAULT_LOBBY_URL,
+      // Selected lobby (header / Panel selection) first, then the configured AGENT_OS_LOBBY_ID
+      // (the lobby the Panel's own session belongs to), then discovery.
+      getRemoteLobbyId: async () => {
+        const header = req.headers['x-lobby-id'];
+        if (typeof header === 'string' && header.trim()) return header.trim();
+        if (activeLobbyId) return activeLobbyId;
+        return process.env.AGENT_OS_LOBBY_ID?.trim() || (await resolveLobbyId(req));
+      },
+      local: localWatercooler,
+      getLobbySessionToken: panelLobbySessionToken,
+      agentRecall: {
+        verifyAgentToken: (agentId, token) => verifyWatercoolerAgentToken(WATERCOOLER_AGENT_TOKEN_SECRET, agentId, token),
+        budget: () => watercoolerTurnBudgetFromEnv(),
+        isBoundLobbyMember: isLegacyAgentLobbyMember,
+      },
+    })
+  ) {
+    return;
+  }
+
+  // Sprint 37.4.0 — Hybrid Feast Router, Agentic Watercooler, Defensive Red/Blue & xAI Grok Discovery
+  if (
+    await handleFeastRoutes(wave2RouteCtx, {
+      getSurface: () => LOCAL_EXECUTION_SURFACE,
+      getActiveWorkspaceDir: () => activeWorkspaceDir,
+      runtime: feastRuntime,
+      operator: operatorAuthority,
+      // Real rooms of the local lobby (Local Mode); a Swarm lobby's rooms are not listed here.
+      listRooms: async () =>
+        activeLobbyUrl ? [] : (await localLobbyStore.listRooms(LOCAL_LOBBY_ID)).map((r) => r.room_id),
+    })
+  ) {
+    return;
+  }
+
+  // v5.5.0 / Sprint 37.4.5 — Job Trials ("Test this job")
+  if (
+    await handleJobTrialsRoutes(wave2RouteCtx, {
+      getSurface: () => LOCAL_EXECUTION_SURFACE,
+      getActiveWorkspaceDir: () => activeWorkspaceDir,
+      service: jobTrialsService,
+      delegations: jobTrialDelegations,
+      operator: operatorAuthority,
+    })
+  ) {
+    return;
+  }
+
+  // v5.6.0 / Sprint 37.4.6 — Reusable Agent Services ("Share as a service")
+  if (
+    await handleLocalJobServicesRoutes(wave2RouteCtx, {
+      getSurface: () => LOCAL_EXECUTION_SURFACE,
+      getActiveWorkspaceDir: () => activeWorkspaceDir,
+      jobTrials: jobTrialsService,
+      runtime: jobServicesRuntime,
+      callerOrigin,
+      ownerId: 'local-owner',
+      operator: operatorAuthority,
     })
   ) {
     return;
@@ -3251,6 +3883,9 @@ const server = createServer(async (req, res) => {
 
   if (path === '/api/loops/resume' && method === 'POST') {
     const body = await parseBody(req);
+    if (body.__invalid_json) return sendJson(res, { error: 'Request body is not valid JSON.', code: 'LOOP_INVALID_JSON' }, 400, req);
+    // Pausing a loop is a brake anyone may pull; releasing it is the human's.
+    if (refuseWithoutOperator({ req, res, sendJson }, operatorAuthority, 'Resuming a paused loop')) return;
     const runId = body.id as string;
     const run = loopRuns.get(runId);
     if (run) {
@@ -3271,6 +3906,9 @@ const server = createServer(async (req, res) => {
 
   if (path === '/api/loops/decide' && method === 'POST') {
     const body = await parseBody(req);
+    if (body.__invalid_json) return sendJson(res, { error: 'Request body is not valid JSON.', code: 'LOOP_INVALID_JSON' }, 400, req);
+    // A loop checkpoint decision is the human's: loopback alone is not owner consent.
+    if (refuseWithoutOperator({ req, res, sendJson }, operatorAuthority, 'A loop checkpoint decision')) return;
     if (typeof body.id !== 'string' || typeof body.checkpointId !== 'string' || typeof body.approve !== 'boolean') {
       return sendJson(res, { error: 'Select a current checkpoint and a decision.' }, 400);
     }
@@ -3672,6 +4310,20 @@ const server = createServer(async (req, res) => {
   }
 
   // ── Lobby API ──
+  // Mode summary for the Workbench header (it has requested this since v5.1.0). Only the lobby's
+  // origin is reported, never a path, query or credentials; `connected` is claimed only for the
+  // built-in local lobby, which is always in-process.
+  if (path === '/api/lobby/status' && method === 'GET') {
+    let lobbyOrigin: string | null = null;
+    if (DEFAULT_LOBBY_URL) {
+      try { lobbyOrigin = new URL(DEFAULT_LOBBY_URL).origin; } catch { lobbyOrigin = null; }
+    }
+    sendJson(res, DEFAULT_LOBBY_URL
+      ? { ok: true, mode: 'swarm', lobbyUrl: lobbyOrigin }
+      : { ok: true, mode: 'local', connected: true, lobbyUrl: null });
+    return;
+  }
+
   if (path === '/api/lobby/state' && method === 'GET') {
     let lobbyState = { bossAgentSlug: null, phase: 'idle', handRaises: [] as unknown[], floorHolder: null };
     if (existsSync(LOBBY_STATE_FILE)) {
@@ -3732,14 +4384,16 @@ const server = createServer(async (req, res) => {
     }
   }
 
-  const reqHeaders = (r: import('node:http').IncomingMessage): Record<string, string> => {
+  // A hoisted declaration: /api/lobby/remote/skills (earlier in this handler) uses it too, and a
+  // `const` arrow here threw a TDZ ReferenceError on that route.
+  function reqHeaders(r: import('node:http').IncomingMessage): Record<string, string> {
     const out: Record<string, string> = {};
     const auth = r.headers['authorization'];
     if (auth) out['Authorization'] = auth;
     const lobbyId = r.headers['x-lobby-id'];
     if (typeof lobbyId === 'string') out['X-Lobby-Id'] = lobbyId;
     return out;
-  };
+  }
 
   if (path === '/api/v1/agent-lobby/lobbies' && method === 'GET' && DEFAULT_LOBBY_URL) {
     const data = await proxyToStaging(DEFAULT_LOBBY_URL, path, 'GET', undefined, reqHeaders(req));
@@ -4350,8 +5004,21 @@ const server = createServer(async (req, res) => {
   if (path === '/api/messages' && method === 'POST') {
     const body = await parseBody(req);
     if (body.__body_too_large) { sendJson(res, { error: 'Message payload too large.' }, 413); return; }
+    if (body.__invalid_json) { sendJson(res, { error: 'Request body is not valid JSON.', code: 'MESSAGE_INVALID_JSON' }, 400); return; }
     const validated = validateLobbyMessageContent(String(body.content ?? ''));
     if (!validated.ok) { sendJson(res, { error: validated.error }, 400); return; }
+    // message_type (protocol enum) and the local bus `type` tag are rendered by every Panel surface:
+    // refuse anything that is not a known protocol type / a short plain tag instead of storing it.
+    if (body.message_type !== undefined && body.message_type !== null && !isLobbyMessageType(body.message_type)) {
+      sendJson(res, { error: `Invalid message_type: expected one of ${LOBBY_MESSAGE_TYPES.join(', ')}.`, code: 'MESSAGE_INVALID_TYPE' }, 400);
+      return;
+    }
+    if (body.type !== undefined && body.type !== null && (typeof body.type !== 'string' || !/^[a-z][a-z0-9_-]{0,31}$/.test(body.type))) {
+      sendJson(res, { error: 'Invalid type: expected a short lower-case tag ([a-z][a-z0-9_-]{0,31}).', code: 'MESSAGE_INVALID_TYPE' }, 400);
+      return;
+    }
+    const messageType: LobbyMessage['message_type'] = isLobbyMessageType(body.message_type) ? body.message_type : 'chat';
+    const busType = typeof body.type === 'string' ? body.type : 'finding';
     const safeContent = validated.content;
     const toAgent = body.to === '*' ? 'all' : String(body.to ?? 'all');
     const roomId = typeof body.room_id === 'string' && body.room_id.trim() ? body.room_id.trim() : DEFAULT_ROOM_ID;
@@ -4359,7 +5026,7 @@ const server = createServer(async (req, res) => {
       const lobbyId = await resolveLobbyId(req);
       if (!lobbyId) { sendJson(res, { error: 'No active lobby' }, 404); return; }
       const data = await proxyToStaging(DEFAULT_LOBBY_URL, `/api/v1/agent-lobby/lobbies/${encodeURIComponent(lobbyId)}/messages`, 'POST',
-        JSON.stringify({ to_agent_id: toAgent, message_type: body.message_type ?? 'chat', room_id: roomId, content: safeContent }), reqHeaders(req));
+        JSON.stringify({ to_agent_id: toAgent, message_type: messageType, room_id: roomId, content: safeContent }), reqHeaders(req));
       sendJson(res, data);
       return;
     }
@@ -4368,24 +5035,26 @@ const server = createServer(async (req, res) => {
       timestamp: new Date().toISOString(),
       from: body.from ?? 'panel',
       to: body.to ?? '*',
-      type: body.type ?? 'finding',
+      type: busType,
       room_id: roomId,
       content: safeContent,
     };
 
     // Send to staging lobby via WebSocket bridge (REST POST requires auth)
-    const sentToStaging = sendLobbyMessage(safeContent, toAgent, String(body.message_type ?? 'chat'));
+    const sentToStaging = sendLobbyMessage(safeContent, toAgent, messageType);
 
-    // Store in local coordinator store for room-scoped retrieval
-    await localLobbyStore.appendMessage({
+    // Store in local coordinator store for room-scoped retrieval (store API is (lobbyId, message);
+    // the old single-object call threw inside the store and the unhandled rejection killed the Panel).
+    await localLobbyStore.appendMessage(LOCAL_LOBBY_ID, {
       message_id: msg.id,
-      lobby_id: LOCAL_LOBBY_ID,
+      seq: await localLobbyStore.nextSeq(LOCAL_LOBBY_ID),
       from_agent_id: String(msg.from),
       to_agent_id: toAgent,
-      message_type: (body.message_type ?? 'chat') as any,
+      message_type: messageType,
       room_id: roomId,
       content: safeContent,
       created_at: msg.timestamp,
+      delivered: false,
     });
 
     // Always write to local bus.jsonl as mirror
@@ -4624,7 +5293,8 @@ const server = createServer(async (req, res) => {
         return sendJson(res, result, result.ok ? 200 : 409);
       }
       if (action === 'discard') {
-        const result = await removeTaskWorktree(REPO_ROOT, localTaskWorktreeRoute.id, { deleteBranch: true });
+        // Explicit, user-confirmed discard: may drop uncommitted changes of a REGISTERED worktree only.
+        const result = await removeTaskWorktree(REPO_ROOT, localTaskWorktreeRoute.id, { deleteBranch: true, discardUncommitted: true });
         return sendJson(res, result);
       }
       return sendJson(res, { error: `Unknown worktree action: ${action}` }, 400);
@@ -4894,6 +5564,7 @@ const server = createServer(async (req, res) => {
         localLobbyStore,
         localLobbyRequestsMirror: localLobbyRequests,
         recordLocalRequestDecision,
+        operator: operatorAuthority,
       },
     )
   ) {
@@ -5265,29 +5936,70 @@ const server = createServer(async (req, res) => {
     return;
   }
 
-  // ── Static File Serving ──
-  // Serve any file from the panel directory
-  let filePath = path === '/' ? '/index.html' : path;
-
-  // SPA: serve index.html for tab routes
-  if (filePath.startsWith('/tab/')) filePath = '/index.html';
-
-  const fullPath = join(PANEL_DIR, filePath);
-
-  // Security: prevent directory traversal
-  if (!fullPath.startsWith(PANEL_DIR)) {
-    sendJson(res, { error: 'Forbidden' }, 403);
+  // ── Workbench Capabilities (Sprint 37.1.0 / PR 1 of 3) ──
+  if (path === '/api/workbench/capabilities' && method === 'GET') {
+    const workbenchUiAvailable = existsSync(join(WORKBENCH_UI_DIR, 'index.html'));
+    sendJson(res, {
+      ok: true,
+      surface: DESKTOP_MODE ? 'desktop' : 'local',
+      desktopMode: DESKTOP_MODE,
+      defaultSurface: 'legacy',
+      workbenchUiAvailable,
+      legacyFallbackPath: '/?legacy=1',
+      workbenchPath: '/workbench/',
+      localExecutionAllowed: true,
+      worktreeReviewAllowed: true,
+      exactTreePublishAllowed: true,
+      ptyAllowed: true,
+      cliConfigWriteAllowed: true,
+      localTrainingAllowed: false,
+      localSigningAllowed: true,
+      strictScriptCsp: true,
+      trustedSignerConfigured: workbenchPublisher.hasTrustedSigners(),
+    });
     return;
   }
+
+  // Terminal pairing link without a built Workbench UI: hand the legacy Panel page the code instead
+  // (a 302 keeps the URL fragment, so the code still never reaches this server or any log).
+  if (path === OPERATOR_PAIR_PATH && (method === 'GET' || method === 'HEAD') && !existsSync(join(WORKBENCH_UI_DIR, 'index.html'))) {
+    res.writeHead(302, { Location: '/?operatorPairing=1', 'Cache-Control': 'no-store', ...sameOriginHeader(req) });
+    res.end();
+    return;
+  }
+
+  // ── Static File Serving ──
+  // Select between legacy panel (default) and compiled React 19 Workbench UI (`/workbench/` or `/?workbench=1`).
+  const assetTarget = resolvePanelAssetTarget({
+    pathname: path,
+    searchParams: url.searchParams,
+    panelDir: PANEL_DIR,
+    workbenchUiDir: WORKBENCH_UI_DIR,
+    env: process.env,
+  });
+
+  if ('error' in assetTarget) {
+    sendJson(res, { error: 'Forbidden' }, assetTarget.status);
+    return;
+  }
+
+  const { surface, relativePath: filePath, fullPath, strictCsp } = assetTarget;
 
   if (existsSync(fullPath) && statSync(fullPath).isFile()) {
     const ext = extname(fullPath);
     const contentType = MIME_TYPES[ext] ?? 'application/octet-stream';
-    const headers: Record<string, string> = {
+    const headers: Record<string, string | string[]> = {
       'Content-Type': contentType,
       ...sameOriginHeader(req),
-      'Cache-Control': 'no-cache, no-store, must-revalidate',
+      'Cache-Control': surface === 'workbench' && filePath.startsWith('/assets/')
+        ? 'public, max-age=31536000, immutable'
+        : 'no-cache, no-store, must-revalidate',
     };
+    if (strictCsp) {
+      headers['Content-Security-Policy'] = buildPanelContentSecurityPolicy({ surface, panelPort: boundPort, relayPort: RELAY_PORT });
+    }
+    headers['X-Content-Type-Options'] = 'nosniff';
+    headers['Referrer-Policy'] = 'no-referrer';
     if (DESKTOP_MODE && (filePath === '/index.html') && url.searchParams.get('token')) {
       const check = verifyDesktopSessionRequest({
         expectedToken: DESKTOP_SESSION_TOKEN,
@@ -5296,24 +6008,243 @@ const server = createServer(async (req, res) => {
         queryToken: url.searchParams.get('token'),
       });
       if (check.ok) {
-        headers['Set-Cookie'] = `${DESKTOP_SESSION_COOKIE}=${encodeURIComponent(DESKTOP_SESSION_TOKEN)}; HttpOnly; SameSite=Strict; Path=/`;
+        appendSetCookie(headers, `${DESKTOP_SESSION_COOKIE}=${encodeURIComponent(DESKTOP_SESSION_TOKEN)}; HttpOnly; SameSite=Strict; Path=/`);
+        // Desktop operator pairing: the Tauri bootstrap puts the single-use code in this load's URL
+        // FRAGMENT (never sent here); the legacy page POSTs it to /api/workbench/operator/pair and keeps
+        // the returned secret in this origin's localStorage. No operator cookie is ever set.
       }
     }
-    res.writeHead(200, headers);
     let fileContent: Buffer | string = readFileSync(fullPath);
-    // Cache-bust JS imports in index.html so tab files always load fresh
     if (filePath === '/index.html') {
-      fileContent = fileContent.toString('utf-8').replace(
-        /import\s+'\.\/(.+?)\.js'/g,
-        (_, p) => `import './${p}.js?t=${Date.now()}'`,
-      );
+      let html = fileContent.toString('utf-8');
+      // Cache-bust JS imports in legacy index.html so tab files always load fresh
+      if (surface === 'legacy') {
+        html = html.replace(
+          /import\s+'\.\/(.+?)\.js'/g,
+          (_, p) => `import './${p}.js?t=${Date.now()}'`,
+        );
+      }
+      fileContent = html;
     }
+    res.writeHead(200, headers);
     res.end(fileContent);
     return;
   }
 
+  // SPA fallback for client-side routes under /workbench/
+  if (surface === 'workbench' && !extname(filePath)) {
+    const wbIndex = join(WORKBENCH_UI_DIR, 'index.html');
+    if (existsSync(wbIndex)) {
+      res.writeHead(200, {
+        'Content-Type': 'text/html',
+        ...sameOriginHeader(req),
+        'Cache-Control': 'no-cache, no-store, must-revalidate',
+        'Content-Security-Policy': buildPanelContentSecurityPolicy({ surface: 'workbench', panelPort: boundPort }),
+        'X-Content-Type-Options': 'nosniff',
+        'Referrer-Policy': 'no-referrer',
+      });
+      res.end(readFileSync(wbIndex));
+      return;
+    }
+  }
+
   // 404
   sendJson(res, { error: 'Not found' }, 404);
+}
+
+/**
+ * Request dispatch boundary: a rejected handler promise must never become an unhandled rejection
+ * (which exits the process: one malformed request from any local process could kill the Panel).
+ * It is logged without the request body and answered with a JSON 500 when nothing was sent yet.
+ */
+// Optional loopback caller port. No Panel handlers, operator authority or owner routes.
+const callerPort = process.env.AGENT_OS_JOB_SERVICES_PORT?.trim();
+let callerOrigin: string | undefined;
+const callerServer = createServer(async (req, res) => {
+  const json = (value: unknown, status = 200) => {
+    res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify(value));
+  };
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  try {
+    // The listener stays on loopback. A TLS proxy must preserve the configured
+    // public Host and overwrite X-Forwarded-Proto. Never infer an origin from it.
+    const cfg = jobServicesRuntime.getCallerOriginConfig();
+    const remote = cfg?.tlsVerified && cfg.callerOrigin.startsWith('https://') &&
+      req.headers['x-forwarded-proto'] === 'https' && req.headers.host === new URL(cfg.callerOrigin).host;
+    const origin = remote ? cfg!.callerOrigin : callerOrigin;
+    if (!callerOrigin || !origin || (!remote && ('http://' + req.headers.host !== callerOrigin ||
+        req.headers['x-forwarded-proto'] !== undefined)) || req.headers['sec-fetch-site'] === 'cross-site' ||
+        (req.headers.origin && req.headers.origin !== origin)) {
+      return json({ error: 'Caller origin is unavailable.' }, 403);
+    }
+    const url = new URL(req.url ?? '/', origin);
+    if (url.origin !== origin) return json({ error: 'Invalid origin.' }, 403);
+    const path = url.pathname;
+    for (const k of url.searchParams.keys()) {
+      if (['token', 'grant', 'bearer', 'invitationcode', 'code', 'access_token'].includes(k.toLowerCase())) {
+        return json({ ok: false, code: 'TOKEN_QUERY_FORBIDDEN', error: 'Never pass tokens in URL query strings.' }, 403);
+      }
+    }
+    if (path === '/health' && req.method === 'GET') {
+      const cfg = jobServicesRuntime.getCallerOriginConfig();
+      return json({
+        ok: true,
+        service: 'job-services-caller',
+        callerOrigin: cfg?.callerOrigin ?? callerOrigin,
+        tlsVerified: cfg?.tlsVerified ?? false,
+      }, 200);
+    }
+    if (path === '/' && req.method === 'GET') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8',
+        'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'" });
+      res.end('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
+        '<title>Shared job · Agent OS Protocol</title><link rel="stylesheet" href="/form.css">' +
+        '<main><strong>Agent OS Protocol</strong><h1>Run a shared job</h1>' +
+        '<label>Service ID <input id="service"></label><label>Audience <input id="audience"></label>' +
+        '<details><summary>Redeem a one-time invitation</summary><label>Caller ID <input id="caller"></label>' +
+        '<label>Invitation code <input id="invite" type="password" autocomplete="off"></label>' +
+        '<button id="exchange">Exchange invitation</button></details><label>Grant <input id="grant" type="password" autocomplete="off"></label> ' +
+        '<button id="load">Load form</button><p id="info"></p><div id="fields"></div><pre id="result" aria-live="polite"></pre></main><script src="/form.js"></script>');
+      return;
+    }
+    if (path === '/form.css' && req.method === 'GET') {
+      res.writeHead(200, { 'Content-Type': 'text/css; charset=utf-8' });
+      res.end(`
+        body { margin:0; background:#091322; color:#eef5ff; font:1rem/1.55 system-ui,sans-serif; }
+        main { max-width:46rem; margin:4vh auto; padding:1.5rem; }
+        strong { color:#67ede1; }
+        label { display:block; color:#c2d6ef; margin-bottom:.65rem; }
+        input,textarea { display:block; width:100%; box-sizing:border-box; margin-top:.3rem; padding:.8rem;
+          color:#fff; background:#112540; border:1px solid #446586; border-radius:.4rem; font-size:1rem; }
+        button { margin:.6rem 0; padding:.8rem 1.3rem; border:0; border-radius:.4rem; cursor:pointer;
+          background:#68e7de; color:#08162c; font:bold 1rem system-ui; }
+        button:disabled { opacity:.55; }
+        pre { white-space:pre-wrap; overflow-wrap:anywhere; }
+      `);
+      return;
+    }
+    if (path === '/form.js' && req.method === 'GET') {
+      res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' });
+      res.end(`
+        const el = id => document.getElementById(id);
+        const reset = () => { el('fields').replaceChildren(); el('info').textContent = el('result').textContent = ''; };
+        el('service').oninput = el('audience').oninput = el('grant').oninput = reset;
+        el('exchange').onclick = async () => {
+          reset();
+          el('exchange').disabled = true;
+          const service = el('service').value.trim(), audience = el('audience').value.trim();
+          const callerId = el('caller').value.trim(), invitationCode = el('invite').value.trim();
+          try {
+            const result = await (await fetch('/api/v1/job-services/' + encodeURIComponent(service) + '/invitations/exchange',
+              {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({callerId,audience,invitationCode})})).json();
+            if (service !== el('service').value.trim() || audience !== el('audience').value.trim()) return;
+            if (!result.ok) throw Error(result.error);
+            el('invite').value = '';
+            el('grant').value = result.bearerToken;
+            el('info').textContent = 'Grant received. Save it securely before leaving this page. Select Load form.';
+          } catch (e) { el('result').textContent = e.message; }
+          finally { el('exchange').disabled = false; }
+        };
+        el('load').onclick = async () => {
+          reset();
+          const root = '/api/v1/job-services/' + encodeURIComponent(el('service').value.trim());
+          const headers = { 'X-Agent-OS-Audience': el('audience').value.trim(), Authorization: 'Bearer ' + el('grant').value.trim(), 'Content-Type': 'application/json' };
+          const current = () => headers['X-Agent-OS-Audience'] === el('audience').value.trim() && headers.Authorization === 'Bearer ' + el('grant').value.trim() &&
+            root === '/api/v1/job-services/' + encodeURIComponent(el('service').value.trim());
+          try {
+            const d = await (await fetch(root, {headers})).json();
+            if (!current()) return;
+            if (!d.ok) throw Error(d.error);
+            el('info').textContent = [d.descriptor.title, d.descriptor.payerDisclosure, d.descriptor.dataDestinationLabel,
+              d.descriptor.aliasDisclosureNote, d.paused ? 'Paused' : ''].join(' ');
+            el('fields').replaceChildren();
+            const values = d.formSchema.fields.map(f => {
+              const label = document.createElement('label');
+              label.textContent = f.label + ' (' + f.type + ') ';
+              const box = document.createElement('textarea');
+              box.cols = 60;
+              box.rows = f.type === 'array' ? 8 : 1;
+              const sample = d.descriptor.publicExampleFixtures[0]?.input[f.name];
+              box.value = typeof sample === 'string' ? sample : JSON.stringify(sample, null, 2) ?? '';
+              label.append(box);
+              el('fields').append(label, document.createElement('br'));
+              return () => [f.name, f.type === 'string' ? box.value : JSON.parse(box.value)];
+            });
+            const run = document.createElement('button');
+            run.textContent = d.paused ? 'Paused' : 'Run job';
+            run.disabled = d.paused;
+            let idempotencyKey = crypto.randomUUID();
+            run.onclick = async () => {
+              run.disabled = true;
+              try {
+                const input = Object.fromEntries(values.map(read => read()));
+                const r = await (await fetch(root + '/invoke', { method: 'POST', headers,
+                  body: JSON.stringify({input, idempotencyKey}) })).json();
+                if (current()) el('result').textContent = JSON.stringify(r, null, 2);
+                if (r.ok) idempotencyKey = crypto.randomUUID();
+              } catch (e) { if (current()) el('result').textContent = e.message; }
+              finally { run.disabled = false; }
+            };
+            el('fields').append(run);
+          } catch (e) { if (current()) el('result').textContent = e.message; }
+        };
+      `);
+      return;
+    }
+    const isExchange = req.method === 'POST' && /^\/api\/v1\/job-services\/jsvc_[\w-]+\/invitations\/exchange$/.test(path);
+    const isCallerGet = req.method === 'GET' && /^\/api\/v1\/job-services\/jsvc_[\w-]+(?:\/invocations(?:\/jsinv_[\w-]+)?|\/comparisons)?$/.test(path);
+    const isCallerInvoke = req.method === 'POST' && /^\/api\/v1\/job-services\/jsvc_[\w-]+\/(?:invoke|comparisons)$/.test(path);
+    if (path !== '/mcp/job-services' && !isExchange && !isCallerGet && !isCallerInvoke) {
+      return json({ error: 'Unknown caller route.' }, 404);
+    }
+    if (isExchange) {
+      const svcIdMatch = /^\/api\/v1\/job-services\/(jsvc_[\w-]+)\/invitations\/exchange$/.exec(path);
+      const targetSvc = svcIdMatch ? jobServicesRuntime.getService(svcIdMatch[1]) : undefined;
+      if (!targetSvc || targetSvc.workspaceKey !== normalizeTrialWorkspaceKey(activeWorkspaceDir)) {
+        return json({ error: 'No active invitation for this workspace.', code: 'SERVICE_ACCESS_REVOKED' }, 403);
+      }
+      await handleJobServicesRoutes({ req, res, path, url, json, runtime: jobServicesRuntime,
+        readBody: parseBody, resolveOwnerId: () => null });
+      return;
+    }
+    const token = /^Bearer\s+(.+)$/i.exec(req.headers.authorization ?? '')?.[1] ?? '';
+    const audience = typeof req.headers['x-agent-os-audience'] === 'string' ? req.headers['x-agent-os-audience'].trim() : '';
+    const requiredAction = path === '/mcp/job-services' ? 'mcp' : req.method === 'GET' ? 'read' : path.endsWith('/comparisons') ? 'compare' : 'form';
+    const auth = jobServicesRuntime.authenticateCallerToken(token, requiredAction, audience);
+    if (!auth || auth.service.workspaceKey !== normalizeTrialWorkspaceKey(activeWorkspaceDir)) {
+      return json({ error: 'No active grant.', code: 'SERVICE_ACCESS_REVOKED' }, 403);
+    }
+    await handleJobServicesRoutes({ req, res, path, url, json, runtime: jobServicesRuntime,
+      readBody: parseBody, resolveOwnerId: () => null });
+  } catch {
+    if (!res.headersSent) json({ error: 'Invalid caller request.' }, 400);
+    else res.end();
+  }
+});
+if (callerPort && /^\d+$/.test(callerPort) && Number(callerPort) <= 65535) {
+  callerServer.on('error', () => console.warn('Job Services caller port unavailable.'));
+  callerServer.listen(Number(callerPort), '127.0.0.1', () => {
+    const address = callerServer.address();
+    if (address && typeof address !== 'string') callerOrigin = 'http://127.0.0.1:' + address.port;
+  });
+}
+
+const server = createServer((req, res) => {
+  handlePanelRequest(req, res).catch((err: unknown) => {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error(`[panel] ${req.method ?? 'GET'} ${(req.url ?? '/').split('?')[0]} failed: ${message.slice(0, 300)}`);
+    if (!res.headersSent) {
+      try {
+        sendJson(res, { error: 'Internal Panel error.', code: 'PANEL_INTERNAL_ERROR' }, 500, req);
+      } catch {
+        res.destroy();
+      }
+    } else if (!res.writableEnded) {
+      res.destroy();
+    }
+  });
 });
 
 // WebSocket upgrade handler — two paths: /ws (panel clients) and /api/v1/agent-lobby/ws/agent (local lobby)
@@ -5323,6 +6254,14 @@ const localLobbyWss = new WebSocketServer({ noServer: true, maxPayload: MAX_WS_P
 server.on('upgrade', (request, socket, head) => {
   const reqUrl = new URL(request.url ?? '/', `http://127.0.0.1:${boundPort}`);
   const pathname = reqUrl.pathname;
+  // Every upgrade, in every mode, must target a loopback Host and come from a loopback
+  // Origin (when a browser sends one). This blocks DNS-rebinding and cross-site pages from
+  // opening the panel, lobby or PTY sockets; desktop mode additionally checks the token.
+  if (!isAllowedLocalMutation(request)) {
+    socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+    socket.destroy();
+    return;
+  }
   if (DESKTOP_MODE) {
     const authCheck = verifyDesktopSessionRequest({
       expectedToken: DESKTOP_SESSION_TOKEN,
@@ -5344,6 +6283,23 @@ server.on('upgrade', (request, socket, head) => {
     panelWss.handleUpgrade(request, socket, head, (ws) => panelWss.emit('connection', ws, request));
   } else if (pathname === '/api/v1/agent-lobby/ws/agent') {
     localLobbyWss.handleUpgrade(request, socket, head, (ws) => localLobbyWss.emit('connection', ws, request));
+  } else if (pathname.startsWith('/api/pty/')) {
+    let ptySessionId = '';
+    try {
+      ptySessionId = decodeURIComponent(pathname.slice('/api/pty/'.length));
+    } catch {
+      socket.destroy();
+      return;
+    }
+    const grantId = reqUrl.searchParams.get('grantId') ?? undefined;
+    const wsSurface = DESKTOP_MODE ? 'desktop' : 'local';
+    panelWss.handleUpgrade(request, socket, head, (ws) => {
+      scopedPtyManager.attachWebSocket(ptySessionId, ws, {
+        grantId,
+        surface: wsSurface,
+        workspaceDir: activeWorkspaceDir,
+      });
+    });
   } else {
     socket.destroy();
   }
@@ -5421,6 +6377,11 @@ function dispatchLocalLobbyOut(senderConn: Connection, out: Outbound[]): void {
     }
   }
 }
+
+// Gated Feast frontier completions arrive after the Boss's handle() call returned.
+localLobbyCoordinator.setAsyncOutboundSink((_lobbyId, out) =>
+  dispatchLocalLobbyOut({ connId: '', lobbyId: LOCAL_LOBBY_ID, orgId: 'local' }, out),
+);
 
 localLobbyWss.on('connection', (ws: WebSocket) => {
   const conn: Connection = {
@@ -5679,10 +6640,12 @@ server.listen(PORT, '127.0.0.1', () => {
     mode: RUNTIME_PATHS.mode,
     panelPort: boundPort,
     relayPort: RELAY_PORT,
-    ...(DESKTOP_MODE ? { token: DESKTOP_SESSION_TOKEN } : {}),
+    ...(DESKTOP_MODE ? { token: DESKTOP_SESSION_TOKEN, operatorPairCode: operatorAuthority.issuePairingCode().code } : {}),
     pid: process.pid,
   };
   console.log(`AGENT_OS_READY:${JSON.stringify(readyPayload)}`);
+  // Local (browser) mode: the operator pairing link goes to this terminal only.
+  if (!DESKTOP_MODE) printOperatorPairingLink(boundPort);
 
   // Auto-start relay unless --no-relay
   if (!NO_RELAY) {
@@ -5718,14 +6681,31 @@ const shutdown = () => {
   stopRelay();
   for (const slug of [...runningProcesses.keys()]) stopAgent(slug);
   void multiplexedAgentHost.stopAll();
+  scopedPtyManager.disposeAll();
   for (const run of scheduledRuns.values()) {
     void run.abort();
   }
   for (const client of wsClients) {
     try { client.close(); } catch { /* ignore */ }
   }
+  callerServer.close();
   server.close();
-  process.exit(0);
+  // Stop Forge training/merge workers (whole process trees) and flush capture before exiting.
+  try { targetControllerManager.dispose(); } catch { /* ignore */ }
+  void Promise.race([
+    Promise.all([
+      forgeService.shutdown().catch(() => undefined),
+      isolationProxyReady.then(() => isolationProxy.stop()).catch(() => undefined),
+    ]),
+    new Promise((resolveWait) => setTimeout(resolveWait, 15_000).unref()),
+  ]).finally(() => process.exit(0));
 };
 process.on('SIGTERM', shutdown);
 process.on('SIGINT', shutdown);
+// Terminal-only re-pairing path (no HTTP endpoint can mint a pairing code): `kill -USR2 <pid>`.
+// Rate limited (one re-issue per 30 s); never invalidates the session secret of paired browsers.
+if (!DESKTOP_MODE && process.platform !== 'win32') {
+  process.on('SIGUSR2', () => {
+    if (boundPort) printOperatorPairingLink(boundPort, true);
+  });
+}

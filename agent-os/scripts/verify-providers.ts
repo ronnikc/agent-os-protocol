@@ -33,6 +33,7 @@ import {
   assertNoInlineSecret,
   loadProviderConfigsFromEnv,
   MissingApiKeyError,
+  XaiCompatibleProvider,
 } from '@agent-os/providers';
 
 // ── Tiny test runner ──
@@ -75,7 +76,7 @@ async function main(): Promise<void> {
   // 1 ── Registry ──────────────────────────────────────────────────────────────
   await check('registry registers cloud BYOK + local offline providers', () => {
     const ids = providerRegistry.list().map((p) => p.id).sort();
-    assert.deepEqual(ids, ['anthropic-compatible', 'gemini-compatible', 'lmstudio-local', 'ollama-local', 'openai-compatible', 'unsloth-local']);
+    assert.deepEqual(ids, ['anthropic-compatible', 'gemini-compatible', 'lmstudio-local', 'ollama-local', 'openai-compatible', 'unsloth-local', 'xai-compatible']);
   });
 
   await check('validateAll degrades unconfigured / keyless providers (no throw)', async () => {
@@ -353,6 +354,41 @@ async function main(): Promise<void> {
     assert.ok(rec.last().init.headers?.authorization?.includes('sk-test-openai-LOCAL'));
     // …but the config that would cross a lobby boundary carries no secret.
     assert.ok(!JSON.stringify(redactProviderConfig(openaiCfg)).includes('sk-test-openai-LOCAL'));
+  });
+
+  // 6 ── xAI / Grok: OpenAI wire to api.x.ai only; shared streaming tool_calls ──
+  await check('xai complete() POSTs https://api.x.ai/v1/chat/completions with Bearer from XAI_API_KEY', async () => {
+    process.env.XAI_API_KEY = 'xai-test-LOCALabcdefghijklmnopqrstuvwxyz';
+    try {
+      const rec = recordingFetch(() => json({ choices: [{ message: { content: 'grok ok' } }] }));
+      const p = new XaiCompatibleProvider({ fetchFn: rec.fetchFn, env: {} });
+      await p.configure({ id: 'xai-compatible', model: 'grok-4' });
+      const r = await p.complete({ messages: [{ role: 'user', content: 'hi' }], tools: [{ type: 'function', function: { name: 't', parameters: { type: 'object' } } }] });
+      assert.equal(r.content, 'grok ok');
+      assert.equal(rec.last().url, 'https://api.x.ai/v1/chat/completions');
+      assert.equal(rec.last().init.headers?.authorization, 'Bearer xai-test-LOCALabcdefghijklmnopqrstuvwxyz');
+      assert.equal(JSON.parse(rec.last().init.body!).tools[0].type, 'function');
+      assert.equal((await p.validateConfig({ id: 'xai-compatible', model: 'grok-4', baseUrl: 'http://169.254.169.254' })).ok, false);
+    } finally {
+      delete process.env.XAI_API_KEY;
+    }
+  });
+
+  await check('openai stream() emits accumulated delta.tool_calls as tool_call events; text output unchanged', async () => {
+    const body =
+      'data: {"choices":[{"delta":{"content":"a"}}]}\n\n' +
+      'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"f","arguments":"{\\"x\\""}}]}}]}\n\n' +
+      'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":":1}"}}]}}]}\n\n' +
+      'data: [DONE]\n\n';
+    const p = new OpenAICompatibleProvider({ fetchFn: recordingFetch(() => sse(body)).fetchFn, apiKey: 'sk-x' });
+    await p.configure({ id: 'openai-compatible', model: 'gpt-4o' });
+    const evts: unknown[] = [];
+    for await (const e of p.stream({ messages: [{ role: 'user', content: 'hi' }] })) evts.push(e);
+    assert.deepEqual(evts, [
+      { type: 'text', content: 'a' },
+      { type: 'tool_call', toolCall: { id: 'c1', name: 'f', arguments: { x: 1 } } },
+      { type: 'done' },
+    ]);
   });
 
   delete process.env.OPENAI_API_KEY;

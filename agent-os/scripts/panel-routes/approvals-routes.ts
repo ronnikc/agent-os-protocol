@@ -11,6 +11,7 @@ import {
   type DecisionOutcome,
   type DecisionReceipt,
   type LobbyRequest,
+  type UnifiedApprovalsInput,
   type UnifiedApprovalSource,
   type WorkspaceFinOpsGuard,
 } from '@agent-os-protocol/protocol-core';
@@ -26,6 +27,7 @@ import { assertNotVoiceSigned } from '@agent-os/adapters';
 import type { CheckpointAction, LoopRunStore } from '@agent-os/loop';
 import type { SelfLearningEngine } from '@agent-os/memory';
 import type { PanelRouteContext, RecordLocalRequestDecisionFn } from './types.js';
+import { refuseWithoutOperator, type OperatorRequestCheck } from './operator-auth.js';
 
 export interface ApprovalsRouteDeps {
   localLobbyId: string;
@@ -37,6 +39,15 @@ export interface ApprovalsRouteDeps {
   unifiedReceiptStore: UnifiedDecisionReceiptStore;
   localRequestDecisionHook?: RequestDecisionHook;
   recordLocalRequestDecision: RecordLocalRequestDecisionFn;
+  /**
+   * Human-operator factor (Sprint 37.4.0 fix wave): a unified approval decision is owner consent, so it
+   * needs the paired operator session; absent → decisions fail closed (403).
+   */
+  /** Optional source of deduplicated `v5.5.0` Job Trial delegation exceptions. */
+  getJobTrialExceptions?: () => NonNullable<UnifiedApprovalsInput['jobTrialExceptions']>;
+  /** Optional resolver invoked when the paired operator decides a `job_trial` exception. */
+  resolveJobTrialException?: (sourceId: string, decision: DecisionOutcome, notes: string) => boolean;
+  operator?: OperatorRequestCheck;
 }
 
 export async function handleApprovalsRoutes(
@@ -75,6 +86,7 @@ export async function handleApprovalsRoutes(
       skillProposals: getLearningEngine().listProposals('pending_review'),
       handoffs: coordinator.handoffs.list(),
       finopsAlerts,
+      jobTrialExceptions: deps.getJobTrialExceptions?.(),
     });
     sendJson(res, { ok: true, ...inbox }, 200, req);
     return true;
@@ -104,6 +116,14 @@ export async function handleApprovalsRoutes(
       return true;
     }
     const body = await parseBody(req);
+    if (body.__invalid_json === true) {
+      sendJson(res, { error: 'Request body is not valid JSON.', code: 'APPROVAL_INVALID_JSON' }, 400, req);
+      return true;
+    }
+    if (body.__body_too_large === true) {
+      sendJson(res, { error: 'Request body is too large.', code: 'APPROVAL_BODY_TOO_LARGE' }, 413, req);
+      return true;
+    }
     const voiceGuard = assertNotVoiceSigned({
       body,
       headers: req.headers,
@@ -113,6 +133,9 @@ export async function handleApprovalsRoutes(
       sendJson(res, { ok: false, code: voiceGuard.code, error: voiceGuard.error }, voiceGuard.status, req);
       return true;
     }
+    // Voice can never sign (checked first, whoever asks); beyond that,
+    // loopback is not the owner: an agent must never approve (or reject) a request itself.
+    if (refuseWithoutOperator(ctx, deps.operator, 'An approval decision')) return true;
     const source = String(body.source || '') as UnifiedApprovalSource;
     const sourceId = String(body.sourceId || '');
     const decision = String(body.decision || '');
@@ -361,6 +384,66 @@ export async function handleApprovalsRoutes(
         ...(gate.decision_receipt ? { decision_receipt: gate.decision_receipt } : {}),
       });
       sendJson(res, { ok: true, source, sourceId, decision: normalizedDecision, decision_receipt: receiptRecord.decision_receipt ?? null }, 200, req);
+      return true;
+    }
+
+    if (source === 'job_trial') {
+      const existing = deps.getJobTrialExceptions?.().find(
+        (ex) => `${ex.delegationId}:${ex.occurrenceKey}` === sourceId,
+      );
+      const title = existing?.title || `Job Trial Exception: ${sourceId}`;
+      const summary = existing
+        ? `${existing.reason} | Next: ${existing.proposedNextStep}`.slice(0, 400)
+        : decisionNotes || `Reviewed Job Trial exception ${sourceId}.`;
+      const metadata = existing
+        ? {
+            delegationId: existing.delegationId,
+            occurrenceKey: existing.occurrenceKey,
+            trialId: existing.trialId,
+            reason: existing.reason,
+            actualOutputSummary: existing.actualOutputSummary,
+            proposedNextStep: existing.proposedNextStep,
+          }
+        : undefined;
+      const gate = await evaluateNonLobbyGate({
+        title,
+        summary,
+        agent: 'job-trial-runner',
+        actionLabel: 'review_exception',
+        metadata,
+      });
+      if (!gate.ok) {
+        sendJson(res, { error: gate.error, ...(gate.terms_digest ? { terms_digest: gate.terms_digest } : {}) }, gate.status, req);
+        return true;
+      }
+      const resolved = deps.resolveJobTrialException?.(sourceId, normalizedDecision, decisionNotes) ?? false;
+      if (!resolved) {
+        sendJson(res, { error: 'Job Trial exception not found.' }, 404, req);
+        return true;
+      }
+      const receiptRecord = unifiedReceiptStore.record({
+        id: `job_trial:${sourceId}`,
+        source: 'job_trial',
+        sourceId,
+        decision: normalizedDecision,
+        decided_by: gate.patch.decided_by || decidedBy,
+        decided_at: gate.patch.decided_at || new Date().toISOString(),
+        terms_digest: gate.terms_digest,
+        ...(gate.mandate_ref ? { mandate_ref: gate.mandate_ref } : {}),
+        ...(gate.decision_receipt ? { decision_receipt: gate.decision_receipt } : {}),
+      });
+      sendJson(
+        res,
+        {
+          ok: true,
+          source: 'job_trial',
+          sourceId,
+          decision: normalizedDecision,
+          decision_receipt: receiptRecord.decision_receipt ?? null,
+        },
+        200,
+        req,
+      );
       return true;
     }
 

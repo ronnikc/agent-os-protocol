@@ -1,19 +1,41 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 R Digital
+#
+# Desktop installers (Win / Mac / Linux) + package-manager manifests.
+#
+# This workflow never creates or edits the GitHub Release. The release workflow
+# (publish-sdk.yml) calls it via workflow_call for a validated tag/commit; it stages the
+# installers and manifests as the `release-asset-desktop` artifact, and the release owner job
+# there attaches them. A manual dispatch builds everything without publishing.
+
 name: Release Desktop App (Win / Mac / Linux)
 
 on:
-  push:
-    tags:
-      - 'v*.*.*'
+  workflow_call:
+    inputs:
+      ref:
+        description: 'Commit SHA to build (validated by the caller)'
+        required: true
+        type: string
+      version:
+        description: 'Release version X.Y.Z (no leading v)'
+        required: true
+        type: string
+      dry_run:
+        description: 'Skip the SLSA provenance attestation (build-only run)'
+        required: false
+        default: true
+        type: boolean
   workflow_dispatch:
     inputs:
       dry_run:
-        description: 'Build installers & manifests without publishing a GitHub Release'
+        description: 'Build installers & manifests only (true skips the SLSA attestation; nothing is ever published from here)'
         required: false
         default: true
         type: boolean
 
 permissions:
-  contents: write
+  contents: read
   id-token: write
   attestations: write
 
@@ -26,22 +48,24 @@ jobs:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             bundles: msi,nsis
-            artifact_name: desktop-win-x64
+            artifact_name: desktop-installer-win-x64
           - os: macos-latest
             target: aarch64-apple-darwin
             bundles: app,dmg
-            artifact_name: desktop-mac-arm64
+            artifact_name: desktop-installer-mac-arm64
           - os: macos-latest
             target: x86_64-apple-darwin
             bundles: app,dmg
-            artifact_name: desktop-mac-x64
+            artifact_name: desktop-installer-mac-x64
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             bundles: appimage,deb
-            artifact_name: desktop-linux-x64
+            artifact_name: desktop-installer-linux-x64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
 
       - uses: actions/setup-node@v7
         with:
@@ -52,6 +76,7 @@ jobs:
         run: |
           npm ci
           npm run build-sdk
+          npm run build-workbench-ui
           npm run build-desktop-sidecar
 
       - name: Fetch SHA-256-verified bundled Node.js 22 runtime (${{ matrix.target }})
@@ -94,19 +119,63 @@ jobs:
           if [ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
             unset TAURI_SIGNING_PRIVATE_KEY
           fi
-          npx tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
-
-      - name: Ad-hoc sign macOS .app when no Apple Developer ID secret is configured
-        if: matrix.os == 'macos-latest'
-        env:
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-        run: |
-          if [ -z "$APPLE_CERTIFICATE" ]; then
-            APP_BUNDLE=$(find apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle/macos -maxdepth 1 -name '*.app' | head -n 1)
-            if [ -n "$APP_BUNDLE" ]; then
-              codesign --force --deep --sign - "$APP_BUNDLE"
-              echo "Ad-hoc signed $APP_BUNDLE for Apple Silicon compatibility"
+          if [ "${{ matrix.os }}" = "macos-latest" ] && [ -z "${APPLE_CERTIFICATE:-}" ]; then
+            # Build .app first so ad-hoc signing applies BEFORE packaging into the .dmg
+            npx tauri build --target ${{ matrix.target }} --bundles app
+            APP_BUNDLE=$(find src-tauri/target/${{ matrix.target }}/release/bundle/macos -maxdepth 1 -name '*.app' | head -n 1)
+            if [ -z "$APP_BUNDLE" ]; then
+              echo "ERROR: built macOS .app bundle not found" >&2
+              exit 1
             fi
+            # Ad-hoc sign EVERY embedded Mach-O (Contents/MacOS/agent-os-node sidecar, the main
+            # executable, *.node addons, dylibs) inside-out, then the bundle. Failures are fatal.
+            SIGNED=0
+            while IFS= read -r -d '' f; do
+              if file -b "$f" | grep -q 'Mach-O'; then
+                codesign --force --sign - "$f"
+                SIGNED=$((SIGNED + 1))
+              fi
+            done < <(find "$APP_BUNDLE/Contents" -type f -print0)
+            if [ "$SIGNED" -eq 0 ]; then
+              echo "ERROR: no embedded Mach-O executables found under $APP_BUNDLE/Contents" >&2
+              exit 1
+            fi
+            echo "Ad-hoc signed $SIGNED embedded Mach-O binaries"
+            codesign --force --deep --sign - "$APP_BUNDLE"
+            codesign --verify --deep --strict "$APP_BUNDLE"
+            echo "Ad-hoc signed & verified $APP_BUNDLE prior to DMG packaging"
+
+            # Version source of truth for bundle names is tauri.conf.json (not package.json)
+            APP_VER=$(node -p "require('./src-tauri/tauri.conf.json').version")
+            DMG_ARCH="x64"
+            if [ "${{ matrix.target }}" = "aarch64-apple-darwin" ]; then
+              DMG_ARCH="aarch64"
+            fi
+            DMG_DIR="src-tauri/target/${{ matrix.target }}/release/bundle/dmg"
+            DMG_STAGE=$(mktemp -d)
+            mkdir -p "$DMG_DIR"
+            cp -R "$APP_BUNDLE" "$DMG_STAGE/"
+            ln -s /Applications "$DMG_STAGE/Applications"
+            DMG_OUT="$DMG_DIR/Agent OS Protocol_${APP_VER}_${DMG_ARCH}.dmg"
+            rm -f "$DMG_OUT"
+            # hdiutil intermittently fails with "Resource busy" on hosted macOS runners: retry with backoff.
+            for attempt in 1 2 3 4 5; do
+              if hdiutil create -volname "Agent OS Protocol" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_OUT"; then
+                break
+              fi
+              if [ "$attempt" -eq 5 ]; then
+                echo "ERROR: hdiutil create failed after $attempt attempts" >&2
+                exit 1
+              fi
+              echo "hdiutil create failed (attempt $attempt; usually 'Resource busy'); retrying in $((attempt * 5))s" >&2
+              sleep $((attempt * 5))
+            done
+            rm -rf "$DMG_STAGE"
+            hdiutil verify "$DMG_OUT"
+            # The .app inside is ad-hoc signed; the DMG container itself is not signed or notarized.
+            echo "Created DMG containing the ad-hoc-signed app (DMG itself unsigned, not notarized): $DMG_OUT"
+          else
+            npx tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
           fi
 
       - name: Collect installer artifacts
@@ -124,26 +193,67 @@ jobs:
         with:
           name: ${{ matrix.artifact_name }}
           path: release-artifacts/*
+          if-no-files-found: error
+          overwrite: true
 
   publish-manifests:
     needs: build-installers
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
       - uses: actions/setup-node@v7
         with:
           node-version: '22'
+      # Only this workflow's installers: when called from the release workflow, the run also
+      # holds SDK, crate and Python artifacts, which must not leak into SHA256SUMS or the SBOM.
       - uses: actions/download-artifact@v8
         with:
+          pattern: desktop-installer-*
           path: collected-artifacts
           merge-multiple: true
+
+      # Signing keys are optional drop-ins (ad-hoc macOS signing and an unsigned latest.json are used
+      # without them), so their absence is reported loudly instead of passing silently. Set the
+      # repository variable AGENT_OS_REQUIRE_RELEASE_SIGNING=true to make a missing key fail a real
+      # (non-dry-run) release.
+      - name: Report release signing status
+        env:
+          HAS_APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE != '' }}
+          HAS_TAURI_UPDATER_KEY: ${{ secrets.TAURI_UPDATER_PRIVATE_KEY != '' }}
+          HAS_LATEST_JSON_KEY: ${{ secrets.AGENT_OS_UPDATER_ED25519_PRIVATE_KEY_PEM != '' }}
+          REQUIRE_SIGNING: ${{ vars.AGENT_OS_REQUIRE_RELEASE_SIGNING }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          missing=()
+          [ "$HAS_APPLE_CERTIFICATE" = "true" ] || missing+=("APPLE_CERTIFICATE (macOS builds are ad-hoc signed, not notarized)")
+          [ "$HAS_TAURI_UPDATER_KEY" = "true" ] || missing+=("TAURI_UPDATER_PRIVATE_KEY (no Tauri updater signatures)")
+          [ "$HAS_LATEST_JSON_KEY" = "true" ] || missing+=("AGENT_OS_UPDATER_ED25519_PRIVATE_KEY_PEM (latest.json is unsigned)")
+          {
+            echo "### Desktop release signing"
+            if [ ${#missing[@]} -eq 0 ]; then
+              echo "All signing keys are configured."
+            else
+              echo "Missing signing keys:"
+              for m in "${missing[@]}"; do echo "- $m"; done
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ ${#missing[@]} -gt 0 ]; then
+            for m in "${missing[@]}"; do echo "::warning title=Unsigned desktop release::$m"; done
+            if [ "$REQUIRE_SIGNING" = "true" ] && [ "$DRY_RUN" != "true" ]; then
+              echo "::error::AGENT_OS_REQUIRE_RELEASE_SIGNING=true and signing keys are missing; refusing to publish."
+              exit 1
+            fi
+          fi
 
       - name: Generate SHA256SUMS, Homebrew Cask, Winget, Scoop & signed latest.json
         env:
           AGENT_OS_UPDATER_ED25519_PRIVATE_KEY_PEM: ${{ secrets.AGENT_OS_UPDATER_ED25519_PRIVATE_KEY_PEM }}
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          if [ "$GITHUB_REF_TYPE" != "tag" ]; then
+          VERSION="${INPUT_VERSION:-}"
+          if [ -z "$VERSION" ]; then
             VERSION=$(node -p "require('./package.json').version")
           fi
           node scripts/generate-desktop-release-manifests.mjs \
@@ -156,7 +266,7 @@ jobs:
         run: node scripts/generate-sbom.mjs --out release-manifests/agent-os-sbom.cdx.json
 
       - name: Generate SLSA build provenance attestation (free on public repos)
-        if: ${{ github.event_name == 'push' || inputs.dry_run == false }}
+        if: ${{ inputs.dry_run == false }}
         uses: actions/attest-build-provenance@v4
         with:
           subject-path: 'collected-artifacts/*'
@@ -169,10 +279,7 @@ jobs:
             collected-artifacts/*
             release-manifests/**/*
 
-      - name: Publish GitHub Release with installers & manifests
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Stage installers & manifests for the release owner
         run: |
           mkdir -p release-upload
           cp collected-artifacts/* release-upload/
@@ -183,10 +290,11 @@ jobs:
           cp release-manifests/winget/RonniKC.AgentOSProtocol.yaml release-upload/
           cp release-manifests/scoop/agent-os.json release-upload/
           ls -la release-upload/
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" release-upload/* --clobber
-          else
-            gh release create "$GITHUB_REF_NAME" release-upload/* \
-              --title "Agent OS Protocol $GITHUB_REF_NAME" \
-              --generate-notes
-          fi
+
+      - name: Upload staged desktop release assets
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-asset-desktop
+          path: release-upload/*
+          if-no-files-found: error
+          overwrite: true

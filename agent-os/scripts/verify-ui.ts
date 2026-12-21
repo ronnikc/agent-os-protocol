@@ -158,14 +158,16 @@ async function main(): Promise<void> {
     }
   });
 
-  await check('index.html imports all 11 tab scripts', () => {
-    const html = read('agent-os-panel/index.html');
+  await check('index.html imports all 11 tab scripts (via the external main.js module entry)', () => {
+    // Strict CSP (script-src 'self'): the module entry is the external main.js, never an inline script.
+    assert.ok(read('agent-os-panel/index.html').includes('<script type="module" src="main.js"></script>'), 'index.html loads main.js');
+    const html = read('agent-os-panel/main.js');
     const requiredImports = [
       './tabs/agents.js', './tabs/lobby.js', './tabs/messages.js', './tabs/tasks.js', './tabs/requests.js',
       './tabs/sprint.js', './tabs/scheduled.js', './tabs/files.js', './tabs/gantt.js', './tabs/memory.js', './tabs/loop.js'
     ];
     for (const imp of requiredImports) {
-      assert.ok(html.includes(`import '${imp}'`), `Tab script import for "${imp}" is missing in index.html`);
+      assert.ok(html.includes(`import '${imp}'`), `Tab script import for "${imp}" is missing in main.js`);
     }
   });
 
@@ -223,7 +225,7 @@ async function main(): Promise<void> {
     assert.ok(css.includes('backdrop-filter'), 'website styles.css does not implement glassmorphism blur');
   });
 
-  await check('website News blog index, RSS feed, sitemap, /try tour, /launch, /llms.txt, and all v1.0.0..v5.0.1 release posts exist', () => {
+  await check('website News blog index, RSS feed, sitemap, /try tour, /launch, /llms.txt, and all v1.0.0..v5.9.0 release posts exist', () => {
     const mainHtml = read('apps/website/index.html');
     assert.ok(mainHtml.includes('href="/news/"'), 'website index.html missing News menu link');
     assert.ok(mainHtml.includes('href="/launch/"'), 'website index.html missing Launch Agent menu link');
@@ -235,10 +237,10 @@ async function main(): Promise<void> {
     assert.ok(existsSync(R('apps/website/news/index.html')), 'apps/website/news/index.html missing');
     assert.ok(existsSync(R('apps/website/news/rss.xml')), 'apps/website/news/rss.xml missing');
     const newsIndex = read('apps/website/news/index.html');
-    const latestPost = read('apps/website/news/v5.0.1.html');
+    const latestPost = read('apps/website/news/v5.9.0.html');
     for (const tag of ['og:site_name', 'og:image:width', 'og:image:height', 'twitter:title', 'twitter:description', 'twitter:image']) {
       assert.ok(newsIndex.includes(tag), `apps/website/news/index.html missing ${tag}`);
-      assert.ok(latestPost.includes(tag), `apps/website/news/v5.0.1.html missing ${tag}`);
+      assert.ok(latestPost.includes(tag), `apps/website/news/v5.9.0.html missing ${tag}`);
     }
     assert.ok(latestPost.includes('og-card.jpg'), 'news posts must reference 1200x630 og-card.jpg');
     assert.ok(latestPost.includes('T12:00:00Z'), 'article:published_time must include full ISO-8601 timestamp');
@@ -248,7 +250,7 @@ async function main(): Promise<void> {
     assert.ok(sitemap.includes('/launch/'), 'sitemap.xml missing /launch/');
     assert.ok(sitemap.includes('/try/'), 'sitemap.xml missing /try/');
     assert.ok(sitemap.includes('/llms.txt'), 'sitemap.xml missing /llms.txt');
-    for (const ver of ['v1.0.0', 'v1.5.0', 'v2.0.0', 'v2.5.0', 'v2.6.0', 'v2.7.0', 'v3.0.0', 'v3.1.0', 'v3.2.0', 'v3.3.0', 'v3.4.0', 'v3.5.0', 'v3.5.1', 'v3.5.2', 'v3.6.0', 'v3.7.0', 'v3.8.0', 'v3.9.0', 'v4.0.0', 'v4.0.1', 'v4.1.0', 'v4.2.0', 'v4.3.0', 'v4.4.1', 'v4.5.0', 'v4.6.0', 'v5.0.1']) {
+    for (const ver of ['v1.0.0', 'v1.5.0', 'v2.0.0', 'v2.5.0', 'v2.6.0', 'v2.7.0', 'v3.0.0', 'v3.1.0', 'v3.2.0', 'v3.3.0', 'v3.4.0', 'v3.5.0', 'v3.5.1', 'v3.5.2', 'v3.6.0', 'v3.7.0', 'v3.8.0', 'v3.9.0', 'v4.0.0', 'v4.0.1', 'v4.1.0', 'v4.2.0', 'v4.3.0', 'v4.4.1', 'v4.5.0', 'v4.6.0', 'v5.0.1', 'v5.1.0', 'v5.2.0', 'v5.3.0', 'v5.4.0', 'v5.5.0', 'v5.6.0', 'v5.7.0', 'v5.9.0']) {
       assert.ok(existsSync(R(`apps/website/news/${ver}.html`)), `Missing release post ${ver}.html`);
       assert.ok(newsIndex.includes(`/news/${ver}.html`), `News index missing link to ${ver}`);
       assert.ok(sitemap.includes(`/news/${ver}.html`), `sitemap.xml missing ${ver}`);
@@ -344,7 +346,7 @@ async function main(): Promise<void> {
     for (const id of ['btn-ux-mode-toggle', 'btn-open-onboarding', 'btn-open-sandbox-diff', 'header-workspace-pill']) {
       assert.ok(html.includes(`id="${id}"`), `index.html missing ${id}`);
     }
-    assert.ok(html.includes("./tabs/desktop-ux.js"), 'index.html missing desktop-ux.js import');
+    assert.ok(read('agent-os-panel/main.js').includes("./tabs/desktop-ux.js"), 'main.js missing desktop-ux.js import');
     assert.ok(css.includes('body.workspace-mode') && css.includes('.onboarding-stepper'), 'styles.css missing Workspace Mode or onboarding styles');
     for (const token of ['openOnboardingWizard', 'openSandboxDiffDrawer', 'keychain_set_secret', '/api/desktop/secrets', '/api/sandbox/capabilities', '/api/sandbox/undo', 'buildMcpClientConfigPreview']) {
       assert.ok(uxJs.includes(token), `desktop-ux.js missing ${token}`);
@@ -366,7 +368,7 @@ async function main(): Promise<void> {
     assert.ok(existsSync(R('agent-os-panel/tabs/ops-cockpit.js')), 'ops-cockpit.js missing');
     const opsJs = read('agent-os-panel/tabs/ops-cockpit.js');
     assert.ok(html.includes('id="btn-open-ops-cockpit"'), 'index.html missing btn-open-ops-cockpit');
-    assert.ok(html.includes('./tabs/ops-cockpit.js'), 'index.html missing ops-cockpit.js import');
+    assert.ok(read('agent-os-panel/main.js').includes('./tabs/ops-cockpit.js'), 'main.js missing ops-cockpit.js import');
     for (const token of ['openOpsCockpitModal', '/api/finops/policy', '/api/providers/local-models', '/api/learning/scorecards', '/api/learning/proposals', '/api/eval/run', '/api/ops/otel', '/api/ops/workspace-export', '/api/ops/workspace-import']) {
       assert.ok(opsJs.includes(token), `ops-cockpit.js missing ${token}`);
     }

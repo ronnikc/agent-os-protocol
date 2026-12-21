@@ -70,6 +70,8 @@ export interface QuotedX402Rail {
 }
 
 export interface QuotedX402Service {
+  listingRevision?: number;
+  disclosureDigest?: string;
   paymentId: string;
   expiresAt?: string;
   service: {
@@ -288,6 +290,11 @@ export class ConcordiumAutonomousPayer {
         reason: `Could not obtain valid HTTP 402 quote from ${endpoints.quoteUrl} (HTTP ${quoteRes.status}).`,
       };
     }
+    if ((quoteBody.listingRevision !== undefined || quoteBody.disclosureDigest !== undefined) &&
+        (!Number.isSafeInteger(quoteBody.listingRevision) || Number(quoteBody.listingRevision) < 1 ||
+         !/^[a-f0-9]{64}$/.test(quoteBody.disclosureDigest ?? '') || quoteBody.service?.slug !== endpoints.slug)) {
+      return { ok: false, status: 'denied', code: 'QUOTE_REVISION_MISMATCH', reason: 'Incomplete listing binding.' };
+    }
     if (!quoteBody.service?.backendReady) {
       return {
         ok: false,
@@ -382,6 +389,7 @@ export class ConcordiumAutonomousPayer {
       intentId,
       fundingSource: policyFundingSource,
       executionContext: {
+        ...(quoteBody.disclosureDigest ? { listingRevision: quoteBody.listingRevision, disclosureDigest: quoteBody.disclosureDigest } : {}),
         invokeUrl: endpoints.invokeUrl,
         paymentId: quoteBody.paymentId,
         amountDisplay: matchedRail.amountDisplay,
@@ -401,6 +409,7 @@ export class ConcordiumAutonomousPayer {
         sellerDid,
         sellerOrigin: endpoints.sellerOrigin,
         serviceSlug: endpoints.slug,
+        ...(quoteBody.disclosureDigest ? { serviceTermsDigest: quoteBody.disclosureDigest } : {}),
         payeeAddress: matchedRail.payTo,
         operation: 'x402-pay',
         quoteExpiresAt,
@@ -474,10 +483,10 @@ export class ConcordiumAutonomousPayer {
   }): Promise<ExecuteAutonomousPurchaseResult> {
     const { order } = params;
     const ctx = order.executionContext;
-    const invokeUrl = params.invokeUrl || ctx?.invokeUrl;
-    const paymentId = params.paymentId || ctx?.paymentId;
-    const amountDisplay = params.amountDisplay || ctx?.amountDisplay;
-    const input = params.input ?? ctx?.input ?? {};
+    const invokeUrl = ctx?.invokeUrl || params.invokeUrl;
+    const paymentId = ctx?.paymentId || params.paymentId;
+    const amountDisplay = ctx?.amountDisplay || params.amountDisplay;
+    const input = ctx?.input ?? params.input ?? {};
     if (!invokeUrl || !paymentId || !amountDisplay) {
       return {
         ok: false,
@@ -486,6 +495,19 @@ export class ConcordiumAutonomousPayer {
         reason: `Order "${order.orderId}" is missing execution context (invokeUrl/paymentId/amountDisplay).`,
         order,
       };
+    }
+    // A delayed approval must still match a fresh merchant quote immediately before submission.
+    if (ctx?.disclosureDigest) {
+      const current = await this.fetchImpl(invokeUrl.replace(/\/invoke$/, '?format=quote'),
+        { headers: { Accept: 'application/json' }, cache: 'no-store' }).catch(() => null);
+      const fresh: QuotedX402Service | null = current?.status === 402 ? await current.json().catch(() => null) : null;
+      if (!fresh?.service?.backendReady || fresh.service.slug !== order.quote.serviceSlug ||
+          fresh.disclosureDigest !== ctx.disclosureDigest || fresh.listingRevision !== ctx.listingRevision ||
+          !fresh.accepts?.some(r => r.payTo === order.quote.payeeAddress && r.amountDisplay === amountDisplay &&
+            r.network === order.quote.network && r.asset.toUpperCase() === order.quote.assetId.replace(/^PLT:/i, '').toUpperCase())) {
+        return { ok: false, status: 'denied', code: 'QUOTE_REVISION_MISMATCH', order,
+          reason: 'Listing changed or could not be confirmed. No transfer submitted.' };
+      }
     }
     const attemptId = `att_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
 
@@ -666,10 +688,10 @@ export class ConcordiumAutonomousPayer {
     }
 
     const ctx = order.executionContext;
-    const invokeUrl = params.invokeUrl || ctx?.invokeUrl;
-    const paymentId = params.paymentId || ctx?.paymentId;
-    const amountDisplay = params.amountDisplay || ctx?.amountDisplay;
-    const input = params.input ?? ctx?.input ?? {};
+    const invokeUrl = ctx?.invokeUrl || params.invokeUrl;
+    const paymentId = ctx?.paymentId || params.paymentId;
+    const amountDisplay = ctx?.amountDisplay || params.amountDisplay;
+    const input = ctx?.input ?? params.input ?? {};
 
     if (!invokeUrl || !paymentId || !amountDisplay) {
       return {
@@ -794,7 +816,9 @@ export class ConcordiumAutonomousPayer {
           'payment-signature': JSON.stringify(paymentProof),
           ...(isRecovery ? { 'x-agent-os-recovery': '1' } : {}),
         },
-        body: JSON.stringify({ input }),
+        body: JSON.stringify({ input, ...(!isRecovery && order.executionContext?.disclosureDigest
+          ? { expectedRevision: order.executionContext.listingRevision, expectedDisclosureDigest: order.executionContext.disclosureDigest }
+          : {}) }),
       });
       const invokeData = (await invokeRes.json().catch(() => null)) as {
         ok?: boolean;

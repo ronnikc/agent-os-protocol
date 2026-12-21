@@ -129,16 +129,21 @@ export async function openPairPhoneModal() {
   try {
     let pairRes;
     let sessRes = { sessions: [] };
+    let companionRoot = '/api/companion';
+    let managerHeaders = { 'Content-Type': 'application/json' };
     if (typeof window !== 'undefined' && window.AGENT_OS_HOSTED) {
       let sess = null;
       try { sess = JSON.parse(localStorage.getItem('agentos.hosted.session') || 'null'); } catch {}
       const lobbyId = sess?.lobbyId || 'default';
       const memberDid = sess?.identityRef || (window.state?.wallet?.address ? `did:ccd:mainnet:${window.state.wallet.address}` : `did:ccd:mainnet:owner`);
-      pairRes = await fetchJson(`/api/v1/agent-lobby/${encodeURIComponent(lobbyId)}/companion/pair`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+      companionRoot = '/api/v1/agent-lobby/' + encodeURIComponent(lobbyId) + '/companion';
+      if (sess?.token) managerHeaders.Authorization = 'Bearer ' + sess.token;
+      sessRes = await fetchJson(companionRoot + '/sessions', { headers: managerHeaders });
+      pairRes = await fetchJson(companionRoot + '/pair', {
+        method: 'POST', headers: managerHeaders,
         body: JSON.stringify({ memberDid, memberRole: 'owner', lobbyOrigin: window.location.origin, ttlMs: 120_000 }),
       });
+      if (pairRes?.pairing) pairRes = { ...pairRes, ...pairRes.pairing, pairUrl: pairRes.pairing.qrUrl };
       if (pairRes?.ok && !pairRes.pairUrl && pairRes.pairingUrl) {
         pairRes.pairUrl = pairRes.pairingUrl;
       }
@@ -168,10 +173,10 @@ export async function openPairPhoneModal() {
     root.innerHTML = `
       <div style="display:flex;flex-direction:column;gap:12px;align-items:center;text-align:center;">
         <div style="font-size:12px;color:var(--color-text-soft);max-width:440px;">
-          Open or scan on your phone to pair <strong>Agent OS Mobile Companion</strong> (inspect &amp; Passkey/WalletConnect co-sign approvals only — remote workstation execution stays disabled).
+          ${window.AGENT_OS_HOSTED ? 'Scan on your phone to inspect pending approvals.' : 'Open on this computer to inspect pending approvals. Phone pairing requires a reachable hosted lobby.'} Use an authorized signing client for decisions.
         </div>
         ${safeSvg
-          ? `<div id="pair-phone-qr-box" style="padding:12px;background:#ffffff;border-radius:10px;border:1px solid var(--color-border);display:inline-flex;">${safeSvg}</div>`
+          ? `<div id="pair-phone-qr-box" style="max-width:100%;padding:12px;background:#ffffff;border-radius:10px;border:1px solid var(--color-border);display:inline-flex;">${safeSvg}</div>`
           : `<div style="padding:12px 16px;border-radius:10px;background:rgba(0,229,212,0.08);border:1px solid rgba(0,229,212,0.3);font-size:12px;color:var(--color-cyan);">Short-lived pairing link ready — open on your phone or copy below.</div>`
         }
         <div style="font-size:12px;">
@@ -184,7 +189,7 @@ export async function openPairPhoneModal() {
           ${pairRes.pairUrl ? `<a href="${escapeHtml(pairRes.pairUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm" style="text-decoration:none;">Open Companion ↗</a>` : ''}
           <button type="button" class="btn btn-secondary btn-sm" id="pair-phone-refresh-btn">New Token</button>
         </div>
-        <div id="pair-phone-live-status" role="status" style="font-size:12px;color:var(--color-text-soft);">Waiting for Mobile Companion scan or co-sign via live SSE...</div>
+        <div id="pair-phone-live-status" role="status" style="font-size:12px;color:var(--color-text-soft);">Waiting for a device to pair.</div>
         <div style="width:100%;text-align:left;padding-top:8px;border-top:1px solid var(--color-border);">
           <strong style="font-size:12px;">Paired Devices (${sessions.length})</strong>
           ${
@@ -195,6 +200,7 @@ export async function openPairPhoneModal() {
                     (s) => `
               <div style="font-size:11px;padding:4px 0;border-top:1px solid var(--color-border);">
                 <strong>${escapeHtml(s.deviceLabel || s.sessionId)}</strong> · ${escapeHtml(s.memberRole || 'owner')} · paired ${escapeHtml(s.pairedAt || '')}
+                <button type="button" class="btn btn-sm" data-companion-revoke="${escapeHtml(s.sessionId)}">Revoke</button>
               </div>`,
                   )
                   .join('')
@@ -202,6 +208,22 @@ export async function openPairPhoneModal() {
         </div>
       </div>
     `;
+
+    for (const button of root.querySelectorAll('[data-companion-revoke]')) {
+      button.addEventListener('click', async () => {
+        button.disabled = true;
+        try {
+          await fetchJson(companionRoot + '/revoke', {
+            method: 'POST', headers: managerHeaders, body: JSON.stringify({ sessionId: button.dataset.companionRevoke }),
+          });
+          button.textContent = 'Revoked';
+          showAlert('Companion access revoked.', 'success');
+        } catch (error) {
+          button.disabled = false;
+          showAlert(error.message || 'Could not revoke companion access.', 'error');
+        }
+      });
+    }
 
     root.querySelector('#pair-phone-copy-btn')?.addEventListener('click', async () => {
       try {

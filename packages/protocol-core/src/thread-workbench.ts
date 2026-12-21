@@ -11,6 +11,8 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto';
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from 'node:fs';
+import { dirname } from 'node:path';
 
 export type WorkbenchPermissionMode =
   | 'supervised'
@@ -72,6 +74,14 @@ export const WORKBENCH_PERMISSION_MODES: Record<WorkbenchPermissionMode, Permiss
   },
 };
 
+/**
+ * Where a thread's edits live.
+ * - `dedicated`: its own Git worktree and branch (`worktreePath` / `branch`).
+ * - `shared`: the project directory itself, shared with the operator and every other shared
+ *   thread. A shared thread owns no branch (`branch: null`); whatever is checked out applies.
+ */
+export type WorkbenchWorkspaceMode = 'dedicated' | 'shared';
+
 export const WORKBENCH_ERROR_CODES = {
   THREAD_NOT_FOUND: 'THREAD_NOT_FOUND',
   THREAD_CONFLICTING_BRANCH: 'THREAD_CONFLICTING_BRANCH',
@@ -105,9 +115,14 @@ export interface WorkbenchThread {
   provider: string;
   model: string;
   permissionMode: WorkbenchPermissionMode;
-  branch: string;
+  workspaceMode: WorkbenchWorkspaceMode;
+  /** Dedicated threads: the worktree branch. Shared threads own no branch (`null`). */
+  branch: string | null;
+  /** Dedicated threads: the worktree directory. Shared threads: the project directory. */
   worktreePath: string;
   compareGroupId?: string;
+  /** Publication operations started from this thread (durable thread <-> operation binding). */
+  publicationOperationIds?: string[];
   status: 'idle' | 'running' | 'awaiting_approval' | 'completed';
   messages: WorkbenchMessage[];
   diffFiles: WorkbenchDiffFile[];
@@ -157,8 +172,112 @@ function computeDiffDigest(files: WorkbenchDiffFile[]): string {
   return createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
 }
 
+const THREAD_ID_RE = /^thr_[A-Za-z0-9_-]{4,64}$/;
+
+export interface ThreadWorkbenchManagerOptions {
+  /**
+   * JSON file the threads persist to (atomic write: temp file + fsync + rename, mode 0600).
+   * Omitted: threads live in memory only.
+   */
+  stateFile?: string;
+}
+
+function isWorkspaceMode(v: unknown): v is WorkbenchWorkspaceMode {
+  return v === 'dedicated' || v === 'shared';
+}
+
+/** Accept only well-formed thread records from disk; older records without `workspaceMode` are dedicated. */
+function normalizeLoadedThread(raw: unknown): WorkbenchThread | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.threadId !== 'string' || !THREAD_ID_RE.test(r.threadId)) return null;
+  if (typeof r.projectDir !== 'string' || typeof r.worktreePath !== 'string') return null;
+  const workspaceMode: WorkbenchWorkspaceMode = isWorkspaceMode(r.workspaceMode) ? r.workspaceMode : 'dedicated';
+  const permissionMode = typeof r.permissionMode === 'string' && r.permissionMode in WORKBENCH_PERMISSION_MODES
+    ? (r.permissionMode as WorkbenchPermissionMode)
+    : 'supervised';
+  const branch = workspaceMode === 'shared' ? null : typeof r.branch === 'string' && r.branch ? r.branch : null;
+  if (workspaceMode === 'dedicated' && !branch) return null;
+  const now = new Date().toISOString();
+  return {
+    threadId: r.threadId,
+    title: typeof r.title === 'string' ? r.title : 'Untitled Thread',
+    projectDir: r.projectDir,
+    provider: typeof r.provider === 'string' ? r.provider : '',
+    model: typeof r.model === 'string' ? r.model : '',
+    permissionMode,
+    workspaceMode,
+    branch,
+    worktreePath: workspaceMode === 'shared' ? r.projectDir : r.worktreePath,
+    ...(typeof r.compareGroupId === 'string' ? { compareGroupId: r.compareGroupId } : {}),
+    ...(Array.isArray(r.publicationOperationIds)
+      ? { publicationOperationIds: r.publicationOperationIds.filter((x): x is string => typeof x === 'string').slice(-50) }
+      : {}),
+    // A thread that was running when the Panel stopped is not running any more.
+    status: r.status === 'completed' ? 'completed' : 'idle',
+    messages: Array.isArray(r.messages) ? (r.messages as WorkbenchMessage[]) : [],
+    diffFiles: Array.isArray(r.diffFiles) ? (r.diffFiles as WorkbenchDiffFile[]) : [],
+    diffSha256: typeof r.diffSha256 === 'string' ? r.diffSha256 : null,
+    handoffHistory: Array.isArray(r.handoffHistory) ? (r.handoffHistory as WorkbenchThread['handoffHistory']) : [],
+    createdAt: typeof r.createdAt === 'string' ? r.createdAt : now,
+    updatedAt: typeof r.updatedAt === 'string' ? r.updatedAt : now,
+  };
+}
+
 export class ThreadWorkbenchManager {
   private readonly threads = new Map<string, WorkbenchThread>();
+  private readonly stateFile: string | undefined;
+
+  constructor(options: ThreadWorkbenchManagerOptions = {}) {
+    this.stateFile = options.stateFile;
+    if (this.stateFile) this.load(this.stateFile);
+  }
+
+  private load(file: string): void {
+    if (!existsSync(file)) return;
+    try {
+      const parsed = JSON.parse(readFileSync(file, 'utf8')) as { threads?: unknown };
+      const list = Array.isArray(parsed?.threads) ? parsed.threads : [];
+      for (const raw of list) {
+        const t = normalizeLoadedThread(raw);
+        if (t) this.threads.set(t.threadId, t);
+      }
+    } catch (err) {
+      // Never silently drop threads: keep the unreadable file next to the state for recovery.
+      const quarantined = `${file}.corrupt-${Date.now()}`;
+      try {
+        renameSync(file, quarantined);
+      } catch {
+        // best effort
+      }
+      console.warn(
+        `[thread-workbench] Thread state was unreadable (${err instanceof Error ? err.message : String(err)}); moved to ${quarantined}.`,
+      );
+    }
+  }
+
+  /** Atomically rewrite the state file (no-op for in-memory managers). */
+  private persist(): void {
+    if (!this.stateFile) return;
+    mkdirSync(dirname(this.stateFile), { recursive: true });
+    const tmp = `${this.stateFile}.${randomUUID()}.tmp`;
+    const fd = openSync(tmp, 'w', 0o600);
+    try {
+      writeSync(fd, `${JSON.stringify({ version: 1, threads: Array.from(this.threads.values()) }, null, 2)}\n`, null, 'utf8');
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(tmp, this.stateFile);
+  }
+
+  /** A fresh, unused thread id (lets callers create a worktree before the thread is recorded). */
+  allocateThreadId(): string {
+    for (;;) {
+      const id = `thr_${randomUUID().slice(0, 8)}`;
+      if (!this.threads.has(id)) return id;
+    }
+  }
 
   createThread(input: {
     title: string;
@@ -168,13 +287,26 @@ export class ThreadWorkbenchManager {
     permissionMode?: WorkbenchPermissionMode;
     branch?: string;
     compareGroupId?: string;
+    /** Pre-allocated id (see `allocateThreadId`). */
+    threadId?: string;
+    /** Default `dedicated` (proposed `.agent-os/worktrees/<threadId>` path unless `worktreePath` is given). */
+    workspaceMode?: WorkbenchWorkspaceMode;
+    worktreePath?: string;
   }): WorkbenchThread {
-    const threadId = `thr_${randomUUID().slice(0, 8)}`;
+    if (input.threadId !== undefined && (!THREAD_ID_RE.test(input.threadId) || this.threads.has(input.threadId))) {
+      throw new Error(`${WORKBENCH_ERROR_CODES.THREAD_CONFLICTING_BRANCH}: Thread id "${input.threadId}" is invalid or already in use.`);
+    }
+    const threadId = input.threadId ?? this.allocateThreadId();
     const now = new Date().toISOString();
-    const branch = input.branch?.trim() || `agent-thread/${slugifyBranchSegment(input.title)}-${threadId.slice(4)}`;
-    for (const existing of this.threads.values()) {
-      if (existing.branch === branch && existing.status === 'running') {
-        throw new Error(`${WORKBENCH_ERROR_CODES.THREAD_CONFLICTING_BRANCH}: Branch "${branch}" is actively locked by running thread ${existing.threadId}.`);
+    const workspaceMode: WorkbenchWorkspaceMode = input.workspaceMode ?? 'dedicated';
+    const branch = workspaceMode === 'shared'
+      ? null
+      : input.branch?.trim() || `agent-thread/${slugifyBranchSegment(input.title)}-${threadId.slice(4)}`;
+    if (branch) {
+      for (const existing of this.threads.values()) {
+        if (existing.branch === branch && existing.status === 'running') {
+          throw new Error(`${WORKBENCH_ERROR_CODES.THREAD_CONFLICTING_BRANCH}: Branch "${branch}" is actively locked by running thread ${existing.threadId}.`);
+        }
       }
     }
     const mode: WorkbenchPermissionMode = input.permissionMode && WORKBENCH_PERMISSION_MODES[input.permissionMode]
@@ -188,8 +320,11 @@ export class ThreadWorkbenchManager {
       provider: input.provider,
       model: input.model,
       permissionMode: mode,
+      workspaceMode,
       branch,
-      worktreePath: `${input.projectDir.replace(/[\\/]+$/, '')}/.agent-os/worktrees/${threadId}`,
+      worktreePath: workspaceMode === 'shared'
+        ? input.projectDir
+        : input.worktreePath ?? `${input.projectDir.replace(/[\\/]+$/, '')}/.agent-os/worktrees/${threadId}`,
       ...(input.compareGroupId ? { compareGroupId: input.compareGroupId } : {}),
       status: 'idle',
       messages: [],
@@ -200,6 +335,7 @@ export class ThreadWorkbenchManager {
       updatedAt: now,
     };
     this.threads.set(threadId, thread);
+    this.persist();
     return thread;
   }
 
@@ -211,10 +347,54 @@ export class ThreadWorkbenchManager {
     return Array.from(this.threads.values()).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
 
+  /** Remove a thread record (used to roll back a creation whose worktree could not be made). */
+  removeThread(threadId: string): boolean {
+    const removed = this.threads.delete(threadId);
+    if (removed) this.persist();
+    return removed;
+  }
+
+  /**
+   * Re-point a thread's workspace: after recreating its dedicated worktree, or after the operator
+   * explicitly converts it to the shared project directory.
+   */
+  setWorkspace(
+    threadId: string,
+    next: { workspaceMode: 'dedicated'; branch: string; worktreePath: string } | { workspaceMode: 'shared' },
+  ): WorkbenchThread {
+    const t = this.requireThread(threadId);
+    if (next.workspaceMode === 'shared') {
+      t.workspaceMode = 'shared';
+      t.branch = null;
+      t.worktreePath = t.projectDir;
+    } else {
+      if (!next.branch.trim() || !next.worktreePath.trim()) {
+        throw new Error('Dedicated workspaces need a branch and a worktree path.');
+      }
+      t.workspaceMode = 'dedicated';
+      t.branch = next.branch;
+      t.worktreePath = next.worktreePath;
+    }
+    t.updatedAt = new Date().toISOString();
+    this.persist();
+    return t;
+  }
+
+  /** Durably bind a publication operation to its thread (idempotent). */
+  bindPublicationOperation(threadId: string, operationId: string): void {
+    const t = this.threads.get(threadId);
+    if (!t) return;
+    const ids = t.publicationOperationIds ?? [];
+    if (ids.includes(operationId)) return;
+    t.publicationOperationIds = [...ids, operationId].slice(-50);
+    this.persist();
+  }
+
   setPermissionMode(threadId: string, mode: WorkbenchPermissionMode): WorkbenchThread {
     const t = this.requireThread(threadId);
     t.permissionMode = WORKBENCH_PERMISSION_MODES[mode] ? mode : 'supervised';
     t.updatedAt = new Date().toISOString();
+    this.persist();
     return t;
   }
 
@@ -231,6 +411,7 @@ export class ThreadWorkbenchManager {
     t.provider = next.provider;
     t.model = next.model;
     t.updatedAt = now;
+    this.persist();
     return t;
   }
 
@@ -246,6 +427,7 @@ export class ThreadWorkbenchManager {
     };
     t.messages.push(msg);
     t.updatedAt = msg.createdAt;
+    this.persist();
     return msg;
   }
 
@@ -281,6 +463,7 @@ export class ThreadWorkbenchManager {
     t.diffFiles = files.map((f) => ({ ...f }));
     t.diffSha256 = files.length > 0 ? computeDiffDigest(t.diffFiles) : null;
     t.updatedAt = new Date().toISOString();
+    this.persist();
     const additions = t.diffFiles.reduce((acc, f) => acc + Math.max(0, f.additions), 0);
     const deletions = t.diffFiles.reduce((acc, f) => acc + Math.max(0, f.deletions), 0);
     return { diffSha256: t.diffSha256 ?? '', additions, deletions };
@@ -332,7 +515,9 @@ export class ThreadWorkbenchManager {
           allowed: true,
           requiresApproval: false,
           code: 'ALLOW_EDIT',
-          reason: `File edits inside isolated worktree ${t.branch} permitted under "${t.permissionMode}".`,
+          reason: t.workspaceMode === 'shared'
+            ? `File edits in the shared project directory permitted under "${t.permissionMode}".`
+            : `File edits inside isolated worktree ${t.branch} permitted under "${t.permissionMode}".`,
           permissionMode: t.permissionMode,
         };
       }
@@ -375,6 +560,9 @@ export class ThreadWorkbenchManager {
     });
     if (!gate.allowed) {
       throw new Error(`${gate.code}: ${gate.reason}`);
+    }
+    if (!t.branch) {
+      throw new Error(`${WORKBENCH_ERROR_CODES.THREAD_CONFLICTING_BRANCH}: Thread ${threadId} uses the shared workspace and owns no branch; publish its changes from the exact-tree review instead.`);
     }
     if (t.diffFiles.length === 0 || !t.diffSha256) {
       throw new Error(`${WORKBENCH_ERROR_CODES.THREAD_EMPTY_DIFF}: Thread ${threadId} has no staged worktree changes to open a PR.`);

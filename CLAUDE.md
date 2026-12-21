@@ -42,7 +42,7 @@ agent-os-protocol/
     ui-assist-core/src/           # neutral UI Assist engine: event contract, transport seam, session, permission gate, integration
     ui-assist-embed/              # repo-local embeddable overlay <script> (embed.js) + demo page
     loop/src/                     # Loop Mode engine (LoopOrchestrator + presets) — npm run loop
-    relay/src/                    # relay-server.ts, agent-host.ts (MultiplexedAgentHost), lobby-mcp-server.ts (13-tool JSON-RPC 2.0 MCP incl. request_approval & get_decision_receipt), worktree-manager.ts, eval-harness.ts, skill-refiner.ts, spawn-prompt-context.ts, local-task-runs.ts, local-training.ts
+    relay/src/                    # relay-server.ts, agent-host.ts (MultiplexedAgentHost), lobby-mcp-server.ts (14-tool JSON-RPC 2.0 MCP incl. request_approval, get_decision_receipt & watercooler_recall), worktree-manager.ts, eval-harness.ts, skill-refiner.ts, spawn-prompt-context.ts, local-task-runs.ts, local-training.ts
   bin/agent-os.mjs                # standalone CLI entrypoint (init, doctor [--x402|--full], setup, panel, lobby, relay, eval [replay|ablate], harness [audit], facilitator, wallet, audit [export|verify|attacks], marketplace, compliance, mcp-proxy, airgap, acp, run, replay, install, list, remove, models, verify-receipt)
   spec/v1/                        # Open Protocol v1.0 normative RFC specs, 6 Draft 2020-12 JSON Schemas & 18 golden conformance vectors
   packages/conformance/           # standalone @agent-os-protocol/conformance suite & CLI
@@ -116,7 +116,7 @@ npm run verify-hosted     # hosted execution controls, workspace adapters, roste
 npm run verify-commerce   # x401 credential proof & x402 payment rails
 npm run verify-decision-hooks  # pre-commit decision hooks, Ed25519/ES256/Concordium receipts & verify-receipt CLI
 npm run verify-mandate-gates   # mandate policy gate & deterministic terms_digest across all 6 Unified Approval gates
-npm run verify-interop         # 13-tool Lobby MCP approval tools, signed outbound webhooks & replay kit
+npm run verify-interop         # 14-tool Lobby MCP approval tools, signed outbound webhooks & replay kit
 npm run verify-panel-live      # live Local Panel HTTP smoke gate across all Phase 6-9 routes
 npm run build-sdk              # compile all workspace & standalone SDK packages (tsc -b)
 npm run typecheck-scripts      # strict TypeScript check on panel-routes/* and Phase 9-10 scripts

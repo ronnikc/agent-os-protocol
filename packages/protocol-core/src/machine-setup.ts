@@ -10,6 +10,13 @@
  */
 
 import { execFileSync } from 'node:child_process';
+import {
+  isMetadataEndpointHost,
+  isXaiProviderId,
+  resolveXaiBaseUrlSafely,
+  scrubSecretFromText,
+  type EndpointLookup,
+} from './provider-endpoint-guard.js';
 
 export type SupportedPlatform = 'win32' | 'darwin' | 'linux';
 
@@ -308,6 +315,7 @@ export function inspectMachinePrerequisites(opts: InspectMachineOptions = {}): M
     ANTHROPIC_API_KEY: Boolean(env.ANTHROPIC_API_KEY?.trim()),
     OPENAI_API_KEY: Boolean(env.OPENAI_API_KEY?.trim()),
     GEMINI_API_KEY: Boolean(env.GEMINI_API_KEY?.trim()),
+    XAI_API_KEY: Boolean(env.XAI_API_KEY?.trim()),
     OLLAMA_BASE_URL: Boolean(env.OLLAMA_BASE_URL?.trim()),
     LMSTUDIO_BASE_URL: Boolean(env.LMSTUDIO_BASE_URL?.trim()),
   };
@@ -357,6 +365,10 @@ export interface TestProviderConnectionParams {
   testToolCalling?: boolean;
   timeoutMs?: number;
   fetchFn?: typeof fetch;
+  /** Env consulted by destination guards (e.g. `XAI_ALLOW_CUSTOM_BASE_URL`); defaults to `process.env`. */
+  env?: NodeJS.ProcessEnv;
+  /** DNS seam for the xAI custom-base-URL resolution check. */
+  lookup?: EndpointLookup;
 }
 
 export interface TestProviderConnectionResult {
@@ -379,9 +391,62 @@ const DEFAULT_BASE_URLS: Record<string, string> = {
   'anthropic-compatible': 'https://api.anthropic.com',
   'openai-compatible': 'https://api.openai.com/v1',
   'gemini-compatible': 'https://generativelanguage.googleapis.com/v1beta',
+  'xai-compatible': 'https://api.x.ai/v1',
 };
 
 const LOCAL_ONLY_PROVIDERS = new Set(['unsloth-local', 'ollama-local', 'lmstudio-local']);
+
+/**
+ * Whether a key read from the environment (rather than typed by the user for this one test) may
+ * be sent to `baseUrl` for `providerId`. A BYOK env key is only ever released to the provider's
+ * own default origin or the operator's configured `<PROVIDER>_BASE_URL` (for local presets: the
+ * preset's default loopback port or its configured base URL, never an arbitrary loopback port). Any other destination needs
+ * an explicit one-shot key in the request, so a caller cannot point the test at a server it
+ * controls and collect OPENAI_API_KEY / ANTHROPIC_API_KEY / GEMINI_API_KEY.
+ */
+export function providerEnvKeyAllowedFor(
+  providerId: string,
+  baseUrl: string | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  const id = isXaiProviderId(providerId) ? 'xai-compatible' : providerId;
+  const defaultBase = DEFAULT_BASE_URLS[id];
+  if (!defaultBase) return false;
+  if (!baseUrl) return true;
+  // Local presets are NOT "any loopback port": an agent can listen on 127.0.0.1:<its port> and
+  // collect UNSLOTH_AUTH_TOKEN / ANTHROPIC_AUTH_TOKEN. Only the preset's default port or the
+  // operator's configured <PRESET>_BASE_URL receives the env key.
+  let target: URL;
+  try {
+    target = new URL(baseUrl);
+  } catch {
+    return false;
+  }
+  if (target.username || target.password) return false;
+  // The operator's own env pairing (e.g. OPENAI_BASE_URL next to OPENAI_API_KEY) is trusted the
+  // same way the runtime trusts it; any other origin is a caller-chosen destination.
+  const configured = env[PROVIDER_BASE_URL_ENV[id] ?? '']?.trim();
+  for (const candidate of [defaultBase, configured]) {
+    if (!candidate) continue;
+    try {
+      const allowed = new URL(candidate);
+      if (target.origin === allowed.origin && (target.protocol === 'https:' || isLoopbackEndpoint(candidate))) return true;
+    } catch {
+      // ignore a malformed configured URL
+    }
+  }
+  return false;
+}
+
+const PROVIDER_BASE_URL_ENV: Record<string, string> = {
+  'openai-compatible': 'OPENAI_BASE_URL',
+  'anthropic-compatible': 'ANTHROPIC_BASE_URL',
+  'gemini-compatible': 'GEMINI_BASE_URL',
+  'xai-compatible': 'XAI_BASE_URL',
+  'unsloth-local': 'UNSLOTH_BASE_URL',
+  'ollama-local': 'OLLAMA_BASE_URL',
+  'lmstudio-local': 'LMSTUDIO_BASE_URL',
+};
 
 /**
  * Validates URL safety, probes model listing, and runs a 1-turn synthetic tool-calling probe
@@ -391,11 +456,39 @@ export async function testProviderConnection(
   params: TestProviderConnectionParams,
 ): Promise<TestProviderConnectionResult> {
   const startedAt = Date.now();
-  const providerId = (params.providerId || 'unsloth-local').trim();
-  const baseUrl = (params.baseUrl || DEFAULT_BASE_URLS[providerId] || 'http://127.0.0.1:8888').replace(/\/+$/, '');
+  const rawProviderId = (params.providerId || 'unsloth-local').trim();
+  const isXai = isXaiProviderId(rawProviderId);
+  const providerId = isXai ? 'xai-compatible' : rawProviderId;
   const fetchFn = params.fetchFn ?? fetch;
   const timeoutMs = Math.max(1_000, Math.min(30_000, params.timeoutMs ?? 8_000));
   const isLocalPreset = LOCAL_ONLY_PROVIDERS.has(providerId);
+  const refused = (baseUrl: string, detail: string, error: string): TestProviderConnectionResult => ({
+    ok: false,
+    providerId,
+    baseUrl,
+    model: params.model || '',
+    reachable: false,
+    models: [],
+    toolCallingSupported: false,
+    toolCallDetail: detail,
+    latencyMs: Date.now() - startedAt,
+    error,
+  });
+
+  // Never invent a destination for a key: a provider with no explicit base URL and no known
+  // default is refused (previously this fell back to http://127.0.0.1:8888 and sent the key there).
+  const defaultBase = DEFAULT_BASE_URLS[providerId];
+  if (!params.baseUrl && !defaultBase) {
+    return refused('', 'No base URL', `Provider "${providerId}" has no default endpoint; supply a baseUrl.`);
+  }
+  let baseUrl = (params.baseUrl || defaultBase).replace(/\/+$/, '');
+
+  // xAI: the key may only go to https://api.x.ai (or an opted-in public https gateway).
+  if (isXai) {
+    const guard = await resolveXaiBaseUrlSafely(baseUrl, { env: params.env ?? process.env, lookup: params.lookup });
+    if (!guard.ok) return refused(baseUrl.replace(/\/\/[^/@]*@/, '//'), 'Blocked xAI endpoint', `${guard.code}: ${guard.reason}`);
+    baseUrl = guard.baseUrl.replace(/\/+$/, '');
+  }
 
   // SSRF / protocol safety check
   if (isLocalPreset && !isLoopbackEndpoint(baseUrl)) {
@@ -412,6 +505,15 @@ export async function testProviderConnection(
       error: `Local provider "${providerId}" must use a loopback URL (127.0.0.1 / localhost / ::1).`,
     };
   }
+  // Cloud metadata endpoints never receive a provider key, whatever the provider.
+  try {
+    if (isMetadataEndpointHost(new URL(baseUrl).hostname)) {
+      return refused(baseUrl, 'Blocked metadata endpoint', 'Provider endpoints must not target cloud metadata services.');
+    }
+  } catch {
+    return refused('', 'Invalid base URL', 'Provider base URL is not a valid absolute URL.');
+  }
+
   if (!isLocalPreset && !isLoopbackEndpoint(baseUrl) && !baseUrl.startsWith('https://')) {
     return {
       ok: false,
@@ -453,6 +555,9 @@ export async function testProviderConnection(
         : `${baseUrl}${baseUrl.endsWith('/v1') ? '/models' : '/v1/models'}`;
     const res = await fetchFn(modelsUrl, {
       method: 'GET',
+      // Never follow a redirect with a provider key attached (custom headers such as
+      // x-api-key survive cross-origin redirects in undici).
+      redirect: 'error',
       headers,
       signal: AbortSignal.timeout(timeoutMs),
     });
@@ -495,6 +600,7 @@ export async function testProviderConnection(
       const endpoint = baseUrl.endsWith('/v1') ? `${baseUrl}/messages` : `${baseUrl}/v1/messages`;
       const res = await fetchFn(endpoint, {
         method: 'POST',
+        redirect: 'error',
         headers,
         body: JSON.stringify({
           model,
@@ -526,7 +632,7 @@ export async function testProviderConnection(
           toolCallingSupported: false,
           toolCallDetail: `HTTP ${res.status}`,
           latencyMs: Date.now() - startedAt,
-          error: `Provider returned HTTP ${res.status}: ${text.slice(0, 200)}`,
+          error: `Provider returned HTTP ${res.status}: ${scrubSecretFromText(text, params.apiKey).slice(0, 200)}`,
         };
       }
       reachable = true;
@@ -551,6 +657,7 @@ export async function testProviderConnection(
     const endpoint = baseUrl.endsWith('/v1') ? `${baseUrl}/chat/completions` : `${baseUrl}/v1/chat/completions`;
     const res = await fetchFn(endpoint, {
       method: 'POST',
+      redirect: 'error',
       headers,
       body: JSON.stringify({
         model,
@@ -585,7 +692,7 @@ export async function testProviderConnection(
         toolCallingSupported: false,
         toolCallDetail: `HTTP ${res.status}`,
         latencyMs: Date.now() - startedAt,
-        error: `Provider returned HTTP ${res.status}: ${text.slice(0, 200)}`,
+        error: `Provider returned HTTP ${res.status}: ${scrubSecretFromText(text, params.apiKey).slice(0, 200)}`,
       };
     }
     reachable = true;
@@ -617,7 +724,7 @@ export async function testProviderConnection(
       toolCallingSupported: false,
       toolCallDetail: 'Connection probe failed',
       latencyMs: Date.now() - startedAt,
-      error: err instanceof Error ? err.message : String(err),
+      error: scrubSecretFromText(err instanceof Error ? err.message : String(err), params.apiKey),
     };
   }
 }

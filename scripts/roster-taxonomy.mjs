@@ -181,6 +181,14 @@ export const AGENT_COHORT_MAP = {
   'hosted-treasury-and-payout-security-engineer': 'engineering',
   'isolated-browser-wallet-signer-engineer': 'cms',
   'x402-delivery-recovery-and-lifecycle-auditor': 'auditing',
+  'desktop-workbench-ux-architect': 'engineering',
+  'dataset-curation-and-forge-engineer': 'engineering',
+  'local-llm-finetuning-and-eval-specialist': 'auditing',
+  'local-gpu-inference-and-model-tuning-engineer': 'engineering',
+  'computer-use-and-sandbox-isolation-architect': 'engineering',
+  'multi-model-lobby-distillation-coordinator': 'engineering',
+  'formal-verification-and-invariant-engineer': 'auditing',
+  'agent-labor-market-and-dispute-architect': 'cms',
 };
 
 export const SKILL_CATEGORY_MAP = {
@@ -335,4 +343,12 @@ export const SKILL_CATEGORY_MAP = {
   'isolated-treasury-signer-and-hosted-ledger': 'quality',
   'isolated-origin-browser-wallet-vault': 'domain',
   'x402-delivery-recovery-and-crash-reconciliation': 'quality',
+  'tauri-workbench-ux-and-diff-ergonomics': 'engineering',
+  'repo-and-multi-source-dataset-forging-for-unsloth': 'engineering',
+  'unsloth-rocm-qlora-grpo-and-selfforge-promotion': 'quality',
+  'amd-rocm-vulkan-cuda-mlx-quantization-and-tool-harness': 'engineering',
+  'noca-zero-credential-isolation-and-target-controllers': 'quality',
+  'hybrid-frontier-local-feast-and-teacher-student-distillation': 'engineering',
+  'property-testing-formal-proofs-and-grpo-rewards': 'quality',
+  'autonomous-subhiring-reputation-and-escrow-disputes': 'domain',
 };

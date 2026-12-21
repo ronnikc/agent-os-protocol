@@ -17,12 +17,17 @@ import {
   createMlDsa65Provider,
   generateMlDsa65KeyPair,
 } from '@agent-os-protocol/pq-crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   buildFizzlDeliveryMerkleTree,
   computeDeliveryResponseSha256,
   computeFizzlResourceSha256,
   CONCORDIUM_BUYER_PROOF_INFO_TYPE,
   CONCORDIUM_MAINNET_GENESIS_CAIP2,
+  PAID_SERVICE_ERROR_CODES,
+  PaidServiceBindingLedger,
   payGovernedX402,
   PayOnceIdempotencyLedger,
   SELLER_BADGE_INVALID_CODE,
@@ -830,6 +835,110 @@ async function run(): Promise<void> {
   });
   assert.equal(dupRes.ok, false);
   if (!dupRes.ok) assert.equal(dupRes.code, 'PAYABLE_ALREADY_PAID');
+
+  // Sprint 37.7.3 — Pre-charge durable binding, cross-connection 100 vs 60+60 contention, rollover, revision drift & corrupt-store preservation
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'aos-3773-'));
+    try {
+      const dbPath = join(dir, 'paid-bindings.sqlite');
+      const l1 = new PaidServiceBindingLedger(dbPath);
+      const l2 = new PaidServiceBindingLedger(dbPath);
+      const baseInput = {
+        purchaseId: 'pur_3773_1',
+        buyerId: 'buyer-a',
+        sellerDid: 'did:ccd:mainnet:seller-1',
+        payeeAddress: '4SellerPayTo',
+        canonicalInputSha256: 'a'.repeat(64),
+        listingRevision: 1,
+        serviceRevision: 'jsrev_1',
+        priceAsset: 'CCD',
+        priceAtomic: '60',
+        feeAsset: 'CCD',
+        feeAtomic: '5',
+        providerFingerprint: 'fp_v1',
+        deliveryPolicy: 'private_bearer',
+        verifier: 'supplier-quote-comparison/1.0',
+        nowIso: '2026-12-21T23:59:50Z',
+      };
+      const b1 = l1.bindBeforeCharge(baseInput);
+      assert.equal(b1.ok && !b1.replay, true);
+      // Identical call from second connection returns replay (1 binding, 1 providerIdempotencyKey)
+      const b2 = l2.bindBeforeCharge(baseInput);
+      assert.equal(b2.ok && b2.replay, true);
+      if (b1.ok && b2.ok) assert.equal(b1.record.providerIdempotencyKey, b2.record.providerIdempotencyKey);
+      // Changed intent (price or input or fingerprint) conflicts fail-closed
+      const changed = l2.bindBeforeCharge({ ...baseInput, priceAtomic: '61' });
+      assert.equal(changed.ok, false);
+      if (!changed.ok) assert.equal(changed.code, PAID_SERVICE_ERROR_CODES.INTENT_CONFLICT);
+
+      // Retry cannot drift to newer revision
+      assert.throws(() => l2.recordDispatch('pur_3773_1', 'early'));
+      l1.markSettled('pur_3773_1', 'tx_3773_1');
+      assert.throws(() => l2.markSettled('pur_3773_1', 'contradictory'));
+      l1.recordDispatch('pur_3773_1', 'job_3773_1');
+      l1.markReconciliationRequired('pur_3773_1', 'simulated drop');
+      assert.equal(l2.resolveForRetry('pur_3773_1', 2).ok, false);
+      assert.equal(l2.resolveForRetry('pur_3773_1', 1, 'jsrev_1').ok, true);
+
+      l1.markDelivered('pur_3773_1', 'a'.repeat(64));
+      assert.equal(l2.markSettled('pur_3773_1', 'tx_3773_1').state, 'delivered');
+      assert.throws(() => l2.markDelivered('pur_3773_1', 'b'.repeat(64)));
+      assert.throws(() => l1.markReconciliationRequired('pur_3773_1', 'late'));
+
+      // 100 units of capacity vs two 60-unit holds across two connections + midnight rollover!
+      const r1 = l1.reserveCapacityAtomic({
+        reservationId: 'res_1',
+        accountKey: 'acct-1',
+        asset: 'CCD',
+        amountAtomic: '60',
+        capacityAtomic: '100',
+        utcWindowKey: '2026-12-21',
+        role: 'buyer_hold',
+      });
+      assert.equal(r1.ok, true);
+      assert.equal(l2.reserveCapacityAtomic({
+        reservationId: 'res_1', accountKey: 'acct-1', asset: 'CCD', amountAtomic: '61',
+        capacityAtomic: '100', utcWindowKey: '2026-12-21', role: 'buyer_hold',
+      }).code, PAID_SERVICE_ERROR_CODES.INTENT_CONFLICT);
+      // Next UTC day (2026-12-22): unresolved `held` from 2026-12-21 MUST still block a second 60-unit hold!
+      const r2 = l2.reserveCapacityAtomic({
+        reservationId: 'res_2',
+        accountKey: 'acct-1',
+        asset: 'CCD',
+        amountAtomic: '60',
+        capacityAtomic: '100',
+        utcWindowKey: '2026-12-22',
+        role: 'buyer_hold',
+      });
+      assert.equal(r2.ok, false);
+      assert.equal(r2.code, PAID_SERVICE_ERROR_CODES.CAPACITY_EXCEEDED);
+      // Separate fee asset & zero cap enforcement
+      const rZero = l2.reserveCapacityAtomic({
+        reservationId: 'res_zero',
+        accountKey: 'owner-zero',
+        asset: 'USD_MICROS',
+        amountAtomic: '1',
+        capacityAtomic: '0',
+        utcWindowKey: '2026-12-22',
+        role: 'owner_inference_reserve',
+      });
+      assert.equal(rZero.ok, false);
+      assert.equal(rZero.code, PAID_SERVICE_ERROR_CODES.ZERO_CAP);
+      l1.close();
+      l2.close();
+
+      // Corrupt/unreadable DB fails closed and is NEVER silently reset
+      const corruptPath = join(dir, 'corrupt.sqlite');
+      writeFileSync(corruptPath, 'NOT_A_VALID_SQLITE_DB');
+      assert.throws(
+        () => new PaidServiceBindingLedger(corruptPath),
+        new RegExp(PAID_SERVICE_ERROR_CODES.STORE_UNAVAILABLE),
+      );
+      console.log('  [PASS] Sprint 37.7.3 PaidServiceBindingLedger: cross-connection PayOnce, 100 vs 60+60 rollover, zero cap, revision pin & corrupt-store preservation');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
 
   console.log('\n=== Sprint 27.2.0 — Unified Governed x402 Commerce Pipeline (AO-27C) ===');
   console.log('  [PASS] 6-stage fail-closed orchestrator: 402 + BuyerProof v2 + Seller Badge + VoP + Hybrid ML-DSA-65 + Fizzl Delivery/Jev');

@@ -52,6 +52,11 @@ import {
   type ObservationPack,
 } from './x402-recovery-observations.js';
 
+import {
+  checkEmptyLookups, criteriaTiming, verifyAgentKoin, verifySettlement, witnessKey,
+  type AgentKoinPack, type SettlementPack, type WindowControls, type Witness,
+} from './x402-recovery-profile.js';
+
 type ExecutionStatus = 'executable-all' | 'executable-ts' | 'proposed-adapter' | 'planned';
 
 interface SchemeAdapterSpec {
@@ -97,6 +102,7 @@ interface DeliveryRecoveryVectorPack {
     };
     errorCodeTable: Array<{
       canonicalError: string;
+      retry?: string;
       layer?: string;
       compatibilityOnly?: boolean;
       proposedCanonicalError?: string;
@@ -177,28 +183,10 @@ interface DeliveryRecoveryVectorPack {
       expected: Record<string, unknown>;
     }>;
   };
-  settlementRecoveryBoundary3848: {
-    scope: string;
-    referenceEvidence: {
-      verify402Commit: string;
-      verify402TestRef: string;
-      observedBaseSepoliaSettlementWindowSeconds: number;
-      detentCrashVectorsRef: string;
-      transitionTimingCriteria: string;
-      clientBehaviorNormative: boolean;
-      unconditional409To503To202Allowed: boolean;
-      transitionTo202RequiresConfirmedSettlement: boolean;
-    };
-    vectors: Array<{
-      id: string;
-      executionStatus: ExecutionStatus;
-      initialState: Record<string, unknown>;
-      reconciledConfirmedSettlement?: { verifiedSettlement: boolean; paidId: string };
-      reconciledConfirmedNonSettlement?: { verifiedSettlement: boolean; affirmativeNonSettlementEvidence: boolean };
-      expected: Record<string, unknown>;
-    }>;
-  };
+  settlementRecoveryBoundary3848: SettlementPack;
+  agentkoinEvidence: AgentKoinPack;
   portableDeliveryEvidence: {
+    witnessPublicKeyHex: string;
     scope: string;
     vectors: Array<{
       id: string;
@@ -214,7 +202,7 @@ interface DeliveryRecoveryVectorPack {
         receiptDeliverableHash: string;
         httpContentDigest: string;
         prePaymentCriteriaHash: string;
-        criteriaCommittedBeforePayment: boolean;
+        orderWitness: Witness;
         independentEvaluatorVerdict: string;
       };
       expected: Record<string, unknown>;
@@ -257,7 +245,7 @@ interface DeliveryRecoveryVectorPack {
           notes: string;
         };
       };
-      expectedRows: Array<{
+      expectedRows: Array<WindowControls & {
         id: string;
         scheme?: string;
         status?: string;
@@ -446,188 +434,6 @@ function computeRfc9530Sha256(bytes: Buffer): { deliverableHash: string; rfc9530
     rfc9530ContentDigest: `sha-256=:${rawDigest.toString('base64')}:`,
   };
 }
-
-/**
- * Proposed `#3848` <-> `#4774` settlement-to-fulfillment boundary harness.
- * Models the crash window after settlement may have succeeded but before durable
- * settlement state is recorded, strictly enforcing that entering `#4774`
- * (`202 reconciliationRequired: true`) requires independently verified settlement.
- */
-class ProposedSettlementBoundaryHarness {
-  private state: 'in_flight' | 'stuck' | 'reconciled_settled' | 'reconciled_unsettled' = 'in_flight';
-  public paidIds: string[] = [];
-
-  constructor(
-    public readonly operationId: string,
-    public readonly paymentIdentifier: string,
-  ) {}
-
-  markStuck(): void {
-    if (this.state === 'in_flight') this.state = 'stuck';
-  }
-
-  retry(): {
-    httpStatus: number;
-    headers: Record<string, string>;
-    body: Record<string, unknown>;
-    fulfillmentAuthorized: boolean;
-  } {
-    if (this.state === 'in_flight') {
-      return {
-        httpStatus: 409,
-        headers: { 'retry-after': '5' },
-        body: { error: 'operation_in_flight', operationId: this.operationId },
-        fulfillmentAuthorized: false,
-      };
-    }
-    if (this.state === 'stuck') {
-      return {
-        httpStatus: 503,
-        headers: {},
-        body: { error: 'payment_unresolved', reason: 'payment_unresolved', operationId: this.operationId },
-        fulfillmentAuthorized: false,
-      };
-    }
-    throw new Error(`Unexpected state for retry(): ${this.state}`);
-  }
-
-  attemptEnter4774DeliveryRecovery(evidence?: {
-    verifiedSettlement: boolean;
-    paidId?: string;
-    affirmativeNonSettlementEvidence?: boolean;
-  }): {
-    allowed: boolean;
-    entered4774DeliveryRecovery: boolean;
-    httpStatus: number;
-    headers: Record<string, string>;
-    body: Record<string, unknown>;
-    requiresFreshTransactionId?: boolean;
-    requiresExplicitNewPurchaseDecision?: boolean;
-  } {
-    // CRITICAL INVARIANT: Never allow unconditional 409 -> 503 -> 202 without confirmed settlement!
-    if (!evidence) {
-      return {
-        allowed: false,
-        entered4774DeliveryRecovery: false,
-        httpStatus: 503,
-        headers: {},
-        body: { error: 'payment_unresolved', reason: 'payment_unresolved', operationId: this.operationId },
-      };
-    }
-    if (evidence.verifiedSettlement === true && typeof evidence.paidId === 'string' && evidence.paidId.trim()) {
-      assert.ok(!evidence.affirmativeNonSettlementEvidence);
-      if (this.paidIds.length) assert.deepEqual(this.paidIds, [evidence.paidId]);
-      this.state = 'reconciled_settled';
-      if (!this.paidIds.includes(evidence.paidId)) this.paidIds.push(evidence.paidId);
-      return {
-        allowed: true,
-        entered4774DeliveryRecovery: true,
-        httpStatus: 202,
-        headers: {},
-        body: {
-          reconciliationRequired: true,
-          paymentIdentifier: this.paymentIdentifier,
-          paidId: evidence.paidId,
-        },
-      };
-    }
-    if (evidence.verifiedSettlement === false && evidence.affirmativeNonSettlementEvidence === true) {
-      this.state = 'reconciled_unsettled';
-      return {
-        allowed: false,
-        entered4774DeliveryRecovery: false,
-        httpStatus: 402,
-        headers: {},
-        body: { error: 'payment_not_settled', operationId: this.operationId },
-        requiresFreshTransactionId: true,
-        requiresExplicitNewPurchaseDecision: true,
-      };
-    }
-    return {
-      allowed: false,
-      entered4774DeliveryRecovery: false,
-      httpStatus: 503,
-      headers: {},
-      body: { error: 'payment_unresolved', reason: 'payment_unresolved', operationId: this.operationId },
-    };
-  }
-}
-
-// Model the client independently of the proposed server. The synthetic rail records
-// one prior settlement in this crash scenario. Its outcome is unknown to the client.
-type BoundaryReply = { httpStatus: number; headers: Record<string, string>; body: Record<string, unknown> };
-type BoundaryAction = 'retry_same_payment' | 'charge' | 'refund' | 'fulfill' | 'pause';
-
-function observeBoundaryReply(
-  initial: Record<string, unknown>,
-  reply: BoundaryReply,
-  confirmedPaidId?: string,
-) {
-  const { httpStatus, body } = reply;
-  const headers = new Headers(reply.headers);
-  const delay = headers.get('retry-after');
-  const identity = { operationId: initial.operationId, paymentIdentifier: initial.paymentIdentifier };
-  if (confirmedPaidId !== undefined) {
-    assert.equal(httpStatus, 202);
-    assert.equal(delay, null);
-    assert.equal(body.reconciliationRequired, true);
-    assert.equal(body.paymentIdentifier, identity.paymentIdentifier);
-    assert.equal(body.paidId, confirmedPaidId);
-    return {
-      ...identity, paidId: body.paidId, action: 'pause' as const,
-      behavior: 'preserve_purchase_identity_pause_automatic_fulfillment_retries',
-    };
-  }
-  assert.equal(body.operationId, identity.operationId);
-  if (httpStatus === 409) {
-    assert.equal(body.error, 'operation_in_flight');
-    assert.match(delay ?? '', /^[0-9]+$/, '409 requires Retry-After in seconds');
-    assert.ok(Number.isSafeInteger(Number(delay)));
-    return { ...identity, action: 'retry_same_payment' as const, behavior: 'retry_same_payment_per_retry_after' };
-  }
-  assert.equal(httpStatus, 503, 'unconfirmed settlement cannot enter delivery recovery');
-  assert.equal(body.error, 'payment_unresolved');
-  assert.equal(body.reason, 'payment_unresolved');
-  assert.equal(delay, null);
-  return { ...identity, action: 'pause' as const, behavior: 'preserve_operation_identity_await_reconciliation_no_timed_retry' };
-}
-
-// A simulated timer tick dispatches only a scheduled action. Exercise the decision
-// after serializing and restoring the test client state.
-function probeBoundaryActions(initial: Record<string, unknown>) {
-  const events: BoundaryAction[] = [];
-  const dispatch = (action: BoundaryAction) => {
-    if (action !== 'pause') events.push(action);
-  };
-  // The initial charge is visible only to the synthetic rail, never used as proof.
-  dispatch('charge');
-  const counts = () => ({
-    settlementCalls: events.filter((e) => e === 'charge').length,
-    secondChargeDelta: events.filter((e) => e === 'charge').length - 1,
-    refundDelta: events.filter((e) => e === 'refund').length,
-    providerCallsDelta: events.filter((e) => e === 'fulfill').length,
-  });
-  return {
-    dispatch,
-    counts,
-    receive(reply: BoundaryReply, confirmedPaidId?: string) {
-      const decision = observeBoundaryReply(initial, reply, confirmedPaidId);
-      const restored = JSON.parse(JSON.stringify(decision)) as typeof decision;
-      assert.deepEqual(restored, decision);
-      assert.equal(restored.operationId, initial.operationId);
-      assert.equal(restored.paymentIdentifier, initial.paymentIdentifier);
-      const before = events.length;
-      dispatch(restored.action);
-      if (reply.httpStatus === 409) {
-        assert.deepEqual(events.slice(before), ['retry_same_payment']);
-      } else {
-        assert.equal(events.length, before, 'no automatic action while reconciliation is pending');
-      }
-      return { ...decision, ...counts() };
-    },
-  };
-}
-
 
 function makeValidPngBuffer(width = 8, height = 8): Buffer {
   const crcTable = new Uint32Array(256);
@@ -891,64 +697,6 @@ interface ObservedConformanceResults {
     };
     evidenceCases: Map<string, { status?: string; refundState?: string; error?: string; orderRemainsStatus?: string }>;
   };
-  boundary3848: {
-    inFlightThenStuck: {
-      inFlightRetry: {
-        httpStatus: number;
-        error: string;
-        retryAfterPresent: boolean;
-        clientBehavior: string;
-        settlementCalls: number;
-        secondChargeDelta: number;
-        refundDelta: number;
-        providerCallsDelta: number;
-        fulfillmentAuthorized: boolean;
-      };
-      stuckRetry: {
-        httpStatus: number;
-        error: string;
-        retryAfterPresent: boolean;
-        clientBehavior: string;
-        reason: string;
-        operationIdentityPreserved: boolean;
-        settlementCalls: number;
-        secondChargeDelta: number;
-        refundDelta: number;
-        providerCallsDelta: number;
-        fulfillmentAuthorized: boolean;
-      };
-      attemptedUnconfirmedTransitionTo4774: {
-        allowed: boolean;
-        remainsBlockedStatus: number;
-        remainsBlockedError: string;
-        reason: string;
-        retryAfterPresent: boolean;
-        secondChargeAuthorized: boolean;
-        refundAuthorized: boolean;
-        newFulfillmentAuthorized: boolean;
-      };
-    };
-    reconciledBranch: {
-      confirmedSettlementTransition: {
-        entered4774DeliveryRecovery: boolean;
-        httpStatus: number;
-        reconciliationRequired: boolean;
-        retryAfterPresent: boolean;
-        clientBehavior: string;
-        originalPurchaseIdentityPreserved: boolean;
-        paidIdsCount: number;
-        settlementCalls: number;
-        secondChargeDelta: number;
-        providerCallsDelta: number;
-      };
-      confirmedNonSettlementBranch: {
-        entered4774DeliveryRecovery: boolean;
-        paidIdsCount: number;
-        requiresFreshTransactionId: boolean;
-        requiresExplicitNewPurchaseDecision: boolean;
-      };
-    };
-  };
   portableDeliveryEvidence: {
     contentDigestParity: {
       deliverableHash: string;
@@ -965,6 +713,7 @@ interface ObservedConformanceResults {
       byteIntegrityVerified: boolean;
       contentDigestVerified: boolean;
       criteriaHashVerifiedPrePayment: boolean;
+      independentEvaluatorVerdict: string;
       merchantOutcome: string;
       buyerAcceptance: string;
       evaluatorIndependenceLayer: string;
@@ -989,7 +738,7 @@ function assertPackAgainstObservations(
   pack: DeliveryRecoveryVectorPack,
   obs: ObservedConformanceResults,
 ): ConformanceEvaluationSummary {
-  assert.equal(pack.schema, 'agent-os-x402-delivery-recovery-4774-vectors/v2');
+  assert.equal(pack.schema, 'agent-os-x402-delivery-recovery-4774-vectors/v3');
   assert.deepEqual(pack.protocolSpecification.evaluationOrder, [
     'wire_size_and_syntax',
     'authenticate_caller',
@@ -1023,6 +772,8 @@ function assertPackAgainstObservations(
   const pendingRow = pack.protocolSpecification.errorCodeTable.find((r) => r.canonicalError === 'delivery_pending');
   const artReqRow = pack.protocolSpecification.errorCodeTable.find((r) => r.canonicalError === 'artifact_recovery_required');
   assert.ok(inFlightRow && unresolvedRow && pendingRow && artReqRow, 'Missing #3848/#4774 typed response rows in errorCodeTable');
+  assert.equal(inFlightRow.retry, 'same_payment');
+  assert.equal(unresolvedRow.retry, 'same_payment');
   assert.equal(inFlightRow.proposedHttpStatus, 409);
   assert.equal(inFlightRow.retryAfterPolicy, 'must-include');
   assert.equal(inFlightRow.expectedClientBehavior, 'retry_same_payment_per_retry_after');
@@ -1414,47 +1165,16 @@ function assertPackAgainstObservations(
     executableTsIds.push(vec.id);
   }
 
-  // 6b. #3848 <-> #4774 Settlement-to-Fulfillment Boundary (proposed-adapter, never counted as live HTTP runtime)
-  const b3848 = pack.settlementRecoveryBoundary3848;
-  assert.equal(b3848.referenceEvidence.unconditional409To503To202Allowed, false, '409 -> 503 -> 202 must NEVER be unconditional');
-  assert.equal(b3848.referenceEvidence.transitionTo202RequiresConfirmedSettlement, true);
-  assert.equal(b3848.referenceEvidence.transitionTimingCriteria, 'implementation-dependent');
-  assert.equal(b3848.referenceEvidence.clientBehaviorNormative, true);
-  assert.equal(b3848.referenceEvidence.verify402Commit, '4c527c6');
-  assert.equal(b3848.referenceEvidence.observedBaseSepoliaSettlementWindowSeconds, 606);
-  assert.equal(b3848.vectors.length, 2);
-  for (const vec of b3848.vectors) {
-    for (const field of ['operationId', 'paymentIdentifier']) {
-      const id = vec.initialState[field];
-      assert.ok(typeof id === 'string' && id.trim().length > 0, field);
-    }
-    assert.equal(vec.initialState.settlementOutcome, 'unknown');
-    assert.equal(vec.initialState.confirmedSettlementEvidence, false);
-    registerId(vec.id);
-    assert.equal(vec.executionStatus, 'proposed-adapter');
-    if (vec.id === 'boundary-3848-in-flight-then-stuck-blocks-fulfillment') {
-      assert.deepEqual(obs.boundary3848.inFlightThenStuck.inFlightRetry, vec.expected.inFlightRetry);
-      assert.deepEqual(obs.boundary3848.inFlightThenStuck.stuckRetry, vec.expected.stuckRetry);
-      assert.deepEqual(
-        obs.boundary3848.inFlightThenStuck.attemptedUnconfirmedTransitionTo4774,
-        vec.expected.attemptedUnconfirmedTransitionTo4774,
-      );
-    } else if (vec.id === 'boundary-3848-reconciled-confirmed-settlement-enters-4774-reconciliation') {
-      const confirmation = vec.reconciledConfirmedSettlement;
-      assert.ok(confirmation);
-      assert.equal(confirmation.verifiedSettlement, true);
-      assert.match(confirmation.paidId, /^tx:eip155:84532:0x[0-9a-f]{64}#0$/);
-      assert.equal(vec.reconciledConfirmedNonSettlement?.verifiedSettlement, false);
-      assert.equal(vec.reconciledConfirmedNonSettlement?.affirmativeNonSettlementEvidence, true);
-      assert.deepEqual(obs.boundary3848.reconciledBranch.confirmedSettlementTransition, vec.expected.confirmedSettlementTransition);
-      assert.deepEqual(obs.boundary3848.reconciledBranch.confirmedNonSettlementBranch, vec.expected.confirmedNonSettlementBranch);
-    } else {
-      throw new Error(`Unhandled #3848 boundary vector: ${vec.id}`);
-    }
-    proposedAdapterIds.push(vec.id);
+  // 6b. Re-run isolated adapters for each mutation, independently of live HTTP observations.
+  verifySettlement(pack.settlementRecoveryBoundary3848);
+  verifyAgentKoin(pack.agentkoinEvidence);
+  for (const row of [...pack.settlementRecoveryBoundary3848.vectors, ...pack.agentkoinEvidence.vectors]) {
+    registerId(row.id);
+    proposedAdapterIds.push(row.id);
   }
 
   // 6c. Portable delivery evidence (RFC 9530 Content-Digest + pre-payment criteriaHash + independent evaluation separation)
+  assert.equal(pack.portableDeliveryEvidence.witnessPublicKeyHex, witnessKey);
   for (const vec of pack.portableDeliveryEvidence.vectors) {
     registerId(vec.id);
     if (vec.id === 'rfc9530-content-digest-and-deliverable-hash-parity') {
@@ -1462,7 +1182,6 @@ function assertPackAgainstObservations(
       const r = obs.portableDeliveryEvidence.contentDigestParity;
       assert.equal(r.deliverableHash, vec.expected.deliverableHash);
       assert.equal(r.rfc9530ContentDigest, vec.expected.rfc9530ContentDigest);
-      assert.equal(vec.expected.criteriaCommittedBeforePayment, true);
       assert.ok(r.criteriaHashes.length >= 2);
       for (let i = 0; i < r.criteriaHashes.length; i += 1) {
         assert.equal(r.criteriaCanonicalJsons[i], vec.expected.criteriaCanonicalJson);
@@ -1488,7 +1207,9 @@ function assertPackAgainstObservations(
       assert.deepEqual(vec.settledPaidIds, [bundle.paidId], 'evaluation requires the same single settled purchase');
       assert.equal(bundle.prePaymentCriteriaHash, obs.portableDeliveryEvidence.contentDigestParity.criteriaHashes[0]);
       assert.equal(bundle.independentEvaluatorVerdict, 'rejected');
-      assert.equal(bundle.criteriaCommittedBeforePayment, true);
+      assert.equal(criteriaTiming(bundle.orderWitness, bundle.paidId, bundle.prePaymentCriteriaHash,
+        bundle.receiptDeliverableHash), 'verified_pre_payment');
+      assert.equal(obs.portableDeliveryEvidence.independentEvaluationRejection.criteriaHashVerifiedPrePayment, true);
       assert.deepEqual(obs.portableDeliveryEvidence.independentEvaluationRejection, vec.expected);
       digestRecomputedCount += 1;
       proposedAdapterIds.push(vec.id);
@@ -1585,8 +1306,15 @@ function assertPackAgainstObservations(
 
   const expiredRow = hedera.expectedRows.find((r) => r.id === 'hedera-expired-unsettled-vs-inconclusive-lookup');
   assert.ok(expiredRow);
+  checkEmptyLookups(expiredRow);
   const expUnsettled = expiredRow.expected.expiredConfirmedUnsettled as Record<string, unknown>;
   const expInconclusive = expiredRow.expected.inconclusiveConsensusLookup as Record<string, unknown>;
+  assert.equal(expUnsettled.classification, 'confirmed_absent');
+  assert.equal(expUnsettled.validityWindowElapsed, true);
+  assert.equal(expUnsettled.authoritativeFullWindowCoverage, true);
+  assert.equal(expInconclusive.classification, 'unknown');
+  assert.equal(expInconclusive.retry, 'same_payment');
+  assert.equal(expInconclusive.requiresFreshTransactionId, false);
   assert.equal(expUnsettled.affirmativeNonSettlementEvidenceRequired, true);
   assert.equal(expUnsettled.duplicateTxResponseEstablishesSettlement, false);
   assert.equal(expUnsettled.paidIdsDelta, 0);
@@ -1602,7 +1330,8 @@ function assertPackAgainstObservations(
   assert.ok(hederaEvalRow);
   assert.equal(hederaEvalRow.expected.paidIdsCount, 1);
   assert.equal(hederaEvalRow.expected.merchantOutcome, 'delivered');
-  assert.equal(hederaEvalRow.expected.buyerAcceptance, 'rejected');
+  assert.equal(hederaEvalRow.expected.independentEvaluatorVerdict, 'rejected');
+  assert.equal(hederaEvalRow.expected.buyerAcceptance, 'unrecorded');
   assert.equal(hederaEvalRow.expected.criteriaCommittedBeforePayment, true);
   assert.equal(hederaEvalRow.expected.financialResolutionOwner, 'external_escrow_or_dispute_layer');
 
@@ -1629,7 +1358,8 @@ function assertPackAgainstObservations(
   assert.equal(akEvalRow.expected.byteIntegrityVerified, true);
   assert.equal(akEvalRow.expected.contentDigestVerified, true);
   assert.equal(akEvalRow.expected.criteriaCommittedBeforePayment, true);
-  assert.equal(akEvalRow.expected.buyerAcceptance, 'rejected');
+  assert.equal(akEvalRow.expected.independentEvaluatorVerdict, 'rejected');
+  assert.equal(akEvalRow.expected.buyerAcceptance, 'unrecorded');
   assert.equal(akEvalRow.expected.financialResolutionOwner, 'external_escrow_or_dispute_layer');
   const akMutRow = agentkoin.expectedRows.find((r) => r.id === 'agentkoin-post-payment-criteria-mutation-rejected');
   assert.ok(akMutRow);
@@ -3866,136 +3596,6 @@ async function main(): Promise<void> {
         repairWorker.close();
       }
 
-      // 6b. Execute #3848 <-> #4774 Settlement-to-Fulfillment Boundary Harness (`proposed-adapter`)
-      const bInFlightVec = pack.settlementRecoveryBoundary3848.vectors.find(
-        (v) => v.id === 'boundary-3848-in-flight-then-stuck-blocks-fulfillment',
-      )!;
-      const hBoundary1 = new ProposedSettlementBoundaryHarness(
-        String(bInFlightVec.initialState.operationId),
-        String(bInFlightVec.initialState.paymentIdentifier),
-      );
-      const pendingClient = probeBoundaryActions(bInFlightVec.initialState);
-      const rInFlight = hBoundary1.retry();
-      const inFlight = pendingClient.receive(rInFlight);
-      hBoundary1.markStuck();
-      const rStuck = hBoundary1.retry();
-      const stuck = pendingClient.receive(rStuck);
-      const rBlocked = hBoundary1.attemptEnter4774DeliveryRecovery(undefined);
-      const blocked = pendingClient.receive(rBlocked);
-      assert.deepEqual(hBoundary1.paidIds, [], 'an attempted settlement is not confirmation');
-      const inconclusive = hBoundary1.attemptEnter4774DeliveryRecovery({ verifiedSettlement: false });
-      assert.deepEqual(inconclusive, rBlocked, 'inconclusive lookup must stay blocked');
-
-      const bReconciledVec = pack.settlementRecoveryBoundary3848.vectors.find(
-        (v) => v.id === 'boundary-3848-reconciled-confirmed-settlement-enters-4774-reconciliation',
-      )!;
-      const hBoundary2 = new ProposedSettlementBoundaryHarness(
-        String(bReconciledVec.initialState.operationId),
-        String(bReconciledVec.initialState.paymentIdentifier),
-      );
-      hBoundary2.markStuck();
-      const paidClient = probeBoundaryActions(bReconciledVec.initialState);
-      paidClient.receive(hBoundary2.retry());
-      const proof = bReconciledVec.reconciledConfirmedSettlement!;
-      assert.equal(proof.verifiedSettlement, true);
-      assert.ok(proof.paidId.trim());
-      const rConfirmed = hBoundary2.attemptEnter4774DeliveryRecovery(proof);
-      assert.equal(rConfirmed.allowed, true);
-      const confirmed = paidClient.receive(rConfirmed, proof.paidId);
-      assert.deepEqual(hBoundary2.paidIds, [proof.paidId]);
-      const repeated = hBoundary2.attemptEnter4774DeliveryRecovery(proof);
-      assert.deepEqual(paidClient.receive(repeated, proof.paidId), confirmed);
-      assert.deepEqual(hBoundary2.paidIds, [proof.paidId]);
-
-      // Positive controls on a separate probe demonstrate that each simulated effect is observable.
-      const effects = probeBoundaryActions(bReconciledVec.initialState);
-      effects.dispatch('charge');
-      effects.dispatch('refund');
-      effects.dispatch('fulfill');
-      assert.deepEqual(effects.counts(), { settlementCalls: 2, secondChargeDelta: 1, refundDelta: 1, providerCallsDelta: 1 });
-      const receiveChanged = (values: Record<string, unknown>) =>
-        observeBoundaryReply(bReconciledVec.initialState, { ...rConfirmed, body: { ...rConfirmed.body, ...values } }, proof.paidId);
-      assert.throws(() => receiveChanged({ paymentIdentifier: 'other-payment' }));
-      assert.throws(() => receiveChanged({ paidId: 'other-paid-id' }));
-      assert.throws(() => receiveChanged({ reconciliationRequired: 'false' }));
-      assert.throws(() => observeBoundaryReply(bInFlightVec.initialState, { ...rInFlight, headers: {} }));
-      assert.throws(() => observeBoundaryReply(bInFlightVec.initialState, { ...rStuck, headers: { 'Retry-After': '1' } }));
-      assert.throws(() => observeBoundaryReply(bReconciledVec.initialState,
-        { ...rConfirmed, headers: { 'Retry-After': '1' } }, proof.paidId));
-      const hBoundary3 = new ProposedSettlementBoundaryHarness(
-        String(bReconciledVec.initialState.operationId),
-        String(bReconciledVec.initialState.paymentIdentifier),
-      );
-      hBoundary3.markStuck();
-      const rNonSettled = hBoundary3.attemptEnter4774DeliveryRecovery(bReconciledVec.reconciledConfirmedNonSettlement);
-
-      assert.equal(rNonSettled.requiresFreshTransactionId, true);
-      assert.equal(rNonSettled.requiresExplicitNewPurchaseDecision, true);
-      assert.equal(rNonSettled.allowed, false);
-      assert.equal(rNonSettled.httpStatus, 402);
-      assert.equal(rNonSettled.body.error, 'payment_not_settled');
-      assert.equal(rNonSettled.body.operationId, bReconciledVec.initialState.operationId);
-
-      const boundary3848Obs: ObservedConformanceResults['boundary3848'] = {
-        inFlightThenStuck: {
-          inFlightRetry: {
-            httpStatus: rInFlight.httpStatus,
-            error: String(rInFlight.body.error),
-            retryAfterPresent: new Headers(rInFlight.headers).has('retry-after'),
-            clientBehavior: inFlight.behavior,
-            settlementCalls: inFlight.settlementCalls,
-            secondChargeDelta: inFlight.secondChargeDelta,
-            refundDelta: inFlight.refundDelta,
-            providerCallsDelta: inFlight.providerCallsDelta,
-            fulfillmentAuthorized: rInFlight.fulfillmentAuthorized,
-          },
-          stuckRetry: {
-            httpStatus: rStuck.httpStatus,
-            error: String(rStuck.body.error),
-            reason: String(rStuck.body.reason),
-            retryAfterPresent: new Headers(rStuck.headers).has('retry-after'),
-            clientBehavior: stuck.behavior,
-            settlementCalls: stuck.settlementCalls,
-            operationIdentityPreserved: rStuck.body.operationId === bInFlightVec.initialState.operationId,
-            secondChargeDelta: stuck.secondChargeDelta,
-            refundDelta: stuck.refundDelta,
-            providerCallsDelta: stuck.providerCallsDelta,
-            fulfillmentAuthorized: rStuck.fulfillmentAuthorized,
-          },
-          attemptedUnconfirmedTransitionTo4774: {
-            allowed: rBlocked.allowed,
-            remainsBlockedStatus: rBlocked.httpStatus,
-            remainsBlockedError: String(rBlocked.body.error),
-            reason: String(rBlocked.body.reason),
-            retryAfterPresent: new Headers(rBlocked.headers).has('retry-after'),
-            secondChargeAuthorized: blocked.secondChargeDelta > 0,
-            refundAuthorized: blocked.refundDelta > 0,
-            newFulfillmentAuthorized: rBlocked.entered4774DeliveryRecovery || blocked.providerCallsDelta > 0,
-          },
-        },
-        reconciledBranch: {
-          confirmedSettlementTransition: {
-            entered4774DeliveryRecovery: rConfirmed.entered4774DeliveryRecovery,
-            httpStatus: rConfirmed.httpStatus,
-            reconciliationRequired: rConfirmed.body.reconciliationRequired === true,
-            retryAfterPresent: new Headers(rConfirmed.headers).has('retry-after'),
-            clientBehavior: confirmed.behavior,
-            settlementCalls: confirmed.settlementCalls,
-            originalPurchaseIdentityPreserved: rConfirmed.body.paymentIdentifier === bReconciledVec.initialState.paymentIdentifier &&
-              rConfirmed.body.paidId === proof.paidId,
-            paidIdsCount: hBoundary2.paidIds.length,
-            secondChargeDelta: confirmed.secondChargeDelta,
-            providerCallsDelta: confirmed.providerCallsDelta,
-          },
-          confirmedNonSettlementBranch: {
-            entered4774DeliveryRecovery: rNonSettled.entered4774DeliveryRecovery,
-            paidIdsCount: hBoundary3.paidIds.length,
-            requiresFreshTransactionId: Boolean(rNonSettled.requiresFreshTransactionId),
-            requiresExplicitNewPurchaseDecision: Boolean(rNonSettled.requiresExplicitNewPurchaseDecision),
-          },
-        },
-      };
-
       // 6c. Execute Portable Delivery Evidence (RFC 9530 Content-Digest, pre-payment criteriaHash, independent evaluation separation)
       const parityVec = pack.portableDeliveryEvidence.vectors.find(
         (v) => v.id === 'rfc9530-content-digest-and-deliverable-hash-parity',
@@ -4025,7 +3625,8 @@ async function main(): Promise<void> {
       const byteIntegrityVerified = bundleDigests.deliverableHash === bundle.receiptDeliverableHash;
       const contentDigestVerified = bundleDigests.rfc9530ContentDigest === bundle.httpContentDigest;
       const criteriaHashVerifiedPrePayment =
-        bundle.criteriaCommittedBeforePayment && bundle.prePaymentCriteriaHash === criteriaHashes[0];
+        criteriaTiming(bundle.orderWitness, bundle.paidId, criteriaHashes[0], bundleDigests.deliverableHash)
+          === 'verified_pre_payment';
       const portableDeliveryEvidenceObs: ObservedConformanceResults['portableDeliveryEvidence'] = {
         contentDigestParity: {
           deliverableHash: parityDigests.deliverableHash,
@@ -4043,7 +3644,8 @@ async function main(): Promise<void> {
           contentDigestVerified,
           criteriaHashVerifiedPrePayment,
           merchantOutcome: byteIntegrityVerified ? 'delivered' : 'corrupted',
-          buyerAcceptance: bundle.independentEvaluatorVerdict,
+          buyerAcceptance: 'unrecorded',
+          independentEvaluatorVerdict: bundle.independentEvaluatorVerdict,
           evaluatorIndependenceLayer: 'external_escrow_or_dispute_layer',
           financialResolutionOwner: 'external_escrow_or_dispute_layer',
           deliveryRecoveryMutatesOutcomeToRefunded: false,
@@ -4096,7 +3698,6 @@ async function main(): Promise<void> {
           retryKey: retryKeyObs,
           evidenceCases: evidenceCasesObs,
         },
-        boundary3848: boundary3848Obs,
         portableDeliveryEvidence: portableDeliveryEvidenceObs,
       };
 
@@ -4108,7 +3709,7 @@ async function main(): Promise<void> {
           `planned(hedera+agentkoin)=${summary.plannedIds.length} [not executed]`,
       );
       console.log(
-        `  [INFO] cryptographic breakdown: digest-recomputed=${summary.digestRecomputedCount}, ed25519-signatures-verified=${summary.ed25519SignaturesVerifiedCount} (with tamper negative controls)`,
+        `  [INFO] credential and original portable evidence breakdown: digest-recomputed=${summary.digestRecomputedCount}, ed25519-signatures-verified=${summary.ed25519SignaturesVerifiedCount} (with tamper negative controls)`,
       );
 
       // 7. Mutation-negative control: mutate ONE expectation in EACH executable and adapter group and assert failure!
@@ -4133,14 +3734,25 @@ async function main(): Promise<void> {
         ['postDeliveryArtifactRepair.buyerAcceptanceImplied', (p) => { (p.postDeliveryArtifactRepair.vectors[0]!.expected.observations as Record<string, Record<string, string>>).afterVerifiedRestoration!.buyerAcceptance = 'accepted'; }],
         ['boundary3848.reconciliationAllowsDelay', (p) => { p.protocolSpecification.errorCodeTable.find((r) => r.canonicalError === 'delivery_pending')!.retryAfterWhenReconciliationRequired = 'may-include'; }],
         ['boundary3848.optional409', (p) => { p.protocolSpecification.errorCodeTable.find((r) => r.canonicalError === 'operation_in_flight')!.retryAfterPolicy = 'may-include'; }],
-        ['boundary3848.unknownOutcome', (p) => { p.settlementRecoveryBoundary3848.vectors[1]!.initialState.settlementOutcome = 'settled'; }],
-        ['boundary3848.noPaymentIdentity', (p) => { delete p.settlementRecoveryBoundary3848.vectors[1]!.initialState.paymentIdentifier; }],
-        ['boundary3848.blankPaidId', (p) => { p.settlementRecoveryBoundary3848.vectors[1]!.reconciledConfirmedSettlement!.paidId = ' '; }],
+        ['boundary3848.falseConfirmation', p => { p.settlementRecoveryBoundary3848.vectors[0].lookup = ['paid']; }],
+        ['boundary3848.noPaymentIdentity', p => { p.settlementRecoveryBoundary3848.fixture.attempt.paymentIdentifier = ''; }],
+        ['boundary3848.blankPaidId', p => { p.settlementRecoveryBoundary3848.fixture.receipt.paidId = ' '; }],
+        ['boundary3848.allowUnconditional202', p => { p.settlementRecoveryBoundary3848.vectors[0].expected.statuses[2] = 202; }],
+        ['boundary3848.freshRetry', p => { p.protocolSpecification.errorCodeTable.find(e => e.canonicalError === 'payment_unresolved')!.retry = 'new_payment'; }],
+        ['boundary3848.stuckRetryAfterPresent', p => { p.protocolSpecification.errorCodeTable.find(e => e.canonicalError === 'payment_unresolved')!.retryAfterPolicy = 'may-include'; }],
+        ['boundary3848.nonSettlementEnters4774', p => { p.settlementRecoveryBoundary3848.vectors.find(v => v.id === 'payment-network-owns-expiry')!.expected.statuses = [202]; }],
+        ['boundary3848.wrongAsset', p => { p.settlementRecoveryBoundary3848.fixture.lookup.paid.asset = 'DAI'; }],
+        ['boundary3848.unboundReplay', p => { p.settlementRecoveryBoundary3848.vectors.find(v => v.id === 'stored-response-unbound-payer')!.expected.statuses = [200]; }],
+        ['boundary3848.missingEntitlement', p => { p.settlementRecoveryBoundary3848.vectors.find(v => v.id === 'journal-entitlement-missing')!.expected.statuses = [202]; }],
+        ['boundary3848.refundOnRepair', p => { p.settlementRecoveryBoundary3848.vectors.find(v => v.id === 'journal-entitlement-restored')!.expected.refunds = 1; }],
+        ['agentkoin.changedBytes', p => { p.agentkoinEvidence.bundle.delivery.bytesUtf8 += ' '; }],
+        ['agentkoin.forgedWitness', p => { p.agentkoinEvidence.vectors[2].orderWitness!.message += ' '; }],
+        ['agentkoin.late', p => { p.agentkoinEvidence.vectors[1].expected.timing = 'verified_pre_payment'; }],
+        ['agentkoin.missing', p => { p.agentkoinEvidence.vectors[0].expected.timing = 'verified_pre_payment'; }],
+        ['portableDeliveryEvidence.unsignedTiming', p => { p.portableDeliveryEvidence.vectors[2].evidenceBundle!.orderWitness.signatureHex = '00'.repeat(64); }],
+        ['hedera.insufficientCoverage', p => { p.plannedInteroperabilityRuns.hedera.expectedRows.find(r => r.lookupControls)!.lookupControls![0].through = 199; }],
         ['portableDeliveryEvidence.changedCommitment', (p) => { p.portableDeliveryEvidence.vectors[1]!.committedCriteriaHash = 'sha256:' + 'ff'.repeat(32); }],
         ['portableDeliveryEvidence.differentPurchase', (p) => { p.portableDeliveryEvidence.vectors[2]!.evidenceBundle!.paidId = 'tx:ccd:testnet:' + 'aa'.repeat(32) + '#0'; }],
-        ['boundary3848.allowUnconditional202', (p) => { (p.settlementRecoveryBoundary3848.vectors[0]!.expected.attemptedUnconfirmedTransitionTo4774 as Record<string, unknown>).allowed = true; }],
-        ['boundary3848.stuckRetryAfterPresent', (p) => { (p.settlementRecoveryBoundary3848.vectors[0]!.expected.stuckRetry as Record<string, unknown>).retryAfterPresent = true; }],
-        ['boundary3848.nonSettlementEnters4774', (p) => { (p.settlementRecoveryBoundary3848.vectors[1]!.expected.confirmedNonSettlementBranch as Record<string, unknown>).entered4774DeliveryRecovery = true; }],
         ['portableDeliveryEvidence.rfc9530ContentDigest', (p) => { p.portableDeliveryEvidence.vectors[0]!.expected.rfc9530ContentDigest = 'sha-256=:AAAA:'; }],
         ['portableDeliveryEvidence.criteriaMutationMatches', (p) => { p.portableDeliveryEvidence.vectors[1]!.expected.matchesCommittedCriteriaHash = true; }],
         ['portableDeliveryEvidence.deliveryMutatesToRefunded', (p) => { p.portableDeliveryEvidence.vectors[2]!.expected.deliveryRecoveryMutatesOutcomeToRefunded = true; }],

@@ -174,7 +174,8 @@
         <button type="button" class="mkt-btn secondary sm" data-chain-filter="eip155:8453">Base</button>
         <button type="button" class="mkt-btn secondary sm" data-chain-filter="solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp">Solana</button>
       </div>
-      <div id="svc-status" class="mkt-status">Loading live verified x402 services…</div>
+      <div id="svc-status" class="mkt-status" role="status" aria-live="polite">Loading live verified x402 services…</div>
+      <p class="svc-meta" style="margin:6px 0 0 0;">Each accepting-payment listing binds quotes to its exact seller identity, revision, fee currency, and <code>disclosureDigest</code>. Stale quotes fail closed before charge; accepted orders stay pinned for recovery even after suspension or retirement.</p>
       <div id="svc-grid" class="mkt-services-grid" style="margin-top:12px;"></div>
 
       <!-- Clearly Separated Reference Templates (Free Preview Only — Not Accepting Payments) -->
@@ -333,7 +334,16 @@
           </label>
         </div>
         <div class="mkt-row">
-          <label class="mkt-field">Dedicated Agent Role (128-Agent Catalog)
+          <label class="mkt-field">Validated job service ID (optional)
+            <input id="seller-job-service" class="mkt-input" autocomplete="off" />
+          </label>
+          <label class="mkt-field">Promoted revision ID
+            <input id="seller-job-revision" class="mkt-input" autocomplete="off" aria-describedby="job-evidence-note" />
+          </label>
+          <p id="job-evidence-note">Use the same lobby, provider and model as the validated job. Only a fingerprint and validation details appear on the public listing. A job test does not verify a paid delivery.</p>
+        </div>
+        <div class="mkt-row">
+          <label class="mkt-field">Dedicated Agent Role
             <select id="seller-agent-role" class="mkt-select">
               <option value="game-ui-and-2d-asset-designer">Game UI &amp; 2D Asset Designer (Avatars &amp; Visuals)</option>
               <option value="personal-agent-commerce-engineer">Personal Agent Commerce Engineer</option>

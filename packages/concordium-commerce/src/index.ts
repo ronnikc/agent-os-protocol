@@ -1,4 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
+export {
+  PaidServiceBindingLedger,
+  PAID_SERVICE_ERROR_CODES,
+  type CapacityReservationInput,
+  type CapacityReservationResult,
+  type PaidServiceBindingInput,
+  type PaidServiceBindingRecord,
+  type PaidServiceBindingState,
+} from './paid-service-binding.js';
 export { requestCommerceResource, type CommerceAuthorization, type CommercePolicy, type CommerceResult, type PaymentSubmission } from './request.js';
 export { SpendingLedger, requestWithSpendingLimit, spendingScope, type BudgetedResult, type SpendingReceipt } from './spending-ledger.js';
 export { preflightMainnetWalletBinding, readMainnetWalletBinding, type AgentWalletBinding, type PreparedWalletBinding } from './wallet-binding.js';
@@ -160,6 +169,7 @@ export {
 } from './facilitator-router.js';
 export {
   InMemoryPllEscrowTransport,
+  validateConcordiumPllRailSupport,
   type PllArbitrationInput,
   type PllEscrowTransport,
   type PllFinalityStatus,
@@ -168,6 +178,7 @@ export {
   type PllPreparedLock,
   type PllReleaseInput,
   type PllSettlementReceipt,
+  type SupportedEscrowRailSpec,
 } from './pll-escrow-transport.js';
 export {
   CONCORDIUM_OFFICIAL_BADGE_BASE_URL,
@@ -614,6 +625,10 @@ export {
   type X402ServiceTemplate,
   type X402ServiceTemplateId,
   type X402StoredArtifact,
+  assertNoPrivateListingData,
+  buildTestedRevisionDescriptor,
+  type X402ListingLifecycleState,
+  type X402TestedRevisionDescriptor,
 } from './x402-service-merchant.js';
 export {
   X402_ONCHAIN_VERIFY_ERROR_CODES,
@@ -639,7 +654,13 @@ export {
   buildSpendControlPolicySigningMessage,
   computeSpendControlPolicyDigest,
   convertAtomicToUsdMicrosCeiling,
+  buildNonResurrectingConfigRestore,
   evaluateSpendControlDecision,
+  evaluateUnifiedBuyerAuthority,
+  type UnifiedBuyerAuthorityClient,
+  type UnifiedBuyerAuthorityInput,
+  type UnifiedBuyerAuthorityResult,
+  type UnifiedBuyerProofStatus,
   extractUnsignedSpendControlPayload,
   validateSpendControlPolicy,
   type OptionalAtomicCap,
@@ -802,3 +823,42 @@ export {
   type SpendControlBudgetSummary,
 } from './spend-control-authority.js';
 export { ensureSharedSqliteFile } from './shared-sqlite-file.js';
+export {
+  AgentLaborMarketCoordinator,
+  LABOR_MARKET_ERROR_CODES,
+  LaborMarketError,
+  X402_RECOVERY_PROFILE,
+  computeLaborDisputeResolutionDigest,
+  computeLaborTermsDigest,
+  evaluateHederaObservation,
+  isHardLimitOrPolicyDenial,
+  type AgentLaborMarketCoordinatorOptions,
+  type ArtifactAvailabilityObservation,
+  type BuyerAcceptanceObservation,
+  type CriteriaCommitmentRecord,
+  type EscrowDispositionObservation,
+  type FulfillmentObservation,
+  type HederaObservationInput,
+  type HederaObservationOutcome,
+  type JobDefinitionRef,
+  type JobServiceRef,
+  type LaborContractRecord,
+  type LaborContractStatus,
+  type LaborContractTerms,
+  type LaborDisputeDecision,
+  type ListSpecialistsQuery,
+  type LiveSettlementTransportVerifier,
+  type ObservationJournalEntry,
+  type PaginatedResult,
+  type ParentDelegationCeiling,
+  type PaymentObservation,
+  type ProposeHireInput,
+  type RecordFundingObservationInput,
+  type RegisterSpecialistInput,
+  type ScopedVerifierAttestation,
+  type SettlementMode,
+  type SettlementPath,
+  type SpecialistListing,
+  type VerifyAndSettleInput,
+  type X402RecoverySignal,
+} from './agent-labor-market.js';

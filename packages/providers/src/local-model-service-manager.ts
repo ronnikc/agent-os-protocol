@@ -59,6 +59,12 @@ export interface LocalModelActionResult {
   service?: LocalModelServiceStatus;
   allocatedVramMb: number;
   maxVramMb: number;
+  /**
+   * True only when a start/stop lifecycle hook actually started or stopped a process. Without hooks
+   * `startService` / `stopService` are VRAM book-keeping for an externally run server: they neither
+   * spawn nor kill anything (use `ManagedModelServerSupervisor` for Panel-spawned servers).
+   */
+  processManaged?: boolean;
 }
 
 export interface LocalModelManagerSummary {
@@ -178,8 +184,20 @@ async function defaultLoopbackProbe(healthUrl: string): Promise<LocalModelProbeR
       method: 'GET',
       signal: controller.signal,
       headers: { Accept: 'application/json' },
+      // Never follow redirects: a loopback endpoint could otherwise bounce the probe to a
+      // LAN/metadata host after the loopback check passed (SSRF). A 3xx is "not ready".
+      redirect: 'manual',
     });
     const latencyMs = Date.now() - t0;
+    if (resp.type === 'opaqueredirect' || resp.status === 0 || (resp.status >= 300 && resp.status < 400)) {
+      await resp.body?.cancel().catch(() => undefined);
+      return {
+        healthy: false,
+        latencyMs,
+        models: [],
+        error: `Redirect (HTTP ${resp.status}) refused by loopback-only probe.`,
+      };
+    }
     if (!resp.ok) {
       return { healthy: false, latencyMs, models: [], error: `HTTP ${resp.status}` };
     }
@@ -418,6 +436,7 @@ export class LocalModelServiceManager {
 
     return {
       ok: true,
+      processManaged: Boolean(this.startHook),
       service: this.getServiceStatus(serviceId)!,
       allocatedVramMb: this.getAllocatedVramMb(),
       maxVramMb: this.maxVramMb,
@@ -450,6 +469,7 @@ export class LocalModelServiceManager {
 
     return {
       ok: true,
+      processManaged: Boolean(this.stopHook),
       service: this.getServiceStatus(serviceId)!,
       allocatedVramMb: this.getAllocatedVramMb(),
       maxVramMb: this.maxVramMb,

@@ -1,4 +1,28 @@
-name: Publish Standalone SDKs
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 R Digital
+#
+# The release workflow and the single owner of the GitHub Release.
+#
+# A `vX.Y.Z` tag push runs:
+#   plan             validates the tag (strict semver, resolves to the pushed commit, version files
+#                    agree) and decides whether it is the highest release (`latest`).
+#   producers        publish-sdks (npm + .tgz), publish-python (PyPI), publish-rust (crates.io +
+#                    .crate) and desktop (reusable release-desktop.yml). Producers only STAGE their
+#                    release files as `release-asset-*` workflow artifacts; none touches the release.
+#   github-release   the only job that creates or updates the GitHub Release. It waits for every
+#                    producer, checks the staged set against the expected manifest, creates the
+#                    release once and uploads with --clobber (reruns are idempotent).
+#   images           both GHCR images via workflow_call with the validated tag and commit. They no
+#                    longer rely on a `release: published` event, which a GITHUB_TOKEN-created
+#                    release never emits.
+#   verify-publication  the completeness gate: every expected asset (SDK tarballs, the .crate,
+#                    each desktop installer, manifests) is on the release and both versioned image
+#                    digests resolve.
+#
+# The file name stays publish-sdk.yml: the npm and PyPI trusted publishers are registered for it.
+# Decision logic lives in scripts/release/release-plan.mjs (verify-release-workflows suite).
+
+name: Release (SDKs, desktop, images)
 
 on:
   push:
@@ -6,21 +30,80 @@ on:
       - 'v*.*.*'
   workflow_dispatch:
     inputs:
+      tag:
+        description: 'Existing vX.Y.Z tag to (re)publish. Empty = build-only run of the selected branch'
+        required: false
+        default: ''
+        type: string
+      sha:
+        description: 'Optional full commit SHA the tag must resolve to'
+        required: false
+        default: ''
+        type: string
       dry_run:
-        description: 'Build and pack only — skip the live npm and PyPI publish'
+        description: "With a tag: 'true' validates and builds only; 'false' publishes (idempotent)"
         required: false
         default: 'true'
         type: string
 
 permissions:
-  contents: write
-  id-token: write
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
 
 jobs:
-  publish-sdks:
+  plan:
+    name: Plan (validate tag, decide latest)
     runs-on: ubuntu-latest
+    outputs:
+      publish: ${{ steps.plan.outputs.publish }}
+      tag: ${{ steps.plan.outputs.tag }}
+      version: ${{ steps.plan.outputs.version }}
+      sha: ${{ steps.plan.outputs.sha }}
+      latest: ${{ steps.plan.outputs.latest }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Validate the release target
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_SHA: ${{ inputs.sha }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = "push" ]; then
+            node scripts/release/release-plan.mjs plan --tag "$GITHUB_REF_NAME" --sha "$GITHUB_SHA" --github-output "$GITHUB_OUTPUT"
+          elif [ -n "$INPUT_TAG" ] && [ "$DRY_RUN" = "false" ]; then
+            node scripts/release/release-plan.mjs plan --tag "$INPUT_TAG" --sha "$INPUT_SHA" --github-output "$GITHUB_OUTPUT"
+          elif [ -n "$INPUT_TAG" ]; then
+            # Validate the tag, then downgrade to a build-only run of its commit.
+            node scripts/release/release-plan.mjs plan --tag "$INPUT_TAG" --sha "$INPUT_SHA" > plan.json
+            TAG_SHA=$(node -p "require('./plan.json').sha")
+            node scripts/release/release-plan.mjs plan --sha "$TAG_SHA" --github-output "$GITHUB_OUTPUT"
+          else
+            if [ "$DRY_RUN" = "false" ]; then
+              echo "::error::Publishing requires an existing vX.Y.Z tag (inputs.tag)." >&2
+              exit 1
+            fi
+            node scripts/release/release-plan.mjs plan --sha "$GITHUB_SHA" --github-output "$GITHUB_OUTPUT"
+          fi
+
+  publish-sdks:
+    needs: plan
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
 
       - uses: actions/setup-node@v7
         with:
@@ -44,26 +127,16 @@ jobs:
           done
           ls -la sdk-dist
 
-      - name: Upload SDK tarballs as workflow artifact
+      - name: Stage SDK tarballs for the release owner
         uses: actions/upload-artifact@v7
         with:
-          name: agent-os-sdk-tarballs
+          name: release-asset-sdk
           path: sdk-dist/*.tgz
-
-      - name: Attach SDK tarballs to GitHub Release (on version tag)
-        if: startsWith(github.ref, 'refs/tags/v')
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          TAG="${GITHUB_REF#refs/tags/}"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" sdk-dist/*.tgz --clobber
-          else
-            gh release create "$TAG" sdk-dist/*.tgz --title "Agent OS Protocol $TAG" --generate-notes
-          fi
+          if-no-files-found: error
+          overwrite: true
 
       - name: Publish SDK packages to npm (OIDC Trusted Publishing or NPM_TOKEN)
-        if: startsWith(github.ref, 'refs/tags/v') || github.event.inputs.dry_run != 'true'
+        if: needs.plan.outputs.publish == 'true'
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           NPM_TRUSTED_PUBLISHING: ${{ vars.NPM_TRUSTED_PUBLISHING }}
@@ -114,12 +187,15 @@ jobs:
     # PyPI Trusted Publishing (OIDC) for agent-os-bridge — no API token. The trusted (or pending)
     # publisher on pypi.org must match: owner ronnikc, repo agent-os-protocol, workflow
     # publish-sdk.yml, environment blank. Do not add an `environment:` key to this job.
+    needs: plan
     runs-on: ubuntu-latest
     permissions:
       contents: read
       id-token: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
 
       - uses: actions/setup-python@v7
         with:
@@ -137,57 +213,57 @@ jobs:
         with:
           name: agent-os-bridge-python-dist
           path: sdks/python/agent_os_bridge/dist/*
+          overwrite: true
 
       - name: Publish agent-os-bridge to PyPI (OIDC Trusted Publishing)
-        if: startsWith(github.ref, 'refs/tags/v') || github.event.inputs.dry_run != 'true'
+        if: needs.plan.outputs.publish == 'true'
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: sdks/python/agent_os_bridge/dist
           skip-existing: true
 
   publish-rust:
-    # Rust crate publishing for `agent-os-protocol-bridge` on crates.io.
-    # Runs `cargo test` + `cargo package` on every tag/dispatch, attaches the `.crate` archive
-    # to the GitHub Release, and publishes to crates.io when `secrets.CARGO_REGISTRY_TOKEN` is configured.
+    # Rust crate `agent-os-protocol-bridge`: `cargo test` + `cargo package` on every run. The
+    # `.crate` is STAGED for the release owner (github-release), which attaches it whether this
+    # job finishes before or after the others, and it is published to crates.io when
+    # `secrets.CARGO_REGISTRY_TOKEN` is configured.
+    needs: plan
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
 
       - uses: dtolnay/rust-toolchain@stable
 
       - name: Test & package Rust crate (agent-os-protocol-bridge)
         working-directory: sdks/rust/agent-os-bridge
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
         run: |
           cargo test --verbose
           cargo package --allow-dirty
           ls -la target/package/*.crate
+          test -f "target/package/agent-os-protocol-bridge-${VERSION}.crate"
 
-      - name: Upload Rust .crate archive as workflow artifact
+      - name: Stage the .crate archive for the release owner
         uses: actions/upload-artifact@v7
         with:
-          name: agent-os-protocol-bridge-rust-crate
-          path: sdks/rust/agent-os-bridge/target/package/*.crate
-
-      - name: Attach .crate archive to GitHub Release (on version tag)
-        if: startsWith(github.ref, 'refs/tags/v')
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          TAG="${GITHUB_REF#refs/tags/}"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" sdks/rust/agent-os-bridge/target/package/*.crate --clobber
-          fi
+          name: release-asset-crate
+          path: sdks/rust/agent-os-bridge/target/package/agent-os-protocol-bridge-${{ needs.plan.outputs.version }}.crate
+          if-no-files-found: error
+          overwrite: true
 
       - name: Publish agent-os-protocol-bridge to crates.io (CARGO_REGISTRY_TOKEN)
-        if: startsWith(github.ref, 'refs/tags/v') || github.event.inputs.dry_run != 'true'
+        if: needs.plan.outputs.publish == 'true'
         working-directory: sdks/rust/agent-os-bridge
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: |
           if [ -z "${CARGO_REGISTRY_TOKEN:-}" ]; then
-            echo "::notice::secrets.CARGO_REGISTRY_TOKEN is not configured — skipping crates.io publish (.crate archive is attached to the GitHub Release)."
+            echo "::notice::secrets.CARGO_REGISTRY_TOKEN is not configured — skipping crates.io publish (the .crate archive is attached to the GitHub Release)."
             exit 0
           fi
           CRATE_VER=$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')
@@ -196,3 +272,121 @@ jobs:
             exit 0
           fi
           cargo publish --allow-dirty --token "$CARGO_REGISTRY_TOKEN"
+
+  desktop:
+    needs: plan
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/release-desktop.yml
+    # A called workflow sees no caller secrets unless they are passed: without this the Apple
+    # signing/notarization and updater keys would be silently absent on every tag release.
+    secrets: inherit
+    with:
+      ref: ${{ needs.plan.outputs.sha }}
+      version: ${{ needs.plan.outputs.version }}
+      dry_run: ${{ needs.plan.outputs.publish != 'true' }}
+
+  github-release:
+    name: GitHub Release (single owner)
+    # Waits for EVERY producer, so the job order of the producers cannot change the result.
+    needs: [plan, publish-sdks, publish-rust, desktop]
+    if: needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Collect staged release assets from all producers
+        uses: actions/download-artifact@v8
+        with:
+          pattern: release-asset-*
+          path: release-upload
+          merge-multiple: true
+
+      - name: Check the staged set against the expected manifest
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          ls -la release-upload
+          node scripts/release/release-plan.mjs check-staged --version "$VERSION" --dir release-upload
+
+      - name: Create or update the GitHub Release (idempotent, never a second release)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          LATEST: ${{ needs.plan.outputs.latest }}
+        run: node scripts/release/release-plan.mjs publish --tag "$TAG" --dir release-upload --latest "$LATEST"
+
+  lobby-image:
+    needs: plan
+    if: needs.plan.outputs.publish == 'true'
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/publish-lobby-image.yml
+    with:
+      tag: ${{ needs.plan.outputs.tag }}
+      sha: ${{ needs.plan.outputs.sha }}
+
+  identity-bridge-image:
+    needs: plan
+    if: needs.plan.outputs.publish == 'true'
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/publish-identity-bridge-image.yml
+    with:
+      tag: ${{ needs.plan.outputs.tag }}
+      sha: ${{ needs.plan.outputs.sha }}
+
+  verify-publication:
+    name: Verify publication is complete
+    needs: [plan, publish-sdks, publish-python, publish-rust, desktop, github-release, lobby-image, identity-bridge-image]
+    if: ${{ !cancelled() && needs.plan.outputs.publish == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Every release job succeeded
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: node scripts/release/release-plan.mjs check-needs
+
+      - name: Release assets are complete (SDK tarballs, .crate, installers, manifests)
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          node scripts/release/release-plan.mjs manifest --version "$VERSION"
+          node scripts/release/release-plan.mjs verify-release --tag "$TAG" --version "$VERSION"
+
+      - name: Log in to GitHub Container Registry (GHCR)
+        if: ${{ !cancelled() }}
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Both versioned image digests resolve (and latest only if highest)
+        if: ${{ !cancelled() }}
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+          LOBBY_DIGEST: ${{ needs.lobby-image.outputs.digest }}
+          BRIDGE_DIGEST: ${{ needs.identity-bridge-image.outputs.digest }}
+        run: |
+          node scripts/release/release-plan.mjs verify-images --tag "$TAG" --fetch \
+            --image "ghcr.io/ronnikc/agent-os-protocol-lobby=${LOBBY_DIGEST}" \
+            --image "ghcr.io/ronnikc/agent-os-concordium-identity-bridge=${BRIDGE_DIGEST}"
