@@ -121,6 +121,10 @@ publishing. A dispatch without a tag builds the selected branch.
 
 The desktop build is called with `secrets: inherit`. Apple signing and notarization (`APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_APP_PASSWORD`, `APPLE_TEAM_ID`), the Tauri updater key (`TAURI_UPDATER_PRIVATE_KEY`) and the `latest.json` key (`AGENT_OS_UPDATER_ED25519_PRIVATE_KEY_PEM`) stay optional: without them macOS builds are ad-hoc signed and `latest.json` is unsigned (as in `v5.0.1`–`v5.3.0`). Each missing key is a `::warning::` and is listed in the run summary under "Desktop release signing". Set the repository variable `AGENT_OS_REQUIRE_RELEASE_SIGNING=true` to make a missing key fail a real (non-dry-run) release.
 
+With the signing policy enabled, the plan checks for all eight signing and notarization inputs before registry jobs start. This checks availability only. Verify the produced signatures and notarization on the candidate. A green optional-signing run or successful build attestation alone cannot establish this.
+
+Configure the Panel with the independently distributed public key in `AGENT_OS_UPDATER_ED25519_PUBLIC_KEY_PEM`. Keep the corresponding private key exclusively in the release signer. The Panel uses the project release feed and refuses a verified update without the pinned key and a valid signature. The SDK's explicit `requireSignature: false` mode without a key returns version metadata only. It cannot offer an unsigned download.
+
 ## Backfilling images and release assets
 
 Run backfills from `main` after this pipeline has landed there. The dispatched workflow must be

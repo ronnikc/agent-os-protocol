@@ -223,3 +223,25 @@ test('Marketplace restores mobile signing after reload for both seller and Lobby
   await auth.ensureSellerAuthToken(input);
   assert.equal(verified.length,2);
 });
+
+test('default verified updater needs a trusted key before checking a feed', async () => {
+  const {checkForVerifiedDesktopUpdate} = await import('../../packages/protocol-core/dist/index.js');
+  let requests = 0;
+  const fetchFn = async () => {
+    requests++;
+    return Response.json({version:'6.0.0',notes:'fixture',platforms:{
+      'windows-x86_64':{url:'https://example.invalid/update',sha256:'a'.repeat(64)},
+    }});
+  };
+  const opts = {currentVersion:'5.9.0',platformKey:'windows-x86_64',fetchFn};
+  const res = await checkForVerifiedDesktopUpdate(opts);
+  assert.equal(res.ok,false);
+  assert.equal(requests,0);
+  assert.equal(res.updateAvailable,false);
+  assert.equal(res.downloadUrl,undefined);
+  const metadata = await checkForVerifiedDesktopUpdate({...opts,requireSignature:false});
+  assert.equal(metadata.latestVersion,'6.0.0');
+  assert.equal(metadata.updateAvailable,false);
+  assert.equal(metadata.downloadUrl,undefined);
+  assert.equal(metadata.releaseNotes,undefined);
+});

@@ -109,6 +109,13 @@ async function main(): Promise<void> {
     assert.equal(avail.signatureVerified, true);
     assert.equal(avail.latestVersion, '2.1.0');
 
+    const unsigned = await checkForVerifiedDesktopUpdate({
+      currentVersion: '2.0.0', publicKeyPem: publicKey, platformKey: 'windows-x86_64',
+      fetchFn: async () => Response.json(payload),
+    });
+    assert.equal(unsigned.ok, false);
+    assert.equal(unsigned.downloadUrl, undefined);
+
     // Already on 2.1.0 -> updateAvailable: false
     const current = await checkForVerifiedDesktopUpdate({
       currentVersion: '2.1.0',
@@ -118,6 +125,7 @@ async function main(): Promise<void> {
     });
     assert.equal(current.ok, true);
     assert.equal(current.updateAvailable, false);
+    assert.equal(current.downloadUrl, undefined);
 
     // Tampered manifest MUST fail closed!
     const badFetch = (async () =>

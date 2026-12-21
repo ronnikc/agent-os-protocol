@@ -154,11 +154,15 @@ export async function handleSetupRoutes(
 
   if (path === '/api/setup/update-check' && method === 'GET') {
     const currentVersion = deps.getCurrentVersion?.() || getRuntimeVersion();
-    const feedUrl = ctx.url.searchParams.get('feedUrl') || undefined;
+    if (ctx.url.searchParams.has('feedUrl')) {
+      sendJson(res, { ok: false, updateAvailable: false, error: 'The Panel uses the project release feed.' }, 400, req);
+      return true;
+    }
+    const publicKeyPem = deps.updaterPublicKeyPem ?? process.env.AGENT_OS_UPDATER_ED25519_PUBLIC_KEY_PEM;
     const result = await checkForVerifiedDesktopUpdate({
       currentVersion,
-      ...(feedUrl ? { feedUrl } : {}),
-      ...(deps.updaterPublicKeyPem ? { publicKeyPem: deps.updaterPublicKeyPem, requireSignature: true } : {}),
+      requireSignature: true,
+      ...(publicKeyPem ? { publicKeyPem } : {}),
       ...(deps.fetchFn ? { fetchFn: deps.fetchFn } : {}),
     });
     sendJson(res, result, result.ok ? 200 : 400, req);
