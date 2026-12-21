@@ -1012,7 +1012,7 @@ export class JobServicesRuntime {
       throw new JobServiceError('INVALID_CALLER_ORIGIN', 'callerOrigin must be a valid URL.', 400);
     }
     const isLoopback =
-      parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost' || parsed.hostname === '::1';
+      parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost' || parsed.hostname === '[::1]';
     if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLoopback)) {
       throw new JobServiceError(
         'CALLER_ORIGIN_TLS_REQUIRED',
@@ -1020,8 +1020,8 @@ export class JobServicesRuntime {
         400,
       );
     }
-    if (parsed.search || parsed.hash || parsed.username || parsed.password) {
-      throw new JobServiceError('INVALID_CALLER_ORIGIN', 'callerOrigin must not contain credentials, query, or hash.', 400);
+    if (parsed.pathname !== '/' || /[?#]/.test(raw) || parsed.username || parsed.password) {
+      throw new JobServiceError('INVALID_CALLER_ORIGIN', 'callerOrigin must not contain a path, credentials, query, or hash.', 400);
     }
     const config: JobServiceCallerOriginConfig = {
       callerOrigin: parsed.origin,
@@ -1048,6 +1048,19 @@ export class JobServicesRuntime {
     return row && typeof row.payload === 'string'
       ? (JSON.parse(row.payload) as JobServiceCallerOriginConfig)
       : null;
+  }
+
+  // Invocation history and idempotency keys use (service, caller). Never reuse
+  // that identity for another tenant, even after expiry or revocation.
+  private checkCallerTenant(serviceId: string, callerId: string, tenantId: string, workspace: string): void {
+    for (const row of this.db.prepare(
+      'SELECT payload FROM job_service_grants WHERE service_id=? AND caller_id=? UNION ALL ' +
+      'SELECT payload FROM job_service_invitations WHERE service_id=? AND caller_id=?',
+    ).all(serviceId, callerId, serviceId, callerId)) {
+      if ((JSON.parse(String(row.payload)).tenantId || workspace) !== tenantId) {
+        throw new JobServiceError('CALLER_TENANT_CONFLICT', 'Use a distinct caller ID for each tenant.', 409);
+      }
+    }
   }
 
   createInvitation(params: {
@@ -1078,12 +1091,11 @@ export class JobServicesRuntime {
     if (!Number.isInteger(params.maxInvocations) || params.maxInvocations < 1 || params.maxInvocations > 10_000) {
       throw new JobServiceError('INVALID_QUOTA', 'maxInvocations must be an integer between 1 and 10000.', 400);
     }
+    this.checkCallerTenant(svc.serviceId, callerId, tenantId, svc.workspaceKey);
     const validActions: JobServiceAction[] = ['form', 'mcp', 'read', 'compare'];
-    const actions = Array.isArray(params.actions) && params.actions.length > 0
-      ? [...new Set(params.actions.filter((a): a is JobServiceAction => validActions.includes(a)))]
-      : (['form', 'read'] as JobServiceAction[]);
-    if (actions.length === 0) {
-      throw new JobServiceError('INVALID_SCOPES', 'At least one valid action is required.', 400);
+    const actions = [...new Set<JobServiceAction>(params.actions ?? ['form', 'read'])];
+    if (!actions.length || actions.some(a => !validActions.includes(a))) {
+      throw new JobServiceError('INVALID_SCOPES', 'Select one or more valid actions.', 400);
     }
     const invitationCode = `jsinv_code_${randomBytes(24).toString('base64url')}`;
     const invitation: JobServiceInvitation = {
@@ -1172,18 +1184,27 @@ export class JobServicesRuntime {
         .prepare('UPDATE job_service_invitations SET status = ?, payload = ? WHERE invitation_id = ?')
         .run('revoked', JSON.stringify(inv), invitationId);
       if (inv.exchangedGrantId) {
-        const gRow = this.db
-          .prepare('SELECT payload FROM job_service_grants WHERE service_id = ? AND grant_id = ?')
-          .get(serviceId, inv.exchangedGrantId);
-        if (gRow && typeof gRow.payload === 'string') {
-          const g = JSON.parse(gRow.payload) as JobServiceCallerGrant;
-          if (!g.revoked) {
-            g.revoked = true;
-            g.revokedAt = inv.revokedAt;
-            this.db
-              .prepare('UPDATE job_service_grants SET revoked = 1, revoked_at = ?, payload = ? WHERE grant_id = ?')
-              .run(g.revokedAt, JSON.stringify(g), g.grantId);
+        // Follow the complete rotation history, including invitations exchanged before this change.
+        const children = new Map<string, JobServiceCallerGrant>();
+        for (const entry of this.db.prepare('SELECT payload FROM job_service_grants WHERE service_id=?').all(serviceId)) {
+          const grant = JSON.parse(String(entry.payload)) as JobServiceCallerGrant;
+          if (grant.rotatedFromGrantId) children.set(grant.rotatedFromGrantId, grant);
+        }
+        let id: string | undefined = inv.exchangedGrantId;
+        while (id) {
+          const row = this.db.prepare('SELECT payload FROM job_service_grants WHERE service_id=? AND grant_id=?')
+            .get(serviceId, id);
+          if (typeof row?.payload !== 'string') break;
+          const grant = JSON.parse(row.payload) as JobServiceCallerGrant;
+          if (!grant.revoked) {
+            grant.revoked = true;
+            grant.revokedAt = inv.revokedAt;
+            this.db.prepare('UPDATE job_service_grants SET revoked=1, revoked_at=?, payload=? WHERE grant_id=?')
+              .run(inv.revokedAt, JSON.stringify(grant), id);
           }
+          const child = children.get(id);
+          children.delete(id);
+          id = child?.grantId;
         }
       }
       this.recordAudit(serviceId, ownerId, 'invitation_revoked', { invitationId, callerId: inv.callerId });
@@ -1240,7 +1261,7 @@ export class JobServicesRuntime {
         callerId: inv.callerId,
         callerLabel: inv.callerLabel,
         tokenSha256: sha256Hex(bearerToken),
-        scopes: scopes.length > 0 ? scopes : ['form'],
+        scopes,
         actions: [...inv.actions],
         audience: inv.audience,
         expiresAt: inv.expiresAt,
@@ -1359,11 +1380,16 @@ export class JobServicesRuntime {
     if (!params.callerId?.trim()) {
       throw new JobServiceError('INVALID_CALLER_ID', 'callerId is required.', 400);
     }
+    this.checkCallerTenant(svc.serviceId, params.callerId.trim(), params.tenantId?.trim() || svc.workspaceKey, svc.workspaceKey);
     const scopes: Array<'form' | 'mcp'> =
-      Array.isArray(params.scopes) && params.scopes.length > 0
+      Array.isArray(params.scopes)
         ? params.scopes.filter((s): s is 'form' | 'mcp' => s === 'form' || s === 'mcp')
         : ['form', 'mcp'];
-    if (scopes.length === 0) {
+    if (params.actions && (!params.actions.length || params.actions.some(action =>
+      action !== 'read' && action !== 'compare' && !scopes.includes(action)))) {
+      throw new JobServiceError('INVALID_SCOPES', 'Actions must agree with grant scopes.', 400);
+    }
+    if (!scopes.length || (params.scopes && scopes.length !== params.scopes.length)) {
       throw new JobServiceError('INVALID_SCOPES', 'At least one scope ("form" or "mcp") is required.', 400);
     }
     if (params.expiresAt !== undefined) {
@@ -1446,10 +1472,9 @@ export class JobServicesRuntime {
     if (grant.expiresAt && Date.parse(grant.expiresAt) <= Date.now()) return null;
     if (grant.audience && grant.audience !== (audience?.trim() ?? '')) return null;
     if (requiredAction) {
+      if ((requiredAction === 'form' || requiredAction === 'mcp') && !grant.scopes.includes(requiredAction)) return null;
       if (grant.actions && grant.actions.length > 0) {
         if (!grant.actions.includes(requiredAction)) return null;
-      } else if (requiredAction === 'form' || requiredAction === 'mcp') {
-        if (!grant.scopes.includes(requiredAction)) return null;
       }
     }
     const service = this.getService(grant.serviceId);
@@ -1485,7 +1510,7 @@ export class JobServicesRuntime {
     if (grant.revoked) return false;
     if (grant.expiresAt && Date.parse(grant.expiresAt) <= Date.now()) return false;
     if (grant.audience && grant.audience !== (audience?.trim() ?? '')) return false;
-    if (grant.actions && grant.actions.length > 0) return grant.actions.includes(channel);
+    if (grant.actions && !grant.actions.includes(channel)) return false;
     return grant.scopes.includes(channel);
   }
 

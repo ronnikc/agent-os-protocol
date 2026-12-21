@@ -2953,6 +2953,9 @@ async function main(): Promise<void> {
     const retired = revStore.retireService(published.slug, pubDid, 'Superseded revision');
     assert.equal(retired.lifecycleState, 'retired');
     assert.equal(retired.status, 'retired');
+    assert.equal(revStore.retireService(published.slug, pubDid).revision, retired.revision);
+    assert.throws(() => revStore.updateServiceStatus(published.slug, pubDid, 'active'), /RETIRED/);
+    assert.equal(revStore.listServices({activeOnly: true}).length, 0);
     assert.throws(
       () => revStore.buildHttp402Quote(published.slug, 'https://lobby.example.com'),
       new RegExp(X402_MERCHANT_ERROR_CODES.SERVICE_RETIRED),

@@ -37,7 +37,7 @@ import {
 import {
   ModelProvenanceError,
   PROVENANCE_ERROR_CODES,
-  deriveWorkspaceModelProvenanceSummary,
+  computeModelProvenanceSummaryDigest,
   previewModelProvenanceSummary,
   publishModelProvenanceCard,
   signModelProvenanceCard,
@@ -48,7 +48,7 @@ import {
   type ModelProvenanceSummaryPayload,
   type PreviewModelProvenanceInput,
   type ProvenancePublicationStatus,
-  type WorkspaceModelProvenanceInput,
+  type PreviewModelProvenanceResult,
 } from '@agent-os/forge';
 import { createMlDsa65Provider, generateMlDsa65KeyPair, type PqKeyPairBytes } from '@agent-os-protocol/pq-crypto';
 import { refuseWithoutOperator, type OperatorRequestCheck } from './operator-auth.js';
@@ -62,6 +62,8 @@ export interface LocalLaborMarketRouteDeps {
   getSurface?: () => ExecutionSurface;
   coordinator: AgentLaborMarketCoordinator;
   provenanceStore: ModelProvenanceStore;
+  activeWorkspace?: string;
+  workspaceProvenance?: (agentId: string, prior?: ModelProvenanceSummaryPayload) => Promise<PreviewModelProvenanceResult>;
   operator?: OperatorRequestCheck;
   trustedApproverKeys?: ReadonlyArray<KeyObject | string>;
   getTrustedApprovers?: () => ReadonlyArray<KeyObject | string>;
@@ -167,6 +169,19 @@ export async function handleLocalLaborMarketRoutes(
   try {
     // ── Provenance Routes ──
     if (isProvenance) {
+      const workspaceEvidence = async (id: unknown, prior?: ModelProvenanceSummaryPayload) => {
+        if (!deps.workspaceProvenance || typeof id !== 'string' || !id.trim()) {
+          throw new ModelProvenanceError(PROVENANCE_ERROR_CODES.INVALID_SUMMARY, 'Select a local agent ID.');
+        }
+        try {
+          const rebuilt = await deps.workspaceProvenance(id.trim(), prior);
+          if (prior && rebuilt.summaryDigest !== computeModelProvenanceSummaryDigest(prior)) throw new Error('Changed');
+          return rebuilt;
+        } catch {
+          throw new ModelProvenanceError(PROVENANCE_ERROR_CODES.INVALID_SUMMARY,
+            'No matching approved generation, serving artifact, evaluation and inference receipt. Refresh the preview.');
+        }
+      };
       if (method === 'GET' && path === '/api/forge/provenance/cards') {
         const page = Number(url.searchParams.get('page') ?? '1');
         const pageSize = Number(url.searchParams.get('pageSize') ?? url.searchParams.get('page_size') ?? '20');
@@ -182,8 +197,13 @@ export async function handleLocalLaborMarketRoutes(
 
       if (method === 'POST' && path === '/api/forge/provenance/preview') {
         const body = await readJson();
-        const preview = body.workspaceRecord && typeof body.workspaceRecord === 'object'
-          ? deriveWorkspaceModelProvenanceSummary(body.workspaceRecord as WorkspaceModelProvenanceInput)
+        if ('workspaceRecord' in body || body.evidenceLevel === 'workspace_verified') {
+          sendErr(ctx, 400, PROVENANCE_ERROR_CODES.INVALID_SUMMARY, 'Supply a workspaceAgentId instead of client measurements.');
+          return true;
+        }
+        if ('workspaceAgentId' in body && deps.operator && await refuseWithoutOperator(ctx, deps.operator, 'forge-provenance-preview')) return true;
+        const preview = 'workspaceAgentId' in body
+          ? await workspaceEvidence(body.workspaceAgentId)
           : previewModelProvenanceSummary(body as unknown as PreviewModelProvenanceInput);
         sendJson(res, { ok: true, ...preview }, 200, req);
         return true;
@@ -201,10 +221,16 @@ export async function handleLocalLaborMarketRoutes(
             ? body.trustedPqKeyHashes.map(String)
             : undefined,
         });
-        const withdrawnRejected = body.rejectWithdrawn === true && card?.publicationStatus === 'withdrawn';
+        const local = card?.summary?.cardId ? deps.provenanceStore.get(card.summary.cardId) : undefined;
+        const known = local && local.summaryDigest === card.summaryDigest &&
+          local.signatureBase64Url === card.signatureBase64Url &&
+          local.pqCosignature?.signatureBase64Url === card.pqCosignature?.signatureBase64Url;
+        const withdrawnRejected = card?.publicationStatus === 'withdrawn' || (known && local?.publicationStatus === 'withdrawn');
         const effectiveValid = result.valid && !withdrawnRejected;
         // Signature integrity does not establish generation or publication evidence.
-        const evidenceLevel = effectiveValid ? card.summary.evidenceLevel ?? 'unverified' : 'unverified';
+        const independentlyPinned = Array.isArray(body.trustedIssuerPublicKeyPems) && body.trustedIssuerPublicKeyPems.length > 0 &&
+          Array.isArray(body.trustedPqKeyHashes) && body.trustedPqKeyHashes.length > 0;
+        const evidenceLevel = effectiveValid && (known || independentlyPinned) ? card.summary.evidenceLevel ?? 'unverified' : 'unverified';
         sendJson(res, {
           ok: effectiveValid,
           ...result,
@@ -212,7 +238,8 @@ export async function handleLocalLaborMarketRoutes(
           ...(withdrawnRejected ? { code: PROVENANCE_ERROR_CODES.ALREADY_WITHDRAWN, reason: 'Card has been withdrawn.' } : {}),
           evidenceLevel,
           issuerPublicKeyPem: card?.issuerPublicKeyPem,
-          publicationStatus: card?.publicationStatus,
+          publicationStatus: known ? local!.publicationStatus : 'unverified',
+          issuerPinned: effectiveValid && independentlyPinned,
           expiresAt: card?.summary?.expiresAt,
           withdrawnAt: card?.withdrawnAt,
           storeCacheVersion: deps.provenanceStore.getCacheVersion(),
@@ -226,6 +253,7 @@ export async function handleLocalLaborMarketRoutes(
         }
         const body = await readJson();
         const summary = body.summary as ModelProvenanceSummaryPayload;
+        if (summary?.evidenceLevel === 'workspace_verified') await workspaceEvidence(body.workspaceAgentId, summary);
         const trustedApproverKeys = deps.getProvenanceApprovers?.() ?? deps.trustedApproverKeys;
         if (!trustedApproverKeys?.length) {
           sendErr(ctx, 403, PROVENANCE_ERROR_CODES.SIGN_RECEIPT_INVALID, 'Configure a trusted local approver before signing.');
@@ -271,6 +299,7 @@ export async function handleLocalLaborMarketRoutes(
           sendErr(ctx, 403, PROVENANCE_ERROR_CODES.PUBLISH_RECEIPT_INVALID, 'Configure a trusted local approver before publishing.');
           return true;
         }
+        if (existing.summary.evidenceLevel === 'workspace_verified') await workspaceEvidence(body.workspaceAgentId, existing.summary);
         const published = publishModelProvenanceCard({
           card: existing,
           publicationReceipt: body.publicationReceipt as Parameters<typeof publishModelProvenanceCard>[0]['publicationReceipt'],
@@ -293,7 +322,7 @@ export async function handleLocalLaborMarketRoutes(
           return true;
         }
         const body = await readJson();
-        const integrity = await verifyModelProvenanceCard(existing, { pqProvider });
+        const integrity = await verifyModelProvenanceCard(existing, { pqProvider, nowIso: existing.summary.issuedAt });
         if (!integrity.valid) {
           sendErr(ctx, 409, integrity.code ?? PROVENANCE_ERROR_CODES.SIGNATURE_INVALID, 'The stored card could not be verified.');
           return true;
@@ -368,6 +397,20 @@ export async function handleLocalLaborMarketRoutes(
     }
     const body = await readJson();
 
+    const targetId = path.match(/^\/api\/v1\/labor-market\/contracts\/([^/]+)\//)?.[1];
+    const target = targetId && deps.coordinator.getContract(decodeURIComponent(targetId));
+    if ((target && target.terms.settlementMode !== 'simulated') ||
+        (path === '/api/v1/labor-market/hire' && body.settlementMode !== 'simulated')) {
+      sendErr(ctx, 409, LABOR_MARKET_ERROR_CODES.LIVE_TRANSPORT_UNAVAILABLE, 'Only explicit simulations are available here.');
+      return true;
+    }
+    // Local simulation still uses the Panel clock and the operator's selected workspace.
+    delete body.nowIso;
+    delete body.observedAt;
+    delete body.deliveredAt;
+    delete body.finalizedAt;
+    delete body.committedAt;
+
     if (method === 'POST' && path === '/api/v1/labor-market/specialists') {
       const specialist = await deps.coordinator.registerSpecialist(body as unknown as RegisterSpecialistInput);
       sendJson(res, { ok: true, specialist }, 201, req);
@@ -429,12 +472,18 @@ export async function handleLocalLaborMarketRoutes(
         typeof body.deliverableBase64 === 'string'
           ? Buffer.from(body.deliverableBase64, 'base64')
           : undefined;
+      if (body.deliverableWorkspaceDir && body.deliverableWorkspaceDir !== deps.activeWorkspace) {
+        sendErr(ctx, 403, 'LABOR_WORKSPACE_REQUIRED', 'Select the active workspace before verifying a delivery.');
+        return true;
+      }
       const input: VerifyAndSettleInput = {
         contractId: settleMatch.id,
         operationId: String(body.operationId ?? ''),
         ...(deliverableBytes ? { deliverableBytes } : {}),
         ...(typeof body.deliverableSha256 === 'string' ? { deliverableSha256: body.deliverableSha256 } : {}),
-        ...(typeof body.deliverableWorkspaceDir === 'string' ? { deliverableWorkspaceDir: body.deliverableWorkspaceDir } : {}),
+        ...((body.verifyActiveWorkspace === true || body.deliverableWorkspaceDir) && deps.activeWorkspace
+          ? { deliverableWorkspaceDir: deps.activeWorkspace } : {}),
+        trustedAttestationKeys: deps.getTrustedApprovers?.() ?? deps.trustedApproverKeys,
         ...(typeof body.evidenceBundleId === 'string' ? { evidenceBundleId: body.evidenceBundleId } : {}),
         ...(body.verifierAttestation ? { verifierAttestation: body.verifierAttestation as VerifyAndSettleInput['verifierAttestation'] } : {}),
         ...(body.callerClaimedVerdict !== undefined ? { callerClaimedVerdict: body.callerClaimedVerdict } : {}),

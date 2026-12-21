@@ -161,6 +161,11 @@ export function LaborMarket() {
   const [hireNetwork, setHireNetwork] = useState('ccd:testnet');
   const [hireAssetId, setHireAssetId] = useState('CCD');
   const [hireBudgetAtomic, setHireBudgetAtomic] = useState('');
+  const [assetBalance, setAssetBalance] = useState('');
+  const [feeBalance, setFeeBalance] = useState('');
+  const [hireExpiry, setHireExpiry] = useState('');
+  const [arbiterIds, setArbiterIds] = useState('');
+  const [quorum, setQuorum] = useState('');
   const [hireFeeAtomic, setHireFeeAtomic] = useState('0');
   const [hireCriteriaHash, setHireCriteriaHash] = useState('');
   const [hireCommitmentId, setHireCommitmentId] = useState('');
@@ -174,7 +179,7 @@ export function LaborMarket() {
   const [fundOutcome, setFundOutcome] = useState<'pending_finality' | 'confirmed' | 'uncertain' | 'confirmed_absent' | 'failed'>('confirmed');
   const [fundLockRef, setFundLockRef] = useState('');
   const [verifyDeliverableSha, setVerifyDeliverableSha] = useState('');
-  const [verifyWorkspaceDir, setVerifyWorkspaceDir] = useState('');
+  const [verifyActiveWorkspace, setVerifyActiveWorkspace] = useState(false);
   const [disputeReason, setDisputeReason] = useState('');
   const [disputeEvidenceSha, setDisputeEvidenceSha] = useState('');
   const [disputeReceiptJson, setDisputeReceiptJson] = useState('');
@@ -189,6 +194,7 @@ export function LaborMarket() {
   // Model provenance lifecycle state
   const [provCards, setProvCards] = useState<ModelProvenanceCardView[]>([]);
   const [selectedCardId, setSelectedCardId] = useState('');
+  const [workspaceAgentId, setWorkspaceAgentId] = useState('');
   const [provPreviewJson, setProvPreviewJson] = useState('');
   const [provPreviewDigest, setProvPreviewDigest] = useState('');
   const [provSignReceiptJson, setProvSignReceiptJson] = useState('');
@@ -198,9 +204,11 @@ export function LaborMarket() {
   const [provWithdrawReceiptJson, setProvWithdrawReceiptJson] = useState('');
   const [provVerifyResult, setProvVerifyResult] = useState('');
 
+  useEffect(() => { setProvVerifyResult(''); setProvPubReceiptJson(''); setProvWithdrawReceiptJson(''); }, [selectedCardId, refreshTick]);
+
   const onProvenanceLoaded = useCallback((page: PaginatedResponse<ModelProvenanceCardView>) => {
     setProvCards(page.data);
-    setSelectedCardId((prev) => prev || page.data[0]?.summary.cardId || '');
+    setSelectedCardId((prev) => page.data.some(c => c.summary.cardId === prev) ? prev : page.data[0]?.summary.cardId || '');
   }, []);
 
   useEffect(() => {
@@ -213,29 +221,34 @@ export function LaborMarket() {
 
   const onSpecialistsLoaded = useCallback((page: PaginatedResponse<SpecialistListingView>) => {
     setSpecialists(page.data);
-    setSelectedSpecialistDid((prev) => prev || page.data[0]?.specialistDid || '');
+    setSelectedSpecialistDid((prev) => page.data.some(s => s.specialistDid === prev) ? prev : page.data[0]?.specialistDid || '');
   }, []);
 
   const onContractsLoaded = useCallback((page: PaginatedResponse<LaborContractView>) => {
     setContracts(page.data);
-    setSelectedContractId((prev) => prev || page.data[0]?.contractId || '');
+    setSelectedContractId((prev) => page.data.some(c => c.contractId === prev) ? prev : page.data[0]?.contractId || '');
   }, []);
 
   const selectedContract = contracts.find((c) => c.contractId === selectedContractId) ?? null;
-  const hasPendingDisposition = Boolean(selectedContract?.pendingDisposition);
+  const hasPendingDisposition = !selectedContract || Boolean(selectedContract.pendingDisposition) ||
+    selectedContract.terms.settlementMode !== 'simulated' || Boolean(selectedContract.finalDisposition);
 
-  async function runAction(label: string, fn: () => Promise<void>) {
+  async function runAction(label: string, fn: () => Promise<void | LaborContractView>) {
     setSaving(true);
     setActionError('');
     setStatusMessage('');
     try {
-      await fn();
-      setStatusMessage(`${label} succeeded.`);
-      toast.success(label);
-      setRefreshTick((t) => t + 1);
+      const result = await fn();
+      const message = result
+        ? `Simulation · ${result.status} · Payment ${result.paymentObservation} · Delivery ${result.fulfillmentObservation}${result.nextPermittedAction ? ' · ' + result.nextPermittedAction : ''}`
+        : `${label} completed.`;
+      setStatusMessage(message);
+      if (!result || result.finalDisposition) toast.success(message);
+      if (label !== 'Verify provenance card') setRefreshTick((t) => t + 1);
     } catch (err: unknown) {
       const message = describeApiError(err);
       setActionError(message);
+      setRefreshTick(t => t + 1);
       toast.error(`${label}: ${message}`);
     } finally {
       setSaving(false);
@@ -297,9 +310,12 @@ export function LaborMarket() {
         assetId: hireAssetId.trim(),
         maxBudgetAtomic: hireBudgetAtomic.trim(),
         feeTerms: { maxFeeAtomic: hireFeeAtomic.trim() || '0' },
-        expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+        expiresAt: new Date(hireExpiry).toISOString(),
         spendPolicy,
-        payerAvailableAssetAtomic: null,
+        payerAvailableAssetAtomic: assetBalance.trim(),
+        ...(feeBalance.trim() ? { payerAvailableFeeAtomic: feeBalance.trim() } : {}),
+        arbitrators: arbiterIds.split(',').map(did => did.trim()).filter(Boolean),
+        ...(quorum ? { requiredArbitratorQuorum: Number(quorum) } : {}),
         verifierContract,
         criteriaHash: hireCriteriaHash.trim().toLowerCase(),
         commitmentEvidenceId: hireCommitmentId.trim(),
@@ -308,6 +324,7 @@ export function LaborMarket() {
         ...(hireParentContractId ? { parentContractId: hireParentContractId } : {}),
       });
       setSelectedContractId(res.contract.contractId);
+      return res.contract;
     });
   }
 
@@ -323,11 +340,12 @@ export function LaborMarket() {
     }
     const opKey = `approve:${selectedContractId}:${approveReceiptJson.trim()}`;
     await runAction('Approve hire', async () => {
-      await approveLaborMarketHire(selectedContractId, {
+      const response = await approveLaborMarketHire(selectedContractId, {
         operationId: stableOpId(opKey, 'op_approve'),
         decisionReceipt: receipt,
       });
       resetOpId(opKey);
+      return response.contract;
     });
   }
 
@@ -340,12 +358,13 @@ export function LaborMarket() {
     }
     const opKey = `fund:${selectedContractId}:${fundOutcome}:${fundLockRef.trim()}`;
     await runAction('Record funding observation', async () => {
-      await recordLaborMarketFunding(selectedContractId, {
+      const response = await recordLaborMarketFunding(selectedContractId, {
         operationId: stableOpId(opKey, 'op_fund'),
         outcome: fundOutcome,
         ...(fundLockRef.trim() ? { lockRef: fundLockRef.trim() } : {}),
       });
       resetOpId(opKey);
+      return response.contract;
     });
   }
 
@@ -356,14 +375,15 @@ export function LaborMarket() {
       setActionError('Deliverable SHA-256 must be a valid non-placeholder 64-hex digest.');
       return;
     }
-    const opKey = `verify:${selectedContractId}:${verifyDeliverableSha.trim()}:${verifyWorkspaceDir.trim()}`;
+    const opKey = `verify:${selectedContractId}:${verifyDeliverableSha.trim()}:${verifyActiveWorkspace}`;
     await runAction('Verify and settle contract', async () => {
-      await verifyAndSettleLaborContract(selectedContractId, {
+      const response = await verifyAndSettleLaborContract(selectedContractId, {
         operationId: stableOpId(opKey, 'op_verify'),
         deliverableSha256: verifyDeliverableSha.trim().toLowerCase(),
-        ...(verifyWorkspaceDir.trim() ? { deliverableWorkspaceDir: verifyWorkspaceDir.trim() } : {}),
+        verifyActiveWorkspace,
       });
       resetOpId(opKey);
+      return response.contract;
     });
   }
 
@@ -383,13 +403,14 @@ export function LaborMarket() {
     }
     const opKey = `dispute:${selectedContractId}:${disputeEvidenceSha.trim()}`;
     await runAction('Open dispute', async () => {
-      await openLaborContractDispute(selectedContractId, {
+      const response = await openLaborContractDispute(selectedContractId, {
         operationId: stableOpId(opKey, 'op_dispute'),
         reason: disputeReason.trim(),
         evidenceBundleSha256: disputeEvidenceSha.trim().toLowerCase(),
         decisionReceipt: receipt,
       });
       resetOpId(opKey);
+      return response.contract;
     });
   }
 
@@ -412,7 +433,7 @@ export function LaborMarket() {
     const pct = resolveDecision === 'release_seller' ? 100 : resolveDecision === 'refund_buyer' ? 0 : Number(resolveSellerPct);
     const opKey = `resolve:${selectedContractId}:${resolveDigest.trim()}`;
     await runAction('Resolve dispute', async () => {
-      await resolveLaborContractDispute(selectedContractId, {
+      const response = await resolveLaborContractDispute(selectedContractId, {
         operationId: stableOpId(opKey, 'op_resolve'),
         decision: resolveDecision,
         sellerSharePct: pct,
@@ -421,6 +442,7 @@ export function LaborMarket() {
         authorityReceipts: receipts,
       });
       resetOpId(opKey);
+      return response.contract;
     });
   }
 
@@ -430,7 +452,7 @@ export function LaborMarket() {
     const status = Number(recoveryHttpStatus) as 409 | 503 | 202;
     const opKey = `recovery:${selectedContractId}:${status}:${recoveryRetryAfter}`;
     await runAction('Record recovery signal', async () => {
-      await sendLaborContractRecoverySignal(selectedContractId, {
+      const response = await sendLaborContractRecoverySignal(selectedContractId, {
         operationId: stableOpId(opKey, 'op_recovery'),
         httpStatus: status,
         ...(status === 409 ? { errorCode: 'operation_in_flight' as const } : {}),
@@ -439,6 +461,7 @@ export function LaborMarket() {
         ...(status === 409 && recoveryRetryAfter.trim() ? { retryAfterSec: Number(recoveryRetryAfter) } : {}),
       });
       resetOpId(opKey);
+      return response.contract;
     });
   }
 
@@ -529,7 +552,7 @@ export function LaborMarket() {
       </Records>
 
       <form onSubmit={(e) => void submitCommitment(e)} className="wb-card space-y-3 p-4 text-sm">
-        <fieldset disabled={saving} className="space-y-3">
+        <fieldset disabled={paired !== true || saving} className="space-y-3">
           <legend className="font-semibold">Register Criteria Commitment</legend>
           <div className="grid gap-2 sm:grid-cols-2">
             <label htmlFor="lm-cmt-id" className="space-y-1 text-xs">
@@ -556,7 +579,7 @@ export function LaborMarket() {
       </form>
 
       <form onSubmit={(e) => void submitHire(e)} className="wb-card space-y-3 p-4 text-sm">
-        <fieldset disabled={saving} className="space-y-3">
+        <fieldset disabled={paired !== true || saving} className="space-y-3">
           <legend className="font-semibold">Propose Simulated Hire</legend>
           <div className="grid gap-2 sm:grid-cols-2">
             <label htmlFor="lm-hire-specialist" className="space-y-1 text-xs">
@@ -611,6 +634,21 @@ export function LaborMarket() {
             <label htmlFor="lm-hire-fee" className="space-y-1 text-xs">
               <span>Max Fee (atomic integer)</span>
               <input id="lm-hire-fee" className="wb-input w-full" value={hireFeeAtomic} onChange={(e) => setHireFeeAtomic(e.target.value)} required />
+            </label>
+            <label>Simulated available balance (atomic)
+              <input id="lm-hire-balance" pattern="0|[1-9][0-9]*" className="wb-input w-full" value={assetBalance} onChange={e => setAssetBalance(e.target.value)} required />
+            </label>
+            <label>Separate fee asset balance (atomic, if applicable)
+              <input id="lm-hire-fee-balance" pattern="0|[1-9][0-9]*" className="wb-input w-full" value={feeBalance} onChange={e => setFeeBalance(e.target.value)} />
+            </label>
+            <label>Expiry (local time)
+              <input type="datetime-local" id="lm-hire-expiry" className="wb-input w-full" value={hireExpiry} onChange={e => setHireExpiry(e.target.value)} required />
+            </label>
+            <label>Independent arbitrators (comma-separated DIDs)
+              <input id="lm-hire-arbitrators" className="wb-input w-full" value={arbiterIds} onChange={e => setArbiterIds(e.target.value)} />
+            </label>
+            <label>Required votes
+              <input id="lm-hire-quorum" className="wb-input w-full" type="number" min="1" step="1" value={quorum} onChange={e => setQuorum(e.target.value)} required={Boolean(arbiterIds.trim())} />
             </label>
             <label htmlFor="lm-hire-cmt" className="space-y-1 text-xs">
               <span>Commitment Evidence ID</span>
@@ -673,7 +711,7 @@ export function LaborMarket() {
 
         {activeTab === 'approve' && (
           <form onSubmit={(e) => void submitApprove(e)} className="space-y-2">
-            <fieldset disabled={saving || !selectedContractId || hasPendingDisposition} className="space-y-2">
+            <fieldset disabled={paired !== true || saving || !selectedContractId || hasPendingDisposition} className="space-y-2">
               <legend className="text-xs font-medium">Scoped Owner Approval</legend>
               <label htmlFor="lm-approve-receipt" className="block space-y-1 text-xs">
                 <span>Signed DecisionReceipt (JSON)</span>
@@ -688,7 +726,7 @@ export function LaborMarket() {
 
         {activeTab === 'fund' && (
           <form onSubmit={(e) => void submitFund(e)} className="space-y-2">
-            <fieldset disabled={saving || !selectedContractId || hasPendingDisposition} className="space-y-2">
+            <fieldset disabled={paired !== true || saving || !selectedContractId || hasPendingDisposition} className="space-y-2">
               <legend className="text-xs font-medium">Funding Observation</legend>
               <div className="grid gap-2 sm:grid-cols-2">
                 <label htmlFor="lm-fund-outcome" className="space-y-1 text-xs">
@@ -715,7 +753,7 @@ export function LaborMarket() {
 
         {activeTab === 'verify' && (
           <form onSubmit={(e) => void submitVerify(e)} className="space-y-2">
-            <fieldset disabled={saving || !selectedContractId || hasPendingDisposition} className="space-y-2">
+            <fieldset disabled={paired !== true || saving || !selectedContractId || hasPendingDisposition} className="space-y-2">
               <legend className="text-xs font-medium">Independent Verification &amp; Settlement</legend>
               <div className="grid gap-2 sm:grid-cols-2">
                 <label htmlFor="lm-verify-sha" className="space-y-1 text-xs">
@@ -723,8 +761,8 @@ export function LaborMarket() {
                   <input id="lm-verify-sha" className="wb-input w-full font-mono" value={verifyDeliverableSha} onChange={(e) => setVerifyDeliverableSha(e.target.value)} required />
                 </label>
                 <label htmlFor="lm-verify-ws" className="space-y-1 text-xs">
-                  <span>Workspace Directory (optional)</span>
-                  <input id="lm-verify-ws" className="wb-input w-full font-mono" value={verifyWorkspaceDir} onChange={(e) => setVerifyWorkspaceDir(e.target.value)} />
+                  <input id="lm-verify-ws" type="checkbox" checked={verifyActiveWorkspace} onChange={e => setVerifyActiveWorkspace(e.target.checked)} />
+                  Run the verifier in the active workspace. Without evidence the result stays on hold.
                 </label>
               </div>
               <button type="submit" disabled={saving || !selectedContractId || hasPendingDisposition} className="wb-btn focus-visible:outline focus-visible:outline-2">
@@ -736,7 +774,7 @@ export function LaborMarket() {
 
         {activeTab === 'dispute' && (
           <form onSubmit={(e) => void submitDispute(e)} className="space-y-2">
-            <fieldset disabled={saving || !selectedContractId || hasPendingDisposition} className="space-y-2">
+            <fieldset disabled={paired !== true || saving || !selectedContractId || hasPendingDisposition} className="space-y-2">
               <legend className="text-xs font-medium">Open Signed Dispute</legend>
               <label htmlFor="lm-dispute-reason" className="block space-y-1 text-xs">
                 <span>Reason</span>
@@ -759,7 +797,7 @@ export function LaborMarket() {
 
         {activeTab === 'resolve' && (
           <form onSubmit={(e) => void submitResolve(e)} className="space-y-2">
-            <fieldset disabled={saving || !selectedContractId || hasPendingDisposition} className="space-y-2">
+            <fieldset disabled={paired !== true || saving || !selectedContractId || hasPendingDisposition} className="space-y-2">
               <legend className="text-xs font-medium">M-of-N Dispute Resolution</legend>
               <div className="grid gap-2 sm:grid-cols-2">
                 <label htmlFor="lm-resolve-decision" className="space-y-1 text-xs">
@@ -798,7 +836,7 @@ export function LaborMarket() {
 
         {activeTab === 'recovery' && (
           <form onSubmit={(e) => void submitRecovery(e)} className="space-y-2">
-            <fieldset disabled={saving || !selectedContractId} className="space-y-2">
+            <fieldset disabled={paired !== true || saving || !selectedContractId} className="space-y-2">
               <legend className="text-xs font-medium">x402 Recovery Signal (x402-recovery-profile/v1-local)</legend>
               <div className="grid gap-2 sm:grid-cols-2">
                 <label htmlFor="lm-recovery-status" className="space-y-1 text-xs">
@@ -865,17 +903,24 @@ export function LaborMarket() {
           Preview the exact public payload before signing. Signing, publication, and withdrawal each require separate signed receipts.
         </p>
         <div className="space-y-2">
+          <label htmlFor="prov-agent" className="block space-y-1 text-xs">
+            <span>Local agent ID for verified evidence</span>
+            <input id="prov-agent" className="wb-input w-full" value={workspaceAgentId} onChange={e => {
+              setWorkspaceAgentId(e.target.value); setProvPreviewDigest(''); setProvPreviewJson(''); setProvSignReceiptJson('');
+            }} />
+          </label>
+          <p className="text-xs">Keep the approved model running and complete a task first. Leave the ID empty for a simulation. Publishing records a local authorization only. It does not send the card to a registry.</p>
           <label htmlFor="prov-preview-json" className="block space-y-1 text-xs">
-            <span>Public Summary / Workspace Record Input (JSON)</span>
-            <textarea id="prov-preview-json" rows={3} className="wb-input w-full font-mono" value={provPreviewJson} onChange={(e) => setProvPreviewJson(e.target.value)} />
+            <span>Simulation input or server-generated preview (JSON)</span>
+            <textarea id="prov-preview-json" rows={3} className="wb-input w-full font-mono" value={provPreviewJson} readOnly={Boolean(workspaceAgentId.trim())} onChange={(e) => { setProvPreviewJson(e.target.value); setProvPreviewDigest(''); }} />
           </label>
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
-              disabled={saving || !provPreviewJson.trim()}
+              disabled={saving || (workspaceAgentId.trim() ? paired !== true : !provPreviewJson.trim())}
               className="wb-btn text-xs focus-visible:outline focus-visible:outline-2"
               onClick={() => void runAction('Preview provenance summary', async () => {
-                const payload = JSON.parse(provPreviewJson) as Record<string, unknown>;
+                const payload = workspaceAgentId.trim() ? { workspaceAgentId: workspaceAgentId.trim() } : JSON.parse(provPreviewJson) as Record<string, unknown>;
                 const res = await previewModelProvenanceCard(payload);
                 setProvPreviewJson(JSON.stringify(res.summary, null, 2));
                 setProvPreviewDigest(res.summaryDigest);
@@ -885,12 +930,12 @@ export function LaborMarket() {
             </button>
             <button
               type="button"
-              disabled={saving || !provPreviewJson.trim() || !provSignReceiptJson.trim()}
+              disabled={paired !== true || saving || !provPreviewDigest || !provSignReceiptJson.trim()}
               className="wb-btn text-xs focus-visible:outline focus-visible:outline-2"
               onClick={() => void runAction('Sign provenance card', async () => {
                 const summary = JSON.parse(provPreviewJson) as ModelProvenanceCardView['summary'];
                 const decisionReceipt = JSON.parse(provSignReceiptJson) as unknown;
-                const res = await signModelProvenanceCardApi({ summary, decisionReceipt });
+                const res = await signModelProvenanceCardApi({ summary, decisionReceipt, workspaceAgentId: workspaceAgentId.trim() || undefined });
                 setSelectedCardId(res.card.summary.cardId);
               })}
             >
@@ -904,7 +949,7 @@ export function LaborMarket() {
           </label>
         </div>
 
-        <fieldset disabled={saving || !selectedCardId} className="space-y-2 border-t border-[var(--wb-border)] pt-3">
+        <fieldset disabled={paired !== true || saving || !selectedCardId} className="space-y-2 border-t border-[var(--wb-border)] pt-3">
           <legend className="text-xs font-medium">Selected Card: {selectedCardId || 'None'}</legend>
           <div className="grid gap-2 sm:grid-cols-2">
             <label htmlFor="prov-pub-dest" className="space-y-1 text-xs">
@@ -927,10 +972,11 @@ export function LaborMarket() {
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
-              disabled={saving || !selectedCardId || !provPubReceiptJson.trim()}
+              disabled={paired !== true || saving || !selectedCardId || !provPubReceiptJson.trim()}
               className="wb-btn text-xs focus-visible:outline focus-visible:outline-2"
-              onClick={() => void runAction('Publish provenance card', async () => {
+              onClick={() => void runAction('Record publication authorization', async () => {
                 await publishModelProvenanceCardApi(selectedCardId, {
+                  workspaceAgentId: workspaceAgentId.trim() || undefined,
                   publicationReceipt: JSON.parse(provPubReceiptJson) as unknown,
                   ...(provPubDest.trim() ? { destination: provPubDest.trim() } : {}),
                 });
@@ -940,7 +986,7 @@ export function LaborMarket() {
             </button>
             <button
               type="button"
-              disabled={saving || !selectedCardId || !provWithdrawReason.trim() || !provWithdrawReceiptJson.trim()}
+              disabled={paired !== true || saving || !selectedCardId || !provWithdrawReason.trim() || !provWithdrawReceiptJson.trim()}
               className="wb-btn text-xs focus-visible:outline focus-visible:outline-2"
               onClick={() => void runAction('Withdraw provenance card', async () => {
                 await withdrawModelProvenanceCardApi(selectedCardId, {
@@ -959,7 +1005,7 @@ export function LaborMarket() {
                 const selected = provCards.find((c) => c.summary.cardId === selectedCardId);
                 if (!selected) throw new Error('Selected card not loaded.');
                 const res = await verifyModelProvenanceCardApi({ card: selected, rejectWithdrawn: true });
-                setProvVerifyResult(`valid=${res.valid} · pqVerified=${res.pqVerified} · status=${res.publicationStatus ?? 'unknown'} · evidence=${res.evidenceLevel ?? 'unverified'}`);
+                setProvVerifyResult(`valid=${res.valid} · pqVerified=${res.pqVerified} · issuerPinned=${Boolean(res.issuerPinned)} · status=${res.publicationStatus ?? 'unknown'} · evidence=${res.evidenceLevel ?? 'unverified'}`);
               })}
             >
               Verify Card

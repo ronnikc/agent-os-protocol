@@ -343,11 +343,11 @@ export async function handleLocalJobServicesRoutes(
         tenantId: typeof body.tenantId === 'string' ? body.tenantId : undefined,
         callerId: typeof body.callerId === 'string' ? body.callerId : '',
         callerLabel: typeof body.callerLabel === 'string' ? body.callerLabel : undefined,
-        scopes: Array.isArray(body.scopes) ? (body.scopes as Array<'form' | 'mcp'>) : undefined,
-        actions: Array.isArray(body.actions) ? (body.actions as Array<'form' | 'mcp' | 'read' | 'compare'>) : undefined,
+        scopes: body.scopes === undefined ? undefined : Array.isArray(body.scopes) ? (body.scopes as Array<'form' | 'mcp'>) : [],
+        actions: body.actions === undefined ? undefined : Array.isArray(body.actions) ? (body.actions as Array<'form' | 'mcp' | 'read' | 'compare'>) : [],
         audience: typeof body.audience === 'string' ? body.audience : undefined,
-        expiresAt: typeof body.expiresAt === 'string' ? body.expiresAt : undefined,
-        maxInvocations: typeof body.maxInvocations === 'number' ? body.maxInvocations : undefined,
+        expiresAt: body.expiresAt === undefined ? undefined : typeof body.expiresAt === 'string' ? body.expiresAt : '',
+        maxInvocations: body.maxInvocations === undefined ? undefined : typeof body.maxInvocations === 'number' ? body.maxInvocations : 0,
       });
       sendJson(res, { ok: true, ...issued }, 201, req);
       return true;
@@ -384,7 +384,7 @@ export async function handleLocalJobServicesRoutes(
         tenantId: typeof body.tenantId === 'string' ? body.tenantId : undefined,
         callerId: typeof body.callerId === 'string' ? body.callerId : '',
         callerLabel: typeof body.callerLabel === 'string' ? body.callerLabel : undefined,
-        actions: Array.isArray(body.actions) ? (body.actions as Array<'form' | 'mcp' | 'read' | 'compare'>) : undefined,
+        actions: body.actions === undefined ? undefined : Array.isArray(body.actions) ? (body.actions as Array<'form' | 'mcp' | 'read' | 'compare'>) : [],
         audience: typeof body.audience === 'string' ? body.audience : '',
         expiresAt: typeof body.expiresAt === 'string' ? body.expiresAt : '',
         maxInvocations: typeof body.maxInvocations === 'number' ? body.maxInvocations : 0,

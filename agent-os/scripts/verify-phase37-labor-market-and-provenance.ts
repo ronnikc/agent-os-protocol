@@ -807,7 +807,7 @@ async function main(): Promise<void> {
 
     await check('7. Sprint 37.7.6: workspace-derived provenance, destination-bound publish, withdrawal history & publisher suspension cache invalidation', async () => {
       const operator = { Origin: panel!.baseUrl, 'X-Agent-OS-Operator-Session': panel!.operatorSession };
-      const wsPreview = await httpJson(`${panel!.baseUrl}/api/forge/provenance/preview`, 'POST', operator, {
+      const injected = await httpJson(`${panel!.baseUrl}/api/forge/provenance/preview`, 'POST', operator, {
         workspaceRecord: {
           generationId: 'gen_ws_verified_1',
           generationCompleted: true,
@@ -823,10 +823,29 @@ async function main(): Promise<void> {
           licenseSummary: 'Apache-2.0',
         },
       });
-      assert.equal(wsPreview.status, 200, JSON.stringify(wsPreview.json));
-      assert.equal(wsPreview.json.summary.evidenceLevel, 'workspace_verified');
-      assert.match(wsPreview.json.summary.publicRef, /^pubref_[a-f0-9]{24}$/);
-      assert.equal(wsPreview.json.summary.evalSummary.passRatePct, 95);
+      assert.equal(injected.status, 400);
+      const unknown = await httpJson(panel!.baseUrl + '/api/forge/provenance/preview', 'POST', operator,
+        { workspaceAgentId: 'missing-agent' });
+      assert.equal(unknown.status, 400);
+      // Exercise the serializer independently. Its inputs are never accepted by the Panel.
+      const projected = deriveWorkspaceModelProvenanceSummary({
+        generationId: 'gen_private_marker', generationCompleted: true, servingArtifactSha256: sha256('artifact'),
+        modelFamily: 'fixture', baseModelRef: 'fixture', recipeKind: 'sft-lora', hardwareTarget: 'cpu',
+        gpuEvidenceVerified: false, qualificationPassed: 19, qualificationTotal: 20, criticalRegressions: 0,
+        licenseSummary: 'test fixture',
+      });
+      assert.equal(projected.summary.evalSummary.passRatePct, 95);
+      assert.equal(JSON.stringify(projected).includes('gen_private_marker'), false);
+      const fakeReceipt = signReceipt(ownerKp, ownerDid, 'fake_ws', computeProvenanceSignTermsDigest({
+        generationId: projected.summary.generationId, summaryDigest: projected.summaryDigest,
+      }));
+      assert.equal((await httpJson(panel!.baseUrl + '/api/forge/provenance/sign', 'POST', operator,
+        { summary: projected.summary, decisionReceipt: fakeReceipt, workspaceAgentId: 'missing-agent' })).status, 400);
+      const wsPreview = await httpJson(panel!.baseUrl + '/api/forge/provenance/preview', 'POST', operator, {
+        generationId: 'fixture', modelFamily: 'fixture', baseModelRef: 'local', recipeKind: 'sft', hardwareTarget: 'cpu',
+        gpuRunVerified: false, evalSummary: projected.summary.evalSummary, licenseSummary: 'test fixture',
+      });
+      assert.equal(wsPreview.json.summary.evidenceLevel, 'local_simulation');
 
       // Zero denominator & incomplete generation rejected
       assert.throws(() => deriveWorkspaceModelProvenanceSummary({
@@ -894,6 +913,12 @@ async function main(): Promise<void> {
       assert.equal(withdrawn.json.card.publicationStatus, 'withdrawn');
       assert.equal(withdrawn.json.card.signatureBase64Url, signed.json.card.signatureBase64Url);
       assert.ok(withdrawn.json.storeCacheVersion > cacheBefore);
+
+      const stale = await httpJson(panel!.baseUrl + '/api/forge/provenance/verify', 'POST', operator, {
+        card: pubOk.json.card,
+      });
+      assert.equal(stale.status, 400);
+      assert.equal(stale.json.code, PROVENANCE_ERROR_CODES.ALREADY_WITHDRAWN);
 
       // Verify with rejectWithdrawn: true fails closed
       const verWithdrawn = await httpJson(`${panel!.baseUrl}/api/forge/provenance/verify`, 'POST', operator, {

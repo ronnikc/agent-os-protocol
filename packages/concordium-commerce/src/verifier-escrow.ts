@@ -111,6 +111,10 @@ export class VerifierGatedEscrowEngine {
 
   createDraft(input: CreateEscrowDraftInput, nowIso = new Date().toISOString()): EscrowSettlementRecord {
     const escrowId = input.escrowId?.trim() || `esc_${randomUUID().slice(0, 12)}`;
+    if (this.escrows.has(escrowId)) throw new Error('Escrow ID already exists.');
+    if (input.settlementMode && input.settlementMode !== 'simulated') {
+      throw new Error('This in-memory escrow simulator cannot establish live finality.');
+    }
     const verifierContractSha256 = computeVerifierContractSha256(input.verifierContract);
     const arbitrators = [...new Set((input.arbitrators ?? []).map((a) => a.trim()).filter(Boolean))];
     const requiredArbitratorQuorum = Math.max(1, Math.floor(input.requiredArbitratorQuorum ?? Math.min(2, Math.max(1, arbitrators.length))));
@@ -126,7 +130,7 @@ export class VerifierGatedEscrowEngine {
       verifierContract: structuredClone(input.verifierContract),
       verifierContractSha256,
       settlementMode: input.settlementMode ?? 'simulated',
-      observationMode: input.settlementMode === 'verified_live' ? 'live_verified' : 'simulator',
+      observationMode: 'simulator',
       arbitrators,
       requiredArbitratorQuorum,
       lockDecisionReceipts: [],

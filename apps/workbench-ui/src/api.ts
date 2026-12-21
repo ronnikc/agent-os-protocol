@@ -2142,6 +2142,7 @@ export function verifyAndSettleLaborContract(
     operationId: string;
     deliverableSha256?: string;
     deliverableWorkspaceDir?: string;
+    verifyActiveWorkspace?: boolean;
     deliverableBase64?: string;
     evidenceBundleId?: string;
     verifierAttestation?: unknown;
@@ -2209,14 +2210,14 @@ export function previewModelProvenanceCard(input: Record<string, unknown>): Prom
   });
 }
 
-export function signModelProvenanceCardApi(input: { summary: ModelProvenanceCardView['summary']; decisionReceipt: unknown }): Promise<{ ok: true; card: ModelProvenanceCardView }> {
+export function signModelProvenanceCardApi(input: { workspaceAgentId?: string; summary: ModelProvenanceCardView['summary']; decisionReceipt: unknown }): Promise<{ ok: true; card: ModelProvenanceCardView }> {
   return fetchJson('/api/forge/provenance/sign', {
     method: 'POST',
     body: JSON.stringify(input),
   });
 }
 
-export function publishModelProvenanceCardApi(cardId: string, input: { publicationReceipt: unknown; destination?: string }): Promise<{ ok: true; card: ModelProvenanceCardView; storeCacheVersion?: number }> {
+export function publishModelProvenanceCardApi(cardId: string, input: { publicationReceipt: unknown; destination?: string; workspaceAgentId?: string }): Promise<{ ok: true; card: ModelProvenanceCardView; storeCacheVersion?: number }> {
   return fetchJson(`/api/forge/provenance/${encodeURIComponent(cardId)}/publish`, {
     method: 'POST',
     body: JSON.stringify(input),
@@ -2234,6 +2235,7 @@ export function verifyModelProvenanceCardApi(input: { card: ModelProvenanceCardV
   ok: boolean;
   valid: boolean;
   pqVerified: boolean;
+  issuerPinned?: boolean;
   evidenceLevel?: string;
   publicationStatus?: string;
   issuerPublicKeyPem?: string;

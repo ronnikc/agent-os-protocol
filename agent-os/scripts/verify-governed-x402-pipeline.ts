@@ -872,11 +872,18 @@ async function run(): Promise<void> {
       if (!changed.ok) assert.equal(changed.code, PAID_SERVICE_ERROR_CODES.INTENT_CONFLICT);
 
       // Retry cannot drift to newer revision
+      assert.throws(() => l2.recordDispatch('pur_3773_1', 'early'));
       l1.markSettled('pur_3773_1', 'tx_3773_1');
+      assert.throws(() => l2.markSettled('pur_3773_1', 'contradictory'));
       l1.recordDispatch('pur_3773_1', 'job_3773_1');
       l1.markReconciliationRequired('pur_3773_1', 'simulated drop');
       assert.equal(l2.resolveForRetry('pur_3773_1', 2).ok, false);
       assert.equal(l2.resolveForRetry('pur_3773_1', 1, 'jsrev_1').ok, true);
+
+      l1.markDelivered('pur_3773_1', 'a'.repeat(64));
+      assert.equal(l2.markSettled('pur_3773_1', 'tx_3773_1').state, 'delivered');
+      assert.throws(() => l2.markDelivered('pur_3773_1', 'b'.repeat(64)));
+      assert.throws(() => l1.markReconciliationRequired('pur_3773_1', 'late'));
 
       // 100 units of capacity vs two 60-unit holds across two connections + midnight rollover!
       const r1 = l1.reserveCapacityAtomic({
@@ -889,6 +896,10 @@ async function run(): Promise<void> {
         role: 'buyer_hold',
       });
       assert.equal(r1.ok, true);
+      assert.equal(l2.reserveCapacityAtomic({
+        reservationId: 'res_1', accountKey: 'acct-1', asset: 'CCD', amountAtomic: '61',
+        capacityAtomic: '100', utcWindowKey: '2026-12-21', role: 'buyer_hold',
+      }).code, PAID_SERVICE_ERROR_CODES.INTENT_CONFLICT);
       // Next UTC day (2026-12-22): unresolved `held` from 2026-12-21 MUST still block a second 60-unit hold!
       const r2 = l2.reserveCapacityAtomic({
         reservationId: 'res_2',

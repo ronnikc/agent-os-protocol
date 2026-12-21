@@ -1276,6 +1276,16 @@ async function main(): Promise<void> {
         assert.equal(reply.json.receipt.artifactDigest, started.json.server.artifactDigest);
         assert.equal(reply.json.receipt.profileDigest, started.json.server.launchProfileDigest);
         assert.equal(reply.json.receipt.pinnedInFlight, true);
+        const evidence = await service.workspaceProvenance(ws, agentId);
+        assert.equal(evidence.summary.evidenceLevel, 'workspace_verified');
+        assert.equal(evidence.summary.gpuRunVerified, false);
+        assert.equal(evidence.summary.evalSummary.qualificationTasksTotal, 20);
+        assert.match(evidence.summary.generationId, /^pubref_[a-f0-9]{24}$/);
+        for (const marker of [state.promotedGenerationId, ws, agentId, reply.json.receipt.artifactDigest]) {
+          assert.equal(JSON.stringify(evidence.summary).includes(marker), false);
+        }
+        assert.equal((await service.workspaceProvenance(ws, agentId, evidence.summary)).summaryDigest, evidence.summaryDigest);
+        await assert.rejects(() => service.workspaceProvenance(join(ws, 'different'), agentId));
         const lessons = base + '/lessons';
         const proposed = { agentId, action: 'propose', receiptId: reply.json.receipt.receiptId,
           title: 'Review checklist', summary: 'Check the order reference first.', ownerVerified: true };
@@ -1359,6 +1369,7 @@ async function main(): Promise<void> {
       } finally {
         assert.equal((await api(port, 'POST', '/api/forge/servers/stop', { serverId })).status, 200);
       }
+      await assert.rejects(() => service.workspaceProvenance(ws, agentId));
       assert.equal((await api(port, 'POST', base + '/agent-task', request)).status, 409);
       assert.equal((await api(port, 'GET', base + '/receipts')).json.total, 8);
     });

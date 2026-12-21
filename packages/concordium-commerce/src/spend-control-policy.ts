@@ -1126,20 +1126,21 @@ export function buildNonResurrectingConfigRestore<T extends { version: number; p
   currentBindingNonce: string;
   snapshotBindingNonce: string;
 }): { ok: true; restored: T; activeGrantIds: string[] } | { ok: false; code: string; reason: string } {
-  if (params.revokedPolicyDigests.has(params.snapshot.policyDigest)) {
+  if (!params.snapshot.policyDigest?.trim() || !Number.isSafeInteger(params.snapshot.version) ||
+      params.snapshot.version < 1 || params.revokedPolicyDigests.has(params.snapshot.policyDigest)) {
     return {
       ok: false,
       code: SPEND_CONTROL_ERROR_CODES.POLICY_REVOKED,
       reason: 'Cannot restore a configuration whose policyDigest has been revoked.',
     };
   }
-  if (params.snapshotBindingNonce !== params.currentBindingNonce) {
+  if (!params.currentBindingNonce?.trim() || params.snapshotBindingNonce !== params.currentBindingNonce) {
     return {
       ok: false,
       code: SPEND_CONTROL_ERROR_CODES.PAYER_BINDING_MISMATCH,
       reason: 'Cannot restore a configuration bound to a rotated wallet bindingNonce.',
     };
   }
-  const activeGrantIds = params.snapshotGrantIds.filter((id) => !params.revokedGrantIds.has(id));
+  const activeGrantIds = [...new Set(params.snapshotGrantIds.filter(id => id.trim() && !params.revokedGrantIds.has(id)))];
   return { ok: true, restored: structuredClone(params.snapshot), activeGrantIds };
 }

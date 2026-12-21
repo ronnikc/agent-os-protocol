@@ -802,6 +802,8 @@ export type OrderFundingSource = 'dedicated_payer' | 'hosted_balance';
 
 export interface OrderExecutionContext {
   invokeUrl: string;
+  listingRevision?: number;
+  disclosureDigest?: string;
   paymentId: string;
   amountDisplay: string;
   input?: Record<string, unknown>;
@@ -1404,6 +1406,9 @@ export class AuthoritativeOrderEngine {
       if (order.quote.assetId === assetId) {
         sameAssetHeldTotal += BigInt(order.reservedPurchaseAtomic || '0');
       }
+      if (assetId !== feeAssetId && order.quote.assetId === feeAssetId) {
+        distinctFeeAssetHeldTotal += BigInt(order.reservedPurchaseAtomic || '0');
+      }
       if (order.quote.feeAssetId === assetId) {
         sameAssetHeldTotal += BigInt(order.reservedFeeAtomic || '0');
       } else if (order.quote.feeAssetId === feeAssetId) {
@@ -1678,7 +1683,8 @@ export class AuthoritativeOrderEngine {
         usage: {
           dailyWindowKey: budget.dailyWindowKey,
           dailyCommittedAtomic: BigInt(budget.dailyCommittedAtomic),
-          openHoldPurchaseAtomic: holds.openHoldPurchaseAtomic,
+          openHoldPurchaseAtomic: holds.openHoldPurchaseAtomic +
+            (sameFeeAsset && budget.policy.limits.includeSameAssetFeeInCaps ? holds.openHoldFeeAtomic : 0n),
           totalCommittedAtomic: BigInt(budget.totalCommittedAtomic),
           distinctOrderCount: budget.distinctCommittedOrders + holds.openHoldOrderCount,
           dailyCommittedAndHeldUsdMicros: BigInt(budget.dailyCommittedUsdMicros) + holds.openHoldUsdMicros,
@@ -2015,7 +2021,8 @@ export class AuthoritativeOrderEngine {
         usage: {
           dailyWindowKey: budget.dailyWindowKey,
           dailyCommittedAtomic: BigInt(budget.dailyCommittedAtomic),
-          openHoldPurchaseAtomic: holds.openHoldPurchaseAtomic,
+          openHoldPurchaseAtomic: holds.openHoldPurchaseAtomic +
+            (sameFeeAsset && budget.policy.limits.includeSameAssetFeeInCaps ? holds.openHoldFeeAtomic : 0n),
           totalCommittedAtomic: BigInt(budget.totalCommittedAtomic),
           distinctOrderCount: budget.distinctCommittedOrders + holds.openHoldOrderCount,
           dailyCommittedAndHeldUsdMicros: BigInt(budget.dailyCommittedUsdMicros) + holds.openHoldUsdMicros,
@@ -2609,7 +2616,13 @@ export class AuthoritativeOrderEngine {
       const budget = this.loadBudgetRow(order.budgetId);
       if (!budget) throw new Error(`${ORDER_ENGINE_ERROR_CODES.BUDGET_NOT_REGISTERED}: Budget not found.`);
       const nowIso = new Date(this.nowFn()).toISOString();
-      const feeBurned = BigInt(evidence.actualBuyerFeeAtomic || '0');
+      const feeBurned = BigInt(evidence.actualBuyerFeeAtomic);
+      if (!/^\d+$/.test(evidence.actualBuyerFeeAtomic)) throw new Error(ORDER_ENGINE_ERROR_CODES.SETTLEMENT_EVIDENCE_REQUIRED);
+      if (budget.policy.limits.includeSameAssetFeeInCaps && order.quote.assetId === order.quote.feeAssetId) {
+        this.rollDailyWindowIfNeeded(budget, Date.parse(nowIso));
+        budget.dailyCommittedAtomic = (BigInt(budget.dailyCommittedAtomic) + feeBurned).toString();
+        budget.totalCommittedAtomic = (BigInt(budget.totalCommittedAtomic) + feeBurned).toString();
+      }
       budget.totalCommittedFeeAtomic = (BigInt(budget.totalCommittedFeeAtomic) + feeBurned).toString();
       budget.updatedAt = nowIso;
       this.saveBudgetRow(budget);
@@ -2664,10 +2677,15 @@ export class AuthoritativeOrderEngine {
       const now = this.nowFn();
       this.rollDailyWindowIfNeeded(budget, now);
 
+      if (!/^\d+$/.test(evidence.actualPurchaseAtomic) || !/^\d+$/.test(evidence.actualBuyerFeeAtomic)) {
+        throw new Error(ORDER_ENGINE_ERROR_CODES.SETTLEMENT_EVIDENCE_REQUIRED);
+      }
       const actualPurchase = BigInt(evidence.actualPurchaseAtomic);
       const actualFee = BigInt(evidence.actualBuyerFeeAtomic);
-      budget.dailyCommittedAtomic = (BigInt(budget.dailyCommittedAtomic) + actualPurchase).toString();
-      budget.totalCommittedAtomic = (BigInt(budget.totalCommittedAtomic) + actualPurchase).toString();
+      const debit = actualPurchase + (budget.policy.limits.includeSameAssetFeeInCaps &&
+        order.quote.assetId === order.quote.feeAssetId ? actualFee : 0n);
+      budget.dailyCommittedAtomic = (BigInt(budget.dailyCommittedAtomic) + debit).toString();
+      budget.totalCommittedAtomic = (BigInt(budget.totalCommittedAtomic) + debit).toString();
       budget.totalCommittedFeeAtomic = (BigInt(budget.totalCommittedFeeAtomic) + actualFee).toString();
       if (order.reservedUsdMicros) {
         budget.dailyCommittedUsdMicros = (BigInt(budget.dailyCommittedUsdMicros) + BigInt(order.reservedUsdMicros)).toString();
@@ -3280,13 +3298,15 @@ export class AuthoritativeOrderEngine {
     const dailyCommitted = b.dailyWindowKey === today ? BigInt(b.dailyCommittedAtomic) : 0n;
     const holds = this.computeBudgetOpenHolds(budgetId);
     const maxDaily = BigInt(b.policy.limits.maxDailyAtomic);
-    const usedDaily = dailyCommitted + holds.openHoldPurchaseAtomic;
+    const heldForCaps = holds.openHoldPurchaseAtomic + (b.policy.limits.includeSameAssetFeeInCaps &&
+      b.policy.asset.assetId === b.policy.feeAsset.assetId ? holds.openHoldFeeAtomic : 0n);
+    const usedDaily = dailyCommitted + heldForCaps;
     const remDaily = maxDaily > usedDaily ? maxDaily - usedDaily : 0n;
 
     let remainingTotalAtomic: string | null = null;
     if (b.policy.limits.maxTotalPolicy.mode === 'capped') {
       const maxTotal = BigInt(b.policy.limits.maxTotalPolicy.atomic);
-      const usedTotal = BigInt(b.totalCommittedAtomic) + holds.openHoldPurchaseAtomic;
+      const usedTotal = BigInt(b.totalCommittedAtomic) + heldForCaps;
       remainingTotalAtomic = (maxTotal > usedTotal ? maxTotal - usedTotal : 0n).toString();
     }
 

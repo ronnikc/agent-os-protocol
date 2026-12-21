@@ -510,7 +510,7 @@ async function main(): Promise<void> {
         assert.equal(X402_RECOVERY_PROFILE.profileId, 'x402-recovery-profile/v1-local');
         assert.equal(
           evaluateHederaObservation({
-            evidenceStatus: 'absent_candidate',
+            evidenceStatus: 'absent_candidate', nodeId: '0.0.3',
             validUntilMs: 1000,
             observedAtMs: 2000,
             authoritativeLookupCoveredFullWindow: true,

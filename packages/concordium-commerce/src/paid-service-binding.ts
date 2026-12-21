@@ -16,7 +16,7 @@
  *  - Never resets or recreates an unreadable/corrupted ledger (`PAID_SERVICE_STORE_UNAVAILABLE`).
  */
 
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname } from 'node:path';
@@ -154,6 +154,11 @@ export class PaidServiceBindingLedger {
       if (firstVal !== 'ok') {
         throw new Error(`${PAID_SERVICE_ERROR_CODES.STORE_UNAVAILABLE}: SQLite integrity check failed; store preserved untouched.`);
       }
+      if (existed) {
+        // Validate both tables BEFORE any write, including a journal mode change.
+        this.db.prepare('SELECT purchase_id,intent_digest,state,payload,created_at,updated_at FROM paid_service_bindings LIMIT 0').all();
+        this.db.prepare('SELECT reservation_id,account_key,asset,utc_window_key,role,amount_atomic,status,created_at FROM paid_service_capacity_ledger LIMIT 0').all();
+      }
       this.db.exec(`
         PRAGMA journal_mode = WAL;
         CREATE TABLE IF NOT EXISTS paid_service_bindings (
@@ -175,12 +180,6 @@ export class PaidServiceBindingLedger {
           created_at TEXT NOT NULL
         );
       `);
-      if (existed) {
-        const meta = this.db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='paid_service_bindings'").get();
-        if (!meta) {
-          throw new Error(`${PAID_SERVICE_ERROR_CODES.STORE_UNAVAILABLE}: Existing DB missing paid_service_bindings table; store preserved untouched.`);
-        }
-      }
     } catch (err) {
       if (opened) {
         try { opened.close(); } catch { /* ignore close error */ }
@@ -210,7 +209,10 @@ export class PaidServiceBindingLedger {
   bindBeforeCharge(
     input: PaidServiceBindingInput,
   ): { ok: true; replay: boolean; record: PaidServiceBindingRecord } | { ok: false; code: string; status: number; error: string } {
-    if (parseNonNegAtomic(input.priceAtomic) === null || parseNonNegAtomic(input.feeAtomic) === null) {
+    if (![input.purchaseId, input.buyerId, input.sellerDid, input.payeeAddress, input.priceAsset, input.feeAsset,
+          input.serviceRevision, input.providerFingerprint, input.deliveryPolicy, input.verifier].every(value => value?.trim()) ||
+        !/^[0-9a-f]{64}$/i.test(input.canonicalInputSha256) || !Number.isSafeInteger(input.listingRevision) ||
+        input.listingRevision < 1 || parseNonNegAtomic(input.priceAtomic) === null || parseNonNegAtomic(input.feeAtomic) === null) {
       return { ok: false, code: PAID_SERVICE_ERROR_CODES.INTENT_CONFLICT, status: 400, error: 'priceAtomic and feeAtomic must be integer base units.' };
     }
     const intentDigest = computeIntentDigest(input);
@@ -261,7 +263,9 @@ export class PaidServiceBindingLedger {
     return this.atomic(() => {
       const rec = this.getBinding(purchaseId);
       if (!rec) throw new Error(`${PAID_SERVICE_ERROR_CODES.NOT_FOUND}: Unknown purchase "${purchaseId}".`);
+      const before = JSON.stringify(rec);
       mutate(rec);
+      if (JSON.stringify(rec) === before) return rec;
       rec.updatedAt = new Date().toISOString();
       this.db
         .prepare('UPDATE paid_service_bindings SET state = ?, payload = ?, updated_at = ? WHERE purchase_id = ?')
@@ -272,27 +276,43 @@ export class PaidServiceBindingLedger {
 
   markSettled(purchaseId: string, settlementRef: string): PaidServiceBindingRecord {
     return this.transition(purchaseId, (rec) => {
+      if (rec.settlementRef === settlementRef && settlementRef?.trim()) return;
+      if (!settlementRef?.trim() || rec.settlementRef || (rec.state !== 'bound' && rec.state !== 'reconciliation_required')) {
+        throw new Error(PAID_SERVICE_ERROR_CODES.INTENT_CONFLICT);
+      }
       rec.state = 'settled';
-      rec.settlementRef = rec.settlementRef ?? settlementRef;
+      rec.settlementRef = settlementRef;
+      delete rec.reconciliationReason;
     });
   }
 
   recordDispatch(purchaseId: string, providerJobRef: string): PaidServiceBindingRecord {
     return this.transition(purchaseId, (rec) => {
+      if (rec.providerJobRef === providerJobRef && providerJobRef?.trim()) return;
+      if (!providerJobRef?.trim() || rec.providerJobRef || rec.state !== 'settled' || !rec.settlementRef) {
+        throw new Error(PAID_SERVICE_ERROR_CODES.INTENT_CONFLICT);
+      }
       rec.state = 'dispatched';
-      rec.providerJobRef = rec.providerJobRef ?? providerJobRef;
+      rec.providerJobRef = providerJobRef;
+      delete rec.reconciliationReason;
     });
   }
 
   markDelivered(purchaseId: string, deliverableSha256: string): PaidServiceBindingRecord {
     return this.transition(purchaseId, (rec) => {
+      if (rec.deliverableSha256 === deliverableSha256 && deliverableSha256?.trim()) return;
+      if (!deliverableSha256?.trim() || rec.deliverableSha256 || (rec.state !== 'dispatched' && rec.state !== 'reconciliation_required') || !rec.providerJobRef || !/^[a-f0-9]{64}$/i.test(deliverableSha256)) {
+        throw new Error(PAID_SERVICE_ERROR_CODES.INTENT_CONFLICT);
+      }
       rec.state = 'delivered';
-      rec.deliverableSha256 = rec.deliverableSha256 ?? deliverableSha256;
+      rec.deliverableSha256 = deliverableSha256;
+      delete rec.reconciliationReason;
     });
   }
 
   markReconciliationRequired(purchaseId: string, reason: string): PaidServiceBindingRecord {
     return this.transition(purchaseId, (rec) => {
+      if (rec.state === 'delivered' || rec.state === 'refunded') throw new Error(PAID_SERVICE_ERROR_CODES.INTENT_CONFLICT);
       rec.state = 'reconciliation_required';
       rec.reconciliationReason = reason.slice(0, 300);
     });
@@ -326,7 +346,8 @@ export class PaidServiceBindingLedger {
     const amount = parseNonNegAtomic(input.amountAtomic);
     const cap = parseNonNegAtomic(input.capacityAtomic);
     const parentCap = input.nestedParentLimitAtomic !== undefined ? parseNonNegAtomic(input.nestedParentLimitAtomic) : null;
-    if (amount === null || cap === null || (input.nestedParentLimitAtomic !== undefined && parentCap === null)) {
+    if (!input.reservationId?.trim() || !input.accountKey?.trim() || !input.asset?.trim() ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(input.utcWindowKey) || amount === null || cap === null || (input.nestedParentLimitAtomic !== undefined && parentCap === null)) {
       return { ok: false, code: PAID_SERVICE_ERROR_CODES.INTENT_CONFLICT, error: 'Amounts and caps must be non-negative integer strings.' };
     }
     if (amount > 0n && (cap === 0n || (parentCap !== null && parentCap === 0n))) {
@@ -336,9 +357,14 @@ export class PaidServiceBindingLedger {
 
     return this.atomic(() => {
       const existing = this.db
-        .prepare('SELECT amount_atomic FROM paid_service_capacity_ledger WHERE reservation_id = ?')
+        .prepare('SELECT * FROM paid_service_capacity_ledger WHERE reservation_id = ?')
         .get(input.reservationId);
       if (existing) {
+        if (existing.amount_atomic !== amount.toString() || existing.asset !== input.asset ||
+            existing.account_key !== input.accountKey || existing.role !== input.role ||
+            existing.utc_window_key !== input.utcWindowKey) {
+          return { ok: false, code: PAID_SERVICE_ERROR_CODES.INTENT_CONFLICT, error: 'Reservation terms changed.' };
+        }
         return { ok: true, reservationId: input.reservationId };
       }
       // Count ALL committed entries in this UTC window PLUS ALL unresolved `held` entries regardless of day (midnight rollover safe!)
@@ -368,7 +394,7 @@ export class PaidServiceBindingLedger {
            VALUES (?, ?, ?, ?, ?, ?, 'held', ?)`,
         )
         .run(
-          input.reservationId || `res_${randomUUID().slice(0, 12)}`,
+          input.reservationId,
           input.accountKey,
           input.asset,
           input.utcWindowKey,
