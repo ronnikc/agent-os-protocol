@@ -17,7 +17,7 @@
 
 ## Goal
 
-Prove one real specialist can improve everyday work and deliver a verified service with a continuous chain of evidence.
+Verify service continuity and delivery on clean and upgraded profiles. Complete the learning portion of the evidence chain during the later owner run.
 
 ## Dependencies
 
@@ -33,7 +33,7 @@ Use the accepted outputs of [37.8.0](sprint-37.8.0.md) in the v6.0.0 candidate. 
 
 ## Work Breakdown
 
-1. Start with one approved historical task. Trace an accepted correction through a skill, a private dataset, notebook output, requalified serving generation and an actual fresh engineering task. Repeat a second opt-in cycle.
+1. Before publication, use an independently prepared, approved engineering generation and its recorded provenance to test the installed service. After publication, the owner uses W01–W13 to trace an accepted correction, a private dataset, training, requalified inference and a second opt-in cycle.
 2. Use the approved generation for a developer-authored job. Run a measured trial, a fresh validation, promotion and private use on another device. Bind a separate isolated sale and exact delivered report to the same approved service.
 3. Use a redacted correlation record across steps. Keep source-specific private evidence on the owner's device. Rehearse controller stop, human review and a declined action. Repeat from a populated upgrade and a clean build.
 
@@ -49,7 +49,7 @@ Test WCAG 2.1 AA keyboard navigation, visible focus and announced results. For p
 
 ## Acceptance Criteria
 
-1. Complete W01–W15 on independent engineering profiles with real installed applications and a locally served model. The [owner installation](execution.md#owner-installation-after-publication) follows publication. Include a daily-only run without any service or payment permissions. A hard-coded reply fails this demonstration.
+1. Complete W15 on separate engineering profiles using a clean build and an upgrade from 5.6.0. Verify state, consent, recovery and W14 without depending on W01–W13. The [owner run](execution.md#owner-installation-after-publication) after publication covers daily work with service and payment permissions disabled. A hard-coded reply fails the demonstration.
 2. Repeat with team review refused, one withheld training source, a failed model and missing evidence. Observe correct refusal, retained baseline and no export.
 3. Interrupt a call on revision A. Promote B, restart and resume A. Restore A for new work. Verify each result against its original digest and ensure no duplicate effects.
 4. Have an independent reviewer trace one accepted delivery and one dispute to the exact authorized inputs and verifier result. Record test-network versus simulated evidence separately.

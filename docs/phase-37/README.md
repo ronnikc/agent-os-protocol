@@ -10,13 +10,13 @@
 | Release | Sprint range | Deliverable | Exit |
 |---|---|---|---|
 | [5.7.0](execution.md#v570) | [37.5.0](sprint-37.5.0.md) | Labor Market and model provenance foundations, review fixes and catalog | Integrated checks, accurate controls and bounded release claims |
-| [5.8.0](execution.md#v580) | 37.6.0–37.6.11 | Windows learning, continuous improvement, independent job authoring and private services | W01–W13, verified daily use, two new job families, team, device and controller evidence |
+| [5.8.0](execution.md#v580) | 37.6.0–37.6.11 | Windows learning, continuous improvement, independent job authoring and private services | Implementation checks, two new job families, team, device and controller evidence. W01–W13 follow 6.0.0 publication. |
 | [5.9.0](execution.md#v590) | 37.7.0–37.7.6 | Stable two-device access, Seller Studio, wallet and verified commercial execution | W14, delivery and dispute recovery, external evidence per enabled rail |
 | [6.0.0](execution.md#v600) | 37.8.0–37.8.5 | Integrated major release, migration, benchmarks and distribution | W15, clean and upgraded journeys, independent decision and verified distribution |
 
 **One release at a time.** Complete the implementation, conduct an independent review, land fixes and verify the merged candidate before preparing each release. Keep the current version until its release PR. A passing automation check cannot substitute for a required installed-product observation.
 
-**Owner installation after 6.0.0 publication.** The owner will install the verified public Windows asset on the AMD Ryzen AI Max+ / Radeon 8060S machine with 64 GB RAM after the major release ships. The table above assigns W01–W15 to engineering and independent review on other equipment. The owner's [post-publication check](windows-learning-acceptance.md#owner-check-after-600-publication) is separate from every merge and publication decision. See the [schedule](execution.md#owner-installation-after-publication).
+**Windows acceptance after 6.0.0 publication.** The owner will run [all of W01–W13](windows-learning-acceptance.md#owner-check-after-600-publication) on the AMD Ryzen AI Max+ laptop with Radeon 8060S and 64 GB RAM once Neon verifies the public Windows installer. These checks are deferred across all three release decisions. W14 and W15 keep their separate engineering scope. See the [schedule](execution.md#owner-installation-after-publication).
 
 ## Roadmap and scope
 
