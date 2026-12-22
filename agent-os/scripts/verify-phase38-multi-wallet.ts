@@ -342,6 +342,26 @@ async function main(): Promise<void> {
   });
   const backupFile1 = JSON.stringify(legacyEnv1);
 
+  // Different re-sealed .aos-vault.json file for the SAME account (acct1/pub1) to prove exact-file SHA-256 binding
+  const legacyEnv1Alt = await core.sealIsolatedVaultEnvelope({
+    plaintextPayload: { signingKeyHex: key1, mnemonic: '', importedRawKey: true },
+    passphrase: pass1,
+    iterations: 5_000,
+    publicMetadata: {
+      network: 'ccd:testnet',
+      backupVerified: true,
+      ownerAccountAddress: ownerAddr,
+      dedicatedAccountAddress: acct1,
+      dedicatedPublicKeyHex: pub1,
+      accountStatus: 'confirmed',
+      recoveryMode: 'encrypted_backup_only',
+    },
+  });
+  const backupFile1Alt = JSON.stringify(legacyEnv1Alt);
+  const shaFile1 = await core.computeBackupFileDigestHex(backupFile1);
+  const shaFile1Alt = await core.computeBackupFileDigestHex(backupFile1Alt);
+  assert.notEqual(shaFile1, shaFile1Alt, 'Different re-sealed files for same account must have distinct SHA-256 digests');
+
   const env2 = await core.sealIsolatedVaultEnvelope({
     plaintextPayload: { signingKeyHex: key2, mnemonic: '', importedRawKey: true },
     passphrase: pass2,
@@ -495,6 +515,11 @@ async function main(): Promise<void> {
         }
         return reply;
       },
+      dispatchKeydown: async (key: string) => {
+        for (const fn of winListeners.keydown || []) {
+          await fn({ key, preventDefault: () => {} });
+        }
+      },
     };
 
     const fakeFetch = async (url: string) => {
@@ -615,7 +640,19 @@ async function main(): Promise<void> {
     );
     const wallet1Id = sharedIdb.stores.get('meta')!.get('activeWalletId') as string;
     assert.ok(wallet1Id, 'Authoritative meta.activeWalletId populated on startup');
-    console.log('  [PASS] 38.0.3-1: Startup migrated legacy primary_v1 into authoritative wallets+meta while preserving primary_v1');
+
+    // Confirm migration is idempotent across repeated boots/reloads (zero duplicate wallets, primary_v1 untouched)
+    const tabIdem = await mountTab();
+    assert.equal(sharedIdb.stores.get('wallets')!.size, 1, 'Repeated startup migration MUST be idempotent (no duplicate wallet)');
+    assert.equal(sharedIdb.stores.get('meta')!.get('activeWalletId'), wallet1Id);
+    assert.equal(
+      JSON.stringify(sharedIdb.stores.get('vault')!.get('primary_v1')),
+      backupFile1,
+      'Legacy vault.primary_v1 bytes remain untouched across repeated migrations',
+    );
+    tabIdem.cleanup();
+    tab1.activate();
+    console.log('  [PASS] 38.0.3-1: Startup migrated legacy primary_v1 idempotently into authoritative wallets+meta while preserving primary_v1');
 
     // -------------------------------------------------------------------------
     // 2. Real UI: Add separate wallet via UI + Cancel keeps existing wallet untouched
@@ -656,8 +693,16 @@ async function main(): Promise<void> {
     console.log('  [PASS] 38.0.3-2: Real UI Add/Import separate wallets + Cancel keeps active wallet untouched (single IDB tx)');
 
     // -------------------------------------------------------------------------
-    // 3. Real UI: Rename wallet + Per-wallet Backup Download
+    // 3. Real UI: Rename wallet + Escape focus recovery + Per-wallet Backup Download
     // -------------------------------------------------------------------------
+    const renameTrigger = tab1.rowButtons(wallet2Id, 'rename');
+    await renameTrigger.click();
+    assert.equal(tab1.elements.get('rename-wallet-dialog')!.hidden, false);
+    renameTrigger.focused = false;
+    await tab1.fakeWin.dispatchKeydown('Escape');
+    assert.equal(tab1.elements.get('rename-wallet-dialog')!.hidden, true, 'Escape must close rename dialog');
+    assert.equal(renameTrigger.focused, true, 'Escape must restore focus to triggering Rename button');
+
     const txBeforeRename = sharedIdb.readwriteTxCount;
     await tab1.rowButtons(wallet2Id, 'rename').click();
     assert.equal(tab1.elements.get('rename-wallet-dialog')!.hidden, false);
@@ -726,6 +771,42 @@ async function main(): Promise<void> {
     await tab1.elements.get('btn-one-file-verify-run')!.click();
     await flush(16);
     assert.equal(tab1.elements.get('returning-backup-badge')!.textContent, 'Verified (exact file + chain authority)');
+    assert.ok(
+      sharedIdb.stores.get('backup_verifications')!.has(`${wallet1Id}:${shaFile1}`),
+      'Exact file SHA-256 verification record stored under wallet1Id:shaFile1',
+    );
+    assert.equal(
+      sharedIdb.stores.get('backup_verifications')!.has(`${wallet1Id}:${shaFile1Alt}`),
+      false,
+      'Unchecked alternate file for same account must NOT be marked verified yet',
+    );
+    assert.equal(
+      await core.computeBackupFileDigestHex(backupFile1),
+      shaFile1,
+      'Original downloaded backup file bytes remain strictly unmodified',
+    );
+
+    // 4e. Different re-sealed file for the SAME account verifies under its own exact SHA-256 key!
+    await tab1.rowButtons(wallet1Id, 'verify').click();
+    tab1.elements.get('one-file-verify-input')!.files = [{ name: 'legacy1-alt.aos-vault.json', text: async () => backupFile1Alt }];
+    tab1.elements.get('one-file-verify-pass')!.value = pass1;
+    await tab1.elements.get('btn-one-file-verify-run')!.click();
+    await flush(16);
+    assert.ok(
+      sharedIdb.stores.get('backup_verifications')!.has(`${wallet1Id}:${shaFile1Alt}`),
+      'Alternate re-sealed file for same account stored under distinct wallet1Id:shaFile1Alt key',
+    );
+    // Re-verifying the original file confirms prior exact-file readback via getBackupVerification!
+    await tab1.rowButtons(wallet1Id, 'verify').click();
+    tab1.elements.get('one-file-verify-input')!.files = [{ name: 'legacy1.aos-vault.json', text: async () => backupFile1 }];
+    tab1.elements.get('one-file-verify-pass')!.value = pass1;
+    await tab1.elements.get('btn-one-file-verify-run')!.click();
+    await flush(16);
+    assert.match(
+      tab1.elements.get('one-file-verify-status')!.textContent,
+      /previously checked file re-confirmed/i,
+      'getBackupVerification readback must detect previously verified exact file',
+    );
 
     const tabReloadFull = await mountTab();
     assert.equal(
@@ -735,14 +816,17 @@ async function main(): Promise<void> {
     );
     tabReloadFull.cleanup();
     tab1.activate();
-    console.log('  [PASS] 38.0.3-4: Exact-file + selected-wallet + chain-authority verification (pending vs full vs revoked) & reload badge rehydration verified');
+    console.log('  [PASS] 38.0.3-4: Exact-file + selected-wallet + chain-authority verification (pending vs full vs revoked vs alt-file) & reload badge rehydration verified');
 
     // -------------------------------------------------------------------------
-    // 5. Mid-Transaction Multi-Store Failure Rolls Back Atomically (NO partial write, NO broadcast!)
+    // 5. Mid-Transaction Multi-Store Failure Rolls Back Atomically + Reload BOTH Tabs
+    //    AND Stale Selection from Tab 2 Fails Closed with VAULT_CONFLICT!
     // -------------------------------------------------------------------------
     const bcCountBeforeFail = broadcastLog.length;
     const prevActiveBeforeFail = sharedIdb.stores.get('meta')!.get('activeWalletId');
     const prevRegRevBeforeFail = sharedIdb.stores.get('meta')!.get('registryRevision');
+    const prevWalletLabels = Array.from(sharedIdb.stores.get('wallets')!.entries()).map(([k, v]) => [k, v.label]);
+    const prevVerKeys = Array.from(sharedIdb.stores.get('backup_verifications')!.keys()).sort();
     // Fail on the 2nd write op inside the single multi-store switch tx (1st op writes activeWalletId, 2nd writes registryRevision)
     sharedIdb.failOnWriteNumberInNextTx = 2;
     await tab1.rowButtons(wallet2Id, 'switch').click();
@@ -751,7 +835,62 @@ async function main(): Promise<void> {
     assert.equal(sharedIdb.stores.get('meta')!.get('activeWalletId'), prevActiveBeforeFail, 'Failed multi-store tx MUST roll back activeWalletId!');
     assert.equal(sharedIdb.stores.get('meta')!.get('registryRevision'), prevRegRevBeforeFail, 'Failed multi-store tx MUST roll back registryRevision!');
     assert.equal(broadcastLog.length, bcCountBeforeFail, 'Failed multi-store tx MUST NOT broadcast to sibling tabs!');
-    console.log('  [PASS] 38.0.3-5: Mid-transaction multi-store write failure aborted atomically with zero partial write or sibling broadcast');
+    assert.deepEqual(
+      Array.from(sharedIdb.stores.get('wallets')!.entries()).map(([k, v]) => [k, v.label]),
+      prevWalletLabels,
+      'Failed multi-store tx preserves all wallet records identically',
+    );
+    assert.deepEqual(
+      Array.from(sharedIdb.stores.get('backup_verifications')!.keys()).sort(),
+      prevVerKeys,
+      'Failed multi-store tx preserves all verification records identically',
+    );
+    // Reload BOTH tabs after mid-transaction abort and compare full restored state
+    const tabAbortReloadA = await mountTab();
+    const tabAbortReloadB = await mountTab();
+    assert.equal(tabAbortReloadA.elements.get('multi-wallet-total')!.textContent, '3');
+    assert.equal(tabAbortReloadB.elements.get('multi-wallet-total')!.textContent, '3');
+    assert.equal(
+      tabAbortReloadA.elements.get('returning-backup-badge')!.textContent,
+      'Verified (exact file + chain authority)',
+    );
+    assert.equal(
+      tabAbortReloadB.elements.get('returning-backup-badge')!.textContent,
+      'Verified (exact file + chain authority)',
+    );
+
+    // Stale switch selection from Tab B: Tab B stages switch at rev N, Tab A commits a rename advancing rev to N+1,
+    // then Tab B tries to confirm its stale switch -> MUST abort with VAULT_CONFLICT without applying!
+    tabAbortReloadB.activate();
+    await tabAbortReloadB.rowButtons(wallet3Id, 'switch').click();
+    assert.equal(tabAbortReloadB.elements.get('staged-switch-dialog')!.hidden, false);
+
+    tabAbortReloadA.activate();
+    await tabAbortReloadA.rowButtons(wallet3Id, 'rename').click();
+    tabAbortReloadA.elements.get('rename-wallet-input')!.value = 'Mainnet Ops v2';
+    await tabAbortReloadA.elements.get('btn-confirm-rename-wallet')!.click();
+    await flush(14);
+    assert.equal(sharedIdb.stores.get('wallets')!.get(wallet3Id).label, 'Mainnet Ops v2');
+
+    tabAbortReloadB.activate();
+    const bcBeforeStale = broadcastLog.length;
+    await tabAbortReloadB.elements.get('btn-confirm-switch-wallet')!.click();
+    await flush(16);
+    assert.equal(
+      sharedIdb.stores.get('meta')!.get('activeWalletId'),
+      prevActiveBeforeFail,
+      'Stale switch from Tab 2 MUST NOT overwrite activeWalletId after registry revision changed',
+    );
+    assert.match(
+      tabAbortReloadB.elements.get('multi-wallet-status')!.textContent,
+      /VAULT_CONFLICT/i,
+      'Stale switch from Tab 2 must report VAULT_CONFLICT',
+    );
+    assert.equal(broadcastLog.length, bcBeforeStale, 'Rejected stale switch MUST NOT broadcast');
+    tabAbortReloadA.cleanup();
+    tabAbortReloadB.cleanup();
+    tab1.activate();
+    console.log('  [PASS] 38.0.3-5: Mid-transaction abort rolled back cleanly across reloaded tabs & stale Tab 2 switch rejected with VAULT_CONFLICT');
 
     // -------------------------------------------------------------------------
     // 6. Two Tabs + Cancelled Switch + Committed Switch + Reload Authoritative Active Wallet
@@ -828,7 +967,74 @@ async function main(): Promise<void> {
       else Reflect.deleteProperty(subtle, 'decrypt');
     }
 
-    // 6c. Delayed valid unlock (140ms > old 50ms timeout) MUST await real unlock cleanly and open Wallet 2!
+    // 6c. Lock occurring DURING slow single-unlock MUST invalidate late decrypt!
+    let releaseLockDecrypt!: () => void;
+    let signalLockDecryptStarted!: () => void;
+    const lockGate = new Promise<void>((r) => { releaseLockDecrypt = r; });
+    const lockStarted = new Promise<void>((r) => { signalLockDecryptStarted = r; });
+    try {
+      Object.defineProperty(subtle, 'decrypt', {
+        configurable: true,
+        value: async (...args: Parameters<typeof origDecrypt>) => {
+          signalLockDecryptStarted();
+          await lockGate;
+          return origDecrypt(...args);
+        },
+      });
+      await tab3.elements.get('btn-entry-unlock-saved')!.click();
+      tab3.elements.get('unlock-passphrase-input')!.value = pass2;
+      const inflightLock = tab3.elements.get('btn-unlock-single-submit')!.click();
+      await lockStarted;
+      await tab3.elements.get('btn-lock-vault')!.click();
+      releaseLockDecrypt();
+      await inflightLock;
+      await flush(12);
+      assert.equal(tab3.elements.get('vault-state-pill')!.textContent, 'Locked (Offline)', 'Lock during slow unlock MUST prevent late decrypt from opening wallet');
+    } finally {
+      if (origDecryptDesc) Object.defineProperty(subtle, 'decrypt', origDecryptDesc);
+      else Reflect.deleteProperty(subtle, 'decrypt');
+    }
+
+    // 6d. Sibling-tab active-wallet switch occurring DURING slow single-unlock MUST invalidate late decrypt!
+    let releaseSwitchRaceDecrypt!: () => void;
+    let signalSwitchRaceDecryptStarted!: () => void;
+    const switchRaceGate = new Promise<void>((r) => { releaseSwitchRaceDecrypt = r; });
+    const switchRaceStarted = new Promise<void>((r) => { signalSwitchRaceDecryptStarted = r; });
+    try {
+      Object.defineProperty(subtle, 'decrypt', {
+        configurable: true,
+        value: async (...args: Parameters<typeof origDecrypt>) => {
+          signalSwitchRaceDecryptStarted();
+          await switchRaceGate;
+          return origDecrypt(...args);
+        },
+      });
+      await tab3.elements.get('btn-entry-unlock-saved')!.click();
+      tab3.elements.get('unlock-passphrase-input')!.value = pass2;
+      const inflightSwitchRace = tab3.elements.get('btn-unlock-single-submit')!.click();
+      await switchRaceStarted;
+      // Sibling Tab 1 switches active wallet to Wallet 1 while Tab 3 is mid-decrypt of Wallet 2!
+      tab1.activate();
+      await tab1.rowButtons(wallet1Id, 'switch').click();
+      await tab1.elements.get('btn-confirm-switch-wallet')!.click();
+      await new Promise((r) => setTimeout(r, 80));
+      tab3.activate();
+      releaseSwitchRaceDecrypt();
+      await inflightSwitchRace;
+      await flush(14);
+      assert.equal(tab3.elements.get('vault-state-pill')!.textContent, 'Locked (Offline)', 'Sibling-tab switch during slow unlock MUST prevent late decrypt from opening old wallet');
+    } finally {
+      if (origDecryptDesc) Object.defineProperty(subtle, 'decrypt', origDecryptDesc);
+      else Reflect.deleteProperty(subtle, 'decrypt');
+    }
+    // Switch back to Wallet 2 for delayed success test!
+    tab1.activate();
+    await tab1.rowButtons(wallet2Id, 'switch').click();
+    await tab1.elements.get('btn-confirm-switch-wallet')!.click();
+    await new Promise((r) => setTimeout(r, 80));
+    tab3.activate();
+
+    // 6e. Delayed valid unlock (140ms > old 50ms timeout) MUST await real unlock cleanly and open Wallet 2!
     try {
       Object.defineProperty(subtle, 'decrypt', {
         configurable: true,
@@ -847,6 +1053,24 @@ async function main(): Promise<void> {
       if (origDecryptDesc) Object.defineProperty(subtle, 'decrypt', origDecryptDesc);
       else Reflect.deleteProperty(subtle, 'decrypt');
     }
+
+    // Verify original Wallet 1 backup file STILL verifies cleanly against Wallet 1 even when Wallet 2 is active,
+    // and STILL rejects when verified against Wallet 2 (different wallet after reload)!
+    chainAuthorityMode = 'valid';
+    await tab3.rowButtons(wallet2Id, 'verify').click();
+    tab3.elements.get('one-file-verify-input')!.files = [{ name: 'legacy1.aos-vault.json', text: async () => backupFile1 }];
+    tab3.elements.get('one-file-verify-pass')!.value = pass1;
+    await tab3.elements.get('btn-one-file-verify-run')!.click();
+    await flush(14);
+    assert.match(tab3.elements.get('one-file-verify-status')!.textContent, /BACKUP_WALLET_MISMATCH/, 'Wallet 1 backup MUST be rejected when verified against active Wallet 2 after reload');
+
+    await tab3.rowButtons(wallet1Id, 'verify').click();
+    tab3.elements.get('one-file-verify-input')!.files = [{ name: 'legacy1.aos-vault.json', text: async () => backupFile1 }];
+    tab3.elements.get('one-file-verify-pass')!.value = pass1;
+    await tab3.elements.get('btn-one-file-verify-run')!.click();
+    await new Promise((r) => setTimeout(r, 60));
+    tab3.activate();
+    assert.match(tab3.elements.get('one-file-verify-status')!.textContent, /Verified \(exact file SHA-256/, 'Original unmodified Wallet 1 backup MUST remain usable after reload even while Wallet 2 is active');
 
     const bindRes = await tab3.fakeWin.dispatchMessage({
       channel: 'agent-os-wallet-signer/v1',

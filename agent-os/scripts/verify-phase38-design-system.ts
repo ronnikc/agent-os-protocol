@@ -133,6 +133,40 @@ async function main(): Promise<void> {
   const asideOwnerVal = asideMount.children[0].children[1].children[1].textContent;
   assert.equal(asideOwnerVal, xssPayload, 'Untrusted string must remain literal textContent');
   console.log('  [PASS] 38.0.0-3: surface-shell.js renders 4-surface nav, context rail & safe textContent escaping');
+
+  // 6. Rendered wallet HTML & JS class parity against canonical design-system.css
+  //    Proves wallet markup actually uses defined .p38-* classes (zero undefined shorthand classes!)
+  const definedClasses = new Set<string>();
+  for (const m of walletCss.matchAll(/\.(p38-[a-z0-9-]+)/gi)) {
+    definedClasses.add(m[1]);
+  }
+  const walletFiles = [
+    'apps/wallet-signer/public/index.html',
+    'apps/wallet-signer/public/app.js',
+    'apps/wallet-signer/public/wallet-core.js',
+  ];
+  const undefinedRefs: string[] = [];
+  for (const rel of walletFiles) {
+    const src = readFileSync(join(ROOT, rel), 'utf8');
+    for (const m of src.matchAll(/\b(p38-[a-z0-9-]+)\b/g)) {
+      if (!definedClasses.has(m[1])) {
+        undefinedRefs.push(`${rel}:${m[1]}`);
+      }
+    }
+  }
+  assert.deepEqual(
+    [...new Set(undefinedRefs)],
+    [],
+    `Wallet files reference undefined p38-* CSS classes: ${[...new Set(undefinedRefs)].join(', ')}`,
+  );
+  const walletHtml = readFileSync(join(ROOT, 'apps/wallet-signer/public/index.html'), 'utf8');
+  for (const requiredClass of ['p38-shell', 'p38-main', 'p38-panel', 'p38-btn-primary', 'p38-btn-secondary']) {
+    assert.ok(
+      walletHtml.includes(requiredClass),
+      `apps/wallet-signer/public/index.html must use canonical ${requiredClass} class`,
+    );
+  }
+  console.log('  [PASS] 38.0.0-4: Wallet HTML/JS use canonical .p38-* stylesheet classes with zero undefined references');
 }
 
 main().catch((err) => {

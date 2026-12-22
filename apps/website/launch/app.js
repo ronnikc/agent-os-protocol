@@ -4368,21 +4368,42 @@ function initLauncher() {
   }
 
   function openIsolatedDedicatedWalletPopup() {
+    // Preserve the user's safe agent draft (name, slug, instructions, model — never unsigned spend caps)
+    // before handing off to the isolated wallet origin, including if popups are blocked or tabs switch!
+    saveProfileToLocalStorage();
     const railParts = String($('spend-asset-rail')?.value || 'ccd:mainnet|CCD|6').split('|');
     const network = railParts[0] === 'ccd:testnet' ? 'ccd:testnet' : 'ccd:mainnet';
-    // Fresh per-popup pairing challenge bound to BIND_SESSION_GRANT & SIGN_AUTHORIZED_ORDER!
+    // Fresh per-popup pairing challenge + explicit expiry bound to BIND_SESSION_GRANT & SIGN_AUTHORIZED_ORDER!
     const pairingChallenge = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
+    const expiresAt = String(Math.floor(Date.now() / 1000) + 900);
     launcherState.isolatedPairingChallenge = pairingChallenge;
     const qs = new URLSearchParams({
       launcherOrigin: window.location.origin,
       network,
       pairingChallenge,
+      nonce: pairingChallenge,
+      expiresAt,
       ...(launcherState.ownerAddress ? { ownerAddress: launcherState.ownerAddress } : {}),
     });
     const url = `${ISOLATED_WALLET_SIGNER_ORIGIN}/?${qs.toString()}`;
     isolatedSignerPopup = window.open(url, 'agent_os_isolated_wallet_signer', 'width=760,height=860,noopener=no');
     if (!isolatedSignerPopup) {
-      setDedicatedSignerUiStatus(false, 'Popup was blocked by browser — allow popups for agent-os-protocol.com and click Reconnect Wallet.');
+      setDedicatedSignerUiStatus(
+        false,
+        'Popup was blocked by browser — your agent draft was saved locally. Allow popups and click Reconnect Wallet, or open the isolated wallet in a new tab:',
+      );
+      const fb = $('dedicated-signer-feedback');
+      if (fb) {
+        const link = document.createElement('a');
+        link.href = url;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.style.marginLeft = '8px';
+        link.style.color = '#8cf5e4';
+        link.style.textDecoration = 'underline';
+        link.textContent = 'Continue in Wallet Tab →';
+        fb.appendChild(link);
+      }
       return;
     }
     setDedicatedSignerUiStatus(false, `Opened isolated signing origin (${ISOLATED_WALLET_SIGNER_ORIGIN}). Complete setup/unlock there and click "Confirm & Send Verified Payer Proof to /launch/".`);
@@ -6433,6 +6454,25 @@ function initLauncher() {
     downloadTextFile(`${cfg.agentSlug}.agent-os-launcher.json`, JSON.stringify(bp, null, 2), 'application/json;charset=utf-8');
     logLine(`Downloaded secret-free launcher blueprint "${cfg.agentSlug}.agent-os-launcher.json".`);
   });
+
+  // Handle secret-free return from isolated wallet tab (popup-blocked / mobile resume / expired handoff).
+  // Preserves restored safe agent draft while ALWAYS requiring a fresh authorized handoff (never auto-authorizes!).
+  try {
+    const resumeParams = new URLSearchParams(window.location.search);
+    const walletResume = resumeParams.get('walletResume');
+    if (walletResume === 'ready' || walletResume === 'expired') {
+      resumeParams.delete('walletResume');
+      resumeParams.delete('network');
+      const cleanQs = resumeParams.toString();
+      window.history.replaceState({}, document.title, `${window.location.pathname}${cleanQs ? `?${cleanQs}` : ''}${window.location.hash || ''}`);
+      setDedicatedSignerUiStatus(
+        false,
+        walletResume === 'expired'
+          ? 'Your previous wallet pairing request expired. Your agent draft was preserved — click "Connect / Reconnect My Agent Wallet" to start a fresh authorized handoff.'
+          : 'Returned from Agent Wallet. Your agent draft was preserved — click "Connect / Reconnect My Agent Wallet" to complete a fresh authorized pairing check.',
+      );
+    }
+  } catch {}
 
   // Auto-open Out-of-Band Approval modal when visited via `/launch/?approve=<orderId>`
   try {

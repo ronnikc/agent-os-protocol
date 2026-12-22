@@ -170,6 +170,51 @@ async function main(): Promise<void> {
   assert.equal(badThreshold.ok, false);
   assert.equal(badThreshold.code, 'UNSUPPORTED_CREDENTIAL_KEY_THRESHOLD');
   console.log('  [PASS] 38.0.2-4: credentialPublicKeys.threshold === 1 enforced accurately');
+
+  // 5. A different re-sealed backup file for the SAME account has a distinct SHA-256 and recordKey
+  //    (proving exact-file binding rather than account-only flag), while original bytes stay unmodified.
+  const reSealedSameAccount = await core.sealIsolatedVaultEnvelope({
+    plaintextPayload: {
+      mnemonic: '',
+      signingKeyHex: 'cd'.repeat(32),
+      importedRawKey: true,
+    },
+    passphrase,
+    iterations: 10_000,
+    publicMetadata: {
+      network: 'ccd:testnet',
+      backupVerified: true,
+      ownerAccountAddress: '4ownerAddressTest1111111111111111111111111111111111',
+      dedicatedAccountAddress: '4dedicatedPayerTest2222222222222222222222222222222',
+      dedicatedPublicKeyHex: pubKeyHex,
+      accountStatus: 'confirmed',
+      recoveryMode: 'encrypted_backup_only',
+    },
+  });
+  const altRawText = JSON.stringify(reSealedSameAccount);
+  const altHash = await core.computeBackupFileDigestHex(altRawText);
+  assert.notEqual(altHash, originalBytesHash, 'Re-sealed backup for same account MUST produce a distinct file SHA-256');
+  const verifiedAlt = await core.verifyBackupFileFullMatch({
+    rawBackupText: altRawText,
+    passphrase,
+    activeEnvelope: legacyEnvelope,
+    walletId: 'wlt_legacy_1',
+    onChainAccountInfo: mockAccountInfoValid,
+    expectedNetwork: 'testnet',
+  });
+  assert.equal(verifiedAlt.matched, true);
+  assert.equal(verifiedAlt.fileSha256Hex, altHash);
+  assert.notEqual(
+    verifiedAlt.verificationRecord.recordKey,
+    verified.verificationRecord.recordKey,
+    'Different files for the same account must store distinct exact-file verification keys',
+  );
+  assert.equal(
+    await core.computeBackupFileDigestHex(rawBackupText),
+    originalBytesHash,
+    'Original legacy backup bytes remain completely unmodified',
+  );
+  console.log('  [PASS] 38.0.2-5: Distinct re-sealed file for same account bound to its own exact SHA-256; original bytes unmodified');
 }
 
 main().catch((err) => {

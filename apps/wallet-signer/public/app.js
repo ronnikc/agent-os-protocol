@@ -588,13 +588,24 @@ const walletRegistry = createMultiWalletRegistry({
 
 async function reloadAuthoritativeWalletState() {
   const st = await walletRegistry.getState();
+  let activeRecord = st.activeWallet;
+  if (activeRecord?.lastVerification?.fileSha256Hex) {
+    const confirmed = await walletRegistry.getBackupVerification(
+      activeRecord.lastVerification.fileSha256Hex,
+      activeRecord.walletId,
+    );
+    activeRecord = {
+      ...activeRecord,
+      lastVerification: confirmed || null,
+    };
+  }
   state.activeWalletId = st.activeWalletId;
-  state.activeWalletRecord = st.activeWallet;
-  state.envelope = st.activeWallet ? st.activeWallet.envelope : null;
+  state.activeWalletRecord = activeRecord;
+  state.envelope = activeRecord ? activeRecord.envelope : null;
   state.wallets = st.wallets;
   state.backupVerifications = st.verifications;
   state.registryRevision = st.registryRevision;
-  return st;
+  return { ...st, activeWallet: activeRecord };
 }
 
 async function idbGet(key) {
@@ -1143,21 +1154,61 @@ async function boot() {
       }
     }
   } else if (entryDecision.mode === 'rejected') {
+    if (entryDecision.code === 'HANDOFF_EXPIRED') {
+      state.handoffExpired = true;
+      try { globalThis.sessionStorage?.removeItem(RESUME_SESSION_KEY); } catch {}
+      if (isAllowedLauncherOrigin(reqOrigin, state.allowedLauncherOrigins)) {
+        state.launcherOrigin = reqOrigin;
+      }
+      if ($('handoff-recovery-panel')) {
+        $('handoff-recovery-panel').hidden = false;
+        if ($('handoff-recovery-title')) $('handoff-recovery-title').textContent = 'Pairing request expired';
+        if ($('handoff-recovery-copy')) {
+          $('handoff-recovery-copy').textContent =
+            'This Launch pairing request expired. Return to Launch to keep your agent draft and start a fresh authorized wallet handoff.';
+        }
+      }
+    }
     if ($('connected-grant-banner')) {
       $('connected-grant-banner').style.color = '#ffc4cf';
       $('connected-grant-banner').textContent = `✗ ${entryDecision.error}`;
     }
   } else {
     // Standalone mode: check secret-free mobile tab resume state if present
+    let rawResume = null;
     let resumed = null;
     try {
-      resumed = parseMobileResumeState(globalThis.sessionStorage?.getItem(RESUME_SESSION_KEY), state.allowedLauncherOrigins);
+      rawResume = globalThis.sessionStorage?.getItem(RESUME_SESSION_KEY) || null;
+      if (rawResume) {
+        resumed = parseMobileResumeState(rawResume, state.allowedLauncherOrigins);
+      }
     } catch {
       resumed = null;
     }
     if (resumed && $('handoff-recovery-panel')) {
+      state.handoffExpired = false;
       state.launcherOrigin = resumed.launcherOrigin;
       $('handoff-recovery-panel').hidden = false;
+    } else if (rawResume && !resumed) {
+      // Stale or expired resume metadata: clear fail-closed and guide back for a fresh authorized handoff.
+      try { globalThis.sessionStorage?.removeItem(RESUME_SESSION_KEY); } catch {}
+      let expiredOrigin = '';
+      try {
+        const parsedRaw = JSON.parse(rawResume);
+        if (parsedRaw?.launcherOrigin && isAllowedLauncherOrigin(parsedRaw.launcherOrigin, state.allowedLauncherOrigins)) {
+          expiredOrigin = parsedRaw.launcherOrigin;
+        }
+      } catch {}
+      state.handoffExpired = true;
+      if (expiredOrigin) state.launcherOrigin = expiredOrigin;
+      if ($('handoff-recovery-panel')) {
+        $('handoff-recovery-panel').hidden = false;
+        if ($('handoff-recovery-title')) $('handoff-recovery-title').textContent = 'Previous pairing request expired';
+        if ($('handoff-recovery-copy')) {
+          $('handoff-recovery-copy').textContent =
+            'Your previous tab-switch pairing request expired. Return to Launch to keep your saved agent draft and start a fresh authorized handoff.';
+        }
+      }
     }
     if ($('connected-grant-banner')) {
       $('connected-grant-banner').textContent = state.envelope
@@ -3090,8 +3141,17 @@ let pendingSwitchTargetId = '';
 let pendingRenameTargetId = '';
 let pendingRemoveTargetId = '';
 let pendingRemoveIsLast = false;
+let lastDialogTriggerEl = null;
 
-function closeMultiWalletDialogs() {
+function restoreDialogTriggerFocus() {
+  const target = lastDialogTriggerEl;
+  lastDialogTriggerEl = null;
+  if (target && typeof target.focus === 'function') {
+    try { target.focus(); } catch {}
+  }
+}
+
+function closeMultiWalletDialogs(restoreFocus = false) {
   if ($('staged-switch-dialog')) $('staged-switch-dialog').hidden = true;
   if ($('rename-wallet-dialog')) $('rename-wallet-dialog').hidden = true;
   if ($('remove-wallet-dialog')) $('remove-wallet-dialog').hidden = true;
@@ -3099,9 +3159,11 @@ function closeMultiWalletDialogs() {
   pendingRenameTargetId = '';
   pendingRemoveTargetId = '';
   pendingRemoveIsLast = false;
+  if (restoreFocus) restoreDialogTriggerFocus();
 }
 
-function openOneFileVerifyForWallet(walletRecord) {
+function openOneFileVerifyForWallet(walletRecord, triggerEl = null) {
+  if (triggerEl) lastDialogTriggerEl = triggerEl;
   const target = walletRecord || state.activeWalletRecord || null;
   state.verifyTargetWalletId = target?.walletId || '';
   if ($('one-file-verify-target')) {
@@ -3177,6 +3239,7 @@ async function refreshMultiWalletListUi() {
         switchBtn.textContent = 'Switch';
         switchBtn.addEventListener('click', async () => {
           closeMultiWalletDialogs();
+          lastDialogTriggerEl = switchBtn;
           const staged = await walletRegistry.stageSwitchWallet(w.walletId);
           pendingSwitchTargetId = w.walletId;
           if ($('switch-current-summary')) {
@@ -3201,6 +3264,7 @@ async function refreshMultiWalletListUi() {
       renameBtn.textContent = 'Rename';
       renameBtn.addEventListener('click', () => {
         closeMultiWalletDialogs();
+        lastDialogTriggerEl = renameBtn;
         pendingRenameTargetId = w.walletId;
         if ($('rename-wallet-target-summary')) {
           $('rename-wallet-target-summary').textContent = `${w.label} · ${describeVaultEnvelope(w.envelope)}`;
@@ -3231,7 +3295,7 @@ async function refreshMultiWalletListUi() {
       verifyBtn.dataset.walletId = w.walletId;
       verifyBtn.textContent = 'Verify';
       verifyBtn.addEventListener('click', () => {
-        openOneFileVerifyForWallet(w);
+        openOneFileVerifyForWallet(w, verifyBtn);
       });
       btns.appendChild(verifyBtn);
 
@@ -3243,6 +3307,7 @@ async function refreshMultiWalletListUi() {
       removeBtn.textContent = 'Remove';
       removeBtn.addEventListener('click', () => {
         closeMultiWalletDialogs();
+        lastDialogTriggerEl = removeBtn;
         pendingRemoveTargetId = w.walletId;
         pendingRemoveIsLast = state.wallets.length <= 1;
         if ($('remove-wallet-target-summary')) {
@@ -3371,7 +3436,7 @@ $('btn-confirm-rename-wallet')?.addEventListener('click', async () => {
 });
 
 $('btn-cancel-rename-wallet')?.addEventListener('click', () => {
-  closeMultiWalletDialogs();
+  closeMultiWalletDialogs(true);
   setStatus('multi-wallet-status', 'Cancelled rename. Existing wallet name unchanged.');
 });
 
@@ -3420,7 +3485,7 @@ $('btn-confirm-remove-wallet')?.addEventListener('click', async () => {
 });
 
 $('btn-cancel-remove-wallet')?.addEventListener('click', () => {
-  closeMultiWalletDialogs();
+  closeMultiWalletDialogs(true);
   setStatus('multi-wallet-status', 'Cancelled removal. Existing saved wallet remains intact.');
 });
 
@@ -3430,6 +3495,7 @@ $('btn-entry-have-backup')?.addEventListener('click', () => {
 });
 
 $('btn-entry-unlock-saved')?.addEventListener('click', () => {
+  lastDialogTriggerEl = $('btn-entry-unlock-saved');
   if ($('unlock-single-panel')) $('unlock-single-panel').hidden = false;
   if ($('unlock-context-label')) {
     $('unlock-context-label').textContent =
@@ -3461,6 +3527,7 @@ $('btn-unlock-single-cancel')?.addEventListener('click', () => {
   if ($('unlock-single-panel')) $('unlock-single-panel').hidden = true;
   if ($('unlock-passphrase-input')) $('unlock-passphrase-input').value = '';
   if ($('unlock-single-error')) $('unlock-single-error').textContent = '';
+  restoreDialogTriggerFocus();
 });
 
 $('btn-unlock-single-submit')?.addEventListener('click', async () => {
@@ -3498,13 +3565,14 @@ $('btn-unlock-single-submit')?.addEventListener('click', async () => {
   }
 });
 
-$('btn-open-one-file-verify')?.addEventListener('click', () => openOneFileVerifyForWallet(state.activeWalletRecord));
-$('btn-unlock-single-verify')?.addEventListener('click', () => openOneFileVerifyForWallet(state.activeWalletRecord));
-$('btn-active-verify-backup')?.addEventListener('click', () => openOneFileVerifyForWallet(state.activeWalletRecord));
+$('btn-open-one-file-verify')?.addEventListener('click', () => openOneFileVerifyForWallet(state.activeWalletRecord, $('btn-open-one-file-verify')));
+$('btn-unlock-single-verify')?.addEventListener('click', () => openOneFileVerifyForWallet(state.activeWalletRecord, $('btn-unlock-single-verify')));
+$('btn-active-verify-backup')?.addEventListener('click', () => openOneFileVerifyForWallet(state.activeWalletRecord, $('btn-active-verify-backup')));
 $('btn-one-file-verify-close')?.addEventListener('click', () => {
   if ($('one-file-verify-panel')) $('one-file-verify-panel').hidden = true;
   if ($('one-file-verify-pass')) $('one-file-verify-pass').value = '';
   state.verifyTargetWalletId = '';
+  restoreDialogTriggerFocus();
 });
 
 $('btn-one-file-verify-run')?.addEventListener('click', async () => {
@@ -3567,6 +3635,11 @@ $('btn-one-file-verify-run')?.addEventListener('click', async () => {
       }
     }
 
+    const fileSha256Hex = await computeBackupFileDigestHex(rawText);
+    const priorExactRecord = await walletRegistry.getBackupVerification(
+      fileSha256Hex,
+      targetWallet?.walletId || '',
+    );
     const res = await verifyBackupFileFullMatch({
       rawBackupText: rawText,
       passphrase: pass,
@@ -3580,20 +3653,28 @@ $('btn-one-file-verify-run')?.addEventListener('click', async () => {
       walletId: targetWallet?.walletId || '',
       expectedRegistryRevision: liveState.registryRevision,
     });
+    const persistedExact = await walletRegistry.getBackupVerification(
+      res.fileSha256Hex,
+      targetWallet?.walletId || '',
+    );
+    if (!persistedExact || persistedExact.fileSha256Hex !== res.fileSha256Hex) {
+      throw new Error('BACKUP_VERIFICATION_PERSIST_CHECK_FAILED: Could not read back exact-file verification record.');
+    }
     await reloadAuthoritativeWalletState();
     notifySiblingTabsVaultCommitted(vaultRevisionKey(state.envelope), {
       type: 'WALLET_REGISTRY_UPDATED',
       walletId: targetWallet?.walletId || '',
       registryRevision: state.registryRevision,
     });
+    const priorHint = priorExactRecord ? ' (previously checked file re-confirmed)' : '';
     if (statusEl) {
       statusEl.className = 'wallet-status';
-      if (res.verificationStatus === 'verified_full') {
+      if (persistedExact.verificationStatus === 'verified_full') {
         statusEl.textContent = res.legacyUnverifiedFlag
-          ? `✓ Verified (exact file SHA-256 ${res.fileSha256Hex.slice(0, 12)}… + live ${res.verificationRecord.network} account authority confirmed). Legacy backupVerified:false file verified intact without modifying your file.`
-          : `✓ Verified (exact file SHA-256 ${res.fileSha256Hex.slice(0, 12)}… + live ${res.verificationRecord.network} account authority confirmed).`;
+          ? `✓ Verified (exact file SHA-256 ${persistedExact.fileSha256Hex.slice(0, 12)}… + live ${persistedExact.network} account authority confirmed${priorHint}). Legacy backupVerified:false file verified intact without modifying your file.`
+          : `✓ Verified (exact file SHA-256 ${persistedExact.fileSha256Hex.slice(0, 12)}… + live ${persistedExact.network} account authority confirmed${priorHint}).`;
       } else {
-        statusEl.textContent = `⚠ Exact file SHA-256 ${res.fileSha256Hex.slice(0, 12)}… decrypted and matched ${targetWallet ? `"${targetWallet.label}"` : 'backup'}, but live chain authority check is pending (${res.authorityPendingReason}).`;
+        statusEl.textContent = `⚠ Exact file SHA-256 ${persistedExact.fileSha256Hex.slice(0, 12)}… decrypted and matched ${targetWallet ? `"${targetWallet.label}"` : 'backup'}${priorHint}, but live chain authority check is pending (${res.authorityPendingReason}).`;
       }
     }
     if (passEl) passEl.value = '';
@@ -3653,7 +3734,7 @@ $('btn-confirm-switch-wallet')?.addEventListener('click', async () => {
 
 $('btn-cancel-switch-wallet')?.addEventListener('click', () => {
   walletRegistry.cancelStagedSwitch();
-  closeMultiWalletDialogs();
+  closeMultiWalletDialogs(true);
   setStatus('multi-wallet-status', 'Cancelled wallet switch. Active wallet and session grants remain unchanged.');
 });
 
@@ -3667,15 +3748,41 @@ window.addEventListener('keydown', (e) => {
     $('btn-cancel-remove-wallet')?.click?.();
   } else if ($('one-file-verify-panel') && !$('one-file-verify-panel').hidden) {
     $('btn-one-file-verify-close')?.click?.();
+  } else if ($('unlock-single-panel') && !$('unlock-single-panel').hidden) {
+    $('btn-unlock-single-cancel')?.click?.();
   }
 });
 
 $('btn-resume-launch-handoff')?.addEventListener('click', () => {
+  let rawResume = null;
+  let validResume = null;
+  try {
+    rawResume = globalThis.sessionStorage?.getItem(RESUME_SESSION_KEY) || null;
+    if (rawResume) {
+      validResume = parseMobileResumeState(rawResume, state.allowedLauncherOrigins);
+    }
+  } catch {
+    validResume = null;
+  }
+  const expired = Boolean(state.handoffExpired || (rawResume && !validResume));
+  if (expired) {
+    try { globalThis.sessionStorage?.removeItem(RESUME_SESSION_KEY); } catch {}
+  }
   const targetOrigin =
-    state.launcherOrigin && isAllowedLauncherOrigin(state.launcherOrigin, state.allowedLauncherOrigins)
-      ? state.launcherOrigin
-      : 'https://agent-os-protocol.com';
-  window.location.assign(`${targetOrigin}/launch/`);
+    (validResume?.launcherOrigin && isAllowedLauncherOrigin(validResume.launcherOrigin, state.allowedLauncherOrigins)
+      ? validResume.launcherOrigin
+      : state.launcherOrigin && isAllowedLauncherOrigin(state.launcherOrigin, state.allowedLauncherOrigins)
+        ? state.launcherOrigin
+        : 'https://agent-os-protocol.com');
+  // Strictly secret-free return URL (zero passphrases, keys, nonces, or session tokens in query params!)
+  const qs = new URLSearchParams({
+    walletResume: expired ? 'expired' : 'ready',
+  });
+  const net = validResume?.network || state.envelope?.publicMetadata?.network || '';
+  if (!expired && (net === 'ccd:mainnet' || net === 'ccd:testnet')) {
+    qs.set('network', net);
+  }
+  window.location.assign(`${targetOrigin}/launch/?${qs.toString()}`);
 });
 
 $('btn-dismiss-resume')?.addEventListener('click', () => {

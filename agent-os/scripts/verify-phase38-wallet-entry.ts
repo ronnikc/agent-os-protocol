@@ -126,6 +126,34 @@ async function main(): Promise<void> {
     await srv.close();
   }
   console.log('  [PASS] 38.0.1-3: Standalone entry DOM, role disclosures & strict CSP headers verified');
+
+  // 5. Real launcher handoff continuity: blocked popup draft preservation, expired request rejection,
+  //    and secret-free return URL contract across apps/website/launch/app.js & apps/wallet-signer/public/app.js
+  const launchAppSrc = readFileSync(join(ROOT, 'apps/website/launch/app.js'), 'utf8');
+  const walletAppSrc = readFileSync(join(ROOT, 'apps/wallet-signer/public/app.js'), 'utf8');
+
+  assert.ok(
+    launchAppSrc.includes('saveProfileToLocalStorage()') &&
+      launchAppSrc.includes('Continue in Wallet Tab') &&
+      launchAppSrc.includes("walletResume === 'expired'"),
+    'Launcher must preserve safe agent draft on blocked popup, expose a fallback tab link, and handle expired/ready walletResume returns',
+  );
+  assert.ok(
+    walletAppSrc.includes("entryDecision.code === 'HANDOFF_EXPIRED'") &&
+      walletAppSrc.includes("walletResume: expired ? 'expired' : 'ready'") &&
+      walletAppSrc.includes('parseMobileResumeState(rawResume, state.allowedLauncherOrigins)'),
+    'Wallet must fail closed on expired handoffs/resume state and navigate back with a secret-free walletResume parameter',
+  );
+  // Ensure return URL code (excluding comments) never puts passphrase, mnemonic, signingKeyHex, nonce, or token in query parameters
+  const resumeHandlerMatch = walletAppSrc.match(/\$\('btn-resume-launch-handoff'\)[\s\S]*?window\.location\.assign\([^\n]+\);/);
+  assert.ok(resumeHandlerMatch, 'btn-resume-launch-handoff handler must exist');
+  const resumeHandlerCode = resumeHandlerMatch[0].replace(/\/\/[^\n]*/g, '');
+  assert.equal(
+    /passphrase|mnemonic|signingKey|privateKey|pairingChallenge|nonce|token/i.test(resumeHandlerCode),
+    false,
+    'Return-to-Launch navigation URL must never carry secrets, nonces, or tokens',
+  );
+  console.log('  [PASS] 38.0.1-4: Launcher blocked-popup draft preservation, expired handoff rejection & secret-free return continuity verified');
 }
 
 main().catch((err) => {
