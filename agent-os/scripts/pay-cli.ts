@@ -26,6 +26,7 @@ import { createInterface } from 'node:readline';
 import {
   AuthoritativeOrderEngine,
   ConcordiumAutonomousPayer,
+  FizzlPayAdapter,
   LocalSpendControlAuthority,
   RemoteSpendControlAuthority,
   areSameAccountOrAlias,
@@ -36,6 +37,7 @@ import {
   fetchConcordiumSpendableBalance,
   generatePairedDeviceKeyPair,
   migrateOrderEngineLedger,
+  resolvePayCliRoute,
   signDeviceProofOfPossession,
   validatePngImageBytes,
   verifyConcordiumAccountAndKey,
@@ -515,10 +517,9 @@ async function main(): Promise<void> {
         process.exit(1);
       }
       const service = typeof flags.service === 'string' ? flags.service : '';
+      const adapterFlag = typeof flags.adapter === 'string' ? flags.adapter : undefined;
       const invokeUrl = service
-        ? /^https?:\/\//i.test(service)
-          ? service
-          : `${lobbyOrigin}/x402/services/${encodeURIComponent(service)}/invoke`
+        ? resolvePayCliRoute({ serviceSlugOrUrl: service, lobbyOrigin, adapterFlag }).invokeEndpoint
         : order.executionContext?.invokeUrl;
       const paymentId = (typeof flags['payment-id'] === 'string' ? flags['payment-id'] : '') || order.executionContext?.paymentId;
       const amountDisplay = (typeof flags.amount === 'string' ? flags.amount : '') || order.executionContext?.amountDisplay;
@@ -551,10 +552,9 @@ async function main(): Promise<void> {
       }
       const order = await authority.getOrderStatus(orderId);
       const service = typeof flags.service === 'string' ? flags.service : '';
+      const adapterFlag = typeof flags.adapter === 'string' ? flags.adapter : undefined;
       const invokeUrl = service
-        ? /^https?:\/\//i.test(service)
-          ? service
-          : `${lobbyOrigin}/x402/services/${encodeURIComponent(service)}/invoke`
+        ? resolvePayCliRoute({ serviceSlugOrUrl: service, lobbyOrigin, adapterFlag }).invokeEndpoint
         : order?.executionContext?.invokeUrl;
       const paymentId = (typeof flags['payment-id'] === 'string' ? flags['payment-id'] : '') || order?.executionContext?.paymentId;
       const amountDisplay = (typeof flags.amount === 'string' ? flags.amount : '') || order?.executionContext?.amountDisplay;
@@ -589,9 +589,40 @@ async function main(): Promise<void> {
     const asset = typeof flags.asset === 'string' ? flags.asset : '';
 
     if (flags['dry-run']) {
-      const quoteUrl = /^https?:\/\//i.test(sub)
-        ? `${sub.replace(/\/+$/, '')}?format=quote`
-        : `${lobbyOrigin}/x402/services/${encodeURIComponent(sub)}?format=quote`;
+      const adapterFlag = typeof flags.adapter === 'string' ? flags.adapter : undefined;
+      const resolvedRoute = resolvePayCliRoute({
+        serviceSlugOrUrl: sub,
+        lobbyOrigin,
+        adapterFlag,
+        targetMethod: typeof flags.method === 'string' && flags.method.toUpperCase() === 'GET' ? 'GET' : 'POST',
+      });
+      if (resolvedRoute.mode === 'fizzl-pay-adapter') {
+        const fizzlAdapter = new FizzlPayAdapter({
+          fetchImpl: (url, init) => fetch(url, { ...init, redirect: 'error' }),
+        });
+        const quote = await fizzlAdapter.requestQuote({
+          targetUrl: resolvedRoute.targetUrl!,
+          method: resolvedRoute.targetMethod ?? 'POST',
+          requestBody: typeof flags.prompt === 'string' ? { prompt: flags.prompt } : {},
+        });
+        console.log(
+          JSON.stringify(
+            {
+              ok: true,
+              dryRun: true,
+              adapter: 'fizzl-pay',
+              endpoint: resolvedRoute.quoteEndpoint,
+              targetUrl: resolvedRoute.targetUrl,
+              method: resolvedRoute.targetMethod,
+              quote,
+            },
+            null,
+            2,
+          ),
+        );
+        return;
+      }
+      const quoteUrl = resolvedRoute.quoteEndpoint;
       const res = await fetch(quoteUrl, { headers: { Accept: 'application/json' } });
       const quote = (await res.json().catch(() => ({}))) as {
         paymentId?: string;

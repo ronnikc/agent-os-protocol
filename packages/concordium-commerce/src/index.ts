@@ -875,3 +875,33 @@ export {
   type OrthogonalRecoveryStatus,
   type PreDispatchJournalEntry,
 } from './order-recovery-guard.js';
+
+export {
+  assertEndpointAllowlisted,
+  assertNoRedirectResponse,
+  assertQuoteTermsUnchanged,
+  computeImmutableOperationDigest,
+  parseUntrustedExternalSkill,
+  sha256Hex,
+  toSpecCaip2Network as normalizeExternalX402Caip2Network,
+  type ExternalSkillAdvisory,
+  type ExternalX402AllowlistEntry,
+  type ExternalX402Quote,
+  type OperationDigestTerms,
+} from './external-x402-adapter.js';
+
+export {
+  CCD_CONVERTER_FIXTURE,
+  FIZZL_PAY_ALLOWLIST,
+  FIZZL_PAY_ENDPOINT,
+  FORGE_BASE_ORIGIN,
+  FizzlPayAdapter,
+  convertCcdToMicroCcd,
+  isFizzlOrForgeUrl,
+  resolvePayCliRoute,
+  type CcdConverterFixtureInput,
+  type DualLegOrderReceipt,
+  type MinimalFetchFn,
+  type MinimalFetchResponse,
+  type PayCliResolvedRoute,
+} from './fizzl-pay-adapter.js';

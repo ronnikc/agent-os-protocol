@@ -3,7 +3,7 @@
 
 # Phase 38 | Agent Wallet, Commerce UX & Interoperability
 
-**Start here** · [Architecture](architecture.md) · [Execution order](execution.md) · [UX & Design System](ux-and-design-system.md) · [Security & Threat Model](security-and-threat-model.md) · [Acceptance & Testing](acceptance-and-testing.md) · [Release Evidence Ledger](release-evidence-ledger.md)
+**Start here** · [Architecture](architecture.md) · [Execution order](execution.md) · [UX & Design System](ux-and-design-system.md) · [Security & Threat Model](security-and-threat-model.md) · [Acceptance & Testing](acceptance-and-testing.md) · [Release Evidence Ledger](release-evidence-ledger.md) · [Codex Handover](codex-handover.md)
 
 **Target release:** `v6.1.0` (repository version remains `6.0.0` throughout Phase 38 implementation; versioning, tagging, publication, and announcement occur only after Codex independent review, final fix sprint, and explicit owner authorization).
 
@@ -13,19 +13,19 @@ Phase 38 turns the post-`v6.0.0` Experience Plan and interactive Experience Lab 
 
 | Sprint | Deliverable | Primary Surfaces | Status |
 |---|---|---|---|
-| [38.0.0](sprint-38.0.0.md) | Architecture, shared design system and existing implementation audit | Shared CSS tokens, shell, CSP parity, audit | Planned |
-| [38.0.1](sprint-38.0.1.md) | Standalone wallet entry and guided Launch integration | `wallet.agent-os-protocol.com`, `/launch/` bridge | Planned |
-| [38.0.2](sprint-38.0.2.md) | Passphrase, backup, verification and recovery redesign | `apps/wallet-signer/public/{index.html,app.js,wallet-core.js}` | Planned |
-| [38.0.3](sprint-38.0.3.md) | Multiple named wallets, account switching and wallet management | IndexedDB multi-wallet store, cross-tab grants | Planned |
-| [38.0.4](sprint-38.0.4.md) | Complete `/launch/` onboarding redesign | `apps/website/launch/` | Planned |
-| [38.0.5](sprint-38.0.5.md) | Complete `/marketplace/` discovery and creator experience | `apps/website/marketplace/` | Planned |
-| [38.0.6](sprint-38.0.6.md) | Complete `/services/` catalog, preview and checkout redesign | `apps/website/services/`, shared checkout | Planned |
-| [38.0.7](sprint-38.0.7.md) | Shared Orders, payment status and delivery recovery | Shared Orders client + Lobby/Commerce recovery | Planned |
-| [38.0.8](sprint-38.0.8.md) | Native desktop Agent Wallet and system tray integration | `apps/desktop/` (Tauri v2 lightweight wallet mode) | Planned |
-| [38.0.9](sprint-38.0.9.md) | Device authentication, secure local signing and approval lifecycle | OS keychain, biometric unlock, private approval window | Planned |
-| [38.0.10](sprint-38.0.10.md) | Fizzl Pay sponsored x402 compatibility adapter and Forge integration | `packages/concordium-commerce/`, `agent-os/scripts/pay-cli.ts` | Planned |
-| [38.0.11](sprint-38.0.11.md) | Cross-platform, mobile, accessibility and interrupted-payment testing | Automated matrix, WCAG 2.1 AA, fault injection | Planned |
-| [38.0.12](sprint-38.0.12.md) | Security hardening, migration, documentation and release readiness | Upgrade verification, screenshots, Codex handover | Planned |
+| [38.0.0](sprint-38.0.0.md) | Architecture, shared design system and existing implementation audit | Shared CSS tokens, shell, CSP parity, audit | Merged (`#753`) |
+| [38.0.1](sprint-38.0.1.md) | Standalone wallet entry and guided Launch integration | `wallet.agent-os-protocol.com`, `/launch/` bridge | Merged (`#759`) |
+| [38.0.2](sprint-38.0.2.md) | Passphrase, backup, verification and recovery redesign | `apps/wallet-signer/public/{index.html,app.js,wallet-core.js}` | Merged (`#759`) |
+| [38.0.3](sprint-38.0.3.md) | Multiple named wallets, account switching and wallet management | IndexedDB multi-wallet store, cross-tab grants | Merged (`#759`) |
+| [38.0.4](sprint-38.0.4.md) | Complete `/launch/` onboarding redesign | `apps/website/launch/` | Merged (`#761`) |
+| [38.0.5](sprint-38.0.5.md) | Complete `/marketplace/` discovery and creator experience | `apps/website/marketplace/` | Merged (`#761`) |
+| [38.0.6](sprint-38.0.6.md) | Complete `/services/` catalog, preview and checkout redesign | `apps/website/services/`, shared checkout | Merged (`#761`) |
+| [38.0.7](sprint-38.0.7.md) | Shared Orders, payment status and delivery recovery | Shared Orders client + Lobby/Commerce recovery | Merged (`#761`) |
+| [38.0.8](sprint-38.0.8.md) | Native desktop Agent Wallet and system tray integration | `apps/desktop/` (Tauri v2 lightweight wallet mode) | Merged (`#762`) |
+| [38.0.9](sprint-38.0.9.md) | Device authentication, secure local signing and approval lifecycle | OS keychain, biometric unlock, private approval window | Merged (`#762`) |
+| [38.0.10](sprint-38.0.10.md) | Fizzl Pay sponsored x402 compatibility adapter and Forge integration | `packages/concordium-commerce/`, `agent-os/scripts/pay-cli.ts` | Implemented (`feat/phase-38-fizzl-a11y-handover-10-12-pr`) |
+| [38.0.11](sprint-38.0.11.md) | Cross-platform, mobile, accessibility and interrupted-payment testing | Automated matrix, WCAG 2.1 AA, fault injection | Implemented (`feat/phase-38-fizzl-a11y-handover-10-12-pr`) |
+| [38.0.12](sprint-38.0.12.md) | Security hardening, migration, documentation and release readiness | Upgrade verification, screenshots, Codex handover | Implemented (`feat/phase-38-fizzl-a11y-handover-10-12-pr`) |
 
 ## Non-Negotiable Product & Architecture Invariants
 
