@@ -638,9 +638,29 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         );
         return true;
       }
+      const callerRole = String(req.headers['x-agent-os-caller-role'] || '').trim().toLowerCase();
+      if (callerRole === 'sponsor') {
+        json({ ok: false, code: 'BUYER_ONLY_ARTIFACT', error: 'Artifact not found' }, 404);
+        return true;
+      }
       const bToken = extractBearerToken(req);
       if (!x402Store.verifyArtifactAccessToken(artifact, bToken)) {
         json({ ok: false, code: 'ARTIFACT_AUTH_REQUIRED', error: 'Valid Authorization: Bearer <token> required to retrieve this paid deliverable.' }, 403);
+        return true;
+      }
+      if (!artifact.base64Data) {
+        json(
+          {
+            ok: false,
+            code: 'DELIVERY_DELAYED_HOLD',
+            paymentStatus: 'finalized',
+            deliveryStatus: 'delayed_hold',
+            recoveryStatus: 'delayed_hold',
+            supportReference: `HOLD-${artifact.id.slice(0, 10).toUpperCase()}`,
+            error: 'Payment confirmed, deliverable bytes are delayed. Do not pay again — check back shortly.',
+          },
+          202,
+        );
         return true;
       }
       if (artifact.expectedSha256 && artifact.expectedSha256 !== artifact.sha256) {

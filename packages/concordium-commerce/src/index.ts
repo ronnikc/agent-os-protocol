@@ -863,3 +863,15 @@ export {
   type VerifyAndSettleInput,
   type X402RecoverySignal,
 } from './agent-labor-market.js';
+
+export {
+  PreDispatchOrderJournal,
+  computeDeterministicOrderRef,
+  validateDualSignersBeforeDispatch,
+  type DualSignerPrecheckInput,
+  type DualSignerPrecheckResult,
+  type OrthogonalDeliveryStatus,
+  type OrthogonalPaymentStatus,
+  type OrthogonalRecoveryStatus,
+  type PreDispatchJournalEntry,
+} from './order-recovery-guard.js';
