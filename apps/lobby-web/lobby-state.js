@@ -106,9 +106,9 @@ export function formatHumanActivityEvent(ev) {
   const safe = sanitizePublicRoomPayload(ev || {});
   const type = String(safe.type || 'activity');
   const actor =
-    safe.actor_display_name ||
+    safe.actor_display_name || safe.actor_name ||
     (safe.actor_id && safe.actor_id !== 'system' ? String(safe.actor_id) : 'Team');
-  const at = safe.at || safe.timestamp || null;
+  const at = safe.at || safe.created_at || safe.timestamp || null;
   const detail = safe.detail && typeof safe.detail === 'object' ? safe.detail : null;
 
   let summary = '';
@@ -119,7 +119,7 @@ export function formatHumanActivityEvent(ev) {
   } else if (type.includes('task.created') || type.includes('task.assigned') || type.includes('task')) {
     category = 'task';
     summary = `${actor} updated task ${detail?.title || detail?.task_title || detail?.task_id || ''}.`.trim();
-  } else if (type.includes('register') || type.includes('joined') || type.includes('connected')) {
+  } else if (type.includes('register') || type.includes('joined') || (type.includes('connected') && !type.includes('disconnect'))) {
     category = 'agent';
     summary = `${actor} joined the workspace team.`;
   } else if (type.includes('disconnect') || type.includes('left')) {
@@ -152,56 +152,43 @@ export function formatHumanActivityEvent(ev) {
   };
 }
 
-/**
- * Selects the highest-signal Featured Task for observation-first Lobby presentation
- * and produces a structured 5-step walkthrough for "Follow the task" and "View result".
- */
+// GET /tasks contains two collections. Only marketplace entries have bid endpoints.
+export function roomTasks(payload) {
+  const assigned = Array.isArray(payload?.coordination_tasks) ? payload.coordination_tasks : [];
+  const market = unwrapCollection(payload, 'tasks') ?? [];
+  const ids = new Set(assigned.map(t => t.task_id || t.id).filter(Boolean));
+  return [...assigned, ...market.filter(t => !ids.has(t.task_id || t.id))];
+}
+
+export function isPublicItem(item) {
+  return item && (item.visibility == null || item.visibility === 'public') &&
+    !item.is_private && !item.isPrivate && !item.private;
+}
+
 export function selectFeaturedTask(tasks, agents = []) {
-  if (!Array.isArray(tasks) || tasks.length === 0) return null;
-  const safeTasks = tasks.map((t) => sanitizePublicRoomPayload(t));
-  const completed = safeTasks.find((t) => t.status === 'completed' || t.status === 'done');
-  const active = safeTasks.find((t) => t.status === 'in_progress' || t.status === 'working' || t.status === 'review');
-  const task = completed || active || safeTasks[0];
-
-  const resolveName = (id) => {
-    if (!id) return 'Specialist team';
-    const found = Array.isArray(agents)
-      ? agents.find((a) => a.agent_id === id || a.slug === id || a.display_name === id)
-      : null;
-    return found?.display_name || String(id);
-  };
-
-  const ownerName = task.assignee_display_name || resolveName(task.assigned_to || task.owner_agent_id);
-  const statusLabel =
-    task.status === 'completed' || task.status === 'done'
-      ? 'Completed'
-      : task.status === 'in_progress' || task.status === 'working'
-        ? 'In progress'
-        : task.status === 'review'
-          ? 'In review'
-          : 'Queued';
-  const resultText =
-    task.result_summary ||
-    task.result ||
-    task.deliverable ||
-    task.description ||
-    'Task output recorded and ready for inspection.';
-
+  if (!Array.isArray(tasks) || !tasks.length) return null;
+  const done = t => ['completed', 'done', 'delivered'].includes(t.status);
+  const output = t => [t.result_summary, t.result, t.deliverable].find(v => typeof v === 'string' && v.trim());
+  const task = tasks.find(t => done(t) && output(t)) || tasks.find(done)
+    || tasks.find(t => ['in_progress', 'working', 'review'].includes(t.status)) || tasks[0];
+  const owner = task.assigned_to || task.owner_agent_id;
+  const agent = owner && agents.find(a => a.agent_id === owner || a.slug === owner || a.display_name === owner);
+  const ownerName = task.assignee_display_name || agent?.display_name || (owner ? 'Assigned specialist' : 'Unassigned');
+  const status = String(task.status || 'open');
+  const statusLabel = done(task) ? 'Completed' : status.charAt(0).toUpperCase() + status.slice(1).replaceAll('_', ' ');
+  const resultText = done(task) ? output(task) || '' : '';
+  const title = String(task.title || 'Team task');
+  const summary = String(task.description || resultText || title).slice(0, 260);
   return {
-    taskId: String(task.task_id || task.id || 'featured-task'),
-    title: String(task.title || 'Active team deliverable'),
-    status: String(task.status || 'open'),
-    statusLabel,
-    ownerName,
+    taskId: String(task.task_id || task.id || ''),
+    title, status, statusLabel, ownerName, summary, resultText,
     updatedAt: task.updated_at || task.created_at || null,
-    summary: String(task.description || resultText).slice(0, 260),
-    resultText: String(resultText),
     steps: [
-      { index: 1, name: 'Brief', detail: String(task.title || 'Task goal defined for the team.') },
-      { index: 2, name: 'Assignment', detail: `Assigned to ${ownerName}.` },
-      { index: 3, name: 'Comparison', detail: 'Specialist reviewed options and workspace context.' },
-      { index: 4, name: 'Review', detail: 'Quality and safety checks verified against team policy.' },
-      { index: 5, name: 'Delivery', detail: String(resultText).slice(0, 200) },
+      { index: 1, name: 'Brief', detail: summary },
+      { index: 2, name: 'Assignment', detail: ownerName },
+      { index: 3, name: 'Comparison', detail: 'No separate comparison recorded.' },
+      { index: 4, name: 'Review', detail: task.status === 'review' ? 'In review' : 'No review outcome recorded.' },
+      { index: 5, name: 'Delivery', detail: resultText.slice(0, 200) || 'No result available.' },
     ],
   };
 }

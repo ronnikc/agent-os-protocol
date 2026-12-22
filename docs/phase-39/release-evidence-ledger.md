@@ -35,5 +35,20 @@
 | Gate | Status | Condition |
 |---|---|---|
 | **Gate 1: Planning PR Review** | `completed` | PR `#756` merged on `main` |
-| **Gate 2: Independent UX Review vs. Experience Lab** | `ready_for_review` | Astra / Codex independent comparison of implemented Lobby, Panel roles, recovery states, and Presenter Mode against `Agent_OS_6.2.0_Hosted_Experience_Lab.html` |
+| **Gate 2: Independent UX Review vs. Experience Lab** | `independently_reviewed` | Astra / Codex independent comparison of implemented Lobby, Panel roles, recovery states, and Presenter Mode against `Agent_OS_6.2.0_Hosted_Experience_Lab.html` |
 | **Gate 3: Post-Deploy Browser Check & Release Authorization** | `held` | Strictly halted — requires Gate 2 completion, fix sprint, live probe, and explicit owner sign-off before `v6.2.0` bump/publish |
+
+## Independent browser review against the hosted Experience Lab
+
+Reviewed the merged implementation at `542fcbf8` against the interactive reference. The first review reproduced a Guest sign-in overlay, Member and Owner navigation using the Guest tabs, incorrect Tasks routing, and a room heading changing while the old team's data remained visible. A three-second request was continually cancelled by a two-second poll. The assigned task collection was absent from observation, and the live walkthrough reported review and delivery without supporting results.
+
+| Area | Retest on the fix branch | Evidence boundary |
+|---|---|---|
+| Lobby | Switching clears the old snapshot, a three-second response finishes, a later directory poll preserves a stale room warning, and room drafts return on switching back. Empty and unavailable have distinct states. | Local Chromium with synthetic responses, including the combined coordination and marketplace task response |
+| Hosted Panel | Tasks opens on first visit. Guest, Member, designated approver and Owner see 4, 5, 6 and 8 destinations. Back, reload, missing item, Load more, retained filters and the legacy route work. The verified pending count links to review. A missing queue stays uncounted. Signing out clears the sibling Lobby draft and role. | Synthetic roles with the served config and no real credentials. Task assignment, messages and membership updates were intercepted locally. The existing decision panel handles signing. |
+| Presenter | Live data loss prompts a choice, pending work has no invented result, the explicit sample reaches 0:45 and exit restores focus. | Real Chromium timer, reduced motion, keyboard and fixture tests |
+| Recovery | Missing main bundle shows recovery. Stalled room and capability requests offer recovery within ten seconds and a working retry. | Local response delays |
+| Responsive | 54 states across 1440, 1366, 768, 390, 320 and 720 CSS pixels. No horizontal overflow or measured visible target below 44 by 44 CSS pixels. | 720 by 450 models the layout at 200% on a 1440 by 900 display. This is a reflow check. |
+| Wallet and storefronts | The wallet displays its local brand mark. Marketplace budget and all seven Launch number fields keep both controls within the field row. Six service cards keep the order or quote button, cart and allowlist action in one row. | Intercepted Chromium fixtures across 1440, 1280, 1024, 768, 640, 390 and 320 CSS pixels, including Services. A simulated workspace draft used a local handler. |
+
+The PR and deployment runs record CI and rollout separately. The HTTP probe covers assets and responses. Browser testing covers interactive behavior. A moderated first-time visitor exercise, physical assistive technology checks and owner authorization for publication remain separate. No version bump or tag is part of this change.

@@ -1321,6 +1321,32 @@ function appendChatMessage(role, text, cards = []) {
   stream.scrollTop = stream.scrollHeight;
 }
 
+// Draw locally so the service directory does not need an icon font or a remote script.
+function serviceActionIcon(kind) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  for (const [key, value] of Object.entries({
+    viewBox: '0 0 24 24', width: '21', height: '21', fill: 'none', stroke: 'currentColor',
+    'stroke-width': '1.8', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true',
+  })) svg.setAttribute(key, value);
+  const path = document.createElementNS(ns, 'path');
+  const shield = 'M12 2 21 5.6V11C21 16.4 16.3 20.1 12 22 7.7 20.1 3 16.4 3 11V5.6Z';
+  path.setAttribute('d', kind === 'cart'
+    ? 'M2 3H5L8 15H19L22 7H6 M11 20a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0 M20 20a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0'
+    : shield + (kind === 'allowed' ? ' M8 11.8 10.6 14.4 16.3 8.7' : ' M8.5 11.5H15.5 M12 8V15'));
+  svg.appendChild(path);
+  return svg;
+}
+
+function updateStoreButton(button) {
+  const store = button.dataset.store;
+  const allowed = getAllowedSellersList().some(s => s.toLowerCase() === store.toLowerCase());
+  button.setAttribute('aria-pressed', String(allowed));
+  button.setAttribute('aria-label', 'Allow store ' + store);
+  button.title = allowed ? 'Remove ' + store + ' from allowed stores' : 'Allow store ' + store;
+  button.replaceChildren(serviceActionIcon(allowed ? 'allowed' : 'allow'));
+}
+
 function createServiceCardElement(svc, compact = false) {
   const card = document.createElement('div');
   card.className = 'x402-service-card';
@@ -1366,27 +1392,27 @@ function createServiceCardElement(svc, compact = false) {
 
   let host = '';
   try { host = new URL(svc.base_url).hostname.toLowerCase(); } catch {}
-  const isAllowed = host && getAllowedSellersList().some((s) => s.toLowerCase() === host);
-
   const actions = document.createElement('div');
-  actions.className = 'launch-actions';
+  actions.className = 'launch-actions x402-actions';
   actions.style.marginTop = '4px';
 
   const allowBtn = document.createElement('button');
   allowBtn.type = 'button';
-  allowBtn.className = `launch-btn secondary sm${isAllowed ? ' active' : ''}`;
-  allowBtn.textContent = isAllowed ? '✓ Allowed Store' : '+ Allow Store';
+  allowBtn.className = 'launch-btn secondary sm x402-icon';
+  allowBtn.dataset.store = host || svc.name || '';
+  updateStoreButton(allowBtn);
   allowBtn.addEventListener('click', () => {
-    const nowAllowed = toggleAllowedSellerHost(host || svc.name);
-    allowBtn.textContent = nowAllowed ? '✓ Allowed Store' : '+ Allow Store';
-    allowBtn.classList.toggle('active', nowAllowed);
-    renderX402Directory();
+    toggleAllowedSellerHost(allowBtn.dataset.store);
+    // Update every listing for this seller in place, retaining keyboard focus.
+    document.querySelectorAll('.x402-icon[data-store]').forEach(updateStoreButton);
   });
 
   const cartBtn = document.createElement('button');
   cartBtn.type = 'button';
-  cartBtn.className = 'launch-btn secondary sm';
-  cartBtn.textContent = '+ Cart';
+  cartBtn.className = 'launch-btn secondary sm x402-icon';
+  cartBtn.title = 'Add to cart';
+  cartBtn.setAttribute('aria-label', 'Add ' + (svc.name || 'service') + ' to cart');
+  cartBtn.appendChild(serviceActionIcon('cart'));
   cartBtn.addEventListener('click', () => {
     launcherState.cart.push({
       name: svc.name,
@@ -1476,7 +1502,7 @@ function renderX402Directory() {
     return;
   }
   if (status) {
-    status.textContent = `Showing ${Math.min(6, list.length)} of ${list.length} payment-ready x402 services (click "+ Allow Store" to pre-approve or "Buy Now" to test in Step 4).`;
+    status.textContent = `Showing ${Math.min(6, list.length)} of ${list.length} payment-ready x402 services. Use the cart to save a service or the shield to edit allowed stores.`;
   }
   for (const svc of list.slice(0, 6)) {
     grid.appendChild(createServiceCardElement(svc, false));
@@ -3640,7 +3666,7 @@ function initLauncher() {
       } else if (matchedServices.length > 0) {
         appendChatMessage(
           'agent',
-          `Found ${matchedServices.length} live payment-ready x402 service(s) within your $${cfg.maxPerPaymentUsd.toFixed(2)} per-order cap (zero API key needed). Click "Buy Now" or "+ Cart" on any card below:`,
+          `Found ${matchedServices.length} live payment-ready x402 service(s) within your $${cfg.maxPerPaymentUsd.toFixed(2)} per-order cap (zero API key needed). Choose a service or use the cart icon below.`,
           matchedServices,
         );
       } else if (searchHits.length > 0) {

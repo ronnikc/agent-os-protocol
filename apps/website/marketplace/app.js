@@ -77,6 +77,7 @@ const state = {
   activeLobbyId: '',
   unlockedLobbyId: '',
   workspaceLoadSeq: 0,
+  saving: false,
   bounties: [],
   specialists: [],
 };
@@ -299,7 +300,9 @@ async function loadUserWorkspaces(preferredLobbyId = '', interactive = false) {
   if (!selectEl) return;
 
   if (!state.concordiumDid) {
-    selectEl.innerHTML = '<option value="">Connect Concordium Wallet above to load your Workspaces — or click "+ New Workspace"</option>';
+    state.activeLobbyId = '';
+    resetWorkspaceUi();
+    selectEl.innerHTML = '<option value="">Sign in to view workspaces</option>';
     if (unlockBtn) unlockBtn.disabled = true;
     return;
   }
@@ -312,7 +315,9 @@ async function loadUserWorkspaces(preferredLobbyId = '', interactive = false) {
       interactive,
     );
     if (res.status === 401) {
-      selectEl.innerHTML = '<option value="">Click "Connect Concordium Wallet" to sign in and load your workspaces</option>';
+      state.activeLobbyId = '';
+      resetWorkspaceUi('Sign in with your Concordium wallet to load your workspaces.');
+      selectEl.innerHTML = '<option value="">Sign in to view workspaces</option>';
       if (unlockBtn) unlockBtn.disabled = true;
       return;
     }
@@ -327,6 +332,7 @@ async function loadUserWorkspaces(preferredLobbyId = '', interactive = false) {
       opt.textContent = 'No workspaces yet — click "+ New Workspace" to create one';
       selectEl.appendChild(opt);
       state.activeLobbyId = '';
+      resetWorkspaceUi();
       if (unlockBtn) unlockBtn.disabled = true;
       return;
     }
@@ -374,10 +380,28 @@ function getCachedWorkspaceCredential(lobbyId) {
   return { token: '', source: '' };
 }
 
+function workspaceReady() {
+  return Boolean(state.activeLobbyId && state.unlockedLobbyId === state.activeLobbyId);
+}
+
+function syncWorkspaceActions() {
+  const ready = workspaceReady();
+  for (const id of ['btn-publish-bounty', 'btn-draft-bounty', 'btn-publish-specialist']) {
+    const action = $(id);
+    if (action) action.disabled = !ready || state.saving;
+  }
+  for (const id of ['bounty-workspace-hint', 'specialist-workspace-hint']) {
+    if ($(id)) $(id).hidden = ready;
+  }
+  if ($('mkt-lobby-select')) $('mkt-lobby-select').disabled = state.saving;
+  if ($('btn-mkt-refresh')) $('btn-mkt-refresh').disabled = state.saving || !state.activeLobbyId;
+}
+
 function resetWorkspaceUi(statusText = '') {
   state.bounties = [];
   state.specialists = [];
   state.unlockedLobbyId = '';
+  syncWorkspaceActions();
   if ($('metric-bounties-count')) $('metric-bounties-count').textContent = '—';
   if ($('metric-specialists-count')) $('metric-specialists-count').textContent = '—';
   const unlockBtn = $('btn-mkt-unlock-session');
@@ -481,16 +505,27 @@ async function fetchWorkspaceJson(lobbyId, path, token, body = null) {
   return data;
 }
 
-async function workspaceApi(path, body = null, interactive = false) {
-  const lobbyId = state.activeLobbyId || $('mkt-lobby-select')?.value || '';
-  const cred = await acquireWorkspaceCredential(lobbyId, { interactive });
+async function workspaceApi(path, body) {
+  if (!workspaceReady() || state.saving) throw new Error('Unlock the selected workspace before saving.');
+  const lobbyId = state.activeLobbyId;
+  const cred = getCachedWorkspaceCredential(lobbyId);
+  if (!cred.token) {
+    resetWorkspaceUi('Unlock your workspace again to continue.');
+    throw new Error('Workspace session expired.');
+  }
+  state.saving = true;
+  syncWorkspaceActions();
   try {
     return await fetchWorkspaceJson(lobbyId, path, cred.token, body);
   } catch (err) {
     if (err?.httpStatus === 401 || err?.httpStatus === 403) {
       evictWorkspaceCredential(lobbyId, cred.source);
+      if (state.activeLobbyId === lobbyId) resetWorkspaceUi('Unlock the selected workspace again to continue.');
     }
     throw err;
+  } finally {
+    state.saving = false;
+    syncWorkspaceActions();
   }
 }
 
@@ -540,6 +575,7 @@ async function loadWorkspaceMarketplaceData(interactive = false, { forceWalletOn
     state.bounties = Array.isArray(listingsRes.data) ? listingsRes.data : [];
     state.specialists = Array.isArray(catalogRes.data) ? catalogRes.data : [];
     state.unlockedLobbyId = targetLobbyId;
+    syncWorkspaceActions();
     if ($('metric-bounties-count')) $('metric-bounties-count').textContent = String(listingsRes.total ?? state.bounties.length);
     if ($('metric-specialists-count')) $('metric-specialists-count').textContent = String(catalogRes.total ?? state.specialists.length);
     if (unlockBtn) unlockBtn.textContent = '✓ Workspace Unlocked';
@@ -610,6 +646,7 @@ function renderSpecialistsList() {
 }
 
 async function submitBounty(action) {
+  if (!workspaceReady() || state.saving || $('bounty-form')?.reportValidity?.() === false) return;
   const statusEl = $('bounty-form-status');
   const title = ($('bounty-title')?.value || '').trim();
   const amount = Number($('bounty-amount')?.value || 0);
@@ -623,12 +660,15 @@ async function submitBounty(action) {
     if (statusEl) statusEl.textContent = 'Fill in title, deliverable, acceptance checks, and scope first.';
     return;
   }
+  if (!Number.isSafeInteger(amount) || amount < 0 || !Number.isFinite(deadline) || deadline <= Date.now()) {
+    if (statusEl) statusEl.textContent = 'Enter a whole CCD amount and a future deadline.';
+    return;
+  }
   if (statusEl) statusEl.textContent = action === 'draft' ? 'Saving draft bounty…' : 'Publishing task bounty…';
   try {
     await workspaceApi(
       'listings',
       { action, title, amount, deliverable, acceptanceChecks, scope, deadline },
-      true,
     );
     if (statusEl) statusEl.textContent = action === 'draft' ? '✓ Draft bounty saved.' : '✓ Task bounty published live!';
     $('bounty-form')?.reset();
@@ -640,6 +680,7 @@ async function submitBounty(action) {
 }
 
 async function submitSpecialistProfile() {
+  if (!workspaceReady() || state.saving) return;
   const statusEl = $('specialist-form-status');
   const agentDid = ($('spec-agent-did')?.value || '').trim();
   const displayName = ($('spec-display-name')?.value || '').trim();
@@ -657,7 +698,6 @@ async function submitSpecialistProfile() {
     await workspaceApi(
       'catalog',
       { action: 'publish', agentDid, displayName, skills, runtimes, availability, workSamples },
-      true,
     );
     if (statusEl) statusEl.textContent = '✓ Specialist profile published!';
     await loadWorkspaceMarketplaceData();
@@ -853,6 +893,7 @@ function initMarketplace() {
   }
 
   initMobileNavToggle();
+  syncWorkspaceActions();
   setDefaultBountyDeadline();
 
   document.querySelectorAll('[data-mkt-tab]').forEach((btn) => {

@@ -37,6 +37,8 @@
     /* Welcome back banner */
     .saved-profile-banner { margin-bottom: 18px; padding: 14px 18px; border-radius: 14px; background: linear-gradient(135deg, rgba(0, 229, 212, 0.11), rgba(49, 140, 255, 0.11)); border: 1px solid rgba(0, 229, 212, 0.42); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; font-size: 13px; }
 
+    .launch-unlimited { display: inline-flex; align-items: center; gap: 8px; width: fit-content; min-height: 44px; color: #cbd5e1; cursor: pointer; }
+    .launch-field .launch-unlimited input { width: 18px; height: 18px; }
     .launch-grid { display: flex; flex-direction: column; align-items: stretch; gap: 22px; width: 100%; }
     .launch-card { width: 100%; max-width: none; margin: 0; box-sizing: border-box; background: rgba(11, 19, 38, 0.8); border: 1px solid var(--color-border); border-radius: 16px; padding: 24px; scroll-margin-top: 140px; }
     .launch-card-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
@@ -44,7 +46,7 @@
     .launch-pill { font-size: 11px; font-weight: 600; padding: 4px 10px; border-radius: 999px; background: rgba(49, 140, 255, 0.12); border: 1px solid rgba(49, 140, 255, 0.35); color: #93c5fd; }
     .launch-pill.ok { background: rgba(34, 197, 94, 0.12); border-color: rgba(34, 197, 94, 0.4); color: #4ade80; }
     .launch-pill.frozen { background: rgba(239, 68, 68, 0.16); border-color: rgba(239, 68, 68, 0.5); color: #fca5a5; }
-    .launch-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-bottom: 12px; }
+    .launch-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 12px; margin-bottom: 12px; }
     .launch-field { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--color-text-muted); min-width: 0; }
     .launch-field input, .launch-field select, .launch-field textarea { width: 100%; box-sizing: border-box; background: #050b18; border: 1px solid var(--color-border); border-radius: 8px; padding: 9px 11px; color: var(--color-text); font-size: 13px; font-family: inherit; }
     .launch-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
@@ -57,7 +59,7 @@
     .wallet-list { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
     .wallet-chip { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 10px; background: rgba(5, 11, 24, 0.75); border: 1px solid var(--color-border); font-size: 12px; }
     .wallet-chip code { font-size: 11px; color: var(--color-cyan); word-break: break-all; }
-    .tool-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin: 12px 0; }
+    .tool-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 10px; margin: 12px 0; }
     .tool-card { padding: 12px; border-radius: 10px; background: rgba(5, 11, 24, 0.72); border: 1px solid var(--color-border); font-size: 12px; display: flex; flex-direction: column; gap: 6px; }
     .tool-card label { display: flex; align-items: center; gap: 8px; font-weight: 600; color: var(--color-text); cursor: pointer; }
     .budget-summary-box { margin: 10px 0 12px 0; padding: 11px 14px; border-radius: 10px; background: rgba(0, 229, 212, 0.07); border: 1px solid rgba(0, 229, 212, 0.28); font-size: 13px; color: #e2e8f0; }
@@ -75,8 +77,15 @@
     .x402-metric { padding: 4px 9px; border-radius: 999px; background: rgba(0, 229, 212, 0.08); border: 1px solid rgba(0, 229, 212, 0.25); color: #a5f3fc; font-weight: 600; font-size: 11.5px; }
     .x402-filter-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
     .x402-filter-row input[type="search"], .x402-filter-row select { background: #050b18; border: 1px solid var(--color-border); color: var(--color-text); border-radius: 8px; padding: 7px 10px; font-size: 12.5px; }
-    .x402-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 10px; }
+    .x402-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(270px, 100%), 1fr)); gap: 10px; }
     .x402-service-card { padding: 12px; border-radius: 10px; background: rgba(11, 19, 38, 0.9); border: 1px solid var(--color-border); display: flex; flex-direction: column; justify-content: space-between; gap: 8px; font-size: 12px; }
+    .x402-service-card { min-width: 0; overflow-wrap: anywhere; }
+    .x402-service-card .x402-actions { flex-wrap: nowrap; align-items: stretch; gap: 6px; }
+    .x402-actions .launch-btn.sm { flex: 1 1 auto; min-width: 0; min-height: 44px; padding: 6px; line-height: 1.3; white-space: normal; }
+    .x402-actions .x402-icon.sm { display: inline-flex; flex: 0 0 44px; justify-content: center; align-items: center; color: #c9dfef; }
+    .x402-actions .x402-icon:hover { border-color: #4ce4cd; color: #4ce4cd; }
+    .x402-actions .x402-icon[aria-pressed="true"] { background: #0b333b; border-color: #4ce4cd; color: #4ce4cd; }
+    .x402-actions button:focus-visible { outline: 3px solid #83d4ff; outline-offset: 2px; }
     .x402-service-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
     .x402-price-pill { font-size: 11.5px; font-weight: 700; padding: 3px 8px; border-radius: 999px; background: rgba(34, 197, 94, 0.14); border: 1px solid rgba(34, 197, 94, 0.38); color: #86efac; white-space: nowrap; }
     .x402-tags { display: flex; flex-wrap: wrap; gap: 5px; }
@@ -122,7 +131,7 @@
     .mint-panel { margin: 14px 0; padding: 14px 16px; border-radius: 12px; background: rgba(4, 11, 26, 0.85); border: 1px solid rgba(0, 229, 212, 0.32); display: flex; flex-direction: column; gap: 10px; }
     .mint-panel.minted { border-color: rgba(34, 197, 94, 0.55); background: rgba(8, 28, 22, 0.45); }
     .mint-panel-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
-    .mint-meta-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; font-size: 12px; }
+    .mint-meta-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 8px; font-size: 12px; }
     .mint-meta-item { padding: 8px 10px; border-radius: 8px; background: rgba(5, 11, 24, 0.78); border: 1px solid var(--color-border); min-width: 0; }
     .mint-meta-item span { display: block; font-size: 11px; color: var(--color-text-muted); margin-bottom: 3px; }
     .mint-meta-item code { font-size: 11.5px; color: var(--color-cyan); word-break: break-all; }
@@ -718,18 +727,16 @@
           </label>
         </div>
         <div class="launch-row">
-          <label class="launch-field">Max Lifetime Total
-            <div style="display:flex;gap:8px;align-items:center;">
-              <input id="cap-total" type="number" min="0" step="any" value="" placeholder="Cap or Unlimited" />
-              <label style="display:inline-flex;align-items:center;gap:4px;white-space:nowrap;font-size:11.5px;color:#cbd5e1;"><input type="checkbox" id="cap-total-unlimited" /> Unlimited</label>
-            </div>
-          </label>
-          <label class="launch-field">Max Orders Count
-            <div style="display:flex;gap:8px;align-items:center;">
-              <input id="cap-max-orders" type="number" min="0" step="1" value="" placeholder="Count or Unlimited" />
-              <label style="display:inline-flex;align-items:center;gap:4px;white-space:nowrap;font-size:11.5px;color:#cbd5e1;"><input type="checkbox" id="cap-orders-unlimited" /> Unlimited</label>
-            </div>
-          </label>
+          <div class="launch-field">
+            <label for="cap-total">Max Lifetime Total</label>
+            <input id="cap-total" type="number" min="0" step="any" value="" placeholder="Enter cap" />
+            <label class="launch-unlimited"><input type="checkbox" id="cap-total-unlimited" /> Unlimited</label>
+          </div>
+          <div class="launch-field">
+            <label for="cap-max-orders">Max Orders Count</label>
+            <input id="cap-max-orders" type="number" min="0" step="1" value="" placeholder="Enter count" />
+            <label class="launch-unlimited"><input type="checkbox" id="cap-orders-unlimited" /> Unlimited</label>
+          </div>
           <label class="launch-field">Max Network Fee (CCD)
             <input id="cap-max-fee" type="number" min="0" step="any" value="0" placeholder="0 = fee-free only" />
           </label>

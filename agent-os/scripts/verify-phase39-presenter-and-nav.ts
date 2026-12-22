@@ -142,6 +142,58 @@ async function main(): Promise<void> {
   assert.ok(roleShell.HOSTED_CAPABILITY_LABELS.hostedModeBanner.includes('Desktop app'));
   assert.equal(roleShell.HOSTED_CAPABILITY_LABELS.legacyEscapePath, '/panel/?legacy=1');
   console.log('  [PASS] 39.0.4/39.0.5-4: Presenter overlay DOM, chrome-free CSS & hosted capability labels verified\n');
+  // Use the same combined response as GET /lobbies/:id/tasks, including a duplicate ID.
+  const lobby = await import(pathToFileURL(resolve(REPO_ROOT, 'apps/lobby-web/lobby-state.js')).href);
+  const active = { task_id: 'CaseA', status: 'in_progress', title: 'Compare offers', description: 'Pending brief' };
+  const payload = { tasks: [{ id: 'CaseA' }, { id: 'market' }], coordination_tasks: [active] };
+  assert.deepEqual(lobby.roomTasks(payload), [active, { id: 'market' }]);
+  assert.deepEqual(roleShell.hostedCollection(payload, 'tasks'), lobby.roomTasks(payload));
+  for (const data of [{ items: [active] }, { data: [active] }, [active]]) {
+    assert.deepEqual(roleShell.hostedCollection(data, 'tasks'), [active]);
+    assert.deepEqual(lobby.roomTasks(data), [active]);
+  }
+  assert.throws(() => roleShell.hostedCollection({}, 'tasks'));
+  assert.equal(lobby.selectFeaturedTask([active]).resultText, '');
+  assert.equal(lobby.selectFeaturedTask([{ ...active, status: 'completed' }]).resultText, '');
+  assert.equal(presenter.projectPublicPresenterStory({ room: {}, tasks: [active] }), null);
+  const story = presenter.projectPublicPresenterStory({
+    room: { visibility: 'public' }, tasks: [{ ...active, is_private: true, title: 'Hidden' }, active],
+  });
+  assert.equal(story.title, 'Compare offers');
+  assert.equal(story.chapters[4].body, 'No result available.');
+  assert.equal(JSON.stringify(story).includes('Independent Reviewer'), false);
+  console.log('  [PASS] Assigned tasks, marketplace deduplication and truthful live delivery');
+
+  const timed = presenter.createPresenterPlaybackEngine();
+  for (let second = 1; second <= 45; second++) {
+    const tick = timed.tick();
+    assert.equal(tick.index, Math.min(4, Math.floor(second / 9)));
+    assert.equal(tick.playing, second < 45);
+  }
+  assert.equal(timed.tick().clockLabel, '0:45 / 0:45');
+  assert.equal(timed.togglePlay().clockLabel, '0:00 / 0:45');
+  timed.togglePlay();
+  assert.equal(timed.tick().clockLabel, '0:00 / 0:45');
+  console.log('  [PASS] Five full chapters, automatic stop, replay and pause');
+
+  const pending = [{ request_id: 'review', status: 'pending' }];
+  for (const envelope of [{ requests: pending }, { items: pending }, { data: pending }]) {
+    assert.equal(roleShell.hostedCollection(envelope, 'requests').length, 1);
+  }
+  assert.throws(() => roleShell.hostedCollection({}, 'requests'));
+  const baseTabs = ['overview', 'agents', 'tasks', 'activity'];
+  const member = { role: 'member', authenticated: true, permissions: { canApprove: true },
+    visibleTabs: [...baseTabs, 'messages', 'approvals'] };
+  assert.deepEqual(roleShell.hostedTabs(member).map((tab: { id: string }) => tab.id), member.visibleTabs);
+  assert.equal(roleShell.hostedTabs({ ...member, permissions: {} }).length, 5);
+  assert.equal(roleShell.hostedTabs({ ...member, authenticated: false }).length, 4);
+  assert.equal(roleShell.hostedTabs({ ...member, role: 'owner', visibleTabs: baseTabs }).length, 4);
+  assert.equal(roleShell.parseSafePanelRoute({ search: '?tab=tasks' }).section, 'tasks');
+  assert.equal(roleShell.parseSafePanelRoute({ hash: '#activity', search: '?tab=tasks' }).section, 'activity');
+  const nested = roleShell.parseSafePanelRoute({ pathname: '/panel/tasks/CaseA', search: '?returnTo=%2F%3Flobby%3Ddemo' });
+  assert.equal(nested.entityId, 'CaseA');
+  assert.equal(nested.returnTo, '/?lobby=demo');
+  console.log('  [PASS] Role grants, tab priority and room-aware task bookmarks');
 }
 
 main().catch((err) => {

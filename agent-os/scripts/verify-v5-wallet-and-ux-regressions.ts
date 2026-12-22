@@ -1278,6 +1278,9 @@ async function testMarketplaceP1Regressions(tempDir: string): Promise<void> {
     ['btn-mkt-passkey', 'button'],
     ['mkt-workspace-bar', 'div'],
     ['mkt-lobby-select', 'select'],
+    ['btn-publish-bounty', 'button'],
+    ['btn-draft-bounty', 'button'],
+    ['btn-publish-specialist', 'button'],
     ['btn-mkt-unlock-session', 'button'],
     ['btn-mkt-unlock-wallet-only', 'button'],
     ['btn-mkt-new-workspace', 'button'],
@@ -1499,6 +1502,9 @@ async function testMarketplaceP1Regressions(tempDir: string): Promise<void> {
     assert.equal(elements.get('metric-bounties-count')!.textContent, '2');
     assert.equal(elements.get('btn-mkt-unlock-session')!.textContent, '✓ Workspace Unlocked');
 
+    const writes = ['btn-publish-bounty', 'btn-draft-bounty', 'btn-publish-specialist'];
+    assert.ok(writes.every(id => !elements.get(id)!.disabled), 'Confirmed workspace enables saving');
+
     // P1 #2a: Switching Alpha -> Beta clears Alpha's stale count & unlocked label immediately!
     const lobbySel = elements.get('mkt-lobby-select')!;
     lobbySel.value = 'lobby-beta';
@@ -1506,6 +1512,8 @@ async function testMarketplaceP1Regressions(tempDir: string): Promise<void> {
     await flushMicrotasks(6);
     assert.equal(elements.get('metric-bounties-count')!.textContent, '—', 'P1-2: Switching workspace must immediately clear previous count');
     assert.equal(elements.get('btn-mkt-unlock-session')!.textContent, 'Unlock Workspace Session', 'P1-2: Unauthenticated target workspace must NOT keep Workspace Unlocked label');
+
+    assert.ok(writes.every(id => elements.get(id)!.disabled), 'Workspace switch must pause publishing and drafts');
 
     // P1 #1c: Wallet-only unlock with rejected connect() MUST NOT call signMessage!
     walletConnectCalls = 0;
@@ -1535,6 +1543,7 @@ async function testMarketplaceP1Regressions(tempDir: string): Promise<void> {
     await flushMicrotasks(8);
     assert.equal(elements.get('btn-mkt-unlock-session')!.textContent, 'Unlock Workspace Session', 'P1-2: HTTP 401 must drop unlocked label');
     assert.equal(sessionStore.getItem('agent_os_lobby_session_v1:lobby-beta'), null, 'P1-2: HTTP 401 must evict rejected token from sessionStorage');
+    assert.ok(writes.every(id => elements.get(id)!.disabled), 'Expired workspace must disable writes');
     betaForce401 = false;
 
     // P1 #2c: Stale late response for Alpha ignored after switching to Beta!
@@ -1821,8 +1830,17 @@ function testMobileCssRegressions(): void {
 
   const walletSessionJs = readFileSync(join(ROOT, 'apps/website/shared/wallet-session.js'), 'utf8');
   const walletHtml = readFileSync(join(ROOT, 'apps/wallet-signer/public/index.html'), 'utf8');
-  assert.ok(walletSessionJs.includes('min-width: 36px;') && walletSessionJs.includes('min-height: 36px;'), 'Mobile numeric steppers on website must have >= 36x36px touch area');
-  assert.ok(walletHtml.includes('min-width: 36px; min-height: 36px;'), 'Mobile numeric steppers on wallet-signer must have >= 36x36px touch area');
+  for (const markup of [walletSessionJs, walletHtml]) {
+    const controls = markup.match(/\.aos-num-steppers\s*\{([^}]+)\}/)?.[1] ?? '';
+    const buttons = markup.match(/\.aos-num-step-btn\s*\{([^}]+)\}/)?.[1] ?? '';
+    assert.match(controls, /display:\s*flex/);
+    assert.doesNotMatch(controls, /absolute|column/, 'Stepper pair stays in the normal row flow');
+    assert.match(buttons, /min-width:\s*44px/);
+    assert.match(buttons, /min-height:\s*44px/);
+  }
+  assert.match(walletHtml, /class="p38-brand"[^>]*>\s*<img src="\/favicon\.svg"/);
+  assert.ok(launchJs.includes("serviceActionIcon('cart')") && launchJs.includes("setAttribute('aria-pressed'"));
+  assert.equal(launchJs.includes('+ Allow Store'), false);
 
   console.log('  [PASS] V5-P1-04 & P2: Lobby mobile + intermediate-width CSS, Launch download/pack init safety & enlarged mobile stepper touch targets verified');
 }

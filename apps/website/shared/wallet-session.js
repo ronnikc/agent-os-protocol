@@ -707,69 +707,40 @@ export function enhanceDarkNumberInputs(root = document) {
         appearance: textfield;
         color-scheme: dark;
       }
+      /* Reserve a real column for both controls at every zoom and pointer size.
+         A vertical overlay cannot fit two 44px targets into one input row. */
       .aos-num-wrap {
-        position: relative;
-        display: flex;
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
         align-items: stretch;
+        gap: 4px;
         width: 100%;
         min-width: 0;
       }
       .aos-num-wrap > input[type="number"] {
-        padding-right: 38px !important;
         width: 100%;
+        min-height: 44px;
         min-width: 0;
       }
-      .aos-num-steppers {
-        position: absolute;
-        right: 3px;
-        top: 3px;
-        bottom: 3px;
-        width: 28px;
-        display: flex;
-        flex-direction: column;
-        gap: 2px;
-        z-index: 2;
-      }
+      .aos-num-steppers { display: flex; gap: 4px; }
       .aos-num-step-btn {
-        flex: 1 1 50%;
+        flex: 0 0 44px;
+        min-width: 44px;
+        min-height: 44px;
         padding: 0;
         margin: 0;
-        border: 1px solid rgba(0, 229, 212, 0.25);
-        border-radius: 4px;
-        background: #030816;
-        color: #00e5d4;
-        font-size: 9px;
-        line-height: 1;
+        border: 1px solid #316677;
+        border-radius: 8px;
+        background: #0b1c30;
+        color: #4ce4cd;
+        font: 600 20px/1 system-ui, sans-serif;
         cursor: pointer;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
       }
-      .aos-num-step-btn:hover {
-        background: rgba(0, 229, 212, 0.16);
-        border-color: rgba(0, 229, 212, 0.72);
-        color: #a5f3fc;
-      }
-      .aos-num-step-btn:active {
-        background: rgba(0, 229, 212, 0.28);
-      }
-      @media (max-width: 768px), (pointer: coarse) {
-        .aos-num-wrap > input[type="number"] {
-          padding-right: 84px !important;
-          min-height: 44px;
-        }
-        .aos-num-steppers {
-          width: 76px;
-          flex-direction: row;
-          gap: 4px;
-        }
-        .aos-num-step-btn {
-          flex: 1 1 50%;
-          min-width: 36px;
-          min-height: 36px;
-          font-size: 12px;
-        }
+      .aos-num-step-btn:hover { background: #123847; border-color: #4ce4cd; }
+      .aos-num-step-btn:focus-visible { outline: 3px solid #83d4ff; outline-offset: 1px; }
+      .aos-num-wrap > input:is(:disabled, [readonly]) + .aos-num-steppers {
+        opacity: .5;
+        pointer-events: none;
       }
     `;
     document.head.appendChild(style);
@@ -809,7 +780,7 @@ export function enhanceDarkNumberInputs(root = document) {
     up.className = 'aos-num-step-btn';
     up.setAttribute('aria-label', 'Increase value');
     up.tabIndex = -1;
-    up.textContent = '▲';
+    up.textContent = '+';
     up.addEventListener('click', () => bump(1));
 
     const down = document.createElement('button');
@@ -817,11 +788,11 @@ export function enhanceDarkNumberInputs(root = document) {
     down.className = 'aos-num-step-btn';
     down.setAttribute('aria-label', 'Decrease value');
     down.tabIndex = -1;
-    down.textContent = '▼';
+    down.textContent = '−';
     down.addEventListener('click', () => bump(-1));
 
-    steppers.appendChild(up);
     steppers.appendChild(down);
+    steppers.appendChild(up);
     wrap.appendChild(steppers);
   });
 }

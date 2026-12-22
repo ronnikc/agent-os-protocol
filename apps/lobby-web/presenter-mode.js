@@ -13,6 +13,8 @@
  *    `aria-live="polite"` chapter announcements, and `prefers-reduced-motion` pause default.
  */
 
+import { isPublicItem, selectFeaturedTask } from './lobby-state.js';
+
 export const PRESENTER_TOTAL_DURATION_SECS = 45;
 export const PRESENTER_CHAPTER_SECONDS = 9;
 
@@ -80,6 +82,8 @@ export const SAMPLE_REPLAY_STORY = Object.freeze({
 export function scrubPresenterText(input, maxLen = 280) {
   const raw = String(input ?? '');
   return raw
+    .replace(/\bBearer\s+\S+/gi, '[redacted]')
+    .replace(/\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b/gi, '[reference]')
     .replace(/\bdid:ccd:[a-z0-9:_-]+/gi, '[redacted]')
     .replace(/\b0x[a-fA-F0-9]{16,}\b/g, '[redacted]')
     .replace(/\b[1-9A-HJ-NP-Za-km-z]{44,56}\b/g, '[redacted]')
@@ -97,93 +101,34 @@ export function scrubPresenterText(input, maxLen = 280) {
  * Private rooms return `null` fail-closed.
  */
 export function projectPublicPresenterStory({ room, tasks = [], agents = [] } = {}) {
-  if (!room || room.visibility === 'private') {
-    return null;
-  }
-  const publicTasks = (Array.isArray(tasks) ? tasks : []).filter(
-    (t) => t && t.visibility !== 'private' && !t.isPrivate,
-  );
-  if (!publicTasks.length) {
-    return null;
-  }
-  const chosen =
-    publicTasks.find((t) => t.status === 'completed' || t.status === 'done') ||
-    publicTasks[0];
-
-  const resolvePublicAgentName = (id) => {
-    if (!id) return 'Specialist Team';
-    const match = (Array.isArray(agents) ? agents : []).find(
-      (a) => a && (a.agent_id === id || a.slug === id || a.display_name === id),
-    );
-    return scrubPresenterText(match?.display_name || 'Specialist Team', 64);
-  };
-
-  const title = scrubPresenterText(chosen.title || 'Public workspace deliverable', 120);
-  const ownerName = chosen.assignee_display_name
-    ? scrubPresenterText(chosen.assignee_display_name, 64)
-    : resolvePublicAgentName(chosen.assigned_to || chosen.owner_agent_id);
-  const summary = scrubPresenterText(chosen.description || chosen.result_summary || title, 220);
-  const deliverable = scrubPresenterText(
-    chosen.result_summary || chosen.result || chosen.deliverable || summary,
-    260,
-  );
-
+  if (room?.visibility !== 'public' || !isPublicItem(room)) return null;
+  const task = selectFeaturedTask(tasks.filter(isPublicItem), agents.filter(isPublicItem));
+  if (!task) return null;
+  const title = scrubPresenterText(task.title, 120);
+  const ownerName = scrubPresenterText(task.ownerName, 64);
+  const summary = scrubPresenterText(task.summary, 220);
+  const statusLabel = scrubPresenterText(task.statusLabel, 48);
+  const roomName = scrubPresenterText(room.name || 'Public room', 80);
+  const headlines = [
+    title, ownerName, 'Comparison notes', 'Review status',
+    task.resultText ? 'Recorded result' : 'Delivery status',
+  ];
   return {
     source: 'live_public_room',
     badge: 'Live public room',
-    roomName: scrubPresenterText(room.name || 'Public Swarm Room', 80),
-    title,
-    ownerName,
-    statusLabel: chosen.status === 'completed' || chosen.status === 'done' ? 'Completed' : 'In progress',
-    summary,
-    chapters: [
-      {
-        index: 1,
-        code: '01',
-        name: 'Brief',
-        timeRange: '0:00 – 0:09',
-        headline: title,
-        body: summary,
-        actor: 'Public Room Brief',
-      },
-      {
-        index: 2,
-        code: '02',
-        name: 'Assignment',
-        timeRange: '0:09 – 0:18',
-        headline: `Assigned to ${ownerName}`,
-        body: `Active public specialists coordinate with read-only guest visibility and Browse-Only $0 defaults.`,
-        actor: ownerName,
-      },
-      {
-        index: 3,
-        code: '03',
-        name: 'Comparison',
-        timeRange: '0:18 – 0:27',
-        headline: 'Workspace context and options evaluated',
-        body: 'Specialists compare candidate approaches against public quality criteria without exposing private workspaces.',
-        actor: ownerName,
-      },
-      {
-        index: 4,
-        code: '04',
-        name: 'Review',
-        timeRange: '0:27 – 0:36',
-        headline: 'Quality and safety verification',
-        body: 'Deliverable checks confirm accurate attribution and zero unauthorized actions.',
-        actor: 'Independent Reviewer',
-      },
-      {
-        index: 5,
-        code: '05',
-        name: 'Delivery',
-        timeRange: '0:36 – 0:45',
-        headline: 'Deliverable ready to inspect',
-        body: deliverable,
-        actor: ownerName,
-      },
-    ],
+    roomName, title, ownerName, statusLabel, summary,
+    chapters: task.steps.map(({ index, name, detail }, i) => ({
+      index, code: String(index).padStart(2, '0'), name,
+      timeRange: formatClock(i * PRESENTER_CHAPTER_SECONDS) + ' – ' + formatClock(index * PRESENTER_CHAPTER_SECONDS),
+      headline: headlines[i],
+      body: i === 1 ? statusLabel : scrubPresenterText(detail, 260),
+      actor: ownerName,
+    })),
   };
+}
+
+function formatClock(seconds) {
+  return '0:' + String(seconds).padStart(2, '0');
 }
 
 /**
@@ -237,6 +182,7 @@ export function createPresenterPlaybackEngine({
   prefersReducedMotion = false,
 } = {}) {
   let index = 0;
+  let elapsedSec = 0;
   let playing = !prefersReducedMotion;
   const total = Math.max(1, chapters.length);
 
@@ -247,7 +193,6 @@ export function createPresenterPlaybackEngine({
   return {
     getState() {
       const ch = chapters[index] || chapters[0];
-      const elapsedSec = index * PRESENTER_CHAPTER_SECONDS;
       return {
         index,
         total,
@@ -257,21 +202,30 @@ export function createPresenterPlaybackEngine({
         clockLabel: `0:${String(elapsedSec).padStart(2, '0')} / 0:${PRESENTER_TOTAL_DURATION_SECS}`,
       };
     },
+    tick() {
+      if (playing) {
+        elapsedSec++;
+        index = clamp(Math.floor(elapsedSec / PRESENTER_CHAPTER_SECONDS));
+        if (elapsedSec === PRESENTER_TOTAL_DURATION_SECS) playing = false;
+      }
+      return this.getState();
+    },
     togglePlay() {
+      if (elapsedSec === PRESENTER_TOTAL_DURATION_SECS) index = elapsedSec = 0;
       playing = !playing;
       return this.getState();
     },
     next() {
-      index = clamp(index + 1);
-      if (index === total - 1) playing = false;
+      if (index < total - 1) elapsedSec = ++index * PRESENTER_CHAPTER_SECONDS;
       return this.getState();
     },
     prev() {
       index = clamp(index - 1);
+      elapsedSec = index * PRESENTER_CHAPTER_SECONDS;
       return this.getState();
     },
     restart() {
-      index = 0;
+      index = elapsedSec = 0;
       playing = !prefersReducedMotion;
       return this.getState();
     },
@@ -318,10 +272,12 @@ function initPresenterOverlay() {
     if (engine.getState().playing) {
       timerId = setInterval(() => {
         if (!engine) return;
-        const st = engine.next();
-        renderOverlay();
+        const index = engine.getState().index;
+        const st = engine.tick();
+        if (index !== st.index || !st.playing) renderOverlay();
+        else overlayEl.querySelector('[data-clock]').textContent = st.clockLabel;
         if (!st.playing) stopTimer();
-      }, PRESENTER_CHAPTER_SECONDS * 1000);
+      }, 1000);
     }
   }
 
@@ -342,8 +298,29 @@ function initPresenterOverlay() {
     });
   }
 
-  function renderOverlay() {
-    const modeState = buildCurrentState();
+  let source = '';
+  function renderOverlay(modeState = buildCurrentState()) {
+    if (overlayEl.hidden) return;
+    const focused = document.activeElement?.dataset?.presenterAction;
+    const key = JSON.stringify(modeState);
+    if (key !== source) {
+      stopTimer();
+      engine = null;
+      source = key;
+    }
+    draw(modeState);
+    const buttons = [...overlayEl.querySelectorAll('button:enabled')];
+    (buttons.find(btn => btn.dataset.presenterAction === focused) ||
+      overlayEl.querySelector('h2'))?.focus({ preventScroll: true });
+  }
+
+  window.addEventListener('agentos:lobby-state', () => {
+    if (overlayEl.hidden || userRequestedSampleReplay) return;
+    const next = buildCurrentState();
+    if (JSON.stringify(next) !== source) renderOverlay(next);
+  });
+
+  function draw(modeState) {
     const prefersReduced = Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
 
     if (modeState.mode === 'unavailable_prompt') {
@@ -381,7 +358,7 @@ function initPresenterOverlay() {
         <div class="p39-presenter-top">
           <div class="p39-workspace-pills">
             <span class="p39-pill ${modeState.isSampleReplay ? 'p39-pill-sample' : 'p39-pill-ok'}" data-presenter-provenance="${esc(modeState.mode)}">${esc(modeState.badge)}</span>
-            <span class="p39-pill">${esc(play.clockLabel)}</span>
+            <span class="p39-pill" data-clock>${esc(play.clockLabel)}</span>
           </div>
           <div class="p39-workspace-actions">
             ${modeState.canReturnToLive ? '<button type="button" class="p39-btn-secondary" data-presenter-action="return_live">Return to live data</button>' : ''}
@@ -469,6 +446,15 @@ function initPresenterOverlay() {
       closeOverlay();
       return;
     }
+    if (ev.key === 'Tab') {
+      const buttons = [...overlayEl.querySelectorAll('button:enabled')];
+      const current = buttons.indexOf(document.activeElement);
+      ev.preventDefault();
+      const next = current < 0 ? (ev.shiftKey ? buttons.length - 1 : 0)
+        : (current + (ev.shiftKey ? -1 : 1) + buttons.length) % buttons.length;
+      buttons[next]?.focus();
+      return;
+    }
     if (!engine) return;
     if (ev.key === ' ' || ev.key === 'ArrowRight' || ev.key === 'ArrowLeft') {
       ev.preventDefault();
@@ -492,6 +478,9 @@ function initPresenterOverlay() {
 
   function closeOverlay() {
     stopTimer();
+    engine = null;
+    source = '';
+    overlayEl.replaceChildren();
     overlayEl.hidden = true;
     overlayEl.setAttribute('aria-hidden', 'true');
     document.body.classList.remove('p39-presenting');
@@ -501,7 +490,7 @@ function initPresenterOverlay() {
     }
     if (openerEl && typeof openerEl.focus === 'function' && openerEl.isConnected) {
       openerEl.focus();
-    }
+    } else triggerBtn?.focus();
   }
 
   triggerBtn?.addEventListener('click', (ev) => {
