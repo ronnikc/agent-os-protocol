@@ -8,6 +8,7 @@
  */
 
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -196,6 +197,42 @@ async function main(): Promise<void> {
   assert.equal(holdRec.supportReference, 'HOLD-ARTMISSING');
   console.log('  [PASS] 38.0.7-4: Buyer 0 CCD recovery, sponsor 404 denial, 202 hold & R-23 unwrap verified');
 
+  // Use the production Spend Control envelope and GET routes, including legacy orders.
+  const original = Buffer.from('test report\n');
+  const expected = createHash('sha256').update(original).digest('hex');
+  const delivered = { orderId: 'closed', status: 'delivered', delivery: { artifactSha256: expected } };
+  const byPath = new Map<string, () => Response>([
+    ['/api/v1/spend-control/budgets', () => Response.json({ ok: true, budgets: [
+      { orders: [delivered] }, { orders: [{ orderId: 'unknown', status: 'recovery_pending' }] },
+    ] })],
+    ['/api/v1/spend-control/orders/closed', () => Response.json({ ok: true, order: delivered })],
+    ['/api/v1/spend-control/orders/closed/artifact', () => new Response(original)],
+  ]);
+  const liveShape = ordersMod.createSharedOrderRecoveryClient({
+    getAuthHeaders: () => ({ authorization: 'Bearer fixture' }),
+    fetchImpl: async (url: string, opts: RequestInit) => {
+      assert.equal(opts.method, 'GET');
+      assert.equal(new Headers(opts.headers).get('authorization'), 'Bearer fixture');
+      const respond = byPath.get(new URL(url).pathname);
+      assert.ok(respond, 'Unexpected order API path');
+      return respond();
+    },
+  });
+  const history = await liveShape.listOrders();
+  assert.equal(history.total, 2);
+  assert.equal(history.orders[1].canOfferPayAgain, false);
+  const fresh = await liveShape.reconcileOrder(history.orders[0].orderId);
+  assert.deepEqual(Buffer.from(await liveShape.downloadOrder(fresh)), original);
+  const artifactPath = '/api/v1/spend-control/orders/closed/artifact';
+  byPath.set(artifactPath, () => new Response('changed bytes'));
+  await assert.rejects(liveShape.downloadOrder(fresh), /receipt/);
+  byPath.set(artifactPath, () => Response.json({ ok: false }, { status: 202 }));
+  await assert.rejects(liveShape.downloadOrder(fresh), /delayed/);
+  for (const status of ['denied', 'submitted', 'delayed_hold', 'refunded', 'refund_pending', 'unrecognized']) {
+    assert.equal(ordersMod.deriveOrthogonalOrderState({ status }).canOfferPayAgain, false);
+  }
+  console.log('  [PASS] Spend Control list, status, exact bytes, changed bytes and hold');
+
   // 6. Real Lobby route handler verification (`handleX402ServicesRoutes`) for sponsor 404 & missing-bytes 202 hold
   const { handleX402ServicesRoutes } = await import('../../packages/lobby-server/src/routes/x402-services-routes.js');
   const routeCalls: Array<{ status: number; body: any }> = [];
@@ -243,6 +280,21 @@ async function main(): Promise<void> {
   assert.equal(routeCalls[routeCalls.length - 1].body.code, 'DELIVERY_DELAYED_HOLD');
   assert.equal(routeCalls[routeCalls.length - 1].body.paymentStatus, 'finalized');
   assert.ok(String(routeCalls[routeCalls.length - 1].body.supportReference || '').startsWith('HOLD-'));
+  const fixture = { id: 'art_live_route_1', isPrivate: true, base64Data: original.toString('base64'), sha256: expected, contentType: 'text/plain' };
+  for (const authorization of ['Bearer expired', 'Bearer other-account']) {
+    await handleX402ServicesRoutes(makeCtx({ authorization }, fixture) as any);
+    assert.equal(routeCalls[routeCalls.length - 1].status, 403);
+  }
+  const buyerHeaders = { authorization: 'Bearer valid-buyer-tok' };
+  await handleX402ServicesRoutes(makeCtx(buyerHeaders, { ...fixture, base64Data: Buffer.from('changed').toString('base64') }) as any);
+  assert.equal(routeCalls[routeCalls.length - 1].status, 503);
+  await Promise.all([1, 2].map(async () => {
+    const ctx = makeCtx(buyerHeaders, fixture);
+    let received: Buffer | undefined;
+    ctx.res.end = (bytes: Buffer) => { received = bytes; };
+    await handleX402ServicesRoutes(ctx as any);
+    assert.deepEqual(received, original);
+  }));
   console.log('  [PASS] 38.0.7-5: Real Lobby handleX402ServicesRoutes enforces sponsor 404 & delayed-hold 202 fail-closed');
 }
 

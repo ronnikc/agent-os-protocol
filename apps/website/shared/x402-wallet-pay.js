@@ -587,8 +587,10 @@ async function executeReviewedCheckout({
       onStatus: msg => onStatus?.(`2/4 ${msg}`),
       beforeSend: async (payer, priceAtomic) => {
         const { reviewCheckout } = await import('./checkout-review.js');
-        const { beginOrder } = await import('./browser-orders.js');
+        const { beginOrder, localOrders } = await import('./browser-orders.js');
         const { readGlobalWalletSession, saveGlobalWalletSession } = await import('./wallet-session.js?v=6.0.0-wc3');
+        const prior = localOrders([payer]).find(o => o.slug === slug && o.status !== 'delivered');
+        if (prior) throw new Error(`Check original order ${prior.orderId} in Your orders. Do not pay again.`);
         await reviewCheckout({ origin: cleanOrigin, slug, quote, rail, payer, priceAtomic });
         const field = rail.network.startsWith('ccd:') ? 'concordiumAddress'
           : rail.network.startsWith('eip155:') ? 'evmAddress' : 'solanaAddress';

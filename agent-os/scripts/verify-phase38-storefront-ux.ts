@@ -88,6 +88,12 @@ async function main(): Promise<void> {
     /CREATOR_DRAFT_INVALID/,
   );
 
+  const custom = sf.runDisconnectedCreatorDryRun({
+    agentId: 'did:ccd:mainnet:agent:mobile-review', title: 'Mobile report',
+    inputs: 'URL and target width', deliverable: 'Touch target report', priceDisplay: '1.20 CCD',
+  });
+  assert.equal(custom.previewSummary.agentId, 'did:ccd:mainnet:agent:mobile-review');
+  assert.equal(custom.liveProviderInvoked, false);
   const mktUnwrapped = sf.unwrapMarketplaceList({ data: [{ id: 1 }, { id: 2 }], total: 42 });
   assert.equal(mktUnwrapped.items.length, 2);
   assert.equal(mktUnwrapped.total, 42);
