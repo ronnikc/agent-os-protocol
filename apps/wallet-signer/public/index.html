@@ -9,12 +9,15 @@
   <link rel="stylesheet" href="/design-system.css" />
   <style>
     /* Compact wallet-specific extensions built strictly on /design-system.css tokens */
-    .wallet-subgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-bottom: 12px; }
-    .wallet-field { display: flex; flex-direction: column; gap: 6px; font-size: 14px; color: var(--ice); }
+    .p38-panel, .p38-inside, .p38-hold { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+    .wallet-subgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 12px; margin-bottom: 12px; min-width: 0; }
+    .wallet-field { display: flex; flex-direction: column; gap: 6px; font-size: 14px; color: var(--ice); min-width: 0; max-width: 100%; }
     .wallet-field input,
     .wallet-field select,
     .wallet-field textarea {
       width: 100%;
+      max-width: 100%;
+      min-width: 0;
       min-height: 44px;
       background: var(--inside);
       border: 1px solid var(--edge);
@@ -23,9 +26,10 @@
       padding: 10px 12px;
       font-size: 15px;
       font-family: inherit;
+      box-sizing: border-box;
     }
-    .wallet-pass-wrap { display: flex; gap: 8px; align-items: stretch; }
-    .wallet-pass-wrap input { flex: 1 1 auto; }
+    .wallet-pass-wrap { display: flex; gap: 8px; align-items: stretch; min-width: 0; max-width: 100%; }
+    .wallet-pass-wrap input { flex: 1 1 auto; min-width: 0; }
     .wallet-pass-toggle {
       min-height: 44px;
       min-width: 74px;
@@ -356,7 +360,7 @@
             <input id="wallet-owner-address" placeholder="Auto-filled from /launch/ (e.g. 4...)" />
           </label>
         </div>
-        <div class="wallet-subgrid">
+        <div class="wallet-subgrid" id="setup-new-passphrase-row">
           <label class="wallet-field" for="wallet-passphrase">
             <span>New Vault Passphrase (min 12 chars · never leaves this device)</span>
             <div class="wallet-pass-wrap">
@@ -406,15 +410,41 @@
           <p class="p38-muted" id="restore-mode-hint">
             Encrypted <code>.aos-vault.json</code> backups work for all wallets. 24-word recovery phrases apply strictly to generated accounts (not raw imported keys).
           </p>
-          <label class="wallet-field" for="restore-backup-file" style="margin-bottom:10px;">
-            <span>Load Encrypted Backup File (<code>.aos-vault.json</code>)</span>
-            <input type="file" id="restore-backup-file" accept=".json,.aos-vault.json" />
-          </label>
-          <label class="wallet-field" for="restore-input" style="margin-bottom:10px;">
-            <span>Or Paste 24-Word Concordium Recovery Phrase (Generated Accounts Only)</span>
-            <textarea id="restore-input" rows="3" placeholder="24 words separated by spaces, OR select .aos-vault.json file above"></textarea>
-          </label>
-          <div class="wallet-actions">
+          <div id="restore-file-group">
+            <label class="wallet-field" for="restore-backup-file" style="margin-bottom:10px;">
+              <span>Load Encrypted Backup File (<code>.aos-vault.json</code>)</span>
+              <input type="file" id="restore-backup-file" accept=".json,.aos-vault.json" />
+            </label>
+            <div id="restore-file-context" class="p38-inside" hidden style="margin-bottom:10px;">
+              <div style="font-size:13px;">
+                <strong id="restore-file-context-label">Encrypted Agent Wallet</strong>
+                · <span class="p38-muted" id="restore-file-context-network">Concordium Mainnet</span>
+              </div>
+              <div class="p38-muted" id="restore-file-context-addr" style="font-size:13px;margin-top:4px;">—</div>
+            </div>
+            <label class="wallet-field" for="restore-file-passphrase" style="margin-bottom:10px;">
+              <span>Existing Backup Passphrase</span>
+              <div class="wallet-pass-wrap">
+                <input
+                  id="restore-file-passphrase"
+                  type="password"
+                  autocomplete="current-password"
+                  placeholder="Enter existing backup passphrase"
+                  aria-describedby="restore-file-error"
+                />
+                <button type="button" class="wallet-pass-toggle" id="btn-toggle-restore-file-pass" aria-pressed="false" aria-label="Show backup passphrase">Show</button>
+              </div>
+            </label>
+            <div class="wallet-status is-err" id="restore-file-error" role="alert" aria-live="assertive"></div>
+          </div>
+          <div id="restore-words-group" hidden>
+            <label class="wallet-field" for="restore-input" style="margin-bottom:10px;">
+              <span>Paste 24-Word Concordium Recovery Phrase (Generated Accounts Only)</span>
+              <textarea id="restore-input" rows="3" placeholder="Enter your 24 recovery words separated by spaces" aria-describedby="restore-words-error"></textarea>
+            </label>
+            <div class="wallet-status is-err" id="restore-words-error" role="alert" aria-live="assertive"></div>
+          </div>
+          <div class="wallet-actions" style="margin-top:10px;">
             <button type="button" class="p38-btn-primary" id="btn-confirm-restore">Restore &amp; Seal Locally</button>
             <button type="button" class="p38-btn-secondary" id="btn-open-one-file-verify">Verify File Only (Keep Active)</button>
           </div>
@@ -550,6 +580,34 @@
           </div>
         </details>
         <div class="wallet-status" id="account-status" role="status" aria-live="polite"></div>
+      </section>
+
+      <!-- 3b. Local Recovery Preserved — Chain Authority Confirmation Pending -->
+      <section class="p38-panel" id="section-authority-pending" hidden aria-labelledby="authority-pending-heading">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+          <h2 class="p38-h2" id="authority-pending-heading" style="margin:0;">Chain Authority Check Pending</h2>
+          <div class="wallet-actions">
+            <button type="button" class="p38-btn-secondary" id="btn-pending-toggle-setup">Manage / Switch Wallets</button>
+            <button type="button" class="p38-btn-danger" id="btn-lock-during-authority">Lock Wallet (Go Offline)</button>
+          </div>
+        </div>
+        <div class="p38-hold" style="margin-bottom:12px;">
+          <strong>Local recovery saved · Payer remains inactive:</strong> Your encrypted backup decrypted locally and is safely saved in this browser, but current network and 1/1 on-chain key authority could not be confirmed yet. Signing grants and autonomous payer activation stay disabled until chain authority is verified.
+        </div>
+        <div class="p38-inside" style="display:grid;gap:6px;margin-bottom:14px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <div>Wallet Name: <strong id="pending-authority-wallet-label">Agent Wallet</strong></div>
+            <span class="p38-pill amber" id="pending-authority-badge">Backup verified · chain check pending</span>
+          </div>
+          <div>Dedicated Payer Account: <code class="p38-code" id="pending-authority-addr">—</code></div>
+          <div>Network: <strong id="pending-authority-network">—</strong></div>
+          <div>Status: <span class="p38-muted" id="pending-authority-reason">Awaiting live network check…</span></div>
+        </div>
+        <div class="wallet-actions">
+          <button type="button" class="p38-btn-primary" id="btn-retry-authority">Retry chain authority check</button>
+          <button type="button" class="p38-btn-secondary" id="btn-pending-verify-file">Verify another backup file</button>
+        </div>
+        <div class="wallet-status" id="authority-pending-status" role="alert" aria-live="assertive"></div>
       </section>
 
       <!-- 4. Active Unlocked Dedicated Signer Session & Return of Funds -->

@@ -16,6 +16,7 @@
  */
 
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -665,11 +666,14 @@ async function main(): Promise<void> {
     assert.equal(sharedIdb.stores.get('meta')!.get('activeWalletId'), wallet1Id, 'Cancelled add keeps active wallet');
 
     // Now actually add Wallet 2 via UI (`btn-add-separate-wallet` -> restore backup file -> single tx!)
+    chainAuthorityMode = 'valid';
     const txBeforeAdd2 = sharedIdb.readwriteTxCount;
     await tab1.elements.get('btn-add-separate-wallet')!.click();
+    assert.equal(tab1.elements.get('setup-new-passphrase-row')!.hidden, true, 'Encrypted-file restore hides new-password fields');
     tab1.elements.get('wallet-label-input')!.value = 'QA Buyer';
     tab1.elements.get('restore-backup-file')!.files = [{ name: 'wallet2.aos-vault.json', text: async () => backupFile2 }];
-    tab1.elements.get('wallet-passphrase')!.value = pass2;
+    await tab1.elements.get('restore-backup-file')!.dispatch('change');
+    tab1.elements.get('restore-file-passphrase')!.value = pass2;
     await tab1.elements.get('btn-confirm-restore')!.click();
     await flush(16);
     assert.equal(sharedIdb.readwriteTxCount - txBeforeAdd2, 1, 'Adding separate wallet + verification MUST be ONE single IndexedDB tx!');
@@ -679,9 +683,11 @@ async function main(): Promise<void> {
     assert.ok(wallet2Id);
 
     // Also add Wallet 3 via normal restore dialog's `#btn-restore-add-separate` button!
+    await tab1.elements.get('tab-restore-file')!.click();
     tab1.elements.get('wallet-label-input')!.value = 'Mainnet Ops';
     tab1.elements.get('restore-backup-file')!.files = [{ name: 'wallet3.aos-vault.json', text: async () => backupFile3 }];
-    tab1.elements.get('wallet-passphrase')!.value = pass3;
+    await tab1.elements.get('restore-backup-file')!.dispatch('change');
+    tab1.elements.get('restore-file-passphrase')!.value = pass3;
     await tab1.elements.get('btn-confirm-restore')!.click();
     await flush(14);
     assert.equal(tab1.elements.get('restore-replace-confirm-box')!.hidden, false, 'Restore over existing wallet shows choice box');
@@ -1147,6 +1153,228 @@ async function main(): Promise<void> {
     tabAfterEmpty.cleanup();
     tab1.cleanup();
     console.log('  [PASS] 38.0.3-7: Real UI confirmed removal, last-wallet checkbox guard & clean reload verified');
+
+    // J04. Keep these flows separate from the fixture-based tests above.
+    // Use the actual download, including its ending newline. Only reset the fake profile.
+    const failures: string[] = [];
+    const expectJ04 = (ok: boolean, message: string) => {
+      console.log('  [' + (ok ? 'PASS' : 'FAIL') + '] J04 ' + message);
+      if (!ok) failures.push(message);
+    };
+    const freshProfile = (migrate = false) => {
+      for (const store of sharedIdb.stores.values()) store.clear();
+      if (migrate) sharedIdb.stores.get('vault')!.set('primary_v1', structuredClone(legacyEnv1));
+    };
+    type RecoveryTab = Awaited<ReturnType<typeof mountTab>>;
+    const currentId = (): string => sharedIdb.stores.get('meta')!.get('activeWalletId');
+    freshProfile(true);
+    chainAuthorityMode = 'valid';
+    const source = await mountTab();
+    await source.rowButtons(currentId(), 'backup').click();
+    await flush(12);
+    const exportText = source.downloadedTexts[0];
+    assert.ok(exportText, 'Missing synthetic wallet download');
+    const backup = new File([exportText], 'prior.aos-vault.json', { type: 'application/json' });
+    const expectedDigest = createHash('sha256').update(new Uint8Array(await backup.arrayBuffer())).digest('hex');
+    const selectBackup = async (tab: RecoveryTab) => {
+      await tab.elements.get('tab-restore-file')!.click();
+      const input = tab.elements.get('restore-backup-file')!;
+      input.files = [backup];
+      await input.dispatch('change');
+      tab.elements.get('restore-file-passphrase')!.value = pass1;
+    };
+    const restoreFile = async (tab: RecoveryTab) => {
+      await selectBackup(tab);
+      await tab.elements.get('btn-confirm-restore')!.click();
+      await flush(16);
+    };
+    const verifyFile = async (tab: RecoveryTab) => {
+      await tab.rowButtons(currentId(), 'verify').click();
+      const input = tab.elements.get('one-file-verify-input')!;
+      input.files = [backup];
+      await input.dispatch('change');
+      tab.elements.get('one-file-verify-pass')!.value = pass1;
+      await tab.elements.get('btn-one-file-verify-run')!.click();
+      await flush(16);
+    };
+    await verifyFile(source);
+    assert.match(source.elements.get('returning-backup-badge')!.textContent, /exact file.*chain authority/i);
+    source.cleanup();
+    const returning = await mountTab();
+    await returning.elements.get('btn-entry-unlock-saved')!.click();
+    returning.elements.get('unlock-passphrase-input')!.value = pass1;
+    await returning.elements.get('btn-unlock-single-submit')!.click();
+    await flush(16);
+    expectJ04(returning.elements.get('section-backup')!.hidden && !returning.elements.get('section-active')!.hidden,
+      'Fully verified legacy wallet unlocks after reload without another backup');
+    returning.cleanup();
+
+    const same = await mountTab();
+    const oldId = currentId();
+    await restoreFile(same);
+    expectJ04(same.elements.get('restore-replace-confirm-box')!.hidden && currentId() === oldId &&
+      sharedIdb.stores.get('wallets')!.size === 1,
+      'Matching restore keeps one wallet without a replacement prompt');
+    same.cleanup();
+
+    freshProfile();
+    const clean = await mountTab();
+    await restoreFile(clean);
+    const expectedRecord = currentId() + ':' + expectedDigest;
+    const getRecords = () => sharedIdb.stores.get('backup_verifications')!;
+    expectJ04(getRecords().has(expectedRecord), 'Restore records the exact downloaded bytes');
+    await verifyFile(clean);
+    expectJ04(getRecords().size === 1 && getRecords().has(expectedRecord),
+      'Restore and Verify agree on one record for one file');
+    clean.cleanup();
+
+    freshProfile();
+    const choice = await mountTab();
+    await selectBackup(choice);
+    await choice.elements.get('tab-restore-words')!.click();
+    choice.elements.get('wallet-passphrase')!.value = pass1;
+    choice.elements.get('restore-input')!.value = '';
+    await choice.elements.get('btn-confirm-restore')!.click();
+    await flush(16);
+    expectJ04(!currentId() && sharedIdb.stores.get('wallets')!.size === 0,
+      'Empty recovery-words form cannot submit a previously selected file');
+    choice.cleanup();
+
+    freshProfile();
+    chainAuthorityMode = 'unavailable';
+    const offline = await mountTab();
+    await restoreFile(offline);
+    const saved = sharedIdb.stores.get('wallets')!.get(currentId());
+    expectJ04(!saved?.envelope?.publicMetadata?.backupVerified &&
+      offline.elements.get('section-active')!.hidden,
+      'Pending chain check keeps a legacy unverified backup out of the active payer view');
+    offline.cleanup();
+    // Repeat the pending-authority case via the separate post-import confirmation handler.
+    freshProfile(true);
+    const imported = await mountTab();
+    await imported.elements.get('btn-entry-unlock-saved')!.click();
+    imported.elements.get('unlock-passphrase-input')!.value = pass1;
+    await imported.elements.get('btn-unlock-single-submit')!.click();
+    await flush(16);
+    await imported.elements.get('btn-download-post-import-backup')!.click();
+    await flush(12);
+    const postImportText = imported.downloadedTexts[0];
+    assert.ok(postImportText, 'Missing synthetic post-import download');
+    const postFile = imported.elements.get('post-import-verify-file')!;
+    postFile.files = [new File([postImportText], 'post.aos-vault.json', { type: 'application/json' })];
+    await postFile.dispatch('change');
+    await imported.elements.get('btn-confirm-post-import-backup')!.click();
+    await flush(16);
+    const afterPost = sharedIdb.stores.get('wallets')!.get(currentId());
+    expectJ04(!!afterPost && !afterPost.envelope.publicMetadata.backupVerified &&
+      imported.elements.get('section-active')!.hidden &&
+      Array.from(getRecords().values()).every((r) => r.verificationStatus !== 'verified_full'),
+      'Post-import confirmation also stays inactive while chain authority is pending');
+
+    // Extended J04 checks:
+    // A. Grant binding MUST fail closed while chain authority is pending; reload preserves pending state;
+    //    rejected/404 authority retry stays inactive; valid chain authority retry transitions cleanly to active!
+    const pendingGrantReply = await imported.fakeWin.dispatchMessage({
+      channel: 'agent-os-wallet-signer/v1',
+      requestId: 'req_pending_grant_deny',
+      type: 'BIND_SESSION_GRANT',
+      payload: {
+        pairingChallenge: 'ch_mw_1',
+        policyDigest: 'pol_pending',
+        maxPerOrderMicroCcd: '5000000',
+        grantExpiresAtSec: Math.floor(Date.now() / 1000) + 600,
+      },
+    });
+    expectJ04(pendingGrantReply?.ok === false && pendingGrantReply?.payload?.code === 'AUTHORITY_PENDING',
+      'Unavailable chain authority never confers a signing grant');
+    imported.cleanup();
+
+    // Reload while still pending -> unlock -> stays in authority-pending view, NOT active!
+    const reloadPending = await mountTab();
+    await reloadPending.elements.get('btn-entry-unlock-saved')!.click();
+    reloadPending.elements.get('unlock-passphrase-input')!.value = pass1;
+    await reloadPending.elements.get('btn-unlock-single-submit')!.click();
+    await flush(16);
+    expectJ04(!reloadPending.elements.get('section-authority-pending')!.hidden &&
+      reloadPending.elements.get('section-active')!.hidden,
+      'Reloaded pending wallet stays inactive until chain authority is confirmed');
+
+    // Retry with 404/not_found -> stays inactive fail-closed!
+    chainAuthorityMode = 'not_found';
+    await reloadPending.elements.get('btn-retry-authority')!.click();
+    await flush(14);
+    expectJ04(reloadPending.elements.get('section-active')!.hidden &&
+      /ACCOUNT_NOT_FOUND_ON_NETWORK/i.test(reloadPending.elements.get('authority-pending-status')!.textContent),
+      'Rejected/404 authority retry stays inactive fail-closed');
+
+    // Retry with valid 1/1 chain authority -> transitions cleanly from pending to confirmed without creating duplicate records!
+    const verCountBeforeRetry = getRecords().size;
+    chainAuthorityMode = 'valid';
+    await reloadPending.elements.get('btn-retry-authority')!.click();
+    await flush(16);
+    expectJ04(reloadPending.elements.get('section-authority-pending')!.hidden &&
+      !reloadPending.elements.get('section-active')!.hidden &&
+      getRecords().size === verCountBeforeRetry &&
+      Array.from(getRecords().values()).some((r) => r.verificationStatus === 'verified_full'),
+      'Retry transitions pending authority to confirmed active payer with one record');
+    reloadPending.cleanup();
+
+    // B. Method switching in BOTH directions (`words -> file` as well as `file -> words`):
+    //    Enter 24-word text, switch to Encrypted backup file with no file selected -> MUST NOT submit words!
+    freshProfile();
+    const reverseChoice = await mountTab();
+    await reverseChoice.elements.get('tab-restore-words')!.click();
+    assert.equal(reverseChoice.elements.get('setup-new-passphrase-row')!.hidden, false, 'Words tab shows new-password fields');
+    reverseChoice.elements.get('restore-input')!.value = 'abandon '.repeat(23) + 'art';
+    reverseChoice.elements.get('wallet-passphrase')!.value = pass1;
+    await reverseChoice.elements.get('tab-restore-file')!.click();
+    assert.equal(reverseChoice.elements.get('setup-new-passphrase-row')!.hidden, true, 'File tab hides new-password fields');
+    assert.equal(reverseChoice.elements.get('restore-input')!.value, '', 'Switching words -> file clears inactive words input');
+    reverseChoice.elements.get('restore-file-passphrase')!.value = pass1;
+    await reverseChoice.elements.get('btn-confirm-restore')!.click();
+    await flush(14);
+    expectJ04(!currentId() && sharedIdb.stores.get('wallets')!.size === 0 &&
+      /Select your \.aos-vault\.json/i.test(reverseChoice.elements.get('restore-file-error')!.textContent),
+      'Empty encrypted-file form cannot submit previously entered recovery words');
+
+    // C. Encrypted-file restore single-passphrase UX: masked context preview, wrong-passphrase retains file,
+    //    returns focus to `#restore-file-passphrase`, announces inline alert, and succeeds on immediate retry!
+    const fileInput = reverseChoice.elements.get('restore-backup-file')!;
+    fileInput.files = [backup];
+    await fileInput.dispatch('change');
+    await flush(8);
+    expectJ04(!reverseChoice.elements.get('restore-file-context')!.hidden &&
+      reverseChoice.elements.get('restore-file-context-network')!.textContent.includes('Testnet') &&
+      reverseChoice.elements.get('restore-file-context-addr')!.textContent.includes(acct1.slice(0, 10)),
+      'Encrypted-file restore displays masked account & network context');
+    const restorePassInput = reverseChoice.elements.get('restore-file-passphrase')!;
+    restorePassInput.focused = false;
+    restorePassInput.value = 'Wrong-Passphrase-Retry!2026';
+    await reverseChoice.elements.get('btn-confirm-restore')!.click();
+    await flush(14);
+    expectJ04(fileInput.files.length === 1 &&
+      restorePassInput.focused === true &&
+      /VAULT_UNLOCK_FAILED/i.test(reverseChoice.elements.get('restore-file-error')!.textContent) &&
+      !currentId(),
+      'Wrong passphrase retains file, returns focus to passphrase input, and announces inline alert');
+    // Immediate retry with correct passphrase (without re-selecting the file!) succeeds!
+    restorePassInput.value = pass1;
+    await reverseChoice.elements.get('btn-confirm-restore')!.click();
+    await flush(16);
+    expectJ04(Boolean(currentId()) && !reverseChoice.elements.get('section-active')!.hidden,
+      'Immediate retry after wrong passphrase succeeds using retained file');
+
+    // D. Add Separate of identical matching wallet retains existing wallet ID with zero duplicates!
+    const keptWalletId = currentId();
+    await reverseChoice.elements.get('btn-add-separate-wallet')!.click();
+    await selectBackup(reverseChoice);
+    await reverseChoice.elements.get('btn-confirm-restore')!.click();
+    await flush(16);
+    expectJ04(currentId() === keptWalletId && sharedIdb.stores.get('wallets')!.size === 1,
+      'Add Separate of matching wallet retains existing wallet ID with zero duplicate');
+    reverseChoice.cleanup();
+
+    assert.equal(failures.length, 0, 'Unresolved J04 cases\n' + failures.join('\n'));
   } finally {
     (globalThis as any).BroadcastChannel = origBC;
     (URL as any).createObjectURL = origCreateObjectURL;

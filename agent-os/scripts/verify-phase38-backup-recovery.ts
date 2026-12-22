@@ -215,6 +215,20 @@ async function main(): Promise<void> {
     'Original legacy backup bytes remain completely unmodified',
   );
   console.log('  [PASS] 38.0.2-5: Distinct re-sealed file for same account bound to its own exact SHA-256; original bytes unmodified');
+
+  // 6. Encrypted-file restore single-passphrase & pending-authority DOM contract
+  const restoreFileGroupMatch = html.match(/<div[^>]*id="restore-file-group"[\s\S]*?<\/div>\s*<div[^>]*id="restore-words-group"/);
+  assert.ok(restoreFileGroupMatch, 'restore-file-group container must exist in index.html');
+  const restoreFileGroup = restoreFileGroupMatch[0];
+  const restoreFilePassInputs = restoreFileGroup.match(/type="password"/g) || [];
+  assert.equal(restoreFilePassInputs.length, 1, 'Encrypted-file restore must have exactly 1 existing-passphrase field');
+  assert.ok(restoreFileGroup.includes('id="restore-file-passphrase"'), 'Encrypted-file restore passphrase input missing');
+  assert.ok(restoreFileGroup.includes('autocomplete="current-password"'), 'Encrypted-file restore must use autocomplete="current-password"');
+  assert.ok(restoreFileGroup.includes('id="btn-toggle-restore-file-pass"'), 'Encrypted-file restore must include reveal toggle');
+  assert.ok(restoreFileGroup.includes('id="restore-file-context"'), 'Encrypted-file restore must include masked account/network context');
+  assert.ok(restoreFileGroup.includes('id="restore-file-error"') && restoreFileGroup.includes('role="alert"'), 'Encrypted-file restore must announce errors via inline role="alert"');
+  assert.ok(html.includes('id="section-authority-pending"') && html.includes('id="btn-retry-authority"'), 'Authority pending panel and retry button must exist');
+  console.log('  [PASS] 38.0.2-6: Encrypted-file restore single-passphrase, masked context, inline alert & authority retry DOM verified');
 }
 
 main().catch((err) => {

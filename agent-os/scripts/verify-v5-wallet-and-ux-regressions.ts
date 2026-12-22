@@ -144,10 +144,12 @@ class FakeIndexedDB {
   failNextPut = false;
   abortNextVaultPut = false;
   txCount = 0;
+  private lastKnownActiveId: string | null = null;
 
   getActiveWalletEnvelope(): any {
     const activeId = this.stores.get('meta')?.get('activeWalletId');
     if (!activeId) return undefined;
+    this.lastKnownActiveId = activeId;
     return this.stores.get('wallets')?.get(activeId)?.envelope;
   }
 
@@ -158,7 +160,7 @@ class FakeIndexedDB {
     const wallets = this.stores.get('wallets')!;
     let activeId = meta.get('activeWalletId');
     if (!activeId) {
-      activeId = 'wlt_fixture_primary';
+      activeId = this.lastKnownActiveId || 'wlt_fixture_primary';
       meta.set('activeWalletId', activeId);
     }
     const existing = wallets.get(activeId) || {
@@ -174,6 +176,8 @@ class FakeIndexedDB {
   }
 
   clearActiveWallet(): void {
+    const current = this.stores.get('meta')?.get('activeWalletId');
+    if (current) this.lastKnownActiveId = current;
     this.stores.get('meta')?.set('activeWalletId', null);
     this.stores.get('wallets')?.clear();
     this.stores.get('vault')?.delete('primary_v1');
@@ -358,6 +362,10 @@ async function testWalletSignerP0AndP1(tempDir: string): Promise<void> {
   const merchantAddr = ccdSdk.AccountAddress.fromBuffer(Uint8Array.from({ length: 32 }, (_, i) => (i + 123) & 0xff).buffer).address;
   const keyA = '11'.repeat(32);
   const keyB = '22'.repeat(32);
+  const vendorSdk = await import(sdkUrl);
+  const walletCore = await import(coreUrl);
+  const pubA = walletCore.bytesToHex(await vendorSdk.getEd25519PublicKeyAsync(walletCore.hexToBytes(keyA)));
+  const pubB = walletCore.bytesToHex(await vendorSdk.getEd25519PublicKeyAsync(walletCore.hexToBytes(keyB)));
   const passA = 'AccountA-StrongPassphrase!2026';
   const passB = 'AccountB-StrongPassphrase!2026';
 
@@ -545,10 +553,29 @@ async function testWalletSignerP0AndP1(tempDir: string): Promise<void> {
         };
       }
       if (url.includes('/v1/accBalance/')) {
+        const addr = decodeURIComponent(url.split('/v1/accBalance/')[1]);
+        const verifyKey = addr === acctB ? pubB : pubA;
         return {
           ok: true,
           status: 200,
-          json: async () => ({ finalizedBalance: { accountAtDisposal: '10000000' } }),
+          json: async () => ({
+            finalizedBalance: {
+              accountAtDisposal: '10000000',
+              accountThreshold: 1,
+              accountCredentials: {
+                '0': {
+                  value: {
+                    contents: {
+                      credentialPublicKeys: {
+                        threshold: 1,
+                        keys: { '0': { verifyKey } },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          }),
         };
       }
       return { ok: false, status: 404, json: async () => ({}) };
