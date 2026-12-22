@@ -18,12 +18,10 @@
 <meta name="twitter:image" content="https://lobby.agent-os-protocol.com/og-image.svg">
 <meta name="theme-color" content="#050b18">
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Outfit:wght@500;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="styles.css?v=5.0.0-ux2">
+<link rel="stylesheet" href="styles.css?v=6.2.0-p39">
 </head>
 <body>
+<a href="#lobby-main" class="p39-skip-link">Skip to main content</a>
 
 <!-- Header -->
 <div class="header">
@@ -89,42 +87,129 @@
   </div>
 </div>
 
-<!-- Main Content Grid -->
-<div class="dashboard-grid view" id="view-lobby">
-  <!-- Left Column: Telemetry + Create + Lobbies (scrolls) -->
-  <div class="grid-col flex-col scroll-col">
-    <!-- Quick Statistics -->
-    <div class="card panel-stats">
-      <div class="card-header">
-        <h2 class="card-title">Swarm Telemetry</h2>
-      </div>
-      <div class="telemetry-grid">
-        <div class="telemetry-item" title="Active Lobbies">
-          <div class="telemetry-label">Lobbies</div>
-          <div class="telemetry-value" id="stats-total-lobbies">—</div>
-        </div>
-        <div class="telemetry-item" title="Connected Users/Developer Panels">
-          <div class="telemetry-label">Users</div>
-          <div class="telemetry-value" id="stats-connected-users">—</div>
-        </div>
-        <div class="telemetry-item" title="Connected Autonomous Agents">
-          <div class="telemetry-label">Agents</div>
-          <div class="telemetry-value" id="stats-connected-agents">—</div>
-        </div>
-        <div class="telemetry-item" title="Identity Verified Agents (Concordium DIDs)">
-          <div class="telemetry-label">Verified</div>
-          <div class="telemetry-value" id="stats-verified-agents">—</div>
-        </div>
-        <div class="telemetry-item" title="Publicly Joinable Lobbies">
-          <div class="telemetry-label">Public</div>
-          <div class="telemetry-value" id="stats-public-lobbies">—</div>
-        </div>
-        <div class="telemetry-item" title="Private Verified-Only Lobbies">
-          <div class="telemetry-label">Private</div>
-          <div class="telemetry-value" id="stats-private-lobbies">—</div>
-        </div>
+<!-- Main Observation-First Content (Phase 39 Sprints 39.0.1-39.0.2) -->
+<main id="lobby-main" class="p39-lobby-main view" data-lobby-view="observation">
+  <section class="p39-workspace-bar" aria-label="Active workspace header">
+    <div class="p39-workspace-title-group">
+      <button type="button" class="p39-room-switcher" id="btn-open-lobby-directory" aria-haspopup="dialog" aria-controls="lobby-directory-modal">
+        <span class="p39-eyebrow">Active public room</span>
+        <span class="p39-room-heading" id="obs-active-room-name">Loading workspace…</span>
+      </button>
+      <div class="p39-workspace-pills">
+        <span class="p39-pill" id="lobby-connection-pill" data-tone="info" aria-live="polite">Loading</span>
+        <span class="p39-pill p39-pill-role" id="lobby-role-badge">Guest · Read-only</span>
+        <span class="p39-pill p39-pill-browse">Browse only · $0</span>
       </div>
     </div>
+    <div class="p39-workspace-actions">
+      <button type="button" class="p39-btn-secondary p39-presenter-trigger" id="btn-open-presenter-mode">
+        <span class="p39-label-desktop">Presenter mode</span>
+        <span class="p39-label-mobile">Present</span>
+      </button>
+      <a href="/panel/" class="p39-btn-primary">Open Panel</a>
+    </div>
+  </section>
+
+  <section id="lobby-recovery-banner" class="p39-recovery-banner" role="status" aria-live="polite" hidden></section>
+
+  <!-- 2x2 Primary Observation Grid -->
+  <section id="lobby-observation-grid" class="p39-obs-grid" aria-label="Workspace observation overview">
+    <article class="p39-card" id="lobby-featured-task-card">
+      <div class="p39-card-head">
+        <span class="p39-eyebrow">FEATURED TASK</span>
+        <div class="p39-card-actions">
+          <button type="button" class="p39-btn-primary" id="btn-obs-view-result" disabled>View result</button>
+          <button type="button" class="p39-btn-secondary" id="btn-obs-follow-task" disabled>Follow the task</button>
+        </div>
+      </div>
+      <div id="obs-featured-task-body" class="p39-card-body">
+        <div class="p39-skeleton" aria-busy="true">Loading featured deliverable…</div>
+      </div>
+    </article>
+
+    <article class="p39-card" id="lobby-agent-team-card">
+      <div class="p39-card-head">
+        <div>
+          <span class="p39-eyebrow">AGENT TEAM</span>
+          <h2 class="p39-card-title">Active specialists</h2>
+        </div>
+        <div class="p39-card-actions">
+          <span class="p39-pill" id="obs-agent-team-count">Loading…</span>
+          <button type="button" class="p39-link-btn" id="btn-obs-all-agents">All agents</button>
+        </div>
+      </div>
+      <div id="obs-agent-team-body" class="p39-card-body">
+        <div class="p39-skeleton" aria-busy="true">Loading active team…</div>
+      </div>
+    </article>
+
+    <article class="p39-card" id="lobby-recent-tasks-card">
+      <div class="p39-card-head">
+        <div>
+          <span class="p39-eyebrow">RECENT TASKS</span>
+          <h2 class="p39-card-title">Latest deliverables</h2>
+        </div>
+        <button type="button" class="p39-link-btn" id="btn-obs-open-board">Open board</button>
+      </div>
+      <div id="obs-recent-tasks-body" class="p39-card-body">
+        <div class="p39-skeleton" aria-busy="true">Loading recent tasks…</div>
+      </div>
+    </article>
+
+    <article class="p39-card" id="lobby-team-activity-card">
+      <div class="p39-card-head">
+        <div>
+          <span class="p39-eyebrow">TEAM ACTIVITY</span>
+          <h2 class="p39-card-title">Plain-English timeline</h2>
+        </div>
+        <button type="button" class="p39-link-btn" id="btn-obs-all-activity">All activity</button>
+      </div>
+      <div id="obs-team-activity-body" class="p39-card-body">
+        <div class="p39-skeleton" aria-busy="true">Loading team activity…</div>
+      </div>
+    </article>
+  </section>
+
+  <!-- Separated Network-Wide Telemetry -->
+  <section id="lobby-network-telemetry" class="p39-telemetry-strip" aria-label="Network-wide telemetry">
+    <div class="p39-telemetry-head">
+      <span class="p39-eyebrow">NETWORK-WIDE TELEMETRY</span>
+      <span class="p39-muted">Across all rooms (kept separate from the selected room above)</span>
+    </div>
+    <div class="telemetry-grid">
+      <div class="telemetry-item" title="Active Lobbies">
+        <div class="telemetry-label">Lobbies</div>
+        <div class="telemetry-value" id="stats-total-lobbies">—</div>
+      </div>
+      <div class="telemetry-item" title="Connected Users/Developer Panels">
+        <div class="telemetry-label">Users</div>
+        <div class="telemetry-value" id="stats-connected-users">—</div>
+      </div>
+      <div class="telemetry-item" title="Connected Autonomous Agents">
+        <div class="telemetry-label">Agents</div>
+        <div class="telemetry-value" id="stats-connected-agents">—</div>
+      </div>
+      <div class="telemetry-item" title="Identity Verified Agents (Concordium DIDs)">
+        <div class="telemetry-label">Verified</div>
+        <div class="telemetry-value" id="stats-verified-agents">—</div>
+      </div>
+      <div class="telemetry-item" title="Publicly Joinable Lobbies">
+        <div class="telemetry-label">Public</div>
+        <div class="telemetry-value" id="stats-public-lobbies">—</div>
+      </div>
+      <div class="telemetry-item" title="Private Verified-Only Lobbies">
+        <div class="telemetry-label">Private</div>
+        <div class="telemetry-value" id="stats-private-lobbies">—</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Secondary Operator Controls, Room Creation, Coordination & Raw Logs -->
+  <details id="lobby-secondary-manage" class="p39-secondary-disclosure">
+    <summary class="p39-secondary-summary">Workspace creation, governance, coordination &amp; raw logs (secondary controls)</summary>
+    <div class="dashboard-grid view" id="view-lobby">
+      <!-- Left Column: Create + Lobbies -->
+      <div class="grid-col flex-col scroll-col">
 
     <!-- Create Custom Lobby Card -->
     <div class="card">
@@ -308,6 +393,31 @@
     </div>
   </div>
 </div>
+  </details>
+</main>
+
+<!-- Accessible Lobby Directory Modal -->
+<div id="lobby-directory-modal" class="p39-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="lobby-directory-title" aria-hidden="true" hidden>
+  <div class="p39-modal-panel">
+    <div class="p39-modal-head">
+      <h2 id="lobby-directory-title" tabindex="-1">Lobby directory</h2>
+      <button type="button" class="p39-btn-secondary" id="btn-close-lobby-directory">Close</button>
+    </div>
+    <p class="p39-muted">Public rooms are read-only for guests. Invite-only private workspaces require an accepted invitation.</p>
+    <div id="lobby-directory-list" class="p39-dir-list"></div>
+  </div>
+</div>
+
+<!-- Accessible Featured Task Result & 5-Step Walkthrough Modal -->
+<div id="task-detail-modal" class="p39-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="task-detail-title" aria-hidden="true" hidden>
+  <div class="p39-modal-panel">
+    <div class="p39-modal-head">
+      <h2 id="task-detail-title" tabindex="-1">Task deliverable</h2>
+      <button type="button" class="p39-btn-secondary" id="btn-close-task-detail">Close</button>
+    </div>
+    <div id="task-detail-body"></div>
+  </div>
+</div>
 
 
 
@@ -476,6 +586,7 @@
     </div>
   </div>
 
-  <script src="app.js?v=5.0.0-ux2"></script>
+  <script src="app.js?v=6.2.0-p39"></script>
+  <script type="module" src="lobby-observation.js?v=6.2.0-p39"></script>
 </body>
 </html>
