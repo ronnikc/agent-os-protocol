@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 R Digital
 
-import { createSharedOrderRecoveryClient, renderSharedOrdersPanel, verifiedBytes } from './orders-client.js';
+import { createSharedOrderRecoveryClient, renderSharedOrdersPanel, verifiedBytes } from './orders-client.js?review=38';
 import { readGlobalWalletSession, readSellerSessionToken, ensureSellerAuthToken } from './wallet-session.js?v=6.0.0-wc3';
 
 const lobby = 'https://lobby.agent-os-protocol.com';
@@ -68,6 +68,7 @@ export function mountBrowserOrders(mount) {
   const panel = document.createElement('div');
   mount.replaceChildren(refresh, notice, panel);
   let epoch = 0;
+  let retryAuth = false;
   async function load(interactive = false) {
     const ticket = ++epoch;
     panel.replaceChildren();
@@ -91,16 +92,18 @@ export function mountBrowserOrders(mount) {
     if (account && (interactive || token)) {
       notice.textContent = 'Loading orders…';
       try {
-        if (!token) token = await ensureSellerAuthToken({
-          lobbyOrigin: lobby, account, purposeLabel: 'View buyer orders',
+        if (!token || (interactive && retryAuth)) token = await ensureSellerAuthToken({
+          lobbyOrigin: lobby, account, forceRefresh: retryAuth, purposeLabel: 'View buyer orders',
         });
         requireSession();
         const data = await client.listOrders();
         requireSession();
+        retryAuth = false;
         rows.push(...data.orders);
         notice.textContent = 'Spend Control and orders placed in this browser. Recovery costs 0 CCD.';
       } catch {
         if (!active()) return;
+        retryAuth = true;
         notice.textContent = 'Could not load buyer history. Reconnect your wallet. Do not pay again.';
         if (!rows.length) return;
       }
@@ -174,6 +177,12 @@ export function mountBrowserOrders(mount) {
   window.addEventListener('agent-orders-changed', () => reload());
   window.addEventListener('storage', e => {
     if (!e.key || e.key.startsWith(prefix) || e.key === 'agent_os_global_wallet_session_v1') void reload();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      ++epoch;
+      panel.replaceChildren();
+    } else void reload();
   });
   window.addEventListener('pageshow', event => { if (event.persisted) void reload(); });
   void reload();

@@ -148,6 +148,9 @@ body {
 }
 
 .dw-btn {
+  min-height: 44px;
+  min-width: 44px;
+  overflow-wrap: anywhere;
   appearance: none;
   border: 1px solid var(--border);
   background: var(--surface);

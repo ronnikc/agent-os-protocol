@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 R Digital
 
-import { buildCheckoutReviewModel } from './phase38-storefront.js';
+import { buildCheckoutReviewModel } from './phase38-storefront.js?review=38';
 
 function ccd(value) {
   const units = String(value).padStart(7, '0');

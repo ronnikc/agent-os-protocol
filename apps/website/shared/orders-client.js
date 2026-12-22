@@ -313,7 +313,7 @@ export function renderSharedOrdersPanel(mountEl, { orders = [], total, onCheckSt
     summary.textContent =
       o.labScreen === 'done' && Number.isInteger(o.transferCount) && Number.isInteger(o.providerRunCount)
         ? `${o.transferCount} transfer · ${o.providerRunCount} provider run · ${o.recoveryChargeDisplay} recovery charge`
-        : `Payment: ${o.paymentStatus} · Delivery: ${o.deliveryStatus} · Recovery: ${o.recoveryStatus}`;
+        : `Payment · ${o.paymentStatus.replaceAll('_', ' ')}   |   Delivery · ${o.deliveryStatus.replaceAll('_', ' ')}   |   Recovery · ${o.recoveryStatus.replaceAll('_', ' ')}`;
     box.appendChild(summary);
 
     const actions = document.createElement('div');

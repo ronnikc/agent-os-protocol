@@ -30,6 +30,7 @@ import {
 } from './external-x402-adapter.js';
 import {
   computeDeterministicOrderRef,
+  validateDualSignersBeforeDispatch,
   PreDispatchOrderJournal,
   type OrthogonalRecoveryStatus,
 } from './order-recovery-guard.js';
@@ -197,7 +198,7 @@ export class FizzlPayAdapter {
     payEndpoint?: string;
     allowlist?: readonly ExternalX402AllowlistEntry[];
   }) {
-    this.journal = opts.journal ?? new PreDispatchOrderJournal();
+    this.journal = opts.journal ?? PreDispatchOrderJournal.fizzlPay();
     this.fetchImpl = opts.fetchImpl;
     this.payEndpoint = opts.payEndpoint ?? FIZZL_PAY_ENDPOINT;
     this.allowlist = opts.allowlist ?? FIZZL_PAY_ALLOWLIST;
@@ -306,6 +307,7 @@ export class FizzlPayAdapter {
       expiresAt: string;
       buyerDebitMicro: string;
     }>;
+    signerReadiness?: { buyerUnlocked: boolean; sponsorUnlocked: boolean; sponsorAddress: string };
     signLeg1: (operationDigest: string) => Promise<{ txHash: string; signatureHex: string }>;
     nowMs?: number;
   }): Promise<DualLegOrderReceipt> {
@@ -336,7 +338,18 @@ export class FizzlPayAdapter {
       network: invokeTerms.caip2Network,
     });
 
+    const ready = validateDualSignersBeforeDispatch({
+      buyerAddress: params.payerAddress, buyerUnlocked: params.signerReadiness?.buyerUnlocked === true,
+      sponsorRequired: true, sponsorAddress: invokeTerms.sponsor,
+      sponsorUnlocked: params.signerReadiness?.sponsorUnlocked === true && params.signerReadiness.sponsorAddress === invokeTerms.sponsor,
+    });
+    if (!ready.ok) throw new Error(ready.code);
+    if (this.journal.get(orderRef)) throw new Error('DUPLICATE_DISPATCH_BLOCKED: Reconcile the original order.');
     const signed = await params.signLeg1(params.quote.operationDigest);
+    assertQuoteTermsUnchanged(params.quote, invokeTerms, params.nowMs ?? Date.now());
+    if (!/^[a-f0-9]{64}$/i.test(signed.txHash) || !/^[a-f0-9]{128}$/i.test(signed.signatureHex)) {
+      throw new Error('FIZZL_INVALID_SIGNER_RESULT');
+    }
 
     // Pre-dispatch journal prevents duplicate Leg 1 broadcast if user/agent retries.
     this.journal.recordBeforeBroadcast({
@@ -362,7 +375,7 @@ export class FizzlPayAdapter {
           operationDigest: params.quote.operationDigest,
           targetUrl: invokeTerms.targetUrl,
           method: invokeTerms.method,
-          payload: params.requestBody ?? {},
+          payload: JSON.parse(bodyText),
           leg1Proof: {
             network: invokeTerms.caip2Network,
             payer: params.payerAddress,
@@ -380,13 +393,17 @@ export class FizzlPayAdapter {
 
       if (response.status === 202) {
         const body = (await response.json()) as Record<string, unknown>;
+        if (body.status !== 'pending_base_usdc' || body.leg1TxHash !== signed.txHash) {
+          throw new Error('FIZZL_UNCONFIRMED_LEG1');
+        }
+        this.journal.markFinalizedAwaitingDelivery(orderRef, { delayedHold: true });
         return {
           orderRef,
           providerId: 'fizzl-pay',
           operationDigest: params.quote.operationDigest,
           targetUrl: invokeTerms.targetUrl,
           method: invokeTerms.method,
-          inputSummary: params.requestBody ?? {},
+          inputSummary: JSON.parse(bodyText),
           callPriceMicroCcd: invokeTerms.buyerDebitMicro,
           leg1: {
             rail: invokeTerms.caip2Network,
@@ -415,13 +432,19 @@ export class FizzlPayAdapter {
       }
 
       const body = (await response.json()) as Record<string, unknown>;
+      if (body.ok !== true || body.leg1TxHash !== signed.txHash ||
+          typeof body.leg2TxHash !== 'string' || !/^0x[a-f0-9]{64}$/i.test(body.leg2TxHash) ||
+          body.result == null || (body.orderRef != null && body.orderRef !== orderRef)) {
+        throw new Error('FIZZL_RECEIPT_UNCONFIRMED');
+      }
+      this.journal.markDelivered(orderRef, undefined, body.leg2TxHash);
       return {
         orderRef,
         providerId: 'fizzl-pay',
         operationDigest: params.quote.operationDigest,
         targetUrl: invokeTerms.targetUrl,
         method: invokeTerms.method,
-        inputSummary: params.requestBody ?? {},
+        inputSummary: JSON.parse(bodyText),
         callPriceMicroCcd: invokeTerms.buyerDebitMicro,
         leg1: {
           rail: invokeTerms.caip2Network,
@@ -475,7 +498,7 @@ export class FizzlPayAdapter {
         deliveryStatus: 'delayed_hold',
         recoveryStatus: 'hold_do_not_resend',
         duplicateBroadcastBlocked: true,
-        holdReason: `LEG1_RESPONSE_LOST_HOLD: ${msg}. Original txHash preserved in journal; do not auto-resend.`,
+        holdReason: `LEG1_RESPONSE_LOST_HOLD: Payment status unconfirmed. Original txHash preserved in journal; do not auto-resend.`,
       };
     }
   }

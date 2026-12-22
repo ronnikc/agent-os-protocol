@@ -6,8 +6,8 @@
  * Zero CDN dependencies, zero secret storage, works independently without Lobby or Panel redirects.
  */
 
-import { bindCheckoutDraft, CREATOR_HANDOFF, validateCreatorServiceDraft } from '/shared/phase38-storefront.js';
-import { buildExplorerTxUrl, executeLivePaidX402Service } from '/shared/x402-wallet-pay.js?v=6.0.0-wc3';
+import { bindCheckoutDraft, CREATOR_HANDOFF, validateCreatorServiceDraft } from '/shared/phase38-storefront.js?review=38';
+import { buildExplorerTxUrl, executeLivePaidX402Service } from '/shared/x402-wallet-pay.js?v=6.0.0-wc3&review=38';
 import { hasConcordiumSigner, resolveConcordiumProvider } from '/shared/concordium-mobile-wc.js?v=6.0.0-wc3';
 import { createAdminSecurityInboxController } from '/shared/admin-security-inbox.js?v=5.0.0-alerts1';
 import {
@@ -714,7 +714,7 @@ function updateDrawerPayButtonLabel() {
     btn.hidden = true;
     return;
   }
-  const idx = Number($('drawer-rail-select')?.value);
+  const idx = Number($('drawer-rail-select')?.value || NaN);
   const rail = Number.isInteger(idx) ? svc.paymentRails[idx] : undefined;
   if (!rail) {
     btn.hidden = true;
@@ -788,7 +788,7 @@ async function runDrawerLivePaid() {
     if (statusEl) statusEl.textContent = 'This service is in Draft / Preview Only mode (no live AI provider key bound).';
     return;
   }
-  const idx = Number($('drawer-rail-select')?.value);
+  const idx = Number($('drawer-rail-select')?.value || NaN);
   const rail = Number.isInteger(idx) ? (svc.paymentRails || [])[idx] : undefined;
   if (!rail) {
     if (statusEl) statusEl.textContent = 'Select a valid payment rail before paying.';
@@ -854,6 +854,9 @@ async function runDrawerLivePaid() {
         const artRes = await fetch(data.output.artifactUrl, {
           headers: { Authorization: `Bearer ${privateTokenOut}` },
         });
+        if (artRes.status === 202) {
+          throw new Error('Payment confirmed. Delivery delayed. Use Your orders to recover the result. Do not pay again.');
+        }
         if (!artRes.ok) {
           throw new Error(`Private artifact fetch failed (HTTP ${artRes.status})`);
         }
@@ -1997,10 +2000,10 @@ async function publishSellerService() {
   const addRail = (onId, chain, amountId, assetId, payToId) => {
     if (!$(onId)?.checked) return;
     const payTo = $(payToId)?.value?.trim() || '';
-    const amountDisplay = $(amountId)?.value?.trim() || '0.05';
+    const amountDisplay = $(amountId)?.value?.trim() || '';
     const asset = ($(assetId)?.value || 'USDC').toUpperCase();
     if (!payTo) return;
-    const num = Number(amountDisplay) || 0.05;
+    const num = Number(amountDisplay);
     const liveUnit = Number(state.spotPrices?.pricesUsd?.[asset]);
     const usdEst = Number.isFinite(liveUnit) && liveUnit > 0
       ? Number((num * liveUnit).toFixed(num * liveUnit < 0.1 ? 6 : 4))
@@ -2014,6 +2017,10 @@ async function publishSellerService() {
   addRail('rail-base-on', 'eip155:8453', 'rail-base-amount', 'rail-base-asset', 'rail-base-payto');
   addRail('rail-sol-on', 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp', 'rail-sol-amount', 'rail-sol-asset', 'rail-sol-payto');
 
+  if (rails.some(r => !/^\d+(?:\.\d+)?$/.test(r.amountDisplay) || !Number.isFinite(Number(r.amountDisplay)) || Number(r.amountDisplay) <= 0)) {
+    if (statusEl) statusEl.textContent = 'Enter a positive price for each receiving address. No listing was published.';
+    return;
+  }
   const rawMcpUrls = ($('seller-mcp-urls')?.value || '')
     .split(',')
     .map((u) => u.trim())
@@ -2200,7 +2207,12 @@ function initServicesPage() {
     }
     $('btn-seller-connect-ccd')?.focus();
   });
-  $('btn-publish-service')?.addEventListener('click', () => { void publishSellerService(); });
+  $('btn-publish-service')?.addEventListener('click', async event => {
+    const button = event.currentTarget;
+    if (button.disabled) return;
+    button.disabled = true;
+    try { await publishSellerService(); } finally { button.disabled = false; }
+  });
   $('btn-jump-seller-studio')?.addEventListener('click', () => switchTab('seller'));
   $('btn-refresh-my-services')?.addEventListener('click', () => { void renderMyPublishedServices(true); });
   $('seller-publisher-did')?.addEventListener('change', () => {
@@ -2238,8 +2250,9 @@ function initServicesPage() {
         applySellerTemplate('custom-agent-service');
         $('seller-title').value = draft.title;
         $('seller-agent-did').value = draft.agentId;
-        $('seller-description').value = draft.deliverable;
-        $('seller-instruction-prompt').value = 'Buyer inputs: ' + draft.inputs + '\nDeliver: ' + draft.deliverable;
+        $('seller-description').value = [draft.deliverable, draft.terms,
+          draft.permissions && 'Allowed actions: ' + draft.permissions].filter(Boolean).join(' · ');
+        $('seller-instruction-prompt').value = 'Buyer inputs: ' + draft.inputs + '\nDeliver: ' + $('seller-description').value;
         const amount = draft.priceDisplay.match(/^(\d+(?:\.\d{1,6})?)\s*CCD$/i);
         $('rail-ccd-amount').value = amount?.[1] || '';
         $('seller-publish-status').textContent = 'Draft only. Verify agent control, select your model and confirm all prices before publishing.';

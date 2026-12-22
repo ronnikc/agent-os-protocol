@@ -6,10 +6,10 @@ import {
   generatePersonalAgentRunnerSource,
   sanitizeAgentSlug,
 } from './runner-template.js?v=5.0.0-rc1';
-import { bindCheckoutDraft } from '/shared/phase38-storefront.js';
-import { createSharedOrderRecoveryClient } from '/shared/orders-client.js';
+import { bindCheckoutDraft } from '/shared/phase38-storefront.js?review=38';
+import { createSharedOrderRecoveryClient } from '/shared/orders-client.js?review=38';
 import { bindConcordiumSession } from '/shared/concordium-mobile-wc.js?v=6.0.0-wc3';
-import { executeLivePaidX402Service, sendConcordiumDepositWithMemo } from '/shared/x402-wallet-pay.js?v=6.0.0-wc3';
+import { executeLivePaidX402Service, sendConcordiumDepositWithMemo } from '/shared/x402-wallet-pay.js?v=6.0.0-wc3&review=38';
 import {
   bindGlobalDevicePasskey,
   clearSellerSessionToken,
@@ -1835,7 +1835,7 @@ function showOrderDeliveredOutput({ svc, data, explorerUrl, dryRun, rail, txHash
     bindArtifactVisualAndDownload('');
     fetch(artifactUrl, { headers: { Authorization: `Bearer ${privateAccessToken}` } })
       .then(async (artRes) => {
-        if (!artRes.ok) throw new Error(`HTTP ${artRes.status}`);
+        if (artRes.status !== 200) throw new Error(`HTTP ${artRes.status}`);
         const blob = await artRes.blob();
         const blobUrl = URL.createObjectURL(blob);
         window.__aosLastPrivateBlobUrl = blobUrl;
@@ -5117,7 +5117,7 @@ function initLauncher() {
                 fb,
                 true,
               );
-              if (!artRes.ok) throw new Error(`HTTP ${artRes.status}`);
+              if (artRes.status !== 200) throw new Error(`HTTP ${artRes.status}`);
               const blob = await artRes.blob();
               const objUrl = URL.createObjectURL(blob);
               hostedBlobUrls.push(objUrl);

@@ -14,7 +14,7 @@
   <meta property="og:image" content="https://agent-os-protocol.com/images/og-card.jpg">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="stylesheet" href="/styles.css?v=4.7.0-v4">
-  <link rel="stylesheet" href="/shared/phase38-design-system.css">
+  <link rel="stylesheet" href="/shared/phase38-design-system.css?review=38">
   <style>
     [hidden] { display: none !important; }
     .launch-main { max-width: 1080px; margin: 0 auto; padding: 106px 24px 80px; box-sizing: border-box; }
@@ -191,24 +191,7 @@
   </header>
 
   <main id="main-content" class="launch-main">
-    <section class="launch-hero">
-      <span class="launch-eyebrow">Personal AI Shopping &amp; Research Agent · Zero Terminal · Zero Key Custody</span>
-      <h1>Launch Your Verified Shopping Agent in 60 Seconds</h1>
-      <p>
-        No coding, no terminal, and no developer API key required. Connect your Concordium ID &amp; crypto wallets,
-        set clear spending limits, browse <strong>1,800+ live x402 services</strong>, and shop directly right here in your browser
-        — or connect your agent in 1 click to <strong>Claude Desktop</strong> or <strong>ChatGPT Apps</strong>.
-      </p>
-      <div class="launch-badges">
-        <span class="launch-badge" id="p38-browse-only-badge">Browse only · $0 automatic spend</span>
-        <span class="launch-badge">Shop Live in Browser</span>
-        <span class="launch-badge">1-Click Claude &amp; ChatGPT Apps</span>
-        <span class="launch-badge">1,800+ Live x402 Services</span>
-        <span class="launch-badge">Concordium ID + Multi-Chain Wallets</span>
-        <span class="launch-badge">Hard Spend Caps &amp; Instant Freeze</span>
-      </div>
-    </section>
-
+    <section class="launch-hero"><h1>Launch your agent</h1></section>
     <!-- Phase 38 Sprint 38.0.4: Task-First 4-Tile Hub, Resume Banner & Guided 3-Step Pairing -->
     <section class="p38-panel" id="p38-launch-hub" aria-labelledby="p38-launch-hub-heading" style="margin-bottom:18px;">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
@@ -235,6 +218,26 @@
       </details>
       <span id="buyer-orders"></span><div id="p38-orders-mount" style="margin-top:14px;" aria-label="Your Orders"></div>
     </section>
+    <details class="p38-details">
+      <summary>How Launch works</summary>
+      <span class="launch-eyebrow">Personal AI Shopping &amp; Research Agent · Zero Terminal · Zero Key Custody</span>
+      <strong>Launch Your Verified Shopping Agent in 60 Seconds</strong>
+      <p>
+        No coding, no terminal, and no developer API key required. Connect your Concordium ID &amp; crypto wallets,
+        set clear spending limits, browse <strong>1,800+ live x402 services</strong>, and shop directly right here in your browser
+        — or connect your agent in 1 click to <strong>Claude Desktop</strong> or <strong>ChatGPT Apps</strong>.
+      </p>
+      <div class="launch-badges">
+        <span class="launch-badge" id="p38-browse-only-badge">Browse only · $0 automatic spend</span>
+        <span class="launch-badge">Shop Live in Browser</span>
+        <span class="launch-badge">1-Click Claude &amp; ChatGPT Apps</span>
+        <span class="launch-badge">1,800+ Live x402 Services</span>
+        <span class="launch-badge">Concordium ID + Multi-Chain Wallets</span>
+        <span class="launch-badge">Hard Spend Caps &amp; Instant Freeze</span>
+      </div>
+    </details>
+
+
 
     <!-- Sticky 4-Step Progress Bar -->
     <nav class="launch-stepper" aria-label="Setup Progress">
@@ -1238,7 +1241,7 @@
     </div>
   </main>
 
-  <script type="module" src="/launch/app.js?v=6.0.0-wc3"></script>
-  <script type="module" src="/shared/phase38-storefront-mount.js"></script>
+  <script type="module" src="/launch/app.js?v=6.0.0-wc3&review=38"></script>
+  <script type="module" src="/shared/phase38-storefront-mount.js?review=38"></script>
 </body>
 </html>

@@ -139,6 +139,8 @@ export function runDisconnectedCreatorDryRun(draft) {
       title: String(draft.title).trim(),
       inputs: String(draft.inputs).trim(),
       deliverable: String(draft.deliverable).trim(),
+      permissions: String(draft.permissions || '').trim().slice(0, 160),
+      terms: String(draft.terms || '').trim().slice(0, 160),
       priceDisplay: String(draft.priceDisplay || '0 CCD').trim(),
       sampleOutput: `Dry-run preview OK for "${String(draft.title).trim()}" — no live provider called and $0 spent.`,
     },
@@ -195,7 +197,7 @@ export function buildCheckoutReviewModel(quote, nowMs = Date.now()) {
   const payer = String(quote?.payer || '').trim();
   const recipient = String(quote?.recipient || quote?.payTo || '').trim();
   const servicePrice = String(quote?.servicePrice || quote?.amountDisplay || '').trim();
-  const networkFeeCap = String(quote?.networkFeeCap || quote?.feeCapDisplay || '0 CCD').trim();
+  const networkFeeCap = String(quote?.networkFeeCap || quote?.feeCapDisplay || '').trim();
   const sponsor = String(quote?.sponsor || 'None (direct buyer transfer)').trim();
   const quoteExpiresAt = String(quote?.quoteExpiresAt || quote?.expiresAt || '').trim();
   const maxTotalExpenditure = String(quote?.maxTotalExpenditure || '').trim();
@@ -210,6 +212,7 @@ export function buildCheckoutReviewModel(quote, nowMs = Date.now()) {
     throw new Error('QUOTE_EXPIRED: This quote has expired. Refresh the quote before confirming payment.');
   }
 
+  if (!networkFeeCap) throw new Error('CHECKOUT_QUOTE_INCOMPLETE: Missing fee information.');
   return {
     payer,
     recipient,
@@ -219,7 +222,7 @@ export function buildCheckoutReviewModel(quote, nowMs = Date.now()) {
     quoteExpiresAt,
     maxTotalExpenditure,
     secondsRemaining: Math.max(0, Math.floor((expMs - nowMs) / 1000)),
-    immutableQuoteKey: `${payer}|${recipient}|${servicePrice}|${networkFeeCap}|${maxTotalExpenditure}|${quoteExpiresAt}`,
+    immutableQuoteKey: JSON.stringify([payer, recipient, servicePrice, networkFeeCap, maxTotalExpenditure, sponsor, quote.network, quoteExpiresAt]),
   };
 }
 

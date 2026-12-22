@@ -15,7 +15,7 @@ import {
   readLaunchResumeProgress,
   runDisconnectedCreatorDryRun,
   saveLaunchResumeProgress,
-} from './phase38-storefront.js';
+} from './phase38-storefront.js?review=38';
 import { mountBrowserOrders } from './browser-orders.js';
 
 function $(id) {
@@ -32,8 +32,7 @@ export function initPhase38StorefrontUi() {
     const banner = $('p38-launch-resume-banner');
     const textEl = $('p38-launch-resume-text');
     if (resume && banner && textEl) {
-      const who = resume.agentName ? ` for "${resume.agentName}"` : '';
-      textEl.textContent = `Continue ${resume.selectedTask || 'guided pairing'}${who} (Browse-Only $0 default active).`;
+      textEl.textContent = 'Review your saved setup.';
       banner.hidden = false;
       const tile = Array.from(launchHub.querySelectorAll('[data-p38-tile]'))
         .find(el => el.dataset.p38Tile === resume.selectedTask);
@@ -104,11 +103,14 @@ export function initPhase38StorefrontUi() {
 
     dryRunBtn?.addEventListener('click', () => {
       try {
+        invalidate();
         const res = runDisconnectedCreatorDryRun({
           agentId: $('p38-creator-agent-id')?.value || '',
           title: $('p38-creator-title')?.value || '',
           inputs: $('p38-creator-inputs')?.value || '',
           deliverable: $('p38-creator-deliverable')?.value || '',
+          permissions: $('p38-creator-permissions')?.value || '',
+          terms: $('p38-creator-terms')?.value || '',
           priceDisplay: $('p38-creator-price')?.value || '',
         });
         if (handoff) {
