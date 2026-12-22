@@ -6,8 +6,8 @@ import {
   generatePersonalAgentRunnerSource,
   sanitizeAgentSlug,
 } from './runner-template.js?v=5.0.0-rc1';
-import { bindConcordiumSession } from '/shared/concordium-mobile-wc.js?v=6.0.0-wc2';
-import { executeLivePaidX402Service, sendConcordiumDepositWithMemo } from '/shared/x402-wallet-pay.js?v=6.0.0-wc2';
+import { bindConcordiumSession } from '/shared/concordium-mobile-wc.js?v=6.0.0-wc3';
+import { executeLivePaidX402Service, sendConcordiumDepositWithMemo } from '/shared/x402-wallet-pay.js?v=6.0.0-wc3';
 import {
   bindGlobalDevicePasskey,
   clearSellerSessionToken,
@@ -20,7 +20,7 @@ import {
   saveGlobalWalletSession,
   silentReconnectWallets,
   unlockGlobalDevicePasskey,
-} from '/shared/wallet-session.js?v=6.0.0-wc2';
+} from '/shared/wallet-session.js?v=6.0.0-wc3';
 
 const $ = (id) => document.getElementById(id);
 
