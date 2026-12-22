@@ -9,6 +9,28 @@ All notable changes to **Agent OS Protocol** are documented here. The format fol
 
 ## [Unreleased]
 
+## [6.2.0] — 2026-12-23
+
+Minor Release (Phase 39 / Sprints `39.0.0`–`39.0.6` + independent review `#769`): **Trustworthy Hosted Swarm Lobby, Observation-First Public Lobby, Authoritative Six-Role Hosted Panel RBAC, Chrome-Free 5-Chapter Presenter Mode, and Independent Live Post-Deploy Verification** (`#754`, `#756`, `#766`–`#769`).
+
+### Added
+- **Trustworthy Startup & Observation-First Public Lobby (`39.0.0`–`39.0.2`, `#766`, `#769`):**
+  - Records the measured hosted baseline (`docs/phase-39/baseline-report.md`) and ships a decoupled Lobby state machine (`apps/lobby-web/lobby-state.js`) with `AbortController` + monotonic `roomRequestSeq`, `<= 10s` stall watchdog, zero-for-unknown guard, all 7 recovery states, secret-redacted error parser, `R-23` envelope unwrapping, and per-room draft preservation across switches.
+  - Redesigns the zero-CDN Public Lobby (`apps/lobby-web/{index.html,styles.css,app.js,lobby-observation.js}`) into a 2×2 observation-first grid with separated network-wide telemetry, AccessibleModal Lobby Directory and Featured Task inspection modals, and human-readable activity formatting.
+- **Authoritative Six-Role Server RBAC & Role-Aware Hosted Panel Shell (`39.0.3`–`39.0.4`, `#767`, `#769`):**
+  - Adds `GET /api/v1/agent-lobby/session/capabilities` and fail-closed server-side `401`/`403` RBAC (`visitor`/`guest`/`invited`/`member`/`owner`/`admin`) across `/messages`, `/tasks`, `/approvals/:id/decide`, `/stop-all`, `/invites`, `PUT /integrations`, private room reads, and CR/LF-safe `308` `/panel` redirects in `packages/lobby-server/src/server.ts`.
+  - Ships the strict-CSP (`script-src 'self'`) role-aware Hosted Panel shell (`agent-os-panel/hosted-role-shell.js`, `main.js`, `styles.css`) presenting role-tailored destinations (Guest 4 tabs with zero red wallet warnings & Browse-Only `$0`, Member 5 tabs, designated approver 6 tabs, Owner 8 tabs), safe same-origin deep links, `<details>` technical raw-JSON disclosure, hosted vs local capability labels, and preserved `/panel/?legacy=1`.
+- **Chrome-Free 5-Chapter Presenter Mode & Read-Only Post-Deploy Probe (`39.0.5`–`39.0.6`, `#768`, `#769`):**
+  - Adds privacy-safe 5-chapter Presenter Mode (`apps/lobby-web/presenter-mode.js`: `01 Brief`→`05 Delivery`, `0:00 / 0:45`, strict allowlist projection with `0/7` private canary leaks, zero silent substitution, explicit `• SAMPLE REPLAY` provenance pill & `Return to live data`, keyboard `Space`/Arrows/`Escape`, and `prefers-reduced-motion`).
+  - Adds permanent verification suites (`verify-phase39-startup-recovery`, `verify-phase39-role-rbac`, `verify-phase39-presenter-and-nav`, and read-only `verify-phase39-post-deploy-probe` with `--url https://lobby.agent-os-protocol.com` validating `/panel` `308`, `/panel/`, `/` observation Lobby, MIME assets, visitor capabilities, and `/health` independently) wired into `verify-phase39` and `verify-all`.
+
+### Security & Fixed
+- **Independent Review & Fix Sprint (`#769`):** Restored Lobby switching/polling continuity (3s reads no longer cancelled by 2s polls; stale snapshots clear on switch; per-room drafts restore cleanly; combined coordination + marketplace tasks surfaced), fixed hosted Panel Tasks routing & 4/5/6/8 role navigation + sign-out cleanup across tabs, completed 45s Presenter playback with honest pending/live-loss prompts, added local brand mark to Wallet header, and resolved numeric stepper overlaps & service-card action-row wrapping across `/launch/`, `/marketplace/`, and `/services/` (99 Chromium checks across 54 layout states from `320px` to `1440px` + `720×450` reflow).
+
+### Known Limitations & Disclosures
+- **Legacy transition path preserved:** Hosted `/panel/?legacy=1` remains functional pending the scheduled Phase 40 (`v6.3.0`) desktop retirement and Phase 41 (`v6.4.0`) final cross-surface legacy retirement gate.
+- **Owner-dependent signing, human & partner gates:** macOS builds remain ad-hoc signed (no Apple Developer ID / notarization), Windows installers remain optionally unsigned without updater keys, moderated human first-visit comprehension and physical assistive-technology sign-off, physical Windows Hello / Touch ID, `W01–W13` (`#727`), `W14`/`W15`, live Fizzl Pay partner confirmation with Frits (`@Fizzl13`), unsuffixed Go nested modules, optional Concordium verifier `RUSTSEC-2026-0620`, and frozen Draft PR `#647` remain separate gates.
+
 ## [6.1.0] — 2026-12-23
 
 Minor Release (Phase 38 / Sprints `38.0.0`–`38.0.12` + independent review `#764`): **Standalone Isolated Web Agent Wallet, Multi-Wallet Vault Management, Unified Storefront & Shared Orders Recovery, Lightweight Native Desktop Agent Wallet, and Fizzl Pay Sponsored x402 Compatibility Adapter** (`#752`–`#755`, `#759`, `#761`–`#764`).

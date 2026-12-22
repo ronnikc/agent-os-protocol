@@ -1,7 +1,7 @@
 asyncapi: 3.0.0
 info:
   title: Agent OS Protocol — Real-Time Event & Streaming API
-  version: 6.1.0
+  version: 6.2.0
   license:
     name: Apache-2.0
     url: https://www.apache.org/licenses/LICENSE-2.0

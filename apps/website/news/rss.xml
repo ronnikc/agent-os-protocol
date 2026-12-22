@@ -8,6 +8,21 @@
     <language>en-us</language>
     <lastBuildDate>Wed, 23 Dec 2026 12:00:00 GMT</lastBuildDate>
     <item>
+      <title>Agent OS Protocol v6.2.0: Trustworthy Hosted Swarm Lobby, Six-Role Panel RBAC &amp; Privacy-Safe Presenter Mode</title>
+      <link>https://agent-os-protocol.com/news/v6.2.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v6.2.0.html</guid>
+      <pubDate>Wed, 23 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v6.2.0 delivers Phase 39 (Sprints 39.0.0–39.0.6 and independent browser review #769): a trustworthy, observation-first Hosted Swarm Lobby (lobby.agent-os-protocol.com) backed by a decoupled state machine with AbortController and monotonic roomRequestSeq race protection, &lt;=10s stall watchdog, zero-for-unknown guard, all 7 recovery states, per-room draft preservation, separated network telemetry, and zero-CDN 2x2 observation cards; authoritative six-role server-side RBAC (visitor, guest, invited, member, owner, admin via GET /api/v1/agent-lobby/session/capabilities with fail-closed 401/403 enforcement and private room isolation) paired with a strict-CSP role-aware Hosted Panel shell (4/5/6/8 destinations for Guest, Member, Approver, and Owner, zero guest wallet warnings, safe same-origin deep links, and preserved /panel/?legacy=1); a chrome-free 5-chapter Presenter Mode (0:00 / 0:45, 0/7 private canary leaks, zero silent substitution, explicit • SAMPLE REPLAY provenance, keyboard controls, and prefers-reduced-motion); an independent 14-check read-only post-deploy probe; and storefront/wallet layout polish verified across 99 Chromium checks and 54 layout states. Hosted /panel/?legacy=1 stays until Phase 41 (v6.4.0), macOS builds remain ad-hoc signed, Windows installers remain optionally unsigned without updater keys, and moderated human comprehension, physical assistive-technology checks, physical Windows Hello / Touch ID, W01–W15, live Fizzl Pay confirmation, unsuffixed Go nested modules, optional verifier RUSTSEC-2026-0620, and frozen Draft #647 remain separate gates. Making the hosted Swarm Lobby immediately legible for guests, enforcing fail-closed six-role permissions across hosted Panel workflows, and adding a privacy-safe 45-second Presenter Mode turns live agent coordination into something teams can trust, inspect, and demo safely.</description>
+      <category>v6.2.0</category>
+      <category>Minor Release</category>
+      <category>Swarm Lobby</category>
+      <category>Role-Aware Panel</category>
+      <category>RBAC</category>
+      <category>Presenter Mode</category>
+      <category>Post-Deploy Probe</category>
+      <category>Phase 39</category>
+    </item>
+    <item>
       <title>Agent OS Protocol v6.1.0: Standalone Web &amp; Native Desktop Agent Wallets, Shared Orders Recovery &amp; Fizzl Pay Interoperability</title>
       <link>https://agent-os-protocol.com/news/v6.1.0.html</link>
       <guid isPermaLink="true">https://agent-os-protocol.com/news/v6.1.0.html</guid>
