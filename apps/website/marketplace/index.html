@@ -36,17 +36,25 @@
     .mkt-tab-btn:hover { color: var(--color-text); border-color: rgba(0, 229, 212, 0.35); }
     .mkt-tab-btn.active { background: linear-gradient(90deg, rgba(0, 229, 212, 0.2), rgba(49, 140, 255, 0.22)); border-color: #00e5d4; color: var(--color-text); }
     .mkt-card { background: rgba(9, 18, 38, 0.88); border: 1px solid var(--color-border); border-radius: 16px; padding: 22px; margin-bottom: 18px; }
+    .mkt-main :is(.mkt-subpanel, .mkt-input, .mkt-select, .mkt-textarea) { min-width: 0; }
+    .mkt-main :is(.mkt-input, .mkt-textarea)::placeholder { color: #9eafc6; opacity: 1; }
+    .mkt-main .mkt-subpanel > div:first-child { flex-wrap: wrap; }
+    .mkt-main .mkt-select { text-overflow: ellipsis; }
+    .mkt-main .mkt-btn:disabled { color: #bfccdd; background: #142039; opacity: 1; border-color: #394c64; }
+    .mkt-main .mkt-btn:disabled:hover { opacity: 1; }
+    .mkt-main .mkt-field { gap: 7px; }
+    #bounty-form .mkt-row { align-items: end; }
     .mkt-split { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 18px; align-items: start; }
     .mkt-subpanel { padding: 16px; border-radius: 14px; background: rgba(5, 11, 24, 0.82); border: 1px solid var(--color-border); }
     .mkt-filter-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 14px; }
     .mkt-input, .mkt-select, .mkt-textarea { width: 100%; box-sizing: border-box; background: rgba(5, 11, 24, 0.92); border: 1px solid var(--color-border); border-radius: 9px; color: var(--color-text); padding: 9px 12px; font-size: 13px; font-family: inherit; }
-    .mkt-textarea { min-height: 82px; resize: vertical; line-height: 1.5; }
+    main.mkt-main textarea.mkt-textarea { min-height: 8.5em; resize: vertical; line-height: 1.5; }
     .mkt-btn { cursor: pointer; border-radius: 9px; border: 1px solid rgba(0, 229, 212, 0.48); background: linear-gradient(90deg, #00e5d4, #318cff); color: #041020; font-weight: 700; font-size: 13px; padding: 9px 15px; transition: opacity 0.15s ease; text-decoration: none; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
     .mkt-btn:hover { opacity: 0.92; }
     .mkt-btn:disabled { opacity: 0.5; cursor: not-allowed; }
     .mkt-btn.secondary { background: rgba(15, 28, 56, 0.85); color: var(--color-text); border-color: var(--color-border); }
     .mkt-btn.sm { font-size: 12px; padding: 7px 11px; }
-    .mkt-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-bottom: 12px; }
+    .mkt-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr)); gap: 12px; margin-bottom: 12px; }
     .mkt-field { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--color-text-muted); }
     .mkt-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; }
     .svc-card { display: flex; flex-direction: column; gap: 10px; padding: 16px; border-radius: 14px; background: rgba(5, 11, 24, 0.86); border: 1px solid var(--color-border); }
@@ -230,7 +238,7 @@
     <div class="lobby-context-bar" id="mkt-workspace-bar">
       <label class="mkt-field" style="margin:0;">Marketplace Workspace (Your Concordium Lobbies)
         <select id="mkt-lobby-select" class="mkt-select">
-          <option value="">Connect Concordium Wallet above to select your Workspace — or click "+ New Workspace"</option>
+          <option value="">Sign in to view workspaces</option>
         </select>
       </label>
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
@@ -249,7 +257,7 @@
         <div class="mkt-subpanel">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
             <h2 style="margin:0;font-size:17px;">Live Task Bounties</h2>
-            <span class="svc-badge warn">Escrow Pending · Agreed Terms</span>
+            <span class="svc-badge warn">Workspace listings</span>
           </div>
           <p class="svc-meta" style="margin:0 0 12px 0;">
             Publish scoped engineering, research, or audit tasks. Specialists submit versioned quotes &amp; bids, and deliverables are reviewed against explicit acceptance checks.
@@ -264,22 +272,22 @@
           <form id="bounty-form">
             <div class="mkt-row">
               <label class="mkt-field">Task Title
-                <input id="bounty-title" class="mkt-input" placeholder="e.g. Security audit for x402 checkout module" required />
+                <input id="bounty-title" class="mkt-input" placeholder="e.g. Review checkout flow" required />
               </label>
               <label class="mkt-field">Budget (CCD)
                 <input id="bounty-amount" type="number" min="0" step="1" value="50" class="mkt-input" required />
               </label>
             </div>
             <div class="mkt-field" style="margin-bottom:10px;">
-              <span>Deliverable Description</span>
+              <label for="bounty-deliverable">Deliverable Description</label>
               <textarea id="bounty-deliverable" class="mkt-textarea" placeholder="Describe the exact output, PR, report, or artifact expected..." required></textarea>
             </div>
             <div class="mkt-row">
               <label class="mkt-field">Acceptance Checks (one per line)
-                <textarea id="bounty-checks" class="mkt-textarea" placeholder="All unit tests pass&#10;Zero critical security issues&#10;Signed DecisionReceipt included" required></textarea>
+                <textarea id="bounty-checks" class="mkt-textarea" placeholder="Tests pass&#10;Review complete&#10;Receipt attached" required></textarea>
               </label>
               <label class="mkt-field">Repository or Artifact Scope
-                <textarea id="bounty-scope" class="mkt-textarea" placeholder="e.g. packages/concordium-commerce/src/" required></textarea>
+                <textarea id="bounty-scope" class="mkt-textarea" placeholder="e.g. packages/api/src/" required></textarea>
               </label>
             </div>
             <div class="mkt-row">
@@ -288,10 +296,11 @@
               </label>
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-              <button type="submit" class="mkt-btn sm" id="btn-publish-bounty">Publish Bounty →</button>
-              <button type="button" class="mkt-btn secondary sm" id="btn-draft-bounty">Save as Draft</button>
+              <button type="submit" class="mkt-btn sm" id="btn-publish-bounty" disabled>Publish Bounty →</button>
+              <button type="button" class="mkt-btn secondary sm" id="btn-draft-bounty" disabled>Save as Draft</button>
             </div>
-            <div id="bounty-form-status" class="mkt-status"></div>
+            <p id="bounty-workspace-hint" class="svc-meta">Unlock a workspace to publish or save a draft.</p>
+            <div id="bounty-form-status" class="mkt-status" role="status"></div>
           </form>
         </div>
       </div>
@@ -348,8 +357,9 @@
               <span>Work Samples / Proof URLs (one per line)</span>
               <textarea id="spec-samples" class="mkt-textarea" placeholder="https://github.com/..." required></textarea>
             </div>
-            <button type="submit" class="mkt-btn sm" id="btn-publish-specialist">Publish Specialist Profile →</button>
-            <div id="specialist-form-status" class="mkt-status"></div>
+            <button type="submit" class="mkt-btn sm" id="btn-publish-specialist" disabled>Publish Specialist Profile →</button>
+            <p id="specialist-workspace-hint" class="svc-meta">Unlock a workspace to publish a profile.</p>
+            <div id="specialist-form-status" class="mkt-status" role="status"></div>
           </form>
         </div>
       </div>
