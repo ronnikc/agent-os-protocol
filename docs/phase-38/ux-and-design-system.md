@@ -3,9 +3,9 @@
 
 # Phase 38 | UX & Shared Design System
 
-[Phase overview](README.md) · [Architecture](architecture.md) · [Acceptance & Testing](acceptance-and-testing.md)
+[Phase overview](README.md) · [Architecture](architecture.md) · [Acceptance & Testing](acceptance-and-testing.md) · [Permanent UX Standard](../ux-standard.md) · [Root Design System](../../DESIGN.md)
 
-The interactive **Experience Lab** prototype (`Agent OS Protocol • Product walkthrough`) is the authoritative UX and visual reference for Phase 38. Production implementations replace simulated states with real wallet, storefront, recovery, and desktop logic while preserving visual simplicity, calm hierarchy, and responsive ergonomics.
+The interactive **Experience Lab** prototype (`Agent OS Protocol • Product walkthrough`) is the authoritative UX and visual reference for Phase 38, governed by the repository-wide [Permanent UX Standard](../ux-standard.md) (Progressive Disclosure, Confidence Before Commitment, Recovery by Design) and root [`DESIGN.md`](../../DESIGN.md). Production implementations replace simulated states with real wallet, storefront, recovery, and desktop logic while preserving visual simplicity, calm hierarchy, and responsive ergonomics.
 
 ## 1. Design Tokens
 

@@ -189,6 +189,8 @@ Concordium pays the energy; set it empty to force the self-paid path.
 | [`agent-os/SOUL.md`](agent-os/SOUL.md) | Voice, tone, interaction protocol |
 | [`agent-os/HOUSEKEEPING.md`](agent-os/HOUSEKEEPING.md) | Governance-file consistency checklist |
 | [`agent-os/UI-ASSIST.md`](agent-os/UI-ASSIST.md) | UI Assist overlay interaction rules |
+| [`docs/ux-standard.md`](docs/ux-standard.md) | Permanent repository-wide UX standard (Progressive Disclosure, Confidence Before Commitment, Recovery by Design, PR evidence) |
+| [`DESIGN.md`](DESIGN.md) | Visual, typography, layout, component, and UI state design standard |
 
 ## Conventions
 

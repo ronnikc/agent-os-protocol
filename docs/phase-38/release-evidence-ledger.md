@@ -5,6 +5,7 @@
 
 **Current Repository Version:** `6.0.0` (frozen throughout Phase 38 implementation)  
 **Target Release:** `v6.1.0` (STOP before versioning, tagging, publishing, or announcing — awaiting Codex independent review, final fix sprint, and explicit owner authorization)  
+**Permanent UX Standard:** [docs/ux-standard.md](../ux-standard.md) · [Root Design System](../../DESIGN.md)  
 **Draft PR #647 Status:** Frozen / untouched (`d6fddc2ebd65b60bd242dd3752343a28d8101f9b`, `isDraft: true`, Testnet 7/7 + Mainnet 7/7 preserved separately as independent conformance baseline)  
 **License:** Apache-2.0
 
@@ -23,8 +24,10 @@
 
 | Sprint | Title | PR / Commit | Status | Evidence Level | Verification Suites | Notes |
 |---|---|---|---|---|---|---|
-| `Plan` | Phase 38 planning suite | `docs/phase-38-plan` | In progress | `automated` (docs lint) | `lint-sprint-spec.sh`, `verify-prompt-and-readme` | Prototype & before-baseline screenshots captured |
-| `38.0.0` | Architecture, shared design system & audit | `feat/phase-38-0-0-design-system` | In progress | `automated` | `verify-phase38-design-system` | Byte-synced zero-CDN wallet CSS + `surface-shell.js` |
+| `Plan` | Phase 38 planning suite | PR `#752` (`7979b0c3`) | Merged | `automated` (docs lint + 7/7 CI) | `lint-sprint-spec.sh`, `verify-prompt-and-readme` | Prototype & before-baseline screenshots captured |
+| `38.0.0` | Architecture, shared design system & audit | PR `#753` (`8f8a307a`) | Merged | `automated` (7/7 CI) | `verify-phase38-design-system` | Byte-synced zero-CDN wallet CSS + `surface-shell.js` |
+| `Hotfix` | Hosted `/panel` entry canonicalization & startup recovery (6.2.0 Priority 1) | PR `#754` (`b0ab0f97`) | Merged | `automated` + clean-browser local (7/7 CI) | `verify-hosted-panel-parity`, clean-browser `/panel` + `/panel/` | Public post-deploy check pending deployment |
+| `UX Std` | Permanent UX Standard & `J01`–`J08` acceptance matrix | `docs/ux-standard-and-phase38-acceptance` | In progress | `automated` (docs/launch) | `verify-launch`, `verify-prompt-and-readme` | Adds `docs/ux-standard.md`, PR template, `J01`–`J08` |
 | `38.0.1` | Standalone wallet entry & Launch integration | — | Planned | Pending | `verify-phase38-wallet-entry` | Desktop + mobile screenshots vs Lab |
 | `38.0.2` | Passphrase, backup, verification & recovery | — | Planned | Pending | `verify-phase38-backup-recovery` | Non-mutating legacy `backupVerified: false` check |
 | `38.0.3` | Multiple named wallets & account switching | — | Planned | Pending | `verify-phase38-multi-wallet` | IDB v1 -> v2 migration + cross-tab revocation |
@@ -68,7 +71,22 @@ Carried forward verbatim from [docs/phase-37/v6-release-evidence-ledger.md](../p
 | `W14` | Second device, form & authenticated MCP, revoke, rotate & recover | `pending_owner` | Separate physical rehearsal gate; live paid delivery remains separate |
 | `W15` | Clean & upgraded profiles including W14 | `pending_owner` | Installed profile migration & rollback observations still required |
 
-## 6. Three Independent Release Gates (`v6.1.0`)
+## 6. First-Time User Acceptance Tracking (`J01`–`J08`) {#j01-j08}
+
+Automated E2E results and moderated human observation results are tracked separately per [acceptance-and-testing.md](acceptance-and-testing.md#5-first-time-user-acceptance-matrix-j01j08) and [docs/ux-standard.md](../ux-standard.md).
+
+| ID | Journey | Sprint(s) | Automated E2E Status | Human Observation (`n/N`, time, first wrong turn, help) | Viewport & A11y (`320/390/768/1366/1440`, kb, `200%`, SR) | Safety Gates (0 dup / 0 leak / 0 destructive) |
+|---|---|---|---|---|---|---|
+| `J01` | Try something free | `38.0.6`, `38.0.11` | `planned` | `pending` (`0/10` — requires moderated pilot) | `planned` | `pending` |
+| `J02` | Create a personal agent | `38.0.4`, `38.0.11` | `planned` | `pending` (`0/10` — requires moderated pilot) | `planned` | `pending` |
+| `J03` | Open the wallet directly | `38.0.1`, `38.0.4`, `38.0.11` | `planned` | `pending` (`0/10` — requires moderated pilot + real mobile return) | `planned` | `pending` |
+| `J04` | Protect and recover a wallet | `38.0.2`, `38.0.3`, `38.0.11` | `planned` | `pending` (`0/10` — requires moderated pilot) | `planned` | `pending` |
+| `J05` | Understand and decline | `38.0.6`, `38.0.10`, `38.0.11` | `planned` | `pending` (`0/10` — requires moderated pilot) | `planned` | `pending` |
+| `J06` | Buy once and recover | `38.0.7`, `38.0.11` | `planned` | `pending` (`0/10` — requires moderated pilot on test rail) | `planned` | `pending` |
+| `J07` | Publish your own service | `38.0.5`–`38.0.7`, `38.0.11` | `planned` | `pending` (`0/10` — requires moderated pilot) | `planned` | `pending` |
+| `J08` | Control the desktop wallet | `38.0.8`, `38.0.9`, `38.0.11` | `planned` (`cargo test`) | `pending` (Win / macOS / Linux recorded separately) | `planned` | `pending` |
+
+## 7. Three Independent Release Gates (`v6.1.0`)
 
 | Gate | Status | Condition |
 |---|---|---|

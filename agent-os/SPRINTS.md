@@ -62,6 +62,7 @@ Sprint spec (docs) must contain:
 5. **Affected modules** — every source dir and doc file that changes
 6. **User validation** — persona(s), use case(s), user pain removed, acceptance proof
 7. **Reuse check** — for every service, hook, component, or utility the sprint will create, cite the `agent-os/REUSE.md` entry consulted and state "reuse: `ComponentName`" OR "no match: `<reason>`". This is a **BLOCKING** gate — a sprint spec without a reuse check cannot proceed to implementation (R-43).
+8. **Permanent UX Standard compliance** — for every user-facing sprint, align with [`docs/ux-standard.md`](../docs/ux-standard.md) (Progressive Disclosure, Confidence Before Commitment, Recovery by Design) and [`DESIGN.md`](../DESIGN.md), and include the PR evidence checklist from [`.github/PULL_REQUEST_TEMPLATE.md`](../.github/PULL_REQUEST_TEMPLATE.md).
 
 ### A.2 Reuse Check Protocol (BLOCKING — R-43)
 
