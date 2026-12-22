@@ -135,10 +135,20 @@ async function mobileHarness(t) {
     namespaces: {ccd: {accounts: ['ccd:mainnet:'+other, 'ccd:testnet:'+account],
       methods:['sign_message','sign_and_send_transaction','sign_and_send_sponsored_transaction']}} };
   const events = {};
+  const wcRequests = [];
+  let nextRequestBehavior = null;
   const client = {
     session: {getAll: () => [session]},
     on(name, callback) { events[name] = callback; },
-    request: (topic, chain, sender, message) => ({topic, chain, sender, message}),
+    request: (...args) => {
+      if (args.length === 1 && args[0] && typeof args[0] === 'object' && 'request' in args[0]) {
+        wcRequests.push(args[0]);
+        if (nextRequestBehavior) return nextRequestBehavior(args[0]);
+        return Promise.resolve({ hash: 'a'.repeat(64) });
+      }
+      const [topic, chain, sender, message] = args;
+      return { topic, chain, sender, message };
+    },
   };
   const original = globalThis.fetch;
   t.after(() => {
@@ -157,24 +167,69 @@ async function mobileHarness(t) {
     'export class WalletConnectConnection {' +
     'constructor(connector,chain,session){Object.assign(this,{connector,chain,session})}' +
     'signMessage(account,msg){if(msg.type!=="StringMessage" || this.session.namespaces.ccd.accounts[0]!==this.chain+":"+account) throw Error("invalid SDK arguments");return this.connector.client.request(this.session.topic,this.chain,account,msg.value)}' +
-    'signAndSendTransaction(account,type,payload){return this.connector.client.request(this.session.topic,this.chain,account,payload)}' +
+    'signAndSendTransaction(){throw new TypeError("E is not a function")}' +
     'signAndSendSponsoredTransaction(sender,tx){return this.connector.client.request(this.session.topic,this.chain,sender.address,tx)} }');
   const url = moduleUrl(website('concordium-mobile-wc.js')
     .replace('*/ WC_SIGN_CLIENT_URL)', '*/ "'+relay+'")')
     .replace('*/ CCD_CONNECTORS_URL)', '*/ "'+sdk+'")') + '\n// ' + t.name);
   const shared = name => import(moduleUrl(website(name).replace(/'\.\/concordium-mobile-wc\.js[^']*'/,JSON.stringify(url))));
-  return { api:await import(url), events, session, shared };
+  return { api:await import(url), events, session, shared, wcRequests, setRequestBehavior: fn => { nextRequestBehavior = fn; } };
 }
 
 test('WalletConnect uses the selected network, account, expiry and typed SDK methods', async t => {
-  const {api,session,events,shared} = await mobileHarness(t);
+  const {api,session,events,shared,wcRequests,setRequestBehavior} = await mobileHarness(t);
   await assert.rejects(api.resolveConcordiumProvider({network:'ccd:unknown'}),/Unsupported/);
   const provider = await api.resolveConcordiumProvider({network:testChain,interactive:false});
   assert.equal(provider.account,account);
   assert.deepEqual(await provider.signMessage(account,'challenge'),{
     topic:session.topic, chain:'ccd:testnet', sender:account, message:'challenge',
   });
-  assert.equal((await provider.sendTransaction(account,3,'payload')).chain,'ccd:testnet');
+  const txHash = await provider.sendTransaction(account, 3, {
+    amount: { toJSON: () => '10000000' },
+    toAddress: { toJSON: () => other },
+  });
+  assert.equal(txHash, 'a'.repeat(64));
+  assert.deepEqual(wcRequests.at(-1), {
+    topic: session.topic,
+    chainId: 'ccd:testnet',
+    request: {
+      method: 'sign_and_send_transaction',
+      params: {
+        type: 'transfer',
+        sender: account,
+        payload: JSON.stringify({ amount: '10000000', toAddress: other }),
+        schema: null,
+      },
+    },
+  });
+  await provider.sendTransaction(account, 22, {
+    amount: { toJSON: () => '10000000' },
+    toAddress: { toJSON: () => other },
+    memo: { toJSON: () => '00046d656d6f' },
+  });
+  assert.deepEqual(wcRequests.at(-1).request.params, {
+    type: 'transferWithMemo',
+    sender: account,
+    payload: JSON.stringify({ amount: '10000000', toAddress: other, memo: '00046d656d6f' }),
+    schema: null,
+  });
+  assert.equal(
+    api.serializeConcordiumWcPayload({
+      n: 123456789012345678901234567890n,
+      buf: { type: 'Buffer', data: [0xde, 0xad, 0xbe, 0xef] },
+      u8: new Uint8Array([0x0a, 0xff]),
+      addr: { __type: 'ccd_contract_address', index: 10082n, subindex: 0n },
+      drop: undefined,
+      arr: [1, undefined, 'x'],
+    }),
+    '{"n":123456789012345678901234567890,"buf":"deadbeef","u8":"0aff","addr":{"index":10082,"subindex":0},"arr":[1,null,"x"]}',
+  );
+  setRequestBehavior(() => Promise.reject({ code: 500, message: 'rejected' }));
+  await assert.rejects(
+    provider.sendTransaction(account, 3, { amount: { toJSON: () => '1' }, toAddress: { toJSON: () => other } }),
+    /transaction rejected in wallet/,
+  );
+  setRequestBehavior(null);
   await assert.rejects(provider.sendTransaction(other,3,'payload'),/account/);
   const adapter = api.getActiveConcordiumMobileConnector(testChain,account);
   assert.equal((await adapter.signAndSendSponsoredTransaction({address:account},'test')).sender,account);

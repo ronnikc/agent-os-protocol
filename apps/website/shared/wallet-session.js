@@ -13,7 +13,7 @@
 
 const GLOBAL_WALLET_STORAGE_KEY = 'agent_os_global_wallet_session_v1';
 const SELLER_SESSION_STORAGE_KEY = 'agent_os_seller_session_v1';
-import { concordiumChainId, getActiveConcordiumMobileConnector, restoreConcordiumMobileSession } from './concordium-mobile-wc.js?v=6.0.0-wc2';
+import { concordiumChainId, getActiveConcordiumMobileConnector, restoreConcordiumMobileSession } from './concordium-mobile-wc.js?v=6.0.0-wc3';
 
 export function readGlobalWalletSession() {
   try {

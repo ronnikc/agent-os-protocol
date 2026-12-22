@@ -1113,7 +1113,7 @@ async function testMarketplaceP1Regressions(tempDir: string): Promise<void> {
   const mktAppSrc = readFileSync(join(ROOT, 'apps/website/marketplace/app.js'), 'utf8');
   const rewrittenMktSrc = mktAppSrc
     .replace(
-      "'/shared/wallet-session.js?v=6.0.0-wc2'",
+      "'/shared/wallet-session.js?v=6.0.0-wc3'",
       JSON.stringify(pathToFileURL(walletSessionPath).href),
     )
     .replace(
@@ -1121,7 +1121,7 @@ async function testMarketplaceP1Regressions(tempDir: string): Promise<void> {
       JSON.stringify(pathToFileURL(adminInboxPath).href),
     )
     .replace(
-      "'/shared/concordium-mobile-wc.js?v=6.0.0-wc2'",
+      "'/shared/concordium-mobile-wc.js?v=6.0.0-wc3'",
       JSON.stringify(pathToFileURL(mobileWcPath).href),
     );
   const mktModPath = join(tempDir, 'marketplace-app.mjs');

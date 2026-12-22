@@ -11,7 +11,7 @@
  */
 
 const CCD_SDK_URL = 'https://esm.sh/@concordium/web-sdk@12.0.2';
-import { concordiumChainId, resolveConcordiumProvider } from './concordium-mobile-wc.js?v=6.0.0-wc2';
+import { concordiumChainId, resolveConcordiumProvider } from './concordium-mobile-wc.js?v=6.0.0-wc3';
 const SOLANA_WEB3_URL = 'https://esm.sh/@solana/web3.js@1.98.0';
 const CCD_WALLET_PROXY_MAINNET = 'https://wallet-proxy.mainnet.concordium.software';
 const CCD_WALLET_PROXY_TESTNET = 'https://wallet-proxy.testnet.concordium.com';

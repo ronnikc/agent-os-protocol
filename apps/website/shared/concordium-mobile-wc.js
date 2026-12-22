@@ -38,6 +38,95 @@ const networks = {
   'ccd:testnet': '4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796',
 };
 
+const TRANSACTION_KIND_STRINGS = {
+  0: 'deployModule',
+  1: 'initContract',
+  2: 'update',
+  3: 'transfer',
+  4: 'addBaker',
+  5: 'removeBaker',
+  6: 'updateBakerStake',
+  7: 'updateBakerRestakeEarnings',
+  8: 'updateBakerKeys',
+  13: 'updateCredentialKeys',
+  16: 'encryptedAmountTransfer',
+  17: 'transferToEncrypted',
+  18: 'transferToPublic',
+  19: 'transferWithSchedule',
+  20: 'updateCredentials',
+  21: 'registerData',
+  22: 'transferWithMemo',
+  23: 'encryptedAmountTransferWithMemo',
+  24: 'transferWithScheduleAndMemo',
+  25: 'configureBaker',
+  26: 'configureDelegation',
+  27: 'tokenUpdate',
+};
+
+export function concordiumTransactionKindString(type) {
+  const kind = TRANSACTION_KIND_STRINGS[Number(type)];
+  if (!kind) {
+    throw new Error(`Unsupported Concordium account transaction type: ${type}`);
+  }
+  return kind;
+}
+
+function bytesToHex(bytes) {
+  let out = '';
+  for (let i = 0; i < bytes.length; i++) {
+    out += (bytes[i] & 0xff).toString(16).padStart(2, '0');
+  }
+  return out;
+}
+
+/**
+ * Pure zero-dependency replacement for `@concordium/web-sdk`'s `jsonUnwrapStringify(payload, 0, bufferReplacer)`.
+ * Avoids `esm.sh/json-bigint@1.0.0`, whose CJS interop returns the namespace object instead of `BigNumber`,
+ * causing `TypeError: E is not a function (evaluating 'u instanceof E')` in browsers.
+ */
+export function serializeConcordiumWcPayload(value) {
+  function encode(v) {
+    if (v && typeof v === 'object') {
+      if (typeof v.toJSON === 'function') {
+        v = v.toJSON();
+      } else if (v.__type === 'ccd_contract_address' && 'index' in v && 'subindex' in v) {
+        v = { index: v.index, subindex: v.subindex };
+      }
+    }
+    if (v === null) return 'null';
+    const t = typeof v;
+    if (t === 'bigint') return v.toString(10);
+    if (t === 'number') return Number.isFinite(v) ? String(v) : 'null';
+    if (t === 'boolean') return v ? 'true' : 'false';
+    if (t === 'string') return JSON.stringify(v);
+    if (t === 'undefined' || t === 'function' || t === 'symbol') return undefined;
+    if (v instanceof Uint8Array) return JSON.stringify(bytesToHex(v));
+    if (Array.isArray(v)) {
+      const items = [];
+      for (let i = 0; i < v.length; i++) {
+        const enc = encode(v[i]);
+        items.push(enc === undefined ? 'null' : enc);
+      }
+      return '[' + items.join(',') + ']';
+    }
+    if (v.type === 'Buffer' && Array.isArray(v.data)) {
+      return JSON.stringify(bytesToHex(v.data));
+    }
+    const keys = Object.keys(v);
+    const pairs = [];
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      const enc = encode(v[k]);
+      if (enc !== undefined) {
+        pairs.push(JSON.stringify(k) + ':' + enc);
+      }
+    }
+    return '{' + pairs.join(',') + '}';
+  }
+  const result = encode(value);
+  return result === undefined ? undefined : result;
+}
+
 export function concordiumChainId(network) {
   const name = String(network).toLowerCase();
   for (const [chain, hash] of Object.entries(networks)) {
@@ -170,9 +259,30 @@ export async function bindConcordiumSession(client, session, chain, preferred = 
       check(sender, 'sign_message');
       return wrapped.signMessage(sender, typeof message === 'string' ? stringMessage(message) : message);
     },
-    async signAndSendTransaction(sender, ...args) {
+    async signAndSendTransaction(sender, type, payload, typedParams) {
       check(sender, 'sign_and_send_transaction');
-      return wrapped.signAndSendTransaction(sender, ...args);
+      if (typedParams) {
+        return wrapped.signAndSendTransaction(sender, type, payload, typedParams);
+      }
+      const params = {
+        type: concordiumTransactionKindString(type),
+        sender,
+        payload: serializeConcordiumWcPayload(payload),
+        schema: null,
+      };
+      try {
+        const res = await client.request({
+          topic: session.topic,
+          chainId: chain,
+          request: { method: 'sign_and_send_transaction', params },
+        });
+        return typeof res === 'string' ? res : res?.hash;
+      } catch (err) {
+        if (err && typeof err === 'object' && 'code' in err && 'message' in err && err.code === 500) {
+          throw new Error('transaction rejected in wallet');
+        }
+        throw err;
+      }
     },
     async signAndSendSponsoredTransaction(sender, ...args) {
       check(sender?.address, 'sign_and_send_sponsored_transaction');
