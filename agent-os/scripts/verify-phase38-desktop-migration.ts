@@ -210,8 +210,9 @@ async function main() {
   const tauriConf = JSON.parse(readFileSync(resolve(REPO_ROOT, 'apps/desktop/src-tauri/tauri.conf.json'), 'utf8'));
   const desktopReadme = readFileSync(resolve(REPO_ROOT, 'apps/desktop/README.md'), 'utf8');
 
-  assert.equal(tauriConf.version, '6.0.0', 'tauri.conf.json must remain frozen at 6.0.0 during Phase 38');
-  assert.ok(cargoToml.includes('version = "6.0.0"'), 'Cargo.toml must remain frozen at 6.0.0');
+  const rootPkg = JSON.parse(readFileSync(resolve(REPO_ROOT, 'package.json'), 'utf8'));
+  assert.equal(tauriConf.version, rootPkg.version, 'tauri.conf.json version must stay synchronized with package.json');
+  assert.ok(cargoToml.includes(`version = "${rootPkg.version}"`), 'Cargo.toml version must stay synchronized with package.json');
   assert.ok(cargoToml.includes('wallet-only = []'), 'Cargo.toml must define standalone wallet-only feature');
 
   assert.ok(walletModeRs.includes('--wallet-only'));

@@ -541,7 +541,7 @@ export function buildClaudeMcpbManifest(cfg: CommerceConnectorConfig): Record<st
     mcpb_version: '1.0',
     name: `agent-os-${cfg.agentSlug || 'shopping-agent'}`,
     display_name: `${cfg.agentName || 'Personal Shopping Agent'} (Agent OS Protocol)`,
-    version: '6.0.0',
+    version: '6.1.0',
     description: `Non-custodial personal shopping & x402 commerce tools bound to ${cfg.agentDid} (max $${cfg.maxPerPaymentUsd}/order, $${cfg.maxPerDayUsd}/day, zero private keys stored).`,
     author: {
       name: 'Agent OS Protocol',
@@ -833,7 +833,7 @@ export class AgentOsCommerceMcpServer {
             capabilities: { tools: {} },
             serverInfo: {
               name: 'agent-os-commerce-mcp',
-              version: '6.0.0',
+              version: '6.1.0',
             },
           },
         };

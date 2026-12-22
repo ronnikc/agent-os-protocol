@@ -1,4 +1,4 @@
-# Agent OS Protocol v6.0.0 — Client Qualification Matrix
+# Agent OS Protocol v6.1.0 — Client Qualification Matrix
 
 Every client surface in Agent OS Protocol is qualified individually with separate **Hosted Mainnet Balance** and **Dedicated Self-Custody** results so users and integrators know **exactly** what is proven in automated/live verification versus what remains **provisional** pending live mainnet acceptance evidence.
 

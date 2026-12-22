@@ -9,6 +9,39 @@
 
 export const NEWS_POSTS = [
   {
+    version: '6.1.0',
+    slug: 'v6.1.0',
+    date: '2026-12-23',
+    phase: 'Phase 38 (Sprints 38.0.0–38.0.12) — Standalone Agent Wallet, Multi-Wallet Vault, Unified Storefront & Shared Orders Recovery, Native Desktop Wallet & Fizzl Pay Interoperability',
+    category: 'minor',
+    badge: 'Minor Release',
+    headline: 'Agent OS Protocol v6.1.0: Standalone Web & Native Desktop Agent Wallets, Shared Orders Recovery & Fizzl Pay Interoperability',
+    summary:
+      'v6.1.0 delivers Phase 38 (Sprints 38.0.0–38.0.12 and independent review #764): a complete standalone isolated Web Agent Wallet (wallet.agent-os-protocol.com) with 1-field returning unlock, non-mutating raw-byte and UTF-8 BOM SHA-256 verification of legacy v6.0.0 backups, atomic single-transaction IndexedDB v2 multi-wallet management and cross-tab grant revocation; unified Storefront UX across /launch/, /marketplace/, and /services/ with wallet-free Free Sample Preview, Browse-Only $0 defaults, transparent 6-field Checkout Review, and Shared Orders buyer-only 0 CCD recovery (sponsor 404 denial, missing-artifact 202 delayed hold, and pre-dispatch txHash journal preventing repeat submissions); a lightweight Tauri v2 --wallet-only Native Desktop Agent Wallet with system tray / menu bar, OS device authentication single-operation immediate re-lock, NOTIFICATION_CANNOT_SIGN, private approval review, and disposable-copy Web-to-Desktop vault migration; and an allowlisted Fizzl Pay sponsored x402 compatibility adapter (POST https://buy.fizzl.eu/v1/pay, strict HTTPS/no-redirect guards, untrusted SKILL.md boundary, and quote-only CLI pilot). macOS builds remain ad-hoc signed, Windows installers remain optionally unsigned without updater keys, and physical Windows Hello / Touch ID checks, moderated human J01–J08 testing, W01–W15, live Fizzl Pay partner schema confirmation, Go nested modules, optional verifier RUSTSEC-2026-0620, and frozen Draft #647 remain separate gates.',
+    whyItMatters:
+      'Unifying the isolated browser wallet, native desktop wallet, storefront checkout, non-duplicating delivery recovery, and allowlisted external x402 interoperability under one zero-CDN Apache-2.0 design system makes non-custodial agent commerce safe and predictable for first-time users.',
+    highlights: [
+      {
+        title: 'Standalone Isolated Browser Wallet & Atomic Multi-Wallet Vault (#759, #764)',
+        body: 'Opening wallet.agent-os-protocol.com directly renders guided First Visit and Returning flows with popup-blocked and mobile tab resume, single-purpose 1-field unlock, non-mutating raw-byte/BOM SHA-256 legacy verification, real-UI add/import/rename/backup/remove over single-transaction IDB v2, and cross-tab grant revocation.',
+      },
+      {
+        title: 'Unified Storefront UX & Shared Orders Buyer-Only Recovery (#761, #764)',
+        body: 'Upgrades /launch/, /marketplace/, and /services/ with byte-synced zero-CDN design tokens, Browse-Only $0 defaults, disconnected Creator dry run, Free Sample Preview, unified 6-field Checkout Review, dual-signer pre-validation, pre-dispatch txHash journaling, and 0 CCD buyer-only recovery with sponsor 404 denial and 202 delayed hold.',
+      },
+      {
+        title: 'Lightweight Native Desktop Agent Wallet & Private Approval Window (#762, #764)',
+        body: 'Ships Tauri v2 --wallet-only mode skipping the full Workbench sidecar, system tray / menu bar controls, persistent pause-all, OS device auth as local unlock convenience only with immediate single-operation re-lock, NOTIFICATION_CANNOT_SIGN, review-only deep links, and disposable-copy vault migration.',
+      },
+      {
+        title: 'Fizzl Pay Sponsored x402 Adapter, 9-Case Fault Matrix & WCAG 2.1 AA (#763, #764)',
+        body: 'Adds an allowlisted external x402 adapter for POST https://buy.fizzl.eu/v1/pay with redirect:error, quote term-drift/expiry halts, CCD converter fixture, untrusted SKILL.md advisory boundary, quote-only CLI pilot, 9-case interrupted-payment fault-injection tests, and automated WCAG 2.1 AA verification.',
+      },
+    ],
+    verifyCmd: 'npm run verify-phase38 && npm run verify-desktop-shell && npm run verify-v5-wallet-and-ux-regressions && npm run verify-release-workflows',
+    tags: ['v6.1.0', 'Minor Release', 'Agent Wallet', 'Desktop Wallet', 'Shared Orders', 'x402 Recovery', 'Fizzl Pay', 'Phase 38'],
+  },
+  {
     version: '6.0.0',
     slug: 'v6.0.0',
     date: '2026-12-22',

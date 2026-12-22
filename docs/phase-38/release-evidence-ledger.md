@@ -109,6 +109,6 @@ The Services page shows an offline Forge quote example with separate conversion 
 
 | Gate | Status | Condition |
 |---|---|---|
-| **1. Astra / Codex Independent Review & Fix Sprint** | [#764](https://github.com/ronnikc/agent-os-protocol/pull/764) | Completion requires green checks on the reviewed head and independent reviewer merge |
-| **2. Prepare `v6.1.0` Release PR & Tag/Publish** | `held` | Strictly halted — requires Gate 1 completion and separate explicit owner authorization |
-| **3. Public Announcement** | `held` | Strictly halted — requires verified published artifacts, registries & installers |
+| **1. Astra / Codex Independent Review & Fix Sprint** | `completed` ([#764](https://github.com/ronnikc/agent-os-protocol/pull/764), `62ba9c12`) | Merged on green CI (9/9 checks passed) |
+| **2. Prepare `v6.1.0` Release PR & Tag/Publish** | `authorized` | Owner authorized cutting and releasing `v6.1.0` after `#764` merge |
+| **3. Public Announcement** | `held` | Held until verified published artifacts, registries, installers & live `/health` revisions |
