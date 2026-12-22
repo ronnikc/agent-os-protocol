@@ -7,7 +7,7 @@ import {
   sanitizeAgentSlug,
 } from './runner-template.js?v=5.0.0-rc1';
 import { bindCheckoutDraft } from '/shared/phase38-storefront.js?review=38';
-import { createSharedOrderRecoveryClient } from '/shared/orders-client.js?review=38';
+import { createSharedOrderRecoveryClient, verifiedBytes } from '/shared/orders-client.js?review=38';
 import { bindConcordiumSession } from '/shared/concordium-mobile-wc.js?v=6.0.0-wc3';
 import { executeLivePaidX402Service, sendConcordiumDepositWithMemo } from '/shared/x402-wallet-pay.js?v=6.0.0-wc3&review=38';
 import {
@@ -1833,10 +1833,11 @@ function showOrderDeliveredOutput({ svc, data, explorerUrl, dryRun, rail, txHash
   if (artifactUrl && isPriv && privateAccessToken) {
     // v5.0.0: Fetch private paid deliverable strictly via Authorization: Bearer header -> revocable Blob URL
     bindArtifactVisualAndDownload('');
-    fetch(artifactUrl, { headers: { Authorization: `Bearer ${privateAccessToken}` } })
+    fetch(artifactUrl, { redirect: 'error', cache: 'no-store', headers: { Authorization: `Bearer ${privateAccessToken}` } })
       .then(async (artRes) => {
         if (artRes.status !== 200) throw new Error(`HTTP ${artRes.status}`);
         const blob = await artRes.blob();
+        await verifiedBytes(new Uint8Array(await blob.arrayBuffer()), data.deliveryReceipt?.outputSha256);
         const blobUrl = URL.createObjectURL(blob);
         window.__aosLastPrivateBlobUrl = blobUrl;
         bindArtifactVisualAndDownload(blobUrl);
@@ -3944,7 +3945,7 @@ function initLauncher() {
     return { valid: true, width, height };
   }
 
-  async function downloadAndPreviewOrderArtifact(orderId, contentTypeHint, statusEl, targetContainer) {
+  async function downloadAndPreviewOrderArtifact(orderId, contentTypeHint, statusEl, targetContainer, expectedDigest) {
     const artRes = await ownerAuthorizedFetch(
       `${LOBBY_API_BASE}/api/v1/spend-control/orders/${encodeURIComponent(orderId)}/artifact`,
       { method: 'GET' },
@@ -3957,7 +3958,7 @@ function initLauncher() {
     }
     const ct = artRes.headers.get('content-type') || contentTypeHint || 'application/octet-stream';
     const bytes = new Uint8Array(await artRes.arrayBuffer());
-    if (bytes.length === 0) throw new Error('Retrieved private deliverable is empty.');
+    await verifiedBytes(bytes, expectedDigest);
     const blob = new Blob([bytes], { type: ct });
     const blobUrl = URL.createObjectURL(blob);
     hostedBlobUrls.push(blobUrl);
@@ -4017,7 +4018,7 @@ function initLauncher() {
         dlBtn.textContent = 'Restore Private Download';
         dlBtn.addEventListener('click', async () => {
           try {
-            await downloadAndPreviewOrderArtifact(o.orderId, o.delivery?.contentType, $('hosted-task-feedback'), dlWrap);
+            await downloadAndPreviewOrderArtifact(o.orderId, o.delivery?.contentType, $('hosted-task-feedback'), dlWrap, o.delivery?.artifactSha256);
           } catch (err) {
             dlWrap.textContent = err?.message || 'Private download unavailable.';
           }
@@ -5318,7 +5319,7 @@ function initLauncher() {
       // P0 FIX (PR D7): Confirm private download retrieval BEFORE clearing the pending recovery intent!
       // If retrieval fails (e.g. HTTP 404), keep the pending intent intact and surface "Paid, download unavailable"!
       try {
-        await downloadAndPreviewOrderArtifact(order.orderId, order.delivery?.contentType, fb, dlWrap);
+        await downloadAndPreviewOrderArtifact(order.orderId, order.delivery?.contentType, fb, dlWrap, order.delivery?.artifactSha256);
       } catch (dlErr) {
         if (fb) {
           fb.style.color = '#fbbf24';

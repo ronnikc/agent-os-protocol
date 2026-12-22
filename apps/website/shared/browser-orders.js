@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 R Digital
 
-import { createSharedOrderRecoveryClient, renderSharedOrdersPanel, verifiedBytes } from './orders-client.js?review=38';
+import { createSharedOrderRecoveryClient, renderSharedOrdersPanel, verifiedBytes, verifyDirectDelivery } from './orders-client.js?review=38';
 import { readGlobalWalletSession, readSellerSessionToken, ensureSellerAuthToken } from './wallet-session.js?v=6.0.0-wc3';
 
 const lobby = 'https://lobby.agent-os-protocol.com';
@@ -40,7 +40,7 @@ export function beginOrder({ orderId, slug, network, payer, origin }) {
   return {
     broadcast: txHash => persist('submitted', txHash),
     confirmed: () => persist('paid_delivery_pending'),
-    delivered: () => persist('delivered'),
+    delivered: artifactSha256 => { order.artifactSha256 = artifactSha256; persist('delivered'); },
     rejected: () => {
       if (order.status !== 'submitted_uncertain') return;
       localStorage.removeItem(key);
@@ -138,7 +138,7 @@ export function mountBrowserOrders(mount) {
         throw new Error('Order not confirmed. Keep ' + o.supportReference + ' and check the original transaction. Do not pay again.');
       }
       const output = data.output;
-      const expected = data.deliveryReceipt?.outputSha256;
+      const expected = await verifyDirectDelivery(data, o);
       if (recover) {
         let bytes;
         if (output.privateArtifactId && output.privateAccessToken) {
@@ -156,7 +156,7 @@ export function mountBrowserOrders(mount) {
       const key = prefix + o.orderId;
       const original = localOrders([account]).find(row => row.orderId === o.orderId);
       if (original && original.status !== 'delivered') {
-        localStorage.setItem(key, JSON.stringify({ ...original, status: 'delivered' }));
+        localStorage.setItem(key, JSON.stringify({ ...original, status: 'delivered', artifactSha256: expected }));
         await load();
       }
     }

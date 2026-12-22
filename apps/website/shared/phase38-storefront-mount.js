@@ -12,6 +12,7 @@ import {
   CREATOR_HANDOFF,
   EDITABLE_CREATOR_EXAMPLES,
   buildFreeServicePreview,
+  inspectForgeExample,
   readLaunchResumeProgress,
   runDisconnectedCreatorDryRun,
   saveLaunchResumeProgress,
@@ -137,6 +138,27 @@ export function initPhase38StorefrontUi() {
   // 3. Sprint 38.0.6: /services/ wallet-free sample preview & mobile checkout draft preservation
   const servicesHub = $('p38-services-ux-hub');
   if (servicesHub) {
+    const inspect = $('p38-inspect-forge');
+    const status = $('p38-forge-status');
+    let exampleTimer;
+    if (inspect && status) inspect.addEventListener('click', () => {
+      if (inspect.disabled) return;
+      clearTimeout(exampleTimer);
+      inspect.disabled = true;
+      inspect.setAttribute('aria-busy', 'true');
+      try {
+        const example = { amountCcd: '1', callPriceMicroCcd: '50000', expiresAt: Date.now() + 60000 };
+        status.textContent = inspectForgeExample(example);
+        exampleTimer = setTimeout(() => {
+          status.textContent = 'Example expired. Inspect a new example quote.';
+        }, 60000);
+      } catch (err) {
+        status.textContent = err instanceof Error ? err.message : 'Example quote unavailable.';
+      } finally {
+        inspect.disabled = false;
+        inspect.removeAttribute('aria-busy');
+      }
+    });
     const previewBtn = $('p38-btn-free-sample-preview');
     const previewOut = $('p38-free-preview-output');
     previewBtn?.addEventListener('click', () => {

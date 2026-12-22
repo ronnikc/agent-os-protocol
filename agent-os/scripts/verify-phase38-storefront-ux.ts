@@ -106,6 +106,11 @@ async function main(): Promise<void> {
   assert.ok(svcHtml.includes('id="p38-checkout-review-panel"'));
   assert.ok(svcHtml.includes('id="p38-fizzl-pilot-card"'));
   assert.equal(sf.FORGE_FIZZL_PILOT_CARD.liveExecutionEnabled, false);
+  assert.ok(svcHtml.includes('id="p38-inspect-forge"'));
+  const example = { amountCcd: '1', callPriceMicroCcd: '50000', expiresAt: 2000 };
+  assert.match(sf.inspectForgeExample(example, 1000), /1,000,000 microCCD.*0\.05 CCD/);
+  assert.throws(() => sf.inspectForgeExample(example, 2000), /expired/);
+  assert.throws(() => sf.inspectForgeExample({ ...example, callPriceMicroCcd: '1000000' }), /unavailable/);
 
   const preview = sf.buildFreeServicePreview({ slug: 'quote-check', title: 'Quote Check', priceDisplay: '0.50 CCD' });
   assert.equal(preview.isFreeSample, true);

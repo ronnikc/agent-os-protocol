@@ -6,6 +6,7 @@
  * Zero CDN dependencies, zero secret storage, works independently without Lobby or Panel redirects.
  */
 
+import { verifiedBytes } from '/shared/orders-client.js?review=38';
 import { bindCheckoutDraft, CREATOR_HANDOFF, validateCreatorServiceDraft } from '/shared/phase38-storefront.js?review=38';
 import { buildExplorerTxUrl, executeLivePaidX402Service } from '/shared/x402-wallet-pay.js?v=6.0.0-wc3&review=38';
 import { hasConcordiumSigner, resolveConcordiumProvider } from '/shared/concordium-mobile-wc.js?v=6.0.0-wc3';
@@ -852,6 +853,7 @@ async function runDrawerLivePaid() {
       if (isPrivateOut && privateTokenOut) {
         // v5.0.0: Retrieve private deliverable strictly via Authorization: Bearer header -> revocable Blob URL
         const artRes = await fetch(data.output.artifactUrl, {
+          redirect: 'error', cache: 'no-store',
           headers: { Authorization: `Bearer ${privateTokenOut}` },
         });
         if (artRes.status === 202) {
@@ -861,6 +863,7 @@ async function runDrawerLivePaid() {
           throw new Error(`Private artifact fetch failed (HTTP ${artRes.status})`);
         }
         const artBlob = await artRes.blob();
+        await verifiedBytes(new Uint8Array(await artBlob.arrayBuffer()), data.deliveryReceipt?.outputSha256);
         resolvedPreviewUrl = URL.createObjectURL(artBlob);
         window.__aosDrawerPrivateBlobUrl = resolvedPreviewUrl;
       }

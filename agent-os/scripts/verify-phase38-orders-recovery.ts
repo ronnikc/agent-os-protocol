@@ -200,6 +200,18 @@ async function main(): Promise<void> {
   // Use the production Spend Control envelope and GET routes, including legacy orders.
   const original = Buffer.from('test report\n');
   const expected = createHash('sha256').update(original).digest('hex');
+  const direct = { orderId: 'direct', slug: 'review', network: 'ccd:testnet', payer: 'AccountA', txHash: 'a'.repeat(64) };
+  const receipt = { paymentId: 'direct', serviceSlug: 'review', payer: direct.payer, network: direct.network,
+    txHash: direct.txHash, outputSha256: expected, dryRun: false };
+  const result = { deliveryReceipt: receipt, output: { text: original.toString() } };
+  assert.equal(await ordersMod.verifyDirectDelivery(result, direct), expected);
+  for (const change of [{ payer: 'accounta' }, { txHash: 'b'.repeat(64) }, { paymentId: 'another' },
+    { network: 'ccd:mainnet' }, { serviceSlug: 'other' }, { dryRun: true }]) {
+    await assert.rejects(ordersMod.verifyDirectDelivery({ ...result, deliveryReceipt: { ...receipt, ...change } }, direct), /Receipt/);
+  }
+  await assert.rejects(ordersMod.verifyDirectDelivery({ ...result, output: { text: 'different' } }, direct), /receipt/);
+  await assert.rejects(ordersMod.verifyDirectDelivery(result, { ...direct, artifactSha256: 'a'.repeat(64) }), /Receipt/);
+  console.log('  [PASS] Original buyer, network, transaction, service, order and delivered bytes match');
   const delivered = { orderId: 'closed', status: 'delivered', delivery: { artifactSha256: expected } };
   const byPath = new Map<string, () => Response>([
     ['/api/v1/spend-control/budgets', () => Response.json({ ok: true, budgets: [

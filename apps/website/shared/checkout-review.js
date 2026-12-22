@@ -57,6 +57,7 @@ export async function reviewCheckout({ origin, slug, quote, rail, payer, priceAt
   const countdown = append('p', '');
   const error = append('p', '');
   error.setAttribute('role', 'alert');
+  error.setAttribute('aria-live', 'assertive');
   const cancel = append('button', 'Decline');
   const confirm = append('button', 'Continue to wallet');
   cancel.type = confirm.type = 'button';
@@ -79,7 +80,7 @@ export async function reviewCheckout({ origin, slug, quote, rail, payer, priceAt
     const accepted = await new Promise(resolve => {
       dialog.addEventListener('close', () => resolve(dialog.returnValue === 'confirmed'), { once: true });
       cancel.onclick = () => dialog.close('declined');
-      confirm.onclick = () => { confirm.disabled = true; dialog.close('confirmed'); };
+      confirm.onclick = () => { confirm.disabled = true; confirm.setAttribute('aria-busy', 'true'); dialog.close('confirmed'); };
       dialog.showModal();
       cancel.focus();
     });

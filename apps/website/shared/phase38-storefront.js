@@ -165,6 +165,14 @@ export const FORGE_FIZZL_PILOT_CARD = Object.freeze({
   liveExecutionEnabled: false,
 });
 
+// Illustrative values from verify-phase38-fizzl-adapter. No URL, signer or payment action.
+export function inspectForgeExample(example, now = Date.now()) {
+  if (!example || example.amountCcd !== '1' || example.callPriceMicroCcd !== '50000' ||
+      !Number.isFinite(example.expiresAt)) throw new Error('Example quote unavailable.');
+  if (example.expiresAt <= now) throw new Error('Example expired. Inspect a new example quote.');
+  return 'Offline example only. Converting 1 CCD gives 1,000,000 microCCD. The separate sponsored call costs 0.05 CCD in this example. No wallet connection or payment is required.';
+}
+
 export function unwrapServicesCatalog(payload) {
   if (Array.isArray(payload)) return { services: payload, total: payload.length };
   const raw = payload?.services ?? payload?.data ?? payload?.items ?? [];

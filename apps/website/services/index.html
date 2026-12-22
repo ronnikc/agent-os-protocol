@@ -152,9 +152,11 @@
           <h3 class="p38-h3">Forge via Fizzl Pay (Pilot)</h3>
           <p style="margin:4px 0 8px;font-size:13.5px;">Sponsored Concordium CCD → Base USDC bridge for 9 x402 Forge Concordium tools (first fixture: CCD amount converter, <code>1 CCD → 1,000,000 microCCD</code>). Read-only pilot preview; live Mainnet execution awaits verified partner schema and explicit approval.</p>
           <details class="p38-details">
-            <summary>Dual-leg settlement details</summary>
+            <summary>How settlement works</summary>
             <p class="p38-muted" style="margin-top:6px;">Leg 1: Buyer → Fizzl Pay (CCD on Concordium). Leg 2: Fizzl Pay → Forge (USDC on Base). Input conversion amount is strictly separated from call price.</p>
           </details>
+          <button type="button" class="p38-btn-secondary" id="p38-inspect-forge" aria-controls="p38-forge-status">Inspect example quote</button>
+          <p id="p38-forge-status" role="status" aria-live="polite"></p>
         </div>
       </div>
 

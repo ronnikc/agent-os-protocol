@@ -123,6 +123,7 @@ export function deriveOrthogonalOrderState(order) {
     orderId,
     status,
     direct: Boolean(order?.direct),
+    network: order?.network,
     origin: order?.origin,
     slug: order?.slug,
     payer: order?.payerAddress || order?.payer,
@@ -378,6 +379,28 @@ export function renderSharedOrdersPanel(mountEl, { orders = [], total, onCheckSt
 
     mountEl.appendChild(box);
   }
+}
+
+// Use the same receipt checks on initial delivery and on a later buyer recovery.
+export async function verifyDirectDelivery(result, order) {
+  const receipt = result?.deliveryReceipt;
+  const output = result?.output;
+  const digest = receipt?.outputSha256;
+  const canonical = value => /^(ccd|eip155):/.test(order.network) ? value?.toLowerCase() : value;
+  const payer = value => order.network?.startsWith('eip155:') ? value?.toLowerCase() : value;
+  if (!output || receipt?.dryRun !== false || receipt.serviceSlug !== order.slug ||
+      receipt.paymentId !== order.orderId || receipt.network !== order.network ||
+      !receipt.txHash || (order.txHash && canonical(receipt.txHash) !== canonical(order.txHash)) ||
+      !receipt.payer || payer(receipt.payer) !== payer(order.payer) || !/^[a-f0-9]{64}$/i.test(digest) ||
+      (order.artifactSha256 && order.artifactSha256 !== digest) || (output.sha256 && output.sha256 !== digest)) {
+    throw new Error('Receipt does not match the original order. Do not pay again.');
+  }
+  if (output.privateArtifactId) {
+    if (!output.privateAccessToken) throw new Error('Private result unavailable. Keep your order reference.');
+  } else {
+    await verifiedBytes(new TextEncoder().encode(output.text || ''), digest);
+  }
+  return digest;
 }
 
 export async function verifiedBytes(bytes, expected) {

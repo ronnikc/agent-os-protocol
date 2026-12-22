@@ -622,7 +622,12 @@ async function executeReviewedCheckout({
     if (invokeRes.status !== 200 || !invokeData?.ok || !invokeData.deliveryReceipt) {
       throw new Error(invokeData?.error || `Service execution failed (HTTP ${invokeRes.status}). Tx: ${paymentProof.txHash}`);
     }
-    journal.delivered();
+    const { verifyDirectDelivery } = await import('./orders-client.js?review=38');
+    const digest = await verifyDirectDelivery(invokeData, {
+      orderId: quote.paymentId, slug, network: rail.network,
+      txHash: paymentProof.txHash, payer: paymentProof.payer,
+    });
+    journal.delivered(digest);
     onStatus?.(`4/4 ✓ Delivered! Verified on-chain tx ${paymentProof.txHash.slice(0, 12)}…`);
 
     return {
