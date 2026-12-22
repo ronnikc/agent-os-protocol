@@ -7,7 +7,13 @@
 //! - Pending Approvals (N) badge & approval deep-link routing
 //! - Launch Minimized at Login (`tauri-plugin-autostart`)
 
+use crate::device_auth::{DeviceAuthState, RelockTrigger};
 use crate::sidecar::SidecarState;
+use crate::wallet_mode::{
+    format_automatic_spend_label, format_wallet_autostart_label, format_wallet_open_label,
+    format_wallet_pause_label, format_wallet_pending_label, format_wallet_quit_label,
+    WalletModeState,
+};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};
 use tauri::menu::{Menu, MenuItem};
@@ -210,6 +216,135 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                 }
             }
             "quit" => {
+                if let Some(state) = app.try_state::<SidecarState>() {
+                    state.shutdown();
+                }
+                app.exit(0);
+            }
+            _ => {}
+        });
+
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone());
+    }
+
+    builder.build(app)?;
+    Ok(())
+}
+
+/// Phase 38 Sprint 38.0.8 — Lightweight Agent Wallet system tray / menu bar / status menu.
+/// Exposes Open Agent Wallet, Pending approval requests (N), Automatic spend ($0 · Off),
+/// Pause all requests / Resume, opt-in Start locked at login, and Quit wallet.
+pub fn setup_wallet_tray(app: &AppHandle) -> tauri::Result<()> {
+    let autostart_enabled = app.autolaunch().is_enabled().unwrap_or(false);
+    if let Some(wallet_state) = app.try_state::<WalletModeState>() {
+        let _ = wallet_state.set_launch_at_login(autostart_enabled);
+    }
+
+    let status = app
+        .try_state::<WalletModeState>()
+        .map(|s| s.snapshot())
+        .unwrap_or_default();
+
+    let open_item = MenuItem::with_id(app, "wallet_open", format_wallet_open_label(), true, None::<&str>)?;
+    let pending_item = MenuItem::with_id(
+        app,
+        "wallet_pending",
+        format_wallet_pending_label(status.pending_approvals),
+        true,
+        None::<&str>,
+    )?;
+    let spend_item = MenuItem::with_id(
+        app,
+        "wallet_spend",
+        format_automatic_spend_label(status.automatic_spend_limit_usd),
+        false,
+        None::<&str>,
+    )?;
+    let pause_item = MenuItem::with_id(
+        app,
+        "wallet_pause",
+        format_wallet_pause_label(status.requests_paused),
+        true,
+        None::<&str>,
+    )?;
+    let autostart_item = MenuItem::with_id(
+        app,
+        "wallet_autostart",
+        format_wallet_autostart_label(autostart_enabled),
+        true,
+        None::<&str>,
+    )?;
+    let quit_item = MenuItem::with_id(app, "wallet_quit", format_wallet_quit_label(), true, None::<&str>)?;
+
+    let menu = Menu::with_items(
+        app,
+        &[
+            &open_item,
+            &pending_item,
+            &spend_item,
+            &pause_item,
+            &autostart_item,
+            &quit_item,
+        ],
+    )?;
+
+    let pause_item_handle = pause_item.clone();
+    let autostart_item_handle = autostart_item.clone();
+
+    let mut builder = TrayIconBuilder::new()
+        .menu(&menu)
+        .tooltip("Agent OS Wallet — Locked by default · Automatic spend $0")
+        .on_menu_event(move |app, event| match event.id.as_ref() {
+            "wallet_open" => {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
+            }
+            "wallet_pending" => {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
+                let _ = app.emit("open-approval-review", "tray");
+            }
+            "wallet_pause" => {
+                if let Some(wallet_state) = app.try_state::<WalletModeState>() {
+                    let next_paused = !wallet_state.snapshot().requests_paused;
+                    if let Ok(updated) = wallet_state.set_requests_paused(next_paused) {
+                        if updated.requests_paused {
+                            if let Some(auth) = app.try_state::<DeviceAuthState>() {
+                                auth.trigger_relock(RelockTrigger::PauseAll);
+                            }
+                        }
+                        let _ = pause_item_handle.set_text(format_wallet_pause_label(updated.requests_paused));
+                        let _ = app.emit("wallet-pause-changed", updated);
+                    }
+                }
+            }
+            "wallet_autostart" => {
+                let manager = app.autolaunch();
+                let currently_enabled = manager.is_enabled().unwrap_or(false);
+                let next_enabled = if currently_enabled {
+                    let _ = manager.disable();
+                    false
+                } else {
+                    let _ = manager.enable();
+                    true
+                };
+                if let Some(wallet_state) = app.try_state::<WalletModeState>() {
+                    let _ = wallet_state.set_launch_at_login(next_enabled);
+                }
+                let _ = autostart_item_handle.set_text(format_wallet_autostart_label(next_enabled));
+            }
+            "wallet_quit" => {
+                if let Some(auth) = app.try_state::<DeviceAuthState>() {
+                    auth.trigger_relock(RelockTrigger::AppRestart);
+                }
+                if let Some(wallet_state) = app.try_state::<WalletModeState>() {
+                    wallet_state.request_clean_quit();
+                }
                 if let Some(state) = app.try_state::<SidecarState>() {
                     state.shutdown();
                 }

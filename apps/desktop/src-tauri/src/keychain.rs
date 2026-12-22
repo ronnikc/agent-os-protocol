@@ -139,6 +139,28 @@ pub fn clear_wallet_unlock_key(wallet_id: &str) -> Result<bool, String> {
     }
 }
 
+/// Returns masked keychain enrollment status for a wallet without ever exposing raw key bytes
+/// over WebView IPC or to AI agent subprocesses.
+pub fn get_wallet_keychain_status(wallet_id: &str) -> Result<KeychainStatus, String> {
+    let clean_id = validate_wallet_id(wallet_id)?;
+    let entry =
+        Entry::new(WALLET_SERVICE_NAME, &clean_id).map_err(|e| format!("Wallet keychain error: {e}"))?;
+    match entry.get_password() {
+        Ok(val) => Ok(KeychainStatus {
+            provider: clean_id,
+            configured: true,
+            hint: Some(mask_hint(&val)),
+            backend: "os-keychain",
+        }),
+        Err(_) => Ok(KeychainStatus {
+            provider: clean_id,
+            configured: false,
+            hint: None,
+            backend: "os-keychain",
+        }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
