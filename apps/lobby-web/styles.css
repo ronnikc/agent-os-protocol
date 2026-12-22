@@ -1278,3 +1278,60 @@ details.card-collapsible[open] > summary.card-header {
   .p39-lobby-main { padding: 10px; }
   .p39-workspace-bar, .p39-card { padding: 12px; }
 }
+body.p39-presenting .header,
+body.p39-presenting #lobby-main,
+body.p39-presenting #view-marketplace {
+  visibility: hidden;
+}
+.p39-presenter-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9800;
+  background: var(--p39-base);
+  color: var(--p39-head);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: clamp(16px, 4vw, 48px);
+  box-sizing: border-box;
+}
+.p39-presenter-overlay[hidden] { display: none !important; }
+.p39-presenter-frame {
+  width: min(920px, 100%);
+  background: var(--p39-paper);
+  border: 1px solid var(--p39-border);
+  border-radius: 18px;
+  padding: clamp(20px, 3vw, 36px);
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+.p39-presenter-top,
+.p39-presenter-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.p39-presenter-stage h2 {
+  margin: 8px 0 12px 0;
+  font-size: clamp(22px, 3vw, 32px);
+  color: var(--p39-head);
+}
+.p39-presenter-body {
+  font-size: 16px;
+  line-height: 1.6;
+  color: var(--p39-ice);
+  margin: 0 0 12px 0;
+}
+.p39-presenter-actor {
+  font-size: 13px;
+  color: var(--p39-grey);
+  margin: 0;
+}
+.p39-pill-sample {
+  background: rgba(255, 209, 138, 0.2);
+  color: var(--p39-amber);
+  border-color: var(--p39-amber);
+}
