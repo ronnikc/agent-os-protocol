@@ -42,7 +42,7 @@ const hexDigest = (text: string) => 'sha256:' + sha(text);
 type Reply = { status: number; headers: Record<string, string>; body: Record<string, unknown> };
 const opaque = (): Reply => ({ status: 404, headers: {}, body: { error: 'recovery_not_found' } });
 
-function unresolved(attempt: Scope, stuck: boolean): Reply {
+export function unresolved(attempt: Scope, stuck: boolean): Reply {
   return {
     status: stuck ? 503 : 409,
     headers: stuck ? {} : { 'Retry-After': '5' },
@@ -53,7 +53,7 @@ function unresolved(attempt: Scope, stuck: boolean): Reply {
 }
 
 // One durable attempt. The subject of a query is never used to select its payment rail.
-class OfflineJournal {
+export class OfflineJournal {
   readonly paid = new Set<string>();
   readonly attempt: Scope;
   readonly stored: Fixture['storedResponse'] | null;
@@ -102,7 +102,7 @@ class OfflineJournal {
 }
 
 // Separate client checks the wire projection and persists its decision before a simulated tick.
-function observe(f: Fixture, r: Reply) {
+export function observe(f: Fixture, r: Reply) {
   const { body, status } = r;
   const delay = new Headers(r.headers).get('retry-after');
   const { paymentIdentifier, operationId } = f.attempt;
@@ -262,7 +262,7 @@ function transferLookup(c: ConcordiumPack, p: Profile,
     paidId: 'tx:' + t.network + ':' + t.txHash + '#' + t.eventIndex };
 }
 
-function purchase(attempt: Scope, requestUtf8: string, paid: Result, bytesUtf8: string): Fixture {
+export function purchase(attempt: Scope, requestUtf8: string, paid: Result, bytesUtf8: string): Fixture {
   const { payer, budgetId } = attempt;
   const paidId = paid.paidId!;
   const binding = { ...attempt, paidId };

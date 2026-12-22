@@ -2,7 +2,7 @@
 
 This test pack covers the proposed [delivery recovery profile](https://github.com/x402-foundation/x402/issues/4774)
 and its boundary with [settlement recovery v0.11](https://github.com/a32116150-ctrl/x402/blob/c0f70afcafbe954291078f2173b871ab0c2888a7/specs/extensions/extension-recovery.md#L253-L295).
-All purchases are simulated. The Fizzl Trust Index test replays a public historical snapshot. No funds, credentials or access to a deployment are needed.
+All purchases in the default suite are simulated. The Fizzl Trust Index test replays a public historical snapshot. No funds, credentials or access to a deployment are needed.
 
 ## Independent offline check
 
@@ -62,6 +62,10 @@ Credit to **[Fizzl (fizzl.eu)](https://fizzl.eu)** and [@Fizzl13](https://github
 | [#4767 buyer requirements](https://github.com/x402-foundation/x402/pull/4767) | A pre-payment `buyer_proof_verifier_unavailable` response preserves the proof and allows a delayed retry. Keep this separate from a `503 payment_unresolved` after dispatch. |
 
 The historical trust registration and the synthetic delivery are unrelated. No FZDL v2 evidence, independent Fizzl run, live settlement or buyer acceptance is claimed.
+
+### Optional first-party chain validation
+
+The [operator procedure](./x402-ccd-operator.md) verifies two externally authorized CCD transfers, then runs the seven recovery cases against isolated local merchant state. Testnet comes first. A separately approved reduced-value Mainnet run requires revalidated Testnet results. These runs remain separate from independent evidence. The normal test command uses SDK doubles for both profiles and never sends a payment.
 
 ### Independent testnet reproduction
 
