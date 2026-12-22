@@ -176,6 +176,11 @@ async function main(): Promise<void> {
   assert.equal(timed.tick().clockLabel, '0:00 / 0:45');
   console.log('  [PASS] Five full chapters, automatic stop, replay and pause');
 
+  const pending = [{ request_id: 'review', status: 'pending' }];
+  for (const envelope of [{ requests: pending }, { items: pending }, { data: pending }]) {
+    assert.equal(roleShell.hostedCollection(envelope, 'requests').length, 1);
+  }
+  assert.throws(() => roleShell.hostedCollection({}, 'requests'));
   const baseTabs = ['overview', 'agents', 'tasks', 'activity'];
   const member = { role: 'member', authenticated: true, permissions: { canApprove: true },
     visibleTabs: [...baseTabs, 'messages', 'approvals'] };

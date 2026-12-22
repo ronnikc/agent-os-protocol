@@ -712,11 +712,33 @@ window.reconnectLobbyWorkspace = async function() {
   }
 };
 
+function resetRoomForSession() {
+  roomDrafts.clear();
+  const input = document.getElementById('chat-input-text');
+  if (input) input.value = '';
+  state.lobbies = [];
+  state.activeLobbyId = null;
+  clearRoom();
+  Object.assign(state.reliability, { status: 'loading', roomStatus: 'loading' });
+  renderHostedCard();
+  displayRoom();
+}
+
+window.addEventListener('storage', event => {
+  if (event.key && event.key !== 'agentos.hosted.session') return;
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem('agentos.hosted.session') || 'null'); } catch { /* signed out */ }
+  if ((saved?.token || null) === state.session.token) return;
+  state.session = saved?.token && saved.lobbyId ? saved :
+    { token: null, identityRef: null, lobbyId: null, isPlatformAdmin: false };
+  resetRoomForSession();
+  void pollLobbies();
+});
+
 window.continueAsLobbyGuest = async function() {
   state.session = { token: null, identityRef: null, lobbyId: null, isPlatformAdmin: false };
   persistSession();
-  renderHostedCard();
-  await selectLobby(null);
+  resetRoomForSession();
   await pollLobbies();
 };
 

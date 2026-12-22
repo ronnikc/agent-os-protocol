@@ -1833,6 +1833,7 @@ body.p39-role-panel .p39-hosted-shell {
   align-items: center;
   min-width: 44px;
   min-height: 44px;
+  gap: 6px;
   color: #91e8dd;
   cursor: pointer;
 }
@@ -1858,3 +1859,5 @@ body.p39-role-panel .p39-hosted-shell {
   .p39-hosted-shell .p39-btn-primary { min-height: 48px; }
   .p39-hosted-shell .p39-role-tab { flex: 1 1 45%; justify-content: center; padding: 8px; }
 }
+.p39-hosted-shell time { color: #afc2da; font-size: 14px; }
+.p39-hosted-shell .p39-role-tab { flex-wrap: wrap; }

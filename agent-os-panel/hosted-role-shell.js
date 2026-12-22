@@ -126,7 +126,7 @@ export function formatPanelActivityHtml(ev) {
   delete safe.apiKey;
   delete safe.invite_token;
   delete safe.secret;
-  const actor = safe.actor_display_name || safe.actor_id || 'Workspace';
+  const actor = safe.actor_display_name || safe.actor_name || safe.actor_id || 'Workspace';
   const type = String(safe.type || 'activity');
   const summary =
     safe.summary ||
@@ -135,6 +135,7 @@ export function formatPanelActivityHtml(ev) {
   return `
     <div class="p39-panel-activity-item">
       <p class="p39-panel-activity-text">${esc(summary)}</p>
+      ${hostedTime(safe.at || safe.created_at || safe.timestamp)}
       <details class="p39-tech-details">
         <summary>Technical details</summary>
         <pre>${esc(JSON.stringify(safe, null, 2))}</pre>
@@ -174,6 +175,13 @@ function escHtml(val) {
     .replaceAll("'", '&#39;');
 }
 
+
+function hostedTime(value) {
+  if (!value) return '';
+  const when = new Date(value);
+  if (!Number.isFinite(when.getTime())) return '';
+  return `<time datetime="${when.toISOString()}">${esc(when.toLocaleString())}</time>`;
+}
 
 const api = '/api/v1/agent-lobby';
 const esc = escHtml;
@@ -249,7 +257,7 @@ function taskRow(task, model, expanded = false) {
   return `<article>
     <div class="p39-hosted-banner"><h3>${expanded || !idOf(task) ? esc(task.title) :
       model.link('tasks', task.title || 'Task details', idOf(task))}</h3>${badge(label(task.status))}</div>
-    <p>${esc(who)}</p>
+    <p>${esc(who)} ${hostedTime(task.updated_at || task.created_at)}</p>
     ${expanded ? `<p>${esc(task.description)}</p><h3>Result</h3><p class="p39-output">${esc(result || 'No result available.')}</p>` : ''}
   </article>`;
 }
@@ -264,7 +272,8 @@ function renderSection(m) {
   if (!tab) {
     const restricted = HOSTED_ROLE_TABS.owner.some(t => t.id === route.section);
     return `<h2>${restricted ? 'Team access is required for this view.' : 'Page not found'}</h2>
-      <p>${restricted ? 'Check your workspace or sign in with an invited account.' : 'This bookmark is unavailable.'}</p>${back}`;
+      <p>${restricted ? 'Check your workspace or sign in with an invited account.' : 'This bookmark is unavailable.'}</p>
+      ${restricted && !m.session?.token ? button('guest', 'Continue as guest') : ''}${back}`;
   }
   if (route.entityId) {
     const item = tab === 'tasks' ? tasks.find(t => idOf(t) === route.entityId)
@@ -280,6 +289,8 @@ function renderSection(m) {
   switch (tab) {
     case 'overview':
       return `<div class="p39-hosted-banner"><h2>Workspace overview</h2>${newTask}</div>
+        ${m.pendingCount > 0 ? `<aside class="p39-hosted-notice">${link('approvals',
+          m.pendingCount === 1 ? 'Review 1 pending request' : 'Review ' + m.pendingCount + ' pending requests')}</aside>` : ''}
         <div class="p39-metrics">${link('agents', agents.length + ' connected agents')}
         ${link('tasks', tasks.length + ' tasks') }${link('activity', 'Team activity')}</div>
         <h2>Recent work</h2>${tasks.slice(0, 3).map(t => taskRow(t, m)).join('') ||
@@ -485,6 +496,8 @@ export async function initHostedRolePanelShell(readSession) {
     pending = controller;
     const timeout = setTimeout(() => controller.abort(), 7500);
     const route = parseSafePanelRoute(location);
+    if (route.section === 'apps') route.section = 'integrations';
+    if (route.section === 'requests') route.section = 'approvals';
     const session = readSession();
     const selected = new URLSearchParams(location.search).get('lobby');
     const back = `<a class="p39-btn-secondary" href="${esc(route.returnTo)}">Back to Lobby</a>`;
@@ -512,9 +525,17 @@ export async function initHostedRolePanelShell(readSession) {
       const permissions = reader ? {} : caps.permissions;
       const tab = tabs.find(t => t.id === route.section)?.id;
       const link = (section, text, item) => `<a data-panel-link href="${esc(pathFor(room.lobby_id, section, route.returnTo, item))}">${esc(text)}</a>`;
-      const data = await dataFor(tab, async (path, key = path) => hostedCollection(await get(base + path), key));
+      const load = async (path, key = path) => hostedCollection(await get(base + path), key);
+      // Pending counts come from the same room and grant as the decision queue.
+      // An unavailable queue must never be reported as an empty queue.
+      const [data, pendingRows] = await Promise.all([
+        dataFor(tab, load),
+        tab !== 'approvals' && tabs.some(t => t.id === 'approvals')
+          ? load('requests/pending', 'requests').catch(() => null) : null,
+      ]);
+      const pendingCount = (tab === 'approvals' ? data.rows : pendingRows)?.length;
       if (seq !== revision) return;
-      model = { ...data, room, route, role, session, permissions, link, tab, base };
+      model = { ...data, room, route, role, session, permissions, link, tab, base, pendingCount };
       const title = role === 'invited' ? 'Invited · Read-only' : reader ? 'Guest · Read-only' : role[0].toUpperCase() + role.slice(1);
       document.body.classList.toggle('p39-role-guest', reader);
       root.innerHTML = `
@@ -531,10 +552,12 @@ export async function initHostedRolePanelShell(readSession) {
           <div class="p39-hosted-actions" role="status"><span class="p39-hosted-pill p39-hosted-status">Connected</span>
             ${badge(title)}${reader ? badge(HOSTED_CAPABILITY_LABELS.guestSpendPill) : ''}</div>
         </div>
+        ${reader && !session?.token ? `<p>${esc(HOSTED_CAPABILITY_LABELS.guestBanner)}</p>` : ''}
         ${session?.token && !caps.authenticated ? '<p role="status">Team access is unavailable here. Sign in again for member controls.</p>' : ''}
         <nav aria-label="Workspace sections" class="p39-role-tablist">
           ${tabs.map(t => `<a data-panel-link class="p39-role-tab" ${t.id === tab ? 'aria-current="page"' : ''}
-            href="${esc(pathFor(room.lobby_id, t.id, route.returnTo))}">${esc(t.label)}</a>`).join('')}
+            href="${esc(pathFor(room.lobby_id, t.id, route.returnTo))}"><span>${esc(t.label)}</span>${t.id === 'approvals' && pendingCount != null ?
+              ` <span class="p39-hosted-pill" aria-label="${pendingCount} pending">${pendingCount}</span>` : ''}</a>`).join('')}
         </nav>
         <main id="workspace" tabindex="-1">${notice ? `<p role="status">${esc(notice)}</p>` : ''}${renderSection(model)}</main>
         <footer>${esc(HOSTED_CAPABILITY_LABELS.hostedModeBanner)}</footer>`;
@@ -544,6 +567,19 @@ export async function initHostedRolePanelShell(readSession) {
       };
       root.querySelector('[name=room]').onchange = e =>
         navigate(pathFor(e.target.value, 'overview', '/?lobby=' + encodeURIComponent(e.target.value)));
+      const nav = root.querySelector('nav');
+      nav.onkeydown = event => {
+        if (event.altKey || event.ctrlKey || event.metaKey) return;
+        const links = [...nav.querySelectorAll('a')];
+        const i = links.indexOf(document.activeElement);
+        if (i < 0) return;
+        const next = { Home: 0, End: links.length - 1, ArrowLeft: (i + links.length - 1) % links.length,
+          ArrowRight: (i + 1) % links.length }[event.key];
+        if (typeof next === 'number') {
+          event.preventDefault();
+          links[next].focus();
+        }
+      };
       installList(root, model);
       if (seq > 1) root.querySelector('main').focus();
     } catch (error) {
@@ -563,6 +599,9 @@ export async function initHostedRolePanelShell(readSession) {
   });
   window.addEventListener('popstate', () => void refresh());
   window.addEventListener('online', () => void refresh());
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && model && !root.querySelector('dialog[open]')) void refresh();
+  });
   window.addEventListener('offline', () => {
     revision++;
     pending?.abort();

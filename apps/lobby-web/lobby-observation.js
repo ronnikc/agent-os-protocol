@@ -26,6 +26,13 @@ function esc(val) {
     .replaceAll("'", '&#39;');
 }
 
+function showTime(value) {
+  if (!value) return '';
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return '';
+  return `<time class="p39-dir-sub" datetime="${date.toISOString()}">${esc(date.toLocaleString())}</time>`;
+}
+
 function createAccessibleModalController(modalEl, closeBtnEl, titleEl) {
   let opener = null;
 
@@ -305,6 +312,7 @@ function initObservationShell() {
             } else if (action === 'continue_guest') {
               await window.continueAsLobbyGuest();
             } else if (action === 'sign_in') {
+              try { localStorage.removeItem('agentos.hosted.session'); } catch { /* optional storage */ }
               window.location.assign('/panel/?legacy=1');
             } else if (action === 'switch_room') {
               renderLobbyDirectory(directoryDialog);
@@ -409,6 +417,7 @@ function initObservationShell() {
                 <div>
                   <strong>${esc(t.title || t.task_id || 'Task')}</strong>
                   <span class="p39-dir-sub">${esc(t.assignee_display_name || st.agents.find(a => a.agent_id === t.assigned_to)?.display_name || 'Team')}</span>
+                  ${showTime(t.updated_at || t.created_at)}
                 </div>
                 <span class="p39-pill">${esc(t.status || 'open')}</span>
               </div>
@@ -436,6 +445,7 @@ function initObservationShell() {
             return `
               <div class="p39-activity-row">
                 <p class="p39-activity-summary">${esc(item.summary)}</p>
+                ${showTime(item.at)}
                 <details class="p39-tech-details">
                   <summary>Technical details</summary>
                   <pre>${esc(item.technicalJson)}</pre>
