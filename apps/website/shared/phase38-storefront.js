@@ -102,7 +102,7 @@ export function validateCreatorServiceDraft(draft) {
   const deliverable = String(draft?.deliverable || '').trim();
   const priceDisplay = String(draft?.priceDisplay || '').trim();
 
-  if (!agentId || !/^(did:ccd:(mainnet|testnet):[A-Za-z0-9]{10,80}|agent-[a-z0-9_-]{2,48})$/i.test(agentId)) {
+  if (!agentId || !/^(did:ccd:(mainnet|testnet):(?:agent:[a-z0-9_-]{2,96}|[A-Za-z0-9]{10,80})|agent-[a-z0-9_-]{2,48})$/i.test(agentId)) {
     errors.push('Provide a valid Concordium Agent ID (did:ccd:...) or local trained agent identifier (agent-...).');
   }
   if (title.length < 3 || title.length > 96) {
@@ -281,3 +281,30 @@ export function readCheckoutDraft(storage) {
     return null;
   }
 }
+
+// A per-tab form draft is intentionally separate from durable public order
+// references. Reopening a form never initiates a payment or submits its text.
+export function bindCheckoutDraft(slug, prefix, rails) {
+  const input = document.getElementById(prefix + '-input-prompt');
+  const select = document.getElementById(prefix + '-rail-select');
+  if (!input || !select) return;
+  const railKey = r => r ? r.chain + '|' + r.asset : '';
+  const key = CHECKOUT_DRAFT_KEY + ':' + slug;
+  const storage = {
+    getItem: () => sessionStorage.getItem(key),
+    setItem: (_, value) => sessionStorage.setItem(key, value),
+  };
+  const saved = readCheckoutDraft(storage);
+  if (saved?.slug === slug) {
+    input.value = saved.brief;
+    const i = rails.findIndex(r => railKey(r) === saved.selectedRail);
+    select.value = i < 0 ? '' : String(i);
+  }
+  const save = () => saveCheckoutDraft(storage, {
+    slug, brief: input.value, selectedRail: railKey(rails[select.value]),
+  });
+  input.oninput = save;
+  select.onchange = save;
+}
+
+export const CREATOR_HANDOFF = 'agent_os_creator_preview_v1';

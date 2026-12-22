@@ -102,7 +102,7 @@ pub fn to_spec_caip2_network(input: &str) -> Result<String, String> {
 /// Deep links NEVER auto-sign.
 pub fn parse_review_only_deep_link(url: &str) -> Option<DeepLinkReviewIntent> {
     let trimmed = url.trim();
-    if !trimmed.starts_with("agent-os://open-approval") {
+    if !trimmed.starts_with("agent-os://open-approval?") {
         return None;
     }
     let query = trimmed.split_once('?')?.1;
@@ -154,7 +154,11 @@ pub fn validate_approval_request(
     if req.expires_at_ms <= now_ms {
         return Err("APPROVAL_EXPIRED: Request has expired and cannot be approved.".to_string());
     }
-    let min_total = req.service_price_micro.saturating_add(req.max_fee_micro);
+    let min_total = req.service_price_micro.checked_add(req.max_fee_micro)
+        .ok_or_else(|| "TOTAL_MISMATCH: Amount out of range.".to_string())?;
+    if req.max_total_micro > 9_007_199_254_740_991 || req.expires_at_ms > 8_640_000_000_000_000 {
+        return Err("DISPLAY_RANGE: Cannot show exact terms.".to_string());
+    }
     if req.max_total_micro < min_total {
         return Err("TOTAL_MISMATCH: maxTotal must be >= servicePrice + maxFee.".to_string());
     }
@@ -214,14 +218,28 @@ impl ApprovalWindowState {
         if guard.settled_ids.contains(&validated.operation_id) {
             return Err("APPROVAL_REPLAY_BLOCKED: Operation has already been decided.".to_string());
         }
+        if let Some(existing) = guard.pending.get(&validated.operation_id) {
+            if existing != &validated {
+                return Err("APPROVAL_TERMS_CHANGED: Use a new operation ID for revised terms.".into());
+            }
+            return Ok(existing.clone());
+        }
         guard.pending.insert(validated.operation_id.clone(), validated.clone());
         guard
             .pending_signer_owners
             .insert(validated.operation_id.clone(), "desktop".to_string());
         let count = guard.pending.len();
-        drop(guard);
         wallet_mode.set_pending_approvals(count);
         Ok(validated)
+    }
+
+    pub fn pending_review(&self, id: Option<&str>) -> Result<ValidatedApprovalReview, String> {
+        let guard = self.inner.lock().map_err(|_| "APPROVAL_STORE_LOCK_POISONED".to_string())?;
+        let selected = match id {
+            Some(op) => guard.pending.get(op),
+            None => guard.pending.values().min_by_key(|r| r.expires_at_ms),
+        };
+        selected.cloned().ok_or_else(|| "No matching pending approval on this device.".to_string())
     }
 
     pub fn submit_decision(
@@ -243,33 +261,29 @@ impl ApprovalWindowState {
             return Err("MISSING_OPERATION_ID".to_string());
         }
 
-        let review = {
-            let mut guard = self
-                .inner
-                .lock()
-                .map_err(|_| "APPROVAL_STORE_LOCK_POISONED".to_string())?;
-            if guard.settled_ids.contains(op) {
-                return Err("APPROVAL_REPLAY_BLOCKED: Operation already decided.".to_string());
-            }
-            let Some(item) = guard.pending.remove(op) else {
-                return Err("UNKNOWN_OPERATION_ID: No pending approval review matches this operationId.".to_string());
-            };
-            guard.pending_signer_owners.remove(op);
-            let remaining = guard.pending.len();
-            wallet_mode.set_pending_approvals(remaining);
-            item
-        };
-
-        if review.expires_at_ms <= now_ms {
-            device_auth.trigger_relock(RelockTrigger::ManualLock);
-            wallet_mode.set_locked(true);
-            return Err("APPROVAL_EXPIRED: Request expired before decision.".to_string());
+        // Check and settle under one lock. A paused or failed approval remains declineable.
+        let mut guard = self.inner.lock().map_err(|_| "APPROVAL_STORE_LOCK_POISONED".to_string())?;
+        if guard.settled_ids.contains(op) {
+            return Err("APPROVAL_REPLAY_BLOCKED: Operation already decided.".into());
         }
+        let review = guard.pending.get(op).cloned().ok_or_else(|| "UNKNOWN_OPERATION_ID".to_string())?;
+        if approve {
+            if review.expires_at_ms <= now_ms {
+                device_auth.trigger_relock(RelockTrigger::ManualLock);
+                wallet_mode.set_locked(true);
+                return Err("APPROVAL_EXPIRED: Request expired before decision.".into());
+            }
+            device_auth.unlock_for_single_operation(op, now_ms, wallet_mode.snapshot().requests_paused)?;
+            let post_lock = device_auth.consume_single_operation_unlock(op, now_ms)?;
+            wallet_mode.set_locked(post_lock.locked);
+        }
+        guard.settled_ids.insert(op.to_string());
+        guard.pending.remove(op);
+        guard.pending_signer_owners.remove(op);
+        wallet_mode.set_pending_approvals(guard.pending.len());
+        drop(guard);
 
         if !approve {
-            if let Ok(mut guard) = self.inner.lock() {
-                guard.settled_ids.insert(op.to_string());
-            }
             device_auth.trigger_relock(RelockTrigger::ManualLock);
             wallet_mode.set_locked(true);
             wallet_mode.record_history_entry(WalletHistoryEntry {
@@ -293,19 +307,6 @@ impl ApprovalWindowState {
             });
         }
 
-        if wallet_mode.snapshot().requests_paused {
-            return Err("WALLET_REQUESTS_PAUSED: Cannot approve while requests are paused.".to_string());
-        }
-
-        // Single-operation unlock + immediate consumption and re-lock.
-        device_auth.unlock_for_single_operation(op, now_ms, false)?;
-        let post_lock = device_auth.consume_single_operation_unlock(op, now_ms)?;
-        wallet_mode.set_locked(post_lock.locked);
-
-        if let Ok(mut guard) = self.inner.lock() {
-            guard.settled_ids.insert(op.to_string());
-        }
-
         wallet_mode.record_history_entry(WalletHistoryEntry {
             operation_id: op.to_string(),
             summary: review.summary,
@@ -321,7 +322,7 @@ impl ApprovalWindowState {
         Ok(ApprovalDecisionOutcome {
             operation_id: op.to_string(),
             approved: true,
-            wallet_locked_after: post_lock.locked,
+            wallet_locked_after: device_auth.snapshot().locked,
             caip2_network: review.caip2_network,
             status: "approved_once_and_relocked".to_string(),
             message: "Approved once and immediately re-locked.".to_string(),
@@ -547,5 +548,25 @@ mod tests {
             .verify_disposable_vault_import(tampered, None, None, None, None)
             .unwrap_err();
         assert!(err.contains("TAMPERED_VAULT_METADATA"));
+    }
+
+    #[test]
+    fn private_review_pins_terms_and_keeps_paused_item_declineable() {
+        let state = ApprovalWindowState::default();
+        let mode = WalletModeState::default();
+        let auth = DeviceAuthState::default();
+        let mut req = sample_req();
+        let review = state.stage_review(&req, 1, &mode).unwrap();
+        req.agent_id.push_str("-new");
+        assert!(state.stage_review(&req, 2, &mode).is_err());
+        assert!(state.pending_review(Some("missing")).is_err());
+        assert_eq!(state.pending_review(None).unwrap(), review);
+        mode.set_requests_paused(true).unwrap();
+        let op = &req.operation_id;
+        assert!(state.submit_decision(op, true, "window", 3, &auth, &mode).is_err());
+        assert_eq!(mode.snapshot().pending_approvals, 1);
+        assert!(!state.submit_decision(op, false, "window", 4, &auth, &mode).unwrap().approved);
+        assert_eq!(mode.snapshot().pending_approvals, 0);
+        assert!(auth.snapshot().locked);
     }
 }

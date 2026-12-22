@@ -6,6 +6,7 @@
  * Zero CDN dependencies, zero secret storage, works independently without Lobby or Panel redirects.
  */
 
+import { bindCheckoutDraft, CREATOR_HANDOFF, validateCreatorServiceDraft } from '/shared/phase38-storefront.js';
 import { buildExplorerTxUrl, executeLivePaidX402Service } from '/shared/x402-wallet-pay.js?v=6.0.0-wc3';
 import { hasConcordiumSigner, resolveConcordiumProvider } from '/shared/concordium-mobile-wc.js?v=6.0.0-wc3';
 import { createAdminSecurityInboxController } from '/shared/admin-security-inbox.js?v=5.0.0-alerts1';
@@ -748,6 +749,7 @@ function openServiceDrawer(slug, mode) {
       })
       .join('');
   }
+  bindCheckoutDraft(svc.slug, 'drawer', svc.paymentRails || []);
   updateDrawerPayButtonLabel();
   if ($('drawer-avatar-wrap')) $('drawer-avatar-wrap').hidden = true;
   if (mode === 'quote') {
@@ -761,7 +763,14 @@ function openServiceDrawer(slug, mode) {
     }
     $('drawer-input-prompt')?.focus();
   } else {
-    void runDrawerDryRun();
+    const price = svc.paymentRails?.[0];
+    $('drawer-status').textContent = 'Free sample · $0 · No wallet or order required.';
+    const example = svc.sampleOutput || svc.exampleOutput;
+    $('drawer-output-pre').textContent = (example
+      ? (typeof example === 'string' ? example : JSON.stringify(example, null, 2))
+      : 'Example brief for ' + svc.title + '\n' + JSON.stringify(svc.sampleInput || {}, null, 2)
+        + '\nRun Free Preview to see the output for your brief.')
+      + (price ? '\nListed price for live work · ' + price.amountDisplay + ' ' + price.asset : '');
   }
   drawer?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
@@ -770,7 +779,11 @@ async function runDrawerLivePaid() {
   const svc = state.activeDrawerService;
   const payBtn = $('btn-drawer-pay-live');
   const statusEl = $('drawer-status');
-  if (!svc) return;
+  if (!svc || payBtn?.disabled) return;
+  if (!$('drawer-input-prompt')?.value.trim() || !$('drawer-rail-select')?.value) {
+    if (statusEl) statusEl.textContent = 'Enter a brief and select a payment rail before review.';
+    return;
+  }
   if (!svc.backendReady) {
     if (statusEl) statusEl.textContent = 'This service is in Draft / Preview Only mode (no live AI provider key bound).';
     return;
@@ -2214,6 +2227,25 @@ function initServicesPage() {
         }
       }
     } catch {}
+  }
+
+  if (location.hash === '#creator-draft') {
+    try {
+      const draft = JSON.parse(sessionStorage.getItem(CREATOR_HANDOFF));
+      if (draft && validateCreatorServiceDraft(draft).ok) {
+        switchTab('seller');
+        $('seller-template').value = 'custom-agent-service';
+        applySellerTemplate('custom-agent-service');
+        $('seller-title').value = draft.title;
+        $('seller-agent-did').value = draft.agentId;
+        $('seller-description').value = draft.deliverable;
+        $('seller-instruction-prompt').value = 'Buyer inputs: ' + draft.inputs + '\nDeliver: ' + draft.deliverable;
+        const amount = draft.priceDisplay.match(/^(\d+(?:\.\d{1,6})?)\s*CCD$/i);
+        $('rail-ccd-amount').value = amount?.[1] || '';
+        $('seller-publish-status').textContent = 'Draft only. Verify agent control, select your model and confirm all prices before publishing.';
+        $('seller-title').focus();
+      }
+    } catch { $('seller-publish-status').textContent = 'Draft unavailable. Reopen Creator Studio.'; }
   }
 
   // Kick off async catalog refresh (fast same-origin mirror first, then live Lobby refresh in background)

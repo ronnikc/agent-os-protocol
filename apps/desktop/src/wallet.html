@@ -51,12 +51,13 @@
           <strong>Start locked at login</strong>
           <p class="dw-subtitle">Opt-in (default off). Starts locked with $0 automatic spending.</p>
         </div>
-        <span id="dw-autostart-badge" class="dw-pill">Off (opt-in)</span>
+        <button type="button" id="dw-autostart-badge" class="dw-btn" aria-pressed="false">Off (opt-in)</button>
       </div>
 
       <div class="dw-actions">
         <button id="dw-relock-now" type="button" class="dw-btn">Lock now</button>
-        <a href="./approval.html" class="dw-btn dw-btn--primary">Review pending approvals</a>
+        <button id="dw-review" type="button" class="dw-btn dw-btn--primary">Review pending approvals</button>
+        <button id="dw-quit" type="button" class="dw-btn">Quit wallet</button>
       </div>
 
       <details class="dw-details">

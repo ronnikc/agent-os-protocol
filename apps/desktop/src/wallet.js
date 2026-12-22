@@ -87,6 +87,7 @@ export function createDesktopWalletController(invokeFn = getTauriInvoke()) {
       trayBtn.textContent = state.closeToTray ? 'On' : 'Off';
       trayBtn.setAttribute('aria-pressed', state.closeToTray ? 'true' : 'false');
     }
+    autoBadge?.setAttribute('aria-pressed', String(state.launchAtLogin));
     if (autoBadge) autoBadge.textContent = state.launchAtLogin ? 'On (starts locked)' : 'Off (opt-in)';
 
     if (state.requestsPaused) {
@@ -132,6 +133,7 @@ export function createDesktopWalletController(invokeFn = getTauriInvoke()) {
     showError('');
     if (!invokeFn) {
       renderStatus();
+      showError('Open the desktop app to manage wallet settings. This preview is read-only.');
       return state;
     }
     try {
@@ -155,7 +157,7 @@ export function createDesktopWalletController(invokeFn = getTauriInvoke()) {
         const updated = await invokeFn('set_wallet_requests_paused', { paused: !previous });
         state = { ...state, ...updated };
       } else {
-        state = { ...state, requestsPaused: !previous, locked: true };
+        throw new Error('Desktop wallet unavailable.');
       }
       renderStatus();
     } catch (err) {
@@ -176,7 +178,7 @@ export function createDesktopWalletController(invokeFn = getTauriInvoke()) {
         const updated = await invokeFn('set_wallet_close_to_tray', { enabled: !previous });
         state = { ...state, ...updated };
       } else {
-        state = { ...state, closeToTray: !previous };
+        throw new Error('Desktop wallet unavailable.');
       }
       renderStatus();
     } catch (err) {
@@ -212,6 +214,34 @@ export function createDesktopWalletController(invokeFn = getTauriInvoke()) {
     pauseBtn?.addEventListener('click', () => { void togglePause(pauseBtn); });
     trayBtn?.addEventListener('click', () => { void toggleCloseToTray(trayBtn); });
     lockBtn?.addEventListener('click', () => { void relockNow(lockBtn); });
+    if (!invokeFn) {
+      for (const button of document.querySelectorAll('#desktop-wallet-app button')) button.disabled = true;
+    } else {
+      function command(id, name, args) {
+        const btn = document.getElementById(id);
+        btn?.addEventListener('click', async () => {
+          btn.disabled = true;
+          showError('');
+          try {
+            await invokeFn(name, args());
+            if (name !== 'quit_wallet') await refresh();
+          } catch (err) {
+            showError(extractSafeErrorMessage(err));
+          } finally {
+            btn.disabled = false;
+          }
+        });
+      }
+      command('dw-review', 'open_wallet_review', () => ({ requestId: null }));
+      command('dw-quit', 'quit_wallet', () => ({}));
+      command('dw-autostart-badge', 'set_wallet_autostart', () => ({ enabled: !state.launchAtLogin }));
+      window.addEventListener('focus', refresh);
+      const listen = window.__TAURI__?.event?.listen;
+      if (listen) {
+        void listen('wallet-status-changed', refresh);
+        void listen('wallet-review-error', event => showError(extractSafeErrorMessage(event.payload)));
+      }
+    }
     void refresh();
   }
 

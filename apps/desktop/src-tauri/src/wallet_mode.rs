@@ -93,7 +93,7 @@ impl Default for WalletModeState {
 impl WalletModeState {
     pub fn new_with_args(args: &[String], state_dir: Option<&Path>) -> Self {
         let state = Self::default();
-        let wallet_only = parse_wallet_only_flag(args);
+        let wallet_only = cfg!(feature = "wallet-only") || parse_wallet_only_flag(args);
         if let Ok(mut guard) = state.status.lock() {
             guard.wallet_only_mode = wallet_only;
             // Startup invariant: signing authority ALWAYS starts locked.
@@ -110,17 +110,19 @@ impl WalletModeState {
     }
 
     fn load_persisted_prefs(&self, path: &Path) {
-        let Ok(raw) = fs::read_to_string(path) else {
-            return;
-        };
-        let Ok(prefs) = serde_json::from_str::<PersistedWalletPrefs>(&raw) else {
-            return;
+        let prefs = match fs::read_to_string(path) {
+            Ok(raw) => serde_json::from_str::<PersistedWalletPrefs>(&raw).ok(),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return,
+            Err(_) => None,
         };
         if let Ok(mut guard) = self.status.lock() {
-            guard.requests_paused = prefs.requests_paused;
-            guard.close_to_tray = prefs.close_to_tray;
-            guard.launch_at_login = prefs.launch_at_login;
             guard.locked = true;
+            guard.requests_paused = true;
+            if let Some(prefs) = prefs {
+                guard.requests_paused = prefs.requests_paused;
+                guard.close_to_tray = prefs.close_to_tray;
+                guard.launch_at_login = prefs.launch_at_login;
+            }
         }
     }
 
@@ -140,7 +142,10 @@ impl WalletModeState {
         };
         let encoded = serde_json::to_string_pretty(&prefs)
             .map_err(|e| format!("WALLET_STATE_SERIALIZE_ERROR: {e}"))?;
-        fs::write(&path, encoded).map_err(|e| format!("WALLET_STATE_WRITE_ERROR: {e}"))
+        let staged = path.with_extension(format!("{}.tmp", std::process::id()));
+        fs::write(&staged, encoded)
+            .and_then(|_| fs::rename(&staged, &path))
+            .map_err(|_| "WALLET_STATE_WRITE_ERROR: Cannot save wallet preferences.".to_string())
     }
 
     pub fn snapshot(&self) -> WalletModeStatus {
@@ -158,47 +163,29 @@ impl WalletModeState {
         WalletModeStatus::default()
     }
 
-    pub fn set_requests_paused(&self, paused: bool) -> Result<WalletModeStatus, String> {
-        let next = {
-            let mut guard = self
-                .status
-                .lock()
-                .map_err(|_| "WALLET_STATE_LOCK_POISONED".to_string())?;
-            guard.requests_paused = paused;
-            if paused {
-                // Emergency pause-all immediately locks signing authority as well.
-                guard.locked = true;
-            }
-            guard.clone()
-        };
+    // Serialize read/modify/persist. Never resume after a failed write.
+    fn update_prefs(&self, change: impl FnOnce(&mut WalletModeStatus)) -> Result<WalletModeStatus, String> {
+        let mut guard = self.status.lock().map_err(|_| "WALLET_STATE_LOCK_POISONED".to_string())?;
+        let mut next = guard.clone();
+        change(&mut next);
         self.persist_prefs(&next)?;
+        *guard = next.clone();
         Ok(next)
+    }
+
+    pub fn set_requests_paused(&self, paused: bool) -> Result<WalletModeStatus, String> {
+        self.update_prefs(|s| {
+            s.requests_paused = paused;
+            if paused { s.locked = true; }
+        })
     }
 
     pub fn set_close_to_tray(&self, enabled: bool) -> Result<WalletModeStatus, String> {
-        let next = {
-            let mut guard = self
-                .status
-                .lock()
-                .map_err(|_| "WALLET_STATE_LOCK_POISONED".to_string())?;
-            guard.close_to_tray = enabled;
-            guard.clone()
-        };
-        self.persist_prefs(&next)?;
-        Ok(next)
+        self.update_prefs(|s| s.close_to_tray = enabled)
     }
 
     pub fn set_launch_at_login(&self, enabled: bool) -> Result<WalletModeStatus, String> {
-        let next = {
-            let mut guard = self
-                .status
-                .lock()
-                .map_err(|_| "WALLET_STATE_LOCK_POISONED".to_string())?;
-            guard.launch_at_login = enabled;
-            guard.clone()
-        };
-        self.persist_prefs(&next)?;
-        Ok(next)
+        self.update_prefs(|s| s.launch_at_login = enabled)
     }
 
     pub fn set_pending_approvals(&self, count: usize) -> WalletModeStatus {
@@ -407,5 +394,17 @@ mod tests {
         assert_eq!(format_wallet_autostart_label(false), "Start locked at login");
         assert_eq!(format_wallet_autostart_label(true), "✓ Start locked at login");
         assert_eq!(format_wallet_quit_label(), "Quit wallet");
+    }
+
+    #[test]
+    fn unreadable_settings_pause_and_failed_write_never_resumes() {
+        let dir = std::env::temp_dir().join(format!("aos-prefs-{}", std::process::id()));
+        let file = dir.join("wallet-mode-state.json");
+        fs::create_dir_all(&file).unwrap();
+        let state = WalletModeState::new_with_args(&[], Some(&dir));
+        assert!(state.snapshot().requests_paused);
+        assert!(state.set_requests_paused(false).is_err());
+        assert!(state.snapshot().requests_paused);
+        fs::remove_dir_all(dir).unwrap();
     }
 }

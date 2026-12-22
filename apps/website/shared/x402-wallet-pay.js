@@ -265,7 +265,7 @@ export async function sendConcordiumDepositWithMemo({
  * Executes a real browser-wallet payment for a quoted x402 rail (`accepts[i]`), waits for
  * on-chain confirmation/finality, and returns the exact `PAYMENT-SIGNATURE` header object.
  */
-export async function payX402RailWithWallet({ rail, paymentId, preferredAccount = '', expectedPayer = '', onStatus }) {
+export async function payX402RailWithWallet({ rail, paymentId, preferredAccount = '', expectedPayer = '', onStatus, beforeSend, onBroadcast }) {
   if (!rail || !rail.network || !rail.payTo) {
     throw new Error('Missing x402 payment rail details.');
   }
@@ -295,14 +295,14 @@ export async function payX402RailWithWallet({ rail, paymentId, preferredAccount 
     const { AccountAddress, AccountTransactionType, CcdAmount } = await loadConcordiumWebSdk();
     const microCcd = decimalToAtomicBigInt(amountDisplay, 6);
     if (microCcd <= 0n) throw new Error('Payment must be greater than 0 CCD.');
-    const txHashRaw = await provider.sendTransaction(account, AccountTransactionType.Transfer, {
-      amount: CcdAmount.fromMicroCcd(microCcd),
-      toAddress: AccountAddress.fromBase58(payTo),
-    });
+    const transfer = { amount: CcdAmount.fromMicroCcd(microCcd), toAddress: AccountAddress.fromBase58(payTo) };
+    await beforeSend?.(account, microCcd);
+    const txHashRaw = await provider.sendTransaction(account, AccountTransactionType.Transfer, transfer);
     const txHash = typeof txHashRaw === 'string' ? txHashRaw.trim() : String(txHashRaw?.hash || txHashRaw || '').trim();
     if (!/^[a-fA-F0-9]{64}$/.test(txHash)) {
       throw new Error(`Concordium Wallet did not return a valid 64-hex transaction hash (got "${txHash}").`);
     }
+    onBroadcast?.(txHash);
     onStatus?.(`Broadcasted ${amountDisplay} CCD (tx ${txHash.slice(0, 12)}…) — waiting for Concordium finality (~4s)…`);
     await waitForConcordiumFinality(network, txHash, onStatus);
 
@@ -358,10 +358,12 @@ export async function payX402RailWithWallet({ rail, paymentId, preferredAccount 
     }
 
     onStatus?.(`Opening wallet prompt to send ${amountDisplay} ${asset} on ${rail.networkName || network}…`);
+    await beforeSend?.(from, decimalToAtomicBigInt(amountDisplay, isNative ? 18 : EVM_TOKENS[network][asset].decimals));
     const txHash = await eth.request({ method: 'eth_sendTransaction', params: [txParams] });
     if (!txHash || !/^0x[a-fA-F0-9]{64}$/.test(txHash)) {
       throw new Error('EVM wallet did not return a valid transaction hash.');
     }
+    onBroadcast?.(txHash);
     onStatus?.(`Broadcasted ${amountDisplay} ${asset} (tx ${txHash.slice(0, 12)}…) — waiting for confirmation…`);
     await waitForEvmReceipt(eth, txHash, onStatus);
 
@@ -465,6 +467,7 @@ export async function payX402RailWithWallet({ rail, paymentId, preferredAccount 
     }
 
     onStatus?.(`Opening Solana wallet to sign & send ${amountDisplay} ${asset}…`);
+    await beforeSend?.(payerStr, decimalToAtomicBigInt(amountDisplay, asset === 'SOL' ? 9 : 6));
     let sig = '';
     if (typeof sol.signAndSendTransaction === 'function') {
       const sent = await sol.signAndSendTransaction(tx);
@@ -480,6 +483,7 @@ export async function payX402RailWithWallet({ rail, paymentId, preferredAccount 
     }
     if (!sig) throw new Error('Solana wallet did not return a transaction signature.');
 
+    onBroadcast?.(sig);
     onStatus?.(`Broadcasted ${amountDisplay} ${asset} (sig ${sig.slice(0, 12)}…) — waiting for Solana finality…`);
     await waitForSolanaFinality(sig, onStatus);
 
@@ -506,7 +510,22 @@ export async function payX402RailWithWallet({ rail, paymentId, preferredAccount 
  *  3. Calls `POST /x402/services/:slug/invoke` with `Payment-Signature` + custom `input`
  *  4. Returns the real delivered output, artifact URL, on-chain explorer URL, and Lobby task receipt
  */
-export async function executeLivePaidX402Service({
+let inCheckout = false;
+export async function executeLivePaidX402Service(options) {
+  if (inCheckout) throw new Error('Finish the current checkout first.');
+  inCheckout = true;
+  try {
+    if (!globalThis.navigator?.locks) throw new Error('Use a browser with cross-tab checkout locking before paying.');
+    return await navigator.locks.request('aos-direct-checkout', { ifAvailable: true }, lock => {
+      if (!lock) throw new Error('Checkout already open in another tab.');
+      return executeReviewedCheckout(options);
+    });
+  } finally {
+    inCheckout = false;
+  }
+}
+
+async function executeReviewedCheckout({
   lobbyOrigin,
   slug,
   selectedChain = '',
@@ -520,9 +539,9 @@ export async function executeLivePaidX402Service({
 }) {
   const cleanOrigin = String(lobbyOrigin || 'https://lobby.agent-os-protocol.com').replace(/\/+$/, '');
   onStatus?.(`1/4 Fetching fresh HTTP 402 quote from /x402/services/${slug}…`);
-  const quoteRes = await fetch(`${cleanOrigin}/x402/services/${encodeURIComponent(slug)}?format=quote`);
+  const quoteRes = await fetch(`${cleanOrigin}/x402/services/${encodeURIComponent(slug)}?format=quote`, { cache: 'no-store', redirect: 'error' });
   const quote = await quoteRes.json().catch(() => ({}));
-  if (!quote?.paymentId || !Array.isArray(quote?.accepts) || quote.accepts.length === 0) {
+  if (!quoteRes.ok || quote?.service?.slug !== slug || !quote?.paymentId || !Array.isArray(quote?.accepts) || quote.accepts.length === 0) {
     throw new Error(quote?.error || `Could not fetch HTTP 402 quote for "${slug}".`);
   }
   if (quote.expiresAt && Number.isFinite(Date.parse(quote.expiresAt)) && Date.parse(quote.expiresAt) <= Date.now()) {
@@ -551,41 +570,67 @@ export async function executeLivePaidX402Service({
       `QUOTE_OFFER_MISMATCH: Quoted price changed from ${expectedAmountDisplay} to ${rail.amountDisplay} ${rail.asset}. Review the updated price before paying.`,
     );
   }
-  if (expectedPayTo !== undefined && String(rail.payTo || '').trim().toLowerCase() !== String(expectedPayTo || '').trim().toLowerCase()) {
+  const destination = value => String(selectedChain).startsWith('eip155:')
+    ? String(value || '').trim().toLowerCase() : String(value || '').trim();
+  if (expectedPayTo !== undefined && destination(rail.payTo) !== destination(expectedPayTo)) {
     throw new Error(
       `QUOTE_OFFER_MISMATCH: Merchant payee destination changed from ${expectedPayTo} to ${rail.payTo}. Signing aborted.`,
     );
   }
 
   onStatus?.(`2/4 Opening wallet to pay ${rail.amountDisplay} ${rail.asset} on ${rail.networkName}…`);
-  const paymentProof = await payX402RailWithWallet({
-    rail,
-    paymentId: quote.paymentId,
-    preferredAccount,
-    expectedPayer,
-    onStatus: (msg) => onStatus?.(`2/4 ${msg}`),
-  });
-
-  onStatus?.(`3/4 Payment finalized on-chain (${paymentProof.txHash.slice(0, 12)}…) — verifying on server & invoking live AI agent…`);
-  const invokeRes = await fetch(`${cleanOrigin}/x402/services/${encodeURIComponent(slug)}/invoke`, {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      'payment-signature': JSON.stringify(paymentProof),
-    },
-    body: JSON.stringify({ input }),
-  });
-  const invokeData = await invokeRes.json().catch(() => ({}));
-  if (!invokeRes.ok || !invokeData?.ok) {
-    throw new Error(invokeData?.error || `Service execution failed (HTTP ${invokeRes.status}). Tx: ${paymentProof.txHash}`);
+  let journal;
+  let paymentProof;
+  try {
+    paymentProof = await payX402RailWithWallet({
+      rail, paymentId: quote.paymentId, preferredAccount, expectedPayer,
+      onStatus: msg => onStatus?.(`2/4 ${msg}`),
+      beforeSend: async (payer, priceAtomic) => {
+        const { reviewCheckout } = await import('./checkout-review.js');
+        const { beginOrder } = await import('./browser-orders.js');
+        const { readGlobalWalletSession, saveGlobalWalletSession } = await import('./wallet-session.js?v=6.0.0-wc3');
+        await reviewCheckout({ origin: cleanOrigin, slug, quote, rail, payer, priceAtomic });
+        const field = rail.network.startsWith('ccd:') ? 'concordiumAddress'
+          : rail.network.startsWith('eip155:') ? 'evmAddress' : 'solanaAddress';
+        if (!readGlobalWalletSession()[field]) saveGlobalWalletSession({ [field]: payer });
+        journal = beginOrder({ orderId: quote.paymentId, slug, network: rail.network, payer, origin: cleanOrigin });
+      },
+      onBroadcast: hash => journal.broadcast(hash),
+    });
+    journal.confirmed();
+  } catch (error) {
+    if (!journal) throw error;
+    if (error?.code === 4001 || error?.code === 'ACTION_REJECTED') journal.rejected();
+    else throw new Error(`Check original order ${quote.paymentId} in Your orders. Do not pay again.`);
+    throw error;
   }
-  onStatus?.(`4/4 ✓ Delivered! Verified on-chain tx ${paymentProof.txHash.slice(0, 12)}…`);
+  paymentProof.paymentIdentifier = quote.paymentId;
+  try {
+    onStatus?.(`3/4 Payment finalized on-chain (${paymentProof.txHash.slice(0, 12)}…) — verifying on server & invoking live AI agent…`);
+    const invokeRes = await fetch(`${cleanOrigin}/x402/services/${encodeURIComponent(slug)}/invoke`, {
+      method: 'POST', redirect: 'error',
+      headers: {
+        'content-type': 'application/json',
+        'payment-signature': JSON.stringify(paymentProof),
+        'x-payment-identifier': quote.paymentId,
+      },
+      body: JSON.stringify({ input, expectedRevision: quote.listingRevision, expectedDisclosureDigest: quote.disclosureDigest }),
+    });
+    const invokeData = await invokeRes.json().catch(() => ({}));
+    if (invokeRes.status !== 200 || !invokeData?.ok || !invokeData.deliveryReceipt) {
+      throw new Error(invokeData?.error || `Service execution failed (HTTP ${invokeRes.status}). Tx: ${paymentProof.txHash}`);
+    }
+    journal.delivered();
+    onStatus?.(`4/4 ✓ Delivered! Verified on-chain tx ${paymentProof.txHash.slice(0, 12)}…`);
 
-  return {
-    quote,
-    rail,
-    paymentProof,
-    result: invokeData,
-    explorerUrl: paymentProof.explorerUrl,
-  };
+    return {
+      quote,
+      rail,
+      paymentProof,
+      result: invokeData,
+      explorerUrl: paymentProof.explorerUrl,
+    };
+  } catch {
+    throw new Error(`Payment finalized. Check original order ${quote.paymentId} in Your orders. Do not pay again.`);
+  }
 }

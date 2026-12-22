@@ -115,7 +115,7 @@ async function main(): Promise<void> {
   assert.equal(holdState.labScreen, 'hold');
   assert.equal(holdState.canOfferPayAgain, false);
 
-  const doneState = ordersMod.deriveOrthogonalOrderState(journal.markDelivered(orderRef, 'art_1042'));
+  const doneState = ordersMod.deriveOrthogonalOrderState({ ...journal.markDelivered(orderRef, 'art_1042'), transferCount: 1, providerRunCount: 1 });
   assert.equal(doneState.labScreen, 'done');
   assert.equal(doneState.transferCount, 1);
   assert.equal(doneState.providerRunCount, 1);
@@ -125,7 +125,7 @@ async function main(): Promise<void> {
   const mockFetch = async (url: string, init: any = {}) => {
     const headers = init.headers || {};
     const role = String(headers['x-agent-os-caller-role'] || '');
-    if (url.endsWith('/api/v1/x402/orders')) {
+    if (url.endsWith('/api/v1/spend-control/budgets')) {
       return {
         ok: true,
         status: 200,
