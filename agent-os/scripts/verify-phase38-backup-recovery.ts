@@ -77,15 +77,54 @@ async function main(): Promise<void> {
     rawBackupText,
     passphrase,
     activeEnvelope: legacyEnvelope,
+    walletId: 'wlt_legacy_1',
     onChainAccountInfo: mockAccountInfoValid,
     expectedNetwork: 'testnet',
   });
   assert.equal(verified.matched, true);
   assert.equal(verified.legacyUnverifiedFlag, true);
   assert.equal(verified.fileSha256Hex, originalBytesHash);
-  assert.equal(verified.verificationRecord.source, 'local_exact_file_sha256');
+  assert.equal(verified.verificationStatus, 'verified_full');
+  assert.equal(verified.authorityStatus, 'confirmed');
+  assert.equal(verified.verificationRecord.walletId, 'wlt_legacy_1');
+  assert.equal(verified.verificationRecord.recordKey, `wlt_legacy_1:${originalBytesHash}`);
+  assert.equal(verified.verificationRecord.source, 'exact_file_sha256_and_chain_authority');
   assert.equal(JSON.stringify(legacyEnvelope), rawBackupText, 'Original backup file bytes must NEVER be mutated');
-  console.log('  [PASS] 38.0.2-2: Legacy backupVerified:false verified by exact SHA-256 without file mutation');
+  console.log('  [PASS] 38.0.2-2: Legacy backupVerified:false verified by exact SHA-256 + chain authority without file mutation');
+
+  // 2b. When on-chain authority is unavailable for a finalized account, verification MUST report pending (NEVER full!)
+  const pendingVer = await core.verifyBackupFileFullMatch({
+    rawBackupText,
+    passphrase,
+    activeEnvelope: legacyEnvelope,
+    walletId: 'wlt_legacy_1',
+    onChainAccountInfo: null,
+    expectedNetwork: 'testnet',
+    authorityCheckError: 'Proxy unreachable',
+  });
+  assert.equal(pendingVer.matched, true);
+  assert.equal(pendingVer.verificationStatus, 'verified_local_authority_pending');
+  assert.equal(pendingVer.authorityStatus, 'pending');
+  const pendingBadge = core.resolveWalletBackupVerificationBadge(
+    { walletId: 'wlt_legacy_1', envelope: legacyEnvelope, lastVerification: pendingVer.verificationRecord },
+    [pendingVer.verificationRecord],
+  );
+  assert.equal(pendingBadge.fullVerified, false);
+  assert.match(pendingBadge.label, /pending/i);
+  // Full verification record rehydrates full badge for matching wallet ONLY (never leaks onto another walletId!)
+  const fullBadge = core.resolveWalletBackupVerificationBadge(
+    { walletId: 'wlt_legacy_1', envelope: legacyEnvelope, lastVerification: null },
+    [verified.verificationRecord],
+  );
+  assert.equal(fullBadge.fullVerified, true);
+  assert.match(fullBadge.label, /chain authority/i);
+  const wrongWalletBadge = core.resolveWalletBackupVerificationBadge(
+    { walletId: 'wlt_other_2', envelope: legacyEnvelope, lastVerification: null },
+    [verified.verificationRecord],
+  );
+  assert.equal(wrongWalletBadge.verified, false);
+  assert.equal(wrongWalletBadge.label, 'Backup check needed');
+  console.log('  [PASS] 38.0.2-2b: Pending authority vs full verification & wallet-bound badge rehydration verified');
 
   // 3. Wrong passphrase & tampered publicMetadata fail-closed checks
   await assert.rejects(

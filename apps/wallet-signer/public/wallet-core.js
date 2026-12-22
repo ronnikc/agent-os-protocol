@@ -650,16 +650,44 @@ export function areWalletsFullMatch(envA, envB) {
 }
 
 /**
- * Sprint 38.0.2: Non-mutating one-file `.aos-vault.json` verification.
- * Supports legacy v6.0.0 backups carrying `backupVerified: false` by storing a local
- * verification record keyed by exact file SHA-256 without altering the user's file bytes.
+ * Canonical revision key for an encrypted vault envelope (used for CAS and conflict detection).
+ */
+export function computeWalletRevisionKey(env) {
+  if (!env || typeof env !== 'object') return 'EMPTY';
+  const m = env.publicMetadata || {};
+  const c = env.cipher || {};
+  const k = env.kdf || {};
+  return [
+    String(env.schema || ''),
+    String(env.vaultRevision ?? ''),
+    String(c.ciphertextHex || env.ciphertext || env.ciphertextB64 || ''),
+    String(c.ivHex || env.iv || env.ivB64 || ''),
+    String(k.saltHex || env.salt || env.saltB64 || ''),
+    String(m.network || ''),
+    String(m.ownerAccountAddress || ''),
+    String(m.dedicatedAccountAddress || ''),
+    String(m.dedicatedPublicKeyHex || ''),
+    m.backupVerified ? '1' : '0',
+    String(m.accountStatus || ''),
+    String(m.recoveryMode || ''),
+  ].join('|');
+}
+
+/**
+ * Sprint 38.0.2: Non-mutating one-file `.aos-vault.json` verification bound strictly to
+ * the exact saved file SHA-256 AND the selected wallet identity.
+ * Checks current network and on-chain account authority when an on-chain account exists;
+ * reports `verified_local_authority_pending` (never full verification) when chain authority
+ * is unavailable, and fails closed if on-chain authority rejects the key or threshold.
  */
 export async function verifyBackupFileFullMatch({
   rawBackupText,
   passphrase,
   activeEnvelope = null,
-  onChainAccountInfo = null,
+  walletId = '',
   expectedNetwork = null,
+  onChainAccountInfo = null,
+  authorityCheckError = '',
 }) {
   const fileSha256Hex = await computeBackupFileDigestHex(rawBackupText);
   let parsedEnvelope;
@@ -678,31 +706,75 @@ export async function verifyBackupFileFullMatch({
   }
   if (activeEnvelope && !areWalletsFullMatch(activeEnvelope, parsedEnvelope)) {
     throw new Error(
-      'BACKUP_WALLET_MISMATCH: Encrypted backup does not match the active wallet across network, owner, dedicated account, public key, and recovery mode.',
+      'BACKUP_WALLET_MISMATCH: Encrypted backup does not match the selected wallet across network, owner, dedicated account, public key, and recovery mode.',
     );
   }
-  if (onChainAccountInfo && meta.dedicatedPublicKeyHex) {
-    const thresholdCheck = checkCredentialPublicKeysThreshold(onChainAccountInfo, meta.dedicatedPublicKeyHex);
-    if (!thresholdCheck.ok) {
-      throw new Error(`${thresholdCheck.code}: ${thresholdCheck.error}`);
+  const hasOnChainAccount =
+    meta.accountStatus === 'confirmed' &&
+    Boolean(String(meta.dedicatedAccountAddress || '').trim()) &&
+    Boolean(String(meta.dedicatedPublicKeyHex || '').trim());
+
+  let authorityStatus = 'pending';
+  let verificationStatus = 'verified_local_unactivated';
+  let authorityPendingReason = '';
+  let authorityCheckedAt = null;
+
+  if (onChainAccountInfo) {
+    if (onChainAccountInfo.network && toSpecCaip2Network(onChainAccountInfo.network) !== canonicalNetwork) {
+      throw new Error(
+        `BACKUP_CHAIN_NETWORK_MISMATCH: On-chain account info network (${onChainAccountInfo.network}) does not match backup network (${canonicalNetwork}).`,
+      );
     }
+    if (meta.dedicatedPublicKeyHex) {
+      const thresholdCheck = checkCredentialPublicKeysThreshold(onChainAccountInfo, meta.dedicatedPublicKeyHex);
+      if (!thresholdCheck.ok) {
+        throw new Error(`${thresholdCheck.code}: ${thresholdCheck.error}`);
+      }
+    }
+    authorityStatus = 'confirmed';
+    verificationStatus = 'verified_full';
+    authorityCheckedAt = new Date().toISOString();
+  } else if (hasOnChainAccount) {
+    authorityStatus = 'pending';
+    verificationStatus = 'verified_local_authority_pending';
+    authorityPendingReason = String(
+      authorityCheckError || 'Current network and on-chain account authority could not be checked right now.',
+    );
+  } else {
+    authorityStatus = 'pending';
+    verificationStatus = 'verified_local_unactivated';
+    authorityPendingReason = 'Account is not yet deployed on-chain.';
   }
+
   const legacyUnverifiedFlag = meta.backupVerified === false;
+  const boundWalletId = String(walletId || '').trim();
+  const recordKey = boundWalletId ? `${boundWalletId}:${fileSha256Hex}` : fileSha256Hex;
+  const nowIso = new Date().toISOString();
   const verificationRecord = {
+    recordKey,
+    walletId: boundWalletId,
     fileSha256Hex,
-    verifiedAt: new Date().toISOString(),
+    walletRevisionKey: computeWalletRevisionKey(activeEnvelope || parsedEnvelope),
+    verifiedAt: nowIso,
+    authorityCheckedAt,
+    verificationStatus,
+    authorityStatus,
+    authorityPendingReason,
     network: canonicalNetwork,
     ownerAccountAddress: String(meta.ownerAccountAddress || '').trim(),
     dedicatedAccountAddress: String(meta.dedicatedAccountAddress || '').trim(),
     dedicatedPublicKeyHex: String(meta.dedicatedPublicKeyHex || '').trim().toLowerCase(),
     recoveryMode: String(meta.recoveryMode || 'mnemonic_and_encrypted_backup'),
     legacyUnverifiedFlag,
-    source: 'local_exact_file_sha256',
+    source: authorityStatus === 'confirmed' ? 'exact_file_sha256_and_chain_authority' : 'local_exact_file_sha256',
   };
   return {
     matched: true,
     fileSha256Hex,
     legacyUnverifiedFlag,
+    verificationStatus,
+    authorityStatus,
+    authorityPendingReason,
     verificationRecord,
     payload,
     envelope: parsedEnvelope,
@@ -710,23 +782,125 @@ export async function verifyBackupFileFullMatch({
 }
 
 /**
+ * Rehydrates the backup verification badge for a specific wallet strictly from verified
+ * evidence records (never blindly from an older unverified flag or another wallet's proof).
+ */
+export function resolveWalletBackupVerificationBadge(walletRecord, verificationRecords = []) {
+  const env = walletRecord?.envelope || null;
+  if (!env?.publicMetadata) {
+    return {
+      status: 'unverified',
+      verified: false,
+      fullVerified: false,
+      label: 'Backup check needed',
+      pillClass: 'p38-pill amber',
+      record: null,
+    };
+  }
+  const m = env.publicMetadata;
+  let walletNet = '';
+  try {
+    walletNet = toSpecCaip2Network(m.network);
+  } catch {
+    walletNet = String(m.network || '');
+  }
+  const targetWalletId = String(walletRecord.walletId || '').trim();
+  const candidates = [];
+  if (walletRecord.lastVerification && typeof walletRecord.lastVerification === 'object') {
+    candidates.push(walletRecord.lastVerification);
+  }
+  if (Array.isArray(verificationRecords)) {
+    for (const r of verificationRecords) {
+      if (r && typeof r === 'object') candidates.push(r);
+    }
+  }
+  const matchesWallet = (rec) => {
+    if (!rec.fileSha256Hex) return false;
+    if (targetWalletId && rec.walletId && rec.walletId !== targetWalletId) return false;
+    if (targetWalletId && !rec.walletId) return false;
+    let recNet = '';
+    try {
+      recNet = toSpecCaip2Network(rec.network);
+    } catch {
+      return false;
+    }
+    if (recNet !== walletNet) return false;
+    if (String(rec.ownerAccountAddress || '').trim() !== String(m.ownerAccountAddress || '').trim()) return false;
+    if (String(rec.dedicatedAccountAddress || '').trim() !== String(m.dedicatedAccountAddress || '').trim()) return false;
+    if (String(rec.dedicatedPublicKeyHex || '').trim().toLowerCase() !== String(m.dedicatedPublicKeyHex || '').trim().toLowerCase()) {
+      return false;
+    }
+    if (String(rec.recoveryMode || 'mnemonic_and_encrypted_backup') !== String(m.recoveryMode || 'mnemonic_and_encrypted_backup')) {
+      return false;
+    }
+    return true;
+  };
+
+  const valid = candidates.filter(matchesWallet);
+  if (valid.length === 0) {
+    return {
+      status: 'unverified',
+      verified: false,
+      fullVerified: false,
+      label: 'Backup check needed',
+      pillClass: 'p38-pill amber',
+      record: null,
+    };
+  }
+  valid.sort((a, b) => String(b.verifiedAt || '').localeCompare(String(a.verifiedAt || '')));
+  const latest = valid[0];
+  if (latest.verificationStatus === 'verified_full' && latest.authorityStatus === 'confirmed') {
+    return {
+      status: 'verified_full',
+      verified: true,
+      fullVerified: true,
+      label: 'Verified (exact file + chain authority)',
+      pillClass: 'p38-pill mint',
+      record: latest,
+    };
+  }
+  if (latest.verificationStatus === 'verified_local_authority_pending' || latest.authorityStatus === 'pending') {
+    const isUnactivated = latest.verificationStatus === 'verified_local_unactivated';
+    return {
+      status: isUnactivated ? 'verified_local_unactivated' : 'pending_authority',
+      verified: true,
+      fullVerified: false,
+      label: isUnactivated ? 'Verified locally · account pending' : 'Backup verified · chain check pending',
+      pillClass: 'p38-pill amber',
+      record: latest,
+    };
+  }
+  return {
+    status: 'pending_authority',
+    verified: true,
+    fullVerified: false,
+    label: 'Backup verified · chain check pending',
+    pillClass: 'p38-pill amber',
+    record: latest,
+  };
+}
+
+/**
  * Sprint 38.0.3: Cross-tab active-wallet switch message builder.
  */
-export function buildWalletSwitchedMessage({ walletId, previousWalletId = '', tabId = '', revisionKey = '' }) {
+export function buildWalletSwitchedMessage({ walletId, previousWalletId = '', tabId = '', revisionKey = '', registryRevision = 0 }) {
   return {
     type: 'ACTIVE_WALLET_SWITCHED',
     walletId: String(walletId || ''),
     previousWalletId: String(previousWalletId || ''),
     tabId: String(tabId || ''),
     revisionKey: String(revisionKey || ''),
+    registryRevision: Number(registryRevision) || 0,
     at: Date.now(),
   };
 }
 
 /**
  * Sprint 38.0.3: Portable IndexedDB v2 Multi-Wallet Registry (`vault`, `wallets`, `backup_verifications`, `meta`).
- * Migrates legacy `primary_v1` non-destructively into `wallets` on first open and supports multiple named
- * wallets, staged switches (non-destructive on cancel), and atomic commit callbacks.
+ * Uses `meta.activeWalletId` -> `wallets[activeWalletId]` as the single authoritative active-wallet record
+ * across startup, unlock, save, restore, switch, rename, removal, and reload.
+ * Preserves legacy `vault.primary_v1` strictly read-only for one-time v1 -> v2 migration.
+ * Executes every multi-store mutation inside ONE atomic IndexedDB transaction with revision checking.
  */
 export function createMultiWalletRegistry(storage) {
   const makeId = () => {
@@ -737,121 +911,440 @@ export function createMultiWalletRegistry(storage) {
     const clean = String(raw || '').trim().replace(/\s+/g, ' ').slice(0, 48);
     return clean || fallback;
   };
-  const walletRevision = (env) => {
-    if (!env) return 'EMPTY';
-    const m = env.publicMetadata || {};
-    return `${env.vaultRevision || 0}|${m.network || ''}|${m.dedicatedAccountAddress || ''}|${m.dedicatedPublicKeyHex || ''}|${m.backupVerified ? 1 : 0}`;
-  };
 
   let stagedSwitch = null;
 
+  /**
+   * Executes a single atomic transaction across all specified stores with an optional
+   * `expectedRegistryRevision` check. Supports both native `storage.runAtomicTransaction`
+   * (single IndexedDB readwrite transaction) and legacy mock `storage.commitAtomic`.
+   */
+  async function execAtomic({ stores, expectedRegistryRevision, checkStillValid, mutate }) {
+    if (typeof storage.runAtomicTransaction === 'function') {
+      return storage.runAtomicTransaction({
+        stores,
+        expectedRegistryRevision,
+        checkStillValid,
+        mutate,
+      });
+    }
+    // Fallback for lightweight unit-test adapters that expose get/listAll/commitAtomic
+    if (typeof checkStillValid === 'function' && !checkStillValid()) {
+      return { committed: false, reason: 'CANCELLED', registryRevision: Number((await storage.get('meta', 'registryRevision')) || 0) };
+    }
+    const snapshot = {
+      activeWalletId: (await storage.get('meta', 'activeWalletId')) ?? null,
+      registryRevision: Number((await storage.get('meta', 'registryRevision')) || 0),
+      v1Migrated: Boolean(await storage.get('meta', 'v1Migrated')),
+      legacyPrimary: stores.includes('vault') ? ((await storage.get('vault', 'primary_v1')) ?? null) : null,
+      wallets: stores.includes('wallets') ? await storage.listAll('wallets') : [],
+      verifications: stores.includes('backup_verifications') ? await storage.listAll('backup_verifications') : [],
+    };
+    if (
+      expectedRegistryRevision !== undefined &&
+      expectedRegistryRevision !== null &&
+      snapshot.registryRevision !== Number(expectedRegistryRevision)
+    ) {
+      return { committed: false, reason: 'CONFLICT', snapshot, registryRevision: snapshot.registryRevision };
+    }
+    const plan = mutate(snapshot);
+    if (!plan || plan.abortReason) {
+      return {
+        committed: false,
+        reason: plan?.abortReason || 'ABORTED',
+        snapshot,
+        result: plan?.result,
+        registryRevision: snapshot.registryRevision,
+      };
+    }
+    if (!plan.ops || plan.ops.length === 0) {
+      return { committed: true, noop: true, result: plan.result, registryRevision: snapshot.registryRevision };
+    }
+    const nextRevision = snapshot.registryRevision + 1;
+    const ops = [...plan.ops, { store: 'meta', key: 'registryRevision', value: nextRevision }];
+    await storage.commitAtomic(ops);
+    return {
+      committed: true,
+      result: typeof plan.afterCommit === 'function' ? plan.afterCommit(nextRevision) : plan.result,
+      registryRevision: nextRevision,
+    };
+  }
+
   return {
     async migrateV1IfNeeded() {
-      const existingWallets = await storage.listAll('wallets');
-      const existingActiveId = await storage.get('meta', 'activeWalletId');
-      if (existingWallets.length > 0 && existingActiveId) {
-        return { migrated: false, activeWalletId: existingActiveId, total: existingWallets.length };
+      const txRes = await execAtomic({
+        stores: ['vault', 'wallets', 'meta'],
+        mutate(snap) {
+          if (snap.v1Migrated || snap.wallets.length > 0) {
+            return {
+              ops: [],
+              result: {
+                migrated: false,
+                activeWalletId: snap.activeWalletId,
+                total: snap.wallets.length,
+                registryRevision: snap.registryRevision,
+              },
+            };
+          }
+          if (!snap.legacyPrimary) {
+            return {
+              ops: [],
+              result: {
+                migrated: false,
+                activeWalletId: null,
+                total: 0,
+                registryRevision: snap.registryRevision,
+              },
+            };
+          }
+          const walletId = makeId();
+          const now = new Date().toISOString();
+          const record = {
+            walletId,
+            label: normalizeLabel(snap.legacyPrimary.publicMetadata?.walletLabel, 'Primary Agent Wallet'),
+            createdAt: snap.legacyPrimary.updatedAt || now,
+            updatedAt: snap.legacyPrimary.updatedAt || now,
+            lastVerifiedAt: null,
+            lastVerification: null,
+            envelope: snap.legacyPrimary,
+          };
+          // Preserve vault.primary_v1 untouched for migration/rollback; promote into wallets + meta!
+          return {
+            ops: [
+              { store: 'wallets', key: walletId, value: record },
+              { store: 'meta', key: 'activeWalletId', value: walletId },
+              { store: 'meta', key: 'v1Migrated', value: true },
+            ],
+            afterCommit: (nextRev) => ({
+              migrated: true,
+              activeWalletId: walletId,
+              wallet: record,
+              total: 1,
+              registryRevision: nextRev,
+            }),
+          };
+        },
+      });
+      if (!txRes.committed) {
+        throw new Error(`MIGRATION_FAILED: ${txRes.reason}`);
       }
-      const legacyPrimary = await storage.get('vault', 'primary_v1');
-      if (!legacyPrimary) {
-        return { migrated: false, activeWalletId: existingActiveId || null, total: existingWallets.length };
-      }
-      const walletId = makeId();
-      const now = new Date().toISOString();
-      const record = {
-        walletId,
-        label: normalizeLabel(legacyPrimary.publicMetadata?.walletLabel, 'Primary Agent Wallet'),
-        createdAt: legacyPrimary.updatedAt || now,
-        updatedAt: legacyPrimary.updatedAt || now,
-        lastVerifiedAt: legacyPrimary.publicMetadata?.backupVerified ? (legacyPrimary.updatedAt || now) : null,
-        envelope: legacyPrimary,
-      };
-      await storage.commitAtomic([
-        { store: 'wallets', key: walletId, value: record },
-        { store: 'meta', key: 'activeWalletId', value: walletId },
-      ]);
-      return { migrated: true, activeWalletId: walletId, total: 1 };
+      return txRes.result;
     },
 
-    async listWallets() {
-      const records = await storage.listAll('wallets');
-      const activeWalletId = await storage.get('meta', 'activeWalletId');
+    async getState() {
+      if (typeof storage.readSnapshot === 'function') {
+        const snap = await storage.readSnapshot(['meta', 'wallets', 'backup_verifications']);
+        const sorted = [...(snap.wallets || [])].sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
+        const activeWallet = sorted.find((w) => w.walletId === snap.activeWalletId) || null;
+        return {
+          activeWalletId: activeWallet ? activeWallet.walletId : null,
+          activeWallet,
+          wallets: sorted.map((w) => ({ ...w, isActive: Boolean(activeWallet && w.walletId === activeWallet.walletId) })),
+          verifications: snap.verifications || [],
+          registryRevision: Number(snap.registryRevision || 0),
+          total: sorted.length,
+        };
+      }
+      const [records, activeWalletId, registryRevision, verifications] = await Promise.all([
+        storage.listAll('wallets'),
+        storage.get('meta', 'activeWalletId'),
+        storage.get('meta', 'registryRevision'),
+        storage.listAll('backup_verifications'),
+      ]);
       const sorted = [...records].sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
+      const activeWallet = sorted.find((w) => w.walletId === activeWalletId) || null;
       return {
-        wallets: sorted.map((w) => ({
-          ...w,
-          isActive: w.walletId === activeWalletId,
-        })),
-        activeWalletId: activeWalletId || null,
+        activeWalletId: activeWallet ? activeWallet.walletId : null,
+        activeWallet,
+        wallets: sorted.map((w) => ({ ...w, isActive: Boolean(activeWallet && w.walletId === activeWallet.walletId) })),
+        verifications: verifications || [],
+        registryRevision: Number(registryRevision || 0),
         total: sorted.length,
       };
     },
 
-    async getActiveWallet() {
-      const activeWalletId = await storage.get('meta', 'activeWalletId');
-      if (!activeWalletId) return null;
-      return (await storage.get('wallets', activeWalletId)) || null;
+    async listWallets() {
+      const st = await this.getState();
+      return {
+        wallets: st.wallets,
+        activeWalletId: st.activeWalletId,
+        registryRevision: st.registryRevision,
+        verifications: st.verifications,
+        total: st.total,
+      };
     },
 
-    async addNamedWallet({ label, envelope, makeActive = false }) {
+    async getActiveWallet() {
+      const st = await this.getState();
+      return st.activeWallet;
+    },
+
+    /**
+     * Authoritative single-transaction compare-and-save for the active wallet record.
+     * Replaces or updates the currently active wallet record (or creates the first wallet if none exists),
+     * checking `expectedPriorRevision` against the live active wallet inside ONE IndexedDB transaction.
+     */
+    async saveActiveWallet({
+      envelope,
+      label = '',
+      expectedPriorRevision = null,
+      expectedRegistryRevision = null,
+      verificationRecord = null,
+      checkStillValid = null,
+    }) {
       if (!envelope || envelope.schema !== VAULT_SCHEMA) {
         throw new Error('INVALID_WALLET_ENVELOPE: Valid encrypted vault envelope is required.');
       }
-      const existing = await storage.listAll('wallets');
-      const duplicate = existing.find((w) => areWalletsFullMatch(w.envelope, envelope));
-      if (duplicate) {
-        return { added: false, duplicateOf: duplicate.walletId, wallet: duplicate };
+      const txRes = await execAtomic({
+        stores: ['meta', 'wallets', 'backup_verifications'],
+        expectedRegistryRevision,
+        checkStillValid,
+        mutate(snap) {
+          const currentActive = snap.wallets.find((w) => w.walletId === snap.activeWalletId) || null;
+          const currentStored = currentActive ? currentActive.envelope : null;
+          if (expectedPriorRevision !== null && expectedPriorRevision !== undefined) {
+            const actualRev = computeWalletRevisionKey(currentStored);
+            if (actualRev !== expectedPriorRevision) {
+              return { abortReason: 'CONFLICT', result: { currentActive, currentStored } };
+            }
+          }
+          const nextVaultRev = Math.max(0, Number(currentStored?.vaultRevision) || 0) + 1;
+          const queuedEnvelope = { ...envelope, vaultRevision: nextVaultRev };
+          const now = new Date().toISOString();
+          const targetId = currentActive ? currentActive.walletId : makeId();
+          const resolvedLabel = normalizeLabel(
+            label || envelope.publicMetadata?.walletLabel || currentActive?.label,
+            'Primary Agent Wallet',
+          );
+          const nextVer = verificationRecord
+            ? {
+                ...verificationRecord,
+                walletId: targetId,
+                recordKey: `${targetId}:${verificationRecord.fileSha256Hex}`,
+                walletRevisionKey: computeWalletRevisionKey(queuedEnvelope),
+              }
+            : currentActive && areWalletsFullMatch(currentActive.envelope, queuedEnvelope)
+              ? (currentActive.lastVerification || null)
+              : null;
+          const record = {
+            walletId: targetId,
+            label: resolvedLabel,
+            createdAt: currentActive?.createdAt || now,
+            updatedAt: now,
+            lastVerifiedAt: nextVer?.verifiedAt || null,
+            lastVerification: nextVer,
+            envelope: queuedEnvelope,
+          };
+          const ops = [
+            { store: 'wallets', key: targetId, value: record },
+            { store: 'meta', key: 'activeWalletId', value: targetId },
+            { store: 'meta', key: 'v1Migrated', value: true },
+          ];
+          if (nextVer && verificationRecord) {
+            ops.push({ store: 'backup_verifications', key: nextVer.recordKey, value: nextVer });
+          }
+          return {
+            ops,
+            afterCommit: (nextRegRev) => ({
+              committed: true,
+              reason: 'OK',
+              wallet: record,
+              activeWalletId: targetId,
+              currentStored: queuedEnvelope,
+              registryRevision: nextRegRev,
+              revisionKey: computeWalletRevisionKey(queuedEnvelope),
+            }),
+          };
+        },
+      });
+      if (!txRes.committed) {
+        const currentActive =
+          txRes.result?.currentActive ??
+          txRes.snapshot?.wallets?.find((w) => w.walletId === txRes.snapshot?.activeWalletId) ??
+          null;
+        return {
+          committed: false,
+          reason: txRes.reason || 'ABORTED',
+          currentActive,
+          currentStored: txRes.result?.currentStored ?? currentActive?.envelope ?? null,
+          registryRevision: txRes.registryRevision,
+        };
       }
-      const walletId = makeId();
-      const now = new Date().toISOString();
-      const record = {
-        walletId,
-        label: normalizeLabel(label, `Agent Wallet ${existing.length + 1}`),
-        createdAt: now,
-        updatedAt: now,
-        lastVerifiedAt: envelope.publicMetadata?.backupVerified ? now : null,
-        envelope,
-      };
-      const activeWalletId = await storage.get('meta', 'activeWalletId');
-      const shouldActivate = makeActive || !activeWalletId;
-      const ops = [{ store: 'wallets', key: walletId, value: record }];
-      if (shouldActivate) {
-        ops.push({ store: 'meta', key: 'activeWalletId', value: walletId });
-        ops.push({ store: 'vault', key: 'primary_v1', value: envelope });
-      }
-      await storage.commitAtomic(ops);
-      return { added: true, activated: shouldActivate, wallet: record, revisionKey: walletRevision(envelope) };
+      return txRes.result;
     },
 
-    async renameWallet(walletId, newLabel) {
-      const rec = await storage.get('wallets', walletId);
-      if (!rec) throw new Error('WALLET_NOT_FOUND: Target wallet does not exist.');
-      const updated = {
-        ...rec,
-        label: normalizeLabel(newLabel, rec.label),
-        updatedAt: new Date().toISOString(),
-      };
-      await storage.commitAtomic([{ store: 'wallets', key: walletId, value: updated }]);
-      return updated;
+    async addNamedWallet({
+      label,
+      envelope,
+      makeActive = false,
+      verificationRecord = null,
+      expectedRegistryRevision = null,
+      checkStillValid = null,
+    }) {
+      if (!envelope || envelope.schema !== VAULT_SCHEMA) {
+        throw new Error('INVALID_WALLET_ENVELOPE: Valid encrypted vault envelope is required.');
+      }
+      const txRes = await execAtomic({
+        stores: ['meta', 'wallets', 'backup_verifications'],
+        expectedRegistryRevision,
+        checkStillValid,
+        mutate(snap) {
+          const duplicate = snap.wallets.find((w) => areWalletsFullMatch(w.envelope, envelope));
+          if (duplicate) {
+            return {
+              ops: [],
+              result: {
+                added: false,
+                duplicateOf: duplicate.walletId,
+                wallet: duplicate,
+                registryRevision: snap.registryRevision,
+              },
+            };
+          }
+          const walletId = makeId();
+          const now = new Date().toISOString();
+          const queuedEnvelope = { ...envelope, vaultRevision: Math.max(1, Number(envelope.vaultRevision) || 1) };
+          const boundVer = verificationRecord
+            ? {
+                ...verificationRecord,
+                walletId,
+                recordKey: `${walletId}:${verificationRecord.fileSha256Hex}`,
+                walletRevisionKey: computeWalletRevisionKey(queuedEnvelope),
+              }
+            : null;
+          const record = {
+            walletId,
+            label: normalizeLabel(label || envelope.publicMetadata?.walletLabel, `Agent Wallet ${snap.wallets.length + 1}`),
+            createdAt: now,
+            updatedAt: now,
+            lastVerifiedAt: boundVer?.verifiedAt || null,
+            lastVerification: boundVer,
+            envelope: queuedEnvelope,
+          };
+          const shouldActivate = makeActive || !snap.activeWalletId;
+          const ops = [
+            { store: 'wallets', key: walletId, value: record },
+            { store: 'meta', key: 'v1Migrated', value: true },
+          ];
+          if (shouldActivate) {
+            ops.push({ store: 'meta', key: 'activeWalletId', value: walletId });
+          }
+          if (boundVer) {
+            ops.push({ store: 'backup_verifications', key: boundVer.recordKey, value: boundVer });
+          }
+          return {
+            ops,
+            afterCommit: (nextRegRev) => ({
+              added: true,
+              activated: shouldActivate,
+              wallet: record,
+              activeWalletId: shouldActivate ? walletId : snap.activeWalletId,
+              registryRevision: nextRegRev,
+              revisionKey: computeWalletRevisionKey(queuedEnvelope),
+            }),
+          };
+        },
+      });
+      if (!txRes.committed) {
+        if (txRes.reason === 'CONFLICT') {
+          throw new Error('VAULT_CONFLICT: Saved wallets changed in another tab. Refresh and try again.');
+        }
+        throw new Error(`ADD_WALLET_FAILED: Transaction aborted (${txRes.reason}). Existing wallets were not modified.`);
+      }
+      return txRes.result;
     },
 
-    async saveBackupVerification(record) {
+    async renameWallet(walletId, newLabel, { expectedRegistryRevision = null } = {}) {
+      const clean = String(newLabel || '').trim().replace(/\s+/g, ' ').slice(0, 48);
+      if (!clean) {
+        throw new Error('INVALID_WALLET_LABEL: Enter a non-empty wallet name.');
+      }
+      const txRes = await execAtomic({
+        stores: ['meta', 'wallets'],
+        expectedRegistryRevision,
+        mutate(snap) {
+          const rec = snap.wallets.find((w) => w.walletId === walletId);
+          if (!rec) return { abortReason: 'WALLET_NOT_FOUND' };
+          const updated = {
+            ...rec,
+            label: clean,
+            updatedAt: new Date().toISOString(),
+          };
+          return {
+            ops: [{ store: 'wallets', key: walletId, value: updated }],
+            afterCommit: (nextRegRev) => ({ ...updated, registryRevision: nextRegRev }),
+          };
+        },
+      });
+      if (!txRes.committed) {
+        if (txRes.reason === 'WALLET_NOT_FOUND') throw new Error('WALLET_NOT_FOUND: Target wallet does not exist.');
+        if (txRes.reason === 'CONFLICT') throw new Error('VAULT_CONFLICT: Saved wallets changed in another tab. Reload and try renaming again.');
+        throw new Error(`RENAME_WALLET_FAILED: Transaction aborted (${txRes.reason}).`);
+      }
+      return txRes.result;
+    },
+
+    async saveBackupVerification(record, { walletId = '', expectedRegistryRevision = null } = {}) {
       if (!record?.fileSha256Hex) throw new Error('INVALID_VERIFICATION_RECORD: fileSha256Hex is required.');
-      await storage.commitAtomic([{ store: 'backup_verifications', key: record.fileSha256Hex, value: record }]);
-      return record;
+      const txRes = await execAtomic({
+        stores: ['meta', 'wallets', 'backup_verifications'],
+        expectedRegistryRevision,
+        mutate(snap) {
+          const targetId = String(walletId || record.walletId || snap.activeWalletId || '').trim();
+          const targetWallet = targetId ? snap.wallets.find((w) => w.walletId === targetId) || null : null;
+          const recordKey = targetId ? `${targetId}:${record.fileSha256Hex}` : record.fileSha256Hex;
+          const boundRecord = {
+            ...record,
+            walletId: targetId,
+            recordKey,
+          };
+          const ops = [{ store: 'backup_verifications', key: recordKey, value: boundRecord }];
+          if (targetWallet) {
+            ops.push({
+              store: 'wallets',
+              key: targetWallet.walletId,
+              value: {
+                ...targetWallet,
+                lastVerifiedAt: boundRecord.verifiedAt || new Date().toISOString(),
+                lastVerification: boundRecord,
+                updatedAt: new Date().toISOString(),
+              },
+            });
+          }
+          return {
+            ops,
+            afterCommit: (nextRegRev) => ({ record: boundRecord, registryRevision: nextRegRev }),
+          };
+        },
+      });
+      if (!txRes.committed) {
+        if (txRes.reason === 'CONFLICT') throw new Error('VAULT_CONFLICT: Saved wallets changed in another tab. Try verifying again.');
+        throw new Error(`BACKUP_VERIFY_SAVE_FAILED: Transaction aborted (${txRes.reason}).`);
+      }
+      return txRes.result.record;
     },
 
-    async getBackupVerification(fileSha256Hex) {
-      return (await storage.get('backup_verifications', fileSha256Hex)) || null;
+    async getBackupVerification(keyOrSha, walletId = '') {
+      if (walletId) {
+        const bound = await storage.get('backup_verifications', `${walletId}:${keyOrSha}`);
+        if (bound) return bound;
+      }
+      return (await storage.get('backup_verifications', keyOrSha)) || null;
+    },
+
+    async listBackupVerifications() {
+      return storage.listAll('backup_verifications');
     },
 
     async stageSwitchWallet(targetWalletId) {
-      const current = await this.getActiveWallet();
-      const incoming = await storage.get('wallets', targetWalletId);
+      const st = await this.getState();
+      const current = st.activeWallet;
+      const incoming = st.wallets.find((w) => w.walletId === targetWalletId) || null;
       if (!incoming) throw new Error('WALLET_NOT_FOUND: Selected wallet does not exist.');
       stagedSwitch = {
         previousWalletId: current?.walletId || null,
         targetWalletId: incoming.walletId,
+        expectedRegistryRevision: st.registryRevision,
         current,
         incoming,
       };
@@ -864,48 +1357,105 @@ export function createMultiWalletRegistry(storage) {
       return { cancelled: true, activeUnchanged: true, previousTarget: prev?.targetWalletId || null };
     },
 
-    async commitSwitchWallet(targetWalletId, onCommitted) {
-      const current = await this.getActiveWallet();
-      const incoming = await storage.get('wallets', targetWalletId);
-      if (!incoming) throw new Error('WALLET_NOT_FOUND: Target wallet does not exist.');
-      await storage.commitAtomic([
-        { store: 'meta', key: 'activeWalletId', value: incoming.walletId },
-        { store: 'vault', key: 'primary_v1', value: incoming.envelope },
-      ]);
+    async commitSwitchWallet(targetWalletId, onCommitted, { expectedRegistryRevision = null } = {}) {
+      const expectedRev =
+        expectedRegistryRevision !== null && expectedRegistryRevision !== undefined
+          ? expectedRegistryRevision
+          : stagedSwitch?.targetWalletId === targetWalletId
+            ? stagedSwitch.expectedRegistryRevision
+            : null;
+      const txRes = await execAtomic({
+        stores: ['meta', 'wallets'],
+        expectedRegistryRevision: expectedRev,
+        mutate(snap) {
+          const incoming = snap.wallets.find((w) => w.walletId === targetWalletId);
+          if (!incoming) return { abortReason: 'WALLET_NOT_FOUND' };
+          const previousWalletId = snap.activeWalletId || '';
+          // Single authoritative active-wallet pointer in meta + wallets; preserve vault.primary_v1 untouched!
+          return {
+            ops: [{ store: 'meta', key: 'activeWalletId', value: incoming.walletId }],
+            afterCommit: (nextRegRev) => ({
+              committed: true,
+              previousWalletId,
+              activeWalletId: incoming.walletId,
+              wallet: incoming,
+              registryRevision: nextRegRev,
+              revisionKey: computeWalletRevisionKey(incoming.envelope),
+            }),
+          };
+        },
+      });
+      if (!txRes.committed) {
+        if (txRes.reason === 'WALLET_NOT_FOUND') throw new Error('WALLET_NOT_FOUND: Target wallet does not exist.');
+        if (txRes.reason === 'CONFLICT') {
+          throw new Error('VAULT_CONFLICT: Saved wallets changed in another tab before switch committed. Review and try again.');
+        }
+        throw new Error(`SWITCH_WALLET_FAILED: Transaction aborted (${txRes.reason}). Active wallet remains unchanged.`);
+      }
       stagedSwitch = null;
-      const revisionKey = walletRevision(incoming.envelope);
-      const result = {
-        committed: true,
-        previousWalletId: current?.walletId || '',
-        activeWalletId: incoming.walletId,
-        wallet: incoming,
-        revisionKey,
-      };
+      const result = txRes.result;
+      // Fire post-commit callback (grant revocation + BroadcastChannel) ONLY AFTER tx.oncomplete!
       if (typeof onCommitted === 'function') onCommitted(result);
       return result;
     },
 
-    async removeWallet(walletId, { confirmLastWallet = false } = {}) {
-      const all = await storage.listAll('wallets');
-      const target = all.find((w) => w.walletId === walletId);
-      if (!target) throw new Error('WALLET_NOT_FOUND: Target wallet does not exist.');
-      if (all.length === 1 && !confirmLastWallet) {
-        throw new Error(
-          'LAST_WALLET_CONFIRMATION_REQUIRED: Removing the last saved wallet requires explicit confirmation that your encrypted backup is saved.',
-        );
+    async removeWallet(walletId, { confirmLastWallet = false, expectedRegistryRevision = null } = {}) {
+      const txRes = await execAtomic({
+        stores: ['meta', 'wallets', 'backup_verifications'],
+        expectedRegistryRevision,
+        mutate(snap) {
+          const target = snap.wallets.find((w) => w.walletId === walletId);
+          if (!target) return { abortReason: 'WALLET_NOT_FOUND' };
+          if (snap.wallets.length === 1 && !confirmLastWallet) {
+            return { abortReason: 'LAST_WALLET_CONFIRMATION_REQUIRED' };
+          }
+          const remaining = snap.wallets
+            .filter((w) => w.walletId !== walletId)
+            .sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
+          const ops = [
+            { store: 'wallets', key: walletId, delete: true },
+            { store: 'meta', key: 'v1Migrated', value: true },
+          ];
+          for (const ver of snap.verifications || []) {
+            if (ver?.walletId === walletId && ver.recordKey) {
+              ops.push({ store: 'backup_verifications', key: ver.recordKey, delete: true });
+            }
+          }
+          let nextActiveId = snap.activeWalletId;
+          let nextActiveWallet = remaining.find((w) => w.walletId === nextActiveId) || null;
+          const removedWasActive = snap.activeWalletId === walletId;
+          if (removedWasActive) {
+            nextActiveWallet = remaining[0] || null;
+            nextActiveId = nextActiveWallet ? nextActiveWallet.walletId : null;
+            ops.push({ store: 'meta', key: 'activeWalletId', value: nextActiveId });
+          }
+          return {
+            ops,
+            afterCommit: (nextRegRev) => ({
+              removed: true,
+              removedWalletId: walletId,
+              removedWasActive,
+              remainingCount: remaining.length,
+              activeWalletId: nextActiveId,
+              activeWallet: nextActiveWallet,
+              registryRevision: nextRegRev,
+            }),
+          };
+        },
+      });
+      if (!txRes.committed) {
+        if (txRes.reason === 'WALLET_NOT_FOUND') throw new Error('WALLET_NOT_FOUND: Target wallet does not exist.');
+        if (txRes.reason === 'LAST_WALLET_CONFIRMATION_REQUIRED') {
+          throw new Error(
+            'LAST_WALLET_CONFIRMATION_REQUIRED: Removing the last saved wallet requires explicit confirmation that your encrypted backup is saved.',
+          );
+        }
+        if (txRes.reason === 'CONFLICT') {
+          throw new Error('VAULT_CONFLICT: Saved wallets changed in another tab. Refresh before removing.');
+        }
+        throw new Error(`REMOVE_WALLET_FAILED: Transaction aborted (${txRes.reason}). Existing wallets were not modified.`);
       }
-      const remaining = all.filter((w) => w.walletId !== walletId);
-      const activeWalletId = await storage.get('meta', 'activeWalletId');
-      const ops = [{ store: 'wallets', key: walletId, delete: true }];
-      let nextActiveId = activeWalletId;
-      if (activeWalletId === walletId) {
-        const replacement = remaining[0] || null;
-        nextActiveId = replacement ? replacement.walletId : null;
-        ops.push({ store: 'meta', key: 'activeWalletId', value: nextActiveId });
-        ops.push({ store: 'vault', key: 'primary_v1', value: replacement ? replacement.envelope : null });
-      }
-      await storage.commitAtomic(ops);
-      return { removed: true, remainingCount: remaining.length, activeWalletId: nextActiveId };
+      return txRes.result;
     },
   };
 }
