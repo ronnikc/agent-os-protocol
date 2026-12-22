@@ -313,7 +313,8 @@
     "verify-testnet-live": "tsx agent-os/scripts/verify-testnet-live.ts",
     "typecheck-scripts": "tsc -p tsconfig.scripts.json --noEmit",
     "verify-phase39-startup-recovery": "tsx agent-os/scripts/verify-phase39-startup-recovery.ts",
-    "verify-phase39": "npm run verify-phase39-startup-recovery",
+    "verify-phase39-role-rbac": "tsx agent-os/scripts/verify-phase39-role-rbac.ts",
+    "verify-phase39": "npm run verify-phase39-startup-recovery && npm run verify-phase39-role-rbac",
     "verify-phase8-e2e": "tsx agent-os/scripts/verify-phase8-e2e.ts",
     "agent-wallet-binding": "tsx agent-os/scripts/agent-wallet-binding.ts"
   },
