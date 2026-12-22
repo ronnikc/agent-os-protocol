@@ -14,6 +14,7 @@
   <meta property="og:image" content="https://agent-os-protocol.com/images/og-card.jpg">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="stylesheet" href="/styles.css?v=4.7.0-v4">
+  <link rel="stylesheet" href="/shared/phase38-design-system.css">
   <style>
     [hidden] { display: none !important; }
     .launch-main { max-width: 1080px; margin: 0 auto; padding: 106px 24px 80px; box-sizing: border-box; }
@@ -199,12 +200,40 @@
         — or connect your agent in 1 click to <strong>Claude Desktop</strong> or <strong>ChatGPT Apps</strong>.
       </p>
       <div class="launch-badges">
+        <span class="launch-badge" id="p38-browse-only-badge">Browse only · $0 automatic spend</span>
         <span class="launch-badge">Shop Live in Browser</span>
         <span class="launch-badge">1-Click Claude &amp; ChatGPT Apps</span>
         <span class="launch-badge">1,800+ Live x402 Services</span>
         <span class="launch-badge">Concordium ID + Multi-Chain Wallets</span>
         <span class="launch-badge">Hard Spend Caps &amp; Instant Freeze</span>
       </div>
+    </section>
+
+    <!-- Phase 38 Sprint 38.0.4: Task-First 4-Tile Hub, Resume Banner & Guided 3-Step Pairing -->
+    <section class="p38-panel" id="p38-launch-hub" aria-labelledby="p38-launch-hub-heading" style="margin-bottom:18px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+        <div>
+          <span class="p38-eyebrow">Start with a goal · Browse only ($0)</span>
+          <h2 class="p38-h2" id="p38-launch-hub-heading" style="margin-bottom:4px;">What would you like to do first?</h2>
+        </div>
+        <a class="p38-btn-secondary" href="https://agent-os-protocol.com/#desktop-download" id="p38-launch-desktop-entry">Try Desktop Wallet</a>
+      </div>
+      <div id="p38-launch-resume-banner" class="p38-inside" hidden role="status" aria-live="polite" style="margin:12px 0;">
+        <strong>Resume where you left off:</strong> <span id="p38-launch-resume-text">Continue your guided pairing setup.</span>
+      </div>
+      <div class="p38-tile-grid" style="margin-top:12px;">
+        <a class="p38-tile" href="/services/" data-p38-tile="try-service"><span class="p38-tile-title">Try a service</span><span class="p38-tile-desc">Inspect a free sample output without a wallet.</span></a>
+        <a class="p38-tile" href="#launch-step-1" data-p38-tile="create-agent"><span class="p38-tile-title">Create an agent</span><span class="p38-tile-desc">Name your agent and pair wallets in 3 guided steps.</span></a>
+        <a class="p38-tile" href="https://wallet.agent-os-protocol.com/" data-p38-tile="manage-wallet"><span class="p38-tile-title">Connect or manage wallet</span><span class="p38-tile-desc">Open the isolated Agent Wallet origin directly.</span></a>
+        <a class="p38-tile" href="/marketplace/" data-p38-tile="explore-marketplace"><span class="p38-tile-title">Explore Marketplace</span><span class="p38-tile-desc">Discover specialists, skill packs, or sell a service.</span></a>
+      </div>
+      <details class="p38-details" style="margin-top:12px;">
+        <summary>Guided 3-step pairing overview (Owner → Dedicated Payer → Confirm)</summary>
+        <p class="p38-muted" style="margin-top:8px;">
+          1. Connect your Main Owner Wallet (mobile WalletConnect v2 or browser extension). 2. Choose or pair your Dedicated Agent Wallet on <code>wallet.agent-os-protocol.com</code>. 3. Confirm your Browse-Only ($0) or custom spend limit.
+        </p>
+      </details>
+      <div id="p38-orders-mount" style="margin-top:14px;" aria-label="Your Orders"></div>
     </section>
 
     <!-- Sticky 4-Step Progress Bar -->
@@ -1210,5 +1239,6 @@
   </main>
 
   <script type="module" src="/launch/app.js?v=6.0.0-wc3"></script>
+  <script type="module" src="/shared/phase38-storefront-mount.js"></script>
 </body>
 </html>

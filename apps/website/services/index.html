@@ -15,6 +15,7 @@
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="stylesheet" href="/styles.css?v=4.7.0-v4">
+  <link rel="stylesheet" href="/shared/phase38-design-system.css">
   <style>
     [hidden] { display: none !important; }
     .mkt-main { max-width: 1120px; margin: 0 auto; padding: 96px 20px 84px; }
@@ -150,6 +151,43 @@
 
     <!-- Shared Platform Admin Security Inbox (hidden for non-admins) -->
     <div id="admin-security-inbox-mount" hidden></div>
+
+    <!-- Phase 38 Sprint 38.0.6 & 38.0.7: Wallet-Free Preview, Transparent Checkout Review, Fizzl Pay Pilot & Shared Orders -->
+    <section class="p38-panel" id="p38-services-ux-hub" aria-labelledby="p38-services-ux-heading" style="margin-bottom:18px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+        <div>
+          <span class="p38-eyebrow">Free Preview First · Transparent Checkout Review</span>
+          <h2 class="p38-h2" id="p38-services-ux-heading" style="margin-bottom:4px;">Try a free sample before connecting any wallet</h2>
+        </div>
+        <span class="p38-pill" id="p38-services-browse-pill">Browse only · $0</span>
+      </div>
+
+      <div class="mkt-row" style="margin-top:12px;">
+        <div class="p38-inside" id="p38-free-preview-panel">
+          <h3 class="p38-h3">Free Sample Preview (No Wallet Needed)</h3>
+          <p class="p38-muted" style="margin:4px 0 8px;">Inspect sample output and indicative real-order pricing without creating an account, connecting a wallet, or spending funds.</p>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <button type="button" class="p38-btn-secondary" id="p38-btn-free-sample-preview">Inspect Free Sample ($0)</button>
+            <span class="p38-pill">$0 · Free sample</span>
+          </div>
+          <div id="p38-free-preview-output" class="p38-muted" role="status" aria-live="polite" style="margin-top:8px;font-size:13px;"></div>
+        </div>
+        <div class="p38-inside" id="p38-checkout-review-panel">
+          <h3 class="p38-h3">Unified Checkout Review Guarantee</h3>
+          <p class="p38-muted" style="margin:4px 0 8px;">Before any paid confirmation, checkout discloses: <strong>Payer</strong>, <strong>Recipient</strong>, <strong>Service Price</strong>, <strong>Network Fee Cap</strong>, <strong>Sponsor</strong>, <strong>Quote Expiry</strong>, and <strong>Maximum Total Expenditure</strong> — with double-tap protection and mobile draft preservation.</p>
+        </div>
+        <div class="p38-hold" id="p38-fizzl-pilot-card">
+          <h3 class="p38-h3">Forge via Fizzl Pay (Pilot)</h3>
+          <p style="margin:4px 0 8px;font-size:13.5px;">Sponsored Concordium CCD → Base USDC bridge for 9 x402 Forge Concordium tools (first fixture: CCD amount converter, <code>1 CCD → 1,000,000 microCCD</code>). Read-only pilot preview; live Mainnet execution awaits verified partner schema and explicit approval.</p>
+          <details class="p38-details">
+            <summary>Dual-leg settlement details</summary>
+            <p class="p38-muted" style="margin-top:6px;">Leg 1: Buyer → Fizzl Pay (CCD on Concordium). Leg 2: Fizzl Pay → Forge (USDC on Base). Input conversion amount is strictly separated from call price.</p>
+          </details>
+        </div>
+      </div>
+
+      <div id="p38-orders-mount" style="margin-top:14px;" aria-label="Your Orders"></div>
+    </section>
 
     <nav class="mkt-tabs" role="tablist" aria-label="Services Sections">
       <button type="button" class="mkt-tab-btn active" role="tab" aria-selected="true" id="tab-btn-services" data-mkt-tab="services">1. Live x402 AI Services (Buy &amp; Pay)</button>
@@ -569,5 +607,6 @@
   </main>
 
   <script type="module" src="/services/app.js?v=6.0.0-wc3"></script>
+  <script type="module" src="/shared/phase38-storefront-mount.js"></script>
 </body>
 </html>

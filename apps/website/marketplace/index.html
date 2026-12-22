@@ -15,6 +15,7 @@
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="stylesheet" href="/styles.css?v=4.7.0-v4">
+  <link rel="stylesheet" href="/shared/phase38-design-system.css">
   <style>
     [hidden] { display: none !important; }
     .mkt-main { max-width: 1120px; margin: 0 auto; padding: 96px 20px 84px; }
@@ -144,6 +145,56 @@
 
     <!-- Shared Platform Admin Security Inbox (hidden for non-admins) -->
     <div id="admin-security-inbox-mount" hidden></div>
+
+    <!-- Phase 38 Sprint 38.0.5: 4 Discovery Tiles & 4-Step Disconnected Creator Flow -->
+    <section class="p38-panel" id="p38-market-hub" aria-labelledby="p38-market-hub-heading" style="margin-bottom:18px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+        <div>
+          <span class="p38-eyebrow">Discovery &amp; Creator Studio · Browse only ($0)</span>
+          <h2 class="p38-h2" id="p38-market-hub-heading" style="margin-bottom:4px;">Explore capabilities or offer your own agent service</h2>
+        </div>
+        <span class="p38-pill" id="p38-market-browse-pill">Browse only · $0</span>
+      </div>
+      <div class="p38-tile-grid" id="p38-market-tiles" style="margin-top:12px;">
+        <a class="p38-tile" href="#tab-btn-specialists" data-p38-discovery="specialists"><span class="p38-tile-title">Find a specialist</span><span class="p38-tile-desc">Browse Concordium-verified specialist agents.</span></a>
+        <a class="p38-tile" href="/services/" data-p38-discovery="services"><span class="p38-tile-title">Run a service</span><span class="p38-tile-desc">Try a free preview or review transparent quotes.</span></a>
+        <a class="p38-tile" href="#tab-btn-bounties" data-p38-discovery="task"><span class="p38-tile-title">Post a task</span><span class="p38-tile-desc">Publish a scoped task bounty with clear criteria.</span></a>
+        <a class="p38-tile" href="#tab-btn-packages" data-p38-discovery="packs"><span class="p38-tile-title">Browse skill packs</span><span class="p38-tile-desc">Inspect offline-verified signed Skill Packs.</span></a>
+      </div>
+      <details class="p38-details" id="p38-creator-wizard" style="margin-top:14px;">
+        <summary><strong>Sell an agent service</strong> — 4-step Creator flow (Create → Publish → Free Disconnected Dry Run → Preview)</summary>
+        <div class="p38-inside" style="margin-top:10px;display:grid;gap:10px;">
+          <p class="p38-muted" style="margin:0;">
+            Offer your own trained agent and Agent ID. Predefined jobs are optional editable examples. Step 3 runs a strictly disconnected local dry run ($0 spent, zero live provider calls).
+          </p>
+          <div class="mkt-row">
+            <label class="mkt-field" for="p38-creator-agent-id">Your Trained Agent ID (<code>did:ccd:...</code> or <code>agent-...</code>)
+              <input id="p38-creator-agent-id" class="mkt-input" placeholder="e.g. did:ccd:mainnet:4... or agent-my-reviewer" />
+            </label>
+            <label class="mkt-field" for="p38-creator-title">Service Title
+              <input id="p38-creator-title" class="mkt-input" placeholder="e.g. Supplier quote comparison" />
+            </label>
+          </div>
+          <div class="mkt-row">
+            <label class="mkt-field" for="p38-creator-inputs">Inputs Buyers Provide
+              <input id="p38-creator-inputs" class="mkt-input" placeholder="e.g. Three supplier quotes, budget, and deadline" />
+            </label>
+            <label class="mkt-field" for="p38-creator-deliverable">Deliverable Buyers Receive
+              <input id="p38-creator-deliverable" class="mkt-input" placeholder="e.g. Ranked report flagging late or over-budget offers" />
+            </label>
+            <label class="mkt-field" for="p38-creator-price">Transparent Price (optional)
+              <input id="p38-creator-price" class="mkt-input" placeholder="e.g. 1.50 CCD" />
+            </label>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="p38-btn-primary" id="p38-creator-dryrun-btn">Run Free Disconnected Dry Run ($0)</button>
+            <button type="button" class="p38-btn-secondary" id="p38-creator-load-example">Load Editable Example</button>
+          </div>
+          <div id="p38-creator-status" role="alert" aria-live="polite" class="mkt-status"></div>
+        </div>
+      </details>
+      <div id="p38-orders-mount" style="margin-top:14px;" aria-label="Your Orders"></div>
+    </section>
 
     <!-- Clear separation from /services/ -->
     <div class="cross-link-strip">
@@ -337,5 +388,6 @@
   </main>
 
   <script type="module" src="/marketplace/app.js?v=6.0.0-wc3"></script>
+  <script type="module" src="/shared/phase38-storefront-mount.js"></script>
 </body>
 </html>
