@@ -4,6 +4,8 @@
 
 This opt-in operator procedure uses two real native CCD payments on each approved network. The runner **cannot sign, send, sponsor or refund**. A local wallet and a separate operator-controlled x402 facilitator handle authorization and submission. Keep all signing material in those systems. CI uses synthetic SDK inputs and loopback HTTP only.
 
+For the completed first-party run, see the [two sanitized reports, combined results and operator exception](./evidence/ccd-4774/README.md). Their offline check needs no funds. Use this procedure only for a separately approved **new** run. Existing private records stay with their original checkout.
+
 ## What this measures
 
 The runner checks finalized chain data on the pinned Concordium network. It binds each transfer to a pre-recorded QA order by its dedicated accounts, amount, payment mode, block interval, buyer nonce change and the transaction ID supplied by the operator. A plain transfer does not put the order ID on chain. Settlement alone proves neither delivery nor entitlement.
@@ -89,6 +91,22 @@ node --import tsx agent-os/scripts/x402-ccd-live.ts check mainnet "$QA"
 ```
 
 Repeat steps 1–5 above using `mainnet/plan.json`, the authorized **1 CCD** amount, and `mainnet/direct.tx` then `mainnet/sponsored.tx`. Use the Mainnet check command after each. The reduced profile is additional first-party evidence. Leave the independent Testnet table empty.
+
+## Sponsored signing hold
+
+If the buyer signed but sponsor unlock or co-signing was interrupted, stop the wallet and facilitator. Preserve the full original journal, including the partial attempt. On revisions that support this command, record the hold immediately, even when a node is unavailable. Use the network of that run.
+
+```sh
+node --import tsx agent-os/scripts/x402-ccd-live.ts hold-sponsored testnet "$QA"
+node --import tsx agent-os/scripts/x402-ccd-live.ts check testnet "$QA"
+```
+
+1. The operator command writes a private, write-once `sponsored.hold.json` under the existing run lock. It binds the operation and original plan. Repeating the command checks the existing record. A subsequent `check` returns `sponsored-reconciliation-required` while the receipt is absent. A held Testnet order cannot open Mainnet preparation.
+2. In the same private signer journal, record the time, operation ID, attempted nonce, expiry, last completed signing step, any original hash and the operator's decision. Compare the wallet and facilitator records with finalized history and pending activity. An empty hash field, stale lock or unchanged nonce alone cannot prove non-submission. If any record is missing or contradictory, keep the hold.
+3. If the original transaction is located, reconcile **only that transaction**. Save its original hash in `sponsored.tx` and run `check`. The usual receipt and delivery checks still apply. The hold remains on disk and a successful check includes `sponsoredHoldRecorded: true`. Never issue another signature or submission to complete an existing run.
+4. If non-dispatch is established, document the evidence and close the attempt without payment in the original journal. Keep the hold. Any future purchase requires a separate decision. Do not copy selected entries into a replacement journal.
+
+This command controls the QA runner only. Before reusing an external signer, confirm it enforces a single journal and blocks a new signature for a held operation. The runner cannot enforce policy in another process. On an older checkout, preserve the stop in the original journal and do not migrate an in-progress run.
 
 ## Stop, resume and report
 

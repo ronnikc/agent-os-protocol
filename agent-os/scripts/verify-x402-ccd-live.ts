@@ -109,6 +109,7 @@ async function run() {
   } };
   const prepare = (net: Network) => execute(ctx, 'prepare', net, net === 'mainnet');
   const check = (net: Network) => execute(ctx, 'check', net, false);
+  const hold = (net: Network) => execute(ctx, 'hold-sponsored', net, false);
   try {
     put('testnet.json', JSON.stringify(a));
     put('mainnet.json', JSON.stringify(b));
@@ -124,6 +125,7 @@ async function run() {
       assert.equal((await prepare(net)).state, 'prepared');
       await assert.rejects(prepare(net), /Existing/);
       assert.equal((await check(net)).state, 'awaiting-direct-receipt');
+      await assert.rejects(hold(net), /direct payment first/);
       await assert.rejects(execute({ ...ctx, commit: 'e'.repeat(40) }, 'check', net, false), /checkout/);
       put(net + '/direct.tx', modeHash('direct'));
       state.height = 11;
@@ -137,12 +139,30 @@ async function run() {
       await assert.rejects(check(net), /balance/);
       state.extraDebit = 0n;
       assert.equal((await check(net)).state, 'awaiting-sponsored-receipt');
-      if (net === 'testnet') await assert.rejects(prepare('mainnet'));
+      if (net === 'testnet') {
+        await assert.rejects(prepare('mainnet'));
+        // Sponsor unlock failure after buyer signing. Persist a one-way hold even without RPC.
+        const offline = { ...ctx, connect: (): never => { throw Error('Unexpected RPC'); } };
+        const stop = await execute(offline, 'hold-sponsored', net, false);
+        assert.equal(stop.state, 'sponsored-reconciliation-required');
+        assert.deepEqual(await hold(net), stop);
+        assert.deepEqual(await execute(offline, 'check', net, false), stop);
+        await assert.rejects(prepare('mainnet'), /on hold/);
+        const file = net + '/sponsored.hold.json';
+        const saved = get(file);
+        put(file, JSON.stringify({ ...stop, operationId: 'different' }));
+        await assert.rejects(check(net), /disagreement/);
+        await assert.rejects(hold(net), /disagreement/);
+        put(file, saved);
+      }
       state.height = 12;
       put(net + '/sponsored.tx', modeHash('direct'));
       await assert.rejects(check(net), /Duplicate/);
       put(net + '/sponsored.tx', modeHash('sponsored'));
-      assert.equal((await check(net)).state, 'passed');
+      const result = await check(net);
+      assert.equal(result.state, 'passed');
+      assert.equal('sponsoredHoldRecorded' in result, net === 'testnet');
+      await assert.rejects(hold(net), /already recorded/);
       const file = net + '/report.json';
       const raw = get(file);
       const report = JSON.parse(raw);

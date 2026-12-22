@@ -1,0 +1,347 @@
+{
+  "adapterVersion": "agent-os-ccd-recovery/1",
+  "adapterCommit": "d6fddc2ebd65b60bd242dd3752343a28d8101f9b",
+  "fixtureCommitSha": "a9a258f1c92a550963843c040ba34adf6fe7ff6b",
+  "fixtureSha256": "d487591b3855b1f7be1516ab142a023ca0c52913402afc4556c26e34292ade2e",
+  "fixtureRevision": "agent-os-x402-delivery-recovery-4774-vectors/v4",
+  "runId": "6ba88340-945f-4d05-9192-c42bc5460c72",
+  "network": "ccd:9dd9ca4d19e9393877d2c44b70f89acb",
+  "profile": "reduced-mainnet-1-CCD",
+  "genesis": "9dd9ca4d19e9393877d2c44b70f89acbfc0883c2243e5eeaecc0d1cd0503f478",
+  "orders": {
+    "direct": {
+      "operationId": "op_6ba88340-945f-4d05-9192-c42bc5460c72_direct",
+      "paymentIdentifier": "pi_6ba88340-945f-4d05-9192-c42bc5460c72_direct",
+      "scheme": "x402-concordium",
+      "network": "ccd:9dd9ca4d19e9393877d2c44b70f89acb",
+      "asset": "CCD",
+      "amountMicroCcd": "1000000"
+    },
+    "sponsored": {
+      "operationId": "op_6ba88340-945f-4d05-9192-c42bc5460c72_sponsored",
+      "paymentIdentifier": "pi_6ba88340-945f-4d05-9192-c42bc5460c72_sponsored",
+      "scheme": "exact",
+      "network": "ccd:9dd9ca4d19e9393877d2c44b70f89acb",
+      "asset": "CCD",
+      "amountMicroCcd": "1000000"
+    }
+  },
+  "expectedOutcomes": [
+    {
+      "id": "concordium-direct-lost-response",
+      "sourceCase": "ccd-direct/boundary-3848-bound-replay",
+      "expected": {
+        "statuses": [
+          409,
+          200
+        ],
+        "originalBytesReplayed": true,
+        "paidIdsCount": 1,
+        "extraCharges": 0,
+        "providerCalls": 0,
+        "refunds": 0,
+        "tokens": 0
+      }
+    },
+    {
+      "id": "concordium-sponsored-lost-response",
+      "sourceCase": "ccd-sponsored/boundary-3848-bound-replay",
+      "expected": {
+        "statuses": [
+          409,
+          200
+        ],
+        "originalBytesReplayed": true,
+        "paidIdsCount": 1,
+        "extraCharges": 0,
+        "providerCalls": 0,
+        "refunds": 0,
+        "tokens": 0
+      }
+    },
+    {
+      "id": "concordium-unresolved",
+      "sourceCase": "ccd-sponsored-pending",
+      "expected": {
+        "statuses": [
+          503
+        ],
+        "originalBytesReplayed": false,
+        "paidIdsCount": 0,
+        "extraCharges": 0,
+        "providerCalls": 0,
+        "refunds": 0,
+        "tokens": 0
+      }
+    },
+    {
+      "id": "concordium-wrong-network",
+      "sourceCase": "ccd-direct/other-network-cannot-confirm",
+      "expected": {
+        "statuses": [
+          503,
+          503
+        ],
+        "originalBytesReplayed": false,
+        "paidIdsCount": 0,
+        "extraCharges": 0,
+        "providerCalls": 0,
+        "refunds": 0,
+        "tokens": 0
+      }
+    },
+    {
+      "id": "concordium-missing-artifact",
+      "sourceCase": "ccd-sponsored/boundary-3848-reconciled-confirmed-settlement-enters-4774-reconciliation",
+      "expected": {
+        "statuses": [
+          503,
+          202
+        ],
+        "originalBytesReplayed": false,
+        "paidIdsCount": 1,
+        "extraCharges": 0,
+        "providerCalls": 0,
+        "refunds": 0,
+        "tokens": 0
+      }
+    },
+    {
+      "id": "concordium-foreign-caller",
+      "sourceCase": "ccd-sponsor-as-caller",
+      "expected": {
+        "statuses": [
+          404
+        ],
+        "originalBytesReplayed": false,
+        "paidIdsCount": 1,
+        "extraCharges": 0,
+        "providerCalls": 0,
+        "refunds": 0,
+        "tokens": 0
+      }
+    },
+    {
+      "id": "concordium-restored-entitlement",
+      "sourceCase": "ccd-direct/journal-entitlement-restored",
+      "expected": {
+        "statuses": [
+          404,
+          200
+        ],
+        "originalBytesReplayed": true,
+        "paidIdsCount": 1,
+        "extraCharges": 0,
+        "providerCalls": 0,
+        "refunds": 0,
+        "tokens": 0
+      }
+    }
+  ],
+  "evidence": "first-party chain receipts + isolated loopback recovery",
+  "independent": false,
+  "scope": "Two original payments. Recovery counts cover local merchant replies only. No live provider or refund service.",
+  "receipts": [
+    {
+      "mode": "direct",
+      "finality": "finalized",
+      "amountMicroCcd": "1000000",
+      "feeMicroCcd": "6942084",
+      "chargedTo": "buyer",
+      "eventIndex": 0,
+      "id": "pi_6ba88340-945f-4d05-9192-c42bc5460c72_direct"
+    },
+    {
+      "mode": "sponsored",
+      "finality": "finalized",
+      "amountMicroCcd": "1000000",
+      "feeMicroCcd": "8799595",
+      "chargedTo": "sponsor",
+      "eventIndex": 0,
+      "id": "pi_6ba88340-945f-4d05-9192-c42bc5460c72_sponsored"
+    }
+  ],
+  "feeCapMicroCcd": "10000000",
+  "originalBuyerTransactions": 2,
+  "recoveryBalancesAndBuyerNonceUnchanged": true,
+  "cases": [
+    {
+      "id": "concordium-direct-lost-response",
+      "sourceCase": "ccd-direct/boundary-3848-bound-replay",
+      "mode": "direct",
+      "localFault": "drop first delivery after persistence",
+      "entitlements": [
+        "unresolved",
+        "bound"
+      ],
+      "originalDigest": "sha256:a9e679674a1b25ac69b2b59bd23a73ed5fff87a4587d457459e04aeeb0d1c5d2",
+      "replayDigests": [
+        "sha256:a9e679674a1b25ac69b2b59bd23a73ed5fff87a4587d457459e04aeeb0d1c5d2"
+      ],
+      "observed": {
+        "statuses": [
+          409,
+          200
+        ],
+        "paidIdsCount": 1,
+        "extraCharges": 0,
+        "providerCalls": 0,
+        "refunds": 0,
+        "tokens": 0,
+        "originalBytesReplayed": true
+      },
+      "discrepancies": []
+    },
+    {
+      "id": "concordium-sponsored-lost-response",
+      "sourceCase": "ccd-sponsored/boundary-3848-bound-replay",
+      "mode": "sponsored",
+      "localFault": "drop first delivery after persistence",
+      "entitlements": [
+        "unresolved",
+        "bound"
+      ],
+      "originalDigest": "sha256:6efd1371d1be5e926f01558af3900779b320c1e9f32938951f727f01082b6b10",
+      "replayDigests": [
+        "sha256:6efd1371d1be5e926f01558af3900779b320c1e9f32938951f727f01082b6b10"
+      ],
+      "observed": {
+        "statuses": [
+          409,
+          200
+        ],
+        "paidIdsCount": 1,
+        "extraCharges": 0,
+        "providerCalls": 0,
+        "refunds": 0,
+        "tokens": 0,
+        "originalBytesReplayed": true
+      },
+      "discrepancies": []
+    },
+    {
+      "id": "concordium-unresolved",
+      "sourceCase": "ccd-sponsored-pending",
+      "mode": "sponsored",
+      "localFault": "withhold finality from merchant",
+      "entitlements": [
+        "unresolved"
+      ],
+      "originalDigest": "sha256:6efd1371d1be5e926f01558af3900779b320c1e9f32938951f727f01082b6b10",
+      "replayDigests": [],
+      "observed": {
+        "statuses": [
+          503
+        ],
+        "paidIdsCount": 0,
+        "extraCharges": 0,
+        "providerCalls": 0,
+        "refunds": 0,
+        "tokens": 0,
+        "originalBytesReplayed": false
+      },
+      "discrepancies": []
+    },
+    {
+      "id": "concordium-wrong-network",
+      "sourceCase": "ccd-direct/other-network-cannot-confirm",
+      "mode": "direct",
+      "localFault": "substitute foreign network label locally",
+      "entitlements": [
+        "unresolved",
+        "unresolved"
+      ],
+      "originalDigest": "sha256:a9e679674a1b25ac69b2b59bd23a73ed5fff87a4587d457459e04aeeb0d1c5d2",
+      "replayDigests": [],
+      "observed": {
+        "statuses": [
+          503,
+          503
+        ],
+        "paidIdsCount": 0,
+        "extraCharges": 0,
+        "providerCalls": 0,
+        "refunds": 0,
+        "tokens": 0,
+        "originalBytesReplayed": false
+      },
+      "discrepancies": []
+    },
+    {
+      "id": "concordium-missing-artifact",
+      "sourceCase": "ccd-sponsored/boundary-3848-reconciled-confirmed-settlement-enters-4774-reconciliation",
+      "mode": "sponsored",
+      "localFault": "remove local artifact",
+      "entitlements": [
+        "unresolved",
+        "bound"
+      ],
+      "originalDigest": "sha256:6efd1371d1be5e926f01558af3900779b320c1e9f32938951f727f01082b6b10",
+      "replayDigests": [],
+      "observed": {
+        "statuses": [
+          503,
+          202
+        ],
+        "paidIdsCount": 1,
+        "extraCharges": 0,
+        "providerCalls": 0,
+        "refunds": 0,
+        "tokens": 0,
+        "originalBytesReplayed": false
+      },
+      "discrepancies": []
+    },
+    {
+      "id": "concordium-foreign-caller",
+      "sourceCase": "ccd-sponsor-as-caller",
+      "mode": "sponsored",
+      "localFault": "substitute sponsor caller locally",
+      "entitlements": [
+        "foreign"
+      ],
+      "originalDigest": "sha256:6efd1371d1be5e926f01558af3900779b320c1e9f32938951f727f01082b6b10",
+      "replayDigests": [],
+      "observed": {
+        "statuses": [
+          404
+        ],
+        "paidIdsCount": 1,
+        "extraCharges": 0,
+        "providerCalls": 0,
+        "refunds": 0,
+        "tokens": 0,
+        "originalBytesReplayed": false
+      },
+      "discrepancies": []
+    },
+    {
+      "id": "concordium-restored-entitlement",
+      "sourceCase": "ccd-direct/journal-entitlement-restored",
+      "mode": "direct",
+      "localFault": "remove then restore local entitlement",
+      "entitlements": [
+        "missing",
+        "bound"
+      ],
+      "originalDigest": "sha256:a9e679674a1b25ac69b2b59bd23a73ed5fff87a4587d457459e04aeeb0d1c5d2",
+      "replayDigests": [
+        "sha256:a9e679674a1b25ac69b2b59bd23a73ed5fff87a4587d457459e04aeeb0d1c5d2"
+      ],
+      "observed": {
+        "statuses": [
+          404,
+          200
+        ],
+        "paidIdsCount": 1,
+        "extraCharges": 0,
+        "providerCalls": 0,
+        "refunds": 0,
+        "tokens": 0,
+        "originalBytesReplayed": true
+      },
+      "discrepancies": []
+    }
+  ],
+  "pass": true
+}

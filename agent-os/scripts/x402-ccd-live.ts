@@ -57,9 +57,32 @@ function load(ctx: Context, net: Network) {
   return session;
 }
 
+// A partially signed order must never look like an untouched order on restart.
+// This local marker records an operator stop. It makes no assertion about network absence.
+function sponsoredHold(session: Session) {
+  return {
+    state: 'sponsored-reconciliation-required' as const,
+    operationId: session.plan.orders.sponsored.operationId,
+    planDigest: sha(json(session)),
+    action: 'Keep the original signing journal. Reconcile only the original attempt. Never re-sign or resend.',
+  };
+}
+
 async function verify(ctx: Context, net: Network, historical: boolean) {
   const dir = join(ctx.root, net);
-  const { plan, accounts, anchor } = load(ctx, net);
+  const session = load(ctx, net);
+  const { plan, accounts, anchor } = session;
+  const marker = join(dir, 'sponsored.hold.json');
+  const held = existsSync(marker);
+  if (held) {
+    const stop = sponsoredHold(session);
+    pin(marker, stop, true);
+    if (!existsSync(join(dir, 'sponsored.tx'))) {
+      assert.ok(!historical, 'Sponsored order on hold. No Mainnet preparation');
+      return stop;
+    }
+    // A recovered receipt still has to pass all the usual chain and delivery checks.
+  }
   const node = ctx.connect(net);
   const frozen = async (s: Snapshot) => {
     const actual = await snapshot(node, net, accounts, s.hash);
@@ -127,15 +150,24 @@ async function verify(ctx: Context, net: Network, historical: boolean) {
   pin(close, end, historical);
   pin(join(dir, 'report.json'), report, historical);
   assert.ok(pass, 'Discrepancy in report.json. Stop and investigate');
-  return { state: 'passed', network: net, cases: cases.length, report: net + '/report.json' };
+  return { state: 'passed', network: net, cases: cases.length, report: net + '/report.json',
+    ...(held ? { sponsoredHoldRecorded: true } : {}) };
 }
 
-export async function execute(ctx: Context, action: 'prepare' | 'check', net: Network, approved: boolean) {
+export async function execute(ctx: Context, action: 'prepare' | 'check' | 'hold-sponsored', net: Network, approved: boolean) {
   const dir = join(ctx.root, net);
   const lock = join(ctx.root, '.qa647.lock');
   once(lock, { pid: process.pid });
   try {
     if (action === 'check') return await verify(ctx, net, false);
+    if (action === 'hold-sponsored') {
+      const stop = sponsoredHold(load(ctx, net));
+      assert.ok(existsSync(join(dir, 'direct.after.json')), 'Verify direct payment first');
+      assert.ok(!existsSync(join(dir, 'sponsored.tx')) && !existsSync(join(dir, 'report.json')),
+        'Receipt already recorded. Reconcile with check');
+      pin(join(dir, 'sponsored.hold.json'), stop);
+      return stop;
+    }
     assert.ok(!existsSync(dir), 'Existing run. Use check. Do not start another purchase');
     const accounts = read<Accounts>(join(ctx.root, net + '.json'));
     validateAccounts(accounts);
@@ -165,7 +197,7 @@ async function main(args: string[]) {
     return { network: 'testnet', genesis: networks.testnet.genesis, finalizedHeight: head.height };
   }
   const [action, net, folder, opt] = args;
-  assert.ok(action === 'prepare' || action === 'check');
+  assert.ok(action === 'prepare' || action === 'check' || action === 'hold-sponsored');
   assert.ok(net === 'testnet' || net === 'mainnet');
   const paid = net === 'mainnet' && action === 'prepare';
   assert.ok(paid ? args.length === 4 && opt === '--owner-approved-2x1-ccd-plus-capped-fees' : args.length === 3);
