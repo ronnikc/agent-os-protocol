@@ -80,12 +80,14 @@ Phase 42 reuses earlier acceptance suites without rewriting or collapsing their 
 
 | Suite | Origin Phase | Preserved Thresholds & Separation Rules |
 |---|---|---|
-| `J01`–`J08` | Phase 38 (`6.1.0`) | Moderated `>= 9/10` unassisted first-step success, single passphrase field on ordinary unlock, zero lost vaults or duplicate charges in controlled tests. Automated tests never substitute for moderated human pass rates. |
+| `J01`–`J08` | Phase 38 (`6.1.0`) | Moderated `>= 9/10` unaided completion of each applicable web journey, with first-step discovery measured separately, single passphrase field on ordinary unlock, zero lost vaults or duplicate charges in controlled tests. Automated tests never substitute for moderated human pass rates. |
 | Phase 39 Hosted Goals | Phase 39 (`6.2.0`) | Cold first meaningful content `<= 2.5s` at p75 on meeting laptop, `< 10s` stall recovery, `< 60s` meeting demonstration, accurate room vs global counts, all 6 server-enforced roles, and separate post-deployment read-only probe (`B24`). |
 | `D01`–`D14` | Phase 40 (`6.3.0`) | Clean & upgraded Windows/macOS/Linux installs, measured installed evidence (never browser simulation), user-supplied models, opt-in learning, and separate dated hardware runs — explicitly including the owner's **Windows Radeon 8060S with 64 GB** when tested. |
 | `W01`–`W15` & `W64-01`–`W64-20` | Owner Hardware & Phase 41 (`6.4.0`) | Keep `W01`–`W15` thresholds and owner hardware evidence strictly separate from `D01`–`D14` and CI runs. Reconcile all 453 entries of [`docs/phase-41/website-coverage-ledger.csv`](../phase-41/website-coverage-ledger.csv) in `X12`. Preserve the stronger standard if any later plan raises a target. |
 
 ---
+
+See [release handoffs](release-handoffs.md) for the website journey mapping, connected acceptance cases and separate pre-merge, candidate and deployment evidence.
 
 ## 5. Responsive, Accessibility & Degraded-State Matrix
 

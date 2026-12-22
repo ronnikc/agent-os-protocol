@@ -7,9 +7,11 @@
 
 ## 1. Sequential Release & Prerequisite Discipline
 
+Use the [handoff checklist](release-handoffs.md) for deployment timing, installed cutover, retirement, rollback and shared journey evidence.
+
 - **Release order is locked:** `6.1.0` (Phase 38) -> `6.2.0` (Phase 39) -> `6.3.0` (Phase 40) -> `6.4.0` (Phase 41) -> `6.5.0` (Phase 42).
 - **Fix current blockers in their own release:** A release currently in flight (`6.1.0`–`6.4.0`) must resolve its own known blockers before it ships rather than deferring known breakages to `6.5.0`.
-- **Reconciliation against actual implementations:** Phase 42 begins execution **only** after `6.4.0` is published and verified and explicit implementation authorization is granted. As `6.1.0`–`6.4.0` implementations land, Sprint `42.0.0` reconciles the 104 capability rows, 30 "Add a case" items, 12 cross-product journeys, and expanded source roots against the actual release commits, tags, installed packages, and deployed endpoints.
+- **Reconciliation against actual implementations:** Phase 42 begins execution **only** after `6.4.0` is published and verified and explicit implementation authorization is granted. Each release records its own evidence as it ships. After entry approval, Sprint `42.0.0` reconciles the 104 capability rows, 30 "Add a case" items, 12 cross-product journeys, and expanded source roots against the actual release commits, tags, installed packages, and deployed endpoints.
 - **No silent disappearance:** Every supported workflow from the baseline or `6.1.0`–`6.4.0` must end with a verified disposition (`Preserved`, `Replaced`, `Retired` with explicit decision, or visibly `Conditional`).
 - **Root `DESIGN.md` rule:** Root [`DESIGN.md`](../../DESIGN.md) remains strictly for shared visual and interaction rules. Keep inventories, permissions, schedules, rollback procedures, evidence ledgers, and release decisions in their proper phase documents.
 
@@ -43,23 +45,31 @@ Do not wait until the release candidate to report a credible regression: surface
 
 ## 3. Mandatory Review Checkpoints
 
-### Checkpoint 1 — Money, Funding, Order Recovery & Moderation (`After 42.0.2`) {#checkpoint-1}
+<a name="checkpoint-1"></a>
+
+### Checkpoint 1 — Money, Funding, Order Recovery & Moderation (`After 42.0.2`)
 - Review all 34 `6.1.0` wallet/launch/commerce checks (`A01`–`A31`, `A34`–`A36`), prioritizing the 14 "Add a case" items.
 - Confirm: single-passphrase unlock, verified backup restoration of the exact downloaded file, zero duplicate orders/charges on interrupted checkout (`A29`), buyer-only artifact retrieval (`A30`, sponsor denied), distinct refund request vs confirmed credit (`A31`), and moderator vs visitor separation (`A23`, `A35`).
 - Close Checkpoint 1 only when zero unresolved money, funding, vault-integrity, or access regressions remain.
 
-### Checkpoint 2 — Hosted Entry, Six Roles & Public Meeting Privacy (`After 42.0.4`) {#checkpoint-2}
+<a name="checkpoint-2"></a>
+
+### Checkpoint 2 — Hosted Entry, Six Roles & Public Meeting Privacy (`After 42.0.4`)
 - Review all 25 `6.2.0` hosted Lobby/Panel checks (`B01`–`B25`), prioritizing the 12 "Add a case" items.
 - Confirm: all six server-enforced access states (`B06`), `#754` `/panel` vs `/panel/` canonical entry & late-roster response protection (`B01`, `B02`), `<= 2.5s` p75 cold first meaningful content & `< 10s` stall recovery, `< 60s` meeting task-to-result trace (`B03`), companion disconnect & offline cache hygiene (`B21`, `B22`), and zero private data in Presenter Mode or exit frames (`B23`).
 - Keep post-deployment live probes (`B24`) explicitly separated from pre-release controlled-environment evidence.
 
-### Checkpoint 3 — Cross-OS Installed Migration, Operator Controls & Zero-Legacy Bundles (`After 42.0.7`) {#checkpoint-3}
+<a name="checkpoint-3"></a>
+
+### Checkpoint 3 — Cross-OS Installed Migration, Operator Controls & Zero-Legacy Bundles (`After 42.0.7`)
 - Review all 45 desktop/native checks (`A32`–`A33`, `C01`–`C43`), prioritizing the 4 "Add a case" items (`C14`, `C21`, `C24`, `C25`) and the 27 broader desktop rows (especially the 5 advanced explanatory sheets in the lab: Worktree review `C32`, MCP gateway `C33`, Terminal `C34`, Model provenance `C26`, and Diagnostics `C38`).
 - Confirm: clean & upgraded Windows/macOS/Linux profiles, interrupted migration recovery (`C01`), revocation surviving restart (`C21`, `C22`, `C35`), native replacements for all six former shortcuts (`C40`) with classic assets absent, and zero legacy bundle remnants in packaged installers.
 
-### Checkpoint 4 — Full-Product Connected Journeys & Retirement Audit (`After 42.0.8`) {#checkpoint-4}
-- Complete all 12 connected cross-product journeys (`X01`–`X12`) on a single pinned candidate build.
-- Reconcile all 453 Phase 41 website coverage rows (`X12`), verify zero legacy runtime/query switches across web, hosted Lobby/Panel, and installed desktop, and attach responsive (`320`/`390`/`768`/`1366`/`1440px` + native minimums), keyboard, 200% zoom, reduced motion, and human screen-reader evidence.
+<a name="checkpoint-4"></a>
+
+### Checkpoint 4 — Full-Product Connected Journeys & Retirement Audit (`After 42.0.8`)
+- Complete the candidate portions of all 12 connected journeys (`X01`–`X12`) on a single pinned build. Retain distinct pending deployment observations for `B24`, `X06` and `X12` until the authorized deployed revision is verified. Close the deployed checks before declaring rollout complete.
+- Reconcile the original 453 Phase 41 website coverage rows plus all subsequent changes (`X12`), verify zero legacy runtime/query switches across web, hosted Lobby/Panel, and installed desktop, and attach responsive (`320`/`390`/`768`/`1366`/`1440px` + native minimums), keyboard, 200% zoom, reduced motion, and human screen-reader evidence.
 
 ---
 

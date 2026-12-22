@@ -27,7 +27,7 @@ Every entry in [`evidence-template.csv`](evidence-template.csv) (`116` total IDs
   5. `deployed_verified` — Separate post-deployment read-only clean-browser probes (`B24`, `X06`, `X12`) recorded **after** authorized deployment with exact deployed revision and UTC timestamps.
   6. `owner_gated` — Separate owner authorization for versioning, tagging, publication, live deployment, external partner trials (`A34`, `C24`), and public announcements.
 
-Duplicate rows in `evidence-template.csv` per environment/OS, keep original IDs when reusing valid passing tests on the same candidate SHA, and append subcase IDs or new IDs for later discoveries without dropping any row.
+Follow the [release handoffs](release-handoffs.md). Duplicate rows in `evidence-template.csv` per role, stage, artifact and environment/OS, keep original IDs when reusing valid passing tests on the same candidate SHA, and append subcase IDs or new IDs for later discoveries without dropping any row.
 
 ---
 
