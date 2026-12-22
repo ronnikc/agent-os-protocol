@@ -46,16 +46,16 @@ In that directory create `testnet.json` with only the following public values. U
   "buyer": "<canonical buyer address>",
   "merchant": "<canonical QA recipient address>",
   "sponsor": "<distinct facilitator fee-payer address>",
-  "maxFeeMicroCcd": "100000"
+  "maxFeeMicroCcd": "10000000"
 }
 ```
 
-The fee ceiling is an **upper bound per transaction**. Lower it to match approval. The runner verifies actual fees after settlement. The wallet and facilitator must independently enforce the approved maximum before dispatch. If either cannot enforce the limit, stop. Do not use the public demo merchant for the 5 CCD profile. It only accepts 1 or 10 CCD. Use your QA recipient and a self-hosted facilitator that supports the exact quote. Confirm both signing paths and their fee limits **before** making the first payment.
+The fee ceiling is an **upper bound per transaction** (10 CCD ceiling to accommodate EUR-pegged Concordium energy rates around €0.01–€0.014 per simple transfer). Lower it to match approval. The runner verifies actual fees after settlement. The wallet and facilitator must independently enforce the approved maximum before dispatch. If either cannot enforce the limit, stop. Do not use the public demo merchant for the 5 CCD profile. It only accepts 1 or 10 CCD. Use your QA recipient and a self-hosted facilitator that supports the exact quote. Confirm both signing paths and their fee limits **before** making the first payment.
 
 | Profile | Direct | Sponsored | Maximum buyer debit | Maximum sponsor debit |
 | --- | --- | --- | --- | --- |
-| Testnet v4 | 5 test CCD | 5 test CCD | 10.1 test CCD | 0.1 test CCD |
-| Separate reduced Mainnet profile | 1 CCD | 1 CCD | 2.1 CCD | 0.1 CCD |
+| Testnet v4 | 5 test CCD | 5 test CCD | 20 test CCD | 10 test CCD |
+| Separate reduced Mainnet profile | 1 CCD | 1 CCD | 12 CCD | 10 CCD |
 
 The buyer funds both transfers. The sponsor only pays the second fee. The merchant receives both amounts. There are no automatic returns of funds. Keep the QA treasury separate from any customer or production balance.
 

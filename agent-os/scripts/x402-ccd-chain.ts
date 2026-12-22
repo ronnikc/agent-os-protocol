@@ -28,8 +28,8 @@ export function reader(net: Network): Reader {
 
 export function validateAccounts(a: Accounts, previous?: Accounts) {
   assert.deepEqual(Object.keys(a).sort(), ['buyer', 'maxFeeMicroCcd', 'merchant', 'sponsor']);
-  assert.ok(typeof a.maxFeeMicroCcd === 'string' && /^[1-9][0-9]{0,5}$/.test(a.maxFeeMicroCcd)
-    && BigInt(a.maxFeeMicroCcd) <= 100_000n, 'Fee ceiling must be 1..100000 microCCD per transfer');
+  assert.ok(typeof a.maxFeeMicroCcd === 'string' && /^[1-9][0-9]{0,7}$/.test(a.maxFeeMicroCcd)
+    && BigInt(a.maxFeeMicroCcd) <= 10_000_000n, 'Fee ceiling must be 1..10000000 microCCD per transfer');
   const seen = previous ? roles.map(r => AccountAddress.fromBase58(previous[r])) : [];
   for (const r of roles) {
     assert.equal(typeof a[r], 'string');

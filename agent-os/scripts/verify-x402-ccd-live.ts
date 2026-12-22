@@ -77,7 +77,8 @@ async function run() {
   const test = mock('testnet', a), main = mock('mainnet', b);
   await assert.rejects(tip(main.node, 'testnet'), /genesis/);
   assert.throws(() => validateAccounts({ ...a, sponsor: AccountAddress.getAlias(AccountAddress.fromBase58(a.buyer), 22).address }));
-  assert.throws(() => validateAccounts({ ...a, maxFeeMicroCcd: '100001' }));
+  validateAccounts({ ...a, maxFeeMicroCcd: '10000000' });
+  assert.throws(() => validateAccounts({ ...a, maxFeeMicroCcd: '10000001' }));
   assert.throws(() => validateAccounts({ ...a, unknown: 'not permitted' } as Accounts));
   assert.throws(() => validateAccounts(a, a));
   const valid = status(a, 'testnet', 'direct');
