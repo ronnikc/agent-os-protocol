@@ -41,7 +41,64 @@ async function main(): Promise<void> {
     assert.equal(/script-src[^;]*'unsafe-inline'/.test(hostedCsp), false, 'hosted /panel/ script-src must not allow unsafe-inline');
     const cfgRes = await fetch(`${baseUrl}/panel/__hosted-config.js`);
     assert.equal(cfgRes.status, 200);
-    assert.ok((await cfgRes.text()).includes('window.AGENT_OS_HOSTED=true'));
+    const cfgText = await cfgRes.text();
+    assert.ok(cfgText.includes('window.AGENT_OS_HOSTED=true'));
+    assert.ok(cfgText.includes('panel-startup-recovery'), 'hosted config must include CSP-compliant startup recovery watchdog');
+    assert.ok(cfgText.includes('window.__AGENT_OS_PANEL_BOOTED'), 'hosted config must check __AGENT_OS_PANEL_BOOTED');
+
+    // 1b. Canonical /panel redirect, HEAD semantics, nested route asset refs, and missing-asset 404 JSON
+    const noSlashGet = await fetch(`${baseUrl}/panel`, { redirect: 'manual' });
+    assert.equal(noSlashGet.status, 308, 'GET /panel must return 308 permanent redirect');
+    assert.equal(noSlashGet.headers.get('location'), '/panel/');
+
+    const noSlashHead = await fetch(`${baseUrl}/panel`, { method: 'HEAD', redirect: 'manual' });
+    assert.equal(noSlashHead.status, 308, 'HEAD /panel must return 308 permanent redirect');
+    assert.equal(noSlashHead.headers.get('location'), '/panel/');
+    assert.equal((await noSlashHead.text()).length, 0, 'HEAD /panel must have empty body');
+
+    const noSlashQuery = await fetch(`${baseUrl}/panel?legacy=1&lobby=demo`, { redirect: 'manual' });
+    assert.equal(noSlashQuery.status, 308, 'GET /panel?<query> must return 308 permanent redirect');
+    assert.equal(noSlashQuery.headers.get('location'), '/panel/?legacy=1&lobby=demo');
+
+    const followedRes = await fetch(`${baseUrl}/panel?legacy=1&lobby=demo`, { redirect: 'follow' });
+    assert.equal(followedRes.status, 200);
+    assert.match(followedRes.headers.get('content-type') ?? '', /^text\/html/i);
+    assert.ok(followedRes.url.endsWith('/panel/?legacy=1&lobby=demo'));
+    assert.ok(panelHtml.includes('src="/panel/main.js"'), 'hosted /panel/ HTML must reference /panel/main.js');
+    assert.ok(panelHtml.includes('href="/panel/styles.css?v=task-column-scroll"'), 'hosted /panel/ HTML must reference /panel/styles.css?v=task-column-scroll');
+    assert.equal(/\bsrc="main\.js/i.test(panelHtml), false, 'hosted /panel/ HTML must not use relative main.js');
+    assert.equal(/\bhref="styles\.css/i.test(panelHtml), false, 'hosted /panel/ HTML must not use relative styles.css');
+
+    const panelCssRes = await fetch(`${baseUrl}/panel/styles.css`);
+    const lobbyCssRes = await fetch(`${baseUrl}/styles.css`);
+    assert.equal(panelCssRes.status, 200);
+    assert.equal(lobbyCssRes.status, 200);
+    assert.match(panelCssRes.headers.get('content-type') ?? '', /^text\/css/i);
+    const panelCssBody = await panelCssRes.text();
+    const lobbyCssBody = await lobbyCssRes.text();
+    assert.notEqual(panelCssBody, lobbyCssBody, 'Panel CSS must be distinct from Lobby CSS');
+
+    const nestedRes = await fetch(`${baseUrl}/panel/tasks/demo-123`);
+    assert.equal(nestedRes.status, 200);
+    assert.match(nestedRes.headers.get('content-type') ?? '', /^text\/html/i);
+    const nestedHtml = await nestedRes.text();
+    assert.ok(nestedHtml.includes('src="/panel/main.js"'), 'nested /panel/ route must reference /panel/main.js');
+    assert.ok(nestedHtml.includes('href="/panel/styles.css?v=task-column-scroll"'), 'nested /panel/ route must reference /panel/styles.css');
+    assert.equal(/<script(?![^>]*\bsrc=)[^>]*>/i.test(nestedHtml), false, 'nested /panel/ HTML must not contain inline <script>');
+
+    for (const missingPath of ['/panel/missing.js', '/panel/missing.css', '/panel/missing.svg']) {
+      const missingRes = await fetch(`${baseUrl}${missingPath}`);
+      assert.equal(missingRes.status, 404, `${missingPath} must return 404`);
+      assert.match(missingRes.headers.get('content-type') ?? '', /^application\/json/i, `${missingPath} must return JSON, never HTML fallback`);
+      const missingBody = await missingRes.text();
+      assert.equal(/<html/i.test(missingBody), false, `${missingPath} must not return HTML`);
+    }
+
+    const panelHead = await fetch(`${baseUrl}/panel/`, { method: 'HEAD' });
+    assert.equal(panelHead.status, 200);
+    assert.equal((await panelHead.text()).length, 0, 'HEAD /panel/ must return empty body');
+
+    console.log('  [PASS] /panel 308 canonicalization, HEAD semantics, nested route refs, and missing-asset 404 JSON verified');
 
     // Raw HTTP gzip check using Node http.get so fetch doesn't transparently strip content-encoding
     const http = await import('node:http');
@@ -172,6 +229,9 @@ async function main(): Promise<void> {
     assert.ok(appJs.includes('agent-definitions?summary=1'));
     assert.ok(stylesCss.includes('body.hosted-mode #btn-voice-ptt'));
     assert.ok(panelIdx.includes('Search 142 roles'));
+    assert.ok(panelIdx.includes('href="styles.css?v=task-column-scroll"'), 'local agent-os-panel/index.html must keep relative styles.css');
+    assert.ok(panelIdx.includes('src="main.js"'), 'local agent-os-panel/index.html must keep relative main.js');
+    assert.ok(panelIdx.includes('<noscript>'), 'local agent-os-panel/index.html must include <noscript> recovery banner');
     assert.ok(lobbyIdx.includes('btn-lobby-add-eth') && lobbyIdx.includes('btn-lobby-add-sol'));
     console.log('  [PASS] Hosted /panel/ & lobby-web UI hygiene, 142-role placeholder & single-flight cache verified');
 

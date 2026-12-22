@@ -31,4 +31,15 @@ import './tabs/welcome-blueprints.js';
 import './tabs/voice-bar.js';
 import './tabs/marketplace-browser.js';
 
-init();
+try {
+  init();
+  window.__AGENT_OS_PANEL_BOOTED = true;
+  if (typeof window.__AGENT_OS_CLEAR_PANEL_RECOVERY === 'function') {
+    window.__AGENT_OS_CLEAR_PANEL_RECOVERY();
+  }
+} catch (err) {
+  if (typeof window.__AGENT_OS_SHOW_PANEL_RECOVERY === 'function') {
+    window.__AGENT_OS_SHOW_PANEL_RECOVERY('init_error');
+  }
+  throw err;
+}
