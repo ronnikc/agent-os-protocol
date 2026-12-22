@@ -24,7 +24,7 @@
 | Sprint | Title | PR / Commit | Status | Evidence Level | Verification Suites | Notes |
 |---|---|---|---|---|---|---|
 | `Plan` | Phase 38 planning suite | `docs/phase-38-plan` | In progress | `automated` (docs lint) | `lint-sprint-spec.sh`, `verify-prompt-and-readme` | Prototype & before-baseline screenshots captured |
-| `38.0.0` | Architecture, shared design system & audit | — | Planned | Pending | `verify-phase38-design-system` | Synced zero-CDN wallet CSS copy |
+| `38.0.0` | Architecture, shared design system & audit | `feat/phase-38-0-0-design-system` | In progress | `automated` | `verify-phase38-design-system` | Byte-synced zero-CDN wallet CSS + `surface-shell.js` |
 | `38.0.1` | Standalone wallet entry & Launch integration | — | Planned | Pending | `verify-phase38-wallet-entry` | Desktop + mobile screenshots vs Lab |
 | `38.0.2` | Passphrase, backup, verification & recovery | — | Planned | Pending | `verify-phase38-backup-recovery` | Non-mutating legacy `backupVerified: false` check |
 | `38.0.3` | Multiple named wallets & account switching | — | Planned | Pending | `verify-phase38-multi-wallet` | IDB v1 -> v2 migration + cross-tab revocation |
