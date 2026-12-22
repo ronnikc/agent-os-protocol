@@ -1578,6 +1578,7 @@ $('btn-restore-backup')?.addEventListener('click', () => {
   if (p && p.hidden) {
     setSetupChoiceTab('tab-restore-file');
   } else if (p) {
+    state.restoreSelectionSeq += 1;
     p.hidden = true;
     if ($('setup-new-passphrase-row')) $('setup-new-passphrase-row').hidden = false;
   }
@@ -1610,6 +1611,7 @@ async function commitRestoredVault(cand, opEpoch) {
   }
   const isRestoreStillAuthorized = () =>
     opEpoch === state.sessionEpoch &&
+    cand.selectionSeq === state.restoreSelectionSeq &&
     !cand.cancelled &&
     (!cand.requiresExplicitConfirm || state.pendingRestoreCandidate?.candidateId === cand.candidateId);
   const cas = await idbCompareAndPutVault({
@@ -1704,22 +1706,28 @@ async function commitRestoredVault(cand, opEpoch) {
 }
 
 async function addCandidateAsSeparateWallet(cand, opEpoch) {
-  if (opEpoch !== state.sessionEpoch || !cand || cand.cancelled) return;
+  const stillAdding = () => opEpoch === state.sessionEpoch &&
+    cand?.selectionSeq === state.restoreSelectionSeq && !cand.cancelled;
+  if (!stillAdding()) return;
   const res = await walletRegistry.addNamedWallet({
     label: cand.walletLabel || '',
     envelope: cand.envelope,
     makeActive: false,
     verificationRecord: cand.verificationRecord || null,
     expectedRegistryRevision: cand.expectedRegistryRevision ?? null,
-    checkStillValid: () => opEpoch === state.sessionEpoch && !cand.cancelled,
+    checkStillValid: stillAdding,
   });
+  if (!stillAdding()) return;
   if (!res.added && res.duplicateOf && cand.verificationRecord) {
     await walletRegistry.saveBackupVerification(cand.verificationRecord, {
       walletId: res.duplicateOf,
       expectedRegistryRevision: res.registryRevision ?? null,
+      checkStillValid: stillAdding,
     });
+    if (!stillAdding()) return;
   }
   await reloadAuthoritativeWalletState();
+  if (!stillAdding()) return;
   state.pendingRestoreCandidate = null;
   state.stagedCandidate = null;
   state.addSeparateMode = false;
@@ -1728,9 +1736,11 @@ async function addCandidateAsSeparateWallet(cand, opEpoch) {
   if (!res.added) {
     setStatus(
       'setup-status',
-      cand.verificationRecord
+      cand.verificationRecord?.verificationStatus === 'verified_full'
         ? `✓ Verified existing saved wallet "${res.wallet.label}" (retained wallet ID; no duplicate created).`
-        : `This wallet is already saved as "${res.wallet.label}". Existing saved wallets were kept unchanged.`,
+        : cand.verificationRecord
+          ? `Backup matches "${res.wallet.label}" locally. Account authority is pending. No duplicate created.`
+          : `This wallet is already saved as "${res.wallet.label}". Existing saved wallets were kept unchanged.`,
     );
     renderStateUi();
     syncPhase38Chrome();
@@ -1751,6 +1761,17 @@ async function addCandidateAsSeparateWallet(cand, opEpoch) {
   );
   renderStateUi();
   syncPhase38Chrome();
+}
+
+async function readBackupFileBytes(file) {
+  // Browser File objects provide arrayBuffer(). Preserve text-only callers as well.
+  return typeof file.arrayBuffer === 'function'
+    ? new Uint8Array(await file.arrayBuffer())
+    : new TextEncoder().encode(await file.text());
+}
+
+function decodeBackupFile(bytes) {
+  return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
 }
 
 function setRestoreInlineError(method, message) {
@@ -1805,7 +1826,9 @@ $('restore-backup-file')?.addEventListener('change', async () => {
 
 $('btn-confirm-restore')?.addEventListener('click', async () => {
   const opEpoch = state.sessionEpoch;
-  const selSeq = state.restoreSelectionSeq;
+  const selSeq = ++state.restoreSelectionSeq;
+  const submittedAsAdd = state.addSeparateMode;
+  const stillRestoring = () => opEpoch === state.sessionEpoch && selSeq === state.restoreSelectionSeq;
   if ($('restore-file-error')) $('restore-file-error').textContent = '';
   if ($('restore-words-error')) $('restore-words-error').textContent = '';
 
@@ -1867,15 +1890,15 @@ $('btn-confirm-restore')?.addEventListener('click', async () => {
     const walletLabel = ($('wallet-label-input')?.value || '').trim();
     if (method === 'file') {
       // Preserve exact original file bytes (including trailing newline) for SHA-256! Parse JSON separately.
-      const rawFileText = await fileObj.text();
-      if (opEpoch !== state.sessionEpoch || selSeq !== state.restoreSelectionSeq) return;
-      const trimmedJson = rawFileText.trim();
+      const rawBackupBytes = await readBackupFileBytes(fileObj);
+      if (!stillRestoring()) return;
+      const trimmedJson = decodeBackupFile(rawBackupBytes).trim();
       if (!trimmedJson.startsWith('{')) {
         throw new Error('INVALID_BACKUP_JSON: Selected file is not a valid encrypted .aos-vault.json backup.');
       }
       env = JSON.parse(trimmedJson);
       payload = await unsealIsolatedVaultEnvelope(env, pass);
-      if (opEpoch !== state.sessionEpoch || selSeq !== state.restoreSelectionSeq) return;
+      if (!stillRestoring()) return;
       // Verify exact restored file SHA-256 + check current network & account authority when finalized
       let onChainAccountInfo = null;
       let authorityCheckError = '';
@@ -1884,7 +1907,7 @@ $('btn-confirm-restore')?.addEventListener('click', async () => {
           env.publicMetadata.network || network,
           env.publicMetadata.dedicatedAccountAddress,
         );
-        if (opEpoch !== state.sessionEpoch || selSeq !== state.restoreSelectionSeq) return;
+        if (!stillRestoring()) return;
         if (authRes.status === 'not_found') {
           throw new Error(authRes.error);
         }
@@ -1895,14 +1918,14 @@ $('btn-confirm-restore')?.addEventListener('click', async () => {
         }
       }
       const verRes = await verifyBackupFileFullMatch({
-        rawBackupText: rawFileText,
+        rawBackupBytes,
         passphrase: pass,
         activeEnvelope: env,
         expectedNetwork: env?.publicMetadata?.network || null,
         onChainAccountInfo,
         authorityCheckError,
       });
-      if (opEpoch !== state.sessionEpoch || selSeq !== state.restoreSelectionSeq) return;
+      if (!stillRestoring()) return;
       verificationRecord = verRes.verificationRecord;
       // Never mutate older backupVerified:false envelopes into true when authority is pending or verified externally:
       // wallet-specific verificationRecord in backup_verifications is authoritative for verified_full vs pending!
@@ -1924,10 +1947,10 @@ $('btn-confirm-restore')?.addEventListener('click', async () => {
       });
       kind = 'mnemonic';
     }
-    if (opEpoch !== state.sessionEpoch || selSeq !== state.restoreSelectionSeq) return;
+    if (!stillRestoring()) return;
     const latestState = await walletRegistry.getState();
     const latestStored = latestState.activeWallet?.envelope || null;
-    if (opEpoch !== state.sessionEpoch || selSeq !== state.restoreSelectionSeq) return;
+    if (!stillRestoring()) return;
     state.activeWalletId = latestState.activeWalletId;
     state.activeWalletRecord = latestState.activeWallet;
     state.wallets = latestState.wallets;
@@ -1935,7 +1958,7 @@ $('btn-confirm-restore')?.addEventListener('click', async () => {
     state.registryRevision = latestState.registryRevision;
     state.envelope = latestStored;
     invalidatePendingCandidates();
-    const isAddSeparate = Boolean(state.addSeparateMode && latestStored);
+    const isAddSeparate = Boolean(submittedAsAdd && latestStored);
 
     // On ordinary encrypted-file restore of a wallet that already matches a saved wallet across
     // network, owner, payer, public key, and recovery mode, record exact-file verification and
@@ -1948,8 +1971,11 @@ $('btn-confirm-restore')?.addEventListener('click', async () => {
       await walletRegistry.saveBackupVerification(verificationRecord, {
         walletId: matchedSavedWallet.walletId,
         expectedRegistryRevision: latestState.registryRevision,
+        checkStillValid: stillRestoring,
       });
+      if (!stillRestoring()) return;
       await reloadAuthoritativeWalletState();
+      if (!stillRestoring()) return;
       notifySiblingTabsVaultCommitted(vaultRevisionKey(state.envelope), {
         type: 'WALLET_REGISTRY_UPDATED',
         walletId: matchedSavedWallet.walletId,
@@ -1989,6 +2015,7 @@ $('btn-confirm-restore')?.addEventListener('click', async () => {
 
     const candidate = {
       candidateId: ++state.nextCandidateId,
+      selectionSeq: selSeq,
       cancelled: false,
       envelope: env,
       unlockedPayload: payload,
@@ -2018,7 +2045,7 @@ $('btn-confirm-restore')?.addEventListener('click', async () => {
     }
     await commitRestoredVault(candidate, opEpoch);
   } catch (err) {
-    if (opEpoch !== state.sessionEpoch || selSeq !== state.restoreSelectionSeq) return;
+    if (!stillRestoring()) return;
     const msg = err instanceof Error ? err.message : String(err);
     setRestoreInlineError(method, msg);
     // Retain selected file on wrong passphrase and return focus directly to the passphrase input!
@@ -2122,9 +2149,9 @@ $('btn-confirm-post-import-backup')?.addEventListener('click', async () => {
     if (!selectedFile) {
       return setStatus('backup-status', 'Select your downloaded .aos-vault.json file first so we can verify the exported file itself decrypts cleanly.', true);
     }
-    const exportedText = await selectedFile.text();
+    const rawBackupBytes = await readBackupFileBytes(selectedFile);
     if (!isStillAuthorized()) return;
-    const exportedEnv = JSON.parse(exportedText);
+    const exportedEnv = JSON.parse(decodeBackupFile(rawBackupBytes));
     const decryptedExport = await unsealIsolatedVaultEnvelope(exportedEnv, activePass);
     if (!isStillAuthorized()) return;
     if (
@@ -2157,7 +2184,7 @@ $('btn-confirm-post-import-backup')?.addEventListener('click', async () => {
       }
     }
     const exactFileVer = await verifyBackupFileFullMatch({
-      rawBackupText: exportedText,
+      rawBackupBytes,
       passphrase: activePass,
       activeEnvelope: activeEnv,
       expectedNetwork: activeEnv.publicMetadata.network,
@@ -3847,6 +3874,8 @@ $('btn-add-separate-wallet')?.addEventListener('click', () => {
 });
 
 $('btn-cancel-add-separate')?.addEventListener('click', () => {
+  // Cancel reads and authority lookups even before a candidate or a write exists.
+  state.restoreSelectionSeq += 1;
   state.addSeparateMode = false;
   if ($('add-separate-mode-banner')) $('add-separate-mode-banner').hidden = true;
   if (state.stagedCandidate?.addSeparate) {
@@ -4072,10 +4101,10 @@ $('btn-one-file-verify-run')?.addEventListener('click', async () => {
       (state.verifyTargetWalletId && liveState.wallets.find((w) => w.walletId === state.verifyTargetWalletId)) ||
       liveState.activeWallet ||
       null;
-    const rawText = await file.text();
+    const rawBackupBytes = await readBackupFileBytes(file);
     let parsedPreview;
     try {
-      parsedPreview = JSON.parse(rawText);
+      parsedPreview = JSON.parse(decodeBackupFile(rawBackupBytes));
     } catch {
       throw new Error('INVALID_BACKUP_JSON: Selected file is not valid JSON.');
     }
@@ -4100,13 +4129,13 @@ $('btn-one-file-verify-run')?.addEventListener('click', async () => {
       }
     }
 
-    const fileSha256Hex = await computeBackupFileDigestHex(rawText);
+    const fileSha256Hex = await computeBackupFileDigestHex(rawBackupBytes);
     const priorExactRecord = await walletRegistry.getBackupVerification(
       fileSha256Hex,
       targetWallet?.walletId || '',
     );
     const res = await verifyBackupFileFullMatch({
-      rawBackupText: rawText,
+      rawBackupBytes,
       passphrase: pass,
       activeEnvelope: targetEnv,
       walletId: targetWallet?.walletId || '',

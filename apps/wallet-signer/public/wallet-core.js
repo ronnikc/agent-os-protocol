@@ -682,6 +682,7 @@ export function computeWalletRevisionKey(env) {
  */
 export async function verifyBackupFileFullMatch({
   rawBackupText,
+  rawBackupBytes,
   passphrase,
   activeEnvelope = null,
   walletId = '',
@@ -689,10 +690,14 @@ export async function verifyBackupFileFullMatch({
   onChainAccountInfo = null,
   authorityCheckError = '',
 }) {
-  const fileSha256Hex = await computeBackupFileDigestHex(rawBackupText);
+  // Parse and hash the same input. A UTF-8 decoder can strip a byte order mark.
+  const input = rawBackupBytes ?? rawBackupText;
+  const fileSha256Hex = await computeBackupFileDigestHex(input);
   let parsedEnvelope;
   try {
-    parsedEnvelope = JSON.parse(String(rawBackupText || ''));
+    parsedEnvelope = JSON.parse(input instanceof Uint8Array
+      ? new TextDecoder('utf-8', { fatal: true }).decode(input)
+      : String(input || ''));
   } catch {
     throw new Error('INVALID_BACKUP_JSON: Selected file is not valid JSON.');
   }
@@ -1284,11 +1289,12 @@ export function createMultiWalletRegistry(storage) {
       return txRes.result;
     },
 
-    async saveBackupVerification(record, { walletId = '', expectedRegistryRevision = null } = {}) {
+    async saveBackupVerification(record, { walletId = '', expectedRegistryRevision = null, checkStillValid = null } = {}) {
       if (!record?.fileSha256Hex) throw new Error('INVALID_VERIFICATION_RECORD: fileSha256Hex is required.');
       const txRes = await execAtomic({
         stores: ['meta', 'wallets', 'backup_verifications'],
         expectedRegistryRevision,
+        checkStillValid,
         mutate(snap) {
           const targetId = String(walletId || record.walletId || snap.activeWalletId || '').trim();
           const targetWallet = targetId ? snap.wallets.find((w) => w.walletId === targetId) || null : null;

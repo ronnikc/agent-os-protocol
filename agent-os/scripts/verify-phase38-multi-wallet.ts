@@ -440,6 +440,7 @@ async function main(): Promise<void> {
   }
 
   let chainAuthorityMode: 'unavailable' | 'valid' | 'revoked' | 'not_found' = 'unavailable';
+  let beforeAuthorityResponse: (() => Promise<void>) | undefined;
   const origBC = (globalThis as any).BroadcastChannel;
   const origCreateObjectURL = URL.createObjectURL;
   const origRevokeObjectURL = URL.revokeObjectURL;
@@ -535,6 +536,9 @@ async function main(): Promise<void> {
         };
       }
       if (url.includes('/v1/accBalance/')) {
+        const beforeReply = beforeAuthorityResponse;
+        beforeAuthorityResponse = undefined;
+        if (beforeReply) await beforeReply();
         if (chainAuthorityMode === 'unavailable') {
           throw new Error('Network offline');
         }
@@ -1188,10 +1192,10 @@ async function main(): Promise<void> {
       await tab.elements.get('btn-confirm-restore')!.click();
       await flush(16);
     };
-    const verifyFile = async (tab: RecoveryTab) => {
+    const verifyFile = async (tab: RecoveryTab, selected = backup) => {
       await tab.rowButtons(currentId(), 'verify').click();
       const input = tab.elements.get('one-file-verify-input')!;
-      input.files = [backup];
+      input.files = [selected];
       await input.dispatch('change');
       tab.elements.get('one-file-verify-pass')!.value = pass1;
       await tab.elements.get('btn-one-file-verify-run')!.click();
@@ -1373,6 +1377,71 @@ async function main(): Promise<void> {
     expectJ04(currentId() === keptWalletId && sharedIdb.stores.get('wallets')!.size === 1,
       'Add Separate of matching wallet retains existing wallet ID with zero duplicate');
     reverseChoice.cleanup();
+
+    // Cancelling Add while the proxy is still responding must end the submitted operation.
+    // The same file would otherwise be handled as an ordinary restore of the active wallet.
+    for (const sameWallet of [true, false]) {
+      freshProfile(true);
+      chainAuthorityMode = 'valid';
+      const adding = await mountTab();
+      const initialId = currentId();
+      const beforeRevision = sharedIdb.stores.get('meta')!.get('registryRevision');
+      await adding.elements.get('btn-add-separate-wallet')!.click();
+      const picker = adding.elements.get('restore-backup-file')!;
+      picker.files = [sameWallet ? backup : new File([backupFile2], 'other.aos-vault.json')];
+      await picker.dispatch('change');
+      adding.elements.get('restore-file-passphrase')!.value = sameWallet ? pass1 : pass2;
+      let cancelled = false;
+      beforeAuthorityResponse = async () => {
+        await adding.elements.get('btn-cancel-add-separate')!.click();
+        cancelled = true;
+      };
+      await adding.elements.get('btn-confirm-restore')!.click();
+      await flush(16);
+      expectJ04(cancelled && currentId() === initialId && getRecords().size === 0 &&
+        sharedIdb.stores.get('meta')!.get('registryRevision') === beforeRevision &&
+        sharedIdb.stores.get('wallets')!.size === 1 &&
+        adding.elements.get('section-active')!.hidden &&
+        adding.elements.get('restore-replace-confirm-box')!.hidden &&
+        /cancelled/i.test(adding.elements.get('setup-status')!.textContent),
+        'Cancel during Add keeps the wallet locked and unchanged on a late reply (' +
+          (sameWallet ? 'matching file' : 'different file') + ')');
+      adding.cleanup();
+    }
+
+    // File.text() removes a UTF-8 byte order mark. Compare against the bytes on disk.
+    freshProfile();
+    const bytesTab = await mountTab();
+    const withBom = new File([new Uint8Array([0xef, 0xbb, 0xbf]), backup], 'with-bom.aos-vault.json');
+    const bomHash = createHash('sha256').update(new Uint8Array(await withBom.arrayBuffer())).digest('hex');
+    assert.notEqual(bomHash, expectedDigest);
+    await bytesTab.elements.get('tab-restore-file')!.click();
+    const bomPicker = bytesTab.elements.get('restore-backup-file')!;
+    bomPicker.files = [withBom];
+    await bomPicker.dispatch('change');
+    bytesTab.elements.get('restore-file-passphrase')!.value = pass1;
+    await bytesTab.elements.get('btn-confirm-restore')!.click();
+    await flush(16);
+    const prefix = currentId() + ':';
+    expectJ04(getRecords().size === 1 && getRecords().has(prefix + bomHash),
+      'Restore records all original UTF-8 bytes including the byte order mark');
+    await verifyFile(bytesTab, withBom);
+    const sameFileRechecked = getRecords().size === 1 && getRecords().has(prefix + bomHash);
+    await verifyFile(bytesTab);
+    expectJ04(sameFileRechecked && getRecords().size === 2 && getRecords().has(prefix + bomHash) && getRecords().has(prefix + expectedDigest),
+      'Verify distinguishes the original download from its BOM-prefixed copy');
+    bytesTab.cleanup();
+
+    freshProfile(true);
+    chainAuthorityMode = 'unavailable';
+    const pendingDuplicate = await mountTab();
+    await pendingDuplicate.elements.get('btn-entry-restore-or-add')!.click();
+    await restoreFile(pendingDuplicate);
+    expectJ04(getRecords().size === 1 && Array.from(getRecords().values())[0].authorityStatus === 'pending' &&
+      /pending/i.test(pendingDuplicate.elements.get('setup-status')!.textContent) &&
+      pendingDuplicate.elements.get('section-active')!.hidden,
+      'Matching Add reports pending authority when the account service is unavailable');
+    pendingDuplicate.cleanup();
 
     assert.equal(failures.length, 0, 'Unresolved J04 cases\n' + failures.join('\n'));
   } finally {
