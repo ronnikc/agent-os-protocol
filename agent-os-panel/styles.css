@@ -1647,3 +1647,123 @@ body.hosted-mode .header {
   flex-wrap: wrap;
   row-gap: 6px;
 }
+
+/* ── Phase 39 (v6.2.0) Role-Aware Hosted Panel Shell & Ergonomics ── */
+body.p39-role-panel #main-tab-bar,
+body.p39-role-panel #status-bar {
+  display: none !important;
+}
+body.p39-role-guest #header-wallet-status,
+body.p39-role-guest #btn-header-connect-wallet,
+body.p39-role-guest #stopAll,
+body.p39-role-guest #startSelected {
+  display: none !important;
+}
+.p39-hosted-shell {
+  background: #0b1525;
+  border-bottom: 1px solid rgba(164, 185, 210, 0.22);
+  padding: 12px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.p39-hosted-shell :focus-visible {
+  outline: 3px solid #83d4ff;
+  outline-offset: 4px;
+}
+.p39-hosted-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.p39-hosted-meta,
+.p39-hosted-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.p39-hosted-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  background: rgba(200, 217, 237, 0.12);
+  color: #c8d9ed;
+  border: 1px solid rgba(164, 185, 210, 0.24);
+}
+.p39-hosted-status {
+  background: rgba(76, 228, 205, 0.16);
+  color: #4ce4cd;
+  border-color: rgba(76, 228, 205, 0.4);
+}
+.p39-hosted-copy {
+  font-size: 13px;
+  color: #a4b9d2;
+}
+.p39-role-tablist {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.p39-role-tab {
+  min-height: 44px;
+  padding: 8px 14px;
+  border-radius: 10px;
+  border: 1px solid rgba(164, 185, 210, 0.22);
+  background: #101e31;
+  color: #c8d9ed;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.p39-role-tab[aria-selected="true"] {
+  background: rgba(76, 228, 205, 0.18);
+  border-color: #4ce4cd;
+  color: #f3f7ff;
+}
+.p39-hosted-notice {
+  background: #101e31;
+  border: 1px solid #ffd18a;
+  border-radius: 10px;
+  padding: 12px 14px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  color: #f3f7ff;
+}
+.p39-hosted-notice span {
+  color: #a4b9d2;
+  font-size: 13px;
+}
+.p39-hosted-shell .p39-btn-primary,
+.p39-hosted-shell .p39-btn-secondary {
+  min-height: 48px;
+  padding: 8px 14px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 700;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+}
+.p39-hosted-shell .p39-btn-primary {
+  background: #4ce4cd;
+  color: #052026;
+  border: 1px solid transparent;
+}
+.p39-hosted-shell .p39-btn-secondary {
+  background: #101e31;
+  color: #f3f7ff;
+  border: 1px solid rgba(164, 185, 210, 0.24);
+}
+@media (max-width: 768px) {
+  .p39-hosted-shell { padding: 10px; }
+  body.p39-role-panel .tab-content { overflow: visible; height: auto; }
+}

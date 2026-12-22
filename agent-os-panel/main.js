@@ -30,9 +30,11 @@ import './tabs/identity-wallet.js';
 import './tabs/welcome-blueprints.js';
 import './tabs/voice-bar.js';
 import './tabs/marketplace-browser.js';
+import { initHostedRolePanelShell } from './hosted-role-shell.js';
 
 try {
   init();
+  void initHostedRolePanelShell();
   window.__AGENT_OS_PANEL_BOOTED = true;
   if (typeof window.__AGENT_OS_CLEAR_PANEL_RECOVERY === 'function') {
     window.__AGENT_OS_CLEAR_PANEL_RECOVERY();
