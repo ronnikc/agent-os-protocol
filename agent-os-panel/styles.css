@@ -1767,3 +1767,94 @@ body.p39-role-guest #startSelected {
   .p39-hosted-shell { padding: 10px; }
   body.p39-role-panel .tab-content { overflow: visible; height: auto; }
 }
+
+/* Reserve the original Panel for Desktop and the opt-in transition route. */
+.hosted-starting body > :not(#panel-startup-recovery) { display: none !important; }
+body.p39-role-panel {
+  display: block;
+  height: auto;
+  min-height: 100vh;
+  overflow: auto;
+  color: #eef5ff;
+  background: #07101f;
+  font: 16px/1.5 system-ui, sans-serif;
+}
+body.p39-role-panel .p39-hosted-shell {
+  max-width: 1120px;
+  margin: auto;
+  background: transparent;
+  padding: clamp(16px, 4vw, 44px);
+  gap: 22px;
+  border: 0;
+  overflow-wrap: anywhere;
+  color-scheme: dark;
+}
+.p39-hosted-shell [hidden] { display: none !important; }
+.p39-hosted-shell :is(header, nav, main, form, dialog, article, div, select, label) { min-width: 0; max-width: 100%; }
+.p39-hosted-shell h1 { font-size: clamp(24px, 3vw, 34px); letter-spacing: -.03em; }
+.p39-hosted-shell h2 { font-size: 21px; }
+.p39-hosted-shell h3 { font-size: 17px; }
+.p39-hosted-shell p, .p39-hosted-shell footer { color: #bfd0e4; font-size: 15px; }
+.p39-hosted-shell .p39-brand { color: #4ce4cd; font-weight: 700; }
+.p39-hosted-shell main, .p39-hosted-shell form, .p39-hosted-shell [data-list] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+}
+.p39-hosted-shell main:focus { outline: none; }
+.p39-hosted-shell :is(article, .p39-panel-activity-item, .p39-empty), .p39-metrics a {
+  padding: 18px;
+  background: #101e31;
+  border: 1px solid #314560;
+  border-radius: 14px;
+}
+.p39-hosted-shell .p39-output, .p39-hosted-shell pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: none;
+}
+.p39-hosted-shell :is(select, input, textarea) {
+  display: block;
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid #708aa7;
+  font: inherit;
+  min-height: 46px;
+  background: #091524;
+  color: #f3f7ff;
+}
+.p39-hosted-shell label { font-size: 14px; color: #d0deef; font-weight: 600; }
+.p39-hosted-shell label > :first-child { margin-top: 5px; }
+.p39-hosted-shell button { font: inherit; }
+.p39-hosted-shell button:disabled { opacity: .65; cursor: default; }
+.p39-hosted-shell a, .p39-hosted-shell summary {
+  display: inline-flex;
+  align-items: center;
+  min-width: 44px;
+  min-height: 44px;
+  color: #91e8dd;
+  cursor: pointer;
+}
+.p39-hosted-shell summary { display: list-item; padding-block: 12px; }
+.p39-hosted-shell .p39-role-tab { color: #dfebfb; text-decoration: none; }
+.p39-role-tab[aria-current], .p39-role-tab:hover { background: #14363e; border-color: #4ce4cd; }
+.p39-hosted-shell .p39-btn-primary { min-height: 52px; }
+.p39-hosted-shell .p39-skip { position: absolute; top: -100px; padding: 8px; background: #07101f; }
+.p39-hosted-shell .p39-skip:focus { top: 8px; }
+.p39-hosted-shell dialog {
+  width: min(490px, 92vw);
+  margin: auto;
+  padding: clamp(16px, 3vw, 30px);
+  border: 1px solid #506988;
+  border-radius: 18px;
+  color: #f3f7ff;
+  background: #101e31;
+}
+.p39-hosted-shell dialog::backdrop { background: rgb(2 7 18 / 78%); }
+.p39-hosted-shell [role=alert] { color: #ffd18a; }
+.p39-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr)); gap: 10px; }
+@media (max-width: 600px) {
+  .p39-hosted-shell .p39-btn-primary { min-height: 48px; }
+  .p39-hosted-shell .p39-role-tab { flex: 1 1 45%; justify-content: center; padding: 8px; }
+}

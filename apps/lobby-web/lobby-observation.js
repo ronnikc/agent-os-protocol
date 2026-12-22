@@ -14,6 +14,7 @@ import {
   formatHumanActivityEvent,
   sanitizePublicRoomPayload,
   selectFeaturedTask,
+  isPublicItem,
 } from './lobby-state.js';
 
 function esc(val) {
@@ -40,7 +41,7 @@ function createAccessibleModalController(modalEl, closeBtnEl, titleEl) {
     if (!focusables.length) return;
     const first = focusables[0];
     const last = focusables[focusables.length - 1];
-    if (ev.shiftKey && document.activeElement === first) {
+    if (ev.shiftKey && (document.activeElement === first || document.activeElement === titleEl)) {
       ev.preventDefault();
       last.focus();
     } else if (!ev.shiftKey && document.activeElement === last) {
@@ -88,6 +89,10 @@ function initObservationShell() {
   const taskDialog = createAccessibleModalController(taskModal, taskClose, taskTitle);
 
   let lastFeaturedTask = null;
+  let previousRoom;
+  let panelPath = '/panel/';
+  let previousActivity;
+  let previousBanner;
   let stallMarked = false;
   const stallTimer = setTimeout(() => {
     const st = window.state;
@@ -145,19 +150,15 @@ function initObservationShell() {
   });
 
   document.getElementById('btn-obs-all-agents')?.addEventListener('click', () => {
-    const sec = document.getElementById('lobby-secondary-manage');
-    if (sec) sec.open = true;
-    document.getElementById('agent-roster-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    window.location.assign(panelPath + '#agents');
   });
 
   document.getElementById('btn-obs-all-activity')?.addEventListener('click', () => {
-    const sec = document.getElementById('lobby-secondary-manage');
-    if (sec) sec.open = true;
-    document.getElementById('event-log-list')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    window.location.assign(panelPath + '#activity');
   });
 
   document.getElementById('btn-obs-open-board')?.addEventListener('click', () => {
-    window.location.href = '/panel/#tasks';
+    window.location.href = panelPath + '#tasks';
   });
 
   function renderLobbyDirectory(dialogCtrl) {
@@ -188,12 +189,12 @@ function initObservationShell() {
     listEl.querySelectorAll('[data-select-lobby]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const targetId = btn.getAttribute('data-select-lobby');
+        dialogCtrl.close();
         btn.disabled = true;
         try {
           if (typeof window.selectLobby === 'function' && targetId) {
             await window.selectLobby(targetId);
           }
-          dialogCtrl.close();
         } finally {
           btn.disabled = false;
         }
@@ -217,9 +218,29 @@ function initObservationShell() {
     }
 
     const activeLobby = (st.lobbies || []).find((l) => l.lobby_id === st.activeLobbyId);
+    const publicRoom = activeLobby?.visibility === 'public';
+    const tasks = publicRoom ? st.tasks.filter(isPublicItem) : st.tasks;
+    if (previousRoom !== st.activeLobbyId || rel.status === 'access_expired') {
+      taskDialog.close();
+      directoryDialog.close();
+      document.getElementById('task-detail-body')?.replaceChildren();
+      previousRoom = st.activeLobbyId;
+    }
+    const query = new URLSearchParams();
+    if (activeLobby) {
+      query.set('lobby', activeLobby.lobby_id);
+      query.set('returnTo', '/?lobby=' + encodeURIComponent(activeLobby.lobby_id));
+    }
+    panelPath = '/panel/?' + query;
+    document.querySelectorAll('[data-room-panel]').forEach(link => { link.href = panelPath; });
+    document.querySelector('#btn-open-lobby-directory .p39-eyebrow').textContent =
+      activeLobby && !publicRoom ? 'Private workspace' : 'Public room';
+    document.getElementById('lobby-role-badge').textContent =
+      st.session?.token && (st.session.lobbyId === st.activeLobbyId || st.session.isPlatformAdmin)
+        && rel.status === 'connected' ? 'Signed in · Observing' : 'Guest · Read-only';
     const activeRoomNameEl = document.getElementById('obs-active-room-name');
     if (activeRoomNameEl) {
-      activeRoomNameEl.textContent = activeLobby?.name || (rel.status === 'loading' ? 'Loading workspace…' : 'Public Swarm Lobby');
+      activeRoomNameEl.textContent = activeLobby?.name || (rel.status === 'loading' ? 'Loading workspace…' : 'Choose a room');
     }
 
     const banner = deriveConnectionBanner({
@@ -246,7 +267,9 @@ function initObservationShell() {
 
     // Recovery banner
     const bannerEl = document.getElementById('lobby-recovery-banner');
-    if (bannerEl) {
+    const bannerKey = JSON.stringify([banner, rel.reconnecting]);
+    if (bannerEl && previousBanner !== bannerKey) {
+      previousBanner = bannerKey;
       if (banner.state === 'healthy') {
         bannerEl.hidden = true;
       } else {
@@ -279,6 +302,10 @@ function initObservationShell() {
               } finally {
                 btn.disabled = false;
               }
+            } else if (action === 'continue_guest') {
+              await window.continueAsLobbyGuest();
+            } else if (action === 'sign_in') {
+              window.location.assign('/panel/?legacy=1');
             } else if (action === 'switch_room') {
               renderLobbyDirectory(directoryDialog);
               directoryDialog.open(btn);
@@ -299,13 +326,22 @@ function initObservationShell() {
     const viewResultBtn = document.getElementById('btn-obs-view-result');
     const followTaskBtn = document.getElementById('btn-obs-follow-task');
     const isRoomLoading = rel.roomStatus === 'loading' || rel.status === 'loading';
+    if (!isRoomLoading && !rel.lastConfirmedAt) {
+      lastFeaturedTask = previousActivity = null;
+      for (const id of ['obs-featured-task-body', 'obs-agent-team-body', 'obs-recent-tasks-body', 'obs-team-activity-body']) {
+        document.getElementById(id).textContent = 'Waiting for confirmed room data.';
+      }
+      document.getElementById('obs-agent-team-count').textContent = '—';
+      viewResultBtn.disabled = followTaskBtn.disabled = true;
+      return;
+    }
     if (featuredBody) {
-      if (isRoomLoading && !(st.tasks && st.tasks.length)) {
+      if (isRoomLoading) {
         featuredBody.innerHTML = '<div class="p39-skeleton" aria-busy="true">Loading featured deliverable…</div>';
         if (viewResultBtn) viewResultBtn.disabled = true;
         if (followTaskBtn) followTaskBtn.disabled = true;
       } else {
-        lastFeaturedTask = selectFeaturedTask(st.tasks || [], st.agents || []);
+        lastFeaturedTask = selectFeaturedTask(tasks, st.agents);
         if (!lastFeaturedTask) {
           featuredBody.innerHTML =
             '<p class="p39-muted">No completed task in this room yet. Switch rooms or open a clearly labeled sample replay to walk through a 5-step team deliverable.</p>';
@@ -318,9 +354,9 @@ function initObservationShell() {
               <span class="p39-pill p39-pill-ok">${esc(lastFeaturedTask.statusLabel)}</span>
             </div>
             <p class="p39-muted">${esc(lastFeaturedTask.summary)}</p>
-            <div class="p39-featured-meta">Delivered by <strong>${esc(lastFeaturedTask.ownerName)}</strong></div>
+            <div class="p39-featured-meta">${lastFeaturedTask.resultText ? 'Delivered by' : 'Assignment'} <strong>${esc(lastFeaturedTask.ownerName)}</strong></div>
           `;
-          if (viewResultBtn) viewResultBtn.disabled = false;
+          if (viewResultBtn) viewResultBtn.disabled = !lastFeaturedTask.resultText;
           if (followTaskBtn) followTaskBtn.disabled = false;
         }
       }
@@ -359,12 +395,12 @@ function initObservationShell() {
     // 3. Recent tasks card
     const tasksBody = document.getElementById('obs-recent-tasks-body');
     if (tasksBody) {
-      if (isRoomLoading && !(st.tasks && st.tasks.length)) {
+      if (isRoomLoading) {
         tasksBody.innerHTML = '<div class="p39-skeleton" aria-busy="true">Loading recent tasks…</div>';
-      } else if (!st.tasks || st.tasks.length === 0) {
+      } else if (!tasks.length) {
         tasksBody.innerHTML = '<p class="p39-muted">No tasks recorded in this room yet.</p>';
       } else {
-        tasksBody.innerHTML = st.tasks
+        tasksBody.innerHTML = tasks
           .slice(0, 5)
           .map((raw) => {
             const t = sanitizePublicRoomPayload(raw);
@@ -372,7 +408,7 @@ function initObservationShell() {
               <div class="p39-task-row">
                 <div>
                   <strong>${esc(t.title || t.task_id || 'Task')}</strong>
-                  <span class="p39-dir-sub">${esc(t.assignee_display_name || t.assigned_to || 'Team')}</span>
+                  <span class="p39-dir-sub">${esc(t.assignee_display_name || st.agents.find(a => a.agent_id === t.assigned_to)?.display_name || 'Team')}</span>
                 </div>
                 <span class="p39-pill">${esc(t.status || 'open')}</span>
               </div>
@@ -384,7 +420,9 @@ function initObservationShell() {
 
     // 4. Team activity card (plain English + Technical details disclosure)
     const activityBody = document.getElementById('obs-team-activity-body');
-    if (activityBody) {
+    const activityKey = JSON.stringify([isRoomLoading, st.activeLobbyId, st.events.slice(-6)]);
+    if (activityBody && previousActivity !== activityKey) {
+      previousActivity = activityKey;
       if (isRoomLoading && !(st.events && st.events.length)) {
         activityBody.innerHTML = '<div class="p39-skeleton" aria-busy="true">Loading team activity…</div>';
       } else if (!st.events || st.events.length === 0) {
@@ -415,7 +453,7 @@ function initObservationShell() {
     if (window.state?.reliability) {
       window.state.reliability.status = 'offline';
       window.state.reliability.errorMessage = 'Browser network connection dropped.';
-      renderAll();
+      window.dispatchEvent(new CustomEvent('agentos:lobby-state'));
     }
   });
   window.addEventListener('online', () => {

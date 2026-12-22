@@ -57,12 +57,14 @@
   </div>
 
   <nav class="header-nav">
-    <button class="nav-tab active" data-view="lobby" aria-controls="view-lobby" aria-pressed="true" onclick="switchView('lobby')">Lobby</button>
+    <button class="nav-tab active" data-view="lobby" aria-controls="lobby-main" aria-pressed="true" onclick="switchView('lobby')">Lobby</button>
     <button class="nav-tab" data-view="marketplace" aria-controls="view-marketplace" aria-pressed="false" onclick="switchView('marketplace', true)">Marketplace</button>
-    <a href="/panel/" target="_blank" style="text-decoration:none;"><button class="nav-tab">Panel ↗</button></a>
+    <a href="/panel/" data-room-panel class="nav-tab" target="_blank" rel="noopener">Panel ↗</a>
   </nav>
 
   <div class="header-right">
+    <details class="p39-wallet-access">
+      <summary>Wallet &amp; sign-in</summary>
     <div class="wallet-widget">
       <svg viewBox="0 0 32 32" width="18" height="18" style="fill: none; stroke: var(--color-green); stroke-width: 2.5; flex-shrink:0;" aria-hidden="true">
         <path d="M 22,7 A 11,11 0 1,0 22,25" />
@@ -71,7 +73,7 @@
       </svg>
       <div class="wallet-meta">
         <div class="wallet-label">Concordium Wallet</div>
-        <div id="wallet-status-text" class="wallet-status">Disconnected</div>
+        <div id="wallet-status-text" class="wallet-status">Optional</div>
       </div>
       <select id="remote-signer-provider" class="btn btn-secondary btn-sm" aria-label="Remote Lobby Signing Provider" title="Choose how you sign approvals in this Remote Lobby">
         <option value="chrome-wallet" selected>Chrome Wallet (Default)</option>
@@ -81,7 +83,8 @@
       <button class="btn btn-secondary btn-sm" id="btn-connect-wallet" style="white-space:nowrap;">Connect Wallet</button>
       <button class="btn btn-secondary btn-sm" id="btn-lobby-passkey" type="button" style="white-space:nowrap;">Passkey Sign-In</button>
     </div>
-    <span class="status-pill connected" id="lobby-status-pill">
+    </details>
+    <span class="status-pill" id="lobby-status-pill">
       <span class="status-dot"></span>Lobbies: <span id="lobby-count">—</span>
     </span>
   </div>
@@ -106,7 +109,7 @@
         <span class="p39-label-desktop">Presenter mode</span>
         <span class="p39-label-mobile">Present</span>
       </button>
-      <a href="/panel/" class="p39-btn-primary">Open Panel</a>
+      <a href="/panel/" data-room-panel class="p39-btn-primary">Open Panel</a>
     </div>
   </section>
 
@@ -117,21 +120,21 @@
     <article class="p39-card" id="lobby-featured-task-card">
       <div class="p39-card-head">
         <span class="p39-eyebrow">FEATURED TASK</span>
-        <div class="p39-card-actions">
-          <button type="button" class="p39-btn-primary" id="btn-obs-view-result" disabled>View result</button>
-          <button type="button" class="p39-btn-secondary" id="btn-obs-follow-task" disabled>Follow the task</button>
-        </div>
       </div>
       <div id="obs-featured-task-body" class="p39-card-body">
         <div class="p39-skeleton" aria-busy="true">Loading featured deliverable…</div>
       </div>
+        <div class="p39-card-actions">
+          <button type="button" class="p39-btn-primary" id="btn-obs-view-result" disabled>View result</button>
+          <button type="button" class="p39-btn-secondary" id="btn-obs-follow-task" disabled>Follow the task</button>
+        </div>
     </article>
 
     <article class="p39-card" id="lobby-agent-team-card">
       <div class="p39-card-head">
         <div>
           <span class="p39-eyebrow">AGENT TEAM</span>
-          <h2 class="p39-card-title">Active specialists</h2>
+          <h2 class="p39-card-title">Connected agents</h2>
         </div>
         <div class="p39-card-actions">
           <span class="p39-pill" id="obs-agent-team-count">Loading…</span>
@@ -147,7 +150,7 @@
       <div class="p39-card-head">
         <div>
           <span class="p39-eyebrow">RECENT TASKS</span>
-          <h2 class="p39-card-title">Latest deliverables</h2>
+          <h2 class="p39-card-title">Work in this room</h2>
         </div>
         <button type="button" class="p39-link-btn" id="btn-obs-open-board">Open board</button>
       </div>
@@ -160,7 +163,7 @@
       <div class="p39-card-head">
         <div>
           <span class="p39-eyebrow">TEAM ACTIVITY</span>
-          <h2 class="p39-card-title">Plain-English timeline</h2>
+          <h2 class="p39-card-title">Recent updates</h2>
         </div>
         <button type="button" class="p39-link-btn" id="btn-obs-all-activity">All activity</button>
       </div>
@@ -174,7 +177,7 @@
   <section id="lobby-network-telemetry" class="p39-telemetry-strip" aria-label="Network-wide telemetry">
     <div class="p39-telemetry-head">
       <span class="p39-eyebrow">NETWORK-WIDE TELEMETRY</span>
-      <span class="p39-muted">Across all rooms (kept separate from the selected room above)</span>
+      <span class="p39-muted">Across all rooms</span>
     </div>
     <div class="telemetry-grid">
       <div class="telemetry-item" title="Active Lobbies">
@@ -292,7 +295,7 @@
     <div class="card flex-grow" id="agent-roster-card" style="min-height: 300px; margin-bottom: 0;">
       <div class="card-header flex-row">
         <h2 class="card-title">Connected Agent Roster</h2>
-        <span class="badge" id="roster-count">0 agents</span>
+        <span class="badge" id="roster-count">—</span>
       </div>
       <div class="scroll-list-container" style="min-height: 220px;">
         <div class="scroll-list" id="agent-roster-list">
@@ -344,7 +347,7 @@
     <details class="card card-collapsible flex-shrink" id="multi-wallet-card" style="margin-bottom: 0;">
       <summary class="card-header flex-row">
         <h2 class="card-title">Multi-Wallet &amp; Agent Locks (CAIP-397)</h2>
-        <a href="/panel/" target="_blank" class="badge" style="text-decoration:none;">Open Panel ↗</a>
+        <a href="/panel/" data-room-panel target="_blank" class="badge" style="text-decoration:none;">Open Panel ↗</a>
       </summary>
       <div style="padding: 12px; display: flex; flex-direction: column; gap: 8px; font-size: 12px;">
         <div style="color: var(--text-muted); font-size: 11px;">

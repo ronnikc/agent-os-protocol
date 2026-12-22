@@ -10415,6 +10415,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         '(function(){',
         '  var BANNER_ID="panel-startup-recovery";',
         '  var params=new URLSearchParams(location.search);',
+        '  if(params.get("legacy")!=="1")document.documentElement.classList.add("hosted-starting");',
         '  var rawTimeout=Number(params.get("bootTimeoutMs"));',
         '  var timeoutMs=Number.isFinite(rawTimeout)&&rawTimeout>0?Math.min(30000,Math.max(200,rawTimeout)):8000;',
         '  var timerId=null;',

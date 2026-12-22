@@ -1123,7 +1123,9 @@ details.card-collapsible[open] > summary.card-header {
 }
 .p39-featured-head h3 {
   margin: 0;
-  font-size: 17px;
+  font-size: clamp(26px, 3vw, 40px);
+  letter-spacing: -.035em;
+  line-height: 1.16;
   color: var(--p39-head);
 }
 .p39-featured-meta {
@@ -1334,4 +1336,44 @@ body.p39-presenting #view-marketplace {
   background: rgba(255, 209, 138, 0.2);
   color: var(--p39-amber);
   border-color: var(--p39-amber);
+}
+
+.p39-presenter-overlay { overflow: auto; }
+.p39-presenter-frame { margin: auto; min-width: 0; overflow-wrap: anywhere; }
+.p39-presenter-frame > *, .p39-presenter-top > * { min-width: 0; }
+.p39-presenter-frame button, .p39-tech-details summary, .header .nav-tab {
+  min-height: 44px;
+  min-width: 44px;
+}
+.p39-tech-details summary { padding-block: 12px; }
+.p39-obs-grid > *, .p39-featured-head, .p39-task-row, .p39-team-row { overflow-wrap: anywhere; }
+
+.header .nav-tab, .p39-wallet-access summary { display: inline-flex; align-items: center; text-decoration: none; }
+.p39-wallet-access { max-width: 100%; color: var(--p39-ice); }
+.p39-wallet-access summary { min-height: 44px; cursor: pointer; font-size: 14px; }
+.p39-wallet-access summary::after, .p39-room-heading::after { content: '⌄'; margin-left: 8px; color: var(--p39-mint); }
+.p39-wallet-access[open] summary::after { content: '⌃'; }
+.p39-wallet-access :is(select, button), .p39-secondary-summary { min-height: 44px; }
+.p39-wallet-access .wallet-widget { flex-wrap: wrap; }
+.header :focus-visible, .p39-presenter-overlay :focus-visible { outline: var(--p39-focus-ring); outline-offset: 3px; }
+.p39-room-heading { font-size: clamp(21px, 2.3vw, 32px); letter-spacing: -.035em; }
+.p39-btn-primary { min-height: 52px; }
+#lobby-featured-task-card {
+  background: linear-gradient(115deg, #0f313f, #0c2035);
+  border-color: #215162;
+  justify-content: center;
+  gap: 20px;
+}
+#lobby-featured-task-card .p39-card-body { gap: 14px; }
+#lobby-featured-task-card .p39-muted { font-size: 16px; line-height: 1.5; color: var(--p39-ice); }
+.p39-modal-summary { white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (min-width: 1000px) {
+  .p39-obs-grid { grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); }
+  .p39-card { padding: 22px; }
+  #lobby-featured-task-card { padding: 30px; }
+}
+@media (max-width: 820px) {
+  .p39-btn-primary { min-height: 48px; }
+  .header { gap: 4px; }
+  .header-right { gap: 8px; }
 }

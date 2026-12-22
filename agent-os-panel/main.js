@@ -7,7 +7,7 @@
  * the operator session secret, so injected markup must never be able to run script.
  */
 import './lib/operator-pairing.js';
-import { init } from './app.js';
+import { init, hostedSession, switchTab } from './app.js';
 import './tabs/agents.js';
 import './tabs/scheduled.js';
 import './tabs/lobby.js';
@@ -30,11 +30,21 @@ import './tabs/identity-wallet.js';
 import './tabs/welcome-blueprints.js';
 import './tabs/voice-bar.js';
 import './tabs/marketplace-browser.js';
-import { initHostedRolePanelShell } from './hosted-role-shell.js';
+import { initHostedRolePanelShell, isLegacyPanelMode } from './hosted-role-shell.js';
 
 try {
-  init();
-  void initHostedRolePanelShell();
+  if (window.AGENT_OS_HOSTED && !isLegacyPanelMode(location.search)) {
+    // The legacy initializer opens its own auth screen and selects Agents.
+    await initHostedRolePanelShell(hostedSession);
+  } else {
+    const ready = init();
+    if (window.AGENT_OS_HOSTED && hostedSession()) {
+      const target = location.hash.slice(1);
+      if (['requests', 'apps', 'lobby', 'tasks'].includes(target)) {
+        void ready.then(() => switchTab(target));
+      }
+    }
+  }
   window.__AGENT_OS_PANEL_BOOTED = true;
   if (typeof window.__AGENT_OS_CLEAR_PANEL_RECOVERY === 'function') {
     window.__AGENT_OS_CLEAR_PANEL_RECOVERY();
