@@ -6,7 +6,22 @@
     <atom:link href="https://agent-os-protocol.com/news/rss.xml" rel="self" type="application/rss+xml" />
     <description>Release announcements and technical retrospectives for Agent OS Protocol (v1.0.0 onwards).</description>
     <language>en-us</language>
-    <lastBuildDate>Tue, 22 Dec 2026 12:00:00 GMT</lastBuildDate>
+    <lastBuildDate>Wed, 23 Dec 2026 12:00:00 GMT</lastBuildDate>
+    <item>
+      <title>Agent OS Protocol v6.1.0: Standalone Web &amp; Native Desktop Agent Wallets, Shared Orders Recovery &amp; Fizzl Pay Interoperability</title>
+      <link>https://agent-os-protocol.com/news/v6.1.0.html</link>
+      <guid isPermaLink="true">https://agent-os-protocol.com/news/v6.1.0.html</guid>
+      <pubDate>Wed, 23 Dec 2026 12:00:00 GMT</pubDate>
+      <description>v6.1.0 delivers Phase 38 (Sprints 38.0.0–38.0.12 and independent review #764): a complete standalone isolated Web Agent Wallet (wallet.agent-os-protocol.com) with 1-field returning unlock, non-mutating raw-byte and UTF-8 BOM SHA-256 verification of legacy v6.0.0 backups, atomic single-transaction IndexedDB v2 multi-wallet management and cross-tab grant revocation; unified Storefront UX across /launch/, /marketplace/, and /services/ with wallet-free Free Sample Preview, Browse-Only $0 defaults, transparent 6-field Checkout Review, and Shared Orders buyer-only 0 CCD recovery (sponsor 404 denial, missing-artifact 202 delayed hold, and pre-dispatch txHash journal preventing repeat submissions); a lightweight Tauri v2 --wallet-only Native Desktop Agent Wallet with system tray / menu bar, OS device authentication single-operation immediate re-lock, NOTIFICATION_CANNOT_SIGN, private approval review, and disposable-copy Web-to-Desktop vault migration; and an allowlisted Fizzl Pay sponsored x402 compatibility adapter (POST https://buy.fizzl.eu/v1/pay, strict HTTPS/no-redirect guards, untrusted SKILL.md boundary, and quote-only CLI pilot). macOS builds remain ad-hoc signed, Windows installers remain optionally unsigned without updater keys, and physical Windows Hello / Touch ID checks, moderated human J01–J08 testing, W01–W15, live Fizzl Pay partner schema confirmation, Go nested modules, optional verifier RUSTSEC-2026-0620, and frozen Draft #647 remain separate gates. Unifying the isolated browser wallet, native desktop wallet, storefront checkout, non-duplicating delivery recovery, and allowlisted external x402 interoperability under one zero-CDN Apache-2.0 design system makes non-custodial agent commerce safe and predictable for first-time users.</description>
+      <category>v6.1.0</category>
+      <category>Minor Release</category>
+      <category>Agent Wallet</category>
+      <category>Desktop Wallet</category>
+      <category>Shared Orders</category>
+      <category>x402 Recovery</category>
+      <category>Fizzl Pay</category>
+      <category>Phase 38</category>
+    </item>
     <item>
       <title>Agent OS Protocol v6.0.0: Train Local Agents, Build Reusable Services, Assign Verifiable IDs &amp; Govern Paid Delivery</title>
       <link>https://agent-os-protocol.com/news/v6.0.0.html</link>

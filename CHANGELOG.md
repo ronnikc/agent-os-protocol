@@ -9,6 +9,34 @@ All notable changes to **Agent OS Protocol** are documented here. The format fol
 
 ## [Unreleased]
 
+## [6.1.0] — 2026-12-23
+
+Minor Release (Phase 38 / Sprints `38.0.0`–`38.0.12` + independent review `#764`): **Standalone Isolated Web Agent Wallet, Multi-Wallet Vault Management, Unified Storefront & Shared Orders Recovery, Lightweight Native Desktop Agent Wallet, and Fizzl Pay Sponsored x402 Compatibility Adapter** (`#752`–`#755`, `#759`, `#761`–`#764`).
+
+### Added
+- **Shared Design System, Hosted `/panel` Repair & Permanent UX Standard (`38.0.0`, `#752`–`#755`):**
+  - Ships byte-synchronized zero-CDN design tokens (`apps/website/shared/phase38-design-system.css` & `apps/wallet-signer/public/design-system.css`), 4-surface navigation shell (`surface-shell.js`), hosted `GET`/`HEAD /panel` canonical `308` redirect + startup recovery banner (`#754`), and `docs/ux-standard.md` + `J01`–`J08` acceptance matrix (`#755`).
+- **Standalone Isolated Browser Agent Wallet & Multi-Wallet IDB v2 (`38.0.1`–`38.0.3`, `#759`, `#764`):**
+  - Opening `wallet.agent-os-protocol.com` directly presents a complete First Visit / Returning experience with trusted Launch handoff, popup-blocked recovery, and secret-free mobile tab resume.
+  - Adds single-purpose 1-field returning unlock (`current-password`, show/hide), non-mutating raw-byte & UTF-8 BOM SHA-256 verification of legacy `v6.0.0` (`backupVerified: false`) exports, `credentialPublicKeys.threshold === 1` enforcement, and chain-authority pending vs confirmed badge rehydration.
+  - Upgrades IndexedDB non-destructively from `v1` (`primary_v1` preserved) to `v2` (`wallets`, `backup_verifications`, `meta`) using single-transaction atomic commits with revision checks, full real-UI add/import/rename/backup/confirmed-removal controls, cancel-during-delay safety, and `ACTIVE_WALLET_SWITCHED` cross-tab grant revocation.
+- **Unified Storefront UX (`/launch/`, `/marketplace/`, `/services/`) & Shared Orders Recovery (`38.0.4`–`38.0.7`, `#761`, `#764`):**
+  - Upgrades `/launch/` (4-tile goal hub, Browse-Only `$0`, draft retention), `/marketplace/` (discovery + disconnected 4-step Creator dry run), and `/services/` (wallet-free Free Sample Preview, unified 6-field Checkout Review via `checkout-review.js`, double-tap idempotency guard, mobile draft preservation, and read-only Fizzl Pay Forge quote example).
+  - Adds shared browser orders & recovery (`apps/website/shared/{orders-client.js,browser-orders.js}`), `packages/concordium-commerce/src/order-recovery-guard.ts` (dual-signer pre-validation & pre-dispatch `txHash` journal blocking duplicate submissions), and Lobby `x402-services-routes.ts` buyer-only artifact recovery (`0 CCD` additional charge, sponsor `404` denial, missing-artifact `202` delayed hold with `supportReference`).
+- **Native Desktop Agent Wallet, Tray, Device Auth & Private Approval Window (`38.0.8`–`38.0.9`, `#762`, `#764`):**
+  - Adds `--wallet-only` mode and Cargo `wallet-only` feature skipping the full Workbench Node.js sidecar, lightweight system tray / menu bar (`setup_wallet_tray`), persistent pause-all, explicit close-to-tray + re-lock on close, bounded `R-23` history, and desktop UI (`apps/desktop/src/{wallet,approval}.{html,js}`).
+  - Adds OS device authentication & automatic re-lock state machine (`device_auth.rs`: local unlock convenience only, `can_approve_transfer_alone: false`, single-operation `operationId`-bound unlock + immediate re-lock, OS lock / sleep / idle / close / pause / restart triggers), private approval window controller (`approval_window.rs`: `NOTIFICATION_CANNOT_SIGN`, review-only deep links, `Escape` decline, pinned terms), and disposable-copy Web ↔ Desktop `.aos-vault.json` migration verification.
+- **Fizzl Pay Sponsored x402 Adapter, 9-Case Fault Matrix & WCAG 2.1 AA Suite (`38.0.10`–`38.0.12`, `#763`, `#764`):**
+  - Adds narrow allowlisted external x402 provider boundary (`external-x402-adapter.ts`) and Fizzl Pay adapter (`fizzl-pay-adapter.ts`, `POST https://buy.fizzl.eu/v1/pay`) enforcing HTTPS-only, `redirect: 'error'` + 3xx fail-closed checks, quote term-drift/expiry halts, CCD converter fixture (`1 CCD -> 1,000,000 microCCD` separate from call price), dual-leg receipt correlation, untrusted `SKILL.md` advisory isolation, and quote-only `pay-cli.ts` pilot routing.
+  - Adds permanent regression suites `verify-phase38` (9 suites including 28-case multi-wallet/J04 suite, 9-case interrupted-payment fault matrix, and automated WCAG 2.1 AA checks) and splits `verify-all` cleanly under Windows `cmd.exe`'s 8,191-character command limit.
+
+### Security & Fixed
+- **Independent Review & Fix Sprint (`#764`):** Connected real browser checkout review, receipt/payer/network/txHash/output-digest verification on delivery & recovery, non-resubmitting interrupted checkout reconciliation, Creator & checkout draft preservation, native desktop wallet IPC persistence & pinned approval terms, and quote-only Fizzl Pay pilot enforcement across all 9 CI checks.
+
+### Known Limitations & Disclosures
+- **Owner-dependent signing & hardware gates:** macOS builds remain ad-hoc signed (no Apple Developer ID / notarization), Windows installers remain optionally unsigned without Authenticode/updater keys, and physical Windows Hello / Touch ID hardware prompts remain owner sign-off checks.
+- **Human & external partner gates:** Moderated human `J01`–`J08` user pilot (`0/10`), `W01–W13` (`deferred_owner` per `#727`), `W14`–`W15` (`pending_owner`), live Fizzl Pay + Forge schema confirmation & Mainnet test with Frits (`@Fizzl13`), Go nested module `/v6` tag policy, optional Concordium Rust verifier `RUSTSEC-2026-0620` exception, and frozen Draft PR `#647` remain separate gates.
+
 ## [6.0.0] — 2026-12-22
 
 Major Release (Phase 37 / Sprints `37.8.0`–`37.8.5` / `AO-37H` + final review `#748`): **Train local agents, build and test your own reusable services, assign verifiable agent IDs, govern access with Browse-Only `$0` Spend Control, and charge for verified delivery** (`#742`–`#748`).
