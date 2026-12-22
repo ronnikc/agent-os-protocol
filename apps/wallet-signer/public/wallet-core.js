@@ -430,3 +430,482 @@ export function isAllowedLauncherOrigin(origin, allowedOrigins) {
   if (!origin || typeof origin !== 'string') return false;
   return Array.isArray(allowedOrigins) && allowedOrigins.includes(origin);
 }
+
+// ============================================================================
+// Phase 38 (Sprints 38.0.1, 38.0.2, 38.0.3) — Standalone Entry, One-File
+// Backup Verification, Credential Thresholds & Multi-Wallet Registry
+// ============================================================================
+
+/**
+ * Canonical CAIP-2 Concordium network normalizer (fail-closed on unknown networks).
+ */
+export function toSpecCaip2Network(raw) {
+  const clean = String(raw || '').trim().toLowerCase();
+  if (clean === 'ccd:mainnet' || clean === 'mainnet' || clean === 'concordium:mainnet') {
+    return 'ccd:mainnet';
+  }
+  if (clean === 'ccd:testnet' || clean === 'testnet' || clean === 'concordium:testnet') {
+    return 'ccd:testnet';
+  }
+  throw new Error(`UNSUPPORTED_NETWORK: Unrecognized Concordium network "${String(raw || '')}".`);
+}
+
+/**
+ * Sprint 38.0.1: Detects wallet entry mode on page load and fail-closes untrusted
+ * origins, malformed nonces, or expired Launch handoff requests.
+ */
+export function detectWalletEntryMode({
+  hasSavedVault = false,
+  launcherOrigin = '',
+  allowedLauncherOrigins = [],
+  pairingChallenge = '',
+  nonce = '',
+  expiresAtSec = 0,
+  nowSec = Math.floor(Date.now() / 1000),
+} = {}) {
+  const cleanOrigin = String(launcherOrigin || '').trim();
+  const cleanNonce = String(nonce || pairingChallenge || '').trim();
+  const exp = Number(expiresAtSec || 0);
+
+  if (cleanOrigin) {
+    if (!isAllowedLauncherOrigin(cleanOrigin, allowedLauncherOrigins)) {
+      return {
+        mode: 'rejected',
+        code: 'UNTRUSTED_LAUNCHER_ORIGIN',
+        error: `Rejected untrusted launcher origin: ${cleanOrigin}`,
+        hasSavedVault: Boolean(hasSavedVault),
+      };
+    }
+    if (cleanNonce && !/^[0-9a-zA-Z_-]{8,128}$/.test(cleanNonce)) {
+      return {
+        mode: 'rejected',
+        code: 'INVALID_HANDOFF_NONCE',
+        error: 'Launch handoff nonce is malformed. Return to Launch and start pairing again.',
+        hasSavedVault: Boolean(hasSavedVault),
+      };
+    }
+    if (exp > 0 && (!Number.isFinite(exp) || exp <= nowSec)) {
+      return {
+        mode: 'rejected',
+        code: 'HANDOFF_EXPIRED',
+        error: 'This Launch pairing request has expired. Return to Launch to open a fresh pairing session.',
+        hasSavedVault: Boolean(hasSavedVault),
+      };
+    }
+    return {
+      mode: 'pair',
+      launcherOrigin: cleanOrigin,
+      nonce: cleanNonce,
+      expiresAtSec: exp > 0 ? exp : nowSec + 900,
+      hasSavedVault: Boolean(hasSavedVault),
+    };
+  }
+
+  return {
+    mode: hasSavedVault ? 'wallet' : 'newWallet',
+    launcherOrigin: '',
+    nonce: '',
+    expiresAtSec: 0,
+    hasSavedVault: Boolean(hasSavedVault),
+  };
+}
+
+/**
+ * Sprint 38.0.1: Secret-free mobile tab / popup-blocked resume state serializer.
+ * Strips any key/passphrase/seed fields defensively before persistence.
+ */
+export function buildMobileResumeState({
+  launcherOrigin,
+  allowedLauncherOrigins = [],
+  network = 'ccd:mainnet',
+  step = 'pair',
+  nonce = '',
+  expiresAtSec = Math.floor(Date.now() / 1000) + 900,
+}) {
+  const cleanOrigin = String(launcherOrigin || '').trim();
+  if (!isAllowedLauncherOrigin(cleanOrigin, allowedLauncherOrigins)) {
+    throw new Error('UNTRUSTED_LAUNCHER_ORIGIN: Cannot persist resume state for an unallowlisted origin.');
+  }
+  const canonicalNetwork = toSpecCaip2Network(network);
+  const safeStep = ['connect', 'pair', 'unlock', 'backup', 'return'].includes(String(step)) ? String(step) : 'pair';
+  return {
+    schema: 'agent-os-wallet-resume/v1',
+    launcherOrigin: cleanOrigin,
+    network: canonicalNetwork,
+    step: safeStep,
+    nonce: String(nonce || '').replace(/[^0-9a-zA-Z_-]/g, '').slice(0, 128),
+    expiresAtSec: Number(expiresAtSec),
+    savedAt: new Date().toISOString(),
+  };
+}
+
+export function parseMobileResumeState(rawJson, allowedLauncherOrigins = [], nowSec = Math.floor(Date.now() / 1000)) {
+  if (!rawJson) return null;
+  try {
+    const parsed = typeof rawJson === 'string' ? JSON.parse(rawJson) : rawJson;
+    if (!parsed || parsed.schema !== 'agent-os-wallet-resume/v1') return null;
+    if (!isAllowedLauncherOrigin(parsed.launcherOrigin, allowedLauncherOrigins)) return null;
+    if (!Number.isFinite(Number(parsed.expiresAtSec)) || Number(parsed.expiresAtSec) <= nowSec) return null;
+    const canonicalNetwork = toSpecCaip2Network(parsed.network);
+    return {
+      schema: 'agent-os-wallet-resume/v1',
+      launcherOrigin: parsed.launcherOrigin,
+      network: canonicalNetwork,
+      step: String(parsed.step || 'pair'),
+      nonce: String(parsed.nonce || ''),
+      expiresAtSec: Number(parsed.expiresAtSec),
+      savedAt: String(parsed.savedAt || ''),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Sprint 38.0.2: Exact SHA-256 hex digest of raw encrypted backup file bytes.
+ */
+export async function computeBackupFileDigestHex(rawTextOrBytes) {
+  if (!subtle) throw new Error('WebCrypto SubtleCrypto is unavailable in this environment.');
+  const bytes =
+    rawTextOrBytes instanceof Uint8Array
+      ? rawTextOrBytes
+      : new TextEncoder().encode(String(rawTextOrBytes || ''));
+  const digestBuf = await subtle.digest('SHA-256', bytes);
+  return bytesToHex(new Uint8Array(digestBuf));
+}
+
+/**
+ * Sprint 38.0.2: Inspects Concordium account info checking `credentialPublicKeys.threshold`
+ * (NOT `contents.threshold`) to confirm 1/1 single-key signing authority.
+ */
+export function checkCredentialPublicKeysThreshold(accountInfo, expectedPublicKeyHex) {
+  const cleanPub = String(expectedPublicKeyHex || '').trim().toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(cleanPub)) {
+    return { ok: false, code: 'INVALID_PUBLIC_KEY', error: 'Expected 64-hex Ed25519 public key.' };
+  }
+  const acctThreshold = Number(accountInfo?.accountThreshold ?? 1);
+  if (acctThreshold !== 1) {
+    return {
+      ok: false,
+      code: 'UNSUPPORTED_ACCOUNT_THRESHOLD',
+      error: `Account threshold is ${acctThreshold}; dedicated agent wallet requires 1/1 account threshold.`,
+    };
+  }
+  const creds = accountInfo?.accountCredentials || accountInfo?.credentials || {};
+  const entries = Array.isArray(creds) ? creds : Object.values(creds);
+  for (const entry of entries) {
+    const val = entry?.value?.contents || entry?.contents || entry || {};
+    const credKeys = val.credentialPublicKeys || entry?.credentialPublicKeys || null;
+    if (!credKeys || typeof credKeys !== 'object') continue;
+    const keyThreshold = Number(credKeys.threshold);
+    const keysMap = credKeys.keys || {};
+    const keyList = Object.values(keysMap);
+    const matchingKey = keyList.find(
+      (k) => String(k?.verifyKey || k?.publicKey || k || '').trim().toLowerCase() === cleanPub,
+    );
+    if (matchingKey) {
+      if (keyThreshold !== 1) {
+        return {
+          ok: false,
+          code: 'UNSUPPORTED_CREDENTIAL_KEY_THRESHOLD',
+          error: `Credential key threshold is ${keyThreshold}; dedicated agent wallet requires credentialPublicKeys.threshold === 1.`,
+        };
+      }
+      return { ok: true, accountThreshold: acctThreshold, credentialKeyThreshold: keyThreshold };
+    }
+  }
+  return {
+    ok: false,
+    code: 'KEY_NOT_FOUND_ON_ACCOUNT',
+    error: 'Public key is not registered under any credentialPublicKeys entry on this account.',
+  };
+}
+
+/**
+ * Sprint 38.0.3: Full-match identity check between two vault envelopes.
+ * Address alone is NEVER sufficient — network, owner, dedicated address, public key, and recoveryMode must all match.
+ */
+export function areWalletsFullMatch(envA, envB) {
+  if (!envA?.publicMetadata || !envB?.publicMetadata) return false;
+  const a = envA.publicMetadata;
+  const b = envB.publicMetadata;
+  let netA;
+  let netB;
+  try {
+    netA = toSpecCaip2Network(a.network);
+    netB = toSpecCaip2Network(b.network);
+  } catch {
+    return false;
+  }
+  if (netA !== netB) return false;
+  if (String(a.ownerAccountAddress || '').trim() !== String(b.ownerAccountAddress || '').trim()) return false;
+  if (String(a.dedicatedAccountAddress || '').trim() !== String(b.dedicatedAccountAddress || '').trim()) return false;
+  if (String(a.dedicatedPublicKeyHex || '').trim().toLowerCase() !== String(b.dedicatedPublicKeyHex || '').trim().toLowerCase()) {
+    return false;
+  }
+  if (String(a.recoveryMode || 'mnemonic_and_encrypted_backup') !== String(b.recoveryMode || 'mnemonic_and_encrypted_backup')) {
+    return false;
+  }
+  return Boolean(String(a.dedicatedAccountAddress || a.dedicatedPublicKeyHex || '').trim());
+}
+
+/**
+ * Sprint 38.0.2: Non-mutating one-file `.aos-vault.json` verification.
+ * Supports legacy v6.0.0 backups carrying `backupVerified: false` by storing a local
+ * verification record keyed by exact file SHA-256 without altering the user's file bytes.
+ */
+export async function verifyBackupFileFullMatch({
+  rawBackupText,
+  passphrase,
+  activeEnvelope = null,
+  onChainAccountInfo = null,
+  expectedNetwork = null,
+}) {
+  const fileSha256Hex = await computeBackupFileDigestHex(rawBackupText);
+  let parsedEnvelope;
+  try {
+    parsedEnvelope = JSON.parse(String(rawBackupText || ''));
+  } catch {
+    throw new Error('INVALID_BACKUP_JSON: Selected file is not valid JSON.');
+  }
+  const payload = await unsealIsolatedVaultEnvelope(parsedEnvelope, passphrase);
+  const meta = parsedEnvelope.publicMetadata || {};
+  const canonicalNetwork = toSpecCaip2Network(meta.network);
+  if (expectedNetwork && canonicalNetwork !== toSpecCaip2Network(expectedNetwork)) {
+    throw new Error(
+      `BACKUP_NETWORK_MISMATCH: Backup network (${canonicalNetwork}) does not match expected network (${toSpecCaip2Network(expectedNetwork)}).`,
+    );
+  }
+  if (activeEnvelope && !areWalletsFullMatch(activeEnvelope, parsedEnvelope)) {
+    throw new Error(
+      'BACKUP_WALLET_MISMATCH: Encrypted backup does not match the active wallet across network, owner, dedicated account, public key, and recovery mode.',
+    );
+  }
+  if (onChainAccountInfo && meta.dedicatedPublicKeyHex) {
+    const thresholdCheck = checkCredentialPublicKeysThreshold(onChainAccountInfo, meta.dedicatedPublicKeyHex);
+    if (!thresholdCheck.ok) {
+      throw new Error(`${thresholdCheck.code}: ${thresholdCheck.error}`);
+    }
+  }
+  const legacyUnverifiedFlag = meta.backupVerified === false;
+  const verificationRecord = {
+    fileSha256Hex,
+    verifiedAt: new Date().toISOString(),
+    network: canonicalNetwork,
+    ownerAccountAddress: String(meta.ownerAccountAddress || '').trim(),
+    dedicatedAccountAddress: String(meta.dedicatedAccountAddress || '').trim(),
+    dedicatedPublicKeyHex: String(meta.dedicatedPublicKeyHex || '').trim().toLowerCase(),
+    recoveryMode: String(meta.recoveryMode || 'mnemonic_and_encrypted_backup'),
+    legacyUnverifiedFlag,
+    source: 'local_exact_file_sha256',
+  };
+  return {
+    matched: true,
+    fileSha256Hex,
+    legacyUnverifiedFlag,
+    verificationRecord,
+    payload,
+    envelope: parsedEnvelope,
+  };
+}
+
+/**
+ * Sprint 38.0.3: Cross-tab active-wallet switch message builder.
+ */
+export function buildWalletSwitchedMessage({ walletId, previousWalletId = '', tabId = '', revisionKey = '' }) {
+  return {
+    type: 'ACTIVE_WALLET_SWITCHED',
+    walletId: String(walletId || ''),
+    previousWalletId: String(previousWalletId || ''),
+    tabId: String(tabId || ''),
+    revisionKey: String(revisionKey || ''),
+    at: Date.now(),
+  };
+}
+
+/**
+ * Sprint 38.0.3: Portable IndexedDB v2 Multi-Wallet Registry (`vault`, `wallets`, `backup_verifications`, `meta`).
+ * Migrates legacy `primary_v1` non-destructively into `wallets` on first open and supports multiple named
+ * wallets, staged switches (non-destructive on cancel), and atomic commit callbacks.
+ */
+export function createMultiWalletRegistry(storage) {
+  const makeId = () => {
+    const rnd = getRandomValues(new Uint8Array(8));
+    return `wlt_${bytesToHex(rnd)}`;
+  };
+  const normalizeLabel = (raw, fallback = 'Agent Wallet') => {
+    const clean = String(raw || '').trim().replace(/\s+/g, ' ').slice(0, 48);
+    return clean || fallback;
+  };
+  const walletRevision = (env) => {
+    if (!env) return 'EMPTY';
+    const m = env.publicMetadata || {};
+    return `${env.vaultRevision || 0}|${m.network || ''}|${m.dedicatedAccountAddress || ''}|${m.dedicatedPublicKeyHex || ''}|${m.backupVerified ? 1 : 0}`;
+  };
+
+  let stagedSwitch = null;
+
+  return {
+    async migrateV1IfNeeded() {
+      const existingWallets = await storage.listAll('wallets');
+      const existingActiveId = await storage.get('meta', 'activeWalletId');
+      if (existingWallets.length > 0 && existingActiveId) {
+        return { migrated: false, activeWalletId: existingActiveId, total: existingWallets.length };
+      }
+      const legacyPrimary = await storage.get('vault', 'primary_v1');
+      if (!legacyPrimary) {
+        return { migrated: false, activeWalletId: existingActiveId || null, total: existingWallets.length };
+      }
+      const walletId = makeId();
+      const now = new Date().toISOString();
+      const record = {
+        walletId,
+        label: normalizeLabel(legacyPrimary.publicMetadata?.walletLabel, 'Primary Agent Wallet'),
+        createdAt: legacyPrimary.updatedAt || now,
+        updatedAt: legacyPrimary.updatedAt || now,
+        lastVerifiedAt: legacyPrimary.publicMetadata?.backupVerified ? (legacyPrimary.updatedAt || now) : null,
+        envelope: legacyPrimary,
+      };
+      await storage.commitAtomic([
+        { store: 'wallets', key: walletId, value: record },
+        { store: 'meta', key: 'activeWalletId', value: walletId },
+      ]);
+      return { migrated: true, activeWalletId: walletId, total: 1 };
+    },
+
+    async listWallets() {
+      const records = await storage.listAll('wallets');
+      const activeWalletId = await storage.get('meta', 'activeWalletId');
+      const sorted = [...records].sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
+      return {
+        wallets: sorted.map((w) => ({
+          ...w,
+          isActive: w.walletId === activeWalletId,
+        })),
+        activeWalletId: activeWalletId || null,
+        total: sorted.length,
+      };
+    },
+
+    async getActiveWallet() {
+      const activeWalletId = await storage.get('meta', 'activeWalletId');
+      if (!activeWalletId) return null;
+      return (await storage.get('wallets', activeWalletId)) || null;
+    },
+
+    async addNamedWallet({ label, envelope, makeActive = false }) {
+      if (!envelope || envelope.schema !== VAULT_SCHEMA) {
+        throw new Error('INVALID_WALLET_ENVELOPE: Valid encrypted vault envelope is required.');
+      }
+      const existing = await storage.listAll('wallets');
+      const duplicate = existing.find((w) => areWalletsFullMatch(w.envelope, envelope));
+      if (duplicate) {
+        return { added: false, duplicateOf: duplicate.walletId, wallet: duplicate };
+      }
+      const walletId = makeId();
+      const now = new Date().toISOString();
+      const record = {
+        walletId,
+        label: normalizeLabel(label, `Agent Wallet ${existing.length + 1}`),
+        createdAt: now,
+        updatedAt: now,
+        lastVerifiedAt: envelope.publicMetadata?.backupVerified ? now : null,
+        envelope,
+      };
+      const activeWalletId = await storage.get('meta', 'activeWalletId');
+      const shouldActivate = makeActive || !activeWalletId;
+      const ops = [{ store: 'wallets', key: walletId, value: record }];
+      if (shouldActivate) {
+        ops.push({ store: 'meta', key: 'activeWalletId', value: walletId });
+        ops.push({ store: 'vault', key: 'primary_v1', value: envelope });
+      }
+      await storage.commitAtomic(ops);
+      return { added: true, activated: shouldActivate, wallet: record, revisionKey: walletRevision(envelope) };
+    },
+
+    async renameWallet(walletId, newLabel) {
+      const rec = await storage.get('wallets', walletId);
+      if (!rec) throw new Error('WALLET_NOT_FOUND: Target wallet does not exist.');
+      const updated = {
+        ...rec,
+        label: normalizeLabel(newLabel, rec.label),
+        updatedAt: new Date().toISOString(),
+      };
+      await storage.commitAtomic([{ store: 'wallets', key: walletId, value: updated }]);
+      return updated;
+    },
+
+    async saveBackupVerification(record) {
+      if (!record?.fileSha256Hex) throw new Error('INVALID_VERIFICATION_RECORD: fileSha256Hex is required.');
+      await storage.commitAtomic([{ store: 'backup_verifications', key: record.fileSha256Hex, value: record }]);
+      return record;
+    },
+
+    async getBackupVerification(fileSha256Hex) {
+      return (await storage.get('backup_verifications', fileSha256Hex)) || null;
+    },
+
+    async stageSwitchWallet(targetWalletId) {
+      const current = await this.getActiveWallet();
+      const incoming = await storage.get('wallets', targetWalletId);
+      if (!incoming) throw new Error('WALLET_NOT_FOUND: Selected wallet does not exist.');
+      stagedSwitch = {
+        previousWalletId: current?.walletId || null,
+        targetWalletId: incoming.walletId,
+        current,
+        incoming,
+      };
+      return stagedSwitch;
+    },
+
+    cancelStagedSwitch() {
+      const prev = stagedSwitch;
+      stagedSwitch = null;
+      return { cancelled: true, activeUnchanged: true, previousTarget: prev?.targetWalletId || null };
+    },
+
+    async commitSwitchWallet(targetWalletId, onCommitted) {
+      const current = await this.getActiveWallet();
+      const incoming = await storage.get('wallets', targetWalletId);
+      if (!incoming) throw new Error('WALLET_NOT_FOUND: Target wallet does not exist.');
+      await storage.commitAtomic([
+        { store: 'meta', key: 'activeWalletId', value: incoming.walletId },
+        { store: 'vault', key: 'primary_v1', value: incoming.envelope },
+      ]);
+      stagedSwitch = null;
+      const revisionKey = walletRevision(incoming.envelope);
+      const result = {
+        committed: true,
+        previousWalletId: current?.walletId || '',
+        activeWalletId: incoming.walletId,
+        wallet: incoming,
+        revisionKey,
+      };
+      if (typeof onCommitted === 'function') onCommitted(result);
+      return result;
+    },
+
+    async removeWallet(walletId, { confirmLastWallet = false } = {}) {
+      const all = await storage.listAll('wallets');
+      const target = all.find((w) => w.walletId === walletId);
+      if (!target) throw new Error('WALLET_NOT_FOUND: Target wallet does not exist.');
+      if (all.length === 1 && !confirmLastWallet) {
+        throw new Error(
+          'LAST_WALLET_CONFIRMATION_REQUIRED: Removing the last saved wallet requires explicit confirmation that your encrypted backup is saved.',
+        );
+      }
+      const remaining = all.filter((w) => w.walletId !== walletId);
+      const activeWalletId = await storage.get('meta', 'activeWalletId');
+      const ops = [{ store: 'wallets', key: walletId, delete: true }];
+      let nextActiveId = activeWalletId;
+      if (activeWalletId === walletId) {
+        const replacement = remaining[0] || null;
+        nextActiveId = replacement ? replacement.walletId : null;
+        ops.push({ store: 'meta', key: 'activeWalletId', value: nextActiveId });
+        ops.push({ store: 'vault', key: 'primary_v1', value: replacement ? replacement.envelope : null });
+      }
+      await storage.commitAtomic(ops);
+      return { removed: true, remainingCount: remaining.length, activeWalletId: nextActiveId };
+    },
+  };
+}

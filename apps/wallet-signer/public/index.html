@@ -3,328 +3,573 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Agent OS Dedicated Self-Custody Wallet Signer</title>
+  <title>Agent OS Wallet — Non-Custodial Dedicated Payer</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-  <meta name="theme-color" content="#050b18" />
+  <meta name="theme-color" content="#080f1d" />
+  <link rel="stylesheet" href="/design-system.css" />
   <style>
-    :root {
-      color-scheme: dark;
-      --bg: #030712;
-      --card: #0b1326;
-      --border: rgba(148, 163, 184, 0.24);
-      --text: #f8fafc;
-      --muted: #94a3b8;
-      --cyan: #00e5d4;
-      --green: #4ade80;
-      --amber: #fbbf24;
-      --red: #f87171;
+    /* Compact wallet-specific extensions built strictly on /design-system.css tokens */
+    .wallet-subgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-bottom: 12px; }
+    .wallet-field { display: flex; flex-direction: column; gap: 6px; font-size: 14px; color: var(--ice); }
+    .wallet-field input,
+    .wallet-field select,
+    .wallet-field textarea {
+      width: 100%;
+      min-height: 44px;
+      background: var(--inside);
+      border: 1px solid var(--edge);
+      color: var(--head);
+      border-radius: var(--radius-btn);
+      padding: 10px 12px;
+      font-size: 15px;
+      font-family: inherit;
     }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
-      background: radial-gradient(circle at top, #0f172a 0%, var(--bg) 65%);
-      color: var(--text);
-      min-height: 100vh;
-      padding: 20px;
-    }
-    .wrap { max-width: 720px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
-    .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 16px 18px; }
-    .kicker { font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--cyan); }
-    h1 { margin: 4px 0 6px; font-size: 20px; }
-    h2 { margin: 0 0 8px; font-size: 15px; }
-    p { margin: 0 0 8px; font-size: 13px; color: var(--muted); line-height: 1.5; }
-    .row { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin-bottom: 10px; }
-    label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #cbd5e1; }
-    input, select, textarea {
-      background: #020617;
-      border: 1px solid var(--border);
-      color: var(--text);
-      border-radius: 8px;
-      padding: 8px 10px;
+    .wallet-pass-wrap { display: flex; gap: 8px; align-items: stretch; }
+    .wallet-pass-wrap input { flex: 1 1 auto; }
+    .wallet-pass-toggle {
+      min-height: 44px;
+      min-width: 74px;
+      padding: 0 12px;
+      border-radius: var(--radius-btn);
+      border: 1px solid var(--edge);
+      background: var(--inside);
+      color: var(--ice);
       font-size: 13px;
-    }
-    .actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-    button {
+      font-weight: 700;
       cursor: pointer;
-      border-radius: 8px;
-      border: 1px solid transparent;
-      padding: 8px 14px;
-      font-size: 13px;
-      font-weight: 600;
-      background: var(--cyan);
-      color: #021014;
     }
-    button.secondary { background: rgba(15, 23, 42, 0.9); color: var(--text); border-color: var(--border); }
-    button.danger { background: rgba(127, 29, 29, 0.8); color: #fecaca; border-color: rgba(248, 113, 113, 0.5); }
-    button:disabled { opacity: 0.45; cursor: not-allowed; }
-    .pill { display: inline-block; font-size: 11px; font-weight: 700; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); }
-    .pill.ok { color: var(--green); border-color: var(--green); }
-    .pill.warn { color: var(--amber); border-color: var(--amber); }
-    .seed-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin: 10px 0; }
-    .seed-word { background: #020617; border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; font-family: ui-monospace, monospace; font-size: 12px; }
-    code { font-family: ui-monospace, monospace; font-size: 12px; word-break: break-all; color: var(--cyan); }
-    .status { font-size: 12.5px; margin-top: 8px; color: var(--cyan); min-height: 18px; }
-    .notice { font-size: 12.5px; color: #fde68a; background: rgba(120, 53, 15, 0.25); border: 1px solid rgba(251, 191, 36, 0.4); border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; }
+    .wallet-actions { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+    .wallet-btn-danger {
+      background: var(--danger-bg);
+      color: var(--danger-ink);
+      border: 1px solid var(--danger-border);
+      min-height: 44px;
+      padding: 10px 16px;
+      border-radius: var(--radius-btn);
+      font-size: 14px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .wallet-btn-danger:disabled,
+    .p38-btn:disabled,
+    .p38-btn-sec:disabled { opacity: 0.48; cursor: not-allowed; }
+    .wallet-seed-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; margin: 12px 0; }
+    .wallet-seed-word { background: var(--inside); border: 1px solid var(--edge); border-radius: 8px; padding: 8px 10px; font-family: var(--font-mono); font-size: 13px; color: var(--head); }
+    .wallet-list { display: flex; flex-direction: column; gap: 10px; margin: 12px 0; }
+    .wallet-list-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+      padding: 12px 14px;
+      border-radius: var(--radius-inside);
+      background: var(--inside);
+      border: 1px solid var(--edge);
+    }
+    .wallet-list-item[aria-current="true"] { border-color: var(--mint); }
+    .wallet-status { font-size: 14px; margin-top: 10px; color: var(--mint); min-height: 22px; overflow-wrap: anywhere; }
+    .wallet-status.is-err { color: var(--danger-ink); }
+    .wallet-choice-tabs { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+    .wallet-choice-tab {
+      min-height: 44px;
+      padding: 8px 14px;
+      border-radius: var(--radius-btn);
+      border: 1px solid var(--edge);
+      background: var(--inside);
+      color: var(--ice);
+      font-size: 14px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .wallet-choice-tab[aria-pressed="true"] { border-color: var(--mint); color: var(--mint); }
     input[type="number"]::-webkit-inner-spin-button,
     input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
     input[type="number"] { -moz-appearance: textfield; appearance: textfield; color-scheme: dark; }
     .aos-num-wrap { position: relative; display: flex; align-items: stretch; width: 100%; }
-    .aos-num-wrap > input[type="number"] { padding-right: 38px; width: 100%; }
-    .aos-num-steppers { position: absolute; right: 3px; top: 3px; bottom: 3px; width: 28px; display: flex; flex-direction: column; gap: 2px; }
-    .aos-num-step-btn { flex: 1 1 50%; padding: 0; margin: 0; border: 1px solid rgba(0, 229, 212, 0.28); border-radius: 4px; background: #030816; color: #00e5d4; font-size: 9px; line-height: 1; display: flex; align-items: center; justify-content: center; }
-    .aos-num-step-btn:hover { background: rgba(0, 229, 212, 0.16); border-color: rgba(0, 229, 212, 0.72); color: #a5f3fc; }
+    .aos-num-wrap > input[type="number"] { padding-right: 40px; width: 100%; }
+    .aos-num-steppers { position: absolute; right: 4px; top: 4px; bottom: 4px; width: 30px; display: flex; flex-direction: column; gap: 2px; }
+    .aos-num-step-btn { flex: 1 1 50%; padding: 0; margin: 0; border: 1px solid var(--edge); border-radius: 4px; background: var(--base); color: var(--mint); font-size: 10px; line-height: 1; display: flex; align-items: center; justify-content: center; cursor: pointer; }
     @media (max-width: 768px), (pointer: coarse) {
       .aos-num-wrap > input[type="number"] { padding-right: 84px; min-height: 44px; }
       .aos-num-steppers { width: 76px; flex-direction: row; gap: 4px; }
       .aos-num-step-btn { flex: 1 1 50%; min-width: 36px; min-height: 36px; font-size: 12px; }
     }
-    [hidden] { display: none !important; }
+    .p38-card + .p38-card { margin-top: 18px; }
   </style>
 </head>
 <body>
-  <main class="wrap">
-    <section class="card">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-        <div>
-          <span class="kicker">Isolated Self-Custody Signing Origin · Zero Third-Party Scripts</span>
-          <h1>Dedicated Agent Wallet (Non-Custodial)</h1>
-        </div>
-        <span class="pill warn" id="vault-state-pill">Locked / Not Created</span>
-      </div>
-      <p>
-        Your signing key is generated and encrypted exclusively inside this isolated browser origin using WebCrypto AES-256-GCM + PBKDF2-SHA256.
-        Neither Agent OS servers, AI models, nor the storefront can read your seed or private key.
-      </p>
-      <div id="connected-grant-banner" style="font-size:12px;color:#cbd5e1;padding:8px 10px;border-radius:8px;background:#020617;border:1px solid var(--border);">
-        Launcher Bridge: Waiting for verified origin handshake from <code>https://agent-os-protocol.com</code>…
-      </div>
-    </section>
+  <a class="p38-skip-link" href="#wallet-main">Skip to main content</a>
 
-    <!-- 1. Create or Restore Vault -->
-    <section class="card" id="section-setup">
-      <h2>1. Create or Restore Dedicated Agent Vault</h2>
-      <div class="row">
-        <label>Network
-          <select id="wallet-network">
-            <option value="ccd:mainnet" selected>Concordium Mainnet</option>
-            <option value="ccd:testnet">Concordium Testnet (Sandbox)</option>
-          </select>
-        </label>
-        <label>Verified Owner Concordium Account (Main Wallet · Rejected as Payer)
-          <input id="wallet-owner-address" placeholder="Auto-filled from /launch/ (e.g. 4...)" />
-        </label>
-      </div>
-      <div class="row">
-        <label>Vault Unlock Passphrase (min 12 chars · never leaves this device)
-          <input id="wallet-passphrase" type="password" autocomplete="new-password" placeholder="Create strong passphrase (12+ chars)" />
-        </label>
-        <label>Confirm Passphrase
-          <input id="wallet-passphrase-confirm" type="password" autocomplete="new-password" placeholder="Repeat passphrase" />
-        </label>
-      </div>
-      <div class="actions">
-        <button type="button" id="btn-open-quick-import">Connect Existing Separate Concordium Account (Recommended)</button>
-        <button type="button" class="secondary" id="btn-unlock-vault">Unlock Existing Vault</button>
-        <button type="button" class="secondary" id="btn-restore-backup">Restore .aos-vault.json / 24 Words</button>
-        <button type="button" class="secondary" id="btn-create-vault">Create New 24-Word Vault</button>
-      </div>
+  <header class="p38-header">
+    <div class="p38-header-inner">
+      <a class="p38-brand" href="https://agent-os-protocol.com/">Agent OS Protocol</a>
+      <nav class="p38-nav" aria-label="Agent OS surfaces">
+        <a href="https://agent-os-protocol.com/launch/">Launch</a>
+        <a href="https://agent-os-protocol.com/marketplace/">Marketplace</a>
+        <a href="https://agent-os-protocol.com/services/">Services</a>
+        <a href="/" aria-current="page">Wallet</a>
+      </nav>
+      <span class="p38-pill" id="browse-only-pill">Browse only · $0</span>
+    </div>
+  </header>
 
-      <div id="quick-import-panel" style="margin-top:12px;padding:12px;border-radius:10px;background:#020617;border:1px solid rgba(0,229,212,0.3);">
-        <div style="font-size:12.5px;color:#a5f3fc;font-weight:600;margin-bottom:4px;">Fastest Setup (Zero New KYC): Seal a 2nd Account from Your Concordium Wallet</div>
-        <p style="margin-bottom:8px;">
-          Already have Concordium Browser or Mobile Wallet with your ID verified? Create a 2nd dedicated account in your wallet (5 seconds, no new KYC), export its account key (<code>.export</code> JSON or 64-hex signing key), enter a 12+ char vault passphrase above, and seal it here.
-        </p>
-        <div class="row" style="margin-bottom:8px;">
-          <label>Optional: Load Concordium <code>.export</code> JSON File (Auto-Fills Below)
-            <input type="file" id="quick-import-export-file" accept=".export,.json" />
-          </label>
-        </div>
-        <div class="row">
-          <label>Separate Dedicated Account Address
-            <input id="quick-import-addr" placeholder="50-char Concordium address (distinct from owner)" />
-          </label>
-          <label>Dedicated Signing Key (64-hex Ed25519 key)
-            <input id="quick-import-key" type="password" autocomplete="off" placeholder="64-hex signing key" />
-          </label>
-        </div>
-        <div class="actions">
-          <button type="button" id="btn-quick-import-seal">Verify On-Chain (1/1 Key) &amp; Seal Dedicated Account →</button>
-        </div>
-      </div>
-
-      <div id="restore-panel" hidden style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border);">
-        <label style="margin-bottom:8px;">Load Encrypted Backup File Directly (<code>.aos-vault.json</code> — avoids clipboard copy)
-          <input type="file" id="restore-backup-file" accept=".json,.aos-vault.json" />
-        </label>
-        <label style="margin-bottom:8px;">Or Paste 24-Word Concordium Recovery Phrase (Generated Accounts Only)
-          <textarea id="restore-input" rows="3" placeholder="24 words separated by spaces, OR load .aos-vault.json file above"></textarea>
-        </label>
-        <div class="actions">
-          <button type="button" id="btn-confirm-restore">Restore &amp; Seal Locally</button>
-        </div>
-      </div>
-
-      <div id="restore-replace-confirm-box" hidden class="notice" style="margin-top:12px;">
-        <div style="font-weight:700;margin-bottom:6px;">Confirm Replacing Your Existing Saved Local Vault</div>
-        <div style="font-size:12px;line-height:1.5;margin-bottom:8px;">
-          <div><strong>Current saved vault:</strong> <code id="restore-current-vault">—</code></div>
-          <div><strong>Proposed replacement:</strong> <code id="restore-proposed-vault">—</code></div>
-        </div>
-        <p style="color:#fde68a;font-size:12px;margin-bottom:8px;">
-          Your existing local vault has NOT been modified yet. Confirm only if you want this browser to switch to the restored account (all existing session grants will be cleared).
-        </p>
-        <div class="actions">
-          <button type="button" class="danger" id="btn-confirm-restore-replace">Replace Saved Local Vault</button>
-          <button type="button" class="secondary" id="btn-cancel-restore-replace">Cancel &amp; Keep Existing Vault</button>
-        </div>
-      </div>
-      <div class="status" id="setup-status" role="status"></div>
-    </section>
-
-    <!-- 2. Mandatory Recovery Backup Verification -->
-    <section class="card" id="section-backup" hidden>
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
-        <h2 style="margin:0;">2. Save &amp; Confirm Your Recovery Backup (Required Before Funding)</h2>
-        <button type="button" class="danger" id="btn-lock-during-backup">Lock / Cancel Setup</button>
-      </div>
-      <div id="staged-replace-banner" hidden class="notice">
-        <div style="font-weight:700;margin-bottom:6px;">Staged Vault Replacement — Existing Local Vault Preserved Until Verified</div>
-        <div style="font-size:12px;line-height:1.5;margin-bottom:8px;">
-          <div><strong>Current saved vault (still intact):</strong> <code id="staged-current-vault">—</code></div>
-          <div><strong>Proposed replacement (staged):</strong> <code id="staged-proposed-vault">—</code></div>
-        </div>
-        <label style="flex-direction:row;align-items:flex-start;gap:8px;color:#fde68a;font-size:12px;margin-bottom:8px;cursor:pointer;">
-          <input type="checkbox" id="chk-confirm-vault-replace" style="width:auto;margin-top:2px;" />
-          <span>I explicitly confirm replacing my saved local vault in this browser once the new backup is verified.</span>
-        </label>
-        <div class="actions">
-          <button type="button" class="secondary" id="btn-cancel-staged-switch">Cancel Switch &amp; Keep Existing Vault</button>
-        </div>
-      </div>
-      <div id="backup-mnemonic-box">
-        <p>Write down these 24 words offline and download the encrypted backup file. Browser storage can be cleared by OS updates — recovery verification is mandatory before any funding transfer is shown.</p>
-        <div class="seed-grid" id="seed-grid"></div>
-        <div class="row" id="quiz-row"></div>
-        <div class="actions">
-          <button type="button" id="btn-verify-backup">Confirm 24-Word Recovery Backup</button>
-          <button type="button" class="secondary" id="btn-download-backup">Download Encrypted Backup (.aos-vault.json)</button>
-        </div>
-      </div>
-      <div id="backup-imported-only-box" hidden>
-        <div class="notice">
-          <strong>Imported Key Recovery Mode (Encrypted File Only):</strong> Download your fresh encrypted <code>.aos-vault.json</code> backup (Step 1), select that downloaded file (Step 2), and confirm it decrypts cleanly (Step 3) before funding.
-        </div>
-        <div style="display:flex;flex-direction:column;gap:10px;">
-          <div class="actions">
-            <button type="button" id="btn-download-post-import-backup">1. Download Fresh Post-Import Encrypted Backup (.aos-vault.json)</button>
+  <main class="p38-grid" id="wallet-main">
+    <div>
+      <!-- Header & Entry Mode Summary -->
+      <section class="p38-card" aria-labelledby="wallet-page-title">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;">
+          <div>
+            <span class="p38-eyebrow" id="wallet-eyebrow">Isolated Agent Wallet · Self-Custody</span>
+            <h1 class="p38-h1" id="wallet-page-title">Your Agent Wallet</h1>
           </div>
-          <label>2. Re-select Your Downloaded Post-Import Backup File (<code>.aos-vault.json</code>) to Verify
-            <input type="file" id="post-import-verify-file" accept=".json,.aos-vault.json" />
-          </label>
-          <div class="actions">
-            <button type="button" class="secondary" id="btn-confirm-post-import-backup" disabled>3. Verify Exported File &amp; Confirm Backup</button>
+          <span class="p38-pill p38-pill-warn" id="vault-state-pill" role="status" aria-live="polite">Locked / Not Created</span>
+        </div>
+        <p class="p38-muted" id="wallet-intro-copy">
+          This wallet runs on its own isolated origin with zero third-party scripts. Your signing keys stay encrypted in this browser — unlocking never grants automatic spending.
+        </p>
+        <div id="connected-grant-banner" class="p38-inside" role="status" aria-live="polite" style="margin-top:12px;">
+          Standalone mode: open a saved wallet below or start guided pairing from Launch.
+        </div>
+
+        <!-- Sprint 38.0.1: First Visit Standalone Entry (newWallet) -->
+        <div id="entry-first-visit" class="p38-inside" style="margin-top:14px;">
+          <h2 class="p38-h2">Start with your agent wallet</h2>
+          <p class="p38-muted">
+            Opened this page directly? Choose how you want to begin — no launcher tab is required.
+          </p>
+          <div class="wallet-actions" style="margin-top:12px;">
+            <a class="p38-btn" id="btn-entry-connect-launch" href="https://agent-os-protocol.com/launch/">Connect through Launch</a>
+            <button type="button" class="p38-btn-sec" id="btn-entry-have-backup">Already have a backup?</button>
+            <a class="p38-btn-sec" id="btn-entry-desktop-wallet" href="https://agent-os-protocol.com/#desktop-download">Try desktop wallet</a>
           </div>
         </div>
-      </div>
-      <div class="status" id="backup-status" role="status"></div>
-    </section>
 
-    <!-- 3. Bind Existing Dedicated Account (Recommended) or Deploy via Identity Provider -->
-    <section class="card" id="section-account" hidden>
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
-        <h2 style="margin:0;">3. Connect Finalized Dedicated Concordium Account</h2>
-        <button type="button" class="danger" id="btn-lock-during-account">Lock Wallet (Go Offline)</button>
-      </div>
-      <p>
-        <strong>Recommended (Zero New KYC):</strong> Bind a separate finalized Concordium account from your existing Concordium Wallet (verified on-chain against 1/1 credentials and distinct from your owner account and all aliases).
-      </p>
-      <div style="padding:12px;border-radius:10px;background:#020617;border:1px solid rgba(0,229,212,0.3);margin-bottom:10px;">
-        <div class="row" style="margin-bottom:8px;">
-          <label>Optional: Load Concordium <code>.export</code> JSON File (Auto-Fills Address &amp; Key)
-            <input type="file" id="import-concordium-export-file" accept=".export,.json" />
-          </label>
+        <!-- Sprint 38.0.1: Returning Local Mode Entry (wallet) -->
+        <div id="entry-returning" class="p38-inside" hidden style="margin-top:14px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <div>
+              <h2 class="p38-h2" id="returning-wallet-label" style="margin-bottom:4px;">Saved Agent Wallet</h2>
+              <div class="p38-muted" id="returning-wallet-summary">—</div>
+            </div>
+            <span class="p38-pill" id="returning-backup-badge">Backup check needed</span>
+          </div>
+          <div class="wallet-actions" style="margin-top:14px;">
+            <button type="button" class="p38-btn" id="btn-entry-unlock-saved">Unlock saved wallet</button>
+            <a class="p38-btn-sec" id="btn-entry-returning-launch" href="https://agent-os-protocol.com/launch/">Connect through Launch</a>
+            <button type="button" class="p38-btn-sec" id="btn-entry-restore-or-add">Restore or add wallet</button>
+            <a class="p38-btn-sec" href="https://agent-os-protocol.com/#desktop-download">Desktop wallet</a>
+          </div>
         </div>
-        <div class="row">
-          <label>Separate Dedicated Account Address
-            <input id="import-dedicated-addr" placeholder="50-char Concordium address (distinct from owner)" />
-          </label>
-          <label>Dedicated Signing Key (64-hex · sealed in AES-256-GCM IndexedDB only)
-            <input id="import-dedicated-key" type="password" autocomplete="off" placeholder="64-hex Ed25519 signing key" />
-          </label>
-        </div>
-        <button type="button" id="btn-bind-imported-account">Verify On-Chain (1/1 Key) &amp; Seal Dedicated Account →</button>
-      </div>
 
-      <details style="margin-top:8px;">
-        <summary style="cursor:pointer;font-size:12.5px;color:#cbd5e1;">Alternative: Deploy a brand-new account via Concordium Identity Provider (requires IdP redirect allowlisting)</summary>
-        <p style="margin-top:6px;">
-          Note: External Concordium Identity Providers (DTS / GlobalPass / Notabene) enforce strict <code>redirect_uri</code> allowlists and may return HTTP 500 if <code>wallet.agent-os-protocol.com</code> is not yet whitelisted by that provider. If you already have a Concordium Wallet, use the Recommended import above instead (zero new KYC).
+        <!-- Sprint 38.0.1: Popup-Blocked & Mobile Tab Resume Recovery -->
+        <div id="handoff-recovery-panel" class="p38-hold" hidden style="margin-top:14px;" role="status" aria-live="polite">
+          <h3 class="p38-h3" id="handoff-recovery-title">Resume pairing in this tab</h3>
+          <p id="handoff-recovery-copy" style="margin:0 0 10px;">
+            If your browser blocked the popup or you switched back from a mobile wallet app, your pairing progress is safe here.
+          </p>
+          <div class="wallet-actions">
+            <button type="button" class="p38-btn" id="btn-resume-launch-handoff">Return to Launch</button>
+            <button type="button" class="p38-btn-sec" id="btn-dismiss-resume">Stay in standalone wallet</button>
+          </div>
+        </div>
+
+        <details class="p38-details" style="margin-top:14px;">
+          <summary>Who does what? Main Owner Wallet, Dedicated Agent Wallet &amp; Payment Sponsor</summary>
+          <div style="margin-top:8px;display:grid;gap:8px;">
+            <div><strong>Main Owner Wallet:</strong> Your personal Concordium wallet. Approves spending caps and receives returned funds — never used as the agent's automated payer.</div>
+            <div><strong>Dedicated Agent Wallet:</strong> A separate low-balance account sealed inside this isolated origin for approved agent orders.</div>
+            <div><strong>Payment Sponsor:</strong> Optional partner (such as Concordium sponsor or Fizzl Pay) covering transaction energy fees. A sponsor never owns your keys and cannot retrieve your private deliverables.</div>
+          </div>
+        </details>
+      </section>
+
+      <!-- Sprint 38.0.2: Single-Purpose Unlock Panel (1 password field, zero confirm field) -->
+      <section class="p38-card" id="unlock-single-panel" hidden aria-labelledby="unlock-single-heading">
+        <span class="p38-eyebrow">Returning Unlock · 1 Prompt</span>
+        <h2 class="p38-h2" id="unlock-single-heading">Unlock your saved wallet</h2>
+        <div class="p38-inside" style="margin-bottom:12px;">
+          <div><strong id="unlock-context-label">Primary Agent Wallet</strong> · <span id="unlock-context-network" class="p38-muted">Concordium Mainnet</span></div>
+          <div class="p38-code" id="unlock-context-addr">—</div>
+        </div>
+        <label class="wallet-field" for="unlock-passphrase-input">
+          <span>Passphrase</span>
+          <div class="wallet-pass-wrap">
+            <input
+              id="unlock-passphrase-input"
+              type="password"
+              autocomplete="current-password"
+              placeholder="Enter your existing wallet passphrase"
+              aria-describedby="unlock-single-error"
+            />
+            <button type="button" class="wallet-pass-toggle" id="btn-toggle-unlock-pass" aria-pressed="false" aria-label="Show passphrase">Show</button>
+          </div>
+        </label>
+        <div class="wallet-status is-err" id="unlock-single-error" role="alert"></div>
+        <div class="wallet-actions" style="margin-top:12px;">
+          <button type="button" class="p38-btn" id="btn-unlock-single-submit">Unlock wallet</button>
+          <button type="button" class="p38-btn-sec" id="btn-unlock-single-verify">Verify a backup file</button>
+          <button type="button" class="p38-btn-sec" id="btn-unlock-single-cancel">Back</button>
+        </div>
+      </section>
+
+      <!-- Sprint 38.0.2: One-File Encrypted Backup Verification (Non-Mutating SHA-256) -->
+      <section class="p38-card" id="one-file-verify-panel" hidden aria-labelledby="one-file-verify-heading">
+        <span class="p38-eyebrow">One-File Verification · Non-Destructive</span>
+        <h2 class="p38-h2" id="one-file-verify-heading">Check an encrypted backup file</h2>
+        <p class="p38-muted">
+          Select one <code>.aos-vault.json</code> file and enter its passphrase. Older v6.0.0 backups verify safely by exact SHA-256 file hash without altering your file or replacing your active wallet.
         </p>
-        <div class="row" style="margin-top:8px;">
-          <label>Concordium Identity Provider
-            <select id="ip-select">
-              <option value="">Click "Load Identity Providers"…</option>
+        <div class="wallet-subgrid">
+          <label class="wallet-field" for="one-file-verify-input">
+            <span>Encrypted backup file (<code>.aos-vault.json</code>)</span>
+            <input type="file" id="one-file-verify-input" accept=".json,.aos-vault.json" />
+          </label>
+          <label class="wallet-field" for="one-file-verify-pass">
+            <span>Backup passphrase</span>
+            <div class="wallet-pass-wrap">
+              <input
+                id="one-file-verify-pass"
+                type="password"
+                autocomplete="current-password"
+                placeholder="Enter backup passphrase"
+                aria-describedby="one-file-verify-status"
+              />
+              <button type="button" class="wallet-pass-toggle" id="btn-toggle-verify-pass" aria-pressed="false" aria-label="Show backup passphrase">Show</button>
+            </div>
+          </label>
+        </div>
+        <div class="wallet-actions">
+          <button type="button" class="p38-btn" id="btn-one-file-verify-run">Verify backup file</button>
+          <button type="button" class="p38-btn-sec" id="btn-one-file-verify-close">Close</button>
+        </div>
+        <div class="wallet-status" id="one-file-verify-status" role="alert" aria-live="polite"></div>
+      </section>
+
+      <!-- Sprint 38.0.3: Multiple Named Wallets & Staged Switching -->
+      <section class="p38-card" id="multi-wallet-panel" hidden aria-labelledby="multi-wallet-heading">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <div>
+            <span class="p38-eyebrow">Multi-Wallet Vault</span>
+            <h2 class="p38-h2" id="multi-wallet-heading" style="margin-bottom:0;">Saved wallets (<span id="multi-wallet-total">0</span>)</h2>
+          </div>
+          <button type="button" class="p38-btn-sec" id="btn-add-separate-wallet">Add separate wallet</button>
+        </div>
+        <div id="multi-wallet-list" class="wallet-list" role="listbox" aria-label="Saved named wallets"></div>
+
+        <!-- Staged Switch Confirmation Dialog -->
+        <div id="staged-switch-dialog" class="p38-hold" hidden role="dialog" aria-modal="true" aria-labelledby="staged-switch-title">
+          <h3 class="p38-h3" id="staged-switch-title">Switch active wallet?</h3>
+          <p style="margin:0 0 8px;">Your current wallet stays saved and untouched. Switching clears active signing grants across all tabs.</p>
+          <div class="wallet-subgrid">
+            <div class="p38-inside">
+              <div class="p38-muted">Current active wallet</div>
+              <div id="switch-current-summary">—</div>
+            </div>
+            <div class="p38-inside">
+              <div class="p38-muted">Incoming wallet</div>
+              <div id="switch-incoming-summary">—</div>
+            </div>
+          </div>
+          <div class="wallet-actions">
+            <button type="button" class="p38-btn" id="btn-confirm-switch-wallet">Switch active wallet</button>
+            <button type="button" class="p38-btn-sec" id="btn-cancel-switch-wallet">Cancel &amp; keep current</button>
+          </div>
+        </div>
+        <div class="wallet-status" id="multi-wallet-status" role="status" aria-live="polite"></div>
+      </section>
+
+      <!-- 1. Create, Import or Restore Dedicated Agent Vault (Preserves all v5 DOM IDs) -->
+      <section class="p38-card" id="section-setup" aria-labelledby="setup-heading">
+        <h2 class="p38-h2" id="setup-heading">Create, Import or Restore Dedicated Agent Vault</h2>
+        <div class="wallet-choice-tabs" role="group" aria-label="Choose setup or recovery method">
+          <button type="button" class="wallet-choice-tab" id="tab-restore-file" aria-pressed="false">Encrypted backup file</button>
+          <button type="button" class="wallet-choice-tab" id="tab-restore-words" aria-pressed="false">24 recovery words (generated only)</button>
+          <button type="button" class="wallet-choice-tab" id="tab-restore-account" aria-pressed="true">Another Concordium account</button>
+        </div>
+
+        <div class="wallet-subgrid">
+          <label class="wallet-field" for="wallet-label-input">
+            <span>Wallet Name (optional label)</span>
+            <input id="wallet-label-input" placeholder="e.g. Daily Agent or QA Buyer" maxlength="48" />
+          </label>
+          <label class="wallet-field" for="wallet-network">
+            <span>Network</span>
+            <select id="wallet-network">
+              <option value="ccd:mainnet" selected>Concordium Mainnet</option>
+              <option value="ccd:testnet">Concordium Testnet (Sandbox)</option>
             </select>
           </label>
-          <div class="actions" style="align-self:end;">
-            <button type="button" class="secondary" id="btn-load-ips">Load Identity Providers</button>
-            <button type="button" class="secondary" id="btn-start-ip">Verify Identity →</button>
+        </div>
+        <div class="wallet-subgrid">
+          <label class="wallet-field" for="wallet-owner-address">
+            <span>Verified Owner Concordium Account (Main Wallet · Rejected as Payer)</span>
+            <input id="wallet-owner-address" placeholder="Auto-filled from /launch/ (e.g. 4...)" />
+          </label>
+        </div>
+        <div class="wallet-subgrid">
+          <label class="wallet-field" for="wallet-passphrase">
+            <span>New Vault Passphrase (min 12 chars · never leaves this device)</span>
+            <div class="wallet-pass-wrap">
+              <input id="wallet-passphrase" type="password" autocomplete="new-password" placeholder="Create strong passphrase (12+ chars)" />
+              <button type="button" class="wallet-pass-toggle" id="btn-toggle-create-pass" aria-pressed="false" aria-label="Show passphrase">Show</button>
+            </div>
+          </label>
+          <label class="wallet-field" id="confirm-passphrase-wrap" for="wallet-passphrase-confirm">
+            <span>Confirm New Passphrase</span>
+            <input id="wallet-passphrase-confirm" type="password" autocomplete="new-password" placeholder="Repeat new passphrase" />
+          </label>
+        </div>
+        <div class="wallet-actions">
+          <button type="button" class="p38-btn" id="btn-open-quick-import">Connect Separate Concordium Account</button>
+          <button type="button" class="p38-btn-sec" id="btn-unlock-vault">Unlock Existing Vault</button>
+          <button type="button" class="p38-btn-sec" id="btn-restore-backup">Restore .aos-vault.json / 24 Words</button>
+          <button type="button" class="p38-btn-sec" id="btn-create-vault">Create New 24-Word Vault</button>
+        </div>
+
+        <div id="quick-import-panel" class="p38-inside" style="margin-top:14px;">
+          <div style="font-size:14px;color:var(--mint);font-weight:700;margin-bottom:6px;">Fastest Setup (Zero New KYC): Seal a 2nd Account from Your Concordium Wallet</div>
+          <p class="p38-muted" style="margin-bottom:10px;">
+            Create a 2nd dedicated account in Concordium Wallet, export its account key (<code>.export</code> JSON or 64-hex signing key), enter a 12+ char passphrase above, and seal it here.
+          </p>
+          <div class="wallet-subgrid">
+            <label class="wallet-field" for="quick-import-export-file">
+              <span>Optional: Load Concordium <code>.export</code> JSON File</span>
+              <input type="file" id="quick-import-export-file" accept=".export,.json" />
+            </label>
+          </div>
+          <div class="wallet-subgrid">
+            <label class="wallet-field" for="quick-import-addr">
+              <span>Separate Dedicated Account Address</span>
+              <input id="quick-import-addr" placeholder="50-char Concordium address (distinct from owner)" />
+            </label>
+            <label class="wallet-field" for="quick-import-key">
+              <span>Dedicated Signing Key (64-hex Ed25519 key)</span>
+              <input id="quick-import-key" type="password" autocomplete="off" placeholder="64-hex signing key" />
+            </label>
+          </div>
+          <div class="wallet-actions">
+            <button type="button" class="p38-btn" id="btn-quick-import-seal">Verify On-Chain (1/1 Key) &amp; Seal Dedicated Account →</button>
           </div>
         </div>
 
-        <div id="ip-callback-panel" style="margin-top:10px;padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:#020617;">
-          <div style="font-size:12px;color:#cbd5e1;margin-bottom:6px;" id="ip-identity-status">
-            After verifying with an allowlisted Identity Provider, you will return here automatically (or paste the callback URL below).
+        <div id="restore-panel" hidden class="p38-inside" style="margin-top:14px;">
+          <p class="p38-muted" id="restore-mode-hint">
+            Encrypted <code>.aos-vault.json</code> backups work for all wallets. 24-word recovery phrases apply strictly to generated accounts (not raw imported keys).
+          </p>
+          <label class="wallet-field" for="restore-backup-file" style="margin-bottom:10px;">
+            <span>Load Encrypted Backup File (<code>.aos-vault.json</code>)</span>
+            <input type="file" id="restore-backup-file" accept=".json,.aos-vault.json" />
+          </label>
+          <label class="wallet-field" for="restore-input" style="margin-bottom:10px;">
+            <span>Or Paste 24-Word Concordium Recovery Phrase (Generated Accounts Only)</span>
+            <textarea id="restore-input" rows="3" placeholder="24 words separated by spaces, OR select .aos-vault.json file above"></textarea>
+          </label>
+          <div class="wallet-actions">
+            <button type="button" class="p38-btn" id="btn-confirm-restore">Restore &amp; Seal Locally</button>
+            <button type="button" class="p38-btn-sec" id="btn-open-one-file-verify">Verify File Only (Keep Active)</button>
           </div>
-          <div class="row" style="margin-bottom:6px;">
-            <label>Identity Callback / <code>code_uri</code>
-              <input id="ip-callback-input" placeholder="Auto-filled on Identity Provider return, or paste callback URL" />
+        </div>
+
+        <div id="restore-replace-confirm-box" hidden class="p38-hold" style="margin-top:14px;">
+          <div style="font-weight:700;margin-bottom:6px;">Confirm Replacing Your Existing Saved Local Vault</div>
+          <div style="font-size:13px;line-height:1.5;margin-bottom:8px;">
+            <div><strong>Current saved vault:</strong> <code class="p38-code" id="restore-current-vault">—</code></div>
+            <div><strong>Proposed replacement:</strong> <code class="p38-code" id="restore-proposed-vault">—</code></div>
+          </div>
+          <p style="font-size:13px;margin-bottom:10px;">
+            Your existing local vault has NOT been modified yet. You can add the incoming wallet as a separate named wallet or explicitly switch to it (clearing active session grants).
+          </p>
+          <div class="wallet-actions">
+            <button type="button" class="p38-btn" id="btn-restore-add-separate">Add as Separate Named Wallet</button>
+            <button type="button" class="wallet-btn-danger" id="btn-confirm-restore-replace">Replace Saved Local Vault</button>
+            <button type="button" class="p38-btn-sec" id="btn-cancel-restore-replace">Cancel &amp; Keep Existing Vault</button>
+          </div>
+        </div>
+        <div class="wallet-status" id="setup-status" role="status" aria-live="polite"></div>
+      </section>
+
+      <!-- 2. Mandatory Recovery Backup Verification -->
+      <section class="p38-card" id="section-backup" hidden aria-labelledby="backup-heading">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+          <h2 class="p38-h2" id="backup-heading" style="margin:0;">Save &amp; Verify Your Recovery Backup</h2>
+          <button type="button" class="wallet-btn-danger" id="btn-lock-during-backup">Lock / Cancel Setup</button>
+        </div>
+        <div id="staged-replace-banner" hidden class="p38-hold" style="margin-bottom:12px;">
+          <div style="font-weight:700;margin-bottom:6px;">Staged Vault Replacement — Existing Local Vault Preserved Until Verified</div>
+          <div style="font-size:13px;line-height:1.5;margin-bottom:8px;">
+            <div><strong>Current saved vault (still intact):</strong> <code class="p38-code" id="staged-current-vault">—</code></div>
+            <div><strong>Proposed replacement (staged):</strong> <code class="p38-code" id="staged-proposed-vault">—</code></div>
+          </div>
+          <label style="display:flex;align-items:flex-start;gap:8px;font-size:13px;margin-bottom:10px;cursor:pointer;">
+            <input type="checkbox" id="chk-confirm-vault-replace" style="width:auto;margin-top:3px;" />
+            <span>I explicitly confirm replacing my saved local vault in this browser once the new backup is verified.</span>
+          </label>
+          <div class="wallet-actions">
+            <button type="button" class="p38-btn-sec" id="btn-cancel-staged-switch">Cancel Switch &amp; Keep Existing Vault</button>
+          </div>
+        </div>
+        <div id="backup-mnemonic-box">
+          <p class="p38-muted">Write down these 24 words offline and download the encrypted backup file. Recovery verification is required before funding is shown.</p>
+          <div class="wallet-seed-grid" id="seed-grid"></div>
+          <div class="wallet-subgrid" id="quiz-row"></div>
+          <div class="wallet-actions">
+            <button type="button" class="p38-btn" id="btn-verify-backup">Confirm 24-Word Recovery Backup</button>
+            <button type="button" class="p38-btn-sec" id="btn-download-backup">Download Encrypted Backup (.aos-vault.json)</button>
+          </div>
+        </div>
+        <div id="backup-imported-only-box" hidden>
+          <div class="p38-hold" style="margin-bottom:12px;">
+            <strong>Imported Key Recovery Mode (Encrypted File Only):</strong> Download your encrypted <code>.aos-vault.json</code> backup, select that file, and confirm it verifies cleanly by exact SHA-256 hash.
+          </div>
+          <div style="display:flex;flex-direction:column;gap:12px;">
+            <div class="wallet-actions">
+              <button type="button" class="p38-btn" id="btn-download-post-import-backup">1. Download Post-Import Encrypted Backup (.aos-vault.json)</button>
+            </div>
+            <label class="wallet-field" for="post-import-verify-file">
+              <span>2. Re-select Your Downloaded Backup File (<code>.aos-vault.json</code>) to Verify</span>
+              <input type="file" id="post-import-verify-file" accept=".json,.aos-vault.json" />
             </label>
-            <div class="actions" style="align-self:end;">
-              <button type="button" class="secondary" id="btn-complete-ip">Check Identity Status</button>
-              <button type="button" id="btn-deploy-account" disabled>Deploy Finalized On-Chain Account →</button>
+            <div class="wallet-actions">
+              <button type="button" class="p38-btn-sec" id="btn-confirm-post-import-backup" disabled>3. Verify Exported File &amp; Confirm Backup</button>
             </div>
           </div>
         </div>
-      </details>
-      <div class="status" id="account-status" role="status"></div>
-    </section>
+        <div class="wallet-status" id="backup-status" role="status" aria-live="polite"></div>
+      </section>
 
-    <!-- 4. Active Unlocked Dedicated Signer Session & Return of Funds -->
-    <section class="card" id="section-active" hidden>
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
-        <h2 style="margin:0;">4. Dedicated Payer Active &amp; Ready</h2>
-        <div class="actions">
-          <button type="button" class="secondary" id="btn-toggle-setup-panel">Switch / Restore Vault</button>
-          <button type="button" class="danger" id="btn-lock-vault">Lock Wallet (Go Offline)</button>
+      <!-- 3. Bind Existing Dedicated Account or Deploy via Identity Provider -->
+      <section class="p38-card" id="section-account" hidden aria-labelledby="account-heading">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+          <h2 class="p38-h2" id="account-heading" style="margin:0;">Connect Finalized Dedicated Concordium Account</h2>
+          <button type="button" class="wallet-btn-danger" id="btn-lock-during-account">Lock Wallet (Go Offline)</button>
         </div>
-      </div>
-      <div style="font-size:12.5px;color:#cbd5e1;margin-bottom:10px;display:grid;gap:4px;">
-        <div>Dedicated Payer Address: <code id="active-dedicated-addr">—</code></div>
-        <div>Public Verify Key: <code id="active-dedicated-pubkey">—</code></div>
-        <div>Pinned Owner Return Destination: <code id="active-owner-addr">—</code></div>
-        <div>Recovery Mode: <strong id="active-recovery-mode" style="color:#cbd5e1;">—</strong></div>
-        <div>Spendable On-Chain Balance: <strong id="active-dedicated-balance" style="color:var(--green);">Checking…</strong></div>
-      </div>
-      <div class="actions" style="margin-bottom:12px;">
-        <button type="button" id="btn-send-proof-to-launcher">Confirm &amp; Send Verified Payer Proof to /launch/</button>
-        <button type="button" class="secondary" id="btn-export-backup-active">Download Encrypted Backup</button>
-      </div>
-      <div style="border-top:1px solid var(--border);padding-top:10px;">
-        <h2 style="font-size:13.5px;">Owner Return of Unused Funds (On-Chain Broadcast &amp; Finality)</h2>
-        <p>Quotes the live Concordium simple-transfer fee, broadcasts once strictly to your pinned owner account, and waits for finalized confirmation.</p>
-        <div class="row">
-          <label>Amount to Return (CCD)
-            <input id="return-funds-amount" type="number" min="0" step="any" value="" placeholder="Enter exact CCD amount" />
-          </label>
-          <div class="actions" style="align-self:end;">
-            <button type="button" class="secondary" id="btn-return-funds">Quote Fee, Broadcast &amp; Return CCD to Owner →</button>
+        <p class="p38-muted">
+          <strong>Recommended (Zero New KYC):</strong> Bind a separate finalized Concordium account from your existing Concordium Wallet (verified on-chain against 1/1 credentials and distinct from your owner account and all aliases).
+        </p>
+        <div class="p38-inside" style="margin-bottom:12px;">
+          <div class="wallet-subgrid">
+            <label class="wallet-field" for="import-concordium-export-file">
+              <span>Optional: Load Concordium <code>.export</code> JSON File</span>
+              <input type="file" id="import-concordium-export-file" accept=".export,.json" />
+            </label>
+          </div>
+          <div class="wallet-subgrid">
+            <label class="wallet-field" for="import-dedicated-addr">
+              <span>Separate Dedicated Account Address</span>
+              <input id="import-dedicated-addr" placeholder="50-char Concordium address (distinct from owner)" />
+            </label>
+            <label class="wallet-field" for="import-dedicated-key">
+              <span>Dedicated Signing Key (64-hex · sealed locally only)</span>
+              <input id="import-dedicated-key" type="password" autocomplete="off" placeholder="64-hex Ed25519 signing key" />
+            </label>
+          </div>
+          <button type="button" class="p38-btn" id="btn-bind-imported-account">Verify On-Chain (1/1 Key) &amp; Seal Dedicated Account →</button>
+        </div>
+
+        <details class="p38-details">
+          <summary>Alternative: Deploy a brand-new account via Concordium Identity Provider</summary>
+          <p class="p38-muted" style="margin-top:8px;">
+            External Identity Providers enforce strict <code>redirect_uri</code> allowlists. If you already have a Concordium Wallet, use the recommended import above.
+          </p>
+          <div class="wallet-subgrid" style="margin-top:8px;">
+            <label class="wallet-field" for="ip-select">
+              <span>Concordium Identity Provider</span>
+              <select id="ip-select">
+                <option value="">Click "Load Identity Providers"…</option>
+              </select>
+            </label>
+            <div class="wallet-actions" style="align-self:end;">
+              <button type="button" class="p38-btn-sec" id="btn-load-ips">Load Identity Providers</button>
+              <button type="button" class="p38-btn-sec" id="btn-start-ip">Verify Identity →</button>
+            </div>
+          </div>
+          <div id="ip-callback-panel" class="p38-inside" style="margin-top:10px;">
+            <div class="p38-muted" id="ip-identity-status" style="margin-bottom:8px;">
+              After verifying with an allowlisted Identity Provider, you will return here automatically (or paste the callback URL below).
+            </div>
+            <div class="wallet-subgrid">
+              <label class="wallet-field" for="ip-callback-input">
+                <span>Identity Callback / <code>code_uri</code></span>
+                <input id="ip-callback-input" placeholder="Auto-filled on Identity Provider return" />
+              </label>
+              <div class="wallet-actions" style="align-self:end;">
+                <button type="button" class="p38-btn-sec" id="btn-complete-ip">Check Identity Status</button>
+                <button type="button" class="p38-btn" id="btn-deploy-account" disabled>Deploy Finalized On-Chain Account →</button>
+              </div>
+            </div>
+          </div>
+        </details>
+        <div class="wallet-status" id="account-status" role="status" aria-live="polite"></div>
+      </section>
+
+      <!-- 4. Active Unlocked Dedicated Signer Session & Return of Funds -->
+      <section class="p38-card" id="section-active" hidden aria-labelledby="active-heading">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+          <h2 class="p38-h2" id="active-heading" style="margin:0;">Dedicated Payer Active &amp; Ready</h2>
+          <div class="wallet-actions">
+            <button type="button" class="p38-btn-sec" id="btn-toggle-setup-panel">Manage / Switch Wallets</button>
+            <button type="button" class="wallet-btn-danger" id="btn-lock-vault">Lock Wallet (Go Offline)</button>
           </div>
         </div>
+        <div class="p38-inside" style="display:grid;gap:6px;margin-bottom:14px;">
+          <div>Dedicated Payer Address: <code class="p38-code" id="active-dedicated-addr">—</code></div>
+          <div>Public Verify Key: <code class="p38-code" id="active-dedicated-pubkey">—</code></div>
+          <div>Pinned Owner Return Destination: <code class="p38-code" id="active-owner-addr">—</code></div>
+          <div>Recovery Mode: <strong id="active-recovery-mode">—</strong></div>
+          <div>Spendable On-Chain Balance: <strong id="active-dedicated-balance" style="color:var(--mint);">Checking…</strong></div>
+        </div>
+        <div class="wallet-actions" style="margin-bottom:16px;">
+          <button type="button" class="p38-btn" id="btn-send-proof-to-launcher">Confirm &amp; Send Verified Payer Proof to /launch/</button>
+          <button type="button" class="p38-btn-sec" id="btn-export-backup-active">Download Encrypted Backup</button>
+          <button type="button" class="p38-btn-sec" id="btn-active-verify-backup">Verify Backup File</button>
+        </div>
+        <div style="border-top:1px solid var(--edge);padding-top:14px;">
+          <h3 class="p38-h3">Owner Return of Unused Funds</h3>
+          <p class="p38-muted">Quotes the live Concordium simple-transfer fee, broadcasts once strictly to your pinned owner account, and waits for finalized confirmation.</p>
+          <div class="wallet-subgrid">
+            <label class="wallet-field" for="return-funds-amount">
+              <span>Amount to Return (CCD)</span>
+              <input id="return-funds-amount" type="number" min="0" step="any" value="" placeholder="Enter exact CCD amount" />
+            </label>
+            <div class="wallet-actions" style="align-self:end;">
+              <button type="button" class="p38-btn-sec" id="btn-return-funds">Quote Fee, Broadcast &amp; Return CCD to Owner →</button>
+            </div>
+          </div>
+        </div>
+        <div class="wallet-status" id="active-status" role="status" aria-live="polite"></div>
+      </section>
+
+      <!-- Shared Orders Mount (Wired in Sprint 38.0.7) -->
+      <section class="p38-card" id="wallet-orders-mount" hidden aria-label="Your Orders"></section>
+    </div>
+
+    <!-- Context Sidebar (Your agent) -->
+    <aside class="p38-aside" aria-label="Your agent status">
+      <span class="p38-eyebrow">Your agent</span>
+      <h2 class="p38-h2" style="margin-top:6px;">Control summary</h2>
+      <div class="p38-inside" style="display:grid;gap:10px;">
+        <div>
+          <div class="p38-muted" style="font-size:13px;">Owner link</div>
+          <strong id="rail-owner-status">Not linked</strong>
+        </div>
+        <div>
+          <div class="p38-muted" style="font-size:13px;">Web wallet</div>
+          <strong id="rail-wallet-status">No wallet yet</strong>
+        </div>
+        <div>
+          <div class="p38-muted" style="font-size:13px;">Automatic spend</div>
+          <strong id="rail-spend-status">$0 · Off</strong>
+        </div>
+        <div id="rail-order-row" hidden>
+          <div class="p38-muted" style="font-size:13px;">Active order</div>
+          <strong id="rail-order-status">—</strong>
+        </div>
       </div>
-      <div class="status" id="active-status" role="status"></div>
-    </section>
+      <p class="p38-muted" style="font-size:13px;margin-top:12px;">
+        Unlocking your wallet never enables spending. Each order or spending limit requires your explicit approval.
+      </p>
+    </aside>
   </main>
 
   <script type="module" src="/app.js"></script>
