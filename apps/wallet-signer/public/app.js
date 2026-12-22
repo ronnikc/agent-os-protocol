@@ -15,26 +15,43 @@
 
 import * as sdk from '/vendor/concordium-wallet-sdk.mjs';
 import {
+  areWalletsFullMatch,
   assertDedicatedDistinctFromOwner,
+  buildMobileResumeState,
   buildProofOfControlSignature,
+  buildWalletSwitchedMessage,
   bytesToHex,
+  checkCredentialPublicKeysThreshold,
+  computeBackupFileDigestHex,
+  computeWalletRevisionKey,
+  createMultiWalletRegistry,
   deriveHdSigningMaterial,
+  detectWalletEntryMode,
   generateFreshWalletSeed,
   hexToBytes,
   isAllowedLauncherOrigin,
   parseIdentityCallbackParams,
+  parseMobileResumeState,
   pickRecoveryChallengeIndices,
   prepareImportedDedicatedKeyVaultPatch,
+  resolveWalletBackupVerificationBadge,
   sealIsolatedVaultEnvelope,
   signOwnerReturnOfFundsInWallet,
   signScopedAuthorizedOrderInWallet,
+  toSpecCaip2Network,
   unsealIsolatedVaultEnvelope,
+  verifyBackupFileFullMatch,
   verifyRecoveryChallenge,
 } from '/wallet-core.js';
 
 const $ = (id) => document.getElementById(id);
 const DB_NAME = 'agent_os_isolated_wallet_db';
+const DB_VERSION = 2;
 const STORE_NAME = 'vault';
+const WALLETS_STORE = 'wallets';
+const BACKUP_VERIFY_STORE = 'backup_verifications';
+const META_STORE = 'meta';
+const RESUME_SESSION_KEY = 'agent_os_wallet_mobile_resume_v1';
 const VAULT_KEY = 'primary_v1';
 const JOURNAL_KEY = 'signed_orders_v1';
 const PENDING_IP_KEY = 'pending_ip_v1';
@@ -50,6 +67,15 @@ const state = {
   },
   launcherOrigin: null,
   pairingChallenge: '',
+  activeWalletId: null,
+  activeWalletRecord: null,
+  wallets: [],
+  backupVerifications: [],
+  registryRevision: 0,
+  addSeparateMode: false,
+  activeRestoreMethod: 'auto',
+  restoreSelectionSeq: 0,
+  verifyTargetWalletId: '',
   envelope: null,
   unlockedPayload: null,
   unlockedVaultRevision: '',
@@ -107,23 +133,7 @@ function revokeSessionGrants() {
 }
 
 function vaultRevisionKey(env) {
-  if (!env || typeof env !== 'object') return 'EMPTY';
-  const m = env.publicMetadata || {};
-  const c = env.cipher || {};
-  const k = env.kdf || {};
-  return [
-    String(env.schema || ''),
-    String(env.vaultRevision ?? ''),
-    String(c.ciphertextHex || env.ciphertext || env.ciphertextB64 || ''),
-    String(c.ivHex || env.iv || env.ivB64 || ''),
-    String(k.saltHex || env.salt || env.saltB64 || ''),
-    String(m.network || ''),
-    String(m.dedicatedAccountAddress || ''),
-    String(m.dedicatedPublicKeyHex || ''),
-    m.backupVerified ? '1' : '0',
-    String(m.accountStatus || ''),
-    String(m.recoveryMode || ''),
-  ].join('|');
+  return computeWalletRevisionKey(env);
 }
 
 function abortActiveWriteTx() {
@@ -147,11 +157,19 @@ function invalidatePendingCandidates() {
   abortActiveWriteTx();
 }
 
-function notifySiblingTabsVaultCommitted(revisionKey = '') {
+function notifySiblingTabsVaultCommitted(revisionKey = '', extra = {}) {
   try {
     if (typeof BroadcastChannel === 'function') {
       const ch = new BroadcastChannel('agent-os-wallet-vault-v1');
-      ch.postMessage({ type: 'PRIMARY_VAULT_UPDATED', tabId: TAB_INSTANCE_ID, revisionKey, at: Date.now() });
+      ch.postMessage({
+        type: extra.type || 'PRIMARY_VAULT_UPDATED',
+        tabId: TAB_INSTANCE_ID,
+        revisionKey,
+        walletId: extra.walletId ?? state.activeWalletId ?? '',
+        previousWalletId: extra.previousWalletId ?? '',
+        registryRevision: extra.registryRevision ?? state.registryRevision ?? 0,
+        at: Date.now(),
+      });
       ch.close();
     }
   } catch {}
@@ -162,6 +180,7 @@ function clearSensitiveUiState() {
   const valueIds = [
     'wallet-passphrase',
     'wallet-passphrase-confirm',
+    'restore-file-passphrase',
     'quick-import-addr',
     'quick-import-key',
     'quick-import-export-file',
@@ -175,7 +194,11 @@ function clearSensitiveUiState() {
   for (const id of valueIds) {
     const el = $(id);
     if (el && 'value' in el) el.value = '';
+    if (el && Array.isArray(el.files)) el.files = [];
   }
+  if ($('restore-file-context')) $('restore-file-context').hidden = true;
+  if ($('restore-file-error')) $('restore-file-error').textContent = '';
+  if ($('restore-words-error')) $('restore-words-error').textContent = '';
   const grid = $('seed-grid');
   if (grid) grid.textContent = '';
   const quiz = $('quiz-row');
@@ -201,6 +224,7 @@ function lockWalletSession(reason = 'Locked by owner') {
   revokeSessionGrants();
   clearSensitiveUiState();
   renderStateUi();
+  syncPhase38Chrome();
   notifyLauncher('WALLET_OFFLINE', { reason });
 }
 
@@ -216,10 +240,13 @@ function enforceSessionExpiryIfNeeded() {
 
 function openIdb() {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, 1);
+    const req = indexedDB.open(DB_NAME, DB_VERSION);
     req.onupgradeneeded = () => {
-      if (!req.result.objectStoreNames.contains(STORE_NAME)) {
-        req.result.createObjectStore(STORE_NAME);
+      const db = req.result;
+      for (const s of [STORE_NAME, WALLETS_STORE, BACKUP_VERIFY_STORE, META_STORE]) {
+        if (!db.objectStoreNames.contains(s)) {
+          db.createObjectStore(s);
+        }
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -227,45 +254,163 @@ function openIdb() {
   });
 }
 
-async function idbGet(key) {
+async function idbGetFrom(storeName, key) {
   const db = await openIdb();
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, 'readonly');
-    const req = tx.objectStore(STORE_NAME).get(key);
+    const tx = db.transaction(storeName, 'readonly');
+    const req = tx.objectStore(storeName).get(key);
     req.onsuccess = () => resolve(req.result ?? null);
     req.onerror = () => reject(req.error);
   });
 }
 
-async function idbPut(key, value) {
+async function idbPutTo(storeName, key, value) {
   const db = await openIdb();
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, 'readwrite');
-    tx.objectStore(STORE_NAME).put(value, key);
+    const tx = db.transaction(storeName, 'readwrite');
+    const store = tx.objectStore(storeName);
+    if (value === undefined) {
+      if (typeof store.delete === 'function') store.delete(key);
+      else store.put(null, key);
+    } else {
+      store.put(value, key);
+    }
     tx.oncomplete = () => resolve();
     tx.onabort = () => reject(tx.error || new Error('IndexedDB write transaction aborted'));
     tx.onerror = () => reject(tx.error || new Error('IndexedDB write transaction failed'));
   });
 }
 
-/**
- * Atomic single-transaction compare-and-swap for the primary local vault (`VAULT_KEY`).
- * Compares the live IndexedDB revision against `expectedPriorRevision` (including `'EMPTY'`),
- * assigns a monotonically increasing local `vaultRevision`, and validates `checkStillValid()`
- * INSIDE the single readwrite transaction before writing.
- *
- * ONLY `tx.oncomplete` may return `{ committed: true }`; any `tx.onabort` or `tx.onerror`
- * strictly returns failure (`committed: false`), preserving conflict/cancellation reasons.
- */
-async function idbCompareAndPutVault({ expectedPriorRevision, newEnvelope, checkStillValid }) {
+async function idbGetAllFrom(storeName) {
   const db = await openIdb();
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(storeName, 'readonly');
+      const store = tx.objectStore(storeName);
+      if (typeof store.getAll === 'function') {
+        const req = store.getAll();
+        req.onsuccess = () => resolve(Array.isArray(req.result) ? req.result.filter(Boolean) : []);
+        req.onerror = () => resolve([]);
+        return;
+      }
+      resolve([]);
+    } catch {
+      resolve([]);
+    }
+  });
+}
+
+function readAllFromObjectStore(store, onDone, onError) {
+  if (typeof store.getAll === 'function') {
+    const req = store.getAll();
+    req.onsuccess = () => onDone(Array.isArray(req.result) ? req.result.filter(Boolean) : []);
+    req.onerror = () => onError(req.error);
+    return;
+  }
+  onDone([]);
+}
+
+async function idbReadMultiStoreSnapshot(requestedStores) {
+  const db = await openIdb();
+  const uniqueStores = Array.from(new Set(['meta', ...requestedStores]));
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, 'readwrite');
-    state.activeWriteTx = tx;
-    let abortReason = null;
-    let seenStored = null;
-    let queuedEnvelope = null;
+    const tx = db.transaction(uniqueStores, 'readonly');
+    const snap = {
+      activeWalletId: null,
+      registryRevision: 0,
+      v1Migrated: false,
+      legacyPrimary: null,
+      wallets: [],
+      verifications: [],
+    };
+    let pending = 3;
+    if (uniqueStores.includes(STORE_NAME)) pending += 1;
+    if (uniqueStores.includes(WALLETS_STORE)) pending += 1;
+    if (uniqueStores.includes(BACKUP_VERIFY_STORE)) pending += 1;
     let settled = false;
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err || new Error('IndexedDB read snapshot failed'));
+    };
+    const doneOne = () => {
+      pending -= 1;
+      if (pending === 0 && !settled) {
+        settled = true;
+        resolve(snap);
+      }
+    };
+    const metaStore = tx.objectStore(META_STORE);
+    const rActive = metaStore.get('activeWalletId');
+    rActive.onsuccess = () => { snap.activeWalletId = rActive.result ?? null; doneOne(); };
+    rActive.onerror = () => fail(rActive.error);
+
+    const rRev = metaStore.get('registryRevision');
+    rRev.onsuccess = () => { snap.registryRevision = Number(rRev.result || 0); doneOne(); };
+    rRev.onerror = () => fail(rRev.error);
+
+    const rMig = metaStore.get('v1Migrated');
+    rMig.onsuccess = () => { snap.v1Migrated = Boolean(rMig.result); doneOne(); };
+    rMig.onerror = () => fail(rMig.error);
+
+    if (uniqueStores.includes(STORE_NAME)) {
+      const rLegacy = tx.objectStore(STORE_NAME).get(VAULT_KEY);
+      rLegacy.onsuccess = () => { snap.legacyPrimary = rLegacy.result ?? null; doneOne(); };
+      rLegacy.onerror = () => fail(rLegacy.error);
+    }
+    if (uniqueStores.includes(WALLETS_STORE)) {
+      readAllFromObjectStore(
+        tx.objectStore(WALLETS_STORE),
+        (arr) => { snap.wallets = arr; doneOne(); },
+        fail,
+      );
+    }
+    if (uniqueStores.includes(BACKUP_VERIFY_STORE)) {
+      readAllFromObjectStore(
+        tx.objectStore(BACKUP_VERIFY_STORE),
+        (arr) => { snap.verifications = arr; doneOne(); },
+        fail,
+      );
+    }
+    tx.onerror = () => fail(tx.error);
+    tx.onabort = () => fail(tx.error || new Error('IndexedDB read transaction aborted'));
+  });
+}
+
+/**
+ * Executes a multi-store read-check-write inside ONE single IndexedDB readwrite transaction.
+ * All reads, revision checks, `checkStillValid()`, and multi-store `put`/`delete` calls occur
+ * synchronously within the transaction's callbacks with zero async gaps so IndexedDB guarantees
+ * atomic all-or-nothing commit or full rollback on abort/error.
+ */
+async function idbRunAtomicMultiStoreTx({
+  stores,
+  expectedRegistryRevision = null,
+  checkStillValid = null,
+  mutate,
+}) {
+  const db = await openIdb();
+  const uniqueStores = Array.from(new Set([META_STORE, ...(stores || [])]));
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(uniqueStores, 'readwrite');
+    state.activeWriteTx = tx;
+    let settled = false;
+    let abortReason = null;
+    let planResult = undefined;
+    let nextRevision = 0;
+    let didQueueWrite = false;
+    let isNoop = false;
+    let afterCommitFn = null;
+
+    const snap = {
+      activeWalletId: null,
+      registryRevision: 0,
+      v1Migrated: false,
+      legacyPrimary: null,
+      wallets: [],
+      verifications: [],
+    };
+
     const finish = (val) => {
       if (settled) return;
       settled = true;
@@ -278,59 +423,238 @@ async function idbCompareAndPutVault({ expectedPriorRevision, newEnvelope, check
       if (state.activeWriteTx === tx) state.activeWriteTx = null;
       reject(err);
     };
-
-    const store = tx.objectStore(STORE_NAME);
-    const getReq = store.get(VAULT_KEY);
-    getReq.onsuccess = () => {
-      const currentStored = getReq.result ?? null;
-      seenStored = currentStored;
-      if (typeof checkStillValid === 'function' && !checkStillValid()) {
-        abortReason = 'CANCELLED';
-        if (typeof tx.abort === 'function') {
-          try { tx.abort(); } catch {}
-        } else {
-          finish({ committed: false, reason: 'CANCELLED', currentStored });
+    const abortWith = (reason, result = undefined) => {
+      abortReason = reason;
+      planResult = result;
+      if (typeof tx.abort === 'function') {
+        try {
+          tx.abort();
+        } catch {
+          finish({ committed: false, reason, snapshot: snap, result, registryRevision: snap.registryRevision });
         }
-        return;
+      } else {
+        finish({ committed: false, reason, snapshot: snap, result, registryRevision: snap.registryRevision });
       }
-      const actualRevision = vaultRevisionKey(currentStored);
-      if (actualRevision !== expectedPriorRevision) {
-        abortReason = 'CONFLICT';
-        if (typeof tx.abort === 'function') {
-          try { tx.abort(); } catch {}
-        } else {
-          finish({ committed: false, reason: 'CONFLICT', currentStored });
-        }
-        return;
-      }
-      const nextRevision = Math.max(0, Number(currentStored?.vaultRevision) || 0) + 1;
-      queuedEnvelope = { ...newEnvelope, vaultRevision: nextRevision };
-      store.put(queuedEnvelope, VAULT_KEY);
     };
-    getReq.onerror = () => fail(getReq.error);
-    tx.oncomplete = () => {
-      if (!queuedEnvelope || abortReason) {
-        finish({ committed: false, reason: abortReason || 'ABORTED', currentStored: seenStored });
+
+    let pendingReads = 3;
+    if (uniqueStores.includes(STORE_NAME)) pendingReads += 1;
+    if (uniqueStores.includes(WALLETS_STORE)) pendingReads += 1;
+    if (uniqueStores.includes(BACKUP_VERIFY_STORE)) pendingReads += 1;
+
+    const onAllReadsReady = () => {
+      if (settled || abortReason) return;
+      if (typeof checkStillValid === 'function' && !checkStillValid()) {
+        abortWith('CANCELLED');
         return;
       }
-      notifySiblingTabsVaultCommitted(vaultRevisionKey(queuedEnvelope));
-      finish({ committed: true, reason: 'OK', currentStored: queuedEnvelope });
+      if (
+        expectedRegistryRevision !== null &&
+        expectedRegistryRevision !== undefined &&
+        snap.registryRevision !== Number(expectedRegistryRevision)
+      ) {
+        abortWith('CONFLICT');
+        return;
+      }
+      let plan;
+      try {
+        plan = mutate(snap);
+      } catch (err) {
+        abortWith('MUTATE_ERROR');
+        fail(err);
+        return;
+      }
+      if (!plan || plan.abortReason) {
+        abortWith(plan?.abortReason || 'ABORTED', plan?.result);
+        return;
+      }
+      if (!Array.isArray(plan.ops) || plan.ops.length === 0) {
+        isNoop = true;
+        planResult = plan.result;
+        nextRevision = snap.registryRevision;
+        // Wait for tx.oncomplete (or resolve cleanly for simple mock tx without auto-complete on readonly-like path)
+        return;
+      }
+      nextRevision = snap.registryRevision + 1;
+      afterCommitFn = typeof plan.afterCommit === 'function' ? plan.afterCommit : null;
+      planResult = plan.result;
+      const allOps = [...plan.ops, { store: META_STORE, key: 'registryRevision', value: nextRevision }];
+      didQueueWrite = true;
+      for (const op of allOps) {
+        try {
+          const targetStore = tx.objectStore(op.store);
+          const req = op.delete
+            ? (typeof targetStore.delete === 'function' ? targetStore.delete(op.key) : targetStore.put(undefined, op.key))
+            : targetStore.put(op.value, op.key);
+          if (req && typeof req === 'object') {
+            req.onerror = () => {
+              abortWith('WRITE_FAILED');
+            };
+          }
+        } catch (err) {
+          abortWith('WRITE_FAILED');
+          fail(err);
+          return;
+        }
+      }
+    };
+
+    const doneOneRead = () => {
+      pendingReads -= 1;
+      if (pendingReads === 0) {
+        onAllReadsReady();
+      }
+    };
+    const onReadError = (err) => {
+      abortWith('READ_FAILED');
+      fail(err || new Error('IndexedDB read failed inside atomic transaction'));
+    };
+
+    const metaStore = tx.objectStore(META_STORE);
+    const rActive = metaStore.get('activeWalletId');
+    rActive.onsuccess = () => { snap.activeWalletId = rActive.result ?? null; doneOneRead(); };
+    rActive.onerror = () => onReadError(rActive.error);
+
+    const rRev = metaStore.get('registryRevision');
+    rRev.onsuccess = () => { snap.registryRevision = Number(rRev.result || 0); doneOneRead(); };
+    rRev.onerror = () => onReadError(rRev.error);
+
+    const rMig = metaStore.get('v1Migrated');
+    rMig.onsuccess = () => { snap.v1Migrated = Boolean(rMig.result); doneOneRead(); };
+    rMig.onerror = () => onReadError(rMig.error);
+
+    if (uniqueStores.includes(STORE_NAME)) {
+      const rLegacy = tx.objectStore(STORE_NAME).get(VAULT_KEY);
+      rLegacy.onsuccess = () => { snap.legacyPrimary = rLegacy.result ?? null; doneOneRead(); };
+      rLegacy.onerror = () => onReadError(rLegacy.error);
+    }
+    if (uniqueStores.includes(WALLETS_STORE)) {
+      readAllFromObjectStore(
+        tx.objectStore(WALLETS_STORE),
+        (arr) => { snap.wallets = arr; doneOneRead(); },
+        onReadError,
+      );
+    }
+    if (uniqueStores.includes(BACKUP_VERIFY_STORE)) {
+      readAllFromObjectStore(
+        tx.objectStore(BACKUP_VERIFY_STORE),
+        (arr) => { snap.verifications = arr; doneOneRead(); },
+        onReadError,
+      );
+    }
+
+    tx.oncomplete = () => {
+      if (abortReason) {
+        finish({ committed: false, reason: abortReason, snapshot: snap, result: planResult, registryRevision: snap.registryRevision });
+        return;
+      }
+      if (isNoop) {
+        finish({ committed: true, noop: true, result: planResult, registryRevision: snap.registryRevision });
+        return;
+      }
+      if (!didQueueWrite) {
+        finish({ committed: false, reason: 'ABORTED', snapshot: snap, result: planResult, registryRevision: snap.registryRevision });
+        return;
+      }
+      const finalResult = afterCommitFn ? afterCommitFn(nextRevision) : planResult;
+      finish({ committed: true, result: finalResult, registryRevision: nextRevision });
     };
     tx.onabort = () => {
       finish({
         committed: false,
         reason: abortReason || 'ABORTED',
-        currentStored: abortReason ? seenStored : null,
+        snapshot: snap,
+        result: planResult,
+        registryRevision: snap.registryRevision,
       });
     };
     tx.onerror = () => {
       if (abortReason) {
-        finish({ committed: false, reason: abortReason, currentStored: seenStored });
+        finish({ committed: false, reason: abortReason, snapshot: snap, result: planResult, registryRevision: snap.registryRevision });
       } else {
-        fail(tx.error || new Error('IndexedDB write transaction failed'));
+        fail(tx.error || new Error('IndexedDB atomic write transaction failed'));
       }
     };
   });
+}
+
+const walletRegistry = createMultiWalletRegistry({
+  async get(storeName, key) {
+    return idbGetFrom(storeName, key);
+  },
+  async listAll(storeName) {
+    return idbGetAllFrom(storeName);
+  },
+  async readSnapshot(stores) {
+    return idbReadMultiStoreSnapshot(stores);
+  },
+  async runAtomicTransaction(opts) {
+    return idbRunAtomicMultiStoreTx(opts);
+  },
+});
+
+async function reloadAuthoritativeWalletState() {
+  const st = await walletRegistry.getState();
+  let activeRecord = st.activeWallet;
+  if (activeRecord?.lastVerification?.fileSha256Hex) {
+    const confirmed = await walletRegistry.getBackupVerification(
+      activeRecord.lastVerification.fileSha256Hex,
+      activeRecord.walletId,
+    );
+    activeRecord = {
+      ...activeRecord,
+      lastVerification: confirmed || null,
+    };
+  }
+  state.activeWalletId = st.activeWalletId;
+  state.activeWalletRecord = activeRecord;
+  state.envelope = activeRecord ? activeRecord.envelope : null;
+  state.wallets = st.wallets;
+  state.backupVerifications = st.verifications;
+  state.registryRevision = st.registryRevision;
+  return { ...st, activeWallet: activeRecord };
+}
+
+async function idbGet(key) {
+  return idbGetFrom(STORE_NAME, key);
+}
+
+async function idbPut(key, value) {
+  return idbPutTo(STORE_NAME, key, value);
+}
+
+/**
+ * Atomic single-transaction compare-and-swap for the authoritative active wallet record
+ * (`meta.activeWalletId` -> `wallets[activeWalletId]`), checking `expectedPriorRevision`
+ * and `checkStillValid()` INSIDE the single readwrite transaction before writing.
+ *
+ * ONLY after `tx.oncomplete` commits does this update `state` or notify sibling tabs!
+ */
+async function idbCompareAndPutVault({
+  expectedPriorRevision,
+  newEnvelope,
+  label = '',
+  verificationRecord = null,
+  checkStillValid,
+}) {
+  const res = await walletRegistry.saveActiveWallet({
+    envelope: newEnvelope,
+    label,
+    expectedPriorRevision,
+    verificationRecord,
+    checkStillValid,
+  });
+  if (res.committed) {
+    state.activeWalletId = res.activeWalletId;
+    state.activeWalletRecord = res.wallet;
+    state.registryRevision = res.registryRevision;
+    notifySiblingTabsVaultCommitted(res.revisionKey, {
+      type: 'PRIMARY_VAULT_UPDATED',
+      walletId: res.activeWalletId,
+      registryRevision: res.registryRevision,
+    });
+  }
+  return res;
 }
 
 async function persistJournal() {
@@ -372,11 +696,56 @@ function getConfirmedIdentityForSession() {
   return entries.find((entry) => entry && entry.identityObject && entry.network === state.envelope?.publicMetadata?.network) || null;
 }
 
+function getActiveWalletReadiness() {
+  const activeEnv = getActiveEnvelope();
+  const meta = activeEnv?.publicMetadata || null;
+  if (!meta) {
+    return {
+      backupConfirmed: false,
+      authorityPending: false,
+      authorityPendingReason: '',
+      badge: resolveWalletBackupVerificationBadge(null, []),
+    };
+  }
+  const activeRecord = state.stagedCandidate
+    ? { walletId: '', envelope: activeEnv, lastVerification: state.stagedCandidate.verificationRecord || null }
+    : (state.activeWalletRecord || { walletId: state.activeWalletId, envelope: activeEnv });
+  const badge = resolveWalletBackupVerificationBadge(activeRecord, state.backupVerifications);
+  const isOnChainConfirmedAccount =
+    meta.accountStatus === 'confirmed' && Boolean(String(meta.dedicatedAccountAddress || '').trim());
+
+  if (badge.status === 'verified_full') {
+    return {
+      backupConfirmed: true,
+      authorityPending: false,
+      authorityPendingReason: '',
+      badge,
+    };
+  }
+  if (badge.status === 'pending_authority' && isOnChainConfirmedAccount) {
+    return {
+      backupConfirmed: false,
+      authorityPending: true,
+      authorityPendingReason:
+        badge.record?.authorityPendingReason ||
+        'Current network and on-chain account authority could not be confirmed right now.',
+      badge,
+    };
+  }
+  return {
+    backupConfirmed: Boolean(meta.backupVerified),
+    authorityPending: false,
+    authorityPendingReason: '',
+    badge,
+  };
+}
+
 function renderStateUi() {
   const pill = $('vault-state-pill');
   const secSetup = $('section-setup');
   const secBackup = $('section-backup');
   const secAccount = $('section-account');
+  const secAuthorityPending = $('section-authority-pending');
   const secActive = $('section-active');
   const activeEnv = getActiveEnvelope();
   const activePayload = getActivePayload();
@@ -390,13 +759,16 @@ function renderStateUi() {
     if (secSetup) secSetup.hidden = false;
     if (secBackup) secBackup.hidden = true;
     if (secAccount) secAccount.hidden = true;
+    if (secAuthorityPending) secAuthorityPending.hidden = true;
     if (secActive) secActive.hidden = true;
     const stagedBanner = $('staged-replace-banner');
     if (stagedBanner) stagedBanner.hidden = true;
     return;
   }
 
-  if (state.stagedCandidate || !meta?.backupVerified) {
+  const readiness = getActiveWalletReadiness();
+
+  if (state.stagedCandidate) {
     if (pill) {
       pill.textContent = meta?.recoveryMode === 'encrypted_backup_only' ? 'Post-Import Backup Required' : 'Backup Required';
       pill.className = 'pill warn';
@@ -404,6 +776,7 @@ function renderStateUi() {
     if (secSetup) secSetup.hidden = true;
     if (secBackup) secBackup.hidden = false;
     if (secAccount) secAccount.hidden = true;
+    if (secAuthorityPending) secAuthorityPending.hidden = true;
     if (secActive) secActive.hidden = true;
     const stagedBanner = $('staged-replace-banner');
     if (stagedBanner) {
@@ -418,11 +791,59 @@ function renderStateUi() {
     return;
   }
 
+  if (readiness.authorityPending) {
+    if (pill) {
+      pill.textContent = 'Authority Check Pending';
+      pill.className = 'pill warn';
+    }
+    if (secSetup) secSetup.hidden = true;
+    if (secBackup) secBackup.hidden = true;
+    if (secAccount) secAccount.hidden = true;
+    if (secAuthorityPending) secAuthorityPending.hidden = false;
+    if (secActive) secActive.hidden = true;
+    if ($('pending-authority-wallet-label')) {
+      $('pending-authority-wallet-label').textContent =
+        state.activeWalletRecord?.label || meta?.walletLabel || 'Primary Agent Wallet';
+    }
+    if ($('pending-authority-badge')) {
+      $('pending-authority-badge').className = readiness.badge.pillClass;
+      $('pending-authority-badge').textContent = readiness.badge.label;
+    }
+    if ($('pending-authority-addr')) {
+      $('pending-authority-addr').textContent = describeVaultEnvelope(activeEnv);
+    }
+    if ($('pending-authority-network')) {
+      $('pending-authority-network').textContent =
+        meta?.network === 'ccd:testnet' ? 'Concordium Testnet' : 'Concordium Mainnet';
+    }
+    if ($('pending-authority-reason')) {
+      $('pending-authority-reason').textContent = readiness.authorityPendingReason;
+    }
+    return;
+  }
+
+  if (!readiness.backupConfirmed) {
+    if (pill) {
+      pill.textContent = meta?.recoveryMode === 'encrypted_backup_only' ? 'Post-Import Backup Required' : 'Backup Required';
+      pill.className = 'pill warn';
+    }
+    if (secSetup) secSetup.hidden = true;
+    if (secBackup) secBackup.hidden = false;
+    if (secAccount) secAccount.hidden = true;
+    if (secAuthorityPending) secAuthorityPending.hidden = true;
+    if (secActive) secActive.hidden = true;
+    const stagedBanner = $('staged-replace-banner');
+    if (stagedBanner) stagedBanner.hidden = true;
+    renderBackupStep();
+    return;
+  }
+
   if (meta.accountStatus !== 'confirmed' || !meta.dedicatedAccountAddress) {
     if (pill) { pill.textContent = 'Account Setup Needed'; pill.className = 'pill warn'; }
     if (secSetup) secSetup.hidden = true;
     if (secBackup) secBackup.hidden = true;
     if (secAccount) secAccount.hidden = false;
+    if (secAuthorityPending) secAuthorityPending.hidden = true;
     if (secActive) secActive.hidden = true;
     const confirmedId = getConfirmedIdentityForSession();
     const deployBtn = $('btn-deploy-account');
@@ -437,7 +858,15 @@ function renderStateUi() {
   if (secSetup) secSetup.hidden = true;
   if (secBackup) secBackup.hidden = true;
   if (secAccount) secAccount.hidden = true;
+  if (secAuthorityPending) secAuthorityPending.hidden = true;
   if (secActive) secActive.hidden = false;
+  if ($('active-wallet-label')) {
+    $('active-wallet-label').textContent = state.activeWalletRecord?.label || meta.walletLabel || 'Primary Agent Wallet';
+  }
+  if ($('active-backup-badge')) {
+    $('active-backup-badge').className = readiness.badge.pillClass;
+    $('active-backup-badge').textContent = readiness.badge.label;
+  }
   if ($('active-dedicated-addr')) $('active-dedicated-addr').textContent = meta.dedicatedAccountAddress;
   if ($('active-dedicated-pubkey')) $('active-dedicated-pubkey').textContent = meta.dedicatedPublicKeyHex || '—';
   if ($('active-owner-addr')) $('active-owner-addr').textContent = meta.ownerAccountAddress || 'Not pinned yet';
@@ -510,16 +939,79 @@ async function refreshDedicatedBalance() {
   }
 }
 
-function downloadEncryptedBackupFile() {
-  const env = getActiveEnvelope();
+function downloadEncryptedBackupFile(envelopeOverride = null, labelOverride = '') {
+  const env = envelopeOverride || getActiveEnvelope();
   if (!env) return;
+  const slug = String(labelOverride || state.activeWalletRecord?.label || 'dedicated-wallet')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 28) || 'dedicated-wallet';
   const blob = new Blob([JSON.stringify(env, null, 2) + '\n'], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `agent-os-dedicated-wallet-backup-${Date.now()}.aos-vault.json`;
+  a.download = `agent-os-${slug}-backup-${Date.now()}.aos-vault.json`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
+/**
+ * Fetches live on-chain account credentials & threshold for the exact network + dedicated address.
+ * Returns:
+ *  - `{ status: 'ok', onChainAccountInfo }` when live credentials are returned,
+ *  - `{ status: 'not_found', error }` when the chain explicitly reports 404 (fail closed),
+ *  - `{ status: 'unavailable', error }` when the network/proxy is offline or omits credentials (mark pending).
+ */
+async function fetchOnChainAccountAuthority(network, dedicatedAccountAddress) {
+  const cleanAddr = String(dedicatedAccountAddress || '').trim();
+  if (!cleanAddr) {
+    return { status: 'unavailable', onChainAccountInfo: null, error: 'Account has no finalized on-chain address yet.' };
+  }
+  const canonicalNet = toSpecCaip2Network(network);
+  const proxy = getProxyBase(canonicalNet);
+  try {
+    const res = await fetch(`${proxy}/v1/accBalance/${encodeURIComponent(cleanAddr)}`);
+    if (res.status === 404) {
+      return {
+        status: 'not_found',
+        onChainAccountInfo: null,
+        error: `ACCOUNT_NOT_FOUND_ON_NETWORK: Dedicated account ${cleanAddr.slice(0, 10)}… was not found on ${canonicalNet}.`,
+      };
+    }
+    if (!res.ok) {
+      return {
+        status: 'unavailable',
+        onChainAccountInfo: null,
+        error: `Current network authority check unavailable (HTTP ${res.status} on ${canonicalNet}).`,
+      };
+    }
+    const data = await res.json().catch(() => null);
+    const fin = data?.finalizedBalance || data;
+    const creds = fin?.accountCredentials || data?.accountCredentials || null;
+    if (!creds || typeof creds !== 'object' || Object.keys(creds).length === 0) {
+      return {
+        status: 'unavailable',
+        onChainAccountInfo: null,
+        error: `On-chain credential list unavailable from ${canonicalNet} proxy; chain authority check remains pending.`,
+      };
+    }
+    return {
+      status: 'ok',
+      onChainAccountInfo: {
+        network: canonicalNet,
+        accountThreshold: fin?.accountThreshold ?? data?.accountThreshold ?? 1,
+        accountCredentials: creds,
+      },
+      error: '',
+    };
+  } catch (err) {
+    return {
+      status: 'unavailable',
+      onChainAccountInfo: null,
+      error: `Unable to reach ${canonicalNet} to verify live account authority (${err instanceof Error ? err.message : 'offline'}).`,
+    };
+  }
 }
 
 function notifyLauncher(type, payload) {
@@ -719,23 +1211,115 @@ async function boot() {
   const ownerParam = params.get('ownerAddress') || '';
   const netParam = params.get('network') || '';
   const challengeParam = params.get('pairingChallenge') || '';
+  const nonceParam = params.get('nonce') || challengeParam;
+  const expiresParam = Number(params.get('expiresAt') || 0);
   if (challengeParam) state.pairingChallenge = challengeParam;
   if (ownerParam && $('wallet-owner-address')) $('wallet-owner-address').value = ownerParam;
   if ((netParam === 'ccd:mainnet' || netParam === 'ccd:testnet') && $('wallet-network')) $('wallet-network').value = netParam;
 
-  if (reqOrigin && isAllowedLauncherOrigin(reqOrigin, state.allowedLauncherOrigins)) {
-    state.launcherOrigin = reqOrigin;
+  // Authoritative v2 startup: migrate legacy v1 record non-destructively once,
+  // then ALWAYS load the active wallet from meta.activeWalletId -> wallets[activeWalletId].
+  await walletRegistry.migrateV1IfNeeded();
+  await reloadAuthoritativeWalletState();
+
+  const entryDecision = detectWalletEntryMode({
+    hasSavedVault: Boolean(state.envelope),
+    launcherOrigin: reqOrigin,
+    allowedLauncherOrigins: state.allowedLauncherOrigins,
+    pairingChallenge: challengeParam,
+    nonce: nonceParam,
+    expiresAtSec: expiresParam,
+  });
+
+  if (entryDecision.mode === 'pair') {
+    state.launcherOrigin = entryDecision.launcherOrigin;
     if ($('connected-grant-banner')) {
-      $('connected-grant-banner').textContent = `✓ Verified Launcher Origin: ${reqOrigin} (Origin isolation active; untrusted origins rejected fail-closed).`;
+      $('connected-grant-banner').textContent = `✓ Verified Launcher Origin: ${entryDecision.launcherOrigin} (Origin isolation active; untrusted origins rejected fail-closed).`;
     }
-  } else if (reqOrigin) {
+    try {
+      const resumeObj = buildMobileResumeState({
+        launcherOrigin: entryDecision.launcherOrigin,
+        allowedLauncherOrigins: state.allowedLauncherOrigins,
+        network: netParam || state.envelope?.publicMetadata?.network || 'ccd:mainnet',
+        step: 'pair',
+        nonce: entryDecision.nonce,
+        expiresAtSec: entryDecision.expiresAtSec,
+      });
+      globalThis.sessionStorage?.setItem(RESUME_SESSION_KEY, JSON.stringify(resumeObj));
+    } catch {
+      // ignore storage errors
+    }
+    if (!window.opener && $('handoff-recovery-panel')) {
+      $('handoff-recovery-panel').hidden = false;
+      if ($('handoff-recovery-title')) $('handoff-recovery-title').textContent = 'Continue pairing from this tab';
+      if ($('handoff-recovery-copy')) {
+        $('handoff-recovery-copy').textContent =
+          'Your browser opened this wallet without a direct popup link (popup blocked or mobile app switch). Unlock or set up your wallet below, then click Return to Launch.';
+      }
+    }
+  } else if (entryDecision.mode === 'rejected') {
+    if (entryDecision.code === 'HANDOFF_EXPIRED') {
+      state.handoffExpired = true;
+      try { globalThis.sessionStorage?.removeItem(RESUME_SESSION_KEY); } catch {}
+      if (isAllowedLauncherOrigin(reqOrigin, state.allowedLauncherOrigins)) {
+        state.launcherOrigin = reqOrigin;
+      }
+      if ($('handoff-recovery-panel')) {
+        $('handoff-recovery-panel').hidden = false;
+        if ($('handoff-recovery-title')) $('handoff-recovery-title').textContent = 'Pairing request expired';
+        if ($('handoff-recovery-copy')) {
+          $('handoff-recovery-copy').textContent =
+            'This Launch pairing request expired. Return to Launch to keep your agent draft and start a fresh authorized wallet handoff.';
+        }
+      }
+    }
     if ($('connected-grant-banner')) {
-      $('connected-grant-banner').style.color = '#f87171';
-      $('connected-grant-banner').textContent = `✗ Rejected untrusted launcher origin: ${reqOrigin}`;
+      $('connected-grant-banner').style.color = '#ffc4cf';
+      $('connected-grant-banner').textContent = `✗ ${entryDecision.error}`;
+    }
+  } else {
+    // Standalone mode: check secret-free mobile tab resume state if present
+    let rawResume = null;
+    let resumed = null;
+    try {
+      rawResume = globalThis.sessionStorage?.getItem(RESUME_SESSION_KEY) || null;
+      if (rawResume) {
+        resumed = parseMobileResumeState(rawResume, state.allowedLauncherOrigins);
+      }
+    } catch {
+      resumed = null;
+    }
+    if (resumed && $('handoff-recovery-panel')) {
+      state.handoffExpired = false;
+      state.launcherOrigin = resumed.launcherOrigin;
+      $('handoff-recovery-panel').hidden = false;
+    } else if (rawResume && !resumed) {
+      // Stale or expired resume metadata: clear fail-closed and guide back for a fresh authorized handoff.
+      try { globalThis.sessionStorage?.removeItem(RESUME_SESSION_KEY); } catch {}
+      let expiredOrigin = '';
+      try {
+        const parsedRaw = JSON.parse(rawResume);
+        if (parsedRaw?.launcherOrigin && isAllowedLauncherOrigin(parsedRaw.launcherOrigin, state.allowedLauncherOrigins)) {
+          expiredOrigin = parsedRaw.launcherOrigin;
+        }
+      } catch {}
+      state.handoffExpired = true;
+      if (expiredOrigin) state.launcherOrigin = expiredOrigin;
+      if ($('handoff-recovery-panel')) {
+        $('handoff-recovery-panel').hidden = false;
+        if ($('handoff-recovery-title')) $('handoff-recovery-title').textContent = 'Previous pairing request expired';
+        if ($('handoff-recovery-copy')) {
+          $('handoff-recovery-copy').textContent =
+            'Your previous tab-switch pairing request expired. Return to Launch to keep your saved agent draft and start a fresh authorized handoff.';
+        }
+      }
+    }
+    if ($('connected-grant-banner')) {
+      $('connected-grant-banner').textContent = state.envelope
+        ? 'Standalone wallet ready: unlock your saved wallet locally or connect through Launch.'
+        : 'Standalone wallet ready: connect through Launch, restore an encrypted backup, or create a dedicated agent wallet.';
     }
   }
-
-  state.envelope = await idbGet(VAULT_KEY);
   state.pendingIpSession = await idbGet(PENDING_IP_KEY);
   state.pendingReturnRecord = await idbGet(PENDING_RETURN_KEY);
   const savedJournal = await idbGet(JOURNAL_KEY);
@@ -784,6 +1368,10 @@ async function boot() {
 }
 
 $('btn-create-vault')?.addEventListener('click', async () => {
+  if ($('setup-new-passphrase-row')?.hidden) {
+    $('setup-new-passphrase-row').hidden = false;
+    $('wallet-passphrase')?.focus?.();
+  }
   const opEpoch = state.sessionEpoch;
   const pass1 = $('wallet-passphrase')?.value || '';
   const pass2 = $('wallet-passphrase-confirm')?.value || '';
@@ -811,11 +1399,19 @@ $('btn-create-vault')?.addEventListener('click', async () => {
       },
     });
     if (opEpoch !== state.sessionEpoch) return;
-    const latestStored = await idbGet(VAULT_KEY);
+    const latestState = await walletRegistry.getState();
+    const latestStored = latestState.activeWallet?.envelope || null;
     if (opEpoch !== state.sessionEpoch) return;
+    state.activeWalletId = latestState.activeWalletId;
+    state.activeWalletRecord = latestState.activeWallet;
+    state.wallets = latestState.wallets;
+    state.backupVerifications = latestState.verifications;
+    state.registryRevision = latestState.registryRevision;
     state.envelope = latestStored;
     invalidatePendingCandidates();
     const candidateId = ++state.nextCandidateId;
+    const isAddSeparate = Boolean(state.addSeparateMode && latestStored);
+    const walletLabel = ($('wallet-label-input')?.value || '').trim();
     // Stage candidate non-destructively: NEVER overwrite an existing saved local vault before backup confirmation!
     state.stagedCandidate = {
       candidateId,
@@ -824,32 +1420,50 @@ $('btn-create-vault')?.addEventListener('click', async () => {
       unlockedPayload: plaintextPayload,
       passphraseInRam: pass1,
       mode: 'create',
-      replacingExisting: Boolean(latestStored),
+      walletLabel,
+      addSeparate: isAddSeparate,
+      replacingExisting: Boolean(latestStored) && !isAddSeparate,
       expectedPriorRevision: vaultRevisionKey(latestStored),
+      expectedRegistryRevision: latestState.registryRevision,
     };
     state.sessionExpiresAtSec = Math.floor(Date.now() / 1000) + 3600;
     clearSensitiveUiState();
     setStatus(
       'backup-status',
-      latestStored
-        ? '✓ New 24-word vault staged locally (existing vault untouched). Complete Step 2 backup confirmation and explicit replacement check to promote it.'
-        : '✓ Encrypted 24-word vault staged locally. Complete Step 2 backup confirmation next.',
+      isAddSeparate
+        ? '✓ New separate 24-word wallet staged locally (existing active wallet untouched). Complete Step 2 backup confirmation to add it.'
+        : latestStored
+          ? '✓ New 24-word vault staged locally (existing vault untouched). Complete Step 2 backup confirmation and explicit replacement check to promote it.'
+          : '✓ Encrypted 24-word vault staged locally. Complete Step 2 backup confirmation next.',
     );
     renderStateUi();
+    syncPhase38Chrome();
   } catch (err) {
     setStatus('setup-status', err instanceof Error ? err.message : String(err), true);
   }
 });
 
-$('btn-unlock-vault')?.addEventListener('click', async () => {
+async function unlockSavedVaultWithPassphrase(pass) {
   const opEpoch = state.sessionEpoch;
   const unlockOpId = ++state.activeUnlockOpId;
-  const pass = $('wallet-passphrase')?.value || '';
-  const latestStored = await idbGet(VAULT_KEY);
-  if (opEpoch !== state.sessionEpoch || unlockOpId !== state.activeUnlockOpId) return;
+  const initialState = await walletRegistry.getState();
+  const latestStored = initialState.activeWallet?.envelope || null;
+  if (opEpoch !== state.sessionEpoch || unlockOpId !== state.activeUnlockOpId) return false;
+  state.activeWalletId = initialState.activeWalletId;
+  state.activeWalletRecord = initialState.activeWallet;
+  state.wallets = initialState.wallets;
+  state.backupVerifications = initialState.verifications;
+  state.registryRevision = initialState.registryRevision;
   state.envelope = latestStored;
-  if (!latestStored) return setStatus('setup-status', 'No local vault found. Create a new wallet or restore a backup.', true);
-  if (!pass) return setStatus('setup-status', 'Enter your vault passphrase to unlock.', true);
+  if (!latestStored) {
+    setStatus('setup-status', 'No local vault found. Create a new wallet or restore a backup.', true);
+    return false;
+  }
+  if (!pass) {
+    setStatus('setup-status', 'Enter your vault passphrase to unlock.', true);
+    return false;
+  }
+  const targetWalletId = initialState.activeWalletId;
   const targetEnvelope = latestStored;
   const targetRev = vaultRevisionKey(targetEnvelope);
   try {
@@ -857,16 +1471,22 @@ $('btn-unlock-vault')?.addEventListener('click', async () => {
     // If a newer unlock, Lock, or sibling-tab commit superseded this operation, exit quietly
     // WITHOUT clobbering the newer session state, grants, or UI!
     if (opEpoch !== state.sessionEpoch || unlockOpId !== state.activeUnlockOpId) {
-      return;
+      return false;
     }
-    // Always re-read IndexedDB directly after decrypting so a sibling-tab vault replacement
-    // (even if BroadcastChannel notification was missed or delayed) can NEVER mix Vault A's
+    // Always re-read authoritative active wallet directly after decrypting so a sibling-tab
+    // vault replacement or switch (even if BroadcastChannel was missed) can NEVER mix Vault A's
     // decrypted payload with Vault B's public metadata!
-    const liveStored = await idbGet(VAULT_KEY);
+    const liveState = await walletRegistry.getState();
+    const liveStored = liveState.activeWallet?.envelope || null;
     if (opEpoch !== state.sessionEpoch || unlockOpId !== state.activeUnlockOpId) {
-      return;
+      return false;
     }
-    if (!liveStored || vaultRevisionKey(liveStored) !== targetRev) {
+    if (!liveStored || liveState.activeWalletId !== targetWalletId || vaultRevisionKey(liveStored) !== targetRev) {
+      state.activeWalletId = liveState.activeWalletId;
+      state.activeWalletRecord = liveState.activeWallet;
+      state.wallets = liveState.wallets;
+      state.backupVerifications = liveState.verifications;
+      state.registryRevision = liveState.registryRevision;
       state.envelope = liveStored;
       state.unlockedPayload = null;
       state.unlockedVaultRevision = '';
@@ -880,11 +1500,17 @@ $('btn-unlock-vault')?.addEventListener('click', async () => {
         true,
       );
       renderStateUi();
-      return;
+      syncPhase38Chrome();
+      return false;
     }
     invalidatePendingCandidates();
     // Always revoke any intervening/prior signing grants before activating a newly unlocked session!
     revokeSessionGrants();
+    state.activeWalletId = liveState.activeWalletId;
+    state.activeWalletRecord = liveState.activeWallet;
+    state.wallets = liveState.wallets;
+    state.backupVerifications = liveState.verifications;
+    state.registryRevision = liveState.registryRevision;
     state.envelope = liveStored;
     state.unlockedPayload = payload;
     state.unlockedVaultRevision = targetRev;
@@ -894,7 +1520,16 @@ $('btn-unlock-vault')?.addEventListener('click', async () => {
     clearSensitiveUiState();
     setStatus('setup-status', '✓ Dedicated wallet unlocked locally (1-hour active signing session).');
     renderStateUi();
-    notifyLauncher('WALLET_UNLOCKED', { publicMetadata: state.envelope.publicMetadata });
+    syncPhase38Chrome();
+    const unlockReadiness = getActiveWalletReadiness();
+    if (unlockReadiness.backupConfirmed && !unlockReadiness.authorityPending) {
+      notifyLauncher('WALLET_UNLOCKED', {
+        publicMetadata: {
+          ...state.envelope.publicMetadata,
+          backupVerified: true,
+        },
+      });
+    }
     // W1: Automatically resume pending Identity Provider callback after unlock!
     if (state.pendingIpSession?.codeUri && state.envelope.publicMetadata?.accountStatus !== 'confirmed') {
       void pollIdentityCodeUriAndSeal(state.pendingIpSession.codeUri, state.pendingIpSession.ipId).catch((e) => {
@@ -921,26 +1556,42 @@ $('btn-unlock-vault')?.addEventListener('click', async () => {
           setStatus('active-status', `Pending Return-of-Funds tx ${pend.txHash.slice(0, 12)}… still awaiting confirmation: ${e instanceof Error ? e.message : String(e)}`, true);
         });
     }
+    return true;
   } catch (err) {
-    if (opEpoch !== state.sessionEpoch || unlockOpId !== state.activeUnlockOpId) return;
+    if (opEpoch !== state.sessionEpoch || unlockOpId !== state.activeUnlockOpId) return false;
     // Ensure failed unlock keeps wallet strictly locked and grants cleared
     state.unlockedPayload = null;
     state.passphraseInRam = '';
     revokeSessionGrants();
     setStatus('setup-status', err instanceof Error ? err.message : String(err), true);
+    return false;
   }
+}
+
+$('btn-unlock-vault')?.addEventListener('click', async () => {
+  const pass = $('wallet-passphrase')?.value || '';
+  await unlockSavedVaultWithPassphrase(pass);
 });
 
 $('btn-restore-backup')?.addEventListener('click', () => {
   const p = $('restore-panel');
-  if (p) p.hidden = !p.hidden;
+  if (p && p.hidden) {
+    setSetupChoiceTab('tab-restore-file');
+  } else if (p) {
+    state.restoreSelectionSeq += 1;
+    p.hidden = true;
+    if ($('setup-new-passphrase-row')) $('setup-new-passphrase-row').hidden = false;
+  }
 });
 
 async function commitRestoredVault(cand, opEpoch) {
   if (opEpoch !== state.sessionEpoch || cand.cancelled) return;
   const replacingExisting = Boolean(cand.replacingExisting);
-  if (!cand.envelope?.publicMetadata?.backupVerified) {
-    // Unverified backup file must complete backup confirmation before promoting over an existing primary vault
+  const hasVerifiedExactFile = Boolean(cand.kind === 'backup_file' && cand.verificationRecord?.fileSha256Hex);
+  const authorityPending =
+    hasVerifiedExactFile && cand.verificationRecord?.verificationStatus === 'verified_local_authority_pending';
+  if (!cand.envelope?.publicMetadata?.backupVerified && !hasVerifiedExactFile) {
+    // Unverified backup without exact-file verification must complete backup confirmation before promoting
     invalidatePendingCandidates();
     state.stagedCandidate = {
       candidateId: ++state.nextCandidateId,
@@ -960,15 +1611,19 @@ async function commitRestoredVault(cand, opEpoch) {
   }
   const isRestoreStillAuthorized = () =>
     opEpoch === state.sessionEpoch &&
+    cand.selectionSeq === state.restoreSelectionSeq &&
     !cand.cancelled &&
     (!cand.requiresExplicitConfirm || state.pendingRestoreCandidate?.candidateId === cand.candidateId);
   const cas = await idbCompareAndPutVault({
     expectedPriorRevision: cand.expectedPriorRevision,
     newEnvelope: cand.envelope,
+    label: cand.walletLabel || '',
+    verificationRecord: cand.verificationRecord || null,
     checkStillValid: isRestoreStillAuthorized,
   });
   if (!cas.committed) {
     if (cas.reason === 'CONFLICT') {
+      await reloadAuthoritativeWalletState().catch(() => {});
       state.envelope = cas.currentStored;
       cand.replacingExisting = Boolean(cas.currentStored);
       cand.expectedPriorRevision = vaultRevisionKey(cas.currentStored);
@@ -984,10 +1639,11 @@ async function commitRestoredVault(cand, opEpoch) {
         true,
       );
       renderStateUi();
+      syncPhase38Chrome();
       return;
     }
     if (opEpoch === state.sessionEpoch) {
-      state.envelope = await idbGet(VAULT_KEY).catch(() => state.envelope);
+      await reloadAuthoritativeWalletState().catch(() => {});
       setStatus(
         'setup-status',
         cas.reason === 'ABORTED'
@@ -996,9 +1652,11 @@ async function commitRestoredVault(cand, opEpoch) {
         cas.reason === 'ABORTED',
       );
       renderStateUi();
+      syncPhase38Chrome();
     }
     return;
   }
+  await reloadAuthoritativeWalletState().catch(() => {});
   const committedEnv = cas.currentStored;
   state.envelope = committedEnv;
   // If Lock or Cancel won while awaiting persistence, retain the durable committed vault and stay LOCKED!
@@ -1010,6 +1668,7 @@ async function commitRestoredVault(cand, opEpoch) {
     state.pendingRestoreCandidate = null;
     revokeSessionGrants();
     renderStateUi();
+    syncPhase38Chrome();
     return;
   }
   state.unlockedPayload = cand.unlockedPayload;
@@ -1017,6 +1676,8 @@ async function commitRestoredVault(cand, opEpoch) {
   state.passphraseInRam = cand.passphraseInRam;
   state.stagedCandidate = null;
   state.pendingRestoreCandidate = null;
+  state.addSeparateMode = false;
+  if ($('add-separate-mode-banner')) $('add-separate-mode-banner').hidden = true;
   state.sessionExpiresAtSec = Math.floor(Date.now() / 1000) + 3600;
   revokeSessionGrants();
   if (replacingExisting) {
@@ -1025,47 +1686,253 @@ async function commitRestoredVault(cand, opEpoch) {
   clearSensitiveUiState();
   setStatus(
     'setup-status',
-    cand.kind === 'backup_file'
-      ? '✓ Restored encrypted wallet backup locally! You can now prove control of the same dedicated account.'
-      : '✓ Restored 24-word recovery seed locally! Confirm your on-chain account in Step 3.',
+    authorityPending
+      ? '⚠ Encrypted wallet backup restored and saved locally, but live chain authority check is pending. Payer stays inactive until chain authority is confirmed.'
+      : cand.kind === 'backup_file'
+        ? '✓ Restored encrypted wallet backup locally! You can now prove control of the same dedicated account.'
+        : '✓ Restored 24-word recovery seed locally! Confirm your on-chain account in Step 3.',
   );
   renderStateUi();
-  notifyLauncher('WALLET_UNLOCKED', { publicMetadata: state.envelope.publicMetadata });
+  syncPhase38Chrome();
+  const commitReadiness = getActiveWalletReadiness();
+  if (commitReadiness.backupConfirmed && !commitReadiness.authorityPending) {
+    notifyLauncher('WALLET_UNLOCKED', {
+      publicMetadata: {
+        ...state.envelope.publicMetadata,
+        backupVerified: true,
+      },
+    });
+  }
 }
+
+async function addCandidateAsSeparateWallet(cand, opEpoch) {
+  const stillAdding = () => opEpoch === state.sessionEpoch &&
+    cand?.selectionSeq === state.restoreSelectionSeq && !cand.cancelled;
+  if (!stillAdding()) return;
+  const res = await walletRegistry.addNamedWallet({
+    label: cand.walletLabel || '',
+    envelope: cand.envelope,
+    makeActive: false,
+    verificationRecord: cand.verificationRecord || null,
+    expectedRegistryRevision: cand.expectedRegistryRevision ?? null,
+    checkStillValid: stillAdding,
+  });
+  if (!stillAdding()) return;
+  if (!res.added && res.duplicateOf && cand.verificationRecord) {
+    await walletRegistry.saveBackupVerification(cand.verificationRecord, {
+      walletId: res.duplicateOf,
+      expectedRegistryRevision: res.registryRevision ?? null,
+      checkStillValid: stillAdding,
+    });
+    if (!stillAdding()) return;
+  }
+  await reloadAuthoritativeWalletState();
+  if (!stillAdding()) return;
+  state.pendingRestoreCandidate = null;
+  state.stagedCandidate = null;
+  state.addSeparateMode = false;
+  if ($('add-separate-mode-banner')) $('add-separate-mode-banner').hidden = true;
+  clearSensitiveUiState();
+  if (!res.added) {
+    setStatus(
+      'setup-status',
+      cand.verificationRecord?.verificationStatus === 'verified_full'
+        ? `✓ Verified existing saved wallet "${res.wallet.label}" (retained wallet ID; no duplicate created).`
+        : cand.verificationRecord
+          ? `Backup matches "${res.wallet.label}" locally. Account authority is pending. No duplicate created.`
+          : `This wallet is already saved as "${res.wallet.label}". Existing saved wallets were kept unchanged.`,
+    );
+    renderStateUi();
+    syncPhase38Chrome();
+    return;
+  }
+  notifySiblingTabsVaultCommitted(res.revisionKey, {
+    type: 'WALLET_REGISTRY_UPDATED',
+    walletId: res.wallet.walletId,
+    registryRevision: res.registryRevision,
+  });
+  setStatus(
+    'multi-wallet-status',
+    `✓ Added "${res.wallet.label}" as a separate named wallet. Your active wallet remains unchanged.`,
+  );
+  setStatus(
+    'setup-status',
+    `✓ Added "${res.wallet.label}" as a separate named wallet (existing active wallet kept unchanged).`,
+  );
+  renderStateUi();
+  syncPhase38Chrome();
+}
+
+async function readBackupFileBytes(file) {
+  // Browser File objects provide arrayBuffer(). Preserve text-only callers as well.
+  return typeof file.arrayBuffer === 'function'
+    ? new Uint8Array(await file.arrayBuffer())
+    : new TextEncoder().encode(await file.text());
+}
+
+function decodeBackupFile(bytes) {
+  return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+}
+
+function setRestoreInlineError(method, message) {
+  const errEl = method === 'words' ? $('restore-words-error') : $('restore-file-error');
+  if (errEl) {
+    errEl.className = 'wallet-status is-err';
+    errEl.textContent = message;
+  }
+  setStatus('setup-status', message, true);
+}
+
+$('restore-backup-file')?.addEventListener('change', async () => {
+  const seq = ++state.restoreSelectionSeq;
+  const ctxBox = $('restore-file-context');
+  const errEl = $('restore-file-error');
+  if (errEl) errEl.textContent = '';
+  const fileObj = $('restore-backup-file')?.files?.[0] || null;
+  if (!fileObj) {
+    if (ctxBox) ctxBox.hidden = true;
+    return;
+  }
+  try {
+    const rawFileText = await fileObj.text();
+    if (seq !== state.restoreSelectionSeq) return;
+    const parsed = JSON.parse(rawFileText.trim());
+    const meta = parsed?.publicMetadata;
+    if (!meta || parsed?.schema !== 'agent-os-isolated-web-wallet/v1') {
+      if (ctxBox) ctxBox.hidden = true;
+      setRestoreInlineError('file', 'Selected file is not a valid Agent OS encrypted .aos-vault.json backup.');
+      return;
+    }
+    if ($('restore-file-context-label')) {
+      $('restore-file-context-label').textContent = meta.walletLabel || 'Encrypted Agent Wallet';
+    }
+    if ($('restore-file-context-network')) {
+      $('restore-file-context-network').textContent =
+        meta.network === 'ccd:testnet' ? 'Concordium Testnet' : 'Concordium Mainnet';
+    }
+    if ($('restore-file-context-addr')) {
+      $('restore-file-context-addr').textContent = describeVaultEnvelope(parsed);
+    }
+    if (ctxBox) ctxBox.hidden = false;
+    if (state.activeRestoreMethod === 'file') {
+      $('restore-file-passphrase')?.focus?.();
+    }
+  } catch {
+    if (seq !== state.restoreSelectionSeq) return;
+    if (ctxBox) ctxBox.hidden = true;
+    setRestoreInlineError('file', 'Could not read selected backup file as valid JSON.');
+  }
+});
 
 $('btn-confirm-restore')?.addEventListener('click', async () => {
   const opEpoch = state.sessionEpoch;
+  const selSeq = ++state.restoreSelectionSeq;
+  const submittedAsAdd = state.addSeparateMode;
+  const stillRestoring = () => opEpoch === state.sessionEpoch && selSeq === state.restoreSelectionSeq;
+  if ($('restore-file-error')) $('restore-file-error').textContent = '';
+  if ($('restore-words-error')) $('restore-words-error').textContent = '';
+
   const fileEl = $('restore-backup-file');
   const fileObj = fileEl?.files?.[0] || null;
-  let raw = ($('restore-input')?.value || '').trim();
-  if (fileObj) {
-    raw = (await fileObj.text()).trim();
-    if (opEpoch !== state.sessionEpoch) return;
-  }
-  const pass = $('wallet-passphrase')?.value || '';
+  const wordsRaw = ($('restore-input')?.value || '').trim();
+  const method =
+    state.activeRestoreMethod === 'words'
+      ? 'words'
+      : state.activeRestoreMethod === 'file'
+        ? 'file'
+        : fileObj
+          ? 'file'
+          : 'words';
+
+  const passInputEl = method === 'file' ? $('restore-file-passphrase') : $('wallet-passphrase');
+  const pass =
+    method === 'file'
+      ? ($('restore-file-passphrase')?.value || (state.activeRestoreMethod === 'auto' ? ($('wallet-passphrase')?.value || '') : ''))
+      : ($('wallet-passphrase')?.value || '');
   const network = $('wallet-network')?.value || 'ccd:mainnet';
   const ownerAddr = ($('wallet-owner-address')?.value || '').trim();
-  if (!raw || pass.length < 12) return setStatus('setup-status', 'Select your .aos-vault.json backup file (or enter 24 words) and a 12+ char passphrase.', true);
+
+  if (method === 'file') {
+    if (!fileObj) {
+      setRestoreInlineError('file', 'Select your .aos-vault.json backup file first.');
+      fileEl?.focus?.();
+      return;
+    }
+    if (!pass) {
+      setRestoreInlineError('file', 'Enter the existing passphrase for this backup file.');
+      passInputEl?.focus?.();
+      return;
+    }
+  } else {
+    if (!wordsRaw) {
+      setRestoreInlineError('words', 'Enter your 24 recovery words before restoring.');
+      $('restore-input')?.focus?.();
+      return;
+    }
+    if (pass.length < 12) {
+      setRestoreInlineError('words', 'Enter a new vault passphrase of at least 12 characters.');
+      $('wallet-passphrase')?.focus?.();
+      return;
+    }
+    const confirmVal = $('wallet-passphrase-confirm')?.value || '';
+    if (confirmVal && confirmVal !== pass) {
+      setRestoreInlineError('words', 'New passphrase and confirmation do not match.');
+      $('wallet-passphrase-confirm')?.focus?.();
+      return;
+    }
+  }
+
   try {
     let env;
     let payload;
     let kind;
-    if (raw.startsWith('{')) {
-      env = JSON.parse(raw);
-      payload = await unsealIsolatedVaultEnvelope(env, pass);
-      // Successful decryption of an exported .aos-vault.json file proves the user holds a valid
-      // decryptable backup file + passphrase, so promote backupVerified = true on restore.
-      if (!env?.publicMetadata?.backupVerified) {
-        env = await sealIsolatedVaultEnvelope({
-          plaintextPayload: payload,
-          passphrase: pass,
-          publicMetadata: { ...(env.publicMetadata || {}), backupVerified: true },
-        });
+    let verificationRecord = null;
+    const walletLabel = ($('wallet-label-input')?.value || '').trim();
+    if (method === 'file') {
+      // Preserve exact original file bytes (including trailing newline) for SHA-256! Parse JSON separately.
+      const rawBackupBytes = await readBackupFileBytes(fileObj);
+      if (!stillRestoring()) return;
+      const trimmedJson = decodeBackupFile(rawBackupBytes).trim();
+      if (!trimmedJson.startsWith('{')) {
+        throw new Error('INVALID_BACKUP_JSON: Selected file is not a valid encrypted .aos-vault.json backup.');
       }
+      env = JSON.parse(trimmedJson);
+      payload = await unsealIsolatedVaultEnvelope(env, pass);
+      if (!stillRestoring()) return;
+      // Verify exact restored file SHA-256 + check current network & account authority when finalized
+      let onChainAccountInfo = null;
+      let authorityCheckError = '';
+      if (env?.publicMetadata?.accountStatus === 'confirmed' && env?.publicMetadata?.dedicatedAccountAddress) {
+        const authRes = await fetchOnChainAccountAuthority(
+          env.publicMetadata.network || network,
+          env.publicMetadata.dedicatedAccountAddress,
+        );
+        if (!stillRestoring()) return;
+        if (authRes.status === 'not_found') {
+          throw new Error(authRes.error);
+        }
+        if (authRes.status === 'ok') {
+          onChainAccountInfo = authRes.onChainAccountInfo;
+        } else {
+          authorityCheckError = authRes.error;
+        }
+      }
+      const verRes = await verifyBackupFileFullMatch({
+        rawBackupBytes,
+        passphrase: pass,
+        activeEnvelope: env,
+        expectedNetwork: env?.publicMetadata?.network || null,
+        onChainAccountInfo,
+        authorityCheckError,
+      });
+      if (!stillRestoring()) return;
+      verificationRecord = verRes.verificationRecord;
+      // Never mutate older backupVerified:false envelopes into true when authority is pending or verified externally:
+      // wallet-specific verificationRecord in backup_verifications is authoritative for verified_full vs pending!
       kind = 'backup_file';
     } else {
-      const derived = deriveHdSigningMaterial(sdk, { mnemonic: raw, network });
-      payload = { mnemonic: raw, signingKeyHex: derived.signingKeyHex, network, identityObjects: {} };
+      const derived = deriveHdSigningMaterial(sdk, { mnemonic: wordsRaw, network });
+      payload = { mnemonic: wordsRaw, signingKeyHex: derived.signingKeyHex, network, identityObjects: {} };
       env = await sealIsolatedVaultEnvelope({
         plaintextPayload: payload,
         passphrase: pass,
@@ -1080,23 +1947,92 @@ $('btn-confirm-restore')?.addEventListener('click', async () => {
       });
       kind = 'mnemonic';
     }
-    if (opEpoch !== state.sessionEpoch) return;
-    const latestStored = await idbGet(VAULT_KEY);
-    if (opEpoch !== state.sessionEpoch) return;
+    if (!stillRestoring()) return;
+    const latestState = await walletRegistry.getState();
+    const latestStored = latestState.activeWallet?.envelope || null;
+    if (!stillRestoring()) return;
+    state.activeWalletId = latestState.activeWalletId;
+    state.activeWalletRecord = latestState.activeWallet;
+    state.wallets = latestState.wallets;
+    state.backupVerifications = latestState.verifications;
+    state.registryRevision = latestState.registryRevision;
     state.envelope = latestStored;
     invalidatePendingCandidates();
+    const isAddSeparate = Boolean(submittedAsAdd && latestStored);
+
+    // On ordinary encrypted-file restore of a wallet that already matches a saved wallet across
+    // network, owner, payer, public key, and recovery mode, record exact-file verification and
+    // retain the existing saved wallet ID without showing a destructive replacement prompt!
+    const matchedSavedWallet =
+      kind === 'backup_file' && !isAddSeparate
+        ? latestState.wallets.find((w) => areWalletsFullMatch(w.envelope, env)) || null
+        : null;
+    if (matchedSavedWallet && verificationRecord) {
+      await walletRegistry.saveBackupVerification(verificationRecord, {
+        walletId: matchedSavedWallet.walletId,
+        expectedRegistryRevision: latestState.registryRevision,
+        checkStillValid: stillRestoring,
+      });
+      if (!stillRestoring()) return;
+      await reloadAuthoritativeWalletState();
+      if (!stillRestoring()) return;
+      notifySiblingTabsVaultCommitted(vaultRevisionKey(state.envelope), {
+        type: 'WALLET_REGISTRY_UPDATED',
+        walletId: matchedSavedWallet.walletId,
+        registryRevision: state.registryRevision,
+      });
+      clearSensitiveUiState();
+      if (matchedSavedWallet.walletId === state.activeWalletId) {
+        state.unlockedPayload = payload;
+        state.unlockedVaultRevision = vaultRevisionKey(state.envelope);
+        state.passphraseInRam = pass;
+        state.sessionExpiresAtSec = Math.floor(Date.now() / 1000) + 3600;
+        revokeSessionGrants();
+      }
+      const matchReadiness = getActiveWalletReadiness();
+      setStatus(
+        'setup-status',
+        verificationRecord.verificationStatus === 'verified_full'
+          ? `✓ Verified matching saved wallet "${matchedSavedWallet.label}" (exact file SHA-256 ${verificationRecord.fileSha256Hex.slice(0, 12)}… + live chain authority confirmed). Retained existing wallet ID without replacement.`
+          : `⚠ Matched saved wallet "${matchedSavedWallet.label}" locally (exact file SHA-256 ${verificationRecord.fileSha256Hex.slice(0, 12)}…), but live chain authority check is pending. Retained existing wallet ID without replacement.`,
+      );
+      renderStateUi();
+      syncPhase38Chrome();
+      if (
+        matchedSavedWallet.walletId === state.activeWalletId &&
+        matchReadiness.backupConfirmed &&
+        !matchReadiness.authorityPending
+      ) {
+        notifyLauncher('WALLET_UNLOCKED', {
+          publicMetadata: {
+            ...state.envelope.publicMetadata,
+            backupVerified: true,
+          },
+        });
+      }
+      return;
+    }
+
     const candidate = {
       candidateId: ++state.nextCandidateId,
+      selectionSeq: selSeq,
       cancelled: false,
       envelope: env,
       unlockedPayload: payload,
       passphraseInRam: pass,
       kind,
-      replacingExisting: Boolean(latestStored),
-      requiresExplicitConfirm: Boolean(latestStored),
+      walletLabel,
+      verificationRecord,
+      replacingExisting: Boolean(latestStored) && !isAddSeparate,
+      requiresExplicitConfirm: Boolean(latestStored) && !isAddSeparate,
       expectedPriorRevision: vaultRevisionKey(latestStored),
+      expectedRegistryRevision: latestState.registryRevision,
     };
-    // If a primary vault already exists in IndexedDB, require explicit confirmation naming current vs proposed account!
+    if (isAddSeparate) {
+      await addCandidateAsSeparateWallet(candidate, opEpoch);
+      return;
+    }
+    // If a different primary vault already exists in IndexedDB, require explicit confirmation naming current vs proposed account!
     if (latestStored) {
       state.pendingRestoreCandidate = candidate;
       clearSensitiveUiState();
@@ -1104,10 +2040,30 @@ $('btn-confirm-restore')?.addEventListener('click', async () => {
       if (box) box.hidden = false;
       if ($('restore-current-vault')) $('restore-current-vault').textContent = describeVaultEnvelope(latestStored);
       if ($('restore-proposed-vault')) $('restore-proposed-vault').textContent = describeVaultEnvelope(env);
-      setStatus('setup-status', 'Existing local vault preserved. Confirm replacement below to switch to the restored backup, or cancel to keep your existing vault.');
+      setStatus('setup-status', 'Existing local vault preserved. Add as a separate named wallet, confirm replacement, or cancel to keep your existing vault.');
       return;
     }
     await commitRestoredVault(candidate, opEpoch);
+  } catch (err) {
+    if (!stillRestoring()) return;
+    const msg = err instanceof Error ? err.message : String(err);
+    setRestoreInlineError(method, msg);
+    // Retain selected file on wrong passphrase and return focus directly to the passphrase input!
+    if (method === 'file') {
+      passInputEl?.focus?.();
+      passInputEl?.select?.();
+    } else {
+      $('restore-input')?.focus?.();
+    }
+  }
+});
+
+$('btn-restore-add-separate')?.addEventListener('click', async () => {
+  const opEpoch = state.sessionEpoch;
+  const cand = state.pendingRestoreCandidate;
+  if (!cand || cand.cancelled) return;
+  try {
+    await addCandidateAsSeparateWallet(cand, opEpoch);
   } catch (err) {
     if (opEpoch !== state.sessionEpoch) return;
     setStatus('setup-status', err instanceof Error ? err.message : String(err), true);
@@ -1193,9 +2149,9 @@ $('btn-confirm-post-import-backup')?.addEventListener('click', async () => {
     if (!selectedFile) {
       return setStatus('backup-status', 'Select your downloaded .aos-vault.json file first so we can verify the exported file itself decrypts cleanly.', true);
     }
-    const exportedText = await selectedFile.text();
+    const rawBackupBytes = await readBackupFileBytes(selectedFile);
     if (!isStillAuthorized()) return;
-    const exportedEnv = JSON.parse(exportedText);
+    const exportedEnv = JSON.parse(decodeBackupFile(rawBackupBytes));
     const decryptedExport = await unsealIsolatedVaultEnvelope(exportedEnv, activePass);
     if (!isStillAuthorized()) return;
     if (
@@ -1209,20 +2165,86 @@ $('btn-confirm-post-import-backup')?.addEventListener('click', async () => {
         true,
       );
     }
-    const updated = await sealIsolatedVaultEnvelope({
-      plaintextPayload: activePayload,
+    // Check live network & account authority so the saved verification record reflects real chain state
+    let onChainAccountInfo = null;
+    let authorityCheckError = '';
+    if (activeEnv?.publicMetadata?.accountStatus === 'confirmed' && activeEnv?.publicMetadata?.dedicatedAccountAddress) {
+      const authRes = await fetchOnChainAccountAuthority(
+        activeEnv.publicMetadata.network,
+        activeEnv.publicMetadata.dedicatedAccountAddress,
+      );
+      if (!isStillAuthorized()) return;
+      if (authRes.status === 'not_found') {
+        throw new Error(authRes.error);
+      }
+      if (authRes.status === 'ok') {
+        onChainAccountInfo = authRes.onChainAccountInfo;
+      } else {
+        authorityCheckError = authRes.error;
+      }
+    }
+    const exactFileVer = await verifyBackupFileFullMatch({
+      rawBackupBytes,
       passphrase: activePass,
-      publicMetadata: { ...activeEnv.publicMetadata, backupVerified: true },
+      activeEnvelope: activeEnv,
+      expectedNetwork: activeEnv.publicMetadata.network,
+      onChainAccountInfo,
+      authorityCheckError,
     });
     if (!isStillAuthorized()) return;
+    const authorityConfirmed = exactFileVer.verificationStatus === 'verified_full';
+    // Only mark envelope backupVerified = true when live authority is confirmed (never while HTTP 503/pending!)
+    const updated = authorityConfirmed
+      ? await sealIsolatedVaultEnvelope({
+          plaintextPayload: activePayload,
+          passphrase: activePass,
+          publicMetadata: { ...activeEnv.publicMetadata, backupVerified: true },
+        })
+      : activeEnv;
+    if (!isStillAuthorized()) return;
+
+    // Adding a separate named wallet keeps the existing active wallet & grants untouched!
+    if (staged?.addSeparate) {
+      const addRes = await walletRegistry.addNamedWallet({
+        label: staged.walletLabel || '',
+        envelope: updated,
+        makeActive: false,
+        verificationRecord: exactFileVer.verificationRecord,
+        expectedRegistryRevision: staged.expectedRegistryRevision ?? null,
+        checkStillValid: isStillAuthorized,
+      });
+      await reloadAuthoritativeWalletState();
+      state.stagedCandidate = null;
+      state.addSeparateMode = false;
+      if ($('add-separate-mode-banner')) $('add-separate-mode-banner').hidden = true;
+      clearSensitiveUiState();
+      if (!addRes.added) {
+        setStatus('multi-wallet-status', `Wallet already exists as "${addRes.wallet.label}". Existing wallets kept unchanged.`);
+      } else {
+        notifySiblingTabsVaultCommitted(addRes.revisionKey, {
+          type: 'WALLET_REGISTRY_UPDATED',
+          walletId: addRes.wallet.walletId,
+          registryRevision: addRes.registryRevision,
+        });
+        setStatus('multi-wallet-status', `✓ Added "${addRes.wallet.label}" as a separate named wallet. Active wallet remains unchanged.`);
+      }
+      setStatus('backup-status', '✓ Exported backup verified and saved as a separate named wallet.');
+      renderStateUi();
+      syncPhase38Chrome();
+      return;
+    }
+
     // Atomic single-transaction compare-and-swap checking prior revision + live candidate consent!
     const cas = await idbCompareAndPutVault({
       expectedPriorRevision,
       newEnvelope: updated,
+      label: staged?.walletLabel || '',
+      verificationRecord: exactFileVer.verificationRecord,
       checkStillValid: isStillAuthorized,
     });
     if (!cas.committed) {
       if (cas.reason === 'CONFLICT') {
+        await reloadAuthoritativeWalletState().catch(() => {});
         state.envelope = cas.currentStored;
         if (staged && !staged.cancelled && state.stagedCandidate?.candidateId === stagedId) {
           staged.replacingExisting = Boolean(cas.currentStored);
@@ -1234,11 +2256,12 @@ $('btn-confirm-post-import-backup')?.addEventListener('click', async () => {
             true,
           );
           renderStateUi();
+          syncPhase38Chrome();
         }
         return;
       }
       if (opEpoch === state.sessionEpoch) {
-        state.envelope = await idbGet(VAULT_KEY).catch(() => state.envelope);
+        await reloadAuthoritativeWalletState().catch(() => {});
         if (cas.reason === 'ABORTED') {
           setStatus(
             'backup-status',
@@ -1247,9 +2270,11 @@ $('btn-confirm-post-import-backup')?.addEventListener('click', async () => {
           );
         }
         renderStateUi();
+        syncPhase38Chrome();
       }
       return;
     }
+    await reloadAuthoritativeWalletState().catch(() => {});
     const committedEnv = cas.currentStored;
     const prevAddr = state.envelope?.publicMetadata?.dedicatedAccountAddress;
     state.envelope = committedEnv;
@@ -1261,6 +2286,7 @@ $('btn-confirm-post-import-backup')?.addEventListener('click', async () => {
       state.stagedCandidate = null;
       revokeSessionGrants();
       renderStateUi();
+      syncPhase38Chrome();
       return;
     }
     const switchedAccount = Boolean(
@@ -1276,9 +2302,17 @@ $('btn-confirm-post-import-backup')?.addEventListener('click', async () => {
       notifyLauncher('WALLET_OFFLINE', { reason: 'Vault switched to new account — re-pair grant required' });
     }
     clearSensitiveUiState();
-    setStatus('backup-status', '✓ Exported post-import backup file independently decrypted & matched your dedicated account!');
+    setStatus(
+      'backup-status',
+      authorityConfirmed
+        ? '✓ Exported post-import backup file independently decrypted & matched your dedicated account!'
+        : '⚠ Exported backup verified locally and saved, but live chain authority check is pending. Payer stays inactive until authority is confirmed.',
+    );
     renderStateUi();
-    notifyLauncher('WALLET_UNLOCKED', { publicMetadata: state.envelope.publicMetadata });
+    syncPhase38Chrome();
+    if (authorityConfirmed) {
+      notifyLauncher('WALLET_UNLOCKED', { publicMetadata: state.envelope.publicMetadata });
+    }
   } catch (err) {
     if (!isStillAuthorized()) return;
     setStatus('backup-status', `Exported backup verification failed: ${err instanceof Error ? err.message : String(err)}`, true);
@@ -1324,13 +2358,41 @@ $('btn-verify-backup')?.addEventListener('click', async () => {
       publicMetadata: { ...activeEnv.publicMetadata, backupVerified: true },
     });
     if (!isStillAuthorized()) return;
+    if (staged?.addSeparate) {
+      const addRes = await walletRegistry.addNamedWallet({
+        label: staged.walletLabel || '',
+        envelope: updated,
+        makeActive: false,
+        expectedRegistryRevision: staged.expectedRegistryRevision ?? null,
+        checkStillValid: isStillAuthorized,
+      });
+      await reloadAuthoritativeWalletState();
+      state.stagedCandidate = null;
+      state.addSeparateMode = false;
+      if ($('add-separate-mode-banner')) $('add-separate-mode-banner').hidden = true;
+      clearSensitiveUiState();
+      if (addRes.added) {
+        notifySiblingTabsVaultCommitted(addRes.revisionKey, {
+          type: 'WALLET_REGISTRY_UPDATED',
+          walletId: addRes.wallet.walletId,
+          registryRevision: addRes.registryRevision,
+        });
+        setStatus('multi-wallet-status', `✓ Added "${addRes.wallet.label}" as a separate named wallet. Active wallet remains unchanged.`);
+      }
+      setStatus('backup-status', '✓ Recovery backup confirmed and saved as a separate named wallet.');
+      renderStateUi();
+      syncPhase38Chrome();
+      return;
+    }
     const cas = await idbCompareAndPutVault({
       expectedPriorRevision,
       newEnvelope: updated,
+      label: staged?.walletLabel || '',
       checkStillValid: isStillAuthorized,
     });
     if (!cas.committed) {
       if (cas.reason === 'CONFLICT') {
+        await reloadAuthoritativeWalletState().catch(() => {});
         state.envelope = cas.currentStored;
         if (staged && !staged.cancelled && state.stagedCandidate?.candidateId === stagedId) {
           staged.replacingExisting = Boolean(cas.currentStored);
@@ -1342,11 +2404,12 @@ $('btn-verify-backup')?.addEventListener('click', async () => {
             true,
           );
           renderStateUi();
+          syncPhase38Chrome();
         }
         return;
       }
       if (opEpoch === state.sessionEpoch) {
-        state.envelope = await idbGet(VAULT_KEY).catch(() => state.envelope);
+        await reloadAuthoritativeWalletState().catch(() => {});
         if (cas.reason === 'ABORTED') {
           setStatus(
             'backup-status',
@@ -1355,9 +2418,11 @@ $('btn-verify-backup')?.addEventListener('click', async () => {
           );
         }
         renderStateUi();
+        syncPhase38Chrome();
       }
       return;
     }
+    await reloadAuthoritativeWalletState().catch(() => {});
     const committedEnv = cas.currentStored;
     state.envelope = committedEnv;
     // Recheck lock/cancel state AFTER awaiting persistence: if Lock won after commit, keep durable copy and remain LOCKED!
@@ -1368,6 +2433,7 @@ $('btn-verify-backup')?.addEventListener('click', async () => {
       state.stagedCandidate = null;
       revokeSessionGrants();
       renderStateUi();
+      syncPhase38Chrome();
       return;
     }
     state.unlockedPayload = activePayload;
@@ -1382,6 +2448,7 @@ $('btn-verify-backup')?.addEventListener('click', async () => {
     clearSensitiveUiState();
     setStatus('backup-status', '✓ Recovery backup confirmed! Proceed to Step 3 to create or verify your finalized dedicated Concordium account.');
     renderStateUi();
+    syncPhase38Chrome();
   } catch (err) {
     if (!isStillAuthorized()) return;
     setStatus('backup-status', err instanceof Error ? err.message : String(err), true);
@@ -1664,6 +2731,7 @@ wireConcordiumExportPicker('quick-import-export-file', 'quick-import-addr', 'qui
 wireConcordiumExportPicker('import-concordium-export-file', 'import-dedicated-addr', 'import-dedicated-key', 'account-status');
 
 $('btn-open-quick-import')?.addEventListener('click', () => {
+  setSetupChoiceTab('tab-restore-account');
   const p = $('quick-import-panel');
   if (p) {
     p.hidden = false;
@@ -1737,10 +2805,18 @@ $('btn-quick-import-seal')?.addEventListener('click', async () => {
       publicMetadata: patched.publicMetadata,
     });
     if (opEpoch !== state.sessionEpoch) return;
-    const latestStored = await idbGet(VAULT_KEY);
+    const latestState = await walletRegistry.getState();
+    const latestStored = latestState.activeWallet?.envelope || null;
     if (opEpoch !== state.sessionEpoch) return;
+    state.activeWalletId = latestState.activeWalletId;
+    state.activeWalletRecord = latestState.activeWallet;
+    state.wallets = latestState.wallets;
+    state.backupVerifications = latestState.verifications;
+    state.registryRevision = latestState.registryRevision;
     state.envelope = latestStored;
     invalidatePendingCandidates();
+    const isAddSeparate = Boolean(state.addSeparateMode && latestStored);
+    const walletLabel = ($('wallet-label-input')?.value || '').trim();
     // Stage candidate non-destructively! NEVER overwrite primary IndexedDB vault before backup verification & explicit confirmation!
     state.stagedCandidate = {
       candidateId: ++state.nextCandidateId,
@@ -1749,18 +2825,24 @@ $('btn-quick-import-seal')?.addEventListener('click', async () => {
       unlockedPayload: patched.plaintextPayload,
       passphraseInRam: pass1,
       mode: 'quick_import',
-      replacingExisting: Boolean(latestStored),
+      walletLabel,
+      addSeparate: isAddSeparate,
+      replacingExisting: Boolean(latestStored) && !isAddSeparate,
       expectedPriorRevision: vaultRevisionKey(latestStored),
+      expectedRegistryRevision: latestState.registryRevision,
     };
     state.sessionExpiresAtSec = Math.floor(Date.now() / 1000) + 3600;
     clearSensitiveUiState();
     setStatus(
       'backup-status',
-      latestStored
-        ? `✓ Verified finalized ${net} 1/1 key for ${addr.slice(0, 12)}… (existing saved vault untouched). Download & verify the new backup and confirm replacement below.`
-        : `✓ Verified finalized ${net} 1/1 key for ${addr.slice(0, 12)}…! Complete the 3-step encrypted backup verification below.`,
+      isAddSeparate
+        ? `✓ Verified finalized ${net} 1/1 key for ${addr.slice(0, 12)}… (adding as separate wallet — active wallet untouched). Download & verify its backup below.`
+        : latestStored
+          ? `✓ Verified finalized ${net} 1/1 key for ${addr.slice(0, 12)}… (existing saved vault untouched). Download & verify the new backup and confirm replacement below.`
+          : `✓ Verified finalized ${net} 1/1 key for ${addr.slice(0, 12)}…! Complete the 3-step encrypted backup verification below.`,
     );
     renderStateUi();
+    syncPhase38Chrome();
   } catch (err) {
     setStatus('setup-status', err instanceof Error ? err.message : String(err), true);
   }
@@ -1854,10 +2936,16 @@ $('btn-bind-imported-account')?.addEventListener('click', async () => {
       publicMetadata: patched.publicMetadata,
     });
     if (opEpoch !== state.sessionEpoch) return;
-    const latestStored = await idbGet(VAULT_KEY);
+    const latestState = await walletRegistry.getState();
+    const latestStored = latestState.activeWallet?.envelope || null;
     if (opEpoch !== state.sessionEpoch) return;
     const priorRev = vaultRevisionKey(latestStored);
     const currentConfirmed = Boolean(latestStored?.publicMetadata?.dedicatedAccountAddress);
+    state.activeWalletId = latestState.activeWalletId;
+    state.activeWalletRecord = latestState.activeWallet;
+    state.wallets = latestState.wallets;
+    state.backupVerifications = latestState.verifications;
+    state.registryRevision = latestState.registryRevision;
     state.envelope = latestStored;
     invalidatePendingCandidates();
     state.stagedCandidate = {
@@ -1867,8 +2955,11 @@ $('btn-bind-imported-account')?.addEventListener('click', async () => {
       unlockedPayload: patched.plaintextPayload,
       passphraseInRam: state.passphraseInRam,
       mode: 'bind_imported',
+      walletLabel: state.activeWalletRecord?.label || '',
+      addSeparate: false,
       replacingExisting: currentConfirmed,
       expectedPriorRevision: priorRev,
+      expectedRegistryRevision: latestState.registryRevision,
     };
     clearSensitiveUiState();
     setStatus(
@@ -2118,10 +3209,21 @@ window.addEventListener('message', async (event) => {
       });
     }
     const assertLiveVaultRevisionMatches = async () => {
-      const liveEnv = await idbGet(VAULT_KEY);
+      const liveState = await walletRegistry.getState();
+      const liveEnv = liveState.activeWallet?.envelope || null;
       const liveRev = vaultRevisionKey(liveEnv);
       const envRev = vaultRevisionKey(state.envelope);
-      if (!state.unlockedVaultRevision || liveRev !== envRev || liveRev !== state.unlockedVaultRevision) {
+      if (
+        !state.unlockedVaultRevision ||
+        liveState.activeWalletId !== state.activeWalletId ||
+        liveRev !== envRev ||
+        liveRev !== state.unlockedVaultRevision
+      ) {
+        state.activeWalletId = liveState.activeWalletId;
+        state.activeWalletRecord = liveState.activeWallet;
+        state.wallets = liveState.wallets;
+        state.backupVerifications = liveState.verifications;
+        state.registryRevision = liveState.registryRevision;
         state.envelope = liveEnv;
         lockWalletSession('Saved local vault changed in another tab');
         setStatus('setup-status', 'Saved local vault was updated in another tab. Re-unlock the current vault to continue.', true);
@@ -2130,16 +3232,20 @@ window.addEventListener('message', async (event) => {
       return true;
     };
     if (msg.type === 'BIND_SESSION_GRANT') {
+      const grantReadiness = getActiveWalletReadiness();
       if (
         !state.unlockedPayload ||
         state.stagedCandidate ||
-        !state.envelope?.publicMetadata?.backupVerified ||
+        !grantReadiness.backupConfirmed ||
+        grantReadiness.authorityPending ||
         state.envelope?.publicMetadata?.accountStatus !== 'confirmed' ||
         !state.envelope?.publicMetadata?.dedicatedAccountAddress
       ) {
         return reply(false, {
-          code: 'WALLET_OFFLINE',
-          error: 'Wallet must be unlocked, backup-verified, and active before binding a session grant.',
+          code: grantReadiness.authorityPending ? 'AUTHORITY_PENDING' : 'WALLET_OFFLINE',
+          error: grantReadiness.authorityPending
+            ? 'Chain authority confirmation is still pending. Confirm on-chain 1/1 account authority before binding a session grant.'
+            : 'Wallet must be unlocked, backup-verified, and active before binding a session grant.',
         });
       }
       if (!(await assertLiveVaultRevisionMatches())) {
@@ -2185,6 +3291,7 @@ window.addEventListener('message', async (event) => {
         return reply(false, { code: 'WALLET_OFFLINE', error: 'Saved local vault changed in another tab; stale session locked.' });
       }
       const meta = state.envelope.publicMetadata;
+      const proofReadiness = getActiveWalletReadiness();
       const proof = await buildProofOfControlSignature(sdk, {
         signingKeyHex: state.unlockedPayload.signingKeyHex,
         network: meta.network,
@@ -2195,7 +3302,7 @@ window.addEventListener('message', async (event) => {
         network: meta.network,
         dedicatedAccountAddress: meta.dedicatedAccountAddress,
         dedicatedPublicKeyHex: meta.dedicatedPublicKeyHex,
-        backupVerified: meta.backupVerified,
+        backupVerified: Boolean(proofReadiness.backupConfirmed && !proofReadiness.authorityPending),
         accountStatus: meta.accountStatus,
         recoveryMode: meta.recoveryMode,
         ...proof,
@@ -2208,10 +3315,18 @@ window.addEventListener('message', async (event) => {
       if (!state.unlockedPayload || !(await assertLiveVaultRevisionMatches())) {
         return reply(false, { code: 'WALLET_OFFLINE', error: 'Wallet session is locked or superseded by a newer vault revision.' });
       }
+      const signReadiness = getActiveWalletReadiness();
+      if (!signReadiness.backupConfirmed || signReadiness.authorityPending) {
+        return reply(false, {
+          code: signReadiness.authorityPending ? 'AUTHORITY_PENDING' : 'WALLET_OFFLINE',
+          error: 'Dedicated payer authority is not confirmed yet; autonomous order signing is disabled.',
+        });
+      }
       const meta = state.envelope?.publicMetadata;
       const rec = await signScopedAuthorizedOrderInWallet(sdk, {
         unlockedSession: {
           ...(meta || {}),
+          backupVerified: Boolean(signReadiness.backupConfirmed && !signReadiness.authorityPending),
           unlocked: Boolean(state.unlockedPayload),
           boundPolicyDigest: state.boundPolicyDigest,
           maxPerOrderMicroCcd: state.maxPerOrderMicroCcd,
@@ -2237,44 +3352,63 @@ try {
     syncChannel = new BroadcastChannel('agent-os-wallet-vault-v1');
     syncChannel.onmessage = (ev) => {
       if (ev?.data?.tabId && ev.data.tabId === TAB_INSTANCE_ID) return;
-      void idbGet(VAULT_KEY).then((latest) => {
+      if (ev?.data?.type === 'ACTIVE_WALLET_SWITCHED') {
+        revokeSessionGrants();
+      }
+      void walletRegistry.getState().then((liveState) => {
+        const prevActiveId = state.activeWalletId;
         const prevRev = vaultRevisionKey(state.envelope);
+        const latest = liveState.activeWallet?.envelope || null;
         const liveRev = vaultRevisionKey(latest);
-        if (prevRev === liveRev) return;
-        // Always invalidate any in-flight unlock or pending operation on sibling vault commits,
-        // even while this tab is still locked!
+        const activeChanged = prevActiveId !== liveState.activeWalletId || prevRev !== liveRev;
+
+        state.activeWalletId = liveState.activeWalletId;
+        state.activeWalletRecord = liveState.activeWallet;
+        state.wallets = liveState.wallets;
+        state.backupVerifications = liveState.verifications;
+        state.registryRevision = liveState.registryRevision;
+        state.envelope = latest;
+
+        if (!activeChanged) {
+          // Non-active wallet added, renamed, verified, or removed in another tab: refresh UI without locking active session.
+          renderStateUi();
+          syncPhase38Chrome();
+          return;
+        }
+        // Active wallet or its vault revision changed in another tab: invalidate in-flight unlocks, grants, and stale consent!
         state.activeUnlockOpId += 1;
         state.sessionEpoch += 1;
-        state.envelope = latest;
         if (state.unlockedPayload) {
-          // Lock any active tab whose unlocked vault revision was superseded by another tab!
           lockWalletSession('Saved local vault updated in another tab');
-          setStatus('setup-status', 'Another tab updated the saved local vault. Re-enter your passphrase to unlock the latest vault.', true);
+          setStatus('setup-status', 'Another tab updated the active wallet. Re-enter your passphrase to unlock the current active wallet.', true);
+          syncPhase38Chrome();
           return;
         }
         if (state.stagedCandidate) {
-          // Invalidate prior replacement consent and require explicit re-review of the new saved vault!
-          state.stagedCandidate.replacingExisting = Boolean(latest);
+          state.stagedCandidate.replacingExisting = Boolean(latest) && !state.stagedCandidate.addSeparate;
           state.stagedCandidate.expectedPriorRevision = liveRev;
+          state.stagedCandidate.expectedRegistryRevision = liveState.registryRevision;
           if ($('chk-confirm-vault-replace')) $('chk-confirm-vault-replace').checked = false;
           setStatus(
             'backup-status',
-            `VAULT_CONFLICT: Another tab updated the saved vault (${describeVaultEnvelope(latest)}). Review the current saved vault and re-confirm replacement before proceeding.`,
+            `VAULT_CONFLICT: Another tab updated the active wallet (${describeVaultEnvelope(latest)}). Review the current saved vault and re-confirm before proceeding.`,
             true,
           );
         }
         if (state.pendingRestoreCandidate) {
           state.pendingRestoreCandidate.replacingExisting = Boolean(latest);
           state.pendingRestoreCandidate.expectedPriorRevision = liveRev;
+          state.pendingRestoreCandidate.expectedRegistryRevision = liveState.registryRevision;
           state.pendingRestoreCandidate.requiresExplicitConfirm = true;
           if ($('restore-current-vault')) $('restore-current-vault').textContent = describeVaultEnvelope(latest);
           setStatus(
             'setup-status',
-            `VAULT_CONFLICT: Another tab updated the saved vault (${describeVaultEnvelope(latest)}). Review and re-confirm replacement.`,
+            `VAULT_CONFLICT: Another tab updated the active wallet (${describeVaultEnvelope(latest)}). Review and re-confirm replacement.`,
             true,
           );
         }
         renderStateUi();
+        syncPhase38Chrome();
       }).catch(() => {});
     };
   }
@@ -2294,4 +3428,860 @@ setInterval(() => {
   enforceSessionExpiryIfNeeded();
 }, 15_000);
 
-void boot();
+// ============================================================================
+// Phase 38 UI Controllers (Sprints 38.0.1, 38.0.2, 38.0.3)
+// ============================================================================
+
+function syncPhase38Chrome() {
+  const activeEnv = getActiveEnvelope();
+  const activePayload = getActivePayload();
+  const meta = activeEnv?.publicMetadata || null;
+  const hasSaved = Boolean(state.envelope);
+  const activeBadge = resolveWalletBackupVerificationBadge(
+    state.activeWalletRecord || (state.envelope ? { walletId: state.activeWalletId, envelope: state.envelope } : null),
+    state.backupVerifications,
+  );
+
+  if ($('entry-first-visit')) $('entry-first-visit').hidden = hasSaved || Boolean(activePayload);
+  if ($('entry-returning')) $('entry-returning').hidden = !hasSaved || Boolean(activePayload);
+  if (hasSaved && !activePayload) {
+    if ($('returning-wallet-label')) {
+      $('returning-wallet-label').textContent =
+        state.activeWalletRecord?.label || state.envelope?.publicMetadata?.walletLabel || 'Saved Agent Wallet';
+    }
+    if ($('returning-wallet-summary')) {
+      $('returning-wallet-summary').textContent = describeVaultEnvelope(state.envelope);
+    }
+    if ($('returning-backup-badge')) {
+      $('returning-backup-badge').className = activeBadge.pillClass;
+      $('returning-backup-badge').textContent = activeBadge.label;
+    }
+  }
+  if ($('active-wallet-label') && state.activeWalletRecord) {
+    $('active-wallet-label').textContent = state.activeWalletRecord.label || 'Primary Agent Wallet';
+  }
+  if ($('active-backup-badge')) {
+    $('active-backup-badge').className = activeBadge.pillClass;
+    $('active-backup-badge').textContent = activeBadge.label;
+  }
+  if ($('add-separate-mode-banner')) {
+    $('add-separate-mode-banner').hidden = !state.addSeparateMode;
+  }
+
+  // Context sidebar (`Your agent`)
+  if ($('rail-owner-status')) {
+    const owner = meta?.ownerAccountAddress || ($('wallet-owner-address')?.value || '').trim();
+    $('rail-owner-status').textContent = owner ? `${owner.slice(0, 8)}…${owner.slice(-6)}` : 'Not linked';
+  }
+  if ($('rail-wallet-status')) {
+    const railReadiness = getActiveWalletReadiness();
+    $('rail-wallet-status').textContent = activePayload
+      ? railReadiness.authorityPending
+        ? 'Unlocked (authority pending)'
+        : 'Unlocked (session active)'
+      : hasSaved
+        ? 'Locked (saved locally)'
+        : 'No wallet yet';
+  }
+  if ($('rail-spend-status')) {
+    $('rail-spend-status').textContent = state.boundPolicyDigest ? 'Scoped cap active' : '$0 · Off';
+  }
+
+  void refreshMultiWalletListUi();
+}
+
+let pendingSwitchTargetId = '';
+let pendingRenameTargetId = '';
+let pendingRemoveTargetId = '';
+let pendingRemoveIsLast = false;
+let lastDialogTriggerEl = null;
+
+function restoreDialogTriggerFocus() {
+  const target = lastDialogTriggerEl;
+  lastDialogTriggerEl = null;
+  if (target && typeof target.focus === 'function') {
+    try { target.focus(); } catch {}
+  }
+}
+
+function closeMultiWalletDialogs(restoreFocus = false) {
+  if ($('staged-switch-dialog')) $('staged-switch-dialog').hidden = true;
+  if ($('rename-wallet-dialog')) $('rename-wallet-dialog').hidden = true;
+  if ($('remove-wallet-dialog')) $('remove-wallet-dialog').hidden = true;
+  pendingSwitchTargetId = '';
+  pendingRenameTargetId = '';
+  pendingRemoveTargetId = '';
+  pendingRemoveIsLast = false;
+  if (restoreFocus) restoreDialogTriggerFocus();
+}
+
+function openOneFileVerifyForWallet(walletRecord, triggerEl = null) {
+  if (triggerEl) lastDialogTriggerEl = triggerEl;
+  const target = walletRecord || state.activeWalletRecord || null;
+  state.verifyTargetWalletId = target?.walletId || '';
+  if ($('one-file-verify-target')) {
+    $('one-file-verify-target').textContent = target
+      ? `${target.label || 'Agent Wallet'} · ${describeVaultEnvelope(target.envelope)}`
+      : 'Selected backup file (no saved wallet yet)';
+  }
+  if ($('one-file-verify-status')) {
+    $('one-file-verify-status').className = 'wallet-status';
+    $('one-file-verify-status').textContent = '';
+  }
+  if ($('one-file-verify-panel')) $('one-file-verify-panel').hidden = false;
+  $('one-file-verify-input')?.focus?.();
+}
+
+async function refreshMultiWalletListUi() {
+  const panel = $('multi-wallet-panel');
+  const listEl = $('multi-wallet-list');
+  const totalEl = $('multi-wallet-total');
+  if (!panel || !listEl) return;
+  try {
+    const { wallets, verifications, total, registryRevision } = await walletRegistry.listWallets();
+    state.wallets = wallets;
+    state.backupVerifications = verifications;
+    state.registryRevision = registryRevision;
+    if (totalEl) totalEl.textContent = String(total);
+    panel.hidden = total === 0;
+    listEl.textContent = '';
+    for (const w of wallets) {
+      const row = document.createElement('div');
+      row.className = 'wallet-list-item';
+      row.setAttribute('role', 'option');
+      row.setAttribute('aria-selected', w.isActive ? 'true' : 'false');
+      row.dataset.walletId = w.walletId;
+      if (w.isActive) row.setAttribute('aria-current', 'true');
+
+      const info = document.createElement('div');
+      const titleRow = document.createElement('div');
+      titleRow.style.display = 'flex';
+      titleRow.style.alignItems = 'center';
+      titleRow.style.gap = '8px';
+      titleRow.style.flexWrap = 'wrap';
+      const title = document.createElement('strong');
+      title.textContent = w.label || 'Agent Wallet';
+      const verBadgeInfo = resolveWalletBackupVerificationBadge(w, verifications);
+      const verBadge = document.createElement('span');
+      verBadge.className = verBadgeInfo.pillClass;
+      verBadge.dataset.role = 'wallet-verify-badge';
+      verBadge.textContent = verBadgeInfo.label;
+      titleRow.appendChild(title);
+      titleRow.appendChild(verBadge);
+
+      const sub = document.createElement('div');
+      sub.className = 'p38-muted';
+      sub.style.fontSize = '13px';
+      sub.textContent = describeVaultEnvelope(w.envelope);
+      info.appendChild(titleRow);
+      info.appendChild(sub);
+
+      const btns = document.createElement('div');
+      btns.className = 'wallet-actions';
+      if (w.isActive) {
+        const badge = document.createElement('span');
+        badge.className = 'p38-pill';
+        badge.textContent = 'Active';
+        btns.appendChild(badge);
+      } else {
+        const switchBtn = document.createElement('button');
+        switchBtn.type = 'button';
+        switchBtn.className = 'p38-btn-secondary';
+        switchBtn.dataset.action = 'switch';
+        switchBtn.dataset.walletId = w.walletId;
+        switchBtn.textContent = 'Switch';
+        switchBtn.addEventListener('click', async () => {
+          closeMultiWalletDialogs();
+          lastDialogTriggerEl = switchBtn;
+          const staged = await walletRegistry.stageSwitchWallet(w.walletId);
+          pendingSwitchTargetId = w.walletId;
+          if ($('switch-current-summary')) {
+            $('switch-current-summary').textContent = staged.current
+              ? `${staged.current.label} · ${describeVaultEnvelope(staged.current.envelope)}`
+              : 'None';
+          }
+          if ($('switch-incoming-summary')) {
+            $('switch-incoming-summary').textContent = `${staged.incoming.label} · ${describeVaultEnvelope(staged.incoming.envelope)}`;
+          }
+          if ($('staged-switch-dialog')) $('staged-switch-dialog').hidden = false;
+          $('btn-confirm-switch-wallet')?.focus?.();
+        });
+        btns.appendChild(switchBtn);
+      }
+
+      const renameBtn = document.createElement('button');
+      renameBtn.type = 'button';
+      renameBtn.className = 'p38-btn-secondary';
+      renameBtn.dataset.action = 'rename';
+      renameBtn.dataset.walletId = w.walletId;
+      renameBtn.textContent = 'Rename';
+      renameBtn.addEventListener('click', () => {
+        closeMultiWalletDialogs();
+        lastDialogTriggerEl = renameBtn;
+        pendingRenameTargetId = w.walletId;
+        if ($('rename-wallet-target-summary')) {
+          $('rename-wallet-target-summary').textContent = `${w.label} · ${describeVaultEnvelope(w.envelope)}`;
+        }
+        if ($('rename-wallet-input')) $('rename-wallet-input').value = w.label || '';
+        if ($('rename-wallet-error')) $('rename-wallet-error').textContent = '';
+        if ($('rename-wallet-dialog')) $('rename-wallet-dialog').hidden = false;
+        $('rename-wallet-input')?.focus?.();
+      });
+      btns.appendChild(renameBtn);
+
+      const backupBtn = document.createElement('button');
+      backupBtn.type = 'button';
+      backupBtn.className = 'p38-btn-secondary';
+      backupBtn.dataset.action = 'backup';
+      backupBtn.dataset.walletId = w.walletId;
+      backupBtn.textContent = 'Backup';
+      backupBtn.addEventListener('click', () => {
+        downloadEncryptedBackupFile(w.envelope, w.label);
+        setStatus('multi-wallet-status', `✓ Downloaded encrypted backup for "${w.label}". Click Verify to check that exact file.`);
+      });
+      btns.appendChild(backupBtn);
+
+      const verifyBtn = document.createElement('button');
+      verifyBtn.type = 'button';
+      verifyBtn.className = 'p38-btn-secondary';
+      verifyBtn.dataset.action = 'verify';
+      verifyBtn.dataset.walletId = w.walletId;
+      verifyBtn.textContent = 'Verify';
+      verifyBtn.addEventListener('click', () => {
+        openOneFileVerifyForWallet(w, verifyBtn);
+      });
+      btns.appendChild(verifyBtn);
+
+      const removeBtn = document.createElement('button');
+      removeBtn.type = 'button';
+      removeBtn.className = 'p38-btn-danger';
+      removeBtn.dataset.action = 'remove';
+      removeBtn.dataset.walletId = w.walletId;
+      removeBtn.textContent = 'Remove';
+      removeBtn.addEventListener('click', () => {
+        closeMultiWalletDialogs();
+        lastDialogTriggerEl = removeBtn;
+        pendingRemoveTargetId = w.walletId;
+        pendingRemoveIsLast = state.wallets.length <= 1;
+        if ($('remove-wallet-target-summary')) {
+          $('remove-wallet-target-summary').textContent =
+            `${w.label}${w.isActive ? ' (Active)' : ''} · ${describeVaultEnvelope(w.envelope)}`;
+        }
+        if ($('remove-last-wallet-guard')) $('remove-last-wallet-guard').hidden = !pendingRemoveIsLast;
+        if ($('chk-confirm-remove-last-wallet')) $('chk-confirm-remove-last-wallet').checked = false;
+        if ($('btn-confirm-remove-wallet')) $('btn-confirm-remove-wallet').disabled = pendingRemoveIsLast;
+        if ($('remove-wallet-error')) $('remove-wallet-error').textContent = '';
+        if ($('remove-wallet-dialog')) $('remove-wallet-dialog').hidden = false;
+        (pendingRemoveIsLast ? $('chk-confirm-remove-last-wallet') : $('btn-cancel-remove-wallet'))?.focus?.();
+      });
+      btns.appendChild(removeBtn);
+
+      row.appendChild(info);
+      row.appendChild(btns);
+      listEl.appendChild(row);
+    }
+  } catch {
+    // ignore in minimal mock DOMs
+  }
+}
+
+function wirePasswordToggle(toggleBtnId, inputId) {
+  const btn = $(toggleBtnId);
+  const input = $(inputId);
+  if (!btn || !input) return;
+  btn.addEventListener('click', () => {
+    const showing = input.type === 'text';
+    input.type = showing ? 'password' : 'text';
+    btn.setAttribute('aria-pressed', showing ? 'false' : 'true');
+    btn.textContent = showing ? 'Show' : 'Hide';
+  });
+}
+
+wirePasswordToggle('btn-toggle-unlock-pass', 'unlock-passphrase-input');
+wirePasswordToggle('btn-toggle-verify-pass', 'one-file-verify-pass');
+wirePasswordToggle('btn-toggle-create-pass', 'wallet-passphrase');
+wirePasswordToggle('btn-toggle-restore-file-pass', 'restore-file-passphrase');
+
+function setSetupChoiceTab(activeTabId) {
+  state.restoreSelectionSeq += 1;
+  invalidatePendingCandidates();
+  for (const id of ['tab-restore-file', 'tab-restore-words', 'tab-restore-account']) {
+    const el = $(id);
+    if (el) el.setAttribute('aria-pressed', id === activeTabId ? 'true' : 'false');
+  }
+  if ($('restore-file-error')) $('restore-file-error').textContent = '';
+  if ($('restore-words-error')) $('restore-words-error').textContent = '';
+  if (activeTabId === 'tab-restore-file') {
+    state.activeRestoreMethod = 'file';
+    if ($('restore-panel')) $('restore-panel').hidden = false;
+    if ($('restore-file-group')) $('restore-file-group').hidden = false;
+    if ($('restore-words-group')) $('restore-words-group').hidden = true;
+    if ($('quick-import-panel')) $('quick-import-panel').hidden = true;
+    if ($('setup-new-passphrase-row')) $('setup-new-passphrase-row').hidden = true;
+    if ($('restore-input')) $('restore-input').value = '';
+    if ($('wallet-passphrase')) $('wallet-passphrase').value = '';
+    if ($('wallet-passphrase-confirm')) $('wallet-passphrase-confirm').value = '';
+    $('restore-backup-file')?.focus?.();
+  } else if (activeTabId === 'tab-restore-words') {
+    state.activeRestoreMethod = 'words';
+    if ($('restore-panel')) $('restore-panel').hidden = false;
+    if ($('restore-file-group')) $('restore-file-group').hidden = true;
+    if ($('restore-words-group')) $('restore-words-group').hidden = false;
+    if ($('quick-import-panel')) $('quick-import-panel').hidden = true;
+    if ($('setup-new-passphrase-row')) $('setup-new-passphrase-row').hidden = false;
+    if ($('restore-backup-file')) {
+      $('restore-backup-file').value = '';
+      if (Array.isArray($('restore-backup-file').files)) $('restore-backup-file').files = [];
+    }
+    if ($('restore-file-passphrase')) $('restore-file-passphrase').value = '';
+    if ($('restore-file-context')) $('restore-file-context').hidden = true;
+    $('restore-input')?.focus?.();
+  } else {
+    state.activeRestoreMethod = 'account';
+    if ($('quick-import-panel')) $('quick-import-panel').hidden = false;
+    if ($('restore-panel')) $('restore-panel').hidden = true;
+    if ($('setup-new-passphrase-row')) $('setup-new-passphrase-row').hidden = false;
+    if ($('restore-backup-file')) {
+      $('restore-backup-file').value = '';
+      if (Array.isArray($('restore-backup-file').files)) $('restore-backup-file').files = [];
+    }
+    if ($('restore-file-passphrase')) $('restore-file-passphrase').value = '';
+    if ($('restore-file-context')) $('restore-file-context').hidden = true;
+    if ($('restore-input')) $('restore-input').value = '';
+    $('quick-import-export-file')?.focus?.();
+  }
+}
+
+$('tab-restore-file')?.addEventListener('click', () => setSetupChoiceTab('tab-restore-file'));
+$('tab-restore-words')?.addEventListener('click', () => setSetupChoiceTab('tab-restore-words'));
+$('tab-restore-account')?.addEventListener('click', () => setSetupChoiceTab('tab-restore-account'));
+
+$('btn-lock-during-authority')?.addEventListener('click', () => {
+  lockWalletSession('Locked while authority check pending');
+});
+
+$('btn-pending-toggle-setup')?.addEventListener('click', () => {
+  const secSetup = $('section-setup');
+  if (secSetup) secSetup.hidden = !secSetup.hidden;
+});
+
+$('btn-pending-verify-file')?.addEventListener('click', () => {
+  openOneFileVerifyForWallet(state.activeWalletRecord, $('btn-pending-verify-file'));
+});
+
+$('btn-retry-authority')?.addEventListener('click', async () => {
+  const btn = $('btn-retry-authority');
+  const statusEl = $('authority-pending-status');
+  const opEpoch = state.sessionEpoch;
+  const targetWalletId = state.activeWalletId;
+  const activeEnv = state.envelope;
+  const meta = activeEnv?.publicMetadata;
+  if (!state.unlockedPayload || !activeEnv || !meta?.dedicatedAccountAddress) return;
+  if (btn) {
+    btn.disabled = true;
+    btn.setAttribute('aria-busy', 'true');
+    btn.textContent = 'Checking chain authority…';
+  }
+  if (statusEl) {
+    statusEl.className = 'wallet-status';
+    statusEl.textContent = '';
+  }
+  try {
+    const liveState = await walletRegistry.getState();
+    if (opEpoch !== state.sessionEpoch || liveState.activeWalletId !== targetWalletId) return;
+    const authRes = await fetchOnChainAccountAuthority(meta.network, meta.dedicatedAccountAddress);
+    if (opEpoch !== state.sessionEpoch) return;
+    if (authRes.status === 'not_found') {
+      throw new Error(authRes.error);
+    }
+    if (authRes.status !== 'ok' || !authRes.onChainAccountInfo) {
+      throw new Error(authRes.error || 'Current network authority check is still unavailable.');
+    }
+    const thresholdCheck = checkCredentialPublicKeysThreshold(
+      authRes.onChainAccountInfo,
+      meta.dedicatedPublicKeyHex,
+    );
+    if (!thresholdCheck.ok) {
+      throw new Error(`${thresholdCheck.code}: ${thresholdCheck.error}`);
+    }
+    const readiness = getActiveWalletReadiness();
+    const existingRec = readiness.badge.record;
+    if (!existingRec?.fileSha256Hex) {
+      throw new Error('BACKUP_FILE_REQUIRED: Select and verify your exact .aos-vault.json backup file to complete verification.');
+    }
+    const nowIso = new Date().toISOString();
+    const upgradedRecord = {
+      ...existingRec,
+      walletId: targetWalletId,
+      recordKey: `${targetWalletId}:${existingRec.fileSha256Hex}`,
+      verifiedAt: nowIso,
+      authorityCheckedAt: nowIso,
+      verificationStatus: 'verified_full',
+      authorityStatus: 'confirmed',
+      authorityPendingReason: '',
+      source: 'exact_file_sha256_and_chain_authority',
+    };
+    await walletRegistry.saveBackupVerification(upgradedRecord, {
+      walletId: targetWalletId,
+      expectedRegistryRevision: liveState.registryRevision,
+    });
+    await reloadAuthoritativeWalletState();
+    if (opEpoch !== state.sessionEpoch) return;
+    notifySiblingTabsVaultCommitted(vaultRevisionKey(state.envelope), {
+      type: 'WALLET_REGISTRY_UPDATED',
+      walletId: targetWalletId,
+      registryRevision: state.registryRevision,
+    });
+    renderStateUi();
+    syncPhase38Chrome();
+    setStatus(
+      'active-status',
+      `✓ Live ${upgradedRecord.network} 1/1 account authority confirmed for exact backup SHA-256 ${upgradedRecord.fileSha256Hex.slice(0, 12)}…!`,
+    );
+    notifyLauncher('WALLET_UNLOCKED', {
+      publicMetadata: {
+        ...state.envelope.publicMetadata,
+        backupVerified: true,
+      },
+    });
+  } catch (err) {
+    if (opEpoch !== state.sessionEpoch) return;
+    const msg = err instanceof Error ? err.message : String(err);
+    if (statusEl) {
+      statusEl.className = 'wallet-status is-err';
+      statusEl.textContent = msg;
+    }
+    if ($('pending-authority-reason')) $('pending-authority-reason').textContent = msg;
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.removeAttribute('aria-busy');
+      btn.textContent = 'Retry chain authority check';
+    }
+  }
+});
+
+$('btn-add-separate-wallet')?.addEventListener('click', () => {
+  closeMultiWalletDialogs();
+  state.addSeparateMode = true;
+  if ($('section-setup')) $('section-setup').hidden = false;
+  if ($('add-separate-mode-banner')) $('add-separate-mode-banner').hidden = false;
+  setSetupChoiceTab('tab-restore-file');
+  if ($('wallet-label-input')) $('wallet-label-input').value = '';
+  setStatus('setup-status', 'Adding a separate named wallet — your existing active wallet stays untouched.');
+  $('section-setup')?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+  $('wallet-label-input')?.focus?.();
+});
+
+$('btn-cancel-add-separate')?.addEventListener('click', () => {
+  // Cancel reads and authority lookups even before a candidate or a write exists.
+  state.restoreSelectionSeq += 1;
+  state.addSeparateMode = false;
+  if ($('add-separate-mode-banner')) $('add-separate-mode-banner').hidden = true;
+  if (state.stagedCandidate?.addSeparate) {
+    state.sessionEpoch += 1;
+    invalidatePendingCandidates();
+  }
+  if (state.pendingRestoreCandidate) {
+    invalidatePendingCandidates();
+  }
+  clearSensitiveUiState();
+  setStatus('setup-status', 'Cancelled adding a separate wallet. Existing saved wallet remains unchanged.');
+  renderStateUi();
+  syncPhase38Chrome();
+});
+
+$('chk-confirm-remove-last-wallet')?.addEventListener('change', (e) => {
+  if ($('btn-confirm-remove-wallet') && pendingRemoveIsLast) {
+    $('btn-confirm-remove-wallet').disabled = !Boolean(e.target?.checked);
+  }
+});
+
+$('btn-confirm-rename-wallet')?.addEventListener('click', async () => {
+  const btn = $('btn-confirm-rename-wallet');
+  const input = $('rename-wallet-input');
+  const errEl = $('rename-wallet-error');
+  const newLabel = (input?.value || '').trim();
+  if (!pendingRenameTargetId) return;
+  if (!newLabel) {
+    if (errEl) errEl.textContent = 'Enter a non-empty wallet name.';
+    input?.focus?.();
+    return;
+  }
+  if (btn) btn.disabled = true;
+  try {
+    const updated = await walletRegistry.renameWallet(pendingRenameTargetId, newLabel, {
+      expectedRegistryRevision: state.registryRevision,
+    });
+    await reloadAuthoritativeWalletState();
+    notifySiblingTabsVaultCommitted(vaultRevisionKey(state.envelope), {
+      type: 'WALLET_REGISTRY_UPDATED',
+      walletId: updated.walletId,
+      registryRevision: state.registryRevision,
+    });
+    closeMultiWalletDialogs();
+    setStatus('multi-wallet-status', `✓ Renamed wallet to "${updated.label}".`);
+    renderStateUi();
+    syncPhase38Chrome();
+  } catch (err) {
+    if (errEl) errEl.textContent = err instanceof Error ? err.message : String(err);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+});
+
+$('btn-cancel-rename-wallet')?.addEventListener('click', () => {
+  closeMultiWalletDialogs(true);
+  setStatus('multi-wallet-status', 'Cancelled rename. Existing wallet name unchanged.');
+});
+
+$('btn-confirm-remove-wallet')?.addEventListener('click', async () => {
+  const btn = $('btn-confirm-remove-wallet');
+  const errEl = $('remove-wallet-error');
+  if (!pendingRemoveTargetId) return;
+  const confirmLast = Boolean($('chk-confirm-remove-last-wallet')?.checked);
+  if (pendingRemoveIsLast && !confirmLast) {
+    if (errEl) errEl.textContent = 'Confirm that your encrypted backup is saved before removing the last wallet.';
+    $('chk-confirm-remove-last-wallet')?.focus?.();
+    return;
+  }
+  if (btn) btn.disabled = true;
+  try {
+    const res = await walletRegistry.removeWallet(pendingRemoveTargetId, {
+      confirmLastWallet: confirmLast,
+      expectedRegistryRevision: state.registryRevision,
+    });
+    await reloadAuthoritativeWalletState();
+    if (res.removedWasActive) {
+      revokeSessionGrants();
+      lockWalletSession('Active wallet removed');
+    }
+    notifySiblingTabsVaultCommitted(vaultRevisionKey(state.envelope), {
+      type: res.removedWasActive ? 'ACTIVE_WALLET_SWITCHED' : 'WALLET_REGISTRY_UPDATED',
+      walletId: res.activeWalletId || '',
+      previousWalletId: res.removedWalletId,
+      registryRevision: res.registryRevision,
+    });
+    closeMultiWalletDialogs();
+    setStatus(
+      'multi-wallet-status',
+      res.remainingCount > 0
+        ? `✓ Removed wallet. ${res.remainingCount} saved wallet(s) remaining.`
+        : '✓ Removed last saved wallet from this browser.',
+    );
+    renderStateUi();
+    syncPhase38Chrome();
+    await refreshMultiWalletListUi();
+  } catch (err) {
+    if (errEl) errEl.textContent = err instanceof Error ? err.message : String(err);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+});
+
+$('btn-cancel-remove-wallet')?.addEventListener('click', () => {
+  closeMultiWalletDialogs(true);
+  setStatus('multi-wallet-status', 'Cancelled removal. Existing saved wallet remains intact.');
+});
+
+$('btn-entry-have-backup')?.addEventListener('click', () => {
+  if ($('section-setup')) $('section-setup').hidden = false;
+  setSetupChoiceTab('tab-restore-file');
+});
+
+$('btn-entry-unlock-saved')?.addEventListener('click', () => {
+  lastDialogTriggerEl = $('btn-entry-unlock-saved');
+  if ($('unlock-single-panel')) $('unlock-single-panel').hidden = false;
+  if ($('unlock-context-label')) {
+    $('unlock-context-label').textContent =
+      state.activeWalletRecord?.label || state.envelope?.publicMetadata?.walletLabel || 'Primary Agent Wallet';
+  }
+  if ($('unlock-context-network')) {
+    $('unlock-context-network').textContent =
+      state.envelope?.publicMetadata?.network === 'ccd:testnet' ? 'Concordium Testnet' : 'Concordium Mainnet';
+  }
+  if ($('unlock-context-addr')) {
+    $('unlock-context-addr').textContent = describeVaultEnvelope(state.envelope);
+  }
+  if ($('unlock-single-error')) $('unlock-single-error').textContent = '';
+  $('unlock-passphrase-input')?.focus?.();
+});
+
+$('btn-entry-restore-or-add')?.addEventListener('click', () => {
+  state.addSeparateMode = Boolean(state.envelope);
+  if ($('section-setup')) $('section-setup').hidden = false;
+  if ($('add-separate-mode-banner')) $('add-separate-mode-banner').hidden = !state.addSeparateMode;
+  setSetupChoiceTab('tab-restore-file');
+});
+
+$('btn-unlock-single-cancel')?.addEventListener('click', () => {
+  // Cancel any in-flight PBKDF2 unlock so delayed completion can never reopen the wallet!
+  state.activeUnlockOpId += 1;
+  state.sessionEpoch += 1;
+  if ($('unlock-single-panel')) $('unlock-single-panel').hidden = true;
+  if ($('unlock-passphrase-input')) $('unlock-passphrase-input').value = '';
+  if ($('unlock-single-error')) $('unlock-single-error').textContent = '';
+  restoreDialogTriggerFocus();
+});
+
+$('btn-unlock-single-submit')?.addEventListener('click', async () => {
+  const submitBtn = $('btn-unlock-single-submit');
+  const passInput = $('unlock-passphrase-input');
+  const errEl = $('unlock-single-error');
+  const pass = passInput?.value || '';
+  if (!pass) {
+    if (errEl) errEl.textContent = 'Enter your existing wallet passphrase to unlock.';
+    passInput?.focus?.();
+    return;
+  }
+  if (submitBtn) {
+    submitBtn.disabled = true;
+    submitBtn.setAttribute('aria-busy', 'true');
+    submitBtn.textContent = 'Unlocking…';
+  }
+  try {
+    const ok = await unlockSavedVaultWithPassphrase(pass);
+    if (ok && state.unlockedPayload) {
+      if ($('unlock-single-panel')) $('unlock-single-panel').hidden = true;
+      if (passInput) passInput.value = '';
+      if (errEl) errEl.textContent = '';
+      syncPhase38Chrome();
+    } else if ($('setup-status')?.textContent && errEl) {
+      errEl.textContent = $('setup-status').textContent;
+      passInput?.focus?.();
+    }
+  } finally {
+    if (submitBtn) {
+      submitBtn.disabled = false;
+      submitBtn.removeAttribute('aria-busy');
+      submitBtn.textContent = 'Unlock wallet';
+    }
+  }
+});
+
+$('btn-open-one-file-verify')?.addEventListener('click', () => openOneFileVerifyForWallet(state.activeWalletRecord, $('btn-open-one-file-verify')));
+$('btn-unlock-single-verify')?.addEventListener('click', () => openOneFileVerifyForWallet(state.activeWalletRecord, $('btn-unlock-single-verify')));
+$('btn-active-verify-backup')?.addEventListener('click', () => openOneFileVerifyForWallet(state.activeWalletRecord, $('btn-active-verify-backup')));
+$('btn-one-file-verify-close')?.addEventListener('click', () => {
+  if ($('one-file-verify-panel')) $('one-file-verify-panel').hidden = true;
+  if ($('one-file-verify-pass')) $('one-file-verify-pass').value = '';
+  state.verifyTargetWalletId = '';
+  restoreDialogTriggerFocus();
+});
+
+$('btn-one-file-verify-run')?.addEventListener('click', async () => {
+  const btn = $('btn-one-file-verify-run');
+  const fileEl = $('one-file-verify-input');
+  const passEl = $('one-file-verify-pass');
+  const statusEl = $('one-file-verify-status');
+  const file = fileEl?.files?.[0];
+  const pass = passEl?.value || '';
+  if (!file) {
+    if (statusEl) {
+      statusEl.className = 'wallet-status is-err';
+      statusEl.textContent = 'Select a .aos-vault.json backup file first.';
+    }
+    return;
+  }
+  if (!pass) {
+    if (statusEl) {
+      statusEl.className = 'wallet-status is-err';
+      statusEl.textContent = 'Enter the backup passphrase to verify.';
+    }
+    passEl?.focus?.();
+    return;
+  }
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Verifying…';
+  }
+  try {
+    const liveState = await walletRegistry.getState();
+    const targetWallet =
+      (state.verifyTargetWalletId && liveState.wallets.find((w) => w.walletId === state.verifyTargetWalletId)) ||
+      liveState.activeWallet ||
+      null;
+    const rawBackupBytes = await readBackupFileBytes(file);
+    let parsedPreview;
+    try {
+      parsedPreview = JSON.parse(decodeBackupFile(rawBackupBytes));
+    } catch {
+      throw new Error('INVALID_BACKUP_JSON: Selected file is not valid JSON.');
+    }
+    const targetEnv = targetWallet?.envelope || null;
+    const expectedNetwork = targetEnv?.publicMetadata?.network || parsedPreview?.publicMetadata?.network || null;
+    const dedicatedAddr =
+      targetEnv?.publicMetadata?.dedicatedAccountAddress || parsedPreview?.publicMetadata?.dedicatedAccountAddress || '';
+    const isFinalized =
+      (targetEnv?.publicMetadata?.accountStatus || parsedPreview?.publicMetadata?.accountStatus) === 'confirmed';
+
+    let onChainAccountInfo = null;
+    let authorityCheckError = '';
+    if (isFinalized && dedicatedAddr && expectedNetwork) {
+      const authRes = await fetchOnChainAccountAuthority(expectedNetwork, dedicatedAddr);
+      if (authRes.status === 'not_found') {
+        throw new Error(authRes.error);
+      }
+      if (authRes.status === 'ok') {
+        onChainAccountInfo = authRes.onChainAccountInfo;
+      } else {
+        authorityCheckError = authRes.error;
+      }
+    }
+
+    const fileSha256Hex = await computeBackupFileDigestHex(rawBackupBytes);
+    const priorExactRecord = await walletRegistry.getBackupVerification(
+      fileSha256Hex,
+      targetWallet?.walletId || '',
+    );
+    const res = await verifyBackupFileFullMatch({
+      rawBackupBytes,
+      passphrase: pass,
+      activeEnvelope: targetEnv,
+      walletId: targetWallet?.walletId || '',
+      expectedNetwork,
+      onChainAccountInfo,
+      authorityCheckError,
+    });
+    await walletRegistry.saveBackupVerification(res.verificationRecord, {
+      walletId: targetWallet?.walletId || '',
+      expectedRegistryRevision: liveState.registryRevision,
+    });
+    const persistedExact = await walletRegistry.getBackupVerification(
+      res.fileSha256Hex,
+      targetWallet?.walletId || '',
+    );
+    if (!persistedExact || persistedExact.fileSha256Hex !== res.fileSha256Hex) {
+      throw new Error('BACKUP_VERIFICATION_PERSIST_CHECK_FAILED: Could not read back exact-file verification record.');
+    }
+    await reloadAuthoritativeWalletState();
+    notifySiblingTabsVaultCommitted(vaultRevisionKey(state.envelope), {
+      type: 'WALLET_REGISTRY_UPDATED',
+      walletId: targetWallet?.walletId || '',
+      registryRevision: state.registryRevision,
+    });
+    const priorHint = priorExactRecord ? ' (previously checked file re-confirmed)' : '';
+    if (statusEl) {
+      statusEl.className = 'wallet-status';
+      if (persistedExact.verificationStatus === 'verified_full') {
+        statusEl.textContent = res.legacyUnverifiedFlag
+          ? `✓ Verified (exact file SHA-256 ${persistedExact.fileSha256Hex.slice(0, 12)}… + live ${persistedExact.network} account authority confirmed${priorHint}). Legacy backupVerified:false file verified intact without modifying your file.`
+          : `✓ Verified (exact file SHA-256 ${persistedExact.fileSha256Hex.slice(0, 12)}… + live ${persistedExact.network} account authority confirmed${priorHint}).`;
+      } else {
+        statusEl.textContent = `⚠ Exact file SHA-256 ${persistedExact.fileSha256Hex.slice(0, 12)}… decrypted and matched ${targetWallet ? `"${targetWallet.label}"` : 'backup'}${priorHint}, but live chain authority check is pending (${res.authorityPendingReason}).`;
+      }
+    }
+    if (passEl) passEl.value = '';
+    renderStateUi();
+    syncPhase38Chrome();
+  } catch (err) {
+    if (statusEl) {
+      statusEl.className = 'wallet-status is-err';
+      statusEl.textContent = err instanceof Error ? err.message : String(err);
+    }
+    // Preserve selected file; return focus to passphrase input
+    passEl?.focus?.();
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = 'Verify backup file';
+    }
+  }
+});
+
+$('btn-confirm-switch-wallet')?.addEventListener('click', async () => {
+  const btn = $('btn-confirm-switch-wallet');
+  if (!pendingSwitchTargetId) return;
+  if (btn) btn.disabled = true;
+  try {
+    const res = await walletRegistry.commitSwitchWallet(pendingSwitchTargetId, (committed) => {
+      revokeSessionGrants();
+      try {
+        if (typeof BroadcastChannel === 'function') {
+          const ch = new BroadcastChannel('agent-os-wallet-vault-v1');
+          ch.postMessage(
+            buildWalletSwitchedMessage({
+              walletId: committed.activeWalletId,
+              previousWalletId: committed.previousWalletId,
+              tabId: TAB_INSTANCE_ID,
+              revisionKey: committed.revisionKey,
+              registryRevision: committed.registryRevision,
+            }),
+          );
+          ch.close();
+        }
+      } catch {}
+    });
+    await reloadAuthoritativeWalletState();
+    lockWalletSession('Switched active wallet');
+    closeMultiWalletDialogs();
+    setStatus('multi-wallet-status', `✓ Switched active wallet to ${res.wallet.label}. Unlock with its passphrase to continue.`);
+    syncPhase38Chrome();
+  } catch (err) {
+    await reloadAuthoritativeWalletState().catch(() => {});
+    setStatus('multi-wallet-status', err instanceof Error ? err.message : String(err), true);
+    syncPhase38Chrome();
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+});
+
+$('btn-cancel-switch-wallet')?.addEventListener('click', () => {
+  walletRegistry.cancelStagedSwitch();
+  closeMultiWalletDialogs(true);
+  setStatus('multi-wallet-status', 'Cancelled wallet switch. Active wallet and session grants remain unchanged.');
+});
+
+window.addEventListener('keydown', (e) => {
+  if (e?.key !== 'Escape') return;
+  if ($('staged-switch-dialog') && !$('staged-switch-dialog').hidden) {
+    $('btn-cancel-switch-wallet')?.click?.();
+  } else if ($('rename-wallet-dialog') && !$('rename-wallet-dialog').hidden) {
+    $('btn-cancel-rename-wallet')?.click?.();
+  } else if ($('remove-wallet-dialog') && !$('remove-wallet-dialog').hidden) {
+    $('btn-cancel-remove-wallet')?.click?.();
+  } else if ($('one-file-verify-panel') && !$('one-file-verify-panel').hidden) {
+    $('btn-one-file-verify-close')?.click?.();
+  } else if ($('unlock-single-panel') && !$('unlock-single-panel').hidden) {
+    $('btn-unlock-single-cancel')?.click?.();
+  }
+});
+
+$('btn-resume-launch-handoff')?.addEventListener('click', () => {
+  let rawResume = null;
+  let validResume = null;
+  try {
+    rawResume = globalThis.sessionStorage?.getItem(RESUME_SESSION_KEY) || null;
+    if (rawResume) {
+      validResume = parseMobileResumeState(rawResume, state.allowedLauncherOrigins);
+    }
+  } catch {
+    validResume = null;
+  }
+  const expired = Boolean(state.handoffExpired || (rawResume && !validResume));
+  if (expired) {
+    try { globalThis.sessionStorage?.removeItem(RESUME_SESSION_KEY); } catch {}
+  }
+  const targetOrigin =
+    (validResume?.launcherOrigin && isAllowedLauncherOrigin(validResume.launcherOrigin, state.allowedLauncherOrigins)
+      ? validResume.launcherOrigin
+      : state.launcherOrigin && isAllowedLauncherOrigin(state.launcherOrigin, state.allowedLauncherOrigins)
+        ? state.launcherOrigin
+        : 'https://agent-os-protocol.com');
+  // Strictly secret-free return URL (zero passphrases, keys, nonces, or session tokens in query params!)
+  const qs = new URLSearchParams({
+    walletResume: expired ? 'expired' : 'ready',
+  });
+  const net = validResume?.network || state.envelope?.publicMetadata?.network || '';
+  if (!expired && (net === 'ccd:mainnet' || net === 'ccd:testnet')) {
+    qs.set('network', net);
+  }
+  window.location.assign(`${targetOrigin}/launch/?${qs.toString()}`);
+});
+
+$('btn-dismiss-resume')?.addEventListener('click', () => {
+  try { globalThis.sessionStorage?.removeItem(RESUME_SESSION_KEY); } catch {}
+  if ($('handoff-recovery-panel')) $('handoff-recovery-panel').hidden = true;
+});
+
+void boot().then(() => syncPhase38Chrome());
