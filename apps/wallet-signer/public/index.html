@@ -656,7 +656,13 @@
       </section>
 
       <!-- Shared Orders Mount (Wired in Sprint 38.0.7) -->
-      <section class="p38-panel" id="wallet-orders-mount" hidden aria-label="Your Orders"></section>
+      <section class="p38-panel" id="wallet-orders-mount" aria-label="Your Orders">
+        <h2 class="p38-h2">Your orders</h2>
+        <p class="p38-muted">Connect this wallet from Launch to check orders for the active payer. Recover private results in the buyer account.</p>
+        <button id="wallet-orders-refresh" type="button" class="p38-btn-secondary">Check orders</button>
+        <a href="https://agent-os-protocol.com/launch/#buyer-orders" class="p38-btn-secondary" target="_blank" rel="noopener noreferrer">Open buyer orders</a>
+        <div role="status" id="wallet-order-summary" style="overflow-wrap:anywhere"></div>
+      </section>
     </div>
 
     <!-- Context Sidebar (Your agent) -->

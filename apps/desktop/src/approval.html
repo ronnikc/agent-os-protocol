@@ -13,7 +13,7 @@
     <header class="dw-card dw-header">
       <div>
         <h1 id="da-summary-heading" class="dw-title" tabindex="-1">Approve this order once?</h1>
-        <p class="dw-subtitle">Review every detail below. Approving signs at most one operation and re-locks immediately.</p>
+        <p class="dw-subtitle">Review every detail below. Approval records one decision on this device and locks the wallet. A payment still needs a signer.</p>
       </div>
       <span id="da-lock-badge" class="dw-pill dw-pill--locked">Review-only · Locked</span>
     </header>
@@ -24,6 +24,7 @@
     <section class="dw-card dw-grid" aria-labelledby="da-breakdown-heading">
       <h2 id="da-breakdown-heading" class="dw-title">Order Breakdown</h2>
       <dl class="dw-dl">
+        <dt>Request</dt><dd id="da-operation" class="dw-mono">—</dd>
         <dt>Origin</dt><dd id="da-origin" class="dw-mono">—</dd>
         <dt>Requesting Agent</dt><dd id="da-agent">—</dd>
         <dt>Recipient</dt><dd id="da-recipient" class="dw-mono">—</dd>

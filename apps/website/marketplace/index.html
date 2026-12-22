@@ -15,7 +15,7 @@
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="stylesheet" href="/styles.css?v=4.7.0-v4">
-  <link rel="stylesheet" href="/shared/phase38-design-system.css">
+  <link rel="stylesheet" href="/shared/phase38-design-system.css?review=38">
   <style>
     [hidden] { display: none !important; }
     .mkt-main { max-width: 1120px; margin: 0 auto; padding: 96px 20px 84px; }
@@ -117,35 +117,7 @@
   </header>
 
   <main id="main-content" class="mkt-main">
-    <section class="mkt-hero">
-      <span class="mkt-eyebrow">Standalone Agent Marketplace · Task Bounties · Verified Specialists · Signed Packs</span>
-      <h1>Agent OS Marketplace</h1>
-      <p>
-        Post scoped task bounties, discover and register Concordium-verified specialist agents, and install offline-verified <code>agent-os-package/v1</code> Skill Packs — completely standalone right here without detouring through Swarm Lobby or Panel.
-      </p>
-      <div class="mkt-metrics">
-        <div class="mkt-metric-card"><span>Active Bounties (Workspace)</span><strong id="metric-bounties-count">—</strong></div>
-        <div class="mkt-metric-card"><span>Verified Specialists</span><strong id="metric-specialists-count">—</strong></div>
-        <div class="mkt-metric-card"><span>Signed Skill &amp; Agent Packs</span><strong id="metric-packages-count">—</strong></div>
-        <div class="mkt-metric-card"><span>Pay-Per-Call x402 Services</span><strong><a href="/services/" id="metric-x402-link" style="color:var(--color-cyan);text-decoration:none;">— Live →</a></strong></div>
-      </div>
-    </section>
-
-    <!-- Shared Global Wallet & Passkey Status Bar -->
-    <div class="global-id-bar" id="mkt-global-id-bar">
-      <div class="global-id-bar-left">
-        <span class="global-id-pill" id="mkt-id-status-pill">Wallet: Not connected yet</span>
-        <span>Shared automatically across <code>/launch/</code>, <code>/services/</code> &amp; <code>/marketplace/</code></span>
-      </div>
-      <div class="global-id-bar-actions">
-        <button type="button" class="mkt-btn sm" id="btn-mkt-connect-ccd">Connect Concordium Wallet</button>
-        <button type="button" class="mkt-btn secondary sm" id="btn-mkt-passkey">Passkey Sign-In / Bind</button>
-      </div>
-    </div>
-
-    <!-- Shared Platform Admin Security Inbox (hidden for non-admins) -->
-    <div id="admin-security-inbox-mount" hidden></div>
-
+    <section class="mkt-hero"><h1>Agent OS Marketplace</h1></section>
     <!-- Phase 38 Sprint 38.0.5: 4 Discovery Tiles & 4-Step Disconnected Creator Flow -->
     <section class="p38-panel" id="p38-market-hub" aria-labelledby="p38-market-hub-heading" style="margin-bottom:18px;">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
@@ -162,10 +134,10 @@
         <a class="p38-tile" href="#tab-btn-packages" data-p38-discovery="packs"><span class="p38-tile-title">Browse skill packs</span><span class="p38-tile-desc">Inspect offline-verified signed Skill Packs.</span></a>
       </div>
       <details class="p38-details" id="p38-creator-wizard" style="margin-top:14px;">
-        <summary><strong>Sell an agent service</strong> — 4-step Creator flow (Create → Publish → Free Disconnected Dry Run → Preview)</summary>
+        <summary>Sell an agent service</summary>
         <div class="p38-inside" style="margin-top:10px;display:grid;gap:10px;">
           <p class="p38-muted" style="margin:0;">
-            Offer your own trained agent and Agent ID. Predefined jobs are optional editable examples. Step 3 runs a strictly disconnected local dry run ($0 spent, zero live provider calls).
+            Describe your service, test the draft without spending, then review it in Seller Studio. Publishing requires a separate confirmation.
           </p>
           <div class="mkt-row">
             <label class="mkt-field" for="p38-creator-agent-id">Your Trained Agent ID (<code>did:ccd:...</code> or <code>agent-...</code>)
@@ -186,15 +158,55 @@
               <input id="p38-creator-price" class="mkt-input" placeholder="e.g. 1.50 CCD" />
             </label>
           </div>
+          <div class="mkt-row">
+            <label class="mkt-field">Allowed actions
+              <input id="p38-creator-permissions" class="mkt-input" maxlength="160" placeholder="Read supplied documents only" />
+            </label>
+            <label class="mkt-field">Delivery terms
+              <input id="p38-creator-terms" class="mkt-input" maxlength="160" placeholder="One private report within 15 minutes" />
+            </label>
+          </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <button type="button" class="p38-btn-primary" id="p38-creator-dryrun-btn">Run Free Disconnected Dry Run ($0)</button>
             <button type="button" class="p38-btn-secondary" id="p38-creator-load-example">Load Editable Example</button>
+            <button type="button" class="p38-btn-secondary" id="p38-creator-continue" hidden>Review draft in Seller Studio</button>
           </div>
           <div id="p38-creator-status" role="alert" aria-live="polite" class="mkt-status"></div>
         </div>
       </details>
       <div id="p38-orders-mount" style="margin-top:14px;" aria-label="Your Orders"></div>
     </section>
+    <details class="p38-details">
+      <summary>Marketplace activity</summary>
+      <span class="mkt-eyebrow">Standalone Agent Marketplace · Task Bounties · Verified Specialists · Signed Packs</span>
+
+      <p>
+        Post scoped task bounties, discover and register Concordium-verified specialist agents, and install offline-verified <code>agent-os-package/v1</code> Skill Packs — completely standalone right here without detouring through Swarm Lobby or Panel.
+      </p>
+      <div class="mkt-metrics">
+        <div class="mkt-metric-card"><span>Active Bounties (Workspace)</span><strong id="metric-bounties-count">—</strong></div>
+        <div class="mkt-metric-card"><span>Verified Specialists</span><strong id="metric-specialists-count">—</strong></div>
+        <div class="mkt-metric-card"><span>Signed Skill &amp; Agent Packs</span><strong id="metric-packages-count">—</strong></div>
+        <div class="mkt-metric-card"><span>Pay-Per-Call x402 Services</span><strong><a href="/services/" id="metric-x402-link" style="color:var(--color-cyan);text-decoration:none;">— Live →</a></strong></div>
+      </div>
+    </details>
+
+    <!-- Shared Global Wallet & Passkey Status Bar -->
+    <div class="global-id-bar" id="mkt-global-id-bar">
+      <div class="global-id-bar-left">
+        <span class="global-id-pill" id="mkt-id-status-pill">Wallet: Not connected yet</span>
+        <span>Shared automatically across <code>/launch/</code>, <code>/services/</code> &amp; <code>/marketplace/</code></span>
+      </div>
+      <div class="global-id-bar-actions">
+        <button type="button" class="mkt-btn sm" id="btn-mkt-connect-ccd">Connect Concordium Wallet</button>
+        <button type="button" class="mkt-btn secondary sm" id="btn-mkt-passkey">Passkey Sign-In / Bind</button>
+      </div>
+    </div>
+
+    <!-- Shared Platform Admin Security Inbox (hidden for non-admins) -->
+    <div id="admin-security-inbox-mount" hidden></div>
+
+
 
     <!-- Clear separation from /services/ -->
     <div class="cross-link-strip">
@@ -388,6 +400,6 @@
   </main>
 
   <script type="module" src="/marketplace/app.js?v=6.0.0-wc3"></script>
-  <script type="module" src="/shared/phase38-storefront-mount.js"></script>
+  <script type="module" src="/shared/phase38-storefront-mount.js?review=38"></script>
 </body>
 </html>

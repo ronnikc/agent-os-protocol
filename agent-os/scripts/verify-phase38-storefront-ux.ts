@@ -88,6 +88,12 @@ async function main(): Promise<void> {
     /CREATOR_DRAFT_INVALID/,
   );
 
+  const custom = sf.runDisconnectedCreatorDryRun({
+    agentId: 'did:ccd:mainnet:agent:mobile-review', title: 'Mobile report',
+    inputs: 'URL and target width', deliverable: 'Touch target report', priceDisplay: '1.20 CCD',
+  });
+  assert.equal(custom.previewSummary.agentId, 'did:ccd:mainnet:agent:mobile-review');
+  assert.equal(custom.liveProviderInvoked, false);
   const mktUnwrapped = sf.unwrapMarketplaceList({ data: [{ id: 1 }, { id: 2 }], total: 42 });
   assert.equal(mktUnwrapped.items.length, 2);
   assert.equal(mktUnwrapped.total, 42);
@@ -100,6 +106,11 @@ async function main(): Promise<void> {
   assert.ok(svcHtml.includes('id="p38-checkout-review-panel"'));
   assert.ok(svcHtml.includes('id="p38-fizzl-pilot-card"'));
   assert.equal(sf.FORGE_FIZZL_PILOT_CARD.liveExecutionEnabled, false);
+  assert.ok(svcHtml.includes('id="p38-inspect-forge"'));
+  const example = { amountCcd: '1', callPriceMicroCcd: '50000', expiresAt: 2000 };
+  assert.match(sf.inspectForgeExample(example, 1000), /1,000,000 microCCD.*0\.05 CCD/);
+  assert.throws(() => sf.inspectForgeExample(example, 2000), /expired/);
+  assert.throws(() => sf.inspectForgeExample({ ...example, callPriceMicroCcd: '1000000' }), /unavailable/);
 
   const preview = sf.buildFreeServicePreview({ slug: 'quote-check', title: 'Quote Check', priceDisplay: '0.50 CCD' });
   assert.equal(preview.isFreeSample, true);

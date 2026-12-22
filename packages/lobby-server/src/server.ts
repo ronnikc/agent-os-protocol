@@ -3613,7 +3613,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         'access-control-allow-origin': '*',
         'access-control-allow-methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
         'access-control-allow-headers':
-          'content-type, authorization, mcp-session-id, x-payment, payment-signature, x-payment-identifier, x-idempotency-key, x-provider-job-id, x-agent-os-recovery, x-agent-os-recovery-proof, x-concordium-buyer-proof, x-agentos-device-timestamp, x-agentos-device-nonce, x-agentos-device-signature',
+          'content-type, authorization, mcp-session-id, x-payment, payment-signature, x-payment-identifier, x-idempotency-key, x-provider-job-id, x-agent-os-recovery, x-agent-os-recovery-proof, x-agent-os-caller-role, x-concordium-buyer-proof, x-agentos-device-timestamp, x-agentos-device-nonce, x-agentos-device-signature',
         'access-control-expose-headers': 'mcp-session-id, x-payment-protocol, x-agent-os-artifact-sha256, x-agent-os-order-id',
         'access-control-max-age': '86400',
       });
@@ -4143,7 +4143,12 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           artBytes = orderDeliveredArtifactsMemory.get(`${orderId}:${sha}`);
         }
         if (!artBytes || createHash('sha256').update(artBytes).digest('hex') !== sha) {
-          return json({ ok: false, code: 'ARTIFACT_NOT_FOUND', error: 'Stored private artifact bytes could not be found or verified.' }, 404);
+          return json({
+            ok: false, code: 'DELIVERY_DELAYED_HOLD', paymentStatus: 'finalized',
+            deliveryStatus: 'delayed_hold', recoveryStatus: 'delayed_hold',
+            supportReference: `SUP-${safeOrd.slice(0, 12).toUpperCase()}`,
+            error: 'Payment confirmed. Result delayed. Do not pay again.',
+          }, 202);
         }
         res.writeHead(200, {
           'Content-Type': existingOrd.delivery.contentType || 'application/octet-stream',

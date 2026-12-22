@@ -37,9 +37,9 @@
 | `38.0.7` | Shared Orders, payment status & delivery recovery | PR `#761` (`fc133473`) | Merged | `automated` + real Chromium (7/7 CI) | `verify-phase38-orders-recovery` | Orthogonal state machine, dual-signer pre-check, pre-dispatch journal, `0 CCD` recovery, real Lobby `404` sponsor deny & `202` hold |
 | `38.0.8` | Native desktop Agent Wallet & system tray | PR `#762` (`205ba736`) | Merged | `automated` + local clean-browser (9/9 CI incl. Ubuntu & Windows `cargo test`) | `verify-phase38-desktop-migration`, `verify-desktop-shell`, `verify-desktop-packaging`, Rust `cargo test` (`verify-desktop-rust.yml`) | `--wallet-only` skips Workbench sidecar, tray/menu bar, persistent pause-all, `6.0.0` freeze |
 | `38.0.9` | Device auth, local signing & approval lifecycle | PR `#762` (`205ba736`) | Merged | `automated` + local clean-browser (9/9 CI incl. Ubuntu & Windows `cargo test`) | `verify-phase38-desktop-migration`, `verify-wallet-pairing`, Rust `cargo test` | `NOTIFICATION_CANNOT_SIGN`, single-op unlock + immediate re-lock, lock/sleep/idle/close/pause/restart hooks, disposable-copy migration |
-| `38.0.10` | Fizzl Pay sponsored x402 & Forge adapter | `feat/phase-38-fizzl-a11y-handover-10-12-pr` | Implemented | `automated` + `simulated` (mocks only) | `verify-phase38-fizzl-adapter` | Zero Mainnet spend; `POST /v1/pay` routing, CCD converter fixture, dual-leg receipts, untrusted `SKILL.md` block |
-| `38.0.11` | Cross-platform, mobile, a11y & interrupted payments | `feat/phase-38-fizzl-a11y-handover-10-12-pr` | Implemented | `automated` + local clean-browser | `verify-phase38-matrix-and-a11y` | All 9 interrupted-payment cases, 5 breakpoints, WCAG 2.1 AA automated audit, clean-browser desktop/mobile zero-overflow check |
-| `38.0.12` | Security hardening, migration, docs & handover | `feat/phase-38-fizzl-a11y-handover-10-12-pr` | Implemented | `automated` | `verify-all`, `typecheck-scripts`, `verify-prompt-and-readme` | Final audit + [codex-handover.md](codex-handover.md); stopped before `v6.1.0` |
+| `38.0.10` | Fizzl Pay sponsored x402 & Forge adapter | PR `#763` (`cda59778`) | Merged | `automated` + `simulated` (mocks only) | `verify-phase38-fizzl-adapter` | Zero Mainnet spend; `POST /v1/pay` routing, CCD converter fixture, dual-leg receipts, untrusted `SKILL.md` block |
+| `38.0.11` | Cross-platform, mobile, a11y & interrupted payments | PR `#763` (`cda59778`) | Merged | `automated` + local clean-browser | `verify-phase38-matrix-and-a11y` | All 9 interrupted-payment cases, 5 breakpoints, WCAG 2.1 AA automated audit, clean-browser desktop/mobile zero-overflow check |
+| `38.0.12` | Security hardening, migration, docs & handover | PR `#763` (`cda59778`) | Merged | `automated` | `verify-all`, `typecheck-scripts`, `verify-prompt-and-readme` | Final audit + [codex-handover.md](codex-handover.md); stopped before `v6.1.0` |
 
 ## 3. Owner-Dependent Signing, Distribution & Hardware Credentials
 
@@ -89,10 +89,26 @@ Automated E2E results and moderated human observation results are strictly separ
 | `J07` | Publish your own service | `38.0.5`–`38.0.7`, `38.0.11` | `automated` (`verify-phase38-storefront-ux`, `verify-phase38-orders-recovery`) | `pending_owner` (`0/10` — requires moderated pilot) | `automated` + clean browser `1280×900` & `390×844` (`0` overflow) | `automated` pass (disconnected Creator dry run) |
 | `J08` | Control the desktop wallet | `38.0.8`, `38.0.9`, `38.0.11` | `automated` (`verify-phase38-desktop-migration`, Rust `cargo test` in CI) | `pending_owner` (Win / macOS / Linux physical desktop checks recorded separately) | `automated` + clean browser `1280×900` preview (`wallet.html`, `approval.html`, `0` overflow, safe focus + `Escape`) | `automated` pass (`NOTIFICATION_CANNOT_SIGN`, single-op re-lock, no raw key IPC) |
 
+### Independent review evidence for [#764](https://github.com/ronnikc/agent-os-protocol/pull/764)
+
+The reviewer checked merges #759, #761, #762 and #763 against `cda59778`. All 30 source PR jobs passed. The Website, Lobby and isolated Wallet reported that revision before the fixes. The [PR checks](https://github.com/ronnikc/agent-os-protocol/pull/764/checks) record the exact candidate workflow results.
+
+| Journey | Independent exercise | Limits |
+|---|---|---|
+| J01–J03 | Chromium 158 rendered the service sample without payment, restored the agent name and instructions with a zero limit, and returned from a blocked popup and expired handoff. | Disposable browser profiles. No live mobile wallet approval. |
+| J04 | Chromium migrated disposable IndexedDB wallets, restored the original backup bytes, and repeated Verify and unlock after reload. An unavailable account service kept authority pending until a successful check. | Synthetic keys and controlled account responses. |
+| J05–J06 | The real browser checkout stopped on Escape, expiry and increased CCD fee. A dropped reply after one simulated transfer and one provider invocation blocked repurchase. Marketplace retrieved the original bytes. A delayed or changed result did not download. The buyer checks receipt identifiers, payer, network, transaction and output digest on delivery and recovery. | Controlled CCD rail and intercepted network responses. The browser wallet determines the final network fee. It supplies the hash after sending, so this path records the reference first. The dedicated signer journals the deterministic hash before broadcast. |
+| J07 | Separate Chromium seller and buyer profiles exercised a custom mobile accessibility report from Creator through Seller Studio, discovery, checkout, one receipt, 1.20 CCD of simulated earnings and pause. | Controlled catalog, settlement and publisher endpoints. No public listing, trained-model evaluation or Mainnet funds. Allowed actions in a description do not replace an enforced runtime policy. |
+| J08 | Exercised desktop controllers with an IPC fixture, including pause, resume, review, Escape, a single decision and quit. Rust tests cover the application state, restart persistence and pinned terms. | Native device authentication and installed OS behavior remain owner checks. A local decision is separate from a submitted transfer. |
+
+The visual archive pairs the baseline and fixes at 1280×900 and 390×844 for Launch, Marketplace, Services, Orders, isolated Wallet, desktop Wallet and private review. Additional width checks covered 320, 375, 640, 762, 768, 930, 1366 and 1440 CSS pixels. Browser measurements and markup tests do not certify WCAG conformance or replace human assistive technology testing.
+
+The Services page shows an offline Forge quote example with separate conversion input and illustrative call price. Fizzl Pay stays a quote-only CLI pilot. Status, resume and recovery inspect the local journal without resubmission. Tests use mock responses and require the original first-leg transaction and a second-leg reference before recording delivery. Partner schema confirmation, human testing, W01–W15 and platform signing retain their separate evidence requirements above.
+
 ## 7. Three Independent Release Gates (`v6.1.0`)
 
 | Gate | Status | Condition |
 |---|---|---|
-| **1. Astra / Codex Independent Review & Fix Sprint** | `ready_for_review` | Phase 38 Sprints `38.0.0`–`38.0.12` complete; see [codex-handover.md](codex-handover.md) |
+| **1. Astra / Codex Independent Review & Fix Sprint** | [#764](https://github.com/ronnikc/agent-os-protocol/pull/764) | Completion requires green checks on the reviewed head and independent reviewer merge |
 | **2. Prepare `v6.1.0` Release PR & Tag/Publish** | `held` | Strictly halted — requires Gate 1 completion and separate explicit owner authorization |
 | **3. Public Announcement** | `held` | Strictly halted — requires verified published artifacts, registries & installers |

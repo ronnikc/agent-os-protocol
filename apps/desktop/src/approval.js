@@ -25,8 +25,12 @@ export function validateReviewForDisplay(review, nowMs = Date.now()) {
       return { valid: false, reason: `Missing required approval field: ${field}` };
     }
   }
-  if (typeof review.expiresAtMs !== 'number' || review.expiresAtMs <= nowMs) {
+  if (!Number.isSafeInteger(review.expiresAtMs) || review.expiresAtMs > 8640000000000000 || review.expiresAtMs <= nowMs) {
     return { valid: false, reason: 'This approval request has expired and cannot be approved.' };
+  }
+  if (![review.servicePriceMicro, review.maxFeeMicro, review.maxTotalMicro]
+    .every(value => Number.isSafeInteger(value) && value >= 0)) {
+    return { valid: false, reason: 'Missing or invalid amounts.' };
   }
   const minTotal = Number(review.servicePriceMicro || 0) + Number(review.maxFeeMicro || 0);
   if (Number(review.maxTotalMicro || 0) < minTotal) {
@@ -66,6 +70,7 @@ export function createApprovalWindowController(invokeFn = getTauriInvoke()) {
       const el = document.getElementById(id);
       if (el) el.textContent = val;
     };
+    setText('da-operation', review?.operationId || '—');
     setText('da-origin', review?.origin || '—');
     setText('da-agent', review?.agentId || '—');
     setText('da-recipient', review?.recipientAddress || '—');
@@ -74,7 +79,7 @@ export function createApprovalWindowController(invokeFn = getTauriInvoke()) {
     setText('da-price', review ? `${review.servicePriceMicro} micro-units` : '—');
     setText('da-fee', review ? `${review.maxFeeMicro} micro-units` : '—');
     setText('da-total', review ? `${review.maxTotalMicro} micro-units` : '—');
-    setText('da-expiry', review?.expiresAtMs ? new Date(review.expiresAtMs).toISOString() : '—');
+    setText('da-expiry', Number.isSafeInteger(review?.expiresAtMs) && Math.abs(review.expiresAtMs) <= 8640000000000000 ? new Date(review.expiresAtMs).toISOString() : '—');
 
     const check = validateReviewForDisplay(review);
     if (!check.valid) {
@@ -82,7 +87,7 @@ export function createApprovalWindowController(invokeFn = getTauriInvoke()) {
       setButtonsDisabled(true, false);
     } else {
       setAlert('');
-      setButtonsDisabled(false, false);
+      setButtonsDisabled(!invokeFn, !invokeFn);
     }
 
     // WCAG 2.1 AA safe focus: land focus on summary heading, never on Approve.
@@ -106,19 +111,14 @@ export function createApprovalWindowController(invokeFn = getTauriInvoke()) {
     setButtonsDisabled(true, true);
     setAlert('');
     try {
-      let outcome = {
-        approved: approve,
-        walletLockedAfter: true,
-        message: approve
-          ? 'Approved once and immediately re-locked.'
-          : 'Request declined. Wallet remains locked.',
-      };
-      if (invokeFn) {
-        outcome = await invokeFn('submit_single_approval_decision', {
-          operationId: activeReview.operationId,
-          approve,
-          source: 'window',
-        });
+      if (!invokeFn) throw new Error('No desktop wallet connection. No decision recorded.');
+      const outcome = await invokeFn('submit_single_approval_decision', {
+        operationId: activeReview.operationId,
+        approve,
+        source: 'window',
+      });
+      if (outcome?.operationId !== activeReview.operationId || outcome.approved !== approve || !outcome.walletLockedAfter) {
+        throw new Error('Decision could not be confirmed. Check wallet history.');
       }
       const badge = document.getElementById('da-lock-badge');
       if (badge) badge.textContent = 'Locked';
@@ -145,6 +145,21 @@ export function createApprovalWindowController(invokeFn = getTauriInvoke()) {
     });
     const heading = document.getElementById('da-summary-heading');
     heading?.focus();
+    setButtonsDisabled(true, true);
+    if (!invokeFn) {
+      setAlert('Open a pending request from the desktop wallet.');
+      return;
+    }
+    void invokeFn('current_wallet_review').then(renderReview).catch(() => {
+      setAlert('No matching pending review. Close this window and check the wallet.');
+    });
+    const timer = setInterval(() => {
+      if (activeReview && !busy && Date.now() >= activeReview.expiresAtMs) {
+        setAlert('Request expired. You can decline it or close this window.');
+        setButtonsDisabled(true, false);
+        clearInterval(timer);
+      }
+    }, 1000);
   }
 
   return { mount, renderReview, decide };

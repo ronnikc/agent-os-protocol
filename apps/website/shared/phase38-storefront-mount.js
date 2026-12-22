@@ -9,15 +9,15 @@
  */
 
 import {
+  CREATOR_HANDOFF,
   EDITABLE_CREATOR_EXAMPLES,
   buildFreeServicePreview,
-  readCheckoutDraft,
+  inspectForgeExample,
   readLaunchResumeProgress,
   runDisconnectedCreatorDryRun,
-  saveCheckoutDraft,
   saveLaunchResumeProgress,
-} from './phase38-storefront.js';
-import { renderSharedOrdersPanel } from './orders-client.js';
+} from './phase38-storefront.js?review=38';
+import { mountBrowserOrders } from './browser-orders.js';
 
 function $(id) {
   return typeof document !== 'undefined' ? document.getElementById(id) : null;
@@ -33,9 +33,16 @@ export function initPhase38StorefrontUi() {
     const banner = $('p38-launch-resume-banner');
     const textEl = $('p38-launch-resume-text');
     if (resume && banner && textEl) {
-      const who = resume.agentName ? ` for "${resume.agentName}"` : '';
-      textEl.textContent = `Continue ${resume.selectedTask || 'guided pairing'}${who} (Browse-Only $0 default active).`;
+      textEl.textContent = 'Review your saved setup.';
       banner.hidden = false;
+      const tile = Array.from(launchHub.querySelectorAll('[data-p38-tile]'))
+        .find(el => el.dataset.p38Tile === resume.selectedTask);
+      if (tile) {
+        const link = document.createElement('a');
+        link.href = tile.href;
+        link.textContent = ' Resume ' + tile.querySelector('.p38-tile-title').textContent;
+        banner.appendChild(link);
+      }
     }
     for (const tile of launchHub.querySelectorAll('[data-p38-tile]')) {
       tile.addEventListener('click', () => {
@@ -76,7 +83,11 @@ export function initPhase38StorefrontUi() {
     const dryRunBtn = $('p38-creator-dryrun-btn');
     const statusEl = $('p38-creator-status');
 
+    const handoff = $('p38-creator-continue');
+    const invalidate = () => { if (handoff) handoff.hidden = true; };
+    for (const input of marketHub.querySelectorAll('#p38-creator-wizard input')) input.addEventListener('input', invalidate);
     loadExBtn?.addEventListener('click', () => {
+      invalidate();
       const ex = EDITABLE_CREATOR_EXAMPLES[exampleIdx % EDITABLE_CREATOR_EXAMPLES.length];
       exampleIdx += 1;
       if ($('p38-creator-agent-id') && !$('p38-creator-agent-id').value.trim()) {
@@ -93,13 +104,25 @@ export function initPhase38StorefrontUi() {
 
     dryRunBtn?.addEventListener('click', () => {
       try {
+        invalidate();
         const res = runDisconnectedCreatorDryRun({
           agentId: $('p38-creator-agent-id')?.value || '',
           title: $('p38-creator-title')?.value || '',
           inputs: $('p38-creator-inputs')?.value || '',
           deliverable: $('p38-creator-deliverable')?.value || '',
+          permissions: $('p38-creator-permissions')?.value || '',
+          terms: $('p38-creator-terms')?.value || '',
           priceDisplay: $('p38-creator-price')?.value || '',
         });
+        if (handoff) {
+          handoff.hidden = false;
+          handoff.onclick = () => {
+            try {
+              sessionStorage.setItem(CREATOR_HANDOFF, JSON.stringify(res.previewSummary));
+              location.assign('/services/#creator-draft');
+            } catch { statusEl.textContent = 'Session storage unavailable. Copy your draft to Seller Studio.'; }
+          };
+        }
         if (statusEl) {
           statusEl.textContent = `✓ ${res.previewSummary.sampleOutput} (${res.previewSummary.priceDisplay}; 0 network calls; publishing requires verified agent control).`;
         }
@@ -115,6 +138,27 @@ export function initPhase38StorefrontUi() {
   // 3. Sprint 38.0.6: /services/ wallet-free sample preview & mobile checkout draft preservation
   const servicesHub = $('p38-services-ux-hub');
   if (servicesHub) {
+    const inspect = $('p38-inspect-forge');
+    const status = $('p38-forge-status');
+    let exampleTimer;
+    if (inspect && status) inspect.addEventListener('click', () => {
+      if (inspect.disabled) return;
+      clearTimeout(exampleTimer);
+      inspect.disabled = true;
+      inspect.setAttribute('aria-busy', 'true');
+      try {
+        const example = { amountCcd: '1', callPriceMicroCcd: '50000', expiresAt: Date.now() + 60000 };
+        status.textContent = inspectForgeExample(example);
+        exampleTimer = setTimeout(() => {
+          status.textContent = 'Example expired. Inspect a new example quote.';
+        }, 60000);
+      } catch (err) {
+        status.textContent = err instanceof Error ? err.message : 'Example quote unavailable.';
+      } finally {
+        inspect.disabled = false;
+        inspect.removeAttribute('aria-busy');
+      }
+    });
     const previewBtn = $('p38-btn-free-sample-preview');
     const previewOut = $('p38-free-preview-output');
     previewBtn?.addEventListener('click', () => {
@@ -126,28 +170,16 @@ export function initPhase38StorefrontUi() {
           'Free sample output ($0, no wallet connected): 2 of 3 quotes meet budget & deadline; 1 late quote flagged.',
       });
       if (previewOut) {
-        previewOut.textContent = `${sample.chargeDisplay} · ${sample.sampleOutput} Indicative live price: ${sample.indicativePaidPrice}.`;
+        previewOut.textContent = `${sample.chargeDisplay} · ${sample.sampleOutput} Illustrative price only: ${sample.indicativePaidPrice}.`;
       }
     });
 
-    const searchInput = $('svc-search-input');
-    const savedDraft = readCheckoutDraft(globalThis.localStorage);
-    if (savedDraft?.brief && searchInput && !searchInput.value) {
-      searchInput.value = savedDraft.brief;
-    }
-    searchInput?.addEventListener('change', () => {
-      saveCheckoutDraft(globalThis.localStorage, {
-        slug: 'catalog-search',
-        brief: searchInput.value || '',
-        selectedRail: 'ccd:mainnet',
-      });
-    });
   }
 
   // 4. Sprint 38.0.7: Shared Orders mount rendered consistently across Launch, Marketplace & Services
   const ordersMount = $('p38-orders-mount');
   if (ordersMount) {
-    renderSharedOrdersPanel(ordersMount, { orders: [], total: 0 });
+    mountBrowserOrders(ordersMount);
   }
 }
 

@@ -235,6 +235,20 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
 /// Phase 38 Sprint 38.0.8 — Lightweight Agent Wallet system tray / menu bar / status menu.
 /// Exposes Open Agent Wallet, Pending approval requests (N), Automatic spend ($0 · Off),
 /// Pause all requests / Resume, opt-in Start locked at login, and Quit wallet.
+pub struct WalletMenu {
+    pending: MenuItem<tauri::Wry>,
+    pause: MenuItem<tauri::Wry>,
+    login: MenuItem<tauri::Wry>,
+}
+
+impl WalletMenu {
+    pub fn sync(&self, status: &crate::wallet_mode::WalletModeStatus) {
+        let _ = self.pending.set_text(format_wallet_pending_label(status.pending_approvals));
+        let _ = self.pause.set_text(format_wallet_pause_label(status.requests_paused));
+        let _ = self.login.set_text(format_wallet_autostart_label(status.launch_at_login));
+    }
+}
+
 pub fn setup_wallet_tray(app: &AppHandle) -> tauri::Result<()> {
     let autostart_enabled = app.autolaunch().is_enabled().unwrap_or(false);
     if let Some(wallet_state) = app.try_state::<WalletModeState>() {
@@ -289,8 +303,7 @@ pub fn setup_wallet_tray(app: &AppHandle) -> tauri::Result<()> {
         ],
     )?;
 
-    let pause_item_handle = pause_item.clone();
-    let autostart_item_handle = autostart_item.clone();
+    app.manage(WalletMenu { pending: pending_item, pause: pause_item, login: autostart_item });
 
     let mut builder = TrayIconBuilder::new()
         .menu(&menu)
@@ -307,36 +320,25 @@ pub fn setup_wallet_tray(app: &AppHandle) -> tauri::Result<()> {
                     let _ = window.show();
                     let _ = window.set_focus();
                 }
-                let _ = app.emit("open-approval-review", "tray");
+                let handle = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(msg) = crate::open_wallet_review(handle.clone(), None).await {
+                        let _ = handle.emit("wallet-review-error", msg);
+                    }
+                });
             }
             "wallet_pause" => {
-                if let Some(wallet_state) = app.try_state::<WalletModeState>() {
-                    let next_paused = !wallet_state.snapshot().requests_paused;
-                    if let Ok(updated) = wallet_state.set_requests_paused(next_paused) {
-                        if updated.requests_paused {
-                            if let Some(auth) = app.try_state::<DeviceAuthState>() {
-                                auth.trigger_relock(RelockTrigger::PauseAll);
-                            }
-                        }
-                        let _ = pause_item_handle.set_text(format_wallet_pause_label(updated.requests_paused));
-                        let _ = app.emit("wallet-pause-changed", updated);
-                    }
+                let state = app.state::<WalletModeState>();
+                let paused = !state.snapshot().requests_paused;
+                if let Err(msg) = crate::set_wallet_requests_paused(app.clone(), state, app.state(), paused) {
+                    let _ = app.emit("wallet-review-error", msg);
                 }
             }
             "wallet_autostart" => {
-                let manager = app.autolaunch();
-                let currently_enabled = manager.is_enabled().unwrap_or(false);
-                let next_enabled = if currently_enabled {
-                    let _ = manager.disable();
-                    false
-                } else {
-                    let _ = manager.enable();
-                    true
-                };
-                if let Some(wallet_state) = app.try_state::<WalletModeState>() {
-                    let _ = wallet_state.set_launch_at_login(next_enabled);
+                let enabled = !app.state::<WalletModeState>().snapshot().launch_at_login;
+                if let Err(msg) = crate::set_wallet_autostart(app.clone(), enabled) {
+                    let _ = app.emit("wallet-review-error", msg);
                 }
-                let _ = autostart_item_handle.set_text(format_wallet_autostart_label(next_enabled));
             }
             "wallet_quit" => {
                 if let Some(auth) = app.try_state::<DeviceAuthState>() {

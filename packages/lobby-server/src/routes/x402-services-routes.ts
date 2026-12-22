@@ -663,7 +663,8 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         );
         return true;
       }
-      if (artifact.expectedSha256 && artifact.expectedSha256 !== artifact.sha256) {
+      const actualSha = createHash('sha256').update(Buffer.from(artifact.base64Data, 'base64')).digest('hex');
+      if (actualSha !== artifact.sha256 || (artifact.expectedSha256 && artifact.expectedSha256 !== actualSha)) {
         json(
           {
             ok: false,
@@ -3115,6 +3116,13 @@ export async function handleX402ServicesRoutes(ctx: X402ServicesRouteContext): P
         const pendingDigestCheck = verifyRecoveryRequestDigestMatches(pendingById, input);
         if (!pendingDigestCheck.ok) {
           return replyRequestTermsMismatch(pendingDigestCheck);
+        }
+        // A read-only history check must never re-enter provider dispatch.
+        if (url.searchParams.get('statusOnly') === '1') {
+          json({ ok: false, code: 'DELIVERY_DELAYED_HOLD', paymentStatus: 'finalized',
+            deliveryStatus: 'delayed_hold', recoveryStatus: 'delayed_hold',
+            supportReference: `HOLD-${headerPaymentIdentifier.slice(0, 12).toUpperCase()}` }, 202);
+          return true;
         }
         // Preserve reconciliation / refund path for paid pending deliveries when the listing is
         // quarantined, deleted, or its publisher is suspended (or moderation store is unavailable),

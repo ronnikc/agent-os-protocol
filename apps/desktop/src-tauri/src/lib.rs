@@ -31,6 +31,7 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_deep_link::DeepLinkExt;
+use tauri_plugin_autostart::ManagerExt as AutostartExt;
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
 use tray::{parse_approval_deep_link, should_start_minimized, TrayDaemonState, TrayDaemonStatus};
@@ -101,6 +102,75 @@ fn wallet_keychain_status(wallet_id: String) -> Result<KeychainStatus, String> {
     get_wallet_keychain_status(&wallet_id)
 }
 
+#[derive(Default)]
+struct ReviewSelection(std::sync::Mutex<Option<String>>);
+
+struct TrayReady(bool);
+
+fn sync_wallet_menu(app: &AppHandle) {
+    let status = app.state::<WalletModeState>().snapshot();
+    if let Some(items) = app.try_state::<tray::WalletMenu>() {
+        items.sync(&status);
+    }
+    let _ = app.emit("wallet-status-changed", status);
+}
+
+// Only a previously validated native request can populate a review. A link supplies
+// an identifier, never display terms. Keep the visible review pinned until closed.
+#[tauri::command]
+async fn open_wallet_review(app: AppHandle, request_id: Option<String>) -> Result<(), String> {
+    let review = app.state::<ApprovalWindowState>().pending_review(request_id.as_deref())?;
+    let selection = app.state::<ReviewSelection>();
+    {
+        let mut selected = selection.0.lock().map_err(|_| "Review unavailable".to_string())?;
+        if let Some(window) = app.get_webview_window("approval") {
+            let _ = window.show();
+            let _ = window.set_focus();
+            return if selected.as_ref() == Some(&review.operation_id) { Ok(()) }
+                else { Err("Close the current approval before reviewing another request.".into()) };
+        }
+        if selected.is_some() { return Err("A review is opening.".into()); }
+        *selected = Some(review.operation_id);
+    }
+    if tauri::WebviewWindowBuilder::new(&app, "approval", tauri::WebviewUrl::App("approval.html".into()))
+        .title("Agent Wallet · Private review").inner_size(570.0, 740.0)
+        .content_protected(true).build().is_err() {
+        if let Ok(mut selected) = selection.0.lock() { *selected = None; }
+        return Err("Cannot open the private review window.".into());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn current_wallet_review(window: tauri::WebviewWindow, state: State<'_, ApprovalWindowState>,
+    selection: State<'_, ReviewSelection>) -> Result<ValidatedApprovalReview, String> {
+    if window.label() != "approval" { return Err("Private review window required.".into()); }
+    let id = selection.0.lock().map_err(|_| "Review unavailable".to_string())?
+        .clone().ok_or_else(|| "No active review.".to_string())?;
+    state.pending_review(Some(&id))
+}
+
+#[tauri::command]
+fn quit_wallet(app: AppHandle) -> Result<(), String> {
+    let state = app.state::<WalletModeState>();
+    if !state.snapshot().wallet_only_mode { return Err("Wallet mode required.".into()); }
+    app.state::<DeviceAuthState>().trigger_relock(RelockTrigger::AppRestart);
+    state.request_clean_quit();
+    app.exit(0);
+    Ok(())
+}
+
+#[tauri::command]
+fn set_wallet_autostart(app: AppHandle, enabled: bool) -> Result<WalletModeStatus, String> {
+    let manager = app.autolaunch();
+    (if enabled { manager.enable() } else { manager.disable() })
+        .map_err(|_| "Could not change start at login.".to_string())?;
+    let actual = manager.is_enabled().map_err(|_| "Cannot verify login settings.".to_string())?;
+    let status = app.state::<WalletModeState>().set_launch_at_login(actual)?;
+    sync_wallet_menu(&app);
+    Ok(status)
+}
+
 #[tauri::command]
 fn get_wallet_mode_status(state: State<'_, WalletModeState>) -> WalletModeStatus {
     state.snapshot()
@@ -108,6 +178,7 @@ fn get_wallet_mode_status(state: State<'_, WalletModeState>) -> WalletModeStatus
 
 #[tauri::command]
 fn set_wallet_requests_paused(
+    app: AppHandle,
     wallet_state: State<'_, WalletModeState>,
     auth_state: State<'_, DeviceAuthState>,
     paused: bool,
@@ -116,14 +187,17 @@ fn set_wallet_requests_paused(
     if paused {
         auth_state.trigger_relock(RelockTrigger::PauseAll);
     }
+    sync_wallet_menu(&app);
     Ok(updated)
 }
 
 #[tauri::command]
 fn set_wallet_close_to_tray(
+    ready: State<'_, TrayReady>,
     wallet_state: State<'_, WalletModeState>,
     enabled: bool,
 ) -> Result<WalletModeStatus, String> {
+    if enabled && !ready.0 { return Err("System tray unavailable. Keep the window open.".into()); }
     wallet_state.set_close_to_tray(enabled)
 }
 
@@ -142,15 +216,21 @@ fn get_device_auth_status(auth_state: State<'_, DeviceAuthState>) -> DeviceAuthS
 
 #[tauri::command]
 fn request_approval_review(
+    app: AppHandle,
     approval_state: State<'_, ApprovalWindowState>,
     wallet_state: State<'_, WalletModeState>,
     request: ApprovalReviewRequest,
 ) -> Result<ValidatedApprovalReview, String> {
-    approval_state.stage_review(&request, current_time_ms(), &wallet_state)
+    let review = approval_state.stage_review(&request, current_time_ms(), &wallet_state)?;
+    sync_wallet_menu(&app);
+    Ok(review)
 }
 
 #[tauri::command]
 fn submit_single_approval_decision(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    selection: State<'_, ReviewSelection>,
     approval_state: State<'_, ApprovalWindowState>,
     auth_state: State<'_, DeviceAuthState>,
     wallet_state: State<'_, WalletModeState>,
@@ -158,14 +238,20 @@ fn submit_single_approval_decision(
     approve: bool,
     source: String,
 ) -> Result<ApprovalDecisionOutcome, String> {
-    approval_state.submit_decision(
+    if window.label() != "approval" || source != "window"
+        || selection.0.lock().map_err(|_| "Review unavailable".to_string())?.as_deref() != Some(operation_id.as_str()) {
+        return Err("A matching private review is required.".into());
+    }
+    let outcome = approval_state.submit_decision(
         &operation_id,
         approve,
         &source,
         current_time_ms(),
         &auth_state,
         &wallet_state,
-    )
+    )?;
+    sync_wallet_menu(&app);
+    Ok(outcome)
 }
 
 #[tauri::command]
@@ -261,7 +347,17 @@ pub fn run() {
     let wallet_only = parse_wallet_only_flag(&launch_args) || cfg!(feature = "wallet-only");
     let sidecar_state = SidecarState::default();
     let tray_state = TrayDaemonState::default();
-    let wallet_mode_state = WalletModeState::new_with_args(&launch_args, None);
+    let mut context = tauri::generate_context!();
+    if wallet_only {
+        let config = context.config_mut().app.windows.iter_mut()
+            .find(|w| w.label == "main").expect("main window configuration");
+        config.url = tauri::WebviewUrl::App("wallet.html".into());
+        config.title = "Agent Wallet".into();
+        config.min_width = Some(340.0);
+        config.min_height = Some(480.0);
+        config.width = 600.0;
+        config.height = 760.0;
+    }
     let device_auth_state = DeviceAuthState::default();
     let approval_window_state = ApprovalWindowState::default();
 
@@ -271,12 +367,12 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
-            Some(vec!["--minimized"]),
+            Some(if wallet_only { vec!["--minimized", "--wallet-only"] } else { vec!["--minimized"] }),
         ))
         .plugin(tauri_plugin_deep_link::init())
         .manage(sidecar_state)
         .manage(tray_state)
-        .manage(wallet_mode_state)
+        .manage(ReviewSelection::default())
         .manage(device_auth_state)
         .manage(approval_window_state)
         .invoke_handler(tauri::generate_handler![
@@ -291,6 +387,10 @@ pub fn run() {
             wallet_unseal_unlock_key,
             wallet_clear_unlock_key,
             wallet_keychain_status,
+            open_wallet_review,
+            current_wallet_review,
+            quit_wallet,
+            set_wallet_autostart,
             get_wallet_mode_status,
             set_wallet_requests_paused,
             set_wallet_close_to_tray,
@@ -306,14 +406,17 @@ pub fn run() {
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
-            if wallet_only {
-                let _ = tray::setup_wallet_tray(&handle);
+            let state_dir = app.path().app_data_dir()?;
+            app.manage(WalletModeState::new_with_args(&launch_args, Some(&state_dir)));
+            let ready = if wallet_only {
+                tray::setup_wallet_tray(&handle).is_ok()
             } else {
-                let _ = tray::setup_tray(&handle);
-            }
+                tray::setup_tray(&handle).is_ok()
+            };
+            app.manage(TrayReady(ready));
 
             // Launch minimized to system tray when autostart passes --minimized
-            if should_start_minimized(&launch_args) {
+            if ready && should_start_minimized(&launch_args) {
                 if let Some(window) = handle.get_webview_window("main") {
                     let _ = window.hide();
                 }
@@ -336,6 +439,19 @@ pub fn run() {
                             let _ = window.set_focus();
                         }
                     } else if let Some(review_intent) = parse_review_only_deep_link(url.as_str()) {
+                        if wallet_only || deep_handle.state::<ApprovalWindowState>()
+                            .pending_review(Some(&review_intent.request_id)).is_ok() {
+                            let app = deep_handle.clone();
+                            tauri::async_runtime::spawn(async move {
+                                if let Err(message) = open_wallet_review(app.clone(), Some(review_intent.request_id)).await {
+                                    if let Some(main) = app.get_webview_window("main") {
+                                        let _ = main.show();
+                                        let _ = main.emit("wallet-review-error", message);
+                                    }
+                                }
+                            });
+                            continue;
+                        }
                         // Review-only private approval flow: deep link NEVER auto-signs.
                         let _ = deep_handle.emit("open-approval-review", &review_intent);
                         let _ = deep_handle.emit("open-approvals-modal", review_intent.request_id);
@@ -378,13 +494,30 @@ pub fn run() {
                 }
                 if let Some(wallet_state) = window.app_handle().try_state::<WalletModeState>() {
                     wallet_state.set_locked(true);
-                    if wallet_state.should_hide_window_on_close() {
+                    if window.label() == "main" && wallet_state.snapshot().wallet_only_mode
+                        && window.app_handle().try_state::<TrayReady>().is_some_and(|t| t.0)
+                        && wallet_state.should_hide_window_on_close() {
                         api.prevent_close();
                         let _ = window.hide();
                     }
                 }
             }
+            tauri::WindowEvent::Focused(false) => {
+                if let Some(auth) = window.app_handle().try_state::<DeviceAuthState>() {
+                    auth.trigger_relock(RelockTrigger::ManualLock);
+                }
+            }
             tauri::WindowEvent::Destroyed => {
+                if window.label() == "approval" {
+                    if let Some(selection) = window.app_handle().try_state::<ReviewSelection>() {
+                        if let Ok(mut id) = selection.0.lock() { *id = None; }
+                    }
+                    return;
+                }
+                if window.label() != "main" { return; }
+                if let Some(review) = window.app_handle().get_webview_window("approval") {
+                    let _ = review.close();
+                }
                 if let Some(auth) = window.app_handle().try_state::<DeviceAuthState>() {
                     auth.trigger_relock(RelockTrigger::AppRestart);
                 }
@@ -394,6 +527,6 @@ pub fn run() {
             }
             _ => {}
         })
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running Agent OS Desktop");
 }

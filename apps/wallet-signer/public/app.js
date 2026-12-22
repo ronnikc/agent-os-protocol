@@ -126,7 +126,10 @@ function getActivePassphrase() {
   return state.stagedCandidate ? state.stagedCandidate.passphraseInRam : state.passphraseInRam;
 }
 
+let orderQuery = null;
 function revokeSessionGrants() {
+  orderQuery = null;
+  if ($('wallet-order-summary')) $('wallet-order-summary').textContent = '';
   state.boundPolicyDigest = '';
   state.maxPerOrderMicroCcd = undefined;
   state.grantExpiresAtSec = 0;
@@ -3160,6 +3163,26 @@ $('btn-return-funds')?.addEventListener('click', async () => {
   }
 });
 
+$('wallet-orders-refresh')?.addEventListener('click', () => {
+  const result = $('wallet-order-summary');
+  const payer = state.envelope?.publicMetadata?.dedicatedAccountAddress;
+  const request = crypto.randomUUID();
+  if (!state.unlockedPayload || !payer || state.stagedCandidate || !window.opener || window.opener.closed ||
+      !isAllowedLauncherOrigin(state.launcherOrigin, state.allowedLauncherOrigins)) {
+    result.textContent = 'Unlock and pair this wallet with Launch to check your orders.';
+    return;
+  }
+  orderQuery = request;
+  result.textContent = 'Checking orders…';
+  notifyLauncher('WALLET_ORDER_SUMMARY', { payer, request });
+  setTimeout(() => {
+    if (orderQuery === request) {
+      orderQuery = null;
+      result.textContent = 'Reconnect the buyer account in Launch and check again.';
+    }
+  }, 8000);
+});
+
 // Strict origin-checked postMessage bridge for scoped autonomous order signing
 window.addEventListener('message', async (event) => {
   if (!isAllowedLauncherOrigin(event.origin, state.allowedLauncherOrigins)) {
@@ -3167,6 +3190,19 @@ window.addEventListener('message', async (event) => {
   }
   const msg = event.data;
   if (!msg || msg.channel !== 'agent-os-wallet-signer/v1') return;
+  if (msg.type === 'ORDER_SUMMARY_RESULT') {
+    if (!orderQuery || msg.payload?.request !== orderQuery || !state.unlockedPayload ||
+        event.source !== window.opener || event.origin !== state.launcherOrigin || !Array.isArray(msg.payload.rows)) return;
+    orderQuery = null;
+    const result = $('wallet-order-summary');
+    result.textContent = msg.payload.rows.length ? '' : 'No orders for this payer.';
+    for (const row of msg.payload.rows.slice(0, 20)) {
+      const item = document.createElement('p');
+      item.textContent = [row.orderId, row.status, row.paymentStatus, row.deliveryStatus].join(' · ');
+      result.appendChild(item);
+    }
+    return;
+  }
   // Require the active opener window for privileged grant/signing requests when opened via /launch/!
   const isPrivilegedOp = msg.type === 'BIND_SESSION_GRANT' || msg.type === 'SIGN_AUTHORIZED_ORDER' || msg.type === 'PROVE_CONTROL';
   if (isPrivilegedOp && (!window.opener || event.source !== window.opener)) {

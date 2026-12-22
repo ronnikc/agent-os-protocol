@@ -35,6 +35,8 @@ export function saveGlobalWalletSession(patch) {
       updatedAt: new Date().toISOString(),
     };
     localStorage.setItem(GLOBAL_WALLET_STORAGE_KEY, JSON.stringify(next));
+    if (current.concordiumAddress !== next.concordiumAddress || current.evmAddress !== next.evmAddress ||
+        current.solanaAddress !== next.solanaAddress) window.dispatchEvent(new Event('buyer-session-changed'));
     return next;
   } catch {
     return patch || {};
@@ -66,12 +68,14 @@ export function saveSellerSessionToken({ account, token, identityRef }) {
         expiresAt: Date.now() + 23 * 60 * 60 * 1000,
       }),
     );
+    window.dispatchEvent(new Event('buyer-session-changed'));
   } catch {}
 }
 
 export function clearSellerSessionToken() {
   try {
     sessionStorage.removeItem(SELLER_SESSION_STORAGE_KEY);
+    window.dispatchEvent(new Event('buyer-session-changed'));
   } catch {}
 }
 

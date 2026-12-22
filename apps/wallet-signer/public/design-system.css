@@ -571,3 +571,55 @@ button[aria-busy="true"],
     font-size: 29px;
   }
 }
+
+/* Keep the first task and the cost visible before secondary catalog metrics. */
+main.mkt-main > .mkt-hero, main.launch-main > .launch-hero {
+  padding: 12px 0;
+  margin-bottom: 10px;
+}
+main.mkt-main > .mkt-hero h1, main.launch-main > .launch-hero h1 {
+  margin: 0 auto;
+  font-size: clamp(1.65rem, 3.6vw, 2.45rem);
+}
+main.mkt-main > details, main.launch-main > details {
+  margin-bottom: 16px;
+}
+#p38-orders-mount, #buyer-orders, #launch-step-1, #svc-try-drawer {
+  scroll-margin-top: 88px;
+}
+:is(.launch-main, .mkt-main) :is(button, summary, select, input:not([type=checkbox],[type=radio]), textarea),
+header .mobile-menu-toggle, a.skip-link {
+  min-height: 44px;
+}
+header .mobile-menu-toggle { min-width: 44px; }
+:is(.launch-main, .mkt-main) :is(.p38-panel, .mkt-card, .mkt-row, .mkt-field, .svc-card) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+:is(.launch-main, .mkt-main) summary { cursor: pointer; align-content: center; }
+dialog.p38-panel::backdrop { background: rgb(3 9 19 / 78%); }
+dialog.p38-panel button { margin: 6px 8px 0 0; }
+@media (max-width: 762px) {
+  main.mkt-main > .mkt-hero, main.launch-main > .launch-hero { padding: 0; }
+  .mkt-main .p38-tile-grid, .launch-main .p38-tile-grid { gap: 8px; }
+  .mkt-main .p38-tile, .launch-main .p38-tile { min-width: 0; padding: 12px; }
+  .mkt-main .mkt-row, .mkt-main .global-id-bar-actions { flex-wrap: wrap; }
+  .mkt-main :is(button, input, textarea, select), .launch-main :is(button, input, textarea, select) {
+    max-width: 100%;
+    white-space: normal;
+  }
+}
+
+header .header-left, header .nav-links > a, .launch-main .stepper-btn,
+main .mkt-btn, main .launch-btn, .mkt-metric-card a, .global-id-bar a,
+.p38-panel a:not(.p38-tile), #p38-launch-resume-banner a {
+  min-height: 44px;
+  align-items: center;
+  align-content: center;
+}
+.mkt-metric-card a, .global-id-bar a, #p38-launch-resume-banner a {
+  display: inline-flex;
+}
+@media (prefers-reduced-motion: reduce) {
+  html:focus-within, html { scroll-behavior: auto; }
+}

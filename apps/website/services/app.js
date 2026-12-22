@@ -6,7 +6,9 @@
  * Zero CDN dependencies, zero secret storage, works independently without Lobby or Panel redirects.
  */
 
-import { buildExplorerTxUrl, executeLivePaidX402Service } from '/shared/x402-wallet-pay.js?v=6.0.0-wc3';
+import { verifiedBytes } from '/shared/orders-client.js?review=38';
+import { bindCheckoutDraft, CREATOR_HANDOFF, validateCreatorServiceDraft } from '/shared/phase38-storefront.js?review=38';
+import { buildExplorerTxUrl, executeLivePaidX402Service } from '/shared/x402-wallet-pay.js?v=6.0.0-wc3&review=38';
 import { hasConcordiumSigner, resolveConcordiumProvider } from '/shared/concordium-mobile-wc.js?v=6.0.0-wc3';
 import { createAdminSecurityInboxController } from '/shared/admin-security-inbox.js?v=5.0.0-alerts1';
 import {
@@ -713,7 +715,7 @@ function updateDrawerPayButtonLabel() {
     btn.hidden = true;
     return;
   }
-  const idx = Number($('drawer-rail-select')?.value);
+  const idx = Number($('drawer-rail-select')?.value || NaN);
   const rail = Number.isInteger(idx) ? svc.paymentRails[idx] : undefined;
   if (!rail) {
     btn.hidden = true;
@@ -748,6 +750,7 @@ function openServiceDrawer(slug, mode) {
       })
       .join('');
   }
+  bindCheckoutDraft(svc.slug, 'drawer', svc.paymentRails || []);
   updateDrawerPayButtonLabel();
   if ($('drawer-avatar-wrap')) $('drawer-avatar-wrap').hidden = true;
   if (mode === 'quote') {
@@ -761,7 +764,14 @@ function openServiceDrawer(slug, mode) {
     }
     $('drawer-input-prompt')?.focus();
   } else {
-    void runDrawerDryRun();
+    const price = svc.paymentRails?.[0];
+    $('drawer-status').textContent = 'Free sample · $0 · No wallet or order required.';
+    const example = svc.sampleOutput || svc.exampleOutput;
+    $('drawer-output-pre').textContent = (example
+      ? (typeof example === 'string' ? example : JSON.stringify(example, null, 2))
+      : 'Example brief for ' + svc.title + '\n' + JSON.stringify(svc.sampleInput || {}, null, 2)
+        + '\nRun Free Preview to see the output for your brief.')
+      + (price ? '\nListed price for live work · ' + price.amountDisplay + ' ' + price.asset : '');
   }
   drawer?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
@@ -770,12 +780,16 @@ async function runDrawerLivePaid() {
   const svc = state.activeDrawerService;
   const payBtn = $('btn-drawer-pay-live');
   const statusEl = $('drawer-status');
-  if (!svc) return;
+  if (!svc || payBtn?.disabled) return;
+  if (!$('drawer-input-prompt')?.value.trim() || !$('drawer-rail-select')?.value) {
+    if (statusEl) statusEl.textContent = 'Enter a brief and select a payment rail before review.';
+    return;
+  }
   if (!svc.backendReady) {
     if (statusEl) statusEl.textContent = 'This service is in Draft / Preview Only mode (no live AI provider key bound).';
     return;
   }
-  const idx = Number($('drawer-rail-select')?.value);
+  const idx = Number($('drawer-rail-select')?.value || NaN);
   const rail = Number.isInteger(idx) ? (svc.paymentRails || [])[idx] : undefined;
   if (!rail) {
     if (statusEl) statusEl.textContent = 'Select a valid payment rail before paying.';
@@ -839,12 +853,17 @@ async function runDrawerLivePaid() {
       if (isPrivateOut && privateTokenOut) {
         // v5.0.0: Retrieve private deliverable strictly via Authorization: Bearer header -> revocable Blob URL
         const artRes = await fetch(data.output.artifactUrl, {
+          redirect: 'error', cache: 'no-store',
           headers: { Authorization: `Bearer ${privateTokenOut}` },
         });
+        if (artRes.status === 202) {
+          throw new Error('Payment confirmed. Delivery delayed. Use Your orders to recover the result. Do not pay again.');
+        }
         if (!artRes.ok) {
           throw new Error(`Private artifact fetch failed (HTTP ${artRes.status})`);
         }
         const artBlob = await artRes.blob();
+        await verifiedBytes(new Uint8Array(await artBlob.arrayBuffer()), data.deliveryReceipt?.outputSha256);
         resolvedPreviewUrl = URL.createObjectURL(artBlob);
         window.__aosDrawerPrivateBlobUrl = resolvedPreviewUrl;
       }
@@ -1984,10 +2003,10 @@ async function publishSellerService() {
   const addRail = (onId, chain, amountId, assetId, payToId) => {
     if (!$(onId)?.checked) return;
     const payTo = $(payToId)?.value?.trim() || '';
-    const amountDisplay = $(amountId)?.value?.trim() || '0.05';
+    const amountDisplay = $(amountId)?.value?.trim() || '';
     const asset = ($(assetId)?.value || 'USDC').toUpperCase();
     if (!payTo) return;
-    const num = Number(amountDisplay) || 0.05;
+    const num = Number(amountDisplay);
     const liveUnit = Number(state.spotPrices?.pricesUsd?.[asset]);
     const usdEst = Number.isFinite(liveUnit) && liveUnit > 0
       ? Number((num * liveUnit).toFixed(num * liveUnit < 0.1 ? 6 : 4))
@@ -2001,6 +2020,10 @@ async function publishSellerService() {
   addRail('rail-base-on', 'eip155:8453', 'rail-base-amount', 'rail-base-asset', 'rail-base-payto');
   addRail('rail-sol-on', 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp', 'rail-sol-amount', 'rail-sol-asset', 'rail-sol-payto');
 
+  if (rails.some(r => !/^\d+(?:\.\d+)?$/.test(r.amountDisplay) || !Number.isFinite(Number(r.amountDisplay)) || Number(r.amountDisplay) <= 0)) {
+    if (statusEl) statusEl.textContent = 'Enter a positive price for each receiving address. No listing was published.';
+    return;
+  }
   const rawMcpUrls = ($('seller-mcp-urls')?.value || '')
     .split(',')
     .map((u) => u.trim())
@@ -2187,7 +2210,12 @@ function initServicesPage() {
     }
     $('btn-seller-connect-ccd')?.focus();
   });
-  $('btn-publish-service')?.addEventListener('click', () => { void publishSellerService(); });
+  $('btn-publish-service')?.addEventListener('click', async event => {
+    const button = event.currentTarget;
+    if (button.disabled) return;
+    button.disabled = true;
+    try { await publishSellerService(); } finally { button.disabled = false; }
+  });
   $('btn-jump-seller-studio')?.addEventListener('click', () => switchTab('seller'));
   $('btn-refresh-my-services')?.addEventListener('click', () => { void renderMyPublishedServices(true); });
   $('seller-publisher-did')?.addEventListener('change', () => {
@@ -2214,6 +2242,26 @@ function initServicesPage() {
         }
       }
     } catch {}
+  }
+
+  if (location.hash === '#creator-draft') {
+    try {
+      const draft = JSON.parse(sessionStorage.getItem(CREATOR_HANDOFF));
+      if (draft && validateCreatorServiceDraft(draft).ok) {
+        switchTab('seller');
+        $('seller-template').value = 'custom-agent-service';
+        applySellerTemplate('custom-agent-service');
+        $('seller-title').value = draft.title;
+        $('seller-agent-did').value = draft.agentId;
+        $('seller-description').value = [draft.deliverable, draft.terms,
+          draft.permissions && 'Allowed actions: ' + draft.permissions].filter(Boolean).join(' · ');
+        $('seller-instruction-prompt').value = 'Buyer inputs: ' + draft.inputs + '\nDeliver: ' + $('seller-description').value;
+        const amount = draft.priceDisplay.match(/^(\d+(?:\.\d{1,6})?)\s*CCD$/i);
+        $('rail-ccd-amount').value = amount?.[1] || '';
+        $('seller-publish-status').textContent = 'Draft only. Verify agent control, select your model and confirm all prices before publishing.';
+        $('seller-title').focus();
+      }
+    } catch { $('seller-publish-status').textContent = 'Draft unavailable. Reopen Creator Studio.'; }
   }
 
   // Kick off async catalog refresh (fast same-origin mirror first, then live Lobby refresh in background)

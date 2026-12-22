@@ -12,6 +12,9 @@
  *  - Never allow a second broadcast when `paymentStatus` is `submitted_uncertain` or `finalized`.
  */
 
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 
 export type OrthogonalPaymentStatus = 'unpaid' | 'submitted_uncertain' | 'finalized' | 'failed_before_submit';
@@ -62,6 +65,7 @@ export interface PreDispatchJournalEntry {
   supportReference: string;
   broadcastAttempts: number;
   artifactId?: string;
+  leg2TxHash?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -83,6 +87,36 @@ export function computeDeterministicOrderRef(seed: {
 export class PreDispatchOrderJournal {
   private readonly entries = new Map<string, PreDispatchJournalEntry>();
 
+  constructor(private readonly directory?: string) {}
+
+  static fizzlPay(): PreDispatchOrderJournal {
+    return new PreDispatchOrderJournal(join(homedir(), '.agent-os', 'fizzl-orders'));
+  }
+
+  private file(ref: string): string {
+    if (!this.directory || !/^ord_[0-9a-f]{16}$/.test(ref)) throw new Error('INVALID_ORDER_REFERENCE');
+    return join(this.directory, ref + '.json');
+  }
+
+  private save(entry: PreDispatchJournalEntry, initial = false): PreDispatchJournalEntry {
+    if (this.directory) {
+      mkdirSync(this.directory, { recursive: true, mode: 0o700 });
+      const file = this.file(entry.orderRef);
+      const target = initial ? file : file + '.' + process.pid + '.tmp';
+      try {
+        // Exclusive creation claims a dispatch across processes. Corrupt or partial
+        // records remain blocked. A crash during later updates keeps the initial hold.
+        writeFileSync(target, JSON.stringify(entry), { mode: 0o600, flag: initial ? 'wx' : 'w', flush: true });
+        if (!initial) renameSync(target, file);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'EEXIST') throw new Error('DUPLICATE_DISPATCH_BLOCKED');
+        throw new Error('ORDER_JOURNAL_WRITE_FAILED');
+      }
+    }
+    this.entries.set(entry.orderRef, { ...entry });
+    return { ...entry };
+  }
+
   /**
    * Persists the locally computed deterministic `txHash` BEFORE broadcast.
    * Refuses any duplicate broadcast once an entry is `submitted_uncertain` or `finalized`.
@@ -94,7 +128,7 @@ export class PreDispatchOrderJournal {
     payerAddress: string;
     sponsorAddress?: string;
   }): PreDispatchJournalEntry {
-    const existing = this.entries.get(input.orderRef);
+    const existing = this.get(input.orderRef);
     if (existing) {
       if (existing.paymentStatus === 'submitted_uncertain' || existing.paymentStatus === 'finalized') {
         throw new Error(
@@ -117,15 +151,14 @@ export class PreDispatchOrderJournal {
       createdAt: existing?.createdAt || now,
       updatedAt: now,
     };
-    this.entries.set(input.orderRef, entry);
-    return { ...entry };
+    return this.save(entry, !existing);
   }
 
   /**
    * Verifies returned broadcast hash matches locally computed `txHash` and halts on mismatch.
    */
   confirmBroadcastHash(orderRef: string, returnedTxHash: string): PreDispatchJournalEntry {
-    const entry = this.entries.get(orderRef);
+    const entry = this.get(orderRef);
     if (!entry) throw new Error(`ORDER_NOT_FOUND: ${orderRef}`);
     if (String(returnedTxHash || '').trim().toLowerCase() !== entry.localTxHash.toLowerCase()) {
       throw new Error(
@@ -133,20 +166,21 @@ export class PreDispatchOrderJournal {
       );
     }
     entry.updatedAt = new Date().toISOString();
-    return { ...entry };
+    return this.save(entry);
   }
 
   markFailedBeforeChain(orderRef: string): PreDispatchJournalEntry {
-    const entry = this.entries.get(orderRef);
+    const entry = this.get(orderRef);
     if (!entry) throw new Error(`ORDER_NOT_FOUND: ${orderRef}`);
+    if (entry.paymentStatus === 'finalized') throw new Error('FINALIZED_ORDER_IMMUTABLE');
     entry.paymentStatus = 'failed_before_submit';
     entry.recoveryStatus = 'none';
     entry.updatedAt = new Date().toISOString();
-    return { ...entry };
+    return this.save(entry);
   }
 
   markFinalizedAwaitingDelivery(orderRef: string, opts: { artifactId?: string; delayedHold?: boolean } = {}): PreDispatchJournalEntry {
-    const entry = this.entries.get(orderRef);
+    const entry = this.get(orderRef);
     if (!entry) throw new Error(`ORDER_NOT_FOUND: ${orderRef}`);
     entry.paymentStatus = 'finalized';
     entry.artifactId = opts.artifactId || entry.artifactId;
@@ -158,21 +192,34 @@ export class PreDispatchOrderJournal {
       entry.recoveryStatus = 'available_buyer_only';
     }
     entry.updatedAt = new Date().toISOString();
-    return { ...entry };
+    return this.save(entry);
   }
 
-  markDelivered(orderRef: string, artifactId?: string): PreDispatchJournalEntry {
-    const entry = this.entries.get(orderRef);
+  markDelivered(orderRef: string, artifactId?: string, leg2TxHash?: string): PreDispatchJournalEntry {
+    const entry = this.get(orderRef);
     if (!entry) throw new Error(`ORDER_NOT_FOUND: ${orderRef}`);
     entry.paymentStatus = 'finalized';
     entry.deliveryStatus = 'delivered';
     entry.recoveryStatus = 'completed';
     if (artifactId) entry.artifactId = artifactId;
+    if (leg2TxHash) entry.leg2TxHash = leg2TxHash;
     entry.updatedAt = new Date().toISOString();
-    return { ...entry };
+    return this.save(entry);
   }
 
   get(orderRef: string): PreDispatchJournalEntry | null {
+    if (this.directory) {
+      try {
+        const row = JSON.parse(readFileSync(this.file(orderRef), 'utf8')) as PreDispatchJournalEntry;
+        if (row.orderRef !== orderRef || !row.localTxHash || !['submitted_uncertain', 'failed_before_submit', 'finalized'].includes(row.paymentStatus)) {
+          throw new Error('Invalid order');
+        }
+        return row;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+        throw new Error('ORDER_JOURNAL_UNREADABLE: Check the original payment. Do not resend.');
+      }
+    }
     const e = this.entries.get(orderRef);
     return e ? { ...e } : null;
   }

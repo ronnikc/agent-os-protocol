@@ -102,7 +102,7 @@ export function validateCreatorServiceDraft(draft) {
   const deliverable = String(draft?.deliverable || '').trim();
   const priceDisplay = String(draft?.priceDisplay || '').trim();
 
-  if (!agentId || !/^(did:ccd:(mainnet|testnet):[A-Za-z0-9]{10,80}|agent-[a-z0-9_-]{2,48})$/i.test(agentId)) {
+  if (!agentId || !/^(did:ccd:(mainnet|testnet):(?:agent:[a-z0-9_-]{2,96}|[A-Za-z0-9]{10,80})|agent-[a-z0-9_-]{2,48})$/i.test(agentId)) {
     errors.push('Provide a valid Concordium Agent ID (did:ccd:...) or local trained agent identifier (agent-...).');
   }
   if (title.length < 3 || title.length > 96) {
@@ -139,6 +139,8 @@ export function runDisconnectedCreatorDryRun(draft) {
       title: String(draft.title).trim(),
       inputs: String(draft.inputs).trim(),
       deliverable: String(draft.deliverable).trim(),
+      permissions: String(draft.permissions || '').trim().slice(0, 160),
+      terms: String(draft.terms || '').trim().slice(0, 160),
       priceDisplay: String(draft.priceDisplay || '0 CCD').trim(),
       sampleOutput: `Dry-run preview OK for "${String(draft.title).trim()}" — no live provider called and $0 spent.`,
     },
@@ -162,6 +164,14 @@ export const FORGE_FIZZL_PILOT_CARD = Object.freeze({
   sponsorNotice: 'Dual-leg settlement (Leg 1: Buyer → Fizzl Pay in CCD; Leg 2: Fizzl Pay → Forge in Base USDC). Live execution awaits verified schema & explicit approval.',
   liveExecutionEnabled: false,
 });
+
+// Illustrative values from verify-phase38-fizzl-adapter. No URL, signer or payment action.
+export function inspectForgeExample(example, now = Date.now()) {
+  if (!example || example.amountCcd !== '1' || example.callPriceMicroCcd !== '50000' ||
+      !Number.isFinite(example.expiresAt)) throw new Error('Example quote unavailable.');
+  if (example.expiresAt <= now) throw new Error('Example expired. Inspect a new example quote.');
+  return 'Offline example only. Converting 1 CCD gives 1,000,000 microCCD. The separate sponsored call costs 0.05 CCD in this example. No wallet connection or payment is required.';
+}
 
 export function unwrapServicesCatalog(payload) {
   if (Array.isArray(payload)) return { services: payload, total: payload.length };
@@ -195,7 +205,7 @@ export function buildCheckoutReviewModel(quote, nowMs = Date.now()) {
   const payer = String(quote?.payer || '').trim();
   const recipient = String(quote?.recipient || quote?.payTo || '').trim();
   const servicePrice = String(quote?.servicePrice || quote?.amountDisplay || '').trim();
-  const networkFeeCap = String(quote?.networkFeeCap || quote?.feeCapDisplay || '0 CCD').trim();
+  const networkFeeCap = String(quote?.networkFeeCap || quote?.feeCapDisplay || '').trim();
   const sponsor = String(quote?.sponsor || 'None (direct buyer transfer)').trim();
   const quoteExpiresAt = String(quote?.quoteExpiresAt || quote?.expiresAt || '').trim();
   const maxTotalExpenditure = String(quote?.maxTotalExpenditure || '').trim();
@@ -210,6 +220,7 @@ export function buildCheckoutReviewModel(quote, nowMs = Date.now()) {
     throw new Error('QUOTE_EXPIRED: This quote has expired. Refresh the quote before confirming payment.');
   }
 
+  if (!networkFeeCap) throw new Error('CHECKOUT_QUOTE_INCOMPLETE: Missing fee information.');
   return {
     payer,
     recipient,
@@ -219,7 +230,7 @@ export function buildCheckoutReviewModel(quote, nowMs = Date.now()) {
     quoteExpiresAt,
     maxTotalExpenditure,
     secondsRemaining: Math.max(0, Math.floor((expMs - nowMs) / 1000)),
-    immutableQuoteKey: `${payer}|${recipient}|${servicePrice}|${networkFeeCap}|${maxTotalExpenditure}|${quoteExpiresAt}`,
+    immutableQuoteKey: JSON.stringify([payer, recipient, servicePrice, networkFeeCap, maxTotalExpenditure, sponsor, quote.network, quoteExpiresAt]),
   };
 }
 
@@ -281,3 +292,30 @@ export function readCheckoutDraft(storage) {
     return null;
   }
 }
+
+// A per-tab form draft is intentionally separate from durable public order
+// references. Reopening a form never initiates a payment or submits its text.
+export function bindCheckoutDraft(slug, prefix, rails) {
+  const input = document.getElementById(prefix + '-input-prompt');
+  const select = document.getElementById(prefix + '-rail-select');
+  if (!input || !select) return;
+  const railKey = r => r ? r.chain + '|' + r.asset : '';
+  const key = CHECKOUT_DRAFT_KEY + ':' + slug;
+  const storage = {
+    getItem: () => sessionStorage.getItem(key),
+    setItem: (_, value) => sessionStorage.setItem(key, value),
+  };
+  const saved = readCheckoutDraft(storage);
+  if (saved?.slug === slug) {
+    input.value = saved.brief;
+    const i = rails.findIndex(r => railKey(r) === saved.selectedRail);
+    select.value = i < 0 ? '' : String(i);
+  }
+  const save = () => saveCheckoutDraft(storage, {
+    slug, brief: input.value, selectedRail: railKey(rails[select.value]),
+  });
+  input.oninput = save;
+  select.onchange = save;
+}
+
+export const CREATOR_HANDOFF = 'agent_os_creator_preview_v1';

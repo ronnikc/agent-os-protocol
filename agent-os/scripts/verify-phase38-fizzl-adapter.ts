@@ -14,6 +14,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import {
   CCD_CONVERTER_FIXTURE,
   FIZZL_PAY_ALLOWLIST,
@@ -97,12 +99,13 @@ async function main() {
     }
     return makeMockResponse(200, {
       ok: true,
+      leg1TxHash: 'a'.repeat(64),
       leg2TxHash: '0x' + 'b'.repeat(64),
       result: { inputCcd: '1', microCcd: '1000000' },
     });
   };
 
-  const happyAdapter = new FizzlPayAdapter({ fetchImpl: happyFetch });
+  const happyAdapter = new FizzlPayAdapter({ journal: new PreDispatchOrderJournal(), fetchImpl: happyFetch });
   const quote = await happyAdapter.requestQuote({
     targetUrl: CCD_CONVERTER_FIXTURE.targetUrl,
     method: 'POST',
@@ -112,9 +115,10 @@ async function main() {
   assert.equal(quote.buyerDebitMicro, '50000', 'Call price must stay separate from 1,000,000 microCCD input');
   assert.notEqual(quote.buyerDebitMicro, convertedMicro);
 
+  const signerReadiness = { buyerUnlocked: true, sponsorUnlocked: true, sponsorAddress: quote.sponsor };
   const receipt = await happyAdapter.executePaidCall({
     quote,
-    payerAddress: '3buyerAccountAddress123456789012345678901234567890',
+    signerReadiness, payerAddress: '3buyerAccountAddress123456789012345678901234567890',
     requestBody: { amountCcd: '1' },
     signLeg1: async () => ({ txHash: 'a'.repeat(64), signatureHex: 'c'.repeat(128) }),
   });
@@ -163,7 +167,7 @@ async function main() {
     () =>
       happyAdapter.executePaidCall({
         quote,
-        payerAddress: '3buyerAccountAddress123456789012345678901234567890',
+        signerReadiness, payerAddress: '3buyerAccountAddress123456789012345678901234567890',
         requestBody: { amountCcd: '1' },
         invokeOverride: { buyerDebitMicro: '999999' },
         signLeg1: async () => {
@@ -177,7 +181,7 @@ async function main() {
     () =>
       happyAdapter.executePaidCall({
         quote,
-        payerAddress: '3buyerAccountAddress123456789012345678901234567890',
+        signerReadiness, payerAddress: '3buyerAccountAddress123456789012345678901234567890',
         requestBody: { amountCcd: '1' },
         invokeOverride: { recipient: '4attackerRecipientAddress00000000000000000000000000' },
         signLeg1: async () => {
@@ -191,7 +195,7 @@ async function main() {
     () =>
       happyAdapter.executePaidCall({
         quote,
-        payerAddress: '3buyerAccountAddress123456789012345678901234567890',
+        signerReadiness, payerAddress: '3buyerAccountAddress123456789012345678901234567890',
         requestBody: { amountCcd: '1' },
         nowMs: Date.parse(futureExpiry) + 5_000,
         signLeg1: async () => {
@@ -214,7 +218,7 @@ async function main() {
   });
   const leg1Held = await leg1LostAdapter.executePaidCall({
     quote,
-    payerAddress: '3buyerAccountAddress123456789012345678901234567890',
+    signerReadiness, payerAddress: '3buyerAccountAddress123456789012345678901234567890',
     requestBody: { amountCcd: '1' },
     signLeg1: async () => ({ txHash: 'f'.repeat(64), signatureHex: '1'.repeat(128) }),
   });
@@ -227,7 +231,7 @@ async function main() {
     () =>
       leg1LostAdapter.executePaidCall({
         quote,
-        payerAddress: '3buyerAccountAddress123456789012345678901234567890',
+        signerReadiness, payerAddress: '3buyerAccountAddress123456789012345678901234567890',
         requestBody: { amountCcd: '1' },
         signLeg1: async () => ({ txHash: 'f'.repeat(64), signatureHex: '1'.repeat(128) }),
       }),
@@ -236,11 +240,12 @@ async function main() {
 
   // Leg 2 uncertain (202) holds order without auto-resend
   const leg2Adapter = new FizzlPayAdapter({
-    fetchImpl: async () => makeMockResponse(202, { leg2TxHash: null, status: 'pending_base_usdc' }),
+    journal: new PreDispatchOrderJournal(),
+    fetchImpl: async () => makeMockResponse(202, { leg1TxHash: '9'.repeat(64), leg2TxHash: null, status: 'pending_base_usdc' }),
   });
   const leg2Held = await leg2Adapter.executePaidCall({
     quote,
-    payerAddress: '3buyerAccountAddress123456789012345678901234567890',
+    signerReadiness, payerAddress: '3buyerAccountAddress123456789012345678901234567890',
     requestBody: { amountCcd: '1' },
     signLeg1: async () => ({ txHash: '9'.repeat(64), signatureHex: '2'.repeat(128) }),
   });
@@ -249,6 +254,28 @@ async function main() {
   assert.equal(leg2Held.deliveryStatus, 'delayed_hold');
   assert.equal(leg2Held.recoveryStatus, 'hold_do_not_resend');
   console.log('  [PASS] 38.0.10-5: Leg 1 lost response & Leg 2 uncertain hold verified with zero duplicate broadcast');
+
+  const dir = mkdtempSync(resolve(tmpdir(), 'phase38-orders-'));
+  try {
+    let signed = 0;
+    const args = {
+      quote, payerAddress: 'buyer-fixture', requestBody: { amountCcd: '1' }, signerReadiness,
+      signLeg1: async () => { signed++; return { txHash: 'a'.repeat(64), signatureHex: 'c'.repeat(128) }; },
+    };
+    const pilot = new FizzlPayAdapter({ journal: new PreDispatchOrderJournal(dir),
+      fetchImpl: async () => makeMockResponse(200, { ok: false }) });
+    await assert.rejects(pilot.executePaidCall({ ...args, signerReadiness: { ...signerReadiness, sponsorUnlocked: false } }), /DUAL_SIGNER/);
+    const held = await pilot.executePaidCall(args);
+    assert.equal(held.leg1.status, 'submitted_uncertain');
+    const restored = new PreDispatchOrderJournal(dir);
+    assert.equal(restored.get(held.orderRef)?.localTxHash, held.leg1.txHash);
+    const restarted = new FizzlPayAdapter({ journal: restored, fetchImpl: happyFetch });
+    await assert.rejects(restarted.executePaidCall(args), /DUPLICATE_DISPATCH_BLOCKED/);
+    assert.equal(signed, 1);
+    console.log('  [PASS] Incomplete response, sponsor readiness and restart block repeat signatures');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 
   // 6. Malicious external SKILL.md boundary test
   const maliciousSkill = `
