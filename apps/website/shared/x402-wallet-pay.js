@@ -11,6 +11,7 @@
  */
 
 const CCD_SDK_URL = 'https://esm.sh/@concordium/web-sdk@12.0.2';
+import { concordiumChainId, resolveConcordiumProvider } from './concordium-mobile-wc.js?v=6.0.0-wc3';
 const SOLANA_WEB3_URL = 'https://esm.sh/@solana/web3.js@1.98.0';
 const CCD_WALLET_PROXY_MAINNET = 'https://wallet-proxy.mainnet.concordium.software';
 const CCD_WALLET_PROXY_TESTNET = 'https://wallet-proxy.testnet.concordium.com';
@@ -122,13 +123,17 @@ export function decimalToAtomicBigInt(amountDisplay, decimals) {
     throw new Error(`Invalid payment amount "${amountDisplay}".`);
   }
   const [intPart, fracRaw = ''] = cleaned.split('.');
+  if (!Number.isSafeInteger(decimals) || decimals < 0 || decimals > 255 || /[1-9]/.test(fracRaw.slice(decimals))) {
+    throw new Error('Amount exceeds payment asset precision.');
+  }
   const fracPadded = fracRaw.slice(0, decimals).padEnd(decimals, '0');
   return BigInt(intPart + fracPadded);
 }
 
 export function buildExplorerTxUrl(network, txHash) {
   if (!txHash) return '';
-  const net = String(network || '').toLowerCase();
+  let net = String(network || '').toLowerCase();
+  if (net.startsWith('ccd:')) net = concordiumChainId(net);
   if (net === 'ccd:mainnet') return `https://ccdexplorer.io/mainnet/transaction/${encodeURIComponent(txHash)}`;
   if (net === 'ccd:testnet') return `https://ccdexplorer.io/testnet/transaction/${encodeURIComponent(txHash)}`;
   if (net === 'eip155:1') return `https://etherscan.io/tx/${encodeURIComponent(txHash)}`;
@@ -146,7 +151,7 @@ function sleep(ms) {
 }
 
 async function waitForConcordiumFinality(network, txHash, onStatus) {
-  const proxy = network === 'ccd:testnet' ? CCD_WALLET_PROXY_TESTNET : CCD_WALLET_PROXY_MAINNET;
+  const proxy = concordiumChainId(network) === 'ccd:testnet' ? CCD_WALLET_PROXY_TESTNET : CCD_WALLET_PROXY_MAINNET;
   const maxAttempts = 40;
   for (let i = 1; i <= maxAttempts; i++) {
     try {
@@ -166,7 +171,7 @@ async function waitForConcordiumFinality(network, txHash, onStatus) {
     }
     await sleep(1500);
   }
-  throw new Error(`Timed out waiting for Concordium finality on tx ${txHash}. Check CCDExplorer and retry if finalized.`);
+  throw new Error(`Timed out waiting for Concordium finality on tx ${txHash}. Check the original transfer in CCDExplorer before taking further action. Do not pay again.`);
 }
 
 async function waitForEvmReceipt(eth, txHash, onStatus) {
@@ -216,13 +221,13 @@ export async function sendConcordiumDepositWithMemo({
   if (!cleanTo || !cleanMemo || !cleanAmt) {
     throw new Error('Treasury address, deposit amount, and personal memo reference are all required.');
   }
-  const ccd = window.concordium;
-  if (!ccd) {
-    throw new Error('Concordium Browser Wallet extension not detected. Connect Concordium Wallet to deposit directly.');
-  }
-  onStatus?.('Connecting Concordium Wallet for deposit…');
-  const rawConn = typeof ccd.connect === 'function' ? await ccd.connect() : (await ccd.requestAccounts?.())?.[0];
-  const account = typeof rawConn === 'string' ? rawConn : rawConn?.address || expectedPayer;
+  const provider = await resolveConcordiumProvider({
+    network,
+    preferredAccount: expectedPayer,
+    interactive: true,
+    onStatus,
+  });
+  const account = provider.account;
   if (!account) throw new Error('Concordium Wallet connection was cancelled.');
   if (expectedPayer && account !== expectedPayer) {
     throw new Error(
@@ -237,7 +242,7 @@ export async function sendConcordiumDepositWithMemo({
   const cborMemo = CborMemo.fromString(cleanMemo);
   const memoBlob = new DataBlob(cborMemo.content);
 
-  const txHashRaw = await ccd.sendTransaction(account, AccountTransactionType.TransferWithMemo, {
+  const txHashRaw = await provider.sendTransaction(account, AccountTransactionType.TransferWithMemo, {
     amount: CcdAmount.fromMicroCcd(microCcd),
     toAddress: AccountAddress.fromBase58(cleanTo),
     memo: memoBlob,
@@ -260,7 +265,7 @@ export async function sendConcordiumDepositWithMemo({
  * Executes a real browser-wallet payment for a quoted x402 rail (`accepts[i]`), waits for
  * on-chain confirmation/finality, and returns the exact `PAYMENT-SIGNATURE` header object.
  */
-export async function payX402RailWithWallet({ rail, paymentId, preferredAccount = '', expectedPayer = '', onStatus }) {
+export async function payX402RailWithWallet({ rail, paymentId, preferredAccount = '', expectedPayer = '', onStatus, beforeSend, onBroadcast }) {
   if (!rail || !rail.network || !rail.payTo) {
     throw new Error('Missing x402 payment rail details.');
   }
@@ -274,13 +279,13 @@ export async function payX402RailWithWallet({ rail, paymentId, preferredAccount 
     if (asset !== 'CCD') {
       throw new Error(`Browser direct settlement currently supports native CCD on Concordium (selected asset: ${asset}). Switch to CCD or an EVM rail.`);
     }
-    const ccd = window.concordium;
-    if (!ccd) {
-      throw new Error('Concordium Browser Wallet extension not detected. Install/unlock Concordium Wallet to pay in CCD.');
-    }
-    onStatus?.('Connecting Concordium Browser Wallet…');
-    const rawConn = typeof ccd.connect === 'function' ? await ccd.connect() : (await ccd.requestAccounts?.())?.[0];
-    const account = typeof rawConn === 'string' ? rawConn : rawConn?.address || preferredAccount;
+    const provider = await resolveConcordiumProvider({
+      network,
+      preferredAccount,
+      interactive: true,
+      onStatus,
+    });
+    const account = provider.account;
     if (!account) throw new Error('Concordium Wallet connection was cancelled.');
     if (requiredPayer && account !== requiredPayer) {
       throw new Error(`PAYER_MISMATCH: Connected Concordium account (${account}) does not match expected payer (${requiredPayer}). Switch account in Concordium Wallet and retry.`);
@@ -289,14 +294,15 @@ export async function payX402RailWithWallet({ rail, paymentId, preferredAccount 
     onStatus?.(`Loading Concordium SDK & opening wallet approval for ${amountDisplay} CCD → ${payTo.slice(0, 8)}…`);
     const { AccountAddress, AccountTransactionType, CcdAmount } = await loadConcordiumWebSdk();
     const microCcd = decimalToAtomicBigInt(amountDisplay, 6);
-    const txHashRaw = await ccd.sendTransaction(account, AccountTransactionType.Transfer, {
-      amount: CcdAmount.fromMicroCcd(microCcd),
-      toAddress: AccountAddress.fromBase58(payTo),
-    });
+    if (microCcd <= 0n) throw new Error('Payment must be greater than 0 CCD.');
+    const transfer = { amount: CcdAmount.fromMicroCcd(microCcd), toAddress: AccountAddress.fromBase58(payTo) };
+    await beforeSend?.(account, microCcd);
+    const txHashRaw = await provider.sendTransaction(account, AccountTransactionType.Transfer, transfer);
     const txHash = typeof txHashRaw === 'string' ? txHashRaw.trim() : String(txHashRaw?.hash || txHashRaw || '').trim();
     if (!/^[a-fA-F0-9]{64}$/.test(txHash)) {
       throw new Error(`Concordium Wallet did not return a valid 64-hex transaction hash (got "${txHash}").`);
     }
+    onBroadcast?.(txHash);
     onStatus?.(`Broadcasted ${amountDisplay} CCD (tx ${txHash.slice(0, 12)}…) — waiting for Concordium finality (~4s)…`);
     await waitForConcordiumFinality(network, txHash, onStatus);
 
@@ -352,10 +358,12 @@ export async function payX402RailWithWallet({ rail, paymentId, preferredAccount 
     }
 
     onStatus?.(`Opening wallet prompt to send ${amountDisplay} ${asset} on ${rail.networkName || network}…`);
+    await beforeSend?.(from, decimalToAtomicBigInt(amountDisplay, isNative ? 18 : EVM_TOKENS[network][asset].decimals));
     const txHash = await eth.request({ method: 'eth_sendTransaction', params: [txParams] });
     if (!txHash || !/^0x[a-fA-F0-9]{64}$/.test(txHash)) {
       throw new Error('EVM wallet did not return a valid transaction hash.');
     }
+    onBroadcast?.(txHash);
     onStatus?.(`Broadcasted ${amountDisplay} ${asset} (tx ${txHash.slice(0, 12)}…) — waiting for confirmation…`);
     await waitForEvmReceipt(eth, txHash, onStatus);
 
@@ -459,6 +467,7 @@ export async function payX402RailWithWallet({ rail, paymentId, preferredAccount 
     }
 
     onStatus?.(`Opening Solana wallet to sign & send ${amountDisplay} ${asset}…`);
+    await beforeSend?.(payerStr, decimalToAtomicBigInt(amountDisplay, asset === 'SOL' ? 9 : 6));
     let sig = '';
     if (typeof sol.signAndSendTransaction === 'function') {
       const sent = await sol.signAndSendTransaction(tx);
@@ -474,6 +483,7 @@ export async function payX402RailWithWallet({ rail, paymentId, preferredAccount 
     }
     if (!sig) throw new Error('Solana wallet did not return a transaction signature.');
 
+    onBroadcast?.(sig);
     onStatus?.(`Broadcasted ${amountDisplay} ${asset} (sig ${sig.slice(0, 12)}…) — waiting for Solana finality…`);
     await waitForSolanaFinality(sig, onStatus);
 
@@ -500,7 +510,22 @@ export async function payX402RailWithWallet({ rail, paymentId, preferredAccount 
  *  3. Calls `POST /x402/services/:slug/invoke` with `Payment-Signature` + custom `input`
  *  4. Returns the real delivered output, artifact URL, on-chain explorer URL, and Lobby task receipt
  */
-export async function executeLivePaidX402Service({
+let inCheckout = false;
+export async function executeLivePaidX402Service(options) {
+  if (inCheckout) throw new Error('Finish the current checkout first.');
+  inCheckout = true;
+  try {
+    if (!globalThis.navigator?.locks) throw new Error('Use a browser with cross-tab checkout locking before paying.');
+    return await navigator.locks.request('aos-direct-checkout', { ifAvailable: true }, lock => {
+      if (!lock) throw new Error('Checkout already open in another tab.');
+      return executeReviewedCheckout(options);
+    });
+  } finally {
+    inCheckout = false;
+  }
+}
+
+async function executeReviewedCheckout({
   lobbyOrigin,
   slug,
   selectedChain = '',
@@ -514,9 +539,9 @@ export async function executeLivePaidX402Service({
 }) {
   const cleanOrigin = String(lobbyOrigin || 'https://lobby.agent-os-protocol.com').replace(/\/+$/, '');
   onStatus?.(`1/4 Fetching fresh HTTP 402 quote from /x402/services/${slug}…`);
-  const quoteRes = await fetch(`${cleanOrigin}/x402/services/${encodeURIComponent(slug)}?format=quote`);
+  const quoteRes = await fetch(`${cleanOrigin}/x402/services/${encodeURIComponent(slug)}?format=quote`, { cache: 'no-store', redirect: 'error' });
   const quote = await quoteRes.json().catch(() => ({}));
-  if (!quote?.paymentId || !Array.isArray(quote?.accepts) || quote.accepts.length === 0) {
+  if (!quoteRes.ok || quote?.service?.slug !== slug || !quote?.paymentId || !Array.isArray(quote?.accepts) || quote.accepts.length === 0) {
     throw new Error(quote?.error || `Could not fetch HTTP 402 quote for "${slug}".`);
   }
   if (quote.expiresAt && Number.isFinite(Date.parse(quote.expiresAt)) && Date.parse(quote.expiresAt) <= Date.now()) {
@@ -545,41 +570,74 @@ export async function executeLivePaidX402Service({
       `QUOTE_OFFER_MISMATCH: Quoted price changed from ${expectedAmountDisplay} to ${rail.amountDisplay} ${rail.asset}. Review the updated price before paying.`,
     );
   }
-  if (expectedPayTo !== undefined && String(rail.payTo || '').trim().toLowerCase() !== String(expectedPayTo || '').trim().toLowerCase()) {
+  const destination = value => String(selectedChain).startsWith('eip155:')
+    ? String(value || '').trim().toLowerCase() : String(value || '').trim();
+  if (expectedPayTo !== undefined && destination(rail.payTo) !== destination(expectedPayTo)) {
     throw new Error(
       `QUOTE_OFFER_MISMATCH: Merchant payee destination changed from ${expectedPayTo} to ${rail.payTo}. Signing aborted.`,
     );
   }
 
   onStatus?.(`2/4 Opening wallet to pay ${rail.amountDisplay} ${rail.asset} on ${rail.networkName}…`);
-  const paymentProof = await payX402RailWithWallet({
-    rail,
-    paymentId: quote.paymentId,
-    preferredAccount,
-    expectedPayer,
-    onStatus: (msg) => onStatus?.(`2/4 ${msg}`),
-  });
-
-  onStatus?.(`3/4 Payment finalized on-chain (${paymentProof.txHash.slice(0, 12)}…) — verifying on server & invoking live AI agent…`);
-  const invokeRes = await fetch(`${cleanOrigin}/x402/services/${encodeURIComponent(slug)}/invoke`, {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      'payment-signature': JSON.stringify(paymentProof),
-    },
-    body: JSON.stringify({ input }),
-  });
-  const invokeData = await invokeRes.json().catch(() => ({}));
-  if (!invokeRes.ok || !invokeData?.ok) {
-    throw new Error(invokeData?.error || `Service execution failed (HTTP ${invokeRes.status}). Tx: ${paymentProof.txHash}`);
+  let journal;
+  let paymentProof;
+  try {
+    paymentProof = await payX402RailWithWallet({
+      rail, paymentId: quote.paymentId, preferredAccount, expectedPayer,
+      onStatus: msg => onStatus?.(`2/4 ${msg}`),
+      beforeSend: async (payer, priceAtomic) => {
+        const { reviewCheckout } = await import('./checkout-review.js');
+        const { beginOrder, localOrders } = await import('./browser-orders.js');
+        const { readGlobalWalletSession, saveGlobalWalletSession } = await import('./wallet-session.js?v=6.0.0-wc3');
+        const prior = localOrders([payer]).find(o => o.slug === slug && o.status !== 'delivered');
+        if (prior) throw new Error(`Check original order ${prior.orderId} in Your orders. Do not pay again.`);
+        await reviewCheckout({ origin: cleanOrigin, slug, quote, rail, payer, priceAtomic });
+        const field = rail.network.startsWith('ccd:') ? 'concordiumAddress'
+          : rail.network.startsWith('eip155:') ? 'evmAddress' : 'solanaAddress';
+        if (!readGlobalWalletSession()[field]) saveGlobalWalletSession({ [field]: payer });
+        journal = beginOrder({ orderId: quote.paymentId, slug, network: rail.network, payer, origin: cleanOrigin });
+      },
+      onBroadcast: hash => journal.broadcast(hash),
+    });
+    journal.confirmed();
+  } catch (error) {
+    if (!journal) throw error;
+    if (error?.code === 4001 || error?.code === 'ACTION_REJECTED') journal.rejected();
+    else throw new Error(`Check original order ${quote.paymentId} in Your orders. Do not pay again.`);
+    throw error;
   }
-  onStatus?.(`4/4 ✓ Delivered! Verified on-chain tx ${paymentProof.txHash.slice(0, 12)}…`);
+  paymentProof.paymentIdentifier = quote.paymentId;
+  try {
+    onStatus?.(`3/4 Payment finalized on-chain (${paymentProof.txHash.slice(0, 12)}…) — verifying on server & invoking live AI agent…`);
+    const invokeRes = await fetch(`${cleanOrigin}/x402/services/${encodeURIComponent(slug)}/invoke`, {
+      method: 'POST', redirect: 'error',
+      headers: {
+        'content-type': 'application/json',
+        'payment-signature': JSON.stringify(paymentProof),
+        'x-payment-identifier': quote.paymentId,
+      },
+      body: JSON.stringify({ input, expectedRevision: quote.listingRevision, expectedDisclosureDigest: quote.disclosureDigest }),
+    });
+    const invokeData = await invokeRes.json().catch(() => ({}));
+    if (invokeRes.status !== 200 || !invokeData?.ok || !invokeData.deliveryReceipt) {
+      throw new Error(invokeData?.error || `Service execution failed (HTTP ${invokeRes.status}). Tx: ${paymentProof.txHash}`);
+    }
+    const { verifyDirectDelivery } = await import('./orders-client.js?review=38');
+    const digest = await verifyDirectDelivery(invokeData, {
+      orderId: quote.paymentId, slug, network: rail.network,
+      txHash: paymentProof.txHash, payer: paymentProof.payer,
+    });
+    journal.delivered(digest);
+    onStatus?.(`4/4 ✓ Delivered! Verified on-chain tx ${paymentProof.txHash.slice(0, 12)}…`);
 
-  return {
-    quote,
-    rail,
-    paymentProof,
-    result: invokeData,
-    explorerUrl: paymentProof.explorerUrl,
-  };
+    return {
+      quote,
+      rail,
+      paymentProof,
+      result: invokeData,
+      explorerUrl: paymentProof.explorerUrl,
+    };
+  } catch {
+    throw new Error(`Payment finalized. Check original order ${quote.paymentId} in Your orders. Do not pay again.`);
+  }
 }

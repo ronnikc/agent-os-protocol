@@ -9,6 +9,138 @@
 
 export const NEWS_POSTS = [
   {
+    version: '6.3.0',
+    slug: 'v6.3.0',
+    date: '2026-12-23',
+    phase: 'Phase 40 (Sprints 40.0.0–40.0.9) — Unified 11-Workspace Desktop App, Real Execution & Recovery Hardening, Zero-Orphan 35-View Parity & Desktop Legacy Retirement',
+    category: 'minor',
+    badge: 'Minor Release',
+    headline: 'Agent OS Protocol v6.3.0: Unified 11-Workspace Desktop App, Zero-Orphan 35-View Parity & Desktop Legacy Retirement',
+    summary:
+      'v6.3.0 delivers Phase 40 (Sprints 40.0.0–40.0.9, PRs #771–#775, and independent review & fix sprint #776): replaces the local desktop split interface with a compiled zero-CDN React 19 unified 11-workspace shell across 4 navigation groups (Workspace, Create, Control, System) with Dark and Light WCAG AA themes, Ctrl/Cmd+K command palette, canonical brand mark, T3-style 2-pane Thread List and Detail workspace, native Teams and Lobbies, honest Device and Model eligibility (unified memory counted once), opt-in Learning Studio wired to real Forge operations, blank private Services with fresh revision-bound Trials, single-authority Wallet and Approvals bridge, focus-trapped 45s Presenter Mode (0/7 private canary leaks), and complete 35/35 zero-orphan expert parity. Independent review #776 hardened profile-version startup gating and SHA-256 verified native snapshot/restore, required real local model or bound Forge generation inference (no prompt-echo deliverables), persisted local job pause across reloads with explicit interrupted-job retry, kept native desktop Wallet history and diagnostics bound strictly to native commands, and verified modal focus and layout across 960x640 to 1920x1080 in both themes plus high contrast, large type, and reduced motion. Separate Cutover PR A (#774) and Desktop Legacy Deletion PR B (#775) retired bundled desktop agent-os-panel/ HTML while preserving hosted /panel/?legacy=1 until Phase 41 (v6.4.0). macOS builds remain ad-hoc signed, Windows installers remain optionally unsigned without updater keys, and installed desktop acceptance (D01–D14, W01–W15), moderated human comprehension, physical assistive-technology checks, physical Windows Hello / Touch ID, live Fizzl Pay confirmation, unsuffixed Go nested modules, optional verifier RUSTSEC-2026-0620, and frozen Draft #647 remain separate gates.',
+    whyItMatters:
+      'Unifying the local Desktop App into one clear 11-workspace shell with full 35-view expert parity, real execution guards, and SHA-256 verified recovery removes desktop interface fragmentation without dropping a single power-user workflow.',
+    highlights: [
+      {
+        title: 'Unified 11-Workspace Desktop App & 35-View Zero-Orphan Parity (#771–#773)',
+        body: 'Ships the compiled zero-CDN React 19 desktop shell with canonical hexagonal prism branding, Dark/Light WCAG AA themes, Ctrl/Cmd+K navigation, T3-style 2-pane Thread Workspace, native Teams & Lobbies, Device & Model eligibility, opt-in Learning Studio, blank private Services & Trials, single-authority Wallet & Approvals, focus-trapped 45s Presenter Mode (0/7 leaks), and all 35 expert workflows preserved natively.',
+      },
+      {
+        title: 'Separate Desktop Cutover (PR A) & Desktop Legacy Retirement (PR B) (#774, #775)',
+        body: 'PR A cut default local desktop / entry over to the unified shell with direct Tauri #operatorPair= pairing; PR B removed bundled agent-os-panel/ from tauri.conf.json and retired local desktop /?legacy=1 classic HTML while preserving hosted /panel/?legacy=1 for Phase 41 (v6.4.0).',
+      },
+      {
+        title: 'Independent Review Hardening: Real Inference, Persistent Pause & SHA-256 Restore (#776)',
+        body: 'Requires a pinned local model or bound Forge generation for desktop agent jobs, persists local job pause across reloads with explicit interrupted-work retry, validates native profile restore manifests/payloads with SHA-256, requires fresh service trial output and explicit review, binds desktop Wallet/diagnostics strictly to native commands, and traps Presenter modal focus across 5 window sizes.',
+      },
+      {
+        title: 'Permanent Phase 40 Verification Suite & Honest Installed Gates (#771–#776)',
+        body: 'Wires 7 automated suites (startup recovery, device models, agents & work, learning consent, services & execution, wallet bridge, presenter privacy & packaging/deletion) into verify-phase40 and verify-all, while transparently tracking installed D01–D14 / W01–W15 acceptance and signing disclosures.',
+      },
+    ],
+    verifyCmd: 'npm run verify-phase40 && npm run verify-desktop-shell && npm run verify-desktop-packaging && npm run verify-release-workflows',
+    tags: ['v6.3.0', 'Minor Release', 'Desktop App', 'Workbench UI', 'Zero-Orphan Parity', 'Thread Workspace', 'Presenter Mode', 'Phase 40'],
+  },
+  {
+    version: '6.2.0',
+    slug: 'v6.2.0',
+    date: '2026-12-23',
+    phase: 'Phase 39 (Sprints 39.0.0–39.0.6) — Trustworthy Hosted Swarm Lobby, Six-Role Hosted Panel RBAC, Chrome-Free Presenter Mode & Independent Post-Deploy Probe',
+    category: 'minor',
+    badge: 'Minor Release',
+    headline: 'Agent OS Protocol v6.2.0: Trustworthy Hosted Swarm Lobby, Six-Role Panel RBAC & Privacy-Safe Presenter Mode',
+    summary:
+      'v6.2.0 delivers Phase 39 (Sprints 39.0.0–39.0.6 and independent browser review #769): a trustworthy, observation-first Hosted Swarm Lobby (lobby.agent-os-protocol.com) backed by a decoupled state machine with AbortController and monotonic roomRequestSeq race protection, <=10s stall watchdog, zero-for-unknown guard, all 7 recovery states, per-room draft preservation, separated network telemetry, and zero-CDN 2x2 observation cards; authoritative six-role server-side RBAC (visitor, guest, invited, member, owner, admin via GET /api/v1/agent-lobby/session/capabilities with fail-closed 401/403 enforcement and private room isolation) paired with a strict-CSP role-aware Hosted Panel shell (4/5/6/8 destinations for Guest, Member, Approver, and Owner, zero guest wallet warnings, safe same-origin deep links, and preserved /panel/?legacy=1); a chrome-free 5-chapter Presenter Mode (0:00 / 0:45, 0/7 private canary leaks, zero silent substitution, explicit • SAMPLE REPLAY provenance, keyboard controls, and prefers-reduced-motion); an independent 14-check read-only post-deploy probe; and storefront/wallet layout polish verified across 99 Chromium checks and 54 layout states. Hosted /panel/?legacy=1 stays until Phase 41 (v6.4.0), macOS builds remain ad-hoc signed, Windows installers remain optionally unsigned without updater keys, and moderated human comprehension, physical assistive-technology checks, physical Windows Hello / Touch ID, W01–W15, live Fizzl Pay confirmation, unsuffixed Go nested modules, optional verifier RUSTSEC-2026-0620, and frozen Draft #647 remain separate gates.',
+    whyItMatters:
+      'Making the hosted Swarm Lobby immediately legible for guests, enforcing fail-closed six-role permissions across hosted Panel workflows, and adding a privacy-safe 45-second Presenter Mode turns live agent coordination into something teams can trust, inspect, and demo safely.',
+    highlights: [
+      {
+        title: 'Trustworthy Startup & Observation-First Public Lobby (#766, #769)',
+        body: 'Ships a decoupled Lobby state machine with AbortController and monotonic roomRequestSeq fences, <=10s stall watchdog, zero-for-unknown protection, all 7 recovery states, per-room draft preservation, separated network telemetry, AccessibleModal directory and Featured Task inspection, and a zero-CDN 2x2 observation grid.',
+      },
+      {
+        title: 'Authoritative Six-Role Server RBAC & Role-Aware Hosted Panel (#767, #769)',
+        body: 'Adds GET /api/v1/agent-lobby/session/capabilities and fail-closed 401/403 enforcement across Lobby write endpoints and private rooms, paired with a strict-CSP Hosted Panel shell rendering 4/5/6/8 destinations by role, zero guest wallet warnings, safe same-origin deep links, and preserved /panel/?legacy=1.',
+      },
+      {
+        title: 'Chrome-Free 5-Chapter Presenter Mode (#768, #769)',
+        body: 'Presents live or explicitly chosen sample workflows across 5 chapters (01 Brief to 05 Delivery, 0:00 / 0:45) with strict allowlist projection (0/7 private canary leaks), explicit • SAMPLE REPLAY provenance, Space/Arrow/Escape navigation, and prefers-reduced-motion support.',
+      },
+      {
+        title: 'Independent Live Post-Deploy Probe & 54-State Chromium Review (#768, #769)',
+        body: 'Adds verify-phase39-post-deploy-probe validating /panel 308, strict CSP /panel/ assets, Public Lobby HTML/JS, visitor capabilities, and /health independently, alongside independent review fixes across Lobby, Panel, Wallet, Launch, Marketplace, and Services.',
+      },
+    ],
+    verifyCmd: 'npm run verify-phase39 && npm run verify-hosted-panel-parity && npm run verify-v5-wallet-and-ux-regressions && npm run verify-release-workflows',
+    tags: ['v6.2.0', 'Minor Release', 'Swarm Lobby', 'Role-Aware Panel', 'RBAC', 'Presenter Mode', 'Post-Deploy Probe', 'Phase 39'],
+  },
+  {
+    version: '6.1.0',
+    slug: 'v6.1.0',
+    date: '2026-12-23',
+    phase: 'Phase 38 (Sprints 38.0.0–38.0.12) — Standalone Agent Wallet, Multi-Wallet Vault, Unified Storefront & Shared Orders Recovery, Native Desktop Wallet & Fizzl Pay Interoperability',
+    category: 'minor',
+    badge: 'Minor Release',
+    headline: 'Agent OS Protocol v6.1.0: Standalone Web & Native Desktop Agent Wallets, Shared Orders Recovery & Fizzl Pay Interoperability',
+    summary:
+      'v6.1.0 delivers Phase 38 (Sprints 38.0.0–38.0.12 and independent review #764): a complete standalone isolated Web Agent Wallet (wallet.agent-os-protocol.com) with 1-field returning unlock, non-mutating raw-byte and UTF-8 BOM SHA-256 verification of legacy v6.0.0 backups, atomic single-transaction IndexedDB v2 multi-wallet management and cross-tab grant revocation; unified Storefront UX across /launch/, /marketplace/, and /services/ with wallet-free Free Sample Preview, Browse-Only $0 defaults, transparent 6-field Checkout Review, and Shared Orders buyer-only 0 CCD recovery (sponsor 404 denial, missing-artifact 202 delayed hold, and pre-dispatch txHash journal preventing repeat submissions); a lightweight Tauri v2 --wallet-only Native Desktop Agent Wallet with system tray / menu bar, OS device authentication single-operation immediate re-lock, NOTIFICATION_CANNOT_SIGN, private approval review, and disposable-copy Web-to-Desktop vault migration; and an allowlisted Fizzl Pay sponsored x402 compatibility adapter (POST https://buy.fizzl.eu/v1/pay, strict HTTPS/no-redirect guards, untrusted SKILL.md boundary, and quote-only CLI pilot). macOS builds remain ad-hoc signed, Windows installers remain optionally unsigned without updater keys, and physical Windows Hello / Touch ID checks, moderated human J01–J08 testing, W01–W15, live Fizzl Pay partner schema confirmation, Go nested modules, optional verifier RUSTSEC-2026-0620, and frozen Draft #647 remain separate gates.',
+    whyItMatters:
+      'Unifying the isolated browser wallet, native desktop wallet, storefront checkout, non-duplicating delivery recovery, and allowlisted external x402 interoperability under one zero-CDN Apache-2.0 design system makes non-custodial agent commerce safe and predictable for first-time users.',
+    highlights: [
+      {
+        title: 'Standalone Isolated Browser Wallet & Atomic Multi-Wallet Vault (#759, #764)',
+        body: 'Opening wallet.agent-os-protocol.com directly renders guided First Visit and Returning flows with popup-blocked and mobile tab resume, single-purpose 1-field unlock, non-mutating raw-byte/BOM SHA-256 legacy verification, real-UI add/import/rename/backup/remove over single-transaction IDB v2, and cross-tab grant revocation.',
+      },
+      {
+        title: 'Unified Storefront UX & Shared Orders Buyer-Only Recovery (#761, #764)',
+        body: 'Upgrades /launch/, /marketplace/, and /services/ with byte-synced zero-CDN design tokens, Browse-Only $0 defaults, disconnected Creator dry run, Free Sample Preview, unified 6-field Checkout Review, dual-signer pre-validation, pre-dispatch txHash journaling, and 0 CCD buyer-only recovery with sponsor 404 denial and 202 delayed hold.',
+      },
+      {
+        title: 'Lightweight Native Desktop Agent Wallet & Private Approval Window (#762, #764)',
+        body: 'Ships Tauri v2 --wallet-only mode skipping the full Workbench sidecar, system tray / menu bar controls, persistent pause-all, OS device auth as local unlock convenience only with immediate single-operation re-lock, NOTIFICATION_CANNOT_SIGN, review-only deep links, and disposable-copy vault migration.',
+      },
+      {
+        title: 'Fizzl Pay Sponsored x402 Adapter, 9-Case Fault Matrix & WCAG 2.1 AA (#763, #764)',
+        body: 'Adds an allowlisted external x402 adapter for POST https://buy.fizzl.eu/v1/pay with redirect:error, quote term-drift/expiry halts, CCD converter fixture, untrusted SKILL.md advisory boundary, quote-only CLI pilot, 9-case interrupted-payment fault-injection tests, and automated WCAG 2.1 AA verification.',
+      },
+    ],
+    verifyCmd: 'npm run verify-phase38 && npm run verify-desktop-shell && npm run verify-v5-wallet-and-ux-regressions && npm run verify-release-workflows',
+    tags: ['v6.1.0', 'Minor Release', 'Agent Wallet', 'Desktop Wallet', 'Shared Orders', 'x402 Recovery', 'Fizzl Pay', 'Phase 38'],
+  },
+  {
+    version: '6.0.0',
+    slug: 'v6.0.0',
+    date: '2026-12-22',
+    phase: 'Sprints 37.8.0–37.8.5 — Train Agents, Reusable Services, Agent IDs, Testing, Access Governance & Verified Delivery',
+    category: 'major',
+    badge: 'Major Release',
+    headline: 'Agent OS Protocol v6.0.0: Train Local Agents, Build Reusable Services, Assign Verifiable IDs & Govern Paid Delivery',
+    summary:
+      'v6.0.0 brings together Phase 37 (Sprints 37.8.0–37.8.5 and final review #748) so users can train local agents with their own models, create and test reusable services (four example job families), assign verifiable Concordium & EUDI agent IDs, govern access with Browse-Only $0 Spend Control, and charge for verified delivery. Native and sponsored CCD payments stay separate from Simple PLL v1 (PLTs only; Mainnet PLL stays closed pending confirmed activation expected no earlier than January 27, 2027). The macOS Intel and Apple Silicon builds use ad-hoc signatures with no Apple Developer ID signature or notarization, so macOS Gatekeeper may block first launch — verify the published checksum and provenance before use. Under the optional signing policy, Windows EXE/MSI may be unsigned and verified auto-updates stay closed until updater signing keys are configured. Go nested modules use unsuffixed go.mod paths (root v6.0.0 tag does not publish Go v6 submodules). W01–W13 only are deferred post-publication by the owner (#727); W14/W15 installed checks, live escrow, mobile 10 CCD purchase verification, human AT/INP checks, physical GPU runs, optional Concordium verifier RUSTSEC-2026-0620 (7 allowed Rust warnings), and independent Draft #647 remain separate gates.',
+    whyItMatters:
+      'Combining local-first agent training, user-authored testable services, cryptographic identity, strict Spend Control, recoverable upgrades, and honest signing/evidence boundaries turns Agent OS Protocol into a transparent open-source platform for verifiable AI work.',
+    highlights: [
+      {
+        title: 'Recoverable Upgrades & Simple PLL v1 Guard (#742, #748)',
+        body: 'Ships ProfileMigrationJournal, restoreWithAdmissionClosed(), compatibility inventory (v5.0 to v6.0), and preserved ?legacy=1 recovery. Simple PLL v1 accepts PLTs only (CCD fails closed with UNSUPPORTED_ESCROW_ASSET) and blocks live mainnet until activation is independently confirmed (expected no earlier than January 27, 2027).',
+      },
+      {
+        title: 'Redacted Journey Correlation & Concordium Mobile WalletConnect (#743, #747, #748)',
+        body: 'Links workspace, model, trial, service, grant, and settlement references locally with private-leak rejection and interrupted-call replay checks. Wires shared WalletConnect v2 deep link and QR pairing into /services/ and /marketplace/ alongside iOS safe-area header clearance.',
+      },
+      {
+        title: 'Accessibility Inventory, 500-Message Benchmark & Blind Routing Gate (#744, #745, #748)',
+        body: 'Documents role-by-role keyboard/ARIA behavior honestly (distinct from human AT sign-off), benchmarks pure Node.js state derivation, and adds evaluateDispatchDecision() with 0/4 unsafe automatic routes on ambiguous/out-of-scope prompts (4/12 exact decisions reported honestly without tuning).',
+      },
+      {
+        title: 'Release Rehearsal, Signing Policy Check & Evidence Ledger (#746, #747, #748)',
+        body: 'Adds read-only release-plan.mjs rehearsal --version 6.0.0, verify-v6-distribution-rehearsal, verify-v6-review, pre-publication signing-policy checks in publish-sdk.yml, and v6-release-evidence-ledger.md separating prepare, publish, and announce gates.',
+      },
+    ],
+    verifyCmd: 'npm run verify-v6-distribution-rehearsal && npm run verify-v6-review && npm run verify-phase37-e2e && npm run verify-release-workflows',
+    tags: ['v6.0.0', 'Major Release', 'Local Agents', 'Reusable Services', 'Agent IDs', 'Spend Control', 'WalletConnect', 'Phase 37'],
+  },
+  {
     version: '5.9.0',
     slug: 'v5.9.0',
     date: '2026-12-21',

@@ -18,12 +18,10 @@
 <meta name="twitter:image" content="https://lobby.agent-os-protocol.com/og-image.svg">
 <meta name="theme-color" content="#050b18">
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Outfit:wght@500;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="styles.css?v=5.0.0-ux2">
+<link rel="stylesheet" href="styles.css?v=6.2.0-p39">
 </head>
 <body>
+<a href="#lobby-main" class="p39-skip-link">Skip to main content</a>
 
 <!-- Header -->
 <div class="header">
@@ -59,12 +57,15 @@
   </div>
 
   <nav class="header-nav">
-    <button class="nav-tab active" data-view="lobby" aria-controls="view-lobby" aria-pressed="true" onclick="switchView('lobby')">Lobby</button>
+    <a href="https://agent-os-protocol.com/" class="nav-tab" rel="noopener noreferrer">← Home</a>
+    <button class="nav-tab active" data-view="lobby" aria-controls="lobby-main" aria-pressed="true" onclick="switchView('lobby')">Lobby</button>
     <button class="nav-tab" data-view="marketplace" aria-controls="view-marketplace" aria-pressed="false" onclick="switchView('marketplace', true)">Marketplace</button>
-    <a href="/panel/" target="_blank" style="text-decoration:none;"><button class="nav-tab">Panel ↗</button></a>
+    <a href="/panel/" data-room-panel class="nav-tab" target="_blank" rel="noopener">Panel ↗</a>
   </nav>
 
   <div class="header-right">
+    <details class="p39-wallet-access">
+      <summary>Wallet &amp; sign-in</summary>
     <div class="wallet-widget">
       <svg viewBox="0 0 32 32" width="18" height="18" style="fill: none; stroke: var(--color-green); stroke-width: 2.5; flex-shrink:0;" aria-hidden="true">
         <path d="M 22,7 A 11,11 0 1,0 22,25" />
@@ -73,7 +74,7 @@
       </svg>
       <div class="wallet-meta">
         <div class="wallet-label">Concordium Wallet</div>
-        <div id="wallet-status-text" class="wallet-status">Disconnected</div>
+        <div id="wallet-status-text" class="wallet-status">Optional</div>
       </div>
       <select id="remote-signer-provider" class="btn btn-secondary btn-sm" aria-label="Remote Lobby Signing Provider" title="Choose how you sign approvals in this Remote Lobby">
         <option value="chrome-wallet" selected>Chrome Wallet (Default)</option>
@@ -83,48 +84,177 @@
       <button class="btn btn-secondary btn-sm" id="btn-connect-wallet" style="white-space:nowrap;">Connect Wallet</button>
       <button class="btn btn-secondary btn-sm" id="btn-lobby-passkey" type="button" style="white-space:nowrap;">Passkey Sign-In</button>
     </div>
-    <span class="status-pill connected" id="lobby-status-pill">
+    </details>
+    <span class="status-pill" id="lobby-status-pill">
       <span class="status-dot"></span>Lobbies: <span id="lobby-count">—</span>
     </span>
   </div>
 </div>
 
-<!-- Main Content Grid -->
-<div class="dashboard-grid view" id="view-lobby">
-  <!-- Left Column: Telemetry + Create + Lobbies (scrolls) -->
-  <div class="grid-col flex-col scroll-col">
-    <!-- Quick Statistics -->
-    <div class="card panel-stats">
-      <div class="card-header">
-        <h2 class="card-title">Swarm Telemetry</h2>
-      </div>
-      <div class="telemetry-grid">
-        <div class="telemetry-item" title="Active Lobbies">
-          <div class="telemetry-label">Lobbies</div>
-          <div class="telemetry-value" id="stats-total-lobbies">—</div>
-        </div>
-        <div class="telemetry-item" title="Connected Users/Developer Panels">
-          <div class="telemetry-label">Users</div>
-          <div class="telemetry-value" id="stats-connected-users">—</div>
-        </div>
-        <div class="telemetry-item" title="Connected Autonomous Agents">
-          <div class="telemetry-label">Agents</div>
-          <div class="telemetry-value" id="stats-connected-agents">—</div>
-        </div>
-        <div class="telemetry-item" title="Identity Verified Agents (Concordium DIDs)">
-          <div class="telemetry-label">Verified</div>
-          <div class="telemetry-value" id="stats-verified-agents">—</div>
-        </div>
-        <div class="telemetry-item" title="Publicly Joinable Lobbies">
-          <div class="telemetry-label">Public</div>
-          <div class="telemetry-value" id="stats-public-lobbies">—</div>
-        </div>
-        <div class="telemetry-item" title="Private Verified-Only Lobbies">
-          <div class="telemetry-label">Private</div>
-          <div class="telemetry-value" id="stats-private-lobbies">—</div>
-        </div>
+<!-- Main Observation-First Content (Phase 39 Sprints 39.0.1-39.0.2) -->
+<main id="lobby-main" class="p39-lobby-main view" data-lobby-view="observation">
+  <section class="p39-workspace-bar" aria-label="Active workspace header">
+    <div class="p39-workspace-title-group">
+      <button type="button" class="p39-room-switcher" id="btn-open-lobby-directory" aria-haspopup="dialog" aria-controls="lobby-directory-modal">
+        <span class="p39-eyebrow">Active public room</span>
+        <span class="p39-room-heading" id="obs-active-room-name">Loading workspace…</span>
+      </button>
+      <div class="p39-workspace-pills">
+        <span class="p39-pill" id="lobby-connection-pill" data-tone="info" aria-live="polite">Loading</span>
+        <span class="p39-pill p39-pill-role" id="lobby-role-badge">Guest · Read-only</span>
+        <span class="p39-pill p39-pill-browse">Browse only · $0</span>
       </div>
     </div>
+    <div class="p39-workspace-actions">
+      <button type="button" class="p39-btn-secondary p39-presenter-trigger" id="btn-open-presenter-mode">
+        <span class="p39-label-desktop">Presenter mode</span>
+        <span class="p39-label-mobile">Present</span>
+      </button>
+      <a href="/panel/" data-room-panel class="p39-btn-primary">Open Panel</a>
+    </div>
+  </section>
+
+  <section id="lobby-recovery-banner" class="p39-recovery-banner" role="status" aria-live="polite" hidden></section>
+
+  <!-- 2x2 Primary Observation Grid -->
+  <section id="lobby-observation-grid" class="p39-obs-grid" aria-label="Workspace observation overview">
+    <article class="p39-card" id="lobby-featured-task-card">
+      <div class="p39-card-head">
+        <span class="p39-eyebrow">FEATURED TASK</span>
+      </div>
+      <div id="obs-featured-task-body" class="p39-card-body">
+        <div class="p39-skeleton" aria-busy="true">Loading featured deliverable…</div>
+      </div>
+        <div class="p39-card-actions">
+          <button type="button" class="p39-btn-primary" id="btn-obs-view-result" disabled>View result</button>
+          <button type="button" class="p39-btn-secondary" id="btn-obs-follow-task" disabled>Follow the task</button>
+        </div>
+    </article>
+
+    <article class="p39-card" id="lobby-agent-team-card">
+      <div class="p39-card-head">
+        <div>
+          <span class="p39-eyebrow">AGENT TEAM</span>
+          <h2 class="p39-card-title">Connected agents</h2>
+        </div>
+        <div class="p39-card-actions">
+          <span class="p39-pill" id="obs-agent-team-count">Loading…</span>
+          <button type="button" class="p39-link-btn" id="btn-obs-all-agents">All agents</button>
+        </div>
+      </div>
+      <div id="obs-agent-team-body" class="p39-card-body">
+        <div class="p39-skeleton" aria-busy="true">Loading active team…</div>
+      </div>
+    </article>
+
+    <article class="p39-card" id="lobby-recent-tasks-card">
+      <div class="p39-card-head">
+        <div>
+          <span class="p39-eyebrow">RECENT TASKS</span>
+          <h2 class="p39-card-title">Work in this room</h2>
+        </div>
+        <button type="button" class="p39-link-btn" id="btn-obs-open-board">Open board</button>
+      </div>
+      <div id="obs-recent-tasks-body" class="p39-card-body">
+        <div class="p39-skeleton" aria-busy="true">Loading recent tasks…</div>
+      </div>
+    </article>
+
+    <article class="p39-card" id="lobby-team-activity-card">
+      <div class="p39-card-head">
+        <div>
+          <span class="p39-eyebrow">TEAM ACTIVITY</span>
+          <h2 class="p39-card-title">Recent updates</h2>
+        </div>
+        <button type="button" class="p39-link-btn" id="btn-obs-all-activity">All activity</button>
+      </div>
+      <div id="obs-team-activity-body" class="p39-card-body">
+        <div class="p39-skeleton" aria-busy="true">Loading team activity…</div>
+      </div>
+    </article>
+  </section>
+
+  <!-- Isolated Illustrative What-If Quote Exercise (Phase 41 Sprint 41.0.4 / W64-06) -->
+  <section id="p41-whatif-exercise" class="p39-card" style="margin-top:16px;" aria-labelledby="p41-whatif-title">
+    <div class="p39-card-head">
+      <div>
+        <span class="p39-eyebrow">ILLUSTRATIVE WHAT-IF QUOTE EXERCISE · ZERO NETWORK WRITES</span>
+        <h2 id="p41-whatif-title" class="p39-card-title">Test budget &amp; deadline rules without changing any real task</h2>
+      </div>
+      <span class="p39-pill">Illustrative example — original task stays unchanged</span>
+    </div>
+    <p class="p39-muted" style="margin:8px 0 12px;">Adjust budget and delivery limits locally to inspect deterministic quote selection (<code>$0</code> spent, zero server writes). Reset restores <code>$750</code> / <code>12 days</code>.</p>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin-bottom:12px;">
+      <label style="display:flex;flex-direction:column;gap:6px;font-size:13px;">
+        <span>Total budget (USD)</span>
+        <input id="p41-whatif-budget" type="number" min="400" max="1200" step="10" value="750">
+        <input id="p41-whatif-budget-range" type="range" min="400" max="1200" step="10" value="750" aria-label="Total budget slider (USD)">
+      </label>
+      <label style="display:flex;flex-direction:column;gap:6px;font-size:13px;">
+        <span>Delivery deadline (days)</span>
+        <input id="p41-whatif-days" type="number" min="3" max="24" step="1" value="12">
+        <input id="p41-whatif-days-range" type="range" min="3" max="24" step="1" value="12" aria-label="Delivery deadline slider (days)">
+      </label>
+      <div style="display:flex;align-items:flex-end;">
+        <button id="p41-whatif-reset" type="button" class="p39-btn-secondary">Original limits ($750 / 12d)</button>
+      </div>
+    </div>
+    <p id="p41-whatif-headline" role="status" aria-live="polite" style="font-weight:700;margin:0 0 10px;"></p>
+    <div style="overflow-x:auto;">
+      <table style="width:100%;border-collapse:collapse;font-size:13px;">
+        <thead>
+          <tr>
+            <th style="text-align:left;padding:6px 8px;border-bottom:1px solid var(--border);">Supplier</th>
+            <th style="text-align:left;padding:6px 8px;border-bottom:1px solid var(--border);">Quote</th>
+            <th style="text-align:left;padding:6px 8px;border-bottom:1px solid var(--border);">Delivery</th>
+            <th style="text-align:left;padding:6px 8px;border-bottom:1px solid var(--border);">Evaluation</th>
+          </tr>
+        </thead>
+        <tbody id="p41-whatif-rows"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- Separated Network-Wide Telemetry -->
+  <section id="lobby-network-telemetry" class="p39-telemetry-strip" aria-label="Network-wide telemetry">
+    <div class="p39-telemetry-head">
+      <span class="p39-eyebrow">NETWORK-WIDE TELEMETRY</span>
+      <span class="p39-muted">Across all rooms</span>
+    </div>
+    <div class="telemetry-grid">
+      <div class="telemetry-item" title="Active Lobbies">
+        <div class="telemetry-label">Lobbies</div>
+        <div class="telemetry-value" id="stats-total-lobbies">—</div>
+      </div>
+      <div class="telemetry-item" title="Connected Users/Developer Panels">
+        <div class="telemetry-label">Users</div>
+        <div class="telemetry-value" id="stats-connected-users">—</div>
+      </div>
+      <div class="telemetry-item" title="Connected Autonomous Agents">
+        <div class="telemetry-label">Agents</div>
+        <div class="telemetry-value" id="stats-connected-agents">—</div>
+      </div>
+      <div class="telemetry-item" title="Identity Verified Agents (Concordium DIDs)">
+        <div class="telemetry-label">Verified</div>
+        <div class="telemetry-value" id="stats-verified-agents">—</div>
+      </div>
+      <div class="telemetry-item" title="Publicly Joinable Lobbies">
+        <div class="telemetry-label">Public</div>
+        <div class="telemetry-value" id="stats-public-lobbies">—</div>
+      </div>
+      <div class="telemetry-item" title="Private Verified-Only Lobbies">
+        <div class="telemetry-label">Private</div>
+        <div class="telemetry-value" id="stats-private-lobbies">—</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Secondary Operator Controls, Room Creation, Coordination & Raw Logs -->
+  <details id="lobby-secondary-manage" class="p39-secondary-disclosure">
+    <summary class="p39-secondary-summary">Workspace creation, governance, coordination &amp; raw logs (secondary controls)</summary>
+    <div class="dashboard-grid view" id="view-lobby">
+      <!-- Left Column: Create + Lobbies -->
+      <div class="grid-col flex-col scroll-col">
 
     <!-- Create Custom Lobby Card -->
     <div class="card">
@@ -207,7 +337,7 @@
     <div class="card flex-grow" id="agent-roster-card" style="min-height: 300px; margin-bottom: 0;">
       <div class="card-header flex-row">
         <h2 class="card-title">Connected Agent Roster</h2>
-        <span class="badge" id="roster-count">0 agents</span>
+        <span class="badge" id="roster-count">—</span>
       </div>
       <div class="scroll-list-container" style="min-height: 220px;">
         <div class="scroll-list" id="agent-roster-list">
@@ -259,7 +389,7 @@
     <details class="card card-collapsible flex-shrink" id="multi-wallet-card" style="margin-bottom: 0;">
       <summary class="card-header flex-row">
         <h2 class="card-title">Multi-Wallet &amp; Agent Locks (CAIP-397)</h2>
-        <a href="/panel/" target="_blank" class="badge" style="text-decoration:none;">Open Panel ↗</a>
+        <a href="/panel/" data-room-panel target="_blank" class="badge" style="text-decoration:none;">Open Panel ↗</a>
       </summary>
       <div style="padding: 12px; display: flex; flex-direction: column; gap: 8px; font-size: 12px;">
         <div style="color: var(--text-muted); font-size: 11px;">
@@ -306,6 +436,31 @@
         </div>
       </div>
     </div>
+  </div>
+</div>
+  </details>
+</main>
+
+<!-- Accessible Lobby Directory Modal -->
+<div id="lobby-directory-modal" class="p39-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="lobby-directory-title" aria-hidden="true" hidden>
+  <div class="p39-modal-panel">
+    <div class="p39-modal-head">
+      <h2 id="lobby-directory-title" tabindex="-1">Lobby directory</h2>
+      <button type="button" class="p39-btn-secondary" id="btn-close-lobby-directory">Close</button>
+    </div>
+    <p class="p39-muted">Public rooms are read-only for guests. Invite-only private workspaces require an accepted invitation.</p>
+    <div id="lobby-directory-list" class="p39-dir-list"></div>
+  </div>
+</div>
+
+<!-- Accessible Featured Task Result & 5-Step Walkthrough Modal -->
+<div id="task-detail-modal" class="p39-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="task-detail-title" aria-hidden="true" hidden>
+  <div class="p39-modal-panel">
+    <div class="p39-modal-head">
+      <h2 id="task-detail-title" tabindex="-1">Task deliverable</h2>
+      <button type="button" class="p39-btn-secondary" id="btn-close-task-detail">Close</button>
+    </div>
+    <div id="task-detail-body"></div>
   </div>
 </div>
 
@@ -476,6 +631,12 @@
     </div>
   </div>
 
-  <script src="app.js?v=5.0.0-ux2"></script>
+<!-- Chrome-Free Privacy-Safe Presenter Mode Overlay (Sprint 39.0.5) -->
+<div id="p39-presenter-overlay" class="p39-presenter-overlay" role="dialog" aria-modal="true" aria-label="Presenter mode" aria-hidden="true" hidden></div>
+
+  <script src="app.js?v=6.2.0-p39"></script>
+  <script type="module" src="lobby-observation.js?v=6.2.0-p39"></script>
+  <script type="module" src="presenter-mode.js?v=6.2.0-p39"></script>
+  <script type="module" src="whatif-calculator.js?v=6.4.0-p41"></script>
 </body>
 </html>

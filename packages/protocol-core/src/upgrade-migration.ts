@@ -221,6 +221,9 @@ export interface BackupManifest {
 
 export interface MigrationJournalRecord {
   migrationId: string;
+  sourceDigest: string;
+  candidateDigest?: string;
+  pendingOrderIds: string[];
   fromSchema: number;
   toSchema: number;
   fromAppVersion: string;
@@ -251,6 +254,22 @@ const SPEND_MODE_RANK: Record<ProfileAuthorityState['spendControlMode'], number>
   autonomous_capped: 2,
 };
 
+function refuseMigration(code: string, reason: string): MigrationGuardResult<never> {
+  return { ok: false, code, reason, recoveryInstruction: 'Keep admission closed and resume from a verified backup.' };
+}
+
+function validIds(ids: readonly string[]): boolean {
+  return Array.isArray(ids) && new Set(ids).size === ids.length &&
+    ids.every(id => typeof id === 'string' && id.trim() !== '' && id === id.trim());
+}
+
+function validAuthority(a: ProfileAuthorityState): boolean {
+  return Boolean(a && Object.hasOwn(SPEND_MODE_RANK, a.spendControlMode) &&
+    [a.hardLimitAtomic, a.spentTotalAtomic].every(value => typeof value === 'string' && /^\d+$/.test(value)) &&
+    [a.activeGrantIds, a.revokedGrantIds, a.confirmedEffectIds, a.unresolvedOrderIds].every(validIds) &&
+    !a.activeGrantIds.some(id => a.revokedGrantIds.includes(id)));
+}
+
 function parseAtomic(raw: string): bigint {
   const trimmed = raw.trim();
   if (!/^\d+$/.test(trimmed)) {
@@ -272,11 +291,11 @@ export function checkSchemaCompatibility(input: {
 }): MigrationGuardResult<{ fromSchema: number; toSchema: number }> {
   const toSchema = input.targetSchemaVersion ?? CURRENT_PROFILE_SCHEMA_VERSION;
   const fromSchema = input.sourceSchemaVersion;
-  if (!Number.isInteger(fromSchema) || fromSchema < 1) {
+  if (!Number.isInteger(toSchema) || toSchema < MIN_SUPPORTED_PROFILE_SCHEMA_VERSION || toSchema > CURRENT_PROFILE_SCHEMA_VERSION || !Number.isInteger(fromSchema) || fromSchema < 1) {
     return {
       ok: false,
       code: 'MIGRATION_SCHEMA_INVALID',
-      reason: `Invalid source schema version "${String(fromSchema)}".`,
+      reason: `Invalid migration schema range ${String(fromSchema)} to ${String(toSchema)}.`,
       recoveryInstruction: 'Restore from a verified backup manifest or initialize a clean v6.0 profile.',
     };
   }
@@ -314,6 +333,14 @@ export function verifyNoAuthorityOrBalanceRegression(input: {
 }> {
   const { durableCurrent, candidate } = input;
 
+  if (!validAuthority(durableCurrent) || !validAuthority(candidate) ||
+      candidate.activeGrantIds.some(id => !durableCurrent.activeGrantIds.includes(id)) ||
+      durableCurrent.revokedGrantIds.some(id => !candidate.revokedGrantIds.includes(id))) {
+    return refuseMigration('MIGRATION_AUTHORITY_WIDENING_BLOCKED', 'Invalid permissions, newly active grants or missing revocations.');
+  }
+  if (durableCurrent.unresolvedOrderIds.some(id => !candidate.unresolvedOrderIds.includes(id))) {
+    return refuseMigration('MIGRATION_PENDING_ORDER_LOST', 'Reconcile all outstanding orders before reopening admission.');
+  }
   if (SPEND_MODE_RANK[candidate.spendControlMode] > SPEND_MODE_RANK[durableCurrent.spendControlMode]) {
     return {
       ok: false,
@@ -410,12 +437,21 @@ export function restoreWithAdmissionClosed(input: {
     };
   }
 
+  const compatibility = checkSchemaCompatibility({ sourceSchemaVersion: input.backup.schemaVersion });
+  if (!compatibility.ok) return compatibility;
+  if (input.backupManifest.sourceSchemaVersion !== input.backup.schemaVersion ||
+      input.backupManifest.sourceAppVersion !== input.backup.appVersion ||
+      !validAuthority(input.durableCurrent) || !validAuthority(input.backup.authority) ||
+      !validIds(input.durableResolvedOrderIds)) {
+    return refuseMigration('MIGRATION_RESTORE_INVALID', 'Inconsistent backup or invalid durable authority.');
+  }
   const durableRevoked = new Set(input.durableCurrent.revokedGrantIds);
   const effectiveRevoked = [...new Set([
     ...input.backup.authority.revokedGrantIds,
     ...input.durableCurrent.revokedGrantIds,
   ])].sort();
-  const effectiveActive = input.backup.authority.activeGrantIds.filter((id) => !durableRevoked.has(id));
+  const effectiveActive = input.backup.authority.activeGrantIds.filter(id =>
+    input.durableCurrent.activeGrantIds.includes(id) && !effectiveRevoked.includes(id));
   const replayedRevocationIds = input.backup.authority.activeGrantIds
     .filter((id) => durableRevoked.has(id))
     .sort();
@@ -447,7 +483,7 @@ export function restoreWithAdmissionClosed(input: {
   const unresolvedOrderIds = allCandidateOrders.filter((id) => !resolvedSet.has(id)).sort();
 
   const restoredProfile: ProfileSnapshotState = {
-    ...input.backup,
+    ...structuredClone(input.backup),
     counts: {
       ...input.backup.counts,
       grants: effectiveActive.length,
@@ -455,7 +491,7 @@ export function restoreWithAdmissionClosed(input: {
       pendingPurchases: unresolvedOrderIds.length,
     },
     authority: {
-      ...input.backup.authority,
+      ...structuredClone(input.backup.authority),
       spendControlMode: stricterMode,
       hardLimitAtomic: stricterLimit,
       spentTotalAtomic: monotonicSpent,
@@ -484,7 +520,8 @@ export function restoreWithAdmissionClosed(input: {
  * Panel/Workbench upgrade coordinator and recovery verification suites.
  */
 export class ProfileMigrationJournal {
-  readonly record: MigrationJournalRecord;
+  private readonly state: MigrationJournalRecord;
+  get record(): MigrationJournalRecord { return this.snapshot(); }
   private readonly now: () => string;
 
   constructor(input: {
@@ -495,8 +532,10 @@ export class ProfileMigrationJournal {
     now?: () => string;
   }) {
     this.now = input.now ?? (() => new Date().toISOString());
-    this.record = {
+    this.state = {
       migrationId: input.migrationId,
+      sourceDigest: computeSnapshotDigest(input.source).sha256,
+      pendingOrderIds: [...input.source.authority.unresolvedOrderIds],
       fromSchema: input.source.schemaVersion,
       toSchema: input.toSchema ?? CURRENT_PROFILE_SCHEMA_VERSION,
       fromAppVersion: input.source.appVersion,
@@ -514,10 +553,28 @@ export class ProfileMigrationJournal {
 
   /** Serializes the journal so restarts reload exact progress without duplicating steps. */
   snapshot(): MigrationJournalRecord {
-    return JSON.parse(JSON.stringify(this.record)) as MigrationJournalRecord;
+    return JSON.parse(JSON.stringify(this.state)) as MigrationJournalRecord;
   }
 
   static fromSnapshot(snapshot: MigrationJournalRecord, now?: () => string): ProfileMigrationJournal {
+    const sequence: MigrationStepName[] = ['preflight', 'backup', 'write', 'verify', 'commit'];
+    const steps = snapshot.completedSteps;
+    const backup = snapshot.backupManifest;
+    if (!Array.isArray(steps) || steps.some((step, i) => step !== sequence[i]) ||
+        snapshot.lastStep !== steps.at(-1) || !validIds(snapshot.pendingOrderIds) ||
+        !/^[a-f0-9]{64}$/.test(snapshot.sourceDigest) ||
+        !checkSchemaCompatibility({sourceSchemaVersion: snapshot.fromSchema, targetSchemaVersion: snapshot.toSchema}).ok ||
+        (steps.includes('backup') !== Boolean(backup)) ||
+        (backup && (backup.migrationId !== snapshot.migrationId || backup.sha256 !== snapshot.sourceDigest ||
+          backup.sourceAppVersion !== snapshot.fromAppVersion || backup.sourceSchemaVersion !== snapshot.fromSchema ||
+          !Number.isSafeInteger(backup.byteLength) || backup.byteLength <= 0)) ||
+        (steps.includes('write') && !/^[a-f0-9]{64}$/.test(snapshot.candidateDigest ?? '')) ||
+        (snapshot.validationOk && !steps.includes('verify')) ||
+        (snapshot.terminalStatus === 'completed' && (!steps.includes('commit') || !snapshot.validationOk)) ||
+        (!snapshot.admissionClosed && (snapshot.pendingOrderIds.length > 0 ||
+          !['completed', 'restored'].includes(snapshot.terminalStatus)))) {
+      throw new Error('MIGRATION_JOURNAL_INVALID');
+    }
     const dummy: ProfileSnapshotState = {
       schemaVersion: snapshot.fromSchema,
       appVersion: snapshot.fromAppVersion,
@@ -541,35 +598,38 @@ export class ProfileMigrationJournal {
       toAppVersion: snapshot.toAppVersion,
       now,
     });
-    Object.assign(journal.record, JSON.parse(JSON.stringify(snapshot)));
+    Object.assign(journal.state, JSON.parse(JSON.stringify(snapshot)));
     return journal;
   }
 
   private markStepDone(step: MigrationStepName): void {
-    if (!this.record.completedSteps.includes(step)) {
-      this.record.completedSteps.push(step);
+    if (!this.state.completedSteps.includes(step)) {
+      this.state.completedSteps.push(step);
     }
-    this.record.lastStep = step;
-    this.record.updatedAt = this.now();
+    this.state.lastStep = step;
+    this.state.updatedAt = this.now();
   }
 
   runPreflight(source: ProfileSnapshotState): MigrationGuardResult<void> {
-    if (this.record.completedSteps.includes('preflight')) {
+    if (computeSnapshotDigest(source).sha256 !== this.state.sourceDigest || !validAuthority(source.authority)) {
+      return refuseMigration('MIGRATION_SOURCE_CHANGED', 'Preflight requires the original profile with valid authority.');
+    }
+    if (this.state.completedSteps.includes('preflight')) {
       return { ok: true, value: undefined };
     }
     const compat = checkSchemaCompatibility({
       sourceSchemaVersion: source.schemaVersion,
-      targetSchemaVersion: this.record.toSchema,
+      targetSchemaVersion: this.state.toSchema,
     });
     if (!compat.ok) {
-      this.record.terminalStatus = 'refused';
-      this.record.errorCode = compat.code;
-      this.record.errorMessage = compat.reason;
-      this.record.recoveryInstruction = compat.recoveryInstruction;
-      this.record.updatedAt = this.now();
+      this.state.terminalStatus = 'refused';
+      this.state.errorCode = compat.code;
+      this.state.errorMessage = compat.reason;
+      this.state.recoveryInstruction = compat.recoveryInstruction;
+      this.state.updatedAt = this.now();
       return compat;
     }
-    this.record.terminalStatus = 'in_progress';
+    this.state.terminalStatus = 'in_progress';
     this.markStepDone('preflight');
     return { ok: true, value: undefined };
   }
@@ -579,28 +639,32 @@ export class ProfileMigrationJournal {
     destination: string;
     availableBytes: number;
   }): MigrationGuardResult<BackupManifest> {
-    if (this.record.completedSteps.includes('backup') && this.record.backupManifest) {
-      return { ok: true, value: this.record.backupManifest };
+    if (!this.state.completedSteps.includes('preflight') || !input.destination.trim() ||
+        computeSnapshotDigest(input.source).sha256 !== this.state.sourceDigest) {
+      return refuseMigration('MIGRATION_PREFLIGHT_REQUIRED', 'Complete preflight on the same profile before backup.');
+    }
+    if (this.state.completedSteps.includes('backup') && this.state.backupManifest) {
+      return { ok: true, value: { ...this.state.backupManifest } };
     }
     const { sha256, byteLength } = computeSnapshotDigest(input.source);
     const requiredBytes = Math.max(byteLength * 2, 1);
-    if (input.availableBytes < requiredBytes) {
+    if (!Number.isSafeInteger(input.availableBytes) || input.availableBytes < requiredBytes) {
       const recoveryInstruction = `Free at least ${requiredBytes} bytes at ${input.destination} and retry migration (or restore the unchanged source profile).`;
-      this.record.terminalStatus = 'failed_recoverable';
-      this.record.errorCode = 'MIGRATION_DISK_EXHAUSTED';
-      this.record.errorMessage = `Insufficient disk space for verified backup (need ${requiredBytes} bytes, available ${input.availableBytes}).`;
-      this.record.recoveryInstruction = recoveryInstruction;
-      this.record.updatedAt = this.now();
+      this.state.terminalStatus = 'failed_recoverable';
+      this.state.errorCode = 'MIGRATION_DISK_EXHAUSTED';
+      this.state.errorMessage = `Insufficient disk space for verified backup (need ${requiredBytes} bytes, available ${input.availableBytes}).`;
+      this.state.recoveryInstruction = recoveryInstruction;
+      this.state.updatedAt = this.now();
       return {
         ok: false,
         code: 'MIGRATION_DISK_EXHAUSTED',
-        reason: this.record.errorMessage,
+        reason: this.state.errorMessage,
         recoveryInstruction,
       };
     }
     const manifest: BackupManifest = {
-      backupId: `bkp_${this.record.migrationId}_${sha256.slice(0, 12)}`,
-      migrationId: this.record.migrationId,
+      backupId: `bkp_${this.state.migrationId}_${sha256.slice(0, 12)}`,
+      migrationId: this.state.migrationId,
       createdAt: this.now(),
       destination: input.destination,
       sourceSchemaVersion: input.source.schemaVersion,
@@ -608,7 +672,7 @@ export class ProfileMigrationJournal {
       byteLength,
       sha256,
     };
-    this.record.backupManifest = manifest;
+    this.state.backupManifest = { ...manifest };
     this.markStepDone('backup');
     return { ok: true, value: manifest };
   }
@@ -618,47 +682,44 @@ export class ProfileMigrationJournal {
     availableBytes: number;
     simulateInterrupt?: boolean;
   }): MigrationGuardResult<ProfileSnapshotState> {
+    if (!this.state.completedSteps.includes('backup') || !this.state.backupManifest ||
+        this.state.backupManifest.sha256 !== computeSnapshotDigest(input.source).sha256 ||
+        this.state.completedSteps.includes('verify') || this.state.terminalStatus === 'restored') {
+      return refuseMigration('MIGRATION_BACKUP_REQUIRED', 'Write requires the verified source backup and an open journal.');
+    }
     if (input.simulateInterrupt) {
-      this.record.terminalStatus = 'failed_recoverable';
-      this.record.errorCode = 'MIGRATION_INTERRUPTED_WRITE';
-      this.record.errorMessage = 'Process interrupted during write step before commit.';
-      this.record.recoveryInstruction = 'Restart migration to resume idempotently from the verified backup, or restore the backup manifest.';
-      this.record.updatedAt = this.now();
+      this.state.terminalStatus = 'failed_recoverable';
+      this.state.errorCode = 'MIGRATION_INTERRUPTED_WRITE';
+      this.state.errorMessage = 'Process interrupted during write step before commit.';
+      this.state.recoveryInstruction = 'Restart migration to resume idempotently from the verified backup, or restore the backup manifest.';
+      this.state.updatedAt = this.now();
       return {
         ok: false,
         code: 'MIGRATION_INTERRUPTED_WRITE',
-        reason: this.record.errorMessage,
-        recoveryInstruction: this.record.recoveryInstruction,
+        reason: this.state.errorMessage,
+        recoveryInstruction: this.state.recoveryInstruction,
       };
     }
     const estimatedBytes = Math.max(computeSnapshotDigest(input.source).byteLength, 1);
-    if (input.availableBytes < estimatedBytes) {
-      this.record.terminalStatus = 'failed_recoverable';
-      this.record.errorCode = 'MIGRATION_DISK_EXHAUSTED';
-      this.record.errorMessage = 'Disk exhausted while writing migrated profile state.';
-      this.record.recoveryInstruction = 'Free disk space and resume from the verified backup manifest.';
-      this.record.updatedAt = this.now();
+    if (!Number.isSafeInteger(input.availableBytes) || input.availableBytes < estimatedBytes) {
+      this.state.terminalStatus = 'failed_recoverable';
+      this.state.errorCode = 'MIGRATION_DISK_EXHAUSTED';
+      this.state.errorMessage = 'Disk exhausted while writing migrated profile state.';
+      this.state.recoveryInstruction = 'Free disk space and resume from the verified backup manifest.';
+      this.state.updatedAt = this.now();
       return {
         ok: false,
         code: 'MIGRATION_DISK_EXHAUSTED',
-        reason: this.record.errorMessage,
-        recoveryInstruction: this.record.recoveryInstruction,
+        reason: this.state.errorMessage,
+        recoveryInstruction: this.state.recoveryInstruction,
       };
     }
     const migrated: ProfileSnapshotState = {
-      ...input.source,
-      schemaVersion: this.record.toSchema,
-      appVersion: this.record.toAppVersion,
-      counts: { ...input.source.counts },
-      authority: {
-        ...input.source.authority,
-        activeGrantIds: [...input.source.authority.activeGrantIds],
-        revokedGrantIds: [...input.source.authority.revokedGrantIds],
-        unresolvedOrderIds: [...input.source.authority.unresolvedOrderIds],
-        confirmedEffectIds: [...input.source.authority.confirmedEffectIds],
-      },
-      legacySettingsPreserved: input.source.legacySettingsPreserved,
+      ...structuredClone(input.source),
+      schemaVersion: this.state.toSchema,
+      appVersion: this.state.toAppVersion,
     };
+    this.state.candidateDigest = computeSnapshotDigest(migrated).sha256;
     this.markStepDone('write');
     return { ok: true, value: migrated };
   }
@@ -667,21 +728,29 @@ export class ProfileMigrationJournal {
     durableBefore: ProfileAuthorityState;
     candidate: ProfileSnapshotState;
   }): MigrationGuardResult<void> {
+    if (this.state.terminalStatus === 'restored' || this.state.completedSteps.includes('commit')) {
+      return refuseMigration('MIGRATION_JOURNAL_CLOSED', 'Migration is already terminal.');
+    }
+    this.state.validationOk = false;
+    if (!this.state.completedSteps.includes('write') ||
+        this.state.candidateDigest !== computeSnapshotDigest(input.candidate).sha256) {
+      return refuseMigration('MIGRATION_CANDIDATE_CHANGED', 'Verify the exact result of the migration write.');
+    }
     const guard = verifyNoAuthorityOrBalanceRegression({
       durableCurrent: input.durableBefore,
       candidate: input.candidate.authority,
     });
     if (!guard.ok) {
-      this.record.validationOk = false;
-      this.record.terminalStatus = 'failed_recoverable';
-      this.record.errorCode = guard.code;
-      this.record.errorMessage = guard.reason;
-      this.record.recoveryInstruction = guard.recoveryInstruction;
-      this.record.updatedAt = this.now();
+      this.state.validationOk = false;
+      this.state.terminalStatus = 'failed_recoverable';
+      this.state.errorCode = guard.code;
+      this.state.errorMessage = guard.reason;
+      this.state.recoveryInstruction = guard.recoveryInstruction;
+      this.state.updatedAt = this.now();
       return guard;
     }
-    this.record.countsAfter = { ...input.candidate.counts };
-    this.record.validationOk = true;
+    this.state.countsAfter = { ...input.candidate.counts };
+    this.state.validationOk = true;
     this.markStepDone('verify');
     return { ok: true, value: undefined };
   }
@@ -690,10 +759,10 @@ export class ProfileMigrationJournal {
     durableResolvedOrderIds?: readonly string[];
     unresolvedOrderIds?: readonly string[];
   }): MigrationGuardResult<MigrationJournalRecord> {
-    if (this.record.terminalStatus === 'completed') {
+    if (this.state.terminalStatus === 'completed') {
       return { ok: true, value: this.snapshot() };
     }
-    if (!this.record.validationOk || !this.record.completedSteps.includes('verify')) {
+    if (this.state.terminalStatus === 'restored' || !this.state.validationOk || !this.state.completedSteps.includes('verify')) {
       return {
         ok: false,
         code: 'MIGRATION_VERIFY_REQUIRED_BEFORE_COMMIT',
@@ -702,24 +771,31 @@ export class ProfileMigrationJournal {
       };
     }
     const resolved = [...(input?.durableResolvedOrderIds ?? [])].sort();
-    const remaining = [...(input?.unresolvedOrderIds ?? [])].sort();
-    this.record.reconciledOrderIds = resolved;
-    this.record.admissionClosed = remaining.length > 0;
-    this.record.terminalStatus = 'completed';
-    this.record.errorCode = undefined;
-    this.record.errorMessage = undefined;
-    this.record.recoveryInstruction = undefined;
+    const pending = input?.unresolvedOrderIds ?? [];
+    if (!validIds(resolved) || !validIds(pending) || pending.some(id => resolved.includes(id))) {
+      return refuseMigration('MIGRATION_ORDER_CONFLICT', 'Conflicting or invalid order observations.');
+    }
+    const remaining = [...new Set([...this.state.pendingOrderIds, ...pending])]
+      .filter(id => !resolved.includes(id)).sort();
+    this.state.pendingOrderIds = remaining;
+    this.state.reconciledOrderIds = resolved;
+    this.state.admissionClosed = remaining.length > 0;
+    this.state.terminalStatus = 'completed';
+    this.state.errorCode = undefined;
+    this.state.errorMessage = undefined;
+    this.state.recoveryInstruction = undefined;
     this.markStepDone('commit');
     return { ok: true, value: this.snapshot() };
   }
 
   recordRestore(result: RestoreWithAdmissionClosedResult): MigrationJournalRecord {
-    this.record.admissionClosed = result.admissionClosed;
-    this.record.replayedRevocationIds = [...result.replayedRevocationIds];
-    this.record.reconciledOrderIds = [...result.reconciledOrderIds];
-    this.record.countsAfter = { ...result.restoredProfile.counts };
-    this.record.terminalStatus = 'restored';
-    this.record.updatedAt = this.now();
+    this.state.pendingOrderIds = [...result.unresolvedOrderIds];
+    this.state.admissionClosed = result.admissionClosed || this.state.pendingOrderIds.length > 0;
+    this.state.replayedRevocationIds = [...result.replayedRevocationIds];
+    this.state.reconciledOrderIds = [...result.reconciledOrderIds];
+    this.state.countsAfter = { ...result.restoredProfile.counts };
+    this.state.terminalStatus = 'restored';
+    this.state.updatedAt = this.now();
     return this.snapshot();
   }
 }
@@ -747,7 +823,7 @@ export function checkLegacyJobDefinitionCompatibility(input: {
       recoveryInstruction: 'Export a v1-compatible DeclarativeJobDefinition or upgrade the host runtime.',
     };
   }
-  if (!/^[a-f0-9]{64}$/i.test(digest)) {
+  if (!/^[a-f0-9]{64}$/i.test(digest) || /^0+$/.test(digest)) {
     return {
       ok: false,
       code: 'LEGACY_JOB_DIGEST_INVALID',

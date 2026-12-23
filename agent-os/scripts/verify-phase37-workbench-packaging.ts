@@ -111,7 +111,7 @@ async function main() {
       }
     });
 
-    await check('Desktop bootstrap uses bundled script/css with zero inline <script> and keeps legacy default', () => {
+    await check('Desktop bootstrap uses bundled script/css with zero inline <script> and opens canonical unified `/`', () => {
       const desktopSrc = join(REPO_ROOT, 'apps', 'desktop', 'src');
       const html = readFileSync(join(desktopSrc, 'index.html'), 'utf8');
       const inlineScriptRe = /<script(?![^>]*\bsrc=)[^>]*>[\s\S]*?<\/script>/gi;
@@ -122,7 +122,7 @@ async function main() {
 
       const js = readFileSync(join(desktopSrc, 'bootstrap.js'), 'utf8');
       assert.ok(js.includes('get_sidecar_info'), 'bootstrap.js must invoke get_sidecar_info');
-      assert.equal(js.includes('workbench=1'), false, 'bootstrap.js must preserve legacy default landing page');
+      assert.equal(js.includes('legacy=1'), false, 'bootstrap.js must open unified desktop shell on / by default');
     });
 
     await check('tauri.conf.json enforces strict script-src CSP, packages dist/workbench-ui/, and matches root package.json version', () => {
@@ -140,11 +140,12 @@ async function main() {
       assert.ok(scriptDirective, 'tauri.conf.json CSP missing script-src directive');
       assert.equal(scriptDirective!.includes("'unsafe-inline'"), false, 'script-src must not allow unsafe-inline');
       assert.equal(conf.bundle.resources['../../../dist/workbench-ui/'], 'dist/workbench-ui/');
+      assert.equal('../../../agent-os-panel/' in conf.bundle.resources, false, 'DEL-02: tauri.conf.json must not bundle classic agent-os-panel/');
       assert.equal(conf.bundle.longDescription.includes('69 specialist AI agents'), false, 'stale catalog count in tauri.conf.json');
       assert.ok(conf.bundle.longDescription.includes('142 specialist AI agents'));
     });
 
-    await check('resolveRuntimePaths and resolvePanelAssetTarget enforce legacy default, ?legacy=1 override, fallback, and traversal block', () => {
+    await check('resolveRuntimePaths and resolvePanelAssetTarget enforce unified desktop shell, zero local ?legacy=1 HTML (DEL-04), and traversal block', () => {
       const paths = resolveRuntimePaths({ defaultRepoRoot: REPO_ROOT, env: {}, desktopMode: false });
       assert.equal(paths.workbenchUiDir, join(REPO_ROOT, 'dist', 'workbench-ui'));
 
@@ -157,22 +158,22 @@ async function main() {
       writeFileSync(join(fakePanel, 'index.html'), '<html>legacy</html>');
       writeFileSync(join(fakeWb, 'index.html'), '<html>workbench</html>');
 
-      // Default `/` stays legacy
+      // Default `/` serves unified desktop shell (DEL-01)
       const def = resolvePanelAssetTarget({ pathname: '/', panelDir: fakePanel, workbenchUiDir: fakeWb, env: {} });
       assert.ok(!('error' in def));
-      assert.equal(def.surface, 'legacy');
-      assert.equal(def.strictCsp, true, 'the legacy Panel is served under a strict CSP too');
+      assert.equal(def.surface, 'workbench');
+      assert.equal(def.strictCsp, true, 'unified desktop shell is served under a strict CSP');
 
-      // `?legacy=1` overrides AGENT_OS_WORKBENCH_UI=1 and /workbench/
-      const forcedLegacy = resolvePanelAssetTarget({
+      // DEL-04: local `?legacy=1` never serves classic HTML when unified shell is built
+      const retiredLegacy = resolvePanelAssetTarget({
         pathname: '/workbench/',
         searchParams: new URLSearchParams('legacy=1'),
         panelDir: fakePanel,
         workbenchUiDir: fakeWb,
-        env: { AGENT_OS_WORKBENCH_UI: '1' },
+        env: {},
       });
-      assert.ok(!('error' in forcedLegacy));
-      assert.equal(forcedLegacy.surface, 'legacy');
+      assert.ok(!('error' in retiredLegacy));
+      assert.equal(retiredLegacy.surface, 'workbench');
 
       // `/workbench/` and `/?workbench=1` select workbench when built
       const wbRoute = resolvePanelAssetTarget({ pathname: '/workbench/', panelDir: fakePanel, workbenchUiDir: fakeWb, env: {} });
@@ -232,16 +233,18 @@ async function main() {
 
       const baseUrl = await waitForPanelUrl(panelProc);
 
-      // 1. Default `/` remains legacy panel
+      // 1. Default `/` serves unified desktop shell (DEL-01)
       const rootRes = await fetch(`${baseUrl}/`);
       assert.equal(rootRes.status, 200);
       const rootHtml = await rootRes.text();
-      assert.ok(rootHtml.includes('Agent OS Panel'), 'GET / must serve legacy panel by default');
+      assert.ok(rootHtml.includes('<div id="root"></div>'), 'GET / must serve unified desktop shell by default');
 
-      // 2. Explicit `/?legacy=1` serves legacy panel
+      // 2. DEL-04: local `/?legacy=1` never serves classic Agent OS Panel HTML
       const legacyRes = await fetch(`${baseUrl}/?legacy=1`);
       assert.equal(legacyRes.status, 200);
-      assert.ok((await legacyRes.text()).includes('Agent OS Panel'));
+      const legacyBody = await legacyRes.text();
+      assert.ok(legacyBody.includes('<div id="root"></div>'), 'DEL-04: local /?legacy=1 must resolve safely to unified desktop shell');
+      assert.equal(legacyBody.includes('tab-requests'), false, 'DEL-04: local /?legacy=1 must never serve classic panel HTML');
 
       // 3. `/workbench/` serves compiled React 19 UI with strict script CSP
       const wbRes = await fetch(`${baseUrl}/workbench/`);
@@ -277,9 +280,10 @@ async function main() {
       assert.equal(capRes.status, 200);
       const caps = (await capRes.json()) as Record<string, unknown>;
       assert.equal(caps.ok, true);
-      assert.equal(caps.defaultSurface, 'legacy');
+      assert.equal(caps.defaultSurface, 'workbench');
       assert.equal(caps.workbenchUiAvailable, true);
-      assert.equal(caps.legacyFallbackPath, '/?legacy=1');
+      assert.equal(caps.legacyFallbackPath, null);
+      assert.equal(caps.desktopLegacyRemoved, true);
       assert.equal(caps.ptyAllowed, true);
       assert.equal(caps.cliConfigWriteAllowed, true);
     });
@@ -312,16 +316,16 @@ async function main() {
       assert.equal(paths.forgeWorkerDir, workerDir);
       assert.equal(paths.activeWorkspaceDir, unicodeWs);
 
-      const legacyTarget = resolvePanelAssetTarget({
+      const retiredTarget = resolvePanelAssetTarget({
         pathname: '/',
         searchParams: new URLSearchParams('legacy=1'),
         panelDir: paths.panelDir,
         workbenchUiDir: paths.workbenchUiDir,
         env: {},
       });
-      assert.ok(!('error' in legacyTarget));
-      assert.equal(legacyTarget.surface, 'legacy');
-      assert.equal(legacyTarget.fullPath, join(legacyDir, 'index.html'));
+      assert.ok(!('error' in retiredTarget));
+      assert.equal(retiredTarget.surface, 'workbench');
+      assert.equal(retiredTarget.fullPath, join(wbDir, 'index.html'));
       const wbTarget = resolvePanelAssetTarget({
         pathname: '/workbench/',
         panelDir: paths.panelDir,

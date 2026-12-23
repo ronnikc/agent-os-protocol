@@ -15,6 +15,7 @@
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="stylesheet" href="/styles.css?v=4.7.0-v4">
+  <link rel="stylesheet" href="/shared/phase38-design-system.css?review=38">
   <style>
     [hidden] { display: none !important; }
     .mkt-main { max-width: 1120px; margin: 0 auto; padding: 96px 20px 84px; }
@@ -62,21 +63,21 @@
     .mkt-skills-grid { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
     .mkt-skill-chip { cursor: pointer; font-size: 11.5px; padding: 5px 10px; border-radius: 999px; border: 1px solid var(--color-border); background: rgba(5, 11, 24, 0.8); color: var(--color-text-muted); }
     .mkt-skill-chip.selected { border-color: #00e5d4; background: rgba(0, 229, 212, 0.16); color: #a5f3fc; }
-    .mkt-preview-drawer { margin-top: 16px; padding: 18px; border-radius: 14px; background: rgba(4, 10, 24, 0.94); border: 1px solid rgba(0, 229, 212, 0.45); }
+    .mkt-preview-drawer { margin-top: 16px; padding: 18px; border-radius: 14px; background: rgba(4, 10, 24, 0.94); border: 1px solid rgba(0, 229, 212, 0.45); scroll-margin-top: calc(96px + env(safe-area-inset-top, 0px)); }
     .mkt-preview-layout { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; align-items: start; }
     .mkt-avatar-frame { width: 100%; max-width: 300px; aspect-ratio: 1 / 1; border-radius: 14px; background: #040914; border: 1px solid var(--color-border); display: flex; align-items: center; justify-content: center; overflow: hidden; }
     .mkt-avatar-frame img { width: 100%; height: 100%; object-fit: contain; display: block; }
     .mkt-code { padding: 10px 12px; border-radius: 9px; background: #040914; border: 1px solid var(--color-border); font-family: 'Fira Code', monospace; font-size: 11.5px; color: #a5f3fc; white-space: pre-wrap; word-break: break-word; max-height: 240px; overflow: auto; }
     .mkt-status { margin-top: 8px; font-size: 12.5px; color: var(--color-cyan); }
     .mkt-lobby-box { margin-top: 10px; padding: 12px; border-radius: 10px; background: rgba(4, 9, 20, 0.85); border: 1px solid var(--color-border); }
-    .mkt-modal-backdrop { position: fixed; inset: 0; z-index: 900; background: rgba(2, 6, 16, 0.78); backdrop-filter: blur(6px); display: flex; align-items: center; justify-content: center; padding: 16px; }
+    .mkt-modal-backdrop { position: fixed; inset: 0; z-index: 900; background: rgba(2, 6, 16, 0.78); backdrop-filter: blur(6px); display: flex; align-items: center; justify-content: center; padding: max(16px, env(safe-area-inset-top, 0px)) 16px max(16px, env(safe-area-inset-bottom, 0px)); }
     .mkt-modal-backdrop[hidden] { display: none !important; }
     .mkt-modal-panel { width: 100%; max-width: 520px; background: rgba(11, 18, 34, 0.98); border: 1px solid rgba(0, 229, 212, 0.45); border-radius: 16px; padding: 20px; box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55); }
     .mkt-modal-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 12px; }
     .mkt-modal-head h3 { margin: 0; font-size: 17px; color: var(--color-text); }
     .cross-link-strip { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 18px; border-radius: 14px; background: rgba(9, 18, 38, 0.72); border: 1px solid var(--color-border); font-size: 13px; color: var(--color-text-muted); }
     @media (max-width: 768px) {
-      .mkt-main { padding: 84px 12px 64px; }
+      .mkt-main { padding: calc(84px + env(safe-area-inset-top, 0px)) 12px 64px; }
       .mkt-card { padding: 16px; }
       .mkt-services-grid { grid-template-columns: 1fr; }
       .mkt-btn { flex: 1 1 auto; }
@@ -106,9 +107,11 @@
     </a>
     <nav id="primary-nav" class="nav-links" aria-label="Main Navigation">
       <a href="/">Home</a>
+      <a href="/catalog/">Catalog</a>
       <a href="/launch/">Launch Agent</a>
       <a href="/services/" class="nav-link-active" aria-current="page">Services</a>
       <a href="/marketplace/">Marketplace</a>
+      <a href="/wallet/">Wallet Guide</a>
       <a href="/try/">Try Live</a>
       <a href="/news/">News</a>
       <a href="https://lobby.agent-os-protocol.com/" class="btn-lobby" target="_blank" rel="noopener noreferrer">Swarm Lobby</a>
@@ -122,9 +125,50 @@
   </header>
 
   <main id="main-content" class="mkt-main">
-    <section class="mkt-hero">
+    <section class="mkt-hero"><h1>Agent OS x402 AI Services</h1></section>
+    <!-- Phase 38 Sprint 38.0.6 & 38.0.7: Wallet-Free Preview, Transparent Checkout Review, Fizzl Pay Pilot & Shared Orders -->
+    <section class="p38-panel" id="p38-services-ux-hub" aria-labelledby="p38-services-ux-heading" style="margin-bottom:18px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+        <div>
+          <span class="p38-eyebrow">Free Preview First · Transparent Checkout Review</span>
+          <h2 class="p38-h2" id="p38-services-ux-heading" style="margin-bottom:4px;">Try a free sample before connecting any wallet</h2>
+        </div>
+        <span class="p38-pill" id="p38-services-browse-pill">Browse only · $0</span>
+      </div>
+
+      <div class="mkt-row" style="margin-top:12px;">
+        <div class="p38-inside" id="p38-free-preview-panel">
+          <h3 class="p38-h3">Sample supplier comparison</h3>
+          <p class="p38-muted" style="margin:4px 0 8px;">See how an agent compares three quotes against a budget and deadline.</p>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <button type="button" class="p38-btn-secondary" id="p38-btn-free-sample-preview">Inspect Free Sample ($0)</button>
+            <a class="p38-btn-secondary" href="https://lobby.agent-os-protocol.com/#p41-whatif-exercise" target="_blank" rel="noopener noreferrer">Try What-If Quote Exercise →</a>
+            <span class="p38-pill">$0 · Free sample</span>
+          </div>
+          <div id="p38-free-preview-output" class="p38-muted" role="status" aria-live="polite" style="margin-top:8px;font-size:13px;"></div>
+        </div>
+        <div class="p38-inside" id="p38-checkout-review-panel">
+          <h3 class="p38-h3">Before you pay</h3>
+          <p class="p38-muted" style="margin:4px 0 8px;">Review the payer, recipient, service price, sponsor and expiry. Check the network fee and maximum total again in your wallet. You can decline without paying.</p>
+        </div>
+        <div class="p38-hold" id="p38-fizzl-pilot-card">
+          <h3 class="p38-h3">Forge via Fizzl Pay (Pilot)</h3>
+          <p style="margin:4px 0 8px;font-size:13.5px;">Sponsored Concordium CCD → Base USDC bridge for 9 x402 Forge Concordium tools (first fixture: CCD amount converter, <code>1 CCD → 1,000,000 microCCD</code>). Read-only pilot preview; live Mainnet execution awaits verified partner schema and explicit approval.</p>
+          <details class="p38-details">
+            <summary>How settlement works</summary>
+            <p class="p38-muted" style="margin-top:6px;">Leg 1: Buyer → Fizzl Pay (CCD on Concordium). Leg 2: Fizzl Pay → Forge (USDC on Base). Input conversion amount is strictly separated from call price.</p>
+          </details>
+          <button type="button" class="p38-btn-secondary" id="p38-inspect-forge" aria-controls="p38-forge-status">Inspect example quote</button>
+          <p id="p38-forge-status" role="status" aria-live="polite"></p>
+        </div>
+      </div>
+
+      <div id="p38-orders-mount" style="margin-top:14px;" aria-label="Your Orders"></div>
+    </section>
+    <details class="p38-details">
+      <summary>Service availability and supported chains</summary>
       <span class="mkt-eyebrow">Pay-Per-Call x402 AI Services · On-Chain Finality · Seller Studio</span>
-      <h1>Agent OS x402 AI Services</h1>
+
       <p>
         Use or monetize pay-per-call AI services accepting <strong>Concordium Mainnet (CCD)</strong>, <strong>Ethereum</strong>, <strong>BNB Smart Chain</strong>, <strong>Base</strong>, and <strong>Solana</strong> — with verified on-chain settlement, factual live USD pricing, and instant discovery by Claude, ChatGPT, Codex, and <code>/launch/</code>.
       </p>
@@ -134,7 +178,7 @@
         <div class="mkt-metric-card"><span>Supported Payment Chains</span><strong id="metric-chains-count">10 Chains</strong></div>
         <div class="mkt-metric-card"><span>Public x402 Feed</span><strong><a href="https://lobby.agent-os-protocol.com/x402/directory.json" target="_blank" rel="noopener noreferrer" style="color:var(--color-cyan);text-decoration:none;font-size:15px;">/x402/directory.json ↗</a></strong></div>
       </div>
-    </section>
+    </details>
 
     <!-- Shared Global Wallet & Passkey Status Bar -->
     <div class="global-id-bar" id="services-global-id-bar">
@@ -150,6 +194,8 @@
 
     <!-- Shared Platform Admin Security Inbox (hidden for non-admins) -->
     <div id="admin-security-inbox-mount" hidden></div>
+
+
 
     <nav class="mkt-tabs" role="tablist" aria-label="Services Sections">
       <button type="button" class="mkt-tab-btn active" role="tab" aria-selected="true" id="tab-btn-services" data-mkt-tab="services">1. Live x402 AI Services (Buy &amp; Pay)</button>
@@ -568,6 +614,7 @@
     </div>
   </main>
 
-  <script type="module" src="/services/app.js?v=5.0.0-ux2"></script>
+  <script type="module" src="/services/app.js?v=6.0.0-wc3&review=38"></script>
+  <script type="module" src="/shared/phase38-storefront-mount.js?review=38"></script>
 </body>
 </html>

@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Agent OS Protocol",
-  "version": "5.9.0",
+  "version": "6.3.0",
   "identifier": "com.agentosprotocol.desktop",
   "build": {
     "frontendDist": "../src"
@@ -39,7 +39,6 @@
     "resources": {
       "../../../dist/sidecar/": "dist/sidecar/",
       "../../../dist/workbench-ui/": "dist/workbench-ui/",
-      "../../../agent-os-panel/": "agent-os-panel/",
       "../../../agent-os/sub-agents/agents/": "agent-os/sub-agents/agents/",
       "../../../agent-os/sub-agents/skills/": "agent-os/sub-agents/skills/"
     },

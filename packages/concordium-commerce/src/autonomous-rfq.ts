@@ -13,6 +13,7 @@
 import { createHash } from 'node:crypto';
 import {
   canonicalDecisionJson,
+  computeRequestTermsDigest,
   verifyAgentPassport,
   verifyHybridDecisionReceipt,
   type AgentPassport,
@@ -42,6 +43,7 @@ export interface GovernedRfqRequest {
   verifierContractSha256: string;
   maxBudgetAtomic: string;
   assetKind: 'CCD' | 'PLT';
+  tokenId?: string;
   network: 'ccd:mainnet' | 'ccd:testnet';
   minDeliveryScorePct: number;
   expiresAtUnix: number;
@@ -133,7 +135,12 @@ export async function verifyRevealedRfqQuote(input: {
     slaSeconds: input.reveal.slaSeconds,
     nonce: input.reveal.nonce,
   });
-  if (recomputed !== input.commit.commitmentSha256) {
+  const { rfqDigest, ...terms } = input.rfq;
+  if (recomputed !== input.commit.commitmentSha256 || createGovernedRfq(terms).rfqDigest !== rfqDigest ||
+      input.rfq.rfqId !== input.commit.rfqId || input.rfq.rfqId !== input.reveal.rfqId ||
+      input.reveal.sellerAgentDid !== input.commit.sellerAgentDid ||
+      input.reveal.sellerAgentDid !== input.reveal.sellerPassport.payload.agentDid ||
+      !/^[1-9][0-9]*$/.test(input.reveal.priceAtomic) || !/^[1-9][0-9]*$/.test(input.rfq.maxBudgetAtomic)) {
     return {
       ok: false,
       code: RFQ_QUOTE_COMMITMENT_MISMATCH_CODE,
@@ -169,6 +176,16 @@ export async function verifyRevealedRfqQuote(input: {
   return { ok: true, passportDigest: passportCheck.passportDigest! };
 }
 
+// Approval binds the complete request (including token and network), sealed bid, and dispute panel.
+export function computeRfqAwardTermsDigest(
+  rfq: GovernedRfqRequest, bid: SealedRfqQuoteCommit, arbitrators: readonly string[],
+): string {
+  return computeRequestTermsDigest({
+    title: 'Award RFQ ' + rfq.rfqId, category: 'payment',
+    terms: { rfqDigest: rfq.rfqDigest, bid: bid.commitmentSha256, arbitrators: [...new Set(arbitrators)].sort() },
+  });
+}
+
 export async function awardAndSettleRfq(input: {
   rfq: GovernedRfqRequest;
   winningCommit: SealedRfqQuoteCommit;
@@ -177,6 +194,8 @@ export async function awardAndSettleRfq(input: {
   vopInput: PayeeVerificationGateInput;
   buyerApprovalReceipt: DecisionReceipt;
   expectedApprovalTermsDigest: string;
+  /** Operator-pinned buyer key. Absence refuses a financial effect. */
+  trustedBuyerPublicKeyPem?: string;
   pqProvider?: PqSignatureProvider;
   requirePq?: boolean;
   escrowTransport: ConcordiumPllEscrowTransport;
@@ -187,6 +206,13 @@ export async function awardAndSettleRfq(input: {
   dailyAnchorMemoJson: string;
   requireJevDelivered?: boolean;
 }): Promise<{ ok: true; tradeReceipt: AutonomousTradeReceipt } | { ok: false; code: string; error: string }> {
+  // Freeze the financial inputs before the first asynchronous verification.
+  input = {
+    ...input, rfq: structuredClone(input.rfq), winningCommit: structuredClone(input.winningCommit),
+    winningReveal: structuredClone(input.winningReveal), arbitrators: [...input.arbitrators],
+    buyerApprovalReceipt: structuredClone(input.buyerApprovalReceipt),
+    vopInput: { ...input.vopInput, request: structuredClone(input.vopInput.request) },
+  };
   // 1. Verify sealed quote + AgentPassport v2
   const quoteCheck = await verifyRevealedRfqQuote({
     rfq: input.rfq,
@@ -200,7 +226,7 @@ export async function awardAndSettleRfq(input: {
 
   // 2. Verify PayOnce EU VoP payee identity
   const vopRes = await evaluatePayeeVerificationGate(input.vopInput);
-  if (!vopRes.allowed) {
+  if (!vopRes.allowed || input.vopInput.request.payTo !== input.winningReveal.sellerAccount || input.vopInput.request.network !== input.rfq.network) {
     return {
       ok: false,
       code: PAYEE_VERIFICATION_FAILED_CODE,
@@ -209,8 +235,15 @@ export async function awardAndSettleRfq(input: {
   }
 
   // 3. Verify Hybrid PQ buyer approval DecisionReceipt
+  if (!input.trustedBuyerPublicKeyPem || input.buyerApprovalReceipt.payload.decision !== 'approved' ||
+      input.buyerApprovalReceipt.payload.decided_by !== input.rfq.buyerAccount ||
+      input.expectedApprovalTermsDigest !== computeRfqAwardTermsDigest(input.rfq, input.winningCommit, input.arbitrators)) {
+    return { ok: false, code: RFQ_APPROVAL_INVALID_CODE, error: 'Missing trusted buyer or mismatched award terms.' };
+  }
   const approvalCheck = await verifyHybridDecisionReceipt(input.buyerApprovalReceipt, {
     expectedTermsDigest: input.expectedApprovalTermsDigest,
+    trustedPublicKeys: [input.trustedBuyerPublicKeyPem],
+    requireTrustedSigner: true,
     pqProvider: input.pqProvider,
     requirePq: input.requirePq ?? false,
   });
@@ -223,6 +256,9 @@ export async function awardAndSettleRfq(input: {
   }
 
   // 4. Lock escrow via ConcordiumPllEscrowTransport & release on verified Fizzl delivery proof
+  if (input.rfq.assetKind !== 'PLT' || !input.rfq.tokenId?.trim() || input.rfq.tokenId.trim().toUpperCase() === 'CCD') {
+    return { ok: false, code: 'UNSUPPORTED_ESCROW_ASSET', error: 'Simple PLL requires a named protocol-level token.' };
+  }
   const lock = await input.escrowTransport.prepareLock({
     commitmentInput: {
       escrowId: `rfq-${input.rfq.rfqId}`,
@@ -230,6 +266,7 @@ export async function awardAndSettleRfq(input: {
       buyerAddress: input.rfq.buyerAccount,
       sellerAddress: input.winningReveal.sellerAccount,
       assetKind: input.rfq.assetKind,
+      tokenId: input.rfq.tokenId,
       amount: input.winningReveal.priceAtomic,
       verifierContractSha256: input.rfq.verifierContractSha256,
       buyerDecisionReceiptDigest: input.buyerApprovalReceipt.payload_digest,
@@ -239,6 +276,10 @@ export async function awardAndSettleRfq(input: {
     },
   });
 
+  const finality = await input.escrowTransport.verifyLockFinality(lock.escrowId, lock.commitment.commitmentHex);
+  if (!finality.finalized) {
+    return { ok: false, code: 'LOCK_NOT_FINALIZED', error: 'Reconcile the original lock before releasing.' };
+  }
   const released = await input.escrowTransport.releaseWithFizzlDeliveryProof({
     escrowId: lock.escrowId,
     commitmentHex: lock.commitment.commitmentHex,

@@ -3,6 +3,9 @@
 
 //! Compiled Node 22 Sidecar lifecycle management & `AGENT_OS_READY:` handshake parser.
 
+#[path = "desktop_profile.rs"]
+mod desktop_profile;
+
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -92,12 +95,81 @@ pub struct SidecarReadyInfo {
     pub operator_pair_code: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+pub struct SidecarLaunchConfig {
+    pub resolved_node: ResolvedNodeBinary,
+    pub sidecar_script: PathBuf,
+    pub app_resources_dir: PathBuf,
+    pub user_data_dir: PathBuf,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RetrySidecarOutcome {
+    pub spawned: bool,
+    pub action: String,
+    pub retry_count: u32,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct MigrationStatusReport {
+    pub status: String,
+    pub profile_schema_version: u32,
+    pub original_untouched: bool,
+    pub work_admission: String,
+    pub wallet_state: String,
+    pub available_snapshots: Vec<String>,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapshotRestoreReport {
+    pub ok: bool,
+    pub snapshot_name: String,
+    pub restored_files: usize,
+    pub work_admission: String,
+    pub wallet_state: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SanitizedDiagnosticsReport {
+    pub schema: String,
+    pub reference: String,
+    pub platform: String,
+    pub work_admission: String,
+    pub wallet_state: String,
+    pub sidecar_ready: bool,
+    pub retry_count: u32,
+    pub node_source: String,
+    pub sanitized_error: String,
+    pub secrets_included: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopPlatformInfo {
+    pub os: String,
+    pub tray_label: String,
+    pub tray_available: bool,
+    pub launch_at_login_default: bool,
+    pub fallback_guidance: String,
+}
+
 #[derive(Default)]
 pub struct SidecarState {
     pub info: Arc<Mutex<Option<SidecarReadyInfo>>>,
     pub child: Arc<Mutex<Option<Child>>>,
     pub node_runtime: Arc<Mutex<Option<ResolvedNodeBinary>>>,
     pub operator_pair_code: Arc<Mutex<Option<String>>>,
+    pub launch_config: Arc<Mutex<Option<SidecarLaunchConfig>>>,
+    pub spawn_in_progress: Arc<Mutex<bool>>,
+    pub retry_count: Arc<Mutex<u32>>,
+    pub last_error: Arc<Mutex<Option<String>>>,
 }
 
 /// Accept only the Panel's pairing-code shape (`aosop_` + 32..128 lowercase hex).
@@ -128,6 +200,29 @@ impl SidecarState {
         self.node_runtime.lock().ok().and_then(|g| g.clone())
     }
 
+    pub fn is_child_alive(&self) -> bool {
+        if let Ok(mut guard) = self.child.lock() {
+            if let Some(child) = guard.as_mut() {
+                return matches!(child.try_wait(), Ok(None));
+            }
+        }
+        false
+    }
+
+    pub fn retry_count(&self) -> u32 {
+        self.retry_count.lock().map(|g| *g).unwrap_or(0)
+    }
+
+    pub fn last_error(&self) -> Option<String> {
+        self.last_error.lock().ok().and_then(|g| g.clone())
+    }
+
+    pub fn record_error(&self, err: &str) {
+        if let Ok(mut guard) = self.last_error.lock() {
+            *guard = Some(redact_diagnostics_text(err));
+        }
+    }
+
     pub fn shutdown(&self) {
         if let Ok(mut guard) = self.child.lock() {
             if let Some(mut child) = guard.take() {
@@ -135,7 +230,257 @@ impl SidecarState {
                 let _ = child.wait();
             }
         }
+        if let Ok(mut info) = self.info.lock() {
+            *info = None;
+        }
     }
+}
+
+/// Redact secret tokens, Bearer headers, passphrases, and local home usernames for DESK-03 diagnostics.
+pub fn redact_diagnostics_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for token in raw.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        let lower = token.to_ascii_lowercase();
+        if lower.starts_with("aosop_")
+            || lower.starts_with("aos_")
+            || lower.starts_with("sk-")
+            || lower.starts_with("ghp_")
+            || lower.starts_with("gho_")
+            || lower.starts_with("xai-")
+        {
+            out.push_str("[REDACTED_TOKEN]");
+        } else if lower.contains("passphrase=")
+            || lower.contains("password=")
+            || lower.contains("secret=")
+            || lower.contains("token=")
+            || lower.contains("apikey=")
+            || lower.contains("privatekey=")
+        {
+            if let Some((k, _)) = token.split_once('=') {
+                out.push_str(k);
+                out.push_str("=[REDACTED]");
+            } else {
+                out.push_str("[REDACTED]");
+            }
+        } else {
+            out.push_str(token);
+        }
+    }
+    out
+}
+
+pub fn detect_desktop_platform_info(tray_available: bool) -> DesktopPlatformInfo {
+    let (os, tray_label, fallback_guidance) = if cfg!(target_os = "macos") {
+        (
+            "macos",
+            "Menu bar",
+            "Launch at login is off by default. Cmd+W closes the window while explaining what continues; Cmd+Q respects in-flight work.",
+        )
+    } else if cfg!(target_os = "windows") {
+        (
+            "windows",
+            "System tray",
+            "Launch at login is off by default. All tray controls remain reachable from the Settings workspace.",
+        )
+    } else {
+        (
+            "linux",
+            "Status menu",
+            "If the desktop has no status menu, use the same actions from Settings.",
+        )
+    };
+    DesktopPlatformInfo {
+        os: os.to_string(),
+        tray_label: tray_label.to_string(),
+        tray_available,
+        launch_at_login_default: false,
+        fallback_guidance: fallback_guidance.to_string(),
+    }
+}
+
+pub fn inspect_migration_status(user_data_dir: &Path) -> MigrationStatusReport {
+    let snapshots_dir = user_data_dir.join("profile-backups");
+    let mut available_snapshots = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&snapshots_dir) {
+        for entry in entries.flatten() {
+            if entry.path().is_dir() && entry.path().join("snapshot-manifest.json").is_file() {
+                if let Some(name) = entry.file_name().to_str() {
+                    available_snapshots.push(name.to_string());
+                }
+            }
+        }
+    }
+    available_snapshots.sort();
+
+    let report = |status: &str, version: u32, summary: &str| MigrationStatusReport {
+        status: status.into(),
+        profile_schema_version: version,
+        original_untouched: true,
+        work_admission: "closed".into(),
+        wallet_state: "locked".into(),
+        available_snapshots: available_snapshots.clone(),
+        summary: summary.into(),
+    };
+    if user_data_dir.join("profile.staging").try_exists().unwrap_or(true) {
+        return report("interrupted", 3, "An upgrade stopped before verification. The partial copy is inactive.");
+    }
+    let copy = user_data_dir.join("profile-v3");
+    let using_copy = copy.try_exists().unwrap_or(true);
+    let invalid = || report("invalid", 0, "Cannot verify the profile version. Keep the original and check a backup.");
+    if using_copy && !copy.symlink_metadata().is_ok_and(|m| m.file_type().is_dir()) {
+        return invalid();
+    }
+    let active = if using_copy { copy.as_path() } else { user_data_dir };
+    let meta = active.join("profile-meta.json");
+    if meta.try_exists().unwrap_or(true) {
+        let value = match std::fs::read(meta).ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok()) {
+            Some(v) if v.is_object() => v,
+            _ => return invalid(),
+        };
+        let version = match value.get("profileSchemaVersion") {
+            Some(n) => match n.as_u64().and_then(|n| u32::try_from(n).ok()) {
+                Some(v) => v,
+                None => return invalid(),
+            },
+            None if value["appVersion"].as_str().is_some_and(|v| v.starts_with("5.6.")) => 0,
+            None if value["appVersion"].as_str().is_some_and(|v| v.starts_with("6.0.")) => 1,
+            None if value["appVersion"].as_str().is_some_and(|v| v.starts_with("6.1.") || v.starts_with("6.2.")) => 2,
+            None => return invalid(),
+        };
+        if version > 3 {
+            return report("refused_downgrade", version, "This profile requires a newer desktop (MIGRATION_SCHEMA_NEWER_UNSUPPORTED).");
+        }
+        if using_copy && (version != 3 || value["snapshotName"].as_str().is_none()) {
+            return invalid();
+        }
+        if version == 3 {
+            return report("current", 3, "Profile schema v3 verified.");
+        }
+        return report("upgrade_available", version, "Create a verified copy before opening this older profile.");
+    }
+    if using_copy { return invalid(); }
+    if ["workbench/workbench.json", "tasks.jsonl", "agents.json", "learning-consent.json"]
+        .iter().any(|file| user_data_dir.join(file).try_exists().unwrap_or(true)) {
+        return report("upgrade_available", 2, "An existing profile needs a verified copy.");
+    }
+    report("first_install", 3, "Preparing the local workspace.")
+}
+
+pub fn prepare_profile_copy(root: &Path) -> Result<(), String> {
+    desktop_profile::prepare(root)
+}
+
+fn checked_runtime_directory(root: &Path) -> Result<PathBuf, String> {
+    let status = inspect_migration_status(root);
+    match status.status.as_str() {
+        "first_install" => {
+            std::fs::create_dir_all(root).map_err(|_| "Cannot initialize the workspace.".to_string())?;
+            let mut meta = std::fs::OpenOptions::new().write(true).create_new(true)
+                .open(root.join("profile-meta.json")).map_err(|_| "Recheck the workspace version.".to_string())?;
+            std::io::Write::write_all(&mut meta, br#"{"profileSchemaVersion":3}"#)
+                .map_err(|_| "Cannot save workspace version.".to_string())?;
+            Ok(root.to_owned())
+        },
+        "current" if root.join("profile-v3").is_dir() => Ok(root.join("profile-v3")),
+        "current" => Ok(root.to_owned()),
+        _ => Err(status.summary),
+    }
+}
+
+pub fn restore_latest_snapshot(
+    user_data_dir: &Path,
+    snapshot_name: Option<&str>,
+) -> Result<SnapshotRestoreReport, String> {
+    let name = snapshot_name.ok_or_else(|| "Select and confirm a snapshot first.".to_string())?;
+    desktop_profile::restore_named(user_data_dir, name)
+}
+
+pub fn build_sanitized_diagnostics(state: &SidecarState) -> SanitizedDiagnosticsReport {
+    let info = state.get_info();
+    let node_source = state
+        .get_node_runtime()
+        .map(|n| n.source)
+        .unwrap_or_else(|| "unresolved".to_string());
+    let platform_info = detect_desktop_platform_info(false);
+    SanitizedDiagnosticsReport {
+        schema: "agent-os-sanitized-diagnostics/v1".to_string(),
+        reference: "DESK-03".to_string(),
+        platform: platform_info.os,
+        work_admission: "closed".to_string(),
+        wallet_state: "locked".to_string(),
+        sidecar_ready: info.is_some(),
+        retry_count: state.retry_count(),
+        node_source,
+        sanitized_error: state.last_error().unwrap_or_default(),
+        secrets_included: false,
+    }
+}
+
+/// Single-instance guarded retry (`D02` / `DESK-03`): prevents rapid clicks from spawning duplicate sidecars.
+pub fn retry_sidecar_once(state: &SidecarState) -> Result<RetrySidecarOutcome, String> {
+    {
+        let mut busy = state
+            .spawn_in_progress
+            .lock()
+            .map_err(|_| "Sidecar retry lock unavailable.".to_string())?;
+        if *busy {
+            return Ok(RetrySidecarOutcome {
+                spawned: false,
+                action: "retry_in_progress".to_string(),
+                retry_count: state.retry_count(),
+                message: "Startup retry is already running; duplicate launch blocked.".to_string(),
+            });
+        }
+        if state.is_child_alive() {
+            return Ok(RetrySidecarOutcome {
+                spawned: false,
+                action: "already_running".to_string(),
+                retry_count: state.retry_count(),
+                message: "Local runtime process is already active; no duplicate sidecar spawned.".to_string(),
+            });
+        }
+        *busy = true;
+    }
+
+    let config = state
+        .launch_config
+        .lock()
+        .ok()
+        .and_then(|g| g.clone());
+
+    let result = match config {
+        Some(cfg) => {
+            if let Ok(mut count) = state.retry_count.lock() {
+                *count = count.saturating_add(1);
+            }
+            spawn_sidecar_inner(
+                &cfg.resolved_node,
+                cfg.sidecar_script,
+                cfg.app_resources_dir,
+                cfg.user_data_dir,
+                state,
+            )
+            .map(|_| RetrySidecarOutcome {
+                spawned: true,
+                action: "restarted".to_string(),
+                retry_count: state.retry_count(),
+                message: "Clean single-instance runtime restart initiated.".to_string(),
+            })
+        }
+        None => Err("Desktop runtime launch configuration is not initialized.".to_string()),
+    };
+
+    if let Ok(mut busy) = state.spawn_in_progress.lock() {
+        *busy = false;
+    }
+    if let Err(ref err) = result {
+        state.record_error(err);
+    }
+    result
 }
 
 /// Parse a single stdout line emitted by the compiled Node 22 sidecar.
@@ -182,7 +527,7 @@ pub fn parse_identity_callback_deep_link(url: &str) -> Option<String> {
     None
 }
 
-/// Launch the compiled Node 22 sidecar in `--desktop --watch-parent` mode.
+/// Launch the compiled Node 22 sidecar in `--desktop --watch-parent` mode with single-instance protection.
 pub fn spawn_sidecar(
     resolved_node: &ResolvedNodeBinary,
     sidecar_script: PathBuf,
@@ -190,6 +535,35 @@ pub fn spawn_sidecar(
     user_data_dir: PathBuf,
     state: &SidecarState,
 ) -> Result<(), String> {
+    if let Ok(mut cfg) = state.launch_config.lock() {
+        *cfg = Some(SidecarLaunchConfig {
+            resolved_node: resolved_node.clone(),
+            sidecar_script: sidecar_script.clone(),
+            app_resources_dir: app_resources_dir.clone(),
+            user_data_dir: user_data_dir.clone(),
+        });
+    }
+    if state.is_child_alive() {
+        return Ok(());
+    }
+    let res = spawn_sidecar_inner(resolved_node, sidecar_script, app_resources_dir, user_data_dir, state);
+    if let Err(ref err) = res {
+        state.record_error(err);
+    }
+    res
+}
+
+fn spawn_sidecar_inner(
+    resolved_node: &ResolvedNodeBinary,
+    sidecar_script: PathBuf,
+    app_resources_dir: PathBuf,
+    user_data_dir: PathBuf,
+    state: &SidecarState,
+) -> Result<(), String> {
+    // Startup and every retry must pass the same check before the runtime can write any data.
+    let user_data_dir = checked_runtime_directory(&user_data_dir)?;
+    if let Ok(mut info) = state.info.lock() { *info = None; }
+    if let Ok(mut pair) = state.operator_pair_code.lock() { *pair = None; }
     eprintln!(
         "[agent-os-desktop] Launching compiled Node 22 sidecar via {} ({})",
         resolved_node.source, resolved_node.path
@@ -369,5 +743,66 @@ mod tests {
         assert_eq!(from_exe.path, exe_bin.to_string_lossy());
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn retry_guard_blocks_duplicate_spawn_when_in_progress() {
+        let state = SidecarState::default();
+        *state.spawn_in_progress.lock().unwrap() = true;
+        let outcome = retry_sidecar_once(&state).expect("should gracefully refuse duplicate retry");
+        assert!(!outcome.spawned);
+        assert_eq!(outcome.action, "retry_in_progress");
+        assert_eq!(outcome.retry_count, 0);
+    }
+
+    #[test]
+    fn redacts_tokens_and_secrets_from_desk03_diagnostics() {
+        let raw = "Sidecar failed with aosop_abcdef0123456789 passphrase=super-secret-value token=abc123 sk-livekey999";
+        let redacted = redact_diagnostics_text(raw);
+        assert!(!redacted.contains("aosop_abcdef"));
+        assert!(!redacted.contains("super-secret-value"));
+        assert!(!redacted.contains("abc123"));
+        assert!(!redacted.contains("sk-livekey999"));
+        assert!(redacted.contains("[REDACTED_TOKEN]"));
+        assert!(redacted.contains("passphrase=[REDACTED]"));
+    }
+
+    #[test]
+    fn inspects_migration_states_and_refuses_downgrade_schema() {
+        let base = std::env::temp_dir().join(format!("agent-os-p40-mig-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+
+        let fresh = inspect_migration_status(&base);
+        assert_eq!(fresh.status, "first_install");
+        assert!(fresh.original_untouched);
+        assert_eq!(fresh.work_admission, "closed");
+
+        std::fs::write(base.join("profile-meta.json"), r#"{"profileSchemaVersion":99}"#).unwrap();
+        let downgrade = inspect_migration_status(&base);
+        assert_eq!(downgrade.status, "refused_downgrade");
+        assert!(checked_runtime_directory(&base).is_err());
+        std::fs::write(base.join("profile-meta.json"), b"{").unwrap();
+        assert_eq!(inspect_migration_status(&base).status, "invalid");
+        assert!(checked_runtime_directory(&base).is_err());
+        assert!(downgrade.summary.contains("MIGRATION_SCHEMA_NEWER_UNSUPPORTED"));
+
+        std::fs::create_dir_all(base.join("profile.staging")).unwrap();
+        std::fs::write(base.join("profile.staging").join(".migration-state.json"), r#"{"status":"interrupted"}"#).unwrap();
+        let interrupted = inspect_migration_status(&base);
+        assert_eq!(interrupted.status, "interrupted");
+        assert!(interrupted.original_untouched);
+        assert!(checked_runtime_directory(&base).is_err());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn detects_desktop_platform_with_autostart_off_default() {
+        let info = detect_desktop_platform_info(false);
+        assert!(!info.launch_at_login_default);
+        assert!(!info.tray_available);
+        assert!(!info.tray_label.is_empty());
+        assert!(!info.fallback_guidance.is_empty());
     }
 }

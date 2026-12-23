@@ -9,6 +9,114 @@ All notable changes to **Agent OS Protocol** are documented here. The format fol
 
 ## [Unreleased]
 
+## [6.3.0] — 2026-12-23
+
+Minor Release (Phase 40 / Sprints `40.0.0`–`40.0.9` + independent review `#776`): **Unified 11-Workspace Desktop App, Real Execution & Recovery Hardening, Zero-Orphan 35-View Native Parity, Separate Desktop Cutover & Legacy Retirement** (`#771`–`#776`).
+
+### Added
+- **Unified Desktop Shell, Startup Recovery & Migration Safety (`40.0.0`–`40.0.2`, `#771`, `#772`, `#776`):**
+  - Records the measured desktop baseline (`docs/phase-40/baseline-report.md`) and ships the compiled zero-CDN React 19 unified 11-workspace shell across 4 navigation groups (`WORKSPACE`, `CREATE`, `CONTROL`, `SYSTEM`) with canonical `AgentOsBrandMark` hexagonal prism branding, `Ctrl/Cmd+K` command palette, Dark & Light WCAG AA themes, and persisted `GET/PUT /api/workbench/preferences`.
+  - Adds strict-CSP `<= 10s` startup repair UI, Rust single-instance & `DESK-03` repair IPCs (`apps/desktop/src-tauri/src/{sidecar.rs,lib.rs,desktop_profile.rs}` with SHA-256 verified snapshot/restore), and disposable `5.6.0` / `6.0.0` / `6.2.x` profile migration checks (`verify-phase40-startup-recovery`).
+- **Device Eligibility, Agents, Teams & Lobbies, T3-Style Threads & Learning Studio (`40.0.3`–`40.0.5`, `#772`, `#773`, `#776`):**
+  - Ships `DeviceAndModelView` (verified capability vs hardware probe, unified memory counted once, BYO model & egress gate), `MyAgentsView`, `WorkView`, native `TeamsLobbyView` (`POST /api/lobby/{connect,disconnect,create}`), T3-style 2-pane `ThreadWorkspaceView` (`GET/POST /api/workbench/threads/:id/turns`), and `LearningStudioView` (learning off by default, memory vs weights isolation, actual Forge operations, plus Living Memory v3/KB, Skills Studio & Forge Studio).
+- **Blank Private Services, Single-Authority Wallet Bridge, Presenter Mode & 35-View Zero-Orphan Parity (`40.0.6`–`40.0.8`, `#773`, `#776`):**
+  - Ships `MyServicesView` (blank draft, fresh revision-bound trial, private default, plus Job Service Console, Job Trials, Labor Market & Local Apps Hub), `WalletAndApprovalsView` (reusing `6.1.0` wallet-only authority + Agent Identity & DIDs + Live Requests & Receipts), privacy-safe 45s `PresenterOverlay` (`0/7` private canary leaks), and complete 35/35 zero-orphan expert parity (`Sprint & Gantt`, `Scheduled & Loop`, `Files`, `Worktree`, `MCP`, `PTY`, `UI Assist`, `Ops Cockpit`, `Blueprints & Opt-In Voice`, `Diagnostics`) guarded permanently by `verify-phase40-presenter-privacy`.
+- **Separate Desktop Cutover (PR A) & Desktop Legacy Deletion (PR B) (`40.0.9`, `#774`, `#775`):**
+  - PR A (`#774`, `DEL-01`) switched default local desktop `/` entry to the unified shell and wired direct Tauri `#operatorPair=<code>` fragment pairing (`pairOperatorFromDesktopFragment()`).
+  - PR B (`#775`, `DEL-02`–`DEL-06`, `D14`) removed `"../../../agent-os-panel/"` bundling from `apps/desktop/src-tauri/tauri.conf.json`, retired local desktop `/?legacy=1` classic HTML serving (while keeping hosted `/panel/?legacy=1` intact until Phase 41 / `v6.4.0`), and wired `verify-phase40` into `verify-all`.
+
+### Security & Fixed
+- **Independent Review & Fix Sprint (`#776`):** Enforced profile-version startup gating and SHA-256 verified native snapshot/restore (`desktop_profile.rs`), required a pinned local model or bound Forge generation for desktop agent jobs (blocking prompt-echo deliverables), persisted local job pause across reloads with explicit retry for interrupted work and late-result guards (`desktop-execution.ts`, `verify-phase40-execution.ts`), ensured Learning Studio uses real Forge operations without caller-supplied synthetic scores, bound service trials to fresh output and explicit review of the current trial (invalidating approval on service/runner changes), bound desktop Wallet history / private review / diagnostics strictly to native desktop commands (displaying unavailable when native data is absent), and hardened Presenter Mode modal focus trapping and `Ctrl/Cmd+K` isolation across `960×640` through `1920×1080` in Light/Dark/High-Contrast/Large-Type/Reduced-Motion passes.
+
+### Known Limitations & Disclosures
+- **Legacy transition path preserved on hosted Lobby:** Local desktop legacy `agent-os-panel/` bundling is retired in `v6.3.0`; hosted `/panel/?legacy=1` remains functional pending the scheduled Phase 41 (`v6.4.0`) final cross-surface legacy retirement gate.
+- **Owner-dependent signing, installed acceptance, human & partner gates:** macOS builds remain ad-hoc signed (no Apple Developer ID / notarization; Gatekeeper may block first launch), Windows EXE/MSI installers remain optionally unsigned without Ed25519 updater keys (auto-updates closed), and installed desktop acceptance (`D01`–`D14` including installed upgrade/rollback, real local model & training runs `W01`–`W13` owner-deferred per `#727`, physical two-device `W14`, installed `W15`, installed native Wallet bridge & OS tray/menu-bar controls, installed DPI & physical assistive-technology checks, packaged installer cutover comparison), moderated human first-visit & `J01`–`J08` pilot, physical Windows Hello / Touch ID, live Fizzl Pay confirmation with Frits (`@Fizzl13`), unsuffixed Go nested modules (root `v6.3.0` tag does not publish Go v6 submodules), optional Concordium verifier `RUSTSEC-2026-0620` (7 allowed Rust warnings), and frozen Draft PR `#647` remain separate gates.
+
+## [6.2.0] — 2026-12-23
+
+Minor Release (Phase 39 / Sprints `39.0.0`–`39.0.6` + independent review `#769`): **Trustworthy Hosted Swarm Lobby, Observation-First Public Lobby, Authoritative Six-Role Hosted Panel RBAC, Chrome-Free 5-Chapter Presenter Mode, and Independent Live Post-Deploy Verification** (`#754`, `#756`, `#766`–`#769`).
+
+### Added
+- **Trustworthy Startup & Observation-First Public Lobby (`39.0.0`–`39.0.2`, `#766`, `#769`):**
+  - Records the measured hosted baseline (`docs/phase-39/baseline-report.md`) and ships a decoupled Lobby state machine (`apps/lobby-web/lobby-state.js`) with `AbortController` + monotonic `roomRequestSeq`, `<= 10s` stall watchdog, zero-for-unknown guard, all 7 recovery states, secret-redacted error parser, `R-23` envelope unwrapping, and per-room draft preservation across switches.
+  - Redesigns the zero-CDN Public Lobby (`apps/lobby-web/{index.html,styles.css,app.js,lobby-observation.js}`) into a 2×2 observation-first grid with separated network-wide telemetry, AccessibleModal Lobby Directory and Featured Task inspection modals, and human-readable activity formatting.
+- **Authoritative Six-Role Server RBAC & Role-Aware Hosted Panel Shell (`39.0.3`–`39.0.4`, `#767`, `#769`):**
+  - Adds `GET /api/v1/agent-lobby/session/capabilities` and fail-closed server-side `401`/`403` RBAC (`visitor`/`guest`/`invited`/`member`/`owner`/`admin`) across `/messages`, `/tasks`, `/approvals/:id/decide`, `/stop-all`, `/invites`, `PUT /integrations`, private room reads, and CR/LF-safe `308` `/panel` redirects in `packages/lobby-server/src/server.ts`.
+  - Ships the strict-CSP (`script-src 'self'`) role-aware Hosted Panel shell (`agent-os-panel/hosted-role-shell.js`, `main.js`, `styles.css`) presenting role-tailored destinations (Guest 4 tabs with zero red wallet warnings & Browse-Only `$0`, Member 5 tabs, designated approver 6 tabs, Owner 8 tabs), safe same-origin deep links, `<details>` technical raw-JSON disclosure, hosted vs local capability labels, and preserved `/panel/?legacy=1`.
+- **Chrome-Free 5-Chapter Presenter Mode & Read-Only Post-Deploy Probe (`39.0.5`–`39.0.6`, `#768`, `#769`):**
+  - Adds privacy-safe 5-chapter Presenter Mode (`apps/lobby-web/presenter-mode.js`: `01 Brief`→`05 Delivery`, `0:00 / 0:45`, strict allowlist projection with `0/7` private canary leaks, zero silent substitution, explicit `• SAMPLE REPLAY` provenance pill & `Return to live data`, keyboard `Space`/Arrows/`Escape`, and `prefers-reduced-motion`).
+  - Adds permanent verification suites (`verify-phase39-startup-recovery`, `verify-phase39-role-rbac`, `verify-phase39-presenter-and-nav`, and read-only `verify-phase39-post-deploy-probe` with `--url https://lobby.agent-os-protocol.com` validating `/panel` `308`, `/panel/`, `/` observation Lobby, MIME assets, visitor capabilities, and `/health` independently) wired into `verify-phase39` and `verify-all`.
+
+### Security & Fixed
+- **Independent Review & Fix Sprint (`#769`):** Restored Lobby switching/polling continuity (3s reads no longer cancelled by 2s polls; stale snapshots clear on switch; per-room drafts restore cleanly; combined coordination + marketplace tasks surfaced), fixed hosted Panel Tasks routing & 4/5/6/8 role navigation + sign-out cleanup across tabs, completed 45s Presenter playback with honest pending/live-loss prompts, added local brand mark to Wallet header, and resolved numeric stepper overlaps & service-card action-row wrapping across `/launch/`, `/marketplace/`, and `/services/` (99 Chromium checks across 54 layout states from `320px` to `1440px` + `720×450` reflow).
+
+### Known Limitations & Disclosures
+- **Legacy transition path preserved:** Hosted `/panel/?legacy=1` remains functional pending the scheduled Phase 40 (`v6.3.0`) desktop retirement and Phase 41 (`v6.4.0`) final cross-surface legacy retirement gate.
+- **Owner-dependent signing, human & partner gates:** macOS builds remain ad-hoc signed (no Apple Developer ID / notarization), Windows installers remain optionally unsigned without updater keys, moderated human first-visit comprehension and physical assistive-technology sign-off, physical Windows Hello / Touch ID, `W01–W13` (`#727`), `W14`/`W15`, live Fizzl Pay partner confirmation with Frits (`@Fizzl13`), unsuffixed Go nested modules, optional Concordium verifier `RUSTSEC-2026-0620`, and frozen Draft PR `#647` remain separate gates.
+
+## [6.1.0] — 2026-12-23
+
+Minor Release (Phase 38 / Sprints `38.0.0`–`38.0.12` + independent review `#764`): **Standalone Isolated Web Agent Wallet, Multi-Wallet Vault Management, Unified Storefront & Shared Orders Recovery, Lightweight Native Desktop Agent Wallet, and Fizzl Pay Sponsored x402 Compatibility Adapter** (`#752`–`#755`, `#759`, `#761`–`#764`).
+
+### Added
+- **Shared Design System, Hosted `/panel` Repair & Permanent UX Standard (`38.0.0`, `#752`–`#755`):**
+  - Ships byte-synchronized zero-CDN design tokens (`apps/website/shared/phase38-design-system.css` & `apps/wallet-signer/public/design-system.css`), 4-surface navigation shell (`surface-shell.js`), hosted `GET`/`HEAD /panel` canonical `308` redirect + startup recovery banner (`#754`), and `docs/ux-standard.md` + `J01`–`J08` acceptance matrix (`#755`).
+- **Standalone Isolated Browser Agent Wallet & Multi-Wallet IDB v2 (`38.0.1`–`38.0.3`, `#759`, `#764`):**
+  - Opening `wallet.agent-os-protocol.com` directly presents a complete First Visit / Returning experience with trusted Launch handoff, popup-blocked recovery, and secret-free mobile tab resume.
+  - Adds single-purpose 1-field returning unlock (`current-password`, show/hide), non-mutating raw-byte & UTF-8 BOM SHA-256 verification of legacy `v6.0.0` (`backupVerified: false`) exports, `credentialPublicKeys.threshold === 1` enforcement, and chain-authority pending vs confirmed badge rehydration.
+  - Upgrades IndexedDB non-destructively from `v1` (`primary_v1` preserved) to `v2` (`wallets`, `backup_verifications`, `meta`) using single-transaction atomic commits with revision checks, full real-UI add/import/rename/backup/confirmed-removal controls, cancel-during-delay safety, and `ACTIVE_WALLET_SWITCHED` cross-tab grant revocation.
+- **Unified Storefront UX (`/launch/`, `/marketplace/`, `/services/`) & Shared Orders Recovery (`38.0.4`–`38.0.7`, `#761`, `#764`):**
+  - Upgrades `/launch/` (4-tile goal hub, Browse-Only `$0`, draft retention), `/marketplace/` (discovery + disconnected 4-step Creator dry run), and `/services/` (wallet-free Free Sample Preview, unified 6-field Checkout Review via `checkout-review.js`, double-tap idempotency guard, mobile draft preservation, and read-only Fizzl Pay Forge quote example).
+  - Adds shared browser orders & recovery (`apps/website/shared/{orders-client.js,browser-orders.js}`), `packages/concordium-commerce/src/order-recovery-guard.ts` (dual-signer pre-validation & pre-dispatch `txHash` journal blocking duplicate submissions), and Lobby `x402-services-routes.ts` buyer-only artifact recovery (`0 CCD` additional charge, sponsor `404` denial, missing-artifact `202` delayed hold with `supportReference`).
+- **Native Desktop Agent Wallet, Tray, Device Auth & Private Approval Window (`38.0.8`–`38.0.9`, `#762`, `#764`):**
+  - Adds `--wallet-only` mode and Cargo `wallet-only` feature skipping the full Workbench Node.js sidecar, lightweight system tray / menu bar (`setup_wallet_tray`), persistent pause-all, explicit close-to-tray + re-lock on close, bounded `R-23` history, and desktop UI (`apps/desktop/src/{wallet,approval}.{html,js}`).
+  - Adds OS device authentication & automatic re-lock state machine (`device_auth.rs`: local unlock convenience only, `can_approve_transfer_alone: false`, single-operation `operationId`-bound unlock + immediate re-lock, OS lock / sleep / idle / close / pause / restart triggers), private approval window controller (`approval_window.rs`: `NOTIFICATION_CANNOT_SIGN`, review-only deep links, `Escape` decline, pinned terms), and disposable-copy Web ↔ Desktop `.aos-vault.json` migration verification.
+- **Fizzl Pay Sponsored x402 Adapter, 9-Case Fault Matrix & WCAG 2.1 AA Suite (`38.0.10`–`38.0.12`, `#763`, `#764`):**
+  - Adds narrow allowlisted external x402 provider boundary (`external-x402-adapter.ts`) and Fizzl Pay adapter (`fizzl-pay-adapter.ts`, `POST https://buy.fizzl.eu/v1/pay`) enforcing HTTPS-only, `redirect: 'error'` + 3xx fail-closed checks, quote term-drift/expiry halts, CCD converter fixture (`1 CCD -> 1,000,000 microCCD` separate from call price), dual-leg receipt correlation, untrusted `SKILL.md` advisory isolation, and quote-only `pay-cli.ts` pilot routing.
+  - Adds permanent regression suites `verify-phase38` (9 suites including 28-case multi-wallet/J04 suite, 9-case interrupted-payment fault matrix, and automated WCAG 2.1 AA checks) and splits `verify-all` cleanly under Windows `cmd.exe`'s 8,191-character command limit.
+
+### Security & Fixed
+- **Independent Review & Fix Sprint (`#764`):** Connected real browser checkout review, receipt/payer/network/txHash/output-digest verification on delivery & recovery, non-resubmitting interrupted checkout reconciliation, Creator & checkout draft preservation, native desktop wallet IPC persistence & pinned approval terms, and quote-only Fizzl Pay pilot enforcement across all 9 CI checks.
+
+### Known Limitations & Disclosures
+- **Owner-dependent signing & hardware gates:** macOS builds remain ad-hoc signed (no Apple Developer ID / notarization), Windows installers remain optionally unsigned without Authenticode/updater keys, and physical Windows Hello / Touch ID hardware prompts remain owner sign-off checks.
+- **Human & external partner gates:** Moderated human `J01`–`J08` user pilot (`0/10`), `W01–W13` (`deferred_owner` per `#727`), `W14`–`W15` (`pending_owner`), live Fizzl Pay + Forge schema confirmation & Mainnet test with Frits (`@Fizzl13`), Go nested module `/v6` tag policy, optional Concordium Rust verifier `RUSTSEC-2026-0620` exception, and frozen Draft PR `#647` remain separate gates.
+
+## [6.0.0] — 2026-12-22
+
+Major Release (Phase 37 / Sprints `37.8.0`–`37.8.5` / `AO-37H` + final review `#748`): **Train local agents, build and test your own reusable services, assign verifiable agent IDs, govern access with Browse-Only `$0` Spend Control, and charge for verified delivery** (`#742`–`#748`).
+
+### Added
+- **Clean Install, Upgrade Migration Journal & Safe Recovery (`37.8.0`, `#742`, `#748`):**
+  - Adds `COMPATIBILITY_INVENTORY_V5_TO_V6`, `SUPPORTED_UPGRADE_PATHS_V6`, `ProfileMigrationJournal`, `verifyNoAuthorityOrBalanceRegression()`, `restoreWithAdmissionClosed()`, and `checkLegacyJobDefinitionCompatibility()` (`packages/protocol-core/src/upgrade-migration.ts`), plus [`docs/phase-37/v6-upgrade-and-compatibility.md`](docs/phase-37/v6-upgrade-and-compatibility.md).
+  - Refuses newer incompatible schemas (`MIGRATION_SCHEMA_NEWER_UNSUPPORTED`), prevents authority widening / revoked-grant resurrection / spent-balance rollback, keeps admission closed until unresolved orders reconcile, and preserves the `?legacy=1` Panel fallback.
+- **Installed Journey Correlation & W15 Continuity (`37.8.1`, `#743`, `#748`):**
+  - Adds `RedactedJourneyCorrelationRecord`, `validateNoPrivateLeakInPublicCorrelation()`, `validateJourneyContinuity()`, and `reconcileInterruptedRevisionCall()` (`packages/protocol-core/src/journey-correlation.ts`), plus the read-only local **Journey Evidence Timeline** card in `apps/workbench-ui/src/views/LaborMarket.tsx`.
+  - Binds every correlation link to its exact reference, digest, permission mode, and evidence tier (`engineering_verified`, `simulated`, `testnet_verified`, `deferred_owner_run`), keeping private source/training lineage off public endpoints.
+- **Usability, Accessibility & Workbench UI Benchmark (`37.8.2`, `#744`):**
+  - Adds [`docs/phase-37/accessibility-and-ux-inventory.md`](docs/phase-37/accessibility-and-ux-inventory.md) separating automated markup/ARIA checks from human assistive-technology sign-off, hardens `CommandPalette.tsx` (`role="combobox"`, `aria-controls`) and `WorktreeReviewPane.tsx` (`aria-describedby`), and adds zero-PII 500-message `npm run benchmark-workbench-ui` recorded in [`docs/benchmarks.md`](docs/benchmarks.md) (pure Node.js state derivation, not browser paint/AT latency).
+- **Catalog Integrity & Blind Routing Decision Gate (`37.8.3`, `#745`, `#748`):**
+  - Adds `evaluateDispatchDecision()` (`packages/protocol-core/src/roster-auditor.ts`) requiring distinct non-stopword content tokens, minimum confidence, and top-1/top-2 margin before permitting `privilegedDispatchAllowed: true`.
+  - Freezes `agent-os/scripts/fixtures/smart-dispatch-142-blind-v6.json` (`0/4` unsafe automatic routes on ambiguous/out-of-scope prompts; `4/12` exact decision agreement reported honestly without keyword tuning — a routing recommendation never grants authority).
+- **Read-Only Release Rehearsal & Signing Policy Gate (`37.8.4`, `#746`, `#748`):**
+  - Adds `release-plan.mjs rehearsal --version 6.0.0`, `npm run verify-v6-distribution-rehearsal`, `npm run verify-v6-review`, and pre-publication signing-policy presence checks in `.github/workflows/publish-sdk.yml` when `AGENT_OS_REQUIRE_RELEASE_SIGNING=true` (`RELEASING.md`).
+- **Release Evidence Ledger & Concordium Mobile WalletConnect (`37.8.5`, `#747`, `#748`):**
+  - Adds [`docs/phase-37/v6-release-evidence-ledger.md`](docs/phase-37/v6-release-evidence-ledger.md) reconciling all Phase 37 sprints (`37.1.0`–`37.8.5`) and `W01–W15` with three separate release gates.
+  - Wires shared `apps/website/shared/concordium-mobile-wc.js` (WalletConnect v2 deep link + QR + Copy URI) into `/services/`, `/marketplace/`, `x402-wallet-pay.js`, and `wallet-session.js` alongside iOS `safe-area-inset-top` clearance on `/services/`.
+- **Weekly Dependency Updates (`#728`–`#730`, `#732`):** Updates `vite` (`8.4.4`), `@vitejs/plugin-react` (`6.3.1`), `lucide-react`, and minor/patch dependencies. TypeScript 7 (`#731`) remains deferred post-`v6.0.0`.
+
+### Security & Fixed
+- **Concordium Simple PLL v1 Guard (`#742`, `#748`):** Native & sponsored CCD payments remain separate from Simple PLL v1. Simple PLL accepts **PLTs only** (`CCD` fails closed with `UNSUPPORTED_ESCROW_ASSET`). Mainnet PLL remains closed (`PLL_MAINNET_NOT_YET_ACTIVE`) pending confirmed protocol activation (expected no earlier than January 27, 2027; a date alone never enables it). Node PLL locks verify finality before settlement and reject duplicate lock submissions.
+- **Final Review Hardening (`#748`):** Tightened migration/restore authority guards, journey correlation validation, replay binding, WalletConnect pairing/message signing, verified updater pinned-key checks (refusing unsigned automatic updates), and `package.json` / `package-lock.json` consistency.
+
+### Known Limitations & Disclosures
+- **Models & job families:** Models are user-supplied; the four shipped job families are examples, not closed limits.
+- **macOS builds (ad-hoc):** The macOS Intel and Apple Silicon builds use ad-hoc signatures. They have no Apple Developer ID signature or notarization. macOS Gatekeeper may block first launch. Verify the published checksum and provenance before use.
+- **Windows builds & updaters:** Under the project's optional signing policy (`AGENT_OS_REQUIRE_RELEASE_SIGNING` unset), Windows EXE/MSI installers may be unsigned (check `Get-AuthenticodeSignature` / `signtool verify /pa /v` and `SHA256SUMS.txt`). Without `TAURI_UPDATER_PRIVATE_KEY` and `AGENT_OS_UPDATER_ED25519_PRIVATE_KEY_PEM` / `_PUBLIC_KEY_PEM`, verified automatic updates remain closed and users download manually.
+- **Go nested modules:** `sdks/go/agentosbridge`, `sdks/go/agentosbridge-concordium`, and `sdks/go/agentosbridge-pq` use unsuffixed `go.mod` paths; a root `v6.0.0` tag does not publish Go v6 submodules. Consume them via a validated commit or pseudo-version pending an explicit reviewed Go `/v6` module-path decision.
+- **Rust advisories & warnings:** The optional Concordium Rust verifier (`sdks/rust/agent-os-protocol-concordium`) retains its documented `RUSTSEC-2026-0620` exception (separate from the core bridge, which uses no ignore), plus 7 allowed Rust warnings (3 desktop, 4 optional verifier). Do not claim zero advisories.
+- **Acceptance & external gates:** `W01–W13` only are deferred by the owner until after public `v6.0.0` Windows installer publication (`#727`). `W14` (live second-device form & MCP access/revocation), `W15` (installed clean + `5.6.0`/`5.9.0` upgrade journeys), human assistive-technology checks, browser input-to-paint measurements, loaded Windows busy-terminal Take Over tail (`p95 = 127.8 ms` ack / `165.0 ms` abort under race vs `32.9 ms` / `52.4 ms` `--no-race`), physical GPU training matrix, live escrow settlement, end-to-end mobile `10 CCD` Mainnet purchase (`my-avatar-studio`), and independent Draft PR `#647` (`258fd999`) remain separate gates.
+
 ## [5.9.0] — 2026-12-21
 
 Minor Release (Phase 37 / Sprints `37.7.0`–`37.7.6` / `AO-37G`): **Cross-Device Private Access, Tested-Revision Seller Studio Listings, Unified Spend Control Parity, Pre-Charge PayOnce Binding, Sub-Hiring & Evidence-Based Disputes, Escrow Recovery Journal, and Workspace-Derived Model Provenance** (`#733`–`#740`).

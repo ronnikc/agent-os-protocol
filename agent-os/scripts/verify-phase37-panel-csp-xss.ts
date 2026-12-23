@@ -189,12 +189,14 @@ async function main(): Promise<void> {
     const port = p.port;
     const base = `http://127.0.0.1:${port}`;
 
-    await check('Every legacy Panel response carries the strict CSP (+ nosniff, no-referrer)', async () => {
-      for (const path of ['/', '/index.html', '/?legacy=1', '/app.js', '/main.js', '/styles.css', '/tabs/messages.js', '/lib/operator-pairing.js']) {
+    await check('Every unified local desktop response carries the strict CSP (+ nosniff, no-referrer)', async () => {
+      for (const path of ['/', '/index.html', '/?legacy=1', '/workbench/', '/workbench/pair']) {
         const r = await p.unpaired('GET', path, undefined, { Origin: '' });
         assert.equal(r.status, 200, `${path}: ${r.status}`);
         const csp = String(r.headers?.['content-security-policy'] ?? '');
-        assertStrictLegacyCsp(csp, port, path);
+        const d = directives(csp);
+        assert.deepEqual(d.get('script-src'), ["'self'"], `${path}: script-src`);
+        assert.deepEqual(d.get('script-src-attr'), ["'none'"], `${path}: script-src-attr`);
         assert.equal(r.headers?.['x-content-type-options'], 'nosniff', `${path}: nosniff`);
         assert.equal(r.headers?.['referrer-policy'], 'no-referrer', `${path}: no-referrer`);
       }

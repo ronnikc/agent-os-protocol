@@ -1,34 +1,68 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 R Digital
 
+/**
+ * Phase 40 Sprint 40.0.2 — Unified 11-Workspace Desktop Shell (`v6.3.0` Target).
+ *
+ * 4 Navigation Groups · 11 Workspaces:
+ * - Workspace: Home, My Agents, Teams, Work
+ * - Create:    Learning Studio, My Services, Marketplace
+ * - Control:   Wallet, Approvals
+ * - System:    Advanced (Worktree review, MCP gateway, Terminal & isolation, Model provenance, Diagnostics), Settings
+ *
+ * Every capability lives natively in the unified shell (zero classic tab jump links).
+ * Preserves persistent global EmergencyControlBar (`Ctrl/Cmd+Shift+T` / `Y`), `Pause local jobs`,
+ * Command Palette (`Ctrl/Cmd+K`), and `960x640` minimum viewport resilience.
+ */
+
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   Bot,
+  Box,
+  Brain,
   Briefcase,
+  CalendarClock,
+  CheckSquare,
   Command,
-  ExternalLink,
+  Fingerprint,
   Flame,
   FlaskConical,
+  FolderOpen,
+  GanttChart,
   GitBranch,
+  Globe,
+  Home,
   Lock,
+  MessageSquare,
   Monitor,
   Moon,
+  MousePointerClick,
+  PauseCircle,
+  Play,
   RefreshCw,
-  Search,
+  Settings,
   Share2,
-  ShieldCheck,
   Smartphone,
+  Sparkles,
   Sun,
+  Terminal,
+  Users,
   Wallet,
   Wrench,
 } from 'lucide-react';
 import {
+  DEFAULT_DESKTOP_PREFERENCES,
   createWorkbenchThread,
   extractErrorMessage,
   getWorkbenchThread,
+  loadWorkbenchPreferences,
+  fetchJson,
   loadWorkbenchSnapshot,
+  saveWorkbenchPreferences,
   type AgentSummary,
+  type DesktopPreferences,
+  type DesktopWorkspaceId,
   type LobbyStatusSummary,
   type PermissionModeId,
   type TaskSummary,
@@ -42,20 +76,50 @@ import {
   PERMISSION_MODES,
   describePermissionMode,
   describeWorkspace,
-  nextAction,
   threadOptionLabel,
 } from './workbench-state';
 import { CommandPalette, type CommandItem } from './components/CommandPalette';
+import { AgentOsBrandMark } from './components/AgentOsBrandMark';
 import { Toaster } from './components/Toast';
 import { WorktreeReviewPane } from './components/WorktreeReviewPane';
 import { McpGatewayPane } from './components/McpGatewayPane';
 import { PtyAndCompanionPane } from './components/PtyAndCompanionPane';
-import { ForgeStudio } from './views/ForgeStudio';
 import { LiveViewport } from './views/LiveViewport';
 import { SwarmFeast } from './views/SwarmFeast';
+import { ForgeStudio } from './views/ForgeStudio';
+import { WatercoolerPanel } from './views/WatercoolerPanel';
+import { TeamsLobbyView } from './views/TeamsLobbyView';
 import { JobTrials } from './views/JobTrials';
 import { JobServiceConsole } from './views/JobServiceConsole';
+import {
+  ScheduledAndLoopView,
+  SprintAndGanttView,
+  WorkspaceFilesView,
+} from './views/WorkOperationsViews';
+import {
+  AgentsRuntimeView,
+  LocalAppsHubView,
+  MemoryAndKbView,
+  SkillsStudioView,
+} from './views/KnowledgeAndAppsViews';
+import {
+  AgentIdentityCardView,
+  BlueprintsAndVoiceSection,
+  UiAssistAndOpsView,
+  UnifiedRequestsInboxView,
+} from './views/SystemParityViews';
 import { LaborMarket } from './views/LaborMarket';
+import { HomeView, type SampleRunResult } from './views/HomeView';
+import { FirstLaunchWizard } from './views/FirstLaunchWizard';
+import { SettingsView } from './views/SettingsView';
+import { DeviceAndModelView } from './views/DeviceAndModelView';
+import { MyAgentsView } from './views/MyAgentsView';
+import { WorkView } from './views/WorkView';
+import { ThreadWorkspaceView } from './views/ThreadWorkspaceView';
+import { LearningStudioView } from './views/LearningStudioView';
+import { MyServicesView } from './views/MyServicesView';
+import { ApprovalsView, WalletView } from './views/WalletAndApprovalsView';
+import { PresenterOverlay, type PresenterChapter } from './views/PresenterOverlay';
 import {
   EmergencyControlBar,
   IsolationControlProvider,
@@ -64,101 +128,236 @@ import {
   useIsolationControl,
 } from './isolation/IsolationControl';
 
-type ThemeMode = 'dark' | 'light';
-type WorkbenchSection = 'threads' | 'trials' | 'services' | 'labor' | 'forge' | 'isolation' | 'feast' | 'gateway' | 'pty' | 'roster' | 'tasks';
+type AdvancedToolTab = 'worktree' | 'gateway' | 'isolation' | 'pty' | 'uiassist' | 'diagnostics';
+type ServicesSubTab = 'drafts' | 'console' | 'trials';
 
-const LEGACY_SHORTCUTS: ReadonlyArray<{ id: string; label: string; tab: string }> = [
-  { id: 'agents', label: 'Agents & Skill Studio', tab: 'agents' },
-  { id: 'lobby', label: 'Swarm Lobby', tab: 'lobby' },
-  { id: 'tasks', label: 'Tasks & DAG', tab: 'tasks' },
-  { id: 'requests', label: 'Approvals & Receipts', tab: 'requests' },
-  { id: 'memory', label: 'Memory & Self-Learning', tab: 'memory' },
-  { id: 'identity', label: 'Agent ID & Wallets', tab: 'identity' },
+const NAV_GROUPS: ReadonlyArray<{
+  group: string;
+  items: ReadonlyArray<{ id: DesktopWorkspaceId; label: string }>;
+}> = [
+  {
+    group: 'Workspace',
+    items: [
+      { id: 'home', label: 'Home' },
+      { id: 'agents', label: 'My Agents' },
+      { id: 'teams', label: 'Teams & Lobbies' },
+      { id: 'work', label: 'Work & Threads' },
+    ],
+  },
+  {
+    group: 'Create',
+    items: [
+      { id: 'learning', label: 'Learning Studio' },
+      { id: 'services', label: 'My Services' },
+      { id: 'marketplace', label: 'Marketplace' },
+    ],
+  },
+  {
+    group: 'Control',
+    items: [
+      { id: 'wallet', label: 'Wallet' },
+      { id: 'approvals', label: 'Approvals' },
+    ],
+  },
+  {
+    group: 'System',
+    items: [
+      { id: 'advanced', label: 'Advanced' },
+      { id: 'settings', label: 'Settings' },
+    ],
+  },
 ];
+
+function navIcon(id: DesktopWorkspaceId) {
+  switch (id) {
+    case 'home': return <Home size={14} aria-hidden="true" />;
+    case 'agents': return <Bot size={14} aria-hidden="true" />;
+    case 'teams': return <Users size={14} aria-hidden="true" />;
+    case 'work': return <Activity size={14} aria-hidden="true" />;
+    case 'learning': return <Flame size={14} aria-hidden="true" />;
+    case 'services': return <Share2 size={14} aria-hidden="true" />;
+    case 'marketplace': return <Briefcase size={14} aria-hidden="true" />;
+    case 'wallet': return <Wallet size={14} aria-hidden="true" />;
+    case 'approvals': return <CheckSquare size={14} aria-hidden="true" />;
+    case 'advanced': return <Wrench size={14} aria-hidden="true" />;
+    case 'settings': return <Settings size={14} aria-hidden="true" />;
+  }
+}
+
+function resolveEffectiveTheme(mode: DesktopPreferences['theme']): 'dark' | 'light' {
+  if (mode === 'light' || mode === 'dark') return mode;
+  if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: light)').matches) {
+    return 'light';
+  }
+  return 'dark';
+}
 
 export function App() {
   return (
     <IsolationControlProvider>
       <WorkbenchApp />
-      {/* Outside the (possibly inert) shell so `toast.error` notices stay reachable and announced. */}
       <Toaster />
     </IsolationControlProvider>
   );
 }
 
 function WorkbenchApp() {
-  // Global Human Take Over (Ctrl/Cmd+Shift+T and Ctrl/Cmd+Shift+Y) is registered by the
-  // provider for every section; the modal layer makes this shell inert except the emergency bar.
   const { modalOpen, announcement: isolationAnnouncement, takeOverAll, killAll } = useIsolationControl();
-  const [theme, setTheme] = useState<ThemeMode>(() => {
+  const [preferences, setPreferences] = useState<DesktopPreferences>(() => {
     try {
-      const saved = window.localStorage.getItem('agent-os-workbench-theme');
-      return saved === 'light' ? 'light' : 'dark';
+      const savedTheme = window.localStorage.getItem('agent-os-workbench-theme');
+      const savedStart = window.localStorage.getItem('agent-os-desktop-start') as DesktopWorkspaceId | null;
+      return {
+        ...DEFAULT_DESKTOP_PREFERENCES,
+        theme: savedTheme === 'light' || savedTheme === 'dark' || savedTheme === 'system' ? savedTheme : 'dark',
+        preferredStartWorkspace: savedStart ?? 'home',
+      };
     } catch {
-      return 'dark';
+      return { ...DEFAULT_DESKTOP_PREFERENCES };
     }
   });
-  const [section, setSection] = useState<WorkbenchSection>('threads');
+  const [savingPrefs, setSavingPrefs] = useState(false);
+  const navigated = useRef(false);
+  const [activeWorkspace, showWorkspace] = useState<DesktopWorkspaceId>(() => preferences.preferredStartWorkspace);
+  const setActiveWorkspace = useCallback((id: DesktopWorkspaceId) => {
+    navigated.current = true;
+    showWorkspace(id);
+  }, []);
+  const [advancedTab, setAdvancedTab] = useState<AdvancedToolTab>('worktree');
+  const [agentsTab, setAgentsTab] = useState<'agents' | 'runtime' | 'skills'>('agents');
+  const [workTab, setWorkTab] = useState<'threads' | 'jobs' | 'sprint' | 'scheduled' | 'files'>('threads');
+  const [teamsTab, setTeamsTab] = useState<'lobbies' | 'messages' | 'watercooler' | 'feast'>('lobbies');
+  const [learningTab, setLearningTab] = useState<'consent' | 'memory' | 'skills' | 'forge'>('consent');
+  const [servicesTab, setServicesTab] = useState<ServicesSubTab>('drafts');
+  const [marketplaceTab, setMarketplaceTab] = useState<'market' | 'apps'>('market');
+  const [walletTab, setWalletTab] = useState<'vault' | 'identity'>('vault');
+  const [approvalsTab, setApprovalsTab] = useState<'queue' | 'receipts'>('queue');
+  const [wizardOpen, setWizardOpen] = useState(false);
+  const [presenterOpen, setPresenterOpen] = useState(false);
+  const [presenterChapters, setPresenterChapters] = useState<PresenterChapter[]>([]);
+  const [presenterPill, setPresenterPill] = useState('• SAMPLE REPLAY');
+  const [sampleResult, setSampleResult] = useState<SampleRunResult | null>(null);
+  const [workPaused, setWorkPaused] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const [agentQuery, setAgentQuery] = useState('');
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [statusNote, setStatusNote] = useState('Initializing local workbench connection…');
+  const [statusNote, setStatusNote] = useState('Initializing unified desktop workspace…');
   const [capabilities, setCapabilities] = useState<WorkbenchCapabilities | null>(null);
   const [agents, setAgents] = useState<AgentSummary[]>([]);
   const [tasks, setTasks] = useState<TaskSummary[]>([]);
+  const [recentJobs, setRecentJobs] = useState<TaskSummary[]>([]);
+  const [pendingRequests, setPendingRequests] = useState<number | null>(null);
   const [threads, setThreads] = useState<WorkbenchThreadSummary[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<string>(ACTIVE_WORKSPACE_ID);
   const [workspace, setWorkspace] = useState<WorkspaceInfo | null>(null);
-  const [recoverableCount, setRecoverableCount] = useState(0);
+  const [, setRecoverableCount] = useState(0);
   const [creatingThread, setCreatingThread] = useState(false);
   const [newThreadTitle, setNewThreadTitle] = useState('');
   const [newThreadProvider, setNewThreadProvider] = useState('claude-cli');
   const [newThreadModel, setNewThreadModel] = useState('claude-sonnet-4');
   const [newThreadMode, setNewThreadMode] = useState<PermissionModeId>('supervised');
-  // null = follow the server's default for this project (dedicated when it is a Git repo with commits).
   const [newThreadWorkspace, setNewThreadWorkspace] = useState<WorkspaceModeId | null>(null);
   const [lobby, setLobby] = useState<LobbyStatusSummary | null>(null);
   const [lastRefreshed, setLastRefreshed] = useState<string | null>(null);
   const activeAbortRef = useRef<AbortController | null>(null);
 
+  const effectiveTheme = resolveEffectiveTheme(preferences.theme);
+
   useEffect(() => {
-    document.documentElement.dataset.theme = theme;
+    document.documentElement.dataset.theme = effectiveTheme;
+    document.documentElement.dataset.contrast = preferences.highContrast ? 'high' : 'normal';
+    document.documentElement.dataset.type = preferences.largeType ? 'large' : 'normal';
+    document.documentElement.dataset.motion = preferences.reducedMotion ? 'reduced' : 'normal';
     try {
-      window.localStorage.setItem('agent-os-workbench-theme', theme);
+      window.localStorage.setItem('agent-os-workbench-theme', preferences.theme);
+      window.localStorage.setItem('agent-os-desktop-start', preferences.preferredStartWorkspace);
     } catch {
-      // Ignore storage errors in restricted contexts
+      // Ignore restricted storage contexts
     }
-  }, [theme]);
+  }, [effectiveTheme, preferences.highContrast, preferences.largeType, preferences.preferredStartWorkspace, preferences.reducedMotion, preferences.theme]);
+
+  const updatePreferences = useCallback(async (patch: Partial<DesktopPreferences>) => {
+    setSavingPrefs(true);
+    setPreferences((prev) => ({ ...prev, ...patch }));
+    try {
+      const saved = await saveWorkbenchPreferences(patch);
+      setPreferences(saved);
+      setStatusNote('Desktop preferences saved.');
+    } catch (err) {
+      setStatusNote(`Saved locally (server preference sync unavailable: ${extractErrorMessage(err)})`);
+    } finally {
+      setSavingPrefs(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    // Only a view identifier is portable. Never forward query data or replay an action.
+    const url = new URL(window.location.href);
+    const tab = (url.searchParams.get('tab') ?? (url.hash.slice(1) || url.pathname.match(/^\/tab\/([^/]+)/)?.[1] || '')).toLowerCase();
+    if (!tab) return;
+    if (url.searchParams.has('tab')) window.history.replaceState(null, '', url.pathname);
+    switch (tab) {
+      case 'tasks': setActiveWorkspace('work'); setWorkTab('jobs'); break;
+      case 'gantt': case 'sprint': setActiveWorkspace('work'); setWorkTab('sprint'); break;
+      case 'files': case 'threads': setActiveWorkspace('work'); setWorkTab(tab); break;
+      case 'lobby': setActiveWorkspace('teams'); break;
+      case 'messages': setActiveWorkspace('teams'); setTeamsTab('messages'); break;
+      case 'requests': setActiveWorkspace('approvals'); break;
+      case 'identity': setActiveWorkspace('wallet'); setWalletTab('identity'); break;
+      case 'memory': case 'kb': setActiveWorkspace('learning'); setLearningTab('memory'); break;
+      case 'skills': setActiveWorkspace('learning'); setLearningTab('skills'); break;
+      case 'apps': setActiveWorkspace('marketplace'); setMarketplaceTab('apps'); break;
+      case 'ops': setActiveWorkspace('advanced'); setAdvancedTab('diagnostics'); break;
+      default: {
+        const target = NAV_GROUPS.flatMap(group => group.items).find(item => item.id === tab);
+        if (target) setActiveWorkspace(target.id);
+      }
+    }
+  }, [setActiveWorkspace]);
 
   const refreshSnapshot = useCallback(async () => {
     activeAbortRef.current?.abort();
     const controller = new AbortController();
     activeAbortRef.current = controller;
+    const timeout = window.setTimeout(() => controller.abort(), 8000);
     setLoading(true);
     setErrorMsg(null);
-    setStatusNote('Loading workbench capabilities and workspace snapshot…');
+    setStatusNote('Loading unified desktop capabilities and workspace snapshot…');
     try {
-      const snap = await loadWorkbenchSnapshot(controller.signal);
+      const [snap, prefs] = await Promise.all([
+        loadWorkbenchSnapshot(controller.signal),
+        loadWorkbenchPreferences(controller.signal).catch(() => null),
+      ]);
+      controller.signal.throwIfAborted();
       setCapabilities(snap.capabilities);
       setAgents(snap.agents);
       setTasks(snap.tasks);
       setThreads(snap.threads);
       setWorkspace(snap.workspace);
       setLobby(snap.lobby);
+      if (prefs) {
+        setPreferences(prefs);
+        if (!navigated.current && NAV_GROUPS.some(group => group.items.some(i => i.id === prefs.preferredStartWorkspace))) {
+          navigated.current = true;
+          showWorkspace(prefs.preferredStartWorkspace);
+        }
+      }
       setLastRefreshed(new Date().toLocaleTimeString());
       setStatusNote(
-        `Connected (${snap.capabilities.surface} surface) · ${snap.agents.length} specialists loaded · legacy fallback ready`,
+        `Connected (${snap.capabilities.surface} surface) · ${snap.agents.length} specialists loaded · Browse only · $0`,
       );
     } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') {
-        setStatusNote('Refresh cancelled.');
+      if (activeAbortRef.current !== controller) return;
+      if (controller.signal.aborted) {
+        setErrorMsg('Workspace refresh timed out. Retry when the local service is ready.');
+        setStatusNote('Offline · Refresh timed out.');
         return;
       }
       const message = extractErrorMessage(err);
       setErrorMsg(`Operation failed: ${message}`);
-      setStatusNote(`Could not refresh workbench state: ${message}`);
+      setStatusNote(`Working offline — could not refresh server state: ${message}`);
     } finally {
+      window.clearTimeout(timeout);
       if (activeAbortRef.current === controller) {
         activeAbortRef.current = null;
         setLoading(false);
@@ -175,26 +374,43 @@ function WorkbenchApp() {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        setPaletteOpen((prev) => !prev);
+        if (!presenterOpen) setPaletteOpen((prev) => !prev);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [presenterOpen]);
 
-  const filteredAgents = useMemo(() => {
-    const q = agentQuery.trim().toLowerCase();
-    if (!q) return agents.slice(0, 36);
-    return agents
-      .filter(
-        (a) =>
-          a.slug.toLowerCase().includes(q)
-          || a.name.toLowerCase().includes(q)
-          || (a.role ?? '').toLowerCase().includes(q)
-          || (a.description ?? '').toLowerCase().includes(q),
-      )
-      .slice(0, 36);
-  }, [agents, agentQuery]);
+  useEffect(() => {
+    if (activeWorkspace !== 'home') return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    setPendingRequests(null);
+    setRecentJobs([]);
+    void fetchJson<{ items: TaskSummary[] }>('/api/desktop/tasks', { signal }).then(response => {
+      if (!signal.aborted && Array.isArray(response.items)) {
+        setRecentJobs(response.items.map(({ id, title, status }) => ({ id, title, status })));
+      }
+    }).catch(() => {});
+    void fetchJson<{ items: unknown[] }>('/api/approvals/unified', { signal }).then(response => {
+      if (!signal.aborted && Array.isArray(response.items)) setPendingRequests(response.items.length);
+    }).catch(() => {});
+    return () => controller.abort();
+  }, [activeWorkspace, lastRefreshed]);
+
+  const runOfflineSample = useCallback(() => {
+    setSampleResult({
+      id: `sample-${Date.now()}`,
+      ranAt: new Date().toLocaleTimeString(),
+      title: 'Private Supplier Quote Check — Offline Sample',
+      summary: 'Completed locally with zero model download, zero wallet activity, and zero network calls.',
+      deliverable:
+        '• Checked 2 sample vendor quotes against a 14-day delivery SLA.\n• Flagged Supplier B (+6 days freight risk) and recommended holding approval until lead time is confirmed.\n• No external data left this device ($0 spent).',
+      provenance: 'Sample data · Offline · $0',
+      networkCallsMade: 0,
+    });
+    setStatusNote('Offline sample completed (0 network calls, $0 spend).');
+  }, []);
 
   const handleCreateThread = useCallback(async (e: React.FormEvent) => {
     e.preventDefault();
@@ -234,7 +450,6 @@ function WorkbenchApp() {
     });
   }, []);
 
-  // Always show what the SERVER says about the selected thread (mode, workspace, branch).
   useEffect(() => {
     setRecoverableCount(0);
     if (activeThreadId === ACTIVE_WORKSPACE_ID) return;
@@ -254,31 +469,68 @@ function WorkbenchApp() {
   const permissionDisplay = describePermissionMode(activeThreadId, activeThread);
   const workspaceDisplay = describeWorkspace(activeThreadId, activeThread, workspace);
   const projectName = workspace?.name ?? 'Workspace';
-  const nextStep = nextAction({
-    threadId: activeThreadId,
-    thread: activeThread,
-    threadCount: threads.length,
-    recoverable: recoverableCount,
-  });
   const defaultWorkspaceMode = workspace?.defaultWorkspaceMode ?? 'shared';
   const effectiveNewWorkspace = newThreadWorkspace ?? defaultWorkspaceMode;
   const canUseDedicated = Boolean(workspace?.isGitRepo && workspace?.hasCommits);
 
-  const legacyHref = capabilities?.legacyFallbackPath ?? '/?legacy=1';
+  const pauseBusy = useRef(false);
+  const pauseRevision = useRef(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    const revision = pauseRevision.current;
+    void fetchJson<{ paused: boolean }>('/api/desktop/pause', { signal: controller.signal }).then(result => {
+      if (!controller.signal.aborted && revision === pauseRevision.current) setWorkPaused(result.paused === true);
+    }).catch(() => {});
+    return () => controller.abort();
+  }, []);
+  const togglePauseAll = useCallback(async () => {
+    if (pauseBusy.current) return;
+    pauseBusy.current = true;
+    pauseRevision.current++;
+    try {
+      const result = await fetchJson<{paused: boolean}>('/api/desktop/pause', {
+        method: 'PUT', body: JSON.stringify({ paused: !workPaused }), signal: AbortSignal.timeout(8000),
+      });
+      if (typeof result.paused !== 'boolean') throw new Error('Missing pause state');
+      setWorkPaused(result.paused);
+      setStatusNote(result.paused ? 'Local jobs and service trials paused.' : 'Local jobs enabled. Retry interrupted tasks individually.');
+    } catch {
+      setErrorMsg('Could not confirm local pause state. Reopen the workspace to check before continuing.');
+    } finally {
+      pauseBusy.current = false;
+    }
+  }, [workPaused]);
 
   const commands: CommandItem[] = useMemo(
     () => [
-      { id: 'view-threads', label: 'Show Worktree Threads', group: 'View', action: () => setSection('threads') },
-      { id: 'view-trials', label: 'Test this job (Job Trials)', group: 'View', action: () => setSection('trials') },
-      { id: 'view-services', label: 'Shared Services (Share as a service)', group: 'View', action: () => setSection('services') },
-      { id: 'view-labor', label: 'Labor Market & Model Provenance', group: 'View', action: () => setSection('labor') },
-      { id: 'view-forge', label: 'Open Forge Studio (Local LLM)', group: 'View', action: () => setSection('forge') },
-      { id: 'view-isolation', label: 'Open Live Viewport & Isolation', group: 'View', action: () => setSection('isolation') },
-      { id: 'view-feast', label: 'Open Swarm Feast, Watercooler & Red/Blue', group: 'View', action: () => setSection('feast') },
-      { id: 'view-gateway', label: 'Open Unified MCP Gateway', group: 'View', action: () => setSection('gateway') },
-      { id: 'view-pty', label: 'Open Scoped PTY & Companion Grants', group: 'View', action: () => setSection('pty') },
-      { id: 'view-roster', label: 'Search Specialist Roster', group: 'View', action: () => setSection('roster') },
-      { id: 'view-tasks', label: 'Show Workspace Tasks', group: 'View', action: () => setSection('tasks') },
+      { id: 'ws-home', label: 'Go to Home', group: 'Workspace', action: () => setActiveWorkspace('home') },
+      { id: 'ws-agents', label: 'Go to My Agents', group: 'Workspace', action: () => setActiveWorkspace('agents') },
+      { id: 'ws-teams', label: 'Teams & Lobbies → Connect / Create / Invite', group: 'Workspace', action: () => { setActiveWorkspace('teams'); setTeamsTab('lobbies'); } },
+      { id: 'ws-messages', label: 'Teams & Lobbies → Rooms & Messages', group: 'Workspace', action: () => { setActiveWorkspace('teams'); setTeamsTab('messages'); } },
+      { id: 'ws-watercooler', label: 'Teams & Lobbies → Watercooler Recall', group: 'Workspace', action: () => { setActiveWorkspace('teams'); setTeamsTab('watercooler'); } },
+      { id: 'ws-work-threads', label: 'Work & Threads → Worktree Coding Threads', group: 'Workspace', action: () => { setActiveWorkspace('work'); setWorkTab('threads'); } },
+      { id: 'ws-work-sprint', label: 'Work & Threads → Sprint & Gantt', group: 'Workspace', action: () => { setActiveWorkspace('work'); setWorkTab('sprint'); } },
+      { id: 'ws-work-scheduled', label: 'Work & Threads → Scheduled & Loop Mode', group: 'Workspace', action: () => { setActiveWorkspace('work'); setWorkTab('scheduled'); } },
+      { id: 'ws-work-files', label: 'Work & Threads → Workspace Files Explorer', group: 'Workspace', action: () => { setActiveWorkspace('work'); setWorkTab('files'); } },
+      { id: 'ws-learning', label: 'Learning Studio → Consent, Evals & Rollback', group: 'Create', action: () => { setActiveWorkspace('learning'); setLearningTab('consent'); } },
+      { id: 'ws-memory-kb', label: 'Learning Studio → Living Memory & Knowledge Base', group: 'Create', action: () => { setActiveWorkspace('learning'); setLearningTab('memory'); } },
+      { id: 'ws-skills', label: 'Learning Studio → Skills Studio', group: 'Create', action: () => { setActiveWorkspace('learning'); setLearningTab('skills'); } },
+      { id: 'ws-forge', label: 'Learning Studio → Forge Studio (Local Training)', group: 'Create', action: () => { setActiveWorkspace('learning'); setLearningTab('forge'); } },
+      { id: 'ws-services', label: 'Open My Services, Console & Trials', group: 'Create', action: () => setActiveWorkspace('services') },
+      { id: 'ws-marketplace', label: 'Open Marketplace & Local Apps Hub', group: 'Create', action: () => setActiveWorkspace('marketplace') },
+      { id: 'ws-wallet', label: 'Wallet → Agent Wallet & Identity DIDs', group: 'Control', action: () => setActiveWorkspace('wallet') },
+      { id: 'ws-approvals', label: 'Approvals → Queue & Live Decision Receipts', group: 'Control', action: () => setActiveWorkspace('approvals') },
+      { id: 'adv-worktree', label: 'Advanced → Worktree Review', group: 'Advanced', action: () => { setActiveWorkspace('advanced'); setAdvancedTab('worktree'); } },
+      { id: 'adv-gateway', label: 'Advanced → MCP Gateway', group: 'Advanced', action: () => { setActiveWorkspace('advanced'); setAdvancedTab('gateway'); } },
+      { id: 'adv-isolation', label: 'Advanced → Live Viewport & Isolation', group: 'Advanced', action: () => { setActiveWorkspace('advanced'); setAdvancedTab('isolation'); } },
+      { id: 'adv-pty', label: 'Advanced → Terminal & Companion', group: 'Advanced', action: () => { setActiveWorkspace('advanced'); setAdvancedTab('pty'); } },
+      { id: 'adv-uiassist', label: 'Advanced → UI Assist Sessions', group: 'Advanced', action: () => { setActiveWorkspace('advanced'); setAdvancedTab('uiassist'); } },
+      { id: 'adv-ops', label: 'Advanced → Ops Cockpit, FinOps & Secret-Free Backup', group: 'Advanced', action: () => { setActiveWorkspace('advanced'); setAdvancedTab('diagnostics'); } },
+      { id: 'ws-settings', label: 'Open Settings & Device Controls', group: 'System', action: () => setActiveWorkspace('settings') },
+      { id: 'act-sample', label: 'Try Offline Sample Task ($0)', group: 'Actions', action: () => { setActiveWorkspace('home'); runOfflineSample(); } },
+      { id: 'act-wizard', label: 'Open First Launch Wizard', group: 'Actions', action: () => setWizardOpen(true) },
+      { id: 'act-present', label: 'Open Privacy-Safe Presenter Mode (45s)', group: 'Actions', action: () => { setPresenterPill('• SAMPLE REPLAY'); setPresenterOpen(true); } },
+      { id: 'act-pause', label: workPaused ? 'Resume local jobs' : 'Pause local jobs', group: 'Emergency', action: togglePauseAll },
       {
         id: 'takeover-all',
         label: 'Human Take Over: suspend every active controller session',
@@ -292,27 +544,18 @@ function WorkbenchApp() {
         group: 'Emergency',
         action: () => void killAll(),
       },
-      { id: 'refresh', label: 'Refresh Workbench Snapshot', group: 'Actions', hint: 'GET', action: () => void refreshSnapshot() },
+      { id: 'refresh', label: 'Refresh Desktop Snapshot', group: 'Actions', hint: 'GET', action: () => void refreshSnapshot() },
       {
         id: 'theme',
-        label: theme === 'dark' ? 'Switch to Light Theme' : 'Switch to Dark Theme',
+        label: effectiveTheme === 'dark' ? 'Switch to Light Theme' : 'Switch to Dark Theme',
         group: 'Preferences',
-        action: () => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark')),
-      },
-      {
-        id: 'legacy',
-        label: 'Open Legacy Panel (?legacy=1)',
-        group: 'Fallback',
-        hint: 'legacy=1',
-        action: () => {
-          window.location.assign(legacyHref);
-        },
+        action: () => void updatePreferences({ theme: effectiveTheme === 'dark' ? 'light' : 'dark' }),
       },
     ],
-    [killAll, legacyHref, refreshSnapshot, takeOverAll, theme],
+    [effectiveTheme, killAll, refreshSnapshot, runOfflineSample, takeOverAll, togglePauseAll, updatePreferences, workPaused],
   );
 
-  const surfaceBadge = capabilities?.surface ?? 'local';
+  const surfaceBadge = capabilities?.surface ?? 'desktop';
 
   return (
     <>
@@ -320,19 +563,20 @@ function WorkbenchApp() {
       {/* Top Bar */}
       <header
         className="wb-panel flex shrink-0 items-center justify-between gap-3 border-b px-4 py-2.5"
-        aria-label="Workbench header"
+        aria-label="Desktop workspace header"
       >
         <div className="flex min-w-0 items-center gap-3">
           <div
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
-            style={{ background: 'linear-gradient(135deg, #00e5d4, #318cff 55%, #9b5cff)' }}
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border"
+            style={{ background: 'var(--wb-surface-2)', borderColor: 'var(--wb-border)' }}
             aria-hidden="true"
+            data-testid="agent-os-brand-mark"
           >
-            <ShieldCheck size={16} color="#04131c" strokeWidth={2.4} />
+            <AgentOsBrandMark size={22} />
           </div>
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <h1 className="truncate text-sm font-semibold tracking-tight">Agent OS Workbench</h1>
+              <h1 className="truncate text-sm font-semibold tracking-tight">Agent OS Protocol</h1>
               <span
                 className="rounded px-1.5 py-0.5 font-mono text-[10px] font-medium uppercase"
                 style={{
@@ -343,11 +587,15 @@ function WorkbenchApp() {
               >
                 {surfaceBadge}
               </span>
+              {workPaused && (
+                <span className="wb-badge" style={{ borderColor: 'var(--wb-warn)', color: 'var(--wb-warn)' }}>
+                  Local jobs paused
+                </span>
+              )}
             </div>
             <p className="wb-muted truncate text-[11px]" data-testid="workbench-header-target" title={workspaceDisplay.path ?? undefined}>
               <span className="font-medium" style={{ color: 'var(--wb-text)' }}>{projectName}</span>
               {' · '}
-              {activeThread ? `${activeThread.title} · ` : ''}
               {workspaceDisplay.kindLabel}
               {' · '}
               <span className="font-mono">{workspaceDisplay.branchLabel}</span>
@@ -355,34 +603,27 @@ function WorkbenchApp() {
           </div>
         </div>
 
-        {/* Read-only indicator: the permission mode the server returned for the selected thread. */}
         <div
-          className="wb-status-indicator hidden min-w-0 items-center gap-1.5 text-[11px] lg:flex"
+          className="wb-status-indicator hidden min-w-0 items-center gap-1.5 text-[11px] xl:flex"
           role="status"
           aria-live="polite"
           aria-label={
             permissionDisplay.state === 'known'
               ? `Permission mode for the selected thread: ${permissionDisplay.label} (read-only)`
-              : `Permission mode: ${permissionDisplay.label}. ${permissionDisplay.hint}`
+              : `Permission mode: ${permissionDisplay.label} (read-only). ${permissionDisplay.hint}`
           }
           data-permission-state={permissionDisplay.state}
           data-permission-mode={permissionDisplay.state === 'known' ? permissionDisplay.modeId : ''}
           title={permissionDisplay.hint}
         >
           <Lock size={11} aria-hidden="true" />
-          <span className="wb-muted">Permission</span>
-          <span
-            className="font-medium"
-            style={{ color: permissionDisplay.state === 'known' ? 'var(--wb-text)' : 'var(--wb-text-muted)', fontStyle: permissionDisplay.state === 'known' ? 'normal' : 'italic' }}
-          >
-            {permissionDisplay.label}
-          </span>
+          <span className="wb-muted">Thread · {permissionDisplay.label}</span>
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
           <button
             type="button"
-            className="wb-btn"
+            className="wb-btn min-h-[38px]"
             onClick={() => setPaletteOpen(true)}
             aria-label="Open command palette"
           >
@@ -393,21 +634,25 @@ function WorkbenchApp() {
 
           <button
             type="button"
-            className="wb-btn"
-            onClick={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
-            aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+            className="wb-btn min-h-[38px]"
+            onClick={() => void updatePreferences({ theme: effectiveTheme === 'dark' ? 'light' : 'dark' })}
+            aria-label={effectiveTheme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
           >
-            {theme === 'dark' ? <Sun size={14} aria-hidden="true" /> : <Moon size={14} aria-hidden="true" />}
+            {effectiveTheme === 'dark' ? <Sun size={14} aria-hidden="true" /> : <Moon size={14} aria-hidden="true" />}
           </button>
 
-          <a className="wb-btn" href={legacyHref}>
-            <ExternalLink size={13} aria-hidden="true" />
-            <span className="hidden md:inline">Legacy Panel</span>
-          </a>
+          <button
+            type="button"
+            className="wb-btn min-h-[38px]"
+            onClick={() => void refreshSnapshot()}
+            disabled={loading}
+            aria-label="Refresh workspace snapshot"
+          >
+            <RefreshCw size={13} className={loading ? 'animate-spin' : ''} aria-hidden="true" />
+          </button>
         </div>
       </header>
 
-      {/* Screen-reader live status & error banner */}
       <div className="sr-only" aria-live="polite" role="status">
         {statusNote}
       </div>
@@ -417,7 +662,7 @@ function WorkbenchApp() {
           className="flex shrink-0 items-center justify-between border-b px-4 py-2 text-xs"
           style={{
             borderColor: 'var(--wb-border)',
-            background: 'rgba(251, 113, 133, 0.12)',
+            background: 'var(--wb-danger-bg)',
             color: 'var(--wb-danger)',
           }}
         >
@@ -428,535 +673,680 @@ function WorkbenchApp() {
         </div>
       )}
 
-      {/* Main 3-pane layout */}
-      <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[248px_minmax(0,1fr)_310px]">
-        {/* Left Navigation Sidebar */}
+      {/* Main 2-pane unified desktop layout (resilient down to 960x640) */}
+      <div className="grid min-h-0 flex-1 grid-cols-1 md:grid-cols-[224px_minmax(0,1fr)]">
+        {/* Left Navigation Sidebar — 4 Groups, 11 Workspaces */}
         <nav
-          className="wb-panel flex min-h-0 flex-col border-b p-3 lg:border-r lg:border-b-0"
-          aria-label="Workbench navigation"
+          className="wb-panel flex min-h-0 flex-col overflow-y-auto border-b p-3 md:border-r md:border-b-0"
+          aria-label="Desktop workspace navigation"
+          data-testid="desktop-nav-sidebar"
         >
-          <div className="mb-2 flex items-center justify-between">
-            <span className="wb-muted text-[11px] font-semibold tracking-wider uppercase">Workspace</span>
-            <button
-              type="button"
-              className="wb-btn px-1.5 py-1"
-              onClick={() => void refreshSnapshot()}
-              aria-label="Refresh workspace snapshot"
-              title="Refresh snapshot"
-            >
-              <RefreshCw size={12} className={loading ? 'animate-spin' : ''} aria-hidden="true" />
-            </button>
+          <div className="space-y-4">
+            {NAV_GROUPS.map((grp) => (
+              <div key={grp.group}>
+                <div className="wb-muted mb-1.5 px-2 text-[10px] font-semibold tracking-wider uppercase">
+                  {grp.group}
+                </div>
+                <div className="space-y-1">
+                  {grp.items.map((item) => {
+                    const active = activeWorkspace === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        data-testid={`nav-${item.id}`}
+                        className="wb-btn wb-nav-item min-h-[38px] w-full"
+                        aria-current={active ? 'page' : undefined}
+                        style={active ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
+                        onClick={() => setActiveWorkspace(item.id)}
+                      >
+                        {navIcon(item.id)}
+                        <span className="truncate">{item.label}</span>
+                        {item.id === 'agents' && agents.length > 0 && (
+                          <span className="wb-muted ml-auto font-mono text-[10px]">{agents.length}</span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
           </div>
 
-          <div className="space-y-1">
+          {/* Persistent Global Pause Control */}
+          <div className="mt-auto space-y-2 pt-4">
             <button
               type="button"
-              className="wb-btn w-full justify-start"
-              aria-current={section === 'threads' ? 'page' : undefined}
-              style={section === 'threads' ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
-              onClick={() => setSection('threads')}
+              className="wb-btn wb-nav-item min-h-[44px] w-full"
+              style={workPaused ? { borderColor: 'var(--wb-warn)', color: 'var(--wb-warn)' } : undefined}
+              onClick={togglePauseAll}
+              data-testid="sidebar-pause-all-btn"
             >
-              <GitBranch size={14} aria-hidden="true" />
-              Worktree Threads
+              {workPaused ? <Play size={14} aria-hidden="true" /> : <PauseCircle size={14} aria-hidden="true" />}
+              {workPaused ? 'Resume local jobs' : 'Pause local jobs'}
             </button>
-            <button
-              type="button"
-              className="wb-btn w-full justify-start"
-              aria-current={section === 'trials' ? 'page' : undefined}
-              style={section === 'trials' ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
-              onClick={() => setSection('trials')}
-            >
-              <FlaskConical size={14} aria-hidden="true" />
-              Test this job
-            </button>
-            <button
-              type="button"
-              className="wb-btn w-full justify-start"
-              aria-current={section === 'services' ? 'page' : undefined}
-              style={section === 'services' ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
-              onClick={() => setSection('services')}
-            >
-              <Share2 size={14} aria-hidden="true" />
-              Shared Services
-            </button>
-            <button
-              type="button"
-              className="wb-btn w-full justify-start"
-              aria-current={section === 'labor' ? 'page' : undefined}
-              style={section === 'labor' ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
-              onClick={() => setSection('labor')}
-            >
-              <Briefcase size={14} aria-hidden="true" />
-              Labor Market
-            </button>
-            <button
-              type="button"
-              className="wb-btn w-full justify-start"
-              aria-current={section === 'gateway' ? 'page' : undefined}
-              style={section === 'gateway' ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
-              onClick={() => setSection('gateway')}
-            >
-              <Wrench size={14} aria-hidden="true" />
-              MCP Gateway
-            </button>
-            <button
-              type="button"
-              className="wb-btn w-full justify-start"
-              aria-current={section === 'pty' ? 'page' : undefined}
-              style={section === 'pty' ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
-              onClick={() => setSection('pty')}
-            >
-              <Smartphone size={14} aria-hidden="true" />
-              PTY &amp; Companion
-            </button>
-            <button
-              type="button"
-              className="wb-btn w-full justify-start"
-              aria-current={section === 'forge' ? 'page' : undefined}
-              style={section === 'forge' ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
-              onClick={() => setSection('forge')}
-            >
-              <Flame size={14} aria-hidden="true" />
-              Forge Studio
-            </button>
-            <button
-              type="button"
-              className="wb-btn w-full justify-start"
-              aria-current={section === 'isolation' ? 'page' : undefined}
-              style={section === 'isolation' ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
-              onClick={() => setSection('isolation')}
-            >
-              <Monitor size={14} aria-hidden="true" />
-              Live Viewport
-            </button>
-            <button
-              type="button"
-              className="wb-btn w-full justify-start"
-              aria-current={section === 'feast' ? 'page' : undefined}
-              style={section === 'feast' ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
-              onClick={() => setSection('feast')}
-            >
-              <Activity size={14} aria-hidden="true" />
-              Swarm Feast
-            </button>
-            <button
-              type="button"
-              className="wb-btn w-full justify-start"
-              aria-current={section === 'roster' ? 'page' : undefined}
-              style={section === 'roster' ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
-              onClick={() => setSection('roster')}
-            >
-              <Bot size={14} aria-hidden="true" />
-              Specialists ({agents.length})
-            </button>
-            <button
-              type="button"
-              className="wb-btn w-full justify-start"
-              aria-current={section === 'tasks' ? 'page' : undefined}
-              style={section === 'tasks' ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
-              onClick={() => setSection('tasks')}
-            >
-              <Activity size={14} aria-hidden="true" />
-              Tasks ({tasks.length})
-            </button>
-          </div>
-
-          <div className="mt-6">
-            <div className="wb-muted mb-2 text-[11px] font-semibold tracking-wider uppercase">
-              Full Legacy Drawers
+            <div className="wb-panel-alt rounded-lg border p-2.5 text-[11px]">
+              <div className="flex items-center gap-1.5 font-medium">
+                <Lock size={11} style={{ color: 'var(--wb-success)' }} aria-hidden="true" />
+                <span>Browse only · $0</span>
+              </div>
+              <p className="wb-muted mt-0.5 text-[10px]">
+                Last sync: {lastRefreshed ?? 'offline ready'}
+              </p>
             </div>
-            <ul className="space-y-1">
-              {LEGACY_SHORTCUTS.map((link) => (
-                <li key={link.id}>
-                  <a
-                    href={`${legacyHref}#${link.tab}`}
-                    className="flex items-center justify-between rounded-md px-2.5 py-1.5 text-xs transition-colors hover:underline"
-                    style={{ color: 'var(--wb-text-muted)' }}
-                  >
-                    <span>{link.label}</span>
-                    <ExternalLink size={11} aria-hidden="true" />
-                  </a>
-                </li>
-              ))}
-            </ul>
-          </div>
-
-          <div className="wb-panel-alt mt-auto rounded-lg border p-2.5 text-[11px]">
-            <div className="flex items-center gap-1.5 font-medium">
-              <Lock size={12} style={{ color: 'var(--wb-success)' }} aria-hidden="true" />
-              <span>Legacy Default Active</span>
-            </div>
-            <p className="wb-muted mt-1 leading-relaxed">
-              <code>/</code> continues serving the verified legacy panel until installed offline checks complete.
-            </p>
           </div>
         </nav>
 
-        {/* Center Main Stage */}
-        <main className="min-h-0 overflow-y-auto p-5" aria-label="Workbench main view">
-          <div className="mx-auto max-w-4xl space-y-5 pb-20">
-            <section className="wb-panel rounded-xl border p-5">
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <h2 className="text-lg font-semibold tracking-tight">{projectName}</h2>
-                  <dl className="mt-1 grid max-w-2xl gap-0.5 text-xs">
-                    <div className="flex flex-wrap gap-1.5">
-                      <dt className="wb-muted">{workspaceDisplay.kindLabel}:</dt>
-                      <dd className="break-all font-mono">{workspaceDisplay.path ?? 'loading…'}</dd>
-                    </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      <dt className="wb-muted">Branch:</dt>
-                      <dd className="font-mono">{workspaceDisplay.branchLabel}</dd>
-                    </div>
-                  </dl>
-                  <p className="mt-2 text-sm" data-testid="workbench-next-action">
-                    <span className="wb-muted">Next: </span>
-                    {nextStep}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  className="wb-btn wb-btn-accent"
-                  disabled={loading}
-                  onClick={() => void refreshSnapshot()}
-                >
-                  <RefreshCw size={13} className={loading ? 'animate-spin' : ''} aria-hidden="true" />
-                  {loading ? 'Refreshing…' : 'Sync State'}
-                </button>
-              </div>
-
-              <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <div className="wb-panel-alt rounded-lg border p-3">
-                  <div className="wb-muted text-[11px]">Surface</div>
-                  <div className="mt-1 font-mono text-sm font-medium">
-                    {capabilities?.surface ?? 'connecting…'}
-                  </div>
-                </div>
-                <div className="wb-panel-alt rounded-lg border p-3">
-                  <div className="wb-muted text-[11px]">Specialists Loaded</div>
-                  <div className="mt-1 font-mono text-sm font-medium">{agents.length}</div>
-                </div>
-                <div className="wb-panel-alt rounded-lg border p-3">
-                  <div className="wb-muted text-[11px]">Lobby Mode</div>
-                  <div className="mt-1 font-mono text-sm font-medium">
-                    {lobby?.mode ?? (lobby?.connected ? 'connected' : 'local')}
-                  </div>
-                </div>
-              </div>
-            </section>
-
-            {section === 'threads' && (
-              <div className="space-y-4">
-                <section className="wb-panel rounded-xl border p-4">
-                  <form onSubmit={(e) => void handleCreateThread(e)} className="flex flex-wrap items-end gap-2">
-                    <label className="flex min-w-[180px] flex-1 flex-col gap-1 text-xs">
-                      <span className="wb-muted text-[11px]">Thread title</span>
-                      <input
-                        type="text"
-                        value={newThreadTitle}
-                        onChange={(e) => setNewThreadTitle(e.target.value)}
-                        placeholder="Review selected hunks…"
-                        className="wb-panel-alt rounded-lg border px-2.5 py-1.5 text-xs"
-                      />
-                    </label>
-                    <label className="flex flex-col gap-1 text-xs">
-                      <span className="wb-muted text-[11px]">Provider</span>
-                      <select
-                        value={newThreadProvider}
-                        onChange={(e) => setNewThreadProvider(e.target.value)}
-                        className="wb-panel-alt rounded-lg border px-2 py-1.5 text-xs"
-                      >
-                        <option value="claude-cli">claude-cli</option>
-                        <option value="codex-cli">codex-cli</option>
-                        <option value="gemini-cli">gemini-cli</option>
-                        <option value="xai-compatible">xai-compatible (Grok BYOK)</option>
-                        <option value="api">api (local / BYOK)</option>
-                      </select>
-                    </label>
-                    <label className="flex flex-col gap-1 text-xs">
-                      <span className="wb-muted text-[11px]">Model</span>
-                      <select
-                        value={newThreadModel}
-                        onChange={(e) => setNewThreadModel(e.target.value)}
-                        className="wb-panel-alt rounded-lg border px-2 py-1.5 text-xs"
-                      >
-                        <option value="claude-sonnet-4">claude-sonnet-4</option>
-                        <option value="gpt-5">gpt-5</option>
-                        <option value="gemini-2.5-pro">gemini-2.5-pro</option>
-                        <option value="grok-4">grok-4</option>
-                        <option value="grok-3">grok-3</option>
-                        <option value="grok-3-mini">grok-3-mini</option>
-                        <option value="local-model">local-model</option>
-                      </select>
-                    </label>
-                    <label className="flex flex-col gap-1 text-xs">
-                      <span className="wb-muted text-[11px]">Mode</span>
-                      <select
-                        value={newThreadMode}
-                        onChange={(e) => setNewThreadMode(e.target.value as PermissionModeId)}
-                        className="wb-panel-alt rounded-lg border px-2 py-1.5 text-xs"
-                      >
-                        {PERMISSION_MODES.map((m) => (
-                          <option key={m.id} value={m.id}>{m.label}</option>
-                        ))}
-                      </select>
-                    </label>
-                    <label className="flex flex-col gap-1 text-xs">
-                      <span className="wb-muted text-[11px]">Workspace</span>
-                      <select
-                        value={effectiveNewWorkspace}
-                        onChange={(e) => setNewThreadWorkspace(e.target.value as WorkspaceModeId)}
-                        className="wb-panel-alt rounded-lg border px-2 py-1.5 text-xs"
-                        aria-describedby="new-thread-workspace-hint"
-                      >
-                        <option value="dedicated" disabled={!canUseDedicated}>
-                          Dedicated worktree (own branch)
-                        </option>
-                        <option value="shared">Shared project directory</option>
-                      </select>
-                    </label>
-                    <button
-                      type="submit"
-                      className="wb-btn wb-btn-accent"
-                      disabled={creatingThread || !newThreadTitle.trim()}
-                    >
-                      {creatingThread ? 'Creating…' : 'New Thread'}
-                    </button>
-                  </form>
-                  <p id="new-thread-workspace-hint" className="wb-muted mt-1.5 text-[11px]">
-                    {effectiveNewWorkspace === 'dedicated'
-                      ? 'The thread gets its own Git worktree and branch; its edits never appear in other threads.'
-                      : canUseDedicated
-                        ? 'The thread edits the project directory directly, alongside you and every other shared thread.'
-                        : 'This project is not a Git repository with commits, so threads share the project directory.'}
-                  </p>
-
-                  <div className="mt-3 flex flex-wrap items-center gap-2 text-xs" role="group" aria-label="Review target">
-                    <span className="wb-muted text-[11px]">Review target:</span>
-                    <button
-                      type="button"
-                      className="wb-btn px-2 py-1"
-                      aria-pressed={activeThreadId === ACTIVE_WORKSPACE_ID}
-                      title={workspace?.workspaceDir}
-                      style={activeThreadId === ACTIVE_WORKSPACE_ID ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
-                      onClick={() => setActiveThreadId(ACTIVE_WORKSPACE_ID)}
-                    >
-                      Shared workspace
-                    </button>
-                    {threads.map((t) => (
-                      <button
-                        key={t.threadId}
-                        type="button"
-                        className="wb-btn px-2 py-1"
-                        aria-pressed={activeThreadId === t.threadId}
-                        title={t.workspaceMode === 'shared' ? `${t.projectDir} (shared, no branch of its own)` : `${t.worktreePath} (${t.branch ?? 'branch unknown'})`}
-                        style={activeThreadId === t.threadId ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
-                        onClick={() => setActiveThreadId(t.threadId)}
-                      >
-                        {threadOptionLabel(t)}
-                        {t.workspaceMode === 'dedicated' && t.worktreeAvailable === false && (
-                          <span style={{ color: 'var(--wb-warn)' }}> (worktree missing)</span>
-                        )}
-                      </button>
-                    ))}
-                  </div>
-                </section>
-
-                <WorktreeReviewPane
-                  threadId={activeThreadId}
-                  thread={activeThread}
-                  onStatus={setStatusNote}
-                  onError={setErrorMsg}
-                  onThreadUpdated={upsertThread}
-                  onRecoverableCount={setRecoverableCount}
-                />
-              </div>
-            )}
-
-            {section === 'gateway' && (
-              <McpGatewayPane onStatus={setStatusNote} onError={setErrorMsg} />
-            )}
-
-            {section === 'forge' && (
-              <ForgeStudio onStatus={setStatusNote} onError={setErrorMsg} />
-            )}
-
-            {section === 'isolation' && (
-              <LiveViewport trustedSignerConfigured={capabilities?.trustedSignerConfigured} />
-            )}
-
-            {section === 'feast' && (
-              <SwarmFeast />
-            )}
-
-            {section === 'trials' && (
-              <JobTrials onStatus={setStatusNote} onError={setErrorMsg} />
-            )}
-
-            {section === 'services' && (
-              <JobServiceConsole onStatus={setStatusNote} onError={setErrorMsg} />
-            )}
-
-            {section === 'labor' && (
-              <LaborMarket />
-            )}
-
-            {section === 'pty' && (
-              <PtyAndCompanionPane
-                threadId={activeThreadId}
-                onStatus={setStatusNote}
-                onError={setErrorMsg}
+        {/* Center Main Workspace Stage */}
+        <main className="min-h-0 overflow-y-auto p-5" aria-label="Workspace main view">
+          <div className="mx-auto max-w-5xl space-y-5 pb-20">
+            {activeWorkspace === 'home' && (
+              <HomeView
+                workspace={workspace}
+                tasks={[...recentJobs, ...tasks]}
+                threads={threads}
+                agentCount={agents.length}
+                pendingApprovalsCount={pendingRequests}
+                preferredStartWorkspace={preferences.preferredStartWorkspace}
+                activeModelMode={preferences.activeModelMode}
+                sampleResult={sampleResult}
+                onRunSample={runOfflineSample}
+                onOpenWizard={() => setWizardOpen(true)}
+                onNavigate={destination => {
+                  if (destination === 'work') setWorkTab('jobs');
+                  if (destination === 'advanced') setAdvancedTab('worktree');
+                  if (destination === 'services') setServicesTab('drafts');
+                  if (destination === 'approvals') setApprovalsTab('receipts');
+                  setActiveWorkspace(destination);
+                }}
+                onOpenPresent={() => {
+                  setPresenterPill('• SAMPLE REPLAY');
+                  setPresenterChapters([]);
+                  setPresenterOpen(true);
+                  setStatusNote('Entered privacy-safe Presenter Mode.');
+                }}
               />
             )}
 
-            {section === 'roster' && (
-              <section className="wb-panel rounded-xl border p-5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="text-sm font-semibold">Specialist Catalog</h3>
-                  <div className="wb-panel-alt flex items-center gap-2 rounded-lg border px-2.5 py-1.5">
-                    <Search size={13} className="wb-muted" aria-hidden="true" />
-                    <input
-                      type="search"
-                      value={agentQuery}
-                      onChange={(e) => setAgentQuery(e.target.value)}
-                      placeholder="Filter specialists…"
-                      aria-label="Filter specialist catalog"
-                      className="bg-transparent text-xs outline-none"
-                      style={{ color: 'var(--wb-text)' }}
-                    />
+            {activeWorkspace === 'agents' && (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="My Agents tools">
+                  {([
+                    { id: 'agents', label: 'Scoped Agents & Catalog', icon: <Bot size={13} aria-hidden="true" /> },
+                    { id: 'runtime', label: 'Agent Runtime & Processes', icon: <Activity size={13} aria-hidden="true" /> },
+                    { id: 'skills', label: 'Skills Studio', icon: <Sparkles size={13} aria-hidden="true" /> },
+                  ] as const).map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={agentsTab === tab.id}
+                      className="wb-btn min-h-[40px]"
+                      style={agentsTab === tab.id ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
+                      onClick={() => setAgentsTab(tab.id)}
+                    >
+                      {tab.icon}
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+                {agentsTab === 'agents' && <MyAgentsView catalogAgents={agents} loadingCatalog={loading} />}
+                {agentsTab === 'runtime' && <AgentsRuntimeView />}
+                {agentsTab === 'skills' && <SkillsStudioView />}
+              </div>
+            )}
+
+            {activeWorkspace === 'teams' && (
+              <section className="space-y-4" data-testid="desktop-teams-view">
+                <div className="wb-panel rounded-xl border p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h2 className="text-base font-semibold">Teams &amp; Lobbies</h2>
+                      <p className="wb-muted text-xs">
+                        Team scope: <strong>{lobby?.mode === 'swarm' ? `Connected remote Lobby (${lobby.lobbyUrl ?? 'swarm'})` : 'Built-in Local Lobby (this device)'}</strong>
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Teams and Lobby tools">
+                      {([
+                        { id: 'lobbies', label: 'Lobbies & Connect', icon: <Globe size={13} aria-hidden="true" /> },
+                        { id: 'messages', label: 'Rooms & Messages', icon: <MessageSquare size={13} aria-hidden="true" /> },
+                        { id: 'watercooler', label: 'Watercooler', icon: <Users size={13} aria-hidden="true" /> },
+                        { id: 'feast', label: 'Swarm Feast', icon: <Flame size={13} aria-hidden="true" /> },
+                      ] as const).map((tab) => (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          role="tab"
+                          aria-selected={teamsTab === tab.id}
+                          className="wb-btn min-h-[38px]"
+                          style={teamsTab === tab.id ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
+                          onClick={() => setTeamsTab(tab.id)}
+                        >
+                          {tab.icon}
+                          {tab.label}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 </div>
-                <div className="mt-3 grid gap-2 sm:grid-cols-2">
-                  {filteredAgents.length === 0 ? (
-                    <p className="wb-muted col-span-2 py-6 text-center text-xs">
-                      {loading ? 'Loading specialist catalog…' : 'No matching specialists found.'}
-                    </p>
-                  ) : (
-                    filteredAgents.map((agent) => (
-                      <div key={agent.slug} className="wb-panel-alt rounded-lg border p-3">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="truncate text-xs font-semibold">{agent.name}</span>
-                          {agent.source && (
-                            <span className="wb-muted font-mono text-[10px]">{agent.source}</span>
-                          )}
-                        </div>
-                        <div className="wb-muted mt-0.5 truncate font-mono text-[11px]">{agent.slug}</div>
-                      </div>
-                    ))
-                  )}
-                </div>
+
+                {teamsTab === 'lobbies' && (
+                  <TeamsLobbyView
+                    initialSection="lobbies"
+                    onLobbyChanged={() => void refreshSnapshot()}
+                    onStatus={setStatusNote}
+                  />
+                )}
+                {teamsTab === 'messages' && (
+                  <TeamsLobbyView
+                    initialSection="messages"
+                    onLobbyChanged={() => void refreshSnapshot()}
+                    onStatus={setStatusNote}
+                  />
+                )}
+                {teamsTab === 'watercooler' && <WatercoolerPanel />}
+                {teamsTab === 'feast' && <SwarmFeast />}
               </section>
             )}
 
-            {section === 'tasks' && (
-              <section className="wb-panel rounded-xl border p-5">
-                <h3 className="text-sm font-semibold">Workspace Tasks</h3>
-                <div className="mt-3 space-y-2">
-                  {tasks.length === 0 ? (
-                    <p className="wb-muted py-6 text-center text-xs">
-                      {loading ? 'Loading tasks…' : 'No tasks recorded yet in this workspace.'}
-                    </p>
-                  ) : (
-                    tasks.map((task) => (
-                      <div
-                        key={task.id}
-                        className="wb-panel-alt flex items-center justify-between gap-3 rounded-lg border px-3 py-2.5"
-                      >
-                        <div className="min-w-0">
-                          <div className="truncate text-xs font-medium">{task.title}</div>
-                          <div className="wb-muted font-mono text-[10px]">{task.id}</div>
-                        </div>
-                        <span className="wb-muted shrink-0 rounded border px-2 py-0.5 font-mono text-[10px]" style={{ borderColor: 'var(--wb-border)' }}>
-                          {task.status}
-                        </span>
-                      </div>
-                    ))
-                  )}
+            {activeWorkspace === 'work' && (
+              <div className="space-y-4" data-testid="desktop-work-tabs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="Work workspace views">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={workTab === 'threads'}
+                      className="wb-btn min-h-[40px]"
+                      style={workTab === 'threads' ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
+                      onClick={() => setWorkTab('threads')}
+                      data-testid="work-tab-threads"
+                    >
+                      <GitBranch size={13} aria-hidden="true" />
+                      Worktree Threads ({threads.length})
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={workTab === 'jobs'}
+                      className="wb-btn min-h-[40px]"
+                      style={workTab === 'jobs' ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
+                      onClick={() => setWorkTab('jobs')}
+                      data-testid="work-tab-jobs"
+                    >
+                      <Briefcase size={13} aria-hidden="true" />
+                      Jobs &amp; Tasks
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={workTab === 'sprint'}
+                      className="wb-btn min-h-[40px]"
+                      style={workTab === 'sprint' ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
+                      onClick={() => setWorkTab('sprint')}
+                      data-testid="work-tab-sprint"
+                    >
+                      <GanttChart size={13} aria-hidden="true" />
+                      Sprint &amp; Gantt
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={workTab === 'scheduled'}
+                      className="wb-btn min-h-[40px]"
+                      style={workTab === 'scheduled' ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
+                      onClick={() => setWorkTab('scheduled')}
+                      data-testid="work-tab-scheduled"
+                    >
+                      <CalendarClock size={13} aria-hidden="true" />
+                      Scheduled &amp; Loop
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={workTab === 'files'}
+                      className="wb-btn min-h-[40px]"
+                      style={workTab === 'files' ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
+                      onClick={() => setWorkTab('files')}
+                      data-testid="work-tab-files"
+                    >
+                      <FolderOpen size={13} aria-hidden="true" />
+                      Files
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    className="wb-btn min-h-[38px]"
+                    onClick={() => { setActiveWorkspace('advanced'); setAdvancedTab('pty'); }}
+                  >
+                    <Terminal size={13} aria-hidden="true" />
+                    Open Terminal (PTY)
+                  </button>
                 </div>
-              </section>
+
+                {workTab === 'threads' ? (
+                  <ThreadWorkspaceView
+                    workspace={workspace}
+                    threads={threads}
+                    activeThreadId={activeThreadId}
+                    activeThread={activeThread}
+                    creatingThread={creatingThread}
+                    newThreadTitle={newThreadTitle}
+                    newThreadProvider={newThreadProvider}
+                    newThreadModel={newThreadModel}
+                    newThreadMode={newThreadMode}
+                    effectiveNewWorkspace={effectiveNewWorkspace}
+                    canUseDedicated={canUseDedicated}
+                    onSelectThread={setActiveThreadId}
+                    onNewThreadTitleChange={setNewThreadTitle}
+                    onNewThreadProviderChange={setNewThreadProvider}
+                    onNewThreadModelChange={setNewThreadModel}
+                    onNewThreadModeChange={setNewThreadMode}
+                    onNewThreadWorkspaceChange={setNewThreadWorkspace}
+                    onCreateThread={handleCreateThread}
+                    onStatus={setStatusNote}
+                    onError={setErrorMsg}
+                    onThreadUpdated={upsertThread}
+                    onRecoverableCount={setRecoverableCount}
+                  />
+                ) : workTab === 'jobs' ? (
+                  <WorkView
+                    legacyTasks={tasks}
+                    onOpenWorktree={() => setWorkTab('threads')}
+                    onTakeOverGlobal={() => void takeOverAll('keyboard')}
+                  />
+                ) : workTab === 'sprint' ? (
+                  <SprintAndGanttView />
+                ) : workTab === 'scheduled' ? (
+                  <ScheduledAndLoopView />
+                ) : (
+                  <WorkspaceFilesView />
+                )}
+              </div>
+            )}
+
+            {activeWorkspace === 'learning' && (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="Learning Studio views">
+                  {([
+                    { id: 'consent', label: 'Consent, Evals & Rollback', icon: <Flame size={13} aria-hidden="true" /> },
+                    { id: 'memory', label: 'Memory & Knowledge Base', icon: <Brain size={13} aria-hidden="true" /> },
+                    { id: 'skills', label: 'Skills Studio', icon: <Sparkles size={13} aria-hidden="true" /> },
+                    { id: 'forge', label: 'Forge Studio (Training)', icon: <Wrench size={13} aria-hidden="true" /> },
+                  ] as const).map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={learningTab === tab.id}
+                      className="wb-btn min-h-[40px]"
+                      style={learningTab === tab.id ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
+                      onClick={() => setLearningTab(tab.id)}
+                    >
+                      {tab.icon}
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+                {learningTab === 'consent' && <LearningStudioView onStatus={setStatusNote} onError={setErrorMsg} />}
+                {learningTab === 'memory' && <MemoryAndKbView />}
+                {learningTab === 'skills' && <SkillsStudioView />}
+                {learningTab === 'forge' && <ForgeStudio onStatus={setStatusNote} onError={setErrorMsg} />}
+              </div>
+            )}
+
+            {activeWorkspace === 'services' && (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="My Services tools">
+                  {([
+                    { id: 'drafts', label: 'Private Services & Shares', icon: <Share2 size={13} aria-hidden="true" /> },
+                    { id: 'console', label: 'Job Service Console', icon: <Wrench size={13} aria-hidden="true" /> },
+                    { id: 'trials', label: 'Service Trials', icon: <FlaskConical size={13} aria-hidden="true" /> },
+                  ] as const).map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={servicesTab === tab.id}
+                      className="wb-btn min-h-[40px]"
+                      style={servicesTab === tab.id ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
+                      onClick={() => setServicesTab(tab.id)}
+                    >
+                      {tab.icon}
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+                {servicesTab === 'drafts' && <MyServicesView onStatus={setStatusNote} onError={setErrorMsg} />}
+                {servicesTab === 'console' && <JobServiceConsole onStatus={setStatusNote} onError={setErrorMsg} />}
+                {servicesTab === 'trials' && <JobTrials onStatus={setStatusNote} onError={setErrorMsg} />}
+              </div>
+            )}
+
+            {activeWorkspace === 'marketplace' && (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="Marketplace tools">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={marketplaceTab === 'market'}
+                    className="wb-btn min-h-[40px]"
+                    style={marketplaceTab === 'market' ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
+                    onClick={() => setMarketplaceTab('market')}
+                  >
+                    <Briefcase size={13} aria-hidden="true" />
+                    Services &amp; Bounties
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={marketplaceTab === 'apps'}
+                    className="wb-btn min-h-[40px]"
+                    style={marketplaceTab === 'apps' ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
+                    onClick={() => setMarketplaceTab('apps')}
+                  >
+                    <Box size={13} aria-hidden="true" />
+                    Local Apps Hub &amp; Packs
+                  </button>
+                </div>
+                {marketplaceTab === 'market' ? <LaborMarket /> : <LocalAppsHubView />}
+              </div>
+            )}
+
+            {activeWorkspace === 'wallet' && (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="Wallet and Identity tools">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={walletTab === 'vault'}
+                    className="wb-btn min-h-[40px]"
+                    style={walletTab === 'vault' ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
+                    onClick={() => setWalletTab('vault')}
+                  >
+                    <Wallet size={13} aria-hidden="true" />
+                    Agent Wallet &amp; Vault
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={walletTab === 'identity'}
+                    className="wb-btn min-h-[40px]"
+                    style={walletTab === 'identity' ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
+                    onClick={() => setWalletTab('identity')}
+                  >
+                    <Fingerprint size={13} aria-hidden="true" />
+                    Agent Identity &amp; DIDs
+                  </button>
+                </div>
+                {walletTab === 'vault' ? <WalletView /> : <AgentIdentityCardView />}
+              </div>
+            )}
+
+            {activeWorkspace === 'approvals' && (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="Approvals and Receipts tools">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={approvalsTab === 'queue'}
+                    className="wb-btn min-h-[40px]"
+                    style={approvalsTab === 'queue' ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
+                    onClick={() => setApprovalsTab('queue')}
+                  >
+                    <CheckSquare size={13} aria-hidden="true" />
+                    Approvals Queue
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={approvalsTab === 'receipts'}
+                    className="wb-btn min-h-[40px]"
+                    style={approvalsTab === 'receipts' ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
+                    onClick={() => setApprovalsTab('receipts')}
+                  >
+                    <Activity size={13} aria-hidden="true" />
+                    Live Requests &amp; Receipts
+                  </button>
+                </div>
+                {approvalsTab === 'queue' ? <ApprovalsView /> : <UnifiedRequestsInboxView />}
+              </div>
+            )}
+
+            {activeWorkspace === 'advanced' && (
+              <div className="space-y-4" data-testid="desktop-advanced-view">
+                <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="Advanced tools">
+                  {([
+                    { id: 'worktree', label: 'Worktree review', icon: <GitBranch size={13} aria-hidden="true" /> },
+                    { id: 'gateway', label: 'MCP gateway', icon: <Wrench size={13} aria-hidden="true" /> },
+                    { id: 'isolation', label: 'Live viewport & isolation', icon: <Monitor size={13} aria-hidden="true" /> },
+                    { id: 'pty', label: 'Terminal & companion', icon: <Smartphone size={13} aria-hidden="true" /> },
+                    { id: 'uiassist', label: 'UI Assist', icon: <MousePointerClick size={13} aria-hidden="true" /> },
+                    { id: 'diagnostics', label: 'Ops Cockpit & Diagnostics', icon: <Activity size={13} aria-hidden="true" /> },
+                  ] as const).map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={advancedTab === tab.id}
+                      className="wb-btn min-h-[40px]"
+                      style={advancedTab === tab.id ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
+                      onClick={() => setAdvancedTab(tab.id)}
+                    >
+                      {tab.icon}
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+
+                {advancedTab === 'worktree' && (
+                  <div className="space-y-4">
+                    <section className="wb-panel rounded-xl border p-4">
+                      <form onSubmit={(e) => void handleCreateThread(e)} className="flex flex-wrap items-end gap-2">
+                        <label className="flex min-w-[180px] flex-1 flex-col gap-1 text-xs">
+                          <span className="wb-muted text-[11px]">Thread title</span>
+                          <input
+                            type="text"
+                            value={newThreadTitle}
+                            onChange={(e) => setNewThreadTitle(e.target.value)}
+                            placeholder="Review selected hunks…"
+                            className="wb-input"
+                          />
+                        </label>
+                        <label className="flex flex-col gap-1 text-xs">
+                          <span className="wb-muted text-[11px]">Provider</span>
+                          <select
+                            value={newThreadProvider}
+                            onChange={(e) => setNewThreadProvider(e.target.value)}
+                            className="wb-input"
+                          >
+                            <option value="claude-cli">claude-cli</option>
+                            <option value="codex-cli">codex-cli</option>
+                            <option value="gemini-cli">gemini-cli</option>
+                            <option value="xai-compatible">xai-compatible (Grok BYOK)</option>
+                            <option value="api">api (local / BYOK)</option>
+                          </select>
+                        </label>
+                        <label className="flex flex-col gap-1 text-xs">
+                          <span className="wb-muted text-[11px]">Model</span>
+                          <select
+                            value={newThreadModel}
+                            onChange={(e) => setNewThreadModel(e.target.value)}
+                            className="wb-input"
+                          >
+                            <option value="claude-sonnet-4">claude-sonnet-4</option>
+                            <option value="gpt-5">gpt-5</option>
+                            <option value="gemini-2.5-pro">gemini-2.5-pro</option>
+                            <option value="grok-4">grok-4</option>
+                            <option value="local-model">local-model</option>
+                          </select>
+                        </label>
+                        <label className="flex flex-col gap-1 text-xs">
+                          <span className="wb-muted text-[11px]">Mode</span>
+                          <select
+                            value={newThreadMode}
+                            onChange={(e) => setNewThreadMode(e.target.value as PermissionModeId)}
+                            className="wb-input"
+                          >
+                            {PERMISSION_MODES.map((m) => (
+                              <option key={m.id} value={m.id}>{m.label}</option>
+                            ))}
+                          </select>
+                        </label>
+                        <label className="flex flex-col gap-1 text-xs">
+                          <span className="wb-muted text-[11px]">Workspace</span>
+                          <select
+                            value={effectiveNewWorkspace}
+                            onChange={(e) => setNewThreadWorkspace(e.target.value as WorkspaceModeId)}
+                            className="wb-input"
+                          >
+                            <option value="dedicated" disabled={!canUseDedicated}>Dedicated worktree (own branch)</option>
+                            <option value="shared">Shared project directory</option>
+                          </select>
+                        </label>
+                        <button
+                          type="submit"
+                          className="wb-btn wb-btn-accent"
+                          disabled={creatingThread || !newThreadTitle.trim()}
+                        >
+                          {creatingThread ? 'Creating…' : 'New Thread'}
+                        </button>
+                      </form>
+                      <div className="mt-3 flex flex-wrap items-center gap-2 text-xs" role="group" aria-label="Review target">
+                        <span className="wb-muted text-[11px]">Review target:</span>
+                        <button
+                          type="button"
+                          className="wb-btn px-2 py-1"
+                          aria-pressed={activeThreadId === ACTIVE_WORKSPACE_ID}
+                          style={activeThreadId === ACTIVE_WORKSPACE_ID ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
+                          onClick={() => setActiveThreadId(ACTIVE_WORKSPACE_ID)}
+                        >
+                          Shared workspace
+                        </button>
+                        {threads.map((t) => (
+                          <button
+                            key={t.threadId}
+                            type="button"
+                            className="wb-btn px-2 py-1"
+                            aria-pressed={activeThreadId === t.threadId}
+                            style={activeThreadId === t.threadId ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
+                            onClick={() => setActiveThreadId(t.threadId)}
+                          >
+                            {threadOptionLabel(t)}
+                          </button>
+                        ))}
+                      </div>
+                    </section>
+                    <WorktreeReviewPane
+                      threadId={activeThreadId}
+                      thread={activeThread}
+                      onStatus={setStatusNote}
+                      onError={setErrorMsg}
+                      onThreadUpdated={upsertThread}
+                      onRecoverableCount={setRecoverableCount}
+                    />
+                  </div>
+                )}
+
+                {advancedTab === 'gateway' && (
+                  <McpGatewayPane onStatus={setStatusNote} onError={setErrorMsg} />
+                )}
+
+                {advancedTab === 'isolation' && (
+                  <LiveViewport trustedSignerConfigured={capabilities?.trustedSignerConfigured} />
+                )}
+
+                {advancedTab === 'pty' && (
+                  <PtyAndCompanionPane
+                    threadId={activeThreadId}
+                    onStatus={setStatusNote}
+                    onError={setErrorMsg}
+                  />
+                )}
+
+                {advancedTab === 'uiassist' && <UiAssistAndOpsView mode="uiassist" />}
+
+                {advancedTab === 'diagnostics' && (
+                  <div className="space-y-4">
+                    <section className="wb-panel rounded-xl border p-5 text-xs">
+                      <h3 className="text-sm font-semibold">Server-Resolved Capabilities &amp; Diagnostics</h3>
+                      <dl className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        <div className="wb-panel-alt flex justify-between rounded-lg border p-2.5">
+                          <dt className="wb-muted">Surface</dt>
+                          <dd className="font-mono">{capabilities?.surface ?? 'local'}</dd>
+                        </div>
+                        <div className="wb-panel-alt flex justify-between rounded-lg border p-2.5">
+                          <dt className="wb-muted">Strict Script CSP</dt>
+                          <dd className="font-mono">script-src &apos;self&apos;</dd>
+                        </div>
+                        <div className="wb-panel-alt flex justify-between rounded-lg border p-2.5">
+                          <dt className="wb-muted">Exact-Tree Review</dt>
+                          <dd className="font-mono">{capabilities?.exactTreePublishAllowed ? 'enabled' : 'unavailable'}</dd>
+                        </div>
+                        <div className="wb-panel-alt flex justify-between rounded-lg border p-2.5">
+                          <dt className="wb-muted">Local Execution</dt>
+                          <dd className="font-mono">{capabilities?.localExecutionAllowed ? 'scoped' : 'denied'}</dd>
+                        </div>
+                      </dl>
+                    </section>
+                    <UiAssistAndOpsView mode="ops" />
+                  </div>
+                )}
+              </div>
+            )}
+
+            {activeWorkspace === 'settings' && (
+              <div className="space-y-5">
+                <DeviceAndModelView
+                  onModelModeChanged={(m) => void updatePreferences({ activeModelMode: m })}
+                />
+                <SettingsView
+                  preferences={preferences}
+                  saving={savingPrefs}
+                  onSavePreferences={updatePreferences}
+                  workPaused={workPaused}
+                  onPauseAllWork={togglePauseAll}
+                  onEmergencyStop={() => void killAll()}
+                />
+                <BlueprintsAndVoiceSection />
+              </div>
             )}
           </div>
         </main>
-
-        {/* Right Inspector Sidebar */}
-        <aside
-          className="wb-panel flex min-h-0 flex-col gap-4 border-t p-4 lg:border-t-0 lg:border-l"
-          aria-label="Capabilities and security posture"
-        >
-          <section>
-            <h2 className="wb-muted text-[11px] font-semibold tracking-wider uppercase">
-              Server-Resolved Capabilities
-            </h2>
-            <dl className="mt-2.5 space-y-2 text-xs">
-              <div className="flex items-center justify-between">
-                <dt className="wb-muted">Default Surface</dt>
-                <dd className="font-mono">{capabilities?.defaultSurface ?? 'legacy'}</dd>
-              </div>
-              <div className="flex items-center justify-between">
-                <dt className="wb-muted">Workbench Bundle</dt>
-                <dd className="font-mono" style={{ color: capabilities?.workbenchUiAvailable ? 'var(--wb-success)' : 'var(--wb-warn)' }}>
-                  {capabilities?.workbenchUiAvailable ? 'ready' : 'unavailable'}
-                </dd>
-              </div>
-              <div className="flex items-center justify-between">
-                <dt className="wb-muted">Local Execution</dt>
-                <dd className="font-mono">{capabilities?.localExecutionAllowed ? 'scoped' : 'denied'}</dd>
-              </div>
-              <div className="flex items-center justify-between">
-                <dt className="wb-muted">Exact-Tree Review</dt>
-                <dd className="font-mono" style={{ color: capabilities?.exactTreePublishAllowed ? 'var(--wb-success)' : 'var(--wb-muted)' }}>
-                  {capabilities?.exactTreePublishAllowed ? 'enabled' : 'unavailable'}
-                </dd>
-              </div>
-              <div className="flex items-center justify-between">
-                <dt className="wb-muted">PTY Access</dt>
-                <dd className="font-mono">{capabilities?.ptyAllowed ? 'enabled' : 'gated'}</dd>
-              </div>
-              <div className="flex items-center justify-between">
-                <dt className="wb-muted">CLI Config Writes</dt>
-                <dd className="font-mono">{capabilities?.cliConfigWriteAllowed ? 'enabled' : 'gated'}</dd>
-              </div>
-              <div className="flex items-center justify-between">
-                <dt className="wb-muted">Strict Script CSP</dt>
-                <dd className="font-mono" style={{ color: 'var(--wb-success)' }}>
-                  script-src &apos;self&apos;
-                </dd>
-              </div>
-            </dl>
-          </section>
-
-          <section className="wb-panel-alt rounded-lg border p-3 text-xs">
-            <div className="flex items-center gap-1.5 font-semibold">
-              <Wallet size={13} style={{ color: 'var(--wb-accent)' }} aria-hidden="true" />
-              <span>Governance &amp; Fallback</span>
-            </div>
-            <p className="wb-muted mt-1.5 leading-relaxed">
-              Hosted and legacy routes never grant local PTY, filesystem, or signing authority. Every irreversible
-              publish action stays receipt-gated.
-            </p>
-            <div className="mt-2.5 flex items-center justify-between text-[11px]">
-              <span className="wb-muted">Last sync</span>
-              <span className="font-mono">{lastRefreshed ?? 'pending'}</span>
-            </div>
-          </section>
-
-          <div className="mt-auto">
-            <a className="wb-btn w-full" href={legacyHref}>
-              <ExternalLink size={13} aria-hidden="true" />
-              Return to Legacy Panel
-            </a>
-          </div>
-        </aside>
       </div>
+
+      <FirstLaunchWizard
+        open={wizardOpen}
+        onClose={() => setWizardOpen(false)}
+        onComplete={(res) => {
+          setSampleResult(res.sampleResult);
+          setWizardOpen(false);
+          setActiveWorkspace('home');
+          void updatePreferences({
+            firstLaunchCompleted: true,
+          });
+        }}
+      />
+
+      <PresenterOverlay
+        open={presenterOpen}
+        mode="sample_replay"
+        provenancePill={presenterPill}
+        chapters={presenterChapters}
+        reducedMotion={preferences.reducedMotion || window.matchMedia('(prefers-reduced-motion: reduce)').matches}
+        onConfirmExit={() => {
+          setPresenterOpen(false);
+          setStatusNote('Returned to private workspace after confirmation.');
+        }}
+      />
 
       <CommandPalette open={paletteOpen} items={commands} onClose={() => setPaletteOpen(false)} />
     </div>
 
-    {/* Outside the inert region: isolation announcements and the always-reachable emergency bar. */}
     <div className="sr-only" aria-live="polite" role="status">
       {isolationAnnouncement}
     </div>
-    <EmergencyControlBar forceVisible={section === 'isolation'} />
+    <EmergencyControlBar forceVisible={activeWorkspace === 'advanced' && advancedTab === 'isolation'} />
     </>
   );
 }

@@ -1,652 +1,106 @@
-# Agent OS Protocol — Design System
+# Agent OS Protocol design system
 
-## Purpose
+Design for someone about to give an agent a real job. Every screen should answer three questions in order. **What can I do here? What will happen? How do I stay in control?**
 
-This document defines the visual direction for **Agent OS Protocol** based on the investor deck platform preview. The goal is to evolve the current localhost Agent OS Panel into a polished, investor-grade product UI while keeping it practical for real developer workflows.
+## Interaction principles
 
-The design should communicate:
+| Principle | Design rule | Example |
+| --- | --- | --- |
+| Progressive disclosure | Start with the goal, current state and one primary action. Keep details within reach. | Show the recommended supplier and why it qualifies. Offer the full comparison below. |
+| Confidence before commitment | Show who acts, what changes, who can see it, and the maximum cost and duration. Make cancellation easy. | “Share with one teammate” opens a review naming the person, service and expiry. |
+| Recovery by design | Say what happened, what was saved and how to continue safely. | “Your draft is saved. Reconnect to continue.” |
 
-- **Control** — the user is operating a serious agent coordination cockpit.
-- **Trust** — verified agents, private lobbies, and auditable actions are central.
-- **Velocity** — multiple specialist agents working in parallel.
-- **Clarity** — the UI must remain operational, not just futuristic.
-- **Extensibility** — the same design language should support Local Mode, Swarm Mode, Loop Mode, UI Assist, and Concordium Agent ID.
+A visitor can explore a useful example before connecting an account or wallet. Keep **Browse only · $0** visible wherever spending could become relevant. Label samples at entry and on the result.
 
----
+## Visual language
 
-# 1. Visual Direction
+Use the approved cyan-to-violet mark with the **Agent OS Protocol** wordmark. Keep its proportions and clear space. Use the mark alone in compact navigation with an accessible product name. Keep partner marks separate from the product identity.
 
-## Core Style
+Use a dark navy canvas, solid reading surfaces, one mint primary action and modest depth. Reserve large illustrations for an explanation or a decision. Keep the core message legible without artwork. Use simple line icons with consistent stroke weight. Pair unfamiliar icons with text.
 
-The interface should use a **dark, high-contrast, glass-panel control-plane aesthetic**:
+### Color and shape
 
-- Deep navy / near-black background
-- Subtle blue grid, glow, and orbital network effects
-- Glassmorphism panels with thin neon borders
-- Cyan and violet gradient highlights
-- Minimal but sharp iconography
-- Clear status indicators for agents, tasks, lobbies, and identity
-- Data-dense but not cluttered
+Use semantic tokens from the [shared stylesheet](https://github.com/ronnikc/agent-os-protocol/blob/main/apps/website/shared/phase38-design-system.css). Match their roles across web and native components. The dark palette below is the reference.
 
-The UI should feel like a mix of:
+| Role | Token | Value |
+| --- | --- | --- |
+| Canvas, header, panel | `--base`, `--header-bg`, `--paper` | `#080f1d`, `#0b1525`, `#101e31` |
+| Inset, sidebar, divider | `--inside`, `--aside-bg`, `--edge` | `#0a1424`, `#0c1829`, `#263952` |
+| Heading, body, supporting text | `--head`, `--ice`, `--grey` | `#f3f7ff`, `#c8d9ed`, `#a4b9d2` |
+| Primary fill, text on fill, hover | `--mint`, `--mint-ink`, `--mint-hover` | `#4ce4cd`, `#052026`, `#8cf5e4` |
+| Secondary emphasis, caution, danger | `--purple`, `--amber`, `--danger-ink` | `#bcb1ff`, `#ffd18a`, `#ffc4cf` |
+| Keyboard focus | `--focus-ring` | 3 px solid `#83d4ff` with 4 px offset |
 
-- Developer cockpit
-- Agent swarm operations center
-- Security dashboard
-- Mission control panel
+Use the panel, aside, inset and button radii of 21, 18, 13 and 12 px respectively. Prefer space and dividers to nested cards. Use a stronger outline where a control needs a visible boundary. Use text plus a symbol for every status.
 
-It should **not** feel like a generic SaaS admin template.
+Where theme selection is available, offer System, Light and Dark. Preserve the choice. In light mode use dark text, a pale neutral canvas and distinct white surfaces. Recheck focus, selected, disabled, caution and error states in each theme.
 
----
+### Type and spacing
 
-# 2. Brand Elements
+- Use Inter with native system fallbacks. Use monospace for code and identifiers. Align prices and measurements with tabular numerals.
+- Start body text at 16 px with 1.55 line height. Use 34–49 px for task headings, 21 px for sections and 17 px for card headings. Reserve larger display type for the public headline and presentation.
+- Use 12–14 px for short metadata. Keep instructions, costs, warnings and decisions at reading size. Use sentence case and descriptive headings.
+- Space related items by 8–12 px, groups by 16–24 px and major sections by 32–48 px. Give a primary desktop panel about 26 px of internal space. Shorten line lengths before reducing type.
 
-## Logo
+## Layout and navigation
 
-The Agent OS Protocol logo direction used in the deck is a **modular hex/cube mark** with cyan-to-violet gradients.
+| Surface | First useful view | Keep close |
+| --- | --- | --- |
+| Website | A concrete job, its outcome and a way to see the team | Create, Lobby, downloads, trust and resources |
+| Launch | Choose a goal or resume unfinished work | Agent, wallet state, spending limit and active order |
+| Marketplace and Services | Discover capabilities or inspect one service | Inputs, deliverable, provider, price and free preview when available |
+| Wallet | First visit, unlock or return to the requesting app | Selected account, network, backup state, lock and safe cancellation |
+| Public Lobby | Selected room, featured task and latest public result | Team, task history, guest Panel and Present |
+| Guest Panel | Overview, Agents, Tasks and Activity | Return to the Lobby and a clear read-only label |
+| Member and owner views | Assigned work and decisions awaiting review | Role-appropriate messages, approvals and settings |
+| Installed desktop | First task or resume recent work | Agents, teams, learning, services, wallet and approvals |
+| Compact desktop wallet | Lock state and pending requests | Pause, lock, open workspace and quit |
 
-Recommended usage:
+Use native links for navigation and buttons for actions. Mark the active destination. Preserve relevant context when opening details or returning from another surface. A direct visit needs its own explanation and next step. Never depend on an invisible launcher window.
 
-- Logo mark on the left side of the top bar
-- Text lockup: `Agent OS Protocol`
-- Use the logo mark alone in compact/collapsed sidebars
-- Use the full lockup in the main header and public landing pages
+On focused web tasks, use a centered 1160 px shell with a flexible work area and 318 px context column. At 930 px narrow the context column and reduce the gap. At 762 px stack the content in task order. At 374 px reduce outer spacing before reducing text. Let public storytelling and desktop workspaces use extra width where it improves readability.
 
-## Brand Keywords
+On phones, expose a labeled menu and keep the main action within reach. Respect safe areas and the virtual keyboard. On desktop, keep the command palette and expert tools available. Keep pause and emergency controls reachable in a short window. Explain what continues when a window closes.
 
-- Agentic
-- Modular
-- Verified
-- Swarm-ready
-- Runtime-agnostic
-- Local-first
-- Accountable
-- Protocol-native
+## Components and behavior
 
----
+- **Actions.** Use one prominent action per decision. Name the effect, such as “Review quote”, “Save private draft” or “Pause work”. Keep destructive actions separate. Explain why an unavailable action is disabled.
+- **Forms.** Keep labels visible. Explain the expected value and its purpose. Put errors next to the field, announce them and retain valid non-sensitive entries. Distinguish creating a passphrase from entering an existing one.
+- **Dialogs.** Give each a title, meaningful initial focus, an obvious close action and a safe cancel path. Contain focus, support Escape and restore focus to the trigger or logical next step.
+- **Lists and tables.** Lead with the name, role, current work and status. Show the selected room and time of the last update. Distinguish room totals from global totals. Retain headings, units, filters and actions in compact layouts.
+- **Charts.** Label values, units and time periods. Provide the same findings in text. Explain why a recommendation wins. Keep hypothetical comparisons separate from the original evidence.
+- **Motion.** Use short transitions of about 120–180 ms for feedback. Respect reduced motion. Never animate invented activity. Let the user pause and resume timed sequences.
 
-# 3. Color System
+## States and recovery
 
-## Dark Theme — Default
+| State | What the person sees | Next action |
+| --- | --- | --- |
+| Loading | Identify the pending section. Keep usable content visible. Unknown counts stay pending. | Provide help or recovery within 10 seconds of a stall. |
+| Confirmed empty | Explain what is empty and whose view is selected. | Switch room, clear filters or create an item when permitted. |
+| Offline or stale | Show the last confirmed update and which work can continue. | Reconnect or explicitly open a labeled example. |
+| Access needed | Explain who can continue. Guest browsing is a normal state. | Continue as guest, request access or return. |
+| Awaiting approval | Identify the actor, action, destination and limits. | Review, decline or cancel. |
+| Uncertain outcome | “We’re checking your original order.” Show a safe reference. | Check status before offering another attempt. |
+| Failed or cancelled | Explain what changed, what remains intact and whether any cost was incurred or is still unknown. | Resume, correct the input or return safely. |
+| Complete | Name the result and the scope of completion. | Open the artifact, receipt or next task. |
 
-The dark theme should be the primary theme.
+Use familiar task labels such as Planned, In progress, Blocked, Complete and Cancelled. Distinguish a connected wallet, an unlocked wallet and an approved payment. Label simulated, test and live environments wherever confusion could cause a real action.
 
-| Token | Suggested Value | Usage |
-|---|---:|---|
-| `--color-bg` | `#050B18` | Main app background |
-| `--color-bg-elevated` | `#0B1326` | Panels, cards, modals |
-| `--color-bg-soft` | `#101B31` | Inputs, tabs, list rows |
-| `--color-border` | `#223452` | Default borders |
-| `--color-border-active` | `#20D6FF` | Active panel borders |
-| `--color-cyan` | `#00E5D4` | Primary action / live status |
-| `--color-blue` | `#318CFF` | Links, selected navigation |
-| `--color-violet` | `#9B5CFF` | Swarm / identity accent |
-| `--color-purple` | `#C85BFF` | Advanced / loop mode accent |
-| `--color-green` | `#35F28A` | Online / success |
-| `--color-yellow` | `#F5C542` | Warning / unverified |
-| `--color-red` | `#FF4D6D` | Failed / blocked / destructive |
-| `--color-text` | `#F5F8FF` | Primary text |
-| `--color-text-muted` | `#8DA0BF` | Secondary text |
-| `--color-text-soft` | `#5E728F` | Disabled / metadata |
+## High-consequence interactions
 
-## Gradients
+**Identity and payments.** Separate the owner, dedicated payer, sponsor and buyer in plain language. Show the selected network, recipient, asset, amount, fees and maximum total before approval. Ask again if terms change. Distinguish payment confirmation, delivery and acceptance. Offer recovery of the original result.
 
-Primary brand gradient:
+**Agents and learning.** Start with a job the person can describe in their own words. Distinguish a local name from a verified identity. Show where work runs and what data leaves the device. Keep memory, model training and activation separate. Show the baseline, candidate, review outcome and rollback action.
 
-```css
-background: linear-gradient(90deg, #00E5D4 0%, #318CFF 50%, #9B5CFF 100%);
-```
+**Services.** Make a blank custom job as easy to find as a template. Show inputs, expected output, acceptance rule and audience. A private trial, sharing with someone and public publication are separate decisions. Changed terms require fresh review.
 
-Panel glow gradient:
+**Presenter Mode.** Use only approved public material. Keep private work, account details, notifications, identifiers and local paths off screen. Distinguish live activity from sample replay. Offer pause, step, full screen and a safe exit before showing the private workspace again.
 
-```css
-box-shadow:
-  0 0 24px rgba(49, 140, 255, 0.22),
-  0 0 48px rgba(155, 92, 255, 0.12);
-```
-
-Active border gradient:
-
-```css
-border-image: linear-gradient(90deg, #00E5D4, #318CFF, #9B5CFF) 1;
-```
-
----
-
-# 4. Optional Light Theme
-
-The light theme should be available, but secondary. It should keep the same premium technical identity without becoming a plain enterprise dashboard.
-
-## Light Theme Principles
-
-- Use a cool off-white background, not pure white.
-- Keep cyan/blue/violet accents.
-- Use soft shadows instead of heavy glow.
-- Preserve the same layout, spacing, and icon language.
-- Use subtle grid or orbital background effects only in hero/overview areas.
-
-| Token | Suggested Value | Usage |
-|---|---:|---|
-| `--color-bg` | `#F5F8FC` | Main app background |
-| `--color-bg-elevated` | `#FFFFFF` | Panels/cards |
-| `--color-bg-soft` | `#EAF0F8` | Inputs/list rows |
-| `--color-border` | `#D6E0EF` | Default border |
-| `--color-border-active` | `#258BFF` | Active border |
-| `--color-cyan` | `#00AFA5` | Primary action/status |
-| `--color-blue` | `#246BFE` | Links/selected nav |
-| `--color-violet` | `#7A4DFF` | Identity/swarm accent |
-| `--color-purple` | `#A63CFF` | Advanced/loop accent |
-| `--color-green` | `#0EAD69` | Online/success |
-| `--color-yellow` | `#C98A00` | Warning/unverified |
-| `--color-red` | `#E5484D` | Failed/destructive |
-| `--color-text` | `#102033` | Primary text |
-| `--color-text-muted` | `#52667F` | Secondary text |
-| `--color-text-soft` | `#8A9BB2` | Disabled/metadata |
-
-Light theme card shadow:
-
-```css
-box-shadow: 0 8px 24px rgba(20, 39, 68, 0.08);
-```
-
----
-
-# 5. Typography
-
-Recommended font stack:
-
-```css
-font-family:
-  Inter,
-  ui-sans-serif,
-  system-ui,
-  -apple-system,
-  BlinkMacSystemFont,
-  "Segoe UI",
-  sans-serif;
-```
-
-## Hierarchy
-
-| Element | Weight | Size Guidance |
-|---|---:|---:|
-| App title | 700 | 20–24px |
-| Page title | 700 | 26–34px |
-| Section title | 650 | 18–22px |
-| Card title | 650 | 15–17px |
-| Body text | 400–500 | 14–16px |
-| Table text | 500 | 13–15px |
-| Metadata | 400 | 12–13px |
-| Status labels | 600 | 12–13px |
-
-Use **sentence case** for labels and headings, except for technical acronyms.
-
----
+## Ready for design review
 
-# 6. Layout System
+- A first-time visitor can identify the goal, current state and next action without coaching.
+- Every action works with a keyboard. Focus is visible and unobscured. Touch targets are at least 44 × 44 px. Main action buttons are at least 52 px high on desktop and 48 px on mobile.
+- Meet WCAG AA contrast. Check text, controls, focus and status cues in supported themes. Announce important changes without repeatedly interrupting the user.
+- Check narrow phones, tablets, the smallest desktop window, meeting laptops and 200% zoom. Verify readable layouts, long labels, safe areas, dialog scrolling and focus return.
+- Walk the same task through success, cancellation, missing permissions, slow loading and recovery. Check what is visible after returning, reopening and sharing a screen.
 
-## Main Structure
-
-The Panel should use a top-navigation layout as shown in the current product:
-
-1. **Top bar**
-   - Agent OS Protocol logo/name
-   - Lobby / swarm selector
-   - Connection status
-   - Active agents count
-   - User/avatar menu
-
-2. **Primary tabs**
-   - Agents
-   - Lobby
-   - Messages
-   - Tasks
-   - Requests
-   - Sprint
-   - Scheduled
-   - Files
-   - Gantt
-   - Memory
-
-3. **Page content**
-   - Page heading
-   - Contextual action row
-   - Stats/overview cards
-   - Main table or workflow board
-
-## Spacing
-
-Use an 8px grid.
-
-| Token | Value |
-|---|---:|
-| `--space-1` | 4px |
-| `--space-2` | 8px |
-| `--space-3` | 12px |
-| `--space-4` | 16px |
-| `--space-5` | 24px |
-| `--space-6` | 32px |
-| `--space-7` | 48px |
-
-## Border Radius
-
-| Element | Radius |
-|---|---:|
-| Buttons | 8px |
-| Inputs | 8px |
-| Cards | 12px |
-| Large panels | 16px |
-| Pills/badges | 999px |
-
----
-
-# 7. Navigation & Header
-
-## Top Bar
-
-The top bar should remain compact but clearer than the current local version.
-
-Recommended elements:
-
-```text
-[Agent OS Protocol]                          [Mode: Local / Swarm] [Lobby: ...] [WS: Connected] [3 / 35 Agents] [User]
-```
-
-## Swarm Status Pill
-
-Use a pill at top-right:
-
-- `Local Mode`
-- `Swarm: <lobby-url>`
-- `Private Lobby`
-- `Public Lobby`
-- `Verified Lobby`
-
-Status colors:
-
-| State | Color |
-|---|---|
-| Connected | Green |
-| Connecting | Yellow |
-| Disconnected | Red |
-| Private verified | Violet |
-| Public | Blue |
-| Local | Cyan |
-
----
-
-# 8. Agent List / Table Design
-
-The Agents table should feel operational and live.
-
-## Columns
-
-Recommended columns:
-
-| Column | Purpose |
-|---|---|
-| Select | Batch actions |
-| Agent | Agent name + icon |
-| Scope | Short capability description |
-| Identity | Unverified / Registry Verified / Human-linked / Org-linked |
-| Status | Stopped / Starting / Online / Busy / Failed |
-| Activity | Sparkline / current action |
-| Runtime | Claude / Codex / OpenCode / API |
-| Action | Start / Stop / Details |
-
-## Agent Identity Badges
-
-| Badge | Meaning |
-|---|---|
-| `Unverified` | No registry identity |
-| `Registry Verified` | Agent card verified through registry |
-| `Human-linked` | Agent linked to verified human owner |
-| `Org-linked` | Agent linked to verified organization |
-| `Failed` | Registry check failed |
-
----
-
-# 9. Dashboard Stats Added to Agents View
-
-The slide preview added a useful metrics row above the agent table. This should become a real development task.
-
-## Proposed Stats Cards
-
-| Stat | Example | Description |
-|---|---:|---|
-| **Agents Online** | `32 / 35` | Number of active agents compared with configured roster |
-| **Tasks in Progress** | `128` | Active tasks currently assigned or in progress |
-| **Sprint Progress** | `68%` | Completion percentage for active sprint |
-| **Throughput** | `243 tasks/day` | Tasks completed per rolling 24h or 7-day average |
-| **Success Rate** | `98.7%` | Completed tasks without failure or rollback |
-
-## Optional Extra Stats
-
-| Stat | Purpose |
-|---|---|
-| **Verified Agents** | Shows how many online agents have verified Agent ID |
-| **Loop Runs** | Number of active or completed Loop Mode runs |
-| **Budget Used** | Tokens / cost / runtime budget used in current sprint |
-| **Blocked Tasks** | Critical operational risk signal |
-| **Avg ACK Time** | How quickly agents acknowledge assignments |
-| **Reassignments** | Indicates coordination quality or failing agents |
-
-## Recommended MVP Stats
-
-For the first implementation, add only these five:
-
-1. Agents Online
-2. Tasks in Progress
-3. Sprint Progress
-4. Throughput
-5. Success Rate
-
-The extra metrics can come later once task lifecycle events and identity verification are more mature.
-
----
-
-# 10. Stats Dev Task Outline
-
-## Task Title
-
-**Add Agent OS Panel overview stats to Agents view**
-
-## Objective
-
-Add a compact metrics row to the top of the Agents tab showing operational health of the active lobby / local agent team.
-
-## User Story
-
-As a user operating Agent OS Panel, I want to see live stats for agents, tasks, sprint progress, throughput, and success rate so I can understand the health of the swarm before starting or managing work.
-
-## Scope
-
-### Add UI stats row above the agent table
-
-Cards:
-
-- Agents Online
-- Tasks in Progress
-- Sprint Progress
-- Throughput
-- Success Rate
-
-### Add data aggregation layer
-
-The server should expose a new endpoint:
-
-```http
-GET /api/overview-stats
-```
-
-Suggested response:
-
-```json
-{
-  "agents": {
-    "online": 3,
-    "total": 35
-  },
-  "tasks": {
-    "in_progress": 12,
-    "completed_24h": 24,
-    "failed_24h": 1,
-    "blocked": 2
-  },
-  "sprint": {
-    "active": true,
-    "progress_percent": 68,
-    "completed": 17,
-    "total": 25
-  },
-  "throughput": {
-    "tasks_per_day": 24,
-    "window": "24h"
-  },
-  "success_rate": {
-    "percent": 96.0,
-    "window": "7d"
-  }
-}
-```
-
-### Data sources
-
-Use available local state first:
-
-- Agent roster / runtime status
-- Local lobby state
-- `tasks.jsonl`
-- Sprint/work-item records
-- Lobby task lifecycle events when connected
-
-### Live updates
-
-Stats should update when these events occur:
-
-- Agent started/stopped
-- Agent status changes
-- Task created
-- Task assigned
-- Task completed
-- Task failed
-- Sprint progress changes
-- Lobby connected/disconnected
-
-Preferred mechanism:
-
-- Initial load via `GET /api/overview-stats`
-- Live refresh via existing WebSocket event bus
-- Fallback polling every 15–30 seconds
-
-## Acceptance Criteria
-
-- Agents tab displays five stat cards above the agent table.
-- Stats work in Local Mode.
-- Stats work in Swarm Mode when lobby data is available.
-- If data is unavailable, the card shows `—` rather than fake numbers.
-- Stats update without page reload when relevant WebSocket events fire.
-- No hardcoded demo stats remain in production code.
-- The UI remains responsive on small laptop screens.
-- Light and dark themes both support the new stats row.
-
-## Out of Scope for MVP
-
-- Historical charts
-- Billing/cost analytics
-- Agent reputation scoring
-- Detailed per-agent performance dashboards
-- Predictive sprint completion estimates
-
----
-
-# 11. Component Guidelines
-
-## Buttons
-
-Primary button:
-
-```css
-background: linear-gradient(90deg, #00E5D4, #318CFF);
-color: #FFFFFF;
-border: none;
-```
-
-Secondary button:
-
-```css
-background: rgba(49, 140, 255, 0.12);
-border: 1px solid rgba(49, 140, 255, 0.35);
-color: #DCE8FF;
-```
-
-Danger button:
-
-```css
-background: rgba(255, 77, 109, 0.15);
-border: 1px solid rgba(255, 77, 109, 0.55);
-color: #FF8AA0;
-```
-
-## Inputs
-
-Inputs should use dark elevated surfaces with clear active focus:
-
-```css
-background: #0B1326;
-border: 1px solid #223452;
-color: #F5F8FF;
-```
-
-Focus:
-
-```css
-border-color: #20D6FF;
-box-shadow: 0 0 0 3px rgba(32, 214, 255, 0.12);
-```
-
-## Cards
-
-Cards should use subtle depth, not heavy bevels.
-
-```css
-background: linear-gradient(180deg, rgba(16, 27, 49, 0.92), rgba(8, 14, 28, 0.92));
-border: 1px solid rgba(49, 140, 255, 0.24);
-border-radius: 14px;
-```
-
-Active card:
-
-```css
-border-color: rgba(0, 229, 212, 0.65);
-box-shadow: 0 0 28px rgba(0, 229, 212, 0.14);
-```
-
----
-
-# 12. Status Language
-
-Use consistent language across the Panel.
-
-## Agent Status
-
-| Status | Meaning |
-|---|---|
-| `Stopped` | Agent is configured but not running |
-| `Starting` | Runtime process is launching |
-| `Online` | Agent is connected and idle/ready |
-| `Busy` | Agent is actively assigned |
-| `Waiting` | Agent is waiting for approval/input |
-| `Failed` | Runtime or task failure |
-| `Disconnected` | Lost connection |
-
-## Task Status
-
-Use the canonical work-item vocabulary:
-
-- `planned`
-- `in_progress`
-- `blocked`
-- `complete`
-- `cancelled`
-
-In the UI, labels can render as:
-
-- Planned
-- In progress
-- Blocked
-- Complete
-- Cancelled
-
----
-
-# 13. Motion & Interaction
-
-Use motion sparingly.
-
-Recommended:
-
-- Soft glow pulse for connected / online status
-- Smooth tab transition, 120–180ms
-- Small hover lift for cards
-- Activity sparkline animation only when meaningful
-- Loading skeletons for tables and cards
-
-Avoid:
-
-- Constant background motion
-- Excessive particle animation
-- Distracting hover effects
-- Fake activity animations when no data exists
-
----
-
-# 14. Accessibility
-
-Minimum standards:
-
-- WCAG AA contrast for all text
-- Visible focus state for keyboard users
-- No information conveyed only by color
-- Agent statuses must include text labels, not only colored dots
-- Tables must support keyboard navigation
-- Light theme must not rely on low-contrast pastel text
-
----
-
-# 15. Implementation Notes
-
-## Recommended CSS Architecture
-
-Use design tokens at root:
-
-```css
-:root[data-theme="dark"] { ... }
-:root[data-theme="light"] { ... }
-```
-
-Use component classes:
-
-```css
-.aos-card {}
-.aos-panel {}
-.aos-button {}
-.aos-button--primary {}
-.aos-button--danger {}
-.aos-status {}
-.aos-status--online {}
-.aos-stat-card {}
-```
-
-Avoid scattering raw hex values across components. All colors should map back to tokens.
-
-## Theme Toggle
-
-Add a simple theme selector:
-
-- System
-- Dark
-- Light
-
-Persist preference in local storage:
-
-```js
-localStorage.setItem('agent-os-theme', theme)
-```
-
----
-
-# 16. Design Principle Summary
-
-Agent OS Panel should feel like:
-
-> **A serious control plane for humans coordinating verified AI agents.**
-
-It should not be just a developer dashboard. It should communicate the future product thesis:
-
-- Agents are team members.
-- Teams need coordination.
-- Private swarms need identity.
-- Autonomous loops need guardrails.
-- Developers need control.
-- Organizations need auditability.

@@ -41,16 +41,22 @@ const state = {
   },
   // Hosted-Mode wallet session: a Bearer token proving this wallet, scoped to one lobby (or all lobbies for fixed Platform Admin).
   session: { token: null, identityRef: null, lobbyId: null, isPlatformAdmin: false },
-  stats: {
-    connected_users: 0,
-    connected_agents: 0,
-    verified_agents: 0,
-    total_lobbies: 0,
-    public_lobbies: 0,
-    private_lobbies: 0
-  }
+  reliability: {
+    status: 'loading',
+    roomStatus: 'loading',
+    lastConfirmedAt: null,
+    errorCode: null,
+    errorMessage: null,
+    reconnecting: false,
+    roomRequestSeq: 0,
+  },
+  stats: {}
 };
 window.state = state;
+let activeRoomAbortController = null;
+function notifyLobbyStateChanged() {
+  window.dispatchEvent(new CustomEvent('agentos:lobby-state', { detail: { activeLobbyId: state.activeLobbyId } }));
+}
 
 const AGENT_ROLES = [
   { value: 'accessibility', label: 'Accessibility Specialist' },
@@ -274,14 +280,20 @@ window.alert = function(message) {
   showStyledAlert(title, message, type);
 };
 
-async function fetchJson(url) {
+async function fetchJson(url, signal) {
   try {
-    const res = await fetch(url, { headers: lobbySessionHeaders() });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const res = await fetch(url, { headers: lobbySessionHeaders(), signal });
+    if (!res.ok) {
+      const err = new Error(`HTTP ${res.status}`);
+      err.status = res.status;
+      throw err;
+    }
     return await res.json();
   } catch (err) {
-    console.error(`Failed to fetch ${url}:`, err);
-    return null;
+    if (err?.name === 'AbortError' || signal?.aborted) {
+      return { __aborted: true };
+    }
+    return { __error: true, status: err?.status || 0, message: err?.message || 'Workspace request failed' };
   }
 }
 
@@ -362,9 +374,15 @@ function renderRoster() {
   if (!container) return;
   const bossId = activeBossId();
 
+  if (!state.reliability.lastConfirmedAt) {
+    container.textContent = state.reliability.status === 'loading' ? 'Loading connected agents…' : 'Team unavailable';
+    if (countEl) countEl.textContent = 'Loading…';
+    return;
+  }
+
   if (state.agents.length === 0) {
-    container.innerHTML = '<div class="empty-state">No agents currently connected to this lobby. Connect an agent panel or relay in Swarm Mode to register.</div>';
-    if (countEl) countEl.textContent = '0 agents';
+    container.innerHTML = '<div class="empty-state">No activity yet. This room has no connected agents.</div>';
+    if (countEl) countEl.textContent = state.reliability.roomStatus === 'ready' ? '0 agents' : '—';
     return;
   }
 
@@ -506,111 +524,223 @@ function renderTelemetry() {
   const privateLobbiesEl = document.getElementById('stats-private-lobbies');
   const lobbyCountEl = document.getElementById('lobby-count');
 
-  if (totalLobbiesEl) totalLobbiesEl.textContent = state.stats.total_lobbies;
-  if (connectedUsersEl) connectedUsersEl.textContent = state.stats.connected_users;
-  if (connectedAgentsEl) connectedAgentsEl.textContent = state.stats.connected_agents;
-  if (verifiedAgentsEl) verifiedAgentsEl.textContent = state.stats.verified_agents;
-  if (publicLobbiesEl) publicLobbiesEl.textContent = state.stats.public_lobbies;
-  if (privateLobbiesEl) privateLobbiesEl.textContent = state.stats.private_lobbies;
-  if (lobbyCountEl) lobbyCountEl.textContent = state.stats.total_lobbies;
+  if (totalLobbiesEl) totalLobbiesEl.textContent = state.stats.total_lobbies ?? '—';
+  if (connectedUsersEl) connectedUsersEl.textContent = state.stats.connected_users ?? '—';
+  if (connectedAgentsEl) connectedAgentsEl.textContent = state.stats.connected_agents ?? '—';
+  if (verifiedAgentsEl) verifiedAgentsEl.textContent = state.stats.verified_agents ?? '—';
+  if (publicLobbiesEl) publicLobbiesEl.textContent = state.stats.public_lobbies ?? '—';
+  if (privateLobbiesEl) privateLobbiesEl.textContent = state.stats.private_lobbies ?? '—';
+  if (lobbyCountEl) lobbyCountEl.textContent = state.stats.total_lobbies ?? '—';
 }
 
-// ── Select Lobby Action ──
+// The directory, room snapshot and network statistics have independent lifetimes.
+// A regular poll never supersedes a slow request. A room or identity change always does.
+let directoryRequest = null;
+let statsPending = false;
+let roomToken = null;
+let initialRoom;
+const roomDrafts = new Map();
+const lobbyApi = '/api/v1/agent-lobby';
+const pollDeadline = 8000;
 
-window.selectLobby = async function(lobbyId) {
-  state.activeLobbyId = lobbyId;
-  document.getElementById('marketplace-beta').hidden = true;
-  document.querySelector('[data-market-access]').hidden = false;
+function clearRoom() {
+  activeRoomAbortController?.abort();
+  activeRoomAbortController = null;
+  state.reliability.roomRequestSeq++;
+  state.reliability.lastConfirmedAt = null;
   state.agents = [];
+  state.tasks = [];
+  state.marketTasks = [];
   state.messages = [];
   state.events = [];
+  for (const id of ['message-list', 'event-log-list', 'market-tasks-list']) {
+    document.getElementById(id)?.replaceChildren();
+  }
+  document.getElementById('marketplace-beta')?.setAttribute('hidden', '');
+  document.querySelector('[data-market-access]')?.removeAttribute('hidden');
+}
+
+function displayRoom() {
   renderLobbies();
   renderLobbyManagementCard();
   renderRoster();
-  renderMessages();
-  renderEvents();
-  renderTelemetry();
+  const manageView = document.getElementById('view-manage');
+  if (manageView && manageView.style.display !== 'none' && typeof renderManageAgents === 'function') renderManageAgents();
+  const send = document.getElementById('btn-send-message');
+  if (send) send.disabled = state.reliability.status !== 'connected' || !state.activeLobbyId;
+  notifyLobbyStateChanged();
+}
+
+function roomFailure(denied = false) {
+  const rel = state.reliability;
+  if (denied) {
+    roomToken = state.session.token;
+    clearRoom();
+    state.lobbies = state.lobbies.filter(l => l.visibility === 'public');
+  }
+  rel.status = denied ? 'access_expired' : rel.lastConfirmedAt ? 'stale' : 'offline';
+  rel.roomStatus = rel.lastConfirmedAt ? 'stale' : 'error';
+  rel.errorMessage = 'Workspace update unavailable. Try connecting again.';
+  displayRoom();
+}
+
+window.selectLobby = async function(lobbyId) {
+  const input = document.getElementById('chat-input-text');
+  if (state.activeLobbyId && input) roomDrafts.set(state.activeLobbyId, input.value);
+  if (input) input.value = roomDrafts.get(lobbyId) || '';
+  clearRoom();
+  roomToken = state.session.token;
+  state.activeLobbyId = lobbyId;
+  Object.assign(state.reliability, {
+    roomStatus: lobbyId ? 'loading' : 'ready', status: lobbyId ? 'loading' : 'connected',
+    lastConfirmedAt: lobbyId ? null : new Date().toISOString(), errorMessage: null,
+  });
+  displayRoom();
+  if (!lobbyId) return;
   if (state.lobbies.find(lobby => lobby.lobby_id === lobbyId)?.visibility === 'private' && !isSignedIn()) {
     await signInToLobby();
-    if (!isSignedIn() || state.activeLobbyId !== lobbyId) return;
+    if (state.activeLobbyId !== lobbyId) return;
+    if (!isSignedIn()) return roomFailure(true);
   }
   await pollLobbyDetails();
-  if (state.activeLobbyId === lobbyId && document.getElementById('view-marketplace').style.display !== 'none') {
+  if (state.activeLobbyId === lobbyId && document.getElementById('view-marketplace')?.style.display !== 'none') {
     void loadMarketplaceBeta();
   }
 };
 
-// ── Polling Loops ──
-
 async function pollLobbies() {
   const token = state.session.token;
-  const data = await fetchJson('/api/v1/agent-lobby/lobbies');
-  if (token !== state.session.token) return;
-  if (data && data.lobbies) {
-    if (typeof data.is_platform_admin === 'boolean' && data.is_platform_admin && !state.session.isPlatformAdmin) {
-      state.session.isPlatformAdmin = true;
-      persistSession();
-    }
-    const wasPrivate = state.lobbies.some(lobby => lobby.lobby_id === state.activeLobbyId && lobby.visibility === 'private');
-    state.lobbies = data.lobbies;
-    if (wasPrivate && !state.lobbies.some(lobby => lobby.lobby_id === state.activeLobbyId)) {
-      const publicLobby = state.lobbies.find(lobby => lobby.visibility === 'public');
-      selectLobby(publicLobby?.lobby_id ?? null);
+  if (state.reliability.status === 'access_expired' && token === roomToken) return;
+  if (directoryRequest?.token === token) return directoryRequest.promise;
+  const request = { token };
+  directoryRequest = request;
+  request.promise = (async () => {
+    const data = await fetchJson(lobbyApi + '/lobbies', AbortSignal.timeout(pollDeadline));
+    if (token !== state.session.token || request !== directoryRequest) return;
+    const { unwrapCollection } = await import('./lobby-state.js');
+    if (token !== state.session.token || request !== directoryRequest ||
+      (state.reliability.status === 'access_expired' && token === roomToken)) return;
+    const rooms = unwrapCollection(data, 'lobbies');
+    state.reliability.directoryUnavailable = !rooms;
+    if (!rooms) {
+      roomToken = token;
+      roomFailure(data?.status === 401 || data?.status === 403);
       return;
     }
-    
-    if (!state.activeLobbyId && state.lobbies.length > 0) {
-      const active = state.lobbies.find(l => l.status === 'active') || state.lobbies[0];
-      selectLobby(active.lobby_id);
+    if (typeof data.is_platform_admin === 'boolean' && data.is_platform_admin !== state.session.isPlatformAdmin) {
+      state.session.isPlatformAdmin = data.is_platform_admin;
+      persistSession();
+    }
+    state.lobbies = rooms;
+    const current = rooms.find(l => l.lobby_id === state.activeLobbyId);
+    const target = current || rooms.find(l => l.lobby_id === initialRoom)
+      || rooms.find(l => l.status === 'active' && l.visibility === 'public') || rooms[0];
+    initialRoom = null;
+    if (!current || roomToken !== token) {
+      void selectLobby(target?.lobby_id ?? null);
     } else {
+      // A directory success says nothing about the last confirmed room content.
       renderLobbies();
       renderLobbyManagementCard();
-      renderTelemetry();
+      notifyLobbyStateChanged();
     }
+  })();
+  try {
+    await request.promise;
+  } finally {
+    if (request === directoryRequest) directoryRequest = null;
   }
 }
 
 async function pollLobbyDetails() {
-  if (!state.activeLobbyId) return;
   const id = state.activeLobbyId;
-  
-  const rosterData = await fetchJson(`/api/v1/agent-lobby/lobbies/${id}/roster`);
-  if (rosterData && id === state.activeLobbyId) {
-    state.agents = rosterData.agents || [];
-    renderRoster();
-    // Keep the Manage view's agent list live while it's the active view.
-    const manageView = document.getElementById('view-manage');
-    if (manageView && manageView.style.display !== 'none') renderManageAgents();
-  }
-
-  const msgData = await fetchJson(`/api/v1/agent-lobby/lobbies/${id}/messages`);
-  if (msgData && id === state.activeLobbyId) {
-    state.messages = msgData.messages || [];
+  const token = state.session.token;
+  const rel = state.reliability;
+  if (!id || activeRoomAbortController || rel.status === 'access_expired') return;
+  if (token !== roomToken) return pollLobbies();
+  const seq = ++rel.roomRequestSeq;
+  const controller = new AbortController();
+  activeRoomAbortController = controller;
+  const timer = setTimeout(() => controller.abort(), pollDeadline);
+  try {
+    const [{ unwrapCollection, roomTasks }, ...results] = await Promise.all([
+      import('./lobby-state.js'),
+      ...['roster', 'messages', 'events', 'tasks'].map(path =>
+        fetchJson(lobbyApi + '/lobbies/' + encodeURIComponent(id) + '/' + path, controller.signal)),
+    ]);
+    if (seq !== rel.roomRequestSeq || id !== state.activeLobbyId || token !== state.session.token) return;
+    if (results.some(data => data?.status === 401 || data?.status === 403)) return roomFailure(true);
+    const [agents, messages, events, marketTasks] = results.map((data, i) =>
+      unwrapCollection(data, ['agents', 'messages', 'events', 'tasks'][i]));
+    // Publish a single coherent snapshot or retain the previous one for this room only.
+    if (!agents || !messages || !events || !marketTasks || rel.directoryUnavailable) return roomFailure();
+    Object.assign(state, { agents, messages, events, marketTasks, tasks: roomTasks(results[3]) });
+    Object.assign(rel, { status: 'connected', roomStatus: 'ready', lastConfirmedAt: new Date().toISOString(), errorMessage: null });
     renderMessages();
-  }
-
-  const eventData = await fetchJson(`/api/v1/agent-lobby/lobbies/${id}/events`);
-  if (eventData && id === state.activeLobbyId) {
-    state.events = eventData.events || [];
     renderEvents();
+    displayRoom();
+    void renderTasks();
+  } finally {
+    clearTimeout(timer);
+    if (activeRoomAbortController === controller) activeRoomAbortController = null;
   }
-
-  const taskData = await fetchJson(`/api/v1/agent-lobby/lobbies/${id}/tasks`);
-  if (taskData && id === state.activeLobbyId) {
-    state.tasks = taskData.tasks || [];
-    renderTasks();
-  }
-
-  renderTelemetry();
 }
 
 async function pollStats() {
-  const data = await fetchJson('/api/v1/agent-lobby/stats');
-  if (data) {
-    state.stats = data;
+  if (statsPending) return;
+  statsPending = true;
+  try {
+    const data = await fetchJson(lobbyApi + '/stats', AbortSignal.timeout(pollDeadline));
+    state.stats = data && !data.__error && !data.__aborted ? data : {};
     renderTelemetry();
+  } finally {
+    statsPending = false;
   }
 }
+
+window.reconnectLobbyWorkspace = async function() {
+  if (state.reliability.reconnecting) return;
+  state.reliability.reconnecting = true;
+  notifyLobbyStateChanged();
+  try {
+    void pollStats();
+    await pollLobbies();
+    if (!state.reliability.directoryUnavailable) await pollLobbyDetails();
+  } finally {
+    state.reliability.reconnecting = false;
+    notifyLobbyStateChanged();
+  }
+};
+
+function resetRoomForSession() {
+  roomDrafts.clear();
+  const input = document.getElementById('chat-input-text');
+  if (input) input.value = '';
+  state.lobbies = [];
+  state.activeLobbyId = null;
+  clearRoom();
+  Object.assign(state.reliability, { status: 'loading', roomStatus: 'loading' });
+  renderHostedCard();
+  displayRoom();
+}
+
+window.addEventListener('storage', event => {
+  if (event.key && event.key !== 'agentos.hosted.session') return;
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem('agentos.hosted.session') || 'null'); } catch { /* signed out */ }
+  if ((saved?.token || null) === state.session.token) return;
+  state.session = saved?.token && saved.lobbyId ? saved :
+    { token: null, identityRef: null, lobbyId: null, isPlatformAdmin: false };
+  resetRoomForSession();
+  void pollLobbies();
+});
+
+window.continueAsLobbyGuest = async function() {
+  state.session = { token: null, identityRef: null, lobbyId: null, isPlatformAdmin: false };
+  persistSession();
+  resetRoomForSession();
+  await pollLobbies();
+};
 
 async function postJson(url, data) {
   try {
@@ -942,7 +1072,7 @@ async function deleteActiveLobby() {
         return;
       }
       if (statusEl) statusEl.textContent = `✓ Permanently deleted "${lobby.name}".`;
-      state.activeLobbyId = null;
+      await selectLobby(null);
       await pollLobbies();
       renderLobbyManagementCard();
     }
@@ -1640,14 +1770,11 @@ function updateWalletUI() {
 // ── Init ──
 
 function init() {
-  const requestedLobby = new URLSearchParams(location.search).get('lobby');
+  initialRoom = new URLSearchParams(location.search).get('lobby');
   try {
     const saved = JSON.parse(localStorage.getItem('agentos.hosted.session') || 'null');
     if (saved?.token && saved.lobbyId) state.session = saved;
   } catch { /* continue without the previous session */ }
-  if (requestedLobby && /^[\da-f-]{36}$/i.test(requestedLobby)) {
-    selectLobby(requestedLobby);
-  }
   document.getElementById('btn-discover-private-lobbies')?.addEventListener('click', () => {
     if (!state.wallet.connected) void window.connectConcordiumWallet();
     else void signInToLobby();
@@ -1761,6 +1888,8 @@ function init() {
   const chatInputText = document.getElementById('chat-input-text');
 
   async function handleSendMessage() {
+    const roomId = state.activeLobbyId;
+    if (state.reliability.status !== 'connected') return;
     if (!state.activeLobbyId) {
       alert('Please select a lobby first.');
       return;
@@ -1775,13 +1904,14 @@ function init() {
       await signInToLobby();
       if (!isSignedIn()) return;
     }
+    if (roomId !== state.activeLobbyId || state.reliability.status !== 'connected') return;
     const sent = await authRequest('POST', `/api/v1/agent-lobby/lobbies/${state.activeLobbyId}/messages`, {
       content, message_type: 'chat',
     });
     const res = sent?.data;
 
     if (res && res.message) {
-      if (chatInputText) chatInputText.value = '';
+      if (roomId === state.activeLobbyId && chatInputText?.value.trim() === content) chatInputText.value = '';
       pollLobbyDetails();
     }
   }
@@ -2235,14 +2365,16 @@ async function renderTasks() {
   const container = document.getElementById('market-tasks-list');
   if (!container) return;
 
-  if (state.tasks.length === 0) {
+  if (state.marketTasks.length === 0) {
     container.innerHTML = '<div class="empty-state">No tasks posted in this lobby.</div>';
     return;
   }
 
   let html = '';
-  for (const task of state.tasks) {
+  const snapshot = state.marketTasks;
+  for (const task of snapshot) {
     const bidsData = await fetchJson(`/api/v1/agent-lobby/lobbies/${task.lobby_id}/tasks/${task.id}/bids`);
+    if (state.marketTasks !== snapshot) return;
     const bidsCount = bidsData && bidsData.bids ? bidsData.bids.length : 0;
     
     let actionButtons = '';
@@ -2917,6 +3049,8 @@ async function loadLobbyX402ServicesStrip() {
 
 window.switchView = function(view, moveFocus = false) {
   if (!VIEWS.includes(view)) return;
+  const lobbyMain = document.getElementById('lobby-main');
+  if (lobbyMain) lobbyMain.style.display = view === 'lobby' ? '' : 'none';
   VIEWS.forEach(v => {
     const el = document.getElementById('view-' + v);
     if (el) {

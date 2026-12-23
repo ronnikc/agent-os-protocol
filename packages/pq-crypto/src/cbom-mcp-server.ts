@@ -94,7 +94,7 @@ export class CbomMcpServer {
         result: {
           protocolVersion: '2025-03-26',
           capabilities: { tools: {} },
-          serverInfo: { name: 'agent-os-cbom-mcp', version: '5.9.0' },
+          serverInfo: { name: 'agent-os-cbom-mcp', version: '6.3.0' },
         },
       };
     }

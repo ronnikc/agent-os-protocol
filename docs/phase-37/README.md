@@ -5,7 +5,7 @@
 
 **Start here** · [Implementation order and acceptance gates](execution.md) · [Windows laptop test W01–W15](windows-learning-acceptance.md) · [Architecture](architecture-spec.md)
 
-**Released through v5.9.0.** Sprints `37.7.0`–`37.7.6` and review fixes (`#733`–`#740`) ship as **v5.9.0** (private second-machine access, tested-revision Seller Studio listings, unified Spend Control parity, pre-charge `PaidServiceBindingLedger`, sub-hiring & evidence-based disputes, observation journal & escrow recovery guards, and workspace-derived hybrid PQ model provenance with withdrawal). Physical `W14`, independent seller/buyer observations, and live external settlement evidence remain separate release gates; `W01–W13` remain deferred by the owner until after public `v6.0.0` (`#727`). The major release follows next (`v6.0.0`). New sprint documents describe requirements. They do not certify device, cloud, network or payment support.
+**Released through v6.0.0.** Sprints `37.8.0`–`37.8.5` and review fixes (`#742`–`#748`) ship as **v6.0.0** (tag `v6.0.0` at `92621e5c`, PR `#749`), bringing together local agent training, reusable services, verifiable agent IDs, Browse-Only `$0` Spend Control, recoverable upgrades, redacted journey correlation, accessibility/UX inventory, blind routing gate, read-only release rehearsal, and Concordium Mobile WalletConnect v2. `W01–W13` remain deferred by the owner until post-`v6.0.0` Windows laptop installation (`#727`); `W14`/`W15` installed checks, live escrow, mobile `10 CCD` check, human AT/INP, physical GPU matrix, `RUSTSEC-2026-0620` optional verifier exception (7 allowed Rust warnings), and independent Draft `#647` remain separate gates. New sprint documents describe requirements. They do not certify device, cloud, network or payment support.
 
 | Release | Sprint range | Deliverable | Exit |
 |---|---|---|---|
@@ -47,7 +47,7 @@
 | [37.5.0](sprint-37.5.0.md) | `v5.7.0` | Released (`#701`–`#711`; `142 × 142 × 31` catalog) | `verify-phase37-labor-market-*`, `verify-phase37-e2e` |
 | [37.6](execution.md#v580) | `v5.8.0` | Released (`#713`–`#725`, `#727`; `W01–W13` deferred post-`v6.0.0`, physical GPU matrix open; `142 × 142 × 31` catalog) | `verify-phase37-forge-*`, `verify-phase37-job-trials-*`, `verify-phase37-job-services-*`, `verify-mobile-companion`, `verify-phase37-controller-*` |
 | [37.7](execution.md#v590) | `v5.9.0` | Released (`#733`–`#740`; physical `W14` & live external settlement gates remain separate; `142 × 142 × 31` catalog) | `verify-phase37-job-services-*`, `verify-phase37-labor-market-*`, `verify-governed-x402-pipeline`, `verify-escrow-*`, `verify-phase37-e2e` |
-| [37.8](execution.md) | `v6.0.0` | Planned | [Evidence record](execution.md#evidence-record) |
+| [37.8](execution.md) | `v6.0.0` | Released (`#742`–`#749`, tag `v6.0.0` at `92621e5c`; `W01–W13` deferred post-`v6.0.0`, `W14`/`W15`/live escrow/mobile/Draft `#647` remain separate gates) | [Review and outstanding evidence](v6-release-evidence-ledger.md) |
 
 ## Remaining acceptance evidence
 
@@ -140,6 +140,9 @@ Every specialist and bundled skill is designed to let a local developer harness 
 - [All 25 follow-on sprint specifications](execution.md) with dependency order, contract checks, acceptance and rollback
 - [Windows learning acceptance](windows-learning-acceptance.md) for daily work and services
 - [Create a private service with your own agent](owner-created-services.md)
+- [v5.0 to v6.0 upgrade and compatibility inventory](v6-upgrade-and-compatibility.md)
+- [Accessibility and UX control inventory](accessibility-and-ux-inventory.md)
+- [v6.0.0 release evidence ledger and acceptance gate](v6-release-evidence-ledger.md)
 
 ---
 

@@ -2,24 +2,24 @@
 
 :root {
   color-scheme: dark;
-  --wb-bg: #070d1a;
-  --wb-surface: #0d1629;
-  --wb-surface-2: #121e36;
-  --wb-surface-hover: #182644;
-  --wb-border: rgba(148, 163, 184, 0.2);
-  --wb-border-strong: rgba(148, 163, 184, 0.34);
-  --wb-text: #eef2ff;
-  --wb-text-muted: #9fb0cc;
-  --wb-accent: #22d3ee;
-  --wb-accent-ink: #041b22;
+  --wb-bg: #080f1d;
+  --wb-surface: #101e31;
+  --wb-surface-2: #15253d;
+  --wb-surface-hover: #1b2f4d;
+  --wb-border: rgba(164, 185, 210, 0.22);
+  --wb-border-strong: rgba(164, 185, 210, 0.38);
+  --wb-text: #f3f7ff;
+  --wb-text-muted: #a4b9d2;
+  --wb-accent: #4ce4cd;
+  --wb-accent-ink: #04131c;
   --wb-success: #34d399;
-  --wb-warn: #fbbf24;
+  --wb-warn: #ffd18a;
   --wb-danger: #fb7185;
   --wb-danger-bg: rgba(251, 113, 133, 0.12);
-  --wb-warn-bg: rgba(251, 191, 36, 0.12);
+  --wb-warn-bg: rgba(255, 209, 138, 0.12);
   --wb-success-bg: rgba(52, 211, 153, 0.12);
-  --wb-overlay: rgba(2, 6, 23, 0.66);
-  --wb-focus: #38bdf8;
+  --wb-overlay: rgba(2, 6, 23, 0.72);
+  --wb-focus: #83d4ff;
 }
 
 :root[data-theme="light"] {
@@ -46,6 +46,29 @@
   --wb-focus: #0284c7;
 }
 
+:root[data-contrast="high"] {
+  --wb-border: rgba(131, 212, 255, 0.55);
+  --wb-border-strong: rgba(131, 212, 255, 0.85);
+}
+
+:root[data-theme="light"][data-contrast="high"] {
+  --wb-border: rgba(15, 23, 42, 0.45);
+  --wb-border-strong: rgba(15, 23, 42, 0.78);
+}
+
+:root[data-type="large"] {
+  font-size: 112.5%;
+}
+
+:root[data-motion="reduced"] *,
+:root[data-motion="reduced"] *::before,
+:root[data-motion="reduced"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+
 * {
   box-sizing: border-box;
 }
@@ -55,6 +78,7 @@ body,
 #root {
   margin: 0;
   height: 100%;
+  overflow-x: hidden;
   background: var(--wb-bg);
   color: var(--wb-text);
   font-family: "Inter", system-ui, -apple-system, sans-serif;
@@ -68,7 +92,7 @@ pre,
 }
 
 :focus-visible {
-  outline: 2px solid var(--wb-focus);
+  outline: 3px solid var(--wb-focus);
   outline-offset: 2px;
 }
 
@@ -93,24 +117,29 @@ pre,
   gap: 0.375rem;
   border-radius: 0.5rem;
   border: 1px solid var(--wb-border);
-  background: var(--wb-surface-2);
+  background-color: var(--wb-surface-2);
   color: var(--wb-text);
   font-size: 0.78rem;
   font-weight: 500;
   line-height: 1;
   padding: 0.45rem 0.7rem;
   cursor: pointer;
-  transition: background 120ms ease, border-color 120ms ease, opacity 120ms ease;
 }
 
 .wb-btn:hover:not(:disabled) {
-  background: var(--wb-surface-hover);
+  background-color: var(--wb-surface-hover);
   border-color: var(--wb-border-strong);
 }
 
 .wb-btn:disabled {
   opacity: 0.55;
   cursor: not-allowed;
+}
+
+.wb-nav-item {
+  justify-content: flex-start;
+  text-align: left;
+  padding-inline: 0.75rem;
 }
 
 /* Read-only status text (e.g. the selected thread's permission mode): no border, fill or pointer,
@@ -151,14 +180,14 @@ pre,
 }
 
 .wb-btn-accent {
-  background: var(--wb-accent);
+  background-color: var(--wb-accent);
   color: var(--wb-accent-ink);
   border-color: transparent;
 }
 
 .wb-btn-accent:hover:not(:disabled) {
   filter: brightness(1.06);
-  background: var(--wb-accent);
+  background-color: var(--wb-accent);
 }
 
 /* Destructive / emergency controls (WCAG AA: danger text >= 5.1:1 in both themes). */
@@ -168,7 +197,7 @@ pre,
 }
 
 .wb-btn-danger:hover:not(:disabled) {
-  background: var(--wb-danger-bg);
+  background-color: var(--wb-danger-bg);
   border-color: var(--wb-danger);
 }
 

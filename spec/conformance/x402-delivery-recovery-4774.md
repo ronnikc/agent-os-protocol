@@ -1,4 +1,37 @@
-# Reproducing delivery recovery v4
+# Reproducing delivery recovery v5
+
+## Identifier and authorization checks
+
+The [v5 supplement](./x402-delivery-recovery-4774-v5.json) builds on the unchanged v4 corpus. Its 11 cases run in a separate TypeScript model. The existing Go and Rust tests continue to check the portable v4 data, including the two authorization digests v5 consumes. Run from the repository root with Node 22.18+ or 24.
+
+```sh
+node --experimental-strip-types agent-os/scripts/verify-x402-recovery-v5.ts
+```
+
+Each row starts with an empty merchant journal. Use one authenticated buyer and merchant scope. The original and alternate authorization in the v4 credential pair have the same payer and terms. Only the signed nonce changes. An identifier is a scoped lookup key. Verify the scheme-specific payment identity separately from the request terms and private retrieval rights. Changing how the same authorization is encoded need not change its identity.
+
+| Step | Observable behavior and client action |
+| --- | --- |
+| `drop`, then `original` | Discard the committed answer, replay the identical payment and ID, compare the answer and receipt. |
+| `newAuthorization` | Same terms, different authorization. Stop on Fizzl's `409 payment_identifier_conflict`. Preserve the original binding. |
+| `changedTerms` | Entitled caller changes the request digest. Stop on the proposed `409 recovery_binding_mismatch`. |
+| `otherId` | Fizzl demo compatibility case. A repeat authorization under another ID gets `402`. No authority to sign again follows from this response. |
+| `missingId` or `shortId` | Reject before settlement when the extension requires an ID. |
+| `concurrent` | Pause the initial call at the settlement boundary. Only `409 operation_in_flight` with a delay permits the timed same-payment retry. Reject a conflicting authorization while busy, then release the first call. |
+| `unknown` | Interrupted dispatch without a confirmed settlement. Keep the reservation and pause on `503 payment_unresolved`. |
+| `interrupt` or `expire` | Stop after settlement before execution, or advance the clock to the end of retention. Keep the paid binding. The Agent OS profile pauses with `202 reconciliationRequired` and no retry timer. |
+| `restart` | Rebuild an instance from serialized state, preserving separate call counters. |
+| `compareSponsorWithAbsent` | Compare status, all response headers and exact body over loopback for the sponsor and a missing purchase. Confirm that the buyer still receives the result. No timing equivalence claim. |
+
+The model counts settlement attempts, successful settlements and provider executions at the operation boundary. Lost transport, unknown settlement and confirmed settlement with unavailable output are separate cases. The in-flight response follows the proposed #3848 profile. A merchant may instead wait for the initial call. See [Fizzl's implementation report](https://github.com/x402-foundation/x402/issues/4774#issuecomment-7966972998) and [the discussion of fingerprint scope](https://github.com/x402-foundation/x402/pull/4763).
+
+## Independent Fizzl Testnet plan
+
+The [one-purchase plan](./x402-fizzl-testnet-plan.json) is separate from the seven v4 rows. Pin the plan and the client commit before the run. Use the facilitator-submitted, sponsored exact flow. Count the initial challenge, interrupted paid response, recovery and confirmation read separately. Only the initial purchase may sign. After loss, wait at least two seconds and reuse the identical request and payment header. Compare the two recovered results byte for byte and verify the receipt against finalized Testnet state. The dropped original is unavailable for direct comparison.
+
+Report discrepancies even on a failed run. Leave unobservable provider-side calls and persistence guarantees unverified. Exclude credentials, payment headers, identifiers, chain references, raw answers and private journals. No CI job invokes the paid route. This demo cannot establish the Mainnet proxy's retention or refund behavior.
+
+## Preserved v4 baseline
 
 This test pack covers the proposed [delivery recovery profile](https://github.com/x402-foundation/x402/issues/4774)
 and its boundary with [settlement recovery v0.11](https://github.com/a32116150-ctrl/x402/blob/c0f70afcafbe954291078f2173b871ab0c2888a7/specs/extensions/extension-recovery.md#L253-L295).

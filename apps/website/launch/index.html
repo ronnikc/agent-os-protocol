@@ -14,6 +14,7 @@
   <meta property="og:image" content="https://agent-os-protocol.com/images/og-card.jpg">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="stylesheet" href="/styles.css?v=4.7.0-v4">
+  <link rel="stylesheet" href="/shared/phase38-design-system.css?review=38">
   <style>
     [hidden] { display: none !important; }
     .launch-main { max-width: 1080px; margin: 0 auto; padding: 106px 24px 80px; box-sizing: border-box; }
@@ -36,6 +37,8 @@
     /* Welcome back banner */
     .saved-profile-banner { margin-bottom: 18px; padding: 14px 18px; border-radius: 14px; background: linear-gradient(135deg, rgba(0, 229, 212, 0.11), rgba(49, 140, 255, 0.11)); border: 1px solid rgba(0, 229, 212, 0.42); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; font-size: 13px; }
 
+    .launch-unlimited { display: inline-flex; align-items: center; gap: 8px; width: fit-content; min-height: 44px; color: #cbd5e1; cursor: pointer; }
+    .launch-field .launch-unlimited input { width: 18px; height: 18px; }
     .launch-grid { display: flex; flex-direction: column; align-items: stretch; gap: 22px; width: 100%; }
     .launch-card { width: 100%; max-width: none; margin: 0; box-sizing: border-box; background: rgba(11, 19, 38, 0.8); border: 1px solid var(--color-border); border-radius: 16px; padding: 24px; scroll-margin-top: 140px; }
     .launch-card-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
@@ -43,7 +46,7 @@
     .launch-pill { font-size: 11px; font-weight: 600; padding: 4px 10px; border-radius: 999px; background: rgba(49, 140, 255, 0.12); border: 1px solid rgba(49, 140, 255, 0.35); color: #93c5fd; }
     .launch-pill.ok { background: rgba(34, 197, 94, 0.12); border-color: rgba(34, 197, 94, 0.4); color: #4ade80; }
     .launch-pill.frozen { background: rgba(239, 68, 68, 0.16); border-color: rgba(239, 68, 68, 0.5); color: #fca5a5; }
-    .launch-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-bottom: 12px; }
+    .launch-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 12px; margin-bottom: 12px; }
     .launch-field { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--color-text-muted); min-width: 0; }
     .launch-field input, .launch-field select, .launch-field textarea { width: 100%; box-sizing: border-box; background: #050b18; border: 1px solid var(--color-border); border-radius: 8px; padding: 9px 11px; color: var(--color-text); font-size: 13px; font-family: inherit; }
     .launch-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
@@ -56,7 +59,7 @@
     .wallet-list { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
     .wallet-chip { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 10px; background: rgba(5, 11, 24, 0.75); border: 1px solid var(--color-border); font-size: 12px; }
     .wallet-chip code { font-size: 11px; color: var(--color-cyan); word-break: break-all; }
-    .tool-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin: 12px 0; }
+    .tool-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 10px; margin: 12px 0; }
     .tool-card { padding: 12px; border-radius: 10px; background: rgba(5, 11, 24, 0.72); border: 1px solid var(--color-border); font-size: 12px; display: flex; flex-direction: column; gap: 6px; }
     .tool-card label { display: flex; align-items: center; gap: 8px; font-weight: 600; color: var(--color-text); cursor: pointer; }
     .budget-summary-box { margin: 10px 0 12px 0; padding: 11px 14px; border-radius: 10px; background: rgba(0, 229, 212, 0.07); border: 1px solid rgba(0, 229, 212, 0.28); font-size: 13px; color: #e2e8f0; }
@@ -74,8 +77,15 @@
     .x402-metric { padding: 4px 9px; border-radius: 999px; background: rgba(0, 229, 212, 0.08); border: 1px solid rgba(0, 229, 212, 0.25); color: #a5f3fc; font-weight: 600; font-size: 11.5px; }
     .x402-filter-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
     .x402-filter-row input[type="search"], .x402-filter-row select { background: #050b18; border: 1px solid var(--color-border); color: var(--color-text); border-radius: 8px; padding: 7px 10px; font-size: 12.5px; }
-    .x402-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 10px; }
+    .x402-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(270px, 100%), 1fr)); gap: 10px; }
     .x402-service-card { padding: 12px; border-radius: 10px; background: rgba(11, 19, 38, 0.9); border: 1px solid var(--color-border); display: flex; flex-direction: column; justify-content: space-between; gap: 8px; font-size: 12px; }
+    .x402-service-card { min-width: 0; overflow-wrap: anywhere; }
+    .x402-service-card .x402-actions { flex-wrap: nowrap; align-items: stretch; gap: 6px; }
+    .x402-actions .launch-btn.sm { flex: 1 1 auto; min-width: 0; min-height: 44px; padding: 6px; line-height: 1.3; white-space: normal; }
+    .x402-actions .x402-icon.sm { display: inline-flex; flex: 0 0 44px; justify-content: center; align-items: center; color: #c9dfef; }
+    .x402-actions .x402-icon:hover { border-color: #4ce4cd; color: #4ce4cd; }
+    .x402-actions .x402-icon[aria-pressed="true"] { background: #0b333b; border-color: #4ce4cd; color: #4ce4cd; }
+    .x402-actions button:focus-visible { outline: 3px solid #83d4ff; outline-offset: 2px; }
     .x402-service-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
     .x402-price-pill { font-size: 11.5px; font-weight: 700; padding: 3px 8px; border-radius: 999px; background: rgba(34, 197, 94, 0.14); border: 1px solid rgba(34, 197, 94, 0.38); color: #86efac; white-space: nowrap; }
     .x402-tags { display: flex; flex-wrap: wrap; gap: 5px; }
@@ -121,7 +131,7 @@
     .mint-panel { margin: 14px 0; padding: 14px 16px; border-radius: 12px; background: rgba(4, 11, 26, 0.85); border: 1px solid rgba(0, 229, 212, 0.32); display: flex; flex-direction: column; gap: 10px; }
     .mint-panel.minted { border-color: rgba(34, 197, 94, 0.55); background: rgba(8, 28, 22, 0.45); }
     .mint-panel-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
-    .mint-meta-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; font-size: 12px; }
+    .mint-meta-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 8px; font-size: 12px; }
     .mint-meta-item { padding: 8px 10px; border-radius: 8px; background: rgba(5, 11, 24, 0.78); border: 1px solid var(--color-border); min-width: 0; }
     .mint-meta-item span { display: block; font-size: 11px; color: var(--color-text-muted); margin-bottom: 3px; }
     .mint-meta-item code { font-size: 11.5px; color: var(--color-cyan); word-break: break-all; }
@@ -174,9 +184,11 @@
     </a>
     <nav id="primary-nav" class="nav-links" aria-label="Main Navigation">
       <a href="/">Home</a>
+      <a href="/catalog/">Catalog</a>
       <a href="/launch/" class="nav-link-active" aria-current="page">Launch Agent</a>
       <a href="/services/">Services</a>
       <a href="/marketplace/">Marketplace</a>
+      <a href="/wallet/">Wallet Guide</a>
       <a href="/try/">Try Live</a>
       <a href="/news/">News</a>
       <a href="https://lobby.agent-os-protocol.com/" class="btn-lobby" target="_blank" rel="noopener noreferrer">Swarm Lobby</a>
@@ -190,22 +202,56 @@
   </header>
 
   <main id="main-content" class="launch-main">
-    <section class="launch-hero">
+    <section class="launch-hero"><h1>Launch your agent</h1></section>
+    <!-- Phase 38 Sprint 38.0.4: Task-First 4-Tile Hub, Resume Banner & Guided 3-Step Pairing -->
+    <section class="p38-panel" id="p38-launch-hub" aria-labelledby="p38-launch-hub-heading" style="margin-bottom:18px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+        <div>
+          <span class="p38-eyebrow">Start with a goal · Browse only ($0)</span>
+          <h2 class="p38-h2" id="p38-launch-hub-heading" style="margin-bottom:4px;">What would you like to do first?</h2>
+        </div>
+        <a class="p38-btn-secondary" href="https://agent-os-protocol.com/#desktop-download" id="p38-launch-desktop-entry">Try Desktop Wallet</a>
+      </div>
+      <div id="p38-launch-resume-banner" class="p38-inside" hidden role="status" aria-live="polite" style="margin:12px 0;">
+        <strong>Resume where you left off:</strong> <span id="p38-launch-resume-text">Continue your guided pairing setup.</span>
+      </div>
+      <div class="p38-inside" style="margin-top:12px;">
+        <strong>Start a blank custom job (private draft · Browse only · $0):</strong> Describe your own workflow in plain words below — naming an agent, selecting a model, running a private trial, sharing with a teammate, and publishing publicly remain separate explicit decisions.
+      </div>
+      <div class="p38-tile-grid" style="margin-top:12px;">
+        <a class="p38-tile" href="/services/" data-p38-tile="try-service"><span class="p38-tile-title">Try a service</span><span class="p38-tile-desc">Inspect a free sample output without a wallet.</span></a>
+        <a class="p38-tile" href="#launch-step-1" data-p38-tile="create-agent"><span class="p38-tile-title">Create an agent</span><span class="p38-tile-desc">Name your agent and pair wallets in 3 guided steps.</span></a>
+        <a class="p38-tile" href="https://wallet.agent-os-protocol.com/" data-p38-tile="manage-wallet"><span class="p38-tile-title">Connect or manage wallet</span><span class="p38-tile-desc">Open the isolated Agent Wallet origin directly.</span></a>
+        <a class="p38-tile" href="/marketplace/" data-p38-tile="explore-marketplace"><span class="p38-tile-title">Explore Marketplace</span><span class="p38-tile-desc">Discover specialists, skill packs, or sell a service.</span></a>
+      </div>
+      <details class="p38-details" style="margin-top:12px;">
+        <summary>Guided 3-step pairing overview (Owner → Dedicated Payer → Confirm)</summary>
+        <p class="p38-muted" style="margin-top:8px;">
+          1. Connect your Main Owner Wallet (mobile WalletConnect v2 or browser extension). 2. Choose or pair your Dedicated Agent Wallet on <code>wallet.agent-os-protocol.com</code>. 3. Confirm your Browse-Only ($0) or custom spend limit.
+        </p>
+      </details>
+      <span id="buyer-orders"></span><div id="p38-orders-mount" style="margin-top:14px;" aria-label="Your Orders"></div>
+    </section>
+    <details class="p38-details">
+      <summary>How Launch works</summary>
       <span class="launch-eyebrow">Personal AI Shopping &amp; Research Agent · Zero Terminal · Zero Key Custody</span>
-      <h1>Launch Your Verified Shopping Agent in 60 Seconds</h1>
+      <strong>Launch Your Verified Shopping Agent in 60 Seconds</strong>
       <p>
         No coding, no terminal, and no developer API key required. Connect your Concordium ID &amp; crypto wallets,
         set clear spending limits, browse <strong>1,800+ live x402 services</strong>, and shop directly right here in your browser
         — or connect your agent in 1 click to <strong>Claude Desktop</strong> or <strong>ChatGPT Apps</strong>.
       </p>
       <div class="launch-badges">
+        <span class="launch-badge" id="p38-browse-only-badge">Browse only · $0 automatic spend</span>
         <span class="launch-badge">Shop Live in Browser</span>
         <span class="launch-badge">1-Click Claude &amp; ChatGPT Apps</span>
         <span class="launch-badge">1,800+ Live x402 Services</span>
         <span class="launch-badge">Concordium ID + Multi-Chain Wallets</span>
         <span class="launch-badge">Hard Spend Caps &amp; Instant Freeze</span>
       </div>
-    </section>
+    </details>
+
+
 
     <!-- Sticky 4-Step Progress Bar -->
     <nav class="launch-stepper" aria-label="Setup Progress">
@@ -686,18 +732,16 @@
           </label>
         </div>
         <div class="launch-row">
-          <label class="launch-field">Max Lifetime Total
-            <div style="display:flex;gap:8px;align-items:center;">
-              <input id="cap-total" type="number" min="0" step="any" value="" placeholder="Cap or Unlimited" />
-              <label style="display:inline-flex;align-items:center;gap:4px;white-space:nowrap;font-size:11.5px;color:#cbd5e1;"><input type="checkbox" id="cap-total-unlimited" /> Unlimited</label>
-            </div>
-          </label>
-          <label class="launch-field">Max Orders Count
-            <div style="display:flex;gap:8px;align-items:center;">
-              <input id="cap-max-orders" type="number" min="0" step="1" value="" placeholder="Count or Unlimited" />
-              <label style="display:inline-flex;align-items:center;gap:4px;white-space:nowrap;font-size:11.5px;color:#cbd5e1;"><input type="checkbox" id="cap-orders-unlimited" /> Unlimited</label>
-            </div>
-          </label>
+          <div class="launch-field">
+            <label for="cap-total">Max Lifetime Total</label>
+            <input id="cap-total" type="number" min="0" step="any" value="" placeholder="Enter cap" />
+            <label class="launch-unlimited"><input type="checkbox" id="cap-total-unlimited" /> Unlimited</label>
+          </div>
+          <div class="launch-field">
+            <label for="cap-max-orders">Max Orders Count</label>
+            <input id="cap-max-orders" type="number" min="0" step="1" value="" placeholder="Enter count" />
+            <label class="launch-unlimited"><input type="checkbox" id="cap-orders-unlimited" /> Unlimited</label>
+          </div>
           <label class="launch-field">Max Network Fee (CCD)
             <input id="cap-max-fee" type="number" min="0" step="any" value="0" placeholder="0 = fee-free only" />
           </label>
@@ -1209,6 +1253,7 @@
     </div>
   </main>
 
-  <script type="module" src="/launch/app.js?v=5.0.0-ux2"></script>
+  <script type="module" src="/launch/app.js?v=6.0.0-wc3&review=38"></script>
+  <script type="module" src="/shared/phase38-storefront-mount.js?review=38"></script>
 </body>
 </html>

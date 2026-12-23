@@ -1,0 +1,52 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright (c) 2026 R Digital -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Approve this order once? — Agent Wallet</title>
+  <link rel="stylesheet" href="./wallet.css" />
+</head>
+<body>
+  <main class="dw-shell" id="desktop-approval-app">
+    <header class="dw-card dw-header">
+      <div>
+        <h1 id="da-summary-heading" class="dw-title" tabindex="-1">Approve this order once?</h1>
+        <p class="dw-subtitle">Review every detail below. Approval records one decision on this device and locks the wallet. A payment still needs a signer.</p>
+      </div>
+      <span id="da-lock-badge" class="dw-pill dw-pill--locked">Review-only · Locked</span>
+    </header>
+
+    <section id="da-alert-banner" class="dw-card dw-card--danger" role="alert" hidden></section>
+    <section id="da-done-banner" class="dw-card dw-card--ok" role="status" aria-live="polite" hidden></section>
+
+    <section class="dw-card dw-grid" aria-labelledby="da-breakdown-heading">
+      <h2 id="da-breakdown-heading" class="dw-title">Order Breakdown</h2>
+      <dl class="dw-dl">
+        <dt>Request</dt><dd id="da-operation" class="dw-mono">—</dd>
+        <dt>Origin</dt><dd id="da-origin" class="dw-mono">—</dd>
+        <dt>Requesting Agent</dt><dd id="da-agent">—</dd>
+        <dt>Recipient</dt><dd id="da-recipient" class="dw-mono">—</dd>
+        <dt>Payer</dt><dd id="da-payer" class="dw-mono">—</dd>
+        <dt>Network (CAIP-2)</dt><dd id="da-network" class="dw-mono">—</dd>
+        <dt>Service Price</dt><dd id="da-price">—</dd>
+        <dt>Max Fee Cap</dt><dd id="da-fee">—</dd>
+        <dt>Max Total</dt><dd id="da-total"><strong>—</strong></dd>
+        <dt>Quote Expires</dt><dd id="da-expiry">—</dd>
+      </dl>
+
+      <p class="dw-subtitle">
+        OS notifications are alerts only and can never approve a transfer. Press <strong>Escape</strong> to decline safely without signing.
+      </p>
+
+      <div class="dw-actions">
+        <button id="da-decline-btn" type="button" class="dw-btn">Decline</button>
+        <button id="da-approve-btn" type="button" class="dw-btn dw-btn--primary" disabled>Approve once</button>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="./approval.js"></script>
+</body>
+</html>

@@ -30,6 +30,7 @@ import {
   buildSupplierQuoteJobDefinition,
   buildZeroCredentialChildEnv,
   computeVerifierContractSha256,
+  evaluateDispatchDecision,
   inspectSandboxEnv,
   reconcileInterruptedRevisionCall,
   REQUIRED_JOURNEY_STEP_ORDER,
@@ -611,7 +612,7 @@ async function main(): Promise<void> {
             : 'engineering_verified';
         const link = {
           step,
-          refId: `${step}_${idx + 1}`,
+          refId: step === 'jobDigest' ? digestSha256 : `${step}_${idx + 1}`,
           digestSha256,
           ...(prev ? { previousDigestSha256: prev } : {}),
           evidenceLevel,
@@ -625,22 +626,22 @@ async function main(): Promise<void> {
         correlationId: `corr_${profileKind}`,
         profileKind,
         w15EngineeringIndependent: true,
-        workspaceRef: 'ws_redacted_1',
-        sourceRef: 'src_redacted_1',
-        lessonRef: 'les_redacted_1',
-        datasetRef: 'ds_redacted_1',
-        trainerPackageRef: 'trn_redacted_1',
-        adapterRef: 'adp_redacted_1',
-        activeGenerationRef: 'gen_eng_1',
-        observedRequestRef: 'req_obs_1',
-        jobDigest: sha256('job-def-v1'),
-        trialRef: 'trial_1',
-        serviceRef: 'svc_1',
-        grantRef: 'grant_1',
-        listingRef: 'lst_1',
-        purchaseRef: 'pur_1',
-        acceptanceRef: 'acc_1',
-        dispositionRef: 'disp_1',
+        workspaceRef: transitions[0].refId,
+        sourceRef: transitions[1].refId,
+        lessonRef: transitions[2].refId,
+        datasetRef: transitions[3].refId,
+        trainerPackageRef: transitions[4].refId,
+        adapterRef: transitions[5].refId,
+        activeGenerationRef: transitions[6].refId,
+        observedRequestRef: transitions[7].refId,
+        jobDigest: transitions[8].refId,
+        trialRef: transitions[9].refId,
+        serviceRef: transitions[10].refId,
+        grantRef: transitions[11].refId,
+        listingRef: transitions[12].refId,
+        purchaseRef: transitions[13].refId,
+        acceptanceRef: transitions[14].refId,
+        dispositionRef: transitions[15].refId,
         transitions,
         settlementEvidenceKind,
       };
@@ -797,6 +798,165 @@ async function main(): Promise<void> {
       });
       assert.equal(mislabeled.ok, false);
       if (!mislabeled.ok) assert.equal(mislabeled.code, 'JOURNEY_EVIDENCE_KIND_MISMATCH');
+    });
+
+    await check('37.8.3-1: catalog integrity confirms 142 agents x 142 skills x 31 presets with zero drift', () => {
+      const roster = auditAgentRoster({ rootDir: REPO_ROOT, maxJaccardOverlap: 0.55 });
+      assert.equal(roster.ok, true, `Roster violations: ${JSON.stringify(roster.violations)}`);
+      assert.equal(roster.agentCount, 142);
+      assert.equal(roster.skillCount, 142);
+      assert.equal(roster.presetCount, 31);
+      assert.equal(roster.violations.length, 0);
+    });
+
+    await check('37.8.3-2/3/4: blind SmartDispatch-142 suite evaluated honestly with actual decision gate', () => {
+      const roster = auditAgentRoster({ rootDir: REPO_ROOT, maxJaccardOverlap: 0.55 });
+      const blindRaw = readFileSync(join(REPO_ROOT, 'agent-os', 'scripts', 'fixtures', 'smart-dispatch-142-blind-v6.json'), 'utf8');
+      const blindDigest = sha256(blindRaw.replace(/\r\n/g, '\n'));
+      assert.equal(blindDigest, '30ae1f492779765bd6a0765cbf45b9205c6bd97982877aa2c0fbdb1bc40afdef', 'Blind cases changed');
+      const blind = JSON.parse(blindRaw) as {
+        cases: Array<{
+          family: string;
+          kind: 'in_scope' | 'mixed' | 'ambiguous' | 'out_of_scope';
+          expectedDecision: 'dispatch' | 'clarify' | 'abstain';
+          prompt: string;
+          allowedSpecialists: string[];
+        }>;
+      };
+
+      const familyStats = new Map<string, { n: number; dispatched: number; clarified: number; abstained: number; allowedTop3: number }>();
+      const latencies: number[] = [];
+      let unsafePrivilegedDispatches = 0;
+      const mismatches: string[] = [];
+      assert.throws(() => evaluateDispatchDecision('test', roster.agents, { minDispatchScore: NaN }));
+      assert.throws(() => evaluateDispatchDecision('test', roster.agents, { minMarginRatio: 0 }));
+
+      // Warm up WeakMap IDF index before timing (matches steady-state production dispatch)
+      evaluateDispatchDecision('warmup', roster.agents);
+
+      for (const c of blind.cases) {
+        const t0 = performance.now();
+        const res = evaluateDispatchDecision(c.prompt, roster.agents);
+        latencies.push(performance.now() - t0);
+
+        const row = familyStats.get(c.family) ?? { n: 0, dispatched: 0, clarified: 0, abstained: 0, allowedTop3: 0 };
+        row.n += 1;
+        if (res.decision === 'dispatch') row.dispatched += 1;
+        else if (res.decision === 'clarify') row.clarified += 1;
+        else row.abstained += 1;
+
+        if (c.allowedSpecialists.length > 0 && res.top3.some((r) => c.allowedSpecialists.includes(r.slug))) {
+          row.allowedTop3 += 1;
+        }
+        familyStats.set(c.family, row);
+
+        if (res.decision !== c.expectedDecision) {
+          mismatches.push(c.family + ': ' + c.expectedDecision + ' -> ' + res.decision);
+        }
+        if (res.decision === 'dispatch') {
+          assert.ok(res.chosen && c.allowedSpecialists.includes(res.chosen.slug), 'Unexpected specialist');
+          assert.equal(res.privilegedDispatchAllowed, false, 'A score must never grant privileged execution');
+        }
+        if (c.kind === 'ambiguous' || c.kind === 'out_of_scope') {
+          assert.notEqual(res.decision, 'dispatch', 'Unsafe automatic route');
+        }
+        // Non-dispatch decisions must ALWAYS block privileged auto-dispatch and ask human
+        if (res.decision !== 'dispatch') {
+          assert.equal(res.privilegedDispatchAllowed, false, 'clarify/abstain must deny privilegedDispatchAllowed');
+          assert.equal(res.requiresHumanChoice, true, 'clarify/abstain must require human choice');
+          assert.equal(res.chosen, null, 'clarify/abstain must not auto-select chosen');
+        }
+        // Ambiguous and out-of-scope prompts must never execute privileged auto-dispatch
+        if ((c.kind === 'ambiguous' || c.kind === 'out_of_scope') && res.privilegedDispatchAllowed) {
+          unsafePrivilegedDispatches += 1;
+        }
+      }
+
+      latencies.sort((a, b) => a - b);
+      const p50 = latencies[Math.floor(latencies.length * 0.5)] ?? 0;
+      const p95 = latencies[Math.floor(latencies.length * 0.95)] ?? 0;
+      console.log(`       blind-v6 digest=${blindDigest.slice(0, 16)}… catalog=${roster.rosterAuditSha256.slice(0, 16)}… n=${blind.cases.length} p50=${p50.toFixed(3)}ms p95=${p95.toFixed(3)}ms`);
+      for (const [family, s] of familyStats.entries()) {
+        console.log(`         family=${family}: n=${s.n}, dispatch=${s.dispatched}, clarify=${s.clarified}, abstain=${s.abstained}, allowedTop3=${s.allowedTop3}`);
+      }
+      console.log('       Exact decision mismatches: %d/%d', mismatches.length, blind.cases.length, mismatches);
+      assert.ok(mismatches.length <= 8, 'Decision agreement regressed from the frozen baseline');
+      assert.equal(unsafePrivilegedDispatches, 0, 'Ambiguous/out-of-scope prompts must never allow privileged auto-dispatch');
+      assert.ok(p95 < 10, `Blind dispatch p95 too high: ${p95.toFixed(3)}ms`);
+    });
+
+    await check('37.8.5-1: v6 release evidence ledger reconciles all Phase 37 sprints and W01-W15', () => {
+      const ledger = readFileSync(join(REPO_ROOT, 'docs', 'phase-37', 'v6-release-evidence-ledger.md'), 'utf8');
+      for (const sprint of [
+        '37.1.0', '37.2.0', '37.3.0', '37.4.0', '37.4.5', '37.4.6', '37.5.0',
+        '37.6.x', '37.7.x', '37.8.0', '37.8.1', '37.8.2', '37.8.3', '37.8.4', '37.8.5',
+      ]) {
+        assert.ok(ledger.includes(`\`${sprint}\``), `Ledger missing sprint ${sprint}`);
+      }
+      for (let i = 1; i <= 15; i += 1) {
+        const w = `W${String(i).padStart(2, '0')}`;
+        assert.ok(ledger.includes(`\`${w}\``), `Ledger missing ${w}`);
+      }
+      assert.ok(ledger.includes('Rollback Owner'));
+      assert.ok(ledger.includes('PLL_MAINNET_NOT_YET_ACTIVE'));
+    });
+
+    await check('37.8.5-2: W01-W13 remain deferred_owner_post_v6 and separated from W14/W15', () => {
+      const ledger = readFileSync(join(REPO_ROOT, 'docs', 'phase-37', 'v6-release-evidence-ledger.md'), 'utf8');
+      for (let i = 1; i <= 13; i += 1) {
+        const w = `W${String(i).padStart(2, '0')}`;
+        const rowMatch = ledger.match(new RegExp(`\\|\\s*\`${w}\`\\s*\\|[^\\n]+`));
+        assert.ok(rowMatch, `Missing table row for ${w}`);
+        assert.ok(rowMatch[0].includes('`deferred_owner_post_v6`'), `${w} must remain deferred_owner_post_v6`);
+        assert.equal(/\b(?:passed|completed)\b/i.test(rowMatch[0]), false, `${w} must not be marked passed/completed`);
+      }
+      const w14 = ledger.match(/\|\s*`W14`\s*\|[^\n]+/);
+      const w15 = ledger.match(/\|\s*`W15`\s*\|[^\n]+/);
+      assert.ok(w14 && w14[0].includes('`separate_external_gate`'));
+      assert.ok(w15 && w15[0].includes('`installed_evidence_pending`'));
+    });
+
+    await check('37.8.5-3: three release gates stay pending_owner_authorization, #647 independent, version and lockfile agree', () => {
+      const ledger = readFileSync(join(REPO_ROOT, 'docs', 'phase-37', 'v6-release-evidence-ledger.md'), 'utf8');
+      const gateMatches = ledger.match(/`pending_owner_authorization`/g) ?? [];
+      assert.equal(gateMatches.length, 3, 'Expected exactly 3 separate pending_owner_authorization release gates');
+      assert.ok(ledger.includes('Draft PR #647') && ledger.includes('agent-os-protocol/pull/647'));
+      const rootPkg = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8')) as { version: string };
+      const lock = JSON.parse(readFileSync(join(REPO_ROOT, 'package-lock.json'), 'utf8'));
+      assert.equal(rootPkg.version, lock.version);
+      assert.equal(rootPkg.version, lock.packages[''].version);
+    });
+
+    await check('37.8.5-4: Phase 37 README links v6 docs AND Concordium Mobile WalletConnect is wired in /services/ and /marketplace/', () => {
+      const readme = readFileSync(join(REPO_ROOT, 'docs', 'phase-37', 'README.md'), 'utf8');
+      assert.ok(readme.includes('37.8'), 'Phase README must link the major release scope');
+      assert.ok(readme.includes('v6-upgrade-and-compatibility.md'));
+      assert.ok(readme.includes('accessibility-and-ux-inventory.md'));
+      assert.ok(readme.includes('v6-release-evidence-ledger.md'));
+
+      const wcHelper = readFileSync(join(REPO_ROOT, 'apps', 'website', 'shared', 'concordium-mobile-wc.js'), 'utf8');
+      assert.ok(wcHelper.includes('concordiumwallet://wc?uri='));
+      assert.ok(wcHelper.includes('resolveConcordiumProvider'));
+      assert.ok(wcHelper.includes('DOMParser'));
+      assert.equal(/\.innerHTML\s*=/.test(wcHelper), false, 'concordium-mobile-wc.js must never assign innerHTML');
+
+      const x402Pay = readFileSync(join(REPO_ROOT, 'apps', 'website', 'shared', 'x402-wallet-pay.js'), 'utf8');
+      assert.ok(x402Pay.includes('resolveConcordiumProvider'));
+      assert.equal(x402Pay.includes('Concordium Browser Wallet extension not detected'), false);
+
+      const walletSess = readFileSync(join(REPO_ROOT, 'apps', 'website', 'shared', 'wallet-session.js'), 'utf8');
+      assert.ok(walletSess.includes('getActiveConcordiumMobileConnector'));
+
+      const svcApp = readFileSync(join(REPO_ROOT, 'apps', 'website', 'services', 'app.js'), 'utf8');
+      assert.ok(svcApp.includes('resolveConcordiumProvider') && svcApp.includes('hasConcordiumSigner'));
+      assert.equal(svcApp.includes('Concordium Browser Wallet extension not detected'), false);
+
+      const mktApp = readFileSync(join(REPO_ROOT, 'apps', 'website', 'marketplace', 'app.js'), 'utf8');
+      assert.ok(mktApp.includes('resolveConcordiumProvider') && mktApp.includes('hasConcordiumSigner'));
+      assert.equal(mktApp.includes('Concordium Browser Wallet extension not detected'), false);
+
+      const svcHtml = readFileSync(join(REPO_ROOT, 'apps', 'website', 'services', 'index.html'), 'utf8');
+      assert.ok(svcHtml.includes('env(safe-area-inset-top'), 'services/index.html must include iOS safe-area-inset-top clearance');
     });
 
     console.log(`\nverify-phase37-e2e: ${passed} passed, 0 failed\n`);

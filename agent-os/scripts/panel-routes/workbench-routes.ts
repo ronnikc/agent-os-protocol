@@ -22,7 +22,7 @@
  */
 
 import { execFile } from 'node:child_process';
-import { existsSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import {
@@ -1064,6 +1064,190 @@ export async function handleWorkbenchRoutes(
       return true;
     }
     sendJson(res, { ok: true, operation: toPublicOperation(op) }, 200, req);
+    return true;
+  }
+
+const DESKTOP_WORKSPACES = new Set([
+  'home', 'agents', 'teams', 'work',
+  'learning', 'services', 'marketplace',
+  'wallet', 'approvals',
+  'advanced', 'settings',
+]);
+const DESKTOP_THEMES = new Set(['system', 'dark', 'light']);
+const DESKTOP_MODEL_MODES = new Set(['sample', 'local', 'provider']);
+
+interface StoredDesktopPreferences {
+  theme: 'system' | 'dark' | 'light';
+  preferredStartWorkspace: string;
+  reducedMotion: boolean;
+  largeType: boolean;
+  highContrast: boolean;
+  firstLaunchCompleted: boolean;
+  activeModelMode: 'sample' | 'local' | 'provider';
+}
+
+const DEFAULT_PREFS: StoredDesktopPreferences = {
+  theme: 'dark',
+  preferredStartWorkspace: 'home',
+  reducedMotion: false,
+  largeType: false,
+  highContrast: false,
+  firstLaunchCompleted: false,
+  activeModelMode: 'sample',
+};
+
+function readDesktopPreferences(stateDir?: string): StoredDesktopPreferences {
+  if (!stateDir) return { ...DEFAULT_PREFS };
+  const file = join(stateDir, 'desktop-preferences.json');
+  if (!existsSync(file)) return { ...DEFAULT_PREFS };
+  try {
+    const raw = JSON.parse(readFileSync(file, 'utf8')) as Partial<StoredDesktopPreferences>;
+    return {
+      theme: raw.theme && DESKTOP_THEMES.has(raw.theme) ? raw.theme : DEFAULT_PREFS.theme,
+      preferredStartWorkspace: raw.preferredStartWorkspace && DESKTOP_WORKSPACES.has(raw.preferredStartWorkspace)
+        ? raw.preferredStartWorkspace
+        : DEFAULT_PREFS.preferredStartWorkspace,
+      reducedMotion: Boolean(raw.reducedMotion),
+      largeType: Boolean(raw.largeType),
+      highContrast: Boolean(raw.highContrast),
+      firstLaunchCompleted: Boolean(raw.firstLaunchCompleted),
+      activeModelMode: raw.activeModelMode && DESKTOP_MODEL_MODES.has(raw.activeModelMode)
+        ? raw.activeModelMode
+        : DEFAULT_PREFS.activeModelMode,
+    };
+  } catch {
+    return { ...DEFAULT_PREFS };
+  }
+}
+
+  // Phase 40 Sprint 40.0.2 — Desktop Shell Preferences (GET/PUT /api/workbench/preferences)
+  if (path === '/api/workbench/preferences' && method === 'GET') {
+    sendJson(res, { ok: true, preferences: readDesktopPreferences(deps.mcpGatewayStateDir) }, 200, req);
+    return true;
+  }
+
+  if (path === '/api/workbench/preferences' && method === 'PUT') {
+    try {
+      const body = await readStrictBody(ctx, [
+        'theme',
+        'preferredStartWorkspace',
+        'reducedMotion',
+        'largeType',
+        'highContrast',
+        'firstLaunchCompleted',
+        'activeModelMode',
+      ]);
+      const current = readDesktopPreferences(deps.mcpGatewayStateDir);
+      const next: StoredDesktopPreferences = { ...current };
+      if (body.theme !== undefined) {
+        if (typeof body.theme !== 'string' || !DESKTOP_THEMES.has(body.theme)) invalid('theme must be system, dark, or light.');
+        next.theme = body.theme as StoredDesktopPreferences['theme'];
+      }
+      if (body.preferredStartWorkspace !== undefined) {
+        if (typeof body.preferredStartWorkspace !== 'string' || !DESKTOP_WORKSPACES.has(body.preferredStartWorkspace)) {
+          invalid('preferredStartWorkspace must be one of the 11 desktop workspaces.');
+        }
+        next.preferredStartWorkspace = body.preferredStartWorkspace;
+      }
+      if (body.reducedMotion !== undefined) {
+        if (typeof body.reducedMotion !== 'boolean') invalid('reducedMotion must be a boolean.');
+        next.reducedMotion = body.reducedMotion;
+      }
+      if (body.largeType !== undefined) {
+        if (typeof body.largeType !== 'boolean') invalid('largeType must be a boolean.');
+        next.largeType = body.largeType;
+      }
+      if (body.highContrast !== undefined) {
+        if (typeof body.highContrast !== 'boolean') invalid('highContrast must be a boolean.');
+        next.highContrast = body.highContrast;
+      }
+      if (body.firstLaunchCompleted !== undefined) {
+        if (typeof body.firstLaunchCompleted !== 'boolean') invalid('firstLaunchCompleted must be a boolean.');
+        next.firstLaunchCompleted = body.firstLaunchCompleted;
+      }
+      if (body.activeModelMode !== undefined) {
+        if (typeof body.activeModelMode !== 'string' || !DESKTOP_MODEL_MODES.has(body.activeModelMode)) {
+          invalid('activeModelMode must be sample, local, or provider.');
+        }
+        next.activeModelMode = body.activeModelMode as StoredDesktopPreferences['activeModelMode'];
+      }
+      if (deps.mcpGatewayStateDir) {
+        mkdirSync(deps.mcpGatewayStateDir, { recursive: true });
+        writeFileSync(join(deps.mcpGatewayStateDir, 'desktop-preferences.json'), JSON.stringify(next, null, 2), 'utf8');
+      }
+      sendJson(res, { ok: true, preferences: next }, 200, req);
+    } catch (err) {
+      sendRouteError(ctx, err);
+    }
+    return true;
+  }
+
+  // Thread Detail Conversation Turns (GET/POST /api/workbench/threads/:id/turns)
+  const threadTurnsMatch = matchRoute('/api/workbench/threads/:id/turns', path);
+  if (threadTurnsMatch && (method === 'GET' || method === 'POST')) {
+    const threadId = threadTurnsMatch.id;
+    const isShared = threadId === 'active' || threadId === 'active-workspace';
+    const thread = isShared ? null : deps.manager.getThread(threadId);
+    if (!isShared && !thread) {
+      sendJson(res, { ok: false, error: `Unknown thread ${threadId}.`, code: 'WORKBENCH_THREAD_NOT_FOUND' }, 404, req);
+      return true;
+    }
+    const turnsFile = deps.mcpGatewayStateDir ? join(deps.mcpGatewayStateDir, 'thread-turns.json') : null;
+    type ThreadTurn = {
+      id: string;
+      threadId: string;
+      role: 'user' | 'assistant' | 'system';
+      content: string;
+      provider?: string;
+      model?: string;
+      createdAt: string;
+    };
+    const readTurnsMap = (): Record<string, ThreadTurn[]> => {
+      if (!turnsFile || !existsSync(turnsFile)) return {};
+      try {
+        const parsed = JSON.parse(readFileSync(turnsFile, 'utf8'));
+        return parsed && typeof parsed === 'object' ? parsed as Record<string, ThreadTurn[]> : {};
+      } catch {
+        return {};
+      }
+    };
+    if (method === 'GET') {
+      const map = readTurnsMap();
+      sendJson(res, { ok: true, threadId, turns: map[threadId] ?? [] }, 200, req);
+      return true;
+    }
+    try {
+      const body = await readStrictBody(ctx, ['prompt', 'content']);
+      const text = String(body.prompt ?? body.content ?? '').trim();
+      if (!text) invalid('prompt is required.');
+      if (text.length > 16_000) invalid('prompt exceeds 16,000 characters.');
+      const map = readTurnsMap();
+      const existing = Array.isArray(map[threadId]) ? map[threadId] : [];
+      const now = new Date().toISOString();
+      const userTurn: ThreadTurn = {
+        id: `turn-u-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        threadId,
+        role: 'user',
+        content: text,
+        createdAt: now,
+      };
+      const acknowledgement: ThreadTurn = {
+        id: 'turn-system-' + userTurn.id,
+        threadId,
+        role: 'system',
+        content: 'Note saved to this thread. No model ran. Use Custom Jobs to run an agent or Terminal to execute commands.',
+        createdAt: new Date().toISOString(),
+      };
+      const nextList = [...existing, userTurn, acknowledgement].slice(-100);
+      map[threadId] = nextList;
+      if (turnsFile && deps.mcpGatewayStateDir) {
+        mkdirSync(deps.mcpGatewayStateDir, { recursive: true });
+        writeFileSync(turnsFile, JSON.stringify(map, null, 2), { encoding: 'utf8', mode: 0o600 });
+      }
+      sendJson(res, { ok: true, threadId, turns: nextList, latest: acknowledgement }, 201, req);
+    } catch (err) {
+      sendRouteError(ctx, err);
+    }
     return true;
   }
 

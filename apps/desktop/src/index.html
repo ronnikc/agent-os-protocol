@@ -7,12 +7,70 @@
   <link rel="stylesheet" href="./bootstrap.css">
 </head>
 <body>
-  <main class="boot" role="status" aria-live="polite">
-    <div class="dot" aria-hidden="true"></div>
-    <h1>Agent OS Protocol</h1>
-    <p id="status">Starting local runtime &amp; sandbox engine…</p>
-    <p id="err"></p>
+  <main class="boot" aria-labelledby="boot-title">
+    <div class="boot-brand">
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="28" height="28" aria-hidden="true">
+        <defs>
+          <linearGradient id="boot-cyan-blue" x1="0%" y1="100%" x2="100%" y2="0%"><stop offset="0%" stop-color="#00E5D4"/><stop offset="100%" stop-color="#318CFF"/></linearGradient>
+          <linearGradient id="boot-blue-violet" x1="0%" y1="100%" x2="100%" y2="0%"><stop offset="0%" stop-color="#318CFF"/><stop offset="100%" stop-color="#9B5CFF"/></linearGradient>
+          <linearGradient id="boot-violet-purple" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#9B5CFF"/><stop offset="100%" stop-color="#C85BFF"/></linearGradient>
+          <linearGradient id="boot-cyan" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#00E5D4"/><stop offset="100%" stop-color="#00C0B0"/></linearGradient>
+        </defs>
+        <path d="M 6.5,19.5 L 2.5,12.5 L 6.8,12.5 L 9.3,16.8 Z" fill="url(#boot-cyan)"/>
+        <path d="M 2.5,11.5 L 6.5,4.5 L 9.3,7.2 L 6.8,11.5 Z" fill="url(#boot-cyan-blue)"/>
+        <path d="M 7.5,3.5 L 16.5,3.5 L 14.2,7.0 L 9.8,7.0 Z" fill="url(#boot-blue-violet)"/>
+        <path d="M 17.5,4.5 L 21.5,11.5 L 17.2,11.5 L 14.7,7.2 Z" fill="url(#boot-violet-purple)"/>
+        <path d="M 21.5,12.5 L 17.5,19.5 L 14.7,16.8 L 17.2,12.5 Z" fill="url(#boot-blue-violet)"/>
+        <path d="M 16.5,20.5 L 7.5,20.5 L 9.8,17.0 L 14.2,17.0 Z" fill="url(#boot-cyan-blue)"/>
+        <path d="M 14.2,7.0 L 17.2,11.5 L 14.2,17.0 L 11.2,11.5 Z" fill="rgba(155,92,255,0.15)" stroke="#9B5CFF" stroke-width="0.5"/>
+      </svg>
+      <div class="dot" id="boot-dot" aria-hidden="true"></div>
+      <div class="boot-badges">
+        <span class="pill" id="boot-stage-pill">Starting</span>
+        <span class="pill pill-muted">Browse only · $0</span>
+      </div>
+    </div>
+
+    <h1 id="boot-title">Agent OS Protocol</h1>
+    <p id="status" role="status" aria-live="polite">Starting local runtime &amp; sandbox engine…</p>
+
+    <dl class="boot-facts" id="boot-facts" aria-label="Startup safety status">
+      <div><dt>Profile</dt><dd id="fact-profile">Untouched</dd></div>
+      <div><dt>New work</dt><dd id="fact-work">Paused until ready</dd></div>
+      <div><dt>Wallet</dt><dd id="fact-wallet">Locked by default</dd></div>
+    </dl>
+
+    <div id="err" class="alert-box" role="alert" hidden></div>
+
+    <section id="repair-panel" class="repair-panel" aria-labelledby="repair-heading" hidden>
+      <div class="repair-header">
+        <h2 id="repair-heading">Local runtime did not respond within 10 seconds</h2>
+        <span class="ref-code" id="repair-ref">DESK-03</span>
+      </div>
+      <p id="repair-detail">
+        Your original profile is untouched, new work is blocked, and your wallet stays locked in repair mode.
+        Retry once cleanly without starting duplicate runtimes, check a saved snapshot, or export secret-free diagnostics.
+      </p>
+
+      <div class="repair-actions">
+        <button type="button" id="btn-prepare-profile" class="btn btn-primary" hidden>Create verified copy</button>
+        <button type="button" id="btn-retry-startup" class="btn btn-primary">Retry startup</button>
+        <button type="button" id="btn-recheck-copy" class="btn btn-secondary">Recheck copy</button>
+        <button type="button" id="btn-restore-snapshot" class="btn btn-secondary">Restore snapshot</button>
+        <button type="button" id="btn-export-diagnostics" class="btn btn-secondary">Export sanitized diagnostics</button>
+      </div>
+
+      <pre id="diagnostics-preview" class="diagnostics-preview" hidden></pre>
+    </section>
   </main>
+  <dialog id="repair-confirm" aria-labelledby="confirm-title">
+    <h2 id="confirm-title">Confirm repair</h2>
+    <p id="confirm-detail"></p>
+    <form method="dialog" class="repair-actions">
+      <button class="btn btn-secondary" value="cancel" autofocus>Cancel</button>
+      <button class="btn btn-primary" id="confirm-action" value="accept">Continue</button>
+    </form>
+  </dialog>
   <script src="./bootstrap.js" defer></script>
 </body>
 </html>

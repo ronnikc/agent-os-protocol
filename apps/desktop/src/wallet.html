@@ -1,0 +1,86 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright (c) 2026 R Digital -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Agent Wallet — Agent OS Desktop</title>
+  <link rel="stylesheet" href="./wallet.css" />
+</head>
+<body>
+  <main class="dw-shell" id="desktop-wallet-app">
+    <header class="dw-card dw-header">
+      <div>
+        <h1 class="dw-title">Agent Wallet</h1>
+        <p class="dw-subtitle">Local signer on this device · Always starts locked · Zero automatic spending</p>
+      </div>
+      <div class="dw-actions">
+        <span id="dw-lock-pill" class="dw-pill dw-pill--locked">Locked</span>
+        <span id="dw-spend-pill" class="dw-pill">Automatic spend: $0 · Off</span>
+      </div>
+    </header>
+
+    <section id="dw-live-status" class="dw-card dw-card--amber" role="status" aria-live="polite" hidden></section>
+    <section id="dw-error-banner" class="dw-card dw-card--danger" role="alert" hidden></section>
+
+    <section class="dw-card dw-grid" aria-labelledby="dw-controls-heading">
+      <div class="dw-header">
+        <h2 id="dw-controls-heading" class="dw-title">Safety &amp; Background Controls</h2>
+        <span id="dw-pending-pill" class="dw-pill">Pending approval requests (0)</span>
+      </div>
+
+      <div class="dw-row">
+        <div>
+          <strong>Emergency pause</strong>
+          <p class="dw-subtitle">Immediately locks the wallet and blocks all new approval requests across restarts.</p>
+        </div>
+        <button id="dw-toggle-pause" type="button" class="dw-btn dw-btn--amber">Pause all requests</button>
+      </div>
+
+      <div class="dw-row">
+        <div>
+          <strong>Close to tray</strong>
+          <p class="dw-subtitle">Hide this window to your system tray or menu bar when closed. Use Quit wallet to stop completely.</p>
+        </div>
+        <button id="dw-toggle-close-to-tray" type="button" class="dw-btn" aria-pressed="false">Off</button>
+      </div>
+
+      <div class="dw-row">
+        <div>
+          <strong>Start locked at login</strong>
+          <p class="dw-subtitle">Opt-in (default off). Starts locked with $0 automatic spending.</p>
+        </div>
+        <button type="button" id="dw-autostart-badge" class="dw-btn" aria-pressed="false">Off (opt-in)</button>
+      </div>
+
+      <div class="dw-actions">
+        <button id="dw-relock-now" type="button" class="dw-btn">Lock now</button>
+        <button id="dw-review" type="button" class="dw-btn dw-btn--primary">Review pending approvals</button>
+        <button id="dw-quit" type="button" class="dw-btn">Quit wallet</button>
+      </div>
+
+      <details class="dw-details">
+        <summary>Where will I find it?</summary>
+        <p>
+          On Windows, look in the taskbar hidden-icons chevron (<code>^</code>). On macOS, look in the top menu bar.
+          On Linux (GNOME/KDE), check the top status bar — if tray icons are hidden on your desktop, press your app
+          launcher shortcut or reopen <strong>Agent OS Protocol</strong> to bring this full keyboard-accessible window back.
+        </p>
+      </details>
+    </section>
+
+    <section class="dw-card dw-grid" aria-labelledby="dw-history-heading">
+      <div class="dw-header">
+        <h2 id="dw-history-heading" class="dw-title">Recent Orders &amp; Approvals</h2>
+        <span id="dw-history-total" class="dw-pill">0 total</span>
+      </div>
+      <div id="dw-history-list" class="dw-grid">
+        <p class="dw-subtitle">No recent approvals yet.</p>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="./wallet.js"></script>
+</body>
+</html>

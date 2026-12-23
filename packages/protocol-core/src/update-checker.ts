@@ -107,10 +107,17 @@ export async function checkForVerifiedDesktopUpdate(opts: {
   currentVersion: string;
   feedUrl?: string;
   publicKeyPem?: string;
+  /** Defaults to true. False without a key permits version metadata only. */
   requireSignature?: boolean;
   platformKey?: string;
   fetchFn?: typeof fetch;
 }): Promise<DesktopUpdateCheckResult> {
+  if (!opts.publicKeyPem?.trim() && opts.requireSignature !== false) {
+    return {
+      ok: false, updateAvailable: false, currentVersion: opts.currentVersion, signatureVerified: false,
+      error: 'SECURITY_ERROR: Configure the trusted updater public key before checking for signed updates.',
+    };
+  }
   const feedUrl = String(opts.feedUrl || DEFAULT_UPDATE_FEED_URL).trim();
   const fetchImpl = opts.fetchFn ?? fetch;
 
@@ -160,7 +167,6 @@ export async function checkForVerifiedDesktopUpdate(opts: {
       };
     }
 
-    const requireSig = opts.requireSignature ?? Boolean(opts.publicKeyPem);
     let signatureVerified = false;
     if (opts.publicKeyPem) {
       signatureVerified = verifySignedUpdateManifest(manifest, opts.publicKeyPem);
@@ -174,20 +180,22 @@ export async function checkForVerifiedDesktopUpdate(opts: {
           error: 'SECURITY_ERROR: Update manifest Ed25519 signature verification failed (rejected fail-closed).',
         };
       }
-    } else if (requireSig) {
+    } else {
       return {
-        ok: false,
-        updateAvailable: false,
-        currentVersion: opts.currentVersion,
-        latestVersion,
-        signatureVerified: false,
-        error: 'SECURITY_ERROR: Ed25519 updater public key is required.',
+        ok: true, updateAvailable: false, currentVersion: opts.currentVersion,
+        latestVersion, signatureVerified: false,
       };
     }
 
     const isNewer = compareSemver(latestVersion, opts.currentVersion) > 0;
     const pKey = opts.platformKey || detectPlatformUpdateKey();
-    const asset = manifest.platforms?.[pKey];
+    const asset = isNewer ? manifest.platforms?.[pKey] : undefined;
+    if (asset && (!/^https:\/\//i.test(asset.url) || !/^[0-9a-f]{64}$/i.test(asset.sha256 ?? ''))) {
+      return {
+        ok: false, updateAvailable: false, currentVersion: opts.currentVersion,
+        latestVersion, signatureVerified, error: 'Update asset requires HTTPS and a SHA-256 checksum.',
+      };
+    }
 
     return {
       ok: true,

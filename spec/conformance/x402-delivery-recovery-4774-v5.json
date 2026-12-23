@@ -1,0 +1,23 @@
+{
+  "schema": "agent-os-x402-delivery-recovery-4774/v5",
+  "base": {
+    "revision": "a9a258f1c92a550963843c040ba34adf6fe7ff6b",
+    "file": "x402-delivery-recovery-4774-vectors.json",
+    "sha256": "d487591b3855b1f7be1516ab142a023ca0c52913402afc4556c26e34292ade2e",
+    "credentialPair": "signed-payment-credential-digest-mismatch-409"
+  },
+  "mode": "synthetic",
+  "cases": [
+    {"id":"lost-response","steps":["drop","original","original"],"expected":["lost","200","200"],"settlements":1,"executions":1},
+    {"id":"same-terms-new-authorization","steps":["original","newAuthorization","original"],"expected":["200","409 payment_identifier_conflict","200"],"settlements":1,"executions":1},
+    {"id":"different-id","steps":["original","otherId","original"],"expected":["200","402","200"],"settlements":1,"executions":1},
+    {"id":"changed-terms","steps":["original","changedTerms","original"],"expected":["200","409 recovery_binding_mismatch","200"],"settlements":1,"executions":1},
+    {"id":"required-id","steps":["missingId","shortId"],"expected":["400 payment_identifier_required","400 payment_identifier_required"],"settlements":0,"executions":0},
+    {"id":"race","steps":["concurrent","original"],"expected":["409 operation_in_flight","409 payment_identifier_conflict","200","200"],"settlements":1,"executions":1},
+    {"id":"restart-after-drop","steps":["drop","restart","original"],"expected":["lost","200"],"settlements":1,"executions":1},
+    {"id":"expired-window","steps":["original","expire","restart","original","newAuthorization"],"expected":["200","202 reconciliationRequired","409 payment_identifier_conflict"],"settlements":1,"executions":1},
+    {"id":"restart-after-settlement","steps":["interrupt","restart","original"],"expected":["lost","202 reconciliationRequired"],"settlements":1,"executions":0},
+    {"id":"unknown-settlement","steps":["unknown","restart","original","newAuthorization"],"expected":["lost","503 payment_unresolved","409 payment_identifier_conflict"],"settlements":0,"executions":0},
+    {"id":"sponsor-and-absent","steps":["original","compareSponsorWithAbsent","original"],"expected":["200","404 recovery_not_found","404 recovery_not_found","200"],"settlements":1,"executions":1}
+  ]
+}

@@ -121,6 +121,10 @@ publishing. A dispatch without a tag builds the selected branch.
 
 The desktop build is called with `secrets: inherit`. Apple signing and notarization (`APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_APP_PASSWORD`, `APPLE_TEAM_ID`), the Tauri updater key (`TAURI_UPDATER_PRIVATE_KEY`) and the `latest.json` key (`AGENT_OS_UPDATER_ED25519_PRIVATE_KEY_PEM`) stay optional: without them macOS builds are ad-hoc signed and `latest.json` is unsigned (as in `v5.0.1`–`v5.3.0`). Each missing key is a `::warning::` and is listed in the run summary under "Desktop release signing". Set the repository variable `AGENT_OS_REQUIRE_RELEASE_SIGNING=true` to make a missing key fail a real (non-dry-run) release.
 
+With the signing policy enabled, the plan checks for all eight signing and notarization inputs before registry jobs start. This checks availability only. Verify the produced signatures and notarization on the candidate. A green optional-signing run or successful build attestation alone cannot establish this.
+
+Configure the Panel with the independently distributed public key in `AGENT_OS_UPDATER_ED25519_PUBLIC_KEY_PEM`. Keep the corresponding private key exclusively in the release signer. The Panel uses the project release feed and refuses a verified update without the pinned key and a valid signature. The SDK's explicit `requireSignature: false` mode without a key returns version metadata only. It cannot offer an unsigned download.
+
 ## Backfilling images and release assets
 
 Run backfills from `main` after this pipeline has landed there. The dispatched workflow must be
@@ -196,6 +200,20 @@ The expected checksums are:
 Then confirm each release is complete:
 `GH_REPO=ronnikc/agent-os-protocol node scripts/release/release-plan.mjs verify-release --tag v5.1.0 --version 5.1.0`.
 Repeat for 5.2.0 and 5.3.0.
+
+## v6.0.0 Offline Release Rehearsal & Channel Rollback
+
+Before cutting or tagging `v6.0.0` (only after explicit owner authorization), run the read-only offline rehearsal and verify checksums:
+
+```bash
+node scripts/release/release-plan.mjs rehearsal --version 6.0.0
+npm run verify-v6-distribution-rehearsal
+```
+
+- **Read-only guarantee:** `rehearsal` outputs the deterministic 20-asset manifest, GHCR image tags, PyPI/crates.io/Go coordinates, and `publishingEndpointCalled: false`. It never tags, pushes, or calls a publish API.
+- **Checksums & signatures:** After authorized publication, download `SHA256SUMS.txt` from the GitHub Release, verify every installer/SDK tarball/crate with `sha256sum -c SHA256SUMS.txt` (or `Get-FileHash -Algorithm SHA256` on Windows), and verify `latest.json` updater signatures and GHCR image digests via `release-plan.mjs verify-images`.
+- **Channel rollback:** Registry versions on npm, PyPI, and crates.io are immutable — fix forward with a new patch version. For GitHub Releases, Desktop updater metadata, and hosted sites, hold announcements, restore the prior supported release tag (`v5.9.0`) as the recommended download/image digest, and document the affected version before issuing the corrective release.
+- **Go nested modules:** `sdks/go/agentosbridge`, `sdks/go/agentosbridge-concordium`, and `sdks/go/agentosbridge-pq` use unsuffixed `go.mod` paths; a root `v6.0.0` tag does not publish Go `v6` submodules. Consume them via a validated commit or pseudo-version pending an explicit reviewed Go `/v6` module-path and prefixed-tag decision.
 
 ## Deferred (infra-gated — not part of the tag yet)
 

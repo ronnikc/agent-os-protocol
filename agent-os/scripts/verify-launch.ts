@@ -219,7 +219,7 @@ async function main(): Promise<void> {
       assert.ok(website.includes(`data-os="${os}"`), `missing desktop download card for ${os}`);
     }
     assert.ok(website.includes('winget install RonniKC.AgentOSProtocol'), 'missing winget command');
-    assert.ok(website.includes('--no-quarantine'), 'missing Homebrew cask command');
+    assert.ok(website.includes('brew install --cask agent-os'), 'missing Homebrew cask command');
     assert.ok(website.includes('lobby.agent-os-protocol.com'), 'missing browser fallback link');
   });
 

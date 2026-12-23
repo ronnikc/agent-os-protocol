@@ -747,6 +747,18 @@ async function main() {
     });
 
     await check('the release passes its secrets to the desktop build and reports missing signing keys', () => {
+      const preflight = rel.jobs.plan.steps?.find(s => s.name === 'Check required desktop signing inputs before publication');
+      assert.ok(preflight?.run && preflight.env, 'Check signing requirements before any publishing job');
+      assert.match(String(preflight.if), /steps\.plan\.outputs\.publish == 'true' && vars\.AGENT_OS_REQUIRE_RELEASE_SIGNING == 'true'/);
+      for (const id of ['publish-sdks', 'publish-python', 'publish-rust', 'desktop']) {
+        assert.ok([rel.jobs[id].needs].flat().includes('plan'));
+      }
+      for (const k of ['APPLE_CERTIFICATE', 'APPLE_CERTIFICATE_PASSWORD', 'APPLE_SIGNING_IDENTITY', 'APPLE_ID',
+          'APPLE_APP_PASSWORD', 'APPLE_TEAM_ID', 'TAURI_UPDATER_PRIVATE_KEY', 'AGENT_OS_UPDATER_ED25519_PRIVATE_KEY_PEM']) {
+        assert.ok(Object.values(preflight.env).some(v => String(v).includes("secrets." + k + " != ''")));
+      }
+      for (const flag of Object.keys(preflight.env)) assert.ok(preflight.run.includes('$' + flag));
+      assert.match(preflight.run, /exit 1/);
       const job = rel.jobs.desktop as Dict;
       assert.equal(job.secrets, 'inherit', 'without secrets: inherit the called desktop workflow signs nothing');
       const steps = desktop.jobs['publish-manifests'].steps ?? [];

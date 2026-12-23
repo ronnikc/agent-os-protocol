@@ -6,7 +6,10 @@ import {
   generatePersonalAgentRunnerSource,
   sanitizeAgentSlug,
 } from './runner-template.js?v=5.0.0-rc1';
-import { executeLivePaidX402Service, sendConcordiumDepositWithMemo } from '/shared/x402-wallet-pay.js?v=5.0.0-d1';
+import { bindCheckoutDraft } from '/shared/phase38-storefront.js?review=38';
+import { createSharedOrderRecoveryClient, verifiedBytes } from '/shared/orders-client.js?review=38';
+import { bindConcordiumSession } from '/shared/concordium-mobile-wc.js?v=6.0.0-wc3';
+import { executeLivePaidX402Service, sendConcordiumDepositWithMemo } from '/shared/x402-wallet-pay.js?v=6.0.0-wc3&review=38';
 import {
   bindGlobalDevicePasskey,
   clearSellerSessionToken,
@@ -19,7 +22,7 @@ import {
   saveGlobalWalletSession,
   silentReconnectWallets,
   unlockGlobalDevicePasskey,
-} from '/shared/wallet-session.js?v=5.0.0-ux2';
+} from '/shared/wallet-session.js?v=6.0.0-wc3';
 
 const $ = (id) => document.getElementById(id);
 
@@ -928,30 +931,8 @@ async function startConcordiumWalletConnectPairing() {
       if (statusEl) statusEl.textContent = '✓ QR code & deep link ready! Scan with Concordium Mobile / CryptoX or tap "Open Concordium Mobile App".';
     }
     const session = await approval();
-    const rawAccount = session?.namespaces?.ccd?.accounts?.[0] || '';
-    const addr = normalizeConcordiumAddress(rawAccount.includes(':') ? rawAccount.split(':').pop() : rawAccount);
-    if (!addr) throw new Error('No Concordium Mainnet account returned by mobile wallet');
-
-    // Wrap session in official @concordium/wallet-connectors WalletConnectConnection for Step 1 & Step 2 (<10082,0>) signing
-    const connectors = await loadConcordiumConnectors();
-    const WalletConnectConnection = connectors.WalletConnectConnection;
-    if (WalletConnectConnection) {
-      const shimConnector = {
-        client: signClient,
-        chainId: 'ccd:mainnet',
-        onDisconnect: () => { launcherState.activeWcConnector = null; },
-      };
-      launcherState.activeWcConnector = new WalletConnectConnection(shimConnector, session);
-    } else {
-      launcherState.activeWcConnector = {
-        signMessage: (_acc, msg) => signClient.request({
-          topic: session.topic,
-          chainId: 'ccd:mainnet',
-          request: { method: 'sign_message', params: { message: typeof msg === 'string' ? msg : (msg?.data || '') } },
-        }),
-      };
-    }
-
+    const { account: addr, connector } = await bindConcordiumSession(signClient, session, 'ccd:mainnet');
+    launcherState.activeWcConnector = connector;
     bindConcordiumMobileAccount(addr, 'Concordium Mobile (WalletConnect)', true);
     if (uriContainer) uriContainer.hidden = true;
     if (statusEl) statusEl.textContent = `✓ Connected Concordium Mobile account ${addr.slice(0, 8)}…${addr.slice(-6)} via WalletConnect v2!`;
@@ -1340,6 +1321,32 @@ function appendChatMessage(role, text, cards = []) {
   stream.scrollTop = stream.scrollHeight;
 }
 
+// Draw locally so the service directory does not need an icon font or a remote script.
+function serviceActionIcon(kind) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  for (const [key, value] of Object.entries({
+    viewBox: '0 0 24 24', width: '21', height: '21', fill: 'none', stroke: 'currentColor',
+    'stroke-width': '1.8', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true',
+  })) svg.setAttribute(key, value);
+  const path = document.createElementNS(ns, 'path');
+  const shield = 'M12 2 21 5.6V11C21 16.4 16.3 20.1 12 22 7.7 20.1 3 16.4 3 11V5.6Z';
+  path.setAttribute('d', kind === 'cart'
+    ? 'M2 3H5L8 15H19L22 7H6 M11 20a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0 M20 20a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0'
+    : shield + (kind === 'allowed' ? ' M8 11.8 10.6 14.4 16.3 8.7' : ' M8.5 11.5H15.5 M12 8V15'));
+  svg.appendChild(path);
+  return svg;
+}
+
+function updateStoreButton(button) {
+  const store = button.dataset.store;
+  const allowed = getAllowedSellersList().some(s => s.toLowerCase() === store.toLowerCase());
+  button.setAttribute('aria-pressed', String(allowed));
+  button.setAttribute('aria-label', 'Allow store ' + store);
+  button.title = allowed ? 'Remove ' + store + ' from allowed stores' : 'Allow store ' + store;
+  button.replaceChildren(serviceActionIcon(allowed ? 'allowed' : 'allow'));
+}
+
 function createServiceCardElement(svc, compact = false) {
   const card = document.createElement('div');
   card.className = 'x402-service-card';
@@ -1385,27 +1392,27 @@ function createServiceCardElement(svc, compact = false) {
 
   let host = '';
   try { host = new URL(svc.base_url).hostname.toLowerCase(); } catch {}
-  const isAllowed = host && getAllowedSellersList().some((s) => s.toLowerCase() === host);
-
   const actions = document.createElement('div');
-  actions.className = 'launch-actions';
+  actions.className = 'launch-actions x402-actions';
   actions.style.marginTop = '4px';
 
   const allowBtn = document.createElement('button');
   allowBtn.type = 'button';
-  allowBtn.className = `launch-btn secondary sm${isAllowed ? ' active' : ''}`;
-  allowBtn.textContent = isAllowed ? '✓ Allowed Store' : '+ Allow Store';
+  allowBtn.className = 'launch-btn secondary sm x402-icon';
+  allowBtn.dataset.store = host || svc.name || '';
+  updateStoreButton(allowBtn);
   allowBtn.addEventListener('click', () => {
-    const nowAllowed = toggleAllowedSellerHost(host || svc.name);
-    allowBtn.textContent = nowAllowed ? '✓ Allowed Store' : '+ Allow Store';
-    allowBtn.classList.toggle('active', nowAllowed);
-    renderX402Directory();
+    toggleAllowedSellerHost(allowBtn.dataset.store);
+    // Update every listing for this seller in place, retaining keyboard focus.
+    document.querySelectorAll('.x402-icon[data-store]').forEach(updateStoreButton);
   });
 
   const cartBtn = document.createElement('button');
   cartBtn.type = 'button';
-  cartBtn.className = 'launch-btn secondary sm';
-  cartBtn.textContent = '+ Cart';
+  cartBtn.className = 'launch-btn secondary sm x402-icon';
+  cartBtn.title = 'Add to cart';
+  cartBtn.setAttribute('aria-label', 'Add ' + (svc.name || 'service') + ' to cart');
+  cartBtn.appendChild(serviceActionIcon('cart'));
   cartBtn.addEventListener('click', () => {
     launcherState.cart.push({
       name: svc.name,
@@ -1495,7 +1502,7 @@ function renderX402Directory() {
     return;
   }
   if (status) {
-    status.textContent = `Showing ${Math.min(6, list.length)} of ${list.length} payment-ready x402 services (click "+ Allow Store" to pre-approve or "Buy Now" to test in Step 4).`;
+    status.textContent = `Showing ${Math.min(6, list.length)} of ${list.length} payment-ready x402 services. Use the cart to save a service or the shield to edit allowed stores.`;
   }
   for (const svc of list.slice(0, 6)) {
     grid.appendChild(createServiceCardElement(svc, false));
@@ -1670,6 +1677,7 @@ function openLiveOrderComposer(svc) {
     const matchIdx = rails.findIndex((r) => linked.has(String(r.chain || '').toLowerCase()));
     if (matchIdx >= 0) railSel.value = String(matchIdx);
   }
+  bindCheckoutDraft(svc.serviceSlug, 'order', rails);
   if ($('order-delivered-box')) $('order-delivered-box').hidden = true;
   if ($('order-composer-status')) {
     $('order-composer-status').textContent = 'Write your instructions above and click Pay to sign a real on-chain transfer and receive your live deliverable.';
@@ -1683,7 +1691,11 @@ async function runLiveOrderComposer({ dryRun = false } = {}) {
   const svc = launcherState.activeOrderService;
   const statusEl = $('order-composer-status');
   const execBtn = $('btn-execute-live-order');
-  if (!svc || !svc.serviceSlug) return;
+  if (!svc || !svc.serviceSlug || (!dryRun && execBtn?.disabled)) return;
+  if (!dryRun && (!$('order-input-prompt')?.value.trim() || !$('order-rail-select')?.value)) {
+    if (statusEl) statusEl.textContent = 'Enter a brief and select a payment rail before review.';
+    return;
+  }
 
   const input = {
     agentName: $('order-input-name')?.value?.trim() || $('agent-name')?.value?.trim() || 'My Shopping Agent',
@@ -1847,10 +1859,11 @@ function showOrderDeliveredOutput({ svc, data, explorerUrl, dryRun, rail, txHash
   if (artifactUrl && isPriv && privateAccessToken) {
     // v5.0.0: Fetch private paid deliverable strictly via Authorization: Bearer header -> revocable Blob URL
     bindArtifactVisualAndDownload('');
-    fetch(artifactUrl, { headers: { Authorization: `Bearer ${privateAccessToken}` } })
+    fetch(artifactUrl, { redirect: 'error', cache: 'no-store', headers: { Authorization: `Bearer ${privateAccessToken}` } })
       .then(async (artRes) => {
-        if (!artRes.ok) throw new Error(`HTTP ${artRes.status}`);
+        if (artRes.status !== 200) throw new Error(`HTTP ${artRes.status}`);
         const blob = await artRes.blob();
+        await verifiedBytes(new Uint8Array(await blob.arrayBuffer()), data.deliveryReceipt?.outputSha256);
         const blobUrl = URL.createObjectURL(blob);
         window.__aosLastPrivateBlobUrl = blobUrl;
         bindArtifactVisualAndDownload(blobUrl);
@@ -2626,9 +2639,7 @@ function initLauncher() {
         setMintFeedback('Step 1 of 2: Approve the Agent Card signature in your Concordium Mobile Wallet…', false);
         try {
           const signPayload = `Agent OS Agent Card\nDID: ${cfg.agentDid}\nName: ${cfg.agentName}\nRole: ${cfg.template}\nOwner: ${cfg.ownerDid}`;
-          const wcConnectors = await loadConcordiumConnectors().catch(() => null);
-          const msgArg = wcConnectors?.stringMessage ? wcConnectors.stringMessage(signPayload) : { data: signPayload, schema: undefined };
-          ownerSignature = normalizeConcordiumSignature(await launcherState.activeWcConnector.signMessage(cfg.ownerAddress, msgArg));
+          ownerSignature = normalizeConcordiumSignature(await launcherState.activeWcConnector.signMessage(cfg.ownerAddress, signPayload));
           signatureType = 'concordium-wallet';
         } catch (err) {
           const msg = `Step 1/2 declined in Concordium Mobile Wallet (${err instanceof Error ? err.message : String(err)}).`;
@@ -3655,7 +3666,7 @@ function initLauncher() {
       } else if (matchedServices.length > 0) {
         appendChatMessage(
           'agent',
-          `Found ${matchedServices.length} live payment-ready x402 service(s) within your $${cfg.maxPerPaymentUsd.toFixed(2)} per-order cap (zero API key needed). Click "Buy Now" or "+ Cart" on any card below:`,
+          `Found ${matchedServices.length} live payment-ready x402 service(s) within your $${cfg.maxPerPaymentUsd.toFixed(2)} per-order cap (zero API key needed). Choose a service or use the cart icon below.`,
           matchedServices,
         );
       } else if (searchHits.length > 0) {
@@ -3960,19 +3971,20 @@ function initLauncher() {
     return { valid: true, width, height };
   }
 
-  async function downloadAndPreviewOrderArtifact(orderId, contentTypeHint, statusEl, targetContainer) {
+  async function downloadAndPreviewOrderArtifact(orderId, contentTypeHint, statusEl, targetContainer, expectedDigest) {
     const artRes = await ownerAuthorizedFetch(
       `${LOBBY_API_BASE}/api/v1/spend-control/orders/${encodeURIComponent(orderId)}/artifact`,
       { method: 'GET' },
       statusEl,
       true,
     );
+    if (artRes.status === 202) throw new Error('Delivery delayed. Keep your original order. Do not pay again.');
     if (!artRes.ok) {
       throw new Error(`Private deliverable download failed (HTTP ${artRes.status}).`);
     }
     const ct = artRes.headers.get('content-type') || contentTypeHint || 'application/octet-stream';
     const bytes = new Uint8Array(await artRes.arrayBuffer());
-    if (bytes.length === 0) throw new Error('Retrieved private deliverable is empty.');
+    await verifiedBytes(bytes, expectedDigest);
     const blob = new Blob([bytes], { type: ct });
     const blobUrl = URL.createObjectURL(blob);
     hostedBlobUrls.push(blobUrl);
@@ -4032,7 +4044,7 @@ function initLauncher() {
         dlBtn.textContent = 'Restore Private Download';
         dlBtn.addEventListener('click', async () => {
           try {
-            await downloadAndPreviewOrderArtifact(o.orderId, o.delivery?.contentType, $('hosted-task-feedback'), dlWrap);
+            await downloadAndPreviewOrderArtifact(o.orderId, o.delivery?.contentType, $('hosted-task-feedback'), dlWrap, o.delivery?.artifactSha256);
           } catch (err) {
             dlWrap.textContent = err?.message || 'Private download unavailable.';
           }
@@ -4391,21 +4403,42 @@ function initLauncher() {
   }
 
   function openIsolatedDedicatedWalletPopup() {
+    // Preserve the user's safe agent draft (name, slug, instructions, model — never unsigned spend caps)
+    // before handing off to the isolated wallet origin, including if popups are blocked or tabs switch!
+    saveProfileToLocalStorage();
     const railParts = String($('spend-asset-rail')?.value || 'ccd:mainnet|CCD|6').split('|');
     const network = railParts[0] === 'ccd:testnet' ? 'ccd:testnet' : 'ccd:mainnet';
-    // Fresh per-popup pairing challenge bound to BIND_SESSION_GRANT & SIGN_AUTHORIZED_ORDER!
+    // Fresh per-popup pairing challenge + explicit expiry bound to BIND_SESSION_GRANT & SIGN_AUTHORIZED_ORDER!
     const pairingChallenge = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
+    const expiresAt = String(Math.floor(Date.now() / 1000) + 900);
     launcherState.isolatedPairingChallenge = pairingChallenge;
     const qs = new URLSearchParams({
       launcherOrigin: window.location.origin,
       network,
       pairingChallenge,
+      nonce: pairingChallenge,
+      expiresAt,
       ...(launcherState.ownerAddress ? { ownerAddress: launcherState.ownerAddress } : {}),
     });
     const url = `${ISOLATED_WALLET_SIGNER_ORIGIN}/?${qs.toString()}`;
     isolatedSignerPopup = window.open(url, 'agent_os_isolated_wallet_signer', 'width=760,height=860,noopener=no');
     if (!isolatedSignerPopup) {
-      setDedicatedSignerUiStatus(false, 'Popup was blocked by browser — allow popups for agent-os-protocol.com and click Reconnect Wallet.');
+      setDedicatedSignerUiStatus(
+        false,
+        'Popup was blocked by browser — your agent draft was saved locally. Allow popups and click Reconnect Wallet, or open the isolated wallet in a new tab:',
+      );
+      const fb = $('dedicated-signer-feedback');
+      if (fb) {
+        const link = document.createElement('a');
+        link.href = url;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.style.marginLeft = '8px';
+        link.style.color = '#8cf5e4';
+        link.style.textDecoration = 'underline';
+        link.textContent = 'Continue in Wallet Tab →';
+        fb.appendChild(link);
+      }
       return;
     }
     setDedicatedSignerUiStatus(false, `Opened isolated signing origin (${ISOLATED_WALLET_SIGNER_ORIGIN}). Complete setup/unlock there and click "Confirm & Send Verified Payer Proof to /launch/".`);
@@ -4424,6 +4457,26 @@ function initLauncher() {
       clearTimeout(pending.timer);
       if (msg.ok) pending.resolve(msg.payload);
       else pending.reject(new Error(msg.payload?.error || msg.payload?.code || 'Isolated wallet request refused.'));
+      return;
+    }
+
+    if (msg.type === 'WALLET_ORDER_SUMMARY') {
+      const address = launcherState.dedicatedWebSignerAddress;
+      const owner = launcherState.ownerAddress;
+      if (!address || owner !== launcherState.dedicatedWebSignerOwner || address !== msg.payload?.payer) return;
+      const orders = createSharedOrderRecoveryClient({
+        lobbyOrigin: LOBBY_API_BASE,
+        fetchImpl: (url, opts) => ownerAuthorizedFetch(url, opts, null, false),
+      });
+      void orders.listOrders().then(({ orders }) => {
+        if (event.source !== isolatedSignerPopup || address !== launcherState.dedicatedWebSignerAddress ||
+            owner !== launcherState.ownerAddress) return;
+        // Return only statuses for this proven payer. No tokens, briefs, receipts or artifact bytes.
+        const rows = orders.filter(o => o.payer === address).slice(0, 20)
+          .map(({ orderId, paymentStatus, deliveryStatus, status }) => ({ orderId, paymentStatus, deliveryStatus, status }));
+        event.source.postMessage({ channel: msg.channel, type: 'ORDER_SUMMARY_RESULT',
+          payload: { request: msg.payload.request, rows } }, event.origin);
+      }).catch(() => {});
       return;
     }
 
@@ -5091,7 +5144,7 @@ function initLauncher() {
                 fb,
                 true,
               );
-              if (!artRes.ok) throw new Error(`HTTP ${artRes.status}`);
+              if (artRes.status !== 200) throw new Error(`HTTP ${artRes.status}`);
               const blob = await artRes.blob();
               const objUrl = URL.createObjectURL(blob);
               hostedBlobUrls.push(objUrl);
@@ -5292,7 +5345,7 @@ function initLauncher() {
       // P0 FIX (PR D7): Confirm private download retrieval BEFORE clearing the pending recovery intent!
       // If retrieval fails (e.g. HTTP 404), keep the pending intent intact and surface "Paid, download unavailable"!
       try {
-        await downloadAndPreviewOrderArtifact(order.orderId, order.delivery?.contentType, fb, dlWrap);
+        await downloadAndPreviewOrderArtifact(order.orderId, order.delivery?.contentType, fb, dlWrap, order.delivery?.artifactSha256);
       } catch (dlErr) {
         if (fb) {
           fb.style.color = '#fbbf24';
@@ -6456,6 +6509,25 @@ function initLauncher() {
     downloadTextFile(`${cfg.agentSlug}.agent-os-launcher.json`, JSON.stringify(bp, null, 2), 'application/json;charset=utf-8');
     logLine(`Downloaded secret-free launcher blueprint "${cfg.agentSlug}.agent-os-launcher.json".`);
   });
+
+  // Handle secret-free return from isolated wallet tab (popup-blocked / mobile resume / expired handoff).
+  // Preserves restored safe agent draft while ALWAYS requiring a fresh authorized handoff (never auto-authorizes!).
+  try {
+    const resumeParams = new URLSearchParams(window.location.search);
+    const walletResume = resumeParams.get('walletResume');
+    if (walletResume === 'ready' || walletResume === 'expired') {
+      resumeParams.delete('walletResume');
+      resumeParams.delete('network');
+      const cleanQs = resumeParams.toString();
+      window.history.replaceState({}, document.title, `${window.location.pathname}${cleanQs ? `?${cleanQs}` : ''}${window.location.hash || ''}`);
+      setDedicatedSignerUiStatus(
+        false,
+        walletResume === 'expired'
+          ? 'Your previous wallet pairing request expired. Your agent draft was preserved — click "Connect / Reconnect My Agent Wallet" to start a fresh authorized handoff.'
+          : 'Returned from Agent Wallet. Your agent draft was preserved — click "Connect / Reconnect My Agent Wallet" to complete a fresh authorized pairing check.',
+      );
+    }
+  } catch {}
 
   // Auto-open Out-of-Band Approval modal when visited via `/launch/?approve=<orderId>`
   try {

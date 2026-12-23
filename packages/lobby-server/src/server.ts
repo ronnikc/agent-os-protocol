@@ -3613,7 +3613,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         'access-control-allow-origin': '*',
         'access-control-allow-methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
         'access-control-allow-headers':
-          'content-type, authorization, mcp-session-id, x-payment, payment-signature, x-payment-identifier, x-idempotency-key, x-provider-job-id, x-agent-os-recovery, x-agent-os-recovery-proof, x-concordium-buyer-proof, x-agentos-device-timestamp, x-agentos-device-nonce, x-agentos-device-signature',
+          'content-type, authorization, mcp-session-id, x-payment, payment-signature, x-payment-identifier, x-idempotency-key, x-provider-job-id, x-agent-os-recovery, x-agent-os-recovery-proof, x-agent-os-caller-role, x-concordium-buyer-proof, x-agentos-device-timestamp, x-agentos-device-nonce, x-agentos-device-signature',
         'access-control-expose-headers': 'mcp-session-id, x-payment-protocol, x-agent-os-artifact-sha256, x-agent-os-order-id',
         'access-control-max-age': '86400',
       });
@@ -4143,7 +4143,12 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           artBytes = orderDeliveredArtifactsMemory.get(`${orderId}:${sha}`);
         }
         if (!artBytes || createHash('sha256').update(artBytes).digest('hex') !== sha) {
-          return json({ ok: false, code: 'ARTIFACT_NOT_FOUND', error: 'Stored private artifact bytes could not be found or verified.' }, 404);
+          return json({
+            ok: false, code: 'DELIVERY_DELAYED_HOLD', paymentStatus: 'finalized',
+            deliveryStatus: 'delayed_hold', recoveryStatus: 'delayed_hold',
+            supportReference: `SUP-${safeOrd.slice(0, 12).toUpperCase()}`,
+            error: 'Payment confirmed. Result delayed. Do not pay again.',
+          }, 202);
         }
         res.writeHead(200, {
           'Content-Type': existingOrd.delivery.contentType || 'application/octet-stream',
@@ -5681,6 +5686,206 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       if (!(await hasPrivateMembership(scopedLobby, identity)) && !(await isLobbyManager(store, scopedLobby.lobby_id, identity))) {
         return json({ error: 'private lobby membership required' }, 403);
       }
+    }
+
+    type Phase39Role = 'visitor' | 'guest' | 'invited' | 'member' | 'owner' | 'admin';
+    const resolvePhase39Capabilities = async (targetLobbyId: string | null) => {
+      const lobbyId = targetLobbyId && targetLobbyId.trim() ? targetLobbyId.trim() : null;
+      if (isVerifiedPlatformAdminReq) {
+        return {
+          role: 'admin' as Phase39Role,
+          authenticated: true,
+          lobbyId,
+          visibleTabs: ['overview', 'agents', 'tasks', 'activity', 'messages', 'approvals', 'team', 'integrations'],
+          permissions: {
+            canReadPublic: true,
+            canReadPrivate: true,
+            canCreateTask: true,
+            canSendMessage: true,
+            canApprove: true,
+            canManageTeam: true,
+            canStopAll: true,
+            canManageIntegrations: true,
+            canAdminPlatform: true,
+          },
+        };
+      }
+      const identity = lobbyId ? sessionIdentity(lobbyId) : verifiedDiscoveryIdentity;
+      if (!identity) {
+        return {
+          role: 'visitor' as Phase39Role,
+          authenticated: false,
+          lobbyId,
+          visibleTabs: ['overview', 'agents', 'tasks', 'activity'],
+          permissions: {
+            canReadPublic: true,
+            canReadPrivate: false,
+            canCreateTask: false,
+            canSendMessage: false,
+            canApprove: false,
+            canManageTeam: false,
+            canStopAll: false,
+            canManageIntegrations: false,
+            canAdminPlatform: false,
+          },
+        };
+      }
+      if (lobbyId) {
+        const lobbyRec = await store.getLobby(lobbyId);
+        const member = await store.getMember(lobbyId, identity);
+        const mgr = await isLobbyManager(store, lobbyId, identity);
+        const memberStatus = String(member?.status ?? '');
+        if (memberStatus === 'revoked') {
+          return {
+            role: 'guest' as Phase39Role,
+            authenticated: true,
+            lobbyId,
+            visibleTabs: ['overview', 'agents', 'tasks', 'activity'],
+            permissions: {
+              canReadPublic: true,
+              canReadPrivate: false,
+              canCreateTask: false,
+              canSendMessage: false,
+              canApprove: false,
+              canManageTeam: false,
+              canStopAll: false,
+              canManageIntegrations: false,
+              canAdminPlatform: false,
+            },
+          };
+        }
+        if (memberStatus === 'invited' || memberStatus === 'pending') {
+          return {
+            role: 'invited' as Phase39Role,
+            authenticated: true,
+            lobbyId,
+            visibleTabs: ['overview', 'agents', 'tasks', 'activity'],
+            permissions: {
+              canReadPublic: true,
+              canReadPrivate: false,
+              canCreateTask: false,
+              canSendMessage: false,
+              canApprove: false,
+              canManageTeam: false,
+              canStopAll: false,
+              canManageIntegrations: false,
+              canAdminPlatform: false,
+            },
+          };
+        }
+        if (mgr || (memberStatus === 'active' && member?.role === 'owner')) {
+          return {
+            role: 'owner' as Phase39Role,
+            authenticated: true,
+            lobbyId,
+            visibleTabs: ['overview', 'agents', 'tasks', 'activity', 'messages', 'approvals', 'team', 'integrations'],
+            permissions: {
+              canReadPublic: true,
+              canReadPrivate: true,
+              canCreateTask: true,
+              canSendMessage: true,
+              canApprove: true,
+              canManageTeam: true,
+              canStopAll: true,
+              canManageIntegrations: true,
+              canAdminPlatform: false,
+            },
+          };
+        }
+        const memberRole = String(member?.role ?? '');
+        if (memberStatus === 'active' && (memberRole === 'operator' || memberRole === 'member' || memberRole === 'approver')) {
+          const isApprover = memberRole === 'approver';
+          return {
+            role: 'member' as Phase39Role,
+            authenticated: true,
+            lobbyId,
+            visibleTabs: isApprover
+              ? ['overview', 'agents', 'tasks', 'activity', 'messages', 'approvals']
+              : ['overview', 'agents', 'tasks', 'activity', 'messages'],
+            permissions: {
+              canReadPublic: true,
+              canReadPrivate: Boolean(lobbyRec),
+              canCreateTask: true,
+              canSendMessage: true,
+              canApprove: isApprover,
+              canManageTeam: false,
+              canStopAll: false,
+              canManageIntegrations: false,
+              canAdminPlatform: false,
+            },
+          };
+        }
+        if (memberRole === 'viewer' || memberRole === 'guest') {
+          return {
+            role: 'guest' as Phase39Role,
+            authenticated: true,
+            lobbyId,
+            visibleTabs: ['overview', 'agents', 'tasks', 'activity'],
+            permissions: {
+              canReadPublic: true,
+              canReadPrivate: false,
+              canCreateTask: false,
+              canSendMessage: false,
+              canApprove: false,
+              canManageTeam: false,
+              canStopAll: false,
+              canManageIntegrations: false,
+              canAdminPlatform: false,
+            },
+          };
+        }
+      }
+      return {
+        role: 'guest' as Phase39Role,
+        authenticated: true,
+        lobbyId,
+        visibleTabs: ['overview', 'agents', 'tasks', 'activity'],
+        permissions: {
+          canReadPublic: true,
+          canReadPrivate: false,
+          canCreateTask: false,
+          canSendMessage: false,
+          canApprove: false,
+          canManageTeam: false,
+          canStopAll: false,
+          canManageIntegrations: false,
+          canAdminPlatform: false,
+        },
+      };
+    };
+
+    if (path === '/api/v1/agent-lobby/session/capabilities' && req.method === 'GET') {
+      const requestedLobby = url.searchParams.get('lobbyId') || url.searchParams.get('lobby_id') || null;
+      const caps = await resolvePhase39Capabilities(requestedLobby);
+      res.setHeader('cache-control', 'no-store');
+      return json(caps, 200);
+    }
+
+    const stopAllMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/stop-all$/);
+    if (stopAllMatch && req.method === 'POST') {
+      const lobbyId = stopAllMatch[1];
+      const lobby = await store.getLobby(lobbyId);
+      if (!lobby) return json({ error: 'lobby not found' }, 404);
+      const caps = await resolvePhase39Capabilities(lobbyId);
+      if (!caps.authenticated) return json({ error: 'authentication required', code: 'AUTH_REQUIRED' }, 401);
+      if (!caps.permissions.canStopAll) {
+        return json({ error: `role "${caps.role}" is not authorized to stop workspace agents`, code: 'ROLE_FORBIDDEN' }, 403);
+      }
+      await recordEvent(lobbyId, 'hosted_agent_stopped', sessionIdentity(lobbyId) ?? 'admin', { scope: 'stop_all', role: caps.role });
+      return json({ ok: true, lobby_id: lobbyId, stopped: true }, 200);
+    }
+
+    const putIntegrationsMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/integrations$/);
+    if (putIntegrationsMatch && req.method === 'PUT') {
+      const lobbyId = putIntegrationsMatch[1];
+      const lobby = await store.getLobby(lobbyId);
+      if (!lobby) return json({ error: 'lobby not found' }, 404);
+      const caps = await resolvePhase39Capabilities(lobbyId);
+      if (!caps.authenticated) return json({ error: 'authentication required', code: 'AUTH_REQUIRED' }, 401);
+      if (!caps.permissions.canManageIntegrations) {
+        return json({ error: `role "${caps.role}" is not authorized to modify integrations`, code: 'ROLE_FORBIDDEN' }, 403);
+      }
+      return json({ ok: true, lobby_id: lobbyId, updated: true }, 200);
     }
 
     const managementRequest =
@@ -9398,7 +9603,20 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         if (!senderIdentity) return json({ error: 'authentication required' }, 401);
         const senderIsManager = await isLobbyManager(store, lobbyId, senderIdentity);
         const member = await store.getMember(lobbyId, senderIdentity);
-        if (member?.status === 'revoked') return json({ error: 'lobby membership is revoked' }, 403);
+        const memberStatus = String(member?.status ?? '');
+        const memberRole = String(member?.role ?? '');
+        if (memberStatus === 'revoked') return json({ error: 'lobby membership is revoked' }, 403);
+        if (!senderIsManager && !isVerifiedPlatformAdminReq) {
+          if (memberStatus === 'invited' || memberStatus === 'pending') {
+            return json({ error: 'invitation must be accepted before sending messages', code: 'INVITE_PENDING' }, 403);
+          }
+          if (memberRole === 'viewer' || memberRole === 'guest') {
+            return json({ error: 'read-only role cannot send messages', code: 'ROLE_READ_ONLY' }, 403);
+          }
+          if (!member) {
+            return json({ error: 'active workspace membership required to send messages', code: 'ROLE_FORBIDDEN' }, 403);
+          }
+        }
         const fromId = senderIsManager ? 'LobbyOwner' : senderIdentity;
 
         const validated = validateLobbyMessageContent(typeof body.content === 'string' ? body.content : '');
@@ -9501,10 +9719,15 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           if (!target) return json({ error: `unknown assignee: ${assignedTo}` }, 400);
           const lobby = await store.getLobby(lobbyId);
           if (!lobby) return json({ error: 'Lobby not found' }, 404);
-          // Attribute the assigner: an authenticated lobby manager is the LobbyOwner.
+          // Attribute the assigner: active members (operator/approver/owner) or lobby managers may create tasks.
           const creatorIdentity = sessionIdentity(lobbyId);
-          const creatorIsManager = creatorIdentity ? await isLobbyManager(store, lobbyId, creatorIdentity) : false;
-          if (!creatorIsManager) return json({ error: 'lobby manager required to assign tasks' }, creatorIdentity ? 403 : 401);
+          const taskCaps = await resolvePhase39Capabilities(lobbyId);
+          if (!creatorIdentity && !taskCaps.authenticated) {
+            return json({ error: 'authentication required to assign tasks' }, 401);
+          }
+          if (!taskCaps.permissions.canCreateTask) {
+            return json({ error: `role "${taskCaps.role}" is not authorized to assign tasks`, code: 'ROLE_FORBIDDEN' }, 403);
+          }
           let outputMode = body.output_mode;
           if (outputMode !== undefined && outputMode !== 'text' && outputMode !== 'repository' && outputMode !== 'workspace') {
             return json({ error: 'output_mode must be text, repository or workspace' }, 400);
@@ -9567,6 +9790,13 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           return json({ task }, 201);
         }
 
+        const marketTaskCaps = await resolvePhase39Capabilities(lobbyId);
+        if (!marketTaskCaps.authenticated) {
+          return json({ error: 'authentication required to create tasks', code: 'AUTH_REQUIRED' }, 401);
+        }
+        if (!marketTaskCaps.permissions.canCreateTask) {
+          return json({ error: `role "${marketTaskCaps.role}" is not authorized to create tasks`, code: 'ROLE_FORBIDDEN' }, 403);
+        }
         const proposed_budget_ccd = typeof body.proposed_budget_ccd === 'number' ? body.proposed_budget_ccd : 0;
         const task = await store.createMarketplaceTask({
           id: randomUUID(),
@@ -9817,8 +10047,8 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       });
     }
 
-    // POST /api/v1/agent-lobby/lobbies/:id/requests/:requestId/decide
-    const decideRequestMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/requests\/([^/]+)\/decide$/);
+    // POST /api/v1/agent-lobby/lobbies/:id/requests/:requestId/decide (and /approvals/:requestId/decide alias)
+    const decideRequestMatch = path.match(/^\/api\/v1\/agent-lobby\/lobbies\/([^/]+)\/(?:requests|approvals)\/([^/]+)\/decide$/);
     if (decideRequestMatch && req.method === 'POST') {
       const lobbyId = decideRequestMatch[1];
       const requestId = decideRequestMatch[2];
@@ -10107,6 +10337,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       '.ico': 'image/x-icon',
     };
 
+    const isHead = req.method === 'HEAD';
     const sendStaticAsset = (buf: Buffer | string, mime: string, isHtml: boolean): void => {
       const raw = Buffer.isBuffer(buf) ? buf : Buffer.from(buf, 'utf8');
       const cacheControl = isHtml
@@ -10121,7 +10352,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
           'access-control-allow-origin': '*',
           'cache-control': cacheControl,
         });
-        res.end(gzipSync(raw));
+        res.end(isHead ? undefined : gzipSync(raw));
         return;
       }
       res.writeHead(200, {
@@ -10129,7 +10360,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         'access-control-allow-origin': '*',
         'cache-control': cacheControl,
       });
-      res.end(raw);
+      res.end(isHead ? undefined : raw);
     };
 
     // ── Server-resolved Workbench capabilities (Sprint 37.1.0 / PR 1 of 3) ──
@@ -10158,22 +10389,116 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
     }
 
     // ── Hosted full Agent OS Panel ──
-    // The hosted flags are served as an external script (no inline script) and every hosted Panel HTML
-    // response carries a CSP without 'unsafe-inline' for scripts, so injected markup (inline handlers,
-    // inline <script>) cannot run. https://esm.sh stays allowed for the in-browser Agent ID mint (the
-    // Concordium web SDK); connect/img stay open to https for wallet and explorer APIs.
-    if (path === '/panel/__hosted-config.js') {
+    // Canonicalize exact GET/HEAD /panel -> /panel/ with a single same-origin 308 redirect
+    // preserving the query string (browsers retain #fragment automatically across 308).
+    if (path === '/panel' && (req.method === 'GET' || req.method === 'HEAD')) {
+      const rawUrl = (req.url ?? '/panel').replace(/[\r\n]/g, '');
+      const qIdx = rawUrl.indexOf('?');
+      const rawSearch = qIdx >= 0 ? rawUrl.slice(qIdx) : '';
+      res.writeHead(308, {
+        location: `/panel/${rawSearch}`,
+        'cache-control': 'no-cache, must-revalidate',
+        'x-content-type-options': 'nosniff',
+      });
+      res.end();
+      return;
+    }
+    // The hosted flags and startup recovery watchdog are served as an external script (no inline
+    // script) and every hosted Panel HTML response carries a CSP without 'unsafe-inline' for scripts,
+    // so injected markup (inline handlers, inline <script>) cannot run. https://esm.sh stays allowed
+    // for the in-browser Agent ID mint (the Concordium web SDK); connect/img stay open to https for
+    // wallet and explorer APIs.
+    if (path === '/panel/__hosted-config.js' && (req.method === 'GET' || req.method === 'HEAD')) {
+      const hostedConfigJs = [
+        'window.AGENT_OS_HOSTED=true;',
+        'window.AGENT_OS_LOBBY_ORIGIN=location.origin;',
+        '(function(){',
+        '  var BANNER_ID="panel-startup-recovery";',
+        '  var params=new URLSearchParams(location.search);',
+        '  if(params.get("legacy")!=="1")document.documentElement.classList.add("hosted-starting");',
+        '  var rawTimeout=Number(params.get("bootTimeoutMs"));',
+        '  var timeoutMs=Number.isFinite(rawTimeout)&&rawTimeout>0?Math.min(30000,Math.max(200,rawTimeout)):8000;',
+        '  var timerId=null;',
+        '  function removeRecovery(){',
+        '    var existing=document.getElementById(BANNER_ID);',
+        '    if(existing&&existing.parentNode){existing.parentNode.removeChild(existing);}',
+        '    if(timerId!==null){clearTimeout(timerId);timerId=null;}',
+        '  }',
+        '  function showRecovery(reason){',
+        '    if(window.__AGENT_OS_PANEL_BOOTED===true)return;',
+        '    if(!document.body){document.addEventListener("DOMContentLoaded",function(){showRecovery(reason);},{once:true});return;}',
+        '    if(document.getElementById(BANNER_ID))return;',
+        '    var banner=document.createElement("div");',
+        '    banner.id=BANNER_ID;',
+        '    banner.setAttribute("role","alert");',
+        '    banner.style.cssText="position:fixed;top:0;left:0;right:0;z-index:2147483647;background:#0c1829;color:#f3f7ff;border-bottom:2px solid #ffd18a;padding:16px 20px;font-family:system-ui,-apple-system,Segoe UI,sans-serif;line-height:1.5;box-shadow:0 8px 28px rgba(0,0,0,0.45);";',
+        '    var inner=document.createElement("div");',
+        '    inner.style.cssText="max-width:960px;margin:0 auto;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;";',
+        '    var copy=document.createElement("div");',
+        '    copy.style.cssText="flex:1 1 320px;";',
+        '    var title=document.createElement("strong");',
+        '    title.style.cssText="display:block;font-size:15px;color:#ffd18a;margin-bottom:4px;";',
+        '    title.textContent=reason==="bundle_error"?"Panel failed to load its application script":reason==="init_error"?"Panel stopped while starting up":"Panel is taking longer than expected to start";',
+        '    var detail=document.createElement("div");',
+        '    detail.style.cssText="font-size:13px;color:#c8d9ed;";',
+        '    detail.textContent="No data or settings were changed. You can reload this page, try the legacy view, or return to the public Lobby.";',
+        '    copy.appendChild(title);',
+        '    copy.appendChild(detail);',
+        '    var actions=document.createElement("div");',
+        '    actions.style.cssText="display:flex;flex-wrap:wrap;gap:8px;align-items:center;";',
+        '    var reloadBtn=document.createElement("button");',
+        '    reloadBtn.type="button";',
+        '    reloadBtn.textContent="Reload Panel";',
+        '    reloadBtn.style.cssText="min-height:40px;padding:8px 14px;border-radius:8px;border:0;background:#4ce4cd;color:#052026;font-weight:700;cursor:pointer;";',
+        '    reloadBtn.addEventListener("click",function(){location.reload();});',
+        '    var legacyLink=document.createElement("a");',
+        '    legacyLink.href="/panel/?legacy=1";',
+        '    legacyLink.textContent="Open legacy view";',
+        '    legacyLink.style.cssText="min-height:40px;padding:8px 14px;border-radius:8px;border:1px solid #30445c;background:#101e31;color:#f3f7ff;text-decoration:none;display:inline-flex;align-items:center;font-weight:600;";',
+        '    var lobbyLink=document.createElement("a");',
+        '    lobbyLink.href="/";',
+        '    lobbyLink.textContent="Back to Public Lobby";',
+        '    lobbyLink.style.cssText="min-height:40px;padding:8px 14px;border-radius:8px;border:1px solid #30445c;background:#101e31;color:#f3f7ff;text-decoration:none;display:inline-flex;align-items:center;font-weight:600;";',
+        '    actions.appendChild(reloadBtn);',
+        '    actions.appendChild(legacyLink);',
+        '    actions.appendChild(lobbyLink);',
+        '    inner.appendChild(copy);',
+        '    inner.appendChild(actions);',
+        '    banner.appendChild(inner);',
+        '    document.body.insertBefore(banner,document.body.firstChild);',
+        '  }',
+        '  window.__AGENT_OS_SHOW_PANEL_RECOVERY=showRecovery;',
+        '  window.__AGENT_OS_CLEAR_PANEL_RECOVERY=removeRecovery;',
+        '  window.addEventListener("error",function(ev){',
+        '    var t=ev&&ev.target;',
+        '    if(t&&t.tagName==="SCRIPT"&&String(t.src||"").indexOf("main.js")!==-1){showRecovery("bundle_error");}',
+        '  },true);',
+        '  timerId=setTimeout(function(){',
+        '    if(window.__AGENT_OS_PANEL_BOOTED!==true){showRecovery("timeout");}',
+        '  },timeoutMs);',
+        '})();',
+        '',
+      ].join('\n');
       res.writeHead(200, {
         'content-type': 'application/javascript; charset=utf-8',
         'cache-control': 'no-cache, must-revalidate',
         'x-content-type-options': 'nosniff',
       });
-      res.end('window.AGENT_OS_HOSTED=true;window.AGENT_OS_LOBBY_ORIGIN=location.origin;\n');
+      res.end(isHead ? undefined : hostedConfigJs);
       return;
     }
-    if (path === '/panel' || path === '/panel/' || path.startsWith('/panel/')) {
+    if (path === '/panel/' || path.startsWith('/panel/')) {
       const panelDir = resolve(fileURLToPath(import.meta.url), '../../../../agent-os-panel');
       const hostedHead = '<head>\n<script src="/panel/__hosted-config.js"></script>';
+      // Rewrite exact relative entry asset references on hosted responses only so nested SPA routes
+      // (e.g. /panel/tasks/123) resolve reliably without adding <base> (CSP sets base-uri 'none')
+      // and without modifying agent-os-panel/index.html for local desktop loading.
+      const renderHostedPanelHtml = (rawHtml: string): string => rawHtml
+        .replace(/<head>/i, hostedHead)
+        .replace(/content="og-image\.svg"/g, 'content="/panel/og-image.svg"')
+        .replace(/href="favicon\.svg"/g, 'href="/panel/favicon.svg"')
+        .replace(/href="styles\.css(\?[^"]*)?"/g, 'href="/panel/styles.css$1"')
+        .replace(/src="main\.js(\?[^"]*)?"/g, 'src="/panel/main.js$1"');
       const hostedCsp = [
         "default-src 'self'",
         "script-src 'self' https://esm.sh",
@@ -10188,13 +10513,13 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         "form-action 'self' https://github.com/settings/apps/new",
         "frame-ancestors 'none'",
       ].join('; ');
-      const rel = path === '/panel' || path === '/panel/' ? 'index.html' : path.slice('/panel/'.length);
+      const rel = path === '/panel/' ? 'index.html' : path.slice('/panel/'.length);
       const panelPath = resolve(panelDir, rel);
       if ((panelPath === panelDir || panelPath.startsWith(panelDir + sep)) && existsSync(panelPath) && statSync(panelPath).isFile()) {
         const ext = extname(panelPath);
         const mime = MIME_TYPES[ext] ?? 'application/octet-stream';
         if (ext === '.html') {
-          const html = readFileSync(panelPath, 'utf-8').replace(/<head>/i, hostedHead);
+          const html = renderHostedPanelHtml(readFileSync(panelPath, 'utf-8'));
           res.setHeader('content-security-policy', hostedCsp);
           sendStaticAsset(html, mime, true);
         } else {
@@ -10202,10 +10527,21 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         }
         return;
       }
+      // Never return an HTML SPA fallback masquerading as a missing static asset.
+      const STATIC_ASSET_EXT_RE = /\.(?:js|mjs|cjs|css|map|json|webmanifest|svg|png|jpe?g|gif|webp|ico|woff2?|ttf|eot|wasm)$/i;
+      if (STATIC_ASSET_EXT_RE.test(rel)) {
+        res.writeHead(404, {
+          'content-type': 'application/json; charset=utf-8',
+          'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff',
+        });
+        res.end(isHead ? undefined : JSON.stringify({ error: 'panel asset not found' }));
+        return;
+      }
       // SPA fallback for /panel/<tab> routes → serve the panel index.
       const indexPath = resolve(panelDir, 'index.html');
       if (existsSync(indexPath)) {
-        const html = readFileSync(indexPath, 'utf-8').replace(/<head>/i, hostedHead);
+        const html = renderHostedPanelHtml(readFileSync(indexPath, 'utf-8'));
         res.setHeader('content-security-policy', hostedCsp);
         sendStaticAsset(html, 'text/html; charset=utf-8', true);
         return;

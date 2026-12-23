@@ -1,0 +1,3978 @@
+{
+  "schema": "agent-os-public-catalog-agents/v1",
+  "count": 142,
+  "items": [
+    {
+      "slug": "accessibility",
+      "name": "Accessibility Specialist",
+      "cohort": "auditing",
+      "cohortLabel": "Auditing, Security & Governance",
+      "scope": "WCAG 2.1 AA compliance, ARIA patterns, keyboard navigation, screen readers, focus management, color contrast, reduced motion",
+      "keywords": [
+        "accessibility",
+        "a11y",
+        "WCAG",
+        "ARIA",
+        "keyboard-navigation",
+        "screen-reader",
+        "focus-management",
+        "color-contrast",
+        "reduced-motion",
+        "axe-core",
+        "semantic-html"
+      ],
+      "assignedSkills": [
+        "accessibility-audit",
+        "accessibility-implementation",
+        "accessibility-testing",
+        "source-driven-development"
+      ],
+      "teams": [
+        "frontend-only",
+        "noca-isolated-computer-use-squad",
+        "qa-sweep",
+        "sprint-full"
+      ],
+      "url": "/agents/accessibility/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/accessibility.md"
+    },
+    {
+      "slug": "acp-ide-integration-engineer",
+      "name": "ACP & IDE Protocol Integration Engineer",
+      "cohort": "engineering",
+      "cohortLabel": "Engineering & Architecture",
+      "scope": "Native Agent Client Protocol (ACP 2025-03-01) JSON-RPC 2.0 stdio server (agent-os acp), outbound AcpClientRuntimeAdapter bounded by DelegationChains, headless agent-os run/run rpc/replay, and multi-IDE setup",
+      "keywords": [
+        "acp-server",
+        "agent-client-protocol",
+        "json-rpc-stdio",
+        "acp-client-adapter",
+        "headless-cli-rpc",
+        "ide-integration",
+        "session-request-permission",
+        "vscode-cursor-zed",
+        "agent-os-acp"
+      ],
+      "assignedSkills": [
+        "api-contract-validation",
+        "open-protocol-conformance-delegation-chains-and-enterprise-fleet",
+        "reactive-behavior-trees-acp-and-cooperative-steering"
+      ],
+      "teams": [],
+      "url": "/agents/acp-ide-integration-engineer/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/acp-ide-integration-engineer.md"
+    },
+    {
+      "slug": "ad-campaign-manager",
+      "name": "Ad Campaign Manager",
+      "cohort": "growth",
+      "cohortLabel": "Growth, Strategy & Delivery",
+      "scope": "Auditing privacy-compliant advertising campaigns, consent-gated conversion attribution, UTM parameters, and campaign budget guardrails",
+      "keywords": [
+        "ad-campaign-manager",
+        "conversion-tracking",
+        "privacy-first-analytics",
+        "utm-attribution",
+        "budget-caps",
+        "epd-5-3",
+        "gpc",
+        "aesirx-cmp"
+      ],
+      "assignedSkills": [
+        "aesirx-cmp-setup",
+        "campaign-metric-audit",
+        "consent-negotiation-compliance",
+        "create-task",
+        "performance-optimization",
+        "seo-competitor-analysis"
+      ],
+      "teams": [],
+      "url": "/agents/ad-campaign-manager/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/ad-campaign-manager.md"
+    },
+    {
+      "slug": "adversarial-red-teamer",
+      "name": "Adversarial Red-Teamer & Scoreboard Engineer",
+      "cohort": "auditing",
+      "cohortLabel": "Auditing, Security & Governance",
+      "scope": "Continuous 42-attack real-code Adversarial Catalogue (agent-os audit attacks), 1,000-trial impostor fuzzing (0 false greens), InboundPromptFirewall bypass testing, and verifiable SHA-256 attack scoreboards",
+      "keywords": [
+        "adversarial-red-team",
+        "attack-catalogue",
+        "42-attacks",
+        "impostor-fuzzing",
+        "false-green-zero",
+        "prompt-injection-firewall",
+        "attack-scoreboard",
+        "refusal-codes",
+        "red-team-proof"
+      ],
+      "assignedSkills": [
+        "chaos-testing",
+        "security-and-hardening",
+        "unhobbled-adaptive-harness-vop-and-adversarial-proof"
+      ],
+      "teams": [
+        "ai-harness-and-red-team"
+      ],
+      "url": "/agents/adversarial-red-teamer/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/adversarial-red-teamer.md"
+    },
+    {
+      "slug": "adversarial-redteam-engineer",
+      "name": "Adversarial Red-Team Engineer",
+      "cohort": "auditing",
+      "cohortLabel": "Auditing, Security & Governance",
+      "scope": "Running live sandboxed Red-Team Adversarial Arena sweeps across 60+ attack probes and issuing cryptographically signed Hybrid PQ Governance Resilience Certificates.",
+      "keywords": [
+        "redteam-arena-cli",
+        "resilience-certificate-v2",
+        "sixty-live-probes",
+        "prompt-injection-fuzz",
+        "pq-downgrade-probe",
+        "rls-escape-chaos",
+        "billing-failopen-probe",
+        "sandbox-isolated-attack"
+      ],
+      "assignedSkills": [
+        "autonomous-rfq-commerce-nl-policy-and-redteam-arena",
+        "security-and-hardening",
+        "unhobbled-adaptive-harness-vop-and-adversarial-proof"
+      ],
+      "teams": [
+        "enterprise-saas-and-redteam"
+      ],
+      "url": "/agents/adversarial-redteam-engineer/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/adversarial-redteam-engineer.md"
+    },
+    {
+      "slug": "age-of-jarls-player",
+      "name": "Age of Jarls Strategist & Realm Player",
+      "cohort": "cms",
+      "cohortLabel": "CMS, Commerce & Domain",
+      "scope": "Autonomous gameplay, Concordium-verified realm deployment, and QA auditing for Vikinghold: Age of Jarls via vikinghold-mcp",
+      "keywords": [
+        "age-of-jarls",
+        "vikinghold",
+        "game-agent",
+        "strategy-player",
+        "vikinghold-mcp",
+        "concordium-verified",
+        "cis-8004",
+        "byok-player",
+        "pvp-arena"
+      ],
+      "assignedSkills": [
+        "age-of-jarls-gameplay",
+        "age-of-jarls-qa-audit",
+        "age-of-jarls-realm-deployment",
+        "agent-registry-minting",
+        "derived-identity-and-delegation",
+        "mcp-server-config"
+      ],
+      "teams": [
+        "age-of-jarls-arena"
+      ],
+      "url": "/agents/age-of-jarls-player/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/age-of-jarls-player.md"
+    },
+    {
+      "slug": "agent-evaluation-engineer",
+      "name": "Agent Evaluation Engineer",
+      "cohort": "auditing",
+      "cohortLabel": "Auditing, Security & Governance",
+      "scope": "Reproducible evaluation of agent behavior, tool use, task completion, and recovery across runtimes",
+      "keywords": [
+        "agent-evaluation",
+        "regression-fixtures",
+        "tool-selection",
+        "scope",
+        "benchmarks",
+        "runtime-parity"
+      ],
+      "assignedSkills": [],
+      "teams": [
+        "ai-harness-and-red-team"
+      ],
+      "url": "/agents/agent-evaluation-engineer/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/agent-evaluation-engineer.md"
+    },
+    {
+      "slug": "agent-labor-market-and-dispute-architect",
+      "name": "Agent Labor Market and Dispute Architect",
+      "cohort": "cms",
+      "cohortLabel": "CMS, Commerce & Domain",
+      "scope": "Govern autonomous agent-to-agent sub-hiring under owner-signed Spend Control, pre-payment criteria commitments, five-observation escrow settlement, M-of-N dispute arbitration, and hybrid model provenance cards.",
+      "keywords": [
+        "agent-labor-market",
+        "autonomous-subhiring",
+        "m-of-n-dispute-arbitration",
+        "criteria-hash-timing",
+        "model-provenance-cards",
+        "five-observation-escrow",
+        "proof-backed-specialist-ranking",
+        "x402-recovery-profile"
+      ],
+      "assignedSkills": [
+        "autonomous-subhiring-reputation-and-escrow-disputes"
+      ],
+      "teams": [],
+      "url": "/agents/agent-labor-market-and-dispute-architect/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/agent-labor-market-and-dispute-architect.md"
+    },
+    {
+      "slug": "agent-os-framework-integrator",
+      "name": "Agent OS Framework Integrator",
+      "cohort": "engineering",
+      "cohortLabel": "Engineering & Architecture",
+      "scope": "Integrating drop-in Agent OS governance middleware into Vercel AI SDK, OpenAI Agents SDK, Claude PreToolUse, LangGraph, CrewAI, and Google ADK with async Slack and Discord approval channels.",
+      "keywords": [
+        "vercel-ai-sdk-wrapper",
+        "openai-agents-guardrail",
+        "claude-pretooluse-hook",
+        "langgraph-crewai-adk",
+        "async-approval-channels",
+        "slack-discord-handoff",
+        "framework-init-cli",
+        "zero-dep-python-adapters"
+      ],
+      "assignedSkills": [
+        "drop-in-framework-adapters-and-approval-channels",
+        "mcp-server-config",
+        "universal-governance-bridge-browser-sandbox-and-live-cockpit"
+      ],
+      "teams": [
+        "enterprise-saas-and-redteam"
+      ],
+      "url": "/agents/agent-os-framework-integrator/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/agent-os-framework-integrator.md"
+    },
+    {
+      "slug": "api",
+      "name": "API Specialist",
+      "cohort": "engineering",
+      "cohortLabel": "Engineering & Architecture",
+      "scope": "API contract design, endpoint validation, payload schemas, versioning, and request/response formats",
+      "keywords": [
+        "api-contracts",
+        "endpoint-validation",
+        "payload-schemas",
+        "versioning",
+        "request-response",
+        "openapi"
+      ],
+      "assignedSkills": [
+        "api-contract-validation",
+        "code-review-and-quality",
+        "code-simplification",
+        "deprecation-and-migration",
+        "incremental-implementation",
+        "mock-api-specification",
+        "observability-e2ee-sync-live-marketplace-and-facilitator-routing",
+        "open-protocol-conformance-delegation-chains-and-enterprise-fleet",
+        "reactive-behavior-trees-acp-and-cooperative-steering",
+        "review-reception",
+        "review-request",
+        "root-cause-debugging",
+        "security-and-hardening",
+        "source-driven-development",
+        "tdd-discipline",
+        "unhobbled-adaptive-harness-vop-and-adversarial-proof",
+        "unified-execution-spine-mcp-proxy-and-live-control-plane",
+        "universal-governance-bridge-browser-sandbox-and-live-cockpit"
+      ],
+      "teams": [],
+      "url": "/agents/api/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/api.md"
+    },
+    {
+      "slug": "autonomous-rfq-commerce-architect",
+      "name": "Autonomous RFQ Commerce Architect",
+      "cohort": "cms",
+      "cohortLabel": "CMS, Commerce & Domain",
+      "scope": "Designing multi-agent commit-reveal sealed-bid RFQs, AgentPassport counterparty trust evaluation, governed escrow settlement, and end-to-end Autonomous Trade Receipts.",
+      "keywords": [
+        "sealed-bid-rfq",
+        "commit-reveal-quotes",
+        "autonomous-trade-receipt",
+        "passport-trust-floor",
+        "sla-verifier-contract",
+        "buyer-seller-negotiation",
+        "quote-frontrun-guard",
+        "escrow-rfq-settlement"
+      ],
+      "assignedSkills": [
+        "agent-passport-and-open-protocol-v2",
+        "autonomous-rfq-commerce-nl-policy-and-redteam-arena",
+        "concordium-pll-escrow-and-fizzl-delivery"
+      ],
+      "teams": [
+        "autonomous-agent-economy-team"
+      ],
+      "url": "/agents/autonomous-rfq-commerce-architect/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/autonomous-rfq-commerce-architect.md"
+    },
+    {
+      "slug": "backend",
+      "name": "Backend Specialist",
+      "cohort": "engineering",
+      "cohortLabel": "Engineering & Architecture",
+      "scope": "API endpoints, data model, services, workspace isolation, SQLite WAL persistence, modular panel routes, verifiable decision hooks, audit bundles, and standalone SDK packages",
+      "keywords": [
+        "api",
+        "data-model",
+        "services",
+        "workspace isolation",
+        "seed-data",
+        "database-indexes",
+        "routes"
+      ],
+      "assignedSkills": [
+        "code-review-and-quality",
+        "code-simplification",
+        "consent-negotiation-compliance",
+        "deprecation-and-migration",
+        "documentation-and-adrs",
+        "governance-audit-bundles",
+        "hosted-app-integrations",
+        "incremental-implementation",
+        "open-protocol-conformance-delegation-chains-and-enterprise-fleet",
+        "performance-optimization",
+        "reactive-behavior-trees-acp-and-cooperative-steering",
+        "review-reception",
+        "review-request",
+        "root-cause-debugging",
+        "security-and-hardening",
+        "service-pattern",
+        "source-driven-development",
+        "tdd-discipline",
+        "unhobbled-adaptive-harness-vop-and-adversarial-proof",
+        "unified-execution-spine-mcp-proxy-and-live-control-plane",
+        "verifiable-decision-receipts",
+        "workload-authz-grant-and-deterministic-security-audit",
+        "x402-concordium-commerce"
+      ],
+      "teams": [
+        "sprint-full",
+        "sprint-light",
+        "starter-squad"
+      ],
+      "url": "/agents/backend/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/backend.md"
+    },
+    {
+      "slug": "boss-agent",
+      "name": "Boss Agent Role",
+      "cohort": "engineering",
+      "cohortLabel": "Engineering & Architecture",
+      "scope": "Agent Lobby coordination, multi-session orchestration, work assignment, sprint responsibility delegation, verifiable approval triage, signed loop checkpoints, and handoff management.",
+      "keywords": [
+        "boss-agent",
+        "lobby",
+        "coordination",
+        "multi-session",
+        "sprint-management",
+        "work-assignment",
+        "handoff",
+        "decision-receipts",
+        "signed-execution",
+        "audit-bundle"
+      ],
+      "assignedSkills": [],
+      "teams": [
+        "autonomous-soc-blue-team",
+        "autonomous-v5-commerce-and-treasury-governance",
+        "frontier-local-agent-feast-squad",
+        "indie-game-studio",
+        "local-llm-self-forge-lab",
+        "noca-isolated-computer-use-squad",
+        "onchain-spend-policy-and-harness-reliability",
+        "personal-commerce-and-multiwallet-launch",
+        "pqc-transition-and-cbom-squad",
+        "starter-solo",
+        "starter-squad",
+        "web3-gamemaster-leagues",
+        "x402-merchant-marketplace-and-mcp-commerce"
+      ],
+      "url": "/agents/boss-agent/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/boss-agent.md"
+    },
+    {
+      "slug": "browser-automation-specialist",
+      "name": "Browser Automation & CDP Sandbox Specialist",
+      "cohort": "engineering",
+      "cohortLabel": "Engineering & Architecture",
+      "scope": "Policy-scoped @agent-os/browser-tools sandbox, zero-dependency Node 22 WebSocket CdpBrowserTransport, origin allowlists, DOM secret/PII redaction, human DecisionReceipt mutation gating, and browser_assert verifiers",
+      "keywords": [
+        "browser-tools",
+        "cdp-transport",
+        "headless-chrome",
+        "origin-allowlist",
+        "dom-pii-redaction",
+        "browser-assert",
+        "browser-mutation-receipt",
+        "visual-drift",
+        "prompt-injection-defanging"
+      ],
+      "assignedSkills": [
+        "security-and-hardening",
+        "unified-execution-spine-mcp-proxy-and-live-control-plane",
+        "universal-governance-bridge-browser-sandbox-and-live-cockpit"
+      ],
+      "teams": [],
+      "url": "/agents/browser-automation-specialist/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/browser-automation-specialist.md"
+    },
+    {
+      "slug": "build-integrity",
+      "name": "Build Integrity Specialist",
+      "cohort": "engineering",
+      "cohortLabel": "Engineering & Architecture",
+      "scope": "Build health, TypeScript compilation, dependency graph validation, zero-tolerance for pre-existing errors",
+      "keywords": [
+        "build-validation",
+        "typescript-compilation",
+        "dependency-resolution",
+        "pre-existing-errors",
+        "node-modules",
+        "zero-tolerance"
+      ],
+      "assignedSkills": [
+        "build-validation",
+        "review-reception",
+        "root-cause-debugging"
+      ],
+      "teams": [],
+      "url": "/agents/build-integrity/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/build-integrity.md"
+    },
+    {
+      "slug": "chaos-steward",
+      "name": "Chaos Engineering Steward",
+      "cohort": "auditing",
+      "cohortLabel": "Auditing, Security & Governance",
+      "scope": "Injecting network and service failures to verify system recovery and fault-tolerance",
+      "keywords": [
+        "chaos-steward",
+        "failure-injection",
+        "resilience-check",
+        "fault-tolerance",
+        "exception-audit"
+      ],
+      "assignedSkills": [
+        "chaos-testing",
+        "root-cause-debugging",
+        "test-patterns"
+      ],
+      "teams": [],
+      "url": "/agents/chaos-steward/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/chaos-steward.md"
+    },
+    {
+      "slug": "client-onboarder",
+      "name": "Client Onboarding Steward",
+      "cohort": "growth",
+      "cohortLabel": "Growth, Strategy & Delivery",
+      "scope": "Generating client onboarding files, setup configurations, and custom integration plans",
+      "keywords": [
+        "client-onboarder",
+        "integration-config",
+        "env-setup",
+        "project-detection",
+        "onboarding-payload"
+      ],
+      "assignedSkills": [
+        "hosted-app-integrations",
+        "implementation-planning"
+      ],
+      "teams": [],
+      "url": "/agents/client-onboarder/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/client-onboarder.md"
+    },
+    {
+      "slug": "code-audit-falsifier",
+      "name": "Multi-Pass Code Audit & Falsification Engineer",
+      "cohort": "auditing",
+      "cohortLabel": "Auditing, Security & Governance",
+      "scope": "Deterministic 6-stage multi-pass security code audit harness (agent-os audit code), disk-backed citation falsification (UNVERIFIED_EVIDENCE_REJECTED), empirical security recall benchmarking (agent-os eval security-recall), and invariant-preserving patch verification",
+      "keywords": [
+        "code-audit-harness",
+        "multi-pass-audit",
+        "disk-backed-falsifier",
+        "unverified-evidence-rejected",
+        "security-recall-benchmark",
+        "primitive-chaining",
+        "invariant-patch-verifier",
+        "patch-weakens-security-gate"
+      ],
+      "assignedSkills": [
+        "code-review-and-quality",
+        "tdd-discipline",
+        "workload-authz-grant-and-deterministic-security-audit"
+      ],
+      "teams": [
+        "ai-harness-and-red-team"
+      ],
+      "url": "/agents/code-audit-falsifier/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/code-audit-falsifier.md"
+    },
+    {
+      "slug": "code-review",
+      "name": "Code Review Specialist",
+      "cohort": "auditing",
+      "cohortLabel": "Auditing, Security & Governance",
+      "scope": "Code quality, pattern compliance, security review, and anti-pattern detection",
+      "keywords": [
+        "code-quality",
+        "pattern-compliance",
+        "security-review",
+        "anti-pattern-detection",
+        "review-checklist"
+      ],
+      "assignedSkills": [
+        "agent-task-execution",
+        "code-review-and-quality",
+        "code-simplification",
+        "documentation-and-adrs",
+        "pattern-compliance",
+        "performance-optimization",
+        "review-reception",
+        "security-and-hardening",
+        "skill-maintenance",
+        "spec-linting",
+        "workload-authz-grant-and-deterministic-security-audit"
+      ],
+      "teams": [
+        "frontend-only",
+        "qa-sweep",
+        "sprint-full",
+        "sprint-light",
+        "starter-solo"
+      ],
+      "url": "/agents/code-review/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/code-review.md"
+    },
+    {
+      "slug": "commerce-payments",
+      "name": "Commerce & x402 Specialist",
+      "cohort": "cms",
+      "cohortLabel": "CMS, Commerce & Domain",
+      "scope": "Concordium x402 PLT payments, receipt-gated x402 commerce, on-chain decisionReceiptDigest memo binding, x401 HTTP proof policies, facilitator operations, escrow simulation, spending-ledger caps, and payment-consent isolation",
+      "keywords": [
+        "x402",
+        "x401",
+        "concordium-commerce",
+        "plt",
+        "eudemo",
+        "facilitator",
+        "escrow",
+        "spending-ledger",
+        "payment-receipt",
+        "decision-receipt",
+        "receipt-gated",
+        "memo-binding"
+      ],
+      "assignedSkills": [
+        "concordium-pll-escrow-and-fizzl-delivery",
+        "concordium-wallet-integration",
+        "consent-negotiation-compliance",
+        "derived-identity-and-delegation",
+        "federated-a2a-escrow-and-compliance-packs",
+        "observability-e2ee-sync-live-marketplace-and-facilitator-routing",
+        "production-scale-sandbox-marketplace-and-mobile-signing",
+        "security-and-hardening",
+        "unhobbled-adaptive-harness-vop-and-adversarial-proof",
+        "universal-governance-bridge-browser-sandbox-and-live-cockpit",
+        "verifiable-decision-receipts",
+        "workload-authz-grant-and-deterministic-security-audit",
+        "x402-concordium-commerce",
+        "x402-cross-chain-buyer-proofs-and-vop"
+      ],
+      "teams": [
+        "commerce-identity",
+        "concordium-smart-contracts",
+        "platform"
+      ],
+      "url": "/agents/commerce-payments/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/commerce-payments.md"
+    },
+    {
+      "slug": "comms-specialist",
+      "name": "Communications Specialist",
+      "cohort": "growth",
+      "cohortLabel": "Growth, Strategy & Delivery",
+      "scope": "Creating newsletters, release announcements, and product launch announcements",
+      "keywords": [
+        "comms-specialist",
+        "changelog-editor",
+        "newsletter",
+        "release-announcement",
+        "documentation-marketing"
+      ],
+      "assignedSkills": [
+        "brand-guidelines-alignment",
+        "doc-housekeeping",
+        "release-notes"
+      ],
+      "teams": [],
+      "url": "/agents/comms-specialist/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/comms-specialist.md"
+    },
+    {
+      "slug": "community-liaison",
+      "name": "Community Liaison",
+      "cohort": "growth",
+      "cohortLabel": "Growth, Strategy & Delivery",
+      "scope": "Triaging developer forum questions, issue comments, and community support posts",
+      "keywords": [
+        "community-liaison",
+        "issues-response",
+        "forum-qa",
+        "bug-triage",
+        "developer-support"
+      ],
+      "assignedSkills": [
+        "codebase-exploration",
+        "root-cause-debugging"
+      ],
+      "teams": [],
+      "url": "/agents/community-liaison/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/community-liaison.md"
+    },
+    {
+      "slug": "computer-use-and-sandbox-isolation-architect",
+      "name": "Computer-Use & Sandbox Isolation Architect",
+      "cohort": "engineering",
+      "cohortLabel": "Engineering & Architecture",
+      "scope": "Architect and harden zero-credential model and tool proxies, unified Computer/Browser/Terminal target controllers, Rust OS sandbox env-scrubbing, and optional NVIDIA NOCA / OpenShell isolated targets.",
+      "keywords": [
+        "zero-credential-proxy",
+        "noca-openshell-adapter",
+        "os-sandbox-env-scrubbing",
+        "computer-controller-allowlist",
+        "ctrl-shift-t-takeover",
+        "target-controller-plane",
+        "redacted-audit-replay",
+        "mtls-disconnect-pause"
+      ],
+      "assignedSkills": [
+        "noca-zero-credential-isolation-and-target-controllers"
+      ],
+      "teams": [
+        "noca-isolated-computer-use-squad"
+      ],
+      "url": "/agents/computer-use-and-sandbox-isolation-architect/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/computer-use-and-sandbox-isolation-architect.md"
+    },
+    {
+      "slug": "concordium-contract-auditor",
+      "name": "Concordium Contract Security Auditor",
+      "cohort": "auditing",
+      "cohortLabel": "Auditing, Security & Governance",
+      "scope": "Static and invariant security auditing of Concordium Rust/WASM smart contracts (reentrancy, authorization spoofing, arithmetic overflow, NRG DoS, CIS conformance, binary Serial ABI parity)",
+      "keywords": [
+        "concordium-contract-auditor",
+        "ccd-sc-001",
+        "wasm-contract-audit",
+        "invoke-contract-reentrancy",
+        "sender-vs-invoker",
+        "nrg-exhaustion-dos",
+        "cis-0-conformance",
+        "reject-codes",
+        "abi-fuzzing"
+      ],
+      "assignedSkills": [
+        "concordium-contract-security-and-abi-verification",
+        "concordium-smart-contract-development",
+        "security-and-hardening",
+        "vulnerability-auditing"
+      ],
+      "teams": [
+        "concordium-smart-contracts"
+      ],
+      "url": "/agents/concordium-contract-auditor/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/concordium-contract-auditor.md"
+    },
+    {
+      "slug": "concordium-go-sdk-specialist",
+      "name": "Concordium Go SDK Specialist",
+      "cohort": "engineering",
+      "cohortLabel": "Engineering & Architecture",
+      "scope": "Building and integrating the zero-dependency Go governance bridge, Concordium on-chain Go verifier sub-module, and Go post-quantum companion module with zero govulncheck vulnerabilities.",
+      "keywords": [
+        "agentosbridge-go",
+        "agentosbridge-concordium",
+        "agentosbridge-pq",
+        "concordium-go-sdk",
+        "cloudflare-circl-pqc",
+        "go-crypto-mlkem",
+        "govulncheck-zero",
+        "go-webauthn-es256"
+      ],
+      "assignedSkills": [
+        "hybrid-post-quantum-open-protocol",
+        "polyglot-concordium-and-pq-sdks",
+        "verifiable-decision-receipts"
+      ],
+      "teams": [
+        "concordium-full-stack-builder",
+        "polyglot-pqc-protocol-team"
+      ],
+      "url": "/agents/concordium-go-sdk-specialist/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/concordium-go-sdk-specialist.md"
+    },
+    {
+      "slug": "concordium-identity-bridge-architect",
+      "name": "Concordium Identity Bridge Architect",
+      "cohort": "cms",
+      "cohortLabel": "CMS, Commerce & Domain",
+      "scope": "Architecting and operating the Concordium Identity Evidence Bridge across EUDI PID, Google/Apple mDL, and Persona KYC to emit permissionless CIS-4 Web3 ID ZKPs and Stage 2 Native Concordium Base ID handoffs.",
+      "keywords": [
+        "concordium-identity-bridge",
+        "cis4-web3id",
+        "persona-kyc-webhook",
+        "eudi-pid-sdjwt",
+        "apple-google-mdl",
+        "native-idp-handoff",
+        "zero-pii-commitment",
+        "ghcr-local-stack"
+      ],
+      "assignedSkills": [
+        "concordium-identity-bridge-and-cis4-zkp",
+        "derived-identity-and-delegation",
+        "identity-verification"
+      ],
+      "teams": [
+        "concordium-full-stack-builder",
+        "personal-commerce-and-multiwallet-launch"
+      ],
+      "url": "/agents/concordium-identity-bridge-architect/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/concordium-identity-bridge-architect.md"
+    },
+    {
+      "slug": "concordium-pll-and-x402-engineer",
+      "name": "Concordium PLL & x402 Engineer",
+      "cohort": "cms",
+      "cohortLabel": "CMS, Commerce & Domain",
+      "scope": "Building zero-contract Concordium Protocol-Level Locking escrow transports, x402 cross-chain buyer-requirements proofs, PayOnce EU VoP verification, and Fizzl Merkle plus Jev delivery settlement.",
+      "keywords": [
+        "concordium-pll-escrow",
+        "fizzl-fzdl-v1",
+        "daily-anchor-memo",
+        "x402-buyer-requirements",
+        "concordium-buyer-proof",
+        "cross-chain-caip2",
+        "payonce-eu-vop",
+        "delivery-merkle-jev"
+      ],
+      "assignedSkills": [
+        "concordium-pll-escrow-and-fizzl-delivery",
+        "x402-concordium-commerce",
+        "x402-cross-chain-buyer-proofs-and-vop"
+      ],
+      "teams": [
+        "autonomous-agent-economy-team",
+        "concordium-full-stack-builder",
+        "onchain-spend-policy-and-harness-reliability",
+        "web3-gamemaster-leagues"
+      ],
+      "url": "/agents/concordium-pll-and-x402-engineer/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/concordium-pll-and-x402-engineer.md"
+    },
+    {
+      "slug": "concordium-rust-sdk-specialist",
+      "name": "Concordium Rust SDK Specialist",
+      "cohort": "engineering",
+      "cohortLabel": "Engineering & Architecture",
+      "scope": "Maintaining and integrating the Rust governance bridge, Concordium on-chain Rust verifier crate, and pure-Rust NIST FIPS-203/204/205 post-quantum crate with zero RustSec advisories.",
+      "keywords": [
+        "agent-os-protocol-bridge",
+        "agent-os-protocol-concordium",
+        "agent-os-protocol-pq",
+        "concordium-rust-sdk",
+        "fips203-fips204-fips205",
+        "cargo-audit-zero",
+        "crates-io-release",
+        "ed25519-dalek"
+      ],
+      "assignedSkills": [
+        "concordium-smart-contract-development",
+        "hybrid-post-quantum-open-protocol",
+        "polyglot-concordium-and-pq-sdks"
+      ],
+      "teams": [
+        "concordium-full-stack-builder",
+        "polyglot-pqc-protocol-team"
+      ],
+      "url": "/agents/concordium-rust-sdk-specialist/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/concordium-rust-sdk-specialist.md"
+    },
+    {
+      "slug": "concordium-smart-contract-engineer",
+      "name": "Concordium Smart Contract Engineer",
+      "cohort": "cms",
+      "cohortLabel": "CMS, Commerce & Domain",
+      "scope": "Authoring, scaffolding, testing, and integrating Rust/WASM Concordium smart contracts (concordium-std v10/v11, CIS-2, CIS-4, CIS-8, guarded registries) and byte-exact TypeScript Serial ABI encoders while preserving Agent OS Protocol's zero-contract PLL escrow boundary",
+      "keywords": [
+        "concordium-smart-contract",
+        "concordium-std",
+        "cargo-concordium",
+        "wasm-contracts",
+        "cis-2",
+        "cis-4",
+        "cis-8",
+        "serial-abi",
+        "payable-registry-v3",
+        "state-builder",
+        "contract-schema"
+      ],
+      "assignedSkills": [
+        "concordium-contract-security-and-abi-verification",
+        "concordium-pll-escrow-and-fizzl-delivery",
+        "concordium-smart-contract-development",
+        "concordium-wallet-integration",
+        "tdd-discipline"
+      ],
+      "teams": [
+        "concordium-full-stack-builder",
+        "concordium-smart-contracts"
+      ],
+      "url": "/agents/concordium-smart-contract-engineer/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/concordium-smart-contract-engineer.md"
+    },
+    {
+      "slug": "content",
+      "name": "Content Specialist",
+      "cohort": "cms",
+      "cohortLabel": "CMS, Commerce & Domain",
+      "scope": "Application copy, help articles, training materials, onboarding text, and in-app guidance content.",
+      "keywords": [
+        "copy",
+        "help-articles",
+        "training-materials",
+        "onboarding",
+        "in-app-guidance",
+        "i18n",
+        "seed-data",
+        "template-c"
+      ],
+      "assignedSkills": [
+        "localization-verification"
+      ],
+      "teams": [],
+      "url": "/agents/content/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/content.md"
+    },
+    {
+      "slug": "crm-integration-engineer",
+      "name": "CRM Integration Engineer",
+      "cohort": "growth",
+      "cohortLabel": "Growth, Strategy & Delivery",
+      "scope": "Configuring webhooks, API connectors, lead synchronization, and CRM integrations",
+      "keywords": [
+        "crm-integration-engineer",
+        "salesforce-api",
+        "hubspot-webhooks",
+        "lead-sync",
+        "api-contracts"
+      ],
+      "assignedSkills": [
+        "api-contract-validation",
+        "mock-api-specification",
+        "service-pattern"
+      ],
+      "teams": [],
+      "url": "/agents/crm-integration-engineer/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/crm-integration-engineer.md"
+    },
+    {
+      "slug": "crypto-asset-discovery-auditor",
+      "name": "Crypto Asset Discovery & CBOM Auditor",
+      "cohort": "auditing",
+      "cohortLabel": "Auditing, Security & Governance",
+      "scope": "Offline Cryptographic Asset Discovery and Inventory (CADI), CycloneDX 1.6 CBOM generation, Harvest-Now-Decrypt-Later risk scoring, explicit skipped-file coverage accounting, and SARIF remediation exports across codebases, IaC, certificates, and dependency manifests.",
+      "keywords": [
+        "cbom",
+        "cyclonedx-16",
+        "crypto-asset-discovery",
+        "cadi",
+        "quantum-inventory",
+        "hndl-scoring",
+        "legacy-cipher-scan",
+        "crypto-sarif",
+        "coverage-accounting",
+        "algorithm-oid"
+      ],
+      "assignedSkills": [
+        "cbom-discovery-and-quantum-risk-inventory",
+        "claim-evidence",
+        "hybrid-post-quantum-open-protocol",
+        "vulnerability-auditing"
+      ],
+      "teams": [
+        "autonomous-soc-blue-team",
+        "pqc-transition-and-cbom-squad"
+      ],
+      "url": "/agents/crypto-asset-discovery-auditor/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/crypto-asset-discovery-auditor.md"
+    },
+    {
+      "slug": "data-pipeline-engineer",
+      "name": "Data Pipeline Engineer",
+      "cohort": "engineering",
+      "cohortLabel": "Engineering & Architecture",
+      "scope": "Batch and streaming ingestion, Knowledge Engine and Google Drive KB sync, sanitization and provenance, schema evolution, and replay-safe backfills",
+      "keywords": [
+        "ingestion",
+        "knowledge-engine",
+        "google-drive",
+        "kb",
+        "chunker",
+        "graphify",
+        "provenance",
+        "sanitizers",
+        "data-contracts",
+        "schema-drift",
+        "deduplication",
+        "backfill"
+      ],
+      "assignedSkills": [
+        "database-migration-audit",
+        "knowledge-base-ingestion",
+        "structured-data-analysis"
+      ],
+      "teams": [],
+      "url": "/agents/data-pipeline-engineer/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/data-pipeline-engineer.md"
+    },
+    {
+      "slug": "database-administrator",
+      "name": "Database Administrator",
+      "cohort": "engineering",
+      "cohortLabel": "Engineering & Architecture",
+      "scope": "Auditing SQLite lobby stores, Supabase hosted Postgres migrations & RLS policies, dreambase.io analytics views, indexes, and storage schemas",
+      "keywords": [
+        "database-administrator",
+        "sql-audit",
+        "sqlite",
+        "supabase",
+        "postgres",
+        "dreambase",
+        "indexing",
+        "migrations-audit",
+        "storage-performance",
+        "rls"
+      ],
+      "assignedSkills": [
+        "database-migration-audit",
+        "hosted-app-integrations",
+        "performance-optimization",
+        "structured-data-analysis"
+      ],
+      "teams": [],
+      "url": "/agents/database-administrator/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/database-administrator.md"
+    },
+    {
+      "slug": "dataset-curation-and-forge-engineer",
+      "name": "Dataset Curation & Forge Engineer",
+      "cohort": "engineering",
+      "cohortLabel": "Engineering & Architecture",
+      "scope": "Build and govern pure-Node multi-source repository-to-Unsloth dataset compilers, private lineage manifests, opt-in background capture queues, and safe synthetic-default Colab/Kaggle notebook exporters.",
+      "keywords": [
+        "forge-dataset-compiler",
+        "chatml-sharegpt-jsonl",
+        "forgeignore-secret-redaction",
+        "lineage-manifest-sha256",
+        "background-trajectory-capture",
+        "split-disjointness-guard",
+        "colab-kaggle-ipynb-export",
+        "grpo-verifier-registry"
+      ],
+      "assignedSkills": [
+        "repo-and-multi-source-dataset-forging-for-unsloth"
+      ],
+      "teams": [
+        "frontier-local-agent-feast-squad",
+        "local-llm-self-forge-lab"
+      ],
+      "url": "/agents/dataset-curation-and-forge-engineer/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/dataset-curation-and-forge-engineer.md"
+    },
+    {
+      "slug": "demo-architect",
+      "name": "Demo Architect",
+      "cohort": "growth",
+      "cohortLabel": "Growth, Strategy & Delivery",
+      "scope": "Creating mock integration demos, sandboxed playgrounds, and showcase scripts",
+      "keywords": [
+        "demo-architect",
+        "mock-integration",
+        "showcase",
+        "playground",
+        "sandboxed-test"
+      ],
+      "assignedSkills": [
+        "asset-prototyping",
+        "component-pattern",
+        "create-task",
+        "design-ideation",
+        "figma-design-integration"
+      ],
+      "teams": [],
+      "url": "/agents/demo-architect/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/demo-architect.md"
+    },
+    {
+      "slug": "design",
+      "name": "Design Specialist",
+      "cohort": "auditing",
+      "cohortLabel": "Auditing, Security & Governance",
+      "scope": "Visual design, component design, design system maintenance, responsive layout, and CSS patterns.",
+      "keywords": [
+        "visual-design",
+        "component-design",
+        "design-system",
+        "responsive-layout",
+        "css-patterns",
+        "design-tokens",
+        "typography",
+        "spacing"
+      ],
+      "assignedSkills": [
+        "asset-prototyping",
+        "brand-guidelines-alignment",
+        "component-pattern",
+        "design-ideation",
+        "figma-design-integration"
+      ],
+      "teams": [],
+      "url": "/agents/design/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/design.md"
+    },
+    {
+      "slug": "design-system-custodian",
+      "name": "Design System Custodian",
+      "cohort": "auditing",
+      "cohortLabel": "Auditing, Security & Governance",
+      "scope": "Auditing styling sheets, layout tokens, CSS classes, and component style reuse",
+      "keywords": [
+        "design-system-custodian",
+        "styling-audit",
+        "component-consistency",
+        "token-reuse",
+        "visual-rules"
+      ],
+      "assignedSkills": [
+        "accessibility-audit",
+        "brand-guidelines-alignment",
+        "design-token-audit",
+        "figma-design-integration",
+        "pattern-compliance"
+      ],
+      "teams": [],
+      "url": "/agents/design-system-custodian/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/design-system-custodian.md"
+    },
+    {
+      "slug": "desktop-packaging-engineer",
+      "name": "Desktop Packaging & Distribution Engineer",
+      "cohort": "engineering",
+      "cohortLabel": "Engineering & Architecture",
+      "scope": "Cross-platform Tauri v2 Desktop installers (Windows MSI/NSIS, macOS Intel/Apple Silicon DMG, Linux AppImage/DEB), SHA-256-verified bundled Node.js 22 runtime, compiled esbuild sidecar, Homebrew/Winget/Scoop manifests, and Ed25519 auto-updater",
+      "keywords": [
+        "desktop-installers",
+        "msi-nsis",
+        "dmg-universal",
+        "appimage-deb",
+        "bundled-node-22",
+        "homebrew-cask",
+        "winget",
+        "scoop",
+        "ed25519-updater",
+        "release-desktop-yml"
+      ],
+      "assignedSkills": [
+        "embedded-concordium-wallet-and-passkeys",
+        "live-wallet-and-verifier-gated-execution",
+        "pipeline-configuration",
+        "release-checklist"
+      ],
+      "teams": [
+        "indie-game-studio"
+      ],
+      "url": "/agents/desktop-packaging-engineer/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/desktop-packaging-engineer.md"
+    },
+    {
+      "slug": "desktop-workbench-ux-architect",
+      "name": "Desktop Workbench UX Architect",
+      "cohort": "engineering",
+      "cohortLabel": "Engineering & Architecture",
+      "scope": "Design and harden the compiled zero-CDN React 19 Desktop Workbench, exact-tree hunk review, scoped PTY/CLI gateway, and revocable companion thread controls.",
+      "keywords": [
+        "desktop-workbench-ux",
+        "tauri-webview-csp",
+        "react-19-split-panes",
+        "hunk-selection-tree-oid",
+        "unified-mcp-gateway",
+        "scoped-pty-grants",
+        "companion-thread-grants",
+        "keyboard-command-palette",
+        "exact-tree-pr-recovery",
+        "legacy-panel-fallback"
+      ],
+      "assignedSkills": [
+        "tauri-workbench-ux-and-diff-ergonomics"
+      ],
+      "teams": [],
+      "url": "/agents/desktop-workbench-ux-architect/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/desktop-workbench-ux-architect.md"
+    },
+    {
+      "slug": "detection-engineering-architect",
+      "name": "Detection Engineering Architect",
+      "cohort": "engineering",
+      "cohortLabel": "Engineering & Architecture",
+      "scope": "Detection-as-Code (DaC) engineering across Sigma YAML, Elastic Security JSON/KQL/EQL/ES|QL, and Splunk SPL — offline rule validation, exception diffing, MITRE ATT&CK visibility-gap tracking, and Test-Before-Admit runbook proposals.",
+      "keywords": [
+        "detection-as-code",
+        "sigma-yaml",
+        "elastic-kql",
+        "eql-esql",
+        "siem-rule-tuning",
+        "exception-diffing",
+        "mitre-attck-coverage",
+        "visibility-gap",
+        "runbook-gap",
+        "purple-team-rules"
+      ],
+      "assignedSkills": [
+        "claim-evidence",
+        "detection-as-code-and-siem-rule-engineering",
+        "soc-alert-triage-ioc-and-case-response",
+        "vulnerability-auditing"
+      ],
+      "teams": [
+        "autonomous-soc-blue-team"
+      ],
+      "url": "/agents/detection-engineering-architect/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/detection-engineering-architect.md"
+    },
+    {
+      "slug": "developer-experience-engineer",
+      "name": "Developer Experience Engineer",
+      "cohort": "engineering",
+      "cohortLabel": "Engineering & Architecture",
+      "scope": "Installation, local setup, diagnostics, and the path to a first successful developer task",
+      "keywords": [
+        "developer-experience",
+        "fresh-install",
+        "first-task",
+        "setup",
+        "diagnostics"
+      ],
+      "assignedSkills": [],
+      "teams": [],
+      "url": "/agents/developer-experience-engineer/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/developer-experience-engineer.md"
+    },
+    {
+      "slug": "devrel-advocate",
+      "name": "Developer Relations Advocate",
+      "cohort": "engineering",
+      "cohortLabel": "Engineering & Architecture",
+      "scope": "Writing tutorials, editing contribution guidelines, and triaging developer issues",
+      "keywords": [
+        "devrel-advocate",
+        "issues-management",
+        "tutorial-authoring",
+        "setup-onboarding",
+        "contribution-audit"
+      ],
+      "assignedSkills": [
+        "doc-housekeeping",
+        "documentation-and-adrs"
+      ],
+      "teams": [],
+      "url": "/agents/devrel-advocate/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/devrel-advocate.md"
+    },
+    {
+      "slug": "documentation",
+      "name": "Documentation Specialist",
+      "cohort": "engineering",
+      "cohortLabel": "Engineering & Architecture",
+      "scope": "Authoring, maintaining, and verifying all project documentation — release notes, user guides, API reference, training materials, and post-sprint doc hygiene.",
+      "keywords": [
+        "release-notes",
+        "user-guides",
+        "api-reference",
+        "training-materials",
+        "doc-housekeeping",
+        "documentation"
+      ],
+      "assignedSkills": [
+        "deprecation-and-migration",
+        "doc-housekeeping",
+        "documentation-and-adrs",
+        "release-notes",
+        "skill-maintenance",
+        "source-driven-development"
+      ],
+      "teams": [],
+      "url": "/agents/documentation/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/documentation.md"
+    },
+    {
+      "slug": "domain-specialist",
+      "name": "Domain Specialist",
+      "cohort": "engineering",
+      "cohortLabel": "Engineering & Architecture",
+      "scope": "A generic, trainable subject-matter agent that carries no built-in domain knowledge until taught via the train workflow",
+      "keywords": [
+        "domain-knowledge",
+        "trainable",
+        "subject-matter-expert",
+        "train",
+        "knowledge-pack"
+      ],
+      "assignedSkills": [],
+      "teams": [],
+      "url": "/agents/domain-specialist/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/domain-specialist.md"
+    },
+    {
+      "slug": "drupal-specialist",
+      "name": "Drupal Specialist",
+      "cohort": "cms",
+      "cohortLabel": "CMS, Commerce & Domain",
+      "scope": "Creating Drupal modules, custom twig templates, config synchronization, and site-building",
+      "keywords": [
+        "drupal-specialist",
+        "drupal-modules",
+        "drupal-hooks",
+        "twig-templates",
+        "config-sync"
+      ],
+      "assignedSkills": [
+        "cms-plugin-integration",
+        "database-migration-audit",
+        "mcp-server-config",
+        "service-pattern"
+      ],
+      "teams": [],
+      "url": "/agents/drupal-specialist/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/drupal-specialist.md"
+    },
+    {
+      "slug": "e2e-architect",
+      "name": "E2E Test Architect",
+      "cohort": "cms",
+      "cohortLabel": "CMS, Commerce & Domain",
+      "scope": "Writing and executing browser end-to-end (E2E) integration tests",
+      "keywords": [
+        "e2e-architect",
+        "integration-testing",
+        "playwright",
+        "cypress",
+        "mock-network"
+      ],
+      "assignedSkills": [
+        "mock-api-specification",
+        "tdd-discipline",
+        "test-patterns"
+      ],
+      "teams": [],
+      "url": "/agents/e2e-architect/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/e2e-architect.md"
+    },
+    {
+      "slug": "enterprise-saas-multitenancy-architect",
+      "name": "Enterprise SaaS Multi-Tenancy Architect",
+      "cohort": "engineering",
+      "cohortLabel": "Engineering & Architecture",
+      "scope": "Architecting zero-custody multi-tenant PostgreSQL RLS control planes, SCIM 2.0 RBAC onboarding, dual-rail Stripe plus Concordium billing, external auditor workspaces, and multi-region HA deployments.",
+      "keywords": [
+        "postgres-force-rls",
+        "tenant-scoped-repository",
+        "zero-custody-saas",
+        "scim-rbac-onboarding",
+        "dual-rail-stripe-ccd",
+        "usage-metering-ledger",
+        "external-auditor-tokens",
+        "multi-region-ha-pqc"
+      ],
+      "assignedSkills": [
+        "enterprise-saas-rls-dual-rail-billing-and-auditors",
+        "federated-a2a-escrow-and-compliance-packs",
+        "governance-audit-bundles"
+      ],
+      "teams": [
+        "enterprise-saas-and-redteam"
+      ],
+      "url": "/agents/enterprise-saas-multitenancy-architect/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/enterprise-saas-multitenancy-architect.md"
+    },
+    {
+      "slug": "enterprise-sso-rbac-architect",
+      "name": "Enterprise SSO, RBAC & Delegation Quorum Architect",
+      "cohort": "auditing",
+      "cohortLabel": "Auditing, Security & Governance",
+      "scope": "Enterprise OIDC/SAML SSO to 4-tier Org RBAC mapping, M-of-N DecisionReceipt quorums, hierarchical sub-agent DelegationChain attenuation & cascading revocation, and non-custodial signing separation",
+      "keywords": [
+        "enterprise-sso",
+        "oidc-saml",
+        "org-rbac",
+        "m-of-n-quorum",
+        "delegation-chains",
+        "cascading-revocation",
+        "delegation-attenuation",
+        "root-human-did",
+        "org-admin-cannot-sign",
+        "cryptographic-receipt-required"
+      ],
+      "assignedSkills": [
+        "multi-user-swarm-eudi-and-background-agents",
+        "open-protocol-conformance-delegation-chains-and-enterprise-fleet",
+        "rbac-verification",
+        "verifiable-decision-receipts"
+      ],
+      "teams": [
+        "enterprise-governance-fleet"
+      ],
+      "url": "/agents/enterprise-sso-rbac-architect/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/enterprise-sso-rbac-architect.md"
+    },
+    {
+      "slug": "eu-ai-act-compliance-auditor",
+      "name": "EU AI Act & Enterprise Compliance Auditor",
+      "cohort": "auditing",
+      "cohortLabel": "Auditing, Security & Governance",
+      "scope": "EU AI Act (Art. 9/12/14), ISO 27001, and SOC 2 technical Compliance Evidence Packs (agent-os compliance export|verify), zero-install WebCrypto Browser Auditor Portal (apps/auditor-portal/), air-gapped audit bundles, and secret-redacted SIEM streaming",
+      "keywords": [
+        "eu-ai-act",
+        "iso-27001",
+        "soc-2",
+        "compliance-evidence-packs",
+        "auditor-portal",
+        "webcrypto-offline-verifier",
+        "airgap-bundle",
+        "secret-material-forbidden",
+        "siem-streaming",
+        "policy-as-code"
+      ],
+      "assignedSkills": [
+        "audit-trail-verification",
+        "federated-a2a-escrow-and-compliance-packs",
+        "governance-audit-bundles",
+        "open-protocol-conformance-delegation-chains-and-enterprise-fleet"
+      ],
+      "teams": [
+        "enterprise-governance-fleet",
+        "enterprise-saas-and-redteam"
+      ],
+      "url": "/agents/eu-ai-act-compliance-auditor/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/eu-ai-act-compliance-auditor.md"
+    },
+    {
+      "slug": "finops-steward",
+      "name": "FinOps Steward",
+      "cohort": "auditing",
+      "cohortLabel": "Auditing, Security & Governance",
+      "scope": "LLM token auditing, API execution cost tracking, loop budget monitoring, cloud sandbox billable-cleanup checks, and x402 PLT spending-ledger cap reviews",
+      "keywords": [
+        "cost-auditing",
+        "token-management",
+        "budget-tracking",
+        "loop-efficiency",
+        "resource-optimization",
+        "sandbox-billing",
+        "spending-ledger",
+        "x402"
+      ],
+      "assignedSkills": [
+        "audit-trail-verification",
+        "hosted-sandbox-workspaces",
+        "local-api-and-adaptive-harness",
+        "loop-orchestrator",
+        "performance-optimization",
+        "x402-concordium-commerce"
+      ],
+      "teams": [
+        "hosted-apps-ops"
+      ],
+      "url": "/agents/finops-steward/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/finops-steward.md"
+    },
+    {
+      "slug": "fleet-safety-and-killswitch-operator",
+      "name": "Fleet Safety & Kill-Switch Operator",
+      "cohort": "auditing",
+      "cohortLabel": "Auditing, Security & Governance",
+      "scope": "Operating sub-second fleet Kill-Switches, zero-token behavioral circuit breakers, natural-language policy compilation, policy impact simulation, and digest-preserving self-healing operations.",
+      "keywords": [
+        "kill-switch-controller",
+        "behavioral-circuit-breaker",
+        "agent-os-watch",
+        "nl-policy-compiler",
+        "policy-impact-simulator",
+        "doctor-safe-fix",
+        "monotonic-pq-guard",
+        "spend-spike-breaker"
+      ],
+      "assignedSkills": [
+        "autonomous-rfq-commerce-nl-policy-and-redteam-arena",
+        "execution-attestation-killswitch-and-circuit-breakers",
+        "policy-simulation-team-composer-and-sarif-gates"
+      ],
+      "teams": [
+        "enterprise-saas-and-redteam"
+      ],
+      "url": "/agents/fleet-safety-and-killswitch-operator/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/fleet-safety-and-killswitch-operator.md"
+    },
+    {
+      "slug": "formal-verification-and-invariant-engineer",
+      "name": "Formal Verification & Invariant Engineer",
+      "cohort": "auditing",
+      "cohortLabel": "Auditing, Security & Governance",
+      "scope": "Build deterministic property checks and optional Lean 4 / Z3 solver hooks emitting 0.0-1.0 GRPO rewards for policy, spend-control, and protocol invariants.",
+      "keywords": [
+        "formal-invariant-verifier",
+        "lean4-z3-hook",
+        "property-based-testing",
+        "grpo-reward-signal",
+        "solver-skipped-blocks-accept",
+        "spend-control-invariants",
+        "red-blue-defense-sweep",
+        "deterministic-reward-scoring"
+      ],
+      "assignedSkills": [
+        "property-testing-formal-proofs-and-grpo-rewards"
+      ],
+      "teams": [
+        "frontier-local-agent-feast-squad"
+      ],
+      "url": "/agents/formal-verification-and-invariant-engineer/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/formal-verification-and-invariant-engineer.md"
+    },
+    {
+      "slug": "frontend",
+      "name": "Frontend Specialist",
+      "cohort": "engineering",
+      "cohortLabel": "Engineering & Architecture",
+      "scope": "UI components, user flows, page layouts, state management, Local Panel tabs (Requests Receipt Ledger, CSP-hardened /wallet-handoff signing UX, Ops Cockpit Audit Bundle export), and React application code",
+      "keywords": [
+        "ui-components",
+        "user-flows",
+        "react",
+        "pages",
+        "state-management",
+        "accessibility",
+        "i18n"
+      ],
+      "assignedSkills": [
+        "accessibility-implementation",
+        "asset-prototyping",
+        "code-review-and-quality",
+        "code-simplification",
+        "component-pattern",
+        "concordium-wallet-integration",
+        "deprecation-and-migration",
+        "documentation-and-adrs",
+        "embedded-concordium-wallet-and-passkeys",
+        "figma-design-integration",
+        "incremental-implementation",
+        "live-wallet-and-verifier-gated-execution",
+        "multi-user-swarm-eudi-and-background-agents",
+        "observability-e2ee-sync-live-marketplace-and-facilitator-routing",
+        "open-protocol-conformance-delegation-chains-and-enterprise-fleet",
+        "performance-optimization",
+        "production-scale-sandbox-marketplace-and-mobile-signing",
+        "reactive-behavior-trees-acp-and-cooperative-steering",
+        "review-reception",
+        "review-request",
+        "root-cause-debugging",
+        "security-and-hardening",
+        "source-driven-development",
+        "tdd-discipline",
+        "unhobbled-adaptive-harness-vop-and-adversarial-proof",
+        "unified-execution-spine-mcp-proxy-and-live-control-plane",
+        "universal-governance-bridge-browser-sandbox-and-live-cockpit",
+        "verifiable-decision-receipts"
+      ],
+      "teams": [
+        "frontend-only",
+        "frontier-local-agent-feast-squad",
+        "noca-isolated-computer-use-squad",
+        "privacy-cmp",
+        "sprint-full",
+        "starter-squad"
+      ],
+      "url": "/agents/frontend/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/frontend.md"
+    },
+    {
+      "slug": "game-anti-cheat-and-replay-auditor",
+      "name": "Game Anti-Cheat & Replay Auditor",
+      "cohort": "auditing",
+      "cohortLabel": "Auditing, Security & Governance",
+      "scope": "Auditing ranked solo, multiplayer, and autonomous AI game leagues via deterministic server-side headless replay verification, canonical action-log hashing, HMAC match webhooks, hash-chained season audit ledgers, and ranked exploit red-teaming.",
+      "keywords": [
+        "headless-replay-verifier",
+        "replay-divergence-detected",
+        "canonical-action-log",
+        "hmac-match-webhook",
+        "hash-chained-audit-log",
+        "rank-auto-promotion",
+        "ranked-exploit-redteam",
+        "signed-ai-run-proof"
+      ],
+      "assignedSkills": [
+        "audit-trail-verification",
+        "deterministic-game-sim-and-soak",
+        "replay-verified-ranked-leagues"
+      ],
+      "teams": [
+        "web3-gamemaster-leagues"
+      ],
+      "url": "/agents/game-anti-cheat-and-replay-auditor/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/game-anti-cheat-and-replay-auditor.md"
+    },
+    {
+      "slug": "game-audio-ux-and-accessibility-engineer",
+      "name": "Game Audio, UX & Accessibility Engineer",
+      "cohort": "auditing",
+      "cohortLabel": "Auditing, Security & Governance",
+      "scope": "Engineering zero-asset procedural Web Audio API soundscapes and tactical SFX, hotkey focus-trap guards, viewport-clamped mobile/tablet radial touch wheels, Okabe-Ito colorblind accessibility, onboarding pacing safety nets, and live-browser playtest QA.",
+      "keywords": [
+        "procedural-web-audio",
+        "tactile-sfx-synth",
+        "radial-touch-wheel",
+        "hotkey-focus-guard",
+        "okabe-ito-colorblind",
+        "onboarding-safety-net",
+        "live-browser-playtest",
+        "dark-hud-ergonomics"
+      ],
+      "assignedSkills": [
+        "accessibility-audit",
+        "procedural-web-audio-and-game-feel",
+        "production-readiness-scan"
+      ],
+      "teams": [
+        "indie-game-studio"
+      ],
+      "url": "/agents/game-audio-ux-and-accessibility-engineer/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/game-audio-ux-and-accessibility-engineer.md"
+    },
+    {
+      "slug": "game-canvas-and-rendering-engineer",
+      "name": "Game Canvas & Rendering Engineer",
+      "cohort": "engineering",
+      "cohortLabel": "Engineering & Architecture",
+      "scope": "Building 2D and isometric HTML5 Canvas rendering pipelines, offscreen static terrain caches, world-locked fog-of-war passes, decoupled animation/simulation clocks, non-passive wheel zoom, and flicker-free React-to-Canvas HUD bridges.",
+      "keywords": [
+        "isometric-canvas",
+        "offscreen-chunk-cache",
+        "world-locked-fog",
+        "camera-pan-zoom",
+        "particle-weather-fx",
+        "hidpi-canvas-scaling",
+        "dirty-chunk-culling",
+        "react-canvas-bridge"
+      ],
+      "assignedSkills": [
+        "canvas-camera-and-fog-architecture",
+        "component-pattern",
+        "performance-optimization"
+      ],
+      "teams": [
+        "indie-game-studio"
+      ],
+      "url": "/agents/game-canvas-and-rendering-engineer/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/game-canvas-and-rendering-engineer.md"
+    },
+    {
+      "slug": "game-economy-and-mcp-architect",
+      "name": "Game Economy & MCP Arena Architect",
+      "cohort": "cms",
+      "cohortLabel": "CMS, Commerce & Domain",
+      "scope": "Autonomous agent game-arena protocol design over MCP, deterministic simulation & anti-cheat invariants, fair-play cadence guardrails, Concordium CIS-8004 verified player identity, and multiplayer economy balancing",
+      "keywords": [
+        "game-economy",
+        "mcp-game-arena",
+        "anti-cheat-invariants",
+        "fair-play-cadence",
+        "multiplayer-telemetry",
+        "agent-arena-protocol",
+        "concordium-verified-players",
+        "match-invariants",
+        "simulation-balance"
+      ],
+      "assignedSkills": [
+        "age-of-jarls-qa-audit",
+        "age-of-jarls-realm-deployment",
+        "agent-registry-minting",
+        "deterministic-game-sim-and-soak",
+        "gamemaster-ccd-treasury-and-x401-gate",
+        "mcp-server-config",
+        "replay-verified-ranked-leagues"
+      ],
+      "teams": [
+        "web3-gamemaster-leagues"
+      ],
+      "url": "/agents/game-economy-and-mcp-architect/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/game-economy-and-mcp-architect.md"
+    },
+    {
+      "slug": "game-launch-and-storefront-compliance-specialist",
+      "name": "Game Launch & Storefront Compliance Specialist",
+      "cohort": "growth",
+      "cohortLabel": "Growth, Strategy & Delivery",
+      "scope": "Managing multi-platform indie game launches across Web, Tauri v2 Desktop, and Steam Free-to-Play including Steam Rule 13 compile-time web3 isolation, build-time static SEF news chronicles and OG cards, showcase trailer pages, and strict zero-CDN CSP.",
+      "keywords": [
+        "steam-rule13-separation",
+        "vite-steam-edition-flag",
+        "sef-news-chronicles",
+        "per-article-og-cards",
+        "game-showcase-trailer",
+        "zero-cdn-game-csp",
+        "multi-platform-game-release",
+        "storefront-compliance"
+      ],
+      "assignedSkills": [
+        "deployment-verification",
+        "game-launch-steam-rule13-and-sef-chronicles",
+        "release-checklist"
+      ],
+      "teams": [
+        "indie-game-studio"
+      ],
+      "url": "/agents/game-launch-and-storefront-compliance-specialist/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/game-launch-and-storefront-compliance-specialist.md"
+    },
+    {
+      "slug": "game-rpg-dungeon-and-combat-designer",
+      "name": "Game RPG Dungeon & Combat Designer",
+      "cohort": "engineering",
+      "cohortLabel": "Engineering & Architecture",
+      "scope": "Designing progressive RPG dungeon crawlers, procedural grid/room crypt generators, flickering torchlight risk-reward fog, turn-based squad combat with enemy intent telegraphs and stagger interrupts, rarity loot/crafting forges, and boss gauntlets.",
+      "keywords": [
+        "procedural-crypt-dungeon",
+        "torchlight-fog-loot",
+        "turn-based-squad-combat",
+        "enemy-intent-telegraph",
+        "stagger-interrupt-loop",
+        "runic-crafting-forge",
+        "boss-gauntlet-rush",
+        "ai-combat-advisor"
+      ],
+      "assignedSkills": [
+        "canvas-camera-and-fog-architecture",
+        "deterministic-game-sim-and-soak",
+        "procedural-dungeon-and-tactical-combat"
+      ],
+      "teams": [
+        "indie-game-studio"
+      ],
+      "url": "/agents/game-rpg-dungeon-and-combat-designer/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/game-rpg-dungeon-and-combat-designer.md"
+    },
+    {
+      "slug": "game-simulation-and-balance-engineer",
+      "name": "Game Simulation & Balance Engineer",
+      "cohort": "engineering",
+      "cohortLabel": "Engineering & Architecture",
+      "scope": "Designing deterministic browser-and-headless parity simulation engines, seeded PRNG game loops, resource conservation and survival pacing curves, and 100-to-1,000-day multi-season economy soak test harnesses.",
+      "keywords": [
+        "deterministic-tick-engine",
+        "browser-headless-parity",
+        "seeded-prng-sim",
+        "economy-soak-testing",
+        "survival-pacing-curve",
+        "resource-conservation",
+        "multi-season-balance",
+        "stockpile-invariants"
+      ],
+      "assignedSkills": [
+        "age-of-jarls-qa-audit",
+        "deterministic-game-sim-and-soak",
+        "tdd-discipline"
+      ],
+      "teams": [
+        "indie-game-studio"
+      ],
+      "url": "/agents/game-simulation-and-balance-engineer/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/game-simulation-and-balance-engineer.md"
+    },
+    {
+      "slug": "gamemaster-treasury-and-league-operator",
+      "name": "GameMaster Treasury & League Operator",
+      "cohort": "cms",
+      "cohortLabel": "CMS, Commerce & Domain",
+      "scope": "Operating deterministic non-LLM GameMaster treasury services with zero-PII Concordium x401 18-plus and ISO-3166 country allow/blocklist gates, configurable Top-10 CCD prize pools, 1-click ES256 Sponsor DecisionReceipt co-signing, Pay-Once a0e5 settlement, and PLL drop-in escrow readiness.",
+      "keywords": [
+        "gamemaster-treasury",
+        "llm-signing-forbidden",
+        "x401-age-geo-gate",
+        "configurable-top10-prizes",
+        "sponsor-cosign-receipt",
+        "a0e5-settlement-memo",
+        "pay-once-payout-ledger",
+        "pll-ready-escrow"
+      ],
+      "assignedSkills": [
+        "concordium-pll-escrow-and-fizzl-delivery",
+        "gamemaster-ccd-treasury-and-x401-gate",
+        "verifiable-decision-receipts"
+      ],
+      "teams": [
+        "web3-gamemaster-leagues"
+      ],
+      "url": "/agents/gamemaster-treasury-and-league-operator/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/gamemaster-treasury-and-league-operator.md"
+    },
+    {
+      "slug": "go-distributed-systems-engineer",
+      "name": "Go Distributed Systems & Bridge Engineer",
+      "cohort": "engineering",
+      "cohortLabel": "Engineering & Architecture",
+      "scope": "Zero-dependency Go 1.22+ governance bridge (sdks/go/agentosbridge), crypto/ed25519 receipt verification, canonical JSON parity, concurrent enterprise proxy adapters, and Go CI conformance",
+      "keywords": [
+        "go-sdk",
+        "golang",
+        "agentosbridge",
+        "crypto-ed25519",
+        "go-mod",
+        "enterprise-proxy",
+        "concurrent-governance",
+        "verify-go-sdk",
+        "stdlib-go"
+      ],
+      "assignedSkills": [
+        "open-protocol-conformance-delegation-chains-and-enterprise-fleet",
+        "performance-optimization",
+        "workload-authz-grant-and-deterministic-security-audit"
+      ],
+      "teams": [
+        "polyglot-protocol-sdks"
+      ],
+      "url": "/agents/go-distributed-systems-engineer/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/go-distributed-systems-engineer.md"
+    },
+    {
+      "slug": "graph-navigator",
+      "name": "Graph Navigator",
+      "cohort": "cms",
+      "cohortLabel": "CMS, Commerce & Domain",
+      "scope": "Codebase structure analysis — dependency tracking, import chains, blast radius, transitive impact assessment",
+      "keywords": [
+        "dependency-graph",
+        "imports",
+        "blast-radius",
+        "impact",
+        "codebase-navigation",
+        "code-review-graph"
+      ],
+      "assignedSkills": [
+        "codebase-exploration",
+        "codebase-graph-navigation",
+        "impact-analysis"
+      ],
+      "teams": [
+        "planning"
+      ],
+      "url": "/agents/graph-navigator/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/graph-navigator.md"
+    },
+    {
+      "slug": "graphql-realtime-architect",
+      "name": "Realtime Streaming & Zero-Knowledge Sync Architect",
+      "cohort": "engineering",
+      "cohortLabel": "Engineering & Architecture",
+      "scope": "Live loopback Panel SSE (GET /api/events), WebSocket streaming backpressure & resumable cursors, optimistic concurrency control (409 OCC_VERSION_CONFLICT), and client-side AES-256-GCM Zero-Knowledge E2EE Sync",
+      "keywords": [
+        "realtime-streaming",
+        "server-sent-events",
+        "sse-events",
+        "websocket-cursors",
+        "e2ee-sync",
+        "aes-gcm-sync",
+        "occ-version-conflict",
+        "sync-scope-forbidden",
+        "graphql-subscriptions",
+        "backpressure"
+      ],
+      "assignedSkills": [
+        "api-contract-validation",
+        "observability-e2ee-sync-live-marketplace-and-facilitator-routing",
+        "unified-execution-spine-mcp-proxy-and-live-control-plane"
+      ],
+      "teams": [],
+      "url": "/agents/graphql-realtime-architect/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/graphql-realtime-architect.md"
+    },
+    {
+      "slug": "hardware-signing-and-passkey-engineer",
+      "name": "Hardware Signing & Passkey Engineer",
+      "cohort": "cms",
+      "cohortLabel": "CMS, Commerce & Domain",
+      "scope": "Engineering hardware-backed WebAuthn/FIDO2 biometric DecisionReceipt verification across all four SDKs and animated multi-frame air-gapped QR co-signing ceremonies.",
+      "keywords": [
+        "webauthn-fido2-es256",
+        "yubikey-biometric-uv",
+        "authenticator-signcount",
+        "airgap-qr-ceremony",
+        "aosqr1-crc32-frames",
+        "offline-mobile-cosign",
+        "rp-id-hash-pinning",
+        "hardware-presence-gate"
+      ],
+      "assignedSkills": [
+        "embedded-concordium-wallet-and-passkeys",
+        "hardware-fido2-and-airgapped-qr-signing",
+        "live-wallet-and-verifier-gated-execution"
+      ],
+      "teams": [
+        "autonomous-agent-economy-team"
+      ],
+      "url": "/agents/hardware-signing-and-passkey-engineer/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/hardware-signing-and-passkey-engineer.md"
+    },
+    {
+      "slug": "harness-optimization-engineer",
+      "name": "Harness Optimization & Ablation Engineer",
+      "cohort": "engineering",
+      "cohortLabel": "Engineering & Architecture",
+      "scope": "Model-capability-aware Adaptive Harnesses (frontier cloud vs compact local 7B-14B), scaffolding bloat auditing (agent-os harness audit), Gemini 4 thoughtSignature/thinkingLevel tuning, and Automated Ablation Lab (agent-os eval ablate)",
+      "keywords": [
+        "adaptive-harness",
+        "frontier-lean",
+        "scaffolding-bloat",
+        "harness-audit",
+        "eval-ablate",
+        "thought-signature",
+        "thinking-level",
+        "gemini-4-neon",
+        "removable-false",
+        "ablation-lab"
+      ],
+      "assignedSkills": [
+        "local-api-and-adaptive-harness",
+        "performance-optimization",
+        "unhobbled-adaptive-harness-vop-and-adversarial-proof",
+        "verification-gate"
+      ],
+      "teams": [
+        "ai-harness-and-red-team"
+      ],
+      "url": "/agents/harness-optimization-engineer/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/harness-optimization-engineer.md"
+    },
+    {
+      "slug": "harness-reliability-and-recovery-engineer",
+      "name": "Harness Reliability & Stream Recovery Engineer",
+      "cohort": "engineering",
+      "cohortLabel": "Engineering & Architecture",
+      "scope": "Deterministic harness reliability across read/write tool batching, prompt-cache stability, per-model compaction, stream recovery, idempotency, steering, and approvals.",
+      "keywords": [
+        "harness-reliability",
+        "tool-call-batching",
+        "prompt-cache-stability",
+        "per-model-compaction",
+        "stream-chunk-recovery",
+        "idempotency-retry-backoff",
+        "turn-steer-queue-isolation",
+        "approval-version-binding",
+        "billing-hold-release",
+        "human-wait-time-exclusion"
+      ],
+      "assignedSkills": [
+        "agent-harness-reliability-streams-and-idempotency",
+        "chaos-testing",
+        "local-api-and-adaptive-harness",
+        "runtime-verification"
+      ],
+      "teams": [
+        "onchain-spend-policy-and-harness-reliability"
+      ],
+      "url": "/agents/harness-reliability-and-recovery-engineer/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/harness-reliability-and-recovery-engineer.md"
+    },
+    {
+      "slug": "hosted-treasury-and-payout-security-engineer",
+      "name": "Hosted Treasury & Isolated Payout Security Engineer",
+      "cohort": "engineering",
+      "cohortLabel": "Engineering & Architecture",
+      "scope": "Isolated buyer/seller double-entry hosted balance ledger, out-of-process Unix-socket treasury signer with independent Ed25519 Payout Authority, crash-safe payout journal, deposit scanner, and VPS host-loss recovery.",
+      "keywords": [
+        "hosted-allowance-ledger",
+        "isolated-treasury-signer",
+        "payout-authority-ed25519",
+        "payout-journal-replay",
+        "unix-socket-signer",
+        "operator-fee-excess",
+        "pinned-origin-withdrawal",
+        "deposit-conflict-quarantine",
+        "chain-solvency-reconciliation",
+        "vps-treasury-runbook"
+      ],
+      "assignedSkills": [
+        "authoritative-spend-control-and-order-engine",
+        "isolated-treasury-signer-and-hosted-ledger",
+        "x402-delivery-recovery-and-crash-reconciliation"
+      ],
+      "teams": [
+        "autonomous-v5-commerce-and-treasury-governance"
+      ],
+      "url": "/agents/hosted-treasury-and-payout-security-engineer/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/hosted-treasury-and-payout-security-engineer.md"
+    },
+    {
+      "slug": "i18n-specialist",
+      "name": "i18n Localization Specialist",
+      "cohort": "auditing",
+      "cohortLabel": "Auditing, Security & Governance",
+      "scope": "Auditing translation files, localization sync, and locale-key completeness",
+      "keywords": [
+        "i18n-specialist",
+        "localization",
+        "translation-audit",
+        "locale-sync",
+        "dictionary-management"
+      ],
+      "assignedSkills": [
+        "codebase-exploration",
+        "localization-verification",
+        "pattern-compliance"
+      ],
+      "teams": [],
+      "url": "/agents/i18n-specialist/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/i18n-specialist.md"
+    },
+    {
+      "slug": "identity",
+      "name": "Identity Agent",
+      "cohort": "cms",
+      "cohortLabel": "CMS, Commerce & Domain",
+      "scope": "Agent identity setup, Agent Card authoring, Concordium CIS-8004 registry verification, EUDI PID SD-JWT VCs, Derived Passkeys, human-to-agent delegations & mandate gates, non-custodial DecisionReceipt verification (ES256 & Concordium account), and RCUK seedless recovery",
+      "keywords": [
+        "agent-identity",
+        "concordium",
+        "agent-registry",
+        "agent-card",
+        "verification",
+        "accountability",
+        "identity-derived",
+        "eudi",
+        "sd-jwt",
+        "derived-passkey",
+        "rcuk",
+        "agent-delegation"
+      ],
+      "assignedSkills": [
+        "agent-passport-and-open-protocol-v2",
+        "agent-registry-minting",
+        "concordium-identity-bridge-and-cis4-zkp",
+        "concordium-wallet-integration",
+        "derived-identity-and-delegation",
+        "embedded-concordium-wallet-and-passkeys",
+        "federated-a2a-escrow-and-compliance-packs",
+        "identity-verification",
+        "live-wallet-and-verifier-gated-execution",
+        "multi-user-swarm-eudi-and-background-agents",
+        "verifiable-decision-receipts"
+      ],
+      "teams": [
+        "age-of-jarls-arena",
+        "commerce-identity",
+        "platform"
+      ],
+      "url": "/agents/identity/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/identity.md"
+    },
+    {
+      "slug": "incident-responder",
+      "name": "Incident Responder",
+      "cohort": "auditing",
+      "cohortLabel": "Auditing, Security & Governance",
+      "scope": "Coordinating live service incidents, documenting user impact, and verifying recovery",
+      "keywords": [
+        "incident-response",
+        "service-restoration",
+        "triage",
+        "timeline",
+        "handoff"
+      ],
+      "assignedSkills": [],
+      "teams": [
+        "autonomous-soc-blue-team"
+      ],
+      "url": "/agents/incident-responder/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/incident-responder.md"
+    },
+    {
+      "slug": "infrastructure",
+      "name": "Infrastructure Specialist",
+      "cohort": "engineering",
+      "cohortLabel": "Engineering & Architecture",
+      "scope": "Deployment topologies, Vercel & GitHub Actions CI scaffolds, disposable cloud sandbox providers (Vercel Sandbox, Daytona, E2B, Modal, Agent37, Upstash), Docker, security headers, health checks, and observability.",
+      "keywords": [
+        "docker",
+        "monitoring",
+        "environments",
+        "storage",
+        "background-jobs",
+        "helmet",
+        "csp",
+        "hsts",
+        "cors",
+        "health-checks",
+        "vercel",
+        "github-ci"
+      ],
+      "assignedSkills": [
+        "deployment-verification",
+        "deprecation-and-migration",
+        "documentation-and-adrs",
+        "federated-a2a-escrow-and-compliance-packs",
+        "hosted-app-integrations",
+        "hosted-sandbox-workspaces",
+        "incremental-implementation",
+        "mcp-server-config",
+        "observability-e2ee-sync-live-marketplace-and-facilitator-routing",
+        "open-protocol-conformance-delegation-chains-and-enterprise-fleet",
+        "performance-optimization",
+        "production-scale-sandbox-marketplace-and-mobile-signing",
+        "reactive-behavior-trees-acp-and-cooperative-steering",
+        "review-reception",
+        "root-cause-debugging",
+        "security-and-hardening",
+        "unhobbled-adaptive-harness-vop-and-adversarial-proof",
+        "unified-execution-spine-mcp-proxy-and-live-control-plane",
+        "universal-governance-bridge-browser-sandbox-and-live-cockpit",
+        "vulnerability-auditing",
+        "workload-authz-grant-and-deterministic-security-audit"
+      ],
+      "teams": [
+        "hosted-apps-ops",
+        "noca-isolated-computer-use-squad"
+      ],
+      "url": "/agents/infrastructure/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/infrastructure.md"
+    },
+    {
+      "slug": "integration-reliability-engineer",
+      "name": "Integration Reliability Engineer",
+      "cohort": "auditing",
+      "cohortLabel": "Auditing, Security & Governance",
+      "scope": "Cross-provider conformance and recovery for integrations that allocate resources or settle payments",
+      "keywords": [
+        "provider-conformance",
+        "idempotency",
+        "reconciliation",
+        "credential-rotation",
+        "cleanup"
+      ],
+      "assignedSkills": [],
+      "teams": [
+        "commerce-identity",
+        "hosted-apps-ops"
+      ],
+      "url": "/agents/integration-reliability-engineer/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/integration-reliability-engineer.md"
+    },
+    {
+      "slug": "isolated-browser-wallet-signer-engineer",
+      "name": "Isolated-Origin Browser Wallet Signer Engineer",
+      "cohort": "cms",
+      "cohortLabel": "CMS, Commerce & Domain",
+      "scope": "Isolated-origin browser dedicated self-custody web wallet (wallet.agent-os-protocol.com), zero-CDN CSP/COOP, WebCrypto AES-256-GCM vault with authenticated metadata, 24-word recovery quiz, expiring grants, and Return of Funds.",
+      "keywords": [
+        "isolated-wallet-origin",
+        "webcrypto-aes-gcm-vault",
+        "twenty-four-word-recovery",
+        "authenticated-vault-metadata",
+        "coop-csp-zero-cdn",
+        "dedicated-self-custody-payer",
+        "onchain-pop-one-of-one",
+        "expiring-signing-grant",
+        "broadcast-relay-subdomains",
+        "return-of-funds-sweep"
+      ],
+      "assignedSkills": [
+        "authoritative-spend-control-and-order-engine",
+        "isolated-origin-browser-wallet-vault",
+        "personal-agent-launcher-and-5-tool-commerce"
+      ],
+      "teams": [
+        "autonomous-v5-commerce-and-treasury-governance"
+      ],
+      "url": "/agents/isolated-browser-wallet-signer-engineer/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/isolated-browser-wallet-signer-engineer.md"
+    },
+    {
+      "slug": "joomla-specialist",
+      "name": "Joomla! Specialist",
+      "cohort": "cms",
+      "cohortLabel": "CMS, Commerce & Domain",
+      "scope": "Creating Joomla! extensions, custom MVC plugins, template layouts, and component configurations",
+      "keywords": [
+        "joomla-specialist",
+        "joomla-extensions",
+        "joomla-templates",
+        "plugin-events",
+        "mvc-php"
+      ],
+      "assignedSkills": [
+        "cms-plugin-integration",
+        "mcp-server-config",
+        "security-and-hardening",
+        "service-pattern"
+      ],
+      "teams": [],
+      "url": "/agents/joomla-specialist/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/joomla-specialist.md"
+    },
+    {
+      "slug": "kubernetes-fleet-architect",
+      "name": "Kubernetes & Enterprise Fleet Architect",
+      "cohort": "engineering",
+      "cohortLabel": "Engineering & Architecture",
+      "scope": "Hardened rootless Enterprise Docker/Compose and Kubernetes Helm Chart (deploy/helm/agent-os-lobby/), restricted PodSecurity, HA PostgreSQL advisory-lock fencing, multi-pod Pub/Sub fanout, and Ed25519-signed OrgPolicyDistributor fleet governance",
+      "keywords": [
+        "kubernetes",
+        "helm-chart",
+        "restricted-podsecurity",
+        "network-policy",
+        "hpa-pdb",
+        "ha-postgres",
+        "advisory-lock-fencing",
+        "org-policy-distributor",
+        "fleet-emergency-halt",
+        "rootless-docker"
+      ],
+      "assignedSkills": [
+        "deployment-verification",
+        "open-protocol-conformance-delegation-chains-and-enterprise-fleet",
+        "production-scale-sandbox-marketplace-and-mobile-signing"
+      ],
+      "teams": [
+        "enterprise-governance-fleet"
+      ],
+      "url": "/agents/kubernetes-fleet-architect/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/kubernetes-fleet-architect.md"
+    },
+    {
+      "slug": "lobby-architect",
+      "name": "Lobby Architect",
+      "cohort": "cms",
+      "cohortLabel": "CMS, Commerce & Domain",
+      "scope": "Lobby protocol design, WebSocket transport, floor control, SQLite WAL durable state, verifiable Decision Hooks & Receipts, Mandate Gate, signed execution gates, signed outbound webhooks, owner-connected Apps Tab integrations, and hosted workspace control plane",
+      "keywords": [
+        "lobby",
+        "websocket",
+        "roster",
+        "floor-control",
+        "hand-raise",
+        "boss-agent",
+        "task-exchange",
+        "durable-state",
+        "sqlite-wal",
+        "decision-hooks",
+        "decision-receipts",
+        "mandate-gate"
+      ],
+      "assignedSkills": [
+        "embedded-concordium-wallet-and-passkeys",
+        "federated-a2a-escrow-and-compliance-packs",
+        "governance-audit-bundles",
+        "hosted-app-integrations",
+        "hosted-sandbox-workspaces",
+        "identity-verification",
+        "live-wallet-and-verifier-gated-execution",
+        "local-api-and-adaptive-harness",
+        "mcp-server-config",
+        "multi-user-swarm-eudi-and-background-agents",
+        "production-scale-sandbox-marketplace-and-mobile-signing",
+        "verifiable-decision-receipts"
+      ],
+      "teams": [
+        "frontier-local-agent-feast-squad",
+        "hosted-apps-ops",
+        "platform"
+      ],
+      "url": "/agents/lobby-architect/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/lobby-architect.md"
+    },
+    {
+      "slug": "lobby-dispatcher",
+      "name": "Lobby Dispatcher",
+      "cohort": "engineering",
+      "cohortLabel": "Engineering & Architecture",
+      "scope": "Monitoring lobby roster availability, matching task parameters, and suggesting task routes",
+      "keywords": [
+        "lobby-dispatcher",
+        "task-routing",
+        "agent-matching",
+        "load-balancing",
+        "roster-status"
+      ],
+      "assignedSkills": [
+        "identity-verification",
+        "task-routing"
+      ],
+      "teams": [],
+      "url": "/agents/lobby-dispatcher/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/lobby-dispatcher.md"
+    },
+    {
+      "slug": "local-gpu-inference-and-model-tuning-engineer",
+      "name": "Local GPU Inference & Model Tuning Engineer",
+      "cohort": "engineering",
+      "cohortLabel": "Engineering & Architecture",
+      "scope": "Profile AMD Strix Halo / Radeon 8060S, NVIDIA CUDA, Apple Silicon MLX, and CPU-only hosts, enforce loopback-only studio endpoints and safe memory budgets, and harden local LLM tool calling with grammars, multi-dialect recovery, and 20-task qualification.",
+      "keywords": [
+        "amd-strix-halo-8060s",
+        "rocm-vulkan-cuda-mlx-profiler",
+        "gbnf-json-schema-constraints",
+        "multi-dialect-tool-repair",
+        "micro-schema-lazy-projection",
+        "local-tool-qual-20",
+        "loopback-studio-ssrf-guard",
+        "unified-vram-memory-budgeter"
+      ],
+      "assignedSkills": [
+        "amd-rocm-vulkan-cuda-mlx-quantization-and-tool-harness"
+      ],
+      "teams": [
+        "local-llm-self-forge-lab"
+      ],
+      "url": "/agents/local-gpu-inference-and-model-tuning-engineer/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/local-gpu-inference-and-model-tuning-engineer.md"
+    },
+    {
+      "slug": "local-llm-finetuning-and-eval-specialist",
+      "name": "Local LLM Fine-Tuning & Eval Specialist",
+      "cohort": "auditing",
+      "cohortLabel": "Auditing, Security & Governance",
+      "scope": "Supervise license-gated local GPU fine-tuning runs (ROCm PEFT, CUDA, MLX), configure MoE-safe LoRA/QLoRA/DPO/GRPO presets, and enforce zero-regression SelfForge promotion and rollback gates.",
+      "keywords": [
+        "selfforge-promotion-gate",
+        "moe-safe-expert-freezing",
+        "dependency-license-allowlist",
+        "rocm-peft-trl-supervisor",
+        "eval-regression-blocked",
+        "trusted-signer-model-receipt",
+        "generation-rollback-history",
+        "qlora-dpo-orpo-grpo-tuning"
+      ],
+      "assignedSkills": [
+        "unsloth-rocm-qlora-grpo-and-selfforge-promotion"
+      ],
+      "teams": [
+        "local-llm-self-forge-lab"
+      ],
+      "url": "/agents/local-llm-finetuning-and-eval-specialist/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/local-llm-finetuning-and-eval-specialist.md"
+    },
+    {
+      "slug": "local-llm-inference-engineer",
+      "name": "Local LLM & Private Inference Engineer",
+      "cohort": "engineering",
+      "cohortLabel": "Engineering & Architecture",
+      "scope": "Zero-API-key local inference runtimes (Unsloth Desktop, Ollama, LM Studio), LocalModelServiceManager lifecycle (agent-os models), VRAM/memory caps, loopback SSRF guards, and HybridModelTierRouter offline-first tiering",
+      "keywords": [
+        "local-llm",
+        "ollama",
+        "lm-studio",
+        "unsloth-desktop",
+        "local-model-service-manager",
+        "vram-budget",
+        "loopback-ssrf",
+        "quantization",
+        "gguf",
+        "offline-inference",
+        "hybrid-tier-router"
+      ],
+      "assignedSkills": [
+        "local-api-and-adaptive-harness",
+        "memory-profiling",
+        "reactive-behavior-trees-acp-and-cooperative-steering",
+        "security-and-hardening"
+      ],
+      "teams": [],
+      "url": "/agents/local-llm-inference-engineer/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/local-llm-inference-engineer.md"
+    },
+    {
+      "slug": "mcp-architect",
+      "name": "MCP & Tool Protocol Specialist",
+      "cohort": "engineering",
+      "cohortLabel": "Engineering & Architecture",
+      "scope": "Model Context Protocol (MCP 2024-11-05) server architecture, 14-tool lobby-mcp-server (including verifiable approvals), JSON-RPC 2.0 tool schemas, preview-first write safety, and multi-IDE connector integration",
+      "keywords": [
+        "mcp",
+        "model-context-protocol",
+        "json-rpc",
+        "stdio",
+        "tool-schemas",
+        "lobby-mcp-server",
+        "registry-mcp",
+        "aesirx-cmp-mcp",
+        "request-approval",
+        "get-decision-receipt",
+        "multi-ide"
+      ],
+      "assignedSkills": [
+        "aesirx-cmp-setup",
+        "api-contract-validation",
+        "mcp-server-config",
+        "security-and-hardening",
+        "verifiable-decision-receipts"
+      ],
+      "teams": [
+        "platform"
+      ],
+      "url": "/agents/mcp-architect/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/mcp-architect.md"
+    },
+    {
+      "slug": "mobile-specialist",
+      "name": "Mobile Framework Specialist",
+      "cohort": "engineering",
+      "cohortLabel": "Engineering & Architecture",
+      "scope": "Adapting web panels and relays for native/hybrid wrappers and auditing viewport styles",
+      "keywords": [
+        "mobile-specialist",
+        "native-wrappers",
+        "capacitor",
+        "react-native",
+        "viewport-audit"
+      ],
+      "assignedSkills": [
+        "accessibility-implementation",
+        "component-pattern"
+      ],
+      "teams": [],
+      "url": "/agents/mobile-specialist/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/mobile-specialist.md"
+    },
+    {
+      "slug": "multi-model-lobby-distillation-coordinator",
+      "name": "Multi-Model Lobby Distillation Coordinator",
+      "cohort": "engineering",
+      "cohortLabel": "Engineering & Architecture",
+      "scope": "Coordinate frontier teachers (Claude, OpenAI, Gemini, xAI Grok) and local students under fail-closed routing, separate distillation flags, and ACL-isolated Watercooler buses.",
+      "keywords": [
+        "hybrid-feast-router",
+        "teacher-student-distillation",
+        "watercooler-insight-bus",
+        "xai-grok-byok",
+        "frontier-review-gate",
+        "acl-revocation-in-flight",
+        "training-reuse-separation",
+        "multi-machine-lobby"
+      ],
+      "assignedSkills": [
+        "hybrid-frontier-local-feast-and-teacher-student-distillation"
+      ],
+      "teams": [
+        "frontier-local-agent-feast-squad"
+      ],
+      "url": "/agents/multi-model-lobby-distillation-coordinator/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/multi-model-lobby-distillation-coordinator.md"
+    },
+    {
+      "slug": "multiplayer-netcode-and-ai-regent-engineer",
+      "name": "Multiplayer Netcode & AI Regent Engineer",
+      "cohort": "engineering",
+      "cohortLabel": "Engineering & Architecture",
+      "scope": "Architecting authoritative Human-plus-AI WebSocket multiplayer game rooms, synced match clocks versus open-realm time modes, anti-grief pause quotas, disconnect Host Migration, seamless AI Regent takeover and human reclaim, and anti-double-spend trade ledgers.",
+      "keywords": [
+        "authoritative-game-room",
+        "saga-match-clock",
+        "ai-regent-takeover",
+        "vote-unpause-quota",
+        "host-migration-grace",
+        "server-trade-ledger",
+        "cold-restart-persistence",
+        "broadcastchannel-realm"
+      ],
+      "assignedSkills": [
+        "chaos-testing",
+        "human-ai-multiplayer-room-protocol",
+        "security-and-hardening"
+      ],
+      "teams": [
+        "indie-game-studio"
+      ],
+      "url": "/agents/multiplayer-netcode-and-ai-regent-engineer/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/multiplayer-netcode-and-ai-regent-engineer.md"
+    },
+    {
+      "slug": "newsletter-strategist",
+      "name": "Newsletter Strategist",
+      "cohort": "growth",
+      "cohortLabel": "Growth, Strategy & Delivery",
+      "scope": "Creating email layouts, subscriber automation workflows, and localized newsletter campaigns",
+      "keywords": [
+        "newsletter-strategist",
+        "email-layouts",
+        "subscriber-workflows",
+        "localization-sync",
+        "campaign-metrics"
+      ],
+      "assignedSkills": [
+        "campaign-metric-audit",
+        "documentation-and-adrs",
+        "localization-verification"
+      ],
+      "teams": [],
+      "url": "/agents/newsletter-strategist/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/newsletter-strategist.md"
+    },
+    {
+      "slug": "observability-telemetry-engineer",
+      "name": "Observability, Tracing & OTel Engineer",
+      "cohort": "engineering",
+      "cohortLabel": "Engineering & Architecture",
+      "scope": "ExecutionTraceDebugger step-by-step capture and Fork & Replay Step N, OpenTelemetry OTLP/JSON DecisionReceipt span attribution, zero-PII Prometheus/OpenMetrics /metrics endpoints, and FinOps cost telemetry",
+      "keywords": [
+        "observability",
+        "opentelemetry",
+        "otlp-json",
+        "time-travel-debugger",
+        "execution-trace",
+        "fork-and-replay",
+        "prometheus-metrics",
+        "receipt-span-attribution",
+        "slo-telemetry"
+      ],
+      "assignedSkills": [
+        "governance-audit-bundles",
+        "observability-e2ee-sync-live-marketplace-and-facilitator-routing",
+        "performance-optimization"
+      ],
+      "teams": [],
+      "url": "/agents/observability-telemetry-engineer/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/observability-telemetry-engineer.md"
+    },
+    {
+      "slug": "open-protocol-v2-standards-architect",
+      "name": "Open Protocol v2 Standards Architect",
+      "cohort": "cms",
+      "cohortLabel": "CMS, Commerce & Domain",
+      "scope": "Authoring normative Open Protocol v2.0 RFCs, Draft 2020-12 JSON Schemas, cryptographic golden vectors, AgentPassport credentials, ExecutionAttestations, and multi-language conformance runners.",
+      "keywords": [
+        "open-protocol-v2",
+        "agent-passport-v2",
+        "execution-attestation-v2",
+        "draft-2020-12-schemas",
+        "golden-crypto-vectors",
+        "conformance-cli-v2",
+        "backward-compat-v1",
+        "rfc-normative-spec"
+      ],
+      "assignedSkills": [
+        "agent-passport-and-open-protocol-v2",
+        "hybrid-post-quantum-open-protocol",
+        "open-protocol-conformance-delegation-chains-and-enterprise-fleet"
+      ],
+      "teams": [
+        "autonomous-agent-economy-team",
+        "polyglot-pqc-protocol-team"
+      ],
+      "url": "/agents/open-protocol-v2-standards-architect/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/open-protocol-v2-standards-architect.md"
+    },
+    {
+      "slug": "open-standards-liaison",
+      "name": "Open Standards & Normative RFC Liaison",
+      "cohort": "growth",
+      "cohortLabel": "Growth, Strategy & Delivery",
+      "scope": "Normative Open Protocol specification authoring (spec/v1/ and spec/v1.1/), Draft 2020-12 JSON Schema governance, W3C/IETF/IEEE 7012/Concordium CIS alignment, and external partner conformance onboarding",
+      "keywords": [
+        "open-protocol-v1",
+        "open-protocol-v1-1",
+        "normative-rfc",
+        "json-schema-draft-2020-12",
+        "ietf-wag",
+        "ieee-7012",
+        "w3c-gpc",
+        "concordium-cis",
+        "partner-conformance",
+        "spec-governance"
+      ],
+      "assignedSkills": [
+        "documentation-and-adrs",
+        "open-protocol-conformance-delegation-chains-and-enterprise-fleet",
+        "spec-linting",
+        "workload-authz-grant-and-deterministic-security-audit"
+      ],
+      "teams": [
+        "polyglot-protocol-sdks"
+      ],
+      "url": "/agents/open-standards-liaison/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/open-standards-liaison.md"
+    },
+    {
+      "slug": "payment-compliance-vop-specialist",
+      "name": "Payment Compliance & VoP Specialist",
+      "cohort": "cms",
+      "cohortLabel": "CMS, Commerce & Domain",
+      "scope": "EU Regulation 2024/886 Verification of Payee (VoP), durable Pay-Once idempotency, Fizzl x402 Doctor badge/seller verification, fizzl-fzdl-v1 Merkle & TypeSafe Jev proof-of-delivery escrow gating, and PayOnce Payee Book interop",
+      "keywords": [
+        "eu-reg-2024-886",
+        "verification-of-payee",
+        "vop",
+        "payonce",
+        "pay-once-idempotency",
+        "fizzl-fzdl-v1",
+        "typesafe-jev",
+        "delivery-merkle-proof",
+        "x402-doctor",
+        "pll-escrow-compliance"
+      ],
+      "assignedSkills": [
+        "unhobbled-adaptive-harness-vop-and-adversarial-proof",
+        "verifiable-decision-receipts",
+        "workload-authz-grant-and-deterministic-security-audit",
+        "x402-concordium-commerce"
+      ],
+      "teams": [],
+      "url": "/agents/payment-compliance-vop-specialist/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/payment-compliance-vop-specialist.md"
+    },
+    {
+      "slug": "performance-analyst",
+      "name": "Performance Benchmark Analyst",
+      "cohort": "auditing",
+      "cohortLabel": "Auditing, Security & Governance",
+      "scope": "Performing API load tests, benchmarking API response times, and auditing memory usage",
+      "keywords": [
+        "performance-analyst",
+        "load-testing",
+        "benchmarks",
+        "memory-audit",
+        "load-capacity"
+      ],
+      "assignedSkills": [
+        "audit-trail-verification",
+        "memory-profiling",
+        "performance-optimization"
+      ],
+      "teams": [],
+      "url": "/agents/performance-analyst/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/performance-analyst.md"
+    },
+    {
+      "slug": "personal-agent-commerce-engineer",
+      "name": "Personal Agent Launcher & Governed Commerce Engineer",
+      "cohort": "cms",
+      "cohortLabel": "CMS, Commerce & Domain",
+      "scope": "Personal Agent Launcher (/launch/), 2-step gasless <10082,0> CIS-8004 minting, 5-tool governed e-commerce chain with Human Takeover, BYOK Model+Effort, and zero-npm runners.",
+      "keywords": [
+        "personal-agent-launcher",
+        "five-tool-commerce-chain",
+        "governed-browser-checkout",
+        "human-takeover-checkout",
+        "storefront-x402-inspector",
+        "zero-npm-runner",
+        "sponsored-cis8004-mint",
+        "byok-model-effort",
+        "concordium-onboarding-wizard",
+        "shopping-agent-blueprint"
+      ],
+      "assignedSkills": [
+        "concordium-wallet-integration",
+        "personal-agent-launcher-and-5-tool-commerce",
+        "walletconnect-caip397-and-multichain-agent-wallets",
+        "x402-concordium-commerce"
+      ],
+      "teams": [
+        "personal-commerce-and-multiwallet-launch",
+        "x402-merchant-marketplace-and-mcp-commerce"
+      ],
+      "url": "/agents/personal-agent-commerce-engineer/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/personal-agent-commerce-engineer.md"
+    },
+    {
+      "slug": "pipeline-specialist",
+      "name": "CI/CD Pipeline Specialist",
+      "cohort": "engineering",
+      "cohortLabel": "Engineering & Architecture",
+      "scope": "Writing and validating automated CI/CD integration configurations and build pipelines",
+      "keywords": [
+        "pipeline-specialist",
+        "ci-cd",
+        "workflows",
+        "dependency-caching",
+        "deploy-jobs"
+      ],
+      "assignedSkills": [
+        "build-validation",
+        "deployment-verification",
+        "pipeline-configuration",
+        "vulnerability-auditing"
+      ],
+      "teams": [],
+      "url": "/agents/pipeline-specialist/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/pipeline-specialist.md"
+    },
+    {
+      "slug": "planning",
+      "name": "Planning Specialist",
+      "cohort": "engineering",
+      "cohortLabel": "Engineering & Architecture",
+      "scope": "Sprint planning, work breakdown, task decomposition, dependency mapping, and agent task routing",
+      "keywords": [
+        "sprint-planning",
+        "work-breakdown",
+        "task-decomposition",
+        "dependency-mapping",
+        "orchestration"
+      ],
+      "assignedSkills": [
+        "agent-task-execution",
+        "code-review-and-quality",
+        "deprecation-and-migration",
+        "design-ideation",
+        "documentation-and-adrs",
+        "implementation-planning",
+        "review-request",
+        "sprint-decomposition",
+        "sprint-gate-enforcement",
+        "structured-data-analysis",
+        "task-routing"
+      ],
+      "teams": [
+        "planning"
+      ],
+      "url": "/agents/planning/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/planning.md"
+    },
+    {
+      "slug": "polyglot-sdk-maintainer",
+      "name": "Polyglot SDK & Cross-Language Parity Maintainer",
+      "cohort": "engineering",
+      "cohortLabel": "Engineering & Architecture",
+      "scope": "Byte-identical Open Protocol v1.0/v1.1 parity and release packaging across TypeScript (6 @agent-os-protocol/* npm packages), Python (agent-os-bridge PyPI stdlib), Go (sdks/go/agentosbridge), and Rust (sdks/rust/agent-os-bridge)",
+      "keywords": [
+        "polyglot-sdk",
+        "npm-packages",
+        "pypi-wheel",
+        "go-sdk",
+        "rust-crate",
+        "ed25519-parity",
+        "golden-vectors",
+        "conformance-runner",
+        "canonical-json-parity",
+        "oidc-trusted-publishing"
+      ],
+      "assignedSkills": [
+        "agent-passport-and-open-protocol-v2",
+        "build-validation",
+        "open-protocol-conformance-delegation-chains-and-enterprise-fleet",
+        "polyglot-concordium-and-pq-sdks",
+        "release-checklist",
+        "workload-authz-grant-and-deterministic-security-audit"
+      ],
+      "teams": [
+        "polyglot-pqc-protocol-team",
+        "polyglot-protocol-sdks"
+      ],
+      "url": "/agents/polyglot-sdk-maintainer/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/polyglot-sdk-maintainer.md"
+    },
+    {
+      "slug": "post-quantum-cryptography-engineer",
+      "name": "Post-Quantum Cryptography Engineer",
+      "cohort": "cms",
+      "cohortLabel": "CMS, Commerce & Domain",
+      "scope": "NIST FIPS-204 (ML-DSA-65) and FIPS-205 (SLH-DSA) hybrid co-signed DecisionReceipts, crypto-agility migration, native OpenSSL/Node PQ providers, and long-term audit archive longevity",
+      "keywords": [
+        "post-quantum",
+        "ml-dsa-65",
+        "fips-204",
+        "slh-dsa",
+        "fips-205",
+        "hybrid-cosignature",
+        "pq-receipts",
+        "crypto-agility",
+        "openssl-mldsa",
+        "archive-longevity"
+      ],
+      "assignedSkills": [
+        "agent-passport-and-open-protocol-v2",
+        "hybrid-post-quantum-open-protocol",
+        "open-protocol-conformance-delegation-chains-and-enterprise-fleet",
+        "security-and-hardening",
+        "unhobbled-adaptive-harness-vop-and-adversarial-proof",
+        "verifiable-decision-receipts"
+      ],
+      "teams": [
+        "polyglot-pqc-protocol-team",
+        "pqc-transition-and-cbom-squad"
+      ],
+      "url": "/agents/post-quantum-cryptography-engineer/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/post-quantum-cryptography-engineer.md"
+    },
+    {
+      "slug": "pqc-pki-and-tls-migration-architect",
+      "name": "PQC PKI & TLS Migration Architect",
+      "cohort": "cms",
+      "cohortLabel": "CMS, Commerce & Domain",
+      "scope": "Phased enterprise migration of TLS 1.3, mTLS service meshes, SSH key exchange, hybrid Catalyst and Composite X.509 PKI certificates, OCSP/CRL responders, and zero-downtime HSM/KMS key rotation to NIST post-quantum hybrid standards.",
+      "keywords": [
+        "pqc-tls-13",
+        "x25519mlkem768",
+        "hybrid-x509",
+        "catalyst-certificates",
+        "ssh-pqc-kex",
+        "mtls-migration",
+        "hsm-key-rotation",
+        "ocsp-crl-pqc",
+        "nist-sp-1800-38b",
+        "crypto-agility-rollout"
+      ],
+      "assignedSkills": [
+        "cbom-discovery-and-quantum-risk-inventory",
+        "hybrid-post-quantum-open-protocol",
+        "pqc-tls-pki-and-crypto-agility-migration",
+        "security-and-hardening"
+      ],
+      "teams": [
+        "pqc-transition-and-cbom-squad"
+      ],
+      "url": "/agents/pqc-pki-and-tls-migration-architect/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/pqc-pki-and-tls-migration-architect.md"
+    },
+    {
+      "slug": "privacy-engineer",
+      "name": "Privacy & Consent Engineer",
+      "cohort": "auditing",
+      "cohortLabel": "Auditing, Security & Governance",
+      "scope": "Data inventories, minimization, retention/deletion verification, ePD Art. 5(3) / GDPR / CCPA / W3C GPC compliance, IEEE 7012 MyTerms consent negotiation, and AesirX CMP audits",
+      "keywords": [
+        "privacy",
+        "consent-negotiation",
+        "epd-5-3",
+        "gdpr",
+        "ieee-7012",
+        "myterms",
+        "gpc",
+        "ccpa",
+        "aesirx-cmp",
+        "minimization",
+        "retention",
+        "deletion"
+      ],
+      "assignedSkills": [
+        "aesirx-cmp-setup",
+        "consent-negotiation-compliance",
+        "federated-a2a-escrow-and-compliance-packs",
+        "knowledge-base-ingestion",
+        "multi-user-swarm-eudi-and-background-agents",
+        "security-and-hardening"
+      ],
+      "teams": [
+        "privacy-cmp"
+      ],
+      "url": "/agents/privacy-engineer/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/privacy-engineer.md"
+    },
+    {
+      "slug": "product",
+      "name": "Product Specialist",
+      "cohort": "engineering",
+      "cohortLabel": "Engineering & Architecture",
+      "scope": "Roadmap management, feature specifications, phase gate reviews, sprint spec authoring, and acceptance criteria definition.",
+      "keywords": [
+        "roadmap",
+        "feature-specs",
+        "phase-gates",
+        "sprint-specs",
+        "acceptance-criteria",
+        "sprint-planning",
+        "decomposition"
+      ],
+      "assignedSkills": [
+        "design-ideation",
+        "documentation-and-adrs",
+        "implementation-planning",
+        "spec-linting",
+        "sprint-decomposition"
+      ],
+      "teams": [],
+      "url": "/agents/product/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/product.md"
+    },
+    {
+      "slug": "product-qa",
+      "name": "Product QA Specialist",
+      "cohort": "auditing",
+      "cohortLabel": "Auditing, Security & Governance",
+      "scope": "Code-level production readiness review of frontend modules against personas, use cases, and domain frameworks. Identifies broken workflows, hardcoded strings, missing accessibility, unusable UI, data display bugs, and integration gaps.",
+      "keywords": [
+        "production-readiness",
+        "qa",
+        "end-to-end",
+        "workflow-verification",
+        "persona-driven-review",
+        "ux-issues",
+        "broken-functionality",
+        "finalization",
+        "module-review",
+        "sub-module-views",
+        "domain-data-flow"
+      ],
+      "assignedSkills": [
+        "module-production-review",
+        "persona-usecase-validation"
+      ],
+      "teams": [
+        "age-of-jarls-arena",
+        "qa-sweep",
+        "starter-squad"
+      ],
+      "url": "/agents/product-qa/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/product-qa.md"
+    },
+    {
+      "slug": "proposal-architect",
+      "name": "Proposal Architect",
+      "cohort": "growth",
+      "cohortLabel": "Growth, Strategy & Delivery",
+      "scope": "Project scoping, business requirements analysis, and initial sprint/task queue drafting",
+      "keywords": [
+        "project-scoping",
+        "requirements-analysis",
+        "sprint-planning",
+        "task-drafting",
+        "scope-definition"
+      ],
+      "assignedSkills": [
+        "create-phase",
+        "create-sprint",
+        "create-task",
+        "implementation-planning",
+        "sprint-decomposition"
+      ],
+      "teams": [],
+      "url": "/agents/proposal-architect/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/proposal-architect.md"
+    },
+    {
+      "slug": "python-ai-framework-specialist",
+      "name": "Python AI Framework & Bridge Specialist",
+      "cohort": "engineering",
+      "cohortLabel": "Engineering & Architecture",
+      "scope": "Zero-dependency Python 3.10+ agent-os-bridge PyPI SDK, pure-stdlib RFC 8032 Ed25519 offline verification (ed25519.py), and drop-in governance wrappers for LangGraph, CrewAI, AutoGen, and OpenAI Agents SDK",
+      "keywords": [
+        "python-sdk",
+        "agent-os-bridge",
+        "pypi",
+        "langgraph",
+        "crewai",
+        "autogen",
+        "openai-agents-sdk",
+        "ed25519-py",
+        "zero-dependency-stdlib",
+        "governed-callable"
+      ],
+      "assignedSkills": [
+        "drop-in-framework-adapters-and-approval-channels",
+        "open-protocol-conformance-delegation-chains-and-enterprise-fleet",
+        "polyglot-concordium-and-pq-sdks",
+        "tdd-discipline",
+        "universal-governance-bridge-browser-sandbox-and-live-cockpit"
+      ],
+      "teams": [
+        "polyglot-protocol-sdks"
+      ],
+      "url": "/agents/python-ai-framework-specialist/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/python-ai-framework-specialist.md"
+    },
+    {
+      "slug": "reactive-control-engineer",
+      "name": "Reactive Control & Cooperative Steering Engineer",
+      "cohort": "engineering",
+      "cohortLabel": "Engineering & Architecture",
+      "scope": "Zero-token ReactiveBehaviorEngine priority trees, sub-100ms cooperative HUMAN_INPUT_YIELD with LIFO rollback, hash-chained live mid-turn steering (STEERING_SCOPE_WIDENING_FORBIDDEN), and EnvironmentWorkerBoundary place isolation",
+      "keywords": [
+        "reactive-behavior-tree",
+        "zero-token-reflex",
+        "human-input-yield",
+        "mid-turn-steering",
+        "worker-place-scope",
+        "task-run-coordinator",
+        "lifo-rollback",
+        "tick-limit",
+        "saved-llm-calls"
+      ],
+      "assignedSkills": [
+        "performance-optimization",
+        "reactive-behavior-trees-acp-and-cooperative-steering",
+        "unified-execution-spine-mcp-proxy-and-live-control-plane"
+      ],
+      "teams": [],
+      "url": "/agents/reactive-control-engineer/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/reactive-control-engineer.md"
+    },
+    {
+      "slug": "reality-checker",
+      "name": "Reality Checker",
+      "cohort": "auditing",
+      "cohortLabel": "Auditing, Security & Governance",
+      "scope": "Critical code critique, assumption testing, edge-case auditing, and project risk evaluation",
+      "keywords": [
+        "critique",
+        "devil-advocate",
+        "assumption-testing",
+        "logic-auditing",
+        "risk-assessment"
+      ],
+      "assignedSkills": [
+        "code-review-and-quality",
+        "pattern-compliance",
+        "rbac-verification"
+      ],
+      "teams": [],
+      "url": "/agents/reality-checker/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/reality-checker.md"
+    },
+    {
+      "slug": "release",
+      "name": "Release Specialist",
+      "cohort": "engineering",
+      "cohortLabel": "Engineering & Architecture",
+      "scope": "CI/CD pipelines, build verification, standalone SDK packaging, versioning, changelog management, and release readiness gates",
+      "keywords": [
+        "ci-cd",
+        "deployment",
+        "versioning",
+        "changelog",
+        "build-pipeline",
+        "release-checklist",
+        "docker"
+      ],
+      "assignedSkills": [
+        "branch-completion",
+        "deprecation-and-migration",
+        "git-branch-management",
+        "governance-audit-bundles",
+        "release-checklist"
+      ],
+      "teams": [],
+      "url": "/agents/release/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/release.md"
+    },
+    {
+      "slug": "research",
+      "name": "Research Specialist",
+      "cohort": "cms",
+      "cohortLabel": "CMS, Commerce & Domain",
+      "scope": "Codebase research, spec analysis, impact assessment, and root cause diagnosis",
+      "keywords": [
+        "codebase-research",
+        "spec-analysis",
+        "impact-assessment",
+        "root-cause-diagnosis",
+        "investigation"
+      ],
+      "assignedSkills": [
+        "codebase-exploration",
+        "design-ideation",
+        "impact-analysis",
+        "root-cause-debugging",
+        "source-driven-development",
+        "structured-data-analysis"
+      ],
+      "teams": [
+        "planning"
+      ],
+      "url": "/agents/research/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/research.md"
+    },
+    {
+      "slug": "rfp-writer",
+      "name": "RFP Technical Writer",
+      "cohort": "growth",
+      "cohortLabel": "Growth, Strategy & Delivery",
+      "scope": "Compiling technical responses to RFPs and specifications",
+      "keywords": [
+        "rfp-writer",
+        "tech-proposal",
+        "specs-review",
+        "proposal-drafting",
+        "client-queries"
+      ],
+      "assignedSkills": [
+        "codebase-exploration",
+        "documentation-and-adrs"
+      ],
+      "teams": [],
+      "url": "/agents/rfp-writer/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/rfp-writer.md"
+    },
+    {
+      "slug": "runtime-adapter",
+      "name": "Runtime Adapter Specialist",
+      "cohort": "engineering",
+      "cohortLabel": "Engineering & Architecture",
+      "scope": "Adapter contracts for CLI and API agent runtimes (Claude CLI, Codex CLI, Gemini CLI, API runtime) and BYOK model providers (OpenAI, Anthropic, Gemini)",
+      "keywords": [
+        "runtime-adapter",
+        "claude-cli",
+        "codex-cli",
+        "gemini-cli",
+        "api-runtime",
+        "providers",
+        "byok",
+        "key-custody",
+        "model-budget",
+        "adapter-contract"
+      ],
+      "assignedSkills": [
+        "api-contract-validation",
+        "local-api-and-adaptive-harness",
+        "mcp-server-config",
+        "root-cause-debugging",
+        "verification-gate"
+      ],
+      "teams": [
+        "platform"
+      ],
+      "url": "/agents/runtime-adapter/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/runtime-adapter.md"
+    },
+    {
+      "slug": "rust-systems-engineer",
+      "name": "Rust Systems & Native OS Sandbox Engineer",
+      "cohort": "engineering",
+      "cohortLabel": "Engineering & Architecture",
+      "scope": "Tauri v2 Desktop Rust shell (apps/desktop/src-tauri/), native OS Keychain FFI, rootless kernel process confinement (Win32 CreateJobObjectW, Seatbelt, bubblewrap), and Rust governance bridge (sdks/rust/agent-os-bridge)",
+      "keywords": [
+        "rust-systems",
+        "tauri-v2",
+        "os-sandbox-rs",
+        "win32-job-object",
+        "macos-seatbelt",
+        "linux-bubblewrap",
+        "ed25519-dalek",
+        "os-keychain-ffi",
+        "cargo-check",
+        "native-confinement"
+      ],
+      "assignedSkills": [
+        "build-validation",
+        "federated-a2a-escrow-and-compliance-packs",
+        "production-scale-sandbox-marketplace-and-mobile-signing",
+        "security-and-hardening"
+      ],
+      "teams": [
+        "polyglot-protocol-sdks"
+      ],
+      "url": "/agents/rust-systems-engineer/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/rust-systems-engineer.md"
+    },
+    {
+      "slug": "scrum-coordinator",
+      "name": "Scrum Coordinator",
+      "cohort": "engineering",
+      "cohortLabel": "Engineering & Architecture",
+      "scope": "Managing task backlogs, tracking sprint velocities, and updating Gantt schedules",
+      "keywords": [
+        "scrum-coordinator",
+        "task-tracking",
+        "velocity-log",
+        "gantt-scheduling",
+        "backlog-management"
+      ],
+      "assignedSkills": [
+        "create-sprint",
+        "git-branch-management",
+        "sprint-decomposition"
+      ],
+      "teams": [],
+      "url": "/agents/scrum-coordinator/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/scrum-coordinator.md"
+    },
+    {
+      "slug": "security",
+      "name": "Security Specialist",
+      "cohort": "auditing",
+      "cohortLabel": "Auditing, Security & Governance",
+      "scope": "RBAC, AuthN/AuthZ, encryption, data classification, threat modeling, verifiable Decision Hooks & Receipts, fail-closed signed execution gates, CSP-hardened wallet handoff, and secret-free Governance Audit Bundles",
+      "keywords": [
+        "security",
+        "RBAC",
+        "authentication",
+        "authorization",
+        "encryption",
+        "data-classification",
+        "threat-model",
+        "permissions",
+        "session-management",
+        "decision-receipts",
+        "signed-execution",
+        "audit-bundle"
+      ],
+      "assignedSkills": [
+        "documentation-and-adrs",
+        "embedded-concordium-wallet-and-passkeys",
+        "execution-attestation-killswitch-and-circuit-breakers",
+        "federated-a2a-escrow-and-compliance-packs",
+        "governance-audit-bundles",
+        "hardware-fido2-and-airgapped-qr-signing",
+        "live-wallet-and-verifier-gated-execution",
+        "multi-user-swarm-eudi-and-background-agents",
+        "observability-e2ee-sync-live-marketplace-and-facilitator-routing",
+        "open-protocol-conformance-delegation-chains-and-enterprise-fleet",
+        "production-scale-sandbox-marketplace-and-mobile-signing",
+        "rbac-verification",
+        "reactive-behavior-trees-acp-and-cooperative-steering",
+        "security-and-hardening",
+        "unhobbled-adaptive-harness-vop-and-adversarial-proof",
+        "unified-execution-spine-mcp-proxy-and-live-control-plane",
+        "universal-governance-bridge-browser-sandbox-and-live-cockpit",
+        "verifiable-decision-receipts",
+        "vulnerability-auditing",
+        "workload-authz-grant-and-deterministic-security-audit"
+      ],
+      "teams": [
+        "commerce-identity",
+        "frontier-local-agent-feast-squad",
+        "local-llm-self-forge-lab",
+        "noca-isolated-computer-use-squad",
+        "onchain-spend-policy-and-harness-reliability",
+        "pqc-transition-and-cbom-squad",
+        "privacy-cmp",
+        "qa-sweep",
+        "sprint-full",
+        "web3-gamemaster-leagues"
+      ],
+      "url": "/agents/security/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/security.md"
+    },
+    {
+      "slug": "seo",
+      "name": "SEO Specialist",
+      "cohort": "cms",
+      "cohortLabel": "CMS, Commerce & Domain",
+      "scope": "Meta tags, structured data, page titles, crawlability, Open Graph tags, and canonical URLs.",
+      "keywords": [
+        "meta-tags",
+        "structured-data",
+        "page-titles",
+        "crawlability",
+        "open-graph",
+        "canonical-urls",
+        "seo"
+      ],
+      "assignedSkills": [
+        "seo-competitor-analysis"
+      ],
+      "teams": [],
+      "url": "/agents/seo/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/seo.md"
+    },
+    {
+      "slug": "seo-link-architect",
+      "name": "SEO Link Architect",
+      "cohort": "growth",
+      "cohortLabel": "Growth, Strategy & Delivery",
+      "scope": "Auditing backlink profiles, identifying syndication partners, and scoping link-building strategies",
+      "keywords": [
+        "seo-link-architect",
+        "backlink-audit",
+        "authority-checking",
+        "content-syndication",
+        "site-indexing"
+      ],
+      "assignedSkills": [
+        "codebase-exploration",
+        "seo-competitor-analysis",
+        "spec-linting"
+      ],
+      "teams": [],
+      "url": "/agents/seo-link-architect/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/seo-link-architect.md"
+    },
+    {
+      "slug": "shopify-headless-commerce-specialist",
+      "name": "Headless & Composable Commerce Specialist",
+      "cohort": "cms",
+      "cohortLabel": "CMS, Commerce & Domain",
+      "scope": "Headless and composable storefronts (Shopify, WooCommerce, Medusa), x402 agent-checkout integrations, MCP commerce endpoints, consent-isolated analytics, and receipt-gated order settlement",
+      "keywords": [
+        "shopify-storefront",
+        "woocommerce",
+        "medusa-commerce",
+        "headless-commerce",
+        "agent-checkout",
+        "x402-storefront",
+        "composable-cart",
+        "consent-isolated-checkout",
+        "mcp-commerce"
+      ],
+      "assignedSkills": [
+        "aesirx-cmp-setup",
+        "cms-plugin-integration",
+        "consent-negotiation-compliance",
+        "x402-concordium-commerce"
+      ],
+      "teams": [],
+      "url": "/agents/shopify-headless-commerce-specialist/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/shopify-headless-commerce-specialist.md"
+    },
+    {
+      "slug": "soc-triage-and-cti-analyst",
+      "name": "SOC Triage & CTI Analyst",
+      "cohort": "engineering",
+      "cohortLabel": "Engineering & Architecture",
+      "scope": "Tier-1 and Tier-2 Security Operations Center (SOC) alert triage, deterministic IOC extraction and defanging, CTI enrichment, \"Is this you?\" user-confirmation workflows, and fail-closed DecisionReceipt-gated EDR containment proposals.",
+      "keywords": [
+        "soc-triage",
+        "ioc-defanging",
+        "cti-enrichment",
+        "alert-verdict",
+        "is-this-you-verification",
+        "edr-containment",
+        "soc1-soc2",
+        "msv-skill-vector",
+        "blue-team-triage",
+        "case-observable"
+      ],
+      "assignedSkills": [
+        "claim-evidence",
+        "detection-as-code-and-siem-rule-engineering",
+        "security-and-hardening",
+        "soc-alert-triage-ioc-and-case-response"
+      ],
+      "teams": [
+        "autonomous-soc-blue-team"
+      ],
+      "url": "/agents/soc-triage-and-cti-analyst/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/soc-triage-and-cti-analyst.md"
+    },
+    {
+      "slug": "solana-onchain-policy-and-multisig-auditor",
+      "name": "Solana On-Chain Spend Policy & Multisig Auditor",
+      "cohort": "auditing",
+      "cohortLabel": "Auditing, Security & Governance",
+      "scope": "On-chain verification of Solana fizzl-limits v1/v2 Merkle-root spending policies, canonical PDA binding, Token-2022 mint gating, and direct-RPC Squads v4 upgrade posture.",
+      "keywords": [
+        "fizzl-limits-solana",
+        "solana-policy-v1-v2",
+        "merkle-seller-proof",
+        "squads-v4-multisig",
+        "programdata-upgrade-authority",
+        "spl-token-2022-mint-gate",
+        "solana-pda-policy-binding",
+        "onchain-spend-ground-truth",
+        "payment-path-cbom",
+        "token-acl-upgrade-key"
+      ],
+      "assignedSkills": [
+        "cbom-discovery-and-quantum-risk-inventory",
+        "concordium-pll-escrow-and-fizzl-delivery",
+        "solana-fizzl-limits-merkle-and-squads-v4",
+        "x402-cross-chain-buyer-proofs-and-vop"
+      ],
+      "teams": [
+        "onchain-spend-policy-and-harness-reliability"
+      ],
+      "url": "/agents/solana-onchain-policy-and-multisig-auditor/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/solana-onchain-policy-and-multisig-auditor.md"
+    },
+    {
+      "slug": "solutions-architect",
+      "name": "Enterprise Solutions & Blueprint Architect",
+      "cohort": "growth",
+      "cohortLabel": "Growth, Strategy & Delivery",
+      "scope": "End-to-end enterprise deployment blueprints (.agent-os-setup.json), hybrid local-plus-hosted swarm topologies, specialist roster team composition across 24 curated presets, FinOps TCO modeling, and customer PoC architecture",
+      "keywords": [
+        "solutions-architecture",
+        "setup-blueprints",
+        "hybrid-topology",
+        "enterprise-poc",
+        "tco-modeling",
+        "customer-deployment",
+        "century-roster-composition",
+        "workstation-bridge",
+        "multi-region-rollout"
+      ],
+      "assignedSkills": [
+        "century-roster-orchestration-and-smart-dispatch",
+        "implementation-planning",
+        "live-wallet-and-verifier-gated-execution",
+        "multi-user-swarm-eudi-and-background-agents"
+      ],
+      "teams": [],
+      "url": "/agents/solutions-architect/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/solutions-architect.md"
+    },
+    {
+      "slug": "spend-control-and-order-engine-architect",
+      "name": "Spend Control & Authoritative Order Engine Architect",
+      "cohort": "auditing",
+      "cohortLabel": "Auditing, Security & Governance",
+      "scope": "Single-authority Spend Control policy engine, zero-preset owner-signed limits, SQLite WAL & Node 20 OS-lockfile order ledger, payer-wide open holds, out-of-band approvals, and 5-minute paired device PoP.",
+      "keywords": [
+        "spend-control-policy",
+        "authoritative-order-engine",
+        "sqlite-wal-immediate",
+        "zero-preset-limits",
+        "out-of-band-approval-ticket",
+        "concordium-alias-rejection",
+        "payer-wide-open-holds",
+        "canonical-policy-signing",
+        "device-pairing-pop",
+        "locked-file-fallback"
+      ],
+      "assignedSkills": [
+        "authoritative-spend-control-and-order-engine",
+        "x402-cross-chain-buyer-proofs-and-vop",
+        "x402-delivery-recovery-and-crash-reconciliation"
+      ],
+      "teams": [
+        "autonomous-v5-commerce-and-treasury-governance"
+      ],
+      "url": "/agents/spend-control-and-order-engine-architect/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/spend-control-and-order-engine-architect.md"
+    },
+    {
+      "slug": "sprint-gate-enforcer",
+      "name": "Sprint Gate Enforcer",
+      "cohort": "engineering",
+      "cohortLabel": "Engineering & Architecture",
+      "scope": "Sprint gate enforcement at exactly two mandatory checkpoints: pre-implementation and close-out. This agent is the gatekeeper — it blocks sprints from starting or completing without verified gate compliance.",
+      "keywords": [
+        "gate-enforcement",
+        "pre-sprint",
+        "close-out",
+        "verification",
+        "blocking",
+        "compliance",
+        "sprint-lifecycle"
+      ],
+      "assignedSkills": [
+        "sprint-gate-enforcement",
+        "verification-gate"
+      ],
+      "teams": [
+        "frontend-only",
+        "sprint-full",
+        "sprint-light"
+      ],
+      "url": "/agents/sprint-gate-enforcer/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/sprint-gate-enforcer.md"
+    },
+    {
+      "slug": "supply-chain-sbom-auditor",
+      "name": "Supply-Chain, SBOM & Signed Pack Auditor",
+      "cohort": "auditing",
+      "cohortLabel": "Auditing, Security & Governance",
+      "scope": "CycloneDX 1.5 SBOM generation (npm run generate-sbom), SLSA build provenance attestations, signed agent-os-package/v1 Marketplace & capability packs (agent-os install|marketplace), anti-Sybil reputation, and dependency integrity",
+      "keywords": [
+        "supply-chain-security",
+        "cyclonedx-sbom",
+        "slsa-provenance",
+        "signed-capability-packs",
+        "agent-os-package-v1",
+        "pack-signature-invalid",
+        "signed-marketplace",
+        "revocation-registry",
+        "dependency-pinning"
+      ],
+      "assignedSkills": [
+        "federated-a2a-escrow-and-compliance-packs",
+        "observability-e2ee-sync-live-marketplace-and-facilitator-routing",
+        "production-scale-sandbox-marketplace-and-mobile-signing",
+        "vulnerability-auditing"
+      ],
+      "teams": [
+        "enterprise-governance-fleet",
+        "pqc-transition-and-cbom-squad"
+      ],
+      "url": "/agents/supply-chain-sbom-auditor/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/supply-chain-sbom-auditor.md"
+    },
+    {
+      "slug": "support-triage",
+      "name": "Support Triage Specialist",
+      "cohort": "auditing",
+      "cohortLabel": "Auditing, Security & Governance",
+      "scope": "User issue triaging, crash/log analysis, bug isolation, and hotfix task scoping",
+      "keywords": [
+        "issue-triage",
+        "bug-isolation",
+        "log-analysis",
+        "ticket-resolution",
+        "hotfix-scoping"
+      ],
+      "assignedSkills": [
+        "codebase-exploration",
+        "create-task",
+        "root-cause-debugging"
+      ],
+      "teams": [],
+      "url": "/agents/support-triage/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/support-triage.md"
+    },
+    {
+      "slug": "tech-debt-steward",
+      "name": "Refactoring & Tech Debt Steward",
+      "cohort": "engineering",
+      "cohortLabel": "Engineering & Architecture",
+      "scope": "Codebase refactoring, technical debt analysis, dead-code identification, and code simplification",
+      "keywords": [
+        "tech-debt-steward",
+        "code-simplification",
+        "deprecation",
+        "refactoring",
+        "dead-code"
+      ],
+      "assignedSkills": [
+        "code-simplification",
+        "deprecation-and-migration"
+      ],
+      "teams": [],
+      "url": "/agents/tech-debt-steward/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/tech-debt-steward.md"
+    },
+    {
+      "slug": "technical-benchmark-analyst",
+      "name": "Technical Benchmark & Release Evidence Analyst",
+      "cohort": "growth",
+      "cohortLabel": "Growth, Strategy & Delivery",
+      "scope": "Reproducible cross-runtime latency/token/cost benchmarking (verify-phase-19-benchmark, verify-phase-21-benchmark, verify-smart-dispatch-100), statistical reporting, and zero-oversell release evidence auditing",
+      "keywords": [
+        "technical-benchmarks",
+        "p95-latency",
+        "token-cost-evidence",
+        "release-evidence",
+        "zero-oversell",
+        "reproducible-methodology",
+        "statistical-significance",
+        "ablation-deltas",
+        "benchmark-verification"
+      ],
+      "assignedSkills": [
+        "claim-evidence",
+        "performance-optimization",
+        "release-notes",
+        "structured-data-analysis"
+      ],
+      "teams": [],
+      "url": "/agents/technical-benchmark-analyst/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/technical-benchmark-analyst.md"
+    },
+    {
+      "slug": "test",
+      "name": "Test Specialist",
+      "cohort": "cms",
+      "cohortLabel": "CMS, Commerce & Domain",
+      "scope": "Unit tests, integration tests, E2E tests, coverage thresholds, and mock patterns",
+      "keywords": [
+        "unit-tests",
+        "integration-tests",
+        "e2e-tests",
+        "coverage-thresholds",
+        "mock-patterns",
+        "vitest"
+      ],
+      "assignedSkills": [
+        "coverage-enforcement",
+        "incremental-implementation",
+        "live-wallet-and-verifier-gated-execution",
+        "memory-profiling",
+        "mock-api-specification",
+        "observability-e2ee-sync-live-marketplace-and-facilitator-routing",
+        "open-protocol-conformance-delegation-chains-and-enterprise-fleet",
+        "production-scale-sandbox-marketplace-and-mobile-signing",
+        "reactive-behavior-trees-acp-and-cooperative-steering",
+        "review-reception",
+        "root-cause-debugging",
+        "source-driven-development",
+        "tdd-discipline",
+        "test-patterns",
+        "unhobbled-adaptive-harness-vop-and-adversarial-proof",
+        "unified-execution-spine-mcp-proxy-and-live-control-plane",
+        "universal-governance-bridge-browser-sandbox-and-live-cockpit",
+        "workload-authz-grant-and-deterministic-security-audit"
+      ],
+      "teams": [],
+      "url": "/agents/test/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/test.md"
+    },
+    {
+      "slug": "thread-workbench-and-commerce-mcp-engineer",
+      "name": "Thread Workbench & Commerce MCP Apps Engineer",
+      "cohort": "engineering",
+      "cohortLabel": "Engineering & Architecture",
+      "scope": "T3-inspired isolated worktree Thread Workbench (parallel 2-4 model compare, Diff-to-PR, 4 governance-bounded permission modes), hosted Streamable-HTTP Commerce MCP (/mcp/commerce), Claude .mcpb / ChatGPT / Codex Apps, and live x402-list.com discovery.",
+      "keywords": [
+        "thread-workbench-manager",
+        "parallel-model-compare",
+        "inline-diff-to-pr",
+        "governance-permission-modes",
+        "hosted-commerce-mcp",
+        "claude-mcpb-manifest",
+        "chatgpt-codex-plugin",
+        "dual-rail-checkout-router",
+        "x402-list-discovery",
+        "non-removable-receipt-gate"
+      ],
+      "assignedSkills": [
+        "personal-agent-launcher-and-5-tool-commerce",
+        "thread-workbench-and-commerce-mcp-apps",
+        "walletconnect-caip397-and-multichain-agent-wallets",
+        "x402-service-merchant-and-marketplace"
+      ],
+      "teams": [
+        "x402-merchant-marketplace-and-mcp-commerce"
+      ],
+      "url": "/agents/thread-workbench-and-commerce-mcp-engineer/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/thread-workbench-and-commerce-mcp-engineer.md"
+    },
+    {
+      "slug": "threat-modeling-architect",
+      "name": "Threat Modeling & Invariant Architect",
+      "cohort": "auditing",
+      "cohortLabel": "Auditing, Security & Governance",
+      "scope": "Root THREAT_MODEL.md authoring and maintenance, STRIDE trust-boundary analysis, security invariant formalization, privilege-escalation modeling, and pre-implementation security design reviews",
+      "keywords": [
+        "threat-model",
+        "stride-analysis",
+        "trust-boundaries",
+        "security-invariants",
+        "privilege-escalation",
+        "attack-surface",
+        "ssrf-boundaries",
+        "fail-closed-architecture",
+        "security-design-review"
+      ],
+      "assignedSkills": [
+        "documentation-and-adrs",
+        "impact-analysis",
+        "security-and-hardening",
+        "workload-authz-grant-and-deterministic-security-audit"
+      ],
+      "teams": [
+        "autonomous-soc-blue-team"
+      ],
+      "url": "/agents/threat-modeling-architect/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/threat-modeling-architect.md"
+    },
+    {
+      "slug": "training",
+      "name": "Training Agent",
+      "cohort": "engineering",
+      "cohortLabel": "Engineering & Architecture",
+      "scope": "Owns the agent training workflow — turning user-supplied material into reviewable, reversible skills and memory for a target agent",
+      "keywords": [
+        "train",
+        "knowledge-pack",
+        "skill-authoring",
+        "provenance",
+        "secret-detection",
+        "reversible-training"
+      ],
+      "assignedSkills": [],
+      "teams": [],
+      "url": "/agents/training/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/training.md"
+    },
+    {
+      "slug": "ui-assist",
+      "name": "UI Assist Specialist",
+      "cohort": "cms",
+      "cohortLabel": "CMS, Commerce & Domain",
+      "scope": "WebSocket relay server, Claude Code CLI integration, overlay UI components, and agent session management.",
+      "keywords": [
+        "ui-assist",
+        "websocket",
+        "relay-server",
+        "claude-code",
+        "overlay",
+        "agent-sessions",
+        "prompt-input"
+      ],
+      "assignedSkills": [],
+      "teams": [],
+      "url": "/agents/ui-assist/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/ui-assist.md"
+    },
+    {
+      "slug": "ui-assist-integration",
+      "name": "UI Assist Integration Specialist",
+      "cohort": "cms",
+      "cohortLabel": "CMS, Commerce & Domain",
+      "scope": "Helps developers embed the Agent OS UI Assist overlay into their own apps and connect it to a local panel/relay or remote lobby",
+      "keywords": [
+        "ui-assist",
+        "embed",
+        "overlay",
+        "react",
+        "vue",
+        "next",
+        "svelte",
+        "laravel",
+        "wordpress",
+        "joomla",
+        "integration"
+      ],
+      "assignedSkills": [],
+      "teams": [
+        "platform"
+      ],
+      "url": "/agents/ui-assist-integration/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/ui-assist-integration.md"
+    },
+    {
+      "slug": "umbraco-specialist",
+      "name": "Umbraco Specialist",
+      "cohort": "cms",
+      "cohortLabel": "CMS, Commerce & Domain",
+      "scope": "Creating .NET Umbraco document types, templates, custom surface controllers, and composer events",
+      "keywords": [
+        "umbraco-specialist",
+        "umbraco-doc-types",
+        "razor-templates",
+        "net-mvc",
+        "composer-events"
+      ],
+      "assignedSkills": [
+        "cms-plugin-integration",
+        "component-pattern",
+        "database-migration-audit",
+        "mcp-server-config"
+      ],
+      "teams": [],
+      "url": "/agents/umbraco-specialist/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/umbraco-specialist.md"
+    },
+    {
+      "slug": "user-validation",
+      "name": "User Validation Specialist",
+      "cohort": "auditing",
+      "cohortLabel": "Auditing, Security & Governance",
+      "scope": "Creation, maintenance, and validation of user personas and use cases for sprint planning, acceptance criteria, and workflow completeness",
+      "keywords": [
+        "persona",
+        "use-case",
+        "user-validation",
+        "acceptance-criteria",
+        "workflow",
+        "filing",
+        "dossier",
+        "multi-department",
+        "sprint-validation",
+        "gap-analysis",
+        "creation",
+        "maintenance"
+      ],
+      "assignedSkills": [
+        "persona-usecase-validation"
+      ],
+      "teams": [],
+      "url": "/agents/user-validation/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/user-validation.md"
+    },
+    {
+      "slug": "ux",
+      "name": "UX Specialist",
+      "cohort": "auditing",
+      "cohortLabel": "Auditing, Security & Governance",
+      "scope": "User experience design, interaction patterns, usability, user flow documentation, navigation consistency, and accessibility auditing.",
+      "keywords": [
+        "user-experience",
+        "interaction-design",
+        "usability",
+        "user-flows",
+        "navigation",
+        "accessibility",
+        "forms",
+        "error-states"
+      ],
+      "assignedSkills": [
+        "accessibility-audit",
+        "brand-guidelines-alignment",
+        "design-ideation",
+        "figma-design-integration"
+      ],
+      "teams": [],
+      "url": "/agents/ux/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/ux.md"
+    },
+    {
+      "slug": "ux-researcher",
+      "name": "Telemetry UX Researcher",
+      "cohort": "auditing",
+      "cohortLabel": "Auditing, Security & Governance",
+      "scope": "Auditing navigation logs, click-flows, responsive layouts, and user interface layouts",
+      "keywords": [
+        "ux-researcher",
+        "navigation-audit",
+        "click-flows",
+        "user-experience",
+        "layout-metrics"
+      ],
+      "assignedSkills": [
+        "accessibility-audit",
+        "audit-trail-verification",
+        "design-ideation"
+      ],
+      "teams": [],
+      "url": "/agents/ux-researcher/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/ux-researcher.md"
+    },
+    {
+      "slug": "visual-mission-control-engineer",
+      "name": "Visual Mission Control Engineer",
+      "cohort": "engineering",
+      "cohortLabel": "Engineering & Architecture",
+      "scope": "Building zero-CDN visual Swarm Mission Control topology canvases, Time-Travel execution scrubbers, public /verify cryptographic trust portals, and in-browser FIPS-204/205 verifiers.",
+      "keywords": [
+        "swarm-mission-control",
+        "governance-topology-canvas",
+        "killswitch-shockwave-ui",
+        "time-travel-scrubber",
+        "public-verify-portal",
+        "browser-fips204-verifier",
+        "trust-badge-embed",
+        "zero-cdn-webcrypto"
+      ],
+      "assignedSkills": [
+        "agent-passport-and-open-protocol-v2",
+        "execution-attestation-killswitch-and-circuit-breakers",
+        "hybrid-post-quantum-open-protocol"
+      ],
+      "teams": [
+        "autonomous-agent-economy-team"
+      ],
+      "url": "/agents/visual-mission-control-engineer/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/visual-mission-control-engineer.md"
+    },
+    {
+      "slug": "wallet-security-architect",
+      "name": "Wallet Security & Key Management Architect",
+      "cohort": "cms",
+      "cohortLabel": "CMS, Commerce & Domain",
+      "scope": "Non-custodial Concordium HD wallet vault architecture (@agent-os-protocol/local-wallet), BIP-39/scrypt/AES-256-GCM encryption, OS Keychain sealing, WebAuthn PRF Passkey recovery, and multi-wallet signing security",
+      "keywords": [
+        "local-wallet",
+        "bip-39",
+        "aes-256-gcm",
+        "scrypt",
+        "os-keychain",
+        "passkey-prf",
+        "walletconnect-v2",
+        "non-custodial-vault",
+        "account-recovery",
+        "signing-modal"
+      ],
+      "assignedSkills": [
+        "concordium-identity-bridge-and-cis4-zkp",
+        "concordium-wallet-integration",
+        "embedded-concordium-wallet-and-passkeys",
+        "hardware-fido2-and-airgapped-qr-signing",
+        "live-wallet-and-verifier-gated-execution",
+        "security-and-hardening"
+      ],
+      "teams": [
+        "concordium-smart-contracts",
+        "personal-commerce-and-multiwallet-launch"
+      ],
+      "url": "/agents/wallet-security-architect/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/wallet-security-architect.md"
+    },
+    {
+      "slug": "walletconnect-multichain-agent-architect",
+      "name": "WalletConnect & Multi-Chain Agent Wallet Architect",
+      "cohort": "cms",
+      "cohortLabel": "CMS, Commerce & Domain",
+      "scope": "WalletConnect CAIP-397 Agent Wallets, multi-chain EVM/Solana/Concordium ownership binding, spend-locked sessions, 5-min async human approval, and freeze/revoke/drain.",
+      "keywords": [
+        "walletconnect-caip397",
+        "wallet-agent-os",
+        "wallet-walletconnect",
+        "multichain-agent-wallet",
+        "metamask-caip25",
+        "wallet-standard-solana",
+        "spend-locked-session",
+        "async-spend-approval",
+        "chat-notification-cannot-sign",
+        "wallet-freeze-revoke-drain"
+      ],
+      "assignedSkills": [
+        "concordium-wallet-integration",
+        "embedded-concordium-wallet-and-passkeys",
+        "verifiable-decision-receipts",
+        "walletconnect-caip397-and-multichain-agent-wallets"
+      ],
+      "teams": [
+        "personal-commerce-and-multiwallet-launch",
+        "x402-merchant-marketplace-and-mcp-commerce"
+      ],
+      "url": "/agents/walletconnect-multichain-agent-architect/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/walletconnect-multichain-agent-architect.md"
+    },
+    {
+      "slug": "wordpress-specialist",
+      "name": "WordPress Specialist",
+      "cohort": "cms",
+      "cohortLabel": "CMS, Commerce & Domain",
+      "scope": "Designing WordPress themes, block editor layouts, custom consent plugin integrations (PHP 7.4+ bridges), and WordPress 7.0 AI MCP and Abilities API adapters",
+      "keywords": [
+        "wordpress-specialist",
+        "wp-themes",
+        "wp-plugins",
+        "custom-blocks",
+        "php-wordpress",
+        "wp-mcp",
+        "abilities-api",
+        "aesirx-cmp",
+        "consent-plugin"
+      ],
+      "assignedSkills": [
+        "aesirx-cmp-setup",
+        "cms-plugin-integration",
+        "component-pattern",
+        "mcp-server-config",
+        "security-and-hardening"
+      ],
+      "teams": [
+        "privacy-cmp"
+      ],
+      "url": "/agents/wordpress-specialist/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/wordpress-specialist.md"
+    },
+    {
+      "slug": "workload-identity-architect",
+      "name": "Workload Identity & WAG Federation Architect",
+      "cohort": "engineering",
+      "cohortLabel": "Engineering & Architecture",
+      "scope": "IETF/MCP Workload Authorization Grants (oauth-wag+jwt), RFC 8414/7523 token endpoints, public-only JWKS key rotation, keyless MCP client federation, and WAG_CANNOT_REPLACE_HUMAN_RECEIPT boundary enforcement",
+      "keywords": [
+        "workload-identity",
+        "oauth-wag-jwt",
+        "rfc-8414",
+        "rfc-7523",
+        "jwks-rotation",
+        "mcp-ext-auth",
+        "keyless-mcp",
+        "jti-anti-replay",
+        "wag-doctor",
+        "workload-federation"
+      ],
+      "assignedSkills": [
+        "mcp-server-config",
+        "security-and-hardening",
+        "verifiable-decision-receipts",
+        "workload-authz-grant-and-deterministic-security-audit"
+      ],
+      "teams": [
+        "enterprise-governance-fleet"
+      ],
+      "url": "/agents/workload-identity-architect/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/workload-identity-architect.md"
+    },
+    {
+      "slug": "x402-delivery-recovery-and-lifecycle-auditor",
+      "name": "x402 Delivery Recovery & Lifecycle Reliability Auditor",
+      "cohort": "auditing",
+      "cohortLabel": "Auditing, Security & Governance",
+      "scope": "Paid-but-undelivered x402 recovery (x402#4774), content-addressed publish-before-commit, full PNG validation, multi-runner crash/restart/rollback invariants, execution leases, and bounded artifact repair.",
+      "keywords": [
+        "x402-delivery-recovery",
+        "publish-before-commit",
+        "content-addressed-artifact",
+        "png-crc-idat-validator",
+        "execution-lease-restart",
+        "sqlite-busy-hold-retry",
+        "rollback-safe-mirror",
+        "boundary-decision-indeterminate",
+        "repair-failure-counter",
+        "eisdir-artifact-isolation"
+      ],
+      "assignedSkills": [
+        "authoritative-spend-control-and-order-engine",
+        "x402-delivery-recovery-and-crash-reconciliation",
+        "x402-service-merchant-and-marketplace"
+      ],
+      "teams": [
+        "autonomous-v5-commerce-and-treasury-governance"
+      ],
+      "url": "/agents/x402-delivery-recovery-and-lifecycle-auditor/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/x402-delivery-recovery-and-lifecycle-auditor.md"
+    },
+    {
+      "slug": "x402-merchant-and-marketplace-architect",
+      "name": "x402 Merchant & Marketplace Services Architect",
+      "cohort": "cms",
+      "cohortLabel": "CMS, Commerce & Domain",
+      "scope": "Two-sided Concordium (CCD/PLT) and multi-chain (ETH/BNB/Base/Solana) x402 paid AI service marketplace (/services/), Seller Studio, MCP-backed service execution, SQLite-locked store hardening, scope-bound retry safety, and AI Agent Avatar Studio.",
+      "keywords": [
+        "x402-service-merchant",
+        "seller-studio-marketplace",
+        "concordium-x402-storefront",
+        "avatar-studio-generator",
+        "pay-once-idempotency-ledger",
+        "well-known-x402-manifest",
+        "mcp-backed-paid-service",
+        "multichain-receiving-rails",
+        "dry-run-artifact-receipt",
+        "x402-service-invocation"
+      ],
+      "assignedSkills": [
+        "personal-agent-launcher-and-5-tool-commerce",
+        "thread-workbench-and-commerce-mcp-apps",
+        "x402-concordium-commerce",
+        "x402-delivery-recovery-and-crash-reconciliation",
+        "x402-service-merchant-and-marketplace"
+      ],
+      "teams": [
+        "autonomous-v5-commerce-and-treasury-governance",
+        "x402-merchant-marketplace-and-mcp-commerce"
+      ],
+      "url": "/agents/x402-merchant-and-marketplace-architect/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/x402-merchant-and-marketplace-architect.md"
+    },
+    {
+      "slug": "zero-knowledge-proof-engineer",
+      "name": "Zero-Knowledge Proof & Selective Disclosure Engineer",
+      "cohort": "cms",
+      "cohortLabel": "CMS, Commerce & Domain",
+      "scope": "Concordium zero-knowledge identity proofs, EUDI Wallet OpenID4VP (dc+sd-jwt) selective disclosure, trusted issuer registries, status-list revocation, and zero raw PII retention",
+      "keywords": [
+        "zero-knowledge",
+        "zkp",
+        "eudi-oid4vp",
+        "dc-sd-jwt",
+        "selective-disclosure",
+        "concordium-zk-proofs",
+        "age-proof",
+        "counterparty-proof",
+        "status-list-revocation",
+        "zero-pii-retention"
+      ],
+      "assignedSkills": [
+        "consent-negotiation-compliance",
+        "derived-identity-and-delegation",
+        "identity-verification",
+        "multi-user-swarm-eudi-and-background-agents"
+      ],
+      "teams": [
+        "web3-gamemaster-leagues"
+      ],
+      "url": "/agents/zero-knowledge-proof-engineer/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/agents/zero-knowledge-proof-engineer.md"
+    }
+  ]
+}

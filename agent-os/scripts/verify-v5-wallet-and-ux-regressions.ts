@@ -143,6 +143,47 @@ class FakeIndexedDB {
   stores = new Map<string, Map<string, any>>();
   failNextPut = false;
   abortNextVaultPut = false;
+  txCount = 0;
+  private lastKnownActiveId: string | null = null;
+
+  getActiveWalletEnvelope(): any {
+    const activeId = this.stores.get('meta')?.get('activeWalletId');
+    if (!activeId) return undefined;
+    this.lastKnownActiveId = activeId;
+    return this.stores.get('wallets')?.get(activeId)?.envelope;
+  }
+
+  setActiveWalletEnvelope(env: any): void {
+    if (!this.stores.has('meta')) this.stores.set('meta', new Map());
+    if (!this.stores.has('wallets')) this.stores.set('wallets', new Map());
+    const meta = this.stores.get('meta')!;
+    const wallets = this.stores.get('wallets')!;
+    let activeId = meta.get('activeWalletId');
+    if (!activeId) {
+      activeId = this.lastKnownActiveId || 'wlt_fixture_primary';
+      meta.set('activeWalletId', activeId);
+    }
+    const existing = wallets.get(activeId) || {
+      walletId: activeId,
+      label: 'Primary Agent Wallet',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      lastVerifiedAt: null,
+      lastVerification: null,
+    };
+    wallets.set(activeId, { ...existing, updatedAt: new Date().toISOString(), envelope: structuredClone(env) });
+    meta.set('registryRevision', Number(meta.get('registryRevision') || 0) + 1);
+  }
+
+  clearActiveWallet(): void {
+    const current = this.stores.get('meta')?.get('activeWalletId');
+    if (current) this.lastKnownActiveId = current;
+    this.stores.get('meta')?.set('activeWalletId', null);
+    this.stores.get('wallets')?.clear();
+    this.stores.get('vault')?.delete('primary_v1');
+    this.stores.get('meta')?.set('v1Migrated', true);
+    this.stores.get('meta')?.set('registryRevision', Number(this.stores.get('meta')?.get('registryRevision') || 0) + 1);
+  }
 
   open(_name: string, _ver?: number): any {
     const req: any = {};
@@ -156,51 +197,127 @@ class FakeIndexedDB {
         createObjectStore: (s: string) => {
           if (!stores.has(s)) stores.set(s, new Map());
         },
-        transaction: (storeName: string, _mode: string) => {
-          if (!stores.has(storeName)) stores.set(storeName, new Map());
-          const map = stores.get(storeName)!;
+        transaction: (storeNames: string | string[], mode: string) => {
+          self.txCount += 1;
+          const names = Array.isArray(storeNames) ? storeNames : [storeNames];
+          for (const s of names) {
+            if (!stores.has(s)) stores.set(s, new Map());
+          }
+          // True atomic rollback snapshot across all participating stores!
+          const snapshot = new Map<string, Map<string, any>>();
+          if (mode === 'readwrite') {
+            for (const s of names) {
+              snapshot.set(s, new Map(Array.from(stores.get(s)!.entries()).map(([k, v]) => [k, structuredClone(v)])));
+            }
+          }
           let aborted = false;
+          let completed = false;
+          let pendingReqs = 0;
+          let completionScheduled = false;
+
+          const rollback = () => {
+            if (mode !== 'readwrite') return;
+            for (const [s, saved] of snapshot.entries()) {
+              stores.set(s, saved);
+            }
+          };
+
+          const maybeComplete = () => {
+            if (aborted || completed || completionScheduled || pendingReqs > 0) return;
+            completionScheduled = true;
+            queueMicrotask(() => {
+              completionScheduled = false;
+              if (aborted || completed || pendingReqs > 0) return;
+              completed = true;
+              tx.oncomplete?.();
+            });
+          };
+
           const tx: any = {
             oncomplete: null,
             onabort: null,
             onerror: null,
             error: null,
             abort: () => {
-              if (aborted) return;
+              if (aborted || completed) return;
               aborted = true;
+              rollback();
               queueMicrotask(() => {
                 tx.onabort?.();
               });
             },
-            objectStore: () => ({
-              get: (key: string) => {
-                const r: any = {};
-                queueMicrotask(() => {
-                  if (aborted) return;
-                  r.result = map.has(key) ? structuredClone(map.get(key)) : undefined;
-                  r.onsuccess?.();
-                });
-                return r;
-              },
-              put: (val: any, key: string) => {
-                queueMicrotask(() => {
-                  if (aborted) return;
-                  if (key === 'primary_v1' && self.abortNextVaultPut) {
-                    self.abortNextVaultPut = false;
-                    tx.abort();
-                    return;
-                  }
-                  if (self.failNextPut) {
-                    self.failNextPut = false;
-                    tx.error = new Error('SIMULATED_IDB_WRITE_INTERRUPTED');
-                    tx.onerror?.();
-                    return;
-                  }
-                  map.set(key, structuredClone(val));
-                  tx.oncomplete?.();
-                });
-              },
-            }),
+            objectStore: (name: string) => {
+              const targetName = name || names[0];
+              if (!stores.has(targetName)) stores.set(targetName, new Map());
+              const getMap = () => stores.get(targetName)!;
+              return {
+                get: (key: string) => {
+                  const r: any = {};
+                  pendingReqs += 1;
+                  queueMicrotask(() => {
+                    pendingReqs -= 1;
+                    if (aborted) return;
+                    const map = getMap();
+                    r.result = map.has(key) ? structuredClone(map.get(key)) : undefined;
+                    r.onsuccess?.();
+                    maybeComplete();
+                  });
+                  return r;
+                },
+                getAll: () => {
+                  const r: any = {};
+                  pendingReqs += 1;
+                  queueMicrotask(() => {
+                    pendingReqs -= 1;
+                    if (aborted) return;
+                    const map = getMap();
+                    r.result = Array.from(map.values()).map((v) => structuredClone(v));
+                    r.onsuccess?.();
+                    maybeComplete();
+                  });
+                  return r;
+                },
+                put: (val: any, key: string) => {
+                  const r: any = {};
+                  pendingReqs += 1;
+                  queueMicrotask(() => {
+                    pendingReqs -= 1;
+                    if (aborted) return;
+                    if ((targetName === 'wallets' || key === 'primary_v1') && self.abortNextVaultPut) {
+                      self.abortNextVaultPut = false;
+                      tx.abort();
+                      return;
+                    }
+                    if (self.failNextPut) {
+                      self.failNextPut = false;
+                      aborted = true;
+                      rollback();
+                      tx.error = new Error('SIMULATED_IDB_WRITE_INTERRUPTED');
+                      r.error = tx.error;
+                      r.onerror?.();
+                      tx.onerror?.();
+                      return;
+                    }
+                    getMap().set(key, structuredClone(val));
+                    r.onsuccess?.();
+                    maybeComplete();
+                  });
+                  return r;
+                },
+                delete: (key: string) => {
+                  const r: any = {};
+                  pendingReqs += 1;
+                  queueMicrotask(() => {
+                    pendingReqs -= 1;
+                    if (aborted) return;
+                    getMap().delete(key);
+                    r.onsuccess?.();
+                    maybeComplete();
+                  });
+                  return r;
+                },
+              };
+            },
           };
           return tx;
         },
@@ -245,6 +362,10 @@ async function testWalletSignerP0AndP1(tempDir: string): Promise<void> {
   const merchantAddr = ccdSdk.AccountAddress.fromBuffer(Uint8Array.from({ length: 32 }, (_, i) => (i + 123) & 0xff).buffer).address;
   const keyA = '11'.repeat(32);
   const keyB = '22'.repeat(32);
+  const vendorSdk = await import(sdkUrl);
+  const walletCore = await import(coreUrl);
+  const pubA = walletCore.bytesToHex(await vendorSdk.getEd25519PublicKeyAsync(walletCore.hexToBytes(keyA)));
+  const pubB = walletCore.bytesToHex(await vendorSdk.getEd25519PublicKeyAsync(walletCore.hexToBytes(keyB)));
   const passA = 'AccountA-StrongPassphrase!2026';
   const passB = 'AccountB-StrongPassphrase!2026';
 
@@ -432,10 +553,29 @@ async function testWalletSignerP0AndP1(tempDir: string): Promise<void> {
         };
       }
       if (url.includes('/v1/accBalance/')) {
+        const addr = decodeURIComponent(url.split('/v1/accBalance/')[1]);
+        const verifyKey = addr === acctB ? pubB : pubA;
         return {
           ok: true,
           status: 200,
-          json: async () => ({ finalizedBalance: { accountAtDisposal: '10000000' } }),
+          json: async () => ({
+            finalizedBalance: {
+              accountAtDisposal: '10000000',
+              accountThreshold: 1,
+              accountCredentials: {
+                '0': {
+                  value: {
+                    contents: {
+                      credentialPublicKeys: {
+                        threshold: 1,
+                        keys: { '0': { verifyKey } },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          }),
         };
       }
       return { ok: false, status: 404, json: async () => ({}) };
@@ -570,7 +710,7 @@ async function testWalletSignerP0AndP1(tempDir: string): Promise<void> {
     assert.equal(w1.elements.get('wallet-passphrase-confirm')!.value, '', 'P0-1: Confirm passphrase must clear after quick import');
     assert.equal(keyInput.value, '', 'P0-1: Signing key input must clear after quick import');
     assert.equal(w1.elements.get('vault-state-pill')!.textContent, 'Post-Import Backup Required');
-    assert.equal(sharedIdb.stores.get('vault')?.get('primary_v1'), undefined, 'P0-2: Unverified quick import must stay staged until backup verified');
+    assert.equal(sharedIdb.getActiveWalletEnvelope(), undefined, 'P0-2: Unverified quick import must stay staged until backup verified');
 
     // Download backup for Account A and verify exported file
     await w1.elements.get('btn-download-post-import-backup')!.click();
@@ -581,7 +721,7 @@ async function testWalletSignerP0AndP1(tempDir: string): Promise<void> {
     await w1.elements.get('btn-confirm-post-import-backup')!.click();
     await flushMicrotasks(8);
     assert.equal(w1.elements.get('vault-state-pill')!.textContent, 'Unlocked & Online');
-    assert.equal(sharedIdb.stores.get('vault')?.get('primary_v1')?.publicMetadata?.dedicatedAccountAddress, acctA);
+    assert.equal(sharedIdb.getActiveWalletEnvelope()?.publicMetadata?.dedicatedAccountAddress, acctA);
 
     // Bind a scoped signing grant while unlocked
     const bindReply = await w1.fakeWin.dispatchMessage({
@@ -657,7 +797,7 @@ async function testWalletSignerP0AndP1(tempDir: string): Promise<void> {
     assert.ok(w1.elements.get('staged-current-vault')!.textContent.includes(acctA.slice(0, 10)), 'P0-2: Banner names current Account A');
     assert.ok(w1.elements.get('staged-proposed-vault')!.textContent.includes(acctB.slice(0, 10)), 'P0-2: Banner names proposed Account B');
     assert.equal(
-      sharedIdb.stores.get('vault')?.get('primary_v1')?.publicMetadata?.dedicatedAccountAddress,
+      sharedIdb.getActiveWalletEnvelope()?.publicMetadata?.dedicatedAccountAddress,
       acctA,
       'P0-2: Primary vault in IndexedDB MUST still be Account A while Account B is staged!',
     );
@@ -671,7 +811,7 @@ async function testWalletSignerP0AndP1(tempDir: string): Promise<void> {
     await w1.elements.get('btn-confirm-post-import-backup')!.click();
     await flushMicrotasks(8);
     assert.equal(
-      sharedIdb.stores.get('vault')?.get('primary_v1')?.publicMetadata?.dedicatedAccountAddress,
+      sharedIdb.getActiveWalletEnvelope()?.publicMetadata?.dedicatedAccountAddress,
       acctA,
       'P0-2: Wrong backup file MUST leave Account A untouched',
     );
@@ -682,7 +822,7 @@ async function testWalletSignerP0AndP1(tempDir: string): Promise<void> {
     await w1.elements.get('btn-confirm-post-import-backup')!.click();
     await flushMicrotasks(6);
     assert.equal(
-      sharedIdb.stores.get('vault')?.get('primary_v1')?.publicMetadata?.dedicatedAccountAddress,
+      sharedIdb.getActiveWalletEnvelope()?.publicMetadata?.dedicatedAccountAddress,
       acctA,
       'P0-2: Unchecked explicit confirmation MUST leave Account A untouched',
     );
@@ -690,7 +830,7 @@ async function testWalletSignerP0AndP1(tempDir: string): Promise<void> {
     // Cancel switch -> Account A stays intact and unlocks with passA!
     await w1.elements.get('btn-cancel-staged-switch')!.click();
     assert.equal(w1.elements.get('vault-state-pill')!.textContent, 'Locked (Offline)');
-    assert.equal(sharedIdb.stores.get('vault')?.get('primary_v1')?.publicMetadata?.dedicatedAccountAddress, acctA);
+    assert.equal(sharedIdb.getActiveWalletEnvelope()?.publicMetadata?.dedicatedAccountAddress, acctA);
     w1.elements.get('wallet-passphrase')!.value = passA;
     await w1.elements.get('btn-unlock-vault')!.click();
     await flushMicrotasks(8);
@@ -704,11 +844,11 @@ async function testWalletSignerP0AndP1(tempDir: string): Promise<void> {
     await w1.elements.get('btn-create-vault')!.click();
     await flushMicrotasks(8);
     assert.equal(w1.elements.get('vault-state-pill')!.textContent, 'Backup Required');
-    assert.equal(sharedIdb.stores.get('vault')?.get('primary_v1')?.publicMetadata?.dedicatedAccountAddress, acctA, 'P0-2: Create staged must not overwrite Account A');
+    assert.equal(sharedIdb.getActiveWalletEnvelope()?.publicMetadata?.dedicatedAccountAddress, acctA, 'P0-2: Create staged must not overwrite Account A');
     await w1.elements.get('btn-lock-during-backup')!.click();
     assert.equal(w1.elements.get('seed-grid')!.textContent, '', 'P0-1: Lock during backup must clear mnemonic grid');
     assert.equal(w1.elements.get('quiz-row')!.textContent, '', 'P0-1: Lock during backup must clear quiz inputs');
-    assert.equal(sharedIdb.stores.get('vault')?.get('primary_v1')?.publicMetadata?.dedicatedAccountAddress, acctA);
+    assert.equal(sharedIdb.getActiveWalletEnvelope()?.publicMetadata?.dedicatedAccountAddress, acctA);
 
     // Stage Account B again and simulate a RELOAD before verification!
     w1.elements.get('quick-import-addr')!.value = acctB;
@@ -717,7 +857,7 @@ async function testWalletSignerP0AndP1(tempDir: string): Promise<void> {
     w1.elements.get('wallet-passphrase-confirm')!.value = passB;
     await w1.elements.get('btn-quick-import-seal')!.click();
     await flushMicrotasks(8);
-    assert.equal(sharedIdb.stores.get('vault')?.get('primary_v1')?.publicMetadata?.dedicatedAccountAddress, acctA);
+    assert.equal(sharedIdb.getActiveWalletEnvelope()?.publicMetadata?.dedicatedAccountAddress, acctA);
   } finally {
     w1.cleanup();
   }
@@ -727,7 +867,7 @@ async function testWalletSignerP0AndP1(tempDir: string): Promise<void> {
   const w2 = await mountWalletInstance();
   try {
     assert.equal(w2.elements.get('vault-state-pill')!.textContent, 'Locked (Offline)');
-    assert.equal(sharedIdb.stores.get('vault')?.get('primary_v1')?.publicMetadata?.dedicatedAccountAddress, acctA);
+    assert.equal(sharedIdb.getActiveWalletEnvelope()?.publicMetadata?.dedicatedAccountAddress, acctA);
 
     // Complete a verified switch to Account B with explicit confirmation!
     w2.elements.get('quick-import-addr')!.value = acctB;
@@ -745,9 +885,9 @@ async function testWalletSignerP0AndP1(tempDir: string): Promise<void> {
     await flushMicrotasks(8);
     assert.equal(w2.elements.get('vault-state-pill')!.textContent, 'Unlocked & Online');
     assert.equal(w2.elements.get('active-dedicated-addr')!.textContent, acctB);
-    assert.equal(sharedIdb.stores.get('vault')?.get('primary_v1')?.publicMetadata?.dedicatedAccountAddress, acctB);
+    assert.equal(sharedIdb.getActiveWalletEnvelope()?.publicMetadata?.dedicatedAccountAddress, acctB);
 
-    savedB = structuredClone(sharedIdb.stores.get('vault')!.get('primary_v1'));
+    savedB = structuredClone(sharedIdb.getActiveWalletEnvelope());
     assert.equal(savedB.publicMetadata.dedicatedAccountAddress, acctB);
 
     // Recover original Account A from its backup file (must require explicit confirmation naming B -> A, then restore cleanly!)
@@ -759,10 +899,10 @@ async function testWalletSignerP0AndP1(tempDir: string): Promise<void> {
     await flushMicrotasks(8);
     assert.equal(w2.elements.get('restore-replace-confirm-box')!.hidden, false, 'P0-2: Restore over existing vault requires explicit confirmation');
     assert.equal(w2.elements.get('wallet-passphrase')!.value, '', 'P0-1: Restore clears passphrase immediately');
-    assert.equal(sharedIdb.stores.get('vault')?.get('primary_v1')?.publicMetadata?.dedicatedAccountAddress, acctB, 'P0-2: Account B preserved until confirmed');
+    assert.equal(sharedIdb.getActiveWalletEnvelope()?.publicMetadata?.dedicatedAccountAddress, acctB, 'P0-2: Account B preserved until confirmed');
     await w2.elements.get('btn-confirm-restore-replace')!.click();
     await flushMicrotasks(8);
-    assert.equal(sharedIdb.stores.get('vault')?.get('primary_v1')?.publicMetadata?.dedicatedAccountAddress, acctA, 'P0-2: Original Account A restored cleanly');
+    assert.equal(sharedIdb.getActiveWalletEnvelope()?.publicMetadata?.dedicatedAccountAddress, acctA, 'P0-2: Original Account A restored cleanly');
     assert.equal(w2.elements.get('vault-state-pill')!.textContent, 'Unlocked & Online');
   } finally {
     w2.cleanup();
@@ -786,7 +926,7 @@ async function testWalletSignerP0AndP1(tempDir: string): Promise<void> {
     await inflight;
     await flushMicrotasks(8);
     assert.equal(w3.elements.get('vault-state-pill')!.textContent, 'Locked (Offline)', 'P0-1: Stale async completion MUST NOT reopen locked wallet!');
-    assert.equal(sharedIdb.stores.get('vault')?.get('primary_v1')?.publicMetadata?.dedicatedAccountAddress, acctA);
+    assert.equal(sharedIdb.getActiveWalletEnvelope()?.publicMetadata?.dedicatedAccountAddress, acctA);
   } finally {
     w3.cleanup();
   }
@@ -801,8 +941,7 @@ async function testWalletSignerP0AndP1(tempDir: string): Promise<void> {
       release: () => { assert.ok(started, 'Test must reach the pending read'); resume(); },
     };
   };
-  const dbVault = sharedIdb.stores.get('vault')!;
-  const savedA = structuredClone(dbVault.get('primary_v1'));
+  const savedA = structuredClone(sharedIdb.getActiveWalletEnvelope());
   assert.equal(savedA.publicMetadata.dedicatedAccountAddress, acctA);
   // If two unlocks overlap, an older completion must never clear the newer session.
   {
@@ -841,7 +980,7 @@ async function testWalletSignerP0AndP1(tempDir: string): Promise<void> {
       if (tab.elements.get('vault-state-pill')!.textContent !== 'Unlocked & Online') {
         reviewFailures.push('Overlapping valid unlocks left the unchanged vault offline');
       }
-      assert.equal(dbVault.get('primary_v1')?.cipher.ciphertextHex, savedA.cipher.ciphertextHex);
+      assert.equal(sharedIdb.getActiveWalletEnvelope()?.cipher.ciphertextHex, savedA.cipher.ciphertextHex);
     } finally {
       resume();
       if (own) Object.defineProperty(subtle, 'decrypt', own);
@@ -890,7 +1029,7 @@ async function testWalletSignerP0AndP1(tempDir: string): Promise<void> {
       if (tab.elements.get('setup-status')!.textContent !== activeMessage) {
         reviewFailures.push('Late wrong-password error replaced newer success message');
       }
-      assert.equal(dbVault.get('primary_v1')?.cipher.ciphertextHex, savedA.cipher.ciphertextHex);
+      assert.equal(sharedIdb.getActiveWalletEnvelope()?.cipher.ciphertextHex, savedA.cipher.ciphertextHex);
     } finally {
       resume();
       if (own) Object.defineProperty(subtle, 'decrypt', own);
@@ -926,7 +1065,7 @@ async function testWalletSignerP0AndP1(tempDir: string): Promise<void> {
       await Promise.race([ready, unlocking.then(() => { throw new Error('Unlock did not reach decrypt'); })]);
       const newer = structuredClone(savedB);
       newer.vaultRevision = Number(savedA.vaultRevision ?? 0) + 1;
-      dbVault.set('primary_v1', newer);
+      sharedIdb.setActiveWalletEnvelope(newer);
       if (notify) {
         tab.notifyVaultChange();
         await flushMicrotasks(10);
@@ -938,13 +1077,13 @@ async function testWalletSignerP0AndP1(tempDir: string): Promise<void> {
           tab.launcherMessages.some(({ msg }) => msg?.type === 'WALLET_UNLOCKED')) {
         reviewFailures.push('Superseded unlock activated a wallet (sibling notification: ' + notify + ')');
       }
-      assert.equal(dbVault.get('primary_v1')?.cipher.ciphertextHex, newer.cipher.ciphertextHex);
+      assert.equal(sharedIdb.getActiveWalletEnvelope()?.cipher.ciphertextHex, newer.cipher.ciphertextHex);
     } finally {
       resume();
       if (own) Object.defineProperty(subtle, 'decrypt', own);
       else Reflect.deleteProperty(subtle, 'decrypt');
       tab.cleanup();
-      dbVault.set('primary_v1', structuredClone(savedA));
+      sharedIdb.setActiveWalletEnvelope(savedA);
     }
   }
 
@@ -967,7 +1106,7 @@ async function testWalletSignerP0AndP1(tempDir: string): Promise<void> {
   // A queued put may succeed as a request while its enclosing transaction aborts.
   // Check the cancel path separately from the existing failNextPut / onerror case.
   for (const scenario of ['abort', 'same-account-reseal'] as const) {
-    dbVault.set('primary_v1', structuredClone(savedA));
+    sharedIdb.setActiveWalletEnvelope(savedA);
     const tab = await mountWalletInstance();
     try {
       const backupB = await stageB(tab);
@@ -984,37 +1123,37 @@ async function testWalletSignerP0AndP1(tempDir: string): Promise<void> {
           publicMetadata: savedA.publicMetadata,
         });
         assert.notEqual(expected.cipher.ciphertextHex, savedA.cipher.ciphertextHex);
-        dbVault.set('primary_v1', structuredClone(expected));
+        sharedIdb.setActiveWalletEnvelope(expected);
       }
       get('post-import-verify-file').files = [{ name: 'B.json', text: async () => backupB }];
       await get('btn-confirm-post-import-backup').click();
       await flushMicrotasks(6);
       assert.equal(sharedIdb.abortNextVaultPut, false, 'Injected abort must fire inside the vault write');
       if (get('vault-state-pill').textContent === 'Unlocked & Online' ||
-          dbVault.get('primary_v1')?.cipher?.ciphertextHex !== expected.cipher.ciphertextHex) {
+          sharedIdb.getActiveWalletEnvelope()?.cipher?.ciphertextHex !== expected.cipher.ciphertextHex) {
         reviewFailures.push(scenario + ': switched to B without a committed write against the reviewed A revision');
       }
     } finally {
       tab.cleanup();
       sharedIdb.abortNextVaultPut = false;
-      dbVault.set('primary_v1', structuredClone(savedA));
+      sharedIdb.setActiveWalletEnvelope(savedA);
     }
   }
 
   // A different tab saves A after this one has staged B over an initially empty store.
-  dbVault.delete('primary_v1');
+  sharedIdb.clearActiveWallet();
   const stale = await mountWalletInstance();
   try {
     const backupB = await stageB(stale);
-    dbVault.set('primary_v1', structuredClone(savedA));
+    sharedIdb.setActiveWalletEnvelope(savedA);
     stale.elements.get('post-import-verify-file')!.files = [{ name: 'B.json', text: async () => backupB }];
     await stale.elements.get('btn-confirm-post-import-backup')!.click();
-    if (dbVault.get('primary_v1')?.publicMetadata?.dedicatedAccountAddress !== acctA) {
+    if (sharedIdb.getActiveWalletEnvelope()?.publicMetadata?.dedicatedAccountAddress !== acctA) {
       reviewFailures.push('Stale tab replaced another tab’s saved A without replacement consent');
     }
   } finally {
     stale.cleanup();
-    dbVault.set('primary_v1', structuredClone(savedA));
+    sharedIdb.setActiveWalletEnvelope(savedA);
   }
 
   const pending = await mountWalletInstance();
@@ -1030,7 +1169,7 @@ async function testWalletSignerP0AndP1(tempDir: string): Promise<void> {
     await cancel.click();
     held.release();
     await verifying;
-    if (dbVault.get('primary_v1')?.publicMetadata?.dedicatedAccountAddress !== acctA ||
+    if (sharedIdb.getActiveWalletEnvelope()?.publicMetadata?.dedicatedAccountAddress !== acctA ||
         get('vault-state-pill').textContent !== 'Locked (Offline)') {
       reviewFailures.push('Cancelled backup verification still promoted or unlocked B');
     }
@@ -1042,7 +1181,7 @@ async function testWalletSignerP0AndP1(tempDir: string): Promise<void> {
     assert.equal(get('active-dedicated-addr').textContent, acctA);
   } finally {
     pending.cleanup();
-    dbVault.set('primary_v1', structuredClone(savedA));
+    sharedIdb.setActiveWalletEnvelope(savedA);
   }
 
   // Reverse completion order on BOTH export pickers (slow A followed by fast B -> late A MUST NOT overwrite B!)
@@ -1109,15 +1248,20 @@ async function testWalletSignerP0AndP1(tempDir: string): Promise<void> {
 async function testMarketplaceP1Regressions(tempDir: string): Promise<void> {
   const walletSessionPath = join(ROOT, 'apps/website/shared/wallet-session.js');
   const adminInboxPath = join(ROOT, 'apps/website/shared/admin-security-inbox.js');
+  const mobileWcPath = join(ROOT, 'apps/website/shared/concordium-mobile-wc.js');
   const mktAppSrc = readFileSync(join(ROOT, 'apps/website/marketplace/app.js'), 'utf8');
   const rewrittenMktSrc = mktAppSrc
     .replace(
-      "'/shared/wallet-session.js?v=5.0.0-ux2'",
+      "'/shared/wallet-session.js?v=6.0.0-wc3'",
       JSON.stringify(pathToFileURL(walletSessionPath).href),
     )
     .replace(
       "'/shared/admin-security-inbox.js?v=5.0.0-alerts1'",
       JSON.stringify(pathToFileURL(adminInboxPath).href),
+    )
+    .replace(
+      "'/shared/concordium-mobile-wc.js?v=6.0.0-wc3'",
+      JSON.stringify(pathToFileURL(mobileWcPath).href),
     );
   const mktModPath = join(tempDir, 'marketplace-app.mjs');
   writeFileSync(mktModPath, rewrittenMktSrc, 'utf8');
@@ -1134,6 +1278,9 @@ async function testMarketplaceP1Regressions(tempDir: string): Promise<void> {
     ['btn-mkt-passkey', 'button'],
     ['mkt-workspace-bar', 'div'],
     ['mkt-lobby-select', 'select'],
+    ['btn-publish-bounty', 'button'],
+    ['btn-draft-bounty', 'button'],
+    ['btn-publish-specialist', 'button'],
     ['btn-mkt-unlock-session', 'button'],
     ['btn-mkt-unlock-wallet-only', 'button'],
     ['btn-mkt-new-workspace', 'button'],
@@ -1355,6 +1502,9 @@ async function testMarketplaceP1Regressions(tempDir: string): Promise<void> {
     assert.equal(elements.get('metric-bounties-count')!.textContent, '2');
     assert.equal(elements.get('btn-mkt-unlock-session')!.textContent, '✓ Workspace Unlocked');
 
+    const writes = ['btn-publish-bounty', 'btn-draft-bounty', 'btn-publish-specialist'];
+    assert.ok(writes.every(id => !elements.get(id)!.disabled), 'Confirmed workspace enables saving');
+
     // P1 #2a: Switching Alpha -> Beta clears Alpha's stale count & unlocked label immediately!
     const lobbySel = elements.get('mkt-lobby-select')!;
     lobbySel.value = 'lobby-beta';
@@ -1362,6 +1512,8 @@ async function testMarketplaceP1Regressions(tempDir: string): Promise<void> {
     await flushMicrotasks(6);
     assert.equal(elements.get('metric-bounties-count')!.textContent, '—', 'P1-2: Switching workspace must immediately clear previous count');
     assert.equal(elements.get('btn-mkt-unlock-session')!.textContent, 'Unlock Workspace Session', 'P1-2: Unauthenticated target workspace must NOT keep Workspace Unlocked label');
+
+    assert.ok(writes.every(id => elements.get(id)!.disabled), 'Workspace switch must pause publishing and drafts');
 
     // P1 #1c: Wallet-only unlock with rejected connect() MUST NOT call signMessage!
     walletConnectCalls = 0;
@@ -1391,6 +1543,7 @@ async function testMarketplaceP1Regressions(tempDir: string): Promise<void> {
     await flushMicrotasks(8);
     assert.equal(elements.get('btn-mkt-unlock-session')!.textContent, 'Unlock Workspace Session', 'P1-2: HTTP 401 must drop unlocked label');
     assert.equal(sessionStore.getItem('agent_os_lobby_session_v1:lobby-beta'), null, 'P1-2: HTTP 401 must evict rejected token from sessionStorage');
+    assert.ok(writes.every(id => elements.get(id)!.disabled), 'Expired workspace must disable writes');
     betaForce401 = false;
 
     // P1 #2c: Stale late response for Alpha ignored after switching to Beta!
@@ -1677,8 +1830,17 @@ function testMobileCssRegressions(): void {
 
   const walletSessionJs = readFileSync(join(ROOT, 'apps/website/shared/wallet-session.js'), 'utf8');
   const walletHtml = readFileSync(join(ROOT, 'apps/wallet-signer/public/index.html'), 'utf8');
-  assert.ok(walletSessionJs.includes('min-width: 36px;') && walletSessionJs.includes('min-height: 36px;'), 'Mobile numeric steppers on website must have >= 36x36px touch area');
-  assert.ok(walletHtml.includes('min-width: 36px; min-height: 36px;'), 'Mobile numeric steppers on wallet-signer must have >= 36x36px touch area');
+  for (const markup of [walletSessionJs, walletHtml]) {
+    const controls = markup.match(/\.aos-num-steppers\s*\{([^}]+)\}/)?.[1] ?? '';
+    const buttons = markup.match(/\.aos-num-step-btn\s*\{([^}]+)\}/)?.[1] ?? '';
+    assert.match(controls, /display:\s*flex/);
+    assert.doesNotMatch(controls, /absolute|column/, 'Stepper pair stays in the normal row flow');
+    assert.match(buttons, /min-width:\s*44px/);
+    assert.match(buttons, /min-height:\s*44px/);
+  }
+  assert.match(walletHtml, /class="p38-brand"[^>]*>\s*<img src="\/favicon\.svg"/);
+  assert.ok(launchJs.includes("serviceActionIcon('cart')") && launchJs.includes("setAttribute('aria-pressed'"));
+  assert.equal(launchJs.includes('+ Allow Store'), false);
 
   console.log('  [PASS] V5-P1-04 & P2: Lobby mobile + intermediate-width CSS, Launch download/pack init safety & enlarged mobile stepper touch targets verified');
 }

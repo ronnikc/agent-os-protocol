@@ -26,6 +26,9 @@ import { createInterface } from 'node:readline';
 import {
   AuthoritativeOrderEngine,
   ConcordiumAutonomousPayer,
+  FizzlPayAdapter,
+  PreDispatchOrderJournal,
+  isFizzlOrForgeUrl,
   LocalSpendControlAuthority,
   RemoteSpendControlAuthority,
   areSameAccountOrAlias,
@@ -36,6 +39,7 @@ import {
   fetchConcordiumSpendableBalance,
   generatePairedDeviceKeyPair,
   migrateOrderEngineLedger,
+  resolvePayCliRoute,
   signDeviceProofOfPossession,
   validatePngImageBytes,
   verifyConcordiumAccountAndKey,
@@ -203,6 +207,8 @@ Usage:
   agent-os pay setup --network <ccd:mainnet|ccd:testnet> --payer <ccdAddr> --pubkey <hex> --owner <ownerCcdAddr> [--item-price-atomic <microCcd>]
   agent-os pay <slug-or-url> --chain <caip2> --asset <symbol> [--profile <name> | --budget <budgetId>] [options]
   agent-os pay status <orderId> [--profile <name>] [--json]
+  agent-os pay <forge-url> --adapter fizzl-pay --dry-run
+  agent-os pay <status|resume|recover> <orderRef> --adapter fizzl-pay (read-only local receipt)
   agent-os pay resume <orderId> [--profile <name>] [--out <file>] [--json]
   agent-os pay recover <orderId> [--profile <name>] [--out <file>] [--json]
   agent-os pay budget <budgetId> [--profile <name>] [--json]
@@ -233,6 +239,27 @@ async function main(): Promise<void> {
   if (!sub || sub === 'help' || flags.help) {
     printUsage();
     return;
+  }
+
+  // Pilot recovery is a local read. Never pass external orders to the native payer
+  // or retry an uncertain leg while provider recovery semantics are unconfirmed.
+  const history = ['status', 'resume', 'recover'].includes(sub);
+  const service = history && typeof flags.service === 'string' ? flags.service : sub;
+  const external = String(flags.adapter || '').toLowerCase() === 'fizzl-pay' || isFizzlOrForgeUrl(service);
+  if (history && external) {
+    const ref = positionals[1] || '';
+    if (!/^ord_[0-9a-f]{16}$/.test(ref)) throw new Error('FIZZL_ORDER_REFERENCE_REQUIRED');
+    const row = PreDispatchOrderJournal.fizzlPay().get(ref);
+    if (!row) throw new Error('FIZZL_ORDER_NOT_FOUND: Check the original device. Do not resend.');
+    console.log(JSON.stringify({ adapter: 'fizzl-pay', orderRef: ref, readOnly: true,
+      paymentStatus: row.paymentStatus, deliveryStatus: row.deliveryStatus,
+      recoveryStatus: row.recoveryStatus, supportReference: row.supportReference,
+      leg1TxHash: row.localTxHash, leg2TxHash: row.leg2TxHash, resubmitted: false,
+      next: 'Keep the original reference. Live partner recovery requires the confirmed provider schema.' }, null, 2));
+    return;
+  }
+  if (external && !flags['dry-run']) {
+    throw new Error('FIZZL_PILOT_QUOTE_ONLY: Live partner settlement is unavailable. Use --dry-run.');
   }
 
   if (sub === 'migrate-ledger') {
@@ -515,10 +542,9 @@ async function main(): Promise<void> {
         process.exit(1);
       }
       const service = typeof flags.service === 'string' ? flags.service : '';
+      const adapterFlag = typeof flags.adapter === 'string' ? flags.adapter : undefined;
       const invokeUrl = service
-        ? /^https?:\/\//i.test(service)
-          ? service
-          : `${lobbyOrigin}/x402/services/${encodeURIComponent(service)}/invoke`
+        ? resolvePayCliRoute({ serviceSlugOrUrl: service, lobbyOrigin, adapterFlag }).invokeEndpoint
         : order.executionContext?.invokeUrl;
       const paymentId = (typeof flags['payment-id'] === 'string' ? flags['payment-id'] : '') || order.executionContext?.paymentId;
       const amountDisplay = (typeof flags.amount === 'string' ? flags.amount : '') || order.executionContext?.amountDisplay;
@@ -551,10 +577,9 @@ async function main(): Promise<void> {
       }
       const order = await authority.getOrderStatus(orderId);
       const service = typeof flags.service === 'string' ? flags.service : '';
+      const adapterFlag = typeof flags.adapter === 'string' ? flags.adapter : undefined;
       const invokeUrl = service
-        ? /^https?:\/\//i.test(service)
-          ? service
-          : `${lobbyOrigin}/x402/services/${encodeURIComponent(service)}/invoke`
+        ? resolvePayCliRoute({ serviceSlugOrUrl: service, lobbyOrigin, adapterFlag }).invokeEndpoint
         : order?.executionContext?.invokeUrl;
       const paymentId = (typeof flags['payment-id'] === 'string' ? flags['payment-id'] : '') || order?.executionContext?.paymentId;
       const amountDisplay = (typeof flags.amount === 'string' ? flags.amount : '') || order?.executionContext?.amountDisplay;
@@ -589,9 +614,40 @@ async function main(): Promise<void> {
     const asset = typeof flags.asset === 'string' ? flags.asset : '';
 
     if (flags['dry-run']) {
-      const quoteUrl = /^https?:\/\//i.test(sub)
-        ? `${sub.replace(/\/+$/, '')}?format=quote`
-        : `${lobbyOrigin}/x402/services/${encodeURIComponent(sub)}?format=quote`;
+      const adapterFlag = typeof flags.adapter === 'string' ? flags.adapter : undefined;
+      const resolvedRoute = resolvePayCliRoute({
+        serviceSlugOrUrl: sub,
+        lobbyOrigin,
+        adapterFlag,
+        targetMethod: typeof flags.method === 'string' && flags.method.toUpperCase() === 'GET' ? 'GET' : 'POST',
+      });
+      if (resolvedRoute.mode === 'fizzl-pay-adapter') {
+        const fizzlAdapter = new FizzlPayAdapter({
+          fetchImpl: (url, init) => fetch(url, { ...init, redirect: 'error' }),
+        });
+        const quote = await fizzlAdapter.requestQuote({
+          targetUrl: resolvedRoute.targetUrl!,
+          method: resolvedRoute.targetMethod ?? 'POST',
+          requestBody: typeof flags.prompt === 'string' ? { prompt: flags.prompt } : {},
+        });
+        console.log(
+          JSON.stringify(
+            {
+              ok: true,
+              dryRun: true,
+              adapter: 'fizzl-pay',
+              endpoint: resolvedRoute.quoteEndpoint,
+              targetUrl: resolvedRoute.targetUrl,
+              method: resolvedRoute.targetMethod,
+              quote,
+            },
+            null,
+            2,
+          ),
+        );
+        return;
+      }
+      const quoteUrl = resolvedRoute.quoteEndpoint;
       const res = await fetch(quoteUrl, { headers: { Accept: 'application/json' } });
       const quote = (await res.json().catch(() => ({}))) as {
         paymentId?: string;

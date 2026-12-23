@@ -1,0 +1,30 @@
+{
+  "case": "fizzl-sponsored-ccd-dropped-v1",
+  "status": "planned",
+  "source": "https://github.com/Fizzl13/x402-examples/pull/732",
+  "adapter": "agent-os-fizzl-testnet/1",
+  "scope": "One Agent OS buyer against Fizzl's demo. No Base, Forge or Mainnet leg.",
+  "method": "GET",
+  "resource": "https://ccd-facilitator.fizzl.eu/demo/paid-dropped",
+  "network": "ccd:4221332d34e1694168c2a0c0b3fd0f27",
+  "scheme": "exact",
+  "asset": "CCD",
+  "amountMicroCcd": "1000",
+  "minimumDelayMs": 2000,
+  "expected": {
+    "challenge": 402,
+    "requiredIdentifier": true,
+    "firstPaidResponseOneOf": ["connection_lost", "502"],
+    "recoveryStatus": 200,
+    "repeatStatus": 200,
+    "samePaymentHeader": true,
+    "sameReceipt": true,
+    "sameRecoveredBytes": true,
+    "signatureCount": 1,
+    "finalizedBuyerTransfers": 1,
+    "buyerDebitMicroCcd": "1000",
+    "sponsorPaidFee": true
+  },
+  "reportSeparately": ["planCommit","adapterCommit","observed","discrepancies","unverified"],
+  "actualResults": []
+}

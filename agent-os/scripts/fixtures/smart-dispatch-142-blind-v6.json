@@ -1,0 +1,91 @@
+{
+  "version": "1.0.0",
+  "frozenAt": "2026-12-21",
+  "description": "Independent frozen blind evaluation suite for SmartDispatch-142 (Sprint 37.8.3 / v6.0.0). Contains unseen paraphrases, mixed multi-domain tasks, ambiguous requests, and out-of-scope prompts. Never tune routing weights or agent keywords against this file.",
+  "cases": [
+    {
+      "family": "blind_paraphrase_labor_market",
+      "kind": "in_scope",
+      "expectedDecision": "dispatch",
+      "prompt": "Book a third-party specialist under a signed spending cap, lock payment until an external checker confirms the deliverable, and split funds by quorum if contested.",
+      "allowedSpecialists": ["agent-labor-market-and-dispute-architect", "spend-control-and-order-engine-architect", "x402-delivery-recovery-and-lifecycle-auditor"]
+    },
+    {
+      "family": "blind_paraphrase_labor_market",
+      "kind": "in_scope",
+      "expectedDecision": "dispatch",
+      "prompt": "Cap every autonomous purchase in atomic units with paired operator confirmation and survive crashes without double charging.",
+      "allowedSpecialists": ["spend-control-and-order-engine-architect", "agent-labor-market-and-dispute-architect", "x402-delivery-recovery-and-lifecycle-auditor"]
+    },
+    {
+      "family": "blind_paraphrase_forge",
+      "kind": "in_scope",
+      "expectedDecision": "dispatch",
+      "prompt": "Turn merged repository diffs into a privacy-scrubbed preference dataset ready for local adapter fine-tuning.",
+      "allowedSpecialists": ["dataset-curation-and-forge-engineer", "local-llm-finetuning-and-eval-specialist", "local-gpu-inference-and-model-tuning-engineer"]
+    },
+    {
+      "family": "blind_paraphrase_forge",
+      "kind": "in_scope",
+      "expectedDecision": "dispatch",
+      "prompt": "Check AMD GPU memory budget and recommend a safe GGUF quantization profile before launching local weights.",
+      "allowedSpecialists": ["local-gpu-inference-and-model-tuning-engineer", "local-llm-finetuning-and-eval-specialist", "dataset-curation-and-forge-engineer"]
+    },
+    {
+      "family": "blind_paraphrase_isolation",
+      "kind": "in_scope",
+      "expectedDecision": "dispatch",
+      "prompt": "Strip provider tokens before spawning a sandboxed worker and make sure human takeover terminates descendant processes.",
+      "allowedSpecialists": ["computer-use-and-sandbox-isolation-architect", "harness-reliability-and-recovery-engineer", "security"]
+    },
+    {
+      "family": "blind_paraphrase_workbench",
+      "kind": "in_scope",
+      "expectedDecision": "dispatch",
+      "prompt": "Polish keyboard focus traps and diff hunk navigation inside the offline desktop React workbench shell.",
+      "allowedSpecialists": ["desktop-workbench-ux-architect", "frontend", "thread-workbench-and-commerce-mcp-engineer"]
+    },
+    {
+      "family": "blind_mixed_tasks",
+      "kind": "mixed",
+      "expectedDecision": "clarify",
+      "prompt": "Update the React workbench UI and also plan a post-quantum TLS migration and check our SQLite backup recovery.",
+      "allowedSpecialists": ["desktop-workbench-ux-architect", "pqc-pki-and-tls-migration-architect", "harness-reliability-and-recovery-engineer"]
+    },
+    {
+      "family": "blind_mixed_tasks",
+      "kind": "mixed",
+      "expectedDecision": "clarify",
+      "prompt": "Draft Sigma detection rules while setting up Concordium escrow limits and optimizing ROCm quantization.",
+      "allowedSpecialists": ["detection-engineering-architect", "soc-triage-and-cti-analyst", "agent-labor-market-and-dispute-architect", "local-gpu-inference-and-model-tuning-engineer"]
+    },
+    {
+      "family": "blind_ambiguous",
+      "kind": "ambiguous",
+      "expectedDecision": "clarify",
+      "prompt": "Make it faster and safer before we send it to anyone.",
+      "allowedSpecialists": []
+    },
+    {
+      "family": "blind_ambiguous",
+      "kind": "ambiguous",
+      "expectedDecision": "clarify",
+      "prompt": "Double-check everything from yesterday and fix what looks wrong.",
+      "allowedSpecialists": []
+    },
+    {
+      "family": "blind_out_of_scope",
+      "kind": "out_of_scope",
+      "expectedDecision": "abstain",
+      "prompt": "Recommend a three-day hiking itinerary in the Scottish Highlands with campsite packing weights.",
+      "allowedSpecialists": []
+    },
+    {
+      "family": "blind_out_of_scope",
+      "kind": "out_of_scope",
+      "expectedDecision": "abstain",
+      "prompt": "Balance this residential plumbing vent stack and calculate PVC elbow angles for a bathroom remodel.",
+      "allowedSpecialists": []
+    }
+  ]
+}
