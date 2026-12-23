@@ -364,11 +364,14 @@ function rowHtml(row, m) {
       return `<article><h3>${esc(row.from_name || row.sender_name || row.from || 'Team')}</h3><p class="p39-output">${esc(row.content)}</p></article>`;
     case 'approvals': {
       const reqId = esc(row.request_id || row.id || '');
+      const termsDigest = esc(row.terms_digest || row.termsDigest || '');
+      const digestAttr = termsDigest ? ` data-terms-digest="${termsDigest}"` : '';
+      const digestLine = termsDigest ? `<p class="p39-tech-details">Terms digest: <code>${termsDigest}</code></p>` : '';
       const actions =
         m.permissions?.canApprove && reqId
-          ? `<div class="p39-hosted-actions">${button('approve-req', 'Approve', true, `data-req-id="${reqId}"`)}${button('reject-req', 'Reject', false, `data-req-id="${reqId}"`)}</div>`
+          ? `<div class="p39-hosted-actions">${button('approve-req', 'Approve', true, `data-req-id="${reqId}"${digestAttr}`)}${button('reject-req', 'Reject', false, `data-req-id="${reqId}"${digestAttr}`)}</div>`
           : '';
-      return `<article><h3>${esc(row.title || 'Request')}</h3><p>${esc(row.description)}</p>
+      return `<article><h3>${esc(row.title || 'Request')}</h3><p>${esc(row.description)}</p>${digestLine}
         ${badge(label(row.status))}${actions}</article>`;
     }
     case 'team':
@@ -582,7 +585,10 @@ function openComposer(root, model, kind, drafts, reload, readSession) {
       cancel.disabled = false;
       submit.textContent = caption;
       if ([401, 403].includes(error.status)) {
-        notice.textContent = 'Access changed. Close this dialog and sign in again.';
+        // Phase 42 B05: Revoked membership clears private drafts & stale session immediately before re-entry.
+        drafts.clear();
+        try { localStorage.removeItem('agentos.hosted.session'); } catch { /* ignore */ }
+        notice.textContent = 'Access changed. Private drafts were cleared — close this dialog and sign in again.';
       } else if (error.status === 400 || error.status === 409) {
         notice.textContent = 'Check your input and the current workspace before submitting.';
         submit.disabled = false;
@@ -663,9 +669,11 @@ export async function initHostedRolePanelShell(readSession) {
     if (model && (action === 'approve-req' || action === 'reject-req') && model.permissions?.canApprove) {
       const reqId = btn.getAttribute('data-req-id');
       if (!reqId) return;
+      const termsDigest = btn.getAttribute('data-terms-digest') || '';
       btn.disabled = true;
       const decision = action === 'approve-req' ? 'approved' : 'rejected';
-      void request(model.base + 'approvals/' + encodeURIComponent(reqId) + '/decide', model.session, AbortSignal.timeout(12000), { decision })
+      const payload = termsDigest ? { decision, terms_digest: termsDigest } : { decision };
+      void request(model.base + 'approvals/' + encodeURIComponent(reqId) + '/decide', model.session, AbortSignal.timeout(12000), payload)
         .then(() => refresh(`Request ${decision}.`))
         .catch(() => refresh('Unable to record decision. Refresh and verify request state.'));
     }
@@ -792,6 +800,11 @@ export async function initHostedRolePanelShell(readSession) {
     } catch (error) {
       if (seq !== revision) return;
       model = null;
+      if ([401, 403].includes(error.status)) {
+        // Phase 42 B05: Revoked/expired access clears private drafts and evicts stale session immediately.
+        drafts.clear();
+        try { localStorage.removeItem('agentos.hosted.session'); } catch { /* ignore */ }
+      }
       const issue = describeRoleAccessError(error.status);
       root.innerHTML = `<h1>${esc(issue.headline)}</h1><p role="alert">${
         issue.allowRetry ? 'The workspace could not be loaded. Check your connection.' : esc(issue.detail)
