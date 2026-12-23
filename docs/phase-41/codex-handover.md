@@ -16,7 +16,7 @@
 | **PR 2 — `#779`** | Sprints `41.0.3`–`41.0.5` (Checkpoint B): Lobby `← Home` continuity, `validateSafeReturnUrl()`, `formatSnapshotProvenance()`, `visibilitychange` Presenter auto-pause, client-side What-If calculator (`W64-06`, 0 network calls), standalone `/wallet/` (0 secret inputs), `/launch/`/`/services/`/`/marketplace/` continuity, `verify-phase41-whatif-calculator` & `verify-phase41-commerce-continuity` | `97a0df6c` | 7/7 green |
 | **PR 3 — `#780`** | Sprints `41.0.6`–`41.0.7`: `/trust/` 9-dimension tablist, fail-closed WebCrypto `/verify/` (Ed25519/ES256/FIPS-204/205 pinned keys), `/mainnet-proof/` (`301` replacing retired `/panel/mainnet-proof.html`), strict-CSP demos, `/download/` (`v6.3.0` SHA-256 manifest + fail-closed withhold), `/quickstart/` (`Node 22.19.0+`, `npm ci`, 4 tracks), `/resources/` (45 items + typo search), 56 refreshed News articles + RSS/sitemap, `docs/phase-41/rehearsal-evidence.md`, `verify-phase41-trust-evidence` & `verify-phase41-downloads-and-news` | `1c30ffcc` | 7/7 green |
 | **PR 4 — `#782`** | Sprint `41.0.8` (Checkpoint C): complete deletion of classic `agent-os-panel/` (`DEL-08`, `-20,935` lines), canonical data relocation (`agent-os/sub-agents/{agents-list,presets}.json`, `packages/ui-assist-embed/ui-assist-widget.js`), standalone strict-CSP modern Hosted Panel (`apps/lobby-web/panel/`) with zero `/panel/?legacy=1` escape links (`DEL-07`, dismissible migration notice, `301` redirects on retired `/panel/{x401-test,x402-merchant,mainnet-proof}.html`), `.sr-only` fix in `site-shell.css`, 18 refreshed dark-mode `6.x` Visual Tour PNGs (zero local workstation paths), `scripts/ensure-workbench-ui.mjs` + CI `build-workbench-ui`, `verify-phase41-content-parity` (453-row ledger), `verify-phase41-zero-legacy`, and composite `verify-phase41` wired into `verify-all` | `b9c4427b` | 8/8 green (incl. `container` 1m50s, Ubuntu 11m09s, Windows 24m42s) |
-| **PR 5** | Sprint `41.0.9`: real Chromium viewport & journey verification (`320×844`–`1440×900`), custom `1200×630` Agent Wallet Open Graph card (`apps/wallet-signer/public/og-wallet.png` & `apps/website/images/og-wallet.png`) + complete OG/Twitter/canonical tags on `wallet.agent-os-protocol.com` and `agent-os-protocol.com/wallet/`, fixed remaining `/#docs-detail` link on `/try/index.html` -> GitHub `docs/README.md`, updated evidence ledgers & this handover | Pending merge | Verified locally & in CI |
+| **PR 5 — `#783`** | Sprint `41.0.9`: real Chromium viewport & journey verification (`320×844`–`1440×900`), custom `1200×630` Agent Wallet Open Graph card (`apps/wallet-signer/public/og-wallet.png` & `apps/website/images/og-wallet.png`) + complete OG/Twitter/canonical tags on `wallet.agent-os-protocol.com` and `agent-os-protocol.com/wallet/`, fixed remaining `/#docs-detail` link on `/try/index.html` -> GitHub `docs/README.md`, updated evidence ledgers & this handover | `024b68dc` | Passed CI and [deployment](https://github.com/ronnikc/agent-os-protocol/actions/runs/51294938311) |
 
 ## 2. Final `6.x` Zero-Legacy Retirement Verification (`DEL-01`–`DEL-09`, `W64-14`)
 
@@ -42,7 +42,7 @@ The following gates remain honestly separate from automated CI and local Chromiu
 1. **Moderated first-time human comprehension (`W64-01`, `>=9/10` target)** and **physical assistive-technology checks (`W64-12`, NVDA / VoiceOver / TalkBack)**.
 2. **Physical OS installer runs (`W64-10`)** across Windows, macOS (Apple Silicon & Intel — still ad-hoc signed / unnotarized), and Linux (`AppImage` / `.deb`), plus **live field RUM measurements (`W64-13`)**.
 3. **Interactive local Docker volume-restart rehearsal (`W64-17` on `127.0.0.1:4810`)**: `deploy/Dockerfile.lobby-all-in-one` passed the Linux CI `container` job (`1m50s`), while local Windows workstation lacked Docker Engine.
-4. **Live production deployment verification (`deployed_verified`)**: Run against `agent-os-protocol.com`, `lobby.agent-os-protocol.com`, and `wallet.agent-os-protocol.com` after PR 5 merges and `Deploy sites` finishes.
+4. **Live production deployment verification (`deployed_verified`)**: Verified for `024b68dc` on all three hosts. Repeat after the independent fixes merge. See the [review results](release-evidence-ledger.md#independent-review).
 5. **Parallel drafts outside `6.4.0`:** Draft `#647` and Draft `#781` stay in draft; Mainnet Fizzl Pay remains strictly quote-only.
 
 ## 5. Tracked Owner Follow-Ups for `6.5.0` (Phase 42)
@@ -54,7 +54,6 @@ Captured explicitly from Ronni during Phase 41 execution so they are executed th
 
 ## 6. Next Steps (Release Sequence Agreed with Ronni)
 
-1. Merge PR 5 on green CI and verify live deployment across all three production hosts (`agent-os-protocol.com`, `lobby.agent-os-protocol.com`, `wallet.agent-os-protocol.com`).
-2. **STOP** (version stays frozen at `6.3.0`).
-3. Ronni instructs **Astra** to perform independent final review and open a consolidated fix PR if needed.
-4. After Astra's review/fix PR merges and `main` is re-verified, Ronni provides separate authorization for Neon to cut and publish `v6.4.0`, then proceed to `6.5.0` (Phase 42).
+1. PR #783 merged and deployed as `024b68dc`. The package stays at `6.3.0`.
+2. Review the consolidated fixes and CI results. After merge, verify the new `main` revision on each host and repeat the affected journeys in the [release ledger](release-evidence-ledger.md#independent-review).
+3. Ronni separately authorizes Neon to cut and publish `v6.4.0`. Update the public download information once the published assets and checksums exist. Phase 42 follows the release.

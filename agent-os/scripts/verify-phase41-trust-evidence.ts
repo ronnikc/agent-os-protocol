@@ -11,7 +11,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { webcrypto } from 'node:crypto';
 // @ts-expect-error Browser ESM verifier module
-import { verifyArtifactOffline, canonicalizeJson, bytesToHex } from '../../apps/website/verify/verifier.js';
+import { verifyArtifactOffline, canonicalizeJson, bytesToHex, initVerifierPage } from '../../apps/website/verify/verifier.js';
 
 const ROOT = process.cwd();
 const enc = new TextEncoder();
@@ -48,6 +48,35 @@ async function main() {
   assert.equal(okRes.verifiedOffline, true, `Expected valid signature to verify: ${JSON.stringify(okRes)}`);
   assert.equal(okRes.verdict, 'Verified (offline)');
   assert.ok(okRes.proofScopeNote.includes('ONLY'), 'Must include explicit proof-scope boundary note');
+
+  // A pending upload or verification must never re-apply a previous verdict after edits.
+  const field = () => Object.assign(new EventTarget(), { value: '', textContent: '', disabled: false });
+  let finishRead!: (json: string) => void;
+  const upload = new Promise<string>((resolve) => { finishRead = resolve; });
+  const fields = {
+    artifactInput: field(), pinnedKeysInput: field(), verifyBtn: field(), verifyScopeTag: field(),
+    verifyOut: field(), verifyBadge: field(),
+    artifactFile: Object.assign(field(), { files: [{ text: () => upload }] }),
+  };
+  initVerifierPage({ getElementById: (id: keyof typeof fields) => fields[id] });
+  fields.artifactInput.value = validEnvelope;
+  fields.pinnedKeysInput.value = pubHex;
+  fields.verifyBtn.dispatchEvent(new Event('click'));
+  for (let i = 0; i < 100 && fields.verifyBtn.disabled; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(fields.verifyScopeTag.textContent, 'VERIFIED_OFFLINE');
+  fields.pinnedKeysInput.value = '';
+  fields.pinnedKeysInput.dispatchEvent(new Event('input'));
+  assert.equal(fields.verifyScopeTag.textContent, 'NOT_CHECKED');
+  assert.ok(!fields.verifyOut.textContent.includes('VERIFIED_OFFLINE'));
+  fields.artifactFile.dispatchEvent(new Event('change'));
+  fields.artifactInput.value = '{"newer":true}';
+  fields.artifactInput.dispatchEvent(new Event('input'));
+  finishRead(validEnvelope);
+  await upload;
+  assert.equal(fields.artifactInput.value, '{"newer":true}');
+  assert.equal(fields.verifyScopeTag.textContent, 'NOT_CHECKED');
+  assert.equal(fields.verifyBtn.disabled, false);
+  console.log('  [PASS] Edited inputs clear verification and supersede pending file reads');
 
   // 1b. Valid signature WITHOUT pinned key => Fail-closed Unverified!
   const unpinnedRes = await verifyArtifactOffline(validEnvelope, { pinnedKeys: '' });

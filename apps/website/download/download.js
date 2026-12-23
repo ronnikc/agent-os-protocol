@@ -23,16 +23,49 @@ export function evaluateReleaseAsset(asset, expectedVersion) {
   if (asset.status !== 'published') {
     return { allowed: false, reason: `Asset status is "${asset.status || 'unknown'}"; direct download withheld.` };
   }
-  if (typeof asset.url !== 'string' || !asset.url.startsWith('https://github.com/ronnikc/agent-os-protocol/releases/download/')) {
-    return { allowed: false, reason: 'Asset URL is outside verified GitHub Release downloads; direct download withheld.' };
-  }
-  if (expectedVersion && !asset.url.includes(`/v${expectedVersion}/`)) {
-    return { allowed: false, reason: `Asset version does not match released v${expectedVersion}; stale download withheld.` };
+  if (typeof expectedVersion !== 'string' || !/^\d+\.\d+\.\d+$/.test(expectedVersion) ||
+      typeof asset.filename !== 'string' || !/^[a-zA-Z0-9._-]+$/.test(asset.filename) ||
+      !asset.filename.startsWith('AgentOS_' + expectedVersion + '_') ||
+      asset.url !== RELEASES_HISTORY_URL + '/download/v' + expectedVersion + '/' + asset.filename) {
+    return { allowed: false, reason: 'Installer name, release version or download URL does not match the release record.' };
   }
   if (typeof asset.sha256 !== 'string' || !SHA256_RE.test(asset.sha256)) {
     return { allowed: false, reason: 'Missing valid 64-character SHA-256 checksum; direct download withheld.' };
   }
   return { allowed: true, reason: 'Verified release asset with published SHA-256 checksum.' };
+}
+
+// The HTML identifies the published release independently of the fetched JSON.
+// A missing tab or a partial record must never fall back to another platform.
+const INSTALLERS = {
+  'windows-x64': ['x64-setup.exe', 'x64_en-US.msi'],
+  'macos-arm64': ['aarch64.dmg'],
+  'macos-x64': ['x64.dmg'],
+  'linux-x64': ['amd64.AppImage', 'amd64.deb'],
+};
+
+export function releasePlatform(manifest, expectedVersion, id) {
+  if (manifest?.schema !== 'agent-os/desktop-release-manifest/v1' ||
+      manifest.version !== expectedVersion || manifest.tag !== 'v' + expectedVersion ||
+      manifest.releaseUrl !== RELEASES_HISTORY_URL + '/tag/' + manifest.tag ||
+      manifest.checksumsUrl !== RELEASES_HISTORY_URL + '/download/' + manifest.tag + '/SHA256SUMS.txt' ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(manifest.publishedAt) ||
+      !Array.isArray(manifest.platforms) || !Object.hasOwn(INSTALLERS, id)) return null;
+  const matches = manifest.platforms.filter((p) => p?.id === id);
+  if (matches.length !== 1) return null;
+  const platform = matches[0];
+  const names = INSTALLERS[id].map((suffix) => 'AgentOS_' + expectedVersion + '_' + suffix);
+  const fields = [platform.os, platform.arch, platform.label, platform.signingStatus,
+    platform.packageManagerCmd, platform.verifyCmd];
+  if (!fields.every((value) => typeof value === 'string' && value.trim())) return null;
+  const verifyArgs = platform.verifyCmd.split(/\s+/);
+  if (!verifyArgs.includes(names[0]) ||
+      [...verifyArgs, ...platform.packageManagerCmd.split(/\s+/)]
+        .some((arg) => arg.startsWith('AgentOS_') && !names.includes(arg))) return null;
+  if (!Array.isArray(platform.assets) || platform.assets.length !== names.length ||
+      !names.every((name) => platform.assets.some((a) => a?.filename === name)) ||
+      !platform.assets.every((a) => evaluateReleaseAsset(a, expectedVersion).allowed)) return null;
+  return platform;
 }
 
 function renderWithheldCard(doc, assetName, reason) {
@@ -132,33 +165,17 @@ export async function initDownloadChooser(doc = globalThis.document) {
     });
   }
 
-  let manifest = null;
-  try {
-    const res = await fetch('/download/release-manifest.json', { headers: { accept: 'application/json' } });
-    if (!res.ok) throw new Error(`Release manifest HTTP ${res.status}`);
-    manifest = await res.json();
-  } catch (err) {
-    assetsEl.textContent = '';
-    assetsEl.appendChild(
-      renderWithheldCard(
-        doc,
-        'Release metadata unavailable',
-        `${err?.message || 'Unable to load release manifest.'} Direct downloads are withheld; inspect verified releases on GitHub.`,
-      ),
-    );
-    if (statusEl) statusEl.textContent = 'Direct downloads withheld because release metadata could not be verified.';
-    return;
-  }
-
-  const platforms = Array.isArray(manifest?.platforms) ? manifest.platforms : [];
+  let manifest;
+  let loading = true;
+  const commands = doc.getElementById('p41-dl-commands');
+  const expectedVersion = panel.dataset.releaseVersion;
   const tabs = Array.from(tablist.querySelectorAll('[role="tab"]'));
+  let selectedId;
 
   function selectPlatform(platformId, moveFocus) {
-    const platform = platforms.find((p) => p.id === platformId) || platforms[0];
-    if (!platform) return;
-
+    selectedId = platformId;
     tabs.forEach((tab) => {
-      const active = tab.getAttribute('data-platform') === platform.id;
+      const active = tab.getAttribute('data-platform') === platformId;
       tab.setAttribute('aria-selected', active ? 'true' : 'false');
       tab.setAttribute('tabindex', active ? '0' : '-1');
       if (active) {
@@ -167,9 +184,27 @@ export async function initDownloadChooser(doc = globalThis.document) {
       }
     });
 
-    if (versionTag) {
-      versionTag.textContent = `${manifest.tag} (${manifest.publishedAt}) · Verified GitHub Release`;
+    if (loading) return;
+    const platform = releasePlatform(manifest, expectedVersion, platformId);
+    assetsEl.textContent = '';
+    if (copyStatus) copyStatus.textContent = '';
+    if (commands) commands.hidden = !platform;
+    if (archTag) archTag.hidden = !platform;
+    if (signingEl) signingEl.hidden = !platform;
+    if (!platform) {
+      const label = tabs.find((tab) => tab.dataset.platform === platformId)?.textContent || 'Selected platform';
+      if (titleEl) titleEl.textContent = label;
+      if (versionTag) versionTag.textContent = 'Metadata unavailable';
+      if (archTag) archTag.textContent = '';
+      if (signingEl) signingEl.textContent = '';
+      if (pkgCmdEl) pkgCmdEl.textContent = '';
+      if (verifyCmdEl) verifyCmdEl.textContent = '';
+      const reason = 'Missing, stale or incomplete release data for ' + label + '. Direct downloads withheld.';
+      assetsEl.appendChild(renderWithheldCard(doc, label, reason));
+      if (statusEl) statusEl.textContent = reason;
+      return;
     }
+    if (versionTag) versionTag.textContent = manifest.tag + ' (' + manifest.publishedAt + ') · Verified GitHub Release';
     if (archTag) {
       archTag.textContent = `${platform.os} · ${platform.arch}`;
     }
@@ -184,15 +219,10 @@ export async function initDownloadChooser(doc = globalThis.document) {
       signingEl.appendChild(doc.createTextNode(`${platform.signingStatus} ${manifest.autoUpdaterDisclosure || ''}`));
     }
 
-    assetsEl.textContent = '';
-    const assets = Array.isArray(platform.assets) ? platform.assets : [];
-    if (assets.length === 0) {
-      assetsEl.appendChild(renderWithheldCard(doc, platform.label, 'No published installers found for this platform.'));
-    } else {
-      assets.forEach((asset, idx) => {
-        assetsEl.appendChild(renderAssetCard(doc, asset, manifest.version, idx === 0, copyStatus));
-      });
-    }
+    const assets = platform.assets;
+    assets.forEach((asset, idx) => {
+      assetsEl.appendChild(renderAssetCard(doc, asset, expectedVersion, idx === 0, copyStatus));
+    });
 
     if (pkgCmdEl) pkgCmdEl.textContent = platform.packageManagerCmd || '';
     if (verifyCmdEl) verifyCmdEl.textContent = platform.verifyCmd || '';
@@ -224,6 +254,16 @@ export async function initDownloadChooser(doc = globalThis.document) {
   if (ua.includes('mac')) defaultId = 'macos-arm64';
   else if (ua.includes('linux')) defaultId = 'linux-x64';
   selectPlatform(defaultId, false);
+  try {
+    const res = await fetch('/download/release-manifest.json', {
+      headers: { accept: 'application/json' }, cache: 'no-store', signal: AbortSignal.timeout(8000),
+    });
+    if (res.ok) manifest = await res.json();
+  } catch {
+    // Keep the selected tab and provide a release-history link on failure.
+  }
+  loading = false;
+  selectPlatform(selectedId, false);
 }
 
 if (typeof document !== 'undefined') {
