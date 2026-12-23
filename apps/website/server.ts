@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 R Digital
 
+import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { readFileSync, existsSync, statSync } from 'node:fs';
 import { join, dirname, extname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { gzipSync } from 'node:zlib';
 
 const PORT = Number(process.env.AGENT_OS_WEBSITE_PORT) || 4802;
 const LOBBY_UPSTREAM_ORIGIN = String(process.env.AGENT_OS_LOBBY_ORIGIN || 'https://lobby.agent-os-protocol.com').replace(/\/+$/, '');
@@ -52,6 +54,7 @@ const MIME: Record<string, string> = {
   '.js': 'application/javascript; charset=utf-8',
   '.mjs': 'application/javascript; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.svg': 'image/svg+xml; charset=utf-8',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
@@ -61,6 +64,37 @@ const MIME: Record<string, string> = {
   '.txt': 'text/plain; charset=utf-8',
   '.xml': 'application/xml; charset=utf-8',
 };
+
+const COMPRESSIBLE_EXTS = new Set(['.html', '.css', '.js', '.mjs', '.json', '.webmanifest', '.svg', '.txt', '.xml']);
+
+interface CachedWebsiteFile {
+  mtimeMs: number;
+  size: number;
+  raw: Buffer;
+  gzip: Buffer | null;
+  etag: string;
+}
+
+const MAX_STATIC_CACHE_ENTRIES = 600;
+const staticFileCache = new Map<string, CachedWebsiteFile>();
+
+function getCachedWebsiteFile(filePath: string, ext: string): CachedWebsiteFile {
+  const st = statSync(filePath);
+  const existing = staticFileCache.get(filePath);
+  if (existing && existing.mtimeMs === st.mtimeMs && existing.size === st.size) {
+    return existing;
+  }
+  const raw = readFileSync(filePath);
+  const gzip = COMPRESSIBLE_EXTS.has(ext) && raw.byteLength >= 512 ? gzipSync(raw, { level: 6 }) : null;
+  const etag = `"${createHash('sha256').update(raw).digest('hex').slice(0, 16)}"`;
+  const entry: CachedWebsiteFile = { mtimeMs: st.mtimeMs, size: st.size, raw, gzip, etag };
+  if (staticFileCache.size >= MAX_STATIC_CACHE_ENTRIES) {
+    const oldest = staticFileCache.keys().next().value;
+    if (oldest) staticFileCache.delete(oldest);
+  }
+  staticFileCache.set(filePath, entry);
+  return entry;
+}
 
 const server = createServer((req, res) => {
   let urlPath = req.url?.split('?')[0] || '/';
@@ -160,7 +194,7 @@ const server = createServer((req, res) => {
   // Protect against sibling path traversal, non-existent files, and directory reads (EISDIR).
   // Return practical HTML 404 page for document navigation and JSON/text 404 for missing static assets.
   if (!file.startsWith(SAFE_DIR) || !existsSync(file) || !statSync(file).isFile()) {
-    const isStaticAsset = /\.(?:js|mjs|css|json|svg|png|jpe?g|webp|ico|xml|txt|map|woff2?)$/i.test(urlPath);
+    const isStaticAsset = /\.(?:js|mjs|css|json|webmanifest|svg|png|jpe?g|webp|ico|xml|txt|map|woff2?)$/i.test(urlPath);
     const notFoundPage = join(DIR, '404.html');
     if (!isStaticAsset && existsSync(notFoundPage)) {
       const html404 = readFileSync(notFoundPage);
@@ -186,25 +220,39 @@ const server = createServer((req, res) => {
   const mime = MIME[ext] || 'application/octet-stream';
 
   try {
-    const content = readFileSync(file);
+    const cached = getCachedWebsiteFile(file, ext);
     const cacheControl =
       ext === '.png' || ext === '.jpg' || ext === '.jpeg' || ext === '.webp' || ext === '.svg' || ext === '.ico'
         ? 'public, max-age=86400'
-        : ext === '.css' || ext === '.js' || ext === '.mjs'
+        : ext === '.css' || ext === '.js' || ext === '.mjs' || ext === '.webmanifest'
           ? 'public, max-age=3600'
           : ext === '.html'
             ? 'no-cache, must-revalidate'
             : 'public, max-age=300';
-    res.writeHead(200, {
+    const headers: Record<string, string> = {
       'Content-Type': mime,
-      'Content-Length': String(content.byteLength),
       'Cache-Control': cacheControl,
+      ETag: cached.etag,
+      Vary: 'Accept-Encoding',
       'X-Content-Type-Options': 'nosniff',
-    });
+    };
+    if (req.headers['if-none-match'] === cached.etag) {
+      res.writeHead(304, headers);
+      res.end();
+      return;
+    }
+    const acceptsGzip = /\bgzip\b/i.test(String(req.headers['accept-encoding'] || ''));
+    const useGzip = Boolean(acceptsGzip && cached.gzip && cached.gzip.byteLength < cached.raw.byteLength);
+    const body = useGzip ? cached.gzip! : cached.raw;
+    if (useGzip) {
+      headers['Content-Encoding'] = 'gzip';
+    }
+    headers['Content-Length'] = String(body.byteLength);
+    res.writeHead(200, headers);
     if (req.method === 'HEAD') {
       res.end();
     } else {
-      res.end(content);
+      res.end(body);
     }
   } catch {
     res.writeHead(500, { 'Content-Type': 'text/plain' });

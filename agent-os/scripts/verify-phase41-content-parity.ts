@@ -163,15 +163,85 @@ async function main(): Promise<void> {
       );
     }
   }
-  // 4. Isolated Agent Wallet & Website /wallet/ custom Open Graph visual & metadata parity
-  const walletSignerHtml = readFileSync(join(ROOT, 'apps/wallet-signer/public/index.html'), 'utf8');
-  assert.equal(existsSync(join(ROOT, 'apps/wallet-signer/public/og-wallet.png')), true, 'Missing custom apps/wallet-signer/public/og-wallet.png');
-  assert.equal(existsSync(join(WEB, 'images/og-wallet.png')), true, 'Missing custom apps/website/images/og-wallet.png');
-  assert.ok(walletSignerHtml.includes('property="og:image" content="https://wallet.agent-os-protocol.com/og-wallet.png"'), 'wallet-signer index.html missing og:image');
-  assert.ok(walletSignerHtml.includes('name="twitter:card" content="summary_large_image"'), 'wallet-signer index.html missing twitter:card');
-  assert.ok(walletSignerHtml.includes('rel="canonical" href="https://wallet.agent-os-protocol.com/"'), 'wallet-signer index.html missing canonical');
+  // 4. Isolated Agent Wallet, Swarm Lobby, Hosted Panel & Website per-surface OG/SEO/Icon/Manifest/JSON-LD parity
+  const iconFiles = ['favicon.ico', 'favicon-32x32.png', 'apple-touch-icon.png', 'icon-192.png', 'icon-512.png', 'site.webmanifest'];
+  for (const dir of ['apps/wallet-signer/public', 'apps/website', 'apps/lobby-web']) {
+    for (const f of iconFiles) {
+      assert.equal(existsSync(join(ROOT, dir, f)), true, `Missing ${dir}/${f}`);
+    }
+  }
+  const bespokeOgFiles = [
+    'apps/wallet-signer/public/og-wallet.png',
+    'apps/website/images/og-wallet.png',
+    'apps/website/images/og-launch.png',
+    'apps/website/images/og-marketplace.png',
+    'apps/website/images/og-services.png',
+    'apps/website/images/og-features.png',
+    'apps/website/images/og-catalog.png',
+    'apps/website/images/og-download.png',
+    'apps/website/images/og-quickstart.png',
+    'apps/website/images/og-trust.png',
+    'apps/website/images/og-try.png',
+    'apps/lobby-web/og-lobby.png',
+    'apps/lobby-web/panel/og-panel.png',
+  ];
+  for (const ogFile of bespokeOgFiles) {
+    assert.equal(existsSync(join(ROOT, ogFile)), true, `Missing bespoke OG visual ${ogFile}`);
+  }
 
-  console.log(`  [PASS] SEO files (sitemap.xml, llms.txt, robots.txt, rss.xml), Wallet OG card & ${phase41Pages.length} Phase 41 page templates verified`);
+  const seoTargets: Array<{ rel: string; expectedOgImg: string; requireFaq?: boolean }> = [
+    { rel: 'apps/wallet-signer/public/index.html', expectedOgImg: 'https://wallet.agent-os-protocol.com/og-wallet.png' },
+    { rel: 'apps/lobby-web/index.html', expectedOgImg: 'https://lobby.agent-os-protocol.com/og-lobby.png' },
+    { rel: 'apps/lobby-web/panel/index.html', expectedOgImg: 'https://lobby.agent-os-protocol.com/panel/og-panel.png' },
+    { rel: 'apps/lobby-web/companion.html', expectedOgImg: 'https://lobby.agent-os-protocol.com/og-lobby.png' },
+    { rel: 'apps/website/index.html', expectedOgImg: 'https://agent-os-protocol.com/images/og-card.jpg', requireFaq: true },
+    { rel: 'apps/website/launch/index.html', expectedOgImg: 'https://agent-os-protocol.com/images/og-launch.png' },
+    { rel: 'apps/website/marketplace/index.html', expectedOgImg: 'https://agent-os-protocol.com/images/og-marketplace.png' },
+    { rel: 'apps/website/services/index.html', expectedOgImg: 'https://agent-os-protocol.com/images/og-services.png' },
+    { rel: 'apps/website/features/index.html', expectedOgImg: 'https://agent-os-protocol.com/images/og-features.png', requireFaq: true },
+    { rel: 'apps/website/catalog/index.html', expectedOgImg: 'https://agent-os-protocol.com/images/og-catalog.png' },
+    { rel: 'apps/website/download/index.html', expectedOgImg: 'https://agent-os-protocol.com/images/og-download.png' },
+    { rel: 'apps/website/quickstart/index.html', expectedOgImg: 'https://agent-os-protocol.com/images/og-quickstart.png' },
+    { rel: 'apps/website/resources/index.html', expectedOgImg: 'https://agent-os-protocol.com/images/og-quickstart.png' },
+    { rel: 'apps/website/trust/index.html', expectedOgImg: 'https://agent-os-protocol.com/images/og-trust.png' },
+    { rel: 'apps/website/verify/index.html', expectedOgImg: 'https://agent-os-protocol.com/images/og-trust.png' },
+    { rel: 'apps/website/mainnet-proof/index.html', expectedOgImg: 'https://agent-os-protocol.com/images/og-trust.png' },
+    { rel: 'apps/website/wallet/index.html', expectedOgImg: 'https://agent-os-protocol.com/images/og-wallet.png' },
+    { rel: 'apps/website/try/index.html', expectedOgImg: 'https://agent-os-protocol.com/images/og-try.png' },
+    { rel: 'apps/website/news/index.html', expectedOgImg: 'https://agent-os-protocol.com/images/og-card.jpg' },
+  ];
+  for (const t of seoTargets) {
+    const html = readFileSync(join(ROOT, t.rel), 'utf8');
+    assert.ok(html.includes(`property="og:image" content="${t.expectedOgImg}"`), `${t.rel} missing expected og:image ${t.expectedOgImg}`);
+    assert.ok(html.includes('property="og:locale" content="en_US"'), `${t.rel} missing og:locale`);
+    assert.ok(html.includes('name="twitter:card" content="summary_large_image"'), `${t.rel} missing twitter:card`);
+    assert.ok(html.includes('name="twitter:site" content="@VikingTechGuy"'), `${t.rel} missing twitter:site @VikingTechGuy`);
+    assert.ok(html.includes('rel="apple-touch-icon"'), `${t.rel} missing apple-touch-icon`);
+    assert.ok(html.includes('href="/favicon.ico"'), `${t.rel} missing /favicon.ico`);
+    assert.ok(html.includes('href="/favicon-32x32.png"'), `${t.rel} missing /favicon-32x32.png`);
+    assert.ok(html.includes('rel="manifest"'), `${t.rel} missing web app manifest`);
+    assert.ok(html.includes('name="theme-color"'), `${t.rel} missing theme-color`);
+    const descMatch = /<meta\s+name="description"\s+content="([^"]+)"/i.exec(html);
+    assert.ok(descMatch, `${t.rel} missing meta description`);
+    const decodedDesc = descMatch[1]!.replace(/&amp;/g, '&').replace(/&quot;/g, '"');
+    assert.ok(decodedDesc.length <= 160, `${t.rel} meta description too long (${decodedDesc.length} > 160)`);
+    const ldBlocks = [...html.matchAll(/<script\b[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)];
+    assert.ok(ldBlocks.length >= 1, `${t.rel} missing JSON-LD structured data`);
+    let hasFaqLd = false;
+    for (const blk of ldBlocks) {
+      const parsed = JSON.parse(blk[1]!);
+      if (parsed['@type'] === 'FAQPage') {
+        assert.equal(Array.isArray(parsed.mainEntity) && parsed.mainEntity.length, 10, `${t.rel} FAQPage JSON-LD must have 10 questions`);
+        hasFaqLd = true;
+      }
+    }
+    if (t.requireFaq) {
+      assert.equal(hasFaqLd, true, `${t.rel} missing 10-question FAQPage JSON-LD`);
+      assert.ok(html.includes('id="faq"'), `${t.rel} missing visible #faq section`);
+    }
+  }
+
+  console.log(`  [PASS] SEO files (sitemap.xml, llms.txt, robots.txt, rss.xml), 3-origin icons/manifests, ${bespokeOgFiles.length} bespoke OG visuals, JSON-LD/FAQPage & ${seoTargets.length} primary pages verified`);
 }
 
 main().catch((err) => {

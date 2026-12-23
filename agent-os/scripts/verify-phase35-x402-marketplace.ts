@@ -2435,7 +2435,14 @@ async function main(): Promise<void> {
     ['/marketplace/index.html', mktHtml],
   ]) {
     assert.doesNotMatch(html, /onclick=/i, `${label} must not contain inline onclick handlers`);
-    assert.doesNotMatch(html, /<script(?![^>]*src=)/i, `${label} must not contain inline scripts`);
+    assert.doesNotMatch(
+      html,
+      /<script(?![^>]*src=)(?![^>]*\btype=["']application\/ld\+json["'])/i,
+      `${label} must not contain executable inline scripts`,
+    );
+    for (const m of html.matchAll(/<script\b[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)) {
+      assert.doesNotThrow(() => JSON.parse(m[1]!), `${label} JSON-LD must parse cleanly`);
+    }
   }
 
   // All 3 standalone portals must be linked directly in the main website top menu & each page's header

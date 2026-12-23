@@ -214,25 +214,52 @@ function renderShellPage(opts: {
     .join('\n');
 
   const canonical = `${SITE_ORIGIN}${opts.canonicalPath}`;
+  const cleanDesc = opts.description.replace(/\s+/g, ' ').trim();
+  const metaDesc = cleanDesc.length <= 156 ? cleanDesc : `${cleanDesc.slice(0, 155).replace(/\s+\S*$/, '').replace(/[,;:\-–—\s]+$/, '')}…`;
+  const catalogOgImg = `${SITE_ORIGIN}/images/og-catalog.png`;
+  const catalogOgAlt = 'Agent OS Protocol 315-Record Canonical Catalog — 142 Specialist Agents, 142 Skills & 31 Teams';
+  const jsonLd = JSON.stringify({
+    '@context': 'https://schema.org',
+    '@type': 'WebPage',
+    name: `${opts.title} | Agent OS Protocol`,
+    url: canonical,
+    description: metaDesc,
+    image: catalogOgImg,
+  });
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>${esc(opts.title)} | Agent OS Protocol</title>
-  <meta name="description" content="${esc(opts.description)}">
+  <meta name="description" content="${esc(metaDesc)}">
   <link rel="canonical" href="${esc(canonical)}">
   <meta property="og:site_name" content="Agent OS Protocol">
+  <meta property="og:locale" content="en_US">
   <meta property="og:type" content="website">
   <meta property="og:url" content="${esc(canonical)}">
   <meta property="og:title" content="${esc(opts.title)} | Agent OS Protocol">
-  <meta property="og:description" content="${esc(opts.description)}">
-  <meta property="og:image" content="${SITE_ORIGIN}/images/og-card.jpg">
+  <meta property="og:description" content="${esc(metaDesc)}">
+  <meta property="og:image" content="${catalogOgImg}">
+  <meta property="og:image:secure_url" content="${catalogOgImg}">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="${esc(catalogOgAlt)}">
   <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:site" content="@VikingTechGuy">
+  <meta name="twitter:creator" content="@VikingTechGuy">
   <meta name="twitter:title" content="${esc(opts.title)} | Agent OS Protocol">
-  <meta name="twitter:description" content="${esc(opts.description)}">
-  <meta name="twitter:image" content="${SITE_ORIGIN}/images/og-card.jpg">
+  <meta name="twitter:description" content="${esc(metaDesc)}">
+  <meta name="twitter:image" content="${catalogOgImg}">
+  <meta name="twitter:image:alt" content="${esc(catalogOgAlt)}">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <meta name="theme-color" content="#080f1d">
+  <script type="application/ld+json">${jsonLd}</script>
   <link rel="stylesheet" href="/shared/phase38-design-system.css">
   <link rel="stylesheet" href="/shared/site-shell.css">
 </head>
@@ -1085,7 +1112,9 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 `;
 
-  writeOut('catalog/catalog.js', catalogJs);
+  if (!existsSync(join(OUT_DIR, 'catalog/catalog.js'))) {
+    writeOut('catalog/catalog.js', catalogJs);
+  }
 
   console.log(
     `Built canonical website catalog: ${agents.length} agents, ${skills.length} skills, ${teams.length} teams (${agents.length + skills.length + teams.length} detail pages + 4 directory/hub pages + 3 JSON indices).`,

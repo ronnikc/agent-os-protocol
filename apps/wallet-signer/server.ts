@@ -14,10 +14,12 @@
  *    vault; this server NEVER receives, stores, or logs any seed, private key, or passphrase.
  */
 
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { extname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { gzipSync } from 'node:zlib';
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url));
 const PUBLIC_DIR = resolve(__dirname, 'public');
@@ -28,10 +30,39 @@ const MIME_TYPES: Record<string, string> = {
   '.mjs': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
+  '.ico': 'image/x-icon',
   '.wasm': 'application/wasm',
 };
+
+const COMPRESSIBLE_EXTS = new Set(['.html', '.js', '.mjs', '.css', '.json', '.webmanifest', '.svg']);
+const PUBLIC_BRAND_EXTS = new Set(['.png', '.ico', '.svg', '.webmanifest']);
+
+interface CachedStaticAsset {
+  mtimeMs: number;
+  size: number;
+  raw: Buffer;
+  gzip: Buffer | null;
+  etag: string;
+}
+
+const staticAssetCache = new Map<string, CachedStaticAsset>();
+
+function getCachedStaticAsset(filePath: string, ext: string): CachedStaticAsset {
+  const st = statSync(filePath);
+  const existing = staticAssetCache.get(filePath);
+  if (existing && existing.mtimeMs === st.mtimeMs && existing.size === st.size) {
+    return existing;
+  }
+  const raw = readFileSync(filePath);
+  const gzip = COMPRESSIBLE_EXTS.has(ext) && raw.byteLength >= 512 ? gzipSync(raw, { level: 6 }) : null;
+  const etag = `"${createHash('sha256').update(raw).digest('hex').slice(0, 16)}"`;
+  const entry: CachedStaticAsset = { mtimeMs: st.mtimeMs, size: st.size, raw, gzip, etag };
+  staticAssetCache.set(filePath, entry);
+  return entry;
+}
 
 export function buildWalletSignerSecurityHeaders(allowedLauncherOrigins: string[]): Record<string, string> {
   const extraIpOrigins = String(process.env.AGENT_OS_WALLET_ALLOWED_IP_ORIGINS || '')
@@ -167,16 +198,32 @@ export async function startWalletSignerServer(
 
     const ext = extname(filePath).toLowerCase();
     const mime = MIME_TYPES[ext] || 'application/octet-stream';
-    const bytes = readFileSync(filePath);
-    res.writeHead(200, {
+    const asset = getCachedStaticAsset(filePath, ext);
+    const cacheControl = PUBLIC_BRAND_EXTS.has(ext) ? 'public, max-age=86400' : secHeaders['cache-control'];
+    const acceptsGzip = /\bgzip\b/i.test(String(req.headers['accept-encoding'] || ''));
+    const useGzip = Boolean(acceptsGzip && asset.gzip && asset.gzip.byteLength < asset.raw.byteLength);
+    const headers: Record<string, string> = {
       ...secHeaders,
+      'cache-control': cacheControl,
       'content-type': mime,
-      'content-length': String(bytes.byteLength),
-    });
+      etag: asset.etag,
+      vary: 'Accept-Encoding',
+    };
+    if (PUBLIC_BRAND_EXTS.has(ext) && req.headers['if-none-match'] === asset.etag) {
+      res.writeHead(304, headers);
+      res.end();
+      return;
+    }
+    const body = useGzip ? asset.gzip! : asset.raw;
+    if (useGzip) {
+      headers['content-encoding'] = 'gzip';
+    }
+    headers['content-length'] = String(body.byteLength);
+    res.writeHead(200, headers);
     if (req.method === 'HEAD') {
       res.end();
     } else {
-      res.end(bytes);
+      res.end(body);
     }
   });
 

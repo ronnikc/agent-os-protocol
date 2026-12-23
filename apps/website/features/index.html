@@ -4,15 +4,131 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Features, Architecture &amp; Product Tour | Agent OS Protocol</title>
-  <meta name="description" content="Explore Agent OS Protocol capabilities: 9 orchestration pillars, BYO Local LLMs &amp; Opt-In Forge Training, 6 technical architecture topics, 3 operating modes, 8 governance workflows, and 19 visual product tour views.">
+  <meta name="description" content="Explore Agent OS Protocol capabilities: BYO Local LLMs, opt-in Forge training, 9 orchestration pillars, 8 workflows, and a 19-screen product tour.">
   <link rel="canonical" href="https://agent-os-protocol.com/features/">
   <meta property="og:site_name" content="Agent OS Protocol">
+  <meta property="og:locale" content="en_US">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://agent-os-protocol.com/features/">
   <meta property="og:title" content="Features, Architecture &amp; Product Tour | Agent OS Protocol">
-  <meta property="og:description" content="Explore Agent OS Protocol orchestration topics, technical documentation, operating modes, workflows, and visual product tour.">
-  <meta property="og:image" content="https://agent-os-protocol.com/images/og-card.jpg">
+  <meta property="og:description" content="Explore Agent OS Protocol capabilities: BYO Local LLMs, opt-in Forge training, 9 orchestration pillars, 8 workflows, and a 19-screen product tour.">
+  <meta property="og:image" content="https://agent-os-protocol.com/images/og-features.png">
+  <meta property="og:image:secure_url" content="https://agent-os-protocol.com/images/og-features.png">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Agent OS Protocol Features — BYO Local LLMs, Opt-In Forge Training & 19-Screen Tour">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:site" content="@VikingTechGuy">
+  <meta name="twitter:creator" content="@VikingTechGuy">
+  <meta name="twitter:title" content="Features, Architecture &amp; Product Tour | Agent OS Protocol">
+  <meta name="twitter:description" content="Explore Agent OS Protocol capabilities: BYO Local LLMs, opt-in Forge training, 9 orchestration pillars, 8 workflows, and a 19-screen product tour.">
+  <meta name="twitter:image" content="https://agent-os-protocol.com/images/og-features.png">
+  <meta name="twitter:image:alt" content="Agent OS Protocol Features — BYO Local LLMs, Opt-In Forge Training & 19-Screen Tour">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <meta name="theme-color" content="#080f1d">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "WebPage",
+    "name": "Features, Architecture & Product Tour",
+    "url": "https://agent-os-protocol.com/features/",
+    "description": "Explore Agent OS Protocol capabilities: BYO Local LLMs, opt-in Forge training, 9 orchestration pillars, 8 workflows, and a 19-screen product tour.",
+    "image": "https://agent-os-protocol.com/images/og-features.png"
+  }
+  </script>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "FAQPage",
+    "mainEntity": [
+      {
+        "@type": "Question",
+        "name": "What is Agent OS Protocol?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Agent OS Protocol is an Apache-2.0 open-source framework for accountable multi-agent AI orchestration. It combines an 11-workspace Desktop App, a canonical 315-record catalog (142 specialist agents, 142 portable SKILL.md modules, and 31 teams), cryptographic DecisionReceipts (Ed25519, WebAuthn, and FIPS-204/205 post-quantum ML-DSA-65), isolated non-custodial Agent Wallets, and multi-agent Swarm Lobbies."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Is Agent OS Protocol free and open source?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Yes. Agent OS Protocol is 100% Apache-2.0 open source with zero vendor lock-in and zero telemetry. Every fresh profile defaults to Browse-Only ($0 spend), so you can run local agents, browse public Swarm Lobbies, verify cryptographic proofs offline, and connect your own cloud or local LLM models at no license cost."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Can I run completely private local LLMs without sending code or data to cloud APIs?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Yes. Agent OS connects natively to Ollama, LM Studio, Unsloth, and llama.cpp across AMD ROCm/Vulkan, NVIDIA CUDA, and Apple MLX. It includes honest unified-memory profiling, 20-task local tool-call qualification, and fail-closed controls that block silent cloud fallback when running offline."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "How does Agent OS Forge local model training work, and is it enabled by default?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Agent OS Forge is strictly OFF by default and requires explicit opt-in. Project context in Knowledge Base and SQLite WAL Living Memory stays separated from model weights. When enabled, Forge compiles redacted local datasets and trains LoRA, QLoRA, DPO, ORPO, or GRPO adapters gated by blind A/B/C/D evaluation and 1-click rollback."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "How does the isolated Agent Wallet protect my main funds from AI agents?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Agent OS separates Owner, Dedicated Payer, Sponsor, and Buyer roles. Browser keys live on a strictly isolated origin (wallet.agent-os-protocol.com) encrypted locally with WebCrypto AES-256-GCM inside IndexedDB with zero analytics, zero third-party scripts, and frame-ancestors 'none'. Every new profile starts at Browse-Only ($0 automatic spend), enforces per-order and daily caps, and supports instant Emergency Freeze."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "What makes Agent OS Protocol different from ordinary AI agent frameworks?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Most frameworks rely on prompts alone and mix model context with signing keys or unverified execution. Agent OS enforces fail-closed structural boundaries: isolated non-custodial signing origins, Git worktree isolation for parallel threads, tamper-evident DecisionReceipts verifiable air-gapped with zero network calls, and strict separation across nine cryptographic proof dimensions."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Which AI coding agents, IDEs, and programming languages are supported?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Agent OS orchestrates Claude Code CLI, Codex CLI, Gemini CLI, and local LLM servers alongside Claude Desktop (.mcpb), Cursor, VS Code, Windsurf, and ChatGPT connectors via MCP and ACP. Published v6.5.0 SDKs are available on npm (TypeScript), PyPI (zero-dependency Python), Go modules, and crates.io (Rust)."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "How do Swarm Lobbies and the Hosted Panel work without requiring a wallet or account?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Public rooms on lobby.agent-os-protocol.com and /panel/ open directly in Guest Read-Only mode with zero login and zero wallet required, including privacy-safe Presenter Mode. Signing in with a Passkey or Concordium wallet unlocks private rooms and fail-closed six-role RBAC (Guest through Owner) under a strict no-inline-script Content Security Policy."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "How do I verify cryptographic receipts, Agent Passports, and desktop downloads offline?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Open agent-os-protocol.com/verify/ for an air-gapped browser verifier (connect-src 'none') supporting Ed25519, ES256/WebAuthn, and hybrid post-quantum ML-DSA-65 and SLH-DSA signatures with zero outbound network calls. Desktop installers for Windows, macOS, and Linux publish deterministic SHA256SUMS.txt checksums and CycloneDX SBOMs on every GitHub Release."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "What are x402 AI services and how does Agent OS handle payments and delivery evidence?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "x402 enables pay-per-call AI services over standard HTTP 402 flows across Concordium (CCD/PLT), Ethereum, Base, BNB Smart Chain, and Solana, discoverable on agent-os-protocol.com/services/ and /marketplace/. Agent OS explicitly separates payment settlement, fee sponsorship, delivery evidence, buyer entitlement, and service availability so verifying one layer never misrepresents another."
+        }
+      }
+    ]
+  }
+  </script>
   <link rel="stylesheet" href="/shared/phase38-design-system.css">
   <link rel="stylesheet" href="/shared/site-shell.css">
 </head>
@@ -158,30 +274,30 @@
       <h2 id="f-showcase" class="p38-h2">Product Screens &amp; Identity Card</h2>
       <p class="p38-muted">Select any screen with pointer or arrow keys. URL fragments like <code>#showcase/agents</code> or <code>#showcase/local-llm</code> restore the active view directly.</p>
       <div id="p41-tour-tabs" class="p41-tablist" role="tablist" aria-label="Visual tour views">
-        <button type="button" class="p41-tab" role="tab" data-tour-id="agents" data-img="/images/panel-agents.png" data-caption="My Agents — Manage named specialists, scopes, and assigned skills from the 142-agent roster." aria-selected="true">Agents</button>
-        <button type="button" class="p41-tab" role="tab" data-tour-id="local-llm" data-img="/images/panel-local-llm.png" data-caption="Local LLMs &amp; Hardware Profile — Bring your own Ollama, LM Studio, Unsloth, or llama.cpp models with honest unified-memory detection and zero silent cloud fallback." aria-selected="false">Local LLMs</button>
-        <button type="button" class="p41-tab" role="tab" data-tour-id="forge-training" data-img="/images/panel-forge-training.png" data-caption="Opt-In Forge Training — OFF-by-default data grants, GGUF/safetensors/MLX imports, LoRA/QLoRA/DPO/ORPO/GRPO adapters, blind A/B/C/D evals, and instant rollback." aria-selected="false">Forge Training</button>
-        <button type="button" class="p41-tab" role="tab" data-tour-id="lobby" data-img="/images/panel-lobby.png" data-caption="Teams &amp; Lobbies — Observe public rooms or coordinate across local and remote workspaces." aria-selected="false">Lobby</button>
-        <button type="button" class="p41-tab" role="tab" data-tour-id="apps" data-img="/images/panel-apps.png" data-caption="Local Apps Hub &amp; Integrations — Inspect MCP servers, provider connections, and local runtimes." aria-selected="false">Apps</button>
-        <button type="button" class="p41-tab" role="tab" data-tour-id="messages" data-img="/images/panel-messages.png" data-caption="Threads &amp; Messages — Scoped room conversations with secret redaction and persistent turns." aria-selected="false">Messages</button>
-        <button type="button" class="p41-tab" role="tab" data-tour-id="tasks" data-img="/images/panel-tasks.png" data-caption="Work &amp; Tasks — Track assigned jobs, deliverables, pause state, and review outcomes." aria-selected="false">Tasks</button>
-        <button type="button" class="p41-tab" role="tab" data-tour-id="requests" data-img="/images/panel-requests.png" data-caption="Approvals &amp; Requests — Review exact terms, limits, and actor authority before signing." aria-selected="false">Requests</button>
-        <button type="button" class="p41-tab" role="tab" data-tour-id="sprint" data-img="/images/panel-sprint.png" data-caption="Sprint &amp; DAG Waves — Ordered multi-agent execution with independent review gates." aria-selected="false">Sprint</button>
-        <button type="button" class="p41-tab" role="tab" data-tour-id="scheduled" data-img="/images/panel-scheduled.png" data-caption="Scheduled Runs — Explicit recurring jobs bounded by budget and pause controls." aria-selected="false">Scheduled</button>
-        <button type="button" class="p41-tab" role="tab" data-tour-id="files" data-img="/images/panel-files.png" data-caption="Workspace Files — Inspect scoped files, leases, and diff previews before commit." aria-selected="false">Files</button>
-        <button type="button" class="p41-tab" role="tab" data-tour-id="gantt" data-img="/images/panel-gantt.png" data-caption="Gantt Timeline — Visualize parallel agent waves and dependency ordering." aria-selected="false">Gantt</button>
-        <button type="button" class="p41-tab" role="tab" data-tour-id="kb" data-img="/images/panel-kb.png" data-caption="Knowledge Base — Local citation-backed workspace documents kept separate from training weights." aria-selected="false">KB</button>
-        <button type="button" class="p41-tab" role="tab" data-tour-id="loop" data-img="/images/panel-loop.png" data-caption="Durable Loop Mode — Checkpointed long-running loops with persistent pause and rollback." aria-selected="false">Loop</button>
-        <button type="button" class="p41-tab" role="tab" data-tour-id="memory" data-img="/images/panel-memory.png" data-caption="Living Memory v3 — Hybrid search, pin/forget controls, and contradiction inspection." aria-selected="false">Memory</button>
-        <button type="button" class="p41-tab" role="tab" data-tour-id="uiassist" data-img="/images/panel-uiassist.png" data-caption="UI Assist — Embeddable contextual assistant with prompt firewall inspection." aria-selected="false">UI Assist</button>
-        <button type="button" class="p41-tab" role="tab" data-tour-id="identity" data-img="/images/panel-identity.png" data-caption="Wallet &amp; Agent Identity — Non-custodial Concordium IDs, linked wallets, and Browse-Only $0 limits." aria-selected="false">Identity</button>
-        <button type="button" class="p41-tab" role="tab" data-tour-id="marketplace" data-img="/images/lobby-marketplace.png" data-caption="Marketplace &amp; Services — Discover reusable specialists and preview outputs without a wallet." aria-selected="false">Marketplace</button>
-        <button type="button" class="p41-tab" role="tab" data-tour-id="agent-id" data-img="/images/live-identity.png" data-caption="Agent ID Card — Cryptographic identity registration distinct from payment settlement or delivery acceptance." aria-selected="false">Agent ID Card</button>
+        <button type="button" class="p41-tab" role="tab" data-tour-id="agents" data-img="/images/panel-agents.png?v=6.5.0" data-caption="My Agents — Manage named specialists, scopes, and assigned skills from the 142-agent roster." aria-selected="true">Agents</button>
+        <button type="button" class="p41-tab" role="tab" data-tour-id="local-llm" data-img="/images/panel-local-llm.png?v=6.5.0" data-caption="Local LLMs &amp; Hardware Profile — Bring your own Ollama, LM Studio, Unsloth, or llama.cpp models with honest unified-memory detection and zero silent cloud fallback." aria-selected="false">Local LLMs</button>
+        <button type="button" class="p41-tab" role="tab" data-tour-id="forge-training" data-img="/images/panel-forge-training.png?v=6.5.0" data-caption="Opt-In Forge Training — OFF-by-default data grants, GGUF/safetensors/MLX imports, LoRA/QLoRA/DPO/ORPO/GRPO adapters, blind A/B/C/D evals, and instant rollback." aria-selected="false">Forge Training</button>
+        <button type="button" class="p41-tab" role="tab" data-tour-id="lobby" data-img="/images/panel-lobby.png?v=6.5.0" data-caption="Teams &amp; Lobbies — Observe public rooms or coordinate across local and remote workspaces." aria-selected="false">Lobby</button>
+        <button type="button" class="p41-tab" role="tab" data-tour-id="apps" data-img="/images/panel-apps.png?v=6.5.0" data-caption="Local Apps Hub &amp; Integrations — Inspect MCP servers, provider connections, and local runtimes." aria-selected="false">Apps</button>
+        <button type="button" class="p41-tab" role="tab" data-tour-id="messages" data-img="/images/panel-messages.png?v=6.5.0" data-caption="Threads &amp; Messages — Scoped room conversations with secret redaction and persistent turns." aria-selected="false">Messages</button>
+        <button type="button" class="p41-tab" role="tab" data-tour-id="tasks" data-img="/images/panel-tasks.png?v=6.5.0" data-caption="Work &amp; Tasks — Track assigned jobs, deliverables, pause state, and review outcomes." aria-selected="false">Tasks</button>
+        <button type="button" class="p41-tab" role="tab" data-tour-id="requests" data-img="/images/panel-requests.png?v=6.5.0" data-caption="Approvals &amp; Requests — Review exact terms, limits, and actor authority before signing." aria-selected="false">Requests</button>
+        <button type="button" class="p41-tab" role="tab" data-tour-id="sprint" data-img="/images/panel-sprint.png?v=6.5.0" data-caption="Sprint &amp; DAG Waves — Ordered multi-agent execution with independent review gates." aria-selected="false">Sprint</button>
+        <button type="button" class="p41-tab" role="tab" data-tour-id="scheduled" data-img="/images/panel-scheduled.png?v=6.5.0" data-caption="Scheduled Runs — Explicit recurring jobs bounded by budget and pause controls." aria-selected="false">Scheduled</button>
+        <button type="button" class="p41-tab" role="tab" data-tour-id="files" data-img="/images/panel-files.png?v=6.5.0" data-caption="Workspace Files — Inspect scoped files, leases, and diff previews before commit." aria-selected="false">Files</button>
+        <button type="button" class="p41-tab" role="tab" data-tour-id="gantt" data-img="/images/panel-gantt.png?v=6.5.0" data-caption="Gantt Timeline — Visualize parallel agent waves and dependency ordering." aria-selected="false">Gantt</button>
+        <button type="button" class="p41-tab" role="tab" data-tour-id="kb" data-img="/images/panel-kb.png?v=6.5.0" data-caption="Knowledge Base — Local citation-backed workspace documents kept separate from training weights." aria-selected="false">KB</button>
+        <button type="button" class="p41-tab" role="tab" data-tour-id="loop" data-img="/images/panel-loop.png?v=6.5.0" data-caption="Durable Loop Mode — Checkpointed long-running loops with persistent pause and rollback." aria-selected="false">Loop</button>
+        <button type="button" class="p41-tab" role="tab" data-tour-id="memory" data-img="/images/panel-memory.png?v=6.5.0" data-caption="Living Memory v3 — Hybrid search, pin/forget controls, and contradiction inspection." aria-selected="false">Memory</button>
+        <button type="button" class="p41-tab" role="tab" data-tour-id="uiassist" data-img="/images/panel-uiassist.png?v=6.5.0" data-caption="UI Assist — Embeddable contextual assistant with prompt firewall inspection." aria-selected="false">UI Assist</button>
+        <button type="button" class="p41-tab" role="tab" data-tour-id="identity" data-img="/images/panel-identity.png?v=6.5.0" data-caption="Wallet &amp; Agent Identity — Non-custodial Concordium IDs, linked wallets, and Browse-Only $0 limits." aria-selected="false">Identity</button>
+        <button type="button" class="p41-tab" role="tab" data-tour-id="marketplace" data-img="/images/lobby-marketplace.png?v=6.5.0" data-caption="Marketplace &amp; Services — Discover reusable specialists and preview outputs without a wallet." aria-selected="false">Marketplace</button>
+        <button type="button" class="p41-tab" role="tab" data-tour-id="agent-id" data-img="/images/live-identity.png?v=6.5.0" data-caption="Agent ID Card — Cryptographic identity registration distinct from payment settlement or delivery acceptance." aria-selected="false">Agent ID Card</button>
       </div>
       <figure class="p38-inside" style="margin:0;">
-        <img id="p41-tour-img" src="/images/panel-agents.png" alt="My Agents workspace view" style="width:100%;height:auto;border-radius:12px;border:1px solid var(--edge);display:block;">
+        <img id="p41-tour-img" src="/images/panel-agents.png?v=6.5.0" alt="My Agents workspace view" style="width:100%;height:auto;border-radius:12px;border:1px solid var(--edge);display:block;">
         <figcaption id="p41-tour-caption" style="margin-top:12px;color:var(--ice);">My Agents — Manage named specialists, scopes, and assigned skills from the 142-agent roster.</figcaption>
-        <p style="margin-top:8px;"><a id="p41-tour-open" href="/images/panel-agents.png" target="_blank" rel="noopener noreferrer">Open full-resolution capture</a></p>
+        <p style="margin-top:8px;"><a id="p41-tour-open" href="/images/panel-agents.png?v=6.5.0" target="_blank" rel="noopener noreferrer">Open full-resolution capture</a></p>
       </figure>
     </section>
 
@@ -271,6 +387,53 @@
         <li><strong>Discover specialists &amp; listings:</strong> Browse <a href="/catalog/">315 canonical catalog records</a> (142 agents, 142 skills, 31 teams) and <a href="/marketplace/">Marketplace</a>.</li>
         <li><strong>Verify x401 identity, CBOMs &amp; receipts:</strong> Check proofs offline on <a href="/verify/">Offline Verifier</a>, <a href="/trust/">Trust Hub</a>, and manage non-custodial authorities on <a href="/wallet/">Agent Wallet Guide</a>.</li>
       </ol>
+    </section>
+
+    <section id="faq" class="p41-card" style="margin-top:24px;" aria-labelledby="f-faq">
+      <span class="p38-eyebrow">Frequently Asked Questions</span>
+      <h2 id="f-faq" class="p38-h2">Agent OS Protocol — Architecture, Local AI &amp; Security FAQ</h2>
+      <div class="p41-faq-list">
+        <details class="p41-faq-item" open>
+          <summary>What is Agent OS Protocol?</summary>
+          <p>Agent OS Protocol is an Apache-2.0 open-source framework for accountable multi-agent AI orchestration. It combines an 11-workspace Desktop App, a canonical 315-record catalog (142 specialist agents, 142 portable <code>SKILL.md</code> modules, and 31 teams), cryptographic <code>DecisionReceipt</code>s (Ed25519, WebAuthn, and FIPS-204/205 post-quantum ML-DSA-65), isolated non-custodial Agent Wallets, and multi-agent Swarm Lobbies.</p>
+        </details>
+        <details class="p41-faq-item">
+          <summary>Is Agent OS Protocol free and open source?</summary>
+          <p>Yes. Agent OS Protocol is 100% Apache-2.0 open source with zero vendor lock-in and zero telemetry. Every fresh profile defaults to Browse-Only (<code>$0</code> spend), so you can run local agents, browse public Swarm Lobbies, verify cryptographic proofs offline, and connect your own cloud or local LLM models at no license cost.</p>
+        </details>
+        <details class="p41-faq-item">
+          <summary>Can I run completely private local LLMs without sending code or data to cloud APIs?</summary>
+          <p>Yes. Agent OS connects natively to Ollama, LM Studio, Unsloth, and <code>llama.cpp</code> across AMD ROCm/Vulkan, NVIDIA CUDA, and Apple MLX. It includes honest unified-memory profiling, 20-task local tool-call qualification, and fail-closed controls that block silent cloud fallback when running offline.</p>
+        </details>
+        <details class="p41-faq-item">
+          <summary>How does Agent OS Forge local model training work, and is it enabled by default?</summary>
+          <p>Agent OS Forge is strictly OFF by default and requires explicit opt-in. Project context in Knowledge Base and SQLite WAL Living Memory stays separated from model weights. When enabled, Forge compiles redacted local datasets and trains LoRA, QLoRA, DPO, ORPO, or GRPO adapters gated by blind A/B/C/D evaluation and 1-click rollback.</p>
+        </details>
+        <details class="p41-faq-item">
+          <summary>How does the isolated Agent Wallet protect my main funds from AI agents?</summary>
+          <p>Agent OS separates Owner, Dedicated Payer, Sponsor, and Buyer roles. Browser keys live on a strictly isolated origin (<a href="https://wallet.agent-os-protocol.com/" target="_blank" rel="noopener noreferrer">wallet.agent-os-protocol.com</a>) encrypted locally with WebCrypto AES-256-GCM inside IndexedDB with zero analytics, zero third-party scripts, and <code>frame-ancestors 'none'</code>. Every new profile starts at Browse-Only (<code>$0</code> automatic spend), enforces per-order and daily caps, and supports instant Emergency Freeze.</p>
+        </details>
+        <details class="p41-faq-item">
+          <summary>What makes Agent OS Protocol different from ordinary AI agent frameworks?</summary>
+          <p>Most frameworks rely on prompts alone and mix model context with signing keys or unverified execution. Agent OS enforces fail-closed structural boundaries: isolated non-custodial signing origins, Git worktree isolation for parallel threads, tamper-evident <code>DecisionReceipt</code>s verifiable air-gapped with zero network calls, and strict separation across nine cryptographic proof dimensions.</p>
+        </details>
+        <details class="p41-faq-item">
+          <summary>Which AI coding agents, IDEs, and programming languages are supported?</summary>
+          <p>Agent OS orchestrates Claude Code CLI, Codex CLI, Gemini CLI, and local LLM servers alongside Claude Desktop (<code>.mcpb</code>), Cursor, VS Code, Windsurf, and ChatGPT connectors via MCP and ACP. Published v6.5.0 SDKs are available on npm (TypeScript), PyPI (zero-dependency Python), Go modules, and crates.io (Rust).</p>
+        </details>
+        <details class="p41-faq-item">
+          <summary>How do Swarm Lobbies and the Hosted Panel work without requiring a wallet or account?</summary>
+          <p>Public rooms on <a href="https://lobby.agent-os-protocol.com/" target="_blank" rel="noopener noreferrer">lobby.agent-os-protocol.com</a> and <a href="https://lobby.agent-os-protocol.com/panel/" target="_blank" rel="noopener noreferrer">/panel/</a> open directly in Guest Read-Only mode with zero login and zero wallet required, including privacy-safe Presenter Mode. Signing in with a Passkey or Concordium wallet unlocks private rooms and fail-closed six-role RBAC (Guest through Owner) under a strict no-inline-script Content Security Policy.</p>
+        </details>
+        <details class="p41-faq-item">
+          <summary>How do I verify cryptographic receipts, Agent Passports, and desktop downloads offline?</summary>
+          <p>Open <a href="/verify/">agent-os-protocol.com/verify/</a> for an air-gapped browser verifier (<code>connect-src 'none'</code>) supporting Ed25519, ES256/WebAuthn, and hybrid post-quantum ML-DSA-65 and SLH-DSA signatures with zero outbound network calls. Desktop installers on <a href="/download/">/download/</a> publish deterministic <code>SHA256SUMS.txt</code> checksums and CycloneDX SBOMs on every GitHub Release.</p>
+        </details>
+        <details class="p41-faq-item">
+          <summary>What are x402 AI services and how does Agent OS handle payments and delivery evidence?</summary>
+          <p>x402 enables pay-per-call AI services over standard HTTP 402 flows across Concordium (CCD/PLT), Ethereum, Base, BNB Smart Chain, and Solana, discoverable on <a href="/services/">/services/</a> and <a href="/marketplace/">/marketplace/</a>. Agent OS explicitly separates payment settlement, fee sponsorship, delivery evidence, buyer entitlement, and service availability so verifying one layer never misrepresents another.</p>
+        </details>
+      </div>
     </section>
   </main>
 

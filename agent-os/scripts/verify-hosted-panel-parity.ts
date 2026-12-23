@@ -35,7 +35,14 @@ async function main(): Promise<void> {
     // Strict CSP (Sprint 37.4.0 fix wave): the hosted flags come from an external same-origin script,
     // never an inline <script>, and the HTML forbids inline script / handlers.
     assert.ok(panelHtml.includes('<script src="/panel/__hosted-config.js"></script>'));
-    assert.equal(/<script(?![^>]*\bsrc=)[^>]*>/i.test(panelHtml), false, 'hosted /panel/ must not contain inline <script>');
+    assert.equal(
+      /<script(?![^>]*\bsrc=)(?![^>]*\btype=["']application\/ld\+json["'])[^>]*>/i.test(panelHtml),
+      false,
+      'hosted /panel/ must not contain executable inline <script>',
+    );
+    for (const m of panelHtml.matchAll(/<script\b[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)) {
+      assert.doesNotThrow(() => JSON.parse(m[1]!), 'hosted /panel/ JSON-LD must parse cleanly');
+    }
     const hostedCsp = panelHtmlRes.headers.get('content-security-policy') ?? '';
     assert.match(hostedCsp, /script-src 'self'/);
     assert.equal(/script-src[^;]*'unsafe-inline'/.test(hostedCsp), false, 'hosted /panel/ script-src must not allow unsafe-inline');
@@ -84,7 +91,11 @@ async function main(): Promise<void> {
     const nestedHtml = await nestedRes.text();
     assert.ok(nestedHtml.includes('src="/panel/main.js"'), 'nested /panel/ route must reference /panel/main.js');
     assert.ok(nestedHtml.includes('href="/panel/styles.css"'), 'nested /panel/ route must reference /panel/styles.css');
-    assert.equal(/<script(?![^>]*\bsrc=)[^>]*>/i.test(nestedHtml), false, 'nested /panel/ HTML must not contain inline <script>');
+    assert.equal(
+      /<script(?![^>]*\bsrc=)(?![^>]*\btype=["']application\/ld\+json["'])[^>]*>/i.test(nestedHtml),
+      false,
+      'nested /panel/ HTML must not contain executable inline <script>',
+    );
 
     for (const missingPath of ['/panel/missing.js', '/panel/missing.css', '/panel/missing.svg']) {
       const missingRes = await fetch(`${baseUrl}${missingPath}`);
