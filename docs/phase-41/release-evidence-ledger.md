@@ -3,43 +3,44 @@
 
 # Phase 41 | Release Evidence Ledger (`v6.4.0` Target)
 
-[Phase overview](README.md) · [Testing Matrix](testing-matrix.md) · [Retirement Ledger](retirement-ledger.md)
+[Phase overview](README.md) · [Testing Matrix](testing-matrix.md) · [Retirement Ledger](retirement-ledger.md) · [Rehearsal Evidence](rehearsal-evidence.md) · [Astra Handover](codex-handover.md)
 
-**Target Release:** `v6.4.0` (Planning PR only — STOP after planning review handoff; no implementation, versioning, deployment, or announcement authorized)  
-**Reviewed `main` Baseline:** `8f9e357f` (reconciled against `8f8a307a` handoff snapshot)  
-**Root `DESIGN.md`:** Replaced in full (100% token parity verified against `apps/website/shared/phase38-design-system.css`)  
-**Experience Labs Explored:** Revised `Agent_OS_6.4.0_Website_Experience_Lab.html` (`2.13 MB`) and `Agent_OS_6.4.0_Lobby_Experience_Lab.html` (`2.13 MB`) verified across `1280×900`, `390×844`, and `320×844` (zero overflow, GitHub visible at `320px`, `142`/`142`/`31` catalog, `53` news entries, `W64-06` what-if scenarios verified).  
-**Draft PR #647 Status:** Frozen / untouched  
-**License:** Apache-2.0
+- **Target Release:** `v6.4.0` (Implementation complete through Checkpoint C; **STOPPED before version bump, tag, or publish** pending independent Astra review, consolidated fix PR, and separate owner release authorization)
+- **Package Version:** `6.3.0` (frozen until owner authorizes `v6.4.0` cut)
+- **Root `DESIGN.md`:** Replaced in full (100% token parity verified against `apps/website/shared/phase38-design-system.css`)
+- **Draft PRs Untouched:** Draft PR `#647` (x402 delivery-recovery conformance) and Draft PR `#781` (Fizzl Testnet integration) remain untouched and outside `6.4.0` scope. Mainnet Fizzl Pay remains strictly quote-only.
+- **License:** Apache-2.0 · Browse-Only `$0` default · BYO Models (zero bundled LLMs)
 
 ## 1. Evidence Status Taxonomy
 
 `planned` · `simulated` · `ci_verified` · `deployed_verified` · `installed_verified` · `deferred` · `blocked`
 
-## 2. Sprint Ledger (`41.0.0`–`41.0.9`)
+> Automated CI checks, local Chromium runs, and workstation rehearsals are strictly separated from moderated human comprehension (`W64-01`), physical assistive technology (`W64-12`), physical OS installer execution (`W64-10`), live field RUM (`W64-13`), and live deployed verification (`deployed_verified`).
 
-| Sprint | Deliverable | PR / Commit | Status | Evidence Level | Notes |
+## 2. Sprint Execution Ledger (`41.0.0`–`41.0.9`)
+
+| Sprint | Deliverable | PR / Commit on `main` | Status | Evidence Level | Notes |
 |---|---|---|---|---|---|
-| **Plan** | Phase 41 (`v6.4.0`) plan + complete root `DESIGN.md` replacement + 453-row `website-coverage-ledger.csv` | `docs/phase-41-plan` | Open for review | `ci_verified` (docs lint) | `10/10` sprint specs linted; revised labs explored in browser |
-| `41.0.0` | Route inventory & baseline | — | `planned` | `planned` | Cold/warm timings, mobile & meeting screenshots, live ledger refresh |
-| `41.0.1` | Foundations & navigation (`DESIGN.md`) | — | `planned` | `planned` | 11-item nav, `320px` GitHub, real `.p38-skip-link`, no-JS HTML |
-| `41.0.2` | Homepage & canonical catalog (`142`/`142`/`31`) — Checkpoint A | — | `planned` | `planned` | Generated 315 detail pages, `create-loop`/`train`/`compliance` resolution |
-| `41.0.3` | Public Lobby & Panel continuity | — | `planned` | `planned` | Reconcile `6.2.0` shipped gaps, cold-cache `/panel` & `/panel/` |
-| `41.0.4` | Meeting & demonstration experience | — | `planned` | `planned` | `<60s` demo, canary-free Presenter, isolated `W64-06` what-if |
-| `41.0.5` | Creation & commerce continuity — Checkpoint B | — | `planned` | `planned` | `/launch/`, `/services/`, `/marketplace/`, isolated `/wallet` |
-| `41.0.6` | Concordium & evidence | — | `planned` | `planned` | Scoped dated proofs on `/verify/`, `/mainnet-proof`, partner demos |
-| `41.0.7` | Desktop acquisition, Quickstart (`Node 22.19.0+`), resources & news (`53`) | — | `planned` | `planned` | Platform chooser, `npm ci`, ports `4800`/`4730`/`4810`/`4802`, 53 articles |
-| `41.0.8` | Indexing, accessibility & final `6.x` legacy deletion — Checkpoint C | — | `planned` | `planned` | `sitemap.xml`/`llms.txt`/`rss.xml`, `DEL-07`/`DEL-08` zero-legacy proof |
-| `41.0.9` | Independent review, fix sprint & delivery handoff | — | `planned` | `planned` | Stops for separate owner release authorization |
+| **Plan** | Phase 41 (`v6.4.0`) plan, root `DESIGN.md`, 453-row `website-coverage-ledger.csv` | Locked planning baseline | Merged | `ci_verified` | `10/10` sprint specs aligned (`Check_Alignment.py`) |
+| `41.0.0` | Route inventory & baseline report (`docs/phase-41/baseline-report.md`) | PR `#778` (`3bbfc9bc`) | Merged | `ci_verified` | 7/7 CI green |
+| `41.0.1` | Foundations & navigation (`DESIGN.md`, `site-shell.{css,js}`, `404.html`, `server.ts`) | PR `#778` (`3bbfc9bc`) + `.sr-only` fix in PR `#782` (`b9c4427b`) | Merged | `ci_verified` + local Chromium (`320`–`1440px`) | 11-item nav, `320px` GitHub visible, real `.p38-skip-link`, focus-trapped `<dialog>` |
+| `41.0.2` | Homepage & canonical 315-page catalog (`142`/`142`/`31`) + `/features/` — Checkpoint A | PR `#778` (`3bbfc9bc`) | Merged | `ci_verified` + local Chromium | `verify-phase41-catalog-parity`; `create-loop`/`train`/`compliance` resolved with 0 broken links |
+| `41.0.3` | Public Lobby `← Home` continuity, safe `returnTo` allowlist & provenance labels | PR `#779` (`97a0df6c`) | Merged | `ci_verified` + local Chromium | `validateSafeReturnUrl()`, `formatSnapshotProvenance()` |
+| `41.0.4` | Meeting & demonstration experience (`visibilitychange` Presenter pause + client-side What-If calculator) | PR `#779` (`97a0df6c`) | Merged | `ci_verified` + local Chromium | `verify-phase41-whatif-calculator`; all 4 `W64-06` cases verified with 0 network calls |
+| `41.0.5` | Creation & commerce continuity (`/launch/`, `/services/`, `/marketplace/`, `/wallet/`) — Checkpoint B | PR `#779` (`97a0df6c`) + Wallet OG card in PR 5 | Merged | `ci_verified` + local Chromium | `verify-phase41-commerce-continuity`; zero secret inputs on `/wallet/`; custom `og-wallet.png` added |
+| `41.0.6` | Concordium & evidence (`/trust/`, fail-closed WebCrypto `/verify/`, `/mainnet-proof/`, strict-CSP demos) | PR `#780` (`1c30ffcc`) | Merged | `ci_verified` + local Chromium | `verify-phase41-trust-evidence` (8/8 fail-closed vectors); live Chromium verified valid/tampered/unsigned rejection |
+| `41.0.7` | Desktop downloads (`/download/`), Quickstart (`Node 22.19.0+`, `npm ci`, 4 tracks), `/resources/` (45 items), 56 News posts | PR `#780` (`1c30ffcc`) | Merged | `ci_verified` + local Chromium + workstation rehearsal | `verify-phase41-downloads-and-news`; `docs/phase-41/rehearsal-evidence.md` |
+| `41.0.8` | 453-row SEO parity, refreshed 18 dark-mode `6.x` Visual Tour PNGs, standalone Hosted Panel & final `6.x` legacy deletion (`DEL-07`, `DEL-08`) — Checkpoint C | PR `#782` (`b9c4427b`) | Merged | `ci_verified` (8/8 incl. `container` & Windows/Ubuntu) + local Chromium | `-20,935` classic lines removed; `verify-phase41` wired into `verify-all`; `verify-phase41-content-parity` & `verify-phase41-zero-legacy` |
+| `41.0.9` | Real Chromium viewport/journey sweep, Wallet OG metadata (`wallet.agent-os-protocol.com`), evidence ledger & Astra handover | PR 5 (`docs/phase-41-checkpoint-c-and-handover`) | Candidate handover | `ci_verified` + local Chromium (pending post-merge live deploy verification & Astra review) | Stops before version bump, tag, or release publish |
 
 ## 3. Acceptance Journey Tracking (`W64-01`–`W64-20`) {#w64}
 
-| Journeys | Automated / CI Status | Human / Real-Device / Deployed Status | Real Device & External Requirements |
+| Journeys | Automated / CI / Local Chromium Status | Human / Real-Device / Deployed Status | Remaining External / Physical Requirements |
 |---|---|---|---|
-| `W64-01`, `W64-02` | `planned` | `planned` (requires moderated `>=9/10` pilot + live deploy) | First-time non-crypto participants, meeting laptop (`1366×768`), phone (`390×844`) |
-| `W64-03`, `W64-04`, `W64-05`, `W64-06` | `planned` (`W64-06` `simulated` in lab) | `planned` (deployed Lobby cold-cache + canary check) | Deployed `lobby.agent-os-protocol.com` + meeting laptop |
-| `W64-07`, `W64-08`, `W64-09` | `planned` | `planned` (depends on `6.1.0` shipped surfaces) | Controlled test fixtures + real mobile wallet return where available |
-| `W64-10`, `W64-16`, `W64-17` | `planned` | `planned` (clean dir + Node `22.19.0+` + Docker `4810` + real installers) | Windows, macOS (Apple Silicon + Intel), Linux (`AppImage` & `.deb`) |
-| `W64-11`, `W64-18`, `W64-19`, `W64-20` | `planned` | `planned` (live HTTP parity vs 453-row ledger) | Deployed candidate + external link `no-referrer` verification |
-| `W64-12`, `W64-13` | `planned` | `planned` (separate lab vs field + real human AT) | Real phone (`320`/`390px`), meeting laptop (`1366`), desktop (`1440`), NVDA/VoiceOver |
-| `W64-14`, `W64-15` | `planned` | `planned` (installed + hosted zero-legacy audit) | Packaged desktop builds + deployed website & Lobby |
+| `W64-01`, `W64-02` | `ci_verified` (`verify-phase41-foundations`, `verify-phase41-catalog-parity`) + local Chromium (`320`–`1440px`, 0 overflow) | Pending moderated `>=9/10` comprehension pilot + live deploy verification | First-time non-crypto participants, physical meeting laptop (`1366×768`), physical phone (`390×844`) |
+| `W64-03`, `W64-04`, `W64-05`, `W64-06` | `ci_verified` (`verify-phase41-whatif-calculator`, `verify-phase39`) + local Chromium (0 network calls on What-If, Presenter Escape/pause verified) | Pending live `lobby.agent-os-protocol.com` cold-cache & post-deploy probe | Deployed `lobby.agent-os-protocol.com` + physical meeting display |
+| `W64-07`, `W64-08`, `W64-09` | `ci_verified` (`verify-phase41-commerce-continuity`, `verify-phase41-trust-evidence`, `verify-phase38`) + local Chromium (WebCrypto `/verify/` valid/tamper/unsigned, 0 secret inputs on `/wallet/`) | Pending live deployed verification + mobile wallet return check | Controlled test fixtures + real mobile wallet return where available |
+| `W64-10`, `W64-16`, `W64-17` | `ci_verified` (`verify-phase41-downloads-and-news`, CI `container` job `pass` 1m50s) + workstation rehearsal (`Node v24.14.0`, `doctor`, `4800`/`5000`/`4730`/`4802`) | Pending physical OS installers & live Docker host volume restart (`127.0.0.1:4810`) | Windows, macOS (Apple Silicon + Intel), Linux (`AppImage` & `.deb`), Docker-enabled host |
+| `W64-11`, `W64-18`, `W64-19`, `W64-20` | `ci_verified` (`verify-phase41-content-parity`: all 453 ledger rows reconciled, 315 catalog pages, 56 news posts, 18 refreshed `6.x` tour PNGs) + local Chromium (`walet`/`quikstart`/`No matches`, `#showcase/card`, catalog Back) | Pending live HTTP parity check on `agent-os-protocol.com` after deploy | Live deployed candidate + external link check |
+| `W64-12`, `W64-13` | Local Chromium verified across `320×844`, `390×844`, `768×1024`, `1024×768`, `1366×768`, `1440×900` (0 overflow, keyboard `<dialog>` focus trap + Escape return, 0 console/CSP errors) | Pending physical AT (NVDA / VoiceOver / TalkBack) & field RUM metrics | Real phone (`320`/`390px`), meeting laptop, desktop, real human AT testing |
+| `W64-14`, `W64-15` | `ci_verified` (`verify-phase41-zero-legacy`, `verify-phase40-packaging-and-deletion`, `DEL-01`..`DEL-09` complete) + local Chromium (`/panel/` & `/panel/?legacy=1` dismissible migration notice, 0 classic UI) | Pending live deployed `/panel/?legacy=1` check & signed desktop package audit | Deployed website & Lobby + packaged desktop builds |

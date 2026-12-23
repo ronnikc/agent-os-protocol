@@ -163,7 +163,15 @@ async function main(): Promise<void> {
       );
     }
   }
-  console.log(`  [PASS] SEO files (sitemap.xml, llms.txt, robots.txt, rss.xml) & ${phase41Pages.length} Phase 41 page templates verified`);
+  // 4. Isolated Agent Wallet & Website /wallet/ custom Open Graph visual & metadata parity
+  const walletSignerHtml = readFileSync(join(ROOT, 'apps/wallet-signer/public/index.html'), 'utf8');
+  assert.equal(existsSync(join(ROOT, 'apps/wallet-signer/public/og-wallet.png')), true, 'Missing custom apps/wallet-signer/public/og-wallet.png');
+  assert.equal(existsSync(join(WEB, 'images/og-wallet.png')), true, 'Missing custom apps/website/images/og-wallet.png');
+  assert.ok(walletSignerHtml.includes('property="og:image" content="https://wallet.agent-os-protocol.com/og-wallet.png"'), 'wallet-signer index.html missing og:image');
+  assert.ok(walletSignerHtml.includes('name="twitter:card" content="summary_large_image"'), 'wallet-signer index.html missing twitter:card');
+  assert.ok(walletSignerHtml.includes('rel="canonical" href="https://wallet.agent-os-protocol.com/"'), 'wallet-signer index.html missing canonical');
+
+  console.log(`  [PASS] SEO files (sitemap.xml, llms.txt, robots.txt, rss.xml), Wallet OG card & ${phase41Pages.length} Phase 41 page templates verified`);
 }
 
 main().catch((err) => {
