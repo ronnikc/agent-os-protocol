@@ -404,7 +404,7 @@ export function TeamsLobbyView({ initialSection = 'lobbies', onLobbyChanged, onS
           to: msgTarget,
           room_id: activeRoomId,
           content: contentBody,
-          message_type: 'discussion',
+          message_type: 'chat',
           ...(scopedAttachment ? { attachment: { name: scopedAttachment.name, sizeBytes: scopedAttachment.sizeBytes, mimeType: scopedAttachment.mimeType } } : {}),
         }),
       });

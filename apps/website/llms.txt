@@ -27,6 +27,11 @@
 - Persona KYC → Concordium Identity & ZKP Partner Showcase: https://agent-os-protocol.com/demo/persona-concordium/
 - Release News & Engineering Chronicle: https://agent-os-protocol.com/news/
 - Hosted Swarm Lobby & Role-Aware Hosted Panel: https://lobby.agent-os-protocol.com/ and https://lobby.agent-os-protocol.com/panel/
+- Local LLMs & Opt-In Local Training (Agent OS Forge): https://agent-os-protocol.com/#local-ai-forge
+
+## Local LLMs & Opt-In Local Training (Agent OS Forge)
+- **Zero Shipped LLM Weights (BYO Local Models):** Supports Ollama, LM Studio, Unsloth, and `llama.cpp` across AMD Strix Halo / Radeon 8060S (ROCm & Vulkan), NVIDIA CUDA, and Apple Silicon MLX, with honest unified-memory hardware profiling (shared RAM counted once), 20-task structured tool-call & GBNF/JSON-Schema qualification, strict `127.0.0.1` loopback SSRF guards, and zero silent cloud fallback (`agent-os models status|up|down|health`).
+- **Opt-In Local Training & Agent OS Forge (OFF by Default):** Background capture and training stay OFF by default inside gitignored `.agent-os/forge/` with scoped Data Grants. Knowledge Base RAG, Living Memory v3, and Skills Studio stay strictly isolated from model weight updates. Pure-Node dataset compilation applies `.forgeignore` secret/PII redaction and held-out split disjointness for local LoRA/QLoRA SFT, DPO, ORPO, and GRPO adapters gated by blind A/B/C/D evaluation (`EVAL_REGRESSION_BLOCKED`), 1-click baseline rollback, and Hybrid PQ (Ed25519 + ML-DSA-65) Model Provenance Cards.
 
 ## Normative Open Protocol Specifications (`spec/v1/`, `spec/v1.1/`, `spec/v1.2/`, `spec/v2/`)
 - `spec/v2/` — **Open Protocol v2.0** (100% backward-compatible with v1.0–v1.2): Always-Hybrid Ed25519 + NIST FIPS-204 `ML-DSA-65` `AgentPassport` (`agent-os-passport/v2`), `GovernanceResilienceCertificate`, Hardware WebAuthn/FIDO2 ES256 & Air-Gapped QR (`aosqr1`) receipts, and unconditional pinned/on-chain key verification (`@agent-os-protocol/conformance --v2.0`)

@@ -181,7 +181,10 @@ async function main(): Promise<void> {
     assert.ok(featuresHtml.includes(`id="${modeId}"`), `/features/ missing #${modeId}`);
   }
   const tourTabs = [...featuresHtml.matchAll(/data-tour-id="([^"]+)"/g)].map((m) => m[1]);
-  assert.equal(tourTabs.length, 17, `Expected 17 visual tour views (16 screens + Agent ID card), found ${tourTabs.length}`);
+  assert.ok(tourTabs.length >= 17, `Expected >= 17 visual tour views (16 original screens + Agent ID card + additive views), found ${tourTabs.length}`);
+  for (const requiredTourId of ['agents', 'lobby', 'apps', 'messages', 'tasks', 'requests', 'sprint', 'scheduled', 'files', 'gantt', 'kb', 'loop', 'memory', 'uiassist', 'identity', 'marketplace', 'agent-id']) {
+    assert.ok(tourTabs.includes(requiredTourId), `/features/ missing required visual tour tab ${requiredTourId}`);
+  }
   console.log('  [PASS] Homepage hero & /features/ satisfy W64-01 and W64-19 coverage');
 
   await checkCatalogNavigation();
