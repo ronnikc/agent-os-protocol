@@ -438,4 +438,97 @@ document.addEventListener('DOMContentLoaded', () => {
       }
     }
   }
+
+  // Phase 41 Illustrative 4-Agent Hero Team Showcase (strictly separate from 142-agent catalog)
+  const sampleRoles = {
+    shopper: {
+      badge: 'Step 01 · Brief & Guardrails',
+      spend: 'Spend: $0 (Browse only)',
+      heading: 'Nordic Shopper defines the brief and hard limits',
+      body: 'Sets the target ($750 ceiling, 12-day delivery limit), assigns Scout, Ledger, and Proof, and keeps spending locked at $0 so no agent can purchase without an explicit human approval receipt.',
+      outcome: 'Outcome: Birch Paper recommended at $620 (8 days, $130 under budget) — human reviews before ordering.',
+    },
+    scout: {
+      badge: 'Step 02 · Structured Research',
+      spend: 'Spend: $0 (Read-only)',
+      heading: 'Scout collects three supplier quotes in a uniform format',
+      body: 'Gathers Cedar Pack ($560 / 16 days), Birch Paper ($620 / 8 days), and Fjord Print ($710 / 6 days) with normalized freight, unit pricing, and delivery windows so nothing is hidden in prose.',
+      outcome: 'Outcome: 3 comparable supplier records handed to Ledger for rule evaluation.',
+    },
+    ledger: {
+      badge: 'Step 03 · Deterministic Comparison',
+      spend: 'Spend: $0 (Evaluation)',
+      heading: 'Ledger checks each quote against budget and deadline',
+      body: 'Rejects Cedar Pack (16 days exceeds 12-day deadline), confirms Birch Paper ($620, 8 days) and Fjord Print ($710, 6 days) qualify, and ranks Birch Paper first ($130 under budget).',
+      outcome: 'Outcome: Decision table ready for Proof to verify independently.',
+    },
+    proof: {
+      badge: 'Step 04 · Independent Audit & Sign-Off',
+      spend: 'Spend: $0 (Review complete)',
+      heading: 'Proof verifies arithmetic, constraints, and zero unauthorized spend',
+      body: 'Cross-checks every subtotal and policy constraint, confirms zero external payments were initiated, and attaches a verifiable summary ready for human sign-off or what-if testing in the Public Lobby.',
+      outcome: 'Outcome: Auditable recommendation delivered — try changing limits in the Lobby What-If exercise.',
+    },
+  };
+
+  const sampleTablist = document.getElementById('p41-hero-team-tabs');
+  if (sampleTablist) {
+    const roleBtns = Array.from(sampleTablist.querySelectorAll('[data-sample-role]'));
+    const badgeEl = document.getElementById('p41-sample-badge');
+    const spendEl = document.getElementById('p41-sample-spend');
+    const headEl = document.getElementById('p41-sample-heading');
+    const bodyEl = document.getElementById('p41-sample-body');
+    const outEl = document.getElementById('p41-sample-outcome');
+
+    const activateSampleRole = (btn) => {
+      const data = sampleRoles[btn.getAttribute('data-sample-role')];
+      if (!data) return;
+      roleBtns.forEach((b) => {
+        const active = b === btn;
+        b.setAttribute('aria-selected', active ? 'true' : 'false');
+        b.setAttribute('tabindex', active ? '0' : '-1');
+      });
+      if (badgeEl) badgeEl.textContent = data.badge;
+      if (spendEl) spendEl.textContent = data.spend;
+      if (headEl) headEl.textContent = data.heading;
+      if (bodyEl) bodyEl.textContent = data.body;
+      if (outEl) outEl.textContent = data.outcome;
+    };
+
+    roleBtns.forEach((btn) => btn.addEventListener('click', () => activateSampleRole(btn)));
+    sampleTablist.addEventListener('keydown', (e) => {
+      const idx = roleBtns.indexOf(document.activeElement);
+      if (idx < 0) return;
+      let next = idx;
+      if (e.key === 'ArrowDown' || e.key === 'ArrowRight') next = (idx + 1) % roleBtns.length;
+      else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') next = (idx - 1 + roleBtns.length) % roleBtns.length;
+      else if (e.key === 'Home') next = 0;
+      else if (e.key === 'End') next = roleBtns.length - 1;
+      else return;
+      e.preventDefault();
+      roleBtns[next].focus();
+      activateSampleRole(roleBtns[next]);
+    });
+  }
+
+  // Restore #doc-*, #mode-*, and #showcase/* fragments on load & hashchange (W64-19)
+  const restoreHomepageFragment = () => {
+    const hash = location.hash.replace(/^#/, '');
+    if (!hash) return;
+    if (hash.startsWith('doc-')) {
+      const topic = hash.slice(4);
+      const btn = document.querySelector(`.docs-side-btn[data-doc="${CSS.escape(topic)}"]`);
+      if (btn) btn.click();
+    } else if (hash.startsWith('mode-')) {
+      const mode = hash.slice(5);
+      const btn = document.querySelector(`.mode-tab-btn[data-mode="${CSS.escape(mode)}"]`);
+      if (btn) btn.click();
+    } else if (hash.startsWith('showcase/')) {
+      const view = hash.slice('showcase/'.length);
+      const btn = document.getElementById(`tour-tab-${view}`);
+      if (btn) btn.click();
+    }
+  };
+  window.addEventListener('hashchange', restoreHomepageFragment);
+  restoreHomepageFragment();
 });

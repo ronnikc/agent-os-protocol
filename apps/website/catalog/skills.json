@@ -1,0 +1,2605 @@
+{
+  "schema": "agent-os-public-catalog-skills/v1",
+  "count": 142,
+  "items": [
+    {
+      "slug": "accessibility-audit",
+      "name": "Accessibility Audit",
+      "category": "Domain, Identity & Privacy",
+      "summary": "Audit new or modified UI components for WCAG 2.1 AA compliance, keyboard navigation, contrast, and ARIA semantics across frontend changes.",
+      "assignedAgents": [
+        "accessibility",
+        "design-system-custodian",
+        "game-audio-ux-and-accessibility-engineer",
+        "ux",
+        "ux-researcher"
+      ],
+      "relatedAgentRoles": [],
+      "descriptiveRoleTags": [],
+      "url": "/skills/accessibility-audit/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/accessibility-audit/SKILL.md"
+    },
+    {
+      "slug": "accessibility-implementation",
+      "name": "Accessibility Implementation",
+      "category": "Domain, Identity & Privacy",
+      "summary": "Implement WCAG 2.1 AA fixes and build accessible interactive UI components with proper focus management, semantics, and keyboard support.",
+      "assignedAgents": [
+        "accessibility",
+        "frontend",
+        "mobile-specialist"
+      ],
+      "relatedAgentRoles": [],
+      "descriptiveRoleTags": [],
+      "url": "/skills/accessibility-implementation/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/accessibility-implementation/SKILL.md"
+    },
+    {
+      "slug": "accessibility-testing",
+      "name": "Accessibility Testing",
+      "category": "Domain, Identity & Privacy",
+      "summary": "Write automated and manual accessibility tests to verify WCAG 2.1 AA compliance, screen-reader behavior, and keyboard interaction flows.",
+      "assignedAgents": [
+        "accessibility"
+      ],
+      "relatedAgentRoles": [
+        "test"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/accessibility-testing/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/accessibility-testing/SKILL.md"
+    },
+    {
+      "slug": "aesirx-cmp-setup",
+      "name": "AesirX CMP Compliant Site Setup",
+      "category": "Domain, Identity & Privacy",
+      "summary": "Audit web apps for unblocked trackers and install fail-closed AesirX CMP with ePD Art. 5(3) manifests, W3C GPC opt-outs, and IEEE 7012 consent.",
+      "assignedAgents": [
+        "ad-campaign-manager",
+        "mcp-architect",
+        "privacy-engineer",
+        "shopify-headless-commerce-specialist",
+        "wordpress-specialist"
+      ],
+      "relatedAgentRoles": [
+        "client-onboarder",
+        "frontend",
+        "security"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/aesirx-cmp-setup/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/aesirx-cmp-setup/SKILL.md"
+    },
+    {
+      "slug": "age-of-jarls-gameplay",
+      "name": "Age of Jarls Gameplay Strategy",
+      "category": "Domain, Identity & Privacy",
+      "summary": "Play single-player, Agent-vs-Agent, or Human-vs-Agent matches of Vikinghold: Age of Jarls through the 21-tool Vikinghold MCP server.",
+      "assignedAgents": [
+        "age-of-jarls-player"
+      ],
+      "relatedAgentRoles": [
+        "boss-agent"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/age-of-jarls-gameplay/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/age-of-jarls-gameplay/SKILL.md"
+    },
+    {
+      "slug": "age-of-jarls-qa-audit",
+      "name": "Age of Jarls Autonomous QA Audit",
+      "category": "Domain, Identity & Privacy",
+      "summary": "Run structured autonomous playthroughs of Vikinghold: Age of Jarls via MCP to uncover gameplay bugs, balance dead-ends, and UX regressions.",
+      "assignedAgents": [
+        "age-of-jarls-player",
+        "game-economy-and-mcp-architect",
+        "game-simulation-and-balance-engineer"
+      ],
+      "relatedAgentRoles": [
+        "code-review",
+        "product-qa",
+        "test"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/age-of-jarls-qa-audit/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/age-of-jarls-qa-audit/SKILL.md"
+    },
+    {
+      "slug": "age-of-jarls-realm-deployment",
+      "name": "Age of Jarls Realm Deployment",
+      "category": "Domain, Identity & Privacy",
+      "summary": "Onboard owners with Concordium ID and Passkeys, mint a CIS-8004 Agent ID, configure a BYOK model, and deploy an agent to a live Age of Jarls realm.",
+      "assignedAgents": [
+        "age-of-jarls-player",
+        "game-economy-and-mcp-architect"
+      ],
+      "relatedAgentRoles": [
+        "identity",
+        "lobby-architect",
+        "runtime-adapter"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/age-of-jarls-realm-deployment/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/age-of-jarls-realm-deployment/SKILL.md"
+    },
+    {
+      "slug": "agent-harness-reliability-streams-and-idempotency",
+      "name": "Agent Harness Reliability, Stream Recovery & Idempotency",
+      "category": "Quality & Security",
+      "summary": "Harden agent harnesses for tool batching, prompt-cache stability, stream recovery, idempotency, turn steering, atomic SQLite boundaries, and exact-once accounting.",
+      "assignedAgents": [
+        "harness-reliability-and-recovery-engineer"
+      ],
+      "relatedAgentRoles": [
+        "harness-optimization-engineer",
+        "integration-reliability-engineer",
+        "runtime-adapter"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/agent-harness-reliability-streams-and-idempotency/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/agent-harness-reliability-streams-and-idempotency/SKILL.md"
+    },
+    {
+      "slug": "agent-passport-and-open-protocol-v2",
+      "name": "AgentPassport v2 & Open Protocol v2.0 Conformance",
+      "category": "Domain, Identity & Privacy",
+      "summary": "Issue and verify Hybrid PQ AgentPassport v2 credentials, run Open Protocol v2.0 conformance checks, and publish verifiable public trust badges.",
+      "assignedAgents": [
+        "autonomous-rfq-commerce-architect",
+        "identity",
+        "open-protocol-v2-standards-architect",
+        "polyglot-sdk-maintainer",
+        "post-quantum-cryptography-engineer",
+        "visual-mission-control-engineer"
+      ],
+      "relatedAgentRoles": [
+        "open-standards-liaison"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/agent-passport-and-open-protocol-v2/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/agent-passport-and-open-protocol-v2/SKILL.md"
+    },
+    {
+      "slug": "agent-registry-minting",
+      "name": "Agent Registry Minting",
+      "category": "Engineering & Integrations",
+      "summary": "Anchor and update Agent Cards on the Concordium CIS-8004 Agent Registry, host verifiable card metadata, and diagnose on-chain rejections.",
+      "assignedAgents": [
+        "age-of-jarls-player",
+        "game-economy-and-mcp-architect",
+        "identity"
+      ],
+      "relatedAgentRoles": [
+        "api",
+        "backend",
+        "frontend",
+        "infrastructure"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/agent-registry-minting/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/agent-registry-minting/SKILL.md"
+    },
+    {
+      "slug": "agent-task-execution",
+      "name": "Agent Task Execution",
+      "category": "Process & Swarm",
+      "summary": "Dispatch sprint tasks to specialist sub-agents with structured two-stage reviews covering specification compliance and code quality.",
+      "assignedAgents": [
+        "code-review",
+        "planning"
+      ],
+      "relatedAgentRoles": [],
+      "descriptiveRoleTags": [],
+      "url": "/skills/agent-task-execution/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/agent-task-execution/SKILL.md"
+    },
+    {
+      "slug": "amd-rocm-vulkan-cuda-mlx-quantization-and-tool-harness",
+      "name": "AMD ROCm/Vulkan, CUDA & MLX Quantization & Local Tool Harness",
+      "category": "Engineering & Integrations",
+      "summary": "Profile AMD Strix Halo, CUDA, or MLX hosts, plan safe quantizations, constrain local tool calling with GBNF, repair 5 model dialects, or run 20-task qualification.",
+      "assignedAgents": [
+        "local-gpu-inference-and-model-tuning-engineer"
+      ],
+      "relatedAgentRoles": [],
+      "descriptiveRoleTags": [],
+      "url": "/skills/amd-rocm-vulkan-cuda-mlx-quantization-and-tool-harness/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/amd-rocm-vulkan-cuda-mlx-quantization-and-tool-harness/SKILL.md"
+    },
+    {
+      "slug": "api-contract-validation",
+      "name": "API Contract Validation",
+      "category": "Engineering & Integrations",
+      "summary": "Validate that frontend API clients, backend route handlers, and service layers agree strictly on request payloads, status codes, and response shapes.",
+      "assignedAgents": [
+        "acp-ide-integration-engineer",
+        "api",
+        "crm-integration-engineer",
+        "graphql-realtime-architect",
+        "mcp-architect",
+        "runtime-adapter"
+      ],
+      "relatedAgentRoles": [
+        "backend",
+        "frontend"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/api-contract-validation/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/api-contract-validation/SKILL.md"
+    },
+    {
+      "slug": "asset-prototyping",
+      "name": "Asset Prototyping",
+      "category": "Engineering & Integrations",
+      "summary": "Create sandboxed UI wireframes, layout mockups, and local placeholder assets to accelerate visual alignment before frontend implementation.",
+      "assignedAgents": [
+        "demo-architect",
+        "design",
+        "frontend"
+      ],
+      "relatedAgentRoles": [],
+      "descriptiveRoleTags": [],
+      "url": "/skills/asset-prototyping/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/asset-prototyping/SKILL.md"
+    },
+    {
+      "slug": "audit-trail-verification",
+      "name": "Audit Trail Verification",
+      "category": "Domain, Identity & Privacy",
+      "summary": "Verify state-changing audit logs, export and validate tamper-evident Governance Audit Bundles, and check OpenTelemetry receipt span attribution.",
+      "assignedAgents": [
+        "eu-ai-act-compliance-auditor",
+        "finops-steward",
+        "game-anti-cheat-and-replay-auditor",
+        "performance-analyst",
+        "ux-researcher"
+      ],
+      "relatedAgentRoles": [
+        "backend",
+        "lobby-architect",
+        "security"
+      ],
+      "descriptiveRoleTags": [
+        "compliance"
+      ],
+      "url": "/skills/audit-trail-verification/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/audit-trail-verification/SKILL.md"
+    },
+    {
+      "slug": "authoritative-spend-control-and-order-engine",
+      "name": "Authoritative Spend Control & Transactional Order Engine",
+      "category": "Quality & Security",
+      "summary": "Design or audit zero-preset Spend Control policies, SQLite WAL + OS-lockfile order engines, payer-wide holds, out-of-band approvals, and paired device PoP.",
+      "assignedAgents": [
+        "hosted-treasury-and-payout-security-engineer",
+        "isolated-browser-wallet-signer-engineer",
+        "spend-control-and-order-engine-architect",
+        "x402-delivery-recovery-and-lifecycle-auditor"
+      ],
+      "relatedAgentRoles": [
+        "personal-agent-commerce-engineer",
+        "security"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/authoritative-spend-control-and-order-engine/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/authoritative-spend-control-and-order-engine/SKILL.md"
+    },
+    {
+      "slug": "autonomous-rfq-commerce-nl-policy-and-redteam-arena",
+      "name": "Autonomous RFQ Commerce, NL Policy & Red-Team Arena",
+      "category": "Quality & Security",
+      "summary": "Execute commit-reveal multi-agent RFQ trades with governed escrow, compile plain-English governance rules safely, and run 60-probe live Red-Team Resilience Certificates.",
+      "assignedAgents": [
+        "adversarial-redteam-engineer",
+        "autonomous-rfq-commerce-architect",
+        "fleet-safety-and-killswitch-operator"
+      ],
+      "relatedAgentRoles": [
+        "adversarial-red-teamer"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/autonomous-rfq-commerce-nl-policy-and-redteam-arena/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/autonomous-rfq-commerce-nl-policy-and-redteam-arena/SKILL.md"
+    },
+    {
+      "slug": "autonomous-subhiring-reputation-and-escrow-disputes",
+      "name": "Autonomous Sub-Hiring, Reputation & Escrow Disputes",
+      "category": "Domain, Identity & Privacy",
+      "summary": "Coordinate proof-backed specialist sub-hiring, Spend Control reservations, five-observation escrow settlement, M-of-N dispute arbitration, and hybrid model provenance cards.",
+      "assignedAgents": [
+        "agent-labor-market-and-dispute-architect"
+      ],
+      "relatedAgentRoles": [],
+      "descriptiveRoleTags": [],
+      "url": "/skills/autonomous-subhiring-reputation-and-escrow-disputes/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/autonomous-subhiring-reputation-and-escrow-disputes/SKILL.md"
+    },
+    {
+      "slug": "branch-completion",
+      "name": "Branch Completion",
+      "category": "Process & Swarm",
+      "summary": "Evaluate completed, test-verified feature branches and choose the safest integration path across merge, pull request, retention, or cleanup.",
+      "assignedAgents": [
+        "release"
+      ],
+      "relatedAgentRoles": [],
+      "descriptiveRoleTags": [],
+      "url": "/skills/branch-completion/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/branch-completion/SKILL.md"
+    },
+    {
+      "slug": "brand-guidelines-alignment",
+      "name": "Brand Guidelines Alignment",
+      "category": "Domain, Identity & Privacy",
+      "summary": "Verify that page copy, UI components, SVGs, imagery, and landing layouts adhere consistently to official brand typography and visual standards.",
+      "assignedAgents": [
+        "comms-specialist",
+        "design",
+        "design-system-custodian",
+        "ux"
+      ],
+      "relatedAgentRoles": [],
+      "descriptiveRoleTags": [],
+      "url": "/skills/brand-guidelines-alignment/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/brand-guidelines-alignment/SKILL.md"
+    },
+    {
+      "slug": "build-validation",
+      "name": "Build Validation",
+      "category": "Engineering & Integrations",
+      "summary": "Validate clean TypeScript compilation, workspace dependency graphs, and module import resolution across every package before committing.",
+      "assignedAgents": [
+        "build-integrity",
+        "pipeline-specialist",
+        "polyglot-sdk-maintainer",
+        "rust-systems-engineer"
+      ],
+      "relatedAgentRoles": [],
+      "descriptiveRoleTags": [],
+      "url": "/skills/build-validation/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/build-validation/SKILL.md"
+    },
+    {
+      "slug": "campaign-metric-audit",
+      "name": "Campaign Metric Auditing",
+      "category": "Delivery & Growth",
+      "summary": "Audit marketing conversion pixels, validate customer acquisition cost calculations, and verify CPC and ROAS attribution metrics accurately.",
+      "assignedAgents": [
+        "ad-campaign-manager",
+        "newsletter-strategist"
+      ],
+      "relatedAgentRoles": [
+        "comms-specialist"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/campaign-metric-audit/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/campaign-metric-audit/SKILL.md"
+    },
+    {
+      "slug": "canvas-camera-and-fog-architecture",
+      "name": "Canvas Camera, Offscreen Caching & World-Locked Fog Architecture",
+      "category": "Engineering & Integrations",
+      "summary": "Build 2D/isometric HTML5 Canvas game views with offscreen terrain caching, world-locked Fog-of-War, smooth zoom, decoupled Pause/Speed clocks, and flicker-free HUDs.",
+      "assignedAgents": [
+        "game-canvas-and-rendering-engineer",
+        "game-rpg-dungeon-and-combat-designer"
+      ],
+      "relatedAgentRoles": [
+        "frontend",
+        "performance-analyst"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/canvas-camera-and-fog-architecture/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/canvas-camera-and-fog-architecture/SKILL.md"
+    },
+    {
+      "slug": "cbom-discovery-and-quantum-risk-inventory",
+      "name": "CBOM Discovery & Quantum Risk Inventory",
+      "category": "Quality & Security",
+      "summary": "Discover cryptographic assets offline, generate CycloneDX 1.6 CBOMs with skipped-file coverage accounting, score HNDL quantum risk, and export SARIF reports.",
+      "assignedAgents": [
+        "crypto-asset-discovery-auditor",
+        "pqc-pki-and-tls-migration-architect",
+        "solana-onchain-policy-and-multisig-auditor"
+      ],
+      "relatedAgentRoles": [
+        "post-quantum-cryptography-engineer",
+        "security",
+        "supply-chain-sbom-auditor"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/cbom-discovery-and-quantum-risk-inventory/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/cbom-discovery-and-quantum-risk-inventory/SKILL.md"
+    },
+    {
+      "slug": "century-roster-orchestration-and-smart-dispatch",
+      "name": "Century Roster Orchestration & SmartDispatch-100",
+      "category": "Process & Swarm",
+      "summary": "Orchestrate squads across the 128-agent roster and 26 team presets, audit overlap hygiene, benchmark IDF dispatch routing, and sync catalogs.",
+      "assignedAgents": [
+        "solutions-architect"
+      ],
+      "relatedAgentRoles": [
+        "boss-agent",
+        "lobby-dispatcher",
+        "planning"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/century-roster-orchestration-and-smart-dispatch/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/century-roster-orchestration-and-smart-dispatch/SKILL.md"
+    },
+    {
+      "slug": "chaos-testing",
+      "name": "Chaos Testing",
+      "category": "Quality & Security",
+      "summary": "Inject controlled network latency, test API failover paths, simulate crash recovery, and verify circuit-breaker resilience under fault conditions.",
+      "assignedAgents": [
+        "adversarial-red-teamer",
+        "chaos-steward",
+        "harness-reliability-and-recovery-engineer",
+        "multiplayer-netcode-and-ai-regent-engineer"
+      ],
+      "relatedAgentRoles": [
+        "performance-analyst",
+        "test"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/chaos-testing/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/chaos-testing/SKILL.md"
+    },
+    {
+      "slug": "claim-evidence",
+      "name": "Claim Evidence",
+      "category": "Quality & Security",
+      "summary": "Verify factual claims against primary code, logs, or command outputs before publishing documentation, handoffs, or release announcements.",
+      "assignedAgents": [
+        "crypto-asset-discovery-auditor",
+        "detection-engineering-architect",
+        "soc-triage-and-cti-analyst",
+        "technical-benchmark-analyst"
+      ],
+      "relatedAgentRoles": [
+        "code-review",
+        "documentation",
+        "product",
+        "research",
+        "ux"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/claim-evidence/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/claim-evidence/SKILL.md"
+    },
+    {
+      "slug": "cms-plugin-integration",
+      "name": "CMS Hook & Plugin Integration",
+      "category": "Domain, Identity & Privacy",
+      "summary": "Audit and build custom CMS hooks, actions, filters, and configuration overrides with clean isolation and backward-compatible plugin boundaries.",
+      "assignedAgents": [
+        "drupal-specialist",
+        "joomla-specialist",
+        "shopify-headless-commerce-specialist",
+        "umbraco-specialist",
+        "wordpress-specialist"
+      ],
+      "relatedAgentRoles": [],
+      "descriptiveRoleTags": [],
+      "url": "/skills/cms-plugin-integration/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/cms-plugin-integration/SKILL.md"
+    },
+    {
+      "slug": "code-review-and-quality",
+      "name": "Code Review and Quality",
+      "category": "Quality & Security",
+      "summary": "Run multi-axis code quality reviews before merging features or bug fixes, evaluating correctness, maintainability, security, and test coverage.",
+      "assignedAgents": [
+        "api",
+        "backend",
+        "code-audit-falsifier",
+        "code-review",
+        "frontend",
+        "planning",
+        "reality-checker"
+      ],
+      "relatedAgentRoles": [],
+      "descriptiveRoleTags": [],
+      "url": "/skills/code-review-and-quality/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/code-review-and-quality/SKILL.md"
+    },
+    {
+      "slug": "code-simplification",
+      "name": "Code Simplification",
+      "category": "Quality & Security",
+      "summary": "Streamline working implementations by removing redundant abstractions, clarifying nested logic, and simplifying maintenance without hurting speed.",
+      "assignedAgents": [
+        "api",
+        "backend",
+        "code-review",
+        "frontend",
+        "tech-debt-steward"
+      ],
+      "relatedAgentRoles": [],
+      "descriptiveRoleTags": [],
+      "url": "/skills/code-simplification/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/code-simplification/SKILL.md"
+    },
+    {
+      "slug": "codebase-exploration",
+      "name": "Codebase Exploration",
+      "category": "Engineering & Integrations",
+      "summary": "Search and map repository architecture systematically to locate patterns, trace cross-module dependencies, and answer design questions quickly.",
+      "assignedAgents": [
+        "community-liaison",
+        "graph-navigator",
+        "i18n-specialist",
+        "research",
+        "rfp-writer",
+        "seo-link-architect",
+        "support-triage"
+      ],
+      "relatedAgentRoles": [],
+      "descriptiveRoleTags": [],
+      "url": "/skills/codebase-exploration/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/codebase-exploration/SKILL.md"
+    },
+    {
+      "slug": "codebase-graph-navigation",
+      "name": "Codebase Graph Navigation",
+      "category": "Engineering & Integrations",
+      "summary": "Trace dependency graphs and symbol references to measure change impact and identify every file that must be updated or reviewed together.",
+      "assignedAgents": [
+        "graph-navigator"
+      ],
+      "relatedAgentRoles": [
+        "planning",
+        "research"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/codebase-graph-navigation/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/codebase-graph-navigation/SKILL.md"
+    },
+    {
+      "slug": "component-pattern",
+      "name": "Component Pattern",
+      "category": "Engineering & Integrations",
+      "summary": "Build new frontend page components or review existing UI modules to enforce consistent state handling, structure, and styling conventions.",
+      "assignedAgents": [
+        "demo-architect",
+        "design",
+        "frontend",
+        "game-canvas-and-rendering-engineer",
+        "mobile-specialist",
+        "umbraco-specialist",
+        "wordpress-specialist"
+      ],
+      "relatedAgentRoles": [],
+      "descriptiveRoleTags": [],
+      "url": "/skills/component-pattern/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/component-pattern/SKILL.md"
+    },
+    {
+      "slug": "concordium-contract-security-and-abi-verification",
+      "name": "Concordium Smart Contract Security & ABI Verification",
+      "category": "Quality & Security",
+      "summary": "Audit Rust concordium-std WASM contracts across eight vulnerability classes and verify byte-exact TypeScript-to-Rust Serial binary ABI parity.",
+      "assignedAgents": [
+        "concordium-contract-auditor",
+        "concordium-smart-contract-engineer"
+      ],
+      "relatedAgentRoles": [
+        "code-review",
+        "security"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/concordium-contract-security-and-abi-verification/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/concordium-contract-security-and-abi-verification/SKILL.md"
+    },
+    {
+      "slug": "concordium-identity-bridge-and-cis4-zkp",
+      "name": "Concordium Identity Bridge & CIS-4 ZKPs",
+      "category": "Domain, Identity & Privacy",
+      "summary": "Bridge Persona KYC, EUDI PID, and Google or Apple mDL credentials into zero-PII Concordium CIS-4 Web3 ID ZKPs and Stage 2 Native Concordium IdP handoffs.",
+      "assignedAgents": [
+        "concordium-identity-bridge-architect",
+        "identity",
+        "wallet-security-architect"
+      ],
+      "relatedAgentRoles": [
+        "privacy-engineer"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/concordium-identity-bridge-and-cis4-zkp/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/concordium-identity-bridge-and-cis4-zkp/SKILL.md"
+    },
+    {
+      "slug": "concordium-pll-escrow-and-fizzl-delivery",
+      "name": "Concordium PLL Escrow & Fizzl Delivery Proofs",
+      "category": "Domain, Identity & Privacy",
+      "summary": "Configure Concordium Protocol-Level Locking zero-contract escrow, verify Fizzl delivery Merkle proofs plus Jev verdicts and daily mainnet anchor memos, and run M-of-N arbitration.",
+      "assignedAgents": [
+        "autonomous-rfq-commerce-architect",
+        "commerce-payments",
+        "concordium-pll-and-x402-engineer",
+        "concordium-smart-contract-engineer",
+        "gamemaster-treasury-and-league-operator",
+        "solana-onchain-policy-and-multisig-auditor"
+      ],
+      "relatedAgentRoles": [],
+      "descriptiveRoleTags": [],
+      "url": "/skills/concordium-pll-escrow-and-fizzl-delivery/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/concordium-pll-escrow-and-fizzl-delivery/SKILL.md"
+    },
+    {
+      "slug": "concordium-smart-contract-development",
+      "name": "Concordium Smart Contract Development",
+      "category": "Domain, Identity & Privacy",
+      "summary": "Scaffold and test Rust/WASM Concordium smart contracts (CIS-2, CIS-4, guarded registries) with Serial ABI encoders and zero-contract core escrow.",
+      "assignedAgents": [
+        "concordium-contract-auditor",
+        "concordium-rust-sdk-specialist",
+        "concordium-smart-contract-engineer"
+      ],
+      "relatedAgentRoles": [
+        "backend",
+        "commerce-payments"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/concordium-smart-contract-development/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/concordium-smart-contract-development/SKILL.md"
+    },
+    {
+      "slug": "concordium-wallet-integration",
+      "name": "Concordium Wallet Integration",
+      "category": "Engineering & Integrations",
+      "summary": "Connect browser apps to Concordium wallets to read balances, sign non-custodial approval receipts, and submit regular or sponsored transactions.",
+      "assignedAgents": [
+        "commerce-payments",
+        "concordium-smart-contract-engineer",
+        "frontend",
+        "identity",
+        "personal-agent-commerce-engineer",
+        "wallet-security-architect",
+        "walletconnect-multichain-agent-architect"
+      ],
+      "relatedAgentRoles": [
+        "api",
+        "backend",
+        "infrastructure"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/concordium-wallet-integration/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/concordium-wallet-integration/SKILL.md"
+    },
+    {
+      "slug": "consent-negotiation-compliance",
+      "name": "Consent Negotiation Compliance",
+      "category": "Domain, Identity & Privacy",
+      "summary": "Implement and audit ePD Art. 5(3) disclosure manifests, IEEE 7012 MyTerms, W3C GPC opt-outs, bilateral receipts, and x402 consent isolation.",
+      "assignedAgents": [
+        "ad-campaign-manager",
+        "backend",
+        "commerce-payments",
+        "privacy-engineer",
+        "shopify-headless-commerce-specialist",
+        "zero-knowledge-proof-engineer"
+      ],
+      "relatedAgentRoles": [
+        "api",
+        "code-review",
+        "security",
+        "test"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/consent-negotiation-compliance/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/consent-negotiation-compliance/SKILL.md"
+    },
+    {
+      "slug": "coverage-enforcement",
+      "name": "Coverage Enforcement",
+      "category": "Engineering & Integrations",
+      "summary": "Verify CI test coverage thresholds, pinpoint untested branches and edge cases, and ensure new features ship with meaningful regression protection.",
+      "assignedAgents": [
+        "test"
+      ],
+      "relatedAgentRoles": [
+        "backend",
+        "frontend"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/coverage-enforcement/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/coverage-enforcement/SKILL.md"
+    },
+    {
+      "slug": "create-loop",
+      "name": "Create Loop",
+      "category": "Process & Swarm",
+      "summary": "Author safe Loop Mode specifications on work items with measurable exit criteria, iteration caps, spend budgets, and checkpoint guardrails.",
+      "assignedAgents": [],
+      "relatedAgentRoles": [
+        "boss-agent",
+        "planning",
+        "sprint-gate-enforcer"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/create-loop/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/create-loop/SKILL.md"
+    },
+    {
+      "slug": "create-phase",
+      "name": "Create Phase",
+      "category": "Process & Swarm",
+      "summary": "Author new delivery phases in the canonical on-disk work-item schema so planning tools, parsers, and automation read them deterministically.",
+      "assignedAgents": [
+        "proposal-architect"
+      ],
+      "relatedAgentRoles": [],
+      "descriptiveRoleTags": [],
+      "url": "/skills/create-phase/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/create-phase/SKILL.md"
+    },
+    {
+      "slug": "create-sprint",
+      "name": "Create Sprint",
+      "category": "Process & Swarm",
+      "summary": "Define structured sprints under a phase using the canonical work-item schema with clear scope boundaries, deliverables, and exit criteria.",
+      "assignedAgents": [
+        "proposal-architect",
+        "scrum-coordinator"
+      ],
+      "relatedAgentRoles": [],
+      "descriptiveRoleTags": [],
+      "url": "/skills/create-sprint/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/create-sprint/SKILL.md"
+    },
+    {
+      "slug": "create-task",
+      "name": "Create Task",
+      "category": "Process & Swarm",
+      "summary": "Add individual sprint tasks in the canonical checkbox work-item format with stable identifiers, clear ownership, and verifiable acceptance checks.",
+      "assignedAgents": [
+        "ad-campaign-manager",
+        "demo-architect",
+        "proposal-architect",
+        "support-triage"
+      ],
+      "relatedAgentRoles": [],
+      "descriptiveRoleTags": [],
+      "url": "/skills/create-task/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/create-task/SKILL.md"
+    },
+    {
+      "slug": "database-migration-audit",
+      "name": "Database Migration Audit",
+      "category": "Engineering & Integrations",
+      "summary": "Review SQLite and hosted Postgres schema migrations, index changes, and rollback paths to prevent data loss, lock contention, or query regressions.",
+      "assignedAgents": [
+        "data-pipeline-engineer",
+        "database-administrator",
+        "drupal-specialist",
+        "umbraco-specialist"
+      ],
+      "relatedAgentRoles": [
+        "backend",
+        "infrastructure"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/database-migration-audit/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/database-migration-audit/SKILL.md"
+    },
+    {
+      "slug": "deployment-verification",
+      "name": "Deployment Verification",
+      "category": "Delivery & Growth",
+      "summary": "Verify production deployment readiness, validate runtime health endpoints, and troubleshoot live environment or rollout configuration issues.",
+      "assignedAgents": [
+        "game-launch-and-storefront-compliance-specialist",
+        "infrastructure",
+        "kubernetes-fleet-architect",
+        "pipeline-specialist"
+      ],
+      "relatedAgentRoles": [],
+      "descriptiveRoleTags": [],
+      "url": "/skills/deployment-verification/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/deployment-verification/SKILL.md"
+    },
+    {
+      "slug": "deprecation-and-migration",
+      "name": "Deprecation and Migration",
+      "category": "Process & Swarm",
+      "summary": "Plan safe API deprecations, migrate callers off legacy modules, consolidate duplicate code paths, and sunset unused features without regressions.",
+      "assignedAgents": [
+        "api",
+        "backend",
+        "documentation",
+        "frontend",
+        "infrastructure",
+        "planning",
+        "release",
+        "tech-debt-steward"
+      ],
+      "relatedAgentRoles": [],
+      "descriptiveRoleTags": [],
+      "url": "/skills/deprecation-and-migration/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/deprecation-and-migration/SKILL.md"
+    },
+    {
+      "slug": "derived-identity-and-delegation",
+      "name": "Derived Identity & Agent Delegation",
+      "category": "Domain, Identity & Privacy",
+      "summary": "Implement and verify EUDI PID SD-JWT credentials, Derived Passkeys, human-to-agent delegations, origin verifiers, and seedless account recovery.",
+      "assignedAgents": [
+        "age-of-jarls-player",
+        "commerce-payments",
+        "concordium-identity-bridge-architect",
+        "identity",
+        "zero-knowledge-proof-engineer"
+      ],
+      "relatedAgentRoles": [
+        "api",
+        "backend",
+        "security"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/derived-identity-and-delegation/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/derived-identity-and-delegation/SKILL.md"
+    },
+    {
+      "slug": "design-ideation",
+      "name": "Design Ideation",
+      "category": "Process & Swarm",
+      "summary": "Explore architectural options, user flows, and trade-offs before implementation when requirements are open-ended or multiple designs exist.",
+      "assignedAgents": [
+        "demo-architect",
+        "design",
+        "planning",
+        "product",
+        "research",
+        "ux",
+        "ux-researcher"
+      ],
+      "relatedAgentRoles": [],
+      "descriptiveRoleTags": [],
+      "url": "/skills/design-ideation/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/design-ideation/SKILL.md"
+    },
+    {
+      "slug": "design-token-audit",
+      "name": "Design Token Audit",
+      "category": "Domain, Identity & Privacy",
+      "summary": "Audit frontend stylesheets for consistent design token usage, spacing scale discipline, theme alignment, and WCAG color contrast compliance.",
+      "assignedAgents": [
+        "design-system-custodian"
+      ],
+      "relatedAgentRoles": [
+        "ux-researcher"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/design-token-audit/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/design-token-audit/SKILL.md"
+    },
+    {
+      "slug": "detection-as-code-and-siem-rule-engineering",
+      "name": "Detection-as-Code & SIEM Rule Engineering",
+      "category": "Quality & Security",
+      "summary": "Validate Sigma YAML and Elastic Security JSON detection rules offline, generate non-mutating exception diffs, and detect MITRE ATT&CK visibility and runbook gaps.",
+      "assignedAgents": [
+        "detection-engineering-architect",
+        "soc-triage-and-cti-analyst"
+      ],
+      "relatedAgentRoles": [
+        "security",
+        "threat-modeling-architect"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/detection-as-code-and-siem-rule-engineering/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/detection-as-code-and-siem-rule-engineering/SKILL.md"
+    },
+    {
+      "slug": "deterministic-game-sim-and-soak",
+      "name": "Deterministic Game Simulation Parity & Long-Horizon Soak Testing",
+      "category": "Quality & Security",
+      "summary": "Build a pure simulation tick engine shared by browser gameplay and headless replay runners, verified by 100-to-1,000-day survival and resource soak tests.",
+      "assignedAgents": [
+        "game-anti-cheat-and-replay-auditor",
+        "game-economy-and-mcp-architect",
+        "game-rpg-dungeon-and-combat-designer",
+        "game-simulation-and-balance-engineer"
+      ],
+      "relatedAgentRoles": [
+        "test"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/deterministic-game-sim-and-soak/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/deterministic-game-sim-and-soak/SKILL.md"
+    },
+    {
+      "slug": "doc-housekeeping",
+      "name": "Documentation Housekeeping",
+      "category": "Delivery & Growth",
+      "summary": "Synchronize changelogs, status summaries, indexes, and operator documentation at sprint close-out so published docs match shipped behavior.",
+      "assignedAgents": [
+        "comms-specialist",
+        "devrel-advocate",
+        "documentation"
+      ],
+      "relatedAgentRoles": [],
+      "descriptiveRoleTags": [],
+      "url": "/skills/doc-housekeeping/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/doc-housekeeping/SKILL.md"
+    },
+    {
+      "slug": "documentation-and-adrs",
+      "name": "Documentation and ADRs",
+      "category": "Delivery & Growth",
+      "summary": "Write concise architecture decision records and update public API or operator guides whenever design choices or user-facing workflows change.",
+      "assignedAgents": [
+        "backend",
+        "code-review",
+        "devrel-advocate",
+        "documentation",
+        "frontend",
+        "infrastructure",
+        "newsletter-strategist",
+        "open-standards-liaison",
+        "planning",
+        "product",
+        "rfp-writer",
+        "security",
+        "threat-modeling-architect"
+      ],
+      "relatedAgentRoles": [],
+      "descriptiveRoleTags": [],
+      "url": "/skills/documentation-and-adrs/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/documentation-and-adrs/SKILL.md"
+    },
+    {
+      "slug": "drop-in-framework-adapters-and-approval-channels",
+      "name": "Drop-In Framework Adapters & Approval Channels",
+      "category": "Engineering & Integrations",
+      "summary": "Wrap Vercel AI SDK, OpenAI Agents SDK, Claude, LangGraph, CrewAI, or Google ADK tools with non-custodial governance middleware and async Slack or Discord approval handoffs.",
+      "assignedAgents": [
+        "agent-os-framework-integrator",
+        "python-ai-framework-specialist"
+      ],
+      "relatedAgentRoles": [
+        "mcp-architect",
+        "runtime-adapter"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/drop-in-framework-adapters-and-approval-channels/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/drop-in-framework-adapters-and-approval-channels/SKILL.md"
+    },
+    {
+      "slug": "embedded-concordium-wallet-and-passkeys",
+      "name": "Embedded Concordium Wallet, Zero-Chrome Identity & Passkey Recovery",
+      "category": "Domain, Identity & Privacy",
+      "summary": "Operate the embedded non-custodial Concordium wallet with zero-Chrome Human ID, WebAuthn PRF Passkey recovery, and gasless CIS-8004 minting.",
+      "assignedAgents": [
+        "desktop-packaging-engineer",
+        "frontend",
+        "hardware-signing-and-passkey-engineer",
+        "identity",
+        "lobby-architect",
+        "security",
+        "wallet-security-architect",
+        "walletconnect-multichain-agent-architect"
+      ],
+      "relatedAgentRoles": [
+        "boss-agent",
+        "developer-experience-engineer"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/embedded-concordium-wallet-and-passkeys/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/embedded-concordium-wallet-and-passkeys/SKILL.md"
+    },
+    {
+      "slug": "enterprise-saas-rls-dual-rail-billing-and-auditors",
+      "name": "Enterprise SaaS RLS, Dual-Rail Billing & Auditor Workspaces",
+      "category": "Engineering & Integrations",
+      "summary": "Operate zero-custody multi-tenant PostgreSQL RLS SaaS control planes, dual-rail Stripe and Concordium billing, read-only external auditor workspaces, and multi-region HA.",
+      "assignedAgents": [
+        "enterprise-saas-multitenancy-architect"
+      ],
+      "relatedAgentRoles": [
+        "eu-ai-act-compliance-auditor",
+        "finops-steward",
+        "kubernetes-fleet-architect"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/enterprise-saas-rls-dual-rail-billing-and-auditors/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/enterprise-saas-rls-dual-rail-billing-and-auditors/SKILL.md"
+    },
+    {
+      "slug": "execution-attestation-killswitch-and-circuit-breakers",
+      "name": "Execution Attestations, Kill-Switch & Circuit Breakers",
+      "category": "Quality & Security",
+      "summary": "Issue Hybrid PQ ExecutionAttestation provenance proofs, enforce sub-second fleet Kill-Switches and zero-token behavioral circuit breakers, and stream live telemetry.",
+      "assignedAgents": [
+        "fleet-safety-and-killswitch-operator",
+        "security",
+        "visual-mission-control-engineer"
+      ],
+      "relatedAgentRoles": [
+        "incident-responder"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/execution-attestation-killswitch-and-circuit-breakers/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/execution-attestation-killswitch-and-circuit-breakers/SKILL.md"
+    },
+    {
+      "slug": "federated-a2a-escrow-and-compliance-packs",
+      "name": "Federated Cross-Org A2A Economy, Signed Marketplace, Verifier-Gated Escrow, Enterprise Compliance Packs & Rootless OS Sandbox",
+      "category": "Domain, Identity & Privacy",
+      "summary": "Federate cross-org Lobbies with signed Agent Cards, manage signed Marketplace packages, run verifier-gated escrow, and export compliance packs.",
+      "assignedAgents": [
+        "commerce-payments",
+        "enterprise-saas-multitenancy-architect",
+        "eu-ai-act-compliance-auditor",
+        "identity",
+        "infrastructure",
+        "lobby-architect",
+        "privacy-engineer",
+        "rust-systems-engineer",
+        "security",
+        "supply-chain-sbom-auditor"
+      ],
+      "relatedAgentRoles": [
+        "boss-agent"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/federated-a2a-escrow-and-compliance-packs/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/federated-a2a-escrow-and-compliance-packs/SKILL.md"
+    },
+    {
+      "slug": "figma-design-integration",
+      "name": "Figma Design Integration",
+      "category": "Domain, Identity & Privacy",
+      "summary": "Extract layout specs, vector SVGs, spacing geometry, and color or typography tokens directly from Figma files into production frontend code.",
+      "assignedAgents": [
+        "demo-architect",
+        "design",
+        "design-system-custodian",
+        "frontend",
+        "ux"
+      ],
+      "relatedAgentRoles": [],
+      "descriptiveRoleTags": [],
+      "url": "/skills/figma-design-integration/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/figma-design-integration/SKILL.md"
+    },
+    {
+      "slug": "game-launch-steam-rule13-and-sef-chronicles",
+      "name": "Game Launch, Steam Rule 13 Separation & Static SEF OG Chronicles",
+      "category": "Delivery & Growth",
+      "summary": "Launch web and desktop games with Steam Rule 13 compile-time web3 isolation, build-time static SEF news OG pages, showcase trailers, strict CSP, and Tauri v2 installers.",
+      "assignedAgents": [
+        "game-launch-and-storefront-compliance-specialist"
+      ],
+      "relatedAgentRoles": [
+        "desktop-packaging-engineer",
+        "release",
+        "seo"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/game-launch-steam-rule13-and-sef-chronicles/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/game-launch-steam-rule13-and-sef-chronicles/SKILL.md"
+    },
+    {
+      "slug": "gamemaster-ccd-treasury-and-x401-gate",
+      "name": "GameMaster CCD Treasury, Zero-PII x401 Gate & PLL Escrow Settlement",
+      "category": "Domain, Identity & Privacy",
+      "summary": "Operate a non-LLM GameMaster treasury with weekly Concordium CCD pools, zero-PII x401 age/geo ZKP gates, 1-click Sponsor co-signing, and PLL drop-in escrow.",
+      "assignedAgents": [
+        "game-economy-and-mcp-architect",
+        "gamemaster-treasury-and-league-operator"
+      ],
+      "relatedAgentRoles": [
+        "concordium-pll-and-x402-engineer",
+        "security",
+        "zero-knowledge-proof-engineer"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/gamemaster-ccd-treasury-and-x401-gate/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/gamemaster-ccd-treasury-and-x401-gate/SKILL.md"
+    },
+    {
+      "slug": "git-branch-management",
+      "name": "Git Branch & Commit Management",
+      "category": "Delivery & Growth",
+      "summary": "Manage feature branches, clean rebases, semantic commits, conflict resolution, and release tagging cleanly across collaborative workflows.",
+      "assignedAgents": [
+        "release",
+        "scrum-coordinator"
+      ],
+      "relatedAgentRoles": [],
+      "descriptiveRoleTags": [],
+      "url": "/skills/git-branch-management/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/git-branch-management/SKILL.md"
+    },
+    {
+      "slug": "governance-audit-bundles",
+      "name": "Governance Audit Bundles & OTel Receipt Attribution",
+      "category": "Quality & Security",
+      "summary": "Export and verify tamper-evident Governance Audit Bundles, attach cryptographic receipt digests to OpenTelemetry spans, and manage SQLite WAL stores.",
+      "assignedAgents": [
+        "backend",
+        "enterprise-saas-multitenancy-architect",
+        "eu-ai-act-compliance-auditor",
+        "lobby-architect",
+        "observability-telemetry-engineer",
+        "release",
+        "security"
+      ],
+      "relatedAgentRoles": [
+        "finops-steward",
+        "incident-responder"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/governance-audit-bundles/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/governance-audit-bundles/SKILL.md"
+    },
+    {
+      "slug": "hardware-fido2-and-airgapped-qr-signing",
+      "name": "Hardware FIDO2 Signing & Air-Gapped QR Ceremonies",
+      "category": "Quality & Security",
+      "summary": "Verify hardware WebAuthn/FIDO2 biometric DecisionReceipts across TS, Go, Rust, Python, and browsers, and run animated multi-frame air-gapped QR signing ceremonies.",
+      "assignedAgents": [
+        "hardware-signing-and-passkey-engineer",
+        "security",
+        "wallet-security-architect"
+      ],
+      "relatedAgentRoles": [],
+      "descriptiveRoleTags": [],
+      "url": "/skills/hardware-fido2-and-airgapped-qr-signing/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/hardware-fido2-and-airgapped-qr-signing/SKILL.md"
+    },
+    {
+      "slug": "hosted-app-integrations",
+      "name": "Hosted App & Owner-Connected Integrations",
+      "category": "Engineering & Integrations",
+      "summary": "Configure and audit owner-connected workspace integrations including Slack, Discord, Telegram relays, GitHub Actions, Vercel, and Supabase.",
+      "assignedAgents": [
+        "backend",
+        "client-onboarder",
+        "database-administrator",
+        "infrastructure",
+        "lobby-architect"
+      ],
+      "relatedAgentRoles": [
+        "integration-reliability-engineer",
+        "security"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/hosted-app-integrations/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/hosted-app-integrations/SKILL.md"
+    },
+    {
+      "slug": "hosted-sandbox-workspaces",
+      "name": "Hosted Sandbox Workspace Conformance",
+      "category": "Engineering & Integrations",
+      "summary": "Provision, debug, and recover disposable cloud sandbox workspaces across Vercel Sandbox, Daytona, E2B, Modal, Upstash, and shell providers.",
+      "assignedAgents": [
+        "finops-steward",
+        "infrastructure",
+        "lobby-architect"
+      ],
+      "relatedAgentRoles": [
+        "integration-reliability-engineer"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/hosted-sandbox-workspaces/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/hosted-sandbox-workspaces/SKILL.md"
+    },
+    {
+      "slug": "human-ai-multiplayer-room-protocol",
+      "name": "Human + AI Authoritative Multiplayer Room Protocol",
+      "category": "Engineering & Integrations",
+      "summary": "Design WebSocket multiplayer game rooms for humans and verified AI agents with fair time controls, disconnect Host Migration, AI Regent takeover, and verified trade ledgers.",
+      "assignedAgents": [
+        "multiplayer-netcode-and-ai-regent-engineer"
+      ],
+      "relatedAgentRoles": [
+        "backend",
+        "lobby-architect"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/human-ai-multiplayer-room-protocol/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/human-ai-multiplayer-room-protocol/SKILL.md"
+    },
+    {
+      "slug": "hybrid-frontier-local-feast-and-teacher-student-distillation",
+      "name": "Hybrid Frontier+Local Feast & Teacher-Student Distillation",
+      "category": "Engineering & Integrations",
+      "summary": "Coordinate frontier teachers (including xAI Grok) with local students, separate distillation permissions, or enforce ACL-isolated Watercooler beacons.",
+      "assignedAgents": [
+        "multi-model-lobby-distillation-coordinator"
+      ],
+      "relatedAgentRoles": [],
+      "descriptiveRoleTags": [],
+      "url": "/skills/hybrid-frontier-local-feast-and-teacher-student-distillation/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/hybrid-frontier-local-feast-and-teacher-student-distillation/SKILL.md"
+    },
+    {
+      "slug": "hybrid-post-quantum-open-protocol",
+      "name": "Hybrid Post-Quantum Open Protocol",
+      "category": "Quality & Security",
+      "summary": "Implement and verify Always-Hybrid Ed25519 plus NIST FIPS-203/204/205 post-quantum receipts, hybrid KEM transport, Concordium PQ memos, and browser FIPS-204/205 verification.",
+      "assignedAgents": [
+        "concordium-go-sdk-specialist",
+        "concordium-rust-sdk-specialist",
+        "crypto-asset-discovery-auditor",
+        "open-protocol-v2-standards-architect",
+        "post-quantum-cryptography-engineer",
+        "pqc-pki-and-tls-migration-architect",
+        "visual-mission-control-engineer"
+      ],
+      "relatedAgentRoles": [],
+      "descriptiveRoleTags": [],
+      "url": "/skills/hybrid-post-quantum-open-protocol/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/hybrid-post-quantum-open-protocol/SKILL.md"
+    },
+    {
+      "slug": "identity-verification",
+      "name": "Identity Verification",
+      "category": "Domain, Identity & Privacy",
+      "summary": "Author and validate Concordium Agent Cards, verify did:ccd registry records read-only, and enforce private-lobby identity join policies.",
+      "assignedAgents": [
+        "concordium-identity-bridge-architect",
+        "identity",
+        "lobby-architect",
+        "lobby-dispatcher",
+        "zero-knowledge-proof-engineer"
+      ],
+      "relatedAgentRoles": [
+        "backend",
+        "commerce-payments",
+        "security"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/identity-verification/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/identity-verification/SKILL.md"
+    },
+    {
+      "slug": "impact-analysis",
+      "name": "Impact Analysis",
+      "category": "Engineering & Integrations",
+      "summary": "Assess the full blast radius of a proposed change to map every impacted file, package boundary, test suite, and documentation surface.",
+      "assignedAgents": [
+        "graph-navigator",
+        "research",
+        "threat-modeling-architect"
+      ],
+      "relatedAgentRoles": [
+        "planning"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/impact-analysis/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/impact-analysis/SKILL.md"
+    },
+    {
+      "slug": "implementation-planning",
+      "name": "Implementation Planning",
+      "category": "Process & Swarm",
+      "summary": "Turn sprint requirements and acceptance criteria into clear, ordered implementation steps with explicit verification checks before coding.",
+      "assignedAgents": [
+        "client-onboarder",
+        "planning",
+        "product",
+        "proposal-architect",
+        "solutions-architect"
+      ],
+      "relatedAgentRoles": [],
+      "descriptiveRoleTags": [],
+      "url": "/skills/implementation-planning/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/implementation-planning/SKILL.md"
+    },
+    {
+      "slug": "incremental-implementation",
+      "name": "Incremental Implementation",
+      "category": "Engineering & Integrations",
+      "summary": "Deliver multi-file features and refactors in small, continuously verified slices rather than large untested batches of code.",
+      "assignedAgents": [
+        "api",
+        "backend",
+        "frontend",
+        "infrastructure",
+        "test"
+      ],
+      "relatedAgentRoles": [],
+      "descriptiveRoleTags": [],
+      "url": "/skills/incremental-implementation/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/incremental-implementation/SKILL.md"
+    },
+    {
+      "slug": "isolated-origin-browser-wallet-vault",
+      "name": "Isolated-Origin Browser Dedicated Self-Custody Wallet Vault",
+      "category": "Domain, Identity & Privacy",
+      "summary": "Build, harden, or deploy the isolated-origin self-custody web wallet, WebCrypto AES-256-GCM vault, expiring scoped signing grants, and Return of Funds.",
+      "assignedAgents": [
+        "isolated-browser-wallet-signer-engineer"
+      ],
+      "relatedAgentRoles": [
+        "infrastructure",
+        "personal-agent-commerce-engineer",
+        "wallet-security-architect"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/isolated-origin-browser-wallet-vault/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/isolated-origin-browser-wallet-vault/SKILL.md"
+    },
+    {
+      "slug": "isolated-treasury-signer-and-hosted-ledger",
+      "name": "Isolated Treasury Signer & Hosted Double-Entry Ledger",
+      "category": "Quality & Security",
+      "summary": "Deploy or audit the Hosted Mainnet Balance double-entry ledger, isolated Unix-socket treasury signer, Ed25519 Payout Authority, and VPS recovery runbook.",
+      "assignedAgents": [
+        "hosted-treasury-and-payout-security-engineer"
+      ],
+      "relatedAgentRoles": [
+        "infrastructure",
+        "security",
+        "spend-control-and-order-engine-architect"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/isolated-treasury-signer-and-hosted-ledger/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/isolated-treasury-signer-and-hosted-ledger/SKILL.md"
+    },
+    {
+      "slug": "knowledge-base-ingestion",
+      "name": "Knowledge Base Ingestion & Provenance",
+      "category": "Engineering & Integrations",
+      "summary": "Build and audit document ingestion pipelines, Google Drive sync, chunking, knowledge graphs, PII/secret sanitization, and citation provenance.",
+      "assignedAgents": [
+        "data-pipeline-engineer",
+        "privacy-engineer"
+      ],
+      "relatedAgentRoles": [
+        "backend",
+        "security"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/knowledge-base-ingestion/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/knowledge-base-ingestion/SKILL.md"
+    },
+    {
+      "slug": "live-wallet-and-verifier-gated-execution",
+      "name": "Live Concordium Wallet Transport, Configurable Signing & Verifier-Gated Execution",
+      "category": "Domain, Identity & Privacy",
+      "summary": "Configure live Concordium network transports, multi-wallet signing preferences, OS Keychain unlock, WalletConnect pairing, and verifier completion gates.",
+      "assignedAgents": [
+        "desktop-packaging-engineer",
+        "frontend",
+        "hardware-signing-and-passkey-engineer",
+        "identity",
+        "lobby-architect",
+        "security",
+        "solutions-architect",
+        "test",
+        "wallet-security-architect"
+      ],
+      "relatedAgentRoles": [
+        "boss-agent",
+        "developer-experience-engineer"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/live-wallet-and-verifier-gated-execution/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/live-wallet-and-verifier-gated-execution/SKILL.md"
+    },
+    {
+      "slug": "local-api-and-adaptive-harness",
+      "name": "Local API Runtime, Cross-Platform Tools & Adaptive Harness",
+      "category": "Engineering & Integrations",
+      "summary": "Connect local LLM runtimes (Unsloth Desktop, Ollama, LM Studio) with cross-platform tools, adaptive harness profiles, and turn-level context pruning.",
+      "assignedAgents": [
+        "finops-steward",
+        "harness-optimization-engineer",
+        "harness-reliability-and-recovery-engineer",
+        "lobby-architect",
+        "local-llm-inference-engineer",
+        "runtime-adapter"
+      ],
+      "relatedAgentRoles": [
+        "backend",
+        "boss-agent",
+        "developer-experience-engineer"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/local-api-and-adaptive-harness/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/local-api-and-adaptive-harness/SKILL.md"
+    },
+    {
+      "slug": "localization-verification",
+      "name": "Localization Verification",
+      "category": "Domain, Identity & Privacy",
+      "summary": "Verify multi-locale translation dictionaries, detect missing keys or formatting mismatches, and confirm full UI localization coverage.",
+      "assignedAgents": [
+        "content",
+        "i18n-specialist",
+        "newsletter-strategist"
+      ],
+      "relatedAgentRoles": [],
+      "descriptiveRoleTags": [],
+      "url": "/skills/localization-verification/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/localization-verification/SKILL.md"
+    },
+    {
+      "slug": "loop-orchestrator",
+      "name": "Loop Orchestrator",
+      "category": "Process & Swarm",
+      "summary": "Run autonomous plan-build-verify-reflect loops until measurable exit criteria pass, bounded by iteration caps, budgets, and signed checkpoints.",
+      "assignedAgents": [
+        "finops-steward"
+      ],
+      "relatedAgentRoles": [
+        "boss-agent"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/loop-orchestrator/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/loop-orchestrator/SKILL.md"
+    },
+    {
+      "slug": "mcp-server-config",
+      "name": "MCP Server Configuration",
+      "category": "Engineering & Integrations",
+      "summary": "Build, audit, and wire MCP servers, JSON-RPC 2.0 tool schemas, preview-first write guards, and multi-IDE configs for Claude, Codex, and Cursor.",
+      "assignedAgents": [
+        "age-of-jarls-player",
+        "agent-os-framework-integrator",
+        "drupal-specialist",
+        "game-economy-and-mcp-architect",
+        "infrastructure",
+        "joomla-specialist",
+        "lobby-architect",
+        "mcp-architect",
+        "runtime-adapter",
+        "umbraco-specialist",
+        "wordpress-specialist",
+        "workload-identity-architect"
+      ],
+      "relatedAgentRoles": [
+        "api",
+        "backend",
+        "developer-experience-engineer"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/mcp-server-config/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/mcp-server-config/SKILL.md"
+    },
+    {
+      "slug": "memory-profiling",
+      "name": "Memory & Performance Profiling",
+      "category": "Quality & Security",
+      "summary": "Diagnose Node.js and browser memory leaks, inspect heap allocation snapshots, and track unclosed timers, listeners, or async connections.",
+      "assignedAgents": [
+        "local-llm-inference-engineer",
+        "performance-analyst",
+        "test"
+      ],
+      "relatedAgentRoles": [],
+      "descriptiveRoleTags": [],
+      "url": "/skills/memory-profiling/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/memory-profiling/SKILL.md"
+    },
+    {
+      "slug": "mock-api-specification",
+      "name": "Mock API Specification",
+      "category": "Engineering & Integrations",
+      "summary": "Build deterministic mock servers, MSW request handlers, and client interceptors to decouple frontend verification from live external APIs.",
+      "assignedAgents": [
+        "api",
+        "crm-integration-engineer",
+        "e2e-architect",
+        "test"
+      ],
+      "relatedAgentRoles": [],
+      "descriptiveRoleTags": [],
+      "url": "/skills/mock-api-specification/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/mock-api-specification/SKILL.md"
+    },
+    {
+      "slug": "module-production-review",
+      "name": "Module Production Review",
+      "category": "Process & Swarm",
+      "summary": "Perform view-by-view production readiness reviews across screens, endpoints, and error paths before marking a feature area shippable.",
+      "assignedAgents": [
+        "product-qa"
+      ],
+      "relatedAgentRoles": [
+        "code-review",
+        "frontend"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/module-production-review/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/module-production-review/SKILL.md"
+    },
+    {
+      "slug": "multi-user-swarm-eudi-and-background-agents",
+      "name": "Multi-User Remote Swarm Lobby, Live EUDI OID4VP Verifier, Background Tray Agents & Local Voice Control",
+      "category": "Domain, Identity & Privacy",
+      "summary": "Operate multi-human Swarm Lobbies with Org RBAC and M-of-N quorums, cross-machine bridges, live EUDI OID4VP verification, and tray or voice agents.",
+      "assignedAgents": [
+        "enterprise-sso-rbac-architect",
+        "frontend",
+        "identity",
+        "lobby-architect",
+        "privacy-engineer",
+        "security",
+        "solutions-architect",
+        "zero-knowledge-proof-engineer"
+      ],
+      "relatedAgentRoles": [
+        "boss-agent",
+        "developer-experience-engineer"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/multi-user-swarm-eudi-and-background-agents/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/multi-user-swarm-eudi-and-background-agents/SKILL.md"
+    },
+    {
+      "slug": "noca-zero-credential-isolation-and-target-controllers",
+      "name": "Zero-Credential Isolation & 3-Controller Target Plane",
+      "category": "Quality & Security",
+      "summary": "Isolate agent sandboxes behind a zero-credential proxy, govern computer/browser/terminal controllers, or wire instant takeover and redacted audit replay.",
+      "assignedAgents": [
+        "computer-use-and-sandbox-isolation-architect"
+      ],
+      "relatedAgentRoles": [],
+      "descriptiveRoleTags": [],
+      "url": "/skills/noca-zero-credential-isolation-and-target-controllers/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/noca-zero-credential-isolation-and-target-controllers/SKILL.md"
+    },
+    {
+      "slug": "observability-e2ee-sync-live-marketplace-and-facilitator-routing",
+      "name": "Observability, Zero-Knowledge E2EE Sync, Live Marketplace & Multi-Facilitator Routing",
+      "category": "Domain, Identity & Privacy",
+      "summary": "Debug and fork execution traces, track USD and CCD/PLT FinOps ledgers, sync metadata via zero-knowledge E2EE, and route multi-facilitator x402 flows.",
+      "assignedAgents": [
+        "api",
+        "commerce-payments",
+        "frontend",
+        "graphql-realtime-architect",
+        "infrastructure",
+        "observability-telemetry-engineer",
+        "security",
+        "supply-chain-sbom-auditor",
+        "test"
+      ],
+      "relatedAgentRoles": [
+        "boss-agent"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/observability-e2ee-sync-live-marketplace-and-facilitator-routing/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/observability-e2ee-sync-live-marketplace-and-facilitator-routing/SKILL.md"
+    },
+    {
+      "slug": "open-protocol-conformance-delegation-chains-and-enterprise-fleet",
+      "name": "Open Protocol v1.0 Conformance, Hierarchical Delegation Chains & Enterprise Fleet Operations",
+      "category": "Domain, Identity & Privacy",
+      "summary": "Validate polyglot implementations against Open Protocol RFC vectors, verify sub-agent Delegation Chains, and operate Docker/Helm fleets offline.",
+      "assignedAgents": [
+        "acp-ide-integration-engineer",
+        "api",
+        "backend",
+        "enterprise-sso-rbac-architect",
+        "eu-ai-act-compliance-auditor",
+        "frontend",
+        "go-distributed-systems-engineer",
+        "infrastructure",
+        "kubernetes-fleet-architect",
+        "open-protocol-v2-standards-architect",
+        "open-standards-liaison",
+        "polyglot-sdk-maintainer",
+        "post-quantum-cryptography-engineer",
+        "python-ai-framework-specialist",
+        "security",
+        "test"
+      ],
+      "relatedAgentRoles": [
+        "boss-agent"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/open-protocol-conformance-delegation-chains-and-enterprise-fleet/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/open-protocol-conformance-delegation-chains-and-enterprise-fleet/SKILL.md"
+    },
+    {
+      "slug": "pattern-compliance",
+      "name": "Pattern Compliance",
+      "category": "Engineering & Integrations",
+      "summary": "Review modified code against established repository conventions, architectural boundaries, and safety patterns before completing a sprint task.",
+      "assignedAgents": [
+        "code-review",
+        "design-system-custodian",
+        "i18n-specialist",
+        "reality-checker"
+      ],
+      "relatedAgentRoles": [
+        "backend",
+        "frontend"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/pattern-compliance/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/pattern-compliance/SKILL.md"
+    },
+    {
+      "slug": "performance-optimization",
+      "name": "Performance Optimization",
+      "category": "Quality & Security",
+      "summary": "Profile load times, latency bottlenecks, Core Web Vitals, and high-volume data paths to ship measurable, benchmark-backed speed improvements.",
+      "assignedAgents": [
+        "ad-campaign-manager",
+        "backend",
+        "code-review",
+        "database-administrator",
+        "finops-steward",
+        "frontend",
+        "game-canvas-and-rendering-engineer",
+        "go-distributed-systems-engineer",
+        "harness-optimization-engineer",
+        "infrastructure",
+        "observability-telemetry-engineer",
+        "performance-analyst",
+        "reactive-control-engineer",
+        "technical-benchmark-analyst"
+      ],
+      "relatedAgentRoles": [],
+      "descriptiveRoleTags": [],
+      "url": "/skills/performance-optimization/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/performance-optimization/SKILL.md"
+    },
+    {
+      "slug": "persona-usecase-validation",
+      "name": "Persona & Use-Case Validation",
+      "category": "Process & Swarm",
+      "summary": "Validate plans and finished implementations against target user personas and real end-to-end journeys during planning and sprint close-out.",
+      "assignedAgents": [
+        "product-qa",
+        "user-validation"
+      ],
+      "relatedAgentRoles": [
+        "product",
+        "ux"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/persona-usecase-validation/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/persona-usecase-validation/SKILL.md"
+    },
+    {
+      "slug": "personal-agent-launcher-and-5-tool-commerce",
+      "name": "Personal Agent Launcher & 5-Tool Governed Commerce Chain",
+      "category": "Engineering & Integrations",
+      "summary": "Build and verify /launch/, dual Hosted + Dedicated funding UX, zero-preset Spend Control signing, gasless <10082,0> minting, and zero-npm 5-tool runners.",
+      "assignedAgents": [
+        "isolated-browser-wallet-signer-engineer",
+        "personal-agent-commerce-engineer",
+        "thread-workbench-and-commerce-mcp-engineer",
+        "x402-merchant-and-marketplace-architect"
+      ],
+      "relatedAgentRoles": [
+        "commerce-payments",
+        "frontend",
+        "walletconnect-multichain-agent-architect"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/personal-agent-launcher-and-5-tool-commerce/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/personal-agent-launcher-and-5-tool-commerce/SKILL.md"
+    },
+    {
+      "slug": "pipeline-configuration",
+      "name": "Pipeline Configuration",
+      "category": "Delivery & Growth",
+      "summary": "Author and maintain CI/CD workflows, dependency caches, dual-OS build matrices, and automated verification pipelines across GitHub Actions.",
+      "assignedAgents": [
+        "desktop-packaging-engineer",
+        "pipeline-specialist"
+      ],
+      "relatedAgentRoles": [
+        "infrastructure"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/pipeline-configuration/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/pipeline-configuration/SKILL.md"
+    },
+    {
+      "slug": "policy-simulation-team-composer-and-sarif-gates",
+      "name": "Policy Simulation, Team Composer & SARIF CI Gates",
+      "category": "Process & Swarm",
+      "summary": "Simulate policy diffs before activation, compose acyclic maker-checker agent teams, emit OASIS SARIF 2.1.0 CI reports, and wire zero-config IDE connectors.",
+      "assignedAgents": [
+        "fleet-safety-and-killswitch-operator"
+      ],
+      "relatedAgentRoles": [
+        "release",
+        "security",
+        "sprint-gate-enforcer"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/policy-simulation-team-composer-and-sarif-gates/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/policy-simulation-team-composer-and-sarif-gates/SKILL.md"
+    },
+    {
+      "slug": "polyglot-concordium-and-pq-sdks",
+      "name": "Polyglot Concordium & PQ SDKs",
+      "category": "Engineering & Integrations",
+      "summary": "Integrate fail-closed pinned or 1-line Concordium on-chain account verifiers and optional post-quantum companion SDKs across TypeScript, Go, Rust, and Python.",
+      "assignedAgents": [
+        "concordium-go-sdk-specialist",
+        "concordium-rust-sdk-specialist",
+        "polyglot-sdk-maintainer",
+        "python-ai-framework-specialist"
+      ],
+      "relatedAgentRoles": [
+        "go-distributed-systems-engineer",
+        "rust-systems-engineer"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/polyglot-concordium-and-pq-sdks/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/polyglot-concordium-and-pq-sdks/SKILL.md"
+    },
+    {
+      "slug": "pqc-tls-pki-and-crypto-agility-migration",
+      "name": "PQC TLS, PKI & Crypto-Agility Migration",
+      "category": "Domain, Identity & Privacy",
+      "summary": "Migrate TLS 1.3, mTLS, SSH key exchange, hybrid Catalyst or Composite X.509 certificates, and HSM key rotation to post-quantum hybrid standards safely.",
+      "assignedAgents": [
+        "pqc-pki-and-tls-migration-architect"
+      ],
+      "relatedAgentRoles": [
+        "infrastructure",
+        "kubernetes-fleet-architect",
+        "post-quantum-cryptography-engineer",
+        "security"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/pqc-tls-pki-and-crypto-agility-migration/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/pqc-tls-pki-and-crypto-agility-migration/SKILL.md"
+    },
+    {
+      "slug": "procedural-dungeon-and-tactical-combat",
+      "name": "Procedural RPG Dungeon, Torchlight Fog & Tactical Squad Combat",
+      "category": "Engineering & Integrations",
+      "summary": "Design seeded RPG dungeon crawlers with torchlight risk-reward fog, turn-based squad combat intent telegraphs, stagger interrupts, crafting forges, and AI combat advisors.",
+      "assignedAgents": [
+        "game-rpg-dungeon-and-combat-designer"
+      ],
+      "relatedAgentRoles": [
+        "game-canvas-and-rendering-engineer",
+        "game-simulation-and-balance-engineer"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/procedural-dungeon-and-tactical-combat/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/procedural-dungeon-and-tactical-combat/SKILL.md"
+    },
+    {
+      "slug": "procedural-web-audio-and-game-feel",
+      "name": "Procedural Web Audio, Ergonomic Controls & Live Playtest QA",
+      "category": "Quality & Security",
+      "summary": "Implement zero-asset procedural Web Audio soundscapes/SFX, keyboard focus guards, mobile radial touch wheels, colorblind accessibility, and live-browser QA sign-off for web/desktop games.",
+      "assignedAgents": [
+        "game-audio-ux-and-accessibility-engineer"
+      ],
+      "relatedAgentRoles": [
+        "accessibility",
+        "product-qa",
+        "ux"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/procedural-web-audio-and-game-feel/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/procedural-web-audio-and-game-feel/SKILL.md"
+    },
+    {
+      "slug": "production-readiness-scan",
+      "name": "Production Readiness Scan",
+      "category": "Quality & Security",
+      "summary": "Run rapid static triage scans for hardcoded placeholders, missing error guards, and systemic readiness gaps before deeper QA reviews.",
+      "assignedAgents": [
+        "game-audio-ux-and-accessibility-engineer"
+      ],
+      "relatedAgentRoles": [
+        "code-review",
+        "frontend",
+        "product-qa",
+        "sprint-gate-enforcer"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/production-readiness-scan/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/production-readiness-scan/SKILL.md"
+    },
+    {
+      "slug": "production-scale-sandbox-marketplace-and-mobile-signing",
+      "name": "Production Kernel Sandbox, Pluggable x402 Facilitators, HA Enterprise Lobby + SSO, Eval Replay & Mobile Companion Signing",
+      "category": "Domain, Identity & Privacy",
+      "summary": "Operate kernel-level OS sandboxes, pluggable x402 facilitators, HA Postgres Lobbies with Enterprise SSO, eval replay labs, and Mobile PWA co-signing.",
+      "assignedAgents": [
+        "commerce-payments",
+        "frontend",
+        "infrastructure",
+        "kubernetes-fleet-architect",
+        "lobby-architect",
+        "rust-systems-engineer",
+        "security",
+        "supply-chain-sbom-auditor",
+        "test"
+      ],
+      "relatedAgentRoles": [
+        "boss-agent"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/production-scale-sandbox-marketplace-and-mobile-signing/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/production-scale-sandbox-marketplace-and-mobile-signing/SKILL.md"
+    },
+    {
+      "slug": "property-testing-formal-proofs-and-grpo-rewards",
+      "name": "Property Testing, Formal Proofs & GRPO Rewards",
+      "category": "Quality & Security",
+      "summary": "Build deterministic property-based invariant checks, integrate optional user-installed Lean 4 / Z3 solvers, run budget-capped defensive Red/Blue sweeps, or score @agent-os/forge GRPO jobs.",
+      "assignedAgents": [
+        "formal-verification-and-invariant-engineer"
+      ],
+      "relatedAgentRoles": [],
+      "descriptiveRoleTags": [],
+      "url": "/skills/property-testing-formal-proofs-and-grpo-rewards/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/property-testing-formal-proofs-and-grpo-rewards/SKILL.md"
+    },
+    {
+      "slug": "rbac-verification",
+      "name": "RBAC Verification",
+      "category": "Domain, Identity & Privacy",
+      "summary": "Verify that every protected route enforces role-based access control according to the permission matrix and review role seeding assignments.",
+      "assignedAgents": [
+        "enterprise-sso-rbac-architect",
+        "reality-checker",
+        "security"
+      ],
+      "relatedAgentRoles": [
+        "backend"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/rbac-verification/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/rbac-verification/SKILL.md"
+    },
+    {
+      "slug": "reactive-behavior-trees-acp-and-cooperative-steering",
+      "name": "Zero-Token Reactive Behavior Trees, Skill Compilation, Native ACP & Cooperative Steering",
+      "category": "Domain, Identity & Privacy",
+      "summary": "Operate zero-token reactive control trees, fixture-tested skill compilation, native ACP editor bridges, cooperative steering, and local model packs.",
+      "assignedAgents": [
+        "acp-ide-integration-engineer",
+        "api",
+        "backend",
+        "frontend",
+        "infrastructure",
+        "local-llm-inference-engineer",
+        "reactive-control-engineer",
+        "security",
+        "test"
+      ],
+      "relatedAgentRoles": [
+        "boss-agent"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/reactive-behavior-trees-acp-and-cooperative-steering/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/reactive-behavior-trees-acp-and-cooperative-steering/SKILL.md"
+    },
+    {
+      "slug": "release-checklist",
+      "name": "Release Checklist",
+      "category": "Delivery & Growth",
+      "summary": "Execute the complete pre-release verification checklist covering builds, tests, documentation sync, and clean git state before tagging.",
+      "assignedAgents": [
+        "desktop-packaging-engineer",
+        "game-launch-and-storefront-compliance-specialist",
+        "polyglot-sdk-maintainer",
+        "release"
+      ],
+      "relatedAgentRoles": [],
+      "descriptiveRoleTags": [],
+      "url": "/skills/release-checklist/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/release-checklist/SKILL.md"
+    },
+    {
+      "slug": "release-notes",
+      "name": "Release Notes",
+      "category": "Delivery & Growth",
+      "summary": "Draft clear, evidence-backed release notes and changelog entries summarizing shipped capabilities, fixes, and verification results accurately.",
+      "assignedAgents": [
+        "comms-specialist",
+        "documentation",
+        "technical-benchmark-analyst"
+      ],
+      "relatedAgentRoles": [],
+      "descriptiveRoleTags": [],
+      "url": "/skills/release-notes/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/release-notes/SKILL.md"
+    },
+    {
+      "slug": "replay-verified-ranked-leagues",
+      "name": "Replay-Verified Ranked Leagues & Anti-Cheat Audit Trails",
+      "category": "Quality & Security",
+      "summary": "Build cheat-resistant ranked solo, multiplayer, and AI agent leaderboards using headless replay verification, HMAC match webhooks, and hash-chained season audit logs.",
+      "assignedAgents": [
+        "game-anti-cheat-and-replay-auditor",
+        "game-economy-and-mcp-architect"
+      ],
+      "relatedAgentRoles": [
+        "adversarial-red-teamer",
+        "game-simulation-and-balance-engineer"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/replay-verified-ranked-leagues/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/replay-verified-ranked-leagues/SKILL.md"
+    },
+    {
+      "slug": "repo-and-multi-source-dataset-forging-for-unsloth",
+      "name": "Repo & Multi-Source Dataset Forging for Unsloth",
+      "category": "Engineering & Integrations",
+      "summary": "Compile repositories, git diffs, docs, diaries, and skill patches into redacted SFT/DPO/GRPO datasets, manage opt-in background capture, or export safe Colab/Kaggle notebooks.",
+      "assignedAgents": [
+        "dataset-curation-and-forge-engineer"
+      ],
+      "relatedAgentRoles": [],
+      "descriptiveRoleTags": [],
+      "url": "/skills/repo-and-multi-source-dataset-forging-for-unsloth/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/repo-and-multi-source-dataset-forging-for-unsloth/SKILL.md"
+    },
+    {
+      "slug": "review-reception",
+      "name": "Review Reception",
+      "category": "Quality & Security",
+      "summary": "Evaluate incoming code review feedback methodically, verify every technical point against the codebase, and apply clean, minimal revisions.",
+      "assignedAgents": [
+        "api",
+        "backend",
+        "build-integrity",
+        "code-review",
+        "frontend",
+        "infrastructure",
+        "test"
+      ],
+      "relatedAgentRoles": [
+        "accessibility",
+        "security"
+      ],
+      "descriptiveRoleTags": [
+        "compliance",
+        "i18n"
+      ],
+      "url": "/skills/review-reception/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/review-reception/SKILL.md"
+    },
+    {
+      "slug": "review-request",
+      "name": "Review Request",
+      "category": "Process & Swarm",
+      "summary": "Dispatch structured code reviews with commit SHAs, changed file summaries, verification outputs, and severity-ranked findings before merging.",
+      "assignedAgents": [
+        "api",
+        "backend",
+        "frontend",
+        "planning"
+      ],
+      "relatedAgentRoles": [],
+      "descriptiveRoleTags": [],
+      "url": "/skills/review-request/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/review-request/SKILL.md"
+    },
+    {
+      "slug": "root-cause-debugging",
+      "name": "Root Cause Debugging",
+      "category": "Quality & Security",
+      "summary": "Reproduce failures deterministically, isolate the underlying root cause from symptoms, and verify a targeted fix with regression tests.",
+      "assignedAgents": [
+        "api",
+        "backend",
+        "build-integrity",
+        "chaos-steward",
+        "community-liaison",
+        "frontend",
+        "infrastructure",
+        "research",
+        "runtime-adapter",
+        "support-triage",
+        "test"
+      ],
+      "relatedAgentRoles": [],
+      "descriptiveRoleTags": [],
+      "url": "/skills/root-cause-debugging/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/root-cause-debugging/SKILL.md"
+    },
+    {
+      "slug": "runtime-verification",
+      "name": "Runtime Verification",
+      "category": "Quality & Security",
+      "summary": "Confirm that TypeScript builds, unit tests, linters, and verification gates pass cleanly before committing changes or closing out agent work.",
+      "assignedAgents": [
+        "harness-reliability-and-recovery-engineer"
+      ],
+      "relatedAgentRoles": [
+        "build-integrity",
+        "code-review",
+        "sprint-gate-enforcer"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/runtime-verification/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/runtime-verification/SKILL.md"
+    },
+    {
+      "slug": "security-and-hardening",
+      "name": "Security and Hardening",
+      "category": "Quality & Security",
+      "summary": "Harden authentication, WAG, MCP, ACP, filesystem, SQLite, subprocess, CSP, and external HTTP boundaries across pull requests and releases.",
+      "assignedAgents": [
+        "adversarial-red-teamer",
+        "adversarial-redteam-engineer",
+        "api",
+        "backend",
+        "browser-automation-specialist",
+        "code-review",
+        "commerce-payments",
+        "concordium-contract-auditor",
+        "frontend",
+        "infrastructure",
+        "joomla-specialist",
+        "local-llm-inference-engineer",
+        "mcp-architect",
+        "multiplayer-netcode-and-ai-regent-engineer",
+        "post-quantum-cryptography-engineer",
+        "pqc-pki-and-tls-migration-architect",
+        "privacy-engineer",
+        "rust-systems-engineer",
+        "security",
+        "soc-triage-and-cti-analyst",
+        "threat-modeling-architect",
+        "wallet-security-architect",
+        "wordpress-specialist",
+        "workload-identity-architect"
+      ],
+      "relatedAgentRoles": [],
+      "descriptiveRoleTags": [],
+      "url": "/skills/security-and-hardening/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/security-and-hardening/SKILL.md"
+    },
+    {
+      "slug": "seo-competitor-analysis",
+      "name": "SEO Competitor Analysis",
+      "category": "Delivery & Growth",
+      "summary": "Audit organic competitor landing pages, compare metadata and structured markup, and refine target search positioning and copy clarity.",
+      "assignedAgents": [
+        "ad-campaign-manager",
+        "seo",
+        "seo-link-architect"
+      ],
+      "relatedAgentRoles": [],
+      "descriptiveRoleTags": [],
+      "url": "/skills/seo-competitor-analysis/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/seo-competitor-analysis/SKILL.md"
+    },
+    {
+      "slug": "service-pattern",
+      "name": "Service Pattern",
+      "category": "Engineering & Integrations",
+      "summary": "Implement new backend services or review existing business-logic layers for clean separation of concerns, error typing, and testability.",
+      "assignedAgents": [
+        "backend",
+        "crm-integration-engineer",
+        "drupal-specialist",
+        "joomla-specialist"
+      ],
+      "relatedAgentRoles": [],
+      "descriptiveRoleTags": [],
+      "url": "/skills/service-pattern/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/service-pattern/SKILL.md"
+    },
+    {
+      "slug": "skill-maintenance",
+      "name": "Skill Maintenance & Authoring",
+      "category": "Engineering & Integrations",
+      "summary": "Author, update, and lint bundled skill definitions to maintain schema compliance, accurate triggers, clear workflows, and clean catalog copy.",
+      "assignedAgents": [
+        "code-review",
+        "documentation"
+      ],
+      "relatedAgentRoles": [],
+      "descriptiveRoleTags": [],
+      "url": "/skills/skill-maintenance/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/skill-maintenance/SKILL.md"
+    },
+    {
+      "slug": "soc-alert-triage-ioc-and-case-response",
+      "name": "SOC Alert Triage, IOC Defanging & Governed Case Response",
+      "category": "Quality & Security",
+      "summary": "Triage SIEM alerts across SOC1 and SOC2 tiers, extract and defang IOCs offline, issue user verification challenges, and gate EDR containment actions behind signed DecisionReceipts.",
+      "assignedAgents": [
+        "detection-engineering-architect",
+        "soc-triage-and-cti-analyst"
+      ],
+      "relatedAgentRoles": [
+        "incident-responder",
+        "security"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/soc-alert-triage-ioc-and-case-response/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/soc-alert-triage-ioc-and-case-response/SKILL.md"
+    },
+    {
+      "slug": "solana-fizzl-limits-merkle-and-squads-v4",
+      "name": "Solana fizzl-limits Policy v1/v2, Merkle Proofs & Squads v4 Audit",
+      "category": "Quality & Security",
+      "summary": "Read Solana fizzl-limits v1/v2 spending policies on-chain, verify PDA binding, Merkle seller proofs, mint owners, and Squads v4 upgrade posture directly from RPC.",
+      "assignedAgents": [
+        "solana-onchain-policy-and-multisig-auditor"
+      ],
+      "relatedAgentRoles": [
+        "commerce-payments",
+        "concordium-pll-and-x402-engineer",
+        "security"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/solana-fizzl-limits-merkle-and-squads-v4/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/solana-fizzl-limits-merkle-and-squads-v4/SKILL.md"
+    },
+    {
+      "slug": "source-driven-development",
+      "name": "Source-Driven Development",
+      "category": "Engineering & Integrations",
+      "summary": "Verify current framework APIs and library semantics directly against installed types and docs before implementing React, Node, or test code.",
+      "assignedAgents": [
+        "accessibility",
+        "api",
+        "backend",
+        "documentation",
+        "frontend",
+        "research",
+        "test"
+      ],
+      "relatedAgentRoles": [],
+      "descriptiveRoleTags": [],
+      "url": "/skills/source-driven-development/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/source-driven-development/SKILL.md"
+    },
+    {
+      "slug": "spec-linting",
+      "name": "Sprint Spec Linting",
+      "category": "Engineering & Integrations",
+      "summary": "Audit sprint and architecture specifications for clear deliverables, testable acceptance criteria, explicit risk mitigations, and zero ambiguity.",
+      "assignedAgents": [
+        "code-review",
+        "open-standards-liaison",
+        "product",
+        "seo-link-architect"
+      ],
+      "relatedAgentRoles": [],
+      "descriptiveRoleTags": [],
+      "url": "/skills/spec-linting/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/spec-linting/SKILL.md"
+    },
+    {
+      "slug": "sprint-decomposition",
+      "name": "Sprint Decomposition",
+      "category": "Engineering & Integrations",
+      "summary": "Break a sprint specification into right-sized, ordered engineering tasks with explicit file ownership, dependencies, and specialist assignments.",
+      "assignedAgents": [
+        "planning",
+        "product",
+        "proposal-architect",
+        "scrum-coordinator"
+      ],
+      "relatedAgentRoles": [],
+      "descriptiveRoleTags": [],
+      "url": "/skills/sprint-decomposition/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/sprint-decomposition/SKILL.md"
+    },
+    {
+      "slug": "sprint-gate-enforcement",
+      "name": "Sprint Gate Enforcement",
+      "category": "Process & Swarm",
+      "summary": "Enforce mandatory pre-sprint readiness gates before coding begins and close-out verification gates before declaring any sprint complete.",
+      "assignedAgents": [
+        "planning",
+        "sprint-gate-enforcer"
+      ],
+      "relatedAgentRoles": [],
+      "descriptiveRoleTags": [],
+      "url": "/skills/sprint-gate-enforcement/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/sprint-gate-enforcement/SKILL.md"
+    },
+    {
+      "slug": "structured-data-analysis",
+      "name": "Structured Data Analysis",
+      "category": "Process & Swarm",
+      "summary": "Parse CSV, JSON, and XML datasets, filter structured log files, and produce accurate summary metrics and deterministic data reports.",
+      "assignedAgents": [
+        "data-pipeline-engineer",
+        "database-administrator",
+        "planning",
+        "research",
+        "technical-benchmark-analyst"
+      ],
+      "relatedAgentRoles": [],
+      "descriptiveRoleTags": [],
+      "url": "/skills/structured-data-analysis/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/structured-data-analysis/SKILL.md"
+    },
+    {
+      "slug": "task-routing",
+      "name": "Task Routing",
+      "category": "Engineering & Integrations",
+      "summary": "Route decomposed sprint tasks to the best-fit specialist agents with exact file paths, scope boundaries, and relevant context.",
+      "assignedAgents": [
+        "lobby-dispatcher",
+        "planning"
+      ],
+      "relatedAgentRoles": [],
+      "descriptiveRoleTags": [],
+      "url": "/skills/task-routing/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/task-routing/SKILL.md"
+    },
+    {
+      "slug": "tauri-workbench-ux-and-diff-ergonomics",
+      "name": "Tauri Workbench UX, Exact-Tree Diff & Scoped Execution Ergonomics",
+      "category": "Engineering & Integrations",
+      "summary": "Build, audit, or verify the zero-CDN React 19 Desktop Workbench, strict CSP packaging, exact-tree hunk PR publication, unified MCP gateway, scoped PTY, and revocable companion grants.",
+      "assignedAgents": [
+        "desktop-workbench-ux-architect"
+      ],
+      "relatedAgentRoles": [],
+      "descriptiveRoleTags": [],
+      "url": "/skills/tauri-workbench-ux-and-diff-ergonomics/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/tauri-workbench-ux-and-diff-ergonomics/SKILL.md"
+    },
+    {
+      "slug": "tdd-discipline",
+      "name": "TDD Discipline",
+      "category": "Quality & Security",
+      "summary": "Drive every feature and bug fix through strict Red-Green-Refactor cycles so tests define expected behavior before implementation begins.",
+      "assignedAgents": [
+        "api",
+        "backend",
+        "code-audit-falsifier",
+        "concordium-smart-contract-engineer",
+        "e2e-architect",
+        "frontend",
+        "game-simulation-and-balance-engineer",
+        "python-ai-framework-specialist",
+        "test"
+      ],
+      "relatedAgentRoles": [],
+      "descriptiveRoleTags": [],
+      "url": "/skills/tdd-discipline/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/tdd-discipline/SKILL.md"
+    },
+    {
+      "slug": "test-patterns",
+      "name": "Test Patterns",
+      "category": "Engineering & Integrations",
+      "summary": "Write maintainable, deterministic unit and integration tests for backend services and frontend views following repository testing standards.",
+      "assignedAgents": [
+        "chaos-steward",
+        "e2e-architect",
+        "test"
+      ],
+      "relatedAgentRoles": [
+        "backend",
+        "frontend"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/test-patterns/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/test-patterns/SKILL.md"
+    },
+    {
+      "slug": "thread-workbench-and-commerce-mcp-apps",
+      "name": "Thread Workbench & Hosted Commerce MCP Apps",
+      "category": "Engineering & Integrations",
+      "summary": "Build or verify T3 worktree Thread Workbench, hosted Commerce MCP (/mcp/commerce), Claude/ChatGPT/Codex apps, Dual-Rail checkout, and x402-list discovery.",
+      "assignedAgents": [
+        "thread-workbench-and-commerce-mcp-engineer",
+        "x402-merchant-and-marketplace-architect"
+      ],
+      "relatedAgentRoles": [
+        "frontend",
+        "personal-agent-commerce-engineer"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/thread-workbench-and-commerce-mcp-apps/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/thread-workbench-and-commerce-mcp-apps/SKILL.md"
+    },
+    {
+      "slug": "train",
+      "name": "Train",
+      "category": "Process & Swarm",
+      "summary": "Convert user-supplied documentation or examples into reviewable, secret-scanned, reversible skills and memory packs for a target agent.",
+      "assignedAgents": [],
+      "relatedAgentRoles": [
+        "domain-specialist",
+        "training"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/train/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/train/SKILL.md"
+    },
+    {
+      "slug": "unhobbled-adaptive-harness-vop-and-adversarial-proof",
+      "name": "Unhobbled Adaptive Harness, EU VoP Commerce, Adversarial Proof & Hybrid PQ Receipts",
+      "category": "Domain, Identity & Privacy",
+      "summary": "Audit harness bloat with automated ablations, enforce EU Verification of Payee and Pay-Once checks, run 42-attack proofs, and verify hybrid PQ receipts.",
+      "assignedAgents": [
+        "adversarial-red-teamer",
+        "adversarial-redteam-engineer",
+        "api",
+        "backend",
+        "commerce-payments",
+        "frontend",
+        "harness-optimization-engineer",
+        "infrastructure",
+        "payment-compliance-vop-specialist",
+        "post-quantum-cryptography-engineer",
+        "security",
+        "test"
+      ],
+      "relatedAgentRoles": [
+        "boss-agent"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/unhobbled-adaptive-harness-vop-and-adversarial-proof/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/unhobbled-adaptive-harness-vop-and-adversarial-proof/SKILL.md"
+    },
+    {
+      "slug": "unified-execution-spine-mcp-proxy-and-live-control-plane",
+      "name": "Unified Execution Spine, Zero-Code MCP Proxy, CDP Browser Engine & Live Control Plane",
+      "category": "Domain, Identity & Privacy",
+      "summary": "Operate the 6-stage governance pipeline, wrap MCP servers with zero-code proxy gates, drive CDP browsers, and monitor live SSE Panel controls.",
+      "assignedAgents": [
+        "api",
+        "backend",
+        "browser-automation-specialist",
+        "frontend",
+        "graphql-realtime-architect",
+        "infrastructure",
+        "reactive-control-engineer",
+        "security",
+        "test"
+      ],
+      "relatedAgentRoles": [
+        "boss-agent"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/unified-execution-spine-mcp-proxy-and-live-control-plane/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/unified-execution-spine-mcp-proxy-and-live-control-plane/SKILL.md"
+    },
+    {
+      "slug": "universal-governance-bridge-browser-sandbox-and-live-cockpit",
+      "name": "Universal Governance Bridge, Policy-Scoped Browser Sandbox, Live Control-Plane UI & Supply-Chain Hardening",
+      "category": "Domain, Identity & Privacy",
+      "summary": "Connect external TypeScript and Python agents to Agent OS approvals and x402 payments, run policy-scoped browser sandboxes, and verify SBOM gates.",
+      "assignedAgents": [
+        "agent-os-framework-integrator",
+        "api",
+        "browser-automation-specialist",
+        "commerce-payments",
+        "frontend",
+        "infrastructure",
+        "python-ai-framework-specialist",
+        "security",
+        "test"
+      ],
+      "relatedAgentRoles": [
+        "boss-agent"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/universal-governance-bridge-browser-sandbox-and-live-cockpit/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/universal-governance-bridge-browser-sandbox-and-live-cockpit/SKILL.md"
+    },
+    {
+      "slug": "unsloth-rocm-qlora-grpo-and-selfforge-promotion",
+      "name": "Unsloth/ROCm QLoRA, GRPO & SelfForge Zero-Regression Promotion",
+      "category": "Quality & Security",
+      "summary": "Configure MoE-safe LoRA/QLoRA/DPO/GRPO jobs, audit training dependency licenses, supervise local GPU training runs, or execute receipt-bound SelfForge model promotions and rollbacks.",
+      "assignedAgents": [
+        "local-llm-finetuning-and-eval-specialist"
+      ],
+      "relatedAgentRoles": [],
+      "descriptiveRoleTags": [],
+      "url": "/skills/unsloth-rocm-qlora-grpo-and-selfforge-promotion/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/unsloth-rocm-qlora-grpo-and-selfforge-promotion/SKILL.md"
+    },
+    {
+      "slug": "verifiable-decision-receipts",
+      "name": "Verifiable Operator Decision Hooks & Receipts",
+      "category": "Quality & Security",
+      "summary": "Implement and verify non-custodial Ed25519, ES256, and Concordium DecisionReceipts, canonical terms digests, mandate gates, and signed execution.",
+      "assignedAgents": [
+        "backend",
+        "commerce-payments",
+        "concordium-go-sdk-specialist",
+        "enterprise-sso-rbac-architect",
+        "frontend",
+        "gamemaster-treasury-and-league-operator",
+        "identity",
+        "lobby-architect",
+        "mcp-architect",
+        "payment-compliance-vop-specialist",
+        "post-quantum-cryptography-engineer",
+        "security",
+        "walletconnect-multichain-agent-architect",
+        "workload-identity-architect"
+      ],
+      "relatedAgentRoles": [
+        "boss-agent"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/verifiable-decision-receipts/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/verifiable-decision-receipts/SKILL.md"
+    },
+    {
+      "slug": "verification-gate",
+      "name": "Verification Gate",
+      "category": "Quality & Security",
+      "summary": "Run concrete verification commands and inspect real outputs before claiming any feature, bug fix, build, or pull request is complete.",
+      "assignedAgents": [
+        "harness-optimization-engineer",
+        "runtime-adapter",
+        "sprint-gate-enforcer"
+      ],
+      "relatedAgentRoles": [
+        "accessibility",
+        "api",
+        "backend",
+        "build-integrity",
+        "code-review",
+        "documentation",
+        "frontend",
+        "infrastructure",
+        "planning",
+        "release",
+        "security",
+        "test"
+      ],
+      "descriptiveRoleTags": [
+        "compliance",
+        "i18n"
+      ],
+      "url": "/skills/verification-gate/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/verification-gate/SKILL.md"
+    },
+    {
+      "slug": "vulnerability-auditing",
+      "name": "Dependency Vulnerability Auditing",
+      "category": "Quality & Security",
+      "summary": "Scan third-party dependencies for known security advisories, triage real exploitability, and apply safe, minimal version upgrades.",
+      "assignedAgents": [
+        "concordium-contract-auditor",
+        "crypto-asset-discovery-auditor",
+        "detection-engineering-architect",
+        "infrastructure",
+        "pipeline-specialist",
+        "security",
+        "supply-chain-sbom-auditor"
+      ],
+      "relatedAgentRoles": [],
+      "descriptiveRoleTags": [],
+      "url": "/skills/vulnerability-auditing/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/vulnerability-auditing/SKILL.md"
+    },
+    {
+      "slug": "walletconnect-caip397-and-multichain-agent-wallets",
+      "name": "WalletConnect CAIP-397 & Multi-Chain Agent Wallets",
+      "category": "Domain, Identity & Privacy",
+      "summary": "Connect WalletConnect CAIP-397 and multi-chain EVM/Solana/Concordium wallets to an Agent ID with spend locks, 5-minute async approval, and freeze/revoke/drain controls.",
+      "assignedAgents": [
+        "personal-agent-commerce-engineer",
+        "thread-workbench-and-commerce-mcp-engineer",
+        "walletconnect-multichain-agent-architect"
+      ],
+      "relatedAgentRoles": [
+        "commerce-payments",
+        "wallet-security-architect"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/walletconnect-caip397-and-multichain-agent-wallets/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/walletconnect-caip397-and-multichain-agent-wallets/SKILL.md"
+    },
+    {
+      "slug": "workload-authz-grant-and-deterministic-security-audit",
+      "name": "Workload Authorization Grant (WAG) & Deterministic Multi-Pass Security Auditing",
+      "category": "Quality & Security",
+      "summary": "Configure IETF Workload Authorization Grants, run deterministic 6-stage security code audits with falsification, and validate Open Protocol v1.1 vectors.",
+      "assignedAgents": [
+        "backend",
+        "code-audit-falsifier",
+        "code-review",
+        "commerce-payments",
+        "go-distributed-systems-engineer",
+        "infrastructure",
+        "open-standards-liaison",
+        "payment-compliance-vop-specialist",
+        "polyglot-sdk-maintainer",
+        "security",
+        "test",
+        "threat-modeling-architect",
+        "workload-identity-architect"
+      ],
+      "relatedAgentRoles": [
+        "boss-agent"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/workload-authz-grant-and-deterministic-security-audit/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/workload-authz-grant-and-deterministic-security-audit/SKILL.md"
+    },
+    {
+      "slug": "x402-concordium-commerce",
+      "name": "x402 Concordium Commerce & HTTP Proofs",
+      "category": "Engineering & Integrations",
+      "summary": "Implement and audit Concordium x402 CCD/PLT payments, receipt-gated authorizations, on-chain memo bindings, spending caps, and facilitator flows.",
+      "assignedAgents": [
+        "backend",
+        "commerce-payments",
+        "concordium-pll-and-x402-engineer",
+        "finops-steward",
+        "payment-compliance-vop-specialist",
+        "personal-agent-commerce-engineer",
+        "shopify-headless-commerce-specialist",
+        "x402-merchant-and-marketplace-architect"
+      ],
+      "relatedAgentRoles": [
+        "api",
+        "incident-responder",
+        "integration-reliability-engineer"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/x402-concordium-commerce/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/x402-concordium-commerce/SKILL.md"
+    },
+    {
+      "slug": "x402-cross-chain-buyer-proofs-and-vop",
+      "name": "x402 Cross-Chain Buyer Proofs & EU VoP",
+      "category": "Domain, Identity & Privacy",
+      "summary": "Verify multi-network x402 buyer-requirements, attach Concordium ZKP buyer proofs on Concordium, Base, or Solana, and enforce EU VoP and Pay-Once guards.",
+      "assignedAgents": [
+        "commerce-payments",
+        "concordium-pll-and-x402-engineer",
+        "solana-onchain-policy-and-multisig-auditor",
+        "spend-control-and-order-engine-architect"
+      ],
+      "relatedAgentRoles": [
+        "payment-compliance-vop-specialist"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/x402-cross-chain-buyer-proofs-and-vop/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/x402-cross-chain-buyer-proofs-and-vop/SKILL.md"
+    },
+    {
+      "slug": "x402-delivery-recovery-and-crash-reconciliation",
+      "name": "x402 Delivery Recovery, Multi-Runner Safety & Crash Reconciliation",
+      "category": "Quality & Security",
+      "summary": "Implement or audit paid-but-undelivered x402 recovery, publish-before-commit storage, atomic SQLite boundaries, expired-hold retry, and rollback mirrors.",
+      "assignedAgents": [
+        "hosted-treasury-and-payout-security-engineer",
+        "spend-control-and-order-engine-architect",
+        "x402-delivery-recovery-and-lifecycle-auditor",
+        "x402-merchant-and-marketplace-architect"
+      ],
+      "relatedAgentRoles": [
+        "harness-reliability-and-recovery-engineer"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/x402-delivery-recovery-and-crash-reconciliation/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/x402-delivery-recovery-and-crash-reconciliation/SKILL.md"
+    },
+    {
+      "slug": "x402-service-merchant-and-marketplace",
+      "name": "x402 Service Merchant & Multi-Chain Marketplace",
+      "category": "Domain, Identity & Privacy",
+      "summary": "Build, publish, or verify Concordium and multi-chain x402 paid AI services, Seller Studio (/services/), on-chain settlement verification, pending recovery, and Avatar Studio.",
+      "assignedAgents": [
+        "thread-workbench-and-commerce-mcp-engineer",
+        "x402-delivery-recovery-and-lifecycle-auditor",
+        "x402-merchant-and-marketplace-architect"
+      ],
+      "relatedAgentRoles": [
+        "commerce-payments",
+        "personal-agent-commerce-engineer"
+      ],
+      "descriptiveRoleTags": [],
+      "url": "/skills/x402-service-merchant-and-marketplace/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/x402-service-merchant-and-marketplace/SKILL.md"
+    }
+  ]
+}

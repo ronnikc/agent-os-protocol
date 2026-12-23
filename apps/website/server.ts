@@ -105,24 +105,19 @@ const server = createServer((req, res) => {
     });
     return;
   }
-  if (urlPath === '/news') {
-    res.writeHead(301, { location: '/news/' }).end();
+  const CANONICAL_DIRS = new Set([
+    '/news', '/try', '/launch', '/services', '/marketplace',
+    '/features', '/catalog', '/agents', '/skills', '/teams',
+    '/quickstart', '/download', '/resources', '/trust', '/wallet', '/verify',
+  ]);
+  if (CANONICAL_DIRS.has(urlPath)) {
+    const qIdx = (req.url ?? '').indexOf('?');
+    const qs = qIdx >= 0 ? (req.url ?? '').slice(qIdx) : '';
+    res.writeHead(301, { location: `${urlPath}/${qs}`, 'x-content-type-options': 'nosniff' }).end();
     return;
   }
-  if (urlPath === '/try') {
-    res.writeHead(301, { location: '/try/' }).end();
-    return;
-  }
-  if (urlPath === '/launch') {
-    res.writeHead(301, { location: '/launch/' }).end();
-    return;
-  }
-  if (urlPath === '/services') {
-    res.writeHead(301, { location: '/services/' }).end();
-    return;
-  }
-  if (urlPath === '/marketplace') {
-    res.writeHead(301, { location: '/marketplace/' }).end();
+  if (/^\/(?:agents|skills|teams)\/[a-z0-9-]+$/i.test(urlPath)) {
+    res.writeHead(301, { location: `${urlPath}/`, 'x-content-type-options': 'nosniff' }).end();
     return;
   }
   if (extname(urlPath) === '.ts' || urlPath === '/news-posts.mjs') {
@@ -150,10 +145,28 @@ const server = createServer((req, res) => {
     }
   }
   
-  // Protect against sibling path traversal, non-existent files, and directory reads (EISDIR)
+  // Protect against sibling path traversal, non-existent files, and directory reads (EISDIR).
+  // Return practical HTML 404 page for document navigation and JSON/text 404 for missing static assets.
   if (!file.startsWith(SAFE_DIR) || !existsSync(file) || !statSync(file).isFile()) {
-    res.writeHead(404, { 'Content-Type': 'text/plain' });
-    res.end('404 Not Found');
+    const isStaticAsset = /\.(?:js|mjs|css|json|svg|png|jpe?g|webp|ico|xml|txt|map|woff2?)$/i.test(urlPath);
+    const notFoundPage = join(DIR, '404.html');
+    if (!isStaticAsset && existsSync(notFoundPage)) {
+      const html404 = readFileSync(notFoundPage);
+      res.writeHead(404, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Content-Length': String(html404.byteLength),
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+      });
+      res.end(req.method === 'HEAD' ? undefined : html404);
+      return;
+    }
+    res.writeHead(404, {
+      'Content-Type': isStaticAsset ? 'application/json; charset=utf-8' : 'text/plain; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+    });
+    res.end(req.method === 'HEAD' ? undefined : (isStaticAsset ? JSON.stringify({ error: 'Not Found' }) : '404 Not Found'));
     return;
   }
 
@@ -174,6 +187,7 @@ const server = createServer((req, res) => {
       'Content-Type': mime,
       'Content-Length': String(content.byteLength),
       'Cache-Control': cacheControl,
+      'X-Content-Type-Options': 'nosniff',
     });
     if (req.method === 'HEAD') {
       res.end();
