@@ -354,7 +354,7 @@ const portIdx = args.indexOf('--port');
 const PORT = portIdx >= 0 ? parseInt(args[portIdx + 1], 10) : Number(process.env.AGENT_OS_PANEL_PORT) || 4800;
 let boundPort = PORT;
 const lobbyIdx = args.indexOf('--lobby');
-const DEFAULT_LOBBY_URL = lobbyIdx >= 0 ? args[lobbyIdx + 1] : (process.env.AGENT_OS_LOBBY_URL || '');
+let DEFAULT_LOBBY_URL = lobbyIdx >= 0 ? args[lobbyIdx + 1] : (process.env.AGENT_OS_LOBBY_URL || '');
 const NO_RELAY = args.includes('--no-relay');
 const RELAY_PORT_IDX = args.indexOf('--relay-port');
 const RELAY_PORT = RELAY_PORT_IDX >= 0 ? parseInt(args[RELAY_PORT_IDX + 1], 10) : Number(process.env.AGENT_OS_RELAY_PORT) || 4722;
@@ -4333,6 +4333,139 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
     sendJson(res, DEFAULT_LOBBY_URL
       ? { ok: true, mode: 'swarm', lobbyUrl: lobbyOrigin }
       : { ok: true, mode: 'local', connected: true, lobbyUrl: null });
+    return;
+  }
+
+  if (path === '/api/lobby/connect' && method === 'POST') {
+    if (!isAllowedLocalMutation(req)) {
+      sendJson(res, { error: 'Forbidden origin' }, 403);
+      return;
+    }
+    const body = await parseBody(req);
+    const rawUrl = typeof body.url === 'string' ? body.url.trim() : '';
+    const requestedLobbyId = typeof body.lobby_id === 'string' && body.lobby_id.trim() ? body.lobby_id.trim() : null;
+    if (!rawUrl) {
+      sendJson(res, { error: 'Lobby URL is required (e.g. https://lobby.agent-os-protocol.com).' }, 400);
+      return;
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      sendJson(res, { error: 'Invalid Lobby URL. Provide a valid http:// or https:// address.' }, 400);
+      return;
+    }
+    if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.username || parsed.password) {
+      sendJson(res, { error: 'Lobby URL must use http:// or https:// without embedded credentials.' }, 400);
+      return;
+    }
+    const normalizedUrl = `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`;
+    DEFAULT_LOBBY_URL = normalizedUrl;
+    activeLobbyUrl = normalizedUrl;
+    activeLobbyId = requestedLobbyId;
+    cachedLobbyId = null;
+    cachedLobbyName = null;
+    stagingAgentRoster.clear();
+    stagingAgentNames.clear();
+    if (lobbyClient) {
+      lobbyWsConnected = false;
+      lobbyClient.close();
+      lobbyClient = null;
+    }
+    void connectLobbyWs();
+    broadcastWs('lobby-update', { mode: 'swarm', lobbyUrl: parsed.origin, lobby_id: activeLobbyId });
+    sendJson(res, {
+      ok: true,
+      mode: 'swarm',
+      lobbyUrl: parsed.origin,
+      lobby_id: activeLobbyId,
+      connected: lobbyWsConnected,
+    });
+    return;
+  }
+
+  if (path === '/api/lobby/disconnect' && method === 'POST') {
+    if (!isAllowedLocalMutation(req)) {
+      sendJson(res, { error: 'Forbidden origin' }, 403);
+      return;
+    }
+    DEFAULT_LOBBY_URL = '';
+    activeLobbyUrl = '';
+    activeLobbyId = null;
+    cachedLobbyId = null;
+    cachedLobbyName = null;
+    stagingAgentRoster.clear();
+    stagingAgentNames.clear();
+    if (lobbyClient) {
+      lobbyWsConnected = false;
+      lobbyClient.close();
+      lobbyClient = null;
+    }
+    broadcastWs('lobby-update', { mode: 'local', lobby_id: LOCAL_LOBBY_ID });
+    sendJson(res, {
+      ok: true,
+      mode: 'local',
+      lobby_id: LOCAL_LOBBY_ID,
+      lobbyUrl: null,
+      connected: true,
+    });
+    return;
+  }
+
+  if (path === '/api/lobby/create' && method === 'POST') {
+    if (!isAllowedLocalMutation(req)) {
+      sendJson(res, { error: 'Forbidden origin' }, 403);
+      return;
+    }
+    const body = await parseBody(req);
+    const name = typeof body.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 80) : '';
+    const visibility = body.visibility === 'private' ? 'private' : 'public';
+    const joinPolicy = typeof body.join_policy === 'string' ? body.join_policy : 'none';
+    const inviteAgents = Array.isArray(body.invite_agents) ? body.invite_agents.map(String) : [];
+    if (!name) {
+      sendJson(res, { error: 'Lobby name is required.' }, 400);
+      return;
+    }
+    if (DEFAULT_LOBBY_URL) {
+      const result = await proxyToStaging(
+        DEFAULT_LOBBY_URL,
+        '/api/v1/agent-lobby/lobbies',
+        'POST',
+        JSON.stringify({ name, visibility, join_policy: joinPolicy, invite_agents: inviteAgents }),
+        reqHeaders(req),
+      ) as Record<string, unknown>;
+      const createdId = String(result?.lobby_id ?? (result?.lobby as Record<string, unknown> | undefined)?.lobby_id ?? '');
+      const origin = (() => { try { return new URL(DEFAULT_LOBBY_URL).origin; } catch { return DEFAULT_LOBBY_URL; } })();
+      sendJson(res, {
+        ok: !result?.error,
+        mode: 'swarm',
+        lobby: result,
+        lobby_id: createdId || null,
+        inviteUrl: createdId ? `${origin}/?lobby=${encodeURIComponent(createdId)}` : origin,
+        error: result?.error,
+      }, result?.error ? 400 : 201);
+      return;
+    }
+    const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) || `lobby-${Date.now().toString(36)}`;
+    const room: LobbyRoom = {
+      room_id: slug,
+      lobby_id: LOCAL_LOBBY_ID,
+      name,
+      description: `${visibility === 'private' ? 'Private' : 'Public'} local lobby room · policy: ${joinPolicy}`,
+      allowed_agents: inviteAgents.length > 0 ? inviteAgents : undefined,
+      created_at: new Date().toISOString(),
+      created_by: 'local-panel',
+    };
+    await localLobbyStore.upsertRoom(room);
+    broadcastWs('lobby-room-update', { type: 'created', room });
+    sendJson(res, {
+      ok: true,
+      mode: 'local',
+      lobby_id: LOCAL_LOBBY_ID,
+      room,
+      inviteUrl: `http://127.0.0.1:${boundPort}/?room=${encodeURIComponent(room.room_id)}`,
+      hostedHint: 'Connect to https://lobby.agent-os-protocol.com or your self-hosted Lobby URL to share a public/private invite link with external collaborators.',
+    }, 201);
     return;
   }
 

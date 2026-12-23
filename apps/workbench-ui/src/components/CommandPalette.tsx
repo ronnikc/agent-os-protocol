@@ -131,7 +131,7 @@ export function CommandPalette({ open, items, onClose }: CommandPaletteProps) {
               setQuery(e.target.value);
               setActiveIndex(0);
             }}
-            placeholder="Jump to view, toggle theme, open legacy panel…"
+            placeholder="Jump to workspace, toggle theme, or run an action…"
             aria-label="Filter commands"
             className="w-full bg-transparent text-sm outline-none"
             style={{ color: 'var(--wb-text)' }}

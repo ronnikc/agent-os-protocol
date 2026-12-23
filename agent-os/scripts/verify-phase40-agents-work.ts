@@ -142,6 +142,32 @@ async function main() {
     const reopenedList = (await (await fetch(`${second.baseUrl}/api/desktop/tasks`)).json()) as { items: Array<{ id: string; title: string }> };
     assert.ok(reopenedList.items.some((t) => t.id === job.id && t.title === 'Custom Vendor Audit'), 'Task must reopen identically after restart');
     console.log('  [PASS] 40.0.4-3: Exact task persistence & reopen after full runtime restart verified');
+
+    // 4. Native Local Lobby creation + runtime remote Lobby connect/disconnect
+    const createLobbyRes = await fetch(`${second.baseUrl}/api/lobby/create`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Design Review Swarm', visibility: 'private', join_policy: 'registered' }),
+    });
+    assert.equal(createLobbyRes.status, 201);
+    const createdLobby = (await createLobbyRes.json()) as { ok: boolean; mode: string; inviteUrl: string; room: { room_id: string } };
+    assert.equal(createdLobby.ok, true);
+    assert.equal(createdLobby.mode, 'local');
+    assert.equal(createdLobby.room.room_id, 'design-review-swarm');
+    assert.ok(createdLobby.inviteUrl.includes('design-review-swarm'));
+
+    const badConnectRes = await fetch(`${second.baseUrl}/api/lobby/connect`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: 'ftp://invalid.example' }),
+    });
+    assert.equal(badConnectRes.status, 400, 'Non-http(s) lobby URL must fail closed');
+
+    const disconnectRes = await fetch(`${second.baseUrl}/api/lobby/disconnect`, { method: 'POST' });
+    assert.equal(disconnectRes.status, 200);
+    const discBody = (await disconnectRes.json()) as { mode: string };
+    assert.equal(discBody.mode, 'local');
+    console.log('  [PASS] 40.0.4-4: Native local lobby room creation, URL validation & local disconnect verified');
   } finally {
     await stopPanel(proc1);
     await stopPanel(proc2);
