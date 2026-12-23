@@ -180,7 +180,7 @@ npm run agent-os-panel</code></pre>
       <div class="p41-meta-row">
         <span class="p41-tag mint">Guide 3 · Self-Hosted Swarm Lobby</span>
         <span class="p41-tag">Node 4730 · Docker 127.0.0.1:4810</span>
-        <span class="p41-tag amber">Always Pin Exact Release Tag (:v6.3.0 — Never Unpinned Mutable Tags)</span>
+        <span class="p41-tag amber">Always Pin Exact Release Tag (:v6.4.0 — Never Unpinned Mutable Tags)</span>
       </div>
       <h2 id="t3-heading" class="p38-h2">3. Self-Host Swarm Lobby (Node 4730 or Pinned Docker 127.0.0.1:4810)</h2>
       <ul class="p41-meta-list">
@@ -203,8 +203,8 @@ curl http://127.0.0.1:4730/health</code></pre>
           <span>Option B: Pinned Docker Lobby (127.0.0.1:4810) with volume restart verification</span>
           <button type="button" class="p41-copy-btn" data-copy-target="cmd-docker-lobby">Copy</button>
         </div>
-        <pre id="cmd-docker-lobby" class="p41-pre" tabindex="0"><code>docker build -f deploy/Dockerfile.lobby-all-in-one -t agent-os-lobby:v6.3.0 .
-docker run -d --name agent-os-lobby -p 127.0.0.1:4810:4810 -v agent-os-lobby-data:/data agent-os-lobby:v6.3.0
+        <pre id="cmd-docker-lobby" class="p41-pre" tabindex="0"><code>docker build -f deploy/Dockerfile.lobby-all-in-one -t agent-os-lobby:v6.4.0 .
+docker run -d --name agent-os-lobby -p 127.0.0.1:4810:4810 -v agent-os-lobby-data:/data agent-os-lobby:v6.4.0
 curl http://127.0.0.1:4810/health
 # Verify persistence across restart, then clean up:
 docker restart agent-os-lobby
