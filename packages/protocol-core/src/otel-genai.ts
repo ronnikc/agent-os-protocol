@@ -91,7 +91,7 @@ export class OtelGenAiTelemetryRecorder {
 
   constructor(
     private readonly serviceName = 'agent-os-protocol',
-    private readonly serviceVersion = '6.3.0',
+    private readonly serviceVersion = '6.4.0',
   ) {}
 
   recordSpan(input: GenAiGovernanceSpanInput): OtlpSpan {

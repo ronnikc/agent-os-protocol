@@ -1,6 +1,6 @@
 {
   "name": "@agent-os/workbench-ui",
-  "version": "6.3.0",
+  "version": "6.4.0",
   "private": true,
   "type": "module",
   "description": "Agent OS Protocol — Compiled zero-CDN React 19 Desktop & Local Workbench UI (Sprint 37.1.0)",
