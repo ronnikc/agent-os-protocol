@@ -24,8 +24,12 @@ use keychain::{
 };
 use os_sandbox::{detect_host_sandbox_status, OsSandboxStatus};
 use sidecar::{
+    build_sanitized_diagnostics, detect_desktop_platform_info, inspect_migration_status,
     parse_handoff_deep_link, parse_identity_callback_deep_link, resolve_node_binary,
-    spawn_sidecar, ResolvedNodeBinary, SidecarReadyInfo, SidecarState,
+    restore_latest_snapshot, retry_sidecar_once as retry_sidecar_once_impl, spawn_sidecar,
+    DesktopPlatformInfo,
+    MigrationStatusReport, ResolvedNodeBinary, RetrySidecarOutcome, SanitizedDiagnosticsReport,
+    SidecarReadyInfo, SidecarState, SnapshotRestoreReport,
 };
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -60,6 +64,42 @@ fn take_operator_pair_code(state: State<'_, SidecarState>) -> Option<String> {
 #[tauri::command]
 fn get_node_runtime_info(state: State<'_, SidecarState>) -> Option<ResolvedNodeBinary> {
     state.get_node_runtime()
+}
+
+#[tauri::command]
+fn retry_sidecar_once(state: State<'_, SidecarState>) -> Result<RetrySidecarOutcome, String> {
+    retry_sidecar_once_impl(&state)
+}
+
+#[tauri::command]
+fn get_migration_status(app: AppHandle) -> MigrationStatusReport {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .unwrap_or_else(|_| PathBuf::from(".agent-os-data"));
+    inspect_migration_status(&dir)
+}
+
+#[tauri::command]
+fn restore_profile_snapshot(
+    app: AppHandle,
+    snapshot_name: Option<String>,
+) -> Result<SnapshotRestoreReport, String> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .unwrap_or_else(|_| PathBuf::from(".agent-os-data"));
+    restore_latest_snapshot(&dir, snapshot_name.as_deref())
+}
+
+#[tauri::command]
+fn export_sanitized_diagnostics(state: State<'_, SidecarState>) -> SanitizedDiagnosticsReport {
+    build_sanitized_diagnostics(&state)
+}
+
+#[tauri::command]
+fn get_desktop_platform_info(ready: State<'_, TrayReady>) -> DesktopPlatformInfo {
+    detect_desktop_platform_info(ready.0)
 }
 
 #[tauri::command]
@@ -379,6 +419,11 @@ pub fn run() {
             get_sidecar_info,
             take_operator_pair_code,
             get_node_runtime_info,
+            retry_sidecar_once,
+            get_migration_status,
+            restore_profile_snapshot,
+            export_sanitized_diagnostics,
+            get_desktop_platform_info,
             get_os_sandbox_status,
             keychain_set_secret,
             keychain_get_status,

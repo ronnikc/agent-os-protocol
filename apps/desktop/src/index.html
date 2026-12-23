@@ -7,11 +7,45 @@
   <link rel="stylesheet" href="./bootstrap.css">
 </head>
 <body>
-  <main class="boot" role="status" aria-live="polite">
-    <div class="dot" aria-hidden="true"></div>
-    <h1>Agent OS Protocol</h1>
-    <p id="status">Starting local runtime &amp; sandbox engine…</p>
-    <p id="err"></p>
+  <main class="boot" aria-labelledby="boot-title">
+    <div class="boot-brand">
+      <div class="dot" id="boot-dot" aria-hidden="true"></div>
+      <div class="boot-badges">
+        <span class="pill" id="boot-stage-pill">Starting</span>
+        <span class="pill pill-muted">Browse only · $0</span>
+      </div>
+    </div>
+
+    <h1 id="boot-title">Agent OS Protocol</h1>
+    <p id="status" role="status" aria-live="polite">Starting local runtime &amp; sandbox engine…</p>
+
+    <dl class="boot-facts" id="boot-facts" aria-label="Startup safety status">
+      <div><dt>Profile</dt><dd id="fact-profile">Untouched</dd></div>
+      <div><dt>New work</dt><dd id="fact-work">Paused until ready</dd></div>
+      <div><dt>Wallet</dt><dd id="fact-wallet">Locked by default</dd></div>
+    </dl>
+
+    <div id="err" class="alert-box" role="alert" hidden></div>
+
+    <section id="repair-panel" class="repair-panel" aria-labelledby="repair-heading" hidden>
+      <div class="repair-header">
+        <h2 id="repair-heading">Local runtime did not respond within 10 seconds</h2>
+        <span class="ref-code" id="repair-ref">DESK-03</span>
+      </div>
+      <p id="repair-detail">
+        Your original profile is untouched, new work is blocked, and your wallet stays locked in repair mode.
+        Retry once cleanly without starting duplicate runtimes, check a saved snapshot, or export secret-free diagnostics.
+      </p>
+
+      <div class="repair-actions">
+        <button type="button" id="btn-retry-startup" class="btn btn-primary">Retry startup</button>
+        <button type="button" id="btn-recheck-copy" class="btn btn-secondary">Recheck copy</button>
+        <button type="button" id="btn-restore-snapshot" class="btn btn-secondary">Restore snapshot</button>
+        <button type="button" id="btn-export-diagnostics" class="btn btn-secondary">Export sanitized diagnostics</button>
+      </div>
+
+      <pre id="diagnostics-preview" class="diagnostics-preview" hidden></pre>
+    </section>
   </main>
   <script src="./bootstrap.js" defer></script>
 </body>
