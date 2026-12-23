@@ -464,6 +464,14 @@ function initPresenterOverlay() {
     }
   }
 
+  function onVisibilityChange() {
+    if (document.hidden && !overlayEl.hidden && engine && engine.getState().playing) {
+      engine.togglePlay();
+      stopTimer();
+      renderOverlay();
+    }
+  }
+
   function openOverlay({ sampleReplay = false, trigger = null } = {}) {
     openerEl = trigger || document.activeElement;
     userRequestedSampleReplay = Boolean(sampleReplay);
@@ -472,6 +480,7 @@ function initPresenterOverlay() {
     overlayEl.setAttribute('aria-hidden', 'false');
     document.body.classList.add('p39-presenting');
     document.addEventListener('keydown', onKeydown);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     renderOverlay();
     document.getElementById('p39-presenter-heading')?.focus?.();
   }
@@ -485,6 +494,7 @@ function initPresenterOverlay() {
     overlayEl.setAttribute('aria-hidden', 'true');
     document.body.classList.remove('p39-presenting');
     document.removeEventListener('keydown', onKeydown);
+    document.removeEventListener('visibilitychange', onVisibilityChange);
     if (document.fullscreenElement) {
       void document.exitFullscreen?.().catch(() => {});
     }
