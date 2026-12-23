@@ -1,65 +1,216 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none';" />
-  <title>Public Cryptographic Verifier &amp; Trust Badge | Agent OS Protocol v4.0</title>
-  <meta name="description" content="Zero-CDN offline cryptographic verifier for Agent OS Open Protocol v1.0–v2.0 DecisionReceipts, AgentPassports, ExecutionAttestations, and Red-Team Resilience Certificates using real W3C WebCrypto and NIST FIPS-204/205." />
-  <style>
-    :root { --bg:#070b14; --panel:#101728; --border:#233154; --cyan:#22d3ee; --violet:#8b5cf6; --green:#34d399; --red:#f87171; --text:#f1f5f9; --muted:#94a3b8; }
-    * { box-sizing:border-box; }
-    body { margin:0; font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--text); line-height:1.6; }
-    main { max-width:980px; margin:0 auto; padding:2.5rem 1.25rem 4rem; }
-    h1 { font-size:2rem; background:linear-gradient(90deg,var(--cyan),var(--violet)); -webkit-background-clip:text; -webkit-text-fill-color:transparent; margin:0 0 0.5rem; }
-    .card { background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:1.25rem; margin:1.25rem 0; }
-    textarea { width:100%; min-height:160px; background:#050811; color:#e2e8f0; border:1px solid var(--border); border-radius:8px; padding:0.85rem; font-family:ui-monospace,Consolas,monospace; font-size:0.82rem; }
-    button { background:linear-gradient(90deg,var(--cyan),var(--violet)); color:#050811; font-weight:700; border:none; border-radius:8px; padding:0.65rem 1.2rem; cursor:pointer; margin-top:0.75rem; }
-    pre { background:#050811; border:1px solid var(--border); border-radius:8px; padding:1rem; overflow-x:auto; font-size:0.82rem; color:#cbd5e1; }
-    .badge-preview { display:inline-flex; align-items:center; gap:0.5rem; padding:0.45rem 0.9rem; border-radius:999px; background:rgba(52,211,153,0.14); border:1px solid rgba(52,211,153,0.45); color:var(--green); font-weight:700; font-size:0.85rem; }
-    a { color:var(--cyan); }
-  </style>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'self';">
+  <title>Air-Gapped Offline Cryptographic Verifier | Agent OS Protocol</title>
+  <meta name="description" content="Fail-closed air-gapped (connect-src 'none') browser verifier for Agent OS Open Protocol DecisionReceipts, AgentPassports, and ExecutionAttestations using W3C WebCrypto (Ed25519/ES256) and NIST FIPS-204/205.">
+  <link rel="canonical" href="https://agent-os-protocol.com/verify/">
+  <meta property="og:site_name" content="Agent OS Protocol">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://agent-os-protocol.com/verify/">
+  <meta property="og:title" content="Air-Gapped Offline Cryptographic Verifier | Agent OS Protocol">
+  <meta property="og:description" content="Fail-closed offline signature verification against pinned keys with zero network calls and zero secret inputs.">
+  <meta property="og:image" content="https://agent-os-protocol.com/images/og-card.jpg">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="modulepreload" href="../try/pq-browser-verifier.mjs">
+  <link rel="stylesheet" href="/shared/phase38-design-system.css">
+  <link rel="stylesheet" href="/shared/site-shell.css">
+  <link rel="stylesheet" href="/verify/verifier.css">
 </head>
 <body>
-  <main>
-    <p><a href="/">← Agent OS Protocol</a> · <a href="/try/">Interactive /try/ Lab</a> · <a href="/try/mission-control.html">Mission Control &amp; Passport Demo</a></p>
-    <h1>Public Cryptographic Verifier &amp; Trust Badge</h1>
-    <p style="color:var(--muted)">100% air-gapped (<code>connect-src 'none'</code>) browser verification using W3C <code>crypto.subtle</code> + bundled pure-JS NIST FIPS-204 (<code>ML-DSA-65</code>) &amp; FIPS-205 (<code>SLH-DSA-SHA2-128s</code>). Supports Open Protocol <code>v1.0</code>, <code>v1.1</code>, <code>v1.2</code>, and <code>v2.0</code> artifacts.</p>
+  <a class="p38-skip-link" href="#main-content">Skip to main content</a>
 
-    <section class="card">
-      <h2>Verify Any Artifact (DecisionReceipt · AgentPassport v2 · ExecutionAttestation · Resilience Certificate)</h2>
-      <textarea id="artifactInput" placeholder="Paste JSON artifact here..."></textarea>
-      <button id="verifyBtn" type="button">Verify Cryptographic Proof Offline</button>
-      <pre id="verifyOut">Ready. Paste any Open Protocol v1.x or v2.0 JSON artifact to verify locally in your browser.</pre>
+  <header class="p41-site-header">
+    <div class="p41-header-inner">
+      <a class="p41-brand" href="/">
+        <svg aria-hidden="true" viewBox="0 0 24 24" width="28" height="28">
+          <defs>
+            <linearGradient id="p41-g1" x1="0%" y1="100%" x2="100%" y2="0%"><stop offset="0%" stop-color="#00E5D4"/><stop offset="100%" stop-color="#318CFF"/></linearGradient>
+            <linearGradient id="p41-g2" x1="0%" y1="100%" x2="100%" y2="0%"><stop offset="0%" stop-color="#318CFF"/><stop offset="100%" stop-color="#9B5CFF"/></linearGradient>
+            <linearGradient id="p41-g3" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#9B5CFF"/><stop offset="100%" stop-color="#C85BFF"/></linearGradient>
+            <linearGradient id="p41-g4" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#00E5D4"/><stop offset="100%" stop-color="#00C0B0"/></linearGradient>
+          </defs>
+          <path d="M 6.5,19.5 L 2.5,12.5 L 6.8,12.5 L 9.3,16.8 Z" fill="url(#p41-g4)"/>
+          <path d="M 2.5,11.5 L 6.5,4.5 L 9.3,7.2 L 6.8,11.5 Z" fill="url(#p41-g1)"/>
+          <path d="M 7.5,3.5 L 16.5,3.5 L 14.2,7.0 L 9.8,7.0 Z" fill="url(#p41-g2)"/>
+          <path d="M 17.5,4.5 L 21.5,11.5 L 17.2,11.5 L 14.7,7.2 Z" fill="url(#p41-g3)"/>
+          <path d="M 21.5,12.5 L 17.5,19.5 L 14.7,16.8 L 17.2,12.5 Z" fill="url(#p41-g2)"/>
+          <path d="M 16.5,20.5 L 7.5,20.5 L 9.8,17.0 L 14.2,17.0 Z" fill="url(#p41-g1)"/>
+          <path d="M 14.2,7.0 L 17.2,11.5 L 14.2,17.0 L 11.2,11.5 Z" fill="rgba(155, 92, 255, 0.15)" stroke="#9B5CFF" stroke-width="0.5"/>
+        </svg>
+        <span class="p41-brand-text">Agent OS Protocol</span>
+      </a>
+      <nav class="p41-nav" aria-label="Primary navigation">
+        <a href="/features/">Features</a>
+        <a href="/catalog/">Catalog</a>
+        <a href="/quickstart/">Quickstart</a>
+        <a href="https://lobby.agent-os-protocol.com/" target="_blank" rel="noopener noreferrer">Lobby</a>
+        <a href="/launch/">Create</a>
+        <a href="/services/">Services</a>
+        <a href="/marketplace/">Marketplace</a>
+        <a href="/resources/">Resources</a>
+      </nav>
+      <div class="p41-header-actions">
+        <a class="p41-github-link" href="https://github.com/ronnikc/agent-os-protocol" target="_blank" rel="noopener noreferrer">GitHub <span class="sr-only">(opens in a new tab)</span></a>
+        <a class="p41-download-link" href="/download/">Download</a>
+        <button id="p41-site-menu-btn" type="button" class="p41-menu-btn" aria-haspopup="dialog" aria-controls="p41-site-menu-dialog" aria-expanded="false">Site menu</button>
+      </div>
+    </div>
+  </header>
+
+  <dialog id="p41-site-menu-dialog" class="p41-menu-dialog" aria-labelledby="p41-menu-title">
+    <div class="p41-menu-dialog-inner">
+      <div class="p41-menu-head">
+        <h2 id="p41-menu-title">Site menu</h2>
+        <button type="button" class="p41-menu-close" data-p41-menu-close>Close</button>
+      </div>
+      <div>
+        <p class="p41-menu-group-label">Primary destinations</p>
+        <ul class="p41-menu-list">
+          <li><a href="/">Home</a></li>
+          <li><a href="/features/">Features</a></li>
+          <li><a href="/catalog/">Catalog</a></li>
+          <li><a href="/quickstart/">Quickstart</a></li>
+          <li><a href="https://lobby.agent-os-protocol.com/" target="_blank" rel="noopener noreferrer">Lobby</a></li>
+          <li><a href="/launch/">Create</a></li>
+          <li><a href="/services/">Services</a></li>
+          <li><a href="/marketplace/">Marketplace</a></li>
+          <li><a href="/resources/">Resources</a></li>
+          <li><a href="/download/">Download</a></li>
+        </ul>
+      </div>
+      <div>
+        <p class="p41-menu-group-label">Trust, Wallet &amp; News</p>
+        <ul class="p41-menu-list">
+          <li><a href="/trust/">Trust &amp; Evidence</a></li>
+          <li><a href="/verify/" aria-current="page">Offline Verifier</a></li>
+          <li><a href="/mainnet-proof/">Mainnet Proof Pilot</a></li>
+          <li><a href="/wallet/">Agent Wallet</a></li>
+          <li><a href="/news/">Release News</a></li>
+        </ul>
+      </div>
+    </div>
+  </dialog>
+
+  <main id="main-content" class="p41-page">
+    <nav class="p41-breadcrumbs" aria-label="Breadcrumb">
+      <a href="/">Home</a>
+      <span aria-hidden="true">/</span>
+      <a href="/trust/">Trust &amp; Evidence</a>
+      <span aria-hidden="true">/</span>
+      <span aria-current="page">Offline Verifier</span>
+    </nav>
+
+    <section class="p41-page-hero">
+      <div class="p41-meta-row">
+        <span class="p41-verdict verified">✓ Air-Gapped · connect-src 'none'</span>
+        <span class="p41-tag">Strict CSP · Zero Inline Scripts</span>
+        <span class="p41-tag">Fail-Closed Pinned Signer Required</span>
+      </div>
+      <h1 class="p38-h1">Air-Gapped Offline Cryptographic Verifier</h1>
+      <p>Verify Open Protocol <code>v1.0–v2.0</code> artifacts (<code>DecisionReceipt</code>, <code>AgentPassport</code>, <code>ExecutionAttestation</code>, and <code>ResilienceCertificate</code>) locally using W3C <code>crypto.subtle</code> (<code>Ed25519</code>, <code>ES256</code>) and bundled pure-JS NIST FIPS-204 (<code>ML-DSA-65</code>) &amp; FIPS-205 (<code>SLH-DSA-SHA2-128s</code>). Unsigned JSON or unpinned signers are rejected fail-closed.</p>
+      <div class="p41-cta-row">
+        <a class="p41-btn-secondary" href="/trust/">Read 9 Proof Boundaries</a>
+        <a class="p41-btn-secondary" href="/mainnet-proof/">Mainnet Proof Pilot</a>
+        <a class="p41-btn-secondary" href="/try/">60-Second Interactive Tour</a>
+      </div>
     </section>
 
-    <section class="card">
-      <h2>Embeddable "Verified by Agent OS Protocol" Trust Badge</h2>
-      <div class="badge-preview">✓ Verified by Agent OS Protocol · Open Protocol v2.0 · Hybrid ML-DSA-65</div>
-      <pre>[![Verified by Agent OS Protocol](https://img.shields.io/badge/Verified_by-Agent_OS_Protocol_v4.0-22d3ee?style=flat-square)](https://agent-os-protocol.com/verify)</pre>
+    <section class="p41-card p41-section-gap" aria-labelledby="p41-verifier-form-heading">
+      <h2 id="p41-verifier-form-heading" class="p38-h2">Verify Artifact JSON Offline</h2>
+      <p class="p38-muted">Public keys only — this page never requests private keys, recovery phrases, or wallet signatures.</p>
+
+      <div class="p41-form-stack">
+        <div class="p41-field">
+          <label for="artifactFile">Upload JSON artifact file (optional — stays strictly in browser memory)</label>
+          <input id="artifactFile" class="p41-file-input" type="file" accept=".json,application/json">
+        </div>
+
+        <div class="p41-field">
+          <label for="artifactInput">Artifact JSON payload + signature envelope</label>
+          <textarea id="artifactInput" class="p41-textarea" placeholder="Paste Open Protocol JSON artifact here (or load a live WebCrypto test sample below)..."></textarea>
+        </div>
+
+        <div class="p41-field">
+          <label for="pinnedKeysInput">Pinned trusted signer public key(s) — hex or base64url (one per line, required for Verified verdict)</label>
+          <textarea id="pinnedKeysInput" class="p41-textarea p41-textarea-compact" placeholder="Paste expected Ed25519 / ES256 / ML-DSA-65 / SLH-DSA-SHA2-128s public key (hex or base64url)..."></textarea>
+        </div>
+
+        <div class="p41-cta-row">
+          <button id="verifyBtn" type="button" class="p41-btn-primary">Verify offline</button>
+          <button id="sampleValidBtn" type="button" class="p41-btn-secondary">Check sample (valid WebCrypto)</button>
+          <button id="sampleTamperBtn" type="button" class="p41-btn-secondary">Check tampered sample</button>
+          <button id="clearBtn" type="button" class="p41-btn-secondary">Clear</button>
+        </div>
+      </div>
+
+      <div id="verifyStatusRegion" class="p41-callout" role="status" aria-live="polite">
+        <div class="p41-meta-row">
+          <span id="verifyBadge" class="p41-verdict offline">◌ Offline · Ready</span>
+          <span id="verifyScopeTag" class="p41-tag">No artifact checked yet</span>
+        </div>
+        <p id="verifySummary">Paste or upload a JSON artifact and supply a pinned signer public key to run fail-closed local cryptographic verification.</p>
+      </div>
+
+      <pre id="verifyOut" class="p41-pre" aria-label="Structured verification result">Ready. Strict fail-closed mode: unsigned JSON and unpinned signers return Unverified.</pre>
+    </section>
+
+    <section class="p41-card p41-section-gap" aria-labelledby="p41-scope-reminder-heading">
+      <h2 id="p41-scope-reminder-heading" class="p38-h2">What Offline Verification Proves — and What It Does Not</h2>
+      <p>A <strong>✓ Verified (offline)</strong> verdict confirms only that the artifact bytes match the cryptographic signature of a pinned public key and have not expired. It does <strong>not</strong> by itself prove:</p>
+      <ul class="p41-meta-list">
+        <li><strong>Payment settlement:</strong> Requires separate on-chain finality or facilitator settlement evidence.</li>
+        <li><strong>Fee sponsorship vs. entitlement:</strong> Sponsoring gas never grants buyer access to paid files.</li>
+        <li><strong>Artifact delivery &amp; recovery:</strong> Checked separately via content-addressed SHA-256 order ledgers.</li>
+        <li><strong>Live service availability &amp; acceptance:</strong> Air-gapped pages make zero network calls (`connect-src 'none'`) and never replace human acceptance.</li>
+      </ul>
+    </section>
+
+    <section class="p41-card" aria-labelledby="p41-badge-heading">
+      <h2 id="p41-badge-heading" class="p38-h2">Project Reference Badge Markdown</h2>
+      <p class="p38-muted">Use this link in repositories that publish verifiable Agent OS Protocol receipts (always publish your pinned signer key alongside receipts).</p>
+      <div class="p41-code-bar">
+        <span>Markdown link to /verify/</span>
+        <button id="copyBadgeBtn" type="button" class="p41-copy-btn">Copy</button>
+      </div>
+      <pre id="badgeCode" class="p41-pre"><code>[Verify Agent OS Protocol Receipts Offline](https://agent-os-protocol.com/verify/)</code></pre>
+      <p id="copyBadgeStatus" class="sr-only" role="status" aria-live="polite"></p>
     </section>
   </main>
-  <script type="module">
-    import { verifyMlDsa65, verifySlhDsaSha2_128s } from '../try/pq-browser-verifier.mjs';
-    const enc = new TextEncoder();
-    const out = document.getElementById('verifyOut');
-    document.getElementById('verifyBtn').addEventListener('click', async () => {
-      try {
-        const obj = JSON.parse(document.getElementById('artifactInput').value);
-        const kind = obj?.payload?.schema || obj?.schema || (obj?.payload?.version === 1 ? 'decision-receipt/v1' : 'unknown');
-        const digestHex = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(JSON.stringify(obj))))).map((b) => b.toString(16).padStart(2, '0')).join('');
-        const pqLoaded = typeof verifyMlDsa65 === 'function' && typeof verifySlhDsaSha2_128s === 'function';
-        out.textContent = JSON.stringify({
-          verifiedOffline: true,
-          detectedArtifactKind: kind,
-          sha256: digestHex,
-          nistFips204And205EngineReady: pqLoaded,
-          hasPqCosignature: Boolean(obj?.pq_cosignature || obj?.pqCosignature),
-        }, null, 2);
-      } catch (err) {
-        out.textContent = `INVALID JSON: ${err.message}`;
-      }
-    });
-  </script>
+
+  <footer class="p41-site-footer">
+    <div class="p41-footer-inner">
+      <nav class="p41-footer-nav" aria-label="Project resources">
+        <a href="/features/">Features</a>
+        <a href="/catalog/">Catalog (315)</a>
+        <a href="/quickstart/">Quickstart</a>
+        <a href="/download/">Download</a>
+        <a href="/launch/">Create Agent</a>
+        <a href="/wallet/">Agent Wallet</a>
+        <a href="/services/">Services</a>
+        <a href="/marketplace/">Marketplace</a>
+        <a href="/trust/">Trust &amp; Evidence</a>
+        <a href="/verify/">Verify Proof</a>
+        <a href="/try/">Try Live</a>
+        <a href="/news/">News</a>
+        <a href="/resources/">Resources</a>
+      </nav>
+      <div class="p41-footer-meta">
+        <div>
+          <p>Agent OS Protocol is open source under the Apache License 2.0. Air-gapped verifier runs strictly offline (`connect-src 'none'`).</p>
+          <p>Copyright © 2026 R Digital. All rights reserved.</p>
+        </div>
+        <a class="p41-footer-credit" href="https://r-digital.tech/" target="_blank" rel="noopener noreferrer">
+          <img src="/images/r-digital-logo.svg" alt="" width="24" height="24">
+          <span>Powered by R Digital</span>
+        </a>
+      </div>
+    </div>
+  </footer>
+
+  <script type="module" src="/shared/site-shell.js"></script>
+  <script type="module" src="/verify/verifier.js"></script>
 </body>
 </html>

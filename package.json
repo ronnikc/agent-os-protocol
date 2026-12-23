@@ -130,6 +130,8 @@
     "verify-phase41-catalog-parity": "tsx agent-os/scripts/verify-phase41-catalog-parity.ts",
     "verify-phase41-whatif-calculator": "tsx agent-os/scripts/verify-phase41-whatif-calculator.ts",
     "verify-phase41-commerce-continuity": "tsx agent-os/scripts/verify-phase41-commerce-continuity.ts",
+    "verify-phase41-trust-evidence": "tsx agent-os/scripts/verify-phase41-trust-evidence.ts",
+    "verify-phase41-downloads-and-news": "tsx agent-os/scripts/verify-phase41-downloads-and-news.ts",
     "verify-v6-review": "node --test agent-os/scripts/verify-v6-review.mjs",
     "benchmark-takeover": "tsx agent-os/scripts/benchmark-takeover.ts",
     "benchmark-workbench-ui": "tsx agent-os/scripts/benchmark-workbench-ui.ts",
