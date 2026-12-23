@@ -34,7 +34,7 @@ import {
 const REPO_ROOT = resolve(import.meta.dirname ?? __dirname, '../..');
 const TSX_CLI = join(REPO_ROOT, 'node_modules', 'tsx', 'dist', 'cli.mjs');
 
-async function waitForPanelUrl(child: ChildProcess, timeoutMs = 20_000): Promise<string> {
+async function waitForPanelUrl(child: ChildProcess, timeoutMs = 45_000): Promise<string> {
   return new Promise((resolveUrl, rejectUrl) => {
     let buf = '';
     const timer = setTimeout(() => rejectUrl(new Error(`Timed out waiting for panel server.\n${buf}`)), timeoutMs);

@@ -292,23 +292,23 @@ export function ThreadWorkspaceView({
             />
           </div>
 
-          <div className="mt-2.5 max-h-[540px] space-y-1.5 overflow-y-auto" role="listbox" aria-label="Available coding threads">
+          <div className="mt-2.5 max-h-[540px] space-y-1.5 overflow-x-hidden overflow-y-auto" role="listbox" aria-label="Available coding threads">
             <button
               type="button"
               role="option"
               aria-selected={activeThreadId === ACTIVE_WORKSPACE_ID}
-              className="wb-btn wb-nav-item w-full flex-col items-start gap-1 py-2.5"
+              className="wb-btn wb-nav-item w-full min-w-0 flex-col items-start gap-1 overflow-hidden py-2.5"
               style={activeThreadId === ACTIVE_WORKSPACE_ID ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
               onClick={() => onSelectThread(ACTIVE_WORKSPACE_ID)}
               data-testid="thread-item-shared"
             >
-              <div className="flex w-full items-center justify-between gap-2">
+              <div className="flex w-full min-w-0 items-center justify-between gap-2">
                 <span className="truncate font-semibold">Shared workspace</span>
-                <span className="wb-badge">Checkout</span>
+                <span className="wb-badge shrink-0">Checkout</span>
               </div>
-              <span className="wb-muted flex items-center gap-1 truncate font-mono text-[10px]">
-                <GitBranch size={10} aria-hidden="true" />
-                {workspace?.branch ?? 'main'}
+              <span className="wb-muted flex w-full min-w-0 items-center gap-1 font-mono text-[10px]">
+                <GitBranch size={10} className="shrink-0" aria-hidden="true" />
+                <span className="truncate">{workspace?.branch ?? 'main'}</span>
               </span>
             </button>
 

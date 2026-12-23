@@ -39,7 +39,6 @@
     "resources": {
       "../../../dist/sidecar/": "dist/sidecar/",
       "../../../dist/workbench-ui/": "dist/workbench-ui/",
-      "../../../agent-os-panel/": "agent-os-panel/",
       "../../../agent-os/sub-agents/agents/": "agent-os/sub-agents/agents/",
       "../../../agent-os/sub-agents/skills/": "agent-os/sub-agents/skills/"
     },
