@@ -111,7 +111,7 @@ async function main() {
       }
     });
 
-    await check('Desktop bootstrap uses bundled script/css with zero inline <script> and keeps legacy default', () => {
+    await check('Desktop bootstrap uses bundled script/css with zero inline <script> and opens canonical unified `/`', () => {
       const desktopSrc = join(REPO_ROOT, 'apps', 'desktop', 'src');
       const html = readFileSync(join(desktopSrc, 'index.html'), 'utf8');
       const inlineScriptRe = /<script(?![^>]*\bsrc=)[^>]*>[\s\S]*?<\/script>/gi;
@@ -122,7 +122,7 @@ async function main() {
 
       const js = readFileSync(join(desktopSrc, 'bootstrap.js'), 'utf8');
       assert.ok(js.includes('get_sidecar_info'), 'bootstrap.js must invoke get_sidecar_info');
-      assert.equal(js.includes('workbench=1'), false, 'bootstrap.js must preserve legacy default landing page');
+      assert.equal(js.includes('legacy=1'), false, 'bootstrap.js must open unified desktop shell on / by default');
     });
 
     await check('tauri.conf.json enforces strict script-src CSP, packages dist/workbench-ui/, and matches root package.json version', () => {
@@ -144,7 +144,7 @@ async function main() {
       assert.ok(conf.bundle.longDescription.includes('142 specialist AI agents'));
     });
 
-    await check('resolveRuntimePaths and resolvePanelAssetTarget enforce legacy default, ?legacy=1 override, fallback, and traversal block', () => {
+    await check('resolveRuntimePaths and resolvePanelAssetTarget enforce unified desktop default, ?legacy=1 transition rollback, fallback, and traversal block', () => {
       const paths = resolveRuntimePaths({ defaultRepoRoot: REPO_ROOT, env: {}, desktopMode: false });
       assert.equal(paths.workbenchUiDir, join(REPO_ROOT, 'dist', 'workbench-ui'));
 
@@ -157,13 +157,13 @@ async function main() {
       writeFileSync(join(fakePanel, 'index.html'), '<html>legacy</html>');
       writeFileSync(join(fakeWb, 'index.html'), '<html>workbench</html>');
 
-      // Default `/` stays legacy
+      // Default `/` now serves unified workbench shell (Sprint 40.0.9 Cutover PR A / DEL-01)
       const def = resolvePanelAssetTarget({ pathname: '/', panelDir: fakePanel, workbenchUiDir: fakeWb, env: {} });
       assert.ok(!('error' in def));
-      assert.equal(def.surface, 'legacy');
-      assert.equal(def.strictCsp, true, 'the legacy Panel is served under a strict CSP too');
+      assert.equal(def.surface, 'workbench');
+      assert.equal(def.strictCsp, true, 'unified desktop shell is served under a strict CSP');
 
-      // `?legacy=1` overrides AGENT_OS_WORKBENCH_UI=1 and /workbench/
+      // `?legacy=1` transition rollback still works during Cutover PR A
       const forcedLegacy = resolvePanelAssetTarget({
         pathname: '/workbench/',
         searchParams: new URLSearchParams('legacy=1'),
@@ -232,13 +232,13 @@ async function main() {
 
       const baseUrl = await waitForPanelUrl(panelProc);
 
-      // 1. Default `/` remains legacy panel
+      // 1. Default `/` now serves unified desktop shell (Sprint 40.0.9 Cutover PR A)
       const rootRes = await fetch(`${baseUrl}/`);
       assert.equal(rootRes.status, 200);
       const rootHtml = await rootRes.text();
-      assert.ok(rootHtml.includes('Agent OS Panel'), 'GET / must serve legacy panel by default');
+      assert.ok(rootHtml.includes('<div id="root"></div>'), 'GET / must serve unified desktop shell by default');
 
-      // 2. Explicit `/?legacy=1` serves legacy panel
+      // 2. Explicit `/?legacy=1` transition rollback remains verifiable in PR A
       const legacyRes = await fetch(`${baseUrl}/?legacy=1`);
       assert.equal(legacyRes.status, 200);
       assert.ok((await legacyRes.text()).includes('Agent OS Panel'));
@@ -277,7 +277,7 @@ async function main() {
       assert.equal(capRes.status, 200);
       const caps = (await capRes.json()) as Record<string, unknown>;
       assert.equal(caps.ok, true);
-      assert.equal(caps.defaultSurface, 'legacy');
+      assert.equal(caps.defaultSurface, 'workbench');
       assert.equal(caps.workbenchUiAvailable, true);
       assert.equal(caps.legacyFallbackPath, '/?legacy=1');
       assert.equal(caps.ptyAllowed, true);

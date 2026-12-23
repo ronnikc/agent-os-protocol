@@ -725,14 +725,14 @@ async function main(): Promise<void> {
       const tokenQ = `token=${encodeURIComponent(info.token!)}`;
       const deskHdr = { 'X-Agent-OS-Token': info.token! };
       // The former query-string path is gone: it neither sets a cookie nor consumes the code.
-      const legacyQuery = await api(dport, 'GET', `/index.html?${tokenQ}&desktop=1&pair=${info.operatorPairCode}`);
-      assert.equal(legacyQuery.status, 200);
-      assert.equal(/agent_os_op/i.test(legacyQuery.setCookie), false, 'no operator cookie on the first load');
-      assert.equal(SECRET_RE.test(legacyQuery.text) || legacyQuery.text.includes(info.operatorPairCode!), false, 'first-load body carries neither code nor secret');
-      assert.ok(legacyQuery.text.includes('<script type="module" src="main.js"></script>'), 'the legacy page loads its external module entry');
-      const mainJs = await api(dport, 'GET', `/main.js?${tokenQ}`, undefined, deskHdr);
-      assert.equal(mainJs.status, 200);
-      assert.ok(mainJs.text.includes('./lib/operator-pairing.js'), 'the legacy page loads the pairing module');
+      // Phase 40 Cutover PR A (DEL-01): `/` and `/index.html` now serve the unified desktop shell.
+      const firstLoad = await api(dport, 'GET', `/index.html?${tokenQ}&desktop=1&pair=${info.operatorPairCode}`);
+      assert.equal(firstLoad.status, 200);
+      assert.equal(/agent_os_op/i.test(firstLoad.setCookie), false, 'no operator cookie on the first load');
+      assert.equal(SECRET_RE.test(firstLoad.text) || firstLoad.text.includes(info.operatorPairCode!), false, 'first-load body carries neither code nor secret');
+      assert.match(firstLoad.text, /<script type="module"[^>]+src="\/workbench\/assets\/[^"]+\.js"><\/script>/, 'the unified desktop entry loads its external module bundle');
+      const wbApiBoot = readFileSync(join(REPO_ROOT, 'apps', 'workbench-ui', 'src', 'api.ts'), 'utf8');
+      assert.ok(wbApiBoot.includes('operatorPair'), 'the unified desktop shell wires fragment-based operator pairing');
       // Without the desktop token the API (and so pairing) is refused outright.
       const noTok = await api(dport, 'POST', '/api/workbench/operator/pair', { code: info.operatorPairCode }, { Origin: dOrigin });
       assert.equal(noTok.status >= 400 && noTok.status < 500, true, `pairing without the desktop token refused: ${noTok.status}`);

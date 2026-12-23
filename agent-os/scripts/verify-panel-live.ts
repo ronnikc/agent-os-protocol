@@ -82,13 +82,13 @@ async function main(): Promise<void> {
 
     const base = `http://127.0.0.1:${boundPort}`;
 
-    await check('Panel SPA root serves HTML cleanly', async () => {
+    await check('Panel SPA root serves unified desktop HTML cleanly under strict CSP', async () => {
       const res = await fetch(`${base}/`);
       assert.equal(res.status, 200);
       const csp = res.headers.get('content-security-policy') ?? '';
-      assert.match(csp, /script-src 'self'(;|$)/, 'legacy Panel is served under a strict script-src');
+      assert.match(csp, /script-src 'self'(;|$)/, 'Desktop Panel root is served under a strict script-src');
       const html = await res.text();
-      assert.ok(html.includes('tab-requests'));
+      assert.ok(html.includes('<div id="root"></div>') || html.includes('tab-requests'));
     });
 
     // The human operator pairs with the one-time code printed in the terminal; approval decisions

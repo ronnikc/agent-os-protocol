@@ -577,6 +577,31 @@ export async function pairOperator(code: string, signal?: AbortSignal): Promise<
   return { paired: true };
 }
 
+const DESKTOP_PAIR_CODE_RE = /^aosop_[0-9a-f]{32,128}$/;
+let desktopFragmentConsumed = false;
+
+/**
+ * Consume the desktop Tauri bootstrap `#operatorPair=<code>` fragment once on boot,
+ * strip the fragment from the address bar immediately, and POST the code to pair.
+ */
+export async function pairOperatorFromDesktopFragment(): Promise<boolean> {
+  if (desktopFragmentConsumed || typeof window === 'undefined' || !window.location) return false;
+  const raw = window.location.hash.startsWith('#') ? window.location.hash.slice(1) : '';
+  if (!raw) return false;
+  const params = new URLSearchParams(raw);
+  const code = params.get('operatorPair');
+  if (code === null) return false;
+  desktopFragmentConsumed = true;
+  window.history.replaceState(null, '', window.location.pathname + window.location.search);
+  if (!DESKTOP_PAIR_CODE_RE.test(code)) return false;
+  try {
+    await pairOperator(code);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function handBackControllerSession(
   id: string,
   signal?: AbortSignal,

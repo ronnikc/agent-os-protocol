@@ -11,7 +11,12 @@ import '@fontsource/jetbrains-mono/400.css';
 import '@fontsource/jetbrains-mono/500.css';
 import './styles.css';
 import { App } from './App';
+import { pairOperatorFromDesktopFragment } from './api';
 import { OperatorPairPage, isOperatorPairRoute } from './isolation/OperatorPairing';
+
+if (!isOperatorPairRoute(window.location.pathname)) {
+  void pairOperatorFromDesktopFragment();
+}
 
 const container = document.getElementById('root');
 if (!container) {

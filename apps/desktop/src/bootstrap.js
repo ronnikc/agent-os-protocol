@@ -195,7 +195,7 @@ async function pollSidecarReady() {
         pair = null;
       }
       const pairFragment = typeof pair === 'string' && pair ? `#operatorPair=${encodeURIComponent(pair)}` : '';
-      // Preserves transition entry until Sprint 40.0.9 Cutover PR switches default `/` to unified desktop shell.
+      // Sprint 40.0.9 Cutover PR A (DEL-01): `/` serves the unified 11-workspace desktop shell by default.
       window.location.replace(
         `http://127.0.0.1:${info.panelPort}/?token=${encodeURIComponent(info.token)}&desktop=1${pairFragment}`,
       );
