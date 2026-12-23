@@ -59,8 +59,8 @@ export const RESOURCE_ITEMS = Object.freeze([
   { title: 'Age of Jarls Agent Deployer', href: '/apps/age-of-jarls/', category: 'demos', tags: ['age-of-jarls', 'game', 'byok', 'cis-8004', 'app'], desc: 'External game integration showcasing BYOK session-only keys and CIS-8004 agent IDs.' },
 
   // News, Feeds & Machine-Readable Indexes
-  { title: 'Release News & Engineering Chronicle', href: '/news/', category: 'news', tags: ['news', 'blog', 'releases', 'changelog', 'history'], desc: 'Complete archive of shipped releases from v1.0.0 through v6.4.0.' },
-  { title: 'Latest Release: v6.4.0 Announcement', href: '/news/v6.4.0.html', category: 'news', tags: ['v6.4.0', 'latest', 'website', 'phase 41', 'zero-legacy'], desc: 'Unified DESIGN.md public website, 315-page canonical catalog, fail-closed verifier, and final 6.x legacy retirement.' },
+  { title: 'Release News & Engineering Chronicle', href: '/news/', category: 'news', tags: ['news', 'blog', 'releases', 'changelog', 'history'], desc: 'Complete archive of shipped releases from v1.0.0 through v6.5.0.' },
+  { title: 'Latest Release: v6.5.0 Announcement', href: '/news/v6.5.0.html', category: 'news', tags: ['v6.5.0', 'latest', 'phase 42', 'local llm', 'forge', 'parity'], desc: 'Full 6.x functional parity across 104 capabilities & 12 connected journeys, Local LLMs & Forge website refresh, and recovery hardening.' },
   { title: 'RSS 2.0 Release Feed (/news/rss.xml)', href: '/news/rss.xml', category: 'news', tags: ['rss', 'xml', 'feed', 'subscribe'], desc: 'Standard RSS 2.0 feed covering every shipped Agent OS Protocol release.' },
   { title: 'AI-Readable Site Summary (/llms.txt)', href: '/llms.txt', category: 'news', tags: ['llms', 'ai', 'index', 'machine-readable'], desc: 'Concise machine-readable guide to canonical URLs, counts, and verification rules.' },
   { title: 'Canonical XML Sitemap (/sitemap.xml)', href: '/sitemap.xml', category: 'news', tags: ['sitemap', 'seo', 'xml', 'urls'], desc: 'Authoritative XML sitemap listing all public routes and release posts.' },
