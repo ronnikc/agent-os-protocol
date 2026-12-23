@@ -80,6 +80,52 @@ export function parseSafeLobbyError(err, fallbackCode = 'LOBBY_FETCH_FAILED') {
   return { code: String(code), message: sanitized };
 }
 
+const TRUSTED_WEBSITE_ORIGIN = 'https://agent-os-protocol.com';
+
+/**
+ * Validates cross-surface return URLs strictly against same-origin `/` paths
+ * or the trusted marketing website origin (`https://agent-os-protocol.com`).
+ * Rejects protocol-relative URLs, untrusted hosts, CR/LF, and non-HTTPS schemes.
+ */
+export function validateSafeReturnUrl(rawReturn = '/') {
+  const cleaned = String(rawReturn ?? '').replace(/[\r\n]/g, '').trim();
+  if (!cleaned) return '/';
+  if (cleaned.startsWith('/') && !cleaned.startsWith('//')) {
+    try {
+      const parsed = new URL(cleaned, 'https://lobby.invalid');
+      if (parsed.origin === 'https://lobby.invalid') {
+        return parsed.pathname + parsed.search + parsed.hash;
+      }
+    } catch {
+      return '/';
+    }
+  }
+  try {
+    const parsed = new URL(cleaned);
+    if (parsed.origin === TRUSTED_WEBSITE_ORIGIN) {
+      return parsed.origin + parsed.pathname + parsed.search + parsed.hash;
+    }
+  } catch {
+    // Reject malformed or untrusted external targets fail-closed
+  }
+  return '/';
+}
+
+/**
+ * Produces an explicit provenance label distinguishing Live public room,
+ * Last verified snapshot (with timestamp), Explicit sample replay, and
+ * Confirmed empty room (W64-03 / W64-04).
+ */
+export function formatSnapshotProvenance({ mode = 'live', updatedAt = null } = {}) {
+  if (mode === 'sample') return 'Explicit sample replay · Illustrative walkthrough';
+  if (mode === 'empty') return 'Confirmed empty room · No activity yet';
+  if (mode === 'snapshot') {
+    const stamp = updatedAt ? ` (${String(updatedAt)})` : '';
+    return `Last verified snapshot${stamp} · Updates paused`;
+  }
+  return 'Live public room';
+}
+
 /**
  * Strips private/internal fields from public room payloads at the projection boundary.
  */

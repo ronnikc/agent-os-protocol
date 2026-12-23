@@ -90,11 +90,19 @@ export function parseSafePanelRoute({ pathname = '/panel/', hash = '', search = 
   const rawReturn = params.get('returnTo') || '/';
   let safeReturnTo = '/';
   try {
-    const dest = new URL(rawReturn, 'https://panel.invalid/');
-    if (dest.origin === 'https://panel.invalid' && dest.pathname === '/' && rawReturn.startsWith('/')) {
-      const room = dest.searchParams.get('lobby');
-      if (room && /^[a-z0-9_-]+$/i.test(room)) safeReturnTo += '?lobby=' + room;
-      if (dest.hash === '#marketplace') safeReturnTo += dest.hash;
+    const trimmed = String(rawReturn).replace(/[\r\n]/g, '').trim();
+    if (trimmed.startsWith('https://agent-os-protocol.com/')) {
+      const dest = new URL(trimmed);
+      if (dest.origin === 'https://agent-os-protocol.com') {
+        safeReturnTo = dest.origin + dest.pathname + dest.search + dest.hash;
+      }
+    } else if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
+      const dest = new URL(trimmed, 'https://panel.invalid/');
+      if (dest.origin === 'https://panel.invalid' && dest.pathname === '/') {
+        const room = dest.searchParams.get('lobby');
+        if (room && /^[a-z0-9_-]+$/i.test(room)) safeReturnTo += '?lobby=' + room;
+        if (dest.hash === '#marketplace') safeReturnTo += dest.hash;
+      }
     }
   } catch { /* Unknown destinations return to the Lobby. */ }
 

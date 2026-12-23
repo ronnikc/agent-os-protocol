@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Agent Wallet Architecture &amp; Isolation Guide | Agent OS Protocol</title>
+  <meta name="description" content="Understand how Agent OS Protocol separates Owner, Dedicated Payer, Sponsor, and Buyer roles using the isolated non-custodial wallet.agent-os-protocol.com origin and Browse-Only $0 defaults.">
+  <link rel="canonical" href="https://agent-os-protocol.com/wallet/">
+  <meta property="og:site_name" content="Agent OS Protocol">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://agent-os-protocol.com/wallet/">
+  <meta property="og:title" content="Agent Wallet Architecture &amp; Isolation Guide | Agent OS Protocol">
+  <meta property="og:description" content="Non-custodial dedicated payer wallets on their own strict-CSP origin. Browse only · $0 default.">
+  <meta property="og:image" content="https://agent-os-protocol.com/images/og-card.jpg">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/shared/phase38-design-system.css">
+  <link rel="stylesheet" href="/shared/site-shell.css">
+</head>
+<body>
+  <a class="p38-skip-link" href="#main-content">Skip to main content</a>
+
+  <header class="p41-site-header">
+    <div class="p41-header-inner">
+      <a class="p41-brand" href="/">
+        <svg aria-hidden="true" viewBox="0 0 24 24" width="28" height="28">
+          <defs>
+            <linearGradient id="p41-g1" x1="0%" y1="100%" x2="100%" y2="0%"><stop offset="0%" stop-color="#00E5D4"/><stop offset="100%" stop-color="#318CFF"/></linearGradient>
+            <linearGradient id="p41-g2" x1="0%" y1="100%" x2="100%" y2="0%"><stop offset="0%" stop-color="#318CFF"/><stop offset="100%" stop-color="#9B5CFF"/></linearGradient>
+            <linearGradient id="p41-g3" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#9B5CFF"/><stop offset="100%" stop-color="#C85BFF"/></linearGradient>
+            <linearGradient id="p41-g4" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#00E5D4"/><stop offset="100%" stop-color="#00C0B0"/></linearGradient>
+          </defs>
+          <path d="M 6.5,19.5 L 2.5,12.5 L 6.8,12.5 L 9.3,16.8 Z" fill="url(#p41-g4)"/>
+          <path d="M 2.5,11.5 L 6.5,4.5 L 9.3,7.2 L 6.8,11.5 Z" fill="url(#p41-g1)"/>
+          <path d="M 7.5,3.5 L 16.5,3.5 L 14.2,7.0 L 9.8,7.0 Z" fill="url(#p41-g2)"/>
+          <path d="M 17.5,4.5 L 21.5,11.5 L 17.2,11.5 L 14.7,7.2 Z" fill="url(#p41-g3)"/>
+          <path d="M 21.5,12.5 L 17.5,19.5 L 14.7,16.8 L 17.2,12.5 Z" fill="url(#p41-g2)"/>
+          <path d="M 16.5,20.5 L 7.5,20.5 L 9.8,17.0 L 14.2,17.0 Z" fill="url(#p41-g1)"/>
+          <path d="M 14.2,7.0 L 17.2,11.5 L 14.2,17.0 L 11.2,11.5 Z" fill="rgba(155, 92, 255, 0.15)" stroke="#9B5CFF" stroke-width="0.5"/>
+        </svg>
+        <span class="p41-brand-text">Agent OS Protocol</span>
+      </a>
+      <nav class="p41-nav" aria-label="Primary navigation">
+        <a href="/features/">Features</a>
+        <a href="/catalog/">Catalog</a>
+        <a href="/quickstart/">Quickstart</a>
+        <a href="https://lobby.agent-os-protocol.com/" target="_blank" rel="noopener noreferrer">Lobby</a>
+        <a href="/launch/">Create</a>
+        <a href="/services/">Services</a>
+        <a href="/marketplace/">Marketplace</a>
+        <a href="/resources/">Resources</a>
+      </nav>
+      <div class="p41-header-actions">
+        <a class="p41-github-link" href="https://github.com/ronnikc/agent-os-protocol" target="_blank" rel="noopener noreferrer">GitHub <span class="sr-only">(opens in a new tab)</span></a>
+        <a class="p41-download-link" href="/download/">Download</a>
+        <button id="p41-site-menu-btn" type="button" class="p41-menu-btn" aria-haspopup="dialog" aria-controls="p41-site-menu-dialog" aria-expanded="false">Site menu</button>
+      </div>
+    </div>
+  </header>
+
+  <dialog id="p41-site-menu-dialog" class="p41-menu-dialog" aria-labelledby="p41-menu-title">
+    <div class="p41-menu-dialog-inner">
+      <div class="p41-menu-head">
+        <h2 id="p41-menu-title">Site menu</h2>
+        <button type="button" class="p41-menu-close" data-p41-menu-close>Close</button>
+      </div>
+      <div>
+        <p class="p41-menu-group-label">Primary destinations</p>
+        <ul class="p41-menu-list">
+          <li><a href="/">Home</a></li>
+          <li><a href="/features/">Features</a></li>
+          <li><a href="/catalog/">Catalog</a></li>
+          <li><a href="/quickstart/">Quickstart</a></li>
+          <li><a href="https://lobby.agent-os-protocol.com/" target="_blank" rel="noopener noreferrer">Lobby</a></li>
+          <li><a href="/launch/">Create</a></li>
+          <li><a href="/services/">Services</a></li>
+          <li><a href="/marketplace/">Marketplace</a></li>
+          <li><a href="/resources/">Resources</a></li>
+          <li><a href="/download/">Download</a></li>
+        </ul>
+      </div>
+      <div>
+        <p class="p41-menu-group-label">Trust, Wallet &amp; News</p>
+        <ul class="p41-menu-list">
+          <li><a href="/trust/">Trust &amp; Evidence</a></li>
+          <li><a href="/verify/">Offline Verifier</a></li>
+          <li><a href="/wallet/" aria-current="page">Agent Wallet</a></li>
+          <li><a href="/news/">Release News</a></li>
+          <li><a href="https://lobby.agent-os-protocol.com/panel/" target="_blank" rel="noopener noreferrer">Guest Panel</a></li>
+          <li><a href="https://github.com/ronnikc/agent-os-protocol" target="_blank" rel="noopener noreferrer">GitHub</a></li>
+        </ul>
+      </div>
+    </div>
+  </dialog>
+
+  <main id="main-content" class="p41-page">
+    <section class="p41-page-hero">
+      <div class="p41-meta-row">
+        <span class="p41-tag mint">Isolated Origin · Non-Custodial</span>
+        <span class="p41-tag">Browse only · $0 Default</span>
+        <span class="p41-tag">Zero Keys on Marketing Site</span>
+      </div>
+      <h1 class="p38-h1">Agent Wallet Security &amp; Separate Roles</h1>
+      <p>The public marketing site (<code>agent-os-protocol.com</code>) <strong>never</strong> asks for your recovery phrase, vault passphrase, or transaction signatures. Signing and encrypted vault management live exclusively on the isolated strict-CSP origin <code>wallet.agent-os-protocol.com</code> or inside the native Desktop App.</p>
+      <div class="p41-cta-row">
+        <a class="p41-btn-primary" href="https://wallet.agent-os-protocol.com/" target="_blank" rel="noopener noreferrer">Open Isolated Web Agent Wallet →</a>
+        <a class="p41-btn-secondary" href="/download/">Install Native Desktop Wallet</a>
+        <a class="p41-btn-secondary" href="/launch/">Return to Create / Launch</a>
+        <a class="p41-btn-secondary" href="/trust/">Inspect Proof Boundaries</a>
+      </div>
+    </section>
+
+    <section aria-labelledby="p41-wallet-roles-heading" style="margin-bottom:28px;">
+      <h2 id="p41-wallet-roles-heading" class="p38-h2">Four Distinct Financial &amp; Governance Roles</h2>
+      <p class="p38-muted">Agent OS Protocol keeps each party separate so you always know who authorizes a cap, who signs, who covers fees, and who receives deliverables.</p>
+      <div class="p41-grid">
+        <article class="p41-card">
+          <span class="p41-tag mint">1. Owner</span>
+          <h3 class="p38-h3">You — Policy &amp; Freeze Authority</h3>
+          <p>Holds the primary Concordium account or passkey identity, defines Spend Control limits (defaulting strictly to <strong>Browse only · $0</strong>), and can freeze or revoke an agent immediately.</p>
+        </article>
+        <article class="p41-card">
+          <span class="p41-tag purple">2. Dedicated Payer</span>
+          <h3 class="p38-h3">Isolated Bounded Agent Account</h3>
+          <p>A separate account (distinct from your main account and its 29-byte Concordium aliases) managed on <code>wallet.agent-os-protocol.com</code> or in your OS Keychain. Holds only what you explicitly fund.</p>
+        </article>
+        <article class="p41-card">
+          <span class="p41-tag amber">3. Sponsor</span>
+          <h3 class="p38-h3">Optional Network Fee Payer</h3>
+          <p>When a sponsored rail covers gas/transaction fees, the sponsor pays network fees only — a sponsor never receives access to your private buyer deliverable (<code>404</code> denial enforced server-side).</p>
+        </article>
+        <article class="p41-card">
+          <span class="p41-tag">4. Buyer</span>
+          <h3 class="p38-h3">Authorized Deliverable Recipient</h3>
+          <p>Receives private SHA-256 verified outputs and can recover an original interrupted delivery at <code>0 CCD</code> extra cost via <a href="/services/">Services</a> / <a href="/launch/#buyer-orders">Orders</a>.</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="p41-card" aria-labelledby="p41-wallet-guarantees">
+      <h2 id="p41-wallet-guarantees" class="p38-h2">How Your Control Stays Intact</h2>
+      <ul>
+        <li><strong>Strict Origin Isolation:</strong> <code>wallet.agent-os-protocol.com</code> runs with zero third-party CDNs, <code>frame-ancestors 'none'</code>, WebCrypto <code>AES-256-GCM</code> + <code>PBKDF2-SHA256</code> (600,000 iterations), and single-transaction IndexedDB v2 multi-wallet commits.</li>
+        <li><strong>Out-of-Band Human Approval:</strong> Chat text, model tool calls, voice transcripts, and notifications can never sign a transfer (<code>VOICE_CANNOT_SIGN</code>, <code>NOTIFICATION_CANNOT_SIGN</code>).</li>
+        <li><strong>Safe Cancellation &amp; Return:</strong> Cancelling a wallet request or closing the popup keeps your existing vault and draft intact and returns safely to <a href="/launch/">/launch/</a>, <a href="/services/">/services/</a>, or <a href="/marketplace/">/marketplace/</a>.</li>
+        <li><strong>Disposable Vault Migration:</strong> Encrypted <code>.aos-vault.json</code> backups verify raw bytes and migrate cleanly between the Web Agent Wallet and Native Desktop App.</li>
+      </ul>
+    </section>
+  </main>
+
+  <footer class="p41-site-footer">
+    <div class="p41-footer-inner">
+      <nav class="p41-footer-nav" aria-label="Footer navigation">
+        <a href="/">Home</a>
+        <a href="/features/">Features</a>
+        <a href="/catalog/">Catalog</a>
+        <a href="/quickstart/">Quickstart</a>
+        <a href="/download/">Download</a>
+        <a href="/trust/">Trust</a>
+        <a href="/verify/">Offline Verifier</a>
+        <a href="/news/">News</a>
+        <a href="/resources/">Resources</a>
+        <a href="https://wallet.agent-os-protocol.com/" target="_blank" rel="noopener noreferrer">Isolated Web Wallet</a>
+        <a href="https://github.com/ronnikc/agent-os-protocol" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </nav>
+      <div class="p41-footer-meta">
+        <span>Apache-2.0 open source · Browse only · $0 default · Copyright © 2026 R Digital</span>
+        <a class="p41-footer-credit" href="https://r-digital.tech/" target="_blank" rel="noopener noreferrer">
+          <img src="/images/r-digital-logo.svg" alt="" width="22" height="22">
+          <span>Powered by R Digital</span>
+        </a>
+      </div>
+    </div>
+  </footer>
+  <script type="module" src="/shared/site-shell.js"></script>
+</body>
+</html>
