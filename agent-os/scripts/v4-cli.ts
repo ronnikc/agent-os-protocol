@@ -140,7 +140,7 @@ async function main() {
   if (sub === 'demo') {
     const ed = generateKeyPairSync('ed25519');
     const pq = generateMlDsa65KeyPair();
-    const otel = new OtelGenAiTelemetryRecorder('agent-os-demo', '6.2.0');
+    const otel = new OtelGenAiTelemetryRecorder('agent-os-demo', '6.3.0');
     const rt = new SwarmSessionRuntime({
       sessionId: 'agent-os-demo-60s',
       goal: '60-second governed multi-agent swarm demonstration',

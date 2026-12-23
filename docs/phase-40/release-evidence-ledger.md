@@ -5,7 +5,7 @@
 
 [Phase overview](README.md) · [Execution Order](execution.md) · [Installed Acceptance Matrix](installed-acceptance-matrix.md) · [Legacy Deletion Register](legacy-deletion-register.md)
 
-- **Target Release:** `v6.3.0` (Pre-release implementation delivered — STOP strictly before `v6.3.0` version bump, tag, or publish for Astra independent review & fix sprint; repository remains at `6.2.0`)
+- **Target Release:** `v6.3.0` (Owner-authorized release cut prepared after independent review & fix PR `#776` merged at `ac190ef1`; installed acceptance gates `D01`–`D14` and signing disclosures preserved honestly below)
 - **Implementation Baseline:** `v6.2.0` (`63cb010d`)
 - **Interactive Design Reference:** `Agent_OS_6.3.0_Desktop_Experience_Lab.html` (explored in desktop browser: 60 screenshots archived across 7 guide journeys, 11 sidebar pages, Windows/macOS/Linux OS profiles, `1280×900`, `1366×768`, `960×640`)
 - **Draft PR #647 Status:** Frozen / untouched
@@ -47,6 +47,7 @@ Before a cut, reconcile the [installed matrix](installed-acceptance-matrix.md) w
 | `40.0.7` | Wallet, approvals & native controls | PR `#773` (`5c908441`) | Merged | `ci_verified` | Reuses `6.1.0` wallet-only authority; Agent Identity & DIDs; Live Requests & Receipts; Win tray / macOS menu bar / Linux status fallback (`verify-phase40-wallet-bridge` 2/2) |
 | `40.0.8` | Presentation & advanced workflows (Checkpoint C) | PR `#773` (`5c908441`) | Merged | `ci_verified` | 45s sample Presenter (`0/7` leaks) + full 35/35 zero-orphan expert parity (Worktree/MCP/PTY/UI Assist/Ops Cockpit/Diagnostics) (`verify-phase40-presenter-privacy` 4/4) |
 | `40.0.9` | Installed acceptance, Cutover PR A, Deletion PR B & release review | PR `#774` (`7a97a6f4`, Cutover A) + PR `#775` (`869168ae`, Deletion B) | Merged | `ci_verified` | Separate Cutover PR A (`DEL-01`, 9/9 CI green) & Deletion PR B (`DEL-02`–`DEL-06`, `D14`); real Chromium verified (`0` console errors, `0` failed requests, `0 px` overflow); see independent review above |
+| **Review** | Independent review & fix sprint (real inference, persistent pause, SHA-256 restore, Presenter focus) | PR `#776` (`ac190ef1`) | Merged | `ci_verified` | Addressed findings from `869168ae` (`desktop_profile.rs`, `desktop-execution.ts`, `verify-phase40-execution.ts`, native-only Wallet/diagnostics, Presenter focus trap across 5 viewports); installed gates `D01`–`D14` remain open |
 
 ## 3. Installed Acceptance & Platform Matrix (`D01`–`D14` / `W01`–`W15`)
 

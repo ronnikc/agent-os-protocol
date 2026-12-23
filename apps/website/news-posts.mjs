@@ -9,6 +9,39 @@
 
 export const NEWS_POSTS = [
   {
+    version: '6.3.0',
+    slug: 'v6.3.0',
+    date: '2026-12-23',
+    phase: 'Phase 40 (Sprints 40.0.0–40.0.9) — Unified 11-Workspace Desktop App, Real Execution & Recovery Hardening, Zero-Orphan 35-View Parity & Desktop Legacy Retirement',
+    category: 'minor',
+    badge: 'Minor Release',
+    headline: 'Agent OS Protocol v6.3.0: Unified 11-Workspace Desktop App, Zero-Orphan 35-View Parity & Desktop Legacy Retirement',
+    summary:
+      'v6.3.0 delivers Phase 40 (Sprints 40.0.0–40.0.9, PRs #771–#775, and independent review & fix sprint #776): replaces the local desktop split interface with a compiled zero-CDN React 19 unified 11-workspace shell across 4 navigation groups (Workspace, Create, Control, System) with Dark and Light WCAG AA themes, Ctrl/Cmd+K command palette, canonical brand mark, T3-style 2-pane Thread List and Detail workspace, native Teams and Lobbies, honest Device and Model eligibility (unified memory counted once), opt-in Learning Studio wired to real Forge operations, blank private Services with fresh revision-bound Trials, single-authority Wallet and Approvals bridge, focus-trapped 45s Presenter Mode (0/7 private canary leaks), and complete 35/35 zero-orphan expert parity. Independent review #776 hardened profile-version startup gating and SHA-256 verified native snapshot/restore, required real local model or bound Forge generation inference (no prompt-echo deliverables), persisted local job pause across reloads with explicit interrupted-job retry, kept native desktop Wallet history and diagnostics bound strictly to native commands, and verified modal focus and layout across 960x640 to 1920x1080 in both themes plus high contrast, large type, and reduced motion. Separate Cutover PR A (#774) and Desktop Legacy Deletion PR B (#775) retired bundled desktop agent-os-panel/ HTML while preserving hosted /panel/?legacy=1 until Phase 41 (v6.4.0). macOS builds remain ad-hoc signed, Windows installers remain optionally unsigned without updater keys, and installed desktop acceptance (D01–D14, W01–W15), moderated human comprehension, physical assistive-technology checks, physical Windows Hello / Touch ID, live Fizzl Pay confirmation, unsuffixed Go nested modules, optional verifier RUSTSEC-2026-0620, and frozen Draft #647 remain separate gates.',
+    whyItMatters:
+      'Unifying the local Desktop App into one clear 11-workspace shell with full 35-view expert parity, real execution guards, and SHA-256 verified recovery removes desktop interface fragmentation without dropping a single power-user workflow.',
+    highlights: [
+      {
+        title: 'Unified 11-Workspace Desktop App & 35-View Zero-Orphan Parity (#771–#773)',
+        body: 'Ships the compiled zero-CDN React 19 desktop shell with canonical hexagonal prism branding, Dark/Light WCAG AA themes, Ctrl/Cmd+K navigation, T3-style 2-pane Thread Workspace, native Teams & Lobbies, Device & Model eligibility, opt-in Learning Studio, blank private Services & Trials, single-authority Wallet & Approvals, focus-trapped 45s Presenter Mode (0/7 leaks), and all 35 expert workflows preserved natively.',
+      },
+      {
+        title: 'Separate Desktop Cutover (PR A) & Desktop Legacy Retirement (PR B) (#774, #775)',
+        body: 'PR A cut default local desktop / entry over to the unified shell with direct Tauri #operatorPair= pairing; PR B removed bundled agent-os-panel/ from tauri.conf.json and retired local desktop /?legacy=1 classic HTML while preserving hosted /panel/?legacy=1 for Phase 41 (v6.4.0).',
+      },
+      {
+        title: 'Independent Review Hardening: Real Inference, Persistent Pause & SHA-256 Restore (#776)',
+        body: 'Requires a pinned local model or bound Forge generation for desktop agent jobs, persists local job pause across reloads with explicit interrupted-work retry, validates native profile restore manifests/payloads with SHA-256, requires fresh service trial output and explicit review, binds desktop Wallet/diagnostics strictly to native commands, and traps Presenter modal focus across 5 window sizes.',
+      },
+      {
+        title: 'Permanent Phase 40 Verification Suite & Honest Installed Gates (#771–#776)',
+        body: 'Wires 7 automated suites (startup recovery, device models, agents & work, learning consent, services & execution, wallet bridge, presenter privacy & packaging/deletion) into verify-phase40 and verify-all, while transparently tracking installed D01–D14 / W01–W15 acceptance and signing disclosures.',
+      },
+    ],
+    verifyCmd: 'npm run verify-phase40 && npm run verify-desktop-shell && npm run verify-desktop-packaging && npm run verify-release-workflows',
+    tags: ['v6.3.0', 'Minor Release', 'Desktop App', 'Workbench UI', 'Zero-Orphan Parity', 'Thread Workspace', 'Presenter Mode', 'Phase 40'],
+  },
+  {
     version: '6.2.0',
     slug: 'v6.2.0',
     date: '2026-12-23',
