@@ -11,6 +11,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { runInNewContext } from 'node:vm';
 
 const ROOT = process.cwd();
 
@@ -47,6 +48,22 @@ async function main(): Promise<void> {
 
   // B22 (Add a case): Installed web shell & reconnection (`sw.js`) — strict public shell allowlist ONLY, never cache /api/, /x402/, /panel/, /ws, or authenticated requests
   assert.ok(swJs.includes("const SHELL_CACHE = 'agent-os-companion-v2'"), 'B22: versioned public shell cache required');
+  const handlers = new Map<string, (event: unknown) => void>();
+  const deleted: string[] = [];
+  runInNewContext(swJs, {
+    self: { addEventListener: handlers.set.bind(handlers), clients: { claim() {} } },
+    caches: {
+      keys: async () => ['agent-os-companion-v1', 'agent-os-companion-v2', 'another-app'],
+      delete: async (key: string) => { deleted.push(key); },
+    },
+  });
+  for (const event of ['activate', 'message']) {
+    deleted.length = 0;
+    await new Promise<void>((resolve) => handlers.get(event)!({
+      data: { type: 'CLEAR_PRIVATE_STATE' }, waitUntil: resolve,
+    }));
+    assert.deepEqual(deleted, ['agent-os-companion-v1'], 'B22: preserve the active shell and other applications');
+  }
   assert.ok(swJs.includes('SHELL_ALLOWLIST.has(url.pathname)'), 'B22: service worker must strictly restrict cache lookup to public shell allowlist');
   for (const forbidden of [
     "url.pathname.startsWith('/api/')",

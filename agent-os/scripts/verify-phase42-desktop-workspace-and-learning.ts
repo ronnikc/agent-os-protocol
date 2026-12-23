@@ -16,6 +16,7 @@ import {
   describePermissionMode,
   describeWorkspace,
   reconcileScopedAttachment,
+  readRoomFile,
   stageScopedAttachment,
 } from '../../apps/workbench-ui/src/workbench-state.js';
 
@@ -25,7 +26,7 @@ function read(rel: string): string {
   return readFileSync(join(ROOT, rel), 'utf8');
 }
 
-function main(): void {
+async function main(): Promise<void> {
   console.log('\n=== Phase 42 Sprint 42.0.5: Desktop Workspace, Local Models & Learning (C01–C18, C43) ===');
 
   const sidecarRs = read('apps/desktop/src-tauri/src/sidecar.rs');
@@ -81,6 +82,12 @@ function main(): void {
   assert.equal(reconcileScopedAttachment(staged, orgAScope)?.name, 'quarterly-audit.md', 'C14: attachment persists within same org/room');
   assert.equal(reconcileScopedAttachment(staged, orgBScope), null, 'C14: switching organizations MUST clear staged attachment');
   assert.equal(reconcileScopedAttachment(staged, room2Scope), null, 'C14: switching rooms MUST clear staged attachment');
+  const raw = new Uint8Array(MAX_MESSAGE_ATTACHMENT_BYTES);
+  raw.set([0, 255, 10, 0, 128]);
+  const sent = await readRoomFile(new File([raw], 'proof.bin'), 'lobby-org-alpha', 'general');
+  assert.equal(sent.scopeKey, orgAScope);
+  assert.deepEqual(Buffer.from(sent.base64, 'base64'), Buffer.from(raw));
+  await assert.rejects(readRoomFile(new File([], 'empty'), 'lobby-org-alpha', 'general'), /ATTACHMENT_SIZE_INVALID/);
   assert.throws(
     () =>
       stageScopedAttachment({
@@ -102,4 +109,7 @@ function main(): void {
   console.log('  [PASS] 42.0.5-3: C15–C18 & C43 Knowledge, Memory, Skills, Forge eval/rollback & Agent Card verified');
 }
 
-main();
+main().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});

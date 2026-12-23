@@ -29,7 +29,7 @@ export function sanitizeAgentSlug(raw) {
 export function buildLauncherBlueprint(config) {
   const slug = sanitizeAgentSlug(config.agentSlug || config.agentName);
   const previousSlug = config.previousAgentSlug ? sanitizeAgentSlug(config.previousAgentSlug) : '';
-  const renamedAgent = Boolean(previousSlug && previousSlug !== slug);
+  const renamedAgent = config.spendingScopeResetOnRename === true || Boolean(previousSlug && previousSlug !== slug);
   return {
     schema: 'agent-os-personal-launcher/v1',
     generatedAt: new Date().toISOString(),

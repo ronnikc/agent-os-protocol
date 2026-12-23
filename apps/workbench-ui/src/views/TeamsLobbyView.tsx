@@ -34,8 +34,7 @@ import { extractErrorMessage, fetchJson } from '../api';
 import {
   buildMessageScopeKey,
   reconcileScopedAttachment,
-  stageScopedAttachment,
-  type ScopedMessageAttachment,
+  readRoomFile,
 } from '../workbench-state';
 
 interface ModeInfo {
@@ -65,6 +64,7 @@ interface RemoteLobbyItem {
 }
 
 interface LobbyMessageItem {
+  local_file?: { name: string; sizeBytes: number };
   message_id?: string;
   from_agent_id?: string;
   from_display_name?: string;
@@ -134,48 +134,67 @@ export function TeamsLobbyView({ initialSection = 'lobbies', onLobbyChanged, onS
   // Message composer & Phase 42 C14 scoped attachment staging state
   const [msgText, setMsgText] = useState('');
   const [msgTarget, setMsgTarget] = useState('all');
-  const [stagedAttachment, setStagedAttachment] = useState<ScopedMessageAttachment | null>(null);
+  const [stagedAttachment, setStagedAttachment] = useState<Awaited<ReturnType<typeof readRoomFile>> | null>(null);
+  const [reading, setReading] = useState(false);
+  const readVersion = useRef(0);
+  const loadVersion = useRef(0);
   const attachmentInputRef = useRef<HTMLInputElement | null>(null);
   const currentMessageScope = buildMessageScopeKey(modeInfo?.lobby_id, activeRoomId);
 
   // Phase 42 C14: Switching organizations/lobbies or rooms clears any staged attachment immediately.
+  const handleCancelAttachment = useCallback(() => {
+    readVersion.current++;
+    setReading(false);
+    setStagedAttachment(null);
+    if (attachmentInputRef.current) attachmentInputRef.current.value = '';
+  }, []);
+
   useEffect(() => {
-    setStagedAttachment((prev) => {
-      const next = reconcileScopedAttachment(prev, currentMessageScope);
-      if (prev && !next && attachmentInputRef.current) {
-        attachmentInputRef.current.value = '';
-      }
-      return next;
-    });
-  }, [currentMessageScope]);
+    handleCancelAttachment();
+    setMsgTarget('all');
+    setMsgText('');
+    setMessages([]);
+  }, [currentMessageScope, modeInfo?.mode, modeInfo?.lobbyUrl, handleCancelAttachment]);
 
   const handleStageAttachmentFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file) return;
+    if (!file || modeInfo?.mode !== 'local' || busy) return;
+    const version = ++readVersion.current;
+    setReading(true);
+    setStagedAttachment(null);
     setError(null);
     try {
-      const preview = file.type.startsWith('text/') || /\.(md|txt|json|csv|log|ts|js)$/i.test(file.name)
-        ? (await file.slice(0, 240).text()).replace(/\s+/g, ' ').trim()
-        : '';
-      const staged = stageScopedAttachment({
-        name: file.name,
-        sizeBytes: file.size,
-        mimeType: file.type || 'application/octet-stream',
-        lobbyId: modeInfo?.lobby_id,
-        roomId: activeRoomId,
-        previewText: preview,
-      });
-      setStagedAttachment(staged);
+      const staged = await readRoomFile(file, modeInfo.lobby_id, activeRoomId);
+      if (version === readVersion.current) setStagedAttachment(staged);
     } catch (err) {
-      setStagedAttachment(null);
-      if (attachmentInputRef.current) attachmentInputRef.current.value = '';
+      if (version !== readVersion.current) return;
+      handleCancelAttachment();
       setError(extractErrorMessage(err));
+    } finally {
+      if (version === readVersion.current) setReading(false);
     }
   };
 
-  const handleCancelAttachment = () => {
-    setStagedAttachment(null);
-    if (attachmentInputRef.current) attachmentInputRef.current.value = '';
+  const downloadFile = async (message: LobbyMessageItem) => {
+    if (!message.local_file || !message.message_id || modeInfo?.mode !== 'local') return;
+    const version = loadVersion.current;
+    const query = new URLSearchParams({ attachment_id: message.message_id, room_id: activeRoomId, lobby_id: modeInfo.lobby_id });
+    setBusy(true);
+    try {
+      const file = await fetchJson<{ base64: string }>(`/api/messages?${query}`);
+      if (version !== loadVersion.current) return;
+      const bytes = Uint8Array.from(atob(file.base64), (c) => c.charCodeAt(0));
+      if (bytes.length !== message.local_file.sizeBytes) throw new Error('File size changed. Refresh the room.');
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
+      link.download = message.local_file.name;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 5000);
+    } catch (err) {
+      setError(extractErrorMessage(err));
+    } finally {
+      setBusy(false);
+    }
   };
 
   // Local human profile state
@@ -190,10 +209,12 @@ export function TeamsLobbyView({ initialSection = 'lobbies', onLobbyChanged, onS
   const [userRole, setUserRole] = useState('developer');
 
   const refreshAll = useCallback(async () => {
+    const version = ++loadVersion.current;
     setLoading(true);
     setError(null);
     try {
       const m = await fetchJson<ModeInfo>('/api/mode');
+      if (version !== loadVersion.current) return;
       setModeInfo(m);
       if (m.mode === 'swarm' && m.lobbyUrl) {
         setRemoteUrlInput(m.lobbyUrl);
@@ -202,8 +223,9 @@ export function TeamsLobbyView({ initialSection = 'lobbies', onLobbyChanged, onS
       const [roomsRes, stateRes, msgsRes] = await Promise.all([
         fetchJson<{ rooms?: LobbyRoomItem[] }>(m.mode === 'swarm' ? '/api/lobby/remote/rooms' : '/api/rooms').catch(() => ({ rooms: [] })),
         fetchJson<{ agents?: RosterAgentItem[] }>('/api/lobby/state').catch(() => ({ agents: [] })),
-        fetchJson<{ messages?: LobbyMessageItem[] }>(`/api/messages?limit=50&room_id=${encodeURIComponent(activeRoomId)}`).catch(() => ({ messages: [] })),
+        fetchJson<{ messages?: LobbyMessageItem[] }>(`/api/messages?limit=50&room_id=${encodeURIComponent(activeRoomId)}`),
       ]);
+      if (version !== loadVersion.current) return;
 
       const fetchedRooms = Array.isArray(roomsRes.rooms) && roomsRes.rooms.length > 0
         ? roomsRes.rooms
@@ -217,6 +239,7 @@ export function TeamsLobbyView({ initialSection = 'lobbies', onLobbyChanged, onS
           fetchJson<{ lobbies?: RemoteLobbyItem[] }>('/api/v1/agent-lobby/lobbies').catch(() => ({ lobbies: [] })),
           fetchJson<{ members?: Array<{ id?: string; identity_ref: string; role: string; status: string }> }>('/api/lobby/remote/members').catch(() => ({ members: [] })),
         ]);
+        if (version !== loadVersion.current) return;
         setRemoteLobbies(Array.isArray(lobbiesRes.lobbies) ? lobbiesRes.lobbies : []);
         setMembers(Array.isArray(membersRes.members) ? membersRes.members : []);
       } else {
@@ -224,9 +247,9 @@ export function TeamsLobbyView({ initialSection = 'lobbies', onLobbyChanged, onS
         setMembers([]);
       }
     } catch (err) {
-      setError(extractErrorMessage(err));
+      if (version === loadVersion.current) setError(extractErrorMessage(err));
     } finally {
-      setLoading(false);
+      if (version === loadVersion.current) setLoading(false);
     }
   }, [activeRoomId]);
 
@@ -388,7 +411,9 @@ export function TeamsLobbyView({ initialSection = 'lobbies', onLobbyChanged, onS
 
   const handleSendMessage = async (e: React.FormEvent) => {
     e.preventDefault();
-    const scopedAttachment = reconcileScopedAttachment(stagedAttachment, currentMessageScope);
+    if (busy || reading || loading || !modeInfo) return;
+    if (stagedAttachment && (modeInfo.mode !== 'local' || !reconcileScopedAttachment(stagedAttachment, currentMessageScope))) return;
+    const scopedAttachment = stagedAttachment;
     if (!msgText.trim() && !scopedAttachment) return;
     setBusy(true);
     setError(null);
@@ -396,7 +421,7 @@ export function TeamsLobbyView({ initialSection = 'lobbies', onLobbyChanged, onS
       const contentBody = scopedAttachment
         ? `${msgText.trim()}${msgText.trim() ? '\n\n' : ''}[Attachment: ${scopedAttachment.name} (${scopedAttachment.sizeBytes} bytes)]`
         : msgText.trim();
-      await fetchJson('/api/messages', {
+      const result = await fetchJson<{ ok?: boolean; error?: string; message_id?: string; message?: unknown }>('/api/messages', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
@@ -405,12 +430,18 @@ export function TeamsLobbyView({ initialSection = 'lobbies', onLobbyChanged, onS
           room_id: activeRoomId,
           content: contentBody,
           message_type: 'chat',
-          ...(scopedAttachment ? { attachment: { name: scopedAttachment.name, sizeBytes: scopedAttachment.sizeBytes, mimeType: scopedAttachment.mimeType } } : {}),
+          ...(scopedAttachment ? {
+            lobby_id: modeInfo.lobby_id,
+            client_message_id: scopedAttachment.clientId,
+            local_file: { name: scopedAttachment.name, sizeBytes: scopedAttachment.sizeBytes, base64: scopedAttachment.base64 },
+          } : {}),
         }),
       });
+      if (result.error || (scopedAttachment ? result.message_id !== scopedAttachment.clientId : !result.ok && !result.message && !result.message_id)) {
+        throw new Error('Message unconfirmed. Check this room before sending again.');
+      }
       setMsgText('');
-      setStagedAttachment(null);
-      if (attachmentInputRef.current) attachmentInputRef.current.value = '';
+      handleCancelAttachment();
       await refreshAll();
     } catch (err) {
       setError(extractErrorMessage(err));
@@ -478,6 +509,7 @@ export function TeamsLobbyView({ initialSection = 'lobbies', onLobbyChanged, onS
                 type="button"
                 className="wb-btn min-h-[36px]"
                 aria-pressed={activeRoomId === room.room_id}
+                disabled={busy}
                 style={activeRoomId === room.room_id ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
                 onClick={() => setActiveRoomId(room.room_id)}
               >
@@ -506,7 +538,11 @@ export function TeamsLobbyView({ initialSection = 'lobbies', onLobbyChanged, onS
                       {m.created_at || m.ts ? new Date(m.created_at || m.ts || '').toLocaleTimeString() : ''}
                     </span>
                   </div>
-                  <p className="mt-1 whitespace-pre-wrap leading-relaxed">{m.content || m.text || ''}</p>
+                  <p className="mt-1 whitespace-pre-wrap leading-relaxed [overflow-wrap:anywhere]">{m.content || m.text || ''}</p>
+                  {!isSwarm && m.local_file && (
+                    <button type="button" className="wb-btn mt-1 min-h-[36px] max-w-full whitespace-normal [overflow-wrap:anywhere]"
+                      disabled={busy || loading} onClick={() => void downloadFile(m)}>Download {m.local_file.name}</button>
+                  )}
                 </div>
               ))
             )}
@@ -518,18 +554,19 @@ export function TeamsLobbyView({ initialSection = 'lobbies', onLobbyChanged, onS
             </div>
           )}
 
-          {stagedAttachment && (
+          {reading && <p role="status">Reading file…</p>}
+          {stagedAttachment && stagedAttachment.scopeKey === currentMessageScope && (
             <div
               className="wb-panel-alt mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs"
               data-testid="staged-attachment-audience-preview"
               role="status"
             >
-              <div className="min-w-0">
+              <div className="min-w-0 [overflow-wrap:anywhere]">
                 <div className="font-medium">
                   Staged file: <code className="font-mono">{stagedAttachment.name}</code> ({Math.max(1, Math.round(stagedAttachment.sizeBytes / 1024))} KB)
                 </div>
                 <div className="wb-muted text-[11px]">
-                  Audience preview: <strong>{msgTarget === 'all' ? `@all in #${activeRoomId}` : `@${msgTarget} in #${activeRoomId}`}</strong> · Scope <code className="font-mono">{stagedAttachment.scopeKey}</code>
+                  Audience preview: <strong>@{msgTarget} in #{activeRoomId}</strong> · This file stays in local room history. Everyone with access to the room can read it.
                   {stagedAttachment.previewText ? ` · "${stagedAttachment.previewText.slice(0, 80)}"` : ''}
                 </div>
               </div>
@@ -537,6 +574,7 @@ export function TeamsLobbyView({ initialSection = 'lobbies', onLobbyChanged, onS
                 type="button"
                 className="wb-btn min-h-[34px]"
                 onClick={handleCancelAttachment}
+                disabled={busy}
                 data-testid="cancel-staged-attachment-btn"
               >
                 <X size={12} aria-hidden="true" />
@@ -548,6 +586,7 @@ export function TeamsLobbyView({ initialSection = 'lobbies', onLobbyChanged, onS
           <form onSubmit={(e) => void handleSendMessage(e)} className="mt-3 flex flex-wrap items-center gap-2">
             <select
               value={msgTarget}
+              disabled={busy || loading}
               onChange={(e) => setMsgTarget(e.target.value)}
               className="wb-input min-h-[40px]"
               aria-label="Message recipient"
@@ -563,34 +602,39 @@ export function TeamsLobbyView({ initialSection = 'lobbies', onLobbyChanged, onS
                 );
               })}
             </select>
+            {!isSwarm && <>
             <input
               ref={attachmentInputRef}
               type="file"
+              disabled={busy || loading}
               onChange={(e) => void handleStageAttachmentFile(e)}
-              className="sr-only"
+              className="peer sr-only"
               id="lobby-message-attachment-input"
               aria-label="Stage attachment for current room"
             />
             <label
               htmlFor="lobby-message-attachment-input"
-              className="wb-btn min-h-[40px] cursor-pointer"
+              className="wb-btn min-h-[40px] cursor-pointer peer-focus-visible:outline"
               title="Stage a file (up to 512 KB) scoped to the active room and lobby"
             >
               <Paperclip size={13} aria-hidden="true" />
               Attach
             </label>
+            </>}
             <input
               type="text"
+              disabled={busy || loading}
               value={msgText}
               onChange={(e) => setMsgText(e.target.value)}
               placeholder={`Message #${activeRoomId}…`}
               className="wb-input min-h-[40px] min-w-[200px] flex-1"
             />
-            <button type="submit" className="wb-btn wb-btn-accent min-h-[40px]" disabled={busy || (!msgText.trim() && !stagedAttachment)}>
+            <button type="submit" className="wb-btn wb-btn-accent min-h-[40px]" disabled={busy || reading || loading || !modeInfo || (!msgText.trim() && !stagedAttachment)}>
               <Send size={13} aria-hidden="true" />
               Send
             </button>
           </form>
+          {isSwarm && <p className="wb-muted mt-2 text-xs">Room attachments are local only. For shared files, use the remote Lobby’s Knowledge Base.</p>}
         </div>
       </section>
     );

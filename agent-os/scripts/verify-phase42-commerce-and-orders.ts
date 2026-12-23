@@ -124,6 +124,10 @@ async function main(): Promise<void> {
     passphrase: 'SECRET_PASSPHRASE_NEVER_EXPORT',
   };
   const supportReceipt = ordersMod.buildSanitizedOrderReceipt(supportOrder);
+  const delayedReceipt = ordersMod.buildSanitizedOrderReceipt({ ...supportOrder, status: 'delayed_hold' });
+  assert.equal(delayedReceipt.supportStatus, 'none', 'A delivery hold is not evidence that a support request was filed');
+  assert.equal(delayedReceipt.confirmedCredit, false);
+  assert.equal(delayedReceipt.deliveryStatus, 'delayed_hold');
   assert.equal(supportReceipt.schema, 'agent-os-sanitized-order-receipt/v1');
   assert.equal(supportReceipt.paymentStatus, 'finalized', 'A31: payment settlement recorded separately');
   assert.equal(supportReceipt.deliveryStatus, 'pending', 'A31: delivery completion stays separate from settlement');

@@ -143,6 +143,14 @@ async function main(): Promise<void> {
   });
   assert.equal(originalBp.guardrails.maxPerPaymentUsd, 15);
   assert.equal(originalBp.guardrails.spendingScopeResetOnRename, false);
+  const changedDisplayName = runnerMod.buildLauncherBlueprint({
+    agentName: 'New name', agentSlug: 'alpha-buyer', spendingScopeResetOnRename: true,
+    maxPerPaymentUsd: 15, maxPerDayUsd: 40, autoApproveMaxUsd: 5, allowedSellers: ['old.example'],
+  });
+  assert.equal(changedDisplayName.guardrails.maxPerPaymentUsd, 0);
+  assert.deepEqual(changedDisplayName.guardrails.allowedSellers, []);
+  assert.ok(launchApp.includes("if (id === 'agent-name' || id === 'agent-slug') detachSpendDraft()"));
+  assert.ok(!launchApp.includes('budgetsList.length === 1 ? budgetsList[0]'));
 
   const renamedBp = runnerMod.buildLauncherBlueprint({
     agentName: 'Beta Reviewer',

@@ -259,7 +259,7 @@ export function buildSanitizedOrderReceipt(rawOrder) {
   const o = deriveOrthogonalOrderState(rawOrder);
   const supportStatus = o.status === 'refunded'
     ? 'confirmed_credit'
-    : o.status === 'refund_pending' || o.labScreen === 'hold'
+    : o.status === 'refund_pending'
       ? 'support_request_open'
       : 'none';
   return {
@@ -396,20 +396,31 @@ export function renderSharedOrdersPanel(mountEl, { orders = [], total, onCheckSt
     receiptBtn.type = 'button';
     receiptBtn.className = 'p38-btn-secondary';
     receiptBtn.textContent = 'Export sanitized receipt';
-    receiptBtn.addEventListener('click', () => {
-      const receipt = buildSanitizedOrderReceipt(o);
-      if (typeof onExportReceipt === 'function') {
-        onExportReceipt(receipt, o);
-      } else if (typeof Blob !== 'undefined' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
-        const blob = new Blob([JSON.stringify(receipt, null, 2)], { type: 'application/json;charset=utf-8' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `${o.orderId.replace(/[^a-zA-Z0-9_-]/g, '_')}-receipt.json`;
-        a.click();
-        setTimeout(() => URL.revokeObjectURL(url), 5000);
+    receiptBtn.addEventListener('click', async () => {
+      if (receiptBtn.disabled) return;
+      receiptBtn.disabled = true;
+      try {
+        const receipt = buildSanitizedOrderReceipt(o);
+        if (typeof onExportReceipt === 'function') {
+          await onExportReceipt(receipt, o);
+        } else if (typeof Blob !== 'undefined' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+          const blob = new Blob([JSON.stringify(receipt, null, 2)], { type: 'application/json;charset=utf-8' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `${o.orderId.replace(/[^a-zA-Z0-9_-]/g, '_')}-receipt.json`;
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(url), 5000);
+        } else {
+          statusLive.textContent = 'Receipt export is unavailable in this browser. Keep your order reference.';
+          return;
+        }
+        statusLive.textContent = `Started receipt export for ${o.orderId}.`;
+      } catch {
+        statusLive.textContent = 'Could not export the receipt. Keep your order reference and try again.';
+      } finally {
+        receiptBtn.disabled = false;
       }
-      statusLive.textContent = `Exported sanitized receipt for ${o.orderId} (zero tokens or secrets included).`;
     });
     actions.appendChild(receiptBtn);
     box.appendChild(actions);

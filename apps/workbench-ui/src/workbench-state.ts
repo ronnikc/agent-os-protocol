@@ -259,7 +259,7 @@ export function stageScopedAttachment(input: {
 }): ScopedMessageAttachment {
   const cleanName = String(input.name || '').trim();
   if (!cleanName) throw new Error('ATTACHMENT_NAME_REQUIRED: Select a file with a valid filename.');
-  if (!Number.isFinite(input.sizeBytes) || input.sizeBytes < 0) {
+  if (!Number.isSafeInteger(input.sizeBytes) || input.sizeBytes <= 0) {
     throw new Error('ATTACHMENT_SIZE_INVALID: Attachment size is invalid.');
   }
   if (input.sizeBytes > MAX_MESSAGE_ATTACHMENT_BYTES) {
@@ -285,4 +285,18 @@ export function reconcileScopedAttachment(
 ): ScopedMessageAttachment | null {
   if (!staged) return null;
   return staged.scopeKey === currentScopeKey ? staged : null;
+}
+
+export async function readRoomFile(file: File, lobbyId: string, roomId: string) {
+  const staged = stageScopedAttachment({ name: file.name, sizeBytes: file.size, mimeType: file.type, lobbyId, roomId });
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  if (bytes.length !== staged.sizeBytes) throw new Error('File changed while reading. Select it again.');
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 8192) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  }
+  const previewText = file.type.startsWith('text/') || /\.(md|txt|json|csv|log|ts|js)$/i.test(file.name)
+    ? new TextDecoder().decode(bytes.subarray(0, 240)).replace(/\s+/g, ' ').trim()
+    : '';
+  return { ...staged, previewText, base64: btoa(binary), clientId: 'file-' + crypto.randomUUID() };
 }
