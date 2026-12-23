@@ -162,7 +162,7 @@ export function ThreadWorkspaceView({
       );
       if (Array.isArray(res.turns)) setTurns(res.turns);
       setPromptInput('');
-      onStatus(`Sent prompt to thread "${activeThread?.title ?? 'Shared workspace'}".`);
+      onStatus(`Saved note in thread "${activeThread?.title ?? 'Shared workspace'}".`);
     } catch (err) {
       setTurnError(extractErrorMessage(err));
     } finally {
@@ -462,7 +462,7 @@ export function ThreadWorkspaceView({
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-semibold">
-                          {turn.role === 'user' ? 'You' : `${turn.provider ?? 'Thread Assistant'}${turn.model ? ` · ${turn.model}` : ''}`}
+                          {turn.role === 'user' ? 'You' : turn.role === 'system' ? 'Thread log' : `${turn.provider ?? 'Thread Assistant'}${turn.model ? ` · ${turn.model}` : ''}`}
                         </span>
                         <span className="wb-muted font-mono text-[10px]">
                           {new Date(turn.createdAt).toLocaleTimeString()}
@@ -485,7 +485,7 @@ export function ThreadWorkspaceView({
                     }
                   }}
                   rows={3}
-                  placeholder={`Ask or instruct "${activeThread?.title ?? 'Shared workspace'}"… (Ctrl+Enter to send)`}
+                  placeholder={`Add a note to "${activeThread?.title ?? 'Shared workspace'}"… (Ctrl+Enter to save)`}
                   className="wb-input w-full text-xs leading-relaxed"
                   data-testid="thread-prompt-input"
                 />
@@ -515,7 +515,7 @@ export function ThreadWorkspaceView({
                     data-testid="thread-prompt-send-btn"
                   >
                     <Send size={13} aria-hidden="true" />
-                    {sendingTurn ? 'Sending…' : 'Send to Thread'}
+                    {sendingTurn ? 'Saving…' : 'Save to thread'}
                   </button>
                 </div>
               </form>

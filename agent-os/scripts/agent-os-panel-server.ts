@@ -3563,9 +3563,17 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
     return;
   }
 
+  // Desktop execution shares the existing workspace's Forge runner and authority.
+  const desktopRuntime = {
+    boundGeneration: (id: string) => forgeService.selfForgeSummary().agentBindings[id]?.generationId,
+    resolveRunner: (id: string) => forgeService.resolveAgentRunner(activeWorkspaceDir, id),
+    refuseUnpaired: () => refuseWithoutOperator(wave2RouteCtx, operatorAuthority, 'Running local desktop work'),
+  };
+
   // Phase 40 Sprints 40.0.3-40.0.5 — Unified Desktop Device/Models, Scoped Agents/Work & Learning Studio
   if (
     await handleDesktopWorkspacesRoutes(wave2RouteCtx, {
+      ...desktopRuntime,
       userDataDir: USER_DATA_DIR,
       getSurface: () => LOCAL_EXECUTION_SURFACE,
       onEvent: (type, payload) => panelEventBus.publish(type, payload),
@@ -3577,6 +3585,7 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
   // Phase 40 Sprints 40.0.6-40.0.8 — Private Services, Single-Authority Wallet/Approvals & Presenter Projection
   if (
     await handleDesktopServicesWalletRoutes(wave2RouteCtx, {
+      ...desktopRuntime,
       userDataDir: USER_DATA_DIR,
       getSurface: () => LOCAL_EXECUTION_SURFACE,
       onEvent: (type, payload) => panelEventBus.publish(type, payload),

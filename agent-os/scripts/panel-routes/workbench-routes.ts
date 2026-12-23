@@ -1231,29 +1231,20 @@ function readDesktopPreferences(stateDir?: string): StoredDesktopPreferences {
         content: text,
         createdAt: now,
       };
-      const targetPath = thread?.worktreePath ?? deps.getActiveWorkspaceDir();
-      const branchLabel = thread?.branch ?? 'current checkout';
-      const providerLabel = thread?.provider ?? 'local-workbench';
-      const modelLabel = thread?.model ?? 'workspace-session';
-      const assistantTurn: ThreadTurn = {
-        id: `turn-a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      const acknowledgement: ThreadTurn = {
+        id: 'turn-system-' + userTurn.id,
         threadId,
-        role: 'assistant',
-        provider: providerLabel,
-        model: modelLabel,
-        content:
-          `Recorded instruction in thread "${thread?.title ?? 'Shared workspace'}" (${providerLabel} · ${modelLabel}).\n` +
-          `Worktree: ${targetPath} (${branchLabel}) · Mode: ${thread?.permissionMode ?? 'supervised'}.\n` +
-          `Switch to the "Terminal (PTY)" tab inside this thread to run live ${providerLabel} commands directly in this worktree, or open "Diff & Review" to inspect exact hunks and stage/publish with a receipt.`,
+        role: 'system',
+        content: 'Note saved to this thread. No model ran. Use Custom Jobs to run an agent or Terminal to execute commands.',
         createdAt: new Date().toISOString(),
       };
-      const nextList = [...existing, userTurn, assistantTurn].slice(-100);
+      const nextList = [...existing, userTurn, acknowledgement].slice(-100);
       map[threadId] = nextList;
       if (turnsFile && deps.mcpGatewayStateDir) {
         mkdirSync(deps.mcpGatewayStateDir, { recursive: true });
         writeFileSync(turnsFile, JSON.stringify(map, null, 2), { encoding: 'utf8', mode: 0o600 });
       }
-      sendJson(res, { ok: true, threadId, turns: nextList, latest: assistantTurn }, 201, req);
+      sendJson(res, { ok: true, threadId, turns: nextList, latest: acknowledgement }, 201, req);
     } catch (err) {
       sendRouteError(ctx, err);
     }

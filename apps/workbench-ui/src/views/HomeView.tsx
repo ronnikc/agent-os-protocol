@@ -110,7 +110,7 @@ export function HomeView({
             aria-label="Open privacy-safe presentation mode"
           >
             <Play size={13} aria-hidden="true" />
-            Present (60s)
+            Present (45s)
           </button>
         </div>
 

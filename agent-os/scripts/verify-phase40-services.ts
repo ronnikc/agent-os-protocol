@@ -10,6 +10,7 @@
  * - Re-trialing allows private activation; separate second-device share succeeds and revoking denies immediately (403).
  */
 
+import { verifyDesktopExecution } from './verify-phase40-execution.js';
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
@@ -77,72 +78,11 @@ async function main() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ freshInput: 'Vendor quote #2026-Q4' }),
     });
-    assert.equal(trial1.status, 200);
-
-    // Edit acceptance rule -> immediately invalidates trial & blocks activation (409)
-    const editRes = (await (await fetch(`${baseUrl}/api/desktop/services/${svc.id}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ acceptanceRule: 'Every risk cites a line item AND freight window' }),
-    })).json()) as { trialInvalidated: boolean; service: { status: string; serviceRevisionHash: string } };
-    assert.equal(editRes.trialInvalidated, true);
-    assert.equal(editRes.service.status, 'Trial stale');
-    assert.notEqual(editRes.service.serviceRevisionHash, svc.serviceRevisionHash);
-
-    const blockStale = await fetch(`${baseUrl}/api/desktop/services/${svc.id}/activate-private`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-    assert.equal(blockStale.status, 409, 'Stale trial after edit must block activation');
-    console.log('  [PASS] 40.0.6-1: Blank draft private default, revision-bound trial & automatic stale-trial invalidation verified');
-
-    // 2. Re-trial on new revision -> private activation succeeds -> separate second-device share & instant revocation
-    const trial2 = await fetch(`${baseUrl}/api/desktop/services/${svc.id}/trials`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ freshInput: 'Vendor quote #2026-Q4 revised' }),
-    });
-    assert.equal(trial2.status, 200);
-
-    const activateOk = await fetch(`${baseUrl}/api/desktop/services/${svc.id}/activate-private`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-    assert.equal(activateOk.status, 200);
-
-    // Sharing requires explicit separate approval
-    const shareBlocked = await fetch(`${baseUrl}/api/desktop/services/${svc.id}/share-device`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deviceLabel: 'Workstation B', explicitShareApproved: false }) });
-    assert.equal(shareBlocked.status, 400);
-
-    const shareOk = (await (await fetch(`${baseUrl}/api/desktop/services/${svc.id}/share-device`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ deviceLabel: 'Workstation B', explicitShareApproved: true }),
-    })).json()) as { bearerToken: string; publicListed: boolean; priceUsd: number };
-    assert.equal(shareOk.publicListed, false);
-    assert.equal(shareOk.priceUsd, 0);
-    assert.ok(shareOk.bearerToken.startsWith('aos_dev_'));
-
-    // Unauthenticated invocation denied (401)
-    const noAuth = await fetch(`${baseUrl}/api/desktop/services/${svc.id}/invoke-private`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-    assert.equal(noAuth.status, 401);
-
-    // Authorized second-device invocation succeeds ($0, unlisted)
-    const authed = await fetch(`${baseUrl}/api/desktop/services/${svc.id}/invoke-private`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${shareOk.bearerToken}` },
-      body: '{}',
-    });
-    assert.equal(authed.status, 200);
-    const authedJson = (await authed.json()) as { chargedUsd: number; publicListed: boolean };
-    assert.equal(authedJson.chargedUsd, 0);
-    assert.equal(authedJson.publicListed, false);
-
-    // Revoke access -> immediate 403 denial on next call
-    const revoke = await fetch(`${baseUrl}/api/desktop/services/${svc.id}/revoke-access`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-    assert.equal(revoke.status, 200);
-
-    const deniedAfterRevoke = await fetch(`${baseUrl}/api/desktop/services/${svc.id}/invoke-private`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${shareOk.bearerToken}` },
-      body: '{}',
-    });
-    assert.equal(deniedAfterRevoke.status, 403, 'Revoked second-device token must be denied immediately');
-    console.log('  [PASS] 40.0.6-2: Private activation, separate second-device share, zero public listing & instant revocation verified');
+    assert.equal(trial1.status, 409);
+    assert.equal((await trial1.json() as { code: string }).code, 'AGENT_REQUIRED');
+    console.log('  [PASS] 40.0.6-1: Private default and no successful trial without a bound agent');
+    await verifyDesktopExecution();
+    console.log('  [PASS] 40.0.6-2: Controlled runner, review, stale revisions, separate device approval and revocation');
   } finally {
     if (proc && proc.exitCode === null && !proc.killed) {
       await new Promise<void>((r) => { const t = setTimeout(r, 3_000); proc!.once('exit', () => { clearTimeout(t); r(); }); proc!.kill(); });

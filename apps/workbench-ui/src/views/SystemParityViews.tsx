@@ -96,16 +96,22 @@ export function UnifiedRequestsInboxView() {
   const [items, setItems] = useState<Array<Record<string, unknown>>>([]);
   const [receipts, setReceipts] = useState<Array<Record<string, unknown>>>([]);
   const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
 
   const refresh = useCallback(async () => {
     setLoading(true);
+    setFailed(false);
     try {
       const [inboxRes, recRes] = await Promise.all([
-        fetchJson<{ items?: Array<Record<string, unknown>>; approvals?: Array<Record<string, unknown>> }>('/api/approvals/unified').catch(() => ({ items: [] as Array<Record<string, unknown>>, approvals: [] as Array<Record<string, unknown>> })),
-        fetchJson<{ receipts?: Array<Record<string, unknown>> }>('/api/approvals/unified/receipts').catch(() => ({ receipts: [] })),
+        fetchJson<{ items?: Array<Record<string, unknown>>; approvals?: Array<Record<string, unknown>> }>('/api/approvals/unified'),
+        fetchJson<{ receipts?: Array<Record<string, unknown>> }>('/api/approvals/unified/receipts'),
       ]);
-      setItems(Array.isArray(inboxRes.items) ? inboxRes.items : Array.isArray(inboxRes.approvals) ? inboxRes.approvals : []);
-      setReceipts(Array.isArray(recRes.receipts) ? recRes.receipts : []);
+      const pending = inboxRes.items ?? inboxRes.approvals;
+      if (!Array.isArray(pending) || !Array.isArray(recRes.receipts)) throw new Error();
+      setItems(pending);
+      setReceipts(recRes.receipts);
+    } catch {
+      setFailed(true);
     } finally {
       setLoading(false);
     }
@@ -121,18 +127,20 @@ export function UnifiedRequestsInboxView() {
         <div>
           <h3 className="flex items-center gap-2 text-sm font-semibold">
             <CheckCircle2 size={15} style={{ color: 'var(--wb-accent)' }} aria-hidden="true" />
-            Live Requests &amp; Decision Receipts ({items.length} pending · {receipts.length} receipts)
+            Live Requests &amp; Decision Receipts
           </h3>
           <p className="wb-muted mt-0.5 text-xs">
             Backed directly by `/api/approvals/unified` and `/api/approvals/unified/receipts`.
           </p>
         </div>
-        <button type="button" className="wb-btn min-h-[36px]" onClick={() => void refresh()} disabled={loading}>
+        <button type="button" aria-label="Refresh requests and receipts" className="wb-btn min-h-[36px]" onClick={() => void refresh()} disabled={loading}>
           <RefreshCw size={13} className={loading ? 'animate-spin' : ''} aria-hidden="true" />
         </button>
       </div>
 
-      <div className="mt-3 grid grid-cols-1 gap-3 lg:grid-cols-2">
+      {loading ? <p role="status">Loading requests…</p> : failed ? (
+        <p role="alert">Requests and receipts unavailable. Retry to check their status.</p>
+      ) : <div className="mt-3 grid grid-cols-1 gap-3 lg:grid-cols-2">
         <div className="wb-panel-alt rounded-lg border p-3 text-xs">
           <div className="font-medium">Pending Requests ({items.length})</div>
           {items.length === 0 ? (
@@ -163,7 +171,7 @@ export function UnifiedRequestsInboxView() {
             </div>
           )}
         </div>
-      </div>
+      </div>}
     </section>
   );
 }

@@ -53,7 +53,7 @@ export function DeviceAndModelView({ onModelModeChanged }: { onModelModeChanged?
   const [verified, setVerified] = useState<VerifiedCapabilityResponse | null>(null);
   const [mode, setMode] = useState<'sample' | 'local' | 'provider'>('sample');
   const [backend, setBackend] = useState('ollama');
-  const [modelId, setModelId] = useState('qwen2.5-7b-q4_k_m');
+  const [modelId, setModelId] = useState('qwen2.5:7b');
   const [egressDestination, setEgressDestination] = useState('https://api.openai.com');
   const [egressReviewed, setEgressReviewed] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -67,6 +67,11 @@ export function DeviceAndModelView({ onModelModeChanged }: { onModelModeChanged?
       const res = await fetchJson<HardwareProbeResponse>('/api/models/hardware-probe');
       setProbe(res);
       setMode(res.selection.mode);
+      if (res.selection.mode !== 'sample') {
+        setModelId(res.selection.modelId);
+        setBackend(res.selection.backend);
+        if (res.selection.egressDestination) setEgressDestination(res.selection.egressDestination);
+      }
     } catch (err) {
       setError(extractErrorMessage(err));
     } finally {
@@ -77,6 +82,12 @@ export function DeviceAndModelView({ onModelModeChanged }: { onModelModeChanged?
   useEffect(() => {
     void loadProbe();
   }, [loadProbe]);
+
+  useEffect(() => {
+    setEgressReviewed(false);
+    setVerified(null);
+    setMessage(null);
+  }, [mode, backend, modelId, egressDestination]);
 
   const handleVerifyBackend = async () => {
     setLoading(true);
@@ -171,9 +182,9 @@ export function DeviceAndModelView({ onModelModeChanged }: { onModelModeChanged?
               <div className="flex justify-between gap-2"><dt className="wb-muted">Cloud fallback</dt><dd className="font-mono" style={{ color: 'var(--wb-success)' }}>Disabled (Never silent)</dd></div>
             </dl>
           ) : (
-            <p className="wb-muted mt-2">Click Verify backend to test actual runtime capability without assuming from a GPU name.</p>
+            <p className="wb-muted mt-2">Test an installed Ollama model with a short local prompt. Use Forge for managed servers. Provider settings never enable automatic fallback.</p>
           )}
-          <button type="button" className="wb-btn mt-3 min-h-[40px]" disabled={loading} onClick={() => void handleVerifyBackend()}>
+          <button type="button" className="wb-btn mt-3 min-h-[40px]" disabled={loading || mode === 'provider'} onClick={() => void handleVerifyBackend()}>
             <RefreshCw size={12} className={loading ? 'animate-spin' : ''} aria-hidden="true" />
             {loading ? 'Verifying…' : 'Verify backend'}
           </button>
@@ -183,7 +194,7 @@ export function DeviceAndModelView({ onModelModeChanged }: { onModelModeChanged?
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 text-xs">
         <label className="flex flex-col gap-1">
           <span className="wb-muted font-medium">Model source</span>
-          <select className="wb-input min-h-[44px]" value={mode} onChange={(e) => setMode(e.target.value as 'sample' | 'local' | 'provider')}>
+          <select className="wb-input min-h-[44px]" value={mode} disabled={loading} onChange={(e) => setMode(e.target.value as 'sample' | 'local' | 'provider')}>
             <option value="sample">Guided sample (Ready offline · $0)</option>
             <option value="local">Local model (Bring your own runtime/file)</option>
             <option value="provider">Connected provider (Review destination first)</option>
@@ -191,11 +202,11 @@ export function DeviceAndModelView({ onModelModeChanged }: { onModelModeChanged?
         </label>
         <label className="flex flex-col gap-1">
           <span className="wb-muted font-medium">Runtime / Provider</span>
-          <input className="wb-input min-h-[44px]" value={backend} onChange={(e) => setBackend(e.target.value)} disabled={mode === 'sample'} />
+          <input className="wb-input min-h-[44px]" value={backend} onChange={(e) => setBackend(e.target.value)} disabled={loading || mode === 'sample'} />
         </label>
         <label className="flex flex-col gap-1">
           <span className="wb-muted font-medium">Model identifier</span>
-          <input className="wb-input min-h-[44px]" value={modelId} onChange={(e) => setModelId(e.target.value)} disabled={mode === 'sample'} />
+          <input className="wb-input min-h-[44px]" value={modelId} onChange={(e) => setModelId(e.target.value)} disabled={loading || mode === 'sample'} />
         </label>
       </div>
 
@@ -203,17 +214,17 @@ export function DeviceAndModelView({ onModelModeChanged }: { onModelModeChanged?
         <div className="wb-panel-alt space-y-2 rounded-lg border p-3 text-xs">
           <label className="flex flex-col gap-1">
             <span className="wb-muted font-medium">External destination URL (prompts will leave this device)</span>
-            <input className="wb-input min-h-[40px]" value={egressDestination} onChange={(e) => setEgressDestination(e.target.value)} />
+            <input className="wb-input min-h-[40px]" value={egressDestination} disabled={loading} onChange={(e) => setEgressDestination(e.target.value)} />
           </label>
           <label className="flex min-h-[40px] cursor-pointer items-center gap-2">
-            <input type="checkbox" checked={egressReviewed} onChange={(e) => setEgressReviewed(e.target.checked)} />
+            <input type="checkbox" checked={egressReviewed} disabled={loading} onChange={(e) => setEgressReviewed(e.target.checked)} />
             <span>I reviewed that prompts will leave this device to the selected provider endpoint.</span>
           </label>
         </div>
       )}
 
       <div className="flex flex-wrap gap-2">
-        <button type="button" className="wb-btn wb-btn-accent min-h-[44px] px-4" disabled={loading} onClick={() => void handleSelectModel()}>
+        <button type="button" className="wb-btn wb-btn-accent min-h-[44px] px-4" disabled={loading || (mode === 'provider' && !egressReviewed) || (mode === 'local' && !verified?.inferenceVerified)} onClick={() => void handleSelectModel()}>
           <ShieldCheck size={14} aria-hidden="true" />
           {loading ? 'Saving…' : 'Save model selection'}
         </button>

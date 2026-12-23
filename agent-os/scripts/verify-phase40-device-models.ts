@@ -7,7 +7,7 @@
  * - Hardware detection strictly separated from verified runtime capability.
  * - Unified/shared memory counted once (never double-counted RAM + VRAM).
  * - Zero shipped LLM (`shipsWithModel: false`) & zero silent cloud fallback (`silentCloudFallback: false`).
- * - Clean recovery on missing backend, insufficient memory, interrupted download, unsupported file, and cancel.
+ * - Sample, unsupported backends and insufficient memory cannot establish inference.
  * - Connected provider requires explicit egress review (`400 EGRESS_REVIEW_REQUIRED` when unreviewed).
  */
 
@@ -69,11 +69,11 @@ async function main() {
     console.log('  [PASS] 40.0.3-1: Hardware detection separated from runtime capability & shared memory counted once');
 
     // 2. All negative fault paths recover cleanly with zero silent cloud fallback
-    for (const cond of ['missing_backend', 'insufficient_memory', 'interrupted_download', 'unsupported_file', 'cancelled'] as const) {
+    for (const cond of ['missing_backend', 'insufficient_memory', 'offline-sample', 'unsupported_file', 'provider'] as const) {
       const res = await fetch(`${baseUrl}/api/models/verify-capability`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ backend: 'ollama', model: 'qwen2.5-72b', simulateCondition: cond }),
+        body: JSON.stringify(cond === 'insufficient_memory' ? { backend: 'ollama', requiredMemoryGb: Number.MAX_SAFE_INTEGER } : { backend: cond }),
       });
       assert.equal(res.status, 200);
       const data = (await res.json()) as { inferenceVerified: boolean; trainingVerified: boolean; silentCloudFallback: boolean; fallbackReason: string };
@@ -82,7 +82,7 @@ async function main() {
       assert.equal(data.silentCloudFallback, false, `${cond} must never silently fall back to cloud`);
       assert.ok(data.fallbackReason.length > 10);
     }
-    console.log('  [PASS] 40.0.3-2: Missing backend, insufficient memory, interrupted download, unsupported file & cancel verified');
+    console.log('  [PASS] 40.0.3-2: Missing backend, memory limit, unsupported backend, sample and provider never verify local inference');
 
     // 3. Connected provider requires explicit egress review
     const unreviewed = await fetch(`${baseUrl}/api/models/select`, {

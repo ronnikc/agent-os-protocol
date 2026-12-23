@@ -11,6 +11,7 @@
  * - Profile Upgrade & Recovery controls (Check copy, Restore snapshot, Export sanitized diagnostics)
  */
 
+import { nativeDesktop } from '../lib/native-desktop';
 import { useState } from 'react';
 import { Monitor, RefreshCw, ShieldCheck } from 'lucide-react';
 import type { DesktopPreferences, DesktopWorkspaceId } from '../api';
@@ -19,6 +20,7 @@ export interface SettingsViewProps {
   preferences: DesktopPreferences;
   saving: boolean;
   onSavePreferences: (next: Partial<DesktopPreferences>) => Promise<void>;
+  workPaused: boolean;
   onPauseAllWork: () => void;
   onEmergencyStop: () => void;
 }
@@ -64,6 +66,7 @@ export function SettingsView({
   preferences,
   saving,
   onSavePreferences,
+  workPaused,
   onPauseAllWork,
   onEmergencyStop,
 }: SettingsViewProps) {
@@ -159,7 +162,7 @@ export function SettingsView({
         <p className="wb-muted mt-1 text-xs leading-relaxed">{osInfo.closeNote}</p>
         <div className="mt-3 flex flex-wrap gap-2">
           <button type="button" className="wb-btn min-h-[44px]" onClick={onPauseAllWork}>
-            Pause all work
+            {workPaused ? 'Resume local jobs' : 'Pause local jobs'}
           </button>
           <button
             type="button"
@@ -179,19 +182,32 @@ export function SettingsView({
             <ShieldCheck size={15} style={{ color: 'var(--wb-success)' }} aria-hidden="true" />
             Recovery &amp; Upgrade Snapshots
           </h3>
-          <span className="wb-badge">Copy-before-mutate · Original preserved</span>
         </div>
         <p className="wb-muted mt-2 text-xs leading-relaxed">
-          Upgrades from older versions snapshot your profile before writing and keep work admission closed until verified.
-          Sanitized diagnostics never include private keys, passphrases, tokens, or payment payloads.
+          Verify your backup before upgrading. The native diagnostics file contains startup status only.
         </p>
         <div className="mt-3 flex flex-wrap gap-2">
           <button
             type="button"
             className="wb-btn min-h-[44px]"
-            onClick={() =>
-              setDiagStatus('Sanitized diagnostics verified: secretsIncluded=false, workAdmission=closed, walletState=locked (DESK-03).')
-            }
+            onClick={async () => {
+              try {
+                const report = await nativeDesktop<Record<string, unknown>>('export_sanitized_diagnostics');
+                const { schema, reference, platform, sidecarReady, retryCount, secretsIncluded } = report;
+                if (schema !== 'agent-os-sanitized-diagnostics/v1' || reference !== 'DESK-03' ||
+                    secretsIncluded !== false || typeof platform !== 'string' ||
+                    typeof sidecarReady !== 'boolean' || typeof retryCount !== 'number') throw new Error();
+                const file = JSON.stringify({ schema, reference, platform, sidecarReady, retryCount, secretsIncluded }, null, 2);
+                const link = document.createElement('a');
+                link.href = URL.createObjectURL(new Blob([file], { type: 'application/json' }));
+                link.download = 'desktop-diagnostics.json';
+                link.click();
+                window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+                setDiagStatus('Download requested. ' + file);
+              } catch {
+                setDiagStatus('Native diagnostics unavailable. Open the installed desktop app to retry.');
+              }
+            }}
           >
             <RefreshCw size={13} aria-hidden="true" />
             Export sanitized diagnostics

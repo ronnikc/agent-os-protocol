@@ -11,7 +11,7 @@
  * - System:    Advanced (Worktree review, MCP gateway, Terminal & isolation, Model provenance, Diagnostics), Settings
  *
  * Every capability lives natively in the unified shell (zero classic tab jump links).
- * Preserves persistent global EmergencyControlBar (`Ctrl/Cmd+Shift+T` / `Y`), `Pause all work`,
+ * Preserves persistent global EmergencyControlBar (`Ctrl/Cmd+Shift+T` / `Y`), `Pause local jobs`,
  * Command Palette (`Ctrl/Cmd+K`), and `960x640` minimum viewport resilience.
  */
 
@@ -57,6 +57,7 @@ import {
   extractErrorMessage,
   getWorkbenchThread,
   loadWorkbenchPreferences,
+  fetchJson,
   loadWorkbenchSnapshot,
   saveWorkbenchPreferences,
   type AgentSummary,
@@ -216,7 +217,12 @@ function WorkbenchApp() {
     }
   });
   const [savingPrefs, setSavingPrefs] = useState(false);
-  const [activeWorkspace, setActiveWorkspace] = useState<DesktopWorkspaceId>(() => preferences.preferredStartWorkspace);
+  const navigated = useRef(false);
+  const [activeWorkspace, showWorkspace] = useState<DesktopWorkspaceId>(() => preferences.preferredStartWorkspace);
+  const setActiveWorkspace = useCallback((id: DesktopWorkspaceId) => {
+    navigated.current = true;
+    showWorkspace(id);
+  }, []);
   const [advancedTab, setAdvancedTab] = useState<AdvancedToolTab>('worktree');
   const [agentsTab, setAgentsTab] = useState<'agents' | 'runtime' | 'skills'>('agents');
   const [workTab, setWorkTab] = useState<'threads' | 'jobs' | 'sprint' | 'scheduled' | 'files'>('threads');
@@ -282,38 +288,74 @@ function WorkbenchApp() {
     }
   }, []);
 
+  useEffect(() => {
+    // Only a view identifier is portable. Never forward query data or replay an action.
+    const url = new URL(window.location.href);
+    const tab = (url.searchParams.get('tab') ?? (url.hash.slice(1) || url.pathname.match(/^\/tab\/([^/]+)/)?.[1] || '')).toLowerCase();
+    if (!tab) return;
+    if (url.searchParams.has('tab')) window.history.replaceState(null, '', url.pathname);
+    switch (tab) {
+      case 'tasks': setActiveWorkspace('work'); setWorkTab('jobs'); break;
+      case 'gantt': case 'sprint': setActiveWorkspace('work'); setWorkTab('sprint'); break;
+      case 'files': case 'threads': setActiveWorkspace('work'); setWorkTab(tab); break;
+      case 'lobby': setActiveWorkspace('teams'); break;
+      case 'messages': setActiveWorkspace('teams'); setTeamsTab('messages'); break;
+      case 'requests': setActiveWorkspace('approvals'); break;
+      case 'identity': setActiveWorkspace('wallet'); setWalletTab('identity'); break;
+      case 'memory': case 'kb': setActiveWorkspace('learning'); setLearningTab('memory'); break;
+      case 'skills': setActiveWorkspace('learning'); setLearningTab('skills'); break;
+      case 'apps': setActiveWorkspace('marketplace'); setMarketplaceTab('apps'); break;
+      case 'ops': setActiveWorkspace('advanced'); setAdvancedTab('diagnostics'); break;
+      default: {
+        const target = NAV_GROUPS.flatMap(group => group.items).find(item => item.id === tab);
+        if (target) setActiveWorkspace(target.id);
+      }
+    }
+  }, [setActiveWorkspace]);
+
   const refreshSnapshot = useCallback(async () => {
     activeAbortRef.current?.abort();
     const controller = new AbortController();
     activeAbortRef.current = controller;
+    const timeout = window.setTimeout(() => controller.abort(), 8000);
     setLoading(true);
     setErrorMsg(null);
     setStatusNote('Loading unified desktop capabilities and workspace snapshot…');
     try {
       const [snap, prefs] = await Promise.all([
         loadWorkbenchSnapshot(controller.signal),
-        loadWorkbenchPreferences(),
+        loadWorkbenchPreferences(controller.signal).catch(() => null),
       ]);
+      controller.signal.throwIfAborted();
       setCapabilities(snap.capabilities);
       setAgents(snap.agents);
       setTasks(snap.tasks);
       setThreads(snap.threads);
       setWorkspace(snap.workspace);
       setLobby(snap.lobby);
-      setPreferences((prev) => ({ ...prev, ...prefs }));
+      if (prefs) {
+        setPreferences(prefs);
+        if (!navigated.current && NAV_GROUPS.some(group => group.items.some(i => i.id === prefs.preferredStartWorkspace))) {
+          navigated.current = true;
+          showWorkspace(prefs.preferredStartWorkspace);
+        }
+      }
       setLastRefreshed(new Date().toLocaleTimeString());
       setStatusNote(
         `Connected (${snap.capabilities.surface} surface) · ${snap.agents.length} specialists loaded · Browse only · $0`,
       );
     } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') {
-        setStatusNote('Refresh cancelled.');
+      if (activeAbortRef.current !== controller) return;
+      if (controller.signal.aborted) {
+        setErrorMsg('Workspace refresh timed out. Retry when the local service is ready.');
+        setStatusNote('Offline · Refresh timed out.');
         return;
       }
       const message = extractErrorMessage(err);
       setErrorMsg(`Operation failed: ${message}`);
       setStatusNote(`Working offline — could not refresh server state: ${message}`);
     } finally {
+      window.clearTimeout(timeout);
       if (activeAbortRef.current === controller) {
         activeAbortRef.current = null;
         setLoading(false);
@@ -330,12 +372,12 @@ function WorkbenchApp() {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        setPaletteOpen((prev) => !prev);
+        if (!presenterOpen) setPaletteOpen((prev) => !prev);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [presenterOpen]);
 
   const runOfflineSample = useCallback(() => {
     setSampleResult({
@@ -412,13 +454,33 @@ function WorkbenchApp() {
   const effectiveNewWorkspace = newThreadWorkspace ?? defaultWorkspaceMode;
   const canUseDedicated = Boolean(workspace?.isGitRepo && workspace?.hasCommits);
 
-  const togglePauseAll = useCallback(() => {
-    setWorkPaused((prev) => {
-      const next = !prev;
-      setStatusNote(next ? 'All automated local work paused.' : 'Automated local work resumed.');
-      return next;
-    });
+  const pauseBusy = useRef(false);
+  const pauseRevision = useRef(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    const revision = pauseRevision.current;
+    void fetchJson<{ paused: boolean }>('/api/desktop/pause', { signal: controller.signal }).then(result => {
+      if (!controller.signal.aborted && revision === pauseRevision.current) setWorkPaused(result.paused === true);
+    }).catch(() => {});
+    return () => controller.abort();
   }, []);
+  const togglePauseAll = useCallback(async () => {
+    if (pauseBusy.current) return;
+    pauseBusy.current = true;
+    pauseRevision.current++;
+    try {
+      const result = await fetchJson<{paused: boolean}>('/api/desktop/pause', {
+        method: 'PUT', body: JSON.stringify({ paused: !workPaused }), signal: AbortSignal.timeout(8000),
+      });
+      if (typeof result.paused !== 'boolean') throw new Error('Missing pause state');
+      setWorkPaused(result.paused);
+      setStatusNote(result.paused ? 'Local jobs and service trials paused.' : 'Local jobs enabled. Retry interrupted tasks individually.');
+    } catch {
+      setStatusNote('Could not confirm local pause state. Refresh before continuing.');
+    } finally {
+      pauseBusy.current = false;
+    }
+  }, [workPaused]);
 
   const commands: CommandItem[] = useMemo(
     () => [
@@ -448,8 +510,8 @@ function WorkbenchApp() {
       { id: 'ws-settings', label: 'Open Settings & Device Controls', group: 'System', action: () => setActiveWorkspace('settings') },
       { id: 'act-sample', label: 'Try Offline Sample Task ($0)', group: 'Actions', action: () => { setActiveWorkspace('home'); runOfflineSample(); } },
       { id: 'act-wizard', label: 'Open First Launch Wizard', group: 'Actions', action: () => setWizardOpen(true) },
-      { id: 'act-present', label: 'Open Privacy-Safe Presenter Mode (60s)', group: 'Actions', action: () => { setPresenterPill('• SAMPLE REPLAY'); setPresenterOpen(true); } },
-      { id: 'act-pause', label: workPaused ? 'Resume Local Work' : 'Pause All Work', group: 'Emergency', action: togglePauseAll },
+      { id: 'act-present', label: 'Open Privacy-Safe Presenter Mode (45s)', group: 'Actions', action: () => { setPresenterPill('• SAMPLE REPLAY'); setPresenterOpen(true); } },
+      { id: 'act-pause', label: workPaused ? 'Resume local jobs' : 'Pause local jobs', group: 'Emergency', action: togglePauseAll },
       {
         id: 'takeover-all',
         label: 'Human Take Over: suspend every active controller session',
@@ -508,7 +570,7 @@ function WorkbenchApp() {
               </span>
               {workPaused && (
                 <span className="wb-badge" style={{ borderColor: 'var(--wb-warn)', color: 'var(--wb-warn)' }}>
-                  Work paused
+                  Local jobs paused
                 </span>
               )}
             </div>
@@ -645,7 +707,7 @@ function WorkbenchApp() {
               data-testid="sidebar-pause-all-btn"
             >
               {workPaused ? <Play size={14} aria-hidden="true" /> : <PauseCircle size={14} aria-hidden="true" />}
-              {workPaused ? 'Resume all work' : 'Pause all work'}
+              {workPaused ? 'Resume local jobs' : 'Pause local jobs'}
             </button>
             <div className="wb-panel-alt rounded-lg border p-2.5 text-[11px]">
               <div className="flex items-center gap-1.5 font-medium">
@@ -1220,6 +1282,7 @@ function WorkbenchApp() {
                   preferences={preferences}
                   saving={savingPrefs}
                   onSavePreferences={updatePreferences}
+                  workPaused={workPaused}
                   onPauseAllWork={togglePauseAll}
                   onEmergencyStop={() => void killAll()}
                 />
@@ -1239,7 +1302,6 @@ function WorkbenchApp() {
           setActiveWorkspace('home');
           void updatePreferences({
             firstLaunchCompleted: true,
-            activeModelMode: res.modelMode,
           });
         }}
       />
@@ -1249,7 +1311,7 @@ function WorkbenchApp() {
         mode="sample_replay"
         provenancePill={presenterPill}
         chapters={presenterChapters}
-        reducedMotion={preferences.reducedMotion}
+        reducedMotion={preferences.reducedMotion || window.matchMedia('(prefers-reduced-motion: reduce)').matches}
         onConfirmExit={() => {
           setPresenterOpen(false);
           setStatusNote('Returned to private workspace after confirmation.');

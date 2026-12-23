@@ -28,6 +28,7 @@ export interface ScopedAgentItem {
 
 export function MyAgentsView({ catalogAgents, loadingCatalog }: { catalogAgents: AgentSummary[]; loadingCatalog: boolean }) {
   const [myAgents, setMyAgents] = useState<ScopedAgentItem[]>([]);
+  const [editing, setEditing] = useState<string | null>(null);
   const [name, setName] = useState('');
   const [purpose, setPurpose] = useState('');
   const [filesPerm, setFilesPerm] = useState<'none' | 'read_workspace' | 'write_workspace'>('none');
@@ -42,7 +43,7 @@ export function MyAgentsView({ catalogAgents, loadingCatalog }: { catalogAgents:
       const res = await fetchJson<{ items?: ScopedAgentItem[]; data?: ScopedAgentItem[] }>('/api/desktop/agents');
       setMyAgents(res.items ?? res.data ?? []);
     } catch {
-      // Non-fatal offline fallback
+      setError('Could not load agents. Reopen My Agents to retry.');
     }
   }, []);
 
@@ -60,15 +61,16 @@ export function MyAgentsView({ catalogAgents, loadingCatalog }: { catalogAgents:
     setError(null);
     setStatus(null);
     try {
-      const res = await fetchJson<{ ok: boolean; agent: ScopedAgentItem }>('/api/desktop/agents', {
-        method: 'POST',
+      const res = await fetchJson<{ ok: boolean; agent: ScopedAgentItem }>(editing ? '/api/desktop/agents/' + encodeURIComponent(editing) : '/api/desktop/agents', {
+        method: editing ? 'PUT' : 'POST',
         body: JSON.stringify({
           name: name.trim(),
           purpose: purpose.trim() || 'Local scoped assistant',
           permissions: { files: filesPerm, network: networkPerm, spendingUsd: 0 },
         }),
       });
-      setMyAgents((prev) => [res.agent, ...prev]);
+      setMyAgents(prev => editing ? prev.map(a => a.id === editing ? res.agent : a) : [res.agent, ...prev]);
+      setEditing(null);
       setName('');
       setPurpose('');
       setFilesPerm('none');
@@ -96,10 +98,10 @@ export function MyAgentsView({ catalogAgents, loadingCatalog }: { catalogAgents:
           <div>
             <h2 className="flex items-center gap-2 text-base font-semibold">
               <Bot size={16} style={{ color: 'var(--wb-accent)' }} aria-hidden="true" />
-              Create a Named Local Agent
+              {editing ? 'Edit local agent' : 'Create a named local agent'}
             </h2>
             <p className="wb-muted text-xs">
-              Permissions bind strictly to this agent (Files: None, Network: Off, Spending: $0 by default) and never carry over to another agent.
+              Saving uses the selected local model. A Forge binding takes precedence. Edits require fresh service trials.
             </p>
           </div>
           <span className="wb-badge">Local draft ID ≠ Verified Agent ID</span>
@@ -143,9 +145,12 @@ export function MyAgentsView({ catalogAgents, loadingCatalog }: { catalogAgents:
           </label>
           <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-2">
             <span className="wb-muted">Spending cap: <strong>$0 (Browse only)</strong> · Learning: <strong>Off</strong></span>
-            <button type="submit" className="wb-btn wb-btn-accent min-h-[44px] px-4" disabled={saving}>
+            {editing && <button type="button" className="wb-btn" disabled={saving} onClick={() => {
+              setEditing(null); setName(''); setPurpose(''); setFilesPerm('none'); setNetworkPerm('off');
+            }}>Cancel edit</button>}
+            <button type="submit"  className="wb-btn wb-btn-accent min-h-[44px] px-4" disabled={saving}>
               <Plus size={14} aria-hidden="true" />
-              {saving ? 'Creating…' : 'Create agent'}
+              {saving ? 'Saving…' : editing ? 'Save changes' : 'Create agent'}
             </button>
           </div>
         </form>
@@ -161,6 +166,11 @@ export function MyAgentsView({ catalogAgents, loadingCatalog }: { catalogAgents:
                     <span className="wb-badge">{a.identityKind === 'verified_agent_id' ? 'Verified Agent ID' : a.localDraftId}</span>
                   </div>
                   <p className="wb-muted mt-1">{a.purpose}</p>
+                  <p className="wb-muted my-2 break-all">Agent ID {a.id} · {a.modelBinding}</p>
+                  <button className="wb-btn min-h-[44px]" disabled={saving} type="button" onClick={() => {
+                    setEditing(a.id); setName(a.name); setPurpose(a.purpose);
+                    setFilesPerm(a.permissions.files); setNetworkPerm(a.permissions.network);
+                  }}>Edit agent</button>
                   <div className="wb-muted mt-2 flex flex-wrap gap-2 font-mono text-[10px]">
                     <span>Files: {a.permissions.files}</span>
                     <span>Network: {a.permissions.network}</span>
