@@ -138,6 +138,8 @@
     "verify-phase42-reconciliation": "tsx agent-os/scripts/verify-phase42-reconciliation.ts",
     "verify-phase42-wallet-and-launch": "tsx agent-os/scripts/verify-phase42-wallet-and-launch.ts",
     "verify-phase42-commerce-and-orders": "tsx agent-os/scripts/verify-phase42-commerce-and-orders.ts",
+    "verify-phase42-hosted-rbac-and-rooms": "tsx agent-os/scripts/verify-phase42-hosted-rbac-and-rooms.ts",
+    "verify-phase42-hosted-collab-and-offline": "tsx agent-os/scripts/verify-phase42-hosted-collab-and-offline.ts",
     "verify-v6-review": "node --test agent-os/scripts/verify-v6-review.mjs",
     "benchmark-takeover": "tsx agent-os/scripts/benchmark-takeover.ts",
     "benchmark-workbench-ui": "tsx agent-os/scripts/benchmark-workbench-ui.ts",
