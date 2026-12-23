@@ -189,8 +189,8 @@ async function main(): Promise<void> {
     const port = p.port;
     const base = `http://127.0.0.1:${port}`;
 
-    await check('Every local Panel/Workbench response carries the strict CSP (+ nosniff, no-referrer)', async () => {
-      for (const path of ['/', '/index.html', '/?legacy=1', '/app.js', '/main.js', '/styles.css', '/tabs/messages.js', '/lib/operator-pairing.js']) {
+    await check('Every unified local desktop response carries the strict CSP (+ nosniff, no-referrer)', async () => {
+      for (const path of ['/', '/index.html', '/?legacy=1', '/workbench/', '/workbench/pair']) {
         const r = await p.unpaired('GET', path, undefined, { Origin: '' });
         assert.equal(r.status, 200, `${path}: ${r.status}`);
         const csp = String(r.headers?.['content-security-policy'] ?? '');

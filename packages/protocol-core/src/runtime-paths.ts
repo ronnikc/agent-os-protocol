@@ -373,34 +373,26 @@ export type PanelAssetTargetResult =
     };
 
 /**
- * Pure, fail-closed static asset resolver selecting between the unified compiled React 19
- * Desktop Workbench UI (`dist/workbench-ui/`) and the transitioning legacy panel (`agent-os-panel/`).
+ * Pure, fail-closed static asset resolver for the unified compiled React 19 Desktop shell
+ * (`dist/workbench-ui/`).
  *
- * Phase 40 Sprint 40.0.9 Cutover PR A (`DEL-01`):
- * - Unified desktop shell (`dist/workbench-ui/`) is now the default on `/` when built.
- * - `?legacy=1` remains temporarily available during Cutover PR A for rollback verification
- *   before desktop legacy removal in Deletion PR B.
+ * Phase 40 Sprint 40.0.9 Legacy Deletion PR B (`DEL-01`, `DEL-04`):
+ * - Unified desktop shell (`dist/workbench-ui/`) is the sole canonical local desktop UI.
+ * - Local `/?legacy=1` never serves classic `agent-os-panel/` HTML when the unified build exists;
+ *   old bookmarks resolve safely to the modern unified shell without write replay.
+ * - Hosted `/panel/?legacy=1` (in `packages/lobby-server/`) stays separate until Phase 41 (`6.4.0`).
  * - Any path escaping the selected root directory fails closed with `FORBIDDEN_PATH`.
  */
 export function resolvePanelAssetTarget(opts: ResolvePanelAssetTargetOptions): PanelAssetTargetResult {
-  const search = opts.searchParams;
   const rawPathname = opts.pathname || '/';
-  const forceLegacy = search?.get('legacy') === '1';
   const isWorkbenchPath = rawPathname === '/workbench' || rawPathname.startsWith('/workbench/');
 
   const workbenchRoot = resolve(opts.workbenchUiDir);
   const legacyRoot = resolve(opts.panelDir);
   const workbenchBuilt = existsSync(join(workbenchRoot, 'index.html'));
-  const cleanAsset = rawPathname.replace(/^[\\/]+/, '');
-  const isLegacySubAsset = !isWorkbenchPath
-    && rawPathname !== '/'
-    && rawPathname !== '/index.html'
-    && !rawPathname.startsWith('/tab/')
-    && !rawPathname.startsWith('/assets/')
-    && !cleanAsset.includes('..')
-    && !cleanAsset.includes('\0')
-    && existsSync(join(legacyRoot, cleanAsset));
-  const surface: PanelSurface = !forceLegacy && !isLegacySubAsset && workbenchBuilt ? 'workbench' : 'legacy';
+  // Local desktop `/?legacy=1` is retired in Sprint 40.0.9 Deletion PR B (`DEL-04`):
+  // whenever the unified desktop shell is built, always serve `'workbench'` (zero classic HTML).
+  const surface: PanelSurface = workbenchBuilt ? 'workbench' : 'legacy';
   const rootDir = surface === 'workbench' ? workbenchRoot : legacyRoot;
 
   let rel: string;
