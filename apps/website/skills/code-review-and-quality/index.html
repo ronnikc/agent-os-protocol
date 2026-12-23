@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Code Review and Quality — Bundled Skill | Agent OS Protocol</title>
+  <meta name="description" content="Code Review and Quality (Quality &amp; Security): Run multi-axis code quality reviews before merging features or bug fixes, evaluating correctness, maintainability, security, and test coverage.">
+  <link rel="canonical" href="https://agent-os-protocol.com/skills/code-review-and-quality/">
+  <meta property="og:site_name" content="Agent OS Protocol">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://agent-os-protocol.com/skills/code-review-and-quality/">
+  <meta property="og:title" content="Code Review and Quality — Bundled Skill | Agent OS Protocol">
+  <meta property="og:description" content="Code Review and Quality (Quality &amp; Security): Run multi-axis code quality reviews before merging features or bug fixes, evaluating correctness, maintainability, security, and test coverage.">
+  <meta property="og:image" content="https://agent-os-protocol.com/images/og-card.jpg">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Code Review and Quality — Bundled Skill | Agent OS Protocol">
+  <meta name="twitter:description" content="Code Review and Quality (Quality &amp; Security): Run multi-axis code quality reviews before merging features or bug fixes, evaluating correctness, maintainability, security, and test coverage.">
+  <meta name="twitter:image" content="https://agent-os-protocol.com/images/og-card.jpg">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/shared/phase38-design-system.css">
+  <link rel="stylesheet" href="/shared/site-shell.css">
+</head>
+<body>
+  <a class="p38-skip-link" href="#main-content">Skip to main content</a>
+
+  <header class="p41-site-header">
+    <div class="p41-header-inner">
+      <a class="p41-brand" href="/">
+        <svg aria-hidden="true" viewBox="0 0 24 24" width="28" height="28">
+          <defs>
+            <linearGradient id="p41-g1" x1="0%" y1="100%" x2="100%" y2="0%"><stop offset="0%" stop-color="#00E5D4"/><stop offset="100%" stop-color="#318CFF"/></linearGradient>
+            <linearGradient id="p41-g2" x1="0%" y1="100%" x2="100%" y2="0%"><stop offset="0%" stop-color="#318CFF"/><stop offset="100%" stop-color="#9B5CFF"/></linearGradient>
+            <linearGradient id="p41-g3" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#9B5CFF"/><stop offset="100%" stop-color="#C85BFF"/></linearGradient>
+            <linearGradient id="p41-g4" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#00E5D4"/><stop offset="100%" stop-color="#00C0B0"/></linearGradient>
+          </defs>
+          <path d="M 6.5,19.5 L 2.5,12.5 L 6.8,12.5 L 9.3,16.8 Z" fill="url(#p41-g4)"/>
+          <path d="M 2.5,11.5 L 6.5,4.5 L 9.3,7.2 L 6.8,11.5 Z" fill="url(#p41-g1)"/>
+          <path d="M 7.5,3.5 L 16.5,3.5 L 14.2,7.0 L 9.8,7.0 Z" fill="url(#p41-g2)"/>
+          <path d="M 17.5,4.5 L 21.5,11.5 L 17.2,11.5 L 14.7,7.2 Z" fill="url(#p41-g3)"/>
+          <path d="M 21.5,12.5 L 17.5,19.5 L 14.7,16.8 L 17.2,12.5 Z" fill="url(#p41-g2)"/>
+          <path d="M 16.5,20.5 L 7.5,20.5 L 9.8,17.0 L 14.2,17.0 Z" fill="url(#p41-g1)"/>
+          <path d="M 14.2,7.0 L 17.2,11.5 L 14.2,17.0 L 11.2,11.5 Z" fill="rgba(155, 92, 255, 0.15)" stroke="#9B5CFF" stroke-width="0.5"/>
+        </svg>
+        <span class="p41-brand-text">Agent OS Protocol</span>
+      </a>
+      <nav class="p41-nav" aria-label="Primary navigation">
+        <a href="/features/">Features</a>
+        <a href="/catalog/" aria-current="page">Catalog</a>
+        <a href="/quickstart/">Quickstart</a>
+        <a href="https://lobby.agent-os-protocol.com/" target="_blank" rel="noopener noreferrer">Lobby</a>
+        <a href="/launch/">Create</a>
+        <a href="/services/">Services</a>
+        <a href="/marketplace/">Marketplace</a>
+        <a href="/resources/">Resources</a>
+      </nav>
+      <div class="p41-header-actions">
+        <a class="p41-github-link" href="https://github.com/ronnikc/agent-os-protocol" target="_blank" rel="noopener noreferrer">GitHub <span class="sr-only">(opens in a new tab)</span></a>
+        <a class="p41-download-link" href="/download/">Download</a>
+        <button id="p41-site-menu-btn" type="button" class="p41-menu-btn" aria-haspopup="dialog" aria-controls="p41-site-menu-dialog" aria-expanded="false">Site menu</button>
+      </div>
+    </div>
+  </header>
+
+  <dialog id="p41-site-menu-dialog" class="p41-menu-dialog" aria-labelledby="p41-menu-title">
+    <div class="p41-menu-dialog-inner">
+      <div class="p41-menu-head">
+        <h2 id="p41-menu-title">Site menu</h2>
+        <button type="button" class="p41-menu-close" data-p41-menu-close>Close</button>
+      </div>
+      <div>
+        <p class="p41-menu-group-label">Primary destinations</p>
+        <ul class="p41-menu-list">
+          <li><a href="/">Home</a></li>
+          <li><a href="/features/">Features</a></li>
+          <li><a href="/catalog/" aria-current="page">Catalog</a></li>
+          <li><a href="/quickstart/">Quickstart</a></li>
+          <li><a href="https://lobby.agent-os-protocol.com/" target="_blank" rel="noopener noreferrer">Lobby</a></li>
+          <li><a href="/launch/">Create</a></li>
+          <li><a href="/services/">Services</a></li>
+          <li><a href="/marketplace/">Marketplace</a></li>
+          <li><a href="/resources/">Resources</a></li>
+          <li><a href="/download/">Download</a></li>
+        </ul>
+      </div>
+      <div>
+        <p class="p41-menu-group-label">Trust, Wallet &amp; News</p>
+        <ul class="p41-menu-list">
+          <li><a href="/trust/">Trust &amp; Evidence</a></li>
+          <li><a href="/verify/">Offline Verifier</a></li>
+          <li><a href="/wallet/">Agent Wallet</a></li>
+          <li><a href="/news/">Release News</a></li>
+          <li><a href="https://lobby.agent-os-protocol.com/panel/" target="_blank" rel="noopener noreferrer">Guest Panel</a></li>
+          <li><a href="https://github.com/ronnikc/agent-os-protocol" target="_blank" rel="noopener noreferrer">GitHub</a></li>
+        </ul>
+      </div>
+    </div>
+  </dialog>
+
+  <main id="main-content" class="p41-page">
+    <nav class="p41-breadcrumbs" aria-label="Breadcrumb">
+      <a href="/">Home</a> <span aria-hidden="true">/</span>
+      <a href="/catalog/?tab=skills">Catalog</a> <span aria-hidden="true">/</span>
+      <a href="/skills/">Skills</a> <span aria-hidden="true">/</span>
+      <span aria-current="page">Code Review and Quality</span>
+    </nav>
+
+    <section class="p41-page-hero">
+      <div class="p41-meta-row">
+        <span class="p41-tag purple">Bundled Skill</span>
+        <span class="p41-tag">Quality &amp; Security</span>
+        <span class="p41-tag">Apache-2.0</span>
+      </div>
+      <h1 class="p38-h1">Code Review and Quality</h1>
+      <p>Run multi-axis code quality reviews before merging features or bug fixes, evaluating correctness, maintainability, security, and test coverage.</p>
+      <p class="p38-muted">Slug: <code>code-review-and-quality</code> · Public summary only (raw workflow prompt templates stay in the open-source repository).</p>
+      <div class="p41-cta-row">
+        <a class="p41-btn-primary" href="https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/skills/code-review-and-quality/SKILL.md" target="_blank" rel="noopener noreferrer">View SKILL.md on GitHub</a>
+        <a class="p41-btn-secondary" href="/catalog/?tab=skills">Back to Skills Catalog</a>
+      </div>
+    </section>
+
+    <div class="p41-grid">
+      <section class="p41-card">
+        <h2 class="p38-h2">Assigned Agents (7)</h2>
+        <p class="p38-muted">Specialists carrying this skill by default in the canonical roster.</p>
+        <ul><li><a href="/agents/api/">API Specialist</a> <span class="p38-muted">(api)</span></li>
+<li><a href="/agents/backend/">Backend Specialist</a> <span class="p38-muted">(backend)</span></li>
+<li><a href="/agents/code-audit-falsifier/">Multi-Pass Code Audit &amp; Falsification Engineer</a> <span class="p38-muted">(code-audit-falsifier)</span></li>
+<li><a href="/agents/code-review/">Code Review Specialist</a> <span class="p38-muted">(code-review)</span></li>
+<li><a href="/agents/frontend/">Frontend Specialist</a> <span class="p38-muted">(frontend)</span></li>
+<li><a href="/agents/planning/">Planning Specialist</a> <span class="p38-muted">(planning)</span></li>
+<li><a href="/agents/reality-checker/">Reality Checker</a> <span class="p38-muted">(reality-checker)</span></li></ul>
+      </section>
+
+      <section class="p41-card">
+        <h2 class="p38-h2">Related Roles &amp; Descriptive Tags</h2>
+        <p class="p38-muted">Descriptive associations from the skills index are shown separately from default assignments and never confer runtime permissions.</p>
+        <p class="p38-muted">All related roles match the default assignments listed alongside this skill.</p>
+      </section>
+    </div>
+  </main>
+
+  <footer class="p41-site-footer">
+    <div class="p41-footer-inner">
+      <nav class="p41-footer-nav" aria-label="Footer navigation">
+        <a href="/">Home</a>
+        <a href="/features/">Features</a>
+        <a href="/catalog/">Catalog</a>
+        <a href="/agents/">Agents</a>
+        <a href="/skills/">Skills</a>
+        <a href="/teams/">Teams</a>
+        <a href="/quickstart/">Quickstart</a>
+        <a href="/download/">Download</a>
+        <a href="/trust/">Trust</a>
+        <a href="/wallet/">Wallet</a>
+        <a href="/news/">News</a>
+        <a href="/resources/">Resources</a>
+        <a href="https://lobby.agent-os-protocol.com/" target="_blank" rel="noopener noreferrer">Public Lobby</a>
+        <a href="https://github.com/ronnikc/agent-os-protocol" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </nav>
+      <div class="p41-footer-meta">
+        <span>Apache-2.0 open source · Browse only · $0 default · Copyright © 2026 R Digital</span>
+        <a class="p41-footer-credit" href="https://r-digital.tech/" target="_blank" rel="noopener noreferrer">
+          <img src="/images/r-digital-logo.svg" alt="" width="22" height="22">
+          <span>Powered by R Digital</span>
+        </a>
+      </div>
+    </div>
+  </footer>
+  <script type="module" src="/shared/site-shell.js"></script>
+</body>
+</html>

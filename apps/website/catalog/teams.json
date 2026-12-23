@@ -1,0 +1,1071 @@
+{
+  "schema": "agent-os-public-catalog-teams/v1",
+  "count": 31,
+  "items": [
+    {
+      "slug": "age-of-jarls-arena",
+      "name": "Age of Jarls Agent Arena",
+      "description": "Deploy Concordium-verified BYOK AI Jarls to play Vikinghold: Age of Jarls against humans & rival agents and run automated MCP QA audits (3 agents)",
+      "members": [
+        {
+          "slug": "age-of-jarls-player",
+          "name": "Age of Jarls Strategist & Realm Player",
+          "url": "/agents/age-of-jarls-player/"
+        },
+        {
+          "slug": "identity",
+          "name": "Identity Agent",
+          "url": "/agents/identity/"
+        },
+        {
+          "slug": "product-qa",
+          "name": "Product QA Specialist",
+          "url": "/agents/product-qa/"
+        }
+      ],
+      "memberCount": 3,
+      "url": "/teams/age-of-jarls-arena/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+    },
+    {
+      "slug": "ai-harness-and-red-team",
+      "name": "AI Harness Optimization & Red-Team",
+      "description": "Unhobble frontier harnesses, run locked ablation sweeps, execute the 42-attack scoreboard, and run multi-pass security code audits & recall evals (4 agents)",
+      "members": [
+        {
+          "slug": "harness-optimization-engineer",
+          "name": "Harness Optimization & Ablation Engineer",
+          "url": "/agents/harness-optimization-engineer/"
+        },
+        {
+          "slug": "adversarial-red-teamer",
+          "name": "Adversarial Red-Teamer & Scoreboard Engineer",
+          "url": "/agents/adversarial-red-teamer/"
+        },
+        {
+          "slug": "code-audit-falsifier",
+          "name": "Multi-Pass Code Audit & Falsification Engineer",
+          "url": "/agents/code-audit-falsifier/"
+        },
+        {
+          "slug": "agent-evaluation-engineer",
+          "name": "Agent Evaluation Engineer",
+          "url": "/agents/agent-evaluation-engineer/"
+        }
+      ],
+      "memberCount": 4,
+      "url": "/teams/ai-harness-and-red-team/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+    },
+    {
+      "slug": "autonomous-agent-economy-team",
+      "name": "Autonomous Agent Economy & Mission Control",
+      "description": "Orchestrate commit-reveal multi-agent RFQ escrow trades, Hardware FIDO2/QR co-signing ceremonies, AgentPassport v2 verification, and live Visual Swarm Mission Control (5 agents)",
+      "members": [
+        {
+          "slug": "autonomous-rfq-commerce-architect",
+          "name": "Autonomous RFQ Commerce Architect",
+          "url": "/agents/autonomous-rfq-commerce-architect/"
+        },
+        {
+          "slug": "hardware-signing-and-passkey-engineer",
+          "name": "Hardware Signing & Passkey Engineer",
+          "url": "/agents/hardware-signing-and-passkey-engineer/"
+        },
+        {
+          "slug": "visual-mission-control-engineer",
+          "name": "Visual Mission Control Engineer",
+          "url": "/agents/visual-mission-control-engineer/"
+        },
+        {
+          "slug": "concordium-pll-and-x402-engineer",
+          "name": "Concordium PLL & x402 Engineer",
+          "url": "/agents/concordium-pll-and-x402-engineer/"
+        },
+        {
+          "slug": "open-protocol-v2-standards-architect",
+          "name": "Open Protocol v2 Standards Architect",
+          "url": "/agents/open-protocol-v2-standards-architect/"
+        }
+      ],
+      "memberCount": 5,
+      "url": "/teams/autonomous-agent-economy-team/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+    },
+    {
+      "slug": "autonomous-soc-blue-team",
+      "name": "Autonomous SOC Triage & Detection-as-Code Squad",
+      "description": "Operate MSV-gated SOC1/SOC2 alert triage, offline IOC defanging, 'Is this you?' confirmation workflows, Sigma/Elastic Detection-as-Code validation, and DecisionReceipt-gated containment (6 agents)",
+      "members": [
+        {
+          "slug": "boss-agent",
+          "name": "Boss Agent Role",
+          "url": "/agents/boss-agent/"
+        },
+        {
+          "slug": "soc-triage-and-cti-analyst",
+          "name": "SOC Triage & CTI Analyst",
+          "url": "/agents/soc-triage-and-cti-analyst/"
+        },
+        {
+          "slug": "detection-engineering-architect",
+          "name": "Detection Engineering Architect",
+          "url": "/agents/detection-engineering-architect/"
+        },
+        {
+          "slug": "incident-responder",
+          "name": "Incident Responder",
+          "url": "/agents/incident-responder/"
+        },
+        {
+          "slug": "threat-modeling-architect",
+          "name": "Threat Modeling & Invariant Architect",
+          "url": "/agents/threat-modeling-architect/"
+        },
+        {
+          "slug": "crypto-asset-discovery-auditor",
+          "name": "Crypto Asset Discovery & CBOM Auditor",
+          "url": "/agents/crypto-asset-discovery-auditor/"
+        }
+      ],
+      "memberCount": 6,
+      "url": "/teams/autonomous-soc-blue-team/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+    },
+    {
+      "slug": "autonomous-v5-commerce-and-treasury-governance",
+      "name": "Autonomous v5 Commerce, Spend Control & Treasury Governance",
+      "description": "Build and audit zero-preset Spend Control policies, SQLite WAL order engines, isolated Unix-socket Ed25519 treasury signers, isolated-origin WebCrypto self-custody web wallets (wallet.agent-os-protocol.com), and crash-safe x402 delivery-recovery (#4774) across multi-runner deployments (6 agents)",
+      "members": [
+        {
+          "slug": "boss-agent",
+          "name": "Boss Agent Role",
+          "url": "/agents/boss-agent/"
+        },
+        {
+          "slug": "spend-control-and-order-engine-architect",
+          "name": "Spend Control & Authoritative Order Engine Architect",
+          "url": "/agents/spend-control-and-order-engine-architect/"
+        },
+        {
+          "slug": "hosted-treasury-and-payout-security-engineer",
+          "name": "Hosted Treasury & Isolated Payout Security Engineer",
+          "url": "/agents/hosted-treasury-and-payout-security-engineer/"
+        },
+        {
+          "slug": "isolated-browser-wallet-signer-engineer",
+          "name": "Isolated-Origin Browser Wallet Signer Engineer",
+          "url": "/agents/isolated-browser-wallet-signer-engineer/"
+        },
+        {
+          "slug": "x402-delivery-recovery-and-lifecycle-auditor",
+          "name": "x402 Delivery Recovery & Lifecycle Reliability Auditor",
+          "url": "/agents/x402-delivery-recovery-and-lifecycle-auditor/"
+        },
+        {
+          "slug": "x402-merchant-and-marketplace-architect",
+          "name": "x402 Merchant & Marketplace Services Architect",
+          "url": "/agents/x402-merchant-and-marketplace-architect/"
+        }
+      ],
+      "memberCount": 6,
+      "url": "/teams/autonomous-v5-commerce-and-treasury-governance/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+    },
+    {
+      "slug": "commerce-identity",
+      "name": "Concordium Identity & x402",
+      "description": "EUDI PID Derived Identity, CIS-8004 Agent Registry, x402 PLT payments, and escrow verification (4 agents)",
+      "members": [
+        {
+          "slug": "identity",
+          "name": "Identity Agent",
+          "url": "/agents/identity/"
+        },
+        {
+          "slug": "commerce-payments",
+          "name": "Commerce & x402 Specialist",
+          "url": "/agents/commerce-payments/"
+        },
+        {
+          "slug": "integration-reliability-engineer",
+          "name": "Integration Reliability Engineer",
+          "url": "/agents/integration-reliability-engineer/"
+        },
+        {
+          "slug": "security",
+          "name": "Security Specialist",
+          "url": "/agents/security/"
+        }
+      ],
+      "memberCount": 4,
+      "url": "/teams/commerce-identity/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+    },
+    {
+      "slug": "concordium-full-stack-builder",
+      "name": "Concordium Full-Stack Builder",
+      "description": "Build end-to-end on Concordium: concordium-std contracts, CIS-4/Identity Bridge ZKPs, zero-contract PLL escrow, x402 cross-chain buyer proofs, and Go/Rust Concordium SDKs (5 agents)",
+      "members": [
+        {
+          "slug": "concordium-smart-contract-engineer",
+          "name": "Concordium Smart Contract Engineer",
+          "url": "/agents/concordium-smart-contract-engineer/"
+        },
+        {
+          "slug": "concordium-identity-bridge-architect",
+          "name": "Concordium Identity Bridge Architect",
+          "url": "/agents/concordium-identity-bridge-architect/"
+        },
+        {
+          "slug": "concordium-pll-and-x402-engineer",
+          "name": "Concordium PLL & x402 Engineer",
+          "url": "/agents/concordium-pll-and-x402-engineer/"
+        },
+        {
+          "slug": "concordium-rust-sdk-specialist",
+          "name": "Concordium Rust SDK Specialist",
+          "url": "/agents/concordium-rust-sdk-specialist/"
+        },
+        {
+          "slug": "concordium-go-sdk-specialist",
+          "name": "Concordium Go SDK Specialist",
+          "url": "/agents/concordium-go-sdk-specialist/"
+        }
+      ],
+      "memberCount": 5,
+      "url": "/teams/concordium-full-stack-builder/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+    },
+    {
+      "slug": "concordium-smart-contracts",
+      "name": "Concordium Smart Contracts & Audit",
+      "description": "Scaffold, statically audit (CCD-SC-001..008), and verify Serial binary ABIs for Rust concordium-std WASM smart contracts while keeping core escrow PLL-ready (4 agents)",
+      "members": [
+        {
+          "slug": "concordium-smart-contract-engineer",
+          "name": "Concordium Smart Contract Engineer",
+          "url": "/agents/concordium-smart-contract-engineer/"
+        },
+        {
+          "slug": "concordium-contract-auditor",
+          "name": "Concordium Contract Security Auditor",
+          "url": "/agents/concordium-contract-auditor/"
+        },
+        {
+          "slug": "commerce-payments",
+          "name": "Commerce & x402 Specialist",
+          "url": "/agents/commerce-payments/"
+        },
+        {
+          "slug": "wallet-security-architect",
+          "name": "Wallet Security & Key Management Architect",
+          "url": "/agents/wallet-security-architect/"
+        }
+      ],
+      "memberCount": 4,
+      "url": "/teams/concordium-smart-contracts/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+    },
+    {
+      "slug": "enterprise-governance-fleet",
+      "name": "Enterprise Governance & Compliance Fleet",
+      "description": "Deploy keyless WAG federation, hardened rootless Kubernetes/Helm fleets, M-of-N quorums, CycloneDX SBOMs, and EU AI Act / ISO 27001 / SOC 2 evidence packs (5 agents)",
+      "members": [
+        {
+          "slug": "workload-identity-architect",
+          "name": "Workload Identity & WAG Federation Architect",
+          "url": "/agents/workload-identity-architect/"
+        },
+        {
+          "slug": "kubernetes-fleet-architect",
+          "name": "Kubernetes & Enterprise Fleet Architect",
+          "url": "/agents/kubernetes-fleet-architect/"
+        },
+        {
+          "slug": "enterprise-sso-rbac-architect",
+          "name": "Enterprise SSO, RBAC & Delegation Quorum Architect",
+          "url": "/agents/enterprise-sso-rbac-architect/"
+        },
+        {
+          "slug": "eu-ai-act-compliance-auditor",
+          "name": "EU AI Act & Enterprise Compliance Auditor",
+          "url": "/agents/eu-ai-act-compliance-auditor/"
+        },
+        {
+          "slug": "supply-chain-sbom-auditor",
+          "name": "Supply-Chain, SBOM & Signed Pack Auditor",
+          "url": "/agents/supply-chain-sbom-auditor/"
+        }
+      ],
+      "memberCount": 5,
+      "url": "/teams/enterprise-governance-fleet/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+    },
+    {
+      "slug": "enterprise-saas-and-redteam",
+      "name": "Enterprise SaaS, Kill-Switch & Red-Team",
+      "description": "Operate zero-custody PostgreSQL RLS control planes, dual-rail Stripe/Concordium billing, drop-in framework adapters, sub-second Kill-Switches, and 60-probe Red-Team Resilience Certificates (5 agents)",
+      "members": [
+        {
+          "slug": "enterprise-saas-multitenancy-architect",
+          "name": "Enterprise SaaS Multi-Tenancy Architect",
+          "url": "/agents/enterprise-saas-multitenancy-architect/"
+        },
+        {
+          "slug": "fleet-safety-and-killswitch-operator",
+          "name": "Fleet Safety & Kill-Switch Operator",
+          "url": "/agents/fleet-safety-and-killswitch-operator/"
+        },
+        {
+          "slug": "adversarial-redteam-engineer",
+          "name": "Adversarial Red-Team Engineer",
+          "url": "/agents/adversarial-redteam-engineer/"
+        },
+        {
+          "slug": "agent-os-framework-integrator",
+          "name": "Agent OS Framework Integrator",
+          "url": "/agents/agent-os-framework-integrator/"
+        },
+        {
+          "slug": "eu-ai-act-compliance-auditor",
+          "name": "EU AI Act & Enterprise Compliance Auditor",
+          "url": "/agents/eu-ai-act-compliance-auditor/"
+        }
+      ],
+      "memberCount": 5,
+      "url": "/teams/enterprise-saas-and-redteam/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+    },
+    {
+      "slug": "frontend-only",
+      "name": "Frontend Sprint",
+      "description": "Frontend-focused sprint (4 agents)",
+      "members": [
+        {
+          "slug": "frontend",
+          "name": "Frontend Specialist",
+          "url": "/agents/frontend/"
+        },
+        {
+          "slug": "accessibility",
+          "name": "Accessibility Specialist",
+          "url": "/agents/accessibility/"
+        },
+        {
+          "slug": "code-review",
+          "name": "Code Review Specialist",
+          "url": "/agents/code-review/"
+        },
+        {
+          "slug": "sprint-gate-enforcer",
+          "name": "Sprint Gate Enforcer",
+          "url": "/agents/sprint-gate-enforcer/"
+        }
+      ],
+      "memberCount": 4,
+      "url": "/teams/frontend-only/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+    },
+    {
+      "slug": "frontier-local-agent-feast-squad",
+      "name": "Frontier + Local Agent Feast Squad",
+      "description": "Coordinate multi-machine lobbies combining frontier teachers (Claude, OpenAI, Gemini, xAI Grok) with local workstation students, separate review/training/export distillation gates, ACL-isolated Watercooler beacons, defensive Red/Blue sweeps, and Lean 4 / Z3 GRPO invariant verifiers (7 agents)",
+      "members": [
+        {
+          "slug": "boss-agent",
+          "name": "Boss Agent Role",
+          "url": "/agents/boss-agent/"
+        },
+        {
+          "slug": "multi-model-lobby-distillation-coordinator",
+          "name": "Multi-Model Lobby Distillation Coordinator",
+          "url": "/agents/multi-model-lobby-distillation-coordinator/"
+        },
+        {
+          "slug": "formal-verification-and-invariant-engineer",
+          "name": "Formal Verification & Invariant Engineer",
+          "url": "/agents/formal-verification-and-invariant-engineer/"
+        },
+        {
+          "slug": "lobby-architect",
+          "name": "Lobby Architect",
+          "url": "/agents/lobby-architect/"
+        },
+        {
+          "slug": "dataset-curation-and-forge-engineer",
+          "name": "Dataset Curation & Forge Engineer",
+          "url": "/agents/dataset-curation-and-forge-engineer/"
+        },
+        {
+          "slug": "security",
+          "name": "Security Specialist",
+          "url": "/agents/security/"
+        },
+        {
+          "slug": "frontend",
+          "name": "Frontend Specialist",
+          "url": "/agents/frontend/"
+        }
+      ],
+      "memberCount": 7,
+      "url": "/teams/frontier-local-agent-feast-squad/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+    },
+    {
+      "slug": "hosted-apps-ops",
+      "name": "Hosted Apps & Sandboxes",
+      "description": "Apps Tab integrations (Vercel, CI, Slack/Discord/Telegram, Supabase, dreambase) and cloud sandbox recovery (4 agents)",
+      "members": [
+        {
+          "slug": "lobby-architect",
+          "name": "Lobby Architect",
+          "url": "/agents/lobby-architect/"
+        },
+        {
+          "slug": "infrastructure",
+          "name": "Infrastructure Specialist",
+          "url": "/agents/infrastructure/"
+        },
+        {
+          "slug": "integration-reliability-engineer",
+          "name": "Integration Reliability Engineer",
+          "url": "/agents/integration-reliability-engineer/"
+        },
+        {
+          "slug": "finops-steward",
+          "name": "FinOps Steward",
+          "url": "/agents/finops-steward/"
+        }
+      ],
+      "memberCount": 4,
+      "url": "/teams/hosted-apps-ops/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+    },
+    {
+      "slug": "indie-game-studio",
+      "name": "Indie Web, Desktop & AI Game Studio",
+      "description": "Full-stack indie game studio covering isometric Canvas engines, deterministic economy soaks, RPG dungeons, Human+AI live multiplayer, procedural Web Audio, Tauri v2 desktop builds, and Steam Rule 13 launches (8 agents)",
+      "members": [
+        {
+          "slug": "boss-agent",
+          "name": "Boss Agent Role",
+          "url": "/agents/boss-agent/"
+        },
+        {
+          "slug": "game-canvas-and-rendering-engineer",
+          "name": "Game Canvas & Rendering Engineer",
+          "url": "/agents/game-canvas-and-rendering-engineer/"
+        },
+        {
+          "slug": "game-simulation-and-balance-engineer",
+          "name": "Game Simulation & Balance Engineer",
+          "url": "/agents/game-simulation-and-balance-engineer/"
+        },
+        {
+          "slug": "game-rpg-dungeon-and-combat-designer",
+          "name": "Game RPG Dungeon & Combat Designer",
+          "url": "/agents/game-rpg-dungeon-and-combat-designer/"
+        },
+        {
+          "slug": "multiplayer-netcode-and-ai-regent-engineer",
+          "name": "Multiplayer Netcode & AI Regent Engineer",
+          "url": "/agents/multiplayer-netcode-and-ai-regent-engineer/"
+        },
+        {
+          "slug": "game-audio-ux-and-accessibility-engineer",
+          "name": "Game Audio, UX & Accessibility Engineer",
+          "url": "/agents/game-audio-ux-and-accessibility-engineer/"
+        },
+        {
+          "slug": "game-launch-and-storefront-compliance-specialist",
+          "name": "Game Launch & Storefront Compliance Specialist",
+          "url": "/agents/game-launch-and-storefront-compliance-specialist/"
+        },
+        {
+          "slug": "desktop-packaging-engineer",
+          "name": "Desktop Packaging & Distribution Engineer",
+          "url": "/agents/desktop-packaging-engineer/"
+        }
+      ],
+      "memberCount": 8,
+      "url": "/teams/indie-game-studio/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+    },
+    {
+      "slug": "local-llm-self-forge-lab",
+      "name": "Local LLM Self-Forge Lab (AMD Strix Halo / CUDA / MLX)",
+      "description": "Profile local GPUs (AMD Ryzen AI MAX+ / Radeon 8060S, CUDA, MLX), compile redacted SFT/DPO/GRPO datasets and synthetic Colab/Kaggle notebooks, harden local tool calls with GBNF and 20-task qualification, and run receipt-gated zero-regression SelfForge promotions (5 agents)",
+      "members": [
+        {
+          "slug": "boss-agent",
+          "name": "Boss Agent Role",
+          "url": "/agents/boss-agent/"
+        },
+        {
+          "slug": "dataset-curation-and-forge-engineer",
+          "name": "Dataset Curation & Forge Engineer",
+          "url": "/agents/dataset-curation-and-forge-engineer/"
+        },
+        {
+          "slug": "local-llm-finetuning-and-eval-specialist",
+          "name": "Local LLM Fine-Tuning & Eval Specialist",
+          "url": "/agents/local-llm-finetuning-and-eval-specialist/"
+        },
+        {
+          "slug": "local-gpu-inference-and-model-tuning-engineer",
+          "name": "Local GPU Inference & Model Tuning Engineer",
+          "url": "/agents/local-gpu-inference-and-model-tuning-engineer/"
+        },
+        {
+          "slug": "security",
+          "name": "Security Specialist",
+          "url": "/agents/security/"
+        }
+      ],
+      "memberCount": 5,
+      "url": "/teams/local-llm-self-forge-lab/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+    },
+    {
+      "slug": "noca-isolated-computer-use-squad",
+      "name": "NOCA-Grade Isolated Computer-Use Squad",
+      "description": "Operate zero-credential loopback model/tool proxies, unified Computer/Browser/Terminal controllers with Ctrl+Shift+T takeover, Rust OS sandbox env-scrubbing, optional HTTPS/mTLS NOCA/OpenShell targets, and privacy-bounded read-only audit replay (6 agents)",
+      "members": [
+        {
+          "slug": "boss-agent",
+          "name": "Boss Agent Role",
+          "url": "/agents/boss-agent/"
+        },
+        {
+          "slug": "computer-use-and-sandbox-isolation-architect",
+          "name": "Computer-Use & Sandbox Isolation Architect",
+          "url": "/agents/computer-use-and-sandbox-isolation-architect/"
+        },
+        {
+          "slug": "security",
+          "name": "Security Specialist",
+          "url": "/agents/security/"
+        },
+        {
+          "slug": "infrastructure",
+          "name": "Infrastructure Specialist",
+          "url": "/agents/infrastructure/"
+        },
+        {
+          "slug": "frontend",
+          "name": "Frontend Specialist",
+          "url": "/agents/frontend/"
+        },
+        {
+          "slug": "accessibility",
+          "name": "Accessibility Specialist",
+          "url": "/agents/accessibility/"
+        }
+      ],
+      "memberCount": 6,
+      "url": "/teams/noca-isolated-computer-use-squad/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+    },
+    {
+      "slug": "onchain-spend-policy-and-harness-reliability",
+      "name": "On-Chain Spend Policy & Harness Reliability Squad",
+      "description": "Verify Solana fizzl-limits v1/v2 Merkle seller policies and Squads v4 upgrade posture directly from RPC while hardening agent harnesses across stream recovery, idempotency, prompt-cache stability, and version-bound approvals (5 agents)",
+      "members": [
+        {
+          "slug": "boss-agent",
+          "name": "Boss Agent Role",
+          "url": "/agents/boss-agent/"
+        },
+        {
+          "slug": "solana-onchain-policy-and-multisig-auditor",
+          "name": "Solana On-Chain Spend Policy & Multisig Auditor",
+          "url": "/agents/solana-onchain-policy-and-multisig-auditor/"
+        },
+        {
+          "slug": "harness-reliability-and-recovery-engineer",
+          "name": "Harness Reliability & Stream Recovery Engineer",
+          "url": "/agents/harness-reliability-and-recovery-engineer/"
+        },
+        {
+          "slug": "concordium-pll-and-x402-engineer",
+          "name": "Concordium PLL & x402 Engineer",
+          "url": "/agents/concordium-pll-and-x402-engineer/"
+        },
+        {
+          "slug": "security",
+          "name": "Security Specialist",
+          "url": "/agents/security/"
+        }
+      ],
+      "memberCount": 5,
+      "url": "/teams/onchain-spend-policy-and-harness-reliability/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+    },
+    {
+      "slug": "personal-commerce-and-multiwallet-launch",
+      "name": "Personal Commerce & Multi-Wallet Launch Squad",
+      "description": "Ship and govern personal shopping & research agents with 2-step gasless <10082,0> CIS-8004 minting, WalletConnect CAIP-397, multi-network EVM/Solana/Concordium binding, 5-tool commerce chains, and zero-npm runners (5 agents)",
+      "members": [
+        {
+          "slug": "boss-agent",
+          "name": "Boss Agent Role",
+          "url": "/agents/boss-agent/"
+        },
+        {
+          "slug": "personal-agent-commerce-engineer",
+          "name": "Personal Agent Launcher & Governed Commerce Engineer",
+          "url": "/agents/personal-agent-commerce-engineer/"
+        },
+        {
+          "slug": "walletconnect-multichain-agent-architect",
+          "name": "WalletConnect & Multi-Chain Agent Wallet Architect",
+          "url": "/agents/walletconnect-multichain-agent-architect/"
+        },
+        {
+          "slug": "concordium-identity-bridge-architect",
+          "name": "Concordium Identity Bridge Architect",
+          "url": "/agents/concordium-identity-bridge-architect/"
+        },
+        {
+          "slug": "wallet-security-architect",
+          "name": "Wallet Security & Key Management Architect",
+          "url": "/agents/wallet-security-architect/"
+        }
+      ],
+      "memberCount": 5,
+      "url": "/teams/personal-commerce-and-multiwallet-launch/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+    },
+    {
+      "slug": "planning",
+      "name": "Planning Team",
+      "description": "Sprint planning and decomposition (3 agents)",
+      "members": [
+        {
+          "slug": "planning",
+          "name": "Planning Specialist",
+          "url": "/agents/planning/"
+        },
+        {
+          "slug": "research",
+          "name": "Research Specialist",
+          "url": "/agents/research/"
+        },
+        {
+          "slug": "graph-navigator",
+          "name": "Graph Navigator",
+          "url": "/agents/graph-navigator/"
+        }
+      ],
+      "memberCount": 3,
+      "url": "/teams/planning/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+    },
+    {
+      "slug": "platform",
+      "name": "Platform Team",
+      "description": "Agent OS Protocol core platform — lobby, adapters, identity, x402 commerce, MCP, UI Assist (6 agents)",
+      "members": [
+        {
+          "slug": "lobby-architect",
+          "name": "Lobby Architect",
+          "url": "/agents/lobby-architect/"
+        },
+        {
+          "slug": "runtime-adapter",
+          "name": "Runtime Adapter Specialist",
+          "url": "/agents/runtime-adapter/"
+        },
+        {
+          "slug": "identity",
+          "name": "Identity Agent",
+          "url": "/agents/identity/"
+        },
+        {
+          "slug": "commerce-payments",
+          "name": "Commerce & x402 Specialist",
+          "url": "/agents/commerce-payments/"
+        },
+        {
+          "slug": "mcp-architect",
+          "name": "MCP & Tool Protocol Specialist",
+          "url": "/agents/mcp-architect/"
+        },
+        {
+          "slug": "ui-assist-integration",
+          "name": "UI Assist Integration Specialist",
+          "url": "/agents/ui-assist-integration/"
+        }
+      ],
+      "memberCount": 6,
+      "url": "/teams/platform/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+    },
+    {
+      "slug": "polyglot-pqc-protocol-team",
+      "name": "Polyglot Hybrid Post-Quantum & Open Protocol v2",
+      "description": "Ship and verify Always-Hybrid NIST FIPS-203/204/205 cryptography, AgentPassport v2, and Open Protocol v2.0 conformance across TS, Go, Rust, Python, and Browser Auditor Portal (5 agents)",
+      "members": [
+        {
+          "slug": "open-protocol-v2-standards-architect",
+          "name": "Open Protocol v2 Standards Architect",
+          "url": "/agents/open-protocol-v2-standards-architect/"
+        },
+        {
+          "slug": "post-quantum-cryptography-engineer",
+          "name": "Post-Quantum Cryptography Engineer",
+          "url": "/agents/post-quantum-cryptography-engineer/"
+        },
+        {
+          "slug": "concordium-rust-sdk-specialist",
+          "name": "Concordium Rust SDK Specialist",
+          "url": "/agents/concordium-rust-sdk-specialist/"
+        },
+        {
+          "slug": "concordium-go-sdk-specialist",
+          "name": "Concordium Go SDK Specialist",
+          "url": "/agents/concordium-go-sdk-specialist/"
+        },
+        {
+          "slug": "polyglot-sdk-maintainer",
+          "name": "Polyglot SDK & Cross-Language Parity Maintainer",
+          "url": "/agents/polyglot-sdk-maintainer/"
+        }
+      ],
+      "memberCount": 5,
+      "url": "/teams/polyglot-pqc-protocol-team/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+    },
+    {
+      "slug": "polyglot-protocol-sdks",
+      "name": "Polyglot Open Protocol SDKs",
+      "description": "Maintain byte-identical Open Protocol v1.0/v1.1/v2.0 conformance and pinned Ed25519/PQ verification across TypeScript, Python, Go, and Rust (5 agents)",
+      "members": [
+        {
+          "slug": "polyglot-sdk-maintainer",
+          "name": "Polyglot SDK & Cross-Language Parity Maintainer",
+          "url": "/agents/polyglot-sdk-maintainer/"
+        },
+        {
+          "slug": "open-standards-liaison",
+          "name": "Open Standards & Normative RFC Liaison",
+          "url": "/agents/open-standards-liaison/"
+        },
+        {
+          "slug": "rust-systems-engineer",
+          "name": "Rust Systems & Native OS Sandbox Engineer",
+          "url": "/agents/rust-systems-engineer/"
+        },
+        {
+          "slug": "python-ai-framework-specialist",
+          "name": "Python AI Framework & Bridge Specialist",
+          "url": "/agents/python-ai-framework-specialist/"
+        },
+        {
+          "slug": "go-distributed-systems-engineer",
+          "name": "Go Distributed Systems & Bridge Engineer",
+          "url": "/agents/go-distributed-systems-engineer/"
+        }
+      ],
+      "memberCount": 5,
+      "url": "/teams/polyglot-protocol-sdks/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+    },
+    {
+      "slug": "pqc-transition-and-cbom-squad",
+      "name": "PQC Transition, CBOM Discovery & Hybrid PKI",
+      "description": "Discover classical crypto assets via offline CycloneDX 1.6 CBOM scans, score Harvest-Now-Decrypt-Later risk, migrate TLS 1.3/SSH/X.509 PKI to hybrid PQC, and verify NIST FIPS-203/204/205 receipts (6 agents)",
+      "members": [
+        {
+          "slug": "boss-agent",
+          "name": "Boss Agent Role",
+          "url": "/agents/boss-agent/"
+        },
+        {
+          "slug": "crypto-asset-discovery-auditor",
+          "name": "Crypto Asset Discovery & CBOM Auditor",
+          "url": "/agents/crypto-asset-discovery-auditor/"
+        },
+        {
+          "slug": "pqc-pki-and-tls-migration-architect",
+          "name": "PQC PKI & TLS Migration Architect",
+          "url": "/agents/pqc-pki-and-tls-migration-architect/"
+        },
+        {
+          "slug": "post-quantum-cryptography-engineer",
+          "name": "Post-Quantum Cryptography Engineer",
+          "url": "/agents/post-quantum-cryptography-engineer/"
+        },
+        {
+          "slug": "supply-chain-sbom-auditor",
+          "name": "Supply-Chain, SBOM & Signed Pack Auditor",
+          "url": "/agents/supply-chain-sbom-auditor/"
+        },
+        {
+          "slug": "security",
+          "name": "Security Specialist",
+          "url": "/agents/security/"
+        }
+      ],
+      "memberCount": 6,
+      "url": "/teams/pqc-transition-and-cbom-squad/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+    },
+    {
+      "slug": "privacy-cmp",
+      "name": "Privacy & Consent Compliance",
+      "description": "AesirX CMP, ePD 5(3) Disclosure Manifests, W3C GPC/CCPA, and IEEE 7012 agent consent negotiation (4 agents)",
+      "members": [
+        {
+          "slug": "privacy-engineer",
+          "name": "Privacy & Consent Engineer",
+          "url": "/agents/privacy-engineer/"
+        },
+        {
+          "slug": "frontend",
+          "name": "Frontend Specialist",
+          "url": "/agents/frontend/"
+        },
+        {
+          "slug": "wordpress-specialist",
+          "name": "WordPress Specialist",
+          "url": "/agents/wordpress-specialist/"
+        },
+        {
+          "slug": "security",
+          "name": "Security Specialist",
+          "url": "/agents/security/"
+        }
+      ],
+      "memberCount": 4,
+      "url": "/teams/privacy-cmp/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+    },
+    {
+      "slug": "qa-sweep",
+      "name": "QA Sweep Team",
+      "description": "Full quality assurance sweep (4 agents)",
+      "members": [
+        {
+          "slug": "product-qa",
+          "name": "Product QA Specialist",
+          "url": "/agents/product-qa/"
+        },
+        {
+          "slug": "accessibility",
+          "name": "Accessibility Specialist",
+          "url": "/agents/accessibility/"
+        },
+        {
+          "slug": "security",
+          "name": "Security Specialist",
+          "url": "/agents/security/"
+        },
+        {
+          "slug": "code-review",
+          "name": "Code Review Specialist",
+          "url": "/agents/code-review/"
+        }
+      ],
+      "memberCount": 4,
+      "url": "/teams/qa-sweep/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+    },
+    {
+      "slug": "sprint-full",
+      "name": "Full Sprint Team",
+      "description": "Standard sprint execution team (6 agents)",
+      "members": [
+        {
+          "slug": "backend",
+          "name": "Backend Specialist",
+          "url": "/agents/backend/"
+        },
+        {
+          "slug": "frontend",
+          "name": "Frontend Specialist",
+          "url": "/agents/frontend/"
+        },
+        {
+          "slug": "accessibility",
+          "name": "Accessibility Specialist",
+          "url": "/agents/accessibility/"
+        },
+        {
+          "slug": "code-review",
+          "name": "Code Review Specialist",
+          "url": "/agents/code-review/"
+        },
+        {
+          "slug": "security",
+          "name": "Security Specialist",
+          "url": "/agents/security/"
+        },
+        {
+          "slug": "sprint-gate-enforcer",
+          "name": "Sprint Gate Enforcer",
+          "url": "/agents/sprint-gate-enforcer/"
+        }
+      ],
+      "memberCount": 6,
+      "url": "/teams/sprint-full/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+    },
+    {
+      "slug": "sprint-light",
+      "name": "Light Sprint (Backend Only)",
+      "description": "Backend-only sprint without frontend (3 agents)",
+      "members": [
+        {
+          "slug": "backend",
+          "name": "Backend Specialist",
+          "url": "/agents/backend/"
+        },
+        {
+          "slug": "code-review",
+          "name": "Code Review Specialist",
+          "url": "/agents/code-review/"
+        },
+        {
+          "slug": "sprint-gate-enforcer",
+          "name": "Sprint Gate Enforcer",
+          "url": "/agents/sprint-gate-enforcer/"
+        }
+      ],
+      "memberCount": 3,
+      "url": "/teams/sprint-light/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+    },
+    {
+      "slug": "starter-solo",
+      "name": "Solo Dev Starter",
+      "description": "Fast Day-1 pair — Boss coordinator + Code Review (2 agents)",
+      "members": [
+        {
+          "slug": "boss-agent",
+          "name": "Boss Agent Role",
+          "url": "/agents/boss-agent/"
+        },
+        {
+          "slug": "code-review",
+          "name": "Code Review Specialist",
+          "url": "/agents/code-review/"
+        }
+      ],
+      "memberCount": 2,
+      "url": "/teams/starter-solo/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+    },
+    {
+      "slug": "starter-squad",
+      "name": "Full-Stack Squad",
+      "description": "Balanced starter squad — Boss, Backend, Frontend, QA (4 agents)",
+      "members": [
+        {
+          "slug": "boss-agent",
+          "name": "Boss Agent Role",
+          "url": "/agents/boss-agent/"
+        },
+        {
+          "slug": "backend",
+          "name": "Backend Specialist",
+          "url": "/agents/backend/"
+        },
+        {
+          "slug": "frontend",
+          "name": "Frontend Specialist",
+          "url": "/agents/frontend/"
+        },
+        {
+          "slug": "product-qa",
+          "name": "Product QA Specialist",
+          "url": "/agents/product-qa/"
+        }
+      ],
+      "memberCount": 4,
+      "url": "/teams/starter-squad/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+    },
+    {
+      "slug": "web3-gamemaster-leagues",
+      "name": "GameMaster Treasury, x401 Leagues & Anti-Cheat Arena",
+      "description": "Operate replay-verified ranked solo/MP/AI leagues, zero-PII Concordium x401 18+/geo gates, configurable Top-10 CCD pools, 1-click Sponsor DecisionReceipt co-signing, and PLL drop-in escrow (7 agents)",
+      "members": [
+        {
+          "slug": "boss-agent",
+          "name": "Boss Agent Role",
+          "url": "/agents/boss-agent/"
+        },
+        {
+          "slug": "gamemaster-treasury-and-league-operator",
+          "name": "GameMaster Treasury & League Operator",
+          "url": "/agents/gamemaster-treasury-and-league-operator/"
+        },
+        {
+          "slug": "game-anti-cheat-and-replay-auditor",
+          "name": "Game Anti-Cheat & Replay Auditor",
+          "url": "/agents/game-anti-cheat-and-replay-auditor/"
+        },
+        {
+          "slug": "game-economy-and-mcp-architect",
+          "name": "Game Economy & MCP Arena Architect",
+          "url": "/agents/game-economy-and-mcp-architect/"
+        },
+        {
+          "slug": "concordium-pll-and-x402-engineer",
+          "name": "Concordium PLL & x402 Engineer",
+          "url": "/agents/concordium-pll-and-x402-engineer/"
+        },
+        {
+          "slug": "zero-knowledge-proof-engineer",
+          "name": "Zero-Knowledge Proof & Selective Disclosure Engineer",
+          "url": "/agents/zero-knowledge-proof-engineer/"
+        },
+        {
+          "slug": "security",
+          "name": "Security Specialist",
+          "url": "/agents/security/"
+        }
+      ],
+      "memberCount": 7,
+      "url": "/teams/web3-gamemaster-leagues/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+    },
+    {
+      "slug": "x402-merchant-marketplace-and-mcp-commerce",
+      "name": "x402 Merchant Marketplace & MCP Commerce Squad",
+      "description": "Launch and verify two-sided Concordium (CCD/EURQ) and multi-chain (ETH/BNB/Base/Solana) x402 paid AI services (API, MCP-tool, hybrid, CLI), Seller Studio (/services/), hosted Commerce MCP (/mcp/commerce) for Claude & ChatGPT/Codex, and T3 Thread Workbench (5 agents)",
+      "members": [
+        {
+          "slug": "boss-agent",
+          "name": "Boss Agent Role",
+          "url": "/agents/boss-agent/"
+        },
+        {
+          "slug": "x402-merchant-and-marketplace-architect",
+          "name": "x402 Merchant & Marketplace Services Architect",
+          "url": "/agents/x402-merchant-and-marketplace-architect/"
+        },
+        {
+          "slug": "thread-workbench-and-commerce-mcp-engineer",
+          "name": "Thread Workbench & Commerce MCP Apps Engineer",
+          "url": "/agents/thread-workbench-and-commerce-mcp-engineer/"
+        },
+        {
+          "slug": "personal-agent-commerce-engineer",
+          "name": "Personal Agent Launcher & Governed Commerce Engineer",
+          "url": "/agents/personal-agent-commerce-engineer/"
+        },
+        {
+          "slug": "walletconnect-multichain-agent-architect",
+          "name": "WalletConnect & Multi-Chain Agent Wallet Architect",
+          "url": "/agents/walletconnect-multichain-agent-architect/"
+        }
+      ],
+      "memberCount": 5,
+      "url": "/teams/x402-merchant-marketplace-and-mcp-commerce/",
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+    }
+  ]
+}
