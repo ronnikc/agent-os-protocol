@@ -24,7 +24,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
-  statSync,
+  renameSync,
   writeFileSync,
 } from 'node:fs';
 import { basename, join, relative, resolve } from 'node:path';
@@ -117,7 +117,7 @@ function walkFiles(dir: string): string[] {
 
 function computeFileChecksums(rootDir: string): { files: Record<string, string>; manifestSha256: string } {
   const absRoot = resolve(rootDir);
-  const files: Record<string, string> = {};
+  const files: Record<string, string> = Object.create(null);
   for (const full of walkFiles(absRoot)) {
     const rel = relative(absRoot, full).replace(/\\/g, '/');
     files[rel] = sha256Buffer(readFileSync(full));
@@ -286,10 +286,17 @@ export function migrateProfileCopyBeforeMutate(opts: {
     };
   }
 
-  const { snapshotDir, manifest } = snapshotProfileBeforeUpgrade(opts.sourceDir, opts.backupRoot);
   const targetAbs = resolve(opts.targetDir);
   const stagingDir = `${targetAbs}.staging`;
-  mkdirSync(stagingDir, { recursive: true });
+  if (existsSync(stagingDir) || existsSync(targetAbs)) {
+    return {
+      ok: false, status: 'interrupted', message: 'Keep the existing copy. Choose an unused destination.',
+      workAdmission: 'closed', walletState: 'locked', newGrants: 'none', originalUntouched: true,
+    };
+  }
+  const { snapshotDir, manifest } = snapshotProfileBeforeUpgrade(opts.sourceDir, opts.backupRoot);
+  mkdirSync(resolve(stagingDir, '..'), { recursive: true });
+  mkdirSync(stagingDir);
 
   const relFiles = Object.keys(manifest.files).sort();
   let copiedCount = 0;
@@ -365,39 +372,21 @@ export function migrateProfileCopyBeforeMutate(opts: {
   };
   writeFileSync(join(stagingDir, 'profile-meta.json'), JSON.stringify(migratedMeta, null, 2), 'utf8');
 
-  // Copy verified staging into final target directory
-  mkdirSync(targetAbs, { recursive: true });
-  for (const full of walkFiles(stagingDir)) {
-    const rel = relative(stagingDir, full);
-    const dst = join(targetAbs, rel);
-    mkdirSync(resolve(dst, '..'), { recursive: true });
-    copyFileSync(full, dst);
+  // Publish the verified directory with one rename. Partial copies must never be active targets.
+  const targetInspection = inspectProfileSource(stagingDir);
+  const originalUntouched = computeFileChecksums(opts.sourceDir).manifestSha256 === inspection.manifestSha256;
+  const staged = computeFileChecksums(stagingDir);
+  const unchanged = relFiles.every(rel => rel === 'learning-consent.json' || rel === 'profile-meta.json'
+    || manifest.files[rel] === staged.files[rel]);
+  if (!originalUntouched || !unchanged || targetInspection.profileSchemaVersion !== CURRENT_PROFILE_SCHEMA_VERSION
+      || JSON.stringify(inspection.counts) !== JSON.stringify(targetInspection.counts) || existsSync(targetAbs)) {
+    return {
+      ok: false, status: 'failed', errorCode: MIGRATION_ERROR_CODE_CHECKSUM_MISMATCH,
+      message: 'Profile verification failed. The staging copy is inactive.',
+      workAdmission: 'closed', walletState: 'locked', newGrants: 'none', originalUntouched, snapshotDir,
+    };
   }
-
-  // Verify counts & original profile untouched
-  const targetInspection = inspectProfileSource(targetAbs);
-  const afterSource = computeFileChecksums(opts.sourceDir);
-  const originalUntouched = afterSource.manifestSha256 === inspection.manifestSha256;
-
-  // Verify vault files copied byte-for-byte
-  for (const rel of relFiles) {
-    if (rel.endsWith('.aos-vault.json') || rel.includes('wallet-vault')) {
-      const targetVaultHash = sha256Buffer(readFileSync(join(targetAbs, rel)));
-      if (targetVaultHash !== manifest.files[rel]) {
-        return {
-          ok: false,
-          status: 'failed',
-          errorCode: MIGRATION_ERROR_CODE_CHECKSUM_MISMATCH,
-          message: `Vault integrity check failed for ${rel}; original profile preserved.`,
-          workAdmission: 'closed',
-          walletState: 'locked',
-          newGrants: 'none',
-          originalUntouched,
-          snapshotDir,
-        };
-      }
-    }
-  }
+  renameSync(stagingDir, targetAbs);
 
   return {
     ok: true,
@@ -440,7 +429,9 @@ export function restoreProfileSnapshot(opts: {
   }
 
   const manifest = safeReadJson(manifestPath) as unknown as SnapshotManifest | null;
-  if (!manifest || !manifest.files || typeof manifest.manifestSha256 !== 'string') {
+  if (!manifest || manifest.schema !== 'agent-os-profile-snapshot/v1' || !manifest.files
+      || !Number.isInteger(manifest.sourceSchemaVersion) || manifest.sourceSchemaVersion > CURRENT_PROFILE_SCHEMA_VERSION
+      || typeof manifest.manifestSha256 !== 'string') {
     return {
       ok: false,
       status: 'missing_manifest',
@@ -453,28 +444,29 @@ export function restoreProfileSnapshot(opts: {
   }
 
   const verified = computeFileChecksums(payloadDir);
-  if (verified.manifestSha256 !== manifest.manifestSha256) {
-    return {
-      ok: false,
-      status: 'checksum_failed',
-      workAdmission: 'closed',
-      walletState: 'locked',
-      restoredFiles: 0,
-      restoreDir: restoreAbs,
-      message: 'Snapshot checksum verification failed; refusing to restore corrupted backup.',
-    };
+  const files = Object.keys(verified.files);
+  const stage = restoreAbs + '.staging';
+  const failure = (message: string): RestoreSnapshotResult => ({
+    ok: false, status: 'checksum_failed', workAdmission: 'closed', walletState: 'locked',
+    restoredFiles: 0, restoreDir: restoreAbs, message,
+  });
+  if (verified.manifestSha256 !== manifest.manifestSha256 || files.length !== Object.keys(manifest.files).length
+      || files.some(rel => manifest.files[rel] !== verified.files[rel])) {
+    return failure('Snapshot files and checksums must match the complete manifest.');
   }
-
-  mkdirSync(restoreAbs, { recursive: true });
-  let restoredFiles = 0;
-  for (const rel of Object.keys(manifest.files)) {
-    const src = join(payloadDir, rel);
-    if (!existsSync(src) || !statSync(src).isFile()) continue;
-    const dst = join(restoreAbs, rel);
+  if (existsSync(restoreAbs) || existsSync(stage)) return failure('Select an unused recovery directory.');
+  mkdirSync(resolve(stage, '..'), { recursive: true });
+  mkdirSync(stage);
+  for (const rel of files) {
+    const dst = join(stage, rel);
     mkdirSync(resolve(dst, '..'), { recursive: true });
-    copyFileSync(src, dst);
-    restoredFiles++;
+    copyFileSync(join(payloadDir, rel), dst);
   }
+  if (computeFileChecksums(stage).manifestSha256 !== manifest.manifestSha256 || existsSync(restoreAbs)) {
+    return failure('Recovery copy verification failed. The copy is inactive.');
+  }
+  renameSync(stage, restoreAbs);
+  const restoredFiles = files.length;
 
   return {
     ok: true,

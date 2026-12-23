@@ -2290,13 +2290,9 @@ export const DEFAULT_DESKTOP_PREFERENCES: DesktopPreferences = {
   activeModelMode: 'sample',
 };
 
-export async function loadWorkbenchPreferences(): Promise<DesktopPreferences> {
-  try {
-    const res = await fetchJson<{ ok: boolean; preferences?: Partial<DesktopPreferences> }>('/api/workbench/preferences');
-    return { ...DEFAULT_DESKTOP_PREFERENCES, ...(res.preferences ?? {}) };
-  } catch {
-    return { ...DEFAULT_DESKTOP_PREFERENCES };
-  }
+export async function loadWorkbenchPreferences(signal?: AbortSignal): Promise<DesktopPreferences> {
+  const res = await fetchJson<{ ok: boolean; preferences?: Partial<DesktopPreferences> }>('/api/workbench/preferences', { signal });
+  return { ...DEFAULT_DESKTOP_PREFERENCES, ...(res.preferences ?? {}) };
 }
 
 export async function saveWorkbenchPreferences(

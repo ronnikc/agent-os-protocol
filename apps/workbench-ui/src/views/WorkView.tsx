@@ -38,12 +38,20 @@ export function WorkView({
   onOpenWorktree: () => void;
   onTakeOverGlobal: () => void;
 }) {
+  const [agents, setAgents] = useState<Array<{ id: string; name: string; localDraftId: string }>>([]);
+  const [agentId, setAgentId] = useState('');
   const [tasks, setTasks] = useState<DesktopTaskRecord[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [title, setTitle] = useState('');
+  const [usePreferences, setUsePreferences] = useState(false);
   const [prompt, setPrompt] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    void fetchJson<{ items: typeof agents }>('/api/desktop/agents')
+      .then(r => setAgents(r.items)).catch(() => setError('Could not load local agents.'));
+  }, []);
 
   const loadTasks = useCallback(async () => {
     try {
@@ -52,7 +60,7 @@ export function WorkView({
       setTasks(list);
       if (list.length > 0 && !selectedId) setSelectedId(list[0].id);
     } catch {
-      // Non-fatal offline fallback
+      setError('Unable to refresh tasks. Reopen Work to retry.');
     }
   }, [selectedId]);
 
@@ -60,10 +68,16 @@ export function WorkView({
     void loadTasks();
   }, [loadTasks]);
 
+  useEffect(() => {
+    if (busy || !tasks.some(t => t.status === 'In progress' && !t.deliverableArtifact)) return;
+    const timer = window.setInterval(() => void loadTasks(), 1500);
+    return () => window.clearInterval(timer);
+  }, [busy, tasks, loadTasks]);
+
   const handleRunJob = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title.trim() || !prompt.trim()) {
-      setError('Enter both a job title and instructions before starting.');
+    if (!agentId || !title.trim() || !prompt.trim()) {
+      setError('Select a named agent and enter a title and instructions.');
       return;
     }
     setBusy(true);
@@ -71,12 +85,13 @@ export function WorkView({
     try {
       const res = await fetchJson<{ ok: boolean; task: DesktopTaskRecord }>('/api/desktop/tasks', {
         method: 'POST',
-        body: JSON.stringify({ title: title.trim(), prompt: prompt.trim() }),
+        body: JSON.stringify({ agentId, usePreferences, title: title.trim(), prompt: prompt.trim() }),
       });
       setTasks((prev) => [res.task, ...prev]);
       setSelectedId(res.task.id);
       setTitle('');
       setPrompt('');
+      setUsePreferences(false);
     } catch (err) {
       setError(extractErrorMessage(err));
     } finally {
@@ -102,6 +117,7 @@ export function WorkView({
   };
 
   const selectedTask = tasks.find((t) => t.id === selectedId) ?? tasks[0] ?? null;
+  const closed = selectedTask?.status === 'Complete' || selectedTask?.status === 'Cancelled';
 
   return (
     <div className="space-y-5" data-testid="desktop-work-view">
@@ -113,7 +129,7 @@ export function WorkView({
               Run Your Own Local Job
             </h2>
             <p className="wb-muted text-xs">
-              Team scope: This device only · Durable across app restarts · Explicit Pause, Cancel, Human Take Over &amp; Recover.
+              Team scope: This device only · Durable across app restarts · Local text only · No tool calls or spending.
             </p>
           </div>
           <button type="button" className="wb-btn min-h-[40px]" onClick={onOpenWorktree}>
@@ -130,12 +146,23 @@ export function WorkView({
 
         <form onSubmit={(e) => void handleRunJob(e)} className="mt-4 space-y-3 text-xs">
           <label className="flex flex-col gap-1">
+            <span className="wb-muted font-medium">Assigned agent</span>
+            <select className="wb-input min-h-[44px]" value={agentId} onChange={e => setAgentId(e.target.value)}>
+              <option value="">{agents.length ? 'Choose an agent' : 'Create an agent in My Agents first'}</option>
+              {agents.map(a => <option value={a.id} key={a.id}>{a.name} · {a.localDraftId}</option>)}
+            </select>
+          </label>
+          <label className="flex flex-col gap-1">
             <span className="wb-muted font-medium">Job title</span>
             <input className="wb-input min-h-[44px]" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Audit Q4 release checklist" />
           </label>
           <label className="flex flex-col gap-1">
             <span className="wb-muted font-medium">Job instructions</span>
             <textarea rows={3} className="wb-input" value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder="Describe what deliverable you want this agent to produce…" />
+          </label>
+          <label className="flex min-h-[40px] items-center gap-2">
+            <input type="checkbox" checked={usePreferences} onChange={e => setUsePreferences(e.target.checked)} />
+            Apply approved preferences from Learning Studio to this job
           </label>
           <button type="submit" className="wb-btn wb-btn-accent min-h-[44px] px-4" disabled={busy}>
             <Play size={13} aria-hidden="true" />
@@ -183,30 +210,32 @@ export function WorkView({
                 <strong>{selectedTask.title}</strong>
                 <span className="wb-badge">{selectedTask.status}</span>
               </div>
+              <p className="wb-muted break-words">{selectedTask.prompt}</p>
               {selectedTask.refusalReason && (
                 <div role="alert" className="rounded-lg border px-3 py-2" style={{ background: 'var(--wb-warn-bg)', color: 'var(--wb-warn)', borderColor: 'var(--wb-warn)' }}>
                   {selectedTask.refusalReason}
                 </div>
               )}
               <div className="flex flex-wrap gap-2">
-                <button type="button" className="wb-btn min-h-[40px]" disabled={busy} onClick={() => void runAction(selectedTask.id, 'pause')}>
+                <button type="button" className="wb-btn min-h-[40px]" disabled={busy || closed || !!selectedTask.deliverableArtifact} onClick={() => void runAction(selectedTask.id, 'pause')}>
                   <PauseCircle size={13} aria-hidden="true" /> Pause
                 </button>
-                <button type="button" className="wb-btn min-h-[40px]" disabled={busy} onClick={() => void runAction(selectedTask.id, 'takeover')}>
+                <button type="button" className="wb-btn min-h-[40px]" disabled={busy || closed || !!selectedTask.deliverableArtifact} onClick={() => void runAction(selectedTask.id, 'takeover')}>
                   <Hand size={13} aria-hidden="true" /> Take over
                 </button>
-                <button type="button" className="wb-btn min-h-[40px]" disabled={busy} onClick={() => void runAction(selectedTask.id, 'recover')}>
+                <button type="button" className="wb-btn min-h-[40px]" disabled={busy || closed || !!selectedTask.deliverableArtifact || selectedTask.status === 'In progress'} onClick={() => void runAction(selectedTask.id, 'recover')}>
                   <RotateCcw size={13} aria-hidden="true" /> Recover
                 </button>
-                <button type="button" className="wb-btn min-h-[40px]" disabled={busy} onClick={() => void runAction(selectedTask.id, 'cancel')}>
+                <button type="button" className="wb-btn min-h-[40px]" disabled={busy || closed} onClick={() => void runAction(selectedTask.id, 'cancel')}>
                   <XCircle size={13} aria-hidden="true" /> Cancel
                 </button>
               </div>
               {selectedTask.deliverableArtifact && (
                 <div className="wb-panel-alt rounded-lg border p-3">
+                  {!closed && <button type="button" className="wb-btn min-h-[44px]" disabled={busy} onClick={() => void runAction(selectedTask.id, 'complete')}>Accept result</button>}
                   <div className="font-semibold">{selectedTask.deliverableArtifact.summary}</div>
-                  <pre className="mt-2 whitespace-pre-wrap font-mono text-[11px]">{selectedTask.deliverableArtifact.content}</pre>
-                  <div className="wb-muted mt-2 font-mono text-[10px]">
+                  <pre className="mt-2 whitespace-pre-wrap break-words font-mono text-[11px]">{selectedTask.deliverableArtifact.content}</pre>
+                  <div className="wb-muted mt-2 break-all font-mono text-[10px]">
                     SHA-256: {selectedTask.deliverableArtifact.digestSha256.slice(0, 24)}… · {selectedTask.deliverableArtifact.provenance}
                   </div>
                 </div>

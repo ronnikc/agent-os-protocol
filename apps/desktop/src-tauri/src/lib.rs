@@ -52,7 +52,7 @@ fn current_time_ms() -> u64 {
 
 #[tauri::command]
 fn get_sidecar_info(state: State<'_, SidecarState>) -> Option<SidecarReadyInfo> {
-    state.get_info()
+    if state.is_child_alive() { state.get_info() } else { None }
 }
 
 /// One-shot hand-off of the Panel's single-use operator pairing code to the bundled bootstrap page.
@@ -80,16 +80,36 @@ fn get_migration_status(app: AppHandle) -> MigrationStatusReport {
     inspect_migration_status(&dir)
 }
 
+fn with_stopped_runtime<T>(
+    state: &SidecarState,
+    operation: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    let busy = state.spawn_in_progress.try_lock().map_err(|_| "Startup is busy.".to_string())?;
+    if *busy || state.is_child_alive() {
+        return Err("Close the active runtime before repairing a profile.".into());
+    }
+    operation()
+}
+
 #[tauri::command]
-fn restore_profile_snapshot(
+async fn prepare_desktop_profile(app: AppHandle) -> Result<(), String> {
+    let dir = app.path().app_data_dir().map_err(|_| "Profile location unavailable.".to_string())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<SidecarState>();
+        with_stopped_runtime(&state, || sidecar::prepare_profile_copy(&dir))
+    }).await.map_err(|_| "Profile preparation was interrupted.".to_string())?
+}
+
+#[tauri::command]
+async fn restore_profile_snapshot(
     app: AppHandle,
     snapshot_name: Option<String>,
 ) -> Result<SnapshotRestoreReport, String> {
-    let dir = app
-        .path()
-        .app_data_dir()
-        .unwrap_or_else(|_| PathBuf::from(".agent-os-data"));
-    restore_latest_snapshot(&dir, snapshot_name.as_deref())
+    let dir = app.path().app_data_dir().map_err(|_| "Profile location unavailable.".to_string())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<SidecarState>();
+        with_stopped_runtime(&state, || restore_latest_snapshot(&dir, snapshot_name.as_deref()))
+    }).await.map_err(|_| "Snapshot recovery was interrupted.".to_string())?
 }
 
 #[tauri::command]
@@ -421,6 +441,7 @@ pub fn run() {
             get_node_runtime_info,
             retry_sidecar_once,
             get_migration_status,
+            prepare_desktop_profile,
             restore_profile_snapshot,
             export_sanitized_diagnostics,
             get_desktop_platform_info,

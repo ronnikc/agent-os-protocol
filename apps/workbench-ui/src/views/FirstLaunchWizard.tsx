@@ -176,7 +176,7 @@ export function FirstLaunchWizard({ open, onClose, onComplete }: FirstLaunchWiza
             <div className="space-y-3">
               <h3 className="text-sm font-semibold">Choose a model path</h3>
               <p className="wb-muted leading-relaxed">
-                <strong>Agent OS ships without a model.</strong> Pick the offline sample now or configure your own local runtime or opt-in provider.
+                <strong>Agent OS ships without a model.</strong> This walkthrough uses offline sample data. Select the mode you plan to set up afterwards.
               </p>
               <label className="block space-y-1">
                 <span className="wb-muted font-medium">Model mode</span>
@@ -247,7 +247,7 @@ export function FirstLaunchWizard({ open, onClose, onComplete }: FirstLaunchWiza
                 <h3 className="text-sm font-semibold">Ready to view your first result</h3>
               </div>
               <p className="wb-muted leading-relaxed">
-                Your agent <strong>{agentName}</strong> is configured in <strong>{modelMode === 'sample' ? 'Guided sample (offline)' : modelMode}</strong> mode with Browse-Only <strong>$0</strong> protection and Learning <strong>Off</strong>.
+                Preview <strong>{agentName}</strong> offline with Browse-Only <strong>$0</strong> and Learning <strong>Off</strong>. This sample creates no agent and changes no model settings. {modelMode !== 'sample' && 'To run live work, configure your model in Settings and create an agent in My Agents.'}
               </p>
             </div>
           )}

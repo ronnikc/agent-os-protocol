@@ -53,6 +53,7 @@
       </p>
 
       <div class="repair-actions">
+        <button type="button" id="btn-prepare-profile" class="btn btn-primary" hidden>Create verified copy</button>
         <button type="button" id="btn-retry-startup" class="btn btn-primary">Retry startup</button>
         <button type="button" id="btn-recheck-copy" class="btn btn-secondary">Recheck copy</button>
         <button type="button" id="btn-restore-snapshot" class="btn btn-secondary">Restore snapshot</button>
@@ -62,6 +63,14 @@
       <pre id="diagnostics-preview" class="diagnostics-preview" hidden></pre>
     </section>
   </main>
+  <dialog id="repair-confirm" aria-labelledby="confirm-title">
+    <h2 id="confirm-title">Confirm repair</h2>
+    <p id="confirm-detail"></p>
+    <form method="dialog" class="repair-actions">
+      <button class="btn btn-secondary" value="cancel" autofocus>Cancel</button>
+      <button class="btn btn-primary" id="confirm-action" value="accept">Continue</button>
+    </form>
+  </dialog>
   <script src="./bootstrap.js" defer></script>
 </body>
 </html>

@@ -99,11 +99,11 @@ async function main() {
     assert.equal(denyB.status, 403, 'Permissions on Agent A must NEVER bleed to Agent B');
     console.log('  [PASS] 40.0.4-1: Minimal-permission named agents, Local draft ID & zero cross-agent authority bleed verified');
 
-    // 2. Author custom job, test refusal, takeover, recover, artifact inspection
+    // 2. Unconfigured agents cannot produce artifacts. Cancellation survives a restart.
     const refusedRes = await fetch(`${base1}/api/desktop/tasks`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ agentId: agentB.id, title: 'Out-of-scope action', prompt: 'Upload private file', simulateRefusal: true }),
+      body: JSON.stringify({ agentId: agentB.id, title: 'Out-of-scope action', prompt: 'Summarize the requested input.' }),
     });
     assert.equal(refusedRes.status, 201);
     const refusedTask = ((await refusedRes.json()) as { task: { status: string; refusalReason: string | null } }).task;
@@ -117,30 +117,23 @@ async function main() {
     });
     assert.equal(jobRes.status, 201);
     const job = ((await jobRes.json()) as { task: { id: string; status: string } }).task;
-    assert.equal(job.status, 'In progress');
+    assert.equal(job.status, 'Blocked');
+    const taskUrl = base1 + '/api/desktop/tasks/' + job.id;
+    const artifact = await fetch(taskUrl + '/artifact');
+    assert.equal(artifact.status, 200);
+    assert.equal((await artifact.json() as { artifact: unknown }).artifact, null);
+    const action = (name: string) => fetch(taskUrl + '/' + name, { method: 'POST', body: '{}', headers: { 'Content-Type': 'application/json' } });
+    assert.equal((await action('complete')).status, 409);
+    assert.equal((await action('cancel')).status, 200);
+    assert.equal((await action('recover')).status, 409);
+    console.log('  [PASS] 40.0.4-2: No implicit agent, artifact or recovery without an eligible run');
 
-    const takeoverRes = await fetch(`${base1}/api/desktop/tasks/${job.id}/takeover`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-    assert.equal(takeoverRes.status, 200);
-    assert.equal(((await takeoverRes.json()) as { task: { takeoverActive: boolean; status: string } }).task.takeoverActive, true);
-
-    const recoverRes = await fetch(`${base1}/api/desktop/tasks/${job.id}/recover`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-    assert.equal(recoverRes.status, 200);
-    assert.equal(((await recoverRes.json()) as { task: { status: string } }).task.status, 'In progress');
-
-    const artRes = await fetch(`${base1}/api/desktop/tasks/${job.id}/artifact`);
-    assert.equal(artRes.status, 200);
-    const art = (await artRes.json()) as { artifact: { digestSha256: string; content: string } };
-    assert.ok(art.artifact.digestSha256.length === 64);
-    assert.ok(art.artifact.content.includes('Custom Vendor Audit'));
-    console.log('  [PASS] 40.0.4-2: User-authored custom job, refusal, takeover, recover & artifact inspection verified');
-
-    // 3. Full server restart -> exact same task & artifact reopen cleanly
     await stopPanel(proc1);
     proc1 = null;
     const second = await startPanel(userDataDir);
     proc2 = second.proc;
-    const reopenedList = (await (await fetch(`${second.baseUrl}/api/desktop/tasks`)).json()) as { items: Array<{ id: string; title: string }> };
-    assert.ok(reopenedList.items.some((t) => t.id === job.id && t.title === 'Custom Vendor Audit'), 'Task must reopen identically after restart');
+    const reopenedList = (await (await fetch(`${second.baseUrl}/api/desktop/tasks`)).json()) as { items: Array<{ id: string; title: string; status: string }> };
+    assert.ok(reopenedList.items.some((t) => t.id === job.id && t.title === 'Custom Vendor Audit' && t.status === 'Cancelled'), 'Task must reopen identically after restart');
     console.log('  [PASS] 40.0.4-3: Exact task persistence & reopen after full runtime restart verified');
 
     // 4. Native Local Lobby creation + runtime remote Lobby connect/disconnect

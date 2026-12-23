@@ -12,7 +12,7 @@
  * - Mandatory Safe Exit confirmation dialog: never automatically returns to private workspace.
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Pause, Play, ShieldCheck, X } from 'lucide-react';
 
 export interface PresenterChapter {
@@ -51,19 +51,44 @@ export function PresenterOverlay({
   const [elapsedSec, setElapsedSec] = useState(0);
   const [exitConfirmOpen, setExitConfirmOpen] = useState(false);
 
-  const safeChapters = chapters.length > 0 ? chapters : [
+  const stage = useRef<HTMLDialogElement>(null);
+  const confirmation = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const dialog = stage.current;
+    if (!open || !dialog) return;
+    const trigger = document.activeElement;
+    dialog.showModal();
+    return () => {
+      dialog.close();
+      if (trigger instanceof HTMLElement) trigger.focus();
+    };
+  }, [open]);
+  useLayoutEffect(() => {
+    const dialog = confirmation.current;
+    if (!exitConfirmOpen || !dialog) return;
+    dialog.showModal();
+    return () => dialog.close();
+  }, [exitConfirmOpen]);
+
+  const safeChapters = useMemo(() => chapters.length > 0 ? chapters : [
     { index: 1, code: '01', label: 'Brief', startSec: 0, endSec: 9, headline: 'Private Supplier Quote Verification', body: 'Compare quotes locally at $0 spend with zero external data egress.' },
     { index: 2, code: '02', label: 'Scope', startSec: 9, endSec: 18, headline: 'Scoped Local Agent', body: 'Minimum permissions · Private on this device.' },
     { index: 3, code: '03', label: 'Execution', startSec: 18, endSec: 27, headline: 'Local Run', body: 'Completed locally with zero silent cloud fallback.' },
     { index: 4, code: '04', label: 'Review', startSec: 27, endSec: 36, headline: 'Human Approval Gate', body: 'Browse only · $0 automatic spend.' },
     { index: 5, code: '05', label: 'Delivery', startSec: 36, endSec: 45, headline: 'Verified Outcome', body: 'Structured deliverable ready for owner decision.' },
-  ];
+  ], [chapters]);
 
   const goChapter = useCallback((nextIdx: number) => {
     const clamped = Math.max(0, Math.min(safeChapters.length - 1, nextIdx));
     setChapterIdx(clamped);
     setElapsedSec(safeChapters[clamped].startSec);
   }, [safeChapters]);
+
+  const togglePlay = useCallback(() => {
+    if (reducedMotion) return;
+    if (elapsedSec >= 45) goChapter(0);
+    setPlaying(p => !p);
+  }, [elapsedSec, reducedMotion, goChapter]);
 
   useEffect(() => {
     if (!open) {
@@ -74,6 +99,7 @@ export function PresenterOverlay({
       return;
     }
     const onKeyDown = (e: KeyboardEvent) => {
+      if (exitConfirmOpen) return;
       if (e.key === 'Escape') {
         e.preventDefault();
         setPlaying(false);
@@ -86,12 +112,12 @@ export function PresenterOverlay({
         goChapter(chapterIdx - 1);
       } else if (e.key === ' ' && !exitConfirmOpen) {
         e.preventDefault();
-        setPlaying((p) => !p);
+        togglePlay();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [chapterIdx, exitConfirmOpen, goChapter, open]);
+  }, [chapterIdx, exitConfirmOpen, goChapter, open, togglePlay]);
 
   useEffect(() => {
     if (!open || !playing || reducedMotion || exitConfirmOpen) return;
@@ -116,8 +142,10 @@ export function PresenterOverlay({
   const current = safeChapters[chapterIdx] ?? safeChapters[0];
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex flex-col justify-between p-8"
+    <dialog
+      ref={stage}
+      onCancel={e => { e.preventDefault(); setPlaying(false); setExitConfirmOpen(true); }}
+      className="fixed inset-0 m-0 flex h-dvh max-h-none w-screen max-w-none flex-col justify-between gap-3 overflow-y-auto border-0 p-8"
       style={{ background: '#080f1d', color: '#f3f7ff' }}
       role="dialog"
       aria-modal="true"
@@ -162,7 +190,7 @@ export function PresenterOverlay({
           <button type="button" className="wb-btn min-h-[44px]" onClick={() => goChapter(chapterIdx - 1)} disabled={chapterIdx === 0} aria-label="Previous chapter">
             <ChevronLeft size={16} aria-hidden="true" /> Prev
           </button>
-          <button type="button" className="wb-btn wb-btn-accent min-h-[44px] px-4" onClick={() => setPlaying((p) => !p)} disabled={reducedMotion}>
+          <button type="button" className="wb-btn wb-btn-accent min-h-[44px] px-4" onClick={togglePlay} disabled={reducedMotion}>
             {playing ? <Pause size={15} aria-hidden="true" /> : <Play size={15} aria-hidden="true" />}
             {reducedMotion ? 'Manual step (Reduced motion)' : playing ? 'Pause (Space)' : 'Play (Space)'}
           </button>
@@ -189,7 +217,8 @@ export function PresenterOverlay({
 
       {/* Mandatory Safe Exit Confirmation (zero automatic transition back to private workspace) */}
       {exitConfirmOpen && (
-        <div className="fixed inset-0 z-60 flex items-center justify-center p-4" style={{ background: 'rgba(2, 6, 23, 0.85)' }} role="alertdialog" aria-modal="true" aria-labelledby="presenter-safe-exit-title">
+        <dialog ref={confirmation} onCancel={e => { e.preventDefault(); setExitConfirmOpen(false); }}
+          className="fixed inset-0 m-0 flex h-dvh max-h-none w-screen max-w-none items-center justify-center border-0 p-4 text-inherit" style={{ background: 'rgba(2, 6, 23, 0.85)' }} role="alertdialog" aria-modal="true" aria-labelledby="presenter-safe-exit-title">
           <div className="wb-panel w-full max-w-md rounded-2xl border p-6 text-left space-y-4">
             <div className="flex items-center gap-2">
               <ShieldCheck size={18} style={{ color: '#4ce4cd' }} aria-hidden="true" />
@@ -209,8 +238,8 @@ export function PresenterOverlay({
               </button>
             </div>
           </div>
-        </div>
+        </dialog>
       )}
-    </div>
+    </dialog>
   );
 }

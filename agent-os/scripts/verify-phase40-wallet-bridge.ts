@@ -4,10 +4,10 @@
 
 /**
  * Phase 40 Sprint 40.0.7 Verification (`D09` & `D10`):
- * - Single wallet authority reusing Phase 38 wallet-only mode (zero second vault, locked default, $0 automatic spend).
+ * - Single wallet authority reusing Phase 38 wallet-only mode (zero second vault, disconnected bridge, $0 automatic spend).
  * - Deep links (`agent-os://open-approval?request_id=...`) open review only (zero auto-signing or spend).
- * - Approval lifecycle handles approve-once + immediate relock, decline, expiry (409), and changed terms (409).
- * - Interrupted-delivery order recovery prevents duplicate charges ($0 additional charge).
+ * - The desktop HTTP fallback must never acknowledge a mock approval or settlement.
+ * - Installed approval lifecycle, relock and delivery recovery require separate evidence.
  * - Native Rust platform controls keep launch_at_login_default=false and provide Linux trayless fallback.
  */
 
@@ -55,12 +55,14 @@ async function main() {
       singleVaultAuthority: boolean;
       secondVaultForbidden: boolean;
       walletState: string;
+      pendingApprovals: number | null;
       unlockGrantsSpend: boolean;
       launchAtLoginDefault: boolean;
     };
     assert.equal(status.singleVaultAuthority, true);
     assert.equal(status.secondVaultForbidden, true);
-    assert.equal(status.walletState, 'Locked');
+    assert.equal(status.walletState, 'Disconnected');
+    assert.equal(status.pendingApprovals, null);
     assert.equal(status.unlockGrantsSpend, false);
     assert.equal(status.launchAtLoginDefault, false);
 
@@ -81,61 +83,22 @@ async function main() {
       body: JSON.stringify({ uri: 'https://evil.example/sign' }),
     });
     assert.equal(badDl.status, 400);
-    console.log('  [PASS] 40.0.7-1: Single wallet authority, locked default & review-only deep-link boundary verified');
+    console.log('  [PASS] 40.0.7-1: Single wallet authority, disconnected bridge & review-only deep-link boundary verified');
 
-    // 3. Approval expiry, changed terms, decline & single-op relock
-    const expiredStage = (await (await fetch(`${baseUrl}/api/desktop/approvals/stage`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ actor: 'Agent A', action: 'Test expiry', ttlMs: -10 }),
-    })).json()) as { approval: { id: string; termsDigest: string } };
-    const expiredDecide = await fetch(`${baseUrl}/api/desktop/approvals/${expiredStage.approval.id}/decide`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ decision: 'approve_once', expectedTermsDigest: expiredStage.approval.termsDigest }),
-    });
-    assert.equal(expiredDecide.status, 409);
-
-    const termsStage = (await (await fetch(`${baseUrl}/api/desktop/approvals/stage`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ actor: 'Agent A', action: 'Test term drift', maxCostUsd: 5 }),
-    })).json()) as { approval: { id: string; termsDigest: string } };
-    const driftDecide = await fetch(`${baseUrl}/api/desktop/approvals/${termsStage.approval.id}/decide`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ decision: 'approve_once', expectedTermsDigest: 'stale-digest-0000' }),
-    });
-    assert.equal(driftDecide.status, 409);
-
-    const okStage = (await (await fetch(`${baseUrl}/api/desktop/approvals/stage`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ actor: 'Agent A', action: 'Approve once', maxCostUsd: 0 }),
-    })).json()) as { approval: { id: string; termsDigest: string } };
-    const okDecide = (await (await fetch(`${baseUrl}/api/desktop/approvals/${okStage.approval.id}/decide`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ decision: 'approve_once', expectedTermsDigest: okStage.approval.termsDigest }),
-    })).json()) as { ok: boolean; relockedAfterOperation: boolean };
-    assert.equal(okDecide.ok, true);
-    assert.equal(okDecide.relockedAfterOperation, true);
-
-    // 4. Interrupted delivery order recovery prevents duplicate charge
-    const rec1 = (await (await fetch(`${baseUrl}/api/desktop/orders/reconcile`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ orderId: 'ord-40-1', txHash: '0xtxhash401', chargedUsd: 2 }),
-    })).json()) as { duplicateChargePrevented: boolean; additionalChargeUsd: number; order: { chargeCount: number } };
-    const rec2 = (await (await fetch(`${baseUrl}/api/desktop/orders/reconcile`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ orderId: 'ord-40-1', txHash: '0xtxhash401', chargedUsd: 2 }),
-    })).json()) as { duplicateChargePrevented: boolean; additionalChargeUsd: number; order: { chargeCount: number } };
-    assert.equal(rec1.duplicateChargePrevented, true);
-    assert.equal(rec2.duplicateChargePrevented, true);
-    assert.equal(rec2.additionalChargeUsd, 0);
-    assert.equal(rec2.order.chargeCount, 1);
+    // No HTTP route can stage synthetic approvals or report payment recovery.
+    for (const action of ['approvals/stage', 'approvals/example/decide', 'orders/reconcile']) {
+      const result = await fetch(baseUrl + '/api/desktop/' + action, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+      });
+      assert.equal(result.status, 409);
+      const body = await result.json() as Record<string, unknown>;
+      assert.equal(body.code, 'NATIVE_REVIEW_REQUIRED');
+      assert.equal(body.order, undefined);
+      assert.equal(body.approval, undefined);
+    }
+    const view = readFileSync(join(REPO_ROOT, 'apps/workbench-ui/src/views/WalletAndApprovalsView.tsx'), 'utf8');
+    for (const method of ['get_wallet_mode_status', 'open_wallet_review', 'list_wallet_history']) assert.ok(view.includes(method));
+    assert.ok(!view.includes('demo-check-order'));
 
     // 5. OS native controls contract check (Win/macOS/Linux trayless fallback + autostart OFF)
     const sidecarRs = readFileSync(join(REPO_ROOT, 'apps', 'desktop', 'src-tauri', 'src', 'sidecar.rs'), 'utf8');
@@ -143,7 +106,7 @@ async function main() {
     assert.ok(sidecarRs.includes('Menu bar'));
     assert.ok(sidecarRs.includes('Status menu'));
     assert.ok(sidecarRs.includes('launch_at_login_default: false'));
-    console.log('  [PASS] 40.0.7-2: Approval expiry/drift/relock, 0-duplicate order recovery & OS trayless controls verified');
+    console.log('  [PASS] 40.0.7-2: Unavailable bridge cannot produce approvals or receipts. Native command and tray contracts present');
   } finally {
     if (proc && proc.exitCode === null && !proc.killed) {
       await new Promise<void>((r) => { const t = setTimeout(r, 3_000); proc!.once('exit', () => { clearTimeout(t); r(); }); proc!.kill(); });

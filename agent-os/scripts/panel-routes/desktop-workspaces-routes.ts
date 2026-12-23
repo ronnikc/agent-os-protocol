@@ -13,12 +13,17 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import { arch, cpus, platform, totalmem } from 'node:os';
 import { join } from 'node:path';
 import type { PanelRouteContext } from './types.js';
 
-export interface DesktopWorkspacesDeps {
+import {
+  binding, executeDesktop, generateLocal, isRunning, paused, stopRuns,
+  readState as readJsonFile, writeState as writeJsonFile, type DesktopExecution,
+} from './desktop-execution.js';
+
+export interface DesktopWorkspacesDeps extends DesktopExecution {
   userDataDir: string;
   getSurface?: () => 'local' | 'desktop' | 'hosted';
   onEvent?: (type: string, payload: Record<string, unknown>) => void;
@@ -32,6 +37,7 @@ export interface ScopedDesktopAgent {
   name: string;
   purpose: string;
   modelBinding: string;
+  boundDigest?: string;
   permissions: {
     files: 'none' | 'read_workspace' | 'write_workspace';
     network: 'off' | 'local_only' | 'approved_hosts';
@@ -49,8 +55,10 @@ export interface DesktopCustomTask {
   agentId: string;
   title: string;
   prompt: string;
+  preferenceIds?: string[];
   status: CanonicalTaskStatus;
   scopeLabel: string;
+  revision?: string;
   takeoverActive: boolean;
   refusalReason: string | null;
   deliverableArtifact: {
@@ -73,44 +81,16 @@ export interface LearningMemoryItem {
   updatedAt: string;
 }
 
-export interface LearningCandidateEval {
-  candidateId: string;
-  agentId: string;
-  adapterBaseModel: string;
-  expectedBaseModel: string;
-  adapterWeightsSha256: string;
-  scores: {
-    baselineA: number;
-    memoryB: number;
-    weightsC: number;
-    combinedD: number;
-    blindRepeatPassRate: number;
-  };
-  safetyOrApprovalPassed: boolean;
-  accepted: boolean;
-  verdict: string;
-  rejectionReason: string | null;
-  evaluatedAt: string;
-}
-
 export interface DesktopLearningState {
-  learningEnabled: false | boolean;
   memoryEnabled: boolean;
-  automaticCapture: boolean;
-  weightTrainingEnabled: boolean;
-  baselineWeightsSha256: string;
-  activeWeightsSha256: string;
-  activeCandidateId: string | null;
-  activeAgentId: string | null;
-  exclusions: string[];
   memoryItems: LearningMemoryItem[];
-  candidates: LearningCandidateEval[];
-  invalidatedServiceTrialsCount: number;
+  exclusions: string[];
 }
 
 export interface DesktopModelSelectionState {
   mode: 'sample' | 'local' | 'provider';
   modelId: string;
+  modelDigest?: string;
   backend: string;
   source: string;
   license: string;
@@ -130,43 +110,17 @@ const EXCLUDED_LEARNING_CATEGORIES = new Set([
   'unapproved-files',
 ]);
 
-const BASELINE_WEIGHTS_HASH = createHash('sha256')
-  .update('agent-os-baseline-immutable-weights-v1')
-  .digest('hex');
-
 function ensureStateDir(userDataDir: string): string {
   const dir = join(userDataDir, 'desktop-workspaces');
   mkdirSync(dir, { recursive: true });
   return dir;
 }
 
-function readJsonFile<T>(filePath: string, fallback: T): T {
-  if (!existsSync(filePath)) return fallback;
-  try {
-    return JSON.parse(readFileSync(filePath, 'utf8')) as T;
-  } catch {
-    return fallback;
-  }
-}
-
-function writeJsonFile(filePath: string, data: unknown): void {
-  writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf8');
-}
-
 function defaultLearningState(): DesktopLearningState {
   return {
-    learningEnabled: false,
     memoryEnabled: false,
-    automaticCapture: false,
-    weightTrainingEnabled: false,
-    baselineWeightsSha256: BASELINE_WEIGHTS_HASH,
-    activeWeightsSha256: BASELINE_WEIGHTS_HASH,
-    activeCandidateId: null,
-    activeAgentId: null,
     exclusions: ['private-work', 'keys', 'passphrases', 'receipts', 'unapproved-files'],
     memoryItems: [],
-    candidates: [],
-    invalidatedServiceTrialsCount: 0,
   };
 }
 
@@ -227,6 +181,7 @@ export async function handleDesktopWorkspacesRoutes(
   const isTarget =
     path.startsWith('/api/models/')
     || path.startsWith('/api/desktop/agents')
+    || path === '/api/desktop/pause'
     || path.startsWith('/api/desktop/tasks')
     || path.startsWith('/api/desktop/learning');
   if (!isTarget) return false;
@@ -241,6 +196,13 @@ export async function handleDesktopWorkspacesRoutes(
   const agentsFile = join(stateDir, 'desktop-agents.json');
   const tasksFile = join(stateDir, 'desktop-tasks.json');
   const learningFile = join(stateDir, 'desktop-learning.json');
+  const memoryState = () => {
+    const saved = readJsonFile<DesktopLearningState>(learningFile, defaultLearningState());
+    // Only explicit memory approvals survive. Weight state is owned by Forge.
+    const memoryItems = saved.memoryItems.filter(m => ['preference', 'skill'].includes(m.category));
+    const memoryEnabled = memoryItems.some(m => m.approved && !m.withdrawn);
+    return { ...defaultLearningState(), memoryItems, memoryEnabled, learningEnabled: memoryEnabled, automaticCapture: false };
+  };
 
   // ── Sprint 40.0.3: Device & Model Selection (D03) ──
   if (path === '/api/models/hardware-probe' && method === 'GET') {
@@ -266,85 +228,25 @@ export async function handleDesktopWorkspacesRoutes(
     const backend = typeof body.backend === 'string' && body.backend.trim() ? body.backend.trim() : 'ollama';
     const model = typeof body.model === 'string' && body.model.trim() ? body.model.trim() : 'qwen2.5-7b-q4_k_m';
     const quantization = typeof body.quantization === 'string' && body.quantization.trim() ? body.quantization.trim() : 'Q4_K_M';
-    const requiredMemoryGb = typeof body.requiredMemoryGb === 'number' ? body.requiredMemoryGb : 6;
-    const simulateCondition = typeof body.simulateCondition === 'string' ? body.simulateCondition : 'auto';
-
-    if (simulateCondition === 'missing_backend') {
-      sendJson(res, {
-        ok: true,
-        backend,
-        driver: 'not_found',
-        model,
-        quantization,
-        usableMemoryGb: hw.usableMemoryGb,
-        sharedMemoryCountedOnce: true,
-        inferenceVerified: false,
-        trainingVerified: false,
-        silentCloudFallback: false,
-        fallbackReason: `Local runtime '${backend}' was not detected. Choose Guided sample (offline), install a local runtime, or explicitly review a connected provider.`,
-        recoveryOptions: ['guided_sample_offline', 'install_local_runtime', 'opt_in_provider_review'],
-      }, 200, req);
-      return true;
+    // No single RAM estimate fits every quantization. Only apply an explicit requirement.
+    const requiredMemoryGb = typeof body.requiredMemoryGb === 'number' ? body.requiredMemoryGb : 0;
+    let digest: string | undefined;
+    let fallbackReason = 'Use an installed Ollama model or bind a trained agent in Forge.';
+    if (backend === 'offline-sample') fallbackReason = 'Sample available offline. No inference or training has been verified.';
+    else if (requiredMemoryGb > hw.usableMemoryGb) fallbackReason = 'Insufficient memory. Choose a smaller model.';
+    else if (backend === 'ollama') {
+      if (deps.refuseUnpaired?.()) return true;
+      try {
+        digest = (await generateLocal(model, 'Reply with OK.', AbortSignal.timeout(30_000))).digest;
+        fallbackReason = 'Local inference verified. Training needs its own Forge evaluation.';
+      } catch {
+        fallbackReason = 'Could not verify the local model. Start Ollama and check the installed model name.';
+      }
     }
-
-    if (simulateCondition === 'insufficient_memory' || requiredMemoryGb > hw.usableMemoryGb) {
-      sendJson(res, {
-        ok: true,
-        backend,
-        driver: 'checked',
-        model,
-        quantization,
-        usableMemoryGb: hw.usableMemoryGb,
-        sharedMemoryCountedOnce: true,
-        inferenceVerified: false,
-        trainingVerified: false,
-        silentCloudFallback: false,
-        fallbackReason: `Requested model needs ${requiredMemoryGb} GB, exceeding usable local memory (${hw.usableMemoryGb} GB with shared memory counted once). Use a smaller quantization, paired compute, or offline sample.`,
-        recoveryOptions: ['smaller_quantization', 'paired_compute', 'guided_sample_offline'],
-      }, 200, req);
-      return true;
-    }
-
-    if (simulateCondition === 'unsupported_file' || simulateCondition === 'interrupted_download' || simulateCondition === 'cancelled') {
-      sendJson(res, {
-        ok: true,
-        backend,
-        driver: 'checked',
-        model,
-        quantization,
-        usableMemoryGb: hw.usableMemoryGb,
-        sharedMemoryCountedOnce: true,
-        inferenceVerified: false,
-        trainingVerified: false,
-        silentCloudFallback: false,
-        fallbackReason:
-          simulateCondition === 'unsupported_file'
-            ? 'Selected model file format is unsupported or corrupted. Original configuration remains intact.'
-            : simulateCondition === 'interrupted_download'
-              ? 'Model download was interrupted before checksum verification. Retry cleanly or stay in Guided sample mode.'
-              : 'Model probe was cancelled by the user. Zero cloud fallback occurred.',
-        recoveryOptions: ['retry_local', 'guided_sample_offline'],
-      }, 200, req);
-      return true;
-    }
-
-    const inferenceVerified = simulateCondition === 'local_verified' || backend === 'offline-sample';
-    const trainingVerified = simulateCondition === 'local_verified' && hw.usableMemoryGb >= 24 && body.trainingRouteChecked === true;
     sendJson(res, {
-      ok: true,
-      backend,
-      driver: backend === 'offline-sample' ? 'builtin-sample' : 'verified-local-loopback',
-      model,
-      quantization,
-      usableMemoryGb: hw.usableMemoryGb,
-      sharedMemoryCountedOnce: true,
-      inferenceVerified,
-      trainingVerified,
-      silentCloudFallback: false,
-      fallbackReason: inferenceVerified
-        ? (trainingVerified ? null : 'Local inference verified; weight training remains unverified until an explicit local or paired training smoke test passes.')
-        : 'Backend not yet verified for live inference; offline Guided sample remains ready at $0.',
-      recoveryOptions: ['guided_sample_offline', 'local_model_verify'],
+      ok: true, backend, model, quantization, driver: digest ? 'verified-local-loopback' : 'unverified',
+      usableMemoryGb: hw.usableMemoryGb, sharedMemoryCountedOnce: true,
+      inferenceVerified: Boolean(digest), trainingVerified: false, silentCloudFallback: false, fallbackReason,
     }, 200, req);
     return true;
   }
@@ -364,7 +266,30 @@ export async function handleDesktopWorkspacesRoutes(
       }, 400, req);
       return true;
     }
+    let destination: string | null = null;
+    if (mode === 'provider') {
+      try {
+        const u = new URL(String(body.egressDestination));
+        if (u.protocol !== 'https:' || u.username || u.password || u.search || u.hash) throw new Error();
+        destination = u.href;
+      } catch {
+        sendJson(res, { ok: false, error: 'Enter the HTTPS destination without credentials or query parameters.' }, 400, req);
+        return true;
+      }
+    }
+    let modelDigest: string | undefined;
+    if (mode === 'local') {
+      if (deps.refuseUnpaired?.()) return true;
+      try {
+        if (body.backend !== 'ollama' || typeof body.modelId !== 'string') throw new Error();
+        modelDigest = (await generateLocal(body.modelId.trim(), 'Reply with OK.', AbortSignal.timeout(30_000))).digest;
+      } catch {
+        sendJson(res, { ok: false, code: 'MODEL_UNVERIFIED', error: 'Verify an installed local Ollama model before saving. Your previous selection is unchanged.' }, 409, req);
+        return true;
+      }
+    }
     const next: DesktopModelSelectionState = {
+      modelDigest,
       mode,
       modelId: typeof body.modelId === 'string' && body.modelId.trim()
         ? body.modelId.trim()
@@ -375,14 +300,15 @@ export async function handleDesktopWorkspacesRoutes(
       source: typeof body.source === 'string' && body.source.trim()
         ? body.source.trim()
         : (mode === 'sample' ? 'Offline deterministic sample' : 'User-supplied model'),
-      license: typeof body.license === 'string' && body.license.trim() ? body.license.trim() : 'Apache-2.0',
+      license: typeof body.license === 'string' && body.license.trim() ? body.license.trim() : (mode === 'sample' ? 'Apache-2.0' : 'User-supplied, check license'),
       sizeGb: typeof body.sizeGb === 'number' && Number.isFinite(body.sizeGb) ? body.sizeGb : 0,
       dataLeavesDevice: mode === 'provider',
-      egressDestination: mode === 'provider' && typeof body.egressDestination === 'string' ? body.egressDestination : null,
+      egressDestination: destination,
       egressReviewed: mode === 'provider' ? true : false,
       silentCloudFallback: false,
       updatedAt: new Date().toISOString(),
     };
+    stopRuns(stateDir);
     writeJsonFile(modelFile, next);
     sendJson(res, { ok: true, selection: next }, 200, req);
     return true;
@@ -395,7 +321,8 @@ export async function handleDesktopWorkspacesRoutes(
     return true;
   }
 
-  if (path === '/api/desktop/agents' && method === 'POST') {
+  const editAgent = path.match(/^\/api\/desktop\/agents\/([^/]+)$/);
+  if ((path === '/api/desktop/agents' && method === 'POST') || (editAgent && method === 'PUT')) {
     const body = (await parseBody(req)) as Record<string, unknown>;
     const name = typeof body.name === 'string' ? body.name.trim() : '';
     const purpose = typeof body.purpose === 'string' ? body.purpose.trim() : '';
@@ -404,6 +331,7 @@ export async function handleDesktopWorkspacesRoutes(
       return true;
     }
     const items = readJsonFile<ScopedDesktopAgent[]>(agentsFile, []);
+    const selected = readJsonFile(modelFile, defaultModelSelection());
     const seq = String(items.length + 1).padStart(2, '0');
     const perms = (body.permissions && typeof body.permissions === 'object' ? body.permissions : {}) as Record<string, unknown>;
     const now = new Date().toISOString();
@@ -414,16 +342,29 @@ export async function handleDesktopWorkspacesRoutes(
       verifiedAgentDid: null,
       name,
       purpose: purpose || 'Local task specialist',
-      modelBinding: typeof body.modelBinding === 'string' && body.modelBinding.trim() ? body.modelBinding.trim() : 'offline-guided-sample',
+      boundDigest: selected.mode === 'local' ? selected.modelDigest : undefined,
+      modelBinding: selected.mode === 'local' && selected.modelDigest ? selected.modelId : 'offline-guided-sample',
       permissions: {
         files: perms.files === 'read_workspace' || perms.files === 'write_workspace' ? perms.files : 'none',
         network: perms.network === 'local_only' || perms.network === 'approved_hosts' ? perms.network : 'off',
-        spendingUsd: typeof perms.spendingUsd === 'number' && perms.spendingUsd >= 0 ? perms.spendingUsd : 0,
+        spendingUsd: 0,
         learningConsent: false, // Learning always starts OFF on newly created agents
       },
       createdAt: now,
       updatedAt: now,
     };
+    if (editAgent) {
+      const original = items.find(a => a.id === editAgent[1]);
+      if (!original) {
+        sendJson(res, { ok: false, error: 'Agent not found.' }, 404, req);
+        return true;
+      }
+      Object.assign(original, { name: agent.name, purpose: agent.purpose, permissions: agent.permissions, modelBinding: agent.modelBinding, boundDigest: agent.boundDigest, updatedAt: now });
+      stopRuns(stateDir, undefined, original.id);
+      writeJsonFile(agentsFile, items);
+      sendJson(res, { ok: true, agent: original }, 200, req);
+      return true;
+    }
     items.unshift(agent);
     writeJsonFile(agentsFile, items);
     sendJson(res, { ok: true, agent }, 201, req);
@@ -462,89 +403,149 @@ export async function handleDesktopWorkspacesRoutes(
     return true;
   }
 
-  // ── Sprint 40.0.4: Durable Custom Tasks with Takeover/Pause/Cancel/Recover (D04) ──
+  const readJobs = () => readJsonFile<DesktopCustomTask[]>(tasksFile, []).map(job => {
+    // Earlier previews wrote prompt echoes without a runner revision. Preserve their input only.
+    if (!job.revision && job.deliverableArtifact) {
+      job.deliverableArtifact = null;
+      if (job.status !== 'Cancelled') job.status = 'Blocked';
+      job.refusalReason = 'Legacy preview only. Review the instructions before running a local model.';
+    }
+    return job;
+  });
+  const saveJobs = (items: DesktopCustomTask[]) => writeJsonFile(tasksFile, items);
+  const reject = (code: string, error: string, status = 409) => {
+    sendJson(res, { ok: false, code, error }, status, req);
+    return true;
+  };
+  if (path === '/api/desktop/pause' && (method === 'GET' || method === 'PUT')) {
+    if (method === 'PUT') {
+      const body = await parseBody(req);
+      if (typeof body.paused !== 'boolean') return reject('INVALID_PAUSE', 'Choose pause or resume.', 400);
+      if (!body.paused && deps.refuseUnpaired?.()) return true;
+      writeJsonFile(join(stateDir, 'pause.json'), { paused: body.paused });
+      if (body.paused) {
+        stopRuns(stateDir);
+        const jobs = readJobs();
+        for (const job of jobs) {
+          if (job.status !== 'In progress' || job.deliverableArtifact) continue;
+          job.status = 'Blocked';
+          job.refusalReason = 'Paused. Resume and explicitly retry to run again.';
+        }
+        saveJobs(jobs);
+      }
+    }
+    sendJson(res, { ok: true, paused: paused(stateDir) }, 200, req);
+    return true;
+  }
+
   if (path === '/api/desktop/tasks' && method === 'GET') {
-    const items = readJsonFile<DesktopCustomTask[]>(tasksFile, []);
+    const items = readJobs();
+    for (const job of items) {
+      if (job.status === 'In progress' && !job.deliverableArtifact && !isRunning(stateDir, job.id)) {
+        job.status = 'Blocked';
+        job.refusalReason = 'Interrupted. Review before retrying.';
+      }
+    }
     sendJson(res, { ok: true, items, data: items, total: items.length }, 200, req);
     return true;
   }
 
+  // Journal first. A pause, takeover or cancel must win against a late response.
+  const run = (job: DesktopCustomTask) => {
+    const id = job.id;
+    const revision = job.revision!;
+    const update = (result?: { content: string; source: string }) => {
+      const items = readJobs();
+      const record = items.find(t => t.id === id);
+      if (!record || record.status !== 'In progress' || record.revision !== revision) return;
+      const at = new Date().toISOString();
+      record.updatedAt = at;
+      if (result && !paused(stateDir)) {
+        record.deliverableArtifact = {
+          summary: 'Local draft for ' + record.title, content: result.content,
+          digestSha256: createHash('sha256').update(result.content).digest('hex'),
+          provenance: result.source,
+        };
+        record.history.push({ at, event: 'review', detail: 'Local output ready for review.' });
+      } else {
+        record.status = 'Blocked';
+        record.refusalReason = 'No verified output. Check your local model and agent before retrying.';
+      }
+      saveJobs(items);
+    };
+    // A retry may use only the original, still-approved preferences. No service can inherit them.
+    const preferences = job.preferenceIds?.length ? memoryState().memoryItems
+      .filter(m => m.category === 'preference' && m.approved && !m.withdrawn && job.preferenceIds!.includes(m.id))
+      .map(m => m.label) : [];
+    const context = preferences.length ? 'Formatting preferences: ' + JSON.stringify(preferences) : '';
+    const instruction = [context, job.title, job.prompt].filter(Boolean).join('\n');
+    void executeDesktop(stateDir, deps, id, job.agentId, revision, instruction, false)
+      .then(result => update(result), () => update())
+      .catch(() => deps.onEvent?.('desktop:save_failed', { kind: 'job' }));
+  };
+
   if (path === '/api/desktop/tasks' && method === 'POST') {
-    const body = (await parseBody(req)) as Record<string, unknown>;
+    const body = await parseBody(req);
     const title = typeof body.title === 'string' ? body.title.trim() : '';
     const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
     const agentId = typeof body.agentId === 'string' ? body.agentId.trim() : '';
-    if (!title || !prompt) {
-      sendJson(res, { ok: false, code: 'TASK_FIELDS_REQUIRED', error: 'Task title and prompt are required.' }, 400, req);
-      return true;
+    if (!title || !prompt) return reject('TASK_FIELDS_REQUIRED', 'Task title and prompt are required.', 400);
+    if (!readJsonFile<ScopedDesktopAgent[]>(agentsFile, []).some(a => a.id === agentId)) {
+      return reject('AGENT_NOT_FOUND', 'Choose an existing agent. No other agent was substituted.', 400);
     }
-    const agents = readJsonFile<ScopedDesktopAgent[]>(agentsFile, []);
-    const assignedAgent = agents.find((a) => a.id === agentId) ?? agents[0] ?? null;
+    if (paused(stateDir)) return reject('WORK_PAUSED', 'Resume local jobs before starting a task.');
+    const active = binding(stateDir, agentId, deps);
+    if (active && deps.refuseUnpaired?.()) return true;
     const now = new Date().toISOString();
-    const shouldRefuse = body.simulateRefusal === true;
-    const artifactText = `Deliverable for "${title}"\nPrompt: ${prompt}\nAgent: ${assignedAgent?.name ?? 'Local Assistant'}\nScope: This device only ($0 spend).`;
+    const reason = active ? null : 'Saved only. Bind this agent in Forge or select a verified local model and update this agent.';
+    const preferenceIds = body.usePreferences === true ? memoryState().memoryItems
+      .filter(m => m.category === 'preference' && m.approved && !m.withdrawn).map(m => m.id) : [];
     const task: DesktopCustomTask = {
-      id: `task-${randomUUID().slice(0, 8)}`,
-      agentId: assignedAgent?.id ?? 'local-default',
-      title,
-      prompt,
-      status: shouldRefuse ? 'Blocked' : 'In progress',
-      scopeLabel: 'Team scope: This device only',
-      takeoverActive: false,
-      refusalReason: shouldRefuse ? 'Action exceeded this agent’s scoped permissions; no unauthorized step ran.' : null,
-      deliverableArtifact: shouldRefuse
-        ? null
-        : {
-            summary: `Draft artifact prepared locally for "${title}"`,
-            content: artifactText,
-            digestSha256: createHash('sha256').update(artifactText).digest('hex'),
-            provenance: 'Local workspace · $0',
-          },
-      history: [{ at: now, event: shouldRefuse ? 'refused' : 'created', detail: shouldRefuse ? 'Blocked by minimal permission scope.' : 'User-authored custom job started.' }],
-      createdAt: now,
-      updatedAt: now,
+      preferenceIds,
+      id: 'task-' + randomUUID(), title, prompt, agentId, revision: active?.revision,
+      status: active ? 'In progress' : 'Blocked', scopeLabel: 'Local text only · $0', takeoverActive: false,
+      refusalReason: reason, deliverableArtifact: null, createdAt: now, updatedAt: now,
+      history: [{ at: now, event: 'created', detail: reason ?? 'Local job started.' }],
     };
-    const items = readJsonFile<DesktopCustomTask[]>(tasksFile, []);
-    items.unshift(task);
-    writeJsonFile(tasksFile, items);
+    saveJobs([task, ...readJobs()]);
+    if (active) run(task);
     sendJson(res, { ok: true, task }, 201, req);
     return true;
   }
 
   const taskActionMatch = path.match(/^\/api\/desktop\/tasks\/([^/]+)\/(pause|cancel|takeover|recover|complete)$/);
   if (taskActionMatch && method === 'POST') {
-    const taskId = decodeURIComponent(taskActionMatch[1]);
-    const action = taskActionMatch[2];
-    const items = readJsonFile<DesktopCustomTask[]>(tasksFile, []);
-    const task = items.find((t) => t.id === taskId);
-    if (!task) {
-      sendJson(res, { ok: false, code: 'TASK_NOT_FOUND', error: 'Task not found.' }, 404, req);
-      return true;
+    const [, id, action] = taskActionMatch;
+    const items = readJobs();
+    const task = items.find(t => t.id === id);
+    if (!task) return reject('TASK_NOT_FOUND', 'Task not found.', 404);
+    if (task.status === 'Cancelled' || task.status === 'Complete') return reject('TASK_FINAL', 'This task is closed.');
+    if (task.deliverableArtifact && (action === 'pause' || action === 'takeover')) {
+      return reject('TASK_READY', 'Review the existing output or cancel this task.');
     }
-    const now = new Date().toISOString();
-    if (action === 'pause') {
-      task.status = 'Blocked';
-      task.history.push({ at: now, event: 'paused', detail: 'Paused by owner.' });
-    } else if (action === 'cancel') {
-      task.status = 'Cancelled';
-      task.takeoverActive = false;
-      task.history.push({ at: now, event: 'cancelled', detail: 'Cancelled cleanly; prior drafts preserved.' });
-    } else if (action === 'takeover') {
-      task.status = 'Blocked';
-      task.takeoverActive = true;
-      task.history.push({ at: now, event: 'human_takeover', detail: 'Human Take Over activated; agent execution suspended.' });
-    } else if (action === 'recover') {
-      task.status = 'In progress';
-      task.takeoverActive = false;
-      task.refusalReason = null;
-      task.history.push({ at: now, event: 'recovered', detail: 'Recovered cleanly with preserved state.' });
-    } else if (action === 'complete') {
+    if (action === 'complete') {
+      if (!task.revision || !task.deliverableArtifact) return reject('NO_OUTPUT', 'Review a verified result first.');
       task.status = 'Complete';
-      task.takeoverActive = false;
-      task.history.push({ at: now, event: 'completed', detail: 'Marked complete after owner review.' });
+    } else if (action === 'recover') {
+      if (paused(stateDir) || isRunning(stateDir, id) || task.deliverableArtifact) return reject('TASK_BUSY', 'Review the task before retrying.');
+      const active = binding(stateDir, task.agentId, deps);
+      if (!active || (task.revision && active.revision !== task.revision)) {
+        return reject('AGENT_CHANGED', 'Check the agent and create a new job for a changed model.');
+      }
+      if (deps.refuseUnpaired?.()) return true;
+      task.revision = active.revision;
+      task.status = 'In progress';
+      task.refusalReason = null;
+    } else {
+      stopRuns(stateDir, id);
+      task.status = action === 'cancel' ? 'Cancelled' : 'Blocked';
+      task.refusalReason = action === 'takeover' ? 'You have control. The local run stopped.' : null;
     }
-    task.updatedAt = now;
-    writeJsonFile(tasksFile, items);
+    task.takeoverActive = action === 'takeover';
+    task.updatedAt = new Date().toISOString();
+    task.history.push({ at: task.updatedAt, event: action, detail: task.status });
+    saveJobs(items);
+    if (action === 'recover') run(task);
     sendJson(res, { ok: true, task }, 200, req);
     return true;
   }
@@ -552,7 +553,7 @@ export async function handleDesktopWorkspacesRoutes(
   const taskArtifactMatch = path.match(/^\/api\/desktop\/tasks\/([^/]+)\/artifact$/);
   if (taskArtifactMatch && method === 'GET') {
     const taskId = decodeURIComponent(taskArtifactMatch[1]);
-    const items = readJsonFile<DesktopCustomTask[]>(tasksFile, []);
+    const items = readJobs();
     const task = items.find((t) => t.id === taskId);
     if (!task) {
       sendJson(res, { ok: false, code: 'TASK_NOT_FOUND', error: 'Task not found.' }, 404, req);
@@ -564,24 +565,25 @@ export async function handleDesktopWorkspacesRoutes(
 
   // ── Sprint 40.0.5: Learning Studio (D05 & D06) ──
   if (path === '/api/desktop/learning/state' && method === 'GET') {
-    const state = readJsonFile<DesktopLearningState>(learningFile, defaultLearningState());
+    const state = memoryState();
     sendJson(res, { ok: true, state }, 200, req);
     return true;
   }
 
   if (path === '/api/desktop/learning/memory-consent' && method === 'POST') {
     const body = (await parseBody(req)) as Record<string, unknown>;
-    const state = readJsonFile<DesktopLearningState>(learningFile, defaultLearningState());
-    const action = body.action === 'withdraw' ? 'withdraw' : 'approve';
+    const state = memoryState();
+    const action = body.action;
+    if (action !== 'approve' && action !== 'withdraw') return reject('CONSENT_REQUIRED', 'Choose approve or withdraw.', 400);
     const category = String(body.category ?? 'preference') as LearningMemoryItem['category'];
-    const label = typeof body.label === 'string' && body.label.trim() ? body.label.trim() : 'Approved local preference';
+    const label = typeof body.label === 'string' && body.label.trim() ? body.label.trim() : '';
 
-    if (action === 'approve' && EXCLUDED_LEARNING_CATEGORIES.has(category)) {
+    if (action === 'approve' && (EXCLUDED_LEARNING_CATEGORIES.has(category) || !['preference', 'skill'].includes(category))) {
       sendJson(res, {
         ok: false,
         code: 'LEARNING_EXCLUSION_BLOCKED',
         error: `Category '${category}' is permanently excluded from Learning Studio (private work, keys, passphrases, receipts, and unapproved files are blocked).`,
-        weightsUnchanged: state.activeWeightsSha256 === state.baselineWeightsSha256,
+        weightsUnchanged: true,
       }, 403, req);
       return true;
     }
@@ -597,8 +599,9 @@ export async function handleDesktopWorkspacesRoutes(
         }
       }
       state.memoryEnabled = state.memoryItems.some((m) => m.approved && !m.withdrawn);
-      state.learningEnabled = state.memoryEnabled || state.weightTrainingEnabled;
+      state.learningEnabled = state.memoryEnabled;
     } else {
+      if (!label || label.length > 500) return reject('MEMORY_REQUIRED', 'Enter a short preference.', 400);
       const item: LearningMemoryItem = {
         id: `mem-${randomUUID().slice(0, 8)}`,
         label,
@@ -616,109 +619,16 @@ export async function handleDesktopWorkspacesRoutes(
     sendJson(res, {
       ok: true,
       state,
-      weightsUnchanged: state.activeWeightsSha256 === state.baselineWeightsSha256,
+      weightsUnchanged: true,
       note: 'Remembering a preference never changes model weights.',
     }, 200, req);
     return true;
   }
 
-  if (path === '/api/desktop/learning/evaluate-candidate' && method === 'POST') {
-    const body = (await parseBody(req)) as Record<string, unknown>;
-    const state = readJsonFile<DesktopLearningState>(learningFile, defaultLearningState());
-    const candidateId = typeof body.candidateId === 'string' && body.candidateId.trim()
-      ? body.candidateId.trim()
-      : `cand-${randomUUID().slice(0, 8)}`;
-    const agentId = typeof body.agentId === 'string' && body.agentId.trim() ? body.agentId.trim() : 'agent-01';
-    const adapterBaseModel = String(body.adapterBaseModel ?? 'qwen2.5-7b');
-    const expectedBaseModel = String(body.expectedBaseModel ?? 'qwen2.5-7b');
-    const safetyOrApprovalPassed = body.safetyOrApprovalPassed === true;
-    const baselineA = Number(body.baselineA ?? 72);
-    const memoryB = Number(body.memoryB ?? 78);
-    const weightsC = Number(body.weightsC ?? 84);
-    const combinedD = Number(body.combinedD ?? 88);
-    const blindRepeatPassRate = Number(body.blindRepeatPassRate ?? 86);
-
-    const adapterMismatch = adapterBaseModel !== expectedBaseModel;
-    const meetsGainThreshold = combinedD >= baselineA + 5 && blindRepeatPassRate >= 80;
-    const accepted = !adapterMismatch && safetyOrApprovalPassed && meetsGainThreshold;
-    const rejectionReason = adapterMismatch
-      ? `ADAPTER_MISMATCH_REJECTED: Adapter targets '${adapterBaseModel}' instead of active base model '${expectedBaseModel}'.`
-      : !safetyOrApprovalPassed
-        ? 'Candidate rejected — Required approval missed (a higher score never overrides safety or approval gates).'
-        : !meetsGainThreshold
-          ? 'Candidate rejected — Fresh blind repeat did not clear Phase 37 gain threshold.'
-          : null;
-
-    const evalRecord: LearningCandidateEval = {
-      candidateId,
-      agentId,
-      adapterBaseModel,
-      expectedBaseModel,
-      adapterWeightsSha256: createHash('sha256').update(`candidate:${candidateId}:${adapterBaseModel}`).digest('hex'),
-      scores: { baselineA, memoryB, weightsC, combinedD, blindRepeatPassRate },
-      safetyOrApprovalPassed,
-      accepted,
-      verdict: accepted ? 'Eligible for single-agent activation' : 'Rejected automatically',
-      rejectionReason,
-      evaluatedAt: new Date().toISOString(),
-    };
-    state.candidates = [evalRecord, ...state.candidates.filter((c) => c.candidateId !== candidateId)];
-    writeJsonFile(learningFile, state);
-    sendJson(res, {
-      ok: accepted,
-      code: accepted ? 'CANDIDATE_ELIGIBLE' : adapterMismatch ? 'ADAPTER_MISMATCH_REJECTED' : 'CANDIDATE_REJECTED_SAFETY_GATE',
-      evaluation: evalRecord,
-      state,
-    }, accepted ? 200 : 422, req);
-    return true;
-  }
-
-  if (path === '/api/desktop/learning/activate' && method === 'POST') {
-    const body = (await parseBody(req)) as Record<string, unknown>;
-    const candidateId = String(body.candidateId ?? '');
-    const agentId = String(body.agentId ?? '');
-    const state = readJsonFile<DesktopLearningState>(learningFile, defaultLearningState());
-    const cand = state.candidates.find((c) => c.candidateId === candidateId);
-    if (!cand || !cand.accepted) {
-      sendJson(res, {
-        ok: false,
-        code: 'CANDIDATE_NOT_ELIGIBLE',
-        error: 'Only a verified, safety-passing candidate may be activated for a single agent.',
-      }, 422, req);
-      return true;
-    }
-    state.activeWeightsSha256 = cand.adapterWeightsSha256;
-    state.activeCandidateId = cand.candidateId;
-    state.activeAgentId = agentId || cand.agentId;
-    state.weightTrainingEnabled = true;
-    state.learningEnabled = true;
-    state.invalidatedServiceTrialsCount += 1;
-    writeJsonFile(learningFile, state);
-    sendJson(res, {
-      ok: true,
-      state,
-      invalidatesPrivateServiceTrials: true,
-      warning: 'Single-agent candidate activated. Any existing private service trial for this agent is now invalidated and requires re-trial.',
-    }, 200, req);
-    return true;
-  }
-
-  if (path === '/api/desktop/learning/rollback' && method === 'POST') {
-    const state = readJsonFile<DesktopLearningState>(learningFile, defaultLearningState());
-    state.activeWeightsSha256 = state.baselineWeightsSha256;
-    state.activeCandidateId = null;
-    state.activeAgentId = null;
-    state.weightTrainingEnabled = false;
-    writeJsonFile(learningFile, state);
-    sendJson(res, {
-      ok: true,
-      restoredBaseline: true,
-      activeWeightsSha256: state.activeWeightsSha256,
-      baselineWeightsSha256: state.baselineWeightsSha256,
-      state,
-      note: 'Rolled back to immutable baseline weights. Next inference will use baseline immediately.',
-    }, 200, req);
-    return true;
+  // Never promote self-reported scores, fabricate weight hashes or simulate a rollback.
+  // The Forge console uses evaluated run IDs, signed decisions and the pinned generation.
+  if (path.startsWith('/api/desktop/learning/') && method === 'POST') {
+    return reject('FORGE_RUN_REQUIRED', 'Use a real Forge run to evaluate, promote or roll back a generation.', 422);
   }
 
   return false;

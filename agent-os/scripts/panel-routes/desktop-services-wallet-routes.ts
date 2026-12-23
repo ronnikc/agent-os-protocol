@@ -7,11 +7,16 @@
  */
 
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { PanelRouteContext } from './types.js';
 
-export interface DesktopServicesWalletDeps {
+import {
+  binding, executeDesktop, isRunning, paused, readState as readJson, stopRuns, writeState as writeJson,
+  type DesktopExecution,
+} from './desktop-execution.js';
+
+export interface DesktopServicesWalletDeps extends DesktopExecution {
   userDataDir: string;
   getSurface?: () => 'local' | 'desktop' | 'hosted';
   onEvent?: (type: string, payload: Record<string, unknown>) => void;
@@ -32,17 +37,20 @@ export interface DesktopServiceDraft {
   publicListed: boolean;
   priceUsd: number;
   serviceRevisionHash: string;
-  status: 'Draft' | 'Trial reviewed' | 'Trial stale' | 'Private active' | 'Revoked';
+  status: 'Draft' | 'Awaiting review' | 'Trial reviewed' | 'Trial stale' | 'Private active' | 'Revoked';
   lastTrial: {
     trialId: string;
     serviceRevisionHash: string;
     agentRevisionHash: string;
     passed: boolean;
     inputSummary: string;
+    output?: string;
+    source?: string;
     ranAt: string;
   } | null;
   deviceGrants: Array<{
     grantId: string;
+    revision?: string;
     deviceLabel: string;
     tokenSha256: string;
     revoked: boolean;
@@ -50,29 +58,6 @@ export interface DesktopServiceDraft {
     revokedAt: string | null;
   }>;
   updatedAt: string;
-}
-
-export interface DesktopApprovalItem {
-  id: string;
-  actor: string;
-  action: string;
-  destination: string;
-  audience: string;
-  duration: string;
-  maxCostUsd: number;
-  termsDigest: string;
-  expiresAtMs: number;
-  status: 'pending' | 'approved_once' | 'declined' | 'expired' | 'terms_changed';
-  decidedAt: string | null;
-}
-
-export interface DesktopOrderRecord {
-  orderId: string;
-  txHash: string;
-  status: 'completed' | 'interrupted_delivery' | 'recovered';
-  chargedUsd: number;
-  chargeCount: number;
-  artifactDigest: string;
 }
 
 function hashText(input: string): string {
@@ -105,19 +90,6 @@ function ensureDir(userDataDir: string): string {
   const dir = join(userDataDir, 'desktop-workspaces');
   mkdirSync(dir, { recursive: true });
   return dir;
-}
-
-function readJson<T>(filePath: string, fallback: T): T {
-  if (!existsSync(filePath)) return fallback;
-  try {
-    return JSON.parse(readFileSync(filePath, 'utf8')) as T;
-  } catch {
-    return fallback;
-  }
-}
-
-function writeJson(filePath: string, value: unknown): void {
-  writeFileSync(filePath, JSON.stringify(value, null, 2), 'utf8');
 }
 
 /**
@@ -185,10 +157,15 @@ const BOOKMARK_MAP: Record<string, string> = {
   apps: 'marketplace',
   marketplace: 'marketplace',
   files: 'work',
-  ops: 'settings',
+  ops: 'advanced',
   settings: 'settings',
-  threads: 'advanced',
-  worktree: 'advanced',
+  threads: 'work',
+  worktree: 'work',
+  services: 'services',
+  learning: 'learning',
+  teams: 'teams',
+  work: 'work',
+  advanced: 'advanced',
 };
 
 /**
@@ -247,12 +224,42 @@ export async function handleDesktopServicesWalletRoutes(
 
   const dir = ensureDir(deps.userDataDir);
   const servicesFile = join(dir, 'desktop-services.json');
-  const approvalsFile = join(dir, 'desktop-approvals.json');
-  const ordersFile = join(dir, 'desktop-orders.json');
+  const reject = (code: string, error: string, status = 409) => {
+    sendJson(res, { ok: false, code, error }, status, req);
+    return true;
+  };
+  function retire(svc: DesktopServiceDraft) {
+    stopRuns(dir, svc.id);
+    for (const grant of svc.deviceGrants) {
+      if (!grant.revoked) grant.revokedAt = new Date().toISOString();
+      grant.revoked = true;
+    }
+    svc.audience = 'private_local';
+    svc.visibilityLabel = 'Only you · This device · $0';
+    if (svc.lastTrial) {
+      svc.lastTrial = null;
+      svc.status = 'Trial stale';
+    }
+  }
+  function readServices() {
+    const items = readJson<DesktopServiceDraft[]>(servicesFile, []);
+    let changed = false;
+    for (const svc of items) {
+      if (!svc.lastTrial && svc.status !== 'Private active') continue;
+      const revision = binding(dir, svc.agentId, deps)?.revision;
+      if (!svc.lastTrial?.output || !revision || revision !== svc.agentRevisionHash || svc.serviceRevisionHash !== computeServiceRevisionHash(svc)) {
+        retire(svc);
+        svc.status = 'Trial stale';
+        changed = true;
+      }
+    }
+    if (changed) writeJson(servicesFile, items);
+    return items;
+  }
 
   // ── Sprint 40.0.6: My Services & Revision-Bound Trials (D07 & D08) ──
   if (path === '/api/desktop/services' && method === 'GET') {
-    const items = readJson<DesktopServiceDraft[]>(servicesFile, []);
+    const items = readServices();
     sendJson(res, { ok: true, items, data: items, total: items.length }, 200, req);
     return true;
   }
@@ -267,11 +274,9 @@ export async function handleDesktopServicesWalletRoutes(
       sendJson(res, { ok: false, code: 'SERVICE_FIELDS_REQUIRED', error: 'Name, inputs, deliverable, and acceptance rule are required.' }, 400, req);
       return true;
     }
-    const agentId = typeof body.agentId === 'string' && body.agentId.trim() ? body.agentId.trim() : 'agent-01';
-    const agentRevisionHash = typeof body.agentRevisionHash === 'string' && body.agentRevisionHash.trim()
-      ? body.agentRevisionHash.trim()
-      : hashText(`agent-rev:${agentId}:baseline`);
-    const permittedTools = Array.isArray(body.permittedTools) ? body.permittedTools.map(String) : [];
+    const agentId = typeof body.agentId === 'string' ? body.agentId.trim() : '';
+    const agentRevisionHash = binding(dir, agentId, deps)?.revision ?? '';
+    const permittedTools: string[] = [];
     const serviceRevisionHash = computeServiceRevisionHash({
       name, agentId, agentRevisionHash, inputsSchema, deliverableSpec, acceptanceRule, permittedTools,
     });
@@ -296,7 +301,7 @@ export async function handleDesktopServicesWalletRoutes(
       deviceGrants: [],
       updatedAt: new Date().toISOString(),
     };
-    const items = readJson<DesktopServiceDraft[]>(servicesFile, []);
+    const items = readServices();
     items.unshift(svc);
     writeJson(servicesFile, items);
     sendJson(res, { ok: true, service: svc }, 201, req);
@@ -307,7 +312,7 @@ export async function handleDesktopServicesWalletRoutes(
   if (svcEditMatch && method === 'PUT') {
     const id = decodeURIComponent(svcEditMatch[1]);
     const body = (await parseBody(req)) as Record<string, unknown>;
-    const items = readJson<DesktopServiceDraft[]>(servicesFile, []);
+    const items = readServices();
     const svc = items.find((s) => s.id === id);
     if (!svc) {
       sendJson(res, { ok: false, code: 'SERVICE_NOT_FOUND', error: 'Service not found.' }, 404, req);
@@ -317,21 +322,20 @@ export async function handleDesktopServicesWalletRoutes(
     if (typeof body.inputsSchema === 'string' && body.inputsSchema.trim()) svc.inputsSchema = body.inputsSchema.trim();
     if (typeof body.deliverableSpec === 'string' && body.deliverableSpec.trim()) svc.deliverableSpec = body.deliverableSpec.trim();
     if (typeof body.acceptanceRule === 'string' && body.acceptanceRule.trim()) svc.acceptanceRule = body.acceptanceRule.trim();
-    if (typeof body.agentRevisionHash === 'string' && body.agentRevisionHash.trim()) svc.agentRevisionHash = body.agentRevisionHash.trim();
-
+    if (typeof body.agentId === 'string') svc.agentId = body.agentId.trim();
+    svc.agentRevisionHash = binding(dir, svc.agentId, deps)?.revision ?? '';
+    const hadTrial = Boolean(svc.lastTrial);
     const nextRev = computeServiceRevisionHash(svc);
     const changed = nextRev !== svc.serviceRevisionHash;
     svc.serviceRevisionHash = nextRev;
-    if (changed && svc.lastTrial) {
-      svc.status = 'Trial stale';
-    }
+    if (changed) retire(svc);
     svc.updatedAt = new Date().toISOString();
     writeJson(servicesFile, items);
     sendJson(res, {
       ok: true,
       service: svc,
-      trialInvalidated: changed && Boolean(svc.lastTrial),
-      notice: changed && svc.lastTrial ? 'Edit detected — trial invalidated, re-run required before activation.' : null,
+      trialInvalidated: changed && hadTrial,
+      notice: changed && hadTrial ? 'Edit detected — trial invalidated, re-run required before activation.' : null,
     }, 200, req);
     return true;
   }
@@ -341,39 +345,62 @@ export async function handleDesktopServicesWalletRoutes(
     const id = decodeURIComponent(svcActionMatch[1]);
     const action = svcActionMatch[2];
     const body = (await parseBody(req)) as Record<string, unknown>;
-    const items = readJson<DesktopServiceDraft[]>(servicesFile, []);
+    const items = readServices();
     const svc = items.find((s) => s.id === id);
     if (!svc) {
       sendJson(res, { ok: false, code: 'SERVICE_NOT_FOUND', error: 'Service not found.' }, 404, req);
       return true;
     }
 
-    if (action === 'trials') {
-      const freshInput = typeof body.freshInput === 'string' ? body.freshInput.trim() : '';
-      if (!freshInput) {
-        sendJson(res, { ok: false, code: 'TRIAL_INPUT_REQUIRED', error: 'Provide a fresh trial input.' }, 400, req);
-        return true;
+    if (action === 'trials' || action === 'invoke-private') {
+      const trial = action === 'trials';
+      const token = String(req.headers.authorization ?? '').match(/^Bearer (.+)$/)?.[1];
+      const authorized = (item: DesktopServiceDraft) => item.status === 'Private active' && item.lastTrial?.passed
+        && item.deviceGrants.some(g => !g.revoked && g.revision === item.serviceRevisionHash && g.tokenSha256 === hashText(token ?? ''));
+      if (!trial && !token) return reject('DEVICE_AUTH_REQUIRED', 'Device grant required.', 401);
+      if (!trial && !authorized(svc)) return reject('ACCESS_REVOKED', 'Device access is unavailable.', 403);
+      const input = typeof body.freshInput === 'string' ? body.freshInput.trim() : '';
+      if (!input || input.length > 16_000) return reject('TRIAL_INPUT_REQUIRED', 'Enter up to 16,000 characters of fresh input.', 400);
+      const active = binding(dir, svc.agentId, deps);
+      if (!active) return reject('AGENT_REQUIRED', 'Edit the draft and choose an agent bound to a verified local model.');
+      if (trial && deps.refuseUnpaired?.()) return true;
+      if (paused(dir) || isRunning(dir, id)) return reject('SERVICE_BUSY', 'Local runs are paused or this service is already running.');
+      if (trial) {
+        retire(svc);
+        svc.agentRevisionHash = active.revision;
+        svc.serviceRevisionHash = computeServiceRevisionHash(svc);
+        svc.updatedAt = new Date().toISOString();
+        writeJson(servicesFile, items);
       }
-      const passed = body.simulateFailure !== true;
-      svc.lastTrial = {
-        trialId: `trial-${randomUUID().slice(0, 8)}`,
-        serviceRevisionHash: svc.serviceRevisionHash,
-        agentRevisionHash: svc.agentRevisionHash,
-        passed,
-        inputSummary: freshInput.slice(0, 140),
-        ranAt: new Date().toISOString(),
-      };
-      svc.status = passed ? 'Trial reviewed' : 'Draft';
-      svc.updatedAt = new Date().toISOString();
-      writeJson(servicesFile, items);
-      sendJson(res, { ok: true, service: svc, trial: svc.lastTrial }, 200, req);
+      const prompt = JSON.stringify({ input, schema: svc.inputsSchema, deliverable: svc.deliverableSpec, acceptance: svc.acceptanceRule });
+      try {
+        const output = await executeDesktop(dir, deps, id, svc.agentId, active.revision, prompt, true);
+        const latest = readServices();
+        const current = latest.find(s => s.id === id);
+        if (!current || current.serviceRevisionHash !== svc.serviceRevisionHash || current.updatedAt !== svc.updatedAt
+            || (!trial && !authorized(current))) return reject('REVISION_CHANGED', 'The service changed during the run. Review it again.');
+        if (!trial) {
+          sendJson(res, { ok: true, serviceId: id, revisionHash: current.serviceRevisionHash, chargedUsd: 0, publicListed: false, result: output.content }, 200, req);
+          return true;
+        }
+        current.lastTrial = {
+          trialId: 'trial-' + randomUUID(), serviceRevisionHash: current.serviceRevisionHash, agentRevisionHash: active.revision,
+          passed: false, inputSummary: input.slice(0, 140), output: output.content, source: output.source, ranAt: new Date().toISOString(),
+        };
+        current.status = 'Awaiting review';
+        current.updatedAt = new Date().toISOString();
+        writeJson(servicesFile, latest);
+        sendJson(res, { ok: true, service: current, trial: current.lastTrial }, 200, req);
+      } catch {
+        return reject('LOCAL_RUN_FAILED', 'No verified result. Review the local model and service revision before retrying.');
+      }
       return true;
     }
 
     if (action === 'activate-private') {
       const trialValid = Boolean(
-        svc.lastTrial
-        && svc.lastTrial.passed
+        svc.status === 'Awaiting review' && svc.lastTrial?.output && body.acceptOutput === true
+        && body.trialId === svc.lastTrial.trialId
         && svc.lastTrial.serviceRevisionHash === svc.serviceRevisionHash
         && svc.lastTrial.agentRevisionHash === svc.agentRevisionHash,
       );
@@ -385,6 +412,8 @@ export async function handleDesktopServicesWalletRoutes(
         }, 409, req);
         return true;
       }
+      if (deps.refuseUnpaired?.()) return true;
+      svc.lastTrial!.passed = true;
       svc.status = 'Private active';
       svc.audience = 'private_local';
       svc.visibilityLabel = 'Only you · This device · $0';
@@ -405,8 +434,10 @@ export async function handleDesktopServicesWalletRoutes(
         sendJson(res, { ok: false, code: 'SEPARATE_SHARE_APPROVAL_REQUIRED', error: 'Sharing with another device requires an explicit separate decision.' }, 400, req);
         return true;
       }
+      if (deps.refuseUnpaired?.()) return true;
       const rawToken = `aos_dev_${randomBytes(16).toString('hex')}`;
       const grant = {
+        revision: svc.serviceRevisionHash,
         grantId: `dgrant-${randomUUID().slice(0, 8)}`,
         deviceLabel: typeof body.deviceLabel === 'string' && body.deviceLabel.trim() ? body.deviceLabel.trim() : 'Second authorized device',
         tokenSha256: hashText(rawToken),
@@ -425,40 +456,12 @@ export async function handleDesktopServicesWalletRoutes(
       return true;
     }
 
-    if (action === 'invoke-private') {
-      const authHeader = String(req.headers.authorization ?? '');
-      const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : String(body.bearerToken ?? '').trim();
-      if (!token) {
-        sendJson(res, { ok: false, code: 'DEVICE_AUTH_REQUIRED', error: 'Authorized device token required.' }, 401, req);
-        return true;
-      }
-      const digest = hashText(token);
-      const grant = svc.deviceGrants.find((g) => g.tokenSha256 === digest);
-      if (!grant || grant.revoked || svc.status === 'Revoked') {
-        sendJson(res, { ok: false, code: 'ACCESS_REVOKED', error: 'Second-device access has been revoked or is unauthorized.' }, 403, req);
-        return true;
-      }
-      sendJson(res, {
-        ok: true,
-        serviceId: svc.id,
-        revisionHash: svc.serviceRevisionHash,
-        chargedUsd: 0,
-        publicListed: false,
-        result: `Private invocation succeeded for '${svc.name}' on exact tested revision.`,
-      }, 200, req);
-      return true;
-    }
-
     if (action === 'revoke-access') {
-      const now = new Date().toISOString();
-      for (const g of svc.deviceGrants) {
-        g.revoked = true;
-        g.revokedAt = now;
-      }
+      retire(svc);
       svc.status = 'Revoked';
       svc.audience = 'private_local';
       svc.visibilityLabel = 'Revoked · External access disabled · $0';
-      svc.updatedAt = now;
+      svc.updatedAt = new Date().toISOString();
       writeJson(servicesFile, items);
       sendJson(res, { ok: true, service: svc, revokedGrants: svc.deviceGrants.length }, 200, req);
       return true;
@@ -467,16 +470,15 @@ export async function handleDesktopServicesWalletRoutes(
 
   // ── Sprint 40.0.7: Single-Authority Wallet & Approvals Bridge (D09 & D10) ──
   if (path === '/api/desktop/wallet/bridge-status' && method === 'GET') {
-    const approvals = readJson<DesktopApprovalItem[]>(approvalsFile, []);
     sendJson(res, {
       ok: true,
       singleVaultAuthority: true,
       secondVaultForbidden: true,
-      walletState: 'Locked',
+      walletState: 'Disconnected',
       automaticSpendLabel: 'Browse only · $0',
       unlockGrantsSpend: false,
       launchAtLoginDefault: false,
-      pendingApprovals: approvals.filter((a) => a.status === 'pending').length,
+      pendingApprovals: null,
       supportedStates: ['Locked', 'Paused', 'Disconnected', 'Browse only · $0', 'Authorized (single operation)'],
     }, 200, req);
     return true;
@@ -485,11 +487,12 @@ export async function handleDesktopServicesWalletRoutes(
   if (path === '/api/desktop/wallet/parse-deep-link' && method === 'POST') {
     const body = (await parseBody(req)) as Record<string, unknown>;
     const rawUri = typeof body.uri === 'string' ? body.uri.trim() : '';
-    if (!rawUri.startsWith('agent-os://open-approval')) {
+    let parsed: URL;
+    try { parsed = new URL(rawUri); } catch { return reject('INVALID_DEEP_LINK', 'Invalid review link.', 400); }
+    if (parsed.protocol !== 'agent-os:' || parsed.host !== 'open-approval' || parsed.username || parsed.password || parsed.pathname) {
       sendJson(res, { ok: false, code: 'INVALID_DEEP_LINK', error: 'Only agent-os://open-approval review links are accepted.' }, 400, req);
       return true;
     }
-    const parsed = new URL(rawUri);
     const requestId = parsed.searchParams.get('request_id')?.trim();
     if (!requestId) {
       sendJson(res, { ok: false, code: 'MISSING_REQUEST_ID', error: 'Deep link missing request_id.' }, 400, req);
@@ -507,106 +510,12 @@ export async function handleDesktopServicesWalletRoutes(
     return true;
   }
 
-  if (path === '/api/desktop/approvals' && method === 'GET') {
-    const items = readJson<DesktopApprovalItem[]>(approvalsFile, []);
-    sendJson(res, { ok: true, items, data: items, total: items.length }, 200, req);
-    return true;
+  // Only the private native review and the real Orders client can confirm outcomes.
+  // Do not read the former shadow queue or mint a receipt from a submitted hash.
+  if (path.startsWith('/api/desktop/approvals') || path.startsWith('/api/desktop/orders/')) {
+    return reject('NATIVE_REVIEW_REQUIRED', 'Use the existing approval inbox or open Orders in Wallet to check delivery.', 409);
   }
 
-  if (path === '/api/desktop/approvals/stage' && method === 'POST') {
-    const body = (await parseBody(req)) as Record<string, unknown>;
-    const actor = String(body.actor ?? 'Local Agent');
-    const action = String(body.action ?? 'Scoped operation');
-    const destination = String(body.destination ?? 'Local device');
-    const audience = String(body.audience ?? 'Only you');
-    const duration = String(body.duration ?? 'Single operation');
-    const maxCostUsd = typeof body.maxCostUsd === 'number' ? body.maxCostUsd : 0;
-    const ttlMs = typeof body.ttlMs === 'number' ? body.ttlMs : 300_000;
-    const termsDigest = hashText(JSON.stringify({ actor, action, destination, audience, duration, maxCostUsd }));
-    const item: DesktopApprovalItem = {
-      id: `apprv-${randomUUID().slice(0, 8)}`,
-      actor,
-      action,
-      destination,
-      audience,
-      duration,
-      maxCostUsd,
-      termsDigest,
-      expiresAtMs: Date.now() + ttlMs,
-      status: 'pending',
-      decidedAt: null,
-    };
-    const items = readJson<DesktopApprovalItem[]>(approvalsFile, []);
-    items.unshift(item);
-    writeJson(approvalsFile, items);
-    sendJson(res, { ok: true, approval: item }, 201, req);
-    return true;
-  }
-
-  const apprDecideMatch = path.match(/^\/api\/desktop\/approvals\/([^/]+)\/decide$/);
-  if (apprDecideMatch && method === 'POST') {
-    const id = decodeURIComponent(apprDecideMatch[1]);
-    const body = (await parseBody(req)) as Record<string, unknown>;
-    const items = readJson<DesktopApprovalItem[]>(approvalsFile, []);
-    const item = items.find((a) => a.id === id);
-    if (!item) {
-      sendJson(res, { ok: false, code: 'APPROVAL_NOT_FOUND', error: 'Approval request not found.' }, 404, req);
-      return true;
-    }
-    if (Date.now() > item.expiresAtMs) {
-      item.status = 'expired';
-      writeJson(approvalsFile, items);
-      sendJson(res, { ok: false, code: 'APPROVAL_EXPIRED', error: 'Approval request expired; request a fresh review.' }, 409, req);
-      return true;
-    }
-    if (typeof body.expectedTermsDigest === 'string' && body.expectedTermsDigest !== item.termsDigest) {
-      item.status = 'terms_changed';
-      writeJson(approvalsFile, items);
-      sendJson(res, { ok: false, code: 'APPROVAL_TERMS_CHANGED', error: 'Terms changed since review started; fresh confirmation required.' }, 409, req);
-      return true;
-    }
-    item.status = body.decision === 'approve_once' ? 'approved_once' : 'declined';
-    item.decidedAt = new Date().toISOString();
-    writeJson(approvalsFile, items);
-    sendJson(res, { ok: true, approval: item, relockedAfterOperation: true }, 200, req);
-    return true;
-  }
-
-  if (path === '/api/desktop/orders/reconcile' && method === 'POST') {
-    const body = (await parseBody(req)) as Record<string, unknown>;
-    const orderId = String(body.orderId ?? '').trim();
-    const txHash = String(body.txHash ?? '').trim();
-    if (!orderId || !txHash) {
-      sendJson(res, { ok: false, code: 'ORDER_ID_REQUIRED', error: 'orderId and txHash are required.' }, 400, req);
-      return true;
-    }
-    const orders = readJson<DesktopOrderRecord[]>(ordersFile, []);
-    let rec = orders.find((o) => o.orderId === orderId);
-    if (!rec) {
-      rec = {
-        orderId,
-        txHash,
-        status: 'recovered',
-        chargedUsd: typeof body.chargedUsd === 'number' ? body.chargedUsd : 0,
-        chargeCount: 1,
-        artifactDigest: hashText(`artifact:${orderId}:${txHash}`),
-      };
-      orders.unshift(rec);
-    } else {
-      rec.status = 'recovered';
-      // Zero duplicate charge on recovery!
-    }
-    writeJson(ordersFile, orders);
-    sendJson(res, {
-      ok: true,
-      order: rec,
-      duplicateChargePrevented: true,
-      additionalChargeUsd: 0,
-    }, 200, req);
-    return true;
-  }
-
-  // ── Sprint 40.0.8: Presenter Projection & Safe Bookmark Resolver (D11 & D14) ──
   if (path === '/api/desktop/presenter/project' && method === 'POST') {
     const body = (await parseBody(req)) as Record<string, unknown>;
     const mode = body.mode === 'approved_live_result' ? 'approved_live_result' : 'sample_replay';

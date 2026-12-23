@@ -232,3 +232,14 @@ p {
     grid-template-columns: 1fr;
   }
 }
+
+[hidden] { display: none !important; }
+#repair-confirm {
+  max-width: min(28rem, 85vw);
+  border-radius: 1rem;
+  border: 1px solid #41708d;
+  background: #0d1729;
+  color: #eef6ff;
+  overflow-wrap: anywhere;
+}
+#repair-confirm::backdrop { background: rgb(0 6 18 / 80%); }
