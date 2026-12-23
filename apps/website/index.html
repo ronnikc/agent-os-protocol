@@ -280,9 +280,9 @@
         <div>
           <span class="badge-cohort engineering" style="margin-bottom:8px;display:inline-block;">Desktop App · Tauri v2 + Built-In Local Sandbox</span>
           <h2 id="desktop-download-title" class="section-title" style="text-align:left;margin-bottom:8px;">Install Agent OS Desktop (Win / Mac / Linux)</h2>
-          <p class="section-subtitle" style="text-align:left;margin:0;max-width:740px;">No terminal, Node.js, or Git required. Runs locally with a <strong>Tiered Local Sandbox</strong> (non-Git snapshot diff + 1-click Undo, OS confinement, credential-free egress proxy, optional strict Docker/Podman containers) and native <strong>OS Keychain</strong> storage.</p>
+          <p class="section-subtitle" style="text-align:left;margin:0;max-width:740px;">No terminal, Node.js, or Git required. Runs locally with a <strong>Tiered Local Sandbox</strong> (non-Git snapshot diff + 1-click Undo, OS confinement, credential-free egress proxy, optional strict Docker/Podman containers) and native <strong>OS Keychain</strong> storage. <a href="/download/" style="color:var(--color-cyan);">Open full platform, checksum &amp; signing guide →</a></p>
         </div>
-        <a href="https://lobby.agent-os-protocol.com/" class="btn-lobby" target="_blank" rel="noopener noreferrer" style="white-space:nowrap;">Or Launch Instantly in Browser →</a>
+        <a href="/download/" class="btn-lobby" style="white-space:nowrap;">Choose Platform &amp; Verify SHA-256 →</a>
       </div>
 
       <p id="desktop-os-detected" class="desktop-os-banner" aria-live="polite">Choose your operating system below — all installers are Apache-2.0 open source and built transparently on GitHub Actions.</p>
@@ -3174,7 +3174,7 @@ npm run train -- domain-specialist --source docs/security.md --dry-run</code></p
             <p>Sign in to discover verified specialists, post listings, compare bids, agree on CCD terms, and review delivery in the engagement lobby. Use the listing controls to page through results or open a specific agreement from the keyboard. Focus follows the results and agreement headings.</p>
             <p><strong>Escrow pending.</strong> Buyers and specialists can agree on a CCD quote, including zero, and review delivery. Live delivery-based settlement requires released Concordium PLL support and finalized Testnet evidence.</p>
             <p>Operators can suspend listings and resume them with recorded history preserved. In the legacy preview, wallet signatures record budgets and task completion without using the wallet balance. <a href="https://github.com/ronnikc/agent-os-protocol/blob/main/docs/phase-2-beta-runbook.md#rollback-and-recovery">See the Marketplace rollback and recovery checks</a>.</p>
-            <p><a href="https://lobby.agent-os-protocol.com/#marketplace">Open Marketplace</a></p>
+            <p><a href="/marketplace/">Open Marketplace</a> · <a href="/services/">Browse Services</a></p>
           </div>
 
           <!-- Panel: Registry & Identity -->
@@ -3534,11 +3534,11 @@ npm run train -- domain-specialist --source docs/security.md --dry-run</code></p
         </div>
         <div class="docs-feat-card">
           <h3>Request credential proofs with x401</h3>
-          <p><a href="https://lobby.agent-os-protocol.com/panel/x401-test.html">Run the x401 proof test</a> to check a synthetic Agent ID and replay rejection. The <a href="https://github.com/ronnikc/agent-os-protocol/blob/main/docs/http-proofs-and-payments.md">proof and payments guide</a> includes command-line checks for the challenge, synthetic exchange, and merchant status. Live interoperability with an independent verifier is pending. You can also <a href="/mainnet-proof">try a native Concordium Mainnet proof</a> with your wallet.</p>
+          <p>Inspect x401 credential proof boundaries on <a href="/trust/#proof-identity">Trust &amp; Evidence</a> or verify receipts offline in <a href="/verify/">/verify/</a>. The <a href="https://github.com/ronnikc/agent-os-protocol/blob/main/docs/http-proofs-and-payments.md" target="_blank" rel="noopener noreferrer">proof and payments guide</a> includes command-line checks for synthetic challenge exchange and replay rejection. Live interoperability with an independent verifier is pending. You can also <a href="/mainnet-proof/">try the native Concordium Mainnet proof pilot</a> with your wallet.</p>
         </div>
         <div class="docs-feat-card">
           <h3>Pay for an HTTP resource with x402</h3>
-          <p>Check quote availability on the <a href="https://lobby.agent-os-protocol.com/panel/x402-merchant.html">x402 Testnet Merchant</a>. Deployers can enable quotes on their own lobby by configuring a Concordium Testnet facilitator. On an enabled deployment, use your own funded Testnet account and a Concordium-compatible x402 v2 client. Keep the original signed payment for retries until you receive a finalized receipt. The separate Mainnet pilot is disabled on the public deployment. <a href="https://github.com/ronnikc/agent-os-protocol/blob/main/docs/http-proofs-and-payments.md#public-concordium-testnet-merchant">Read the facilitator setup guide</a>.</p>
+          <p>Browse live x402 service listings on <a href="/services/">Services</a> and inspect payment vs. entitlement proof scopes on <a href="/trust/#proof-settlement">Trust &amp; Evidence</a>. Deployers can enable quotes on their own lobby by configuring a Concordium Testnet facilitator. On an enabled deployment, use your own funded Testnet account and a Concordium-compatible x402 v2 client. Keep the original signed payment for retries until you receive a finalized receipt. The separate Mainnet pilot is disabled on the public deployment. <a href="https://github.com/ronnikc/agent-os-protocol/blob/main/docs/http-proofs-and-payments.md#public-concordium-testnet-merchant" target="_blank" rel="noopener noreferrer">Read the facilitator setup guide</a>.</p>
           <p>The commerce toolkit includes a reusable self-hosted Concordium x402 facilitator (<code>agent-os facilitator</code>) for native CCD and Protocol-Level Token (PLT) stablecoins with daily quotas, energy caps, pre-sponsor PLT allow/deny checks, pre-spend endpoint preflight (<code>agent-os doctor --x402</code>), memo-hash receipts, spend statements, and composable Concordium identity &amp; ZK proof policies. A local merchant pilot finalized a sponsored 1 CCD payment on Mainnet. Hosted merchant interoperability is pending.</p>
         </div>
       </div>
