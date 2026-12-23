@@ -26,23 +26,31 @@ const BOOT_PHASES = Object.freeze({
   REPAIR: 'repair',
 });
 
-let bootStartedAt = Date.now();
 let pollTimer = null;
 let stallTimer = null;
 let actionBusy = false;
+let attempt = 0;
 let currentPhase = BOOT_PHASES.RETURNING;
 
 function getEl(id) {
   return document.getElementById(id);
 }
 
-function parseError(err) {
-  if (!err) return 'Operation failed.';
-  if (typeof err === 'string') return err;
-  if (err.response && err.response.data && err.response.data.error) {
-    return String(err.response.data.error);
-  }
-  return err.message ? String(err.message) : String(err);
+// Native errors may include paths or operating-system details. Keep recovery copy actionable.
+function parseError() {
+  return 'Operation unavailable. Recheck your profile and local runtime before retrying.';
+}
+
+function confirmRepair(title, description, action) {
+  const dialog = getEl('repair-confirm');
+  getEl('confirm-title').textContent = title;
+  getEl('confirm-detail').textContent = description;
+  getEl('confirm-action').textContent = action;
+  dialog.returnValue = 'cancel';
+  return new Promise(resolve => {
+    dialog.addEventListener('close', () => resolve(dialog.returnValue === 'accept'), { once: true });
+    dialog.showModal();
+  });
 }
 
 function setStage(phase, label, statusText, facts = {}) {
@@ -96,7 +104,7 @@ function showRepairPanel(heading, detail, refCode = 'DESK-03') {
 
 function setRepairButtonsDisabled(disabled) {
   actionBusy = disabled;
-  for (const id of ['btn-retry-startup', 'btn-recheck-copy', 'btn-restore-snapshot', 'btn-export-diagnostics']) {
+  for (const id of ['btn-prepare-profile', 'btn-retry-startup', 'btn-recheck-copy', 'btn-restore-snapshot', 'btn-export-diagnostics']) {
     const btn = getEl(id);
     if (btn) btn.disabled = disabled;
   }
@@ -115,8 +123,11 @@ function clearTimers() {
 
 function armStallWatchdog() {
   if (stallTimer !== null) window.clearTimeout(stallTimer);
-  bootStartedAt = Date.now();
   stallTimer = window.setTimeout(() => {
+    // Once repair is shown, a late response must not navigate over an owner's decision.
+    attempt++;
+    clearTimers();
+    setRepairButtonsDisabled(false);
     setStage(
       BOOT_PHASES.DELAYED,
       'Delayed (>10s)',
@@ -135,43 +146,51 @@ function armStallWatchdog() {
   }, STALL_TIMEOUT_MS);
 }
 
-async function inspectMigrationNotice(invoke) {
+async function inspectMigrationNotice(invoke, run) {
+  const mig = await invoke('get_migration_status').catch(() => null);
+  if (run !== attempt) return false;
+  const ready = ['first_install', 'current'].includes(mig?.status);
+  const upgrade = mig?.status === 'upgrade_available';
+  getEl('btn-prepare-profile').hidden = !upgrade;
+  getEl('btn-retry-startup').hidden = !ready && !!mig;
+  if (!ready) {
+    clearTimers();
+    const title = upgrade ? 'Upgrade preview' : mig?.status === 'interrupted' ? 'Migration interrupted' : 'Profile check required';
+    const message = mig?.summary || 'Cannot verify this profile. Recheck the copy before starting.';
+    setStage(BOOT_PHASES.REPAIR, title, message, { profile: 'Inactive', work: 'Closed', wallet: 'Locked' });
+    showRepairPanel(title, upgrade ? 'Keep the original and prepare a separate copy. Confirm before starting the new workspace.' : message);
+    return false;
+  }
+  return true;
+}
+
+async function handlePrepareProfile() {
+  if (actionBusy) return;
+  const invoke = window.__TAURI__?.core?.invoke;
+  if (!invoke) return;
+  setRepairButtonsDisabled(true);
   try {
     const mig = await invoke('get_migration_status');
-    if (!mig) return;
-    if (mig.status === 'interrupted') {
-      setStage(
-        BOOT_PHASES.REPAIR,
-        'Migration interrupted',
-        'A previous upgrade stopped before completion. Your original profile is retained untouched.',
-        { profile: 'Original retained', work: 'Closed', wallet: 'Locked in repair mode' },
-      );
-      showRepairPanel(
-        'Previous upgrade was interrupted',
-        'Your original profile was not modified. Choose Recheck copy or Restore snapshot while work admission stays closed.',
-        'DESK-03',
-      );
-    } else if (mig.status === 'upgrade_available') {
-      setStage(
-        BOOT_PHASES.UPGRADE,
-        'Upgrade preview',
-        'Verifying copy-before-mutate profile compatibility with work admission closed…',
-        { profile: 'Original preserved', work: 'Closed', wallet: 'Locked (No new grants)' },
-      );
-    } else if (mig.status === 'first_install') {
-      setStage(
-        BOOT_PHASES.FIRST_INSTALL,
-        'First install',
-        'Preparing your private offline workspace (no model, wallet, or account required)…',
-        { profile: 'New local profile', work: 'Paused until ready', wallet: 'Locked · $0' },
-      );
-    }
+    if (mig?.status !== 'upgrade_available') throw new Error();
+    const confirm = await confirmRepair('Create verified copy?',
+      'Save a snapshot of profile schema ' + mig.profileSchemaVersion + ' and prepare an isolated schema 3 workspace. Existing files stay in place. This may require twice the profile size in free space.',
+      'Create copy');
+    if (!confirm) return;
+    setStage(BOOT_PHASES.UPGRADE, 'Preparing copy', 'Copying and checking your profile. Keep the app open.');
+    await invoke('prepare_desktop_profile');
+    if (!await inspectMigrationNotice(invoke, attempt)) return;
+    setStage(BOOT_PHASES.REPAIR, 'Copy verified', 'Your new workspace is ready for review.', { profile: 'Verified copy', work: 'Closed', wallet: 'Locked' });
+    showRepairPanel('Copy verified', 'Choose Retry startup to open the verified copy. The original remains in place.');
   } catch {
-    // Non-fatal: continue normal sidecar startup handshake
+    showError('Copy verification failed (DESK-03). Keep the original profile and recheck the copy.');
+    await inspectMigrationNotice(invoke, attempt);
+  } finally {
+    setRepairButtonsDisabled(false);
   }
 }
 
-async function pollSidecarReady() {
+async function pollSidecarReady(run) {
+  if (run !== attempt) return;
   const invoke = window.__TAURI__?.core?.invoke;
   if (!invoke) {
     clearTimers();
@@ -186,14 +205,16 @@ async function pollSidecarReady() {
 
   try {
     const info = await invoke('get_sidecar_info');
+    if (run !== attempt) return;
     if (info && info.panelPort && info.token) {
-      clearTimers();
       let pair = null;
       try {
         pair = await invoke('take_operator_pair_code');
       } catch {
         pair = null;
       }
+      if (run !== attempt) return;
+      clearTimers();
       const pairFragment = typeof pair === 'string' && pair ? `#operatorPair=${encodeURIComponent(pair)}` : '';
       // Sprint 40.0.9 Cutover PR A (DEL-01): `/` serves the unified 11-workspace desktop shell by default.
       window.location.replace(
@@ -202,21 +223,9 @@ async function pollSidecarReady() {
       return;
     }
 
-    if (Date.now() - bootStartedAt >= STALL_TIMEOUT_MS && currentPhase !== BOOT_PHASES.DELAYED && currentPhase !== BOOT_PHASES.REPAIR) {
-      setStage(
-        BOOT_PHASES.DELAYED,
-        'Delayed (>10s)',
-        'Still waiting for local runtime…',
-        { profile: 'Untouched', work: 'Blocked', wallet: 'Locked in repair mode' },
-      );
-      showRepairPanel(
-        'Local runtime did not respond within 10 seconds',
-        'Your original profile is untouched, new work is blocked, and your wallet stays locked in repair mode.',
-        'DESK-03',
-      );
-    }
-    pollTimer = window.setTimeout(pollSidecarReady, POLL_INTERVAL_MS);
+    pollTimer = window.setTimeout(() => void pollSidecarReady(run), POLL_INTERVAL_MS);
   } catch (err) {
+    if (run !== attempt) return;
     clearTimers();
     const message = parseError(err);
     setStage(
@@ -246,13 +255,19 @@ async function handleRetryStartup() {
     'Checking existing runtime and retrying startup cleanly (single-instance guard active)…',
     { profile: 'Untouched', work: 'Blocked until ready', wallet: 'Locked' },
   );
+  const run = ++attempt;
+  clearTimers();
+  armStallWatchdog();
   try {
+    if (!await inspectMigrationNotice(invoke, run)) return;
     await invoke('retry_sidecar_once');
+    if (run !== attempt) return;
     const panel = getEl('repair-panel');
     if (panel) panel.hidden = true;
-    armStallWatchdog();
-    void pollSidecarReady();
+    void pollSidecarReady(run);
   } catch (err) {
+    if (run !== attempt) return;
+    clearTimers();
     showError(`Retry refused (DESK-03): ${parseError(err)}`);
     setStage(
       BOOT_PHASES.FAILED,
@@ -272,18 +287,10 @@ async function handleRecheckCopy() {
   setRepairButtonsDisabled(true);
   showError('');
   try {
-    const mig = await invoke('get_migration_status');
-    const preview = getEl('diagnostics-preview');
-    if (preview) {
-      preview.hidden = false;
-      preview.textContent = JSON.stringify(mig, null, 2);
+    if (await inspectMigrationNotice(invoke, attempt)) {
+      setStage(BOOT_PHASES.REPAIR, 'Version checked', 'Choose Retry startup to open the local workspace.');
+      showRepairPanel('Version checked', 'The local workspace can start. No snapshot has been restored.');
     }
-    setStage(
-      BOOT_PHASES.REPAIR,
-      'Profile verified',
-      mig && mig.summary ? String(mig.summary) : 'Profile copy checked. Original profile remains untouched.',
-      { profile: 'Untouched', work: 'Closed', wallet: 'Locked in repair mode' },
-    );
   } catch (err) {
     showError(`Recheck failed (DESK-03): ${parseError(err)}`);
   } finally {
@@ -298,7 +305,15 @@ async function handleRestoreSnapshot() {
   setRepairButtonsDisabled(true);
   showError('');
   try {
-    const restored = await invoke('restore_profile_snapshot', { snapshotName: null });
+    const mig = await invoke('get_migration_status');
+    const snapshotName = mig?.availableSnapshots?.at(-1);
+    if (!snapshotName) {
+      showError('No saved snapshot is available. Keep your original profile.');
+      return;
+    }
+    if (!await confirmRepair('Restore snapshot?', 'Verify ' + snapshotName + ' and create a separate recovery copy. The current workspace will stay closed.', 'Restore copy')) return;
+    const restored = await invoke('restore_profile_snapshot', { snapshotName });
+    if (!restored?.ok || restored.snapshotName !== snapshotName) throw new Error();
     const preview = getEl('diagnostics-preview');
     if (preview) {
       preview.hidden = false;
@@ -324,11 +339,20 @@ async function handleExportDiagnostics() {
   setRepairButtonsDisabled(true);
   showError('');
   try {
+    if (!await confirmRepair('Export diagnostics?', 'Save local startup status, platform and retry count to a JSON file.', 'Export file')) return;
     const report = await invoke('export_sanitized_diagnostics');
+    if (report?.secretsIncluded !== false || report.reference !== 'DESK-03') throw new Error();
+    const { schema, reference, platform, sidecarReady, retryCount, secretsIncluded } = report;
+    const data = JSON.stringify({ schema, reference, platform, sidecarReady, retryCount, secretsIncluded }, null, 2);
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(new Blob([data], { type: 'application/json' }));
+    link.download = 'desktop-diagnostics.json';
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
     const preview = getEl('diagnostics-preview');
     if (preview) {
       preview.hidden = false;
-      preview.textContent = JSON.stringify(report, null, 2);
+      preview.textContent = data;
     }
   } catch (err) {
     showError(`Diagnostics export failed (DESK-03): ${parseError(err)}`);
@@ -343,6 +367,7 @@ async function bootDesktop() {
   const restoreBtn = getEl('btn-restore-snapshot');
   const diagBtn = getEl('btn-export-diagnostics');
 
+  getEl('btn-prepare-profile').addEventListener('click', () => void handlePrepareProfile());
   if (retryBtn) retryBtn.addEventListener('click', () => void handleRetryStartup());
   if (recheckBtn) recheckBtn.addEventListener('click', () => void handleRecheckCopy());
   if (restoreBtn) restoreBtn.addEventListener('click', () => void handleRestoreSnapshot());
@@ -358,11 +383,10 @@ async function bootDesktop() {
   }
 
   const invoke = window.__TAURI__?.core?.invoke;
-  if (invoke) {
-    await inspectMigrationNotice(invoke);
-  }
+  const run = ++attempt;
   armStallWatchdog();
-  await pollSidecarReady();
+  if (invoke && !await inspectMigrationNotice(invoke, run)) return;
+  await pollSidecarReady(run);
 }
 
 void bootDesktop();

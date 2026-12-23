@@ -21,6 +21,7 @@
 
 | Area | Observed on the merged build | Correction and evidence boundary |
 |---|---|---|
+| D02, D13 | A warning could be followed by a workspace redirect. Native restore checked only for the presence of a manifest. | Gate initial startup and retries on the profile version. Prepare a verified copy on explicit confirmation. Validate the manifest, payload and isolated recovery directory. Browser checks use mocked native responses. Installed upgrade and rollback remain open. |
 | D03–D04 | A job could return the prompt as a deliverable without inference. Cancelled work could restart. The sidebar pause changed React state alone. | A named agent needs a pinned local model or bound Forge generation. Interrupted jobs need an explicit retry. Pausing local jobs persists across reloads. Controlled runner and loopback transport fixtures exercise these paths. |
 | D05–D06 | Caller-supplied scores could manufacture weight changes. | Use actual Forge operations for evaluation, promotion and rollback. Preferences require opt-in per job. A synthetic approval or score cannot verify training. |
 | D07–D08 | Nonempty input passed a trial without evaluating the service. | Require fresh output and explicit review of the current trial. Service and runner changes invalidate approval. A disposable local test exercises private access and revocation. Physical two-device use remains open. |

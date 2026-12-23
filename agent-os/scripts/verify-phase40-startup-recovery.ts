@@ -152,6 +152,22 @@ async function main() {
     assert.equal(restoreOk.walletState, 'locked');
     assert.ok(restoreOk.restoredFiles >= 7);
 
+    assert.equal(restoreProfileSnapshot({
+      snapshotDir: interrupted.snapshotDir!, restoreDir: restoreOk.restoreDir,
+    }).ok, false, 'A second restore must not overlay an existing directory');
+    const descriptor = join(interrupted.snapshotDir!, 'snapshot-manifest.json');
+    const original = readFileSync(descriptor, 'utf8');
+    const manifest = JSON.parse(original);
+    delete manifest.files['tasks.jsonl'];
+    writeFileSync(descriptor, JSON.stringify(manifest));
+    const partial = restoreProfileSnapshot({ snapshotDir: interrupted.snapshotDir!, restoreDir: join(scratch, 'partial') });
+    assert.equal(partial.ok, false);
+    assert.equal(existsSync(partial.restoreDir), false);
+    writeFileSync(descriptor, original);
+    assert.equal(migrateProfileCopyBeforeMutate({
+      sourceDir: intSrc, targetDir: intDst, backupRoot: intBak,
+    }).status, 'interrupted', 'Existing staging data must stay inactive');
+
     // Tamper snapshot file -> checksum must fail closed
     writeFileSync(join(interrupted.snapshotDir!, 'files', 'tasks.jsonl'), 'tampered\n', 'utf8');
     const restoreBad = restoreProfileSnapshot({

@@ -3,6 +3,9 @@
 
 //! Compiled Node 22 Sidecar lifecycle management & `AGENT_OS_READY:` handshake parser.
 
+#[path = "desktop_profile.rs"]
+mod desktop_profile;
+
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -303,7 +306,7 @@ pub fn inspect_migration_status(user_data_dir: &Path) -> MigrationStatusReport {
     let mut available_snapshots = Vec::new();
     if let Ok(entries) = std::fs::read_dir(&snapshots_dir) {
         for entry in entries.flatten() {
-            if entry.path().is_dir() {
+            if entry.path().is_dir() && entry.path().join("snapshot-manifest.json").is_file() {
                 if let Some(name) = entry.file_name().to_str() {
                     available_snapshots.push(name.to_string());
                 }
@@ -312,85 +315,79 @@ pub fn inspect_migration_status(user_data_dir: &Path) -> MigrationStatusReport {
     }
     available_snapshots.sort();
 
-    let staging_marker = user_data_dir.join("profile.staging").join(".migration-state.json");
-    if staging_marker.is_file() {
-        return MigrationStatusReport {
-            status: "interrupted".to_string(),
-            profile_schema_version: 3,
-            original_untouched: true,
-            work_admission: "closed".to_string(),
-            wallet_state: "locked".to_string(),
-            available_snapshots,
-            summary: "A prior upgrade stopped before finishing. Original profile retained untouched.".to_string(),
-        };
-    }
-
-    let meta_path = user_data_dir.join("profile-meta.json");
-    if meta_path.is_file() {
-        if let Ok(text) = std::fs::read_to_string(&meta_path) {
-            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) {
-                let ver = val
-                    .get("profileSchemaVersion")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(2) as u32;
-                if ver > 3 {
-                    return MigrationStatusReport {
-                        status: "refused_downgrade".to_string(),
-                        profile_schema_version: ver,
-                        original_untouched: true,
-                        work_admission: "closed".to_string(),
-                        wallet_state: "locked".to_string(),
-                        available_snapshots,
-                        summary: format!(
-                            "Profile schema v{ver} is newer than supported v3 (MIGRATION_SCHEMA_NEWER_UNSUPPORTED)."
-                        ),
-                    };
-                }
-                if ver < 3 {
-                    return MigrationStatusReport {
-                        status: "upgrade_available".to_string(),
-                        profile_schema_version: ver,
-                        original_untouched: true,
-                        work_admission: "closed".to_string(),
-                        wallet_state: "locked".to_string(),
-                        available_snapshots,
-                        summary: format!("Copy-before-mutate upgrade ready from profile schema v{ver} to v3."),
-                    };
-                }
-                return MigrationStatusReport {
-                    status: "current".to_string(),
-                    profile_schema_version: ver,
-                    original_untouched: true,
-                    work_admission: "closed".to_string(),
-                    wallet_state: "locked".to_string(),
-                    available_snapshots,
-                    summary: "Profile schema v3 verified.".to_string(),
-                };
-            }
-        }
-    }
-
-    let workbench_file = user_data_dir.join("workbench").join("workbench.json");
-    if workbench_file.is_file() {
-        return MigrationStatusReport {
-            status: "upgrade_available".to_string(),
-            profile_schema_version: 2,
-            original_untouched: true,
-            work_admission: "closed".to_string(),
-            wallet_state: "locked".to_string(),
-            available_snapshots,
-            summary: "Existing desktop profile detected. Original profile preserved during verification.".to_string(),
-        };
-    }
-
-    MigrationStatusReport {
-        status: "first_install".to_string(),
-        profile_schema_version: 3,
+    let report = |status: &str, version: u32, summary: &str| MigrationStatusReport {
+        status: status.into(),
+        profile_schema_version: version,
         original_untouched: true,
-        work_admission: "closed".to_string(),
-        wallet_state: "locked".to_string(),
-        available_snapshots,
-        summary: "Fresh desktop profile ready offline with Browse only · $0.".to_string(),
+        work_admission: "closed".into(),
+        wallet_state: "locked".into(),
+        available_snapshots: available_snapshots.clone(),
+        summary: summary.into(),
+    };
+    if user_data_dir.join("profile.staging").try_exists().unwrap_or(true) {
+        return report("interrupted", 3, "An upgrade stopped before verification. The partial copy is inactive.");
+    }
+    let copy = user_data_dir.join("profile-v3");
+    let using_copy = copy.try_exists().unwrap_or(true);
+    let invalid = || report("invalid", 0, "Cannot verify the profile version. Keep the original and check a backup.");
+    if using_copy && !copy.symlink_metadata().is_ok_and(|m| m.file_type().is_dir()) {
+        return invalid();
+    }
+    let active = if using_copy { copy.as_path() } else { user_data_dir };
+    let meta = active.join("profile-meta.json");
+    if meta.try_exists().unwrap_or(true) {
+        let value = match std::fs::read(meta).ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok()) {
+            Some(v) if v.is_object() => v,
+            _ => return invalid(),
+        };
+        let version = match value.get("profileSchemaVersion") {
+            Some(n) => match n.as_u64().and_then(|n| u32::try_from(n).ok()) {
+                Some(v) => v,
+                None => return invalid(),
+            },
+            None if value["appVersion"].as_str().is_some_and(|v| v.starts_with("5.6.")) => 0,
+            None if value["appVersion"].as_str().is_some_and(|v| v.starts_with("6.0.")) => 1,
+            None if value["appVersion"].as_str().is_some_and(|v| v.starts_with("6.1.") || v.starts_with("6.2.")) => 2,
+            None => return invalid(),
+        };
+        if version > 3 {
+            return report("refused_downgrade", version, "This profile requires a newer desktop (MIGRATION_SCHEMA_NEWER_UNSUPPORTED).");
+        }
+        if using_copy && (version != 3 || value["snapshotName"].as_str().is_none()) {
+            return invalid();
+        }
+        if version == 3 {
+            return report("current", 3, "Profile schema v3 verified.");
+        }
+        return report("upgrade_available", version, "Create a verified copy before opening this older profile.");
+    }
+    if using_copy { return invalid(); }
+    if ["workbench/workbench.json", "tasks.jsonl", "agents.json", "learning-consent.json"]
+        .iter().any(|file| user_data_dir.join(file).try_exists().unwrap_or(true)) {
+        return report("upgrade_available", 2, "An existing profile needs a verified copy.");
+    }
+    report("first_install", 3, "Preparing the local workspace.")
+}
+
+pub fn prepare_profile_copy(root: &Path) -> Result<(), String> {
+    desktop_profile::prepare(root)
+}
+
+fn checked_runtime_directory(root: &Path) -> Result<PathBuf, String> {
+    let status = inspect_migration_status(root);
+    match status.status.as_str() {
+        "first_install" => {
+            std::fs::create_dir_all(root).map_err(|_| "Cannot initialize the workspace.".to_string())?;
+            let mut meta = std::fs::OpenOptions::new().write(true).create_new(true)
+                .open(root.join("profile-meta.json")).map_err(|_| "Recheck the workspace version.".to_string())?;
+            std::io::Write::write_all(&mut meta, br#"{"profileSchemaVersion":3}"#)
+                .map_err(|_| "Cannot save workspace version.".to_string())?;
+            Ok(root.to_owned())
+        },
+        "current" if root.join("profile-v3").is_dir() => Ok(root.join("profile-v3")),
+        "current" => Ok(root.to_owned()),
+        _ => Err(status.summary),
     }
 }
 
@@ -398,73 +395,8 @@ pub fn restore_latest_snapshot(
     user_data_dir: &Path,
     snapshot_name: Option<&str>,
 ) -> Result<SnapshotRestoreReport, String> {
-    let backups_dir = user_data_dir.join("profile-backups");
-    let chosen = if let Some(name) = snapshot_name {
-        if name.contains("..") || name.contains('/') || name.contains('\\') {
-            return Err("Invalid snapshot name.".to_string());
-        }
-        name.to_string()
-    } else {
-        let mut names = Vec::new();
-        if let Ok(entries) = std::fs::read_dir(&backups_dir) {
-            for entry in entries.flatten() {
-                if entry.path().is_dir() {
-                    if let Some(n) = entry.file_name().to_str() {
-                        names.push(n.to_string());
-                    }
-                }
-            }
-        }
-        names.sort();
-        names
-            .pop()
-            .ok_or_else(|| "No saved pre-upgrade snapshot was found for this profile.".to_string())?
-    };
-
-    let snap_dir = backups_dir.join(&chosen);
-    let manifest_path = snap_dir.join("snapshot-manifest.json");
-    let files_dir = snap_dir.join("files");
-    if !manifest_path.is_file() || !files_dir.is_dir() {
-        return Err(format!("Snapshot '{chosen}' is missing its verified manifest."));
-    }
-
-    let restore_dir = user_data_dir.join("profile-restored").join(&chosen);
-    std::fs::create_dir_all(&restore_dir)
-        .map_err(|e| format!("Failed to prepare isolated restore directory: {e}"))?;
-
-    let mut restored_files = 0usize;
-    let mut stack = vec![files_dir.clone()];
-    while let Some(dir) = stack.pop() {
-        if let Ok(entries) = std::fs::read_dir(&dir) {
-            for entry in entries.flatten() {
-                let p = entry.path();
-                if p.is_dir() {
-                    stack.push(p);
-                } else if p.is_file() {
-                    if let Ok(rel) = p.strip_prefix(&files_dir) {
-                        let dst = restore_dir.join(rel);
-                        if let Some(parent) = dst.parent() {
-                            let _ = std::fs::create_dir_all(parent);
-                        }
-                        std::fs::copy(&p, &dst)
-                            .map_err(|e| format!("Failed copying snapshot file: {e}"))?;
-                        restored_files += 1;
-                    }
-                }
-            }
-        }
-    }
-
-    Ok(SnapshotRestoreReport {
-        ok: true,
-        snapshot_name: chosen,
-        restored_files,
-        work_admission: "closed".to_string(),
-        wallet_state: "locked".to_string(),
-        message: format!(
-            "Restored {restored_files} file(s) into an isolated recovery copy with work admission closed and wallet locked."
-        ),
-    })
+    let name = snapshot_name.ok_or_else(|| "Select and confirm a snapshot first.".to_string())?;
+    desktop_profile::restore_named(user_data_dir, name)
 }
 
 pub fn build_sanitized_diagnostics(state: &SidecarState) -> SanitizedDiagnosticsReport {
@@ -628,6 +560,10 @@ fn spawn_sidecar_inner(
     user_data_dir: PathBuf,
     state: &SidecarState,
 ) -> Result<(), String> {
+    // Startup and every retry must pass the same check before the runtime can write any data.
+    let user_data_dir = checked_runtime_directory(&user_data_dir)?;
+    if let Ok(mut info) = state.info.lock() { *info = None; }
+    if let Ok(mut pair) = state.operator_pair_code.lock() { *pair = None; }
     eprintln!(
         "[agent-os-desktop] Launching compiled Node 22 sidecar via {} ({})",
         resolved_node.source, resolved_node.path
@@ -845,6 +781,10 @@ mod tests {
         std::fs::write(base.join("profile-meta.json"), r#"{"profileSchemaVersion":99}"#).unwrap();
         let downgrade = inspect_migration_status(&base);
         assert_eq!(downgrade.status, "refused_downgrade");
+        assert!(checked_runtime_directory(&base).is_err());
+        std::fs::write(base.join("profile-meta.json"), b"{").unwrap();
+        assert_eq!(inspect_migration_status(&base).status, "invalid");
+        assert!(checked_runtime_directory(&base).is_err());
         assert!(downgrade.summary.contains("MIGRATION_SCHEMA_NEWER_UNSUPPORTED"));
 
         std::fs::create_dir_all(base.join("profile.staging")).unwrap();
@@ -852,6 +792,7 @@ mod tests {
         let interrupted = inspect_migration_status(&base);
         assert_eq!(interrupted.status, "interrupted");
         assert!(interrupted.original_untouched);
+        assert!(checked_runtime_directory(&base).is_err());
 
         let _ = std::fs::remove_dir_all(&base);
     }
