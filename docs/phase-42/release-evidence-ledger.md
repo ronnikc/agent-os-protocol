@@ -3,6 +3,8 @@
 
 # Phase 42 | Release Evidence Ledger (`v6.5.0` Target)
 
+Read the [independent findings, retests and release recommendation](independent-review.md) alongside this pre-review record. The original candidate evidence remains pinned to `d7e5535f`.
+
 [Phase overview](README.md) · [Execution Order](execution.md) · [Capability Register](capability-register.md) · [Acceptance & Testing](acceptance-and-testing.md) · [Evidence Template CSV (`116` IDs)](evidence-template.csv) · [Candidate Evidence CSV (`116` IDs)](candidate-evidence-116.csv) · [Astra Handover](codex-handover.md)
 
 - **Target Release:** `v6.5.0` (Pre-review candidate ready for Astra independent review & fix sprint; **STOP** before version bump, tagging, publishing, live pilot, or external announcement until separate owner authorization.)
