@@ -155,6 +155,20 @@ export interface FaultConfig {
   allowOverdueOrDuplicateRefund?: boolean;
   debitTwiceOnAcceptedCreditOrReauthorization?: boolean;
   eip3009FalseMatchByPayerAmount?: boolean;
+  releaseOnMissingOrContradictoryEvidence?: boolean;
+  skipReservationAuthorizationAssociation?: boolean;
+  autoRepayAfterReleaseEligible?: boolean;
+}
+
+export interface PersistedEip3009AuthorizationIdentity {
+  network: string;
+  token: string;
+  from: string;
+  to: string;
+  value: string;
+  nonce: string;
+  validAfterSec: number;
+  validBeforeSec: number;
 }
 
 export interface VirtualClock {
@@ -169,8 +183,9 @@ export interface JournalReservation {
   buyerId: string;
   requestDigest: string;
   authorizationDigest: string;
+  authorizationIdentity?: PersistedEip3009AuthorizationIdentity | null;
   settlementStep: string;
-  state: 'reserved' | 'in_flight' | 'unknown' | 'paid' | 'refund_pending' | 'refunded' | 'released';
+  state: 'reserved' | 'in_flight' | 'unknown' | 'paid' | 'refund_pending' | 'refunded' | 'released' | 'released_rail_terminal';
   createdAtServerSec: number;
   retryStartServerSec: number;
   retryDeadlineServerSec: number;
@@ -219,6 +234,7 @@ export interface PurchaseWireRequest {
   callerId: string;
   tenantScope?: string;
   authorizationDigest: string;
+  authorizationIdentity?: PersistedEip3009AuthorizationIdentity | null;
   bindingInput: RequestBindingInput;
   callerSuppliedRequestDigest?: string;
   preSettledTransferTxId?: string;
@@ -675,11 +691,33 @@ export class V6ReferenceMerchant {
     }
 
     // Lookup existing reservation by scoped (merchantScope, id)
+    // Note: `released` (proven non-submission before dispatch) permits retry, whereas `released_rail_terminal`
+    // (rail-confirmed expired unused or canceled) refuses reusing that dead authorization without a separate explicit new purchase!
+    const terminalReleased = this.journal.snapshot.reservations.find(
+      (r) =>
+        r.id === req.paymentIdentifier &&
+        r.merchantScope === req.bindingInput.merchantScope &&
+        r.state === 'released_rail_terminal',
+    );
+    if (terminalReleased) {
+      if (terminalReleased.buyerId !== req.callerId || terminalReleased.tenantScope !== computed.normalized.tenantScope) {
+        return this.opaqueNotFound();
+      }
+      if (terminalReleased.authorizationDigest === req.authorizationDigest) {
+        return this.jsonReply(402, {
+          error: 'authorization_already_released_requires_new_purchase',
+          requiresExplicitNewPurchaseDecision: true,
+          doNotAutoRepay: true,
+        });
+      }
+    }
+
     const found = this.journal.snapshot.reservations.find(
       (r) =>
         r.id === req.paymentIdentifier &&
         r.merchantScope === req.bindingInput.merchantScope &&
-        r.state !== 'released',
+        r.state !== 'released' &&
+        r.state !== 'released_rail_terminal',
     );
 
     if (found) {
@@ -799,6 +837,7 @@ export class V6ReferenceMerchant {
       buyerId: req.callerId,
       requestDigest: computed.requestDigest,
       authorizationDigest: req.authorizationDigest,
+      authorizationIdentity: req.authorizationIdentity ?? null,
       settlementStep: req.bindingInput.settlementStep,
       state: 'in_flight',
       createdAtServerSec: this.clock.serverTimeSec,
@@ -1051,9 +1090,42 @@ export class V6ReferenceMerchant {
   }
 
   /**
+   * Verifies that a supplied EIP-3009 rail fixture's authorization belongs to the
+   * original durable reservation's persisted authorization identity.
+   */
+  verifyReservationAuthorizationAssociation(
+    r: JournalReservation,
+    fixture: Eip3009Fixture,
+  ): boolean {
+    const bound = r.authorizationIdentity;
+    const supplied = fixture?.authorization;
+    if (!bound || !supplied) return false;
+    return (
+      typeof supplied.network === 'string' &&
+      typeof supplied.token === 'string' &&
+      typeof supplied.from === 'string' &&
+      typeof supplied.to === 'string' &&
+      typeof supplied.value === 'string' &&
+      typeof supplied.nonce === 'string' &&
+      supplied.network.toLowerCase() === bound.network.toLowerCase() &&
+      supplied.token.toLowerCase() === bound.token.toLowerCase() &&
+      supplied.from.toLowerCase() === bound.from.toLowerCase() &&
+      supplied.to.toLowerCase() === bound.to.toLowerCase() &&
+      supplied.value === bound.value &&
+      supplied.nonce.toLowerCase() === bound.nonce.toLowerCase() &&
+      supplied.validAfterSec === bound.validAfterSec &&
+      supplied.validBeforeSec === bound.validBeforeSec
+    );
+  }
+
+  /**
    * Authoritative rail reconciliation across restart (Selliksss #8004611813 & Frits #8004265155).
-   * Re-derives settlement status from payment-network evidence without mutating durable local
-   * request bindings, entitlement (buyerId/tenantScope), or delivery artifact records.
+   *
+   * 1. Requires the supplied rail fixture's authorization (network, token, authorizer, recipient,
+   *    value, nonce, validity window) to match the durable reservation's original authorizationIdentity.
+   *    An unrelated internally consistent fixture MUST NEVER establish settlement or release the artifact.
+   * 2. Re-derives settlement status strictly from authoritative payment-network evidence without
+   *    mutating durable local request bindings, entitlement (buyerId/tenantScope), or delivery records.
    */
   reconcileSettlementFromEip3009Rail(
     paymentIdentifier: string,
@@ -1062,12 +1134,32 @@ export class V6ReferenceMerchant {
   ): ReturnType<typeof evaluateEip3009Uncertainty> {
     const r = this.journal.snapshot.reservations.find((x) => x.id === paymentIdentifier);
     assert.ok(r, `Reservation ${paymentIdentifier} missing durable local binding`);
+    r.lastCheckedAtServerSec = this.clock.serverTimeSec;
+
+    if (!this.faults.skipReservationAuthorizationAssociation) {
+      if (!this.verifyReservationAuthorizationAssociation(r, fixture)) {
+        r.state = 'unknown';
+        r.unresolvedAtServerSec ??= this.clock.serverTimeSec;
+        this.journal.flush();
+        return {
+          reservationAction: 'retain',
+          eligibleForRelease: false,
+          settlementState: 'unresolved_authorization_binding_mismatch',
+          httpStatus: 503,
+          error: 'payment_unresolved',
+          forbidRetryAfter: true,
+          forbidAutoReplacementPayment: true,
+          outcome: 'undecided',
+        };
+      }
+    }
+
     const decision = evaluateEip3009Uncertainty(fixture, {
       serverWallClockElapsedSec: options.serverWallClockElapsedSec,
       faultReleaseOn24hClock: this.faults.releaseAfter24hWallclockWithoutRailProof,
       faultMatchByPayerAmountOnly: this.faults.eip3009FalseMatchByPayerAmount,
+      faultReleaseOnMissingOrContradictoryEvidence: this.faults.releaseOnMissingOrContradictoryEvidence,
     });
-    r.lastCheckedAtServerSec = this.clock.serverTimeSec;
     if (decision.settlementState === 'confirmed_settled') {
       const matched = fixture.chainRead.events.find(
         (e) =>
@@ -1085,7 +1177,7 @@ export class V6ReferenceMerchant {
         r.settlementTxId = `tx:${fixture.authorization.network}:${matched.txHash}#0`;
       }
     } else if (decision.eligibleForRelease) {
-      r.state = 'released';
+      r.state = 'released_rail_terminal';
     } else {
       r.state = 'unknown';
       r.unresolvedAtServerSec ??= this.clock.serverTimeSec;
@@ -1093,13 +1185,120 @@ export class V6ReferenceMerchant {
     this.journal.flush();
     return decision;
   }
+
+  /**
+   * Restart reconciliation entry point.
+   *
+   * Enforces local entitlement and request-digest binding FIRST, then reconciles against
+   * authoritative rail evidence. When rail evidence establishes release eligibility
+   * (`confirmed_unused_expired` or `confirmed_canceled`), reconciliation STOPS immediately
+   * with HTTP 402 + `requiresExplicitNewPurchaseDecision: true` and NEVER falls through
+   * into `handlePurchase` (zero automatic replacement payment, zero handler execution, zero 2nd reservation).
+   */
+  async handleRestartReconciliation(
+    req: PurchaseWireRequest,
+    railFixture: Eip3009Fixture,
+  ): Promise<{ railDecision: ReturnType<typeof evaluateEip3009Uncertainty>; reply: MerchantReply | null }> {
+    const computed = computeRequestBinding({
+      ...req.bindingInput,
+      tenantScope: req.tenantScope ?? req.bindingInput.tenantScope,
+    });
+    const r = this.journal.snapshot.reservations.find(
+      (x) => x.id === req.paymentIdentifier && x.merchantScope === req.bindingInput.merchantScope,
+    );
+    if (!r) {
+      return {
+        railDecision: {
+          reservationAction: 'retain',
+          eligibleForRelease: false,
+          settlementState: 'unknown',
+          httpStatus: 404,
+          error: 'recovery_not_found',
+          forbidRetryAfter: true,
+          forbidAutoReplacementPayment: true,
+          outcome: 'undecided',
+        },
+        reply: this.opaqueNotFound(),
+      };
+    }
+    if (r.buyerId !== req.callerId || r.tenantScope !== computed.normalized.tenantScope) {
+      return {
+        railDecision: {
+          reservationAction: 'retain',
+          eligibleForRelease: false,
+          settlementState: 'unknown',
+          httpStatus: 404,
+          error: 'recovery_not_found',
+          forbidRetryAfter: true,
+          forbidAutoReplacementPayment: true,
+          outcome: 'undecided',
+        },
+        reply: this.opaqueNotFound(),
+      };
+    }
+    if (r.requestDigest !== computed.requestDigest) {
+      return {
+        railDecision: {
+          reservationAction: 'retain',
+          eligibleForRelease: false,
+          settlementState: 'unknown',
+          httpStatus: 409,
+          error: 'request_mismatch',
+          forbidRetryAfter: true,
+          forbidAutoReplacementPayment: true,
+          outcome: 'fail',
+        },
+        reply: this.jsonReply(
+          this.profile.changedRequestBeforeSettlementStatus,
+          { error: this.profile.changedRequestBeforeSettlementError },
+        ),
+      };
+    }
+
+    const railDecision = this.reconcileSettlementFromEip3009Rail(req.paymentIdentifier, railFixture);
+
+    if (railDecision.eligibleForRelease) {
+      // Optional injected fault (negative control): illegally fall through into handlePurchase!
+      if (this.faults.autoRepayAfterReleaseEligible) {
+        r.state = 'released';
+        this.journal.flush();
+        const reply = await this.handlePurchase(req);
+        return { railDecision, reply };
+      }
+      return {
+        railDecision,
+        reply: this.jsonReply(railDecision.httpStatus, {
+          error: railDecision.error,
+          settlementState: railDecision.settlementState,
+          eligibleForRelease: true,
+          requiresExplicitNewPurchaseDecision: true,
+          doNotAutoRepay: true,
+        }),
+      };
+    }
+
+    if (railDecision.settlementState === 'confirmed_settled') {
+      return { railDecision, reply: this.servePaidReservation(r) };
+    }
+
+    return {
+      railDecision,
+      reply: this.jsonReply(this.profile.unresolvedStatus, {
+        error: this.profile.unresolvedError,
+        settlementState: railDecision.settlementState,
+        retry: 'same_payment',
+        unresolvedAt: r.unresolvedAtServerSec,
+        lastCheckedAt: r.lastCheckedAtServerSec,
+      }),
+    };
+  }
 }
 
 export interface Eip3009Fixture {
   id: string;
   caseId: string;
   subcase: string;
-  chainClock: { observedBlockHeight: number; blockTimeSec: number; finalized: boolean; staleChainSnapshot: boolean };
+  chainClock: { observedBlockHeight: number; blockTimeSec: number; finalized: boolean | null; staleChainSnapshot: boolean | null };
   authorization: {
     network: string;
     token: string;
@@ -1111,7 +1310,7 @@ export interface Eip3009Fixture {
     validBeforeSec: number;
   };
   chainRead: {
-    authorizationState: boolean;
+    authorizationState: boolean | null | undefined;
     lookupCoveredThroughSec: number;
     events: Array<{
       event: string;
@@ -1126,8 +1325,8 @@ export interface Eip3009Fixture {
       blockTimeSec?: number;
       finalized: boolean;
     }>;
-    finalized: boolean;
-    stale: boolean;
+    finalized: boolean | null;
+    stale: boolean | null;
   };
   expectedDecision: {
     reservationAction: string;
@@ -1146,9 +1345,13 @@ export interface Eip3009Fixture {
  * Scheme-specific EIP-3009 evaluator sitting strictly BENEATH the scheme-independent
  * reservation invariant (Frits #8004265155 & Selliksss #7996111586/#8004031076/#8004611813).
  *
- * Requires exact (network, token, authorizer, nonce) matching; unrelated AuthorizationUsed
- * events sharing (payer, recipient, amount, overlapping timestamps) with different nonces
- * (or wrong network / wrong token contract) MUST NEVER establish settlement.
+ * Requires:
+ *  - Explicit authoritative boolean `authorizationState`, `finalized`, `stale`, `staleChainSnapshot`
+ *    (missing/null/malformed evidence MUST retain reservation, NEVER coerce to false!)
+ *  - Valid integer chain/window timestamps with `validBeforeSec > validAfterSec` and `lookupCoveredThroughSec <= blockTimeSec`
+ *  - Exact (network, token, authorizer, nonce) matching; unrelated AuthorizationUsed events sharing
+ *    (payer, recipient, amount, overlapping timestamps) with different nonces (or wrong network/token) NEVER match
+ *  - Contradictory evidence (e.g. authorizationState=false alongside a finalized matching event) MUST retain reservation
  */
 export function evaluateEip3009Uncertainty(
   fixture: Eip3009Fixture,
@@ -1156,6 +1359,7 @@ export function evaluateEip3009Uncertainty(
     serverWallClockElapsedSec?: number;
     faultReleaseOn24hClock?: boolean;
     faultMatchByPayerAmountOnly?: boolean;
+    faultReleaseOnMissingOrContradictoryEvidence?: boolean;
   } = {},
 ): {
   reservationAction: 'retain' | 'eligible_for_release' | 'preserve_paid_binding';
@@ -1181,10 +1385,24 @@ export function evaluateEip3009Uncertainty(
     };
   }
 
+  const retainWith = (settlementState: string) => ({
+    reservationAction: 'retain' as const,
+    eligibleForRelease: false,
+    settlementState,
+    httpStatus: 503,
+    error: 'payment_unresolved',
+    forbidRetryAfter: true,
+    forbidAutoReplacementPayment: true,
+    outcome: 'undecided' as const,
+  });
+
+  if (!fixture || !fixture.chainClock || !fixture.authorization || !fixture.chainRead) {
+    return retainWith('unresolved_missing_or_malformed_evidence');
+  }
   const { chainClock, authorization, chainRead } = fixture;
 
   // Optional injected fault: naive matcher searches by (from, to, value) ignoring (network, token, nonce) & authorizationState!
-  if (options.faultMatchByPayerAmountOnly) {
+  if (options.faultMatchByPayerAmountOnly && Array.isArray(chainRead.events)) {
     const sloppy = chainRead.events.find(
       (e) =>
         e.finalized &&
@@ -1207,23 +1425,71 @@ export function evaluateEip3009Uncertainty(
     }
   }
 
-  // Rule 1: Non-final or stale chain evidence NEVER releases an uncertain reservation.
-  if (!chainClock.finalized || chainClock.staleChainSnapshot || !chainRead.finalized || chainRead.stale) {
-    return {
-      reservationAction: 'retain',
-      eligibleForRelease: false,
-      settlementState: 'unknown',
-      httpStatus: 503,
-      error: 'payment_unresolved',
-      forbidRetryAfter: true,
-      forbidAutoReplacementPayment: true,
-      outcome: 'undecided',
-    };
+  // Rule 0: Require explicit authoritative evidence — missing/null/malformed fields NEVER coerce to false or release!
+  const authStringsValid =
+    typeof authorization.network === 'string' &&
+    authorization.network.trim().length > 0 &&
+    typeof authorization.token === 'string' &&
+    authorization.token.trim().length > 0 &&
+    typeof authorization.from === 'string' &&
+    authorization.from.trim().length > 0 &&
+    typeof authorization.to === 'string' &&
+    authorization.to.trim().length > 0 &&
+    typeof authorization.value === 'string' &&
+    authorization.value.trim().length > 0 &&
+    typeof authorization.nonce === 'string' &&
+    authorization.nonce.trim().length > 0;
+  const timestampsValid =
+    Number.isInteger(chainClock.blockTimeSec) &&
+    chainClock.blockTimeSec > 0 &&
+    Number.isInteger(authorization.validAfterSec) &&
+    authorization.validAfterSec > 0 &&
+    Number.isInteger(authorization.validBeforeSec) &&
+    authorization.validBeforeSec > authorization.validAfterSec &&
+    Number.isInteger(chainRead.lookupCoveredThroughSec) &&
+    chainRead.lookupCoveredThroughSec > 0;
+  const flagsExplicitBoolean =
+    typeof chainClock.finalized === 'boolean' &&
+    typeof chainClock.staleChainSnapshot === 'boolean' &&
+    typeof chainRead.finalized === 'boolean' &&
+    typeof chainRead.stale === 'boolean';
+  const authStateExplicitBoolean = typeof chainRead.authorizationState === 'boolean';
+
+  if (!authStringsValid || !timestampsValid || !flagsExplicitBoolean || !Array.isArray(chainRead.events)) {
+    return retainWith('unresolved_missing_or_malformed_evidence');
+  }
+  if (!authStateExplicitBoolean && !options.faultReleaseOnMissingOrContradictoryEvidence) {
+    return retainWith('unresolved_missing_or_malformed_evidence');
   }
 
-  // Rule 2: authorizationState(from, nonce) == false -> eligible ONLY when finalized chain time AND lookupCoveredThrough >= validBefore!
-  // Unrelated AuthorizationUsed events for other nonces (or other networks/tokens) MUST NOT match when target authorizationState is false.
-  if (!chainRead.authorizationState) {
+  // Rule 1: Non-final, stale, or contradictory clock coverage NEVER releases an uncertain reservation.
+  if (!chainClock.finalized || chainClock.staleChainSnapshot || !chainRead.finalized || chainRead.stale) {
+    return retainWith('unknown');
+  }
+  if (chainRead.lookupCoveredThroughSec > chainClock.blockTimeSec) {
+    return retainWith('unresolved_contradictory_state');
+  }
+
+  // Pre-filter finalized events belonging to this exact (network, token, authorizer, nonce)
+  const matchingAnyTargetEvents = chainRead.events.filter(
+    (e) =>
+      e.finalized &&
+      typeof e.network === 'string' &&
+      typeof e.token === 'string' &&
+      typeof e.authorizer === 'string' &&
+      typeof e.nonce === 'string' &&
+      e.network.toLowerCase() === authorization.network.toLowerCase() &&
+      e.token.toLowerCase() === authorization.token.toLowerCase() &&
+      e.authorizer.toLowerCase() === authorization.from.toLowerCase() &&
+      e.nonce.toLowerCase() === authorization.nonce.toLowerCase(),
+  );
+
+  // Rule 2: explicit authorizationState === false -> eligible ONLY when NO contradictory finalized event exists
+  // AND finalized chain time + lookupCoveredThrough cover validBefore!
+  if (chainRead.authorizationState !== true) {
+    if (matchingAnyTargetEvents.length > 0 && !options.faultReleaseOnMissingOrContradictoryEvidence) {
+      return retainWith('unresolved_contradictory_state');
+    }
     const expiredOnChain =
       chainClock.blockTimeSec > authorization.validBeforeSec &&
       chainRead.lookupCoveredThroughSec >= authorization.validBeforeSec;
@@ -1240,39 +1506,18 @@ export function evaluateEip3009Uncertainty(
         outcome: 'pass',
       };
     }
-    return {
-      reservationAction: 'retain',
-      eligibleForRelease: false,
-      settlementState: 'unknown',
-      httpStatus: 503,
-      error: 'payment_unresolved',
-      forbidRetryAfter: true,
-      forbidAutoReplacementPayment: true,
-      outcome: 'undecided',
-    };
+    return retainWith('unknown');
   }
 
-  // Rule 3: authorizationState(from, nonce) == true -> inspect finalized events requiring exact (network, token, authorizer, nonce) match!
-  const matchingUsed = chainRead.events.filter(
+  // Rule 3: explicit authorizationState === true -> inspect finalized events requiring exact (network, token, authorizer, nonce) match!
+  const matchingUsed = matchingAnyTargetEvents.filter(
     (e) =>
-      e.finalized &&
       e.event === 'AuthorizationUsed' &&
-      e.network.toLowerCase() === authorization.network.toLowerCase() &&
-      e.token.toLowerCase() === authorization.token.toLowerCase() &&
-      e.authorizer.toLowerCase() === authorization.from.toLowerCase() &&
-      e.nonce.toLowerCase() === authorization.nonce.toLowerCase() &&
-      e.transferTo?.toLowerCase() === authorization.to.toLowerCase() &&
+      typeof e.transferTo === 'string' &&
+      e.transferTo.toLowerCase() === authorization.to.toLowerCase() &&
       e.transferValue === authorization.value,
   );
-  const matchingCanceled = chainRead.events.filter(
-    (e) =>
-      e.finalized &&
-      e.event === 'AuthorizationCanceled' &&
-      e.network.toLowerCase() === authorization.network.toLowerCase() &&
-      e.token.toLowerCase() === authorization.token.toLowerCase() &&
-      e.authorizer.toLowerCase() === authorization.from.toLowerCase() &&
-      e.nonce.toLowerCase() === authorization.nonce.toLowerCase(),
-  );
+  const matchingCanceled = matchingAnyTargetEvents.filter((e) => e.event === 'AuthorizationCanceled');
 
   if (matchingUsed.length === 1 && matchingCanceled.length === 0) {
     return {
@@ -1301,16 +1546,7 @@ export function evaluateEip3009Uncertainty(
   }
 
   // Missing or ambiguous events while authorizationState == true -> remain unresolved!
-  return {
-    reservationAction: 'retain',
-    eligibleForRelease: false,
-    settlementState: 'unresolved_ambiguous_state',
-    httpStatus: 503,
-    error: 'payment_unresolved',
-    forbidRetryAfter: true,
-    forbidAutoReplacementPayment: true,
-    outcome: 'undecided',
-  };
+  return retainWith('unresolved_ambiguous_state');
 }
 
 /**
@@ -1437,18 +1673,25 @@ if (isDirect && process.argv.includes('--reload-journal')) {
   const reqJson = process.argv[process.argv.indexOf('--request-json') + 1];
   const railIdx = process.argv.indexOf('--reconcile-rail-json');
   const railJson = railIdx >= 0 ? process.argv[railIdx + 1] : undefined;
+  const faultsIdx = process.argv.indexOf('--faults-json');
+  const faultsJson = faultsIdx >= 0 ? process.argv[faultsIdx + 1] : undefined;
   assert.ok(journalPath && profileJson && reqJson, 'Missing required child-process args');
   const profile = JSON.parse(readFileSync(profileJson, 'utf8')) as DeclaredProfile;
   const wireReq = JSON.parse(readFileSync(reqJson, 'utf8')) as PurchaseWireRequest;
+  const faults = faultsJson ? (JSON.parse(readFileSync(faultsJson, 'utf8')) as FaultConfig) : {};
   const journal = new DurableV6Journal(journalPath);
   const tracker = new ExternalEffectTracker();
-  const merchant = new V6ReferenceMerchant({ profile, journal, tracker });
+  const merchant = new V6ReferenceMerchant({ profile, journal, tracker, faults });
   let railDecision: ReturnType<typeof evaluateEip3009Uncertainty> | null = null;
+  let reply: MerchantReply | null = null;
   if (railJson) {
     const railFixture = JSON.parse(readFileSync(railJson, 'utf8')) as Eip3009Fixture;
-    railDecision = merchant.reconcileSettlementFromEip3009Rail(wireReq.paymentIdentifier, railFixture);
+    const reconciled = await merchant.handleRestartReconciliation(wireReq, railFixture);
+    railDecision = reconciled.railDecision;
+    reply = reconciled.reply;
+  } else {
+    reply = await merchant.handlePurchase(wireReq);
   }
-  const reply = await merchant.handlePurchase(wireReq);
   process.stdout.write(JSON.stringify({
     pid: process.pid,
     railDecision,

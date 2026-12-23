@@ -976,6 +976,98 @@
           "forbidAutoReplacementPayment": true,
           "outcome": "undecided"
         }
+      },
+      {
+        "id": "eip3009-missing-null-authorization-state",
+        "caseId": "V6-15",
+        "subcase": "V6-15.eip3009-missing-evidence",
+        "description": "Missing/null authorizationState after validBefore expiry MUST NOT coerce to false or release the reservation; explicit authoritative boolean evidence is required.",
+        "chainClock": {
+          "observedBlockHeight": 19400420,
+          "blockTimeSec": 1766500420,
+          "finalized": true,
+          "staleChainSnapshot": false
+        },
+        "authorization": {
+          "network": "eip155:84532",
+          "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "from": "0x1111111111111111111111111111111111111111",
+          "to": "0x2222222222222222222222222222222222222222",
+          "value": "1000",
+          "nonce": "0x2222222222222222222222222222222222222222222222222222222222222201",
+          "validAfterSec": 1766500000,
+          "validBeforeSec": 1766500300
+        },
+        "chainRead": {
+          "authorizationState": null,
+          "lookupCoveredThroughSec": 1766500420,
+          "events": [],
+          "finalized": true,
+          "stale": false
+        },
+        "expectedDecision": {
+          "reservationAction": "retain",
+          "eligibleForRelease": false,
+          "settlementState": "unresolved_missing_or_malformed_evidence",
+          "httpStatus": 503,
+          "error": "payment_unresolved",
+          "forbidRetryAfter": true,
+          "forbidAutoReplacementPayment": true,
+          "outcome": "undecided"
+        }
+      },
+      {
+        "id": "eip3009-contradictory-state-false-with-used-event",
+        "caseId": "V6-15",
+        "subcase": "V6-15.eip3009-missing-evidence",
+        "description": "Contradictory rail read reporting authorizationState=false after validBefore while a finalized matching AuthorizationUsed event exists MUST retain the reservation and remain unresolved.",
+        "chainClock": {
+          "observedBlockHeight": 19400420,
+          "blockTimeSec": 1766500420,
+          "finalized": true,
+          "staleChainSnapshot": false
+        },
+        "authorization": {
+          "network": "eip155:84532",
+          "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "from": "0x1111111111111111111111111111111111111111",
+          "to": "0x2222222222222222222222222222222222222222",
+          "value": "1000",
+          "nonce": "0x2222222222222222222222222222222222222222222222222222222222222202",
+          "validAfterSec": 1766500000,
+          "validBeforeSec": 1766500300
+        },
+        "chainRead": {
+          "authorizationState": false,
+          "lookupCoveredThroughSec": 1766500420,
+          "events": [
+            {
+              "event": "AuthorizationUsed",
+              "network": "eip155:84532",
+              "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+              "authorizer": "0x1111111111111111111111111111111111111111",
+              "nonce": "0x2222222222222222222222222222222222222222222222222222222222222202",
+              "txHash": "0x6666666666666666666666666666666666666666666666666666666666666602",
+              "transferTo": "0x2222222222222222222222222222222222222222",
+              "transferValue": "1000",
+              "blockNumber": 19400205,
+              "blockTimeSec": 1766500205,
+              "finalized": true
+            }
+          ],
+          "finalized": true,
+          "stale": false
+        },
+        "expectedDecision": {
+          "reservationAction": "retain",
+          "eligibleForRelease": false,
+          "settlementState": "unresolved_contradictory_state",
+          "httpStatus": 503,
+          "error": "payment_unresolved",
+          "forbidRetryAfter": true,
+          "forbidAutoReplacementPayment": true,
+          "outcome": "undecided"
+        }
       }
     ]
   },
@@ -1548,7 +1640,10 @@
         "V6-15.eip3009-4",
         "V6-15.eip3009-5",
         "V6-15.eip3009-6",
-        "V6-15.eip3009-false-match"
+        "V6-15.eip3009-false-match",
+        "V6-15.eip3009-missing-evidence",
+        "V6-15.eip3009-settlement-association",
+        "V6-15.eip3009-no-auto-repay-on-release"
       ],
       "expectedOutcomes": [
         "pass",
@@ -1568,7 +1663,10 @@
       },
       "detectsFaults": [
         "fault-release-after-24h-wallclock-without-rail-proof",
-        "fault-eip3009-false-match-by-payer-amount"
+        "fault-eip3009-false-match-by-payer-amount",
+        "fault-release-on-missing-or-contradictory-evidence",
+        "fault-skip-reservation-authorization-association",
+        "fault-auto-repay-after-release-eligible"
       ]
     },
     {
@@ -1882,6 +1980,27 @@
     {
       "id": "fault-eip3009-false-match-by-payer-amount",
       "description": "Match unrelated EIP-3009 AuthorizationUsed event by (payer, recipient, amount) ignoring exact (network, token, authorizer, nonce)",
+      "detectedBy": [
+        "V6-15"
+      ]
+    },
+    {
+      "id": "fault-release-on-missing-or-contradictory-evidence",
+      "description": "Coerce missing/null authorizationState to false or ignore contradictory events and release reservation after expiry",
+      "detectedBy": [
+        "V6-15"
+      ]
+    },
+    {
+      "id": "fault-skip-reservation-authorization-association",
+      "description": "Accept an internally consistent rail fixture whose authorization (network, token, authorizer, nonce) does not belong to the durable reservation",
+      "detectedBy": [
+        "V6-15"
+      ]
+    },
+    {
+      "id": "fault-auto-repay-after-release-eligible",
+      "description": "Fall through from release-eligible restart reconciliation into handlePurchase, triggering an automatic replacement payment and second reservation",
       "detectedBy": [
         "V6-15"
       ]

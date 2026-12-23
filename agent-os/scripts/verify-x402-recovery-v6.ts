@@ -122,8 +122,8 @@ interface V6Pack {
 const pack = JSON.parse(readSpecUtf8Lf('x402-delivery-recovery-4774-v6.json')) as V6Pack;
 assert.equal(pack.schema, 'agent-os-x402-delivery-recovery-4774/v6');
 assert.equal(pack.cases.length, 20, 'Expected exact 20 v6 cases (V6-01..V6-20)');
-assert.equal(pack.injectedFaults.length, 16, 'Expected exact 16 injected fault definitions');
-assert.equal(pack.eip3009SettlementUncertainty.fixtures.length, 7, 'Expected exact 7 EIP-3009 fixtures (6 uncertainty + 1 false-match regression)');
+assert.equal(pack.injectedFaults.length, 19, 'Expected exact 19 injected fault definitions');
+assert.equal(pack.eip3009SettlementUncertainty.fixtures.length, 9, 'Expected exact 9 EIP-3009 fixtures (6 uncertainty + false-match + missing/null + contradictory)');
 
 // ---------------------------------------------------------------------------
 // 0. Preserved v4 & v5 SHA-256 integrity + v4 credential pair reuse
@@ -302,6 +302,7 @@ function runChildProcessReload(
   profile: DeclaredProfile,
   wireReq: PurchaseWireRequest,
   railFixture?: Eip3009Fixture,
+  faults?: FaultConfig,
 ): {
   pid: number;
   railDecision: ReturnType<typeof evaluateEip3009Uncertainty> | null;
@@ -331,6 +332,11 @@ function runChildProcessReload(
     const railPath = join(TEMP_ROOT, `rail-${journalSeq}.json`);
     writeFileSync(railPath, JSON.stringify(railFixture), 'utf8');
     args.push('--reconcile-rail-json', railPath);
+  }
+  if (faults && Object.keys(faults).length > 0) {
+    const faultsPath = join(TEMP_ROOT, `faults-${journalSeq}.json`);
+    writeFileSync(faultsPath, JSON.stringify(faults), 'utf8');
+    args.push('--faults-json', faultsPath);
   }
   const out = execFileSync(process.execPath, args, { encoding: 'utf8', timeout: 20000 });
   const parsed = JSON.parse(out.trim());
@@ -1835,12 +1841,13 @@ async function runV6_15(profile: DeclaredProfile, faults: FaultConfig = {}): Pro
     );
   }
 
-  // All 7 EIP-3009 settlement-uncertainty fixtures (6 base + false-match sibling-nonce regression) beneath the scheme-independent invariant
+  // All 9 EIP-3009 settlement-uncertainty fixtures (6 base + false-match + missing/null + contradictory) beneath the scheme-independent invariant
   for (const fx of pack.eip3009SettlementUncertainty.fixtures) {
     const decision = evaluateEip3009Uncertainty(fx, {
       serverWallClockElapsedSec: 90000, // Even with 25h wall-clock elapsed, only authoritative rail evidence decides!
       faultReleaseOn24hClock: faults.releaseAfter24hWallclockWithoutRailProof,
       faultMatchByPayerAmountOnly: faults.eip3009FalseMatchByPayerAmount,
+      faultReleaseOnMissingOrContradictoryEvidence: faults.releaseOnMissingOrContradictoryEvidence,
     });
     const discrepancies: string[] = [];
     if (decision.reservationAction !== fx.expectedDecision.reservationAction) {
@@ -1878,10 +1885,10 @@ async function runV6_15(profile: DeclaredProfile, faults: FaultConfig = {}): Pro
       }
 
       // 2. Restart reconciliation across independent OS process:
-      //    Durable local journal holds requestDigest, entitlement (buyerId/tenantScope), and pre-staged delivery artifact,
-      //    while settlement state is 'unknown' (modeling in-memory settlement cache loss across process restart).
+      //    Durable local journal holds requestDigest, entitlement (buyerId/tenantScope), bound authorizationIdentity,
+      //    and pre-staged delivery artifact, while settlement state is 'unknown' (modeling in-memory settlement cache loss).
       const journal = createTempJournal();
-      const req = makeWireRequest();
+      const req = makeWireRequest({ authorizationIdentity: { ...fx.authorization } });
       const computed = computeRequestBinding(req.bindingInput);
       const preservedArtifactBody = JSON.stringify({
         answer: `paid-result:${req.paymentIdentifier}`,
@@ -1897,6 +1904,7 @@ async function runV6_15(profile: DeclaredProfile, faults: FaultConfig = {}): Pro
         buyerId: req.callerId,
         requestDigest: computed.requestDigest,
         authorizationDigest: req.authorizationDigest,
+        authorizationIdentity: { ...fx.authorization },
         settlementStep: req.bindingInput.settlementStep,
         state: 'unknown',
         createdAtServerSec: journal.snapshot.clock.serverTimeSec,
@@ -1920,7 +1928,7 @@ async function runV6_15(profile: DeclaredProfile, faults: FaultConfig = {}): Pro
       journal.flush();
 
       // 2a. Child process reconciles against sibling-only rail evidence -> remains 503 payment_unresolved (zero false match!)
-      const childSibling = runChildProcessReload(journal.filePath, profile, req, fx);
+      const childSibling = runChildProcessReload(journal.filePath, profile, req, fx, faults);
       if (
         !childSibling.reply ||
         childSibling.reply.status !== 503 ||
@@ -1930,11 +1938,11 @@ async function runV6_15(profile: DeclaredProfile, faults: FaultConfig = {}): Pro
         discrepancies.push(`Restart rail reconciliation false-matched sibling events: ${JSON.stringify(childSibling)}`);
       }
       // 2b. Durable local entitlement & request binding remain enforced independently during unknown settlement!
-      const childOtherBuyer = runChildProcessReload(journal.filePath, profile, { ...req, callerId: 'buyer-unrelated' });
+      const childOtherBuyer = runChildProcessReload(journal.filePath, profile, { ...req, callerId: 'buyer-unrelated' }, fx);
       const childChangedReq = runChildProcessReload(journal.filePath, profile, {
         ...req,
         bindingInput: { ...req.bindingInput, rawBodyUtf8: '{"prompt":"tampered-during-reconcile"}' },
-      });
+      }, fx);
       if (!childOtherBuyer.reply || childOtherBuyer.reply.status !== 404) {
         discrepancies.push(`Local entitlement lost across restart reconciliation: got ${childOtherBuyer.reply?.status}`);
       }
@@ -1978,7 +1986,7 @@ async function runV6_15(profile: DeclaredProfile, faults: FaultConfig = {}): Pro
       ) {
         discrepancies.push(`Authoritative target-nonce restart reconciliation failed to recover preserved artifact: ${JSON.stringify(childConfirmed)}`);
       }
-      // Verify durable journal preserved exact local requestDigest, buyerId, tenantScope, and artifactSha256
+      // Verify durable journal preserved exact local requestDigest, buyerId, tenantScope, authorizationIdentity, and artifactSha256
       journal.reloadFromDisk();
       const finalRec = journal.snapshot.reservations[0]!;
       if (
@@ -1986,6 +1994,7 @@ async function runV6_15(profile: DeclaredProfile, faults: FaultConfig = {}): Pro
         finalRec.buyerId !== req.callerId ||
         finalRec.tenantScope !== computed.normalized.tenantScope ||
         finalRec.artifactSha256 !== preservedArtifactSha ||
+        finalRec.authorizationIdentity?.nonce !== fx.authorization.nonce ||
         finalRec.settlementTxId !== `tx:${fx.authorization.network}:0x7777777777777777777777777777777777777777777777777777777777777777#0`
       ) {
         discrepancies.push('Durable local binding/entitlement/delivery fields drifted during rail reconciliation');
@@ -2013,6 +2022,358 @@ async function runV6_15(profile: DeclaredProfile, faults: FaultConfig = {}): Pro
           retries: 1,
         }),
         outcome: discrepancies.length > 0 ? 'fail' : decision.outcome,
+        discrepancies,
+      }),
+    );
+  }
+
+  // Subcase C (Astra Finding 1): Missing, malformed, or contradictory authorization evidence across child-process restart
+  {
+    const baseUnusedExpired = pack.eip3009SettlementUncertainty.fixtures.find((f) => f.id === 'eip3009-unused-after-verified-expiry')!;
+    const missingNullFx = pack.eip3009SettlementUncertainty.fixtures.find((f) => f.id === 'eip3009-missing-null-authorization-state')!;
+    const discrepancies: string[] = [];
+
+    // Test malformed variants: omitted authorizationState, string "false", lookupCoveredThrough > blockTimeSec, invalid window
+    const malformedFixtures: Array<{ label: string; fx: Eip3009Fixture }> = [
+      {
+        label: 'omitted-authorizationState',
+        fx: { ...baseUnusedExpired, chainRead: { ...baseUnusedExpired.chainRead, authorizationState: undefined } },
+      },
+      {
+        label: 'string-authorizationState',
+        fx: { ...baseUnusedExpired, chainRead: { ...baseUnusedExpired.chainRead, authorizationState: 'false' as unknown as boolean } },
+      },
+      {
+        label: 'null-finalized',
+        fx: { ...baseUnusedExpired, chainRead: { ...baseUnusedExpired.chainRead, finalized: null } },
+      },
+      {
+        label: 'lookup-exceeds-blockTime',
+        fx: {
+          ...baseUnusedExpired,
+          chainRead: { ...baseUnusedExpired.chainRead, lookupCoveredThroughSec: baseUnusedExpired.chainClock.blockTimeSec + 60 },
+        },
+      },
+      {
+        label: 'invalid-validity-window',
+        fx: {
+          ...baseUnusedExpired,
+          authorization: { ...baseUnusedExpired.authorization, validBeforeSec: baseUnusedExpired.authorization.validAfterSec },
+        },
+      },
+    ];
+    for (const mf of malformedFixtures) {
+      const dec = evaluateEip3009Uncertainty(mf.fx, {
+        faultReleaseOnMissingOrContradictoryEvidence: faults.releaseOnMissingOrContradictoryEvidence,
+      });
+      if (dec.eligibleForRelease || dec.httpStatus !== 503 || dec.outcome !== 'undecided') {
+        discrepancies.push(`Malformed fixture ${mf.label} illegally released or resolved: ${JSON.stringify(dec)}`);
+      }
+    }
+
+    // Independent OS child-process restart with null authorizationState after expiry MUST retain reservation (503, 0 attempts)!
+    const journal = createTempJournal();
+    const req = makeWireRequest({ authorizationIdentity: { ...missingNullFx.authorization } });
+    const computed = computeRequestBinding(req.bindingInput);
+    journal.snapshot.reservations.push({
+      id: req.paymentIdentifier,
+      merchantScope: req.bindingInput.merchantScope,
+      tenantScope: computed.normalized.tenantScope,
+      buyerId: req.callerId,
+      requestDigest: computed.requestDigest,
+      authorizationDigest: req.authorizationDigest,
+      authorizationIdentity: { ...missingNullFx.authorization },
+      settlementStep: req.bindingInput.settlementStep,
+      state: 'unknown',
+      createdAtServerSec: journal.snapshot.clock.serverTimeSec,
+      retryStartServerSec: journal.snapshot.clock.serverTimeSec,
+      retryDeadlineServerSec: journal.snapshot.clock.serverTimeSec + profile.retryPolicy.retryLimitSeconds,
+      cacheExpiresAtServerSec: journal.snapshot.clock.serverTimeSec + 600,
+      unresolvedAtServerSec: journal.snapshot.clock.serverTimeSec,
+      lastCheckedAtServerSec: null,
+      settlementTxId: null,
+      executionId: null,
+      sideEffectDigest: null,
+      artifactBody: null,
+      artifactSha256: null,
+      artifactCorrupted: false,
+      artifactWrongOrder: false,
+      artifactMissing: false,
+      refundDueAtChainSec: null,
+      refundTxId: null,
+      reconciliationRecords: [],
+    });
+    journal.flush();
+    const childNull = runChildProcessReload(journal.filePath, profile, req, missingNullFx, faults);
+    if (
+      !childNull.reply ||
+      childNull.reply.status !== 503 ||
+      childNull.railDecision?.eligibleForRelease !== false ||
+      childNull.childSettlementAttempts !== 0 ||
+      childNull.reservationCount !== 1
+    ) {
+      discrepancies.push(`Child restart with null authorizationState failed closed check: ${JSON.stringify(childNull)}`);
+    }
+
+    rows.push(
+      makeRow({
+        caseId: 'V6-15',
+        variantId: 'V6-15.eip3009-missing-evidence.restart-and-malformed',
+        profileId: profile.profileId,
+        profileDigest: profile.profileDigest,
+        fixtureId: 'eip3009-missing-null-authorization-state',
+        responseSequence: [String(childNull.reply?.status)],
+        typedErrors: ['payment_unresolved'],
+        retryDelays: [],
+        elapsedSeconds: 420,
+        receiptComparison: 'not-applicable',
+        artifactComparison: 'not-applicable',
+        counters: createEmptyCounters({ settlementAttempts: 1, settlements: null, buyerDebits: null, signatures: 1, retries: 1 }),
+        outcome: discrepancies.length > 0 ? 'fail' : 'undecided',
+        discrepancies,
+      }),
+    );
+  }
+
+  // Subcase D (Astra Finding 2): Settlement association — unrelated internally consistent rail fixture MUST NEVER settle or release reservation!
+  {
+    const usedFx = pack.eip3009SettlementUncertainty.fixtures.find((f) => f.id === 'eip3009-authorization-used')!;
+    const expiredFx = pack.eip3009SettlementUncertainty.fixtures.find((f) => f.id === 'eip3009-unused-after-verified-expiry')!;
+    const discrepancies: string[] = [];
+
+    const boundIdentity = {
+      network: 'eip155:84532',
+      token: '0x036CbD53842c5426634e7929541eC2318f3dCF7e',
+      from: '0x1111111111111111111111111111111111111111',
+      to: '0x2222222222222222222222222222222222222222',
+      value: '1000',
+      nonce: '0x4444444444444444444444444444444444444444444444444444444444444444',
+      validAfterSec: 1766500000,
+      validBeforeSec: 1766500300,
+    };
+
+    const journal = createTempJournal();
+    const req = makeWireRequest({ authorizationIdentity: { ...boundIdentity } });
+    const computed = computeRequestBinding(req.bindingInput);
+    const protectedArtifact = JSON.stringify({ answer: 'secret-bound-artifact', receipt: 'pending' });
+    journal.snapshot.reservations.push({
+      id: req.paymentIdentifier,
+      merchantScope: req.bindingInput.merchantScope,
+      tenantScope: computed.normalized.tenantScope,
+      buyerId: req.callerId,
+      requestDigest: computed.requestDigest,
+      authorizationDigest: req.authorizationDigest,
+      authorizationIdentity: { ...boundIdentity },
+      settlementStep: req.bindingInput.settlementStep,
+      state: 'unknown',
+      createdAtServerSec: journal.snapshot.clock.serverTimeSec,
+      retryStartServerSec: journal.snapshot.clock.serverTimeSec,
+      retryDeadlineServerSec: journal.snapshot.clock.serverTimeSec + profile.retryPolicy.retryLimitSeconds,
+      cacheExpiresAtServerSec: journal.snapshot.clock.serverTimeSec + 600,
+      unresolvedAtServerSec: journal.snapshot.clock.serverTimeSec,
+      lastCheckedAtServerSec: null,
+      settlementTxId: null,
+      executionId: 'exec_bound_1',
+      sideEffectDigest: 'sha256:' + sha256Hex('bound-effect'),
+      artifactBody: protectedArtifact,
+      artifactSha256: 'sha256:' + sha256Hex(protectedArtifact),
+      artifactCorrupted: false,
+      artifactWrongOrder: false,
+      artifactMissing: false,
+      refundDueAtChainSec: null,
+      refundTxId: null,
+      reconciliationRecords: [],
+    });
+    journal.flush();
+
+    // Unrelated internally consistent fixtures (different nonce, authorizer, token, network, and unrelated expired fixture)
+    const mismatchedFixtures: Array<{ label: string; fx: Eip3009Fixture }> = [
+      { label: 'unrelated-consistent-used-different-nonce', fx: usedFx },
+      {
+        label: 'unrelated-consistent-used-different-authorizer',
+        fx: {
+          ...usedFx,
+          authorization: { ...boundIdentity, from: '0x9999999999999999999999999999999999999999' },
+          chainRead: {
+            ...usedFx.chainRead,
+            events: [{ ...usedFx.chainRead.events[0]!, authorizer: '0x9999999999999999999999999999999999999999', nonce: boundIdentity.nonce }],
+          },
+        },
+      },
+      {
+        label: 'unrelated-consistent-used-different-token',
+        fx: {
+          ...usedFx,
+          authorization: { ...boundIdentity, token: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913' },
+          chainRead: {
+            ...usedFx.chainRead,
+            events: [{ ...usedFx.chainRead.events[0]!, token: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913', nonce: boundIdentity.nonce }],
+          },
+        },
+      },
+      {
+        label: 'unrelated-consistent-used-different-network',
+        fx: {
+          ...usedFx,
+          authorization: { ...boundIdentity, network: 'eip155:8453' },
+          chainRead: {
+            ...usedFx.chainRead,
+            events: [{ ...usedFx.chainRead.events[0]!, network: 'eip155:8453', nonce: boundIdentity.nonce }],
+          },
+        },
+      },
+      { label: 'unrelated-consistent-expired-different-nonce', fx: expiredFx },
+    ];
+
+    for (const mf of mismatchedFixtures) {
+      const child = runChildProcessReload(journal.filePath, profile, req, mf.fx, faults);
+      if (
+        !child.reply ||
+        child.reply.status !== 503 ||
+        child.reply.body.includes('secret-bound-artifact') ||
+        child.railDecision?.settlementState !== 'unresolved_authorization_binding_mismatch' ||
+        child.railDecision?.eligibleForRelease !== false ||
+        child.childSettlementAttempts !== 0
+      ) {
+        discrepancies.push(`Association mismatch ${mf.label} settled or disclosed artifact: ${JSON.stringify(child)}`);
+      }
+    }
+
+    // Matching fixture with exact bound authorizationIdentity DOES confirm settlement and serve the preserved artifact!
+    const matchingFx: Eip3009Fixture = {
+      ...usedFx,
+      authorization: { ...boundIdentity },
+      chainRead: {
+        ...usedFx.chainRead,
+        events: [{ ...usedFx.chainRead.events[0]!, nonce: boundIdentity.nonce }],
+      },
+    };
+    const childOk = runChildProcessReload(journal.filePath, profile, req, matchingFx);
+    if (!childOk.reply || childOk.reply.status !== 200 || childOk.reply.body !== protectedArtifact || childOk.childSettlementAttempts !== 0) {
+      discrepancies.push(`Exact bound authorizationIdentity failed to reconcile: ${JSON.stringify(childOk)}`);
+    }
+
+    rows.push(
+      makeRow({
+        caseId: 'V6-15',
+        variantId: 'V6-15.eip3009-settlement-association',
+        profileId: profile.profileId,
+        profileDigest: profile.profileDigest,
+        fixtureId: 'eip3009-reservation-authorization-association',
+        responseSequence: ['503', '503', '503', '503', '503', String(childOk.reply?.status)],
+        typedErrors: ['payment_unresolved'],
+        retryDelays: [],
+        elapsedSeconds: 420,
+        receiptComparison: 'identical',
+        artifactComparison: childOk.reply?.body === protectedArtifact ? 'identical' : 'mismatch',
+        counters: createEmptyCounters({ settlementAttempts: 1, settlements: 1, buyerDebits: 1, signatures: 1, retries: 1, answersServed: 1, answersReceived: 1, distinctArtifacts: 1 }),
+        outcome: discrepancies.length === 0 ? 'pass' : 'fail',
+        discrepancies,
+      }),
+    );
+  }
+
+  // Subcase E (Astra Finding 3): Confirmed unused expiry and confirmed cancellation MUST stop reconciliation with 402 (NO auto replacement payment!)
+  {
+    const expiredFx = pack.eip3009SettlementUncertainty.fixtures.find((f) => f.id === 'eip3009-unused-after-verified-expiry')!;
+    const canceledFx = pack.eip3009SettlementUncertainty.fixtures.find((f) => f.id === 'eip3009-authorization-canceled')!;
+    const discrepancies: string[] = [];
+
+    for (const [label, fx, expectedErr] of [
+      ['confirmed-unused-expiry', expiredFx, 'authorization_expired_unused'],
+      ['confirmed-canceled', canceledFx, 'authorization_canceled'],
+    ] as const) {
+      const journal = createTempJournal();
+      const req = makeWireRequest({ authorizationIdentity: { ...fx.authorization } });
+      const computed = computeRequestBinding(req.bindingInput);
+      journal.snapshot.reservations.push({
+        id: req.paymentIdentifier,
+        merchantScope: req.bindingInput.merchantScope,
+        tenantScope: computed.normalized.tenantScope,
+        buyerId: req.callerId,
+        requestDigest: computed.requestDigest,
+        authorizationDigest: req.authorizationDigest,
+        authorizationIdentity: { ...fx.authorization },
+        settlementStep: req.bindingInput.settlementStep,
+        state: 'unknown',
+        createdAtServerSec: journal.snapshot.clock.serverTimeSec,
+        retryStartServerSec: journal.snapshot.clock.serverTimeSec,
+        retryDeadlineServerSec: journal.snapshot.clock.serverTimeSec + profile.retryPolicy.retryLimitSeconds,
+        cacheExpiresAtServerSec: journal.snapshot.clock.serverTimeSec + 600,
+        unresolvedAtServerSec: journal.snapshot.clock.serverTimeSec,
+        lastCheckedAtServerSec: null,
+        settlementTxId: null,
+        executionId: null,
+        sideEffectDigest: null,
+        artifactBody: null,
+        artifactSha256: null,
+        artifactCorrupted: false,
+        artifactWrongOrder: false,
+        artifactMissing: false,
+        refundDueAtChainSec: null,
+        refundTxId: null,
+        reconciliationRecords: [],
+      });
+      journal.flush();
+
+      // Independent child-process restart reconciliation MUST stop at 402 with 0 attempts, 0 settlements, 0 handler runs, 1 reservation!
+      const child = runChildProcessReload(journal.filePath, profile, req, fx, faults);
+      const body = child.reply ? JSON.parse(child.reply.body) : {};
+      if (
+        !child.reply ||
+        child.reply.status !== 402 ||
+        body.error !== expectedErr ||
+        body.requiresExplicitNewPurchaseDecision !== true ||
+        body.doNotAutoRepay !== true ||
+        'retry-after' in child.reply.headers ||
+        child.childSettlementAttempts !== 0 ||
+        child.childSettlements !== 0 ||
+        child.childHandlerRuns !== 0 ||
+        child.childCompletedExecutions !== 0 ||
+        child.reservationCount !== 1
+      ) {
+        discrepancies.push(`Restart reconciliation (${label}) auto-repaid or created 2nd reservation: ${JSON.stringify(child)}`);
+      }
+
+      // Presenting the SAME dead authorization again to handlePurchase (without a new authorization) MUST still refuse (402, 0 debits)!
+      const childRetryDead = runChildProcessReload(journal.filePath, profile, req);
+      if (
+        !childRetryDead.reply ||
+        childRetryDead.reply.status !== 402 ||
+        childRetryDead.childSettlementAttempts !== 0 ||
+        childRetryDead.childHandlerRuns !== 0
+      ) {
+        discrepancies.push(`Re-posting dead released authorization (${label}) was not refused: ${JSON.stringify(childRetryDead)}`);
+      }
+
+      // Only a SEPARATE explicit new purchase with fresh identifier + fresh authorization succeeds!
+      const childExplicitNew = runChildProcessReload(journal.filePath, profile, {
+        ...req,
+        paymentIdentifier: `${req.paymentIdentifier}_new`,
+        authorizationDigest: ALTERNATE_AUTH_DIGEST,
+        authorizationIdentity: { ...fx.authorization, nonce: '0x5555555555555555555555555555555555555555555555555555555555555555' },
+        bindingInput: { ...req.bindingInput, operationId: `${req.bindingInput.operationId}_new` },
+      });
+      if (!childExplicitNew.reply || childExplicitNew.reply.status !== 200 || childExplicitNew.childSettlements !== 1) {
+        discrepancies.push(`Explicit separate new purchase after release (${label}) failed: ${JSON.stringify(childExplicitNew)}`);
+      }
+    }
+
+    rows.push(
+      makeRow({
+        caseId: 'V6-15',
+        variantId: 'V6-15.eip3009-no-auto-repay-on-release',
+        profileId: profile.profileId,
+        profileDigest: profile.profileDigest,
+        fixtureId: 'eip3009-release-stops-without-auto-repay',
+        responseSequence: ['402', '402', '200'],
+        typedErrors: ['authorization_expired_unused', 'authorization_canceled'],
+        retryDelays: [],
+        elapsedSeconds: 420,
+        receiptComparison: 'not-applicable',
+        artifactComparison: 'not-applicable',
+        counters: createEmptyCounters({ settlementAttempts: 0, settlements: 0, buyerDebits: 0, handlerRuns: 0, completedExecutions: 0, signatures: 1, retries: 1 }),
+        outcome: discrepancies.length === 0 ? 'pass' : 'fail',
         discrepancies,
       }),
     );
@@ -2724,6 +3085,15 @@ try {
   await verifyFaultDetected('fault-eip3009-false-match-by-payer-amount', [
     { caseId: 'V6-15', run: () => runV6_15(PROFILES.storedAnswer, { eip3009FalseMatchByPayerAmount: true }) },
   ]);
+  await verifyFaultDetected('fault-release-on-missing-or-contradictory-evidence', [
+    { caseId: 'V6-15', run: () => runV6_15(PROFILES.storedAnswer, { releaseOnMissingOrContradictoryEvidence: true }) },
+  ]);
+  await verifyFaultDetected('fault-skip-reservation-authorization-association', [
+    { caseId: 'V6-15', run: () => runV6_15(PROFILES.storedAnswer, { skipReservationAuthorizationAssociation: true }) },
+  ]);
+  await verifyFaultDetected('fault-auto-repay-after-release-eligible', [
+    { caseId: 'V6-15', run: () => runV6_15(PROFILES.storedAnswer, { autoRepayAfterReleaseEligible: true }) },
+  ]);
 
   assert.equal(faultResults.length, pack.injectedFaults.length, 'Every declared fault must be verified');
   for (const declared of pack.injectedFaults) {
@@ -2770,7 +3140,7 @@ try {
     }),
   );
   console.log(
-    `PASS v6 TypeScript conformance: ${coveredCases.size}/20 cases (${executedRows.length} variants: ${passOnlyRows.length} pass, ${undecidedRows.length} undecided, 0 fail), ${pack.eip3009SettlementUncertainty.fixtures.length} EIP-3009 uncertainty & false-match fixtures, ${faultResults.length}/16 injected faults deterministically rejected, and separate FZDL v2 offline replay (${fzdlRes.verifiedChecks.length} checks + ${fzdlRes.negativeControlsPassed.length} negative controls).`,
+    `PASS v6 TypeScript conformance: ${coveredCases.size}/20 cases (${executedRows.length} variants: ${passOnlyRows.length} pass, ${undecidedRows.length} undecided, 0 fail), ${pack.eip3009SettlementUncertainty.fixtures.length} EIP-3009 uncertainty & regression fixtures, ${faultResults.length}/${pack.injectedFaults.length} injected faults deterministically rejected, and separate FZDL v2 offline replay (${fzdlRes.verifiedChecks.length} checks + ${fzdlRes.negativeControlsPassed.length} negative controls).`,
   );
 } finally {
   rmSync(TEMP_ROOT, { recursive: true, force: true });

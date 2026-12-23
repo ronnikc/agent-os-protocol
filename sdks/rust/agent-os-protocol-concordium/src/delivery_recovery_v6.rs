@@ -216,30 +216,112 @@ struct Eip3009Decision {
     outcome: &'static str,
 }
 
+fn retain_eip3009_v6(state: &'static str) -> Eip3009Decision {
+    Eip3009Decision {
+        reservation_action: "retain",
+        eligible_for_release: false,
+        settlement_state: state,
+        http_status: 503,
+        error: Some("payment_unresolved"),
+        outcome: "undecided",
+    }
+}
+
+fn verify_reservation_authorization_association_v6(bound: &Value, supplied: &Value) -> bool {
+    let eq_ci = |k: &str| -> bool {
+        match (bound.get(k).and_then(|v| v.as_str()), supplied.get(k).and_then(|v| v.as_str())) {
+            (Some(a), Some(b)) if !a.trim().is_empty() && !b.trim().is_empty() => a.eq_ignore_ascii_case(b),
+            _ => false,
+        }
+    };
+    let eq_exact = |k: &str| -> bool {
+        match (bound.get(k).and_then(|v| v.as_str()), supplied.get(k).and_then(|v| v.as_str())) {
+            (Some(a), Some(b)) if !a.trim().is_empty() && !b.trim().is_empty() => a == b,
+            _ => false,
+        }
+    };
+    let eq_i64 = |k: &str| -> bool {
+        match (bound.get(k).and_then(|v| v.as_i64()), supplied.get(k).and_then(|v| v.as_i64())) {
+            (Some(a), Some(b)) => a == b,
+            _ => false,
+        }
+    };
+    eq_ci("network")
+        && eq_ci("token")
+        && eq_ci("from")
+        && eq_ci("to")
+        && eq_exact("value")
+        && eq_ci("nonce")
+        && eq_i64("validAfterSec")
+        && eq_i64("validBeforeSec")
+}
+
 fn evaluate_eip3009_v6(fx: &Value) -> Eip3009Decision {
     let cc = &fx["chainClock"];
     let auth = &fx["authorization"];
     let cr = &fx["chainRead"];
-    if !cc["finalized"].as_bool().unwrap_or(false)
-        || cc["staleChainSnapshot"].as_bool().unwrap_or(true)
-        || !cr["finalized"].as_bool().unwrap_or(false)
-        || cr["stale"].as_bool().unwrap_or(true)
-    {
-        return Eip3009Decision {
-            reservation_action: "retain",
-            eligible_for_release: false,
-            settlement_state: "unknown",
-            http_status: 503,
-            error: Some("payment_unresolved"),
-            outcome: "undecided",
-        };
+
+    // Require explicit authoritative evidence — missing/null/malformed fields NEVER coerce to false or release!
+    let (Some(cc_fin), Some(cc_stale), Some(cr_fin), Some(cr_stale), Some(auth_state)) = (
+        cc.get("finalized").and_then(|v| v.as_bool()),
+        cc.get("staleChainSnapshot").and_then(|v| v.as_bool()),
+        cr.get("finalized").and_then(|v| v.as_bool()),
+        cr.get("stale").and_then(|v| v.as_bool()),
+        cr.get("authorizationState").and_then(|v| v.as_bool()),
+    ) else {
+        return retain_eip3009_v6("unresolved_missing_or_malformed_evidence");
+    };
+    let (Some(block_time), Some(valid_after), Some(valid_before), Some(covered), Some(events)) = (
+        cc.get("blockTimeSec").and_then(|v| v.as_i64()),
+        auth.get("validAfterSec").and_then(|v| v.as_i64()),
+        auth.get("validBeforeSec").and_then(|v| v.as_i64()),
+        cr.get("lookupCoveredThroughSec").and_then(|v| v.as_i64()),
+        cr.get("events").and_then(|v| v.as_array()),
+    ) else {
+        return retain_eip3009_v6("unresolved_missing_or_malformed_evidence");
+    };
+    let (Some(net), Some(tok), Some(from), Some(to), Some(val), Some(nonce)) = (
+        auth.get("network").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()),
+        auth.get("token").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()),
+        auth.get("from").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()),
+        auth.get("to").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()),
+        auth.get("value").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()),
+        auth.get("nonce").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()),
+    ) else {
+        return retain_eip3009_v6("unresolved_missing_or_malformed_evidence");
+    };
+    if block_time <= 0 || covered <= 0 || valid_after <= 0 || valid_before <= valid_after {
+        return retain_eip3009_v6("unresolved_missing_or_malformed_evidence");
     }
-    let auth_state = cr["authorizationState"].as_bool().unwrap_or(false);
-    let block_time = cc["blockTimeSec"].as_i64().unwrap_or(0);
-    let valid_before = auth["validBeforeSec"].as_i64().unwrap_or(0);
-    let covered = cr["lookupCoveredThroughSec"].as_i64().unwrap_or(0);
+
+    if !cc_fin || cc_stale || !cr_fin || cr_stale {
+        return retain_eip3009_v6("unknown");
+    }
+    if covered > block_time {
+        return retain_eip3009_v6("unresolved_contradictory_state");
+    }
+
+    let want_net = net.to_ascii_lowercase();
+    let want_tok = tok.to_ascii_lowercase();
+    let want_from = from.to_ascii_lowercase();
+    let want_to = to.to_ascii_lowercase();
+    let want_nonce = nonce.to_ascii_lowercase();
+
+    let matching_target: Vec<&Value> = events
+        .iter()
+        .filter(|ev| {
+            ev.get("finalized").and_then(|v| v.as_bool()) == Some(true)
+                && ev.get("network").and_then(|v| v.as_str()).unwrap_or("").to_ascii_lowercase() == want_net
+                && ev.get("token").and_then(|v| v.as_str()).unwrap_or("").to_ascii_lowercase() == want_tok
+                && ev.get("authorizer").and_then(|v| v.as_str()).unwrap_or("").to_ascii_lowercase() == want_from
+                && ev.get("nonce").and_then(|v| v.as_str()).unwrap_or("").to_ascii_lowercase() == want_nonce
+        })
+        .collect();
 
     if !auth_state {
+        if !matching_target.is_empty() {
+            return retain_eip3009_v6("unresolved_contradictory_state");
+        }
         if block_time > valid_before && covered >= valid_before {
             return Eip3009Decision {
                 reservation_action: "eligible_for_release",
@@ -250,41 +332,17 @@ fn evaluate_eip3009_v6(fx: &Value) -> Eip3009Decision {
                 outcome: "pass",
             };
         }
-        return Eip3009Decision {
-            reservation_action: "retain",
-            eligible_for_release: false,
-            settlement_state: "unknown",
-            http_status: 503,
-            error: Some("payment_unresolved"),
-            outcome: "undecided",
-        };
+        return retain_eip3009_v6("unknown");
     }
-
-    let want_net = auth["network"].as_str().unwrap().to_ascii_lowercase();
-    let want_tok = auth["token"].as_str().unwrap().to_ascii_lowercase();
-    let want_from = auth["from"].as_str().unwrap().to_ascii_lowercase();
-    let want_to = auth["to"].as_str().unwrap().to_ascii_lowercase();
-    let want_val = auth["value"].as_str().unwrap();
-    let want_nonce = auth["nonce"].as_str().unwrap().to_ascii_lowercase();
 
     let mut used = 0usize;
     let mut canceled = 0usize;
-    for ev in cr["events"].as_array().unwrap() {
-        if !ev["finalized"].as_bool().unwrap_or(false) {
-            continue;
-        }
-        let ev_net = ev["network"].as_str().unwrap_or("").to_ascii_lowercase();
-        let ev_tok = ev["token"].as_str().unwrap_or("").to_ascii_lowercase();
-        let ev_auth = ev["authorizer"].as_str().unwrap_or("").to_ascii_lowercase();
-        let ev_nonce = ev["nonce"].as_str().unwrap_or("").to_ascii_lowercase();
-        if ev_net != want_net || ev_tok != want_tok || ev_auth != want_from || ev_nonce != want_nonce {
-            continue;
-        }
+    for ev in matching_target {
         match ev["event"].as_str().unwrap_or("") {
             "AuthorizationUsed" => {
                 let ev_to = ev["transferTo"].as_str().unwrap_or("").to_ascii_lowercase();
                 let ev_val = ev["transferValue"].as_str().unwrap_or("");
-                if ev_to == want_to && ev_val == want_val {
+                if ev_to == want_to && ev_val == val {
                     used += 1;
                 }
             }
@@ -312,14 +370,7 @@ fn evaluate_eip3009_v6(fx: &Value) -> Eip3009Decision {
             outcome: "pass",
         };
     }
-    Eip3009Decision {
-        reservation_action: "retain",
-        eligible_for_release: false,
-        settlement_state: "unresolved_ambiguous_state",
-        http_status: 503,
-        error: Some("payment_unresolved"),
-        outcome: "undecided",
-    }
+    retain_eip3009_v6("unresolved_ambiguous_state")
 }
 
 fn base64url_nopad_decode(input: &str) -> Result<Vec<u8>, String> {
@@ -429,7 +480,7 @@ fn verifies_x402_delivery_recovery_v6_and_fzdl_v2_offline() {
         }
     }
     assert_eq!(upstream_subset, 6);
-    assert_eq!(pack["injectedFaults"].as_array().unwrap().len(), 16);
+    assert_eq!(pack["injectedFaults"].as_array().unwrap().len(), 19);
 
     let fizzl_obs = &pack["evidenceCatalog"]["agentOsFizzlTestnet"]["observed"];
     for key in ["handlerRuns", "completedExecutions", "answersServed", "droppedOriginalBodySha256"] {
@@ -454,10 +505,18 @@ fn verifies_x402_delivery_recovery_v6_and_fzdl_v2_offline() {
     }
     assert_eq!(attempts, vec![1000, 1003, 1006, 1009]);
 
-    // 6. All 7 EIP-3009 settlement uncertainty & false-match sibling-nonce fixtures
+    // 6. All 9 EIP-3009 settlement uncertainty, false-match, missing/contradictory evidence & association fixtures
     let fixtures = pack["eip3009SettlementUncertainty"]["fixtures"].as_array().unwrap();
-    assert_eq!(fixtures.len(), 7);
+    assert_eq!(fixtures.len(), 9);
+    let mut used_fx: Option<&Value> = None;
+    let mut expired_fx: Option<&Value> = None;
     for fx in fixtures {
+        if fx["id"].as_str() == Some("eip3009-authorization-used") {
+            used_fx = Some(fx);
+        }
+        if fx["id"].as_str() == Some("eip3009-unused-after-verified-expiry") {
+            expired_fx = Some(fx);
+        }
         let got = evaluate_eip3009_v6(fx);
         let exp = &fx["expectedDecision"];
         assert_eq!(got.reservation_action, exp["reservationAction"].as_str().unwrap(), "fixture {}", fx["id"]);
@@ -473,6 +532,37 @@ fn verifies_x402_delivery_recovery_v6_and_fzdl_v2_offline() {
             assert_eq!(dec_true.settlement_state, "unresolved_ambiguous_state");
             assert_eq!(dec_true.http_status, 503);
         }
+    }
+    // Missing/malformed & contradictory evidence negative controls in Rust
+    let exp_fx = expired_fx.expect("eip3009-unused-after-verified-expiry");
+    let use_fx = used_fx.expect("eip3009-authorization-used");
+    let mut omitted = exp_fx.clone();
+    omitted["chainRead"].as_object_mut().unwrap().remove("authorizationState");
+    let dec_omitted = evaluate_eip3009_v6(&omitted);
+    assert!(!dec_omitted.eligible_for_release && dec_omitted.http_status == 503 && dec_omitted.settlement_state == "unresolved_missing_or_malformed_evidence");
+
+    let mut string_state = exp_fx.clone();
+    string_state["chainRead"]["authorizationState"] = Value::String("false".to_string());
+    let dec_str = evaluate_eip3009_v6(&string_state);
+    assert!(!dec_str.eligible_for_release && dec_str.http_status == 503 && dec_str.settlement_state == "unresolved_missing_or_malformed_evidence");
+
+    let mut future_cov = exp_fx.clone();
+    let bt = exp_fx["chainClock"]["blockTimeSec"].as_i64().unwrap();
+    future_cov["chainRead"]["lookupCoveredThroughSec"] = Value::Number((bt + 60).into());
+    let dec_cov = evaluate_eip3009_v6(&future_cov);
+    assert!(!dec_cov.eligible_for_release && dec_cov.http_status == 503 && dec_cov.settlement_state == "unresolved_contradictory_state");
+
+    // Reservation-to-fixture authorization association checks in Rust
+    assert!(verify_reservation_authorization_association_v6(&use_fx["authorization"], &use_fx["authorization"]));
+    assert!(!verify_reservation_authorization_association_v6(&use_fx["authorization"], &exp_fx["authorization"]));
+    for (field, val) in [
+        ("from", "0x9999999999999999999999999999999999999999"),
+        ("token", "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"),
+        ("network", "eip155:8453"),
+    ] {
+        let mut altered = use_fx["authorization"].clone();
+        altered[field] = Value::String(val.to_string());
+        assert!(!verify_reservation_authorization_association_v6(&use_fx["authorization"], &altered));
     }
 
     // 7. Separate offline FZDL v2 historical fixture structural, CBOR, Merkle leaf, continuity & commitment verification

@@ -292,41 +292,43 @@ type v6Eip3009Event struct {
 	Finalized     bool   `json:"finalized"`
 }
 
+type v6Eip3009Authorization struct {
+	Network        string `json:"network"`
+	Token          string `json:"token"`
+	From           string `json:"from"`
+	To             string `json:"to"`
+	Value          string `json:"value"`
+	Nonce          string `json:"nonce"`
+	ValidAfterSec  *int64 `json:"validAfterSec"`
+	ValidBeforeSec *int64 `json:"validBeforeSec"`
+}
+
 type v6Eip3009Fixture struct {
 	ID         string `json:"id"`
 	CaseID     string `json:"caseId"`
 	Subcase    string `json:"subcase"`
 	ChainClock struct {
-		BlockTimeSec       int64 `json:"blockTimeSec"`
-		Finalized          bool  `json:"finalized"`
-		StaleChainSnapshot bool  `json:"staleChainSnapshot"`
+		BlockTimeSec       *int64 `json:"blockTimeSec"`
+		Finalized          *bool  `json:"finalized"`
+		StaleChainSnapshot *bool  `json:"staleChainSnapshot"`
 	} `json:"chainClock"`
-	Authorization struct {
-		Network        string `json:"network"`
-		Token          string `json:"token"`
-		From           string `json:"from"`
-		To             string `json:"to"`
-		Value          string `json:"value"`
-		Nonce          string `json:"nonce"`
-		ValidAfterSec  int64  `json:"validAfterSec"`
-		ValidBeforeSec int64  `json:"validBeforeSec"`
-	} `json:"authorization"`
-	ChainRead struct {
-		AuthorizationState      bool             `json:"authorizationState"`
-		LookupCoveredThroughSec int64            `json:"lookupCoveredThroughSec"`
-		Events                  []v6Eip3009Event `json:"events"`
-		Finalized               bool             `json:"finalized"`
-		Stale                   bool             `json:"stale"`
+	Authorization v6Eip3009Authorization `json:"authorization"`
+	ChainRead     struct {
+		AuthorizationState      *bool             `json:"authorizationState"`
+		LookupCoveredThroughSec *int64            `json:"lookupCoveredThroughSec"`
+		Events                  *[]v6Eip3009Event `json:"events"`
+		Finalized               *bool             `json:"finalized"`
+		Stale                   *bool             `json:"stale"`
 	} `json:"chainRead"`
 	ExpectedDecision struct {
-		ReservationAction           string  `json:"reservationAction"`
-		EligibleForRelease          bool    `json:"eligibleForRelease"`
-		SettlementState             string  `json:"settlementState"`
-		HTTPStatus                  int     `json:"httpStatus"`
-		Error                       *string `json:"error"`
-		ForbidRetryAfter            bool    `json:"forbidRetryAfter"`
-		ForbidAutoReplacementPayment bool   `json:"forbidAutoReplacementPayment"`
-		Outcome                     string  `json:"outcome"`
+		ReservationAction            string  `json:"reservationAction"`
+		EligibleForRelease           bool    `json:"eligibleForRelease"`
+		SettlementState              string  `json:"settlementState"`
+		HTTPStatus                   int     `json:"httpStatus"`
+		Error                        *string `json:"error"`
+		ForbidRetryAfter             bool    `json:"forbidRetryAfter"`
+		ForbidAutoReplacementPayment bool    `json:"forbidAutoReplacementPayment"`
+		Outcome                      string  `json:"outcome"`
 	} `json:"expectedDecision"`
 }
 
@@ -341,38 +343,92 @@ type v6Eip3009Decision struct {
 	Outcome                      string
 }
 
+func retainEip3009Go(state string) v6Eip3009Decision {
+	return v6Eip3009Decision{
+		ReservationAction:            "retain",
+		EligibleForRelease:           false,
+		SettlementState:              state,
+		HTTPStatus:                   503,
+		Error:                        "payment_unresolved",
+		ForbidRetryAfter:             true,
+		ForbidAutoReplacementPayment: true,
+		Outcome:                      "undecided",
+	}
+}
+
+func verifyReservationAuthorizationAssociationV6Go(bound v6Eip3009Authorization, supplied v6Eip3009Authorization) bool {
+	if bound.ValidAfterSec == nil || bound.ValidBeforeSec == nil || supplied.ValidAfterSec == nil || supplied.ValidBeforeSec == nil {
+		return false
+	}
+	return strings.EqualFold(bound.Network, supplied.Network) &&
+		strings.EqualFold(bound.Token, supplied.Token) &&
+		strings.EqualFold(bound.From, supplied.From) &&
+		strings.EqualFold(bound.To, supplied.To) &&
+		bound.Value == supplied.Value &&
+		strings.EqualFold(bound.Nonce, supplied.Nonce) &&
+		*bound.ValidAfterSec == *supplied.ValidAfterSec &&
+		*bound.ValidBeforeSec == *supplied.ValidBeforeSec
+}
+
 func evaluateEip3009V6Go(fx v6Eip3009Fixture) v6Eip3009Decision {
-	if !fx.ChainClock.Finalized || fx.ChainClock.StaleChainSnapshot || !fx.ChainRead.Finalized || fx.ChainRead.Stale {
-		return v6Eip3009Decision{
-			ReservationAction: "retain", EligibleForRelease: false, SettlementState: "unknown",
-			HTTPStatus: 503, Error: "payment_unresolved", ForbidRetryAfter: true, ForbidAutoReplacementPayment: true, Outcome: "undecided",
+	// Require explicit authoritative evidence — missing/null/malformed fields NEVER coerce to false or release!
+	if fx.ChainClock.Finalized == nil || fx.ChainClock.StaleChainSnapshot == nil ||
+		fx.ChainRead.Finalized == nil || fx.ChainRead.Stale == nil ||
+		fx.ChainRead.AuthorizationState == nil || fx.ChainRead.Events == nil ||
+		fx.ChainClock.BlockTimeSec == nil || fx.ChainRead.LookupCoveredThroughSec == nil ||
+		fx.Authorization.ValidAfterSec == nil || fx.Authorization.ValidBeforeSec == nil {
+		return retainEip3009Go("unresolved_missing_or_malformed_evidence")
+	}
+	if strings.TrimSpace(fx.Authorization.Network) == "" ||
+		strings.TrimSpace(fx.Authorization.Token) == "" ||
+		strings.TrimSpace(fx.Authorization.From) == "" ||
+		strings.TrimSpace(fx.Authorization.To) == "" ||
+		strings.TrimSpace(fx.Authorization.Value) == "" ||
+		strings.TrimSpace(fx.Authorization.Nonce) == "" ||
+		*fx.ChainClock.BlockTimeSec <= 0 ||
+		*fx.ChainRead.LookupCoveredThroughSec <= 0 ||
+		*fx.Authorization.ValidAfterSec <= 0 ||
+		*fx.Authorization.ValidBeforeSec <= *fx.Authorization.ValidAfterSec {
+		return retainEip3009Go("unresolved_missing_or_malformed_evidence")
+	}
+
+	if !*fx.ChainClock.Finalized || *fx.ChainClock.StaleChainSnapshot || !*fx.ChainRead.Finalized || *fx.ChainRead.Stale {
+		return retainEip3009Go("unknown")
+	}
+	if *fx.ChainRead.LookupCoveredThroughSec > *fx.ChainClock.BlockTimeSec {
+		return retainEip3009Go("unresolved_contradictory_state")
+	}
+
+	var matchingTarget []v6Eip3009Event
+	for _, ev := range *fx.ChainRead.Events {
+		if !ev.Finalized {
+			continue
+		}
+		if strings.EqualFold(ev.Network, fx.Authorization.Network) &&
+			strings.EqualFold(ev.Token, fx.Authorization.Token) &&
+			strings.EqualFold(ev.Authorizer, fx.Authorization.From) &&
+			strings.EqualFold(ev.Nonce, fx.Authorization.Nonce) {
+			matchingTarget = append(matchingTarget, ev)
 		}
 	}
-	if !fx.ChainRead.AuthorizationState {
-		if fx.ChainClock.BlockTimeSec > fx.Authorization.ValidBeforeSec &&
-			fx.ChainRead.LookupCoveredThroughSec >= fx.Authorization.ValidBeforeSec {
+
+	if !*fx.ChainRead.AuthorizationState {
+		if len(matchingTarget) > 0 {
+			return retainEip3009Go("unresolved_contradictory_state")
+		}
+		if *fx.ChainClock.BlockTimeSec > *fx.Authorization.ValidBeforeSec &&
+			*fx.ChainRead.LookupCoveredThroughSec >= *fx.Authorization.ValidBeforeSec {
 			return v6Eip3009Decision{
 				ReservationAction: "eligible_for_release", EligibleForRelease: true, SettlementState: "confirmed_unused_expired",
 				HTTPStatus: 402, Error: "authorization_expired_unused", ForbidRetryAfter: true, ForbidAutoReplacementPayment: true, Outcome: "pass",
 			}
 		}
-		return v6Eip3009Decision{
-			ReservationAction: "retain", EligibleForRelease: false, SettlementState: "unknown",
-			HTTPStatus: 503, Error: "payment_unresolved", ForbidRetryAfter: true, ForbidAutoReplacementPayment: true, Outcome: "undecided",
-		}
+		return retainEip3009Go("unknown")
 	}
+
 	usedCount := 0
 	canceledCount := 0
-	for _, ev := range fx.ChainRead.Events {
-		if !ev.Finalized {
-			continue
-		}
-		if !strings.EqualFold(ev.Network, fx.Authorization.Network) ||
-			!strings.EqualFold(ev.Token, fx.Authorization.Token) ||
-			!strings.EqualFold(ev.Authorizer, fx.Authorization.From) ||
-			!strings.EqualFold(ev.Nonce, fx.Authorization.Nonce) {
-			continue
-		}
+	for _, ev := range matchingTarget {
 		if ev.Event == "AuthorizationUsed" &&
 			strings.EqualFold(ev.TransferTo, fx.Authorization.To) &&
 			ev.TransferValue == fx.Authorization.Value {
@@ -393,10 +449,7 @@ func evaluateEip3009V6Go(fx v6Eip3009Fixture) v6Eip3009Decision {
 			HTTPStatus: 402, Error: "authorization_canceled", ForbidRetryAfter: true, ForbidAutoReplacementPayment: true, Outcome: "pass",
 		}
 	}
-	return v6Eip3009Decision{
-		ReservationAction: "retain", EligibleForRelease: false, SettlementState: "unresolved_ambiguous_state",
-		HTTPStatus: 503, Error: "payment_unresolved", ForbidRetryAfter: true, ForbidAutoReplacementPayment: true, Outcome: "undecided",
-	}
+	return retainEip3009Go("unresolved_ambiguous_state")
 }
 
 func decodeCborTextRegisterDataGo(hexStr string) (map[string]any, error) {
@@ -539,9 +592,9 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 		}
 	}
 
-	// 4. Case inventory (exact V6-01..V6-20), 16 faults, and null-observation preservation
-	if len(pack.Cases) != 20 || len(pack.InjectedFaults) != 16 {
-		t.Fatalf("expected 20 cases & 16 faults, got %d & %d", len(pack.Cases), len(pack.InjectedFaults))
+	// 4. Case inventory (exact V6-01..V6-20), 19 faults, and null-observation preservation
+	if len(pack.Cases) != 20 || len(pack.InjectedFaults) != 19 {
+		t.Fatalf("expected 20 cases & 19 faults, got %d & %d", len(pack.Cases), len(pack.InjectedFaults))
 	}
 	upstreamCount := 0
 	for i, c := range pack.Cases {
@@ -591,11 +644,18 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 		t.Fatalf("unexpected retry schedule: %v", times)
 	}
 
-	// 6. All 7 EIP-3009 settlement uncertainty & false-match sibling-nonce fixtures
-	if len(pack.Eip3009SettlementUncertainty.Fixtures) != 7 {
-		t.Fatalf("expected 7 EIP-3009 fixtures, got %d", len(pack.Eip3009SettlementUncertainty.Fixtures))
+	// 6. All 9 EIP-3009 settlement uncertainty, false-match, missing/contradictory evidence & association fixtures
+	if len(pack.Eip3009SettlementUncertainty.Fixtures) != 9 {
+		t.Fatalf("expected 9 EIP-3009 fixtures, got %d", len(pack.Eip3009SettlementUncertainty.Fixtures))
 	}
+	var usedFixture, expiredFixture v6Eip3009Fixture
 	for _, fx := range pack.Eip3009SettlementUncertainty.Fixtures {
+		if fx.ID == "eip3009-authorization-used" {
+			usedFixture = fx
+		}
+		if fx.ID == "eip3009-unused-after-verified-expiry" {
+			expiredFixture = fx
+		}
 		got := evaluateEip3009V6Go(fx)
 		wantErr := ""
 		if fx.ExpectedDecision.Error != nil {
@@ -614,12 +674,47 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 		if fx.Subcase == "V6-15.eip3009-false-match" {
 			// Also verify authorizationState=true with only sibling/wrong-network/wrong-token events remains unresolved!
 			fxTrue := fx
-			fxTrue.ChainRead.AuthorizationState = true
+			tBool := true
+			fxTrue.ChainRead.AuthorizationState = &tBool
 			decTrue := evaluateEip3009V6Go(fxTrue)
 			if decTrue.SettlementState != "unresolved_ambiguous_state" || decTrue.HTTPStatus != 503 {
 				t.Fatalf("V6-15.eip3009-false-match false-matched when authorizationState=true: %+v", decTrue)
 			}
 		}
+	}
+	// Missing/malformed negative controls in Go (omitted authorizationState & lookupCoveredThrough > blockTimeSec)
+	omittedAuthFx := expiredFixture
+	omittedAuthFx.ChainRead.AuthorizationState = nil
+	if dec := evaluateEip3009V6Go(omittedAuthFx); dec.EligibleForRelease || dec.HTTPStatus != 503 || dec.SettlementState != "unresolved_missing_or_malformed_evidence" {
+		t.Fatalf("omitted authorizationState must retain reservation, got %+v", dec)
+	}
+	contradictoryClockFx := expiredFixture
+	futureCovered := *expiredFixture.ChainClock.BlockTimeSec + 60
+	contradictoryClockFx.ChainRead.LookupCoveredThroughSec = &futureCovered
+	if dec := evaluateEip3009V6Go(contradictoryClockFx); dec.EligibleForRelease || dec.HTTPStatus != 503 || dec.SettlementState != "unresolved_contradictory_state" {
+		t.Fatalf("lookupCoveredThrough > blockTimeSec must retain reservation, got %+v", dec)
+	}
+	// Reservation-to-fixture authorization association check in Go: unrelated internally consistent fixture MUST NOT match!
+	if !verifyReservationAuthorizationAssociationV6Go(usedFixture.Authorization, usedFixture.Authorization) {
+		t.Fatalf("identical authorization identity must associate")
+	}
+	if verifyReservationAuthorizationAssociationV6Go(usedFixture.Authorization, expiredFixture.Authorization) {
+		t.Fatalf("different nonce fixture must NOT associate with original reservation")
+	}
+	diffAuth := usedFixture.Authorization
+	diffAuth.From = "0x9999999999999999999999999999999999999999"
+	if verifyReservationAuthorizationAssociationV6Go(usedFixture.Authorization, diffAuth) {
+		t.Fatalf("different authorizer fixture must NOT associate with original reservation")
+	}
+	diffTok := usedFixture.Authorization
+	diffTok.Token = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+	if verifyReservationAuthorizationAssociationV6Go(usedFixture.Authorization, diffTok) {
+		t.Fatalf("different token fixture must NOT associate with original reservation")
+	}
+	diffNet := usedFixture.Authorization
+	diffNet.Network = "eip155:8453"
+	if verifyReservationAuthorizationAssociationV6Go(usedFixture.Authorization, diffNet) {
+		t.Fatalf("different network fixture must NOT associate with original reservation")
 	}
 
 	// 7. Separate offline FZDL v2 historical evidence structural, CBOR, Merkle leaf, continuity & commitment verification
@@ -817,5 +912,5 @@ func TestX402DeliveryRecoveryV6AndFzdlV2(t *testing.T) {
 		t.Fatalf("FZDL v2 claimSeparation flags violated: %#v", manifest.ClaimSeparation)
 	}
 
-	t.Logf("PASS Go v6 conformance: 20/20 case declarations, 5 sealed profiles, 11 binding mutations, 7 EIP-3009 uncertainty & false-match fixtures, and separate FZDL v2 offline structural/commitment checks.")
+	t.Logf("PASS Go v6 conformance: 20/20 case declarations, 5 sealed profiles, 11 binding mutations, 9 EIP-3009 uncertainty & regression fixtures, and separate FZDL v2 offline structural/commitment checks.")
 }
