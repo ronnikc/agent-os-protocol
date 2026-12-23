@@ -169,17 +169,12 @@ async function main(): Promise<void> {
     assert.equal(payload.minted[0].mandate.spendingCapUsd, 15);
   });
 
-  await test('3. Panel UI wires #btn-open-identity-wallet & 4-step Zero-Chrome Identity & Wallet Wizard', () => {
-    const indexHtml = readFileSync(join(REPO_ROOT, 'agent-os-panel/index.html'), 'utf8');
-    assert.ok(indexHtml.includes('id="btn-open-identity-wallet"'));
-    assert.ok(readFileSync(join(REPO_ROOT, 'agent-os-panel/main.js'), 'utf8').includes("import './tabs/identity-wallet.js'"));
-
-    const iwJs = readFileSync(join(REPO_ROOT, 'agent-os-panel/tabs/identity-wallet.js'), 'utf8');
-    assert.ok(iwJs.includes('Concordium Mainnet'));
-    assert.ok(iwJs.includes('Switch to Testnet (Free Sandbox)'));
-    assert.ok(iwJs.includes('/api/wallet/passkey/recover'));
-    assert.ok(iwJs.includes('/api/wallet/agents/mint-batch'));
-    assert.ok(iwJs.includes('identity-callback-return'));
+  await test('3. Modern Desktop Workbench wires Wallet & Identity views (classic agent-os-panel/ retired in DEL-08)', () => {
+    const walletView = readFileSync(join(REPO_ROOT, 'apps/workbench-ui/src/views/WalletAndApprovalsView.tsx'), 'utf8');
+    assert.ok(walletView.includes('Wallet') && walletView.includes('Approvals'));
+    const routesSrc = readFileSync(join(REPO_ROOT, 'agent-os/scripts/panel-routes/wallet-vault-routes.ts'), 'utf8');
+    assert.ok(routesSrc.includes('/api/wallet/passkey/recover'));
+    assert.ok(routesSrc.includes('/api/wallet/agents/mint-batch'));
   });
 
   console.log(`\nverify-agent-id-flow: ${passed} passed, ${failed} failed`);

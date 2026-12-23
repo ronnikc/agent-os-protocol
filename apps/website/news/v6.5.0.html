@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'self';">
+  <title>Agent OS Protocol v6.5.0: Full 6.x Functional Parity, Local LLMs &amp; Opt-In Forge Website Refresh &amp; Recovery Hardening | Agent OS Protocol</title>
+  <meta name="description" content="v6.5.0 delivers Phase 42 (Sprints 42.0.0–42.0.9, PRs #787–#791, and independent review &amp; fix sprint #792): reconciles all 18 UI and runtime roots against…">
+  <link rel="canonical" href="https://agent-os-protocol.com/news/v6.5.0.html">
+  <link rel="alternate" type="application/rss+xml" title="Agent OS Protocol — Release News" href="https://agent-os-protocol.com/news/rss.xml">
+  <meta property="og:site_name" content="Agent OS Protocol">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:type" content="article">
+  <meta property="og:url" content="https://agent-os-protocol.com/news/v6.5.0.html">
+  <meta property="og:title" content="Agent OS Protocol v6.5.0: Full 6.x Functional Parity, Local LLMs &amp; Opt-In Forge Website…">
+  <meta property="og:description" content="v6.5.0 delivers Phase 42 (Sprints 42.0.0–42.0.9, PRs #787–#791, and independent review &amp; fix sprint #792): reconciles all 18 UI and runtime roots against…">
+  <meta property="og:image" content="https://agent-os-protocol.com/images/og-card.jpg">
+  <meta property="og:image:secure_url" content="https://agent-os-protocol.com/images/og-card.jpg">
+  <meta property="og:image:type" content="image/jpeg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Agent OS Protocol — Accountable AI Agent Orchestration (Open Protocol v2.0, Cryptographic Receipts, Apache-2.0)">
+  <meta property="article:published_time" content="2026-12-23T12:00:00Z">
+  <meta property="article:modified_time" content="2026-12-23T12:00:00Z">
+  <meta property="article:author" content="https://agent-os-protocol.com/">
+  <meta property="article:section" content="Releases">
+  <meta property="article:tag" content="v6.5.0">
+  <meta property="article:tag" content="Minor Release">
+  <meta property="article:tag" content="Phase 42">
+  <meta property="article:tag" content="Local LLMs">
+  <meta property="article:tag" content="Agent OS Forge">
+  <meta property="article:tag" content="Functional Parity">
+  <meta property="article:tag" content="Recovery Hardening">
+  <meta property="article:tag" content="Visual Tour">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:site" content="@VikingTechGuy">
+  <meta name="twitter:creator" content="@VikingTechGuy">
+  <meta name="twitter:title" content="Agent OS Protocol v6.5.0: Full 6.x Functional Parity, Local LLMs &amp; Opt-In Forge Website…">
+  <meta name="twitter:description" content="v6.5.0 delivers Phase 42 (Sprints 42.0.0–42.0.9, PRs #787–#791, and independent review &amp; fix sprint #792): reconciles all 18 UI and runtime roots against…">
+  <meta name="twitter:image" content="https://agent-os-protocol.com/images/og-card.jpg">
+  <meta name="twitter:image:alt" content="Agent OS Protocol — Accountable AI Agent Orchestration (Open Protocol v2.0, Cryptographic Receipts, Apache-2.0)">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <meta name="theme-color" content="#080f1d">
+  <link rel="stylesheet" href="/shared/phase38-design-system.css">
+  <link rel="stylesheet" href="/shared/site-shell.css">
+  <link rel="stylesheet" href="/verify/verifier.css">
+  <script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "BlogPosting",
+  "mainEntityOfPage": {
+    "@type": "WebPage",
+    "@id": "https://agent-os-protocol.com/news/v6.5.0.html"
+  },
+  "headline": "Agent OS Protocol v6.5.0: Full 6.x Functional Parity, Local LLMs & Opt-In Forge Website Refresh & Recovery Hardening",
+  "description": "v6.5.0 delivers Phase 42 (Sprints 42.0.0–42.0.9, PRs #787–#791, and independent review & fix sprint #792): reconciles all 18 UI and runtime roots against the shipped 6.x codebase and closes all 104 capability checks (A01–C43) and 12 cross-product connected journeys (X01–X12) with 9 permanent verify-phase42 suites wired into verify-all; refreshes the public website with prominent Local LLMs and Opt-In Local Training (Agent OS Forge) coverage (#local-ai-forge) across the homepage, /features/, /resources/ (47 destinations), and /llms.txt, updated What Can You Do Today (#workflows) and Supported Apps (#supported-apps) sections, zero stale metrics, and 20 unique retaken dark-mode 6.x Visual Tour screenshots including Local LLMs and Forge Training; hardens Wallet deploy/return-funds locks and finality disclosures (A07/A08), Launch rename $0 spending-scope resets (A09/A14/A17/A36), Marketplace workspace draft clearing and separate Hide vs Revoke moderation (A19/A22/A23), Services deletion confirmation and paid-order retention (A28), sanitized order receipt export and delayed-delivery vs support-case separation (A31), Hosted Panel expected_terms_digest approval binding, 502 recovery, and 401/403 draft cleanup (B05/B17), Companion timer/grant cleanup and scoped service-worker cache isolation (B21/B22), and Desktop Workbench persistent room-scoped attachments surviving Panel restarts with replay deduplication (C14) plus Living Memory v3 and Knowledge Base v2 API-contract fixes (C15/C16). Moderated human usability (J01–J08, W64-01), physical assistive technology (W64-12), physical multi-OS/GPU installer and tray/keychain acceptance (A32, C01, C02, C29, C30, X09, X10, D01–D14, W01–W15), field RUM (W64-13), ad-hoc macOS / optional unsigned Windows signing, conditional partner/Mainnet rails (A34 Fizzl Pay quote-only, C24 Mainnet PLL), unsuffixed Go nested modules, optional verifier RUSTSEC-2026-0620, and parallel Draft PRs #647 and #781 remain separate gates.",
+  "image": {
+    "@type": "ImageObject",
+    "url": "https://agent-os-protocol.com/images/og-card.jpg",
+    "width": 1200,
+    "height": 630
+  },
+  "datePublished": "2026-12-23T12:00:00Z",
+  "dateModified": "2026-12-23T12:00:00Z",
+  "url": "https://agent-os-protocol.com/news/v6.5.0.html",
+  "author": {
+    "@type": "Organization",
+    "name": "Agent OS Protocol / R Digital",
+    "url": "https://agent-os-protocol.com"
+  },
+  "publisher": {
+    "@type": "Organization",
+    "name": "R Digital",
+    "url": "https://r-digital.tech/"
+  },
+  "keywords": "v6.5.0, Minor Release, Phase 42, Local LLMs, Agent OS Forge, Functional Parity, Recovery Hardening, Visual Tour"
+}
+  </script>
+</head>
+<body>
+  <a class="p38-skip-link" href="#main-content">Skip to main content</a>
+
+  <header class="p41-site-header">
+    <div class="p41-header-inner">
+      <a class="p41-brand" href="/">
+        <svg aria-hidden="true" viewBox="0 0 24 24" width="28" height="28">
+          <defs>
+            <linearGradient id="p41-g1" x1="0%" y1="100%" x2="100%" y2="0%"><stop offset="0%" stop-color="#00E5D4"/><stop offset="100%" stop-color="#318CFF"/></linearGradient>
+            <linearGradient id="p41-g2" x1="0%" y1="100%" x2="100%" y2="0%"><stop offset="0%" stop-color="#318CFF"/><stop offset="100%" stop-color="#9B5CFF"/></linearGradient>
+            <linearGradient id="p41-g3" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#9B5CFF"/><stop offset="100%" stop-color="#C85BFF"/></linearGradient>
+            <linearGradient id="p41-g4" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#00E5D4"/><stop offset="100%" stop-color="#00C0B0"/></linearGradient>
+          </defs>
+          <path d="M 6.5,19.5 L 2.5,12.5 L 6.8,12.5 L 9.3,16.8 Z" fill="url(#p41-g4)"/>
+          <path d="M 2.5,11.5 L 6.5,4.5 L 9.3,7.2 L 6.8,11.5 Z" fill="url(#p41-g1)"/>
+          <path d="M 7.5,3.5 L 16.5,3.5 L 14.2,7.0 L 9.8,7.0 Z" fill="url(#p41-g2)"/>
+          <path d="M 17.5,4.5 L 21.5,11.5 L 17.2,11.5 L 14.7,7.2 Z" fill="url(#p41-g3)"/>
+          <path d="M 21.5,12.5 L 17.5,19.5 L 14.7,16.8 L 17.2,12.5 Z" fill="url(#p41-g2)"/>
+          <path d="M 16.5,20.5 L 7.5,20.5 L 9.8,17.0 L 14.2,17.0 Z" fill="url(#p41-g1)"/>
+          <path d="M 14.2,7.0 L 17.2,11.5 L 14.2,17.0 L 11.2,11.5 Z" fill="rgba(155, 92, 255, 0.15)" stroke="#9B5CFF" stroke-width="0.5"/>
+        </svg>
+        <span class="p41-brand-text">Agent OS Protocol</span>
+      </a>
+      <nav class="p41-nav" aria-label="Primary navigation">
+        <a href="/features/">Features</a>
+        <a href="/catalog/">Catalog</a>
+        <a href="/quickstart/">Quickstart</a>
+        <a href="https://lobby.agent-os-protocol.com/" target="_blank" rel="noopener noreferrer">Lobby</a>
+        <a href="/launch/">Create</a>
+        <a href="/services/">Services</a>
+        <a href="/marketplace/">Marketplace</a>
+        <a href="/resources/">Resources</a>
+      </nav>
+      <div class="p41-header-actions">
+        <a class="p41-github-link" href="https://github.com/ronnikc/agent-os-protocol" target="_blank" rel="noopener noreferrer">GitHub <span class="sr-only">(opens in a new tab)</span></a>
+        <a class="p41-download-link" href="/download/">Download</a>
+        <button id="p41-site-menu-btn" type="button" class="p41-menu-btn" aria-haspopup="dialog" aria-controls="p41-site-menu-dialog" aria-expanded="false">Site menu</button>
+      </div>
+    </div>
+  </header>
+
+  <dialog id="p41-site-menu-dialog" class="p41-menu-dialog" aria-labelledby="p41-menu-title">
+    <div class="p41-menu-dialog-inner">
+      <div class="p41-menu-head">
+        <h2 id="p41-menu-title">Site menu</h2>
+        <button type="button" class="p41-menu-close" data-p41-menu-close>Close</button>
+      </div>
+      <div>
+        <p class="p41-menu-group-label">Primary destinations</p>
+        <ul class="p41-menu-list">
+          <li><a href="/">Home</a></li>
+          <li><a href="/features/">Features</a></li>
+          <li><a href="/catalog/">Catalog</a></li>
+          <li><a href="/quickstart/">Quickstart</a></li>
+          <li><a href="https://lobby.agent-os-protocol.com/" target="_blank" rel="noopener noreferrer">Lobby</a></li>
+          <li><a href="/launch/">Create</a></li>
+          <li><a href="/services/">Services</a></li>
+          <li><a href="/marketplace/">Marketplace</a></li>
+          <li><a href="/resources/">Resources</a></li>
+          <li><a href="/download/">Download</a></li>
+        </ul>
+      </div>
+      <div>
+        <p class="p41-menu-group-label">Trust, Wallet &amp; News</p>
+        <ul class="p41-menu-list">
+          <li><a href="/trust/">Trust &amp; Evidence</a></li>
+          <li><a href="/verify/">Offline Verifier</a></li>
+          <li><a href="/wallet/">Agent Wallet</a></li>
+          <li><a href="/news/">Release News</a></li>
+          <li><a href="https://lobby.agent-os-protocol.com/panel/" target="_blank" rel="noopener noreferrer">Guest Panel</a></li>
+          <li><a href="https://github.com/ronnikc/agent-os-protocol" target="_blank" rel="noopener noreferrer">GitHub</a></li>
+        </ul>
+      </div>
+    </div>
+  </dialog>
+
+  <main id="main-content" class="p41-page">
+    <nav class="p41-breadcrumbs" aria-label="Breadcrumb">
+      <a href="/">Home</a>
+      <span aria-hidden="true">/</span>
+      <a href="/news/">News</a>
+      <span aria-hidden="true">/</span>
+      <span aria-current="page">v6.5.0</span>
+    </nav>
+
+    <article class="p41-page-hero">
+      <div class="p41-meta-row">
+        <span class="p41-tag mint">v6.5.0</span>
+        <span class="p41-tag">Phase 42 (Sprints 42.0.0–42.0.9) — Full 6.x Functional Parity (104 Capabilities &amp; 12 Connected Journeys), Local LLMs &amp; Forge Website Overhaul &amp; End-to-End Recovery Hardening</span>
+        <time class="p41-tag" datetime="2026-12-23">December 23, 2026</time>
+        <span class="p41-tag">3 min read</span>
+      </div>
+      <h1 class="p38-h1">Agent OS Protocol v6.5.0: Full 6.x Functional Parity, Local LLMs &amp; Opt-In Forge Website Refresh &amp; Recovery Hardening</h1>
+      <p>v6.5.0 delivers Phase 42 (Sprints 42.0.0–42.0.9, PRs #787–#791, and independent review &amp; fix sprint #792): reconciles all 18 UI and runtime roots against the shipped 6.x codebase and closes all 104 capability checks (A01–C43) and 12 cross-product connected journeys (X01–X12) with 9 permanent verify-phase42 suites wired into verify-all; refreshes the public website with prominent Local LLMs and Opt-In Local Training (Agent OS Forge) coverage (#local-ai-forge) across the homepage, /features/, /resources/ (47 destinations), and /llms.txt, updated What Can You Do Today (#workflows) and Supported Apps (#supported-apps) sections, zero stale metrics, and 20 unique retaken dark-mode 6.x Visual Tour screenshots including Local LLMs and Forge Training; hardens Wallet deploy/return-funds locks and finality disclosures (A07/A08), Launch rename $0 spending-scope resets (A09/A14/A17/A36), Marketplace workspace draft clearing and separate Hide vs Revoke moderation (A19/A22/A23), Services deletion confirmation and paid-order retention (A28), sanitized order receipt export and delayed-delivery vs support-case separation (A31), Hosted Panel expected_terms_digest approval binding, 502 recovery, and 401/403 draft cleanup (B05/B17), Companion timer/grant cleanup and scoped service-worker cache isolation (B21/B22), and Desktop Workbench persistent room-scoped attachments surviving Panel restarts with replay deduplication (C14) plus Living Memory v3 and Knowledge Base v2 API-contract fixes (C15/C16). Moderated human usability (J01–J08, W64-01), physical assistive technology (W64-12), physical multi-OS/GPU installer and tray/keychain acceptance (A32, C01, C02, C29, C30, X09, X10, D01–D14, W01–W15), field RUM (W64-13), ad-hoc macOS / optional unsigned Windows signing, conditional partner/Mainnet rails (A34 Fizzl Pay quote-only, C24 Mainnet PLL), unsuffixed Go nested modules, optional verifier RUSTSEC-2026-0620, and parallel Draft PRs #647 and #781 remain separate gates.</p>
+      <div class="p41-meta-row">
+        <span class="p41-tag">v6.5.0</span><span class="p41-tag">Minor Release</span><span class="p41-tag">Phase 42</span><span class="p41-tag">Local LLMs</span><span class="p41-tag">Agent OS Forge</span><span class="p41-tag">Functional Parity</span><span class="p41-tag">Recovery Hardening</span><span class="p41-tag">Visual Tour</span>
+      </div>
+    </article>
+
+    <section class="p41-card p41-section-gap">
+      <h2 class="p38-h2">Why It Matters</h2>
+      <p>Closing all 104 cross-surface capability checks and 12 end-to-end journeys with real recovery hardening — while putting private BYO Local LLMs, OFF-by-default Opt-In Forge Training, and 20 crisp retaken product visuals front and center on the website — completes the 6.x unification without losing a single supported workflow.</p>
+    </section>
+
+    <section class="p41-section-gap">
+      <h2 class="p38-h2">What Shipped in v6.5.0</h2>
+      <div class="p41-grid">
+          <article class="p41-card">
+            <h3 class="p38-h3">Local LLMs &amp; Opt-In Forge Website Overhaul + 20 Unique Retaken Screenshots (#790)</h3>
+            <p>Adds dedicated #local-ai-forge coverage (Ollama, LM Studio, Unsloth, llama.cpp, AMD ROCm/Vulkan, NVIDIA CUDA, Apple MLX, honest unified memory, zero silent cloud fallback, and OFF-by-default Forge LoRA/QLoRA/DPO/ORPO/GRPO with blind A/B/C/D evaluation &amp; rollback) across /, /features/, /resources/, and /llms.txt alongside refreshed #workflows/#supported-apps and 20/20 unique dark-mode Visual Tour captures.</p>
+          </article>
+          <article class="p41-card">
+            <h3 class="p38-h3">Wallet, Launch, Marketplace, Services &amp; Orders Recovery Hardening (#787, #792)</h3>
+            <p>Adds re-entrancy locks and explicit maximum-debit/finality notices on isolated Wallet actions (A07/A08), resets spending scopes and seller lists to Browse-Only $0 on agent rename (A36), isolates Marketplace workspace drafts and separates Hide Listing from Revoke Artifact (A19/A22/A23), and distinguishes delayed delivery holds from support cases alongside sanitized receipt export (A31).</p>
+          </article>
+          <article class="p41-card">
+            <h3 class="p38-h3">Hosted Panel Approval Binding, Companion Cleanup &amp; Persistent Room Attachments (#788, #789, #792)</h3>
+            <p>Binds Hosted Panel approval decisions to reviewed expected_terms_digest with 502 recovery and 401/403 draft eviction (B05/B17), scopes Companion sw.js cache cleanup without disturbing unrelated same-origin caches (B21/B22), and persists Desktop Workbench room-scoped attachments to disk across Panel restarts with exact replay deduplication (C14).</p>
+          </article>
+          <article class="p41-card">
+            <h3 class="p38-h3">Desktop Memory/KB Fixes, 116-Row Candidate Ledger &amp; Synthetic Upgrade Rollback (#790–#792)</h3>
+            <p>Fixes Living Memory v3 and Knowledge Base v2 client/server payload contracts (C15/C16), wires 9 permanent verify-phase42 suites (including 116-row candidate ledger verification and synthetic 6.4.0 interrupted-upgrade snapshot-restore rehearsal) into verify-all, and publishes docs/phase-42/independent-review.md.</p>
+          </article>
+      </div>
+    </section>
+
+    <section class="p41-card p41-section-gap">
+      <h2 class="p38-h2">Verify &amp; Explore</h2>
+      <p>Every capability in <strong>v6.5.0</strong> is backed by automated deterministic verification gates:</p>
+      <pre class="p41-pre"><code>npm run verify-phase42 &amp;&amp; npm run verify-phase41 &amp;&amp; npm run verify-phase40 &amp;&amp; npm run verify-phase39 &amp;&amp; npm run verify-phase38</code></pre>
+      <div class="p41-cta-row">
+        <a href="https://github.com/ronnikc/agent-os-protocol/releases/tag/v6.5.0" class="p41-btn-primary" target="_blank" rel="noopener noreferrer">View GitHub Release v6.5.0</a>
+        <a href="https://github.com/ronnikc/agent-os-protocol/blob/main/CHANGELOG.md" class="p41-btn-secondary" target="_blank" rel="noopener noreferrer">Full Changelog</a>
+        <a href="/news/" class="p41-btn-secondary">← All Release News</a>
+      </div>
+    </section>
+
+    <nav class="p41-cta-row" aria-label="Release navigation">
+      <a class="p41-btn-secondary" href="/news/v6.4.0.html">← Previous: v6.4.0</a>
+    </nav>
+  </main>
+
+  <footer class="p41-site-footer">
+    <div class="p41-footer-inner">
+      <nav class="p41-footer-nav" aria-label="Project resources">
+        <a href="/features/">Features</a>
+        <a href="/catalog/">Catalog (315)</a>
+        <a href="/quickstart/">Quickstart</a>
+        <a href="/download/">Download</a>
+        <a href="/launch/">Create Agent</a>
+        <a href="/wallet/">Agent Wallet</a>
+        <a href="/services/">Services</a>
+        <a href="/marketplace/">Marketplace</a>
+        <a href="/trust/">Trust &amp; Evidence</a>
+        <a href="/verify/">Verify Proof</a>
+        <a href="/news/">News</a>
+        <a href="/news/rss.xml">RSS Feed</a>
+        <a href="/resources/">Resources</a>
+      </nav>
+      <div class="p41-footer-meta">
+        <div>
+          <p>Agent OS Protocol is open source under the Apache License 2.0. Release announcements document shipped versions separately from engineering plans.</p>
+          <p>Copyright © 2026 R Digital. All rights reserved.</p>
+        </div>
+        <a class="p41-footer-credit" href="https://r-digital.tech/" target="_blank" rel="noopener noreferrer">
+          <img src="/images/r-digital-logo.svg" alt="" width="24" height="24">
+          <span>Powered by R Digital</span>
+        </a>
+      </div>
+    </div>
+  </footer>
+
+  <script type="module" src="/shared/site-shell.js"></script>
+</body>
+</html>

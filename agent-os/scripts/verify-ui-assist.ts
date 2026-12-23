@@ -678,8 +678,8 @@ async function main(): Promise<void> {
 
   await check('Drop-in <agent-os-assist> Web Component exists and exposes diagnostics & preview controls', () => {
     const repoRoot = resolve(import.meta.dirname ?? __dirname, '../..');
-    const widgetPath = join(repoRoot, 'agent-os-panel', 'ui-assist-widget.js');
-    assert.ok(existsSync(widgetPath), 'agent-os-panel/ui-assist-widget.js missing');
+    const widgetPath = join(repoRoot, 'packages', 'ui-assist-embed', 'ui-assist-widget.js');
+    assert.ok(existsSync(widgetPath), 'packages/ui-assist-embed/ui-assist-widget.js missing');
     const src = readFileSync(widgetPath, 'utf8');
     assert.ok(src.includes("customElements.define('agent-os-assist'"), 'missing customElements registration');
     assert.ok(src.includes('collectDiagnostics') && src.includes('Preview Diff') && src.includes('1-Click Undo'));

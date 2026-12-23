@@ -12,6 +12,7 @@
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { runInNewContext } from 'node:vm';
 
 const ROOT = resolve(process.cwd());
 const WEBSITE = join(ROOT, 'apps', 'website');
@@ -24,6 +25,51 @@ function resolveCanonicalFile(name: string): string {
   const relocated = join(ROOT, 'agent-os', 'sub-agents', name);
   if (existsSync(relocated)) return relocated;
   return join(ROOT, 'agent-os-panel', name);
+}
+
+// Exercise the production event handlers with controlled response order and no network.
+async function checkCatalogNavigation(): Promise<void> {
+  const element = () => Object.assign(new EventTarget(), {
+    textContent: '', value: '', setAttribute() {}, removeAttribute() {}, appendChild() {},
+  });
+  const query = element();
+  const status = element();
+  const fields = new Map([
+    ['p41-cat-q', query], ['p41-cat-results', element()], ['p41-cat-status', status],
+  ]);
+  const tabs = ['agents', 'skills', 'teams'].map((catTab) => Object.assign(element(), { dataset: { catTab } }));
+  const document = Object.assign(new EventTarget(), {
+    getElementById: (id: string) => fields.get(id),
+    querySelectorAll: () => tabs,
+    createElement: element,
+  });
+  const location = new URL('https://example.org/catalog/#results');
+  const navigate = (_state: unknown, _title: string, path: string) => { location.href = new URL(path, location).href; };
+  let finishAgents!: (response: Response) => void;
+  const agents = new Promise<Response>((resolve) => { finishAgents = resolve; });
+  const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
+  runInNewContext(readFileSync(join(WEBSITE, 'catalog', 'catalog.js'), 'utf8'), {
+    document, window: new EventTarget(), location, URLSearchParams, AbortSignal,
+    history: { pushState: navigate, replaceState: navigate },
+    fetch: (url: string) => url.endsWith('agents.json') ? agents :
+      Promise.resolve(Response.json([{ name: 'Accessibility Specialist', slug: 'accessibility' }])),
+  });
+  document.dispatchEvent(new Event('DOMContentLoaded'));
+  tabs[1].dispatchEvent(new Event('click'));
+  await flush();
+  assert.match(status.textContent, /1 skills/);
+  finishAgents(new Response(null, { status: 503 }));
+  await flush();
+  assert.match(status.textContent, /1 skills/, 'Delayed Agents error replaced the Skills tab');
+  for (const part of ['accessibility ', 'specialist']) {
+    query.value += part;
+    query.dispatchEvent(new Event('input'));
+    await flush();
+  }
+  assert.equal(query.value, 'accessibility specialist');
+  assert.equal(location.searchParams.get('q'), query.value);
+  assert.equal(location.hash, '#results');
+  assert.match(status.textContent, /1 skills/);
 }
 
 async function main(): Promise<void> {
@@ -135,9 +181,14 @@ async function main(): Promise<void> {
     assert.ok(featuresHtml.includes(`id="${modeId}"`), `/features/ missing #${modeId}`);
   }
   const tourTabs = [...featuresHtml.matchAll(/data-tour-id="([^"]+)"/g)].map((m) => m[1]);
-  assert.equal(tourTabs.length, 17, `Expected 17 visual tour views (16 screens + Agent ID card), found ${tourTabs.length}`);
+  assert.ok(tourTabs.length >= 17, `Expected >= 17 visual tour views (16 original screens + Agent ID card + additive views), found ${tourTabs.length}`);
+  for (const requiredTourId of ['agents', 'lobby', 'apps', 'messages', 'tasks', 'requests', 'sprint', 'scheduled', 'files', 'gantt', 'kb', 'loop', 'memory', 'uiassist', 'identity', 'marketplace', 'agent-id']) {
+    assert.ok(tourTabs.includes(requiredTourId), `/features/ missing required visual tour tab ${requiredTourId}`);
+  }
   console.log('  [PASS] Homepage hero & /features/ satisfy W64-01 and W64-19 coverage');
 
+  await checkCatalogNavigation();
+  console.log('  [PASS] Multi-word searches and late catalog responses preserve the active tab and URL');
   console.log('\nverify-phase41-catalog-parity: all checks passed ✓\n');
 }
 

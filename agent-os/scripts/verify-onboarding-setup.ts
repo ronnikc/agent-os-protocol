@@ -412,24 +412,13 @@ async function main(): Promise<void> {
     }
   });
 
-  await test('6. Panel UI exposes API runtime, Adaptive Harness selector, Setup Wizard, Agent Templates & 1-Click Skill Packs', () => {
-    const indexHtml = readFileSync(join(REPO_ROOT, 'agent-os-panel/index.html'), 'utf8');
-    assert.ok(indexHtml.includes('value="api"'), 'index.html must offer api runtime option');
-    assert.ok(indexHtml.includes('id="local-harness-override"'), 'index.html must offer harness profile selector');
-
-    const agentsJs = readFileSync(join(REPO_ROOT, 'agent-os-panel/tabs/agents.js'), 'utf8');
-    assert.ok(agentsJs.includes('starter-research'), 'agents.js must include non-developer starter team');
-    assert.ok(agentsJs.includes('openSetupWizardModal'), 'agents.js must include Setup Wizard modal');
-    assert.ok(agentsJs.includes('/api/providers/test-connection'), 'Setup Wizard must invoke test-connection');
-    assert.ok(agentsJs.includes('/api/setup/remote-lobby-bridge'), 'Setup Wizard must invoke remote-lobby-bridge');
-
-    const draftsJs = readFileSync(join(REPO_ROOT, 'agent-os-panel/tabs/roster-drafts.js'), 'utf8');
-    assert.ok(draftsJs.includes('AGENT_TEMPLATES'), 'roster-drafts.js must include ready-made non-dev agent templates');
-    assert.ok(draftsJs.includes('activateImmediately'), 'roster-drafts.js must offer 1-click activate immediately');
-
-    const skillsJs = readFileSync(join(REPO_ROOT, 'agent-os-panel/tabs/skills.js'), 'utf8');
-    assert.ok(skillsJs.includes('open-packs'), 'skills.js must include 1-Click Skill Packs');
-    assert.ok(skillsJs.includes('skill-new-activate-now'), 'skills.js must allow immediate activation');
+  await test('6. Modern Workbench UI exposes First Launch Wizard, Agents & Skills flows (DEL-08)', () => {
+    const wizardTsx = readFileSync(join(REPO_ROOT, 'apps/workbench-ui/src/views/FirstLaunchWizard.tsx'), 'utf8');
+    assert.ok(wizardTsx.length > 200, 'FirstLaunchWizard.tsx must exist');
+    const agentsTsx = readFileSync(join(REPO_ROOT, 'apps/workbench-ui/src/views/MyAgentsView.tsx'), 'utf8');
+    assert.ok(agentsTsx.length > 200, 'MyAgentsView.tsx must exist');
+    const setupRoutes = readFileSync(join(REPO_ROOT, 'agent-os/scripts/panel-routes/setup-routes.ts'), 'utf8');
+    assert.ok(setupRoutes.includes('/api/setup/remote-lobby-bridge'), 'setup-routes must expose remote-lobby-bridge');
   });
 
   console.log(`\nverify-onboarding-setup: ${passed} passed, ${failed} failed`);

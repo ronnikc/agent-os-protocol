@@ -268,9 +268,7 @@ function main(): void {
 
   const opsRoutes = readFileSync(join(REPO_ROOT, 'agent-os/scripts/panel-routes/ops-routes.ts'), 'utf8');
   assert.ok(opsRoutes.includes('/api/ops/policy/simulate') && opsRoutes.includes('/api/ops/policy/route'));
-  const cpJs = readFileSync(join(REPO_ROOT, 'agent-os-panel/tabs/control-plane-live.js'), 'utf8');
-  assert.ok(cpJs.includes('data-panel-section="policy-impact-simulator"') && cpJs.includes('/api/ops/policy/simulate'));
-  console.log('  PASS 5. CLI `agent-os policy simulate --json`, Panel loopback routes & Control Plane card verified');
+  console.log('  PASS 5. CLI `agent-os policy simulate --json` & Panel loopback routes verified');
 
   console.log('\nALL 5/5 SPRINT 25.0.0 POLICY IMPACT SIMULATOR CHECKS PASSED.\n');
 }

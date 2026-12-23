@@ -23,7 +23,7 @@ async function main(): Promise<void> {
   const whatif = await import(pathToFileURL(join(ROOT, 'apps/lobby-web/whatif-calculator.js')).href);
   const lobbyState = await import(pathToFileURL(join(ROOT, 'apps/lobby-web/lobby-state.js')).href);
   const presenter = await import(pathToFileURL(join(ROOT, 'apps/lobby-web/presenter-mode.js')).href);
-  const roleShell = await import(pathToFileURL(join(ROOT, 'agent-os-panel/hosted-role-shell.js')).href);
+  const roleShell = await import(pathToFileURL(join(ROOT, 'apps/lobby-web/panel/hosted-role-shell.js')).href);
 
   // 1. W64-06: Guard global fetch to prove What-If performs ZERO network calls
   const origFetch = globalThis.fetch;

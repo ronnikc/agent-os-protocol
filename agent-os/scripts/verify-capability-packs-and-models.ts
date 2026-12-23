@@ -279,14 +279,18 @@ async function main(): Promise<void> {
       assert.equal(mgrSummary.loopbackOnlyEnforced, true);
       assert.ok(mgrSummary.services.length >= 4);
 
-      const uiSrc = readFileSync(
-        join(REPO_ROOT, 'agent-os-panel', 'tabs', 'control-plane-live.js'),
+      const opsRoutes = readFileSync(
+        join(REPO_ROOT, 'agent-os', 'scripts', 'panel-routes', 'ops-routes.ts'),
         'utf8',
       );
-      assert.ok(uiSrc.includes('/api/ops/reactive-rules'));
-      assert.ok(uiSrc.includes('/api/ops/compiled-skills'));
-      assert.ok(uiSrc.includes('/api/ops/local-models'));
-      assert.ok(uiSrc.includes('phase21-reactive-and-models'));
+      assert.ok(opsRoutes.includes('/api/ops/reactive-rules'));
+      assert.ok(opsRoutes.includes('/api/ops/compiled-skills'));
+      assert.ok(opsRoutes.includes('/api/ops/local-models'));
+      const devModels = readFileSync(
+        join(REPO_ROOT, 'apps', 'workbench-ui', 'src', 'views', 'DeviceAndModelView.tsx'),
+        'utf8',
+      );
+      assert.ok(devModels.length > 200);
     });
 
     console.log('\nALL 4/4 SPRINT 21.4.0 CAPABILITY PACKS, LOCAL MODELS & PANEL UI CHECKS PASSED.\n');

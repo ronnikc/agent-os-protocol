@@ -267,9 +267,9 @@ async function main(): Promise<void> {
       const csvBody = await csvRes.text();
       assert.match(csvBody, /claude-sonnet-4-5/);
 
-      const cpJs = readFileSync(join(REPO_ROOT, 'agent-os-panel', 'tabs', 'control-plane-live.js'), 'utf8');
-      assert.match(cpJs, /\/api\/ops\/traces\/fork/);
-      assert.match(cpJs, /\/api\/ops\/cost-ledger/);
+      const opsRoutes = readFileSync(join(REPO_ROOT, 'agent-os', 'scripts', 'panel-routes', 'ops-routes.ts'), 'utf8');
+      assert.match(opsRoutes, /\/api\/ops\/traces\/fork/);
+      assert.match(opsRoutes, /\/api\/ops\/cost-ledger/);
     } finally {
       server.closeAllConnections?.();
       await new Promise<void>((r) => server.close(() => r()));

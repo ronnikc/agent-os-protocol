@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'self';">
+  <title>Developer Quickstart &amp; Self-Hosted Deployment | Agent OS Protocol</title>
+  <meta name="description" content="Run Agent OS locally with Node.js 22.19+, npm ci, and CLI doctor, or self-host the pinned v6.5.0 Docker Swarm Lobby and website preview.">
+  <link rel="canonical" href="https://agent-os-protocol.com/quickstart/">
+  <meta property="og:site_name" content="Agent OS Protocol">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://agent-os-protocol.com/quickstart/">
+  <meta property="og:title" content="Developer Quickstart &amp; Self-Hosted Deployment | Agent OS Protocol">
+  <meta property="og:description" content="Run Agent OS locally with Node.js 22.19+, npm ci, and CLI doctor, or self-host the pinned v6.5.0 Docker Swarm Lobby and website preview.">
+  <meta property="og:image" content="https://agent-os-protocol.com/images/og-quickstart.png">
+  <meta property="og:image:secure_url" content="https://agent-os-protocol.com/images/og-quickstart.png">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Agent OS Protocol Quickstart & Polyglot SDKs — Node.js 22+, Docker, TS, Python, Go & Rust">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:site" content="@VikingTechGuy">
+  <meta name="twitter:creator" content="@VikingTechGuy">
+  <meta name="twitter:title" content="Developer Quickstart &amp; Self-Hosted Deployment | Agent OS Protocol">
+  <meta name="twitter:description" content="Run Agent OS locally with Node.js 22.19+, npm ci, and CLI doctor, or self-host the pinned v6.5.0 Docker Swarm Lobby and website preview.">
+  <meta name="twitter:image" content="https://agent-os-protocol.com/images/og-quickstart.png">
+  <meta name="twitter:image:alt" content="Agent OS Protocol Quickstart & Polyglot SDKs — Node.js 22+, Docker, TS, Python, Go & Rust">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <meta name="theme-color" content="#080f1d">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "TechArticle",
+    "headline": "Developer Quickstart & Self-Hosted Deployment",
+    "url": "https://agent-os-protocol.com/quickstart/",
+    "description": "Run Agent OS locally with Node.js 22.19+, npm ci, and CLI doctor, or self-host the pinned v6.5.0 Docker Swarm Lobby and website preview.",
+    "image": "https://agent-os-protocol.com/images/og-quickstart.png"
+  }
+  </script>
+  <link rel="stylesheet" href="/shared/phase38-design-system.css">
+  <link rel="stylesheet" href="/shared/site-shell.css">
+  <link rel="stylesheet" href="/verify/verifier.css">
+</head>
+<body>
+  <a class="p38-skip-link" href="#main-content">Skip to main content</a>
+
+  <header class="p41-site-header">
+    <div class="p41-header-inner">
+      <a class="p41-brand" href="/">
+        <svg aria-hidden="true" viewBox="0 0 24 24" width="28" height="28">
+          <defs>
+            <linearGradient id="p41-g1" x1="0%" y1="100%" x2="100%" y2="0%"><stop offset="0%" stop-color="#00E5D4"/><stop offset="100%" stop-color="#318CFF"/></linearGradient>
+            <linearGradient id="p41-g2" x1="0%" y1="100%" x2="100%" y2="0%"><stop offset="0%" stop-color="#318CFF"/><stop offset="100%" stop-color="#9B5CFF"/></linearGradient>
+            <linearGradient id="p41-g3" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#9B5CFF"/><stop offset="100%" stop-color="#C85BFF"/></linearGradient>
+            <linearGradient id="p41-g4" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#00E5D4"/><stop offset="100%" stop-color="#00C0B0"/></linearGradient>
+          </defs>
+          <path d="M 6.5,19.5 L 2.5,12.5 L 6.8,12.5 L 9.3,16.8 Z" fill="url(#p41-g4)"/>
+          <path d="M 2.5,11.5 L 6.5,4.5 L 9.3,7.2 L 6.8,11.5 Z" fill="url(#p41-g1)"/>
+          <path d="M 7.5,3.5 L 16.5,3.5 L 14.2,7.0 L 9.8,7.0 Z" fill="url(#p41-g2)"/>
+          <path d="M 17.5,4.5 L 21.5,11.5 L 17.2,11.5 L 14.7,7.2 Z" fill="url(#p41-g3)"/>
+          <path d="M 21.5,12.5 L 17.5,19.5 L 14.7,16.8 L 17.2,12.5 Z" fill="url(#p41-g2)"/>
+          <path d="M 16.5,20.5 L 7.5,20.5 L 9.8,17.0 L 14.2,17.0 Z" fill="url(#p41-g1)"/>
+          <path d="M 14.2,7.0 L 17.2,11.5 L 14.2,17.0 L 11.2,11.5 Z" fill="rgba(155, 92, 255, 0.15)" stroke="#9B5CFF" stroke-width="0.5"/>
+        </svg>
+        <span class="p41-brand-text">Agent OS Protocol</span>
+      </a>
+      <nav class="p41-nav" aria-label="Primary navigation">
+        <a href="/features/">Features</a>
+        <a href="/catalog/">Catalog</a>
+        <a href="/quickstart/" aria-current="page">Quickstart</a>
+        <a href="https://lobby.agent-os-protocol.com/" target="_blank" rel="noopener noreferrer">Lobby</a>
+        <a href="/launch/">Create</a>
+        <a href="/services/">Services</a>
+        <a href="/marketplace/">Marketplace</a>
+        <a href="/resources/">Resources</a>
+      </nav>
+      <div class="p41-header-actions">
+        <a class="p41-github-link" href="https://github.com/ronnikc/agent-os-protocol" target="_blank" rel="noopener noreferrer">GitHub <span class="sr-only">(opens in a new tab)</span></a>
+        <a class="p41-download-link" href="/download/">Download</a>
+        <button id="p41-site-menu-btn" type="button" class="p41-menu-btn" aria-haspopup="dialog" aria-controls="p41-site-menu-dialog" aria-expanded="false">Site menu</button>
+      </div>
+    </div>
+  </header>
+
+  <dialog id="p41-site-menu-dialog" class="p41-menu-dialog" aria-labelledby="p41-menu-title">
+    <div class="p41-menu-dialog-inner">
+      <div class="p41-menu-head">
+        <h2 id="p41-menu-title">Site menu</h2>
+        <button type="button" class="p41-menu-close" data-p41-menu-close>Close</button>
+      </div>
+      <div>
+        <p class="p41-menu-group-label">Primary destinations</p>
+        <ul class="p41-menu-list">
+          <li><a href="/">Home</a></li>
+          <li><a href="/features/">Features</a></li>
+          <li><a href="/catalog/">Catalog</a></li>
+          <li><a href="/quickstart/" aria-current="page">Quickstart</a></li>
+          <li><a href="https://lobby.agent-os-protocol.com/" target="_blank" rel="noopener noreferrer">Lobby</a></li>
+          <li><a href="/launch/">Create</a></li>
+          <li><a href="/services/">Services</a></li>
+          <li><a href="/marketplace/">Marketplace</a></li>
+          <li><a href="/resources/">Resources</a></li>
+          <li><a href="/download/">Download</a></li>
+        </ul>
+      </div>
+      <div>
+        <p class="p41-menu-group-label">Trust, Wallet &amp; News</p>
+        <ul class="p41-menu-list">
+          <li><a href="/trust/">Trust &amp; Evidence</a></li>
+          <li><a href="/verify/">Offline Verifier</a></li>
+          <li><a href="/wallet/">Agent Wallet</a></li>
+          <li><a href="/news/">Release News</a></li>
+        </ul>
+      </div>
+    </div>
+  </dialog>
+
+  <main id="main-content" class="p41-page">
+    <nav class="p41-breadcrumbs" aria-label="Breadcrumb">
+      <a href="/">Home</a>
+      <span aria-hidden="true">/</span>
+      <span aria-current="page">Quickstart &amp; Self-Hosting</span>
+    </nav>
+
+    <section class="p41-page-hero">
+      <div class="p41-meta-row">
+        <span class="p41-tag mint">Requires Node.js 22.19.0 or later</span>
+        <span class="p41-tag">Deterministic Lockfile: npm ci</span>
+        <span class="p41-tag">Browse only · $0 Default</span>
+      </div>
+      <h1 class="p38-h1">Developer Quickstart &amp; Self-Hosted Deployment</h1>
+      <p>Four clearly separated operational paths — from a zero-spend local preview on port <code>4800</code> to a pinned self-hosted Docker Lobby on <code>127.0.0.1:4810</code>. Every fresh clone runs <code>npm ci</code> so installed packages match the exact audited <code>package-lock.json</code>.</p>
+      <div class="p41-cta-row">
+        <a class="p41-btn-secondary" href="/download/">No Terminal? Download Desktop App</a>
+        <a class="p41-btn-secondary" href="/resources/">Browse SDKs &amp; Docs</a>
+        <a class="p41-btn-secondary" href="https://github.com/ronnikc/agent-os-protocol/blob/main/docs/getting-started.md" target="_blank" rel="noopener noreferrer">docs/getting-started.md</a>
+      </div>
+    </section>
+
+    <p id="p41-qs-copy-status" class="p41-callout" role="status" aria-live="polite">Every Copy button sends plain text to your clipboard and automatically selects the command block if clipboard permissions are denied.</p>
+
+    <!-- Track 1: Local Preview -->
+    <section id="track-local-preview" class="p41-card p41-section-gap" aria-labelledby="t1-heading">
+      <div class="p41-meta-row">
+        <span class="p41-tag mint">Guide 1 · Local Preview</span>
+        <span class="p41-tag">Port 4800 (or --port 5000)</span>
+        <span class="p41-tag">Cost: $0 (Zero Model Calls)</span>
+      </div>
+      <h2 id="t1-heading" class="p38-h2">1. Clone, Install with <code>npm ci</code> &amp; Preview Locally (Port 4800)</h2>
+      <ul class="p41-meta-list">
+        <li><strong>Prerequisites:</strong> Git, <strong>Node.js 22.19.0 or later</strong> (<code>node -v</code>), and npm.</li>
+        <li><strong>Working directory:</strong> Repository root (<code>agent-os-protocol/</code>).</li>
+        <li><strong>Expected result:</strong> Local Workbench listens at <code>http://localhost:4800</code> without requiring an external LLM runtime.</li>
+        <li><strong>Stop &amp; recovery:</strong> Press <code>Ctrl+C</code> to stop. If port 4800 is busy, pass <code>--port 5000</code>. If <code>node -v</code> is below <code>22.19.0</code>, upgrade Node before running <code>npm ci</code>.</li>
+      </ul>
+      <div>
+        <div class="p41-code-bar">
+          <span>Clean clone + npm ci + local preview (port 4800)</span>
+          <button type="button" class="p41-copy-btn" data-copy-target="cmd-local-preview">Copy</button>
+        </div>
+        <pre id="cmd-local-preview" class="p41-pre" tabindex="0"><code>git clone https://github.com/ronnikc/agent-os-protocol.git
+cd agent-os-protocol
+node -v
+npm ci
+npm run agent-os-panel -- --no-relay</code></pre>
+      </div>
+      <div>
+        <div class="p41-code-bar">
+          <span>Occupied-port recovery (alternate port 5000)</span>
+          <button type="button" class="p41-copy-btn" data-copy-target="cmd-local-port5000">Copy</button>
+        </div>
+        <pre id="cmd-local-port5000" class="p41-pre" tabindex="0"><code>npm run agent-os-panel -- --no-relay --port 5000</code></pre>
+      </div>
+    </section>
+
+    <!-- Track 2: CLI doctor & runtime-enabled work -->
+    <section id="track-cli-doctor" class="p41-card p41-section-gap" aria-labelledby="t2-heading">
+      <div class="p41-meta-row">
+        <span class="p41-tag mint">Guide 2 · CLI Diagnostics &amp; Runtime</span>
+        <span class="p41-tag">bin/agent-os.mjs doctor</span>
+        <span class="p41-tag">Cost: $0 for doctor · BYO Model for Tasks</span>
+      </div>
+      <h2 id="t2-heading" class="p38-h2">2. Run CLI <code>doctor</code> &amp; Connect Your Own Model Runtime</h2>
+      <ul class="p41-meta-list">
+        <li><strong>Prerequisites:</strong> Completed Guide 1 (<code>npm ci</code>) plus optional local model server (Ollama / Unsloth / LM Studio) or Claude Code / Codex CLI.</li>
+        <li><strong>Working directory:</strong> Repository root (<code>agent-os-protocol/</code>).</li>
+        <li><strong>Expected result:</strong> <code>doctor</code> prints structured JSON/status checks confirming Node version, workspace integrity, and optional x402 preflight readiness.</li>
+        <li><strong>Stop &amp; recovery:</strong> Diagnostics exit automatically. For runtime-enabled panel sessions, press <code>Ctrl+C</code> to stop; if a model provider is missing, the panel stays safely usable in Browse-Only mode.</li>
+      </ul>
+      <div>
+        <div class="p41-code-bar">
+          <span>CLI readiness checks &amp; runtime-enabled panel</span>
+          <button type="button" class="p41-copy-btn" data-copy-target="cmd-cli-doctor">Copy</button>
+        </div>
+        <pre id="cmd-cli-doctor" class="p41-pre" tabindex="0"><code>node bin/agent-os.mjs doctor
+node bin/agent-os.mjs doctor --x402 --list-facilitators
+npm run agent-os-panel</code></pre>
+      </div>
+    </section>
+
+    <!-- Track 3: Self-hosted Lobby (Node 4730 & Pinned Docker 4810) -->
+    <section id="track-self-hosted-lobby" class="p41-card p41-section-gap" aria-labelledby="t3-heading">
+      <div class="p41-meta-row">
+        <span class="p41-tag mint">Guide 3 · Self-Hosted Swarm Lobby</span>
+        <span class="p41-tag">Node 4730 · Docker 127.0.0.1:4810</span>
+        <span class="p41-tag amber">Always Pin Exact Release Tag (:v6.5.0 — Never Unpinned Mutable Tags)</span>
+      </div>
+      <h2 id="t3-heading" class="p38-h2">3. Self-Host Swarm Lobby (Node 4730 or Pinned Docker 127.0.0.1:4810)</h2>
+      <ul class="p41-meta-list">
+        <li><strong>Prerequisites:</strong> Node.js 22.19.0+ for Node host, or Docker Engine / Desktop for the all-in-one container (`deploy/Dockerfile.lobby-all-in-one`).</li>
+        <li><strong>Working directory:</strong> Repository root (<code>agent-os-protocol/</code>).</li>
+        <li><strong>Expected result:</strong> <code>GET /health</code> returns HTTP 200 JSON (<code>{"ok":true}</code>). Docker binds strictly to loopback <code>127.0.0.1:4810</code> and preserves state across container restarts via a named volume.</li>
+        <li><strong>Stop &amp; recovery:</strong> Stop Node with <code>Ctrl+C</code> or Docker with <code>docker stop agent-os-lobby</code>. Inspect <code>docs/lobby-hosting.md</code> before placing a TLS reverse proxy in front of a production host.</li>
+      </ul>
+      <div>
+        <div class="p41-code-bar">
+          <span>Option A: Node.js Lobby server (localhost:4730)</span>
+          <button type="button" class="p41-copy-btn" data-copy-target="cmd-node-lobby">Copy</button>
+        </div>
+        <pre id="cmd-node-lobby" class="p41-pre" tabindex="0"><code>npm run lobby
+# In a second terminal:
+curl http://127.0.0.1:4730/health</code></pre>
+      </div>
+      <div>
+        <div class="p41-code-bar">
+          <span>Option B: Pinned Docker Lobby (127.0.0.1:4810) with volume restart verification</span>
+          <button type="button" class="p41-copy-btn" data-copy-target="cmd-docker-lobby">Copy</button>
+        </div>
+        <pre id="cmd-docker-lobby" class="p41-pre" tabindex="0"><code>docker build -f deploy/Dockerfile.lobby-all-in-one -t agent-os-lobby:v6.5.0 .
+docker run -d --name agent-os-lobby -p 127.0.0.1:4810:4810 -v agent-os-lobby-data:/data agent-os-lobby:v6.5.0
+curl http://127.0.0.1:4810/health
+# Verify persistence across restart, then clean up:
+docker restart agent-os-lobby
+curl http://127.0.0.1:4810/health
+docker stop agent-os-lobby &amp;&amp; docker rm agent-os-lobby</code></pre>
+      </div>
+    </section>
+
+    <!-- Track 4: Local Website Preview -->
+    <section id="track-website-preview" class="p41-card" aria-labelledby="t4-heading">
+      <div class="p41-meta-row">
+        <span class="p41-tag amber">Guide 4 · Local Website Preview Only</span>
+        <span class="p41-tag">Port 4802</span>
+        <span class="p41-tag">Not a Production Public Server</span>
+      </div>
+      <h2 id="t4-heading" class="p38-h2">4. Preview the Public Website Locally (Port 4802)</h2>
+      <ul class="p41-meta-list">
+        <li><strong>Prerequisites:</strong> Node.js 22.19.0+ and <code>npm ci</code>.</li>
+        <li><strong>Working directory:</strong> Repository root (<code>agent-os-protocol/</code>).</li>
+        <li><strong>Expected result:</strong> Local static site server responds at <code>http://localhost:4802</code> and <code>http://localhost:4802/health</code>.</li>
+        <li><strong>Boundary &amp; stop:</strong> Intended strictly for local authoring and review — never mistake <code>npm run website</code> for public production hosting. Press <code>Ctrl+C</code> to stop.</li>
+      </ul>
+      <div>
+        <div class="p41-code-bar">
+          <span>Start local website preview (port 4802)</span>
+          <button type="button" class="p41-copy-btn" data-copy-target="cmd-website-preview">Copy</button>
+        </div>
+        <pre id="cmd-website-preview" class="p41-pre" tabindex="0"><code>npm run website
+# In a second terminal:
+curl http://127.0.0.1:4802/health</code></pre>
+      </div>
+    </section>
+  </main>
+
+  <footer class="p41-site-footer">
+    <div class="p41-footer-inner">
+      <nav class="p41-footer-nav" aria-label="Project resources">
+        <a href="/features/">Features</a>
+        <a href="/catalog/">Catalog (315)</a>
+        <a href="/quickstart/">Quickstart</a>
+        <a href="/download/">Download</a>
+        <a href="/launch/">Create Agent</a>
+        <a href="/wallet/">Agent Wallet</a>
+        <a href="/services/">Services</a>
+        <a href="/marketplace/">Marketplace</a>
+        <a href="/trust/">Trust &amp; Evidence</a>
+        <a href="/verify/">Verify Proof</a>
+        <a href="/news/">News</a>
+        <a href="/resources/">Resources</a>
+      </nav>
+      <div class="p41-footer-meta">
+        <div>
+          <p>Agent OS Protocol is open source under the Apache License 2.0.</p>
+          <p>Copyright © 2026 R Digital. All rights reserved.</p>
+        </div>
+        <a class="p41-footer-credit" href="https://r-digital.tech/" target="_blank" rel="noopener noreferrer">
+          <img src="/images/r-digital-logo.svg" alt="" width="24" height="24">
+          <span>Powered by R Digital</span>
+        </a>
+      </div>
+    </div>
+  </footer>
+
+  <script type="module" src="/shared/site-shell.js"></script>
+  <script type="module" src="/quickstart/quickstart.js"></script>
+</body>
+</html>

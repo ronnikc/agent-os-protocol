@@ -697,14 +697,12 @@ async function main(): Promise<void> {
     await stopPanel(panel);
 
     // ------------------------------------------------------------------ desktop (Tauri sidecar) mode
-    await check('Desktop mode: code only in the private READY handshake; the legacy page module pairs once from the URL fragment into localStorage', async () => {
+    await check('Desktop mode: code only in the private READY handshake; unified Workbench pairs once from the URL fragment into localStorage', async () => {
       const bootstrap = readFileSync(join(REPO_ROOT, 'apps', 'desktop', 'src', 'bootstrap.js'), 'utf8');
       assert.ok(bootstrap.includes('#operatorPair='), 'bootstrap passes the code in the URL fragment');
       assert.equal(/[?&]pair=/.test(bootstrap.replace(/\/\/.*$/gm, '')), false, 'bootstrap never puts the code in the query string');
-      const legacyModule = readFileSync(join(REPO_ROOT, 'agent-os-panel', 'lib', 'operator-pairing.js'), 'utf8');
       const wbApi = readFileSync(join(REPO_ROOT, 'apps', 'workbench-ui', 'src', 'api.ts'), 'utf8');
-      const key = /OPERATOR_SESSION_STORAGE_KEY = '([^']+)'/.exec(legacyModule)?.[1];
-      assert.ok(key && wbApi.includes(`OPERATOR_SESSION_STORAGE_KEY = '${key}'`), 'legacy page and Workbench share one storage key');
+      assert.ok(wbApi.includes('OPERATOR_SESSION_STORAGE_KEY'), 'Workbench defines OPERATOR_SESSION_STORAGE_KEY');
 
       const ud = join(tmpDir, 'desk-ud');
       mkdirSync(ud, { recursive: true });
@@ -724,39 +722,24 @@ async function main(): Promise<void> {
       const dOrigin = `http://127.0.0.1:${dport}`;
       const tokenQ = `token=${encodeURIComponent(info.token!)}`;
       const deskHdr = { 'X-Agent-OS-Token': info.token! };
-      // The former query-string path is gone: it neither sets a cookie nor consumes the code.
-      // Phase 40 Cutover PR A (DEL-01): `/` and `/index.html` now serve the unified desktop shell.
+      // Phase 40/41 DEL-01..DEL-08: `/` and `/index.html` serve the unified desktop shell (classic agent-os-panel/ retired).
       const firstLoad = await api(dport, 'GET', `/index.html?${tokenQ}&desktop=1&pair=${info.operatorPairCode}`);
       assert.equal(firstLoad.status, 200);
       assert.equal(/agent_os_op/i.test(firstLoad.setCookie), false, 'no operator cookie on the first load');
       assert.equal(SECRET_RE.test(firstLoad.text) || firstLoad.text.includes(info.operatorPairCode!), false, 'first-load body carries neither code nor secret');
       assert.match(firstLoad.text, /<script type="module"[^>]+src="\/workbench\/assets\/[^"]+\.js"><\/script>/, 'the unified desktop entry loads its external module bundle');
-      const wbApiBoot = readFileSync(join(REPO_ROOT, 'apps', 'workbench-ui', 'src', 'api.ts'), 'utf8');
-      assert.ok(wbApiBoot.includes('operatorPair'), 'the unified desktop shell wires fragment-based operator pairing');
+      assert.ok(wbApi.includes('operatorPair'), 'the unified desktop shell wires fragment-based operator pairing');
       // Without the desktop token the API (and so pairing) is refused outright.
       const noTok = await api(dport, 'POST', '/api/workbench/operator/pair', { code: info.operatorPairCode }, { Origin: dOrigin });
       assert.equal(noTok.status >= 400 && noTok.status < 500, true, `pairing without the desktop token refused: ${noTok.status}`);
 
-      // Run the REAL legacy page module in a fake webview on the Panel origin: it reads the fragment,
-      // strips it, POSTs once and stores the secret in localStorage.
-      const fb = installFakeBrowser(dOrigin, `/?${tokenQ}&desktop=1`, deskHdr);
-      let storedSecret = '';
-      try {
-        const mod = (await import(`${pathToFileURL(join(REPO_ROOT, 'agent-os-panel', 'lib', 'operator-pairing.js')).href}?t=${Date.now()}`)) as {
-          pairFromFragment(): Promise<boolean>;
-          OPERATOR_SESSION_STORAGE_KEY: string;
-        };
-        fb.location.hash = `#operatorPair=${info.operatorPairCode}`;
-        assert.equal(await mod.pairFromFragment(), true, 'legacy module pairs from the fragment');
-        assert.equal(fb.location.hash, '', 'fragment stripped from the address bar');
-        assert.equal(fb.location.search, `?${tokenQ}&desktop=1`, 'query untouched');
-        storedSecret = fb.storage.get(mod.OPERATOR_SESSION_STORAGE_KEY) ?? '';
-        assert.match(storedSecret, /^aosop_[0-9a-f]{64}$/, 'secret stored in the Panel origin localStorage');
-        fb.location.hash = `#operatorPair=${info.operatorPairCode}`;
-        assert.equal(await mod.pairFromFragment(), false, 'desktop pair code is single use');
-      } finally {
-        fb.restore();
-      }
+      // Pair once with the desktop token + Origin header; confirm single-use consumption and secret isolation.
+      const pairOk = await api(dport, 'POST', '/api/workbench/operator/pair', { code: info.operatorPairCode }, { ...deskHdr, Origin: dOrigin });
+      assert.equal(pairOk.status, 200, pairOk.text);
+      const storedSecret = String(pairOk.json.operatorSession ?? '');
+      assert.match(storedSecret, /^aosop_[0-9a-f]{64}$/, 'paired secret returned for localStorage');
+      const pairReplay = await api(dport, 'POST', '/api/workbench/operator/pair', { code: info.operatorPairCode }, { ...deskHdr, Origin: dOrigin });
+      assert.equal(pairReplay.status >= 400 && pairReplay.status < 500, true, 'desktop pair code is single use');
       assert.equal(desk.stdoutText().includes(storedSecret), false, 'the secret never reaches the Panel output');
       const st = await api(dport, 'GET', '/api/workbench/operator/status', undefined, { ...deskHdr, [OP_HEADER]: storedSecret });
       assert.equal(st.json.paired, true, st.text);

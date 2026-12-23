@@ -12,7 +12,8 @@
 const PAGE_SIZE = 24;
 const cache = { agents: null, skills: null, teams: null };
 let state = { tab: 'agents', q: '', group: 'all', page: 1 };
-let loading = false;
+let revision = 0;
+const pending = new Map();
 
 function unwrapItems(payload) {
   if (Array.isArray(payload)) return payload;
@@ -32,25 +33,33 @@ function readStateFromUrl() {
 function syncUrl(replace = false) {
   const params = new URLSearchParams();
   if (state.tab !== 'agents') params.set('tab', state.tab);
-  if (state.q) params.set('q', state.q);
+  if (state.q.trim()) params.set('q', state.q.trim());
   if (state.group && state.group !== 'all') params.set('group', state.group);
   if (state.page > 1) params.set('page', String(state.page));
   const qs = params.toString();
   const next = '/catalog/' + (qs ? '?' + qs : '');
-  if (replace) {
-    history.replaceState(null, '', next);
-  } else if (location.pathname + location.search !== next) {
-    history.pushState(null, '', next);
-  }
+  if (location.pathname + location.search === next) return;
+  const url = next + location.hash;
+  if (replace) history.replaceState(null, '', url);
+  else history.pushState(null, '', url);
 }
 
 async function loadTabData(tab) {
   if (cache[tab]) return cache[tab];
-  const res = await fetch('/catalog/' + tab + '.json', { headers: { accept: 'application/json' } });
-  if (!res.ok) throw new Error('Unable to load ' + tab + ' catalog (HTTP ' + res.status + ')');
-  const parsed = await res.json();
-  cache[tab] = unwrapItems(parsed);
-  return cache[tab];
+  if (!pending.has(tab)) {
+    const request = fetch('/catalog/' + tab + '.json', {
+      headers: { accept: 'application/json' },
+      signal: AbortSignal.timeout(8000),
+    }).then(async (res) => {
+      if (!res.ok) throw new Error('Unable to load ' + tab + ' catalog (HTTP ' + res.status + ')');
+      const items = unwrapItems(await res.json());
+      if (!Array.isArray(items) || !items.length) throw new Error('Catalog data unavailable.');
+      cache[tab] = items;
+      return items;
+    }).finally(() => pending.delete(tab));
+    pending.set(tab, request);
+  }
+  return pending.get(tab);
 }
 
 function makeEl(tag, className, text) {
@@ -141,6 +150,11 @@ function renderCard(tab, item) {
 }
 
 async function render(pushHistory = false) {
+  const current = ++revision;
+  const { tab } = state;
+  // Record navigation before loading. A late response must never replace
+  // a newer tab, search, or history entry.
+  syncUrl(!pushHistory);
   const resultsEl = document.getElementById('p41-cat-results');
   const statusEl = document.getElementById('p41-cat-status');
   const qInput = document.getElementById('p41-cat-q');
@@ -154,17 +168,24 @@ async function render(pushHistory = false) {
   document.querySelectorAll('[data-cat-tab]').forEach((btn) => {
     const active = btn.dataset.catTab === state.tab;
     btn.setAttribute('aria-selected', active ? 'true' : 'false');
-    btn.disabled = loading;
+    btn.tabIndex = active ? 0 : -1;
   });
 
   if (qInput && qInput.value !== state.q) qInput.value = state.q;
-  loading = true;
+  resultsEl.setAttribute('aria-busy', 'true');
+  if (!cache[tab]) {
+    resultsEl.textContent = '';
+    statusEl.textContent = 'Loading ' + tab + '…';
+    if (pageLabel) pageLabel.textContent = '';
+  }
+  if (groupSel) groupSel.disabled = !cache[tab] || tab === 'teams';
   if (prevBtn) prevBtn.disabled = true;
   if (nextBtn) nextBtn.disabled = true;
   if (clearBtn) clearBtn.disabled = true;
 
   try {
-    const items = await loadTabData(state.tab);
+    const items = await loadTabData(tab);
+    if (current !== revision) return;
     if (groupSel) populateGroups(groupSel, state.tab, items);
 
     const filtered = items.filter((item) => {
@@ -177,7 +198,7 @@ async function render(pushHistory = false) {
     const start = (state.page - 1) * PAGE_SIZE;
     const slice = filtered.slice(start, start + PAGE_SIZE);
 
-    if (pushHistory) syncUrl(false);
+    syncUrl(true);
 
     resultsEl.textContent = '';
     if (slice.length === 0) {
@@ -224,27 +245,44 @@ async function render(pushHistory = false) {
       pageLabel.textContent = totalPages > 1 ? 'Page ' + state.page + ' of ' + totalPages : '';
     }
   } catch (err) {
+    if (current !== revision) return;
     const msg = err?.response?.data?.error || err?.message || 'Catalog could not be loaded.';
     resultsEl.textContent = '';
     const errCard = makeEl('section', 'p41-card');
     errCard.setAttribute('role', 'alert');
     errCard.appendChild(makeEl('h2', 'p38-h3', 'Catalog load paused'));
     errCard.appendChild(makeEl('p', '', msg + ' You can browse the static /agents/, /skills/, and /teams/ directories directly.'));
+    const retry = makeEl('button', 'p41-btn-secondary', 'Retry');
+    retry.type = 'button';
+    retry.addEventListener('click', () => void render());
+    errCard.appendChild(retry);
     resultsEl.appendChild(errCard);
     statusEl.textContent = msg;
   } finally {
-    loading = false;
-    document.querySelectorAll('[data-cat-tab]').forEach((btn) => {
-      btn.disabled = false;
-    });
-    if (clearBtn) clearBtn.disabled = false;
+    if (current === revision) {
+      resultsEl.removeAttribute('aria-busy');
+      if (groupSel) groupSel.disabled = !cache[tab] || tab === 'teams';
+      if (clearBtn) clearBtn.disabled = false;
+    }
   }
 }
 
 document.addEventListener('DOMContentLoaded', () => {
   state = readStateFromUrl();
 
-  document.querySelectorAll('[data-cat-tab]').forEach((btn) => {
+  const tabs = Array.from(document.querySelectorAll('[data-cat-tab]'));
+  tabs.forEach((btn, index) => {
+    btn.addEventListener('keydown', (event) => {
+      if (event.altKey || event.ctrlKey || event.metaKey) return;
+      const next = {
+        ArrowRight: (index + 1) % tabs.length, ArrowLeft: (index + tabs.length - 1) % tabs.length,
+        Home: 0, End: tabs.length - 1,
+      }[event.key];
+      if (typeof next !== 'number') return;
+      event.preventDefault();
+      tabs[next].focus();
+      tabs[next].click();
+    });
     btn.addEventListener('click', () => {
       state = { tab: btn.dataset.catTab || 'agents', q: state.q, group: 'all', page: 1 };
       void render(true);
@@ -261,8 +299,7 @@ document.addEventListener('DOMContentLoaded', () => {
   if (form) form.addEventListener('submit', (e) => e.preventDefault());
   if (qInput) {
     qInput.addEventListener('input', () => {
-      state = { ...state, q: qInput.value.trim(), page: 1 };
-      syncUrl(true);
+      state = { ...state, q: qInput.value, page: 1 };
       void render(false);
     });
   }

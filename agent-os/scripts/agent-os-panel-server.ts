@@ -1088,6 +1088,11 @@ const localLobbyStoreHandle = createResilientLocalLobbyStore({
   preferJson: process.env.AGENT_OS_LOBBY_STORE?.trim().toLowerCase() === 'json',
 });
 const localLobbyStore = localLobbyStoreHandle.store;
+// Workbench files stay with the local room record. Do not mirror their bytes
+// to the global bus, a remote lobby, or ordinary paginated message responses.
+type LocalMessageFile = { name: string; sizeBytes: number; base64: string };
+type LocalRoomMessage = LobbyMessage & { local_file?: LocalMessageFile };
+const localFileWrites = new Set<string>();
 // Sprint 37.4.0 — Feast-aware Task DAG: once the owner saves a routing policy for the active
 // workspace, ready DAG nodes of the local lobby are routed local / gated frontier / paused.
 const localFeastDispatcher = new FeastDagDispatcher({
@@ -5114,6 +5119,19 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
   if (path === '/api/messages' && method === 'GET') {
     const limit = parseInt(url.searchParams.get('limit') ?? '50');
     const roomId = url.searchParams.get('room_id')?.trim() || '';
+    const attachmentId = url.searchParams.get('attachment_id');
+    if (attachmentId !== null) {
+      res.setHeader('Cache-Control', 'no-store');
+      if (!roomId || activeLobbyUrl || url.searchParams.get('lobby_id') !== LOCAL_LOBBY_ID) {
+        sendJson(res, { error: 'Local room unavailable.' }, 409);
+        return;
+      }
+      const messages: LocalRoomMessage[] = await localLobbyStore.listMessages(LOCAL_LOBBY_ID, roomId);
+      const file = messages.find((m) => m.message_id === attachmentId)?.local_file;
+      if (!file) { sendJson(res, { error: 'Attachment unavailable in this room.' }, 404); return; }
+      sendJson(res, file);
+      return;
+    }
 
     // Build agent ID → display name lookup from cached roster + local agents
     const lobbyId = await resolveLobbyId(req);
@@ -5148,7 +5166,9 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
     const agent = url.searchParams.get('agent') ?? '';
     const type = url.searchParams.get('type') ?? '';
     if (storeMsgs.length > 0 && !agent && !type) {
-      sendJson(res, { messages: storeMsgs.slice(-limit).map(m => enrichMessage({ ...m })), source: 'local', ...(roomId ? { room_id: roomId } : {}) });
+      const messages = storeMsgs.slice(-limit).map(({ local_file, ...message }: LocalRoomMessage) =>
+        enrichMessage(local_file ? { ...message, local_file: { name: local_file.name, sizeBytes: local_file.sizeBytes } } : message));
+      sendJson(res, { messages, source: 'local', ...(roomId ? { room_id: roomId } : {}) });
       return;
     }
     if (agent || type || roomId) {
@@ -5192,6 +5212,67 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
     const safeContent = validated.content;
     const toAgent = body.to === '*' ? 'all' : String(body.to ?? 'all');
     const roomId = typeof body.room_id === 'string' && body.room_id.trim() ? body.room_id.trim() : DEFAULT_ROOM_ID;
+    if (body.local_file !== undefined) {
+      if (activeLobbyUrl || body.lobby_id !== LOCAL_LOBBY_ID || !body.room_id) {
+        sendJson(res, { error: 'Lobby changed. Select the file again in the intended local room.' }, 409);
+        return;
+      }
+      const file = body.local_file as Partial<LocalMessageFile> | null;
+      const id = body.client_message_id;
+      if (!file || typeof file.name !== 'string' || !file.name.trim() || file.name.length > 160 ||
+          /[\\/\x00-\x1f]/.test(file.name) || typeof file.base64 !== 'string' ||
+          typeof id !== 'string' || !/^file-[a-f0-9-]{36}$/.test(id)) {
+        sendJson(res, { error: 'Select a valid file.' }, 400);
+        return;
+      }
+      const bytes = Buffer.from(file.base64, 'base64');
+      if (!bytes.length || bytes.length > 512 * 1024 || bytes.length !== file.sizeBytes || bytes.toString('base64') !== file.base64) {
+        sendJson(res, { error: 'File data must match its size and be between 1 byte and 512 KB.' }, 400);
+        return;
+      }
+      if (localFileWrites.has(id)) { sendJson(res, { error: 'File is still being saved. Refresh the room.' }, 409); return; }
+      localFileWrites.add(id);
+      try {
+        const from = String(body.from || 'panel');
+        const history: LocalRoomMessage[] = await localLobbyStore.listMessages(LOCAL_LOBBY_ID);
+        const existing = history.find((m) => m.message_id === id);
+        if (existing) {
+          if (existing.room_id !== roomId || existing.to_agent_id !== toAgent || existing.from_agent_id !== from ||
+              existing.content !== safeContent || existing.local_file?.name !== file.name || existing.local_file.base64 !== file.base64) {
+            sendJson(res, { error: 'This upload already has a different message. Check the room before sending again.' }, 409);
+            return;
+          }
+          // A previous attempt may have reached memory but failed to save.
+          localLobbyStore.flushPendingWrites({ force: true });
+          sendJson(res, { ok: true, message_id: id, recovered: true });
+          return;
+        }
+        if (roomId !== DEFAULT_ROOM_ID && !await localLobbyStore.getRoom(LOCAL_LOBBY_ID, roomId)) {
+          sendJson(res, { error: 'Room unavailable.' }, 404);
+          return;
+        }
+        const message: LocalRoomMessage = {
+          message_id: id, seq: await localLobbyStore.nextSeq(LOCAL_LOBBY_ID),
+          room_id: roomId, from_agent_id: from, to_agent_id: toAgent, message_type: 'chat',
+          content: safeContent, created_at: new Date().toISOString(), delivered: false,
+          local_file: { name: file.name, sizeBytes: bytes.length, base64: file.base64 },
+        };
+        await localLobbyStore.appendMessage(LOCAL_LOBBY_ID, message);
+        // SQLite needs the parent lobby snapshot to restore its indexed message.
+        // The JSON fallback also needs the file itself saved before acknowledgement.
+        localLobbyStore.flushPendingWrites();
+        const { local_file, ...summary } = message;
+        broadcastWs('lobby-message', { ...summary, local_file: { name: file.name, sizeBytes: bytes.length } });
+        sendJson(res, { ok: true, message_id: id });
+      } finally {
+        localFileWrites.delete(id);
+      }
+      return;
+    }
+    if (body.attachment) {
+      sendJson(res, { error: 'File contents are required. Update the Workbench before attaching a file.' }, 400);
+      return;
+    }
     if (DEFAULT_LOBBY_URL && req.headers.authorization) {
       const lobbyId = await resolveLobbyId(req);
       if (!lobbyId) { sendJson(res, { error: 'No active lobby' }, 404); return; }
@@ -5835,7 +5916,7 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
 
   // ── Presets ──
   if (path === '/api/presets' && method === 'GET') {
-    const presetsPath = join(PANEL_DIR, 'presets.json');
+    const presetsPath = join(REPO_ROOT, 'agent-os', 'sub-agents', 'presets.json');
     if (existsSync(presetsPath)) {
       sendJson(res, JSON.parse(readFileSync(presetsPath, 'utf-8')));
     } else {

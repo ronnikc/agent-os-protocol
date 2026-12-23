@@ -1,121 +1,167 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self';" />
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'self';">
   <title>Persona KYC → Concordium Identity &amp; ZKP Partner Showcase | Agent OS Protocol</title>
-  <meta name="description" content="Interactive zero-PII partner showcase demonstrating Persona KYC verified inquiries powering Concordium CIS-4 Web3 ID ZKPs live today and Native Concordium Base ID + L1 Accountability Anchor handoff." />
-  <style>
-    :root { --bg:#070b14; --panel:#101728; --border:#233154; --cyan:#22d3ee; --violet:#8b5cf6; --green:#34d399; --text:#f1f5f9; --muted:#94a3b8; }
-    * { box-sizing:border-box; }
-    body { margin:0; font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--text); line-height:1.6; }
-    main { max-width:980px; margin:0 auto; padding:2.5rem 1.25rem 4rem; }
-    h1 { font-size:2rem; background:linear-gradient(90deg,var(--cyan),var(--violet)); -webkit-background-clip:text; -webkit-text-fill-color:transparent; margin:0 0 0.75rem; }
-    .subtitle { color:var(--muted); margin:0 0 2rem; max-width:740px; }
-    .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(290px,1fr)); gap:1.25rem; margin-bottom:1.5rem; }
-    .card { background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:1.25rem; }
-    .badge { display:inline-block; font-size:0.75rem; font-weight:600; padding:0.2rem 0.6rem; border-radius:999px; background:rgba(34,211,238,0.12); color:var(--cyan); margin-bottom:0.5rem; }
-    .badge.stage2 { background:rgba(139,92,246,0.16); color:#c4b5fd; }
-    button { background:linear-gradient(90deg,var(--cyan),var(--violet)); color:#050811; font-weight:700; border:none; border-radius:8px; padding:0.7rem 1.2rem; cursor:pointer; font-size:0.95rem; }
-    button:hover { opacity:0.92; }
-    pre { background:#050811; border:1px solid var(--border); border-radius:8px; padding:1rem; overflow-x:auto; font-size:0.82rem; color:#cbd5e1; }
-    .status { margin-top:1rem; padding:0.75rem 1rem; border-radius:8px; background:rgba(52,211,153,0.12); border:1px solid rgba(52,211,153,0.35); color:var(--green); display:none; }
-    a { color:var(--cyan); }
-  </style>
+  <meta name="description" content="Zero-PII reference architecture demonstrating Persona KYC verified inquiries powering Concordium CIS-4 Web3 ID ZKPs live today and Native Concordium Base ID + L1 Accountability Anchor handoff.">
+  <link rel="canonical" href="https://agent-os-protocol.com/demo/persona-concordium/">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/shared/phase38-design-system.css">
+  <link rel="stylesheet" href="/shared/site-shell.css">
+  <link rel="stylesheet" href="/verify/verifier.css">
 </head>
 <body>
-  <main>
-    <p><a href="/">← Agent OS Protocol</a> · <a href="/try/#identity">Interactive /try/#identity Lab</a></p>
-    <h1>Persona KYC → Concordium Identity &amp; ZKP Partner Showcase</h1>
-    <p class="subtitle">
-      Zero-PII reference architecture bridging verified Persona KYC Inquiries into both <strong>Stage 1</strong> (permissionless Concordium CIS-4 Web3 ID ZKPs live today) and <strong>Stage 2</strong> (Formal Persona Native Concordium IdP + L1 Accountability Anchor handoff with optional Open Protocol v1.2 ML-DSA-65 hybrid co-signing).
-    </p>
+  <a class="p38-skip-link" href="#main-content">Skip to main content</a>
 
-    <div class="grid">
-      <section class="card">
-        <span class="badge">STAGE 1 · LIVE TODAY (PERMISSIONLESS)</span>
-        <h2>Persona Inquiry → Concordium CIS-4 Web3 ID ZKP</h2>
+  <header class="p41-site-header">
+    <div class="p41-header-inner">
+      <a class="p41-brand" href="/">
+        <svg aria-hidden="true" viewBox="0 0 24 24" width="28" height="28">
+          <defs>
+            <linearGradient id="p41-g1" x1="0%" y1="100%" x2="100%" y2="0%"><stop offset="0%" stop-color="#00E5D4"/><stop offset="100%" stop-color="#318CFF"/></linearGradient>
+            <linearGradient id="p41-g2" x1="0%" y1="100%" x2="100%" y2="0%"><stop offset="0%" stop-color="#318CFF"/><stop offset="100%" stop-color="#9B5CFF"/></linearGradient>
+            <linearGradient id="p41-g3" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#9B5CFF"/><stop offset="100%" stop-color="#C85BFF"/></linearGradient>
+            <linearGradient id="p41-g4" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#00E5D4"/><stop offset="100%" stop-color="#00C0B0"/></linearGradient>
+          </defs>
+          <path d="M 6.5,19.5 L 2.5,12.5 L 6.8,12.5 L 9.3,16.8 Z" fill="url(#p41-g4)"/>
+          <path d="M 2.5,11.5 L 6.5,4.5 L 9.3,7.2 L 6.8,11.5 Z" fill="url(#p41-g1)"/>
+          <path d="M 7.5,3.5 L 16.5,3.5 L 14.2,7.0 L 9.8,7.0 Z" fill="url(#p41-g2)"/>
+          <path d="M 17.5,4.5 L 21.5,11.5 L 17.2,11.5 L 14.7,7.2 Z" fill="url(#p41-g3)"/>
+          <path d="M 21.5,12.5 L 17.5,19.5 L 14.7,16.8 L 17.2,12.5 Z" fill="url(#p41-g2)"/>
+          <path d="M 16.5,20.5 L 7.5,20.5 L 9.8,17.0 L 14.2,17.0 Z" fill="url(#p41-g1)"/>
+          <path d="M 14.2,7.0 L 17.2,11.5 L 14.2,17.0 L 11.2,11.5 Z" fill="rgba(155, 92, 255, 0.15)" stroke="#9B5CFF" stroke-width="0.5"/>
+        </svg>
+        <span class="p41-brand-text">Agent OS Protocol</span>
+      </a>
+      <nav class="p41-nav" aria-label="Primary navigation">
+        <a href="/features/">Features</a>
+        <a href="/catalog/">Catalog</a>
+        <a href="/quickstart/">Quickstart</a>
+        <a href="https://lobby.agent-os-protocol.com/" target="_blank" rel="noopener noreferrer">Lobby</a>
+        <a href="/launch/">Create</a>
+        <a href="/services/">Services</a>
+        <a href="/marketplace/">Marketplace</a>
+        <a href="/resources/">Resources</a>
+      </nav>
+      <div class="p41-header-actions">
+        <a class="p41-github-link" href="https://github.com/ronnikc/agent-os-protocol" target="_blank" rel="noopener noreferrer">GitHub <span class="sr-only">(opens in a new tab)</span></a>
+        <a class="p41-download-link" href="/download/">Download</a>
+        <button id="p41-site-menu-btn" type="button" class="p41-menu-btn" aria-haspopup="dialog" aria-controls="p41-site-menu-dialog" aria-expanded="false">Site menu</button>
+      </div>
+    </div>
+  </header>
+
+  <dialog id="p41-site-menu-dialog" class="p41-menu-dialog" aria-labelledby="p41-menu-title">
+    <div class="p41-menu-dialog-inner">
+      <div class="p41-menu-head">
+        <h2 id="p41-menu-title">Site menu</h2>
+        <button type="button" class="p41-menu-close" data-p41-menu-close>Close</button>
+      </div>
+      <div>
+        <p class="p41-menu-group-label">Primary destinations</p>
+        <ul class="p41-menu-list">
+          <li><a href="/">Home</a></li>
+          <li><a href="/features/">Features</a></li>
+          <li><a href="/catalog/">Catalog</a></li>
+          <li><a href="/quickstart/">Quickstart</a></li>
+          <li><a href="https://lobby.agent-os-protocol.com/" target="_blank" rel="noopener noreferrer">Lobby</a></li>
+          <li><a href="/launch/">Create</a></li>
+          <li><a href="/services/">Services</a></li>
+          <li><a href="/marketplace/">Marketplace</a></li>
+          <li><a href="/resources/">Resources</a></li>
+          <li><a href="/download/">Download</a></li>
+        </ul>
+      </div>
+      <div>
+        <p class="p41-menu-group-label">Trust, Wallet &amp; News</p>
+        <ul class="p41-menu-list">
+          <li><a href="/trust/">Trust &amp; Evidence</a></li>
+          <li><a href="/verify/">Offline Verifier</a></li>
+          <li><a href="/mainnet-proof/">Mainnet Proof Pilot</a></li>
+          <li><a href="/wallet/">Agent Wallet</a></li>
+          <li><a href="/news/">Release News</a></li>
+        </ul>
+      </div>
+    </div>
+  </dialog>
+
+  <main id="main-content" class="p41-page">
+    <nav class="p41-breadcrumbs" aria-label="Breadcrumb">
+      <a href="/">Home</a>
+      <span aria-hidden="true">/</span>
+      <a href="/trust/">Trust &amp; Evidence</a>
+      <span aria-hidden="true">/</span>
+      <span aria-current="page">Persona → Concordium Showcase</span>
+    </nav>
+
+    <section class="p41-page-hero">
+      <div class="p41-meta-row">
+        <span class="p41-verdict project-run">⚙ Project-run · Client-Side WebCrypto Sandbox</span>
+        <span class="p41-tag mint">Zero PII Retained · Zero Network Calls</span>
+        <span class="p41-tag amber">Stage 2 Native IdP Requires Partner Agreement (No Endorsement Implied)</span>
+      </div>
+      <h1 class="p38-h1">Persona KYC → Concordium Identity &amp; ZKP Showcase</h1>
+      <p>Zero-PII reference architecture bridging verified Persona KYC inquiries into <strong>Stage 1</strong> (permissionless Concordium CIS-4 Web3 ID ZKPs live today) and <strong>Stage 2</strong> (proposed Native Concordium Base ID + L1 Accountability Anchor handoff using <code>ccd-ext-id-handoff+jwt</code> with optional Open Protocol v1.2 ML-DSA-65 hybrid co-signing).</p>
+      <div class="p41-cta-row">
+        <a class="p41-btn-secondary" href="/trust/">Inspect 9 Proof Boundaries</a>
+        <a class="p41-btn-secondary" href="/verify/">Open Offline /verify/ Portal</a>
+        <a class="p41-btn-secondary" href="/try/#identity">Open /try/#identity Lab</a>
+      </div>
+    </section>
+
+    <div class="p41-grid p41-section-gap">
+      <section class="p41-card">
+        <span class="p41-verdict project-run">⚙ STAGE 1 · PERMISSIONLESS TODAY</span>
+        <h2 class="p38-h3">Persona Inquiry → Concordium CIS-4 Web3 ID ZKP</h2>
         <p>Verifies Persona <code>Persona-Signature</code> (HMAC-SHA256), strips all raw PII immediately, emits a hash-only commitment, and produces Concordium <code>AtomicStatementV2</code> proofs for <code>age &gt;= 18</code> and <code>EU residence</code> with zero personal data on-chain.</p>
       </section>
-      <section class="card">
-        <span class="badge stage2">STAGE 2 · NATIVE IDP PARTNERSHIP</span>
-        <h2>Native Concordium Base ID &amp; L1 Accountability Anchor</h2>
-        <p>Issues a single-use Ed25519 (+ optional FIPS-204 <code>ML-DSA-65</code>) <code>ccd-ext-id-handoff+jwt</code> consumed atomically by Concordium <code>identity-provider-service</code> so Persona becomes a first-class Concordium Base ID issuer.</p>
+      <section class="p41-card">
+        <span class="p41-verdict unverified">○ STAGE 2 · PARTNER SPECIFICATION (PENDING)</span>
+        <h2 class="p38-h3">Native Concordium Base ID &amp; L1 Accountability Anchor</h2>
+        <p>Reference specification for a single-use Ed25519 (+ optional FIPS-204 <code>ML-DSA-65</code>) <code>ccd-ext-id-handoff+jwt</code> consumed atomically by Concordium <code>identity-provider-service</code>. Shown as an engineering reference only — no third-party endorsement or live partnership is claimed.</p>
       </section>
     </div>
 
-    <section class="card">
-      <h2>Live Client-Side WebCrypto Verification Walkthrough</h2>
-      <p>Runs 100% locally in your browser using W3C <code>crypto.subtle</code> (zero external CDNs, zero raw PII persisted).</p>
-      <button id="runShowcaseBtn" type="button">Run Persona → Concordium Stage 1 &amp; Stage 2 Verification</button>
-      <div id="statusBox" class="status" role="status"></div>
-      <pre id="outputPre">Click the button above to execute real HMAC-SHA256 Persona verification, zero-PII CIS-4 ZKP generation, and Stage 2 ccd-ext-id-handoff+jwt binding.</pre>
+    <section class="p41-card" aria-labelledby="p41-showcase-heading">
+      <h2 id="p41-showcase-heading" class="p38-h2">Live Client-Side WebCrypto Verification Walkthrough</h2>
+      <p class="p38-muted">Runs 100% locally in your browser using W3C <code>crypto.subtle</code> (zero external CDNs, zero raw PII persisted, synthetic sandbox inquiry data).</p>
+      <div class="p41-cta-row">
+        <button id="runShowcaseBtn" type="button" class="p41-btn-primary">Run Persona → Concordium Stage 1 &amp; Stage 2 Verification</button>
+      </div>
+      <div id="statusBox" class="p41-callout ok p41-hidden" role="status" aria-live="polite"></div>
+      <pre id="outputPre" class="p41-pre">Click the button above to execute real HMAC-SHA256 Persona verification, zero-PII CIS-4 ZKP generation, and Stage 2 ccd-ext-id-handoff+jwt binding.</pre>
     </section>
   </main>
-  <script>
-    const enc = new TextEncoder();
-    function toHex(buf) {
-      return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, '0')).join('');
-    }
-    async function sha256Hex(text) {
-      return toHex(await crypto.subtle.digest('SHA-256', enc.encode(text)));
-    }
-    async function hmacSha256Hex(secret, text) {
-      const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-      return toHex(await crypto.subtle.sign('HMAC', key, enc.encode(text)));
-    }
 
-    document.getElementById('runShowcaseBtn').addEventListener('click', async () => {
-      const secret = 'whsec_persona_sandbox_demo_key';
-      const ts = Math.floor(Date.now() / 1000);
-      const inquiryPayload = JSON.stringify({
-        data: {
-          type: 'event',
-          id: 'evt_persona_demo_001',
-          attributes: {
-            name: 'inquiry.approved',
-            payload: {
-              data: {
-                type: 'inquiry',
-                id: 'inq_sandbox_demo_001',
-                attributes: {
-                  status: 'approved',
-                  fields: { birthdate: { value: '1991-06-15' }, 'address-country-code': { value: 'DK' } }
-                }
-              }
-            }
-          }
-        }
-      });
-      const sig = await hmacSha256Hex(secret, `${ts}.${inquiryPayload}`);
-      const evidenceRefHash = await sha256Hex(`persona-inquiry-v1:inq_sandbox_demo_001:${sig}`);
-      const stage1Cis4 = {
-        schema: 'cis4-web3id-draft/v1',
-        zeroPiiOnChain: true,
-        evidenceRefHash,
-        zkpStatements: [
-          { type: 'AttributeInRange', attributeTag: 'dob', lower: '19000101', upper: '20081212' },
-          { type: 'AttributeInSet', attributeTag: 'countryOfResidence', set: ['DK', 'DE', 'FR', 'NL', 'SE'] }
-        ]
-      };
-      const stage2Handoff = {
-        typ: 'ccd-ext-id-handoff+jwt',
-        singleUseAtomicConsume: true,
-        evidenceRefHash,
-        pqHybridReady: 'ML-DSA-65 (Open Protocol v1.2)',
-        targetService: 'concordium/identity-provider-service:/api/verify'
-      };
-      const statusBox = document.getElementById('statusBox');
-      statusBox.style.display = 'block';
-      statusBox.textContent = 'VERIFIED: Persona-Signature valid · Zero PII retained · Stage 1 CIS-4 ZKP & Stage 2 Native IdP Handoff ready.';
-      document.getElementById('outputPre').textContent = JSON.stringify({
-        personaSignatureVerified: true,
-        rawPiiPersisted: false,
-        stage1Cis4,
-        stage2Handoff
-      }, null, 2);
-    });
-  </script>
+  <footer class="p41-site-footer">
+    <div class="p41-footer-inner">
+      <nav class="p41-footer-nav" aria-label="Project resources">
+        <a href="/features/">Features</a>
+        <a href="/catalog/">Catalog (315)</a>
+        <a href="/quickstart/">Quickstart</a>
+        <a href="/download/">Download</a>
+        <a href="/trust/">Trust &amp; Evidence</a>
+        <a href="/verify/">Verify Proof</a>
+        <a href="/wallet/">Agent Wallet</a>
+        <a href="/news/">News</a>
+        <a href="/resources/">Resources</a>
+      </nav>
+      <div class="p41-footer-meta">
+        <div>
+          <p>Agent OS Protocol is open source under the Apache License 2.0. Sandbox demonstration only — zero third-party endorsement implied.</p>
+          <p>Copyright © 2026 R Digital. All rights reserved.</p>
+        </div>
+        <a class="p41-footer-credit" href="https://r-digital.tech/" target="_blank" rel="noopener noreferrer">
+          <img src="/images/r-digital-logo.svg" alt="" width="24" height="24">
+          <span>Powered by R Digital</span>
+        </a>
+      </div>
+    </div>
+  </footer>
+
+  <script type="module" src="/shared/site-shell.js"></script>
+  <script type="module" src="/demo/persona-concordium/showcase.js"></script>
 </body>
 </html>

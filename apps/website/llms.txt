@@ -1,8 +1,20 @@
 # Agent OS Protocol — Machine-Readable Index (llms.txt)
-> Open, runtime-agnostic, cryptographically accountable operating system for local and hosted AI software teams (v6.3.0 · Open Protocol v2.0 · 142 Specialist Agents × 142 Bundled Skills × 31 Team Presets).
+> Open, runtime-agnostic, cryptographically accountable operating system for local and hosted AI software teams (v6.5.0 · Open Protocol v2.0 · 142 Specialist Agents × 142 Bundled Skills × 31 Team Presets).
 > License: Apache-2.0 | Website: https://agent-os-protocol.com | Repository: https://github.com/ronnikc/agent-os-protocol
 
-## Interactive Portals & Launchers
+## Interactive Portals, Canonical Catalog & Launchers
+- Homepage & Job-Led Overview (Browse-Only $0 Default): https://agent-os-protocol.com/
+- Features, Operating Modes & Visual Tour: https://agent-os-protocol.com/features/
+- Canonical 315-Record Catalog Hub (142 Agents × 142 Skills × 31 Teams): https://agent-os-protocol.com/catalog/
+- 142 Specialist Agents Directory: https://agent-os-protocol.com/agents/
+- 142 Bundled Skills Directory: https://agent-os-protocol.com/skills/
+- 31 Curated Team Presets Directory: https://agent-os-protocol.com/teams/
+- Developer Quickstart & Self-Hosted Deployment (Node.js 22.19.0+, npm ci, Docker): https://agent-os-protocol.com/quickstart/
+- Desktop App Downloads (Windows, macOS, Linux + Verified SHA-256 Checksums): https://agent-os-protocol.com/download/
+- Searchable Resources, SDKs & Public Directory: https://agent-os-protocol.com/resources/
+- Trust, Concordium & 9-Dimension Proof Ledger: https://agent-os-protocol.com/trust/
+- Concordium Mainnet Age-Range Proof Pilot (Read-Only, Zero PII, 0 CCD): https://agent-os-protocol.com/mainnet-proof/
+- Agent Wallet Isolation Architecture Guide (Owner / Payer / Sponsor / Buyer): https://agent-os-protocol.com/wallet/
 - Personal Agent Launcher (Concordium ID + 1-Click ETH/Base & Solana Multi-Wallet, Unified Owner-Signed Spend Control with Browse-Only Default, Out-of-Band Approval, Dedicated Concordium Payer & 1-File Zero-npm Runner): https://agent-os-protocol.com/launch/
 - Isolated Browser Agent Wallet Signer (Strict-CSP Non-Custodial Dedicated Concordium Payer Vault, 24-Word Recovery, Encrypted `.aos-vault.json` Backup/Restore & Scoped Two-Way Pairing): https://wallet.agent-os-protocol.com/
 - Pay-Per-Call x402 AI Services & Seller Studio (Buy or Offer Live Paid AI Services on Concordium CCD, ETH, BNB, Base & Solana with Private-by-Default Paid Delivery & Direct-On-Chain vs Pending Order Statistics): https://agent-os-protocol.com/services/
@@ -14,7 +26,12 @@
 - Live Hosted Age of Jarls Agent Deployer (`v7.0.0`): https://agent-os-protocol.com/apps/age-of-jarls/
 - Persona KYC → Concordium Identity & ZKP Partner Showcase: https://agent-os-protocol.com/demo/persona-concordium/
 - Release News & Engineering Chronicle: https://agent-os-protocol.com/news/
-- Hosted Swarm Lobby: https://lobby.agent-os-protocol.com
+- Hosted Swarm Lobby & Role-Aware Hosted Panel: https://lobby.agent-os-protocol.com/ and https://lobby.agent-os-protocol.com/panel/
+- Local LLMs & Opt-In Local Training (Agent OS Forge): https://agent-os-protocol.com/#local-ai-forge
+
+## Local LLMs & Opt-In Local Training (Agent OS Forge)
+- **Zero Shipped LLM Weights (BYO Local Models):** Supports Ollama, LM Studio, Unsloth, and `llama.cpp` across AMD Strix Halo / Radeon 8060S (ROCm & Vulkan), NVIDIA CUDA, and Apple Silicon MLX, with honest unified-memory hardware profiling (shared RAM counted once), 20-task structured tool-call & GBNF/JSON-Schema qualification, strict `127.0.0.1` loopback SSRF guards, and zero silent cloud fallback (`agent-os models status|up|down|health`).
+- **Opt-In Local Training & Agent OS Forge (OFF by Default):** Background capture and training stay OFF by default inside gitignored `.agent-os/forge/` with scoped Data Grants. Knowledge Base RAG, Living Memory v3, and Skills Studio stay strictly isolated from model weight updates. Pure-Node dataset compilation applies `.forgeignore` secret/PII redaction and held-out split disjointness for local LoRA/QLoRA SFT, DPO, ORPO, and GRPO adapters gated by blind A/B/C/D evaluation (`EVAL_REGRESSION_BLOCKED`), 1-click baseline rollback, and Hybrid PQ (Ed25519 + ML-DSA-65) Model Provenance Cards.
 
 ## Normative Open Protocol Specifications (`spec/v1/`, `spec/v1.1/`, `spec/v1.2/`, `spec/v2/`)
 - `spec/v2/` — **Open Protocol v2.0** (100% backward-compatible with v1.0–v1.2): Always-Hybrid Ed25519 + NIST FIPS-204 `ML-DSA-65` `AgentPassport` (`agent-os-passport/v2`), `GovernanceResilienceCertificate`, Hardware WebAuthn/FIDO2 ES256 & Air-Gapped QR (`aosqr1`) receipts, and unconditional pinned/on-chain key verification (`@agent-os-protocol/conformance --v2.0`)
@@ -27,7 +44,7 @@
 - `spec/v1/pq-hybrid-extension.md` — Hybrid Post-Quantum Co-Signature extension (`ML-DSA-65` FIPS-204 / `SLH-DSA-SHA2-128s` FIPS-205, `agent-os-pq-cosig-v1:`)
 
 ## Published SDKs & Polyglot Bridges (7 npm + PyPI + crates.io + Go)
-### npm (`@agent-os-protocol/*` @ `6.3.0`)
+### npm (`@agent-os-protocol/*` @ `6.5.0`)
 - `@agent-os-protocol/protocol-core` — Canonical digests, DecisionReceipts, AgentPassport v2, WebAuthn/FIDO2 & Air-Gapped QR signing, Hybrid PQ receipts, DelegationChains, ExecutionGovernancePipeline, ReactiveBehaviorEngine, HarnessAuditor, KillSwitchController, BehavioralCircuitBreaker
 - `@agent-os-protocol/pq-crypto` — Production NIST FIPS-203 (`ML-KEM-768`), FIPS-204 (`ML-DSA-65`), and FIPS-205 (`SLH-DSA-SHA2-128s`) hybrid post-quantum primitives
 - `@agent-os-protocol/governance-bridge` — Drop-in governance bridge, MCP Streamable-HTTP `2025-03-26` proxy, Google A2A Gateway, AG-UI SSE + Generative UI adapter, async `ApprovalWaitBroker`, and BYOA framework adapters (Vercel AI SDK, OpenAI Agents SDK, Claude hooks, LangGraph, Mastra, LlamaIndex, Microsoft Agent, AWS Strands)

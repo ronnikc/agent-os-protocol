@@ -4,9 +4,46 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Agent OS — Mobile Companion Approvals</title>
-  <link rel="manifest" href="/manifest.webmanifest" />
-  <meta name="theme-color" content="#00d4ff" />
+  <meta name="description" content="Zero-install non-custodial Mobile Companion PWA for inspecting approvals, terms digests, and co-signing DecisionReceipts via Passkey or WalletConnect v2." />
+  <link rel="canonical" href="https://lobby.agent-os-protocol.com/companion.html" />
+  <meta property="og:site_name" content="Agent OS Protocol" />
+  <meta property="og:locale" content="en_US" />
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://lobby.agent-os-protocol.com/companion.html" />
+  <meta property="og:title" content="Agent OS — Mobile Companion Approvals" />
+  <meta property="og:description" content="Zero-install non-custodial Mobile Companion PWA for inspecting approvals, terms digests, and co-signing DecisionReceipts via Passkey or WalletConnect v2." />
+  <meta property="og:image" content="https://lobby.agent-os-protocol.com/og-lobby.png" />
+  <meta property="og:image:secure_url" content="https://lobby.agent-os-protocol.com/og-lobby.png" />
+  <meta property="og:image:type" content="image/png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta property="og:image:alt" content="Agent OS Mobile Companion — Non-Custodial Passkey and WalletConnect Approvals" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:site" content="@VikingTechGuy" />
+  <meta name="twitter:creator" content="@VikingTechGuy" />
+  <meta name="twitter:title" content="Agent OS — Mobile Companion Approvals" />
+  <meta name="twitter:description" content="Zero-install non-custodial Mobile Companion PWA for inspecting approvals, terms digests, and co-signing DecisionReceipts via Passkey or WalletConnect v2." />
+  <meta name="twitter:image" content="https://lobby.agent-os-protocol.com/og-lobby.png" />
+  <meta name="twitter:image:alt" content="Agent OS Mobile Companion — Non-Custodial Passkey and WalletConnect Approvals" />
+  <link rel="icon" href="/favicon.ico" sizes="any" />
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
   <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <meta name="theme-color" content="#080f1d" />
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "WebApplication",
+    "name": "Agent OS Mobile Companion",
+    "url": "https://lobby.agent-os-protocol.com/companion.html",
+    "applicationCategory": "SecurityApplication",
+    "operatingSystem": "iOS, Android, Web",
+    "description": "Zero-install non-custodial Mobile Companion PWA for inspecting approvals, terms digests, and co-signing DecisionReceipts via Passkey or WalletConnect v2.",
+    "image": "https://lobby.agent-os-protocol.com/og-lobby.png",
+    "license": "https://www.apache.org/licenses/LICENSE-2.0"
+  }
+  </script>
   <link rel="stylesheet" href="/styles.css" />
   <style>
     body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: #0b1020; color: #e6eefc; }
@@ -48,6 +85,7 @@
       <div class="companion-actions">
         <button id="btn-cosign-passkey" class="btn-cosign" type="button" disabled>Sign with Passkey (ES256)</button>
         <button id="btn-cosign-wc2" class="btn-wc2" type="button" disabled>Sign with WalletConnect v2</button>
+        <a id="companion-handoff-wallet" class="btn-wc2" href="https://wallet.agent-os-protocol.com/" target="_blank" rel="noopener noreferrer" style="text-align:center;text-decoration:none;">Open Authorized Agent Wallet ↗</a>
       </div>
     </section>
 
@@ -90,14 +128,26 @@
         const sessionToken = claimData.session.sessionToken;
         history.replaceState(null, '', location.pathname + location.search);
         const disconnect = document.getElementById('companion-disconnect');
+        const threadGrantEl = document.getElementById('companion-thread-grant-status');
         let closed = false;
+        let pollTimer = null;
+        let expiryTimer = null;
         const clear = () => {
           closed = true;
+          if (pollTimer !== null) { clearTimeout(pollTimer); pollTimer = null; }
+          if (expiryTimer !== null) { clearTimeout(expiryTimer); expiryTimer = null; }
           disconnect.disabled = true;
-          if (btnPasskey) btnPasskey.disabled = true;
+          if (btnPasskey) {
+            btnPasskey.disabled = true;
+            delete btnPasskey.dataset.cosignEndpoint;
+          }
           if (btnWc2) btnWc2.disabled = true;
           if (previewEl) previewEl.textContent = '';
+          if (threadGrantEl) threadGrantEl.textContent = 'No active thread grant attached.';
           statusEl.textContent = 'Disconnected. Pair again to view approvals.';
+          try {
+            navigator.serviceWorker?.controller?.postMessage?.({ type: 'CLEAR_PRIVATE_STATE' });
+          } catch {}
         };
         disconnect.disabled = false;
         disconnect.onclick = async () => {
@@ -117,7 +167,7 @@
         const expiry = Number.isFinite(expires) ? ' Expires at ' + new Date(expires).toLocaleTimeString() + '.' : '';
         statusEl.textContent += expiry;
         if (Number.isFinite(expires)) {
-          setTimeout(clear, Math.max(0, expires - Date.now()));
+          expiryTimer = setTimeout(clear, Math.max(0, expires - Date.now()));
         }
         const refresh = async () => {
         const appRes = await fetch('/api/v1/agent-lobby/' + encodeURIComponent(lobbyId) + '/companion/approvals', {
@@ -142,7 +192,7 @@
           if (closed) return;
           try { await refresh(); }
           catch { if (!closed && previewEl) previewEl.textContent = 'Offline. Retrying…'; }
-          if (!closed) setTimeout(poll, 10000);
+          if (!closed) pollTimer = setTimeout(poll, 10000);
         };
         await poll();
       } catch (err) {

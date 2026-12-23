@@ -255,12 +255,9 @@ async function main(): Promise<void> {
       }
     });
 
-    await check('Browser code uses the proxy (no direct remote fetch), keeps the offline fallback; connect-src stays self', async () => {
-      const js = readFileSync(join(REPO_ROOT, 'agent-os-panel', 'tabs', 'marketplace-browser.js'), 'utf8');
-      assert.ok(js.includes("'/api/marketplace/lobby/services'"), 'local services list comes from the Panel proxy');
-      assert.equal(/fetch\(\s*[`'"]https?:/.test(js), false, 'no fetch() of an absolute remote URL');
-      assert.equal(js.includes('lobbyOrigin'), false, 'no remote lobby origin in fetch targets');
-      assert.ok(js.includes('BUILTIN_FEATURED_PACKAGES') && js.includes('.catch(() => null)'), 'offline fallback kept');
+    await check('Modern Workbench uses the local proxy (no direct remote fetch) and connect-src stays self', async () => {
+      const mktRoutes = readFileSync(join(REPO_ROOT, 'agent-os', 'scripts', 'panel-routes', 'marketplace-routes.ts'), 'utf8');
+      assert.ok(mktRoutes.includes('/api/marketplace/lobby/services'), 'Panel proxy exposes /api/marketplace/lobby/services');
       const page = await p.unpaired('GET', '/', undefined, { Origin: '' });
       const csp = String(page.headers?.['content-security-policy'] ?? '');
       const connect = /connect-src ([^;]+)/.exec(csp)?.[1] ?? '';

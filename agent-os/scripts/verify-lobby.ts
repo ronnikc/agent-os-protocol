@@ -683,9 +683,10 @@ async function main(): Promise<void> {
   try {
     await check('x401 test resource offers a challenge and rejects a replayed synthetic proof', async () => {
       const endpoint = lobbyUrl + '/api/v1/agent-lobby/x401/test-resource';
-      const page = await fetch(lobbyUrl + '/panel/x401-test.html');
-      assert.equal(page.status, 200);
-      assert.match(await page.text(), /Run proof test/);
+      // Phase 41 DEL-07 / DEL-08: retired classic /panel/x401-test.html redirects 301 to canonical /trust/#proof-identity.
+      const page = await fetch(lobbyUrl + '/panel/x401-test.html', { redirect: 'manual' });
+      assert.equal(page.status, 301);
+      assert.equal(page.headers.get('location'), 'https://agent-os-protocol.com/trust/#proof-identity');
       const challenge = await fetch(endpoint);
       assert.equal(challenge.status, 401);
       assert.ok(challenge.headers.get('proof-request'));

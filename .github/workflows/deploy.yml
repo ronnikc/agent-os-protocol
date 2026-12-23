@@ -42,7 +42,6 @@ on:
       - "apps/wallet-signer/**"
       - "scripts/build-wallet-signer-bundle.mjs"
       - "apps/lobby-web/**"
-      - "agent-os-panel/**"
       - "agent-os/**"
       - "packages/**"
       - "package.json"

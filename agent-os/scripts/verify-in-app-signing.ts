@@ -227,14 +227,11 @@ async function main(): Promise<void> {
     assert.equal(check.valid, true, `Concordium receipt verify failed: ${check.reason}`);
   });
 
-  await test('4. Panel UI & Remote Lobby wire configurable signer selectors and Chrome fallback cleanly', () => {
-    const iwJs = readFileSync(join(REPO_ROOT, 'agent-os-panel/tabs/identity-wallet.js'), 'utf8');
-    assert.ok(iwJs.includes('iw-signer-preference'), 'identity-wallet.js missing signer preference selector');
-    assert.ok(iwJs.includes('window.agentOsSignDecision'), 'identity-wallet.js missing window.agentOsSignDecision');
-
-    const reqJs = readFileSync(join(REPO_ROOT, 'agent-os-panel/tabs/requests.js'), 'utf8');
-    assert.ok(reqJs.includes('window.agentOsSignDecision'), 'requests.js missing in-app signing hook');
-    assert.ok(reqJs.includes('/api/wallet-handoff/start'), 'requests.js must preserve Chrome Wallet handoff fallback');
+  await test('4. Modern Workbench Wallet/Approvals & Remote Lobby wire signing flows cleanly (DEL-08)', () => {
+    const walletView = readFileSync(join(REPO_ROOT, 'apps/workbench-ui/src/views/WalletAndApprovalsView.tsx'), 'utf8');
+    assert.ok(walletView.includes('Approvals') && walletView.includes('Wallet'));
+    const handoffRoutes = readFileSync(join(REPO_ROOT, 'agent-os/scripts/panel-routes/wallet-handoff-routes.ts'), 'utf8');
+    assert.ok(handoffRoutes.includes('/api/wallet-handoff/start'));
 
     const lobbyHtml = readFileSync(join(REPO_ROOT, 'apps/lobby-web/index.html'), 'utf8');
     assert.ok(lobbyHtml.includes('id="remote-signer-provider"'), 'apps/lobby-web/index.html missing remote signer selector');

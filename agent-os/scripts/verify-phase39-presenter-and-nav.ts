@@ -27,7 +27,7 @@ async function main(): Promise<void> {
     pathToFileURL(resolve(REPO_ROOT, 'apps/lobby-web/presenter-mode.js')).href
   );
   const roleShell = await import(
-    pathToFileURL(resolve(REPO_ROOT, 'agent-os-panel/hosted-role-shell.js')).href
+    pathToFileURL(resolve(REPO_ROOT, 'apps/lobby-web/panel/hosted-role-shell.js')).href
   );
 
   // 1. Seeded private canaries must NEVER leak into Presenter Mode projection
@@ -140,7 +140,8 @@ async function main(): Promise<void> {
   assert.ok(lobbyHtml.includes('presenter-mode.js'));
   assert.ok(lobbyCss.includes('body.p39-presenting .header'), 'Presenter CSS must hide chrome while presenting');
   assert.ok(roleShell.HOSTED_CAPABILITY_LABELS.hostedModeBanner.includes('Desktop app'));
-  assert.equal(roleShell.HOSTED_CAPABILITY_LABELS.legacyEscapePath, '/panel/?legacy=1');
+  assert.equal(roleShell.HOSTED_CAPABILITY_LABELS.legacyEscapePath, null);
+  assert.equal(roleShell.HOSTED_CAPABILITY_LABELS.legacyRetired, true);
   console.log('  [PASS] 39.0.4/39.0.5-4: Presenter overlay DOM, chrome-free CSS & hosted capability labels verified\n');
   // Use the same combined response as GET /lobbies/:id/tasks, including a duplicate ID.
   const lobby = await import(pathToFileURL(resolve(REPO_ROOT, 'apps/lobby-web/lobby-state.js')).href);

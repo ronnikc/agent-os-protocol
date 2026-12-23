@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'self';">
+  <title>Trust, Concordium Proofs &amp; Scoped Evidence | Agent OS Protocol</title>
+  <meta name="description" content="Inspect how Agent OS Protocol separates 9 cryptographic proof dimensions with dated, environment-labeled Concordium and receipt evidence.">
+  <link rel="canonical" href="https://agent-os-protocol.com/trust/">
+  <meta property="og:site_name" content="Agent OS Protocol">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://agent-os-protocol.com/trust/">
+  <meta property="og:title" content="Trust, Concordium Proofs &amp; Scoped Evidence | Agent OS Protocol">
+  <meta property="og:description" content="Inspect how Agent OS Protocol separates 9 cryptographic proof dimensions with dated, environment-labeled Concordium and receipt evidence.">
+  <meta property="og:image" content="https://agent-os-protocol.com/images/og-trust.png">
+  <meta property="og:image:secure_url" content="https://agent-os-protocol.com/images/og-trust.png">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Agent OS Trust & Proof — Air-Gapped Verifier, Post-Quantum Receipts & 9 Scoped Proof Layers">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:site" content="@VikingTechGuy">
+  <meta name="twitter:creator" content="@VikingTechGuy">
+  <meta name="twitter:title" content="Trust, Concordium Proofs &amp; Scoped Evidence | Agent OS Protocol">
+  <meta name="twitter:description" content="Inspect how Agent OS Protocol separates 9 cryptographic proof dimensions with dated, environment-labeled Concordium and receipt evidence.">
+  <meta name="twitter:image" content="https://agent-os-protocol.com/images/og-trust.png">
+  <meta name="twitter:image:alt" content="Agent OS Trust & Proof — Air-Gapped Verifier, Post-Quantum Receipts & 9 Scoped Proof Layers">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <meta name="theme-color" content="#080f1d">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "WebPage",
+    "name": "Trust, Concordium Proofs & Scoped Evidence",
+    "url": "https://agent-os-protocol.com/trust/",
+    "description": "Inspect how Agent OS Protocol separates 9 cryptographic proof dimensions with dated, environment-labeled Concordium and receipt evidence.",
+    "image": "https://agent-os-protocol.com/images/og-trust.png"
+  }
+  </script>
+  <link rel="stylesheet" href="/shared/phase38-design-system.css">
+  <link rel="stylesheet" href="/shared/site-shell.css">
+  <link rel="stylesheet" href="/verify/verifier.css">
+</head>
+<body>
+  <a class="p38-skip-link" href="#main-content">Skip to main content</a>
+
+  <header class="p41-site-header">
+    <div class="p41-header-inner">
+      <a class="p41-brand" href="/">
+        <svg aria-hidden="true" viewBox="0 0 24 24" width="28" height="28">
+          <defs>
+            <linearGradient id="p41-g1" x1="0%" y1="100%" x2="100%" y2="0%"><stop offset="0%" stop-color="#00E5D4"/><stop offset="100%" stop-color="#318CFF"/></linearGradient>
+            <linearGradient id="p41-g2" x1="0%" y1="100%" x2="100%" y2="0%"><stop offset="0%" stop-color="#318CFF"/><stop offset="100%" stop-color="#9B5CFF"/></linearGradient>
+            <linearGradient id="p41-g3" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#9B5CFF"/><stop offset="100%" stop-color="#C85BFF"/></linearGradient>
+            <linearGradient id="p41-g4" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#00E5D4"/><stop offset="100%" stop-color="#00C0B0"/></linearGradient>
+          </defs>
+          <path d="M 6.5,19.5 L 2.5,12.5 L 6.8,12.5 L 9.3,16.8 Z" fill="url(#p41-g4)"/>
+          <path d="M 2.5,11.5 L 6.5,4.5 L 9.3,7.2 L 6.8,11.5 Z" fill="url(#p41-g1)"/>
+          <path d="M 7.5,3.5 L 16.5,3.5 L 14.2,7.0 L 9.8,7.0 Z" fill="url(#p41-g2)"/>
+          <path d="M 17.5,4.5 L 21.5,11.5 L 17.2,11.5 L 14.7,7.2 Z" fill="url(#p41-g3)"/>
+          <path d="M 21.5,12.5 L 17.5,19.5 L 14.7,16.8 L 17.2,12.5 Z" fill="url(#p41-g2)"/>
+          <path d="M 16.5,20.5 L 7.5,20.5 L 9.8,17.0 L 14.2,17.0 Z" fill="url(#p41-g1)"/>
+          <path d="M 14.2,7.0 L 17.2,11.5 L 14.2,17.0 L 11.2,11.5 Z" fill="rgba(155, 92, 255, 0.15)" stroke="#9B5CFF" stroke-width="0.5"/>
+        </svg>
+        <span class="p41-brand-text">Agent OS Protocol</span>
+      </a>
+      <nav class="p41-nav" aria-label="Primary navigation">
+        <a href="/features/">Features</a>
+        <a href="/catalog/">Catalog</a>
+        <a href="/quickstart/">Quickstart</a>
+        <a href="https://lobby.agent-os-protocol.com/" target="_blank" rel="noopener noreferrer">Lobby</a>
+        <a href="/launch/">Create</a>
+        <a href="/services/">Services</a>
+        <a href="/marketplace/">Marketplace</a>
+        <a href="/resources/">Resources</a>
+      </nav>
+      <div class="p41-header-actions">
+        <a class="p41-github-link" href="https://github.com/ronnikc/agent-os-protocol" target="_blank" rel="noopener noreferrer">GitHub <span class="sr-only">(opens in a new tab)</span></a>
+        <a class="p41-download-link" href="/download/">Download</a>
+        <button id="p41-site-menu-btn" type="button" class="p41-menu-btn" aria-haspopup="dialog" aria-controls="p41-site-menu-dialog" aria-expanded="false">Site menu</button>
+      </div>
+    </div>
+  </header>
+
+  <dialog id="p41-site-menu-dialog" class="p41-menu-dialog" aria-labelledby="p41-menu-title">
+    <div class="p41-menu-dialog-inner">
+      <div class="p41-menu-head">
+        <h2 id="p41-menu-title">Site menu</h2>
+        <button type="button" class="p41-menu-close" data-p41-menu-close>Close</button>
+      </div>
+      <div>
+        <p class="p41-menu-group-label">Primary destinations</p>
+        <ul class="p41-menu-list">
+          <li><a href="/">Home</a></li>
+          <li><a href="/features/">Features</a></li>
+          <li><a href="/catalog/">Catalog</a></li>
+          <li><a href="/quickstart/">Quickstart</a></li>
+          <li><a href="https://lobby.agent-os-protocol.com/" target="_blank" rel="noopener noreferrer">Lobby</a></li>
+          <li><a href="/launch/">Create</a></li>
+          <li><a href="/services/">Services</a></li>
+          <li><a href="/marketplace/">Marketplace</a></li>
+          <li><a href="/resources/">Resources</a></li>
+          <li><a href="/download/">Download</a></li>
+        </ul>
+      </div>
+      <div>
+        <p class="p41-menu-group-label">Trust, Wallet &amp; News</p>
+        <ul class="p41-menu-list">
+          <li><a href="/trust/" aria-current="page">Trust &amp; Evidence</a></li>
+          <li><a href="/verify/">Offline Verifier</a></li>
+          <li><a href="/mainnet-proof/">Mainnet Proof Pilot</a></li>
+          <li><a href="/wallet/">Agent Wallet</a></li>
+          <li><a href="/news/">Release News</a></li>
+          <li><a href="https://lobby.agent-os-protocol.com/panel/" target="_blank" rel="noopener noreferrer">Guest Panel</a></li>
+        </ul>
+      </div>
+    </div>
+  </dialog>
+
+  <main id="main-content" class="p41-page">
+    <nav class="p41-breadcrumbs" aria-label="Breadcrumb">
+      <a href="/">Home</a>
+      <span aria-hidden="true">/</span>
+      <span aria-current="page">Trust &amp; Evidence</span>
+    </nav>
+
+    <section class="p41-page-hero">
+      <div class="p41-meta-row">
+        <span class="p41-tag mint">✓ Scoped Cryptographic Claims</span>
+        <span class="p41-tag">Apache-2.0 · Zero Secret Inputs</span>
+        <span class="p41-tag amber">Escrow Status: pll-ready-no-custom-contract</span>
+      </div>
+      <h1 class="p38-h1">Trust, Concordium Identity &amp; Evidence Ledger</h1>
+      <p>Every public security or payment claim in Agent OS Protocol is bound to a dated, environment-labeled scope. Checking one proof — such as an agent&apos;s registration or a signed approval receipt — <strong>never</strong> automatically proves the other eight dimensions below.</p>
+      <div class="p41-cta-row">
+        <a class="p41-btn-primary" href="/verify/">Open Air-Gapped /verify/ Portal →</a>
+        <a class="p41-btn-secondary" href="/mainnet-proof/">Mainnet Proof Pilot</a>
+        <a class="p41-btn-secondary" href="/demo/persona-concordium/">Persona → Concordium Showcase</a>
+        <a class="p41-btn-secondary" href="/wallet/">Isolated Wallet Architecture</a>
+      </div>
+    </section>
+
+    <section class="p41-section-gap" aria-labelledby="p41-verdict-legend-heading">
+      <h2 id="p41-verdict-legend-heading" class="p38-h2">Honest Verification Status Labels</h2>
+      <p class="p38-muted">All Agent OS Protocol trust views use text + symbols (never color alone) to keep offline math, project-run tests, and independent human verification strictly separate.</p>
+      <div class="p41-legend-grid" role="list" aria-label="Verification verdict definitions">
+        <div class="p41-legend-item" role="listitem">
+          <span class="p41-verdict verified">✓ Verified (offline)</span>
+          <p>Cryptographic signature verified locally in browser WebCrypto or CLI against a pinned public key.</p>
+        </div>
+        <div class="p41-legend-item" role="listitem">
+          <span class="p41-verdict independent">★ Independently reproduced</span>
+          <p>Confirmed outside the project build pipeline by an external reviewer or independent verifier.</p>
+        </div>
+        <div class="p41-legend-item" role="listitem">
+          <span class="p41-verdict project-run">⚙ Project-run</span>
+          <p>Executed and logged inside repository CI, automated gates, or maintainer rehearsals.</p>
+        </div>
+        <div class="p41-legend-item" role="listitem">
+          <span class="p41-verdict unverified">○ Unverified</span>
+          <p>Signer key is not pinned, artifact is unsigned, or verification has not yet been performed.</p>
+        </div>
+        <div class="p41-legend-item" role="listitem">
+          <span class="p41-verdict stale">⏱ Stale</span>
+          <p>Artifact timestamp expired or evidence predates the currently shipped release revision.</p>
+        </div>
+        <div class="p41-legend-item" role="listitem">
+          <span class="p41-verdict unsupported">⊘ Unsupported</span>
+          <p>Requested algorithm, contract rail, or live escrow mode is not enabled on this deployment.</p>
+        </div>
+        <div class="p41-legend-item" role="listitem">
+          <span class="p41-verdict offline">◌ Offline</span>
+          <p>Live network check was skipped or unavailable; no live liveness or on-chain finality inferred.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="p41-section-gap" id="proof-boundaries" aria-labelledby="p41-dimensions-heading">
+      <h2 id="p41-dimensions-heading" class="p38-h2">Nine Distinct Proof Dimensions (One Proof Never Proves the Rest)</h2>
+      <p class="p38-muted">Use the keyboard (Arrow keys, Home, End) or click any dimension below to inspect exactly what it proves, what it does <strong>not</strong> prove, and where its dated evidence lives.</p>
+
+      <div id="p41-proof-tablist" class="p41-tablist" role="tablist" aria-label="Nine proof dimensions">
+        <button id="proof-identity" type="button" class="p41-tab" role="tab" aria-selected="true" aria-controls="p41-proof-panel" data-dim="registration">1. Agent identity / registration</button>
+        <button id="proof-delegation" type="button" class="p41-tab" role="tab" aria-selected="false" tabindex="-1" aria-controls="p41-proof-panel" data-dim="delegation">2. Delegated authority</button>
+        <button id="proof-settlement" type="button" class="p41-tab" role="tab" aria-selected="false" tabindex="-1" aria-controls="p41-proof-panel" data-dim="settlement">3. Payment settlement</button>
+        <button id="proof-sponsorship" type="button" class="p41-tab" role="tab" aria-selected="false" tabindex="-1" aria-controls="p41-proof-panel" data-dim="sponsorship">4. Fee sponsorship</button>
+        <button id="proof-delivery" type="button" class="p41-tab" role="tab" aria-selected="false" tabindex="-1" aria-controls="p41-proof-panel" data-dim="delivery">5. Artifact delivery</button>
+        <button id="proof-entitlement" type="button" class="p41-tab" role="tab" aria-selected="false" tabindex="-1" aria-controls="p41-proof-panel" data-dim="entitlement">6. Buyer entitlement</button>
+        <button id="proof-recovery" type="button" class="p41-tab" role="tab" aria-selected="false" tabindex="-1" aria-controls="p41-proof-panel" data-dim="recovery">7. Order recovery</button>
+        <button id="proof-availability" type="button" class="p41-tab" role="tab" aria-selected="false" tabindex="-1" aria-controls="p41-proof-panel" data-dim="availability">8. Service availability</button>
+        <button id="proof-acceptance" type="button" class="p41-tab" role="tab" aria-selected="false" tabindex="-1" aria-controls="p41-proof-panel" data-dim="acceptance">9. User acceptance</button>
+      </div>
+
+      <article id="p41-proof-panel" class="p41-card" role="tabpanel" aria-labelledby="proof-identity" aria-live="polite">
+        <div class="p41-meta-row">
+          <span id="p41-dim-status" class="p41-verdict project-run">⚙ Project-run</span>
+          <span id="p41-dim-env" class="p41-tag">Environment: Local · Concordium Testnet &amp; Mainnet registry</span>
+          <span id="p41-dim-date" class="p41-tag">Recorded: 2026-12-23 (v6.3.0)</span>
+        </div>
+        <h3 id="p41-dim-title" class="p38-h3">1. Agent identity / registration</h3>
+        <p id="p41-dim-proves"><strong>What this proves:</strong> A CIS-8004 Agent Card hash and DID record bind an agent identifier to an owner account or passkey root key.</p>
+        <p id="p41-dim-not-proves"><strong>What this does NOT prove:</strong> It does not grant spending authority, prove payment settlement, guarantee current service uptime, or establish third-party endorsement.</p>
+        <p id="p41-dim-evidence" class="p38-muted"><strong>Evidence source:</strong> Verify card receipts offline in <a href="/verify/">/verify/</a> or inspect live CIS-8004 specs on GitHub.</p>
+      </article>
+    </section>
+
+    <section class="p41-section-gap" aria-labelledby="p41-evidence-table-heading">
+      <h2 id="p41-evidence-table-heading" class="p38-h2">Dated Public Evidence &amp; Explicit Non-Claims</h2>
+      <div class="p41-table-wrap">
+        <table class="p41-table">
+          <thead>
+            <tr>
+              <th scope="col">Surface / Rail</th>
+              <th scope="col">Status</th>
+              <th scope="col">Environment &amp; Date</th>
+              <th scope="col">Exact Scope &amp; Boundary</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Air-Gapped Offline Verifier</strong> (<a href="/verify/">/verify/</a>)</td>
+              <td><span class="p41-verdict verified">✓ Verified (offline)</span></td>
+              <td>Browser Local (`connect-src 'none'`) · 2026-12-23</td>
+              <td>Checks W3C WebCrypto Ed25519 / ECDSA P-256 and bundled NIST FIPS-204/205 signatures against pinned keys only. Fail-closed on unpinned or unsigned JSON.</td>
+            </tr>
+            <tr>
+              <td><strong>Concordium Mainnet Proof Pilot</strong> (<a href="/mainnet-proof/">/mainnet-proof/</a>)</td>
+              <td><span class="p41-verdict project-run">⚙ Project-run</span></td>
+              <td>Concordium Mainnet (read-only ZKP) · 2026-12-23</td>
+              <td>Zero-PII native Concordium age-range identity proof. Zero CCD transaction, zero stored presentation, distinct from x401 OpenID4VP and payment settlement.</td>
+            </tr>
+            <tr>
+              <td><strong>Persona KYC → Concordium Demo</strong> (<a href="/demo/persona-concordium/">/demo/persona-concordium/</a>)</td>
+              <td><span class="p41-verdict project-run">⚙ Project-run</span></td>
+              <td>Local Sandbox WebCrypto · 2026-12-23</td>
+              <td>Stage 1 CIS-4 ZKP workflow runs permissionlessly today; Stage 2 Native IdP handoff requires a separate formal partner agreement (no endorsement implied).</td>
+            </tr>
+            <tr>
+              <td><strong>x402 Services &amp; Buyer Recovery</strong> (<a href="/services/">/services/</a>, <a href="/marketplace/">/marketplace/</a>)</td>
+              <td><span class="p41-verdict project-run">⚙ Project-run</span></td>
+              <td>Local &amp; Testnet (`v6.1.0`–`v6.3.0`) · 2026-12-23</td>
+              <td>Browse-Only `$0` default, pre-dispatch `txHash` journaling, and `0 CCD` buyer-only recovery (sponsor receives `404`). Live external Fizzl Pay partner confirmation remains a separate gate.</td>
+            </tr>
+            <tr>
+              <td><strong>Smart-Contract Escrow / Simple PLL v1</strong></td>
+              <td><span class="p41-verdict unsupported">⊘ Unsupported</span></td>
+              <td>Mainnet closed (`pll-ready-no-custom-contract`) · 2026-12-23</td>
+              <td>No live custom smart-contract escrow is claimed. Simple PLL v1 applies to PLTs only and remains closed on Mainnet pending confirmed protocol activation.</td>
+            </tr>
+            <tr>
+              <td><strong>Independent Human Comprehension &amp; Device Acceptance</strong></td>
+              <td><span class="p41-verdict unverified">○ Unverified</span></td>
+              <td>Moderated Human / Physical Hardware · Pending</td>
+              <td>Moderated user pilots, physical screen-reader (NVDA/VoiceOver) sessions, and installed desktop runs (`D01–D14`, `W01–W15`) are tracked separately from CI.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="p41-cta-row">
+        <a class="p41-btn-secondary" href="https://github.com/ronnikc/agent-os-protocol/blob/main/docs/http-proofs-and-payments.md" target="_blank" rel="noopener noreferrer">HTTP Proofs &amp; x401/x402 Guide (GitHub)</a>
+        <a class="p41-btn-secondary" href="https://github.com/ronnikc/agent-os-protocol/blob/main/docs/security.md" target="_blank" rel="noopener noreferrer">Security Model (GitHub)</a>
+        <a class="p41-btn-secondary" href="https://github.com/ronnikc/agent-os-protocol/tree/main/docs/phase-38" target="_blank" rel="noopener noreferrer">Phase 38 Wallet Evidence</a>
+      </div>
+    </section>
+
+    <section aria-labelledby="p41-demos-heading">
+      <h2 id="p41-demos-heading" class="p38-h2">Interactive Verifiers &amp; Demonstrations</h2>
+      <div class="p41-grid">
+        <article class="p41-card">
+          <span class="p41-verdict verified">✓ Verified (offline)</span>
+          <h3 class="p38-h3"><a href="/verify/">Air-Gapped Cryptographic Verifier</a></h3>
+          <p>Paste or upload any Open Protocol v1.x / v2.0 JSON artifact and verify Ed25519, ES256, ML-DSA-65, or SLH-DSA-SHA2-128s signatures locally with <code>connect-src 'none'</code>.</p>
+        </article>
+        <article class="p41-card">
+          <span class="p41-verdict project-run">⚙ Project-run</span>
+          <h3 class="p38-h3"><a href="/try/">60-Second Zero-Wallet Tour</a></h3>
+          <p>Client-side WebCrypto simulation covering reactive rules, fail-closed approvals, EU VoP checks, and receipt tamper detection with zero wallet or network spend.</p>
+        </article>
+        <article class="p41-card">
+          <span class="p41-verdict project-run">⚙ Project-run</span>
+          <h3 class="p38-h3"><a href="/try/mission-control.html">Mission Control &amp; AgentPassport v2</a></h3>
+          <p>Air-gapped browser simulation of delegation graphs, sub-50 ms kill-switch propagation, and time-travel timeline rewind.</p>
+        </article>
+        <article class="p41-card">
+          <span class="p41-verdict project-run">⚙ Project-run</span>
+          <h3 class="p38-h3"><a href="/apps/age-of-jarls/">Age of Jarls Agent Deployer</a></h3>
+          <p>External live game reference integration using BYOK session-only keys and optional Concordium CIS-8004 agent binding on a third-party realm.</p>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <footer class="p41-site-footer">
+    <div class="p41-footer-inner">
+      <nav class="p41-footer-nav" aria-label="Project resources">
+        <a href="/features/">Features</a>
+        <a href="/catalog/">Catalog (315)</a>
+        <a href="/quickstart/">Quickstart</a>
+        <a href="/download/">Download</a>
+        <a href="/launch/">Create Agent</a>
+        <a href="/wallet/">Agent Wallet</a>
+        <a href="/services/">Services</a>
+        <a href="/marketplace/">Marketplace</a>
+        <a href="/trust/">Trust &amp; Evidence</a>
+        <a href="/verify/">Verify Proof</a>
+        <a href="/try/">Try Live</a>
+        <a href="/news/">News</a>
+        <a href="/resources/">Resources</a>
+      </nav>
+      <div class="p41-footer-meta">
+        <div>
+          <p>Agent OS Protocol is open source under the Apache License 2.0. Zero keys or passphrases are ever requested on this public site.</p>
+          <p>Copyright © 2026 R Digital. All rights reserved.</p>
+        </div>
+        <a class="p41-footer-credit" href="https://r-digital.tech/" target="_blank" rel="noopener noreferrer">
+          <img src="/images/r-digital-logo.svg" alt="" width="24" height="24">
+          <span>Powered by R Digital</span>
+        </a>
+      </div>
+    </div>
+  </footer>
+
+  <script type="module" src="/shared/site-shell.js"></script>
+  <script type="module" src="/trust/trust.js"></script>
+</body>
+</html>

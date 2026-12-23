@@ -390,11 +390,10 @@ async function main(): Promise<void> {
     assert.ok(inbox.items.every((i) => /^[a-f0-9]{64}$/.test(i.terms_digest)));
   });
 
-  await check('5. Panel Requests UI & modular panel-routes/* files are wired cleanly', () => {
-    const reqUi = readFileSync(join(repoRoot, 'agent-os-panel/tabs/requests.js'), 'utf8');
-    for (const token of ['data-request-terms', 'data-decision-receipt', 'wallet-sign-decide', 'expected_terms_digest']) {
-      assert.ok(reqUi.includes(token), `requests.js missing token: ${token}`);
-    }
+  await check('5. Modern Approvals Inbox & modular panel-routes/* files are wired cleanly (DEL-08)', () => {
+    const reqUi = readFileSync(join(repoRoot, 'apps/workbench-ui/src/views/WalletAndApprovalsView.tsx'), 'utf8');
+    const parityUi = readFileSync(join(repoRoot, 'apps/workbench-ui/src/views/SystemParityViews.tsx'), 'utf8');
+    assert.ok(reqUi.includes('UnifiedRequestsInboxView') && parityUi.includes('/api/approvals/unified'), 'Modern approvals inbox missing unified approvals wiring');
     for (const rel of [
       'agent-os/scripts/panel-routes/types.ts',
       'agent-os/scripts/panel-routes/approvals-routes.ts',

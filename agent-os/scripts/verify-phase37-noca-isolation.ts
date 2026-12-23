@@ -744,7 +744,7 @@ async function main(): Promise<void> {
       assert.equal(audit.violations.length, 0, `Roster violations: ${JSON.stringify(audit.violations)}`);
       assert.equal(audit.agentCount, 142, `Expected 142 agents, got ${audit.agentCount}`);
       assert.equal(audit.skillCount, 142, `Expected 142 skills, got ${audit.skillCount}`);
-      const presets = JSON.parse(readFileSync(join(REPO_ROOT, 'agent-os-panel', 'presets.json'), 'utf8')) as Record<string, unknown>;
+      const presets = JSON.parse(readFileSync(join(REPO_ROOT, 'agent-os', 'sub-agents', 'presets.json'), 'utf8')) as Record<string, unknown>;
       assert.equal(Object.keys(presets).length, 31, `Expected 31 presets, got ${Object.keys(presets).length}`);
       assert.ok(presets['noca-isolated-computer-use-squad'], 'Missing noca-isolated-computer-use-squad preset');
       const syncOut = execFileSync(NODE, [join(REPO_ROOT, 'scripts', 'sync-roster-catalog.mjs'), '--check'], { cwd: REPO_ROOT, encoding: 'utf8', windowsHide: true });

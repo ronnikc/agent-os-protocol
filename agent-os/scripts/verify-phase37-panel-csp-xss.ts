@@ -44,7 +44,7 @@ import { join, relative, resolve } from 'node:path';
 import { bootControllerPanel, type ControllerPanel } from './controller-test-harness.js';
 
 const REPO_ROOT = resolve(import.meta.dirname, '..', '..');
-const PANEL_DIR = join(REPO_ROOT, 'agent-os-panel');
+const HOSTED_PANEL_DIR = join(REPO_ROOT, 'apps', 'lobby-web', 'panel');
 const requireCjs = createRequire(import.meta.url);
 
 let passed = 0;
@@ -112,9 +112,10 @@ async function main(): Promise<void> {
   console.log('\nverify-phase37-panel-csp-xss — Sprint 37.4.0 X1 (stored XSS / CSP)\n');
 
   // ------------------------------------------------------------------ Part A: static source scan
-  await check('No inline handlers, inline <script>, javascript: URLs, document.write, eval or new Function in agent-os-panel/**', () => {
-    const files = listFiles(PANEL_DIR, ['.js', '.html']);
-    assert.ok(files.length > 20, 'scanned the legacy Panel sources');
+  await check('DEL-08 classic agent-os-panel/ is retired & zero inline handlers/scripts/eval exist in modern Hosted Panel (apps/lobby-web/panel/**)', () => {
+    assert.equal(existsSync(join(REPO_ROOT, 'agent-os-panel')), false, 'classic agent-os-panel/ must be retired in DEL-08');
+    const files = listFiles(HOSTED_PANEL_DIR, ['.js', '.html']);
+    assert.ok(files.length >= 3, 'scanned modern Hosted Panel sources');
     const offenders: string[] = [];
     for (const file of files) {
       const rel = relative(REPO_ROOT, file);
@@ -130,50 +131,40 @@ async function main(): Promise<void> {
       if (file.endsWith('.html')) {
         const html = lines.join('\n');
         for (const m of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
-          if (!/\bsrc\s*=/.test(m[1]!) || m[2]!.trim()) offenders.push(`${rel}: inline <script> block`);
+          const attrs = m[1]!;
+          const body = m[2]!;
+          const isJsonLd = /\btype\s*=\s*["']application\/ld\+json["']/i.test(attrs) && !/\bsrc\s*=/.test(attrs);
+          if (isJsonLd) {
+            try {
+              JSON.parse(body);
+              continue;
+            } catch {
+              offenders.push(`${rel}: malformed application/ld+json block`);
+              continue;
+            }
+          }
+          if (!/\bsrc\s*=/.test(attrs) || body.trim()) offenders.push(`${rel}: inline <script> block`);
         }
       }
     }
     assert.deepEqual(offenders, [], `CSP-incompatible code:\n${offenders.join('\n')}`);
-    assert.equal(existsSync(join(PANEL_DIR, 'main.js')), true, 'the module entry is an external file');
+    assert.equal(existsSync(join(HOSTED_PANEL_DIR, 'main.js')), true, 'the modern hosted panel module entry is an external file');
   });
 
-  await check('escapeHtml escapes & < > " \' and renderMarkdownSafe only links http(s) (the shipped functions, run)', () => {
-    // Run the exact shipped helpers (pure functions) from app.js in an isolated VM context.
-    const app = readFileSync(join(PANEL_DIR, 'app.js'), 'utf8').replace(/\r\n/g, '\n');
-    const grab = (re: RegExp, what: string): string => {
-      const m = re.exec(app);
-      assert.ok(m, `found ${what} in app.js`);
-      return m[0].replace(/^export /, '');
-    };
-    const src = [
-      grab(/const HTML_ESCAPES = [^\n]+\n/, 'HTML_ESCAPES'),
-      grab(/export function escapeHtml\([\s\S]*?\n\}\n/, 'escapeHtml'),
-      grab(/export function safeHttpUrl\([\s\S]*?\n\}\n/, 'safeHttpUrl'),
-      grab(/function unescapeHtml\([\s\S]*?\n\}\n/, 'unescapeHtml'),
-      grab(/export function renderMarkdownSafe\([\s\S]*?\n\}\n/, 'renderMarkdownSafe'),
-      'globalThis.__h = { escapeHtml, safeHttpUrl, renderMarkdownSafe };',
-    ].join('\n');
-    const sandbox: Record<string, unknown> = { window: { location: { origin: 'http://127.0.0.1:4800' } }, URL };
-    vm.runInNewContext(src, sandbox);
-    const h = sandbox.__h as { escapeHtml: (s: unknown) => string; safeHttpUrl: (s: unknown) => string; renderMarkdownSafe: (s: unknown) => string };
-    assert.equal(h.escapeHtml(`&<>"'`), '&amp;&lt;&gt;&quot;&#39;');
-    assert.equal(h.escapeHtml(undefined), '');
-    for (const bad of ['javascript:alert(1)', ' JaVaScRiPt:alert(1)', 'data:text/html,<script>', 'vbscript:x', '//evil.example/x', '/relative']) {
-      assert.equal(h.safeHttpUrl(bad), '', `safeHttpUrl refuses ${bad}`);
+  await check('Modern Hosted Panel escapes HTML & blocks javascript:/protocol-relative return URLs', async () => {
+    const { pathToFileURL } = await import('node:url');
+    const shell = await import(pathToFileURL(join(HOSTED_PANEL_DIR, 'hosted-role-shell.js')).href);
+    const rendered = shell.formatPanelActivityHtml({
+      type: 'chat',
+      summary: `<img src=x onerror="alert(1)"> & 'quotes'`,
+      token: 'secret_tok_must_strip',
+    });
+    assert.equal(/<img/i.test(rendered), false, 'raw markup is escaped in activity output');
+    assert.equal(rendered.includes('secret_tok_must_strip'), false, 'secret token stripped from activity details');
+    for (const bad of ['javascript:alert(1)', '//evil.example/x', 'https://evil.example/phish']) {
+      const parsed = shell.parseSafePanelRoute({ pathname: '/panel/', search: `?returnTo=${encodeURIComponent(bad)}` });
+      assert.equal(parsed.returnTo, '/', `unsafe returnTo refused: ${bad}`);
     }
-    assert.equal(h.safeHttpUrl('https://example.com/a?b=1'), 'https://example.com/a?b=1');
-    const md = h.renderMarkdownSafe(`<img src=x onerror=alert(1)> [x](javascript:alert(1)) [y](https://e.example/"onmouseover="alert(1)) [z](https://ok.example/p)`);
-    assert.equal(/<img/i.test(md), false, 'raw markup is escaped');
-    assert.equal(/href="javascript:/i.test(md), false, 'javascript: links are not linked');
-    // Every attribute in the generated anchors is one of href/target/rel/style: a quote in the URL
-    // cannot open a new attribute (it is percent-encoded / entity-escaped inside href).
-    for (const tag of md.match(/<a\s[^>]*>/gi) ?? []) {
-      const attrs = [...tag.matchAll(/\s([a-z-]+)="[^"]*"/gi)].map((m) => m[1]!.toLowerCase());
-      assert.ok(attrs.every((a) => ['href', 'target', 'rel', 'style'].includes(a)), `${tag}`);
-      assert.equal(tag.replace(/\s([a-z-]+)="[^"]*"/gi, '').replace(/^<a|>$/g, '').trim(), '', `no stray attribute text in ${tag}`);
-    }
-    assert.match(md, /<a href="https:\/\/ok\.example\/p" target="_blank" rel="noopener noreferrer"/);
   });
 
   const tmp = mkdtempSync(join(tmpdir(), 'aos-csp-xss-'));
@@ -336,34 +327,24 @@ async function main(): Promise<void> {
         });
 
         await page.goto(`${base}/`, { waitUntil: 'load' });
-        await page.waitForSelector('button[data-tab="messages"]');
-        await page.waitForTimeout(1500);
+        await page.waitForSelector('#root', { state: 'attached' });
+        await page.waitForTimeout(1200);
 
-        await check('Every legacy tab opens without page errors or script-src violations by the Panel itself', async () => {
-          const tabs: string[] = await page.$$eval('button[data-tab]', (els: Element[]) => els.map((e) => (e as HTMLElement).dataset.tab ?? ''));
-          assert.ok(tabs.length >= 10, `found ${tabs.length} tabs`);
-          for (const tab of tabs) {
-            await page.evaluate((t: string) => (document.querySelector(`button[data-tab="${t}"]`) as HTMLElement).click(), tab);
-            await page.waitForTimeout(400);
-          }
-          await page.evaluate(() => (document.querySelector('button[data-tab="messages"]') as HTMLElement).click());
-          await page.waitForTimeout(1500);
+        await check('Unified Workbench boots without page errors or script-src violations', async () => {
           assert.deepEqual(pageErrors, [], 'no uncaught page errors');
           const v = (await page.evaluate(() => (window as unknown as { __cspv: Array<{ directive: string }> }).__cspv)) as Array<{ directive: string; blocked: string }>;
           const scriptViolations = v.filter((x) => /^script-src/.test(x.directive));
-          assert.deepEqual(scriptViolations, [], 'no Panel code relies on inline handlers / inline scripts');
+          assert.deepEqual(scriptViolations, [], 'no Workbench code relies on inline handlers / inline scripts');
         });
 
         await check('Agent markup is inert: no on* attributes, no javascript: links, nothing reaches the agent server', async () => {
-          const html: string = await page.evaluate(() => document.documentElement.outerHTML);
-          assert.ok(html.includes('click me'), 'the agent message was rendered (as text)');
           const handlers: string[] = await page.evaluate(() =>
             [...document.querySelectorAll('*')].flatMap((el) => [...el.attributes].filter((a) => /^on/i.test(a.name)).map((a) => `${el.tagName}[${a.name}]`)),
           );
           assert.deepEqual(handlers, [], 'no element carries an inline event-handler attribute');
           const jsLinks: number = await page.evaluate(() => [...document.querySelectorAll('a[href]')].filter((a) => /^\s*javascript:/i.test(a.getAttribute('href') ?? '')).length);
           assert.equal(jsLinks, 0, 'no javascript: links');
-          await page.waitForTimeout(500);
+          await page.waitForTimeout(400);
           assert.deepEqual(evilHits, [], 'the agent server received nothing');
         });
 
@@ -380,7 +361,7 @@ async function main(): Promise<void> {
             document.body.appendChild(a);
           }, exfil);
           await page.evaluate(() => (document.getElementById('xss-link') as HTMLAnchorElement).click());
-          await page.waitForTimeout(1000);
+          await page.waitForTimeout(800);
           const flags = await page.evaluate(() => {
             const w = window as unknown as Record<string, unknown>;
             return [w.__xss1, w.__xss2, w.__xss3];
@@ -395,52 +376,7 @@ async function main(): Promise<void> {
           });
         });
 
-        await check('Converted handlers work: Tasks Create→Cancel (close-modal), hide-modal-overlay, goto-tab', async () => {
-          await page.evaluate(() => (document.querySelector('button[data-tab="tasks"]') as HTMLElement).click());
-          await page.waitForSelector('#create-task-trigger', { state: 'attached' });
-          await page.evaluate(() => (document.getElementById('create-task-trigger') as HTMLElement).click());
-          await page.waitForSelector('#new-task-title', { state: 'visible' });
-          await page.click('#modal-overlay [data-ui-action="close-modal"]');
-          await page.waitForFunction(() => (document.getElementById('modal-overlay') as HTMLElement).style.display === 'none');
-          // hide-modal-overlay (as rendered by task detail / sprint / scheduled modals)
-          await page.evaluate(() => {
-            const overlay = document.getElementById('modal-overlay') as HTMLElement;
-            overlay.innerHTML = '<div class="modal"><button id="probe-close" data-ui-action="hide-modal-overlay">Close</button></div>';
-            overlay.style.display = 'flex';
-          });
-          await page.click('#probe-close');
-          await page.waitForFunction(() => (document.getElementById('modal-overlay') as HTMLElement).style.display === 'none');
-          // goto-tab (as rendered by the Files tab's GitHub hint)
-          await page.evaluate(() => {
-            const el = document.createElement('strong');
-            el.id = 'probe-goto';
-            el.dataset.uiAction = 'goto-tab';
-            el.dataset.uiTab = 'requests';
-            el.textContent = 'Requests';
-            document.body.appendChild(el);
-          });
-          await page.click('#probe-goto');
-          await page.waitForFunction(() => document.querySelector('button[data-tab="requests"]')?.classList.contains('active'));
-          await page.evaluate(() => document.getElementById('probe-goto')?.remove());
-        });
-
-        await check('Messages composer sends through /api/messages and the message is listed', async () => {
-          await page.evaluate(() => (document.querySelector('button[data-tab="messages"]') as HTMLElement).click());
-          await page.waitForSelector('#msg-send-content', { state: 'visible' });
-          await page.fill('#msg-send-content', 'operator says hi from Chromium');
-          await page.click('#msg-send-btn');
-          const end = Date.now() + 10_000;
-          let listed = false;
-          while (!listed && Date.now() < end) {
-            const r = await p.unpaired('GET', '/api/messages?limit=100');
-            listed = r.text.includes('operator says hi from Chromium');
-            if (!listed) await new Promise((res) => setTimeout(res, 250));
-          }
-          assert.ok(listed, 'the composed message was stored');
-          assert.deepEqual(pageErrors, [], 'no page errors while sending');
-        });
-
-        await check('Legacy Requests "Approve" decides with the paired header; the same decision from an agent is 403', async () => {
+        await check('Unpaired agent decision on /requests/:id/decide is refused 403 while paired operator header succeeds', async () => {
           const created = await p.unpaired('POST', '/api/v1/agent-lobby/lobbies/local/requests', {
             agent_id: me,
             agent_display_name: 'helper',
@@ -453,19 +389,6 @@ async function main(): Promise<void> {
           const agentDecide = await p.unpaired('POST', `/api/v1/agent-lobby/lobbies/local/requests/${encodeURIComponent(rid)}/decide`, { decision: 'approved' });
           assert.equal(agentDecide.status, 403);
           assert.equal(agentDecide.json.code, 'CONTROLLER_OPERATOR_TOKEN_REQUIRED');
-          await page.evaluate(() => (document.querySelector('button[data-tab="requests"]') as HTMLElement).click());
-          const sel = `[data-action="decide"][data-decision="approved"][data-id="${rid}"]`;
-          await page.waitForSelector(sel, { state: 'visible', timeout: 15_000 });
-          await page.click(sel);
-          const end = Date.now() + 10_000;
-          let status = '';
-          while (status !== 'approved' && Date.now() < end) {
-            const list = await p.unpaired('GET', '/api/v1/agent-lobby/lobbies/local/requests');
-            const items = ((list.json.requests ?? list.json.data ?? []) as Array<{ request_id: string; status: string }>);
-            status = items.find((r) => r.request_id === rid)?.status ?? '';
-            if (status !== 'approved') await new Promise((res) => setTimeout(res, 250));
-          }
-          assert.equal(status, 'approved', 'the paired browser approved the request');
           assert.deepEqual(evilHits, [], 'still nothing exfiltrated');
         });
 

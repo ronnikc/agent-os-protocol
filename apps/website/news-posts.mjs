@@ -9,6 +9,72 @@
 
 export const NEWS_POSTS = [
   {
+    version: '6.5.0',
+    slug: 'v6.5.0',
+    date: '2026-12-23',
+    phase: 'Phase 42 (Sprints 42.0.0–42.0.9) — Full 6.x Functional Parity (104 Capabilities & 12 Connected Journeys), Local LLMs & Forge Website Overhaul & End-to-End Recovery Hardening',
+    category: 'minor',
+    badge: 'Minor Release',
+    headline: 'Agent OS Protocol v6.5.0: Full 6.x Functional Parity, Local LLMs & Opt-In Forge Website Refresh & Recovery Hardening',
+    summary:
+      'v6.5.0 delivers Phase 42 (Sprints 42.0.0–42.0.9, PRs #787–#791, and independent review & fix sprint #792): reconciles all 18 UI and runtime roots against the shipped 6.x codebase and closes all 104 capability checks (A01–C43) and 12 cross-product connected journeys (X01–X12) with 9 permanent verify-phase42 suites wired into verify-all; refreshes the public website with prominent Local LLMs and Opt-In Local Training (Agent OS Forge) coverage (#local-ai-forge) across the homepage, /features/, /resources/ (47 destinations), and /llms.txt, updated What Can You Do Today (#workflows) and Supported Apps (#supported-apps) sections, zero stale metrics, and 20 unique retaken dark-mode 6.x Visual Tour screenshots including Local LLMs and Forge Training; hardens Wallet deploy/return-funds locks and finality disclosures (A07/A08), Launch rename $0 spending-scope resets (A09/A14/A17/A36), Marketplace workspace draft clearing and separate Hide vs Revoke moderation (A19/A22/A23), Services deletion confirmation and paid-order retention (A28), sanitized order receipt export and delayed-delivery vs support-case separation (A31), Hosted Panel expected_terms_digest approval binding, 502 recovery, and 401/403 draft cleanup (B05/B17), Companion timer/grant cleanup and scoped service-worker cache isolation (B21/B22), and Desktop Workbench persistent room-scoped attachments surviving Panel restarts with replay deduplication (C14) plus Living Memory v3 and Knowledge Base v2 API-contract fixes (C15/C16). Moderated human usability (J01–J08, W64-01), physical assistive technology (W64-12), physical multi-OS/GPU installer and tray/keychain acceptance (A32, C01, C02, C29, C30, X09, X10, D01–D14, W01–W15), field RUM (W64-13), ad-hoc macOS / optional unsigned Windows signing, conditional partner/Mainnet rails (A34 Fizzl Pay quote-only, C24 Mainnet PLL), unsuffixed Go nested modules, optional verifier RUSTSEC-2026-0620, and parallel Draft PRs #647 and #781 remain separate gates.',
+    whyItMatters:
+      'Closing all 104 cross-surface capability checks and 12 end-to-end journeys with real recovery hardening — while putting private BYO Local LLMs, OFF-by-default Opt-In Forge Training, and 20 crisp retaken product visuals front and center on the website — completes the 6.x unification without losing a single supported workflow.',
+    highlights: [
+      {
+        title: 'Local LLMs & Opt-In Forge Website Overhaul + 20 Unique Retaken Screenshots (#790)',
+        body: 'Adds dedicated #local-ai-forge coverage (Ollama, LM Studio, Unsloth, llama.cpp, AMD ROCm/Vulkan, NVIDIA CUDA, Apple MLX, honest unified memory, zero silent cloud fallback, and OFF-by-default Forge LoRA/QLoRA/DPO/ORPO/GRPO with blind A/B/C/D evaluation & rollback) across /, /features/, /resources/, and /llms.txt alongside refreshed #workflows/#supported-apps and 20/20 unique dark-mode Visual Tour captures.',
+      },
+      {
+        title: 'Wallet, Launch, Marketplace, Services & Orders Recovery Hardening (#787, #792)',
+        body: 'Adds re-entrancy locks and explicit maximum-debit/finality notices on isolated Wallet actions (A07/A08), resets spending scopes and seller lists to Browse-Only $0 on agent rename (A36), isolates Marketplace workspace drafts and separates Hide Listing from Revoke Artifact (A19/A22/A23), and distinguishes delayed delivery holds from support cases alongside sanitized receipt export (A31).',
+      },
+      {
+        title: 'Hosted Panel Approval Binding, Companion Cleanup & Persistent Room Attachments (#788, #789, #792)',
+        body: 'Binds Hosted Panel approval decisions to reviewed expected_terms_digest with 502 recovery and 401/403 draft eviction (B05/B17), scopes Companion sw.js cache cleanup without disturbing unrelated same-origin caches (B21/B22), and persists Desktop Workbench room-scoped attachments to disk across Panel restarts with exact replay deduplication (C14).',
+      },
+      {
+        title: 'Desktop Memory/KB Fixes, 116-Row Candidate Ledger & Synthetic Upgrade Rollback (#790–#792)',
+        body: 'Fixes Living Memory v3 and Knowledge Base v2 client/server payload contracts (C15/C16), wires 9 permanent verify-phase42 suites (including 116-row candidate ledger verification and synthetic 6.4.0 interrupted-upgrade snapshot-restore rehearsal) into verify-all, and publishes docs/phase-42/independent-review.md.',
+      },
+    ],
+    verifyCmd: 'npm run verify-phase42 && npm run verify-phase41 && npm run verify-phase40 && npm run verify-phase39 && npm run verify-phase38',
+    tags: ['v6.5.0', 'Minor Release', 'Phase 42', 'Local LLMs', 'Agent OS Forge', 'Functional Parity', 'Recovery Hardening', 'Visual Tour'],
+  },
+  {
+    version: '6.4.0',
+    slug: 'v6.4.0',
+    date: '2026-12-23',
+    phase: 'Phase 41 (Sprints 41.0.0–41.0.9) — Unified DESIGN.md Website, 315-Page Catalog, Fail-Closed Offline Verifier, Standalone Hosted Panel & Final 6.x Legacy Retirement',
+    category: 'minor',
+    badge: 'Minor Release',
+    headline: 'Agent OS Protocol v6.4.0: Unified DESIGN.md Website, 315-Page Catalog, Fail-Closed Verifier & Final 6.x Legacy Retirement',
+    summary:
+      'v6.4.0 delivers Phase 41 (Sprints 41.0.0–41.0.9, PRs #778–#780, #782–#783, and independent review & fix sprint #784): replaces root DESIGN.md and unifies the entire public website on a zero-CDN shared shell with canonical 11-item navigation, always-visible 320px GitHub access, labeled skip links, focus-trapped site menu dialog, and practical 404 recovery; generates 315 canonical detail pages (142 agents, 142 skills, 31 team presets) plus 4 searchable directory hubs and /features/ with keyboard tablists; adds Public Lobby Home continuity, safe returnTo validation, honest provenance badges, tab-hide Presenter auto-pause, a zero-network client-side What-If calculator, and standalone /wallet/ guide plus custom 1200x630 Open Graph metadata on wallet.agent-os-protocol.com; ships the 9-dimension /trust/ ledger, strict-CSP fail-closed WebCrypto /verify/ portal (clearing stale verdicts immediately on edits), canonical /mainnet-proof/, fail-closed /download/ pinned to verified SHA256SUMS.txt, /quickstart/ (Node.js 22.19.0+, npm ci, 4 tracks), misspelling-tolerant /resources/ (45 destinations), and refreshed 6.x Visual Tour captures; and completes the final 6.x cross-surface legacy retirement (DEL-07, DEL-08) by deleting classic agent-os-panel/ (-20,935 lines) and shipping the standalone strict-CSP modern Hosted Panel with zero /panel/?legacy=1 escape links and 301 utility redirects. Moderated human comprehension (W64-01), physical assistive technology (W64-12), physical OS installer execution (W64-10, D01–D14, W01–W15), field RUM (W64-13), local Docker volume-restart rehearsal (W64-17; Linux CI container passed), ad-hoc macOS / optional unsigned Windows signing, Mainnet Fizzl Pay quote-only restriction, unsuffixed Go nested modules, optional verifier RUSTSEC-2026-0620, and parallel Draft PRs #647 and #781 remain separate gates.',
+    whyItMatters:
+      'Unifying every public page, catalog record, offline proof verifier, download manifest, and hosted workspace on one zero-CDN DESIGN.md foundation — while completely retiring the last classic legacy panel — ensures every visitor, evaluator, and operator encounters one honest, accountable product across web, lobby, wallet, and desktop.',
+    highlights: [
+      {
+        title: 'Unified DESIGN.md Shell & 315-Page Canonical Catalog (#778, #784)',
+        body: 'Ships shared zero-CDN navigation with 320px GitHub visibility, focus-trapped site menu dialog, 315 generated detail pages (142 agents, 142 skills, 31 teams) across 4 hubs, /features/ keyboard tablists, and race-safe search/retry/pagination recovery verified with zero horizontal overflow across 24 Chromium routes (320px–1440px).',
+      },
+      {
+        title: 'Fail-Closed WebCrypto Verifier, 9-Dimension Trust Ledger & Verified Downloads (#780, #784)',
+        body: 'Replaces static verification claims with an air-gapped connect-src none WebCrypto Ed25519/ES256/FIPS-204/205 verifier that clears stale verdicts on any edit, a 9-dimension /trust/ proof boundary matrix, fail-closed /download/ checksum verification against published SHA256SUMS.txt, Node.js 22.19.0+ /quickstart/, and misspelling-tolerant /resources/ search.',
+      },
+      {
+        title: 'Lobby Continuity, Zero-Network What-If Calculator & Wallet OG Isolation (#779, #783)',
+        body: 'Connects Public Lobby back to the homepage with safe returnTo checks, tab-hide Presenter auto-pause, an isolated client-side What-If calculator (0 network calls), standalone /wallet/ role guide (0 secret inputs), and custom 1200x630 Open Graph metadata on wallet.agent-os-protocol.com.',
+      },
+      {
+        title: 'Final 6.x Cross-Surface Legacy Retirement & Standalone Modern Hosted Panel (#782, #784)',
+        body: 'Permanently deletes classic agent-os-panel/ (-20,935 lines), relocates canonical catalog data and embeddable UI Assist widget, ships the standalone strict-CSP modern Hosted Panel with zero /panel/?legacy=1 escape links and 301 utility redirects, refreshes 18 dark-mode 6.x Visual Tour captures, and wires 8 permanent verify-phase41 gates into verify-all.',
+      },
+    ],
+    verifyCmd: 'npm run verify-phase41 && npm run verify-phase40 && npm run verify-phase39 && npm run verify-phase38',
+    tags: ['v6.4.0', 'Minor Release', 'Website', 'DESIGN.md', '315-Page Catalog', 'Offline Verifier', 'Zero-Legacy', 'Phase 41'],
+  },
+  {
     version: '6.3.0',
     slug: 'v6.3.0',
     date: '2026-12-23',
