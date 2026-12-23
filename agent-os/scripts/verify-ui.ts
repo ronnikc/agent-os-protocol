@@ -113,10 +113,10 @@ async function main(): Promise<void> {
     assert.ok(html.includes('styles.css'), 'website index.html does not link styles.css');
   });
 
-  await check('the website tour covers all 16 documented surfaces in order and serves every screenshot', () => {
+  await check('the website tour covers all 18 documented surfaces in order (incl. Local LLMs & Forge Training) and serves every screenshot', () => {
     const website = read('apps/website/index.html');
     const expectedTabs = [
-      'agents', 'lobby', 'apps', 'messages', 'tasks', 'requests', 'sprint', 'scheduled',
+      'agents', 'local-llm', 'forge-training', 'lobby', 'apps', 'messages', 'tasks', 'requests', 'sprint', 'scheduled',
       'files', 'gantt', 'kb', 'memory', 'loop', 'identity', 'uiassist', 'marketplace',
     ];
     const tour = [...website.matchAll(/id="tour-tab-([^"]+)"[^>]*data-img="([^"]+)"/g)];

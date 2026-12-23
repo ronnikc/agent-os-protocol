@@ -28,6 +28,7 @@ import { extractErrorMessage, fetchJson } from '../api';
 
 interface MemoryEntry {
   id: string;
+  title?: string;
   content?: string;
   text?: string;
   scope?: string;
@@ -52,7 +53,7 @@ export function MemoryAndKbView() {
 
   const [kbDocs, setKbDocs] = useState<KbDoc[]>([]);
   const [kbQuery, setKbQuery] = useState('');
-  const [kbHits, setKbHits] = useState<Array<{ title?: string; snippet?: string; score?: number }>>([]);
+  const [kbHits, setKbHits] = useState<Array<{ title?: string; citation?: string; content?: string; snippet?: string; score?: number }>>([]);
   const [kbTitle, setKbTitle] = useState('');
   const [kbBody, setKbBody] = useState('');
 
@@ -67,12 +68,29 @@ export function MemoryAndKbView() {
     try {
       const [statsRes, searchRes, contraRes, kbRes] = await Promise.all([
         fetchJson<Record<string, unknown>>('/api/memory/v3/stats').catch(() => null),
-        fetchJson<{ entries?: MemoryEntry[]; results?: MemoryEntry[] }>(`/api/memory/v3/search?q=${encodeURIComponent(memQuery)}`).catch(() => ({ entries: [] as MemoryEntry[], results: [] as MemoryEntry[] })),
+        fetchJson<{
+          memories?: Array<MemoryEntry | { entry?: MemoryEntry; score?: number }>;
+          entries?: MemoryEntry[];
+          results?: MemoryEntry[];
+        }>(`/api/memory/v3/search?q=${encodeURIComponent(memQuery)}`).catch(() => ({ memories: [], entries: [], results: [] })),
         fetchJson<{ contradictions?: Array<{ id?: string; summary?: string }> }>('/api/memory/v3/contradictions').catch(() => ({ contradictions: [] })),
         fetchJson<{ documents?: KbDoc[] }>('/api/kb/v2/documents').catch(() => ({ documents: [] })),
       ]);
       setMemStats(statsRes);
-      setMemResults(Array.isArray(searchRes.entries) ? searchRes.entries : Array.isArray(searchRes.results) ? searchRes.results : []);
+      const rawMemories = Array.isArray(searchRes.memories)
+        ? searchRes.memories
+        : Array.isArray(searchRes.entries)
+          ? searchRes.entries
+          : Array.isArray(searchRes.results)
+            ? searchRes.results
+            : [];
+      const normalizedMemories: MemoryEntry[] = rawMemories
+        .map((item) => {
+          const unwrapped = item && typeof item === 'object' && 'entry' in item && item.entry ? item.entry : (item as MemoryEntry);
+          return unwrapped;
+        })
+        .filter((m): m is MemoryEntry => Boolean(m && (m.id || m.title || m.content || m.text)));
+      setMemResults(normalizedMemories);
       setContradictions(Array.isArray(contraRes.contradictions) ? contraRes.contradictions : []);
       setKbDocs(Array.isArray(kbRes.documents) ? kbRes.documents : []);
     } catch (err) {
@@ -92,10 +110,13 @@ export function MemoryAndKbView() {
     setBusy(true);
     setError(null);
     try {
+      const content = newMemoryText.trim();
+      const firstLine = content.split(/\r?\n/)[0]?.trim() || content;
+      const title = firstLine.length > 72 ? `${firstLine.slice(0, 69)}...` : firstLine;
       await fetchJson('/api/memory/v3/entries', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ content: newMemoryText.trim(), scope: 'workspace', kind: 'fact' }),
+        body: JSON.stringify({ title, content, scope: 'workspace', kind: 'fact' }),
       });
       setNewMemoryText('');
       setNotice('Saved memory note (isolated from base model weights).');
@@ -131,8 +152,11 @@ export function MemoryAndKbView() {
     setBusy(true);
     setError(null);
     try {
-      const res = await fetchJson<{ results?: Array<{ title?: string; snippet?: string; score?: number }> }>(`/api/kb/v2/query?q=${encodeURIComponent(kbQuery.trim())}`);
-      setKbHits(Array.isArray(res.results) ? res.results : []);
+      const res = await fetchJson<{
+        hits?: Array<{ title?: string; citation?: string; content?: string; snippet?: string; score?: number }>;
+        results?: Array<{ title?: string; citation?: string; content?: string; snippet?: string; score?: number }>;
+      }>(`/api/kb/v2/query?q=${encodeURIComponent(kbQuery.trim())}`);
+      setKbHits(Array.isArray(res.hits) ? res.hits : Array.isArray(res.results) ? res.results : []);
     } catch (err) {
       setError(extractErrorMessage(err));
     } finally {
@@ -146,10 +170,12 @@ export function MemoryAndKbView() {
     setBusy(true);
     setError(null);
     try {
+      const title = kbTitle.trim();
+      const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'note';
       await fetchJson('/api/kb/v2/ingest', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ title: kbTitle.trim(), content: kbBody.trim() }),
+        body: JSON.stringify({ sourcePath: `kb/${slug}.md`, title, content: kbBody.trim() }),
       });
       setKbTitle('');
       setKbBody('');
@@ -182,7 +208,7 @@ export function MemoryAndKbView() {
           <div className="flex items-center gap-2">
             {memStats && (
               <span className="wb-badge">
-                Entries: {String((memStats as { totalEntries?: number; total?: number }).totalEntries ?? (memStats as { total?: number }).total ?? memResults.length)} · Contradictions: {contradictions.length}
+                Entries: {String((memStats as { stats?: { memories?: number } }).stats?.memories ?? (memStats as { totalEntries?: number; total?: number }).totalEntries ?? (memStats as { total?: number }).total ?? memResults.length)} · Contradictions: {contradictions.length}
               </span>
             )}
             <button type="button" className="wb-btn min-h-[36px]" onClick={() => void refresh()} disabled={loading}>
@@ -211,7 +237,10 @@ export function MemoryAndKbView() {
               ) : (
                 memResults.slice(0, 20).map((m) => (
                   <div key={m.id} className="wb-panel flex items-start justify-between gap-2 rounded border p-2 text-xs">
-                    <p className="min-w-0 flex-1 leading-relaxed">{m.content || m.text || m.id}</p>
+                    <div className="min-w-0 flex-1 leading-relaxed">
+                      {m.title && <p className="font-medium">{m.title}</p>}
+                      <p className={m.title ? 'wb-muted' : ''}>{m.content || m.text || m.id}</p>
+                    </div>
                     <button
                       type="button"
                       className="wb-btn wb-btn-danger min-h-[30px]"
@@ -271,8 +300,8 @@ export function MemoryAndKbView() {
               <div className="wb-panel-alt space-y-1.5 rounded-lg border p-2.5 text-xs">
                 {kbHits.slice(0, 6).map((h, i) => (
                   <div key={i} className="wb-panel rounded border p-2">
-                    <div className="font-medium">{h.title || `Match #${i + 1}`}</div>
-                    {h.snippet && <p className="wb-muted mt-0.5 text-[11px]">{h.snippet}</p>}
+                    <div className="font-medium">{h.citation || h.title || `Match #${i + 1}`}</div>
+                    {(h.snippet || h.content) && <p className="wb-muted mt-0.5 text-[11px] leading-relaxed">{h.snippet || h.content}</p>}
                   </div>
                 ))}
               </div>
