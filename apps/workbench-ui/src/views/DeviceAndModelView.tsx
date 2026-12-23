@@ -196,8 +196,8 @@ export function DeviceAndModelView({ onModelModeChanged }: { onModelModeChanged?
           <span className="wb-muted font-medium">Model source</span>
           <select className="wb-input min-h-[44px]" value={mode} disabled={loading} onChange={(e) => setMode(e.target.value as 'sample' | 'local' | 'provider')}>
             <option value="sample">Guided sample (Ready offline · $0)</option>
-            <option value="local">Local model (Bring your own runtime/file)</option>
-            <option value="provider">Connected provider (Review destination first)</option>
+            <option value="local">Local model (Installed in Ollama)</option>
+            <option value="provider">Provider preference (Review destination first)</option>
           </select>
         </label>
         <label className="flex flex-col gap-1">
@@ -213,12 +213,12 @@ export function DeviceAndModelView({ onModelModeChanged }: { onModelModeChanged?
       {mode === 'provider' && (
         <div className="wb-panel-alt space-y-2 rounded-lg border p-3 text-xs">
           <label className="flex flex-col gap-1">
-            <span className="wb-muted font-medium">External destination URL (prompts will leave this device)</span>
+            <span className="wb-muted font-medium">Provider destination (saved preference only)</span>
             <input className="wb-input min-h-[40px]" value={egressDestination} disabled={loading} onChange={(e) => setEgressDestination(e.target.value)} />
           </label>
           <label className="flex min-h-[40px] cursor-pointer items-center gap-2">
             <input type="checkbox" checked={egressReviewed} disabled={loading} onChange={(e) => setEgressReviewed(e.target.checked)} />
-            <span>I reviewed that prompts will leave this device to the selected provider endpoint.</span>
+            <span>I reviewed this destination for future provider use. Local jobs and private trials stay on this device.</span>
           </label>
         </div>
       )}

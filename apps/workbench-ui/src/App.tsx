@@ -245,6 +245,8 @@ function WorkbenchApp() {
   const [capabilities, setCapabilities] = useState<WorkbenchCapabilities | null>(null);
   const [agents, setAgents] = useState<AgentSummary[]>([]);
   const [tasks, setTasks] = useState<TaskSummary[]>([]);
+  const [recentJobs, setRecentJobs] = useState<TaskSummary[]>([]);
+  const [pendingRequests, setPendingRequests] = useState<number | null>(null);
   const [threads, setThreads] = useState<WorkbenchThreadSummary[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<string>(ACTIVE_WORKSPACE_ID);
   const [workspace, setWorkspace] = useState<WorkspaceInfo | null>(null);
@@ -379,6 +381,23 @@ function WorkbenchApp() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [presenterOpen]);
 
+  useEffect(() => {
+    if (activeWorkspace !== 'home') return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    setPendingRequests(null);
+    setRecentJobs([]);
+    void fetchJson<{ items: TaskSummary[] }>('/api/desktop/tasks', { signal }).then(response => {
+      if (!signal.aborted && Array.isArray(response.items)) {
+        setRecentJobs(response.items.map(({ id, title, status }) => ({ id, title, status })));
+      }
+    }).catch(() => {});
+    void fetchJson<{ items: unknown[] }>('/api/approvals/unified', { signal }).then(response => {
+      if (!signal.aborted && Array.isArray(response.items)) setPendingRequests(response.items.length);
+    }).catch(() => {});
+    return () => controller.abort();
+  }, [activeWorkspace, lastRefreshed]);
+
   const runOfflineSample = useCallback(() => {
     setSampleResult({
       id: `sample-${Date.now()}`,
@@ -476,7 +495,7 @@ function WorkbenchApp() {
       setWorkPaused(result.paused);
       setStatusNote(result.paused ? 'Local jobs and service trials paused.' : 'Local jobs enabled. Retry interrupted tasks individually.');
     } catch {
-      setStatusNote('Could not confirm local pause state. Refresh before continuing.');
+      setErrorMsg('Could not confirm local pause state. Reopen the workspace to check before continuing.');
     } finally {
       pauseBusy.current = false;
     }
@@ -598,7 +617,7 @@ function WorkbenchApp() {
           title={permissionDisplay.hint}
         >
           <Lock size={11} aria-hidden="true" />
-          <span className="wb-muted">Wallet: Locked · $0</span>
+          <span className="wb-muted">Thread · {permissionDisplay.label}</span>
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
@@ -686,9 +705,6 @@ function WorkbenchApp() {
                         {item.id === 'agents' && agents.length > 0 && (
                           <span className="wb-muted ml-auto font-mono text-[10px]">{agents.length}</span>
                         )}
-                        {item.id === 'work' && tasks.length > 0 && (
-                          <span className="wb-muted ml-auto font-mono text-[10px]">{tasks.length}</span>
-                        )}
                       </button>
                     );
                   })}
@@ -727,16 +743,22 @@ function WorkbenchApp() {
             {activeWorkspace === 'home' && (
               <HomeView
                 workspace={workspace}
-                tasks={tasks}
+                tasks={[...recentJobs, ...tasks]}
                 threads={threads}
                 agentCount={agents.length}
-                pendingApprovalsCount={0}
+                pendingApprovalsCount={pendingRequests}
                 preferredStartWorkspace={preferences.preferredStartWorkspace}
                 activeModelMode={preferences.activeModelMode}
                 sampleResult={sampleResult}
                 onRunSample={runOfflineSample}
                 onOpenWizard={() => setWizardOpen(true)}
-                onNavigate={setActiveWorkspace}
+                onNavigate={destination => {
+                  if (destination === 'work') setWorkTab('jobs');
+                  if (destination === 'advanced') setAdvancedTab('worktree');
+                  if (destination === 'services') setServicesTab('drafts');
+                  if (destination === 'approvals') setApprovalsTab('receipts');
+                  setActiveWorkspace(destination);
+                }}
                 onOpenPresent={() => {
                   setPresenterPill('• SAMPLE REPLAY');
                   setPresenterChapters([]);
@@ -853,7 +875,7 @@ function WorkbenchApp() {
                       data-testid="work-tab-jobs"
                     >
                       <Briefcase size={13} aria-hidden="true" />
-                      Jobs &amp; Tasks ({tasks.length})
+                      Jobs &amp; Tasks
                     </button>
                     <button
                       type="button"

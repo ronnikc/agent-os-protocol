@@ -33,7 +33,7 @@ export interface HomeViewProps {
   tasks: TaskSummary[];
   threads: WorkbenchThreadSummary[];
   agentCount: number;
-  pendingApprovalsCount: number;
+  pendingApprovalsCount: number | null;
   preferredStartWorkspace: DesktopWorkspaceId;
   activeModelMode: 'sample' | 'local' | 'provider';
   sampleResult: SampleRunResult | null;
@@ -76,7 +76,7 @@ export function HomeView({
   onOpenPresent,
 }: HomeViewProps) {
   const [runningSample, setRunningSample] = useState(false);
-  const isReturning = tasks.length > 0 || threads.length > 0;
+  const isReturning = tasks.length > 0 || threads.length > 0 || (pendingApprovalsCount ?? 0) > 0;
   const recentTask = tasks[0] ?? null;
   const recentThread = threads[0] ?? null;
 
@@ -95,13 +95,12 @@ export function HomeView({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <span className="wb-badge" style={{ borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' }}>
-              {activeModelMode === 'sample' ? 'Sample data' : activeModelMode === 'local' ? 'Local model' : 'Connected provider'}
+              {activeModelMode === 'sample' ? 'Sample data' : activeModelMode === 'local' ? 'Local model' : 'Provider selected'}
             </span>
             <span className="wb-badge" style={{ borderColor: 'var(--wb-success)', color: 'var(--wb-success)' }}>
               Browse only · $0
             </span>
-            <span className="wb-badge">Learning: Off</span>
-            <span className="wb-badge">Wallet: Locked</span>
+            <button type="button" className="wb-btn min-h-[44px]" onClick={() => onNavigate('wallet')}>Check wallet</button>
           </div>
           <button
             type="button"
@@ -239,10 +238,10 @@ export function HomeView({
               Pending approvals
             </div>
             <div className="mt-1.5 text-sm font-semibold">
-              {pendingApprovalsCount === 0 ? 'No pending requests' : `${pendingApprovalsCount} awaiting review`}
+              {pendingApprovalsCount === null ? 'Request count unavailable' : pendingApprovalsCount === 0 ? 'No pending requests' : `${pendingApprovalsCount} awaiting review`}
             </div>
             <p className="wb-muted mt-1 text-xs">
-              Single approval queue · Automatic spend remains $0.
+              Workspace requests only. Review wallet requests separately.
             </p>
             <button type="button" className="wb-btn mt-3" onClick={() => onNavigate('approvals')}>
               Review Approvals
@@ -317,7 +316,7 @@ export function HomeView({
               >
                 <span>
                   <strong className="block">Check your device</strong>
-                  <span className="wb-muted">Verify local runtime support before downloading a model.</span>
+                  <span className="wb-muted">Check your device and verify an installed model.</span>
                 </span>
                 <ArrowRight size={14} aria-hidden="true" />
               </button>
@@ -343,7 +342,7 @@ export function HomeView({
               >
                 <span>
                   <strong className="block">Moving from an older version?</strong>
-                  <span className="wb-muted">Inspect copy-before-mutate upgrade snapshots with work paused.</span>
+                  <span className="wb-muted">Check startup and recovery options for an existing profile.</span>
                 </span>
                 <ArrowRight size={14} aria-hidden="true" />
               </button>

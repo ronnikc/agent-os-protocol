@@ -8,10 +8,8 @@
  */
 
 import { useCallback, useEffect, useState } from 'react';
-import { Eye, FlaskConical, Plus, Share2, ShieldAlert, ShieldCheck, X } from 'lucide-react';
+import { Eye, FlaskConical, Plus, ShieldAlert, ShieldCheck, X } from 'lucide-react';
 import { extractErrorMessage, fetchJson } from '../api';
-import { JobServiceConsole } from './JobServiceConsole';
-import { JobTrials } from './JobTrials';
 
 interface DesktopServiceItem {
   id: string;
@@ -48,7 +46,6 @@ export function MyServicesView({
     setEditing(null); setAgentId(''); setName(''); setInputsSchema(''); setAcceptanceRule(''); setDeliverableSpec('');
   };
   const [previewSvc, setPreviewSvc] = useState<DesktopServiceItem | null>(null);
-  const [subTab, setSubTab] = useState<'drafts' | 'console' | 'trials'>('drafts');
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -119,128 +116,109 @@ export function MyServicesView({
 
   return (
     <div className="space-y-4" data-testid="desktop-services-view">
-      <div className="flex flex-wrap items-center gap-2">
-        <button type="button" className="wb-btn min-h-[44px]" style={subTab === 'drafts' ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined} onClick={() => setSubTab('drafts')}>
-          <Plus size={13} aria-hidden="true" /> Blank Draft &amp; Private Services
-        </button>
-        <button type="button" className="wb-btn min-h-[44px]" style={subTab === 'console' ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined} onClick={() => setSubTab('console')}>
-          <Share2 size={13} aria-hidden="true" /> Shared Services Console
-        </button>
-        <button type="button" className="wb-btn min-h-[44px]" style={subTab === 'trials' ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined} onClick={() => setSubTab('trials')}>
-          <FlaskConical size={13} aria-hidden="true" /> Job Trials
-        </button>
-      </div>
+      <section className="wb-panel rounded-xl border p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-base font-semibold">{editing ? 'Edit private service' : 'Create a custom service'}</h2>
+            <p className="wb-muted text-xs">
+              New services default strictly to <strong>Only you · This device · $0</strong>. Any edit invalidates prior trials until re-run on the exact revision.
+            </p>
+          </div>
+          <span className="wb-badge">Private by default · $0</span>
+        </div>
 
-      {subTab === 'drafts' && (
-        <>
-          <section className="wb-panel rounded-xl border p-5 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h2 className="text-base font-semibold">{editing ? 'Edit private service' : 'Create a custom service'}</h2>
-                <p className="wb-muted text-xs">
-                  New services default strictly to <strong>Only you · This device · $0</strong>. Any edit invalidates prior trials until re-run on the exact revision.
-                </p>
+        {notice && (
+          <div role="status" aria-live="polite" className="wb-panel-alt rounded-lg border px-3 py-2 text-xs">
+            {notice}
+          </div>
+        )}
+
+        <form onSubmit={(e) => void handleCreateBlankDraft(e)} className="grid grid-cols-1 gap-3 sm:grid-cols-2 text-xs">
+          <label className="flex flex-col gap-1">
+            <span className="wb-muted font-medium">Assigned agent</span>
+            <select className="wb-input min-h-[44px]" value={agentId} onChange={e => setAgentId(e.target.value)}>
+              <option value="">Unassigned draft</option>
+              {agents.map(a => <option key={a.id} value={a.id}>{a.name} · {a.localDraftId}</option>)}
+            </select>
+          </label>
+          <label className="flex flex-col gap-1">
+            <span className="wb-muted font-medium">Service name</span>
+            <input className="wb-input min-h-[44px]" value={name} onChange={(e) => setName(e.target.value)} placeholder="My Custom Checklist Verifier" />
+          </label>
+          <label className="flex flex-col gap-1">
+            <span className="wb-muted font-medium">Required inputs</span>
+            <input className="wb-input min-h-[44px]" value={inputsSchema} onChange={(e) => setInputsSchema(e.target.value)} placeholder="Markdown checklist + target deadline" />
+          </label>
+          <label className="flex flex-col gap-1">
+            <span className="wb-muted font-medium">Deliverable output</span>
+            <input className="wb-input min-h-[44px]" value={deliverableSpec} onChange={(e) => setDeliverableSpec(e.target.value)} placeholder="Structured pass/fail readiness report" />
+          </label>
+          <label className="flex flex-col gap-1">
+            <span className="wb-muted font-medium">Acceptance rule</span>
+            <input className="wb-input min-h-[44px]" value={acceptanceRule} onChange={(e) => setAcceptanceRule(e.target.value)} placeholder="Every requirement cited with evidence" />
+          </label>
+          <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-2">
+            <span className="wb-muted">Sharing with another device, public listing, and pricing remain separate explicit decisions.</span>
+            <button type="submit" className="wb-btn wb-btn-accent min-h-[44px] px-4" disabled={busy}>
+              <Plus size={14} aria-hidden="true" />
+              {busy ? 'Saving…' : editing ? 'Save changes' : 'Create blank draft'}
+            </button>
+          </div>
+          {editing && <div>
+            Editing invalidates the trial and withdraws previous grants.
+            <button type="button" className="wb-btn min-h-[44px]" disabled={busy} onClick={reset}>Cancel edit</button>
+          </div>}
+        </form>
+      </section>
+
+      <section className="wb-panel rounded-xl border p-5 space-y-3 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-semibold">Your Private Services ({services.length})</h3>
+          <input className="wb-input min-h-[44px] w-64 max-w-full" value={trialInput} onChange={(e) => setTrialInput(e.target.value)} aria-label="Fresh trial input" placeholder="Fresh trial input…" />
+        </div>
+        {services.length === 0 ? (
+          <p className="wb-muted py-4 text-center">No custom services yet — create a blank draft above.</p>
+        ) : (
+          services.map((svc) => (
+            <div key={svc.id} className="wb-panel-alt rounded-lg border p-3.5 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <strong>{svc.name}</strong>
+                  <span className="wb-muted ml-2 font-mono text-[10px]">rev:{svc.serviceRevisionHash.slice(0, 12)}</span>
+                </div>
+                <div className="flex gap-1.5">
+                  <span className="wb-badge">{svc.status}</span>
+                  <span className="wb-badge">{svc.visibilityLabel}</span>
+                </div>
               </div>
-              <span className="wb-badge">Private by default · $0</span>
-            </div>
-
-            {notice && (
-              <div role="status" aria-live="polite" className="wb-panel-alt rounded-lg border px-3 py-2 text-xs">
-                {notice}
-              </div>
-            )}
-
-            <form onSubmit={(e) => void handleCreateBlankDraft(e)} className="grid grid-cols-1 gap-3 sm:grid-cols-2 text-xs">
-              <label className="flex flex-col gap-1">
-                <span className="wb-muted font-medium">Assigned agent</span>
-                <select className="wb-input min-h-[44px]" value={agentId} onChange={e => setAgentId(e.target.value)}>
-                  <option value="">Unassigned draft</option>
-                  {agents.map(a => <option key={a.id} value={a.id}>{a.name} · {a.localDraftId}</option>)}
-                </select>
-              </label>
-              <label className="flex flex-col gap-1">
-                <span className="wb-muted font-medium">Service name</span>
-                <input className="wb-input min-h-[44px]" value={name} onChange={(e) => setName(e.target.value)} placeholder="My Custom Checklist Verifier" />
-              </label>
-              <label className="flex flex-col gap-1">
-                <span className="wb-muted font-medium">Required inputs</span>
-                <input className="wb-input min-h-[44px]" value={inputsSchema} onChange={(e) => setInputsSchema(e.target.value)} placeholder="Markdown checklist + target deadline" />
-              </label>
-              <label className="flex flex-col gap-1">
-                <span className="wb-muted font-medium">Deliverable output</span>
-                <input className="wb-input min-h-[44px]" value={deliverableSpec} onChange={(e) => setDeliverableSpec(e.target.value)} placeholder="Structured pass/fail readiness report" />
-              </label>
-              <label className="flex flex-col gap-1">
-                <span className="wb-muted font-medium">Acceptance rule</span>
-                <input className="wb-input min-h-[44px]" value={acceptanceRule} onChange={(e) => setAcceptanceRule(e.target.value)} placeholder="Every requirement cited with evidence" />
-              </label>
-              <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-2">
-                <span className="wb-muted">Sharing with another device, public listing, and pricing remain separate explicit decisions.</span>
-                <button type="submit" className="wb-btn wb-btn-accent min-h-[44px] px-4" disabled={busy}>
-                  <Plus size={14} aria-hidden="true" />
-                  {busy ? 'Saving…' : editing ? 'Save changes' : 'Create blank draft'}
+              <p className="wb-muted break-words">{svc.agentId ? agents.find(a => a.id === svc.agentId)?.name ?? 'Check agent binding' : 'Edit to assign an agent'} · {svc.acceptanceRule}</p>
+              {svc.lastTrial?.output && <div className="wb-panel rounded-lg p-3">
+                <p className="break-words">Trial input · {svc.lastTrial.inputSummary}</p>
+                <pre className="my-2 whitespace-pre-wrap break-words">{svc.lastTrial.output}</pre>
+                <p className="wb-muted break-all">{svc.lastTrial.source}</p>
+              </div>}
+              <div className="flex flex-wrap gap-2">
+                <button type="button" className="wb-btn min-h-[44px]" disabled={busy} onClick={() => {
+                  setEditing(svc.id); setName(svc.name); setAgentId(svc.agentId); setInputsSchema(svc.inputsSchema);
+                  setDeliverableSpec(svc.deliverableSpec); setAcceptanceRule(svc.acceptanceRule);
+                }}>Edit draft</button>
+                <button type="button" className="wb-btn min-h-[44px]" disabled={busy} onClick={() => setPreviewSvc(svc)}>
+                  <Eye size={13} aria-hidden="true" /> Buyer Preview
+                </button>
+                <button type="button" className="wb-btn min-h-[44px]" disabled={busy || !trialInput.trim() || !svc.agentId} onClick={() => void runServiceAction(svc.id, 'trials', { freshInput: trialInput })}>
+                  <FlaskConical size={13} aria-hidden="true" /> Run trial
+                </button>
+                <button type="button" className="wb-btn wb-btn-accent min-h-[44px]" disabled={busy || svc.status !== 'Awaiting review'} onClick={() => void runServiceAction(svc.id, 'activate-private', { acceptOutput: true, trialId: svc.lastTrial?.trialId })}>
+                  <ShieldCheck size={13} aria-hidden="true" /> Accept output and activate privately
+                </button>
+                <button type="button" className="wb-btn min-h-[44px]" disabled={busy} onClick={() => void runServiceAction(svc.id, 'revoke-access')}>
+                  <ShieldAlert size={13} aria-hidden="true" /> Revoke access
                 </button>
               </div>
-              {editing && <div>
-                Editing invalidates the trial and withdraws previous grants.
-                <button type="button" className="wb-btn min-h-[44px]" disabled={busy} onClick={reset}>Cancel edit</button>
-              </div>}
-            </form>
-          </section>
-
-          <section className="wb-panel rounded-xl border p-5 space-y-3 text-xs">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-sm font-semibold">Your Private Services ({services.length})</h3>
-              <input className="wb-input min-h-[44px] w-64 max-w-full" value={trialInput} onChange={(e) => setTrialInput(e.target.value)} aria-label="Fresh trial input" placeholder="Fresh trial input…" />
             </div>
-            {services.length === 0 ? (
-              <p className="wb-muted py-4 text-center">No custom services yet — create a blank draft above.</p>
-            ) : (
-              services.map((svc) => (
-                <div key={svc.id} className="wb-panel-alt rounded-lg border p-3.5 space-y-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <strong>{svc.name}</strong>
-                      <span className="wb-muted ml-2 font-mono text-[10px]">rev:{svc.serviceRevisionHash.slice(0, 12)}</span>
-                    </div>
-                    <div className="flex gap-1.5">
-                      <span className="wb-badge">{svc.status}</span>
-                      <span className="wb-badge">{svc.visibilityLabel}</span>
-                    </div>
-                  </div>
-                  <p className="wb-muted break-words">{svc.agentId ? agents.find(a => a.id === svc.agentId)?.name ?? 'Check agent binding' : 'Edit to assign an agent'} · {svc.acceptanceRule}</p>
-                  {svc.lastTrial?.output && <div className="wb-panel rounded-lg p-3">
-                    <p className="break-words">Trial input · {svc.lastTrial.inputSummary}</p>
-                    <pre className="my-2 whitespace-pre-wrap break-words">{svc.lastTrial.output}</pre>
-                    <p className="wb-muted break-all">{svc.lastTrial.source}</p>
-                  </div>}
-                  <div className="flex flex-wrap gap-2">
-                    <button type="button" className="wb-btn min-h-[44px]" disabled={busy} onClick={() => {
-                      setEditing(svc.id); setName(svc.name); setAgentId(svc.agentId); setInputsSchema(svc.inputsSchema);
-                      setDeliverableSpec(svc.deliverableSpec); setAcceptanceRule(svc.acceptanceRule);
-                    }}>Edit draft</button>
-                    <button type="button" className="wb-btn min-h-[44px]" disabled={busy} onClick={() => setPreviewSvc(svc)}>
-                      <Eye size={13} aria-hidden="true" /> Buyer Preview
-                    </button>
-                    <button type="button" className="wb-btn min-h-[44px]" disabled={busy || !trialInput.trim() || !svc.agentId} onClick={() => void runServiceAction(svc.id, 'trials', { freshInput: trialInput })}>
-                      <FlaskConical size={13} aria-hidden="true" /> Run trial
-                    </button>
-                    <button type="button" className="wb-btn wb-btn-accent min-h-[44px]" disabled={busy || svc.status !== 'Awaiting review'} onClick={() => void runServiceAction(svc.id, 'activate-private', { acceptOutput: true, trialId: svc.lastTrial?.trialId })}>
-                      <ShieldCheck size={13} aria-hidden="true" /> Accept output and activate privately
-                    </button>
-                    <button type="button" className="wb-btn min-h-[44px]" disabled={busy} onClick={() => void runServiceAction(svc.id, 'revoke-access')}>
-                      <ShieldAlert size={13} aria-hidden="true" /> Revoke access
-                    </button>
-                  </div>
-                </div>
-              ))
-            )}
-          </section>
-        </>
-      )}
-
-      {subTab === 'console' && <JobServiceConsole onStatus={onStatus} onError={onError} />}
-      {subTab === 'trials' && <JobTrials onStatus={onStatus} onError={onError} />}
+          ))
+        )}
+      </section>
 
       {previewSvc && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'var(--wb-overlay)' }} role="dialog" aria-modal="true" aria-labelledby="buyer-preview-title">

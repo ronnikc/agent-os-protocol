@@ -228,7 +228,8 @@ export async function handleDesktopWorkspacesRoutes(
     const backend = typeof body.backend === 'string' && body.backend.trim() ? body.backend.trim() : 'ollama';
     const model = typeof body.model === 'string' && body.model.trim() ? body.model.trim() : 'qwen2.5-7b-q4_k_m';
     const quantization = typeof body.quantization === 'string' && body.quantization.trim() ? body.quantization.trim() : 'Q4_K_M';
-    const requiredMemoryGb = typeof body.requiredMemoryGb === 'number' ? body.requiredMemoryGb : 6;
+    // No single RAM estimate fits every quantization. Only apply an explicit requirement.
+    const requiredMemoryGb = typeof body.requiredMemoryGb === 'number' ? body.requiredMemoryGb : 0;
     let digest: string | undefined;
     let fallbackReason = 'Use an installed Ollama model or bind a trained agent in Forge.';
     if (backend === 'offline-sample') fallbackReason = 'Sample available offline. No inference or training has been verified.';
