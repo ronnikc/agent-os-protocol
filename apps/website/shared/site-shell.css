@@ -351,6 +351,14 @@
   margin-top: 20px;
 }
 
+/* Long release titles, specialist names and installer filenames must fit
+   the card even when it occupies a single narrow column. */
+.p41-card,
+.p41-btn-primary,
+.p41-btn-secondary {
+  overflow-wrap: anywhere;
+}
+
 .p41-btn-primary {
   display: inline-flex;
   align-items: center;

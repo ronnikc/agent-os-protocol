@@ -21,16 +21,31 @@ function readHostedSession() {
 
 async function boot() {
   try {
+    if (!window.AGENT_OS_HOSTED) throw new Error('Hosted configuration unavailable');
+    await initHostedRolePanelShell(readHostedSession);
     window.__AGENT_OS_PANEL_BOOTED = true;
     if (typeof window.__AGENT_OS_CLEAR_PANEL_RECOVERY === 'function') {
       window.__AGENT_OS_CLEAR_PANEL_RECOVERY();
     }
-    await initHostedRolePanelShell(readHostedSession);
-  } catch (err) {
+  } catch {
     if (typeof window.__AGENT_OS_SHOW_PANEL_RECOVERY === 'function') {
       window.__AGENT_OS_SHOW_PANEL_RECOVERY('init_error');
     } else {
-      console.error('Hosted Panel startup error:', err);
+      // A failed configuration script also removes the normal startup watchdog.
+      const root = document.getElementById('p41-hosted-panel-root');
+      const message = document.createElement('p');
+      message.setAttribute('role', 'alert');
+      message.textContent = 'The Hosted Panel could not start. Check your connection and reload.';
+      const retry = document.createElement('button');
+      retry.type = 'button';
+      retry.className = 'p39-btn-primary';
+      retry.textContent = 'Reload Panel';
+      retry.addEventListener('click', () => location.reload());
+      const back = document.createElement('a');
+      back.className = 'p39-btn-secondary';
+      back.href = '/';
+      back.textContent = 'Back to Public Lobby';
+      root.replaceChildren(message, retry, back);
     }
   }
 }

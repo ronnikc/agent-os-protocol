@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 // @ts-expect-error Browser ESM module
-import { evaluateReleaseAsset } from '../../apps/website/download/download.js';
+import { evaluateReleaseAsset, releasePlatform } from '../../apps/website/download/download.js';
 // @ts-expect-error Browser ESM module
 import { filterResources, RESOURCE_ITEMS } from '../../apps/website/resources/resources.js';
 // @ts-expect-error Canonical news source
@@ -42,10 +42,40 @@ async function main() {
       assets: Array<{ filename: string; url: string; sha256: string; status: string }>;
     }>;
   };
-  assert.equal(manifest.version, pkg.version, `Download manifest version ${manifest.version} must match shipped package.json ${pkg.version}`);
+  // The next source version can precede the release build. Anchor public downloads
+  // to the published checksums, never to a tag whose installers have yet to build.
+  const downloadHtml = readFileSync(join(ROOT, 'apps/website/download/index.html'), 'utf8');
+  assert.match(manifest.version, /^\d+\.\d+\.\d+$/);
+  assert.ok(manifest.version.localeCompare(pkg.version, 'en', { numeric: true }) <= 0, 'Cannot advertise a future release');
+  assert.equal(manifest.tag, 'v' + manifest.version);
+  assert.ok(downloadHtml.includes(`data-release-version="${manifest.version}"`), 'Chooser must pin the published version');
+  assert.ok(downloadHtml.includes('/releases/tag/' + manifest.tag + '"'));
+  assert.ok(downloadHtml.includes('/releases/download/' + manifest.tag + '/SHA256SUMS.txt"'));
+  assert.doesNotMatch(downloadHtml, /href="[^"]*\.(exe|msi|dmg|deb|AppImage)"/i, 'Do not expose unverified static installers');
+  const published = readFileSync(join(ROOT, 'docs/phase-41/evidence', manifest.tag + '-SHA256SUMS.txt'), 'utf8')
+    .trim().split(/\r?\n/).sort();
+  const recorded = manifest.platforms.flatMap((p) => p.assets.map((a) => a.sha256 + '  ' + a.filename)).sort();
+  assert.deepEqual(recorded, published, 'Manifest disagrees with the published desktop checksums');
   assert.equal(manifest.bundledLlm, false, 'Desktop must declare bundledLlm=false');
   assert.equal(manifest.autoUpdaterEnabled, false, 'Auto-updater must honestly report disabled until signing keys configured');
   assert.equal(manifest.platforms.length, 4, 'Must cover Windows x64, macOS Apple silicon, macOS Intel, Linux x86-64');
+
+  for (const id of ['windows-x64', 'macos-arm64', 'macos-x64', 'linux-x64']) {
+    const selected = releasePlatform(manifest, manifest.version, id);
+    assert.equal(selected?.id, id);
+    const missing = manifest.platforms.filter((p) => p.id !== id);
+    assert.equal(releasePlatform({ ...manifest, platforms: missing }, manifest.version, id), null);
+    assert.equal(releasePlatform({ ...manifest, platforms: [...manifest.platforms, selected] }, manifest.version, id), null);
+    const swapped = { ...selected, assets: [manifest.platforms.find((p) => p.id !== id)!.assets[0]] };
+    assert.equal(releasePlatform({ ...manifest, platforms: [swapped] }, manifest.version, id), null);
+    for (const change of [{ arch: '' }, { verifyCmd: 'sha256sum AgentOS_0.0.0_old.deb' },
+      { packageManagerCmd: 'sudo dpkg -i AgentOS_0.0.0_old.deb' }]) {
+      const platforms = [{ ...selected, ...change }];
+      assert.equal(releasePlatform({ ...manifest, platforms }, manifest.version, id), null);
+    }
+  }
+  assert.equal(releasePlatform(manifest, '0.0.0', 'linux-x64'), null);
+  assert.equal(releasePlatform({ ...manifest, platforms: [] }, manifest.version, 'windows-x64'), null);
 
   let assetCount = 0;
   for (const plat of manifest.platforms) {
@@ -60,32 +90,16 @@ async function main() {
 
   // Fail-closed withheld checks on broken/stale/missing checksum assets
   assert.equal(evaluateReleaseAsset(null, manifest.version).allowed, false, 'Null asset must be withheld');
-  assert.equal(
-    evaluateReleaseAsset(
-      {
-        status: 'published',
-        url: 'https://github.com/ronnikc/agent-os-protocol/releases/download/v6.2.0/AgentOS_6.2.0_x64-setup.exe',
-        sha256: 'a'.repeat(64),
-      },
-      manifest.version,
-    ).allowed,
-    false,
-    'Stale version asset must be withheld',
-  );
-  assert.equal(
-    evaluateReleaseAsset(
-      {
-        status: 'published',
-        url: `https://github.com/ronnikc/agent-os-protocol/releases/download/v${manifest.version}/AgentOS.exe`,
-        sha256: 'not-a-sha256',
-      },
-      manifest.version,
-    ).allowed,
-    false,
-    'Asset without 64-hex SHA-256 must be withheld',
-  );
-
-  const downloadHtml = readFileSync(join(ROOT, 'apps/website/download/index.html'), 'utf8');
+  const valid = manifest.platforms[0].assets[0];
+  for (const changed of [
+    { status: 'withheld' }, { sha256: 'not-a-sha256' }, { filename: 'wrong.exe' },
+    { url: valid.url.replace(manifest.tag, 'v0.0.0') }, { url: manifest.platforms[1].assets[0].url },
+  ]) {
+    const broken = { ...valid, ...changed };
+    assert.equal(evaluateReleaseAsset(broken, manifest.version).allowed, false);
+    const platform = { ...manifest.platforms[0], assets: [broken, ...manifest.platforms[0].assets.slice(1)] };
+    assert.equal(releasePlatform({ ...manifest, platforms: [platform] }, manifest.version, platform.id), null);
+  }
   assert.ok(!/xattr\s+-cr|spctl\s+--master-disable|bypass\s+gatekeeper/i.test(downloadHtml), 'Download page must NEVER advise bypassing OS security');
   assert.ok(downloadHtml.includes('SHA256SUMS.txt'), 'Download page must reference SHA256SUMS.txt');
   console.log(`  [PASS] /download/ manifest verified (${assetCount} SHA-256 assets for v${manifest.version}) + fail-closed withhold checks (W64-10)`);

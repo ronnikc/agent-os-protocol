@@ -116,7 +116,7 @@
 
     <section class="p41-section-gap" aria-labelledby="p41-platform-chooser-heading">
       <h2 id="p41-platform-chooser-heading" class="p38-h2">Select Platform &amp; Architecture</h2>
-      <p id="p41-download-status" class="p38-muted" role="status" aria-live="polite">Showing verified v6.3.0 release installers. Use Arrow keys, Home, or End to switch platforms.</p>
+      <p id="p41-download-status" class="p38-muted" role="status" aria-live="polite">Loading release metadata… Use the release history if downloads are unavailable.</p>
 
       <div id="p41-platform-tabs" class="p41-tablist" role="tablist" aria-label="Desktop platforms">
         <button id="tab-windows-x64" type="button" class="p41-tab" role="tab" aria-selected="true" aria-controls="p41-platform-panel" data-platform="windows-x64">Windows (x64)</button>
@@ -125,49 +125,27 @@
         <button id="tab-linux-x64" type="button" class="p41-tab" role="tab" aria-selected="false" tabindex="-1" aria-controls="p41-platform-panel" data-platform="linux-x64">Linux (x86-64)</button>
       </div>
 
-      <article id="p41-platform-panel" class="p41-card" role="tabpanel" aria-labelledby="tab-windows-x64">
+      <article id="p41-platform-panel" data-release-version="6.3.0" class="p41-card" role="tabpanel" aria-labelledby="tab-windows-x64">
         <div class="p41-meta-row">
-          <span id="p41-dl-version-tag" class="p41-tag mint">v6.3.0 · Verified GitHub Release</span>
-          <span id="p41-dl-arch-tag" class="p41-tag">Windows · x64</span>
+          <span id="p41-dl-version-tag" class="p41-tag mint">Checking release metadata…</span>
+          <span id="p41-dl-arch-tag" class="p41-tag" hidden></span>
         </div>
-        <h3 id="p41-dl-title" class="p38-h2">Windows (x64)</h3>
-        <div id="p41-dl-signing" class="p41-callout warn">
-          <strong>Signing &amp; Updater Disclosure:</strong> Optionally unsigned under the open-source signing policy. Inspect Authenticode status and verify <code>SHA256SUMS.txt</code> before installation. Verified automatic updates remain closed until release updater signing keys are configured.
-        </div>
-
+        <h3 id="p41-dl-title" class="p38-h2">Desktop installers</h3>
+        <div id="p41-dl-signing" class="p41-callout warn" hidden></div>
         <div id="p41-dl-assets" class="p41-grid">
-          <div class="p41-card">
-            <span class="p41-tag">NSIS Installer (.exe)</span>
-            <h4 class="p38-h3">AgentOS_6.3.0_x64-setup.exe</h4>
-            <p class="p41-hash-code">SHA-256: 58a9282e8bdb8e8136d1cbd2f0f4767a45a8df8d5e63ea254290fee33fa72aa8</p>
-            <div class="p41-cta-row">
-              <a class="p41-btn-primary" href="https://github.com/ronnikc/agent-os-protocol/releases/download/v6.3.0/AgentOS_6.3.0_x64-setup.exe" target="_blank" rel="noopener noreferrer">Download .exe (v6.3.0)</a>
-            </div>
-          </div>
-          <div class="p41-card">
-            <span class="p41-tag">Windows Installer (.msi)</span>
-            <h4 class="p38-h3">AgentOS_6.3.0_x64_en-US.msi</h4>
-            <p class="p41-hash-code">SHA-256: 1cac8fa4bd5e22ef52dc01a03f7bed48152f69a80d481fad38c2b1a6bdd72d41</p>
-            <div class="p41-cta-row">
-              <a class="p41-btn-secondary" href="https://github.com/ronnikc/agent-os-protocol/releases/download/v6.3.0/AgentOS_6.3.0_x64_en-US.msi" target="_blank" rel="noopener noreferrer">Download .msi (v6.3.0)</a>
-            </div>
-          </div>
+          <a class="p41-btn-secondary" href="https://github.com/ronnikc/agent-os-protocol/releases" rel="noopener noreferrer">Open GitHub Release History</a>
         </div>
-
-        <div>
-          <div class="p41-code-bar">
-            <span>Package manager / install command</span>
-            <button id="p41-copy-pkg-btn" type="button" class="p41-copy-btn">Copy</button>
-          </div>
-          <pre id="p41-pkg-cmd" class="p41-pre"><code>winget install RonniKC.AgentOSProtocol</code></pre>
-        </div>
-
-        <div>
+        <div id="p41-dl-commands" hidden>
           <div class="p41-code-bar">
             <span>Verify downloaded SHA-256 checksum locally</span>
             <button id="p41-copy-verify-btn" type="button" class="p41-copy-btn">Copy</button>
           </div>
-          <pre id="p41-verify-cmd" class="p41-pre"><code>certutil -hashfile AgentOS_6.3.0_x64-setup.exe SHA256</code></pre>
+          <pre id="p41-verify-cmd" class="p41-pre"></pre>
+          <div class="p41-code-bar">
+            <span>Install after verifying the checksum</span>
+            <button id="p41-copy-pkg-btn" type="button" class="p41-copy-btn">Copy</button>
+          </div>
+          <pre id="p41-pkg-cmd" class="p41-pre"></pre>
         </div>
         <p id="p41-dl-copy-status" class="sr-only" role="status" aria-live="polite"></p>
       </article>

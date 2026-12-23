@@ -488,9 +488,45 @@ export function initVerifierPage(doc = globalThis.document) {
     outEl.textContent = JSON.stringify(res, null, 2);
   }
 
-  async function runVerify() {
+  // A verdict belongs to one exact pair of inputs. Editing either must also
+  // invalidate any file read or WebCrypto operation still in flight.
+  let revision = 0;
+  function resetVerdict(code, message) {
+    revision++;
+    if (badgeEl) {
+      badgeEl.className = 'p41-verdict offline';
+      badgeEl.textContent = code === 'CHECKING' ? '◌ Offline · Checking' : '◌ Offline · Ready';
+    }
+    if (scopeTagEl) scopeTagEl.textContent = code;
+    if (summaryEl) summaryEl.textContent = message;
+    outEl.textContent = message;
+    setBusy(false);
+  }
+
+  function edited() {
+    if (fileInput) fileInput.value = '';
+    resetVerdict('NOT_CHECKED', 'Inputs changed. Verify again to check the current artifact and pinned keys.');
+  }
+  artifactInput.addEventListener('input', edited);
+  pinnedKeysInput?.addEventListener('input', edited);
+
+  async function runVerify({ file, sample } = {}) {
+    resetVerdict('CHECKING', 'Checking the current inputs offline…');
+    const current = revision;
     setBusy(true);
     try {
+      if (file) {
+        artifactInput.value = '';
+        const content = await file.text();
+        if (current !== revision) return;
+        artifactInput.value = content;
+      } else if (sample !== undefined) {
+        const data = await buildLiveWebCryptoSample(sample);
+        if (current !== revision) return;
+        if (fileInput) fileInput.value = '';
+        artifactInput.value = data.artifactJson;
+        if (pinnedKeysInput) pinnedKeysInput.value = data.pinnedKeyHex;
+      }
       const raw = artifactInput.value.trim();
       if (!raw) {
         renderResult({
@@ -506,109 +542,36 @@ export function initVerifierPage(doc = globalThis.document) {
       const result = await verifyArtifactOffline(raw, {
         pinnedKeys: pinnedKeysInput ? pinnedKeysInput.value : '',
       });
-      renderResult(result);
+      if (current === revision) renderResult(result);
     } catch (err) {
+      if (current !== revision) return;
+      const sampleError = sample !== undefined;
       renderResult({
         verifiedOffline: false,
-        verdict: 'Unverified',
-        verdictClass: 'unverified',
-        symbol: '○',
-        code: 'VERIFIER_ERROR',
-        reason: err?.response?.data?.error || err?.message || 'Verification failed.',
+        verdict: sampleError ? 'Unsupported' : 'Unverified',
+        verdictClass: sampleError ? 'unsupported' : 'unverified',
+        symbol: sampleError ? '⊘' : '○',
+        code: sampleError ? 'WEBCRYPTO_SAMPLE_ERROR' : file ? 'FILE_READ_ERROR' : 'VERIFIER_ERROR',
+        reason: err?.message || 'Unable to verify this input.',
       });
     } finally {
-      setBusy(false);
+      if (current === revision) setBusy(false);
     }
   }
 
-  if (fileInput) {
-    fileInput.addEventListener('change', async () => {
-      const file = fileInput.files && fileInput.files[0];
-      if (!file) return;
-      try {
-        artifactInput.value = await file.text();
-        await runVerify();
-      } catch (err) {
-        renderResult({
-          verifiedOffline: false,
-          verdict: 'Unverified',
-          verdictClass: 'unverified',
-          symbol: '○',
-          code: 'FILE_READ_ERROR',
-          reason: err?.message || 'Unable to read selected JSON file.',
-        });
-      }
-    });
-  }
-
-  verifyBtn.addEventListener('click', () => {
-    void runVerify();
+  fileInput?.addEventListener('change', () => {
+    const file = fileInput.files?.[0];
+    if (file) void runVerify({ file });
   });
-
-  if (sampleValidBtn) {
-    sampleValidBtn.addEventListener('click', async () => {
-      setBusy(true);
-      try {
-        const sample = await buildLiveWebCryptoSample(false);
-        artifactInput.value = sample.artifactJson;
-        if (pinnedKeysInput) pinnedKeysInput.value = sample.pinnedKeyHex;
-        const result = await verifyArtifactOffline(sample.artifactJson, { pinnedKeys: sample.pinnedKeyHex });
-        renderResult(result);
-      } catch (err) {
-        renderResult({
-          verifiedOffline: false,
-          verdict: 'Unsupported',
-          verdictClass: 'unsupported',
-          symbol: '⊘',
-          code: 'WEBCRYPTO_SAMPLE_ERROR',
-          reason: err?.message || 'Browser WebCrypto Ed25519 unavailable in this environment.',
-        });
-      } finally {
-        setBusy(false);
-      }
-    });
-  }
-
-  if (sampleTamperBtn) {
-    sampleTamperBtn.addEventListener('click', async () => {
-      setBusy(true);
-      try {
-        const sample = await buildLiveWebCryptoSample(true);
-        artifactInput.value = sample.artifactJson;
-        if (pinnedKeysInput) pinnedKeysInput.value = sample.pinnedKeyHex;
-        const result = await verifyArtifactOffline(sample.artifactJson, { pinnedKeys: sample.pinnedKeyHex });
-        renderResult(result);
-      } catch (err) {
-        renderResult({
-          verifiedOffline: false,
-          verdict: 'Unverified',
-          verdictClass: 'unverified',
-          symbol: '○',
-          code: 'WEBCRYPTO_SAMPLE_ERROR',
-          reason: err?.message || 'Unable to construct tampered sample.',
-        });
-      } finally {
-        setBusy(false);
-      }
-    });
-  }
-
-  if (clearBtn) {
-    clearBtn.addEventListener('click', () => {
-      artifactInput.value = '';
-      if (pinnedKeysInput) pinnedKeysInput.value = '';
-      if (fileInput) fileInput.value = '';
-      if (badgeEl) {
-        badgeEl.className = 'p41-verdict offline';
-        badgeEl.textContent = '◌ Offline · Ready';
-      }
-      if (scopeTagEl) scopeTagEl.textContent = 'Cleared';
-      if (summaryEl) {
-        summaryEl.textContent = 'Inputs cleared. Paste or upload a JSON artifact and pinned signer key to verify offline.';
-      }
-      outEl.textContent = 'Ready. Strict fail-closed mode: unsigned JSON and unpinned signers return Unverified.';
-    });
-  }
+  verifyBtn.addEventListener('click', () => void runVerify());
+  sampleValidBtn?.addEventListener('click', () => void runVerify({ sample: false }));
+  sampleTamperBtn?.addEventListener('click', () => void runVerify({ sample: true }));
+  clearBtn?.addEventListener('click', () => {
+    artifactInput.value = '';
+    if (pinnedKeysInput) pinnedKeysInput.value = '';
+    if (fileInput) fileInput.value = '';
+    resetVerdict('Cleared', 'Inputs cleared. Paste or upload a JSON artifact and pinned signer key to verify offline.');
+  });
 
   if (copyBadgeBtn && badgeCode) {
     copyBadgeBtn.addEventListener('click', () => {
