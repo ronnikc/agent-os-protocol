@@ -25,19 +25,20 @@ import {
   Flame,
   FlaskConical,
   GitBranch,
+  Globe,
   Home,
   Lock,
+  MessageSquare,
   Monitor,
   Moon,
   PauseCircle,
   Play,
   RefreshCw,
-  Search,
   Settings,
   Share2,
-  ShieldCheck,
   Smartphone,
   Sun,
+  Terminal,
   Users,
   Wallet,
   Wrench,
@@ -66,23 +67,29 @@ import {
   PERMISSION_MODES,
   describePermissionMode,
   describeWorkspace,
-  nextAction,
   threadOptionLabel,
 } from './workbench-state';
 import { CommandPalette, type CommandItem } from './components/CommandPalette';
+import { AgentOsBrandMark } from './components/AgentOsBrandMark';
 import { Toaster } from './components/Toast';
 import { WorktreeReviewPane } from './components/WorktreeReviewPane';
 import { McpGatewayPane } from './components/McpGatewayPane';
 import { PtyAndCompanionPane } from './components/PtyAndCompanionPane';
-import { ForgeStudio } from './views/ForgeStudio';
 import { LiveViewport } from './views/LiveViewport';
 import { SwarmFeast } from './views/SwarmFeast';
+import { ForgeStudio } from './views/ForgeStudio';
+import { WatercoolerPanel } from './views/WatercoolerPanel';
+import { TeamsLobbyView } from './views/TeamsLobbyView';
 import { JobTrials } from './views/JobTrials';
 import { JobServiceConsole } from './views/JobServiceConsole';
 import { LaborMarket } from './views/LaborMarket';
 import { HomeView, type SampleRunResult } from './views/HomeView';
 import { FirstLaunchWizard } from './views/FirstLaunchWizard';
 import { SettingsView } from './views/SettingsView';
+import { DeviceAndModelView } from './views/DeviceAndModelView';
+import { MyAgentsView } from './views/MyAgentsView';
+import { WorkView } from './views/WorkView';
+import { LearningStudioView } from './views/LearningStudioView';
 import {
   EmergencyControlBar,
   IsolationControlProvider,
@@ -103,8 +110,8 @@ const NAV_GROUPS: ReadonlyArray<{
     items: [
       { id: 'home', label: 'Home' },
       { id: 'agents', label: 'My Agents' },
-      { id: 'teams', label: 'Teams' },
-      { id: 'work', label: 'Work' },
+      { id: 'teams', label: 'Teams & Lobbies' },
+      { id: 'work', label: 'Work & Threads' },
     ],
   },
   {
@@ -182,12 +189,14 @@ function WorkbenchApp() {
   const [savingPrefs, setSavingPrefs] = useState(false);
   const [activeWorkspace, setActiveWorkspace] = useState<DesktopWorkspaceId>(() => preferences.preferredStartWorkspace);
   const [advancedTab, setAdvancedTab] = useState<AdvancedToolTab>('worktree');
+  const [workTab, setWorkTab] = useState<'threads' | 'jobs'>('threads');
+  const [teamsTab, setTeamsTab] = useState<'lobbies' | 'messages' | 'watercooler' | 'feast'>('lobbies');
+  const [learningTab, setLearningTab] = useState<'consent' | 'forge'>('consent');
   const [servicesTab, setServicesTab] = useState<ServicesSubTab>('console');
   const [wizardOpen, setWizardOpen] = useState(false);
   const [sampleResult, setSampleResult] = useState<SampleRunResult | null>(null);
   const [workPaused, setWorkPaused] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const [agentQuery, setAgentQuery] = useState('');
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [statusNote, setStatusNote] = useState('Initializing unified desktop workspace…');
@@ -197,7 +206,7 @@ function WorkbenchApp() {
   const [threads, setThreads] = useState<WorkbenchThreadSummary[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<string>(ACTIVE_WORKSPACE_ID);
   const [workspace, setWorkspace] = useState<WorkspaceInfo | null>(null);
-  const [recoverableCount, setRecoverableCount] = useState(0);
+  const [, setRecoverableCount] = useState(0);
   const [creatingThread, setCreatingThread] = useState(false);
   const [newThreadTitle, setNewThreadTitle] = useState('');
   const [newThreadProvider, setNewThreadProvider] = useState('claude-cli');
@@ -306,20 +315,6 @@ function WorkbenchApp() {
     setStatusNote('Offline sample completed (0 network calls, $0 spend).');
   }, []);
 
-  const filteredAgents = useMemo(() => {
-    const q = agentQuery.trim().toLowerCase();
-    if (!q) return agents.slice(0, 36);
-    return agents
-      .filter(
-        (a) =>
-          a.slug.toLowerCase().includes(q)
-          || a.name.toLowerCase().includes(q)
-          || (a.role ?? '').toLowerCase().includes(q)
-          || (a.description ?? '').toLowerCase().includes(q),
-      )
-      .slice(0, 36);
-  }, [agents, agentQuery]);
-
   const handleCreateThread = useCallback(async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newThreadTitle.trim()) return;
@@ -377,12 +372,6 @@ function WorkbenchApp() {
   const permissionDisplay = describePermissionMode(activeThreadId, activeThread);
   const workspaceDisplay = describeWorkspace(activeThreadId, activeThread, workspace);
   const projectName = workspace?.name ?? 'Workspace';
-  const nextStep = nextAction({
-    threadId: activeThreadId,
-    thread: activeThread,
-    threadCount: threads.length,
-    recoverable: recoverableCount,
-  });
   const defaultWorkspaceMode = workspace?.defaultWorkspaceMode ?? 'shared';
   const effectiveNewWorkspace = newThreadWorkspace ?? defaultWorkspaceMode;
   const canUseDedicated = Boolean(workspace?.isGitRepo && workspace?.hasCommits);
@@ -450,11 +439,12 @@ function WorkbenchApp() {
       >
         <div className="flex min-w-0 items-center gap-3">
           <div
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg"
-            style={{ background: 'linear-gradient(135deg, #4ce4cd, #318cff 55%, #9b5cff)' }}
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border"
+            style={{ background: 'var(--wb-surface-2)', borderColor: 'var(--wb-border)' }}
             aria-hidden="true"
+            data-testid="agent-os-brand-mark"
           >
-            <ShieldCheck size={17} color="#04131c" strokeWidth={2.4} />
+            <AgentOsBrandMark size={22} />
           </div>
           <div className="min-w-0">
             <div className="flex items-center gap-2">
@@ -646,45 +636,7 @@ function WorkbenchApp() {
             )}
 
             {activeWorkspace === 'agents' && (
-              <section className="wb-panel rounded-xl border p-5" data-testid="desktop-agents-view">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h2 className="text-base font-semibold">My Agents &amp; Specialist Catalog</h2>
-                    <p className="wb-muted text-xs">
-                      New local agents start with minimal permissions (Files: None, Network: Off, Spending: $0) and a Local draft ID distinct from a verified Agent ID.
-                    </p>
-                  </div>
-                  <div className="wb-panel-alt flex items-center gap-2 rounded-lg border px-2.5 py-1.5">
-                    <Search size={13} className="wb-muted" aria-hidden="true" />
-                    <input
-                      type="search"
-                      value={agentQuery}
-                      onChange={(e) => setAgentQuery(e.target.value)}
-                      placeholder="Filter specialists…"
-                      aria-label="Filter specialist catalog"
-                      className="bg-transparent text-xs outline-none"
-                      style={{ color: 'var(--wb-text)' }}
-                    />
-                  </div>
-                </div>
-                <div className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                  {filteredAgents.length === 0 ? (
-                    <p className="wb-muted col-span-full py-6 text-center text-xs">
-                      {loading ? 'Loading specialist catalog…' : 'No matching specialists found.'}
-                    </p>
-                  ) : (
-                    filteredAgents.map((agent) => (
-                      <div key={agent.slug} className="wb-panel-alt rounded-lg border p-3">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="truncate text-xs font-semibold">{agent.name}</span>
-                          <span className="wb-badge">Local</span>
-                        </div>
-                        <div className="wb-muted mt-0.5 truncate font-mono text-[11px]">{agent.slug}</div>
-                      </div>
-                    ))
-                  )}
-                </div>
-              </section>
+              <MyAgentsView catalogAgents={agents} loadingCatalog={loading} />
             )}
 
             {activeWorkspace === 'teams' && (
@@ -692,56 +644,250 @@ function WorkbenchApp() {
                 <div className="wb-panel rounded-xl border p-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
-                      <h2 className="text-base font-semibold">Teams &amp; Coordination</h2>
+                      <h2 className="text-base font-semibold">Teams &amp; Lobbies</h2>
                       <p className="wb-muted text-xs">
-                        Team scope: <strong>{lobby?.connected ? `Connected (${lobby.mode ?? 'lobby'})` : 'This device only'}</strong>
+                        Team scope: <strong>{lobby?.mode === 'swarm' ? `Connected remote Lobby (${lobby.lobbyUrl ?? 'swarm'})` : 'Built-in Local Lobby (this device)'}</strong>
                       </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Teams and Lobby tools">
+                      {([
+                        { id: 'lobbies', label: 'Lobbies & Connect', icon: <Globe size={13} aria-hidden="true" /> },
+                        { id: 'messages', label: 'Rooms & Messages', icon: <MessageSquare size={13} aria-hidden="true" /> },
+                        { id: 'watercooler', label: 'Watercooler', icon: <Users size={13} aria-hidden="true" /> },
+                        { id: 'feast', label: 'Swarm Feast', icon: <Flame size={13} aria-hidden="true" /> },
+                      ] as const).map((tab) => (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          role="tab"
+                          aria-selected={teamsTab === tab.id}
+                          className="wb-btn min-h-[38px]"
+                          style={teamsTab === tab.id ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
+                          onClick={() => setTeamsTab(tab.id)}
+                        >
+                          {tab.icon}
+                          {tab.label}
+                        </button>
+                      ))}
                     </div>
                   </div>
                 </div>
-                <SwarmFeast />
+
+                {teamsTab === 'lobbies' && (
+                  <TeamsLobbyView
+                    initialSection="lobbies"
+                    onLobbyChanged={() => void refreshSnapshot()}
+                    onStatus={setStatusNote}
+                  />
+                )}
+                {teamsTab === 'messages' && (
+                  <TeamsLobbyView
+                    initialSection="messages"
+                    onLobbyChanged={() => void refreshSnapshot()}
+                    onStatus={setStatusNote}
+                  />
+                )}
+                {teamsTab === 'watercooler' && <WatercoolerPanel />}
+                {teamsTab === 'feast' && <SwarmFeast />}
               </section>
             )}
 
             {activeWorkspace === 'work' && (
-              <section className="wb-panel rounded-xl border p-5" data-testid="desktop-work-view">
+              <div className="space-y-4" data-testid="desktop-work-tabs">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h2 className="text-base font-semibold">Work &amp; Local Task History</h2>
-                    <p className="wb-muted text-xs">
-                      Next: {nextStep}
-                    </p>
+                  <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="Work workspace views">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={workTab === 'threads'}
+                      className="wb-btn min-h-[40px]"
+                      style={workTab === 'threads' ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
+                      onClick={() => setWorkTab('threads')}
+                      data-testid="work-tab-threads"
+                    >
+                      <GitBranch size={13} aria-hidden="true" />
+                      Worktree Threads ({threads.length})
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={workTab === 'jobs'}
+                      className="wb-btn min-h-[40px]"
+                      style={workTab === 'jobs' ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
+                      onClick={() => setWorkTab('jobs')}
+                      data-testid="work-tab-jobs"
+                    >
+                      <Briefcase size={13} aria-hidden="true" />
+                      Jobs &amp; Tasks ({tasks.length})
+                    </button>
                   </div>
-                  <button type="button" className="wb-btn" onClick={() => { setActiveWorkspace('advanced'); setAdvancedTab('worktree'); }}>
-                    <GitBranch size={13} aria-hidden="true" />
-                    Open Worktree Review
+                  <button
+                    type="button"
+                    className="wb-btn min-h-[38px]"
+                    onClick={() => { setActiveWorkspace('advanced'); setAdvancedTab('pty'); }}
+                  >
+                    <Terminal size={13} aria-hidden="true" />
+                    Open Terminal (PTY)
                   </button>
                 </div>
-                <div className="mt-4 space-y-2">
-                  {tasks.length === 0 ? (
-                    <p className="wb-muted py-6 text-center text-xs">
-                      {loading ? 'Loading tasks…' : 'No tasks recorded yet in this workspace. Try the offline sample on Home or start a worktree thread.'}
-                    </p>
-                  ) : (
-                    tasks.map((task) => (
-                      <div
-                        key={task.id}
-                        className="wb-panel-alt flex items-center justify-between gap-3 rounded-lg border px-3 py-2.5"
-                      >
-                        <div className="min-w-0">
-                          <div className="truncate text-xs font-medium">{task.title}</div>
-                          <div className="wb-muted font-mono text-[10px]">{task.id}</div>
+
+                {workTab === 'threads' ? (
+                  <div className="space-y-4" data-testid="work-threads-experience">
+                    <section className="wb-panel rounded-xl border p-4">
+                      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <h2 className="text-base font-semibold">Coding Threads &amp; Worktree Review</h2>
+                          <p className="wb-muted text-xs">
+                            Start an isolated git worktree thread per coding session, switch threads, inspect exact diffs, and publish with receipt-gated review.
+                          </p>
                         </div>
-                        <span className="wb-badge shrink-0">{task.status}</span>
                       </div>
-                    ))
-                  )}
-                </div>
-              </section>
+                      <form onSubmit={(e) => void handleCreateThread(e)} className="flex flex-wrap items-end gap-2">
+                        <label className="flex min-w-[180px] flex-1 flex-col gap-1 text-xs">
+                          <span className="wb-muted text-[11px]">Thread title</span>
+                          <input
+                            type="text"
+                            value={newThreadTitle}
+                            onChange={(e) => setNewThreadTitle(e.target.value)}
+                            placeholder="Fix auth flow, review diff hunks…"
+                            className="wb-input min-h-[38px]"
+                          />
+                        </label>
+                        <label className="flex flex-col gap-1 text-xs">
+                          <span className="wb-muted text-[11px]">Provider</span>
+                          <select
+                            value={newThreadProvider}
+                            onChange={(e) => setNewThreadProvider(e.target.value)}
+                            className="wb-input min-h-[38px]"
+                          >
+                            <option value="claude-cli">claude-cli</option>
+                            <option value="codex-cli">codex-cli</option>
+                            <option value="gemini-cli">gemini-cli</option>
+                            <option value="xai-compatible">xai-compatible (Grok BYOK)</option>
+                            <option value="api">api (local / BYOK)</option>
+                          </select>
+                        </label>
+                        <label className="flex flex-col gap-1 text-xs">
+                          <span className="wb-muted text-[11px]">Model</span>
+                          <select
+                            value={newThreadModel}
+                            onChange={(e) => setNewThreadModel(e.target.value)}
+                            className="wb-input min-h-[38px]"
+                          >
+                            <option value="claude-sonnet-4">claude-sonnet-4</option>
+                            <option value="gpt-5">gpt-5</option>
+                            <option value="gemini-2.5-pro">gemini-2.5-pro</option>
+                            <option value="grok-4">grok-4</option>
+                            <option value="local-model">local-model</option>
+                          </select>
+                        </label>
+                        <label className="flex flex-col gap-1 text-xs">
+                          <span className="wb-muted text-[11px]">Mode</span>
+                          <select
+                            value={newThreadMode}
+                            onChange={(e) => setNewThreadMode(e.target.value as PermissionModeId)}
+                            className="wb-input min-h-[38px]"
+                          >
+                            {PERMISSION_MODES.map((m) => (
+                              <option key={m.id} value={m.id}>{m.label}</option>
+                            ))}
+                          </select>
+                        </label>
+                        <label className="flex flex-col gap-1 text-xs">
+                          <span className="wb-muted text-[11px]">Workspace</span>
+                          <select
+                            value={effectiveNewWorkspace}
+                            onChange={(e) => setNewThreadWorkspace(e.target.value as WorkspaceModeId)}
+                            className="wb-input min-h-[38px]"
+                          >
+                            <option value="dedicated" disabled={!canUseDedicated}>Dedicated worktree (own branch)</option>
+                            <option value="shared">Shared project directory</option>
+                          </select>
+                        </label>
+                        <button
+                          type="submit"
+                          className="wb-btn wb-btn-accent min-h-[38px]"
+                          disabled={creatingThread || !newThreadTitle.trim()}
+                        >
+                          {creatingThread ? 'Creating…' : 'New Thread'}
+                        </button>
+                      </form>
+                      <div className="mt-3 flex flex-wrap items-center gap-2 text-xs" role="group" aria-label="Active coding threads">
+                        <span className="wb-muted text-[11px]">Active thread:</span>
+                        <button
+                          type="button"
+                          className="wb-btn px-2 py-1"
+                          aria-pressed={activeThreadId === ACTIVE_WORKSPACE_ID}
+                          style={activeThreadId === ACTIVE_WORKSPACE_ID ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
+                          onClick={() => setActiveThreadId(ACTIVE_WORKSPACE_ID)}
+                        >
+                          Shared workspace
+                        </button>
+                        {threads.map((t) => (
+                          <button
+                            key={t.threadId}
+                            type="button"
+                            className="wb-btn px-2 py-1"
+                            aria-pressed={activeThreadId === t.threadId}
+                            style={activeThreadId === t.threadId ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
+                            onClick={() => setActiveThreadId(t.threadId)}
+                          >
+                            {threadOptionLabel(t)}
+                          </button>
+                        ))}
+                      </div>
+                    </section>
+                    <WorktreeReviewPane
+                      threadId={activeThreadId}
+                      thread={activeThread}
+                      onStatus={setStatusNote}
+                      onError={setErrorMsg}
+                      onThreadUpdated={upsertThread}
+                      onRecoverableCount={setRecoverableCount}
+                    />
+                  </div>
+                ) : (
+                  <WorkView
+                    legacyTasks={tasks}
+                    onOpenWorktree={() => setWorkTab('threads')}
+                    onTakeOverGlobal={() => void takeOverAll('keyboard')}
+                  />
+                )}
+              </div>
             )}
 
             {activeWorkspace === 'learning' && (
-              <ForgeStudio onStatus={setStatusNote} onError={setErrorMsg} />
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="Learning Studio views">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={learningTab === 'consent'}
+                    className="wb-btn min-h-[40px]"
+                    style={learningTab === 'consent' ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
+                    onClick={() => setLearningTab('consent')}
+                  >
+                    <Flame size={13} aria-hidden="true" />
+                    Consent, Evals &amp; Rollback
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={learningTab === 'forge'}
+                    className="wb-btn min-h-[40px]"
+                    style={learningTab === 'forge' ? { borderColor: 'var(--wb-accent)', color: 'var(--wb-accent)' } : undefined}
+                    onClick={() => setLearningTab('forge')}
+                  >
+                    <Wrench size={13} aria-hidden="true" />
+                    Forge Studio (Datasets &amp; Local Training)
+                  </button>
+                </div>
+                {learningTab === 'consent' ? (
+                  <LearningStudioView onStatus={setStatusNote} onError={setErrorMsg} />
+                ) : (
+                  <ForgeStudio onStatus={setStatusNote} onError={setErrorMsg} />
+                )}
+              </div>
             )}
 
             {activeWorkspace === 'services' && (
@@ -985,13 +1131,18 @@ function WorkbenchApp() {
             )}
 
             {activeWorkspace === 'settings' && (
-              <SettingsView
-                preferences={preferences}
-                saving={savingPrefs}
-                onSavePreferences={updatePreferences}
-                onPauseAllWork={togglePauseAll}
-                onEmergencyStop={() => void killAll()}
-              />
+              <div className="space-y-5">
+                <DeviceAndModelView
+                  onModelModeChanged={(m) => void updatePreferences({ activeModelMode: m })}
+                />
+                <SettingsView
+                  preferences={preferences}
+                  saving={savingPrefs}
+                  onSavePreferences={updatePreferences}
+                  onPauseAllWork={togglePauseAll}
+                  onEmergencyStop={() => void killAll()}
+                />
+              </div>
             )}
           </div>
         </main>

@@ -117,18 +117,17 @@ pre,
   gap: 0.375rem;
   border-radius: 0.5rem;
   border: 1px solid var(--wb-border);
-  background: var(--wb-surface-2);
+  background-color: var(--wb-surface-2);
   color: var(--wb-text);
   font-size: 0.78rem;
   font-weight: 500;
   line-height: 1;
   padding: 0.45rem 0.7rem;
   cursor: pointer;
-  transition: background 120ms ease, border-color 120ms ease, opacity 120ms ease;
 }
 
 .wb-btn:hover:not(:disabled) {
-  background: var(--wb-surface-hover);
+  background-color: var(--wb-surface-hover);
   border-color: var(--wb-border-strong);
 }
 
@@ -175,14 +174,14 @@ pre,
 }
 
 .wb-btn-accent {
-  background: var(--wb-accent);
+  background-color: var(--wb-accent);
   color: var(--wb-accent-ink);
   border-color: transparent;
 }
 
 .wb-btn-accent:hover:not(:disabled) {
   filter: brightness(1.06);
-  background: var(--wb-accent);
+  background-color: var(--wb-accent);
 }
 
 /* Destructive / emergency controls (WCAG AA: danger text >= 5.1:1 in both themes). */
@@ -192,7 +191,7 @@ pre,
 }
 
 .wb-btn-danger:hover:not(:disabled) {
-  background: var(--wb-danger-bg);
+  background-color: var(--wb-danger-bg);
   border-color: var(--wb-danger);
 }
 
