@@ -977,7 +977,7 @@ export function JobTrials({ onStatus, onError }: JobTrialsProps) {
               </div>
               <p className="wb-muted mt-0.5 text-[11px]">
                 {exceptions[0].title}: {exceptions[0].reason}{' '}
-                <a href="/?legacy=1#requests" className="underline" style={{ color: 'var(--wb-accent)' }}>
+                <a href="/#requests" className="underline" style={{ color: 'var(--wb-accent)' }}>
                   Open Approvals Inbox
                 </a>
               </p>

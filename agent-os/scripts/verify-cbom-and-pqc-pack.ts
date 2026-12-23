@@ -235,7 +235,7 @@ async function main(): Promise<void> {
     for (const slug of NEW_PQC_AGENTS) assert.ok(agentSlugs.has(slug), `Missing agent: ${slug}`);
     for (const slug of NEW_PQC_SKILLS) assert.ok(skillSlugs.has(slug), `Missing skill: ${slug}`);
 
-    const presets = JSON.parse(readFileSync(join(root, 'agent-os-panel/presets.json'), 'utf8')) as Record<string, unknown>;
+    const presets = JSON.parse(readFileSync(join(root, 'agent-os/sub-agents/presets.json'), 'utf8')) as Record<string, unknown>;
     assert.ok(presets['pqc-transition-and-cbom-squad'], 'Missing pqc-transition-and-cbom-squad preset');
 
     const syncCheck = execFileSync(process.execPath, [join(root, 'scripts/sync-roster-catalog.mjs'), '--check'], {

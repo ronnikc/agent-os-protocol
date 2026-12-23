@@ -25,7 +25,7 @@
       ],
       "memberCount": 3,
       "url": "/teams/age-of-jarls-arena/",
-      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/presets.json"
     },
     {
       "slug": "ai-harness-and-red-team",
@@ -55,7 +55,7 @@
       ],
       "memberCount": 4,
       "url": "/teams/ai-harness-and-red-team/",
-      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/presets.json"
     },
     {
       "slug": "autonomous-agent-economy-team",
@@ -90,7 +90,7 @@
       ],
       "memberCount": 5,
       "url": "/teams/autonomous-agent-economy-team/",
-      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/presets.json"
     },
     {
       "slug": "autonomous-soc-blue-team",
@@ -130,7 +130,7 @@
       ],
       "memberCount": 6,
       "url": "/teams/autonomous-soc-blue-team/",
-      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/presets.json"
     },
     {
       "slug": "autonomous-v5-commerce-and-treasury-governance",
@@ -170,7 +170,7 @@
       ],
       "memberCount": 6,
       "url": "/teams/autonomous-v5-commerce-and-treasury-governance/",
-      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/presets.json"
     },
     {
       "slug": "commerce-identity",
@@ -200,7 +200,7 @@
       ],
       "memberCount": 4,
       "url": "/teams/commerce-identity/",
-      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/presets.json"
     },
     {
       "slug": "concordium-full-stack-builder",
@@ -235,7 +235,7 @@
       ],
       "memberCount": 5,
       "url": "/teams/concordium-full-stack-builder/",
-      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/presets.json"
     },
     {
       "slug": "concordium-smart-contracts",
@@ -265,7 +265,7 @@
       ],
       "memberCount": 4,
       "url": "/teams/concordium-smart-contracts/",
-      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/presets.json"
     },
     {
       "slug": "enterprise-governance-fleet",
@@ -300,7 +300,7 @@
       ],
       "memberCount": 5,
       "url": "/teams/enterprise-governance-fleet/",
-      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/presets.json"
     },
     {
       "slug": "enterprise-saas-and-redteam",
@@ -335,7 +335,7 @@
       ],
       "memberCount": 5,
       "url": "/teams/enterprise-saas-and-redteam/",
-      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/presets.json"
     },
     {
       "slug": "frontend-only",
@@ -365,7 +365,7 @@
       ],
       "memberCount": 4,
       "url": "/teams/frontend-only/",
-      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/presets.json"
     },
     {
       "slug": "frontier-local-agent-feast-squad",
@@ -410,7 +410,7 @@
       ],
       "memberCount": 7,
       "url": "/teams/frontier-local-agent-feast-squad/",
-      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/presets.json"
     },
     {
       "slug": "hosted-apps-ops",
@@ -440,7 +440,7 @@
       ],
       "memberCount": 4,
       "url": "/teams/hosted-apps-ops/",
-      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/presets.json"
     },
     {
       "slug": "indie-game-studio",
@@ -490,7 +490,7 @@
       ],
       "memberCount": 8,
       "url": "/teams/indie-game-studio/",
-      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/presets.json"
     },
     {
       "slug": "local-llm-self-forge-lab",
@@ -525,7 +525,7 @@
       ],
       "memberCount": 5,
       "url": "/teams/local-llm-self-forge-lab/",
-      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/presets.json"
     },
     {
       "slug": "noca-isolated-computer-use-squad",
@@ -565,7 +565,7 @@
       ],
       "memberCount": 6,
       "url": "/teams/noca-isolated-computer-use-squad/",
-      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/presets.json"
     },
     {
       "slug": "onchain-spend-policy-and-harness-reliability",
@@ -600,7 +600,7 @@
       ],
       "memberCount": 5,
       "url": "/teams/onchain-spend-policy-and-harness-reliability/",
-      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/presets.json"
     },
     {
       "slug": "personal-commerce-and-multiwallet-launch",
@@ -635,7 +635,7 @@
       ],
       "memberCount": 5,
       "url": "/teams/personal-commerce-and-multiwallet-launch/",
-      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/presets.json"
     },
     {
       "slug": "planning",
@@ -660,7 +660,7 @@
       ],
       "memberCount": 3,
       "url": "/teams/planning/",
-      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/presets.json"
     },
     {
       "slug": "platform",
@@ -700,7 +700,7 @@
       ],
       "memberCount": 6,
       "url": "/teams/platform/",
-      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/presets.json"
     },
     {
       "slug": "polyglot-pqc-protocol-team",
@@ -735,7 +735,7 @@
       ],
       "memberCount": 5,
       "url": "/teams/polyglot-pqc-protocol-team/",
-      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/presets.json"
     },
     {
       "slug": "polyglot-protocol-sdks",
@@ -770,7 +770,7 @@
       ],
       "memberCount": 5,
       "url": "/teams/polyglot-protocol-sdks/",
-      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/presets.json"
     },
     {
       "slug": "pqc-transition-and-cbom-squad",
@@ -810,7 +810,7 @@
       ],
       "memberCount": 6,
       "url": "/teams/pqc-transition-and-cbom-squad/",
-      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/presets.json"
     },
     {
       "slug": "privacy-cmp",
@@ -840,7 +840,7 @@
       ],
       "memberCount": 4,
       "url": "/teams/privacy-cmp/",
-      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/presets.json"
     },
     {
       "slug": "qa-sweep",
@@ -870,7 +870,7 @@
       ],
       "memberCount": 4,
       "url": "/teams/qa-sweep/",
-      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/presets.json"
     },
     {
       "slug": "sprint-full",
@@ -910,7 +910,7 @@
       ],
       "memberCount": 6,
       "url": "/teams/sprint-full/",
-      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/presets.json"
     },
     {
       "slug": "sprint-light",
@@ -935,7 +935,7 @@
       ],
       "memberCount": 3,
       "url": "/teams/sprint-light/",
-      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/presets.json"
     },
     {
       "slug": "starter-solo",
@@ -955,7 +955,7 @@
       ],
       "memberCount": 2,
       "url": "/teams/starter-solo/",
-      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/presets.json"
     },
     {
       "slug": "starter-squad",
@@ -985,7 +985,7 @@
       ],
       "memberCount": 4,
       "url": "/teams/starter-squad/",
-      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/presets.json"
     },
     {
       "slug": "web3-gamemaster-leagues",
@@ -1030,7 +1030,7 @@
       ],
       "memberCount": 7,
       "url": "/teams/web3-gamemaster-leagues/",
-      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/presets.json"
     },
     {
       "slug": "x402-merchant-marketplace-and-mcp-commerce",
@@ -1065,7 +1065,7 @@
       ],
       "memberCount": 5,
       "url": "/teams/x402-merchant-marketplace-and-mcp-commerce/",
-      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os-panel/presets.json"
+      "sourceUrl": "https://github.com/ronnikc/agent-os-protocol/blob/main/agent-os/sub-agents/presets.json"
     }
   ]
 }

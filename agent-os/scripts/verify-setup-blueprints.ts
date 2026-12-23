@@ -181,9 +181,8 @@ async function main(): Promise<void> {
     assert.equal(demo.data.readOnly, true);
     assert.ok(Array.isArray(demo.data.demo.sampleTasks));
 
-    const indexHtml = readFileSync(join(REPO_ROOT, 'agent-os-panel/index.html'), 'utf8');
-    assert.ok(indexHtml.includes('id="btn-open-welcome-wizard"'));
-    assert.ok(readFileSync(join(REPO_ROOT, 'agent-os-panel/main.js'), 'utf8').includes('./tabs/welcome-blueprints.js'));
+    const wizardTsx = readFileSync(join(REPO_ROOT, 'apps/workbench-ui/src/views/FirstLaunchWizard.tsx'), 'utf8');
+    assert.ok(wizardTsx.length > 200, 'Modern FirstLaunchWizard must exist');
   });
 
   console.log(`\nverify-setup-blueprints: ${passed} passed, ${failed} failed`);

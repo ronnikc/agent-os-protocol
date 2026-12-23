@@ -1,0 +1,333 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* Copyright (c) 2026 R Digital */
+
+/*
+ * Modern Role-Aware Hosted Panel Styles (strictly aligned to root DESIGN.md).
+ * Distinct from Public Lobby stylesheet; zero classic agent-os-panel/ tabs.
+ */
+
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+:root {
+  --p41-bg: #07101f;
+  --p41-paper: #101e31;
+  --p41-inside: #091524;
+  --p41-edge: #314560;
+  --p41-head: #f3f7ff;
+  --p41-ice: #c8d9ed;
+  --p41-grey: #a4b9d2;
+  --p41-mint: #4ce4cd;
+  --p41-mint-ink: #052026;
+  --p41-amber: #ffd18a;
+  --p41-focus: #83d4ff;
+}
+
+.hosted-starting body > :not(#panel-startup-recovery) {
+  display: none !important;
+}
+
+body.p39-role-panel {
+  display: block;
+  height: auto;
+  min-height: 100vh;
+  overflow: auto;
+  color: #eef5ff;
+  background: var(--p41-bg);
+  font: 16px/1.5 Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  color-scheme: dark;
+}
+
+.p39-hosted-shell {
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: clamp(16px, 4vw, 44px);
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  overflow-wrap: anywhere;
+}
+
+.p39-hosted-shell :focus-visible {
+  outline: 3px solid #83d4ff;
+  outline-offset: 4px;
+}
+
+.p39-hosted-shell [hidden] {
+  display: none !important;
+}
+
+.p39-hosted-shell :is(header, nav, main, form, dialog, article, div, select, label) {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.p39-hosted-shell h1 {
+  font-size: clamp(24px, 3vw, 34px);
+  letter-spacing: -0.03em;
+  color: var(--p41-head);
+}
+
+.p39-hosted-shell h2 {
+  font-size: 21px;
+  color: var(--p41-head);
+}
+
+.p39-hosted-shell h3 {
+  font-size: 17px;
+  color: var(--p41-head);
+}
+
+.p39-hosted-shell p,
+.p39-hosted-shell footer {
+  color: #bfd0e4;
+  font-size: 15px;
+}
+
+.p39-hosted-shell .p39-brand {
+  color: var(--p41-mint);
+  font-weight: 700;
+}
+
+.p39-hosted-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.p39-hosted-meta,
+.p39-hosted-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.p39-hosted-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  background: rgba(200, 217, 237, 0.12);
+  color: var(--p41-ice);
+  border: 1px solid rgba(164, 185, 210, 0.24);
+}
+
+.p39-hosted-status {
+  background: rgba(76, 228, 205, 0.16);
+  color: var(--p41-mint);
+  border-color: rgba(76, 228, 205, 0.4);
+}
+
+.p39-role-tablist {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.p39-role-tab {
+  min-height: 44px;
+  padding: 8px 14px;
+  border-radius: 10px;
+  border: 1px solid rgba(164, 185, 210, 0.22);
+  background: var(--p41-paper);
+  color: #dfebfb;
+  text-decoration: none;
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.p39-role-tab[aria-current],
+.p39-role-tab[aria-selected="true"],
+.p39-role-tab:hover {
+  background: #14363e;
+  border-color: var(--p41-mint);
+  color: var(--p41-head);
+}
+
+.p39-hosted-notice {
+  background: var(--p41-paper);
+  border: 1px solid var(--p41-amber);
+  border-radius: 12px;
+  padding: 12px 14px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  color: var(--p41-head);
+}
+
+.p39-hosted-notice span {
+  color: var(--p41-ice);
+  font-size: 13.5px;
+}
+
+.p39-hosted-shell .p39-btn-primary,
+.p39-hosted-shell .p39-btn-secondary {
+  min-height: 48px;
+  padding: 8px 14px;
+  border-radius: 10px;
+  font-size: 13.5px;
+  font-weight: 700;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.p39-hosted-shell .p39-btn-primary {
+  min-height: 52px;
+  background: var(--p41-mint);
+  color: var(--p41-mint-ink);
+  border: 1px solid transparent;
+}
+
+.p39-hosted-shell .p39-btn-secondary {
+  background: var(--p41-paper);
+  color: var(--p41-head);
+  border: 1px solid rgba(164, 185, 210, 0.24);
+}
+
+.p39-hosted-shell main,
+.p39-hosted-shell form,
+.p39-hosted-shell [data-list] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+}
+
+.p39-hosted-shell main:focus {
+  outline: none;
+}
+
+.p39-hosted-shell :is(article, .p39-panel-activity-item, .p39-empty),
+.p39-metrics a {
+  padding: 18px;
+  background: var(--p41-paper);
+  border: 1px solid var(--p41-edge);
+  border-radius: 14px;
+}
+
+.p39-hosted-shell .p39-output,
+.p39-hosted-shell pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: none;
+}
+
+.p39-hosted-shell :is(select, input, textarea) {
+  display: block;
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid #708aa7;
+  font: inherit;
+  min-height: 46px;
+  background: var(--p41-inside);
+  color: var(--p41-head);
+}
+
+.p39-hosted-shell label {
+  font-size: 14px;
+  color: #d0deef;
+  font-weight: 600;
+}
+
+.p39-hosted-shell label > :first-child {
+  margin-top: 5px;
+}
+
+.p39-hosted-shell button {
+  font: inherit;
+}
+
+.p39-hosted-shell button:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+
+.p39-hosted-shell a,
+.p39-hosted-shell summary {
+  display: inline-flex;
+  align-items: center;
+  min-width: 44px;
+  min-height: 44px;
+  gap: 6px;
+  color: #91e8dd;
+  cursor: pointer;
+}
+
+.p39-hosted-shell summary {
+  display: list-item;
+  padding-block: 12px;
+}
+
+.p39-hosted-shell .p39-skip {
+  position: absolute;
+  top: -100px;
+  padding: 8px;
+  background: var(--p41-bg);
+}
+
+.p39-hosted-shell .p39-skip:focus {
+  top: 8px;
+}
+
+.p39-hosted-shell dialog {
+  width: min(510px, 92vw);
+  margin: auto;
+  padding: clamp(16px, 3vw, 30px);
+  border: 1px solid #506988;
+  border-radius: 18px;
+  color: var(--p41-head);
+  background: var(--p41-paper);
+}
+
+.p39-hosted-shell dialog::backdrop {
+  background: rgb(2 7 18 / 78%);
+}
+
+.p39-hosted-shell [role="alert"] {
+  color: var(--p41-amber);
+}
+
+.p39-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr));
+  gap: 10px;
+}
+
+.p39-hosted-shell time {
+  color: #afc2da;
+  font-size: 14px;
+}
+
+@media (max-width: 600px) {
+  .p39-hosted-shell {
+    padding: 12px;
+  }
+
+  .p39-hosted-shell .p39-btn-primary {
+    min-height: 48px;
+  }
+
+  .p39-hosted-shell .p39-role-tab {
+    flex: 1 1 45%;
+    justify-content: center;
+    padding: 8px;
+  }
+}

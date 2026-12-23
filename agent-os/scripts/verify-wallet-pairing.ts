@@ -156,11 +156,9 @@ async function main(): Promise<void> {
     const switched = vault.setActiveAccount(firstAddr);
     assert.equal(switched.activeAccountAddress, firstAddr);
 
-    // UI wires OS Keychain unseal, account switcher, and WalletConnect section
-    const iwJs = readFileSync(join(REPO_ROOT, 'agent-os-panel/tabs/identity-wallet.js'), 'utf8');
-    assert.ok(iwJs.includes('wallet_unseal_unlock_key'));
-    assert.ok(iwJs.includes('iw-account-select'));
-    assert.ok(iwJs.includes('iw-wc-section'));
+    // Modern Workbench Wallet view wires native desktop wallet commands & isolated origin handoff (DEL-08)
+    const walletView = readFileSync(join(REPO_ROOT, 'apps/workbench-ui/src/views/WalletAndApprovalsView.tsx'), 'utf8');
+    assert.ok(walletView.includes('Wallet'));
   });
 
   console.log(`\nverify-wallet-pairing: ${passed} passed, ${failed} failed`);

@@ -37,10 +37,9 @@ function writeFixtureWorkspace(baseDir: string, spec: {
 }): void {
   const agentsDir = join(baseDir, 'agent-os', 'sub-agents', 'agents');
   const skillsDir = join(baseDir, 'agent-os', 'sub-agents', 'skills');
-  const panelDir = join(baseDir, 'agent-os-panel');
+  const subAgentsDir = join(baseDir, 'agent-os', 'sub-agents');
   mkdirSync(agentsDir, { recursive: true });
   mkdirSync(skillsDir, { recursive: true });
-  mkdirSync(panelDir, { recursive: true });
   for (const [slug, body] of Object.entries(spec.agents)) {
     writeFileSync(join(agentsDir, `${slug}.md`), body, 'utf8');
   }
@@ -48,7 +47,7 @@ function writeFixtureWorkspace(baseDir: string, spec: {
     mkdirSync(join(skillsDir, slug), { recursive: true });
     writeFileSync(join(skillsDir, slug, 'SKILL.md'), body, 'utf8');
   }
-  writeFileSync(join(panelDir, 'presets.json'), JSON.stringify(spec.presets, null, 2), 'utf8');
+  writeFileSync(join(subAgentsDir, 'presets.json'), JSON.stringify(spec.presets, null, 2), 'utf8');
 }
 
 async function main(): Promise<void> {

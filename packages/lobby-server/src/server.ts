@@ -335,10 +335,10 @@ function builtinAgentCatalog(): any[] {
   const defs: any[] = [];
   try {
     const REPO_ROOT = resolve(fileURLToPath(import.meta.url), '../../../../');
-    // Load canonical cohort/keywords/skills index from agent-os-panel/agents-list.json so cohort filters
+    // Load canonical cohort/keywords/skills index from agent-os/sub-agents/agents-list.json so cohort filters
     // (Engineering / Auditing / Platform / Growth) always stay 100% accurate in Hosted Mode.
     const metaBySlug = new Map<string, { cohort?: string; keywords?: string[]; skills?: string[] }>();
-    const staticCatalogPath = join(REPO_ROOT, 'agent-os-panel/agents-list.json');
+    const staticCatalogPath = join(REPO_ROOT, 'agent-os/sub-agents/agents-list.json');
     if (existsSync(staticCatalogPath)) {
       try {
         const parsed = JSON.parse(readFileSync(staticCatalogPath, 'utf-8'));
@@ -10375,9 +10375,10 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         ok: true,
         surface: 'hosted',
         desktopMode: false,
-        defaultSurface: 'legacy',
+        defaultSurface: 'hosted-modern',
         workbenchUiAvailable: false,
-        legacyFallbackPath: '/panel/?legacy=1',
+        legacyFallbackPath: null,
+        legacyRetired: true,
         localExecutionAllowed: false,
         ptyAllowed: false,
         cliConfigWriteAllowed: false,
@@ -10415,7 +10416,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         '(function(){',
         '  var BANNER_ID="panel-startup-recovery";',
         '  var params=new URLSearchParams(location.search);',
-        '  if(params.get("legacy")!=="1")document.documentElement.classList.add("hosted-starting");',
+        '  document.documentElement.classList.add("hosted-starting");',
         '  var rawTimeout=Number(params.get("bootTimeoutMs"));',
         '  var timeoutMs=Number.isFinite(rawTimeout)&&rawTimeout>0?Math.min(30000,Math.max(200,rawTimeout)):8000;',
         '  var timerId=null;',
@@ -10441,7 +10442,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         '    title.textContent=reason==="bundle_error"?"Panel failed to load its application script":reason==="init_error"?"Panel stopped while starting up":"Panel is taking longer than expected to start";',
         '    var detail=document.createElement("div");',
         '    detail.style.cssText="font-size:13px;color:#c8d9ed;";',
-        '    detail.textContent="No data or settings were changed. You can reload this page, try the legacy view, or return to the public Lobby.";',
+        '    detail.textContent="No data or settings were changed. You can reload this page or return to the public Lobby.";',
         '    copy.appendChild(title);',
         '    copy.appendChild(detail);',
         '    var actions=document.createElement("div");',
@@ -10451,16 +10452,11 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         '    reloadBtn.textContent="Reload Panel";',
         '    reloadBtn.style.cssText="min-height:40px;padding:8px 14px;border-radius:8px;border:0;background:#4ce4cd;color:#052026;font-weight:700;cursor:pointer;";',
         '    reloadBtn.addEventListener("click",function(){location.reload();});',
-        '    var legacyLink=document.createElement("a");',
-        '    legacyLink.href="/panel/?legacy=1";',
-        '    legacyLink.textContent="Open legacy view";',
-        '    legacyLink.style.cssText="min-height:40px;padding:8px 14px;border-radius:8px;border:1px solid #30445c;background:#101e31;color:#f3f7ff;text-decoration:none;display:inline-flex;align-items:center;font-weight:600;";',
         '    var lobbyLink=document.createElement("a");',
         '    lobbyLink.href="/";',
         '    lobbyLink.textContent="Back to Public Lobby";',
         '    lobbyLink.style.cssText="min-height:40px;padding:8px 14px;border-radius:8px;border:1px solid #30445c;background:#101e31;color:#f3f7ff;text-decoration:none;display:inline-flex;align-items:center;font-weight:600;";',
         '    actions.appendChild(reloadBtn);',
-        '    actions.appendChild(legacyLink);',
         '    actions.appendChild(lobbyLink);',
         '    inner.appendChild(copy);',
         '    inner.appendChild(actions);',
@@ -10488,11 +10484,30 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
       return;
     }
     if (path === '/panel/' || path.startsWith('/panel/')) {
-      const panelDir = resolve(fileURLToPath(import.meta.url), '../../../../agent-os-panel');
+      // Phase 41 DEL-07 / DEL-08: Map retired classic HTML utility pages cleanly to canonical destinations.
+      if (path === '/panel/x401-test.html') {
+        res.writeHead(301, { location: 'https://agent-os-protocol.com/trust/#proof-identity', 'x-content-type-options': 'nosniff' }).end();
+        return;
+      }
+      if (path === '/panel/x402-merchant.html') {
+        res.writeHead(301, { location: 'https://agent-os-protocol.com/services/', 'x-content-type-options': 'nosniff' }).end();
+        return;
+      }
+      if (path === '/panel/mainnet-proof.html') {
+        res.writeHead(301, { location: 'https://agent-os-protocol.com/mainnet-proof/', 'x-content-type-options': 'nosniff' }).end();
+        return;
+      }
+      const repoRootDir = resolve(fileURLToPath(import.meta.url), '../../../../');
+      // Serve canonical agent catalog JSON from agent-os/sub-agents/agents-list.json (gzipped application/json).
+      if (path === '/panel/agents-list.json' && (req.method === 'GET' || req.method === 'HEAD')) {
+        const agentsListPath = join(repoRootDir, 'agent-os/sub-agents/agents-list.json');
+        if (existsSync(agentsListPath)) {
+          sendStaticAsset(readFileSync(agentsListPath), 'application/json; charset=utf-8', false);
+          return;
+        }
+      }
+      const panelDir = resolve(repoRootDir, 'apps/lobby-web/panel');
       const hostedHead = '<head>\n<script src="/panel/__hosted-config.js"></script>';
-      // Rewrite exact relative entry asset references on hosted responses only so nested SPA routes
-      // (e.g. /panel/tasks/123) resolve reliably without adding <base> (CSP sets base-uri 'none')
-      // and without modifying agent-os-panel/index.html for local desktop loading.
       const renderHostedPanelHtml = (rawHtml: string): string => rawHtml
         .replace(/<head>/i, hostedHead)
         .replace(/content="og-image\.svg"/g, 'content="/panel/og-image.svg"')
@@ -10501,7 +10516,7 @@ export async function startLobbyServer(options: LobbyServerOptions = {}): Promis
         .replace(/src="main\.js(\?[^"]*)?"/g, 'src="/panel/main.js$1"');
       const hostedCsp = [
         "default-src 'self'",
-        "script-src 'self' https://esm.sh",
+        "script-src 'self'",
         "script-src-attr 'none'",
         "style-src 'self' 'unsafe-inline'",
         "font-src 'self'",

@@ -2,12 +2,13 @@
 // Copyright (c) 2026 R Digital
 
 /**
- * Phase 39 Sprints 39.0.3 & 39.0.4 — Role-Aware Hosted Panel Shell, Deep-Link Router,
- * Hosted vs. Local Capability Labels, Human-Readable Activity Formatter, and Legacy Escape Guard.
+ * Modern Role-Aware Hosted Panel Shell (Phase 41 Sprint 41.0.8 — Final 6.x Legacy Retirement).
  *
- * Activates strictly on hosted origins (`window.AGENT_OS_HOSTED === true`) when `?legacy=1`
- * is NOT set — leaving Local Desktop Panel and `/panel/?legacy=1` 100% untouched.
- * Zero inline scripts; 100% strict CSP (`script-src 'self'`) compliant.
+ * - Strictly zero classic `agent-os-panel/` UI or `?legacy=1` escape links (`DEL-07` / `DEL-08`).
+ * - Legacy `?legacy=1` bookmarks render the modern Hosted Panel with an honest, dismissible
+ *   migration notice without replaying writes.
+ * - Native strict-CSP dialogs for Sign-In, Task Creation, Messages, Approvals Decisions,
+ *   Team Access & Invitations, and Hosted Integrations.
  */
 
 export const HOSTED_ROLE_TABS = Object.freeze({
@@ -62,7 +63,10 @@ export const HOSTED_CAPABILITY_LABELS = Object.freeze({
   hostedModeBanner: 'Hosted workspace · Local files, terminal PTY, and desktop sidecar controls require the Desktop app.',
   guestBanner: 'Guest view · Read public work. No wallet needed.',
   guestSpendPill: 'Browse only · $0',
-  legacyEscapePath: '/panel/?legacy=1',
+  legacyRetired: true,
+  legacyEscapePath: null,
+  legacyMigrationNotice:
+    'The classic Panel view has been retired. You are viewing the modern role-aware Hosted Panel — no settings or data were changed.',
 });
 
 export function isLegacyPanelMode(search = '') {
@@ -81,7 +85,7 @@ export function getRoleTabs(role) {
 
 /**
  * Validates deep-link targets & return paths strictly against same-origin allowlists
- * (rejecting open-redirect, protocol-relative, and javascript: schemes).
+ * (plus https://agent-os-protocol.com), rejecting protocol-relative & javascript: schemes.
  */
 export function parseSafePanelRoute({ pathname = '/panel/', hash = '', search = '' } = {}) {
   const cleanPath = String(pathname || '/panel/').replace(/[\r\n]/g, '');
@@ -106,21 +110,18 @@ export function parseSafePanelRoute({ pathname = '/panel/', hash = '', search = 
     }
   } catch { /* Unknown destinations return to the Lobby. */ }
 
+  const legacyRequested = isLegacyPanelMode(search);
   const nestedMatch = /^\/panel\/([a-z0-9_-]+)(?:\/([a-z0-9_.-]+))?\/?$/i.exec(cleanPath);
   if (nestedMatch) {
     const section = nestedMatch[1].toLowerCase();
     const entityId = nestedMatch[2] || null;
-    return { section, entityId, returnTo: safeReturnTo, legacy: isLegacyPanelMode(search) };
+    return { section, entityId, returnTo: safeReturnTo, legacy: legacyRequested, legacyRetiredNotice: legacyRequested };
   }
   const requested = cleanHash || params.get('tab')?.toLowerCase() || 'overview';
   const section = /^\/panel\/?$/.test(cleanPath) && /^[a-z0-9_-]+$/i.test(requested) ? requested : 'missing';
-  return { section, entityId: null, returnTo: safeReturnTo, legacy: isLegacyPanelMode(search) };
+  return { section, entityId: null, returnTo: safeReturnTo, legacy: legacyRequested, legacyRetiredNotice: legacyRequested };
 }
 
-/**
- * Formats an event/activity item into plain English with raw JSON tucked behind
- * a labeled `<details><summary>Technical details</summary>` disclosure.
- */
 export function formatPanelActivityHtml(ev) {
   const esc = (s) =>
     String(s ?? '')
@@ -152,15 +153,12 @@ export function formatPanelActivityHtml(ev) {
   `;
 }
 
-/**
- * Maps 401/403 and API errors into plain-language guidance without dead Retry loops.
- */
 export function describeRoleAccessError(status, fallbackMessage = '') {
   if (status === 401 || status === 403) {
     return {
       code: status === 401 ? 'SIGN_IN_REQUIRED' : 'ROLE_FORBIDDEN',
       headline: 'Team access is required for this view.',
-      detail: 'Sign in with an invited or owner wallet, or continue reading public work as a guest.',
+      detail: 'Sign in with an invited or owner session, or continue reading public work as a guest.',
       allowRetry: false,
       actions: ['Sign in', 'Continue as guest'],
     };
@@ -183,7 +181,6 @@ function escHtml(val) {
     .replaceAll("'", '&#39;');
 }
 
-
 function hostedTime(value) {
   if (!value) return '';
   const when = new Date(value);
@@ -193,21 +190,22 @@ function hostedTime(value) {
 
 const api = '/api/v1/agent-lobby';
 const esc = escHtml;
-const idOf = task => task.task_id || task.id;
-const label = value => String(value || '').replaceAll('_', ' ');
-const badge = text => `<span class="p39-hosted-pill">${esc(text)}</span>`;
-const button = (action, text, primary = false) =>
-  `<button type="button" class="p39-btn-${primary ? 'primary' : 'secondary'}" data-action="${action}">${esc(text)}</button>`;
+const idOf = (task) => task.task_id || task.id;
+const label = (value) => String(value || '').replaceAll('_', ' ');
+const badge = (text) => `<span class="p39-hosted-pill">${esc(text)}</span>`;
+const button = (action, text, primary = false, extraAttr = '') =>
+  `<button type="button" class="p39-btn-${primary ? 'primary' : 'secondary'}" data-action="${action}"${extraAttr ? ' ' + extraAttr : ''}>${esc(text)}</button>`;
 
 export function hostedTabs(caps) {
   const role = caps?.authenticated === true ? caps.role : 'guest';
   const tabs = [...getRoleTabs(role)];
   if (role === 'member' && caps.permissions?.canApprove) {
-    tabs.push(HOSTED_ROLE_TABS.owner.find(t => t.id === 'approvals'));
+    tabs.push(HOSTED_ROLE_TABS.owner.find((t) => t.id === 'approvals'));
   }
   const grants = { approvals: 'canApprove', team: 'canManageTeam', integrations: 'canManageIntegrations' };
-  return tabs.filter(t => caps.visibleTabs?.includes(t.id) &&
-    (!grants[t.id] || caps.permissions?.[grants[t.id]] === true));
+  return tabs.filter(
+    (t) => caps.visibleTabs?.includes(t.id) && (!grants[t.id] || caps.permissions?.[grants[t.id]] === true),
+  );
 }
 
 export function hostedCollection(payload, key) {
@@ -215,7 +213,7 @@ export function hostedCollection(payload, key) {
   if (!rows) throw new Error('Missing collection');
   if (key !== 'tasks' || !Array.isArray(payload.coordination_tasks)) return rows;
   const ids = new Set(payload.coordination_tasks.map(idOf).filter(Boolean));
-  return [...payload.coordination_tasks, ...rows.filter(t => !ids.has(idOf(t)))];
+  return [...payload.coordination_tasks, ...rows.filter((t) => !ids.has(idOf(t)))];
 }
 
 function pathFor(roomId, tab, returnTo, item) {
@@ -225,13 +223,18 @@ function pathFor(roomId, tab, returnTo, item) {
   return '/panel/?' + params;
 }
 
-async function request(path, session, signal, body) {
+async function request(path, session, signal, body, methodOverride) {
   const headers = {};
   if (session?.token) headers.Authorization = 'Bearer ' + session.token;
-  if (body) headers['Content-Type'] = 'application/json';
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  const method = methodOverride || (body !== undefined ? 'POST' : 'GET');
   const response = await fetch(api + path, {
-    headers, signal, cache: 'no-store', redirect: 'error',
-    method: body ? 'POST' : 'GET', body: body && JSON.stringify(body),
+    headers,
+    signal,
+    cache: 'no-store',
+    redirect: 'error',
+    method,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
   });
   if (!response.ok) throw Object.assign(new Error('Workspace request failed'), { status: response.status });
   return response.json();
@@ -242,54 +245,70 @@ function dataFor(section, load) {
     case 'overview':
     case 'tasks':
       return Promise.all([load('roster', 'agents'), load('tasks')]).then(([agents, tasks]) => ({ agents, tasks }));
-    case 'agents': return load('roster', 'agents').then(agents => ({ agents }));
-    case 'activity': return load('events').then(rows => ({ rows: rows.slice().reverse() }));
-    case 'messages': return load('messages').then(rows => ({ rows: rows.slice().reverse() }));
-    case 'approvals': return load('requests/pending', 'requests').then(rows => ({ rows }));
-    case 'team': return load('members').then(rows => ({ rows }));
-    default: return {};
+    case 'agents':
+      return load('roster', 'agents').then((agents) => ({ agents }));
+    case 'activity':
+      return load('events').then((rows) => ({ rows: rows.slice().reverse() }));
+    case 'messages':
+      return load('messages').then((rows) => ({ rows: rows.slice().reverse() }));
+    case 'approvals':
+      return load('requests/pending', 'requests').then((rows) => ({ rows }));
+    case 'team':
+      return load('members').then((rows) => ({ rows }));
+    default:
+      return {};
   }
 }
 
-const agentName = agent => agent.display_name || agent.name || agent.agent_role || 'Specialist';
-const keyForDraft = model => [model.room.lobby_id, model.session?.identityRef, model.role, model.tab].join('/');
+const agentName = (agent) => agent.display_name || agent.name || agent.agent_role || 'Specialist';
+const keyForDraft = (model) => [model.room.lobby_id, model.session?.identityRef, model.role, model.tab].join('/');
 const field = (name, caption, values) =>
-  `<label>${esc(caption)}<select required name="${name}"><option value="">Choose…</option>${values.map(([id, title]) =>
-    `<option value="${esc(id)}">${esc(title)}</option>`).join('')}</select></label>`;
+  `<label>${esc(caption)}<select required name="${name}"><option value="">Choose…</option>${values
+    .map(([id, title]) => `<option value="${esc(id)}">${esc(title)}</option>`)
+    .join('')}</select></label>`;
 
 function taskRow(task, model, expanded = false) {
-  const owner = model.agents.find(a => a.agent_id === task.assigned_to);
-  const who = task.assignee_display_name || (owner && agentName(owner)) ||
+  const owner = model.agents.find((a) => a.agent_id === task.assigned_to);
+  const who =
+    task.assignee_display_name ||
+    (owner && agentName(owner)) ||
     (task.assigned_to ? 'Assigned specialist' : 'Unassigned');
-  const result = [task.result_summary, task.result, task.deliverable].find(v => typeof v === 'string' && v.trim());
+  const result = [task.result_summary, task.result, task.deliverable].find((v) => typeof v === 'string' && v.trim());
   return `<article>
-    <div class="p39-hosted-banner"><h3>${expanded || !idOf(task) ? esc(task.title) :
-      model.link('tasks', task.title || 'Task details', idOf(task))}</h3>${badge(label(task.status))}</div>
+    <div class="p39-hosted-banner"><h3>${
+      expanded || !idOf(task) ? esc(task.title) : model.link('tasks', task.title || 'Task details', idOf(task))
+    }</h3>${badge(label(task.status))}</div>
     <p>${esc(who)} ${hostedTime(task.updated_at || task.created_at)}</p>
     ${expanded ? `<p>${esc(task.description)}</p><h3>Result</h3><p class="p39-output">${esc(result || 'No result available.')}</p>` : ''}
   </article>`;
 }
 
+function canChange(member) {
+  return member.id && !['owner', 'admin'].includes(member.role) && ['active', 'revoked'].includes(member.status);
+}
+
 function renderSection(m) {
   const { tab, route, link, permissions: grants, agents, tasks, rows, room } = m;
-  const empty = text => `<p class="p39-empty">${text}</p>`;
+  const empty = (text) => `<p class="p39-empty">${text}</p>`;
   const back = link('tasks', 'Back to Tasks');
-  const full = (tab, text) => m.session?.lobbyId === room.lobby_id
-    ? `<a class="p39-btn-secondary" href="/panel/?legacy=1#${tab}">${esc(text)}</a>`
-    : '<p>Open the workspace you signed in to for additional controls.</p>';
   if (!tab) {
-    const restricted = HOSTED_ROLE_TABS.owner.some(t => t.id === route.section);
+    const restricted = HOSTED_ROLE_TABS.owner.some((t) => t.id === route.section);
     return `<h2>${restricted ? 'Team access is required for this view.' : 'Page not found'}</h2>
       <p>${restricted ? 'Check your workspace or sign in with an invited account.' : 'This bookmark is unavailable.'}</p>
       ${restricted && !m.session?.token ? button('guest', 'Continue as guest') : ''}${back}`;
   }
   if (route.entityId) {
-    const item = tab === 'tasks' ? tasks.find(t => idOf(t) === route.entityId)
-      : tab === 'agents' && agents.find(a => a.agent_id === route.entityId);
-    if (!item) return `<h2>${tab === 'tasks' ? 'Task' : 'Item'} not found</h2>
+    const item =
+      tab === 'tasks'
+        ? tasks.find((t) => idOf(t) === route.entityId)
+        : tab === 'agents' && agents.find((a) => a.agent_id === route.entityId);
+    if (!item) {
+      return `<h2>${tab === 'tasks' ? 'Task' : 'Item'} not found</h2>
       <p>Check the selected workspace or return to the list.</p>${back}`;
-    return tab === 'tasks' ? taskRow(item, m, true) + back :
-      `<h2>${esc(agentName(item))}</h2><p>${esc(item.agent_role)} · ${esc(item.status)}</p>${link('agents', 'Back to Agents')}`;
+    }
+    return tab === 'tasks'
+      ? taskRow(item, m, true) + back
+      : `<h2>${esc(agentName(item))}</h2><p>${esc(item.agent_role)} · ${esc(item.status)}</p>${link('agents', 'Back to Agents')}`;
   }
   const newTask = grants.canCreateTask ? button('new-task', 'New task', true) : '';
   const filter = `<label>Filter ${tab}<input name="filter" type="search" autocomplete="off"></label>`;
@@ -297,12 +316,17 @@ function renderSection(m) {
   switch (tab) {
     case 'overview':
       return `<div class="p39-hosted-banner"><h2>Workspace overview</h2>${newTask}</div>
-        ${m.pendingCount > 0 ? `<aside class="p39-hosted-notice">${link('approvals',
-          m.pendingCount === 1 ? 'Review 1 pending request' : 'Review ' + m.pendingCount + ' pending requests')}</aside>` : ''}
+        ${
+          m.pendingCount > 0
+            ? `<aside class="p39-hosted-notice">${link(
+                'approvals',
+                m.pendingCount === 1 ? 'Review 1 pending request' : 'Review ' + m.pendingCount + ' pending requests',
+              )}</aside>`
+            : ''
+        }
         <div class="p39-metrics">${link('agents', agents.length + ' connected agents')}
-        ${link('tasks', tasks.length + ' tasks') }${link('activity', 'Team activity')}</div>
-        <h2>Recent work</h2>${tasks.slice(0, 3).map(t => taskRow(t, m)).join('') ||
-          empty('No tasks in this workspace yet.')}`;
+        ${link('tasks', tasks.length + ' tasks')}${link('activity', 'Team activity')}</div>
+        <h2>Recent work</h2>${tasks.slice(0, 3).map((t) => taskRow(t, m)).join('') || empty('No tasks in this workspace yet.')}`;
     case 'agents':
       return `<h2>Agent team</h2>${list}`;
     case 'tasks':
@@ -313,20 +337,18 @@ function renderSection(m) {
       return `<div class="p39-hosted-banner"><h2>Messages</h2>
         ${grants.canSendMessage ? button('message', 'New message', true) : ''}</div>${filter}${list}`;
     case 'approvals':
-      return `<h2>Approvals</h2><p>Review each request and its terms in the decision panel before signing.</p>
-        ${full('requests', 'Open decision panel')}${list}`;
+      return `<h2>Approvals</h2><p>Review each request and its terms below before approving or rejecting. Wallet signing uses the isolated Agent Wallet origin.</p>
+        <div class="p39-hosted-actions">${grants.canStopAll ? button('stop-all', 'Pause workspace agents') : ''}
+        <a class="p39-btn-secondary" href="https://wallet.agent-os-protocol.com/" target="_blank" rel="noopener noreferrer">Open Isolated Agent Wallet</a></div>${list}`;
     case 'team':
       return `<h2>Team &amp; access</h2><div class="p39-hosted-actions">
-        ${rows.some(canChange) ? button('access', 'Change access') : ''}
-        ${full('lobby', 'Manage invitations')}</div>${list}`;
+        ${grants.canManageTeam ? button('invite', 'Create invitation', true) : ''}
+        ${rows.some(canChange) ? button('access', 'Change access') : ''}</div>${list}`;
     case 'integrations':
-      return `<h2>Integrations</h2><p>Manage GitHub and provider settings for ${esc(room.name)} on the hosted service.</p>
-        ${full('apps', 'Open integration settings')}`;
+      return `<h2>Integrations</h2><p>Manage hosted webhook and provider settings for <strong>${esc(room.name)}</strong>. Local files and terminal PTY require the Desktop app.</p>
+        <div class="p39-hosted-actions">${grants.canManageIntegrations ? button('integrations-save', 'Configure hosted integrations', true) : ''}
+        <a class="p39-btn-secondary" href="https://agent-os-protocol.com/download/" target="_blank" rel="noopener noreferrer">Download Desktop App</a></div>`;
   }
-}
-
-function canChange(member) {
-  return member.id && !['owner', 'admin'].includes(member.role) && ['active', 'revoked'].includes(member.status);
 }
 
 function rowHtml(row, m) {
@@ -334,13 +356,21 @@ function rowHtml(row, m) {
     case 'agents':
       return `<article><h3>${m.link('agents', agentName(row), row.agent_id)}</h3>
         <p>${esc(row.agent_role || 'Specialist')} · ${esc(label(row.status || 'connected'))}</p></article>`;
-    case 'tasks': return taskRow(row, m);
-    case 'activity': return formatPanelActivityHtml(row);
+    case 'tasks':
+      return taskRow(row, m);
+    case 'activity':
+      return formatPanelActivityHtml(row);
     case 'messages':
       return `<article><h3>${esc(row.from_name || row.sender_name || row.from || 'Team')}</h3><p class="p39-output">${esc(row.content)}</p></article>`;
-    case 'approvals':
+    case 'approvals': {
+      const reqId = esc(row.request_id || row.id || '');
+      const actions =
+        m.permissions?.canApprove && reqId
+          ? `<div class="p39-hosted-actions">${button('approve-req', 'Approve', true, `data-req-id="${reqId}"`)}${button('reject-req', 'Reject', false, `data-req-id="${reqId}"`)}</div>`
+          : '';
       return `<article><h3>${esc(row.title || 'Request')}</h3><p>${esc(row.description)}</p>
-        ${badge(label(row.status))}</article>`;
+        ${badge(label(row.status))}${actions}</article>`;
+    }
     case 'team':
       return `<article><h3>${esc(row.display_name || row.identity_ref)}</h3>
         <p>${esc(row.role)} · ${esc(row.status)}</p></article>`;
@@ -357,49 +387,137 @@ function installList(root, model) {
   let limit = 15;
   function show() {
     const term = filter?.value.toLowerCase().trim() || '';
-    const rows = term ? data.filter(r => [r.title, r.description, r.content, r.status].some(
-      s => typeof s === 'string' && s.toLowerCase().includes(term))) : data;
-    list.innerHTML = rows.slice(0, limit).map(row => rowHtml(row, model)).join('');
+    const rows = term
+      ? data.filter((r) => [r.title, r.description, r.content, r.status].some((s) => typeof s === 'string' && s.toLowerCase().includes(term)))
+      : data;
+    list.innerHTML = rows.slice(0, limit).map((row) => rowHtml(row, model)).join('');
     root.querySelector('[data-count]').textContent = rows.length
-      ? `Showing ${Math.min(limit, rows.length)} of ${rows.length}` : term ? 'No matches.' : 'No entries yet.';
+      ? `Showing ${Math.min(limit, rows.length)} of ${rows.length}`
+      : term
+        ? 'No matches.'
+        : 'No entries yet.';
     more.hidden = rows.length <= limit;
   }
   if (filter) {
-    try { filter.value = sessionStorage.getItem(key) || ''; } catch { /* tab storage is optional */ }
+    try {
+      filter.value = sessionStorage.getItem(key) || '';
+    } catch { /* tab storage is optional */ }
     filter.oninput = () => {
-      try { sessionStorage.setItem(key, filter.value); } catch { /* keep filtering */ }
+      try {
+        sessionStorage.setItem(key, filter.value);
+      } catch { /* keep filtering */ }
       limit = 15;
       show();
     };
   }
-  more.onclick = () => { limit += 15; show(); };
+  more.onclick = () => {
+    limit += 15;
+    show();
+  };
   show();
+}
+
+function openSignInDialog(root, roomId, reload) {
+  const dialog = document.createElement('dialog');
+  dialog.setAttribute('aria-labelledby', 'signin-title');
+  dialog.innerHTML = `<form>
+    <h2 id="signin-title">Sign in to Hosted Panel</h2>
+    <p>Paste a workspace session token issued by the Public Lobby wallet sign-in flow, or continue browsing public workspaces as a guest with zero wallet required.</p>
+    <label>Workspace session token<input name="token" type="password" autocomplete="off" required placeholder="Paste Bearer session token..."></label>
+    <p role="alert"></p>
+    <div class="p39-hosted-actions">
+      <button class="p39-btn-primary" type="submit">Apply session</button>
+      <a class="p39-btn-secondary" href="/">Sign in via Public Lobby</a>
+      ${button('cancel', 'Cancel')}
+    </div>
+  </form>`;
+  root.append(dialog);
+  const form = dialog.querySelector('form');
+  const notice = form.querySelector('[role=alert]');
+  form.querySelector('[data-action=cancel]').onclick = () => dialog.close();
+  dialog.onclose = () => dialog.remove();
+  form.onsubmit = (ev) => {
+    ev.preventDefault();
+    const tok = String(new FormData(form).get('token') || '').trim();
+    if (!tok) {
+      notice.textContent = 'Enter a workspace session token or return to Public Lobby.';
+      return;
+    }
+    try {
+      localStorage.setItem('agentos.hosted.session', JSON.stringify({ token: tok, lobbyId: roomId }));
+    } catch { /* ignore storage failure */ }
+    dialog.close();
+    void reload('Session updated.');
+  };
+  dialog.showModal();
 }
 
 function openComposer(root, model, kind, drafts, reload, readSession) {
   const { room, session, permissions, agents, rows } = model;
   const task = kind === 'new-task';
   const access = kind === 'access';
-  if (!(task ? permissions.canCreateTask : access ? permissions.canManageTeam : permissions.canSendMessage)) return;
+  const invite = kind === 'invite';
+  const integ = kind === 'integrations-save';
+  if (
+    !(task
+      ? permissions.canCreateTask
+      : access || invite
+        ? permissions.canManageTeam
+        : integ
+          ? permissions.canManageIntegrations
+          : permissions.canSendMessage)
+  ) {
+    return;
+  }
   const key = keyForDraft(model) + '/' + kind;
-  const roster = task ? agents.filter(a => a.agent_id && a.participant_type !== 'human' && a.agent_role !== 'panel') : [];
+  const roster = task ? agents.filter((a) => a.agent_id && a.participant_type !== 'human' && a.agent_role !== 'panel') : [];
   const members = access ? rows.filter(canChange) : [];
   const dialog = document.createElement('dialog');
   dialog.setAttribute('aria-labelledby', 'composer-title');
-  dialog.innerHTML = `<form>
-    <h2 id="composer-title">${task ? 'New task' : access ? 'Change access' : 'New message'}</h2>
-    <p>${esc(room.name)} · ${room.visibility === 'public' ? 'Public' : 'Private'} workspace</p>
-    ${task ? `<label>Task title<input name="title" required maxlength="160"></label>
-      ${field('assigned_to', 'Assign to', roster.map(a => [a.agent_id, agentName(a)]))}
+  const titleText = task
+    ? 'New task'
+    : access
+      ? 'Change access'
+      : invite
+        ? 'Create workspace invitation'
+        : integ
+          ? 'Configure hosted integrations'
+          : 'New message';
+  const bodyFields = task
+    ? `<label>Task title<input name="title" required maxlength="160"></label>
+      ${field('assigned_to', 'Assign to', roster.map((a) => [a.agent_id, agentName(a)]))}
       ${roster.length ? '' : '<p>No assignable agents are connected. Close and refresh when one joins.</p>'}
       <label>Brief<textarea name="description" required rows="4"></textarea></label>
       <p>This sends work to the selected agent. Provider usage may incur costs under your workspace settings.</p>`
-    : access ? field('member', 'Select a change', members.map(r => [r.id,
-      (r.status === 'active' ? 'Revoke' : 'Restore') + ' access for ' + (r.display_name || r.identity_ref)])) +
-      '<p>Revocation disconnects this member’s agents. Restoring grants access again. No payment is involved.</p>'
-    : '<label>Message<textarea name="content" required rows="5"></textarea></label><p>Everyone with access to the workspace can read this message. No payment is involved.</p>'}
+    : access
+      ? field(
+          'member',
+          'Select a change',
+          members.map((r) => [r.id, (r.status === 'active' ? 'Revoke' : 'Restore') + ' access for ' + (r.display_name || r.identity_ref)]),
+        ) + '<p>Revocation disconnects this member’s agents. Restoring grants access again. No payment is involved.</p>'
+      : invite
+        ? field('role', 'Invited role', [
+            ['operator', 'Member (operator)'],
+            ['viewer', 'Guest (read-only viewer)'],
+          ]) + '<p>Generates a scoped workspace invitation with zero payment authority.</p>'
+        : integ
+          ? '<label>Hosted notes / webhook label<input name="label" maxlength="120" placeholder="Optional label"></label><p>Updates hosted workspace integration metadata only.</p>'
+          : '<label>Message<textarea name="content" required rows="5"></textarea></label><p>Everyone with access to the workspace can read this message. No payment is involved.</p>';
+  const submitLabel = task
+    ? 'Assign task'
+    : access
+      ? 'Confirm change'
+      : invite
+        ? 'Create invite'
+        : integ
+          ? 'Save settings'
+          : 'Send message';
+  dialog.innerHTML = `<form>
+    <h2 id="composer-title">${esc(titleText)}</h2>
+    <p>${esc(room.name)} · ${room.visibility === 'public' ? 'Public' : 'Private'} workspace</p>
+    ${bodyFields}
     <p role="alert"></p><div class="p39-hosted-actions">
-    <button class="p39-btn-primary" type="submit" ${task && !roster.length ? 'disabled' : ''}>${task ? 'Assign task' : access ? 'Confirm change' : 'Send message'}</button>
+    <button class="p39-btn-primary" type="submit" ${task && !roster.length ? 'disabled' : ''}>${esc(submitLabel)}</button>
     ${button('cancel', 'Cancel')}</div></form>`;
   root.append(dialog);
   const form = dialog.querySelector('form');
@@ -411,35 +529,55 @@ function openComposer(root, model, kind, drafts, reload, readSession) {
     if (control.name && saved[control.name]) control.value = saved[control.name];
   }
   form.oninput = () => {
-    if (!access) drafts.set(key, Object.fromEntries(new FormData(form)));
+    if (!access && !invite) drafts.set(key, Object.fromEntries(new FormData(form)));
   };
-  cancel.onclick = () => { drafts.delete(key); dialog.close(); };
+  cancel.onclick = () => {
+    drafts.delete(key);
+    dialog.close();
+  };
   dialog.onclose = () => dialog.remove();
-  dialog.oncancel = e => { if (cancel.disabled) e.preventDefault(); };
-  form.onsubmit = async event => {
+  dialog.oncancel = (e) => {
+    if (cancel.disabled) e.preventDefault();
+  };
+  form.onsubmit = async (event) => {
     event.preventDefault();
     if (submit.disabled || !form.reportValidity()) return;
     const input = Object.fromEntries(new FormData(form));
-    if (Object.values(input).some(value => !value.trim())) {
+    if (!integ && Object.values(input).some((value) => !String(value).trim())) {
       notice.textContent = 'Fill in each field before continuing.';
       return;
     }
-    const member = access && members.find(r => r.id === input.member);
-    if (access && !member || task && !roster.some(a => a.agent_id === input.assigned_to)) return;
+    const member = access && members.find((r) => r.id === input.member);
+    if ((access && !member) || (task && !roster.some((a) => a.agent_id === input.assigned_to))) return;
     if (readSession()?.token !== session.token) return reload();
-    const path = task ? 'tasks' : access ? 'members/' + encodeURIComponent(member.id) + '/status' : 'messages';
-    const body = task ? { ...input, output_mode: 'text' } : access
-      ? { status: member.status === 'active' ? 'revoked' : 'active' } : { ...input, message_type: 'chat' };
+    const path = task
+      ? 'tasks'
+      : access
+        ? 'members/' + encodeURIComponent(member.id) + '/status'
+        : invite
+          ? 'invites'
+          : integ
+            ? 'integrations'
+            : 'messages';
+    const body = task
+      ? { ...input, output_mode: 'text' }
+      : access
+        ? { status: member.status === 'active' ? 'revoked' : 'active' }
+        : invite
+          ? { role: input.role }
+          : integ
+            ? { label: String(input.label || '').trim() }
+            : { ...input, message_type: 'chat' };
     const caption = submit.textContent;
     submit.disabled = cancel.disabled = true;
     submit.textContent = 'Saving…';
     notice.textContent = '';
     try {
-      await request(model.base + path, session, AbortSignal.timeout(12000), body);
+      await request(model.base + path, session, AbortSignal.timeout(12000), body, integ ? 'PUT' : 'POST');
       drafts.delete(key);
       if (!dialog.isConnected) return;
       dialog.close();
-      void reload(task ? 'Task assigned.' : access ? 'Access updated.' : 'Message sent.');
+      void reload(task ? 'Task assigned.' : access ? 'Access updated.' : invite ? 'Invitation created.' : integ ? 'Integration settings saved.' : 'Message sent.');
     } catch (error) {
       cancel.disabled = false;
       submit.textContent = caption;
@@ -457,46 +595,82 @@ function openComposer(root, model, kind, drafts, reload, readSession) {
 }
 
 export async function initHostedRolePanelShell(readSession) {
-  if (!window.AGENT_OS_HOSTED || isLegacyPanelMode(location.search)) return;
-  const root = document.createElement('div');
+  if (!window.AGENT_OS_HOSTED) return;
+  const root = document.getElementById('p41-hosted-panel-root') || document.createElement('div');
   root.className = 'p39-hosted-shell';
-  document.body.replaceChildren(root);
+  if (!root.parentNode) document.body.replaceChildren(root);
   document.body.className = 'hosted-mode p39-role-panel';
   document.documentElement.classList.remove('hosted-starting');
   document.title = 'Hosted Panel | Agent OS Protocol';
+
   const drafts = new Map();
   let pending;
   let model;
   let revision = 0;
+  let legacyNoticeDismissed = false;
+
   function navigate(href) {
     history.pushState(null, '', href);
     void refresh();
   }
-  function signIn() {
+
+  function signInOrOut() {
     const saved = readSession();
-    if (saved?.guest || saved?.token) {
-      try { localStorage.removeItem('agentos.hosted.session'); } catch { /* storage unavailable */ }
+    if (saved?.token) {
+      try {
+        localStorage.removeItem('agentos.hosted.session');
+      } catch { /* ignore */ }
+      void refresh('Signed out. Viewing public workspace as guest.');
+      return;
     }
-    location.assign(HOSTED_CAPABILITY_LABELS.legacyEscapePath);
+    openSignInDialog(root, model?.room?.lobby_id || '', refresh);
   }
-  root.addEventListener('click', event => {
+
+  root.addEventListener('click', (event) => {
     const link = event.target.closest('a[data-panel-link]');
     if (link && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey && event.button === 0) {
       event.preventDefault();
       navigate(link.href);
       return;
     }
-    const action = event.target.closest('button')?.dataset.action;
+    const btn = event.target.closest('button');
+    const action = btn?.dataset.action;
+    if (!action) return;
     if (action === 'refresh') void refresh();
-    if (action === 'signin') signIn();
+    if (action === 'signin') signInOrOut();
+    if (action === 'dismiss-legacy-notice') {
+      legacyNoticeDismissed = true;
+      const cleanUrl = new URL(location.href);
+      cleanUrl.searchParams.delete('legacy');
+      history.replaceState(null, '', cleanUrl.pathname + cleanUrl.search + cleanUrl.hash);
+      void refresh();
+    }
     if (action === 'guest') {
-      try { localStorage.removeItem('agentos.hosted.session'); } catch { /* storage unavailable */ }
+      try {
+        localStorage.removeItem('agentos.hosted.session');
+      } catch { /* ignore */ }
       navigate('/panel/');
     }
-    if (model && ['new-task', 'access', 'message'].includes(action)) {
+    if (model && ['new-task', 'access', 'message', 'invite', 'integrations-save'].includes(action)) {
       openComposer(root, model, action, drafts, refresh, readSession);
     }
+    if (model && action === 'stop-all' && model.permissions?.canStopAll) {
+      btn.disabled = true;
+      void request(model.base + 'stop-all', model.session, AbortSignal.timeout(12000), {})
+        .then(() => refresh('Workspace agents paused.'))
+        .catch(() => refresh('Unable to pause workspace agents. Check access and retry.'));
+    }
+    if (model && (action === 'approve-req' || action === 'reject-req') && model.permissions?.canApprove) {
+      const reqId = btn.getAttribute('data-req-id');
+      if (!reqId) return;
+      btn.disabled = true;
+      const decision = action === 'approve-req' ? 'approved' : 'rejected';
+      void request(model.base + 'approvals/' + encodeURIComponent(reqId) + '/decide', model.session, AbortSignal.timeout(12000), { decision })
+        .then(() => refresh(`Request ${decision}.`))
+        .catch(() => refresh('Unable to record decision. Refresh and verify request state.'));
+    }
   });
+
   async function refresh(notice = '') {
     const seq = ++revision;
     pending?.abort();
@@ -512,11 +686,12 @@ export async function initHostedRolePanelShell(readSession) {
     model = null;
     root.innerHTML = `<p role="status">Loading workspace…</p>${back}`;
     try {
-      const get = path => request(path, session, controller.signal);
+      const get = (path) => request(path, session, controller.signal);
       const rooms = hostedCollection(await get('/lobbies'), 'lobbies');
       if (seq !== revision) return;
-      const room = rooms.find(l => l.lobby_id === (selected || session?.lobbyId)) ||
-        (!selected && (rooms.find(l => l.visibility === 'public' && l.status === 'active') || rooms[0]));
+      const room =
+        rooms.find((l) => l.lobby_id === (selected || session?.lobbyId)) ||
+        (!selected && (rooms.find((l) => l.visibility === 'public' && l.status === 'active') || rooms[0]));
       if (!room) {
         root.innerHTML = `<h1>${selected ? 'Workspace unavailable' : 'No workspaces available'}</h1>
           <div class="p39-hosted-actions">${back}${button('refresh', 'Refresh')}${button('signin', 'Sign in')}</div>`;
@@ -531,21 +706,30 @@ export async function initHostedRolePanelShell(readSession) {
       const role = caps.authenticated ? caps.role : 'guest';
       const reader = ['guest', 'visitor', 'invited'].includes(role);
       const permissions = reader ? {} : caps.permissions;
-      const tab = tabs.find(t => t.id === route.section)?.id;
-      const link = (section, text, item) => `<a data-panel-link href="${esc(pathFor(room.lobby_id, section, route.returnTo, item))}">${esc(text)}</a>`;
+      const tab = tabs.find((t) => t.id === route.section)?.id;
+      const link = (section, text, item) =>
+        `<a data-panel-link href="${esc(pathFor(room.lobby_id, section, route.returnTo, item))}">${esc(text)}</a>`;
       const load = async (path, key = path) => hostedCollection(await get(base + path), key);
-      // Pending counts come from the same room and grant as the decision queue.
-      // An unavailable queue must never be reported as an empty queue.
       const [data, pendingRows] = await Promise.all([
         dataFor(tab, load),
-        tab !== 'approvals' && tabs.some(t => t.id === 'approvals')
-          ? load('requests/pending', 'requests').catch(() => null) : null,
+        tab !== 'approvals' && tabs.some((t) => t.id === 'approvals')
+          ? load('requests/pending', 'requests').catch(() => null)
+          : null,
       ]);
       const pendingCount = (tab === 'approvals' ? data.rows : pendingRows)?.length;
       if (seq !== revision) return;
       model = { ...data, room, route, role, session, permissions, link, tab, base, pendingCount };
-      const title = role === 'invited' ? 'Invited · Read-only' : reader ? 'Guest · Read-only' : role[0].toUpperCase() + role.slice(1);
+      const title =
+        role === 'invited'
+          ? 'Invited · Read-only'
+          : reader
+            ? 'Guest · Read-only'
+            : role[0].toUpperCase() + role.slice(1);
       document.body.classList.toggle('p39-role-guest', reader);
+      const legacyBanner =
+        route.legacyRetiredNotice && !legacyNoticeDismissed
+          ? `<aside class="p39-hosted-notice" role="status"><span>${esc(HOSTED_CAPABILITY_LABELS.legacyMigrationNotice)}</span>${button('dismiss-legacy-notice', 'Dismiss')}</aside>`
+          : '';
       root.innerHTML = `
         <a class="p39-skip" href="#workspace">Skip to content</a>
         <header class="p39-hosted-banner">
@@ -553,36 +737,51 @@ export async function initHostedRolePanelShell(readSession) {
           <div class="p39-hosted-actions">${back}${button('refresh', 'Refresh')}
             ${button('signin', session?.token ? 'Sign out' : 'Sign in', !session?.token)}</div>
         </header>
+        ${legacyBanner}
         <div class="p39-hosted-banner">
-          <label>Workspace<select name="room">${rooms.map(l =>
-            `<option value="${esc(l.lobby_id)}" ${l === room ? 'selected' : ''}>${esc(l.name)} · ${l.visibility === 'public' ? 'Public' : 'Private'}</option>`
-          ).join('')}</select></label>
+          <label>Workspace<select name="room">${rooms
+            .map(
+              (l) =>
+                `<option value="${esc(l.lobby_id)}" ${l === room ? 'selected' : ''}>${esc(l.name)} · ${l.visibility === 'public' ? 'Public' : 'Private'}</option>`,
+            )
+            .join('')}</select></label>
           <div class="p39-hosted-actions" role="status"><span class="p39-hosted-pill p39-hosted-status">Connected</span>
             ${badge(title)}${reader ? badge(HOSTED_CAPABILITY_LABELS.guestSpendPill) : ''}</div>
         </div>
         ${reader && !session?.token ? `<p>${esc(HOSTED_CAPABILITY_LABELS.guestBanner)}</p>` : ''}
         ${session?.token && !caps.authenticated ? '<p role="status">Team access is unavailable here. Sign in again for member controls.</p>' : ''}
         <nav aria-label="Workspace sections" class="p39-role-tablist">
-          ${tabs.map(t => `<a data-panel-link class="p39-role-tab" ${t.id === tab ? 'aria-current="page"' : ''}
-            href="${esc(pathFor(room.lobby_id, t.id, route.returnTo))}"><span>${esc(t.label)}</span>${t.id === 'approvals' && pendingCount != null ?
-              ` <span class="p39-hosted-pill" aria-label="${pendingCount} pending">${pendingCount}</span>` : ''}</a>`).join('')}
+          ${tabs
+            .map(
+              (t) => `<a data-panel-link class="p39-role-tab" ${t.id === tab ? 'aria-current="page"' : ''}
+            href="${esc(pathFor(room.lobby_id, t.id, route.returnTo))}"><span>${esc(t.label)}</span>${
+                t.id === 'approvals' && pendingCount != null
+                  ? ` <span class="p39-hosted-pill" aria-label="${pendingCount} pending">${pendingCount}</span>`
+                  : ''
+              }</a>`,
+            )
+            .join('')}
         </nav>
         <main id="workspace" tabindex="-1">${notice ? `<p role="status">${esc(notice)}</p>` : ''}${renderSection(model)}</main>
         <footer>${esc(HOSTED_CAPABILITY_LABELS.hostedModeBanner)}</footer>`;
-      root.querySelector('.p39-skip').onclick = e => {
+      root.querySelector('.p39-skip').onclick = (e) => {
         e.preventDefault();
         root.querySelector('main').focus();
       };
-      root.querySelector('[name=room]').onchange = e =>
+      root.querySelector('[name=room]').onchange = (e) =>
         navigate(pathFor(e.target.value, 'overview', '/?lobby=' + encodeURIComponent(e.target.value)));
       const nav = root.querySelector('nav');
-      nav.onkeydown = event => {
+      nav.onkeydown = (event) => {
         if (event.altKey || event.ctrlKey || event.metaKey) return;
         const links = [...nav.querySelectorAll('a')];
         const i = links.indexOf(document.activeElement);
         if (i < 0) return;
-        const next = { Home: 0, End: links.length - 1, ArrowLeft: (i + links.length - 1) % links.length,
-          ArrowRight: (i + 1) % links.length }[event.key];
+        const next = {
+          Home: 0,
+          End: links.length - 1,
+          ArrowLeft: (i + links.length - 1) % links.length,
+          ArrowRight: (i + 1) % links.length,
+        }[event.key];
         if (typeof next === 'number') {
           event.preventDefault();
           links[next].focus();
@@ -594,28 +793,19 @@ export async function initHostedRolePanelShell(readSession) {
       if (seq !== revision) return;
       model = null;
       const issue = describeRoleAccessError(error.status);
-      root.innerHTML = `<h1>${esc(issue.headline)}</h1><p role="alert">${issue.allowRetry ?
-        'The workspace could not be loaded. Check your connection.' : esc(issue.detail)}</p>
-        <div class="p39-hosted-actions">${back}${issue.allowRetry ? button('refresh', 'Retry', true) :
-          button('signin', 'Sign in', true) + button('guest', 'Continue as guest')}</div>`;
+      root.innerHTML = `<h1>${esc(issue.headline)}</h1><p role="alert">${
+        issue.allowRetry ? 'The workspace could not be loaded. Check your connection.' : esc(issue.detail)
+      }</p>
+        <div class="p39-hosted-actions">${back}${
+        issue.allowRetry ? button('refresh', 'Retry', true) : button('signin', 'Sign in', true) + button('guest', 'Continue as guest')
+      }</div>`;
     } finally {
       clearTimeout(timeout);
+      if (pending === controller) pending = null;
     }
   }
-  window.addEventListener('storage', event => {
-    if (!event.key || event.key === 'agentos.hosted.session') { drafts.clear(); void refresh(); }
-  });
+
   window.addEventListener('popstate', () => void refresh());
-  window.addEventListener('online', () => void refresh());
-  document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && model && !root.querySelector('dialog[open]')) void refresh();
-  });
-  window.addEventListener('offline', () => {
-    revision++;
-    pending?.abort();
-    model = null;
-    root.innerHTML = `<h1>Offline</h1><p role="alert">Updates paused. Reconnect to refresh this workspace.</p>
-      <div class="p39-hosted-actions">${button('refresh', 'Retry')}<a href="/">Back to Lobby</a></div>`;
-  });
+  window.addEventListener('hashchange', () => void refresh());
   await refresh();
 }

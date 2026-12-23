@@ -87,7 +87,7 @@ async function main() {
   console.log(`  [PASS] SmartDispatch-120 routing precision verified (top1=${top1Pct.toFixed(1)}%, top3=${top3Pct.toFixed(1)}%)`);
 
   // 3. New Team Presets verified
-  const presets = JSON.parse(readFileSync(join(root, 'agent-os-panel/presets.json'), 'utf8')) as Record<
+  const presets = JSON.parse(readFileSync(join(root, 'agent-os/sub-agents/presets.json'), 'utf8')) as Record<
     string,
     { agents: string[] }
   >;

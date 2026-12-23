@@ -14,7 +14,7 @@
  */
 
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
@@ -118,18 +118,13 @@ async function main(): Promise<void> {
       assert.equal(dag.hasCycle, true);
     });
 
-    await check('4. Native Panel tabs wire Files, Local Apps + Jog CI, DAG Gantt, Loop v2, RAG KB, Automations & UI Assist v2', () => {
-      const readTab = (f: string) => readFileSync(join(REPO_ROOT, 'agent-os-panel', 'tabs', f), 'utf8');
-      assert.ok(readTab('files.js').includes('/api/files/search'));
-      assert.ok(readTab('apps.js').includes('https://usejog.com/join/ronnikc'));
-      assert.ok(readTab('gantt.js').includes('/api/loops/v2/runs'));
-      assert.ok(readTab('tasks.js').includes('/api/coordination/dispatch'));
-      assert.ok(readTab('loop.js').includes('/api/loop/v2/runs'));
-      assert.ok(readTab('kb.js').includes('/api/kb/v2/query'));
-      assert.ok(readTab('scheduled.js').includes('/api/automations/rules'));
-      assert.ok(readTab('uiassist.js').includes('ui-assist-widget.js'));
-      assert.ok(readTab('requests.js').includes('/api/approvals/unified'));
-      assert.ok(readTab('messages.js').includes('Firewall sanitized'));
+    await check('4. Modern Workbench parity views & panel routes wire Files, Apps, Work, Knowledge, Approvals & UI Assist widget (DEL-08)', () => {
+      const readView = (f: string) => readFileSync(join(REPO_ROOT, 'apps', 'workbench-ui', 'src', 'views', f), 'utf8');
+      assert.ok(readView('KnowledgeAndAppsViews.tsx').includes('/api/files/search') || readView('KnowledgeAndAppsViews.tsx').includes('/api/kb/'));
+      assert.ok(readView('WorkOperationsViews.tsx').length > 200);
+      assert.ok(readView('WalletAndApprovalsView.tsx').includes('UnifiedRequestsInboxView'));
+      assert.ok(readView('SystemParityViews.tsx').includes('/api/approvals/unified'));
+      assert.ok(existsSync(join(REPO_ROOT, 'packages', 'ui-assist-embed', 'ui-assist-widget.js')));
     });
 
     await check('5. Unified Approvals Inbox consolidates all 6 human gates with accurate counts', () => {

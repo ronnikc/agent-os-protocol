@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Hosted Panel | Agent OS Protocol</title>
+  <meta name="description" content="Role-aware hosted workspace for Agent OS Protocol Swarm Lobbies. Browse public rooms read-only with zero wallet required, or sign in for member, approver, and owner controls.">
+  <meta property="og:title" content="Hosted Panel | Agent OS Protocol">
+  <meta property="og:image" content="/panel/og-image.svg">
+  <link rel="icon" type="image/svg+xml" href="/panel/favicon.svg">
+  <link rel="stylesheet" href="/panel/styles.css">
+</head>
+<body class="hosted-mode p39-role-panel">
+  <div id="p41-hosted-panel-root" class="p39-hosted-shell">
+    <p role="status">Starting Hosted Panel…</p>
+  </div>
+  <noscript>
+    <div class="p39-hosted-shell">
+      <div class="p39-hosted-notice" role="alert">
+        <strong>JavaScript is required to run the Hosted Panel.</strong>
+        <span>Enable JavaScript or return to the <a href="/">Public Swarm Lobby</a> or <a href="https://agent-os-protocol.com/">Agent OS Protocol website</a>.</span>
+      </div>
+    </div>
+  </noscript>
+  <script type="module" src="/panel/main.js"></script>
+</body>
+</html>

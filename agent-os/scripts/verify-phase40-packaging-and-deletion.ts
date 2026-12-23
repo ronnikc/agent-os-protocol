@@ -98,12 +98,13 @@ async function main() {
     assert.equal(caps.desktopLegacyRemoved, true);
     console.log('  [PASS] 40.0.9-3: DEL-01/DEL-04 unified default & retired local /?legacy=1 verified live');
 
-    // 4. Phase 41 (6.4.0) boundary preserved: hosted /panel/?legacy=1 stays intact until Sprint 41.0.8
-    assert.ok(existsSync(join(REPO_ROOT, 'agent-os-panel', 'hosted-role-shell.js')), 'Hosted role shell must remain intact for 6.4.0 gate');
-    const hostedShell = readFileSync(join(REPO_ROOT, 'agent-os-panel', 'hosted-role-shell.js'), 'utf8');
-    assert.ok(hostedShell.includes('/panel/?legacy=1'), 'Hosted /panel/?legacy=1 stays scheduled for Phase 41 (6.4.0)');
+    // 4. Phase 41 (6.4.0) DEL-07 / DEL-08 completion: classic agent-os-panel/ retired; modern hosted panel in apps/lobby-web/panel/
+    assert.equal(existsSync(join(REPO_ROOT, 'agent-os-panel')), false, 'DEL-08: retired classic agent-os-panel/ directory must be deleted');
+    assert.ok(existsSync(join(REPO_ROOT, 'apps', 'lobby-web', 'panel', 'hosted-role-shell.js')), 'Modern hosted role shell must exist in apps/lobby-web/panel/');
+    const hostedShell = readFileSync(join(REPO_ROOT, 'apps', 'lobby-web', 'panel', 'hosted-role-shell.js'), 'utf8');
+    assert.equal(hostedShell.includes('/panel/?legacy=1'), false, 'DEL-07: Hosted panel must contain zero /panel/?legacy=1 escape links');
     assert.ok(existsSync(join(REPO_ROOT, 'docs', 'phase-40', 'codex-handover.md')), 'Missing docs/phase-40/codex-handover.md');
-    console.log('  [PASS] 40.0.9-4: Phase 41 (6.4.0) hosted retirement boundary & Astra handover docs verified');
+    console.log('  [PASS] 40.0.9-4: Phase 41 DEL-07/DEL-08 zero-legacy retirement & Astra handover docs verified');
   } finally {
     if (proc && proc.exitCode === null && !proc.killed) {
       await new Promise<void>((r) => { const t = setTimeout(r, 3_000); proc!.once('exit', () => { clearTimeout(t); r(); }); proc!.kill(); });

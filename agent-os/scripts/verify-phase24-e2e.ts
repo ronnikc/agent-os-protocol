@@ -193,7 +193,7 @@ async function main(): Promise<void> {
   await step('Website, Panel & Documentation 100x100 Parity (AO-24F)', () => {
     const website = readFileSync(join(REPO_ROOT, 'apps', 'website', 'index.html'), 'utf8');
     const llmsTxt = readFileSync(join(REPO_ROOT, 'apps', 'website', 'llms.txt'), 'utf8');
-    const agentsList = JSON.parse(readFileSync(join(REPO_ROOT, 'agent-os-panel', 'agents-list.json'), 'utf8'));
+    const agentsList = JSON.parse(readFileSync(join(REPO_ROOT, 'agent-os', 'sub-agents', 'agents-list.json'), 'utf8'));
     assert.ok(website.includes(`All Cohorts (${roster.agentCount} Agents)`));
     assert.ok(website.includes(`The ${roster.skillCount}-Skill Bundled Catalog`));
     assert.ok(website.includes(`All Categories (${roster.skillCount} Skills)`));

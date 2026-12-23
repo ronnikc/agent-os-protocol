@@ -200,9 +200,9 @@ async function main(): Promise<void> {
     assert.equal(ownInteg.status, 200);
     console.log('  [PASS] 39.0.3-3: Direct forged HTTP writes denied (401/403) across all roles; member/owner scopes verified');
 
-    // 4. Hosted Role Panel Shell, Safe Deep-Link Router, Human Activity Formatter & /panel/?legacy=1 escape route
+    // 4. Modern Hosted Role Panel Shell, Safe Deep-Link Router, Human Activity Formatter & Retired /panel/?legacy=1
     const roleShell = await import(
-      pathToFileURL(resolve(REPO_ROOT, 'agent-os-panel/hosted-role-shell.js')).href
+      pathToFileURL(resolve(REPO_ROOT, 'apps/lobby-web/panel/hosted-role-shell.js')).href
     );
     assert.equal(roleShell.getRoleTabs('guest').length, 4);
     assert.equal(roleShell.getRoleTabs('member').length, 5);
@@ -240,10 +240,11 @@ async function main(): Promise<void> {
     assert.match(shellAsset.headers.get('content-type') ?? '', /javascript/i);
     const legacyHtml = await fetch(`${baseUrl}/panel/?legacy=1`);
     assert.equal(legacyHtml.status, 200);
-    const panelCss = readFileSync(resolve(REPO_ROOT, 'agent-os-panel/styles.css'), 'utf8');
-    assert.ok(panelCss.includes('body.p39-role-guest #header-wallet-status'), 'Guest view must hide red wallet warnings');
+    const legacyText = await legacyHtml.text();
+    assert.equal(legacyText.includes('tab-requests'), false, '/panel/?legacy=1 must never serve classic agent-os-panel tabs');
+    const panelCss = readFileSync(resolve(REPO_ROOT, 'apps/lobby-web/panel/styles.css'), 'utf8');
     assert.ok(panelCss.includes('outline: 3px solid #83d4ff'), 'Hosted role shell must use WCAG focus ring');
-    console.log('  [PASS] 39.0.4-4: Role shell (4/5/8 tabs), open-redirect guard, /panel/?legacy=1 & CSP asset verified\n');
+    console.log('  [PASS] 39.0.4-4: Modern Role shell (4/5/8 tabs), open-redirect guard, retired /panel/?legacy=1 & CSP asset verified\n');
   } finally {
     await lobby.close();
   }

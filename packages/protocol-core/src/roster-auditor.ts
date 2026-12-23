@@ -130,7 +130,7 @@ export function auditAgentRoster(input: {
   const maxJaccardOverlap = input.maxJaccardOverlap ?? 0.55;
   const agentsDir = join(input.rootDir, 'agent-os', 'sub-agents', 'agents');
   const skillsDir = join(input.rootDir, 'agent-os', 'sub-agents', 'skills');
-  const presetsPath = join(input.rootDir, 'agent-os-panel', 'presets.json');
+  const presetsPath = join(input.rootDir, 'agent-os', 'sub-agents', 'presets.json');
 
   const violations: RosterAuditViolation[] = [];
 

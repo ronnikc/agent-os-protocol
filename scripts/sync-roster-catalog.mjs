@@ -6,7 +6,7 @@
  *
  * Reads `agent-os/sub-agents/agents/<slug>.md` and `agent-os/sub-agents/skills/<slug>/SKILL.md`
  * and updates:
- *   1. `agent-os-panel/agents-list.json`
+ *   1. `agent-os/sub-agents/agents-list.json`
  *   2. `agent-os/sub-agents/README.md`
  *   3. `agent-os/sub-agents/skills/README.md`
  *   4. Roster & Skills catalog sections in `apps/website/index.html`
@@ -429,7 +429,7 @@ function main() {
 
   const targets = [
     {
-      relPath: 'agent-os-panel/agents-list.json',
+      relPath: 'agent-os/sub-agents/agents-list.json',
       build: (prev) => normalizeEol(buildAgentsListJson(agents), detectEol(prev)),
     },
     {

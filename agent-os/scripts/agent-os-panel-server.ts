@@ -5835,7 +5835,7 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
 
   // ── Presets ──
   if (path === '/api/presets' && method === 'GET') {
-    const presetsPath = join(PANEL_DIR, 'presets.json');
+    const presetsPath = join(REPO_ROOT, 'agent-os', 'sub-agents', 'presets.json');
     if (existsSync(presetsPath)) {
       sendJson(res, JSON.parse(readFileSync(presetsPath, 'utf-8')));
     } else {

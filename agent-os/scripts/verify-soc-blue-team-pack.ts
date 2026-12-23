@@ -230,7 +230,7 @@ async function main(): Promise<void> {
     assert.ok(skillSlugs.has(slug), `Missing bundled skill: ${slug}`);
   }
 
-  const presets = JSON.parse(readFileSync(join(root, 'agent-os-panel/presets.json'), 'utf8')) as Record<string, unknown>;
+  const presets = JSON.parse(readFileSync(join(root, 'agent-os/sub-agents/presets.json'), 'utf8')) as Record<string, unknown>;
   assert.ok(presets['autonomous-soc-blue-team'], 'Missing autonomous-soc-blue-team preset');
   assert.ok(presets['personal-commerce-and-multiwallet-launch'], 'Missing personal-commerce-and-multiwallet-launch preset');
   assert.ok(presets['onchain-spend-policy-and-harness-reliability'], 'Missing onchain-spend-policy-and-harness-reliability preset');

@@ -124,9 +124,7 @@ function cohortLabel(cohort: string): string {
 function resolveCanonicalDataFile(filename: string): string {
   const relocated = join(REPO_ROOT, 'agent-os', 'sub-agents', filename);
   if (existsSync(relocated)) return relocated;
-  const legacyLoc = join(REPO_ROOT, 'agent-os-panel', filename);
-  if (existsSync(legacyLoc)) return legacyLoc;
-  throw new Error(`Canonical catalog file missing: ${filename}`);
+  throw new Error(`Canonical catalog file missing: ${relocated}`);
 }
 
 function parseSkillsReadme(readmeText: string): Map<string, { category: string; summary: string; citedRoles: string[] }> {
@@ -378,7 +376,7 @@ function main(): void {
         members,
         memberCount: members.length,
         url: `/teams/${slug}/`,
-        sourceUrl: `${GH_BLOB_BASE}/agent-os-panel/presets.json`,
+        sourceUrl: `${GH_BLOB_BASE}/agent-os/sub-agents/presets.json`,
       };
     });
 

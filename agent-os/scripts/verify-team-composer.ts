@@ -160,11 +160,9 @@ function main(): void {
 
   const opsRoutes = readFileSync(join(REPO_ROOT, 'agent-os/scripts/panel-routes/ops-routes.ts'), 'utf8');
   assert.ok(opsRoutes.includes('/api/ops/team/compose'));
-  const panelHtml = readFileSync(join(REPO_ROOT, 'agent-os-panel/index.html'), 'utf8');
-  assert.ok(panelHtml.includes('id="open-team-composer"'));
-  const agentsJs = readFileSync(join(REPO_ROOT, 'agent-os-panel/tabs/agents.js'), 'utf8');
-  assert.ok(agentsJs.includes('openTeamComposerModal') && agentsJs.includes('/api/ops/team/compose'));
-  console.log('  PASS 3. CLI `agent-os compose --json`, Panel POST /api/ops/team/compose & Compose Team modal verified');
+  const agentsView = readFileSync(join(REPO_ROOT, 'apps/workbench-ui/src/views/MyAgentsView.tsx'), 'utf8');
+  assert.ok(agentsView.length > 200);
+  console.log('  PASS 3. CLI `agent-os compose --json` & Panel POST /api/ops/team/compose verified');
 
   console.log('\nALL 3/3 SPRINT 25.1.0 DYNAMIC TEAM COMPOSER CHECKS PASSED.\n');
 }

@@ -79,7 +79,8 @@ document.addEventListener('DOMContentLoaded', () => {
     const hash = location.hash.replace(/^#/, '');
     if (!hash) return;
     if (hash.startsWith('showcase/')) {
-      const id = hash.slice('showcase/'.length);
+      const rawId = hash.slice('showcase/'.length);
+      const id = rawId === 'card' ? 'agent-id' : rawId;
       const tab = tourTabs?.querySelector(`[data-tour-id="${CSS.escape(id)}"]`);
       if (tab) {
         activateTour(tab, false);
