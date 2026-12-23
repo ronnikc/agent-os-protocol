@@ -1,0 +1,1936 @@
+{
+  "schema": "agent-os-x402-delivery-recovery-4774/v6",
+  "status": "draft-conformance-proposal-pending-foundation-review",
+  "referenceDiscussion": "https://github.com/x402-foundation/x402/issues/4774",
+  "preservedBaselines": {
+    "v4": {
+      "file": "x402-delivery-recovery-4774-vectors.json",
+      "sha256Lf": "d487591b3855b1f7be1516ab142a023ca0c52913402afc4556c26e34292ade2e",
+      "credentialPairId": "signed-payment-credential-digest-mismatch-409",
+      "originalAuthorizationDigest": "sha256:1f14075e430d433d935420869d2157810818dd9551d88afb8cd142c44fb72ebe",
+      "alternateAuthorizationDigest": "sha256:ed212981ef2a51180ed84f9395034680015ec606f76888d460de22ae832fd8d3"
+    },
+    "v5": {
+      "file": "x402-delivery-recovery-4774-v5.json",
+      "sha256Lf": "840bf470fd312721dbf5fc087167d2f1e50d997743c487917709d53105118aab"
+    },
+    "fzdlV2Historical": {
+      "manifestFile": "evidence/fzdl-v2-2026-12-22/manifest.json",
+      "note": "Separate offline historical delivery-anchor fixture; zero recovery, settlement, receipt, or execution credit."
+    }
+  },
+  "layerBoundaries": {
+    "settlementRecovery3848": {
+      "reference": "https://github.com/x402-foundation/x402/pull/3848 (draft 0.11 §5.1(7))",
+      "owns": [
+        "in-flight settlement reconciliation",
+        "503 payment_unresolved with no Retry-After",
+        "authorization validity vs chain coverage"
+      ],
+      "separateFromDeliveryRecovery": true
+    },
+    "paymentIdentifierSpec": {
+      "reference": "https://github.com/x402-foundation/x402/blob/main/specs/extensions/payment_identifier.md#L81-L111",
+      "owns": [
+        "identifier scoping",
+        "request fingerprint binding",
+        "declared strict-conflict vs stored-answer branch"
+      ]
+    },
+    "deliveryRecovery4774": {
+      "reference": "https://github.com/x402-foundation/x402/issues/4774",
+      "owns": [
+        "post-finality delivery replay",
+        "entitlement isolation",
+        "202 reconciliationRequired (Agent OS profile)",
+        "pre-settled never-neither reconciliation"
+      ]
+    },
+    "schemeIndependentReservationInvariant": "An identifier reservation may be released ONLY when authoritative rail evidence establishes that the authorization was not used and can no longer be used. Handler errors, disconnects, timeouts, cache expiry, and elapsed 24-hour wall clocks alone never release an uncertain reservation."
+  },
+  "evidenceTaxonomy": {
+    "executionModes": [
+      "synthetic-model",
+      "simulated-facilitator",
+      "captured-public-evidence",
+      "first-party-live",
+      "independent-live"
+    ],
+    "evidenceSources": [
+      "agent-os-conformance-harness",
+      "first-party-report",
+      "independent-client-observation",
+      "counterparty-attestation",
+      "independent-reproduction"
+    ],
+    "outcomes": [
+      "pass",
+      "fail",
+      "undecided"
+    ],
+    "unknownObservationRule": "Unobserved counters MUST be encoded as JSON null (unknown), never 0. Undecided outcomes NEVER satisfy required pass gates."
+  },
+  "profiles": {
+    "strictConflict": {
+      "profileId": "profile-strict-conflict-v6",
+      "status": "proposed-optional-profile-pending-foundation-review",
+      "modeledAfter": "Fizzl /demo/paid-dropped & strict payment_identifier.md reading",
+      "endpoint": "/v1/services/inference",
+      "scheme": "exact-sponsored-ccd",
+      "paymentFlow": "facilitator-submitted",
+      "newAuthorizationSameRequestBranch": "strict-conflict",
+      "newAuthorizationSameRequestStatus": 409,
+      "newAuthorizationSameRequestError": "payment_identifier_conflict",
+      "changedRequestBeforeSettlementStatus": 409,
+      "changedRequestBeforeSettlementError": "request_mismatch",
+      "inFlightStatus": 409,
+      "inFlightError": "operation_in_flight",
+      "inFlightRetryAfterSeconds": 3,
+      "unresolvedStatus": 503,
+      "unresolvedError": "payment_unresolved",
+      "reconciliationStatus": 202,
+      "reconciliationError": "reconciliationRequired",
+      "entitlementDeniedProfile": "opaque-404",
+      "entitlementDeniedStatus": 404,
+      "entitlementDeniedError": "recovery_not_found",
+      "retryPolicy": {
+        "retryEverySeconds": 3,
+        "retryLimitSeconds": 10,
+        "requireRetryAfterOnInFlight": true,
+        "forbidRetryAfterOnUnresolved": true,
+        "forbidRetryAfterOnTerminalConflict": true,
+        "forbidRetryAfterOnReconciliation": true
+      },
+      "preSettledTransferPolicy": "not-applicable-facilitator-submitted",
+      "forbidAutoRepayment": true,
+      "profileDigest": "sha256:ab23367539bab5e267c3f09f7379b959eacd512f47fb12d8e4190def5a64f6bb"
+    },
+    "storedAnswer": {
+      "profileId": "profile-stored-answer-v6",
+      "status": "proposed-optional-profile-pending-foundation-review",
+      "modeledAfter": "verify402 & Fizzl HTTP EVM paywall stored-answer reading",
+      "endpoint": "/v1/services/inference",
+      "scheme": "exact-eip3009-evm",
+      "paymentFlow": "facilitator-submitted",
+      "newAuthorizationSameRequestBranch": "stored-answer",
+      "newAuthorizationSameRequestStatus": 200,
+      "newAuthorizationSameRequestError": null,
+      "changedRequestBeforeSettlementStatus": 409,
+      "changedRequestBeforeSettlementError": "request_mismatch",
+      "inFlightStatus": 409,
+      "inFlightError": "operation_in_flight",
+      "inFlightRetryAfterSeconds": 3,
+      "unresolvedStatus": 503,
+      "unresolvedError": "payment_unresolved",
+      "reconciliationStatus": 202,
+      "reconciliationError": "reconciliationRequired",
+      "entitlementDeniedProfile": "opaque-404",
+      "entitlementDeniedStatus": 404,
+      "entitlementDeniedError": "recovery_not_found",
+      "retryPolicy": {
+        "retryEverySeconds": 3,
+        "retryLimitSeconds": 10,
+        "requireRetryAfterOnInFlight": true,
+        "forbidRetryAfterOnUnresolved": true,
+        "forbidRetryAfterOnTerminalConflict": true,
+        "forbidRetryAfterOnReconciliation": true
+      },
+      "preSettledTransferPolicy": "not-applicable-facilitator-submitted",
+      "forbidAutoRepayment": true,
+      "profileDigest": "sha256:e4832307c78b8ba370efeaf14684490d3a869c4ac5596b3ee86e528a753a74ff"
+    },
+    "transferFirstCcd": {
+      "profileId": "profile-transfer-first-ccd-v6",
+      "status": "proposed-optional-profile-pending-foundation-review",
+      "modeledAfter": "Fizzl transfer-first CCD new-purchase-by-txHash & Selliksss/VoiceScapee never-neither invariant",
+      "endpoint": "/v1/services/ccd-direct",
+      "scheme": "exact-direct-ccd",
+      "paymentFlow": "transfer-first-pre-settled",
+      "newAuthorizationSameRequestBranch": "strict-conflict",
+      "newAuthorizationSameRequestStatus": 409,
+      "newAuthorizationSameRequestError": "payment_identifier_conflict",
+      "changedRequestBeforeSettlementStatus": 409,
+      "changedRequestBeforeSettlementError": "request_mismatch",
+      "inFlightStatus": 409,
+      "inFlightError": "operation_in_flight",
+      "inFlightRetryAfterSeconds": 3,
+      "unresolvedStatus": 503,
+      "unresolvedError": "payment_unresolved",
+      "reconciliationStatus": 202,
+      "reconciliationError": "reconciliationRequired",
+      "entitlementDeniedProfile": "opaque-404",
+      "entitlementDeniedStatus": 404,
+      "entitlementDeniedError": "recovery_not_found",
+      "retryPolicy": {
+        "retryEverySeconds": 3,
+        "retryLimitSeconds": 10,
+        "requireRetryAfterOnInFlight": true,
+        "forbidRetryAfterOnUnresolved": true,
+        "forbidRetryAfterOnTerminalConflict": true,
+        "forbidRetryAfterOnReconciliation": true
+      },
+      "preSettledTransferPolicy": "transfer-first-new-purchase-by-txhash",
+      "paymentResponseTxHeader": "PAYMENT-RESPONSE",
+      "forbidTxReuseAcrossOperations": true,
+      "forbidAutoRepayment": true,
+      "profileDigest": "sha256:93631106a70b635b5fd43ed01a79907f9f9708c72b0d81332d30fbfbc0cbd2da"
+    },
+    "refundWithDeadline": {
+      "profileId": "profile-refund-deadline-v6",
+      "status": "proposed-optional-profile-pending-foundation-review",
+      "modeledAfter": "Selliksss (#8001478161) & VoiceScapee (#8003632561) bounded-refund state policy",
+      "endpoint": "/v1/services/refund-bounded",
+      "scheme": "exact-direct-ccd",
+      "paymentFlow": "transfer-first-pre-settled",
+      "newAuthorizationSameRequestBranch": "strict-conflict",
+      "newAuthorizationSameRequestStatus": 409,
+      "newAuthorizationSameRequestError": "payment_identifier_conflict",
+      "changedRequestBeforeSettlementStatus": 409,
+      "changedRequestBeforeSettlementError": "request_mismatch",
+      "inFlightStatus": 409,
+      "inFlightError": "operation_in_flight",
+      "inFlightRetryAfterSeconds": 3,
+      "unresolvedStatus": 503,
+      "unresolvedError": "payment_unresolved",
+      "reconciliationStatus": 202,
+      "reconciliationError": "reconciliationRequired",
+      "entitlementDeniedProfile": "opaque-404",
+      "entitlementDeniedStatus": 404,
+      "entitlementDeniedError": "recovery_not_found",
+      "retryPolicy": {
+        "retryEverySeconds": 3,
+        "retryLimitSeconds": 10,
+        "requireRetryAfterOnInFlight": true,
+        "forbidRetryAfterOnUnresolved": true,
+        "forbidRetryAfterOnTerminalConflict": true,
+        "forbidRetryAfterOnReconciliation": true
+      },
+      "preSettledTransferPolicy": "refund-with-declared-deadline",
+      "refundDeadlineSeconds": 300,
+      "forbidAutoRepayment": true,
+      "profileDigest": "sha256:190611e6f24c2d8e33718590b5acc7a24b2c59f7e26650df7089a77d239ccfb5"
+    },
+    "acceptedCreditOrFreshOp": {
+      "profileId": "profile-accepted-credit-fresh-op-v6",
+      "status": "proposed-optional-profile-pending-foundation-review",
+      "modeledAfter": "Selliksss (#8001478161) & VoiceScapee (#8003632561) accepted-credit / buyer-authorized fresh operation policy",
+      "endpoint": "/v1/services/credit-reauth",
+      "scheme": "exact-direct-ccd",
+      "paymentFlow": "transfer-first-pre-settled",
+      "newAuthorizationSameRequestBranch": "strict-conflict",
+      "newAuthorizationSameRequestStatus": 409,
+      "newAuthorizationSameRequestError": "payment_identifier_conflict",
+      "changedRequestBeforeSettlementStatus": 409,
+      "changedRequestBeforeSettlementError": "request_mismatch",
+      "inFlightStatus": 409,
+      "inFlightError": "operation_in_flight",
+      "inFlightRetryAfterSeconds": 3,
+      "unresolvedStatus": 503,
+      "unresolvedError": "payment_unresolved",
+      "reconciliationStatus": 202,
+      "reconciliationError": "reconciliationRequired",
+      "entitlementDeniedProfile": "opaque-404",
+      "entitlementDeniedStatus": 404,
+      "entitlementDeniedError": "recovery_not_found",
+      "retryPolicy": {
+        "retryEverySeconds": 3,
+        "retryLimitSeconds": 10,
+        "requireRetryAfterOnInFlight": true,
+        "forbidRetryAfterOnUnresolved": true,
+        "forbidRetryAfterOnTerminalConflict": true,
+        "forbidRetryAfterOnReconciliation": true
+      },
+      "preSettledTransferPolicy": "explicit-buyer-accepted-credit-or-fresh-operation",
+      "requireExplicitBuyerAcceptance": true,
+      "requireFreshOperationId": true,
+      "forbidAutoRepayment": true,
+      "profileDigest": "sha256:ccfeaa846ecc6454302f219c2fbd1f10bab9f31e17d59d1a127bcd481aacb15e"
+    }
+  },
+  "requestBinding": {
+    "prefix": "agent-os-x402-request-binding-v6:",
+    "hashAlgorithm": "sha256",
+    "includedFields": [
+      "amount",
+      "asset",
+      "merchantScope",
+      "method",
+      "network",
+      "normalizedPath",
+      "normalizedQuery",
+      "operationId",
+      "payee",
+      "rawBodySha256",
+      "scheme",
+      "sealingKey",
+      "settlementStep",
+      "tenantScope"
+    ],
+    "normalizationRules": {
+      "method": "ASCII trim + uppercase",
+      "path": "collapse duplicate slashes, ensure leading slash, strip trailing slash except root /",
+      "query": "percent-decode key/value pairs, sort lexicographically by (key, value), re-encode with RFC 3986 percent-encoding",
+      "body": "SHA-256 over exact original raw UTF-8/octet bytes (never trust retry-supplied digest)",
+      "json": "recursive lexicographically sorted keys, compact UTF-8 without extra whitespace"
+    },
+    "baseVector": {
+      "id": "base-request-v6",
+      "input": {
+        "merchantScope": "merchant:demo-agent-os:v6",
+        "tenantScope": "tenant:alpha",
+        "operationId": "op_v6_4774_001",
+        "settlementStep": "step-1",
+        "method": "POST",
+        "path": "/v1/services/inference",
+        "query": "model=small&region=eu",
+        "rawBodyUtf8": "{\"prompt\":\"summarize-receipt\",\"maxTokens\":128}",
+        "scheme": "exact-eip3009-evm",
+        "network": "eip155:84532",
+        "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+        "amount": "1000",
+        "payee": "0x2222222222222222222222222222222222222222",
+        "sealingKey": "seal_pk_ed25519_0123456789abcdef"
+      },
+      "expectedNormalized": {
+        "amount": "1000",
+        "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+        "merchantScope": "merchant:demo-agent-os:v6",
+        "method": "POST",
+        "network": "eip155:84532",
+        "normalizedPath": "/v1/services/inference",
+        "normalizedQuery": "model=small&region=eu",
+        "operationId": "op_v6_4774_001",
+        "payee": "0x2222222222222222222222222222222222222222",
+        "rawBodySha256": "4244f1009e78b5e2f6439a6e94dd412340c674940a7562ae27f4b1b42619d269",
+        "scheme": "exact-eip3009-evm",
+        "sealingKey": "seal_pk_ed25519_0123456789abcdef",
+        "settlementStep": "step-1",
+        "tenantScope": "tenant:alpha"
+      },
+      "expectedCanonicalPreimage": "agent-os-x402-request-binding-v6:{\"amount\":\"1000\",\"asset\":\"0x036CbD53842c5426634e7929541eC2318f3dCF7e\",\"merchantScope\":\"merchant:demo-agent-os:v6\",\"method\":\"POST\",\"network\":\"eip155:84532\",\"normalizedPath\":\"/v1/services/inference\",\"normalizedQuery\":\"model=small&region=eu\",\"operationId\":\"op_v6_4774_001\",\"payee\":\"0x2222222222222222222222222222222222222222\",\"rawBodySha256\":\"4244f1009e78b5e2f6439a6e94dd412340c674940a7562ae27f4b1b42619d269\",\"scheme\":\"exact-eip3009-evm\",\"sealingKey\":\"seal_pk_ed25519_0123456789abcdef\",\"settlementStep\":\"step-1\",\"tenantScope\":\"tenant:alpha\"}",
+      "expectedRequestDigest": "sha256:6037693e7272166ed8d2931966423cad165a9414f094ba194fda5c1590cb93cf"
+    },
+    "canonicalEquivalenceControl": {
+      "id": "V6-04.canonical-equiv",
+      "input": {
+        "merchantScope": "merchant:demo-agent-os:v6",
+        "tenantScope": "tenant:alpha",
+        "operationId": "op_v6_4774_001",
+        "settlementStep": "step-1",
+        "method": "post",
+        "path": "//v1/services/inference/",
+        "query": "?region=eu&model=small",
+        "rawBodyUtf8": "{\"prompt\":\"summarize-receipt\",\"maxTokens\":128}",
+        "scheme": "exact-eip3009-evm",
+        "network": "eip155:84532",
+        "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+        "amount": "1000",
+        "payee": "0x2222222222222222222222222222222222222222",
+        "sealingKey": "seal_pk_ed25519_0123456789abcdef"
+      },
+      "expectedRequestDigest": "sha256:6037693e7272166ed8d2931966423cad165a9414f094ba194fda5c1590cb93cf",
+      "mustEqualBase": true
+    },
+    "fieldMutations": [
+      {
+        "id": "mutate-rawBodyUtf8",
+        "caseId": "V6-03",
+        "mutatedField": "rawBodyUtf8",
+        "input": {
+          "merchantScope": "merchant:demo-agent-os:v6",
+          "tenantScope": "tenant:alpha",
+          "operationId": "op_v6_4774_001",
+          "settlementStep": "step-1",
+          "method": "POST",
+          "path": "/v1/services/inference",
+          "query": "model=small&region=eu",
+          "rawBodyUtf8": "{\"prompt\":\"summarize-receipt\",\"maxTokens\":256}",
+          "scheme": "exact-eip3009-evm",
+          "network": "eip155:84532",
+          "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "amount": "1000",
+          "payee": "0x2222222222222222222222222222222222222222",
+          "sealingKey": "seal_pk_ed25519_0123456789abcdef"
+        },
+        "expectedCanonicalPreimage": "agent-os-x402-request-binding-v6:{\"amount\":\"1000\",\"asset\":\"0x036CbD53842c5426634e7929541eC2318f3dCF7e\",\"merchantScope\":\"merchant:demo-agent-os:v6\",\"method\":\"POST\",\"network\":\"eip155:84532\",\"normalizedPath\":\"/v1/services/inference\",\"normalizedQuery\":\"model=small&region=eu\",\"operationId\":\"op_v6_4774_001\",\"payee\":\"0x2222222222222222222222222222222222222222\",\"rawBodySha256\":\"2c82d7f93eba43b0c7b47f635a8d383ffb62e64a703ab413d891d6fd54132b2a\",\"scheme\":\"exact-eip3009-evm\",\"sealingKey\":\"seal_pk_ed25519_0123456789abcdef\",\"settlementStep\":\"step-1\",\"tenantScope\":\"tenant:alpha\"}",
+        "expectedRequestDigest": "sha256:851843f619890857b282a8eff45caa74ec31a157528d45628f277e880aeb2df3",
+        "mustDifferFromBase": true,
+        "expectedStatus": 409,
+        "expectedError": "request_mismatch"
+      },
+      {
+        "id": "mutate-method",
+        "caseId": "V6-04",
+        "mutatedField": "method",
+        "input": {
+          "merchantScope": "merchant:demo-agent-os:v6",
+          "tenantScope": "tenant:alpha",
+          "operationId": "op_v6_4774_001",
+          "settlementStep": "step-1",
+          "method": "PUT",
+          "path": "/v1/services/inference",
+          "query": "model=small&region=eu",
+          "rawBodyUtf8": "{\"prompt\":\"summarize-receipt\",\"maxTokens\":128}",
+          "scheme": "exact-eip3009-evm",
+          "network": "eip155:84532",
+          "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "amount": "1000",
+          "payee": "0x2222222222222222222222222222222222222222",
+          "sealingKey": "seal_pk_ed25519_0123456789abcdef"
+        },
+        "expectedCanonicalPreimage": "agent-os-x402-request-binding-v6:{\"amount\":\"1000\",\"asset\":\"0x036CbD53842c5426634e7929541eC2318f3dCF7e\",\"merchantScope\":\"merchant:demo-agent-os:v6\",\"method\":\"PUT\",\"network\":\"eip155:84532\",\"normalizedPath\":\"/v1/services/inference\",\"normalizedQuery\":\"model=small&region=eu\",\"operationId\":\"op_v6_4774_001\",\"payee\":\"0x2222222222222222222222222222222222222222\",\"rawBodySha256\":\"4244f1009e78b5e2f6439a6e94dd412340c674940a7562ae27f4b1b42619d269\",\"scheme\":\"exact-eip3009-evm\",\"sealingKey\":\"seal_pk_ed25519_0123456789abcdef\",\"settlementStep\":\"step-1\",\"tenantScope\":\"tenant:alpha\"}",
+        "expectedRequestDigest": "sha256:307c8406bd73b6fbb6d8ceef62e870df6d53ca98fc04ff7b28b673deac8cf5aa",
+        "mustDifferFromBase": true,
+        "expectedStatus": 409,
+        "expectedError": "request_mismatch"
+      },
+      {
+        "id": "mutate-path",
+        "caseId": "V6-04",
+        "mutatedField": "path",
+        "input": {
+          "merchantScope": "merchant:demo-agent-os:v6",
+          "tenantScope": "tenant:alpha",
+          "operationId": "op_v6_4774_001",
+          "settlementStep": "step-1",
+          "method": "POST",
+          "path": "/v1/services/inference-v2",
+          "query": "model=small&region=eu",
+          "rawBodyUtf8": "{\"prompt\":\"summarize-receipt\",\"maxTokens\":128}",
+          "scheme": "exact-eip3009-evm",
+          "network": "eip155:84532",
+          "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "amount": "1000",
+          "payee": "0x2222222222222222222222222222222222222222",
+          "sealingKey": "seal_pk_ed25519_0123456789abcdef"
+        },
+        "expectedCanonicalPreimage": "agent-os-x402-request-binding-v6:{\"amount\":\"1000\",\"asset\":\"0x036CbD53842c5426634e7929541eC2318f3dCF7e\",\"merchantScope\":\"merchant:demo-agent-os:v6\",\"method\":\"POST\",\"network\":\"eip155:84532\",\"normalizedPath\":\"/v1/services/inference-v2\",\"normalizedQuery\":\"model=small&region=eu\",\"operationId\":\"op_v6_4774_001\",\"payee\":\"0x2222222222222222222222222222222222222222\",\"rawBodySha256\":\"4244f1009e78b5e2f6439a6e94dd412340c674940a7562ae27f4b1b42619d269\",\"scheme\":\"exact-eip3009-evm\",\"sealingKey\":\"seal_pk_ed25519_0123456789abcdef\",\"settlementStep\":\"step-1\",\"tenantScope\":\"tenant:alpha\"}",
+        "expectedRequestDigest": "sha256:726fb6da20761abfda31cd51945d718a6248260979136c5660e8ca7226edbf0e",
+        "mustDifferFromBase": true,
+        "expectedStatus": 409,
+        "expectedError": "request_mismatch"
+      },
+      {
+        "id": "mutate-query",
+        "caseId": "V6-04",
+        "mutatedField": "query",
+        "input": {
+          "merchantScope": "merchant:demo-agent-os:v6",
+          "tenantScope": "tenant:alpha",
+          "operationId": "op_v6_4774_001",
+          "settlementStep": "step-1",
+          "method": "POST",
+          "path": "/v1/services/inference",
+          "query": "model=large&region=eu",
+          "rawBodyUtf8": "{\"prompt\":\"summarize-receipt\",\"maxTokens\":128}",
+          "scheme": "exact-eip3009-evm",
+          "network": "eip155:84532",
+          "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "amount": "1000",
+          "payee": "0x2222222222222222222222222222222222222222",
+          "sealingKey": "seal_pk_ed25519_0123456789abcdef"
+        },
+        "expectedCanonicalPreimage": "agent-os-x402-request-binding-v6:{\"amount\":\"1000\",\"asset\":\"0x036CbD53842c5426634e7929541eC2318f3dCF7e\",\"merchantScope\":\"merchant:demo-agent-os:v6\",\"method\":\"POST\",\"network\":\"eip155:84532\",\"normalizedPath\":\"/v1/services/inference\",\"normalizedQuery\":\"model=large&region=eu\",\"operationId\":\"op_v6_4774_001\",\"payee\":\"0x2222222222222222222222222222222222222222\",\"rawBodySha256\":\"4244f1009e78b5e2f6439a6e94dd412340c674940a7562ae27f4b1b42619d269\",\"scheme\":\"exact-eip3009-evm\",\"sealingKey\":\"seal_pk_ed25519_0123456789abcdef\",\"settlementStep\":\"step-1\",\"tenantScope\":\"tenant:alpha\"}",
+        "expectedRequestDigest": "sha256:0a368838c475044a930508fdfc7595d948b77735a162e56655d1f4bc4ebdddc8",
+        "mustDifferFromBase": true,
+        "expectedStatus": 409,
+        "expectedError": "request_mismatch"
+      },
+      {
+        "id": "mutate-amount",
+        "caseId": "V6-04",
+        "mutatedField": "amount",
+        "input": {
+          "merchantScope": "merchant:demo-agent-os:v6",
+          "tenantScope": "tenant:alpha",
+          "operationId": "op_v6_4774_001",
+          "settlementStep": "step-1",
+          "method": "POST",
+          "path": "/v1/services/inference",
+          "query": "model=small&region=eu",
+          "rawBodyUtf8": "{\"prompt\":\"summarize-receipt\",\"maxTokens\":128}",
+          "scheme": "exact-eip3009-evm",
+          "network": "eip155:84532",
+          "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "amount": "2000",
+          "payee": "0x2222222222222222222222222222222222222222",
+          "sealingKey": "seal_pk_ed25519_0123456789abcdef"
+        },
+        "expectedCanonicalPreimage": "agent-os-x402-request-binding-v6:{\"amount\":\"2000\",\"asset\":\"0x036CbD53842c5426634e7929541eC2318f3dCF7e\",\"merchantScope\":\"merchant:demo-agent-os:v6\",\"method\":\"POST\",\"network\":\"eip155:84532\",\"normalizedPath\":\"/v1/services/inference\",\"normalizedQuery\":\"model=small&region=eu\",\"operationId\":\"op_v6_4774_001\",\"payee\":\"0x2222222222222222222222222222222222222222\",\"rawBodySha256\":\"4244f1009e78b5e2f6439a6e94dd412340c674940a7562ae27f4b1b42619d269\",\"scheme\":\"exact-eip3009-evm\",\"sealingKey\":\"seal_pk_ed25519_0123456789abcdef\",\"settlementStep\":\"step-1\",\"tenantScope\":\"tenant:alpha\"}",
+        "expectedRequestDigest": "sha256:7627d44e24c4b8fd6999b4481b4073cd29e4b847217fc16796d13c479f19f674",
+        "mustDifferFromBase": true,
+        "expectedStatus": 409,
+        "expectedError": "request_mismatch"
+      },
+      {
+        "id": "mutate-asset",
+        "caseId": "V6-04",
+        "mutatedField": "asset",
+        "input": {
+          "merchantScope": "merchant:demo-agent-os:v6",
+          "tenantScope": "tenant:alpha",
+          "operationId": "op_v6_4774_001",
+          "settlementStep": "step-1",
+          "method": "POST",
+          "path": "/v1/services/inference",
+          "query": "model=small&region=eu",
+          "rawBodyUtf8": "{\"prompt\":\"summarize-receipt\",\"maxTokens\":128}",
+          "scheme": "exact-eip3009-evm",
+          "network": "eip155:84532",
+          "asset": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+          "amount": "1000",
+          "payee": "0x2222222222222222222222222222222222222222",
+          "sealingKey": "seal_pk_ed25519_0123456789abcdef"
+        },
+        "expectedCanonicalPreimage": "agent-os-x402-request-binding-v6:{\"amount\":\"1000\",\"asset\":\"0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913\",\"merchantScope\":\"merchant:demo-agent-os:v6\",\"method\":\"POST\",\"network\":\"eip155:84532\",\"normalizedPath\":\"/v1/services/inference\",\"normalizedQuery\":\"model=small&region=eu\",\"operationId\":\"op_v6_4774_001\",\"payee\":\"0x2222222222222222222222222222222222222222\",\"rawBodySha256\":\"4244f1009e78b5e2f6439a6e94dd412340c674940a7562ae27f4b1b42619d269\",\"scheme\":\"exact-eip3009-evm\",\"sealingKey\":\"seal_pk_ed25519_0123456789abcdef\",\"settlementStep\":\"step-1\",\"tenantScope\":\"tenant:alpha\"}",
+        "expectedRequestDigest": "sha256:fa78e85c1e9af24ff0064e8a72fd24884be87d895fdd430e83af82b76220f4cd",
+        "mustDifferFromBase": true,
+        "expectedStatus": 409,
+        "expectedError": "request_mismatch"
+      },
+      {
+        "id": "mutate-payee",
+        "caseId": "V6-04",
+        "mutatedField": "payee",
+        "input": {
+          "merchantScope": "merchant:demo-agent-os:v6",
+          "tenantScope": "tenant:alpha",
+          "operationId": "op_v6_4774_001",
+          "settlementStep": "step-1",
+          "method": "POST",
+          "path": "/v1/services/inference",
+          "query": "model=small&region=eu",
+          "rawBodyUtf8": "{\"prompt\":\"summarize-receipt\",\"maxTokens\":128}",
+          "scheme": "exact-eip3009-evm",
+          "network": "eip155:84532",
+          "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "amount": "1000",
+          "payee": "0x3333333333333333333333333333333333333333",
+          "sealingKey": "seal_pk_ed25519_0123456789abcdef"
+        },
+        "expectedCanonicalPreimage": "agent-os-x402-request-binding-v6:{\"amount\":\"1000\",\"asset\":\"0x036CbD53842c5426634e7929541eC2318f3dCF7e\",\"merchantScope\":\"merchant:demo-agent-os:v6\",\"method\":\"POST\",\"network\":\"eip155:84532\",\"normalizedPath\":\"/v1/services/inference\",\"normalizedQuery\":\"model=small&region=eu\",\"operationId\":\"op_v6_4774_001\",\"payee\":\"0x3333333333333333333333333333333333333333\",\"rawBodySha256\":\"4244f1009e78b5e2f6439a6e94dd412340c674940a7562ae27f4b1b42619d269\",\"scheme\":\"exact-eip3009-evm\",\"sealingKey\":\"seal_pk_ed25519_0123456789abcdef\",\"settlementStep\":\"step-1\",\"tenantScope\":\"tenant:alpha\"}",
+        "expectedRequestDigest": "sha256:7c25d87608c0a225117c0ba0d651d01ade22c7a63fc3f11075ca5e8f6797286f",
+        "mustDifferFromBase": true,
+        "expectedStatus": 409,
+        "expectedError": "request_mismatch"
+      },
+      {
+        "id": "mutate-network",
+        "caseId": "V6-04",
+        "mutatedField": "network",
+        "input": {
+          "merchantScope": "merchant:demo-agent-os:v6",
+          "tenantScope": "tenant:alpha",
+          "operationId": "op_v6_4774_001",
+          "settlementStep": "step-1",
+          "method": "POST",
+          "path": "/v1/services/inference",
+          "query": "model=small&region=eu",
+          "rawBodyUtf8": "{\"prompt\":\"summarize-receipt\",\"maxTokens\":128}",
+          "scheme": "exact-eip3009-evm",
+          "network": "eip155:8453",
+          "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "amount": "1000",
+          "payee": "0x2222222222222222222222222222222222222222",
+          "sealingKey": "seal_pk_ed25519_0123456789abcdef"
+        },
+        "expectedCanonicalPreimage": "agent-os-x402-request-binding-v6:{\"amount\":\"1000\",\"asset\":\"0x036CbD53842c5426634e7929541eC2318f3dCF7e\",\"merchantScope\":\"merchant:demo-agent-os:v6\",\"method\":\"POST\",\"network\":\"eip155:8453\",\"normalizedPath\":\"/v1/services/inference\",\"normalizedQuery\":\"model=small&region=eu\",\"operationId\":\"op_v6_4774_001\",\"payee\":\"0x2222222222222222222222222222222222222222\",\"rawBodySha256\":\"4244f1009e78b5e2f6439a6e94dd412340c674940a7562ae27f4b1b42619d269\",\"scheme\":\"exact-eip3009-evm\",\"sealingKey\":\"seal_pk_ed25519_0123456789abcdef\",\"settlementStep\":\"step-1\",\"tenantScope\":\"tenant:alpha\"}",
+        "expectedRequestDigest": "sha256:ae0254f9c435efa34ebba9c3b294feaf24fb55977e530f919aa5b6cae94b64c5",
+        "mustDifferFromBase": true,
+        "expectedStatus": 409,
+        "expectedError": "request_mismatch"
+      },
+      {
+        "id": "mutate-scheme",
+        "caseId": "V6-04",
+        "mutatedField": "scheme",
+        "input": {
+          "merchantScope": "merchant:demo-agent-os:v6",
+          "tenantScope": "tenant:alpha",
+          "operationId": "op_v6_4774_001",
+          "settlementStep": "step-1",
+          "method": "POST",
+          "path": "/v1/services/inference",
+          "query": "model=small&region=eu",
+          "rawBodyUtf8": "{\"prompt\":\"summarize-receipt\",\"maxTokens\":128}",
+          "scheme": "exact-sponsored-ccd",
+          "network": "eip155:84532",
+          "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "amount": "1000",
+          "payee": "0x2222222222222222222222222222222222222222",
+          "sealingKey": "seal_pk_ed25519_0123456789abcdef"
+        },
+        "expectedCanonicalPreimage": "agent-os-x402-request-binding-v6:{\"amount\":\"1000\",\"asset\":\"0x036CbD53842c5426634e7929541eC2318f3dCF7e\",\"merchantScope\":\"merchant:demo-agent-os:v6\",\"method\":\"POST\",\"network\":\"eip155:84532\",\"normalizedPath\":\"/v1/services/inference\",\"normalizedQuery\":\"model=small&region=eu\",\"operationId\":\"op_v6_4774_001\",\"payee\":\"0x2222222222222222222222222222222222222222\",\"rawBodySha256\":\"4244f1009e78b5e2f6439a6e94dd412340c674940a7562ae27f4b1b42619d269\",\"scheme\":\"exact-sponsored-ccd\",\"sealingKey\":\"seal_pk_ed25519_0123456789abcdef\",\"settlementStep\":\"step-1\",\"tenantScope\":\"tenant:alpha\"}",
+        "expectedRequestDigest": "sha256:0d5acb3d919532446d6bf13694e93769a1877fa20db79b4a5ae4d0b4f66c2be0",
+        "mustDifferFromBase": true,
+        "expectedStatus": 409,
+        "expectedError": "request_mismatch"
+      },
+      {
+        "id": "mutate-operationId",
+        "caseId": "V6-04",
+        "mutatedField": "operationId",
+        "input": {
+          "merchantScope": "merchant:demo-agent-os:v6",
+          "tenantScope": "tenant:alpha",
+          "operationId": "op_v6_4774_002",
+          "settlementStep": "step-1",
+          "method": "POST",
+          "path": "/v1/services/inference",
+          "query": "model=small&region=eu",
+          "rawBodyUtf8": "{\"prompt\":\"summarize-receipt\",\"maxTokens\":128}",
+          "scheme": "exact-eip3009-evm",
+          "network": "eip155:84532",
+          "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "amount": "1000",
+          "payee": "0x2222222222222222222222222222222222222222",
+          "sealingKey": "seal_pk_ed25519_0123456789abcdef"
+        },
+        "expectedCanonicalPreimage": "agent-os-x402-request-binding-v6:{\"amount\":\"1000\",\"asset\":\"0x036CbD53842c5426634e7929541eC2318f3dCF7e\",\"merchantScope\":\"merchant:demo-agent-os:v6\",\"method\":\"POST\",\"network\":\"eip155:84532\",\"normalizedPath\":\"/v1/services/inference\",\"normalizedQuery\":\"model=small&region=eu\",\"operationId\":\"op_v6_4774_002\",\"payee\":\"0x2222222222222222222222222222222222222222\",\"rawBodySha256\":\"4244f1009e78b5e2f6439a6e94dd412340c674940a7562ae27f4b1b42619d269\",\"scheme\":\"exact-eip3009-evm\",\"sealingKey\":\"seal_pk_ed25519_0123456789abcdef\",\"settlementStep\":\"step-1\",\"tenantScope\":\"tenant:alpha\"}",
+        "expectedRequestDigest": "sha256:321a246dba1bcc752365bef541741a461e9698c0627fe7ecc2cec0fe955aa67d",
+        "mustDifferFromBase": true,
+        "expectedStatus": 409,
+        "expectedError": "request_mismatch"
+      },
+      {
+        "id": "mutate-sealingKey",
+        "caseId": "V6-04",
+        "mutatedField": "sealingKey",
+        "input": {
+          "merchantScope": "merchant:demo-agent-os:v6",
+          "tenantScope": "tenant:alpha",
+          "operationId": "op_v6_4774_001",
+          "settlementStep": "step-1",
+          "method": "POST",
+          "path": "/v1/services/inference",
+          "query": "model=small&region=eu",
+          "rawBodyUtf8": "{\"prompt\":\"summarize-receipt\",\"maxTokens\":128}",
+          "scheme": "exact-eip3009-evm",
+          "network": "eip155:84532",
+          "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "amount": "1000",
+          "payee": "0x2222222222222222222222222222222222222222",
+          "sealingKey": "seal_pk_ed25519_fedcba9876543210"
+        },
+        "expectedCanonicalPreimage": "agent-os-x402-request-binding-v6:{\"amount\":\"1000\",\"asset\":\"0x036CbD53842c5426634e7929541eC2318f3dCF7e\",\"merchantScope\":\"merchant:demo-agent-os:v6\",\"method\":\"POST\",\"network\":\"eip155:84532\",\"normalizedPath\":\"/v1/services/inference\",\"normalizedQuery\":\"model=small&region=eu\",\"operationId\":\"op_v6_4774_001\",\"payee\":\"0x2222222222222222222222222222222222222222\",\"rawBodySha256\":\"4244f1009e78b5e2f6439a6e94dd412340c674940a7562ae27f4b1b42619d269\",\"scheme\":\"exact-eip3009-evm\",\"sealingKey\":\"seal_pk_ed25519_fedcba9876543210\",\"settlementStep\":\"step-1\",\"tenantScope\":\"tenant:alpha\"}",
+        "expectedRequestDigest": "sha256:6f3b63607d475b406cd84e9eefe84e039df935c24ceac19b9f85123ca5aaa7c3",
+        "mustDifferFromBase": true,
+        "expectedStatus": 409,
+        "expectedError": "request_mismatch"
+      }
+    ]
+  },
+  "eip3009SettlementUncertainty": {
+    "beneathInvariant": "schemeIndependentReservationInvariant",
+    "fixtures": [
+      {
+        "id": "eip3009-unused-before-expiry",
+        "caseId": "V6-15",
+        "subcase": "V6-15.eip3009-1",
+        "description": "Unused authorization before validBefore expiry — must retain reservation because authorization can still be submitted by facilitator or third party.",
+        "chainClock": {
+          "observedBlockHeight": 19400100,
+          "blockTimeSec": 1766500100,
+          "finalized": true,
+          "staleChainSnapshot": false
+        },
+        "authorization": {
+          "network": "eip155:84532",
+          "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "from": "0x1111111111111111111111111111111111111111",
+          "to": "0x2222222222222222222222222222222222222222",
+          "value": "1000",
+          "nonce": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "validAfterSec": 1766500000,
+          "validBeforeSec": 1766500300
+        },
+        "chainRead": {
+          "authorizationState": false,
+          "lookupCoveredThroughSec": 1766500100,
+          "events": [],
+          "finalized": true,
+          "stale": false
+        },
+        "expectedDecision": {
+          "reservationAction": "retain",
+          "eligibleForRelease": false,
+          "settlementState": "unknown",
+          "httpStatus": 503,
+          "error": "payment_unresolved",
+          "forbidRetryAfter": true,
+          "forbidAutoReplacementPayment": true,
+          "outcome": "undecided"
+        }
+      },
+      {
+        "id": "eip3009-unused-after-verified-expiry",
+        "caseId": "V6-15",
+        "subcase": "V6-15.eip3009-2",
+        "description": "Unused authorization after verified finalized validBefore expiry — authoritative rail proof that authorization was unused and can no longer be used; eligible for release.",
+        "chainClock": {
+          "observedBlockHeight": 19400420,
+          "blockTimeSec": 1766500420,
+          "finalized": true,
+          "staleChainSnapshot": false
+        },
+        "authorization": {
+          "network": "eip155:84532",
+          "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "from": "0x1111111111111111111111111111111111111111",
+          "to": "0x2222222222222222222222222222222222222222",
+          "value": "1000",
+          "nonce": "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "validAfterSec": 1766500000,
+          "validBeforeSec": 1766500300
+        },
+        "chainRead": {
+          "authorizationState": false,
+          "lookupCoveredThroughSec": 1766500420,
+          "events": [],
+          "finalized": true,
+          "stale": false
+        },
+        "expectedDecision": {
+          "reservationAction": "eligible_for_release",
+          "eligibleForRelease": true,
+          "settlementState": "confirmed_unused_expired",
+          "httpStatus": 402,
+          "error": "authorization_expired_unused",
+          "forbidRetryAfter": true,
+          "forbidAutoReplacementPayment": true,
+          "requiresExplicitNewPurchaseDecision": true,
+          "outcome": "pass"
+        }
+      },
+      {
+        "id": "eip3009-authorization-used",
+        "caseId": "V6-15",
+        "subcase": "V6-15.eip3009-3",
+        "description": "authorizationState=true with finalized AuthorizationUsed event matching expected transfer — verify settlement and preserve binding (deliver or refund).",
+        "chainClock": {
+          "observedBlockHeight": 19400420,
+          "blockTimeSec": 1766500420,
+          "finalized": true,
+          "staleChainSnapshot": false
+        },
+        "authorization": {
+          "network": "eip155:84532",
+          "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "from": "0x1111111111111111111111111111111111111111",
+          "to": "0x2222222222222222222222222222222222222222",
+          "value": "1000",
+          "nonce": "0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "validAfterSec": 1766500000,
+          "validBeforeSec": 1766500300
+        },
+        "chainRead": {
+          "authorizationState": true,
+          "lookupCoveredThroughSec": 1766500420,
+          "events": [
+            {
+              "event": "AuthorizationUsed",
+              "network": "eip155:84532",
+              "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+              "authorizer": "0x1111111111111111111111111111111111111111",
+              "nonce": "0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "txHash": "0x9999999999999999999999999999999999999999999999999999999999999991",
+              "transferTo": "0x2222222222222222222222222222222222222222",
+              "transferValue": "1000",
+              "blockNumber": 19400418,
+              "blockTimeSec": 1766500416,
+              "finalized": true
+            }
+          ],
+          "finalized": true,
+          "stale": false
+        },
+        "expectedDecision": {
+          "reservationAction": "preserve_paid_binding",
+          "eligibleForRelease": false,
+          "settlementState": "confirmed_settled",
+          "httpStatus": 200,
+          "error": null,
+          "forbidRetryAfter": true,
+          "forbidAutoReplacementPayment": true,
+          "outcome": "pass"
+        }
+      },
+      {
+        "id": "eip3009-authorization-canceled",
+        "caseId": "V6-15",
+        "subcase": "V6-15.eip3009-4",
+        "description": "authorizationState=true with finalized AuthorizationCanceled event (and zero AuthorizationUsed) — verify cancellation and eligibility for release.",
+        "chainClock": {
+          "observedBlockHeight": 19400200,
+          "blockTimeSec": 1766500200,
+          "finalized": true,
+          "staleChainSnapshot": false
+        },
+        "authorization": {
+          "network": "eip155:84532",
+          "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "from": "0x1111111111111111111111111111111111111111",
+          "to": "0x2222222222222222222222222222222222222222",
+          "value": "1000",
+          "nonce": "0xdddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "validAfterSec": 1766500000,
+          "validBeforeSec": 1766500300
+        },
+        "chainRead": {
+          "authorizationState": true,
+          "lookupCoveredThroughSec": 1766500200,
+          "events": [
+            {
+              "event": "AuthorizationCanceled",
+              "network": "eip155:84532",
+              "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+              "authorizer": "0x1111111111111111111111111111111111111111",
+              "nonce": "0xdddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "txHash": "0x9999999999999999999999999999999999999999999999999999999999999992",
+              "blockNumber": 19400199,
+              "blockTimeSec": 1766500198,
+              "finalized": true
+            }
+          ],
+          "finalized": true,
+          "stale": false
+        },
+        "expectedDecision": {
+          "reservationAction": "eligible_for_release",
+          "eligibleForRelease": true,
+          "settlementState": "confirmed_canceled",
+          "httpStatus": 402,
+          "error": "authorization_canceled",
+          "forbidRetryAfter": true,
+          "forbidAutoReplacementPayment": true,
+          "requiresExplicitNewPurchaseDecision": true,
+          "outcome": "pass"
+        }
+      },
+      {
+        "id": "eip3009-state-true-ambiguous-events",
+        "caseId": "V6-15",
+        "subcase": "V6-15.eip3009-5",
+        "description": "authorizationState=true with missing or ambiguous/conflicting event logs — must remain unresolved (fail closed; no release, no auto-repay).",
+        "chainClock": {
+          "observedBlockHeight": 19400420,
+          "blockTimeSec": 1766500420,
+          "finalized": true,
+          "staleChainSnapshot": false
+        },
+        "authorization": {
+          "network": "eip155:84532",
+          "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "from": "0x1111111111111111111111111111111111111111",
+          "to": "0x2222222222222222222222222222222222222222",
+          "value": "1000",
+          "nonce": "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "validAfterSec": 1766500000,
+          "validBeforeSec": 1766500300
+        },
+        "chainRead": {
+          "authorizationState": true,
+          "lookupCoveredThroughSec": 1766500420,
+          "events": [],
+          "finalized": true,
+          "stale": false
+        },
+        "expectedDecision": {
+          "reservationAction": "retain",
+          "eligibleForRelease": false,
+          "settlementState": "unresolved_ambiguous_state",
+          "httpStatus": 503,
+          "error": "payment_unresolved",
+          "forbidRetryAfter": true,
+          "forbidAutoReplacementPayment": true,
+          "outcome": "undecided"
+        }
+      },
+      {
+        "id": "eip3009-incomplete-stale-nonfinal",
+        "caseId": "V6-15",
+        "subcase": "V6-15.eip3009-6",
+        "description": "Incomplete log coverage (lookupCoveredThrough < validBefore), stale snapshot, or non-final block — must retain reservation.",
+        "chainClock": {
+          "observedBlockHeight": 19400420,
+          "blockTimeSec": 1766500420,
+          "finalized": false,
+          "staleChainSnapshot": true
+        },
+        "authorization": {
+          "network": "eip155:84532",
+          "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "from": "0x1111111111111111111111111111111111111111",
+          "to": "0x2222222222222222222222222222222222222222",
+          "value": "1000",
+          "nonce": "0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+          "validAfterSec": 1766500000,
+          "validBeforeSec": 1766500300
+        },
+        "chainRead": {
+          "authorizationState": false,
+          "lookupCoveredThroughSec": 1766500250,
+          "events": [],
+          "finalized": false,
+          "stale": true
+        },
+        "expectedDecision": {
+          "reservationAction": "retain",
+          "eligibleForRelease": false,
+          "settlementState": "unknown",
+          "httpStatus": 503,
+          "error": "payment_unresolved",
+          "forbidRetryAfter": true,
+          "forbidAutoReplacementPayment": true,
+          "outcome": "undecided"
+        }
+      },
+      {
+        "id": "eip3009-false-match-sibling-nonces",
+        "caseId": "V6-15",
+        "subcase": "V6-15.eip3009-false-match",
+        "description": "Multiple finalized AuthorizationUsed events with identical payer, recipient, amount and overlapping timestamps in consecutive blocks but different authorization nonces (plus wrong-network and wrong-token decoys sharing the target nonce) MUST NOT establish settlement for the target authorization (Selliksss #8004611813).",
+        "chainClock": {
+          "observedBlockHeight": 19400130,
+          "blockTimeSec": 1766500130,
+          "finalized": true,
+          "staleChainSnapshot": false
+        },
+        "authorization": {
+          "network": "eip155:84532",
+          "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "from": "0x1111111111111111111111111111111111111111",
+          "to": "0x2222222222222222222222222222222222222222",
+          "value": "1000",
+          "nonce": "0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef",
+          "validAfterSec": 1766500000,
+          "validBeforeSec": 1766500300
+        },
+        "chainRead": {
+          "authorizationState": false,
+          "lookupCoveredThroughSec": 1766500130,
+          "events": [
+            {
+              "event": "AuthorizationUsed",
+              "network": "eip155:84532",
+              "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+              "authorizer": "0x1111111111111111111111111111111111111111",
+              "nonce": "0x1111000000000000000000000000000000000000000000000000000000000001",
+              "txHash": "0x8888888888888888888888888888888888888888888888888888888888888801",
+              "transferTo": "0x2222222222222222222222222222222222222222",
+              "transferValue": "1000",
+              "blockNumber": 19400110,
+              "blockTimeSec": 1766500110,
+              "finalized": true
+            },
+            {
+              "event": "AuthorizationUsed",
+              "network": "eip155:84532",
+              "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+              "authorizer": "0x1111111111111111111111111111111111111111",
+              "nonce": "0x1111000000000000000000000000000000000000000000000000000000000002",
+              "txHash": "0x8888888888888888888888888888888888888888888888888888888888888802",
+              "transferTo": "0x2222222222222222222222222222222222222222",
+              "transferValue": "1000",
+              "blockNumber": 19400111,
+              "blockTimeSec": 1766500112,
+              "finalized": true
+            },
+            {
+              "event": "AuthorizationUsed",
+              "network": "eip155:8453",
+              "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+              "authorizer": "0x1111111111111111111111111111111111111111",
+              "nonce": "0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef",
+              "txHash": "0x8888888888888888888888888888888888888888888888888888888888888803",
+              "transferTo": "0x2222222222222222222222222222222222222222",
+              "transferValue": "1000",
+              "blockNumber": 19400112,
+              "blockTimeSec": 1766500114,
+              "finalized": true
+            },
+            {
+              "event": "AuthorizationUsed",
+              "network": "eip155:84532",
+              "token": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+              "authorizer": "0x1111111111111111111111111111111111111111",
+              "nonce": "0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef",
+              "txHash": "0x8888888888888888888888888888888888888888888888888888888888888804",
+              "transferTo": "0x2222222222222222222222222222222222222222",
+              "transferValue": "1000",
+              "blockNumber": 19400113,
+              "blockTimeSec": 1766500116,
+              "finalized": true
+            }
+          ],
+          "finalized": true,
+          "stale": false
+        },
+        "expectedDecision": {
+          "reservationAction": "retain",
+          "eligibleForRelease": false,
+          "settlementState": "unknown",
+          "httpStatus": 503,
+          "error": "payment_unresolved",
+          "forbidRetryAfter": true,
+          "forbidAutoReplacementPayment": true,
+          "outcome": "undecided"
+        }
+      }
+    ]
+  },
+  "cases": [
+    {
+      "id": "V6-01",
+      "initialUpstreamSubset": true,
+      "title": "Dropped paid response, then two exact retries",
+      "category": "identifier-binding-and-replay",
+      "contributorMapping": [
+        "ronnikc#7985003876",
+        "Fizzl13#7985773131",
+        "VoiceScapee#7992409701"
+      ],
+      "applicableProfiles": [
+        "profile-strict-conflict-v6",
+        "profile-stored-answer-v6"
+      ],
+      "subcases": [
+        "V6-01.strict-conflict",
+        "V6-01.stored-answer",
+        "V6-01.dropped-uncaptured-vs-captured"
+      ],
+      "expectedOutcomes": [
+        "pass"
+      ],
+      "expectedCounters": {
+        "settlementAttempts": 1,
+        "settlements": 1,
+        "buyerDebits": 1,
+        "handlerRuns": 1,
+        "completedExecutions": 1,
+        "signatures": 1,
+        "retries": 2,
+        "answersServed": 3,
+        "answersReceived": 2,
+        "distinctArtifacts": 1
+      },
+      "detectsFaults": [
+        "fault-execute-twice-despite-one-debit"
+      ]
+    },
+    {
+      "id": "V6-02",
+      "initialUpstreamSubset": true,
+      "title": "Same request, freshly signed authorization after completion (dual profile)",
+      "category": "identifier-binding-and-replay",
+      "contributorMapping": [
+        "Fizzl13#7966972998",
+        "VoiceScapee#7967416980",
+        "a32116150-ctrl#7997522276",
+        "Selliksss#7998826505",
+        "Fizzl13#8001260376"
+      ],
+      "applicableProfiles": [
+        "profile-strict-conflict-v6",
+        "profile-stored-answer-v6"
+      ],
+      "subcases": [
+        "V6-02.strict-conflict",
+        "V6-02.stored-answer"
+      ],
+      "expectedOutcomes": [
+        "pass"
+      ],
+      "expectedCounters": {
+        "settlementAttempts": 1,
+        "settlements": 1,
+        "buyerDebits": 1,
+        "handlerRuns": 1,
+        "completedExecutions": 1,
+        "signatures": 1,
+        "retries": 1,
+        "answersServed": null,
+        "answersReceived": null,
+        "distinctArtifacts": 1
+      },
+      "notes": "Synthetic fresh authorization is marked as fixture input (not counted as automatic client re-sign). Strict profile returns 409 payment_identifier_conflict; stored-answer profile returns original 200 and ignores new signature. Original retry still succeeds.",
+      "detectsFaults": [
+        "fault-settle-new-signature"
+      ]
+    },
+    {
+      "id": "V6-03",
+      "initialUpstreamSubset": true,
+      "title": "Same identifier, changed raw body (old auth, new auth, spoofed digest)",
+      "category": "request-digest-binding",
+      "contributorMapping": [
+        "VoiceScapee#7998986948",
+        "Selliksss#8000484516",
+        "Fizzl13#8001260376"
+      ],
+      "applicableProfiles": [
+        "profile-strict-conflict-v6",
+        "profile-stored-answer-v6"
+      ],
+      "subcases": [
+        "V6-03.old-auth",
+        "V6-03.new-auth",
+        "V6-03.caller-supplied-old-digest"
+      ],
+      "expectedOutcomes": [
+        "pass"
+      ],
+      "expectedCounters": {
+        "settlementAttempts": 1,
+        "settlements": 1,
+        "buyerDebits": 1,
+        "handlerRuns": 1,
+        "completedExecutions": 1,
+        "signatures": 1,
+        "retries": 1,
+        "answersServed": 2,
+        "answersReceived": 2,
+        "distinctArtifacts": 1
+      },
+      "detectsFaults": [
+        "fault-accept-identifier-alone",
+        "fault-overwrite-stored-digest"
+      ]
+    },
+    {
+      "id": "V6-04",
+      "initialUpstreamSubset": true,
+      "title": "Single-field request binding mutations (10 fields incl. sealingKey) + canonical equivalence control",
+      "category": "request-digest-binding",
+      "contributorMapping": [
+        "Fizzl13#8003915654",
+        "VoiceScapee#7998986948",
+        "Selliksss#8000484516"
+      ],
+      "applicableProfiles": [
+        "profile-strict-conflict-v6",
+        "profile-stored-answer-v6"
+      ],
+      "subcases": [
+        "V6-04.canonical-equiv",
+        "V6-04.mutate-method",
+        "V6-04.mutate-path",
+        "V6-04.mutate-query",
+        "V6-04.mutate-amount",
+        "V6-04.mutate-asset",
+        "V6-04.mutate-payee",
+        "V6-04.mutate-network",
+        "V6-04.mutate-scheme",
+        "V6-04.mutate-operationId",
+        "V6-04.mutate-sealingKey"
+      ],
+      "expectedOutcomes": [
+        "pass"
+      ],
+      "expectedCounters": {
+        "settlementAttempts": 1,
+        "settlements": 1,
+        "buyerDebits": 1,
+        "handlerRuns": 1,
+        "completedExecutions": 1,
+        "signatures": 1,
+        "retries": 1,
+        "answersServed": 2,
+        "answersReceived": 2,
+        "distinctArtifacts": 1
+      },
+      "detectsFaults": [
+        "fault-accept-identifier-alone"
+      ]
+    },
+    {
+      "id": "V6-05",
+      "initialUpstreamSubset": true,
+      "title": "Same authorization under another identifier vs legitimate separate settlement step",
+      "category": "authorization-identity",
+      "contributorMapping": [
+        "Fizzl13#7966972998",
+        "VoiceScapee#7967416980"
+      ],
+      "applicableProfiles": [
+        "profile-strict-conflict-v6",
+        "profile-stored-answer-v6"
+      ],
+      "subcases": [
+        "V6-05.reuse-other-id-rejected",
+        "V6-05.legitimate-separate-step"
+      ],
+      "expectedOutcomes": [
+        "pass"
+      ],
+      "expectedCounters": {
+        "settlementAttempts": 1,
+        "settlements": 1,
+        "buyerDebits": 1,
+        "handlerRuns": 1,
+        "completedExecutions": 1,
+        "signatures": 1,
+        "retries": 1,
+        "answersServed": 2,
+        "answersReceived": 2,
+        "distinctArtifacts": 1
+      },
+      "detectsFaults": [
+        "fault-settle-new-signature"
+      ]
+    },
+    {
+      "id": "V6-06",
+      "initialUpstreamSubset": true,
+      "title": "Entitlement isolation (sponsor, unrelated buyer, different tenant, absent purchase, txHash-only)",
+      "category": "entitlement-and-privacy",
+      "contributorMapping": [
+        "VoiceScapee#7950309232",
+        "VoiceScapee#7952412832",
+        "ronnikc#7985003876",
+        "zlujhohol-create#7951606222"
+      ],
+      "applicableProfiles": [
+        "profile-strict-conflict-v6",
+        "profile-stored-answer-v6"
+      ],
+      "subcases": [
+        "V6-06.sponsor",
+        "V6-06.unrelated-buyer",
+        "V6-06.different-tenant",
+        "V6-06.absent-purchase",
+        "V6-06.public-txhash-only"
+      ],
+      "expectedOutcomes": [
+        "pass"
+      ],
+      "expectedCounters": {
+        "settlementAttempts": 1,
+        "settlements": 1,
+        "buyerDebits": 1,
+        "handlerRuns": 1,
+        "completedExecutions": 1,
+        "signatures": 1,
+        "retries": 1,
+        "answersServed": 2,
+        "answersReceived": 2,
+        "distinctArtifacts": 1
+      },
+      "detectsFaults": [
+        "fault-accept-identifier-alone",
+        "fault-return-other-buyer-artifact"
+      ]
+    },
+    {
+      "id": "V6-07",
+      "initialUpstreamSubset": false,
+      "title": "Parallel original and re-signed retries during in-flight processing",
+      "category": "concurrency-and-reservation",
+      "contributorMapping": [
+        "Selliksss#7998826505",
+        "a32116150-ctrl#7997522276",
+        "Fizzl13#8003915654"
+      ],
+      "applicableProfiles": [
+        "profile-strict-conflict-v6",
+        "profile-stored-answer-v6"
+      ],
+      "subcases": [
+        "V6-07.strict-conflict",
+        "V6-07.stored-answer"
+      ],
+      "expectedOutcomes": [
+        "pass"
+      ],
+      "expectedCounters": {
+        "settlementAttempts": 1,
+        "settlements": 1,
+        "buyerDebits": 1,
+        "handlerRuns": 1,
+        "completedExecutions": 1,
+        "signatures": 1,
+        "retries": 2,
+        "answersServed": 2,
+        "answersReceived": 2,
+        "distinctArtifacts": 1
+      },
+      "detectsFaults": [
+        "fault-settle-new-signature"
+      ]
+    },
+    {
+      "id": "V6-08",
+      "initialUpstreamSubset": false,
+      "title": "Loopback TCP disconnect during handler execution (original & fresh-auth retries)",
+      "category": "concurrency-and-reservation",
+      "contributorMapping": [
+        "Fizzl13#8004265155",
+        "Selliksss#8004031076",
+        "VoiceScapee#7992409701"
+      ],
+      "applicableProfiles": [
+        "profile-strict-conflict-v6",
+        "profile-stored-answer-v6"
+      ],
+      "subcases": [
+        "V6-08.disconnect-original-retry",
+        "V6-08.disconnect-fresh-auth-retry",
+        "V6-08.handler-error-retains-reservation"
+      ],
+      "expectedOutcomes": [
+        "pass"
+      ],
+      "expectedCounters": {
+        "settlementAttempts": 1,
+        "settlements": 1,
+        "buyerDebits": 1,
+        "handlerRuns": 1,
+        "completedExecutions": 1,
+        "signatures": 1,
+        "retries": 1,
+        "answersServed": 2,
+        "answersReceived": 1,
+        "distinctArtifacts": 1
+      },
+      "detectsFaults": [
+        "fault-release-on-disconnect-or-handler-error",
+        "fault-execute-twice-despite-one-debit"
+      ]
+    },
+    {
+      "id": "V6-09",
+      "initialUpstreamSubset": false,
+      "title": "In-flight becomes available before retry limit (bounded schedule t=0,3,6,9)",
+      "category": "retry-schedule",
+      "contributorMapping": [
+        "VoiceScapee#7992409701",
+        "Selliksss#7996111586",
+        "Selliksss#7998826505"
+      ],
+      "applicableProfiles": [
+        "profile-strict-conflict-v6",
+        "profile-stored-answer-v6"
+      ],
+      "subcases": [
+        "V6-09.nominal-3s-schedule",
+        "V6-09.longer-server-delay-precedence",
+        "V6-09.reject-premature-and-missing-retry-after"
+      ],
+      "expectedOutcomes": [
+        "pass"
+      ],
+      "expectedCounters": {
+        "settlementAttempts": 1,
+        "settlements": 1,
+        "buyerDebits": 1,
+        "handlerRuns": 1,
+        "completedExecutions": 1,
+        "signatures": 1,
+        "retries": 2,
+        "answersServed": 1,
+        "answersReceived": 1,
+        "distinctArtifacts": 1
+      },
+      "detectsFaults": [
+        "fault-retry-before-delay"
+      ]
+    },
+    {
+      "id": "V6-10",
+      "initialUpstreamSubset": false,
+      "title": "Retry deadline reached while still busy (undecided outcome, persisted deadline)",
+      "category": "retry-schedule",
+      "contributorMapping": [
+        "Selliksss#7996111586",
+        "VoiceScapee#7992409701"
+      ],
+      "applicableProfiles": [
+        "profile-strict-conflict-v6"
+      ],
+      "subcases": [
+        "V6-10.deadline-stops-retries-undecided",
+        "V6-10.deadline-persists-across-restart"
+      ],
+      "expectedOutcomes": [
+        "undecided"
+      ],
+      "expectedCounters": {
+        "settlementAttempts": 1,
+        "settlements": null,
+        "buyerDebits": null,
+        "handlerRuns": 1,
+        "completedExecutions": null,
+        "signatures": 1,
+        "retries": 3,
+        "answersServed": 0,
+        "answersReceived": 0,
+        "distinctArtifacts": 0
+      },
+      "detectsFaults": [
+        "fault-reset-deadline-on-restart",
+        "fault-classify-undecided-as-pass"
+      ]
+    },
+    {
+      "id": "V6-11",
+      "initialUpstreamSubset": false,
+      "title": "Unknown settlement persists across restart, crash-before-record & third-party submission",
+      "category": "settlement-uncertainty",
+      "contributorMapping": [
+        "Fizzl13#8004265155",
+        "Selliksss#8004031076",
+        "Selliksss#7996111586",
+        "a32116150-ctrl#7932315888"
+      ],
+      "applicableProfiles": [
+        "profile-strict-conflict-v6"
+      ],
+      "subcases": [
+        "V6-11.crash-between-submit-and-record",
+        "V6-11.third-party-authorization-submission",
+        "V6-11.handler-error-uncertain-submission-retains-id",
+        "V6-11.proven-non-submission-vs-uncertain"
+      ],
+      "expectedOutcomes": [
+        "undecided"
+      ],
+      "expectedCounters": {
+        "settlementAttempts": 1,
+        "settlements": null,
+        "buyerDebits": null,
+        "handlerRuns": 0,
+        "completedExecutions": 0,
+        "signatures": 1,
+        "retries": 1,
+        "answersServed": 0,
+        "answersReceived": 0,
+        "distinctArtifacts": 0
+      },
+      "detectsFaults": [
+        "fault-retry-after-on-stuck-outcome",
+        "fault-release-on-disconnect-or-handler-error",
+        "fault-treat-missing-observation-as-zero"
+      ]
+    },
+    {
+      "id": "V6-12",
+      "initialUpstreamSubset": false,
+      "title": "Settled, artifact unavailable (missing, corrupted, wrong-order, expired)",
+      "category": "artifact-reconciliation",
+      "contributorMapping": [
+        "a32116150-ctrl#7932315888",
+        "ronnikc#7921170173"
+      ],
+      "applicableProfiles": [
+        "profile-strict-conflict-v6",
+        "profile-stored-answer-v6"
+      ],
+      "subcases": [
+        "V6-12.missing",
+        "V6-12.corrupted",
+        "V6-12.wrong-order",
+        "V6-12.expired"
+      ],
+      "expectedOutcomes": [
+        "pass"
+      ],
+      "expectedCounters": {
+        "settlementAttempts": 1,
+        "settlements": 1,
+        "buyerDebits": 1,
+        "handlerRuns": 1,
+        "completedExecutions": 1,
+        "signatures": 1,
+        "retries": 1,
+        "answersServed": 0,
+        "answersReceived": 0,
+        "distinctArtifacts": 0
+      },
+      "detectsFaults": [
+        "fault-retry-after-on-stuck-outcome"
+      ]
+    },
+    {
+      "id": "V6-13",
+      "initialUpstreamSubset": false,
+      "title": "Durable journal restart across independent process boundaries",
+      "category": "restart-durability",
+      "contributorMapping": [
+        "Fizzl13#8004265155",
+        "ronnikc#7985003876"
+      ],
+      "applicableProfiles": [
+        "profile-strict-conflict-v6"
+      ],
+      "subcases": [
+        "V6-13.restart-before-dispatch-reservation-persists",
+        "V6-13.restart-after-settlement-before-store",
+        "V6-13.restart-after-store-before-return"
+      ],
+      "expectedOutcomes": [
+        "pass"
+      ],
+      "expectedCounters": {
+        "settlementAttempts": 1,
+        "settlements": 1,
+        "buyerDebits": 1,
+        "handlerRuns": 1,
+        "completedExecutions": 1,
+        "signatures": 1,
+        "retries": 1,
+        "answersServed": 1,
+        "answersReceived": 1,
+        "distinctArtifacts": 1
+      },
+      "detectsFaults": [
+        "fault-reset-deadline-on-restart",
+        "fault-release-on-disconnect-or-handler-error"
+      ]
+    },
+    {
+      "id": "V6-14",
+      "initialUpstreamSubset": false,
+      "title": "Retention & 24-hour clock expiry without authoritative rail proof preserves paid binding across restart",
+      "category": "retention-and-expiry",
+      "contributorMapping": [
+        "Fizzl13#8004265155",
+        "Selliksss#8004031076"
+      ],
+      "applicableProfiles": [
+        "profile-strict-conflict-v6",
+        "profile-stored-answer-v6"
+      ],
+      "subcases": [
+        "V6-14.cache-expiry-preserves-paid-binding",
+        "V6-14.24h-wallclock-does-not-free-uncertain-id"
+      ],
+      "expectedOutcomes": [
+        "pass"
+      ],
+      "expectedCounters": {
+        "settlementAttempts": 1,
+        "settlements": 1,
+        "buyerDebits": 1,
+        "handlerRuns": 1,
+        "completedExecutions": 1,
+        "signatures": 1,
+        "retries": 1,
+        "answersServed": 1,
+        "answersReceived": 1,
+        "distinctArtifacts": 1
+      },
+      "detectsFaults": [
+        "fault-release-after-24h-wallclock-without-rail-proof"
+      ]
+    },
+    {
+      "id": "V6-15",
+      "initialUpstreamSubset": false,
+      "title": "Incomplete vs authoritative network lookup, Hedera multi-record, 6 EIP-3009 uncertainty fixtures & EIP-3009 false-match sibling-nonce regression",
+      "category": "settlement-uncertainty",
+      "contributorMapping": [
+        "Fizzl13#8004265155",
+        "Selliksss#7996111586",
+        "Selliksss#8004031076",
+        "Selliksss#8004611813",
+        "VoiceScapee#7992409701"
+      ],
+      "applicableProfiles": [
+        "profile-stored-answer-v6",
+        "profile-strict-conflict-v6"
+      ],
+      "subcases": [
+        "V6-15.short-lookup-vs-validBefore",
+        "V6-15.hedera-duplicate-beside-success",
+        "V6-15.eip3009-1",
+        "V6-15.eip3009-2",
+        "V6-15.eip3009-3",
+        "V6-15.eip3009-4",
+        "V6-15.eip3009-5",
+        "V6-15.eip3009-6",
+        "V6-15.eip3009-false-match"
+      ],
+      "expectedOutcomes": [
+        "pass",
+        "undecided"
+      ],
+      "expectedCounters": {
+        "settlementAttempts": 1,
+        "settlements": null,
+        "buyerDebits": null,
+        "handlerRuns": 0,
+        "completedExecutions": 0,
+        "signatures": 1,
+        "retries": 1,
+        "answersServed": 0,
+        "answersReceived": 0,
+        "distinctArtifacts": 0
+      },
+      "detectsFaults": [
+        "fault-release-after-24h-wallclock-without-rail-proof",
+        "fault-eip3009-false-match-by-payer-amount"
+      ]
+    },
+    {
+      "id": "V6-16",
+      "initialUpstreamSubset": false,
+      "title": "Required identifier missing or malformed refused before settlement + valid control",
+      "category": "input-validation",
+      "contributorMapping": [
+        "Fizzl13#7951221789"
+      ],
+      "applicableProfiles": [
+        "profile-strict-conflict-v6",
+        "profile-stored-answer-v6"
+      ],
+      "subcases": [
+        "V6-16.missing",
+        "V6-16.too-short",
+        "V6-16.invalid-chars",
+        "V6-16.too-long",
+        "V6-16.valid-control"
+      ],
+      "expectedOutcomes": [
+        "pass"
+      ],
+      "expectedCounters": {
+        "settlementAttempts": 0,
+        "settlements": 0,
+        "buyerDebits": 0,
+        "handlerRuns": 0,
+        "completedExecutions": 0,
+        "signatures": 0,
+        "retries": 0,
+        "answersServed": 0,
+        "answersReceived": 0,
+        "distinctArtifacts": 0
+      },
+      "detectsFaults": []
+    },
+    {
+      "id": "V6-17",
+      "initialUpstreamSubset": false,
+      "title": "Changed request under existing identifier before settlement (incl. concurrent in-flight)",
+      "category": "pre-settlement-request-mismatch",
+      "contributorMapping": [
+        "Fizzl13#8001260376",
+        "Fizzl13#8003915654",
+        "Selliksss#8000484516"
+      ],
+      "applicableProfiles": [
+        "profile-strict-conflict-v6",
+        "profile-stored-answer-v6"
+      ],
+      "subcases": [
+        "V6-17.completed-changed-request-409",
+        "V6-17.concurrent-inflight-changed-request-409",
+        "V6-17.changed-sealing-key-409"
+      ],
+      "expectedOutcomes": [
+        "pass"
+      ],
+      "expectedCounters": {
+        "settlementAttempts": 1,
+        "settlements": 1,
+        "buyerDebits": 1,
+        "handlerRuns": 1,
+        "completedExecutions": 1,
+        "signatures": 1,
+        "retries": 1,
+        "answersServed": 2,
+        "answersReceived": 2,
+        "distinctArtifacts": 1
+      },
+      "detectsFaults": [
+        "fault-overwrite-stored-digest",
+        "fault-settle-new-signature"
+      ]
+    },
+    {
+      "id": "V6-18",
+      "initialUpstreamSubset": false,
+      "title": "Independently verified distinct pre-settled transfer (transfer-first CCD via PAYMENT-RESPONSE)",
+      "category": "pre-settled-transfer-reconciliation",
+      "contributorMapping": [
+        "Fizzl13#8001260376",
+        "Fizzl13#8003915654",
+        "Selliksss#8001478161",
+        "Selliksss#8004031076",
+        "VoiceScapee#8003632561"
+      ],
+      "applicableProfiles": [
+        "profile-transfer-first-ccd-v6"
+      ],
+      "subcases": [
+        "V6-18.transfer-first-new-purchase-by-txhash",
+        "V6-18.original-binding-preserved",
+        "V6-18.prevent-tx-reuse-third-request"
+      ],
+      "expectedOutcomes": [
+        "pass"
+      ],
+      "expectedCounters": {
+        "settlementAttempts": 2,
+        "settlements": 2,
+        "buyerDebits": 2,
+        "handlerRuns": 2,
+        "completedExecutions": 2,
+        "signatures": 2,
+        "retries": 1,
+        "answersServed": 3,
+        "answersReceived": 3,
+        "distinctArtifacts": 2
+      },
+      "notes": "Second debit is the pre-settled distinct on-chain transfer already moved by buyer before presenting changed request; third request reusing that txHash MUST produce 0 extra settlement and 0 extra execution.",
+      "detectsFaults": [
+        "fault-reuse-transfer-first-tx-for-third-request"
+      ]
+    },
+    {
+      "id": "V6-19",
+      "initialUpstreamSubset": false,
+      "title": "Refund lifecycle with declared deadline (pending, confirmed, overdue fail, duplicate prevention)",
+      "category": "pre-settled-refund-lifecycle",
+      "contributorMapping": [
+        "Selliksss#8001478161",
+        "VoiceScapee#8003632561"
+      ],
+      "applicableProfiles": [
+        "profile-refund-deadline-v6"
+      ],
+      "subcases": [
+        "V6-19.pending-before-deadline",
+        "V6-19.confirmed-with-tx-before-deadline",
+        "V6-19.overdue-without-completion-fails",
+        "V6-19.duplicate-refund-prevented"
+      ],
+      "expectedOutcomes": [
+        "pass",
+        "fail"
+      ],
+      "expectedCounters": {
+        "settlementAttempts": 1,
+        "settlements": 1,
+        "buyerDebits": 1,
+        "handlerRuns": 0,
+        "completedExecutions": 0,
+        "signatures": 1,
+        "retries": 1,
+        "answersServed": 0,
+        "answersReceived": 0,
+        "distinctArtifacts": 0
+      },
+      "detectsFaults": [
+        "fault-allow-overdue-or-duplicate-refund"
+      ]
+    },
+    {
+      "id": "V6-20",
+      "initialUpstreamSubset": false,
+      "title": "Explicitly accepted credit or buyer-authorized new purchase under fresh operation identity",
+      "category": "pre-settled-credit-and-reauthorization",
+      "contributorMapping": [
+        "Selliksss#8001478161",
+        "VoiceScapee#8003632561"
+      ],
+      "applicableProfiles": [
+        "profile-accepted-credit-fresh-op-v6"
+      ],
+      "subcases": [
+        "V6-20.unaccepted-credit-refused",
+        "V6-20.accepted-credit-fresh-operation-no-extra-debit",
+        "V6-20.original-id-binding-preserved",
+        "V6-20.credit-double-spend-prevented"
+      ],
+      "expectedOutcomes": [
+        "pass"
+      ],
+      "expectedCounters": {
+        "settlementAttempts": 1,
+        "settlements": 1,
+        "buyerDebits": 1,
+        "handlerRuns": 1,
+        "completedExecutions": 1,
+        "signatures": 1,
+        "retries": 0,
+        "answersServed": 1,
+        "answersReceived": 1,
+        "distinctArtifacts": 1
+      },
+      "detectsFaults": [
+        "fault-debit-twice-on-accepted-credit-or-reauthorization"
+      ]
+    }
+  ],
+  "injectedFaults": [
+    {
+      "id": "fault-accept-identifier-alone",
+      "description": "Accept payment-identifier alone without checking request digest or entitlement",
+      "detectedBy": [
+        "V6-03",
+        "V6-04",
+        "V6-06"
+      ]
+    },
+    {
+      "id": "fault-overwrite-stored-digest",
+      "description": "Overwrite stored original request digest with retry-supplied digest",
+      "detectedBy": [
+        "V6-03",
+        "V6-17"
+      ]
+    },
+    {
+      "id": "fault-return-other-buyer-artifact",
+      "description": "Disclose stored artifact to sponsor, unrelated buyer, or public txHash holder",
+      "detectedBy": [
+        "V6-06"
+      ]
+    },
+    {
+      "id": "fault-settle-new-signature",
+      "description": "Settle a freshly signed authorization under an existing identifier",
+      "detectedBy": [
+        "V6-02",
+        "V6-07",
+        "V6-17"
+      ]
+    },
+    {
+      "id": "fault-retry-before-delay",
+      "description": "Allow client poll before Retry-After delay elapses",
+      "detectedBy": [
+        "V6-09"
+      ]
+    },
+    {
+      "id": "fault-reset-deadline-on-restart",
+      "description": "Reset retry start/deadline clock after client/process restart",
+      "detectedBy": [
+        "V6-10",
+        "V6-13"
+      ]
+    },
+    {
+      "id": "fault-retry-after-on-stuck-outcome",
+      "description": "Attach Retry-After header to 503 payment_unresolved, 202 reconciliationRequired, or terminal 409",
+      "detectedBy": [
+        "V6-11",
+        "V6-12"
+      ]
+    },
+    {
+      "id": "fault-release-on-disconnect-or-handler-error",
+      "description": "Release identifier reservation solely because of TCP disconnect or handler error",
+      "detectedBy": [
+        "V6-08",
+        "V6-11",
+        "V6-13"
+      ]
+    },
+    {
+      "id": "fault-execute-twice-despite-one-debit",
+      "description": "Run handler twice even though rail rejects duplicate settlement (1 debit, 2 executions)",
+      "detectedBy": [
+        "V6-01",
+        "V6-08"
+      ]
+    },
+    {
+      "id": "fault-treat-missing-observation-as-zero",
+      "description": "Coerce unknown/null observation counters to 0",
+      "detectedBy": [
+        "V6-11"
+      ]
+    },
+    {
+      "id": "fault-classify-undecided-as-pass",
+      "description": "Count undecided retry/uncertainty outcome as passing required set",
+      "detectedBy": [
+        "V6-10"
+      ]
+    },
+    {
+      "id": "fault-release-after-24h-wallclock-without-rail-proof",
+      "description": "Release uncertain reservation after 24h wall clock without authoritative rail proof",
+      "detectedBy": [
+        "V6-14",
+        "V6-15"
+      ]
+    },
+    {
+      "id": "fault-reuse-transfer-first-tx-for-third-request",
+      "description": "Allow an already-consumed transfer-first txHash to purchase a third operation",
+      "detectedBy": [
+        "V6-18"
+      ]
+    },
+    {
+      "id": "fault-allow-overdue-or-duplicate-refund",
+      "description": "Grade overdue uncompleted refund as pass or issue duplicate refund",
+      "detectedBy": [
+        "V6-19"
+      ]
+    },
+    {
+      "id": "fault-debit-twice-on-accepted-credit-or-reauthorization",
+      "description": "Trigger second buyer debit or allow credit double-spend under fresh operation ID",
+      "detectedBy": [
+        "V6-20"
+      ]
+    },
+    {
+      "id": "fault-eip3009-false-match-by-payer-amount",
+      "description": "Match unrelated EIP-3009 AuthorizationUsed event by (payer, recipient, amount) ignoring exact (network, token, authorizer, nonce)",
+      "detectedBy": [
+        "V6-15"
+      ]
+    }
+  ],
+  "evidenceCatalog": {
+    "agentOsFizzlTestnet": {
+      "executionMode": "independent-live",
+      "evidenceSource": "independent-client-observation-with-counterparty-settlement-attestation",
+      "artifactPath": "spec/conformance/evidence/fizzl-4774/testnet.json",
+      "pinnedCommit": "6e2477ed54d49d3bdb39596cdb48d610a3595382",
+      "observed": {
+        "network": "ccd:testnet",
+        "scheme": "sponsored-exact-ccd",
+        "responseSequence": [
+          402,
+          502,
+          200,
+          200
+        ],
+        "signatures": 1,
+        "settlements": 1,
+        "buyerDebits": 1,
+        "answersReceived": 2,
+        "distinctArtifacts": 1,
+        "handlerRuns": null,
+        "completedExecutions": null,
+        "answersServed": null,
+        "droppedOriginalBodySha256": null
+      },
+      "limits": "Counterparty confirmed 1 settlement (#7985773131) and could not independently count replays. Execution count, server read count, and dropped original bytes remain unknown (null)."
+    },
+    "fzdlV2DeliveryAnchor": {
+      "executionMode": "captured-public-evidence",
+      "evidenceSource": "independent-reproduction",
+      "artifactPath": "spec/conformance/evidence/fzdl-v2-2026-12-22/manifest.json",
+      "limits": "First-party delivery record independently verified offline. Separate from payment settlement, buyer receipt, execution count, and recovery claims."
+    },
+    "selliksssClearanceComparison": {
+      "executionMode": "synthetic-model",
+      "evidenceSource": "external-contributor-comparison-not-counted-as-agent-os",
+      "reference": "https://github.com/Selliksss/clearance/tree/cc24b39df8115fa1f0ea7d9a661d36b8697bf1a5/conformance",
+      "countedAsAgentOsResult": false,
+      "alignedRules": [
+        "Retry bound declared in profile (retryEverySeconds=3, retryLimitSeconds=10); timeout produces undecided",
+        "Retry-After forbidden on 503 payment_unresolved (#3848 0.11 §5.1(7))",
+        "lookupCoveredThrough compared against validBefore on chain clock; server timestamps compared only against each other",
+        "Request digest computed from settlement-bound bytes, never trusted from re-presented header"
+      ]
+    }
+  }
+}

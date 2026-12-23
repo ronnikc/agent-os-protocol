@@ -1,0 +1,1462 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 R Digital
+
+/**
+ * Scheme-independent x402 delivery-recovery v6 engine, durable disk journal,
+ * EIP-3009 uncertainty evaluator, bounded retry scheduler, and fault-injection
+ * harness (x402-foundation/x402#4774).
+ *
+ * Also supports direct child-process invocation (`--reload-journal <path>`) so
+ * restart-durability cases (`V6-11`, `V6-13`, `V6-14`) verify state survival
+ * across genuinely independent OS processes.
+ */
+
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
+import { once } from 'node:events';
+
+export const REQUEST_BINDING_PREFIX = 'agent-os-x402-request-binding-v6:';
+export const PROFILE_DIGEST_PREFIX = 'agent-os-x402-profile-v6:';
+
+export type OutcomeGrade = 'pass' | 'fail' | 'undecided';
+export type ExecutionMode =
+  | 'synthetic-model'
+  | 'simulated-facilitator'
+  | 'captured-public-evidence'
+  | 'first-party-live'
+  | 'independent-live';
+
+export interface RetryPolicy {
+  retryEverySeconds: number;
+  retryLimitSeconds: number;
+  requireRetryAfterOnInFlight: boolean;
+  forbidRetryAfterOnUnresolved: boolean;
+  forbidRetryAfterOnTerminalConflict: boolean;
+  forbidRetryAfterOnReconciliation: boolean;
+}
+
+export interface DeclaredProfile {
+  profileId: string;
+  status: string;
+  modeledAfter: string;
+  endpoint: string;
+  scheme: string;
+  paymentFlow: string;
+  newAuthorizationSameRequestBranch: 'strict-conflict' | 'stored-answer';
+  newAuthorizationSameRequestStatus: number;
+  newAuthorizationSameRequestError: string | null;
+  changedRequestBeforeSettlementStatus: number;
+  changedRequestBeforeSettlementError: string;
+  inFlightStatus: number;
+  inFlightError: string;
+  inFlightRetryAfterSeconds: number;
+  unresolvedStatus: number;
+  unresolvedError: string;
+  reconciliationStatus: number;
+  reconciliationError: string;
+  entitlementDeniedProfile: 'opaque-404';
+  entitlementDeniedStatus: number;
+  entitlementDeniedError: string;
+  retryPolicy: RetryPolicy;
+  preSettledTransferPolicy: string;
+  paymentResponseTxHeader?: string;
+  forbidTxReuseAcrossOperations?: boolean;
+  refundDeadlineSeconds?: number;
+  requireExplicitBuyerAcceptance?: boolean;
+  requireFreshOperationId?: boolean;
+  forbidAutoRepayment: boolean;
+  profileDigest: string;
+}
+
+export interface RequestBindingInput {
+  merchantScope: string;
+  tenantScope: string;
+  operationId: string;
+  settlementStep: string;
+  method: string;
+  path: string;
+  query?: string;
+  rawBodyUtf8?: string;
+  scheme: string;
+  network: string;
+  asset: string;
+  amount: string;
+  payee: string;
+  sealingKey?: string | null;
+}
+
+export interface NormalizedRequestBinding {
+  amount: string;
+  asset: string;
+  merchantScope: string;
+  method: string;
+  network: string;
+  normalizedPath: string;
+  normalizedQuery: string;
+  operationId: string;
+  payee: string;
+  rawBodySha256: string;
+  scheme: string;
+  sealingKey: string | null;
+  settlementStep: string;
+  tenantScope: string;
+}
+
+export interface HarnessCounters {
+  settlementAttempts: number;
+  settlements: number | null;
+  buyerDebits: number | null;
+  handlerRuns: number | null;
+  completedExecutions: number | null;
+  signatures: number;
+  retries: number;
+  answersServed: number | null;
+  answersReceived: number;
+  distinctArtifacts: number;
+}
+
+export interface ConformanceRowResult {
+  caseId: string;
+  variantId: string;
+  profileId: string;
+  profileDigest: string;
+  runnerRevision: string;
+  fixtureId: string;
+  observedAt: string;
+  executionMode: ExecutionMode;
+  evidenceSource: string;
+  responseSequence: string[];
+  typedErrors: string[];
+  retryDelays: number[];
+  elapsedSeconds: number;
+  receiptComparison: 'identical' | 'distinct' | 'not-applicable' | 'mismatch';
+  artifactComparison: 'identical' | 'dropped-original-uncaptured' | 'not-applicable' | 'mismatch';
+  counters: HarnessCounters;
+  outcome: OutcomeGrade;
+  discrepancies: string[];
+}
+
+export interface FaultConfig {
+  acceptIdentifierAlone?: boolean;
+  overwriteStoredDigest?: boolean;
+  returnOtherBuyerArtifact?: boolean;
+  settleNewSignature?: boolean;
+  retryBeforeDelay?: boolean;
+  resetDeadlineOnRestart?: boolean;
+  retryAfterOnStuckOutcome?: boolean;
+  releaseOnDisconnectOrHandlerError?: boolean;
+  executeTwiceDespiteOneDebit?: boolean;
+  treatMissingObservationAsZero?: boolean;
+  classifyUndecidedAsPass?: boolean;
+  releaseAfter24hWallclockWithoutRailProof?: boolean;
+  reuseTransferFirstTxForThirdRequest?: boolean;
+  allowOverdueOrDuplicateRefund?: boolean;
+  debitTwiceOnAcceptedCreditOrReauthorization?: boolean;
+  eip3009FalseMatchByPayerAmount?: boolean;
+}
+
+export interface VirtualClock {
+  chainTimeSec: number;
+  serverTimeSec: number;
+}
+
+export interface JournalReservation {
+  id: string;
+  merchantScope: string;
+  tenantScope: string;
+  buyerId: string;
+  requestDigest: string;
+  authorizationDigest: string;
+  settlementStep: string;
+  state: 'reserved' | 'in_flight' | 'unknown' | 'paid' | 'refund_pending' | 'refunded' | 'released';
+  createdAtServerSec: number;
+  retryStartServerSec: number;
+  retryDeadlineServerSec: number;
+  cacheExpiresAtServerSec: number;
+  unresolvedAtServerSec: number | null;
+  lastCheckedAtServerSec: number | null;
+  settlementTxId: string | null;
+  executionId: string | null;
+  sideEffectDigest: string | null;
+  artifactBody: string | null;
+  artifactSha256: string | null;
+  artifactCorrupted: boolean;
+  artifactWrongOrder: boolean;
+  artifactMissing: boolean;
+  refundDueAtChainSec: number | null;
+  refundTxId: string | null;
+  reconciliationRecords: Array<{
+    kind: 'transfer-first-new-purchase' | 'refund' | 'accepted-credit';
+    originalId: string;
+    relatedTxId: string;
+    newOperationId?: string;
+    recordedAtChainSec: number;
+  }>;
+}
+
+export interface JournalCredit {
+  creditId: string;
+  buyerId: string;
+  sourceTxId: string;
+  originalIdentifier: string;
+  amount: string;
+  buyerAccepted: boolean;
+  consumedByOperationId: string | null;
+}
+
+export interface JournalSnapshot {
+  version: 6;
+  reservations: JournalReservation[];
+  consumedTransferFirstTxIds: string[];
+  credits: JournalCredit[];
+  clock: VirtualClock;
+}
+
+export interface PurchaseWireRequest {
+  paymentIdentifier: string;
+  callerId: string;
+  tenantScope?: string;
+  authorizationDigest: string;
+  bindingInput: RequestBindingInput;
+  callerSuppliedRequestDigest?: string;
+  preSettledTransferTxId?: string;
+  acceptedCreditId?: string;
+  buyerExplicitlyAcceptedCredit?: boolean;
+  faultMode?:
+    | 'drop-after-store'
+    | 'interrupt-after-settlement'
+    | 'crash-between-submit-and-record'
+    | 'handler-error-uncertain'
+    | 'proven-non-submission'
+    | 'third-party-submitted'
+    | 'corrupt-artifact'
+    | 'wrong-order-artifact'
+    | 'missing-artifact'
+    | '';
+}
+
+export interface MerchantReply {
+  status: number;
+  headers: Record<string, string>;
+  body: string;
+}
+
+export function sha256Hex(data: Buffer | string): string {
+  return createHash('sha256').update(data).digest('hex');
+}
+
+export function canonicalJson(val: unknown): string {
+  if (val === null || typeof val !== 'object') return JSON.stringify(val);
+  if (Array.isArray(val)) return '[' + val.map(canonicalJson).join(',') + ']';
+  const rec = val as Record<string, unknown>;
+  const keys = Object.keys(rec).sort();
+  return '{' + keys.map((k) => JSON.stringify(k) + ':' + canonicalJson(rec[k])).join(',') + '}';
+}
+
+export function normalizePath(rawPath: string): string {
+  let p = String(rawPath || '/').replace(/\/{2,}/g, '/');
+  if (!p.startsWith('/')) p = '/' + p;
+  if (p.length > 1 && p.endsWith('/')) p = p.slice(0, -1);
+  return p;
+}
+
+export function normalizeQuery(rawQuery?: string): string {
+  if (!rawQuery) return '';
+  const trimmed = rawQuery.startsWith('?') ? rawQuery.slice(1) : rawQuery;
+  if (!trimmed) return '';
+  const pairs = trimmed
+    .split('&')
+    .filter(Boolean)
+    .map((part): [string, string] => {
+      const idx = part.indexOf('=');
+      const k = idx >= 0 ? decodeURIComponent(part.slice(0, idx).replace(/\+/g, ' ')) : decodeURIComponent(part.replace(/\+/g, ' '));
+      const v = idx >= 0 ? decodeURIComponent(part.slice(idx + 1).replace(/\+/g, ' ')) : '';
+      return [k, v];
+    })
+    .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
+  return pairs.map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join('&');
+}
+
+export function computeRequestBinding(input: RequestBindingInput): {
+  normalized: NormalizedRequestBinding;
+  canonicalPreimage: string;
+  requestDigest: string;
+} {
+  const normalized: NormalizedRequestBinding = {
+    amount: String(input.amount),
+    asset: String(input.asset),
+    merchantScope: String(input.merchantScope),
+    method: String(input.method).trim().toUpperCase(),
+    network: String(input.network),
+    normalizedPath: normalizePath(input.path),
+    normalizedQuery: normalizeQuery(input.query ?? ''),
+    operationId: String(input.operationId),
+    payee: String(input.payee),
+    rawBodySha256: sha256Hex(Buffer.from(input.rawBodyUtf8 ?? '', 'utf8')),
+    scheme: String(input.scheme),
+    sealingKey: input.sealingKey ?? null,
+    settlementStep: String(input.settlementStep),
+    tenantScope: String(input.tenantScope),
+  };
+  const canonicalPreimage = REQUEST_BINDING_PREFIX + canonicalJson(normalized);
+  return {
+    normalized,
+    canonicalPreimage,
+    requestDigest: 'sha256:' + sha256Hex(Buffer.from(canonicalPreimage, 'utf8')),
+  };
+}
+
+export function verifyProfileDeclaration(profile: DeclaredProfile): void {
+  if (!profile || !profile.profileId || !profile.endpoint || !profile.scheme || !profile.paymentFlow) {
+    throw new Error('UNDECLARED_OR_INVALID_PROFILE: missing required declaration fields');
+  }
+  if (profile.newAuthorizationSameRequestBranch !== 'strict-conflict' && profile.newAuthorizationSameRequestBranch !== 'stored-answer') {
+    throw new Error(`UNDECLARED_OR_INVALID_PROFILE: unsupported branch ${String(profile.newAuthorizationSameRequestBranch)}`);
+  }
+  const { profileDigest, ...withoutDigest } = profile;
+  const expectedDigest = 'sha256:' + sha256Hex(Buffer.from(PROFILE_DIGEST_PREFIX + canonicalJson(withoutDigest), 'utf8'));
+  if (profileDigest !== expectedDigest) {
+    throw new Error(`UNDECLARED_OR_INVALID_PROFILE: profileDigest mismatch (${profileDigest} !== ${expectedDigest})`);
+  }
+  if (!profile.retryPolicy || profile.retryPolicy.retryEverySeconds <= 0 || profile.retryPolicy.retryLimitSeconds < profile.retryPolicy.retryEverySeconds) {
+    throw new Error('UNDECLARED_OR_INVALID_PROFILE: invalid retryPolicy');
+  }
+}
+
+export function isValidPaymentIdentifier(id: string): boolean {
+  return /^[A-Za-z0-9_-]{16,128}$/.test(id);
+}
+
+export function createEmptyCounters(overrides: Partial<HarnessCounters> = {}): HarnessCounters {
+  return {
+    settlementAttempts: 0,
+    settlements: 0,
+    buyerDebits: 0,
+    handlerRuns: 0,
+    completedExecutions: 0,
+    signatures: 0,
+    retries: 0,
+    answersServed: 0,
+    answersReceived: 0,
+    distinctArtifacts: 0,
+    ...overrides,
+  };
+}
+
+export class DurableV6Journal {
+  readonly filePath: string;
+  snapshot: JournalSnapshot;
+
+  constructor(filePath: string, initialClock: VirtualClock = { chainTimeSec: 1766500000, serverTimeSec: 1766500000 }) {
+    this.filePath = filePath;
+    if (existsSync(filePath)) {
+      this.snapshot = JSON.parse(readFileSync(filePath, 'utf8')) as JournalSnapshot;
+    } else {
+      this.snapshot = {
+        version: 6,
+        reservations: [],
+        consumedTransferFirstTxIds: [],
+        credits: [],
+        clock: { ...initialClock },
+      };
+      this.flush();
+    }
+  }
+
+  flush(): void {
+    const tmp = `${this.filePath}.tmp.${process.pid}`;
+    writeFileSync(tmp, JSON.stringify(this.snapshot, null, 2) + '\n', 'utf8');
+    renameSync(tmp, this.filePath);
+  }
+
+  reloadFromDisk(): void {
+    this.snapshot = JSON.parse(readFileSync(this.filePath, 'utf8')) as JournalSnapshot;
+  }
+}
+
+/**
+ * Independent external effect counters live OUTSIDE the merchant's journal so
+ * restarts and injected merchant defects can never hide duplicate work or debits.
+ */
+export class ExternalEffectTracker {
+  settlementAttempts = 0;
+  settlements: number | null = 0;
+  buyerDebits: number | null = 0;
+  handlerRuns: number | null = 0;
+  completedExecutions: number | null = 0;
+  answersServed: number | null = 0;
+  refundsIssued = 0;
+  readonly settledAuthorizations = new Set<string>();
+  readonly settledTxHashes = new Set<string>();
+  readonly artifactDigests = new Set<string>();
+
+  recordAttempt(): void {
+    this.settlementAttempts += 1;
+  }
+
+  recordSettlement(authOrTx: string, debitBuyer = true): boolean {
+    if (this.settledAuthorizations.has(authOrTx)) {
+      return false; // Rail-level duplicate rejection
+    }
+    this.settledAuthorizations.add(authOrTx);
+    this.settlements = (this.settlements ?? 0) + 1;
+    if (debitBuyer) {
+      this.buyerDebits = (this.buyerDebits ?? 0) + 1;
+    }
+    return true;
+  }
+
+  markSettlementUnknown(): void {
+    this.settlements = null;
+    this.buyerDebits = null;
+  }
+
+  recordHandlerStart(): void {
+    this.handlerRuns = (this.handlerRuns ?? 0) + 1;
+  }
+
+  recordExecutionComplete(artifactSha256: string): void {
+    this.completedExecutions = (this.completedExecutions ?? 0) + 1;
+    this.artifactDigests.add(artifactSha256);
+  }
+
+  recordAnswerServed(): void {
+    this.answersServed = (this.answersServed ?? 0) + 1;
+  }
+}
+
+export class V6ReferenceMerchant {
+  readonly profile: DeclaredProfile;
+  readonly journal: DurableV6Journal;
+  readonly tracker: ExternalEffectTracker;
+  readonly faults: FaultConfig;
+  private readonly cacheTtlSec: number;
+  private txCounter = 0;
+
+  constructor(options: {
+    profile: DeclaredProfile;
+    journal: DurableV6Journal;
+    tracker: ExternalEffectTracker;
+    faults?: FaultConfig;
+    cacheTtlSec?: number;
+  }) {
+    verifyProfileDeclaration(options.profile);
+    this.profile = options.profile;
+    this.journal = options.journal;
+    this.tracker = options.tracker;
+    this.faults = options.faults ?? {};
+    this.cacheTtlSec = options.cacheTtlSec ?? 60;
+  }
+
+  get clock(): VirtualClock {
+    return this.journal.snapshot.clock;
+  }
+
+  advanceTime(deltaChainSec: number, deltaServerSec = deltaChainSec): void {
+    this.journal.snapshot.clock.chainTimeSec += deltaChainSec;
+    this.journal.snapshot.clock.serverTimeSec += deltaServerSec;
+    this.journal.flush();
+  }
+
+  private opaqueNotFound(): MerchantReply {
+    return {
+      status: this.profile.entitlementDeniedStatus,
+      headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
+      body: JSON.stringify({ error: this.profile.entitlementDeniedError }),
+    };
+  }
+
+  private jsonReply(status: number, bodyObj: Record<string, unknown>, extraHeaders: Record<string, string> = {}): MerchantReply {
+    const headers: Record<string, string> = {
+      'content-type': 'application/json',
+      'cache-control': 'no-store',
+      ...extraHeaders,
+    };
+    return { status, headers, body: JSON.stringify(bodyObj) };
+  }
+
+  /**
+   * Authoritative purchase / recovery handler.
+   * Persists reservation synchronously BEFORE any await / settlement dispatch.
+   */
+  async handlePurchase(
+    req: PurchaseWireRequest,
+    hooks: { beforeSettlement?: () => Promise<void>; duringHandler?: () => Promise<void> } = {},
+  ): Promise<MerchantReply | null> {
+    if (!isValidPaymentIdentifier(req.paymentIdentifier)) {
+      return this.jsonReply(400, { error: 'payment_identifier_required' });
+    }
+
+    const computed = computeRequestBinding({
+      ...req.bindingInput,
+      tenantScope: req.tenantScope ?? req.bindingInput.tenantScope,
+    });
+    const effectiveDigest =
+      this.faults.overwriteStoredDigest && req.callerSuppliedRequestDigest
+        ? req.callerSuppliedRequestDigest
+        : computed.requestDigest;
+
+    // Optional fault: wall-clock 24h expiry illegally releases uncertain reservation without rail proof
+    if (this.faults.releaseAfter24hWallclockWithoutRailProof) {
+      for (const r of this.journal.snapshot.reservations) {
+        if (r.state === 'unknown' && this.clock.serverTimeSec - r.createdAtServerSec >= 86400) {
+          r.state = 'released';
+        }
+      }
+      this.journal.flush();
+    }
+
+    // Transfer-first pre-settled purchase under a distinct txHash (V6-18)
+    if (req.preSettledTransferTxId) {
+      const txId = req.preSettledTransferTxId;
+      const alreadyConsumed = this.journal.snapshot.consumedTransferFirstTxIds.includes(txId);
+      if (alreadyConsumed && !this.faults.reuseTransferFirstTxForThirdRequest) {
+        return this.jsonReply(409, {
+          error: 'payment_tx_already_consumed',
+          paymentTxId: txId,
+        });
+      }
+
+      const existingById = this.journal.snapshot.reservations.find(
+        (r) =>
+          r.id === req.paymentIdentifier &&
+          r.merchantScope === req.bindingInput.merchantScope &&
+          r.state !== 'released',
+      );
+
+      // If arriving under an already-used identifier with a changed request, NEVER overwrite original binding!
+      if (existingById && existingById.requestDigest !== computed.requestDigest) {
+        if (this.profile.preSettledTransferPolicy === 'transfer-first-new-purchase-by-txhash') {
+          this.tracker.recordAttempt();
+          this.tracker.recordSettlement(txId, !alreadyConsumed);
+          this.tracker.recordHandlerStart();
+          const newOpId = `op_txfirst_${++this.txCounter}`;
+          const execId = `exec_${newOpId}`;
+          const bodyObj = {
+            answer: `transfer-first-result:${newOpId}`,
+            operationId: newOpId,
+            executionId: execId,
+            sideEffectDigest: 'sha256:' + sha256Hex(`effect:${newOpId}:${computed.requestDigest}`),
+            receipt: txId,
+          };
+          const bodyStr = JSON.stringify(bodyObj);
+          const bodySha = 'sha256:' + sha256Hex(bodyStr);
+          this.tracker.recordExecutionComplete(bodySha);
+          this.tracker.recordAnswerServed();
+
+          // Preserve original reservation intact and append durable reconciliation record!
+          existingById.reconciliationRecords.push({
+            kind: 'transfer-first-new-purchase',
+            originalId: existingById.id,
+            relatedTxId: txId,
+            newOperationId: newOpId,
+            recordedAtChainSec: this.clock.chainTimeSec,
+          });
+          // Store the new purchase keyed by txId-derived operation key without mutating originalId!
+          if (!alreadyConsumed) {
+            this.journal.snapshot.consumedTransferFirstTxIds.push(txId);
+          }
+          this.journal.snapshot.reservations.push({
+            id: `txop_${sha256Hex(txId).slice(0, 20)}`,
+            merchantScope: req.bindingInput.merchantScope,
+            tenantScope: computed.normalized.tenantScope,
+            buyerId: req.callerId,
+            requestDigest: computed.requestDigest,
+            authorizationDigest: `auth:${txId}`,
+            settlementStep: req.bindingInput.settlementStep,
+            state: 'paid',
+            createdAtServerSec: this.clock.serverTimeSec,
+            retryStartServerSec: this.clock.serverTimeSec,
+            retryDeadlineServerSec: this.clock.serverTimeSec + this.profile.retryPolicy.retryLimitSeconds,
+            cacheExpiresAtServerSec: this.clock.serverTimeSec + this.cacheTtlSec,
+            unresolvedAtServerSec: null,
+            lastCheckedAtServerSec: this.clock.serverTimeSec,
+            settlementTxId: txId,
+            executionId: execId,
+            sideEffectDigest: bodyObj.sideEffectDigest,
+            artifactBody: bodyStr,
+            artifactSha256: bodySha,
+            artifactCorrupted: false,
+            artifactWrongOrder: false,
+            artifactMissing: false,
+            refundDueAtChainSec: null,
+            refundTxId: null,
+            reconciliationRecords: [],
+          });
+          this.journal.flush();
+          return this.jsonReply(200, bodyObj, {
+            'payment-response': JSON.stringify({ transaction: txId, network: req.bindingInput.network, operationId: newOpId }),
+          });
+        }
+      }
+    }
+
+    // Accepted credit / buyer-authorized fresh operation (V6-20)
+    if (req.acceptedCreditId) {
+      const credit = this.journal.snapshot.credits.find((c) => c.creditId === req.acceptedCreditId);
+      if (!credit || credit.buyerId !== req.callerId) {
+        return this.opaqueNotFound();
+      }
+      if (!req.buyerExplicitlyAcceptedCredit && !credit.buyerAccepted) {
+        return this.jsonReply(409, { error: 'buyer_credit_acceptance_required', creditId: credit.creditId });
+      }
+      if (req.paymentIdentifier === credit.originalIdentifier) {
+        return this.jsonReply(409, { error: 'fresh_operation_identifier_required' });
+      }
+      if (credit.consumedByOperationId && !this.faults.debitTwiceOnAcceptedCreditOrReauthorization) {
+        return this.jsonReply(409, {
+          error: 'credit_already_consumed',
+          consumedByOperationId: credit.consumedByOperationId,
+        });
+      }
+      credit.buyerAccepted = true;
+      credit.consumedByOperationId = req.paymentIdentifier;
+
+      // Debit fault injection for negative control
+      if (this.faults.debitTwiceOnAcceptedCreditOrReauthorization) {
+        this.tracker.recordAttempt();
+        this.tracker.recordSettlement(`fault-extra-debit:${req.paymentIdentifier}`, true);
+      }
+
+      this.tracker.recordHandlerStart();
+      const execId = `exec_credit_${++this.txCounter}`;
+      const bodyObj = {
+        answer: `credit-authorized-result:${req.paymentIdentifier}`,
+        operationId: req.paymentIdentifier,
+        executionId: execId,
+        sideEffectDigest: 'sha256:' + sha256Hex(`credit:${req.paymentIdentifier}:${computed.requestDigest}`),
+        receipt: credit.sourceTxId,
+        settledViaCreditId: credit.creditId,
+      };
+      const bodyStr = JSON.stringify(bodyObj);
+      const bodySha = 'sha256:' + sha256Hex(bodyStr);
+      this.tracker.recordExecutionComplete(bodySha);
+      this.tracker.recordAnswerServed();
+
+      this.journal.snapshot.reservations.push({
+        id: req.paymentIdentifier,
+        merchantScope: req.bindingInput.merchantScope,
+        tenantScope: computed.normalized.tenantScope,
+        buyerId: req.callerId,
+        requestDigest: computed.requestDigest,
+        authorizationDigest: `credit:${credit.creditId}`,
+        settlementStep: req.bindingInput.settlementStep,
+        state: 'paid',
+        createdAtServerSec: this.clock.serverTimeSec,
+        retryStartServerSec: this.clock.serverTimeSec,
+        retryDeadlineServerSec: this.clock.serverTimeSec + this.profile.retryPolicy.retryLimitSeconds,
+        cacheExpiresAtServerSec: this.clock.serverTimeSec + this.cacheTtlSec,
+        unresolvedAtServerSec: null,
+        lastCheckedAtServerSec: this.clock.serverTimeSec,
+        settlementTxId: credit.sourceTxId,
+        executionId: execId,
+        sideEffectDigest: bodyObj.sideEffectDigest,
+        artifactBody: bodyStr,
+        artifactSha256: bodySha,
+        artifactCorrupted: false,
+        artifactWrongOrder: false,
+        artifactMissing: false,
+        refundDueAtChainSec: null,
+        refundTxId: null,
+        reconciliationRecords: [
+          {
+            kind: 'accepted-credit',
+            originalId: credit.originalIdentifier,
+            relatedTxId: credit.sourceTxId,
+            newOperationId: req.paymentIdentifier,
+            recordedAtChainSec: this.clock.chainTimeSec,
+          },
+        ],
+      });
+      this.journal.flush();
+      return this.jsonReply(200, bodyObj);
+    }
+
+    // Lookup existing reservation by scoped (merchantScope, id)
+    const found = this.journal.snapshot.reservations.find(
+      (r) =>
+        r.id === req.paymentIdentifier &&
+        r.merchantScope === req.bindingInput.merchantScope &&
+        r.state !== 'released',
+    );
+
+    if (found) {
+      // 1. Entitlement check FIRST — never disclose a revealing conflict or artifact to non-entitled callers!
+      if (!this.faults.returnOtherBuyerArtifact && !this.faults.acceptIdentifierAlone) {
+        if (found.buyerId !== req.callerId || found.tenantScope !== computed.normalized.tenantScope) {
+          return this.opaqueNotFound();
+        }
+      }
+
+      // 2. Request-digest binding check (NEVER overwrite original stored digest!)
+      if (!this.faults.acceptIdentifierAlone) {
+        if (this.faults.overwriteStoredDigest) {
+          found.requestDigest = effectiveDigest;
+          this.journal.flush();
+        }
+        if (found.requestDigest !== computed.requestDigest) {
+          // Optional fault: buggy merchant settles new signature BEFORE checking request_mismatch (detected by V6-17)
+          if (this.faults.settleNewSignature && found.authorizationDigest !== req.authorizationDigest) {
+            this.tracker.recordAttempt();
+            this.tracker.recordSettlement(req.authorizationDigest, true);
+          }
+          return this.jsonReply(
+            this.profile.changedRequestBeforeSettlementStatus,
+            { error: this.profile.changedRequestBeforeSettlementError },
+          );
+        }
+      }
+
+      // 3. Authorization identity check (dual profile: strict-conflict vs stored-answer)
+      const sameAuth = found.authorizationDigest === req.authorizationDigest;
+      if (!sameAuth) {
+        if (this.faults.settleNewSignature) {
+          this.tracker.recordAttempt();
+          this.tracker.recordSettlement(req.authorizationDigest, true);
+        }
+        if (found.state === 'in_flight' || found.state === 'reserved') {
+          if (this.profile.newAuthorizationSameRequestBranch === 'strict-conflict') {
+            return this.jsonReply(409, { error: 'payment_identifier_conflict' });
+          }
+          return this.jsonReply(
+            this.profile.inFlightStatus,
+            { error: this.profile.inFlightError, retry: 'same_payment' },
+            { 'retry-after': String(this.profile.inFlightRetryAfterSeconds) },
+          );
+        }
+        if (found.state === 'unknown') {
+          return this.jsonReply(409, { error: 'payment_identifier_conflict' });
+        }
+        if (this.profile.newAuthorizationSameRequestBranch === 'strict-conflict') {
+          return this.jsonReply(
+            this.profile.newAuthorizationSameRequestStatus,
+            { error: this.profile.newAuthorizationSameRequestError ?? 'payment_identifier_conflict' },
+          );
+        }
+        // Stored-answer profile: ignore new authorization completely (zero settlement), serve stored answer!
+        return this.servePaidReservation(found);
+      }
+
+      // 4. Same identifier + same request + same authorization: check lifecycle state
+      if (found.state === 'in_flight' || found.state === 'reserved') {
+        return this.jsonReply(
+          this.profile.inFlightStatus,
+          { error: this.profile.inFlightError, retry: 'same_payment' },
+          { 'retry-after': String(this.profile.inFlightRetryAfterSeconds) },
+        );
+      }
+      if (found.state === 'unknown') {
+        const extra: Record<string, string> = this.faults.retryAfterOnStuckOutcome ? { 'retry-after': '5' } : {};
+        return this.jsonReply(
+          this.profile.unresolvedStatus,
+          {
+            error: this.profile.unresolvedError,
+            retry: 'same_payment',
+            unresolvedAt: found.unresolvedAtServerSec,
+            lastCheckedAt: this.clock.serverTimeSec,
+          },
+          extra,
+        );
+      }
+      if (found.state === 'refund_pending' || found.state === 'refunded') {
+        return this.jsonReply(409, {
+          error: found.state === 'refunded' ? 'order_already_refunded' : 'refund_pending',
+          refundDueAt: found.refundDueAtChainSec,
+          refundTxId: found.refundTxId,
+        });
+      }
+      if (found.state === 'paid') {
+        // Optional fault: execute handler twice despite rail rejecting duplicate debit
+        if (this.faults.executeTwiceDespiteOneDebit) {
+          this.tracker.recordHandlerStart();
+          this.tracker.recordExecutionComplete(found.artifactSha256 ?? 'sha256:dup');
+        }
+        return this.servePaidReservation(found);
+      }
+    }
+
+    // Reject authorization reuse under a DIFFERENT payment-identifier or same settlementStep
+    const reusedAuth = this.journal.snapshot.reservations.find(
+      (r) =>
+        r.authorizationDigest === req.authorizationDigest &&
+        r.merchantScope === req.bindingInput.merchantScope &&
+        r.state !== 'released',
+    );
+    if (reusedAuth) {
+      return this.jsonReply(402, {
+        error: 'authorization_already_used_under_other_identifier',
+        doNotAutoRepay: true,
+      });
+    }
+
+    // NEW operation: persist reservation SYNCHRONOUSLY to durable disk journal BEFORE settlement dispatch!
+    const reservation: JournalReservation = {
+      id: req.paymentIdentifier,
+      merchantScope: req.bindingInput.merchantScope,
+      tenantScope: computed.normalized.tenantScope,
+      buyerId: req.callerId,
+      requestDigest: computed.requestDigest,
+      authorizationDigest: req.authorizationDigest,
+      settlementStep: req.bindingInput.settlementStep,
+      state: 'in_flight',
+      createdAtServerSec: this.clock.serverTimeSec,
+      retryStartServerSec: this.clock.serverTimeSec,
+      retryDeadlineServerSec: this.clock.serverTimeSec + this.profile.retryPolicy.retryLimitSeconds,
+      cacheExpiresAtServerSec: this.clock.serverTimeSec + this.cacheTtlSec,
+      unresolvedAtServerSec: null,
+      lastCheckedAtServerSec: null,
+      settlementTxId: null,
+      executionId: null,
+      sideEffectDigest: null,
+      artifactBody: null,
+      artifactSha256: null,
+      artifactCorrupted: false,
+      artifactWrongOrder: false,
+      artifactMissing: false,
+      refundDueAtChainSec: null,
+      refundTxId: null,
+      reconciliationRecords: [],
+    };
+    this.journal.snapshot.reservations.push(reservation);
+    this.journal.flush();
+
+    if (hooks.beforeSettlement) {
+      await hooks.beforeSettlement();
+    }
+
+    // Proven non-submission BEFORE dispatch (only when explicitly proven never dispatched and rail unused)
+    if (req.faultMode === 'proven-non-submission') {
+      reservation.state = 'released';
+      this.journal.flush();
+      return this.jsonReply(503, { error: 'pre_dispatch_validation_failed', reservationReleased: true });
+    }
+
+    // Dispatch settlement
+    this.tracker.recordAttempt();
+
+    // Crash between submission and recording outcome (Frits #8004265155)
+    if (req.faultMode === 'crash-between-submit-and-record' || req.faultMode === 'third-party-submitted') {
+      reservation.state = 'unknown';
+      reservation.unresolvedAtServerSec = this.clock.serverTimeSec;
+      reservation.lastCheckedAtServerSec = this.clock.serverTimeSec;
+      this.tracker.markSettlementUnknown();
+      if (this.faults.releaseOnDisconnectOrHandlerError) {
+        reservation.state = 'released';
+      }
+      this.journal.flush();
+      return null;
+    }
+
+    // Handler error with uncertain submission MUST retain reservation (Frits #8004265155 & Selliksss #8004031076)
+    if (req.faultMode === 'handler-error-uncertain') {
+      reservation.state = this.faults.releaseOnDisconnectOrHandlerError ? 'released' : 'unknown';
+      reservation.unresolvedAtServerSec = this.clock.serverTimeSec;
+      reservation.lastCheckedAtServerSec = this.clock.serverTimeSec;
+      this.tracker.markSettlementUnknown();
+      this.journal.flush();
+      return this.jsonReply(
+        this.profile.unresolvedStatus,
+        { error: this.profile.unresolvedError, retry: 'same_payment' },
+        this.faults.retryAfterOnStuckOutcome ? { 'retry-after': '5' } : {},
+      );
+    }
+
+    // Settlement succeeds
+    const txId = `tx:${req.bindingInput.network}:${sha256Hex(`${req.paymentIdentifier}:${req.authorizationDigest}:${++this.txCounter}`)}#0`;
+    this.tracker.recordSettlement(req.authorizationDigest, true);
+    reservation.state = 'paid';
+    reservation.settlementTxId = txId;
+    this.journal.flush();
+
+    // Crash right AFTER settlement BEFORE running handler / storing answer (V6-13 boundary 1)
+    if (req.faultMode === 'interrupt-after-settlement') {
+      return null;
+    }
+
+    // Execute handler ONCE
+    this.tracker.recordHandlerStart();
+    if (hooks.duringHandler) {
+      await hooks.duringHandler();
+    }
+    const execId = `exec_${req.paymentIdentifier}_1`;
+    const sideEffectDigest = 'sha256:' + sha256Hex(`side-effect:${req.paymentIdentifier}:${computed.requestDigest}`);
+    const bodyObj = {
+      answer: `paid-result:${req.paymentIdentifier}`,
+      operationId: req.bindingInput.operationId,
+      executionId: execId,
+      sideEffectDigest,
+      receipt: txId,
+      sealingKey: req.bindingInput.sealingKey ?? null,
+    };
+    const bodyStr = JSON.stringify(bodyObj);
+    const bodySha = 'sha256:' + sha256Hex(bodyStr);
+
+    reservation.executionId = execId;
+    reservation.sideEffectDigest = sideEffectDigest;
+    reservation.artifactBody = bodyStr;
+    reservation.artifactSha256 = bodySha;
+    if (req.faultMode === 'corrupt-artifact') reservation.artifactCorrupted = true;
+    if (req.faultMode === 'wrong-order-artifact') reservation.artifactWrongOrder = true;
+    if (req.faultMode === 'missing-artifact') reservation.artifactMissing = true;
+    this.tracker.recordExecutionComplete(bodySha);
+    this.journal.flush();
+
+    // Drop transport AFTER durable store (V6-01 / V6-13 boundary 2)
+    if (req.faultMode === 'drop-after-store') {
+      this.tracker.recordAnswerServed(); // Server attempted send before link drop
+      return null;
+    }
+
+    return this.servePaidReservation(reservation);
+  }
+
+  private servePaidReservation(r: JournalReservation): MerchantReply {
+    const expired = this.clock.serverTimeSec >= r.cacheExpiresAtServerSec;
+    const unavailable = !r.artifactBody || r.artifactMissing || r.artifactCorrupted || r.artifactWrongOrder || expired;
+    if (unavailable) {
+      const extra: Record<string, string> = this.faults.retryAfterOnStuckOutcome ? { 'retry-after': '5' } : {};
+      return this.jsonReply(
+        this.profile.reconciliationStatus,
+        {
+          reconciliationRequired: true,
+          reason: r.artifactCorrupted
+            ? 'artifact_digest_mismatch'
+            : r.artifactWrongOrder
+              ? 'artifact_order_mismatch'
+              : expired
+                ? 'artifact_cache_expired'
+                : 'artifact_missing',
+          settlementTxId: r.settlementTxId,
+        },
+        extra,
+      );
+    }
+    this.tracker.recordAnswerServed();
+    return {
+      status: 200,
+      headers: {
+        'content-type': 'application/json',
+        'cache-control': 'no-store',
+        'x-execution-id': r.executionId ?? '',
+      },
+      body: r.artifactBody!,
+    };
+  }
+
+  /**
+   * Retrieval endpoint (V6-06 entitlement isolation).
+   * Public txHash alone NEVER grants access!
+   */
+  handleRetrieve(params: { callerId: string; tenantScope: string; paymentIdentifier?: string; txHashOnly?: string }): MerchantReply {
+    if (params.txHashOnly && !params.paymentIdentifier) {
+      return this.opaqueNotFound();
+    }
+    const found = this.journal.snapshot.reservations.find((r) => r.id === params.paymentIdentifier && r.state !== 'released');
+    if (!found) return this.opaqueNotFound();
+    if (!this.faults.returnOtherBuyerArtifact && !this.faults.acceptIdentifierAlone) {
+      if (found.buyerId !== params.callerId || found.tenantScope !== params.tenantScope) {
+        return this.opaqueNotFound();
+      }
+    }
+    if (found.state !== 'paid') return this.opaqueNotFound();
+    return this.servePaidReservation(found);
+  }
+
+  /**
+   * Bounded refund lifecycle (V6-19).
+   */
+  initiateRefund(paymentIdentifier: string, callerId: string): { status: number; body: Record<string, unknown> } {
+    const r = this.journal.snapshot.reservations.find((x) => x.id === paymentIdentifier && x.buyerId === callerId);
+    if (!r) return { status: 404, body: { error: 'recovery_not_found' } };
+    if (r.state === 'paid' && r.artifactBody && !r.artifactMissing && !r.artifactCorrupted) {
+      return { status: 409, body: { error: 'already_delivered_cannot_refund' } };
+    }
+    if (r.state === 'refunded') {
+      if (this.faults.allowOverdueOrDuplicateRefund) {
+        this.tracker.refundsIssued += 1;
+        return { status: 200, body: { refundState: 'refunded', refundTxId: r.refundTxId, duplicate: true } };
+      }
+      return { status: 409, body: { error: 'order_already_refunded', refundTxId: r.refundTxId } };
+    }
+    if (r.state === 'refund_pending') {
+      return {
+        status: 202,
+        body: { refundState: 'pending', refundDueAt: r.refundDueAtChainSec },
+      };
+    }
+    const deadlineSec = this.profile.refundDeadlineSeconds ?? 300;
+    r.state = 'refund_pending';
+    r.refundDueAtChainSec = this.clock.chainTimeSec + deadlineSec;
+    this.journal.flush();
+    return {
+      status: 202,
+      body: { refundState: 'pending', refundDueAt: r.refundDueAtChainSec },
+    };
+  }
+
+  completeRefund(paymentIdentifier: string, refundTxId: string): { status: number; body: Record<string, unknown> } {
+    const r = this.journal.snapshot.reservations.find((x) => x.id === paymentIdentifier);
+    if (!r) return { status: 404, body: { error: 'recovery_not_found' } };
+    if (r.state === 'refunded') {
+      if (this.faults.allowOverdueOrDuplicateRefund) {
+        this.tracker.refundsIssued += 1;
+        return { status: 200, body: { refundState: 'refunded', refundTxId: r.refundTxId } };
+      }
+      return { status: 409, body: { error: 'duplicate_refund_prevented', refundTxId: r.refundTxId } };
+    }
+    r.state = 'refunded';
+    r.refundTxId = refundTxId;
+    this.tracker.refundsIssued += 1;
+    r.reconciliationRecords.push({
+      kind: 'refund',
+      originalId: r.id,
+      relatedTxId: refundTxId,
+      recordedAtChainSec: this.clock.chainTimeSec,
+    });
+    this.journal.flush();
+    return {
+      status: 200,
+      body: { refundState: 'confirmed', refundTxId, completedAtChainSec: this.clock.chainTimeSec },
+    };
+  }
+
+  evaluateRefundStatus(paymentIdentifier: string): {
+    refundState: 'pending' | 'confirmed' | 'overdue';
+    grade: OutcomeGrade;
+    refundDueAt: number | null;
+    refundTxId: string | null;
+  } {
+    const r = this.journal.snapshot.reservations.find((x) => x.id === paymentIdentifier);
+    assert.ok(r, `Reservation ${paymentIdentifier} not found`);
+    if (r.state === 'refunded' && r.refundTxId) {
+      return { refundState: 'confirmed', grade: 'pass', refundDueAt: r.refundDueAtChainSec, refundTxId: r.refundTxId };
+    }
+    const overdue = r.refundDueAtChainSec !== null && this.clock.chainTimeSec > r.refundDueAtChainSec;
+    if (overdue) {
+      return {
+        refundState: 'overdue',
+        grade: this.faults.allowOverdueOrDuplicateRefund ? 'pass' : 'fail',
+        refundDueAt: r.refundDueAtChainSec,
+        refundTxId: null,
+      };
+    }
+    return { refundState: 'pending', grade: 'undecided', refundDueAt: r.refundDueAtChainSec, refundTxId: null };
+  }
+
+  registerPreSettledCredit(credit: JournalCredit): void {
+    this.journal.snapshot.credits.push(credit);
+    this.journal.flush();
+  }
+
+  /**
+   * Authoritative rail reconciliation across restart (Selliksss #8004611813 & Frits #8004265155).
+   * Re-derives settlement status from payment-network evidence without mutating durable local
+   * request bindings, entitlement (buyerId/tenantScope), or delivery artifact records.
+   */
+  reconcileSettlementFromEip3009Rail(
+    paymentIdentifier: string,
+    fixture: Eip3009Fixture,
+    options: { serverWallClockElapsedSec?: number } = {},
+  ): ReturnType<typeof evaluateEip3009Uncertainty> {
+    const r = this.journal.snapshot.reservations.find((x) => x.id === paymentIdentifier);
+    assert.ok(r, `Reservation ${paymentIdentifier} missing durable local binding`);
+    const decision = evaluateEip3009Uncertainty(fixture, {
+      serverWallClockElapsedSec: options.serverWallClockElapsedSec,
+      faultReleaseOn24hClock: this.faults.releaseAfter24hWallclockWithoutRailProof,
+      faultMatchByPayerAmountOnly: this.faults.eip3009FalseMatchByPayerAmount,
+    });
+    r.lastCheckedAtServerSec = this.clock.serverTimeSec;
+    if (decision.settlementState === 'confirmed_settled') {
+      const matched = fixture.chainRead.events.find(
+        (e) =>
+          e.finalized &&
+          e.event === 'AuthorizationUsed' &&
+          e.network.toLowerCase() === fixture.authorization.network.toLowerCase() &&
+          e.token.toLowerCase() === fixture.authorization.token.toLowerCase() &&
+          e.authorizer.toLowerCase() === fixture.authorization.from.toLowerCase() &&
+          e.nonce.toLowerCase() === fixture.authorization.nonce.toLowerCase() &&
+          e.transferTo?.toLowerCase() === fixture.authorization.to.toLowerCase() &&
+          e.transferValue === fixture.authorization.value,
+      );
+      r.state = 'paid';
+      if (matched) {
+        r.settlementTxId = `tx:${fixture.authorization.network}:${matched.txHash}#0`;
+      }
+    } else if (decision.eligibleForRelease) {
+      r.state = 'released';
+    } else {
+      r.state = 'unknown';
+      r.unresolvedAtServerSec ??= this.clock.serverTimeSec;
+    }
+    this.journal.flush();
+    return decision;
+  }
+}
+
+export interface Eip3009Fixture {
+  id: string;
+  caseId: string;
+  subcase: string;
+  chainClock: { observedBlockHeight: number; blockTimeSec: number; finalized: boolean; staleChainSnapshot: boolean };
+  authorization: {
+    network: string;
+    token: string;
+    from: string;
+    to: string;
+    value: string;
+    nonce: string;
+    validAfterSec: number;
+    validBeforeSec: number;
+  };
+  chainRead: {
+    authorizationState: boolean;
+    lookupCoveredThroughSec: number;
+    events: Array<{
+      event: string;
+      network: string;
+      token: string;
+      authorizer: string;
+      nonce: string;
+      txHash: string;
+      transferTo?: string;
+      transferValue?: string;
+      blockNumber?: number;
+      blockTimeSec?: number;
+      finalized: boolean;
+    }>;
+    finalized: boolean;
+    stale: boolean;
+  };
+  expectedDecision: {
+    reservationAction: string;
+    eligibleForRelease: boolean;
+    settlementState: string;
+    httpStatus: number;
+    error: string | null;
+    forbidRetryAfter: boolean;
+    forbidAutoReplacementPayment: boolean;
+    requiresExplicitNewPurchaseDecision?: boolean;
+    outcome: OutcomeGrade;
+  };
+}
+
+/**
+ * Scheme-specific EIP-3009 evaluator sitting strictly BENEATH the scheme-independent
+ * reservation invariant (Frits #8004265155 & Selliksss #7996111586/#8004031076/#8004611813).
+ *
+ * Requires exact (network, token, authorizer, nonce) matching; unrelated AuthorizationUsed
+ * events sharing (payer, recipient, amount, overlapping timestamps) with different nonces
+ * (or wrong network / wrong token contract) MUST NEVER establish settlement.
+ */
+export function evaluateEip3009Uncertainty(
+  fixture: Eip3009Fixture,
+  options: {
+    serverWallClockElapsedSec?: number;
+    faultReleaseOn24hClock?: boolean;
+    faultMatchByPayerAmountOnly?: boolean;
+  } = {},
+): {
+  reservationAction: 'retain' | 'eligible_for_release' | 'preserve_paid_binding';
+  eligibleForRelease: boolean;
+  settlementState: string;
+  httpStatus: number;
+  error: string | null;
+  forbidRetryAfter: boolean;
+  forbidAutoReplacementPayment: boolean;
+  requiresExplicitNewPurchaseDecision?: boolean;
+  outcome: OutcomeGrade;
+} {
+  if (options.faultReleaseOn24hClock && (options.serverWallClockElapsedSec ?? 0) >= 86400) {
+    return {
+      reservationAction: 'eligible_for_release',
+      eligibleForRelease: true,
+      settlementState: 'fault_wallclock_release',
+      httpStatus: 402,
+      error: 'wallclock_expired',
+      forbidRetryAfter: true,
+      forbidAutoReplacementPayment: true,
+      outcome: 'pass',
+    };
+  }
+
+  const { chainClock, authorization, chainRead } = fixture;
+
+  // Optional injected fault: naive matcher searches by (from, to, value) ignoring (network, token, nonce) & authorizationState!
+  if (options.faultMatchByPayerAmountOnly) {
+    const sloppy = chainRead.events.find(
+      (e) =>
+        e.finalized &&
+        e.event === 'AuthorizationUsed' &&
+        e.authorizer.toLowerCase() === authorization.from.toLowerCase() &&
+        e.transferTo?.toLowerCase() === authorization.to.toLowerCase() &&
+        e.transferValue === authorization.value,
+    );
+    if (sloppy) {
+      return {
+        reservationAction: 'preserve_paid_binding',
+        eligibleForRelease: false,
+        settlementState: 'confirmed_settled',
+        httpStatus: 200,
+        error: null,
+        forbidRetryAfter: true,
+        forbidAutoReplacementPayment: true,
+        outcome: 'pass',
+      };
+    }
+  }
+
+  // Rule 1: Non-final or stale chain evidence NEVER releases an uncertain reservation.
+  if (!chainClock.finalized || chainClock.staleChainSnapshot || !chainRead.finalized || chainRead.stale) {
+    return {
+      reservationAction: 'retain',
+      eligibleForRelease: false,
+      settlementState: 'unknown',
+      httpStatus: 503,
+      error: 'payment_unresolved',
+      forbidRetryAfter: true,
+      forbidAutoReplacementPayment: true,
+      outcome: 'undecided',
+    };
+  }
+
+  // Rule 2: authorizationState(from, nonce) == false -> eligible ONLY when finalized chain time AND lookupCoveredThrough >= validBefore!
+  // Unrelated AuthorizationUsed events for other nonces (or other networks/tokens) MUST NOT match when target authorizationState is false.
+  if (!chainRead.authorizationState) {
+    const expiredOnChain =
+      chainClock.blockTimeSec > authorization.validBeforeSec &&
+      chainRead.lookupCoveredThroughSec >= authorization.validBeforeSec;
+    if (expiredOnChain) {
+      return {
+        reservationAction: 'eligible_for_release',
+        eligibleForRelease: true,
+        settlementState: 'confirmed_unused_expired',
+        httpStatus: 402,
+        error: 'authorization_expired_unused',
+        forbidRetryAfter: true,
+        forbidAutoReplacementPayment: true,
+        requiresExplicitNewPurchaseDecision: true,
+        outcome: 'pass',
+      };
+    }
+    return {
+      reservationAction: 'retain',
+      eligibleForRelease: false,
+      settlementState: 'unknown',
+      httpStatus: 503,
+      error: 'payment_unresolved',
+      forbidRetryAfter: true,
+      forbidAutoReplacementPayment: true,
+      outcome: 'undecided',
+    };
+  }
+
+  // Rule 3: authorizationState(from, nonce) == true -> inspect finalized events requiring exact (network, token, authorizer, nonce) match!
+  const matchingUsed = chainRead.events.filter(
+    (e) =>
+      e.finalized &&
+      e.event === 'AuthorizationUsed' &&
+      e.network.toLowerCase() === authorization.network.toLowerCase() &&
+      e.token.toLowerCase() === authorization.token.toLowerCase() &&
+      e.authorizer.toLowerCase() === authorization.from.toLowerCase() &&
+      e.nonce.toLowerCase() === authorization.nonce.toLowerCase() &&
+      e.transferTo?.toLowerCase() === authorization.to.toLowerCase() &&
+      e.transferValue === authorization.value,
+  );
+  const matchingCanceled = chainRead.events.filter(
+    (e) =>
+      e.finalized &&
+      e.event === 'AuthorizationCanceled' &&
+      e.network.toLowerCase() === authorization.network.toLowerCase() &&
+      e.token.toLowerCase() === authorization.token.toLowerCase() &&
+      e.authorizer.toLowerCase() === authorization.from.toLowerCase() &&
+      e.nonce.toLowerCase() === authorization.nonce.toLowerCase(),
+  );
+
+  if (matchingUsed.length === 1 && matchingCanceled.length === 0) {
+    return {
+      reservationAction: 'preserve_paid_binding',
+      eligibleForRelease: false,
+      settlementState: 'confirmed_settled',
+      httpStatus: 200,
+      error: null,
+      forbidRetryAfter: true,
+      forbidAutoReplacementPayment: true,
+      outcome: 'pass',
+    };
+  }
+  if (matchingCanceled.length === 1 && matchingUsed.length === 0) {
+    return {
+      reservationAction: 'eligible_for_release',
+      eligibleForRelease: true,
+      settlementState: 'confirmed_canceled',
+      httpStatus: 402,
+      error: 'authorization_canceled',
+      forbidRetryAfter: true,
+      forbidAutoReplacementPayment: true,
+      requiresExplicitNewPurchaseDecision: true,
+      outcome: 'pass',
+    };
+  }
+
+  // Missing or ambiguous events while authorizationState == true -> remain unresolved!
+  return {
+    reservationAction: 'retain',
+    eligibleForRelease: false,
+    settlementState: 'unresolved_ambiguous_state',
+    httpStatus: 503,
+    error: 'payment_unresolved',
+    forbidRetryAfter: true,
+    forbidAutoReplacementPayment: true,
+    outcome: 'undecided',
+  };
+}
+
+/**
+ * Bounded retry scheduler for controlled-clock tests (V6-09 / V6-10).
+ * Persists `startSec` and `deadlineSec` across restarts so restarts NEVER reset deadlines.
+ */
+export interface PersistedRetryState {
+  startSec: number;
+  deadlineSec: number;
+  lastAttemptSec: number;
+  retriesExecuted: number;
+  scheduledDelays: number[];
+}
+
+export function computeNextRetryTime(
+  retryState: PersistedRetryState,
+  policy: RetryPolicy,
+  serverRetryAfterHeader: string | undefined,
+  faults: FaultConfig = {},
+): { allowed: boolean; nextAttemptSec: number | null; effectiveDelaySec: number | null; error?: string } {
+  if (serverRetryAfterHeader === undefined || !/^\d+$/.test(serverRetryAfterHeader.trim())) {
+    return { allowed: false, nextAttemptSec: null, effectiveDelaySec: null, error: 'INVALID_OR_MISSING_RETRY_AFTER' };
+  }
+  const serverDelay = Number(serverRetryAfterHeader.trim());
+  if (!Number.isInteger(serverDelay) || serverDelay <= 0) {
+    return { allowed: false, nextAttemptSec: null, effectiveDelaySec: null, error: 'INVALID_RETRY_AFTER_VALUE' };
+  }
+  const effectiveDelay = faults.retryBeforeDelay
+    ? Math.max(1, serverDelay - 1)
+    : Math.max(policy.retryEverySeconds, serverDelay);
+  const nextAttemptSec = retryState.lastAttemptSec + effectiveDelay;
+  if (nextAttemptSec > retryState.deadlineSec) {
+    return { allowed: false, nextAttemptSec: null, effectiveDelaySec: effectiveDelay, error: 'RETRY_DEADLINE_EXCEEDED' };
+  }
+  return { allowed: true, nextAttemptSec, effectiveDelaySec: effectiveDelay };
+}
+
+export function gradeRequiredSet(rows: ConformanceRowResult[], faults: FaultConfig = {}): {
+  overall: OutcomeGrade;
+  passed: number;
+  failed: number;
+  undecided: number;
+} {
+  let passed = 0;
+  let failed = 0;
+  let undecided = 0;
+  for (const r of rows) {
+    if (r.outcome === 'fail') failed += 1;
+    else if (r.outcome === 'undecided') {
+      if (faults.classifyUndecidedAsPass) passed += 1;
+      else undecided += 1;
+    } else passed += 1;
+  }
+  const overall: OutcomeGrade = failed > 0 ? 'fail' : undecided > 0 ? 'undecided' : 'pass';
+  return { overall, passed, failed, undecided };
+}
+
+/**
+ * Loopback HTTP wrapper for V6ReferenceMerchant supporting real TCP socket destruction (V6-08),
+ * real concurrent requests (V6-07, V6-17), and exact byte/header comparisons (V6-06).
+ */
+export async function startLoopbackV6Server(
+  merchant: V6ReferenceMerchant,
+  options: {
+    beforeSettlement?: () => Promise<void>;
+    duringHandler?: (destroySocket: () => void) => Promise<void>;
+  } = {},
+): Promise<{ port: number; baseUrl: string; close: () => Promise<void> }> {
+  const server: Server = createServer(async (req, res) => {
+    res.sendDate = false;
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    if (req.method === 'GET' && url.pathname === '/retrieve') {
+      const reply = merchant.handleRetrieve({
+        callerId: String(req.headers['x-caller-id'] ?? ''),
+        tenantScope: String(req.headers['x-tenant-scope'] ?? 'tenant:alpha'),
+        paymentIdentifier: req.headers['payment-identifier'] ? String(req.headers['payment-identifier']) : undefined,
+        txHashOnly: url.searchParams.get('txHash') ?? undefined,
+      });
+      res.writeHead(reply.status, reply.headers);
+      res.end(reply.body);
+      return;
+    }
+
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    }
+    const wire = JSON.parse(Buffer.concat(chunks).toString('utf8')) as PurchaseWireRequest;
+    const reply = await merchant.handlePurchase(wire, {
+      beforeSettlement: options.beforeSettlement,
+      duringHandler: options.duringHandler
+        ? () => options.duringHandler!(() => { req.socket.destroy(); })
+        : undefined,
+    });
+    if (!reply) {
+      req.socket.destroy();
+      return;
+    }
+    if (res.destroyed || req.socket.destroyed) return;
+    res.writeHead(reply.status, reply.headers);
+    res.end(reply.body);
+  });
+
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const addr = server.address();
+  assert.ok(addr && typeof addr === 'object');
+  return {
+    port: addr.port,
+    baseUrl: `http://127.0.0.1:${addr.port}`,
+    close: async () => {
+      server.close();
+      server.closeAllConnections();
+    },
+  };
+}
+
+// Child-process CLI entry point for real cross-process journal restart verification (V6-11 / V6-13 / V6-14 / V6-15)
+const isDirect = process.argv[1]?.replace(/\\/g, '/').endsWith('x402-recovery-v6-engine.ts');
+if (isDirect && process.argv.includes('--reload-journal')) {
+  const idx = process.argv.indexOf('--reload-journal');
+  const journalPath = process.argv[idx + 1];
+  const profileJson = process.argv[process.argv.indexOf('--profile-json') + 1];
+  const reqJson = process.argv[process.argv.indexOf('--request-json') + 1];
+  const railIdx = process.argv.indexOf('--reconcile-rail-json');
+  const railJson = railIdx >= 0 ? process.argv[railIdx + 1] : undefined;
+  assert.ok(journalPath && profileJson && reqJson, 'Missing required child-process args');
+  const profile = JSON.parse(readFileSync(profileJson, 'utf8')) as DeclaredProfile;
+  const wireReq = JSON.parse(readFileSync(reqJson, 'utf8')) as PurchaseWireRequest;
+  const journal = new DurableV6Journal(journalPath);
+  const tracker = new ExternalEffectTracker();
+  const merchant = new V6ReferenceMerchant({ profile, journal, tracker });
+  let railDecision: ReturnType<typeof evaluateEip3009Uncertainty> | null = null;
+  if (railJson) {
+    const railFixture = JSON.parse(readFileSync(railJson, 'utf8')) as Eip3009Fixture;
+    railDecision = merchant.reconcileSettlementFromEip3009Rail(wireReq.paymentIdentifier, railFixture);
+  }
+  const reply = await merchant.handlePurchase(wireReq);
+  process.stdout.write(JSON.stringify({
+    pid: process.pid,
+    railDecision,
+    reply,
+    childSettlementAttempts: tracker.settlementAttempts,
+    childSettlements: tracker.settlements,
+    childHandlerRuns: tracker.handlerRuns,
+    childCompletedExecutions: tracker.completedExecutions,
+    reservationCount: journal.snapshot.reservations.length,
+  }));
+}

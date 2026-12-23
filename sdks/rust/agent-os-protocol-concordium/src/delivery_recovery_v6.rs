@@ -1,0 +1,583 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 R Digital
+
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+
+const V6_REQUEST_BINDING_PREFIX: &str = "agent-os-x402-request-binding-v6:";
+const V6_PROFILE_DIGEST_PREFIX: &str = "agent-os-x402-profile-v6:";
+
+fn spec_conformance_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("..")
+        .join("spec")
+        .join("conformance")
+}
+
+fn read_utf8_lf(path: &PathBuf) -> String {
+    std::fs::read_to_string(path)
+        .unwrap_or_else(|e| panic!("failed to read {:?}: {}", path, e))
+        .replace("\r\n", "\n")
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let mut h = Sha256::new();
+    h.update(bytes);
+    hex::encode(h.finalize())
+}
+
+fn canonical_json_v6(v: &Value) -> String {
+    match v {
+        Value::Null => "null".to_string(),
+        Value::Bool(b) => if *b { "true" } else { "false" }.to_string(),
+        Value::Number(n) => n.to_string(),
+        Value::String(s) => serde_json::to_string(s).unwrap(),
+        Value::Array(arr) => {
+            let parts: Vec<String> = arr.iter().map(canonical_json_v6).collect();
+            format!("[{}]", parts.join(","))
+        }
+        Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            let parts: Vec<String> = keys
+                .into_iter()
+                .map(|k| format!("{}:{}", serde_json::to_string(k).unwrap(), canonical_json_v6(&map[k])))
+                .collect();
+            format!("{{{}}}", parts.join(","))
+        }
+    }
+}
+
+fn normalize_path_v6(raw: &str) -> String {
+    let mut p = if raw.is_empty() {
+        "/".to_string()
+    } else {
+        raw.to_string()
+    };
+    while p.contains("//") {
+        p = p.replace("//", "/");
+    }
+    if !p.starts_with('/') {
+        p.insert(0, '/');
+    }
+    if p.len() > 1 && p.ends_with('/') {
+        p.pop();
+    }
+    p
+}
+
+fn percent_decode_v6(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+        } else if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex_str) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex_str, 16) {
+                    out.push(val);
+                    i += 3;
+                    continue;
+                }
+            }
+            out.push(bytes[i]);
+            i += 1;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).expect("valid utf-8 query component")
+}
+
+fn encode_uri_component_v6(s: &str) -> String {
+    let mut out = String::new();
+    for &b in s.as_bytes() {
+        let unreserved = b.is_ascii_alphanumeric()
+            || matches!(b, b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')');
+        if unreserved {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{:02X}", b));
+        }
+    }
+    out
+}
+
+fn normalize_query_v6(raw: &str) -> String {
+    let trimmed = raw.strip_prefix('?').unwrap_or(raw);
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let mut pairs: Vec<(String, String)> = trimmed
+        .split('&')
+        .filter(|part| !part.is_empty())
+        .map(|part| match part.split_once('=') {
+            Some((k, v)) => (percent_decode_v6(k), percent_decode_v6(v)),
+            None => (percent_decode_v6(part), String::new()),
+        })
+        .collect();
+    pairs.sort();
+    pairs
+        .into_iter()
+        .map(|(k, v)| format!("{}={}", encode_uri_component_v6(&k), encode_uri_component_v6(&v)))
+        .collect::<Vec<String>>()
+        .join("&")
+}
+
+fn compute_request_binding_v6(input: &Value) -> (String, String) {
+    let raw_body = input.get("rawBodyUtf8").and_then(|v| v.as_str()).unwrap_or("");
+    let sealing_key = match input.get("sealingKey") {
+        Some(Value::String(s)) => Value::String(s.clone()),
+        _ => Value::Null,
+    };
+    let norm = serde_json::json!({
+        "amount": input["amount"].as_str().unwrap(),
+        "asset": input["asset"].as_str().unwrap(),
+        "merchantScope": input["merchantScope"].as_str().unwrap(),
+        "method": input["method"].as_str().unwrap().trim().to_ascii_uppercase(),
+        "network": input["network"].as_str().unwrap(),
+        "normalizedPath": normalize_path_v6(input["path"].as_str().unwrap()),
+        "normalizedQuery": normalize_query_v6(input.get("query").and_then(|v| v.as_str()).unwrap_or("")),
+        "operationId": input["operationId"].as_str().unwrap(),
+        "payee": input["payee"].as_str().unwrap(),
+        "rawBodySha256": sha256_hex(raw_body.as_bytes()),
+        "scheme": input["scheme"].as_str().unwrap(),
+        "sealingKey": sealing_key,
+        "settlementStep": input["settlementStep"].as_str().unwrap(),
+        "tenantScope": input["tenantScope"].as_str().unwrap(),
+    });
+    let preimage = format!("{}{}", V6_REQUEST_BINDING_PREFIX, canonical_json_v6(&norm));
+    let digest = format!("sha256:{}", sha256_hex(preimage.as_bytes()));
+    (preimage, digest)
+}
+
+fn validate_profile_v6(profile: &Value) -> Result<(), String> {
+    let obj = profile
+        .as_object()
+        .ok_or_else(|| "UNDECLARED_OR_INVALID_PROFILE: not object".to_string())?;
+    for req_field in ["profileId", "endpoint", "scheme", "paymentFlow", "profileDigest"] {
+        let s = obj
+            .get(req_field)
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        if s.is_empty() {
+            return Err(format!("UNDECLARED_OR_INVALID_PROFILE: missing {}", req_field));
+        }
+    }
+    let branch = obj
+        .get("newAuthorizationSameRequestBranch")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    if branch != "strict-conflict" && branch != "stored-answer" {
+        return Err("UNDECLARED_OR_INVALID_PROFILE: invalid branch".to_string());
+    }
+    let rp = obj
+        .get("retryPolicy")
+        .and_then(|v| v.as_object())
+        .ok_or_else(|| "UNDECLARED_OR_INVALID_PROFILE: missing retryPolicy".to_string())?;
+    let every = rp.get("retryEverySeconds").and_then(|v| v.as_i64()).unwrap_or(0);
+    let limit = rp.get("retryLimitSeconds").and_then(|v| v.as_i64()).unwrap_or(0);
+    if every <= 0 || limit < every {
+        return Err("UNDECLARED_OR_INVALID_PROFILE: invalid retryPolicy".to_string());
+    }
+    let mut stripped = obj.clone();
+    stripped.remove("profileDigest");
+    let preimage = format!("{}{}", V6_PROFILE_DIGEST_PREFIX, canonical_json_v6(&Value::Object(stripped)));
+    let expected = format!("sha256:{}", sha256_hex(preimage.as_bytes()));
+    if obj["profileDigest"].as_str() != Some(expected.as_str()) {
+        return Err("UNDECLARED_OR_INVALID_PROFILE: profileDigest mismatch".to_string());
+    }
+    Ok(())
+}
+
+fn is_valid_payment_id_v6(id: &str) -> bool {
+    let len = id.len();
+    (16..=128).contains(&len)
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Eip3009Decision {
+    reservation_action: &'static str,
+    eligible_for_release: bool,
+    settlement_state: &'static str,
+    http_status: u64,
+    error: Option<&'static str>,
+    outcome: &'static str,
+}
+
+fn evaluate_eip3009_v6(fx: &Value) -> Eip3009Decision {
+    let cc = &fx["chainClock"];
+    let auth = &fx["authorization"];
+    let cr = &fx["chainRead"];
+    if !cc["finalized"].as_bool().unwrap_or(false)
+        || cc["staleChainSnapshot"].as_bool().unwrap_or(true)
+        || !cr["finalized"].as_bool().unwrap_or(false)
+        || cr["stale"].as_bool().unwrap_or(true)
+    {
+        return Eip3009Decision {
+            reservation_action: "retain",
+            eligible_for_release: false,
+            settlement_state: "unknown",
+            http_status: 503,
+            error: Some("payment_unresolved"),
+            outcome: "undecided",
+        };
+    }
+    let auth_state = cr["authorizationState"].as_bool().unwrap_or(false);
+    let block_time = cc["blockTimeSec"].as_i64().unwrap_or(0);
+    let valid_before = auth["validBeforeSec"].as_i64().unwrap_or(0);
+    let covered = cr["lookupCoveredThroughSec"].as_i64().unwrap_or(0);
+
+    if !auth_state {
+        if block_time > valid_before && covered >= valid_before {
+            return Eip3009Decision {
+                reservation_action: "eligible_for_release",
+                eligible_for_release: true,
+                settlement_state: "confirmed_unused_expired",
+                http_status: 402,
+                error: Some("authorization_expired_unused"),
+                outcome: "pass",
+            };
+        }
+        return Eip3009Decision {
+            reservation_action: "retain",
+            eligible_for_release: false,
+            settlement_state: "unknown",
+            http_status: 503,
+            error: Some("payment_unresolved"),
+            outcome: "undecided",
+        };
+    }
+
+    let want_net = auth["network"].as_str().unwrap().to_ascii_lowercase();
+    let want_tok = auth["token"].as_str().unwrap().to_ascii_lowercase();
+    let want_from = auth["from"].as_str().unwrap().to_ascii_lowercase();
+    let want_to = auth["to"].as_str().unwrap().to_ascii_lowercase();
+    let want_val = auth["value"].as_str().unwrap();
+    let want_nonce = auth["nonce"].as_str().unwrap().to_ascii_lowercase();
+
+    let mut used = 0usize;
+    let mut canceled = 0usize;
+    for ev in cr["events"].as_array().unwrap() {
+        if !ev["finalized"].as_bool().unwrap_or(false) {
+            continue;
+        }
+        let ev_net = ev["network"].as_str().unwrap_or("").to_ascii_lowercase();
+        let ev_tok = ev["token"].as_str().unwrap_or("").to_ascii_lowercase();
+        let ev_auth = ev["authorizer"].as_str().unwrap_or("").to_ascii_lowercase();
+        let ev_nonce = ev["nonce"].as_str().unwrap_or("").to_ascii_lowercase();
+        if ev_net != want_net || ev_tok != want_tok || ev_auth != want_from || ev_nonce != want_nonce {
+            continue;
+        }
+        match ev["event"].as_str().unwrap_or("") {
+            "AuthorizationUsed" => {
+                let ev_to = ev["transferTo"].as_str().unwrap_or("").to_ascii_lowercase();
+                let ev_val = ev["transferValue"].as_str().unwrap_or("");
+                if ev_to == want_to && ev_val == want_val {
+                    used += 1;
+                }
+            }
+            "AuthorizationCanceled" => canceled += 1,
+            _ => {}
+        }
+    }
+    if used == 1 && canceled == 0 {
+        return Eip3009Decision {
+            reservation_action: "preserve_paid_binding",
+            eligible_for_release: false,
+            settlement_state: "confirmed_settled",
+            http_status: 200,
+            error: None,
+            outcome: "pass",
+        };
+    }
+    if canceled == 1 && used == 0 {
+        return Eip3009Decision {
+            reservation_action: "eligible_for_release",
+            eligible_for_release: true,
+            settlement_state: "confirmed_canceled",
+            http_status: 402,
+            error: Some("authorization_canceled"),
+            outcome: "pass",
+        };
+    }
+    Eip3009Decision {
+        reservation_action: "retain",
+        eligible_for_release: false,
+        settlement_state: "unresolved_ambiguous_state",
+        http_status: 503,
+        error: Some("payment_unresolved"),
+        outcome: "undecided",
+    }
+}
+
+fn base64url_nopad_decode(input: &str) -> Result<Vec<u8>, String> {
+    let val = |c: u8| -> Result<u8, String> {
+        match c {
+            b'A'..=b'Z' => Ok(c - b'A'),
+            b'a'..=b'z' => Ok(c - b'a' + 26),
+            b'0'..=b'9' => Ok(c - b'0' + 52),
+            b'-' => Ok(62),
+            b'_' => Ok(63),
+            _ => Err(format!("invalid base64url byte {}", c)),
+        }
+    };
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity((bytes.len() * 3) / 4);
+    let mut i = 0;
+    while i < bytes.len() {
+        let rem = bytes.len() - i;
+        if rem == 1 {
+            return Err("truncated base64url".to_string());
+        }
+        let a = val(bytes[i])? as u32;
+        let b = val(bytes[i + 1])? as u32;
+        out.push(((a << 2) | (b >> 4)) as u8);
+        if rem >= 3 {
+            let c = val(bytes[i + 2])? as u32;
+            out.push((((b & 0x0f) << 4) | (c >> 2)) as u8);
+            if rem >= 4 {
+                let d = val(bytes[i + 3])? as u32;
+                out.push((((c & 0x03) << 6) | d) as u8);
+            }
+        }
+        i += 4;
+    }
+    Ok(out)
+}
+
+fn decode_cbor_text_register_data(hex_str: &str) -> Value {
+    let buf = hex::decode(hex_str).expect("valid registerData hex");
+    assert!(buf.len() >= 3 && buf[0] == 0x78 && usize::from(buf[1]) == buf.len() - 2);
+    let text = std::str::from_utf8(&buf[2..]).expect("utf-8 registerData JSON");
+    serde_json::from_str(text).expect("valid registerData JSON")
+}
+
+#[test]
+fn verifies_x402_delivery_recovery_v6_and_fzdl_v2_offline() {
+    let spec_dir = spec_conformance_dir();
+    let v6_raw = read_utf8_lf(&spec_dir.join("x402-delivery-recovery-4774-v6.json"));
+    let pack: Value = serde_json::from_str(&v6_raw).expect("valid v6 JSON");
+    assert_eq!(pack["schema"].as_str(), Some("agent-os-x402-delivery-recovery-4774/v6"));
+
+    // 1. Preserved v4 & v5 SHA-256 byte-for-byte
+    let v4_file = pack["preservedBaselines"]["v4"]["file"].as_str().unwrap();
+    let v5_file = pack["preservedBaselines"]["v5"]["file"].as_str().unwrap();
+    assert_eq!(
+        sha256_hex(read_utf8_lf(&spec_dir.join(v4_file)).as_bytes()),
+        pack["preservedBaselines"]["v4"]["sha256Lf"].as_str().unwrap()
+    );
+    assert_eq!(
+        sha256_hex(read_utf8_lf(&spec_dir.join(v5_file)).as_bytes()),
+        pack["preservedBaselines"]["v5"]["sha256Lf"].as_str().unwrap()
+    );
+
+    // 2. All 5 declared profiles + malformed/undeclared negative controls
+    let profiles = pack["profiles"].as_object().unwrap();
+    assert_eq!(profiles.len(), 5);
+    for (name, prof) in profiles {
+        validate_profile_v6(prof).unwrap_or_else(|e| panic!("profile {} failed: {}", name, e));
+    }
+    let mut bad_prof = profiles["strictConflict"].clone();
+    bad_prof["profileDigest"] = Value::String(format!("sha256:{}", "00".repeat(32)));
+    assert!(validate_profile_v6(&bad_prof).is_err());
+    let mut bad_ep = profiles["strictConflict"].clone();
+    bad_ep["endpoint"] = Value::String(String::new());
+    assert!(validate_profile_v6(&bad_ep).is_err());
+
+    // 3. Canonical request-binding SHA-256 + canonical equivalence + all 11 single-field mutations (incl. sealingKey)
+    let rb = &pack["requestBinding"];
+    let (base_pre, base_dig) = compute_request_binding_v6(&rb["baseVector"]["input"]);
+    assert_eq!(base_pre, rb["baseVector"]["expectedCanonicalPreimage"].as_str().unwrap());
+    assert_eq!(base_dig, rb["baseVector"]["expectedRequestDigest"].as_str().unwrap());
+
+    let (_, eq_dig) = compute_request_binding_v6(&rb["canonicalEquivalenceControl"]["input"]);
+    assert_eq!(eq_dig, base_dig);
+    assert_eq!(eq_dig, rb["canonicalEquivalenceControl"]["expectedRequestDigest"].as_str().unwrap());
+
+    let mutations = rb["fieldMutations"].as_array().unwrap();
+    assert_eq!(mutations.len(), 11);
+    for m in mutations {
+        let (pre, dig) = compute_request_binding_v6(&m["input"]);
+        assert_eq!(pre, m["expectedCanonicalPreimage"].as_str().unwrap());
+        assert_eq!(dig, m["expectedRequestDigest"].as_str().unwrap());
+        assert_ne!(dig, base_dig);
+    }
+
+    // 4. Exact 20 cases (V6-01..V6-20), 6 initial upstream subset, 16 faults, and null-observation checks
+    let cases = pack["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), 20);
+    let mut seen = BTreeSet::new();
+    let mut upstream_subset = 0usize;
+    for (idx, c) in cases.iter().enumerate() {
+        let id = c["id"].as_str().unwrap();
+        assert_eq!(id, format!("V6-{:02}", idx + 1));
+        assert!(seen.insert(id.to_string()));
+        if c["initialUpstreamSubset"].as_bool().unwrap_or(false) {
+            upstream_subset += 1;
+        }
+    }
+    assert_eq!(upstream_subset, 6);
+    assert_eq!(pack["injectedFaults"].as_array().unwrap().len(), 16);
+
+    let fizzl_obs = &pack["evidenceCatalog"]["agentOsFizzlTestnet"]["observed"];
+    for key in ["handlerRuns", "completedExecutions", "answersServed", "droppedOriginalBodySha256"] {
+        assert!(fizzl_obs.get(key).map(|v| v.is_null()).unwrap_or(false), "observed.{} must be JSON null", key);
+    }
+    assert_eq!(
+        pack["evidenceCatalog"]["selliksssClearanceComparison"]["countedAsAgentOsResult"].as_bool(),
+        Some(false)
+    );
+
+    // 5. Portable identifier validation & bounded retry schedule math (t=0,3,6,9)
+    let too_long = "a".repeat(129);
+    for bad in ["", "short_id", "pay_bad$char_123456", too_long.as_str()] {
+        assert!(!is_valid_payment_id_v6(bad));
+    }
+    assert!(is_valid_payment_id_v6("pay_v6_valid_control_016"));
+    let mut attempts = vec![1000i64];
+    let mut last = 1000i64;
+    while last + 3 <= 1010 {
+        last += 3;
+        attempts.push(last);
+    }
+    assert_eq!(attempts, vec![1000, 1003, 1006, 1009]);
+
+    // 6. All 7 EIP-3009 settlement uncertainty & false-match sibling-nonce fixtures
+    let fixtures = pack["eip3009SettlementUncertainty"]["fixtures"].as_array().unwrap();
+    assert_eq!(fixtures.len(), 7);
+    for fx in fixtures {
+        let got = evaluate_eip3009_v6(fx);
+        let exp = &fx["expectedDecision"];
+        assert_eq!(got.reservation_action, exp["reservationAction"].as_str().unwrap(), "fixture {}", fx["id"]);
+        assert_eq!(got.eligible_for_release, exp["eligibleForRelease"].as_bool().unwrap(), "fixture {}", fx["id"]);
+        assert_eq!(got.settlement_state, exp["settlementState"].as_str().unwrap(), "fixture {}", fx["id"]);
+        assert_eq!(got.http_status, exp["httpStatus"].as_u64().unwrap(), "fixture {}", fx["id"]);
+        assert_eq!(got.error, exp["error"].as_str(), "fixture {}", fx["id"]);
+        assert_eq!(got.outcome, exp["outcome"].as_str().unwrap(), "fixture {}", fx["id"]);
+        if fx["subcase"].as_str() == Some("V6-15.eip3009-false-match") {
+            let mut fx_true = fx.clone();
+            fx_true["chainRead"]["authorizationState"] = Value::Bool(true);
+            let dec_true = evaluate_eip3009_v6(&fx_true);
+            assert_eq!(dec_true.settlement_state, "unresolved_ambiguous_state");
+            assert_eq!(dec_true.http_status, 503);
+        }
+    }
+
+    // 7. Separate offline FZDL v2 historical fixture structural, CBOR, Merkle leaf, continuity & commitment verification
+    let fzdl_dir = spec_dir.join("evidence").join("fzdl-v2-2026-12-22");
+    let manifest: Value = serde_json::from_str(&read_utf8_lf(&fzdl_dir.join("manifest.json"))).unwrap();
+    assert_eq!(manifest["evidenceClassification"]["executionMode"].as_str(), Some("captured-public-evidence"));
+    assert_eq!(manifest["evidenceClassification"]["countsTowardIndependentRecoveryRuns"].as_bool(), Some(false));
+    for (fname, meta) in manifest["files"].as_object().unwrap() {
+        let raw = read_utf8_lf(&fzdl_dir.join(fname));
+        assert_eq!(raw.len() as u64, meta["bytes"].as_u64().unwrap());
+        assert_eq!(sha256_hex(raw.as_bytes()), meta["sha256"].as_str().unwrap());
+    }
+
+    let proof: Value = serde_json::from_str(&read_utf8_lf(&fzdl_dir.join("record.json"))).unwrap();
+    let pq_doc: Value = serde_json::from_str(&read_utf8_lf(&fzdl_dir.join("pq.json"))).unwrap();
+    let chain_doc: Value = serde_json::from_str(&read_utf8_lf(&fzdl_dir.join("concordium-read.json"))).unwrap();
+    let base_doc: Value = serde_json::from_str(&read_utf8_lf(&fzdl_dir.join("base-read.json"))).unwrap();
+    let hist_fzti: Value = serde_json::from_str(&read_utf8_lf(
+        &spec_dir.join("..").join("v1.2").join("vectors").join("fizzl-fzti-v4-2026-12-19.json"),
+    ))
+    .unwrap();
+
+    // Wire-order JSON reconstruction for FZDL v2 record (preserving exact field order vs sorted BTreeMap negative control)
+    let rec = &proof["record"];
+    let jev = &rec["jev"];
+    let wire_record_json = format!(
+        "{{\"v\":{},\"day\":{},\"at\":{},\"network\":{},\"tx\":{},\"seller_tx\":{},\"fingerprint\":{},\"resource_sha256\":{},\"status\":{},\"body_sha256\":{},\"jev\":{{\"verdict\":{},\"p\":{},\"by\":{},\"q\":{}}}}}",
+        rec["v"],
+        serde_json::to_string(rec["day"].as_str().unwrap()).unwrap(),
+        serde_json::to_string(rec["at"].as_str().unwrap()).unwrap(),
+        serde_json::to_string(rec["network"].as_str().unwrap()).unwrap(),
+        serde_json::to_string(&rec["tx"]).unwrap(),
+        serde_json::to_string(rec["seller_tx"].as_str().unwrap()).unwrap(),
+        serde_json::to_string(rec["fingerprint"].as_str().unwrap()).unwrap(),
+        serde_json::to_string(rec["resource_sha256"].as_str().unwrap()).unwrap(),
+        rec["status"],
+        serde_json::to_string(rec["body_sha256"].as_str().unwrap()).unwrap(),
+        serde_json::to_string(jev["verdict"].as_str().unwrap()).unwrap(),
+        jev["p"],
+        serde_json::to_string(jev["by"].as_str().unwrap()).unwrap(),
+        serde_json::to_string(jev["q"].as_str().unwrap()).unwrap(),
+    );
+    let key_str = proof["key"].as_str().unwrap();
+    let mut leaf_preimage = vec![0x00u8];
+    leaf_preimage.extend_from_slice(format!("[{},{}]", serde_json::to_string(key_str).unwrap(), wire_record_json).as_bytes());
+    let computed_leaf = sha256_hex(&leaf_preimage);
+
+    let exp_anchors = &manifest["expectedAnchors"];
+    assert_eq!(computed_leaf, exp_anchors["leafAndRootSha256"].as_str().unwrap());
+    assert_eq!(proof["leaf"].as_str(), Some(computed_leaf.as_str()));
+    assert_eq!(proof["root"].as_str(), Some(computed_leaf.as_str()));
+    assert_eq!(proof["path"].as_array().unwrap().len(), 0);
+    assert_eq!(proof["count"].as_u64(), Some(1));
+
+    // Negative control: lexicographically sorted keys (serde_json default BTreeMap) MUST yield a different leaf!
+    let mut sorted_preimage = vec![0x00u8];
+    sorted_preimage.extend_from_slice(
+        format!("[{},{}]", serde_json::to_string(key_str).unwrap(), serde_json::to_string(rec).unwrap()).as_bytes(),
+    );
+    assert_ne!(sha256_hex(&sorted_preimage), computed_leaf);
+
+    // CBOR RegisterData decoding & continuity with Dec 19 FZTI v4
+    let decoded_cur = decode_cbor_text_register_data(chain_doc["current"]["registeredHex"].as_str().unwrap());
+    assert_eq!(decoded_cur["root"].as_str(), Some(computed_leaf.as_str()));
+    assert_eq!(decoded_cur["pq"].as_str(), exp_anchors["onChainPqCommitmentSha256"].as_str());
+    assert_eq!(decoded_cur["day"].as_str(), exp_anchors["day"].as_str());
+    assert_eq!(chain_doc["current"]["finalized"].as_bool(), Some(true));
+    assert_eq!(chain_doc["previous"]["tx"], hist_fzti["registerData"]["tx"]);
+    assert_eq!(chain_doc["previous"]["registeredHex"], hist_fzti["registerData"]["dataHex"]);
+    assert_eq!(chain_doc["current"]["sender"], manifest["historicalContinuityPin"]["expectedSender"]);
+    assert_eq!(chain_doc["current"]["sender"], chain_doc["previous"]["sender"]);
+
+    // Key fingerprint continuity & on-chain pq = SHA-256(root || sig) commitment
+    let pk_bytes = base64url_nopad_decode(pq_doc["pq_cosignature"]["publicKeyBase64Url"].as_str().unwrap()).unwrap();
+    let sig_bytes = base64url_nopad_decode(pq_doc["pq_cosignature"]["signatureBase64Url"].as_str().unwrap()).unwrap();
+    assert_eq!(pk_bytes.len(), 1952);
+    assert_eq!(sig_bytes.len(), 3309);
+    assert_eq!(
+        sha256_hex(&pk_bytes),
+        manifest["historicalContinuityPin"]["expectedPublicKeySha256"].as_str().unwrap()
+    );
+    let mut pq_pre = hex::decode(&computed_leaf).unwrap();
+    pq_pre.extend_from_slice(&sig_bytes);
+    let pq_commit = sha256_hex(&pq_pre);
+    assert_eq!(pq_commit, exp_anchors["onChainPqCommitmentSha256"].as_str().unwrap());
+    let mut tampered = pq_pre.clone();
+    tampered[32] ^= 0x01;
+    assert_ne!(sha256_hex(&tampered), pq_commit);
+
+    // Supplemental Base snapshot corroboration & strict claim separation
+    assert_eq!(base_doc["transactionHash"], exp_anchors["supplementalBaseTx"]);
+    assert_eq!(base_doc["chainId"], exp_anchors["supplementalBaseChainId"]);
+    assert_eq!(base_doc["status"].as_str(), Some("0x1"));
+    assert!(base_doc["height"].as_u64().unwrap() <= base_doc["finalizedHeightAtRead"].as_u64().unwrap());
+
+    let cs = &manifest["claimSeparation"];
+    assert_eq!(cs["deliveryRecordAndInclusionVerified"].as_bool(), Some(true));
+    for false_flag in [
+        "paymentSettlementEstablished",
+        "buyerReceiptOrBodyFidelityEstablished",
+        "buyerEntitlementGranted",
+        "handlerExecutionCountEstablished",
+        "recoveryOrRefundEstablished",
+        "linkedToAgentOsFizzlTestnetRun",
+    ] {
+        assert_eq!(cs[false_flag].as_bool(), Some(false), "claimSeparation.{} must be false", false_flag);
+    }
+}

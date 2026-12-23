@@ -1,6 +1,10 @@
-# Reproducing delivery recovery v5
+# Reproducing delivery recovery v6, v5, and v4
 
-## Identifier and authorization checks
+> **v6 conformance pack & offline FZDL v2 evidence:** See [x402-delivery-recovery-4774-v6.md](./x402-delivery-recovery-4774-v6.md) for the complete 20-case v6 specification (`V6-01`–`V6-20`, dual declared profiles, 7 EIP-3009 uncertainty & sibling-nonce false-match fixtures, 16 injected-fault negative controls, and TypeScript/Go/Rust reproduction commands), and [evidence/fzdl-v2-2026-12-22/README.md](./evidence/fzdl-v2-2026-12-22/README.md) for the separate offline historical FZDL v2 anchor verification. The v4 and v5 corpora documented below remain preserved byte-for-byte.
+
+## Reproducing delivery recovery v5
+
+### Identifier and authorization checks
 
 The [v5 supplement](./x402-delivery-recovery-4774-v5.json) builds on the unchanged v4 corpus. Its 11 cases run in a separate TypeScript model. The existing Go and Rust tests continue to check the portable v4 data, including the two authorization digests v5 consumes. Run from the repository root with Node 22.18+ or 24.
 

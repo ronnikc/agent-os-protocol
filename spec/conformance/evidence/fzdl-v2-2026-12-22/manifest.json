@@ -1,0 +1,75 @@
+{
+  "schema": "agent-os-x402-fzdl-v2-historical-evidence/v1",
+  "evidenceClassification": {
+    "executionMode": "captured-public-evidence",
+    "evidenceSource": "independent-verification-of-first-party-published-record",
+    "countsTowardIndependentRecoveryRuns": false,
+    "separateFromLiveTestnetRun": "spec/conformance/evidence/fizzl-4774/testnet.json"
+  },
+  "capturedAtUtc": "2026-12-23T16:49:00Z",
+  "chainReadAtUtc": "2026-12-23T16:51:38.377Z",
+  "publisher": {
+    "name": "Fizzl (fizzl.eu)",
+    "github": "@Fizzl13",
+    "referenceComment": "https://github.com/x402-foundation/x402/issues/4774#issuecomment-7985773131"
+  },
+  "historicalContinuityPin": {
+    "fixturePath": "spec/v1.2/vectors/fizzl-fzti-v4-2026-12-19.json",
+    "historicalTx": "dac3f047dfee821996b9603114416b51ee5a28ab81c882ff3cdb6c0201e23bf6",
+    "expectedPublicKeySha256": "4ea8590d7bd6192ef58fac7a5e530639bb090e63d125aa44572df98ed2d7965a",
+    "expectedSender": "3t4YnWTTYwqLNQHcrYvE5bQWtgkfx8gMNwwm1dRbi61ofFURpp",
+    "scopeNote": "Establishes key and sender continuity across two public observations; establishes no legal owner or future key policy."
+  },
+  "expectedAnchors": {
+    "concordiumGenesis": "9dd9ca4d19e9393877d2c44b70f89acbfc0883c2243e5eeaecc0d1cd0503f478",
+    "concordiumTx": "87fb9661fe0bcfdb5322f6abb7b46d7d8c827bd4c18cd8df933bea7d432bcd10",
+    "concordiumBlock": "f9892bd4f471f647a093f010650f2c2f945e4db3730e8dfc1ff617645f89f959",
+    "concordiumBlockHeight": 55950243,
+    "day": "2026-12-22",
+    "fzdlVersion": 2,
+    "recordVersion": 1,
+    "recordCount": 1,
+    "recordKey": "fzp:b367b0934d1f6bed1aa11ef2f7ecafdf8f3d6b52a8df76f4a7f34ca0b3b472f1",
+    "leafAndRootSha256": "d09ab213561a1ffac8a49109bb2e3681222c73f1a629651a73eb6f4a78d33b49",
+    "onChainPqCommitmentSha256": "c71edb96cf2e796dc9a5ae42400294c3c103ca804eff00aa25741f0dafa7ed01",
+    "reportedAnswerBodySha256": "b9c9ae6df073ad3be612005685a609203ccae6ab21acd449129ca8a2ba66ca8d",
+    "mlDsa65Algorithm": "ML-DSA-65",
+    "mlDsa65NistFips": "FIPS-204",
+    "mlDsa65DomainPrefix": "agent-os-pq-attestation-v1:",
+    "publicKeyBytes": 1952,
+    "signatureBytes": 3309,
+    "supplementalBaseTx": "0x355c76fc990294d1fa0e4bc5cf14009e05a1b1dcf5eb8cd1d4063339a9755fba",
+    "supplementalBaseChainId": 8453,
+    "supplementalBaseHeight": 73649046
+  },
+  "claimSeparation": {
+    "deliveryRecordAndInclusionVerified": true,
+    "onChainFinalityAndPqCommitmentVerified": true,
+    "keyAndSenderContinuityVerified": true,
+    "supplementalBaseTxCorroborated": true,
+    "paymentSettlementEstablished": false,
+    "buyerReceiptOrBodyFidelityEstablished": false,
+    "buyerEntitlementGranted": false,
+    "handlerExecutionCountEstablished": false,
+    "recoveryOrRefundEstablished": false,
+    "linkedToAgentOsFizzlTestnetRun": false
+  },
+  "files": {
+    "record.json": {
+      "sha256": "509b7cefb5dbfa9c581305a5e08062dcbded8e2d766bdd0db6222ffe3fb50194",
+      "bytes": 1371
+    },
+    "pq.json": {
+      "sha256": "2555a68265f360180d429254368ec9517c3fa45f32a4d93290e5b06b45c57929",
+      "bytes": 8259
+    },
+    "concordium-read.json": {
+      "sha256": "70bae969b45dd37b401940f9534dfb6b68b314ffb07911d7c2f61621ef703c97",
+      "bytes": 3110
+    },
+    "base-read.json": {
+      "sha256": "82b8256e1cce7eeb5e94473a375c8f24a02a1367fdf25a6f7262f6afb8665dad",
+      "bytes": 412
+    }
+  }
+}

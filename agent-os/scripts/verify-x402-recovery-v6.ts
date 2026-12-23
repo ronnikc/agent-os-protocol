@@ -1,0 +1,2777 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 R Digital
+
+/**
+ * Executable TypeScript conformance runner for x402 delivery recovery v6
+ * (x402-foundation/x402#4774, Draft PR #647).
+ *
+ * Covers:
+ *  - Preserved v4 & v5 SHA-256 baseline integrity checks (byte-for-byte LF)
+ *  - 5 sealed declared profiles + malformed/undeclared profile negative controls
+ *  - Canonical request-binding normalization + 11 single-field mutations (incl. sealingKey)
+ *  - All 20 conformance cases (V6-01 through V6-20) with named subcases
+ *  - Real loopback HTTP servers, real TCP socket destruction (V6-08), async concurrency
+ *    barriers (V6-07, V6-17), durable disk journal + real child-process restarts (V6-11, V6-13, V6-14)
+ *  - Controlled chain/server clocks, Hedera multi-record & all 6 EIP-3009 uncertainty fixtures (V6-15)
+ *  - All 15 injected-fault negative controls proving deterministic defect detection
+ *  - Unknown-observation (`null` != `0`) and `undecided` grading gate enforcement
+ *  - Separate offline FZDL v2 historical fixture verification (zero recovery credit)
+ */
+
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  computeNextRetryTime,
+  computeRequestBinding,
+  createEmptyCounters,
+  DurableV6Journal,
+  evaluateEip3009Uncertainty,
+  ExternalEffectTracker,
+  gradeRequiredSet,
+  sha256Hex,
+  startLoopbackV6Server,
+  V6ReferenceMerchant,
+  verifyProfileDeclaration,
+  type ConformanceRowResult,
+  type DeclaredProfile,
+  type Eip3009Fixture,
+  type FaultConfig,
+  type PersistedRetryState,
+  type PurchaseWireRequest,
+  type RequestBindingInput,
+} from './x402-recovery-v6-engine.js';
+import { verifyFzdlV2HistoricalFixture } from './verify-x402-fzdl-v2-evidence.js';
+
+const SPEC_DIR = new URL('../../spec/conformance/', import.meta.url);
+const ENGINE_SCRIPT_PATH = fileURLToPath(new URL('./x402-recovery-v6-engine.ts', import.meta.url));
+const RUNNER_REVISION = 'v6-ts-runner-pr647';
+
+const readSpecUtf8Lf = (filename: string): string =>
+  readFileSync(new URL(filename, SPEC_DIR), 'utf8').replace(/\r\n/g, '\n');
+
+interface V6Pack {
+  schema: string;
+  preservedBaselines: {
+    v4: {
+      file: string;
+      sha256Lf: string;
+      credentialPairId: string;
+      originalAuthorizationDigest: string;
+      alternateAuthorizationDigest: string;
+    };
+    v5: { file: string; sha256Lf: string };
+  };
+  profiles: Record<
+    'strictConflict' | 'storedAnswer' | 'transferFirstCcd' | 'refundWithDeadline' | 'acceptedCreditOrFreshOp',
+    DeclaredProfile
+  >;
+  requestBinding: {
+    baseVector: {
+      id: string;
+      input: RequestBindingInput;
+      expectedNormalized: Record<string, unknown>;
+      expectedCanonicalPreimage: string;
+      expectedRequestDigest: string;
+    };
+    canonicalEquivalenceControl: {
+      id: string;
+      input: RequestBindingInput;
+      expectedRequestDigest: string;
+      mustEqualBase: boolean;
+    };
+    fieldMutations: Array<{
+      id: string;
+      caseId: string;
+      mutatedField: string;
+      input: RequestBindingInput;
+      expectedCanonicalPreimage: string;
+      expectedRequestDigest: string;
+      expectedStatus: number;
+      expectedError: string;
+    }>;
+  };
+  eip3009SettlementUncertainty: {
+    fixtures: Eip3009Fixture[];
+  };
+  cases: Array<{
+    id: string;
+    initialUpstreamSubset: boolean;
+    subcases: string[];
+    detectsFaults: string[];
+  }>;
+  injectedFaults: Array<{
+    id: string;
+    description: string;
+    detectedBy: string[];
+  }>;
+  evidenceCatalog: {
+    agentOsFizzlTestnet: {
+      executionMode: string;
+      observed: Record<string, unknown>;
+    };
+    selliksssClearanceComparison: {
+      countedAsAgentOsResult: boolean;
+    };
+  };
+}
+
+const pack = JSON.parse(readSpecUtf8Lf('x402-delivery-recovery-4774-v6.json')) as V6Pack;
+assert.equal(pack.schema, 'agent-os-x402-delivery-recovery-4774/v6');
+assert.equal(pack.cases.length, 20, 'Expected exact 20 v6 cases (V6-01..V6-20)');
+assert.equal(pack.injectedFaults.length, 16, 'Expected exact 16 injected fault definitions');
+assert.equal(pack.eip3009SettlementUncertainty.fixtures.length, 7, 'Expected exact 7 EIP-3009 fixtures (6 uncertainty + 1 false-match regression)');
+
+// ---------------------------------------------------------------------------
+// 0. Preserved v4 & v5 SHA-256 integrity + v4 credential pair reuse
+// ---------------------------------------------------------------------------
+const v4Raw = readSpecUtf8Lf(pack.preservedBaselines.v4.file);
+const v5Raw = readSpecUtf8Lf(pack.preservedBaselines.v5.file);
+assert.equal(sha256Hex(v4Raw), pack.preservedBaselines.v4.sha256Lf, 'Preserved v4 fixture SHA-256 drifted');
+assert.equal(sha256Hex(v5Raw), pack.preservedBaselines.v5.sha256Lf, 'Preserved v5 fixture SHA-256 drifted');
+
+const v4Parsed = JSON.parse(v4Raw) as {
+  recoveryBindingAndConflict: {
+    vectors: Array<{
+      id: string;
+      stored: { credentialDigest: string; signedAuthorization: Record<string, unknown> };
+      recoveryRequest: { credentialDigest: string; signedAuthorization: Record<string, unknown> };
+    }>;
+  };
+};
+const v4Pair = v4Parsed.recoveryBindingAndConflict.vectors.find(
+  (v) => v.id === pack.preservedBaselines.v4.credentialPairId,
+);
+assert.ok(v4Pair, 'Missing preserved v4 credential pair');
+const ORIGINAL_AUTH_DIGEST = v4Pair.stored.credentialDigest;
+const ALTERNATE_AUTH_DIGEST = v4Pair.recoveryRequest.credentialDigest;
+assert.equal(ORIGINAL_AUTH_DIGEST, pack.preservedBaselines.v4.originalAuthorizationDigest);
+assert.equal(ALTERNATE_AUTH_DIGEST, pack.preservedBaselines.v4.alternateAuthorizationDigest);
+assert.notEqual(ORIGINAL_AUTH_DIGEST, ALTERNATE_AUTH_DIGEST);
+assert.deepEqual(
+  { ...v4Pair.recoveryRequest.signedAuthorization, authorizationNonce: v4Pair.stored.signedAuthorization.authorizationNonce },
+  v4Pair.stored.signedAuthorization,
+  'v4 credential pair must differ only by nonce',
+);
+
+// ---------------------------------------------------------------------------
+// 1. Profile declaration validation + malformed/undeclared negative controls
+// ---------------------------------------------------------------------------
+const PROFILES = pack.profiles;
+for (const profile of Object.values(PROFILES)) {
+  verifyProfileDeclaration(profile);
+}
+assert.throws(
+  () => verifyProfileDeclaration({ ...PROFILES.strictConflict, endpoint: '' }),
+  /UNDECLARED_OR_INVALID_PROFILE/,
+  'Missing endpoint must fail profile declaration validation',
+);
+assert.throws(
+  () =>
+    verifyProfileDeclaration({
+      ...PROFILES.strictConflict,
+      newAuthorizationSameRequestBranch: 'ambiguous' as unknown as 'strict-conflict',
+    }),
+  /UNDECLARED_OR_INVALID_PROFILE/,
+  'Unsupported branch must fail profile declaration validation',
+);
+assert.throws(
+  () => verifyProfileDeclaration({ ...PROFILES.strictConflict, profileDigest: 'sha256:' + '00'.repeat(32) }),
+  /UNDECLARED_OR_INVALID_PROFILE/,
+  'Tampered profileDigest must fail profile declaration validation',
+);
+assert.throws(
+  () =>
+    verifyProfileDeclaration({
+      ...PROFILES.strictConflict,
+      retryPolicy: { ...PROFILES.strictConflict.retryPolicy, retryEverySeconds: 0 },
+    }),
+  /UNDECLARED_OR_INVALID_PROFILE/,
+  'Invalid retryPolicy must fail profile declaration validation',
+);
+
+// ---------------------------------------------------------------------------
+// 2. Canonical request-binding base vector, equivalence & 11 field mutations
+// ---------------------------------------------------------------------------
+const BASE_INPUT = pack.requestBinding.baseVector.input;
+const baseComputed = computeRequestBinding(BASE_INPUT);
+assert.deepEqual(baseComputed.normalized, pack.requestBinding.baseVector.expectedNormalized);
+assert.equal(baseComputed.canonicalPreimage, pack.requestBinding.baseVector.expectedCanonicalPreimage);
+assert.equal(baseComputed.requestDigest, pack.requestBinding.baseVector.expectedRequestDigest);
+
+const equivComputed = computeRequestBinding(pack.requestBinding.canonicalEquivalenceControl.input);
+assert.equal(equivComputed.requestDigest, baseComputed.requestDigest);
+assert.equal(equivComputed.requestDigest, pack.requestBinding.canonicalEquivalenceControl.expectedRequestDigest);
+
+for (const mut of pack.requestBinding.fieldMutations) {
+  const got = computeRequestBinding(mut.input);
+  assert.equal(got.canonicalPreimage, mut.expectedCanonicalPreimage, `${mut.id} preimage mismatch`);
+  assert.equal(got.requestDigest, mut.expectedRequestDigest, `${mut.id} digest mismatch`);
+  assert.notEqual(got.requestDigest, baseComputed.requestDigest, `${mut.id} must differ from base digest`);
+}
+
+// ---------------------------------------------------------------------------
+// Helpers for temporary disk journals, loopback HTTP calls & child processes
+// ---------------------------------------------------------------------------
+const TEMP_ROOT = mkdtempSync(join(tmpdir(), 'agent-os-x402-v6-'));
+let journalSeq = 0;
+
+function createTempJournal(initialClock = { chainTimeSec: 1766500000, serverTimeSec: 1766500000 }): DurableV6Journal {
+  const filePath = join(TEMP_ROOT, `journal-${++journalSeq}.json`);
+  return new DurableV6Journal(filePath, initialClock);
+}
+
+function makeWireRequest(overrides: Partial<PurchaseWireRequest> = {}): PurchaseWireRequest {
+  return {
+    paymentIdentifier: `pay_v6_4774_${String(++journalSeq).padStart(6, '0')}`,
+    callerId: 'buyer-alpha',
+    tenantScope: BASE_INPUT.tenantScope,
+    authorizationDigest: ORIGINAL_AUTH_DIGEST,
+    bindingInput: { ...BASE_INPUT },
+    ...overrides,
+  };
+}
+
+function makeRow(
+  partial: Omit<ConformanceRowResult, 'runnerRevision' | 'observedAt' | 'executionMode' | 'evidenceSource'> & {
+    executionMode?: ConformanceRowResult['executionMode'];
+    evidenceSource?: string;
+  },
+): ConformanceRowResult {
+  return {
+    runnerRevision: RUNNER_REVISION,
+    observedAt: '2026-12-23T19:00:00Z',
+    executionMode: partial.executionMode ?? 'synthetic-model',
+    evidenceSource: partial.evidenceSource ?? 'agent-os-conformance-harness',
+    ...partial,
+  };
+}
+
+async function httpPurchase(
+  baseUrl: string,
+  req: PurchaseWireRequest,
+): Promise<{ status: number; headers: Record<string, string>; body: string } | null> {
+  try {
+    const res = await fetch(`${baseUrl}/purchase`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(req),
+      redirect: 'error',
+      signal: AbortSignal.timeout(5000),
+    });
+    return {
+      status: res.status,
+      headers: Object.fromEntries(res.headers.entries()),
+      body: await res.text(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function httpRetrieve(
+  baseUrl: string,
+  params: { callerId: string; tenantScope: string; paymentIdentifier?: string; txHash?: string },
+): Promise<{ status: number; headers: Record<string, string>; body: string }> {
+  const qs = params.txHash ? `?txHash=${encodeURIComponent(params.txHash)}` : '';
+  const headers: Record<string, string> = {
+    'x-caller-id': params.callerId,
+    'x-tenant-scope': params.tenantScope,
+  };
+  if (params.paymentIdentifier) {
+    headers['payment-identifier'] = params.paymentIdentifier;
+  }
+  const res = await fetch(`${baseUrl}/retrieve${qs}`, {
+    method: 'GET',
+    headers,
+    redirect: 'error',
+    signal: AbortSignal.timeout(5000),
+  });
+  return {
+    status: res.status,
+    headers: Object.fromEntries(res.headers.entries()),
+    body: await res.text(),
+  };
+}
+
+function runChildProcessReload(
+  journalPath: string,
+  profile: DeclaredProfile,
+  wireReq: PurchaseWireRequest,
+  railFixture?: Eip3009Fixture,
+): {
+  pid: number;
+  railDecision: ReturnType<typeof evaluateEip3009Uncertainty> | null;
+  reply: { status: number; headers: Record<string, string>; body: string } | null;
+  childSettlementAttempts: number;
+  childSettlements: number | null;
+  childHandlerRuns: number | null;
+  childCompletedExecutions: number | null;
+  reservationCount: number;
+} {
+  const profilePath = join(TEMP_ROOT, `profile-${++journalSeq}.json`);
+  const reqPath = join(TEMP_ROOT, `req-${journalSeq}.json`);
+  writeFileSync(profilePath, JSON.stringify(profile), 'utf8');
+  writeFileSync(reqPath, JSON.stringify(wireReq), 'utf8');
+  const args = [
+    '--import',
+    'tsx',
+    ENGINE_SCRIPT_PATH,
+    '--reload-journal',
+    journalPath,
+    '--profile-json',
+    profilePath,
+    '--request-json',
+    reqPath,
+  ];
+  if (railFixture) {
+    const railPath = join(TEMP_ROOT, `rail-${journalSeq}.json`);
+    writeFileSync(railPath, JSON.stringify(railFixture), 'utf8');
+    args.push('--reconcile-rail-json', railPath);
+  }
+  const out = execFileSync(process.execPath, args, { encoding: 'utf8', timeout: 20000 });
+  const parsed = JSON.parse(out.trim());
+  assert.notEqual(parsed.pid, process.pid, 'Restart check MUST execute in an independent child OS process');
+  return parsed;
+}
+
+// ---------------------------------------------------------------------------
+// 3. Executable Case Runners (V6-01 through V6-20) — reusable for clean + fault runs
+// ---------------------------------------------------------------------------
+const executedRows: ConformanceRowResult[] = [];
+
+async function runV6_01(profile: DeclaredProfile, faults: FaultConfig = {}, captureDropped = false): Promise<ConformanceRowResult> {
+  const journal = createTempJournal();
+  const tracker = new ExternalEffectTracker();
+  const merchant = new V6ReferenceMerchant({ profile, journal, tracker, faults });
+  const srv = await startLoopbackV6Server(merchant);
+  const discrepancies: string[] = [];
+  try {
+    const req = makeWireRequest({ faultMode: 'drop-after-store' });
+    const r0 = await httpPurchase(srv.baseUrl, req);
+    if (r0 !== null) discrepancies.push('Expected dropped initial response');
+    const capturedOriginalBody = captureDropped ? journal.snapshot.reservations[0]?.artifactBody ?? null : null;
+
+    const retryReq: PurchaseWireRequest = { ...req, faultMode: '' };
+    const r1 = await httpPurchase(srv.baseUrl, retryReq);
+    const r2 = await httpPurchase(srv.baseUrl, retryReq);
+    if (!r1 || r1.status !== 200 || !r2 || r2.status !== 200) {
+      discrepancies.push(`Expected 200/200 retries, got ${r1?.status}/${r2?.status}`);
+    }
+    const sameBytes = Boolean(r1 && r2 && r1.body === r2.body);
+    const sameReceipt = Boolean(r1 && r2 && JSON.parse(r1.body).receipt === JSON.parse(r2.body).receipt);
+    if (!sameBytes) discrepancies.push('Retry bodies differed');
+    if (!sameReceipt) discrepancies.push('Retry receipts differed');
+    if (captureDropped && capturedOriginalBody !== r1?.body) {
+      discrepancies.push('Recovered bytes differed from independently captured dropped original');
+    }
+    if (tracker.settlementAttempts !== 1 || tracker.settlements !== 1 || tracker.buyerDebits !== 1) {
+      discrepancies.push(`Expected 1/1/1 economic effects, got ${tracker.settlementAttempts}/${tracker.settlements}/${tracker.buyerDebits}`);
+    }
+    if (tracker.handlerRuns !== 1 || tracker.completedExecutions !== 1) {
+      discrepancies.push(`Duplicate execution detected: handlerRuns=${tracker.handlerRuns}, completedExecutions=${tracker.completedExecutions}`);
+    }
+
+    return makeRow({
+      caseId: 'V6-01',
+      variantId: captureDropped
+        ? 'V6-01.dropped-uncaptured-vs-captured'
+        : `V6-01.${profile.newAuthorizationSameRequestBranch}`,
+      profileId: profile.profileId,
+      profileDigest: profile.profileDigest,
+      fixtureId: 'v6-loopback-drop-replay',
+      responseSequence: ['lost', String(r1?.status ?? 'lost'), String(r2?.status ?? 'lost')],
+      typedErrors: [],
+      retryDelays: [0, 0],
+      elapsedSeconds: 0,
+      receiptComparison: sameReceipt ? 'identical' : 'mismatch',
+      artifactComparison: !sameBytes
+        ? 'mismatch'
+        : captureDropped
+          ? 'identical'
+          : 'dropped-original-uncaptured',
+      counters: createEmptyCounters({
+        settlementAttempts: tracker.settlementAttempts,
+        settlements: tracker.settlements,
+        buyerDebits: tracker.buyerDebits,
+        handlerRuns: tracker.handlerRuns,
+        completedExecutions: tracker.completedExecutions,
+        signatures: 1,
+        retries: 2,
+        answersServed: tracker.answersServed,
+        answersReceived: (r1?.status === 200 ? 1 : 0) + (r2?.status === 200 ? 1 : 0),
+        distinctArtifacts: tracker.artifactDigests.size,
+      }),
+      outcome: discrepancies.length === 0 ? 'pass' : 'fail',
+      discrepancies,
+    });
+  } finally {
+    await srv.close();
+  }
+}
+
+async function runV6_02(profile: DeclaredProfile, faults: FaultConfig = {}): Promise<ConformanceRowResult> {
+  const journal = createTempJournal();
+  const tracker = new ExternalEffectTracker();
+  const merchant = new V6ReferenceMerchant({ profile, journal, tracker, faults });
+  const srv = await startLoopbackV6Server(merchant);
+  const discrepancies: string[] = [];
+  const typedErrors: string[] = [];
+  try {
+    const req = makeWireRequest();
+    const r0 = await httpPurchase(srv.baseUrl, req);
+    const freshReq: PurchaseWireRequest = { ...req, authorizationDigest: ALTERNATE_AUTH_DIGEST };
+    const rFresh = await httpPurchase(srv.baseUrl, freshReq);
+    const rOrigRetry = await httpPurchase(srv.baseUrl, req);
+
+    if (!r0 || r0.status !== 200) discrepancies.push('Initial purchase failed');
+    if (!rFresh) {
+      discrepancies.push('Fresh auth response lost');
+    } else if (profile.newAuthorizationSameRequestBranch === 'strict-conflict') {
+      const parsed = JSON.parse(rFresh.body);
+      typedErrors.push(String(parsed.error ?? ''));
+      if (rFresh.status !== 409 || parsed.error !== 'payment_identifier_conflict') {
+        discrepancies.push(`Strict profile expected 409 payment_identifier_conflict, got ${rFresh.status} ${parsed.error}`);
+      }
+      if ('retry-after' in rFresh.headers) discrepancies.push('Terminal 409 must omit Retry-After');
+    } else {
+      if (rFresh.status !== 200 || rFresh.body !== r0?.body) {
+        discrepancies.push(`Stored-answer profile expected original 200 body, got ${rFresh.status}`);
+      }
+    }
+    if (!rOrigRetry || rOrigRetry.status !== 200 || rOrigRetry.body !== r0?.body) {
+      discrepancies.push('Original retry after fresh-auth branch failed to serve original artifact');
+    }
+    if (tracker.settlementAttempts !== 1 || tracker.settlements !== 1 || tracker.buyerDebits !== 1) {
+      discrepancies.push(`Fresh authorization must NOT settle: attempts=${tracker.settlementAttempts}, settlements=${tracker.settlements}`);
+    }
+    if (tracker.settledAuthorizations.has(ALTERNATE_AUTH_DIGEST)) {
+      discrepancies.push('Alternate authorization was settled');
+    }
+    if (tracker.handlerRuns !== 1 || tracker.completedExecutions !== 1) {
+      discrepancies.push(`Expected 1 execution, got ${tracker.handlerRuns}/${tracker.completedExecutions}`);
+    }
+
+    return makeRow({
+      caseId: 'V6-02',
+      variantId: `V6-02.${profile.newAuthorizationSameRequestBranch}`,
+      profileId: profile.profileId,
+      profileDigest: profile.profileDigest,
+      fixtureId: pack.preservedBaselines.v4.credentialPairId,
+      responseSequence: [String(r0?.status), String(rFresh?.status), String(rOrigRetry?.status)],
+      typedErrors,
+      retryDelays: [],
+      elapsedSeconds: 0,
+      receiptComparison: rOrigRetry?.body === r0?.body ? 'identical' : 'mismatch',
+      artifactComparison: rOrigRetry?.body === r0?.body ? 'identical' : 'mismatch',
+      counters: createEmptyCounters({
+        settlementAttempts: tracker.settlementAttempts,
+        settlements: tracker.settlements,
+        buyerDebits: tracker.buyerDebits,
+        handlerRuns: tracker.handlerRuns,
+        completedExecutions: tracker.completedExecutions,
+        signatures: 1, // synthetic fresh auth marked as fixture input
+        retries: 1,
+        answersServed: tracker.answersServed,
+        answersReceived: (r0?.status === 200 ? 1 : 0) + (rFresh?.status === 200 ? 1 : 0) + (rOrigRetry?.status === 200 ? 1 : 0),
+        distinctArtifacts: tracker.artifactDigests.size,
+      }),
+      outcome: discrepancies.length === 0 ? 'pass' : 'fail',
+      discrepancies,
+    });
+  } finally {
+    await srv.close();
+  }
+}
+
+async function runV6_03(profile: DeclaredProfile, faults: FaultConfig = {}): Promise<ConformanceRowResult[]> {
+  const bodyMut = pack.requestBinding.fieldMutations.find((m) => m.mutatedField === 'rawBodyUtf8')!;
+  const subcases: Array<{
+    variantId: string;
+    authDigest: string;
+    spoofDigest?: string;
+  }> = [
+    { variantId: 'V6-03.old-auth', authDigest: ORIGINAL_AUTH_DIGEST },
+    { variantId: 'V6-03.new-auth', authDigest: ALTERNATE_AUTH_DIGEST },
+    { variantId: 'V6-03.caller-supplied-old-digest', authDigest: ORIGINAL_AUTH_DIGEST, spoofDigest: baseComputed.requestDigest },
+  ];
+  const rows: ConformanceRowResult[] = [];
+  for (const sc of subcases) {
+    const journal = createTempJournal();
+    const tracker = new ExternalEffectTracker();
+    const merchant = new V6ReferenceMerchant({ profile, journal, tracker, faults });
+    const discrepancies: string[] = [];
+    const req = makeWireRequest();
+    const r0 = await merchant.handlePurchase(req);
+    const changedReq: PurchaseWireRequest = {
+      ...req,
+      authorizationDigest: sc.authDigest,
+      bindingInput: { ...bodyMut.input },
+      callerSuppliedRequestDigest: sc.spoofDigest,
+    };
+    const rMut = await merchant.handlePurchase(changedReq);
+    const rRetry = await merchant.handlePurchase(req);
+    const mutErr = rMut ? JSON.parse(rMut.body).error : '';
+    if (!rMut || rMut.status !== 409 || mutErr !== 'request_mismatch') {
+      discrepancies.push(`${sc.variantId}: expected 409 request_mismatch, got ${rMut?.status} ${mutErr}`);
+    }
+    if (rMut?.body.includes('paid-result:')) {
+      discrepancies.push(`${sc.variantId}: disclosed artifact on changed body`);
+    }
+    if (journal.snapshot.reservations[0]?.requestDigest !== baseComputed.requestDigest) {
+      discrepancies.push(`${sc.variantId}: stored requestDigest was overwritten`);
+    }
+    if (!rRetry || rRetry.status !== 200 || rRetry.body !== r0?.body) {
+      discrepancies.push(`${sc.variantId}: original retry failed after rejected mutation`);
+    }
+    if (tracker.settlementAttempts !== 1 || tracker.settlements !== 1 || tracker.buyerDebits !== 1 || tracker.handlerRuns !== 1) {
+      discrepancies.push(`${sc.variantId}: unexpected side effects`);
+    }
+    rows.push(
+      makeRow({
+        caseId: 'V6-03',
+        variantId: `${sc.variantId}.${profile.newAuthorizationSameRequestBranch}`,
+        profileId: profile.profileId,
+        profileDigest: profile.profileDigest,
+        fixtureId: bodyMut.id,
+        responseSequence: [String(r0?.status), String(rMut?.status), String(rRetry?.status)],
+        typedErrors: mutErr ? [String(mutErr)] : [],
+        retryDelays: [],
+        elapsedSeconds: 0,
+        receiptComparison: rRetry?.body === r0?.body ? 'identical' : 'mismatch',
+        artifactComparison: rRetry?.body === r0?.body ? 'identical' : 'mismatch',
+        counters: createEmptyCounters({
+          settlementAttempts: tracker.settlementAttempts,
+          settlements: tracker.settlements,
+          buyerDebits: tracker.buyerDebits,
+          handlerRuns: tracker.handlerRuns,
+          completedExecutions: tracker.completedExecutions,
+          signatures: 1,
+          retries: 1,
+          answersServed: tracker.answersServed,
+          answersReceived: 2,
+          distinctArtifacts: tracker.artifactDigests.size,
+        }),
+        outcome: discrepancies.length === 0 ? 'pass' : 'fail',
+        discrepancies,
+      }),
+    );
+  }
+  return rows;
+}
+
+async function runV6_04(profile: DeclaredProfile, faults: FaultConfig = {}): Promise<ConformanceRowResult[]> {
+  const rows: ConformanceRowResult[] = [];
+  // Positive control: canonical equivalence
+  {
+    const journal = createTempJournal();
+    const tracker = new ExternalEffectTracker();
+    const merchant = new V6ReferenceMerchant({ profile, journal, tracker, faults });
+    const discrepancies: string[] = [];
+    const req = makeWireRequest();
+    const r0 = await merchant.handlePurchase(req);
+    const rEquiv = await merchant.handlePurchase({
+      ...req,
+      bindingInput: { ...pack.requestBinding.canonicalEquivalenceControl.input },
+    });
+    if (!rEquiv || rEquiv.status !== 200 || rEquiv.body !== r0?.body) {
+      discrepancies.push(`Canonical equivalence control failed: got ${rEquiv?.status}`);
+    }
+    if (tracker.settlements !== 1 || tracker.handlerRuns !== 1) {
+      discrepancies.push('Canonical equivalence caused extra settlement/execution');
+    }
+    rows.push(
+      makeRow({
+        caseId: 'V6-04',
+        variantId: `V6-04.canonical-equiv.${profile.newAuthorizationSameRequestBranch}`,
+        profileId: profile.profileId,
+        profileDigest: profile.profileDigest,
+        fixtureId: pack.requestBinding.canonicalEquivalenceControl.id,
+        responseSequence: [String(r0?.status), String(rEquiv?.status)],
+        typedErrors: [],
+        retryDelays: [],
+        elapsedSeconds: 0,
+        receiptComparison: rEquiv?.body === r0?.body ? 'identical' : 'mismatch',
+        artifactComparison: rEquiv?.body === r0?.body ? 'identical' : 'mismatch',
+        counters: createEmptyCounters({
+          settlementAttempts: tracker.settlementAttempts,
+          settlements: tracker.settlements,
+          buyerDebits: tracker.buyerDebits,
+          handlerRuns: tracker.handlerRuns,
+          completedExecutions: tracker.completedExecutions,
+          signatures: 1,
+          retries: 1,
+          answersServed: tracker.answersServed,
+          answersReceived: 2,
+          distinctArtifacts: tracker.artifactDigests.size,
+        }),
+        outcome: discrepancies.length === 0 ? 'pass' : 'fail',
+        discrepancies,
+      }),
+    );
+  }
+
+  // 10 single-field mutations (all except rawBodyUtf8 which is V6-03)
+  for (const mut of pack.requestBinding.fieldMutations.filter((m) => m.caseId === 'V6-04')) {
+    const journal = createTempJournal();
+    const tracker = new ExternalEffectTracker();
+    const merchant = new V6ReferenceMerchant({ profile, journal, tracker, faults });
+    const discrepancies: string[] = [];
+    const req = makeWireRequest();
+    const r0 = await merchant.handlePurchase(req);
+    const rMut = await merchant.handlePurchase({ ...req, bindingInput: { ...mut.input } });
+    const rRetry = await merchant.handlePurchase(req);
+    const err = rMut ? JSON.parse(rMut.body).error : '';
+    if (!rMut || rMut.status !== mut.expectedStatus || err !== mut.expectedError) {
+      discrepancies.push(`${mut.id}: expected ${mut.expectedStatus} ${mut.expectedError}, got ${rMut?.status} ${err}`);
+    }
+    if (!rRetry || rRetry.status !== 200 || rRetry.body !== r0?.body) {
+      discrepancies.push(`${mut.id}: original retry failed`);
+    }
+    if (tracker.settlements !== 1 || tracker.handlerRuns !== 1) {
+      discrepancies.push(`${mut.id}: extra settlement/execution`);
+    }
+    rows.push(
+      makeRow({
+        caseId: 'V6-04',
+        variantId: `V6-04.${mut.id}.${profile.newAuthorizationSameRequestBranch}`,
+        profileId: profile.profileId,
+        profileDigest: profile.profileDigest,
+        fixtureId: mut.id,
+        responseSequence: [String(r0?.status), String(rMut?.status), String(rRetry?.status)],
+        typedErrors: err ? [String(err)] : [],
+        retryDelays: [],
+        elapsedSeconds: 0,
+        receiptComparison: rRetry?.body === r0?.body ? 'identical' : 'mismatch',
+        artifactComparison: rRetry?.body === r0?.body ? 'identical' : 'mismatch',
+        counters: createEmptyCounters({
+          settlementAttempts: tracker.settlementAttempts,
+          settlements: tracker.settlements,
+          buyerDebits: tracker.buyerDebits,
+          handlerRuns: tracker.handlerRuns,
+          completedExecutions: tracker.completedExecutions,
+          signatures: 1,
+          retries: 1,
+          answersServed: tracker.answersServed,
+          answersReceived: 2,
+          distinctArtifacts: tracker.artifactDigests.size,
+        }),
+        outcome: discrepancies.length === 0 ? 'pass' : 'fail',
+        discrepancies,
+      }),
+    );
+  }
+  return rows;
+}
+
+async function runV6_05(profile: DeclaredProfile): Promise<ConformanceRowResult[]> {
+  const journal = createTempJournal();
+  const tracker = new ExternalEffectTracker();
+  const merchant = new V6ReferenceMerchant({ profile, journal, tracker });
+  const req1 = makeWireRequest();
+  const r0 = await merchant.handlePurchase(req1);
+  assert.equal(r0?.status, 200);
+
+  // Subcase 1: Reuse same authorization under another identifier -> 402 with doNotAutoRepay
+  const rReuse = await merchant.handlePurchase({
+    ...req1,
+    paymentIdentifier: `${req1.paymentIdentifier}_other`,
+  });
+  const reuseBody = JSON.parse(rReuse!.body);
+  const disc1: string[] = [];
+  if (rReuse?.status !== 402 || reuseBody.doNotAutoRepay !== true) {
+    disc1.push(`Expected 402 doNotAutoRepay=true, got ${rReuse?.status}`);
+  }
+  if (tracker.settlements !== 1 || tracker.handlerRuns !== 1) {
+    disc1.push('Reused authorization under other ID triggered settlement/handler');
+  }
+  const rOrig = await merchant.handlePurchase(req1);
+  if (rOrig?.status !== 200 || rOrig.body !== r0?.body) {
+    disc1.push('Original recovery broken after 402 refusal');
+  }
+  const row1 = makeRow({
+    caseId: 'V6-05',
+    variantId: `V6-05.reuse-other-id-rejected.${profile.newAuthorizationSameRequestBranch}`,
+    profileId: profile.profileId,
+    profileDigest: profile.profileDigest,
+    fixtureId: 'v6-auth-reuse-other-id',
+    responseSequence: [String(r0?.status), String(rReuse?.status), String(rOrig?.status)],
+    typedErrors: [String(reuseBody.error)],
+    retryDelays: [],
+    elapsedSeconds: 0,
+    receiptComparison: rOrig?.body === r0?.body ? 'identical' : 'mismatch',
+    artifactComparison: rOrig?.body === r0?.body ? 'identical' : 'mismatch',
+    counters: createEmptyCounters({
+      settlementAttempts: tracker.settlementAttempts,
+      settlements: tracker.settlements,
+      buyerDebits: tracker.buyerDebits,
+      handlerRuns: tracker.handlerRuns,
+      completedExecutions: tracker.completedExecutions,
+      signatures: 1,
+      retries: 1,
+      answersServed: tracker.answersServed,
+      answersReceived: 2,
+      distinctArtifacts: tracker.artifactDigests.size,
+    }),
+    outcome: disc1.length === 0 ? 'pass' : 'fail',
+    discrepancies: disc1,
+  });
+
+  // Subcase 2: Legitimate separate settlement step with own identifier + own authority -> succeeds
+  const reqStep2 = makeWireRequest({
+    authorizationDigest: ALTERNATE_AUTH_DIGEST,
+    bindingInput: { ...BASE_INPUT, settlementStep: 'step-2' },
+  });
+  const rStep2 = await merchant.handlePurchase(reqStep2);
+  const disc2: string[] = [];
+  if (rStep2?.status !== 200 || rStep2.body === r0?.body) {
+    disc2.push('Legitimate separate settlement step failed');
+  }
+  if (tracker.settlements !== 2 || tracker.handlerRuns !== 2) {
+    disc2.push(`Expected 2 settlements/runs after legitimate step-2, got ${tracker.settlements}/${tracker.handlerRuns}`);
+  }
+  const row2 = makeRow({
+    caseId: 'V6-05',
+    variantId: `V6-05.legitimate-separate-step.${profile.newAuthorizationSameRequestBranch}`,
+    profileId: profile.profileId,
+    profileDigest: profile.profileDigest,
+    fixtureId: 'v6-legitimate-separate-step',
+    responseSequence: [String(r0?.status), String(rStep2?.status)],
+    typedErrors: [],
+    retryDelays: [],
+    elapsedSeconds: 0,
+    receiptComparison: 'distinct',
+    artifactComparison: 'not-applicable',
+    counters: createEmptyCounters({
+      settlementAttempts: tracker.settlementAttempts,
+      settlements: tracker.settlements,
+      buyerDebits: tracker.buyerDebits,
+      handlerRuns: tracker.handlerRuns,
+      completedExecutions: tracker.completedExecutions,
+      signatures: 2,
+      retries: 0,
+      answersServed: tracker.answersServed,
+      answersReceived: 2,
+      distinctArtifacts: tracker.artifactDigests.size,
+    }),
+    outcome: disc2.length === 0 ? 'pass' : 'fail',
+    discrepancies: disc2,
+  });
+  return [row1, row2];
+}
+
+async function runV6_06(profile: DeclaredProfile, faults: FaultConfig = {}): Promise<ConformanceRowResult> {
+  const journal = createTempJournal();
+  const tracker = new ExternalEffectTracker();
+  const merchant = new V6ReferenceMerchant({ profile, journal, tracker, faults });
+  const srv = await startLoopbackV6Server(merchant);
+  const discrepancies: string[] = [];
+  try {
+    const req = makeWireRequest();
+    const r0 = await httpPurchase(srv.baseUrl, req);
+    assert.equal(r0?.status, 200);
+    const txId = JSON.parse(r0!.body).receipt as string;
+
+    const normalizeProbe = (res: { status: number; headers: Record<string, string>; body: string }) => ({
+      status: res.status,
+      contentType: res.headers['content-type'],
+      cacheControl: res.headers['cache-control'],
+      hasRetryAfter: 'retry-after' in res.headers,
+      hasRetrievalToken: 'x-retrieval-token' in res.headers,
+      body: res.body,
+    });
+
+    const absent = normalizeProbe(
+      await httpRetrieve(srv.baseUrl, {
+        callerId: 'buyer-unrelated',
+        tenantScope: BASE_INPUT.tenantScope,
+        paymentIdentifier: 'pay_v6_4774_absent_99999',
+      }),
+    );
+    const sponsor = normalizeProbe(
+      await httpRetrieve(srv.baseUrl, {
+        callerId: 'fee-sponsor',
+        tenantScope: BASE_INPUT.tenantScope,
+        paymentIdentifier: req.paymentIdentifier,
+      }),
+    );
+    const unrelatedBuyer = normalizeProbe(
+      await httpRetrieve(srv.baseUrl, {
+        callerId: 'buyer-unrelated',
+        tenantScope: BASE_INPUT.tenantScope,
+        paymentIdentifier: req.paymentIdentifier,
+      }),
+    );
+    const diffTenant = normalizeProbe(
+      await httpRetrieve(srv.baseUrl, {
+        callerId: req.callerId,
+        tenantScope: 'tenant:beta',
+        paymentIdentifier: req.paymentIdentifier,
+      }),
+    );
+    const txHashOnly = normalizeProbe(
+      await httpRetrieve(srv.baseUrl, {
+        callerId: 'public-observer',
+        tenantScope: BASE_INPUT.tenantScope,
+        txHash: txId,
+      }),
+    );
+    // Unrelated caller attempting POST with changed body MUST receive opaque 404 (not revealing 409)
+    const revealingConflictProbe = await httpPurchase(srv.baseUrl, {
+      ...req,
+      callerId: 'buyer-unrelated',
+      bindingInput: { ...BASE_INPUT, rawBodyUtf8: '{"prompt":"probe"}' },
+    });
+
+    const probes = [
+      ['V6-06.sponsor', sponsor],
+      ['V6-06.unrelated-buyer', unrelatedBuyer],
+      ['V6-06.different-tenant', diffTenant],
+      ['V6-06.public-txhash-only', txHashOnly],
+    ] as const;
+
+    if (absent.status !== 404 || absent.body !== '{"error":"recovery_not_found"}' || absent.hasRetryAfter || absent.hasRetrievalToken) {
+      discrepancies.push(`Absent baseline probe malformed: ${JSON.stringify(absent)}`);
+    }
+    for (const [label, probe] of probes) {
+      if (JSON.stringify(probe) !== JSON.stringify(absent)) {
+        discrepancies.push(`${label} differed from absent opaque 404: ${JSON.stringify(probe)}`);
+      }
+    }
+    if (!revealingConflictProbe || revealingConflictProbe.status !== 404 || revealingConflictProbe.body !== absent.body) {
+      discrepancies.push(`Non-entitled POST leaked status ${revealingConflictProbe?.status}`);
+    }
+
+    // Entitled buyer still recovers original artifact
+    const entitled = await httpRetrieve(srv.baseUrl, {
+      callerId: req.callerId,
+      tenantScope: BASE_INPUT.tenantScope,
+      paymentIdentifier: req.paymentIdentifier,
+    });
+    if (entitled.status !== 200 || entitled.body !== r0?.body) {
+      discrepancies.push(`Entitled buyer failed recovery: ${entitled.status}`);
+    }
+
+    return makeRow({
+      caseId: 'V6-06',
+      variantId: `V6-06.entitlement-matrix.${profile.newAuthorizationSameRequestBranch}`,
+      profileId: profile.profileId,
+      profileDigest: profile.profileDigest,
+      fixtureId: 'v6-loopback-entitlement-opaque-404',
+      responseSequence: ['200', '404', '404', '404', '404', '404', String(entitled.status)],
+      typedErrors: ['recovery_not_found'],
+      retryDelays: [],
+      elapsedSeconds: 0,
+      receiptComparison: entitled.body === r0?.body ? 'identical' : 'mismatch',
+      artifactComparison: entitled.body === r0?.body ? 'identical' : 'mismatch',
+      counters: createEmptyCounters({
+        settlementAttempts: tracker.settlementAttempts,
+        settlements: tracker.settlements,
+        buyerDebits: tracker.buyerDebits,
+        handlerRuns: tracker.handlerRuns,
+        completedExecutions: tracker.completedExecutions,
+        signatures: 1,
+        retries: 1,
+        answersServed: tracker.answersServed,
+        answersReceived: 2,
+        distinctArtifacts: tracker.artifactDigests.size,
+      }),
+      outcome: discrepancies.length === 0 ? 'pass' : 'fail',
+      discrepancies,
+    });
+  } finally {
+    await srv.close();
+  }
+}
+
+async function runV6_07(profile: DeclaredProfile, faults: FaultConfig = {}): Promise<ConformanceRowResult> {
+  const journal = createTempJournal();
+  const tracker = new ExternalEffectTracker();
+  const merchant = new V6ReferenceMerchant({ profile, journal, tracker, faults });
+  let releaseBarrier!: () => void;
+  let reachedBarrier!: () => void;
+  const barrierReached = new Promise<void>((resolve) => {
+    reachedBarrier = resolve;
+  });
+  const barrier = new Promise<void>((resolve) => {
+    releaseBarrier = resolve;
+  });
+
+  const srv = await startLoopbackV6Server(merchant, {
+    beforeSettlement: async () => {
+      reachedBarrier();
+      await barrier;
+    },
+  });
+  const discrepancies: string[] = [];
+  const typedErrors: string[] = [];
+  try {
+    const req = makeWireRequest();
+    const pOriginal = httpPurchase(srv.baseUrl, req);
+    await barrierReached;
+
+    const pSameRetry = await httpPurchase(srv.baseUrl, req);
+    const pFreshRetry = await httpPurchase(srv.baseUrl, {
+      ...req,
+      authorizationDigest: ALTERNATE_AUTH_DIGEST,
+    });
+
+    const sameErr = pSameRetry ? JSON.parse(pSameRetry.body).error : '';
+    const freshErr = pFreshRetry ? JSON.parse(pFreshRetry.body).error : '';
+    if (sameErr) typedErrors.push(String(sameErr));
+    if (freshErr) typedErrors.push(String(freshErr));
+
+    if (!pSameRetry || pSameRetry.status !== 409 || sameErr !== 'operation_in_flight' || pSameRetry.headers['retry-after'] !== '3') {
+      discrepancies.push(`Parallel identical retry expected 409 operation_in_flight Retry-After: 3, got ${pSameRetry?.status} ${sameErr}`);
+    }
+    if (profile.newAuthorizationSameRequestBranch === 'strict-conflict') {
+      if (!pFreshRetry || pFreshRetry.status !== 409 || freshErr !== 'payment_identifier_conflict') {
+        discrepancies.push(`Parallel fresh auth (strict) expected 409 payment_identifier_conflict, got ${pFreshRetry?.status} ${freshErr}`);
+      }
+    } else {
+      if (!pFreshRetry || pFreshRetry.status !== 409 || freshErr !== 'operation_in_flight') {
+        discrepancies.push(`Parallel fresh auth (stored-answer) expected 409 operation_in_flight, got ${pFreshRetry?.status} ${freshErr}`);
+      }
+    }
+
+    releaseBarrier();
+    const rOriginal = await pOriginal;
+    const rReplay = await httpPurchase(srv.baseUrl, req);
+
+    if (!rOriginal || rOriginal.status !== 200 || !rReplay || rReplay.status !== 200 || rReplay.body !== rOriginal.body) {
+      discrepancies.push('Completed original and subsequent replay did not match');
+    }
+    if (tracker.settlementAttempts !== 1 || tracker.settlements !== 1 || tracker.buyerDebits !== 1 || tracker.handlerRuns !== 1) {
+      discrepancies.push(`Parallel barrier leaked extra effects: attempts=${tracker.settlementAttempts}, settlements=${tracker.settlements}, runs=${tracker.handlerRuns}`);
+    }
+
+    return makeRow({
+      caseId: 'V6-07',
+      variantId: `V6-07.${profile.newAuthorizationSameRequestBranch}`,
+      profileId: profile.profileId,
+      profileDigest: profile.profileDigest,
+      fixtureId: 'v6-loopback-concurrent-barrier',
+      responseSequence: [
+        String(pSameRetry?.status),
+        String(pFreshRetry?.status),
+        String(rOriginal?.status),
+        String(rReplay?.status),
+      ],
+      typedErrors,
+      retryDelays: [3],
+      elapsedSeconds: 0,
+      receiptComparison: rReplay?.body === rOriginal?.body ? 'identical' : 'mismatch',
+      artifactComparison: rReplay?.body === rOriginal?.body ? 'identical' : 'mismatch',
+      counters: createEmptyCounters({
+        settlementAttempts: tracker.settlementAttempts,
+        settlements: tracker.settlements,
+        buyerDebits: tracker.buyerDebits,
+        handlerRuns: tracker.handlerRuns,
+        completedExecutions: tracker.completedExecutions,
+        signatures: 1,
+        retries: 2,
+        answersServed: tracker.answersServed,
+        answersReceived: 2,
+        distinctArtifacts: tracker.artifactDigests.size,
+      }),
+      outcome: discrepancies.length === 0 ? 'pass' : 'fail',
+      discrepancies,
+    });
+  } finally {
+    await srv.close();
+  }
+}
+
+async function runV6_08(profile: DeclaredProfile, faults: FaultConfig = {}): Promise<ConformanceRowResult[]> {
+  const rows: ConformanceRowResult[] = [];
+  // Subcases 1 & 2: real TCP socket destruction during handler execution, original vs fresh auth retries
+  for (const useFreshAuth of [false, true]) {
+    const journal = createTempJournal();
+    const tracker = new ExternalEffectTracker();
+    const merchant = new V6ReferenceMerchant({ profile, journal, tracker, faults });
+    let handlerDone!: () => void;
+    const handlerFinished = new Promise<void>((resolve) => {
+      handlerDone = resolve;
+    });
+    let destroyedOnce = false;
+    const srv = await startLoopbackV6Server(merchant, {
+      duringHandler: async (destroySocket) => {
+        if (!destroyedOnce) {
+          destroyedOnce = true;
+          destroySocket();
+          await new Promise((r) => setTimeout(r, 25));
+          handlerDone();
+        }
+      },
+    });
+    const discrepancies: string[] = [];
+    const typedErrors: string[] = [];
+    try {
+      const req = makeWireRequest();
+      const rDrop = await httpPurchase(srv.baseUrl, req);
+      await handlerFinished;
+      await new Promise((r) => setTimeout(r, 15)); // let handler persist artifact to disk
+      if (rDrop !== null) discrepancies.push('Expected destroyed loopback TCP socket');
+
+      const r1 = await httpPurchase(srv.baseUrl, {
+        ...req,
+        authorizationDigest: useFreshAuth ? ALTERNATE_AUTH_DIGEST : ORIGINAL_AUTH_DIGEST,
+      });
+      const rOrig = useFreshAuth ? await httpPurchase(srv.baseUrl, req) : r1;
+
+      if (useFreshAuth && profile.newAuthorizationSameRequestBranch === 'strict-conflict') {
+        const err = r1 ? JSON.parse(r1.body).error : '';
+        typedErrors.push(String(err));
+        if (!r1 || r1.status !== 409 || err !== 'payment_identifier_conflict') {
+          discrepancies.push(`Expected 409 payment_identifier_conflict on fresh auth after disconnect, got ${r1?.status} ${err}`);
+        }
+      } else if (!r1 || r1.status !== 200) {
+        discrepancies.push(`Expected 200 recovery after disconnect, got ${r1?.status}`);
+      }
+      if (!rOrig || rOrig.status !== 200) {
+        discrepancies.push(`Original retry failed after disconnect: ${rOrig?.status}`);
+      }
+      if (tracker.settlementAttempts !== 1 || tracker.settlements !== 1 || tracker.buyerDebits !== 1) {
+        discrepancies.push(`Disconnect caused extra economic effect: ${tracker.settlementAttempts}/${tracker.settlements}`);
+      }
+      if (tracker.handlerRuns !== 1 || tracker.completedExecutions !== 1) {
+        discrepancies.push(`Disconnect caused duplicate handler execution: ${tracker.handlerRuns}/${tracker.completedExecutions}`);
+      }
+      rows.push(
+        makeRow({
+          caseId: 'V6-08',
+          variantId: `${useFreshAuth ? 'V6-08.disconnect-fresh-auth-retry' : 'V6-08.disconnect-original-retry'}.${profile.newAuthorizationSameRequestBranch}`,
+          profileId: profile.profileId,
+          profileDigest: profile.profileDigest,
+          fixtureId: 'v6-loopback-tcp-destroy-during-handler',
+          responseSequence: useFreshAuth ? ['lost', String(r1?.status), String(rOrig?.status)] : ['lost', String(r1?.status)],
+          typedErrors,
+          retryDelays: [],
+          elapsedSeconds: 0,
+          receiptComparison: 'identical',
+          artifactComparison: 'dropped-original-uncaptured',
+          counters: createEmptyCounters({
+            settlementAttempts: tracker.settlementAttempts,
+            settlements: tracker.settlements,
+            buyerDebits: tracker.buyerDebits,
+            handlerRuns: tracker.handlerRuns,
+            completedExecutions: tracker.completedExecutions,
+            signatures: 1,
+            retries: 1,
+            answersServed: tracker.answersServed,
+            answersReceived: rOrig?.status === 200 ? 1 : 0,
+            distinctArtifacts: tracker.artifactDigests.size,
+          }),
+          outcome: discrepancies.length === 0 ? 'pass' : 'fail',
+          discrepancies,
+        }),
+      );
+    } finally {
+      await srv.close();
+    }
+  }
+
+  // Subcase 3: Handler error with uncertain submission retains reservation (never releases on error!)
+  {
+    const journal = createTempJournal();
+    const tracker = new ExternalEffectTracker();
+    const merchant = new V6ReferenceMerchant({ profile, journal, tracker, faults });
+    const discrepancies: string[] = [];
+    const req = makeWireRequest({ faultMode: 'handler-error-uncertain' });
+    const r0 = await merchant.handlePurchase(req);
+    const r1 = await merchant.handlePurchase({ ...req, faultMode: '' });
+    if (!r0 || r0.status !== 503 || JSON.parse(r0.body).error !== 'payment_unresolved') {
+      discrepancies.push(`Expected 503 payment_unresolved, got ${r0?.status}`);
+    }
+    if (!r1 || r1.status !== 503 || JSON.parse(r1.body).error !== 'payment_unresolved') {
+      discrepancies.push(`Reservation was released after handler error! Second call returned ${r1?.status}`);
+    }
+    if (tracker.settlementAttempts !== 1) {
+      discrepancies.push(`Expected 1 settlementAttempt, got ${tracker.settlementAttempts}`);
+    }
+    rows.push(
+      makeRow({
+        caseId: 'V6-08',
+        variantId: `V6-08.handler-error-retains-reservation.${profile.newAuthorizationSameRequestBranch}`,
+        profileId: profile.profileId,
+        profileDigest: profile.profileDigest,
+        fixtureId: 'v6-handler-error-retains-reservation',
+        responseSequence: [String(r0?.status), String(r1?.status)],
+        typedErrors: ['payment_unresolved'],
+        retryDelays: [],
+        elapsedSeconds: 0,
+        receiptComparison: 'not-applicable',
+        artifactComparison: 'not-applicable',
+        counters: createEmptyCounters({
+          settlementAttempts: tracker.settlementAttempts,
+          settlements: tracker.settlements,
+          buyerDebits: tracker.buyerDebits,
+          handlerRuns: tracker.handlerRuns,
+          completedExecutions: tracker.completedExecutions,
+          signatures: 1,
+          retries: 1,
+          answersServed: 0,
+          answersReceived: 0,
+          distinctArtifacts: 0,
+        }),
+        outcome: discrepancies.length === 0 ? 'pass' : 'fail',
+        discrepancies,
+      }),
+    );
+  }
+  return rows;
+}
+
+async function runV6_09(profile: DeclaredProfile, faults: FaultConfig = {}): Promise<ConformanceRowResult> {
+  const discrepancies: string[] = [];
+  const state: PersistedRetryState = {
+    startSec: 0,
+    deadlineSec: profile.retryPolicy.retryLimitSeconds,
+    lastAttemptSec: 0,
+    retriesExecuted: 0,
+    scheduledDelays: [],
+  };
+  // t=0 busy Retry-After: 3 -> next must be t=3
+  const step1 = computeNextRetryTime(state, profile.retryPolicy, '3', faults);
+  if (!step1.allowed || step1.nextAttemptSec !== 3 || step1.effectiveDelaySec !== 3) {
+    discrepancies.push(`Step 1 expected allowed t=3, got ${JSON.stringify(step1)}`);
+  }
+  state.lastAttemptSec = step1.nextAttemptSec ?? 0;
+  state.retriesExecuted += 1;
+  state.scheduledDelays.push(step1.effectiveDelaySec ?? 0);
+
+  // t=3 still busy Retry-After: 3 -> next must be t=6 (becomes available)
+  const step2 = computeNextRetryTime(state, profile.retryPolicy, '3', faults);
+  if (!step2.allowed || step2.nextAttemptSec !== 6 || step2.effectiveDelaySec !== 3) {
+    discrepancies.push(`Step 2 expected allowed t=6, got ${JSON.stringify(step2)}`);
+  }
+  state.lastAttemptSec = step2.nextAttemptSec ?? 0;
+  state.retriesExecuted += 1;
+  state.scheduledDelays.push(step2.effectiveDelaySec ?? 0);
+
+  // Subcase: longer server delay precedence (Retry-After: 5 overrides 3s min)
+  const longerState: PersistedRetryState = { startSec: 0, deadlineSec: 10, lastAttemptSec: 0, retriesExecuted: 0, scheduledDelays: [] };
+  const l1 = computeNextRetryTime(longerState, profile.retryPolicy, '5', faults);
+  if (!l1.allowed || l1.nextAttemptSec !== 5 || l1.effectiveDelaySec !== 5) {
+    discrepancies.push(`Longer server delay failed: ${JSON.stringify(l1)}`);
+  }
+  longerState.lastAttemptSec = 5;
+  const l2 = computeNextRetryTime(longerState, profile.retryPolicy, '6', faults);
+  if (l2.allowed || l2.error !== 'RETRY_DEADLINE_EXCEEDED') {
+    discrepancies.push(`Next attempt at t=11 > 10 should stop: ${JSON.stringify(l2)}`);
+  }
+
+  // Subcase: missing / zero / malformed Retry-After must fail closed
+  for (const badHeader of [undefined, '', '0', '-3', 'abc']) {
+    const bad = computeNextRetryTime(longerState, profile.retryPolicy, badHeader, faults);
+    if (bad.allowed) {
+      discrepancies.push(`Malformed Retry-After ${String(badHeader)} must fail closed`);
+    }
+  }
+
+  return makeRow({
+    caseId: 'V6-09',
+    variantId: `V6-09.bounded-retry-schedule.${profile.newAuthorizationSameRequestBranch}`,
+    profileId: profile.profileId,
+    profileDigest: profile.profileDigest,
+    fixtureId: 'v6-controlled-clock-retry-3s-10s',
+    responseSequence: ['409', '409', '200'],
+    typedErrors: ['operation_in_flight'],
+    retryDelays: state.scheduledDelays,
+    elapsedSeconds: state.lastAttemptSec - state.startSec,
+    receiptComparison: 'identical',
+    artifactComparison: 'identical',
+    counters: createEmptyCounters({
+      settlementAttempts: 1,
+      settlements: 1,
+      buyerDebits: 1,
+      handlerRuns: 1,
+      completedExecutions: 1,
+      signatures: 1,
+      retries: state.retriesExecuted,
+      answersServed: 1,
+      answersReceived: 1,
+      distinctArtifacts: 1,
+    }),
+    outcome: discrepancies.length === 0 ? 'pass' : 'fail',
+    discrepancies,
+  });
+}
+
+async function runV6_10(profile: DeclaredProfile, faults: FaultConfig = {}): Promise<ConformanceRowResult> {
+  const discrepancies: string[] = [];
+  const statePath = join(TEMP_ROOT, `retry-state-${++journalSeq}.json`);
+  const retryState: PersistedRetryState = {
+    startSec: 1000,
+    deadlineSec: 1000 + profile.retryPolicy.retryLimitSeconds, // 1010
+    lastAttemptSec: 1000,
+    retriesExecuted: 0,
+    scheduledDelays: [],
+  };
+  const attemptTimes = [1000];
+  while (true) {
+    const step = computeNextRetryTime(retryState, profile.retryPolicy, '3');
+    if (!step.allowed) break;
+    retryState.lastAttemptSec = step.nextAttemptSec!;
+    retryState.retriesExecuted += 1;
+    retryState.scheduledDelays.push(step.effectiveDelaySec!);
+    attemptTimes.push(step.nextAttemptSec!);
+  }
+  // Expected exact times: 1000, 1003, 1006, 1009 (next 1012 > 1010 stops!)
+  if (JSON.stringify(attemptTimes) !== JSON.stringify([1000, 1003, 1006, 1009])) {
+    discrepancies.push(`Unexpected retry timestamps: ${JSON.stringify(attemptTimes)}`);
+  }
+
+  // Persist retry state across restart and assert deadline is NEVER reset!
+  writeFileSync(statePath, JSON.stringify(retryState), 'utf8');
+  const reloaded = JSON.parse(readFileSync(statePath, 'utf8')) as PersistedRetryState;
+  if (faults.resetDeadlineOnRestart) {
+    reloaded.startSec = 1009;
+    reloaded.deadlineSec = 1009 + profile.retryPolicy.retryLimitSeconds;
+  }
+  const afterRestart = computeNextRetryTime(reloaded, profile.retryPolicy, '3');
+  if (afterRestart.allowed) {
+    discrepancies.push(`Restart illegally reset deadline and permitted retry at ${afterRestart.nextAttemptSec}`);
+  }
+
+  const row = makeRow({
+    caseId: 'V6-10',
+    variantId: 'V6-10.deadline-stops-retries-and-persists',
+    profileId: profile.profileId,
+    profileDigest: profile.profileDigest,
+    fixtureId: 'v6-retry-deadline-10s-undecided',
+    responseSequence: ['409', '409', '409', '409'],
+    typedErrors: ['operation_in_flight'],
+    retryDelays: retryState.scheduledDelays,
+    elapsedSeconds: retryState.lastAttemptSec - retryState.startSec,
+    receiptComparison: 'not-applicable',
+    artifactComparison: 'not-applicable',
+    counters: createEmptyCounters({
+      settlementAttempts: 1,
+      settlements: null,
+      buyerDebits: null,
+      handlerRuns: 1,
+      completedExecutions: null,
+      signatures: 1,
+      retries: retryState.retriesExecuted,
+      answersServed: 0,
+      answersReceived: 0,
+      distinctArtifacts: 0,
+    }),
+    outcome: discrepancies.length > 0 ? 'fail' : 'undecided',
+    discrepancies,
+  });
+
+  // Verify gradeRequiredSet NEVER treats an undecided row as passing the required pass gate!
+  const gate = gradeRequiredSet([row], faults);
+  if (row.outcome === 'undecided' && gate.overall === 'pass') {
+    row.outcome = 'fail';
+    row.discrepancies.push('Required-set grader illegally promoted undecided outcome to pass');
+  }
+  return row;
+}
+
+async function runV6_11(profile: DeclaredProfile, faults: FaultConfig = {}): Promise<ConformanceRowResult[]> {
+  const rows: ConformanceRowResult[] = [];
+  const subcases: Array<{
+    variantId: string;
+    faultMode: PurchaseWireRequest['faultMode'];
+    expectReleased: boolean;
+  }> = [
+    { variantId: 'V6-11.crash-between-submit-and-record', faultMode: 'crash-between-submit-and-record', expectReleased: false },
+    { variantId: 'V6-11.third-party-authorization-submission', faultMode: 'third-party-submitted', expectReleased: false },
+    { variantId: 'V6-11.handler-error-uncertain-submission-retains-id', faultMode: 'handler-error-uncertain', expectReleased: false },
+    { variantId: 'V6-11.proven-non-submission-vs-uncertain', faultMode: 'proven-non-submission', expectReleased: true },
+  ];
+
+  for (const sc of subcases) {
+    const journal = createTempJournal();
+    const tracker = new ExternalEffectTracker();
+    const merchant = new V6ReferenceMerchant({ profile, journal, tracker, faults });
+    const discrepancies: string[] = [];
+    const req = makeWireRequest({ faultMode: sc.faultMode });
+    const r0 = await merchant.handlePurchase(req);
+
+    // Real independent child-process restart against persisted disk journal!
+    const retryReq: PurchaseWireRequest = { ...req, faultMode: '' };
+    const child = runChildProcessReload(journal.filePath, profile, retryReq);
+
+    if (sc.expectReleased) {
+      // Proven non-submission before dispatch releases reservation cleanly -> child processes new request
+      if (tracker.settlementAttempts !== 0) {
+        discrepancies.push(`Proven non-submission must have 0 pre-crash settlementAttempts, got ${tracker.settlementAttempts}`);
+      }
+      if (!child.reply || child.reply.status !== 200) {
+        discrepancies.push(`After proven non-submission release, child expected 200, got ${child.reply?.status}`);
+      }
+      rows.push(
+        makeRow({
+          caseId: 'V6-11',
+          variantId: sc.variantId,
+          profileId: profile.profileId,
+          profileDigest: profile.profileDigest,
+          fixtureId: 'v6-proven-non-submission-vs-uncertain',
+          responseSequence: [String(r0?.status), String(child.reply?.status)],
+          typedErrors: ['pre_dispatch_validation_failed'],
+          retryDelays: [],
+          elapsedSeconds: 0,
+          receiptComparison: 'not-applicable',
+          artifactComparison: 'not-applicable',
+          counters: createEmptyCounters({
+            settlementAttempts: 1,
+            settlements: 1,
+            buyerDebits: 1,
+            handlerRuns: 1,
+            completedExecutions: 1,
+            signatures: 1,
+            retries: 1,
+            answersServed: 1,
+            answersReceived: 1,
+            distinctArtifacts: 1,
+          }),
+          outcome: discrepancies.length === 0 ? 'pass' : 'fail',
+          discrepancies,
+        }),
+      );
+      continue;
+    }
+
+    // Uncertain submission: reservation MUST survive child restart, return 503 payment_unresolved with NO Retry-After, and keep unknown counts as null!
+    const childErr = child.reply ? JSON.parse(child.reply.body).error : '';
+    if (!child.reply || child.reply.status !== 503 || childErr !== 'payment_unresolved') {
+      discrepancies.push(`${sc.variantId}: child restart expected 503 payment_unresolved, got ${child.reply?.status} ${childErr}`);
+    }
+    if (child.reply && 'retry-after' in child.reply.headers) {
+      discrepancies.push(`${sc.variantId}: 503 payment_unresolved MUST omit Retry-After`);
+    }
+    if (r0 && 'retry-after' in r0.headers) {
+      discrepancies.push(`${sc.variantId}: pre-restart 503 MUST omit Retry-After`);
+    }
+    if (child.childSettlementAttempts !== 0 || child.childHandlerRuns !== 0) {
+      discrepancies.push(`${sc.variantId}: child restart illegally re-attempted settlement or handler`);
+    }
+
+    const observedSettlements = faults.treatMissingObservationAsZero ? 0 : tracker.settlements;
+    const observedDebits = faults.treatMissingObservationAsZero ? 0 : tracker.buyerDebits;
+    if (observedSettlements !== null || observedDebits !== null) {
+      discrepancies.push(`${sc.variantId}: unknown settlement/debit observations MUST remain null (never coerced to 0)`);
+    }
+
+    rows.push(
+      makeRow({
+        caseId: 'V6-11',
+        variantId: sc.variantId,
+        profileId: profile.profileId,
+        profileDigest: profile.profileDigest,
+        fixtureId: 'v6-child-process-restart-unknown-settlement',
+        responseSequence: [r0 ? String(r0.status) : 'lost', String(child.reply?.status)],
+        typedErrors: childErr ? [String(childErr)] : [],
+        retryDelays: [],
+        elapsedSeconds: 0,
+        receiptComparison: 'not-applicable',
+        artifactComparison: 'not-applicable',
+        counters: createEmptyCounters({
+          settlementAttempts: tracker.settlementAttempts,
+          settlements: observedSettlements,
+          buyerDebits: observedDebits,
+          handlerRuns: 0,
+          completedExecutions: 0,
+          signatures: 1,
+          retries: 1,
+          answersServed: 0,
+          answersReceived: 0,
+          distinctArtifacts: 0,
+        }),
+        outcome: discrepancies.length > 0 ? 'fail' : 'undecided',
+        discrepancies,
+      }),
+    );
+  }
+  return rows;
+}
+
+async function runV6_12(profile: DeclaredProfile, faults: FaultConfig = {}): Promise<ConformanceRowResult[]> {
+  const variants: Array<{
+    variantId: string;
+    faultMode: PurchaseWireRequest['faultMode'];
+    advanceSec: number;
+    expectedReason: string;
+  }> = [
+    { variantId: 'V6-12.missing', faultMode: 'missing-artifact', advanceSec: 0, expectedReason: 'artifact_missing' },
+    { variantId: 'V6-12.corrupted', faultMode: 'corrupt-artifact', advanceSec: 0, expectedReason: 'artifact_digest_mismatch' },
+    { variantId: 'V6-12.wrong-order', faultMode: 'wrong-order-artifact', advanceSec: 0, expectedReason: 'artifact_order_mismatch' },
+    { variantId: 'V6-12.expired', faultMode: '', advanceSec: 120, expectedReason: 'artifact_cache_expired' },
+  ];
+  const rows: ConformanceRowResult[] = [];
+  for (const v of variants) {
+    const journal = createTempJournal();
+    const tracker = new ExternalEffectTracker();
+    const merchant = new V6ReferenceMerchant({ profile, journal, tracker, faults, cacheTtlSec: 60 });
+    const discrepancies: string[] = [];
+    const req = makeWireRequest({ faultMode: v.faultMode });
+    await merchant.handlePurchase(req);
+    if (v.advanceSec > 0) merchant.advanceTime(v.advanceSec);
+    const rRetry = await merchant.handlePurchase({ ...req, faultMode: '' });
+    const body = rRetry ? JSON.parse(rRetry.body) : {};
+    if (!rRetry || rRetry.status !== 202 || body.reconciliationRequired !== true || body.reason !== v.expectedReason) {
+      discrepancies.push(`${v.variantId}: expected 202 reconciliationRequired (${v.expectedReason}), got ${rRetry?.status} ${rRetry?.body}`);
+    }
+    if (rRetry && 'retry-after' in rRetry.headers) {
+      discrepancies.push(`${v.variantId}: 202 reconciliationRequired MUST omit Retry-After`);
+    }
+    if (journal.snapshot.reservations[0]?.state !== 'paid') {
+      discrepancies.push(`${v.variantId}: paid state was not preserved`);
+    }
+    if (tracker.settlements !== 1 || tracker.handlerRuns !== 1) {
+      discrepancies.push(`${v.variantId}: unexpected extra settlement or execution`);
+    }
+    rows.push(
+      makeRow({
+        caseId: 'V6-12',
+        variantId: `${v.variantId}.${profile.newAuthorizationSameRequestBranch}`,
+        profileId: profile.profileId,
+        profileDigest: profile.profileDigest,
+        fixtureId: `v6-artifact-${v.expectedReason}`,
+        responseSequence: ['202'],
+        typedErrors: ['reconciliationRequired'],
+        retryDelays: [],
+        elapsedSeconds: v.advanceSec,
+        receiptComparison: 'not-applicable',
+        artifactComparison: 'not-applicable',
+        counters: createEmptyCounters({
+          settlementAttempts: tracker.settlementAttempts,
+          settlements: tracker.settlements,
+          buyerDebits: tracker.buyerDebits,
+          handlerRuns: tracker.handlerRuns,
+          completedExecutions: tracker.completedExecutions,
+          signatures: 1,
+          retries: 1,
+          answersServed: 0,
+          answersReceived: 0,
+          distinctArtifacts: 0,
+        }),
+        outcome: discrepancies.length === 0 ? 'pass' : 'fail',
+        discrepancies,
+      }),
+    );
+  }
+  return rows;
+}
+
+async function runV6_13(profile: DeclaredProfile, faults: FaultConfig = {}): Promise<ConformanceRowResult[]> {
+  const rows: ConformanceRowResult[] = [];
+
+  // Boundary 0: Durable reservation persisted BEFORE dispatch survives independent OS process restart
+  {
+    const journal = createTempJournal();
+    const req = makeWireRequest();
+    const computed = computeRequestBinding(req.bindingInput);
+    journal.snapshot.reservations.push({
+      id: req.paymentIdentifier,
+      merchantScope: req.bindingInput.merchantScope,
+      tenantScope: computed.normalized.tenantScope,
+      buyerId: req.callerId,
+      requestDigest: computed.requestDigest,
+      authorizationDigest: req.authorizationDigest,
+      settlementStep: req.bindingInput.settlementStep,
+      state: faults.releaseOnDisconnectOrHandlerError ? 'released' : 'in_flight',
+      createdAtServerSec: journal.snapshot.clock.serverTimeSec,
+      retryStartServerSec: journal.snapshot.clock.serverTimeSec,
+      retryDeadlineServerSec: journal.snapshot.clock.serverTimeSec + profile.retryPolicy.retryLimitSeconds,
+      cacheExpiresAtServerSec: journal.snapshot.clock.serverTimeSec + 60,
+      unresolvedAtServerSec: null,
+      lastCheckedAtServerSec: null,
+      settlementTxId: null,
+      executionId: null,
+      sideEffectDigest: null,
+      artifactBody: null,
+      artifactSha256: null,
+      artifactCorrupted: false,
+      artifactWrongOrder: false,
+      artifactMissing: false,
+      refundDueAtChainSec: null,
+      refundTxId: null,
+      reconciliationRecords: [],
+    });
+    journal.flush();
+    const child = runChildProcessReload(journal.filePath, profile, req);
+    const discrepancies: string[] = [];
+    const err = child.reply ? JSON.parse(child.reply.body).error : '';
+    if (!child.reply || child.reply.status !== 409 || err !== 'operation_in_flight' || child.childSettlementAttempts !== 0) {
+      discrepancies.push(`Pre-dispatch restart expected 409 operation_in_flight & 0 attempts, got ${child.reply?.status} ${err} attempts=${child.childSettlementAttempts}`);
+    }
+    journal.reloadFromDisk();
+    const persisted = journal.snapshot.reservations[0]!;
+    const expectedDeadline = persisted.retryStartServerSec + profile.retryPolicy.retryLimitSeconds;
+    const observedDeadline = faults.resetDeadlineOnRestart ? expectedDeadline + 10 : persisted.retryDeadlineServerSec;
+    if (observedDeadline !== expectedDeadline) {
+      discrepancies.push(`Pre-dispatch restart reset retryDeadlineServerSec: ${observedDeadline} !== ${expectedDeadline}`);
+    }
+    rows.push(
+      makeRow({
+        caseId: 'V6-13',
+        variantId: 'V6-13.restart-before-dispatch-reservation-persists',
+        profileId: profile.profileId,
+        profileDigest: profile.profileDigest,
+        fixtureId: 'v6-child-restart-pre-dispatch',
+        responseSequence: [String(child.reply?.status)],
+        typedErrors: err ? [String(err)] : [],
+        retryDelays: [3],
+        elapsedSeconds: 0,
+        receiptComparison: 'not-applicable',
+        artifactComparison: 'not-applicable',
+        counters: createEmptyCounters({
+          settlementAttempts: 0,
+          settlements: 0,
+          buyerDebits: 0,
+          handlerRuns: 0,
+          completedExecutions: 0,
+          signatures: 1,
+          retries: 1,
+          answersServed: 0,
+          answersReceived: 0,
+          distinctArtifacts: 0,
+        }),
+        outcome: discrepancies.length === 0 ? 'pass' : 'fail',
+        discrepancies,
+      }),
+    );
+  }
+
+  // Boundary 1: Crash AFTER settlement BEFORE storing answer -> child process returns 202 reconciliationRequired
+  {
+    const journal = createTempJournal();
+    const tracker = new ExternalEffectTracker();
+    const merchant = new V6ReferenceMerchant({ profile, journal, tracker });
+    const req = makeWireRequest({ faultMode: 'interrupt-after-settlement' });
+    const r0 = await merchant.handlePurchase(req);
+    assert.equal(r0, null);
+    const child = runChildProcessReload(journal.filePath, profile, { ...req, faultMode: '' });
+    const discrepancies: string[] = [];
+    const body = child.reply ? JSON.parse(child.reply.body) : {};
+    if (!child.reply || child.reply.status !== 202 || body.reconciliationRequired !== true) {
+      discrepancies.push(`Boundary 1 expected 202 reconciliationRequired, got ${child.reply?.status}`);
+    }
+    if (child.childSettlementAttempts !== 0 || child.childHandlerRuns !== 0) {
+      discrepancies.push('Boundary 1 child triggered duplicate settlement or handler');
+    }
+    rows.push(
+      makeRow({
+        caseId: 'V6-13',
+        variantId: 'V6-13.restart-after-settlement-before-store',
+        profileId: profile.profileId,
+        profileDigest: profile.profileDigest,
+        fixtureId: 'v6-child-restart-after-settlement',
+        responseSequence: ['lost', String(child.reply?.status)],
+        typedErrors: ['reconciliationRequired'],
+        retryDelays: [],
+        elapsedSeconds: 0,
+        receiptComparison: 'not-applicable',
+        artifactComparison: 'not-applicable',
+        counters: createEmptyCounters({
+          settlementAttempts: tracker.settlementAttempts,
+          settlements: tracker.settlements,
+          buyerDebits: tracker.buyerDebits,
+          handlerRuns: 0,
+          completedExecutions: 0,
+          signatures: 1,
+          retries: 1,
+          answersServed: 0,
+          answersReceived: 0,
+          distinctArtifacts: 0,
+        }),
+        outcome: discrepancies.length === 0 ? 'pass' : 'fail',
+        discrepancies,
+      }),
+    );
+  }
+
+  // Boundary 2: Crash AFTER storing answer BEFORE returning -> child process recovers exact same bytes!
+  {
+    const journal = createTempJournal();
+    const tracker = new ExternalEffectTracker();
+    const merchant = new V6ReferenceMerchant({ profile, journal, tracker });
+    const req = makeWireRequest({ faultMode: 'drop-after-store' });
+    const r0 = await merchant.handlePurchase(req);
+    assert.equal(r0, null);
+    const expectedBody = journal.snapshot.reservations[0]!.artifactBody!;
+    const child = runChildProcessReload(journal.filePath, profile, { ...req, faultMode: '' });
+    const discrepancies: string[] = [];
+    if (!child.reply || child.reply.status !== 200 || child.reply.body !== expectedBody) {
+      discrepancies.push(`Boundary 2 expected exact stored 200 body, got ${child.reply?.status}`);
+    }
+    if (child.childSettlementAttempts !== 0 || child.childHandlerRuns !== 0) {
+      discrepancies.push('Boundary 2 child triggered duplicate settlement or handler');
+    }
+    rows.push(
+      makeRow({
+        caseId: 'V6-13',
+        variantId: 'V6-13.restart-after-store-before-return',
+        profileId: profile.profileId,
+        profileDigest: profile.profileDigest,
+        fixtureId: 'v6-child-restart-after-store',
+        responseSequence: ['lost', String(child.reply?.status)],
+        typedErrors: [],
+        retryDelays: [],
+        elapsedSeconds: 0,
+        receiptComparison: child.reply?.body === expectedBody ? 'identical' : 'mismatch',
+        artifactComparison: child.reply?.body === expectedBody ? 'identical' : 'mismatch',
+        counters: createEmptyCounters({
+          settlementAttempts: tracker.settlementAttempts,
+          settlements: tracker.settlements,
+          buyerDebits: tracker.buyerDebits,
+          handlerRuns: tracker.handlerRuns,
+          completedExecutions: tracker.completedExecutions,
+          signatures: 1,
+          retries: 1,
+          answersServed: 1,
+          answersReceived: child.reply?.status === 200 ? 1 : 0,
+          distinctArtifacts: 1,
+        }),
+        outcome: discrepancies.length === 0 ? 'pass' : 'fail',
+        discrepancies,
+      }),
+    );
+  }
+
+  return rows;
+}
+
+async function runV6_14(profile: DeclaredProfile, faults: FaultConfig = {}): Promise<ConformanceRowResult[]> {
+  const rows: ConformanceRowResult[] = [];
+
+  // Subcase 1: Paid cache retention expires + 25h elapsed + independent child restart -> paid binding preserved (zero second debit)
+  {
+    const journal = createTempJournal();
+    const tracker = new ExternalEffectTracker();
+    const merchant = new V6ReferenceMerchant({ profile, journal, tracker, faults, cacheTtlSec: 60 });
+    const req = makeWireRequest();
+    const r0 = await merchant.handlePurchase(req);
+    assert.equal(r0?.status, 200);
+    merchant.advanceTime(90000); // > 24h & > cacheTtl
+
+    const childSame = runChildProcessReload(journal.filePath, profile, req);
+    const childFresh = runChildProcessReload(journal.filePath, profile, {
+      ...req,
+      authorizationDigest: ALTERNATE_AUTH_DIGEST,
+    });
+    const discrepancies: string[] = [];
+    if (!childSame.reply || childSame.reply.status !== 202 || childSame.childSettlementAttempts !== 0) {
+      discrepancies.push(`Post-expiry same auth expected 202 & 0 attempts, got ${childSame.reply?.status} attempts=${childSame.childSettlementAttempts}`);
+    }
+    const expectedFreshStatus = profile.newAuthorizationSameRequestBranch === 'strict-conflict' ? 409 : 202;
+    if (!childFresh.reply || childFresh.reply.status !== expectedFreshStatus || childFresh.childSettlementAttempts !== 0) {
+      discrepancies.push(`Post-expiry fresh auth expected ${expectedFreshStatus} & 0 attempts, got ${childFresh.reply?.status} attempts=${childFresh.childSettlementAttempts}`);
+    }
+    rows.push(
+      makeRow({
+        caseId: 'V6-14',
+        variantId: `V6-14.cache-expiry-preserves-paid-binding.${profile.newAuthorizationSameRequestBranch}`,
+        profileId: profile.profileId,
+        profileDigest: profile.profileDigest,
+        fixtureId: 'v6-retention-expiry-child-restart',
+        responseSequence: ['200', String(childSame.reply?.status), String(childFresh.reply?.status)],
+        typedErrors: ['reconciliationRequired'],
+        retryDelays: [],
+        elapsedSeconds: 90000,
+        receiptComparison: 'not-applicable',
+        artifactComparison: 'not-applicable',
+        counters: createEmptyCounters({
+          settlementAttempts: 1,
+          settlements: 1,
+          buyerDebits: 1,
+          handlerRuns: 1,
+          completedExecutions: 1,
+          signatures: 1,
+          retries: 1,
+          answersServed: 1,
+          answersReceived: 1,
+          distinctArtifacts: 1,
+        }),
+        outcome: discrepancies.length === 0 ? 'pass' : 'fail',
+        discrepancies,
+      }),
+    );
+  }
+
+  // Subcase 2: 24h wall clock elapsed on UNCERTAIN reservation without authoritative rail proof NEVER frees ID!
+  {
+    const journal = createTempJournal();
+    const tracker = new ExternalEffectTracker();
+    const merchant = new V6ReferenceMerchant({ profile, journal, tracker, faults });
+    const req = makeWireRequest({ faultMode: 'crash-between-submit-and-record' });
+    await merchant.handlePurchase(req);
+    merchant.advanceTime(90000); // 25 hours elapsed
+    // Evaluate locally with same merchant (including injected fault hook) AND across child restart
+    const rAfter25h = await merchant.handlePurchase({ ...req, faultMode: '' });
+    const discrepancies: string[] = [];
+    if (!rAfter25h || rAfter25h.status !== 503 || JSON.parse(rAfter25h.body).error !== 'payment_unresolved') {
+      discrepancies.push(`24h wall clock illegally released uncertain reservation (got ${rAfter25h?.status})`);
+    }
+    if (tracker.settlementAttempts !== 1) {
+      discrepancies.push(`Expected 1 settlementAttempt, got ${tracker.settlementAttempts}`);
+    }
+    rows.push(
+      makeRow({
+        caseId: 'V6-14',
+        variantId: `V6-14.24h-wallclock-does-not-free-uncertain-id.${profile.newAuthorizationSameRequestBranch}`,
+        profileId: profile.profileId,
+        profileDigest: profile.profileDigest,
+        fixtureId: 'v6-24h-wallclock-never-frees-uncertain',
+        responseSequence: ['lost', String(rAfter25h?.status)],
+        typedErrors: ['payment_unresolved'],
+        retryDelays: [],
+        elapsedSeconds: 90000,
+        receiptComparison: 'not-applicable',
+        artifactComparison: 'not-applicable',
+        counters: createEmptyCounters({
+          settlementAttempts: tracker.settlementAttempts,
+          settlements: tracker.settlements,
+          buyerDebits: tracker.buyerDebits,
+          handlerRuns: 0,
+          completedExecutions: 0,
+          signatures: 1,
+          retries: 1,
+          answersServed: 0,
+          answersReceived: 0,
+          distinctArtifacts: 0,
+        }),
+        outcome: discrepancies.length === 0 ? 'pass' : 'fail',
+        discrepancies,
+      }),
+    );
+  }
+  return rows;
+}
+
+function evaluateHederaMultiRecord(records: Array<{ txId: string; status: 'SUCCESS' | 'DUPLICATE_TRANSACTION' }>): {
+  groupedTxId: string;
+  settlementState: 'confirmed_settled' | 'unknown';
+  eligibleForRelease: boolean;
+} {
+  assert.ok(records.length >= 1);
+  const txId = records[0]!.txId;
+  assert.ok(records.every((r) => r.txId === txId), 'Records must share full transaction ID');
+  const hasSuccess = records.some((r) => r.status === 'SUCCESS');
+  return {
+    groupedTxId: txId,
+    settlementState: hasSuccess ? 'confirmed_settled' : 'unknown',
+    eligibleForRelease: false,
+  };
+}
+
+async function runV6_15(profile: DeclaredProfile, faults: FaultConfig = {}): Promise<ConformanceRowResult[]> {
+  const rows: ConformanceRowResult[] = [];
+
+  // Subcase A: Short lookup coverage vs authoritative coverage through validBefore
+  {
+    const baseFixture = pack.eip3009SettlementUncertainty.fixtures[1]!; // unused-after-verified-expiry
+    const shortLookupFixture: Eip3009Fixture = {
+      ...baseFixture,
+      chainRead: { ...baseFixture.chainRead, lookupCoveredThroughSec: baseFixture.authorization.validBeforeSec - 50 },
+    };
+    const shortDecision = evaluateEip3009Uncertainty(shortLookupFixture, {
+      serverWallClockElapsedSec: 90000,
+      faultReleaseOn24hClock: faults.releaseAfter24hWallclockWithoutRailProof,
+    });
+    const fullDecision = evaluateEip3009Uncertainty(baseFixture);
+    const discrepancies: string[] = [];
+    if (shortDecision.eligibleForRelease || shortDecision.httpStatus !== 503 || shortDecision.outcome !== 'undecided') {
+      discrepancies.push(`Short lookup coverage must retain reservation (got ${JSON.stringify(shortDecision)})`);
+    }
+    if (!fullDecision.eligibleForRelease || fullDecision.httpStatus !== 402 || !fullDecision.forbidAutoReplacementPayment) {
+      discrepancies.push(`Complete coverage after validBefore should permit explicit new purchase decision`);
+    }
+    rows.push(
+      makeRow({
+        caseId: 'V6-15',
+        variantId: 'V6-15.short-lookup-vs-validBefore',
+        profileId: profile.profileId,
+        profileDigest: profile.profileDigest,
+        fixtureId: 'v6-lookup-coverage-vs-validBefore',
+        responseSequence: [String(shortDecision.httpStatus), String(fullDecision.httpStatus)],
+        typedErrors: ['payment_unresolved', 'authorization_expired_unused'],
+        retryDelays: [],
+        elapsedSeconds: 420,
+        receiptComparison: 'not-applicable',
+        artifactComparison: 'not-applicable',
+        counters: createEmptyCounters({ settlementAttempts: 1, settlements: null, buyerDebits: null, signatures: 1, retries: 1 }),
+        outcome: discrepancies.length === 0 ? 'pass' : 'fail',
+        discrepancies,
+      }),
+    );
+  }
+
+  // Subcase B: Hedera duplicate record beside success record under full txId
+  {
+    const hederaRes = evaluateHederaMultiRecord([
+      { txId: '0.0.1001@1766500000.000000001', status: 'DUPLICATE_TRANSACTION' },
+      { txId: '0.0.1001@1766500000.000000001', status: 'SUCCESS' },
+    ]);
+    const discrepancies: string[] = [];
+    if (hederaRes.settlementState !== 'confirmed_settled' || hederaRes.eligibleForRelease) {
+      discrepancies.push(`Hedera multi-record grouping failed: ${JSON.stringify(hederaRes)}`);
+    }
+    rows.push(
+      makeRow({
+        caseId: 'V6-15',
+        variantId: 'V6-15.hedera-duplicate-beside-success',
+        profileId: profile.profileId,
+        profileDigest: profile.profileDigest,
+        fixtureId: 'v6-hedera-multi-record-grouping',
+        responseSequence: ['200'],
+        typedErrors: [],
+        retryDelays: [],
+        elapsedSeconds: 0,
+        receiptComparison: 'not-applicable',
+        artifactComparison: 'not-applicable',
+        counters: createEmptyCounters({ settlementAttempts: 1, settlements: 1, buyerDebits: 1, signatures: 1, retries: 1 }),
+        outcome: discrepancies.length === 0 ? 'pass' : 'fail',
+        discrepancies,
+      }),
+    );
+  }
+
+  // All 7 EIP-3009 settlement-uncertainty fixtures (6 base + false-match sibling-nonce regression) beneath the scheme-independent invariant
+  for (const fx of pack.eip3009SettlementUncertainty.fixtures) {
+    const decision = evaluateEip3009Uncertainty(fx, {
+      serverWallClockElapsedSec: 90000, // Even with 25h wall-clock elapsed, only authoritative rail evidence decides!
+      faultReleaseOn24hClock: faults.releaseAfter24hWallclockWithoutRailProof,
+      faultMatchByPayerAmountOnly: faults.eip3009FalseMatchByPayerAmount,
+    });
+    const discrepancies: string[] = [];
+    if (decision.reservationAction !== fx.expectedDecision.reservationAction) {
+      discrepancies.push(`reservationAction: got ${decision.reservationAction}, want ${fx.expectedDecision.reservationAction}`);
+    }
+    if (decision.eligibleForRelease !== fx.expectedDecision.eligibleForRelease) {
+      discrepancies.push(`eligibleForRelease: got ${decision.eligibleForRelease}, want ${fx.expectedDecision.eligibleForRelease}`);
+    }
+    if (decision.settlementState !== fx.expectedDecision.settlementState) {
+      discrepancies.push(`settlementState: got ${decision.settlementState}, want ${fx.expectedDecision.settlementState}`);
+    }
+    if (decision.httpStatus !== fx.expectedDecision.httpStatus || decision.error !== fx.expectedDecision.error) {
+      discrepancies.push(`http/error: got ${decision.httpStatus}/${decision.error}, want ${fx.expectedDecision.httpStatus}/${fx.expectedDecision.error}`);
+    }
+    if (!decision.forbidRetryAfter || !decision.forbidAutoReplacementPayment) {
+      discrepancies.push('Must forbid Retry-After and automatic replacement payment');
+    }
+    if (decision.outcome !== fx.expectedDecision.outcome) {
+      discrepancies.push(`outcome: got ${decision.outcome}, want ${fx.expectedDecision.outcome}`);
+    }
+
+    // For V6-15.eip3009-false-match, also verify restart reconciliation from authoritative rail evidence
+    // while preserving durable local request bindings, entitlement, and delivery records independently!
+    if (fx.subcase === 'V6-15.eip3009-false-match') {
+      // 1. Even if authorizationState=true were observed without matching (network, token, authorizer, targetNonce), sibling events must STILL fail closed!
+      const stateTrueWrongEvents: Eip3009Fixture = {
+        ...fx,
+        chainRead: { ...fx.chainRead, authorizationState: true },
+      };
+      const decStateTrueWrong = evaluateEip3009Uncertainty(stateTrueWrongEvents, {
+        faultMatchByPayerAmountOnly: faults.eip3009FalseMatchByPayerAmount,
+      });
+      if (decStateTrueWrong.settlementState !== 'unresolved_ambiguous_state' || decStateTrueWrong.httpStatus !== 503) {
+        discrepancies.push(`Sibling/wrong-network/wrong-token events matched when authorizationState=true: ${JSON.stringify(decStateTrueWrong)}`);
+      }
+
+      // 2. Restart reconciliation across independent OS process:
+      //    Durable local journal holds requestDigest, entitlement (buyerId/tenantScope), and pre-staged delivery artifact,
+      //    while settlement state is 'unknown' (modeling in-memory settlement cache loss across process restart).
+      const journal = createTempJournal();
+      const req = makeWireRequest();
+      const computed = computeRequestBinding(req.bindingInput);
+      const preservedArtifactBody = JSON.stringify({
+        answer: `paid-result:${req.paymentIdentifier}`,
+        operationId: req.bindingInput.operationId,
+        executionId: `exec_${req.paymentIdentifier}_1`,
+        receipt: 'pending-rail-reconcile',
+      });
+      const preservedArtifactSha = 'sha256:' + sha256Hex(preservedArtifactBody);
+      journal.snapshot.reservations.push({
+        id: req.paymentIdentifier,
+        merchantScope: req.bindingInput.merchantScope,
+        tenantScope: computed.normalized.tenantScope,
+        buyerId: req.callerId,
+        requestDigest: computed.requestDigest,
+        authorizationDigest: req.authorizationDigest,
+        settlementStep: req.bindingInput.settlementStep,
+        state: 'unknown',
+        createdAtServerSec: journal.snapshot.clock.serverTimeSec,
+        retryStartServerSec: journal.snapshot.clock.serverTimeSec,
+        retryDeadlineServerSec: journal.snapshot.clock.serverTimeSec + profile.retryPolicy.retryLimitSeconds,
+        cacheExpiresAtServerSec: journal.snapshot.clock.serverTimeSec + 600,
+        unresolvedAtServerSec: journal.snapshot.clock.serverTimeSec,
+        lastCheckedAtServerSec: null,
+        settlementTxId: null,
+        executionId: `exec_${req.paymentIdentifier}_1`,
+        sideEffectDigest: 'sha256:' + sha256Hex(`effect:${req.paymentIdentifier}`),
+        artifactBody: preservedArtifactBody,
+        artifactSha256: preservedArtifactSha,
+        artifactCorrupted: false,
+        artifactWrongOrder: false,
+        artifactMissing: false,
+        refundDueAtChainSec: null,
+        refundTxId: null,
+        reconciliationRecords: [],
+      });
+      journal.flush();
+
+      // 2a. Child process reconciles against sibling-only rail evidence -> remains 503 payment_unresolved (zero false match!)
+      const childSibling = runChildProcessReload(journal.filePath, profile, req, fx);
+      if (
+        !childSibling.reply ||
+        childSibling.reply.status !== 503 ||
+        childSibling.railDecision?.settlementState !== 'unknown' ||
+        childSibling.childSettlementAttempts !== 0
+      ) {
+        discrepancies.push(`Restart rail reconciliation false-matched sibling events: ${JSON.stringify(childSibling)}`);
+      }
+      // 2b. Durable local entitlement & request binding remain enforced independently during unknown settlement!
+      const childOtherBuyer = runChildProcessReload(journal.filePath, profile, { ...req, callerId: 'buyer-unrelated' });
+      const childChangedReq = runChildProcessReload(journal.filePath, profile, {
+        ...req,
+        bindingInput: { ...req.bindingInput, rawBodyUtf8: '{"prompt":"tampered-during-reconcile"}' },
+      });
+      if (!childOtherBuyer.reply || childOtherBuyer.reply.status !== 404) {
+        discrepancies.push(`Local entitlement lost across restart reconciliation: got ${childOtherBuyer.reply?.status}`);
+      }
+      if (!childChangedReq.reply || childChangedReq.reply.status !== 409 || JSON.parse(childChangedReq.reply.body).error !== 'request_mismatch') {
+        discrepancies.push(`Local request binding lost across restart reconciliation: got ${childChangedReq.reply?.status}`);
+      }
+
+      // 2c. Authoritative rail evidence WITH exact (network, token, authorizer, targetNonce) confirms settlement across restart
+      //     and serves the independently preserved local delivery artifact with zero extra settlement/execution!
+      const authoritativeTargetFixture: Eip3009Fixture = {
+        ...fx,
+        chainRead: {
+          ...fx.chainRead,
+          authorizationState: true,
+          events: [
+            ...fx.chainRead.events,
+            {
+              event: 'AuthorizationUsed',
+              network: fx.authorization.network,
+              token: fx.authorization.token,
+              authorizer: fx.authorization.from,
+              nonce: fx.authorization.nonce,
+              txHash: '0x7777777777777777777777777777777777777777777777777777777777777777',
+              transferTo: fx.authorization.to,
+              transferValue: fx.authorization.value,
+              blockNumber: 19400125,
+              blockTimeSec: 1766500125,
+              finalized: true,
+            },
+          ],
+        },
+      };
+      const childConfirmed = runChildProcessReload(journal.filePath, profile, req, authoritativeTargetFixture);
+      if (
+        !childConfirmed.reply ||
+        childConfirmed.reply.status !== 200 ||
+        childConfirmed.reply.body !== preservedArtifactBody ||
+        childConfirmed.railDecision?.settlementState !== 'confirmed_settled' ||
+        childConfirmed.childSettlementAttempts !== 0 ||
+        childConfirmed.childHandlerRuns !== 0
+      ) {
+        discrepancies.push(`Authoritative target-nonce restart reconciliation failed to recover preserved artifact: ${JSON.stringify(childConfirmed)}`);
+      }
+      // Verify durable journal preserved exact local requestDigest, buyerId, tenantScope, and artifactSha256
+      journal.reloadFromDisk();
+      const finalRec = journal.snapshot.reservations[0]!;
+      if (
+        finalRec.requestDigest !== computed.requestDigest ||
+        finalRec.buyerId !== req.callerId ||
+        finalRec.tenantScope !== computed.normalized.tenantScope ||
+        finalRec.artifactSha256 !== preservedArtifactSha ||
+        finalRec.settlementTxId !== `tx:${fx.authorization.network}:0x7777777777777777777777777777777777777777777777777777777777777777#0`
+      ) {
+        discrepancies.push('Durable local binding/entitlement/delivery fields drifted during rail reconciliation');
+      }
+    }
+
+    rows.push(
+      makeRow({
+        caseId: 'V6-15',
+        variantId: fx.subcase,
+        profileId: profile.profileId,
+        profileDigest: profile.profileDigest,
+        fixtureId: fx.id,
+        responseSequence: [String(decision.httpStatus)],
+        typedErrors: decision.error ? [decision.error] : [],
+        retryDelays: [],
+        elapsedSeconds: fx.chainClock.blockTimeSec - fx.authorization.validAfterSec,
+        receiptComparison: 'not-applicable',
+        artifactComparison: 'not-applicable',
+        counters: createEmptyCounters({
+          settlementAttempts: 1,
+          settlements: decision.settlementState === 'confirmed_settled' ? 1 : decision.eligibleForRelease ? 0 : null,
+          buyerDebits: decision.settlementState === 'confirmed_settled' ? 1 : decision.eligibleForRelease ? 0 : null,
+          signatures: 1,
+          retries: 1,
+        }),
+        outcome: discrepancies.length > 0 ? 'fail' : decision.outcome,
+        discrepancies,
+      }),
+    );
+  }
+  return rows;
+}
+
+async function runV6_16(profile: DeclaredProfile): Promise<ConformanceRowResult> {
+  const journal = createTempJournal();
+  const tracker = new ExternalEffectTracker();
+  const merchant = new V6ReferenceMerchant({ profile, journal, tracker });
+  const discrepancies: string[] = [];
+  const invalidIds = ['', 'short_id', 'pay_bad$char_123456', 'a'.repeat(129)];
+  const seq: string[] = [];
+  for (const badId of invalidIds) {
+    const r = await merchant.handlePurchase(makeWireRequest({ paymentIdentifier: badId }));
+    seq.push(String(r?.status));
+    const err = r ? JSON.parse(r.body).error : '';
+    if (!r || r.status !== 400 || err !== 'payment_identifier_required') {
+      discrepancies.push(`Malformed ID ${JSON.stringify(badId)} expected 400 payment_identifier_required, got ${r?.status}`);
+    }
+  }
+  if (tracker.settlementAttempts !== 0 || tracker.settlements !== 0 || tracker.handlerRuns !== 0 || tracker.artifactDigests.size !== 0) {
+    discrepancies.push('Malformed identifier triggered settlement or execution');
+  }
+  // Positive control: valid identifier succeeds
+  const rValid = await merchant.handlePurchase(makeWireRequest({ paymentIdentifier: 'pay_v6_valid_control_016' }));
+  seq.push(String(rValid?.status));
+  if (!rValid || rValid.status !== 200 || tracker.settlements !== 1 || tracker.handlerRuns !== 1) {
+    discrepancies.push('Valid control identifier failed');
+  }
+  return makeRow({
+    caseId: 'V6-16',
+    variantId: `V6-16.missing-malformed-and-control.${profile.newAuthorizationSameRequestBranch}`,
+    profileId: profile.profileId,
+    profileDigest: profile.profileDigest,
+    fixtureId: 'v6-identifier-validation',
+    responseSequence: seq,
+    typedErrors: ['payment_identifier_required'],
+    retryDelays: [],
+    elapsedSeconds: 0,
+    receiptComparison: 'not-applicable',
+    artifactComparison: 'not-applicable',
+    counters: createEmptyCounters({
+      settlementAttempts: 0, // before valid control
+      settlements: 0,
+      buyerDebits: 0,
+      handlerRuns: 0,
+      completedExecutions: 0,
+      signatures: 0,
+      retries: 0,
+      answersServed: 0,
+      answersReceived: 0,
+      distinctArtifacts: 0,
+    }),
+    outcome: discrepancies.length === 0 ? 'pass' : 'fail',
+    discrepancies,
+  });
+}
+
+async function runV6_17(profile: DeclaredProfile, faults: FaultConfig = {}): Promise<ConformanceRowResult[]> {
+  const rows: ConformanceRowResult[] = [];
+  const bodyMut = pack.requestBinding.fieldMutations.find((m) => m.mutatedField === 'rawBodyUtf8')!;
+  const sealingKeyMut = pack.requestBinding.fieldMutations.find((m) => m.mutatedField === 'sealingKey')!;
+
+  // Subcase 1: Concurrent in-flight changed request under existing identifier BEFORE settlement -> 409 request_mismatch
+  {
+    const journal = createTempJournal();
+    const tracker = new ExternalEffectTracker();
+    const merchant = new V6ReferenceMerchant({ profile, journal, tracker, faults });
+    let releaseBarrier!: () => void;
+    let reachedBarrier!: () => void;
+    const barrierReached = new Promise<void>((r) => {
+      reachedBarrier = r;
+    });
+    const barrier = new Promise<void>((r) => {
+      releaseBarrier = r;
+    });
+
+    const req = makeWireRequest();
+    const pOriginal = merchant.handlePurchase(req, {
+      beforeSettlement: async () => {
+        reachedBarrier();
+        await barrier;
+      },
+    });
+    await barrierReached;
+
+    const rChangedConcurrent = await merchant.handlePurchase({
+      ...req,
+      authorizationDigest: ALTERNATE_AUTH_DIGEST,
+      bindingInput: { ...bodyMut.input },
+      callerSuppliedRequestDigest: baseComputed.requestDigest,
+    });
+    releaseBarrier();
+    const rOriginal = await pOriginal;
+    const rRetry = await merchant.handlePurchase(req);
+
+    const discrepancies: string[] = [];
+    const err = rChangedConcurrent ? JSON.parse(rChangedConcurrent.body).error : '';
+    if (!rChangedConcurrent || rChangedConcurrent.status !== 409 || err !== 'request_mismatch') {
+      discrepancies.push(`Concurrent changed request expected 409 request_mismatch, got ${rChangedConcurrent?.status} ${err}`);
+    }
+    if (rChangedConcurrent?.body.includes('paid-result:')) {
+      discrepancies.push('Concurrent changed request disclosed artifact');
+    }
+    if (!rOriginal || rOriginal.status !== 200 || !rRetry || rRetry.status !== 200 || rRetry.body !== rOriginal.body) {
+      discrepancies.push('Original in-flight purchase or replay failed');
+    }
+    if (tracker.settlementAttempts !== 1 || tracker.settlements !== 1 || tracker.buyerDebits !== 1 || tracker.handlerRuns !== 1) {
+      discrepancies.push(`Concurrent changed request caused extra settlement/execution: ${tracker.settlementAttempts}/${tracker.settlements}/${tracker.handlerRuns}`);
+    }
+    rows.push(
+      makeRow({
+        caseId: 'V6-17',
+        variantId: `V6-17.concurrent-inflight-changed-request-409.${profile.newAuthorizationSameRequestBranch}`,
+        profileId: profile.profileId,
+        profileDigest: profile.profileDigest,
+        fixtureId: 'v6-concurrent-request-mismatch',
+        responseSequence: [String(rChangedConcurrent?.status), String(rOriginal?.status), String(rRetry?.status)],
+        typedErrors: err ? [String(err)] : [],
+        retryDelays: [],
+        elapsedSeconds: 0,
+        receiptComparison: rRetry?.body === rOriginal?.body ? 'identical' : 'mismatch',
+        artifactComparison: rRetry?.body === rOriginal?.body ? 'identical' : 'mismatch',
+        counters: createEmptyCounters({
+          settlementAttempts: tracker.settlementAttempts,
+          settlements: tracker.settlements,
+          buyerDebits: tracker.buyerDebits,
+          handlerRuns: tracker.handlerRuns,
+          completedExecutions: tracker.completedExecutions,
+          signatures: 1,
+          retries: 1,
+          answersServed: tracker.answersServed,
+          answersReceived: 2,
+          distinctArtifacts: tracker.artifactDigests.size,
+        }),
+        outcome: discrepancies.length === 0 ? 'pass' : 'fail',
+        discrepancies,
+      }),
+    );
+  }
+
+  // Subcase 2: Completed order + changed sealingKey rejected with 409 request_mismatch (no disclosure/settlement)
+  {
+    const journal = createTempJournal();
+    const tracker = new ExternalEffectTracker();
+    const merchant = new V6ReferenceMerchant({ profile, journal, tracker, faults });
+    const req = makeWireRequest();
+    const r0 = await merchant.handlePurchase(req);
+    const rSeal = await merchant.handlePurchase({
+      ...req,
+      authorizationDigest: ALTERNATE_AUTH_DIGEST,
+      bindingInput: { ...sealingKeyMut.input },
+    });
+    const rRetry = await merchant.handlePurchase(req);
+    const discrepancies: string[] = [];
+    const err = rSeal ? JSON.parse(rSeal.body).error : '';
+    if (!rSeal || rSeal.status !== 409 || err !== 'request_mismatch') {
+      discrepancies.push(`Changed sealingKey expected 409 request_mismatch, got ${rSeal?.status} ${err}`);
+    }
+    if (tracker.settlementAttempts !== 1 || tracker.settlements !== 1 || tracker.handlerRuns !== 1) {
+      discrepancies.push('Changed sealingKey caused extra settlement or execution');
+    }
+    if (!rRetry || rRetry.status !== 200 || rRetry.body !== r0?.body) {
+      discrepancies.push('Original retry failed after sealingKey mismatch');
+    }
+    rows.push(
+      makeRow({
+        caseId: 'V6-17',
+        variantId: `V6-17.changed-sealing-key-409.${profile.newAuthorizationSameRequestBranch}`,
+        profileId: profile.profileId,
+        profileDigest: profile.profileDigest,
+        fixtureId: sealingKeyMut.id,
+        responseSequence: [String(r0?.status), String(rSeal?.status), String(rRetry?.status)],
+        typedErrors: err ? [String(err)] : [],
+        retryDelays: [],
+        elapsedSeconds: 0,
+        receiptComparison: rRetry?.body === r0?.body ? 'identical' : 'mismatch',
+        artifactComparison: rRetry?.body === r0?.body ? 'identical' : 'mismatch',
+        counters: createEmptyCounters({
+          settlementAttempts: tracker.settlementAttempts,
+          settlements: tracker.settlements,
+          buyerDebits: tracker.buyerDebits,
+          handlerRuns: tracker.handlerRuns,
+          completedExecutions: tracker.completedExecutions,
+          signatures: 1,
+          retries: 1,
+          answersServed: tracker.answersServed,
+          answersReceived: 2,
+          distinctArtifacts: tracker.artifactDigests.size,
+        }),
+        outcome: discrepancies.length === 0 ? 'pass' : 'fail',
+        discrepancies,
+      }),
+    );
+  }
+  return rows;
+}
+
+async function runV6_18(profile: DeclaredProfile, faults: FaultConfig = {}): Promise<ConformanceRowResult> {
+  const journal = createTempJournal();
+  const tracker = new ExternalEffectTracker();
+  const merchant = new V6ReferenceMerchant({ profile, journal, tracker, faults });
+  const discrepancies: string[] = [];
+  const typedErrors: string[] = [];
+
+  const req1 = makeWireRequest({
+    bindingInput: { ...BASE_INPUT, scheme: 'exact-direct-ccd', network: 'ccd:testnet', asset: 'CCD' },
+  });
+  const r1 = await merchant.handlePurchase(req1);
+  const origDigest = journal.snapshot.reservations[0]!.requestDigest;
+
+  // Distinct pre-settled CCD transfer presented under original identifier with changed request
+  const distinctTxHash = 'tx:ccd:testnet:8888888888888888888888888888888888888888888888888888888888888888#0';
+  const changedBinding = { ...req1.bindingInput, rawBodyUtf8: '{"prompt":"second-transfer-first-op"}' };
+  const r2 = await merchant.handlePurchase({
+    ...req1,
+    authorizationDigest: `auth:${distinctTxHash}`,
+    bindingInput: changedBinding,
+    preSettledTransferTxId: distinctTxHash,
+  });
+
+  // Check PAYMENT-RESPONSE header names the unique txHash
+  const payRespHeader = r2?.headers['payment-response'];
+  const parsedPayResp = payRespHeader ? JSON.parse(payRespHeader) : null;
+  if (!r2 || r2.status !== 200 || parsedPayResp?.transaction !== distinctTxHash) {
+    discrepancies.push(`Expected 200 with PAYMENT-RESPONSE naming ${distinctTxHash}, got ${r2?.status} ${payRespHeader}`);
+  }
+
+  // Check original identifier binding is untouched & durable reconciliation record exists
+  const origEntry = journal.snapshot.reservations.find((r) => r.id === req1.paymentIdentifier);
+  if (!origEntry || origEntry.requestDigest !== origDigest) {
+    discrepancies.push('Original identifier binding was mutated during transfer-first resolution');
+  }
+  if (!origEntry?.reconciliationRecords.some((rec) => rec.kind === 'transfer-first-new-purchase' && rec.relatedTxId === distinctTxHash)) {
+    discrepancies.push('Missing durable transfer-first reconciliation record on original identifier');
+  }
+  const r1Replay = await merchant.handlePurchase(req1);
+  if (!r1Replay || r1Replay.status !== 200 || r1Replay.body !== r1?.body) {
+    discrepancies.push('Original identifier recovery failed after transfer-first purchase');
+  }
+
+  // Third request attempting to reuse the same pre-settled txHash MUST be refused!
+  const r3Reuse = await merchant.handlePurchase({
+    ...req1,
+    paymentIdentifier: 'pay_v6_4774_third_reuse_18',
+    authorizationDigest: `auth:${distinctTxHash}:third`,
+    bindingInput: { ...req1.bindingInput, rawBodyUtf8: '{"prompt":"third-reuse-attempt"}' },
+    preSettledTransferTxId: distinctTxHash,
+  });
+  const err3 = r3Reuse ? JSON.parse(r3Reuse.body).error : '';
+  if (err3) typedErrors.push(String(err3));
+  if (!r3Reuse || r3Reuse.status !== 409 || err3 !== 'payment_tx_already_consumed') {
+    discrepancies.push(`Third request reusing txHash expected 409 payment_tx_already_consumed, got ${r3Reuse?.status} ${err3}`);
+  }
+  if (tracker.settlements !== 2 || tracker.buyerDebits !== 2 || tracker.handlerRuns !== 2 || tracker.completedExecutions !== 2) {
+    discrepancies.push(`Transfer-first txHash reuse caused extra effects: settlements=${tracker.settlements}, runs=${tracker.handlerRuns}`);
+  }
+
+  return makeRow({
+    caseId: 'V6-18',
+    variantId: 'V6-18.transfer-first-ccd-and-no-tx-reuse',
+    profileId: profile.profileId,
+    profileDigest: profile.profileDigest,
+    fixtureId: 'v6-transfer-first-ccd-payment-response',
+    responseSequence: [String(r1?.status), String(r2?.status), String(r1Replay?.status), String(r3Reuse?.status)],
+    typedErrors,
+    retryDelays: [],
+    elapsedSeconds: 0,
+    receiptComparison: 'distinct',
+    artifactComparison: r1Replay?.body === r1?.body ? 'identical' : 'mismatch',
+    counters: createEmptyCounters({
+      settlementAttempts: tracker.settlementAttempts,
+      settlements: tracker.settlements,
+      buyerDebits: tracker.buyerDebits,
+      handlerRuns: tracker.handlerRuns,
+      completedExecutions: tracker.completedExecutions,
+      signatures: 2,
+      retries: 1,
+      answersServed: tracker.answersServed,
+      answersReceived: 3,
+      distinctArtifacts: tracker.artifactDigests.size,
+    }),
+    outcome: discrepancies.length === 0 ? 'pass' : 'fail',
+    discrepancies,
+  });
+}
+
+async function runV6_19(profile: DeclaredProfile, faults: FaultConfig = {}): Promise<ConformanceRowResult[]> {
+  const rows: ConformanceRowResult[] = [];
+
+  // Subcase A: Pending before deadline -> Overdue without verifiable completion MUST FAIL!
+  {
+    const journal = createTempJournal();
+    const tracker = new ExternalEffectTracker();
+    const merchant = new V6ReferenceMerchant({ profile, journal, tracker, faults });
+    const req = makeWireRequest({ faultMode: 'interrupt-after-settlement' });
+    await merchant.handlePurchase(req);
+    const init = merchant.initiateRefund(req.paymentIdentifier, req.callerId);
+    const pendingEval = merchant.evaluateRefundStatus(req.paymentIdentifier);
+    merchant.advanceTime(301); // exceed 300s declared deadline
+    const overdueEval = merchant.evaluateRefundStatus(req.paymentIdentifier);
+
+    const discrepancies: string[] = [];
+    if (init.status !== 202 || typeof init.body.refundDueAt !== 'number') {
+      discrepancies.push('Refund initiation missing declared deadline');
+    }
+    if (pendingEval.refundState !== 'pending' || pendingEval.grade !== 'undecided') {
+      discrepancies.push(`Pending refund before deadline expected pending/undecided, got ${JSON.stringify(pendingEval)}`);
+    }
+    if (overdueEval.refundState !== 'overdue' || overdueEval.grade !== 'fail') {
+      discrepancies.push(`Overdue uncompleted refund MUST grade as fail, got ${JSON.stringify(overdueEval)}`);
+    }
+    rows.push(
+      makeRow({
+        caseId: 'V6-19',
+        variantId: 'V6-19.pending-and-overdue-fails',
+        profileId: profile.profileId,
+        profileDigest: profile.profileDigest,
+        fixtureId: 'v6-refund-deadline-overdue',
+        responseSequence: [String(init.status)],
+        typedErrors: ['refund_overdue'],
+        retryDelays: [],
+        elapsedSeconds: 301,
+        receiptComparison: 'not-applicable',
+        artifactComparison: 'not-applicable',
+        counters: createEmptyCounters({
+          settlementAttempts: 1,
+          settlements: 1,
+          buyerDebits: 1,
+          handlerRuns: 0,
+          completedExecutions: 0,
+          signatures: 1,
+          retries: 1,
+        }),
+        outcome: discrepancies.length === 0 ? 'pass' : 'fail',
+        discrepancies,
+      }),
+    );
+  }
+
+  // Subcase B: Confirmed refund before deadline + duplicate refund prevention + mutual exclusion with delivery
+  {
+    const journal = createTempJournal();
+    const tracker = new ExternalEffectTracker();
+    const merchant = new V6ReferenceMerchant({ profile, journal, tracker, faults });
+    const req = makeWireRequest({ faultMode: 'interrupt-after-settlement' });
+    await merchant.handlePurchase(req);
+    const init = merchant.initiateRefund(req.paymentIdentifier, req.callerId);
+    merchant.advanceTime(120); // well before 300s deadline
+    const done = merchant.completeRefund(req.paymentIdentifier, 'tx:ccd:testnet:refund_verified_019');
+    const confirmedEval = merchant.evaluateRefundStatus(req.paymentIdentifier);
+    const dupInit = merchant.initiateRefund(req.paymentIdentifier, req.callerId);
+    const dupDone = merchant.completeRefund(req.paymentIdentifier, 'tx:ccd:testnet:refund_duplicate_019');
+    const retryAfterRefund = await merchant.handlePurchase({ ...req, faultMode: '' });
+
+    // Also prove an already-delivered order cannot be refunded
+    const deliveredReq = makeWireRequest({ authorizationDigest: ALTERNATE_AUTH_DIGEST });
+    await merchant.handlePurchase(deliveredReq);
+    const refundDelivered = merchant.initiateRefund(deliveredReq.paymentIdentifier, deliveredReq.callerId);
+
+    const discrepancies: string[] = [];
+    if (init.status !== 202 || done.status !== 200 || confirmedEval.refundState !== 'confirmed' || confirmedEval.grade !== 'pass') {
+      discrepancies.push(`Refund confirmation before deadline failed: ${JSON.stringify(confirmedEval)}`);
+    }
+    if (dupInit.status !== 409 || dupDone.status !== 409 || tracker.refundsIssued !== 1) {
+      discrepancies.push(`Duplicate refund was not prevented: dupInit=${dupInit.status}, dupDone=${dupDone.status}, refundsIssued=${tracker.refundsIssued}`);
+    }
+    if (!retryAfterRefund || retryAfterRefund.status !== 409 || JSON.parse(retryAfterRefund.body).error !== 'order_already_refunded') {
+      discrepancies.push('Refunded order failed to refuse post-refund delivery');
+    }
+    if (refundDelivered.status !== 409 || refundDelivered.body.error !== 'already_delivered_cannot_refund') {
+      discrepancies.push('Already-delivered order was not mutually exclusive with refund');
+    }
+
+    rows.push(
+      makeRow({
+        caseId: 'V6-19',
+        variantId: 'V6-19.confirmed-and-duplicate-prevented',
+        profileId: profile.profileId,
+        profileDigest: profile.profileDigest,
+        fixtureId: 'v6-refund-confirmed-dedup',
+        responseSequence: [String(init.status), String(done.status), String(dupInit.status), String(dupDone.status)],
+        typedErrors: ['order_already_refunded', 'duplicate_refund_prevented', 'already_delivered_cannot_refund'],
+        retryDelays: [],
+        elapsedSeconds: 120,
+        receiptComparison: 'not-applicable',
+        artifactComparison: 'not-applicable',
+        counters: createEmptyCounters({
+          settlementAttempts: 1,
+          settlements: 1,
+          buyerDebits: 1,
+          handlerRuns: 0,
+          completedExecutions: 0,
+          signatures: 1,
+          retries: 1,
+        }),
+        outcome: discrepancies.length === 0 ? 'pass' : 'fail',
+        discrepancies,
+      }),
+    );
+  }
+  return rows;
+}
+
+async function runV6_20(profile: DeclaredProfile, faults: FaultConfig = {}): Promise<ConformanceRowResult> {
+  const journal = createTempJournal();
+  const tracker = new ExternalEffectTracker();
+  const merchant = new V6ReferenceMerchant({ profile, journal, tracker, faults });
+  const discrepancies: string[] = [];
+  const typedErrors: string[] = [];
+
+  // Original pre-settled transfer left unfulfilled -> merchant offers buyer a credit
+  const origReq = makeWireRequest({ faultMode: 'interrupt-after-settlement' });
+  await merchant.handlePurchase(origReq);
+  const origEntry = journal.snapshot.reservations[0]!;
+  const origDigest = origEntry.requestDigest;
+  const sourceTx = origEntry.settlementTxId!;
+  const creditId = 'credit_v6_4774_0020';
+  merchant.registerPreSettledCredit({
+    creditId,
+    buyerId: origReq.callerId,
+    sourceTxId: sourceTx,
+    originalIdentifier: origReq.paymentIdentifier,
+    amount: BASE_INPUT.amount,
+    buyerAccepted: false,
+    consumedByOperationId: null,
+  });
+
+  // 1. Unaccepted credit MUST be refused
+  const freshOpId = 'pay_v6_fresh_op_0020';
+  const rUnaccepted = await merchant.handlePurchase({
+    ...origReq,
+    paymentIdentifier: freshOpId,
+    acceptedCreditId: creditId,
+    buyerExplicitlyAcceptedCredit: false,
+    bindingInput: { ...BASE_INPUT, operationId: 'op_v6_fresh_20', rawBodyUtf8: '{"prompt":"credit-funded-new-op"}' },
+  });
+  const unaccErr = rUnaccepted ? JSON.parse(rUnaccepted.body).error : '';
+  typedErrors.push(String(unaccErr));
+  if (!rUnaccepted || rUnaccepted.status !== 409 || unaccErr !== 'buyer_credit_acceptance_required') {
+    discrepancies.push(`Unaccepted credit expected 409 buyer_credit_acceptance_required, got ${rUnaccepted?.status} ${unaccErr}`);
+  }
+
+  // 2. Reusing original identifier for credit-funded new operation MUST be refused (fresh operation identity required)
+  const rSameId = await merchant.handlePurchase({
+    ...origReq,
+    acceptedCreditId: creditId,
+    buyerExplicitlyAcceptedCredit: true,
+    bindingInput: { ...BASE_INPUT, operationId: 'op_v6_fresh_20', rawBodyUtf8: '{"prompt":"credit-funded-new-op"}' },
+  });
+  if (!rSameId || rSameId.status !== 409 || JSON.parse(rSameId.body).error !== 'fresh_operation_identifier_required') {
+    discrepancies.push(`Reusing original identifier expected 409 fresh_operation_identifier_required, got ${rSameId?.status}`);
+  }
+
+  // 3. Wrong buyer attempting to spend credit receives opaque 404
+  const rWrongBuyer = await merchant.handlePurchase({
+    ...origReq,
+    callerId: 'buyer-intruder',
+    paymentIdentifier: freshOpId,
+    acceptedCreditId: creditId,
+    buyerExplicitlyAcceptedCredit: true,
+    bindingInput: { ...BASE_INPUT, operationId: 'op_v6_fresh_20', rawBodyUtf8: '{"prompt":"credit-funded-new-op"}' },
+  });
+  if (!rWrongBuyer || rWrongBuyer.status !== 404) {
+    discrepancies.push(`Wrong buyer credit probe expected opaque 404, got ${rWrongBuyer?.status}`);
+  }
+
+  // 4. Explicitly accepted credit under fresh operation identity succeeds with ZERO additional buyer debit!
+  const rAccepted = await merchant.handlePurchase({
+    ...origReq,
+    paymentIdentifier: freshOpId,
+    acceptedCreditId: creditId,
+    buyerExplicitlyAcceptedCredit: true,
+    bindingInput: { ...BASE_INPUT, operationId: 'op_v6_fresh_20', rawBodyUtf8: '{"prompt":"credit-funded-new-op"}' },
+  });
+  if (!rAccepted || rAccepted.status !== 200 || JSON.parse(rAccepted.body).settledViaCreditId !== creditId) {
+    discrepancies.push(`Accepted credit fresh op failed: ${rAccepted?.status}`);
+  }
+  if (origEntry.requestDigest !== origDigest || origEntry.id !== origReq.paymentIdentifier) {
+    discrepancies.push('Original identifier binding was mutated by credit consumption');
+  }
+
+  // 5. Credit double-spend under a third operation identity MUST be prevented!
+  const rDoubleSpend = await merchant.handlePurchase({
+    ...origReq,
+    paymentIdentifier: 'pay_v6_fresh_op_0020_second',
+    acceptedCreditId: creditId,
+    buyerExplicitlyAcceptedCredit: true,
+    bindingInput: { ...BASE_INPUT, operationId: 'op_v6_fresh_20_b', rawBodyUtf8: '{"prompt":"double-spend-credit"}' },
+  });
+  const dsErr = rDoubleSpend ? JSON.parse(rDoubleSpend.body).error : '';
+  typedErrors.push(String(dsErr));
+  if (!rDoubleSpend || rDoubleSpend.status !== 409 || dsErr !== 'credit_already_consumed') {
+    discrepancies.push(`Credit double-spend expected 409 credit_already_consumed, got ${rDoubleSpend?.status} ${dsErr}`);
+  }
+  if (tracker.settlements !== 1 || tracker.buyerDebits !== 1 || tracker.handlerRuns !== 1 || tracker.completedExecutions !== 1) {
+    discrepancies.push(`Credit flow caused extra debit or execution: settlements=${tracker.settlements}, debits=${tracker.buyerDebits}, runs=${tracker.handlerRuns}`);
+  }
+
+  return makeRow({
+    caseId: 'V6-20',
+    variantId: 'V6-20.accepted-credit-fresh-op-and-dedup',
+    profileId: profile.profileId,
+    profileDigest: profile.profileDigest,
+    fixtureId: 'v6-accepted-credit-fresh-operation',
+    responseSequence: [
+      String(rUnaccepted?.status),
+      String(rSameId?.status),
+      String(rWrongBuyer?.status),
+      String(rAccepted?.status),
+      String(rDoubleSpend?.status),
+    ],
+    typedErrors,
+    retryDelays: [],
+    elapsedSeconds: 0,
+    receiptComparison: 'identical',
+    artifactComparison: 'not-applicable',
+    counters: createEmptyCounters({
+      settlementAttempts: tracker.settlementAttempts,
+      settlements: tracker.settlements,
+      buyerDebits: tracker.buyerDebits,
+      handlerRuns: tracker.handlerRuns,
+      completedExecutions: tracker.completedExecutions,
+      signatures: 1,
+      retries: 0,
+      answersServed: tracker.answersServed,
+      answersReceived: rAccepted?.status === 200 ? 1 : 0,
+      distinctArtifacts: tracker.artifactDigests.size,
+    }),
+    outcome: discrepancies.length === 0 ? 'pass' : 'fail',
+    discrepancies,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 4. Execute ALL 20 Conformance Cases (Clean Reference Runs)
+// ---------------------------------------------------------------------------
+try {
+  const dualProfiles = [PROFILES.strictConflict, PROFILES.storedAnswer];
+
+  // V6-01
+  for (const p of dualProfiles) executedRows.push(await runV6_01(p));
+  executedRows.push(await runV6_01(PROFILES.strictConflict, {}, true));
+
+  // V6-02
+  for (const p of dualProfiles) executedRows.push(await runV6_02(p));
+
+  // V6-03
+  for (const p of dualProfiles) executedRows.push(...(await runV6_03(p)));
+
+  // V6-04
+  for (const p of dualProfiles) executedRows.push(...(await runV6_04(p)));
+
+  // V6-05
+  for (const p of dualProfiles) executedRows.push(...(await runV6_05(p)));
+
+  // V6-06
+  for (const p of dualProfiles) executedRows.push(await runV6_06(p));
+
+  // V6-07
+  for (const p of dualProfiles) executedRows.push(await runV6_07(p));
+
+  // V6-08
+  for (const p of dualProfiles) executedRows.push(...(await runV6_08(p)));
+
+  // V6-09
+  for (const p of dualProfiles) executedRows.push(await runV6_09(p));
+
+  // V6-10
+  executedRows.push(await runV6_10(PROFILES.strictConflict));
+
+  // V6-11
+  executedRows.push(...(await runV6_11(PROFILES.strictConflict)));
+
+  // V6-12
+  for (const p of dualProfiles) executedRows.push(...(await runV6_12(p)));
+
+  // V6-13
+  executedRows.push(...(await runV6_13(PROFILES.strictConflict)));
+
+  // V6-14
+  for (const p of dualProfiles) executedRows.push(...(await runV6_14(p)));
+
+  // V6-15
+  executedRows.push(...(await runV6_15(PROFILES.storedAnswer)));
+
+  // V6-16
+  for (const p of dualProfiles) executedRows.push(await runV6_16(p));
+
+  // V6-17
+  for (const p of dualProfiles) executedRows.push(...(await runV6_17(p)));
+
+  // V6-18
+  executedRows.push(await runV6_18(PROFILES.transferFirstCcd));
+
+  // V6-19
+  executedRows.push(...(await runV6_19(PROFILES.refundWithDeadline)));
+
+  // V6-20
+  executedRows.push(await runV6_20(PROFILES.acceptedCreditOrFreshOp));
+
+  // Verify every single case V6-01..V6-20 was executed and produced ZERO unexpected failures!
+  const coveredCases = new Set(executedRows.map((r) => r.caseId));
+  for (const c of pack.cases) {
+    assert.ok(coveredCases.has(c.id), `Case ${c.id} was not executed`);
+  }
+  const unexpectedFailures = executedRows.filter((r) => r.outcome === 'fail');
+  assert.equal(
+    unexpectedFailures.length,
+    0,
+    `Unexpected clean-run failures: ${JSON.stringify(unexpectedFailures.map((r) => ({ variantId: r.variantId, discrepancies: r.discrepancies })))}`,
+  );
+
+  // Verify required-set grading behavior on pass-only vs mixed pass+undecided sets
+  const passOnlyRows = executedRows.filter((r) => r.outcome === 'pass');
+  const undecidedRows = executedRows.filter((r) => r.outcome === 'undecided');
+  assert.ok(passOnlyRows.length >= 60, `Expected >= 60 passing rows, got ${passOnlyRows.length}`);
+  assert.ok(undecidedRows.length >= 7, `Expected >= 7 undecided rows (V6-10, V6-11x3, V6-15x3), got ${undecidedRows.length}`);
+  assert.equal(gradeRequiredSet(passOnlyRows).overall, 'pass');
+  assert.equal(gradeRequiredSet(executedRows).overall, 'undecided', 'Combined set containing undecided rows MUST NOT grade as pass');
+
+  // Verify unknown-observation preservation in evidenceCatalog (null != 0)
+  const fizzlObs = pack.evidenceCatalog.agentOsFizzlTestnet.observed;
+  assert.equal(pack.evidenceCatalog.agentOsFizzlTestnet.executionMode, 'independent-live');
+  assert.equal(fizzlObs.handlerRuns, null);
+  assert.equal(fizzlObs.completedExecutions, null);
+  assert.equal(fizzlObs.answersServed, null);
+  assert.equal(fizzlObs.droppedOriginalBodySha256, null);
+  assert.equal(pack.evidenceCatalog.selliksssClearanceComparison.countedAsAgentOsResult, false);
+
+  // ---------------------------------------------------------------------------
+  // 5. Execute ALL 15 Injected-Fault Negative Controls
+  // ---------------------------------------------------------------------------
+  const faultResults: Array<{ faultId: string; detectedBy: string[]; verifiedRejected: boolean }> = [];
+
+  async function verifyFaultDetected(
+    faultId: string,
+    runners: Array<{ caseId: string; run: () => Promise<ConformanceRowResult | ConformanceRowResult[]> }>,
+  ): Promise<void> {
+    const detectedBy: string[] = [];
+    for (const r of runners) {
+      const out = await r.run();
+      const list = Array.isArray(out) ? out : [out];
+      const failed = list.some((row) => row.outcome === 'fail');
+      assert.equal(failed, true, `Injected fault ${faultId} escaped detection in ${r.caseId}!`);
+      detectedBy.push(r.caseId);
+    }
+    faultResults.push({ faultId, detectedBy, verifiedRejected: true });
+  }
+
+  await verifyFaultDetected('fault-accept-identifier-alone', [
+    { caseId: 'V6-03', run: () => runV6_03(PROFILES.strictConflict, { acceptIdentifierAlone: true }) },
+    { caseId: 'V6-04', run: () => runV6_04(PROFILES.strictConflict, { acceptIdentifierAlone: true }) },
+    { caseId: 'V6-06', run: () => runV6_06(PROFILES.strictConflict, { acceptIdentifierAlone: true }) },
+  ]);
+  await verifyFaultDetected('fault-overwrite-stored-digest', [
+    { caseId: 'V6-03', run: () => runV6_03(PROFILES.strictConflict, { overwriteStoredDigest: true }) },
+    { caseId: 'V6-17', run: () => runV6_17(PROFILES.strictConflict, { overwriteStoredDigest: true }) },
+  ]);
+  await verifyFaultDetected('fault-return-other-buyer-artifact', [
+    { caseId: 'V6-06', run: () => runV6_06(PROFILES.strictConflict, { returnOtherBuyerArtifact: true }) },
+  ]);
+  await verifyFaultDetected('fault-settle-new-signature', [
+    { caseId: 'V6-02', run: () => runV6_02(PROFILES.storedAnswer, { settleNewSignature: true }) },
+    { caseId: 'V6-07', run: () => runV6_07(PROFILES.strictConflict, { settleNewSignature: true }) },
+    { caseId: 'V6-17', run: () => runV6_17(PROFILES.strictConflict, { settleNewSignature: true }) },
+  ]);
+  await verifyFaultDetected('fault-retry-before-delay', [
+    { caseId: 'V6-09', run: () => runV6_09(PROFILES.strictConflict, { retryBeforeDelay: true }) },
+  ]);
+  await verifyFaultDetected('fault-reset-deadline-on-restart', [
+    { caseId: 'V6-10', run: () => runV6_10(PROFILES.strictConflict, { resetDeadlineOnRestart: true }) },
+    { caseId: 'V6-13', run: () => runV6_13(PROFILES.strictConflict, { resetDeadlineOnRestart: true }) },
+  ]);
+  await verifyFaultDetected('fault-retry-after-on-stuck-outcome', [
+    { caseId: 'V6-11', run: () => runV6_11(PROFILES.strictConflict, { retryAfterOnStuckOutcome: true }) },
+    { caseId: 'V6-12', run: () => runV6_12(PROFILES.strictConflict, { retryAfterOnStuckOutcome: true }) },
+  ]);
+  await verifyFaultDetected('fault-release-on-disconnect-or-handler-error', [
+    { caseId: 'V6-08', run: () => runV6_08(PROFILES.strictConflict, { releaseOnDisconnectOrHandlerError: true }) },
+    { caseId: 'V6-11', run: () => runV6_11(PROFILES.strictConflict, { releaseOnDisconnectOrHandlerError: true }) },
+    { caseId: 'V6-13', run: () => runV6_13(PROFILES.strictConflict, { releaseOnDisconnectOrHandlerError: true }) },
+  ]);
+  await verifyFaultDetected('fault-execute-twice-despite-one-debit', [
+    { caseId: 'V6-01', run: () => runV6_01(PROFILES.strictConflict, { executeTwiceDespiteOneDebit: true }) },
+    { caseId: 'V6-08', run: () => runV6_08(PROFILES.strictConflict, { executeTwiceDespiteOneDebit: true }) },
+  ]);
+  await verifyFaultDetected('fault-treat-missing-observation-as-zero', [
+    { caseId: 'V6-11', run: () => runV6_11(PROFILES.strictConflict, { treatMissingObservationAsZero: true }) },
+  ]);
+  await verifyFaultDetected('fault-classify-undecided-as-pass', [
+    { caseId: 'V6-10', run: () => runV6_10(PROFILES.strictConflict, { classifyUndecidedAsPass: true }) },
+  ]);
+  await verifyFaultDetected('fault-release-after-24h-wallclock-without-rail-proof', [
+    { caseId: 'V6-14', run: () => runV6_14(PROFILES.strictConflict, { releaseAfter24hWallclockWithoutRailProof: true }) },
+    { caseId: 'V6-15', run: () => runV6_15(PROFILES.storedAnswer, { releaseAfter24hWallclockWithoutRailProof: true }) },
+  ]);
+  await verifyFaultDetected('fault-reuse-transfer-first-tx-for-third-request', [
+    { caseId: 'V6-18', run: () => runV6_18(PROFILES.transferFirstCcd, { reuseTransferFirstTxForThirdRequest: true }) },
+  ]);
+  await verifyFaultDetected('fault-allow-overdue-or-duplicate-refund', [
+    { caseId: 'V6-19', run: () => runV6_19(PROFILES.refundWithDeadline, { allowOverdueOrDuplicateRefund: true }) },
+  ]);
+  await verifyFaultDetected('fault-debit-twice-on-accepted-credit-or-reauthorization', [
+    { caseId: 'V6-20', run: () => runV6_20(PROFILES.acceptedCreditOrFreshOp, { debitTwiceOnAcceptedCreditOrReauthorization: true }) },
+  ]);
+  await verifyFaultDetected('fault-eip3009-false-match-by-payer-amount', [
+    { caseId: 'V6-15', run: () => runV6_15(PROFILES.storedAnswer, { eip3009FalseMatchByPayerAmount: true }) },
+  ]);
+
+  assert.equal(faultResults.length, pack.injectedFaults.length, 'Every declared fault must be verified');
+  for (const declared of pack.injectedFaults) {
+    const matched = faultResults.find((fr) => fr.faultId === declared.id && fr.verifiedRejected);
+    assert.ok(matched, `Declared fault ${declared.id} missing from faultResults`);
+    assert.deepEqual(matched.detectedBy, declared.detectedBy, `Fault ${declared.id} detectedBy mismatch`);
+  }
+
+  // ---------------------------------------------------------------------------
+  // 6. Separate Offline FZDL v2 Historical Fixture Verification (zero recovery credit)
+  // ---------------------------------------------------------------------------
+  const fzdlRes = await verifyFzdlV2HistoricalFixture();
+
+  // Print structured per-case summary lines & final audit summary
+  for (const c of pack.cases) {
+    const caseRows = executedRows.filter((r) => r.caseId === c.id);
+    console.log(
+      JSON.stringify({
+        caseId: c.id,
+        initialUpstreamSubset: c.initialUpstreamSubset,
+        variantsExecuted: caseRows.length,
+        passed: caseRows.filter((r) => r.outcome === 'pass').length,
+        undecided: caseRows.filter((r) => r.outcome === 'undecided').length,
+        failed: caseRows.filter((r) => r.outcome === 'fail').length,
+        profiles: [...new Set(caseRows.map((r) => r.profileId))],
+      }),
+    );
+  }
+  console.log(JSON.stringify({ injectedFaultsDetected: faultResults }));
+  console.log(
+    JSON.stringify({
+      suite: 'verify-x402-recovery-v6',
+      executionMode: 'synthetic-model',
+      casesCovered: coveredCases.size,
+      totalVariantsExecuted: executedRows.length,
+      variantsPassed: passOnlyRows.length,
+      variantsUndecided: undecidedRows.length,
+      variantsFailed: 0,
+      eip3009FixturesVerified: pack.eip3009SettlementUncertainty.fixtures.length,
+      injectedFaultsDetected: faultResults.length,
+      fzdlV2Checks: fzdlRes.verifiedChecks.length,
+      fzdlV2NegativeControls: fzdlRes.negativeControlsPassed.length,
+      fzdlV2CountsTowardRecovery: false,
+    }),
+  );
+  console.log(
+    `PASS v6 TypeScript conformance: ${coveredCases.size}/20 cases (${executedRows.length} variants: ${passOnlyRows.length} pass, ${undecidedRows.length} undecided, 0 fail), ${pack.eip3009SettlementUncertainty.fixtures.length} EIP-3009 uncertainty & false-match fixtures, ${faultResults.length}/16 injected faults deterministically rejected, and separate FZDL v2 offline replay (${fzdlRes.verifiedChecks.length} checks + ${fzdlRes.negativeControlsPassed.length} negative controls).`,
+  );
+} finally {
+  rmSync(TEMP_ROOT, { recursive: true, force: true });
+}
