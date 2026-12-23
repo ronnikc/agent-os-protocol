@@ -12,7 +12,7 @@
  * - Create/switch Rooms (#general + custom rooms) and send live Lobby messages
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Check,
   Copy,
@@ -21,14 +21,22 @@ import {
   Home,
   Link2,
   MessageSquare,
+  Paperclip,
   Plus,
   RefreshCw,
   Send,
   Unplug,
   UserPlus,
   Users,
+  X,
 } from 'lucide-react';
 import { extractErrorMessage, fetchJson } from '../api';
+import {
+  buildMessageScopeKey,
+  reconcileScopedAttachment,
+  stageScopedAttachment,
+  type ScopedMessageAttachment,
+} from '../workbench-state';
 
 interface ModeInfo {
   mode: 'local' | 'swarm';
@@ -123,9 +131,52 @@ export function TeamsLobbyView({ initialSection = 'lobbies', onLobbyChanged, onS
   const [newRoomName, setNewRoomName] = useState('');
   const [newRoomDesc, setNewRoomDesc] = useState('');
 
-  // Message composer state
+  // Message composer & Phase 42 C14 scoped attachment staging state
   const [msgText, setMsgText] = useState('');
   const [msgTarget, setMsgTarget] = useState('all');
+  const [stagedAttachment, setStagedAttachment] = useState<ScopedMessageAttachment | null>(null);
+  const attachmentInputRef = useRef<HTMLInputElement | null>(null);
+  const currentMessageScope = buildMessageScopeKey(modeInfo?.lobby_id, activeRoomId);
+
+  // Phase 42 C14: Switching organizations/lobbies or rooms clears any staged attachment immediately.
+  useEffect(() => {
+    setStagedAttachment((prev) => {
+      const next = reconcileScopedAttachment(prev, currentMessageScope);
+      if (prev && !next && attachmentInputRef.current) {
+        attachmentInputRef.current.value = '';
+      }
+      return next;
+    });
+  }, [currentMessageScope]);
+
+  const handleStageAttachmentFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setError(null);
+    try {
+      const preview = file.type.startsWith('text/') || /\.(md|txt|json|csv|log|ts|js)$/i.test(file.name)
+        ? (await file.slice(0, 240).text()).replace(/\s+/g, ' ').trim()
+        : '';
+      const staged = stageScopedAttachment({
+        name: file.name,
+        sizeBytes: file.size,
+        mimeType: file.type || 'application/octet-stream',
+        lobbyId: modeInfo?.lobby_id,
+        roomId: activeRoomId,
+        previewText: preview,
+      });
+      setStagedAttachment(staged);
+    } catch (err) {
+      setStagedAttachment(null);
+      if (attachmentInputRef.current) attachmentInputRef.current.value = '';
+      setError(extractErrorMessage(err));
+    }
+  };
+
+  const handleCancelAttachment = () => {
+    setStagedAttachment(null);
+    if (attachmentInputRef.current) attachmentInputRef.current.value = '';
+  };
 
   // Local human profile state
   const [displayName, setDisplayName] = useState(() => {
@@ -337,10 +388,14 @@ export function TeamsLobbyView({ initialSection = 'lobbies', onLobbyChanged, onS
 
   const handleSendMessage = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!msgText.trim()) return;
+    const scopedAttachment = reconcileScopedAttachment(stagedAttachment, currentMessageScope);
+    if (!msgText.trim() && !scopedAttachment) return;
     setBusy(true);
     setError(null);
     try {
+      const contentBody = scopedAttachment
+        ? `${msgText.trim()}${msgText.trim() ? '\n\n' : ''}[Attachment: ${scopedAttachment.name} (${scopedAttachment.sizeBytes} bytes)]`
+        : msgText.trim();
       await fetchJson('/api/messages', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -348,11 +403,14 @@ export function TeamsLobbyView({ initialSection = 'lobbies', onLobbyChanged, onS
           from: displayName.trim() || 'Local Developer',
           to: msgTarget,
           room_id: activeRoomId,
-          content: msgText.trim(),
+          content: contentBody,
           message_type: 'discussion',
+          ...(scopedAttachment ? { attachment: { name: scopedAttachment.name, sizeBytes: scopedAttachment.sizeBytes, mimeType: scopedAttachment.mimeType } } : {}),
         }),
       });
       setMsgText('');
+      setStagedAttachment(null);
+      if (attachmentInputRef.current) attachmentInputRef.current.value = '';
       await refreshAll();
     } catch (err) {
       setError(extractErrorMessage(err));
@@ -454,6 +512,39 @@ export function TeamsLobbyView({ initialSection = 'lobbies', onLobbyChanged, onS
             )}
           </div>
 
+          {error && (
+            <div role="alert" className="wb-alert wb-alert-danger mt-3 text-xs">
+              {error}
+            </div>
+          )}
+
+          {stagedAttachment && (
+            <div
+              className="wb-panel-alt mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs"
+              data-testid="staged-attachment-audience-preview"
+              role="status"
+            >
+              <div className="min-w-0">
+                <div className="font-medium">
+                  Staged file: <code className="font-mono">{stagedAttachment.name}</code> ({Math.max(1, Math.round(stagedAttachment.sizeBytes / 1024))} KB)
+                </div>
+                <div className="wb-muted text-[11px]">
+                  Audience preview: <strong>{msgTarget === 'all' ? `@all in #${activeRoomId}` : `@${msgTarget} in #${activeRoomId}`}</strong> · Scope <code className="font-mono">{stagedAttachment.scopeKey}</code>
+                  {stagedAttachment.previewText ? ` · "${stagedAttachment.previewText.slice(0, 80)}"` : ''}
+                </div>
+              </div>
+              <button
+                type="button"
+                className="wb-btn min-h-[34px]"
+                onClick={handleCancelAttachment}
+                data-testid="cancel-staged-attachment-btn"
+              >
+                <X size={12} aria-hidden="true" />
+                Remove
+              </button>
+            </div>
+          )}
+
           <form onSubmit={(e) => void handleSendMessage(e)} className="mt-3 flex flex-wrap items-center gap-2">
             <select
               value={msgTarget}
@@ -473,13 +564,29 @@ export function TeamsLobbyView({ initialSection = 'lobbies', onLobbyChanged, onS
               })}
             </select>
             <input
+              ref={attachmentInputRef}
+              type="file"
+              onChange={(e) => void handleStageAttachmentFile(e)}
+              className="sr-only"
+              id="lobby-message-attachment-input"
+              aria-label="Stage attachment for current room"
+            />
+            <label
+              htmlFor="lobby-message-attachment-input"
+              className="wb-btn min-h-[40px] cursor-pointer"
+              title="Stage a file (up to 512 KB) scoped to the active room and lobby"
+            >
+              <Paperclip size={13} aria-hidden="true" />
+              Attach
+            </label>
+            <input
               type="text"
               value={msgText}
               onChange={(e) => setMsgText(e.target.value)}
               placeholder={`Message #${activeRoomId}…`}
               className="wb-input min-h-[40px] min-w-[200px] flex-1"
             />
-            <button type="submit" className="wb-btn wb-btn-accent min-h-[40px]" disabled={busy || !msgText.trim()}>
+            <button type="submit" className="wb-btn wb-btn-accent min-h-[40px]" disabled={busy || (!msgText.trim() && !stagedAttachment)}>
               <Send size={13} aria-hidden="true" />
               Send
             </button>
