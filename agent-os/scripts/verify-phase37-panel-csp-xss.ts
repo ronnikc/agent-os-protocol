@@ -131,7 +131,19 @@ async function main(): Promise<void> {
       if (file.endsWith('.html')) {
         const html = lines.join('\n');
         for (const m of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
-          if (!/\bsrc\s*=/.test(m[1]!) || m[2]!.trim()) offenders.push(`${rel}: inline <script> block`);
+          const attrs = m[1]!;
+          const body = m[2]!;
+          const isJsonLd = /\btype\s*=\s*["']application\/ld\+json["']/i.test(attrs) && !/\bsrc\s*=/.test(attrs);
+          if (isJsonLd) {
+            try {
+              JSON.parse(body);
+              continue;
+            } catch {
+              offenders.push(`${rel}: malformed application/ld+json block`);
+              continue;
+            }
+          }
+          if (!/\bsrc\s*=/.test(attrs) || body.trim()) offenders.push(`${rel}: inline <script> block`);
         }
       }
     }
