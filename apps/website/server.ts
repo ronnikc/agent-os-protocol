@@ -105,12 +105,24 @@ const server = createServer((req, res) => {
     });
     return;
   }
-  const CANONICAL_DIRS = new Set([
-    '/news', '/try', '/launch', '/services', '/marketplace',
-    '/features', '/catalog', '/agents', '/skills', '/teams',
-    '/quickstart', '/download', '/resources', '/trust', '/wallet', '/verify',
-  ]);
-  if (CANONICAL_DIRS.has(urlPath)) {
+  if (
+    urlPath === '/news' ||
+    urlPath === '/try' ||
+    urlPath === '/launch' ||
+    urlPath === '/services' ||
+    urlPath === '/marketplace' ||
+    urlPath === '/features' ||
+    urlPath === '/catalog' ||
+    urlPath === '/agents' ||
+    urlPath === '/skills' ||
+    urlPath === '/teams' ||
+    urlPath === '/quickstart' ||
+    urlPath === '/download' ||
+    urlPath === '/resources' ||
+    urlPath === '/trust' ||
+    urlPath === '/wallet' ||
+    urlPath === '/verify'
+  ) {
     const qIdx = (req.url ?? '').indexOf('?');
     const qs = qIdx >= 0 ? (req.url ?? '').slice(qIdx) : '';
     res.writeHead(301, { location: `${urlPath}/${qs}`, 'x-content-type-options': 'nosniff' }).end();
