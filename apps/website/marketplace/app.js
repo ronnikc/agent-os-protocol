@@ -397,10 +397,20 @@ function syncWorkspaceActions() {
   if ($('btn-mkt-refresh')) $('btn-mkt-refresh').disabled = state.saving || !state.activeLobbyId;
 }
 
+function clearWorkspaceDraftForms() {
+  // Phase 42 A19: Switching workspaces clears unsaved bounty/specialist drafts from view without publishing them.
+  $('bounty-form')?.reset?.();
+  if ($('bounty-form-status')) $('bounty-form-status').textContent = '';
+  $('specialist-form')?.reset?.();
+  if ($('specialist-form-status')) $('specialist-form-status').textContent = '';
+  if (typeof setDefaultBountyDeadline === 'function') setDefaultBountyDeadline();
+}
+
 function resetWorkspaceUi(statusText = '') {
   state.bounties = [];
   state.specialists = [];
   state.unlockedLobbyId = '';
+  clearWorkspaceDraftForms();
   syncWorkspaceActions();
   if ($('metric-bounties-count')) $('metric-bounties-count').textContent = '—';
   if ($('metric-specialists-count')) $('metric-specialists-count').textContent = '—';
@@ -731,6 +741,7 @@ async function loadSignedPackages(query = '') {
             : null,
           publisherDid: r.publisherDid || r.manifest?.publisherDid || '',
           description: r.manifest?.description || '',
+          revoked: Boolean(r.revoked || r.artifactRevoked || r.status === 'revoked' || r.manifest?.revoked),
           liveRemote: true,
           isExample: false,
         }));
@@ -751,14 +762,17 @@ async function loadSignedPackages(query = '') {
     : '';
   grid.innerHTML = noticeHtml + items
     .map((p) => {
-      const badgeHtml = p.isExample
-        ? `<span class="svc-badge" style="border-color:rgba(251,191,36,0.45);color:#fde68a;">Example Template</span>`
-        : (typeof p.safetyScore === 'number'
-          ? `<span class="svc-badge ccd">Safety ${p.safetyScore}/100</span>`
-          : `<span class="svc-badge ccd">Signed Pack</span>`);
+      const isRevoked = Boolean(p.revoked);
+      const badgeHtml = isRevoked
+        ? `<span class="svc-badge" style="border-color:rgba(248,113,113,0.6);color:#fca5a5;">Revoked — Not Installable</span>`
+        : p.isExample
+          ? `<span class="svc-badge" style="border-color:rgba(251,191,36,0.45);color:#fde68a;">Example Template</span>`
+          : (typeof p.safetyScore === 'number'
+            ? `<span class="svc-badge ccd">Safety ${p.safetyScore}/100</span>`
+            : `<span class="svc-badge ccd">Signed Pack</span>`);
       const metaHtml = p.isExample
         ? `Built-in example · <code>${escapeHtml(p.kind)}</code> · not registry-verified`
-        : `${p.publisherDid ? `Publisher: <code>${escapeHtml(p.publisherDid)}</code> · ` : ''}<code>${escapeHtml(p.kind)}</code>${p.version ? ` · v${escapeHtml(p.version)}` : ''}`;
+        : `${p.publisherDid ? `Publisher: <code>${escapeHtml(p.publisherDid)}</code> · ` : ''}<code>${escapeHtml(p.kind)}</code>${p.version ? ` · v${escapeHtml(p.version)}` : ''}${isRevoked ? ' · <strong>Artifact revoked</strong>' : ''}`;
       const servicesHref = p.liveRemote
         ? `/services/?pack=${encodeURIComponent(p.slug)}${p.version ? `&version=${encodeURIComponent(p.version)}` : ''}#offer`
         : '/services/#offer';
@@ -767,6 +781,15 @@ async function loadSignedPackages(query = '') {
         : '/launch/';
       const servicesLabel = p.liveRemote ? 'Use Pack in Seller Studio →' : 'Open Seller Studio →';
       const launchLabel = p.liveRemote ? 'Use Pack in Launch →' : 'Open Launch →';
+      const installActionsHtml = isRevoked
+        ? `<span class="svc-meta" style="color:#fca5a5;">Revoked package cannot be installed or attached.</span>`
+        : `<a href="${servicesHref}" class="mkt-btn sm" style="text-decoration:none;">${servicesLabel}</a>
+          <a href="${launchHref}" class="mkt-btn secondary sm" style="text-decoration:none;">${launchLabel}</a>
+          <button type="button" class="mkt-btn secondary sm" data-copy-install="${escapeHtml(p.slug || p.title)}">Copy CLI Command</button>`;
+      const adminActionsHtml = state.isPlatformAdmin && p.liveRemote
+        ? `<button type="button" class="mkt-btn secondary sm" data-admin-hide-pkg="${escapeHtml(p.slug)}" style="border-color:rgba(251,191,36,0.55);color:#fde68a;">Admin: Hide Listing</button>
+          <button type="button" class="mkt-btn secondary sm" data-admin-unpublish-pkg="${escapeHtml(p.slug)}" style="border-color:rgba(248,113,113,0.55);color:#fca5a5;">Admin: Revoke Artifact</button>`
+        : '';
       return `
       <article class="svc-card">
         <div class="svc-card-head">
@@ -776,10 +799,8 @@ async function loadSignedPackages(query = '') {
         <div class="svc-meta">${escapeHtml(p.description)}</div>
         <div class="svc-meta" style="font-size:11.5px;">${metaHtml}</div>
         <div class="svc-actions">
-          <a href="${servicesHref}" class="mkt-btn sm" style="text-decoration:none;">${servicesLabel}</a>
-          <a href="${launchHref}" class="mkt-btn secondary sm" style="text-decoration:none;">${launchLabel}</a>
-          <button type="button" class="mkt-btn secondary sm" data-copy-install="${escapeHtml(p.slug || p.title)}">Copy CLI Command</button>
-          ${state.isPlatformAdmin && p.liveRemote ? `<button type="button" class="mkt-btn secondary sm" data-admin-unpublish-pkg="${escapeHtml(p.slug)}" style="border-color:rgba(248,113,113,0.55);color:#fca5a5;">Admin: Unpublish &amp; Delete</button>` : ''}
+          ${installActionsHtml}
+          ${adminActionsHtml}
         </div>
       </article>`;
     })
@@ -795,10 +816,36 @@ async function loadSignedPackages(query = '') {
       } catch {}
     });
   });
+  grid.querySelectorAll('[data-admin-hide-pkg]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const slug = btn.getAttribute('data-admin-hide-pkg') || '';
+      if (!slug || btn.disabled) return;
+      if (!window.confirm(`Hide marketplace listing "${slug}" from public discovery without revoking its artifact digest?`)) return;
+      btn.disabled = true;
+      try {
+        const res = await marketplaceAuthorizedFetch(
+          `${LOBBY_ORIGIN}/api/v1/marketplace/packages/${encodeURIComponent(slug)}?revokeArtifact=0`,
+          { method: 'DELETE' },
+          $('mkt-workspace-status'),
+          true,
+        );
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+        if ($('mkt-workspace-status')) $('mkt-workspace-status').textContent = `✓ Hidden listing "${slug}" (artifact digest preserved).`;
+        await loadSignedPackages($('pkg-search-input')?.value || '');
+      } catch (err) {
+        if ($('mkt-workspace-status')) $('mkt-workspace-status').textContent = `Could not hide listing: ${err instanceof Error ? err.message : String(err)}`;
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  });
   grid.querySelectorAll('[data-admin-unpublish-pkg]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const slug = btn.getAttribute('data-admin-unpublish-pkg') || '';
-      if (!slug || !window.confirm(`Unpublish and delete marketplace entry "${slug}" (and revoke its artifact digest)?`)) return;
+      if (!slug || btn.disabled) return;
+      if (!window.confirm(`Unpublish "${slug}" AND permanently revoke its artifact SHA-256 digest (blocks all future installs)?`)) return;
+      btn.disabled = true;
       try {
         const res = await marketplaceAuthorizedFetch(
           `${LOBBY_ORIGIN}/api/v1/marketplace/packages/${encodeURIComponent(slug)}?revokeArtifact=1`,
@@ -808,9 +855,12 @@ async function loadSignedPackages(query = '') {
         );
         const data = await res.json().catch(() => ({}));
         if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
-        await loadSignedPackages($('pkg-search-input')?.value?.trim() || '');
+        if ($('mkt-workspace-status')) $('mkt-workspace-status').textContent = `✓ Revoked artifact & unpublished "${slug}".`;
+        await loadSignedPackages($('pkg-search-input')?.value || '');
       } catch (err) {
-        if ($('mkt-workspace-status')) $('mkt-workspace-status').textContent = `Admin unpublish failed: ${err instanceof Error ? err.message : String(err)}`;
+        if ($('mkt-workspace-status')) $('mkt-workspace-status').textContent = `Could not revoke package: ${err instanceof Error ? err.message : String(err)}`;
+      } finally {
+        btn.disabled = false;
       }
     });
   });

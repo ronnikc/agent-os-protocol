@@ -28,6 +28,8 @@ export function sanitizeAgentSlug(raw) {
 
 export function buildLauncherBlueprint(config) {
   const slug = sanitizeAgentSlug(config.agentSlug || config.agentName);
+  const previousSlug = config.previousAgentSlug ? sanitizeAgentSlug(config.previousAgentSlug) : '';
+  const renamedAgent = Boolean(previousSlug && previousSlug !== slug);
   return {
     schema: 'agent-os-personal-launcher/v1',
     generatedAt: new Date().toISOString(),
@@ -46,10 +48,11 @@ export function buildLauncherBlueprint(config) {
       mintProof: config.mintProof && typeof config.mintProof === 'object' ? config.mintProof : null,
     },
     guardrails: {
-      maxPerPaymentUsd: Number(config.maxPerPaymentUsd ?? 0),
-      maxPerDayUsd: Number(config.maxPerDayUsd ?? 0),
-      autoApproveMaxUsd: Number(config.autoApproveMaxUsd ?? 0),
-      allowedSellers: Array.isArray(config.allowedSellers) ? config.allowedSellers : [],
+      maxPerPaymentUsd: renamedAgent ? 0 : Number(config.maxPerPaymentUsd ?? 0),
+      maxPerDayUsd: renamedAgent ? 0 : Number(config.maxPerDayUsd ?? 0),
+      autoApproveMaxUsd: renamedAgent ? 0 : Number(config.autoApproveMaxUsd ?? 0),
+      allowedSellers: renamedAgent ? [] : (Array.isArray(config.allowedSellers) ? config.allowedSellers : []),
+      spendingScopeResetOnRename: renamedAgent,
       approvalTtlSeconds: 300,
       approvalWebhookConfigured: Boolean(config.approvalWebhookUrl),
       chatNotificationCannotSign: true,

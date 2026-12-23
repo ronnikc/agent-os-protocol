@@ -252,9 +252,38 @@ export function createSharedOrderRecoveryClient({
 }
 
 /**
+ * Phase 42 A31: Produces a sanitized, secret-free JSON receipt that keeps payment settlement,
+ * delivery completion, support-case status, and confirmed credits strictly distinct.
+ */
+export function buildSanitizedOrderReceipt(rawOrder) {
+  const o = deriveOrthogonalOrderState(rawOrder);
+  const supportStatus = o.status === 'refunded'
+    ? 'confirmed_credit'
+    : o.status === 'refund_pending' || o.labScreen === 'hold'
+      ? 'support_request_open'
+      : 'none';
+  return {
+    schema: 'agent-os-sanitized-order-receipt/v1',
+    orderId: o.orderId,
+    serviceTitle: o.serviceTitle,
+    network: o.network || '',
+    paymentStatus: o.paymentStatus,
+    deliveryStatus: o.deliveryStatus,
+    recoveryStatus: o.recoveryStatus,
+    supportStatus,
+    confirmedCredit: supportStatus === 'confirmed_credit',
+    supportReference: o.supportReference,
+    txHash: o.txHash,
+    artifactSha256: o.artifactSha256,
+    recoveryChargeDisplay: o.recoveryChargeDisplay,
+    exportedAt: new Date().toISOString(),
+  };
+}
+
+/**
  * Renders the shared Experience Lab Orders panel cleanly into any surface mount using safe DOM APIs.
  */
-export function renderSharedOrdersPanel(mountEl, { orders = [], total, onCheckStatus, onRecoverArtifact } = {}) {
+export function renderSharedOrdersPanel(mountEl, { orders = [], total, onCheckStatus, onRecoverArtifact, onExportReceipt } = {}) {
   if (!mountEl || typeof document === 'undefined') return;
   mountEl.textContent = '';
 
@@ -363,6 +392,26 @@ export function renderSharedOrdersPanel(mountEl, { orders = [], total, onCheckSt
       });
       actions.appendChild(recBtn);
     }
+    const receiptBtn = document.createElement('button');
+    receiptBtn.type = 'button';
+    receiptBtn.className = 'p38-btn-secondary';
+    receiptBtn.textContent = 'Export sanitized receipt';
+    receiptBtn.addEventListener('click', () => {
+      const receipt = buildSanitizedOrderReceipt(o);
+      if (typeof onExportReceipt === 'function') {
+        onExportReceipt(receipt, o);
+      } else if (typeof Blob !== 'undefined' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+        const blob = new Blob([JSON.stringify(receipt, null, 2)], { type: 'application/json;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${o.orderId.replace(/[^a-zA-Z0-9_-]/g, '_')}-receipt.json`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 5000);
+      }
+      statusLive.textContent = `Exported sanitized receipt for ${o.orderId} (zero tokens or secrets included).`;
+    });
+    actions.appendChild(receiptBtn);
     box.appendChild(actions);
 
     const details = document.createElement('details');
