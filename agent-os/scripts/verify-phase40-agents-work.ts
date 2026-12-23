@@ -139,13 +139,22 @@ async function main() {
     });
     assert.equal((await postFile(base1, { lobby_id: 'another-lobby' })).status, 409);
     assert.equal((await postFile(base1, { local_file: { ...file, sizeBytes: 42 } })).status, 400);
-    assert.equal((await postFile(base1)).status, 200);
+    const saved = await postFile(base1);
+    assert.equal(saved.status, 200);
+    assert.deepEqual(await saved.json(), { ok: true, message_id: message.client_message_id });
+    // Restart immediately. A successful upload must not depend on a delayed snapshot timer.
     await stopPanel(proc1);
     proc1 = null;
     const second = await startPanel(userDataDir);
     proc2 = second.proc;
+    const lookup = new URLSearchParams({ lobby_id: message.lobby_id, attachment_id: message.client_message_id });
+    const getFile = (room: string) => fetch(second.baseUrl + '/api/messages?' + lookup + '&room_id=' + room);
+    const restored = await getFile('general');
+    assert.equal(restored.status, 200, 'The acknowledged file must exist on restart before any retry');
+    assert.deepEqual(await restored.json(), file);
     const again = await postFile(second.baseUrl);
-    assert.equal((await again.json() as { recovered: boolean }).recovered, true);
+    assert.equal(again.status, 200);
+    assert.deepEqual(await again.json(), { ok: true, message_id: message.client_message_id, recovered: true });
     assert.equal((await postFile(second.baseUrl, { to: 'all' })).status, 409);
     const list = await (await fetch(second.baseUrl + '/api/messages?room_id=general')).json() as {
       messages: Array<{ message_id: string; to_agent_id: string; local_file?: { name: string; sizeBytes: number } }>;
@@ -154,8 +163,6 @@ async function main() {
     assert.equal(sent.length, 1);
     assert.equal(sent[0].to_agent_id, 'reviewer');
     assert.deepEqual(sent[0].local_file, { name: file.name, sizeBytes: file.sizeBytes });
-    const lookup = new URLSearchParams({ lobby_id: message.lobby_id, attachment_id: message.client_message_id });
-    const getFile = (room: string) => fetch(second.baseUrl + '/api/messages?' + lookup + '&room_id=' + room);
     assert.equal((await getFile('other')).status, 404);
     assert.deepEqual(await (await getFile('general')).json(), file);
     console.log('  [PASS] C14/X09 local file and target survived restart, exact replay yielded one message');

@@ -486,7 +486,7 @@ export function createResilientLocalLobbyStore(options: {
   sqlitePath: string;
   legacyJsonPath?: string;
   preferJson?: boolean;
-}): { store: LobbyStore; backend: 'sqlite' | 'json'; migratedFromJson: boolean } {
+}): { store: InMemoryLobbyStore; backend: 'sqlite' | 'json'; migratedFromJson: boolean } {
   if (options.preferJson) {
     return {
       store: new InMemoryLobbyStore(options.legacyJsonPath),

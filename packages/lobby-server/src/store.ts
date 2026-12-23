@@ -197,10 +197,11 @@ function defaultGeneralRoom(lobbyId: string, createdAt: string): LobbyRoom {
 
 /** Process-local store — the default for Local Mode and the standalone Node WS server. */
 export class InMemoryLobbyStore implements LobbyStore {
-  flushPendingWrites(): void {
-    if (!this.saveTimer) return;
+  /** A replay can require a durable snapshot even after a failed background save cleared the timer. */
+  flushPendingWrites({ force = false }: { force?: boolean } = {}): void {
+    if (!this.saveTimer && !force) return;
     this.saveSync(true);
-    clearTimeout(this.saveTimer);
+    if (this.saveTimer) clearTimeout(this.saveTimer);
     this.saveTimer = null;
   }
   private lobbies = new Map<string, LobbyBucket>();

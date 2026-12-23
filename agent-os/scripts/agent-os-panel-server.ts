@@ -5242,6 +5242,8 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
             sendJson(res, { error: 'This upload already has a different message. Check the room before sending again.' }, 409);
             return;
           }
+          // A previous attempt may have reached memory but failed to save.
+          localLobbyStore.flushPendingWrites({ force: true });
           sendJson(res, { ok: true, message_id: id, recovered: true });
           return;
         }
@@ -5256,6 +5258,9 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
           local_file: { name: file.name, sizeBytes: bytes.length, base64: file.base64 },
         };
         await localLobbyStore.appendMessage(LOCAL_LOBBY_ID, message);
+        // SQLite needs the parent lobby snapshot to restore its indexed message.
+        // The JSON fallback also needs the file itself saved before acknowledgement.
+        localLobbyStore.flushPendingWrites();
         const { local_file, ...summary } = message;
         broadcastWs('lobby-message', { ...summary, local_file: { name: file.name, sizeBytes: bytes.length } });
         sendJson(res, { ok: true, message_id: id });
