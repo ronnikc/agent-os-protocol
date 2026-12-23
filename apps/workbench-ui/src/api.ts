@@ -2232,6 +2232,58 @@ export function withdrawModelProvenanceCardApi(cardId: string, input: { withdraw
   });
 }
 
+export type DesktopWorkspaceId =
+  | 'home'
+  | 'agents'
+  | 'teams'
+  | 'work'
+  | 'learning'
+  | 'services'
+  | 'marketplace'
+  | 'wallet'
+  | 'approvals'
+  | 'advanced'
+  | 'settings';
+
+export interface DesktopPreferences {
+  theme: 'system' | 'dark' | 'light';
+  preferredStartWorkspace: DesktopWorkspaceId;
+  reducedMotion: boolean;
+  largeType: boolean;
+  highContrast: boolean;
+  firstLaunchCompleted: boolean;
+  activeModelMode: 'sample' | 'local' | 'provider';
+}
+
+export const DEFAULT_DESKTOP_PREFERENCES: DesktopPreferences = {
+  theme: 'dark',
+  preferredStartWorkspace: 'home',
+  reducedMotion: false,
+  largeType: false,
+  highContrast: false,
+  firstLaunchCompleted: false,
+  activeModelMode: 'sample',
+};
+
+export async function loadWorkbenchPreferences(): Promise<DesktopPreferences> {
+  try {
+    const res = await fetchJson<{ ok: boolean; preferences?: Partial<DesktopPreferences> }>('/api/workbench/preferences');
+    return { ...DEFAULT_DESKTOP_PREFERENCES, ...(res.preferences ?? {}) };
+  } catch {
+    return { ...DEFAULT_DESKTOP_PREFERENCES };
+  }
+}
+
+export async function saveWorkbenchPreferences(
+  patch: Partial<DesktopPreferences>,
+): Promise<DesktopPreferences> {
+  const res = await fetchJson<{ ok: boolean; preferences?: Partial<DesktopPreferences> }>('/api/workbench/preferences', {
+    method: 'PUT',
+    body: JSON.stringify(patch),
+  });
+  return { ...DEFAULT_DESKTOP_PREFERENCES, ...(res.preferences ?? patch) };
+}
+
 export function verifyModelProvenanceCardApi(input: { card: ModelProvenanceCardView; rejectWithdrawn?: boolean }): Promise<{
   ok: boolean;
   valid: boolean;

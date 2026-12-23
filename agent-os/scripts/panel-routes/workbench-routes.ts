@@ -22,7 +22,7 @@
  */
 
 import { execFile } from 'node:child_process';
-import { existsSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import {
@@ -1064,6 +1064,121 @@ export async function handleWorkbenchRoutes(
       return true;
     }
     sendJson(res, { ok: true, operation: toPublicOperation(op) }, 200, req);
+    return true;
+  }
+
+const DESKTOP_WORKSPACES = new Set([
+  'home', 'agents', 'teams', 'work',
+  'learning', 'services', 'marketplace',
+  'wallet', 'approvals',
+  'advanced', 'settings',
+]);
+const DESKTOP_THEMES = new Set(['system', 'dark', 'light']);
+const DESKTOP_MODEL_MODES = new Set(['sample', 'local', 'provider']);
+
+interface StoredDesktopPreferences {
+  theme: 'system' | 'dark' | 'light';
+  preferredStartWorkspace: string;
+  reducedMotion: boolean;
+  largeType: boolean;
+  highContrast: boolean;
+  firstLaunchCompleted: boolean;
+  activeModelMode: 'sample' | 'local' | 'provider';
+}
+
+const DEFAULT_PREFS: StoredDesktopPreferences = {
+  theme: 'dark',
+  preferredStartWorkspace: 'home',
+  reducedMotion: false,
+  largeType: false,
+  highContrast: false,
+  firstLaunchCompleted: false,
+  activeModelMode: 'sample',
+};
+
+function readDesktopPreferences(stateDir?: string): StoredDesktopPreferences {
+  if (!stateDir) return { ...DEFAULT_PREFS };
+  const file = join(stateDir, 'desktop-preferences.json');
+  if (!existsSync(file)) return { ...DEFAULT_PREFS };
+  try {
+    const raw = JSON.parse(readFileSync(file, 'utf8')) as Partial<StoredDesktopPreferences>;
+    return {
+      theme: raw.theme && DESKTOP_THEMES.has(raw.theme) ? raw.theme : DEFAULT_PREFS.theme,
+      preferredStartWorkspace: raw.preferredStartWorkspace && DESKTOP_WORKSPACES.has(raw.preferredStartWorkspace)
+        ? raw.preferredStartWorkspace
+        : DEFAULT_PREFS.preferredStartWorkspace,
+      reducedMotion: Boolean(raw.reducedMotion),
+      largeType: Boolean(raw.largeType),
+      highContrast: Boolean(raw.highContrast),
+      firstLaunchCompleted: Boolean(raw.firstLaunchCompleted),
+      activeModelMode: raw.activeModelMode && DESKTOP_MODEL_MODES.has(raw.activeModelMode)
+        ? raw.activeModelMode
+        : DEFAULT_PREFS.activeModelMode,
+    };
+  } catch {
+    return { ...DEFAULT_PREFS };
+  }
+}
+
+  // Phase 40 Sprint 40.0.2 — Desktop Shell Preferences (GET/PUT /api/workbench/preferences)
+  if (path === '/api/workbench/preferences' && method === 'GET') {
+    sendJson(res, { ok: true, preferences: readDesktopPreferences(deps.mcpGatewayStateDir) }, 200, req);
+    return true;
+  }
+
+  if (path === '/api/workbench/preferences' && method === 'PUT') {
+    try {
+      const body = await readStrictBody(ctx, [
+        'theme',
+        'preferredStartWorkspace',
+        'reducedMotion',
+        'largeType',
+        'highContrast',
+        'firstLaunchCompleted',
+        'activeModelMode',
+      ]);
+      const current = readDesktopPreferences(deps.mcpGatewayStateDir);
+      const next: StoredDesktopPreferences = { ...current };
+      if (body.theme !== undefined) {
+        if (typeof body.theme !== 'string' || !DESKTOP_THEMES.has(body.theme)) invalid('theme must be system, dark, or light.');
+        next.theme = body.theme as StoredDesktopPreferences['theme'];
+      }
+      if (body.preferredStartWorkspace !== undefined) {
+        if (typeof body.preferredStartWorkspace !== 'string' || !DESKTOP_WORKSPACES.has(body.preferredStartWorkspace)) {
+          invalid('preferredStartWorkspace must be one of the 11 desktop workspaces.');
+        }
+        next.preferredStartWorkspace = body.preferredStartWorkspace;
+      }
+      if (body.reducedMotion !== undefined) {
+        if (typeof body.reducedMotion !== 'boolean') invalid('reducedMotion must be a boolean.');
+        next.reducedMotion = body.reducedMotion;
+      }
+      if (body.largeType !== undefined) {
+        if (typeof body.largeType !== 'boolean') invalid('largeType must be a boolean.');
+        next.largeType = body.largeType;
+      }
+      if (body.highContrast !== undefined) {
+        if (typeof body.highContrast !== 'boolean') invalid('highContrast must be a boolean.');
+        next.highContrast = body.highContrast;
+      }
+      if (body.firstLaunchCompleted !== undefined) {
+        if (typeof body.firstLaunchCompleted !== 'boolean') invalid('firstLaunchCompleted must be a boolean.');
+        next.firstLaunchCompleted = body.firstLaunchCompleted;
+      }
+      if (body.activeModelMode !== undefined) {
+        if (typeof body.activeModelMode !== 'string' || !DESKTOP_MODEL_MODES.has(body.activeModelMode)) {
+          invalid('activeModelMode must be sample, local, or provider.');
+        }
+        next.activeModelMode = body.activeModelMode as StoredDesktopPreferences['activeModelMode'];
+      }
+      if (deps.mcpGatewayStateDir) {
+        mkdirSync(deps.mcpGatewayStateDir, { recursive: true });
+        writeFileSync(join(deps.mcpGatewayStateDir, 'desktop-preferences.json'), JSON.stringify(next, null, 2), 'utf8');
+      }
+      sendJson(res, { ok: true, preferences: next }, 200, req);
+    } catch (err) {
+      sendRouteError(ctx, err);
+    }
     return true;
   }
 

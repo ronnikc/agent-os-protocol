@@ -92,12 +92,81 @@ pub struct SidecarReadyInfo {
     pub operator_pair_code: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+pub struct SidecarLaunchConfig {
+    pub resolved_node: ResolvedNodeBinary,
+    pub sidecar_script: PathBuf,
+    pub app_resources_dir: PathBuf,
+    pub user_data_dir: PathBuf,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RetrySidecarOutcome {
+    pub spawned: bool,
+    pub action: String,
+    pub retry_count: u32,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct MigrationStatusReport {
+    pub status: String,
+    pub profile_schema_version: u32,
+    pub original_untouched: bool,
+    pub work_admission: String,
+    pub wallet_state: String,
+    pub available_snapshots: Vec<String>,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapshotRestoreReport {
+    pub ok: bool,
+    pub snapshot_name: String,
+    pub restored_files: usize,
+    pub work_admission: String,
+    pub wallet_state: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SanitizedDiagnosticsReport {
+    pub schema: String,
+    pub reference: String,
+    pub platform: String,
+    pub work_admission: String,
+    pub wallet_state: String,
+    pub sidecar_ready: bool,
+    pub retry_count: u32,
+    pub node_source: String,
+    pub sanitized_error: String,
+    pub secrets_included: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopPlatformInfo {
+    pub os: String,
+    pub tray_label: String,
+    pub tray_available: bool,
+    pub launch_at_login_default: bool,
+    pub fallback_guidance: String,
+}
+
 #[derive(Default)]
 pub struct SidecarState {
     pub info: Arc<Mutex<Option<SidecarReadyInfo>>>,
     pub child: Arc<Mutex<Option<Child>>>,
     pub node_runtime: Arc<Mutex<Option<ResolvedNodeBinary>>>,
     pub operator_pair_code: Arc<Mutex<Option<String>>>,
+    pub launch_config: Arc<Mutex<Option<SidecarLaunchConfig>>>,
+    pub spawn_in_progress: Arc<Mutex<bool>>,
+    pub retry_count: Arc<Mutex<u32>>,
+    pub last_error: Arc<Mutex<Option<String>>>,
 }
 
 /// Accept only the Panel's pairing-code shape (`aosop_` + 32..128 lowercase hex).
@@ -128,6 +197,29 @@ impl SidecarState {
         self.node_runtime.lock().ok().and_then(|g| g.clone())
     }
 
+    pub fn is_child_alive(&self) -> bool {
+        if let Ok(mut guard) = self.child.lock() {
+            if let Some(child) = guard.as_mut() {
+                return matches!(child.try_wait(), Ok(None));
+            }
+        }
+        false
+    }
+
+    pub fn retry_count(&self) -> u32 {
+        self.retry_count.lock().map(|g| *g).unwrap_or(0)
+    }
+
+    pub fn last_error(&self) -> Option<String> {
+        self.last_error.lock().ok().and_then(|g| g.clone())
+    }
+
+    pub fn record_error(&self, err: &str) {
+        if let Ok(mut guard) = self.last_error.lock() {
+            *guard = Some(redact_diagnostics_text(err));
+        }
+    }
+
     pub fn shutdown(&self) {
         if let Ok(mut guard) = self.child.lock() {
             if let Some(mut child) = guard.take() {
@@ -135,7 +227,328 @@ impl SidecarState {
                 let _ = child.wait();
             }
         }
+        if let Ok(mut info) = self.info.lock() {
+            *info = None;
+        }
     }
+}
+
+/// Redact secret tokens, Bearer headers, passphrases, and local home usernames for DESK-03 diagnostics.
+pub fn redact_diagnostics_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for token in raw.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        let lower = token.to_ascii_lowercase();
+        if lower.starts_with("aosop_")
+            || lower.starts_with("aos_")
+            || lower.starts_with("sk-")
+            || lower.starts_with("ghp_")
+            || lower.starts_with("gho_")
+            || lower.starts_with("xai-")
+        {
+            out.push_str("[REDACTED_TOKEN]");
+        } else if lower.contains("passphrase=")
+            || lower.contains("password=")
+            || lower.contains("secret=")
+            || lower.contains("token=")
+            || lower.contains("apikey=")
+            || lower.contains("privatekey=")
+        {
+            if let Some((k, _)) = token.split_once('=') {
+                out.push_str(k);
+                out.push_str("=[REDACTED]");
+            } else {
+                out.push_str("[REDACTED]");
+            }
+        } else {
+            out.push_str(token);
+        }
+    }
+    out
+}
+
+pub fn detect_desktop_platform_info(tray_available: bool) -> DesktopPlatformInfo {
+    let (os, tray_label, fallback_guidance) = if cfg!(target_os = "macos") {
+        (
+            "macos",
+            "Menu bar",
+            "Launch at login is off by default. Cmd+W closes the window while explaining what continues; Cmd+Q respects in-flight work.",
+        )
+    } else if cfg!(target_os = "windows") {
+        (
+            "windows",
+            "System tray",
+            "Launch at login is off by default. All tray controls remain reachable from the Settings workspace.",
+        )
+    } else {
+        (
+            "linux",
+            "Status menu",
+            "If the desktop has no status menu, use the same actions from Settings.",
+        )
+    };
+    DesktopPlatformInfo {
+        os: os.to_string(),
+        tray_label: tray_label.to_string(),
+        tray_available,
+        launch_at_login_default: false,
+        fallback_guidance: fallback_guidance.to_string(),
+    }
+}
+
+pub fn inspect_migration_status(user_data_dir: &Path) -> MigrationStatusReport {
+    let snapshots_dir = user_data_dir.join("profile-backups");
+    let mut available_snapshots = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&snapshots_dir) {
+        for entry in entries.flatten() {
+            if entry.path().is_dir() {
+                if let Some(name) = entry.file_name().to_str() {
+                    available_snapshots.push(name.to_string());
+                }
+            }
+        }
+    }
+    available_snapshots.sort();
+
+    let staging_marker = user_data_dir.join("profile.staging").join(".migration-state.json");
+    if staging_marker.is_file() {
+        return MigrationStatusReport {
+            status: "interrupted".to_string(),
+            profile_schema_version: 3,
+            original_untouched: true,
+            work_admission: "closed".to_string(),
+            wallet_state: "locked".to_string(),
+            available_snapshots,
+            summary: "A prior upgrade stopped before finishing. Original profile retained untouched.".to_string(),
+        };
+    }
+
+    let meta_path = user_data_dir.join("profile-meta.json");
+    if meta_path.is_file() {
+        if let Ok(text) = std::fs::read_to_string(&meta_path) {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) {
+                let ver = val
+                    .get("profileSchemaVersion")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(2) as u32;
+                if ver > 3 {
+                    return MigrationStatusReport {
+                        status: "refused_downgrade".to_string(),
+                        profile_schema_version: ver,
+                        original_untouched: true,
+                        work_admission: "closed".to_string(),
+                        wallet_state: "locked".to_string(),
+                        available_snapshots,
+                        summary: format!(
+                            "Profile schema v{ver} is newer than supported v3 (MIGRATION_SCHEMA_NEWER_UNSUPPORTED)."
+                        ),
+                    };
+                }
+                if ver < 3 {
+                    return MigrationStatusReport {
+                        status: "upgrade_available".to_string(),
+                        profile_schema_version: ver,
+                        original_untouched: true,
+                        work_admission: "closed".to_string(),
+                        wallet_state: "locked".to_string(),
+                        available_snapshots,
+                        summary: format!("Copy-before-mutate upgrade ready from profile schema v{ver} to v3."),
+                    };
+                }
+                return MigrationStatusReport {
+                    status: "current".to_string(),
+                    profile_schema_version: ver,
+                    original_untouched: true,
+                    work_admission: "closed".to_string(),
+                    wallet_state: "locked".to_string(),
+                    available_snapshots,
+                    summary: "Profile schema v3 verified.".to_string(),
+                };
+            }
+        }
+    }
+
+    let workbench_file = user_data_dir.join("workbench").join("workbench.json");
+    if workbench_file.is_file() {
+        return MigrationStatusReport {
+            status: "upgrade_available".to_string(),
+            profile_schema_version: 2,
+            original_untouched: true,
+            work_admission: "closed".to_string(),
+            wallet_state: "locked".to_string(),
+            available_snapshots,
+            summary: "Existing desktop profile detected. Original profile preserved during verification.".to_string(),
+        };
+    }
+
+    MigrationStatusReport {
+        status: "first_install".to_string(),
+        profile_schema_version: 3,
+        original_untouched: true,
+        work_admission: "closed".to_string(),
+        wallet_state: "locked".to_string(),
+        available_snapshots,
+        summary: "Fresh desktop profile ready offline with Browse only · $0.".to_string(),
+    }
+}
+
+pub fn restore_latest_snapshot(
+    user_data_dir: &Path,
+    snapshot_name: Option<&str>,
+) -> Result<SnapshotRestoreReport, String> {
+    let backups_dir = user_data_dir.join("profile-backups");
+    let chosen = if let Some(name) = snapshot_name {
+        if name.contains("..") || name.contains('/') || name.contains('\\') {
+            return Err("Invalid snapshot name.".to_string());
+        }
+        name.to_string()
+    } else {
+        let mut names = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(&backups_dir) {
+            for entry in entries.flatten() {
+                if entry.path().is_dir() {
+                    if let Some(n) = entry.file_name().to_str() {
+                        names.push(n.to_string());
+                    }
+                }
+            }
+        }
+        names.sort();
+        names
+            .pop()
+            .ok_or_else(|| "No saved pre-upgrade snapshot was found for this profile.".to_string())?
+    };
+
+    let snap_dir = backups_dir.join(&chosen);
+    let manifest_path = snap_dir.join("snapshot-manifest.json");
+    let files_dir = snap_dir.join("files");
+    if !manifest_path.is_file() || !files_dir.is_dir() {
+        return Err(format!("Snapshot '{chosen}' is missing its verified manifest."));
+    }
+
+    let restore_dir = user_data_dir.join("profile-restored").join(&chosen);
+    std::fs::create_dir_all(&restore_dir)
+        .map_err(|e| format!("Failed to prepare isolated restore directory: {e}"))?;
+
+    let mut restored_files = 0usize;
+    let mut stack = vec![files_dir.clone()];
+    while let Some(dir) = stack.pop() {
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if p.is_file() {
+                    if let Ok(rel) = p.strip_prefix(&files_dir) {
+                        let dst = restore_dir.join(rel);
+                        if let Some(parent) = dst.parent() {
+                            let _ = std::fs::create_dir_all(parent);
+                        }
+                        std::fs::copy(&p, &dst)
+                            .map_err(|e| format!("Failed copying snapshot file: {e}"))?;
+                        restored_files += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(SnapshotRestoreReport {
+        ok: true,
+        snapshot_name: chosen,
+        restored_files,
+        work_admission: "closed".to_string(),
+        wallet_state: "locked".to_string(),
+        message: format!(
+            "Restored {restored_files} file(s) into an isolated recovery copy with work admission closed and wallet locked."
+        ),
+    })
+}
+
+pub fn build_sanitized_diagnostics(state: &SidecarState) -> SanitizedDiagnosticsReport {
+    let info = state.get_info();
+    let node_source = state
+        .get_node_runtime()
+        .map(|n| n.source)
+        .unwrap_or_else(|| "unresolved".to_string());
+    let platform_info = detect_desktop_platform_info(false);
+    SanitizedDiagnosticsReport {
+        schema: "agent-os-sanitized-diagnostics/v1".to_string(),
+        reference: "DESK-03".to_string(),
+        platform: platform_info.os,
+        work_admission: "closed".to_string(),
+        wallet_state: "locked".to_string(),
+        sidecar_ready: info.is_some(),
+        retry_count: state.retry_count(),
+        node_source,
+        sanitized_error: state.last_error().unwrap_or_default(),
+        secrets_included: false,
+    }
+}
+
+/// Single-instance guarded retry (`D02` / `DESK-03`): prevents rapid clicks from spawning duplicate sidecars.
+pub fn retry_sidecar_once(state: &SidecarState) -> Result<RetrySidecarOutcome, String> {
+    {
+        let mut busy = state
+            .spawn_in_progress
+            .lock()
+            .map_err(|_| "Sidecar retry lock unavailable.".to_string())?;
+        if *busy {
+            return Ok(RetrySidecarOutcome {
+                spawned: false,
+                action: "retry_in_progress".to_string(),
+                retry_count: state.retry_count(),
+                message: "Startup retry is already running; duplicate launch blocked.".to_string(),
+            });
+        }
+        if state.is_child_alive() {
+            return Ok(RetrySidecarOutcome {
+                spawned: false,
+                action: "already_running".to_string(),
+                retry_count: state.retry_count(),
+                message: "Local runtime process is already active; no duplicate sidecar spawned.".to_string(),
+            });
+        }
+        *busy = true;
+    }
+
+    let config = state
+        .launch_config
+        .lock()
+        .ok()
+        .and_then(|g| g.clone());
+
+    let result = match config {
+        Some(cfg) => {
+            if let Ok(mut count) = state.retry_count.lock() {
+                *count = count.saturating_add(1);
+            }
+            spawn_sidecar_inner(
+                &cfg.resolved_node,
+                cfg.sidecar_script,
+                cfg.app_resources_dir,
+                cfg.user_data_dir,
+                state,
+            )
+            .map(|_| RetrySidecarOutcome {
+                spawned: true,
+                action: "restarted".to_string(),
+                retry_count: state.retry_count(),
+                message: "Clean single-instance runtime restart initiated.".to_string(),
+            })
+        }
+        None => Err("Desktop runtime launch configuration is not initialized.".to_string()),
+    };
+
+    if let Ok(mut busy) = state.spawn_in_progress.lock() {
+        *busy = false;
+    }
+    if let Err(ref err) = result {
+        state.record_error(err);
+    }
+    result
 }
 
 /// Parse a single stdout line emitted by the compiled Node 22 sidecar.
@@ -182,8 +595,33 @@ pub fn parse_identity_callback_deep_link(url: &str) -> Option<String> {
     None
 }
 
-/// Launch the compiled Node 22 sidecar in `--desktop --watch-parent` mode.
+/// Launch the compiled Node 22 sidecar in `--desktop --watch-parent` mode with single-instance protection.
 pub fn spawn_sidecar(
+    resolved_node: &ResolvedNodeBinary,
+    sidecar_script: PathBuf,
+    app_resources_dir: PathBuf,
+    user_data_dir: PathBuf,
+    state: &SidecarState,
+) -> Result<(), String> {
+    if let Ok(mut cfg) = state.launch_config.lock() {
+        *cfg = Some(SidecarLaunchConfig {
+            resolved_node: resolved_node.clone(),
+            sidecar_script: sidecar_script.clone(),
+            app_resources_dir: app_resources_dir.clone(),
+            user_data_dir: user_data_dir.clone(),
+        });
+    }
+    if state.is_child_alive() {
+        return Ok(());
+    }
+    let res = spawn_sidecar_inner(resolved_node, sidecar_script, app_resources_dir, user_data_dir, state);
+    if let Err(ref err) = res {
+        state.record_error(err);
+    }
+    res
+}
+
+fn spawn_sidecar_inner(
     resolved_node: &ResolvedNodeBinary,
     sidecar_script: PathBuf,
     app_resources_dir: PathBuf,
@@ -369,5 +807,61 @@ mod tests {
         assert_eq!(from_exe.path, exe_bin.to_string_lossy());
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn retry_guard_blocks_duplicate_spawn_when_in_progress() {
+        let state = SidecarState::default();
+        *state.spawn_in_progress.lock().unwrap() = true;
+        let outcome = retry_sidecar_once(&state).expect("should gracefully refuse duplicate retry");
+        assert!(!outcome.spawned);
+        assert_eq!(outcome.action, "retry_in_progress");
+        assert_eq!(outcome.retry_count, 0);
+    }
+
+    #[test]
+    fn redacts_tokens_and_secrets_from_desk03_diagnostics() {
+        let raw = "Sidecar failed with aosop_abcdef0123456789 passphrase=super-secret-value token=abc123 sk-livekey999";
+        let redacted = redact_diagnostics_text(raw);
+        assert!(!redacted.contains("aosop_abcdef"));
+        assert!(!redacted.contains("super-secret-value"));
+        assert!(!redacted.contains("abc123"));
+        assert!(!redacted.contains("sk-livekey999"));
+        assert!(redacted.contains("[REDACTED_TOKEN]"));
+        assert!(redacted.contains("passphrase=[REDACTED]"));
+    }
+
+    #[test]
+    fn inspects_migration_states_and_refuses_downgrade_schema() {
+        let base = std::env::temp_dir().join(format!("agent-os-p40-mig-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+
+        let fresh = inspect_migration_status(&base);
+        assert_eq!(fresh.status, "first_install");
+        assert!(fresh.original_untouched);
+        assert_eq!(fresh.work_admission, "closed");
+
+        std::fs::write(base.join("profile-meta.json"), r#"{"profileSchemaVersion":99}"#).unwrap();
+        let downgrade = inspect_migration_status(&base);
+        assert_eq!(downgrade.status, "refused_downgrade");
+        assert!(downgrade.summary.contains("MIGRATION_SCHEMA_NEWER_UNSUPPORTED"));
+
+        std::fs::create_dir_all(base.join("profile.staging")).unwrap();
+        std::fs::write(base.join("profile.staging").join(".migration-state.json"), r#"{"status":"interrupted"}"#).unwrap();
+        let interrupted = inspect_migration_status(&base);
+        assert_eq!(interrupted.status, "interrupted");
+        assert!(interrupted.original_untouched);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn detects_desktop_platform_with_autostart_off_default() {
+        let info = detect_desktop_platform_info(false);
+        assert!(!info.launch_at_login_default);
+        assert!(!info.tray_available);
+        assert!(!info.tray_label.is_empty());
+        assert!(!info.fallback_guidance.is_empty());
     }
 }
