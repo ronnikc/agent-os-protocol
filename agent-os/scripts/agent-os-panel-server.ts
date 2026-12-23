@@ -6104,7 +6104,7 @@ async function handlePanelRequest(req: IncomingMessage, res: ServerResponse): Pr
       ok: true,
       surface: DESKTOP_MODE ? 'desktop' : 'local',
       desktopMode: DESKTOP_MODE,
-      defaultSurface: 'legacy',
+      defaultSurface: workbenchUiAvailable ? 'workbench' : 'legacy',
       workbenchUiAvailable,
       legacyFallbackPath: '/?legacy=1',
       workbenchPath: '/workbench/',

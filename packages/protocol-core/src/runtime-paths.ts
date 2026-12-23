@@ -373,32 +373,34 @@ export type PanelAssetTargetResult =
     };
 
 /**
- * Pure, fail-closed static asset resolver selecting between the legacy panel
- * (`agent-os-panel/`) and the compiled React 19 Workbench UI (`dist/workbench-ui/`).
+ * Pure, fail-closed static asset resolver selecting between the unified compiled React 19
+ * Desktop Workbench UI (`dist/workbench-ui/`) and the transitioning legacy panel (`agent-os-panel/`).
  *
- * Invariants:
- * - Legacy panel remains the default on `/` until installed offline verification passes.
- * - `?legacy=1` ALWAYS selects the legacy panel, overriding `AGENT_OS_WORKBENCH_UI=1`.
- * - `/workbench`, `/workbench/*`, and `/?workbench=1` select the Workbench UI when built;
- *   if `dist/workbench-ui/index.html` is absent, fall back gracefully to legacy.
+ * Phase 40 Sprint 40.0.9 Cutover PR A (`DEL-01`):
+ * - Unified desktop shell (`dist/workbench-ui/`) is now the default on `/` when built.
+ * - `?legacy=1` remains temporarily available during Cutover PR A for rollback verification
+ *   before desktop legacy removal in Deletion PR B.
  * - Any path escaping the selected root directory fails closed with `FORBIDDEN_PATH`.
  */
 export function resolvePanelAssetTarget(opts: ResolvePanelAssetTargetOptions): PanelAssetTargetResult {
-  const env = opts.env ?? process.env;
   const search = opts.searchParams;
   const rawPathname = opts.pathname || '/';
   const forceLegacy = search?.get('legacy') === '1';
   const isWorkbenchPath = rawPathname === '/workbench' || rawPathname.startsWith('/workbench/');
-  const wantsWorkbench = !forceLegacy && (
-    isWorkbenchPath
-    || search?.get('workbench') === '1'
-    || env.AGENT_OS_WORKBENCH_UI === '1'
-  );
 
   const workbenchRoot = resolve(opts.workbenchUiDir);
   const legacyRoot = resolve(opts.panelDir);
   const workbenchBuilt = existsSync(join(workbenchRoot, 'index.html'));
-  const surface: PanelSurface = wantsWorkbench && workbenchBuilt ? 'workbench' : 'legacy';
+  const cleanAsset = rawPathname.replace(/^[\\/]+/, '');
+  const isLegacySubAsset = !isWorkbenchPath
+    && rawPathname !== '/'
+    && rawPathname !== '/index.html'
+    && !rawPathname.startsWith('/tab/')
+    && !rawPathname.startsWith('/assets/')
+    && !cleanAsset.includes('..')
+    && !cleanAsset.includes('\0')
+    && existsSync(join(legacyRoot, cleanAsset));
+  const surface: PanelSurface = !forceLegacy && !isLegacySubAsset && workbenchBuilt ? 'workbench' : 'legacy';
   const rootDir = surface === 'workbench' ? workbenchRoot : legacyRoot;
 
   let rel: string;
