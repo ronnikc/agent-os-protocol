@@ -122,7 +122,8 @@ async function main(): Promise<void> {
     const tour = [...website.matchAll(/id="tour-tab-([^"]+)"[^>]*data-img="([^"]+)"/g)];
     assert.deepEqual(tour.map((match) => match[1]), expectedTabs);
     for (const [, , image] of tour) {
-      assert.ok(existsSync(R(join('apps/website', image))), `Missing tour screenshot: ${image}`);
+      const cleanPath = image.split('?')[0]!;
+      assert.ok(existsSync(R(join('apps/website', cleanPath))), `Missing tour screenshot: ${image}`);
     }
   });
 
