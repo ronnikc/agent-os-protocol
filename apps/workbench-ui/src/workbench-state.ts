@@ -231,3 +231,58 @@ export function recoveryActionForError(code: string | undefined): RecoveryAction
   if (code === 'PUBLICATION_PLAN_MISSING' || code === 'SELECTION_DRIFT_DETECTED') return 'restage';
   return null;
 }
+
+/** Phase 42 C14: Maximum inline attachment size for targeted lobby messages (512 KB). */
+export const MAX_MESSAGE_ATTACHMENT_BYTES = 512 * 1024;
+
+export interface ScopedMessageAttachment {
+  name: string;
+  sizeBytes: number;
+  mimeType: string;
+  scopeKey: string;
+  previewText: string;
+}
+
+export function buildMessageScopeKey(lobbyId: string | undefined | null, roomId: string): string {
+  const lobby = String(lobbyId || 'local').trim() || 'local';
+  const room = String(roomId || 'general').trim() || 'general';
+  return `${lobby}/${room}`;
+}
+
+export function stageScopedAttachment(input: {
+  name: string;
+  sizeBytes: number;
+  mimeType?: string;
+  lobbyId?: string | null;
+  roomId: string;
+  previewText?: string;
+}): ScopedMessageAttachment {
+  const cleanName = String(input.name || '').trim();
+  if (!cleanName) throw new Error('ATTACHMENT_NAME_REQUIRED: Select a file with a valid filename.');
+  if (!Number.isFinite(input.sizeBytes) || input.sizeBytes < 0) {
+    throw new Error('ATTACHMENT_SIZE_INVALID: Attachment size is invalid.');
+  }
+  if (input.sizeBytes > MAX_MESSAGE_ATTACHMENT_BYTES) {
+    throw new Error(
+      `ATTACHMENT_TOO_LARGE: "${cleanName}" exceeds the ${Math.round(MAX_MESSAGE_ATTACHMENT_BYTES / 1024)} KB limit.`,
+    );
+  }
+  return {
+    name: cleanName.slice(0, 160),
+    sizeBytes: Math.floor(input.sizeBytes),
+    mimeType: String(input.mimeType || 'application/octet-stream').slice(0, 96),
+    scopeKey: buildMessageScopeKey(input.lobbyId, input.roomId),
+    previewText: String(input.previewText || '').slice(0, 240),
+  };
+}
+
+/**
+ * Phase 42 C14: Switching organizations/lobbies or rooms MUST never carry a staged attachment forward.
+ */
+export function reconcileScopedAttachment(
+  staged: ScopedMessageAttachment | null,
+  currentScopeKey: string,
+): ScopedMessageAttachment | null {
+  if (!staged) return null;
+  return staged.scopeKey === currentScopeKey ? staged : null;
+}
