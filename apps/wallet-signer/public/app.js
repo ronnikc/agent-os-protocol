@@ -2527,13 +2527,18 @@ $('btn-complete-ip')?.addEventListener('click', async () => {
 });
 
 // W1: Deploy real finalized on-chain Concordium account from sealed identityObject (ZERO preview fallback!)
+let deployAccountBusy = false;
 $('btn-deploy-account')?.addEventListener('click', async () => {
+  if (deployAccountBusy) return;
   const opEpoch = state.sessionEpoch;
   if (!state.unlockedPayload || !state.envelope) return;
   const confirmedId = getConfirmedIdentityForSession();
   if (!confirmedId) {
     return setStatus('account-status', 'Complete Identity Provider verification first so your confirmed identityObject is sealed.', true);
   }
+  const deployBtn = $('btn-deploy-account');
+  deployAccountBusy = true;
+  if (deployBtn) deployBtn.disabled = true;
   const net = state.envelope.publicMetadata.network;
   const ownerAddr = state.envelope.publicMetadata.ownerAccountAddress || ($('wallet-owner-address')?.value || '').trim();
   try {
@@ -2645,6 +2650,9 @@ $('btn-deploy-account')?.addEventListener('click', async () => {
     renderStateUi();
   } catch (err) {
     setStatus('account-status', err instanceof Error ? err.message : String(err), true);
+  } finally {
+    deployAccountBusy = false;
+    if (deployBtn) deployBtn.disabled = !getConfirmedIdentityForSession();
   }
 });
 
@@ -3029,11 +3037,16 @@ $('btn-lock-vault')?.addEventListener('click', () => {
 });
 
 // W4: Quote live fee, reconcile any outstanding return FIRST, broadcast once strictly to pinned owner destination, wait for finality & refresh balance!
+let returnFundsBusy = false;
 $('btn-return-funds')?.addEventListener('click', async () => {
+  if (returnFundsBusy) return;
   if (!state.unlockedPayload || !state.envelope?.publicMetadata?.dedicatedAccountAddress) return;
   const meta = state.envelope.publicMetadata;
   const amtRaw = ($('return-funds-amount')?.value || '').trim();
   if (!meta.ownerAccountAddress) return setStatus('active-status', 'Verified pinned owner account address is required.', true);
+  const returnBtn = $('btn-return-funds');
+  returnFundsBusy = true;
+  if (returnBtn) returnBtn.disabled = true;
   try {
     // Reconcile any prior Return of Funds BEFORE allowing a new return (prevents duplicate sends on lost response / reload)!
     if (state.pendingReturnRecord?.txHash) {
@@ -3085,13 +3098,17 @@ $('btn-return-funds')?.addEventListener('click', async () => {
         `Insufficient spendable balance: returning ${formatMicroCcd(micro)} CCD + live fee ${formatMicroCcd(feeMicro)} CCD exceeds spendable ${formatMicroCcd(spendable)} CCD.`,
       );
     }
-    const netRemaining = spendable - micro - feeMicro;
+    const maxDebit = micro + feeMicro;
+    const netRemaining = spendable - maxDebit;
     const confirmed = window.confirm(
       `Confirm Owner Return of Funds on ${meta.network}:\n\n` +
         `• Pinned Owner Destination: ${meta.ownerAccountAddress}\n` +
+        `• Available Spendable Balance: ${formatMicroCcd(spendable)} CCD\n` +
         `• Return Amount: ${formatMicroCcd(micro)} CCD\n` +
         `• Live Network Fee: ${formatMicroCcd(feeMicro)} CCD\n` +
-        `• Remaining Dedicated Balance: ${formatMicroCcd(netRemaining)} CCD\n\n` +
+        `• Maximum Debit (Amount + Fee): ${formatMicroCcd(maxDebit)} CCD\n` +
+        `• Remaining Dedicated Balance: ${formatMicroCcd(netRemaining)} CCD\n` +
+        `• Finality: Waits for on-chain Concordium finality before clearing pending record.\n\n` +
         `Proceed to sign and broadcast once?`,
     );
     if (!confirmed) {
@@ -3160,6 +3177,9 @@ $('btn-return-funds')?.addEventListener('click', async () => {
     });
   } catch (err) {
     setStatus('active-status', err instanceof Error ? err.message : String(err), true);
+  } finally {
+    returnFundsBusy = false;
+    if (returnBtn) returnBtn.disabled = false;
   }
 });
 

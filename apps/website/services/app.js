@@ -1308,8 +1308,12 @@ async function renderMyPublishedServices(interactive = false) {
     });
     listEl.querySelectorAll('[data-toggle-slug]').forEach((btn) => {
       btn.addEventListener('click', async () => {
+        if (btn.disabled) return;
         const slug = btn.getAttribute('data-toggle-slug');
         const nextStatus = btn.getAttribute('data-next-status');
+        if (nextStatus === 'quarantined' && !window.confirm(`Quarantine service "${slug}"? New quotes and checkouts will be blocked while previously paid orders remain recoverable by their buyers.`)) return;
+        if (nextStatus === 'paused' && !window.confirm(`Pause service "${slug}"? New quotes will be paused while existing paid orders remain accessible.`)) return;
+        btn.disabled = true;
         try {
           const r = await sellerAuthorizedFetch(
             `${LOBBY_ORIGIN}/api/v1/marketplace/services/${encodeURIComponent(slug)}`,
@@ -1327,12 +1331,17 @@ async function renderMyPublishedServices(interactive = false) {
           await loadMarketplaceCatalog();
         } catch (err) {
           if ($('seller-publish-status')) $('seller-publish-status').textContent = `Could not update status: ${err instanceof Error ? err.message : String(err)}`;
+        } finally {
+          btn.disabled = false;
         }
       });
     });
     listEl.querySelectorAll('[data-delete-slug]').forEach((btn) => {
       btn.addEventListener('click', async () => {
+        if (btn.disabled) return;
         const slug = btn.getAttribute('data-delete-slug');
+        if (!slug || !window.confirm(`Delete service listing "${slug}"? New quotes will stop immediately; previously paid orders and buyer receipts remain preserved.`)) return;
+        btn.disabled = true;
         try {
           const r = await sellerAuthorizedFetch(
             `${LOBBY_ORIGIN}/api/v1/marketplace/services/${encodeURIComponent(slug)}?publisherDid=${encodeURIComponent(did)}`,
@@ -1347,6 +1356,8 @@ async function renderMyPublishedServices(interactive = false) {
           await loadMarketplaceCatalog();
         } catch (err) {
           if ($('seller-publish-status')) $('seller-publish-status').textContent = `Could not delete service: ${err instanceof Error ? err.message : String(err)}`;
+        } finally {
+          btn.disabled = false;
         }
       });
     });
