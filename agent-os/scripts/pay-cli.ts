@@ -207,6 +207,7 @@ Usage:
   agent-os pay setup --network <ccd:mainnet|ccd:testnet> --payer <ccdAddr> --pubkey <hex> --owner <ownerCcdAddr> [--item-price-atomic <microCcd>]
   agent-os pay <slug-or-url> --chain <caip2> --asset <symbol> [--profile <name> | --budget <budgetId>] [options]
   agent-os pay status <orderId> [--profile <name>] [--json]
+  agent-os pay fizzl-testnet quote | run --approve-1000-microccd | recover (isolated Testnet QA only)
   agent-os pay <forge-url> --adapter fizzl-pay --dry-run
   agent-os pay <status|resume|recover> <orderRef> --adapter fizzl-pay (read-only local receipt)
   agent-os pay resume <orderId> [--profile <name>] [--out <file>] [--json]

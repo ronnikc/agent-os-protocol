@@ -3,6 +3,10 @@
 This operator test implements the [predeclared case in draft #647](https://github.com/ronnikc/agent-os-protocol/blob/5a9e455d3d753c97fac4d6140a084f606b7edf31/spec/conformance/x402-fizzl-testnet-plan.json).
 The only authorized resource is Fizzl's [paid-dropped demo](https://github.com/Fizzl13/x402-examples/pull/732). The buyer pays 1,000 microCCD (0.001 test CCD) once. Fizzl sponsors the network fee. The mainnet Fizzl Pay adapter remains quote-only.
 
+## Observed on 23 December 2026
+
+The [redacted run record](./evidence/fizzl-4774/testnet.json) pins the plan and buyer commits. Fizzl returned 402, then 502 after the signed request, followed by two 200 responses with identical bytes and settlement receipts. Comparing the parent block to the settlement block showed one buyer nonce increment and a debit of 1,000 microCCD. A later finalized read found no further change or pending buyer transaction. The transaction summary attributed a positive fee to the pinned sponsor.
+
 ## Inspect without spending
 
 From a built checkout, run the offline suite and optionally read the current unpaid challenge.
